@@ -58,6 +58,50 @@ P0.1–P0.6 是同步的：脚本一跑就出结论。P0.7 开始需要**真实�
   那正是插件走宿主动作（`host_action.rs`）而不是写 chunk 的原因。
 - 脚本只改力度、不改几何：即使某项 FAIL，工程里的音符位置也不会被破坏。
 
+## reaper-midi-roundtrip.lua
+
+覆盖 2026-12-11 计划 I606 / I643：**宿主事件表**的六条事实。它证明的不是"插件能编辑"，
+而是"插件读写的那张表，与宿主里的那张表是同一张"。
+
+| 段落 | 验证什么 | 通过判据 |
+| --- | --- | --- |
+| R1 | 空 take 是不是"空" | `TakeIsMIDI` 为 true；`MIDI_CountEvts` 返回 true 且 `n=0`；`MIDI_GetAllEvts` 是 0 字节**或**恰好一条 12 字节 all-notes-off |
+| R2 | 空内容写回 | `MIDI_SetAllEvts(take, "")` 被接受；写回后事件表 **0 字节**；仍然是 MIDI take |
+| R3 | mute 是 flags 位 | note-on 事件的 `flags == 2`，且音符**仍然在**事件表里 |
+| R4 | SysEx / Meta 无损 | 写入的 text 与 sysex 读回逐字节一致；整表原样写回后逐字节相同 |
+| R5 | 哈希稳定 | 原样写回后 `MIDI_GetHash` 不变；插入音符后变化 |
+| R6 | tick 不被缩放 | 音符起点 tick 等于写入值；音高与力度一致 |
+
+跑法：空工程 → `Actions → Load ReaScript…` → 选本文件 → Run → 日志在脚本同目录的
+`reaper-midi-roundtrip.log`。断言器：
+
+```text
+node scripts/checks/verify-reaper-midi-probe.mjs --roundtrip docs/probes/reaper-midi-roundtrip.log
+```
+
+## reaper-host-midi-nonara.lua
+
+覆盖 2026-12-11 计划 I625 / I643：**非 ARA**（普通 VST3 / CLAP 插入）的宿主 MIDI。
+
+这条链路被切成两半，因为 ReaScript 读不到插件的 JS 状态：
+
+1. **宿主那一半**（本脚本）：确认 REAPER 以 `HIFISHIFTER_NO_ARA=1` 启动、找得到挂着
+   HiFiShifter 的轨道、在同一条轨上建出**只有 1 枚音符**的 MIDI item，并把 item / 轨道
+   GUID 写进 `hfs-nonara-probe.json`（交接文件）。
+2. **插件那一半**（断言器，经 CDP）：`get_timeline_state` 里有这条 clip 且
+   `midi_take_note_count = 1`；清空全部音符后为 **0 且 `ok:true`**；`set_midi_pitch_source`
+   之后 `pitch_source.enabled = true`。
+
+跑法：
+
+```text
+# 1. 用普通插入形态启动 REAPER，并在目标轨上插入 HiFiShifter（VST3）
+# 2. Run 本脚本（Actions → Load ReaScript…）
+# 3. 让插件的 WebView 可调试（HIFISHIFTER_WEBVIEW_DEBUG=1 或 --remote-debugging-port=9222）
+node scripts/checks/verify-reaper-midi-probe.mjs --nonara docs/probes/reaper-host-midi-nonara.log
+```
+
+`--cdp <url>` 可以改调试端口（默认 `http://127.0.0.1:9222`）。
 ## 尚未覆盖
 
 - **离线渲染**（"预览不进入 Render / Save live output"）：需要真实渲染一段音频再

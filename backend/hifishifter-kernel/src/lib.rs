@@ -158,6 +158,7 @@ pub mod encode;
 pub mod media;
 pub mod midi_clipboard;
 pub mod midi_edit;
+pub mod midi_event_table;
 pub mod midi_export;
 pub mod midi_import;
 pub mod midi_preview;

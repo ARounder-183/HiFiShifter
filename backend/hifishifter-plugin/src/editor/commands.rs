@@ -2839,7 +2839,21 @@ pub(super) fn dispatch(
             let take_id = input["takeId"].as_str().map(str::to_owned);
             let enabled = input["enabled"].as_bool().unwrap_or(false);
             let gain_db = input["gainDb"].as_f64().map(|value| value as f32);
-            let document = session.document().ok_or("document closed")?;
+            /*
+             * 【请求形状只有一种】前端发 { clipId, takeId, update, keepIndices,
+             * expectedContentHash }。旧实现读 input["pitchSource"] / input["enabled"]，
+             * 而前端发的是 input["update"] —— 于是命令返回 ok:true，状态一个字节
+             * 都没改。这里先反序列化整份请求，再走同一份 PitchSourceUpdate。
+             */
+            let pitch_request = (command == "set_midi_pitch_source")
+                .then(|| {
+                    serde_json::from_value::<hifishifter_kernel::state::MidiPitchSourceRequest>(
+                        input.clone(),
+                    )
+                    .map_err(|error| format!("invalid pitch source request: {error}"))
+                })
+                .transpose()?;
+            let document = session.document();
             let canonical = clip_id
                 .strip_prefix(&session.namespace)
                 .unwrap_or(&clip_id)
@@ -2860,30 +2874,11 @@ pub(super) fn dispatch(
             };
             let mut tl = session.timeline.lock_or_recover();
             let mutable_id = clip_id.clone();
-            if command == "set_midi_pitch_source" {
-                /*
-                 * `pitchSource` 是**整份来源规则**，三种载荷各有一义：
-                 *
-                 * - 键缺失 ⇒ 不改（旧入口只改压平方式时走这条）；
-                 * - `null` ⇒ 关掉来源（内容一个音符都不动）；
-                 * - 对象   ⇒ 打开 / 更新来源。
-                 *
-                 * 【为什么整份而不是补丁】来源规则的三个字段互相约束（掩码为空
-                 * 与空内容同义），分三次写会经过两个中间态，而每个中间态都会被
-                 * 一次装配看见。
-                 */
-                let requested =
-                    match input.get("pitchSource") {
-                        None => None,
-                        Some(value) if value.is_null() => Some(None),
-                        Some(value) => Some(Some(
-                            serde_json::from_value::<
-                                hifishifter_kernel::midi_take::PitchSourceOptions,
-                            >(value.clone())
-                            .map_err(|error| format!("pitchSource invalid: {error}"))?,
-                        )),
-                    };
-                let current = tl
+            if let Some(request) = pitch_request {
+                let update = request.into_update();
+                tl.set_midi_pitch_source(&mutable_id, take_id.as_deref(), update)
+                    .map_err(|error| error.to_string())?;
+                let next = tl
                     .clips
                     .iter()
                     .find(|clip| clip.id == mutable_id)
@@ -2894,38 +2889,15 @@ pub(super) fn dispatch(
                             .find(|take| wanted.is_none_or(|id| take.id == id))
                     })
                     .and_then(|take| take.midi_take.as_ref())
-                    .map(|data| {
-                        if data.pitch_source.enabled {
-                            Some(data.pitch_source.options)
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(None);
-                let next = requested.unwrap_or(current);
-                /*
-                 * 【`keep_indices` 只在独立 App 里生效】插件里音符的权威在宿主，
-                 * 静音要写回宿主 chunk；这条路径尚未接（见计划 N-03 的同一条理由）。
-                 * 传 `None` 而不是"尽力而为"：半套写入比明确不支持更难排查。
-                 */
-                tl.set_midi_pitch_source(
-                    &mutable_id,
-                    take_id.as_deref(),
-                    hifishifter_kernel::state::PitchSourceUpdate {
-                        enabled: Some(next.is_some()),
-                        options: next,
-                        keep_indices: None,
-                        expected_content_hash: None,
-                    },
-                )
-                .map_err(|error| error.to_string())?;
-                document.edits.lock_or_recover().midi_pitch_sources.insert(
-                    take_key.clone(),
-                    next.map_or_else(
-                        Default::default,
-                        hifishifter_kernel::midi_take::PitchSourceState::enabled_with,
-                    ),
-                );
+                    .map(|data| data.pitch_source)
+                    .unwrap_or_default();
+                if let Some(document) = &document {
+                    document
+                        .edits
+                        .lock_or_recover()
+                        .midi_pitch_sources
+                        .insert(take_key.clone(), next);
+                }
             } else {
                 // 【补丁语义】只改用户真正动过的字段；音色/复音数等未传字段
                 // 保持原值，不被 MidiPreviewSettings::default() 重置。
@@ -2961,11 +2933,13 @@ pub(super) fn dispatch(
                     })
                     .unwrap_or_default()
                 };
-                document
-                    .edits
-                    .lock_or_recover()
-                    .midi_previews
-                    .insert(take_key, preview);
+                if let Some(document) = &document {
+                    document
+                        .edits
+                        .lock_or_recover()
+                        .midi_previews
+                        .insert(take_key, preview);
+                }
             }
             drop(tl);
             session.mark_dirty();

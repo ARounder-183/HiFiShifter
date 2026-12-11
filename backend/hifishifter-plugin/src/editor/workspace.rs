@@ -441,7 +441,7 @@ impl PresentedIds {
 /// （加过命名空间前缀）的唯一差别就是前缀；这个换算散落成几处各写各的字符串拼接时，
 /// 它已经害过两次（`claimed_id` 用无前缀 id 去比带前缀的时间线 ⇒ 每轮新建一条副本
 /// clip）。装配产物的克隆与占位构造都必须走这里。
-fn present_document_clip(
+pub(crate) fn present_document_clip(
     mut clip: hifishifter_kernel::state::Clip,
     id: &str,
     prefix: &impl Fn(&str) -> String,
@@ -511,7 +511,7 @@ fn adopt_assembled_media(
     true
 }
 
-fn materialise_presented_clip(
+pub(crate) fn materialise_presented_clip(
     item: &crate::host::UiItem,
     id: &str,
     track_id: &str,
@@ -5181,3 +5181,82 @@ mod tests {
         assert_eq!(timeline.clips[0].fade_in_sec, 0.25);
     }
 }
+/// 把非 ARA 工作区里的 MIDI item 投影成编辑器时间线。
+///
+/// ARA 的 present_host_inventory 以 region 为身份来源，而普通插入没有 region；
+/// 把 MIDI-only 轨道塞进那条函数会让音频可见性规则跟着变。这里只做一件事：
+/// 把工作区里的 target 变成可编辑的 MIDI 片段。
+pub(crate) fn present_host_midi(
+    timeline: &mut hifishifter_kernel::state::TimelineState,
+    workspace: &crate::host::midi_workspace::HostMidiWorkspace,
+    namespace: &str,
+) {
+    let prefix = |id: &str| format!("{namespace}{id}");
+    for host_track in workspace.tracks() {
+        let targets: Vec<_> = workspace
+            .targets()
+            .filter(|target| target.track_guid == host_track.guid)
+            .collect();
+        if targets.is_empty() {
+            continue;
+        }
+        let track_id = prefix(&format!("host-track-{}", host_track.guid));
+        if !timeline.tracks.iter().any(|track| track.id == track_id) {
+            if let Ok(mut track) = serde_json::from_value::<hifishifter_kernel::state::Track>(
+                serde_json::json!({
+                    "id": track_id,
+                    "name": host_track.name,
+                    "order": host_track.order,
+                    "compose_enabled": false,
+                }),
+            ) {
+                track.parent_id = host_track
+                    .parent_guid
+                    .as_ref()
+                    .map(|guid| prefix(&format!("host-track-{guid}")));
+                timeline.tracks.push(track);
+            }
+        }
+        for target in targets {
+            let clip_id = prefix(&target.clip_id);
+            if !timeline.clips.iter().any(|clip| clip.id == clip_id) {
+                let Some(mut clip) =
+                    materialise_presented_clip(&target.item, &clip_id, &track_id, &prefix)
+                else {
+                    continue;
+                };
+                clip.track_id = track_id.clone();
+                clip.name = if !target.item_name.trim().is_empty() {
+                    target.item_name.clone()
+                } else {
+                    target.take_name.clone()
+                };
+                if let Some(data) = target.data() {
+                    clip.set_midi_take(data.clone());
+                }
+                timeline.clips.push(clip);
+            }
+            let Some(clip) = timeline.clips.iter_mut().find(|clip| clip.id == clip_id) else {
+                continue;
+            };
+            clip.track_id = track_id.clone();
+            clip.start_sec = target.start_sec;
+            clip.length_sec = target.length_sec;
+            clip.playback_rate = target.playback_rate as f32;
+            clip.reversed = target.reversed;
+            clip.loop_enabled = target.item.geometry.loop_source;
+            clip.muted = target.item.geometry.muted;
+            clip.source_path = None;
+            if !target.item_name.trim().is_empty() {
+                clip.name = target.item_name.clone();
+            } else if !target.take_name.trim().is_empty() {
+                clip.name = target.take_name.clone();
+            }
+            if let Some(data) = target.data() {
+                clip.set_midi_take(data.clone());
+            }
+            timeline.project_sec = timeline.project_sec.max(target.start_sec + target.length_sec);
+        }
+    }
+}
+

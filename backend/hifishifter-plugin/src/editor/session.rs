@@ -868,6 +868,12 @@ pub struct EditorSession {
     /// 指纹把"要不要通知"从"谁调用了"换成"内容变了没有"。
     notified_fingerprint: Mutex<Option<u64>>,
     ui_geometry_version: AtomicU64,
+    /// 非 ARA 形态的宿主 MIDI 工作区（ARA 形态不读取它）。
+    ///
+    /// 普通插入没有 DocumentSession，MIDI target 只能从 NativeHost 的 UI 清单来。
+    /// 放在会话上而不是 owner 上：它是“这个编辑器能看到哪些 MIDI”的缓存，与
+    /// 时间线同寿；owner 只负责提供宿主适配器。
+    pub(super) host_midi: crate::host::HostMidiService,
     /// 上一次把**呈现代次**（`DocumentSession::presentation_revision`）投影进
     /// `self.timeline` 时的读数。
     ///

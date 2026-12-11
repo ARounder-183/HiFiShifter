@@ -119,7 +119,8 @@ take 切成 active，跑完原样回填 —— 否则"转换一次"就等于给�
 > "都补回来了"——对 ARA-only 是**假的**。正确措辞是"**在存在原生扩展时**补回"。
 
 MIDI 那一行是 2026-11 新增的：**MIDI 的归属永远是宿主**。插件在轨道 FX 下能读写宿主的
-MIDI item，靠的是宿主把 `MIDI_*` 一族开给扩展；ARA 2.0 本身既没有 MIDI item 对象，也没有
+MIDI item，靠的是宿主把 `MIDI_*` 一族开给扩展（2026-12 起，**没有 ARA 文档的普通插入**也走
+同一条原生扩展，见 §2.2）；ARA 2.0 本身既没有 MIDI item 对象，也没有
 "给某个 region 挂一段 MIDI"的概念，所以 ARA-only 宿主上 MIDI 编辑入口是**诚实的不存在**，
 而不是"功能坏了"。take FX 放置下能读不能写 —— 写回要重写 item state chunk，而挂着在线 ARA
 FX 的 item 会拒绝 `SetItemStateChunk`。
@@ -134,6 +135,7 @@ MIDI 编辑器不自己猜"能不能写"：它读宿主能力表，并把结论*
 | 轨道 FX（REAPER 原生扩展可用） | `MIDI_GetAllEvts` | `MIDI_SetAllEvts` | 全功能 |
 | take FX | `MIDI_GetAllEvts` | **不可写**：写回要重写 item state chunk，而挂着在线 ARA FX 的 item 会拒绝 `SetItemStateChunk` | 目标面包屑（工具条最左）末尾多一枚**锁图标**（`midi_readonly_badge_hint` 是它的 tooltip），全部写入项禁用；看 / 选 / 缩放 / 试听照常 |
 | 任何只读形态 | — | — | 光标恒为默认箭头（不给做不到的动作承诺光标），琴键 / 音符试听仍可用（读操作） |
+| 普通 VST3 / CLAP 插入（非 ARA，有原生扩展） | 宿主 UI 清单 + `MIDI_GetAllEvts` | `MIDI_SetAllEvts` / `CreateNewMIDIItemInProj` | 全功能，与轨道 FX 相同；target 身份是 `host-item-{GUID}`，不依赖 ARA 文档（§2.2） |
 | 纯 ARA 宿主 | 无 | 无 | 空态直接说明"此宿主不提供 MIDI item"，不摆一个点了就报错的按钮 |
 
 宿主侧的能力探针是 `MidiApi::has_read` / `has_create` / `has_write`（`can_read_midi` /
@@ -153,6 +155,33 @@ MIDI 编辑器不自己猜"能不能写"：它读宿主能力表，并把结论*
   表达它，而不是用一句解释——解释会被读成"这里本来能做，只是现在不行"，而真相是"这个宿主做不到"。
   同理，`S`（在播放头处分割）在播放头离开片段时、`J`（连接音符）在选区音高不一致时都是**静默不动**：
   菜单里它们已经灰着，快捷键路径不再补一句状态栏文案。
+
+### 2.2 非 ARA（Capture）的宿主 MIDI
+
+普通插入没有 `DocumentSession`：宿主不会告诉我们"哪些 item 属于这个实例"。旧实现因此把
+整个 MIDI 面判成不可用 —— 用户在 REAPER 里插一个普通 VST3，MIDI 编辑器是空的。
+
+现在这条路走**同一份原生扩展**，只是身份来源换了：
+
+| 层 | ARA 形态 | 非 ARA（Capture）形态 |
+|---|---|---|
+| target 从哪来 | `DocumentSession` 的 region → item 认领表 | `NativeHost::ui_scope` 的 UI 清单（本轨 + folder 后代 + 自己建的轨） |
+| clip 身份 | `ara-item-{GUID}` | `host-item-{GUID}` |
+| 读 / 写 | `HostClipTarget::{read,write}_midi_take` | 同一个 `HostClipTarget`，同一对方法 |
+| 撤销 | `host_undo`（宿主工程栈） | 有 project history → 宿主工程栈；没有 → 本地历史 |
+
+三条约束：
+
+- **不猜身份。** target 的唯一身份是宿主 GUID（`host/midi_target_registry.rs` 是唯一的换算处）；
+  名字、位置、"第几条 item"都不参与匹配 —— 同名两条 item 在真实工程里很常见。
+- **空是值，不是失败。** 空 take 的读取是 `Ok(Some(空内容))`；把它压成 `None` 会让"清空音符"
+  变成"这条 take 不存在"，用户再也画不进第二个音符（`HostMidiService::read` 的三态）。
+- **能力位诚实。** `midiRead` / `midiWrite` / `midiCreate` 在非 ARA 与 ARA 同一条判据；
+  `midiBake`（把音高来源烘焙成独立 item）与 `midiSplitTracks`（按源文件轨道拆分）是**两个独立位**，
+  宿主没给就不出现对应菜单项 —— 而不是出现了再报一句"宿主不支持"。
+
+宿主侧没有 MIDI API 时（`MidiApi` 缺席），`ui_scope` 里的 take 一律不是 MIDI，工作区是**空表**：
+界面显示"这里没有 MIDI"，不是"读取失败"。
 
 ---
 

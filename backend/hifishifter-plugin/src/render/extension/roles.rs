@@ -484,10 +484,13 @@ impl ExtensionOwner {
 
     /// 只返回同文档活入口的拥有引用接口；其project()仍钉在初始化时的真实所属工程。
     pub(crate) fn project_history_host(&self) -> Option<Arc<crate::host::NativeHost>> {
-        let document = self.editor_document().ok()?;
+        // 【非 ARA 也要能拿到宿主历史】旧实现第一行就要求文档，普通插入因此永远
+        // 没有 undo，连带所有 MIDI 写命令都被判成“宿主 MIDI 不可用”。原生宿主
+        // 自己就有 project history；文档只对“同文档的其它实例”这条回退有意义。
         if let Some(host) = self.native_host().filter(|host| host.has_project_history()) {
             return Some(host);
         }
+        let document = self.editor_document().ok()?;
         document.renderer_owners().iter().find_map(|owner| {
             owner
                 .native_host()

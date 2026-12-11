@@ -275,6 +275,12 @@ pub enum MidiExpressionKind {
         kind: u8,
         data: Vec<u8>,
     },
+    /// 宿主事件表里无法语义化、但必须原样写回的 message。
+    ///
+    /// 【为什么不是丢弃】SysEx / Meta / 私有状态一旦被翻译成语义事件，就必然
+    /// 在“重新编码”时丢掉一部分字节。Raw 保存完整 message，事件列表可以只读，
+    /// 但写回是逐字节无损的。
+    Raw { data: Vec<u8> },
 }
 
 /// 控制器事件能否**无损**写回宿主。
@@ -638,7 +644,9 @@ impl MidiTakeData {
                         key,
                         value,
                     } => *channel < 16 && *key <= 127 && *value <= 127,
-                    MidiExpressionKind::SysEx { .. } | MidiExpressionKind::Meta { .. } => true,
+                    MidiExpressionKind::SysEx { .. }
+                    | MidiExpressionKind::Meta { .. }
+                    | MidiExpressionKind::Raw { .. } => true,
                 }
         });
         self.expression

@@ -10,18 +10,22 @@ use super::*;
 impl EditorSession {
     /// 导入目标只接受当前原GUI已授权轨道；未指定时由native直接parent决定空轨首次导入。
     pub(crate) fn host_track_id(&self, id: &str) -> Result<String, String> {
-        if !self
+        let bare = id
+            .strip_prefix(&self.namespace)
+            .ok_or_else(|| "import track belongs to another editor".to_owned())?;
+        let in_timeline = self
             .timeline
             .lock_or_recover()
             .tracks
             .iter()
-            .any(|track| track.id == id)
-        {
+            .any(|track| track.id == id);
+        // 非 ARA 的宿主轨道可能还没有任何 MIDI item，因此不在时间线投影里；
+        // 工作区仍然知道它，创建 MIDI item 必须能用这条轨。
+        let in_workspace = self.host_midi.track_target(bare).is_some();
+        if !in_timeline && !in_workspace {
             return Err("unknown editor import track".into());
         }
-        id.strip_prefix(&self.namespace)
-            .map(str::to_owned)
-            .ok_or_else(|| "import track belongs to another editor".into())
+        Ok(bare.to_owned())
     }
 
     /// 每个真实文档唯一actor；worker与会话均用weak，不形成document→actor→document循环。
@@ -125,6 +129,7 @@ impl EditorSession {
             applied: AtomicU64::new(0),
             host_version: AtomicU64::new(0),
             notified_fingerprint: Mutex::new(None),
+            host_midi: crate::host::HostMidiService::default(),
             ui_geometry_version: AtomicU64::new(0),
             ui_presentation_version: AtomicU64::new(0),
             project_duration: AtomicU64::new(0),

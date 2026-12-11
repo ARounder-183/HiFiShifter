@@ -125,6 +125,10 @@ pub struct HostCapabilities {
     pub midi_create: bool,
     /// 宿主允许写回已有 MIDI take。
     pub midi_write: bool,
+    /// 宿主允许把音高来源烘焙成独立 MIDI item（需要 create + write）。
+    pub midi_bake: bool,
+    /// 宿主允许按源 MIDI 文件轨道拆分（需要 create + 可重读的 source_path）。
+    pub midi_split_tracks: bool,
     pub capture: bool,
 }
 
@@ -151,6 +155,8 @@ impl HostCapabilities {
             midi_read: false,
             midi_create: false,
             midi_write: false,
+            midi_bake: false,
+            midi_split_tracks: false,
             capture: false,
         }
     }
@@ -185,6 +191,8 @@ impl HostCapabilities {
             midi_read: false,
             midi_create: false,
             midi_write: false,
+            midi_bake: false,
+            midi_split_tracks: false,
             capture: false,
         }
     }
@@ -228,6 +236,8 @@ impl HostCapabilities {
             midi_read: false,
             midi_create: false,
             midi_write: false,
+            midi_bake: false,
+            midi_split_tracks: false,
             capture: true,
         }
     }

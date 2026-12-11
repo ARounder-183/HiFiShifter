@@ -1236,10 +1236,11 @@ pub(super) fn replace_midi_take(
 /// `update.keep_indices` ⇒ 只让这些音符参与派生（其余静音），与来源同一个撤销步。
 pub(super) fn set_midi_pitch_source(
     state: &AppState,
-    clip_id: String,
-    take_id: Option<String>,
-    update: crate::state::PitchSourceUpdate,
+    request: crate::state::MidiPitchSourceRequest,
 ) -> crate::models::TimelineStatePayload {
+    let clip_id = request.clip_id.clone();
+    let take_id = request.take_id.clone();
+    let update = request.into_update();
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     // 【先校验、后 checkpoint】失败（CAS 冲突 / 下标越界）不得留下一个空的撤销步。
     if let Err(error) = tl.validate_midi_pitch_source(&clip_id, take_id.as_deref(), &update) {

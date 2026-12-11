@@ -1205,3 +1205,32 @@ mod tests {
         assert_eq!(reopened.pitch_source_notes, enabled.pitch_source_notes);
     }
 }
+/// 设置音高来源的一次**完整请求**。
+///
+/// 前端只发这一种形状：clipId / takeId / update / keepIndices / expectedContentHash。
+/// 独立 App 与插件共用它，避免“前端发 update、后端读 pitchSource”这种
+/// ok:true 的空操作再次出现。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MidiPitchSourceRequest {
+    pub clip_id: String,
+    pub take_id: Option<String>,
+    pub update: PitchSourceUpdate,
+    pub keep_indices: Option<Vec<usize>>,
+    pub expected_content_hash: Option<String>,
+}
+
+impl MidiPitchSourceRequest {
+    /// 顶层 keepIndices / expectedContentHash 优先于 update 里的同名字段。
+    pub fn into_update(self) -> PitchSourceUpdate {
+        let mut update = self.update;
+        if self.keep_indices.is_some() {
+            update.keep_indices = self.keep_indices;
+        }
+        if self.expected_content_hash.is_some() {
+            update.expected_content_hash = self.expected_content_hash;
+        }
+        update
+    }
+}
+

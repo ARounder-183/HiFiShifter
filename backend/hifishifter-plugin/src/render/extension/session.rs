@@ -63,6 +63,12 @@ impl ExtensionOwner {
         &self,
     ) -> hifishifter_kernel::editor::host::HostCapabilities {
         let mut caps = self.host_backend().capabilities();
+        // 【Capture 形态必须自报 capture=true】前端据此显示录制引导；旧实现因为
+        // native host 存在而走 Native 能力，capture 一直是 false，于是既看不到
+        // 录制入口，也看不到宿主 MIDI 目标。
+        if matches!(self.mode(), InstanceMode::Capture) {
+            caps.capture = true;
+        }
         if let Some(host) = self.project_history_host() {
             caps.clip_write = host.can_edit_clips();
             caps.split = host.can_split_clips();

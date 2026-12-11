@@ -422,6 +422,16 @@ impl EditorSession {
         )?;
         // 先命名空间化，再按键对曲线 —— 保留的那份键已经是命名空间化的。
         self.rewrite_ids(&mut timeline, true);
+        // 【非 ARA：宿主 MIDI 是时间线的一部分】普通插入没有 ARA region，音频投影
+        // 里不会有任何 MIDI item。工作区刷新失败只记日志：Capture 音频仍然可用，
+        // 不能因为“宿主没有 MIDI”把整条时间线判失败。
+        if let Err(error) = self.refresh_host_midi_workspace(&owner) {
+            log::debug!("[midi] host MIDI workspace unavailable: {error}");
+        } else {
+            self.host_midi.with_workspace(|workspace| {
+                crate::editor::workspace::present_host_midi(&mut timeline, workspace, &self.namespace);
+            });
+        }
         // 【内容身份跟着 PCM 走】Capture 的分析缓存键优先读 content_id；这里再写
         // 内容哈希指纹，保证“同 take 号、不同内容”必定 miss，“同内容、不同 take”
         // 必定 hit。ARA 的指纹由 refresh_source_fingerprints 负责，这里只服务 Capture。

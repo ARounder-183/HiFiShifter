@@ -15,7 +15,7 @@ mod midi_time;
 pub(crate) use media::HostTrackTarget;
 pub(crate) use midi::{expression_round_trip, MidiTakeSnapshot};
 mod ui_inventory;
-pub(crate) use ui_inventory::{inventory_content_matches, UiItem, UiTrack};
+pub(crate) use ui_inventory::{inventory_content_matches, UiItem, UiTake, UiTrack};
 mod folder;
 /// FX 旁通 / 离线读数（宿主是否仍在读我们的输出）。
 mod fx_state;
@@ -430,6 +430,9 @@ impl NativeHost {
              * 上装插件，MIDI 片段一律不可编辑。
              */
             midi_write: self.can_write_midi(),
+            midi_bake: self.can_create_midi() && self.can_write_midi() && !take_fx,
+            // split 还要 source_path 非空；那一条是**内容事实**，命令层在运行时判。
+            midi_split_tracks: self.can_create_midi() && self.can_write_midi() && !take_fx,
             // 【为什么恒为 false】REAPER 走的是原生扩展 + ARA，素材由 ARA 逐个 region
             // 授权。Capture 是"宿主不给片段几何时"的替代通路，两者不会同时成立；
             // 声明 true 会让前端在 REAPER 上也露出录制入口，而它录进来的东西

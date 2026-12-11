@@ -99,6 +99,49 @@ impl EditorSession {
         }
     }
 
+    /// 刷新非 ARA 的宿主 MIDI 工作区。
+    ///
+    /// 只读 NativeHost 的 UI 清单；不需要 DocumentSession。ARA 形态返回 `Ok(false)`
+    /// （由清单投影负责），Capture 形态返回 `Ok(true)`。
+    pub(crate) fn refresh_host_midi_workspace(
+        &self,
+        owner: &Arc<crate::render::extension::ExtensionOwner>,
+    ) -> Result<bool, String> {
+        if !self.is_capture() {
+            return Ok(false);
+        }
+        let host = owner
+            .native_host()
+            .ok_or("host MIDI requires a native host")?;
+        let authorized = || !owner.is_closed();
+        self.host_midi.refresh(&host, &authorized, &[])?;
+        Ok(true)
+    }
+
+    /// 按 clip id 取非 ARA 的宿主 MIDI target。
+    pub(crate) fn host_midi_target(&self, clip_id: &str) -> Option<crate::host::HostMidiTarget> {
+        self.host_midi.find(clip_id)
+    }
+
+    /// 非 ARA 工作区里的轨道写目标。
+    pub(crate) fn host_midi_track_target(
+        &self,
+        track_id: &str,
+    ) -> Option<crate::host::HostTrackTarget> {
+        let bare = track_id
+            .strip_prefix(&self.namespace)
+            .unwrap_or(track_id);
+        self.host_midi.track_target(bare)
+    }
+
+    /// 当前非 ARA 工作区里的一条快照（空 take 也返回 `Some`）。
+    pub(crate) fn host_midi_snapshot(
+        &self,
+        clip_id: &str,
+    ) -> Option<Arc<crate::host::reaper::MidiTakeSnapshot>> {
+        self.host_midi.snapshot(clip_id)
+    }
+
     /// 时间线上是否有**可保存的用户内容**（不要求 `is_loaded`）。
     ///
     /// 【为什么不能只看 `is_loaded`】`setState` 恢复后、actor 第一次加载前，时间线

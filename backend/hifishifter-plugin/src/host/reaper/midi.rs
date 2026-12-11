@@ -6,10 +6,9 @@
 use super::midi_time::HostMidiTimeMap;
 use super::{checked, NativeHost};
 use crate::host::geometry::HostClipGeometry;
+use hifishifter_kernel::midi_event_table::{expression_message, MidiEvent, MidiEventTable};
 use hifishifter_kernel::midi_import::MidiNoteEvent;
-use hifishifter_kernel::midi_take::{
-    ExpressionRoundTrip, MidiExpressionEvent, MidiExpressionKind, MidiTakeData,
-};
+use hifishifter_kernel::midi_take::{ExpressionRoundTrip, MidiTakeData};
 use std::ffi::{c_char, c_void};
 use std::sync::Arc;
 
@@ -84,18 +83,18 @@ fn build_midi_snapshot(
 /// 【纯函数，不碰宿主 API】判据只看内容：`encode_events` 不编码 sys_ex / meta，
 /// 因此只要表里存在这两类事件，写回就是有损的。放在这里（而不是命令层）是为了
 /// 能脱离宿主单测 —— 与 `build_midi_snapshot` 同一条理由。
-pub(crate) fn expression_round_trip(data: &MidiTakeData) -> ExpressionRoundTrip {
-    let lossy = data.expression.iter().any(|event| {
-        matches!(
-            event.kind,
-            MidiExpressionKind::SysEx { .. } | MidiExpressionKind::Meta { .. }
-        )
-    });
-    if lossy {
-        ExpressionRoundTrip::NotesAndControllersOnly
-    } else {
-        ExpressionRoundTrip::Full
-    }
+pub(crate) fn expression_round_trip(_data: &MidiTakeData) -> ExpressionRoundTrip {
+    // 事件表写回是**字节级**的：SysEx / Meta / 未知状态都经 `Raw` 原样保留，
+    // 不再有“只能写音符和控制器”的降级。保留这个函数是协议边界：前端仍然读
+    // 同一个能力位，但答案现在是诚实的 Full。
+    ExpressionRoundTrip::Full
+}
+
+/// 一次写回的附加事实。
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MidiWriteOutcome {
+    /// 空内容先写 0 字节，宿主丢掉 MIDI 身份后才写 12 字节 all-notes-off。
+    pub used_empty_fallback: bool,
 }
 
 pub(super) struct MidiApi {
@@ -166,7 +165,7 @@ impl NativeHost {
         // 新建 item 的时基是 creation 的初始条件：源域与工程域同起点、速率 1。
         let map = HostMidiTimeMap::for_new_item(start_sec);
         let events = encode_events(data, &map, api, take, authorized)?;
-        apply_event_table(api, take, &events, authorized)?;
+        let _ = apply_event_table(api, take, &events, authorized)?;
         let write = self
             .write
             .as_ref()
@@ -188,14 +187,13 @@ impl NativeHost {
     }
 
     /// 覆盖一条已有 take 的 MIDI 数据；调用方负责 undo block 与后续清单刷新。
-    #[allow(dead_code)]
     pub(super) fn write_midi_take(
         &self,
         take: *mut c_void,
         geometry: &HostClipGeometry,
         data: &MidiTakeData,
         authorized: &impl Fn() -> bool,
-    ) -> Result<(), String> {
+    ) -> Result<MidiWriteOutcome, String> {
         if std::thread::current().id() != self.thread {
             return self.on_host(|| self.write_midi_take(take, geometry, data, authorized))?;
         }
@@ -208,34 +206,68 @@ impl NativeHost {
 
 /// 写入事件表、排序、并核对"这条 take 仍然是 MIDI take"。
 ///
-/// # 为什么三步必须绑在一起
+/// # 顺序为什么是 0 字节优先
 ///
-/// `MIDI_SetAllEvts` 接受一份事件表之后，take 的源类型由**内容**决定。旧实现
-/// 在内容为空时传 0 字节，宿主把源丢掉：写回"成功"，但随后的读回
-/// `TakeIsMidi` 为 false —— 前端把它拍成"MIDI 编辑失败"，重开工程则按音频占位
-/// 渲染（"正在等待宿主完成音频分配"）。空内容现在写一条 all-notes-off
-/// （非空 buffer），但身份仍必须**当场**核对，而不是等下一次读回才发现。
-///
-/// 抽成函数是为了让这条顺序可以脱离 `NativeHost` 单测：三个宿主调用都是
-/// `MidiApi` 里的函数指针，假宿主接得住。
+/// 空内容写 0 字节才是真正的空表。旧实现为了"保住 MIDI 身份"无条件追加一条
+/// CC123，结果每个 take 都多出一条用户没有写过的控制器事件。现在只有宿主真的
+/// 丢掉 MIDI 身份时才写 12 字节兜底；兜底本身也会被读回核对。
 fn apply_event_table(
     api: &MidiApi,
     take: *mut c_void,
     events: &[u8],
     authorized: &impl Fn() -> bool,
-) -> Result<(), String> {
+) -> Result<MidiWriteOutcome, String> {
     let set_all = api.set_all.ok_or("host MIDI write unavailable")?;
     let sort = api.sort.ok_or("host MIDI sort unavailable")?;
-    if !checked(authorized, || unsafe {
+    let mut used_empty_fallback = false;
+    let mut accepted = checked(authorized, || unsafe {
         set_all(take, events.as_ptr().cast(), events.len() as i32)
-    })? {
+    })?;
+    if !accepted && events.is_empty() {
+        let fallback = all_notes_off_table();
+        accepted = checked(authorized, || unsafe {
+            set_all(take, fallback.as_ptr().cast(), fallback.len() as i32)
+        })?;
+        used_empty_fallback = true;
+    }
+    if !accepted {
         return Err("REAPER rejected MIDI event write".into());
     }
     checked(authorized, || unsafe { sort(take) })?;
-    if !checked(authorized, || unsafe { (api.take_is_midi)(take) }).unwrap_or(false) {
-        return Err("midi_take_lost_after_empty_write".into());
+    if checked(authorized, || unsafe { (api.take_is_midi)(take) }).unwrap_or(false) {
+        return Ok(MidiWriteOutcome { used_empty_fallback });
     }
-    Ok(())
+    if events.is_empty() && !used_empty_fallback {
+        let fallback = all_notes_off_table();
+        if checked(authorized, || unsafe {
+            set_all(take, fallback.as_ptr().cast(), fallback.len() as i32)
+        })? {
+            checked(authorized, || unsafe { sort(take) })?;
+            if checked(authorized, || unsafe { (api.take_is_midi)(take) }).unwrap_or(false) {
+                log::warn!(
+                    "[midi] empty take lost its MIDI identity; kept it alive with the 12-byte fallback"
+                );
+                return Ok(MidiWriteOutcome {
+                    used_empty_fallback: true,
+                });
+            }
+        }
+    }
+    Err(if events.is_empty() {
+        "midi_take_lost_after_empty_write".into()
+    } else {
+        "midi_take_lost_after_write".into()
+    })
+}
+
+/// 12 字节的最小合法事件表：tick 0 的 all-notes-off。
+fn all_notes_off_table() -> Vec<u8> {
+    let mut out = Vec::with_capacity(12);
+    out.extend_from_slice(&0i32.to_le_bytes());
+    out.push(0);
+    out.extend_from_slice(&3i32.to_le_bytes());
+    out.extend_from_slice(&[0xB0, 123, 0]);
+    out
 }
 
 /// 把一条 take 的内容编码成 `MIDI_SetAllEvts` 的事件表。
@@ -252,82 +284,42 @@ fn encode_events(
     let ppq = api
         .ppq_from_proj_time
         .ok_or("host MIDI time conversion unavailable")?;
-    let mut events: Vec<(f64, Vec<u8>)> = Vec::new();
+    let mut events = Vec::new();
+    let tick_for = |time_sec: f64| -> i64 {
+        let project = map.project_sec(time_sec);
+        let absolute = checked(authorized, || unsafe { ppq(take, project) }).unwrap_or(0.0);
+        absolute.round().max(0.0) as i64
+    };
     for note in &data.notes {
-        if note.muted || note.velocity == 0 || note.end_sec <= note.start_sec {
+        if note.velocity == 0 || note.end_sec <= note.start_sec {
             continue;
         }
         let channel = note.channel.min(15);
         let key = note.note.round().clamp(0.0, 127.0) as u8;
-        let on = vec![0x90 | channel, key, note.velocity.min(127)];
-        let off = vec![0x80 | channel, key, note.release_velocity.min(127)];
-        events.push((note.start_sec, on));
-        events.push((note.end_sec, off));
+        // mute 是 flags bit 2。静音音符必须留在事件表里，否则用户取消静音时
+        // 就再也找不到它了。
+        let flags = if note.muted { 2 } else { 0 };
+        events.push(MidiEvent::new(
+            tick_for(note.start_sec),
+            flags,
+            vec![0x90 | channel, key, note.velocity.min(127)],
+        ));
+        events.push(MidiEvent::new(
+            tick_for(note.end_sec),
+            flags,
+            vec![0x80 | channel, key, note.release_velocity.min(127)],
+        ));
     }
     for event in &data.expression {
-        let message = match &event.kind {
-            MidiExpressionKind::ControlChange {
-                channel,
-                controller,
-                value,
-            } => Some(vec![
-                0xB0 | channel.min(&15),
-                *controller & 0x7F,
-                *value & 0x7F,
-            ]),
-            MidiExpressionKind::PitchBend { channel, value } => {
-                let raw = (*value as i32 + 8192).clamp(0, 16383) as u16;
-                Some(vec![
-                    0xE0 | channel.min(&15),
-                    (raw & 0x7F) as u8,
-                    ((raw >> 7) & 0x7F) as u8,
-                ])
-            }
-            MidiExpressionKind::ProgramChange { channel, program } => {
-                Some(vec![0xC0 | channel.min(&15), *program & 0x7F])
-            }
-            MidiExpressionKind::ChannelAftertouch { channel, value } => {
-                Some(vec![0xD0 | channel.min(&15), *value & 0x7F])
-            }
-            MidiExpressionKind::PolyAftertouch {
-                channel,
-                key,
-                value,
-            } => Some(vec![0xA0 | channel.min(&15), *key & 0x7F, *value & 0x7F]),
-            _ => None,
+        let Some(message) = expression_message(&event.kind) else {
+            continue;
         };
-        if let Some(message) = message {
-            events.push((event.time_sec, message));
+        if message.is_empty() {
+            continue;
         }
+        events.push(MidiEvent::new(tick_for(event.time_sec), 0, message));
     }
-    // 【空内容也要写】此前这里直接返回 0 字节，而 `MIDI_SetAllEvts(take, ptr, 0)`
-    // 在宿主上不是"写入空表"，是"这份源没有内容"：take 随后失去 MIDI 身份，
-    // 用户删光音符之后既报"MIDI 编辑失败"，重开工程又落进音频占位分支。
-    // 非空但合法的最小事件表是**一条 all-notes-off**（12 字节）—— 见尾部追加。
-    events.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut out = Vec::new();
-    let mut previous_ticks = 0i64;
-    for (time_sec, message) in events {
-        let project = map.project_sec(time_sec);
-        // 【不再乘一个硬编码的 PPQ 常量】`MIDI_PPQFromProjTime` 返回的**就是**这条
-        // take 的 tick。旧实现再乘一个"REAPER 新建 MIDI item 的默认 PPQ"字面量，
-        // 于是导入的 480 PPQ 文件每改一次音符，整条 take 被放大同样倍数
-        // （240 tick → 230,400 tick = 240 秒）。
-        let absolute = checked(authorized, || unsafe { ppq(take, project) }).unwrap_or(0.0);
-        let ticks = absolute.round().max(0.0) as i64;
-        let delta = (ticks - previous_ticks).max(0) as i32;
-        previous_ticks = ticks;
-        out.extend_from_slice(&delta.to_le_bytes());
-        out.push(0);
-        out.extend_from_slice(&(message.len() as i32).to_le_bytes());
-        out.extend_from_slice(&message);
-    }
-    // 补一条 all-notes-off，避免宿主把最后一个音符挂死。
-    out.extend_from_slice(&0i32.to_le_bytes());
-    out.push(0);
-    out.extend_from_slice(&3i32.to_le_bytes());
-    out.extend_from_slice(&[0xB0, 123, 0]);
-    Ok(out)
+    MidiEventTable::new(events).encode()
 }
 
 fn item_guid(
@@ -381,130 +373,71 @@ impl NativeHost {
         }
         // 读路径与写路径共用同一个时基类型：一个 take 只有一套换算。
         let map = HostMidiTimeMap::for_take(geometry);
-        let mut notes_budget = 0i32;
-        let mut cc_budget = 0i32;
-        let mut text_budget = 0i32;
-        if !checked(authorized, || unsafe {
-            (api.count)(take, &mut notes_budget, &mut cc_budget, &mut text_budget)
-        })
-        .unwrap_or(false)
-        {
-            // 【不再返回 None】"宿主说它是 MIDI、但数不出事件"是**读取失败**，
-            // 不是"不是 MIDI"。压成 None 会让上游拿上一轮内容补位（见函数头注）。
-            return Err("host MIDI event count unavailable".into());
-        }
-        if !(0..=500_000).contains(&notes_budget) {
-            return Err(format!(
-                "host MIDI event budget exceeded: {notes_budget} notes"
-            ));
-        }
-        let mut notes = Vec::with_capacity(notes_budget as usize);
-        let mut diagnostics = Vec::new();
-        for index in 0..notes_budget {
-            let mut selected = false;
-            let mut muted = false;
-            let mut start_ppq = 0.0;
-            let mut end_ppq = 0.0;
-            let mut channel = 0i32;
-            let mut pitch = 0i32;
-            let mut velocity = 0i32;
-            let ok = checked(authorized, || unsafe {
-                (api.get_note)(
-                    take,
-                    index,
-                    &mut selected,
-                    &mut muted,
-                    &mut start_ppq,
-                    &mut end_ppq,
-                    &mut channel,
-                    &mut pitch,
-                    &mut velocity,
-                )
+        let tick_to_sec = |tick: i64| -> Option<f64> {
+            let project = checked(authorized, || unsafe {
+                (api.proj_time_from_ppq)(take, tick as f64)
             })
-            .unwrap_or(false);
-            if !ok {
-                diagnostics.push(format!("note {index} unreadable"));
-                continue;
-            }
-            let project_start = checked(authorized, || unsafe {
-                (api.proj_time_from_ppq)(take, start_ppq)
-            })
-            .unwrap_or(0.0);
-            let project_end = checked(authorized, || unsafe {
-                (api.proj_time_from_ppq)(take, end_ppq)
-            })
-            .unwrap_or(project_start);
-            let start_sec = map.source_sec(project_start);
-            let end_sec = map.source_sec(project_end);
-            if end_sec <= start_sec || !start_sec.is_finite() || !end_sec.is_finite() {
-                continue;
-            }
-            notes.push(MidiNoteEvent {
-                start_sec,
-                end_sec,
-                note: pitch.clamp(0, 127) as f32,
-                velocity: velocity.clamp(0, 127) as u8,
-                channel: channel.clamp(0, 15) as u8,
-                muted,
-                release_velocity: 0,
-            });
-        }
-        let mut expression = Vec::new();
-        if let Some(buf) = read_all_events(api, take, authorized) {
-            expression = parse_expression(&buf, &map, api, take, authorized);
-        }
-        // 【空 MIDI take 也是 MIDI take】此前这里把"没有音符"当成"不是 MIDI"，
-        // 于是用户刚建的空 MIDI item 拿不到快照 ⇒ clip 上没有 MIDI 内容 ⇒ 界面按
-        // **音频占位**渲染，永远挂着"正在等待宿主完成音频分配"。宿主已经明确回答
-        // `TakeIsMidi` 了，空内容只是一条还没有音符的 MIDI take。
-        //
-        // 【为什么这里不再有 `notes:N:M` 兜底令牌】那串东西既不是内容哈希（两个不同
-        // 的空 take 会得到同一个令牌），也不是宿主令牌（宿主根本不知道它）。它唯一的
-        // 作用是让"没有令牌"看起来像"有令牌"，从而把上面那类缺陷藏起来。
-        let host_token = read_hash(api, take, authorized);
-        if !diagnostics.is_empty() {
-            log::debug!("[midi] host take diagnostics: {:?}", diagnostics);
-        }
-        let data = MidiTakeData {
-            pitch_source: hifishifter_kernel::midi_take::PitchSourceState::default(),
-            legacy_role: None,
-            legacy_pitch_reference: None,
-            notes,
-            expression,
-            // 【源总长可能是 0】REAPER 对 MIDI source 常常报 0（它不是采样文件）。
-            // 0 会让"内容长度"退化成 0 ⇒ Loop 周期未知、裁剪窗口无意义。此时用
-            // item 消费的源域长度（时长 × 速率）兜底 —— 那是这段内容真实覆盖的范围。
-            length_sec: geometry
-                .source_length_sec
-                .filter(|length| length.is_finite() && *length > 0.0)
-                .unwrap_or_else(|| {
-                    geometry.duration_sec * geometry.play_rate_signed.abs().max(1e-6)
-                })
-                .max(0.0),
-            source_bpm: 0.0,
-            ticks_per_beat: 0,
-            pitch_bend_ranges: hifishifter_kernel::midi_take::default_pitch_bend_ranges(),
-            tempo_map: Vec::new(),
-            time_signatures: Vec::new(),
-            key_signatures: Vec::new(),
-            name: String::new(),
-            source_path: String::new(),
-            content_hash: String::new(),
-            preview: Default::default(),
+            .ok()?;
+            let source = map.source_sec(project);
+            (source.is_finite() && source >= 0.0).then_some(source)
         };
+        /*
+         * 【事件表是唯一权威】`MIDI_CountEvts` 在 REAPER 的插件上下文里对空
+         * take 会返回 false，而同一 take 在 ReaScript 里返回 true/n=0。拿它当
+         * “空/非空”的判据，就会把“空”读成“坏”。这里先读事件表；只有事件表
+         * 读不出来时才用 count 做交叉校验。
+         */
+        let data = match read_all_events(api, take, authorized) {
+            Ok(bytes) => {
+                let table = MidiEventTable::decode(&bytes)?;
+                midi_take_data(
+                    table.notes(tick_to_sec),
+                    table.expression(tick_to_sec),
+                    geometry,
+                )
+            }
+            Err(event_error) => {
+                let mut notes_budget = 0i32;
+                let mut cc_budget = 0i32;
+                let mut text_budget = 0i32;
+                let count_ok = checked(authorized, || unsafe {
+                    (api.count)(take, &mut notes_budget, &mut cc_budget, &mut text_budget)
+                })
+                .unwrap_or(false);
+                if !count_ok {
+                    return Err("host MIDI events unavailable".into());
+                }
+                if notes_budget == 0 && cc_budget == 0 && text_budget == 0 {
+                    log::debug!(
+                        "[midi] event table unavailable ({event_error}); count says empty, treating as empty"
+                    );
+                    midi_take_data(Vec::new(), Vec::new(), geometry)
+                } else {
+                    log::debug!(
+                        "[midi] event table unavailable ({event_error}); falling back to MIDI_GetNote"
+                    );
+                    midi_take_data(
+                        read_notes_from_count(api, take, &map, notes_budget, authorized)?,
+                        Vec::new(),
+                        geometry,
+                    )
+                }
+            }
+        };
+        let host_token = read_hash(api, take, authorized);
         Ok(Some(build_midi_snapshot(data, host_token)))
     }
 
     /// 是否有 MIDI 读取能力。
-    pub(super) fn can_read_midi(&self) -> bool {
+    pub(crate) fn can_read_midi(&self) -> bool {
         self.midi.as_ref().is_some_and(MidiApi::has_read)
     }
 
-    pub(super) fn can_create_midi(&self) -> bool {
+    pub(crate) fn can_create_midi(&self) -> bool {
         self.midi.as_ref().is_some_and(MidiApi::has_create)
     }
 
-    pub(super) fn can_write_midi(&self) -> bool {
+    pub(crate) fn can_write_midi(&self) -> bool {
         self.midi.as_ref().is_some_and(MidiApi::has_write)
     }
 
@@ -543,100 +476,133 @@ fn read_all_events(
     api: &MidiApi,
     take: *mut c_void,
     authorized: &impl Fn() -> bool,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, String> {
     let get = api.get_all;
     let mut size = 0i32;
-    let _ = checked(authorized, || unsafe {
+    if !checked(authorized, || unsafe {
         get(take, std::ptr::null_mut(), &mut size)
-    });
+    })? {
+        return Err("host MIDI event table unavailable".into());
+    }
     if !(0..=16 * 1024 * 1024).contains(&size) {
-        return None;
+        return Err(format!("host MIDI event table size {size} is out of range"));
     }
     let mut buf = vec![0u8; size.max(1) as usize];
-    let ok = checked(authorized, || unsafe {
-        get(take, buf.as_mut_ptr().cast(), &mut size)
-    })
-    .unwrap_or(false);
-    if !ok {
-        return None;
+    let mut written = size;
+    if !checked(authorized, || unsafe {
+        get(take, buf.as_mut_ptr().cast(), &mut written)
+    })? {
+        return Err("host MIDI event table read failed".into());
     }
-    buf.truncate(size.max(0) as usize);
-    Some(buf)
+    if written < 0 || written as usize > buf.len() {
+        return Err(format!("host MIDI event table wrote {written} bytes"));
+    }
+    buf.truncate(written as usize);
+    Ok(buf)
 }
 
-/// 解析 `MIDI_GetAllEvts` 的事件表。
-///
-/// 【tick 的单位】事件表里的 offset 已经是**这条 take 自己的 tick**；
-/// 转换回工程时间只需要 `MIDI_GetProjTimeFromPPQPos`，**不得再除以任何常量**。
-/// 旧实现除了一个硬编码的 PPQ 字面量，于是导入的 480 PPQ take 上每一条控制器
-/// 事件都被折算到双倍的源时间上（画在 0.5 秒的弯音出现在 1 秒）。
-fn parse_expression(
-    buf: &[u8],
-    map: &HostMidiTimeMap,
+/// 从 `MIDI_GetNote` 读取音符。只在事件表读不出来时作为交叉校验路径。
+fn read_notes_from_count(
     api: &MidiApi,
     take: *mut c_void,
+    map: &HostMidiTimeMap,
+    notes_budget: i32,
     authorized: &impl Fn() -> bool,
-) -> Vec<MidiExpressionEvent> {
-    let mut out = Vec::new();
-    let mut offset = 0usize;
-    let mut abs_tick = 0i64;
-    while offset + 9 <= buf.len() {
-        let delta = i32::from_le_bytes(buf[offset..offset + 4].try_into().unwrap_or([0; 4]));
-        let _flags = buf[offset + 4];
-        let len = i32::from_le_bytes(buf[offset + 5..offset + 9].try_into().unwrap_or([0; 4]));
-        if len < 0 || offset + 9 + len as usize > buf.len() {
-            break;
-        }
-        abs_tick += i64::from(delta.max(0));
-        let msg = &buf[offset + 9..offset + 9 + len as usize];
-        offset += 9 + len as usize;
-        if msg.is_empty() {
+) -> Result<Vec<MidiNoteEvent>, String> {
+    if !(0..=500_000).contains(&notes_budget) {
+        return Err(format!(
+            "host MIDI event budget exceeded: {notes_budget} notes"
+        ));
+    }
+    let mut notes = Vec::with_capacity(notes_budget as usize);
+    let mut diagnostics = Vec::new();
+    for index in 0..notes_budget {
+        let mut selected = false;
+        let mut muted = false;
+        let mut start_ppq = 0.0;
+        let mut end_ppq = 0.0;
+        let mut channel = 0i32;
+        let mut pitch = 0i32;
+        let mut velocity = 0i32;
+        let ok = checked(authorized, || unsafe {
+            (api.get_note)(
+                take,
+                index,
+                &mut selected,
+                &mut muted,
+                &mut start_ppq,
+                &mut end_ppq,
+                &mut channel,
+                &mut pitch,
+                &mut velocity,
+            )
+        })
+        .unwrap_or(false);
+        if !ok {
+            diagnostics.push(format!("note {index} unreadable"));
             continue;
         }
-        let status = msg[0] & 0xF0;
-        let channel = msg[0] & 0x0F;
-        if matches!(status, 0x80 | 0x90 | 0xA0 | 0xB0 | 0xE0) && msg.len() >= 3 {
-            let data1 = msg[1] & 0x7F;
-            let data2 = msg[2] & 0x7F;
-            let project = checked(authorized, || unsafe {
-                (api.proj_time_from_ppq)(take, abs_tick as f64)
-            })
-            .unwrap_or(f64::NAN);
-            if !project.is_finite() {
-                continue;
-            }
-            let time_sec = map.source_sec(project);
-            let kind = match status {
-                0xB0 => Some(MidiExpressionKind::ControlChange {
-                    channel,
-                    controller: data1,
-                    value: data2,
-                }),
-                0xE0 => Some(MidiExpressionKind::PitchBend {
-                    channel,
-                    value: (((data2 as i16) << 7) | data1 as i16) - 8192,
-                }),
-                0xA0 => Some(MidiExpressionKind::PolyAftertouch {
-                    channel,
-                    key: data1,
-                    value: data2,
-                }),
-                0xD0 => Some(MidiExpressionKind::ChannelAftertouch {
-                    channel,
-                    value: data1,
-                }),
-                0xC0 => Some(MidiExpressionKind::ProgramChange {
-                    channel,
-                    program: data1,
-                }),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                out.push(MidiExpressionEvent { time_sec, kind });
-            }
+        let project_start = checked(authorized, || unsafe {
+            (api.proj_time_from_ppq)(take, start_ppq)
+        })
+        .unwrap_or(0.0);
+        let project_end = checked(authorized, || unsafe {
+            (api.proj_time_from_ppq)(take, end_ppq)
+        })
+        .unwrap_or(project_start);
+        let start_sec = map.source_sec(project_start);
+        let end_sec = map.source_sec(project_end);
+        if end_sec <= start_sec || !start_sec.is_finite() || !end_sec.is_finite() {
+            continue;
         }
+        notes.push(MidiNoteEvent {
+            start_sec,
+            end_sec,
+            note: pitch.clamp(0, 127) as f32,
+            velocity: velocity.clamp(0, 127) as u8,
+            channel: channel.clamp(0, 15) as u8,
+            muted,
+            release_velocity: 0,
+        });
     }
-    out
+    if !diagnostics.is_empty() {
+        log::debug!("[midi] host take diagnostics: {:?}", diagnostics);
+    }
+    Ok(notes)
+}
+
+fn midi_take_data(
+    notes: Vec<MidiNoteEvent>,
+    expression: Vec<hifishifter_kernel::midi_take::MidiExpressionEvent>,
+    geometry: &HostClipGeometry,
+) -> MidiTakeData {
+    MidiTakeData {
+        pitch_source: hifishifter_kernel::midi_take::PitchSourceState::default(),
+        legacy_role: None,
+        legacy_pitch_reference: None,
+        notes,
+        expression,
+        // 【源总长可能是 0】REAPER 对 MIDI source 常常报 0（它不是采样文件）。
+        // 0 会让"内容长度"退化成 0 ⇒ Loop 周期未知、裁剪窗口无意义。此时用
+        // item 消费的源域长度（时长 × 速率）兜底 —— 那是这段内容真实覆盖的范围。
+        length_sec: geometry
+            .source_length_sec
+            .filter(|length| length.is_finite() && *length > 0.0)
+            .unwrap_or_else(|| {
+                geometry.duration_sec * geometry.play_rate_signed.abs().max(1e-6)
+            })
+            .max(0.0),
+        source_bpm: 0.0,
+        ticks_per_beat: 0,
+        pitch_bend_ranges: hifishifter_kernel::midi_take::default_pitch_bend_ranges(),
+        tempo_map: Vec::new(),
+        time_signatures: Vec::new(),
+        key_signatures: Vec::new(),
+        name: String::new(),
+        source_path: String::new(),
+        content_hash: String::new(),
+        preview: Default::default(),
+    }
 }
 
 #[cfg(test)]
@@ -740,9 +706,9 @@ mod snapshot_tests {
         assert_eq!(expression_round_trip(&data), ExpressionRoundTrip::Full);
     }
 
-    /// 含 sys_ex / meta 的 take：写回会丢事件，控制器行必须只读。
+    /// 含 SysEx / Meta 的 take：事件表按原始字节保存，写回仍然无损。
     #[test]
-    fn sysex_or_meta_makes_the_round_trip_partial() {
+    fn sysex_or_meta_round_trips_fully() {
         let mut with_sysex = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
         with_sysex.expression.push(MidiExpressionEvent {
             time_sec: 0.25,
@@ -750,10 +716,7 @@ mod snapshot_tests {
                 data: vec![0x7e, 0x7f],
             },
         });
-        assert_eq!(
-            expression_round_trip(&with_sysex),
-            ExpressionRoundTrip::NotesAndControllersOnly
-        );
+        assert_eq!(expression_round_trip(&with_sysex), ExpressionRoundTrip::Full);
 
         let mut with_meta = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
         with_meta.expression.push(MidiExpressionEvent {
@@ -763,10 +726,7 @@ mod snapshot_tests {
                 data: b"title".to_vec(),
             },
         });
-        assert_eq!(
-            expression_round_trip(&with_meta),
-            ExpressionRoundTrip::NotesAndControllersOnly
-        );
+        assert_eq!(expression_round_trip(&with_meta), ExpressionRoundTrip::Full);
     }
 }
 
@@ -915,29 +875,26 @@ mod encode_tests {
         }
     }
 
-    /// **E1**：空内容写一条 all-notes-off，绝不写 0 字节。
+    /// **E1**：空内容先写 0 字节；宿主拒绝时才退回 12 字节兜底。
     #[test]
-    fn an_empty_take_writes_one_all_notes_off() {
+    fn an_empty_take_prefers_zero_bytes_and_falls_back() {
         let data = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
         let map = HostMidiTimeMap::for_new_item(0.0);
         let events = encode_events(&data, &map, &api(), std::ptr::null_mut(), &|| true).unwrap();
-        assert_eq!(events.len(), 12, "12 字节 = 9 字节头 + 3 字节消息");
-        let decoded = decode(&events);
-        assert_eq!(decoded.len(), 1);
-        assert_eq!(decoded[0].0, 0, "all-notes-off 落在 tick 0");
-        assert_eq!(decoded[0].1, vec![0xB0, 123, 0]);
+        assert!(events.is_empty(), "空内容必须编码成 0 字节");
+        let outcome = apply_event_table(&api(), std::ptr::null_mut(), &events, &|| true).unwrap();
+        assert!(outcome.used_empty_fallback, "假宿主拒绝 0 字节，应退回兜底");
+        assert_eq!(WRITTEN.with(|cell| cell.borrow().len()), 12);
     }
 
     /// **E2 的前半**：空内容写回之后，假宿主仍然认这条 take 是 MIDI take。
-    ///
-    /// 【回归】旧实现在 `events.is_empty()` 时直接返回 0 字节，假宿主的
-    /// `set_all` 随即返回 false —— 与 `test.3` 的真机表现一致。
     #[test]
     fn an_empty_take_passes_the_write_and_keeps_its_identity() {
         let data = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
         let map = HostMidiTimeMap::for_new_item(0.0);
         let events = encode_events(&data, &map, &api(), std::ptr::null_mut(), &|| true).unwrap();
-        apply_event_table(&api(), std::ptr::null_mut(), &events, &|| true).unwrap();
+        let outcome = apply_event_table(&api(), std::ptr::null_mut(), &events, &|| true).unwrap();
+        assert!(outcome.used_empty_fallback);
         assert_eq!(WRITTEN.with(|cell| cell.borrow().len()), 12);
     }
 
@@ -947,7 +904,7 @@ mod encode_tests {
     /// 一句"MIDI 编辑失败"让用户无法判断该重试还是该重开工程。
     #[test]
     fn a_lost_midi_take_is_reported_as_such() {
-        let events = vec![0u8; 12];
+        let events = Vec::new();
         let error = apply_event_table(
             &api_with(take_is_not_midi),
             std::ptr::null_mut(),
@@ -958,31 +915,29 @@ mod encode_tests {
         assert_eq!(error, "midi_take_lost_after_empty_write");
     }
 
-    /// 0 字节的表永远不被发出去：任何内容都至少产出一条事件。
+    /// 空表是合法内容；mute 是 flags，不是删除。
     #[test]
-    fn the_event_table_is_never_empty() {
+    fn an_empty_table_is_valid_and_mute_keeps_the_note() {
+        let map = HostMidiTimeMap::for_new_item(0.0);
+        let empty = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
+        let events = encode_events(&empty, &map, &api(), std::ptr::null_mut(), &|| true).unwrap();
+        assert!(events.is_empty());
+
         let mut muted = MidiTakeData::new_midi_take(vec![note(0.0, 1.0)], 4.0, "x".into());
         muted.notes[0].muted = true;
-        let mut silent = MidiTakeData::new_midi_take(vec![note(0.0, 1.0)], 4.0, "x".into());
-        silent.notes[0].velocity = 0;
-        // 【为什么直接 push】`new_midi_take` 会先 normalize，把 end <= start 的音符
-        // 丢掉；这里要证明的正是"编码器对坏内容也不产 0 字节"。
-        let mut inverted = MidiTakeData::new_midi_take(Vec::new(), 4.0, "x".into());
-        inverted.notes.push(note(1.0, 0.5));
-        let map = HostMidiTimeMap::for_new_item(0.0);
-        for data in [muted, silent, inverted] {
-            let events =
-                encode_events(&data, &map, &api(), std::ptr::null_mut(), &|| true).unwrap();
-            assert!(!events.is_empty());
-            assert_eq!(decode(&events).len(), 1, "只剩 all-notes-off");
-        }
+        let events = encode_events(&muted, &map, &api(), std::ptr::null_mut(), &|| true).unwrap();
+        let decoded = decode(&events);
+        assert_eq!(decoded.len(), 2, "mute 只改 flags，音符仍在");
+        assert_eq!(decoded[0].1[0], 0x90);
+        assert_eq!(decoded[1].1[0], 0x80);
     }
 
-    /// 假宿主也会拒绝 0 字节：把 E1 的因果链钉在测试里。
+    /// 假宿主也会拒绝 0 字节：空内容走兜底，而不是把失败推给用户。
     #[test]
     fn the_fake_host_rejects_an_empty_write() {
-        let error = apply_event_table(&api(), std::ptr::null_mut(), &[], &|| true).unwrap_err();
-        assert_eq!(error, "REAPER rejected MIDI event write");
+        let outcome = apply_event_table(&api(), std::ptr::null_mut(), &[], &|| true).unwrap();
+        assert!(outcome.used_empty_fallback);
+        assert_eq!(WRITTEN.with(|cell| cell.borrow().len()), 12);
     }
 
     /// 音符按**源域**时间落到 take 自己的 tick 上。
@@ -995,7 +950,7 @@ mod encode_tests {
         let map = HostMidiTimeMap::for_new_item(0.0);
         let events = encode_events(&data, &map, &api(), std::ptr::null_mut(), &|| true).unwrap();
         let decoded = decode(&events);
-        assert_eq!(decoded.len(), 3, "note-on / note-off / all-notes-off");
+        assert_eq!(decoded.len(), 2, "note-on / note-off（不再追加 CC123）");
         assert_eq!(decoded[0].0, (0.25 * ticks_per_sec()).round() as i64);
         assert_eq!(decoded[1].0, (0.5 * ticks_per_sec()).round() as i64);
         assert_eq!(decoded[0].1[0], 0x90, "note-on");

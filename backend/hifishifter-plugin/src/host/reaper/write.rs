@@ -90,8 +90,12 @@ impl HostClipTarget {
         authorized: &impl Fn() -> bool,
     ) -> Result<(), String> {
         self.verify(authorized)?;
-        self.host
+        let outcome = self
+            .host
             .write_midi_take(self.take as *mut c_void, &self.geometry, data, authorized)?;
+        if outcome.used_empty_fallback {
+            log::debug!("[midi] empty take kept alive with the all-notes-off fallback");
+        }
         /*
          * 【item 长度跟随内容，但只增不减】take 的 `length_sec` 是**源域**内容长度，
          * item 的 `D_LENGTH` 是**工程域**播放长度，两者相差一个播放速率。把音符画到
