@@ -239,12 +239,25 @@ pub(super) fn unique_geometry_for_region(
     best.map(|(candidate, _, _)| candidate.clone())
 }
 
+/// 渲染缓存键：这五个分量全都变才允许"跳过重算"。
+///
+/// 【为什么第四个分量是 **本实例** 的 assignment 版本，而不是文档作用域版本】
+/// ARA2 的实例数由宿主决定，且与 playback region 数成正比（REAPER 一个 region 一个
+/// 实例，单轨 52 个 item ⇒ 53 个实例）。而"某个实例的分配变了"是**实例级**事实：
+/// 用文档级计数器当分量，任何一个实例的分配抖动都会让其余 51 个实例的缓存键一起
+/// 失配 —— 它们随即各自重跑一整次神经合成，而输入一个字节都没变。现场表现为
+/// "空闲工程以 4–30 Hz 持续重渲染、日志 116 行/秒"。
+///
+/// 现在它读 [`crate::render::extension::ExtensionOwner::assignment_revision`]：只有
+/// 本实例自己的观察器会推进它。文档级变化仍然存在（`scope_revision`），但它只服务
+/// 工作区/几何/清单这些**并集语义**的读者。
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct PreparedVersion {
     pub(super) model: u64,
     pub(super) edit: u64,
     pub(super) epoch: u64,
-    pub(super) scope: u64,
+    /// 本实例 assignment 的版本（实例级，见上方说明）。
+    pub(super) assignment: u64,
     pub(super) keys: Vec<u64>,
 }
 

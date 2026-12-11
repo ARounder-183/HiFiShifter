@@ -113,6 +113,22 @@ pub struct ExtensionOwner {
     bound_once: std::sync::atomic::AtomicBool,
     assignments: Mutex<HashMap<i32, Vec<RegionKey>>>,
     sequences: Mutex<HashMap<i32, Vec<u64>>>,
+    /// **本实例** assignment 的版本：只有本实例的 assignment 观察器会推进它。
+    ///
+    /// 【为什么不能复用 `DocumentSession::scope_revision`】那个计数器是**文档级**的，
+    /// 而"这份渲染输入该不该重算"是**实例级**的问题。REAPER 会为一个 ARA 文档上的
+    /// 每个 playback region 各建一个实例；文档级计数器于是把 52 个互不相干的实例
+    /// 绑成一根绳子 —— 任何一个实例的分配抖动（宿主在一次编辑里会重发很多遍）都让
+    /// 其余实例的 `PreparedVersion` 失配，它们各自重跑一整次合成，而输入逐字节相同。
+    ///
+    /// 【为什么它同时是授权判据】`host_query_authorized` 要回答的是"我这一轮的枚举
+    /// 授权还有效吗"。旧实现比较文档级 `scope_revision`，于是**另一个实例**的分配
+    /// 变化会撤销本实例正在进行的宿主枚举 ⇒ `read_take` 全部读不出 ⇒ 清清单空表 ⇒
+    /// panic（见 `ui_inventory` 的空表守卫）。实例级的版本天然没有这条连带。
+    ///
+    /// 【为什么是原子而不是锁下字段】它在音频线程邻近的路径（`prepare` 的早退判据、
+    /// 授权检查）上被读到，而写入点只有一个（观察器），频率是"宿主重发分配"。
+    assignment_revision: AtomicU64,
     role: AtomicI32,
     roles: AtomicI32,
     /// 本实例的运行形态（[`InstanceMode`] 的 `raw()`）。

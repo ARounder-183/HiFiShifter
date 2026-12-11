@@ -1,6 +1,27 @@
 //! 宿主适配器绑定、region → item 几何求解、清单刷新与退避。
 use super::*;
 const HOST_QUERY_BUSY: &str = "host query deferred: document transaction busy";
+
+/// 一次宿主查询的**授权票据**：它冻结了「这一轮枚举是按哪一版事实开始的」。
+///
+/// 【为什么把原来的四元组变成具名结构】四个分量里有两个版本号，而它们的**作用域
+/// 不同**：`scope` 是文档级（只服务文档级缓存令牌：清单代次、几何缓存），
+/// `assignment` 是实例级（**唯一**的授权判据）。元组让「哪个是哪个」只能靠位置记 —
+/// 而那正是致命之处：旧实现把文档级的那个当授权判据，于是另一个实例的分配抖动会
+/// 撤销本实例正在进行的枚举。具名之后，这类混淆在编译期就写不出来。
+#[derive(Clone)]
+pub(super) struct HostQueryStamp {
+    pub(super) document: Arc<super::document::DocumentSession>,
+    /// 文档模型代次（`DocumentSession::revision`）。
+    pub(super) model: u64,
+    /// **文档级**作用域版本：只用于文档级缓存令牌，**不参与本实例授权**。
+    pub(super) scope: u64,
+    /// **本实例** assignment 版本：唯一的实例级授权判据。
+    pub(super) assignment: u64,
+    /// 本实例这一轮被分配的 region key（调用方用它建几何/清单）。
+    pub(super) keys: Vec<u64>,
+}
+
 impl ExtensionOwner {
     /// 登记实例的启动阶段读数（诊断时序用；VST3 外壳在组件创建时调用）。
     ///
@@ -609,10 +630,8 @@ impl ExtensionOwner {
         drop(old);
         self.host_geometry.lock_or_recover().take();
     }
-    /// 短事务冻结真实owner/document/model/scope；整个host调用链都不持内部锁。
-    pub(super) fn host_query_stamp(
-        &self,
-    ) -> Result<(Arc<super::document::DocumentSession>, u64, u64, Vec<u64>), String> {
+    /// 短事务冻结"这一轮枚举按哪一版事实开始"；整个host调用链都不持内部锁。
+    pub(super) fn host_query_stamp(&self) -> Result<HostQueryStamp, String> {
         let document = match self.editor_document() {
             Ok(document) => document,
             Err(error) => {
@@ -671,27 +690,58 @@ impl ExtensionOwner {
         };
         let model = document.revision.load(Ordering::Acquire);
         let scope = document.scope_revision.load(Ordering::Acquire);
+        let assignment = self.assignment_revision();
+        // 【先放事务再搬 document】事务守卫借着 document 的引用；先 drop 再 move
+        // 才不会同时「借用并移动」。三个版本分量已经在事务内读完，顺序不影响语义。
         drop(_transaction);
-        Ok((document, model, scope, keys))
+        Ok(HostQueryStamp {
+            document,
+            model,
+            scope,
+            assignment,
+            keys,
+        })
     }
-    pub(super) fn host_query_authorized(
-        &self,
-        stamp: &(Arc<super::document::DocumentSession>, u64, u64, Vec<u64>),
-    ) -> bool {
-        let (document, model, scope, keys) = stamp;
-        let Some(_transaction) = document.host_query_transaction() else {
+    /// 本实例的 assignment 版本（见 [`ExtensionOwner::assignment_revision`] 字段）。
+    ///
+    /// 【为什么是 `pub(crate)` 而不是 `pub(super)`】它的读者不只有扩展层：
+    /// `render::document` 的自动应用通路要在**冻结输入的同一次**记下这一版，才能让
+    /// 发布出去的快照与"已准备"的版本同代（见 `record_prepared`）。
+    pub(crate) fn assignment_revision(&self) -> u64 {
+        self.assignment_revision.load(Ordering::Acquire)
+    }
+    /// 这张票据现在还作不作数。
+    ///
+    /// # 判据只有四个原子读
+    ///
+    /// 1. 实例没关、文档还活着；
+    /// 2. 文档槽仍指向**同一份**文档（重绑会让它变成另一份）；
+    /// 3. 文档模型代次未变；
+    /// 4. **本实例**的 assignment 版本未变。
+    ///
+    /// 【为什么第 4 条从"文档作用域版本"换成"本实例 assignment 版本"】旧实现比较的是
+    /// `document.scope_revision` —— 而那是**文档级**计数器：这份文档上任何一个实例的
+    /// 分配变化都会推进它。REAPER 为每个 playback region 建一个实例，于是"实例 A 的
+    /// 分配抖动"会撤销"实例 B 正在进行的宿主枚举"（`checked()` 判成
+    /// `host query authorization revoked by reentry`）⇒ B 的 `read_take` 全部读不出
+    /// ⇒ 清单空表 ⇒ 越界 panic。这条连带是崩溃的主要触发器。
+    ///
+    /// 【为什么可以删掉 `host_assigned_regions(document)` 的比较】那条判据要取锁 +
+    /// O(n) 比较，而它要回答的事实已经被 `assignment_revision` **完整覆盖**：
+    /// `assignments` 的每一个写点（观察器的 insert、重绑与关闭时的 clear）都推进同一个
+    /// 计数器，且票据里的版本是与 `keys` 在**同一个短事务**里读出来的。枚举热路径上
+    /// 每个 item 都要问一次授权，去掉这条 O(n) 之后它退化成四次原子读。
+    pub(super) fn host_query_authorized(&self, stamp: &HostQueryStamp) -> bool {
+        let Some(_transaction) = stamp.document.host_query_transaction() else {
             return false;
         };
         !self.is_closed()
-            && document.is_alive()
+            && stamp.document.is_alive()
             && self
                 .editor_document()
-                .is_ok_and(|current| Arc::ptr_eq(&current, document))
-            && document.revision.load(Ordering::Acquire) == *model
-            && document.scope_revision.load(Ordering::Acquire) == *scope
-            && self
-                .host_assigned_regions(document)
-                .is_ok_and(|current| current == *keys)
+                .is_ok_and(|current| Arc::ptr_eq(&current, &stamp.document))
+            && stamp.document.revision.load(Ordering::Acquire) == stamp.model
+            && self.assignment_revision() == stamp.assignment
     }
     /// 本实例这一轮应当看到哪些 region —— **全仓库唯一的判据**（T1）。
     ///
@@ -814,11 +864,11 @@ impl ExtensionOwner {
         &self,
     ) -> Result<crate::host::geometry::BoundHostGeometry, GeometryFailure> {
         let stamp = self.host_query_stamp()?;
-        let [region_key] = stamp.3.as_slice() else {
+        let [region_key] = stamp.keys.as_slice() else {
             return Err("host geometry requires exactly one assigned ARA region".into());
         };
         let region = stamp
-            .0
+            .document
             .regions
             .lock_or_recover()
             .get(region_key)
@@ -853,7 +903,7 @@ impl ExtensionOwner {
         &self,
     ) -> Result<Vec<crate::host::geometry::BoundHostGeometry>, GeometryFailure> {
         let stamp = self.host_query_stamp()?;
-        if stamp.3.is_empty() {
+        if stamp.keys.is_empty() {
             return Err("no assigned ARA region".into());
         }
         let host = self.native_host().ok_or("host extension unavailable")?;
@@ -863,22 +913,27 @@ impl ExtensionOwner {
         // take FX 于是可能按几何匹配绑到**同位置的兄弟 item** 上（folder 里两条轨同一
         // 时间点各放一条很常见），后续移动/切分/淡变全部写到别的 item。
         let candidates = host
-            .ui_scope(&authorized, &stamp.0.adopted_track_ids())?
+            .ui_scope(&authorized, &stamp.document.adopted_track_ids())?
             .into_iter()
             .flat_map(|track| track.items.into_iter().map(|item| item.geometry))
             .collect::<Vec<_>>();
         let mut bound = Vec::new();
         let mut unmatched = Vec::new();
-        for key in &stamp.3 {
+        for key in &stamp.keys {
             let region = stamp
-                .0
+                .document
                 .regions
                 .lock_or_recover()
                 .get(key)
                 .cloned()
                 .ok_or("assigned ARA region unavailable")?;
             // 上一次绑定：给几何全等的候选（复制出来的安全副本等）一个稳定性偏好。
-            let preferred = stamp.0.region_items.lock_or_recover().get(key).cloned();
+            let preferred = stamp
+                .document
+                .region_items
+                .lock_or_recover()
+                .get(key)
+                .cloned();
             match unique_geometry_for_region(&region, &candidates, preferred.as_deref()) {
                 Some(geometry) => bound.push(crate::host::geometry::BoundHostGeometry {
                     region_key: *key,
@@ -901,7 +956,7 @@ impl ExtensionOwner {
         // 一次说清、且只在读数变化时输出（见 `report_binding`）。此前这里是两条无条件
         // 日志（INFO + WARN），在 folder 父轨场景下以 10Hz 重放 35 分钟共 16,769 条。
         self.report_binding(&BindingReport {
-            assigned: stamp.3.clone(),
+            assigned: stamp.keys.clone(),
             bound: bound.iter().map(|entry| entry.region_key).collect(),
             unmatched: unmatched.clone(),
             dropped: claimed.saturating_sub(bound.len()),
@@ -1044,7 +1099,9 @@ impl ExtensionOwner {
             .lock_or_recover()
             .clone()
             .ok_or("host geometry has not been sampled on model/UI thread")?;
-        if cached.model != stamp.1 || cached.scope != stamp.2 || !self.host_query_authorized(&stamp)
+        if cached.model != stamp.model
+            || cached.scope != stamp.scope
+            || !self.host_query_authorized(&stamp)
         {
             return Err("host geometry metadata superseded".into());
         }
@@ -1325,14 +1382,21 @@ impl ExtensionOwner {
                 // 一次 20 ms 的心跳拖成 200 ms（而正确性只需要"这份盖戳还有效"）。
                 let allowed = || match &stamp {
                     None => true,
-                    Some((document, revision, scope, _)) => sample_allowed(
-                        Some((*revision, *scope)),
-                        Some((
-                            document.is_alive(),
-                            document.revision.load(Ordering::Acquire),
-                            document.scope_revision.load(Ordering::Acquire),
-                        )),
-                    ),
+                    // 【两层判据各管各的作用域】`sample_allowed` 判的是**文档级**三条
+                    // （活着 / revision / scope）；本实例的 assignment 版本是本层自己的
+                    // 第 4 条。采样本身也是一次宿主调用：隐藏 getter 重入把本实例的分配
+                    // 改掉之后，这一次读数就不该再被采用。
+                    Some(stamp) => {
+                        self.assignment_revision() == stamp.assignment
+                            && sample_allowed(
+                                Some((stamp.model, stamp.scope)),
+                                Some((
+                                    stamp.document.is_alive(),
+                                    stamp.document.revision.load(Ordering::Acquire),
+                                    stamp.document.scope_revision.load(Ordering::Acquire),
+                                )),
+                            )
+                    }
                 };
                 match host.sample(allowed) {
                     Ok((position, playing)) => {
@@ -1361,12 +1425,12 @@ impl ExtensionOwner {
         // 没有成功采样过，就强制一次完整枚举（清掉采样时刻，让 `refresh_ui_inventory`
         // 跳过"令牌未变"的早退），并跳过实例级节流。
         let stale_sample = stamp
-            .0
+            .document
             .ui_inventory_sampled_at
             .lock_or_recover()
             .is_none_or(|at| at.elapsed() >= STALE_SAMPLE_GRACE);
         if stale_sample {
-            *stamp.0.ui_inventory_sampled_at.lock_or_recover() = None;
+            *stamp.document.ui_inventory_sampled_at.lock_or_recover() = None;
         }
         if throttled && !stale_sample {
             let mut last = self.last_enumeration.lock_or_recover();
@@ -1381,7 +1445,7 @@ impl ExtensionOwner {
         self.refresh_host_geometry();
         // editor-only通常没有所属take；一个工程GUI必须驱动真正隐藏playback实例的只读采集。
         // renderer_owners仅返回本真实文档的活租约，不扫描全局实例，也不借名称/位置找take。
-        for owner in stamp.0.renderer_owners() {
+        for owner in stamp.document.renderer_owners() {
             if !self.host_query_authorized(&stamp) {
                 break;
             }
@@ -1392,7 +1456,7 @@ impl ExtensionOwner {
         self.refresh_ui_inventory();
         // 清单是装配的输入之一（见 `DocumentSession::assembly_dirty`）：它一变就必须重装，
         // 否则新出现的 item 只能以无源占位出现 —— 那正是"粘贴出来的片段一直等宿主音频"。
-        stamp.0.flush_pending_assembly();
+        stamp.document.flush_pending_assembly();
     }
     /// GUI清单按项目change/model/scope代次刷新，不每20ms枚举所有item，也不借活动工程。
     pub(crate) fn refresh_ui_inventory(&self) {
@@ -1440,18 +1504,18 @@ impl ExtensionOwner {
         let Ok(change) = host.geometry_revision(allowed) else {
             return;
         };
-        let token = (change, stamp.1, stamp.2);
+        let token = (change, stamp.model, stamp.scope);
         // 令牌相同 **且** 距上次完整采集还没超过 `FACTS_REFRESH_INTERVAL` 才早退。
         // 光看令牌会漏掉 take/item 级事实变化（倒放 / 声道模式），因为宿主未必为它们
         // 推进 `GetProjectStateChangeCount` —— 那会让 `render_facts` 永不更新，正是
         // "倒放后波形变了、声音没变"的第二层缺口（见 `ui_inventory_sampled_at` 与
         // `FACTS_REFRESH_INTERVAL`）。
         let fresh = stamp
-            .0
+            .document
             .ui_inventory_sampled_at
             .lock_or_recover()
             .is_some_and(|at| at.elapsed() < FACTS_REFRESH_INTERVAL);
-        let stored = *stamp.0.ui_inventory_stamp.lock_or_recover();
+        let stored = *stamp.document.ui_inventory_stamp.lock_or_recover();
         if self.host_query_authorized(&stamp) && fresh && stored == Some(token) {
             return;
         }
@@ -1462,7 +1526,10 @@ impl ExtensionOwner {
         // 【枚举从这里开始】只有走到这一行，"清单不完整"才成立 —— 上面每一条
         // 提前 return 都是"这一轮什么都没发生"，不该把结论改写成"枚举失败"
         // （见本函数开头关于 `inventory_is_complete` 的说明）。
-        stamp.0.inventory_incomplete.store(true, Ordering::Release);
+        stamp
+            .document
+            .inventory_incomplete
+            .store(true, Ordering::Release);
         let mut tracks = std::collections::BTreeMap::new();
         let mut seen = std::collections::BTreeSet::new();
         // 上一轮已经发布的宿主轨身份（`ui_tracks[guid].id` → 它的 guid 与父轨）。用来
@@ -1470,7 +1537,7 @@ impl ExtensionOwner {
         // "身份只学一次"）。带上父轨是为了认出**同一个 folder 里的兄弟轨** —— 它们由
         // 同一个实例处理、共用一个参数根，互相"占用"是正常的。
         let known_owner: std::collections::HashMap<String, (String, Option<String>)> = stamp
-            .0
+            .document
             .ui_tracks
             .lock_or_recover()
             .iter()
@@ -1481,7 +1548,7 @@ impl ExtensionOwner {
         let mut claimed_items = 0usize;
         // 本实例所在轨道的 `I_FOLDERDEPTH`；读不出来保持 `None`（见 `HostAudioState`）。
         let mut fx_folder_depth: Option<i32> = None;
-        for owner in stamp.0.renderer_owners() {
+        for owner in stamp.document.renderer_owners() {
             if !allowed() {
                 return;
             }
@@ -1493,7 +1560,7 @@ impl ExtensionOwner {
                     && !owner.is_closed()
                     && owner
                         .editor_document()
-                        .is_ok_and(|doc| Arc::ptr_eq(&doc, &stamp.0))
+                        .is_ok_and(|doc| Arc::ptr_eq(&doc, &stamp.document))
             };
             let Ok(parent) = host.direct_track_target(&own_allowed) else {
                 continue;
@@ -1512,7 +1579,7 @@ impl ExtensionOwner {
             }
             // FX 挂在 folder 轨上时，folder 轨自身通常没有 item：连同后代一起枚举，
             // 否则整组在插件里"看不见"（ARA 侧没有 folder 概念，只能从宿主清单取）。
-            let adopted = stamp.0.adopted_track_ids();
+            let adopted = stamp.document.adopted_track_ids();
             // 【位置必须在枚举之前求值】清单作用域与能力位都按放置位置派生；
             // 位置是"这一轮宿主对象是谁"的唯一来源，读旧值会让 take 实例去枚举整轨。
             let Ok(own_tracks) = host.ui_scope(&own_allowed, &adopted) else {
@@ -1525,24 +1592,23 @@ impl ExtensionOwner {
                 // 【锁序】按 `document.rs` 声明的层级取锁：`timeline`(2) 先于
                 // `clip_ids`(4)。此前这里是反的 —— 与 `session.rs::analysis_timeline`
                 // 的正序共存，构成真实的死锁窗口。
-                let timeline = stamp.0.timeline.lock_or_recover();
-                let ids = stamp.0.clip_ids.lock_or_recover();
+                let timeline = stamp.document.timeline.lock_or_recover();
+                let ids = stamp.document.clip_ids.lock_or_recover();
 
                 // 这条宿主轨能从 clip 学到的模型身份（见下面的"只学一次"）。
                 let mut learned: Option<String> = None;
-                for candidate in stamp.0.renderer_owners() {
+                for candidate in stamp.document.renderer_owners() {
                     // 该 owner 可能同时持有多个 region（folder 轨上的 FX）：只要本轨有
                     // 任一 item 被它的某个 region 绑定，就把轨道身份认领到那个 clip 上。
-                    let matched =
-                        candidate
-                            .host_geometries_locked(&stamp.0)
-                            .into_iter()
-                            .find(|bound| {
-                                track
-                                    .items
-                                    .iter()
-                                    .any(|item| item.geometry.item_id == bound.geometry.item_id)
-                            });
+                    let matched = candidate
+                        .host_geometries_locked(&stamp.document)
+                        .into_iter()
+                        .find(|bound| {
+                            track
+                                .items
+                                .iter()
+                                .any(|item| item.geometry.item_id == bound.geometry.item_id)
+                        });
                     if let Some(bound) = matched {
                         claimed_items += track
                             .items
@@ -1573,7 +1639,7 @@ impl ExtensionOwner {
                 // 宁可多一行空轨，也不能把两条轨并成一条。
                 if track.id.starts_with("host-track-") {
                     let previous = stamp
-                        .0
+                        .document
                         .ui_tracks
                         .lock_or_recover()
                         .get(&track.guid)
@@ -1639,7 +1705,7 @@ impl ExtensionOwner {
         // 现在的读数与条目同源（`cached_geometry`）：没求解过 ⇒ 两个计数都是 0 ⇒
         // 分类退回 folder / awaiting 那两支（"还在等"是**真话**，而不是一句断言）。
         let (regions_assigned, regions_unmatched) = self
-            .host_geometry_readout(&stamp.0)
+            .host_geometry_readout(&stamp.document)
             .map(|(assigned, bound)| (assigned, assigned.saturating_sub(bound)))
             .unwrap_or((0, 0));
         // MIDI item 不计入"等待音频"（ARA 2.0 没有 MIDI region，它们永远不会被认领）。
@@ -1664,48 +1730,53 @@ impl ExtensionOwner {
         //  - ARA 模型：时间拉伸 / 基于内容的淡化（ARA region 自己就给出）。
         // 与 `project_host_take_facts_locked` 用**同一个** active-take 口径，否则"清单
         // 说倒放、渲染播种说正放"会再次分叉。
-        let mut facts =
-            crate::host::geometry::RenderFacts::from_items(tracks.values().flat_map(|track| {
+        // 【采样成一张 (item id → 事实) 表，再交给 merge】两者必须一起做：原生字段来自
+        // 宿主的 take，ARA 字段来自已认领的 region，而它们的**键是同一个**（item 身份）。
+        // 分开两次写同一张表就是上一版那两个写者互相刷默认值的成因。
+        // 【只采本写者拥有的事实】三个原生字段以外的一律不碰：ARA 那三项由另一条
+        // 通路写进同一张表，这里带上它们的默认值就是"用默认值覆盖真值"（见
+        // `RenderFacts::merge_native_fields`）。
+        let facts: Vec<(String, bool, bool, i32)> = tracks
+            .values()
+            .flat_map(|track| {
                 track.items.iter().map(|item| {
                     let active = item.takes.iter().find(|take| take.active);
                     let geometry = active.map(|take| &take.geometry).unwrap_or(&item.geometry);
                     (
                         item.geometry.item_id.clone(),
-                        crate::host::geometry::RenderItemFacts {
-                            reversed: active.is_some_and(|take| take.reversed),
-                            loop_enabled: geometry.loop_source,
-                            channel_mode: geometry.channel_mode,
-                            // ARA 侧字段在下面按 region 叠加；这里先给安全默认。
-                            timestretch: false,
-                            content_fade_head: false,
-                            content_fade_tail: false,
-                        },
+                        active.is_some_and(|take| take.reversed),
+                        geometry.loop_source,
+                        geometry.channel_mode,
                     )
                 })
-            }));
-        // ARA 侧的细化：把 `region_items` 里已认领的 region 事实叠加到对应 item 上。
-        // 这份叠加让"宿主在 ARA 侧改了时间拉伸 / 内容淡化"也进 `RenderFacts` —— 与原生
-        // 字段走同一条失效通路，不必再依赖某一处记得手动 bump。
-        {
-            let regions = stamp.0.regions.lock_or_recover();
-            let items = stamp.0.region_items.lock_or_recover();
-            for (key, item_id) in items.iter() {
-                let (Some(entry), Some(region)) = (facts.items.get_mut(item_id), regions.get(key))
-                else {
-                    continue;
-                };
-                entry.timestretch = region.is_timestretch_enabled;
-                entry.content_fade_head = region.has_content_based_fade_at_head;
-                entry.content_fade_tail = region.has_content_based_fade_at_tail;
-            }
-        }
-        let Some(_transaction) = stamp.0.host_query_transaction() else {
+            })
+            .collect();
+        // ARA 侧的三项走**同一张表的另一组字段**：宿主在 ARA 侧改了时间拉伸 / 内容
+        // 淡化，也要进 `RenderFacts`（与原生字段同一条失效通路，不必再依赖某一处记得
+        // 手动 bump）。两个合并入口各写各的字段，谁也不覆盖谁。
+        let ara_facts: Vec<(String, bool, bool, bool)> = {
+            let regions = stamp.document.regions.lock_or_recover();
+            let items = stamp.document.region_items.lock_or_recover();
+            items
+                .iter()
+                .filter_map(|(key, item_id)| {
+                    let region = regions.get(key)?;
+                    Some((
+                        item_id.clone(),
+                        region.is_timestretch_enabled,
+                        region.has_content_based_fade_at_head,
+                        region.has_content_based_fade_at_tail,
+                    ))
+                })
+                .collect()
+        };
+        let Some(_transaction) = stamp.document.host_query_transaction() else {
             return;
         };
         if self.is_closed()
-            || !stamp.0.is_alive()
-            || stamp.0.revision.load(Ordering::Acquire) != stamp.1
-            || stamp.0.scope_revision.load(Ordering::Acquire) != stamp.2
+            || !stamp.document.is_alive()
+            || stamp.document.revision.load(Ordering::Acquire) != stamp.model
+            || stamp.document.scope_revision.load(Ordering::Acquire) != stamp.scope
         {
             return;
         }
@@ -1718,18 +1789,32 @@ impl ExtensionOwner {
         // （REAPER 按轨道管理 ARA 实例：定时器在编辑实例上，快照在播放实例上）。
         // `invalidate_render_input()` 会推进 epoch 并通知**全部 owner**；此处只在本
         // 事务内记下"变了"，出事务后再调用它。
-        let mut facts_changed = false;
-        {
-            let mut previous = stamp.0.render_facts.lock_or_recover();
-            if *previous != facts {
-                *previous = facts;
-                facts_changed = true;
-            }
-        }
+        // 【收敛范围 = 本写者拥有的完整键集】原生清单的键空间是宿主 item 身份；此外
+        // 还要算上"已被 ARA region 认领"的身份（take FX 的清单只含自己那条 take 的
+        // item，其余 item 由同一文档上的别的实例枚举）。超集收敛，不会误删别人的键。
+        let owned: std::collections::BTreeSet<String> = facts
+            .iter()
+            .map(|(identity, _, _, _)| identity.clone())
+            .chain(
+                stamp
+                    .document
+                    .region_items
+                    .lock_or_recover()
+                    .values()
+                    .cloned(),
+            )
+            .collect();
+        let facts_changed = {
+            let mut previous = stamp.document.render_facts.lock_or_recover();
+            let native_changed = previous.merge_native_fields(facts, Some(&owned));
+            let ara_changed = previous.merge_ara_fields(ara_facts, None);
+            native_changed || ara_changed
+        };
         // 强制重采但令牌与事实都没变 ⇒ 这一轮什么也没发生：只刷新采样时刻并返回，
         // 不发布清单、不 bump `ui_geometry_revision`、不失效渲染（见上面的 `token_changed`）。
         if !token_changed && !facts_changed {
-            *stamp.0.ui_inventory_sampled_at.lock_or_recover() = Some(std::time::Instant::now());
+            *stamp.document.ui_inventory_sampled_at.lock_or_recover() =
+                Some(std::time::Instant::now());
             return;
         }
         // 【令牌动了 ≠ 内容动了】令牌是**提示**（`GetProjectStateChangeCount` 会为
@@ -1741,32 +1826,42 @@ impl ExtensionOwner {
         // （几何、take、名称、facts 任一）才走下面的发布与失效路径。
         if !facts_changed
             && crate::host::reaper::inventory_content_matches(
-                &stamp.0.ui_tracks.lock_or_recover(),
+                &stamp.document.ui_tracks.lock_or_recover(),
                 &tracks,
             )
         {
-            *stamp.0.ui_inventory_stamp.lock_or_recover() = Some(token);
-            *stamp.0.ui_inventory_sampled_at.lock_or_recover() = Some(std::time::Instant::now());
+            *stamp.document.ui_inventory_stamp.lock_or_recover() = Some(token);
+            *stamp.document.ui_inventory_sampled_at.lock_or_recover() =
+                Some(std::time::Instant::now());
             // 枚举完整地走完了，且结论是"与已发布的完整清单一致" —— 缺席证据继续有效。
-            stamp.0.inventory_incomplete.store(false, Ordering::Release);
+            stamp
+                .document
+                .inventory_incomplete
+                .store(false, Ordering::Release);
             return;
         }
         stamp
-            .0
+            .document
             .ui_known_tracks
             .lock_or_recover()
             .extend(tracks.values().map(|track| track.id.clone()));
-        *stamp.0.ui_tracks.lock_or_recover() = tracks;
+        *stamp.document.ui_tracks.lock_or_recover() = tracks;
         // 【装配输入 B 的代次】装配器用它与 region 表的代次一起判断"这一轮读到的两份
         // 输入，与上一次尝试相比动过吗"。见 `DocumentSession::assembly_consumed`：
         // `unbound` 非空且输入动过 ⇒ 推迟发布、下一个安全点重试（那是"粘贴 / 拖动之后
         // 片段一直没有源"的唯一自愈路径）。
-        stamp.0.ui_tracks_stamp.fetch_add(1, Ordering::AcqRel);
-        *stamp.0.ui_inventory_stamp.lock_or_recover() = Some(token);
+        stamp
+            .document
+            .ui_tracks_stamp
+            .fetch_add(1, Ordering::AcqRel);
+        *stamp.document.ui_inventory_stamp.lock_or_recover() = Some(token);
         // 完整采集已完成：记下时刻，让"令牌不动但 take 级事实变了"这条兜底路径
         // 在下一次 `FACTS_REFRESH_INTERVAL` 到期时强制重采（见 `ui_inventory_sampled_at`）。
-        *stamp.0.ui_inventory_sampled_at.lock_or_recover() = Some(std::time::Instant::now());
-        stamp.0.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
+        *stamp.document.ui_inventory_sampled_at.lock_or_recover() = Some(std::time::Instant::now());
+        stamp
+            .document
+            .ui_geometry_revision
+            .fetch_add(1, Ordering::AcqRel);
         // 【为什么不在这里就地重装，而是置位】
         //
         // 装配要写 `clip_ids`，而本函数会被 `host_geometries_locked` → `fade_items_locked` /
@@ -1781,14 +1876,14 @@ impl ExtensionOwner {
         //
         // 现在：这里只置位，重装由 `flush_pending_assembly` 在**不持任何相关锁**的
         // 定时器/收口点完成（见该函数的说明）。
-        stamp.0.note_assembly_input_changed();
+        stamp.document.note_assembly_input_changed();
         *self.host_audio.lock_or_recover() = status;
         // 用户报障时最需要的一行：宿主清单里有多少 item，其中多少被 ARA region 认领。
         // 认领不到的那些只能以无源占位出现（见方案 Task 5.1 / R4）。
         if item_count > 0 {
             log::info!(
                 "[ara] host inventory: {} track(s), {} item(s), {} claimed by an assigned region",
-                stamp.0.ui_tracks.lock_or_recover().len(),
+                stamp.document.ui_tracks.lock_or_recover().len(),
                 item_count,
                 claimed_items
             );
@@ -1797,7 +1892,7 @@ impl ExtensionOwner {
             // 直读病灶：本实例到底拿到几条 region、FX 轨是不是 folder 父轨。下一次同样
             // 的报障不必再从位掩码与清单反推（见方案 Task 3.3）。
             let assigned = self
-                .host_assigned_regions(&stamp.0)
+                .host_assigned_regions(&stamp.document)
                 .map(|keys| keys.len())
                 .unwrap_or(0);
             let depth = match fx_folder_depth {
@@ -1814,10 +1909,13 @@ impl ExtensionOwner {
         // 【触发点③：清单 / 几何推进】合入的候选集是 `track_bindings`，而它由真实
         // sequence 边写入 —— "宿主图又长出了一块"的第一个可见信号正是这次清单刷新。
         // 在这里补一次尝试，让"存档先到、图后长成"的窗口按毫秒收敛，而不是等宿主收口。
-        if let Err(error) = stamp.0.merge_archive_restore_locked() {
+        if let Err(error) = stamp.document.merge_archive_restore_locked() {
             log::warn!("[ara] archive merge on inventory refresh failed: {error}");
         }
-        stamp.0.inventory_incomplete.store(false, Ordering::Release);
+        stamp
+            .document
+            .inventory_incomplete
+            .store(false, Ordering::Release);
         drop(_transaction);
         // 【纯几何变化也必须让渲染失效】`facts_changed` 只覆盖"方向 / 循环源 / 声道
         // 模式"这一批 ARA 表达不到的事实；而**位置与长度**同样会改变听感（片段搬到
@@ -1830,13 +1928,13 @@ impl ExtensionOwner {
         if facts_changed {
             // 渲染输入变了 ⇒ 文档级失效：推进 epoch 并通知**全部 owner**。
             // 不持 `transaction` 调用，避免与 `prepare_job` 的事务重入。
-            stamp.0.invalidate_render_input();
+            stamp.document.invalidate_render_input();
         } else if token_changed {
             // 【为什么这一支**只**推进代次，不通知 owner】`invalidate_render_input`
             // 会调每个 owner 的 `prepare()`，而 `prepare()` 要投递到会话 actor。
             // 本函数可能正跑在**那条 actor 线程**上（`ensure_loaded` 的清单刷新），
             // 于是"投递并等自己"就是一次必然的自锁 —— 实测整份测试套件挂死在这里。
-            stamp.0.note_render_geometry_changed();
+            stamp.document.note_render_geometry_changed();
             // 【但"等下一次定时器驱动的 prepare"是一句空话】全代码库**没有**任何周期性的
             // `prepare()`：`refresh_host_transport_tick`（20 ms 节拍）只做时钟采样 /
             // 清单枚举 / 装配冲刷，从不调 prepare；播放实例没有视图定时器；音频线程只在
@@ -1852,7 +1950,7 @@ impl ExtensionOwner {
             // 通路，本身就带在途检查、票据复核与重试预算；这里只是置位原子 + `try_send`
             // 一个 Wake，不做任何阻塞等待 —— 在 actor 线程上调用它也是安全的（这正是
             // 旁通恢复路径已有的用法）。
-            if let Some(editor) = stamp.0.existing_editor_session() {
+            if let Some(editor) = stamp.document.existing_editor_session() {
                 // 【已有一笔渲染排队时不再重复调度】`render_requested` 在途意味着那一轮
                 // 渲染的版本复核（票据含 epoch）必然按新代次重算；此刻再 rearm 是重复调度，
                 // 而且会在"宿主几何尚未回读"的窗口抢跑一次以旧几何为准的渲染。
@@ -1867,10 +1965,7 @@ impl ExtensionOwner {
     /// 键用 region key 而非 item GUID —— ARA-only 下没有宿主 item 清单，item GUID 不
     /// 存在；region key 是这一后端里唯一稳定的 region 身份。原生后端另有一套按 item
     /// GUID 的键空间，两者不会同时出现（一个实例的后端在生命周期内固定）。
-    pub(super) fn refresh_ara_render_facts(
-        &self,
-        stamp: &(Arc<super::document::DocumentSession>, u64, u64, Vec<u64>),
-    ) {
+    pub(super) fn refresh_ara_render_facts(&self, stamp: &HostQueryStamp) {
         // ARA 能给出的渲染事实只有三项（时间拉伸 / 头尾内容淡化）；方向、循环源与
         // 声道模式是**原生扩展专属**（ARA 表达不到，见 `ara::mapping::LOST_FIELDS`）。
         //
@@ -1887,8 +1982,8 @@ impl ExtensionOwner {
         // 【为什么 ARA-only 宿主仍整表替换】没有原生写者时"上一次的值"无从谈起，
         // region 消失也必须能删行；region 键在那种宿主上是唯一可用身份。
         let region_facts: Vec<(String, bool, bool, bool)> = {
-            let regions = stamp.0.regions.lock_or_recover();
-            let items = stamp.0.region_items.lock_or_recover();
+            let regions = stamp.document.regions.lock_or_recover();
+            let items = stamp.document.region_items.lock_or_recover();
             let mapped = items
                 .iter()
                 .filter_map(|(key, item_id)| {
@@ -1918,39 +2013,39 @@ impl ExtensionOwner {
                     .collect()
             }
         };
-        let Some(_transaction) = stamp.0.host_query_transaction() else {
+        let Some(_transaction) = stamp.document.host_query_transaction() else {
             return;
         };
         if self.is_closed()
-            || !stamp.0.is_alive()
-            || stamp.0.revision.load(Ordering::Acquire) != stamp.1
-            || stamp.0.scope_revision.load(Ordering::Acquire) != stamp.2
+            || !stamp.document.is_alive()
+            || stamp.document.revision.load(Ordering::Acquire) != stamp.model
+            || stamp.document.scope_revision.load(Ordering::Acquire) != stamp.scope
         {
             return;
         }
+        // 【两个键空间要分开收敛】有 item 身份时这些键与原生写者**共享**（只 upsert，
+        // 删除归原生那方）；只有 `ara-region-*` 时那组键是本写者独占的，按本轮产出
+        // 的键集整体收敛 —— 否则 region 消失之后旧事实永远留着，渲染会一直按一条
+        // 已经不存在的 region 的配置走。
+        let own_keyspace: Option<std::collections::BTreeSet<String>> = region_facts
+            .first()
+            .filter(|(identity, _, _, _)| identity.starts_with("ara-region-"))
+            .map(|_| {
+                region_facts
+                    .iter()
+                    .map(|(identity, _, _, _)| identity.clone())
+                    .collect()
+            });
+        // 【为什么走 merge_ara_fields 而不是 merge】本写者只知道 ARA 那三项；方向 /
+        // 循环源 / 声道模式只有原生扩展能给出，必须保留上一轮的真值（见
+        // `RenderItemFacts` 的两来源说明）。整条目替换会把它们悄悄刷成默认值。
         let changed = {
-            let mut previous = stamp.0.render_facts.lock_or_recover();
-            let mut changed = false;
-            for (identity, timestretch, head, tail) in region_facts {
-                let entry = previous
-                    .items
-                    .entry(identity)
-                    .or_insert_with(crate::host::geometry::RenderItemFacts::default);
-                if entry.timestretch != timestretch
-                    || entry.content_fade_head != head
-                    || entry.content_fade_tail != tail
-                {
-                    entry.timestretch = timestretch;
-                    entry.content_fade_head = head;
-                    entry.content_fade_tail = tail;
-                    changed = true;
-                }
-            }
-            changed
+            let mut previous = stamp.document.render_facts.lock_or_recover();
+            previous.merge_ara_fields(region_facts, own_keyspace.as_ref())
         };
         drop(_transaction);
         if changed {
-            stamp.0.invalidate_render_input();
+            stamp.document.invalidate_render_input();
         }
     }
     /// 元数据单独采集，不让每个隐藏实例重复写工程clock；宿主调用始终不持内部锁。
@@ -1998,7 +2093,7 @@ impl ExtensionOwner {
         // 全部取决于"我挂在哪条链上"。位置在每次绑定后重算是**必须**的（宿主复用同一
         // 个处理器实例重开工程时也可能换位置），而这里是全部刷新路径的共同入口。
         if let Some(host) = host.as_ref() {
-            let ranges = Self::assigned_region_ranges(&stamp.0, &stamp.3);
+            let ranges = Self::assigned_region_ranges(&stamp.document, &stamp.keys);
             host.resolve_placement(&ranges, &authorized);
         }
         let before = host
@@ -2013,8 +2108,8 @@ impl ExtensionOwner {
                 .lock_or_recover()
                 .as_ref()
                 .is_some_and(|cached| {
-                    cached.model == stamp.1
-                        && cached.scope == stamp.2
+                    cached.model == stamp.model
+                        && cached.scope == stamp.scope
                         && cached.change == before
                         && cached.value.is_ok()
                 });
@@ -2031,7 +2126,7 @@ impl ExtensionOwner {
         }
         // 唯一 region 时走强身份路径（宿主直接 parent take）；多 region（folder 轨上
         // 的 FX）结构上不可能有直接 parent，只能逐 region 按几何唯一匹配。
-        let mut geometry = if stamp.3.len() == 1 {
+        let mut geometry = if stamp.keys.len() == 1 {
             self.host_geometry().map(|bound| vec![bound])
         } else {
             self.host_geometries()
@@ -2046,22 +2141,22 @@ impl ExtensionOwner {
         // 它只读结果与代次，不碰文档锁。`after` 是本次尝试结束时的宿主几何代次，
         // 用它判断"宿主工程真的变了"。
         self.note_geometry_outcome(&geometry, after);
-        let Some(_transaction) = stamp.0.host_query_transaction() else {
+        let Some(_transaction) = stamp.document.host_query_transaction() else {
             return;
         };
         let mut prepare_fades = false;
         if !self.is_closed()
-            && stamp.0.is_alive()
-            && stamp.0.revision.load(Ordering::Acquire) == stamp.1
-            && stamp.0.scope_revision.load(Ordering::Acquire) == stamp.2
+            && stamp.document.is_alive()
+            && stamp.document.revision.load(Ordering::Acquire) == stamp.model
+            && stamp.document.scope_revision.load(Ordering::Acquire) == stamp.scope
         {
             let mut cached = self.host_geometry.lock_or_recover();
             let changed = cached.as_ref().is_none_or(|old| {
-                old.model != stamp.1 || old.scope != stamp.2 || old.value != geometry
+                old.model != stamp.model || old.scope != stamp.scope || old.value != geometry
             });
-            let delegated = stamp.3.iter().any(|key| {
+            let delegated = stamp.keys.iter().any(|key| {
                 stamp
-                    .0
+                    .document
                     .regions
                     .lock_or_recover()
                     .get(key)
@@ -2122,9 +2217,14 @@ impl ExtensionOwner {
                 // 的分配，用其中一个子集做 retain 会把另一个实例的边整批删掉。
                 // `regions` 是文档级权威（`destroy_playback_region` 已按 key 删除），
                 // 按它回收既清掉陈旧边，又不会误伤兄弟实例。
-                let live: std::collections::BTreeSet<u64> =
-                    stamp.0.regions.lock_or_recover().keys().copied().collect();
-                let mut items = stamp.0.region_items.lock_or_recover();
+                let live: std::collections::BTreeSet<u64> = stamp
+                    .document
+                    .regions
+                    .lock_or_recover()
+                    .keys()
+                    .copied()
+                    .collect();
+                let mut items = stamp.document.region_items.lock_or_recover();
                 items.retain(|key, _| live.contains(key));
                 // 【T22：授权记录在这里也有一个写者】此前 `authorized_takes` /
                 // `authorized_sources` 只有一个写者（`remap_and_log`），而它要求
@@ -2140,8 +2240,8 @@ impl ExtensionOwner {
                 //
                 // 【锁序】`region_items` → `authorized_takes` → `authorized_sources`，
                 // 与 `document.rs` 声明的层级一致。
-                let mut takes = stamp.0.authorized_takes.lock_or_recover();
-                let mut sources = stamp.0.authorized_sources.lock_or_recover();
+                let mut takes = stamp.document.authorized_takes.lock_or_recover();
+                let mut sources = stamp.document.authorized_sources.lock_or_recover();
                 for entry in bound {
                     let key = entry.region_key;
                     let item = entry.geometry.item_id.clone();
@@ -2155,19 +2255,22 @@ impl ExtensionOwner {
                 }
             }
             *cached = Some(CachedHostGeometry {
-                model: stamp.1,
-                scope: stamp.2,
+                model: stamp.model,
+                scope: stamp.scope,
                 change: after,
                 value: geometry,
             });
             drop(cached);
             if changed {
-                stamp.0.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
+                stamp
+                    .document
+                    .ui_geometry_revision
+                    .fetch_add(1, Ordering::AcqRel);
             }
         }
         drop(_transaction);
         if prepare_fades {
-            stamp.0.invalidate_render_input();
+            stamp.document.invalidate_render_input();
         }
     }
 }

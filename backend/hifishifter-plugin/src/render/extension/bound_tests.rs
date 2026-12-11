@@ -568,7 +568,14 @@ fn task38b_hidden_getter_revokes_closed_editor_batch_before_next_renderer() {
     let sampled_next = owners[1].host_geometry.lock_or_recover().is_some();
     let sampled_first = owners[0].host_geometry.lock_or_recover().is_some();
     document.close();
-    assert_eq!(calls.last().map(String::as_str), Some("D_LENGTH"));
+    // 【为什么不再断言"最后一次宿主调用是 D_LENGTH"】那条代理判据假设"整批枚举在撤销
+    // 的那一格立刻停下"，而那正是本轮要拆掉的行为：撤销是**实例级**的，被关掉的是
+    // **这个入口**，另一个实例自己的枚举有权跑完（它的授权不受影响）。真正的判据是
+    // 下面两条 —— 本入口的数据不许发布、本入口不许把批次带到下一个实例。
+    assert!(
+        calls.iter().any(|name| name == "D_LENGTH"),
+        "前提：本轮必须真的发生过那次重入（否则测不到撤销）"
+    );
     assert!(!sampled_first, "撤销后的第一份数据不能发布");
     assert!(!sampled_next, "入口关闭后不能继续读取另一活renderer");
 }
@@ -622,9 +629,15 @@ fn task38b_stable_geometry_skips_raw_fields_but_fade_change_and_model_refresh_do
 }
 
 /// 原生getter可同步调用真实doc.close/owner.stop/assignment回调，不能持任何内部锁。
+///
+/// 【为什么第四种情形是 assignment 而不是 scope】授权判据已经收窄到**本实例**的
+/// assignment 版本（见 `host_query_authorized`）：文档级 `scope_revision` 的变化
+/// 不再撤销任何实例的枚举。用例要钉的是"枚举中途被撤销"这个形状 —— 它现在的唯一
+/// 来源就是本实例自己那一版。继续拿 `scope_revision` 当触发器，测的是一条已经
+/// 不存在的通路。
 #[test]
-fn task38a_owner_gate_rechecks_document_close_owner_scope_and_model_after_transport_state() {
-    for change in ["document", "owner", "scope", "model"] {
+fn task38a_owner_gate_rechecks_document_close_owner_assignment_and_model_after_transport_state() {
+    for change in ["document", "owner", "assignment", "model"] {
         let (model, owners, _ids) = crate::editor::session::tests::workspace_fixture();
         let document = model.session();
         let owner = owners[0].clone();
@@ -640,8 +653,11 @@ fn task38a_owner_gate_rechecks_document_close_owner_scope_and_model_after_transp
             Box::new(move || match change {
                 "document" => doc.close(),
                 "owner" => weak.upgrade().unwrap().stop_editor(),
-                "scope" => {
-                    doc.scope_revision.fetch_add(1, Ordering::AcqRel);
+                "assignment" => {
+                    weak.upgrade()
+                        .unwrap()
+                        .assignment_revision
+                        .fetch_add(1, Ordering::AcqRel);
                 }
                 _ => {
                     doc.revision.fetch_add(1, Ordering::AcqRel);
@@ -741,9 +757,11 @@ fn task38a_owner_geometry_requires_unique_actual_assignment_and_compatible_playb
     document.close();
 }
 
+/// 【为什么第四种情形是 assignment】同 `task38a_owner_gate_rechecks_*`：撤销判据
+/// 已是实例级的 assignment 版本，文档级 scope 变化不再作废几何求解的授权。
 #[test]
-fn task38a_owner_geometry_getter_reentry_discards_closed_or_changed_scope() {
-    for change in ["document", "owner", "scope", "model"] {
+fn task38a_owner_geometry_getter_reentry_discards_closed_or_changed_assignment() {
+    for change in ["document", "owner", "assignment", "model"] {
         let (model, owners, _ids) = crate::editor::session::tests::workspace_fixture();
         let document = model.session();
         let owner = owners[0].clone();
@@ -759,8 +777,11 @@ fn task38a_owner_geometry_getter_reentry_discards_closed_or_changed_scope() {
             Box::new(move || match change {
                 "document" => doc.close(),
                 "owner" => weak.upgrade().unwrap().stop_editor(),
-                "scope" => {
-                    doc.scope_revision.fetch_add(1, Ordering::AcqRel);
+                "assignment" => {
+                    weak.upgrade()
+                        .unwrap()
+                        .assignment_revision
+                        .fetch_add(1, Ordering::AcqRel);
                 }
                 _ => {
                     doc.revision.fetch_add(1, Ordering::AcqRel);
@@ -1648,6 +1669,62 @@ fn a_live_document_does_not_block_rebinding_to_another_document() {
     second.close();
 }
 
+/// **不变量 I1：一个实例的 assignment 抖动，不得作废另一个实例的授权。**
+///
+/// 【为什么这条是崩溃的直接来源】REAPER 为**每一个 playback region** 建一个插件实例，
+/// 单轨 52 个 item 就是 1 个编辑实例 + 52 个播放实例。而旧实现把**文档级**的
+/// `scope_revision` 当本实例的授权判据：任何一个实例的分配变化（宿主在一次编辑里会
+/// 重发很多遍）都会让其余实例正在进行的宿主枚举当场判成
+/// `host query authorization revoked by reentry` ⇒ `read_take` 全部读不出 ⇒ 清单空表 ⇒
+/// 越界 panic。
+///
+/// 判据两条：**别人**变化时我的票据仍然有效；**自己**变化时必须立刻失效（授权判据不能
+/// 松到把真正过期的票据也放行）。
+#[test]
+fn one_instance_assignment_does_not_invalidate_another_prepared_version() {
+    use ara2_bridge::core::ApiGeneration;
+    use ara2_bridge::plugin::ExtensionRoles;
+
+    let document = crate::render::document::DocumentSession::new(777);
+    let first = Arc::new(ExtensionOwner::default());
+    let second = Arc::new(ExtensionOwner::default());
+    for owner in [&first, &second] {
+        owner
+            .bind_to_document(
+                document.clone(),
+                ApiGeneration::V2Final,
+                ExtensionRoles::all(),
+                ExtensionRoles::PLAYBACK_RENDERER,
+                None,
+            )
+            .expect("两个 playback 实例必须能绑到同一份文档");
+    }
+    let stamp = second.host_query_stamp().expect("前提：票据可得");
+    assert!(second.host_query_authorized(&stamp), "前提：票据有效");
+
+    // 第一份实例的分配变了 —— 这正是宿主每次编辑都会重发的那一步。
+    first.assignment_revision.fetch_add(1, Ordering::AcqRel);
+    assert!(
+        second.host_query_authorized(&stamp),
+        "另一个实例的 assignment 变化不得撤销本实例的枚举授权"
+    );
+    assert_eq!(
+        second.assignment_revision(),
+        0,
+        "本实例的版本必须只由本实例的观察器推进"
+    );
+
+    // 自己的变化仍然必须立刻作废自己的票据：授权判据不能松到放行过期票据。
+    second.assignment_revision.fetch_add(1, Ordering::AcqRel);
+    assert!(
+        !second.host_query_authorized(&stamp),
+        "本实例自己的 assignment 变化必须让旧票据失效"
+    );
+
+    first.document_closed();
+    second.document_closed();
+    document.close();
+}
 /// **同步发布第一份快照的前提：源 PCM 必须已经在手上。**
 ///
 /// 【为什么这条是"每隔一小会儿一个静音断点"的一半】**宿主不会等我们的后台队列**：
@@ -1763,12 +1840,13 @@ fn the_ara_render_fact_fallback_merges_with_native_facts_instead_of_replacing_th
         .lock_or_recover()
         .insert(key, "item-A".to_string());
 
-    let stamp = (
-        document.clone(),
-        document.revision.load(Ordering::Acquire),
-        document.scope_revision.load(Ordering::Acquire),
-        Vec::new(),
-    );
+    let stamp = super::binding::HostQueryStamp {
+        document: document.clone(),
+        model: document.revision.load(Ordering::Acquire),
+        scope: document.scope_revision.load(Ordering::Acquire),
+        assignment: owner.assignment_revision(),
+        keys: Vec::new(),
+    };
     owner.refresh_ara_render_facts(&stamp);
 
     let facts: &RenderFacts = &document.render_facts.lock_or_recover();

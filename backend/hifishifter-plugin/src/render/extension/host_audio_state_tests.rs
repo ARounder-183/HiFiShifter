@@ -370,6 +370,52 @@ fn a_take_level_fact_change_survives_the_change_count_early_return() {
     document.close();
 }
 
+/// **不变量：空闲工程反复刷清单，不得推进 `render_epoch`。**
+///
+/// 【为什么这是本轮的核心回归】现场一份没有任何人操作的工程，136 秒里跑了
+/// 1 420 次 mixdown、写了 15 742 行日志。成因是 `render_facts` 的两个写者用**不同
+/// 键空间**（宿主 item 身份 vs `ara-region-*`）交替**整表替换**同一张表 ⇒ 内容在
+/// 真值与默认值之间逐轮翻转 ⇒ `facts_changed` 每轮为真 ⇒ `invalidate_render_input()`
+/// ⇒ `render_epoch++` ⇒ 扇出全部实例的 `prepare()`。
+///
+/// 判据：连续 10 轮「强制重采」（把采样时刻倒推到间隔之前，模拟空闲时 `FACTS_
+/// REFRESH_INTERVAL` 到期的兜底采样）之后，`render_epoch` 一格都没动、`render_facts`
+/// 逐字相同。
+#[test]
+fn idle_inventory_refresh_does_not_advance_render_epoch() {
+    let (model, owner, _identity) = crate::editor::session::tests::fixture();
+    let document = model.session();
+    let host = crate::host::MockHost::new();
+    host.enable_takes(0);
+    host.enable_media();
+    host.clear_markers();
+    // SAFETY: 夹具与 owner 在整个用例期间存活。
+    unsafe {
+        owner.bind_host_adapter(host.context());
+    }
+    // 第一轮建立基线。
+    owner.refresh_host_transport();
+    let epoch_before = document.render_epoch.load(Ordering::Acquire);
+    let facts_before = document.render_facts.lock_or_recover().clone();
+    for round in 0..10 {
+        // 强制重采：这是空闲工程里唯一还在跑的路径（令牌不动，兜底间隔到期）。
+        *document.ui_inventory_sampled_at.lock_or_recover() = Some(
+            std::time::Instant::now() - FACTS_REFRESH_INTERVAL - std::time::Duration::from_secs(1),
+        );
+        owner.refresh_ui_inventory();
+        assert_eq!(
+            document.render_epoch.load(Ordering::Acquire),
+            epoch_before,
+            "第 {round} 轮空闲刷新推进了 render_epoch：渲染事实每轮都在「变」"
+        );
+        assert_eq!(
+            &*document.render_facts.lock_or_recover(),
+            &facts_before,
+            "第 {round} 轮空闲刷新改写了 render_facts"
+        );
+    }
+    document.close();
+}
 /// **不变量：纯几何变化（清单令牌变、渲染事实不变）必须把自动渲染重新排上队。**
 ///
 /// 【为什么这是回归】`refresh_ui_inventory` 的纯几何分支此前只推进

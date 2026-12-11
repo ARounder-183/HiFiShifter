@@ -375,7 +375,7 @@ impl ExtensionOwner {
                 "model": version.model,
                 "edit": version.edit,
                 "epoch": version.epoch,
-                "scope": version.scope,
+                "assignment": version.assignment,
                 "regions": version.keys.len(),
             })
         })

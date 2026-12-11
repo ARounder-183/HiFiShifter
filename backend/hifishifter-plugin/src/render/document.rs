@@ -1989,21 +1989,27 @@ fn controllers() -> &'static Mutex<HashMap<usize, Weak<DocumentSession>>> {
 
 /// 一次渲染的守卫票据：渲染**入口**处取得，收尾处复核。
 ///
-/// 【为什么是四个计数器而不是投影指纹】渲染输入由 `ara_render_input` 从**文档自身**
-/// 构造，与"编辑器读到什么"无关；而任何会让输入失效的变化都必然推进这四个数之一：
+/// 【为什么是三个计数器而不是投影指纹】渲染输入由 `ara_render_input` 从**文档自身**
+/// 构造，与"编辑器读到什么"无关；而任何会让输入失效的**文档级**变化都必然推进这三个
+/// 数之一：
 ///   * 参数写入 / 撤销 ⇒ `edit`
 ///   * 宿主模型收口   ⇒ `model`
-///   * 分配范围变化   ⇒ `scope`
 ///   * 几何 / 内容失效 ⇒ `epoch`
 ///
 /// 旧实现把"编辑器上次读到的票据"（`loaded.edit` / `loaded.view.projection`）当守卫，
 /// 于是**每一次参数写入都会让下一次渲染必然 Conflict** —— 而写参数正是请求渲染的那件
 /// 事。票据必须由渲染入口自己取。
+///
+/// 【为什么**没有** `scope` 这一格】它曾经是文档级的 `scope_revision`，于是"任何一个
+/// 实例的分配变化"都会让本实例已算好的结果在收尾处被判成 superseded —— 一次 52 实例的
+/// 工程里，这意味着**并发实例互相作废对方的成品**，白算一整次神经合成。这个票据只回答
+/// 文档级问题；实例级问题（"这份分配还是不是我的"）由每个 owner 自己的
+/// `assigned_regions()` 与 `assignment_revision` 回答（见 `apply_workspace_edits_with_progress`
+/// 收尾处的逐 owner 复核，以及 `record_prepared` 对"与输入同代"的要求）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RenderTicket {
     pub edit: u64,
     pub model: u64,
-    pub scope: u64,
     pub epoch: u64,
 }
 
@@ -3908,8 +3914,12 @@ impl DocumentSession {
                 .into_iter()
                 .filter(|owner| owner.renders_playback())
                 .map(|owner| {
+                    // 【与输入同代】票据要在 ara_render_input **之前**取：中途发生的
+                    // 分配变化会让"已准备"的版本比内容更新，下一轮就会拿旧内容当最新
+                    // （见 record_prepared）。
+                    let assignment = owner.assignment_revision();
                     let (keys, input) = owner.ara_render_input(self, &edits, true)?;
-                    Ok((owner, keys, input))
+                    Ok((owner, assignment, keys, input))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             (ticket, inputs)
@@ -3931,7 +3941,7 @@ impl DocumentSession {
         // 直到作业结束。把第 i 个 owner 的 0..1 折算到 `[i/n, (i+1)/n)` 之后，整份作业
         // 天然单调，且最后一个 owner 的 1.0 恰好等于整份作业的 1.0。
         let owners = inputs.len().max(1);
-        for (index, (owner, keys, mut input)) in inputs.into_iter().enumerate() {
+        for (index, (owner, assignment, keys, mut input)) in inputs.into_iter().enumerate() {
             for publisher in &owner.snapshots {
                 publisher.collect_retired();
             }
@@ -3945,7 +3955,7 @@ impl DocumentSession {
             });
             match input.render_with_progress(cancel.clone(), slice)? {
                 crate::render::input::RenderOutcome::Snapshots(snapshots) => {
-                    prepared.push((owner, keys, snapshots))
+                    prepared.push((owner, assignment, keys, snapshots))
                 }
                 crate::render::input::RenderOutcome::Nothing => {
                     // 【为什么不 push 一份空快照】空快照是一个**真实的发布动作**：播放侧
@@ -3969,7 +3979,7 @@ impl DocumentSession {
         if !current() || self.render_ticket_locked() != ticket {
             return Err("automatic apply superseded".into());
         }
-        for (owner, keys, snapshots) in &prepared {
+        for (owner, _assignment, keys, snapshots) in &prepared {
             if owner.is_closed() || owner.assigned_regions().map_err(|e| e.to_string())? != *keys {
                 return Err("automatic apply superseded".into());
             }
@@ -3995,13 +4005,13 @@ impl DocumentSession {
         }
         let report = if empty { self.note_empty_round() } else { None };
         let published = !prepared.is_empty();
-        for (owner, keys, snapshots) in prepared {
+        for (owner, assignment, keys, snapshots) in prepared {
             for (publisher, snapshot) in owner.snapshots.iter().zip(snapshots) {
                 publisher
                     .publish_shared(snapshot)
                     .map_err(|e| format!("snapshot publish failed: {e:?}"))?;
             }
-            owner.record_prepared(ticket.model, ticket.edit, ticket.epoch, ticket.scope, keys);
+            owner.record_prepared(ticket.model, ticket.edit, ticket.epoch, assignment, keys);
         }
         if published {
             // 只要这一轮真的发布了东西，连续为空的账就一笔勾销。
@@ -4167,7 +4177,6 @@ impl DocumentSession {
         RenderTicket {
             edit: self.edits.lock_or_recover().revision,
             model: self.revision.load(Ordering::Acquire),
-            scope: self.scope_revision.load(Ordering::Acquire),
             epoch: self.render_epoch.load(Ordering::Acquire),
         }
     }

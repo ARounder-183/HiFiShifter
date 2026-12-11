@@ -111,6 +111,9 @@ impl ExtensionOwner {
                 self.retired.lock_or_recover().push(old);
             }
             self.prepare_rebind_from_previous_document();
+            // 【清空也是写】assignment 的每一个写点都要推进实例版本，否则
+            // "授权判据只看版本"这条不变量会出现一个静默缺口（见字段说明）。
+            self.assignment_revision.fetch_add(1, Ordering::AcqRel);
             self.assignments.lock_or_recover().clear();
             self.sequences.lock_or_recover().clear();
             self.document.lock_or_recover().take();
@@ -166,7 +169,13 @@ impl ExtensionOwner {
                         || owner.sequences.lock_or_recover().get(&role.bits())
                             != Some(&next_sequences);
                     if changed {
+                        // 【两条版本各归其位】`scope_revision` 是**文档级**事实（这份文档上
+                        // 的分配变过），服务工作区 / 几何 / 清单这些**并集语义**的读者；
+                        // `assignment_revision` 是**本实例**事实，服务本实例的授权判据与
+                        // 渲染缓存键。把后者塞进前者曾经的用途里，就是 52 个实例互相撤销
+                        // 授权、互相重渲的那条正反馈（见该字段的说明）。
                         document.scope_revision.fetch_add(1, Ordering::AcqRel);
+                        owner.assignment_revision.fetch_add(1, Ordering::AcqRel);
                     }
                     owner
                         .assignments
@@ -327,6 +336,7 @@ impl ExtensionOwner {
         if let Some(document) = document {
             document.report_playback_ownership();
         }
+        self.assignment_revision.fetch_add(1, Ordering::AcqRel);
         self.assignments.lock_or_recover().clear();
         self.sequences.lock_or_recover().clear();
         self.document.lock_or_recover().take();
@@ -513,19 +523,23 @@ impl ExtensionOwner {
         }
     }
     /// 调用者持document事务；完整两输出率发布成功后才登记，不额外持有源或快照。
+    ///
+    /// 【为什么 `assignment` 由调用方传而不是这里现读】它必须与**这份快照的输入**
+    /// 同代：输入是在某个 assignment 版本下冻结的，登记时若现读，中途发生的分配变化
+    /// 会让"已准备"的版本比内容更新 —— 下一轮 `prepare_job` 就会拿旧内容当最新。
     pub(crate) fn record_prepared(
         &self,
         model: u64,
         edit: u64,
         epoch: u64,
-        scope: u64,
+        assignment: u64,
         keys: Vec<u64>,
     ) {
         *self.prepared.lock_or_recover() = Some(PreparedVersion {
             model,
             edit,
             epoch,
-            scope,
+            assignment,
             keys,
         });
         if let Some(queue) = self.preparation() {
@@ -582,7 +596,7 @@ impl ExtensionOwner {
                 model: document.revision.load(Ordering::Acquire),
                 edit: document.edits.lock_or_recover().revision,
                 epoch: document.render_epoch.load(Ordering::Acquire),
-                scope: document.scope_revision.load(Ordering::Acquire),
+                assignment: self.assignment_revision(),
                 keys,
             };
             if self.prepared.lock_or_recover().as_ref() == Some(&version)
@@ -678,7 +692,7 @@ impl ExtensionOwner {
                     model: document.revision.load(Ordering::Acquire),
                     edit: document.edits.lock_or_recover().revision,
                     epoch: document.render_epoch.load(Ordering::Acquire),
-                    scope: document.scope_revision.load(Ordering::Acquire),
+                    assignment: self.assignment_revision(),
                     keys,
                 };
                 if self.prepared.lock_or_recover().as_ref() == Some(&version)
@@ -887,19 +901,22 @@ impl ExtensionOwner {
         else {
             return Err("document closed".into());
         };
-        let (model, edit, epoch, scope, keys, input) = {
+        let (model, edit, epoch, assignment, keys, input) = {
             let _transaction = document.transaction.lock_or_recover();
             if !document.ready.load(Ordering::Acquire) {
                 return Ok(());
             }
             let edits = document.edits.lock_or_recover().clone();
             let (keys, input) = self.ara_render_input(&document, &edits, edits.revision > 0)?;
+            // 【版本必须与输入同代】assignment 在 `ara_render_input` 之前读：它描述的是
+            // "这份输入是按哪一版分配冻结的"。放在后面读会把中途的分配变化当成已有内容。
+            let assignment = self.assignment_revision();
             // actor可能已发布本代两率结果；同版本重排队不应再争预算或留下伪失败状态。
             let version = PreparedVersion {
                 model: document.revision.load(Ordering::Acquire),
                 edit: edits.revision,
                 epoch: document.render_epoch.load(Ordering::Acquire),
-                scope: document.scope_revision.load(Ordering::Acquire),
+                assignment,
                 keys: keys.clone(),
             };
             if self.prepared.lock_or_recover().as_ref() == Some(&version)
@@ -911,7 +928,7 @@ impl ExtensionOwner {
                 document.revision.load(Ordering::Acquire),
                 edits.revision,
                 document.render_epoch.load(Ordering::Acquire),
-                document.scope_revision.load(Ordering::Acquire),
+                assignment,
                 keys,
                 input,
             )
@@ -965,7 +982,7 @@ impl ExtensionOwner {
             if document.revision.load(Ordering::Acquire) != model
                 || document.edits.lock_or_recover().revision != edit
                 || document.render_epoch.load(Ordering::Acquire) != epoch
-                || document.scope_revision.load(Ordering::Acquire) != scope
+                || self.assignment_revision() != assignment
                 || self.assigned_regions().map_err(|e| e.to_string())? != keys
             {
                 // 跨轨接受新参数不一定有新的 model callback；丢弃后补排最新任务，
@@ -1003,7 +1020,7 @@ impl ExtensionOwner {
                         .publish_shared(snapshot)
                         .map_err(|e| format!("snapshot publish failed: {e:?}"))?;
                 }
-                self.record_prepared(model, edit, epoch, scope, keys.clone());
+                self.record_prepared(model, edit, epoch, assignment, keys.clone());
                 log::info!(
                 "[ara] background snapshot ready role={} revision={edit} model={model} regions={}",
                 self.role.load(Ordering::Relaxed),
