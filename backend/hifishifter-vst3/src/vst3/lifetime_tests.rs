@@ -497,7 +497,11 @@ fn task34_real_component_state_stream_flushes_and_saves_only_its_scope() {
         );
         let length = u32::from_le_bytes(stream.bytes[..4].try_into().unwrap()) as usize;
         assert_eq!(stream.bytes.len(), length + 4);
-        let saved: serde_json::Value = serde_json::from_slice(&stream.bytes[4..]).unwrap();
+        // 【必须经同一份解封实现】宿主存下来的是**封装过**的字节（容器 + 可选
+        // 压缩），不是裸 JSON。这里此前直接 `from_slice` 解析，于是容器一上线这条
+        // 断言就只会在"没人跑得到"的情况下保持绿色（外壳 crate 的测试构建曾经编不过）。
+        let saved: serde_json::Value =
+            hifishifter_plugin::decode_component_state_json(&stream.bytes[4..]);
         // 权威参数按稳定宿主身份存档（v7）；仍须证明IBStream仅保存当前组件范围。
         assert_eq!(
             saved["version"].as_u64(),

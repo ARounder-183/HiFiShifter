@@ -136,7 +136,7 @@ fn decode_container(rest: &[u8]) -> Result<serde_json::Value, String> {
 /// 此时插件 crate 自己并不是 `cfg(test)`。两边的判据必须同一口径，否则
 /// "特性开着、cfg 没开"的构建里这个函数凭空消失（E0425）。
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn decode_component_state_json(bytes: &[u8]) -> serde_json::Value {
+pub fn decode_component_state_json(bytes: &[u8]) -> serde_json::Value {
     let state = crate::component_state::ComponentState::decode(bytes)
         .expect("component state should decode");
     decode(&state.edits).expect("edit state should decode")

@@ -92,6 +92,13 @@ mod settings_store;
 pub mod startup;
 pub mod state_channel;
 mod state_codec;
+/// 测试专用：把宿主可见的组件 state 字节块剥成 `EditState` 的 JSON。
+///
+/// 【为什么从 crate 根导出】`hifishifter-vst3` / `hifishifter-clap` 的测试要断言
+/// "宿主存下来的到底是什么" —— 它们看到的是**已封装**的字节（容器 + 可选压缩），
+/// 而两层解封只有这里一份实现。
+#[cfg(any(test, feature = "test-support"))]
+pub use state_codec::decode_component_state_json;
 pub mod state_stream;
 pub use hifishifter_plugin_core::sync;
 #[cfg(any(test, feature = "test-support"))]
