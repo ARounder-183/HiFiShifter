@@ -1637,7 +1637,27 @@ fn an_assembly_publish_never_flashes_the_gui_fades_to_zero() {
     // 「ARA 模型交付过」之后才允许覆盖它。
     document.ara_model_seen.store(true, Ordering::Release);
     document.note_assembly_input_changed();
-    document.flush_pending_assembly();
+    // 【为什么重试】flush_pending_assembly 在拿不到事务时会留标记给下一个 tick；
+    // 整包并行跑时另一个线程可能正持事务，单次调用会直接返回。这里按最终一致
+    // 等它发布，而不是把“这一拍没拿到锁”判成“装配没有产出”。
+    let deadline = Instant::now() + PROJECTION_CATCH_UP;
+    loop {
+        document.flush_pending_assembly();
+        let ready = document
+            .timeline
+            .lock_or_recover()
+            .as_ref()
+            .is_some_and(|timeline| {
+                timeline
+                    .clips
+                    .iter()
+                    .any(|clip| clip.id.starts_with("ara-item-"))
+            });
+        if ready || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // 【旧实现盖上去的那个值】装配产出的 clip 淡变恒为 0（输入 `ItemRow` 里没有
     // 这些字段），而旧实现把整份工作区时间线覆盖到界面上 —— 盖的就是这个 0。
     {
@@ -4250,10 +4270,17 @@ fn two_long_tracks_update_atomically_with_old_ready_audio_inside_pcm_budget() {
     document.close();
     drop(a);
     drop(b);
-    for owner in &owners {
-        for publisher in &owner.snapshots {
-            publisher.collect_retired();
+    // 【为什么等到基线再断言】渲染线程的退休是异步的：collect_retired 只收
+    // 已经放下的那一批。整包并行跑时上一拍可能还没退完，单次断言会把
+    // “还在路上”判成“泄漏”。等它收敛，仍不收敛才是真的泄漏。
+    let deadline = Instant::now() + PROJECTION_CATCH_UP;
+    while budget.used() != baseline && Instant::now() < deadline {
+        for owner in &owners {
+            for publisher in &owner.snapshots {
+                publisher.collect_retired();
+            }
         }
+        std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(budget.used(), baseline);
 }
