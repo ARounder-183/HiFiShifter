@@ -647,6 +647,16 @@ impl ExtensionOwner {
     ///
     /// 【为什么不用枚举那套节流】见 [Self::host_bypass] 与 `host_bypass_sample_ms` 的
     /// 说明：枚举会退避到秒级，而旁通必须在一个 tick 的量级内被看见。
+    /// 宿主是否为本实例创建了编辑器视图（见 `ExtensionOwner::view_attached`）。
+    pub(crate) fn view_attached(&self) -> bool {
+        self.view_attached.load(Ordering::Acquire)
+    }
+
+    /// 视图创建 / 销毁时由 GUI 层写入（见 `EditorClient::open` / `close`）。
+    pub(crate) fn set_view_attached(&self, attached: bool) {
+        self.view_attached.store(attached, Ordering::Release);
+    }
+
     pub(super) fn poll_host_bypass(&self) {
         const INTERVAL_MS: u64 = 100;
         if self.host_bypass_sample_age_ms() < INTERVAL_MS {

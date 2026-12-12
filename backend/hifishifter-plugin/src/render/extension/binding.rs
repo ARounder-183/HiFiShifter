@@ -1254,6 +1254,13 @@ impl ExtensionOwner {
     /// 剪贴板）与测试依赖它**同步**把新几何取回来；节流在那里会把"刚写完就读到新值"
     /// 变成"下次再看"。所以节流只属于定时器这一个调用方。
     pub(crate) fn refresh_host_transport_tick(&self) {
+        // 【只在领导者上跑】这条路径会清文档级采样时刻、枚举宿主工程、请求装配。
+        // 53 个实例各跑一次就是本轮"批量粘贴卡死"的核心放大器（见
+        // `routing::live_document_leaders`）。断言只钉住"调用点错了"，不改变行为。
+        debug_assert!(
+            cfg!(test) || self.view_attached() || !self.is_bound(),
+            "the document heartbeat must only run on a view-attached leader"
+        );
         let _query_scope = super::document::HostQueryScope::nonblocking();
         // 【旁通读数必须在枚举之前】它决定"这次编辑要不要合成"，而枚举可能正在退避；
         // 两者同一 tick 内都要，但只有旁通是"用户刚按了一下"级别的时效。
@@ -1312,6 +1319,26 @@ impl ExtensionOwner {
         // 【T23】视图定时器是"宿主不再回调"时唯一还会跑的节拍：在这里提出收口请求。
         self.request_settle_if_overdue();
         self.refresh_host_transport_inner(true);
+        // 【文档级清单合并窗口的尾随点】ARA 回调只登记请求，真正枚举在这里发生：
+        // 一次批量粘贴的 52 次 `endEditing` 于是收敛成一次完整枚举。
+        self.service_inventory_refresh();
+    }
+
+    /// 非领导者实例的心跳：只采样**本实例**的旁通事实。
+    ///
+    /// 【为什么只有这一件事】transport、几何、清单、装配都是**文档级**事实：53 个
+    /// 实例各算一遍不会更准，只会把宿主主线程占满。旁通是唯一的例外 —— REAPER 给
+    /// 每个 playback region 一个独立的 FX 实例，旁通状态逐实例不同。
+    ///
+    /// 【为什么节流到 750 ms】它只是"用户按了一下旁通"的时效要求（远低于人的可感
+    /// 阈值），而每次采样都是一次宿主调用。与 `poll_host_bypass` 自己的 100 ms 闸
+    /// 串联之后，稳态下每实例每 750 ms 一次。
+    pub(crate) fn refresh_playback_facts_tick(&self) {
+        const INTERVAL_MS: u64 = 750;
+        if self.host_bypass_sample_age_ms() < INTERVAL_MS {
+            return;
+        }
+        self.poll_host_bypass();
     }
 
     /// **T23**：把"宿主不再收口"这件事从插件侧提出来。
@@ -1472,16 +1499,67 @@ impl ExtensionOwner {
                 owner.refresh_host_geometry();
             }
         }
-        self.refresh_ui_inventory();
+        // 【写回路径必须同步】`throttled == false` 来自导入 / 分割 / 剪贴板：调用方
+        // 紧接着就要读新几何，所以绕过失败退避（仍然受 single-flight 约束）。
+        self.refresh_ui_inventory_inner(!throttled);
         // 清单是装配的输入之一（见 `DocumentSession::assembly_dirty`）：它一变就必须重装，
         // 否则新出现的 item 只能以无源占位出现 —— 那正是"粘贴出来的片段一直等宿主音频"。
         stamp.document.flush_pending_assembly();
     }
     /// GUI清单按项目change/model/scope代次刷新，不每20ms枚举所有item，也不借活动工程。
+    ///
+    /// 【为什么入口有两个】调用方分两类，语义不同：
+    ///   * 写回路径与测试要求**同步**看到新几何（导入 / 分割 / 剪贴板），走
+    ///     `refresh_ui_inventory()`，忽略失败退避但仍然受 single-flight 约束；
+    ///   * 心跳与 ARA 收口走 `request_inventory_refresh()` + 下一拍的
+    ///     `service_inventory_refresh()`，由文档级合并窗口决定什么时候真的枚举。
     pub(crate) fn refresh_ui_inventory(&self) {
+        self.refresh_ui_inventory_inner(false);
+    }
+
+    /// 登记一次"清单可能变了"。**不**枚举 —— 由文档领导者的下一拍服务。
+    ///
+    /// 【为什么 ARA 回调必须走这条】`endEditing` / `notifyModelUpdates` 在宿主
+    /// 主线程上同步执行，而一次完整枚举是 O(owner × item) 次宿主调用。批量粘贴
+    /// 52 条时逐条枚举，就是把"一次用户动作"放大成 52 次全工程扫描。
+    pub(crate) fn request_inventory_refresh(&self, reason: &'static str) {
+        if let Ok(document) = self.editor_document() {
+            document.inventory_refresh.request(reason);
+        }
+    }
+
+    /// 文档领导者每拍调用：有到期请求就做一次枚举。
+    pub(crate) fn service_inventory_refresh(&self) -> bool {
+        let Ok(document) = self.editor_document() else {
+            return false;
+        };
+        let Some(reason) = document.inventory_refresh.due() else {
+            return false;
+        };
+        self.refresh_ui_inventory_inner(false);
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            log::Level::Debug,
+            "ara.inventory.serviced",
+            format_args!("[ara] inventory refresh serviced (reason={reason})"),
+        );
+        true
+    }
+
+    fn refresh_ui_inventory_inner(&self, force: bool) {
         let Ok(stamp) = self.host_query_stamp() else {
             return;
         };
+        // 【single-flight】一次枚举覆盖**全部 owner 的 scope 并集**，所以同一文档
+        // 同一时刻只允许一次。后到者直接复用前者的结论（而不是各自把对方的授权
+        // 判据踩掉、双双判定"不完整"）。
+        let Some(mut lease) = stamp.document.inventory_refresh.begin() else {
+            return;
+        };
+        // 【退避】上一轮中途作废之后的 250 ms–2 s 里不再重试。失败 → 清采样时刻
+        // → 下一拍立刻重试 是现场 185 条 `inventory.aborted` 的成因。
+        if !force && stamp.document.inventory_refresh.blocked() {
+            return;
+        }
         // 【完整性：只有**真的开始枚举**才判假，成功走到末尾才置真】
         //
         // 呈现层据此决定"清单里缺席"能不能当成"宿主删掉了它"。这里的时序是
@@ -1751,13 +1829,17 @@ impl ExtensionOwner {
                 .document
                 .inventory_incomplete
                 .store(true, Ordering::Release);
-            *stamp.document.ui_inventory_sampled_at.lock_or_recover() = None;
+            // 【交给调度器退避】不再"清采样时刻让下一拍立刻重试" —— 那正是自激的
+            // 来源。调度器按 250 ms→2 s 退避，并且保留 `dirty`（失败不代表没有变化）。
+            lease.abort();
+            let failures = stamp.document.inventory_refresh.failures();
             hifishifter_kernel::log_limiter::emit_limited_key(
                 log::Level::Warn,
                 "ara.inventory.aborted",
                 format_args!(
-                    "[ara] the host inventory enumeration was incomplete ({reason}); the previously \
-                     published inventory is kept instead of replacing it with a partial one"
+                    "[ara] the host inventory enumeration was incomplete ({reason}, consecutive={failures}); \
+                     the previously published inventory is kept instead of replacing it with a partial one, \
+                     and the retry backs off instead of running on the next tick"
                 ),
             );
             return;
@@ -1884,6 +1966,7 @@ impl ExtensionOwner {
         if !token_changed && !facts_changed {
             *stamp.document.ui_inventory_sampled_at.lock_or_recover() =
                 Some(std::time::Instant::now());
+            lease.complete();
             return;
         }
         // 【令牌动了 ≠ 内容动了】令牌是**提示**（`GetProjectStateChangeCount` 会为
@@ -1907,6 +1990,7 @@ impl ExtensionOwner {
                 .document
                 .inventory_incomplete
                 .store(false, Ordering::Release);
+            lease.complete();
             return;
         }
         stamp
@@ -2028,6 +2112,8 @@ impl ExtensionOwner {
                 }
             }
         }
+        // 【成功收口】发布完成 ⇒ 清 dirty、清失败计数、允许下一轮合并窗口。
+        lease.complete();
     }
     /// ARA-only 后端的渲染事实来源：只登记 ARA region 自己能给出的字段。
     ///

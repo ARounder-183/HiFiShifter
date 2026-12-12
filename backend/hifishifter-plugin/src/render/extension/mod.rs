@@ -591,6 +591,17 @@ pub struct ExtensionOwner {
     /// 是"刚刚恢复前台"的**本地**证据 —— 不依赖宿主是否重发 `setActive`，也不依赖
     /// 子窗口收不收得到 `WM_ACTIVATEAPP`（本编辑器窗口是 `WS_CHILD`，收不到它）。
     last_view_tick: Mutex<Option<std::time::Instant>>,
+    /// 宿主是否为本实例真的创建了编辑器视图。
+    ///
+    /// 【为什么需要这条事实】文档级心跳（transport 采样、清单枚举、模型收口）必须
+    /// **每文档只有一个驱动者**。可用的判据只有两条：
+    ///
+    ///   * 角色（`is_non_playback`）—— REAPER 下正确，但 Cubase 15 只给插件**一个**
+    ///     实例、角色同时是 `[editor, view]`，此时"非播放"与"播放"是同一个对象；
+    ///   * 视图（本字段）—— 两种形态下都直接对应"宿主真的为它建了 `IPlugView`"。
+    ///
+    /// 所以领导者优先取"有视图"的那一个，角色只作为没有视图时的退路。
+    view_attached: std::sync::atomic::AtomicBool,
     /// 上一次对外报告过的绑定读数（见 [`BindingReport`]）。
     binding_report: Mutex<Option<BindingReport>>,
     /// 连续"结构性绑定失败"的次数（见 [`ExtensionOwner::enumeration_interval`]）。

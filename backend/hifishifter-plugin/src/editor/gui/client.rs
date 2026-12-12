@@ -583,6 +583,11 @@ impl EditorClient {
         let view_id = format!("view-{}-{token}", std::process::id());
         // 登记到心跳表：宿主侧周期工作要能找到这条链路（见 `host_heartbeat`）。
         link.register_heartbeat();
+        // 【视图事实】只有真的建了 `IPlugView` 的实例才做文档级心跳工作。这条写入
+        // 必须发生在链路登记之后：领导者选举在同一拍就可能读到它。
+        if let Ok(owner) = link.owner() {
+            owner.set_view_attached(true);
+        }
         let (reply, replies) = mpsc::channel();
         let (event_sender, events) = mpsc::sync_channel(128);
         let sink = crate::editor::session::UiSink {
@@ -883,6 +888,11 @@ impl EditorClient {
         for document in documents.into_iter().filter_map(|doc| doc.upgrade()) {
             document.host_undo.release_view(&view_id);
         }
+        // 【视图已销毁】领导者选举必须立刻看到这条事实，否则一条已经关掉的视图会
+        // 继续占着"有视图"的优先级，直到下一次 `host_heartbeat` 才发现它不能工作。
+        if let Ok(owner) = self.link.owner() {
+            owner.set_view_attached(false);
+        }
         self.port = None;
     }
 }
@@ -918,25 +928,36 @@ pub(crate) fn host_tick(link: &Arc<crate::editor::routing::EditorLink>) {
 pub(crate) fn host_heartbeat() {
     use crate::host::work_budget::{round_robin, WorkBudget};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
-    static OWNER_CURSOR: AtomicUsize = AtomicUsize::new(0);
+    static LEADER_CURSOR: AtomicUsize = AtomicUsize::new(0);
+    static FOLLOWER_CURSOR: AtomicUsize = AtomicUsize::new(0);
     static LINK_CURSOR: AtomicUsize = AtomicUsize::new(0);
     static LINKS_FIRST: AtomicBool = AtomicBool::new(false);
     let _query_scope = crate::render::document::HostQueryScope::nonblocking();
     let mut budget = WorkBudget::new(std::time::Duration::from_millis(2), 32);
-    let owners = crate::editor::routing::live_owners();
+    // 【每文档一个领导者】53 个实例的 round-robin 会让每个实例约 510 ms 才被访问
+    // 一次，而"视图定时器恢复"的阈值是 500 ms ⇒ 每一次访问都判前台恢复 ⇒ 文档级
+    // 采样时刻被反复清空、清单被反复整轮枚举。分组之后，transport / 清单 / 模型收口
+    // 每条文档只有一条车道，实例数不再乘进节拍里。
+    let (leaders, followers) = crate::editor::routing::live_document_leaders();
     let links = crate::editor::routing::live_links();
-    // Alternate the first lane so a busy group of owners cannot starve view/undo maintenance.
+    // 交替两条关键车道，避免一条忙车道把另一条饿死（Undo 收口挂在链路车道上）。
     if LINKS_FIRST.fetch_xor(true, Ordering::Relaxed) {
         round_robin(&links, &LINK_CURSOR, &mut budget, host_tick);
-        round_robin(&owners, &OWNER_CURSOR, &mut budget, |owner| {
+        round_robin(&leaders, &LEADER_CURSOR, &mut budget, |owner| {
             owner.refresh_host_transport_tick()
         });
     } else {
-        round_robin(&owners, &OWNER_CURSOR, &mut budget, |owner| {
+        round_robin(&leaders, &LEADER_CURSOR, &mut budget, |owner| {
             owner.refresh_host_transport_tick()
         });
         round_robin(&links, &LINK_CURSOR, &mut budget, host_tick);
     }
+    // 【非领导者只做自己的旁通采样】它们不碰 transport、不碰清单、不碰几何 ——
+    // 那些是文档级事实，由领导者一次做完。这里剩下的唯一职责是"宿主把我旁通了吗"，
+    // 因为旁通是**实例级**的（REAPER 的每个 region 各有自己的 FX 状态）。
+    round_robin(&followers, &FOLLOWER_CURSOR, &mut budget, |owner| {
+        owner.refresh_playback_facts_tick()
+    });
 }
 
 /// 往页面的**非回执**事件流里塞一条（没有 id，不属于任何一次 `invoke`）。

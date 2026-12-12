@@ -537,6 +537,155 @@ fn wall_millis() -> u64 {
         .unwrap_or(0)
 }
 
+/// 清单刷新的文档级调度状态。
+///
+/// 【为什么要 single-flight】枚举一次要遍历"全部 owner × 全部 item"。两个 owner
+/// 同时枚举不只是浪费：它们会互相把对方的授权判据踩掉（`checked` 的 post-check
+/// 失败），于是两边都判定"这一轮不完整"，谁都不发布。串行化之后，后到者直接
+/// 复用前者的结果。
+///
+/// 【为什么要退避】授权在枚举中途被撤销是**常态**（`UpdateItem` / `UpdateArrange`
+/// 会同步回调 ARA）。失败之后立刻重试等于把一次抖动放大成一场风暴：失败 → 清采样
+/// 时刻 → 下一拍立刻重试 → 再失败。退避把重试间隔拉到 250 ms 起、最多 2 s，并且
+/// 连续失败只记一条读数。
+///
+/// 【为什么时间戳用毫秒而不是 `Instant`】它要在 `Default` 里从零开始，而
+/// `Instant` 没有"从未"这个取值。毫秒从进程启动起算，0 天然表示"没有待办"。
+#[derive(Default)]
+pub(crate) struct InventoryRefresh {
+    /// 有变化待发布。
+    dirty: std::sync::atomic::AtomicBool,
+    /// 合并窗口的到期时刻（毫秒；0 = 没有待办）。
+    due_at_ms: std::sync::atomic::AtomicU64,
+    /// 此刻有 owner 正在枚举（single-flight）。
+    in_flight: std::sync::atomic::AtomicBool,
+    /// 退避到期时刻（毫秒；0 = 不在退避）。
+    retry_at_ms: std::sync::atomic::AtomicU64,
+    /// 连续失败次数（成功后清零）。
+    failures: std::sync::atomic::AtomicU32,
+    /// 请求代次：枚举期间到达的新请求不能被"完成"清掉。
+    generation: std::sync::atomic::AtomicU64,
+    /// 最近一次请求的原因（诊断）。
+    reason: std::sync::Mutex<&'static str>,
+}
+
+impl InventoryRefresh {
+    /// 合并窗口：一次批量编辑里的 N 次请求只留最后一次。
+    pub(crate) const SETTLE_MS: u64 = 40;
+    /// 退避上限。
+    pub(crate) const MAX_BACKOFF_MS: u64 = 2_000;
+
+    /// 登记一次"清单可能变了"。**不**触发枚举 —— 由下一拍心跳服务。
+    pub(crate) fn request(&self, reason: &'static str) {
+        *self.reason.lock_or_recover() = reason;
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.dirty.store(true, Ordering::Release);
+        self.due_at_ms
+            .store(wall_millis() + Self::SETTLE_MS, Ordering::Release);
+    }
+
+    /// 此刻是否有一笔待办真的到期（合并窗口已过、不在退避）。
+    pub(crate) fn due(&self) -> Option<&'static str> {
+        if !self.dirty.load(Ordering::Acquire) {
+            return None;
+        }
+        let now = wall_millis();
+        if now < self.due_at_ms.load(Ordering::Acquire) {
+            return None;
+        }
+        let retry = self.retry_at_ms.load(Ordering::Acquire);
+        if retry != 0 && now < retry {
+            return None;
+        }
+        Some(*self.reason.lock_or_recover())
+    }
+
+    /// 是否处在失败退避窗口里（写回路径可以 `force` 绕过）。
+    pub(crate) fn blocked(&self) -> bool {
+        let retry = self.retry_at_ms.load(Ordering::Acquire);
+        retry != 0 && wall_millis() < retry
+    }
+
+    /// 尝试占用枚举权。`None` = 别人正在枚举，调用方必须直接返回。
+    pub(crate) fn begin(&self) -> Option<InventoryLease<'_>> {
+        if self
+            .in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return None;
+        }
+        Some(InventoryLease {
+            state: self,
+            generation: self.generation.load(Ordering::Acquire),
+            outcome: None,
+        })
+    }
+
+    fn finish(&self, complete: bool, generation: u64) {
+        self.in_flight.store(false, Ordering::Release);
+        if complete {
+            self.failures.store(0, Ordering::Release);
+            self.retry_at_ms.store(0, Ordering::Release);
+            // 【只在没有新请求时清 dirty】枚举期间到达的请求必须留到下一拍。
+            if self.generation.load(Ordering::Acquire) == generation {
+                self.dirty.store(false, Ordering::Release);
+                self.due_at_ms.store(0, Ordering::Release);
+            }
+        } else {
+            let failures = self.failures.fetch_add(1, Ordering::AcqRel) + 1;
+            let shift = failures.saturating_sub(1).min(4);
+            let backoff = (250u64 << shift).min(Self::MAX_BACKOFF_MS);
+            self.retry_at_ms
+                .store(wall_millis() + backoff, Ordering::Release);
+            // 【保持 dirty】失败不等于"没有变化"：下一次到期仍要发布这一轮。
+            self.dirty.store(true, Ordering::Release);
+            self.due_at_ms.store(wall_millis(), Ordering::Release);
+        }
+    }
+
+    pub(crate) fn failures(&self) -> u32 {
+        self.failures.load(Ordering::Acquire)
+    }
+}
+
+/// 枚举权租约：`Drop` 时释放（覆盖 panic / 提前 return 的全部路径）。
+///
+/// 【为什么用"标记 + Drop"而不是消费式 `complete(self)`】枚举有十余处提前
+/// return，其中只有"真的走完了"才该清 dirty、只有"中途作废"才该退避。把结果
+/// 记在租约上、由 `Drop` 统一收口，就不会因为新增一条 return 而漏掉释放。
+pub(crate) struct InventoryLease<'a> {
+    state: &'a InventoryRefresh,
+    generation: u64,
+    outcome: Option<bool>,
+}
+
+impl InventoryLease<'_> {
+    /// 枚举完整走完并已发布（或已确认"与已发布清单一致"）。
+    pub(crate) fn complete(&mut self) {
+        if self.outcome.is_none() {
+            self.outcome = Some(true);
+            self.state.finish(true, self.generation);
+        }
+    }
+    /// 枚举中途作废（授权撤销 / 宿主读不出）。
+    pub(crate) fn abort(&mut self) {
+        if self.outcome.is_none() {
+            self.outcome = Some(false);
+            self.state.finish(false, self.generation);
+        }
+    }
+}
+
+impl Drop for InventoryLease<'_> {
+    fn drop(&mut self) {
+        // 显式收口已经释放过；只有早退（未授权 / 无宿主 / 令牌未变）走到这里。
+        if self.outcome.is_none() {
+            self.state.in_flight.store(false, Ordering::Release);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct DocumentSession {
     controller: AtomicUsize,
@@ -986,6 +1135,14 @@ pub struct DocumentSession {
     /// 而"清单可用"才是常态 —— 用一个默认 false 的"不完整"标记，就不必为它写
     /// 手写 `Default`。枚举方在入口置 true、成功走到末尾置 false。
     pub(crate) inventory_incomplete: std::sync::atomic::AtomicBool,
+    /// 宿主清单刷新的**文档级调度**（single-flight / 退避 / 合并窗口）。
+    ///
+    /// 【为什么必须是文档级】清单枚举的输入是"全部 owner 的 scope 并集"：任何
+    /// 一个 owner 调一次都会把整份工程重读一遍。此前 `remap_and_log` 逐 owner
+    /// 调用 ⇒ 一次收口 = 53 次完整枚举；53 个实例的心跳又各自清掉共享采样时刻
+    /// ⇒ 每次枚举都真的走到底。现场 185 条 `inventory.aborted` 与 100 次/s 的
+    /// resume 都是这条链的残影。
+    pub(crate) inventory_refresh: InventoryRefresh,
     /// clip id → 连续多少轮**完整**清单没见到它（幽灵 clip 的宽限期计数）。
     pub(crate) orphan_streak: Mutex<std::collections::HashMap<String, u32>>,
     /// 最近一次几何事务的读数（诊断与状态栏）。
@@ -6768,5 +6925,44 @@ mod presentation_revision_tests {
         // 清零之后重新开始计：单轮空不再是"跨过预算"。
         assert!(document.note_empty_round().is_none());
         document.close();
+    }
+
+    /// 【清单刷新调度】100 次请求只该产生 1 次枚举，且失败要退避而不是立刻重试。
+    #[test]
+    fn inventory_requests_coalesce_and_failures_back_off() {
+        let state = InventoryRefresh::default();
+        // 合并窗口内：一次都不该到期。
+        for _ in 0..100 {
+            state.request("model");
+        }
+        assert!(
+            state.due().is_none(),
+            "合并窗口内不得枚举：批量编辑的 N 次请求只能产生一次"
+        );
+        // 窗口过后：到期，且原因是最新一次请求。
+        std::thread::sleep(std::time::Duration::from_millis(
+            InventoryRefresh::SETTLE_MS + 10,
+        ));
+        assert_eq!(state.due(), Some("model"));
+        // single-flight：第二个调用方必须直接返回。
+        let lease = state.begin().expect("第一个调用方必须拿到枚举权");
+        assert!(
+            state.begin().is_none(),
+            "同一文档同一时刻只允许一次枚举"
+        );
+        drop(lease);
+        // 失败：进入退避，期间 due() 必须为 None（否则就是现场那条自激）。
+        let mut lease = state.begin().expect("失败之后仍可重新取得枚举权");
+        lease.abort();
+        assert!(state.blocked(), "失败必须进入退避窗口");
+        assert!(state.due().is_none(), "退避期间不得重试");
+        assert_eq!(state.failures(), 1);
+        // 成功：清 dirty、清失败计数。
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!state.blocked(), "退避到期后必须允许重试");
+        let mut lease = state.begin().expect("退避到期后必须能重试");
+        lease.complete();
+        assert_eq!(state.failures(), 0);
+        assert!(state.due().is_none(), "成功之后不得残留待办");
     }
 }

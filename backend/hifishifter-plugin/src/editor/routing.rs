@@ -50,6 +50,79 @@ pub(crate) fn live_owners() -> Vec<Arc<ExtensionOwner>> {
     owners
 }
 
+/// 组内领导者的下标：取最小秩，同秩取**先到者**。
+///
+/// 【为什么单独抽出来】"谁做领导者"是整个心跳收敛的唯一判据，而它必须能被
+/// 逐值断言 —— 否则下一次改动只会在 53 实例的真机上才暴露。
+pub(crate) fn choose_leader(ranks: &[u8]) -> usize {
+    let mut best = 0usize;
+    for (index, rank) in ranks.iter().enumerate().skip(1) {
+        if *rank < ranks[best] {
+            best = index;
+        }
+    }
+    best
+}
+
+/// 心跳车道：每个文档一个**领导者**，其余实例只做自己的旁通采样。
+///
+/// 【为什么必须有这一层】REAPER 为每个 playback region 各建一个实例（参考工程
+/// 52 个 playback + 1 个编辑器 = 53 个），而"视图定时器刚从长间隔恢复"的判据是
+/// **每实例**的。53 个实例被 round-robin 轮询时，每个实例两次访问之间约 510 ms，
+/// 恰好越过 500 ms 的恢复阈值 ⇒ 每次访问都判"前台恢复"⇒ 每次清掉**文档级**的
+/// 采样时刻并完整枚举一遍宿主工程。这不是"用户切了 100 次前台"，而是把 53 个
+/// 实例的轮询节拍当成了 53 次恢复。
+///
+/// 领导者的选择顺序（前者优先）：
+///   1. `view_attached` —— 宿主真的为它建了 `IPlugView`（REAPER 的编辑器实例、
+///      Cubase 的单实例）；
+///   2. `is_non_playback` —— 没有视图时的退路（后台加载的工程）；
+///   3. 组内第一个。
+///
+/// 返回 `(leaders, followers)`：两者都是"本拍该被访问的实例"，只是车道不同。
+pub(crate) fn live_document_leaders() -> (Vec<Arc<ExtensionOwner>>, Vec<Arc<ExtensionOwner>>) {
+    let owners = live_owners();
+    // 组键：有文档时按文档指针分组；没有文档（Capture / 未绑定）时每个实例自成一队。
+    // 用 (tag, ptr) 而不是裸指针，避免"文档指针恰好等于某个 owner 指针"这种理论碰撞。
+    let mut groups: Vec<((u8, usize), Vec<usize>)> = Vec::new();
+    for (index, owner) in owners.iter().enumerate() {
+        let key = match owner.editor_document() {
+            Ok(document) => (1u8, Arc::as_ptr(&document) as usize),
+            Err(_) => (0u8, Arc::as_ptr(owner) as usize),
+        };
+        match groups.iter_mut().find(|(known, _)| *known == key) {
+            Some((_, members)) => members.push(index),
+            None => groups.push((key, vec![index])),
+        }
+    }
+    let mut leader_of = vec![false; owners.len()];
+    for (_, members) in &groups {
+        let rank = |index: usize| -> u8 {
+            let owner = &owners[index];
+            if owner.view_attached() {
+                0
+            } else if owner.is_non_playback() {
+                1
+            } else {
+                2
+            }
+        };
+        let ranks: Vec<u8> = members.iter().copied().map(rank).collect();
+        let offset = choose_leader(&ranks);
+        leader_of[members[offset]] = true;
+    }
+    let mut leaders = Vec::new();
+    let mut followers = Vec::new();
+    for (index, owner) in owners.into_iter().enumerate() {
+        if leader_of[index] {
+            leaders.push(owner);
+        } else {
+            followers.push(owner);
+        }
+    }
+    (leaders, followers)
+}
+
 /// 仍在存活的全部链路；顺带回收已销毁的 `Weak`（表因此不会无限增长）。
 pub(crate) fn live_links() -> Vec<Arc<EditorLink>> {
     let mut all = links().lock().unwrap_or_else(|e| e.into_inner());
@@ -734,5 +807,34 @@ mod tests {
         assert!(handler.refs.load(Ordering::Acquire) >= 1);
         drop(link);
         drop(handler);
+    }
+}
+
+#[cfg(test)]
+mod heartbeat_leader_tests {
+    use super::choose_leader;
+
+    /// 有视图的实例永远优先 —— 它是唯一能真正驱动文档级心跳的那一个。
+    #[test]
+    fn the_view_attached_owner_wins_over_playback_owners() {
+        // 53 个实例：1 个有视图（秩 0），52 个 playback（秩 2）。
+        let mut ranks = vec![2u8; 53];
+        ranks[37] = 0;
+        assert_eq!(choose_leader(&ranks), 37);
+    }
+
+    /// 没有视图时退到"非播放"角色（后台加载的工程）。
+    #[test]
+    fn without_a_view_the_non_playback_role_is_the_fallback() {
+        let ranks = [2u8, 1, 2, 2];
+        assert_eq!(choose_leader(&ranks), 1);
+    }
+
+    /// 同秩取先到者：组内顺序必须稳定，否则每一拍都会换一个领导者。
+    #[test]
+    fn ties_are_broken_by_the_first_member() {
+        let ranks = [2u8, 2, 2];
+        assert_eq!(choose_leader(&ranks), 0);
+        assert_eq!(choose_leader(&[0u8]), 0);
     }
 }

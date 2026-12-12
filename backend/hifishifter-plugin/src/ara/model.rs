@@ -29,6 +29,25 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+/// 同一窗口内的连续 `endEditing` 只发布一次（第一笔立即，其余合并）。
+///
+/// 【为什么需要它】REAPER 的批量粘贴 / 删除会对**每个** Item 发一次
+/// `beginEditing` … `endEditing`。每次收口都是一次不可抢占的全量重映射：重建
+/// 时间线、遍历 53 个实例、完整枚举宿主清单、两次装配（实测单次 17 ms）。52 条
+/// 粘贴 = 52 × 17 ms 的宿主主线程占用，期间宿主画不出窗口。
+///
+/// 【为什么第一笔必须立即】合并只能作用于"紧随其后"的收口：第一笔发布之后
+/// `ready` 才为真，UI 才不会在批量操作开始时闪一下"未就绪"。
+const MODEL_REMAP_SETTLE: std::time::Duration = std::time::Duration::from_millis(16);
+/// 被合并的收口最迟多久必须补发。
+///
+/// 【为什么是 33 ms】`notifyModelUpdates` 在 REAPER 上是 5.4 Hz（约 186 ms），
+/// 靠它兜底太慢；而宿主主线程一帧是 16 ms。33 ms ≈ 两帧，用户不可感，又足以
+/// 把一次批量操作的 N 次收口压成 2 次。
+const MODEL_REMAP_DEADLINE: std::time::Duration = std::time::Duration::from_millis(33);
+/// 一次合并最多持续多久（防止连续不断的收口把发布无限推迟）。
+const MODEL_REMAP_MAX_DEFER: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// 句柄的可用作键的形式。
 ///
 /// `RawHandle` 自带 `Copy + Eq + Hash`（字段私有但不影响做键），所以直接用它。
@@ -117,6 +136,14 @@ pub struct ModelHandle {
     /// 不会发布，region→item 认领与参数恢复都停在半路。`notifyModelUpdates` 是
     /// SDK 保证宿主在空闲时会周期性调用的入口；靠这个标记只在真有变化时重算。
     model_dirty: bool,
+    /// 上一次真正执行 `remap_and_log` 的时刻（合并窗口的基准）。
+    last_remap_at: Option<std::time::Instant>,
+    /// 有一次收口被合并掉了，必须在 `remap_deadline` 之后补一次。
+    deferred_remap: bool,
+    /// 合并窗口的起点（第一笔被合并的收口的时刻）。
+    deferred_since: Option<std::time::Instant>,
+    /// 被合并的那次收口最迟什么时候必须补上。
+    remap_deadline: Option<std::time::Instant>,
     /// region sequence 句柄 → 我们数组里的下标。
     sequence_index_by_handle: HashMap<HandleKey, usize>,
     /// source 句柄 → 数组下标。
@@ -277,6 +304,10 @@ impl Default for ModelHandle {
             generation: None,
             editing: false,
             model_dirty: false,
+            last_remap_at: None,
+            deferred_remap: false,
+            deferred_since: None,
+            remap_deadline: None,
             sequence_index_by_handle: HashMap::new(),
             source_index_by_handle: HashMap::new(),
             modification_index_by_handle: HashMap::new(),
@@ -640,6 +671,48 @@ impl ModelHandle {
         self.session.note_model_dirty();
     }
 
+    /// 现在执行一次收口，并清空合并状态。
+    fn publish_remap_now(&mut self, now: std::time::Instant) {
+        self.remap_and_log();
+        self.last_remap_at = Some(now);
+        self.deferred_remap = false;
+        self.deferred_since = None;
+        self.remap_deadline = None;
+    }
+
+    /// 这一次收口能不能合并进上一笔（不改变"要不要重算"的判据）。
+    ///
+    /// 【为什么不合并"真正的变化"】`remap_is_redundant` 已经按模型指纹跳过了
+    /// 重复重算；这里合并的是**收口本身**：一批 Item 改动会在 16 ms 内送来 N 次
+    /// `endEditing`，而每一次都会让 53 个实例重读一遍清单。合并的是这份"读"，
+    /// 不是"要不要读"—— 指纹一变，第一笔就已经发布了。
+    fn defer_remap_if_recent(&mut self, now: std::time::Instant) -> bool {
+        let recent = self
+            .last_remap_at
+            .is_some_and(|at| now.duration_since(at) < MODEL_REMAP_SETTLE);
+        if !recent {
+            return false;
+        }
+        let since = *self.deferred_since.get_or_insert(now);
+        // 【有上限的尾随】每一笔都把截止时间往后推，但整体不超过 `MODEL_REMAP_MAX_DEFER`：
+        // 否则一条持续不断的编辑流会让发布永远等下去。
+        if now.duration_since(since) >= MODEL_REMAP_MAX_DEFER {
+            return false;
+        }
+        let deadline = (now + MODEL_REMAP_DEADLINE).min(since + MODEL_REMAP_MAX_DEFER);
+        self.deferred_remap = true;
+        self.remap_deadline = Some(deadline);
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            log::Level::Debug,
+            "ara.remap.coalesced",
+            format_args!(
+                "[ara] endEditing coalesced into the current remap window; publishing within {} ms",
+                MODEL_REMAP_DEADLINE.as_millis()
+            ),
+        );
+        true
+    }
+
     fn remap_and_log(&mut self) {
         let _startup_span = crate::startup::Span::new("ara.remap", self.session.id, 0);
         // 先更新 session 的派生表：它们必须**立刻**反映新图，否则渲染/工作区路径
@@ -840,8 +913,26 @@ impl ModelHandle {
                 for owner in self.session.renderer_owners() {
                     owner.refresh_host_state_for_model();
                 }
-                for owner in self.session.renderer_owners() {
+                // 【一次，而不是 N 次】`refresh_ui_inventory` 内部遍历**全部** owner 的
+                // `ui_scope` 并集：逐 owner 调用等于把同一次完整枚举做 53 遍（参考工程
+                // 52 个 playback + 1 个编辑器）。批量粘贴时每一次 `endEditing` 都走
+                // 这里 ⇒ 53 × 52 次全工程扫描，宿主主线程被我们自己占满。
+                //
+                // 挑"有视图"的那个 owner 发起：它的原生适配器覆盖面最全（编辑器实例
+                // 同时能看到整条轨道），而 single-flight 保证与心跳车道不会重复。
+                let owners = self.session.renderer_owners();
+                let driver = owners
+                    .iter()
+                    .max_by_key(|owner| owner.view_attached())
+                    .cloned();
+                if let Some(owner) = driver {
                     owner.refresh_ui_inventory();
+                    // 【兜底】若上面这次被 single-flight 挡下（另一个 owner 正在枚举），
+                    // 结果可能比本次模型旧。登记一次请求，由文档领导者的下一拍补一次
+                    // —— 合并窗口保证它不会变成每笔一次的枚举。
+                    for owner in &owners {
+                        owner.request_inventory_refresh("model");
+                    }
                 }
                 let transaction = session.transaction.lock_or_recover();
                 // 清单回来了 ⇒ 装配输入 B 变了 ⇒ 再装配一次。**这是 clip 变成 item 形态的
@@ -1205,11 +1296,20 @@ impl DocumentLifecycle for ModelHandle {
         // 【停滞看门狗的阶段标记】这一句是全插件最长的一段"宿主主线程被我们占住"：
         // 全量重映射 + 装配 + 发布。它必须能在挂起现场被单独点名（见 host::stall_watch）。
         crate::host::mark_progress("end_editing:remap_and_log");
-        self.remap_and_log();
+        let now = std::time::Instant::now();
+        if !self.defer_remap_if_recent(now) {
+            self.publish_remap_now(now);
+        }
         Ok(())
     }
 
     fn destroy_document(&mut self, _document: Self::Document) {
+        // 合并窗口里的待办在文档销毁后没有任何意义：下一份文档的第一笔收口
+        // 必须是**立即**发布，而不是被上一份文档的窗口推迟。
+        self.deferred_remap = false;
+        self.deferred_since = None;
+        self.remap_deadline = None;
+        self.last_remap_at = None;
         self.session.close();
         region_owners()
             .lock()
@@ -1221,12 +1321,20 @@ impl DocumentLifecycle for ModelHandle {
     fn flush_pending_model_updates(&mut self) -> bool {
         let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::AraModel);
         self.service_model_thread();
-        if !self.model_dirty {
+        let now = std::time::Instant::now();
+        let deferred_due = self
+            .deferred_remap
+            .then(|| self.remap_deadline.is_none_or(|at| now >= at))
+            .unwrap_or(false);
+        if !self.model_dirty && !deferred_due {
+            return false;
+        }
+        if self.deferred_remap && !deferred_due {
             return false;
         }
         log::info!("[ara] flushing pending model changes without endEditing");
         crate::host::mark_progress("flush_pending_model_updates:remap_and_log");
-        self.remap_and_log();
+        self.publish_remap_now(now);
         true
     }
 
@@ -3132,6 +3240,42 @@ mod tests {
         assert!(
             edits.params.is_empty(),
             "投影被跳过 ⇒ params 不得被写入：这正是用户看到的\"参数线不动\""
+        );
+    }
+
+    /// **一次批量收口只发布两次，而不是 N 次（WP-35）。**
+    ///
+    /// 【为什么要钉住它】REAPER 的批量粘贴 / 删除对每个 Item 发一次
+    /// `beginEditing` … `endEditing`。每次收口都是一次不可抢占的全量重映射
+    /// （实测 17 ms），52 条就是 0.9 s 的宿主主线程占用 —— 这正是"粘贴后宿主
+    /// 卡住"的直接成分。合并窗口把"第一笔立即 + 其余 33 ms 内尾随一次"变成
+    /// 可断言的规则。
+    #[test]
+    fn a_burst_of_end_editing_collapses_into_one_trailing_publish() {
+        let mut model = ModelHandle::new();
+        let t0 = std::time::Instant::now();
+        // 第一笔：窗口是空的 ⇒ 不合并（调用方会立即发布）。
+        assert!(
+            !model.defer_remap_if_recent(t0),
+            "第一笔必须立即发布：ready 要靠它置真"
+        );
+        model.last_remap_at = Some(t0);
+        // 紧随其后的 52 笔全部合并。
+        for step in 1..=52u32 {
+            assert!(
+                model.defer_remap_if_recent(t0 + std::time::Duration::from_micros(u64::from(step))),
+                "同一窗口内的第 {step} 笔必须被合并"
+            );
+        }
+        assert!(model.deferred_remap, "合并之后必须留下尾随待办");
+        assert!(
+            model.remap_deadline.is_some(),
+            "尾随必须有明确的截止时刻，否则永远不会补发"
+        );
+        // 超过上限之后不再合并：必须真的发布（否则连续编辑会把发布无限推迟）。
+        assert!(
+            !model.defer_remap_if_recent(t0 + MODEL_REMAP_MAX_DEFER + std::time::Duration::from_millis(1)),
+            "合并必须有上限"
         );
     }
 
