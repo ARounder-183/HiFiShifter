@@ -225,18 +225,44 @@ pub(crate) fn analyze_syllables(
             message: None,
         },
     ));
+    /*
+     * 【只分析这条 Clip 的窗口】GAME 是 100 fps 的注意力图，代价 ~ O(T²)。
+     * 旧实现为**整份源**跑一次推理，再把结果过滤到 Clip 窗口：一条 0.23 s 的
+     * Clip 因此要等 332 s 的推理（真机 > 467 s 仍未完成，而用户只是打开了参数块
+     * 编辑模式）。窗口化之后代价与**请求的窗口**成正比。
+     */
+    let windows = [(window_start, window_end)];
     let game = hifishifter_kernel::game_onnx::resolve_model_dir().map(|dir| {
-        hifishifter_kernel::game_onnx::analyze_source_file(
+        hifishifter_kernel::game_onnx::analyze_source_windows(
             std::path::Path::new(source_path),
             &dir,
+            &windows,
+            hifishifter_kernel::game_onnx::GAME_WINDOW_PAD_SEC,
             hifishifter_kernel::game_onnx::GameInferenceConfig::default(),
+            &|| false,
+            &|done, total| {
+                let fraction = 0.02 + 0.88 * (done as f32 / total.max(1) as f32);
+                hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(Some(
+                    hifishifter_kernel::pitch_analysis::SyllableAnalysisProgress {
+                        active: true,
+                        clip_id: request.clip_id.clone(),
+                        clip_name: clip.name.clone(),
+                        progress: fraction.min(0.9),
+                        stage: "diffusion".into(),
+                        algorithm: hifishifter_kernel::game_onnx::GAME_ALGORITHM.into(),
+                        message: Some(format!("{done}/{total} window(s)")),
+                    },
+                ));
+            },
         )
+        .map(|mut per_window| per_window.remove(0))
     });
     let (spans, algorithm, version) = match game {
         Some(Ok(events)) => (
+            // `analyze_source_windows` 已经把结果裁到本窗口（两端 pad 出来的伪分段
+            // 落在窗口外被丢弃），这里不再重复过滤。
             hifishifter_kernel::game_onnx::full_source_voiced_spans(&events)
                 .into_iter()
-                .filter(|(start, end, _)| *end > window_start && *start < window_end)
                 .map(|span| hifishifter_kernel::pitch_analysis::SyllableSpan {
                     start_sec: span.0,
                     end_sec: span.1,
@@ -297,6 +323,22 @@ fn vad_fallback_spans(
     request: &super::session::SyllableAnalysisRequest,
     clip: &hifishifter_kernel::state::Clip,
 ) -> Result<Vec<hifishifter_kernel::pitch_analysis::SyllableSpan>, String> {
+    /*
+     * 【降级必须说出来】GAME 建会话失败 / 这份内容被判定产不出来时，走 VAD 是
+     * **正确的**降级 —— 但界面必须显示"现在用的是 VAD"，而不是停在 GAME 的 2%。
+     * 旧实现只打一条 WARN，用户看到的是进度条不动、算法栏写着 GAME。
+     */
+    hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(Some(
+        hifishifter_kernel::pitch_analysis::SyllableAnalysisProgress {
+            active: true,
+            clip_id: request.clip_id.clone(),
+            clip_name: clip.name.clone(),
+            progress: 0.9,
+            stage: "vad_fallback".into(),
+            algorithm: hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM.into(),
+            message: Some("GAME unavailable; segmenting with VAD instead".into()),
+        },
+    ));
     let (level, pitch) = hifishifter_kernel::pitch_clip::analyze_clip_for_syllables_isolated(
         clip,
         request.frame_period_ms,

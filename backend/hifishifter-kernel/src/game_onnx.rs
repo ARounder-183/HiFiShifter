@@ -757,6 +757,330 @@ pub fn analyze_source_file(
         })
 }
 
+/// 单次推理的音频长度上限（秒）。
+///
+/// 【为什么要有它】GAME 是 100 fps 的注意力图，代价 ~ O(T²)。60 s 已经是
+/// 6000 帧；再长就必须按 `split_waveform` 的既有逻辑再切。
+pub const GAME_MAX_WINDOW_SEC: f64 = 60.0;
+
+/// 窗口两端各扩多少秒上下文。
+///
+/// 【为什么必须扩】D3PM 的边界判定看的是前后文：贴着窗口边缘切一刀，模型会把
+/// "被切断"读成一个边界。扩 1 s 之后再把结果**裁剪回原窗口**，两端被截断的
+/// 伪分段就落在窗口外，被丢弃。
+pub const GAME_WINDOW_PAD_SEC: f64 = 1.0;
+
+/// 窗口缓存：按"内容 + 区间 + 模型 + 推理参数"记账。
+///
+/// 【为什么不复用 `analyze_source_file` 的缓存】那张表以**整份源**为键。而本轮
+/// 要修的正是"0.23 s 的 Clip 触发 332 s 的推理" —— 键里没有区间，就等于逼着
+/// 每个调用方都为整份源付一次钱。
+const GAME_CACHE_WINDOWS: usize = 256;
+const GAME_CACHE_WINDOW_EVENTS: usize = 200_000;
+
+#[derive(Default)]
+struct GameWindowCache {
+    entries: std::collections::VecDeque<(GameWindowKey, Vec<GameNoteEvent>)>,
+    event_count: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct GameWindowKey {
+    source: GameFileStamp,
+    models: Vec<GameFileStamp>,
+    inference: (usize, u32, i64, u32),
+    /// 区间量化到毫秒：同一段内容的两个浮点读数必须落到同一个键上。
+    start_ms: u64,
+    end_ms: u64,
+}
+
+impl GameWindowCache {
+    fn get(&mut self, key: &GameWindowKey) -> Option<Vec<GameNoteEvent>> {
+        let index = self.entries.iter().position(|(stored, _)| stored == key)?;
+        let entry = self.entries.remove(index)?;
+        let events = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(events)
+    }
+
+    fn insert(&mut self, key: GameWindowKey, events: Vec<GameNoteEvent>) {
+        if events.len() > GAME_CACHE_WINDOW_EVENTS {
+            return;
+        }
+        while self.entries.len() >= GAME_CACHE_WINDOWS
+            || self.event_count + events.len() > GAME_CACHE_WINDOW_EVENTS
+        {
+            let Some((_, evicted)) = self.entries.pop_front() else {
+                break;
+            };
+            self.event_count -= evicted.len();
+        }
+        self.event_count += events.len();
+        self.entries.push_back((key, events));
+    }
+}
+
+/// 连续失败两次的内容 + 区间：不再重试，直接让调用方走 VAD 回退。
+///
+/// 【为什么要负记忆】"这份素材 GAME 跑不出来"是一条**稳定**的结论（模型缺失、
+/// 采样率不支持、显存不足）。没有负记忆时，52 条 Clip 会各重试一次、下一轮再来
+/// 一遍 —— 用户看到的是"永远停在 2%"。
+static GAME_UNPRODUCIBLE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+static GAME_FAILURES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u32>>> =
+    std::sync::OnceLock::new();
+
+fn game_unproducible() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    GAME_UNPRODUCIBLE.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+fn game_failures() -> &'static std::sync::Mutex<std::collections::HashMap<String, u32>> {
+    GAME_FAILURES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 把请求的窗口合并成"该跑几次推理"的区间表。
+///
+/// 返回的每一项是 `(推理起点, 推理终点, 覆盖的原窗口下标区间)`；原窗口按起点排序
+/// 后逐个并入，重叠或相邻（间隔 < 2×pad）的窗口合成一次推理。
+fn merge_windows(
+    windows: &[(f64, f64)],
+    pad_sec: f64,
+    media_sec: f64,
+) -> Vec<(f64, f64, Vec<usize>)> {
+    let mut indexed: Vec<(f64, f64, usize)> = windows
+        .iter()
+        .enumerate()
+        .filter(|(_, (start, end))| {
+            start.is_finite() && end.is_finite() && *end > *start + 1e-9
+        })
+        .map(|(index, (start, end))| (*start, *end, index))
+        .collect();
+    indexed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut merged: Vec<(f64, f64, Vec<usize>)> = Vec::new();
+    for (start, end, index) in indexed {
+        let lo = (start - pad_sec).max(0.0).min(media_sec);
+        let hi = (end + pad_sec).min(media_sec);
+        if hi <= lo {
+            continue;
+        }
+        match merged.last_mut() {
+            Some((last_lo, last_hi, members)) if lo <= *last_hi + 1e-9 => {
+                *last_hi = last_hi.max(hi);
+                members.push(index);
+                let _ = last_lo;
+            }
+            _ => merged.push((lo, hi, vec![index])),
+        }
+    }
+    // 单个区间超过上限时按上限再切：切出来的每一段都带着自己的 pad 上下文。
+    let mut out = Vec::new();
+    for (lo, hi, members) in merged {
+        if hi - lo <= GAME_MAX_WINDOW_SEC {
+            out.push((lo, hi, members));
+            continue;
+        }
+        let mut cursor = lo;
+        while cursor < hi - 1e-9 {
+            let end = (cursor + GAME_MAX_WINDOW_SEC).min(hi);
+            out.push((cursor, end, members.clone()));
+            cursor = end;
+        }
+    }
+    out
+}
+
+/// 分析源文件的若干**窗口**。
+///
+/// 【为什么必须按窗口】GAME 是 100 fps 的注意力图，代价 ~ O(T²)：一条 0.23 s 的
+/// Clip 只需要 23 帧，却曾为它跑完整份 332 s（33 200 帧）。真机上那一轮从
+/// 20:52:59 起跑，到会话结束（> 467 s）都没有完成 —— 而用户只是打开了参数块编辑
+/// 模式。代价必须与**请求的窗口**成正比，这是本条 API 存在的全部理由。
+///
+/// 窗口会先按 `pad_sec` 扩张、再合并重叠 / 相邻的区间，每个合并后的区间只跑一次
+/// 推理；返回值按**原窗口**切分（两端被 pad 截断的伪分段因此落在窗口外，被丢弃）。
+///
+/// `cancelled` 在每个区间边界检查；被取消时返回 `Err("analysis cancelled")`，
+/// 并且**不写任何缓存** —— 半份结果比没有结果更糟。
+pub fn analyze_source_windows(
+    source_path: &Path,
+    model_dir: &Path,
+    windows: &[(f64, f64)],
+    pad_sec: f64,
+    inference: GameInferenceConfig,
+    cancelled: &dyn Fn() -> bool,
+    progress: &dyn Fn(usize, usize),
+) -> Result<Vec<Vec<GameNoteEvent>>, String> {
+    let mut out: Vec<Vec<GameNoteEvent>> = vec![Vec::new(); windows.len()];
+    if windows.is_empty() {
+        return Ok(out);
+    }
+    let config = read_config(model_dir)?;
+    if !models_present(model_dir) || !model_dir.is_dir() {
+        return Err(format!(
+            "GAME model directory is incomplete: {}",
+            model_dir.display()
+        ));
+    }
+    if config.samplerate != GAME_SAMPLE_RATE {
+        return Err(format!(
+            "GAME model sample rate {} is not supported",
+            config.samplerate
+        ));
+    }
+    let (sample_rate, channels, interleaved) =
+        crate::audio_utils::decode_audio_f32_interleaved(source_path)?;
+    let mono = prepare_mono_44k(&interleaved, channels as usize, sample_rate)?;
+    drop(interleaved);
+    if mono.len() < GAME_HOP_SAMPLES {
+        return Ok(out);
+    }
+    let media_sec = mono.len() as f64 / GAME_SAMPLE_RATE as f64;
+    let ranges = merge_windows(windows, pad_sec.max(0.0), media_sec);
+    let total = ranges.len();
+    progress(0, total);
+    let source_stamp = GameFileStamp::read(source_path)?;
+    let model_stamps = game_model_stamps(model_dir)?;
+    let mut cache = GAME_WINDOW_CACHE
+        .get_or_init(|| std::sync::Mutex::new(GameWindowCache::default()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut collected: Vec<GameNoteEvent> = Vec::new();
+    for (index, (lo, hi, _members)) in ranges.iter().enumerate() {
+        if cancelled() {
+            return Err("analysis cancelled".into());
+        }
+        let start_sample = ((lo * GAME_SAMPLE_RATE as f64).round() as usize).min(mono.len());
+        let end_sample = ((hi * GAME_SAMPLE_RATE as f64).round() as usize).min(mono.len());
+        if end_sample <= start_sample {
+            progress(index + 1, total);
+            continue;
+        }
+        let key = GameWindowKey {
+            source: source_stamp.clone(),
+            models: model_stamps.clone(),
+            inference: (
+                inference.d3pm_steps,
+                inference.seg_threshold.to_bits(),
+                inference.seg_radius,
+                inference.est_threshold.to_bits(),
+            ),
+            start_ms: (lo * 1000.0).round().max(0.0) as u64,
+            end_ms: (hi * 1000.0).round().max(0.0) as u64,
+        };
+        if let Some(events) = cache.get(&key) {
+            collected.extend(events);
+            progress(index + 1, total);
+            continue;
+        }
+        let failure_key = format!(
+            "{}:{}:{}",
+            source_stamp.path.display(),
+            key.start_ms,
+            key.end_ms
+        );
+        if game_unproducible()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(&failure_key)
+        {
+            return Err(format!(
+                "GAME analysis is known to be impossible for this content ({failure_key})"
+            ));
+        }
+        let events = match infer_range(model_dir, &mono[start_sample..end_sample], *lo, inference) {
+            Ok(events) => events,
+            Err(error) => {
+                let failures = {
+                    let mut table = game_failures()
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    let entry = table.entry(failure_key.clone()).or_insert(0);
+                    *entry += 1;
+                    *entry
+                };
+                if failures >= 2 {
+                    game_unproducible()
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .insert(failure_key);
+                }
+                return Err(error);
+            }
+        };
+        {
+            let mut table = game_failures()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            table.remove(&failure_key);
+        }
+        cache.insert(key, events.clone());
+        collected.extend(events);
+        progress(index + 1, total);
+    }
+    drop(cache);
+    collected.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    // 按**原窗口**切分：两端被 pad 截断的伪分段落在窗口外，因此被丢弃。
+    for (index, (start, end)) in windows.iter().enumerate() {
+        if !(start.is_finite() && end.is_finite() && *end > *start + 1e-9) {
+            continue;
+        }
+        out[index] = collected
+            .iter()
+            .filter(|event| {
+                event.start_sec >= *start - 1e-9 && event.end_sec <= *end + 1e-9
+            })
+            .cloned()
+            .collect();
+    }
+    Ok(out)
+}
+
+static GAME_WINDOW_CACHE: std::sync::OnceLock<std::sync::Mutex<GameWindowCache>> =
+    std::sync::OnceLock::new();
+
+fn game_model_stamps(model_dir: &Path) -> Result<Vec<GameFileStamp>, String> {
+    [
+        "config.json",
+        "encoder.onnx",
+        "segmenter.onnx",
+        "estimator.onnx",
+        "bd2dur.onnx",
+        "dur2bd.onnx",
+    ]
+    .iter()
+    .map(|file| GameFileStamp::read(&model_dir.join(file)))
+    .collect()
+}
+
+#[cfg(feature = "onnx")]
+fn infer_range(
+    model_dir: &Path,
+    waveform: &[f32],
+    start_sec: f64,
+    inference: GameInferenceConfig,
+) -> Result<Vec<GameNoteEvent>, String> {
+    let events = infer_waveform(model_dir, waveform, inference)?;
+    // `infer_waveform` 的秒是**相对于传入波形**的；加上区间起点才是源域。
+    Ok(events
+        .into_iter()
+        .map(|mut event| {
+            event.start_sec += start_sec;
+            event.end_sec += start_sec;
+            event
+        })
+        .collect())
+}
+
+#[cfg(not(feature = "onnx"))]
+fn infer_range(
+    _model_dir: &Path,
+    _waveform: &[f32],
+    _start_sec: f64,
+    _inference: GameInferenceConfig,
+) -> Result<Vec<GameNoteEvent>, String> {
+    Err("GAME inference is unavailable: the onnx feature is disabled".into())
+}
+
 /// 读取源音频并执行 GAME 分析，返回源域音符事件。
 ///
 /// 解码与重采样都在 kernel 内完成，App 与插件可共用同一条路径。调用方负责
@@ -1155,5 +1479,48 @@ mod tests {
                 Err(error) => eprintln!("[game-directml] {name} error={error}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::{merge_windows, GAME_MAX_WINDOW_SEC};
+
+    /// 相邻 / 重叠的窗口合并成**一次**推理：52 条紧挨着的 Clip 不该跑 52 次。
+    #[test]
+    fn neighbouring_windows_share_one_inference() {
+        let ranges = merge_windows(&[(0.0, 1.0), (1.0, 2.0), (5.0, 6.0)], 0.5, 100.0);
+        // 前两条（含 pad 后相邻）合成一条；第三条与它们隔了 3 s，单独一条。
+        assert_eq!(ranges.len(), 2, "{ranges:?}");
+        assert_eq!(ranges[0].2, vec![0, 1]);
+        assert_eq!(ranges[1].2, vec![2]);
+    }
+
+    /// pad 必须真的扩出去，并且被媒体边界夹住。
+    #[test]
+    fn padding_is_clamped_to_the_media() {
+        let ranges = merge_windows(&[(0.0, 1.0)], 1.0, 100.0);
+        assert_eq!(ranges.len(), 1);
+        assert!((ranges[0].0 - 0.0).abs() < 1e-9, "起点不得为负");
+        assert!((ranges[0].1 - 2.0).abs() < 1e-9);
+        let at_tail = merge_windows(&[(99.0, 100.0)], 1.0, 100.0);
+        assert!((at_tail[0].1 - 100.0).abs() < 1e-9, "终点不得超过媒体末尾");
+    }
+
+    /// 超过单次上限的区间必须再切：GAME 的代价是 O(T²)，60 s 是硬上限。
+    #[test]
+    fn an_oversized_range_is_chunked() {
+        let ranges = merge_windows(&[(0.0, 150.0)], 0.0, 200.0);
+        assert_eq!(ranges.len(), 3, "{ranges:?}");
+        for (lo, hi, _) in &ranges {
+            assert!(hi - lo <= GAME_MAX_WINDOW_SEC + 1e-9);
+        }
+    }
+
+    /// 无效窗口（零宽 / 非有限）不产生推理，也不占下标。
+    #[test]
+    fn degenerate_windows_are_ignored() {
+        let ranges = merge_windows(&[(1.0, 1.0), (f64::NAN, 2.0), (2.0, 1.0)], 0.5, 10.0);
+        assert!(ranges.is_empty(), "{ranges:?}");
     }
 }
