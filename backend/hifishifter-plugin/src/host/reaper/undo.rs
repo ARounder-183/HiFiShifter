@@ -19,6 +19,8 @@ struct State {
     idle: Option<Instant>,
     starting: bool,
     closing: bool,
+    /// 下一次开块时要写进宿主撤销历史的标签（`begin_param_gesture` 设置）。
+    label: Option<String>,
 }
 #[derive(Default)]
 pub(crate) struct HostUndo {
@@ -68,6 +70,21 @@ impl Drop for UndoRequestGuard<'_> {
 }
 
 impl HostUndo {
+    /// 记下"下一次开块时用的标签"。
+    ///
+    /// 【为什么是"下一次"而不是"当前块"】标签只能在 `Undo_EndBlock2` 时给出，
+    /// 而块是在第一次真实写入时开的。手势开始时块可能还没开（空手势不该产生
+    /// 撤销记录），所以标签必须先存着，等块真的开了再跟着块走。
+    pub(crate) fn set_label(&self, label: &str) {
+        let mut state = self.state.lock_or_recover();
+        state.label = Some(label.to_owned());
+    }
+
+    /// 此刻是不是"正在关块"（`Undo_EndBlock2` 正在触发 `getState`）。
+    pub(crate) fn is_closing_block(&self) -> bool {
+        self.state.lock_or_recover().closing
+    }
+
     pub(crate) fn begin_group(&self, view: &str) {
         let mut state = self.state.lock_or_recover();
         *state.groups.entry(view.into()).or_default() += 1;
@@ -82,6 +99,8 @@ impl HostUndo {
                     state.groups.remove(view);
                 }
             }
+            // 手势结束 ⇒ 没被用掉的标签作废（否则会贴到下一次无关的写入上）。
+            state.label = None;
         }
         self.finish_if_idle(false);
     }
@@ -118,11 +137,13 @@ impl HostUndo {
             if start {
                 state.starting = true;
             }
-            start
+            let label = if start { state.label.take() } else { None };
+            (start, label)
         };
+        let (start, label) = start;
         if start {
             self.pending.store(true, Ordering::Release);
-            let block = host.begin_project_undo(authorized);
+            let block = host.begin_project_undo(authorized, label);
             let mut state = self.state.lock_or_recover();
             state.starting = false;
             // 【与 `close()` 的竞争必须在这里收口】`begin_project_undo` 会投递到宿主
@@ -408,5 +429,51 @@ mod tests {
         assert!(document.host_undo.finish_for_history());
         assert!(!document.host_undo.pending.load(Ordering::Acquire));
         document.close();
+    }
+}
+
+#[cfg(test)]
+mod gesture_label_tests {
+    use super::*;
+
+    /// 手势组必须让块一直开着：组没结束时 `finish_if_idle` 不得关块。
+    #[test]
+    fn an_open_group_keeps_the_undo_block_from_closing() {
+        let undo = HostUndo::default();
+        undo.begin_group("view-1");
+        undo.begin_group("view-1");
+        undo.end_group("view-1");
+        // 深度还剩 1 ⇒ 组仍然开着。
+        assert!(
+            !undo.state.lock_or_recover().groups.is_empty(),
+            "嵌套手势只关掉一层时组必须仍然开着"
+        );
+        undo.end_group("view-1");
+        assert!(
+            undo.state.lock_or_recover().groups.is_empty(),
+            "两层都关掉之后组才结束"
+        );
+    }
+
+    /// 标签只贴到**下一块**上；手势结束会把没用掉的标签作废。
+    ///
+    /// 【为什么必须作废】标签是"这一次手势叫什么"。空手势（用户点了一下没改）
+    /// 不该留下撤销记录，也不该把自己的名字留给下一次无关的写入 —— 否则宿主
+    /// 撤销历史里会出现一条叫"参数曲线"、内容却是别的操作的记录。
+    #[test]
+    fn a_label_is_dropped_when_the_gesture_ends_without_a_write() {
+        let undo = HostUndo::default();
+        undo.set_label("param_curve");
+        undo.begin_group("view-1");
+        assert_eq!(
+            undo.state.lock_or_recover().label.as_deref(),
+            Some("param_curve"),
+            "开组期间标签必须还留着（块要等第一次写入才开）"
+        );
+        undo.end_group("view-1");
+        assert!(
+            undo.state.lock_or_recover().label.is_none(),
+            "空手势结束时标签必须作废"
+        );
     }
 }

@@ -37,6 +37,7 @@ import type { FrameRange, ParamSelection } from "../paramSelection";
 import type { ReferencePitchOverlay } from "../render";
 import { buildClipPitchOverlayReport } from "../clipPitchOverlay";
 import { frontendLog } from "../../../../services/frontendLog";
+import { webApi } from "../../../../services/webviewApi";
 import { buildReferencePitchStrokeColor } from "../referenceRootTracks";
 import type { ParamViewSegment, ValueViewport } from "../types";
 import { useClipsPeaksForPianoRoll } from "../useClipsPeaksForPianoRoll";
@@ -463,7 +464,36 @@ export function usePianoRollFrameAssembly({
             // 路径完成（失败则硬清除覆盖层）。两者合起来即 onParamCommitSucceeded
             // 的语义，见其说明。
             committedSettleSeqRef.current = getLatestLoudnessFetchSeq();
-            await commitStrokeBase(points, mode);
+            /*
+             * 【一次手势 = 一个宿主撤销块】
+             *
+             * 旧实现只靠每块 `checkpoint` + 后端的 150 ms 空闲收口间接开合块：
+             * 一次拖动会跨好几秒，期间任何别的编辑都可能被并进同一个块；而块关得
+             * 太早时最后一笔又没进 `getState` 快照。用户看到的就是"参数线编辑
+             * 根本没有接上撤销"。
+             *
+             * 这里显式包一层：`begin_undo_group` 只记"手势开始"，块要等第一条
+             * 真实写入才开（空手势因此天然没有撤销记录）；`end_undo_group` 之后
+             * 后端要等在途写入全部回执才会真的关块。
+             */
+            let grouped = false;
+            try {
+                await webApi.beginUndoGroup("param_curve");
+                grouped = true;
+            } catch {
+                // 桌面 / 非宿主形态没有这条命令：保持旧的 checkpoint 语义。
+            }
+            try {
+                await commitStrokeBase(points, mode);
+            } finally {
+                if (grouped) {
+                    try {
+                        await webApi.endUndoGroup();
+                    } catch {
+                        // 收组失败不能影响"已经写进去的曲线"。
+                    }
+                }
+            }
             // 置回 false 即触发边沿回调（补取曲线 + 落地响度快照）。
             liveEditActiveRef.current = false;
         },

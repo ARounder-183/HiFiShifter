@@ -776,10 +776,22 @@ impl ExtensionOwner {
         let (edits, capture_edits) = if let Some(document) = document {
             // 【为什么 flush 失败不再传播】actor 可能正在跑一次长合成；等 10 秒再失败
             // 会把宿主保存线程冻住，而且仍然存不下。短预算 + 用当前权威继续编码。
-            if let Err(error) =
-                document.flush_editor_with_budget(std::time::Duration::from_millis(200))
-            {
-                log::warn!("[ara] flush before save failed: {error}; saving the committed state");
+            // 【关块期间不做 actor flush】`Undo_EndBlock2` 会同步回调本函数来生成
+            // 撤销快照。此时块之所以能关，正是因为**所有在途参数写入都已回执**
+            // （`finish_if_idle` 的 `requests.is_empty()` 判据），`edits` 已经是最新。
+            // 再等一次 200 ms 的 actor flush 只会在宿主主线程上白等 —— 现场那条
+            // `flush before save failed ... saving the committed state` 就是它超时
+            // 之后留下的，而超时意味着宿主拿到的是"可能缺最后一笔"的快照。
+            //
+            // 普通保存（用户按 Ctrl+S、宿主自动存档）仍然走 flush：那时没有
+            // "请求已全部回执"这条保证。
+            let closing_undo_block = document.host_undo.is_closing_block();
+            if !closing_undo_block {
+                if let Err(error) =
+                    document.flush_editor_with_budget(std::time::Duration::from_millis(200))
+                {
+                    log::warn!("[ara] flush before save failed: {error}; saving the committed state");
+                }
             }
             let _transaction = document.transaction.lock_or_recover();
             if !document.ready.load(Ordering::Acquire) {

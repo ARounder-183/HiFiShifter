@@ -2398,7 +2398,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                         state.borrow_mut().undo_document=Some(Arc::downgrade(document));
                         document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
                     }
-                    let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed)?)}else{None};
+                    let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None)?)}else{None};
                     let result=target.write_midi_take(&next,&allowed);
                     if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
                     drop(non_ara_undo);
@@ -2527,7 +2527,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     state.borrow_mut().undo_document=Some(Arc::downgrade(document));
                     document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
                 }
-                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed)?)}else{None};
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None)?)}else{None};
                 let result=target.write_midi_take(&next,&allowed);
                 if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
                 drop(non_ara_undo);
@@ -2610,7 +2610,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     state.borrow_mut().undo_document=Some(Arc::downgrade(document));
                     document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
                 }
-                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed)?)}else{None};
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None)?)}else{None};
                 let result=target.create_midi_item(start_sec,length_sec,&data,&name,&allowed);
                 if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
                 drop(non_ara_undo);
@@ -2678,7 +2678,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     state.borrow_mut().undo_document=Some(Arc::downgrade(document));
                     document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
                 }
-                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed)?)}else{None};
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None)?)}else{None};
                 let result=(||->Result<String,String>{
                     match request.target{
                         hifishifter_kernel::state::BakeTarget::SameTrack=>track_target.create_midi_item(source_start,source_len,&baked,&name,&allowed),
@@ -2747,7 +2747,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     state.borrow_mut().undo_document=Some(Arc::downgrade(document));
                     document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
                 }
-                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed)?)}else{None};
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None)?)}else{None};
                 let result=(||->Result<Vec<String>,String>{
                     let mut created=Vec::new();
                     let current=source_track;
@@ -2944,7 +2944,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     state.borrow_mut().undo_document=Some(Arc::downgrade(document));
                     document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
                 }
-                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed)?)}else{None};
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None)?)}else{None};
                 let result=(||->Result<Vec<String>,String>{
                     let mut created=Vec::new();
                     if multi {
@@ -3499,7 +3499,15 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
             let mut undo_started=false;
             if let Some((document,host,lease))=&history_context {
                 state.borrow_mut().undo_document=Some(Arc::downgrade(document));
-                if command=="begin_undo_group" {document.host_undo.begin_group(&view_id);}
+                if command=="begin_undo_group" {
+                    // 【标签必须在开块之前记下】块是在第一次真实写入时开的，而
+                    // `Undo_EndBlock2` 的标签只能在开块时给。空手势不该产生撤销
+                    // 记录，所以"标签先存着、开块时取走"是唯一正确的时序。
+                    if let Some(label)=request["args"]["label"].as_str() {
+                        document.host_undo.set_label(label);
+                    }
+                    document.host_undo.begin_group(&view_id);
+                }
                 if command=="end_undo_group" {document.host_undo.end_group(&view_id);}
                 if crate::editor::commands::mutates_audio(command) || command=="set_param_block_edits" {
                     let checkpoint=request["args"]["checkpoint"].as_bool().unwrap_or(true);

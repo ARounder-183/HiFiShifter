@@ -236,7 +236,7 @@ pub(crate) struct NativeHost {
     /// 【为什么是队列】见 `HostUndoBlock::drop`：就地阻塞投递会在"Drop 跑在宿主
     /// 线程正等的那把锁上"时自锁。队列由 [`NativeHost::drain_undo_ends`] 在宿主
     /// 线程上排空。
-    undo_ends: std::sync::Mutex<Vec<usize>>,
+    undo_ends: std::sync::Mutex<Vec<(usize, Option<String>)>>,
     /// 本实例**持有**一个节拍引用（只有它为真时才在析构里减计数）。
     host_timer_held: std::sync::atomic::AtomicBool,
     /// 节拍此刻是否挂着（不论是谁挂的）。`refresh_host_transport_tick` 读它决定要不要自愈。

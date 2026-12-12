@@ -82,6 +82,29 @@ pub(super) fn inventory_target(
     target.verify(authorized)?;
     Ok(target)
 }
+/// `Undo_EndBlock2` 的标签：`HiFiShifter` 或 `HiFiShifter: <手势名>`。
+///
+/// 【为什么要清洗】标签直接进宿主自己的撤销栈（宿主界面会显示它）。手势名来自
+/// 前端，理论上可以是任意字符串；只保留 ASCII 字母数字与少数分隔符，并截到 40
+/// 字符，就不会把一个超长或带控制字符的串写进宿主历史。
+fn undo_label(label: Option<&str>) -> std::ffi::CString {
+    const MAX_CHARS: usize = 40;
+    let cleaned: String = label
+        .unwrap_or_default()
+        .chars()
+        .filter(|value| value.is_ascii_alphanumeric() || matches!(value, ' ' | '_' | '-'))
+        .take(MAX_CHARS)
+        .collect();
+    let trimmed = cleaned.trim();
+    let text = if trimmed.is_empty() {
+        "HiFiShifter".to_owned()
+    } else {
+        format!("HiFiShifter: {trimmed}")
+    };
+    std::ffi::CString::new(text)
+        .unwrap_or_else(|_| std::ffi::CString::new("HiFiShifter").expect("static label"))
+}
+
 /// 一次 Take 音高写入**到底动了什么**。
 ///
 /// 【为什么必须区分】三条写路径的宿主代价差一个数量级：
@@ -228,6 +251,12 @@ impl HostClipTarget {
 pub(crate) struct HostUndoBlock {
     host: Arc<NativeHost>,
     project: usize,
+    /// 这条撤销记录的标签（`Undo_EndBlock2` 的第二个参数）。
+    ///
+    /// 【为什么跟着块走】`Drop` 可能在别的线程上执行，块结束后才由宿主线程补关；
+    /// 标签若存在别处（比如"当前手势"），那段时间里可能已经被下一次手势覆盖，
+    /// 于是撤销历史里出现两条同名的记录，用户分不清哪条是哪条。
+    label: Option<String>,
 }
 impl Drop for HostUndoBlock {
     fn drop(&mut self) {
@@ -245,10 +274,10 @@ impl Drop for HostUndoBlock {
         // 正跑在宿主线程等待的那把锁上 —— 实测一个 workspace 用例因此永久挂起。
         // 排队是异步的：调用方立刻返回，块由宿主线程在下一次 tick 关掉。
         if std::thread::current().id() != self.host.thread {
-            self.host.queue_undo_end(self.project);
+            self.host.queue_undo_end(self.project, self.label.clone());
             return;
         }
-        self.host.end_project_undo(self.project);
+        self.host.end_project_undo(self.project, self.label.as_deref());
     }
 }
 
@@ -290,10 +319,11 @@ impl NativeHost {
     pub(crate) fn begin_project_undo(
         self: &Arc<Self>,
         authorized: &impl Fn() -> bool,
+        label: Option<String>,
     ) -> Result<HostUndoBlock, String> {
         // 宿主调用必须在宿主线程上执行；不在就投递过去并原地等它完成（见 `host::marshal`）。
         if std::thread::current().id() != self.thread {
-            return self.on_host(|| self.begin_project_undo(authorized))?;
+            return self.on_host(|| self.begin_project_undo(authorized, label.clone()))?;
         }
         if !self.has_project_history() {
             return Err("REAPER project history API unavailable".into());
@@ -307,6 +337,7 @@ impl NativeHost {
         let block = HostUndoBlock {
             host: self.clone(),
             project: project as usize,
+            label,
         };
         checked(authorized, || unsafe {
             (self.write.as_ref().unwrap().begin)(project)
@@ -318,12 +349,17 @@ impl NativeHost {
     /// 【为什么是队列而不是阻塞投递】见 [`HostUndoBlock::drop`]：阻塞投递会在
     /// "`Drop` 跑在宿主线程正等的那把锁上"时自锁。队列由宿主线程的下一次
     /// [`Self::drain_undo_ends`] 排空。
-    pub(crate) fn queue_undo_end(&self, project: usize) {
+    pub(crate) fn queue_undo_end(&self, project: usize, label: Option<String>) {
         let mut queued = self.undo_ends.lock_or_recover();
         // 同一个项目只留一次：一个块只会结束一次，重复排队没有意义。
-        if !queued.contains(&project) {
-            queued.push(project);
+        // 【标签取第一个非空的】块只开一次，先排队的那一笔就是它的真实标签。
+        if let Some(entry) = queued.iter_mut().find(|(known, _)| *known == project) {
+            if entry.1.is_none() {
+                entry.1 = label;
+            }
+            return;
         }
+        queued.push((project, label));
     }
 
     /// 在宿主线程上排空待结束的 Undo 块。**不在宿主线程时什么都不做**（留给下一次）。
@@ -332,8 +368,8 @@ impl NativeHost {
             return;
         }
         let queued = std::mem::take(&mut *self.undo_ends.lock_or_recover());
-        for project in queued {
-            self.end_project_undo(project);
+        for (project, label) in queued {
+            self.end_project_undo(project, label.as_deref());
         }
     }
 
@@ -341,7 +377,7 @@ impl NativeHost {
     ///
     /// 抽成方法是为了让 [`HostUndoBlock::drop`] 在**别的线程**上也能把块关掉：
     /// 那时它把这次调用投递到宿主线程，而不是就地放弃（见那里的说明）。
-    pub(crate) fn end_project_undo(&self, project: usize) {
+    pub(crate) fn end_project_undo(&self, project: usize, label: Option<&str>) {
         let Some(api) = &self.geometry else {
             return;
         };
@@ -357,7 +393,10 @@ impl NativeHost {
             // 约定）。这里写进的是**宿主自己的**撤销栈，宿主会把它显示在它自己的
             // 界面里；一个稳定的产品名比一句可能过期的英文描述更合适。前端只对
             // `backend === "local"` 的记录做 `history_op_` 本地化，宿主记录原样显示。
-            (write.end)(project, c"HiFiShifter".as_ptr(), -1);
+            // 【标签】`HiFiShifter: <手势名>` 让宿主自己的撤销历史能回答"这一步是什么"。
+            // 手势名只保留 ASCII 字母数字与空格，避免把任意用户文本写进宿主栈。
+            let name = undo_label(label);
+            (write.end)(project, name.as_ptr(), -1);
         }
         // `Undo_EndBlock2` 之后，刚创建的条目就是当前条目 —— 在这里记下它的墙钟时间。
         // 时间戳只是显示用的缓存，读不到就算了（不阻断任何写路径）。
@@ -903,6 +942,7 @@ impl HostClipTarget {
         let block = HostUndoBlock {
             host: self.host.clone(),
             project: self.project,
+            label: None,
         };
         let api = self.api()?;
         checked(authorized, || unsafe {
@@ -1618,5 +1658,38 @@ mod length_tests {
     fn a_broken_current_length_falls_back_to_one_millisecond() {
         assert_eq!(item_length_for_content(f64::NAN, 4.0, 1.0), Some(4.0));
         assert_eq!(item_length_for_content(0.0, 0.0, 1.0), None);
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::undo_label;
+
+    /// 撤销标签只保留 ASCII 字母数字与少数分隔符，并且有长度上限。
+    ///
+    /// 【为什么必须钉住】它直接进宿主自己的撤销栈（宿主界面会显示）。标签来自
+    /// 前端，理论上可以是任意字符串；一条带控制字符或超长的标签会污染用户历史。
+    #[test]
+    fn undo_labels_stay_ascii_and_bounded() {
+        assert_eq!(undo_label(None).to_str().unwrap(), "HiFiShifter");
+        assert_eq!(
+            undo_label(Some("param_curve")).to_str().unwrap(),
+            "HiFiShifter: param_curve"
+        );
+        assert_eq!(
+            undo_label(Some("   ")).to_str().unwrap(),
+            "HiFiShifter",
+            "空白标签不得留下一个空的冒号后缀"
+        );
+        assert_eq!(
+            undo_label(Some("音高")).to_str().unwrap(),
+            "HiFiShifter",
+            "非 ASCII 字符必须被过滤掉"
+        );
+        let long = undo_label(Some(&"x".repeat(200)));
+        assert!(
+            long.to_str().unwrap().len() <= "HiFiShifter: ".len() + 40,
+            "标签必须有长度上限"
+        );
     }
 }
