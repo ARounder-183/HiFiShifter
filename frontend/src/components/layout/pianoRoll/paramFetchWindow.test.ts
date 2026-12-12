@@ -98,3 +98,19 @@ test("非法输入不产生负 startFrame / 0 frameCount", () => {
     expect(window.requestCount).toBeGreaterThan(0);
     expect(window.stride).toBeGreaterThanOrEqual(1);
 });
+
+test("整工程缩放必须降采样：出站体积与采样点数挂钩", () => {
+    // 332 s 工程、5 ms 帧周期、可见区就是整段 ⇒ 约 66 000 帧。
+    // 旧预算 60 000 会让这条窗口以 stride=1 取 66 000 个点（两份数组 + JSON），
+    // 现场出站因此达到 48 MB / 60 s，主线程被解析压住。
+    const window = resolveParamFetchWindow({
+        visibleStartSec: 0,
+        visibleEndSec: 332,
+        framePeriodMs: 5,
+    });
+    expect(window.frameCount).toBeGreaterThan(MAX_PARAM_FRAMES);
+    expect(window.stride).toBeGreaterThanOrEqual(2);
+    expect(window.requestCount).toBeLessThanOrEqual(MAX_PARAM_FRAMES);
+    // 采样跨度必须覆盖整个基础窗口（与 `planParamStride` 的既有契约一致）。
+    expect(window.requestCount * window.stride).toBeGreaterThanOrEqual(window.frameCount);
+});

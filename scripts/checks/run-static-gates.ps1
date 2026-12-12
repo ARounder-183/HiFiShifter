@@ -30,6 +30,19 @@ Invoke-Gate 'FFI panic-guard gate' { python scripts/checks/check-ffi-guards.py }
 # look). A bare `takes[bound_index]` on the resulting empty table panicked 40 times in
 # 136 s of the reference session, each panic truncating a whole enumeration half-way.
 Invoke-Gate 'Host enumeration indexing gate' { python scripts/checks/check-host-enumeration-indexing.py }
+# REAPER builds one ARA instance per playback region, so the reference session ran 53 of
+# them. When every instance drove the 20 ms transport tick, each visit landed just past the
+# 500 ms foreground-resume threshold: about 100 "the view timer resumed" events per second,
+# each one clearing the document-wide inventory sample time and re-enumerating the project.
+# Nothing about that is a compile error -- it just looks like "the host freezes when I paste".
+Invoke-Gate 'Heartbeat single-leader gate' { python scripts/checks/check-heartbeat-single-leader.py }
+
+# The parameter editor's clip pitch reference line has two ways to disappear for good, and
+# both compile: a curve that could not be built yet (cold content cache) is still recorded as
+# sent, or the incremental geometry path never pushes the curves it invalidated. The reference
+# session had 54 clips stuck in the first state and four "reference line is stale" events.
+Invoke-Gate 'Clip pitch emit gate' { python scripts/checks/check-clip-pitch-emit.py }
+
 # Rate-limited logging allows only Warn / Error. Info/Debug under a limiter becomes a silent
 # black hole at the default log level: the code looks like it emits diagnostics but prints none.
 Invoke-Gate 'Log level gate' { python scripts/checks/check-log-levels.py }
