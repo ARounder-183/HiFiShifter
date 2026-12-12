@@ -25,6 +25,25 @@ use std::ptr::null_mut;
 static CONTENT_GRADE_REPORTED: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<&'static str>>> =
     std::sync::OnceLock::new();
 
+/// `notifyModelUpdates` 心跳日志的限流闸：返回 true 表示这一次可以写。
+///
+/// 【为什么不用内核的 log_limiter】本 crate 是 ARA 桥接的独立构建单元，不依赖
+/// 产品内核；这里只要一个"每 10 秒最多一行"的进程级时间戳，没必要为此加依赖。
+fn notify_heartbeat_due() -> bool {
+    const WINDOW_MS: u64 = 10_000;
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let last = LAST.load(std::sync::atomic::Ordering::Relaxed);
+    if now.saturating_sub(last) < WINDOW_MS {
+        return false;
+    }
+    LAST.store(now, std::sync::atomic::Ordering::Relaxed);
+    true
+}
+
 const fn ffi_bool(value: bool) -> ARABool {
     if value {
         kARATrue
@@ -514,8 +533,12 @@ impl<P: PluginModel> ControllerDelegate for ControllerAdapter<P> {
         // 并且规定"宿主不编辑时须周期性调用"。早退条件与宿主拿不到我们的更新直接相关，
         // 因此把三条早退原因都记下来。
         // 【为什么是 debug】宿主在一次编辑里会调它几十次（现场 136 秒 677 行）。它描述
-    // 的是**心跳**，不是事件；默认档看不见它，需要时把详略调到「高」。
-    log::debug!("[ara] host notifyModelUpdates");
+        // 的是**心跳**，不是事件；默认档看不见它，需要时把详略调到「高」。
+        // 【为什么还要再限流】"高"档正是排查现场用的档位：52 个实例时这一句每秒
+        // 近十行，会把同一档位里真正的事件挤出去。稳态下每 10 秒最多一行。
+        if notify_heartbeat_due() {
+            log::debug!("[ara] host notifyModelUpdates");
+        }
         // 【T23】这是宿主空闲时最可靠的一次到达：先把插件侧置位的强制收口消费掉，
         // 再走下面既有的收口/补跑逻辑。
         self.service_forced_settle();

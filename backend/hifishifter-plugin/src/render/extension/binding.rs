@@ -1260,10 +1260,15 @@ impl ExtensionOwner {
             resumed
         };
         if resumed {
-            // 【为什么是 debug】后台→前台是**常态**（窗口失焦、宿主降频），而这条
-            // 每次恢复都会打一行；现场 136 秒 994 行。它描述的是心跳，不是事件。
-            log::debug!(
-                "[ara] the view timer resumed after a long gap; resyncing host geometry and inventory"
+            // 【为什么是 debug 且必须限流】后台→前台是**常态**（窗口失焦、宿主降频），
+            // 每个实例的定时器都会各自"恢复"一次；52 个实例时它每秒几十行，
+            // 描述的是心跳而不是事件。限流只作用于文案，resync 仍然每次都跑。
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Debug,
+                "ara.view-timer.resume",
+                format_args!(
+                    "[ara] the view timer resumed after a long gap; resyncing host geometry and inventory"
+                ),
             );
             self.resume_resync();
         }

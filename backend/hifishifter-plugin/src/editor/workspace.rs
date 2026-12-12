@@ -2946,12 +2946,18 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
             regions.extend(scope.keys);
         }
         if derived {
-            // 这是**正常**的兜底（REAPER 的 `[editor, view]` 形态下常常没有渲染器分配），
-            // 属于解释性跟踪信息：由日志级别控制，不套限流。
-            log::debug!(
-                "[ara] no renderer assignment this round; the workspace scope was derived \
-                 from the document's region sequences ({} region(s))",
-                regions.len()
+            // 这是**正常**的兜底（REAPER 的 `[editor, view]` 形态下常常没有渲染器分配）。
+            // 【为什么必须限流】它挂在工作区刷新路径上：真机 52 个实例时每秒近千次，
+            // 单这一句就能在十几秒内把 8 MiB 的轮转额度冲掉 —— 那不是"跟踪信息"，
+            // 而是把真正的事故信号挤出去的噪声。键是常量，稳态下每 10 秒最多一行。
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Debug,
+                "ara.workspace.document-derived",
+                format_args!(
+                    "[ara] no renderer assignment this round; the workspace scope was derived \
+                     from the document's region sequences ({} region(s))",
+                    regions.len()
+                ),
             );
         }
         if !regions.is_empty() {
