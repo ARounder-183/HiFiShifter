@@ -119,7 +119,7 @@ prepare，而 `TrackFX_AddByName` 是宿主 UI 线程上的同步调用 —— �
 | 进程 WorkingSet 峰值 | ≤ 1 200 MB |
 | PrivateBytes 峰值 | ≤ 1 500 MB |
 | 线程数 | ≤ 基线宿主 + 8 |
-| `the first snapshot did not finish` | ≤ 52 行 / 10 s |
+| 首快照未就绪日志（旧文案 `the first snapshot did not finish`） | ≤ 52 行 / 10 s |
 | `PANIC` | 0 |
 | 空闲 60 s 的 `mixdown` | ≤ 实例数 × 2 |
 | 空闲 60 s 的日志行数 | ≤ 600 |
@@ -130,11 +130,11 @@ prepare，而 `TrackFX_AddByName` 是宿主 UI 线程上的同步调用 —— �
 `reaper-multi-item-ara.log`，不关工程、不改工程内容；内存 / 线程 / 句柄要另开一个
 进程外采样器（每 500 ms 记一次）才有读数。
 
-【真机实测】本机（REAPER 7.85、52 item、332 s 立体声源）在修复后：插入 0.073 s、
-WS 峰值 692 MB、Private 峰值 1 039 MB、线程 91（基线宿主 50）、
-`first snapshot did not finish` 0 行、`PANIC` 0、空闲 60 s 的 `mixdown` 51 次、
-空闲稳态日志约 1 行 / 10 s、预算错误 0。线程数仍未落到「基线 + 8」以内 —— 差值是
-16 条准备池线程与 ONNX/DirectML 会话线程，见该计划 §7.4 的复测表。
+【真机实测】本机（REAPER 7.85、52 item、180 s 立体声源、当前树基于
+`10b1441ff`）：插入 0.130 s、WS 峰值 585.9 MB、Private 峰值 955.3 MB、线程 79
+（基线宿主 50）、首快照未就绪日志 0 行、`PANIC` 0、空闲 60 s 的 `mixdown` 52 次、
+插入后稳态日志 34 行 / 60 s、预算错误 0。线程数仍未落到「基线 + 8」以内（+29）：
+准备池峰值 8 / 稳态 4，其余是 ONNX/DirectML 会话与固定 worker；见该计划 §7.7。
 
 ## 尚未覆盖
 
