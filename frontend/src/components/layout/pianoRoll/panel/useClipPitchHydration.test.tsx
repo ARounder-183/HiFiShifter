@@ -42,7 +42,7 @@ const dispatched: unknown[] = [];
 function Probe(props: {
     editParam: string;
     show: boolean;
-    clips: Array<{ id: string }>;
+    clips: Array<Record<string, unknown> & { id: string }>;
     curves: Record<string, unknown>;
 }) {
     useClipPitchHydration({
@@ -117,6 +117,95 @@ describe("useClipPitchHydration", () => {
         act(() => handler?.({ payload: { rootTrackId: "r" } }));
         await flush();
         expect(getClipPitchData).toHaveBeenCalledTimes(2);
+    });
+
+    it("移动 Clip 不需要重取（源窗口没变），裁剪才重取", async () => {
+        const windowCurve = {
+            b: {
+                curveStartSec: 0,
+                sourceWindowSec: [0, 1] as [number, number],
+                midiCurve: [60, 61],
+                framePeriodMs: 5,
+            },
+        };
+        const base = {
+            id: "b",
+            lengthSec: 1,
+            sourceStartSec: 0,
+            sourceEndSec: 1,
+            playbackRate: 1,
+        };
+        act(() =>
+            root.render(
+                <Probe
+                    editParam="pitch"
+                    show
+                    clips={[{ ...base, startSec: 0 }]}
+                    curves={windowCurve}
+                />,
+            ),
+        );
+        await flush();
+        // 曲线属于当前源窗口 ⇒ 不取。
+        expect(getClipPitchData).not.toHaveBeenCalled();
+
+        // 移动：位置变了，源窗口没变 ⇒ 仍然不取（曲线会画在新位置）。
+        act(() =>
+            root.render(
+                <Probe
+                    editParam="pitch"
+                    show
+                    clips={[{ ...base, startSec: 7 }]}
+                    curves={windowCurve}
+                />,
+            ),
+        );
+        await flush();
+        expect(getClipPitchData).not.toHaveBeenCalled();
+
+        // 裁剪：源窗口变成 [0.5, 1) ⇒ 旧曲线属于别的窗口，必须重取。
+        act(() =>
+            root.render(
+                <Probe
+                    editParam="pitch"
+                    show
+                    clips={[{ ...base, startSec: 7, lengthSec: 0.5, sourceStartSec: 0.5 }]}
+                    curves={windowCurve}
+                />,
+            ),
+        );
+        await flush();
+        expect(getClipPitchData).toHaveBeenCalledWith(["b"]);
+    });
+
+    it("同一 Clip 连续两次裁剪发出两次请求（请求键含源窗口）", async () => {
+        const windowCurve = {
+            b: {
+                curveStartSec: 0,
+                sourceWindowSec: [0, 1] as [number, number],
+                midiCurve: [60, 61],
+                framePeriodMs: 5,
+            },
+        };
+        const base = { id: "b", sourceEndSec: 1, playbackRate: 1 };
+        const render = (lengthSec: number, sourceStartSec: number) =>
+            act(() =>
+                root.render(
+                    <Probe
+                        editParam="pitch"
+                        show
+                        clips={[{ ...base, startSec: 0, lengthSec, sourceStartSec }]}
+                        curves={windowCurve}
+                    />,
+                ),
+            );
+        render(0.8, 0.2);
+        await flush();
+        render(0.5, 0.5);
+        await flush();
+        expect(getClipPitchData).toHaveBeenCalledTimes(2);
+        expect(getClipPitchData.mock.calls[0]![0]).toEqual(["b"]);
+        expect(getClipPitchData.mock.calls[1]![0]).toEqual(["b"]);
     });
 
     it("非 pitch 参数或关闭参考线时不发请求", async () => {

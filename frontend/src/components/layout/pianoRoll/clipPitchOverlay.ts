@@ -44,6 +44,12 @@ export interface ClipPitchOverlayClip {
     readonly muted?: boolean;
     readonly color?: string;
     readonly sourcePath?: string;
+    /** 源域消费窗口的输入（见 `clipConsumedSourceWindow`）。缺省按 0 / 1.0 处理。 */
+    readonly sourceStartSec?: number;
+    readonly sourceEndSec?: number;
+    readonly playbackRate?: number;
+    readonly reversed?: boolean;
+    readonly loopEnabled?: boolean;
     readonly midiNoteData?: readonly unknown[];
     readonly midiTakeNoteCount?: number;
     readonly midiContentKind?: "midi_take" | "pitch_reference";
@@ -52,6 +58,14 @@ export interface ClipPitchOverlayClip {
 
 export interface ClipPitchCurveData {
     readonly curveStartSec: number;
+    /**
+     * 这条曲线描述的是**哪一段源**（源域秒，含两端）。
+     *
+     * 【为什么它是有效性的唯一判据】见 `buildClipPitchOverlayReport` 的说明：曲线
+     * 是"某一段源内容"的采样，而它画在哪由 clip 的工程位置决定。旧载荷没有这个
+     * 字段，只能退回按位置判断（那正是"移动后参考线消失"的判据）。
+     */
+    readonly sourceWindowSec?: readonly [number, number];
     readonly midiCurve: readonly number[];
     readonly framePeriodMs: number;
 }
@@ -109,6 +123,34 @@ function clipStart(clip: ClipPitchOverlayClip): number {
 
 function clipLength(clip: ClipPitchOverlayClip): number {
     return Number.isFinite(clip.lengthSec) ? Math.max(0, clip.lengthSec) : 0;
+}
+
+/**
+ * 这条 Clip 实际消费的源窗口（源域秒，含两端）。
+ *
+ * 【为什么前端要重算一遍】参考曲线的有效性只能问"它描述的那段源，还是不是这条 Clip
+ * 现在消费的那段源"。而推送来的 `sourceWindowSec` 由后端按**同一条**规则算出
+ * （`clip_playback_window_sec`）：正放 `[sourceStart, sourceStart + length×rate)`、
+ * 倒放 `[sourceEnd − length×rate, sourceEnd)`、Loop 用原始存储窗口。两侧算式必须
+ * 逐字一致，否则"移动"与"裁剪"会被混为一谈。
+ *
+ * 与后端同口径的退化规则：速率非有限 / ≤1e-6 时按 1.0；长度按 0 下限夹。
+ */
+export function clipConsumedSourceWindow(clip: ClipPitchOverlayClip): [number, number] {
+    const rawRate = Number(clip.playbackRate);
+    const rate = Number.isFinite(rawRate) && rawRate > 1e-6 ? rawRate : 1;
+    const start = Number.isFinite(Number(clip.sourceStartSec)) ? Number(clip.sourceStartSec) : 0;
+    const end = Number.isFinite(Number(clip.sourceEndSec)) ? Number(clip.sourceEndSec) : 0;
+    const span = clipLength(clip) * rate;
+    if (clip.loopEnabled === true) return [start, end];
+    if (clip.reversed === true) return [end - span, end];
+    return [start, start + span];
+}
+
+/** 两个源窗口是否是"同一段内容"。半个源采样的容差与后端量化同量级。 */
+function sameSourceWindow(a: readonly [number, number], b: readonly [number, number]): boolean {
+    const epsilon = 1e-6;
+    return Math.abs(a[0] - b[0]) <= epsilon && Math.abs(a[1] - b[1]) <= epsilon;
 }
 
 /**
@@ -174,16 +216,22 @@ function assignColorIndices(items: readonly EligibleClip[]): Map<string, number>
 }
 
 /**
- * ClipPitchCurves → per-clip 参考线。
+ * ClipPitchCurves → per-clip 参考线（带"哪些曲线的几何过期了"的读数）。
  *
  * 过滤规则与后端 emit 契约对齐（全部按**工程帧**判断，与绘制位置同一把尺子）：
- * - `round(curveStartSec·1000/fp)` 必须等于 `round(clip.startSec·1000/fp)`；
- *   移动不足半帧时网格没变，曲线仍然有效；超过半帧立即作废；
+ * - **源窗口**必须与这条 Clip 现在消费的那一段相同（见 `clipConsumedSourceWindow`）。
+ *   移动 Clip 不换源窗口 ⇒ 曲线仍然有效，只是画在新位置上；裁剪 / 拉伸 / 换 take
+ *   换窗口 ⇒ 曲线作废。旧载荷没有 `sourceWindowSec` 时退回"曲线起点必须落在 clip
+ *   起点的同一工程帧上"——那是同一个问题的近似判据，移动超过半帧就判失效；
  * - 曲线帧数必须覆盖 Clip 的帧数，否则整条丢弃（不拉伸、不补零）；
  * - 帧周期必须与工程一致，否则曲线会整体缩放（宁可少画不画错）；
  * - 有声段按 midi <= 0 / 非有限值断开；**除此之外不切段**（见 `runs` 说明）。
+ *
+ * 【为什么要把 stale 单独交出去】"这条曲线画不出来"有两种：**数据还没有**（正常，
+ * 等分析）与**数据属于旧几何**（异常，说明补取没跟上）。两者在画面上完全一样，
+ * 而在日志里必须分得开 —— 否则"参考线消失"永远只能靠肉眼复现。
  */
-export function buildClipPitchOverlays(args: {
+export function buildClipPitchOverlayReport(args: {
     readonly clips: readonly ClipPitchOverlayClip[];
     readonly curves: Readonly<Record<string, ClipPitchCurveData>>;
     readonly groupTrackIds: ReadonlySet<string>;
@@ -194,10 +242,12 @@ export function buildClipPitchOverlays(args: {
      * 否则曲线会整体缩放。缺省（参数视图还没取到）时不做这项校验。
      */
     readonly projectFramePeriodMs?: number;
-}): ClipPitchOverlay[] {
+}): { overlays: ClipPitchOverlay[]; staleClipIds: string[] } {
     const { clips, curves, groupTrackIds, focusClipId, projectFramePeriodMs } = args;
 
     const eligible: EligibleClip[] = [];
+    /** 有曲线、但曲线描述的是**另一段源**的 Clip。 */
+    const staleClipIds: string[] = [];
     clips.forEach((clip, zOrder) => {
         if (!groupTrackIds.has(clip.trackId) || clip.muted === true) return;
         /*
@@ -222,14 +272,32 @@ export function buildClipPitchOverlays(args: {
         const startFrame = toFrame(clipStart(clip), framePeriodMs);
         const frameCount = toFrame(clipLength(clip), framePeriodMs);
         if (frameCount < 2) return;
-        // 旧缓存属于别的几何：起点落在另一个工程帧上就整条丢弃。
-        if (toFrame(curve.curveStartSec, framePeriodMs) !== startFrame) return;
+        /*
+         * 【有效性的唯一判据是"源窗口还是不是这一段"】
+         * 移动 Clip 只改工程位置，不改它消费的源内容 —— 曲线仍然有效，画在新位置即可。
+         * 旧实现比较的是 `curveStartSec`（工程位置），于是移动被误判成失效，整条曲线
+         * 被丢弃；而补取只补"完全没有曲线"的 Clip，丢掉的曲线再也不会回来。
+         */
+        if (curve.sourceWindowSec !== undefined) {
+            const current = clipConsumedSourceWindow(clip);
+            if (!sameSourceWindow(curve.sourceWindowSec, current)) {
+                staleClipIds.push(clip.id);
+                return;
+            }
+        } else if (toFrame(curve.curveStartSec, framePeriodMs) !== startFrame) {
+            // 旧载荷：没有窗口可判，只能退回按位置判断（移动即失效）。
+            staleClipIds.push(clip.id);
+            return;
+        }
         // 曲线必须覆盖整个 Clip；短了说明是分割 / 拉伸前的旧数据。
-        if (curve.midiCurve.length < frameCount) return;
+        if (curve.midiCurve.length < frameCount) {
+            staleClipIds.push(clip.id);
+            return;
+        }
         eligible.push({ clip, zOrder, curve, startFrame, frameCount });
     });
 
-    if (eligible.length === 0) return [];
+    if (eligible.length === 0) return { overlays: [], staleClipIds };
     const colorIndices = assignColorIndices(eligible);
 
     const overlays: ClipPitchOverlay[] = [];
@@ -287,7 +355,23 @@ export function buildClipPitchOverlays(args: {
             a.zOrder - b.zOrder ||
             a.clipId.localeCompare(b.clipId),
     );
-    return overlays;
+    return { overlays, staleClipIds };
+}
+
+/**
+ * 只要参考线（绝大多数调用方）。
+ *
+ * 【为什么保留这个入口】"哪些曲线的几何过期了"只有一处消费者（参数编辑器的限流
+ * 读数）。让所有调用方都去拆一个对象，只会让绘制路径多一层无意义的解构。
+ */
+export function buildClipPitchOverlays(args: {
+    readonly clips: readonly ClipPitchOverlayClip[];
+    readonly curves: Readonly<Record<string, ClipPitchCurveData>>;
+    readonly groupTrackIds: ReadonlySet<string>;
+    readonly focusClipId: string | null;
+    readonly projectFramePeriodMs?: number;
+}): ClipPitchOverlay[] {
+    return buildClipPitchOverlayReport(args).overlays;
 }
 
 /**

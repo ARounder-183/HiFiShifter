@@ -811,6 +811,13 @@ pub struct EditorSession {
     /// 归因到了音高分析上 —— 而分析其实只跑了 3 次。
     revision_bumps_dirty: AtomicU64,
     revision_bumps_publish: AtomicU64,
+    /// 上一次推送给前端的参考曲线身份：clip id → 曲线指纹（见
+    /// `pitch_clip::clip_pitch_emit_key`）。
+    ///
+    /// 【为什么按会话存】曲线是"这条 clip 的窗口长什么样"的函数，而窗口属于会话
+    /// 自己的时间线（命名空间化的 id）。会话换一份时间线时这张表跟着失效，正是
+    /// 想要的语义：新时间线上的每条 clip 都该重新发一次。
+    emitted_clip_pitch: Mutex<HashMap<String, u64>>,
     syllable_revision: AtomicU64,
     derived_audio_fingerprint: Mutex<Option<u64>>,
     revision_bumps_analysis: AtomicU64,

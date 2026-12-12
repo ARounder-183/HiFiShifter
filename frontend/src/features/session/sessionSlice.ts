@@ -1473,13 +1473,16 @@ const sessionSlice = createSlice({
             action: PayloadAction<{
                 clipId: string;
                 curveStartSec: number;
+                sourceWindowSec?: [number, number];
                 midiCurve: number[];
                 framePeriodMs: number;
             }>,
         ) {
-            const { clipId, curveStartSec, midiCurve, framePeriodMs } = action.payload;
+            const { clipId, curveStartSec, sourceWindowSec, midiCurve, framePeriodMs } =
+                action.payload;
             state.clipPitchCurves[clipId] = {
                 curveStartSec,
+                sourceWindowSec,
                 midiCurve,
                 framePeriodMs,
             };

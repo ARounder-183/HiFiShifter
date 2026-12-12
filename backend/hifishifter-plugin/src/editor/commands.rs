@@ -1208,59 +1208,35 @@ fn clip_pitch_data(session: &EditorSession, input: &Value) -> Result<Value, Stri
         return Err(format!("the pitch data request needs 1..{MAX_CLIPS} clips"));
     }
     let timeline = session.timeline.lock_or_recover();
-    let timeline_period = timeline.frame_period_ms().max(0.1);
+    let period = timeline.frame_period_ms().max(0.1);
     let mut payloads = Vec::new();
     let mut budget = MAX_FRAMES_TOTAL;
     for clip_id in clip_ids {
         let Some(clip) = timeline.clips.iter().find(|clip| clip.id == clip_id) else {
             continue;
         };
-        let Some(root) = timeline.resolve_root_track_id(&clip.track_id) else {
+        /*
+         * 【曲线必须来自 per-clip 内容缓存，不是根轨道的合成线】
+         * 根轨道的 `pitch_orig` 是**单值合成**：两条 clip 重合时同一帧只有一个值赢，
+         * 音高参考块还会整段盖掉原声。参数编辑器要的恰恰是"每条 clip 自己的那条线"
+         * —— 重合与覆盖时它才是唯一信息。这与 App 用的是同一个构造函数
+         * （`pitch_clip::build_clip_pitch_curve`），形状因此逐字段一致。
+         */
+        let Some(curve) =
+            hifishifter_kernel::pitch_clip::build_clip_pitch_curve(&timeline, clip, period)
+        else {
             continue;
         };
-        let Some(params) = timeline.params_by_root_track.get(&root) else {
-            continue;
-        };
-        if params.pitch_orig.is_empty() {
+        if curve.midi_curve.len() > MAX_FRAMES_PER_CLIP || curve.midi_curve.len() > budget {
             continue;
         }
-        let period = if params.frame_period_ms.is_finite() && params.frame_period_ms > 0.0 {
-            params.frame_period_ms
-        } else {
-            timeline_period
-        };
-        // 与组装侧同一个窗口（`frame_grid`）：参考线必须与导出包络落在同一帧上，
-        // 否则用户看到"界面上的线和导出的不一样"却查不出差在哪。
-        let (start_frame, end_frame) = hifishifter_kernel::frame_grid::clip_frame_window(
-            clip.start_sec,
-            clip.length_sec,
-            period,
-        );
-        let count = end_frame - start_frame;
-        if count > MAX_FRAMES_PER_CLIP || count > budget {
-            continue;
-        }
-        budget -= count;
-        let mut curve = Vec::with_capacity(count);
-        let mut voiced = false;
-        for index in 0..count {
-            let value = params
-                .pitch_orig
-                .get(start_frame + index)
-                .copied()
-                .unwrap_or(0.0);
-            voiced |= value > 0.0;
-            curve.push(value);
-        }
-        if !voiced {
-            // 这一段没有能量（静音 / 还没分析到）⇒ 没有可画的参考线。
-            continue;
-        }
+        budget -= curve.midi_curve.len();
         payloads.push(json!({
-            "clip_id": clip.id,
-            "curve_start_sec": clip.start_sec.max(0.0),
-            "midi_curve": curve,
-            "frame_period_ms": period,
+            "clip_id": curve.clip_id,
+            "curve_start_sec": curve.curve_start_sec,
+            "source_window_sec": curve.source_window_sec,
+            "midi_curve": curve.midi_curve,
+            "frame_period_ms": curve.frame_period_ms,
         }));
     }
     Ok(json!({"ok": true, "payloads": payloads}))
@@ -4023,73 +3999,73 @@ mod pitch_bridge_tests {
 mod clip_pitch_tests {
     use super::*;
 
-    /// 参考线命令必须按 clip 的**时间窗**切出原线，并且没分析到就不返回 payload。
+    /// 参考线命令的曲线来自**这条 clip 自己的内容缓存**，并且没分析到就不返回 payload。
     ///
-    /// 【为什么钉死这两条】插件里这条命令此前根本不存在（`Command unavailable`），
-    /// 前端每次挂载都刷一条 ERROR 且参考线永远空白。补上之后最危险的错误形态是
-    /// "把全 0 当曲线发回去" —— 那会让前端把"还没算"缓存成"就是没有"，
-    /// 而参考线不会取第二次（见 `useClipPitchHydration` 的 requested 集合）。
+    /// 【为什么不再切根轨道合成线】根轨道的 `pitch_orig` 是单值合成：两条 clip 重合
+    /// 时同一帧只有一个值赢，音高参考块还会整段盖掉原声。参数编辑器要的恰恰是"每条
+    /// clip 自己的那条线" —— 重合与覆盖时它才是唯一信息。App 一直用的是 per-clip
+    /// 内容缓存，插件此前切合成线，于是同一份工程在两端画出的参考线不一样。
+    ///
+    /// 【为什么钉死"没数据就不发"】把全 0 当曲线发回去会让前端把"还没算"缓存成
+    /// "就是没有"，而参考线不会取第二次（见 `useClipPitchHydration` 的 requested 集合）。
     #[test]
-    fn the_pitch_reference_curve_is_sliced_from_the_root_line() {
+    fn the_pitch_reference_curve_comes_from_the_clip_content_cache() {
+        use hifishifter_kernel::pitch_clip::{clip_pitch_cache_key, store_clip_pitch_cache, CachedClipPitch};
         let (_model, owner, _id) = crate::editor::session::tests::fixture();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let (clip_id, root, start_sec, length_sec, period) = {
+        let (clip_id, clip, period) = {
             let mut timeline = editor.timeline.lock_or_recover();
             let clip_id = timeline.clips[0].id.clone();
-            // 夹具的 clip 只有 4 个采样点；这里给它一个可分辨的时间窗（50 ms 起、100 ms 长）。
-            let track_id = {
-                let clip = timeline
-                    .clips
-                    .iter_mut()
-                    .find(|clip| clip.id == clip_id)
-                    .unwrap();
-                clip.start_sec = 0.05;
-                clip.length_sec = 0.1;
-                clip.track_id.clone()
-            };
-            let root = timeline.resolve_root_track_id(&track_id).unwrap();
-            timeline.ensure_params_for_root(&root);
-            let params = timeline.params_by_root_track.get_mut(&root).unwrap();
-            params.frame_period_ms = 5.0;
-            // 时间线是 5 ms 一帧：在 clip 窗口上填一段 57/59 交替的音高。
-            let period = params.frame_period_ms;
-            let start_frame = 10usize; // 0.05 s ÷ 5 ms
-            let count = 20usize; // 0.1 s ÷ 5 ms
-            params.pitch_orig = vec![0.0; start_frame + count + 4];
-            for index in 0..count {
-                params.pitch_orig[start_frame + index] = if index % 2 == 0 { 57.0 } else { 59.0 };
-            }
-            (clip_id, root, 0.05_f64, 0.1_f64, period)
+            let clip = timeline
+                .clips
+                .iter_mut()
+                .find(|clip| clip.id == clip_id)
+                .unwrap();
+            // 夹具的 clip 只有 4 个采样点；给它一个可分辨的时间窗（50 ms 起、100 ms 长）。
+            clip.start_sec = 0.05;
+            clip.length_sec = 0.1;
+            clip.source_start_sec = 0.0;
+            clip.source_end_sec = 0.1;
+            clip.playback_rate = 1.0;
+            let snapshot = clip.clone();
+            (clip_id, snapshot, timeline.frame_period_ms().max(0.1))
         };
+
+        // ① 没有缓存 ⇒ 一条 payload 都不回（绝不发全 0 曲线）。
+        let empty = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
+        assert_eq!(
+            empty["payloads"].as_array().unwrap().len(),
+            0,
+            "分析未完成时不得回一条全 0 曲线：{empty}"
+        );
+
+        // ② 种一份"分析已完成"的缓存（唯一写入点），命令必须按 clip 窗口切出它。
+        let key = clip_pitch_cache_key(&clip, period).expect("clip has a content identity");
+        let mut midi = Vec::with_capacity(200);
+        for index in 0..200 {
+            midi.push(if index % 2 == 0 { 57.0_f32 } else { 59.0_f32 });
+        }
+        store_clip_pitch_cache(CachedClipPitch {
+            key,
+            midi,
+            level: vec![1.0; 200],
+        });
 
         let payload = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
         let payloads = payload["payloads"].as_array().unwrap();
-        assert_eq!(
-            payloads.len(),
-            1,
-            "有原线的 clip 必须回一条 payload：{payload}"
-        );
+        assert_eq!(payloads.len(), 1, "有内容缓存的 clip 必须回一条 payload：{payload}");
         assert_eq!(payloads[0]["clip_id"], json!(clip_id));
-        assert!((payloads[0]["curve_start_sec"].as_f64().unwrap() - start_sec).abs() < 1e-9);
+        assert!((payloads[0]["curve_start_sec"].as_f64().unwrap() - 0.05).abs() < 1e-9);
         assert!((payloads[0]["frame_period_ms"].as_f64().unwrap() - period).abs() < 1e-9);
+        // 曲线描述的是 clip 现在消费的那一段源 —— 前端据此判断"移动算不算失效"。
+        let window = payloads[0]["source_window_sec"].as_array().unwrap();
+        assert!((window[0].as_f64().unwrap() - 0.0).abs() < 1e-9);
+        assert!((window[1].as_f64().unwrap() - 0.1).abs() < 1e-9);
         let curve = payloads[0]["midi_curve"].as_array().unwrap();
-        let expected = (((length_sec.max(0.0) * 1000.0) / period).ceil()).max(1.0) as usize;
+        let expected = (((0.1_f64 * 1000.0) / period).round()).max(1.0) as usize;
         assert_eq!(curve.len(), expected);
         assert_eq!(curve[0], json!(57.0));
         assert_eq!(curve[1], json!(59.0));
-
-        // 分析未完成（原线为空）⇒ 不返回 payload，而不是一条全 0 曲线。
-        {
-            let mut timeline = editor.timeline.lock_or_recover();
-            timeline
-                .params_by_root_track
-                .get_mut(&root)
-                .unwrap()
-                .pitch_orig
-                .clear();
-        }
-        let empty = clip_pitch_data(&editor, &json!({"clipIds": [clip_id]})).unwrap();
-        assert_eq!(empty["payloads"].as_array().unwrap().len(), 0);
     }
 }

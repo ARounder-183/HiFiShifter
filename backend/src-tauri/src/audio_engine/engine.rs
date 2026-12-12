@@ -81,7 +81,6 @@ use super::types::{
 use crate::pitch_clip::schedule_clip_pitch_jobs;
 use hifishifter_kernel::engine_command::{GainPreviewTarget, VolumeCurveWindow};
 
-use crate::pitch_clip::get_clip_pitch_midi_global;
 use tauri::{Emitter, Manager};
 
 // debug_eprintln! 宏现定义于 crate 根（lib.rs），全 crate 热路径可用。
@@ -122,6 +121,8 @@ pub struct ClipPitchDataPayload {
     pub midi_curve: Vec<f32>,
     /// 帧周期（毫秒），用于前端将帧索引转换为时间
     pub frame_period_ms: f64,
+    /// 这份曲线描述的是哪一段源（前端据此判断它是否仍属于当前窗口）。
+    pub source_window_sec: [f64; 2],
 }
 
 pub struct AudioEngine {
@@ -2743,229 +2744,23 @@ fn handle_play_file(s: &mut EngineWorkerState, path: PathBuf, offset_sec: f64, t
 
 // ─── 辅助函数 ───────────────────────────────────────────────────────────────
 
-/// 计算曲线第 0 帧对应的 timeline 绝对时间（秒）。
-///
-/// 无论 playback_rate 是多少，emit 的都是「已按 clip 窗口截取 / 重采样」的曲线，
-/// 第 0 帧一律对应 clip 在时间线上的起点，因此这里恒为 `start_sec`。
-///
-/// 【与帧网格的关系】这个秒值是**未量化**的浮点起点；前端落笔时必须把它换算成
-/// 工程帧 `round(start_sec·1000/fp)`（与 `pv.orig`、参数块投影同一把尺子），
-/// 否则每条 Clip 会各偏一个亚帧相位（≤2.5 ms），放大后与原始音高线错开数像素。
-fn compute_pitch_curve_start_sec(clip: &crate::state::Clip) -> f64 {
-    // 统一截取后传送：curve 起点 = clip 在时间线上的起始位置
-    clip.start_sec.max(0.0)
-}
-
 /// 统一的 clip pitch data 推送辅助函数。
-/// 从全量缓存中读取 MIDI 曲线，根据 playback_rate 决定是否做 source range 截取 + resample。
-/// - rate==1：全量传送，curveStartSec = start_sec - source_start_sec，前端 ctx.clip() 裁剪
-/// - rate!=1：source range 截取 → resample 到 clip timeline 长度，curveStartSec = start_sec
+///
+/// 【为什么只剩这几行】曲线的构造（按窗口截取 + 重采样、MIDI 参考块、倒放翻转）与
+/// "要不要重发"的判据都住在内核（`pitch_clip::build_clip_pitch_curve` /
+/// `pitch_clip::clip_pitch_data_needs_emit`）—— 插件要发同一份曲线，两份实现
+/// 迟早漂移，而漂移的症状是"App 里对、插件里不对"这种最难查的一类。
 pub(crate) fn build_clip_pitch_data_payload(
     tl: &crate::state::TimelineState,
     clip: &crate::state::Clip,
 ) -> Option<ClipPitchDataPayload> {
-    let frame_period_ms = 5.0f64;
-    let root = tl.resolve_root_track_id(&clip.track_id).unwrap_or_default();
-
-    /*
-     * 【为什么打**校验后**的窗口】旧实现打的是原始存储字段，于是日志里
-     * `src_start=99.211 src_end=99.211` 看起来像一组普通读数，而不像"窗口塌了"。
-     * 打消费窗口 + 跨度 + 一个显式的 `ok` 标志，现场一眼就能分辨：
-     * 正放的消费窗口由"起点 + 长度 × 速率"派生，因此 `span` 恒等于
-     * `len × pr`；不相等就说明这个 clip 的几何本身有问题。
-     */
-    let (window_start_sec, window_end_sec) = crate::state::clip_playback_window_sec(clip);
-    let window_span_sec = window_end_sec - window_start_sec;
-    debug_eprintln!(
-        "[pitch:emit] clip_id={} start={:.3}s len={:.3}s window=[{:.3},{:.3}) span={:.3} ok={} pr={:.3} loop={} root={}",
-        clip.id,
-        clip.start_sec,
-        clip.length_sec,
-        window_start_sec,
-        window_end_sec,
-        window_span_sec,
-        window_span_sec.abs() > 1e-9,
-        clip.playback_rate,
-        clip.loop_enabled,
-        root,
-    );
-
-    // ── 音高参考路径：普通 MIDI Take 不得覆盖原声 ──
-    if let Some(notes) = clip.pitch_source_notes() {
-        let fp = frame_period_ms.max(0.1);
-        let clip_len_sec = clip.length_sec.max(0.0);
-        let target_frames = ((clip_len_sec * 1000.0) / fp).round().max(1.0) as usize;
-        let mut midi_curve = vec![0.0f32; target_frames];
-
-        let pr = clip.playback_rate as f64;
-        let pr_valid = if pr.is_finite() && pr > 0.0 { pr } else { 1.0 };
-        // 消费窗口（非 Loop 倒放锚定 se：win=[se−len·r, se]，可为负/超界，
-        // 域外为静音；正放/Loop 保持原字段）。音符可见性与镜像全部以该窗口
-        // 为基准 —— 否则延伸过的倒放 Clip 曲线整体错位。
-        let src_end = if clip.source_end_sec > 0.0 {
-            clip.source_end_sec
-        } else {
-            // 估算源范围终点：用最后一个音符的结束时间
-            notes
-                .iter()
-                .map(|n| n.end_sec)
-                .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
-                .unwrap_or(clip_len_sec)
-                .max(clip_len_sec)
-        };
-        let src_start = if !clip.loop_enabled && clip.reversed {
-            src_end - clip_len_sec * pr_valid
-        } else {
-            clip.source_start_sec
-        };
-        let src_total_len = src_end - src_start;
-
-        let clip_visible_frames = target_frames;
-
-        for note in &notes {
-            // Loop（循环源）：按媒体时长 D 的锚点回绕放置音符（与音频渲染的
-            // floor_mod 映射逐帧一致；纯 MIDI clip 无媒体 → 周期退化为窗口
-            // 跨度）。不能用窗口比较做可见性过滤 —— split 产生的"环绕窗口"
-            // （start > end）会把所有音符误判为越界而全部丢弃。
-            if let Some(placement) =
-                crate::state::place_note_occurrence_in_loop(clip, note.start_sec, note.end_sec, fp)
-            {
-                let note_value = note.note;
-                for (write_start, write_end) in placement.write_ranges(clip_visible_frames) {
-                    for frame in write_start..write_end {
-                        let current = midi_curve[frame];
-                        if note_value > current || current <= 0.0 {
-                            midi_curve[frame] = note_value;
-                        }
-                    }
-                }
-                continue;
-            }
-
-            if note.end_sec <= src_start || note.start_sec >= src_end {
-                continue;
-            }
-            let rel_start = (note.start_sec - src_start).max(0.0);
-            let rel_end = (note.end_sec - src_start).min(src_total_len);
-            if rel_end <= rel_start {
-                continue;
-            }
-            // 倒放时镜像音符位置
-            let (eff_start, eff_end) = if clip.reversed {
-                (
-                    (src_total_len - rel_end).max(0.0),
-                    (src_total_len - rel_start).min(src_total_len),
-                )
-            } else {
-                (rel_start, rel_end)
-            };
-            if eff_end <= eff_start {
-                continue;
-            }
-            let note_start_frame = ((eff_start / pr_valid * 1000.0) / fp).round() as usize;
-            let note_end_frame = ((eff_end / pr_valid * 1000.0) / fp).round() as usize;
-            let note_value = note.note;
-            // 非 Loop：单次写入（Loop 已在上方 placement 分支处理）。
-            {
-                let write_end = note_end_frame.min(target_frames);
-                if note_start_frame < write_end {
-                    for frame in note_start_frame..write_end {
-                        let current = midi_curve[frame];
-                        if note_value > current || current <= 0.0 {
-                            midi_curve[frame] = note_value;
-                        }
-                    }
-                }
-            }
-        }
-
-        // 填补音符之间的空隙
-        if clip.midi_fill_gaps && target_frames > 0 {
-            let first = midi_curve.iter().position(|&v| v > 0.0);
-            let last = midi_curve.iter().rposition(|&v| v > 0.0);
-            if let (Some(f), Some(l)) = (first, last) {
-                if f < l {
-                    let mut last_pitch: f32 = 0.0;
-                    for i in f..=l {
-                        let current = midi_curve[i];
-                        if current > 0.0 {
-                            last_pitch = current;
-                        } else if last_pitch > 0.0 {
-                            midi_curve[i] = last_pitch;
-                        }
-                    }
-                }
-            }
-        }
-
-        let curve_start_sec = compute_pitch_curve_start_sec(clip);
-        debug_eprintln!(
-            "[pitch:emit] clip_id={} (MIDI) → curve_start={:.3}s curve_len={} fp={:.1}ms total_dur={:.3}s",
-            clip.id,
-            curve_start_sec,
-            midi_curve.len(),
-            frame_period_ms,
-            midi_curve.len() as f64 * frame_period_ms / 1000.0,
-        );
-        return Some(ClipPitchDataPayload {
-            clip_id: clip.id.clone(),
-            curve_start_sec,
-            midi_curve,
-            frame_period_ms,
-        });
-    }
-
-    // ── 音频 clip 路径：从 FCPE 缓存获取音高曲线 ──
-    let Some(cached_midi) = get_clip_pitch_midi_global(clip, frame_period_ms) else {
-        debug_eprintln!("[pitch:emit] clip_id={} → cache miss, skipping", clip.id);
-        return None;
-    };
-
-    debug_eprintln!(
-        "[pitch:emit] clip_id={} cached_midi_len={}",
-        clip.id,
-        cached_midi.len(),
-    );
-
-    // 统一截取 + resample（rate==1 时 resample 实际为无损复制）
-    let pr = clip.playback_rate as f64;
-    let pr = if pr.is_finite() && pr > 0.0 { pr } else { 1.0 };
-    // 非 Loop 倒放：传入真实消费窗口 [se−len·r, se]。
-    let (trim_src_start, trim_src_end) = crate::state::clip_pitch_trim_window_sec(clip);
-    let mut midi_curve = crate::pitch_clip::trim_and_resample_midi(
-        &cached_midi,
-        frame_period_ms,
-        trim_src_start,
-        trim_src_end,
-        pr,
-        clip.length_sec.max(0.0),
-        clip.loop_enabled,
-        crate::state::clip_source_media_duration_sec(clip),
-        clip.reversed && clip.loop_enabled,
-    );
-    // 非 Loop 倒放：trim_and_resample_midi 按升序窗口映射（文档契约
-    // "调用方在输出后整体翻转"）。前端按时间线顺序直接绘制本曲线，
-    // 必须在此翻转 —— 否则倒放 Clip 的音高曲线相对音频整体镜像
-    // （与 midi_export / assemble_pitch_orig 的处理保持一致）。
-    if clip.reversed && !clip.loop_enabled {
-        midi_curve.reverse();
-    }
-    let curve_start_sec = compute_pitch_curve_start_sec(clip);
-
-    debug_eprintln!(
-        "[pitch:emit] clip_id={} → curve_start={:.3}s curve_len={} fp={:.1}ms total_dur={:.3}s",
-        clip.id,
-        curve_start_sec,
-        midi_curve.len(),
-        frame_period_ms,
-        midi_curve.len() as f64 * frame_period_ms / 1000.0,
-    );
-
+    let curve = crate::pitch_clip::build_clip_pitch_curve(tl, clip, 5.0)?;
     Some(ClipPitchDataPayload {
-        clip_id: clip.id.clone(),
-        curve_start_sec,
-        midi_curve,
-        frame_period_ms,
+        clip_id: curve.clip_id,
+        curve_start_sec: curve.curve_start_sec,
+        source_window_sec: curve.source_window_sec,
+        midi_curve: curve.midi_curve,
+        frame_period_ms: curve.frame_period_ms,
     })
 }
 
@@ -3009,24 +2804,9 @@ fn clip_pitch_params_changed(old: &crate::state::Clip, new: &crate::state::Clip)
 /// 【为什么用位相等而不是容差】这里回答的是"用户有没有动它"，不是"数值是否可视为
 /// 相同"：落库的值是精确的，中间帧的乐观值不经过这条路。
 fn clip_pitch_data_needs_emit(old: Option<&crate::state::Clip>, new: &crate::state::Clip) -> bool {
-    let Some(old) = old else { return true }; // 新建：必须发
-    old.start_sec != new.start_sec
-        || old.length_sec != new.length_sec
-        || old.source_start_sec != new.source_start_sec
-        || old.source_end_sec != new.source_end_sec
-        || old.playback_rate != new.playback_rate
-        || old.reversed != new.reversed
-        || old.loop_enabled != new.loop_enabled
-        || old.muted != new.muted
-        || old.midi_note_data != new.midi_note_data
-        || old.midi_fill_gaps != new.midi_fill_gaps
-        // `midi_take` 的整份比较已经覆盖「取自 MIDI 片段」的出处（`pitch_target`）：
-        // 挂上 / 清除参考都会换掉这条 take 的内容，曲线必须跟着重发。
-        || old.midi_take != new.midi_take
-        || old.source_path != new.source_path
-        || old.source_file_mtime != new.source_file_mtime
-        // 换 active take = 换内容（窗口与速率都可能跟着变）。
-        || old.active_take_id != new.active_take_id
+    // 【判据只有一份】见 `pitch_clip::clip_pitch_data_needs_emit`：插件要发同一份曲线，
+    // 两边各写一份比较清单，漏项的那一边就是"移动后参考线不更新"的那一边。
+    crate::pitch_clip::clip_pitch_data_needs_emit(old, new)
 }
 
 #[cfg(test)]

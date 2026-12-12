@@ -494,13 +494,25 @@ export interface SessionState {
      *   Clip 自己的曲线，与根轨道合成的 pv.orig 不同）。
      *
      * key: clip_id
-     * value: { curveStartSec, midiCurve, framePeriodMs }
+     * value: { curveStartSec, sourceWindowSec, midiCurve, framePeriodMs }
      */
     clipPitchCurves: Record<
         string,
         {
             /** MIDI 曲线第 0 帧对应的 timeline 绝对时间（秒） */
             curveStartSec: number;
+            /**
+             * 这条曲线描述的是**哪一段源**（源域秒，含两端）。
+             *
+             * 【为什么它是有效性的唯一判据】参考线是"某一段源内容"的采样，而它画在
+             * 哪由 clip 的**工程位置**决定。移动 clip 不换源窗口 —— 曲线仍然有效，
+             * 只是要画在别处；裁剪 / 拉伸换源窗口 —— 曲线必须重取。此前判据只有
+             * `curveStartSec`（= 工程位置），于是"移动"被误判成"失效"，参考线消失
+             * 且永不回来（补取只补"完全没有曲线"的 clip）。
+             *
+             * 旧后端没有这个字段：那时只能退回按位置判断（见 `clipPitchOverlay`）。
+             */
+            sourceWindowSec?: [number, number];
             midiCurve: number[];
             framePeriodMs: number;
         }

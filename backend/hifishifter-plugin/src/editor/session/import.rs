@@ -392,6 +392,9 @@ impl EditorSession {
         self.ui_presentation_version.store(0, Ordering::Release);
         self.complete_cached_analysis();
         self.schedule_analysis();
+        // 【几何/内容一变就把曲线推出去】见 `emit_clip_pitch_data_if_changed`：
+        // 前端的参考线是"推来的"，不是"补来的" —— 补取只补从来没有过的那几条。
+        self.emit_clip_pitch_data_if_changed();
         // 【只有 GUI 真的会看到区别时才请求合成、才通知】见 `notified_fingerprint`。
         //
         // 此前这两件事无条件做：一次"版本号动了但内容没动"的重载会既排一次合成
@@ -635,6 +638,9 @@ impl EditorSession {
         self.peaks.lock_or_recover().clear();
         self.complete_cached_analysis();
         self.schedule_analysis();
+        // 【几何/内容一变就把曲线推出去】见 `emit_clip_pitch_data_if_changed`：
+        // 前端的参考线是"推来的"，不是"补来的" —— 补取只补从来没有过的那几条。
+        self.emit_clip_pitch_data_if_changed();
         self.render_requested.store(true, Ordering::Release);
         self.host_version.fetch_add(1, Ordering::AcqRel);
         self.emit(

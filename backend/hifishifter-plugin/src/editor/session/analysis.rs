@@ -149,6 +149,8 @@ impl EditorSession {
             }
             drop(timeline);
             self.publish_timeline_derived();
+            // 分析刚落地 ⇒ 这一批 clip 的曲线第一次可用了，推给前端。
+            self.emit_clip_pitch_data_if_changed();
             return;
         }
         // 【基线由"分析组装者"发布，但必须带上布局键】ARA 文档时间线里的
@@ -186,6 +188,9 @@ impl EditorSession {
             );
         }
         self.note_analysis_baseline_published(changed);
+        // 原线更新之后，参考曲线的窗口覆盖可能才刚够（`build_clip_pitch_curve` 依赖
+        // 内容缓存），所以这一步必须排在基线发布之后。
+        self.emit_clip_pitch_data_if_changed();
     }
 
     /// 基线发布收尾：**只有真的发布了新基线才刷新显示；绝不在此排渲染**。
@@ -1027,6 +1032,60 @@ impl EditorSession {
         // 镜像。此前把它排除是因为倒放被隔离（没有源可分析）；现在照常物化
         // （`ReversePolicy::Materialize`），排除反而会让它的 f0 全零 ⇒ 只剩气声。
         timeline
+    }
+
+    /// 把"这一轮变过的参考曲线"一次推给前端。
+    ///
+    /// 【为什么要主动推】插件此前**从不发** `clip_pitch_data`（全仓只有 App 侧有推送），
+    /// 于是前端的参考线只能靠补取；补取的判据是"这条 clip 完全没有曲线"，一旦有了
+    /// 一条**属于旧几何**的曲线，它就再也不补 —— 移动一次，线永久消失。App 与插件在
+    /// 这件事上必须是同一份行为，判据也必须只有一份（见 `clip_pitch_data_needs_emit`）。
+    ///
+    /// 【为什么一次事件发全部】52 条 clip 一起移动是一个用户动作。逐条发 52 个事件，
+    /// 前端要重渲染 52 次，IPC 也要多跑 52 趟；一次发完既省，也让"这次移动到底改了
+    /// 什么"在日志里是一条可读的事实。
+    pub(super) fn emit_clip_pitch_data_if_changed(&self) -> bool {
+        let payloads: Vec<hifishifter_kernel::pitch_clip::ClipPitchCurve> = {
+            let timeline = self.timeline.lock_or_recover();
+            let fp = timeline.frame_period_ms();
+            let mut previous = self.emitted_clip_pitch.lock_or_recover();
+            let mut payloads = Vec::new();
+            let mut next = HashMap::with_capacity(timeline.clips.len());
+            for clip in &timeline.clips {
+                let key = hifishifter_kernel::pitch_clip::clip_pitch_emit_key(clip);
+                if previous.get(&clip.id) != Some(&key) {
+                    if let Some(curve) = hifishifter_kernel::pitch_clip::build_clip_pitch_curve(
+                        &timeline, clip, fp,
+                    ) {
+                        payloads.push(curve);
+                    }
+                }
+                next.insert(clip.id.clone(), key);
+            }
+            *previous = next;
+            payloads
+        };
+        if payloads.is_empty() {
+            return false;
+        }
+        let count = payloads.len();
+        let value = serde_json::json!({
+            "payloads": payloads
+                .into_iter()
+                .map(|curve| {
+                    serde_json::json!({
+                        "clip_id": curve.clip_id,
+                        "curve_start_sec": curve.curve_start_sec,
+                        "source_window_sec": curve.source_window_sec,
+                        "midi_curve": curve.midi_curve,
+                        "frame_period_ms": curve.frame_period_ms,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        });
+        self.emit("clip_pitch_data", value);
+        log::debug!("[pitch:emit] pushed {count} clip curve(s) in one event");
+        true
     }
 
     /// 原分析实现可取消/join；每会话持有自己的worker，不推进全局generation。

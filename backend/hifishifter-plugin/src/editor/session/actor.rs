@@ -114,6 +114,7 @@ impl EditorSession {
             revision_bumps_dirty: AtomicU64::new(0),
             revision_bumps_publish: AtomicU64::new(0),
             syllable_revision: AtomicU64::new(0),
+            emitted_clip_pitch: Mutex::new(HashMap::new()),
             derived_audio_fingerprint: Mutex::new(None),
             revision_bumps_analysis: AtomicU64::new(0),
             last_revision_report: Mutex::new(None),

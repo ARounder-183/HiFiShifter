@@ -35,7 +35,8 @@ import type { ParamClipboardData } from "../paramClipboardMapping";
 import { clampParamWriteValue } from "../paramRanges";
 import type { FrameRange, ParamSelection } from "../paramSelection";
 import type { ReferencePitchOverlay } from "../render";
-import { buildClipPitchOverlays } from "../clipPitchOverlay";
+import { buildClipPitchOverlayReport } from "../clipPitchOverlay";
+import { frontendLog } from "../../../../services/frontendLog";
 import { buildReferencePitchStrokeColor } from "../referenceRootTracks";
 import type { ParamViewSegment, ValueViewport } from "../types";
 import { useClipsPeaksForPianoRoll } from "../useClipsPeaksForPianoRoll";
@@ -51,6 +52,26 @@ import {
     secSpanClipRect as secSpanClipRectImpl,
     selectionClipRect as selectionClipRectImpl,
 } from "./sceneBuilders";
+/**
+ * 参考曲线的"几何过期"读数（限流：同一批 clip 每 10 秒最多一条）。
+ *
+ * 【为什么要有一条读数】"这条曲线画不出来"有两种完全不同的原因：**数据还没有**
+ * （等分析，正常）与**数据属于旧几何**（补取没跟上，是缺陷）。两者在画面上一样，
+ * 没有读数就只能靠肉眼复现 —— 而现场那一次是"移动 3 条 clip，参考线永久消失"。
+ * 稳态下这条读数必须是 0：任何非零都说明 `useClipPitchHydration` 的补取判据漏了。
+ */
+const staleClipPitchReadout = { at: 0, seen: new Set<string>() };
+function noteStaleClipPitchCurves(clipIds: readonly string[]): void {
+    if (clipIds.length === 0) return;
+    const now = Date.now();
+    if (now - staleClipPitchReadout.at < 10_000) return;
+    staleClipPitchReadout.at = now;
+    staleClipPitchReadout.seen = new Set(clipIds);
+    frontendLog("debug", "ui.clipPitch.stale", {
+        clipIds: [...staleClipPitchReadout.seen].slice(0, 8),
+        count: clipIds.length,
+    });
+}
 
 /**
  * 本 hook 的输入。
@@ -455,7 +476,7 @@ export function usePianoRollFrameAssembly({
     const clipPitchOverlays = useMemo(() => {
         if (editParam !== "pitch" || !clipPitchOverlayVisible) return [];
         if (!rootTrack?.composeEnabled) return [];
-        return buildClipPitchOverlays({
+        const report = buildClipPitchOverlayReport({
             clips: s.clips,
             curves: s.clipPitchCurves,
             groupTrackIds,
@@ -464,6 +485,8 @@ export function usePianoRollFrameAssembly({
             focusClipId: s.selectedClipId,
             projectFramePeriodMs: paramView?.framePeriodMs,
         });
+        noteStaleClipPitchCurves(report.staleClipIds);
+        return report.overlays;
     }, [
         clipPitchOverlayVisible,
         editParam,

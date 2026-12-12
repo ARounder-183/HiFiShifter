@@ -195,6 +195,8 @@ export const paramsApi = {
             payloads?: Array<{
                 clip_id: string;
                 curve_start_sec: number;
+                /** 这条曲线描述的是哪一段源（源域秒）；旧后端没有。 */
+                source_window_sec?: [number, number];
                 midi_curve: number[];
                 frame_period_ms: number;
             }>;
