@@ -191,6 +191,10 @@ impl Executor {
             };
             state.queued.store(false, Ordering::Release);
             let Some((job, cancel)) = taken else {
+                // 【队列里这一条已经被取消】`cancel()` 可能把 `pending` 取空，但
+                // 邮箱仍在就绪队列里；清掉 `queued` 之后必须叫醒离线等待者，否则
+                // 它会把"已经空闲"一直等到 deadline。
+                state.wake.notify_all();
                 continue;
             };
             let result =
