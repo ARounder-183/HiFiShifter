@@ -143,7 +143,7 @@ impl EditorSession {
             playhead_gaps: Mutex::new(PlayheadGaps::default()),
             transport_stall: Mutex::new(None),
             pending_since: Mutex::new(None),
-            pending_reported: AtomicBool::new(false),
+            pending_report_stage: std::sync::atomic::AtomicU8::new(0),
             render_task: Mutex::new(None),
             render_progress_bits: AtomicU64::new(f64::NAN.to_bits()),
             render_ticket: AtomicU64::new(0),
@@ -708,11 +708,18 @@ impl EditorSession {
                 // 一次重载是"用户确实做了个动作"，因此把重试预算也重新武装：
                 // 否则此前失败过的合成会因预算耗尽而拒绝这一次的新请求。
                 Ok(Job::Wake) => retry.rearm(),
-                Ok(Job::SyllableAnalysis(completion)) => {
+                Ok(Job::SyllableAnalysisBatch(completion)) => {
                     let Some(session) = weak.upgrade() else {
                         break;
                     };
-                    session.commit_syllable_analysis(*completion);
+                    let completion = *completion;
+                    session.commit_syllable_analysis_batch(
+                        completion.id,
+                        &completion.sink,
+                        completion.batched,
+                        completion.slots,
+                        completion.results.into_iter(),
+                    );
                     session.emit_state();
                 }
                 Ok(Job::EnqueueSyllableAnalysis(request, lease)) => {
@@ -748,35 +755,102 @@ impl EditorSession {
                                 _ => {}
                             }
                         }
-                        let clip_id = request
-                            .args
-                            .get("clipId")
-                            .and_then(Value::as_str)
-                            .ok_or("clipId missing")?
-                            .to_owned();
-                        let Some(analysis) =
-                            session.begin_syllable_analysis(&clip_id, request.id, &request.sink)?
-                        else {
-                            // 同一 Clip/Take 已有在途分析：`begin` 已把本请求
-                            // 登记为 waiter，等那条任务完成后统一回执。
-                            return Ok(());
+                        let batched = request.args.get("clipIds").is_some();
+                        let clip_ids: Vec<String> = match request.args.get("clipIds") {
+                            Some(Value::Array(items)) => items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect(),
+                            _ => vec![request
+                                .args
+                                .get("clipId")
+                                .and_then(Value::as_str)
+                                .ok_or("clipId missing")?
+                                .to_owned()],
                         };
-                        // 这一条即使后来失败，也必须把前端 promise 结掉；派发失败
-                        // 的错误收口在下面的 `if let Err(error)` 分支里，先保留
-                        // request 身份供它按 viewId + id 清掉在途登记。
+                        if clip_ids.is_empty() || clip_ids.len() > 512 {
+                            return Err("clipIds must contain 1..=512 ids".into());
+                        }
+                        let slots = session.begin_syllable_analysis_batch(
+                            &clip_ids,
+                            request.id,
+                            &request.sink,
+                        )?;
+                        let requests = slots
+                            .iter()
+                            .filter_map(|slot| match slot {
+                                super::SyllableBatchSlot::Request(request) => {
+                                    Some(request.as_ref().clone())
+                                }
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>();
+                        let request_count = requests.len();
+                        let total_slots = slots.len();
                         let commit_id = request.id;
-                        let commit_request = analysis.clone();
+                        let commit_sink = request.sink.clone();
                         let commit_session = Arc::downgrade(&session);
+                        if requests.is_empty() {
+                            // Every clip was already current (or already running):
+                            // answer without occupying the slow lane.
+                            session.commit_syllable_analysis_batch(
+                                commit_id,
+                                &commit_sink,
+                                batched,
+                                slots,
+                                Vec::new().into_iter(),
+                            );
+                            return Ok(());
+                        }
                         crate::editor::slow_lane::submit(
                             crate::editor::slow_lane::SlowTask::commit(
                                 commit_id,
                                 "analyze_clip_syllables".into(),
                                 Box::new(move || {
-                                    crate::editor::commands::analyze_syllables(analysis)
+                                    let results = crate::editor::commands::analyze_syllables_batch(
+                                        requests,
+                                        total_slots,
+                                    )
+                                    .into_iter()
+                                    .map(|(_, result)| result)
+                                    .collect::<Vec<_>>();
+                                    Ok(json!({"results": results}))
                                 }),
                                 Box::new(move |result| {
                                     if let Some(session) = commit_session.upgrade() {
-                                        session.request_syllable_commit(&commit_request, result);
+                                        let results = match result {
+                                            Ok(value) => value["results"]
+                                                .as_array()
+                                                .map(|items| {
+                                                    items
+                                                        .iter()
+                                                        .cloned()
+                                                        .map(Ok)
+                                                        .collect::<Vec<_>>()
+                                                })
+                                                .unwrap_or_default(),
+                                            Err(error) => vec![Err(error)],
+                                        };
+                                        let mut results = results.into_iter();
+                                        let mut completed = Vec::with_capacity(request_count);
+                                        for result in results.by_ref().take(request_count) {
+                                            completed.push(result);
+                                        }
+                                        while completed.len() < request_count {
+                                            completed.push(Err("analysis_cancelled".into()));
+                                        }
+                                        // 计算线程绝不碰会话状态：把整批交回 actor，
+                                        // 由 actor 统一过身份闸、写 Take、发视图与回执。
+                                        let _ = session.queue.send(Job::SyllableAnalysisBatch(
+                                            Box::new(super::SyllableAnalysisBatchCompletion {
+                                                id: commit_id,
+                                                sink: commit_sink,
+                                                batched,
+                                                slots,
+                                                results: completed,
+                                            }),
+                                        ));
                                     }
                                 }),
                             ),

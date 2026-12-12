@@ -25,7 +25,9 @@ export function publishBlockAnalysisProgress(next: SyllableAnalysisProgressPaylo
             progress.progress === next.progress &&
             progress.stage === next.stage &&
             progress.algorithm === next.algorithm &&
-            progress.message === next.message)
+            progress.message === next.message &&
+            progress.completedClips === next.completedClips &&
+            progress.totalClips === next.totalClips)
     ) {
         return;
     }

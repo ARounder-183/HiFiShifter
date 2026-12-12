@@ -3,5 +3,6 @@
 pub mod linux_clipboard;
 pub mod midi_clipboard;
 pub mod system_clipboard;
+pub mod vocalshifter;
 pub use midi_clipboard::*;
 pub use system_clipboard::*;

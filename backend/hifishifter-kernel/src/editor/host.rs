@@ -55,6 +55,43 @@ impl HostKind {
     }
 }
 
+/// VocalShifter 文件型剪贴板在**这个后端**能做到哪一步。
+///
+/// 【为什么是三态而不是布尔】"能粘参数线"与"能粘整个工程"是两条能力：
+/// 前者只写插件自己的曲线，任何宿主都成立；后者要建轨、建 item、导入媒体，
+/// 只有原生扩展齐备时才成立。用布尔只能二选一 —— 要么在参数线本来能用的
+/// 宿主上藏掉整项，要么在只能粘参数线的宿主上给一个必然失败的工程入口。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VsClipboardCapability {
+    /// 宿主/平台根本没有 VocalShifter（非 Windows）。
+    #[default]
+    None,
+    /// 只能把剪贴板里的参数线写进插件自己的曲线；工程/轨道内容明确拒绝。
+    ParamsOnly,
+    /// 参数线与工程（建轨 + 导入媒体）都支持。
+    Full,
+}
+
+impl VsClipboardCapability {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            VsClipboardCapability::None => "none",
+            VsClipboardCapability::ParamsOnly => "params-only",
+            VsClipboardCapability::Full => "full",
+        }
+    }
+
+    /// 本平台插件后端的能力：VocalShifter 只在 Windows 上存在。
+    pub const fn plugin_platform_default() -> Self {
+        if cfg!(windows) {
+            VsClipboardCapability::ParamsOnly
+        } else {
+            VsClipboardCapability::None
+        }
+    }
+}
+
 /// 一个后端能做什么。每个字段对应一条**独立的**用户可见操作族。
 ///
 /// 【为什么是固定字段而不是 `HashMap<&str, bool>`】能力位是编译期契约：加一个能力就该
@@ -130,6 +167,8 @@ pub struct HostCapabilities {
     /// 宿主允许按源 MIDI 文件轨道拆分（需要 create + 可重读的 source_path）。
     pub midi_split_tracks: bool,
     pub capture: bool,
+    /// VocalShifter 文件型剪贴板的三态能力（见 [`VsClipboardCapability`]）。
+    pub vs_clipboard: VsClipboardCapability,
 }
 
 impl HostCapabilities {
@@ -158,6 +197,7 @@ impl HostCapabilities {
             midi_bake: false,
             midi_split_tracks: false,
             capture: false,
+            vs_clipboard: VsClipboardCapability::None,
         }
     }
 
@@ -194,6 +234,7 @@ impl HostCapabilities {
             midi_bake: false,
             midi_split_tracks: false,
             capture: false,
+            vs_clipboard: VsClipboardCapability::plugin_platform_default(),
         }
     }
 
@@ -239,6 +280,7 @@ impl HostCapabilities {
             midi_bake: false,
             midi_split_tracks: false,
             capture: true,
+            vs_clipboard: VsClipboardCapability::plugin_platform_default(),
         }
     }
 }

@@ -382,9 +382,9 @@ pub fn clip_for_region(row: &RegionRow) -> Result<Clip, String> {
     let clip_id = row.clip_id.clone();
     let take_id = format!("{clip_id}-take-1");
     // 【内容身份的唯一发布点】见 [`crate::state::ClipContentIdentity`]。
-    let identity_json = serde_json::to_value(
-        crate::state::ClipContentIdentity::for_ara_source(&row.source_id),
-    )
+    let identity_json = serde_json::to_value(crate::state::ClipContentIdentity::for_ara_source(
+        &row.source_id,
+    ))
     .ok();
     let name = if row.name.trim().is_empty() {
         clip_id.clone()
@@ -847,7 +847,10 @@ mod tests {
             "degenerate-guid",
             0.0,
             1.0,
-            vec![take("t1", geometry(0.0, 1.0, Some(1.0), None, false, false))],
+            vec![take(
+                "t1",
+                geometry(0.0, 1.0, Some(1.0), None, false, false),
+            )],
         );
         let mut degenerate = row(9, 0.0, 1.0);
         degenerate.degenerate = true;

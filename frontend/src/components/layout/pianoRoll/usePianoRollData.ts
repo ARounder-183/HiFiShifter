@@ -16,6 +16,7 @@ import { paramsApi } from "../../../services/api";
 import type { ParamName, ParamViewSegment } from "./types";
 import { isDynParam } from "./paramRanges";
 import { resolveParamFetchWindow } from "./paramFetchWindow";
+import { createParamWindowJitterReporter } from "./paramWindowJitter";
 import { markUiAction } from "../../../services/uiStallWatchdog";
 import { markStage } from "../../../services/mainThreadBeacon";
 import { framesToTime } from "./utils";
@@ -58,6 +59,14 @@ function noteRepeatedFetch(paramKey: string): void {
 const paramFramePeriodCache = new Map<string, number>();
 
 const pianoRollDebug = createDebugLogger("pianoRoll");
+
+/**
+ * 参数窗口抖动读数：同一作用域内，前后两次请求窗口不同才记一条。
+ * 来源标记回答"是谁把窗口换掉的"；不含源码行号。
+ */
+const paramWindowJitter = createParamWindowJitterReporter({
+    emit: (event) => frontendLog("debug", "ui.paramWindow.jitter", event),
+});
 
 /**
  * 「参数曲线取数中」提示的静默窗口（毫秒）。
@@ -534,7 +543,7 @@ export function usePianoRollData(args: {
         });
     }, [referenceRootTrackIds]);
 
-    function computeVisibleRequest() {
+    function computeVisibleRequest(source: string) {
         // 「高」档驱动：不再读 localStorage 独立开关。
         const debug = getFrontendLogPolicy().accept.debug;
         const trackId = rootTrackId;
@@ -597,6 +606,7 @@ export function usePianoRollData(args: {
         const baseFrameCount = mainWindow.frameCount;
         // Version 2: Fixed coordinate calculation to use unquantized time
         const paramKey = `v2|${trackId}|${editParam}|${startFrame}|${frameCount}|${stride}`;
+        paramWindowJitter.note(trackId + "|" + editParam, { startFrame, frameCount, source });
 
         // DEBUG: Log data request parameters（复用函数入口已读取的 debug 开关）
         const debugEnabled = debug;
@@ -693,7 +703,7 @@ export function usePianoRollData(args: {
     }
 
     async function refreshVisible() {
-        const req = computeVisibleRequest();
+        const req = computeVisibleRequest("refresh");
         if (!req) return;
 
         const {
@@ -1048,7 +1058,7 @@ export function usePianoRollData(args: {
     refreshVisibleRef.current = refreshVisible;
 
     async function refreshNow() {
-        const req = computeVisibleRequest();
+        const req = computeVisibleRequest("refresh-now");
         if (!req) return;
 
         const { debug, trackId, paramKey, scope, startFrame, frameCount, stride, fpMs, fpKey } =
@@ -1244,7 +1254,7 @@ export function usePianoRollData(args: {
     refreshNowRef.current = refreshNow;
 
     async function refreshSecondaryNow() {
-        const req = computeVisibleRequest();
+        const req = computeVisibleRequest("refresh-secondary");
         if (!req) return;
 
         if (req.secondaryRequests.length === 0) {
@@ -1387,7 +1397,7 @@ export function usePianoRollData(args: {
     const lastViewportRequestRef = useRef<string | null>(null);
     useEffect(() => {
         viewportFetchRef.current = () => {
-            const request = computeVisibleRequest();
+            const request = computeVisibleRequest("viewport");
             if (!request || request.paramCoversVisible) return;
             // 【必须去重】总线是同步逐帧派发的；按 `paramKey`（窗口的身份）记住"上一次
             // 请求的就是这一段"，否则同一窗口会在 60 Hz 下打出几十次 IPC。
@@ -1433,7 +1443,7 @@ export function usePianoRollData(args: {
         // 会持续提交 scrollLeft（每 256px 一次）；若每次都重置去抖计时器，取数可能
         // 永远不发出，后段曲线就一直缺失。computeVisibleRequest 读的是内核真值
         // scrollLeftRef.current，不是量化后的 scrollLeft state。
-        const immediate = computeVisibleRequest();
+        const immediate = computeVisibleRequest("immediate");
         if (immediate && !immediate.paramCoversVisible) {
             void refreshVisible();
             return;

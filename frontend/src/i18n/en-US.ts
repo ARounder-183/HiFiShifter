@@ -287,6 +287,7 @@ export const enUS = {
     menu_clone_selected_track: "Clone Selected Track",
     menu_paste_new_tracks: "Paste as New Tracks",
     menu_paste_vocalshifter_clipboard: "Paste VocalShifter Clipboard",
+    menu_paste_vocalshifter_clipboard_params: "Paste VocalShifter Parameter Curves",
     ctx_quick_export: "Quick Export",
     quick_export_title: "Quick Export Selected Clips",
     quick_export_description:
@@ -1354,6 +1355,8 @@ export const enUS = {
     vs_paste_clipboard_invalid_format:
         "Clipboard file format is invalid (size is not a multiple of 0x80, or record is corrupted).",
     vs_paste_clipboard_io_error: "An I/O error occurred while reading VocalShifter clipboard file.",
+    vs_paste_scope_unsupported:
+        "This host can only paste VocalShifter parameter data. Copy parameter curves instead of a project.",
     vs_paste_no_pitch_line: "No pitch line is selected. Please select one first.",
     vs_import_read_failed: "Failed to read VocalShifter project file.",
     vs_import_parse_failed: "Failed to parse VocalShifter project.",

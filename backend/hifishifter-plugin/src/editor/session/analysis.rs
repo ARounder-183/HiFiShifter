@@ -6,6 +6,52 @@
 //! 搬家而来 —— 会话语义不动。
 
 use super::*;
+
+enum BeginSyllableAnalysis {
+    /// A slow-lane request was created.
+    Request(Box<SyllableAnalysisRequest>),
+    /// The clip already has a current analysis; the value is ready to reply.
+    Current(Value),
+    /// An in-flight analysis already owns this clip and this waiter joined it.
+    Joined,
+}
+
+/// One settled flight, ready to be delivered to its waiters.
+struct SettledSyllableFlight {
+    waiters: Vec<SyllableAnalysisWaiter>,
+    superseded: Vec<SyllableAnalysisWaiter>,
+    response: Value,
+    ok: bool,
+}
+
+fn send_superseded(waiter: &SyllableAnalysisWaiter) {
+    waiter.sink.response(json!({
+        "version":1,
+        "viewId":waiter.sink.view_id,
+        "id":waiter.id,
+        "ok":false,
+        "errorKind":"terminal",
+        "errorCode":null,
+        "error":"syllable analysis was superseded by a newer request",
+    }));
+}
+
+fn stamp_response(response: &mut Value, waiter: &SyllableAnalysisWaiter) {
+    if let Some(object) = response.as_object_mut() {
+        object.insert("viewId".into(), json!(waiter.sink.view_id));
+        object.insert("id".into(), json!(waiter.id));
+    }
+}
+
+fn notify_host_changed(waiter: &SyllableAnalysisWaiter, version: u64) {
+    waiter.sink.event(json!({
+        "version":1,
+        "viewId":waiter.sink.view_id,
+        "event":"plugin_host_changed",
+        "payload":{"version":version},
+    }));
+}
+
 impl EditorSession {
     /// 音高和气声等处理器效果都依赖完成的原线；纯混音/禁用算法不受此门禁阻塞。
     ///
@@ -527,12 +573,37 @@ impl EditorSession {
     /// 【为什么授权判定必须在这里做】worker 不能访问 `reverse_paths` /
     /// `display_waveforms`；它拿到的路径在离开 actor 之前就必须已经通过
     /// `check_source`。之后即使授权表变化，提交闸仍会复核 Clip/Take/源身份。
-    pub(in crate::editor) fn begin_syllable_analysis(
+    /// Freeze one batch in the caller's original order.
+    ///
+    /// 每条 Clip 各自冻结自己的 Take / 源窗口快照；顺序由槽位保证，提交仍逐条过身份闸。
+    pub(in crate::editor) fn begin_syllable_analysis_batch(
+        &self,
+        clip_ids: &[String],
+        id: u64,
+        sink: &UiSink,
+    ) -> Result<Vec<SyllableBatchSlot>, String> {
+        let mut slots = Vec::with_capacity(clip_ids.len());
+        for clip_id in clip_ids {
+            slots.push(
+                match self.begin_syllable_analysis_waiter(clip_id, id, sink, true)? {
+                    BeginSyllableAnalysis::Request(request) => SyllableBatchSlot::Request(request),
+                    BeginSyllableAnalysis::Current(value) => SyllableBatchSlot::Immediate(value),
+                    BeginSyllableAnalysis::Joined => SyllableBatchSlot::AlreadyRunning {
+                        clip_id: clip_id.clone(),
+                    },
+                },
+            );
+        }
+        Ok(slots)
+    }
+
+    fn begin_syllable_analysis_waiter(
         &self,
         clip_id: &str,
         id: u64,
         sink: &UiSink,
-    ) -> Result<Option<SyllableAnalysisRequest>, String> {
+        batch: bool,
+    ) -> Result<BeginSyllableAnalysis, String> {
         let timeline = self.timeline.lock_or_recover();
         let clip = timeline
             .clips
@@ -546,8 +617,8 @@ impl EditorSession {
             .clone()
             .or_else(|| clip.source_path.clone())
             .ok_or("source_not_authorized")?;
-        // 音节分析要真的读这条 PCM：**尚未授权**在这里不能当成"再等等"——
-        // worker 一旦拿到路径就会去解文件。所以只有 `Ready` 放行。
+        // 音节分析要真的读这条 PCM：尚未授权在这里不能当成"再等等"——
+        // worker 一旦拿到路径就会去解文件。所以只有 Ready 放行。
         match self.check_source(&source_path) {
             SourceCheck::Ready => {}
             SourceCheck::NotYetAuthorized => return Err("source_not_ready".into()),
@@ -579,32 +650,35 @@ impl EditorSession {
                     value["blockLayout"] = json!(view);
                 }
             }
-            sink.response(
-                json!({"version":1,"viewId":sink.view_id,"id":id,"ok":true,"value":value}),
-            );
-            return Ok(None);
+            return Ok(BeginSyllableAnalysis::Current(value));
         }
         {
             let mut flights = self.syllable_flights.lock_or_recover();
             if let Some(flight) = flights.get_mut(&key) {
-                // 同一份源、同一分析版本才允许挂到在途任务；源换了就代表旧结果
-                // 已经无意义，必须让旧提交闸失效并重新分析。
-                if flight.source_path == source_path && flight.source_digest == source_digest {
-                    if !flight
-                        .waiters
-                        .iter()
-                        .any(|waiter| waiter.id == id && waiter.sink.view_id == sink.view_id)
-                    {
-                        flight.waiters.push(SyllableAnalysisWaiter {
-                            id,
-                            sink: sink.clone(),
-                        });
-                    }
-                    return Ok(None);
+                let already_waiting = flight
+                    .waiters
+                    .iter()
+                    .any(|waiter| waiter.id == id && waiter.sink.view_id == sink.view_id);
+                if already_waiting {
+                    return Ok(BeginSyllableAnalysis::Joined);
                 }
-                // 旧快照在途时源已换：只回错误会让前端永远等不到新结果。
-                // 先移除旧在途记录（其提交会因身份对不上而作废），再为当前源
-                // 重新冻结一份请求，完成“最后一次请求获胜”。
+                // 单条请求可以挂在同源在途任务上；批量请求必须拥有自己的
+                // 提交闸 —— 否则它会收到一条“单 Clip”形状的回执，而前端
+                // 等的是整批的结果数组。
+                if !batch
+                    && flight.source_path == source_path
+                    && flight.source_digest == source_digest
+                {
+                    flight.waiters.push(SyllableAnalysisWaiter {
+                        id,
+                        sink: sink.clone(),
+                        batch,
+                    });
+                    return Ok(BeginSyllableAnalysis::Joined);
+                }
+                // 旧快照在途时源已换（或批量接管）：只回错误会让前端永远等
+                // 不到新结果。先移除旧在途记录（其提交会因身份对不上而作废），
+                // 再为当前源重新冻结一份请求，完成“最后一次请求获胜”。
                 if let Some(old) = flights.remove(&key) {
                     self.superseded_syllables
                         .lock_or_recover()
@@ -643,33 +717,11 @@ impl EditorSession {
                 waiters: vec![SyllableAnalysisWaiter {
                     id,
                     sink: sink.clone(),
+                    batch,
                 }],
             },
         );
-        Ok(Some(request))
-    }
-
-    /// 把一次慢车道分析结果送回 actor。
-    ///
-    /// 【为什么走专用 Job】它是“计算完成”而不是“用户编辑”，不能借用普通请求队列
-    /// 的票据推进；同时必须排在已经到达的编辑之后，提交时才能看到最新时间线。
-    pub(in crate::editor) fn request_syllable_commit(
-        self: &Arc<Self>,
-        request: &SyllableAnalysisRequest,
-        result: Result<Value, String>,
-    ) {
-        if self.closed.load(Ordering::Acquire) {
-            return;
-        }
-        // 队列满/会话正忙时不能把完成消息丢掉：丢掉就意味着前端那条 promise
-        // 永远等不到回执。用阻塞 send 交给 actor；actor 一定在消费（不会在
-        // worker 上等待自己），而慢车道串行保证这里只有一个提交者。
-        let _ = self.queue.send(Job::SyllableAnalysis(Box::new(
-            SyllableAnalysisCompletion {
-                request: request.clone(),
-                result,
-            },
-        )));
+        Ok(BeginSyllableAnalysis::Request(Box::new(request)))
     }
 
     /// 丢弃全部在途分析的 waiter 并回一条可诊断的终态。
@@ -688,6 +740,12 @@ impl EditorSession {
                     .drain()
                     .flat_map(|(_, waiters)| waiters),
             )
+            .collect::<Vec<_>>();
+        // 一个批量请求会在每条 Clip 的 flight 上各登记一份 waiter；终态只能回一次。
+        let mut seen = std::collections::HashSet::new();
+        let waiters = waiters
+            .into_iter()
+            .filter(|waiter| seen.insert((waiter.id, waiter.sink.view_id.clone())))
             .collect::<Vec<_>>();
         let kind = crate::editor::classify_error(error);
         let code = crate::editor::errors::terminal_error_code(error);
@@ -710,12 +768,145 @@ impl EditorSession {
     /// 必须且只能收到一条终态；被后一份快照取代的 waiter 单独回“已被取代”。
     ///
     /// 这里不进入用户曲线撤销栈：分析是可重算缓存，不是用户的编辑动作。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn commit_syllable_analysis(&self, completion: SyllableAnalysisCompletion) {
         if self.closed.load(Ordering::Acquire) {
             self.fail_pending_syllable_analyses(&crate::editor::errors::DOCUMENT_CLOSED.error());
             return;
         }
         let SyllableAnalysisCompletion { request, result } = completion;
+        let Some(settled) = self.settle_syllable_flight(&request, result, true) else {
+            return;
+        };
+        for waiter in settled.superseded {
+            send_superseded(&waiter);
+        }
+        for waiter in settled.waiters {
+            let mut response = settled.response.clone();
+            stamp_response(&mut response, &waiter);
+            waiter.sink.response(response);
+            if settled.ok {
+                notify_host_changed(&waiter, self.host_version.load(Ordering::Acquire));
+            }
+        }
+    }
+
+    /// Commit a whole batch. Every slot is settled through the same identity
+    /// gate as a single request; the block view is composed **once per root**
+    /// after all writes, and the caller gets one response with one result per
+    /// requested clip.
+    pub(super) fn commit_syllable_analysis_batch(
+        &self,
+        batch_id: u64,
+        batch_sink: &UiSink,
+        batched: bool,
+        slots: Vec<SyllableBatchSlot>,
+        mut results: std::vec::IntoIter<Result<Value, String>>,
+    ) {
+        if self.closed.load(Ordering::Acquire) {
+            self.fail_pending_syllable_analyses(&crate::editor::errors::DOCUMENT_CLOSED.error());
+            return;
+        }
+        let mut values = Vec::with_capacity(slots.len());
+        let mut roots: Vec<(String, f64)> = Vec::new();
+        // 同一批的 waiter 会挂在多条 Clip 的 flight 上；被取代的终态只能回一次。
+        let mut notified_superseded = std::collections::HashSet::new();
+        for slot in slots {
+            let request = match slot {
+                SyllableBatchSlot::Immediate(value) => {
+                    values.push(value);
+                    continue;
+                }
+                SyllableBatchSlot::AlreadyRunning { clip_id } => {
+                    values.push(json!({
+                        "clipId": clip_id,
+                        "analyzed": false,
+                        "error": "analysis_already_running",
+                    }));
+                    continue;
+                }
+                SyllableBatchSlot::Request(request) => *request,
+            };
+            let result = results
+                .next()
+                .unwrap_or_else(|| Err("analysis_missing".into()));
+            let Some(settled) = self.settle_syllable_flight(&request, result, false) else {
+                values.push(json!({
+                    "clipId": request.clip_id,
+                    "analyzed": false,
+                    "error": "syllable analysis was superseded by a newer request",
+                }));
+                continue;
+            };
+            for waiter in settled.superseded {
+                if notified_superseded.insert((waiter.id, waiter.sink.view_id.clone())) {
+                    send_superseded(&waiter);
+                }
+            }
+            for waiter in settled.waiters {
+                if waiter.batch {
+                    continue;
+                }
+                let mut response = settled.response.clone();
+                stamp_response(&mut response, &waiter);
+                waiter.sink.response(response);
+                if settled.ok {
+                    notify_host_changed(&waiter, self.host_version.load(Ordering::Acquire));
+                }
+            }
+            let value = settled.response["value"].clone();
+            if settled.ok {
+                if let Some(root) = value["rootTrackId"].as_str() {
+                    if !roots.iter().any(|(known, _)| known == root) {
+                        roots.push((root.to_owned(), request.frame_period_ms));
+                    }
+                }
+                values.push(value);
+            } else {
+                values.push(json!({
+                    "clipId": request.clip_id,
+                    "analyzed": false,
+                    "error": settled.response["error"].clone(),
+                }));
+            }
+        }
+        for (root, frame_period_ms) in roots {
+            let mut timeline = self.timeline.lock_or_recover();
+            match Self::publish_param_block_view_locked(&mut timeline, &root, frame_period_ms) {
+                Ok(view) => {
+                    drop(timeline);
+                    self.emit(
+                        "param_block_view_updated",
+                        json!({"rootTrackId":root,"view":view}),
+                    );
+                }
+                Err(error) => {
+                    log::warn!("batch syllable analysis could not publish block view: {error}");
+                }
+            }
+        }
+        let value = if batched {
+            json!({"results":values})
+        } else {
+            values.into_iter().next().unwrap_or(Value::Null)
+        };
+        batch_sink.response(json!({
+            "version":1,
+            "viewId":batch_sink.view_id,
+            "id":batch_id,
+            "ok":true,
+            "value":value,
+        }));
+    }
+
+    /// Remove the flight, commit the value, and build the response template.
+    /// Returns None when there is no active flight (the request was superseded).
+    fn settle_syllable_flight(
+        &self,
+        request: &SyllableAnalysisRequest,
+        result: Result<Value, String>,
+        publish_view: bool,
+    ) -> Option<SettledSyllableFlight> {
         let key = (request.clip_id.clone(), request.take_id.clone());
         let superseded_waiters = self
             .superseded_syllables
@@ -742,23 +933,24 @@ impl EditorSession {
                             })
                     })
                     .collect::<Vec<_>>();
-                for waiter in stale_waiters {
-                    waiter.sink.response(json!({
+                return Some(SettledSyllableFlight {
+                    waiters: Vec::new(),
+                    superseded: stale_waiters,
+                    response: json!({
                         "version":1,
-                        "viewId":waiter.sink.view_id,
-                        "id":waiter.id,
+                        "viewId":"", "id":0,
                         "ok":false,
                         "errorKind":"terminal",
                         "errorCode":null,
                         "error":"syllable analysis was superseded by a newer request",
-                    }));
-                }
-                return;
+                    }),
+                    ok: false,
+                });
             }
         };
         let outcome = match result {
             Err(error) => Err(format!("analysis_failed: {error}")),
-            Ok(value) => self.commit_syllable_value(&request, value),
+            Ok(value) => self.commit_syllable_value_with(request, value, publish_view),
         };
         let (ok, value, error) = match outcome {
             Ok(value) => (true, value, None),
@@ -769,25 +961,6 @@ impl EditorSession {
         let stale = error
             .as_deref()
             .is_some_and(|message| message.contains(STALE_SYLLABLE_ANALYSIS));
-        // 被后一份快照取代的只有“旧请求”的 waiter。当前 flight 的 waiter 才
-        // 拿得到真实结果；旧 waiter 必须收到明确的终态，且不能把旧结果当成
-        // 当前请求的成功。
-        for waiter in superseded_waiters {
-            waiter.sink.response(json!({
-                "version":1,
-                "viewId":waiter.sink.view_id,
-                "id":waiter.id,
-                "ok":false,
-                "errorKind":"terminal",
-                "errorCode":null,
-                "error":"syllable analysis was superseded by a newer request",
-            }));
-        }
-        // 在途表已在上方原子移除，再回执：前端收到 ok 后立刻刷新时，
-        // 不会撞上旧的“正在分析”表项并被误判为新的并发请求。
-        if flight.waiters.is_empty() {
-            return;
-        }
         let response = if ok {
             json!({
                 "version":1,
@@ -796,7 +969,7 @@ impl EditorSession {
                 "value":value,
             })
         } else {
-            let error = error.clone().unwrap_or_else(|| "analysis_failed".into());
+            let error = error.unwrap_or_else(|| "analysis_failed".into());
             let kind = if stale {
                 "terminal"
             } else {
@@ -811,29 +984,33 @@ impl EditorSession {
                 "error":error,
             })
         };
-        for waiter in flight.waiters {
-            let mut response = response.clone();
-            if let Some(object) = response.as_object_mut() {
-                object.insert("viewId".into(), json!(waiter.sink.view_id));
-                object.insert("id".into(), json!(waiter.id));
-            }
-            waiter.sink.response(response);
-            if ok {
-                waiter.sink.event(json!({
-                    "version":1,
-                    "viewId":waiter.sink.view_id,
-                    "event":"plugin_host_changed",
-                    "payload":{"version":self.host_version.load(Ordering::Acquire)},
-                }));
-            }
-        }
+        Some(SettledSyllableFlight {
+            waiters: flight.waiters,
+            superseded: superseded_waiters,
+            response,
+            ok,
+        })
     }
 
     /// 校验并写入一份分析结果。任何身份变化都让结果作废，绝不覆盖新数据。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn commit_syllable_value(
         &self,
         request: &SyllableAnalysisRequest,
         value: Value,
+    ) -> Result<Value, String> {
+        self.commit_syllable_value_with(request, value, true)
+    }
+
+    /// Same commit gate, optionally deferring the (expensive) block-view
+    /// composition to the caller. Batch analysis commits every clip first and
+    /// composes each root **once** at the end; a per-clip compose would make
+    /// opening the block layer O(clips x visible blocks) again.
+    pub(super) fn commit_syllable_value_with(
+        &self,
+        request: &SyllableAnalysisRequest,
+        value: Value,
+        publish_view: bool,
     ) -> Result<Value, String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("editor session closed".into());
@@ -926,23 +1103,6 @@ impl EditorSession {
         let root = timeline
             .resolve_root_track_id(&current_clip.track_id)
             .unwrap_or_else(|| request.root_track_id.clone());
-        let edits = timeline
-            .params_by_root_track
-            .get(&root)
-            .map(|params| params.param_block_edits.clone())
-            .unwrap_or_default();
-        let view = hifishifter_kernel::param_blocks::compose_param_block_view(
-            &timeline,
-            &root,
-            &edits,
-            request.frame_period_ms,
-        )?;
-        timeline.ensure_params_for_root(&root);
-        timeline
-            .params_by_root_track
-            .get_mut(&root)
-            .unwrap()
-            .param_block_view = Some(view.clone());
         let mut reply = Self::syllable_reply(
             &request.clip_id,
             &request.take_id,
@@ -950,8 +1110,15 @@ impl EditorSession {
             request.source_window,
         )?;
         reply["rootTrackId"] = json!(root);
-        reply["blockLayout"] = json!(view);
-        // Never take `document.edits` while holding `self.timeline`: workspace
+        if publish_view {
+            let view = Self::publish_param_block_view_locked(
+                &mut timeline,
+                &root,
+                request.frame_period_ms,
+            )?;
+            reply["blockLayout"] = json!(view);
+        }
+        // Never take document.edits while holding self.timeline: workspace
         // projection uses edits -> timeline order. Keep the same lock order here
         // and update only the committed Take after releasing the timeline.
         drop(timeline);
@@ -980,14 +1147,42 @@ impl EditorSession {
         let mut event = reply.clone();
         event["sourcePath"] = json!(request.source_path);
         self.emit("clip_syllables_updated", event);
-        let view = reply["blockLayout"].clone();
-        if !view.is_null() {
-            self.emit(
-                "param_block_view_updated",
-                json!({"rootTrackId":root,"view":view}),
-            );
+        if publish_view {
+            let view = reply["blockLayout"].clone();
+            if !view.is_null() {
+                self.emit(
+                    "param_block_view_updated",
+                    json!({"rootTrackId":root,"view":view}),
+                );
+            }
         }
         Ok(reply)
+    }
+
+    /// Compose and store the block view for one root. The caller holds the
+    /// timeline lock; batching uses this to publish exactly one view per root
+    /// after every clip of the batch has been written.
+    pub(super) fn publish_param_block_view_locked(
+        timeline: &mut TimelineState,
+        root: &str,
+        frame_period_ms: f64,
+    ) -> Result<Value, String> {
+        let edits = timeline
+            .params_by_root_track
+            .get(root)
+            .map(|params| params.param_block_edits.clone())
+            .unwrap_or_default();
+        let view = hifishifter_kernel::param_blocks::compose_param_block_view(
+            timeline,
+            root,
+            &edits,
+            frame_period_ms,
+        )?;
+        timeline.ensure_params_for_root(root);
+        if let Some(params) = timeline.params_by_root_track.get_mut(root) {
+            params.param_block_view = Some(view.clone());
+        }
+        Ok(json!(view))
     }
 
     fn syllable_reply(
@@ -1054,9 +1249,9 @@ impl EditorSession {
             for clip in &timeline.clips {
                 let key = hifishifter_kernel::pitch_clip::clip_pitch_emit_key(clip);
                 if previous.get(&clip.id) != Some(&key) {
-                    if let Some(curve) = hifishifter_kernel::pitch_clip::build_clip_pitch_curve(
-                        &timeline, clip, fp,
-                    ) {
+                    if let Some(curve) =
+                        hifishifter_kernel::pitch_clip::build_clip_pitch_curve(&timeline, clip, fp)
+                    {
                         payloads.push(curve);
                     }
                 }

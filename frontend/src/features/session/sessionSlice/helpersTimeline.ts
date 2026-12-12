@@ -51,6 +51,20 @@ import { withStage } from "../../../services/mainThreadBeacon";
  * @param opts.preserveSelection 保留时间线的选中片段 / 选中轨道（MIDI 写回用：
  *                            那是**编辑器内部**的动作，不该顺手换掉时间线的选中）。
  */
+/**
+ * 这一次载荷是否该推进参数刷新 epoch。
+ *
+ * 三条都是"宁可多取一次"的方向：没有版本号（旧后端/合成载荷）或还没见过版本号时
+ * 一律推进；只有「同一个版本号再次出现」才确认参数没变。
+ */
+export function shouldAdvanceParamsEpoch(
+    paramsRevision: number | null,
+    lastParamsRevision: number | undefined,
+): boolean {
+    if (paramsRevision === null || lastParamsRevision === undefined) return true;
+    return paramsRevision !== lastParamsRevision;
+}
+
 export function applyTimelineState(
     ...args: Parameters<typeof applyTimelineStateInner>
 ): ReturnType<typeof applyTimelineStateInner> {
@@ -623,8 +637,19 @@ function applyTimelineStateInner(
                 : nextPitchRanges;
     }
 
-    // Any timeline refresh may change pitch analysis inputs and therefore param curves.
-    state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;
+    /*
+     * 只有**参数模型**真的变化时才推进 paramsEpoch。
+     *
+     * 旧实现把"任何时间线刷新"都当成参数变化，于是播放头/选中项之外的一次
+     * 无参数刷新也会让参数编辑器重取整窗（现场同一窗口每秒 6 次）。
+     * 载荷不带 params_revision（旧后端 / 合成载荷）时保持旧行为：宁可多取一次，
+     * 也不能让"改了却不显示"发生。
+     */
+    const paramsRevision = patch.paramsRevision;
+    if (shouldAdvanceParamsEpoch(paramsRevision, state.lastParamsRevision)) {
+        state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;
+        state.lastParamsRevision = paramsRevision ?? undefined;
+    }
 }
 
 export function upsertImportedClip(

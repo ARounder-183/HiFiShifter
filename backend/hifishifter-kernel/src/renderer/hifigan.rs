@@ -159,8 +159,12 @@ fn debug_enabled() -> bool {
 }
 
 fn chunk_debug(msg: &str) {
+    // 【为什么是 TRACE 而不是 WARN】分块缓存每一次 HIT / MISS / STALE 都是**正常**
+    // 的缓存行为；旧实现用 WARN 输出，一条 332 s 的素材单次渲染就能刷出上千行
+    // WARN，把真正的失败淹掉。失败路径（缓存锁中毒、写入失败）各有自己的 warn/error，
+    // 不受这里影响。
     if debug_enabled() {
-        log::warn!("[hifigan-chunk] {msg}");
+        log::trace!("[hifigan-chunk] {msg}");
     }
 }
 

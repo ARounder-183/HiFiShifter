@@ -617,6 +617,16 @@ pub struct TimelineStatePayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
 
+    /// 这份载荷对应的**参数模型版本**（只有参数/几何真的变化时才推进）。
+    ///
+    /// 【为什么与 revision 分开】revision 回答"哪份载荷更新"（每个回包都推进），
+    /// params_revision 回答"参数曲线需要重取吗"。前端此前把后者等同于前者，
+    /// 于是任何一次时间线刷新（包括与参数无关的）都让参数编辑器重取整窗；
+    /// 现场读数 ui.fetch.repeat 同一窗口每秒 6 次。只有这份版本变化时才推进
+    /// 参数 epoch，其余刷新继续走普通 revision 仲裁。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params_revision: Option<u64>,
+
     /// 本次载荷的**作用域**：`clips` 只描述这些 clip，其余条目保持原值。
     ///
     /// 【为什么需要它】一次「批量改两条片段」与「改整个工程」此前回同一种载荷：

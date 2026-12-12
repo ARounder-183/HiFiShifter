@@ -1956,13 +1956,11 @@ mod tests {
         ]});
         document.decorate_host_media_locked(&mut payload, "ui-");
         assert_eq!(
-            payload["clips"][0]["host_media"],
-            "pending",
+            payload["clips"][0]["host_media"], "pending",
             "还在等就是还在等：不得升级成终态"
         );
         assert_eq!(
-            payload["clips"][0]["host_media_reason"],
-            "unclaimed",
+            payload["clips"][0]["host_media_reason"], "unclaimed",
             "原因码必须说「没有 region 认领」，而不是借用别人的源故障"
         );
         document.close();
@@ -1995,4 +1993,5 @@ mod tests {
             "原因里必须带上数量：{:?}",
             incomplete.reason
         );
-    }}
+    }
+}

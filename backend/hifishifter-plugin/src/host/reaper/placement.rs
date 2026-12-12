@@ -391,11 +391,27 @@ impl NativeHost {
             }
             *reported = Some(detail.clone());
         }
+        // 【为什么 unbound 是 DEBUG】没有 track / item / take 目标，对**编辑器/视图**
+        // 实例是正常形态（它本来就不该有宿主对象）。把它报成 WARN 会让每个编辑实例
+        // 在每次求值时贡献一条"故障"。真正拿不到目标却又要写回时，命令层会单独报错。
+        let level = if matches!(placement, HostPlacement::Unbound) {
+            log::Level::Debug
+        } else {
+            log::Level::Warn
+        };
+        let editor_only = if matches!(placement, HostPlacement::Unbound)
+            && !regions.is_empty()
+            && placement.track().is_none()
+        {
+            "; this instance serves the editor only (no host track/item/take target)"
+        } else {
+            ""
+        };
         hifishifter_kernel::log_limiter::emit_limited_key(
-            log::Level::Warn,
+            level,
             &format!("ara.placement:{detail}"),
             format_args!(
-                "[ara] placement: {detail} (track={}, item={}, take={})",
+                "[ara] placement: {detail} (track={}, item={}, take={}){editor_only}",
                 placement.track().unwrap_or(0),
                 placement.item().unwrap_or(0),
                 placement.take().unwrap_or(0),

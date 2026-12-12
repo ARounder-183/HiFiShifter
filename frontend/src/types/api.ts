@@ -724,6 +724,10 @@ export interface SyllableAnalysisProgressPayload {
     stage: string;
     algorithm: string;
     message?: string | null;
+    /** 批量分析时已完成的 Clip 数。 */
+    completedClips?: number;
+    /** 批量分析时请求的 Clip 总数。 */
+    totalClips?: number;
 }
 
 export interface OnnxStatusResult {

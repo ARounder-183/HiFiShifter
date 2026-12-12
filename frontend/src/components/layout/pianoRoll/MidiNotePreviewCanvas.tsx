@@ -59,6 +59,8 @@ interface Props {
 }
 
 /** 参数编辑器只读 MIDI 音符层：画在波形之上、曲线之下，永不接管指针。 */
+let lastCanvasSizeWarnAt = 0;
+
 export function MidiNotePreviewCanvas({
     clips,
     tracks,
@@ -106,6 +108,13 @@ export function MidiNotePreviewCanvas({
         if (!frame) return;
         const rect = canvas.getBoundingClientRect();
         /*
+         * 容器尚未布局（1×1 或 0 宽高）时**不要**绘制：此时任何 surface 都只能
+         * 按 1 px 建，画完立刻被下一次 resize 覆盖 —— 而旧实现会为这一帧记一条
+         * "canvas-size-mismatch" WARN，用户在正常打开面板时先看到一条故障。
+         * 跳过是正确行为：布局完成后 ResizeObserver 会再调一次 draw。
+         */
+        if (rect.width < 8 || rect.height < 8) return;
+        /*
          * 运行期不变量：画布 CSS 尺寸必须等于发布尺寸。差超过 0.5px 说明
          * "k ≠ 1"，此时按实际 rect 重新投影并记一次遥测 —— 继续用旧 frame
          * 会让整层偏移，而偏移在截图里看起来"就是那样"。
@@ -116,12 +125,18 @@ export function MidiNotePreviewCanvas({
             Math.abs(rectWidth - frame.widthPx) >= 0.5 ||
             Math.abs(rectHeight - frame.heightPx) >= 0.5;
         if (sizeMismatch) {
-            frontendLog("warn", "midi.preview.canvas-size-mismatch", {
-                rectWidth,
-                rectHeight,
-                frameWidth: frame.widthPx,
-                frameHeight: frame.heightPx,
-            });
+            // 同一形状每 10 秒最多一条：协商期间的每一帧都报一次会把日志刷满，
+            // 而"差多少"在一轮协商里是同一个数值。
+            const now = Date.now();
+            if (now - lastCanvasSizeWarnAt >= 10_000) {
+                lastCanvasSizeWarnAt = now;
+                frontendLog("warn", "midi.preview.canvas-size-mismatch", {
+                    rectWidth,
+                    rectHeight,
+                    frameWidth: frame.widthPx,
+                    frameHeight: frame.heightPx,
+                });
+            }
         }
         const surface = sizeMismatch
             ? resolvePianoRollSurfaceFrame({

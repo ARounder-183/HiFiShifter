@@ -84,11 +84,23 @@ let host: HTMLDivElement;
 let root: Root;
 let recording: { ctx: unknown; fills: Fill[]; strokes: Stroke[] };
 const originalGetContext = HTMLCanvasElement.prototype.getContext;
+const originalGetBoundingClientRect = HTMLCanvasElement.prototype.getBoundingClientRect;
 
 beforeEach(() => {
     resetRenderViewportForTests();
     recording = createRecordingContext();
     HTMLCanvasElement.prototype.getContext = (() => recording.ctx) as never;
+    // jsdom 没有布局：默认 rect 是 0x0，而组件会跳过小于 8px 的画布。
+    // 这里给一个真实尺寸，让门控测的是绘制契约而不是 jsdom 的布局缺失。
+    HTMLCanvasElement.prototype.getBoundingClientRect = (() =>
+        ({
+            width: 400,
+            height: 300,
+            top: 0,
+            left: 0,
+            right: 400,
+            bottom: 300,
+        }) as DOMRect) as never;
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -98,6 +110,7 @@ afterEach(async () => {
     await act(async () => root.unmount());
     document.body.innerHTML = "";
     HTMLCanvasElement.prototype.getContext = originalGetContext;
+    HTMLCanvasElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
 });
 
 const TRACK = { id: "track", name: "T" } as unknown as TrackInfo;

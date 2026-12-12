@@ -448,6 +448,22 @@ export const timelineApi = {
     analyzeClipSyllables: (clipId: string) =>
         invoke<ClipSyllableAnalysisResult>("analyze_clip_syllables", clipId),
 
+    /**
+     * 一次 IPC 分析整批 Clip。返回顺序与输入一致；后端按源文件分组、合并
+     * 推理窗口，因此 52 条共享同一份源的 Clip 只解码/推理一次。
+     */
+    analyzeClipSyllablesBatch: async (clipIds: readonly string[]) => {
+        if (clipIds.length === 0) return [];
+        const reply = await invoke<{ results: ClipSyllableAnalysisResult[] }>(
+            "analyze_clip_syllables",
+            [...clipIds],
+        );
+        return reply.results;
+    },
+
+    /** 让在飞的音节分析在下一次检查点停下（层关闭 / 切根时调用）。 */
+    cancelClipSyllableAnalysis: () => invoke<{ ok: boolean }>("cancel_clip_syllable_analysis"),
+
     getParamBlockView: async (rootTrackId: string) => {
         const reply = await invoke<ParamBlockViewReply>("get_param_block_view", rootTrackId);
         return {

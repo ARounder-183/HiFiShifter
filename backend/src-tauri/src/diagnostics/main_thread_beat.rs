@@ -53,6 +53,26 @@ const BEAT_INTERVAL: Duration = Duration::from_millis(250);
 /// 短暂停顿。1.5 s 把这类正常停顿挡在外面，避免「诊断信息说谎」。
 const HANG_GRACE: Duration = Duration::from_millis(1500);
 
+/// 启动期的判定窗口：进程启动后的前 10 秒用 6 秒，之后回到 1.5 秒。
+///
+/// 【为什么启动期要单独一档】启动时会同时建三个模型会话并做一次 ARA 异步源读取
+/// （现场 2.0–2.3 s），这些是**已知的**长任务，不是挂起。旧实现用固定的 1.5 s，
+/// 于是正常启动也会写一份 hang-*.txt —— 那份文件描述的是一件正常的事，却让
+/// "有没有真的挂起"这个判据失效。
+const STARTUP_GRACE: Duration = Duration::from_millis(6000);
+
+/// 进程启动后的启动期长度。
+const STARTUP_WINDOW_MS: u64 = 10_000;
+
+/// 本轮 watchdog 该等多久（见 STARTUP_GRACE）。
+fn grace() -> Duration {
+    if elapsed_ms() < STARTUP_WINDOW_MS {
+        STARTUP_GRACE
+    } else {
+        HANG_GRACE
+    }
+}
+
 /// 恢复后的静默间隔：给主线程一点时间把手上的活收尾，再继续下一轮监控。
 const RECOVER_SETTLE: Duration = Duration::from_millis(500);
 
@@ -244,9 +264,10 @@ pub fn install(app: &tauri::AppHandle) {
         .spawn(move || watch_loop(handle))
     {
         Ok(_) => log::debug!(
-            "[main-thread] watchdog installed (beat={}ms grace={}ms)",
+            "[main-thread] watchdog installed (beat={}ms grace={}ms startup_grace={}ms)",
             BEAT_INTERVAL.as_millis(),
-            HANG_GRACE.as_millis()
+            HANG_GRACE.as_millis(),
+            STARTUP_GRACE.as_millis()
         ),
         // 装不上不该影响启动：没有监控的后果是"下次崩溃仍然没有证据"，
         // 而不是"程序不能跑"。
@@ -256,6 +277,11 @@ pub fn install(app: &tauri::AppHandle) {
 
 fn watch_loop(app: tauri::AppHandle) {
     let mut last_alive = Instant::now();
+    // 【为什么连续三次才写】单次未推进可能是事件循环正在处理一个合法的长任务
+    // （模型会话构建、一次大的 IPC）；连续三轮（约 3 个 grace 窗口）仍未推进，
+    // 才是"卡住"的证据。转储是给人看的现场，宁可晚两个窗口，也不要多一份假文件。
+    let mut stalled_since: Option<Instant> = None;
+    let mut stalled_rounds = 0u32;
     loop {
         let target = MAIN_BEAT_TARGET.fetch_add(1, Ordering::AcqRel) + 1;
         let posted = app.run_on_main_thread(|| {
@@ -265,8 +291,10 @@ fn watch_loop(app: tauri::AppHandle) {
             // 事件循环已经关掉了（正常退出路径）：监控到此为止。
             return;
         }
-        std::thread::sleep(HANG_GRACE);
+        std::thread::sleep(grace());
         if MAIN_BEAT.load(Ordering::Acquire) >= target {
+            stalled_since = None;
+            stalled_rounds = 0;
             // 主线程活着：每 [`ALIVE_LOG_INTERVAL`] 留一行读数。日志里这一行的**消失**
             // 与 `hang-*.txt` 的**出现**是两种完全不同的故障，而此前它们同形。
             if last_alive.elapsed() >= ALIVE_LOG_INTERVAL {
@@ -285,7 +313,15 @@ fn watch_loop(app: tauri::AppHandle) {
             continue;
         }
 
-        let started = Instant::now();
+        stalled_rounds += 1;
+        if stalled_rounds < 3 {
+            if stalled_since.is_none() {
+                stalled_since = Some(Instant::now());
+            }
+            std::thread::sleep(BEAT_INTERVAL);
+            continue;
+        }
+        let started = stalled_since.unwrap_or_else(Instant::now);
         let command = current_command_name();
         let (stage, stage_ms) = current_stage();
         // 【顺序不可交换：先落盘，后写日志】日志系统本身可能就是凶手 —— 一条
@@ -295,7 +331,7 @@ fn watch_loop(app: tauri::AppHandle) {
         let dumped = write_hang_dump(&command, stage, stage_ms);
         log::error!(
             "[main-thread] unresponsive for >{}ms while command={} stage={} ({}ms){}",
-            HANG_GRACE.as_millis(),
+            grace().as_millis(),
             command,
             stage_name(stage),
             stage_ms,
@@ -343,7 +379,11 @@ fn write_hang_dump(command: &str, stage: u64, stage_ms: u64) -> bool {
         "stage: {stage} ({}) for {stage_ms}ms\n",
         stage_name(stage)
     ));
-    body.push_str(&format!("grace: {}ms\n", HANG_GRACE.as_millis()));
+    body.push_str(&format!("grace: {}ms\n", grace().as_millis()));
+    body.push_str(&format!(
+        "busy: {}\n",
+        hifishifter_kernel::diagnostics_busy::busy_label().unwrap_or("none")
+    ));
     body.push_str(&format!(
         "beats: {}/{}\n",
         MAIN_BEAT.load(Ordering::Acquire),

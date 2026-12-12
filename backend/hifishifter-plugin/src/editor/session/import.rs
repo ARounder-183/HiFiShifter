@@ -966,8 +966,26 @@ impl EditorSession {
     /// 【为什么需要它】`pending` 是六个分量的或，而前端只看到一句
     /// "Applying automatically..." —— 用户无法区分"在正常跑"与"卡住了"，
     /// 我们自己也一样：日志里没有任何一行说明是哪一个分量把状态按住了。
+    #[allow(dead_code)]
     pub(super) fn pending_report_due(elapsed: std::time::Duration, already_reported: bool) -> bool {
         elapsed >= Self::PENDING_REPORT_AFTER && !already_reported
+    }
+
+    /// pending 持续时长 → 报告档位（0 = 不报，1 = 3 s，2 = 10 s，3 = 60 s）。
+    ///
+    /// 【为什么是三档】3 s 回答"这一轮在做什么"，10 s 回答"哪个分量按住了它"，
+    /// 60 s 回答"它还没结束，而且没有自动收敛的迹象"。三档各自一句话，读日志时
+    /// 不需要再从时间戳反推阶段。
+    pub(super) fn pending_report_stage(elapsed: std::time::Duration) -> u8 {
+        if elapsed >= std::time::Duration::from_secs(60) {
+            3
+        } else if elapsed >= std::time::Duration::from_secs(10) {
+            2
+        } else if elapsed >= Self::PENDING_REPORT_AFTER {
+            1
+        } else {
+            0
+        }
     }
 
     /// 维护 pending 计时段，并在持续过久时把**六个分量**并排打出来。
@@ -984,7 +1002,7 @@ impl EditorSession {
     ) {
         if !pending {
             *self.pending_since.lock_or_recover() = None;
-            self.pending_reported.store(false, Ordering::Release);
+            self.pending_report_stage.store(0, Ordering::Release);
             return;
         }
         let started = {
@@ -992,16 +1010,34 @@ impl EditorSession {
             *since.get_or_insert_with(Instant::now)
         };
         let elapsed = started.elapsed();
-        if !Self::pending_report_due(elapsed, self.pending_reported.load(Ordering::Acquire)) {
+        let stage = Self::pending_report_stage(elapsed);
+        if stage == 0 || stage <= self.pending_report_stage.load(Ordering::Acquire) {
             return;
         }
-        self.pending_reported.store(true, Ordering::Release);
+        self.pending_report_stage.store(stage, Ordering::Release);
         let requested = self.render_requested.load(Ordering::Acquire);
+        // 六位读数的第一位为 1 就是"卡在哪"；把它翻成一个词，日志不必再逐个位读。
+        let blocked = if host {
+            "host"
+        } else if inventory {
+            "inventory"
+        } else if analysis {
+            "analysis"
+        } else if rendering {
+            "rendering"
+        } else {
+            "settle"
+        };
+        let level = if stage >= 2 {
+            log::Level::Warn
+        } else {
+            log::Level::Debug
+        };
         hifishifter_kernel::log_limiter::emit_limited_key(
-            log::Level::Warn,
+            level,
             "state.pending.stuck",
             format_args!(
-                "[state] pending for {:.1}s: generation={generation} applied={applied}                  host={} inventory={} analysis={} rendering={} requested={requested}",
+                "[state] pending for {:.1}s (stage={stage}, blocked={blocked}): generation={generation} applied={applied}                  host={} inventory={} analysis={} rendering={} requested={requested}",
                 elapsed.as_secs_f32(),
                 u8::from(host),
                 u8::from(inventory),

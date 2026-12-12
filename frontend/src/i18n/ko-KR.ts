@@ -138,6 +138,7 @@ export const koKR = {
     menu_clone_selected_track: "선택 트랙 복제",
     menu_paste_new_tracks: "새 트랙으로 붙여넣기",
     menu_paste_vocalshifter_clipboard: "VocalShifter 클립보드 붙여넣기",
+    menu_paste_vocalshifter_clipboard_params: "VocalShifter 파라미터 붙여넣기",
     ctx_quick_export: "빠른 내보내기",
     quick_export_title: "선택한 클립 빠른 내보내기",
     quick_export_description: "현재 선택한 {count}개 클립만 내보냅니다.",
@@ -1279,6 +1280,8 @@ export const koKR = {
     vs_paste_clipboard_invalid_format:
         "클립보드 파일 형식이 올바르지 않습니다 (크기가 0x80의 배수가 아니거나 레코드가 손상됨).",
     vs_paste_clipboard_io_error: "VocalShifter 클립보드 파일을 읽는 중 I/O 오류가 발생했습니다.",
+    vs_paste_scope_unsupported:
+        "이 호스트는 VocalShifter 파라미터만 붙여넣을 수 있습니다. 프로젝트 대신 파라미터를 복사하세요.",
     vs_paste_no_pitch_line: "피치 라인이 선택되지 않았습니다. 먼저 피치 라인을 선택하세요.",
     vs_import_read_failed: "VocalShifter 프로젝트 파일을 읽지 못했습니다.",
     vs_import_parse_failed: "VocalShifter 프로젝트 파싱에 실패했습니다.",

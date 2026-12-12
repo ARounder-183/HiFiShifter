@@ -1060,9 +1060,7 @@ mod tests {
     #[test]
     fn a_thousand_param_reads_never_invalidate_the_pitch_cache() {
         let mut timeline = seeded();
-        let before = timeline.params_by_root_track["root"]
-            .pitch_orig_key
-            .clone();
+        let before = timeline.params_by_root_track["root"].pitch_orig_key.clone();
         assert!(before.is_some(), "前提：键已置位");
         for _ in 0..1000 {
             timeline.ensure_params_for_root("root");
@@ -1074,7 +1072,11 @@ mod tests {
             after.pitch_orig.len(),
             timeline.target_param_frames(timeline.frame_period_ms())
         );
-        assert_eq!(&after.pitch_orig[..16], &[1.0_f32; 16][..], "曲线不得被读路径改写");
+        assert_eq!(
+            &after.pitch_orig[..16],
+            &[1.0_f32; 16][..],
+            "曲线不得被读路径改写"
+        );
         assert_eq!(&after.pitch_edit[..16], &[2.0_f32; 16][..]);
     }
 
@@ -1087,7 +1089,9 @@ mod tests {
             0,
             "投影没变 ⇒ 一个字段都不动"
         );
-        assert!(timeline.params_by_root_track["root"].pitch_orig_key.is_some());
+        assert!(timeline.params_by_root_track["root"]
+            .pitch_orig_key
+            .is_some());
 
         // 移动一条 clip：布局键变（内容键不变 —— 移动不该让分析缓存失效）。
         timeline.clips[0].start_sec += 1.0;

@@ -2242,12 +2242,11 @@ impl TimelineState {
                 continue;
             }
 
-            let pitch_midi: Vec<f32> =
-                match crate::pitch_clip::compute_clip_pitch_midi(clip, fp_ms)
-                {
-                    Some(curve) if !curve.is_empty() => curve,
-                    _ => continue,
-                };
+            let pitch_midi: Vec<f32> = match crate::pitch_clip::compute_clip_pitch_midi(clip, fp_ms)
+            {
+                Some(curve) if !curve.is_empty() => curve,
+                _ => continue,
+            };
 
             // 将 pitch 曲线转换为 midiNoteData（合并相邻的相同音符）。
             //

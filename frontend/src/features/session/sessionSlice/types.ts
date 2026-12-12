@@ -387,6 +387,13 @@ export interface SessionState {
     // - Not included in undo/redo snapshots.
     // - Should be bumped on any timeline/undo/redo operation that may affect param rendering.
     paramsEpoch: number;
+    /**
+     * 上一次看到的时间线载荷里的参数模型版本（缺省 = 旧后端 / 还没收到过）。
+     *
+     * 用来区分「参数真的变了」与「只是一次与参数无关的时间线刷新」；后者不再
+     * 推进 paramsEpoch，参数编辑器因此不会为没变的窗口反复取数。
+     */
+    lastParamsRevision?: number;
     /** 单调递增，任何 clip 的 playbackRate 变更时 +1，强制 UI 刷新 */
     playbackRateVersion: number;
 

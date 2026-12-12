@@ -1162,7 +1162,6 @@ impl ClipContentIdentity {
     }
 }
 
-
 /// Clip 的内容层：对齐 REAPER Take / VEGAS Take。
 ///
 /// 磁盘工程中这是媒体相关字段的唯一权威来源；`Clip` 上的同名字段是
@@ -2104,7 +2103,9 @@ impl Clip {
     /// 读扁平投影的消费者（内容键、渲染键、摘要）看到旧值。两条路径都必须经过这里。
     pub fn set_content_identity(&mut self, identity: ClipContentIdentity) {
         self.content_identity = Some(identity.clone());
-        let index = self.active_take_index().min(self.takes.len().saturating_sub(1));
+        let index = self
+            .active_take_index()
+            .min(self.takes.len().saturating_sub(1));
         if let Some(take) = self.takes.get_mut(index) {
             take.content_identity = Some(identity);
         }
@@ -2148,7 +2149,10 @@ impl Clip {
         if let Some(content_id) = self.content_id.as_deref().filter(|id| !id.is_empty()) {
             return Some(ClipContentIdentity::from_published_token(content_id));
         }
-        let path = self.source_path.as_deref().filter(|path| !path.is_empty())?;
+        let path = self
+            .source_path
+            .as_deref()
+            .filter(|path| !path.is_empty())?;
         Some(ClipContentIdentity::for_file(path))
     }
 

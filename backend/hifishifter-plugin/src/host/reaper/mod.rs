@@ -438,6 +438,12 @@ impl NativeHost {
             // 声明 true 会让前端在 REAPER 上也露出录制入口，而它录进来的东西
             // 会和 ARA 已经提供的 region 打架。
             capture: false,
+            // 【为什么只报 params-only】解析器已经下沉到 hifishifter-clipboard，
+            // 参数线粘贴在插件里完整可用；而"粘贴整个 VS 工程"要建轨 + 建 item +
+            // 导入媒体，这条通路在插件侧尚未实现。报 full 会让用户点下去得到一个
+            // 必然失败的工程入口 —— 能力位必须说真话。
+            vs_clipboard:
+                hifishifter_kernel::editor::host::VsClipboardCapability::plugin_platform_default(),
         }
     }
 }

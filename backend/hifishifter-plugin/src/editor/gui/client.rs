@@ -1017,16 +1017,17 @@ fn push_transport(state: &Rc<RefCell<EditorClient>>) {
         if first {
             state.borrow_mut().transport_pinned_since =
                 Some(std::time::Instant::now() - frozen_for);
-        }
-        hifishifter_kernel::log_limiter::emit_limited_key(
-            log::Level::Warn,
-            "transport.frozen",
-            format_args!(
+            // 【为什么是 INFO，且每个卡住段只一行】宿主报 is_playing=true 而位置不动，
+            // 是**读数**而不是错误：播放引擎可能正在等自己的磁盘/渲染线程。真正的错误
+            // 由恢复行的 after_ms 与前端的外推状态共同说明。Info 不能套限流器
+            // （见 check-log-levels.py 的规则），因此用"进入卡住段"这一个状态边沿来
+            // 决定是否输出 —— 一段卡住只一行，恢复时再一行。
+            log::info!(
                 "[transport] pinned: the host reports playing but the position has not moved for {} ms ({}); the editor keeps extrapolating at 1x",
                 frozen_for.as_millis(),
                 view.to_json(clock.duration(), true)
-            ),
-        );
+            );
+        }
     } else if let Some(since) = state.borrow_mut().transport_pinned_since.take() {
         // 【为什么这里**不用**限流】这一行每次"卡住 → 恢复"只出现一次（起点被 `take`
         // 掉了）。限流键会把"恢复了又卡住"的第二次恢复吞掉 —— 而那正是最需要看的

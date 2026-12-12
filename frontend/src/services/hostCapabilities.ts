@@ -320,6 +320,24 @@ export function canImportHostAudio(): boolean {
 }
 
 /**
+ * VocalShifter 文件型剪贴板在当前后端能做到哪一步。
+ *
+ * 【为什么是三态】参数线粘贴只写插件自己的曲线，任何宿主都成立；工程粘贴要建轨、
+ * 建 item、导入媒体，只有原生扩展齐备才成立。菜单必须按这一份事实呈现，
+ * 而不是按平台或宿主名猜 —— 猜出来的入口要么点了必失败，要么本来能用却被藏掉。
+ */
+export function vsClipboardScope(): "full" | "params-only" | "none" {
+    if (!isPluginMode()) return "full";
+    const scope = caps()?.vsClipboard;
+    return scope === "full" || scope === "params-only" ? scope : "none";
+}
+
+/** 剪贴板粘贴是否有**任何**可用的路径（参数线或工程）。 */
+export function canPasteVsClipboard(): boolean {
+    return vsClipboardScope() !== "none";
+}
+
+/**
  * 插件里能不能**导出处理结果到文件**。
  *
  * 【为什么插件里成立】导出只读已授权的 PCM（`ARAAudioAccessControllerInterface`
@@ -492,6 +510,7 @@ export type CapabilityId =
     | "recording.local"
     | "playback.metronome"
     | "surface.pianoRollOnly"
+    | "vs.clipboard"
     | "host.keyboardHandoff";
 
 /** 一条能力的判定结果。 */
@@ -549,6 +568,7 @@ const CAPABILITIES: Record<CapabilityId, { allowed: () => boolean; reason: Messa
     "recording.local": { allowed: () => false, reason: "cap_reason_app_only" },
     "playback.metronome": { allowed: () => false, reason: "cap_reason_app_only" },
     "surface.pianoRollOnly": { allowed: () => false, reason: "cap_reason_piano_roll_only" },
+    "vs.clipboard": { allowed: canPasteVsClipboard, reason: "cap_reason_unsupported_by_host" },
     // 交还键盘是"本窗口与宿主的关系"：独立 App 里没有宿主，这条动作没有意义。
     "host.keyboardHandoff": { allowed: isPluginMode, reason: "cap_reason_plugin_only" },
 };
@@ -627,6 +647,8 @@ export function capabilityForAction(action: string, surface: string | null): Cap
     )
         return "clip.pitchReference";
     if (action === "host.pitchImport" || action === "host.pitchExport") return "host.pitchBridge";
+    // VocalShifter 剪贴板是插件自有的参数线交换，不是宿主 item 剪贴板。
+    if (action === "edit.pasteVocalShifter") return "vs.clipboard";
     // 【为什么 take 族要**先于**下面的 `clip.*` 兜底】兜底把它们映射成 `clip.geometry`
     // （"宿主几何只读"），而它们的真实边界是"take 结构做不到" —— 理由完全不同，
     // 用户看到的下一步也不同（换宿主 vs 换编辑方式）。

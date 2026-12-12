@@ -142,6 +142,7 @@ impl TimelineState {
             // 版本号由命令层（`AppState::timeline_payload`）填：内核不认识
             // 「现在是第几版」，保持 None，由 serde 省略该字段。
             revision: None,
+            params_revision: None,
             scope_clip_ids: None,
         }
     }
@@ -303,6 +304,7 @@ impl TimelineState {
             // 版本号由命令层（`AppState::timeline_payload`）填：内核不认识
             // 「现在是第几版」，保持 None，由 serde 省略该字段。
             revision: None,
+            params_revision: None,
             scope_clip_ids: None,
         }
     }

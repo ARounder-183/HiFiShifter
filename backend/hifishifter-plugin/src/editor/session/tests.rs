@@ -1345,6 +1345,58 @@ fn derived_publication_deduplicates_metadata_but_keeps_audio_updates() {
     model.session().close();
 }
 
+/// **不变量：52 条 Clip 的批量分析只冻结一次，且每条 Clip 都有自己的在途记录。**
+///
+/// 【为什么这是回归测试】批量协议最容易写错的地方是"合并"：按源文件合并
+/// 推理窗口是对的，按 Clip 合并请求是错的 —— 那样只有一条 Clip 会拿到结果。
+/// 这里用 52 条共享同一份源的 Clip 断言槽位数与在途记录数都等于 52。
+#[test]
+fn a_batch_of_52_clips_freezes_one_request_per_clip() {
+    let (_model, owner, _identity) = fixture();
+    let editor = owner.editor_session().unwrap();
+    wait_for_source_files(&editor);
+    let (reply, _replies) = mpsc::channel();
+    let (events, _events) = mpsc::sync_channel(64);
+    let sink = UiSink {
+        view_id: "batch-syllable".into(),
+        reply,
+        events,
+        closed: Arc::new(AtomicBool::new(false)),
+    };
+    let template = editor.timeline.lock_or_recover().clips[0].clone();
+    {
+        let mut timeline = editor.timeline.lock_or_recover();
+        timeline.clips.clear();
+        for index in 0..52 {
+            let mut clip = template.clone();
+            clip.id = format!("batch-clip-{index}");
+            clip.start_sec = index as f64 * 0.1;
+            if let Some(take) = clip.takes.first_mut() {
+                take.id = format!("batch-take-{index}");
+                take.syllable_analysis = None;
+            }
+            timeline.clips.push(clip);
+        }
+    }
+    let ids = (0..52)
+        .map(|index| format!("batch-clip-{index}"))
+        .collect::<Vec<_>>();
+    let slots = editor
+        .begin_syllable_analysis_batch(&ids, 9001, &sink)
+        .expect("batch must freeze");
+    assert_eq!(slots.len(), 52);
+    let requests = slots
+        .iter()
+        .filter(|slot| matches!(slot, SyllableBatchSlot::Request(_)))
+        .count();
+    assert_eq!(requests, 52, "every clip must own one slow-lane request");
+    assert_eq!(
+        editor.syllable_flights.lock_or_recover().len(),
+        52,
+        "every clip must have its own in-flight record"
+    );
+}
+
 /// **音节分析只写回 actor 内的 active Take，且可见窗口被补成连续块。**
 ///
 /// 这条测试覆盖第二批最关键的语义：worker 不能在别处改状态；actor 提交前

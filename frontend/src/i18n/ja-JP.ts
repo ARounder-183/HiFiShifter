@@ -142,6 +142,7 @@ export const jaJP = {
     menu_clone_selected_track: "選択トラックを複製",
     menu_paste_new_tracks: "新しいトラックとしてペースト",
     menu_paste_vocalshifter_clipboard: "VocalShifter クリップボードをペースト",
+    menu_paste_vocalshifter_clipboard_params: "VocalShifter パラメータをペースト",
     ctx_quick_export: "クイック書き出し",
     quick_export_title: "選択クリップをクイック書き出し",
     quick_export_description: "現在選択中の {count} 個のクリップだけを書き出します。",
@@ -1223,6 +1224,8 @@ export const jaJP = {
         "クリップボードファイルの形式が不正です（サイズが 0x80 の倍数でないか、レコードが破損しています）。",
     vs_paste_clipboard_io_error:
         "VocalShifter クリップボードファイルの読み取り中に I/O エラーが発生しました。",
+    vs_paste_scope_unsupported:
+        "このホストは VocalShifter のパラメータしか貼り付けられません。プロジェクトではなくパラメータをコピーしてください。",
     vs_paste_no_pitch_line:
         "ピッチラインが選択されていません。先にピッチラインを選択してください。",
     vs_import_read_failed: "VocalShifter プロジェクトファイルの読み取りに失敗しました。",

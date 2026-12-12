@@ -20,6 +20,8 @@ pub(super) fn mutates_audio(command: &str) -> bool {
             | "stretch_track_linked_params"
             // MIDI 导入整段改写音高曲线，与 `set_param_frames` 同一类改动。
             | "import_midi_to_pitch"
+            // 外部剪贴板粘贴整段改写曲线：在途渲染必须作废。
+            | "paste_vocalshifter_clipboard"
             // REAPER 音高互转同样整段改写曲线（两个方向都会写），在途渲染必须作废。
             | "import_host_take_pitch"
             | "export_host_take_pitch"
@@ -150,159 +152,250 @@ fn syllable_payload(
 /// 【为什么仍然显式接收整个请求类型】只靠 `TimelineState + clipId` 也能算，但那样
 /// worker 就得自己再查一次 Clip/Take/源，而查询到的版本未必与分析时一致。把身份
 /// 与快照绑在一个不可变值里，计算阶段天然不会“看着新源算旧窗口”。
-pub(crate) fn analyze_syllables(
-    request: super::session::SyllableAnalysisRequest,
-) -> Result<Value, String> {
-    let clip = request
-        .snapshot
-        .clips
-        .iter()
-        .find(|clip| clip.id == request.clip_id)
-        .ok_or("clip_not_found")?;
-    let take = clip
-        .takes
-        .iter()
-        .find(|take| take.id == request.take_id)
-        .ok_or("take_not_found")?;
-    // MIDI 音符本身已有精确边界，不应被音频估计覆盖；但这次仍返回一个明确的
-    // “无可分析音频”结果，由 actor 决定保留现有缓存还是回退。
-    if take
-        .midi_note_data
-        .as_ref()
-        .is_some_and(|notes| !notes.is_empty())
-    {
-        hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
-        return Ok(json!({
-            "clipId": request.clip_id,
-            "takeId": request.take_id,
-            "sourceSpansSec": [],
-            "sourceNotes": [],
-            "analyzedWindowSec": [
-                request.source_window.0.min(request.source_window.1),
-                request.source_window.0.max(request.source_window.1)
-            ],
-            "algorithm": hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM,
-            "algorithmVersion": hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
-            "analyzed": false,
-        }));
+/// Analyse a whole batch on the syllable slow lane.
+///
+/// 【为什么按源文件分组】GAME 的代价由推理窗口决定，解码只是前奏。52 条
+/// Clip 共享同一份 332 s 源时，逐条调用会把这份源解码 52 次；按源分组后
+/// 只解码一次，窗口先合并再推理。每条 Clip 仍然各自提交、各自过身份闸。
+///
+/// 【为什么进度按窗口而不是按 Clip】一次推理可能覆盖多条 Clip 的窗口；
+/// 按 Clip 报进度会在合并区间结束时跳变。窗口数是真实的算力单位，前端
+/// 因此看到一条单调推进的进度条。
+pub(crate) fn analyze_syllables_batch(
+    requests: Vec<super::session::SyllableAnalysisRequest>,
+    total_clips: usize,
+) -> Vec<(
+    super::session::SyllableAnalysisRequest,
+    Result<Value, String>,
+)> {
+    // 新一次分析从"未取消"开始；取消是**边沿事件**，不能粘到下一次上。
+    hifishifter_kernel::pitch_analysis::resume_syllable_analysis();
+    let request_count = requests.len();
+    let total_clips = total_clips.max(request_count);
+    let pending: Vec<Option<super::session::SyllableAnalysisRequest>> =
+        requests.into_iter().map(Some).collect();
+    let mut results: Vec<Option<Result<Value, String>>> = (0..total_clips).map(|_| None).collect();
+    let mut groups: std::collections::BTreeMap<String, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (index, slot) in pending.iter().enumerate() {
+        let Some(request) = slot else { continue };
+        let Some(clip) = request
+            .snapshot
+            .clips
+            .iter()
+            .find(|clip| clip.id == request.clip_id)
+        else {
+            results[index] = Some(Err("clip_not_found".into()));
+            continue;
+        };
+        let Some(take) = clip.takes.iter().find(|take| take.id == request.take_id) else {
+            results[index] = Some(Err("take_not_found".into()));
+            continue;
+        };
+        // MIDI 音符本身已有精确边界，不应被音频估计覆盖；但这次仍返回一个
+        // 明确的"无可分析音频"结果，由 actor 决定保留现有缓存还是回退。
+        if take
+            .midi_note_data
+            .as_ref()
+            .is_some_and(|notes| !notes.is_empty())
+            || (take.source_path.is_none() && clip.source_path.is_none())
+        {
+            results[index] = Some(Ok(syllable_skipped_payload(request)));
+            continue;
+        }
+        groups
+            .entry(request.source_path.clone())
+            .or_default()
+            .push(index);
     }
-    // 插件这里读到的 `source_path` 一定是本会话物化的授权 PCM（在 actor 冻结快照
-    // 前已由 `check_source` 校验）。worker 只做计算，不重新解释路径。
-    if take.source_path.is_none() && clip.source_path.is_none() {
-        hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
-        return Ok(json!({
-            "clipId": request.clip_id,
-            "takeId": request.take_id,
-            "sourceSpansSec": [],
-            "sourceNotes": [],
-            "analyzedWindowSec": [
-                request.source_window.0.min(request.source_window.1),
-                request.source_window.0.max(request.source_window.1)
-            ],
-            "algorithm": hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM,
-            "algorithmVersion": hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
-            "analyzed": false,
-        }));
+    let pad = hifishifter_kernel::game_onnx::GAME_WINDOW_PAD_SEC;
+    let mut total_windows = 0usize;
+    for indices in groups.values() {
+        let windows = batch_windows(&pending, indices);
+        total_windows += hifishifter_kernel::game_onnx::merged_window_count(&windows, pad).max(1);
     }
-    let source_path = take
-        .source_path
-        .as_deref()
-        .or(clip.source_path.as_deref())
-        .ok_or_else(|| {
-            hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
-            "source_missing".to_string()
-        })?;
-    let window_start = request.source_window.0.min(request.source_window.1);
-    let window_end = request.source_window.0.max(request.source_window.1);
+    let mut completed_windows = 0usize;
+    // 已经是最新分析的 Clip 不经过慢车道，但它们已经“完成”了。
+    let mut completed_clips = total_clips.saturating_sub(request_count);
+    let model_dir = hifishifter_kernel::game_onnx::resolve_model_dir();
+    for indices in groups.values() {
+        let windows = batch_windows(&pending, indices);
+        let group_windows =
+            hifishifter_kernel::game_onnx::merged_window_count(&windows, pad).max(1);
+        let group_clips = indices.len();
+        publish_batch_progress(
+            completed_windows,
+            total_windows,
+            completed_clips,
+            total_clips,
+            "diffusion",
+        );
+        let source_path = pending[indices[0]]
+            .as_ref()
+            .map(|request| request.source_path.clone())
+            .unwrap_or_default();
+        let analysed = match model_dir.as_deref() {
+            Some(dir) => hifishifter_kernel::game_onnx::analyze_source_windows(
+                std::path::Path::new(&source_path),
+                dir,
+                &windows,
+                pad,
+                hifishifter_kernel::game_onnx::GameInferenceConfig::default(),
+                &hifishifter_kernel::pitch_analysis::syllable_analysis_cancelled,
+                &|done, _total| {
+                    publish_batch_progress(
+                        completed_windows + done,
+                        total_windows,
+                        completed_clips,
+                        total_clips,
+                        "diffusion",
+                    );
+                },
+            ),
+            None => Err("GAME model unavailable".into()),
+        };
+        match analysed {
+            Ok(per_window) => {
+                for (offset, index) in indices.iter().enumerate() {
+                    let request = pending[*index].as_ref().expect("pending slot");
+                    let spans = hifishifter_kernel::game_onnx::full_source_voiced_spans(
+                        per_window.get(offset).map(Vec::as_slice).unwrap_or(&[]),
+                    )
+                    .into_iter()
+                    .map(|span| hifishifter_kernel::pitch_analysis::SyllableSpan {
+                        start_sec: span.0,
+                        end_sec: span.1,
+                        midi_note: Some(span.2),
+                        event_id: Some(hifishifter_kernel::pitch_analysis::source_event_id(
+                            span.0, span.1,
+                        )),
+                    })
+                    .collect::<Vec<_>>();
+                    results[*index] = Some(Ok(syllable_spans_payload(
+                        request,
+                        spans,
+                        hifishifter_kernel::game_onnx::GAME_ALGORITHM,
+                        hifishifter_kernel::game_onnx::GAME_ALGORITHM_VERSION,
+                    )));
+                }
+            }
+            Err(error) => {
+                if hifishifter_kernel::pitch_analysis::syllable_analysis_cancelled() {
+                    for index in indices {
+                        results[*index] = Some(Err("analysis_cancelled".into()));
+                    }
+                    break;
+                }
+                log::warn!("GAME batch syllable analysis failed: {error}");
+                for index in indices {
+                    let request = pending[*index].as_ref().expect("pending slot");
+                    let Some(clip) = request
+                        .snapshot
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == request.clip_id)
+                    else {
+                        results[*index] = Some(Err("clip_not_found".into()));
+                        continue;
+                    };
+                    match vad_fallback_spans(request, clip) {
+                        Ok(spans) => {
+                            results[*index] = Some(Ok(syllable_spans_payload(
+                                request,
+                                spans,
+                                hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM,
+                                hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
+                            )));
+                        }
+                        Err(error) => results[*index] = Some(Err(error)),
+                    }
+                }
+            }
+        }
+        completed_windows += group_windows;
+        completed_clips += group_clips;
+        publish_batch_progress(
+            completed_windows,
+            total_windows,
+            completed_clips,
+            total_clips,
+            "projecting",
+        );
+    }
+    hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
+    pending
+        .into_iter()
+        .zip(results)
+        .map(|(request, result)| {
+            (
+                request.expect("pending request"),
+                result.unwrap_or_else(|| Err("analysis_missing".into())),
+            )
+        })
+        .collect()
+}
+
+fn batch_windows(
+    pending: &[Option<super::session::SyllableAnalysisRequest>],
+    indices: &[usize],
+) -> Vec<(f64, f64)> {
+    indices
+        .iter()
+        .map(|index| {
+            let request = pending[*index].as_ref().expect("pending slot");
+            (
+                request.source_window.0.min(request.source_window.1),
+                request.source_window.0.max(request.source_window.1),
+            )
+        })
+        .collect()
+}
+
+fn publish_batch_progress(
+    completed_windows: usize,
+    total_windows: usize,
+    completed_clips: usize,
+    total_clips: usize,
+    stage: &str,
+) {
+    let progress = if total_windows == 0 {
+        0.0
+    } else {
+        (completed_windows as f32 / total_windows as f32).clamp(0.0, 1.0)
+    };
     hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(Some(
         hifishifter_kernel::pitch_analysis::SyllableAnalysisProgress {
             active: true,
-            clip_id: request.clip_id.clone(),
-            clip_name: clip.name.clone(),
-            progress: 0.02,
-            stage: "decoding".into(),
+            clip_id: String::new(),
+            clip_name: String::new(),
+            progress,
+            stage: stage.into(),
             algorithm: hifishifter_kernel::game_onnx::GAME_ALGORITHM.into(),
-            message: None,
+            message: Some(format!("{completed_clips}/{total_clips} clips")),
+            completed_clips: Some(completed_clips as u32),
+            total_clips: Some(total_clips as u32),
         },
     ));
-    /*
-     * 【只分析这条 Clip 的窗口】GAME 是 100 fps 的注意力图，代价 ~ O(T²)。
-     * 旧实现为**整份源**跑一次推理，再把结果过滤到 Clip 窗口：一条 0.23 s 的
-     * Clip 因此要等 332 s 的推理（真机 > 467 s 仍未完成，而用户只是打开了参数块
-     * 编辑模式）。窗口化之后代价与**请求的窗口**成正比。
-     */
-    let windows = [(window_start, window_end)];
-    let game = hifishifter_kernel::game_onnx::resolve_model_dir().map(|dir| {
-        hifishifter_kernel::game_onnx::analyze_source_windows(
-            std::path::Path::new(source_path),
-            &dir,
-            &windows,
-            hifishifter_kernel::game_onnx::GAME_WINDOW_PAD_SEC,
-            hifishifter_kernel::game_onnx::GameInferenceConfig::default(),
-            &|| false,
-            &|done, total| {
-                let fraction = 0.02 + 0.88 * (done as f32 / total.max(1) as f32);
-                hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(Some(
-                    hifishifter_kernel::pitch_analysis::SyllableAnalysisProgress {
-                        active: true,
-                        clip_id: request.clip_id.clone(),
-                        clip_name: clip.name.clone(),
-                        progress: fraction.min(0.9),
-                        stage: "diffusion".into(),
-                        algorithm: hifishifter_kernel::game_onnx::GAME_ALGORITHM.into(),
-                        message: Some(format!("{done}/{total} window(s)")),
-                    },
-                ));
-            },
-        )
-        .map(|mut per_window| per_window.remove(0))
-    });
-    let (spans, algorithm, version) = match game {
-        Some(Ok(events)) => (
-            // `analyze_source_windows` 已经把结果裁到本窗口（两端 pad 出来的伪分段
-            // 落在窗口外被丢弃），这里不再重复过滤。
-            hifishifter_kernel::game_onnx::full_source_voiced_spans(&events)
-                .into_iter()
-                .map(|span| hifishifter_kernel::pitch_analysis::SyllableSpan {
-                    start_sec: span.0,
-                    end_sec: span.1,
-                    midi_note: Some(span.2),
-                    event_id: Some(hifishifter_kernel::pitch_analysis::source_event_id(
-                        span.0, span.1,
-                    )),
-                })
-                .collect::<Vec<_>>(),
-            hifishifter_kernel::game_onnx::GAME_ALGORITHM,
-            hifishifter_kernel::game_onnx::GAME_ALGORITHM_VERSION,
-        ),
-        Some(Err(error)) => {
-            log::warn!("GAME plugin syllable analysis failed: {error}");
-            (
-                match vad_fallback_spans(&request, clip) {
-                    Ok(spans) => spans,
-                    Err(error) => {
-                        hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
-                        return Err(error);
-                    }
-                },
-                hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM,
-                hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
-            )
-        }
-        None => (
-            match vad_fallback_spans(&request, clip) {
-                Ok(spans) => spans,
-                Err(error) => {
-                    hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
-                    return Err(error);
-                }
-            },
-            hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM,
-            hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
-        ),
-    };
-    hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
-    Ok(json!({
+}
+
+fn syllable_skipped_payload(request: &super::session::SyllableAnalysisRequest) -> Value {
+    syllable_spans_payload(
+        request,
+        Vec::new(),
+        hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM,
+        hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
+    )
+}
+
+fn syllable_spans_payload(
+    request: &super::session::SyllableAnalysisRequest,
+    spans: Vec<hifishifter_kernel::pitch_analysis::SyllableSpan>,
+    algorithm: &str,
+    algorithm_version: u32,
+) -> Value {
+    let window_start = request.source_window.0.min(request.source_window.1);
+    let window_end = request.source_window.0.max(request.source_window.1);
+    json!({
         "clipId": request.clip_id,
         "takeId": request.take_id,
         "sourceSpansSec": spans.iter().map(|span| json!({
@@ -313,10 +406,10 @@ pub(crate) fn analyze_syllables(
         "sourceNotes": spans.iter().map(|span| span.midi_note).collect::<Vec<_>>(),
         "analyzedWindowSec": [window_start, window_end],
         "algorithm": algorithm,
-        "algorithmVersion": version,
-        // 空 spans 代表“没检测到发声”，不是分析失败；actor 会保留旧缓存并回退。
+        "algorithmVersion": algorithm_version,
+        // 空 spans 代表"没检测到发声"，不是分析失败；actor 会保留旧缓存并回退。
         "analyzed": !spans.is_empty(),
-    }))
+    })
 }
 
 fn vad_fallback_spans(
@@ -337,12 +430,14 @@ fn vad_fallback_spans(
             stage: "vad_fallback".into(),
             algorithm: hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM.into(),
             message: Some("GAME unavailable; segmenting with VAD instead".into()),
+            completed_clips: None,
+            total_clips: None,
         },
     ));
     let (level, pitch) = hifishifter_kernel::pitch_clip::analyze_clip_for_syllables_isolated(
         clip,
         request.frame_period_ms,
-        &|| false,
+        &hifishifter_kernel::pitch_analysis::syllable_analysis_cancelled,
     )
     .ok_or("source_missing")?;
     let spans = hifishifter_kernel::pitch_analysis::estimate_syllable_spans(
@@ -1483,6 +1578,9 @@ pub(crate) fn payload(session: &EditorSession, lite: bool) -> Result<Value, Stri
         clip.waveform_preview = None;
     }
     payload.playhead_sec = position.max(0.);
+    // 参数模型版本 = 编辑代次。它不是"每个回包都变"：纯轮询在代次不变时
+    // 不推进 paramsEpoch，参数编辑器因此不会为一个没变的窗口反复取数。
+    payload.params_revision = Some(session.generation.load(Ordering::Acquire));
     let (undo, redo) = history_depths_of(&session.history.lock_or_recover());
     payload.undo_depth = Some(undo);
     payload.redo_depth = Some(redo);
@@ -2151,6 +2249,11 @@ pub(super) fn dispatch(
                 },
             )
         }
+        "cancel_clip_syllable_analysis" => {
+            // 层关闭 / 切根：让在飞的 GAME 推理在下一次检查点停下。
+            hifishifter_kernel::pitch_analysis::cancel_syllable_analysis();
+            return Ok(json!({"ok": true}));
+        }
         "get_syllable_analysis_progress" => {
             return Ok(
                 hifishifter_kernel::pitch_analysis::syllable_analysis_progress()
@@ -2163,6 +2266,9 @@ pub(super) fn dispatch(
         // "宿主准备素材时前端每次轮询都记一条 missing host PCM"（现场日志
         // 01:40:00.081 的 `get_surface_profile` 正是这一条）。
         "get_surface_profile" => return Ok(plugin_surface_profile()),
+        // 插件没有宿主窗口边距：语义就是 0。此前它落到"命令不可用"，前端把一次
+        // 正常的形态查询记成失败 —— 与 get_surface_profile 同一个坑。
+        "get_surface_insets" => return Ok(json!({"top": 0, "right": 0, "bottom": 0, "left": 0})),
         "get_dml_adapters" => {
             return value(hifishifter_kernel::dml_adapters::enumerate_dml_adapters())
         }
@@ -3019,6 +3125,14 @@ pub(super) fn dispatch(
                     a.checkpoint,
                 ),
             )
+        }
+        // VocalShifter 文件型剪贴板：参数线路径。
+        //
+        // 【为什么不在慢车道】解析上限 64 MiB、真实文件几百 KB，映射是纯内存计算；
+        // 而写权威必须在 actor 上（它要读时间线、压撤销点、发布派生视图）。把它
+        // 拆成"慢车道算计划 + actor 写"只会让一次几毫秒的操作多两条线程边界。
+        "paste_vocalshifter_clipboard" => {
+            super::vocalshifter_paste::paste_vocalshifter_clipboard(session, &input)
         }
         "restore_param_frames" => {
             let a: Frames = args(input)?;
@@ -4052,7 +4166,9 @@ mod clip_pitch_tests {
     /// "就是没有"，而参考线不会取第二次（见 `useClipPitchHydration` 的 requested 集合）。
     #[test]
     fn the_pitch_reference_curve_comes_from_the_clip_content_cache() {
-        use hifishifter_kernel::pitch_clip::{clip_pitch_cache_key, store_clip_pitch_cache, CachedClipPitch};
+        use hifishifter_kernel::pitch_clip::{
+            clip_pitch_cache_key, store_clip_pitch_cache, CachedClipPitch,
+        };
         let (_model, owner, _id) = crate::editor::session::tests::fixture();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
@@ -4105,7 +4221,11 @@ mod clip_pitch_tests {
 
         let payload = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
         let payloads = payload["payloads"].as_array().unwrap();
-        assert_eq!(payloads.len(), 1, "有内容缓存的 clip 必须回一条 payload：{payload}");
+        assert_eq!(
+            payloads.len(),
+            1,
+            "有内容缓存的 clip 必须回一条 payload：{payload}"
+        );
         assert_eq!(payloads[0]["clip_id"], json!(clip_id));
         assert!((payloads[0]["curve_start_sec"].as_f64().unwrap() - 0.05).abs() < 1e-9);
         assert!((payloads[0]["frame_period_ms"].as_f64().unwrap() - period).abs() < 1e-9);

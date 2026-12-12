@@ -133,6 +133,7 @@ export const zhCN = {
     menu_clone_selected_track: "克隆选中轨道",
     menu_paste_new_tracks: "作为新轨道组粘贴",
     menu_paste_vocalshifter_clipboard: "粘贴 VocalShifter 剪贴板",
+    menu_paste_vocalshifter_clipboard_params: "粘贴 VocalShifter 参数线",
     ctx_quick_export: "快速导出",
     quick_export_title: "快速导出选中音频块",
     quick_export_description: "只导出当前选中的 {count} 个音频块。",
@@ -1180,6 +1181,8 @@ export const zhCN = {
     vs_paste_clipboard_invalid_format:
         "剪贴板文件格式不正确（文件大小不是 0x80 的整数倍，或记录损坏）。",
     vs_paste_clipboard_io_error: "读取 VocalShifter 剪贴板文件时发生 IO 错误。",
+    vs_paste_scope_unsupported:
+        "当前宿主只能粘贴 VocalShifter 参数线；请改为复制参数线，而不是工程。",
     vs_paste_no_pitch_line: "当前没有选中的音高线，请先选择一条音高线。",
     vs_import_read_failed: "读取 VocalShifter 工程文件失败。",
     vs_import_parse_failed: "解析 VocalShifter 工程失败。",

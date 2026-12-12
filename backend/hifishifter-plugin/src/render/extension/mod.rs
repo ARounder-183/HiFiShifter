@@ -276,6 +276,13 @@ pub struct ExtensionOwner {
     /// 单声道轨（人声轨极常见）上表现为编排反复或静音。默认 `kStereo`。
     bus_arrangement: AtomicU64,
     prepared: Mutex<Option<PreparedVersion>>,
+    /// 上一次**决策**看到的版本（无论那一轮有没有渲染成功）。
+    ///
+    /// 【为什么与 prepared 分开】prepared 回答"现在这份快照对应哪一版输入"，
+    /// 只在发布成功后推进；而"这一轮为什么又渲染了"问的是**决策**之间的差分。
+    /// 把两者混成一个字段时，被 supersede 的一轮不会推进任何东西，下一轮看到
+    /// 的仍是旧版本，deciding 永远说"变了"——真实编辑与重试长得一模一样。
+    last_decision: Mutex<Option<PreparedVersion>>,
     /// 同一版本重复渲染的闸（I8）。
     ///
     /// 【为什么放在实例上】自激是**逐实例**的：REAPER 一个 region 一个实例，某个实例

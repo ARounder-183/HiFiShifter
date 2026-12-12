@@ -156,6 +156,11 @@ pub struct ModelHandle {
     /// `document_controller(|| ...)` 闭包每建一份模型就跑一次，正好在那里把句柄取回来。
     /// 缺席时降级为空账本：图账本是纯观测，拿不到也必须让插件继续工作。
     ledger: std::sync::Arc<ara2_bridge::plugin::GraphLedger>,
+    /// 上一次已输出的图读数（T8）。
+    ///
+    /// 【为什么要在变化时才打】宿主每次收口都会走到这里，而图读数在空闲时逐字不变；
+    /// 逐次打只会让"region 数从 3 变成 2"这种真正的事件淹没在同一条字符串里。
+    last_graph_summary: std::sync::Mutex<Option<String>>,
 }
 
 /// 一次重算所消费的模型输入（每条活 region 一行）。
@@ -281,6 +286,7 @@ impl Default for ModelHandle {
             lineage_frame: Vec::new(),
             remap_stamp: None,
             ledger: std::sync::Arc::new(ara2_bridge::plugin::GraphLedger::default()),
+            last_graph_summary: std::sync::Mutex::new(None),
         }
     }
 }
@@ -976,7 +982,17 @@ impl ModelHandle {
                 // 【T8：每次收口把图读数打一遍】这是宿主交付模型之后唯一稳定的时间点；
                 // 它给出"五个 create 各发生几次、被拒几次"，因而能回答
                 // "region 是宿主没发、还是我们拒了"。
-                log::info!("[ara] {}", self.ledger.summary());
+                {
+                    let summary = self.ledger.summary();
+                    let mut last = self
+                        .last_graph_summary
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if last.as_deref() != Some(summary.as_str()) {
+                        log::info!("[ara] {summary}");
+                        *last = Some(summary);
+                    }
+                }
                 self.log_published_revisions(&timeline);
                 self.log_identity_readings(&timeline);
                 // 【`clip_ids` 与已发布时间线由装配器一次写成】它们的唯一写者是
@@ -2234,7 +2250,10 @@ impl ModelHandle {
 impl ModelHandle {
     /// 某个源当前的宿主内容版本（0 = 从未变更）。
     pub fn source_content_version(&self, persistent_id: &str) -> u64 {
-        self.content_versions.get(persistent_id).copied().unwrap_or(0)
+        self.content_versions
+            .get(persistent_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// 宿主宣告某个源的内容换代（`updateAudioSourceContent` 的可编程等价物）。

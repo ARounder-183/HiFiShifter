@@ -88,10 +88,40 @@ pub(super) fn start_clip_syllables(state: &AppState, clip_id: String) {
     };
     tauri::async_runtime::spawn_blocking(move || {
         let state: State<'_, AppState> = app.state();
-        if let Err(error) = analyze_clip_syllables_inner(state, clip_id) {
-            log::warn!("background syllable analysis failed: {error}");
+        match analyze_clip_syllables_inner(state.clone(), clip_id) {
+            Ok(reply) => {
+                state.mark_project_dirty_and_retitle();
+                emit_syllable_result(&state, &reply, true);
+            }
+            Err(error) => log::warn!("background syllable analysis failed: {error}"),
         }
     });
+}
+
+/// 音节分析会进入工程文件，必须提示保存；但不属于用户编辑，不进撤销栈。
+/// 提交阶段只发一次视图更新：批量分析由调用方在整批结束后统一发。
+fn emit_syllable_result(state: &AppState, reply: &ClipSyllableAnalysisPayload, publish_view: bool) {
+    let source_path = state.timeline.lock().ok().and_then(|timeline| {
+        timeline
+            .clips
+            .iter()
+            .find(|clip| clip.id == reply.clip_id)
+            .and_then(|clip| clip.source_path.clone())
+    });
+    if let Some(app) = state.app_handle.get() {
+        if let Ok(mut event) = serde_json::to_value(reply) {
+            event["sourcePath"] = serde_json::json!(source_path);
+            let _ = app.emit("clip_syllables_updated", event);
+            if publish_view {
+                if let (Some(root), Some(layout)) = (&reply.root_track_id, &reply.block_layout) {
+                    let _ = app.emit(
+                        "param_block_view_updated",
+                        serde_json::json!({"rootTrackId":root,"view":layout}),
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// 只读查询：没有已存分析时不会触发重新计算。
@@ -125,28 +155,52 @@ pub(super) fn analyze_clip_syllables(
     state: State<'_, AppState>,
     clip_id: String,
 ) -> Result<ClipSyllableAnalysisPayload, String> {
-    let mut reply = analyze_clip_syllables_inner(state.clone(), clip_id)?;
-    let timeline = state
-        .timeline
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if let Some(clip) = timeline.clips.iter().find(|clip| clip.id == reply.clip_id) {
-        if let Some(root) = timeline.resolve_root_track_id(&clip.track_id) {
-            let edits = timeline
-                .params_by_root_track
-                .get(&root)
-                .map(|params| params.param_block_edits.clone())
-                .unwrap_or_default();
-            reply.block_layout = Some(hifishifter_kernel::param_blocks::compose_param_block_view(
-                &timeline,
-                &root,
-                &edits,
-                timeline.frame_period_ms(),
-            )?);
-            reply.root_track_id = Some(root);
+    let reply = analyze_clip_syllables_inner(state.clone(), clip_id)?;
+    state.mark_project_dirty_and_retitle();
+    emit_syllable_result(&state, &reply, true);
+    Ok(reply)
+}
+
+/// Analyse a batch of clips with one command. The inner function already
+/// writes the block view per clip; the batch emits one view update per root
+/// after the whole batch, instead of one per clip.
+pub(super) fn analyze_clip_syllables_batch(
+    state: State<'_, AppState>,
+    clip_ids: Vec<String>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let mut results = Vec::with_capacity(clip_ids.len());
+    let mut views: Vec<(String, hifishifter_kernel::param_blocks::ParamBlockView)> = Vec::new();
+    for clip_id in clip_ids {
+        match analyze_clip_syllables_inner(state.clone(), clip_id.clone()) {
+            Ok(reply) => {
+                if let (Some(root), Some(layout)) = (&reply.root_track_id, &reply.block_layout) {
+                    if !views.iter().any(|(known, _)| known == root) {
+                        views.push((root.clone(), layout.clone()));
+                    }
+                }
+                emit_syllable_result(&state, &reply, false);
+                results.push(serde_json::to_value(&reply).map_err(|error| error.to_string())?);
+            }
+            Err(error) => {
+                log::warn!("batch syllable analysis failed for one clip: {error}");
+                results.push(serde_json::json!({
+                    "clipId": clip_id,
+                    "analyzed": false,
+                    "error": error,
+                }));
+            }
         }
     }
-    Ok(reply)
+    state.mark_project_dirty_and_retitle();
+    if let Some(app) = state.app_handle.get() {
+        for (root, layout) in views {
+            let _ = app.emit(
+                "param_block_view_updated",
+                serde_json::json!({"rootTrackId":root,"view":layout}),
+            );
+        }
+    }
+    Ok(results)
 }
 
 fn analyze_clip_syllables_inner(
@@ -209,13 +263,39 @@ fn analyze_clip_syllables_inner(
         stage: "decoding".into(),
         algorithm: hifishifter_kernel::game_onnx::GAME_ALGORITHM.into(),
         message: None,
+        completed_clips: None,
+        total_clips: None,
     }));
+    /*
+     * 【只分析这条 Clip 的窗口】GAME 是 100 fps 的注意力图，代价 ~ O(T²)。
+     * 旧实现为整份源跑一次推理，再把结果过滤到 Clip 窗口：一条 0.23 s 的
+     * Clip 因此要等 332 s 的推理。窗口化之后代价与请求的窗口成正比。
+     */
+    let windows = [(window.0.min(window.1), window.0.max(window.1))];
     let game = hifishifter_kernel::game_onnx::resolve_model_dir().map(|dir| {
-        hifishifter_kernel::game_onnx::analyze_source_file(
+        hifishifter_kernel::game_onnx::analyze_source_windows(
             std::path::Path::new(clip.source_path.as_deref().unwrap_or("")),
             &dir,
+            &windows,
+            hifishifter_kernel::game_onnx::GAME_WINDOW_PAD_SEC,
             hifishifter_kernel::game_onnx::GameInferenceConfig::default(),
+            &hifishifter_kernel::pitch_analysis::syllable_analysis_cancelled,
+            &|done, total| {
+                let fraction = 0.02 + 0.9 * (done as f32 / total.max(1) as f32);
+                set_syllable_analysis_progress(Some(SyllableAnalysisProgress {
+                    active: true,
+                    clip_id: clip.id.clone(),
+                    clip_name: clip.name.clone(),
+                    progress: fraction.min(0.94),
+                    stage: "diffusion".into(),
+                    algorithm: hifishifter_kernel::game_onnx::GAME_ALGORITHM.into(),
+                    message: Some(format!("{done}/{total} window(s)")),
+                    completed_clips: None,
+                    total_clips: None,
+                }));
+            },
         )
+        .map(|mut per_window| per_window.remove(0))
     });
     let (spans, algorithm, version) = match game {
         Some(Ok(events)) => {
@@ -227,6 +307,8 @@ fn analyze_clip_syllables_inner(
                 stage: "projecting".into(),
                 algorithm: hifishifter_kernel::game_onnx::GAME_ALGORITHM.into(),
                 message: None,
+                completed_clips: None,
+                total_clips: None,
             }));
             (
                 hifishifter_kernel::game_onnx::full_source_voiced_spans(&events)
@@ -280,18 +362,6 @@ fn analyze_clip_syllables_inner(
     // 音节分析会进入工程文件，必须提示保存；但不属于用户编辑，不进撤销栈。
     // Inference only owns one Take's metadata. Do not replace its frozen
     // timeline snapshot or invalidate the entire project's audio generation.
-    state.mark_project_dirty_and_retitle();
-    if let Some(app) = state.app_handle.get() {
-        let mut event = serde_json::to_value(&reply).map_err(|error| error.to_string())?;
-        event["sourcePath"] = serde_json::json!(clip.source_path);
-        let _ = app.emit("clip_syllables_updated", event);
-        if let (Some(root), Some(layout)) = (&reply.root_track_id, &reply.block_layout) {
-            let _ = app.emit(
-                "param_block_view_updated",
-                serde_json::json!({"rootTrackId":root,"view":layout}),
-            );
-        }
-    }
     Ok(reply)
 }
 
@@ -378,6 +448,8 @@ fn fallback_vad_spans(
         stage: "vad_fallback".into(),
         algorithm: SYLLABLE_ALGORITHM.into(),
         message: Some("GAME model unavailable; using VAD fallback".into()),
+        completed_clips: None,
+        total_clips: None,
     }));
     let (level, pitch) =
         crate::pitch_clip::analyze_clip_for_syllables(clip, fp).unwrap_or_default();

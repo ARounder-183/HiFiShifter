@@ -42,8 +42,12 @@ pub(super) fn paste_vocalshifter_clipboard(
     selection_max_frames: Option<usize>,
     active_param: Option<String>,
 ) -> serde_json::Value {
-    let Some((path, kind)) = crate::vocalshifter_clipboard::find_latest_clipboard_file() else {
-        return serde_json::json!({"ok": false, "error": "clipboard_not_found"});
+    let (path, kind) = match crate::vocalshifter_clipboard::find_latest() {
+        Ok(found) => found,
+        Err(error) => {
+            log::debug!("[vocalshifter_clipboard] {}", error.detail());
+            return serde_json::json!({"ok": false, "error": error.code()});
+        }
     };
 
     let window = ParamSelectionWindow::new(
@@ -69,13 +73,11 @@ fn paste_clb_pitch_data(
     window: &ParamSelectionWindow,
     active_param: Option<&str>,
 ) -> serde_json::Value {
-    let points = match crate::vocalshifter_clipboard::parse_clipboard_file(path) {
-        Ok(v) => v,
-        Err(e) => {
-            if e.starts_with("invalid_format:") {
-                return serde_json::json!({"ok": false, "error": "clipboard_invalid_format"});
-            }
-            return serde_json::json!({"ok": false, "error": "clipboard_io_error"});
+    let points = match crate::vocalshifter_clipboard::parse(path) {
+        Ok(points) => points,
+        Err(error) => {
+            log::debug!("[vocalshifter_clipboard] {}", error.detail());
+            return serde_json::json!({"ok": false, "error": error.code()});
         }
     };
 

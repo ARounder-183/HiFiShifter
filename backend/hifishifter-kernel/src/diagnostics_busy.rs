@@ -31,6 +31,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// 当前有多少个诊断正在运行。
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
+/// 正在运行的诊断标签（最后进入的那个在最上面）。
+///
+/// 【为什么在计数之外还要标签】"音频被静音了"与"音频被**哪个**预热静音了"
+/// 是两件事：主线程挂起转储的第一行必须能回答后者，否则用户只看到"启动时
+/// 没声音"，而我们只能猜是三个模型里的哪一个。
+static LABELS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
 /// 是否有诊断正在运行（**实时通路的唯一判据**）。
 ///
 /// 刻意做成无锁读：它会在音频回调里被调用，而那里的每一次取锁都可能变成优先级反转。
@@ -43,6 +50,15 @@ pub fn depth() -> usize {
     ACTIVE.load(Ordering::Acquire)
 }
 
+/// 当前正在运行的诊断标签（最近进入的一个）；没有诊断时返回 None。
+pub fn busy_label() -> Option<&'static str> {
+    LABELS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .last()
+        .copied()
+}
+
 /// 一次诊断的存活期。Drop 时自动递减，因此不会因为提前 return 或 `?` 而漏掉。
 pub struct BusyGuard {
     label: &'static str,
@@ -52,6 +68,10 @@ impl BusyGuard {
     /// 进入诊断状态。返回的 guard 活多久，静音就持续多久。
     pub fn new(label: &'static str) -> Self {
         let depth = ACTIVE.fetch_add(1, Ordering::AcqRel) + 1;
+        LABELS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(label);
         log::warn!(
             "[diagnostics] audio muted while '{label}' runs (depth={depth}) — playback continues without sound"
         );
@@ -62,6 +82,15 @@ impl BusyGuard {
 impl Drop for BusyGuard {
     fn drop(&mut self) {
         let depth = ACTIVE.fetch_sub(1, Ordering::AcqRel).saturating_sub(1);
+        {
+            let mut labels = LABELS.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(index) = labels
+                .iter()
+                .rposition(|candidate| *candidate == self.label)
+            {
+                labels.remove(index);
+            }
+        }
         log::warn!(
             "[diagnostics] '{}' finished (depth={depth}) — audio output restored",
             self.label

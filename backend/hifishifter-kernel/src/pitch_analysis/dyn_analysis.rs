@@ -135,9 +135,7 @@ pub fn assemble_dyn_orig_from_cache_with_gains(
     let mut all_cache_hit = true;
 
     for clip in ordered_clips {
-        let Some(level_curve) =
-            crate::pitch_clip::get_clip_level_global(clip, fp)
-        else {
+        let Some(level_curve) = crate::pitch_clip::get_clip_level_global(clip, fp) else {
             all_cache_hit = false;
             continue;
         };

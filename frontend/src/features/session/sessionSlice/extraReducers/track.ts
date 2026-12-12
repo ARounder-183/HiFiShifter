@@ -81,11 +81,13 @@ export function registerTrack(builder: ActionReducerMapBuilder<SessionState>) {
             const currentPlayheadSec = state.playheadSec;
             // 保留 paramsEpoch 和 clipPitchCurves，避免触发钢琴窗音高曲线重新渲染
             const currentParamsEpoch = state.paramsEpoch;
+            const currentLastParamsRevision = state.lastParamsRevision;
             // 浅拷贝快照：restoreClipPitchCurves 需遍历原始条目重建 map。
             const currentClipPitchCurves = { ...state.clipPitchCurves };
             applyTimelineTracksOnly(state, payload.tracks, payload.selected_track_id);
             state.playheadSec = currentPlayheadSec;
             state.paramsEpoch = currentParamsEpoch;
+            state.lastParamsRevision = currentLastParamsRevision;
             restoreClipPitchCurves(state, currentClipPitchCurves);
         })
         .addCase(setTrackStateRemote.rejected, (state, action) => {

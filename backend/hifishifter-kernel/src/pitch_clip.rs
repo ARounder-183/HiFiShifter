@@ -593,7 +593,9 @@ fn content_generations() -> &'static Mutex<HashMap<String, u64>> {
 
 /// 发布方宣告"这个内容令牌换代了"。**只允许发布方调用。**
 pub fn note_content_generation(token: &str, generation: u64) {
-    let mut table = content_generations().lock().unwrap_or_else(|e| e.into_inner());
+    let mut table = content_generations()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // 【有界】令牌是内容身份，长会话里可能见到很多份（每次换素材一个）。上限取
     // 4096：超过就整表清空 —— 代价是"每个源各重分析一次"，而收益是这张表永远
     // 不会变成第二个内存泄漏点。
@@ -957,7 +959,6 @@ pub fn build_clip_pitch_curve(
     })
 }
 
-
 /// 让某个**内容令牌**的全部缓存条目作废（发布方宣告"这份内容换代了"时调用）。
 ///
 /// inflight 与负记忆一起清 —— 留着它们会让"刚刚变过内容"的那一份既不被重算，
@@ -973,7 +974,9 @@ pub fn invalidate_content_token(token: &str) {
         set.retain(|key| !key.starts_with(&prefix));
     }
     {
-        let mut set = global_unproducible().lock().unwrap_or_else(|e| e.into_inner());
+        let mut set = global_unproducible()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         set.retain(|key| !key.starts_with(&prefix));
     }
 }
@@ -998,7 +1001,10 @@ pub fn get_clip_level_global(clip: &Clip, frame_period_ms: f64) -> Option<Vec<f3
 ///
 /// 供音节分析这类**用户显式触发**的一次性任务使用；常规渲染路径仍应通过
 /// `schedule_clip_pitch_jobs` 异步预热，避免把解码塞进 UI 热路径。
-pub fn analyze_clip_for_syllables(clip: &Clip, frame_period_ms: f64) -> Option<(Vec<f32>, Vec<f32>)> {
+pub fn analyze_clip_for_syllables(
+    clip: &Clip,
+    frame_period_ms: f64,
+) -> Option<(Vec<f32>, Vec<f32>)> {
     if let (Some(level), Some(pitch)) = (
         get_clip_level_global(clip, frame_period_ms),
         get_clip_pitch_midi_global(clip, frame_period_ms),
@@ -1346,7 +1352,8 @@ pub fn schedule_clip_pitch_jobs_scoped(
             release_inflight(&job.inflight_key);
             return;
         }
-        let analysis = analyze_clip_pitch_and_level_cancellable(&job.clip, frame_period_ms, &cancelled);
+        let analysis =
+            analyze_clip_pitch_and_level_cancellable(&job.clip, frame_period_ms, &cancelled);
 
         // 取消检查：分析期间工程可能已切换（或缓存已被清空）。此时结果属于
         // 旧工程 —— 既不该写进新工程的全局缓存，也不该再推进旧批次的进度。
@@ -2190,7 +2197,7 @@ pub fn trim_and_resample_midi(
     // 【为什么不是 warn】这条是逐 clip、逐渲染趟都触发的追踪探针，不是异常：
     // 走 warn 会让默认日志级别下每次渲染都格式化 8 个值并刷屏。上面的 CLAMP /
     // MISMATCH 才是真异常（保留 warn）；这条降为热路径调试日志。
-    debug_eprintln!(
+    log::trace!(
         "[pitch:trim] src_start={:.3}s src_end={:.3}s rate={:.2} tl_len={:.3}s \
          full_midi_len={} trimmed=[{}..{}]={} → target_frames={}",
         source_start_sec,
@@ -2297,8 +2304,8 @@ mod tests {
         cached_pitch_bytes, clip_pitch_cache_budget_bytes, clip_pitch_cache_entry_limit,
         clip_pitch_cache_max_entries, clip_pitch_key, compute_frame_levels,
         dyn_needs_level_analysis, dyn_panel_open_roots, global_cache, invalidate_content_token,
-        note_content_generation, store_clip_pitch_cache,
-        trim_and_resample_midi, CachedClipPitch, UNBOUNDED_ENTRY_CAPACITY,
+        note_content_generation, store_clip_pitch_cache, trim_and_resample_midi, CachedClipPitch,
+        UNBOUNDED_ENTRY_CAPACITY,
     };
     use crate::state::{Clip, ClipContentIdentity};
 
@@ -2339,10 +2346,7 @@ mod tests {
 
         let a = clip_pitch_key(&document, 5.0).expect("document key");
         let b = clip_pitch_key(&render, 5.0).expect("render key");
-        assert_eq!(
-            a.key, b.key,
-            "同一个内容在两个视图里必须命中同一个缓存槽位"
-        );
+        assert_eq!(a.key, b.key, "同一个内容在两个视图里必须命中同一个缓存槽位");
 
         // 视图改得动的那些字段一个都不参与键：换路径、换指纹、换几何，键不变。
         let mut rewritten = document.clone();
@@ -2363,7 +2367,10 @@ mod tests {
     /// 发布方推进代次 ⇒ 键必须变（否则"换了素材还是旧参数线"）。
     #[test]
     fn a_published_generation_change_changes_the_key() {
-        let clip = key_clip(Some("s"), Some(ClipContentIdentity::for_ara_source("gen-a")));
+        let clip = key_clip(
+            Some("s"),
+            Some(ClipContentIdentity::for_ara_source("gen-a")),
+        );
         let before = clip_pitch_key(&clip, 5.0).expect("before");
         note_content_generation("ara://gen-a", 1);
         let after = clip_pitch_key(&clip, 5.0).expect("after");
@@ -2384,7 +2391,10 @@ mod tests {
 
         // 不同令牌同样是不同内容。
         let c = clip_pitch_key(
-            &key_clip(Some("s"), Some(ClipContentIdentity::for_ara_source("gen-b"))),
+            &key_clip(
+                Some("s"),
+                Some(ClipContentIdentity::for_ara_source("gen-b")),
+            ),
             5.0,
         )
         .expect("c");
@@ -2398,7 +2408,10 @@ mod tests {
     /// 内容换代必须**同时**逐出旧条目 —— 否则旧结果继续占着槽位与字节预算。
     #[test]
     fn a_content_generation_change_evicts_the_old_entry() {
-        let clip = key_clip(Some("s"), Some(ClipContentIdentity::for_ara_source("evict-a")));
+        let clip = key_clip(
+            Some("s"),
+            Some(ClipContentIdentity::for_ara_source("evict-a")),
+        );
         let key = clip_pitch_key(&clip, 5.0).expect("key");
         store_clip_pitch_cache(CachedClipPitch {
             key: key.key.clone(),
@@ -2732,9 +2745,7 @@ mod tests {
         clip.source_end_sec = 3.0;
         tl.clips.push(clip.clone());
 
-        let key = clip_pitch_key(&clip, fp)
-            .expect("pitch key")
-            .key;
+        let key = clip_pitch_key(&clip, fp).expect("pitch key").key;
         store_clip_pitch_cache(CachedClipPitch {
             key,
             midi: full.clone(),
@@ -2930,8 +2941,14 @@ mod tests {
         let mut midi = vec![60.0_f32; 9];
         assert_eq!(align_to_level_grid(&mut midi, 10), Some((9, 10)));
         assert_eq!(midi.len(), 10);
-        assert_eq!(midi[9], 0.0, "补齐的帧必须是 0，不能复制末值（那是编造的音高）");
-        assert!(midi[..9].iter().all(|value| *value == 60.0), "已有帧不得被改写");
+        assert_eq!(
+            midi[9], 0.0,
+            "补齐的帧必须是 0，不能复制末值（那是编造的音高）"
+        );
+        assert!(
+            midi[..9].iter().all(|value| *value == 60.0),
+            "已有帧不得被改写"
+        );
 
         // 长一帧：截断。
         let mut midi = vec![60.0_f32; 11];
@@ -2960,4 +2977,5 @@ mod tests {
         // 否则最后那点音频会被静默丢掉。）
         let mono = vec![0.1_f32; 44_101];
         assert_eq!(compute_frame_levels(&mono, 44_100, 5.0).len(), 201);
-    }}
+    }
+}

@@ -5914,8 +5914,19 @@ impl DocumentSession {
         // 滤成 `WARN`（实测 Cubase 会话整段零行 INFO）。角色分配恰恰是"编辑听不出来"
         // 的头号线索，所以这一条必须自带全部信息：每个实例的 writer_id 与角色位。
         // 1 = playback、2 = editor、4 = view、3 = playback|editor。
+        // 【为什么先 INFO、5 秒后才 WARN】首轮绑定时宿主还没来得及分配播放角色，
+        // "还没有 renderer"是**正常**的过渡态；把它报成 WARN 会让每次加载工程都
+        // 多一条看起来像故障的行。5 秒后仍未分配，才是真正需要看的形态。
+        static FIRST_UNASSIGNED: std::sync::OnceLock<std::time::Instant> =
+            std::sync::OnceLock::new();
+        let first = *FIRST_UNASSIGNED.get_or_init(std::time::Instant::now);
+        let level = if first.elapsed() >= std::time::Duration::from_secs(5) {
+            log::Level::Warn
+        } else {
+            log::Level::Info
+        };
         hifishifter_kernel::log_limiter::emit_limited_key(
-            log::Level::Warn,
+            level,
             "ara.playback.no-renderer",
             format_args!(
                 "[ara] playback ownership: {} live renderer instance(s) but NONE holds the \

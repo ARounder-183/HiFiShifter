@@ -360,6 +360,7 @@ const errorCodeKey: Record<string, string> = {
     clipboard_not_found: "vs_paste_clipboard_not_found",
     clipboard_invalid_format: "vs_paste_clipboard_invalid_format",
     clipboard_io_error: "vs_paste_clipboard_io_error",
+    clipboard_scope_unsupported: "vs_paste_scope_unsupported",
     no_pitch_line_selected: "vs_paste_no_pitch_line",
     import_read_failed: "vs_import_read_failed",
     import_parse_failed: "vs_import_parse_failed",

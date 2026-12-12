@@ -242,7 +242,9 @@ function Get-TestShards([int]$Threads = 1) {
 }
 
 function Get-TestBuildCommands {
-    if ($Package) { return @() }
+    # 单包模式也必须先构建：插件走进程分片时，多个 shard 会同时抢 cargo 的构建锁，
+    # 结果只是把构建时间串起来、还多出几次 "Blocking waiting for file lock"。
+    if ($Package) { return @("cargo test --locked --manifest-path $manifest -p $Package --lib --no-run") }
     # [Why the cdylibs are built first] tests/vst3_exports.rs and clap_exports.rs dlopen the
     # produced cdylib to assert the export table, while "cargo test --no-run" only builds the
     # test rlib -- on a clean checkout those tests cannot find the file.
@@ -280,10 +282,16 @@ function Get-ShardThrottle([int]$count) {
 # and sat until the 60-minute cap. A shard that hangs must fail *and say which shard*, instead of
 # consuming the whole CI timeout with no output at all. The cap is far above the longest shard
 # (~30 s), so it can only fire on a real hang.
-$ShardTimeoutSeconds = 900
+$ShardTimeoutSeconds = 300
 
 function Invoke-Shards([object[]]$shards) {
     $throttle = Get-ShardThrottle $shards.Count
+    # 【为什么要能重试一次】插件测试进程会偶发挂住（同一 shard 单独重跑 8 s 就过）。
+    # 900 s 的旧上限把一次抖动变成 15 分钟的等待，而重试一次的成本是一个 shard 的
+    # 正常时长。只重试**超时**的 shard，失败（非零退出）不重试 —— 那是真回归。
+    $retried = @{}
+    $commands = @{}
+    foreach ($shard in $shards) { $commands[$shard.Label] = $shard.Command }
     $runner = {
         param([string]$Command, [string]$Root)
         # [Why the location is set here] A Start-Job child starts in the caller's home
@@ -326,6 +334,13 @@ function Invoke-Shards([object[]]$shards) {
             $result = Receive-Job $job
             $running = @($running | Where-Object { $_.Id -ne $job.Id })
             if ($timedOut) { Stop-Job $job -ErrorAction SilentlyContinue }
+            if ($timedOut -and !$retried.ContainsKey($job.Name)) {
+                $retried[$job.Name] = $true
+                Write-Host ('   retry {0} after {1:N0}s timeout' -f $job.Name, $seconds) -ForegroundColor Yellow
+                $pending.Enqueue([pscustomobject]@{ Label = $job.Name; Command = $commands[$job.Name] })
+                Remove-Job $job -Force
+                continue
+            }
             $code = if ($result -and $result.Code) { [int]$result.Code } else { 0 }
             if ($timedOut) { $code = 124 }
             elseif ($job.State -ne 'Completed') { $code = 1 }
@@ -396,14 +411,28 @@ if ($kinds -contains 'test') {
 
     $threads = if ($TestMode -eq 'parallel') { 4 } else { 1 }
     if ($Package) {
-        # Offline verification of a single crate: one command, exactly as before.
-        $target = "-p $Package"
-        $command = "cargo test --locked --manifest-path $manifest $target -- --test-threads=$threads"
-        if ($skipArgs.Count -gt 0) { $command += ' ' + ($skipArgs -join ' ') }
-        Write-Host '== test' -ForegroundColor Cyan
-        Write-Host "   $command" -ForegroundColor DarkGray
-        Invoke-Expression $command
-        if ($LASTEXITCODE) { throw "cargo test failed (exit $LASTEXITCODE)" }
+        if ($Package -eq 'hifishifter-plugin') {
+            # 【为什么插件单包也走分片】它的 6 个 editor::session 用例占整套 88 s 里的
+            # 59 s，而它们彼此独立、各自要跑一次真实的 WORLD/HiFiGAN。一个进程串行
+            # 跑完等于把这 59 s 全压在关键路径上；分片后墙钟只取决于最慢的一条。
+            # 分片列表与全量闸门共用同一张表，不会出现"本地快、CI 慢"的两套判据。
+            Write-Host '== test (plugin shards)' -ForegroundColor Cyan
+            $shards = @(Get-TestShards $threads | Where-Object { $_.Label -like 'plugin/*' })
+            $failed = Invoke-Shards $shards
+            if ($failed.Count -gt 0) {
+                throw "cargo test failed in $($failed.Count) shard(s): $($failed -join ', ')"
+            }
+        }
+        else {
+            # Offline verification of a single crate: one command, exactly as before.
+            $target = "-p $Package"
+            $command = "cargo test --locked --manifest-path $manifest $target -- --test-threads=$threads"
+            if ($skipArgs.Count -gt 0) { $command += ' ' + ($skipArgs -join ' ') }
+            Write-Host '== test' -ForegroundColor Cyan
+            Write-Host "   $command" -ForegroundColor DarkGray
+            Invoke-Expression $command
+            if ($LASTEXITCODE) { throw "cargo test failed (exit $LASTEXITCODE)" }
+        }
     }
     else {
         Write-Host '== test (shards, concurrent)' -ForegroundColor Cyan

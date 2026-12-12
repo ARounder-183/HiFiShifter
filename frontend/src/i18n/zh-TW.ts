@@ -134,6 +134,7 @@ export const zhTW = {
     menu_clone_selected_track: "複製選取軌道",
     menu_paste_new_tracks: "作為新軌道群組貼上",
     menu_paste_vocalshifter_clipboard: "貼上 VocalShifter 剪貼簿",
+    menu_paste_vocalshifter_clipboard_params: "貼上 VocalShifter 參數線",
     ctx_quick_export: "快速匯出",
     quick_export_title: "快速匯出選取音訊塊",
     quick_export_description: "只匯出目前選取的 {count} 個音訊塊。",
@@ -1182,6 +1183,8 @@ export const zhTW = {
     vs_paste_clipboard_invalid_format:
         "剪貼簿檔案格式不正確（檔案大小不是 0x80 的整數倍，或記錄損毀）。",
     vs_paste_clipboard_io_error: "讀取 VocalShifter 剪貼簿檔案時發生 IO 錯誤。",
+    vs_paste_scope_unsupported:
+        "目前宿主只能貼上 VocalShifter 參數線；請改為複製參數線，而不是專案。",
     vs_paste_no_pitch_line: "目前沒有選取的音高線，請先選擇一條音高線。",
     vs_import_read_failed: "讀取 VocalShifter 專案檔案失敗。",
     vs_import_parse_failed: "解析 VocalShifter 專案失敗。",

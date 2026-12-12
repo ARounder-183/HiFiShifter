@@ -17,8 +17,9 @@ pub use schedule::maybe_schedule_pitch_orig;
 // DYN（动态）原声电平基线的组装入口。
 pub use dyn_analysis::{assemble_dyn_orig_for_engine, maybe_schedule_dyn_orig};
 pub use syllable::{
-    analysis_window_status, estimate_syllable_spans, fill_spans_without_merging,
-    normalize_source_spans, source_event_id, SyllableConfig, SyllableSpan, TakeSyllableAnalysis,
+    analysis_window_status, cancel_syllable_analysis, estimate_syllable_spans,
+    fill_spans_without_merging, normalize_source_spans, resume_syllable_analysis, source_event_id,
+    syllable_analysis_cancelled, SyllableConfig, SyllableSpan, TakeSyllableAnalysis,
     SYLLABLE_ALGORITHM, SYLLABLE_ALGORITHM_VERSION,
 };
 
@@ -130,7 +131,6 @@ pub fn audible_source_projection<'a>(
     pitch_source_projection(tl, root_track_id).filter(|clip| clip.source_path.is_some())
 }
 
-
 /// “是否需要从内容缓存重新组装根数组”，绝不用于判断“是否需要重跑音频分析”。
 /// 投影指纹：**只用于诊断**（"两份投影是不是同一个集合"）。
 ///
@@ -241,9 +241,7 @@ pub fn build_root_pitch_key(tl: &TimelineState, root_track_id: &str) -> String {
             hasher.update(b"(identity)");
             hasher.update(identity.token().as_bytes());
             // 【代次从注册表读】见 `pitch_clip::content_generation`：它是唯一权威。
-            hasher.update(
-                &crate::pitch_clip::content_generation(identity.token()).to_le_bytes(),
-            );
+            hasher.update(&crate::pitch_clip::content_generation(identity.token()).to_le_bytes());
         } else if let Some(content_id) = clip.content_id.as_deref() {
             hasher.update(b"(content)");
             hasher.update(content_id.as_bytes());
@@ -314,6 +312,12 @@ pub struct SyllableAnalysisProgress {
     pub stage: String,
     pub algorithm: String,
     pub message: Option<String>,
+    /// 批量分析时已完成的 Clip 数；单条分析为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed_clips: Option<u32>,
+    /// 批量分析时请求的 Clip 总数；单条分析为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_clips: Option<u32>,
 }
 
 fn syllable_progress_slot() -> &'static std::sync::Mutex<Option<SyllableAnalysisProgress>> {

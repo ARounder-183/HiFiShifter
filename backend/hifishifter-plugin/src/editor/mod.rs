@@ -31,6 +31,7 @@ pub(crate) mod sweep_reason;
 mod syllable_reply;
 #[cfg(not(test))]
 mod temp_sweep;
+pub(crate) mod vocalshifter_paste;
 
 pub(crate) mod workspace;
 

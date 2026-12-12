@@ -3162,6 +3162,18 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
             autoAnalysisRootRef.current = null;
         };
     }, [paramBlocksLayerVisible, pitchEnabled, rootTrackId]);
+    /*
+     * 层关闭 / 切根 = 取消在飞分析。
+     *
+     * 【为什么不能只靠"下一次不再发"】GAME 是注意力图推理，一次可能跑十几秒；
+     * 用户关掉块层之后，后台还在为一条看不见的 Clip 烧 GPU，而这期间任何新
+     * 编辑都要排在它后面。取消让"关掉"真的是关掉。
+     */
+    useEffect(() => {
+        return () => {
+            void timelineApi.cancelClipSyllableAnalysis();
+        };
+    }, [paramBlocksLayerVisible, rootTrackId]);
     /** Geometry/window changes create a fresh request key; stale results stay visible. */
     useEffect(() => {
         const current = new Set(paramBlockSyllableSpans.keys());
@@ -3371,22 +3383,36 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
                     const key = staleKeys.get(clip.id);
                     if (key !== undefined) autoAnalysisAttemptsRef.current.delete(key);
                 },
-                onStart: (clip) =>
+                onStart: (clips) =>
                     publishBlockAnalysisProgress({
                         active: true,
-                        clipId: clip.id,
-                        clipName: clip.name,
+                        clipId: "",
+                        clipName: "",
                         progress: 0,
                         stage: "queued",
                         algorithm: "game",
                         message: null,
+                        completedClips: 0,
+                        totalClips: clips.length,
                     }),
-                analyze: async (clip) => {
-                    const result = await timelineApi.analyzeClipSyllables(clip.id);
-                    dispatch(applyClipSyllableAnalysis({ ...result, sourcePath: clip.sourcePath }));
-                    // 几何是派生的：分析回填只要重读一次编辑集，块就会自己长出来。
-                    if (result.rootTrackId) blockPersistence.receive(result.rootTrackId);
-                    return result.analyzed && result.sourceSpansSec.length > 0;
+                analyze: async (clips) => {
+                    const results = await timelineApi.analyzeClipSyllablesBatch(
+                        clips.map((clip) => clip.id),
+                    );
+                    const clipsById = new Map(clips.map((clip) => [clip.id, clip]));
+                    for (const result of results) {
+                        const clip = clipsById.get(result.clipId);
+                        if (clip === undefined) continue;
+                        dispatch(
+                            applyClipSyllableAnalysis({
+                                ...result,
+                                sourcePath: clip.sourcePath,
+                            }),
+                        );
+                        // 几何是派生的：分析回填只要重读一次编辑集，块就会自己长出来。
+                        if (result.rootTrackId) blockPersistence.receive(result.rootTrackId);
+                    }
+                    return results;
                 },
             })
             .then((results) => {

@@ -2269,7 +2269,6 @@ fn clip_pitch_edit_state<'a>(
     root_pitch_edit_state(timeline, &clip_root)
 }
 
-
 fn edit_midi_at_time_or_none(
     frame_period_ms: f64,
     pitch_edit: &[f32],
@@ -3113,10 +3112,6 @@ pub fn does_clip_need_processor_render(
     // 例外：needs_processor_stretch 时必须触发预渲染以执行其内部拉伸。
     // 例外：has_pitch_adjustment_active 时，音高参考块提供的 MIDI 音高数据已写入 pitch_edit，
     //       即使 pitch_edit_user_modified 为 false 也应触发渲染。
-    debug_eprintln!("[pitch_edit] does_clip_need_processor_render: clip={} user_modified={} has_adj={} extra={} tension={} formant={} growl={} child_off={} child_formant={} stretch={}",
-        clip.id, entry.pitch_edit_user_modified, entry.has_pitch_adjustment_active,
-        fx.breath, fx.tension, fx.formant, fx.growl, has_child_pitch_offset,
-        has_child_formant_offset, needs_processor_stretch);
     if !entry.pitch_edit_user_modified
         && !entry.has_pitch_adjustment_active
         && !fx.breath

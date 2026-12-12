@@ -503,6 +503,12 @@ pub fn resolve_modification_domain(doc: &AraDocument) -> ModificationTimeDomain 
     if let Some(forced) = forced_time_domain() {
         return forced;
     }
+    // 【为什么没有 region 就不判】没有 region 就没有"修改时间"这回事；此时域判定
+    // 的两条指纹都必然不成立，旧实现会为**每一个**编辑器/视图实例打一条"判不出来"
+    // 的 WARN —— 而它描述的是一个不存在的问题。宁可安静地返回历史默认值。
+    if doc.playback_regions.is_empty() {
+        return ModificationTimeDomain::Unknown;
+    }
     let (source_evidence, project_evidence) = domain_evidence(doc);
     let resolved = match (source_evidence, project_evidence) {
         (true, false) => ModificationTimeDomain::Source,
@@ -522,7 +528,9 @@ pub fn resolve_modification_domain(doc: &AraDocument) -> ModificationTimeDomain 
                     .find(|source| source.persistent_id == region.audio_source_persistent_id)?;
                 Some((region, source))
             })
-            .map_or((None, None), |(region, source)| (Some(region), Some(source)));
+            .map_or((None, None), |(region, source)| {
+                (Some(region), Some(source))
+            });
         hifishifter_kernel::log_limiter::emit_limited_key(
             log::Level::Warn,
             "ara.mapping.domain-unknown",
@@ -1078,8 +1086,7 @@ pub fn ara_document_to_rows(
         // 【速率】宿主声明的时长比值，再乘"工程速率 / 源速率"的校正。后者修正的是
         // "宿主按工程速率折算修改时长"这一事实（见 region_playback_rate）：
         // 48 kHz 素材进 44.1 kHz 工程且宿主不拉伸时，比值 1 × 44100/48000 = 0.91875。
-        let playback_rate =
-            region_playback_rate(region, source.sample_rate, project.rate, domain);
+        let playback_rate = region_playback_rate(region, source.sample_rate, project.rate, domain);
         // 【身份优先用 region key】位置派生的 id 会在宿主删掉靠前一条 region 之后整体前移，
         // 而所有参数表都按 clip id 索引 —— 那正是"编辑操作不更新 ARA"的直接机理。
         // key 是 ARA 在同一文档内保证稳定的令牌（宿主把它当作不透明句柄），

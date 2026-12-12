@@ -46,6 +46,13 @@ export interface TimelinePatch {
     readonly disabledGroupIds?: string[];
     /** 载荷版本号；`null` = 旧后端 / 合成载荷。 */
     readonly revision: number | null;
+    /**
+     * 参数模型版本；`null` = 旧后端没有这个字段。
+     *
+     * 与 revision 分开：revision 每个回包都推进，paramsRevision 只在参数/几何
+     * 真的变化时推进。前端只按后者决定是否重取参数窗口。
+     */
+    readonly paramsRevision: number | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -66,7 +73,7 @@ export function readTimelinePatch(payload: unknown): TimelinePatch | null {
 
     const patch: {
         -readonly [K in keyof TimelinePatch]: TimelinePatch[K];
-    } = { revision: readPayloadRevision(payload) };
+    } = { revision: readPayloadRevision(payload), paramsRevision: null };
 
     // 两个**集合**字段是整份铺或整份丢的：它们的形状错了就没有「部分可用」的解读。
     if (has(payload, "tracks")) {
@@ -116,6 +123,12 @@ export function readTimelinePatch(payload: unknown): TimelinePatch | null {
             (id): id is string => typeof id === "string",
         );
     }
+
+    const paramsRevision = payload.params_revision;
+    patch.paramsRevision =
+        typeof paramsRevision === "number" && Number.isFinite(paramsRevision)
+            ? paramsRevision
+            : null;
 
     return patch;
 }

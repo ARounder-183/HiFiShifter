@@ -917,7 +917,10 @@ mod tests {
             gate.observe(&version(3), now + Duration::from_millis(step as u64));
         }
         let later = now + REPEAT_RENDER_WINDOW + Duration::from_millis(1);
-        assert!(matches!(gate.observe(&version(3), later), RepeatVerdict::Proceed));
+        assert!(matches!(
+            gate.observe(&version(3), later),
+            RepeatVerdict::Proceed
+        ));
     }
 
     /// **版本分量：先变的那个就是"为什么又渲染了"的答案。**
@@ -928,7 +931,10 @@ mod tests {
     #[test]
     fn the_deciding_component_names_the_first_difference() {
         let base = version(5);
-        assert_eq!(PreparedVersion::deciding_component(&base, &base), "unchanged");
+        assert_eq!(
+            PreparedVersion::deciding_component(&base, &base),
+            "unchanged"
+        );
 
         let mut edit = version(5);
         edit.edit = 6;

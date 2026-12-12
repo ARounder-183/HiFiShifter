@@ -827,8 +827,9 @@ impl GameWindowCache {
 /// 一遍 —— 用户看到的是"永远停在 2%"。
 static GAME_UNPRODUCIBLE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
     std::sync::OnceLock::new();
-static GAME_FAILURES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u32>>> =
-    std::sync::OnceLock::new();
+static GAME_FAILURES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, u32>>,
+> = std::sync::OnceLock::new();
 
 fn game_unproducible() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     GAME_UNPRODUCIBLE.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
@@ -850,9 +851,7 @@ fn merge_windows(
     let mut indexed: Vec<(f64, f64, usize)> = windows
         .iter()
         .enumerate()
-        .filter(|(_, (start, end))| {
-            start.is_finite() && end.is_finite() && *end > *start + 1e-9
-        })
+        .filter(|(_, (start, end))| start.is_finite() && end.is_finite() && *end > *start + 1e-9)
         .map(|(index, (start, end))| (*start, *end, index))
         .collect();
     indexed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
@@ -887,6 +886,16 @@ fn merge_windows(
         }
     }
     out
+}
+
+/// 预演 `analyze_source_windows` 会跑几次推理。
+///
+/// 【为什么需要它】批量分析要在第一条推理开始之前就知道总窗口数，才能把
+/// “已完成 / 总数”画成一条单调推进的进度条。合并规则必须与真正的分析**同一份**
+/// 实现（`merge_windows`），否则进度会在合并边界上倒退或超过 100%。
+/// `media_sec` 取无穷大：这里只数区间，不读音频；真实分析仍按文件长度裁剪。
+pub fn merged_window_count(windows: &[(f64, f64)], pad_sec: f64) -> usize {
+    merge_windows(windows, pad_sec.max(0.0), f64::INFINITY).len()
 }
 
 /// 分析源文件的若干**窗口**。
@@ -1026,9 +1035,7 @@ pub fn analyze_source_windows(
         }
         out[index] = collected
             .iter()
-            .filter(|event| {
-                event.start_sec >= *start - 1e-9 && event.end_sec <= *end + 1e-9
-            })
+            .filter(|event| event.start_sec >= *start - 1e-9 && event.end_sec <= *end + 1e-9)
             .cloned()
             .collect();
     }
@@ -1192,6 +1199,21 @@ mod tests {
             models: Vec::new(),
             inference: (8, 0.2f32.to_bits(), 2, 0.2f32.to_bits()),
         }
+    }
+
+    /// **不变量：批量进度预演的窗口数与真正分析的合并规则一致。**
+    ///
+    /// 【为什么这是回归测试】进度条的总数来自 merged_window_count，真正的
+    /// 分析来自 analyze_source_windows 内部的 merge_windows。两者若各写
+    /// 一份合并规则，进度会在重叠窗口处倒退或超过 100%。
+    #[test]
+    fn merged_window_count_follows_the_same_overlap_rules_as_analysis() {
+        assert_eq!(merged_window_count(&[(0.0, 1.0), (0.5, 1.5)], 0.0), 1);
+        assert_eq!(merged_window_count(&[(0.0, 1.0), (2.0, 3.0)], 0.0), 2);
+        // pad 让两个本来分开的窗口相邻 ⇒ 合并成一次推理。
+        assert_eq!(merged_window_count(&[(0.0, 1.0), (1.1, 2.0)], 0.1), 1);
+        // 退化窗口不占进度名额。
+        assert_eq!(merged_window_count(&[(1.0, 1.0)], 0.1), 0);
     }
 
     #[test]

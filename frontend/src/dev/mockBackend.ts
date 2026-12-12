@@ -1169,6 +1169,39 @@ function mockAddMidiClip(args: {
 }
 
 /** 显式实现的 mock 方法表；未命中的方法由 Proxy 兜底。 */
+function mockAnalyzeClipSyllables(clipId: string): Record<string, unknown> {
+    const mockTimeline = buildMockTimeline() as {
+        clips?: Array<{ id: string; duration_sec?: number; length_sec?: number }>;
+    };
+    const clip = mockTimeline.clips?.find((item) => item.id === clipId);
+    // mock 源文件比 clip 长（见 buildMockTimeline 的 duration_sec = length + 8）。
+    // 音节区间按 clip 可见长度生成，避免把不可见尾部也画成块。
+    const duration = Number(clip?.length_sec ?? 0) || 4;
+    const spans: Array<{ startSec: number; endSec: number }> = [];
+    // 浏览器实验用：把每个 clip 切成 4 个等长音节，保证块数可数、可拖动。
+    const count = Math.max(1, Math.min(4, Math.ceil(duration / 1.2)));
+    const step = duration / count;
+    for (let index = 0; index < count; index += 1) {
+        const startSec = index * step;
+        spans.push({ startSec, endSec: Math.min(duration, startSec + step) });
+    }
+    mockSyllableSpans.set(clipId, spans);
+    return {
+        ok: true,
+        clipId,
+        takeId: `${clipId}_take_1`,
+        sourceSpansSec: spans,
+        sourceNotes: spans.map(() => null),
+        sourceEventIds: spans.map(
+            (span) => `${span.startSec.toFixed(9)}:${span.endSec.toFixed(9)}`,
+        ),
+        analyzedWindowSec: mockSyllableWindow(clipId),
+        algorithm: "level_vad+pitch_stability+spectral_onset",
+        algorithmVersion: 1,
+        analyzed: spans.length > 0,
+    };
+}
+
 function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
     /**
      * 静态 clips（供 `analyze_clip_silence` 这类只读几何查询使用）。
@@ -1576,37 +1609,12 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             };
         },
         analyze_clip_syllables: (...args: unknown[]) => {
-            const clipId = String(args[0] ?? "");
-            const mockTimeline = buildMockTimeline() as {
-                clips?: Array<{ id: string; duration_sec?: number; length_sec?: number }>;
-            };
-            const clip = mockTimeline.clips?.find((item) => item.id === clipId);
-            // mock 源文件比 clip 长（见 buildMockTimeline 的 duration_sec = length + 8）。
-            // 音节区间按 clip 可见长度生成，避免把不可见尾部也画成块。
-            const duration = Number(clip?.length_sec ?? 0) || 4;
-            const spans: Array<{ startSec: number; endSec: number }> = [];
-            // 浏览器实验用：把每个 clip 切成 4 个等长音节，保证块数可数、可拖动。
-            const count = Math.max(1, Math.min(4, Math.ceil(duration / 1.2)));
-            const step = duration / count;
-            for (let index = 0; index < count; index += 1) {
-                const startSec = index * step;
-                spans.push({ startSec, endSec: Math.min(duration, startSec + step) });
+            if (Array.isArray(args[0])) {
+                return {
+                    results: args[0].map((id) => mockAnalyzeClipSyllables(String(id))),
+                };
             }
-            mockSyllableSpans.set(clipId, spans);
-            return {
-                ok: true,
-                clipId,
-                takeId: `${clipId}_take_1`,
-                sourceSpansSec: spans,
-                sourceNotes: spans.map(() => null),
-                sourceEventIds: spans.map(
-                    (span) => `${span.startSec.toFixed(9)}:${span.endSec.toFixed(9)}`,
-                ),
-                analyzedWindowSec: mockSyllableWindow(clipId),
-                algorithm: "level_vad+pitch_stability+spectral_onset",
-                algorithmVersion: 1,
-                analyzed: spans.length > 0,
-            };
+            return mockAnalyzeClipSyllables(String(args[0] ?? ""));
         },
         get_param_block_view: (...args: unknown[]) => {
             const root = String(args[0] ?? "");

@@ -765,7 +765,12 @@ impl ExtensionOwner {
                 // 一次 pass 只有一行（现场 1/s），不是一块一行。
                 // 【这一遍是渲染还是实时监听】见 `CapturePassKind`。`speed=` 是判据的
                 // 直接证据：没有它，"这一遍是不是渲染"永远只能靠猜。
-                log::info!(
+                // 【为什么降到 DEBUG、且不用限流器】一次会话里这条行能从 600 多行
+                // 涨到上千行，而它描述的绝大多数是**正常**的换遍；冻结/丢样本的判据
+                // 在其它行里。不用 emit_limited_key 是因为它在音频回调里会分配
+                // （键的 String + 限流表），而 VST3 边界测试把"process 期间零分配"
+                // 钉成了不变量。log::debug! 在级别关闭时连参数都不求值。
+                log::debug!(
                     "[capture] pass begin stream={} pass={} reason={} raw={} local={} frames={} \
                      kind={} speed={} fed={}",
                     stream.as_str(),

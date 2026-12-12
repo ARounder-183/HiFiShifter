@@ -969,11 +969,21 @@ impl ExtensionOwner {
             // 跳过 + **是哪个分量让版本变了**。没有这一行时，同类报障只能从 8 MiB 日志里
             // 反推"到底谁在动"（现场只有 `dirty_reason` 一个原子读数，且只在关闭时打印）。
             let previous = self.prepared.lock_or_recover().clone();
-            let deciding = previous
-                .as_ref()
-                .map_or("first", |previous| {
-                    PreparedVersion::deciding_component(previous, &version)
+            // 【上一次**决策**，不是上一次成功发布】见 last_decision 的说明。
+            // 同一版本再次进入决策 = 上一轮被 supersede / 空轮 / 静音轮，
+            // 这一轮是**重试**而不是"内容又变了"。
+            let deciding = {
+                let previous_decision = self.last_decision.lock_or_recover().clone();
+                let label = previous_decision.as_ref().map_or("first", |decision| {
+                    if decision == &version {
+                        "retry"
+                    } else {
+                        PreparedVersion::deciding_component(decision, &version)
+                    }
                 });
+                *self.last_decision.lock_or_recover() = Some(version.clone());
+                label
+            };
             if previous.as_ref() == Some(&version)
                 && self.snapshots.iter().all(|snapshot| snapshot.is_ready())
             {

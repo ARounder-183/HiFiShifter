@@ -282,6 +282,7 @@ export function applyTimelineStatePreservingPitchVisuals(
     timeline: TimelineState,
 ) {
     const currentParamsEpoch = state.paramsEpoch;
+    const currentLastParamsRevision = state.lastParamsRevision;
     // 参数编辑器的“作用域”是 root track + 当前参数。导入只新增媒体，不得把用户
     // 正在编辑的轨道组参数当成新 Clip 的上下文重取：后端快照可能把
     // selected_track_id 切到新 Clip 所在轨，前端若无条件采纳，参数编辑器会突然
@@ -309,6 +310,7 @@ export function applyTimelineStatePreservingPitchVisuals(
         state.selectedTrackId = currentRootTrackId;
     }
     state.paramsEpoch = currentParamsEpoch;
+    state.lastParamsRevision = currentLastParamsRevision;
     restoreClipPitchCurves(state, currentClipPitchCurves);
 }
 

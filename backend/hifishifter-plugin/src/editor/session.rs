@@ -269,6 +269,8 @@ enum Job {
     /// 两条线程之间。
     EnqueueSyllableAnalysis(UiRequest, Option<u64>),
     Barrier(mpsc::Sender<()>),
+    /// 一批音节分析算完的结果，只能在 actor 上提交。
+    SyllableAnalysisBatch(Box<SyllableAnalysisBatchCompletion>),
     /// 只唤醒 actor 回到循环顶部，不携带命令、不推进任何票据。
     ///
     /// 【为什么需要它】`request_reload` 要"立刻"被看到，但它不是用户编辑。
@@ -276,12 +278,6 @@ enum Job {
     /// 永远追不上的位置（见 `request_reload` 的说明）。专用唤醒把"叫醒"与
     /// "记账"彻底分开。
     Wake,
-    /// 慢车道算完的结果，只能在 actor 上提交。
-    ///
-    /// 【为什么载荷里带请求身份】分析是异步的，提交时的时间线可能已经换过
-    /// Clip/Take/源。actor 必须在提交前用同一份身份复核，过期结果直接丢弃；
-    /// 身份记录也负责“同一 Clip/Take 只跑一次”的去重，以及每个请求只回执一次。
-    SyllableAnalysis(Box<SyllableAnalysisCompletion>),
     Close,
 }
 
@@ -314,15 +310,48 @@ impl Clone for SyllableAnalysisRequest {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct SyllableAnalysisCompletion {
     pub request: SyllableAnalysisRequest,
     pub result: Result<Value, String>,
+}
+
+/// A finished batch on its way back to the actor. The slow-lane worker only
+/// computes; every state mutation (flight removal, take write, block view,
+/// response) happens on the actor thread.
+pub(crate) struct SyllableAnalysisBatchCompletion {
+    pub id: u64,
+    pub sink: UiSink,
+    pub batched: bool,
+    pub slots: Vec<SyllableBatchSlot>,
+    pub results: Vec<Result<Value, String>>,
 }
 
 /// One in-flight analysis per Clip/Take; duplicate requests share its sink.
 struct SyllableAnalysisWaiter {
     id: u64,
     sink: UiSink,
+    /// True when the waiter is one slot of a batch command. Batch waiters are
+    /// answered **once** with a results array after every slot is settled;
+    /// single waiters keep the historical one-response-per-clip shape.
+    batch: bool,
+}
+
+/// One slot of a batch analysis request, in the caller's original order.
+///
+/// 【为什么用槽位而不是两个数组】批量的回执必须与请求同序：前端把结果按
+/// clipId 合并，乱序不会丢数据，但“已经是最新分析”的 Clip 不经过慢车道，
+/// 它们与真正计算的 Clip 必须共享同一份顺序来源。槽位把“立即结果 / 待计算 /
+/// 重复请求”三种状态写在类型里，提交时只按顺序走一遍。
+pub(crate) enum SyllableBatchSlot {
+    /// Already current; no slow-lane work is needed.
+    Immediate(serde_json::Value),
+    /// Frozen request that will run on the syllable slow lane.
+    Request(Box<SyllableAnalysisRequest>),
+    /// The same command id is already waiting on an in-flight analysis. This
+    /// only happens for a duplicated batch invocation; report it per clip
+    /// instead of leaving that promise unanswered.
+    AlreadyRunning { clip_id: String },
 }
 
 struct SyllableAnalysisFlight {
@@ -930,7 +959,12 @@ pub struct EditorSession {
     /// `pending` 持续为真的起点；不 pending 时为 `None`（诊断用）。
     pending_since: Mutex<Option<Instant>>,
     /// 本段 pending 是否已经报过 —— 每段只报一次，避免把诊断变成刷屏。
-    pending_reported: AtomicBool,
+    /// 已经报告到第几档（0=未报，1=3s，2=10s，3=60s）。
+    ///
+    /// 【为什么是档位而不是布尔】"pending 3 秒"与"pending 60 秒"是两件事：
+    /// 前者可能是正常往返，后者才是卡住。布尔只能报一次，于是最需要看的那一档
+    /// 永远不会出现。
+    pending_report_stage: std::sync::atomic::AtomicU8,
     render_task: Mutex<Option<RenderTask>>,
     /// 本次渲染的进度（0..1）；`f64::NAN` = 当前没有可报告的进度。
     ///

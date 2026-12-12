@@ -239,9 +239,7 @@ export const SilenceDetectionDialog: React.FC<{
                                         setAnalyzing(true);
                                         setRetryFailed(false);
                                         try {
-                                            for (const id of ids) {
-                                                await timelineApi.analyzeClipSyllables(id);
-                                            }
+                                            await timelineApi.analyzeClipSyllablesBatch(ids);
                                             setRetryToken((value) => value + 1);
                                         } catch {
                                             // 失败要落在界面上：吞掉异常只会有一个

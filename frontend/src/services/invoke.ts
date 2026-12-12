@@ -355,8 +355,14 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
 
         case "analyze_clip_formants":
         case "get_clip_syllable_spans":
-        case "analyze_clip_syllables":
             return { clipId: args[0] };
+
+        // 批量音节分析：数组 = 一次 IPC 收下整批；字符串保留为单条兼容入口。
+        case "analyze_clip_syllables":
+            return Array.isArray(args[0]) ? { clipIds: args[0] } : { clipId: args[0] };
+
+        case "cancel_clip_syllable_analysis":
+            return {};
 
         case "get_param_block_view":
             return { rootTrackId: args[0] };

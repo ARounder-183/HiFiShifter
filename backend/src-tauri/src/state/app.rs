@@ -260,6 +260,10 @@ impl AppState {
         let revision = self.next_payload_revision();
         let mut payload = tl.to_payload();
         payload.revision = Some(revision);
+        payload.params_revision = Some(
+            self.param_curve_revision
+                .load(std::sync::atomic::Ordering::Acquire),
+        );
         payload
     }
 
@@ -275,6 +279,10 @@ impl AppState {
         let revision = self.next_payload_revision();
         let mut payload = tl.to_payload_scoped(clip_ids);
         payload.revision = Some(revision);
+        payload.params_revision = Some(
+            self.param_curve_revision
+                .load(std::sync::atomic::Ordering::Acquire),
+        );
         payload
     }
     /// 领取下一个载荷版本号（全仓唯一自增点）。
@@ -296,6 +304,10 @@ impl AppState {
         let revision = self.next_payload_revision();
         let mut payload = tl.to_payload_lite();
         payload.revision = Some(revision);
+        payload.params_revision = Some(
+            self.param_curve_revision
+                .load(std::sync::atomic::Ordering::Acquire),
+        );
         payload
     }
 
