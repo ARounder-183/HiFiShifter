@@ -199,7 +199,13 @@ export const paramsApi = {
                 source_window_sec?: [number, number];
                 midi_curve: number[];
                 frame_period_ms: number;
+                /** 生成这条曲线时的几何指纹（与推送通道同一个算法）；旧后端没有。 */
+                geometry_key?: number;
+                /** 推送序号（会话内单调）；旧后端没有。 */
+                emit_seq?: number;
             }>;
+            /** 这次请求里没能给出曲线的 clip（不存在 / 还没算完 / 超出预算）。 */
+            missing?: string[];
         }>("get_clip_pitch_data", clipIds),
 
     getStaticParam: (trackId: string, param: string) =>

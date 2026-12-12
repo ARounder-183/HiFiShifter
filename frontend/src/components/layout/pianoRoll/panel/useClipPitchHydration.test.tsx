@@ -208,6 +208,98 @@ describe("useClipPitchHydration", () => {
         expect(getClipPitchData.mock.calls[1]![0]).toEqual(["b"]);
     });
 
+    it("旧窗口的回包被丢弃，重试后新窗口的回包被接受", async () => {
+        const base = { id: "b", sourceEndSec: 1, playbackRate: 1 };
+        // 第一次回包描述的是**旧**窗口 [0, 1)；当前几何已经是 [0.5, 1)。
+        getClipPitchData.mockResolvedValueOnce({
+            ok: true,
+            payloads: [
+                {
+                    clip_id: "b",
+                    curve_start_sec: 0,
+                    source_window_sec: [0, 1],
+                    midi_curve: [60, 61],
+                    frame_period_ms: 5,
+                },
+            ],
+        });
+        getClipPitchData.mockResolvedValueOnce({
+            ok: true,
+            payloads: [
+                {
+                    clip_id: "b",
+                    curve_start_sec: 0,
+                    source_window_sec: [0.5, 1],
+                    midi_curve: [62, 63],
+                    frame_period_ms: 5,
+                },
+            ],
+        });
+        act(() =>
+            root.render(
+                <Probe
+                    editParam="pitch"
+                    show
+                    clips={[{ ...base, startSec: 0, lengthSec: 0.5, sourceStartSec: 0.5 }]}
+                    curves={{}}
+                />,
+            ),
+        );
+        await flush();
+        expect(getClipPitchData).toHaveBeenCalledTimes(1);
+        expect(dispatched, "旧窗口的回包不得写入 session").toHaveLength(0);
+
+        // 退避到点之后重试一次，这一份与当前窗口一致 ⇒ 接受。
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 320));
+            await Promise.resolve();
+        });
+        await flush();
+        expect(getClipPitchData).toHaveBeenCalledTimes(2);
+        expect(dispatched).toHaveLength(1);
+        expect(dispatched[0]).toMatchObject({
+            type: "session/setClipPitchData",
+            payload: { clipId: "b", sourceWindowSec: [0.5, 1], midiCurve: [62, 63] },
+        });
+    });
+
+    it("后端说 missing 时按退避重试，取到之后不再请求", async () => {
+        const base = { id: "b", sourceEndSec: 1, playbackRate: 1 };
+        getClipPitchData.mockResolvedValueOnce({ ok: true, payloads: [], missing: ["b"] });
+        getClipPitchData.mockResolvedValueOnce({
+            ok: true,
+            payloads: [
+                {
+                    clip_id: "b",
+                    curve_start_sec: 0,
+                    source_window_sec: [0, 1],
+                    midi_curve: [60],
+                    frame_period_ms: 5,
+                },
+            ],
+            missing: [],
+        });
+        act(() =>
+            root.render(
+                <Probe
+                    editParam="pitch"
+                    show
+                    clips={[{ ...base, startSec: 0, lengthSec: 1, sourceStartSec: 0 }]}
+                    curves={{}}
+                />,
+            ),
+        );
+        await flush();
+        expect(getClipPitchData).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 320));
+            await Promise.resolve();
+        });
+        await flush();
+        expect(getClipPitchData).toHaveBeenCalledTimes(2);
+        expect(dispatched).toHaveLength(1);
+    });
+
     it("非 pitch 参数或关闭参考线时不发请求", async () => {
         act(() =>
             root.render(

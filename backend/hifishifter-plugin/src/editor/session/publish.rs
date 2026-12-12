@@ -335,6 +335,14 @@ impl EditorSession {
             self.ui_presentation_version
                 .store(presentation, Ordering::Release);
         }
+        // 【几何变了就必须重发参考曲线】这条增量路径此前**从不**调用
+        // `emit_clip_pitch_data_if_changed`：只有整份重载（`ensure_loaded`）会发。
+        // 于是移动（源窗口不变）看起来正常，而拉伸 / 裁剪 / 分割（源窗口变了）之后
+        // 旧曲线被前端判 stale，补取又只认"完全没有曲线"，参考线就永久消失。
+        //
+        // 位置必须在 `reconcile_parameter_geometry` / `install_document_params` 之后：
+        // 曲线要从**新几何**的 clip 上构建。
+        self.emit_clip_pitch_data_if_changed();
         self.notify_timeline();
     }
 

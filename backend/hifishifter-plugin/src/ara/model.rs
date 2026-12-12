@@ -1322,10 +1322,8 @@ impl DocumentLifecycle for ModelHandle {
         let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::AraModel);
         self.service_model_thread();
         let now = std::time::Instant::now();
-        let deferred_due = self
-            .deferred_remap
-            .then(|| self.remap_deadline.is_none_or(|at| now >= at))
-            .unwrap_or(false);
+        let deferred_due =
+            self.deferred_remap && self.remap_deadline.is_none_or(|at| now >= at);
         if !self.model_dirty && !deferred_due {
             return false;
         }

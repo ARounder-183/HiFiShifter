@@ -522,6 +522,17 @@ export interface SessionState {
             sourceWindowSec?: [number, number];
             midiCurve: number[];
             framePeriodMs: number;
+            /**
+             * 生成这条曲线时的几何指纹（与后端 `clip_pitch_emit_key` 同一算法）。
+             *
+             * 【为什么需要它】推送通道与补取通道是两条独立链路，晚到的旧回包会覆盖
+             * 新曲线。窗口比对只能判断"这份描述的是不是当前几何"，判断不了"这份比
+             * 手上的旧" —— 两条通道各发一份**同一个**窗口、但内容更旧的曲线时，
+             * 窗口比对会同时接受两者。
+             */
+            geometryKey?: number;
+            /** 推送序号（会话内单调）。旧后端没有该字段。 */
+            emitSeq?: number;
         }
     >;
     clipFormantStatus: Record<string, "ready" | "rebuilding" | "failed">;

@@ -1476,15 +1476,51 @@ const sessionSlice = createSlice({
                 sourceWindowSec?: [number, number];
                 midiCurve: number[];
                 framePeriodMs: number;
+                geometryKey?: number;
+                emitSeq?: number;
             }>,
         ) {
-            const { clipId, curveStartSec, sourceWindowSec, midiCurve, framePeriodMs } =
-                action.payload;
+            const {
+                clipId,
+                curveStartSec,
+                sourceWindowSec,
+                midiCurve,
+                framePeriodMs,
+                geometryKey,
+                emitSeq,
+            } = action.payload;
+            /*
+             * 【晚到的旧载荷必须被丢掉】推送与补取是两条独立通道：一次拉伸会让两条
+             * 通道各回一份曲线，而它们的到达顺序没有任何保证。旧实现无条件写入，
+             * 于是"先到的新曲线被后到的旧曲线覆盖" —— 用户看到的是参考线永久停在
+             * 旧窗口上（overlay 判它 stale，补取又认为"已有曲线"）。
+             *
+             * 判据只用载荷自带的序号与几何指纹，不猜时间：
+             *   * 两份都带 `emitSeq` ⇒ 小的那份是旧的；
+             *   * 序号相同或缺失 ⇒ 比 `geometryKey`（不同 = 不同几何，不可比，接受）；
+             *   * 都没有 ⇒ 保持旧行为（旧后端）。
+             */
+            const current = state.clipPitchCurves[clipId];
+            if (current && emitSeq !== undefined) {
+                const previousSeq = current.emitSeq;
+                if (previousSeq !== undefined && emitSeq < previousSeq) return;
+                if (
+                    previousSeq !== undefined &&
+                    emitSeq === previousSeq &&
+                    geometryKey !== undefined &&
+                    current.geometryKey !== undefined &&
+                    geometryKey !== current.geometryKey
+                ) {
+                    return;
+                }
+            }
             state.clipPitchCurves[clipId] = {
                 curveStartSec,
                 sourceWindowSec,
                 midiCurve,
                 framePeriodMs,
+                geometryKey,
+                emitSeq,
             };
             // 同步触发轨道总体音高线刷新
             state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;

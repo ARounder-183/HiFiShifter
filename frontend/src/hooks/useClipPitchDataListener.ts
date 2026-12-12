@@ -13,6 +13,10 @@ interface ClipPitchDataPayload {
     source_window_sec?: [number, number];
     midi_curve: number[];
     frame_period_ms: number;
+    /** 生成这条曲线时的几何指纹；旧后端没有。 */
+    geometry_key?: number;
+    /** 推送序号（会话内单调）；旧后端没有。 */
+    emit_seq?: number;
 }
 
 /**
@@ -29,6 +33,8 @@ interface ClipPitchDataEvent {
     source_window_sec?: [number, number];
     midi_curve?: number[];
     frame_period_ms?: number;
+    geometry_key?: number;
+    emit_seq?: number;
 }
 
 /**
@@ -63,6 +69,9 @@ export function useClipPitchDataListener(): void {
                                 sourceWindowSec: p.source_window_sec,
                                 midiCurve: p.midi_curve as number[],
                                 framePeriodMs: Number(p.frame_period_ms ?? 5),
+                                // 【序号与指纹一起带上】reducer 用它们丢弃晚到的旧载荷。
+                                geometryKey: p.geometry_key,
+                                emitSeq: p.emit_seq,
                             }),
                         );
                     }

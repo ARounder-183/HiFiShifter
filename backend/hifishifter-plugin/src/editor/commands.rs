@@ -1347,9 +1347,14 @@ fn clip_pitch_data(session: &EditorSession, input: &Value) -> Result<Value, Stri
     let timeline = session.timeline.lock_or_recover();
     let period = timeline.frame_period_ms().max(0.1);
     let mut payloads = Vec::new();
+    // 【为什么要把"没给出来"也告诉前端】补取路径此前只看到"没有这条 clip 的
+    // payload"，无法区分"clip 不存在"与"曲线还没算完"。前者该等几何，后者该
+    // 等分析 —— 两种等待的重试节奏不同，混在一起就只能靠固定超时。
+    let mut missing = Vec::new();
     let mut budget = MAX_FRAMES_TOTAL;
     for clip_id in clip_ids {
         let Some(clip) = timeline.clips.iter().find(|clip| clip.id == clip_id) else {
+            missing.push(clip_id);
             continue;
         };
         /*
@@ -1362,9 +1367,11 @@ fn clip_pitch_data(session: &EditorSession, input: &Value) -> Result<Value, Stri
         let Some(curve) =
             hifishifter_kernel::pitch_clip::build_clip_pitch_curve(&timeline, clip, period)
         else {
+            missing.push(clip_id);
             continue;
         };
         if curve.midi_curve.len() > MAX_FRAMES_PER_CLIP || curve.midi_curve.len() > budget {
+            missing.push(clip_id);
             continue;
         }
         budget -= curve.midi_curve.len();
@@ -1376,7 +1383,7 @@ fn clip_pitch_data(session: &EditorSession, input: &Value) -> Result<Value, Stri
             "frame_period_ms": curve.frame_period_ms,
         }));
     }
-    Ok(json!({"ok": true, "payloads": payloads}))
+    Ok(json!({"ok": true, "payloads": payloads, "missing": missing}))
 }
 
 /// 快速导出**选中片段**：范围取选中片段在工程时间上的并集，其余走同一条路径。

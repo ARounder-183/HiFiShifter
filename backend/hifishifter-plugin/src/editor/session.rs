@@ -752,6 +752,21 @@ impl UiIndex {
     }
 }
 
+/// 一条已经推送出去的参考曲线身份。
+///
+/// 【为什么不能只存指纹】指纹只回答"这条 clip 的几何/内容变了吗"，而前端还需要
+/// 回答"这份载荷比手上的新吗"。序号是**发出顺序**，窗口是**这份载荷描述的是哪一段
+/// 源**；三者缺一，晚到的旧回包就会覆盖新曲线（现场：拉伸后参考线永久 stale）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EmittedClipPitch {
+    /// 曲线指纹（`pitch_clip::clip_pitch_emit_key`）。
+    pub key: u64,
+    /// 推送序号（会话内单调）。
+    pub seq: u64,
+    /// 这条曲线覆盖的源窗口（秒）。
+    pub source_window: [f64; 2],
+}
+
 pub struct EditorSession {
     /// 时间线/参数来源（[`SessionBacking`]）。
     ///
@@ -846,7 +861,12 @@ pub struct EditorSession {
     /// 【为什么按会话存】曲线是"这条 clip 的窗口长什么样"的函数，而窗口属于会话
     /// 自己的时间线（命名空间化的 id）。会话换一份时间线时这张表跟着失效，正是
     /// 想要的语义：新时间线上的每条 clip 都该重新发一次。
-    emitted_clip_pitch: Mutex<HashMap<String, u64>>,
+    emitted_clip_pitch: Mutex<HashMap<String, EmittedClipPitch>>,
+    /// 参考曲线推送的单调序号（会话内唯一）。
+    ///
+    /// 【为什么需要它】插件推送与前端补取是两条独立通道，晚到的旧回包会覆盖新曲线。
+    /// 序号让前端能判断"这一份比手上的旧"，而窗口比对只能判断"这份是不是当前几何"。
+    clip_pitch_emit_seq: AtomicU64,
     syllable_revision: AtomicU64,
     derived_audio_fingerprint: Mutex<Option<u64>>,
     revision_bumps_analysis: AtomicU64,
