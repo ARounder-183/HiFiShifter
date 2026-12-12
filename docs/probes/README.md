@@ -106,6 +106,36 @@ node scripts/checks/verify-reaper-midi-probe.mjs --nonara docs/probes/reaper-hos
 【真机实测补充】REAPER 7.85 把"没有事件"表示成一张恰好 12 字节的表：末尾一条
 `B0 7B 00`（all-notes-off）。它是宿主的复位标记，不是用户内容；产品的读路径会丢掉
 末尾这一条（见 `strip_host_all_notes_off`），所以"清空全部音符"之后插件里仍然是空的。
+## reaper-multi-item-ara.lua
+
+覆盖 2026-12-12 计划 §7.4 的**多 region 插入**读数。REAPER 的 ARA2 实现为每个
+playback region 建一个独立的插件实例：插入一次轨道 FX 就是 N 次实例初始化 + N 次
+prepare，而 `TrackFX_AddByName` 是宿主 UI 线程上的同步调用 —— 插件在里面等多久，
+用户就卡多久。
+
+| 指标 | 判据 |
+| --- | --- |
+| `TrackFX_AddByName` 耗时 | ≤ 1.5 s |
+| 进程 WorkingSet 峰值 | ≤ 1 200 MB |
+| PrivateBytes 峰值 | ≤ 1 500 MB |
+| 线程数 | ≤ 基线宿主 + 8 |
+| `the first snapshot did not finish` | ≤ 52 行 / 10 s |
+| `PANIC` | 0 |
+| 空闲 60 s 的 `mixdown` | ≤ 实例数 × 2 |
+| 空闲 60 s 的日志行数 | ≤ 600 |
+| `render PCM budget exceeded` | 0 |
+
+跑法：打开夹具工程（单轨 + 52 个 item + 全部 item 引用同一份长源）→
+`Actions → Load ReaScript…` → 选本文件 → Run。脚本只写同目录的
+`reaper-multi-item-ara.log`，不关工程、不改工程内容；内存 / 线程 / 句柄要另开一个
+进程外采样器（每 500 ms 记一次）才有读数。
+
+【真机实测】本机（REAPER 7.85、52 item、332 s 立体声源）在修复后：插入 0.073 s、
+WS 峰值 692 MB、Private 峰值 1 039 MB、线程 91（基线宿主 50）、
+`first snapshot did not finish` 0 行、`PANIC` 0、空闲 60 s 的 `mixdown` 51 次、
+空闲稳态日志约 1 行 / 10 s、预算错误 0。线程数仍未落到「基线 + 8」以内 —— 差值是
+16 条准备池线程与 ONNX/DirectML 会话线程，见该计划 §7.4 的复测表。
+
 ## 尚未覆盖
 
 - **离线渲染**（"预览不进入 Render / Save live output"）：需要真实渲染一段音频再
