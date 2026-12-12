@@ -1048,6 +1048,14 @@ pub fn get_clip_pitch_midi_global(clip: &Clip, frame_period_ms: f64) -> Option<V
 /// 【为什么要有这个读法】两个地方需要它，而且都必须与缓存**同一把尺子**：
 /// 分析完成的写入点（`store_clip_pitch_cache`）与现场诊断（"两个视图算出的键到底
 /// 差在哪"）。让它们各自重算一遍，就等于把键的组成写成三份。
+/// 这个键现在在缓存里吗？（诊断读数用：`[pitch:f0-key]` 的 `cached=`）
+pub fn clip_pitch_cache_contains(key: &str) -> bool {
+    global_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains_key(&key.to_owned())
+}
+
 pub fn clip_pitch_cache_key(clip: &Clip, frame_period_ms: f64) -> Option<String> {
     clip_pitch_key(clip, frame_period_ms).map(|key| key.key)
 }

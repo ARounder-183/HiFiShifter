@@ -4070,6 +4070,15 @@ mod clip_pitch_tests {
             clip.source_start_sec = 0.0;
             clip.source_end_sec = 0.1;
             clip.playback_rate = 1.0;
+            // 【内容身份必须独一无二】音高缓存是**进程级**的，而这个夹具的源 id
+            // （`ara://source`）被几十条测试共用。用默认身份种一条缓存，会把
+            // "这份内容已经分析好了"泄漏给所有同源测试 —— 那种失败会随调度顺序
+            // 出现或消失，是最难查的一类。这里给它一个只属于本用例的令牌。
+            clip.set_content_identity(
+                hifishifter_kernel::state::ClipContentIdentity::from_published_token(
+                    "test://clip-pitch-command",
+                ),
+            );
             let snapshot = clip.clone();
             (clip_id, snapshot, timeline.frame_period_ms().max(0.1))
         };

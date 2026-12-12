@@ -1209,6 +1209,29 @@ fn apply_host_pitch_edit(
         // 需要音高合成却没有可用 F0 ⇒ 本次不渲染，等分析补齐后由重渲染补上。
         // 直接带着全 0 的 F0 进声码器会产出静音 / 纯气声，比不渲染更糟。
         if pitch_pending {
+            // 【为什么这条读数是"一次性"的】现场最贵的问题是"两个键不一样"，而
+            // 两个键在日志里从来没有同时出现过。这一行把**键本身**打出来（它现在是
+            // 可读字符串，见 `clip_pitch_key`），于是"为什么读不到"退化成一次
+            // 字符串比较。每个进程最多三条：再多就只是同一件事重复 52 遍。
+            static F0_KEY_READOUTS: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            if F0_KEY_READOUTS.fetch_add(1, std::sync::atomic::Ordering::AcqRel) < 3 {
+                let token = clip
+                    .resolved_content_identity()
+                    .map(|identity| identity.token().to_owned())
+                    .unwrap_or_else(|| "<none>".to_string());
+                let key = crate::pitch_clip::clip_pitch_cache_key(clip, fp)
+                    .unwrap_or_else(|| "<no-key>".to_string());
+                let cached = crate::pitch_clip::clip_pitch_cache_contains(&key);
+                crate::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "ara.render.f0-key",
+                    format_args!(
+                        "[pitch:f0-key] clip={} token={} key={} cached={} fp={}",
+                        clip.id, token, key, cached, fp
+                    ),
+                );
+            }
             crate::log_limiter::emit_limited_key(
                 log::Level::Warn,
                 "ara.render.f0-unavailable",
