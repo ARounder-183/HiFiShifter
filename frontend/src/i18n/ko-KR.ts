@@ -2257,6 +2257,9 @@ export const koKR = {
     ara_host_audio_skipped_title: "표시되지 않는 클립이 있습니다",
     ara_host_audio_skipped_body:
         "호스트가 제공한 {count}개의 클립을 매핑할 수 없어 여기에 표시되지 않습니다(MIDI 또는 길이가 0인 아이템 등)",
+    ara_host_audio_degenerate_title: "소스 범위를 벗어난 클립이 있습니다",
+    ara_host_audio_degenerate_body:
+        "호스트가 반환한 {count}개의 클립이 소스 범위를 벗어나 무음으로 재생됩니다(클립 자체는 유지되며 위치와 이름은 호스트 값을 따릅니다)",
     ara_host_audio_folder_title: "이 플러그인은 트랙 그룹(폴더)에 있습니다",
     ara_host_audio_folder_body:
         "호스트는 ARA 플러그인을 트랙 단위로 관리하며 플러그인이 올라간 트랙의 오디오만 전달합니다. 따라서 그룹 안 하위 트랙의 오디오는 여기서 처리할 수 없습니다. 처리하려는 오디오 트랙마다 HiFiShifter를 추가하세요.",
@@ -2285,6 +2288,7 @@ export const koKR = {
         "호스트가 이 오디오에 대한 접근을 일시적으로 회수했습니다. 플러그인이 자동으로 다시 시도합니다. 계속되면 호스트에서 클립을 다시 활성화하세요.",
     ara_clip_host_take_switched:
         "호스트가 이 항목의 현재 테이크를 바꿨지만 플러그인이 아직 그 오디오를 받지 못했습니다. 호스트에서 실행 취소하거나 한 번 더 편집해 다시 할당되게 하세요",
+    ara_clip_host_unclaimed: "이 아이템에는 아직 ARA 리전이 없습니다. 호스트가 할당하기를 기다리는 중입니다",
 
     // ── 플러그인 호스트의 자동 적용 상태（상태 표시줄 칩）─────────────
     plugin_apply_waiting_host: "호스트 오디오 대기 중",

@@ -2270,6 +2270,9 @@ export const enUS = {
     ara_host_audio_skipped_title: "Some clips are not shown",
     ara_host_audio_skipped_body:
         "{count} clip could not be mapped and is not shown here (for example a MIDI or zero-length item)|{count} clips could not be mapped and are not shown here (for example MIDI or zero-length items)",
+    ara_host_audio_degenerate_title: "Some clips fall outside their source",
+    ara_host_audio_degenerate_body:
+        "{count} clip lies outside its source and plays silence; the clip itself is kept (its position and name still come from the host)|{count} clips lie outside their source and play silence; the clips themselves are kept (their positions and names still come from the host)",
     ara_host_audio_folder_title: "This plug-in is on a track group (folder)",
     ara_host_audio_folder_body:
         "the host manages ARA plug-ins per track and only hands this plug-in the audio on its own track, so audio on the tracks inside the group cannot be processed here. Add a HiFiShifter instance to each audio track you want to process.",
@@ -2298,6 +2301,7 @@ export const enUS = {
         "The host temporarily withdrew access to this audio; the plug-in retries on its own. If it persists, re-activate the clip in the host.",
     ara_clip_host_take_switched:
         "the host switched this item's active take and the plugin has not received its audio yet; undo in the host, or edit once more to make it reassign",
+    ara_clip_host_unclaimed: "this item has no ARA region yet; the plug-in is waiting for the host to assign one",
 
     // ── 插件宿主的自动应用状态（状态栏片）───────────────────────────
     plugin_apply_waiting_host: "Waiting for host audio",

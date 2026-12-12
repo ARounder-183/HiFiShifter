@@ -78,6 +78,14 @@ pub(crate) struct UiTrack {
     #[allow(dead_code)]
     pub change: i32,
     pub target: HostTrackTarget,
+    /// 这一轮枚举里被**跳过**的 item 数（`0` = 完整）。
+    ///
+    /// 【为什么它必须存在】一条 take 读不出来时我们只降级**那一条 item**（I4：不 panic、
+    /// 不整轮失败）。但"少了一条 item 的清单"与"用户真的删了一条 item"在内容比较上
+    /// **同形**：两者都表现为 `items.len()` 少一。把它发布出去，就等于把一次授权抖动
+    /// 说成一次真实删除 —— 装配随之少一条 clip，53 个实例一起重渲，界面上那条片段闪一下。
+    /// 有了这个计数，调用方才能区分"这一轮不完整"与"这一轮真的变了"。
+    pub omitted_items: usize,
 }
 
 impl UiTrack {
@@ -151,6 +159,47 @@ impl UiTake {
             && self.midi.is_some() == other.midi.is_some()
             && self.midi_is_midi == other.midi_is_midi
             && self.degraded == other.degraded
+    }
+}
+
+/// 一次清单作用域枚举的结果：轨道表 + **这一轮是否完整**。
+///
+/// 【为什么把"完整"单独建模】清单是装配的输入之一。一份"少了 N 条"的清单会让装配
+/// 少 N 条 clip、让 `clip_ids` 变一次、让文档代次前进一格 —— 于是 53 个实例各自重渲
+/// 一轮，而用户什么都没做（现场 2026-12-12 18:29–18:30 三次）。I11：`ui_tracks` 的
+/// 每一次替换都必须来自一次**完整**枚举；不完整时保留上一份。
+pub(crate) struct UiScope {
+    pub tracks: Vec<UiTrack>,
+    /// `false` = 作用域内至少有一条轨道 / 一个 item 这一轮没读到。
+    pub complete: bool,
+    /// 第一条不完整的原因（诊断用）。
+    pub reason: Option<String>,
+}
+
+impl UiScope {
+    fn incomplete(reason: String) -> Self {
+        Self {
+            tracks: Vec::new(),
+            complete: false,
+            reason: Some(reason),
+        }
+    }
+
+    /// 由一组轨道汇总出完整性：任何一条轨道有被跳过的 item 都算不完整。
+    fn from_tracks(tracks: Vec<UiTrack>, reason: Option<String>) -> Self {
+        let omitted: usize = tracks.iter().map(|track| track.omitted_items).sum();
+        if omitted == 0 {
+            return Self {
+                tracks,
+                complete: true,
+                reason: None,
+            };
+        }
+        Self {
+            tracks,
+            complete: false,
+            reason: reason.or_else(|| Some(format!("{omitted} item(s) were not readable"))),
+        }
     }
 }
 
@@ -229,7 +278,7 @@ impl NativeHost {
         self: &Arc<Self>,
         authorized: &impl Fn() -> bool,
         adopted: &[String],
-    ) -> Result<Vec<UiTrack>, String> {
+    ) -> Result<UiScope, String> {
         let placement = self.placement();
         if let HostPlacement::TakeFx { item, track, .. } = placement {
             if !self.on_host_thread() {
@@ -238,7 +287,7 @@ impl NativeHost {
             let project = self.project(authorized)?;
             let track =
                 self.ui_track_at(project, track as *mut c_void, None, Some(item), authorized)?;
-            return Ok(vec![track]);
+            return Ok(UiScope::from_tracks(vec![track], None));
         }
         self.ui_folder_tracks(authorized, adopted)
     }
@@ -260,7 +309,7 @@ impl NativeHost {
         self: &Arc<Self>,
         authorized: &impl Fn() -> bool,
         adopted: &[String],
-    ) -> Result<Vec<UiTrack>, String> {
+    ) -> Result<UiScope, String> {
         // 宿主调用必须在宿主线程上执行；不在就投递过去并原地等它完成（见 `host::marshal`）。
         if std::thread::current().id() != self.thread {
             return self.on_host(|| self.ui_folder_tracks(authorized, adopted))?;
@@ -275,10 +324,18 @@ impl NativeHost {
                 crate::log_line(&format!(
                     "[reaper-folder] track group unavailable ({error}); showing the FX track only"
                 ));
-                return Ok(vec![own]);
+                // 【退回单轨 = 这一轮不完整】"看不到 folder 结构"与"folder 里只有这一条轨"
+                // 是两件事：把前者发布出去会让后代轨道上的 item 集体消失一次（装配随之
+                // 少一批 clip），而用户什么都没做。整轮作废、下一轮再试。
+                return Ok(UiScope::incomplete(format!(
+                    "folder structure unavailable ({error})"
+                )));
             }
         };
         let mut tracks = vec![own];
+        // 【第一处不完整的原因】只要有一条轨道 / 一个 item 这一轮没读到，整轮就不能
+        // 用来替换已发布的清单（I11）。原因只留第一条：诊断要的是"从哪开始坏的"。
+        let mut incomplete: Option<String> = None;
         for node in tree.descendant_nodes(&own_guid) {
             // 父级取自重建出的树，而不是一律挂到 FX 轨上 —— 否则嵌套 folder 会被压平。
             let parent_guid = tree.parent_of(&node.guid).flatten();
@@ -291,10 +348,13 @@ impl NativeHost {
             ) {
                 Ok(track) => tracks.push(track),
                 // 单条后代读不到不该让整组消失；如实记账并继续。
-                Err(error) => crate::log_line(&format!(
-                    "[reaper-folder] descendant {} unavailable: {error}",
-                    node.guid
-                )),
+                Err(error) => {
+                    crate::log_line(&format!(
+                        "[reaper-folder] descendant {} unavailable: {error}",
+                        node.guid
+                    ));
+                    incomplete = Some(format!("descendant {} unavailable: {error}", node.guid));
+                }
             }
         }
         // 自己建出来的轨道：不在 folder 后代里，必须单独补上。
@@ -317,12 +377,16 @@ impl NativeHost {
                 authorized,
             ) {
                 Ok(track) => tracks.push(track),
-                Err(error) => crate::log_line(&format!(
-                    "[reaper-folder] adopted track {guid} unavailable: {error}"
-                )),
+                Err(error) => {
+                    crate::log_line(&format!(
+                        "[reaper-folder] adopted track {guid} unavailable: {error}"
+                    ));
+                    incomplete = incomplete
+                        .or_else(|| Some(format!("adopted track {guid} unavailable: {error}")));
+                }
             }
         }
-        Ok(tracks)
+        Ok(UiScope::from_tracks(tracks, incomplete))
     }
 
     /// 本实例能看到的最下方宿主轨道的 `IP_TRACKNUMBER`；用作"新轨道插在它之后"的锚点。
@@ -345,6 +409,7 @@ impl NativeHost {
         }
         self.ui_folder_tracks(authorized, adopted)
             .ok()?
+            .tracks
             .iter()
             .map(|track| track.order)
             .max()
@@ -441,6 +506,9 @@ impl NativeHost {
             return Err("UI item inventory budget exceeded".into());
         }
         let mut items = Vec::new();
+        // 【这一轮被跳过的 item 数】见 `UiTrack::omitted_items`：它让调用方能区分
+        // "授权抖动导致少了一条"与"用户真的删了一条"。
+        let mut omitted_items = 0_usize;
         for index in 0..count {
             valid(track, c"MediaTrack*")?;
             let item = checked(authorized, || unsafe { get_item(track, index) })?;
@@ -630,6 +698,7 @@ impl NativeHost {
                          omitted from the UI inventory (host authorization changed mid-enumeration)"
                     ),
                 );
+                omitted_items += 1;
                 continue;
             }
             // 空表已在上面被挡掉：这句是对「结构不变量」的可执行陈述，而不是一条
@@ -638,6 +707,7 @@ impl NativeHost {
             let Some((take_entry, take_pointer)) = takes.get(bound_index) else {
                 // bound_index 只可能来自本表（position 命中）或插入后的下标 0，
                 // 越界即「本轮数据自相矛盾」。跳过而不是 panic —— 同上，I4。
+                omitted_items += 1;
                 continue;
             };
             let g = take_entry.geometry.clone();
@@ -680,6 +750,7 @@ impl NativeHost {
             has_instrument,
             change,
             target,
+            omitted_items,
         })
     }
 }
@@ -1857,4 +1928,71 @@ mod tests {
         );
         document.close();
     }
-}
+
+    /// **没有被任何 region 认领的 item 要说出"没有 region"，而不是别的 item 的故障。**
+    ///
+    /// 【为什么这是诚实性问题】现场（REAPER 52 item）里两条越界 region 的 item 被报成
+    /// `unavailable/source_revoked` —— 那句话在界面上是"宿主暂时收回了样本访问"，
+    /// 而真相是"这一条根本没有 ARA 区域"。两者的处置方向完全相反：一个要等一个 tick，
+    /// 一个要去宿主里做一次编辑。
+    #[test]
+    fn an_unclaimed_item_reports_unclaimed() {
+        let fixture = super::super::MockHost::new();
+        fixture.enable_takes(0);
+        fixture.enable_media();
+        let host = Arc::new(fixture.client());
+        let track = host.ui_track(&|| true).unwrap();
+        let item_id = track.items[0].geometry.item_id.clone();
+        let document = crate::render::document::DocumentSession::new(9881);
+        document
+            .ui_tracks
+            .lock_or_recover()
+            .insert(track.guid.clone(), track);
+        // 【刻意不写 region_items】这正是"这一轮没有任何 region 认领它"的形状。
+        assert!(document.region_items.lock_or_recover().is_empty());
+
+        let mut payload = serde_json::json!({"clips": [
+            {"id": format!("ui-ara-item-{item_id}"), "source_path": null}
+        ]});
+        document.decorate_host_media_locked(&mut payload, "ui-");
+        assert_eq!(
+            payload["clips"][0]["host_media"],
+            "pending",
+            "还在等就是还在等：不得升级成终态"
+        );
+        assert_eq!(
+            payload["clips"][0]["host_media_reason"],
+            "unclaimed",
+            "原因码必须说「没有 region 认领」，而不是借用别人的源故障"
+        );
+        document.close();
+    }
+
+    /// **I11：任何一条轨道有被跳过的 item ⇒ 整轮不完整。**
+    ///
+    /// 【为什么钉聚合而不是逐条】`ui_scope` 的消费者（清单发布、几何绑定）只读这个布尔。
+    /// 聚合规则错了（例如只看最后一条轨道），"少了一条 item"就又会冒充"用户删了一条"。
+    #[test]
+    fn a_scope_with_an_omitted_item_is_incomplete() {
+        let fixture = super::super::MockHost::new();
+        fixture.enable_takes(0);
+        fixture.enable_media();
+        let host = Arc::new(fixture.client());
+        let mut track = host.ui_track(&|| true).unwrap();
+        assert_eq!(track.omitted_items, 0, "前提：完整枚举");
+        let complete = UiScope::from_tracks(vec![track.clone()], None);
+        assert!(complete.complete);
+        assert!(complete.reason.is_none());
+
+        track.omitted_items = 2;
+        let incomplete = UiScope::from_tracks(vec![track], None);
+        assert!(!incomplete.complete, "有被跳过的 item ⇒ 整轮不可用");
+        assert!(
+            incomplete
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains('2')),
+            "原因里必须带上数量：{:?}",
+            incomplete.reason
+        );
+    }}

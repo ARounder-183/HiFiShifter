@@ -76,6 +76,7 @@ impl HostMidiWorkspace {
         // 写漏一个字段，界面就永远停在上一轮）。重建之后所有读者看到的都是这一轮
         // 的事实。
         let tracks = host.ui_scope(authorized, adopted)?;
+        let tracks = tracks.tracks;
         self.targets = targets_for_tracks(&tracks, host.can_write_midi());
         self.tracks = tracks;
         Ok(())

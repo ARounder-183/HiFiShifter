@@ -2589,7 +2589,9 @@ fn a_take_fx_inventory_lists_only_the_bound_take() {
     f.parent_take.set(f.take_at(2) as usize);
     let host = std::sync::Arc::new(f.client());
     assert!(host.resolve_placement(&[], &|| true).is_take_fx());
-    let tracks = host.ui_scope(&|| true, &[]).unwrap();
+    let scope = host.ui_scope(&|| true, &[]).unwrap();
+    assert!(scope.complete, "单条 take 的作用域必须完整枚举");
+    let tracks = scope.tracks;
     assert_eq!(tracks.len(), 1, "take FX 只属于一条轨道");
     assert_eq!(tracks[0].items.len(), 1, "take FX 只列自己那个 item");
     let item = &tracks[0].items[0];

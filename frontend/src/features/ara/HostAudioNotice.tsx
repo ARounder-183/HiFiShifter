@@ -28,6 +28,7 @@ import type { ReactNode } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { HostAudioPayload } from "../../types/api";
 import {
+    needsDegenerateClipsNotice,
     needsFolderTrackNotice,
     needsNotBoundNotice,
     needsSkippedClipsNotice,
@@ -120,6 +121,17 @@ export function HostAudioNotice({
                 ? t("ara_host_audio_restore_body") + ` ${detail}`
                 : t("ara_host_audio_restore_body");
         return <Notice title={t("ara_host_audio_restore_title")} body={body} />;
+    }
+    // 【退化片段排在"跳过"之前】"跳过"是"根本没有这条"，而"退化"是"有这条、但没内容"：
+    // 后者更常见，也更需要解释（用户看得见它、听不到它）。
+    const degenerate = needsDegenerateClipsNotice(status);
+    if (degenerate > 0) {
+        return (
+            <Notice
+                title={t("ara_host_audio_degenerate_title")}
+                body={plural("ara_host_audio_degenerate_body", degenerate)}
+            />
+        );
     }
     const skipped = needsSkippedClipsNotice(status);
     if (skipped > 0) {

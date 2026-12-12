@@ -13,6 +13,7 @@ import {
     needsAudioPlaceholder,
     needsFolderTrackNotice,
     needsRestoreUnresolvedNotice,
+    needsDegenerateClipsNotice,
     needsSkippedClipsNotice,
     needsUnmatchedRegionsNotice,
     parseHostAudio,
@@ -120,6 +121,39 @@ describe("needsSkippedClipsNotice", () => {
         expect(needsSkippedClipsNotice(null)).toBe(0);
         // 0 与"旧后端不带该字段"同义：不把 `skipped_clips: 0` 带进解析结果。
         expect(parseHostAudio({ state: "ready", waiting_clips: 0, skipped_clips: 0 })).toEqual({
+            state: "ready",
+            waiting_clips: 0,
+        });
+    });
+});
+
+/*
+ * 退化片段（I9 的降级）：它们**是显示的**，只是源窗口整条越界 ⇒ 只出静音。
+ * 与"被跳过"是两件事：那些在插件里根本不存在，这些看得见、听不到。
+ */
+describe("needsDegenerateClipsNotice", () => {
+    test("有退化片段时返回数量", () => {
+        expect(
+            needsDegenerateClipsNotice({
+                state: "ready",
+                waiting_clips: 0,
+                degenerate_clips: 2,
+            }),
+        ).toBe(2);
+        expect(
+            parseHostAudio({ state: "ready", waiting_clips: 0, degenerate_clips: 2 })
+                ?.degenerate_clips,
+        ).toBe(2);
+    });
+
+    test("0 或缺省不算需要提示", () => {
+        expect(needsDegenerateClipsNotice({ state: "ready", waiting_clips: 0 })).toBe(0);
+        expect(
+            needsDegenerateClipsNotice({ state: "ready", waiting_clips: 0, degenerate_clips: 0 }),
+        ).toBe(0);
+        expect(needsDegenerateClipsNotice(null)).toBe(0);
+        // 0 与"旧后端不带该字段"同义。
+        expect(parseHostAudio({ state: "ready", waiting_clips: 0, degenerate_clips: 0 })).toEqual({
             state: "ready",
             waiting_clips: 0,
         });

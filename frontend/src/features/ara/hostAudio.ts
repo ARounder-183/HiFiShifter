@@ -36,6 +36,7 @@ export function parseHostAudio(raw: unknown): HostAudioPayload | null {
         state?: unknown;
         waiting_clips?: unknown;
         skipped_clips?: unknown;
+        degenerate_clips?: unknown;
         reason?: unknown;
         restore?: unknown;
     };
@@ -51,6 +52,10 @@ export function parseHostAudio(raw: unknown): HostAudioPayload | null {
     // 仅在 >0 时带上：0 与"旧后端不带该字段"同义，避免给所有消费端多一个无意义的字段。
     if (Number.isFinite(skipped) && skipped > 0) {
         payload.skipped_clips = Math.floor(skipped);
+    }
+    const degenerate = Number(candidate.degenerate_clips);
+    if (Number.isFinite(degenerate) && degenerate > 0) {
+        payload.degenerate_clips = Math.floor(degenerate);
     }
     // 【为什么必须保留 `reason`】它是后端给出的**机器可读**原因码；丢了它，界面只能说
     // "等待宿主音频"这一句话，而这句话同时覆盖"可等"与"用法错了"两种处置相反的处境。
@@ -74,6 +79,19 @@ export function parseHostAudio(raw: unknown): HostAudioPayload | null {
 export function needsSkippedClipsNotice(status: HostAudioPayload | null): number {
     const skipped = status?.skipped_clips ?? 0;
     return Number.isFinite(skipped) && skipped > 0 ? Math.floor(skipped) : 0;
+}
+
+/**
+ * 有多少片段落在自己素材之外、因此只出静音（I9 的降级）。
+ *
+ * 【为什么值得单独一条提示】这些片段**看得见**（有名字、有几何、能拖），只是没有
+ * 声音 —— 那与"渲染失败 / 插件坏了"在界面上完全同形，而真相是"映射层已经判定它
+ * 没有可读素材"（素材被替换、宿主折算误差、浮点尾差）。用户能做的只有一件事：
+ * 回宿主里核对那一条 item 的源窗口。
+ */
+export function needsDegenerateClipsNotice(status: HostAudioPayload | null): number {
+    const degenerate = status?.degenerate_clips ?? 0;
+    return Number.isFinite(degenerate) && degenerate > 0 ? Math.floor(degenerate) : 0;
 }
 
 /**

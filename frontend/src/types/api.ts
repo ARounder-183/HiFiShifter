@@ -345,6 +345,13 @@ export interface HostAudioPayload {
      */
     skipped_clips?: number;
     /**
+     * 落在自己素材之外、因此**只出静音**的片段数（I9 的降级）。
+     *
+     * 【为什么必须报】这些片段**是显示的**（有名字、有几何、能拖），只是没有内容 ——
+     * 与"渲染失败"在界面上完全同形。缺省 = 旧后端不带该字段（视为 0）。
+     */
+    degenerate_clips?: number;
+    /**
      * 真故障档（`region_rejected` / `source_read_failed`）的真因；其余档不带。
      *
      * 缺省 = 旧后端或正常中间态（视为无真因）。

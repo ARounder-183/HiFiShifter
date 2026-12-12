@@ -2212,6 +2212,9 @@ export const zhTW = {
     ara_host_audio_skipped_title: "有片段未顯示",
     ara_host_audio_skipped_body:
         "宿主提供了 {count} 個此外掛無法對應的片段（例如 MIDI 或零長度 Item），它們不會出現在這裡",
+    ara_host_audio_degenerate_title: "有片段落在素材之外",
+    ara_host_audio_degenerate_body:
+        "宿主給出的 {count} 個片段落在素材範圍之外，它們會保持靜音（片段本身仍然保留，位置與名稱以宿主為準）",
     ara_host_audio_folder_title: "此外掛掛在軌道組（folder）上",
     ara_host_audio_folder_body:
         "宿主按軌道管理 ARA 外掛，只會把外掛所在那條軌道上的音訊交給它，因此組內子軌的音訊無法在這裡處理。請為每條需要處理的音訊軌道各新增一個 HiFiShifter。",
@@ -2239,6 +2242,7 @@ export const zhTW = {
         "宿主暫時收回了這段音訊的存取權限，外掛會自動重試；若持續出現，請在宿主裡重新啟用該片段。",
     ara_clip_host_take_switched:
         "宿主換了這一條的目前 Take，外掛還沒拿到它的音訊；在宿主裡復原，或再編輯一下讓它重新分配",
+    ara_clip_host_unclaimed: "這個 Item 還沒有對應的 ARA 區域，此外掛正在等待宿主分配",
 
     // ── 外掛宿主的自動套用狀態（狀態列片）───────────────────────────
     plugin_apply_waiting_host: "等待宿主音訊",

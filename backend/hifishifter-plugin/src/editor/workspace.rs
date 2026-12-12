@@ -1845,15 +1845,22 @@ impl DocumentSession {
                     ("midi_ready", None, false)
                 } else if has_source {
                     ("ready", None, false)
-                } else if source_by_item
-                    .get(&item_id)
-                    .is_some_and(|source| failed_sources.contains(source))
+                } else if claimed.contains(&item_id)
+                    && source_by_item
+                        .get(&item_id)
+                        .is_some_and(|source| failed_sources.contains(source))
                 {
                     // 源已授权、读取却失败：这不是"在途"，立刻报真因，不启动计时。
+                    //
+                    // 【为什么要求 `claimed`】"这条的源读不出来"只有在**这条有源身份**时才
+                    // 是一句真话。没有被任何 region 认领的 item 根本没有源，而
+                    // `source_by_item` / `source_states` 里记的是**同一个源上别的 item** 的
+                    // 事实 —— 拿它给这一条定性，就是把别人的故障贴到它头上。
                     ("unavailable", Some("source_read_failed"), false)
-                } else if source_by_item
-                    .get(&item_id)
-                    .is_some_and(|source| revoked_sources.contains(source))
+                } else if claimed.contains(&item_id)
+                    && source_by_item
+                        .get(&item_id)
+                        .is_some_and(|source| revoked_sources.contains(source))
                 {
                     // 【T8："暂时被收回"必须与"还在分配 region"分开】两者的处置**相反**：
                     // 这一条要做的是"等一个 tick，插件自己会重读"，后者要做的是"去宿主里
@@ -1863,6 +1870,22 @@ impl DocumentSession {
                     ("unavailable", Some("source_revoked"), false)
                 } else if folder_parent && !claimed.contains(&item_id) {
                     ("unavailable", Some("folder_parent"), false)
+                } else if !claimed.contains(&item_id) {
+                    // 【"没有 region 认领它"要排在 folder 父轨之后、take 切换之前】
+                    // 排在 folder 父轨之后：那一态更具体（"这个实例永远拿不到组内音频"是
+                    // 用法问题，处置是改轨道布局），而 unclaimed 只说"这一轮没有 region"。
+                    // 排在 take 切换之前：换 take 是**已认领**的 item 才可能有的形状。
+                    //
+                    // 【现场为什么被报错】REAPER 52 item 里两条越界 region 的 item 被报成
+                    // `unavailable/source_revoked`，而真相是"没有 region 认领它" —— 两者
+                    // 的处置方向完全相反（一个要等一个 tick，一个要去宿主里做一次编辑）。
+                    // 现在原因码说了实话；同时上面两条源状态分支都要求 `claimed`，所以
+                    // 别人的故障再也不可能贴到这一条身上。
+                    //
+                    // 状态仍是 `pending`（它确实在等），只是原因码精确了。
+                    let since = *pending_since.entry(item_id.clone()).or_insert(now);
+                    clip["wait_seconds"] = serde_json::json!(now.duration_since(since).as_secs());
+                    ("pending", Some("unclaimed"), true)
                 } else if authorized_by_item.get(&item_id).is_some_and(|authorized| {
                     // 【为什么这一条**保留**终态】它是**可证明**的事实，不是计时器的产物：
                     // 我们手里同时有"授权那一刻的 take GUID"与"宿主现在报的 take GUID"，
@@ -2413,10 +2436,20 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
             "facts": self.media_facts.lock_or_recover().len(),
             "renderers": self.renderer_owners().len(),
         });
+        // 【退化片段：在、但静音】I9 之后越界的 region 不再消失，它产出一条源窗口为空的
+        // clip —— 用户看到一条"有名字、没声音"的片段。没有这个读数时，那件事与
+        // "渲染失败"在界面上完全同形。语言无关地报数量，文案由前端 catalog 本地化。
+        let degenerate = self
+            .region_rows
+            .lock_or_recover()
+            .iter()
+            .filter(|row| row.degenerate)
+            .count();
         payload["host_audio"] = serde_json::json!({
             "state": state.as_str(),
             "waiting_clips": waiting,
             "skipped_clips": skipped,
+            "degenerate_clips": degenerate,
             "debug": debug,
             // 只在真故障档带上真因：`awaiting_regions` 是正常的中间态，
             // 给它挂一个 null 只会让前端多一条要处理的分支。

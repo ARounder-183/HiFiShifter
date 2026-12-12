@@ -2208,6 +2208,9 @@ export const zhCN = {
     ara_host_audio_skipped_title: "有片段未显示",
     ara_host_audio_skipped_body:
         "宿主提供了 {count} 个本插件无法映射的片段（例如 MIDI 或零长度 Item），它们不会出现在这里",
+    ara_host_audio_degenerate_title: "有片段落在素材之外",
+    ara_host_audio_degenerate_body:
+        "宿主给出的 {count} 个片段落在素材范围之外，它们会保持静音（片段本身仍然保留，位置与名称以宿主为准）",
     ara_host_audio_folder_title: "本插件挂在轨道组（folder）上",
     ara_host_audio_folder_body:
         "宿主按轨道管理 ARA 插件，只会把插件所在那条轨道上的音频交给它，因此组内子轨的音频无法在这里处理。请为每条需要处理的音频轨道各添加一个 HiFiShifter。",
@@ -2235,6 +2238,7 @@ export const zhCN = {
         "宿主暂时收回了这段音频的访问权限，插件会自动重试；若持续出现，请在宿主里重新激活该片段。",
     ara_clip_host_take_switched:
         "宿主换了这一条的当前 Take，插件还没拿到它的音频；在宿主里撤销，或再编辑一下让它重新分配",
+    ara_clip_host_unclaimed: "这个 Item 还没有对应的 ARA 区域，插件正在等待宿主分配",
 
     // ── 插件宿主的自动应用状态（状态栏片）───────────────────────────
     plugin_apply_waiting_host: "等待宿主音频",

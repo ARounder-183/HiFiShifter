@@ -912,8 +912,19 @@ impl ExtensionOwner {
         // item；轨道 FX 仍返回"本轨 + folder 后代 + 自己建的"。此前这里无条件扫 folder，
         // take FX 于是可能按几何匹配绑到**同位置的兄弟 item** 上（folder 里两条轨同一
         // 时间点各放一条很常见），后续移动/切分/淡变全部写到别的 item。
-        let candidates = host
-            .ui_scope(&authorized, &stamp.document.adopted_track_ids())?
+        let scope = host.ui_scope(&authorized, &stamp.document.adopted_track_ids())?;
+        // 【不完整的候选集不许拿来绑定】少一条 item 会让某个 region 匹配不到（或被
+        // 匹配到同位置的兄弟 item 上），而绑定结果随后会被写回宿主。这里按"暂缓"处理：
+        // 报一个可重试的错误，下一轮（100 ms 内）再枚举。
+        if !scope.complete {
+            return Err(format!(
+                "host geometry enumeration was incomplete: {}",
+                scope.reason.as_deref().unwrap_or("unknown reason")
+            )
+            .into());
+        }
+        let candidates = scope
+            .tracks
             .into_iter()
             .flat_map(|track| track.items.into_iter().map(|item| item.geometry))
             .collect::<Vec<_>>();
@@ -1554,6 +1565,8 @@ impl ExtensionOwner {
         // 诊断计数：多少 item 认领到了 region（没认领的只能是无源占位）。
         let mut item_count = 0usize;
         let mut claimed_items = 0usize;
+        // 【整轮作废的唯一出口】见下面枚举循环里的说明（I11）。
+        let mut aborted: Option<String> = None;
         // 本实例所在轨道的 `I_FOLDERDEPTH`；读不出来保持 `None`（见 `HostAudioState`）。
         let mut fx_folder_depth: Option<i32> = None;
         for owner in stamp.document.renderer_owners() {
@@ -1590,9 +1603,21 @@ impl ExtensionOwner {
             let adopted = stamp.document.adopted_track_ids();
             // 【位置必须在枚举之前求值】清单作用域与能力位都按放置位置派生；
             // 位置是"这一轮宿主对象是谁"的唯一来源，读旧值会让 take 实例去枚举整轨。
-            let Ok(own_tracks) = host.ui_scope(&own_allowed, &adopted) else {
+            let Ok(scope) = host.ui_scope(&own_allowed, &adopted) else {
                 continue;
             };
+            // 【I11：不完整的枚举整轮作废】一条 take 读不出来只降级**那一条 item**（I4），
+            // 但"少了一条 item 的清单"与"用户真的删了一条"在内容比较上同形。发布前者
+            // 就等于把一次授权抖动说成一次真实删除：装配少一条 clip ⇒ `clip_ids` 变 ⇒
+            // 文档代次前进 ⇒ 53 个实例全部重渲一轮，界面上那条片段闪一下。
+            //
+            // 现在整轮丢弃：不发布 `ui_tracks`、不推进几何代次、不动装配，只留一行读数并
+            // 把采样时刻清掉（下一次 tick 立刻重试，不必等令牌变化）。
+            if !scope.complete {
+                aborted = Some(scope.reason.unwrap_or_else(|| "unknown reason".to_owned()));
+                break;
+            }
+            let own_tracks = scope.tracks;
             for mut track in own_tracks {
                 if !seen.insert(track.guid.clone()) {
                     continue;
@@ -1700,6 +1725,31 @@ impl ExtensionOwner {
                     }
                 }
             }
+        }
+        // 【I11：不完整的枚举整轮作废】一条 take 读不出来只降级**那一条 item**（I4），
+        // 但"少了一条 item 的清单"与"用户真的删了一条"在内容比较上同形。发布前者就等于
+        // 把一次授权抖动说成一次真实删除：装配少一条 clip ⇒ `clip_ids` 变 ⇒ 文档代次
+        // 前进 ⇒ 53 个实例全部重渲一轮，界面上那条片段闪一下（现场 18:29:39 / 18:30:06 /
+        // 18:30:20 三次）。
+        //
+        // 现在整轮丢弃：不发布 `ui_tracks`、不推进几何代次、不动装配。`inventory_incomplete`
+        // 保持真（"这一轮没读完"是事实），采样时刻清掉让下一次 tick 立刻重试 —— 不必等
+        // 宿主令牌变化（它可能根本不变）。
+        if let Some(reason) = aborted {
+            stamp
+                .document
+                .inventory_incomplete
+                .store(true, Ordering::Release);
+            *stamp.document.ui_inventory_sampled_at.lock_or_recover() = None;
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.inventory.aborted",
+                format_args!(
+                    "[ara] the host inventory enumeration was incomplete ({reason}); the previously \
+                     published inventory is kept instead of replacing it with a partial one"
+                ),
+            );
+            return;
         }
         // 分类只用可核实的事实（见 `classify_host_audio`）。folder 结构读不出来时
         // `None` ⇒ 退化成"等待中"，绝不给出一个可能指错方向的 folder 提示。

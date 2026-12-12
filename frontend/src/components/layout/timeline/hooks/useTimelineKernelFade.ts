@@ -290,7 +290,13 @@ export function useTimelineKernelFade({
             if (text === null) {
                 switch (hostMediaState(clip, isPluginMode())) {
                     case "pending":
-                        text = t("ara_clip_syncing_host_audio");
+                        // 【原因码优先】"还在等"与"为什么在等"是两件事：没有被任何 ARA
+                        // 区域认领的 item 等的是**宿主下一次分配**，而通用文案只会让人以为
+                        // 插件在忙。`unclaimed` 是唯一能让用户知道"去宿主里编辑一下"的读数。
+                        text =
+                            hostMediaReason(clip) === "unclaimed"
+                                ? t("ara_clip_host_unclaimed")
+                                : t("ara_clip_syncing_host_audio");
                         break;
                     case "source_missing":
                         // 独立 App 没有宿主可等：没有媒体源就是媒体源缺失。
