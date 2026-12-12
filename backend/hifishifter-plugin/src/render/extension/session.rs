@@ -360,7 +360,13 @@ impl ExtensionOwner {
     }
     pub(crate) fn local_preparation_state(&self) -> (bool, Option<String>) {
         match self.preparation() {
-            Some(worker) => worker.state(),
+            // 【把在途声明也算进忙闲】`wake_prepare` 从置位到真正 `request` 之间有
+            // 一个很短的窗口，池化后执行器也可能刚把任务取走；只读邮箱会把这段
+            // 报成"空闲"。UI 与离线等待据此判断"还要不要等"，必须保守。
+            Some(worker) => {
+                let (busy, error) = worker.state();
+                (busy || self.prepare_inflight.load(Ordering::Acquire), error)
+            }
             None => (false, None),
         }
     }

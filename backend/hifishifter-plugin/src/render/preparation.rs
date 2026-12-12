@@ -52,6 +52,20 @@ struct Executor {
     ready: Mutex<VecDeque<Arc<State>>>,
     signal: Condvar,
     threads: Mutex<usize>,
+    /// 这个执行器允许的线程上界（生产默认 8；测试可放大以验证回收）。
+    max_threads: usize,
+    /// 测试用：让本地执行器的线程退出（进程级执行器从不置位）。
+    closed: AtomicBool,
+    /// 空闲多久之后把**超出基础值**的线程收回去。
+    ///
+    /// 【为什么需要回收】插入 52 个实例时 `ensure_started` 会把线程从基础值涨到
+    /// 积压深度（上限 `MAX_POOL_THREADS`）；积压过去之后如果线程不退出，
+    /// 进程会永久留下 8 条 `hfs-host-prepare`。线程数应当跟随**当前积压**，而不是
+    /// 历史峰值。
+    ///
+    /// 【为什么不是立刻回收】一次编辑会连续来几拍通知；立刻回收会让下一拍重新
+    /// spawn，线程创建/销毁本身成为新的抖动源。2 s 覆盖一次导入的尾波。
+    retire_after: std::time::Duration,
 }
 
 impl Executor {
@@ -60,7 +74,17 @@ impl Executor {
             ready: Mutex::new(VecDeque::new()),
             signal: Condvar::new(),
             threads: Mutex::new(0),
+            max_threads: Self::MAX_POOL_THREADS,
+            closed: AtomicBool::new(false),
+            retire_after: std::time::Duration::from_secs(2),
         }
+    }
+
+    /// 测试用：让这个本地执行器的线程退出。进程级单例从不调用它。
+    #[cfg(test)]
+    fn stop(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.signal.notify_all();
     }
 
     /// 语义：**线程数由宿主无关的常量决定**（`HFS_RENDER_CONCURRENCY` 或核数的一半，
@@ -71,7 +95,7 @@ impl Executor {
             .ok()
             .and_then(|raw| raw.trim().parse::<usize>().ok())
         {
-            return value.clamp(1, 16);
+            return value.clamp(1, Self::MAX_POOL_THREADS);
         }
         let cores = std::thread::available_parallelism().map_or(2, |value| value.get());
         (cores / 2).clamp(1, 4)
@@ -82,17 +106,15 @@ impl Executor {
     /// 【为什么需要上限】池太小会被**一条坏作业**饿死：任何一次卡在宿主调用里的
     /// 准备任务都会占住一条线程，而其余 mailbox 只能在队列里等。实测形状是
     /// 「52 个实例、4 条线程、其中一个作业在等宿主 5 秒」⇒ 其余 51 个实例的准备全部
-    /// 延后。上界 16 让「积压很深」时自动加线程，又保持「线程数不随实例数线性增长」。
-    const MAX_POOL_THREADS: usize = 16;
+    /// 延后。上界 8 让「积压很深」时自动加线程，又保持「线程数不随实例数线性增长」。
+    const MAX_POOL_THREADS: usize = 8;
 
     /// 惰性起线程：第一次有人 `request` 才真正 spawn（空会话一条都不起）。
     ///
     /// 【`backlog` 是这一拍预计的并发深度】线程数取 max(基础值, backlog)，夹在
     /// `MAX_POOL_THREADS` 以内 —— 空闲时仍然只有基础值那几条。
     fn ensure_started(self: &Arc<Self>, backlog: usize) {
-        let desired = Self::desired_threads()
-            .max(backlog)
-            .min(Self::MAX_POOL_THREADS);
+        let desired = Self::desired_threads().max(backlog).min(self.max_threads);
         let mut started = self.threads.lock_or_recover();
         while *started < desired {
             let executor = Arc::clone(self);
@@ -122,17 +144,39 @@ impl Executor {
 
     fn run(&self) {
         loop {
+            if self.closed.load(Ordering::Acquire) {
+                return;
+            }
             let state = {
                 let mut ready = self.ready.lock_or_recover();
-                while ready.is_empty() {
-                    ready = self.signal.wait(ready).unwrap();
-                }
-                match ready.pop_front() {
-                    Some(state) => state,
-                    None => continue,
+                loop {
+                    if self.closed.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if let Some(state) = ready.pop_front() {
+                        break state;
+                    }
+                    // 【持有 ready 锁等待超时】回收线程与入队必须用同一把锁判定
+                    // "队列空不空"；否则刚决定退出、下一拍任务恰好入队，就会出现
+                    // "有任务、没有线程"的永久停摆。
+                    let (next, timeout) =
+                        self.signal.wait_timeout(ready, self.retire_after).unwrap();
+                    ready = next;
+                    if !timeout.timed_out() || !ready.is_empty() {
+                        continue;
+                    }
+                    // 只回收超出基础值的部分：基础池永远保留，空闲会话不付线程成本，
+                    // 但下一次 request 不必从零开始。
+                    let base = Self::desired_threads();
+                    let mut threads = self.threads.lock_or_recover();
+                    if *threads > base {
+                        *threads -= 1;
+                        return;
+                    }
                 }
             };
-            state.queued.store(false, Ordering::Release);
+            // 【先取任务，再清 queued】反过来的话，`state()`/`wait_idle_until`
+            // 会在这个窗口里看到"没有 queued、也没有 active"——恰好是它要防的假空闲。
             let taken = {
                 let mut mailbox = state.mailbox.lock_or_recover();
                 if mailbox.closed {
@@ -145,6 +189,7 @@ impl Executor {
                     })
                 }
             };
+            state.queued.store(false, Ordering::Release);
             let Some((job, cancel)) = taken else {
                 continue;
             };
@@ -274,10 +319,17 @@ impl PreparationQueue {
     }
 
     /// 状态查询只读小邮箱，不能把失败当作已经准备成功。
+    ///
+    /// 【为什么必须把 `queued` 算进来】池化之后，`request()` 先把任务放进执行器的
+    /// 就绪队列，执行器线程还没把它取进邮箱时，`pending`/`active` 都是空。只读那两个
+    /// 字段会让调用方看到"空闲"——离线等待会提前返回、测试会在快照发布前断言。
+    /// 这个位与 `pending` 一样是"本邮箱还有活"的证据。
     pub fn state(&self) -> (bool, Option<String>) {
         let mailbox = self.state.mailbox.lock_or_recover();
         (
-            mailbox.pending.is_some() || mailbox.active.is_some(),
+            mailbox.pending.is_some()
+                || mailbox.active.is_some()
+                || self.state.queued.load(Ordering::Acquire),
             mailbox.error.clone(),
         )
     }
@@ -290,7 +342,10 @@ impl PreparationQueue {
     /// actor已核对代次并成功发布全部PCM时，空闲邮箱不能继续报告之前失败的错误。
     pub fn acknowledge_idle_success(&self) {
         let mut mailbox = self.state.mailbox.lock_or_recover();
-        if mailbox.pending.is_none() && mailbox.active.is_none() {
+        if mailbox.pending.is_none()
+            && mailbox.active.is_none()
+            && !self.state.queued.load(Ordering::Acquire)
+        {
             mailbox.error = None;
         }
     }
@@ -304,7 +359,10 @@ impl PreparationQueue {
             if mailbox.closed {
                 return Err("host preparation closed".into());
             }
-            if mailbox.pending.is_none() && mailbox.active.is_none() {
+            if mailbox.pending.is_none()
+                && mailbox.active.is_none()
+                && !self.state.queued.load(Ordering::Acquire)
+            {
                 return mailbox.error.clone().map_or(Ok(()), Err);
             }
             let remaining = deadline
@@ -517,6 +575,57 @@ mod tests {
         started.recv_timeout(Duration::from_secs(3)).unwrap();
         queue.close();
         assert!(!queue.state().0);
+    }
+
+    /// **不变量：空闲之后，线程数回落到基础池，而不是停在历史峰值。**
+    ///
+    /// 【为什么必须钉这条】插入 52 个实例会把池从基础值涨到测试上界；如果线程不退，
+    /// 一次导入之后进程永久多背这些栈。这个用例直接构造一个本地执行器（不碰
+    /// 进程级单例），把回收窗口缩到 20 ms，然后断言线程数确实降回基础值。
+    #[test]
+    fn idle_workers_retire_to_the_base_pool() {
+        let mut executor = Executor::new();
+        executor.retire_after = std::time::Duration::from_millis(20);
+        // 生产上界（8）高于基础池（4）；这里再放大，专门验证"超出基础值的那部分会退出"。
+        executor.max_threads = Executor::desired_threads() + 12;
+        let executor = Arc::new(executor);
+        let base = Executor::desired_threads();
+        let (done, finished) = mpsc::channel();
+        let mut states = Vec::new();
+        for index in 0..(base + 12) {
+            let done = done.clone();
+            let state = Arc::new(State {
+                mailbox: Mutex::new(Mailbox {
+                    pending: Some(Box::new(move |_| {
+                        done.send(index).unwrap();
+                        Ok(())
+                    })),
+                    ..Mailbox::default()
+                }),
+                wake: Condvar::new(),
+                queued: AtomicBool::new(false),
+            });
+            executor.enqueue(Arc::clone(&state));
+            states.push(state);
+        }
+        for _ in 0..(base + 12) {
+            finished.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let threads = *executor.threads.lock_or_recover();
+            if threads <= base {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "空闲回收没有发生：{threads} 条线程，基础池 {base}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // 让 states 活到执行器退出判定之后，避免提前释放队列。
+        drop(states);
+        executor.stop();
     }
 
     /// **不变量：同一个邮箱最多一条线程在跑，且池化模板不会为每个队列起一条线程。**
