@@ -236,6 +236,13 @@ pub struct EditorLink {
     binding: Mutex<Binding>,
     handler2: Mutex<usize>,
     dirty: std::sync::atomic::AtomicBool,
+    /// 已经为这条链路记过一次"setDirty 成功"的证据。
+    ///
+    /// 【为什么需要】`flush_dirty` 挂在 20 ms 的宿主节拍上：工程一脏，它会连续调用
+    /// 几十次 `setDirty`。每次成功都写一行 Info 等于把日志变成节拍器（现场"每秒
+    /// 50 行 `setDirty result=0`"）。而"这条链路到底能不能标脏工程"仍然是必须能
+    /// 回答的问题 —— 所以每次视图只留**第一行**成功证据，失败则按限流报警。
+    dirty_logged: std::sync::atomic::AtomicBool,
     /// 直连链路自己持有的租约；VST3 由组件侧持有（`vst3.rs` 的 `route`）。
     ///
     /// 【为什么必须由链路持有】`RouteLease::new` 只把令牌登记进进程表，条目是 `Weak`；
@@ -305,10 +312,15 @@ impl EditorLink {
             let mut current = self.handler2.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *current, next)
         };
-        crate::log_line(&format!(
-            "[undo] IComponentHandler2 available={}",
-            next != 0
-        ));
+        // 【只在变化时记一行】REAPER 有 53 个实例，每个实例在宿主设置 handler 时
+        // 都会走这里；稳态下把同一句 `available=false` 重复 53 遍不回答任何问题，
+        // 而它**变化**的那一刻（宿主换掉 handler / 撤销引用）才是需要被看见的事实。
+        if old != next {
+            crate::log_line(&format!(
+                "[undo] IComponentHandler2 available={}",
+                next != 0
+            ));
+        }
         release_handler(old);
         Ok(())
     }
@@ -327,9 +339,18 @@ impl EditorLink {
         let pointer = pointer as *mut c_void;
         let vtbl = unsafe { &*(*(pointer as *const *const Handler2Vtbl)) };
         let result = unsafe { (vtbl.set_dirty)(pointer, 1) };
-        crate::log_line(&format!(
-            "[undo] IComponentHandler2::setDirty result={result}"
-        ));
+        // 【成功只留第一行】见 `dirty_logged` 的说明：这条路径在工程变脏期间每 20 ms
+        // 走一次，逐次记账等于把日志变成节拍器。失败必须留下证据，而且要限流 ——
+        // 一次失败的 `setDirty` 意味着"用户改完工程、关窗口时宿主不会提示保存"。
+        if result != K_RESULT_OK {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "undo.set-dirty",
+                format_args!("[undo] IComponentHandler2::setDirty failed: result={result}"),
+            );
+        } else if !self.dirty_logged.swap(true, Ordering::AcqRel) {
+            crate::log_line("[undo] IComponentHandler2::setDirty ok (first flush for this view)");
+        }
     }
     /// PID与令牌都匹配真实本地组件才绑定；宿主代理传递消息但不能替代归属证据。
     pub fn bind(&self, pid: i64, token: &str) -> Result<(), String> {
