@@ -1291,28 +1291,50 @@ pub(super) fn export_host_take_pitch(
             plans.push((clip, points));
         }
     }
+    // 【整批只 arrange 一次】`UpdateItem` 会同步回调全部 ARA 实例，`UpdateArrange`
+    // 更贵（整条时间轴重排）。旧实现对每条 clip 各调一次这两个 API：52 条自动写入
+    // = 52 轮全量回调，宿主播放位置因此冻结 4311 ms。现在：
+    //   * 只改了包络（包络对象已存在）⇒ **一次 `UpdateItem` 都不调**；
+    //   * 真的动了 Item 结构 ⇒ 每条一次 `UpdateItem`；
+    //   * 整批结束时 `UpdateArrange` 一次。
+    let mut item_updates = 0usize;
+    let mut envelope_only = 0usize;
+    let mut arrange_target: Option<&crate::host::reaper::HostClipTarget> = None;
     for (clip, points) in plans {
         // 目标在收集阶段已经解析过（并校验过 GUID）；这里**复用**同一份，不再重新查
         // 一次 —— 两次解析之间的时间窗里，片段完全可能被宿主删掉或换掉 take，而
         // 写错对象的表现是"另一个片段的音高变了"。
         let target = &clip.target;
-        target.write_take_pitch_points(&points, &|| true)?;
+        let outcome = target.write_take_pitch_points(&points, &|| true)?;
+        let mut changed_item = outcome.changed_item;
         // 「需重置 Item 音高偏移」：`D_PITCH` 与包络会叠加，而这条命令的语义是让
         // 包络成为 REAPER 侧唯一的音高来源；它的值在导入方向已经折进 `pitch_edit`。
         // 【为 0 时不写】自动档会在每次编辑后跑一遍，而"写一次 0"没有任何效果却要过一次
         // 宿主 API；这一句只是省掉那次空写，语义与无条件写入逐字相同。
         if clip.static_semitones.abs() > 1e-6 {
             target.set_take(c"D_PITCH", 0., &|| true)?;
+            changed_item = true;
         }
-        target.update(&|| true)?;
-        points_written += points.len();
+        if changed_item {
+            target.update_item_only(&|| true)?;
+            item_updates += 1;
+        } else {
+            envelope_only += 1;
+        }
+        arrange_target = Some(target);
+        points_written += outcome.points_written;
         converted += 1;
+    }
+    if let Some(target) = arrange_target {
+        target.update_arrange(&|| true)?;
     }
     Ok(json!({
         "ok": true,
         "clips": clip_ids.len(),
         "clipsConverted": converted,
         "pointsWritten": points_written,
+        "envelopeOnly": envelope_only,
+        "itemUpdates": item_updates,
         "unresolved": unresolved,
     }))
 }

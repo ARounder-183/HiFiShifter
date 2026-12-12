@@ -570,7 +570,23 @@ struct Loaded {
 const AUTO_PITCH_WRITE_QUIET: Duration = Duration::from_millis(400);
 
 /// 单轮最多发多少条片段（见 [`EditorSession::service_auto_pitch_write`] 的批次说明）。
-const AUTO_PITCH_WRITE_BATCH: usize = 64;
+///
+/// 【为什么是 8 而不是 64】这一轮之前在**一次心跳里**写完 52 条：每条都要读一次
+/// 宿主 chunk、写一次包络，再 `UpdateItem` + `UpdateArrange` —— 而后者会同步回调
+/// 全部 53 个 ARA 实例。actor 被占住 4.3 s，渲染命令一条都进不来（现场宿主播放
+/// 位置冻结 4311 ms）。
+///
+/// 8 条一片之后，actor 每 100 ms 只被占住一小段，其余时间照常服务渲染与 GUI 命令；
+/// 52 条会在 7 个心跳内收敛完（约 0.7 s），而**用户可感的"卡住"消失了**。
+const AUTO_PITCH_WRITE_BATCH: usize = 8;
+
+/// 两片之间的让路间隔。
+///
+/// 【为什么需要它】心跳本身就是 100 ms 一拍，但 `due` 若被设成"立刻"，下一拍会
+/// 紧接着再来一片。留 50 ms 的空隙让渲染/命令队列真的能插进来 —— 这正是"自动写入
+/// 与渲染并行"的实现方式：不是多线程，而是**把 actor 的占用切碎**。
+const AUTO_PITCH_WRITE_SLICE_GAP: Duration = Duration::from_millis(50);
+
 
 /// 「算不出包络」这个状态的指纹值。
 ///

@@ -499,9 +499,25 @@ impl EditorSession {
                 }
             }
             state.deferred = deferred;
+            // 【下一片不要挤在同一拍】留出让路间隔，渲染与 GUI 命令才有机会插进来。
+            if !state.deferred.is_empty() {
+                state.due = Some(Instant::now() + AUTO_PITCH_WRITE_SLICE_GAP);
+            }
         }
         if written > 0 {
-            log::info!("[pitch] auto-wrote the take pitch envelope of {written} clip(s)");
+            // 【读数】`envelope_only` 是"只改了包络、没有重建 Item"的条数：它是
+            // WP-40 的直接证据（这些条目一次 `UpdateItem` 都没调）。
+            let envelope_only = report
+                .get("envelopeOnly")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let item_updates = report
+                .get("itemUpdates")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            log::info!(
+                "[pitch] auto-wrote the take pitch envelope of {written} clip(s) (envelope_only={envelope_only}, item_updates={item_updates})"
+            );
         }
     }
 

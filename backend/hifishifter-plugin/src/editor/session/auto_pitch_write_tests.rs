@@ -216,6 +216,25 @@ fn a_drag_inside_one_quiet_window_writes_once() {
     editor.close();
 }
 
+/// **一片必须小到"写完之后 actor 还能立刻干别的"。**
+///
+/// 【为什么把它钉成断言】`AUTO_PITCH_WRITE_BATCH` 曾经是 64：52 条片段在一次心跳里
+/// 全部写完，每条都要 `UpdateItem` + `UpdateArrange`（同步回调 53 个 ARA 实例），
+/// actor 被占住 4.3 s，渲染命令一条都进不来。这个数字只增不减地往回改一次，
+/// 用户就会再看到一次"打开自动写入之后插件自己卡住"。
+#[test]
+#[allow(clippy::assertions_on_constants)]
+fn the_auto_write_slice_stays_small_enough_to_keep_the_actor_responsive() {
+    assert!(
+        AUTO_PITCH_WRITE_BATCH <= 8,
+        "单轮条数必须足够小：每多一条就多一轮宿主回调，而 actor 在此期间不能服务渲染"
+    );
+    assert!(
+        AUTO_PITCH_WRITE_SLICE_GAP >= Duration::from_millis(20),
+        "两片之间必须留出让路间隔，否则 8 条一片只是把同一次阻塞切成 8 段"
+    );
+}
+
 /// **非音高参数不武装自动写入。**
 ///
 /// 音量 / 共振峰之类的曲线每次拖动都会写一遍；若它们也武装，用户调一下音量就会在

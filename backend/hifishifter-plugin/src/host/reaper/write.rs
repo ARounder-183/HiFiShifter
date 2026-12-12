@@ -82,6 +82,27 @@ pub(super) fn inventory_target(
     target.verify(authorized)?;
     Ok(target)
 }
+/// 一次 Take 音高写入**到底动了什么**。
+///
+/// 【为什么必须区分】三条写路径的宿主代价差一个数量级：
+///
+///   * 包络对象已存在 ⇒ 只写 `SetEnvelopeStateChunk`，**不需要** `UpdateItem`；
+///   * 借宿主动作新建包络 ⇒ item 结构变了，必须 `UpdateItem`；
+///   * item chunk 逐字节改写 ⇒ 同样必须 `UpdateItem`。
+///
+/// 旧实现三条路径都返回 `Result<(), _>`，调用方只能无条件 `UpdateItem +
+/// UpdateArrange`。而 `UpdateItem` 会同步回调全部 ARA 实例（53 个），52 条自动
+/// 写入就是 52 轮全量回调 —— 现场宿主播放位置因此冻结 4311 ms。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TakePitchWriteOutcome {
+    /// 是否动了 Item 结构（chunk 改写 / 新建包络 / 写 `D_PITCH`）。
+    pub changed_item: bool,
+    /// 是否借宿主动作新建了包络。
+    pub created_envelope: bool,
+    /// 实际写入的断点数。
+    pub points_written: usize,
+}
+
 impl HostClipTarget {
     /// 覆盖本 target 绑定 take 的 MIDI 数据。调用方负责 undo block 与清单刷新。
     pub(crate) fn write_midi_take(
@@ -1088,28 +1109,43 @@ impl HostClipTarget {
         &self,
         points: &[hifishifter_kernel::pitch_bridge::EnvelopePoint],
         authorized: &impl Fn() -> bool,
-    ) -> Result<(), String> {
+    ) -> Result<TakePitchWriteOutcome, String> {
         let take = self.take as *mut c_void;
         if let Some(envelope) = self.host.take_pitch_envelope(take, authorized)? {
-            return self.host.set_envelope_state_chunk(
+            // 【只改包络】包络对象已经存在 ⇒ `SetEnvelopeStateChunk` 就够，
+            // **不需要** `UpdateItem`。后者会让宿主重建 item 并同步回调 ARA，
+            // 而批量写 52 条时那正是"宿主卡住 4 秒"的主要成分。
+            self.host.set_envelope_state_chunk(
                 envelope,
                 &super::take_pitch::block_text(points),
                 authorized,
-            );
+            )?;
+            return Ok(TakePitchWriteOutcome {
+                changed_item: false,
+                created_envelope: false,
+                points_written: points.len(),
+            });
         }
         if points.is_empty() {
             // 没有包络就没有可删的东西：连 item chunk 都不必读。
-            return Ok(());
+            return Ok(TakePitchWriteOutcome::default());
         }
         let created =
             self.host
                 .create_take_pitch_envelope(self.item as *mut c_void, take, authorized);
         match created {
-            Ok(envelope) => self.host.set_envelope_state_chunk(
-                envelope,
-                &super::take_pitch::block_text(points),
-                authorized,
-            ),
+            Ok(envelope) => {
+                self.host.set_envelope_state_chunk(
+                    envelope,
+                    &super::take_pitch::block_text(points),
+                    authorized,
+                )?;
+                Ok(TakePitchWriteOutcome {
+                    changed_item: true,
+                    created_envelope: true,
+                    points_written: points.len(),
+                })
+            }
             Err(action_error) => {
                 let chunk = self.item_state_chunk(authorized).and_then(|chunk| {
                     let rewritten = super::take_pitch::rewrite_take_pitch(
@@ -1118,11 +1154,19 @@ impl HostClipTarget {
                         points,
                     )?;
                     if rewritten == chunk {
-                        return Ok(());
+                        return Ok(false);
                     }
-                    self.set_item_state_chunk(&rewritten, authorized)
+                    self.set_item_state_chunk(&rewritten, authorized)?;
+                    Ok(true)
                 });
-                chunk.map_err(|chunk_error| format!("{action_error}; {chunk_error}"))
+                match chunk {
+                    Ok(changed) => Ok(TakePitchWriteOutcome {
+                        changed_item: changed,
+                        created_envelope: changed,
+                        points_written: points.len(),
+                    }),
+                    Err(chunk_error) => Err(format!("{action_error}; {chunk_error}")),
+                }
             }
         }
     }
@@ -1480,6 +1524,33 @@ impl HostClipTarget {
             (api.1.update)(self.item as *mut c_void)
         })?;
         checked(authorized, || unsafe { (api.1.arrange)() })
+    }
+    /// 只刷新单个 Item，**不**碰 arrange。
+    ///
+    /// 【为什么单独拆出来】`UpdateArrange` 是一次全局重绘：它让宿主重新走一遍
+    /// 时间轴布局，并同步回调每个 ARA 实例。批量写 N 条时逐条调用它是 N 次全量
+    /// 重排；正确做法是"每条 `UpdateItem` 一次、整批 `UpdateArrange` 一次"。
+    pub(crate) fn update_item_only(&self, authorized: &impl Fn() -> bool) -> Result<(), String> {
+        if std::thread::current().id() != self.host.thread {
+            return self.host.on_host(|| self.update_item_only(authorized))?;
+        }
+        self.verify(authorized)?;
+        let _call = crate::host::HostCallGuard::enter("item.update");
+        let api = self.api()?;
+        checked(authorized, || unsafe {
+            (api.1.update)(self.item as *mut c_void)
+        })?;
+        Ok(())
+    }
+    /// 只做一次 arrange 刷新（整批一次，放在全部 `UpdateItem` 之后）。
+    pub(crate) fn update_arrange(&self, authorized: &impl Fn() -> bool) -> Result<(), String> {
+        if std::thread::current().id() != self.host.thread {
+            return self.host.on_host(|| self.update_arrange(authorized))?;
+        }
+        let _call = crate::host::HostCallGuard::enter("arrange.update");
+        let api = self.api()?;
+        checked(authorized, || unsafe { (api.1.arrange)() })?;
+        Ok(())
     }
 }
 
