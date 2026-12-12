@@ -1322,8 +1322,7 @@ impl DocumentLifecycle for ModelHandle {
         let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::AraModel);
         self.service_model_thread();
         let now = std::time::Instant::now();
-        let deferred_due =
-            self.deferred_remap && self.remap_deadline.is_none_or(|at| now >= at);
+        let deferred_due = self.deferred_remap && self.remap_deadline.is_none_or(|at| now >= at);
         if !self.model_dirty && !deferred_due {
             return false;
         }
@@ -3272,7 +3271,9 @@ mod tests {
         );
         // 超过上限之后不再合并：必须真的发布（否则连续编辑会把发布无限推迟）。
         assert!(
-            !model.defer_remap_if_recent(t0 + MODEL_REMAP_MAX_DEFER + std::time::Duration::from_millis(1)),
+            !model.defer_remap_if_recent(
+                t0 + MODEL_REMAP_MAX_DEFER + std::time::Duration::from_millis(1)
+            ),
             "合并必须有上限"
         );
     }

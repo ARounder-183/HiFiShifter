@@ -6946,10 +6946,7 @@ mod presentation_revision_tests {
         assert_eq!(state.due(), Some("model"));
         // single-flight：第二个调用方必须直接返回。
         let lease = state.begin().expect("第一个调用方必须拿到枚举权");
-        assert!(
-            state.begin().is_none(),
-            "同一文档同一时刻只允许一次枚举"
-        );
+        assert!(state.begin().is_none(), "同一文档同一时刻只允许一次枚举");
         drop(lease);
         // 失败：进入退避，期间 due() 必须为 None（否则就是现场那条自激）。
         let mut lease = state.begin().expect("失败之后仍可重新取得枚举权");

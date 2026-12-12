@@ -1261,15 +1261,10 @@ impl EditorSession {
             let fp = timeline.frame_period_ms();
             let mut previous = self.emitted_clip_pitch.lock_or_recover();
             let mut seq = self.clip_pitch_emit_seq.load(Ordering::Acquire);
-            let (payloads, next, misses) = plan_clip_pitch_emit(
-                &timeline,
-                &previous,
-                fp,
-                &mut seq,
-                |clip| {
+            let (payloads, next, misses) =
+                plan_clip_pitch_emit(&timeline, &previous, fp, &mut seq, |clip| {
                     hifishifter_kernel::pitch_clip::build_clip_pitch_curve(&timeline, clip, fp)
-                },
-            );
+                });
             self.clip_pitch_emit_seq.store(seq, Ordering::Release);
             *previous = next;
             (payloads, misses)
@@ -1524,11 +1519,7 @@ impl EditorSession {
     }
 }
 /// 这一轮要推送的参考曲线：(曲线, 几何指纹, 推送序号)。
-type ClipPitchPayload = (
-    hifishifter_kernel::pitch_clip::ClipPitchCurve,
-    u64,
-    u64,
-);
+type ClipPitchPayload = (hifishifter_kernel::pitch_clip::ClipPitchCurve, u64, u64);
 
 /// 规划一次 `clip_pitch_data` 推送。
 ///
@@ -1664,14 +1655,16 @@ mod clip_pitch_emit_tests {
     fn an_unchanged_clip_is_not_rebuilt() {
         let timeline = timeline(vec![clip("a", 0.0, 1.0)]);
         let mut seq = 7u64;
-        let (_, first, _) = plan_clip_pitch_emit(&timeline, &HashMap::new(), 5.0, &mut seq, |clip| {
-            Some(curve(clip))
-        });
+        let (_, first, _) =
+            plan_clip_pitch_emit(&timeline, &HashMap::new(), 5.0, &mut seq, |clip| {
+                Some(curve(clip))
+            });
         let mut built = 0usize;
-        let (payloads, second, _) = plan_clip_pitch_emit(&timeline, &first, 5.0, &mut seq, |clip| {
-            built += 1;
-            Some(curve(clip))
-        });
+        let (payloads, second, _) =
+            plan_clip_pitch_emit(&timeline, &first, 5.0, &mut seq, |clip| {
+                built += 1;
+                Some(curve(clip))
+            });
         assert_eq!(built, 0, "指纹没变就不该再构建一次曲线");
         assert!(payloads.is_empty());
         assert_eq!(second.get("a"), first.get("a"));
@@ -1686,9 +1679,10 @@ mod clip_pitch_emit_tests {
             .collect();
         let before = timeline(clips);
         let mut seq = 0u64;
-        let (_, emitted, _) = plan_clip_pitch_emit(&before, &HashMap::new(), 5.0, &mut seq, |clip| {
-            Some(curve(clip))
-        });
+        let (_, emitted, _) =
+            plan_clip_pitch_emit(&before, &HashMap::new(), 5.0, &mut seq, |clip| {
+                Some(curve(clip))
+            });
         assert_eq!(emitted.len(), 52);
 
         // 只有第 7 条被拉伸。
@@ -1710,11 +1704,15 @@ mod clip_pitch_emit_tests {
     fn emit_sequence_is_monotonic_within_a_round() {
         let timeline = timeline(vec![clip("a", 0.0, 1.0), clip("b", 2.0, 1.0)]);
         let mut seq = 0u64;
-        let (payloads, _, _) = plan_clip_pitch_emit(&timeline, &HashMap::new(), 5.0, &mut seq, |clip| {
-            Some(curve(clip))
-        });
+        let (payloads, _, _) =
+            plan_clip_pitch_emit(&timeline, &HashMap::new(), 5.0, &mut seq, |clip| {
+                Some(curve(clip))
+            });
         assert_eq!(payloads.len(), 2);
-        assert!(payloads[0].2 < payloads[1].2, "同一轮的两条载荷序号必须递增");
+        assert!(
+            payloads[0].2 < payloads[1].2,
+            "同一轮的两条载荷序号必须递增"
+        );
         assert_eq!(seq, 2);
     }
 }

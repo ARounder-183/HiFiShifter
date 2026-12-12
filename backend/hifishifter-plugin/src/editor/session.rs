@@ -587,7 +587,6 @@ const AUTO_PITCH_WRITE_BATCH: usize = 8;
 /// 与渲染并行"的实现方式：不是多线程，而是**把 actor 的占用切碎**。
 const AUTO_PITCH_WRITE_SLICE_GAP: Duration = Duration::from_millis(50);
 
-
 /// 「算不出包络」这个状态的指纹值。
 ///
 /// 【为什么它必须是一个确定的值】分析还没落地的片段每一轮都会被算成"没有包络"；若把它

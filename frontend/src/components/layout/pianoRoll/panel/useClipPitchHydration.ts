@@ -26,7 +26,10 @@ const MAX_ATTEMPTS = 3;
 /** 退避阶梯（毫秒）。第一次失败最快，连续失败拉长，避免形成请求风暴。 */
 const RETRY_DELAYS_MS = [250, 1000, 2000] as const;
 
-function sameWindow(a: readonly [number, number] | undefined, b: readonly [number, number]): boolean {
+function sameWindow(
+    a: readonly [number, number] | undefined,
+    b: readonly [number, number],
+): boolean {
     if (!a) return false;
     return Math.abs(a[0] - b[0]) <= 1e-6 && Math.abs(a[1] - b[1]) <= 1e-6;
 }

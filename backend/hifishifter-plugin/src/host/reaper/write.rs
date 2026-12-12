@@ -277,7 +277,8 @@ impl Drop for HostUndoBlock {
             self.host.queue_undo_end(self.project, self.label.clone());
             return;
         }
-        self.host.end_project_undo(self.project, self.label.as_deref());
+        self.host
+            .end_project_undo(self.project, self.label.as_deref());
     }
 }
 

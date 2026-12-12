@@ -790,7 +790,9 @@ impl ExtensionOwner {
                 if let Err(error) =
                     document.flush_editor_with_budget(std::time::Duration::from_millis(200))
                 {
-                    log::warn!("[ara] flush before save failed: {error}; saving the committed state");
+                    log::warn!(
+                        "[ara] flush before save failed: {error}; saving the committed state"
+                    );
                 }
             }
             let _transaction = document.transaction.lock_or_recover();

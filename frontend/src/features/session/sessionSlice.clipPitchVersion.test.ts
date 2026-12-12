@@ -16,15 +16,18 @@ function base() {
     } as ReturnType<typeof reducer>;
 }
 
-function apply(state: ReturnType<typeof reducer>, payload: {
-    clipId: string;
-    curveStartSec: number;
-    sourceWindowSec?: [number, number];
-    midiCurve: number[];
-    framePeriodMs: number;
-    geometryKey?: number;
-    emitSeq?: number;
-}) {
+function apply(
+    state: ReturnType<typeof reducer>,
+    payload: {
+        clipId: string;
+        curveStartSec: number;
+        sourceWindowSec?: [number, number];
+        midiCurve: number[];
+        framePeriodMs: number;
+        geometryKey?: number;
+        emitSeq?: number;
+    },
+) {
     return reducer(state, setClipPitchData(payload));
 }
 
