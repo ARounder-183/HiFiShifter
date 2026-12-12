@@ -218,6 +218,7 @@ mod fallbacks {
                 pitch_edit_backend_available: None,
                 edit_sentinel: None,
                 dyn_orig_key: None,
+                truncated: false,
             }
         }
     }

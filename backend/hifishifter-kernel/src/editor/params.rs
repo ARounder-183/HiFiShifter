@@ -209,6 +209,7 @@ pub fn get_param_frames(
                 pitch_edit_backend_available: None,
                 edit_sentinel: None,
                 dyn_orig_key: None,
+                truncated: false,
             },
         };
     }
@@ -262,6 +263,7 @@ pub fn get_param_frames(
                     pitch_edit_backend_available: None,
                     edit_sentinel: None,
                     dyn_orig_key: None,
+                    truncated: false,
                 }
             }
         };
@@ -344,6 +346,7 @@ pub fn get_param_frames(
             pitch_edit_backend_available,
             edit_sentinel: None,
             dyn_orig_key: None,
+            truncated: false,
         };
     }
 
@@ -395,9 +398,24 @@ pub fn get_param_frames(
     // 合法请求至多覆盖"整个工程 ± 边缘平滑扩展"，因此在 target 之外加一段
     // 固定余量作为预分配上界：合法窗口与改动前逐帧一致，异常大值被挡住。
     const PARAM_FRAMES_HEADROOM: usize = 1 << 20;
-    let count = (frame_count as usize)
-        .max(1)
-        .min(param_frame_target.saturating_add(PARAM_FRAMES_HEADROOM));
+    let requested = (frame_count as usize).max(1);
+    let count = requested.min(param_frame_target.saturating_add(PARAM_FRAMES_HEADROOM));
+    // 【"被截断"必须自报家门】见 `ParamFramesPayload::truncated`：前端拿到的点数少于它
+    // 要的时，无法区分"服务端截断"与"这段真的没有数据"。
+    let truncated = count < requested;
+    if truncated {
+        // 【为什么必须留痕】截断是"防御畸形 `frame_count`"的上限，正常取数不会命中。
+        // 真命中时它是"这一段参数线为什么画不全"的唯一线索 —— 没有它，前端只能看到
+        // "返回的点比要的少"，而那与"这段真的没有数据"在回包里同形。
+        crate::log_limiter::emit_limited_key(
+            log::Level::Warn,
+            "params.frames-truncated",
+            format_args!(
+                "get_param_frames: requested {requested} frame(s) for param={param} but the \
+                 server cap returned {count}; the caller should shrink the window or raise the stride"
+            ),
+        );
+    }
     let step = (stride.unwrap_or(1).max(1)) as usize;
 
     let mut orig = Vec::with_capacity(count);
@@ -547,6 +565,7 @@ pub fn get_param_frames(
         } else {
             None
         },
+        truncated,
     }
 }
 /// 供插件权威路径复用的 PFB2 编码入口。
@@ -1803,5 +1822,52 @@ mod stride_contract_tests {
             Some(false),
         );
         assert_eq!(payload.orig, vec![0.0, 1.0, 2.0]);
+    }
+
+    /// **请求超过上限时，回包必须自报"被截断"。**
+    ///
+    /// 【为什么这条必须存在】后端有一道上限（一个 u32 满值的 `frame_count` 会让三个输出
+    /// Vec 按它预分配 ≈ 50 GB，分配失败即进程 abort）。但"被截断"与"这段真的没有数据"
+    /// 在回包里长得一模一样：两者都是"返回的点数少于我要的"。没有这个布尔，前端只能把
+    /// 缺的那段当成静音画出来。
+    #[test]
+    fn an_oversized_request_reports_truncation() {
+        let host = host();
+        let payload = get_param_frames(
+            &host,
+            "track".to_string(),
+            "pitch".to_string(),
+            0,
+            u32::MAX,
+            None,
+            Some(false),
+            Some(false),
+        );
+        assert!(payload.ok);
+        assert!(
+            payload.truncated,
+            "请求量超过上限 ⇒ 必须报 truncated（否则前端分不清截断与无数据）"
+        );
+        assert!(
+            payload.orig.len() < u32::MAX as usize,
+            "上限必须真的生效（否则预分配会把内存打爆）"
+        );
+    }
+
+    /// 正常请求不报截断（缺省字段与"未截断"同义）。
+    #[test]
+    fn a_normal_request_is_not_truncated() {
+        let host = host();
+        let payload = get_param_frames(
+            &host,
+            "track".to_string(),
+            "pitch".to_string(),
+            0,
+            4,
+            None,
+            Some(false),
+            Some(false),
+        );
+        assert!(!payload.truncated);
     }
 }

@@ -261,6 +261,33 @@ pub(super) struct PreparedVersion {
     pub(super) keys: Vec<u64>,
 }
 
+impl PreparedVersion {
+    /// 这一轮与上一轮相比，**是哪一个分量**让版本变了。
+    ///
+    /// 【为什么值得一个函数】"又渲染了一轮"回答不了"为什么"：五个分量里 `epoch` 变化
+    /// 是宿主改了渲染事实（正常），`assignment` 变化是分配抖动（可等），而 `model`/`edit`
+    /// 在没有用户操作时反复变化就是自激。把这一个词写进日志，下一次同类报障不必再从
+    /// 8 MiB 里反推（现场只有 `dirty_reason` 一个原子读数）。
+    pub(crate) fn deciding_component<'a>(
+        previous: &'a PreparedVersion,
+        current: &'a PreparedVersion,
+    ) -> &'static str {
+        if previous.model != current.model {
+            "model"
+        } else if previous.edit != current.edit {
+            "edit"
+        } else if previous.epoch != current.epoch {
+            "epoch"
+        } else if previous.assignment != current.assignment {
+            "assignment"
+        } else if previous.keys != current.keys {
+            "keys"
+        } else {
+            "unchanged"
+        }
+    }
+}
+
 /// 同一份 `PreparedVersion` 的重复渲染闸（I8：自激必须可判、可停）。
 ///
 /// 【为什么必须有它】现场那条闭环里，每一轮渲染的输入都"确实变了"（曲线长度 / 内容
@@ -891,5 +918,44 @@ mod tests {
         }
         let later = now + REPEAT_RENDER_WINDOW + Duration::from_millis(1);
         assert!(matches!(gate.observe(&version(3), later), RepeatVerdict::Proceed));
+    }
+
+    /// **版本分量：先变的那个就是"为什么又渲染了"的答案。**
+    ///
+    /// 【为什么要钉顺序】五个分量各自对应一种成因（宿主改内容 / 用户改曲线 / 宿主改渲染
+    /// 事实 / 分配抖动 / region 集合变化）。日志里那一个词必须稳定，否则"上一次是 epoch、
+    /// 这一次是 keys"会被读成两种完全不同的故障。
+    #[test]
+    fn the_deciding_component_names_the_first_difference() {
+        let base = version(5);
+        assert_eq!(PreparedVersion::deciding_component(&base, &base), "unchanged");
+
+        let mut edit = version(5);
+        edit.edit = 6;
+        assert_eq!(PreparedVersion::deciding_component(&base, &edit), "edit");
+
+        let mut model = version(5);
+        model.model = 2;
+        model.edit = 6;
+        assert_eq!(
+            PreparedVersion::deciding_component(&base, &model),
+            "model",
+            "多个分量同时变时，报最先判定的那一个"
+        );
+
+        let mut epoch = version(5);
+        epoch.epoch = 9;
+        assert_eq!(PreparedVersion::deciding_component(&base, &epoch), "epoch");
+
+        let mut assignment = version(5);
+        assignment.assignment = 9;
+        assert_eq!(
+            PreparedVersion::deciding_component(&base, &assignment),
+            "assignment"
+        );
+
+        let mut keys = version(5);
+        keys.keys = vec![8];
+        assert_eq!(PreparedVersion::deciding_component(&base, &keys), "keys");
     }
 }

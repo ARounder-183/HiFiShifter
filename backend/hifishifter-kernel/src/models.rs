@@ -776,6 +776,20 @@ pub struct ParamFramesPayload {
     /// 渲染里，从结构上消除"松手闪一下"。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dyn_orig_key: Option<String>,
+
+    /// 请求的 `frame_count` 被服务端上限**截断**了（返回的采样点比要的少）。
+    ///
+    /// 【为什么要有这个读数】后端必须有一道上限（一个 `u32` 满值的 `frame_count`
+    /// 会让三个输出 Vec 按它预分配 ≈ 50 GB，分配失败即进程 abort）。但"被截断"与
+    /// "这段真的没有数据"在回包里长得一模一样：两者都是"返回的点数少于我要的"。
+    /// 前端据此就知道该缩小窗口 / 放大 stride，而不是把缺的那段当成静音画出来。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+/// `skip_serializing_if` 的谓词：`false` 不打进 JSON（与"旧后端不带该字段"同义）。
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Serialize)]

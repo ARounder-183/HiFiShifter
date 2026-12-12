@@ -649,8 +649,11 @@ pub struct DocumentSession {
     /// **静默消失**：用户看到"我明明有这一段"，界面却什么都没有，也没有任何提示。
     /// 记在这里，载荷给一句"N 个片段未显示（宿主数据无法映射）"，用户至少知道该查什么。
     pub skipped_regions: Mutex<Vec<(usize, String)>>,
-    /// 上一次打印的诊断行（去重用；见 `log_diag_if_changed`）。
-    last_diag: Mutex<Option<String>>,
+    /// 上一次打印的诊断行**与它被打印的时刻**（去重用；见 `log_diag_if_changed`）。
+    ///
+    /// 【为什么带上时刻】只按"变化"去重时，稳态工程一整场日志里一条 diag 都没有 ——
+    /// 而那正是需要它的时候。现在"变化立即打印，否则每 10 s 一条"。
+    last_diag: Mutex<Option<(String, std::time::Instant)>>,
     /// 上一次打印的 `item map` 读数（去重用；见 `log_item_map`）。
     ///
     /// 【为什么与 `last_diag` 分开】两行描述的是两张不同的表（装配的 spans 与身份
@@ -1750,10 +1753,22 @@ mod tests {
         assert!(document.diag_line().contains("authorized=1"));
         // 同样的读数不重复打印。
         document.log_diag_if_changed();
-        let first = document.last_diag.lock_or_recover().clone();
+        let first = document
+            .last_diag
+            .lock_or_recover()
+            .as_ref()
+            .map(|(line, _)| line.clone());
         assert!(first.is_some());
         document.log_diag_if_changed();
-        assert_eq!(document.last_diag.lock_or_recover().clone(), first);
+        // 同一行在 10 s 内不重复打印（时刻也不变）。
+        assert_eq!(
+            document
+                .last_diag
+                .lock_or_recover()
+                .as_ref()
+                .map(|(line, _)| line.clone()),
+            first
+        );
     }
 
     /// **I3-1：解不开的存档也必须原样交回宿主。**
@@ -4531,6 +4546,9 @@ impl DocumentSession {
                         .clone()
                 })
                 .flatten(),
+            // 本入口按调用方给的窗口原样返回（窗口由 `param_block_view` 决定），
+            // 不存在"截断"这回事 —— 显式写 false 而不是留给默认值，读代码时不必去查。
+            truncated: false,
         };
         if binary.unwrap_or(false) {
             let encoded = hifishifter_kernel::editor::params::encode_pfb2(
@@ -6195,12 +6213,18 @@ clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved
     /// 【为什么去重】它在每次收口都会跑（宿主每做一次编辑就一次）。不去重会把日志
     /// 刷成一条恒定的重复行，而那正是"没人看得下去"的原因。
     pub(crate) fn log_diag_if_changed(&self) {
+        // 【为什么还要一条时间闸】只按"变化"去重时，稳态工程一整场日志里**一条 diag 都
+        // 没有** —— 而那正是需要它的时候（"为什么又渲染了"发生在稳态）。反过来只按时间
+        // 打印，一次编辑风暴里会被同一行刷屏。两者取并集：变化立即打印，否则每 10 s 一条。
+        const DIAG_REPEAT: std::time::Duration = std::time::Duration::from_secs(10);
         let line = self.diag_line();
         let mut last = self.last_diag.lock_or_recover();
-        if last.as_deref() == Some(line.as_str()) {
-            return;
+        if let Some((previous, at)) = last.as_ref() {
+            if previous == &line && at.elapsed() < DIAG_REPEAT {
+                return;
+            }
         }
-        *last = Some(line.clone());
+        *last = Some((line.clone(), std::time::Instant::now()));
         log::info!("{line}");
     }
 

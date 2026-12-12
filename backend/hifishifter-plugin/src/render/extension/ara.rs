@@ -965,11 +965,46 @@ impl ExtensionOwner {
                 assignment,
                 keys: keys.clone(),
             };
-            if self.prepared.lock_or_recover().as_ref() == Some(&version)
+            // 【WP-15：一行回答"为什么又渲染了"】版本五分量的读数 + 这一轮是渲染还是
+            // 跳过 + **是哪个分量让版本变了**。没有这一行时，同类报障只能从 8 MiB 日志里
+            // 反推"到底谁在动"（现场只有 `dirty_reason` 一个原子读数，且只在关闭时打印）。
+            let previous = self.prepared.lock_or_recover().clone();
+            let deciding = previous
+                .as_ref()
+                .map_or("first", |previous| {
+                    PreparedVersion::deciding_component(previous, &version)
+                });
+            if previous.as_ref() == Some(&version)
                 && self.snapshots.iter().all(|snapshot| snapshot.is_ready())
             {
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Debug,
+                    "ara.render.version",
+                    format_args!(
+                        "[render] version model={} edit={} epoch={} assignment={} keys={} -> skip \
+                         (deciding={deciding})",
+                        version.model,
+                        version.edit,
+                        version.epoch,
+                        version.assignment,
+                        version.keys.len()
+                    ),
+                );
                 return Ok(());
             }
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Debug,
+                "ara.render.version",
+                format_args!(
+                    "[render] version model={} edit={} epoch={} assignment={} keys={} -> render \
+                     (deciding={deciding})",
+                    version.model,
+                    version.edit,
+                    version.epoch,
+                    version.assignment,
+                    version.keys.len()
+                ),
+            );
             (
                 document.revision.load(Ordering::Acquire),
                 edits.revision,
