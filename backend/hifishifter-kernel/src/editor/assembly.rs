@@ -82,6 +82,14 @@ pub struct RegionRow {
     /// ARA `AudioSource.durationSeconds`；`0` = 未知。
     pub source_duration_sec: f64,
     pub source_channels: i32,
+    /// 这条 region 的源窗口**整条越界**，没有任何可读素材。
+    ///
+    /// 【为什么仍然要产出这一行】I9：任何映射异常都只允许降级一段**音频**，绝不允许
+    /// 让一个**片段**从时间线上消失。退化行保留媒体身份、名称与几何，只把源窗口收成
+    /// 空 —— 渲染侧据此输出静音，界面上是一条"有名字、静音的片段"。
+    /// 此前这类 region 被整条跳过：item 拿不到媒体身份 ⇒ 界面出现一条永远"正在等待
+    /// 宿主完成音频分配"的占位 ⇒ 它进不了 `clip_ids` ⇒ 显示/分析两份投影永久不同。
+    pub degenerate: bool,
 }
 
 /// 一条 take 的宿主读数 —— 与 [TakeGeometry] **逐字段同形**，
@@ -365,6 +373,12 @@ pub fn assemble(items: &[ItemRow], rows: &[RegionRow]) -> Assembly {
 /// 手写字面量意味着每一处默认值都有**两个**来源（serde 与这里），而它们迟早会分叉。
 /// 走同一条反序列化路径，本函数产出的 clip 与"产品加载工程时"的 clip 逐字段同构。
 pub fn clip_for_region(row: &RegionRow) -> Result<Clip, String> {
+    if row.degenerate {
+        log::warn!(
+            "[ara] region {} has no readable source window; the clip is kept and plays silence",
+            row.key
+        );
+    }
     let clip_id = row.clip_id.clone();
     let take_id = format!("{clip_id}-take-1");
     let name = if row.name.trim().is_empty() {
@@ -422,7 +436,16 @@ pub fn clip_for_item(
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| clip_id.clone())
     };
+    // 【退化 region ⇒ 空源窗口】这条 item 的 ARA 源窗口整条越界（素材被替换 / 宿主
+    // 折算误差）：几何与媒体身份照旧，但**音频**必须是静音。空窗口就是"没有可读样本"
+    // 的唯一表达 —— 渲染侧对空窗口输出静音，而不是去读一段不存在的素材。
+    let degenerate_window = media
+        .filter(|row| row.degenerate)
+        .map(|row| (row.source_start_sec, row.source_end_sec));
     let window_of = |take: &TakeRow| -> (f64, f64) {
+        if let Some(window) = degenerate_window {
+            return window;
+        }
         take.geometry
             .forward_source_window()
             .map(|window| (window.start(), window.end()))
@@ -442,6 +465,13 @@ pub fn clip_for_item(
     } else {
         None
     };
+    if degenerate_window.is_some() {
+        log::warn!(
+            "[ara] host item {} maps to a region whose source window is outside the source; \
+             the clip keeps its identity and plays silence",
+            item.guid
+        );
+    }
     let takes: Vec<serde_json::Value> = item
         .takes
         .iter()
@@ -705,6 +735,7 @@ mod tests {
             source_sample_rate: 44_100.0,
             source_duration_sec: 3.0,
             source_channels: 2,
+            degenerate: false,
         }
     }
 
@@ -780,6 +811,54 @@ mod tests {
         assert_eq!(assembly.clips[1].source_path.as_deref(), Some("source-22"));
         assert_eq!(assembly.clips[1].source_start_sec, 0.0);
         assert_eq!(assembly.clips[1].source_end_sec, 3.0);
+    }
+
+    /// **I9：一条越界的 region 只降级一段音频，不让 item 失去媒体身份。**
+    ///
+    /// 【为什么这是回归】越界 region 此前被整条跳过 ⇒ 该 item 拿不到 `media` ⇒
+    /// `clip_for_item` 写出 `source_path = null` ⇒ 界面上一条永远"正在等待宿主完成
+    /// 音频分配"的占位，而且它永远进不了 `clip_ids`（`spans` 只为有 region 的 item 建
+    /// 条目）⇒ 显示/分析两份投影永久不同 ⇒ 自激渲染。
+    ///
+    /// 现在：退化行照常给出媒体身份，源窗口收成空（= 静音），`spans` 照常建条目。
+    #[test]
+    fn a_degenerate_region_keeps_the_item_and_plays_silence() {
+        let item = item(
+            "degenerate-guid",
+            0.0,
+            1.0,
+            vec![take("t1", geometry(0.0, 1.0, Some(1.0), None, false, false))],
+        );
+        let mut degenerate = row(9, 0.0, 1.0);
+        degenerate.degenerate = true;
+        degenerate.source_start_sec = 3.0;
+        degenerate.source_end_sec = 3.0;
+        let assembly = assemble(&[item], &[degenerate]);
+        assert_eq!(assembly.clips.len(), 1, "item 必须仍然产出一条 clip");
+        let clip = &assembly.clips[0];
+        assert_eq!(
+            clip.source_path.as_deref(),
+            Some("source-9"),
+            "媒体身份必须保留（否则界面是一条永远等待的占位）"
+        );
+        assert_eq!(clip.source_start_sec, 3.0);
+        assert_eq!(clip.source_end_sec, 3.0, "空源窗口 ⇒ 渲染输出静音");
+        assert_eq!(clip.length_sec, 1.0, "几何仍然是宿主的事实");
+        assert_eq!(assembly.spans.get(&clip.id).map(Vec::len), Some(1));
+    }
+
+    /// 没有宿主清单时，退化 region 同样产出一条（静音的）clip，而不是消失。
+    #[test]
+    fn an_unmappable_region_no_longer_hides_the_item() {
+        let mut degenerate = row(4, 0.0, 0.5);
+        degenerate.degenerate = true;
+        degenerate.source_start_sec = 0.0;
+        degenerate.source_end_sec = 0.0;
+        let assembly = assemble(&[], &[degenerate]);
+        assert_eq!(assembly.clips.len(), 1);
+        assert_eq!(assembly.clips[0].source_start_sec, 0.0);
+        assert_eq!(assembly.clips[0].source_end_sec, 0.0);
+        assert_eq!(assembly.spans.len(), 1, "clip_ids 必须仍然能反算出它");
     }
 
     /// K2：**clip 条数 == item 条数**。

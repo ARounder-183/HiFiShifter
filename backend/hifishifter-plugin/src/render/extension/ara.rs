@@ -947,7 +947,7 @@ impl ExtensionOwner {
         else {
             return Err("document closed".into());
         };
-        let (model, edit, epoch, assignment, keys, input) = {
+        let (model, edit, epoch, assignment, keys, version, input) = {
             let _transaction = document.transaction.lock_or_recover();
             if !document.ready.load(Ordering::Acquire) {
                 return Ok(());
@@ -976,13 +976,56 @@ impl ExtensionOwner {
                 document.render_epoch.load(Ordering::Acquire),
                 assignment,
                 keys,
+                version,
                 input,
             )
         };
+        // 【I8：同一份版本反复渲染 ⇒ 判自激、停】
+        //
+        // 这一段必须在"真正要渲染"的位置（`prepared` 早退之后）：闸要数的是**渲染**，
+        // 不是"被通知了几次"。触发后直接返回成功 —— 脏位由 worker 清掉，于是"失败 ⇒
+        // 仍有脏 ⇒ 补排 ⇒ 再失败"那条自旋被截断；下一次版本真的变化（用户编辑 / 宿主
+        // 补发输入）时闸自动放行。
+        let now = std::time::Instant::now();
+        let verdict = self.repeat_gate.lock_or_recover().observe(&version, now);
+        if let crate::render::extension::RepeatVerdict::Suppress { count, elapsed } = verdict {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.render.repeat-gate",
+                format_args!(
+                    "[render] the same prepared version rendered {count} times in {} ms without a \
+                     user edit (deciding component: pitch-key); further rounds are suppressed until \
+                     something really changes",
+                    elapsed.as_millis()
+                ),
+            );
+            return Ok(());
+        }
         if let Some(timeline) = input.timeline.as_ref() {
             self.midi_preview.store(std::sync::Arc::new(
                 hifishifter_kernel::midi_preview::MidiPreviewSchedule::from_timeline(timeline),
             ));
+            // 【退化片段的渲染读数】源窗口收成空 = 这一条只出静音（I9 的降级），而它
+            // 在界面上仍然是一条**存在**的片段。没有这条读数时，"某一段没声音"会被
+            // 误判成渲染失败 —— 而事实是映射层已经判定它没有可读素材。
+            let degenerate = timeline
+                .clips
+                .iter()
+                .filter(|clip| {
+                    clip.source_path.is_some()
+                        && (clip.source_end_sec - clip.source_start_sec).abs() <= 1e-9
+                })
+                .count();
+            if degenerate > 0 {
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Debug,
+                    "ara.render.degenerate-region",
+                    format_args!(
+                        "[ara] {degenerate} clip(s) in this round have an empty source window; \
+                         they render silence by design (the region lies outside its source)"
+                    ),
+                );
+            }
         }
         for publisher in &self.snapshots {
             publisher.collect_retired();

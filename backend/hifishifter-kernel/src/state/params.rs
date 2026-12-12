@@ -7,6 +7,69 @@
 
 use super::model::*;
 
+/// `HFS_PITCH_KEY_INVALIDATE_ON_READ=1`：恢复"读参数时比较缓存键"的旧行为。
+///
+/// 【为什么留这个开关】失效点从读路径搬到写路径之后，唯一的失败模式是"某个写者忘了
+/// 调用失效"—— 表现是"改了不生效"。打开这个开关就能立刻区分"写者漏了"与"别的原因"：
+/// 如果打开后问题消失，那就是漏了一处写者。
+fn read_path_key_invalidation_enabled() -> bool {
+    std::env::var("HFS_PITCH_KEY_INVALIDATE_ON_READ")
+        .ok()
+        .is_some_and(|raw| matches!(raw.trim(), "1" | "true" | "TRUE" | "True"))
+}
+
+impl TimelineState {
+    /// 投影变了（clip 集合 / 几何 / 源身份 / 方向 / Loop）⇒ 原线缓存作废。
+    ///
+    /// 【为什么必须在**写者**身上】读路径（GUI 每帧取参数）做失效，等于让"读一次"变成
+    /// "可能重算一次"：任何一次投影不一致都会变成每秒数次的整轨重组装。写者知道自己
+    /// 改了什么，读路径不知道 —— 判据必须放在知道事实的那一侧。
+    ///
+    /// 判据本身仍是**同一份键**（[crate::pitch_analysis::build_root_pitch_key] /
+    /// `build_root_pitch_layout_key`）：写者不必自己描述"我改了什么"，只要问一句
+    /// "现在算出来的键还是我记着的那个吗"。这既不会漏（任何进键的字段变了都会失配），
+    /// 也不会误伤（键没变就不动 —— 键只由参与组装的字段构成，与显示层无关）。
+    ///
+    /// 返回被作废的根数量（读数用）。
+    pub fn invalidate_pitch_caches_for_projection_change(&mut self) -> usize {
+        let roots: Vec<String> = self.params_by_root_track.keys().cloned().collect();
+        let mut invalidated = 0usize;
+        for root in roots {
+            let content = crate::pitch_analysis::build_root_pitch_key(self, &root);
+            let layout = crate::pitch_analysis::build_root_pitch_layout_key(self, &root);
+            let Some(entry) = self.params_by_root_track.get_mut(&root) else {
+                continue;
+            };
+            let stale = entry.pitch_orig_key.as_deref() != Some(content.as_str())
+                || entry.pitch_layout_key.as_deref() != Some(layout.as_str());
+            if !stale {
+                continue;
+            }
+            if entry.pitch_orig_key.is_some() {
+                invalidated += 1;
+            }
+            // 【曲线一律保留】键变了只说明"我们手上的原线可能是旧的"，不说明用户画的
+            // 那条线无效（见 `ensure_params_for_root` 的历史说明）。
+            entry.pitch_orig_key = None;
+            entry.pitch_layout_key = None;
+        }
+        if invalidated > 0 && crate::log_policy::probes_enabled() {
+            // 【为什么带上投影指纹】"哪个根的键变了"回答不了"为什么变"。clip 数与
+            // 前 8 字节哈希能一眼分开"clip 集合变了（52 vs 50）"与"同一条 clip 的
+            // 几何变了"—— 前者是投影不一致，后者是真实编辑。
+            let roots: Vec<String> = self.params_by_root_track.keys().cloned().collect();
+            for root in roots {
+                log::debug!(
+                    "state: [INVALIDATE] root_track={root} projection clips={} fingerprint={:016x}",
+                    crate::pitch_analysis::pitch_source_projection(self, &root).count(),
+                    crate::pitch_analysis::projection_fingerprint(self, &root)
+                );
+            }
+        }
+        invalidated
+    }
+}
+
 impl TimelineState {
     fn linked_param_frame_len(linked_params: &LinkedParamCurvesPayload) -> usize {
         let mut frame_len = linked_params
@@ -666,12 +729,28 @@ impl TimelineState {
         (frames as usize).max(1)
     }
 
+    /// 确保某个根的参数条目存在，并把**存储**长度补齐到当前工程长度。
+    ///
+    /// 【这里**不**再比较缓存键 —— 读路径必须无副作用（I7）】
+    ///
+    /// 此前本函数顺带做"发现键变了就清键 + 打 `[INVALIDATE]`"，而它唯一的调用者是
+    /// 参数取数（GUI 每秒 6 次 × 3 个参数）。于是"读一次参数"变成"可能重算一次"：
+    /// 任何一次投影不一致都会被读放大成每秒数次的整轨重组装 —— 现场 389 条
+    /// `[INVALIDATE]` / 86 s，每条后面跟着 50 条 `[pitch:trim]`。
+    ///
+    /// 失效现在归**写者**（[Self::invalidate_pitch_caches_for_projection_change]，由
+    /// 装配 / 几何 / 源内容这些**知道事实**的路径调用），而"要不要组装"的唯一判据是
+    /// `pitch_analysis::analysis::build_pitch_job`（它本来就比较键与长度）。
+    /// 读路径因此只剩"确保条目存在 + 只增长不截断的 resize"。
     pub fn ensure_params_for_root(&mut self, root_track_id: &str) {
         let fp = self.frame_period_ms();
         let target = self.target_param_frames(fp);
 
-        // Calculate expected cache key to detect when timeline changed
-        let expected_key = crate::pitch_analysis::build_root_pitch_key(self, root_track_id);
+        // 【逃生阀】`HFS_PITCH_KEY_INVALIDATE_ON_READ=1` 恢复旧的读路径比较。
+        // 它只用于"失效点搬家漏了一处 ⇒ 改了不生效"的现场排查：打开后行为与改动前
+        // 逐字相同（代价是自激回来了）。
+        let legacy_expected_key = read_path_key_invalidation_enabled()
+            .then(|| crate::pitch_analysis::build_root_pitch_key(self, root_track_id));
 
         let entry = self
             .params_by_root_track
@@ -696,15 +775,16 @@ impl TimelineState {
         // 现在只把键置 None（下次组装会重算），曲线原样保留：绘制侧按 `pitch_orig_key`
         // 是否为空决定透明度，重分析完成后被**更完整**的值替换。纪律：同一条根的
         // `pitch_edit` 只允许被"更完整"的值替换，不允许被空值替换。
-        let key_changed = entry.pitch_orig_key.as_deref() != Some(&expected_key);
-
-        if key_changed && entry.pitch_orig_key.is_some() {
-            entry.pitch_orig_key = None;
-
-            if crate::log_policy::probes_enabled() {
+        if let Some(expected_key) = legacy_expected_key.as_deref() {
+            let key_changed = entry.pitch_orig_key.as_deref() != Some(expected_key);
+            if key_changed && entry.pitch_orig_key.is_some() {
+                entry.pitch_orig_key = None;
                 log::warn!(
-                    "state: [INVALIDATE] invalidated the original-pitch cache key for root_track={} (key changed, curves preserved, user_modified={})",
-                    root_track_id, entry.pitch_edit_user_modified
+                    "state: [INVALIDATE] invalidated the original-pitch cache key for root_track={} \
+                     (read-path comparison forced by HFS_PITCH_KEY_INVALIDATE_ON_READ, \
+                     curves preserved, user_modified={})",
+                    root_track_id,
+                    entry.pitch_edit_user_modified
                 );
             }
         }
@@ -917,5 +997,107 @@ impl TimelineState {
                 .extra_params
                 .insert("breath_enabled".to_string(), 1.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 一根根轨 + 两条有源的 clip。
+    fn timeline() -> TimelineState {
+        let mut timeline = TimelineState::default();
+        timeline.tracks = serde_json::from_value(serde_json::json!([
+            {"id":"root","name":"root","order":0,"compose_enabled":true,
+             "pitch_analysis_algo":"nsf_hifigan_onnx"}
+        ]))
+        .expect("root track");
+        timeline.clips = serde_json::from_value(serde_json::json!([
+            {"id":"ara-item-a","track_id":"root","name":"a","start_sec":0.0,
+             "length_sec":1.0,"source_path":"C:/hifishifter-tests/params/take.wav",
+             "takes":[{"id":"ta","source_start_sec":0.0,"source_end_sec":1.0}]},
+            {"id":"ara-item-b","track_id":"root","name":"b","start_sec":1.0,
+             "length_sec":1.0,"source_path":"C:/hifishifter-tests/params/take.wav",
+             "takes":[{"id":"tb","source_start_sec":1.0,"source_end_sec":2.0}]}
+        ]))
+        .expect("clips");
+        timeline
+    }
+
+    fn seeded() -> TimelineState {
+        let mut timeline = timeline();
+        timeline.ensure_params_for_root("root");
+        let content = crate::pitch_analysis::build_root_pitch_key(&timeline, "root");
+        let layout = crate::pitch_analysis::build_root_pitch_layout_key(&timeline, "root");
+        let entry = timeline
+            .params_by_root_track
+            .get_mut("root")
+            .expect("root entry");
+        entry.pitch_orig_key = Some(content);
+        entry.pitch_layout_key = Some(layout);
+        entry.pitch_orig = vec![1.0; 16];
+        entry.pitch_edit = vec![2.0; 16];
+        timeline
+    }
+
+    /// **I7：读一次参数不改任何状态。**
+    ///
+    /// 【为什么必须钉】旧实现把"发现键变了就清键 + 打 INVALIDATE"放在
+    /// `ensure_params_for_root` 里，而它的唯一调用者是参数取数（GUI 每秒 6 次 × 3 个
+    /// 参数）。于是任何一次投影不一致都会被**读**放大成每秒数次的整轨重组装 ——
+    /// 现场 389 条 INVALIDATE / 86 s。
+    #[test]
+    fn a_thousand_param_reads_never_invalidate_the_pitch_cache() {
+        let mut timeline = seeded();
+        let before = timeline.params_by_root_track["root"]
+            .pitch_orig_key
+            .clone();
+        assert!(before.is_some(), "前提：键已置位");
+        for _ in 0..1000 {
+            timeline.ensure_params_for_root("root");
+        }
+        let after = &timeline.params_by_root_track["root"];
+        assert_eq!(after.pitch_orig_key, before, "读路径不得清键");
+        // 长度按"当前工程长度"补齐（这是**存储**，不是内容）；内容必须逐值不变。
+        assert_eq!(
+            after.pitch_orig.len(),
+            timeline.target_param_frames(timeline.frame_period_ms())
+        );
+        assert_eq!(&after.pitch_orig[..16], &[1.0_f32; 16][..], "曲线不得被读路径改写");
+        assert_eq!(&after.pitch_edit[..16], &[2.0_f32; 16][..]);
+    }
+
+    /// **写路径失效：变一次、清一次、不重复计。**
+    #[test]
+    fn a_projection_change_invalidates_exactly_once() {
+        let mut timeline = seeded();
+        assert_eq!(
+            timeline.invalidate_pitch_caches_for_projection_change(),
+            0,
+            "投影没变 ⇒ 一个字段都不动"
+        );
+        assert!(timeline.params_by_root_track["root"].pitch_orig_key.is_some());
+
+        // 移动一条 clip：布局键变（内容键不变 —— 移动不该让分析缓存失效）。
+        timeline.clips[0].start_sec += 1.0;
+        assert_eq!(timeline.invalidate_pitch_caches_for_projection_change(), 1);
+        let entry = &timeline.params_by_root_track["root"];
+        assert!(entry.pitch_orig_key.is_none(), "键必须作废");
+        assert!(entry.pitch_layout_key.is_none());
+        assert_eq!(entry.pitch_orig.len(), 16, "曲线是用户数据，必须保留");
+
+        assert_eq!(
+            timeline.invalidate_pitch_caches_for_projection_change(),
+            0,
+            "已经清过 ⇒ 不重复计"
+        );
+    }
+
+    /// 静音改变投影成员 ⇒ 失效（否则"静音了但曲线还在"）。
+    #[test]
+    fn muting_a_clip_invalidates_the_projection() {
+        let mut timeline = seeded();
+        timeline.clips[1].muted = true;
+        assert_eq!(timeline.invalidate_pitch_caches_for_projection_change(), 1);
     }
 }

@@ -40,18 +40,10 @@ pub fn assemble_pitch_orig_from_cache(
     let mut track_clips: std::collections::HashMap<&str, Vec<&crate::state::Clip>> =
         std::collections::HashMap::new();
     let mut has_pitch_adjustment = false;
-    for clip in &tl.clips {
-        let clip_root = tl.resolve_root_track_id(&clip.track_id);
-        if clip_root.as_deref() != Some(root_track_id) {
-            continue;
-        }
-        if clip.muted {
-            continue;
-        }
-        // 普通 MIDI Take 不是音高参考：它没有音频源、也不得覆盖原声。
-        if clip.source_path.is_none() && !clip.has_pitch_source() {
-            continue;
-        }
+    // 【成员判据只有一份】见 [crate::pitch_analysis::pitch_source_projection]：这里此前
+    // 自己写了一份筛选（跳过 muted 与"无源且无音高参考"），而缓存键写的是另一份 ——
+    // 两份投影一分叉，"显示层多一条无源占位"就让键每轮翻转一次（自激渲染的根因）。
+    for clip in crate::pitch_analysis::pitch_source_projection(tl, root_track_id) {
         if clip.has_pitch_source() {
             has_pitch_adjustment = true;
         }

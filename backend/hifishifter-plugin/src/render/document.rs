@@ -1248,6 +1248,7 @@ mod tests {
             source_sample_rate: 48_000.0,
             source_duration_sec: 2.0,
             source_channels: 1,
+            degenerate: false,
         }];
         // ① 没有任何输入变化 ⇒ 一个安全点都不该动它。
         document.flush_pending_assembly();
@@ -1308,6 +1309,7 @@ mod tests {
             source_sample_rate: 48_000.0,
             source_duration_sec: 2.0,
             source_channels: 1,
+            degenerate: false,
         }];
         let mut assembly = Assembly::default();
         assembly.unbound = vec![0];
@@ -2449,6 +2451,16 @@ impl DocumentSession {
                 track.muted = old.muted;
                 track.solo = old.solo;
                 track.parent_id = old.parent_id.clone();
+            }
+            // 【写者：投影变了 ⇒ 原线缓存作废】装配发布是"clip 集合 / 几何 / 源身份 /
+            // 方向 / Loop"这五件事**唯一**的共同出口，所以失效点放在这里。读路径
+            // （`get_param_frames`）因此不再需要比较键（I7）。
+            //
+            // 判据仍是同一份键：`invalidate_pitch_caches_for_projection_change` 只清
+            // "算出来的键与记着的不一致"的那些根，键没变时一个字段都不动 —— 稳态下
+            // 它是一次哈希 + 一次比较，不会让"清单每轮重发"变成"每轮重组装"。
+            if let Some(published) = slot.as_mut() {
+                published.invalidate_pitch_caches_for_projection_change();
             }
             *slot = Some(timeline);
         }

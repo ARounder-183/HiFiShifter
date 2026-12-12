@@ -115,13 +115,9 @@ pub fn assemble_dyn_orig_from_cache_with_gains(
 
     let mut track_clips: std::collections::HashMap<&str, Vec<&crate::state::Clip>> =
         std::collections::HashMap::new();
-    for clip in &tl.clips {
-        if !in_root(&clip.track_id) {
-            continue;
-        }
-        if clip.muted || clip.source_path.is_none() {
-            continue;
-        }
+    // 【成员判据只有一份】见 [crate::pitch_analysis::audible_source_projection]：与音高
+    // 投影同一份"本根 + 未静音"，再收窄到"有源"（电平必须读 PCM）。
+    for clip in crate::pitch_analysis::audible_source_projection(tl, root_track_id) {
         track_clips
             .entry(clip.track_id.as_str())
             .or_default()
@@ -471,20 +467,8 @@ pub fn build_root_dyn_key(
     root_track_id: &str,
     gain_scope: GainScope,
 ) -> String {
-    // 同 assemble_dyn_orig_from_cache：查表代替逐 clip 沿链上行（见那里的说明）。
-    let root_by_track = tl.root_track_map();
-    // 与 resolve_root_track_id 的语义对齐：空 id 恒不属于任何根；未知 id（不在
-    // tracks 表里）视为自己的根。返回 bool 而不是 Option<&str>：map 值与入参的
-    // 生命周期不同源，谓词化免掉统一。
-    let in_root = |track_id: &str| -> bool {
-        if track_id.trim().is_empty() {
-            return false;
-        }
-        match root_by_track.get(track_id) {
-            Some(root) => *root == root_track_id,
-            None => track_id == root_track_id,
-        }
-    };
+    // 【成员由投影决定】成员判据只有一份（见 audible_source_projection）：本函数不再
+    // 自己遍历 clips，也就没有"按根过滤"的第二份实现可以分叉。
     let fp = tl.frame_period_ms().max(0.1);
     let mut hasher = blake3::Hasher::new();
     // 【v3】基线改为**绝对电平**（不归一化）+ 逐帧峰值口径（见文件头）。
@@ -497,12 +481,13 @@ pub fn build_root_dyn_key(
     });
     hasher.update(&crate::pitch_analysis::quantize_u32(fp, 1000.0).to_le_bytes());
 
-    for clip in &tl.clips {
-        if !in_root(&clip.track_id) {
-            continue;
-        }
+    // 【成员判据与组装同一份】见 [crate::pitch_analysis::audible_source_projection]：
+    // 键此前遍历**全部** clip（含静音、含无源占位），而组装只遍历"有源且未静音"的那些。
+    // 于是"显示层多一条无源占位"会让键每轮翻转一次，而基线内容一字未变 —— 与音高那条
+    // 自激（缺陷 L）同一个机理。成员变化（静音开关 / 占位增删）仍然改变键，因为集合本身
+    // 变了；而集合没变时键也不会再被无关的 clip 拖动。
+    for clip in crate::pitch_analysis::audible_source_projection(tl, root_track_id) {
         hasher.update(clip.id.as_bytes());
-        hasher.update(&[u8::from(clip.muted)]);
         hasher.update(&crate::pitch_analysis::quantize_i64(clip.start_sec, 1000.0).to_le_bytes());
         hasher.update(&crate::pitch_analysis::quantize_i64(clip.length_sec, 1000.0).to_le_bytes());
         hasher.update(

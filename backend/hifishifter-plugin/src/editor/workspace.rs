@@ -2387,7 +2387,18 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         // 被跳过的 playback region 数量随宿主读数一起给：只 log 会让 MIDI / 零长度 item
         // 在插件里静默消失（见 `DocumentSession::skipped_regions`）。放在 `host_audio`
         // 里是为了复用前端已有的读数通道，不必新增一条状态链。
-        let skipped = self.skipped_regions.lock_or_recover().len();
+        //
+        // 【"跳过"≠"没显示"】有一条宿主清单时，装配器**为每个 item 产出一条 clip**
+        // （I-2），于是被跳过的 region 所属的 item 仍然看得见（最差是一条静音/零长
+        // 片段）—— 把它算进"未显示"就是在说一句假话。现场（REAPER 52 item）那条
+        // 横幅正是这样说的：它报"2 个片段未能映射、没有显示"，而那 2 条**是显示的**。
+        // 现在只在**没有宿主清单**（ARA-only 后端）时才把跳过算作"未显示"：那种宿主上
+        // 一条被跳过的 region 确实没有任何替代物。
+        let skipped = if self.ui_tracks_guard().is_empty() {
+            self.skipped_regions.lock_or_recover().len()
+        } else {
+            0
+        };
         let reason = match state {
             crate::render::extension::HostAudioState::RegionRejected => rejection_reason,
             crate::render::extension::HostAudioState::RestoreUnresolved => restore_reason,
@@ -4651,6 +4662,7 @@ mod tests {
             source_sample_rate: 48_000.0,
             source_duration_sec: 1.0,
             source_channels: 2,
+            degenerate: false,
         });
         document
             .assembly_spans

@@ -47,15 +47,17 @@ fn import_audio_item_uses_the_display_name_for_the_clip() {
 /// 另一个正在断言“关闭同步”行为的测试就会读到错误的值）。
 static SYNC_EDITS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// **内核不得把"用户数据"标记的音高曲线当陈旧分析结果清掉。**
+/// **内核不得把"用户数据"标记的音高曲线当陈旧分析结果清掉，也不得在读路径上改状态。**
 ///
-/// 【为什么这是独立于图集的重置路径】`build_root_pitch_key` 把每条 clip 的
-/// id / start_sec / length_sec / 播放倍率都喂进哈希 ⇒ 宿主**分割 / 移动 / 拉伸**
-/// 都会改变它 ⇒ `ensure_params_for_root` 会清 `pitch_edit`。插件侧现在把
-/// "权威持有音高曲线"翻译成 `pitch_edit_user_modified`，这条测试钉住内核确实
-/// 尊重这个标记：只清分析缓存，不动用户曲线。
+/// 【契约（I7）】缓存键的失效只发生在**写者**身上
+/// （`invalidate_pitch_caches_for_projection_change`），而 `ensure_params_for_root` 是
+/// **读路径**（GUI 每次取参数都会调）—— 它只补长度、只迁移旧键，不比较、不清键。
+/// 这条测试同时钉住两件事：
+/// 1. 用户曲线（`pitch_edit` / `pitch_orig`）在任何路径下都不得被清空；
+/// 2. "键变了"这件事由写者清、由读者留 —— 反过来的话，一次投影不一致会被读放大成
+///    每秒数次的整轨重组装（现场 389 条 INVALIDATE / 86 s）。
 #[test]
-fn a_changed_root_pitch_key_clears_the_cache_but_keeps_user_marked_curves() {
+fn a_stale_key_survives_a_read_and_the_writer_clears_it() {
     let mut timeline = TimelineState::default();
     timeline.bpm = 120.;
     timeline.params_by_root_track.insert(
@@ -76,25 +78,30 @@ fn a_changed_root_pitch_key_clears_the_cache_but_keeps_user_marked_curves() {
         "用户音高曲线必须保留（数组会被补齐到工程长度，但值不得被清掉）：{:?}",
         &entry.pitch_edit[..entry.pitch_edit.len().min(8)]
     );
-    // 【契约变了：缓存失效 ≠ 用户数据消失】此前这里断言 `pitch_orig` 被清成全 0。
-    // 而"键变了"只说明**我们手上的原线可能是旧的**，不说明用户画的那条线无效：
-    // 键会因为一次素材重发布、一次采样率变化、甚至一次会话重建而变。清空之后
-    // 用户看到的是曲线凭空消失，随后被重新分析的结果覆盖回一条**不一样**的曲线
-    // —— 一次可见的闪烁 + 一次数据丢失。
-    //
-    // 现在只把键置 None（下次组装会重算），曲线原样保留。
     assert!(
         entry.pitch_orig[..4].iter().all(|v| *v == 57.),
         "原线不得被清空（它仍是我们手上最可信的一份）：{:?}",
         &entry.pitch_orig[..entry.pitch_orig.len().min(8)]
     );
-    assert_ne!(
+    // 【读路径无副作用】键仍是那个旧值：`ensure_params_for_root` 不再比较键。
+    assert_eq!(
         entry.pitch_orig_key.as_deref(),
         Some("stale-key"),
-        "旧缓存键必须被换掉，否则重分析不会发生"
+        "读路径不得改键 —— 失效归写者"
+    );
+
+    // 【写者清它】投影算出来的键与记着的那个不符 ⇒ 作废（重分析才会发生）。
+    assert_eq!(timeline.invalidate_pitch_caches_for_projection_change(), 1);
+    let entry = &timeline.params_by_root_track["root"];
+    assert!(
+        entry.pitch_orig_key.is_none(),
+        "写者必须清掉过期键，否则重分析不会发生"
+    );
+    assert!(
+        entry.pitch_orig[..4].iter().all(|v| *v == 57.),
+        "失效 ≠ 用户数据消失"
     );
 }
-
 /// 算法 id 是前后端与工程文件共用的规范字符串：必须与 serde 的 wire 形式
 /// 逐字一致，且能往返解析。
 #[test]

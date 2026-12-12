@@ -33,7 +33,54 @@ impl EditorSession {
                 root.clone()
             };
             if live.contains(&key) {
-                timeline.params_by_root_track.insert(key, entry.clone());
+                // 【键必须与**本投影**算出来的一致（I6）】
+                //
+                // 键是"这份时间线的投影"的函数，不是曲线的属性。文档侧的键是在**另一份
+                // 投影**上算出来的（曾经少几条 clip：认领不到 region 的 item 不在
+                // `clip_ids` 里）。把两份投影的键放进同一个槽位轮流写，就是现场那条
+                // 每秒 4.5 次的 INVALIDATE + 每秒 300 行 [pitch:trim] 的闭环。
+                //
+                // 现在投影只有一份（`pitch_source_projection`），两份键**在结构上**相等；
+                // 这里再逐次核对一遍：相等才保留，不相等就丢弃并留一行读数。于是"两份
+                // 投影又分叉了"这件事从"每轮静默重组装"变成"一条日志 + 门禁闭着等一次
+                // 组装"，而下一次同类回归会在第一次报障时就被指认出来。
+                //
+                // 【为什么不能无条件置空】`pitch_orig_key` 的语义是"**已经组装好**的
+                // 原线是哪一份"。无条件置空会让渲染门禁在两次参数取数之间一直闭着；
+                // 而无条件按本投影写，又会让"还没组装过"被说成"已组装"（`pitch_orig`
+                // 还是全 0，但键说它是最新的）—— 那会让渲染拿一条空原线开工。
+                let mut entry = entry.clone();
+                let local_content =
+                    hifishifter_kernel::pitch_analysis::build_root_pitch_key(timeline, &key);
+                let local_layout =
+                    hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(timeline, &key);
+                match entry.pitch_orig_key.as_deref() {
+                    // 还没组装过：保持"没有"。
+                    None => {}
+                    Some(document_key) if document_key == local_content => {
+                        // 一致：值与本投影算出来的逐字相同，布局键换成当前这一份。
+                        entry.pitch_layout_key = Some(local_layout);
+                    }
+                    Some(document_key) => {
+                        let clips = hifishifter_kernel::pitch_analysis::pitch_source_projection(
+                            timeline, &key,
+                        )
+                        .count();
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Warn,
+                            "ara.projection.key-mismatch",
+                            format_args!(
+                                "[ara] the document and this projection disagree on the original-pitch \
+                                 key for root_track={key} (clips={clips}); the key is dropped so the \
+                                 next round assembles instead of two projections taking turns in the \
+                                 same slot (document={document_key:.12}… local={local_content:.12}…)"
+                            ),
+                        );
+                        entry.pitch_orig_key = None;
+                        entry.pitch_layout_key = None;
+                    }
+                }
+                timeline.params_by_root_track.insert(key, entry);
             }
         }
     }

@@ -1007,14 +1007,19 @@ impl EditorSession {
     /// （`pitch_analysis::analysis::assembly_gate_open`）里，两个视图用同一份事实、
     /// 算出同一个键，因此不再需要这个会造成键漂移的绕过。
     pub(super) fn analysis_timeline(&self) -> TimelineState {
-        let mut timeline = self.timeline.lock_or_recover().clone();
-        if let Some(document) = self.document() {
-            let ids = document.clip_ids.lock_or_recover();
-            timeline.clips.retain(|clip| {
-                ids.values()
-                    .any(|id| format!("{}{id}", self.namespace) == clip.id)
-            });
-        }
+        let timeline = self.timeline.lock_or_recover().clone();
+        // 【不再按 `clip_ids` 过滤 —— 那条过滤正是自激渲染的一半】
+        //
+        // 旧实现只保留"被某条 region 认领"的 clip（`clip_ids` 是 region key → clip id
+        // 的表）。而 `self.timeline` 本身就是**本实例的投影**：它由装配器产出，一条
+        // item 一条 clip —— 认领不到 region 的 item 也在里面（它是一条无源占位）。
+        // 于是两份投影的 clip 数不同（现场：显示 52 / 分析 50），而 `build_root_pitch_key`
+        // 把无源占位也哈希进去 ⇒ 两份键永久不同 ⇒ 同一个 `pitch_orig_key` 槽位被两份
+        // 投影轮流写 ⇒ 每次参数取数都失配 ⇒ 每次失配都整轨重组装 + 排一轮渲染。
+        //
+        // 现在两份投影消费**同一个集合**（"哪些 clip 参与分析"由内核的
+        // `pitch_source_projection` 一处定义，无源占位在那里被排除），键因此在结构上
+        // 相等，而不是"这次刚好相等"。
         // 倒放 clip **重新纳入分析**：分析读的是**正向完整源**（缓存键含源路径 + 文件
         // 签名 + 帧周期，不含消费窗口），倒放只发生在**装配期** ——
         // `pitch_analysis/schedule.rs` 与 `pitch_editing.rs` 在把曲线写入时间线帧时

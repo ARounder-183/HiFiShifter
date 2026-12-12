@@ -261,6 +261,94 @@ pub(super) struct PreparedVersion {
     pub(super) keys: Vec<u64>,
 }
 
+/// 同一份 `PreparedVersion` 的重复渲染闸（I8：自激必须可判、可停）。
+///
+/// 【为什么必须有它】现场那条闭环里，每一轮渲染的输入都"确实变了"（曲线长度 / 内容
+/// 在抖），所以任何基于"输入没变"的闸都不会响。能识别它的只有"同样的版本号反复出现"
+/// 这一条：版本号是五个计数器 + 一份 region key 表的元组，只有真的变了才会变；若它在
+/// **没有用户操作**时反复变化，那就是自激，而不是内容更新。
+///
+/// 【为什么窗口而不是纯计数】真实的连续编辑（拖滑块的每一帧）也会产出连续不同的版本，
+/// 那必须全部放行 —— 它们的版本号**各不相同**，本闸对它们恒为 `Proceed`。只有"同一个
+/// 版本号在短窗口内被反复渲染"才计次，而那在物理上只可能来自自激（同一个输入不可能
+/// 产生两次不同的产物，重算的产物逐字节相同）。
+///
+/// 【触发后做什么】压住后续重排（`prepare_job` 直接返回成功，脏位被清），直到
+/// `model / edit / epoch / assignment / keys` 中**任意一项真的变化** —— 那正是用户
+/// 做了点什么、或宿主补发了输入的时刻。
+pub(crate) struct RepeatRenderGate {
+    window: std::time::Duration,
+    limit: u32,
+    last: Option<PreparedVersion>,
+    first_seen: std::time::Instant,
+    count: u32,
+}
+
+/// 一次 `observe` 的结论。
+pub(crate) enum RepeatVerdict {
+    /// 放行（版本变了，或还在窗口内的前几次）。
+    Proceed,
+    /// 压住：同一版本已在窗口内渲染了 `count` 次。
+    Suppress {
+        count: u32,
+        elapsed: std::time::Duration,
+    },
+}
+
+/// 判定窗口：8 秒内同一版本被渲染超过 4 次即判自激。
+///
+/// 【为什么是这两个数】正常情况下一份版本只渲染一次；即使"发布失败 → 重排 → 再发布"
+/// 也只会有两三次。而现场是 4.5 次/秒 —— 8 秒内会到 36 次，远超阈值。取 8 秒是为了
+/// 让"用户按住方向键微调"这种高频真实编辑（版本每帧都变，计数恒为 1）完全不受影响。
+pub(crate) const REPEAT_RENDER_WINDOW: std::time::Duration = std::time::Duration::from_secs(8);
+/// 同一版本在窗口内允许渲染的次数。
+pub(crate) const REPEAT_RENDER_LIMIT: u32 = 4;
+
+impl Default for RepeatRenderGate {
+    fn default() -> Self {
+        Self {
+            window: REPEAT_RENDER_WINDOW,
+            limit: REPEAT_RENDER_LIMIT,
+            last: None,
+            first_seen: std::time::Instant::now(),
+            count: 0,
+        }
+    }
+}
+
+impl RepeatRenderGate {
+    pub(crate) fn observe(
+        &mut self,
+        version: &PreparedVersion,
+        now: std::time::Instant,
+    ) -> RepeatVerdict {
+        let same = self.last.as_ref() == Some(version);
+        if !same {
+            self.last = Some(version.clone());
+            self.first_seen = now;
+            self.count = 1;
+            return RepeatVerdict::Proceed;
+        }
+        let elapsed = now.saturating_duration_since(self.first_seen);
+        if elapsed > self.window {
+            // 窗口过期：这是"隔了很久又渲染了同一版本"，属于正常重放（用户重新播放 /
+            // 宿主重新取音频），重新计次。
+            self.first_seen = now;
+            self.count = 1;
+            return RepeatVerdict::Proceed;
+        }
+        self.count = self.count.saturating_add(1);
+        if self.count > self.limit {
+            RepeatVerdict::Suppress {
+                count: self.count,
+                elapsed,
+            }
+        } else {
+            RepeatVerdict::Proceed
+        }
+    }
+}
+
 /// 宿主音频是否已经到达本实例 —— **语言无关**的分类，文案由前端 catalog 本地化。
 ///
 /// 【为什么不是"有没有音频"这个布尔】用户侧有两种完全不同的处境，处置方式也不同：
@@ -729,5 +817,79 @@ impl Default for BlockEvidence {
             transport_generation: 0,
             preview: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn version(edit: u64) -> PreparedVersion {
+        PreparedVersion {
+            model: 1,
+            edit,
+            epoch: 1,
+            assignment: 1,
+            keys: vec![7],
+        }
+    }
+
+    /// **I8：同一版本在窗口内反复渲染 ⇒ 必须停下来。**
+    ///
+    /// 【为什么这是回归】现场那条闭环里每一轮渲染的输入都"确实变了"（曲线长度/内容
+    /// 在抖），所以任何基于"输入没变"的闸都不会响。能识别它的只有"同样的版本号反复
+    /// 出现"：版本号是五个计数器的元组，只有真的变了才会变。
+    #[test]
+    fn the_repeat_gate_stops_a_self_exciting_render_loop() {
+        let mut gate = RepeatRenderGate::default();
+        let now = Instant::now();
+        // 前 LIMIT 次放行。
+        for step in 0..REPEAT_RENDER_LIMIT {
+            assert!(matches!(
+                gate.observe(&version(9), now + Duration::from_millis(step as u64 * 10)),
+                RepeatVerdict::Proceed
+            ));
+        }
+        // 第 LIMIT + 1 次开始压住。
+        let verdict = gate.observe(
+            &version(9),
+            now + Duration::from_millis(REPEAT_RENDER_LIMIT as u64 * 10),
+        );
+        match verdict {
+            RepeatVerdict::Suppress { count, .. } => {
+                assert_eq!(count, REPEAT_RENDER_LIMIT + 1);
+            }
+            RepeatVerdict::Proceed => panic!("同一版本第 {} 次必须被压住", REPEAT_RENDER_LIMIT + 1),
+        }
+    }
+
+    /// **真实编辑永远过闸**：版本号每次都不一样（拖滑块的每一帧都是新版本）。
+    #[test]
+    fn a_real_edit_always_gets_through_the_repeat_gate() {
+        let mut gate = RepeatRenderGate::default();
+        let now = Instant::now();
+        for step in 0..500u64 {
+            assert!(
+                matches!(
+                    gate.observe(&version(step), now + Duration::from_millis(step)),
+                    RepeatVerdict::Proceed
+                ),
+                "版本一直在变 ⇒ 每次都放行（第 {step} 帧）"
+            );
+        }
+    }
+
+    /// 窗口过期后同一版本重新计次：那是"隔了很久又渲染了同一版本"（用户重新播放 /
+    /// 宿主重新取音频），属于正常重放，不是自激。
+    #[test]
+    fn a_replay_after_the_window_is_not_treated_as_self_excitation() {
+        let mut gate = RepeatRenderGate::default();
+        let now = Instant::now();
+        for step in 0..=REPEAT_RENDER_LIMIT {
+            gate.observe(&version(3), now + Duration::from_millis(step as u64));
+        }
+        let later = now + REPEAT_RENDER_WINDOW + Duration::from_millis(1);
+        assert!(matches!(gate.observe(&version(3), later), RepeatVerdict::Proceed));
     }
 }

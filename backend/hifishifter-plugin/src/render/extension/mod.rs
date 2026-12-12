@@ -74,6 +74,7 @@ pub(crate) use types::{
     CaptureOutput, CaptureStage, HostAudioState, RestoreIdentityVerdict, ScopeSource,
     SnapshotSource,
 };
+pub(crate) use types::{RepeatRenderGate, RepeatVerdict};
 
 /// 原生接口与只读元数据属于真实组件，缓存不跨其文档/分配/host变更复用。
 #[derive(Default)]
@@ -275,6 +276,12 @@ pub struct ExtensionOwner {
     /// 单声道轨（人声轨极常见）上表现为编排反复或静音。默认 `kStereo`。
     bus_arrangement: AtomicU64,
     prepared: Mutex<Option<PreparedVersion>>,
+    /// 同一版本重复渲染的闸（I8）。
+    ///
+    /// 【为什么放在实例上】自激是**逐实例**的：REAPER 一个 region 一个实例，某个实例
+    /// 的输入抖动不该让别的实例停摆。而"同一版本反复渲染"这个判据只对本实例有意义 ——
+    /// 每个实例的 `PreparedVersion` 分量各不相同。
+    repeat_gate: Mutex<RepeatRenderGate>,
     /// 测试专用：`prepare()` 真正进入重排的次数。
     ///
     /// 【为什么需要它】"渲染输入失效必须通知**全部** owner"这条不变量，在单实例下

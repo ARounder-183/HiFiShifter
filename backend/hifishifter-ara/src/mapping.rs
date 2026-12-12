@@ -358,6 +358,190 @@ pub fn resolve_project_rate(doc: &AraDocument) -> ProjectRate {
     }
 }
 
+/// 宿主声明的「修改时间」以哪个采样率为秒的基准。
+///
+/// 【为什么必须显式建模】ARA 2.0 只说"秒"，两个实测宿主却给了两个不同的秒：
+/// Cubase 15 按**工程**率折算（`durationMod × projectRate == sampleCount`），
+/// REAPER 按**源**率折算（`durationMod × sourceRate == sampleCount`，且
+/// `startMod` 与 take 的 `SOFFS` 逐位相等）。用一个隐式约定去兼容两者，等于让
+/// 其中一台宿主整体偏移 8.8% —— 而偏移的表现是"后面几段素材消失 / 整体快 8.8%"，
+/// 与"素材真的有这么长"在日志里长得一模一样。
+///
+/// 【为什么起点比终点危险】终点走 `durationPlay × playback_rate`，那个乘积在两条域下
+/// 都成立（见 [`region_playback_rate`] 的推导）；起点没有这层保护，域判错就直接
+/// 把一个正确的源秒放大 / 缩小 8.8%，于是越界、被丢弃、片段消失。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModificationTimeDomain {
+    /// 修改时间是**源域**秒（REAPER 实测；ARA 2.0 的字面语义）。
+    Source,
+    /// 修改时间是**工程域**秒（Cubase 15 实测）。
+    Project,
+    /// 判不出来：保持历史行为（按工程域折算），并**必须**在日志里留一行读数。
+    Unknown,
+}
+
+impl ModificationTimeDomain {
+    /// 语言无关的分类名，供日志与诊断包使用。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Project => "project",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// 起点 / 窗口位置是否需要乘 `projectRate / sourceRate`。
+    ///
+    /// 【为什么 `Unknown` 与 `Project` 同路】判不出来时**不能**改变历史行为：删掉
+    /// 乘法会让 Cubase 那条已经修好的路径整体前移 8.8%（"分割后片段失踪"会回来）。
+    /// `Unknown` 与 `Project` 的唯一差别是日志里那行读数。
+    pub const fn scales_positions(self) -> bool {
+        matches!(self, Self::Project | Self::Unknown)
+    }
+}
+
+/// `HFS_ARA_TIME_DOMAIN` 的显式覆盖（`source` / `project`；其余值 = 自动判定）。
+///
+/// 【为什么留逃生阀】域判定一旦判错，用户侧的症状是"整体快 8.8% 或整体偏后 8.8%"，
+/// 而那是可以靠一个环境变量当场纠正的：不必等一次发版。
+fn forced_time_domain() -> Option<ModificationTimeDomain> {
+    let raw = std::env::var("HFS_ARA_TIME_DOMAIN").ok()?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "source" => Some(ModificationTimeDomain::Source),
+        "project" => Some(ModificationTimeDomain::Project),
+        _ => None,
+    }
+}
+
+/// `HFS_ARA_DROP_OUT_OF_RANGE=1`：恢复"整窗越界 ⇒ 整条跳过"的历史行为。
+///
+/// 【为什么留这个开关】"越界只降级一段音频"（I9）改变了**跳过的语义**：出问题的
+/// 片段从"消失"变成"在、但静音"。若某台宿主上这个降级反而让用户更难发现真实故障
+/// （例如整轨全是退化片段），一键回到旧行为比等一次发版快。
+fn drop_out_of_range_enabled() -> bool {
+    std::env::var("HFS_ARA_DROP_OUT_OF_RANGE")
+        .ok()
+        .is_some_and(|raw| matches!(raw.trim(), "1" | "true" | "TRUE" | "True"))
+}
+
+/// 文档级的域证据：`(源域成立, 工程域成立)`。
+///
+/// 两条指纹都只用**可验算**的量（源帧数 / 源时长 / 两个采样率），不看宿主名：
+///
+/// 1. **整条覆盖**：region 覆盖整份源时，`durationMod` 乘上"它自己那个域的速率"
+///    必然等于源帧数（Cubase 15：34.610703 × 44100 = 1 526 332 = sampleCount）。
+/// 2. **窗口落在源内**：源域假设要求 `startMod + durationMod <= 源时长`；工程域假设
+///    要求 `(startMod + durationMod) × projectRate / sourceRate <= 源时长`。两条同时
+///    成立 ⇒ 无证据；只有一条成立 ⇒ 那一条就是域。
+///
+/// 【为什么需要第二条】参考工程（52 个短 item）里没有任何一条覆盖整份源，第一条
+/// 指纹**永远**不成立；而 item #47 的 `startMod = 307.45` 在工程域假设下要落到
+/// 334.6 s —— 越过 332.40 s 的素材末尾。正是这一条把域钉死为源域。
+fn domain_evidence(doc: &AraDocument) -> (bool, bool) {
+    let project_rate = resolve_project_rate(doc).rate;
+    let mut source_evidence = false;
+    let mut project_evidence = false;
+    for region in &doc.playback_regions {
+        let Some(source) = doc
+            .audio_sources
+            .iter()
+            .find(|source| source.persistent_id == region.audio_source_persistent_id)
+        else {
+            continue;
+        };
+        let duration = region.duration_in_modification_time;
+        let start = region.start_in_modification_time;
+        if !(duration.is_finite() && duration > 0.0) || !start.is_finite() {
+            continue;
+        }
+        let source_rate = source.sample_rate;
+        let rates_known = source_rate.is_finite()
+            && source_rate > 0.0
+            && project_rate.is_finite()
+            && project_rate > 0.0;
+        // 指纹一：整条 region 覆盖整份源。
+        let frames = source.sample_count as f64;
+        if rates_known && frames > 0.0 {
+            let tolerance = (frames * 1e-3).max(1.0);
+            let hit_source = (duration * source_rate - frames).abs() <= tolerance;
+            let hit_project = (duration * project_rate - frames).abs() <= tolerance;
+            if hit_source && !hit_project {
+                source_evidence = true;
+            }
+            if hit_project && !hit_source {
+                project_evidence = true;
+            }
+        }
+        // 指纹二：两种假设各自解出的源窗口都必须落在源之内。
+        let span = source.duration_seconds;
+        if rates_known && span.is_finite() && span > 0.0 {
+            let epsilon = 1.0 / source_rate.max(1.0);
+            let fits_source = start >= -epsilon && start + duration <= span + epsilon;
+            let ratio = project_rate / source_rate;
+            let fits_project =
+                start * ratio >= -epsilon && (start + duration) * ratio <= span + epsilon;
+            if fits_source && !fits_project {
+                source_evidence = true;
+            }
+            if fits_project && !fits_source {
+                project_evidence = true;
+            }
+        }
+    }
+    (source_evidence, project_evidence)
+}
+
+/// 整份文档的「修改时间」域判定。判据是两条可验算的指纹（见 [`domain_evidence`]）。
+///
+/// 判定顺序固定，先严后宽：
+/// 1. 只有源域成立 ⇒ [`ModificationTimeDomain::Source`]；
+/// 2. 只有工程域成立 ⇒ [`ModificationTimeDomain::Project`]；
+/// 3. 都不成立（短 region、无整份指纹）或自相矛盾 ⇒ [`ModificationTimeDomain::Unknown`]：
+///    沿用历史行为，并**限流打一行**四个数 —— 下一次有宿主不符合这两条指纹时，
+///    不必再从"某几段消失"反推。
+pub fn resolve_modification_domain(doc: &AraDocument) -> ModificationTimeDomain {
+    if let Some(forced) = forced_time_domain() {
+        return forced;
+    }
+    let (source_evidence, project_evidence) = domain_evidence(doc);
+    let resolved = match (source_evidence, project_evidence) {
+        (true, false) => ModificationTimeDomain::Source,
+        (false, true) => ModificationTimeDomain::Project,
+        _ => ModificationTimeDomain::Unknown,
+    };
+    if resolved == ModificationTimeDomain::Unknown {
+        // 【为什么带上四个数】"判不出来"本身不是结论，能回答"为什么"的只有现场读数。
+        // 一次报障就能看出是哪一边越界（或两边都成立），不必再要一份工程。
+        let (region, source) = doc
+            .playback_regions
+            .iter()
+            .find_map(|region| {
+                let source = doc
+                    .audio_sources
+                    .iter()
+                    .find(|source| source.persistent_id == region.audio_source_persistent_id)?;
+                Some((region, source))
+            })
+            .map_or((None, None), |(region, source)| (Some(region), Some(source)));
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            log::Level::Warn,
+            "ara.mapping.domain-unknown",
+            format_args!(
+                "[ara] the modification-time domain is undecidable for this document \
+                 (neither the whole-source fingerprint nor the source-window bound singles out \
+                 one): startMod={:.6} durMod={:.6} sourceRate={} projectRate={} sampleCount={}; \
+                 keeping the historical project-domain scaling",
+                region.map_or(0.0, |region| region.start_in_modification_time),
+                region.map_or(0.0, |region| region.duration_in_modification_time),
+                source.map_or(0.0, |source| source.sample_rate),
+                resolve_project_rate(doc).rate,
+                source.map_or(0, |source| source.sample_count),
+            ),
+        );
+    }
+    resolved
+}
+
 /// 先导映射尚未读取ARA Tempo Map；插件层再叠加有效VST3宿主tempo，初始用本体默认值。
 pub const fn default_bpm() -> f64 {
     120.0
@@ -371,13 +555,18 @@ pub fn source_sample_rates(doc: &AraDocument) -> Vec<u32> {
         .collect()
 }
 
-/// 一条 region 的播放速率。
+/// 一条 region 的播放速率（源秒 / 工程秒）。
 ///
 /// 【为什么不能只用时长比值】`durationInModificationTime` 与 `durationInPlaybackTime`
-/// 同在**工程**速率域，它们的比值只表达"宿主自己算出的拉伸"，**不含**素材率与工程率之差。
+/// 在**同一个**域里，它们的比值只表达"宿主自己算出的拉伸"，**不含**素材率与工程率之差。
 /// 素材 48 kHz、工程 44.1 kHz 且宿主没做拉伸时比值是 1，真实速率却是 44100/48000：
-/// 31.7986 s 的源内容要铺满 34.6107 s 的工程时间。缺了 `project_rate / source_rate` 这一项，
-/// 素材被按自身速率播完、剩下的工程时间留白，用户听感即"ARA 前后不一致"。
+/// 31.7986 s 的源内容要铺满 34.6107 s 的工程时间。缺了 `project_rate / source_rate`
+/// 这一项，素材被按自身速率播完、剩下的工程时间留白，用户听感即"ARA 前后不一致"。
+///
+/// 【为什么域由调用方传入】域是**文档级**事实，必须只判定一次（见
+/// [`resolve_modification_domain`]）。此前本函数在**每条 region** 上各自判一次，
+/// 而判据是"整条 region 覆盖整份源"—— 一个 52 条短 item 的工程里那条指纹永远不成立，
+/// 于是同一个文档里的每条 region 都退回工程域假设，速率与起点一起偏 8.8%。
 ///
 /// 拿不到工程速率时（`project_rate` 为 0 / 非有限）**不猜**，按宿主比值原样返回，
 /// 由调用方走夹窗口降级。
@@ -385,7 +574,7 @@ fn region_playback_rate(
     region: &AraPlaybackRegion,
     source_rate: f64,
     project_rate: f64,
-    source_sample_count: f64,
+    domain: ModificationTimeDomain,
 ) -> f64 {
     if !(region.duration_in_playback_time.is_finite() && region.duration_in_playback_time > 0.0) {
         return 1.0;
@@ -399,38 +588,15 @@ fn region_playback_rate(
     {
         return host_ratio;
     }
-    // 【要不要乘 `project/source` —— 靠一条等式判定，不靠猜】
-    //
-    // 两个宿主的时长域不同，而它们**各自**都留下了一个可验算的指纹：整条 region
-    // 覆盖整个源时，`durationMod` 乘上"它自己那个域的速率"必然等于源帧数。
-    //
-    //   * Cubase 15（实测）：durationMod = 34.610703，
-    //     34.610703 × 44100 = 1 526 332 = sampleCount  ⇒ 时长在**工程**域；
-    //   * REAPER（实测）：同一条 48 kHz / 1 526 332 帧素材放进 44.1 kHz 工程，
-    //     宿主按真实秒报 31.798583，31.798583 × 48000 = 1 526 332 ⇒ 时长在**源**域。
-    //
-    // 于是"该不该乘"从约定问题变成一个可判定问题：只有源域成立时才不乘。
-    // 两个候选都不成立（region 被裁剪过、或源帧数未知）时保持既有约定 —— 宁可
-    // 不修 Cubase 那条已验证的路径，也不要把判据建立在不可识别的数据上。
-    let content_frames = source_sample_count;
-    let tolerance = (content_frames * 1e-3).max(1.0);
-    let matches = |rate: f64| {
-        content_frames > 0.0
-            && (region.duration_in_modification_time * rate - content_frames).abs() <= tolerance
-    };
-    let in_project_domain = matches(project_rate);
-    let in_source_domain = matches(source_rate);
-
-    let rate = if in_source_domain && !in_project_domain {
-        // 时长是真实秒：采样率不同不构成拉伸，一秒就是一秒。
-        //
-        // 旧算式在这里给出 0.919，于是 `source_end = source_start + tl_len × 0.919`
-        // 把源窗口砍掉 8.8%，保音高的伸缩器再把 2.136 s 铺满 2.324 s —— 用户听到的
-        // 就是"整体慢了 8.8%、音高没变"。同一个 0.919 也让前端把源帧按工程率换算，
-        // 播放光标系统性领跑 8.8%（t ≈ 17 s 处正好 1.5 s）。
-        host_ratio
-    } else {
+    // 【源域下为什么直接返回 host_ratio】时长是真实秒：采样率不同不构成拉伸，一秒就是
+    // 一秒。旧算式在这里给出 0.919，于是 `source_end = source_start + tl_len × 0.919`
+    // 把源窗口砍掉 8.8%，保音高的伸缩器再把 2.136 s 铺满 2.324 s —— 用户听到的就是
+    // "整体慢了 8.8%、音高没变"。同一个 0.919 也让前端把源帧按工程率换算，播放光标
+    // 系统性领跑 8.8%（t ≈ 17 s 处正好 1.5 s）。
+    let rate = if domain.scales_positions() {
         host_ratio * (project_rate / source_rate)
+    } else {
+        host_ratio
     };
     if rate.is_finite() {
         rate
@@ -446,15 +612,14 @@ fn region_playback_rate(
 /// 绕过内核拉伸，音频就是错的。所以这里用映射层同一条速率算式。
 pub fn has_observed_time_stretch(doc: &AraDocument) -> bool {
     let project_rate = resolve_project_rate(doc).rate;
+    let domain = resolve_modification_domain(doc);
     doc.playback_regions.iter().any(|region| {
         let source = doc
             .audio_sources
             .iter()
             .find(|source| source.persistent_id == region.audio_source_persistent_id);
         let source_rate = source.map_or(0.0, |source| source.sample_rate);
-        let source_sample_count = source.map_or(0.0, |source| source.sample_count as f64);
-        (region_playback_rate(region, source_rate, project_rate, source_sample_count) - 1.0).abs()
-            > 1e-9
+        (region_playback_rate(region, source_rate, project_rate, domain) - 1.0).abs() > 1e-9
     })
 }
 
@@ -586,6 +751,10 @@ pub enum SkipReason {
     /// 【为什么与"源不存在"分开】成因不同、下一步也不同：源不存在是宿主模型有问题；
     /// 这一条是宿主给的修改时长时间整体越界（素材与工程采样率不同时宿主会按工程速率
     /// 折算修改时长）。合并会让日志指错方向。
+    ///
+    /// 【现在只在逃生阀下出现】默认行为已改为产出一条**退化行**（I9：任何映射异常都
+    /// 只允许降级一段音频，绝不允许让片段从时间线上消失）。这个原因码保留给
+    /// `HFS_ARA_DROP_OUT_OF_RANGE=1` 的历史行为，以及"这一条确实无法显示"的诊断。
     SourceWindowOutsideSource,
     /// 这条 region 属于一个 **MIDI item**：它没有音频，MIDI 内容由插件清单侧接管。
     ///
@@ -749,6 +918,9 @@ pub fn ara_document_to_rows(
     identities: Option<&MappingIdentities>,
 ) -> Result<MappingRows, MappingError> {
     let project = resolve_project_rate(doc);
+    // 【域只判定一次】起点 / 终点 / 速率三者必须落在同一个域里（I10）。判定见
+    // `resolve_modification_domain`：两条可验算的指纹，不看宿主名。
+    let domain = resolve_modification_domain(doc);
     let sources: HashMap<&str, &AraAudioSource> = doc
         .audio_sources
         .iter()
@@ -906,12 +1078,8 @@ pub fn ara_document_to_rows(
         // 【速率】宿主声明的时长比值，再乘"工程速率 / 源速率"的校正。后者修正的是
         // "宿主按工程速率折算修改时长"这一事实（见 region_playback_rate）：
         // 48 kHz 素材进 44.1 kHz 工程且宿主不拉伸时，比值 1 × 44100/48000 = 0.91875。
-        let playback_rate = region_playback_rate(
-            region,
-            source.sample_rate,
-            project.rate,
-            source.sample_count as f64,
-        );
+        let playback_rate =
+            region_playback_rate(region, source.sample_rate, project.rate, domain);
         // 【身份优先用 region key】位置派生的 id 会在宿主删掉靠前一条 region 之后整体前移，
         // 而所有参数表都按 clip id 索引 —— 那正是"编辑操作不更新 ARA"的直接机理。
         // key 是 ARA 在同一文档内保证稳定的令牌（宿主把它当作不透明句柄），
@@ -968,7 +1136,18 @@ pub fn ara_document_to_rows(
         } else {
             1.0
         };
-        let raw_start = region.start_in_modification_time * rate_ratio;
+        // 【起点按域取值】源域 ⇒ 原样（宿主报的就是源秒）；工程域 / 判不出来 ⇒ 乘
+        // `projectRate / sourceRate`。**只有起点需要这一层**：终点走
+        // `durationPlay × playback_rate`，而 `playback_rate` 里已经含了同一个速率校正
+        // 分量，两条域下都成立（见 `region_playback_rate`）。此前这里**无条件**乘，
+        // 于是 REAPER（源域）的每一条 region 起点都后移 8.8%，靠后的几段越界被丢弃 ——
+        // 用户看到的就是"后面的片段消失、一直等待宿主音频"。
+        let start_scale = if rate_known && domain.scales_positions() {
+            rate_ratio
+        } else {
+            1.0
+        };
+        let raw_start = region.start_in_modification_time * start_scale;
         let raw_end = raw_start
             + if rate_known {
                 region.duration_in_playback_time * playback_rate
@@ -987,29 +1166,72 @@ pub fn ara_document_to_rows(
             raw_start
         };
         if known_duration && source_span_end <= source_span_start {
-            // 整条 region 都落在源之外：没有可读素材。这与"源不存在"同级 —— 记因、跳过，
-            // 不发布一条空 take 让下游去猜。
+            // 【I9：整窗越界只降级一段音频，绝不让片段消失】
+            //
+            // 这条分支此前是"整条 region 不存在"：不产出 `RegionRow` ⇒ 装配时该 item
+            // 拿不到媒体身份 ⇒ 界面上一条没有波形、没有原始音高线、永远"正在等待宿主
+            // 完成音频分配"的占位 ⇒ 它永远进不了 `document.clip_ids` ⇒ 显示/分析两份
+            // 投影从此**永久不同**（那正是自激渲染的燃料）。
+            //
+            // 现在：产出一条**退化行**（空源窗口、位置夹到源内），clip 的媒体身份 / 名称 /
+            // 几何全部保留，渲染侧对空窗口输出静音。用户看到的是"一条有名字、静音的片段"，
+            // 而不是"片段不见了"。
             //
             // 【为什么带上现场数字】此前只有 index:reason，下一轮取证必须靠日志反推是哪个窗口
             // 越界（本轮的根因就是这么找到的）。把四个量直接打出来，下一次不必再反推。
+            let outside = raw_start.clamp(0.0, source.duration_seconds);
             hifishifter_kernel::log_limiter::emit_limited_key(
                 log::Level::Warn,
                 "ara.mapping.window-outside-source",
                 format_args!(
                     "[ara] playback_region #{index}: source window [{raw_start:.6}, {raw_end:.6}] \
-                     (startMod={:.6} durPlay={:.6} durMod={:.6} ratio={rate_ratio:.6}) lies outside the \
-                     source ({:.6}s at {} Hz); the region is skipped",
+                     (startMod={:.6} durPlay={:.6} durMod={:.6} ratio={rate_ratio:.6} domain={}) lies \
+                     outside the source ({:.6}s at {} Hz); the clip is kept and plays silence",
                     region.start_in_modification_time,
                     region.duration_in_playback_time,
                     region.duration_in_modification_time,
+                    domain.as_str(),
                     source.duration_seconds,
                     source.sample_rate,
                 ),
             );
-            skipped.push(SkippedRegion {
-                index,
-                reason: SkipReason::SourceWindowOutsideSource,
+            if drop_out_of_range_enabled() {
+                // 逃生阀：恢复"整条跳过"的历史行为（见 `HFS_ARA_DROP_OUT_OF_RANGE`）。
+                skipped.push(SkippedRegion {
+                    index,
+                    reason: SkipReason::SourceWindowOutsideSource,
+                });
+                continue;
+            }
+            let key = identities
+                .and_then(|ids| ids.region_keys.get(index).copied())
+                .filter(|key| *key != 0);
+            let clip_id = key
+                .map(|key| format!("ara-region-{key}"))
+                .unwrap_or_else(|| format!("ara-clip-{}", index + 1));
+            let clip_name = region
+                .name
+                .clone()
+                .or_else(|| source.name.clone())
+                .unwrap_or_else(|| clip_id.clone());
+            rows.push(RegionRow {
+                key: key.unwrap_or(0),
+                clip_id,
+                track_id,
+                start_sec: region.start_in_playback_time,
+                duration_sec: region.duration_in_playback_time.max(0.0),
+                source_start_sec: outside,
+                source_end_sec: outside,
+                playback_rate,
+                name: clip_name,
+                source_id: source.persistent_id.clone(),
+                modification_id: region.audio_modification_persistent_id.clone(),
+                source_sample_rate: source.sample_rate,
+                source_duration_sec: source.duration_seconds,
+                source_channels: source.channel_count,
+                degenerate: true,
             });
+            clip_regions.push(index);
             continue;
         }
         // 【为什么带容差】终点是 raw_start + durPlay × playback_rate 算出来的，与
@@ -1054,6 +1276,7 @@ pub fn ara_document_to_rows(
             source_sample_rate: source.sample_rate,
             source_duration_sec: source.duration_seconds,
             source_channels: source.channel_count,
+            degenerate: false,
         });
         // 下标是**原文档下标**（ara-clip-{index+1} 与它一致），所以身份在
         // "中间有 region 被跳过"时也保持稳定 —— 不会因为跳过而整体前移。
@@ -1434,6 +1657,162 @@ mod tests {
         );
     }
 
+    /// **REAPER 现场读数（2026-12-12 18:28–18:31）**：44.1 kHz / 332.397279 s 的素材放进
+    /// 48 kHz 工程，两条 item 的 `SOFFS` 分别是 315.3503275 与 307.4496206。
+    ///
+    /// 【为什么这两条能判死域】"修改时间是工程域"这一假设要求源窗口落在
+    /// `[0, 332.397279 ÷ (48000/44100) = 305.390000]` 之内 —— 而这两条都越过它，
+    /// 于是假设被**证伪**，域只能是源域。旧实现无条件乘 `projectRate/sourceRate`，
+    /// 把它们算到 343.24 s / 334.6 s 并整条丢弃（现场日志 `#16` / `#46`）。
+    fn reaper_late_region_document() -> AraDocument {
+        let mut doc = ara_document_from_json(
+            r#"{
+                "documentName": "session",
+                "audioSources": [
+                    { "persistentID": "C:/media/take.wav", "name": "take", "sampleRate": 44100.0,
+                      "sampleCount": 14658720, "durationSeconds": 332.39727891156463,
+                      "channelCount": 1, "sampleAccessEnabled": true }
+                ],
+                "musicalContexts": [
+                    { "name": "ctx", "regionSequences": [
+                        { "name": "Track", "orderIndex": 0, "playbackRegionCount": 2 }
+                    ] }
+                ],
+                "audioModifications": [
+                    { "persistentID": "mod-1", "audioSourcePersistentID": "C:/media/take.wav" }
+                ],
+                "playbackRegions": [
+                    { "name": "late", "audioSourcePersistentID": "C:/media/take.wav",
+                      "audioModificationPersistentID": "mod-1", "regionSequenceIndex": 0,
+                      "startInModificationTime": 315.350327, "durationInModificationTime": 0.475302,
+                      "startInPlaybackTime": 200.0, "durationInPlaybackTime": 0.475302 },
+                    { "name": "later", "audioSourcePersistentID": "C:/media/take.wav",
+                      "audioModificationPersistentID": "mod-1", "regionSequenceIndex": 0,
+                      "startInModificationTime": 307.449621, "durationInModificationTime": 0.335675,
+                      "startInPlaybackTime": 201.0, "durationInPlaybackTime": 0.335675 }
+                ]
+            }"#,
+        )
+        .expect("reaper-shaped document parses");
+        doc.project_sample_rate = Some(48000.0);
+        doc
+    }
+
+    /// **域 = 源域时，靠后的 region 必须原样落在源内。**
+    ///
+    /// 【为什么这是本轮最关键的一条回归】用户报的"片段不显示 + 永远等待宿主音频"，
+    /// 真因就是这两条 region 被算到源外并整条丢弃；而它们越界的**唯一**原因是起点被
+    /// 无条件乘了 48000/44100 = 1.088435。
+    #[test]
+    fn reaper_source_domain_keeps_late_regions_inside_the_source() {
+        let doc = reaper_late_region_document();
+        assert_eq!(
+            resolve_modification_domain(&doc),
+            ModificationTimeDomain::Source,
+            "两条越界的 startMod 证伪了工程域假设"
+        );
+        let outcome = ara_document_to_timeline_reporting(&doc).expect("document maps");
+        assert!(outcome.skipped.is_empty(), "{:?}", outcome.skipped);
+        assert_eq!(outcome.timeline.clips.len(), 2, "两条都必须映射出来");
+
+        let take = &outcome.timeline.clips[0].takes[0];
+        assert_close(take.source_start_sec, 315.350327);
+        assert!(
+            (take.source_end_sec - (315.350327 + 0.475302)).abs() < 1e-5,
+            "got {}",
+            take.source_end_sec
+        );
+        // 源域下"一秒就是一秒"：PLAYRATE 1.0 的 item 不该被再乘一次速率校正。
+        assert_rate(take.playback_rate, 1.0);
+    }
+
+    /// **Cubase 15 的工程域仍然必须乘速率校正**（不能因为修 REAPER 把这条路径删掉）。
+    #[test]
+    fn cubase_project_domain_still_scales_the_start() {
+        let doc = cubase_split_document();
+        assert_eq!(
+            resolve_modification_domain(&doc),
+            ModificationTimeDomain::Project
+        );
+        let outcome = ara_document_to_timeline_reporting(&doc).expect("document maps");
+        assert!(outcome.skipped.is_empty(), "{:?}", outcome.skipped);
+        let take = &outcome.timeline.clips[0].takes[0];
+        // s10：startMod = 10 ⇒ 源窗口起点 10 × 44100/48000 = 9.1875。
+        assert!(
+            (take.source_start_sec - 9.1875).abs() < 1e-6,
+            "{}",
+            take.source_start_sec
+        );
+        assert_rate(take.playback_rate, 44100.0 / 48000.0);
+    }
+
+    /// **工程率 == 源率时两种域逐位相同**：乘法是恒等，判定结果不影响任何读数。
+    #[test]
+    fn equal_rates_make_the_domain_irrelevant() {
+        let mut doc = reaper_late_region_document();
+        doc.project_sample_rate = Some(44100.0);
+        let outcome = ara_document_to_timeline_reporting(&doc).expect("document maps");
+        assert!(outcome.skipped.is_empty(), "{:?}", outcome.skipped);
+        let take = &outcome.timeline.clips[0].takes[0];
+        assert_close(take.source_start_sec, 315.350327);
+        assert_rate(take.playback_rate, 1.0);
+    }
+
+    /// **判不出来时保持历史行为**（按工程域折算），并限流报一行读数。
+    ///
+    /// 【为什么必须保留这一支】两条指纹都不成立时（短 region、没有任何整份覆盖），
+    /// 任何"猜一个域"的做法都会在另一台宿主上整体偏 8.8%。宁可保持改动前的行为，
+    /// 也不能把判据建立在不可识别的数据上。
+    #[test]
+    fn unknown_domain_keeps_the_legacy_scale_and_reports_once() {
+        let mut doc = probe_shaped_document();
+        doc.project_sample_rate = Some(44100.0);
+        // region 0：startMod 0.5 / durMod 1.0，源 3.0 s ⇒ 两种假设都落在源内 ⇒ 无证据。
+        assert_eq!(
+            resolve_modification_domain(&doc),
+            ModificationTimeDomain::Unknown
+        );
+        let outcome = ara_document_to_timeline_reporting(&doc).expect("document maps");
+        let take = &outcome.timeline.clips[0].takes[0];
+        assert_close(take.source_start_sec, 0.5 * 44100.0 / 48000.0);
+    }
+
+    /// **域判定与速率算式必须同源**：域说"源域"⇒ 速率恰为宿主比值；否则恰为比值 × 校正。
+    ///
+    /// 【为什么钉这条】两者此前各判一次（`region_playback_rate` 内部自带一份指纹），
+    /// 判据迟早分叉 —— 本次现场就是分叉的现场。
+    #[test]
+    fn domain_resolution_agrees_with_region_playback_rate() {
+        for doc in [
+            reaper_late_region_document(),
+            cubase_rate_mismatched_document(),
+            cubase_split_document(),
+        ] {
+            let domain = resolve_modification_domain(&doc);
+            let project_rate = resolve_project_rate(&doc).rate;
+            for region in &doc.playback_regions {
+                let source = doc
+                    .audio_sources
+                    .iter()
+                    .find(|source| source.persistent_id == region.audio_source_persistent_id)
+                    .expect("fixture region points at a known source");
+                let host_ratio =
+                    region.duration_in_modification_time / region.duration_in_playback_time;
+                let rate = region_playback_rate(region, source.sample_rate, project_rate, domain);
+                let expected = if domain.scales_positions() {
+                    host_ratio * (project_rate / source.sample_rate)
+                } else {
+                    host_ratio
+                };
+                assert!(
+                    (rate - expected).abs() < 1e-9,
+                    "domain={} rate={rate} expected={expected}",
+                    domain.as_str()
+                );
+            }
+        }
+    }
+
     #[test]
     fn json_round_trip_reads_the_probe_shape() {
         let doc = probe_shaped_document();
@@ -1723,7 +2102,7 @@ mod tests {
 
     /// 整条 region 都落在源之外时跳过该 clip —— 与"源不存在"分开记因，但同样不失败。
     #[test]
-    fn a_region_entirely_outside_the_source_is_skipped_with_its_own_reason() {
+    fn a_region_entirely_outside_the_source_keeps_the_clip_and_plays_silence() {
         let doc = ara_document_from_json(
             r#"{
                 "audioSources": [
@@ -1745,13 +2124,22 @@ mod tests {
         )
         .expect("document parses");
 
+        // 【I9：整窗越界只降级一段音频，绝不让片段消失】
+        //
+        // 旧行为是"这条 region 不存在"：不产出行 ⇒ 装配时该 item 拿不到媒体身份 ⇒
+        // 界面上一条永远"正在等待宿主完成音频分配"的占位 ⇒ 它进不了 `clip_ids` ⇒
+        // 显示/分析两份投影永久不同（自激渲染的燃料）。现在它是一条**退化 clip**：
+        // 有名字、有几何、有媒体身份，源窗口收成空 ⇒ 渲染输出静音。
         let outcome = ara_document_to_timeline_reporting(&doc).expect("document maps");
-        assert!(outcome.timeline.clips.is_empty());
-        assert_eq!(outcome.skipped.len(), 1);
-        assert_eq!(
-            outcome.skipped[0].reason,
-            SkipReason::SourceWindowOutsideSource
+        assert!(
+            outcome.skipped.is_empty(),
+            "越界不再计入跳过：{:?}",
+            outcome.skipped
         );
+        assert_eq!(outcome.timeline.clips.len(), 1, "片段必须仍然存在");
+        let take = &outcome.timeline.clips[0].takes[0];
+        assert_close(take.source_start_sec, 3.0);
+        assert_close(take.source_end_sec, 3.0);
         assert_eq!(
             SkipReason::SourceWindowOutsideSource.as_str(),
             "source_window_outside_source"
