@@ -10,6 +10,10 @@ use super::*;
 fn bind_take_host(
     owner: &Arc<crate::render::extension::ExtensionOwner>,
 ) -> &'static crate::host::reaper::MockHost {
+    // 【先初始化设置仓库，再让用例改进程级开关】仓库首次读取会按磁盘默认值
+    // `apply_to_process`；如果它发生在用例把开关置真之后，就会把真值覆盖回默认。
+    // 这个夹具保证"加载"先于"改值"，用例本身只测自动写入链路。
+    let _ = crate::settings_store::settings();
     let host = crate::host::reaper::MockHost::new();
     host.enable_item_state(&host.single_take_chunk());
     host.set_value("D_POSITION", 0.);
