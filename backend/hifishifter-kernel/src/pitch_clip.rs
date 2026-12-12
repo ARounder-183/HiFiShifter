@@ -399,6 +399,29 @@ pub fn compute_frame_levels(mono: &[f32], sample_rate: u32, frame_period_ms: f64
     out
 }
 
+/// 把 f0 曲线对齐到电平曲线所在的帧网格（**以电平为准**）。
+///
+/// 【为什么以电平为准】电平的帧数由**真实样本数**定义
+/// （`ceil(样本数 / 实数 hop)`，见 [`compute_frame_levels`]）；f0 的帧数是音高检测器
+/// 自己的约定（实测 FCPE 比电平少一帧）。两条曲线写进同一个 `CachedClipPitch`，
+/// 而下游（`trim_and_resample_*` / 组装 / 导出）一律假定它们逐帧对齐 —— 差一帧的表现
+/// 是同一片段上两条曲线整体错位一格，且没有任何报错。
+///
+/// 返回 `Some((原长, 对齐后长度))` 表示真的动过；`None` = 本来就对齐（或没有 f0）。
+pub fn align_to_level_grid(midi: &mut Vec<f32>, level_frames: usize) -> Option<(usize, usize)> {
+    if midi.is_empty() || midi.len() == level_frames {
+        return None;
+    }
+    let before = midi.len();
+    if before < level_frames {
+        // 补 0 = "这一帧没有 F0"（与检测器自己表达无声的方式一致）。
+        midi.resize(level_frames, 0.0);
+    } else {
+        midi.truncate(level_frames);
+    }
+    Some((before, level_frames))
+}
+
 fn quantize_u32(x: f64, scale: f64) -> u32 {
     if !x.is_finite() {
         return 0;
@@ -1042,6 +1065,15 @@ pub fn schedule_clip_pitch_jobs_scoped(
             .as_ref()
             .map(|a| (a.midi.len(), a.level.len()))
             .unwrap_or((0, 0));
+        // 【不变量：两条曲线同网格】`analyze_clip_pitch_and_level_cancellable` 已经在
+        // 返回前对齐过（见那里的说明）；这里再断言一次，是因为**缓存写入是不可回滚的** ——
+        // 一条错位的曲线进了全局缓存，之后每一次组装都会把它当成真值。
+        debug_assert!(
+            analysis
+                .as_ref()
+                .is_none_or(|a| a.midi.is_empty() || a.midi.len() == a.level.len()),
+            "f0 and level must share one frame grid (f0={midi_frames} level={level_frames})"
+        );
         log::warn!(
             "[pitch_clip] thread: clip '{}' analysis done, has_data={}, f0_frames={}, \
              level_frames={}, completed={}/{}",
@@ -1242,6 +1274,25 @@ pub fn analyze_clip_pitch_and_level_cancellable(
     } else if want_pitch {
         log::warn!(
             "[pitch_clip] FCPE returned too few frames for clip '{}'",
+            clip.name
+        );
+    }
+
+    // ── 帧网格：`midi` 与 `level` 必须逐帧对齐（唯一一处收口）──
+    //
+    // 【为什么必须在返回前对齐】两者由**两条不同的路径**产出：电平走
+    // `compute_frame_levels`（帧数 = ceil(样本数 / 实数 hop)），音高走 FCPE
+    // （帧数是模型自己的约定，实测比电平**少一帧**）。而下游（`trim_and_resample_*`
+    // / `assemble_pitch_orig_from_cache` / 导出）一律假定它们同网格 —— 差一帧的表现是
+    // 同一片段上两条曲线整体错位一格，且没有任何报错。
+    //
+    // 【为什么以电平为准】电平的帧数是由**真实样本数**定义的（见 `compute_frame_levels`
+    // 的说明），音高的帧数是模型实现的细节。所以短的补静音（0 = 无声，与"这一帧没有
+    // F0"同义）、长的截断 —— 绝不反过来给电平补值。
+    if let Some((before, after)) = align_to_level_grid(&mut midi, level.len()) {
+        log::debug!(
+            "[pitch_clip] aligned the f0 grid to the level grid for clip '{}': f0={before} \
+             level={after} -> {after}",
             clip.name
         );
     }
@@ -1946,7 +1997,8 @@ pub fn get_clips_for_root<'a>(tl: &'a TimelineState, root_track_id: &str) -> Vec
 #[cfg(test)]
 mod tests {
     use super::{
-        analyze_whole_source, assemble_nonloop_pitch_from_window, build_clip_pitch_key,
+        align_to_level_grid, analyze_whole_source, assemble_nonloop_pitch_from_window,
+        build_clip_pitch_key,
         cached_pitch_bytes, clip_pitch_cache_budget_bytes, clip_pitch_cache_entry_limit,
         clip_pitch_cache_max_entries, compute_frame_levels, dyn_needs_level_analysis,
         dyn_panel_open_roots, global_cache, materialized_source_token, store_clip_pitch_cache,
@@ -2568,4 +2620,47 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
     }
-}
+
+    /// **f0 与电平必须落在同一个帧网格上。**
+    ///
+    /// 【为什么这条必须存在】现场日志里 `analysis done, has_data=true, f0_frames=66479,
+    /// level_frames=66480` —— 同一次分析的两个产物差一帧。而下游（trim/resample、组装、
+    /// 导出）一律假定它们逐帧对齐：差一帧的表现是同一片段上两条曲线整体错位一格，
+    /// 且没有任何报错。
+    #[test]
+    fn the_f0_grid_is_aligned_to_the_level_grid() {
+        // 短一帧：补 0（= 这一帧没有 F0）。
+        let mut midi = vec![60.0_f32; 9];
+        assert_eq!(align_to_level_grid(&mut midi, 10), Some((9, 10)));
+        assert_eq!(midi.len(), 10);
+        assert_eq!(midi[9], 0.0, "补齐的帧必须是 0，不能复制末值（那是编造的音高）");
+        assert!(midi[..9].iter().all(|value| *value == 60.0), "已有帧不得被改写");
+
+        // 长一帧：截断。
+        let mut midi = vec![60.0_f32; 11];
+        assert_eq!(align_to_level_grid(&mut midi, 10), Some((11, 10)));
+        assert_eq!(midi.len(), 10);
+
+        // 本来就对齐 / 没有 f0 ⇒ 一个字段都不动。
+        let mut midi = vec![60.0_f32; 10];
+        assert_eq!(align_to_level_grid(&mut midi, 10), None);
+        let mut empty: Vec<f32> = Vec::new();
+        assert_eq!(align_to_level_grid(&mut empty, 10), None);
+        assert!(empty.is_empty(), "没有 f0 时不得凭空造一条全零曲线");
+    }
+
+    /// **电平的帧数由样本数与帧周期定义**（与 `frame_grid` 同一口径）。
+    ///
+    /// 【为什么钉它】对齐以电平为准，所以电平的帧数必须是"可验算"的那一个。
+    #[test]
+    fn the_level_grid_follows_the_sample_count() {
+        // 44.1 kHz + 5 ms ⇒ 每帧 220.5 样本；1 s = 44100 样本 ⇒ ceil(200) = 200 帧。
+        let mono = vec![0.1_f32; 44_100];
+        let levels = compute_frame_levels(&mono, 44_100, 5.0);
+        assert_eq!(levels.len(), 200);
+        // 再加 1 个样本 ⇒ 201 帧：多出来的那个样本落在第 201 帧的窗口里。
+        // （"不足一帧的尾巴被最后一帧覆盖"只发生在**同一帧内**；跨过帧边界就必须多一帧，
+        // 否则最后那点音频会被静默丢掉。）
+        let mono = vec![0.1_f32; 44_101];
+        assert_eq!(compute_frame_levels(&mono, 44_100, 5.0).len(), 201);
+    }}
