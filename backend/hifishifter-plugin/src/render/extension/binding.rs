@@ -1603,8 +1603,19 @@ impl ExtensionOwner {
             let adopted = stamp.document.adopted_track_ids();
             // 【位置必须在枚举之前求值】清单作用域与能力位都按放置位置派生；
             // 位置是"这一轮宿主对象是谁"的唯一来源，读旧值会让 take 实例去枚举整轨。
-            let Ok(scope) = host.ui_scope(&own_allowed, &adopted) else {
+            // 【枚举失败 = 这一轮不完整】只有"这个实例已经关了"才算"它没有清单"（那是
+            // 正常退役，跳过即可）。其余失败（授权在枚举中途失效、宿主 API 读不出、
+            // 指针无效）都意味着**这一轮拿到的东西不可信** —— 发布它就是把一次抖动写成
+            // 一次真实删除（见下面 I11 的说明）。
+            if owner.is_closed() {
                 continue;
+            }
+            let scope = match host.ui_scope(&own_allowed, &adopted) {
+                Ok(scope) => scope,
+                Err(reason) => {
+                    aborted = Some(reason);
+                    break;
+                }
             };
             // 【I11：不完整的枚举整轮作废】一条 take 读不出来只降级**那一条 item**（I4），
             // 但"少了一条 item 的清单"与"用户真的删了一条"在内容比较上同形。发布前者

@@ -2301,7 +2301,8 @@ export const enUS = {
         "The host temporarily withdrew access to this audio; the plug-in retries on its own. If it persists, re-activate the clip in the host.",
     ara_clip_host_take_switched:
         "the host switched this item's active take and the plugin has not received its audio yet; undo in the host, or edit once more to make it reassign",
-    ara_clip_host_unclaimed: "this item has no ARA region yet; the plug-in is waiting for the host to assign one",
+    ara_clip_host_unclaimed:
+        "this item has no ARA region yet; the plug-in is waiting for the host to assign one",
 
     // ── 插件宿主的自动应用状态（状态栏片）───────────────────────────
     plugin_apply_waiting_host: "Waiting for host audio",

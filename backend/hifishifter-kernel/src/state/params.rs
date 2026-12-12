@@ -35,6 +35,17 @@ impl TimelineState {
         let roots: Vec<String> = self.params_by_root_track.keys().cloned().collect();
         let mut invalidated = 0usize;
         for root in roots {
+            // 【没有键就没什么可作废】`pitch_orig_key` 为空 = 门禁本来就闭着，
+            // 下一轮 `build_pitch_job` 会照常组装。早退省掉两次全量哈希 —— 本函数在
+            // 每次装配发布时都会跑，而稳态下（一次组装完成后）键是有的、哈希照算；
+            // 真正昂贵的是"每次装配都白算一遍"的那些轮次。
+            if self
+                .params_by_root_track
+                .get(&root)
+                .is_none_or(|entry| entry.pitch_orig_key.is_none())
+            {
+                continue;
+            }
             let content = crate::pitch_analysis::build_root_pitch_key(self, &root);
             let layout = crate::pitch_analysis::build_root_pitch_layout_key(self, &root);
             let Some(entry) = self.params_by_root_track.get_mut(&root) else {
