@@ -3391,11 +3391,15 @@ mod tests {
             timeline.clips.retain(|clip| clip.track_id == "ara-track-0");
             let pcm = std::collections::HashMap::from([(
                 reopened.document.audio_sources[0].persistent_id.clone(),
-                hifishifter_kernel::mixdown::MixdownPcm {
-                    sample_rate: 44100,
-                    channels: 1,
-                    samples: Arc::new(vec![0.2; 22050]),
-                },
+                hifishifter_kernel::mixdown::MixdownPcm::whole(
+                    44100,
+                    1,
+                    vec![0.2; 22050],
+                    hifishifter_kernel::mixdown::SourceIdentity {
+                        version: 0,
+                        stamp: 0,
+                    },
+                ),
             )]);
             let options = hifishifter_kernel::mixdown::MixdownOptions {
                 sample_rate: 44100,
