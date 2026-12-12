@@ -925,14 +925,17 @@ impl ModelHandle {
                     .iter()
                     .max_by_key(|owner| owner.view_attached())
                     .cloned();
+                // 【先登记、再同步枚举】顺序决定"会不会多跑一轮"：请求会把 dirty 与
+                // 请求代次一起推上去，紧接着的同步枚举在 `begin()` 时记下的就是新代次，
+                // 成功收口时能把它清掉。反过来（先枚举再请求）等于每次收口都多排一次
+                // 尾随枚举 —— 批量粘贴时那就是 52 次多余的全工程扫描。
+                for owner in &owners {
+                    owner.request_inventory_refresh("model");
+                }
                 if let Some(owner) = driver {
+                    // 【兜底】若这一次被 single-flight 挡下（另一个 owner 正在枚举），
+                    // 上面登记的请求会让文档领导者的下一拍补一次。
                     owner.refresh_ui_inventory();
-                    // 【兜底】若上面这次被 single-flight 挡下（另一个 owner 正在枚举），
-                    // 结果可能比本次模型旧。登记一次请求，由文档领导者的下一拍补一次
-                    // —— 合并窗口保证它不会变成每笔一次的枚举。
-                    for owner in &owners {
-                        owner.request_inventory_refresh("model");
-                    }
                 }
                 let transaction = session.transaction.lock_or_recover();
                 // 清单回来了 ⇒ 装配输入 B 变了 ⇒ 再装配一次。**这是 clip 变成 item 形态的
