@@ -3270,7 +3270,7 @@ pub(super) fn dispatch(
                             .collect();
                         let needed: usize = wanted
                             .iter()
-                            .map(|level| data.to_binary_level(*level as usize).len())
+                            .map(|level| data.to_binary_level(*level).len())
                             .sum();
                         if needed > batch_budget {
                             results.push(json!({
