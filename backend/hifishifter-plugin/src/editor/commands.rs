@@ -3688,17 +3688,26 @@ mod pitch_bridge_tests {
         // 派生参数缓存按基线重装一遍 —— 注入的值会被它抹掉。不预热，这条用例就会随
         // 线程时序红绿不定（注入 → 重建 → 命令读到全 0）。
         pitch_bridge_target(&editor, &clip_id).expect("夹具的宿主身份必须可解析");
-        {
-            let mut timeline = editor.timeline.lock_or_recover();
-            timeline.ensure_params_for_root(&root);
-            let params = timeline.params_by_root_track.get_mut(&root).unwrap();
-            params.frame_period_ms = 5.0;
-            params.pitch_orig = vec![60.0; 8];
-            params.pitch_edit = vec![60.0; 8];
+        // 【为什么要重试】夹具没有分析基线，而会话 actor 每 100 ms 会按文档视图
+        // **整条重装**参数 entry：注入原线与命令执行之间被它打断时，这一轮会
+        // 算成"没有原线"而跳过。真实环境里原线由分析发布、不会被这样抹掉；
+        // 重试只让用例判"导入链路通不通"，不去赌两个线程的时序。
+        let mut result = serde_json::Value::Null;
+        for _ in 0..3 {
+            {
+                let mut timeline = editor.timeline.lock_or_recover();
+                timeline.ensure_params_for_root(&root);
+                let params = timeline.params_by_root_track.get_mut(&root).unwrap();
+                params.frame_period_ms = 5.0;
+                params.pitch_orig = vec![60.0; 8];
+                params.pitch_edit = vec![60.0; 8];
+            }
+            result =
+                import_host_take_pitch(&editor, &json!({ "clipIds": [clip_id.clone()] })).unwrap();
+            if result["framesWritten"].as_u64().unwrap_or(0) > 0 {
+                break;
+            }
         }
-
-        let result =
-            import_host_take_pitch(&editor, &json!({ "clipIds": [clip_id.clone()] })).unwrap();
         assert!(
             result["framesWritten"].as_u64().unwrap() > 0,
             "导入必须真的写帧：{result}"
