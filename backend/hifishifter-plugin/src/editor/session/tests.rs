@@ -4354,7 +4354,7 @@ fn late_host_pcm_refreshes_existing_editor_without_model_change() {
 /// 同一ARA源ID换为不同PCM后，原线从57重建为69，保留目标60；不靠读取原线推动分析。
 #[test]
 fn same_host_source_identity_changed_pcm_invalidates_original_pitch_without_reload() {
-    let (model, owners, _ids) = task34_world_fixture();
+    let (mut model, owners, _ids) = task34_world_fixture();
     let document = model.session();
     let editor = owners[0].editor_session().unwrap();
     let (reply, rx) = mpsc::channel();
@@ -4431,6 +4431,15 @@ fn same_host_source_identity_changed_pcm_invalidates_original_pitch_without_relo
         document.revision.fetch_add(1, Ordering::AcqRel);
         document.render_epoch.fetch_add(1, Ordering::AcqRel);
     }
+    // 【内容换代必须由发布方声明】见 `ClipContentIdentity`：内容键读的是身份里的
+    // 代次，而代次只有发布方知道（此前靠"物化文件名变了"间接表达 —— 那是把文件
+    // 系统的实现细节当成内容身份，一旦身份改成稳定的源 ID 就失效）。
+    // 【为什么在事务之外】它要拿 region 表的锁；在持有文档事务时去拿，会把
+    // "transaction → region_rows" 这条锁序变成两把锁互相等待。
+    assert!(
+        model.note_source_content_changed("ara://source"),
+        "the fixture publishes this source"
+    );
     wait(&|| {
         let timeline = editor.timeline.lock_or_recover();
         timeline

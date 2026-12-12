@@ -490,11 +490,23 @@ impl EditorSession {
         // 必定 hit。ARA 的指纹由 refresh_source_fingerprints 负责，这里只服务 Capture。
         let fingerprints = owner.capture().content_fingerprints();
         for clip in &mut timeline.clips {
-            if let Some(content_id) = clip.content_id.as_deref() {
-                if let Some(stamp) = fingerprints.get(content_id) {
-                    clip.source_file_fingerprint = Some(*stamp);
-                }
+            let Some(content_id) = clip.content_id.clone() else {
+                continue;
+            };
+            let Some(stamp) = fingerprints.get(&content_id).copied() else {
+                continue;
+            };
+            clip.source_file_fingerprint = Some(stamp);
+            // 【代次进注册表，不进 clip】见 `pitch_clip::content_generation`：代次是
+            // **内容**的属性，写一次、所有视图读同一份。写进 clip 就必须由每个视图各抄
+            // 一遍，而视图之间本来就会分叉。
+            for token in [format!("capture://{content_id}"), content_id.clone()] {
+                hifishifter_kernel::pitch_clip::note_content_generation(&token, stamp);
             }
+            let identity = clip.content_identity.clone().unwrap_or_else(|| {
+                hifishifter_kernel::state::ClipContentIdentity::from_published_token(&content_id)
+            });
+            clip.set_content_identity(identity);
         }
         let roots = timeline
             .clips

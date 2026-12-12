@@ -136,7 +136,7 @@ pub fn assemble_dyn_orig_from_cache_with_gains(
 
     for clip in ordered_clips {
         let Some(level_curve) =
-            crate::pitch_clip::get_clip_level_global(tl, clip, root_track_id, fp)
+            crate::pitch_clip::get_clip_level_global(clip, fp)
         else {
             all_cache_hit = false;
             continue;
@@ -553,6 +553,7 @@ mod tests {
             source_file_size: None,
             source_file_fingerprint: None,
             content_id: None,
+            content_identity: None,
             waveform_preview: None,
             pitch_range: None,
             gain: 1.0,

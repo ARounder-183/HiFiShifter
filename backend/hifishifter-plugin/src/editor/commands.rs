@@ -298,9 +298,7 @@ fn vad_fallback_spans(
     clip: &hifishifter_kernel::state::Clip,
 ) -> Result<Vec<hifishifter_kernel::pitch_analysis::SyllableSpan>, String> {
     let (level, pitch) = hifishifter_kernel::pitch_clip::analyze_clip_for_syllables_isolated(
-        &request.snapshot,
         clip,
-        &request.root_track_id,
         request.frame_period_ms,
         &|| false,
     )

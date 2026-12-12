@@ -577,6 +577,7 @@ impl TimelineState {
             source_file_size: None,
             source_file_fingerprint: None,
             content_id: None,
+            content_identity: None,
             waveform_preview: None,
             pitch_range: None,
             gain: 1.0,

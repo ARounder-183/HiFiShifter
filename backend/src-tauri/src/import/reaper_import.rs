@@ -379,6 +379,7 @@ fn build_audio_clip_take(
 
     crate::state::ClipTake {
         content_id: None,
+        content_identity: None,
         id: new_clip_id().replace("clip_", "take_"),
         name,
         gain: convert_volume(take_linear_gain(item, take, take_volume_overridden)),
@@ -1481,6 +1482,7 @@ fn process_item(
 
             clips.push(Clip {
                 content_id: None,
+                content_identity: None,
                 loop_period_sec: None,
                 takes: vec![],
                 active_take_id: None,
@@ -1683,6 +1685,7 @@ fn process_item(
 
         let mut clip = Clip {
             content_id: None,
+            content_identity: None,
             loop_period_sec: None,
             takes: hs_takes,
             active_take_id,
@@ -2421,6 +2424,7 @@ fn process_midi_item(
 
     clips.push(Clip {
         content_id: None,
+        content_identity: None,
         loop_period_sec: None,
         takes: vec![],
         active_take_id: None,

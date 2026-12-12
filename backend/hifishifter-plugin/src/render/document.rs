@@ -3398,10 +3398,22 @@ impl DocumentSession {
             content_key: stored.as_ref().and_then(|base| base.content_key.clone()),
             ..Default::default()
         };
+        // 【只从能读的源组装】见 `pitch_clip::source_path_is_readable`：渲染视图的
+        // `source_path` 是宿主的源句柄，不是文件 —— 拿它组装原线只会得到一列 0。
+        // 那一列 0 一旦被标成"就绪"，渲染门禁就会带着空参考开始第一轮渲染。
+        // 判据收成一条显式谓词（旧实现靠"缓存必然 miss"隐式表达同一件事）。
+        let analysis_capable = timeline
+            .clips
+            .iter()
+            .filter_map(|clip| clip.source_path.as_deref())
+            .any(hifishifter_kernel::pitch_clip::source_path_is_readable);
         // 【全 0 不算就绪】`assemble_pitch_orig_from_cache` 在没有 clip 时也返回一列 0；
         // 把它当 ready 会让 `mixdown` 的 `is_empty` 守卫失效（"看起来有源曲线、
         // 实际全是 0" ⇒ 静音 / 纯气声）。必须有非零样本才算真的组装出来了。
-        if let Some((pitch, _, _)) = assemble_pitch_orig_from_cache(timeline, root) {
+        if let Some((pitch, _, _)) = analysis_capable
+            .then(|| assemble_pitch_orig_from_cache(timeline, root))
+            .flatten()
+        {
             if pitch.iter().any(|value| *value > 0.0) {
                 rebuilt.pitch_orig = pitch;
                 rebuilt.content_key = Some(build_root_pitch_key(timeline, root));

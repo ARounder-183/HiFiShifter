@@ -205,9 +205,18 @@ pub fn build_root_pitch_key(tl: &TimelineState, root_track_id: &str) -> String {
     // 【成员判据与组装同一份】见 [pitch_source_projection]。这条一致性就是"两份投影
     // 算出同一个键"的结构性保证：任何一份多出/少掉一条无源占位，都不再影响键。
     let mut clips: Vec<&Clip> = pitch_source_projection(tl, root_track_id).collect();
+    // 【排序键也必须是内容身份】此前按 `source_path` 排序 —— 而它是视图相关的
+    // （渲染视图里是 ARA 源的 persistentID，编辑器视图里是物化副本路径）。两条视图
+    // 因此可能排出不同的顺序，进而算出不同的根键，同一个槽位被两份投影轮流写。
+    let sort_token = |clip: &Clip| -> String {
+        clip.resolved_content_identity()
+            .map(|identity| identity.token().to_owned())
+            .or_else(|| clip.source_path.clone())
+            .unwrap_or_default()
+    };
     clips.sort_by(|a, b| {
-        a.source_path
-            .cmp(&b.source_path)
+        sort_token(a)
+            .cmp(&sort_token(b))
             .then_with(|| a.source_start_sec.total_cmp(&b.source_start_sec))
             .then_with(|| a.source_end_sec.total_cmp(&b.source_end_sec))
             .then_with(|| clip_layout_identity(&a.id).cmp(clip_layout_identity(&b.id)))
@@ -225,11 +234,17 @@ pub fn build_root_pitch_key(tl: &TimelineState, root_track_id: &str) -> String {
                 hasher.update(&[note.velocity, note.channel]);
             }
         }
-        // 【内容身份优先】见 `Clip::content_id`：Capture 的素材是会话私有临时文件，
-        // 路径里的命名空间每个会话都不同。把它哈希进键，等于"每开一次窗口就把整份
-        // 音频重分析一遍"。发布方给的稳定标识才是内容身份；缺失时退回路径 + 文件
-        // 签名（老工程、外部拖入），行为与改动前一致。
-        if let Some(content_id) = clip.content_id.as_deref() {
+        // 【内容身份优先】见 [`crate::state::ClipContentIdentity`]：它是唯一一份
+        // 视图无关的内容身份（渲染视图与编辑器视图读到的值相同）。缺失时退回
+        // 路径 + 文件签名 —— 那条路径只服务"没有发布方"的老工程与外部拖入。
+        if let Some(identity) = clip.resolved_content_identity() {
+            hasher.update(b"(identity)");
+            hasher.update(identity.token().as_bytes());
+            // 【代次从注册表读】见 `pitch_clip::content_generation`：它是唯一权威。
+            hasher.update(
+                &crate::pitch_clip::content_generation(identity.token()).to_le_bytes(),
+            );
+        } else if let Some(content_id) = clip.content_id.as_deref() {
             hasher.update(b"(content)");
             hasher.update(content_id.as_bytes());
         } else if let Some(sp) = clip.source_path.as_deref() {

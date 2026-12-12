@@ -168,7 +168,6 @@ fn analyze_clip_syllables_inner(
     let window = hifishifter_kernel::param_blocks::projection::clip_audible_source_window(&clip);
     let fp = tl.frame_period_ms().max(0.1);
     let digest = source_digest(&clip, fp);
-    let root = tl.resolve_root_track_id(&clip.track_id).unwrap_or_default();
 
     // MIDI 内容已有精确音符边界；不要用音频估计覆盖它。
     if take.midi_note_data.as_ref().is_some_and(|n| !n.is_empty()) || clip.source_path.is_none() {
@@ -243,9 +242,9 @@ fn analyze_clip_syllables_inner(
         }
         Some(Err(error)) => {
             log::warn!("GAME syllable analysis failed, falling back to VAD: {error}");
-            fallback_vad_spans(&tl, &clip, &root, fp)
+            fallback_vad_spans(&clip, fp)
         }
-        None => fallback_vad_spans(&tl, &clip, &root, fp),
+        None => fallback_vad_spans(&clip, fp),
     };
     let analysis = if spans.is_empty() {
         None
@@ -368,9 +367,7 @@ fn commit_analysis_metadata(
 }
 
 fn fallback_vad_spans(
-    tl: &crate::state::TimelineState,
     clip: &crate::state::Clip,
-    root: &str,
     fp: f64,
 ) -> (Vec<(f64, f64, Option<f32>)>, String, u32) {
     set_syllable_analysis_progress(Some(SyllableAnalysisProgress {
@@ -383,7 +380,7 @@ fn fallback_vad_spans(
         message: Some("GAME model unavailable; using VAD fallback".into()),
     }));
     let (level, pitch) =
-        crate::pitch_clip::analyze_clip_for_syllables(tl, clip, root, fp).unwrap_or_default();
+        crate::pitch_clip::analyze_clip_for_syllables(clip, fp).unwrap_or_default();
     let window = hifishifter_kernel::param_blocks::projection::clip_audible_source_window(clip);
     let spans = if level.is_empty() {
         Vec::new()

@@ -146,6 +146,7 @@ impl TimelineState {
             source_file_size: computed_size,
             source_file_fingerprint: computed_fp,
             content_id: None,
+            content_identity: None,
             waveform_preview: computed_waveform,
             pitch_range: inherited
                 .as_ref()
@@ -2235,14 +2236,14 @@ impl TimelineState {
                 continue;
             }
 
-            // 获取原始音高数据
-            let root_track_id = match self.resolve_root_track_id(&clip.track_id) {
-                Some(id) => id,
-                None => continue,
-            };
+            // 【只做归属校验】内容键不再需要根轨（见 `ClipContentIdentity`），但"这条
+            // clip 找不到根轨"仍然说明它不在任何可渲染的根组里 —— 不为它写音符。
+            if self.resolve_root_track_id(&clip.track_id).is_none() {
+                continue;
+            }
 
             let pitch_midi: Vec<f32> =
-                match crate::pitch_clip::compute_clip_pitch_midi(self, clip, &root_track_id, fp_ms)
+                match crate::pitch_clip::compute_clip_pitch_midi(clip, fp_ms)
                 {
                     Some(curve) if !curve.is_empty() => curve,
                     _ => continue,

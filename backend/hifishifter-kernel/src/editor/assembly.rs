@@ -381,6 +381,11 @@ pub fn clip_for_region(row: &RegionRow) -> Result<Clip, String> {
     }
     let clip_id = row.clip_id.clone();
     let take_id = format!("{clip_id}-take-1");
+    // 【内容身份的唯一发布点】见 [`crate::state::ClipContentIdentity`]。
+    let identity_json = serde_json::to_value(
+        crate::state::ClipContentIdentity::for_ara_source(&row.source_id),
+    )
+    .ok();
     let name = if row.name.trim().is_empty() {
         clip_id.clone()
     } else {
@@ -398,6 +403,8 @@ pub fn clip_for_region(row: &RegionRow) -> Result<Clip, String> {
             "id": take_id,
             "name": name,
             "source_path": row.source_id,
+            "content_id": format!("ara://{}", row.source_id),
+            "content_identity": identity_json,
             "source_start_sec": row.source_start_sec,
             "source_end_sec": row.source_end_sec,
             "playback_rate": row.playback_rate,
@@ -472,6 +479,13 @@ pub fn clip_for_item(
             item.guid
         );
     }
+    // 【内容身份的唯一发布点】见 [`crate::state::ClipContentIdentity`]。
+    let identity_json = media.and_then(|row| {
+        serde_json::to_value(crate::state::ClipContentIdentity::for_ara_source(
+            &row.source_id,
+        ))
+        .ok()
+    });
     let takes: Vec<serde_json::Value> = item
         .takes
         .iter()
@@ -481,6 +495,8 @@ pub fn clip_for_item(
                 "id": take.id,
                 "name": take.name,
                 "source_path": media.map(|row| row.source_id.clone()),
+                "content_id": media.map(|row| format!("ara://{}", row.source_id)),
+                "content_identity": identity_json,
                 "source_start_sec": start,
                 "source_end_sec": end,
                 "playback_rate": take.geometry.play_rate_magnitude(),
@@ -592,6 +608,10 @@ pub fn inherit_media(
             take.source_file_mtime = media.source_file_mtime;
             take.source_file_size = media.source_file_size;
             take.content_id = media.content_id;
+            // 【身份也必须借】见 [`crate::state::ClipContentIdentity`]：它是内容键的
+            // 全部输入。只借 `source_path` 而不借身份，这一轮就会退回到"从路径现算"
+            // —— 而渲染视图与编辑器视图的路径本来就不一样，两个键又回来了。
+            take.content_identity = media.content_identity;
             take.waveform_preview = media.waveform_preview;
             take.pitch_range = media.pitch_range;
         }

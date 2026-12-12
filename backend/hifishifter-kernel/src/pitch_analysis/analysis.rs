@@ -80,12 +80,7 @@ pub fn pitch_analysis_can_run(tl: &TimelineState, root_track_id: &str) -> bool {
     let frame_period_ms = tl.frame_period_ms();
     tl.clips.iter().any(|clip| {
         tl.resolve_root_track_id(&clip.track_id).as_deref() == Some(root_track_id)
-            && crate::pitch_clip::clip_pitch_analysis_can_be_produced(
-                tl,
-                clip,
-                root_track_id,
-                frame_period_ms,
-            )
+            && crate::pitch_clip::clip_pitch_analysis_can_be_produced(tl, clip, frame_period_ms)
     })
 }
 
@@ -150,8 +145,8 @@ mod tests {
     /// 一根根轨 + 一条**可分析**的 clip（有源路径、长度为正）。
     ///
     /// 【为什么源路径是必需的】门禁问的是"这条原线还产不产得出来"，而"产得出来"的
-    /// 前提是调度侧能算出内容键 —— 那要求 clip 有源路径且长度为正（见
-    /// `build_clip_pitch_key`）。没有源路径的 clip 谁都产不出东西，门禁**必须**为假
+    /// 前提是调度侧能算出内容键 —— 那要求 clip 有内容身份且长度为正（见
+    /// `clip_pitch_key`）。没有内容身份的 clip 谁都产不出东西，门禁**必须**为假
     /// （否则就是一条永远无法被满足的等待）。
     ///
     fn timeline(compose: bool) -> TimelineState {

@@ -1162,7 +1162,7 @@ fn read_pitch_for_clip(
     }
 
     // ── 音频 clip 路径：按需运行 FCPE ──
-    let full_midi = pitch_clip::compute_clip_pitch_midi(timeline, clip, &entry.root_track_id, fp)
+    let full_midi = pitch_clip::compute_clip_pitch_midi(clip, fp)
         .ok_or_else(|| format!("fcpe_failed_for_clip: {clip_id}"))?;
 
     let pr = clip.playback_rate as f64;

@@ -1029,73 +1029,18 @@ impl EditorSession {
         timeline
     }
 
-    /// 把「这一份 PCM 是哪一代」写进 clip 的内容指纹，并让过期原线失效。
-    ///
-    /// 【为什么必须做在会话里】宿主可以在**同一路径**下换一份内容（重新授权、替换素材、
-    /// ARA 重新交付 PCM）。文件签名（长度 / mtime）可能一点没变，分析缓存因此永远命中，
-    /// 用户看到"换了素材，参数线还是旧内容"。PCM 的 `version` 是唯一能回答这件事的读数，
-    /// 而它只在这里可见。
-    fn refresh_source_fingerprints(&self, timeline: &mut TimelineState) -> bool {
-        let Some(document) = self.document() else {
-            return false;
-        };
-        let sources = document.edit_sources.lock_or_recover();
-        let mut changed = false;
-        for clip in &mut timeline.clips {
-            let Some(path) = clip.source_path.clone() else {
-                continue;
-            };
-            let Some(pcm) = sources.get(&path) else {
-                continue;
-            };
-            // 内容指纹：PCM 代次 + 长度 + 前 4096 个采样的 FNV。代次由发布方单调推进；
-            // 采样哈希兜住"代次没变但内容被就地改写"的形状。口径只有一份
-            // （`render::source::source_content_stamp`），源发布去重消费同一个。
-            let stamp = crate::render::source::source_content_stamp(pcm);
-            if clip.source_file_fingerprint != Some(stamp) {
-                clip.source_file_fingerprint = Some(stamp);
-                changed = true;
-            }
-        }
-        changed
-    }
-
     /// 原分析实现可取消/join；每会话持有自己的worker，不推进全局generation。
     pub(super) fn schedule_analysis(&self) {
         if self.closed.load(Ordering::Acquire) || !self.loaded.lock_or_recover().initialized {
             return;
         }
-        {
-            let mut timeline = self.timeline.lock_or_recover();
-            let mut probe = timeline.clone();
-            if self.refresh_source_fingerprints(&mut probe) {
-                // 内容换代 ⇒ 这一代的原线作废。清键之后门禁会等新分析，而不是拿旧值
-                // 当"已应用"继续渲染。
-                let roots = probe
-                    .clips
-                    .iter()
-                    .filter_map(|clip| probe.resolve_root_track_id(&clip.track_id))
-                    .collect::<std::collections::BTreeSet<_>>();
-                for root in &roots {
-                    if let Some(params) = timeline.params_by_root_track.get_mut(root) {
-                        params.pitch_orig_key = None;
-                        params.dyn_orig_key = None;
-                    }
-                }
-                for (clip, fresh) in timeline.clips.iter_mut().zip(probe.clips.iter()) {
-                    clip.source_file_fingerprint = fresh.source_file_fingerprint;
-                }
-                hifishifter_kernel::log_limiter::emit_limited_key(
-                    log::Level::Warn,
-                    "ara.source.content-changed",
-                    format_args!(
-                        "[ara] the host republished {} source(s) with new content; the cached \
-                         original pitch/level is invalidated and re-analysed",
-                        roots.len()
-                    ),
-                );
-            }
-        }
+        // 【内容换代不再在这里判】见 `crate::state::ClipContentIdentity`：代次由
+        // **发布方**（ARA 模型的 `content_version`、Capture 的指纹表）写进内容身份，
+        // 随装配/装载一起发布。此前这里按 `clip.source_path` 去 `edit_sources` 里找
+        // 对应 PCM 来推代次 —— 而这条时间线的 `source_path` 已经是**物化分析副本的
+        // 文件路径**，永远查不到，于是整段逻辑从未生效；留着它只会变成"第二个代次
+        // 来源"，与发布方算出的值打架。内容变了 ⇒ 身份变了 ⇒ 内容键变了 ⇒ 缓存自然
+        // miss 并重分析，不需要第二处判据。
         let mut workers = self.analysis_workers.lock_or_recover();
         let mut pending = Vec::new();
         for worker in workers.drain(..) {

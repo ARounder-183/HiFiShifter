@@ -124,7 +124,12 @@ pub struct ModelHandle {
     /// modification 句柄 → 数组下标。
     modification_index_by_handle: HashMap<HandleKey, usize>,
     /// 逐源的宿主内容版本（下标与 `document.audio_sources` 对齐）。
-    content_versions: Vec<u64>,
+    /// 每个 ARA 源的**内容代次**，按 persistentID 索引。
+    ///
+    /// 【为什么按 id 而不是按槽位下标】代次是**内容**的属性，不是"第几个源"的属性。
+    /// 按槽位存会在源被销毁/重排时把代次搬给别人，而按 id 存则与
+    /// `ClipContentIdentity` 的令牌天然对齐 —— 键的两半来自同一把钥匙。
+    content_versions: std::collections::BTreeMap<String, u64>,
     /// 已销毁的区间槽位；保留编号，避免其余宿主对象的状态下标变化。
     destroyed_regions: HashSet<usize>,
     /// region sequence 的 ModelRef 指针 → 下标（按首次出现顺序分配）。
@@ -270,7 +275,7 @@ impl Default for ModelHandle {
             sequence_index_by_handle: HashMap::new(),
             source_index_by_handle: HashMap::new(),
             modification_index_by_handle: HashMap::new(),
-            content_versions: Vec::new(),
+            content_versions: std::collections::BTreeMap::new(),
             destroyed_regions: HashSet::new(),
             sequence_index_by_model_ref: HashMap::new(),
             lineage_frame: Vec::new(),
@@ -729,6 +734,10 @@ impl ModelHandle {
                     clip_regions,
                     skipped,
                 } = mapped;
+                // 【内容代次在这里落库】见 `RegionRow::content_generation`：它是内容键里
+                // "这份素材的内容换没换"的那一半。映射层看不到 `content_versions`（那是
+                // 模型侧的事实），所以由模型在**装配输入落库之前**补上 —— 装配是编辑器
+                // 视图与渲染视图的共同祖先，在这里写一次，两条路径读到的就是同一个值。
                 let _ = &clip_regions;
                 // 【装配输入在这里落库】两条输入表各自只写自己那一份：ARA 侧写 region 表，
                 // 清单侧写 `ui_tracks`。**clip 不在这里产生** —— 它只在
@@ -1758,7 +1767,8 @@ impl AudioSources for ModelHandle {
         source.sample_count = properties.sample_count();
         source.channel_count = properties.channel_count();
         source.duration_seconds = source.sample_count as f64 / source.sample_rate;
-        self.source_content_version_bump(*state);
+        let persistent_id = source.persistent_id.clone();
+        self.source_content_version_bump(&persistent_id);
         self.refresh_source_pcm(*state, host);
         Ok(())
     }
@@ -1901,7 +1911,13 @@ impl AudioSources for ModelHandle {
         // 而旧版本已经删了 ⇒ 编辑侧 PCM 永久消失，界面只能显示占位（用户看到的
         // "回前台后 Clip 一直等音频"）。现在只推进版本号，替换交给
         // `refresh_source_pcm` 在**读到新版本之后**做。
-        self.source_content_version_bump(*state);
+        let persistent_id = self
+            .document
+            .audio_sources
+            .get(*state)
+            .map(|source| source.persistent_id.clone())
+            .unwrap_or_default();
+        self.source_content_version_bump(&persistent_id);
         self.refresh_source_pcm(*state, host);
         Ok(())
     }
@@ -1961,7 +1977,7 @@ impl ModelHandle {
         };
         self.retired_source_reads
             .retain(|(source, job)| *source != index || !job.finished());
-        let version = self.source_content_version(index);
+        let version = self.source_content_version(&source.persistent_id);
         let id = source.persistent_id.clone();
         let readable = source.sample_access_enabled && !source.deactivated;
         if !readable {
@@ -2094,7 +2110,7 @@ impl ModelHandle {
                     // 已经这么做了（`source.channel_count.max(1)`）。
                     source.channel_count.max(1) as usize,
                     source.sample_rate as u32,
-                    self.source_content_version(index),
+                    self.source_content_version(&source.persistent_id),
                 )
             });
         match result {
@@ -2199,27 +2215,54 @@ impl ModelHandle {
     }
 
     /// 内容版本自增。
-    fn source_content_version_bump(&mut self, index: usize) {
-        // 【为什么单独存一个向量而不是写进 `AraAudioSource`】`AraAudioSource` 是探针期
+    fn source_content_version_bump(&mut self, persistent_id: &str) {
+        // 【为什么单独存一张表而不是写进 `AraAudioSource`】`AraAudioSource` 是探针期
         // 定下的样本形状，没有"内容版本"字段；而 `sample_count` / `sample_rate` 是映射层
         // 算时长要用的，不能借来记版本（借了就会读出错误的时长）。
-        // 版本号最终由映射层折进 `Clip.source_file_fingerprint`（渲染键的既有输入）。
-        if self.content_versions.len() <= index {
-            self.content_versions.resize(index + 1, 0);
-        }
-        self.content_versions[index] += 1;
-        log::info!(
-            "[ara] audio_source content_version #{}: {}",
-            index,
-            self.content_versions[index]
-        );
+        // 版本号最终由 `stamp_region_generations` 折进 `RegionRow::content_generation`，
+        // 也就是内容键里的"代次"那一半。
+        let entry = self
+            .content_versions
+            .entry(persistent_id.to_owned())
+            .or_insert(0);
+        *entry += 1;
+        let version = *entry;
+        log::info!("[ara] audio_source content_version {persistent_id}: {version}");
     }
 }
 
 impl ModelHandle {
     /// 某个源当前的宿主内容版本（0 = 从未变更）。
-    pub fn source_content_version(&self, index: usize) -> u64 {
-        self.content_versions.get(index).copied().unwrap_or(0)
+    pub fn source_content_version(&self, persistent_id: &str) -> u64 {
+        self.content_versions.get(persistent_id).copied().unwrap_or(0)
+    }
+
+    /// 宿主宣告某个源的内容换代（`updateAudioSourceContent` 的可编程等价物）。
+    ///
+    /// 【为什么它是唯一入口】除了宿主回调，还有两条路径必须能推进代次：存档恢复
+    /// （同一 persistentID 换了内容）与"直接替换已发布 PCM"的诊断/测试路径。让它们
+    /// 各自去改私有向量，就会出现"有的路径推了、有的没推" —— 那正是本轮要消灭的
+    /// 那类分叉。返回值回答"这个源存在吗"。
+    pub fn note_source_content_changed(&mut self, persistent_id: &str) -> bool {
+        if persistent_id.is_empty() {
+            return false;
+        }
+        self.source_content_version_bump(persistent_id);
+        let generation = self.source_content_version(persistent_id);
+        // 【代次与作废一起做】见 `pitch_clip::content_generation`：代次进注册表 ⇒ 键变；
+        // 同时把旧键逐出 ⇒ 旧结果不再占着槽位与字节预算。两件事都是"发布方知道、
+        // 别人猜不到"的事实，所以只能由发布方做。
+        for token in [
+            format!("ara://{persistent_id}"),
+            format!("file://{persistent_id}"),
+            format!("file://ara://{persistent_id}"),
+        ] {
+            hifishifter_kernel::pitch_clip::note_content_generation(&token, generation);
+            hifishifter_kernel::pitch_clip::invalidate_content_token(&token);
+        }
+        // 装配输入没变（几何没动），所以这里**不**置装配脏标记：身份是内容的事实，
+        // 不是几何的事实；让它去触发一次重装只会白白重建整张时间线。
+        true
     }
 }
 

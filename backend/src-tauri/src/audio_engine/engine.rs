@@ -2916,7 +2916,7 @@ pub(crate) fn build_clip_pitch_data_payload(
     }
 
     // ── 音频 clip 路径：从 FCPE 缓存获取音高曲线 ──
-    let Some(cached_midi) = get_clip_pitch_midi_global(tl, clip, &root, frame_period_ms) else {
+    let Some(cached_midi) = get_clip_pitch_midi_global(clip, frame_period_ms) else {
         debug_eprintln!("[pitch:emit] clip_id={} → cache miss, skipping", clip.id);
         return None;
     };
@@ -3047,6 +3047,7 @@ mod tests {
         let track_id = timeline.tracks[0].id.clone();
         timeline.clips.push(Clip {
             content_id: None,
+            content_identity: None,
             loop_period_sec: None,
             takes: vec![],
             active_take_id: None,

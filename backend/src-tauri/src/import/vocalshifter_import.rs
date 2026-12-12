@@ -524,6 +524,7 @@ fn create_midi_clip_from_file(
 
     Ok(Clip {
         content_id: None,
+        content_identity: None,
         loop_period_sec: None,
         takes: vec![],
         active_take_id: None,
@@ -938,6 +939,7 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
 
                 hs_clips.push(Clip {
                     content_id: None,
+                    content_identity: None,
                     loop_period_sec: None,
                     takes: vec![],
                     active_take_id: None,
@@ -1066,6 +1068,7 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
 
             hs_clips.push(Clip {
                 content_id: None,
+                content_identity: None,
                 loop_period_sec: None,
                 takes: vec![],
                 active_take_id: None,
@@ -1733,6 +1736,7 @@ pub fn import_vsp_clipboard(
 
                 hs_clips.push(Clip {
                     content_id: None,
+                    content_identity: None,
                     loop_period_sec: None,
                     takes: vec![],
                     active_take_id: None,
@@ -1860,6 +1864,7 @@ pub fn import_vsp_clipboard(
 
             hs_clips.push(Clip {
                 content_id: None,
+                content_identity: None,
                 loop_period_sec: None,
                 takes: vec![],
                 active_take_id: None,
@@ -2346,6 +2351,7 @@ fn import_vsp_clipboard_selected_tracks(
 
                 hs_clips.push(Clip {
                     content_id: None,
+                    content_identity: None,
                     loop_period_sec: None,
                     takes: vec![],
                     active_take_id: None,
@@ -2471,6 +2477,7 @@ fn import_vsp_clipboard_selected_tracks(
 
             hs_clips.push(Clip {
                 content_id: None,
+                content_identity: None,
                 loop_period_sec: None,
                 takes: vec![],
                 active_take_id: None,

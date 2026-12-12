@@ -1099,6 +1099,70 @@ pub struct ClipTakeEnvelopeSet {
     pub curves: BTreeMap<String, Vec<f32>>,
 }
 
+/// 一段媒体内容的**唯一身份**。
+///
+/// 【为什么是值对象，而不是"从 Clip 上现读三个字段"】内容键此前由三处各自从
+/// `Clip` 上现读 `source_path` / `content_id` / `source_file_fingerprint` 拼出来。
+/// 而那三个字段是**视图相关**的：同一份素材在两条路径上会被改写成不同的东西 ——
+///   * 编辑器/分析视图：`source_path` 是物化出来的分析副本路径
+///     （`…/sources/source-{blake3}.wav`），`source_file_fingerprint` 是内容代次；
+///   * 渲染视图：`source_path` 是 **ARA 源的 persistentID**（不是文件路径），
+///     指纹为 `None`。
+/// 于是同一个内容在两条路径上算出两个缓存键，而缓存只有一个槽位：分析把结果写在
+/// 键 A 下，渲染拿着键 B 去读 —— **写成功、读不到**。现场表现是每条 Clip 每一轮
+/// 都报 `no usable source F0 (f0=0)`，用户听到的是"参数线画好了，声音没变"。
+///
+/// 修法不是"把三个字段对齐"，而是**让键只能从一份身份算出来**：本类型只在
+/// "发布内容"的那几处构造（ARA 装配、Capture 发布、文件导入），随后作为
+/// `Clip` 的普通字段随克隆一起流动。任何视图都能读它，任何视图都改不动它 ——
+/// 第二个键在结构上不再可能存在。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ClipContentIdentity {
+    /// 稳定内容标识：`ara://{source persistentID}` / `capture://{take}` /
+    /// `file://{路径}`。**跨会话稳定**，且与"这一轮拿不拿得到 PCM"无关。
+    token: String,
+}
+
+impl ClipContentIdentity {
+    /// ARA 音频源。`source_id` 是 `AudioSource.persistentID`（**不是**文件路径）。
+    pub fn for_ara_source(source_id: &str) -> Self {
+        Self {
+            token: format!("ara://{source_id}"),
+        }
+    }
+
+    /// Capture 的 take。
+    pub fn for_capture(take_id: &str) -> Self {
+        Self {
+            token: format!("capture://{take_id}"),
+        }
+    }
+
+    /// 真实文件（App / 外部拖入 / 导入）。
+    pub fn for_file(path: &str) -> Self {
+        Self {
+            token: format!("file://{path}"),
+        }
+    }
+
+    /// 发布方已经给出稳定令牌时的构造点（`Clip::content_id` 的既有约定）。
+    pub fn from_published_token(token: &str) -> Self {
+        Self {
+            token: token.to_owned(),
+        }
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// 这条身份的路径部分（`file://` 才有；其余返回 `None`）。
+    pub fn file_path(&self) -> Option<&str> {
+        self.token.strip_prefix("file://")
+    }
+}
+
+
 /// Clip 的内容层：对齐 REAPER Take / VEGAS Take。
 ///
 /// 磁盘工程中这是媒体相关字段的唯一权威来源；`Clip` 上的同名字段是
@@ -1147,6 +1211,14 @@ pub struct ClipTake {
     /// `source_path` + 文件元数据 —— 行为与改动前一致。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_id: Option<String>,
+
+    /// 内容身份（权威值；见 [`ClipContentIdentity`]）。
+    ///
+    /// 【为什么与 `content_id` 并存而不是替换它】`content_id` 是既有工程格式的一部分，
+    /// 也是 Capture 指纹表的键；本字段是它的**结构化超集**（令牌 + 代次）。两者由同一批
+    /// 发布点一起写，`content_id` 只是"令牌的字符串形式"。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_identity: Option<ClipContentIdentity>,
 
     /// 波形预览与音高范围缓存（保存前由 `prepare_timeline_for_project_save` 清空）。
     #[serde(default)]
@@ -1440,6 +1512,7 @@ impl ClipTake {
             duration_frames: clip.duration_frames,
             source_sample_rate: clip.source_sample_rate,
             content_id: clip.content_id.clone(),
+            content_identity: clip.content_identity.clone(),
             source_file_fingerprint: clip.source_file_fingerprint,
             source_file_mtime: clip.source_file_mtime,
             source_file_size: clip.source_file_size,
@@ -1485,6 +1558,11 @@ impl ClipTake {
         // 【内容身份跟着 take 走】分析缓存的键读的是 clip 上的这一项（见
         // `Clip::content_id`）；不投影的话它永远停在 None，键又退回私有路径。
         clip.content_id = self.content_id.clone();
+        // 【take 没有身份时不得把已知身份抹掉】老工程的 take 里没有这一项，
+        // 而扁平投影上可能已经由 `synthesize_content_identity` 补齐过一份 ——
+        // 无条件覆盖会让内容键在"装载一次"之后又变回 `None`（= 不再分析）。
+        let from_take = self.content_identity.clone();
+        clip.content_identity = from_take.or_else(|| clip.content_identity.take());
         clip.waveform_preview = self.waveform_preview.clone();
         clip.pitch_range = self.pitch_range.clone();
         clip.source_start_sec = self.source_start_sec;
@@ -1801,6 +1879,12 @@ pub struct Clip {
     /// 退回私有路径 —— 那正是本轮要消灭的行为。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_id: Option<String>,
+    /// 内容身份（active take 投影；权威值保存在对应 `ClipTake`）。
+    ///
+    /// 【为什么它必须参与序列化】与 `content_id` 同一条理由：会话侧的时间线是**经 JSON
+    /// 重建**的，`skip_serializing` 的字段会在重建时丢掉，键又退回私有路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_identity: Option<ClipContentIdentity>,
     /// 波形预览（active take 投影，保存前清空）。
     #[serde(default, skip_serializing)]
     pub waveform_preview: Option<Vec<f32>>,
@@ -2011,6 +2095,61 @@ impl Clip {
 
     fn active_take_ref(&self) -> Option<&ClipTake> {
         self.takes.get(self.active_take_index())
+    }
+
+    /// 内容身份的**唯一写入口**：同时写扁平投影与 active take。
+    ///
+    /// 【为什么必须有这一个方法】身份是"同一事实只有一份"的那一份：只写扁平投影
+    /// 会在下一次 `sync_take_from_flat()` 被 take 的空值盖回去，只写 take 会让
+    /// 读扁平投影的消费者（内容键、渲染键、摘要）看到旧值。两条路径都必须经过这里。
+    pub fn set_content_identity(&mut self, identity: ClipContentIdentity) {
+        self.content_identity = Some(identity.clone());
+        let index = self.active_take_index().min(self.takes.len().saturating_sub(1));
+        if let Some(take) = self.takes.get_mut(index) {
+            take.content_identity = Some(identity);
+        }
+    }
+
+    /// 这条 clip 的**内容身份**：发布方写的优先；没有时按它的媒体引用兜底合成。
+    ///
+    /// 【为什么兜底必须存在】"没有身份"在本轮之后意味着"不分析、不渲染音高"。
+    /// 让一条老工程 / 外部拖入的片段因为少一个字段就永久失去参数线，比兜底更糟。
+    /// 兜底同时也是一条**读数**：它一旦真的被用到，就说明某个发布点漏了 —— 见下面
+    /// 那条限流 DEBUG。
+    ///
+    /// 【为什么兜底不等于"在键里现读"】兜底在装载边界（[Self::normalize_takes]）已经
+    /// 把结果**写进字段**，此后再走这里就是直接读字段。只有"从没经过装载边界"的
+    /// 调用方才会走到合成分支，而那条路径上不存在第二份视图。
+    pub fn resolved_content_identity(&self) -> Option<ClipContentIdentity> {
+        if let Some(identity) = self.content_identity.as_ref() {
+            return Some(identity.clone());
+        }
+        let derived = self.synthesize_content_identity();
+        if derived.is_some() {
+            crate::log_limiter::emit_limited_key(
+                log::Level::Debug,
+                &format!("pitch.identity.derived.{}", self.id),
+                format_args!(
+                    "[pitch] clip {} carries no published content identity; deriving one from its                      media reference (a publish point is missing)",
+                    self.id
+                ),
+            );
+        }
+        derived
+    }
+
+    /// 内容身份的**兜底合成**：发布方没给时按"这条 clip 引用的内容"合成一次。
+    ///
+    /// 【为什么允许兜底，却禁止在键里现读】兜底只在**装载边界**（[Self::normalize_takes]）
+    /// 跑一次，结果写进 clip 本身，此后所有视图读到的都是同一份值。而"在键里现读"
+    /// 是每个视图各自读一次**自己那一份**字段（渲染视图的 `source_path` 是 ARA 源的
+    /// persistentID，编辑器视图是物化分析副本的路径）—— 那才是"同一个内容两个键"的来源。
+    fn synthesize_content_identity(&self) -> Option<ClipContentIdentity> {
+        if let Some(content_id) = self.content_id.as_deref().filter(|id| !id.is_empty()) {
+            return Some(ClipContentIdentity::from_published_token(content_id));
+        }
+        let path = self.source_path.as_deref().filter(|path| !path.is_empty())?;
+        Some(ClipContentIdentity::for_file(path))
     }
 
     pub fn has_pitch_source(&self) -> bool {
@@ -2353,6 +2492,12 @@ impl Clip {
         if projection.content_id.is_none() {
             projection.content_id = existing.content_id;
         }
+        // 【身份同一条纪律】投影里没有身份时继承既有权威 —— 否则每一次
+        // `sync_clip_takes_from_flat()` 都会把发布方给的身份抹成 None，
+        // 内容键随即退回"现读路径"，两个视图又算出两个键。
+        if projection.content_identity.is_none() {
+            projection.content_identity = existing.content_identity;
+        }
         // MIDI 内容不在扁平投影里时就继承既有权威（见 `ClipTake::midi_take`）。
         // 否则每次 audio 字段 sync 都会把刚导入的 MIDI 擦掉。
         if projection.midi_take.is_none() {
@@ -2366,6 +2511,15 @@ impl Clip {
     /// 统一规范化：旧工程（无 takes）由投影生成单 Take；新工程（有 takes）
     /// 把 active take 物化到投影。任何加载/合并/构造边界都应调用。
     pub fn normalize_takes(&mut self) {
+        // 【兜底身份必须补在投影之前】`ClipTake::from_clip` 会把它搬进 take，
+        // 之后所有视图读到的都是这一份 —— 见 `synthesize_content_identity`。
+        if self.content_identity.is_none() {
+            if let Some(identity) = self.synthesize_content_identity() {
+                // 【两个投影一起写】只写扁平投影会让 take 永远停在 `None`，而
+                // `inherit_media` / 工程保存读的是 take —— 一次装配继承就会把身份丢掉。
+                self.set_content_identity(identity);
+            }
+        }
         // 声道模式原始值先规范化（越界 → Normal），再物化投影。
         for take in &mut self.takes {
             take.channel_mode =

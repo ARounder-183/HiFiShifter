@@ -927,9 +927,7 @@ pub(crate) fn build_snapshot(
                                 .and_then(|root| {
                                     timeline.params_by_root_track.get(root).map(|entry| {
                                         crate::pitch_clip::get_clip_pitch_midi_global(
-                                            timeline,
                                             clip,
-                                            root,
                                             entry.frame_period_ms.max(0.1),
                                         )
                                         .is_some()
@@ -1178,6 +1176,7 @@ mod tests {
         tl.tracks[0].pitch_analysis_algo = crate::state::PitchAnalysisAlgo::NsfHifiganOnnx;
         tl.clips.push(Clip {
             content_id: None,
+            content_identity: None,
             loop_period_sec: None,
             takes: vec![],
             active_take_id: None,

@@ -210,8 +210,7 @@ pub fn assemble_pitch_orig_from_cache(
         }
 
         // ── 音频 clip 路径：从缓存获取 FCPE 分析结果 ──
-        let root = tl.resolve_root_track_id(&clip.track_id).unwrap_or_default();
-        let midi_curve = match crate::pitch_clip::get_clip_pitch_midi_global(tl, clip, &root, fp) {
+        let midi_curve = match crate::pitch_clip::get_clip_pitch_midi_global(clip, fp) {
             Some(c) => c,
             None => {
                 all_cache_hit = false;

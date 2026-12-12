@@ -819,6 +819,7 @@ mod tests {
             source_file_size: None,
             source_file_fingerprint: None,
             content_id: None,
+            content_identity: None,
             waveform_preview: None,
             pitch_range: None,
             gain: 1.0,
@@ -2171,13 +2172,7 @@ pub fn build_clip_input_pitch_curve(
     let timeline_midi_raw: Vec<f32> = if is_vslib {
         Vec::new()
     } else {
-        let clip_root = clip_root_track_id(timeline, clip)?;
-        let clip_pitch = crate::pitch_clip::get_clip_pitch_midi_global(
-            timeline,
-            clip,
-            &clip_root,
-            frame_period_ms,
-        )?;
+        let clip_pitch = crate::pitch_clip::get_clip_pitch_midi_global(clip, frame_period_ms)?;
 
         // 非 Loop 倒放：传入真实消费窗口 [se−len·r, se]。
         let (trim_src_start, trim_src_end) = crate::state::clip_pitch_trim_window_sec(clip);
@@ -2274,9 +2269,6 @@ fn clip_pitch_edit_state<'a>(
     root_pitch_edit_state(timeline, &clip_root)
 }
 
-fn clip_root_track_id(timeline: &TimelineState, clip: &crate::state::Clip) -> Option<String> {
-    timeline.resolve_root_track_id(&clip.track_id)
-}
 
 fn edit_midi_at_time_or_none(
     frame_period_ms: f64,

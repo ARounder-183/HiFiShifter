@@ -512,34 +512,16 @@ fn file_exists_cached(path: &Path) -> bool {
     len > 0
 }
 
-/// 插件物化分析副本的文件名前缀（`host_pcm::materialize_impl` 写出的
-/// `source-{blake3}.wav`）。blake3 的 hex 编码固定 64 个小写十六进制字符，
-/// 因此物化文件名的**完整形态**是 `source-{64 位小写 hex}.wav`。
-const MATERIALIZED_SOURCE_PREFIX: &str = "source-";
-const MATERIALIZED_TOKEN_LEN: usize = 64;
-
-/// 判断文件名是否为物化分析副本的**完整**形态；命中时返回内容令牌。
+/// 这条 clip 的媒体引用是不是一个**真的能读的文件**。
 ///
-/// 【为什么必须精确匹配而不是只认前缀】前缀判定会把恰好叫 `source-*.wav` 的
-/// **真实用户文件**（`source-1.wav`、`source-vocal.wav` 这类常见命名）也当成
-/// "文件名即内容令牌"，于是两个目录里同名的两份不同音频落到同一个缓存键上 ——
-/// 其中一份会拿到另一份的 F0（错误共享，无声地出错）。物化器只写出上述唯一
-/// 形态（见 `host_pcm::materialize_impl`），按完整形态匹配即可把两者分开：
-/// 令牌长度不对、含大写或非十六进制字符、扩展名不是 `.wav` 的一律按普通文件
-/// 处理（路径 + 文件签名建键）。
-fn materialized_source_token(file_name: &str) -> Option<&str> {
-    let stem = file_name.strip_suffix(".wav")?;
-    let token = stem.strip_prefix(MATERIALIZED_SOURCE_PREFIX)?;
-    if token.len() != MATERIALIZED_TOKEN_LEN {
-        return None;
-    }
-    if !token
-        .bytes()
-        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-    {
-        return None;
-    }
-    Some(token)
+/// 【为什么要问这个】原线（`pitch_orig`）只能从**分析侧**组装出来，而分析侧读的是
+/// 物化出来的真实文件。渲染视图里的 `source_path` 是宿主的**源句柄**
+/// （ARA 的 `AudioSource.persistentID`），它不是一个路径 —— 拿它去组装原线只会得到
+/// 一列 0，而"一列 0 但标记为就绪"的基线会被渲染门禁当成"已经有原线了"，于是
+/// 第一轮渲染就带着空参考进声码器（用户听到的是"参数线画好了，声音没变"）。
+/// 判据与调度侧同一份实现（同一个 10 秒 TTL 缓存），不额外 stat。
+pub fn source_path_is_readable(path: &str) -> bool {
+    !path.is_empty() && file_exists_cached(Path::new(path))
 }
 
 fn resample_curve_linear(values: &[f32], out_len: usize) -> Vec<f32> {
@@ -574,80 +556,109 @@ fn resample_curve_linear(values: &[f32], out_len: usize) -> Vec<f32> {
     out
 }
 
-fn build_clip_pitch_key(
-    _tl: &TimelineState,
-    clip: &Clip,
-    _root_track_id: &str,
-    frame_period_ms: f64,
-) -> Option<ClipPitchKey> {
-    // 【两者都没有才放弃】内容身份可以独立于路径存在（Capture 的 take）。
-    let source_path = clip.source_path.as_deref();
-    if source_path.is_none() && clip.content_id.is_none() {
-        return None;
-    }
-
+/// 本 clip 的**内容键**：全仓唯一的键构造点。
+///
+/// 【为什么签名里没有 timeline / 根轨 / clip 的媒体字段】见 [`ClipContentIdentity`]：
+/// 键只能从**一份身份**算出来。此前的签名要求调用方把 clip 递进来，于是每个调用点
+/// 都各自从 clip 上现读 `source_path` / `content_id` / `source_file_fingerprint` ——
+/// 而这三个字段是**视图相关**的（渲染视图里 `source_path` 是 ARA 源的 persistentID，
+/// 编辑器/分析视图里却是物化分析副本的文件路径），同一个内容因此算出两个键，
+/// 而缓存只有一个槽位：分析写进键 A，渲染拿键 B 去读 —— **写成功、读不到**。
+///
+/// 【为什么还看 `length_sec`】它不是键的一部分，而是"这条 clip 有没有可分析的内容"
+/// 的判据：0 长度的 clip 没有任何帧要分析，提前返回 `None` 让调度侧直接跳过。
+fn clip_pitch_key(clip: &Clip, frame_period_ms: f64) -> Option<ClipPitchKey> {
+    let identity = clip.resolved_content_identity()?;
     let clip_timeline_len_sec = clip.length_sec.max(0.0);
     if !(clip_timeline_len_sec.is_finite() && clip_timeline_len_sec > 0.0) {
         return None;
     }
+    Some(content_pitch_key(&identity, frame_period_ms))
+}
 
-    let fp = frame_period_ms.max(0.1);
+/// 内容代次的**唯一权威**：令牌 → 代次。
+///
+/// 【为什么代次住在这里，而不是住在 `ClipContentIdentity` 里】代次回答的是
+/// "这份**内容**变没变"，不是"这条 **clip** 记得什么"。把它放进值对象，就必须由
+/// 每一个视图各自把它抄一遍 —— 而视图之间本来就会分叉（编辑器视图的 `source_path`
+/// 是物化副本，渲染视图是 ARA 的 persistentID），这正是本轮要消灭的那类缺陷。
+/// 放在进程级注册表里，发布方写一次、所有视图读同一份，键因此在结构上只有一种。
+///
+/// 生命周期：进程级。发布方（ARA 模型 / Capture）在"内容换代"那一刻写它。
+static CONTENT_GENERATIONS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
 
-    // 缓存 key 只包含影响原始音频分析结果的字段：source_path（文件内容签名）+ frame_period。
-    // clip_id、root_track_id、bpm 均不参与 hash——相同源文件的多个 clip 共享同一缓存条目，
-    // trim/rate 变化在推送/组装阶段按需截取+resample，无需重新分析。
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"clip_pitch_v5_content_identity");
-    // 【内容身份优先】见 `Clip::content_id`：Capture 的素材是**会话私有临时文件**
-    // （路径含 `hfs-ui-{pid}-{N}-`，`N` 每个会话自增），把它哈希进键等于"每开一次
-    // 窗口就把整份音频重分析一遍"。发布方给的稳定标识才是内容身份；只有它缺失时
-    // （老工程、外部拖入）才退回路径 + 文件签名 —— 行为与改动前一致。
-    if let Some(content_id) = clip.content_id.as_deref() {
-        hasher.update(b"(content)");
-        hasher.update(content_id.as_bytes());
-    } else if let Some(source_path) = source_path {
-        // 【物化副本按**内容令牌**建键】插件的分析源是私有副本
-        // `…/sources/source-{blake3}.wav`：文件名本身就是整份内容的哈希。
-        // 把**完整路径 + 文件签名**哈希进键有两个真实代价，且都在真机日志里出现过：
-        // ① 命名空间含会话序号 ⇒ 宿主重绑一次组件（REAPER 在播放/弹窗时反复做）就换一个
-        //    pcm_dir ⇒ 同一份音频换个路径 ⇒ 缓存必 miss ⇒ 每次绑完整重分析（真机
-        //    01:18–01:23 的 17 次 `starting analysis` 全是同一份 Vocal 文件）；
-        // ② mtime 进键 ⇒ 同路径原子重建（tmp+rename）一次，键就变 ⇒ 又一轮重分析。
-        // 文件名令牌已经回答了"内容变没变"：内容变 ⇒ blake3 变 ⇒ 文件名变 ⇒ 键变。
-        // 因此物化形态只哈希**文件名**；真实用户文件（App / 外部拖入）保持原判据
-        // （路径 + 文件签名），那里路径本身就是身份。
-        let path = Path::new(source_path);
-        let name = path.file_name().and_then(|name| name.to_str());
-        match name.and_then(materialized_source_token) {
-            Some(token) => {
-                hasher.update(b"(materialized)");
-                hasher.update(token.as_bytes());
-            }
-            None => {
-                hasher.update(source_path.as_bytes());
-                let (len, mtime) = file_sig(path);
-                hasher.update(&len.to_le_bytes());
-                hasher.update(&mtime.to_le_bytes());
-            }
-        }
-    } else {
-        hasher.update(b"(no_source)");
+fn content_generations() -> &'static Mutex<HashMap<String, u64>> {
+    CONTENT_GENERATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 发布方宣告"这个内容令牌换代了"。**只允许发布方调用。**
+pub fn note_content_generation(token: &str, generation: u64) {
+    let mut table = content_generations().lock().unwrap_or_else(|e| e.into_inner());
+    // 【有界】令牌是内容身份，长会话里可能见到很多份（每次换素材一个）。上限取
+    // 4096：超过就整表清空 —— 代价是"每个源各重分析一次"，而收益是这张表永远
+    // 不会变成第二个内存泄漏点。
+    if table.len() >= 4096 && !table.contains_key(token) {
+        table.clear();
     }
-    // 【为什么还要哈希 clip 的内容指纹】文件签名只回答"磁盘上那个文件变了没有"。
-    // 宿主可以**用同一路径换一份内容**（重新授权、替换素材、ARA 重新交付 PCM），
-    // 此时路径 / 长度 / mtime 都可能不变，缓存命中 ⇒ 分析永远不重跑 ⇒ 用户看到
-    // "换了素材，参数线还是旧内容"。插件在发布 PCM 时把代次写进这个字段，
-    // 它一变键就变，缓存自然失效。
-    hasher.update(&clip.source_file_fingerprint.unwrap_or(0).to_le_bytes());
-    hasher.update(&quantize_u32(fp, 1000.0).to_le_bytes());
+    table.insert(token.to_owned(), generation);
+}
 
-    let key = hasher.finalize().to_hex().to_string();
+/// 某个内容令牌当前的代次（0 = 从未宣告过换代）。
+pub fn content_generation(token: &str) -> u64 {
+    content_generations()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(token)
+        .copied()
+        .unwrap_or(0)
+}
 
-    Some(ClipPitchKey {
-        key,
+/// 身份 → 键。**唯一**的键构造点：想改键的组成，只能改这里。
+///
+/// 【为什么键是可读字符串而不是哈希】两个理由，都在真机上咬过人：
+///   1. **内容换代要能按内容作废**。发布方说"这个源的内容变了"，而缓存是按键存的 ——
+///      哈希过的键没法反查，只能整表清空（代价是全部重分析）。可读键让"按内容令牌
+///      前缀逐出"变成一次线性扫描，代价与**真正变了的那一份**成正比。
+///   2. **排障要能一眼看出来**。现场最贵的一行日志是"两个键不一样"，而两个 64 位十六
+///      进制串既不回答"哪里不一样"，也不回答"哪个视图算的"。可读键把令牌与代次原样
+///      写在键里，一次字符串比较就能定位。
+const CONTENT_KEY_NAMESPACE: &str = "clip_pitch_v6";
+
+fn content_pitch_key(
+    identity: &crate::state::ClipContentIdentity,
+    frame_period_ms: f64,
+) -> ClipPitchKey {
+    let fp = frame_period_ms.max(0.1);
+    let token = identity.token();
+    ClipPitchKey {
+        key: format!(
+            "{CONTENT_KEY_NAMESPACE}|{token}|{:016x}|{}",
+            content_generation(token),
+            quantize_u32(fp, 1000.0)
+        ),
         frame_period_ms: fp,
         sample_rate: 44100,
-    })
+    }
+}
+
+/// 让某个**内容令牌**的全部缓存条目作废（发布方宣告"这份内容换代了"时调用）。
+///
+/// inflight 与负记忆一起清 —— 留着它们会让"刚刚变过内容"的那一份既不被重算，
+/// 也被判成"产不出来"。
+pub fn invalidate_content_token(token: &str) {
+    let prefix = format!("{CONTENT_KEY_NAMESPACE}|{token}|");
+    {
+        let mut cache = global_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.invalidate_where(|key| key.starts_with(&prefix));
+    }
+    {
+        let mut set = global_inflight().lock().unwrap_or_else(|e| e.into_inner());
+        set.retain(|key| !key.starts_with(&prefix));
+    }
+    {
+        let mut set = global_unproducible().lock().unwrap_or_else(|e| e.into_inner());
+        set.retain(|key| !key.starts_with(&prefix));
+    }
 }
 
 /// 查询 clip 的**逐帧电平**缓存（DYN 的原声基线）。
@@ -656,13 +667,8 @@ fn build_clip_pitch_key(
 /// （音高 + 电平两份全长曲线）克隆出去，长素材上每次组装都要白白多拷一份
 /// 数 MB 的曲线。也**不**在未命中时同步计算 —— 调用方应提前通过
 /// `schedule_clip_pitch_jobs` 触发异步预计算。
-pub fn get_clip_level_global(
-    tl: &TimelineState,
-    clip: &Clip,
-    root_track_id: &str,
-    frame_period_ms: f64,
-) -> Option<Vec<f32>> {
-    let ck = build_clip_pitch_key(tl, clip, root_track_id, frame_period_ms)?;
+pub fn get_clip_level_global(clip: &Clip, frame_period_ms: f64) -> Option<Vec<f32>> {
+    let ck = clip_pitch_key(clip, frame_period_ms)?;
     let mut cache = global_cache().lock().unwrap_or_else(|e| e.into_inner());
     // 以内容哈希为 key 查找 —— 相同源文件的多个 clip 共享同一缓存条目。
     cache
@@ -675,19 +681,14 @@ pub fn get_clip_level_global(
 ///
 /// 供音节分析这类**用户显式触发**的一次性任务使用；常规渲染路径仍应通过
 /// `schedule_clip_pitch_jobs` 异步预热，避免把解码塞进 UI 热路径。
-pub fn analyze_clip_for_syllables(
-    tl: &TimelineState,
-    clip: &Clip,
-    root_track_id: &str,
-    frame_period_ms: f64,
-) -> Option<(Vec<f32>, Vec<f32>)> {
+pub fn analyze_clip_for_syllables(clip: &Clip, frame_period_ms: f64) -> Option<(Vec<f32>, Vec<f32>)> {
     if let (Some(level), Some(pitch)) = (
-        get_clip_level_global(tl, clip, root_track_id, frame_period_ms),
-        get_clip_pitch_midi_global(tl, clip, root_track_id, frame_period_ms),
+        get_clip_level_global(clip, frame_period_ms),
+        get_clip_pitch_midi_global(clip, frame_period_ms),
     ) {
         return Some((level, pitch));
     }
-    let analysis = analyze_clip_pitch_and_level(tl, clip, root_track_id, frame_period_ms)?;
+    let analysis = analyze_clip_pitch_and_level(clip, frame_period_ms)?;
     if analysis.level.is_empty() {
         return None;
     }
@@ -701,19 +702,11 @@ pub fn analyze_clip_for_syllables(
 /// 读写的共享资源；让一次显式分析把整份长素材塞进渲染缓存，既会挤掉真正
 /// 需要的条目，也会让“分析失败”留下半份看似可用的缓存。
 pub fn analyze_clip_for_syllables_isolated(
-    tl: &TimelineState,
     clip: &Clip,
-    root_track_id: &str,
     frame_period_ms: f64,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<(Vec<f32>, Vec<f32>)> {
-    let analysis = analyze_clip_pitch_and_level_cancellable(
-        tl,
-        clip,
-        root_track_id,
-        frame_period_ms,
-        cancelled,
-    )?;
+    let analysis = analyze_clip_pitch_and_level_cancellable(clip, frame_period_ms, cancelled)?;
     if analysis.level.is_empty() {
         return None;
     }
@@ -724,13 +717,8 @@ pub fn analyze_clip_for_syllables_isolated(
 /// 时返回 `None`。
 ///
 /// 只克隆 `midi`，理由同 [`get_clip_level_global`]。
-pub fn get_clip_pitch_midi_global(
-    tl: &TimelineState,
-    clip: &Clip,
-    root_track_id: &str,
-    frame_period_ms: f64,
-) -> Option<Vec<f32>> {
-    let ck = build_clip_pitch_key(tl, clip, root_track_id, frame_period_ms)?;
+pub fn get_clip_pitch_midi_global(clip: &Clip, frame_period_ms: f64) -> Option<Vec<f32>> {
+    let ck = clip_pitch_key(clip, frame_period_ms)?;
     let mut cache = global_cache().lock().unwrap_or_else(|e| e.into_inner());
     cache
         .get(&ck.key)
@@ -833,12 +821,7 @@ pub fn schedule_clip_pitch_jobs_scoped(
         }
 
         // 尝试构建 key
-        let ck = match build_clip_pitch_key(
-            tl,
-            clip,
-            &tl.resolve_root_track_id(&clip.track_id).unwrap_or_default(),
-            frame_period_ms,
-        ) {
+        let ck = match clip_pitch_key(clip, frame_period_ms) {
             Some(k) => k,
             None => continue,
         };
@@ -1029,13 +1012,7 @@ pub fn schedule_clip_pitch_jobs_scoped(
             release_inflight(&job.inflight_key);
             return;
         }
-        let analysis = analyze_clip_pitch_and_level_cancellable(
-            tl_shared,
-            &job.clip,
-            &job.root_track_id,
-            frame_period_ms,
-            &cancelled,
-        );
+        let analysis = analyze_clip_pitch_and_level_cancellable(&job.clip, frame_period_ms, &cancelled);
 
         // 取消检查：分析期间工程可能已切换（或缓存已被清空）。此时结果属于
         // 旧工程 —— 既不该写进新工程的全局缓存，也不该再推进旧批次的进度。
@@ -1134,10 +1111,7 @@ pub fn schedule_clip_pitch_jobs_scoped(
                 .clips
                 .iter()
                 .filter_map(|c| {
-                    let root = tl_shared
-                        .resolve_root_track_id(&c.track_id)
-                        .unwrap_or_default();
-                    build_clip_pitch_key(tl_shared, c, &root, frame_period_ms)
+                    clip_pitch_key(c, frame_period_ms)
                         .filter(|other_ck| other_ck.key == job.ck.key)
                         .map(|_| c.id.clone())
                 })
@@ -1189,12 +1163,10 @@ pub fn schedule_clip_pitch_jobs_scoped(
 /// 默认走**分块流式**路径（见 `crate::streaming_pitch`），工作集只与块长有关；
 /// 设 `HIFISHIFTER_PITCH_CHUNK_SEC=0` 可回落到一次性整份分析。
 pub fn analyze_clip_pitch_and_level(
-    tl: &TimelineState,
     clip: &Clip,
-    root_track_id: &str,
     frame_period_ms: f64,
 ) -> Option<ClipPitchAnalysis> {
-    analyze_clip_pitch_and_level_cancellable(tl, clip, root_track_id, frame_period_ms, &|| false)
+    analyze_clip_pitch_and_level_cancellable(clip, frame_period_ms, &|| false)
 }
 
 /// 同 [`analyze_clip_pitch_and_level`]，但允许调用方在分块之间请求放弃。
@@ -1203,13 +1175,11 @@ pub fn analyze_clip_pitch_and_level(
 /// 等旧素材整份跑完才开始释放 —— 而分析期的工作集正是内存峰值所在。取消命中时
 /// 返回 `None`，调用方按"无结果"处理即可（结果本来也属于已被放弃的工程）。
 pub fn analyze_clip_pitch_and_level_cancellable(
-    tl: &TimelineState,
     clip: &Clip,
-    root_track_id: &str,
     frame_period_ms: f64,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<ClipPitchAnalysis> {
-    let ck = build_clip_pitch_key(tl, clip, root_track_id, frame_period_ms)?;
+    let ck = clip_pitch_key(clip, frame_period_ms)?;
     let source_path = clip.source_path.as_deref()?;
     let want_pitch = crate::fcpe_onnx::is_available();
 
@@ -1448,13 +1418,8 @@ fn analyze_whole_source(
 
 /// 兼容包装：只要音高曲线。FCPE 不可用或推理失败时返回 None
 /// （与旧行为一致 —— 调用方据此判定"音高不可用"）。
-pub fn compute_clip_pitch_midi(
-    tl: &TimelineState,
-    clip: &Clip,
-    root_track_id: &str,
-    frame_period_ms: f64,
-) -> Option<Vec<f32>> {
-    let analysis = analyze_clip_pitch_and_level(tl, clip, root_track_id, frame_period_ms)?;
+pub fn compute_clip_pitch_midi(clip: &Clip, frame_period_ms: f64) -> Option<Vec<f32>> {
+    let analysis = analyze_clip_pitch_and_level(clip, frame_period_ms)?;
     if analysis.midi.is_empty() {
         return None;
     }
@@ -1603,15 +1568,14 @@ fn is_unproducible(key: &str) -> bool {
 pub fn clip_pitch_analysis_can_be_produced(
     tl: &TimelineState,
     clip: &crate::state::Clip,
-    root_track_id: &str,
     frame_period_ms: f64,
 ) -> bool {
     if !clip_is_analysis_candidate(tl, clip, crate::fcpe_onnx::is_available()) {
         return false;
     }
-    // 源路径缺失 / 片段长度非正 ⇒ 调度侧同样跳过（`build_clip_pitch_key` 返回 `None`），
+    // 内容身份缺失 / 片段长度非正 ⇒ 调度侧同样跳过（`clip_pitch_key` 返回 `None`），
     // 门禁不能声称"会产出"一个调度侧根本不会调度的东西。
-    let Some(ck) = build_clip_pitch_key(tl, clip, root_track_id, frame_period_ms) else {
+    let Some(ck) = clip_pitch_key(clip, frame_period_ms) else {
         return false;
     };
     !is_unproducible(&ck.key)
@@ -1963,9 +1927,8 @@ pub fn assemble_nonloop_pitch_from_window(
 /// 使指定 clip 的 pitch MIDI 缓存失效（例如源文件变化后调用）。
 /// 以 clip 所对应的 content_hash 为 key 删除缓存，影响所有共享该源文件的 clip。
 /// 下次 `schedule_clip_pitch_jobs` 时会重新提交检测任务。
-pub fn invalidate_clip_pitch_cache(tl: &TimelineState, clip: &Clip) {
-    let root = tl.resolve_root_track_id(&clip.track_id).unwrap_or_default();
-    let Some(ck) = build_clip_pitch_key(tl, clip, &root, 5.0) else {
+pub fn invalidate_clip_pitch_cache(clip: &Clip) {
+    let Some(ck) = clip_pitch_key(clip, 5.0) else {
         return;
     };
     let mut cache = global_cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -1975,9 +1938,8 @@ pub fn invalidate_clip_pitch_cache(tl: &TimelineState, clip: &Clip) {
 /// 清除指定 clip 对应源文件的 inflight 标记。
 /// 当拉伸完成（handle_stretch_ready）后调用，确保后续的
 /// schedule_clip_pitch_jobs 不会因为残留的 inflight 标记而跳过该 clip。
-pub fn clear_clip_inflight(tl: &TimelineState, clip: &Clip) {
-    let root = tl.resolve_root_track_id(&clip.track_id).unwrap_or_default();
-    let Some(ck) = build_clip_pitch_key(tl, clip, &root, 5.0) else {
+pub fn clear_clip_inflight(clip: &Clip) {
+    let Some(ck) = clip_pitch_key(clip, 5.0) else {
         return;
     };
     let mut set = global_inflight().lock().unwrap_or_else(|e| e.into_inner());
@@ -1998,162 +1960,163 @@ pub fn get_clips_for_root<'a>(tl: &'a TimelineState, root_track_id: &str) -> Vec
 mod tests {
     use super::{
         align_to_level_grid, analyze_whole_source, assemble_nonloop_pitch_from_window,
-        build_clip_pitch_key,
         cached_pitch_bytes, clip_pitch_cache_budget_bytes, clip_pitch_cache_entry_limit,
-        clip_pitch_cache_max_entries, compute_frame_levels, dyn_needs_level_analysis,
-        dyn_panel_open_roots, global_cache, materialized_source_token, store_clip_pitch_cache,
+        clip_pitch_cache_max_entries, clip_pitch_key, compute_frame_levels,
+        dyn_needs_level_analysis, dyn_panel_open_roots, global_cache, invalidate_content_token,
+        note_content_generation, store_clip_pitch_cache,
         trim_and_resample_midi, CachedClipPitch, UNBOUNDED_ENTRY_CAPACITY,
     };
-    use crate::state::{Clip, TimelineState};
+    use crate::state::{Clip, ClipContentIdentity};
 
-    /// 与 blake3 hex 编码同长度的两个不同令牌（64 位小写十六进制）。
-    const TOKEN_A: &str = "3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca004e00";
-    const TOKEN_B: &str = "aa26f6c988afea56a7b48ee8a3e003d39ba7fac9a596bff75fa9c28d5fce3c33";
+    fn key_clip(source_path: Option<&str>, identity: Option<ClipContentIdentity>) -> Clip {
+        let mut clip: Clip = serde_json::from_value(serde_json::json!({
+            "id": "clip-a",
+            "track_id": "root",
+            "name": "clip-a",
+            "start_sec": 0.0,
+            "length_sec": 4.0,
+            "source_path": source_path,
+        }))
+        .expect("clip fixture");
+        clip.content_identity = identity;
+        clip
+    }
 
-    /// **内容身份优先于会话私有物化路径。**
+    /// **同一个内容在任何视图里都必须算出同一个键。**
     ///
-    /// 【为什么这是"每次播放都重新分析"的根因】Capture 的素材是会话私有临时文件：
-    /// 路径形如 `<localdata>/pcm/hfs-ui-{pid}-{N}-/sources/source-{blake3}.wav`，其中
-    /// `N` 是每个 `EditorSession` 自增的序号，会话 Drop 时整个目录被删。把路径哈希进
-    /// 内容键，等于"每开一次窗口就把整份音频重分析一遍"。
+    /// 【为什么这是本轮最核心的一条】内容键此前由调用方各自从 `Clip` 上现读
+    /// `source_path` / `content_id` / `source_file_fingerprint` 拼出来，而这三个字段
+    /// 是视图相关的：编辑器/分析视图的 `source_path` 是物化分析副本的文件路径，
+    /// 渲染视图的 `source_path` 是 ARA 源的 persistentID（不是路径）。于是同一份素材
+    /// 算出两个键，缓存只有一个槽位 —— 分析写进键 A、渲染拿键 B 去读，
+    /// 现场表现就是每条 Clip 每一轮 `f0=0`、参数线画好了声音不变。
     #[test]
-    fn a_pitch_key_ignores_the_private_materialisation_path() {
-        let tl = TimelineState::default();
-        let clip = |path: &str, content: Option<&str>| {
-            let mut clip: Clip = serde_json::from_value(serde_json::json!({
-                "id": "clip-a",
-                "track_id": "root",
-                "name": "clip-a",
-                "start_sec": 0.0,
-                "length_sec": 4.0,
-                "source_path": path,
-            }))
-            .expect("clip fixture");
-            clip.content_id = content.map(str::to_string);
-            clip
+    fn the_same_content_yields_one_key_from_every_view() {
+        let identity = ClipContentIdentity::for_ara_source("source-1");
+        // 文档视图：源是物化分析副本，几何是工程位置。
+        let document = key_clip(
+            Some("C:/pcm/hfs-ui-1-1-/sources/source-aaa.wav"),
+            Some(identity.clone()),
+        );
+        // 渲染视图：同一个内容，但源字段是 ARA 的 persistentID，且几何被置成局部零点。
+        let mut render = key_clip(Some("source-1"), Some(identity));
+        render.start_sec = 0.0;
+        render.length_sec = document.length_sec;
+
+        let a = clip_pitch_key(&document, 5.0).expect("document key");
+        let b = clip_pitch_key(&render, 5.0).expect("render key");
+        assert_eq!(
+            a.key, b.key,
+            "同一个内容在两个视图里必须命中同一个缓存槽位"
+        );
+
+        // 视图改得动的那些字段一个都不参与键：换路径、换指纹、换几何，键不变。
+        let mut rewritten = document.clone();
+        rewritten.source_path = Some("D:/elsewhere/source-bbb.wav".into());
+        rewritten.source_file_fingerprint = Some(0xDEAD_BEEF);
+        rewritten.source_file_mtime = Some(1);
+        rewritten.source_file_size = Some(2);
+        rewritten.start_sec = 12.5;
+        rewritten.length_sec = 0.75;
+        rewritten.playback_rate = 0.5;
+        assert_eq!(
+            clip_pitch_key(&rewritten, 5.0).expect("key").key,
+            a.key,
+            "视图可以改写路径 / 几何，但不许改写内容身份"
+        );
+    }
+
+    /// 发布方推进代次 ⇒ 键必须变（否则"换了素材还是旧参数线"）。
+    #[test]
+    fn a_published_generation_change_changes_the_key() {
+        let clip = key_clip(Some("s"), Some(ClipContentIdentity::for_ara_source("gen-a")));
+        let before = clip_pitch_key(&clip, 5.0).expect("before");
+        note_content_generation("ara://gen-a", 1);
+        let after = clip_pitch_key(&clip, 5.0).expect("after");
+        assert_ne!(before.key, after.key, "内容换代必须换键");
+        // 【两个视图同时变】代次住在进程级注册表里，所以渲染视图不需要"知道"这次换代
+        // —— 它算的是同一个键。这正是本轮要的结构。
+        let render_view = {
+            let mut other = clip.clone();
+            other.source_path = Some("ara://gen-a".into());
+            other.start_sec = 0.0;
+            other
         };
-        let a = clip(
-            "C:/pcm/hfs-ui-1-1-/sources/source-aaa.wav",
-            Some("capture://7"),
-        );
-        let b = clip(
-            "C:/pcm/hfs-ui-9-2-/sources/source-bbb.wav",
-            Some("capture://7"),
-        );
-        let key_a = build_clip_pitch_key(&tl, &a, "root", 5.0).unwrap().key;
-        let key_b = build_clip_pitch_key(&tl, &b, "root", 5.0).unwrap().key;
-        assert_eq!(key_a, key_b, "同一份内容换个会话目录必须命中同一份分析结果");
-
-        // 不同内容身份必须得到不同的键，否则两份素材会共享一份缓存。
-        let c = clip(
-            "C:/pcm/hfs-ui-1-1-/sources/source-aaa.wav",
-            Some("capture://8"),
-        );
-        assert_ne!(
-            key_a,
-            build_clip_pitch_key(&tl, &c, "root", 5.0).unwrap().key,
-            "内容身份不同就是不同的内容"
-        );
-
-        // 没有内容身份时退回路径 + 文件签名（老工程 / 外部拖入），行为与改动前一致。
-        // 物化副本例外：文件名 `source-{64 位小写 hex}.wav` 即内容令牌 —— 只哈希文件名。
-        let d = clip(
-            &format!("C:/pcm/hfs-ui-1-1-/sources/source-{TOKEN_A}.wav"),
-            None,
-        );
-        let e = clip(
-            &format!("C:/pcm/hfs-ui-9-2-/sources/source-{TOKEN_B}.wav"),
-            None,
-        );
-        assert_ne!(
-            build_clip_pitch_key(&tl, &d, "root", 5.0).unwrap().key,
-            build_clip_pitch_key(&tl, &e, "root", 5.0).unwrap().key,
-            "没有内容身份时键必须仍然区分不同的源"
-        );
-
-        // 【回归：会话私有目录换名不得换键】宿主重绑组件 ⇒ 新 EditorSession ⇒ 新
-        // 命名空间目录；同一份音频物化到不同目录。完整路径入键的旧实现每次绑都
-        // 整份重分析（真机日志里同一份 Vocal 文件 17 次 `starting analysis`）。
-        // 物化形态只认文件名令牌：目录变了、键不变。
-        let session_one = clip(
-            &format!("C:/pcm/hfs-ui-1-1-/sources/source-{TOKEN_A}.wav"),
-            None,
-        );
-        let session_two = clip(
-            &format!("C:/pcm/hfs-ui-9-2-/sources/source-{TOKEN_A}.wav"),
-            None,
-        );
         assert_eq!(
-            build_clip_pitch_key(&tl, &session_one, "root", 5.0)
-                .unwrap()
-                .key,
-            build_clip_pitch_key(&tl, &session_two, "root", 5.0)
-                .unwrap()
-                .key,
-            "物化副本换个会话目录必须命中同一份分析结果"
+            clip_pitch_key(&render_view, 5.0).expect("render").key,
+            after.key,
+            "换代之后两个视图仍然必须算出同一个键"
         );
 
-        // 非物化形态（真实用户文件）仍然按完整路径区分：两个不同路径的两个文件
-        // 即便文件名相同也必须得到不同的键。
-        let real_a = clip("C:/music/Vocal-1-2.wav", None);
-        let real_b = clip("C:/other/Vocal-1-2.wav", None);
-        assert_ne!(
-            build_clip_pitch_key(&tl, &real_a, "root", 5.0).unwrap().key,
-            build_clip_pitch_key(&tl, &real_b, "root", 5.0).unwrap().key,
-            "真实文件按路径区分"
-        );
+        // 不同令牌同样是不同内容。
+        let c = clip_pitch_key(
+            &key_clip(Some("s"), Some(ClipContentIdentity::for_ara_source("gen-b"))),
+            5.0,
+        )
+        .expect("c");
+        assert_ne!(after.key, c.key, "内容身份不同就是不同的内容");
 
-        // 【回归：非完整形态的 `source-*.wav` 用户文件不得被当作物化副本】物化器只
-        // 写出 `source-{64 位小写 hex}.wav`；令牌长度 / 字符集 / 扩展名任一不符的
-        // 名字必须退回路径 + 文件签名建键。前缀判定会把两个目录里同名的
-        // `source-1.wav` 并到同一个键上 —— 错误共享，其中一份拿到另一份的 F0。
-        let user_a = clip("C:/music/source-1.wav", None);
-        let user_b = clip("C:/other/source-1.wav", None);
-        assert_ne!(
-            build_clip_pitch_key(&tl, &user_a, "root", 5.0).unwrap().key,
-            build_clip_pitch_key(&tl, &user_b, "root", 5.0).unwrap().key,
-            "同名的非物化用户文件必须按路径区分"
-        );
-        // 大写十六进制与长度不符的令牌同样不算物化形态。
-        let upper_a = clip("C:/music/source-AAAA.wav", None);
-        let upper_b = clip("C:/other/source-AAAA.wav", None);
-        assert_ne!(
-            build_clip_pitch_key(&tl, &upper_a, "root", 5.0)
-                .unwrap()
-                .key,
-            build_clip_pitch_key(&tl, &upper_b, "root", 5.0)
-                .unwrap()
-                .key,
-            "大写十六进制的 source-*.wav 不是物化形态"
-        );
-        let short_a = clip("C:/music/source-abc.wav", None);
-        let short_b = clip("C:/other/source-abc.wav", None);
-        assert_ne!(
-            build_clip_pitch_key(&tl, &short_a, "root", 5.0)
-                .unwrap()
-                .key,
-            build_clip_pitch_key(&tl, &short_b, "root", 5.0)
-                .unwrap()
-                .key,
-            "令牌长度不符的 source-*.wav 不是物化形态"
-        );
-        // 精确形态判定本身：只有 64 位小写 hex 命中。
-        assert_eq!(
-            materialized_source_token(&format!("source-{TOKEN_A}.wav")),
-            Some(TOKEN_A),
-            "完整物化形态命中令牌"
-        );
-        assert_eq!(materialized_source_token("source-.wav"), None);
-        assert_eq!(materialized_source_token("source-1.wav"), None);
-        assert_eq!(materialized_source_token("source-VOCAL.wav"), None);
-        assert_eq!(materialized_source_token("source-mixed-123abc.wav"), None);
-        assert_eq!(materialized_source_token("sources-1.wav"), None);
-        assert_eq!(materialized_source_token("source-1.flac"), None);
-        assert_eq!(
-            materialized_source_token(&format!("source-{}X.wav", "a".repeat(64))),
-            None,
-            "超长令牌不是物化形态"
-        );
+        // 帧周期参与键：两条不同帧率的曲线不能互相冒充。
+        let d = clip_pitch_key(&clip, 10.0).expect("d");
+        assert_ne!(after.key, d.key, "帧周期不同必须换键");
+    }
+
+    /// 内容换代必须**同时**逐出旧条目 —— 否则旧结果继续占着槽位与字节预算。
+    #[test]
+    fn a_content_generation_change_evicts_the_old_entry() {
+        let clip = key_clip(Some("s"), Some(ClipContentIdentity::for_ara_source("evict-a")));
+        let key = clip_pitch_key(&clip, 5.0).expect("key");
+        store_clip_pitch_cache(CachedClipPitch {
+            key: key.key.clone(),
+            midi: vec![60.0; 4],
+            level: vec![0.5; 4],
+        });
+        assert!(global_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&key.key));
+        invalidate_content_token("ara://evict-a");
+        assert!(!global_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&key.key));
+    }
+
+    /// 没有任何媒体引用的 clip 不产生键（它本来就是一条占位）。
+    #[test]
+    fn a_clip_without_any_media_reference_has_no_key() {
+        assert!(clip_pitch_key(&key_clip(None, None), 5.0).is_none());
+    }
+
+    /// 发布方漏给身份时按媒体引用兜底 —— 老工程 / 外部拖入不得因此失去参数线。
+    #[test]
+    fn a_clip_without_a_published_identity_falls_back_to_its_media_reference() {
+        let key = clip_pitch_key(&key_clip(Some("C:/music/a.wav"), None), 5.0).expect("key");
+        let explicit = clip_pitch_key(
+            &key_clip(
+                Some("C:/music/a.wav"),
+                Some(ClipContentIdentity::for_file("C:/music/a.wav")),
+            ),
+            5.0,
+        )
+        .expect("explicit");
+        assert_eq!(key.key, explicit.key, "兜底身份必须与显式身份同构");
+    }
+
+    /// 0 长度的 clip 没有可分析的帧，键必须缺席（调度侧据此跳过）。
+    #[test]
+    fn a_zero_length_clip_has_no_key() {
+        let mut clip = key_clip(Some("s"), Some(ClipContentIdentity::for_ara_source("s")));
+        clip.length_sec = 0.0;
+        assert!(clip_pitch_key(&clip, 5.0).is_none());
+    }
+
+    /// 真实文件按路径区分（同一路径换内容由代次回答，见上面的换代用例）。
+    #[test]
+    fn a_file_identity_is_keyed_by_path() {
+        let a = ClipContentIdentity::for_file("C:/music/Vocal-1-2.wav");
+        let b = ClipContentIdentity::for_file("C:/other/Vocal-1-2.wav");
+        assert_ne!(a.token(), b.token(), "真实文件按完整路径区分");
     }
 
     /// Loop + 媒体时长未知 + 环绕窗口（start > end，split 产生）：
@@ -2435,7 +2398,7 @@ mod tests {
         clip.source_end_sec = 3.0;
         tl.clips.push(clip.clone());
 
-        let key = build_clip_pitch_key(&tl, &clip, &root, fp)
+        let key = clip_pitch_key(&clip, fp)
             .expect("pitch key")
             .key;
         store_clip_pitch_cache(CachedClipPitch {

@@ -225,12 +225,8 @@ fn is_clip_pitch_analysis_ready(
         return false;
     };
     // 检查 clip_pitch（原始 MIDI 曲线）是否已分析
-    let clip_pitch = crate::pitch_clip::get_clip_pitch_midi_global(
-        timeline,
-        clip,
-        &clip_root,
-        entry.frame_period_ms.max(0.1),
-    );
+    let clip_pitch =
+        crate::pitch_clip::get_clip_pitch_midi_global(clip, entry.frame_period_ms.max(0.1));
     clip_pitch.is_some()
 }
 
