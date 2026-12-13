@@ -1804,6 +1804,54 @@ fn the_inline_first_snapshot_sees_the_host_pcm_and_publishes() {
     );
     document.close();
 }
+/// **素材迟到不是"同一版本又渲染了一次"。**
+///
+/// 【现场原形】源 PCM 由宿主异步授权：分配已经到手、`sources` 还是空的，于是每一轮
+/// `prepare_job` 都以 `MissingSource` 收场。旧实现把这些失败轮次也记进重复闸（I8），
+/// 而**源到位不改变 `PreparedVersion` 的任何一个分量**（model / edit / epoch /
+/// assignment / keys 全都不动）—— 闸于是在源刚到的这一刻恰好把恢复的那一次压掉，
+/// 一条已经可渲染的时间线永久停在"尚未应用"。
+///
+/// 判据：空源期间反复失败之后，素材到手的那一轮必须照常发布。
+#[test]
+fn a_late_source_still_gets_rendered_after_repeated_missing_source_rounds() {
+    let (model, owner, _identity) = crate::editor::session::tests::fixture();
+    let document = model.session();
+    let cancel = || std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // 夹具只塞了 `edit_sources`；直通通路读的 `sources` 是空的。
+    for round in 0..=crate::render::extension::REPEAT_RENDER_LIMIT {
+        let error = owner
+            .prepare_job(cancel())
+            .expect_err("缺源的轮次必须显式失败，而不是被当成发布成功");
+        assert!(
+            error.contains("MissingSource"),
+            "第 {round} 轮的失败原因必须是缺源，实际是 {error}"
+        );
+    }
+    assert!(
+        !owner.snapshots.iter().all(|snapshot| snapshot.is_ready()),
+        "缺源期间不可能有可播快照"
+    );
+    // 素材到手 —— 版本五分量一个都没变，这一轮必须照常发布。
+    document.sources.lock_or_recover().insert(
+        "ara://source".into(),
+        Arc::new(crate::render::source::SourcePcm {
+            covered: Vec::new(),
+            sample_rate: 44100,
+            planes: vec![vec![0.1, 0.2, 0.3, 0.4]],
+            version: 0,
+            _reservation: None,
+        }),
+    );
+    owner
+        .prepare_job(cancel())
+        .expect("素材到手的那一轮必须照常发布");
+    assert!(
+        owner.snapshots.iter().all(|snapshot| snapshot.is_ready()),
+        "闸把恢复的那一次压掉时，这条时间线就永久停在尚未应用"
+    );
+    document.close();
+}
 
 /// **ARA 回退的渲染事实必须与原生写者同身份、同口径（合并，不许整表替换）。**
 ///

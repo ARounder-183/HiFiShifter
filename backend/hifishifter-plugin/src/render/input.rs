@@ -130,6 +130,25 @@ pub(crate) struct RenderInput {
     /// Capture 的时间线属于插件自己（AppOwned）。
     pub gain_scope: hifishifter_kernel::gain::GainScope,
 }
+
+impl RenderInput {
+    /// 这份输入里是否有 region 的源还没发布 —— `SnapshotError::MissingSource` 的直接判据。
+    ///
+    /// 【为什么渲染前就要能回答】重复闸（I8）数的是"同一版本又被**渲染**了一次"，
+    /// 而"宿主还没把这条素材交出来"根本不是一次渲染：它必然以 `MissingSource` 收场，
+    /// 且**源到位不会改变 `PreparedVersion` 的任何一个分量**（model / edit / epoch /
+    /// assignment / keys 全都不动）。把这种轮次算进闸里，闸就会在源刚到的这一刻恰好
+    /// 把恢复的那一次压掉 —— 此后每一轮都是"同一版本第 N 次"，于是一条已经可渲染的
+    /// 时间线永久停在"尚未应用"。这与 `note_first_snapshot_attempt` 里那条"素材还没到
+    /// 就别把这一拍算失败"是同一条纪律，只是判据从"抢首块"扩到"重复闸"。
+    pub(crate) fn has_unpublished_sources(&self) -> bool {
+        self.regions.iter().any(|region| {
+            !self
+                .sources
+                .contains_key(&region.audio_source_persistent_id)
+        })
+    }
+}
 /// 输出帧域的"这些帧真的属于我们"覆盖区间（升序、不重叠，已夹进快照窗口）。
 ///
 /// 【为什么这份计算必须存在】捕获期有若干种"我们没拿到样本"的形状 —— 起播窗口的

@@ -1050,7 +1050,14 @@ impl ExtensionOwner {
         // 仍有脏 ⇒ 补排 ⇒ 再失败"那条自旋被截断；下一次版本真的变化（用户编辑 / 宿主
         // 补发输入）时闸自动放行。
         let now = std::time::Instant::now();
-        let verdict = self.repeat_gate.lock_or_recover().observe(&version, now);
+        // 【缺源的轮次不进重复闸】见 `RenderInput::has_unpublished_sources`：素材迟到
+        // 既不是"同一版本又被渲染了一次"，也不会推进版本，让它计次等于把恢复的那一次
+        // 亲手压掉。失败重排本身仍由 `PrepareRetryGate` 限流，不会因此变成自旋。
+        let verdict = if input.has_unpublished_sources() {
+            crate::render::extension::RepeatVerdict::Proceed
+        } else {
+            self.repeat_gate.lock_or_recover().observe(&version, now)
+        };
         if let crate::render::extension::RepeatVerdict::Suppress { count, elapsed } = verdict {
             hifishifter_kernel::log_limiter::emit_limited_key(
                 log::Level::Warn,

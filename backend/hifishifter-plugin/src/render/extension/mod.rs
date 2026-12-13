@@ -75,6 +75,9 @@ pub(crate) use types::{
     SnapshotSource,
 };
 pub(crate) use types::{RepeatRenderGate, RepeatVerdict};
+// 只有测试会数这个上界（`bound_tests` 用它把"缺源的轮次"跑满一整轮闸）。
+#[cfg(test)]
+pub(crate) use types::REPEAT_RENDER_LIMIT;
 
 /// 原生接口与只读元数据属于真实组件，缓存不跨其文档/分配/host变更复用。
 #[derive(Default)]
