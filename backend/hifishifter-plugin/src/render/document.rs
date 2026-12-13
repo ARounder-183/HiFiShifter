@@ -1092,6 +1092,13 @@ pub struct DocumentSession {
     pub scope_revision: AtomicU64,
     /// 纯GUI宿主装饰版本，不改变编辑曲线或神经合成代次。
     pub ui_geometry_revision: AtomicU64,
+    /// 已经推进过 [`Self::ui_geometry_revision`] 的**模型代次**。
+    ///
+    /// 【为什么需要它】REAPER 为每个 playback region 建一个实例，一次结构编辑会让
+    /// 53 个实例各自看到「本实例的几何缓存变了」（那个判据里含 model），于是文档级
+    /// 代次被推进 53 次。现场读数：6 分钟 2031 次 projection epoch、下行 306 KB/s，
+    /// 而用户什么都没做。文档级代次只该由**文档级事实**推进，且同一代模型只推一次。
+    pub(crate) ui_geometry_model: AtomicU64,
     /// 编辑器**可见内容**的代次：装配发布、源状态变化、宿主写回后的投影变化都推进它。
     ///
     /// 【为什么不能复用 `ui_geometry_revision`】那个读数的语义是"宿主清单的几何变了"，
@@ -4856,6 +4863,19 @@ impl DocumentSession {
         Ok(changed)
     }
 
+    /// 文档级几何代次：同一代模型只推进一次。
+    ///
+    /// 【为什么按模型代次去重而不是按实例】「这一轮清单几何变了」是**文档级**事实，
+    /// 由 53 个实例各报一遍并不会让它更真。第一次报告推进代次，其余实例只是同意；
+    /// 编辑器仍然会在下一拍重读整份清单（一次就够）。
+    pub(crate) fn note_document_geometry_changed(&self, model: u64) {
+        // 【单次原子交换就够】模型代次单调递增，不存在 ABA；并发到达的两个实例里
+        // 只有一个能观察到"上一次不是这一代"，于是只推进一次。
+        if self.ui_geometry_model.swap(model, Ordering::AcqRel) == model {
+            return;
+        }
+        self.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
+    }
     /// 渲染守卫票据（调用方必须已持 `transaction`）。
     ///
     /// 只碰 `edits` 与四个原子量，**不取 timeline** —— 因此不会给锁序图
@@ -7886,6 +7906,31 @@ mod model_settled_tests {
         document.close();
     }
 
+    /// **不变量：53 个实例各报一次几何变化 ⇒ 文档级代次只前进一次。**
+    ///
+    /// 【为什么钉死】REAPER 每个 playback region 一个实例，结构编辑时它们同时看到
+    /// 「本实例的几何缓存变了」。旧实现每实例各推一次文档级代次，编辑器就被叫醒
+    /// 53 次、整份重装时间线 —— 现场 6 分钟 2031 次 projection epoch、306 KB/s 下行。
+    #[test]
+    fn the_document_geometry_revision_moves_once_per_model_generation() {
+        let document = DocumentSession::new(50_301);
+        let before = document.ui_geometry_revision.load(Ordering::Acquire);
+        for _ in 0..53 {
+            document.note_document_geometry_changed(7);
+        }
+        assert_eq!(
+            document.ui_geometry_revision.load(Ordering::Acquire),
+            before + 1,
+            "同一代模型只该推进一次"
+        );
+        document.note_document_geometry_changed(8);
+        assert_eq!(
+            document.ui_geometry_revision.load(Ordering::Acquire),
+            before + 2,
+            "新一代模型必须再推进一次"
+        );
+        document.close();
+    }
     /// **回归：模型前进而渲染输入没变 ⇒ 静默重排，绝不报 code 17。**
     ///
     /// 【现场原形】Conflict: host model changed during automatic apply: model was

@@ -236,6 +236,10 @@ Invoke-Gate 'Original pitch state gate' { python scripts/checks/check-original-p
 # 后代读失败 / region 尚未重发）就被当成「这个 item 没了」。而 clip 的 `source_path`
 # 只有缓存一个恢复来源 —— 用户静音一个 item 再解除，波形就永久消失，直到重开工程。
 Invoke-Gate 'Display cache eviction gate' { python scripts/checks/check-display-cache-eviction.py }
+# REAPER 每个 playback region 一个实例。实例级几何变化此前直接推进**文档级**代次，
+# 53 个实例各推一次 ⇒ 编辑器每秒数次整份重装（现场 6 分钟 2031 次 projection epoch、
+# 下行 306 KB/s，而没有人操作工程）。文档级代次只能由文档级事实推进。
+Invoke-Gate 'Document scoped revisions gate' { python scripts/checks/check-document-scoped-revisions.py }
 
 # ARA 回调（beginEditing / create|update|destroyPlaybackRegion / endEditing）跑在宿主
 # 主线程上：宿主在这个线程上画窗口、泵消息、响应点击。回调里顺手做一次 O(n) 枚举 /

@@ -2540,10 +2540,9 @@ impl ExtensionOwner {
             });
             drop(cached);
             if changed {
-                stamp
-                    .document
-                    .ui_geometry_revision
-                    .fetch_add(1, Ordering::AcqRel);
+                // 【代次分域】文档级代次只由文档级事实推进，且同一代模型只推一次：
+                // 53 个实例各报一遍不该变成 53 次整份重装（见 ui_geometry_model）。
+                stamp.document.note_document_geometry_changed(stamp.model);
             }
         }
         drop(_transaction);
