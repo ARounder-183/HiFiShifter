@@ -223,6 +223,11 @@ Invoke-Gate 'vslib architecture gate' { python scripts/checks/check-vslib-arch-g
 # and neither is a compile error. The gate also pins the ARA callbacks, which run on the
 # host's model thread for the same reason.
 Invoke-Gate 'Host thread lock gate' { python scripts/checks/check-host-thread-locks.py }
+# 宿主事实只能经 `host::facts::HostFacts::project` 写进 clip。此前编辑器投影只写位置
+# 与长度、渲染投影也只写位置与长度，而 `Clip::playback_rate` 是原线布局键与渲染 F0
+# 映射的成员：REAPER 里拉伸一个 item，插件内部**什么都没变** —— 布局键逐字相同、
+# 原线不重组装、虚线纹丝不动、声音按旧倍率合成。漏写一个字段在任何一层都不是编译错误。
+Invoke-Gate 'Host projection gate' { python scripts/checks/check-host-projection.py }
 
 # ARA 回调（beginEditing / create|update|destroyPlaybackRegion / endEditing）跑在宿主
 # 主线程上：宿主在这个线程上画窗口、泵消息、响应点击。回调里顺手做一次 O(n) 枚举 /

@@ -2,6 +2,8 @@
 pub(crate) mod adapter;
 pub(crate) mod ara_only;
 pub(crate) mod capture;
+/// 宿主事实 → clip 的**唯一**投影（不变量 I-1）。
+pub(crate) mod facts;
 pub(crate) mod geometry;
 pub(crate) mod history;
 /// 宿主线程编组（有界等待）。见模块文档：命令跑在插件线程上，而宿主 API

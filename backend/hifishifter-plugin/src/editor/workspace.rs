@@ -23,10 +23,6 @@ pub(crate) const PENDING_MEDIA_TIMEOUT: std::time::Duration = std::time::Duratio
 /// `takes[].gain`。宿主已经在这个 item 上施加过 `D_VOL`，插件再乘一次就是
 /// 把同一个旋钮乘两遍；而把 item 写进 take 投影会让下一次 `sync_take_from_flat`
 /// 把 take 层覆盖成 item 值，用户的 take 音量静默消失。
-fn display_item_gain(clip: &mut hifishifter_kernel::state::Clip, gain: f64) {
-    clip.clip_gain = hifishifter_kernel::gain::clamp_gain(gain as f32);
-}
-
 /// 把宿主的**两层增益**各自投影到自己那一层。
 ///
 /// 【为什么 `clip_gain` 必须在这里写】它才是前端读的那一栏
@@ -246,7 +242,8 @@ fn sync_host_takes(
                 "name": take.name,
                 "source_start_sec": g.source_start_sec,
                 "source_end_sec": g.source_start_sec + g.duration_sec * g.playback_rate,
-                "playback_rate": g.playback_rate,
+                // 倍率由 `host::facts` 的唯一投影写入（见那里的说明）：这里再写一次，
+                // 等于让两个写者各自维护同一份宿主事实。
                 "channel_mode": g.channel_mode,
                 // 宿主报告的方向；读不到时 `take_reversed` 已落成 false（按正放）。
                 "reversed": take.reversed,
@@ -980,6 +977,9 @@ impl DocumentSession {
             // 这件事的**唯一**落点 —— 改动可见性语义时要先看这里。
             return;
         }
+        // 【唯一投影】本函数只负责「这条 clip 是哪个 item」与淡变委托样式；
+        // 几何 / 倍率 / 方向 / 循环 / 声道 / 静音 / 增益全部由 HostFacts 写。
+        let host_facts = crate::host::facts::HostFacts::from_tracks(tracks.values());
         // 分割出来的右半段：宿主还没为它分配 region，所以 `authorized_takes` 里没有它。
         // 但分割**不改变音频源**，父段已被授权 —— 于是把父段的授权媒体身份借给右半段，
         // 让它立刻有波形，而不是停在"等待 REAPER 提供音频"的占位里。
@@ -1361,7 +1361,6 @@ impl DocumentSession {
                         },
                     ));
                 }
-                display_item_gain(clip, g.item_gain);
                 clip.track_id = track_id.clone();
                 // 【为什么空名不覆盖】宿主 take 名可能为空（`GetTakeName` 返回空串）。
                 // 用空串盖掉 ARA 映射带来的名字（region / source 名）会让片段在画布与
@@ -1369,15 +1368,6 @@ impl DocumentSession {
                 if !item.name.trim().is_empty() {
                     clip.name = item.name.clone();
                 }
-                clip.muted = g.muted;
-                clip.start_sec = g.start_sec;
-                clip.length_sec = g.duration_sec;
-                clip.group_id = if g.group_id == 0 {
-                    None
-                } else {
-                    Some(format!("host-group-{}", g.group_id))
-                };
-                clip.snap_offset_sec = g.snap_offset_sec;
                 clip.fade_in_sec = g.fade_in_sec;
                 clip.fade_out_sec = g.fade_out_sec;
                 clip.auto_fade_in_sec = g.auto_fade_in_sec;
@@ -1405,6 +1395,12 @@ impl DocumentSession {
                     clip.fade_in_dir = style.in_dir;
                     clip.fade_out_dir = style.out_dir;
                 }
+                // 【唯一投影】位置 / 长度 / 倍率 / 方向 / 循环 / 声道 / 静音 / 增益。
+                //
+                // 【为什么必须在这里写倍率】这条 clip 的 `playback_rate` 是原线布局键的成员：
+                // 漏写它，「拉伸一个 item」在插件内部就不存在（布局键不变 ⇒ 原线不重组装
+                // ⇒ 渲染 F0 映射停在旧倍率）。
+                host_facts.project(clip, &g.item_id, crate::host::facts::ProjectScope::Editor);
                 timeline.project_sec = timeline.project_sec.max(g.start_sec + g.duration_sec);
             }
         }
@@ -2712,12 +2708,15 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
                     HostItemFacts {
                         reversed,
                         loop_source: geometry.loop_source,
-                        channel_mode: geometry.channel_mode,
                         host,
                     },
                 )
             })
             .collect();
+        // 【唯一投影】方向 / 循环源 / 声道模式 / 倍率与位置一样由 `host::facts` 写；
+        // 本函数只补它拿不到的那一半：倒放的镜像坐标复原（需要媒体总时长）。
+        let host_facts =
+            crate::host::facts::HostFacts::from_tracks(self.ui_tracks_guard().values());
         for clip in &mut timeline.clips {
             // 【为什么按后缀取键】编辑器时间线的 id 带 GUI namespace 前缀，
             // `strip_prefix("ara-item-")` 在它上面恒为 `None` ⇒ 整条投影静默空转
@@ -2728,9 +2727,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
             let Some(item_facts) = facts.get(&guid) else {
                 continue;
             };
-            clip.reversed = item_facts.reversed;
-            clip.loop_enabled = item_facts.loop_source;
-            clip.channel_mode = item_facts.channel_mode;
+            host_facts.project(clip, &guid, crate::host::facts::ProjectScope::Render);
             // 【倒放的镜像坐标复原】ARA 报的 region 时间是**已镜像坐标**（真机实测）：
             // 倒放 take 的 `D_STARTOFFS` 是
             // `源长 − 正向起点 − 跨度`，而内核的倒放消费窗口
@@ -2816,13 +2813,6 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
                     ),
                 );
             }
-            // 同上：让 **active take** 也带上同一份事实。`normalize_takes()` 之后 clip 的
-            // 扁平字段来自 active take，只在 clip 上写会被下一次物化覆盖。
-            for take in active_takes_of(clip) {
-                take.reversed = item_facts.reversed;
-                take.loop_enabled = item_facts.loop_source;
-                take.channel_mode = item_facts.channel_mode;
-            }
         }
     }
 
@@ -2840,41 +2830,24 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
     ///
     /// 返回被改动的 clip 条数。
     pub(crate) fn project_host_item_geometry_locked(&self, timeline: &mut TimelineState) -> usize {
-        let items: std::collections::HashMap<String, (f64, f64)> = self
-            .ui_tracks
-            .lock_or_recover()
-            .values()
-            .flat_map(|track| &track.items)
-            .map(|item| {
-                (
-                    item.geometry.item_id.clone(),
-                    (item.geometry.start_sec, item.geometry.duration_sec),
-                )
-            })
-            .collect();
-        if items.is_empty() {
+        // 【只有一个投影】见 `host::facts`：位置 / 长度 / 倍率 / 方向 / 循环 / 声道 /
+        // 静音 / 增益由同一个函数写。此前这里只写 (start, length)，倍率永远停在
+        // ARA 映射那一刻的值 —— 而倍率是原线布局键与渲染 F0 映射的成员。
+        let facts = crate::host::facts::HostFacts::from_tracks(self.ui_tracks_guard().values());
+        if facts.is_empty() {
             return 0;
         }
         let mut changed = 0_usize;
         for clip in &mut timeline.clips {
-            let Some(guid) = host_item_guid(&clip.id) else {
+            // 【必须拿走一份拥有所有权的 GUID】`host_item_guid` 借的是 `clip.id`，
+            // 而下一句要可变借用整个 clip。
+            let Some(guid) = host_item_guid(&clip.id).map(str::to_owned) else {
                 continue;
             };
-            let Some((start, length)) = items.get(guid).copied() else {
-                continue;
-            };
-            if !(start.is_finite() && length.is_finite() && length > 0.0) {
-                continue;
+            let report = facts.project(clip, &guid, crate::host::facts::ProjectScope::Render);
+            if report.changed {
+                changed += 1;
             }
-            // 宿主几何的浮点抖动不该每轮都算一次"变化"（那会让渲染永久失效）。
-            if crate::host::geometry::host_value_compatible(clip.start_sec, start)
-                && crate::host::geometry::host_value_compatible(clip.length_sec, length)
-            {
-                continue;
-            }
-            clip.start_sec = start;
-            clip.length_sec = length;
-            changed += 1;
         }
         changed
     }
@@ -2887,7 +2860,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
                     continue;
                 };
                 if let Some(clip) = timeline.clips.iter_mut().find(|clip| &clip.id == id) {
-                    clip.muted = bound.geometry.muted;
+                    crate::host::facts::write_mute(clip, bound.geometry.muted);
                 }
             }
         }
@@ -3414,7 +3387,6 @@ fn media_duration_indexes(
 struct HostItemFacts {
     reversed: bool,
     loop_source: bool,
-    channel_mode: i32,
     /// active take 的读数；缺 active take 时为 `None`（此时无法解算窗口）。
     host: Option<HostTakeFacts>,
 }
@@ -3574,9 +3546,9 @@ mod tests {
         assert_eq!(payload["takes"][0]["gain"], serde_json::json!(0.25));
     }
 
-    /// **回归：`display_item_gain` 只写 item 层，绝不写 take 投影。**
+    /// **回归：item 增益只写 item 层，绝不写 take 投影。**
     #[test]
-    fn display_item_gain_writes_only_the_item_layer() {
+    fn item_gain_writes_only_the_item_layer() {
         let mut clip: hifishifter_kernel::state::Clip = serde_json::from_value(serde_json::json!({
             "id": "c1",
             "track_id": "t1",
@@ -3589,7 +3561,7 @@ mod tests {
         }))
         .unwrap();
         clip.normalize_takes();
-        display_item_gain(&mut clip, 1.7);
+        crate::host::facts::write_item_gain(&mut clip, 1.7);
         assert!((clip.clip_gain - 1.7).abs() < 1e-6);
         assert!(
             (clip.gain - 0.5).abs() < 1e-6,
