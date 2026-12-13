@@ -11,7 +11,8 @@ use crate::reaper_parser::{
     ReaperItem, ReaperMidiEvent, ReaperMidiSourceData, ReaperTake, ReaperTrack,
 };
 use crate::state::{
-    Clip, PitchAnalysisAlgo, TempoPointData, TimelineState, Track, TrackParamsState,
+    Clip, OriginalPitchState, PitchAnalysisAlgo, TempoPointData, TimelineState, Track,
+    TrackParamsState,
 };
 use hifishifter_kernel::midi_take::{MidiExpressionEvent, MidiExpressionKind};
 use hifishifter_kernel::take_geometry::ForwardWindow;
@@ -1146,6 +1147,7 @@ fn convert_reaper_data(
                         tension_orig: Vec::new(),
                         tension_edit: Vec::new(),
                         pitch_orig_key: None,
+                        pitch_state: OriginalPitchState::Absent,
                         pitch_layout_key: None,
                         pending_pitch_offset: Some(offset_frames),
                         dyn_orig: Vec::new(),

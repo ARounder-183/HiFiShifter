@@ -7,7 +7,9 @@
 
 use crate::midi_import::{self, MidiNoteEvent};
 use crate::models::PitchRange;
-use crate::state::{Clip, PitchAnalysisAlgo, TimelineState, Track, TrackParamsState};
+use crate::state::{
+    Clip, OriginalPitchState, PitchAnalysisAlgo, TimelineState, Track, TrackParamsState,
+};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
@@ -1205,6 +1207,7 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
                     tension_orig: Vec::new(),
                     tension_edit: Vec::new(),
                     pitch_orig_key: None,
+                    pitch_state: OriginalPitchState::Absent,
                     pitch_layout_key: None,
                     pending_pitch_offset: None,
                     dyn_orig: Vec::new(),
@@ -2003,6 +2006,7 @@ pub fn import_vsp_clipboard(
                     tension_orig: Vec::new(),
                     tension_edit: Vec::new(),
                     pitch_orig_key: None,
+                    pitch_state: OriginalPitchState::Absent,
                     pitch_layout_key: None,
                     pending_pitch_offset: None,
                     dyn_orig: Vec::new(),
@@ -2617,6 +2621,7 @@ fn import_vsp_clipboard_selected_tracks(
                     tension_orig: Vec::new(),
                     tension_edit: Vec::new(),
                     pitch_orig_key: None,
+                    pitch_state: OriginalPitchState::Absent,
                     pitch_layout_key: None,
                     pending_pitch_offset: None,
                     dyn_orig: Vec::new(),
