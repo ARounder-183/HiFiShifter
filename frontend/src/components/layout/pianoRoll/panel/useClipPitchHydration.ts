@@ -306,12 +306,5 @@ export function useClipPitchHydration(args: {
                     scheduleRetry(entry.clipId, entry.key);
                 }
             });
-    }, [
-        analysisEpoch,
-        retryEpoch,
-        targets,
-        dispatch,
-        editParam,
-        showClipPitchOverlay,
-    ]);
+    }, [analysisEpoch, retryEpoch, targets, dispatch, editParam, showClipPitchOverlay]);
 }

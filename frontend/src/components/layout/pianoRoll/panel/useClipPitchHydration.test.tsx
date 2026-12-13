@@ -351,9 +351,7 @@ describe("useClipPitchHydration", () => {
         const base = { id: "b", sourceEndSec: 1, playbackRate: 1, startSec: 0, lengthSec: 1 };
         // 后端一直说"还没算完"：这正是启动阶段最常见的形状。
         getClipPitchData.mockResolvedValue({ ok: true, payloads: [], missing: ["b"] });
-        act(() =>
-            root.render(<Probe editParam="pitch" show clips={[{ ...base }]} curves={{}} />),
-        );
+        act(() => root.render(<Probe editParam="pitch" show clips={[{ ...base }]} curves={{}} />));
         await flush();
         expect(getClipPitchData).toHaveBeenCalledTimes(1);
 
@@ -368,9 +366,7 @@ describe("useClipPitchHydration", () => {
         expect(getClipPitchData).toHaveBeenCalledTimes(3);
 
         // 再来一次无关的会话更新（新 clips 数组、同一几何）：必须不再请求。
-        act(() =>
-            root.render(<Probe editParam="pitch" show clips={[{ ...base }]} curves={{}} />),
-        );
+        act(() => root.render(<Probe editParam="pitch" show clips={[{ ...base }]} curves={{}} />));
         await flush();
         await act(async () => {
             await new Promise((resolve) => setTimeout(resolve, 400));

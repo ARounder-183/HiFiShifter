@@ -286,10 +286,7 @@ type ClipPitchCurve = SessionState["clipPitchCurves"][string];
  * 的代价与重画一遍同量级。这里取长度 + 首/中/尾三个采样：曲线是音频分析的产物，
  * 内容真的变了却在这四处逐位相同，等同于"没变"。
  */
-function sameClipPitchCurve(
-    current: ClipPitchCurve | undefined,
-    next: ClipPitchCurve,
-): boolean {
+function sameClipPitchCurve(current: ClipPitchCurve | undefined, next: ClipPitchCurve): boolean {
     if (current === undefined) return false;
     if (current.emitSeq !== next.emitSeq) return false;
     if (current.geometryKey !== next.geometryKey) return false;

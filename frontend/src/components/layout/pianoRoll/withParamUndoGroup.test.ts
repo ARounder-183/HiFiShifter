@@ -134,7 +134,9 @@ describe("withParamUndoGroup", () => {
 
     it("收组失败之后下一次动作仍然能正常开合（计数没被卡住）", async () => {
         mocks.endUndoGroup.mockImplementationOnce(() => Promise.reject(new Error("end failed")));
-        await expect(withParamUndoGroup("param_erase", async () => "ok")).rejects.toThrow("end failed");
+        await expect(withParamUndoGroup("param_erase", async () => "ok")).rejects.toThrow(
+            "end failed",
+        );
 
         mocks.beginUndoGroup.mockClear();
         mocks.endUndoGroup.mockClear();

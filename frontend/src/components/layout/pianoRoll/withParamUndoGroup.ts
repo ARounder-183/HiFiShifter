@@ -63,10 +63,14 @@ export function beginParamUndoGroup(label: string): Promise<boolean> {
         () => true,
         (error: unknown) => {
             // 非宿主形态没有这条命令：只记一次，业务继续（撤销是增强，不是前置条件）。
-            frontendLog("debug", "begin_undo_group unavailable; running without a host undo group", {
-                label,
-                error,
-            });
+            frontendLog(
+                "debug",
+                "begin_undo_group unavailable; running without a host undo group",
+                {
+                    label,
+                    error,
+                },
+            );
             return false;
         },
     );
