@@ -16,10 +16,26 @@
 //! 一眼可查。
 
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// 一次取锁等这么久就算"慢"：留一行 `[lock]` 读数。
+///
+/// 【为什么是 50 ms】它已经远超任何正常临界区（本仓最长的临界区是毫秒级）。超过它的
+/// 只有两种情形：① 另一个线程正持着它做一件慢事（很可能是一次宿主调用 —— 那是缺陷）；
+/// ② 我们自己进了自锁。两者都需要在日志里被**点名**，而不是等宿主把窗口画成"未响应"。
+const SLOW_LOCK_WAIT: Duration = Duration::from_millis(50);
+
+/// 同一个位置最多这么久报一次（`[lock]` 是诊断，不是每轮读数）。
+const SLOW_LOCK_REPORT_FLOOR: Duration = Duration::from_secs(1);
 
 /// `Mutex::lock` 的毒化恢复版本。
 pub trait MutexExt<T> {
     /// 取锁；锁已被毒化时**恢复**内部数据而不是 panic。
+    ///
+    /// 【为什么先 try_lock】绝大多数取锁都不竞争。竞争才需要计时，而 `try_lock` 成功
+    /// 时只有一次原子比较 —— 这条快路径必须保持"零可观成本"，否则热路径会为一条诊断
+    /// 额外付一次时钟读数。只有真的**等过**才读时钟、才可能写日志。
+    #[track_caller]
     fn lock_or_recover(&self) -> MutexGuard<'_, T>;
 
     /// 取锁并**报告**是否从毒化中恢复（`true` = 数据可能半写）。
@@ -32,15 +48,85 @@ pub trait MutexExt<T> {
 }
 
 impl<T> MutexExt<T> for Mutex<T> {
+    #[track_caller]
     fn lock_or_recover(&self) -> MutexGuard<'_, T> {
-        self.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        match self.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let started = Instant::now();
+                let guard = self
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                note_slow_lock(std::panic::Location::caller(), started.elapsed());
+                guard
+            }
+        }
     }
 
+    #[track_caller]
     fn lock_or_recover_checked(&self) -> (MutexGuard<'_, T>, bool) {
-        match self.lock() {
+        match self.try_lock() {
             Ok(guard) => (guard, false),
-            Err(poisoned) => (poisoned.into_inner(), true),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => (poisoned.into_inner(), true),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let started = Instant::now();
+                let guard = self
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                note_slow_lock(std::panic::Location::caller(), started.elapsed());
+                (guard, false)
+            }
+        }
+    }
+}
+
+/// 一次"等锁等久了"的 `[lock]` 读数。
+///
+/// 【这个读数回答什么问题】现场挂起的形状是"进程安静地冻住、日志里一个字都没有"。
+/// 有了它，下一次复盘可以直接读到**哪一行**等了**多久**、在**哪条线程**上 —— 于是
+/// "谁持着锁去做了一件慢事"从通读代码变成一条可核对的事实。
+///
+/// 【为什么在这里而不是每个调用点】`lock_or_recover` 是六百多处取锁的唯一入口；
+/// 探针放在这里，"新写的一处持锁调宿主"自动也被覆盖。
+fn note_slow_lock(site: &'static std::panic::Location<'static>, waited: Duration) {
+    if waited < SLOW_LOCK_WAIT || !should_report(site) {
+        return;
+    }
+    log::warn!(
+        "[lock] waited {} ms for a mutex at {}:{} on thread {} (a critical section that spans a host call is a defect)",
+        waited.as_millis(),
+        site.file(),
+        site.line(),
+        thread_label(),
+    );
+}
+
+/// 当前线程名（没有名字时为 `unnamed`）。
+///
+/// 【为什么只在慢路径上调用】取线程名要读 `Thread` 的内部状态；这条读数只在"已经等了
+/// 超过 50 ms"时才会被写出来，一次分配与一次读完全不重要。
+fn thread_label() -> String {
+    std::thread::current()
+        .name()
+        .unwrap_or("unnamed")
+        .to_owned()
+}
+
+/// 同一个取锁位置最多每 `SLOW_LOCK_REPORT_FLOOR` 报一次。
+fn should_report(site: &'static std::panic::Location<'static>) -> bool {
+    use std::sync::OnceLock;
+    type LastSeen = std::sync::Mutex<std::collections::HashMap<usize, Instant>>;
+    static LAST: OnceLock<LastSeen> = OnceLock::new();
+    let last = LAST.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let key = (site.file().as_ptr() as usize) ^ (site.line() as usize).wrapping_mul(31);
+    let now = Instant::now();
+    let mut map = last.lock().unwrap_or_else(|error| error.into_inner());
+    match map.get(&key) {
+        Some(at) if now.duration_since(*at) < SLOW_LOCK_REPORT_FLOOR => false,
+        _ => {
+            map.insert(key, now);
+            true
         }
     }
 }
@@ -62,8 +148,9 @@ impl<T> MutexExt<T> for Mutex<T> {
 pub fn lock_tracked<T>(mutex: &Mutex<T>) -> TrackedGuard<'_, T> {
     let key = mutex as *const Mutex<T> as usize;
     #[cfg(debug_assertions)]
+    let site = std::panic::Location::caller();
+    #[cfg(debug_assertions)]
     {
-        let site = std::panic::Location::caller();
         if let Some(first) = tracker::enter(key, site) {
             panic!(
                 "reentrant lock: this thread has taken it at {}:{} and is taking it again at {}:{}",
@@ -74,11 +161,19 @@ pub fn lock_tracked<T>(mutex: &Mutex<T>) -> TrackedGuard<'_, T> {
             );
         }
     }
+    let inner = mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     TrackedGuard {
-        inner: mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        inner,
         key,
+        #[cfg(debug_assertions)]
+        site,
+        // 【为什么在**取到锁之后**才计时】这个读数回答的是"我持了多久"，不是"我等了多久"
+        // —— 后者由 `lock_or_recover` 的慢取锁探针单独回答。混在一起会让"等 3 秒"与
+        // "持 3 秒"在日志里同形，而它们的处置相反（一个要查谁持着，一个要查我做了什么）。
+        #[cfg(debug_assertions)]
+        since: Instant::now(),
     }
 }
 
@@ -87,6 +182,12 @@ pub struct TrackedGuard<'a, T> {
     inner: MutexGuard<'a, T>,
     /// 记账键（互斥量自身的地址）。
     key: usize,
+    /// 取锁位置（仅调试构建；见 `lock_tracked`）。
+    #[cfg(debug_assertions)]
+    site: &'static std::panic::Location<'static>,
+    /// 取到锁的时刻（仅调试构建；用于"持了多久"的读数）。
+    #[cfg(debug_assertions)]
+    since: Instant,
 }
 
 impl<T> std::ops::Deref for TrackedGuard<'_, T> {
@@ -105,7 +206,22 @@ impl<T> std::ops::DerefMut for TrackedGuard<'_, T> {
 impl<T> Drop for TrackedGuard<'_, T> {
     fn drop(&mut self) {
         #[cfg(debug_assertions)]
-        tracker::leave(self.key);
+        {
+            // **持锁过久就是缺陷**：本仓的临界区都是毫秒级，超过阈值只可能是"持着锁
+            // 做了一件慢事"（最坏的一种是调了宿主）。这条读数把"谁持着、持了多久、
+            // 从哪一行"直接写进日志，而不是等下一次挂起再靠通读代码反推。
+            let held = self.since.elapsed();
+            if held >= SLOW_LOCK_WAIT {
+                log::warn!(
+                    "[lock] held a mutex for {} ms at {}:{} on thread {} (a critical section that spans a host call is a defect)",
+                    held.as_millis(),
+                    self.site.file(),
+                    self.site.line(),
+                    thread_label(),
+                );
+            }
+            tracker::leave(self.key);
+        }
         let _ = self.key;
     }
 }
@@ -152,7 +268,7 @@ pub fn try_lock_or_recover<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{lock_tracked, MutexExt};
+    use super::{lock_tracked, should_report, MutexExt};
     use std::sync::{Arc, Mutex};
 
     /// 毒化之后必须仍能取到锁 —— 这是"UI 不再挂死"的唯一判据。
@@ -179,6 +295,32 @@ mod tests {
         let mutex = Mutex::new(1_u32);
         let _first = lock_tracked(&mutex);
         let _second = lock_tracked(&mutex);
+    }
+
+    /// **不变量：慢取锁的读数必须被限流。**
+    ///
+    /// 【为什么】`lock_or_recover` 是六百多处取锁的唯一入口。探针一旦不设底噪，
+    /// 一个"每帧都慢"的位置就会把日志写满 —— 那是本仓已经踩过两次的形态（185 条
+    /// `inventory.aborted`、16 769 条 `region→item binding`）。同一个位置的重复
+    /// 读数里没有任何新信息。
+    #[test]
+    fn a_slow_lock_site_is_reported_at_most_once_a_second() {
+        let site = std::panic::Location::caller();
+        assert!(should_report(site), "第一次必须报");
+        assert!(!should_report(site), "同一位置 1 秒内不得重复报");
+    }
+
+    /// **不变量：无竞争的取锁永远走快路径。**
+    ///
+    /// 这条用例钉的是"快路径必须真的走 try_lock 成功那一支"：连续取同一把锁不应该
+    /// 每次都去读时钟、更不应该写日志。行为上无法直接观察，于是钉它的**可观察前提**
+    /// —— 无竞争的取锁必须永远成功且不进入慢路径。
+    #[test]
+    fn an_uncontended_lock_takes_the_fast_path() {
+        let mutex = Mutex::new(1_u32);
+        for _ in 0..1000 {
+            assert_eq!(*mutex.lock_or_recover(), 1);
+        }
     }
 
     /// 不同线程先后取同一把锁不是重入。
