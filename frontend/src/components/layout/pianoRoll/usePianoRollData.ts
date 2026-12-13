@@ -4,6 +4,7 @@ import type { ParamAuthoritySnapshot } from "./paramBlockTransaction";
 import { createDebugLogger } from "../../../utils/debugLog";
 import {
     FORCED_PARAM_REFRESH_MIN_INTERVAL_MS,
+    PARAM_REFETCH_SETTLE_MS,
     paramWindowEpoch,
     paramWindowKey,
     paramWindowScope,
@@ -234,6 +235,22 @@ export function usePianoRollData(args: {
     };
 
     /**
+     * 这个作用域**是否已经有一份落地的曲线**。
+     *
+     * 【状态栏的「加载中」只回答这一件事】它表达的是"这块画布上现在没有东西可看"，
+     * 不是"后台有 IPC 在飞"。缩放 / 滚动 / 编辑提交驱动的都是**同一作用域的下一段
+     * 窗口** —— 画布上一直有曲线（旧窗口按当前缩放重新投影），它们不该占用状态栏。
+     * 现场报障正是这个形状：缩放 / 滚动时状态栏一直闪「加载中」。
+     *
+     * 只有切轨 / 切参数 / 首次载入这种"画布上什么都没有"的时刻才算加载。
+     */
+    const scopeHasLandedCurve = (trackId: string, param: ParamName): boolean => {
+        const view = paramViewRef.current;
+        if (view === null) return false;
+        return view.key.startsWith(paramWindowScope(trackId, param));
+    };
+
+    /**
      * 当前参数（渲染期同步刷新）。
      *
      * 【为什么需要它】取数响应是在**闭包里**回来的，而参数可能在请求在途时被切换：
@@ -271,15 +288,18 @@ export function usePianoRollData(args: {
     const [forceParamFetchToken, setForceParamFetchToken] = useState(0);
     const lastAppliedForceParamFetchTokenRef = useRef(0);
     /**
-     * 已在飞的**主参数**窗口身份（`paramKey`）；`null` = 没有在飞。
+     * 已在飞的主参数请求：**作用域 → 窗口身份**。
      *
-     * 见 `paramRefreshPolicy.shouldIssueParamRequest`：强制刷新跳过 75 ms 去抖，
-     * 连续手势里同一窗口会一帧一次地打出去，而回包只认最后一个 —— 前面那些
-     * IPC 与反序列化全是白烧的。
+     * 【为什么按作用域记账】见 `paramRefreshPolicy.shouldIssueParamRequest`：同一个
+     * 作用域只允许一个在途请求 —— 手势里换窗口只是同一个问题的更新版本，回包落地
+     * 后再按最新窗口补一次即可；换作用域才是新事实。用 Map 而不是单个槽位，是因为
+     * 切轨时旧作用域的请求仍可能在飞，它的 `finally` 不能把新作用域的记账抹掉。
      */
-    const inFlightParamKeyRef = useRef<string | null>(null);
-    /** 在飞期间又来了同一窗口的请求：落地后**补一次**（合并成一次尾随取数）。 */
+    const inFlightParamScopeRef = useRef<Map<string, string>>(new Map());
+    /** 在飞期间又来了同一作用域的请求：落地后**补一次**（合并成一次尾随取数）。 */
     const pendingParamRefetchRef = useRef(false);
+    /** 尾随补取的静默期定时器（见 `PARAM_REFETCH_SETTLE_MS`）。 */
+    const trailingRefetchTimerRef = useRef<number | null>(null);
     /** 上一次强制刷新的墙钟时刻（0 = 从未）。见 `shouldStartForcedParamRefresh`。 */
     const lastForcedRefreshAtRef = useRef(0);
     /** 被节流合并掉的尾随刷新定时器。 */
@@ -366,6 +386,10 @@ export function usePianoRollData(args: {
             if (forcedRefreshTimerRef.current !== null) {
                 window.clearTimeout(forcedRefreshTimerRef.current);
                 forcedRefreshTimerRef.current = null;
+            }
+            if (trailingRefetchTimerRef.current !== null) {
+                window.clearTimeout(trailingRefetchTimerRef.current);
+                trailingRefetchTimerRef.current = null;
             }
         };
     }, []);
@@ -699,6 +723,27 @@ export function usePianoRollData(args: {
         };
     }
 
+    /**
+     * 把在飞期间被合并掉的窗口变化补成**一次**取数。
+     *
+     * 【为什么要等一个静默期】合并发生时用户可能还在动：立刻补发只会让新请求
+     * 又一次落在"已经过时的窗口"上，并且把刚刚落地的那一份顶掉。等一小段静默
+     * （`PARAM_REFETCH_SETTLE_MS`）再按**当下**的窗口补一次，一次手势里的十几次
+     * 移动就收敛成一次 IPC。
+     *
+     * 【为什么必须走最新闭包】发起请求时的 trackId / 视口可能已经变了（切轨 /
+     * 缩放），复用旧闭包会把别的轨道的曲线取回来。
+     */
+    function scheduleTrailingRefetch(): void {
+        if (!pendingParamRefetchRef.current) return;
+        pendingParamRefetchRef.current = false;
+        if (trailingRefetchTimerRef.current !== null) return;
+        trailingRefetchTimerRef.current = window.setTimeout(() => {
+            trailingRefetchTimerRef.current = null;
+            refreshVisibleRef.current();
+        }, PARAM_REFETCH_SETTLE_MS);
+    }
+
     async function refreshVisible() {
         const req = computeVisibleRequest("refresh");
         if (!req) return;
@@ -716,11 +761,6 @@ export function usePianoRollData(args: {
             fpKey,
             forceParamFetchToken: localForceParamFetchToken,
         } = req;
-
-        const reqId = ++fetchReqIdRef.current;
-
-        // 读数：同一窗口被反复取数时留下一条（见 `noteRepeatedFetch`）。
-        noteRepeatedFetch(paramKey);
 
         if (editParam === "pitch" && !pitchEnabled) {
             // Skip pitch fetch when disabled; waveform still updates.
@@ -878,28 +918,38 @@ export function usePianoRollData(args: {
         if (shouldFetchParam) {
             void (async () => {
                 /*
-                 * 【同一窗口已经在飞 ⇒ 不再发第二次，只记一次尾随补取】
+                 * 【同一作用域只允许一个在途请求】
                  *
-                 * 强制刷新跳过 75 ms 去抖，因此连续手势里同一 `paramKey` 会一帧一次
-                 * 地打出去。而回包只认最后一个（`fetchReqIdRef` 仲裁）：前面那些
-                 * IPC、后端的曲线现算、以及前端的反序列化全是白烧的。
-                 *
-                 * 只合并**同一窗口**：换窗口（滚动 / 缩放 / 切参数）必须立刻发，
-                 * 否则画面会停在上一个窗口的数据上。
+                 * 强制刷新跳过 75 ms 去抖，因此连续手势里会一步一步地打出去；而回包
+                 * 只认最后一个（`fetchReqIdRef` 仲裁），于是前面那些请求不但白烧，
+                 * 还会**把在飞的那一份作废**：手势期间没有任何一份能落地，曲线停在
+                 * 旧窗口上不动，状态栏跟着闪「加载中」。合并成一次尾随补取之后，
+                 * 一次手势只多花一个静默期（`PARAM_REFETCH_SETTLE_MS`）。
                  */
                 if (
                     !shouldIssueParamRequest({
-                        requestedKey: paramKey,
-                        inFlightKey: inFlightParamKeyRef.current,
+                        requestedScope: scope,
+                        inFlightScope: inFlightParamScopeRef.current.has(scope) ? scope : null,
                     })
                 ) {
                     pendingParamRefetchRef.current = true;
                     return;
                 }
-                inFlightParamKeyRef.current = paramKey;
+                /*
+                 * 【请求号只在**真的发出**时前进】它是回包的仲裁身份：在它之后发出的
+                 * 请求才允许作废这一次。合并掉的刷新没有发出任何东西，若也在这里
+                 * 前进，就会把在飞的那一份作废 —— 这正是"手势期间曲线永远不更新"
+                 * 的成因（每一步都换窗口 ⇒ 每一步都作废）。
+                 */
+                const reqId = ++fetchReqIdRef.current;
+                // 读数：同一窗口被反复**发出**时留下一条（见 `noteRepeatedFetch`）。
+                noteRepeatedFetch(paramKey);
+                inFlightParamScopeRef.current.set(scope, paramKey);
                 // 复用外层已读取的 debug 开关，避免每次取数都同步访问 localStorage
                 const debugEnabled = debug;
-                beginLoading();
+                // 状态栏只关心"画布上有没有东西"（见 `scopeHasLandedCurve`）。
+                const coldLoad = !scopeHasLandedCurve(trackId, editParam);
+                if (coldLoad) beginLoading();
                 try {
                     if (debugEnabled) {
                         pianoRollDebug.log("[usePianoRollData] Fetching param frames:", {
@@ -1042,17 +1092,11 @@ export function usePianoRollData(args: {
                 } catch {
                     // ignore
                 } finally {
-                    if (inFlightParamKeyRef.current === paramKey) {
-                        inFlightParamKeyRef.current = null;
+                    if (inFlightParamScopeRef.current.get(scope) === paramKey) {
+                        inFlightParamScopeRef.current.delete(scope);
                     }
-                    endLoading();
-                    // 在飞期间被合并掉的那次：现在补发一次（只补一次）。
-                    if (pendingParamRefetchRef.current) {
-                        pendingParamRefetchRef.current = false;
-                        // 必须走**最新**闭包：发起请求时的 trackId / 视口可能已经
-                        // 变了（切轨 / 缩放），复用旧闭包会把别的轨道的曲线取回来。
-                        void Promise.resolve().then(() => refreshVisibleRef.current());
-                    }
+                    if (coldLoad) endLoading();
+                    scheduleTrailingRefetch();
                 }
             })();
         }
@@ -1072,8 +1116,19 @@ export function usePianoRollData(args: {
         const reqId = ++fetchReqIdRef.current;
         const referenceReqId = ++referenceFetchReqIdRef.current;
         const shouldFetchParam = !(editParam === "pitch" && !pitchEnabled);
+        /*
+         * 显式刷新（编辑提交 / 撤销 / 分析回填）**接管**这个作用域的在飞槽位。
+         *
+         * 它本来就该压过手势驱动的那一份（请求号在这里前进 ⇒ 旧回包作废是**正确**
+         * 的：那份数据描述的是编辑之前的曲线）。占住槽位是为了反过来保护自己：
+         * 否则紧接着的一次视口刷新会再前进请求号，把这份**权威**回包也作废 ——
+         * 用户看到的就是"提交之后曲线没变，再动一下才变"。
+         */
+        if (shouldFetchParam) inFlightParamScopeRef.current.set(scope, paramKey);
+        // 状态栏只关心"画布上有没有东西"（见 `scopeHasLandedCurve`）。
+        const coldLoad = !scopeHasLandedCurve(trackId, editParam);
+        if (coldLoad) beginLoading();
         try {
-            beginLoading();
             const [paramRes, secondaryResults, referenceResults] = await Promise.all([
                 shouldFetchParam
                     ? paramsApi.getParamFrames(
@@ -1252,8 +1307,12 @@ export function usePianoRollData(args: {
             // 的取数分支同一处理。本函数多为 fire-and-forget 调用，不接住会把
             // 拒绝漏成 unhandledrejection。
         } finally {
+            if (shouldFetchParam && inFlightParamScopeRef.current.get(scope) === paramKey) {
+                inFlightParamScopeRef.current.delete(scope);
+            }
             setIsRefreshing(false);
-            endLoading();
+            if (coldLoad) endLoading();
+            scheduleTrailingRefetch();
             invalidate();
         }
     }
@@ -1270,7 +1329,9 @@ export function usePianoRollData(args: {
 
         const secReqId = ++secondaryFetchReqIdRef.current;
         const referenceReqId = ++referenceFetchReqIdRef.current;
-        beginLoading();
+        // 状态栏只关心"画布上有没有东西"（见 `scopeHasLandedCurve`）。
+        const coldLoad = !scopeHasLandedCurve(req.trackId, editParam);
+        if (coldLoad) beginLoading();
         try {
             const [responses, referenceResponses] = await Promise.all([
                 Promise.all(
@@ -1385,7 +1446,7 @@ export function usePianoRollData(args: {
             // 传输层失败：保留旧数据静默降级（与 refreshNow / refreshVisible 同一
             // 处理；fire-and-forget 调用下不接住就是 unhandledrejection）。
         } finally {
-            endLoading();
+            if (coldLoad) endLoading();
         }
     }
 

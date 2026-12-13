@@ -3,6 +3,7 @@
 import { expect, test } from "vitest";
 import {
     FORCED_PARAM_REFRESH_MIN_INTERVAL_MS,
+    PARAM_REFETCH_SETTLE_MS,
     shouldAcceptParamPayload,
     shouldClearParamRefresh,
     shouldIssueParamRequest,
@@ -88,21 +89,34 @@ test("间隔下限可以显式覆盖，非法值回退常量", () => {
 });
 
 /*
- * ── 在飞去重 ────────────────────────────────────────────────────────────
+ * ── 在飞单飞（同一作用域）────────────────────────────────────────────────
  *
- * 【要钉死什么】同一窗口在飞时不得再发；**换窗口必须立刻发** —— 后者是
- * "滚动到别处却还看着上一段曲线"那个缺陷的防线。
+ * 【要钉死什么】同一个作用域只允许一个在途请求：手势里每一步都换窗口，若每步
+ * 都发一次，新请求会作废在飞的那一份（`fetchReqIdRef` 仲裁）—— 结果是**没有任何
+ * 一份能落地**，曲线停在旧窗口上不动，后端被一串互相作废的请求打满。
+ * 换作用域是另一件事：那一段旧回包已经无意义，必须立刻发。
  */
-test("没有在飞时任何窗口都发", () => {
-    expect(shouldIssueParamRequest({ requestedKey: "k1", inFlightKey: null })).toBe(true);
+test("没有在飞时立刻发", () => {
+    expect(shouldIssueParamRequest({ requestedScope: "root|pitch", inFlightScope: null })).toBe(
+        true,
+    );
 });
 
-test("同一窗口在飞时不再发（回包只认最后一个，前面的全是白烧）", () => {
-    expect(shouldIssueParamRequest({ requestedKey: "k1", inFlightKey: "k1" })).toBe(false);
+test("同作用域在飞时不再发 —— 哪怕窗口已经换了（换窗口不是新事实）", () => {
+    expect(
+        shouldIssueParamRequest({ requestedScope: "root|pitch", inFlightScope: "root|pitch" }),
+    ).toBe(false);
 });
 
-test("换窗口必须立刻发，不被在飞的那一个挡住", () => {
-    expect(shouldIssueParamRequest({ requestedKey: "k2", inFlightKey: "k1" })).toBe(true);
+test("换作用域必须立刻发，不被别的作用域在飞的那一份挡住", () => {
+    expect(
+        shouldIssueParamRequest({ requestedScope: "root|dyn", inFlightScope: "root|pitch" }),
+    ).toBe(true);
+});
+
+test("尾随补取的静默期比一帧长、比可察觉的延迟短", () => {
+    expect(PARAM_REFETCH_SETTLE_MS).toBeGreaterThan(16);
+    expect(PARAM_REFETCH_SETTLE_MS).toBeLessThan(100);
 });
 
 test("首次加载与已有值回包都接受", () => {

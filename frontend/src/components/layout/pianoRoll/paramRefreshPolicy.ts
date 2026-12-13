@@ -110,22 +110,39 @@ export function shouldStartForcedParamRefresh(args: {
 }
 
 /**
- * 同一窗口的请求**已经在飞**时，不得再发一次。
+ * 尾随补取的**静默期**（毫秒）。
  *
- * 【为什么去重是独立的第二道闸】节流只能把速率压到 8 Hz，而一次宽窗口的
- * `get_param_frames` 往返在真机上可能超过 125 ms —— 8 Hz 仍然会把请求叠起来。
- * 叠起来的代价是双份的：后端现算两遍曲线，前端把两份结果都反序列化、只采纳最后
- * 一份（`fetchReqIdRef` 仲裁）。因此「在飞就不再发」与节流缺一不可。
+ * 【为什么合并掉的窗口变化要等一下】在飞期间用户可能又移动了十几次视口。每一次
+ * 都值得记下来，但**不值得各发一次**：回包落地时窗口早已不是那一个了。等一小段
+ * 静默再按**当下**的窗口补一次，一次手势里的十几次移动就收敛成一次 IPC。
  *
- * @param args.requestedKey 本次要取的窗口身份（`paramKey`）。
- * @param args.inFlightKey 已在飞的窗口身份；`null` = 没有在飞。
+ * 取 80 ms 的理由：它比一帧（16 ms）长，足以吃掉连续手势；又比人能察觉的
+ * "松手到画面更新"（约 100 ms）短，停下来时不会有可见的延迟。
+ */
+export const PARAM_REFETCH_SETTLE_MS = 80;
+
+/**
+ * 这一次取数是否可以**立刻发出**。
+ *
+ * 【为什么闸门按「作用域」而不是按「窗口」】窗口（缩放 / 滚动 / 帧周期修正）
+ * 不是新事实，只是同一个问题的更新版本：在飞的那一份回包**仍然有效**（它描述
+ * 的是同一轨同一参数），落地后再按最新窗口补一次即可。若按窗口判，手势里每一步
+ * 都会再发一次，而新请求会让在飞的那一份作废（`fetchReqIdRef` 仲裁）——
+ * 于是**没有任何一份能落地**：曲线停在旧窗口上不动，同时后端被一串互相作废的
+ * 请求打满。现场读数正是"同一 `paramKey` 每秒 6 次"（`ui.fetch.repeat`）。
+ *
+ * 换作用域（切轨 / 切参数）是**新事实**，必须立刻发：那一段旧回包已经无意义，
+ * 让它挡住新作用域只会把"切轨后空白"拉长一个往返。
+ *
+ * @param args.requestedScope 本次要取的作用域（`轨道|参数`）。
+ * @param args.inFlightScope 该作用域是否已有在途请求（有则传作用域本身）。
  */
 export function shouldIssueParamRequest(args: {
-    readonly requestedKey: string;
-    readonly inFlightKey: string | null;
+    readonly requestedScope: string;
+    readonly inFlightScope: string | null;
 }): boolean {
-    if (args.inFlightKey === null) return true;
-    return args.inFlightKey !== args.requestedKey;
+    if (args.inFlightScope === null) return true;
+    return args.inFlightScope !== args.requestedScope;
 }
 
 /**
