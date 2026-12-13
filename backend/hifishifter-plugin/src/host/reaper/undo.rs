@@ -32,7 +32,31 @@ struct State {
     gesture_ended_pending: bool,
     /// 下一次开块时要写进宿主撤销历史的标签（`begin_param_gesture` 设置）。
     label: Option<String>,
+    /// 当前块是什么时候开的（看门狗用；`None` = 没有块）。
+    block_opened_at: Option<Instant>,
+    /// 当前手势组是什么时候开始的（看门狗用；`None` = 没有手势）。
+    gesture_started_at: Option<Instant>,
 }
+/// 一个手势最多能"挂着"多久（无写入、无请求）就被看门狗收尾。
+///
+/// 【为什么必须有上界】撤销块的生命周期此前只由"前端有没有发 end"决定，而前端在
+/// `begin` 失败时**故意不发 end**（见 `withParamUndoGroup.ts`）。那块就永久开着：
+/// 之后所有编辑都被并进同一个撤销点，而 `setDirty` 早已被 20 ms 心跳冲干净 ——
+/// 用户按 Ctrl+Z 要么什么都不动，要么一次撤销一大堆。
+const UNDO_BLOCK_MAX_IDLE: Duration = Duration::from_secs(2);
+/// 一个块最长能开多久（含持续拖动的长手势）。
+const UNDO_BLOCK_MAX: Duration = Duration::from_secs(8);
+
+/// 这个块是不是该被强制关掉了。
+///
+/// 【为什么抽成纯函数】看门狗的全部判据就是这两个时长；把它埋进 `Instant::now()`
+/// 中间就等于让"超时到底怎么算"不可测。
+fn block_overdue(now: Instant, opened_at: Instant, gesture_started_at: Option<Instant>) -> bool {
+    now.duration_since(opened_at) >= UNDO_BLOCK_MAX
+        || gesture_started_at
+            .is_some_and(|started| now.duration_since(started) >= UNDO_BLOCK_MAX_IDLE)
+}
+
 #[derive(Default)]
 pub(crate) struct HostUndo {
     state: Mutex<State>,
@@ -148,6 +172,9 @@ impl HostUndo {
         let mut state = self.state.lock_or_recover();
         *state.groups.entry(view.into()).or_default() += 1;
         state.idle = None;
+        if state.gesture_started_at.is_none() {
+            state.gesture_started_at = Some(Instant::now());
+        }
     }
     pub(crate) fn end_group(&self, view: &str) {
         {
@@ -164,6 +191,7 @@ impl HostUndo {
             // 的名字丢掉，宿主撤销栈里只剩一句 `HiFiShifter`。
             if state.groups.is_empty() {
                 state.label = None;
+                state.gesture_started_at = None;
             }
             // 【还有在途请求就交给最后那一笔】此刻关不掉块，但"手势已经结束"这件事
             // 必须记住：否则收尾要等心跳，而心跳被预算饿着。
@@ -228,6 +256,7 @@ impl HostUndo {
                         return Err("host undo closed while a block was starting".into());
                     }
                     state.block = Some(block);
+                    state.block_opened_at = Some(Instant::now());
                 }
                 Err(error) => {
                     state.requests.remove(&(view.into(), id));
@@ -266,7 +295,50 @@ impl HostUndo {
     }
     /// UI timer收尾时不持Mutex调用宿主；pending到Undo_EndBlock2返回后才撤销。
     pub(crate) fn tick(&self) {
+        self.close_overdue_block();
         self.finish_if_idle(true);
+    }
+
+    /// 到点就强制关块，并把还挂着的手势组一并清掉。
+    ///
+    /// 【为什么要清 groups】`finish_if_idle` 的早退条件里就有"还有手势组"——那是
+    /// 对的（正常手势不该被 150 ms 空闲窗口拆开），但一个**再也不会有 end** 的手势
+    /// 组会让它永久拒绝。看门狗的语义正是"这个手势已经不算数了"。
+    fn close_overdue_block(&self) {
+        let block = {
+            let mut state = self.state.lock_or_recover();
+            let Some(opened_at) = state.block_opened_at else {
+                return;
+            };
+            if state.starting || state.closing {
+                return;
+            }
+            if !block_overdue(Instant::now(), opened_at, state.gesture_started_at) {
+                return;
+            }
+            state.groups.clear();
+            state.gesture_started_at = None;
+            state.block_opened_at = None;
+            state.gesture_ended_pending = false;
+            state.closing = state.block.is_some();
+            state.block.take()
+        };
+        if let Some(block) = block {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "undo.block.watchdog",
+                format_args!(
+                    "[undo] closing an undo block that outlived its gesture                      (max idle {}s / max {}s); the next edits must not merge into it",
+                    UNDO_BLOCK_MAX_IDLE.as_secs(),
+                    UNDO_BLOCK_MAX.as_secs()
+                ),
+            );
+            self.close_block(block);
+            let mut state = self.state.lock_or_recover();
+            state.closing = false;
+            self.pending
+                .store(!state.histories.is_empty(), Ordering::Release);
+        }
     }
     /// Ctrl+Z先等已入队写入的响应，再结束活动手势组；返回false表示尚有在途请求。
     pub(crate) fn finish_for_history(&self) -> bool {
@@ -294,6 +366,10 @@ impl HostUndo {
             state.idle = None;
             let block = state.block.take();
             state.closing = block.is_some();
+            if block.is_some() {
+                state.block_opened_at = None;
+                state.gesture_started_at = None;
+            }
             // 块已经关掉 ⇒ "手势等着收尾"这件事自然作废。
             if block.is_some() {
                 state.gesture_ended_pending = false;
@@ -611,6 +687,26 @@ mod gesture_label_tests {
         );
     }
 
+    /// **不变量：撤销块的寿命有上界。**
+    ///
+    /// 【为什么钉死】块的生命周期此前只由"前端有没有发 end"决定，而开组失败时前端
+    /// 故意不发 end —— 那块就永久开着，之后所有编辑并进同一个撤销点。看门狗是唯一
+    /// 的兜底，它的判据必须可测（纯函数），不能埋在 `Instant::now()` 里。
+    #[test]
+    fn an_undo_block_outlives_its_gesture_only_up_to_a_bound() {
+        let opened = Instant::now();
+        // 刚开：不算超时。
+        assert!(!block_overdue(opened, opened, Some(opened)));
+        // 手势挂着超过空闲上界：超时（哪怕块本身还很新）。
+        assert!(block_overdue(
+            opened + UNDO_BLOCK_MAX_IDLE,
+            opened,
+            Some(opened)
+        ));
+        // 没有手势（纯写入）时只看块的总寿命。
+        assert!(!block_overdue(opened + UNDO_BLOCK_MAX_IDLE, opened, None));
+        assert!(block_overdue(opened + UNDO_BLOCK_MAX, opened, None));
+    }
     /// 标签只贴到**下一块**上；手势结束会把没用掉的标签作废。
     ///
     /// 【为什么必须作废】标签是"这一次手势叫什么"。空手势（用户点了一下没改）

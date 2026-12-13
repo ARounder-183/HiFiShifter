@@ -51,6 +51,7 @@ def main() -> int:
         ('fn flush_before_block_close(', undo_src, 'undo.rs'),
         ('fn end_project_undo(', write_src, 'write.rs'),
         ('fn drain_undo_ends(', write_src, 'write.rs'),
+        ('fn close_overdue_block(', undo_src, 'undo.rs'),
     ):
         if anchor not in src:
             problems.append(f'{where}: missing anchor {anchor!r}')
@@ -92,6 +93,13 @@ def main() -> int:
                 problems.append(
                     f'{fn} must call {needs}() before the block is closed'
                 )
+
+    # 2b. The watchdog must exist and must be wired into the heartbeat tick.
+    for needle in ('UNDO_BLOCK_MAX_IDLE', 'UNDO_BLOCK_MAX', 'block_overdue('):
+        if needle not in undo_src:
+            problems.append(f'undo.rs: missing {needle!r} -- the undo block would have no lifetime bound')
+    if 'close_overdue_block()' not in undo_src:
+        problems.append('undo.rs: tick() does not run the watchdog')
 
     if problems:
         print('host undo blocks may only be closed through HostUndo::close_block:')

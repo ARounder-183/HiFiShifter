@@ -92,7 +92,18 @@ export async function endParamUndoGroup(): Promise<void> {
     beginSettled = null;
     if (settled === null) return;
     const opened = await settled;
-    if (!opened) return;
+    if (!opened) {
+        // 【开组失败也要收】此前这里直接返回，理由是"没开成就不用收"。可失败的
+        // `beginUndoGroup` 可能是**已经开了一半**（IPC 超时、后端开块后报错），
+        // 那块就永久开着：之后所有编辑并进同一个撤销点，Ctrl+Z 一次撤销一堆。
+        // 收组是幂等的（后端对手势表里不存在的键什么都不做），所以无条件发。
+        try {
+            await webApi.endUndoGroup();
+        } catch (error) {
+            frontendLog("debug", "end_undo_group after a failed begin", { error });
+        }
+        return;
+    }
     await webApi.endUndoGroup();
 }
 
