@@ -482,6 +482,16 @@ impl EditorSession {
     pub(in crate::editor) fn mark_metadata_dirty(&self) {
         // 见 `timeline_revision` 的字段说明：它是"编辑 ∪ 发布"的并集。
         self.timeline_revision.fetch_add(1, Ordering::AcqRel);
+        // 【标脏走文档级名单】见 `DocumentSession::mark_host_dirty`：它遍历的正是
+        // `flush_all_dirty()` 冲刷的那张表。旧实现按 `view.route` 标脏，而冲刷走
+        // `live_links()` —— 两份名单只在"视图恰好登记过"时才重合，于是标记可能落在
+        // 一个永远没人冲刷的对象上（症状二的成因 A）。
+        if let Some(document) = self.document() {
+            document.mark_host_dirty();
+        }
+        // 【视图那条链路仍然单独标一次】`mark_host_dirty` 只认得出"owner → 文档"这条
+        // 关系；绑定还没建立（前端刚连上、还没 `bind`）时它认不出这条链路，而那一笔
+        // 编辑确实发生了。多标一次是幂等的。
         let views = self.views.lock_or_recover();
         for view in views.values() {
             if let Some((link, _)) = &view.route {

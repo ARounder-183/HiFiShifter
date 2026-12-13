@@ -265,6 +265,16 @@ pub(crate) struct HostUndoBlock {
     /// 于是撤销历史里出现两条同名的记录，用户分不清哪条是哪条。
     label: Option<String>,
 }
+impl HostUndoBlock {
+    /// 这个块能不能在**当前线程**就地结束。
+    ///
+    /// 【为什么块自己要回答】`Undo_EndBlock2` 只能在宿主线程调用，而 `Drop` 可能跑在
+    /// 任意线程上。关块的唯一出口（`HostUndo::close_block`）据此决定"就地冲刷并结束"
+    /// 还是"交给宿主线程的队列"—— 两条路都必须满足"先标脏、再关块"。
+    pub(crate) fn on_host_thread(&self) -> bool {
+        std::thread::current().id() == self.host.thread
+    }
+}
 impl Drop for HostUndoBlock {
     fn drop(&mut self) {
         // 【不在宿主线程也必须把块关掉】`Undo_EndBlock2` 只能在宿主线程调用，而
@@ -376,6 +386,13 @@ impl NativeHost {
             return;
         }
         let queued = std::mem::take(&mut *self.undo_ends.lock_or_recover());
+        if queued.is_empty() {
+            return;
+        }
+        // 【先标脏、再关块】这些块是被 `Drop` 在别的线程上排进来的，而结束它们的这一
+        // 刻正是宿主决定"要不要把我们的组件状态写进撤销点"的时刻。少这一次冲刷，
+        // 队列里的每一个撤销点都不会带上参数编辑。
+        crate::host::undo::flush_before_block_close();
         for (project, label) in queued {
             self.end_project_undo(project, label.as_deref());
         }

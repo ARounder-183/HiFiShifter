@@ -80,7 +80,51 @@ impl Drop for UndoRequestGuard<'_> {
     }
 }
 
+/// 关块之前冲刷 `setDirty` —— **撤销点里有没有我们的状态，全看这一步**。
+///
+/// 【为什么必须在关块之前】宿主在 `Undo_EndBlock2` 那一刻决定要不要把本插件的组件
+/// 状态写进撤销点，判据就是我们有没有声明脏（`IComponentHandler2::setDirty`）。
+/// 旧实现把冲刷留在 20 ms 心跳里，而块是**同步**关的 —— "先关块、后标脏"于是成了
+/// 常态，撤销点里因此从来没有我们的状态：Ctrl+Z 之后参数线纹丝不动（现场 E4：
+/// 19 分钟 0 次 `setDirty`）。
+///
+/// 【只允许在宿主线程调用】`setDirty` 是宿主 UI 线程上的回调。不在宿主线程的调用方
+/// 由 `HostUndo::close_block` 交给队列，见那里的说明。
+pub(crate) fn flush_before_block_close() {
+    let (flushed, links) = crate::editor::routing::flush_all_dirty();
+    if flushed > 0 {
+        // 【Info 不设限】它一个手势最多一条：只有"这个撤销点真的带上了我们的状态"
+        // 才走到这里。它正是症状二的正面读数，值得留在默认级别里。
+        log::info!("[undo] block closed: flushed={flushed}/{links} dirty link(s) before Undo_EndBlock2");
+    } else {
+        // 【0 是稳态】稳态下它每个手势都会出现一次（拖动期间每 150 ms 一次），
+        // 属于高频跟踪：默认级别下不该出现，调到 High 才看。
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            log::Level::Debug,
+            "undo.block-close",
+            format_args!("[undo] block closed: nothing to flush ({links} link(s)) before Undo_EndBlock2"),
+        );
+    }
+}
+
 impl HostUndo {
+    /// 关闭一个宿主撤销块。**这是唯一的关块出口。**
+    ///
+    /// 【为什么顺序写死在这里，而不是交给调用点】旧实现把"先标脏、再关块"交给
+    /// `end_undo_group` 那一条路径，而块实际上是在**回执线程**上关的（最后一笔请求
+    /// 回来时）—— 那条路径上没有人冲刷，于是 19 分钟 0 次 `setDirty`。关块只有一条
+    /// 出口，正确顺序就必须写在这条出口里，任何调用点都绕不过去。
+    ///
+    /// 【为什么不在宿主线程时**不**就地冲刷】`setDirty` 只能在宿主线程调用。`drop` 会把
+    /// 结束请求排进队列，由宿主线程在下一次 tick 先冲刷再结束（见
+    /// `NativeHost::drain_undo_ends`）—— 那条路径同样满足"先标脏、再关块"。
+    fn close_block(&self, block: HostUndoBlock) {
+        if block.on_host_thread() {
+            flush_before_block_close();
+        }
+        drop(block);
+    }
+
     /// 记下"下一次开块时用的标签"。
     ///
     /// 【为什么是"下一次"而不是"当前块"】标签只能在 `Undo_EndBlock2` 时给出，
@@ -171,19 +215,24 @@ impl HostUndo {
             // `closing` 置真并收尾所有在途请求）。旧实现拿到锁之后直接
             // `state.block = Some(block)`，于是块被装回一个**已经收尾过**的状态里，
             // 再也没有任何路径会去关它 ⇒ 宿主 Undo 块永久开着。
-            if state.closing {
-                drop(state);
-                // 丢掉这个块会跑 `HostUndoBlock::drop`，它负责真的把块结束掉。
-                drop(block);
-                return Err("host undo closed while a block was starting".into());
-            }
             match block {
-                Ok(block) => state.block = Some(block),
+                Ok(block) => {
+                    if state.closing {
+                        drop(state);
+                        // 丢掉这个块会跑 `HostUndoBlock::drop`，它负责真的把块结束掉。
+                        self.close_block(block);
+                        return Err("host undo closed while a block was starting".into());
+                    }
+                    state.block = Some(block);
+                }
                 Err(error) => {
                     state.requests.remove(&(view.into(), id));
                     state.native_requests.remove(&(view.into(), id));
                     self.pending
                         .store(!state.histories.is_empty(), Ordering::Release);
+                    if state.closing {
+                        return Err("host undo closed while a block was starting".into());
+                    }
                     return Err(error);
                 }
             }
@@ -247,8 +296,8 @@ impl HostUndo {
             }
             block
         };
-        if block.is_some() {
-            drop(block);
+        if let Some(block) = block {
+            self.close_block(block);
             let mut state = self.state.lock_or_recover();
             state.closing = false;
             self.pending
@@ -309,7 +358,9 @@ impl HostUndo {
             state.closing = true;
             state.block.take()
         };
-        drop(block);
+        if let Some(block) = block {
+            self.close_block(block);
+        }
         self.pending.store(false, Ordering::Release);
         self.state.lock_or_recover().closing = false;
     }
