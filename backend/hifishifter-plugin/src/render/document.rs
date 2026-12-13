@@ -3197,11 +3197,16 @@ impl DocumentSession {
 
     /// 【G5】此刻到达的载荷**是否应当覆盖**在线状态。
     ///
-    /// 两种情形是"撤销/重做"，它们必须覆盖：
+    /// 这里只回答"我们**自己**知道的两个上下文"：
     ///   * ARA 的还原会话（`beginEditing` … `endEditing`）—— SDK 明说它概念上就是
     ///     一次编辑会话（`ARAInterface.h:2938-2943`）；
     ///   * 宿主正在一个**原生 undo 组**里 —— 组件 `setState` 在那种时刻就是 undo 的
     ///     回放，而不是"宿主把刚才那份还给我"。
+    ///
+    /// 【为什么不把宿主侧的证据写在这里】"宿主刚刚把撤销栈往回拨了"与"这份载荷与
+    /// 在线状态不同"都是**这一次载荷**的属性，只有收到它的那一刻才知道，因此由
+    /// `ExtensionOwner::restore_state` 判定并写进 `EditState::arrived_in_host_replay`。
+    /// 放在这里会让"文档此刻可不可以覆盖"变成一个随时间漂移的答案。
     ///
     /// 其余时刻到达的载荷按"补缺"处理：它可能比在线状态**旧**，覆盖就是回退。
     pub(crate) fn authoritative_restore(&self) -> bool {
@@ -5927,17 +5932,61 @@ impl DocumentSession {
         //   * 在线状态是空的（冷启动）⇒ 整份装上，没有别的数据源；
         //   * 载荷到达时我们在一次编辑会话里（撤销/重做）⇒ 覆盖，undo 必须生效；
         //   * 其余（宿主交回一份旧载荷）⇒ 按键补缺，只补在线状态里没有的键。
+        // 【G5-2：回放也是权威】`arrived_in_host_replay` 由 `restore_state` 在到达时
+        // 判定（宿主撤销游标后退 / 载荷与在线状态不同）。少了这一条，REAPER 的原生
+        // Ctrl+Z 就落进下面的「只补缺」分支：载荷里的 root 在线状态已经有，于是整条
+        // 被跳过 —— 用户画过的线纹丝不动，撤销等于没发生。
         let authoritative = !restored.from_archive
             || edits.is_pristine()
             || restored.arrived_in_edit_session
+            || restored.arrived_in_host_replay
             || self.authoritative_restore();
-        // 【唯一权威合并】冷启动/undo 才覆盖；其余只补在线不存在的 root。
+        if authoritative && restored.arrived_in_host_replay && !edits.is_pristine() {
+            // 【方向读数】撤销让权威**退回**，重做让它**前进** —— 两者都必须覆盖，
+            // 因此这里只记录方向，不用它做判据。旧方案想加一条「覆盖后 revision
+            // 必须更小」的硬断言，那会把重做整条否掉（重做的载荷比被撤销后的在线
+            // 状态更新）。真正的判据是「宿主把游标往回拨了」或「这份载荷与在线不同」，
+            // 两条都在 `restore_state` 里判定。
+            log::info!(
+                "[param] host replay: live revision={} payload revision={} roots={} (applied as authority)",
+                edits.revision,
+                restored.revision,
+                restored.authority.roots.len()
+            );
+        }
+        // 【唯一权威合并】冷启动 / undo / 回放才覆盖；其余只补在线不存在的 root。
+        //
+        // 【为什么覆盖必须是"作用域内整份替换"而不是逐根插入】"撤销掉这一根轨上的
+        // 第一笔"的目标状态里，那条 root 根本不存在。逐根插入只能加不能减，于是撤销
+        // 之后曲线原样留着 —— 与"撤销等于没发生"是同一种错。
+        //
+        // 【为什么替换必须**收窄到载荷的作用域**】组件状态是**按实例裁剪**的：一份
+        // 52 item 的工程里，每个 playback 实例只写自己那几条根（见 `capture_edits`
+        // 的 assignment 收窄）。若把"载荷说了算"解释成"整份替换"，第二个实例的载荷
+        // 就会把第一个实例的根整条抹掉 —— 表现为"粘贴之后只有最后一个实例的曲线还
+        // 在"。作用域就是**载荷自己提到的那几条根**：它提到的，它说了算（含"它没提
+        // ⇒ 删掉"）；它没提到的，谁都不许动。
+        let scope: std::collections::BTreeSet<String> = restored
+            .params
+            .keys()
+            .chain(restored.authority.roots.keys())
+            .chain(restored.param_block_edits.keys())
+            .cloned()
+            .collect();
         let mut kept_live_roots = 0_usize;
-        for (root, authority) in restored.authority.roots.clone() {
-            if authoritative || !merged.authority.roots.contains_key(&root) {
-                merged.authority.roots.insert(root, authority);
-            } else {
-                kept_live_roots += 1;
+        if authoritative {
+            merged.authority.roots.retain(|root, _| !scope.contains(root));
+            merged
+                .authority
+                .roots
+                .extend(restored.authority.roots.clone());
+        } else {
+            for (root, authority) in restored.authority.roots.clone() {
+                if !merged.authority.roots.contains_key(&root) {
+                    merged.authority.roots.insert(root, authority);
+                } else {
+                    kept_live_roots += 1;
+                }
             }
         }
         // 音节缓存不是编辑权威，而是一份**可重建的派生缓存**：冷恢复/undo 才整份
@@ -5953,9 +6002,20 @@ impl DocumentSession {
             }
         }
         merged.validate_take_syllables()?;
-        for (root, edits) in &restored.param_block_edits {
-            if authoritative || !merged.param_block_edits.contains_key(root) {
-                merged.param_block_edits.insert(root.clone(), edits.clone());
+        // 参数块与权威同一语义：权威时整份接管（否则"撤销掉第一次建块"撤不掉），
+        // 非权威时只补在线没有的根。
+        if authoritative {
+            merged
+                .param_block_edits
+                .retain(|root, _| !scope.contains(root));
+            merged
+                .param_block_edits
+                .extend(restored.param_block_edits.clone());
+        } else {
+            for (root, edits) in &restored.param_block_edits {
+                if !merged.param_block_edits.contains_key(root) {
+                    merged.param_block_edits.insert(root.clone(), edits.clone());
+                }
             }
         }
         if kept_live_roots > 0 {

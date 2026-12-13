@@ -13,18 +13,41 @@
  */
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import type { SessionState } from "../../../../features/session/sessionSlice";
+import { webApi } from "../../../../services/webviewApi";
 import type { ParamSelection } from "../paramSelection";
+import { resetParamUndoGroupStateForTests } from "../withParamUndoGroup";
 import { usePianoRollEditCommands } from "./usePianoRollEditCommands";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+/*
+ * 命令入口（handleEditOp → runEditOp）现在会先开一个宿主撤销组再执行命令体，
+ * 所以命令体落在**下一个微任务**里。这里把两条命令打成即时返回，否则 jsdom 下
+ * 会走 invoke 的 pywebview 兜底等待（1.5 s），断言先于命令体执行。
+ */
+beforeEach(() => {
+    // 模块级的开合计数跨用例存活：这里复位，否则前一个用例没收干净的层会让
+    // 后一个用例"看起来没开组"。
+    resetParamUndoGroupStateForTests();
+    vi.spyOn(webApi, "beginUndoGroup").mockResolvedValue({ ok: true });
+    vi.spyOn(webApi, "endUndoGroup").mockResolvedValue({ ok: true });
+});
+
 const mounted: Array<() => Promise<void>> = [];
 afterEach(async () => {
     while (mounted.length) await mounted.pop()?.();
+    vi.restoreAllMocks();
 });
+
+/** 让「开组 → 命令体」这条微任务链跑完（宏任务冲刷，不依赖 act 的微任务次数）。 */
+async function flushEditOp(): Promise<void> {
+    await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+}
 
 /** deselect 分支与挂载 effect 只触达这几个字段；其余入参以类型断言豁免。 */
 interface HarnessInputs {
@@ -98,10 +121,15 @@ test("工具切回 select 后，deselect 读到的是当下的工具模式", asy
     await act(async () => {
         handleEditActionRef.current("deselect");
     });
+    await flushEditOp();
 
     expect(selectionRef.current).toBeNull();
     expect(setSelectionUi).toHaveBeenCalledWith(null);
     expect(invalidate).toHaveBeenCalled();
+    // 一次菜单命令 = 一个宿主撤销组：入口必须开组并在命令体之后收组。
+    // 标签按 op 分档（见 editOperations 的 paramUndoLabelForOp），deselect 走默认档。
+    expect(webApi.beginUndoGroup).toHaveBeenCalledWith("param_curve");
+    expect(webApi.endUndoGroup).toHaveBeenCalledTimes(1);
 });
 
 test("block 子模式全选调用块覆盖区间，而不是整条曲线", async () => {
@@ -136,6 +164,7 @@ test("block 子模式全选调用块覆盖区间，而不是整条曲线", async
     await act(async () => {
         handleEditActionRef.current("selectAll");
     });
+    await flushEditOp();
 
     expect(selectionRef.current).toEqual(ranges);
     expect(setSelectionUi).toHaveBeenCalledWith(ranges);

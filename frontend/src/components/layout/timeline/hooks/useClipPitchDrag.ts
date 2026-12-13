@@ -10,6 +10,7 @@ import type { Keybinding } from "../../../../features/keybindings/types";
 import { isModifierActive } from "../../../../features/keybindings/keybindingsSlice";
 import { advanceFineAxisDrag, type FineAxisDragState } from "../../../../utils/fineAxisDrag";
 import { computePitchDragCents, shiftPitchFrames } from "../clipPitchDrag";
+import { beginParamUndoGroup, endParamUndoGroup } from "../../pianoRoll/withParamUndoGroup";
 
 /** 后端预览下发节流间隔（与淡化拖拽的远程同步节奏一致）。 */
 const PITCH_DRAG_SEND_INTERVAL_MS = 120;
@@ -167,10 +168,13 @@ export function useClipPitchDrag(deps: {
             // 快照 = 拖拽前状态；最终写入留在组内（checkpoint:false），
             // 收尾时关闭 —— 整个拖拽 = 单个撤销步，且零位移点击不开组、
             // 不产生死撤销步。
+            // 【走共享的开合计数】拖拽期间还可能夹着别的命令（例如拖拽中途
+            // 触发的参数块写入）。共享计数保证"内层不会把外层的组提前关掉"，
+            // 也保证收组一定与开组配对。
             let undoGroupPromise: Promise<unknown> | null = null;
             const ensureUndoGroup = (): Promise<unknown> => {
                 if (!undoGroupPromise) {
-                    undoGroupPromise = webApi.beginUndoGroup("param_curve");
+                    undoGroupPromise = beginParamUndoGroup("param_curve");
                 }
                 return undoGroupPromise;
             };
@@ -334,7 +338,7 @@ export function useClipPitchDrag(deps: {
                             // ignore
                         }
                         try {
-                            await webApi.endUndoGroup();
+                            await endParamUndoGroup();
                         } catch {
                             // 收尾失败不影响下一次拖拽（组已尽力关闭）。
                         }

@@ -57,6 +57,7 @@ import {
     type ParamBlockState,
 } from "../paramBlocks";
 import { normalizeSelection, selectionToFrameRanges, type ParamSelection } from "../paramSelection";
+import { withParamUndoGroup } from "../withParamUndoGroup";
 import type { ParamBlockView } from "../paramBlockTypes";
 import { resolveParamBlockTimeSnapResult } from "../paramBlockSnap";
 import type { useParamBlockPersistence } from "../useParamBlockPersistence";
@@ -682,11 +683,15 @@ export function useParamBlockEditOps(deps: ParamBlockEditOpsDeps) {
         if (ranges.length === 0) return;
         const requestRoot = rootTrackId;
         invalidateParamBlockVisualPreviews("structure");
-        const request = timelineApi.restoreGameParamBlocks({
-            rootTrackId,
-            ranges,
-            checkpoint: true,
-        });
+        // 「按 GAME 区间还原」这一条菜单命令 = 一个宿主撤销块。这条写入绕过块
+        // 写入队列（后端直接落盘），所以分组只能在这里自己开。
+        const request = withParamUndoGroup("param_block", () =>
+            timelineApi.restoreGameParamBlocks({
+                rootTrackId,
+                ranges,
+                checkpoint: true,
+            }),
+        );
         void trackParamBlockCommit("restore", requestRoot, request)
             .then((reply) => {
                 if (rootTrackIdRef.current !== requestRoot) return;

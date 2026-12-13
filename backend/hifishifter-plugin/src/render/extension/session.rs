@@ -496,20 +496,45 @@ impl ExtensionOwner {
         let mut restored = crate::state_channel::EditState::default();
         restored.restore(&state.edits)?;
         // 【G5】它到达时我们在不在一次编辑会话里（见 `EditState::arrived_in_edit_session`）。
-        restored.arrived_in_edit_session = self
+        // 【为什么把 `document` 提到外面】下面还要问「宿主是不是在回放」，那需要同一份
+        // 文档；在同一条语句里连续取锁会把 owner 的锁与文档的锁叠在一起。
+        let document = self
             .document
             .lock_or_recover()
             .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .is_some_and(|document| document.in_edit_session());
+            .and_then(std::sync::Weak::upgrade);
+        restored.arrived_in_edit_session =
+            document.as_ref().is_some_and(|document| document.in_edit_session());
         // 组件通道也是“外部载荷”：只有冷启动或编辑会话（undo/redo）才可覆盖。
         // 重复的焦点切换/组件重交不能把旧数组盖到在线权威上。
         restored.from_archive = true;
+        // 【G5-2：宿主是不是在回放撤销栈】参数编辑的撤销点走的是**组件状态**通道：
+        // 宿主按 Ctrl+Z 时调用 `setState`，既不进 ARA 编辑会话，也不经过插件自己的
+        // 撤销按钮。旧实现只认那两个条件，于是回放的载荷被降级成「只补缺」——
+        // 用户画的那条根轨原样留着，撤销等于没发生。
+        //
+        // 判据按可证明程度排序（见 `DocumentSession::authoritative_restore`）：
+        //   1. 宿主撤销游标**后退**过（REAPER 可读，最硬的证据）；
+        //   2. 否则回落到「这份载荷与在线状态不同」—— 宿主交回来的东西里带着我们
+        //      现在没有的内容，那就不是「把刚才那份又给一遍」。
+        // 两条都拿不到时保持旧行为（只补缺），不猜。
+        restored.arrived_in_host_replay = document.as_ref().is_some_and(|document| {
+            document.authoritative_restore()
+                || self.host_replayed_its_undo_stack(document)
+                || Self::payload_changes_the_authority(document, &restored)
+        });
         // 【T-D5】同一份载荷已经合入过就别再排队：宿主重复交回同一份存档时（重开编辑器、
         // 撤销后重做、文档重建），重放只会重复劳动，并在失败时重新点燃"没读回来"。
+        //
+        // 【必须再比一次在线状态】「和上次合入的一样」不等于「和现在的一样」：用户可能
+        // 在两次 `setState` 之间画过线，那时同一份载荷**必须**重放 —— 撤销回到那个状态
+        // 就是一次真实的回退。只与「上次合入的摘要」比，会把这次回退整个吞掉。
         if Self::restore_digest(&restored).is_some_and(|digest| {
             *self.restore_applied_digest.lock_or_recover() == Some(digest)
                 && !self.has_pending_restore()
+                && !document.as_ref().is_some_and(|document| {
+                    Self::payload_changes_the_authority(document, &restored)
+                })
         }) {
             log::info!("[ara] persisted state unchanged since the last merge; not replaying it");
             self.refresh_document();
@@ -538,6 +563,36 @@ impl ExtensionOwner {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         bytes.hash(&mut hasher);
         Some(hasher.finish())
+    }
+    /// 宿主是不是**刚刚把它的撤销栈往回拨**了（这次 `setState` 就是一次回放）。
+    ///
+    /// 【为什么问宿主而不是猜】见 `NativeHost::undo_cursor_moved_back`：游标方向是
+    /// `setState` 里唯一可证的「这是回放」的证据。读不到（非 REAPER 宿主、不在宿主
+    /// 线程、没有撤销 API）时返回 false，由摘要判据接手 —— 两条判据各管一半，谁也不
+    /// 假装能回答另一个的问题。
+    fn host_replayed_its_undo_stack(&self, document: &super::document::DocumentSession) -> bool {
+        let Some(host) = self.native_host() else {
+            return false;
+        };
+        host.undo_cursor_moved_back(&|| document.is_alive()) == Some(true)
+    }
+    /// 这份载荷会不会改变**参数权威**（曲线 / 参数块 / 轨道设置）。
+    ///
+    /// 【判据是「编码后的用户数据」】`restore_digest` 已经定义了「同一份用户数据」的
+    /// 含义：它按**持久化形态**编码（显示数组被剥掉），因此一次纯几何变化、一次纯显示
+    /// 刷新都不会被误判成「内容变了」。直接比两份状态，比逐字段列一遍更不容易漏。
+    ///
+    /// 【拿不到摘要时返回 false】编不出来说明在线状态本身有问题（被半写、超预算）；
+    /// 那种时刻「多覆盖一次」不会让情况更好，交给既有的补缺路径。
+    fn payload_changes_the_authority(
+        document: &super::document::DocumentSession,
+        payload: &crate::state_channel::EditState,
+    ) -> bool {
+        let Some(payload_digest) = Self::restore_digest(payload) else {
+            return false;
+        };
+        let live = document.edits.lock_or_recover();
+        Self::restore_digest(&live) != Some(payload_digest)
     }
     /// 宿主图的形状摘要：**它是等待时间的唯一时钟**（T-D3）。
     ///

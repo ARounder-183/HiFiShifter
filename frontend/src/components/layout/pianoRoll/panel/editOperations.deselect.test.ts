@@ -1,9 +1,26 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RefObject } from "react";
 
 import type { SessionState } from "../../../../features/session/sessionSlice";
+import { webApi } from "../../../../services/webviewApi";
 import type { ParamSelection } from "../paramSelection";
+import { resetParamUndoGroupStateForTests } from "../withParamUndoGroup";
 import { runEditOp } from "./editOperations";
+
+/*
+ * 命令入口（runEditOp）现在先开一个宿主撤销组再执行命令体。这里把两条命令打成
+ * 即时返回：本文件测的是 deselect 的工具模式守卫，不测撤销点；不打桩的话 jsdom
+ * 会走 invoke 的兜底等待，用例白白慢一秒半。
+ */
+beforeEach(() => {
+    resetParamUndoGroupStateForTests();
+    vi.spyOn(webApi, "beginUndoGroup").mockResolvedValue({ ok: true });
+    vi.spyOn(webApi, "endUndoGroup").mockResolvedValue({ ok: true });
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
+});
 
 /** 只构造 `deselect` 分支触达的字段，其余以类型断言豁免。 */
 function deselectDeps(toolMode: string, selection: ParamSelection | null) {

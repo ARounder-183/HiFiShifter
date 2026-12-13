@@ -19,6 +19,16 @@ vi.mock("../../../services/api", () => ({
         setParamBlockEdits: (input: unknown) => mocks.setParamBlockEdits(input),
     },
 }));
+/*
+ * 写入入口现在包一层宿主撤销组（withParamUndoGroup → webviewApi）。这里把它
+ * 打成即时返回：本文件测的是队列 / CAS / 回读，不测撤销点。
+ */
+vi.mock("../../../services/webviewApi", () => ({
+    webApi: {
+        beginUndoGroup: async () => ({ ok: true }),
+        endUndoGroup: async () => ({ ok: true }),
+    },
+}));
 vi.mock("../../../services/hostEvents", () => ({
     listen: async (
         _event: string,

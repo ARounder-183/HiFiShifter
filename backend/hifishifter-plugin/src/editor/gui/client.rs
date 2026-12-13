@@ -932,7 +932,6 @@ pub(crate) fn host_heartbeat() {
     static FOLLOWER_CURSOR: AtomicUsize = AtomicUsize::new(0);
     static LINK_CURSOR: AtomicUsize = AtomicUsize::new(0);
     static LINKS_FIRST: AtomicBool = AtomicBool::new(false);
-    let _query_scope = crate::render::document::HostQueryScope::nonblocking();
     let mut budget = WorkBudget::new(std::time::Duration::from_millis(2), 32);
     // 【每文档一个领导者】53 个实例的 round-robin 会让每个实例约 510 ms 才被访问
     // 一次，而"视图定时器恢复"的阈值是 500 ms ⇒ 每一次访问都判前台恢复 ⇒ 文档级
@@ -3508,7 +3507,15 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     }
                     document.host_undo.begin_group(&view_id);
                 }
-                if command=="end_undo_group" {document.host_undo.end_group(&view_id);}
+                if command=="end_undo_group" {
+                    // 【顺序写死在这里，不依赖心跳的相对时序】宿主在 `Undo_EndBlock2` 那一刻
+                    // 决定要不要把本插件的组件状态写进撤销点，而"要不要"取决于我们有没有
+                    // 声明脏（`IComponentHandler2::setDirty`）。旧实现把 `setDirty` 留在
+                    // 20 ms 心跳里，而块是**同步**关的 —— "先关块、后标脏"于是成了常态，
+                    // 撤销点里因此没有我们的状态：Ctrl+Z 之后参数线纹丝不动。
+                    link.flush_dirty();
+                    document.host_undo.end_group(&view_id);
+                }
                 if crate::editor::commands::mutates_audio(command) || command=="set_param_block_edits" {
                     let checkpoint=request["args"]["checkpoint"].as_bool().unwrap_or(true);
                     match document.host_undo.begin_request(&view_id,id,checkpoint,false,host,&||link.authorize(document).is_ok_and(|current|current==*lease)) {

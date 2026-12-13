@@ -233,6 +233,7 @@ import { runConfirmedExitClose } from "./confirmedExitClose";
 import { createWindowCloseGuard } from "./windowCloseGuard";
 import { paramsApi } from "./services/api";
 import { coreApi } from "./services/api/core";
+import { withParamUndoGroup } from "./components/layout/pianoRoll/withParamUndoGroup";
 import { AppDialogs } from "./components/layout/AppDialogs";
 import { useSourceFileMonitor } from "./features/session/useSourceFileMonitor";
 import { useExternalFileEvents } from "./features/session/useExternalFileEvents";
@@ -2679,14 +2680,19 @@ function AppInner() {
                                     }
                                 }
 
-                                const writeResult = await paramsApi.setParamFrames(
-                                    rootTrkId,
-                                    editP,
-                                    extStart,
-                                    editedDense,
-                                    true,
-                                    // 这一笔整段都改过（选区平滑），每一帧都是显式编辑。
-                                    new Array<boolean>(editedDense.length).fill(true),
+                                // 一次按键（含长按连发的一拍）= 一个宿主撤销块。
+                                // 这条路径是「整体上移 / 下移参数线」的全局快捷键
+                                // 兜底，整条命令只有这一次写入，因此分组直接包住它。
+                                const writeResult = await withParamUndoGroup("param_curve", () =>
+                                    paramsApi.setParamFrames(
+                                        rootTrkId,
+                                        editP,
+                                        extStart,
+                                        editedDense,
+                                        true,
+                                        // 这一笔整段都改过（选区平滑），每一帧都是显式编辑。
+                                        new Array<boolean>(editedDense.length).fill(true),
+                                    ),
                                 );
                                 if (!writeResult?.ok) return;
                                 // 通知 PianoRoll 刷新曲线

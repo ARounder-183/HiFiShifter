@@ -37,7 +37,7 @@ import type { FrameRange, ParamSelection } from "../paramSelection";
 import type { ReferencePitchOverlay } from "../render";
 import { buildClipPitchOverlayReport } from "../clipPitchOverlay";
 import { frontendLog } from "../../../../services/frontendLog";
-import { webApi } from "../../../../services/webviewApi";
+import { beginParamUndoGroup, endParamUndoGroup } from "../withParamUndoGroup";
 import { buildReferencePitchStrokeColor } from "../referenceRootTracks";
 import type { ParamViewSegment, ValueViewport } from "../types";
 import { useClipsPeaksForPianoRoll } from "../useClipsPeaksForPianoRoll";
@@ -476,22 +476,14 @@ export function usePianoRollFrameAssembly({
              * 真实写入才开（空手势因此天然没有撤销记录）；`end_undo_group` 之后
              * 后端要等在途写入全部回执才会真的关块。
              */
-            let grouped = false;
-            try {
-                await webApi.beginUndoGroup("param_curve");
-                grouped = true;
-            } catch {
-                // 桌面 / 非宿主形态没有这条命令：保持旧的 checkpoint 语义。
-            }
+            await beginParamUndoGroup("param_curve");
             try {
                 await commitStrokeBase(points, mode);
             } finally {
-                if (grouped) {
-                    try {
-                        await webApi.endUndoGroup();
-                    } catch {
-                        // 收组失败不能影响"已经写进去的曲线"。
-                    }
+                try {
+                    await endParamUndoGroup();
+                } catch {
+                    // 收组失败不能影响"已经写进去的曲线"。
                 }
             }
             // 置回 false 即触发边沿回调（补取曲线 + 落地响度快照）。

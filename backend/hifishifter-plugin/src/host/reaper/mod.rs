@@ -237,6 +237,13 @@ pub(crate) struct NativeHost {
     /// 线程正等的那把锁上"时自锁。队列由 [`NativeHost::drain_undo_ends`] 在宿主
     /// 线程上排空。
     undo_ends: std::sync::Mutex<Vec<(usize, Option<String>)>>,
+    /// 上一次观察到的宿主撤销游标 `(entry, state)`。
+    ///
+    /// 【为什么需要记住"上一次"】`setState` 到达时，"宿主在回放撤销栈"与"宿主把刚才
+    /// 那份又交了一遍"是同一个形状：两者都不进编辑会话、都不经过插件自己的撤销按钮。
+    /// 唯一可证的差别是**游标方向** —— 回放让它变小，重复交付让它不动。判据必须拿
+    /// 两次读数相比，所以这一次读数必须留下。
+    undo_cursor: std::sync::Mutex<Option<(i32, i32)>>,
     /// 本实例**持有**一个节拍引用（只有它为真时才在析构里减计数）。
     host_timer_held: std::sync::atomic::AtomicBool,
     /// 节拍此刻是否挂着（不论是谁挂的）。`refresh_host_transport_tick` 读它决定要不要自愈。
@@ -838,6 +845,7 @@ impl NativeHost {
                 current,
                 count,
                 entry,
+                state: lookup!(c"Undo_GetCurState", write::UndoAction),
             }),
             _ => None,
         };
@@ -1033,6 +1041,7 @@ impl NativeHost {
             item_track,
             undo_entry_times: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             undo_ends: std::sync::Mutex::new(Vec::new()),
+            undo_cursor: std::sync::Mutex::new(None),
             kicked_peaks: std::sync::Mutex::new(std::collections::VecDeque::new()),
             auto_fade_intent: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             action_ids: std::sync::Mutex::new(std::collections::BTreeMap::new()),

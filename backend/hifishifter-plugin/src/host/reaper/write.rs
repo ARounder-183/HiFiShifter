@@ -34,9 +34,16 @@ pub(super) struct HistoryApi {
     pub redo: UndoAction,
     pub can_undo: UndoLabel,
     pub can_redo: UndoLabel,
+    /// `Undo_GetCurEntry`：当前撤销条目索引（撤销时**变小**）。
     pub current: UndoAction,
     pub count: UndoAction,
     pub entry: UndoEntry,
+    /// `Undo_GetCurState`：宿主自己的"撤销状态"计数。
+    ///
+    /// 【为什么可选】它不是判定"这次是不是回放"的必需项 —— `current` 已经能回答。
+    /// 但它能区分"宿主又交了一遍同一份"与"宿主真的动过撤销栈"（后者会推进它），
+    /// 而这两种形状在 `setState` 里长得一样。缺它时退化成只比 `current`。
+    pub state: Option<UndoAction>,
 }
 
 pub(super) struct WriteApi {
@@ -407,6 +414,34 @@ impl NativeHost {
                 self.note_undo_entry_time(index);
             }
         }
+    }
+    /// 读一次宿主撤销游标，并回答"它是不是刚刚**后退**过"。
+    ///
+    /// 【为什么这是唯一可证的判据】`setState` 到达时，"宿主在回放它自己的撤销栈"与
+    /// "宿主把刚才那份又交了一遍"形状完全相同：都不进 ARA 编辑会话，也都不经过插件
+    /// 自己的撤销按钮。两者的客观差别只有一个 —— **游标方向**：回放让它变小，
+    /// 重复交付让它不动。
+    ///
+    /// 【返回】`None` = 宿主没有撤销 API，或当前不在宿主线程 —— 调用方据此回落到
+    /// "这份载荷与在线状态是否相同"；`Some(true)` = 后退过；`Some(false)` = 没有。
+    ///
+    /// 【第一次观察一律算"没后退"】没有上一次读数就没有方向；把它当后退会让每一个
+    /// 工程打开时的第一份载荷都被判成回放。
+    pub(crate) fn undo_cursor_moved_back(&self, authorized: &impl Fn() -> bool) -> Option<bool> {
+        if !self.on_host_thread() {
+            return None;
+        }
+        let history = self.history.as_ref()?;
+        let project = self.project(authorized).ok()?;
+        let entry = checked(authorized, || unsafe { (history.current)(project) }).ok()?;
+        let state = history
+            .state
+            .and_then(|read| checked(authorized, || unsafe { read(project) }).ok())
+            .unwrap_or(entry);
+        let mut cursor = self.undo_cursor.lock_or_recover();
+        let moved_back = cursor.is_some_and(|(previous, _)| entry < previous);
+        *cursor = Some((entry, state));
+        Some(moved_back)
     }
     /// 记下一个由本插件创建的 Undo 条目的墙钟时间（Unix 毫秒）。
     ///

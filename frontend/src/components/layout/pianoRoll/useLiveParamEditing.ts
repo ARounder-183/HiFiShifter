@@ -516,6 +516,10 @@ export function useLiveParamEditing(args: {
                  *
                  * 【为什么整段一起跑】高斯平滑需要整段上下文。先分段再平滑，各段边界会
                  * 各自 trend 延拓，接缝处出现台阶。
+                 *
+                 * 【撤销】写回只改内存缓冲，真正落库的是下面**同一次**提交 —— 宿主
+                 * 撤销组由外层 `commitStroke` 打开（见 `usePianoRollFrameAssembly`），
+                 * 这里不能再开第二个（多开一层会把一次笔画拆成两个撤销点）。
                  */
                 if (mode === "draw") {
                     const range = readDenseRange(source, minF, maxF);

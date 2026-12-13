@@ -805,6 +805,61 @@ mod tests {
         set_dirty: fake_dirty,
     };
 
+    /// **`setDirty` 必须早于 `Undo_EndBlock2`**（第五轮 P2）。
+    ///
+    /// 【为什么这条必须存在】宿主在**关块那一刻**决定要不要把本插件的组件状态写进
+    /// 撤销点，而"要不要"取决于我们有没有声明脏（`IComponentHandler2::setDirty`）。
+    /// 旧实现把 `setDirty` 留在 20 ms 心跳里，块却是同步关的 —— "先关块、后标脏"
+    /// 于是成了常态，撤销点里因此没有我们的状态：Ctrl+Z 之后参数线纹丝不动。
+    ///
+    /// 【为什么在关块回调里断言】那正是宿主读取"脏没脏"的时刻。断言放在别处只能
+    /// 证明"两次调用都发生了"，证明不了顺序 —— 而顺序就是全部。
+    #[test]
+    fn set_dirty_is_flushed_before_the_block_closes() {
+        let fixture = crate::host::reaper::MockHost::new();
+        fixture.enable_writer();
+        let host = std::sync::Arc::new(fixture.client());
+        let undo = crate::host::undo::HostUndo::default();
+        let handler = Box::new(FakeHandler {
+            vtbl: &FAKE_HANDLER_VTBL,
+            refs: AtomicU32::new(1),
+            dirty: AtomicU32::new(0),
+        });
+        let pointer = (&*handler as *const FakeHandler) as *mut c_void;
+        let link = EditorLink::default();
+        // SAFETY: pointer 指向本测试构造的 FakeHandler，本次调用期间存活。
+        unsafe { link.set_component_handler(pointer) }.unwrap();
+
+        undo.begin_group("view");
+        undo.begin_request("view", 1, true, false, &host, &|| true)
+            .unwrap();
+        link.mark_dirty();
+        // 顺序与 `end_undo_group` 的调用点逐字一致：先冲刷，再关块。
+        link.flush_dirty();
+        // 关块回调里读同一个计数器：闭包要求 'static，因此传地址而不是引用。
+        let dirty_address = (&handler.dirty as *const AtomicU32) as usize;
+        *fixture.hook.borrow_mut() = Some((
+            "undo-end".into(),
+            Box::new(move || {
+                // SAFETY: 计数器属于本测试的 `handler`，它在 `end_group` 返回前一直存活。
+                let dirty = unsafe { &*(dirty_address as *const AtomicU32) };
+                assert!(
+                    dirty.load(Ordering::Acquire) >= 1,
+                    "宿主关块时我们还没声明脏 —— 撤销点里不会有我们的状态"
+                );
+            }),
+        ));
+        undo.finish_request("view", 1);
+        undo.end_group("view");
+        assert_eq!(handler.dirty.load(Ordering::Acquire), 1);
+        assert!(
+            fixture.calls().contains(&"undo-end".to_string()),
+            "块必须真的关过，否则这条断言什么也没证明"
+        );
+        // SAFETY: null 是显式清除路径。
+        let _ = unsafe { link.set_component_handler(std::ptr::null_mut()) };
+    }
+
     /// handler查询/引用/dirty调用必须都发生在显式UI flush阶段，清理不泄漏宿主引用。
     #[test]
     fn component_handler_dirty_bridge_retains_and_flushes_on_ui_boundary() {

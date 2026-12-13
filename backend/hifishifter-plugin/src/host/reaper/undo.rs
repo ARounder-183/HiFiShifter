@@ -19,6 +19,17 @@ struct State {
     idle: Option<Instant>,
     starting: bool,
     closing: bool,
+    /// 手势组在**还有在途请求**时结束了（`end_group` 撞上 `requests` 非空）。
+    ///
+    /// 【为什么需要记】`end_group` 那一刻块关不掉（请求还没回来），于是它把收尾
+    /// 交给了心跳里的 `tick()` —— 而 `tick()` 被 `round_robin` 的预算饿着（53 条
+    /// 链路轮一遍约 500 ms）。用户看到的是"撤销点迟迟不出现"。这一格让最后一笔
+    /// 请求回来时**立刻**收尾，不必等心跳。
+    ///
+    /// 【为什么不能无条件在 `finish_request` 里收尾】非手势写入（滑块拖动）靠 150 ms
+    /// 的空闲窗口把连续写入合并成一个撤销点；无条件收尾会把一次拖动拆成几十个
+    /// 撤销点。
+    gesture_ended_pending: bool,
     /// 下一次开块时要写进宿主撤销历史的标签（`begin_param_gesture` 设置）。
     label: Option<String>,
 }
@@ -100,7 +111,16 @@ impl HostUndo {
                 }
             }
             // 手势结束 ⇒ 没被用掉的标签作废（否则会贴到下一次无关的写入上）。
-            state.label = None;
+            // 【只在**最外层**作废】嵌套组（一次手势内部再包一层"这一小段是一个
+            // 操作"）里内层先结束，此时外层还没开块 —— 在这里清标签等于把整次手势
+            // 的名字丢掉，宿主撤销栈里只剩一句 `HiFiShifter`。
+            if state.groups.is_empty() {
+                state.label = None;
+            }
+            // 【还有在途请求就交给最后那一笔】此刻关不掉块，但"手势已经结束"这件事
+            // 必须记住：否则收尾要等心跳，而心跳被预算饿着。
+            state.gesture_ended_pending =
+                state.groups.is_empty() && !state.requests.is_empty();
         }
         self.finish_if_idle(false);
     }
@@ -121,6 +141,7 @@ impl HostUndo {
         if checkpoint {
             self.finish_if_idle(false);
         }
+        self.state.lock_or_recover().gesture_ended_pending = false;
         let start = {
             let mut state = self.state.lock_or_recover();
             if state.starting || state.closing {
@@ -181,8 +202,13 @@ impl HostUndo {
         if !state.requests.iter().any(|(owner, _)| owner == view) {
             state.released.remove(view);
         }
+        // 【手势已结束且这是最后一笔】立刻收尾，不等心跳（见 `gesture_ended_pending`）。
+        let close_gesture = state.gesture_ended_pending && state.requests.is_empty();
+        if close_gesture {
+            state.gesture_ended_pending = false;
+        }
         drop(state);
-        if released {
+        if released || close_gesture {
             self.finish_if_idle(false);
         }
     }
@@ -216,6 +242,10 @@ impl HostUndo {
             state.idle = None;
             let block = state.block.take();
             state.closing = block.is_some();
+            // 块已经关掉 ⇒ "手势等着收尾"这件事自然作废。
+            if block.is_some() {
+                state.gesture_ended_pending = false;
+            }
             block
         };
         if block.is_some() {
@@ -452,6 +482,72 @@ mod gesture_label_tests {
         assert!(
             undo.state.lock_or_recover().groups.is_empty(),
             "两层都关掉之后组才结束"
+        );
+    }
+
+    /// **手势在还有在途请求时结束 ⇒ 最后一笔回来就收尾**（第五轮 P2）。
+    ///
+    /// 【回归对象】`end_group` 那一刻块关不掉（请求还没回来），旧实现把收尾留给心跳里
+    /// 的 `tick()` —— 而 `tick()` 被 `round_robin` 的预算饿着（53 条链路轮一遍约
+    /// 500 ms）。用户看到的是"撤销点迟迟不出现"，而这段时间里后续写入会被并进同一个块。
+    #[test]
+    fn a_gesture_that_ends_with_a_request_in_flight_closes_on_the_last_one() {
+        let fixture = crate::host::reaper::MockHost::new();
+        fixture.enable_writer();
+        let host = Arc::new(fixture.client());
+        let undo = HostUndo::default();
+        undo.begin_group("view");
+        undo.begin_request("view", 1, true, false, &host, &|| true)
+            .unwrap();
+        undo.begin_request("view", 2, false, false, &host, &|| true)
+            .unwrap();
+        // 手势在请求还在飞的时候结束：块必须还开着。
+        undo.end_group("view");
+        assert!(!fixture.calls().contains(&"undo-end".to_string()), "请求未回时不得关块");
+        undo.finish_request("view", 1);
+        assert!(
+            !fixture.calls().contains(&"undo-end".to_string()),
+            "还有一笔在途，块必须继续开着"
+        );
+        undo.finish_request("view", 2);
+        assert_eq!(
+            fixture
+                .calls()
+                .iter()
+                .filter(|call| call.as_str() == "undo-end")
+                .count(),
+            1,
+            "最后一笔回来必须当场收尾，不能等心跳"
+        );
+        assert!(!undo.pending.load(Ordering::Acquire));
+    }
+
+    /// 非手势写入仍然走 150 ms 空闲窗口：一次拖动不能被拆成几十个撤销点。
+    #[test]
+    fn a_plain_write_keeps_the_idle_batch_window() {
+        let fixture = crate::host::reaper::MockHost::new();
+        fixture.enable_writer();
+        let host = Arc::new(fixture.client());
+        let undo = HostUndo::default();
+        undo.begin_request("view", 1, true, false, &host, &|| true)
+            .unwrap();
+        undo.finish_request("view", 1);
+        assert!(
+            !fixture.calls().contains(&"undo-end".to_string()),
+            "非手势写入必须留着空闲窗口，等下一笔"
+        );
+        undo.tick();
+        assert!(!fixture.calls().contains(&"undo-end".to_string()), "窗口未到不得收尾");
+        std::thread::sleep(Duration::from_millis(180));
+        undo.tick();
+        assert_eq!(
+            fixture
+                .calls()
+                .iter()
+                .filter(|call| call.as_str() == "undo-end")
+                .count(),
+            1,
+            "窗口过后心跳必须收尾"
         );
     }
 
