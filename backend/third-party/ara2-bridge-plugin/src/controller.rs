@@ -228,7 +228,15 @@ impl<P: PluginModel> ControllerAdapter<P> {
             .as_mut()
             .is_some_and(PluginRuntime::take_forced_edit_close);
         if force_close {
-            log::warn!(
+            // 【为什么是 INFO 而不是 WARN】这是**宿主的行为**，不是我们的错误：
+            // 有些宿主在 `beginEditing` 之后就是不收口，插件被迫自己收尾，
+            // 而用户侧看到的结果完全正确。把它记成 WARN 等于让"需要人看一眼"
+            // 这件事多出一个永远存在、永远不需要人看的条目。
+            //
+            // 【它为什么不会刷屏】`request_settle_if_overdue` 只在编辑会话**超期**
+            // 时置位，而 `finish_editing` 会把会话关掉（`editing_since_ms` 随之清零）
+            // —— 于是同一次超期只会有这一条。宿主卡死期间根本不会有回调进来。
+            log::info!(
                 "[ara] the host never closed its editing session; the plugin forced the settle"
             );
             self.finish_editing();
@@ -240,7 +248,8 @@ impl<P: PluginModel> ControllerAdapter<P> {
         if force_flush && self.runtime.as_ref().is_some_and(|r| !r.is_editing()) {
             if let Some(runtime) = self.runtime.as_mut() {
                 if runtime.flush_pending_model_updates() {
-                    log::warn!(
+                    // 同上：宿主没发 `notifyModelUpdates`，插件替它补了一次。
+                    log::info!(
                         "[ara] the host never published pending model changes; the plugin \
                          flushed them"
                     );

@@ -834,6 +834,24 @@ impl RenderDirtyReason {
         }
     }
 
+    /// 编码 → 短名。`0`（从未置脏）与未知编码都回答 `"none"`。
+    ///
+    /// 【为什么需要反向映射】诊断行里此前打的是一个**裸数字**（`dirty_reason=1`），
+    /// 读的人必须回源码查表才知道那是 `assignment`。而这条读数恰恰是"谁在每 tick
+    /// 推版本"的唯一线索 —— 让它需要翻源码，等于让它不存在。
+    pub(crate) fn name_of_code(code: u8) -> &'static str {
+        match code {
+            1 => "assignment",
+            2 => "host-resync",
+            3 => "model-settled",
+            4 => "source-published",
+            5 => "render-epoch",
+            6 => "user-edit",
+            7 => "requeue",
+            _ => "none",
+        }
+    }
+
     /// `AtomicU8` 里的编码（诊断用；`0` = 从未置脏）。
     pub(crate) fn code(self) -> u8 {
         match self {
@@ -950,6 +968,43 @@ mod host_geometries_tests;
 mod host_sequence_tests;
 #[cfg(test)]
 mod region_geometry_match_tests;
+
+#[cfg(test)]
+mod dirty_reason_tests {
+    use super::*;
+
+    /// **编码表与名字表必须一一对应。**
+    ///
+    /// 【为什么要钉】它们是两张手写的 match 表，而诊断行现在打的是**名字**。
+    /// 新增一个原因时只改一张，表现是"诊断行里出现 `none`"—— 一个既不像错误、
+    /// 也不像缺字段的读数，排查时会被当成"没脏"直接跳过。
+    #[test]
+    fn every_reason_round_trips_through_its_code() {
+        for reason in [
+            RenderDirtyReason::Assignment,
+            RenderDirtyReason::HostResync,
+            RenderDirtyReason::ModelSettled,
+            RenderDirtyReason::SourcePublished,
+            RenderDirtyReason::RenderEpoch,
+            RenderDirtyReason::UserEdit,
+            RenderDirtyReason::Requeue,
+        ] {
+            assert_ne!(reason.code(), 0, "0 保留给\"从未置脏\"：{reason:?}");
+            assert_eq!(
+                RenderDirtyReason::name_of_code(reason.code()),
+                reason.as_str(),
+                "编码与名字两张表必须同源：{reason:?}"
+            );
+        }
+    }
+
+    /// 未知编码与 `0` 都回答 `none`，绝不 panic：诊断行不能因为一个坏原子量而消失。
+    #[test]
+    fn an_unknown_code_reports_none() {
+        assert_eq!(RenderDirtyReason::name_of_code(0), "none");
+        assert_eq!(RenderDirtyReason::name_of_code(200), "none");
+    }
+}
 
 #[cfg(test)]
 mod prepare_retry_tests {

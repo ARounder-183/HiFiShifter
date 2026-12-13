@@ -65,6 +65,43 @@ const SLOW_COMMANDS: &[&str] = &["run_vocoder_benchmark", "analyze_clip_syllable
 /// （`waveform_mipmap_too_large` + 建议级别），前端据此降级到粗一级。
 pub(crate) const MAX_MIPMAP_PAYLOAD: usize = 5 * 1024 * 1024;
 
+/// 在载荷预算内挑一个 mipmap 级别：从请求的那一级开始，逐级变粗，直到放得下。
+///
+/// 返回 `(实际采用的级别, 该级别的二进制)`。调用方只需再判一次 `len()`：
+/// 返回的数据**仍然可能超限**（素材只有几级、最粗一级也放不下），那是真正的终态。
+///
+/// 【为什么是纯函数 + 闭包编码】这里唯一会错的部分是"该降几级、什么时候停"，而它
+/// 需要一份**真的超预算**的素材才能被触发 —— 332 s 立体声的 L0 是 16 MB，为一条
+/// 判定逻辑在测试里造这么多数据不值得。抽出来之后，一个假的编码器就能覆盖全部边界：
+/// 正好等于上限、越界一级、素材只有一级、连最粗一级都放不下。
+fn mipmap_level_within_budget(
+    requested: usize,
+    mut encode: impl FnMut(usize) -> Vec<u8>,
+) -> (usize, Vec<u8>) {
+    let mut level = requested.min(MAX_MIPMAP_LEVEL);
+    let mut bytes = encode(level);
+    while bytes.len() > MAX_MIPMAP_PAYLOAD && level < MAX_MIPMAP_LEVEL {
+        let next_level = level + 1;
+        let next = encode(next_level);
+        // 【素材只有几级 mipmap】`to_binary_level` 会把越界的请求钳到最粗一级，于是
+        // "再粗一级"可能**一个字节都没少**。那种情况下继续加只会空转到上限，而每一轮
+        // 都在编码整份数据。
+        if next.len() >= bytes.len() {
+            break;
+        }
+        level = next_level;
+        bytes = next;
+    }
+    (level, bytes)
+}
+
+/// 最粗一级 mipmap 的编号（`to_binary_level` 会把更粗的请求钳到这里）。
+///
+/// 【为什么要有个常量】"降级到粗一级"的终点与"请求级别"的上界是同一个数。
+/// 两处各写一个 `2`，改分级方案时必然只改一处 —— 于是降级链在一个方向上
+/// 永远走不到底，另一个方向上会越界请求。
+pub(crate) const MAX_MIPMAP_LEVEL: usize = 2;
+
 /// 某条命令该走哪条线。
 pub(crate) fn lane(command: &str) -> Lane {
     if SLOW_COMMANDS.contains(&command) {
@@ -3374,27 +3411,48 @@ pub(super) fn dispatch(
         }
         "get_waveform_mipmap_binary" => {
             let path = input["sourcePath"].as_str().ok_or("sourcePath missing")?;
-            let level = input["level"].as_u64().unwrap_or(2).min(2) as usize;
+            let requested = input["level"].as_u64().unwrap_or(MAX_MIPMAP_LEVEL as u64) as usize;
             // 空串 = 尚未就绪（见 `peaks`）：前端对它有 3 s 冷却 + 有界重试，
             // 绝不会把它记成永久失败。
             let Some(data) = peaks(session, path)? else {
                 return Ok(Value::String(String::new()));
             };
-            let bytes = data.to_binary_level(level);
-            // 【为什么在这里就拦住】出站预算（8 MiB）到不了前端：超限的响应会被整条
-            // 替换成一句笼统的 `native response budget exceeded`，而前端除了「这个
-            // 级别失败了」读不出第二种信息 —— 于是它把这个级别记成永久失败，用户在
-            // 那个缩放级别下**再也看不到波形**。
+            // 【降级在**后端**完成，不交给前端】出站预算（8 MiB）到不了前端：超限的响应
+            // 会被整条替换成一句笼统的 `native response budget exceeded`，而前端除了
+            // 「这个级别失败了」读不出第二种信息 —— 于是它把这个级别记成永久失败，用户
+            // 在那个缩放级别下**再也看不到波形**。
             //
             // 332 s 的立体声素材在 L0（除数 16）是 14.7 MB 二进制、base64 之后 19.6 MB，
-            // 必然超限。所以这里给一个**可以据以行动**的答复：一个专用错误码 + 建议的
-            // 级别。前端据此降级到粗一级，而不是把这一档拉黑。
+            // 必然超限。此前这里的做法是回一个专用错误码让前端降级 —— 那条路会**穿过**
+            // 前端的失败通道：`[cmd] … failed (actor)` 一条 WARN、`Invoke failed` 一条
+            // ERROR，而用户看到的结果其实是"波形以更粗的分辨率出现"。把降级放在这里，
+            // 正常路径就一次错误都没有。
+            //
+            // 【载荷自描述，所以前端不会误解】每份二进制自带 `level` 与 `division_factor`
+            // 头（见 `to_binary_level`），消费方一律按头里的除数换算时间轴 —— 于是"请求
+            // L0 却拿到 L1"只是更粗，不是错位。
+            let (level, bytes) =
+                mipmap_level_within_budget(requested, |level| data.to_binary_level(level));
             if bytes.len() > MAX_MIPMAP_PAYLOAD {
+                // 【连最粗一级都放不下】这时候没有"建议级别"可给了：降级已经做完，
+                // 再降只会得到同一份数据。前端据此把这一档记成终态失败（波形在这个
+                // 缩放级别下不可用），而不是无休止地重试同一个级别。
                 return Err(format!(
-                    "waveform_mipmap_too_large: level={level} bytes={} limit={MAX_MIPMAP_PAYLOAD} suggested_level={}",
-                    bytes.len(),
-                    (level + 1).min(2)
+                    "{} level={level} bytes={} limit={MAX_MIPMAP_PAYLOAD} suggested_level={level}",
+                    crate::editor::errors::MIPMAP_TOO_LARGE,
+                    bytes.len()
                 ));
+            }
+            if level != requested {
+                // 【降级必须留痕，但只留一次】否则"这条素材在 L0 永远拿不到波形"这件事
+                // 会以"怎么模糊了"的形式出现，而没有任何一行说明是我们主动降的。
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Debug,
+                    "waveform.mipmap-degraded",
+                    format_args!(
+                        "[waveform] level {requested} exceeds the payload budget; serving level {level} instead"
+                    ),
+                );
             }
             Ok(Value::String(
                 base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -3430,7 +3488,7 @@ pub(super) fn dispatch(
             for path in paths {
                 let entry = match peaks(session, &path) {
                     Ok(Some(data)) => {
-                        let wanted: Vec<usize> = (0..3)
+                        let wanted: Vec<usize> = (0..=MAX_MIPMAP_LEVEL)
                             .filter(|level| {
                                 levels
                                     .as_ref()
@@ -3453,7 +3511,7 @@ pub(super) fn dispatch(
                             continue;
                         }
                         batch_budget -= needed;
-                        let encoded: Vec<_> = (0..3)
+                        let encoded: Vec<_> = (0..=MAX_MIPMAP_LEVEL)
                             .map(|level| {
                                 if levels
                                     .as_ref()
@@ -4404,7 +4462,9 @@ mod clip_pitch_tests {
             after_seq > before_seq,
             "几何变了必须领新序号（before={before_seq} after={after_seq}）：{after}"
         );
-        let window = after["payloads"][0]["source_window_sec"].as_array().unwrap();
+        let window = after["payloads"][0]["source_window_sec"]
+            .as_array()
+            .unwrap();
         assert!((window[0].as_f64().unwrap() - 0.0).abs() < 1e-9);
         assert!(
             (window[1].as_f64().unwrap() - 0.2).abs() < 1e-9,

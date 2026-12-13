@@ -13,6 +13,7 @@
  * `TimelineViewportAccess`，由它内部区分「原生 scroller / 内核自绘滚动」。
  */
 import { createDebugLogger } from "../../../../utils/debugLog";
+import { isHostControlledError, loadStandaloneWindowApi } from "../../../../services/hostWindow";
 import { useEffect, useRef } from "react";
 import type { AppDispatch } from "../../../../app/store";
 import type { RootState } from "../../../../app/store";
@@ -298,9 +299,7 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
 
         async function setup() {
             try {
-                const mod = await (
-                    await import("../../../../services/hostWindow")
-                ).loadStandaloneWindowApi();
+                const mod = await loadStandaloneWindowApi();
                 const win = mod.getCurrentWindow();
 
                 dndLog.log("[dnd] attaching tauri drag-drop listener");
@@ -645,6 +644,9 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                     unlisten();
                 }
             } catch (err) {
+                // 插件形态下 `loadStandaloneWindowApi` 一定会拒绝（宿主拥有窗口），
+                // 而那不是失败：静默返回，HTML5 拖放照常工作。判据是码，不是文案。
+                if (isHostControlledError(err)) return;
                 dndLog.warn("Failed to attach Tauri drag-drop listener", err);
             }
         }

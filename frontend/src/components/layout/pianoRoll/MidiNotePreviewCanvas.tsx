@@ -115,15 +115,23 @@ export function MidiNotePreviewCanvas({
          */
         if (rect.width < 8 || rect.height < 8) return;
         /*
-         * 运行期不变量：画布 CSS 尺寸必须等于发布尺寸。差超过 0.5px 说明
-         * "k ≠ 1"，此时按实际 rect 重新投影并记一次遥测 —— 继续用旧 frame
-         * 会让整层偏移，而偏移在截图里看起来"就是那样"。
+         * 运行期不变量：画布 CSS 尺寸必须等于发布尺寸。
+         *
+         * 【为什么按**设备像素**比，而不是按 CSS 像素比】布局给出的是小数：
+         * 229.5 与 230 在 CSS 像素上差 0.5，而它们落到画布上是**同一个**整数
+         * ——`Math.round(229.5 * dpr)` 与 `Math.round(230 * dpr)` 相等。按 CSS
+         * 像素比会把这种亚像素取整差报成"k ≠ 1"，于是每次打开面板先来一条
+         * 遥测，而实际上什么都没错。画布真正需要相等的那个量就是设备像素宽高
+         * （见下面的 `canvas.width`），所以只比它。
          */
         const rectWidth = rect.width > 0 ? rect.width : frame.widthPx;
         const rectHeight = rect.height > 0 ? rect.height : frame.heightPx;
+        const dprNow = window.devicePixelRatio || frame.dpr || 1;
+        const rectDeviceWidth = Math.round(rectWidth * dprNow);
+        const rectDeviceHeight = Math.round(rectHeight * dprNow);
         const sizeMismatch =
-            Math.abs(rectWidth - frame.widthPx) >= 0.5 ||
-            Math.abs(rectHeight - frame.heightPx) >= 0.5;
+            rectDeviceWidth !== Math.round(frame.widthPx * dprNow) ||
+            rectDeviceHeight !== Math.round(frame.heightPx * dprNow);
         if (sizeMismatch) {
             // 同一形状每 10 秒最多一条：协商期间的每一帧都报一次会把日志刷满，
             // 而"差多少"在一轮协商里是同一个数值。
@@ -135,6 +143,11 @@ export function MidiNotePreviewCanvas({
                     rectHeight,
                     frameWidth: frame.widthPx,
                     frameHeight: frame.heightPx,
+                    // 设备像素是判据，也一并记下：只给 CSS 像素时读的人还得
+                    // 自己乘一次 dpr 才知道"到底差几像素"。
+                    rectDeviceWidth,
+                    rectDeviceHeight,
+                    dpr: dprNow,
                 });
             }
         }
@@ -146,9 +159,11 @@ export function MidiNotePreviewCanvas({
                       valueCenter: view.valueCenter,
                       valueSpan: view.valueSpan,
                   },
-                  widthPx: Math.max(1, rectWidth),
-                  heightPx: Math.max(1, rectHeight),
-                  dpr: window.devicePixelRatio || frame.dpr || 1,
+                  // 用**取整后**的 CSS 尺寸重新投影：把小数带进去会让这一份
+                  // surface 自己又和画布差半像素，于是下一帧再判一次不匹配。
+                  widthPx: Math.max(1, Math.round(rectWidth)),
+                  heightPx: Math.max(1, Math.round(rectHeight)),
+                  dpr: dprNow,
               })
             : frame;
         const width = Math.max(1, surface.widthPx);

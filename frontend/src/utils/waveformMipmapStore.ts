@@ -175,6 +175,11 @@ function isSourceNotAuthorizedYet(message: string): boolean {
  * 8 MiB 的出站预算。把它按损坏处理会让用户在那个缩放级别下**永远**看不到波形。
  * 正确的处置是记住这一级不可用，然后**降到粗一级**—— 波形会以更粗的分辨率出现，
  * 而不是整段消失。
+ *
+ * 【新后端已经自己降级了】`get_waveform_mipmap_binary` 现在从请求的那一级开始逐级
+ * 变粗，直到放得下；载荷自带 `level` / `division_factor` 头，所以"请求 L0 拿到 L1"
+ * 只是更粗，不会错位。于是这条分支只剩两种情形：连**最粗一级**都放不下（终态），
+ * 以及旧后端。两条都必须留着——否则一次版本错配就让波形消失。
  */
 function isMipmapPayloadTooLarge(message: string): boolean {
     return message.includes("waveform_mipmap_too_large");

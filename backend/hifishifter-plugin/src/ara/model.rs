@@ -1104,7 +1104,18 @@ impl ModelHandle {
                     log::error!("[ara] edit identity unresolved: {error}");
                 }
                 log::info!("{}", crate::ara::summary_line(&document, &timeline));
-                log::info!("{}", crate::ara::clip_starts_line(&timeline));
+                // 【按"结论变没变"去重】这一行是每次收口都跑的全量读数：稳态下它一个
+                // 字节都不变，而一次移动/分割/粘贴会让它立刻变 —— 那正是需要留下的
+                // 那一行。见 `clip_starts_line` 的说明（它只打前 8 项）。
+                {
+                    let starts = crate::ara::clip_starts_line(&timeline);
+                    hifishifter_kernel::log_limiter::emit_on_change(
+                        log::Level::Info,
+                        "ara.clip-starts",
+                        starts.as_str(),
+                        || starts.clone(),
+                    );
+                }
                 // 【T8：每次收口把图读数打一遍】这是宿主交付模型之后唯一稳定的时间点；
                 // 它给出"五个 create 各发生几次、被拒几次"，因而能回答
                 // "region 是宿主没发、还是我们拒了"。

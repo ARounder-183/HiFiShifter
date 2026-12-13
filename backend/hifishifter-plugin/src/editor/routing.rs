@@ -315,11 +315,22 @@ impl EditorLink {
         // 【只在变化时记一行】REAPER 有 53 个实例，每个实例在宿主设置 handler 时
         // 都会走这里；稳态下把同一句 `available=false` 重复 53 遍不回答任何问题，
         // 而它**变化**的那一刻（宿主换掉 handler / 撤销引用）才是需要被看见的事实。
+        //
+        // 【为什么 available=false 是 WARN】没有 `IComponentHandler2` 就没有 `setDirty`，
+        // 而它缺席的唯一表现是"用户改了工程、关窗口时宿主不提示保存" —— 那是数据丢失
+        // 风险，不是一条普通读数。反过来 available=true 是常态，留 Info。
         if old != next {
-            crate::log_line(&format!(
-                "[undo] IComponentHandler2 available={}",
-                next != 0
-            ));
+            if next == 0 {
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "undo.component-handler-missing",
+                    format_args!(
+                        "[undo] IComponentHandler2 available=false; the host will not be told when the project is dirty"
+                    ),
+                );
+            } else {
+                crate::log_line("[undo] IComponentHandler2 available=true");
+            }
         }
         release_handler(old);
         Ok(())

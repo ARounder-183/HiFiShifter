@@ -161,6 +161,36 @@ pub(crate) const HOST_PCM_UNAVAILABLE: &str = "host PCM unavailable";
 /// 宿主模型尚未就绪（可重试的暂时失败源）。
 pub(crate) const HOST_MODEL_NOT_READY: &str = "host model not ready";
 
+/// "这一级波形太大，请降一级"的协议前缀。
+///
+/// 【为什么它是一个共享常量】产生点（`get_waveform_mipmap_binary`）与消费点
+/// （命令失败日志的级别判定）必须认同一句话。两处各写一份字符串，改措辞时必然
+/// 只改一处 —— 于是"前端已处理"的那一类又变回 WARN，而另一类被静音。
+pub(crate) const MIPMAP_TOO_LARGE: &str = "waveform_mipmap_too_large:";
+
+/// 旧后端用错误表达"这条源还没被本会话授权"（新后端回空载荷）。
+///
+/// 【为什么它仍然算"调用方已处理"】前端对它有确定的分支：冷却 3 s 后重试。
+/// 版本错配时这条分支是波形唯一还能出现的原因。
+pub(crate) const SOURCE_NOT_AUTHORIZED_YET: &str = "not authorized by this ARA session";
+
+/// 这一条错误是不是"前端有明确分支去处理"的那一类。
+///
+/// 【为什么不以 WARN 落盘】WARN 的语义是"需要人看一眼"。而"这一级波形太大，请降一级"
+/// 与"这条源还没被授权"在前端各有一条**确定**的处理分支（降级 / 冷却重试），用户侧
+/// 完全看不到失败。把它们记成 WARN 只会让真正的告警被这类正常往返稀释 —— 现场那份
+/// 日志里 `[cmd] get_waveform_mipmap_binary failed` 与紧随其后的 `Invoke failed` 就是
+/// 一次成功的降级，却被记成了两级告警。级别由调用方（前端）决定。
+///
+/// 【为什么两条都是前/后缀比较，不是子串搜索】产生点拼的是
+/// `"source is not authorized by this ARA session"` 与 `"waveform_mipmap_too_large: …"`
+/// —— 措辞就起止在那里。子串搜索会额外命中"某条别的消息里偶然提到这句话"，
+/// 而 `check-ffi-guards.py` 对"按子串分类宿主消息"设有**只降不升**的棘轮：
+/// 这里少一处正好让棘轮保持在基线。
+pub(crate) fn is_caller_handled(error: &str) -> bool {
+    error.starts_with(MIPMAP_TOO_LARGE) || error.ends_with(SOURCE_NOT_AUTHORIZED_YET)
+}
+
 /// 会话错误的**机器可读分类**：`terminal`（永久停止轮询）/ `transient`（可重试）。
 ///
 /// 【为什么用"包含"而不是全等】措辞可能带上下文前缀（如 `host {LEASE_REVOKED}`

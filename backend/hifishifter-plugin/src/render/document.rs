@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-
 struct RendererLease {
     lease: ExtensionControllerLease,
     _companion: Option<CompanionControllerBinding<'static>>,
@@ -2374,7 +2373,6 @@ impl DocumentSession {
         }
     }
 
-
     /// 宿主查询路径的取事务方式：**在宿主线程上绝不等待**，其余线程照常等。
     ///
     /// 【为什么判据是"这条线程是不是宿主线程"而不是"哪个调用点"】旧实现靠一个线程
@@ -2913,7 +2911,10 @@ impl DocumentSession {
                 (
                     clip.id.clone(),
                     clip.loop_period_sec.map(f64::to_bits),
-                    clip.takes.first().and_then(|take| take.duration_sec).map(f64::to_bits),
+                    clip.takes
+                        .first()
+                        .and_then(|take| take.duration_sec)
+                        .map(f64::to_bits),
                 ),
                 || {
                     format!(
@@ -6144,15 +6145,22 @@ impl DocumentSession {
             .collect();
         let mut kept_live_roots = 0_usize;
         if authoritative {
-            merged.authority.roots.retain(|root, _| !scope.contains(root));
+            merged
+                .authority
+                .roots
+                .retain(|root, _| !scope.contains(root));
             merged
                 .authority
                 .roots
                 .extend(restored.authority.roots.clone());
         } else {
             for (root, authority) in restored.authority.roots.clone() {
-                if !merged.authority.roots.contains_key(&root) {
-                    merged.authority.roots.insert(root, authority);
+                // 【一次查表，不是两次】`contains_key` + `insert` 会把同一个根查两遍，
+                // 而这张表的键是轨 id（字符串）—— 53 轨的工程里那是白付的 53 次比较。
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    merged.authority.roots.entry(root)
+                {
+                    slot.insert(authority);
                 } else {
                     kept_live_roots += 1;
                 }
@@ -6694,10 +6702,38 @@ impl DocumentSession {
         // 「并发度由宿主决定」的链上唯一一个由**我们**决定的上界。
         let admission = crate::render::admission::global_admission();
         let admission_readout = format!("{}/{}", admission.active(), admission.ceiling());
-        let dirty_reason = owners
-            .iter()
-            .find(|owner| owner.render_dirty())
-            .map_or(0, |owner| owner.render_dirty_reason());
+        // 【为什么是直方图，而不是"第一个脏实例的原因"】53 个实例可以有 53 种原因。
+        // 只报第一个会把最重要的那个问题藏起来："是不是**同一个**原因在每 tick 把
+        // 全部实例标脏"与"每个实例各被叫了一次"是两件完全不同的事，而它们在单个
+        // 读数上长得一样。按原因计数之后，前者一眼可见（`render-epoch:52`）。
+        //
+        // 【为什么名字而不是编码】现场那条 `dirty_reason=1` 是一个裸数字：读的人
+        // 必须回源码查表才知道那是 `assignment`。见 `RenderDirtyReason::name_of_code`。
+        let dirty_reason = {
+            let mut counts: Vec<(u8, usize)> = Vec::new();
+            for owner in owners.iter().filter(|owner| owner.render_dirty()) {
+                let code = owner.render_dirty_reason();
+                match counts.iter_mut().find(|(seen, _)| *seen == code) {
+                    Some((_, count)) => *count += 1,
+                    None => counts.push((code, 1)),
+                }
+            }
+            counts.sort_by_key(|(code, _)| *code);
+            if counts.is_empty() {
+                "none".to_owned()
+            } else {
+                counts
+                    .iter()
+                    .map(|(code, count)| {
+                        format!(
+                            "{}:{count}",
+                            crate::render::extension::RenderDirtyReason::name_of_code(*code)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            }
+        };
         format!(
             "[hfs] diag v1 ara{{regions={regions} items={items} authorized={authorized} \
 pcm={pcm} facts={facts} published={published} failed={failed} clips={clips} \

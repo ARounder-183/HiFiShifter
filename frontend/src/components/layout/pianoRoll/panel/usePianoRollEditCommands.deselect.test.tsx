@@ -16,6 +16,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import type { SessionState } from "../../../../features/session/sessionSlice";
+import type { TimelineResult } from "../../../../types/api";
 import { webApi } from "../../../../services/webviewApi";
 import type { ParamSelection } from "../paramSelection";
 import { resetParamUndoGroupStateForTests } from "../withParamUndoGroup";
@@ -32,7 +33,10 @@ beforeEach(() => {
     // 模块级的开合计数跨用例存活：这里复位，否则前一个用例没收干净的层会让
     // 后一个用例"看起来没开组"。
     resetParamUndoGroupStateForTests();
-    vi.spyOn(webApi, "beginUndoGroup").mockResolvedValue({ ok: true });
+    // `begin_undo_group` 的载荷是 `TimelineResult`（它顺手回一份时间线）。这两个
+    // 用例只关心"开组发生过"，所以给一个空载荷 —— 写成 `{ ok: true }` 是错的类型，
+    // 而它只在 `tsc -b`（带上测试文件的那份 tsconfig）里才会被看见。
+    vi.spyOn(webApi, "beginUndoGroup").mockResolvedValue({} as TimelineResult);
     vi.spyOn(webApi, "endUndoGroup").mockResolvedValue({ ok: true });
 });
 

@@ -1319,13 +1319,21 @@ pub fn summary_line(document: &AraDocument, timeline: &TimelineState) -> String 
 }
 
 /// 记录每个 clip 的播放起点，供宿主移动 item 后核对 ARA 更新。
+///
+/// 【为什么只打前 8 项】这一行此前是**全量数组**：104 个 clip 就是约 1.5 KB，而它在
+/// 每一次收口（宿主每做一次编辑）都会打一遍 —— 现场那份 3 小时日志里它是纯体积。
+/// 它要回答的问题只有两个："这一轮有哪些 clip"与"前几个的起点对不对"，而后者看
+/// 前 8 个就够。总数仍在行里，于是"少了几个"依然读得出来。
 pub fn clip_starts_line(timeline: &TimelineState) -> String {
+    const HEAD: usize = 8;
+    let total = timeline.clips.len();
     let starts = timeline
         .clips
         .iter()
+        .take(HEAD)
         .map(|clip| format!("{:.6}", clip.start_sec))
         .collect::<Vec<_>>();
-    format!("ara: clipStartsSec=[{}]", starts.join(","))
+    format!("ara: clipStartsSec=[{}] n={total}", starts.join(","))
 }
 
 #[cfg(test)]
@@ -2448,7 +2456,7 @@ mod tests {
         );
         assert_eq!(
             clip_starts_line(&timeline),
-            "ara: clipStartsSec=[4.000000,6.000000]"
+            "ara: clipStartsSec=[4.000000,6.000000] n=2"
         );
     }
 

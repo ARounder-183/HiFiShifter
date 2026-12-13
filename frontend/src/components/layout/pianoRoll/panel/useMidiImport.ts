@@ -15,7 +15,7 @@
  *
  * 【边界】只负责"导入这件事"的状态与指令；真正落库的 `importMidiAsClip` 走后端。
  */
-import { loadStandaloneWindowApi } from "../../../../services/hostWindow";
+import { isHostControlledError, loadStandaloneWindowApi } from "../../../../services/hostWindow";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { importMidiAsClip } from "../../../../features/session/sessionSlice";
 import { findFirstExternalPathAction } from "../../timeline/dnd";
@@ -289,6 +289,10 @@ export function useMidiImport(deps: MidiImportDeps) {
                 unlisten = fn;
             })
             .catch((err) => {
+                // 【插件里这是预期行为】窗口由宿主拥有，文件拖放由宿主接管 —— 而这条
+                // 通路在插件里**每次挂载**都会走到。此前它落一条 WARN 加整个调用栈，
+                // 于是"日志里全是正常路径"又演一遍。判据是码，不是本地化文案。
+                if (isHostControlledError(err)) return;
                 frontendLog(
                     "warn",
                     "[param-editor-midi-drop] Failed to attach Tauri drag-drop listener",

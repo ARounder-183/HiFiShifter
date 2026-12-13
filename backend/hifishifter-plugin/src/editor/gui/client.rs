@@ -3549,8 +3549,15 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
     // 每 10 s 一行，并带上被压掉的条数；不同命令各自计数，互不遮蔽。
     if let Err(error) = &result {
         let command = request["command"].as_str().unwrap_or("?");
+        // 与 actor 侧同一口径：前端有确定分支去处理的错误不是故障，见
+        // `errors::is_caller_handled`。
+        let level = if crate::editor::errors::is_caller_handled(error) {
+            log::Level::Debug
+        } else {
+            log::Level::Warn
+        };
         hifishifter_kernel::log_limiter::emit_limited_key(
-            log::Level::Warn,
+            level,
             &format!("cmd_failed:{command}"),
             format_args!("[cmd] {command} failed (client): {error}"),
         );

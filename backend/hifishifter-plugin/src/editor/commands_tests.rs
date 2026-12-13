@@ -956,3 +956,71 @@ fn a_batch_reports_each_source_separately() {
     );
     model.session().close();
 }
+
+/// **回归：波形降级在**后端**完成，正常路径一次错误都不该产生。**
+///
+/// 【现场原形】332 s 的立体声素材在 L0 是 16 MB 二进制：`get_waveform_mipmap_binary`
+/// 回一个 `waveform_mipmap_too_large` 让前端降级，于是日志里同时出现
+/// `[cmd] get_waveform_mipmap_binary failed`（WARN）与 `Invoke failed`（ERROR）——
+/// 而用户看到的结果是"波形以更粗的分辨率出现"。一次成功的降级被记成了两级告警。
+///
+/// 【为什么用假编码器】真正的边界需要 16 MB 素材才能触发。判定逻辑（该降几级、
+/// 什么时候停）是这里唯一会错的部分，把它抽成纯函数之后这些边界都能直接钉住。
+#[test]
+fn a_oversized_mipmap_degrades_to_the_coarsest_level_that_fits() {
+    // 每一级的字节数：L0 远超上限，L1 放得下。
+    let sizes = [16 * 1024 * 1024_usize, 4 * 1024 * 1024, 1024 * 1024];
+    let encode = |level: usize| vec![0_u8; sizes[level]];
+    let (level, bytes) = mipmap_level_within_budget(0, encode);
+    assert_eq!(level, 1, "L0 放不下就必须降到 L1，而不是把错误抛给前端");
+    assert_eq!(bytes.len(), sizes[1]);
+    assert!(
+        bytes.len() <= MAX_MIPMAP_PAYLOAD,
+        "降级之后必须真的在预算内"
+    );
+}
+
+/// 请求本来就放得下时**不许**降级：多降一级是白白丢掉分辨率。
+#[test]
+fn a_mipmap_that_already_fits_is_served_unchanged() {
+    let encode = |level: usize| vec![0_u8; MAX_MIPMAP_PAYLOAD / (level + 1)];
+    let (level, bytes) = mipmap_level_within_budget(0, encode);
+    assert_eq!(level, 0);
+    assert_eq!(bytes.len(), MAX_MIPMAP_PAYLOAD);
+    // 正好等于上限也算放得下（判据是 `>`，不是 `>=`）。
+}
+
+/// **素材只有一级 mipmap 时不许空转。**
+///
+/// 【为什么这条必须钉住】`to_binary_level` 会把越界请求钳到最粗一级，于是"再粗一级"
+/// 返回的是**同一份**数据。没有这条终止条件，循环会一路加到 `MAX_MIPMAP_LEVEL`，
+/// 每一轮都在编码整份 16 MB —— 而结果一模一样。
+#[test]
+fn a_single_level_mipmap_stops_instead_of_spinning() {
+    let mut encodes = 0_usize;
+    let (level, bytes) = mipmap_level_within_budget(0, |_| {
+        encodes += 1;
+        vec![0_u8; MAX_MIPMAP_PAYLOAD + 1]
+    });
+    assert_eq!(level, 0, "没有更粗的一级可降，级别不该变");
+    assert_eq!(
+        encodes, 2,
+        "只该多试一次（确认没有再粗一级），而不是一路加到上限"
+    );
+    assert!(bytes.len() > MAX_MIPMAP_PAYLOAD, "调用方仍要能看见它放不下");
+}
+
+/// 连最粗一级都放不下：级别停在最粗一级，且数据仍然超限（调用方据此报终态错误）。
+#[test]
+fn an_unsatisfiable_mipmap_stops_at_the_coarsest_level() {
+    // 每一级都比上一级小（否则循环会按"没有更粗的一级"提前停），而**最粗一级**
+    // 仍然超限 —— 那才是"这条素材在这个预算下根本传不出去"。
+    let (level, bytes) = mipmap_level_within_budget(0, |level| {
+        vec![0_u8; MAX_MIPMAP_PAYLOAD + (MAX_MIPMAP_LEVEL - level + 1) * 1024 * 1024]
+    });
+    assert_eq!(level, MAX_MIPMAP_LEVEL);
+    assert!(bytes.len() > MAX_MIPMAP_PAYLOAD);
+    // 请求级别本身越界时也要被钳住。
+    let (clamped, _) = mipmap_level_within_budget(9, |_| vec![0_u8; 8]);
+    assert_eq!(clamped, MAX_MIPMAP_LEVEL);
+}

@@ -957,8 +957,17 @@ impl EditorSession {
                             // 唯一出口，而它此前完全静默：前端只看到 `Invoke failed: …`，
                             // 插件侧没有任何原因。按命令名分桶限流（10 s 一行 + 被压掉的
                             // 条数），所以高频重试的命令不会刷屏，也不会消失。
+                            //
+                            // 【级别由"我方是否已处理"决定】见 `errors::is_caller_handled`：
+                            // 前端有确定分支的那一类（波形降级、等待授权）不是故障，降到
+                            // DEBUG —— 否则 WARN 里一半是"我们正常地告诉前端再试一次"。
+                            let level = if crate::editor::errors::is_caller_handled(&error) {
+                                log::Level::Debug
+                            } else {
+                                log::Level::Warn
+                            };
                             hifishifter_kernel::log_limiter::emit_limited_key(
-                                log::Level::Warn,
+                                level,
                                 &format!("cmd_failed:{}", request.command),
                                 format_args!("[cmd] {} failed (actor): {error}", request.command),
                             );
