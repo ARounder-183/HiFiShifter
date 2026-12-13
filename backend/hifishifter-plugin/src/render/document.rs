@@ -5113,6 +5113,38 @@ impl DocumentSession {
         views
     }
 
+    /// 三态变化时留一行 `[pitch:state]`。
+    ///
+    /// 【为什么按"变化"去重】它由 `get_param_frames` 驱动，而前端 20 ms 取一次。
+    /// 逐次打印就是每秒 50 行同一条消息 —— 那正是本仓最贵的一种噪声。
+    fn note_pitch_state(
+        root: &str,
+        state: hifishifter_kernel::state::OriginalPitchState,
+        params: &hifishifter_kernel::state::TrackParamsState,
+    ) {
+        use hifishifter_kernel::state::OriginalPitchState;
+        let word = match state {
+            OriginalPitchState::Absent => "absent",
+            OriginalPitchState::Ready => "ready",
+            OriginalPitchState::Stale { .. } => "stale",
+        };
+        let has_content = params.pitch_orig_key.is_some();
+        let has_layout = params.pitch_layout_key.is_some();
+        let frames = params.pitch_orig.len();
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Info,
+            "pitch.state",
+            (root.to_owned(), word, has_content, has_layout, frames),
+            || {
+                format!(
+                    "[pitch:state] root={root} state={word} content_key={} layout_key={} frames={frames}",
+                    u8::from(has_content),
+                    u8::from(has_layout),
+                )
+            },
+        );
+    }
+
     fn authority_param_default(
         timeline: &hifishifter_kernel::state::TimelineState,
         root: &str,
@@ -5267,6 +5299,18 @@ impl DocumentSession {
         // "当前布局"那一侧。算两次就必然有一天两边不同源。
         let geometry_signature_for_payload =
             hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(&host, &root);
+        // 【三态在这里只算一次，并且顺手留一条读数】它回答"虚线为什么是这个画法" ——
+        // 而这正是上一轮唯一无法从日志回答的问题（前端一条线都不画，日志里却全是
+        // "已发布"。）。只在**变化时**打一行：稳态下它一秒被读 50 次。
+        let pitch_state = (param == "pitch").then(|| {
+            hifishifter_kernel::editor::pitch_ledger::state_of(
+                &view.params,
+                &geometry_signature_for_payload,
+            )
+        });
+        if let Some(state) = pitch_state {
+            Self::note_pitch_state(&root, state, &view.params);
+        }
         let mut payload = hifishifter_kernel::models::ParamFramesPayload {
             ok: true,
             root_track_id: root.clone(),
@@ -5290,13 +5334,7 @@ impl DocumentSession {
             // 【三态在读边界推导】见 `hifishifter_kernel::editor::pitch_ledger`。
             // `geometry_signature` 就是当前布局键（上面刚算过同一个值），因此这里比较的
             // 两侧与 `baseline_for` 用的是同一个函数 —— 不存在"两个地方各算一份"。
-            orig_state: (param == "pitch").then(|| {
-                hifishifter_kernel::editor::pitch_ledger::state_of(
-                    &view.params,
-                    &geometry_signature_for_payload,
-                )
-                .into()
-            }),
+            orig_state: pitch_state.map(Into::into),
             analysis_progress: None,
             pitch_edit_user_modified: (param == "pitch")
                 .then_some(view.params.pitch_edit_user_modified),
