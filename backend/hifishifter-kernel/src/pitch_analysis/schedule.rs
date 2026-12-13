@@ -390,6 +390,7 @@ pub fn maybe_schedule_pitch_orig(
                     // 全部命中：写入曲线、标记完成、通知前端
                     entry.pitch_orig = curve;
                     entry.pitch_orig_key = Some(job.key.clone());
+                    entry.pitch_state = crate::state::OriginalPitchState::Ready;
                     // 【全量命中 = 组装收敛】"在等"的读数必须跟着复位，否则绘制侧
                     // 会一直按"还在分析"画半透明。
                     entry.pitch_assembly_partial = false;
@@ -439,7 +440,22 @@ pub fn maybe_schedule_pitch_orig(
                     // 键，曲线保持不动。绘制侧按 `pitch_assembly_partial` 决定是否
                     // 降透明度 —— 它表达"还在等"，而不是"这里是 0"。
                     entry.has_pitch_adjustment_active = has_pitch_adjustment;
-                    entry.pitch_orig_key = None;
+                    // 【不再把内容键清空】见 `OriginalPitchState`：`None` 只表示"真的
+                    // 还没有任何原线"。这里"部分命中"有两种情形，处置完全不同：
+                    //   * 已经有一份更早的完整曲线 ⇒ 保留它（画得出、渲染得出），只把
+                    //     **布局键**作废，让下一轮一定会重新组装 —— 这就是 `Stale`；
+                    //   * 从来没有组装成功过 ⇒ 键保持 `None`（`Absent`），门禁照常等。
+                    // 旧实现一律清空内容键，于是"拉长一个 item、其中一条 clip 的分析
+                    // 还没回来"会把整条根线变成"未组装"，渲染门禁跟着永久 pending。
+                    if entry.pitch_orig_key.is_some() && !entry.pitch_orig.is_empty() {
+                        entry.pitch_layout_key = None;
+                        entry.pitch_state = crate::state::OriginalPitchState::Stale {
+                            since_ms: crate::state::monotonic_ms(),
+                        };
+                    } else {
+                        entry.pitch_orig_key = None;
+                        entry.pitch_state = crate::state::OriginalPitchState::Absent;
+                    }
                     if !entry.pitch_assembly_partial {
                         entry.pitch_assembly_partial = true;
                         should_emit = true;

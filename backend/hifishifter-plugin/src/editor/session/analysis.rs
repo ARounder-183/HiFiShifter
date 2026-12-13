@@ -1415,7 +1415,19 @@ impl EditorSession {
             }
             for root in &roots {
                 if let Some(params) = timeline.params_by_root_track.get_mut(root) {
-                    params.pitch_orig_key = None;
+                    // 【"要重新组装"不再用内容键表达】见 `OriginalPitchState`：内容键
+                    // 只回答"手上的曲线描述的是不是这份内容"。一条 clip 的分析刚回来
+                    // 要的是**重新组装**（布局键），不是把整条根线打回"未组装"——
+                    // 后者会让渲染门禁为一次纯增量更新等待整轮分析。
+                    if params.pitch_orig_key.is_some() && !params.pitch_orig.is_empty() {
+                        params.pitch_layout_key = None;
+                        params.pitch_state = hifishifter_kernel::state::OriginalPitchState::Stale {
+                            since_ms: hifishifter_kernel::state::monotonic_ms(),
+                        };
+                    } else {
+                        params.pitch_orig_key = None;
+                        params.pitch_state = hifishifter_kernel::state::OriginalPitchState::Absent;
+                    }
                     params.dyn_orig_key = None;
                 }
             }

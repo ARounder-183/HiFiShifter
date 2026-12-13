@@ -897,6 +897,39 @@ pub(crate) mod sorted_curve_map {
     }
 }
 
+/// 原线（`pitch_orig`）的状态。
+///
+/// 【三态而不是布尔】见 `TrackParamsState::pitch_state` 的说明：`Absent` 才允许让
+/// 渲染门禁等，`Stale` 必须照常绘制、照常渲染（带降级标记），只是下一轮组装会替换它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OriginalPitchState {
+    /// 这条根真的还没有任何原线数据（从未组装成功过）。
+    #[default]
+    Absent,
+    /// 曲线与当前布局一致。
+    Ready,
+    /// 曲线描述的是**上一份**布局：可以画、可以渲染，但必须被下一轮组装替换。
+    Stale {
+        /// 进入 Stale 的时刻（进程内单调毫秒，仅诊断用）。
+        since_ms: u64,
+    },
+}
+
+impl OriginalPitchState {
+    pub fn is_stale(self) -> bool {
+        matches!(self, Self::Stale { .. })
+    }
+}
+
+/// 进程内单调毫秒（只用于"等了多久"这类读数，不参与任何判定）。
+pub fn monotonic_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TrackParamsState {
     #[serde(
@@ -924,6 +957,17 @@ pub struct TrackParamsState {
 
     #[serde(skip)]
     pub pitch_orig_key: Option<String>,
+    /// 原线的**状态**（三态；见 [`OriginalPitchState`]）。
+    ///
+    /// 【为什么不是又一个 Option】`pitch_orig_key == None` 此前同时表达三件不同的事：
+    /// ① 这条根真的还没有任何原线；② 有原线，但布局变了要重新组装；③ 渲染门禁在等
+    /// 分析。三种语义的处置相反（①要让门禁等，②要照常画/照常渲染），而字段只有一个。
+    /// 真机表现就是"拉伸一个 item 之后虚线整条变灰、渲染一直 pending"，或者反过来
+    /// "曲线画着旧的、声音按旧倍率出"。
+    ///
+    /// 现在 `None` 只表示①；②由 `Stale` 表达，并且**保留曲线与内容键**。
+    #[serde(skip)]
+    pub pitch_state: OriginalPitchState,
     /// 根布局键：只回答“这些内容切片摆在哪些工程窗口”。布局变化触发**重新组装**，
     /// 不触发重新分析（分析缓存按内容键复用）。
     #[serde(skip)]

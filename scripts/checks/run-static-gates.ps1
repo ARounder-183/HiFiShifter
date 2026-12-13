@@ -228,6 +228,10 @@ Invoke-Gate 'Host thread lock gate' { python scripts/checks/check-host-thread-lo
 # 映射的成员：REAPER 里拉伸一个 item，插件内部**什么都没变** —— 布局键逐字相同、
 # 原线不重组装、虚线纹丝不动、声音按旧倍率合成。漏写一个字段在任何一层都不是编译错误。
 Invoke-Gate 'Host projection gate' { python scripts/checks/check-host-projection.py }
+# 原线的 `pitch_orig_key = None` 此前同时表达三件处置相反的事：从没有过 / 布局变了要
+# 重组装 / 内容变了不能用。一次纯几何变化（移动、拉伸、分割）把内容键清掉之后，渲染
+# 门禁会为一场根本没有排期的分析无限等待，虚线整条变灰。
+Invoke-Gate 'Original pitch state gate' { python scripts/checks/check-original-pitch-state.py }
 
 # ARA 回调（beginEditing / create|update|destroyPlaybackRegion / endEditing）跑在宿主
 # 主线程上：宿主在这个线程上画窗口、泵消息、响应点击。回调里顺手做一次 O(n) 枚举 /

@@ -93,10 +93,12 @@ pub fn pitch_analysis_can_run(tl: &TimelineState, root_track_id: &str) -> bool {
 pub fn root_pitch_assembly_pending(tl: &TimelineState, root_track_id: &str) -> bool {
     // 【为什么把最便宜的那一条放最前】它是一条 map 查询，而后面两条都要遍历该根的
     // clip 并求值渲染门禁。稳态（原线已组装好）下这一条就短路了。
-    tl.params_by_root_track
-        .get(root_track_id)
-        .is_some_and(|e| e.pitch_orig_key.is_none())
-        && assembly_gate_open(tl, root_track_id)
+    tl.params_by_root_track.get(root_track_id).is_some_and(|e| {
+        // 【Stale 不是"在等"】它表达"曲线是上一份布局的，但可以画、可以渲染"。
+        // 把它也算成 pending 会让一次纯几何变化把渲染门禁永久卡住（见
+        // `OriginalPitchState` 的说明）。
+        !e.pitch_state.is_stale() && e.pitch_orig_key.is_none()
+    }) && assembly_gate_open(tl, root_track_id)
         && pitch_analysis_can_run(tl, root_track_id)
 }
 
@@ -212,6 +214,48 @@ mod tests {
         assert!(
             build_pitch_job(&tl, "root").is_some(),
             "同一组门禁下，分析器也必须认为有任务"
+        );
+    }
+
+    /// **不变量：Stale 不是"在等"。**
+    ///
+    /// 【为什么钉死】布局变化的正确处置是"继续画、继续渲染，下一轮替换"。一旦把
+    /// Stale 也算成 pending，渲染门禁就会为一次纯几何变化无限等待 —— 真机症状是
+    /// "拉伸一个 item 之后，参考线整条变灰、声音停住"。
+    #[test]
+    fn a_stale_original_pitch_never_blocks_the_render_gate() {
+        let mut tl = timeline(true);
+        let target = tl.target_param_frames(tl.frame_period_ms());
+        let used = super::super::build_root_pitch_layout_key(&tl, "root");
+        {
+            let params = tl.params_by_root_track.get_mut("root").unwrap();
+            params.pitch_orig_key = Some("content-from-the-previous-layout".into());
+            params.pitch_layout_key = Some(used);
+            params.pitch_orig = vec![1.0; target];
+            params.pitch_state = crate::state::OriginalPitchState::Stale { since_ms: 1 };
+        }
+        assert!(
+            !root_pitch_assembly_pending(&tl, "root"),
+            "Stale 表示「有曲线、可以渲染」，门禁不得等待"
+        );
+    }
+
+    /// **不变量：布局键作废就必须重新组装。**
+    #[test]
+    fn a_missing_layout_key_schedules_a_reassembly() {
+        let mut tl = timeline(true);
+        let target = tl.target_param_frames(tl.frame_period_ms());
+        let content = super::super::build_root_pitch_key(&tl, "root");
+        {
+            let params = tl.params_by_root_track.get_mut("root").unwrap();
+            params.pitch_orig_key = Some(content);
+            params.pitch_layout_key = None;
+            params.pitch_orig = vec![1.0; target];
+            params.pitch_state = crate::state::OriginalPitchState::Stale { since_ms: 1 };
+        }
+        assert!(
+            build_pitch_job(&tl, "root").is_some(),
+            "布局键缺席 ⇒ 下一轮必须重新组装（否则曲线永远停在旧窗口）"
         );
     }
 
