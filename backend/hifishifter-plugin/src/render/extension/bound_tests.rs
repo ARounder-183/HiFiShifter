@@ -1032,6 +1032,12 @@ fn automatic_apply_releases_the_transaction_and_rechecks_model_and_edit_versions
                     );
                     if model_changed {
                         document.clear_renderers();
+                        // 【冲突要求输入也跟着变】见 `exit_verdict`：模型前进但渲染
+                        // 输入指纹不变只是宿主的一次簿记，不报 code 17。
+                        document.render_facts.lock_or_recover().merge_native_fields(
+                            [("item-conflict".to_string(), true, false, 0)],
+                            None,
+                        );
                     } else {
                         let timeline = document.timeline.lock_or_recover().clone().unwrap();
                         document

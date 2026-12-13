@@ -2429,6 +2429,12 @@ impl ExtensionOwner {
             && stamp.document.scope_revision.load(Ordering::Acquire) == stamp.scope
         {
             let mut cached = self.host_geometry.lock_or_recover();
+            // 【这是"文档级变化"还是"本实例看到的变化"】模型 / 作用域变化是文档级事实
+            // （53 个实例会同时看到它），其余（位置、褪变、take 级事实）只由真正观察到
+            // 变化的那个实例报告。两类走不同的代次入口，见 `note_document_geometry_changed`。
+            let document_level = cached
+                .as_ref()
+                .is_none_or(|old| old.model != stamp.model || old.scope != stamp.scope);
             let changed = cached.as_ref().is_none_or(|old| {
                 old.model != stamp.model || old.scope != stamp.scope || old.value != geometry
             });
@@ -2540,9 +2546,13 @@ impl ExtensionOwner {
             });
             drop(cached);
             if changed {
-                // 【代次分域】文档级代次只由文档级事实推进，且同一代模型只推一次：
-                // 53 个实例各报一遍不该变成 53 次整份重装（见 ui_geometry_model）。
-                stamp.document.note_document_geometry_changed(stamp.model);
+                if document_level {
+                    // 【代次分域】文档级代次只由文档级事实推进，且同一代模型只推一次：
+                    // 53 个实例各报一遍不该变成 53 次整份重装（见 ui_geometry_model）。
+                    stamp.document.note_document_geometry_changed(stamp.model);
+                } else {
+                    stamp.document.note_instance_geometry_changed();
+                }
             }
         }
         drop(_transaction);

@@ -1092,7 +1092,7 @@ pub struct DocumentSession {
     pub scope_revision: AtomicU64,
     /// 纯GUI宿主装饰版本，不改变编辑曲线或神经合成代次。
     pub ui_geometry_revision: AtomicU64,
-    /// 已经推进过 [`Self::ui_geometry_revision`] 的**模型代次**。
+    /// 上一次推进 [`Self::ui_geometry_revision`] 时的（模型代次，时刻）。
     ///
     /// 【为什么需要它】REAPER 为每个 playback region 建一个实例，一次结构编辑会让
     /// 53 个实例各自看到「本实例的几何缓存变了」（那个判据里含 model），于是文档级
@@ -4870,10 +4870,19 @@ impl DocumentSession {
     /// 编辑器仍然会在下一拍重读整份清单（一次就够）。
     pub(crate) fn note_document_geometry_changed(&self, model: u64) {
         // 【单次原子交换就够】模型代次单调递增，不存在 ABA；并发到达的两个实例里
-        // 只有一个能观察到"上一次不是这一代"，于是只推进一次。
+        // 只有第一个能观察到「上一次不是这一代」，于是只推进一次。
         if self.ui_geometry_model.swap(model, Ordering::AcqRel) == model {
             return;
         }
+        self.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 同一代模型内部的几何变化：立刻推进（不做模型去重）。
+    ///
+    /// 【为什么与上一条分开】褪变长度 / 曲率这类编辑**不推进模型**，却必须让编辑器
+    /// 重读清单。按模型去重会把它吞掉（"拖了淡变曲线，界面不跟"），所以这类变化
+    /// 直接推进 —— 而它只由**真的观察到变化**的那个实例调用，不会形成 53 份风暴。
+    pub(crate) fn note_instance_geometry_changed(&self) {
         self.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
     }
     /// 渲染守卫票据（调用方必须已持 `transaction`）。
