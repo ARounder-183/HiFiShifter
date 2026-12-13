@@ -631,7 +631,25 @@ impl ExtensionOwner {
         self.host_geometry.lock_or_recover().take();
     }
     /// 短事务冻结"这一轮枚举按哪一版事实开始"；整个host调用链都不持内部锁。
+    ///
+    /// 【两种取法，由调用点声明意图】命令 / 写回路径用这个（可以短暂等一次 20 ms
+    /// 级的事务）；周期性节拍用 [`Self::try_host_query_stamp`]（拿不到就跳过这一拍）。
+    /// 旧实现用一个线程局部开关表达同一件事，于是同一个函数在不同调用点有不同语义，
+    /// 而漏标一处就退化成阻塞 —— 现在"要不要等"写在函数名里，不可能漏。
     pub(super) fn host_query_stamp(&self) -> Result<HostQueryStamp, String> {
+        self.host_query_stamp_with(true)
+    }
+
+    /// 周期性节拍专用：**从不等待**文档事务，拿不到就返回 [`HOST_QUERY_BUSY`]。
+    ///
+    /// 【为什么节拍不许等】视图定时器是 20 ms 一跳的读数通道。停在这把锁上不会
+    /// 卡住宿主，却会让"时钟 / 几何 / 清单"整条通道停摆 —— 而它停摆时唯一的表现
+    /// 是"界面不动"，没有任何读数能指出原因。拿不到就跳过这一拍，下一拍再来。
+    pub(super) fn try_host_query_stamp(&self) -> Result<HostQueryStamp, String> {
+        self.host_query_stamp_with(false)
+    }
+
+    fn host_query_stamp_with(&self, wait: bool) -> Result<HostQueryStamp, String> {
         let document = match self.editor_document() {
             Ok(document) => document,
             Err(error) => {
@@ -659,9 +677,16 @@ impl ExtensionOwner {
                 return Err(error);
             }
         };
-        let _transaction = document
-            .host_query_transaction()
-            .ok_or_else(|| HOST_QUERY_BUSY.to_owned())?;
+        // 【为什么这里也可能"拿不到就放弃"】它只冻结四个版本分量，但跑在宿主
+        // 线程上：阻塞等一次后台事务，等于让持锁者的下一次"投递到宿主线程并原地等"
+        // 永远等不到。`host_query_transaction` 按"这条线程是不是宿主线程"决定要不要等；
+        // 节拍路径（`wait == false`）则**任何线程都不等**。
+        let transaction = if wait {
+            document.host_query_transaction()
+        } else {
+            document.try_transaction()
+        };
+        let _transaction = transaction.ok_or_else(|| HOST_QUERY_BUSY.to_owned())?;
         if self.is_closed() || !document.is_alive() {
             hifishifter_kernel::log_limiter::emit_limited_key(
                 log::Level::Warn,
@@ -731,10 +756,13 @@ impl ExtensionOwner {
     /// `assignments` 的每一个写点（观察器的 insert、重绑与关闭时的 clear）都推进同一个
     /// 计数器，且票据里的版本是与 `keys` 在**同一个短事务**里读出来的。枚举热路径上
     /// 每个 item 都要问一次授权，去掉这条 O(n) 之后它退化成四次原子读。
+    /// 【为什么这里**不取事务**】它唯一的用途曾经是"保活"，而 `HostQueryStamp`
+    /// 的 `document` 字段已经是 `Arc<DocumentSession>` —— 存活由引用计数保证。
+    /// 那把锁的实际效果是：宿主线程上每读一个 take 字段都要**阻塞地**抢一次文档
+    /// 事务；抢不到就等，而持锁者（会话 actor）正等着宿主线程泵消息。
+    /// 一次粘贴 52 个 item 的现场形状就是 `marshal timeout kind=hfs-embedded-editor`
+    /// 加上用户看到的"宿主卡住好久"。四次原子读 + `Arc::ptr_eq` 已经是完整判据。
     pub(super) fn host_query_authorized(&self, stamp: &HostQueryStamp) -> bool {
-        let Some(_transaction) = stamp.document.host_query_transaction() else {
-            return false;
-        };
         !self.is_closed()
             && stamp.document.is_alive()
             && self
@@ -1261,8 +1289,13 @@ impl ExtensionOwner {
             cfg!(test) || self.view_attached() || !self.is_bound(),
             "the document heartbeat must only run on a view-attached leader"
         );
-        let _query_scope = super::document::HostQueryScope::nonblocking();
-        // 【旁通读数必须在枚举之前】它决定"这次编辑要不要合成"，而枚举可能正在退避；
+        // 【内容失效的兜底】`end_editing` 收口时会收敛一次，但"回调不发生在编辑会话
+        // 里"的路径存在（工程加载、宿主不调用 `beginEditing` 的批量操作）。定时器是
+        // 唯一还会跑的节拍，在这里 `swap` 一次就够 —— 它只在计数非零时才真的失效。
+        if let Ok(document) = self.editor_document() {
+            document.flush_content_invalidation();
+        }
+            // 【旁通读数必须在枚举之前】它决定"这次编辑要不要合成"，而枚举可能正在退避；
         // 两者同一 tick 内都要，但只有旁通是"用户刚按了一下"级别的时效。
         self.poll_host_bypass();
         // 【T5：前台恢复的本地信号】编辑器窗口是 `WS_CHILD`，收不到 `WM_ACTIVATEAPP`；
@@ -1405,7 +1438,13 @@ impl ExtensionOwner {
         //
         // 现在：先采一次并发布（授权判据仍要过 —— 采样本身是宿主调用），再用 stamp
         // 决定要不要继续做下面那一段清单刷新。
-        let stamp = match self.host_query_stamp() {
+        // 【节拍取法：不等事务】`throttled` 就是"这是周期性节拍"的标志（见
+        // `refresh_host_transport_tick` 的说明）。写回路径仍然要同步拿几何。
+        let stamp = match if throttled {
+            self.try_host_query_stamp()
+        } else {
+            self.host_query_stamp()
+        } {
             Ok(stamp) => Some(stamp),
             Err(error) if error == HOST_QUERY_BUSY => return,
             Err(_) => None,
@@ -1646,6 +1685,27 @@ impl ExtensionOwner {
         // 【整轮作废的唯一出口】见下面枚举循环里的说明（I11）。
         let mut aborted: Option<String> = None;
         // 本实例所在轨道的 `I_FOLDERDEPTH`；读不出来保持 `None`（见 `HostAudioState`）。
+        // 【一次枚举只取一次每个 owner 的绑定几何】内层原本对 (owner × track) 每一对
+        // 都重取一遍 `host_geometries_locked`（克隆整份绑定 + 重建 key 集合）。take FX
+        // 下 53 个实例共享**同一条**轨，于是同一次枚举里那 53 份相同的绑定被克隆了
+        // 53 × 53 遍。现在先建一张 item → region key 的表，之后每条轨只查表。
+        //
+        // 【为什么"第一个 owner 胜出"与旧实现一致】旧实现对每个 owner 找第一条命中的
+        // 绑定并 `break`，顺序就是 `renderer_owners()` 的顺序；这里用 `or_insert` 保留
+        // 同样的先到者。
+        let bound_items: std::collections::HashMap<String, u64> = {
+            let mut map: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+            for candidate in stamp.document.renderer_owners() {
+                if !allowed() {
+                    return;
+                }
+                for bound in candidate.host_geometries_locked(&stamp.document) {
+                    map.entry(bound.geometry.item_id.clone())
+                        .or_insert(bound.region_key);
+                }
+            }
+            map
+        };
         let mut fx_folder_depth: Option<i32> = None;
         for owner in stamp.document.renderer_owners() {
             if !allowed() {
@@ -1707,8 +1767,18 @@ impl ExtensionOwner {
                 break;
             }
             let own_tracks = scope.tracks;
+            // 【take FX 实例不参与按轨去重】每个 take 实例的清单只含**自己那条 take
+            // 的 item**：同一轨道上的两个实例共享 track GUID 而内容不同。按 GUID
+            // 跳过会让第二个实例的片段整条不出现 —— 现场"粘贴 52 个 item 之后清单
+            // 只剩 97 条"，被吃掉的正是这条去重丢下的。
+            //
+            // 【为什么也不许它登记】`seen` 同时是"这条轨已经整份枚举过"的证据，
+            // 而 take 实例看到的从来不是整份。让它登记会挡住随后那条**真正完整**的
+            // 轨道实例，于是片段数取决于"谁先被遍历到"—— 也就是注册顺序。
+            // 它们走下面按 `item_id` 合并的分支，重复的 item 会被就地合并。
+            let take_fx = owner.host_placement().is_take_fx();
             for mut track in own_tracks {
-                if !seen.insert(track.guid.clone()) {
+                if !take_fx && !seen.insert(track.guid.clone()) {
                     continue;
                 }
                 // 【锁序】按 `document.rs` 声明的层级取锁：`timeline`(2) 先于
@@ -1718,36 +1788,30 @@ impl ExtensionOwner {
                 let ids = stamp.document.clip_ids.lock_or_recover();
 
                 // 这条宿主轨能从 clip 学到的模型身份（见下面的"只学一次"）。
+                //
+                // 【为什么查表而不是扫 owner】见上面 `bound_items` 的说明。语义与旧实现
+                // 逐项一致：仍然是"本轨第一条被某个 region 绑定的 item"决定轨道身份，
+                // 而 `claimed_items` 现在按 item 计数一次 —— 两个 owner 绑定同一个 item
+                // 时旧实现会把它数两遍，于是 `claimed` 可能超过 `item_count`。
                 let mut learned: Option<String> = None;
-                for candidate in stamp.document.renderer_owners() {
-                    // 该 owner 可能同时持有多个 region（folder 轨上的 FX）：只要本轨有
-                    // 任一 item 被它的某个 region 绑定，就把轨道身份认领到那个 clip 上。
-                    let matched = candidate
-                        .host_geometries_locked(&stamp.document)
-                        .into_iter()
-                        .find(|bound| {
-                            track
-                                .items
-                                .iter()
-                                .any(|item| item.geometry.item_id == bound.geometry.item_id)
-                        });
-                    if let Some(bound) = matched {
-                        claimed_items += track
-                            .items
-                            .iter()
-                            .filter(|item| item.geometry.item_id == bound.geometry.item_id)
-                            .count();
-                        if let Some(id) = ids.get(&bound.region_key) {
+                let mut claimed_here = 0_usize;
+                for item in &track.items {
+                    let Some(region_key) = bound_items.get(&item.geometry.item_id) else {
+                        continue;
+                    };
+                    claimed_here += 1;
+                    if learned.is_none() {
+                        if let Some(id) = ids.get(region_key) {
                             if let Some(clip) = timeline
                                 .as_ref()
                                 .and_then(|t| t.clips.iter().find(|c| &c.id == id))
                             {
                                 learned = Some(clip.track_id.clone());
-                                break;
                             }
                         }
                     }
                 }
+                claimed_items += claimed_here;
                 drop(timeline);
                 drop(ids);
                 // 【身份只学一次，而且不许抢】此前这里无条件 `track.id = clip.track_id`：

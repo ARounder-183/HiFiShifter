@@ -913,29 +913,23 @@ impl ModelHandle {
                 for owner in self.session.renderer_owners() {
                     owner.refresh_host_state_for_model();
                 }
-                // 【一次，而不是 N 次】`refresh_ui_inventory` 内部遍历**全部** owner 的
-                // `ui_scope` 并集：逐 owner 调用等于把同一次完整枚举做 53 遍（参考工程
-                // 52 个 playback + 1 个编辑器）。批量粘贴时每一次 `endEditing` 都走
-                // 这里 ⇒ 53 × 52 次全工程扫描，宿主主线程被我们自己占满。
+                // 【只登记，不枚举】这一段跑在**宿主主线程**（ARA 模型线程）上，而一次
+                // 完整枚举是 `owner × item` 次宿主调用：104 个 item × 53 个 owner = 5512
+                // 次几何克隆。此前这里**同步**枚举一次（而且还先算了个"挑哪个 owner 来
+                // 驱动"的排序），于是每一次 `endEditing` 都把宿主线程占满 —— 批量粘贴
+                // 52 个 item 时就是 52 次全工程扫描，用户看到的是"宿主卡住好久"。
                 //
-                // 挑"有视图"的那个 owner 发起：它的原生适配器覆盖面最全（编辑器实例
-                // 同时能看到整条轨道），而 single-flight 保证与心跳车道不会重复。
-                let owners = self.session.renderer_owners();
-                let driver = owners
-                    .iter()
-                    .max_by_key(|owner| owner.view_attached())
-                    .cloned();
-                // 【先登记、再同步枚举】顺序决定"会不会多跑一轮"：请求会把 dirty 与
-                // 请求代次一起推上去，紧接着的同步枚举在 `begin()` 时记下的就是新代次，
-                // 成功收口时能把它清掉。反过来（先枚举再请求）等于每次收口都多排一次
-                // 尾随枚举 —— 批量粘贴时那就是 52 次多余的全工程扫描。
-                for owner in &owners {
+                // 【为什么可以只登记】下面那次装配因此只看到 region 形态（"没有 item
+                // ⇒ 每条 region 一条 clip"），它只活到清单落地的那一刻 —— 枚举收口时
+                // `refresh_ui_inventory_inner` 末尾的 `flush_pending_assembly` 会用 item
+                // 形态重装一次。代价是界面晚一拍（20~120 ms），而这正是
+                // `should_defer_assembly` 早就定下的取舍：宁可晚一帧，也不要占住宿主。
+                //
+                // 【为什么登记给全部 owner】`request_inventory_refresh` 只是往文档上记一次
+                // "清单可能变了"，真正的枚举由文档领导者的下一拍做一次（single-flight）。
+                // 逐个 owner 登记不会放大任何工作。
+                for owner in self.session.renderer_owners() {
                     owner.request_inventory_refresh("model");
-                }
-                if let Some(owner) = driver {
-                    // 【兜底】若这一次被 single-flight 挡下（另一个 owner 正在枚举），
-                    // 上面登记的请求会让文档领导者的下一拍补一次。
-                    owner.refresh_ui_inventory();
                 }
                 let transaction = session.transaction.lock_or_recover();
                 // 清单回来了 ⇒ 装配输入 B 变了 ⇒ 再装配一次。**这是 clip 变成 item 形态的
@@ -1296,6 +1290,13 @@ impl DocumentLifecycle for ModelHandle {
         self.editing = false;
         self.session.set_in_edit_session(false);
         self.session.note_editing_finished();
+        // 【一批内容变化在这里收敛成一次失效】`create/update/destroy_playback_region`
+        // 在本次编辑会话里可能各被调用几十次（粘贴 52 个 item 就是 52 次 create）；
+        // 它们只 `fetch_add`，真正的 `clear_renderers` 由这一句做一次。
+        //
+        // 【为什么必须在装配之前】`clear_renderers` 把 `ready` 按回 false 并推进
+        // `revision`；放在装配之后会让刚发布的这份时间线立刻被判成"未就绪"。
+        self.session.flush_content_invalidation();
         // 【停滞看门狗的阶段标记】这一句是全插件最长的一段"宿主主线程被我们占住"：
         // 全量重映射 + 装配 + 发布。它必须能在挂起现场被单独点名（见 host::stall_watch）。
         crate::host::mark_progress("end_editing:remap_and_log");
@@ -2672,25 +2673,19 @@ impl PlaybackRegions for ModelHandle {
             properties.duration_in_playback_time(),
             flags as u32,
         );
-        // 【为什么必须在这里失效】分割在 ARA 侧是 `destroy(父) + create(左) + create(右)`。
-        // `destroy_playback_region` 会失效，但那次失效发生在**两条新 region 还不存在**的
-        // 时刻；而渲染缓存键 `PreparedVersion` 的五个分量（model / edit / epoch / scope /
-        // keys）只要全等，`prepare_job` 就早退。此前 `create` 一条都不失效，于是：
-        //   * `revision` 停在 destroy 那一次的值（`clear_renderers` 是它唯一的推进点）；
-        //   * `scope` 只在宿主调用 `addPlaybackRegion` 时才变 —— 那一步并不保证发生，
-        //     也不保证时序在失效之后。
-        // 结果就是**声音与界面永远停在旧版本**：用户报的"分割后毫无反应"。
+        // 【为什么必须登记一次内容变化】分割在 ARA 侧是 `destroy(父) + create(左) +
+        // create(右)`。`destroy_playback_region` 也会登记，但那次登记发生在**两条新
+        // region 还不存在**的时刻；而渲染缓存键 `PreparedVersion` 的五个分量
+        // （model / edit / epoch / scope / keys）只要全等，`prepare_job` 就早退。此前
+        // `create` 一条都不失效，于是 `revision` 停在 destroy 那一次的值 —— 用户报的
+        // "分割后毫无反应"。
         //
-        // 【为什么不能只依赖 `scope`】`scope_revision` 依赖宿主真的重发
-        // `addPlaybackRegion`；Cubase 的 ARA 角色分配与 REAPER 不同（见 `extension.rs`
-        // 的角色说明），这条路径不保证。`clear_renderers()` 是唯一同时推进 `revision`
-        // 与 `render_epoch` 的原语，用它才是与 `destroy` / `update` 同口径的处置。
-        //
-        // 【顺带修好的第二条】`revision` 也是 `refresh_host_geometry` 的早退判据，而
-        // `region_items`（宿主 item GUID）的唯一写者就在它里面。此前"只新增 region"的
-        // 编辑会让新 region 永远拿不到 item GUID —— 那正是"同一个片段在界面上出现两份、
-        // 一份有波形一份空占位"的成因。
-        self.session.clear_renderers();
+        // 【为什么只登记、不当场失效】见 `DocumentSession::note_content_invalidation`：
+        // 这一段跑在宿主主线程上，而一次粘贴就是 52 次本回调。逐个 `clear_renderers()`
+        // 会让任何在途的宿主枚举必然中途作废并退避到 2 s —— 而它作废的正是"新 item
+        // 该绑到哪"那份清单，于是收敛被推后十几秒。累计的计数由 `end_editing` 收口时
+        // `swap(0)` 一次，视图定时器每拍兜底。
+        self.session.note_content_invalidation();
         // 立刻同步派生表：新建的 region 要能马上被渲染/工作区路径看到 ——
         // 此前它只在 `end_editing` 才进 `clip_ids`，那之前的每次读取都查不到身份。
         self.sync_session_derived_tables();
@@ -2741,7 +2736,8 @@ impl PlaybackRegions for ModelHandle {
                     || region.has_content_based_fade_at_tail != ((flags & 4) != 0)
             });
         if changed {
-            self.session.clear_renderers();
+            // 与 create / destroy 同一条规则：只登记，失效由收口点做一次。
+            self.session.note_content_invalidation();
         }
         if let Some(sequence) = properties.region_sequence() {
             let sequence_key = sequence.as_raw() as usize;
@@ -2789,7 +2785,9 @@ impl PlaybackRegions for ModelHandle {
     /// 标记已销毁区间，编辑结束时只映射存活的区域。
     fn destroy_playback_region(&mut self, state: Self::PlaybackRegion) {
         self.mark_model_dirty();
-        self.session.clear_renderers();
+        // 与 create / update 同一条规则：只登记，失效由收口点做一次（见
+        // `DocumentSession::note_content_invalidation`）。
+        self.session.note_content_invalidation();
         if let Some(key) = self.region_keys.get(state) {
             let key = *key;
             region_owners()
@@ -3028,10 +3026,21 @@ mod tests {
         )
         .expect("合法属性必须建出 region");
 
+        // 【契约：回调只登记，收口点失效一次】见 `DocumentSession::note_content_invalidation`。
+        // 这一段跑在宿主主线程上，逐个回调做全局失效会让任何在途的宿主枚举必然中途
+        // 作废并退避 —— 一次粘贴 52 个 item 就是 52 次，用户看到的是"宿主卡住好久"。
+        assert_eq!(
+            model.session.revision.load(Ordering::Acquire),
+            before_revision,
+            "创建回调不得当场推进代次"
+        );
+        assert!(
+            model.session.flush_content_invalidation(),
+            "收口点必须真的失效一次（否则宿主几何清单不会刷新、新 region 拿不到 item GUID）"
+        );
         assert!(
             model.session.revision.load(Ordering::Acquire) > before_revision,
-            "新建 region 必须推进模型代次，否则宿主几何清单不会刷新、\
-             新 region 拿不到 item GUID"
+            "新建 region 必须推进模型代次"
         );
         assert!(
             model.session.render_epoch.load(Ordering::Acquire) > before_epoch,
@@ -3439,13 +3448,26 @@ mod tests {
             .expect("半段必须建得出来");
         }
 
+        // 【契约：一批 mutation 收敛成一次失效】三个回调都只登记；收口点做一次。
+        // 逐条失效会让每一次 `create` 都推进 `revision`，而任何在途的宿主枚举
+        // **必然**在中途作废 —— 那正是"分割 / 粘贴之后宿主卡住"的机理。
+        assert_eq!(
+            model.session.revision.load(Ordering::Acquire),
+            after_setup,
+            "回调不得当场推进代次"
+        );
+        assert!(model.session.flush_content_invalidation());
         assert!(
-            model.session.revision.load(Ordering::Acquire) >= after_setup + 3,
-            "destroy + 两次 create 必须各失效一次渲染版本（否则宿主几何清单与快照都不刷新）"
+            model.session.revision.load(Ordering::Acquire) > after_setup,
+            "destroy + 两次 create 必须失效一次渲染版本（否则宿主几何清单与快照都不刷新）"
         );
         assert!(
             model.session.render_epoch.load(Ordering::Acquire) > epoch_after_setup,
             "同一批 mutation 也必须推进快照代次"
+        );
+        assert!(
+            !model.session.flush_content_invalidation(),
+            "同一批 mutation 只该失效一次"
         );
 
         // 3) 模型真的变了 ⇒ 这一次收口不许被去重跳过。
@@ -3533,6 +3555,8 @@ mod tests {
             PlaybackRegionProperties::for_ara2(0, 0.0, 0.5, 0.25, 0.5, sequence_ref, None, None)
                 .unwrap();
         PlaybackRegions::update_playback_region(&mut model, &mut state, moved).unwrap();
+        // 回调只登记；收口点才真的失效（见 `note_content_invalidation`）。
+        assert!(model.session.flush_content_invalidation());
         assert!(
             model.session.revision.load(Ordering::Acquire) > before_revision,
             "真实编辑必须失效渲染版本，否则声音停在旧位置"

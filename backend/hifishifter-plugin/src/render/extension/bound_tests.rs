@@ -163,8 +163,9 @@ fn host_tick_defers_instead_of_waiting_for_a_busy_document_transaction() {
     let query_owner = owner.clone();
     let query = std::thread::spawn(move || {
         query_owner.refresh_host_transport_tick();
-        let _query_scope = super::document::HostQueryScope::nonblocking();
-        let deferred = query_owner.host_query_stamp().is_err();
+        // 节拍路径用**不等待**的取法（见 `try_host_query_stamp`）：事务被占住时
+        // 这一拍跳过，而不是停在这把锁上。
+        let deferred = query_owner.try_host_query_stamp().is_err();
         let authorized = query_owner.host_query_authorized(&stamp);
         done_tx.send((deferred, authorized)).unwrap();
     });
@@ -172,9 +173,14 @@ fn host_tick_defers_instead_of_waiting_for_a_busy_document_transaction() {
     release_tx.send(()).unwrap();
     holder.join().unwrap();
     query.join().unwrap();
+    // 【为什么第二项现在是 true】"取不到事务"回答的是"这一拍能不能开始一轮新的读数"，
+    // 而"这张票据还作不作数"是另一个问题：票据里的四个版本分量是在**同一个**短事务里
+    // 读出来的，别人此刻正持有事务并不让它们变旧。旧实现把两者合成一次 `try_lock`，
+    // 于是后台事务期间每一个 item 的授权检查都判假 —— 一次 52 item 的粘贴里，
+    // 任何一轮枚举都必然"被撤销授权"、退避、再作废，这就是"宿主卡住好久"的闭环。
     assert_eq!(
         before_release.expect("host UI tick must not wait for a background document transaction"),
-        (true, false)
+        (true, true)
     );
     let resumed = owner.host_query_stamp().unwrap();
     assert!(owner.host_query_authorized(&resumed));

@@ -733,6 +733,28 @@ impl NativeHost {
         if change != checked(authorized, || unsafe { (geometry.change)(project) })? {
             return Err("host changed during UI inventory".into());
         }
+        // 【数量对不上 ⇒ 这一轮不完整】宿主此刻说这条轨有 `count` 条 item，而清单里
+        // 只有 `items + omitted` 条 —— 差的那几条**没有留下任何痕迹**（授权抖动让
+        // `get_item` 返回空、或者宿主在枚举途中换了集合）。把它们当成"用户删掉了"
+        // 是这里最贵的误判：装配会少几条 clip ⇒ `clip_ids` 变 ⇒ 53 个实例全部重渲，
+        // 而现场"粘贴 52 个 item 之后清单只剩 97 条"正是这么发生的。
+        //
+        // 【take FX 例外】那个作用域**有意**只枚举自己那条 take 的 item（见上面的
+        // `only_item` 过滤），数量天然对不上。
+        let readable = items.len() + omitted_items;
+        // `count` 是宿主给的 i32（上面的预算检查已保证它在 0..=10000）。
+        let expected = count.max(0) as usize;
+        if only_item.is_none() && readable != expected {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "reaper.inventory.count-mismatch",
+                format_args!(
+                    "[host] track {guid} reported {count} item(s) but only {readable} were \
+                     readable; this round is published as incomplete instead of as a deletion"
+                ),
+            );
+            omitted_items += expected.saturating_sub(readable);
+        }
         let target = self.track_target(project as usize, track as usize, authorized)?;
         let has_instrument = self.track_has_instrument(track, authorized);
         let name = if name.is_empty() {

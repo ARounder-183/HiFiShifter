@@ -1840,7 +1840,7 @@ pub(crate) fn execute_managed(
     //   * 清单早退"令牌未变 + 距上次采集 < 1 s"（方向位**不**推进宿主的
     //     `GetProjectStateChangeCount`，令牌不变是常态）；
     //   * 定时器 100 ms 枚举节流（忙时静默跳过）；
-    //   * `host_query_transaction` 在后台事务持有文档时直接放弃本轮。
+    //   * `try_transaction` 在后台事务持有文档时直接放弃本轮。
     // 三道叠加的真机后果（23 次现场失败）：完成门把预算（24 次退避 ≈ 10.6 s）耗尽，
     // 而 REAPER 的 ARA 文档再同步在 +11.2 s 才到 —— 用户看到
     // "clip was edited in the host but its ARA geometry has not caught up"，

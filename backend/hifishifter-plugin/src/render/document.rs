@@ -10,31 +10,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-thread_local! {
-    static NONBLOCKING_HOST_QUERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Timer-driven readback may skip a busy frame; explicit synchronous commands
-/// retain their existing transaction semantics outside this scope.
-pub(crate) struct HostQueryScope {
-    previous: bool,
-    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
-}
-
-impl HostQueryScope {
-    pub(crate) fn nonblocking() -> Self {
-        Self {
-            previous: NONBLOCKING_HOST_QUERY.with(|flag| flag.replace(true)),
-            _thread: std::marker::PhantomData,
-        }
-    }
-}
-
-impl Drop for HostQueryScope {
-    fn drop(&mut self) {
-        NONBLOCKING_HOST_QUERY.with(|flag| flag.set(self.previous));
-    }
-}
 
 struct RendererLease {
     lease: ExtensionControllerLease,
@@ -962,6 +937,17 @@ pub struct DocumentSession {
     pub track_bindings: Mutex<crate::state_channel::TrackBindings>,
     pub revision: AtomicU64,
     pub render_epoch: AtomicU64,
+    /// 一批"内容变了"（region 增 / 改 / 删）的累计次数，尚未收敛成一次失效。
+    ///
+    /// 【为什么不能立刻 `clear_renderers`】它要取文档事务、推进 `revision`、遍历全部
+    /// owner。而它在 `create/update/destroy_playback_region` 里被**逐个**调用 —— 一次
+    /// 粘贴 52 个 item 就是 52 次全局失效。更糟的是每一次都推进 `revision`，于是任何
+    /// 在途的宿主枚举**必然中途作废**、退避到 2 s，而它作废的正是"新 item 该绑到哪"
+    /// 那份清单。用户看到的就是"粘贴一批 item 之后宿主卡住好久"。
+    ///
+    /// 回调只 `fetch_add(1)`；真正的失效在 `end_editing` 收口时 `swap(0)` 一次，视图
+    /// 定时器每拍再兜一次（覆盖"回调不发生在编辑会话里"的工程加载路径）。
+    pub(crate) pending_content_invalidation: AtomicU32,
     pub scope_revision: AtomicU64,
     /// 纯GUI宿主装饰版本，不改变编辑曲线或神经合成代次。
     pub ui_geometry_revision: AtomicU64,
@@ -2161,6 +2147,128 @@ mod tests {
         factory.entry().uninitialize().unwrap();
     }
 
+    /// **一批内容变化只收敛成一次失效**（第五轮 P3）。
+    ///
+    /// 【回归对象】`create/update/destroy_playback_region` 原本各自同步调一次
+    /// `clear_renderers()`。一次粘贴 52 个 item 就是 52 次全局失效 + 52 次 `revision`
+    /// 推进，而任何在途的宿主枚举**必然**在中途作废并退避到 2 s —— 它作废的正是
+    /// "新 item 该绑到哪"那份清单。用户看到的是"宿主卡住好久"。
+    #[test]
+    fn content_invalidation_is_applied_once_per_burst() {
+        let document = DocumentSession::new(50_009);
+        let before = document.revision.load(Ordering::Acquire);
+        let epoch = document.render_epoch.load(Ordering::Acquire);
+        for _ in 0..52 {
+            document.note_content_invalidation();
+        }
+        assert_eq!(
+            document.revision.load(Ordering::Acquire),
+            before,
+            "回调只登记，不得推进 revision"
+        );
+        document.flush_content_invalidation();
+        assert_eq!(
+            document.revision.load(Ordering::Acquire),
+            before + 1,
+            "一批 52 次变化只该失效一次"
+        );
+        assert_eq!(document.render_epoch.load(Ordering::Acquire), epoch + 1);
+        // 空批次不得再失效：否则收口点每拍都会白白推进一次代次。
+        document.flush_content_invalidation();
+        assert_eq!(document.revision.load(Ordering::Acquire), before + 1);
+        document.close();
+    }
+
+    /// **宿主原生撤销必须真的回退参数权威**（第五轮 P2）。
+    ///
+    /// 【回归对象】`restore_state` 无条件把载荷标成 `from_archive`，而回放判据只认
+    /// "在编辑会话里"或"插件自己的撤销按钮按下了"。REAPER 的原生 Ctrl+Z 两者都不
+    /// 满足 ⇒ 载荷被降级成"只补缺" ⇒ 用户画过的 root 在线状态已经有了 ⇒ 整条跳过。
+    /// 用户按 Ctrl+Z，参数线纹丝不动。
+    ///
+    /// 【为什么覆盖必须整份替换】"撤销掉这一根轨上的第一笔"的目标状态里那条 root
+    /// 根本不存在；逐根插入只能加不能减，于是曲线原样留着。
+    #[test]
+    fn a_host_undo_replay_replaces_the_live_authority() {
+        let document = DocumentSession::new(50_007);
+        let timeline: hifishifter_kernel::state::TimelineState =
+            serde_json::from_value(serde_json::json!({
+                "tracks": [{"id": "track", "name": "t", "order": 0}],
+                "clips": [],
+                "bpm": 120.0,
+                "project_sec": 4.0,
+            }))
+            .unwrap();
+        *document.timeline.lock_or_recover() = Some(timeline.clone());
+        // 用户画了一笔。
+        {
+            let mut edits = document.edits.lock_or_recover();
+            edits
+                .authority
+                .write_range("track", "pitch", 0, &[61.0; 8], &[true; 8], 0.0)
+                .unwrap();
+        }
+        assert!(!document.edits.lock_or_recover().authority.is_pristine());
+
+        // 宿主回放"画之前"的状态（Ctrl+Z）。
+        let mut payload = crate::state_channel::EditState::default();
+        payload.from_archive = true;
+        payload.arrived_in_host_replay = true;
+        let bindings = crate::state_channel::TrackBindings::new();
+        let outcome = document
+            .merge_restore_locked(&payload, &timeline, &bindings)
+            .unwrap();
+        match outcome {
+            RestoreMerge::Merged => {}
+            RestoreMerge::Waiting(reason) => panic!("the payload must merge, not wait: {reason}"),
+        }
+        assert!(
+            document.edits.lock_or_recover().authority.is_pristine(),
+            "宿主回放的载荷必须覆盖在线权威，否则撤销等于没发生"
+        );
+        document.close();
+    }
+
+    /// 反证：**不是**回放的载荷仍然只补缺（切屏 / 重载 take 带回来的是更旧的值）。
+    ///
+    /// 【为什么这条必须与上一条成对存在】把"覆盖"放开得太多就是历史上那次参数回退：
+    /// 宿主交回一份旧载荷，在线状态被它盖掉。判据必须能同时说"是"和"不是"。
+    #[test]
+    fn a_payload_that_is_not_a_replay_only_fills_missing_roots() {
+        let document = DocumentSession::new(50_008);
+        let timeline: hifishifter_kernel::state::TimelineState =
+            serde_json::from_value(serde_json::json!({
+                "tracks": [{"id": "track", "name": "t", "order": 0}],
+                "clips": [],
+                "bpm": 120.0,
+                "project_sec": 4.0,
+            }))
+            .unwrap();
+        *document.timeline.lock_or_recover() = Some(timeline.clone());
+        {
+            let mut edits = document.edits.lock_or_recover();
+            edits
+                .authority
+                .write_range("track", "pitch", 0, &[61.0; 8], &[true; 8], 0.0)
+                .unwrap();
+        }
+        let mut payload = crate::state_channel::EditState::default();
+        payload.from_archive = true;
+        let bindings = crate::state_channel::TrackBindings::new();
+        let outcome = document
+            .merge_restore_locked(&payload, &timeline, &bindings)
+            .unwrap();
+        match outcome {
+            RestoreMerge::Merged => {}
+            RestoreMerge::Waiting(reason) => panic!("the payload must merge, not wait: {reason}"),
+        }
+        assert!(
+            !document.edits.lock_or_recover().authority.is_pristine(),
+            "非回放的旧载荷不得抹掉在线权威"
+        );
+        document.close();
+    }
+
     /// **静态轨道参数必须活着穿过每一次显示合成**（第五轮 P1）。
     ///
     /// 【回归对象】`compose_param_view_with` 把 `compose_root_view` 的结果整份当成
@@ -2250,8 +2358,7 @@ pub(crate) struct RenderTicket {
 }
 
 impl DocumentSession {
-    /// Periodic host/UI queries must defer while a background transaction owns
-    /// the document; waiting here can prevent the host from pumping that work.
+    /// 取一次事务，**拿不到就返回 `None`**（从不等待）。
     pub(crate) fn try_transaction(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
         match self.transaction.try_lock() {
             Ok(guard) => Some(guard),
@@ -2260,12 +2367,31 @@ impl DocumentSession {
         }
     }
 
+
+    /// 宿主查询路径的取事务方式：**在宿主线程上绝不等待**，其余线程照常等。
+    ///
+    /// 【为什么判据是"这条线程是不是宿主线程"而不是"哪个调用点"】旧实现靠一个线程
+    /// 局部开关（`HostQueryScope`），由调用方显式声明"我这一拍可以跳过"。于是同一个
+    /// 函数在不同调用点有不同语义，而漏标一处就退化成阻塞 —— `endEditing` 与
+    /// `setActive` 两条宿主回调正是漏掉的那两处。
+    ///
+    /// `crate::host::on_host_thread()` 回答的是同一件事，但它是**事实**而不是声明：
+    /// ARA 回调与宿主节拍线程自带角色，编辑器 actor / 后台线程没有。
+    ///
+    /// 【为什么宿主线程上不许等】宿主线程（= 它的消息泵线程）一旦停在这把锁上，
+    /// 持锁者的任何一次"投递到宿主线程并原地等"就再也不会返回 —— 现场形状是
+    /// `[host] marshal timeout kind=hfs-embedded-editor waited_ms=250`，而用户看到的
+    /// 是"粘贴一批 item 之后宿主卡住"。宿主查询是**可重试的读数**：拿不到事务说明
+    /// 这一轮有人正在改文档，下一拍再来就是。
+    ///
+    /// 【为什么其余线程照常等】写回路径（导入 / 分割 / 剪贴板）**依赖**同步把新几何
+    /// 取回来；在那里"拿不到就算了"会让一次成功的写回看起来像失败。它们跑在 actor /
+    /// 命令线程上，等一个 20 ms 级的短事务是正常代价。
     pub(crate) fn host_query_transaction(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
-        if NONBLOCKING_HOST_QUERY.with(std::cell::Cell::get) {
-            self.try_transaction()
-        } else {
-            Some(self.transaction.lock_or_recover())
+        if crate::host::on_host_thread() {
+            return self.try_transaction();
         }
+        Some(self.transaction.lock_or_recover())
     }
 
     pub(crate) fn publish_source_read_result(
@@ -6586,6 +6712,38 @@ clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved
         }
     }
 
+    /// 登记一次"内容变了"，**不做**任何 O(n) 工作。
+    ///
+    /// 【为什么 ARA 的 region 回调必须走这条】它们在宿主主线程上逐个到达：一次粘贴
+    /// 52 个 item 就是 52 次 `create_playback_region`。每次都 `clear_renderers()` 等于
+    /// 52 次全局失效 + 52 次 `revision` 推进，而在途的宿主枚举**必然**在中途作废并
+    /// 退避到 2 s —— 它作废的正是"新 item 该绑到哪"那份清单，于是收敛被推后十几秒。
+    pub(crate) fn note_content_invalidation(&self) {
+        self.pending_content_invalidation
+            .fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 把累计的内容变化收敛成**一次** [`Self::clear_renderers`]。
+    ///
+    /// 【为什么用 `swap` 而不是 `load` + 清零】两个调用方（`end_editing` 收口与视图
+    /// 定时器兜底）可能同时到达：`swap` 保证只有一方看到非零值，失效只发生一次。
+    /// 【拿不到事务就把计数留着】`end_editing` 与视图定时器都跑在宿主线程上，而
+    /// 后台事务可能正被持着；在那里等，就是把"宿主卡住"从粘贴路径搬到心跳路径。
+    /// 计数留着，下一拍再试 —— 失效晚 20 ms 没有任何代价。
+    pub(crate) fn flush_content_invalidation(&self) -> bool {
+        if self.pending_content_invalidation.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        let Some(_transaction) = self.host_query_transaction() else {
+            return false;
+        };
+        if self.pending_content_invalidation.swap(0, Ordering::AcqRel) == 0 {
+            return false;
+        }
+        self.clear_renderers_locked();
+        true
+    }
+
     /// 在旧内容可能被改变前立即撤销**渲染许可与代次**；不撤已发布快照本身。
     ///
     /// 名字是历史遗留：本函数**不会**清空 renderers 列表，只做失效标记；
@@ -6607,6 +6765,11 @@ clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved
     /// 它与"已发布的快照还在不在"是两个问题，本轮只改后者。
     pub fn clear_renderers(&self) {
         let _transaction = self.transaction.lock_or_recover();
+        self.clear_renderers_locked();
+    }
+
+    /// [`Self::clear_renderers`] 的持锁版本：调用方必须已持有 `transaction`。
+    fn clear_renderers_locked(&self) {
         self.revision.fetch_add(1, Ordering::AcqRel);
         self.render_epoch.fetch_add(1, Ordering::AcqRel);
         self.ready.store(false, Ordering::Release);
