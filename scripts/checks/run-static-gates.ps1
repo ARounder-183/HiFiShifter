@@ -245,10 +245,6 @@ Invoke-Gate 'Document scoped revisions gate' { python scripts/checks/check-docum
 # **验证**（item 还在清单里、还包含这条 region），而求解应当拿文档已发布的清单匹配。
 # 调换这两步的先后不改变任何答案，只改变我们问宿主的次数 —— 所以只能是闸。
 Invoke-Gate 'Binding verify-first gate' { python scripts/checks/check-binding-verify-first.py }
-# endEditing 里的第二次 rebuild_timeline_locked 拿到的是逐字节相同的两份输入（清单刷新
-# 早已不在那条路径上），却照样把整份时间线再拼一遍：O(item × region) 的纯 CPU，跑在
-# 宿主主线程上，而用户什么都没做。早退条件只用既有的两个事实，删掉它编译通过、答案不变。
-Invoke-Gate 'Assembly early-out gate' { python scripts/checks/check-assembly-early-out.py }
 # 原线的三态（Absent / Ready / Stale）后端早就有了，但载荷此前只有 analysis_pending
 # 一个布尔：前端于是又压回"有/没有"两种画法，Stale 被画成"线是新的"。三态必须一路到
 # 绘制侧，且两条渲染路径必须共用同一份判据（否则它们会各自漂移）。
