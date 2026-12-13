@@ -348,3 +348,121 @@ fn a_successful_solve_resets_the_backoff() {
         super::HOST_ENUMERATION_INTERVAL
     );
 }
+
+/// **不变量：绑定成立之后，再刷新一轮**不发任何宿主调用**（WP-9）。
+///
+/// 【为什么这条值得钉死】旧实现每一轮都为每条已分配的 region 重跑"枚举整棵轨道树 +
+/// 求唯一匹配"。它是 O(item × region) 次宿主调用，跑在宿主线程上，而结论在绝大多数
+/// 轮次里一模一样。用户什么都不做时界面按 10 Hz 轮询，于是这条路径成了"空闲也会卡"
+/// 的放大器。验证优先之后，稳态下的代价必须是**零次宿主调用** —— 这条断言就是它的
+/// 唯一证据（计数来自夹具的调用记录，不是估计）。
+#[test]
+fn a_verified_binding_costs_no_host_calls() {
+    let (model, owners, ids) = crate::editor::session::tests::workspace_fixture();
+    let document = model.session();
+    let owner = &owners[0];
+    let first = (&*ids[0] as *const u8) as u64;
+    {
+        let mut regions = document.regions.lock_or_recover();
+        align_with_fixture_item(regions.get_mut(&first).unwrap());
+    }
+    let host = fixture_host();
+    unsafe {
+        owner.bind_host_adapter(host.context());
+    }
+    // 清单落地：验证只读本地事实，所以清单必须先真的存在。
+    owner.refresh_ui_inventory();
+    let bound = owner.host_geometries().expect("夹具里的 region 必须绑得上");
+    assert_eq!(bound.len(), 1);
+    // 绑定边由清单刷新写入；这里照同一条语义把它记下来。
+    {
+        let mut items = document.region_items.lock_or_recover();
+        for entry in &bound {
+            items.insert(entry.region_key, entry.geometry.item_id.clone());
+        }
+    }
+    assert!(
+        document.inventory_is_complete(),
+        "前提：清单完整，验证才有资格下结论"
+    );
+    assert!(
+        !document.ui_tracks.lock_or_recover().is_empty(),
+        "前提：清单里真的有条目，否则这条用例证明不了\"零调用\""
+    );
+    host.reset();
+    let verified = owner
+        .host_geometries()
+        .expect("验证通过之后必须返回同一份绑定");
+    assert_eq!(verified.len(), bound.len());
+    assert_eq!(
+        verified[0].geometry.item_id, bound[0].geometry.item_id,
+        "验证不得换绑到别的 item"
+    );
+    assert!(
+        host.calls().is_empty(),
+        "验证路径不得发出任何宿主调用，实际调用了 {:?}",
+        host.calls()
+    );
+    document.close();
+}
+
+/// **不变量：真正的删除会进入有界等待，而不是无限重解。**
+///
+/// 【为什么要区分"删除"与"抖动"】两者在验证上同形（清单里没有那条 item）。区别在于
+/// 清单**完整**时说"没有"就是删除：第一次失败立刻可以重试（枚举可能刚好比删除慢
+/// 一拍），第二次起进入退避，第五次之后停手，直到分配或文档事实变化。
+#[test]
+fn a_deleted_item_enters_a_bounded_wait() {
+    let (model, owners, ids) = crate::editor::session::tests::workspace_fixture();
+    let document = model.session();
+    let owner = &owners[0];
+    let first = (&*ids[0] as *const u8) as u64;
+    {
+        let mut regions = document.regions.lock_or_recover();
+        align_with_fixture_item(regions.get_mut(&first).unwrap());
+    }
+    let host = fixture_host();
+    unsafe {
+        owner.bind_host_adapter(host.context());
+    }
+    owner.refresh_ui_inventory();
+    let bound = owner.host_geometries().expect("夹具里的 region 必须绑得上");
+    {
+        let mut items = document.region_items.lock_or_recover();
+        for entry in &bound {
+            items.insert(entry.region_key, entry.geometry.item_id.clone());
+        }
+    }
+    // 宿主里那条 item 真的没了（用户删除），清单这一轮是**完整**的空表。
+    //
+    // 【为什么不靠 `refresh_ui_inventory` 把清单刷空】清单层有一条空表守卫：一整轮
+    // 一条 item 都读不出来时它保留上一份清单（那正确的处理 —— 空表更可能是授权抖动
+    // 而不是"用户删光了"）。这里要测的是"清单**确实**不再包含那条 item"时绑定怎么走，
+    // 所以直接按一次成功的完整枚举会给出的结果去改清单。
+    host.inventory_empty.set(true);
+    for track in document.ui_tracks.lock_or_recover().values_mut() {
+        track.items.clear();
+    }
+    assert!(
+        document.inventory_is_complete(),
+        "前提：清单完整，\"缺席\"才是删除证据"
+    );
+    // 第一轮：可以立刻重试，错误仍是"对不上唯一 item"。
+    let first_error = owner.host_geometries().expect_err("item 没了就不该再绑上");
+    assert_eq!(
+        first_error.into_message(),
+        super::BINDING_NO_UNIQUE_ITEM,
+        "第一次失败不该直接报\"在等宿主\""
+    );
+    // 第二轮：转入等待。
+    let second_error = owner.host_geometries().expect_err("仍未绑上");
+    assert_eq!(
+        second_error.into_message(),
+        super::BINDING_AWAITING_HOST_AUDIO,
+        "连续两次失败 ⇒ 明确进入有界等待"
+    );
+    // 第三轮：退避窗口内根本不该再求解（错误仍是"在等宿主"）。
+    let third_error = owner.host_geometries().expect_err("退避期间不该重解");
+    assert_eq!(third_error.into_message(), super::BINDING_AWAITING_HOST_AUDIO);
+    document.close();
+}

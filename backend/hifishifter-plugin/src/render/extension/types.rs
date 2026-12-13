@@ -40,6 +40,13 @@ pub(super) struct BindingReport {
 pub(super) const BINDING_NO_UNIQUE_ITEM: &str = "no assigned ARA region matched a unique host item";
 pub(super) const BINDING_GEOMETRY_INCOMPATIBLE: &str =
     "direct take geometry incompatible with assigned ARA playback window";
+/// 绑定正在"等宿主"：连续几轮既验证不过、也解不出来，已进入有界退避。
+///
+/// 【为什么要单独一句措辞】它与上面两条的区别是**下一步在谁手里**：那两条是"宿主
+/// 工程的结构决定它绑不上"（用户得动一下工程），这一条是"我们主动停手，等宿主把
+/// 事实补齐"。混成同一句会让用户以为插件坏了，而其实只是还在等一次枚举。
+pub(super) const BINDING_AWAITING_HOST_AUDIO: &str =
+    "waiting for the host to expose the item behind this ARA region";
 
 /// 一次 region → 宿主 item 的几何求解为什么失败。
 ///

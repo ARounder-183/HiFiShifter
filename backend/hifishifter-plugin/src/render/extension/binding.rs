@@ -934,6 +934,31 @@ impl ExtensionOwner {
         if stamp.keys.is_empty() {
             return Err("no assigned ARA region".into());
         }
+        // ① 先验证，再决定要不要枚举（WP-9 / RC-9）。
+        //
+        // 【为什么这一步必须在最前面】下面整整一屏的工作是"枚举整棵轨道树 + 逐 region
+        // 求唯一匹配"，它跑在宿主线程上、是 O(item × region) 次宿主调用。而它的结论
+        // 在绝大多数轮次里都不会变：用户什么都没做，界面只是在按 10 Hz 轮询。绑定一旦
+        // 成立，成立与否就能用**本地事实**回答（清单 + region 表），一次宿主调用都不发。
+        if let Some(verified) = self.verify_cached_bindings(&stamp) {
+            self.note_binding_verified(&stamp, verified.len());
+            return Ok(verified);
+        }
+        // ② 退避闸：这一组 region 连续绑不上时，**重解本身**也要退避。
+        //
+        // 【为什么】"这条 region 在这份工程里绑不上"常常是结构性结论（folder 父轨上的
+        // FX 对 folder 内全部 item、循环延伸的多 region）。不退避的话它就是一条永不
+        // 收敛的全工程枚举，而且每一轮都跑在宿主线程上 —— 那正是批量粘贴/删除时
+        // "宿主卡住好久"的放大器之一。
+        let now = std::time::Instant::now();
+        {
+            let mut retry = self.binding_retry.lock_or_recover();
+            retry.begin_round(&stamp.keys);
+            if !retry.may_solve(now) {
+                self.report_binding_readout(0, &retry, now);
+                return Err(GeometryFailure::Structural(BINDING_AWAITING_HOST_AUDIO));
+            }
+        }
         let host = self.native_host().ok_or("host extension unavailable")?;
         let authorized = || self.host_query_authorized(&stamp);
         // 【候选集按放置位置收窄】`ui_scope` 对 take FX 只返回本实例绑定的那条 take 的
@@ -1002,12 +1027,136 @@ impl ExtensionOwner {
             candidates: candidates.len(),
         });
         if bound.is_empty() {
-            return Err(GeometryFailure::Structural(BINDING_NO_UNIQUE_ITEM));
+            // 这一轮真的没绑上：记一次失败（第二次起开始退避）。
+            //
+            // 【为什么这里就要换措辞】决定退避的是**这一句**：从这一刻起我们不再每轮
+            // 重解，而是在等宿主把事实补齐。回给调用方的错误必须与这个状态一致 ——
+            // 否则界面会继续显示"这片区域对不上任何片段"，而插件其实已经停手在等了。
+            let awaiting = {
+                let mut retry = self.binding_retry.lock_or_recover();
+                retry.note_failed(now);
+                let awaiting = retry.is_awaiting(now);
+                self.report_binding_readout(0, &retry, now);
+                awaiting
+            };
+            return Err(GeometryFailure::Structural(if awaiting {
+                BINDING_AWAITING_HOST_AUDIO
+            } else {
+                BINDING_NO_UNIQUE_ITEM
+            }));
         }
         if !self.host_query_authorized(&stamp) {
             return Err("host geometry authorization revoked".into());
         }
+        {
+            let mut retry = self.binding_retry.lock_or_recover();
+            retry.note_resolved();
+            self.report_binding_readout(bound.len(), &retry, now);
+        }
         Ok(bound)
+    }
+
+    /// **验证**上一轮的绑定还成不成立：只看本地事实，一次宿主调用都不发。
+    ///
+    /// 判据两条，缺一不可：
+    ///   * 这条 region 上一次绑到的那条 item 仍在文档清单里（清单由文档级收口刷新，
+    ///     不是"这一轮枚举顺手看一眼"）；
+    ///   * 那条 item 的播放区间仍然**包含**这条 region 的播放区间（与绑定判据同一份
+    ///     epsilon，见 region_still_inside_item）。
+    ///
+    /// 【为什么清单不完整时必须放弃验证而不是判失败】不完整的清单里"缺席"不是删除
+    /// 证据 —— 这与 RC-11 / orphan_within_grace 是同一条纪律。此时返回 None 让调用方
+    /// 走一次真正的求解；求解失败也只记一次失败，不会把一次枚举抖动写成"用户删了
+    /// 这条 item"。
+    fn verify_cached_bindings(
+        &self,
+        stamp: &HostQueryStamp,
+    ) -> Option<Vec<crate::host::geometry::BoundHostGeometry>> {
+        if !stamp.document.inventory_is_complete() {
+            return None;
+        }
+        // 先把"这条 region 该落在哪条 item 里、那个区间是什么"取齐，再单独去拿清单：
+        // 三次短暂取锁，彼此不嵌套（锁序见 document.rs 的层级声明）。
+        let wanted = {
+            let regions = stamp.document.regions.lock_or_recover();
+            let items = stamp.document.region_items.lock_or_recover();
+            let mut wanted = Vec::with_capacity(stamp.keys.len());
+            for key in &stamp.keys {
+                let item_id = items.get(key)?.clone();
+                let region = regions.get(key)?;
+                wanted.push((
+                    *key,
+                    item_id,
+                    region.start_in_playback_time,
+                    region.duration_in_playback_time,
+                ));
+            }
+            wanted
+        };
+        let mut bound = Vec::with_capacity(wanted.len());
+        {
+            let tracks = stamp.document.ui_tracks_guard();
+            // 同一份清单里 item GUID 唯一（宿主保证），因此这里建的是"guid → 几何"的
+            // 借用表：不克隆整份清单（那是 O(item) 次几何复制，10 Hz × 53 实例下不便宜）。
+            let by_id = tracks
+                .values()
+                .flat_map(|track| track.items.iter())
+                .map(|item| (item.geometry.item_id.as_str(), &item.geometry))
+                .collect::<std::collections::HashMap<_, _>>();
+            for (key, item_id, region_start, region_duration) in &wanted {
+                let geometry = by_id.get(item_id.as_str())?;
+                if !region_still_inside_item(
+                    *region_start,
+                    *region_duration,
+                    geometry.start_sec,
+                    geometry.duration_sec,
+                ) {
+                    return None;
+                }
+                bound.push(crate::host::geometry::BoundHostGeometry {
+                    region_key: *key,
+                    geometry: (*geometry).clone(),
+                });
+            }
+        }
+        Some(bound)
+    }
+
+    /// 一次验证通过：清零退避并记读数。
+    fn note_binding_verified(&self, stamp: &HostQueryStamp, bound: usize) {
+        let now = std::time::Instant::now();
+        let mut retry = self.binding_retry.lock_or_recover();
+        retry.begin_round(&stamp.keys);
+        retry.note_verified();
+        self.report_binding_readout(bound, &retry, now);
+    }
+
+    /// 绑定读数：`[ara] binding: bound=… verified=… re-solved=… awaiting=…`。
+    ///
+    /// 【为什么按"状态"去重而不是按计数】verified / re-solved 每轮都在涨，把它们放进
+    /// 指纹等于每轮都打一行（10 Hz × 53 实例）。指纹只放"结论"（绑上几条、在不在等、
+    /// 连续失败几次），计数随那一行一起打出来供对照。
+    fn report_binding_readout(
+        &self,
+        bound: usize,
+        retry: &BindingRetry,
+        now: std::time::Instant,
+    ) {
+        let awaiting = retry.is_awaiting(now);
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Info,
+            "ara.binding.readout",
+            (bound, awaiting, retry.failures()),
+            || {
+                format!(
+                    "[ara] binding: bound={bound} verified={} re-solved={} awaiting={} failures={}",
+                    retry.verified,
+                    retry.resolved,
+                    retry.awaiting,
+                    retry.failures(),
+                )
+            },
+        );
     }
 
     /// 报告一次 region → 宿主 item 的绑定读数；**只在读数变化时**输出。

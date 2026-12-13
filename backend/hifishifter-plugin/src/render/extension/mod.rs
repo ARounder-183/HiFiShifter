@@ -39,6 +39,7 @@ use super::{document, input, ownership, preparation, transport};
 
 mod ara;
 mod binding;
+mod binding_retry;
 mod capture;
 mod declick;
 mod diagnostics;
@@ -58,6 +59,7 @@ mod transport_session;
 mod types;
 
 // 值类型与诊断环的读数在本模块名下重新导出：子模块与测试模块都按裸名引用它们。
+use binding_retry::*;
 use processing_pass::*;
 use restore::*;
 use stream::*;
@@ -226,6 +228,12 @@ pub struct ExtensionOwner {
     /// 而不是一个默认就在的具体类型。
     host: Mutex<Option<crate::host::adapter::HostBackend>>,
     host_geometry: Mutex<Option<CachedHostGeometry>>,
+    /// region → 宿主 item 的绑定证据与退避（WP-9）。
+    ///
+    /// 【为什么在实例上而不是文档上】退避回答的是"我这一轮要不要再发一次宿主枚举"。
+    /// REAPER 一个 region 一个实例，文档级计数器会把 53 个互不相干的实例绑成一根
+    /// 绳子：任何一个的失败让全部一起停摆（与 assignment_revision 同一条纪律）。
+    binding_retry: Mutex<BindingRetry>,
     /// 每个真实单region播放实例的有效mute；process仅读原子，不查询宿主或清修音参数。
     host_item_muted: std::sync::atomic::AtomicBool,
     /// 宿主此刻是否把本实例的音频放进了信号链（[crate::host::reaper::FxBypass] 的编码）。
