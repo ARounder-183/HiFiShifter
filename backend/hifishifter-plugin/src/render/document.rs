@@ -511,67 +511,197 @@ fn wall_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// 清单刷新的文档级调度状态。
+/// 一次宿主**结构性**变化的来源。
 ///
-/// 【为什么要 single-flight】枚举一次要遍历"全部 owner × 全部 item"。两个 owner
-/// 同时枚举不只是浪费：它们会互相把对方的授权判据踩掉（`checked` 的 post-check
-/// 失败），于是两边都判定"这一轮不完整"，谁都不发布。串行化之后，后到者直接
-/// 复用前者的结果。
+/// 【为什么要把"登记"与"收口"分开】宿主每做一次结构性改动（删除、粘贴、撤销、
+/// 加插件），REAPER 会把**每一个** ARA 实例销毁再重建，于是同一份文档在几秒里收到
+/// 上百次 `endEditing` / `bindDocumentToExtension` / 分配回调。每一个回调都做一遍
+/// 文档级全量工作（枚举整个工程、重绑全部 region、重建整条时间线）就是
+/// `O(实例数 × 文档规模)`：现场一次约 124 项删除产生 105 组实例回调，宿主编程
+/// 线程被占满 3–6 秒。这里只做**登记**（两次原子加），收口由
+/// [`StructureGate`] 在宿主安静下来之后**做一次**。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StructureChange {
+    /// `beginEditing`…`endEditing` 之间发生过内容回调（region 增删改、模型收口）。
+    EditSession,
+    /// 清单 / 几何被读到"可能变了"（绑定、分配、前台恢复、take 事实）。
+    Inventory,
+    /// 实例绑定或 region 分配变化。
+    InstanceBound,
+    /// 收到一份组件状态 / ARA 存档载荷（它改的是参数权威，不是几何）。
+    ComponentState,
+}
+
+impl StructureChange {
+    /// 读数里按这个顺序展开（下标即 `StructureGate::counts` 的下标）。
+    pub(crate) const ALL: [Self; 4] = [
+        Self::EditSession,
+        Self::Inventory,
+        Self::InstanceBound,
+        Self::ComponentState,
+    ];
+
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Self::EditSession => 0,
+            Self::Inventory => 1,
+            Self::InstanceBound => 2,
+            Self::ComponentState => 3,
+        }
+    }
+
+    /// 语言无关的原因码（日志与诊断包共用）。
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::EditSession => "edit",
+            Self::Inventory => "inventory",
+            Self::InstanceBound => "binding",
+            Self::ComponentState => "state",
+        }
+    }
+}
+
+/// 一次收口到期时告诉调用方的事实（只服务读数，不参与判据）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SettleRequest {
+    /// 这一次收口是被"饿死保护"逼出来的（宿主一直在编辑，合并窗口从没安静过）。
+    pub starved: bool,
+    /// 从第一笔登记到现在的毫秒数。
+    pub waited_ms: u64,
+}
+
+/// **结构变化闸**：宿主结构性变化的文档级合并窗口。
 ///
-/// 【为什么要退避】授权在枚举中途被撤销是**常态**（`UpdateItem` / `UpdateArrange`
-/// 会同步回调 ARA）。失败之后立刻重试等于把一次抖动放大成一场风暴：失败 → 清采样
-/// 时刻 → 下一拍立刻重试 → 再失败。退避把重试间隔拉到 250 ms 起、最多 2 s，并且
-/// 连续失败只记一条读数。
+/// # 它解决的问题
+///
+/// 结构性变化的回调是 **per-item / per-instance** 的，而它们要做的收口是
+/// **文档级**的（枚举整棵轨道树、重绑全部 region、重建整条时间线）。让每一次回调
+/// 都做一遍文档级工作，复杂度就是 `O(N²)` —— 现场 5 秒内 105 次 `begin_editing`，
+/// 每次一轮整工程枚举。
+///
+/// 闸把两者分开：回调只 [`Self::note`]（O(1)），收口由**一个**节拍点按下面的判据
+/// 触发，于是同一批变化只产生 1–2 次全量工作。
+///
+/// # 判据（闸什么时候开）
+///
+/// ```text
+/// 可以收口 ⇔ 合并窗口已过（距**最后一笔**登记满 SETTLE_MS）
+///        或 距**第一笔**登记已满 MAX_DEFER_MS
+/// ```
+///
+/// 第二条是**饿死保护**：宿主连续编辑时每一笔都会把合并窗口往后推，只留第一条的话
+/// 收口会被无限期推迟（一次 5 秒的删除风暴里一次都不会收口）。它与
+/// `ModelHandle` 的 `MODEL_REMAP_MAX_DEFER` 是同一手法，只是作用域从"模型"
+/// 扩到"结构"。
+///
+/// # 为什么还要 single-flight 与退避
+///
+/// 【single-flight】枚举一次要遍历"全部 owner × 全部 item"。两个 owner 同时枚举
+/// 不只是浪费：它们会互相把对方的授权判据踩掉（`checked` 的 post-check 失败），
+/// 于是两边都判定"这一轮不完整"，谁都不发布。串行化之后，后到者直接复用前者的结果。
+///
+/// 【退避】授权在枚举中途被撤销是**常态**（`UpdateItem` / `UpdateArrange` 会同步
+/// 回调 ARA）。失败之后立刻重试等于把一次抖动放大成一场风暴。退避把重试间隔拉到
+/// 250 ms 起、最多 2 s，并且连续失败只记一条读数。
 ///
 /// 【为什么时间戳用毫秒而不是 `Instant`】它要在 `Default` 里从零开始，而
 /// `Instant` 没有"从未"这个取值。毫秒从进程启动起算，0 天然表示"没有待办"。
-#[derive(Default)]
-pub(crate) struct InventoryRefresh {
-    /// 有变化待发布。
+pub(crate) struct StructureGate {
+    /// 有变化待收口。
     dirty: std::sync::atomic::AtomicBool,
     /// 合并窗口的到期时刻（毫秒；0 = 没有待办）。
     due_at_ms: std::sync::atomic::AtomicU64,
-    /// 此刻有 owner 正在枚举（single-flight）。
+    /// 这一串登记里**第一笔**的时刻（毫秒；0 = 没有待办）。饿死保护的起点。
+    ///
+    /// 【为什么必须与 `due_at_ms` 分开】后者每一笔都往后推，前者只由"从干净变成脏"
+    /// 的那一笔写一次。少了它，"宿主一直在编辑"就等于"永远不收口"。
+    first_at_ms: std::sync::atomic::AtomicU64,
+    /// 此刻有 owner 正在收口（single-flight）。
     in_flight: std::sync::atomic::AtomicBool,
     /// 退避到期时刻（毫秒；0 = 不在退避）。
     retry_at_ms: std::sync::atomic::AtomicU64,
     /// 连续失败次数（成功后清零）。
     failures: std::sync::atomic::AtomicU32,
-    /// 请求代次：枚举期间到达的新请求不能被"完成"清掉。
+    /// 登记代次：收口期间到达的新登记不能被"完成"清掉。
     generation: std::sync::atomic::AtomicU64,
-    /// 最近一次请求的原因（诊断）。
-    reason: std::sync::Mutex<&'static str>,
+    /// 本轮（自上次收口开始）合并了多少笔登记。
+    merged: std::sync::atomic::AtomicU32,
+    /// 本轮逐原因的登记数（下标见 [`StructureChange::index`]）。
+    counts: [std::sync::atomic::AtomicU32; 4],
+    /// 上一次收口**取走**的登记数与逐原因分布（读数用；收口开始时搬过来）。
+    last_merged: std::sync::atomic::AtomicU32,
+    last_counts: [std::sync::atomic::AtomicU32; 4],
 }
 
-impl InventoryRefresh {
-    /// 合并窗口：一次批量编辑里的 N 次请求只留最后一次。
-    pub(crate) const SETTLE_MS: u64 = 40;
+impl Default for StructureGate {
+    fn default() -> Self {
+        Self {
+            dirty: Default::default(),
+            due_at_ms: Default::default(),
+            first_at_ms: Default::default(),
+            in_flight: Default::default(),
+            retry_at_ms: Default::default(),
+            failures: Default::default(),
+            generation: Default::default(),
+            merged: Default::default(),
+            counts: Default::default(),
+            last_merged: Default::default(),
+            last_counts: Default::default(),
+        }
+    }
+}
+
+impl StructureGate {
+    /// 合并窗口：一次批量编辑里的 N 次登记只留最后一次。
+    pub(crate) const SETTLE_MS: u64 = 60;
+    /// 饿死保护：宿主持续编辑时，最多这么久必须收口一次。
+    pub(crate) const MAX_DEFER_MS: u64 = 400;
     /// 退避上限。
     pub(crate) const MAX_BACKOFF_MS: u64 = 2_000;
 
-    /// 登记一次"清单可能变了"。**不**触发枚举 —— 由下一拍心跳服务。
-    pub(crate) fn request(&self, reason: &'static str) {
-        *self.reason.lock_or_recover() = reason;
+    /// 登记一次结构性变化。**O(1)**：三次原子加 + 两次原子写。
+    ///
+    /// 可在任何线程、任何 ARA 回调里调用 —— 它不取任何锁，也不调用宿主。
+    pub(crate) fn note(&self, change: StructureChange) {
+        self.counts[change.index()].fetch_add(1, Ordering::Relaxed);
+        self.merged.fetch_add(1, Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::AcqRel);
+        let now = wall_millis().max(1);
+        // 【第一笔只写一次】见 `first_at_ms` 的说明：它是饿死保护的起点，
+        // 每一笔都重写就等于把它变成第二个 `due_at_ms`。
+        let _ = self.first_at_ms.compare_exchange(
+            0,
+            now,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
         self.dirty.store(true, Ordering::Release);
-        self.due_at_ms
-            .store(wall_millis() + Self::SETTLE_MS, Ordering::Release);
+        self.due_at_ms.store(now + Self::SETTLE_MS, Ordering::Release);
     }
 
-    /// 此刻是否有一笔待办真的到期（合并窗口已过、不在退避）。
-    pub(crate) fn due(&self) -> Option<&'static str> {
+    /// 此刻是否有一笔待办真的到期（合并窗口已过**或**已经饿死，且不在退避）。
+    pub(crate) fn due(&self) -> Option<SettleRequest> {
         if !self.dirty.load(Ordering::Acquire) {
             return None;
         }
         let now = wall_millis();
-        if now < self.due_at_ms.load(Ordering::Acquire) {
-            return None;
-        }
         let retry = self.retry_at_ms.load(Ordering::Acquire);
         if retry != 0 && now < retry {
             return None;
         }
-        Some(*self.reason.lock_or_recover())
+        let first = self.first_at_ms.load(Ordering::Acquire);
+        let waited_ms = if first == 0 {
+            0
+        } else {
+            now.saturating_sub(first)
+        };
+        // 【两个到期条件，缺一不可】只留"合并窗口过了"的话，一次持续 5 秒的删除风暴
+        // 会把收口无限期推迟 —— 每一笔都推窗口，而窗口永远是"从现在起 60 ms"。
+        let starved = first != 0 && waited_ms >= Self::MAX_DEFER_MS;
+        if !starved && now < self.due_at_ms.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(SettleRequest { starved, waited_ms })
     }
 
     /// 是否处在失败退避窗口里（写回路径可以 `force` 绕过）。
@@ -580,8 +710,8 @@ impl InventoryRefresh {
         retry != 0 && wall_millis() < retry
     }
 
-    /// 尝试占用枚举权。`None` = 别人正在枚举，调用方必须直接返回。
-    pub(crate) fn begin(&self) -> Option<InventoryLease<'_>> {
+    /// 尝试占用收口权。`None` = 别人正在收口，调用方必须直接返回。
+    pub(crate) fn begin(&self) -> Option<SettleLease<'_>> {
         if self
             .in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -589,11 +719,41 @@ impl InventoryRefresh {
         {
             return None;
         }
-        Some(InventoryLease {
+        // 【取走本轮的登记读数】收口要跑几十毫秒，期间到达的新登记属于**下一轮**；
+        // 把读数搬到 `last_*` 之后，收口结束时的日志才描述得准这一轮到底合并了什么。
+        let merged = self.merged.swap(0, Ordering::AcqRel);
+        self.last_merged.store(merged, Ordering::Release);
+        for (index, counter) in self.counts.iter().enumerate() {
+            self.last_counts[index].store(counter.swap(0, Ordering::AcqRel), Ordering::Release);
+        }
+        // 饿死保护的起点随本轮一起消费掉；收口期间到达的登记会重新写它。
+        self.first_at_ms.store(0, Ordering::Release);
+        Some(SettleLease {
             state: self,
             generation: self.generation.load(Ordering::Acquire),
             outcome: None,
         })
+    }
+
+    /// 上一轮收口合并了多少笔登记（读数）。
+    pub(crate) fn last_merged(&self) -> u32 {
+        self.last_merged.load(Ordering::Acquire)
+    }
+
+    /// 上一轮收口的逐原因分布，形如 `edit:2,inventory:94`（空的那几档不出现）。
+    pub(crate) fn last_reasons(&self) -> String {
+        let mut parts = Vec::new();
+        for change in StructureChange::ALL {
+            let count = self.last_counts[change.index()].load(Ordering::Acquire);
+            if count > 0 {
+                parts.push(format!("{}:{count}", change.code()));
+            }
+        }
+        if parts.is_empty() {
+            "none".to_owned()
+        } else {
+            parts.join(",")
+        }
     }
 
     fn finish(&self, complete: bool, generation: u64) {
@@ -601,10 +761,11 @@ impl InventoryRefresh {
         if complete {
             self.failures.store(0, Ordering::Release);
             self.retry_at_ms.store(0, Ordering::Release);
-            // 【只在没有新请求时清 dirty】枚举期间到达的请求必须留到下一拍。
+            // 【只在没有新登记时清 dirty】收口期间到达的登记必须留到下一拍。
             if self.generation.load(Ordering::Acquire) == generation {
                 self.dirty.store(false, Ordering::Release);
                 self.due_at_ms.store(0, Ordering::Release);
+                self.first_at_ms.store(0, Ordering::Release);
             }
         } else {
             let failures = self.failures.fetch_add(1, Ordering::AcqRel) + 1;
@@ -623,26 +784,26 @@ impl InventoryRefresh {
     }
 }
 
-/// 枚举权租约：`Drop` 时释放（覆盖 panic / 提前 return 的全部路径）。
+/// 收口权租约：`Drop` 时释放（覆盖 panic / 提前 return 的全部路径）。
 ///
-/// 【为什么用"标记 + Drop"而不是消费式 `complete(self)`】枚举有十余处提前
+/// 【为什么用"标记 + Drop"而不是消费式 `complete(self)`】收口有十余处提前
 /// return，其中只有"真的走完了"才该清 dirty、只有"中途作废"才该退避。把结果
 /// 记在租约上、由 `Drop` 统一收口，就不会因为新增一条 return 而漏掉释放。
-pub(crate) struct InventoryLease<'a> {
-    state: &'a InventoryRefresh,
+pub(crate) struct SettleLease<'a> {
+    state: &'a StructureGate,
     generation: u64,
     outcome: Option<bool>,
 }
 
-impl InventoryLease<'_> {
-    /// 枚举完整走完并已发布（或已确认"与已发布清单一致"）。
+impl SettleLease<'_> {
+    /// 收口完整走完并已发布（或已确认"与已发布清单一致"）。
     pub(crate) fn complete(&mut self) {
         if self.outcome.is_none() {
             self.outcome = Some(true);
             self.state.finish(true, self.generation);
         }
     }
-    /// 枚举中途作废（授权撤销 / 宿主读不出）。
+    /// 收口中途作废（授权撤销 / 宿主读不出）。
     pub(crate) fn abort(&mut self) {
         if self.outcome.is_none() {
             self.outcome = Some(false);
@@ -651,7 +812,7 @@ impl InventoryLease<'_> {
     }
 }
 
-impl Drop for InventoryLease<'_> {
+impl Drop for SettleLease<'_> {
     fn drop(&mut self) {
         // 显式收口已经释放过；只有早退（未授权 / 无宿主 / 令牌未变）走到这里。
         if self.outcome.is_none() {
@@ -1120,14 +1281,18 @@ pub struct DocumentSession {
     /// 而"清单可用"才是常态 —— 用一个默认 false 的"不完整"标记，就不必为它写
     /// 手写 `Default`。枚举方在入口置 true、成功走到末尾置 false。
     pub(crate) inventory_incomplete: std::sync::atomic::AtomicBool,
-    /// 宿主清单刷新的**文档级调度**（single-flight / 退避 / 合并窗口）。
+    /// 宿主**结构性变化**的文档级合并窗口（登记 / 收口 / single-flight / 退避）。
     ///
-    /// 【为什么必须是文档级】清单枚举的输入是"全部 owner 的 scope 并集"：任何
-    /// 一个 owner 调一次都会把整份工程重读一遍。此前 `remap_and_log` 逐 owner
-    /// 调用 ⇒ 一次收口 = 53 次完整枚举；53 个实例的心跳又各自清掉共享采样时刻
-    /// ⇒ 每次枚举都真的走到底。现场 185 条 `inventory.aborted` 与 100 次/s 的
-    /// resume 都是这条链的残影。
-    pub(crate) inventory_refresh: InventoryRefresh,
+    /// 【为什么必须是文档级】收口的输入是"全部 owner 的 scope 并集"：任何一个
+    /// owner 做一次都会把整份工程重读一遍。此前 `remap_and_log` 逐 owner 调用 ⇒
+    /// 一次收口 = 53 次完整枚举；53 个实例的心跳又各自清掉共享采样时刻 ⇒ 每次枚举
+    /// 都真的走到底。现场 185 条 `inventory.aborted` 与 100 次/s 的 resume 都是
+    /// 这条链的残影。
+    ///
+    /// 【为什么"登记"与"收口"必须是两个方法】登记发生在**每一个** per-item /
+    /// per-instance 的宿主回调里（一次删除风暴 105 次），收口是**文档级全量工作**
+    /// （枚举整个工程）。合成一个方法就是 `O(N²)` —— 见 [`StructureGate`]。
+    pub(crate) structure: StructureGate,
     /// clip id → 连续多少轮**完整**清单没见到它（幽灵 clip 的宽限期计数）。
     pub(crate) orphan_streak: Mutex<std::collections::HashMap<String, u32>>,
     /// 最近一次几何事务的读数（诊断与状态栏）。
@@ -6791,6 +6956,20 @@ clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved
         }
     }
 
+    /// 登记一次宿主**结构性变化**：只置位，**不做**任何 O(n) 工作。
+    ///
+    /// 【为什么这是 per-item 回调唯一允许做的事】`endEditing`、`bindDocumentToExtension`、
+    /// region 分配回调都是**逐 item / 逐实例**的（REAPER 下一个 playback region 一个
+    /// 实例，一次删除风暴实测 105 组）。让它们各自做一遍文档级工作，代价就是
+    /// `O(实例数 × 文档规模)` —— 现场 5 秒内 3–6 秒的宿主线程占用。
+    ///
+    /// 【为什么它不取锁】它在宿主主线程上被同步调用，而收口要取 `transaction`
+    /// 与宿主清单；在这里等锁就是把"宿主卡住"从收口搬到登记。三次原子加 + 两次
+    /// 原子写，任何线程、任何时刻都可调用。
+    pub(crate) fn note_structure_change(&self, change: StructureChange) {
+        self.structure.note(change);
+    }
+
     /// 登记一次"内容变了"，**不做**任何 O(n) 工作。
     ///
     /// 【为什么 ARA 的 region 回调必须走这条】它们在宿主主线程上逐个到达：一次粘贴
@@ -7075,6 +7254,10 @@ clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved
             // 渲染结果。真正被频繁调用、且**不该**造成静音的是 `clear_renderers()`
             // （一次宿主编辑触发多次）—— 那一条已经改成只 `invalidate_generation()`。
             owner.snapshots.iter().for_each(|snapshot| snapshot.clear());
+            // 【产物没了，就不要再声称这一版算过】否则下一轮版本闸会认为"这一版已经
+            // 发布过"，于是在输入恢复之后仍然跳过重算 —— 用户听到的是"解除静音之后
+            // 这一段还是没有声音"。
+            owner.forget_published();
         }
     }
 
@@ -7319,26 +7502,31 @@ mod presentation_revision_tests {
         document.close();
     }
 
-    /// 【清单刷新调度】100 次请求只该产生 1 次枚举，且失败要退避而不是立刻重试。
+    /// 【结构闸】100 次登记只该产生 1 次收口，且失败要退避而不是立刻重试。
     #[test]
-    fn inventory_requests_coalesce_and_failures_back_off() {
-        let state = InventoryRefresh::default();
+    fn structure_changes_coalesce_and_failures_back_off() {
+        let state = StructureGate::default();
         // 合并窗口内：一次都不该到期。
         for _ in 0..100 {
-            state.request("model");
+            state.note(StructureChange::EditSession);
         }
         assert!(
             state.due().is_none(),
-            "合并窗口内不得枚举：批量编辑的 N 次请求只能产生一次"
+            "合并窗口内不得收口：批量编辑的 N 次登记只能产生一次"
         );
-        // 窗口过后：到期，且原因是最新一次请求。
+        // 窗口过后：到期，且读数说清这一轮合并了什么。
         std::thread::sleep(std::time::Duration::from_millis(
-            InventoryRefresh::SETTLE_MS + 10,
+            StructureGate::SETTLE_MS + 10,
         ));
-        assert_eq!(state.due(), Some("model"));
+        let request = state.due().expect("合并窗口过后必须到期");
+        assert!(!request.starved, "安静下来之后收口不该被判成饿死");
+        assert_eq!(state.last_merged(), 0, "还没开始收口，读数不该被消费");
         // single-flight：第二个调用方必须直接返回。
         let lease = state.begin().expect("第一个调用方必须拿到枚举权");
         assert!(state.begin().is_none(), "同一文档同一时刻只允许一次枚举");
+        // 【读数在 begin 时取走】100 次登记全在这一轮里。
+        assert_eq!(state.last_merged(), 100);
+        assert_eq!(state.last_reasons(), "edit:100");
         drop(lease);
         // 失败：进入退避，期间 due() 必须为 None（否则就是现场那条自激）。
         let mut lease = state.begin().expect("失败之后仍可重新取得枚举权");
@@ -7353,5 +7541,79 @@ mod presentation_revision_tests {
         lease.complete();
         assert_eq!(state.failures(), 0);
         assert!(state.due().is_none(), "成功之后不得残留待办");
+    }
+
+    /// 【饿死保护】宿主**一直**在编辑时，闸仍然必须在 `MAX_DEFER_MS` 内开一次。
+    ///
+    /// 【为什么这条是必需的】只留"合并窗口过了"一个条件的话，每一笔登记都把窗口
+    /// 推到"从现在起 SETTLE_MS"，于是持续编辑 = 永远不收口 —— 界面停在上一份清单
+    /// 直到用户松手。现场那次 5 秒的删除风暴里，105 笔回调恰好落在 48 ms 间隔上，
+    /// 窗口 60 ms 一个都等不到。
+    #[test]
+    fn the_settle_gate_fires_while_the_host_keeps_editing() {
+        let state = StructureGate::default();
+        let started = std::time::Instant::now();
+        // 每 10 ms 登记一次，持续 `MAX_DEFER_MS + 120 ms`。
+        let budget = StructureGate::MAX_DEFER_MS + 120;
+        let mut fired = Vec::new();
+        while started.elapsed().as_millis() < budget as u128 {
+            state.note(StructureChange::EditSession);
+            if let Some(request) = state.due() {
+                fired.push(request);
+                // 收口一次（模拟真正做完了一轮），继续让宿主"编辑"。
+                let mut lease = state.begin().expect("同一时刻只有一个收口者");
+                lease.complete();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            !fired.is_empty(),
+            "宿主持续编辑时必须由饿死保护逼出至少一次收口"
+        );
+        assert!(
+            fired.iter().all(|request| request.starved),
+            "持续编辑期间的收口只可能来自饿死保护：{:?}",
+            fired
+        );
+        assert!(
+            fired[0].waited_ms >= StructureGate::MAX_DEFER_MS,
+            "第一次收口必须等满 {} ms，实际 {} ms",
+            StructureGate::MAX_DEFER_MS,
+            fired[0].waited_ms
+        );
+        assert!(
+            fired.len() <= 2,
+            "一个 {} ms 的窗口里最多收口两次，实际 {} 次",
+            budget,
+            fired.len()
+        );
+    }
+
+    /// 【登记是 O(1)】登记一千笔不取任何锁、不调用宿主，也不该产生任何副作用读数。
+    #[test]
+    fn noting_a_structure_change_does_no_document_work() {
+        let document = DocumentSession::new(50_006);
+        let before = (
+            document.revision.load(Ordering::Acquire),
+            document.render_epoch.load(Ordering::Acquire),
+            document.ui_geometry_revision.load(Ordering::Acquire),
+            document.presentation_revision.load(Ordering::Acquire),
+        );
+        for _ in 0..1_000 {
+            document.note_structure_change(StructureChange::Inventory);
+        }
+        let after = (
+            document.revision.load(Ordering::Acquire),
+            document.render_epoch.load(Ordering::Acquire),
+            document.ui_geometry_revision.load(Ordering::Acquire),
+            document.presentation_revision.load(Ordering::Acquire),
+        );
+        assert_eq!(before, after, "登记不得推进任何文档代次");
+        assert_eq!(
+            document.structure.last_merged(),
+            0,
+            "登记不消费读数（那是收口的事）"
+        );
+        document.close();
     }
 }

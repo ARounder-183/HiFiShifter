@@ -273,12 +273,14 @@ impl ExtensionOwner {
                     document.scope_revision.fetch_add(1, Ordering::AcqRel);
                 }
                 self.snapshots.iter().for_each(|snapshot| snapshot.clear());
+                self.forget_published();
             }
             // 不持文档事务取得views锁，避免enqueue/worker授权反向等待。
             document.revoke_editor_views();
         } else {
             self.closed.store(true, Ordering::Release);
             self.snapshots.iter().for_each(|snapshot| snapshot.clear());
+            self.forget_published();
         }
         if !keep_host {
             let host = self.host.lock_or_recover().take();
@@ -309,6 +311,9 @@ impl ExtensionOwner {
         self.snapshots.iter().for_each(|snapshot| snapshot.clear());
         self.raw_tape.clear();
         *self.prepared.lock_or_recover() = None;
+        // `prepared` 清成 None 之后，"这一版发布过"也必须一起清 —— 两者是同一个
+        // 事实的两半（见 `forget_published`）。
+        self.forget_published();
         self.reset_restore_report();
         self.binding_report.lock_or_recover().take();
         *self.host_audio.lock_or_recover() = HostAudioStatus::default();
@@ -329,6 +334,16 @@ impl ExtensionOwner {
             self.note_restore_waiting("waiting for the new document graph");
         }
     }
+    /// 快照被**真的**撤掉了：这一版不能再算"已经发布过"。
+    ///
+    /// 【为什么必须与 `prepared` 一起清】`prepared` 回答"算的是哪一版"，本标志回答
+    /// "产物还在不在"。只清其中一个，版本闸就会得出"这一版算过了"或"这一版没算过"
+    /// 的错误结论 —— 前者让输入恢复之后永远不重算（解除静音后没有声音），后者让
+    /// 每一轮都白算一次。
+    pub(crate) fn forget_published(&self) {
+        self.published_once.store(false, Ordering::Release);
+    }
+
     /// 模型撤销时立即取消待准备作业；保持worker可供后续重新授权使用。
     pub(crate) fn cancel_preparation(&self) {
         if let Some(worker) = self.preparation() {

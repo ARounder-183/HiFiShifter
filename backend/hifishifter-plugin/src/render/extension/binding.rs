@@ -1354,7 +1354,7 @@ impl ExtensionOwner {
         self.refresh_host_transport_inner(true);
         // 【文档级清单合并窗口的尾随点】ARA 回调只登记请求，真正枚举在这里发生：
         // 一次批量粘贴的 52 次 `endEditing` 于是收敛成一次完整枚举。
-        self.service_inventory_refresh();
+        self.service_structure_settle();
     }
 
     /// 非领导者实例的心跳：只采样**本实例**的旁通事实。
@@ -1547,39 +1547,69 @@ impl ExtensionOwner {
     }
     /// GUI清单按项目change/model/scope代次刷新，不每20ms枚举所有item，也不借活动工程。
     ///
-    /// 【为什么入口有两个】调用方分两类，语义不同：
-    ///   * 写回路径与测试要求**同步**看到新几何（导入 / 分割 / 剪贴板），走
-    ///     `refresh_ui_inventory()`，忽略失败退避但仍然受 single-flight 约束；
-    ///   * 心跳与 ARA 收口走 `request_inventory_refresh()` + 下一拍的
-    ///     `service_inventory_refresh()`，由文档级合并窗口决定什么时候真的枚举。
+    /// 【为什么入口有三个】调用方分三类，语义不同：
+    ///   * **写回路径与测试**要求**同步**看到新几何（导入 / 分割 / 剪贴板 / 写回目标
+    ///     解析），走 `refresh_ui_inventory()`，忽略失败退避但仍然受 single-flight
+    ///     约束；
+    ///   * **每一个 per-item / per-instance 的宿主回调**（`endEditing`、绑定、分配）
+    ///     只走 `mark_inventory_dirty()`：登记一次，什么都不做；
+    ///   * **心跳**走 `service_structure_settle()`，由文档级合并窗口决定什么时候
+    ///     真的枚举 —— 一批变化只产生一次全量工作。
     pub(crate) fn refresh_ui_inventory(&self) {
         self.refresh_ui_inventory_inner(false);
     }
 
-    /// 登记一次"清单可能变了"。**不**枚举 —— 由文档领导者的下一拍服务。
+    /// 登记一次宿主**结构性变化**。**不**做任何工作 —— 由文档闸的下一拍收口。
     ///
-    /// 【为什么 ARA 回调必须走这条】`endEditing` / `notifyModelUpdates` 在宿主
-    /// 主线程上同步执行，而一次完整枚举是 O(owner × item) 次宿主调用。批量粘贴
-    /// 52 条时逐条枚举，就是把"一次用户动作"放大成 52 次全工程扫描。
-    pub(crate) fn request_inventory_refresh(&self, reason: &'static str) {
+    /// 【为什么 ARA 回调必须走这条】`endEditing` / `bindDocumentToExtension` /
+    /// region 分配回调都在宿主主线程上同步执行，而一次收口是 O(owner × item) 次
+    /// 宿主调用。批量粘贴 52 条时逐条收口，就是把"一次用户动作"放大成 52 次全工程扫描
+    /// —— 现场 5 秒内 105 组实例回调，宿主线程被占满 3–6 秒。
+    pub(crate) fn mark_structure_change(&self, change: crate::render::document::StructureChange) {
         if let Ok(document) = self.editor_document() {
-            document.inventory_refresh.request(reason);
+            document.note_structure_change(change);
         }
     }
 
-    /// 文档领导者每拍调用：有到期请求就做一次枚举。
-    pub(crate) fn service_inventory_refresh(&self) -> bool {
+    /// 登记"清单可能变了"（最常见的那一档）。
+    pub(crate) fn mark_inventory_dirty(&self) {
+        self.mark_structure_change(crate::render::document::StructureChange::Inventory);
+    }
+
+    /// 文档领导者每拍调用：闸到期就做**一次**收口（枚举 → 重绑 → 装配 → 读数）。
+    ///
+    /// 【为什么收口只有一个出口】收口要遍历整棵轨道树、重绑全部 region、重建整条
+    /// 时间线。它此前散在 `endEditing` / `bindDocumentToExtension` / 分配回调里各跑
+    /// 一遍，于是代价与"宿主回调了几次"成正比而不是与"变化了几次"成正比。
+    /// 现在所有登记都汇到这里，由 [`StructureGate`] 的合并窗口决定什么时候做。
+    pub(crate) fn service_structure_settle(&self) -> bool {
         let Ok(document) = self.editor_document() else {
             return false;
         };
-        let Some(reason) = document.inventory_refresh.due() else {
+        let Some(request) = document.structure.due() else {
             return false;
         };
+        let started = std::time::Instant::now();
+        let published_before = document.ui_tracks_stamp.load(Ordering::Acquire);
+        let presentation_before = document.presentation_revision.load(Ordering::Acquire);
         self.refresh_ui_inventory_inner(false);
+        document.flush_pending_assembly();
+        // 【一条读数回答"这一轮风暴合并了多少、真正重建了几次"】没有它时，
+        // "为什么卡" 与 "为什么没更新" 在日志里完全同形 —— 两者都只有一堆
+        // 逐实例的生命周期行。
         hifishifter_kernel::log_limiter::emit_limited_key(
             log::Level::Debug,
-            "ara.inventory.serviced",
-            format_args!("[ara] inventory refresh serviced (reason={reason})"),
+            "ara.settle",
+            format_args!(
+                "[settle] merged={} reasons={} waited_ms={} starved={} elapsed_ms={} published={} rebuilt={}",
+                document.structure.last_merged(),
+                document.structure.last_reasons(),
+                request.waited_ms,
+                request.starved,
+                started.elapsed().as_millis(),
+                document.ui_tracks_stamp.load(Ordering::Acquire) != published_before,
+                document.presentation_revision.load(Ordering::Acquire) != presentation_before,
+            ),
         );
         true
     }
@@ -1591,12 +1621,12 @@ impl ExtensionOwner {
         // 【single-flight】一次枚举覆盖**全部 owner 的 scope 并集**，所以同一文档
         // 同一时刻只允许一次。后到者直接复用前者的结论（而不是各自把对方的授权
         // 判据踩掉、双双判定"不完整"）。
-        let Some(mut lease) = stamp.document.inventory_refresh.begin() else {
+        let Some(mut lease) = stamp.document.structure.begin() else {
             return;
         };
         // 【退避】上一轮中途作废之后的 250 ms–2 s 里不再重试。失败 → 清采样时刻
         // → 下一拍立刻重试 是现场 185 条 `inventory.aborted` 的成因。
-        if !force && stamp.document.inventory_refresh.blocked() {
+        if !force && stamp.document.structure.blocked() {
             return;
         }
         // 【完整性：只有**真的开始枚举**才判假，成功走到末尾才置真】
@@ -1896,7 +1926,7 @@ impl ExtensionOwner {
             // 【交给调度器退避】不再"清采样时刻让下一拍立刻重试" —— 那正是自激的
             // 来源。调度器按 250 ms→2 s 退避，并且保留 `dirty`（失败不代表没有变化）。
             lease.abort();
-            let failures = stamp.document.inventory_refresh.failures();
+            let failures = stamp.document.structure.failures();
             hifishifter_kernel::log_limiter::emit_limited_key(
                 log::Level::Warn,
                 "ara.inventory.aborted",

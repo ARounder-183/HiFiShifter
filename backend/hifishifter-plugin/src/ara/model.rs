@@ -963,12 +963,12 @@ impl ModelHandle {
                 // 形态重装一次。代价是界面晚一拍（20~120 ms），而这正是
                 // `should_defer_assembly` 早就定下的取舍：宁可晚一帧，也不要占住宿主。
                 //
-                // 【为什么登记给全部 owner】`request_inventory_refresh` 只是往文档上记一次
-                // "清单可能变了"，真正的枚举由文档领导者的下一拍做一次（single-flight）。
-                // 逐个 owner 登记不会放大任何工作。
-                for owner in self.session.renderer_owners() {
-                    owner.request_inventory_refresh("model");
-                }
+                // 【为什么只登记一次】`note_structure_change` 是**文档级**的一次原子写，
+                // 真正的收口由文档闸在下一拍做一次（single-flight）。这里此前逐 owner
+                // 登记，53 个实例就是 53 次同样的原子写 —— 不放大工作量，但也没有任何
+                // 意义。收口的执行者由心跳的"文档领导者"担任，与登记者无关。
+                self.session
+                    .note_structure_change(crate::render::document::StructureChange::EditSession);
                 let transaction = session.transaction.lock_or_recover();
                 // 清单回来了 ⇒ 装配输入 B 变了 ⇒ 再装配一次。**这是 clip 变成 item 形态的
                 // 那一刻**：一个循环延伸的 item 在这里从"N 条每节一条的 region clip"
@@ -1376,6 +1376,15 @@ impl DocumentLifecycle for ModelHandle {
         // 【停滞看门狗的阶段标记】这一句是全插件最长的一段"宿主主线程被我们占住"：
         // 全量重映射 + 装配 + 发布。它必须能在挂起现场被单独点名（见 host::stall_watch）。
         crate::host::mark_progress("end_editing:remap_and_log");
+        // 【为什么模型重映射**不**交给结构闸】它是一次**模型级**收口：`region_rows`
+        // 与 `track_bindings` 的权威在模型手里，而模型只能由 ARA 线程改写
+        // （`ModelHandle` 不是 `Send`/`Sync`，见 `forced_edit_close` 的说明）。
+        // 把它推迟到闸上就意味着"等宿主下一次回调再发布" —— 而一次**孤立**的编辑
+        // 之后宿主可能很久不再回调，时间线会停在上一版（那是比卡顿糟得多的回归）。
+        //
+        // 真正被风暴放大的是**文档级**的那部分（枚举整棵轨道树、重绑全部 region、
+        // 重建整条时间线），它现在只登记、由闸收口一次（见 `remap_and_log` 末尾的
+        // `note_structure_change`）。重映射本身是 `O(region)`，与文档规模同阶。
         let now = std::time::Instant::now();
         if !self.defer_remap_if_recent(now) {
             self.publish_remap_now(now);

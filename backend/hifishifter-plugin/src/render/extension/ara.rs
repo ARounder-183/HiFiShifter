@@ -55,20 +55,25 @@ impl Drop for FlightTicket {
         self.0.prepare_inflight.store(false, Ordering::Release);
     }
 }
-/// 让一个实例只刷新**它自己**的宿主几何与清单（绝不遍历文档上的其它实例）。
+/// 让一个实例只刷新**它自己**的宿主几何，并**登记**一次清单收口（绝不自己枚举）。
 ///
-/// 【为什么必须收窄成「自己」】这一对动作的代价是**一整次宿主工程枚举**（folder 树 +
+/// 【为什么必须收窄成「自己」】这一对动作曾经是**一整次宿主工程枚举**（folder 树 +
 /// 每条后代轨道的 item × take）。让每一个实例的绑定/分配回调去遍历全部 owner，等于把这个
 /// 代价乘以实例数：第 k 个实例绑定时要枚举 k 次，插入 52 个实例总计约 1 352 次完整枚举，
 /// 而它们全部跑在宿主同步进入的 `bindDocumentToExtension` 栈上（实测插入阻塞 5.67 s）。
 ///
-/// 【为什么不是「什么都不做」】几何与清单是**本实例写回指向**的依据：它的 take FX 位置、
-/// `parent(2)` 指向哪条 take、清单里哪条 item 属于它 —— 这些必须在绑定/分配变化后的第一
-/// 拍就正确，否则用户拖一下 FX 就会写到别人的 take 上。文档级的那份清单由 20 ms 的视图
-/// 定时器负责，它本来就有节流与令牌闸。
+/// 【为什么几何仍然是**同步**的】它是**本实例写回指向**的依据：它的 take FX 位置、
+/// `parent(2)` 指向哪条 take、清单里哪条 item 属于它 —— 这些必须在绑定/分配变化后的
+/// 第一拍就正确，否则用户拖一下 FX 就会写到别人的 take 上。代价是**本实例自己的**
+/// region 数（REAPER 下一个 playback region 一个实例 ⇒ 通常是 1），与文档规模无关，
+/// 因此它满足 I-R1-1（per-instance 回调的宿主调用次数与文档规模无关）。
+///
+/// 【为什么清单只是**登记**】清单枚举是唯一一处 `O(实例 × item)` 的工作，而它在一次
+/// 结构性改动里会被调用上百次（现场 5 秒 105 次）。登记只写两个原子量，收口由文档闸
+/// 在宿主安静下来之后做一次 —— 见 [`crate::render::document::StructureGate`]。
 fn owner_refresh_self(owner: &ExtensionOwner) {
     owner.refresh_host_geometry();
-    owner.refresh_ui_inventory();
+    owner.mark_inventory_dirty();
 }
 
 /// 给本实例发一个一次性 writer 身份（详见 [`NEXT_WRITER_ID`]）。
@@ -404,6 +409,7 @@ impl ExtensionOwner {
         self.sequences.lock_or_recover().clear();
         self.document.lock_or_recover().take();
         self.snapshots.iter().for_each(|snapshot| snapshot.clear());
+        self.forget_published();
         // 【刻意不清 `bound_once`】绑定过又关闭就是真的关闭了，措辞必须保持
         // DOCUMENT_CLOSED。清掉它会让 "document closed" 静默退化成
         // ARA_NOT_BOUND（"宿主从未绑定"）—— 那是在陈述一件没发生过的事。
@@ -659,6 +665,9 @@ impl ExtensionOwner {
             assignment,
             keys,
         });
+        // 【发布成功 ⇒ 这一版真的产出了东西】见 `published_once` 的说明：它与
+        // `prepared` 成对写入、成对清理，两者一起回答"这一版算过了吗、产物还在吗"。
+        self.published_once.store(true, Ordering::Release);
         if let Some(queue) = self.preparation() {
             queue.acknowledge_idle_success();
         }
@@ -1007,12 +1016,36 @@ impl ExtensionOwner {
                 *self.last_decision.lock_or_recover() = Some(version.clone());
                 label
             };
-            let render_now = previous.as_ref() != Some(&version)
-                || !self.snapshots.iter().all(|snapshot| snapshot.is_ready());
+            // 【两个事实，两个判据】见 `published_once` 的说明：
+            //   * `published` = 这一版**算过并发布了**（版本相同 **且** 产物还在）；
+            //   * `snapshots_ready` = 两个输出率的原子指针都非空。
+            //
+            // 合成一个布尔（旧实现只有后者的否定）会让"输入被临时收回"与"内容变了"
+            // 无法区分 —— 而它们的处置相反。现在前者由 `published_once` 表达
+            // （`revoke_snapshots` 会清它），后者仍要问一次指针，因为**任一**输出率
+            // 被清空都必须重发（两个发布器共享同一份 PCM，清一个就是缺一档）。
+            let published = previous.as_ref() == Some(&version)
+                && self.published_once.load(Ordering::Acquire);
+            let snapshots_ready = self.snapshots.iter().all(|snapshot| snapshot.is_ready());
+            let render_now = !published || !snapshots_ready;
             // 【只在**结论翻转**时打一行】这条读数每次决策都跑一次（3 小时会话里被限流
             // 抑制 16 670 次，即调用 16 671 次），而它的结论在稳态下几乎恒为"跳过"。
             // 限流把 16 671 次压成 41 行，但每一次调用照样构造参数、遍历五个分量；
             // 边沿触发把"没有翻转"的那些**整个省掉**，留下的是"谁让它开始/停止渲染"。
+            // 【`since_publish` 与 `deciding` 回答的是两个不同的问题】
+            //   * `deciding` = 与**上一次决策**比，谁变了 —— 用来识别"同一版本又被决策
+            //     了一次"（`retry`）；
+            //   * `since_publish` = 与**已发布的那一版**比，谁变了 —— 这才是"为什么又
+            //     要渲染"的真答案。旧读数只有前者，于是"发布成功后的正常跳过"与
+            //     "算了一轮却什么都没发布"在日志里都写作 `retry`：现场 752 次决策里
+            //     376 次是 render，而真正发布的行远少于此，两者无法区分。
+            let since_publish = previous.as_ref().map_or("never", |published| {
+                if published == &version {
+                    "same"
+                } else {
+                    PreparedVersion::deciding_component(published, &version)
+                }
+            });
             hifishifter_kernel::log_limiter::emit_on_change(
                 log::Level::Debug,
                 "ara.render.version",
@@ -1020,13 +1053,16 @@ impl ExtensionOwner {
                 || {
                     format!(
                         "[render] version model={} edit={} epoch={} assignment={} keys={} -> {} \
-                         (deciding={deciding})",
+                         (deciding={deciding} since_publish={since_publish} \
+                         published={} snapshots_ready={})",
                         version.model,
                         version.edit,
                         version.epoch,
                         version.assignment,
                         version.keys.len(),
                         if render_now { "render" } else { "skip" },
+                        self.published_once.load(Ordering::Acquire),
+                        snapshots_ready,
                     )
                 },
             );
