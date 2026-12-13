@@ -606,6 +606,7 @@ pub(crate) struct SettleRequest {
 ///
 /// 【为什么时间戳用毫秒而不是 `Instant`】它要在 `Default` 里从零开始，而
 /// `Instant` 没有"从未"这个取值。毫秒从进程启动起算，0 天然表示"没有待办"。
+#[derive(Default)]
 pub(crate) struct StructureGate {
     /// 有变化待收口。
     dirty: std::sync::atomic::AtomicBool,
@@ -631,24 +632,6 @@ pub(crate) struct StructureGate {
     /// 上一次收口**取走**的登记数与逐原因分布（读数用；收口开始时搬过来）。
     last_merged: std::sync::atomic::AtomicU32,
     last_counts: [std::sync::atomic::AtomicU32; 4],
-}
-
-impl Default for StructureGate {
-    fn default() -> Self {
-        Self {
-            dirty: Default::default(),
-            due_at_ms: Default::default(),
-            first_at_ms: Default::default(),
-            in_flight: Default::default(),
-            retry_at_ms: Default::default(),
-            failures: Default::default(),
-            generation: Default::default(),
-            merged: Default::default(),
-            counts: Default::default(),
-            last_merged: Default::default(),
-            last_counts: Default::default(),
-        }
-    }
 }
 
 impl StructureGate {
