@@ -182,6 +182,41 @@ impl ExtensionOwner {
     pub(crate) fn restore_failed(&self) -> bool {
         self.restore_status.load(Ordering::Acquire) == RESTORE_FAILED
     }
+    /// 丢掉本实例的宿主几何缓存。
+    ///
+    /// 【为什么写回宿主之后**必须**清】`refresh_host_geometry` 的早退判据是
+    /// "缓存令牌没变 + 宿主 `GetProjectStateChangeCount` 没动"。而 fade 长度、
+    /// 方向位这类**item 级**读数不推进项目 change count —— 于是写回之后的那次刷新
+    /// 会命中早退，完成门（`HostEditReceipt`）读回的仍是**写前**那份几何，
+    /// 一直等到重试预算耗尽，报出"clip was edited in the host but its ARA geometry
+    /// has not caught up"。用户看到的则是"淡化没生效 / 自动交叉淡化没执行"。
+    pub(crate) fn invalidate_host_geometry_cache(&self) {
+        self.host_geometry.lock_or_recover().take();
+    }
+
+    /// 清掉**所有** renderer 实例的几何缓存（见 [Self::invalidate_host_geometry_cache]）。
+    ///
+    /// 【为什么不是只清自己】几何清单是**文档级**共享状态：一个实例写宿主、另一个实例
+    /// 读完成门是常态（编辑器实例与播放实例并存）。只清自己那份，等于让另一个实例
+    /// 继续用写前快照回答"宿主有没有跟上"。
+    pub(crate) fn invalidate_all_host_geometry_caches(document: &super::document::DocumentSession) {
+        for owner in document.renderer_owners() {
+            owner.invalidate_host_geometry_cache();
+        }
+    }
+
+    /// 宿主写回成功后的**唯一**收尾：清清单采样时刻、清几何缓存、推进呈现代次。
+    ///
+    /// 【为什么收敛成一个入口】此前每个写回路径各自记得清**一个**字段
+    /// （`ui_inventory_stamp` 或 `ui_inventory_sampled_at`），而真正决定"完成门能不能
+    /// 收口"的是**几何缓存**。三条路径各写一份的结果，就是三条都漏了同一件事。
+    pub(crate) fn note_host_write_completed(document: &super::document::DocumentSession) {
+        *document.ui_inventory_stamp.lock_or_recover() = None;
+        *document.ui_inventory_sampled_at.lock_or_recover() = None;
+        Self::invalidate_all_host_geometry_caches(document);
+        document.note_presentation_changed();
+    }
+
     pub(crate) fn editor_document(&self) -> Result<Arc<super::document::DocumentSession>, String> {
         if self.is_closed() {
             return Err(crate::editor::errors::FX_PROCESSOR_CLOSED.error());
@@ -271,6 +306,19 @@ impl ExtensionOwner {
     /// （以及曾经的同步临时目录清扫）可能远超 30 s IPC 超时，于是用户看到
     /// `Backend invoke failed: plugin:get_runtime_info`。探活只需要回答"会话还在不在、
     /// 形态是什么、有没有片段"，这些都能从原子读数得到。
+    ///
+    /// 【允许读什么（这条清单就是"无锁"的定义）】
+    ///   * 原子：`is_closed` / `is_bound` / `bound_once` / `mode` / `is_alive`；
+    ///   * `OnceLock::get`：捕获会话、文档上的编辑器会话（**不创建**）；
+    ///   * 会话里的**原子**读数：`clip_count`（见 `EditorSession::clip_count` 的说明，
+    ///     它由发布路径维护，不取时间线锁）；
+    ///   * 两个只包一层 `Option`/`Weak` 的短锁：`self.document`、`self.host`。它们内部
+    ///     只有 `clone` / `take` / 赋值，从不在持锁期间做任何 I/O、宿主调用或等待。
+    ///
+    /// 【绝不允许读什么】`editor.state()`、`timeline`、`render_task`、文档事务 —— 任何
+    /// 一样都会让 GUI 线程与 actor 撞上 ABBA（见 `plugin_get_apply_state` 的同一条说明）。
+    /// `render/extension/bound_tests.rs` 的两条用例（时间线被持锁时仍立刻回答、探活不创建
+    /// 会话）钉的就是这份清单。
     pub(crate) fn health_snapshot(&self) -> serde_json::Value {
         let capture = self.capture_session_if_initialized();
         let document = self
@@ -462,7 +510,7 @@ impl ExtensionOwner {
             .unwrap_or_default();
         // 【为什么措辞变了、级别也变了】此前这条是 `warn` 且说"宿主把本插件当普通插入
         // 效果器运行"，并把用户引向"请从 ARA 入口插入"。现在普通插入是**受支持**的
-        // 形态（Capture 通路，见 `docs/plans/2026-10-15-vst-capture-mode.md`）：
+        // 形态（Capture 通路）：
         // 音频从输入总线捕获、按工程时间对到插件时间轴、处理后输出。
         // 因此这不再是一条错误，而是一条**形态说明** —— 级别降到 `info`，
         // 内容改为"本实例走 Capture；想直接编辑宿主片段就从 ARA 入口插入"。
@@ -800,8 +848,12 @@ impl ExtensionOwner {
         }
         let host = self.native_host().ok_or("host extension unavailable")?;
         let authorized = || self.host_query_authorized(&stamp);
+        // 【候选集按放置位置收窄】`ui_scope` 对 take FX 只返回本实例绑定的那条 take 的
+        // item；轨道 FX 仍返回"本轨 + folder 后代 + 自己建的"。此前这里无条件扫 folder，
+        // take FX 于是可能按几何匹配绑到**同位置的兄弟 item** 上（folder 里两条轨同一
+        // 时间点各放一条很常见），后续移动/切分/淡变全部写到别的 item。
         let candidates = host
-            .ui_folder_tracks(&authorized, &stamp.0.adopted_track_ids())?
+            .ui_scope(&authorized, &stamp.0.adopted_track_ids())?
             .into_iter()
             .flat_map(|track| track.items.into_iter().map(|item| item.geometry))
             .collect::<Vec<_>>();
@@ -881,6 +933,24 @@ impl ExtensionOwner {
             &format!("ara:binding-report:{detail}"),
             format_args!("[ara] region→item binding: {detail}"),
         );
+    }
+
+    /// 本实例这一轮分配到的 region 的**播放时间区间**（`(起点, 终点)`）。
+    ///
+    /// 【为什么需要区间而不是 key】放置位置的歧义裁决问的是"这些 region 是不是都落在
+    /// `parent(2)` 那条 take 的 item 里" —— 那是一个几何问题，key 回答不了。
+    pub(super) fn assigned_region_ranges(
+        document: &super::document::DocumentSession,
+        keys: &[u64],
+    ) -> Vec<(f64, f64)> {
+        let regions = document.regions.lock_or_recover();
+        keys.iter()
+            .filter_map(|key| regions.get(key))
+            .map(|region| {
+                let start = region.start_in_playback_time;
+                (start, start + region.duration_in_playback_time)
+            })
+            .collect()
     }
 
     /// 这份读数是否**尚未报告过**；是则记下它。纯状态判定，可独立单测。
@@ -1106,6 +1176,9 @@ impl ExtensionOwner {
     /// 变成"下次再看"。所以节流只属于定时器这一个调用方。
     pub(crate) fn refresh_host_transport_tick(&self) {
         let _query_scope = super::document::HostQueryScope::nonblocking();
+        // 【旁通读数必须在枚举之前】它决定"这次编辑要不要合成"，而枚举可能正在退避；
+        // 两者同一 tick 内都要，但只有旁通是"用户刚按了一下"级别的时效。
+        self.poll_host_bypass();
         // 【T5：前台恢复的本地信号】编辑器窗口是 `WS_CHILD`，收不到 `WM_ACTIVATEAPP`；
         // 而 `resume_resync()` 的唯一调用点是 `setActive(true)`，宿主切窗口焦点时不会重发。
         // 于是"后台→前台"没有任何入口。这里用**定时器自身的间隔**补上：20 ms 的定时器
@@ -1307,6 +1380,9 @@ impl ExtensionOwner {
             }
         }
         self.refresh_ui_inventory();
+        // 清单是装配的输入之一（见 `DocumentSession::assembly_dirty`）：它一变就必须重装，
+        // 否则新出现的 item 只能以无源占位出现 —— 那正是"粘贴出来的片段一直等宿主音频"。
+        stamp.0.flush_pending_assembly();
     }
     /// GUI清单按项目change/model/scope代次刷新，不每20ms枚举所有item，也不借活动工程。
     pub(crate) fn refresh_ui_inventory(&self) {
@@ -1418,13 +1494,18 @@ impl ExtensionOwner {
                 fx_folder_depth = parent.folder_depth(&own_allowed).ok();
             }
             // 父轨已枚举过 ⇒ 它的全部后代也已经在 `tracks` 里，不必重走一遍。
-            if seen.contains(parent.inventory_guid()) {
+            // 【take FX 是例外】每个 take 实例的清单只含**自己那条 take 的 item**，
+            // 同一轨道上的两个实例共享 track GUID 而内容不同 —— 按轨跳过会让第二个
+            // 实例的片段整条不出现（见下面的按 GUID 合并）。
+            if !owner.host_placement().is_take_fx() && seen.contains(parent.inventory_guid()) {
                 continue;
             }
             // FX 挂在 folder 轨上时，folder 轨自身通常没有 item：连同后代一起枚举，
             // 否则整组在插件里"看不见"（ARA 侧没有 folder 概念，只能从宿主清单取）。
             let adopted = stamp.0.adopted_track_ids();
-            let Ok(own_tracks) = host.ui_folder_tracks(&own_allowed, &adopted) else {
+            // 【位置必须在枚举之前求值】清单作用域与能力位都按放置位置派生；
+            // 位置是"这一轮宿主对象是谁"的唯一来源，读旧值会让 take 实例去枚举整轨。
+            let Ok(own_tracks) = host.ui_scope(&own_allowed, &adopted) else {
                 continue;
             };
             for mut track in own_tracks {
@@ -1436,7 +1517,7 @@ impl ExtensionOwner {
                 // 的正序共存，构成真实的死锁窗口。
                 let timeline = stamp.0.timeline.lock_or_recover();
                 let ids = stamp.0.clip_ids.lock_or_recover();
-                item_count += track.items.len();
+
                 // 这条宿主轨能从 clip 学到的模型身份（见下面的"只学一次"）。
                 let mut learned: Option<String> = None;
                 for candidate in stamp.0.renderer_owners() {
@@ -1502,7 +1583,38 @@ impl ExtensionOwner {
                     };
                     track.id = next;
                 }
-                tracks.insert(track.guid.clone(), track);
+                // 【为什么按 GUID 合并而不是覆盖】take FX 下同一轨道可以有多个实例，
+                // 各自的清单只含自己那条 take 的 item；直接覆盖会让后一个实例把前一个
+                // 的片段顶掉。轨道 FX 下两份清单内容相同，合并是空操作。
+                match tracks.entry(track.guid.clone()) {
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        item_count += track.items.len();
+                        slot.insert(track);
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut slot) => {
+                        let existing = slot.get_mut();
+                        for item in track.items {
+                            let known = existing
+                                .items
+                                .iter_mut()
+                                .find(|known| known.geometry.item_id == item.geometry.item_id);
+                            match known {
+                                // 【同一 item 被两种实例枚举到】轨道 FX 那一份的写回目标是
+                                // active take，take FX 那一份指向实例自己绑的 take —— 后者
+                                // 更具体，保留它；反过来会把写回指到别人的 take 上。
+                                Some(slot) => {
+                                    if item.bound_take.is_some() && slot.bound_take.is_none() {
+                                        *slot = item;
+                                    }
+                                }
+                                None => {
+                                    existing.items.push(item);
+                                    item_count += 1;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         // 分类只用可核实的事实（见 `classify_host_audio`）。folder 结构读不出来时
@@ -1603,31 +1715,56 @@ impl ExtensionOwner {
             *stamp.0.ui_inventory_sampled_at.lock_or_recover() = Some(std::time::Instant::now());
             return;
         }
+        // 【令牌动了 ≠ 内容动了】令牌是**提示**（`GetProjectStateChangeCount` 会为
+        // item 选中、视图缩放、光标移动推进），枚举出的清单才是真相。此前只要令牌
+        // 变了就发布 + bump 代次 + 推进 `render_epoch` + rearm 渲染 —— REAPER 里点选
+        // 任何 item（包括与本插件无关的）都会点亮"渲染中"，空闲工程也被它搅出一轮轮
+        // 全量 mixdown（2026-11-22 现场：81 次 mixdown / 7 分钟，枚举内容逐轮相同）。
+        // 内容与已发布清单逐字相同时，这一轮只把令牌记下，渲染管线一概不动；真变了
+        // （几何、take、名称、facts 任一）才走下面的发布与失效路径。
+        if !facts_changed
+            && crate::host::reaper::inventory_content_matches(
+                &stamp.0.ui_tracks.lock_or_recover(),
+                &tracks,
+            )
+        {
+            *stamp.0.ui_inventory_stamp.lock_or_recover() = Some(token);
+            *stamp.0.ui_inventory_sampled_at.lock_or_recover() = Some(std::time::Instant::now());
+            // 枚举完整地走完了，且结论是"与已发布的完整清单一致" —— 缺席证据继续有效。
+            stamp.0.inventory_incomplete.store(false, Ordering::Release);
+            return;
+        }
         stamp
             .0
             .ui_known_tracks
             .lock_or_recover()
             .extend(tracks.values().map(|track| track.id.clone()));
         *stamp.0.ui_tracks.lock_or_recover() = tracks;
+        // 【装配输入 B 的代次】装配器用它与 region 表的代次一起判断"这一轮读到的两份
+        // 输入，与上一次尝试相比动过吗"。见 `DocumentSession::assembly_consumed`：
+        // `unbound` 非空且输入动过 ⇒ 推迟发布、下一个安全点重试（那是"粘贴 / 拖动之后
+        // 片段一直没有源"的唯一自愈路径）。
+        stamp.0.ui_tracks_stamp.fetch_add(1, Ordering::AcqRel);
         *stamp.0.ui_inventory_stamp.lock_or_recover() = Some(token);
         // 完整采集已完成：记下时刻，让"令牌不动但 take 级事实变了"这条兜底路径
         // 在下一次 `FACTS_REFRESH_INTERVAL` 到期时强制重采（见 `ui_inventory_sampled_at`）。
         *stamp.0.ui_inventory_sampled_at.lock_or_recover() = Some(std::time::Instant::now());
         stamp.0.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
-        // 【为什么这里**不**重新装配】
+        // 【为什么不在这里就地重装，而是置位】
         //
-        // clip 集合由装配器在 `remap_and_log` 收口时产出，而那一轮之前会先调一次
-        // `refresh_ui_inventory`（见 `remap_and_log`）—— 清单的最新结果因此已经在
-        // 装配输入里。在这里再装配一次有两个代价：本函数会被
-        // `host_geometries_locked` → `fade_items_locked` / `clip_for_host_item`
-        // 调到（那两处正持有 `clip_ids`，而装配要写它，`std::sync::Mutex` 不可重入），
-        // 也会被 `refresh_host_transport` 调到（那条路可能正持有 `transaction`）。
-        // 实测两个 `bound_tests` 用例因此永久挂起。
+        // 装配要写 `clip_ids`，而本函数会被 `host_geometries_locked` → `fade_items_locked` /
+        // `clip_for_host_item` 调到（那两处正持有 `clip_ids`，`std::sync::Mutex` 不可重入），
+        // 也可能被持有 `transaction` 的路径调到 —— 就地重装实测让两个 bound 用例永久挂起。
         //
-        // 清单变化本身仍然立即生效：`present_host_inventory` 会把宿主的
-        // `D_POSITION` / `D_LENGTH` 投影到既有 clip 上，`project_host_item_geometry_locked`
-        // 会让渲染读到同一份几何。只有"item 的**增删**"需要重新装配，而那在 REAPER 里
-        // 必然伴随 region 的增删 ⇒ 必然收口。
+        // 但"**不**重装"是错的：清单是装配的两份输入之一，它变了就必须重装。此前这里
+        // 依据的是"item 的增删必然伴随 region 的增删 ⇒ 必然模型收口"，而这条在 REAPER 的
+        // **复制/粘贴**上不成立：清单先看到新 item，而收口那一轮的清单刷新可能因为宿主
+        // 工程正在变化被放弃 —— 于是新 item 永远进不了装配，只能以无源占位出现（没有
+        // 波形、没有原始音高线、一直显示"正在等待宿主完成音频分配"），直到下一次重新加载。
+        //
+        // 现在：这里只置位，重装由 `flush_pending_assembly` 在**不持任何相关锁**的
+        // 定时器/收口点完成（见该函数的说明）。
+        stamp.0.note_assembly_input_changed();
         *self.host_audio.lock_or_recover() = status;
         // 用户报障时最需要的一行：宿主清单里有多少 item，其中多少被 ARA region 认领。
         // 认领不到的那些只能以无源占位出现（见方案 Task 5.1 / R4）。
@@ -1682,11 +1819,30 @@ impl ExtensionOwner {
             // 会调每个 owner 的 `prepare()`，而 `prepare()` 要投递到会话 actor。
             // 本函数可能正跑在**那条 actor 线程**上（`ensure_loaded` 的清单刷新），
             // 于是"投递并等自己"就是一次必然的自锁 —— 实测整份测试套件挂死在这里。
-            //
-            // 只推进 `render_epoch` 已经足够：`PreparedVersion` 含它，下一次
-            // 20 ms 定时器驱动的 prepare 会看到版本不匹配并重算。位置/长度这类纯几何
-            // 变化只需要"让已发布的快照失效"，不需要当场重排。
             stamp.0.note_render_geometry_changed();
+            // 【但"等下一次定时器驱动的 prepare"是一句空话】全代码库**没有**任何周期性的
+            // `prepare()`：`refresh_host_transport_tick`（20 ms 节拍）只做时钟采样 /
+            // 清单枚举 / 装配冲刷，从不调 prepare；播放实例没有视图定时器；音频线程只在
+            // `render_wanted`（Capture）与"窗口越界"（窗口渲染）时补排。于是纯几何变化
+            // 推进 epoch 之后，`PreparedVersion` 永不匹配、重排也永不被排队 —— 快照停
+            // 在旧版本，直到**碰巧**有别的编辑触发收口。真机症状正是它：把一个启用了
+            // 循环源的 item 拖长（产生循环节），波形立刻画出循环，音频却要等下一次编辑
+            // 或重载才更新。
+            //
+            // 通知的载体用编辑会话的自动渲染链（`rearm_render` →
+            // `apply_workspace_edits_with_progress` → 逐 playback owner 渲染并发布）。
+            // 它与"旁通恢复"（`sample_host_bypass` 的 `InvalidateAndRearm`）是同一条
+            // 通路，本身就带在途检查、票据复核与重试预算；这里只是置位原子 + `try_send`
+            // 一个 Wake，不做任何阻塞等待 —— 在 actor 线程上调用它也是安全的（这正是
+            // 旁通恢复路径已有的用法）。
+            if let Some(editor) = stamp.0.existing_editor_session() {
+                // 【已有一笔渲染排队时不再重复调度】`render_requested` 在途意味着那一轮
+                // 渲染的版本复核（票据含 epoch）必然按新代次重算；此刻再 rearm 是重复调度，
+                // 而且会在"宿主几何尚未回读"的窗口抢跑一次以旧几何为准的渲染。
+                if !editor.render_pending() {
+                    editor.rearm_render();
+                }
+            }
         }
     }
     /// ARA-only 后端的渲染事实来源：只登记 ARA region 自己能给出的字段。
@@ -1698,22 +1854,52 @@ impl ExtensionOwner {
         &self,
         stamp: &(Arc<super::document::DocumentSession>, u64, u64, Vec<u64>),
     ) {
-        let facts = {
+        // ARA 能给出的渲染事实只有三项（时间拉伸 / 头尾内容淡化）；方向、循环源与
+        // 声道模式是**原生扩展专属**（ARA 表达不到，见 `ara::mapping::LOST_FIELDS`）。
+        //
+        // 【为什么按 item 身份合并而不是整表替换】本文档可能有**两个**实例在写
+        // `render_facts`：REAPER 按轨道管理 ARA 实例，持有原生扩展的编辑实例每次清单
+        // 刷新都会整表重建（item GUID 键、原生字段是真值），而**没有**原生适配器的
+        // 播放实例走本函数。此前这里用 `ara-region-{key}` 键、原生字段硬编码 false
+        // 整表替换 —— 两个写者交替 ⇒ 事实在 `loops=1`（真值）与 `loops=0`（默认值）
+        // 之间逐轮翻转 ⇒ `invalidate_render_input` 每轮触发 ⇒ `prepare_job` 的版本
+        // 闸永远失配 ⇒ 一次光标移动引发一串**全量**重渲染（现场 2026-11-22 02:06:22：
+        // 0.6 s 内 4 轮 mixdown，状态栏"渲染中"随之闪现）。合并口径：ARA 字段照实
+        // 更新，读不到的原生字段**保留上一轮的值** —— 两个写者从此产出同一张表。
+        //
+        // 【为什么 ARA-only 宿主仍整表替换】没有原生写者时"上一次的值"无从谈起，
+        // region 消失也必须能删行；region 键在那种宿主上是唯一可用身份。
+        let region_facts: Vec<(String, bool, bool, bool)> = {
             let regions = stamp.0.regions.lock_or_recover();
-            crate::host::geometry::RenderFacts::from_items(regions.iter().map(|(key, region)| {
-                (
-                    format!("ara-region-{key}"),
-                    crate::host::geometry::RenderItemFacts {
-                        // 方向 / 循环 / 声道是**原生扩展专属**事实，ARA 表达不到 ⇒ 恒为安全默认。
-                        reversed: false,
-                        loop_enabled: false,
-                        channel_mode: 0,
-                        timestretch: region.is_timestretch_enabled,
-                        content_fade_head: region.has_content_based_fade_at_head,
-                        content_fade_tail: region.has_content_based_fade_at_tail,
-                    },
-                )
-            }))
+            let items = stamp.0.region_items.lock_or_recover();
+            let mapped = items
+                .iter()
+                .filter_map(|(key, item_id)| {
+                    let region = regions.get(key)?;
+                    Some((
+                        item_id.clone(),
+                        region.is_timestretch_enabled,
+                        region.has_content_based_fade_at_head,
+                        region.has_content_based_fade_at_tail,
+                    ))
+                })
+                .collect::<Vec<_>>();
+            if !mapped.is_empty() {
+                mapped
+            } else {
+                // ARA-only 宿主（没有原生清单）：region 键是唯一可用身份。
+                regions
+                    .iter()
+                    .map(|(key, region)| {
+                        (
+                            format!("ara-region-{key}"),
+                            region.is_timestretch_enabled,
+                            region.has_content_based_fade_at_head,
+                            region.has_content_based_fade_at_tail,
+                        )
+                    })
+                    .collect()
+            }
         };
         let Some(_transaction) = stamp.0.host_query_transaction() else {
             return;
@@ -1727,12 +1913,23 @@ impl ExtensionOwner {
         }
         let changed = {
             let mut previous = stamp.0.render_facts.lock_or_recover();
-            if *previous != facts {
-                *previous = facts;
-                true
-            } else {
-                false
+            let mut changed = false;
+            for (identity, timestretch, head, tail) in region_facts {
+                let entry = previous
+                    .items
+                    .entry(identity)
+                    .or_insert_with(crate::host::geometry::RenderItemFacts::default);
+                if entry.timestretch != timestretch
+                    || entry.content_fade_head != head
+                    || entry.content_fade_tail != tail
+                {
+                    entry.timestretch = timestretch;
+                    entry.content_fade_head = head;
+                    entry.content_fade_tail = tail;
+                    changed = true;
+                }
             }
+            changed
         };
         drop(_transaction);
         if changed {
@@ -1742,6 +1939,28 @@ impl ExtensionOwner {
     /// 元数据单独采集，不让每个隐藏实例重复写工程clock；宿主调用始终不持内部锁。
     pub(crate) fn refresh_host_state_for_model(&self) {
         self.refresh_host_geometry();
+        // 【收口就是"用户刚编辑完"】旁通读数必须在这一刻是最新的：否则 `prepare` 会为
+        // 一个已经被旁通的实例排队一整次神经合成，而那正是本读数要消除的浪费。
+        // 窗口关着时 UI 定时器不跑，这条路径就是唯一的采样点。
+        self.sample_host_bypass();
+        // 【挂起的装配不能只有视图定时器一个节拍】
+        //
+        // `flush_pending_assembly` 此前只有一个周期调用点：20 ms 的视图定时器
+        // （`refresh_host_transport_inner` 的末尾）。窗口关着时它**完全不跑**，于是
+        // "清单变了 ⇒ 置脏 ⇒ 下一个安全点重装"这条链在关窗状态下断了 —— 界面上看不见
+        // （窗口关着），但渲染侧同样吃这份装配结果（`workspace_timeline_locked`），
+        // 表现为"粘贴出来的片段没声音"。
+        //
+        // 模型收口是"宿主刚改完"的最强信号，而且它已经在这条路径上做几何刷新与旁通
+        // 采样 —— 补一次"把挂起的装配跑掉"不增加任何宿主调用（`flush` 自己会在没有
+        // 脏标记时立刻返回）。
+        //
+        // 【为什么不在这里补一次清单刷新】`remap_and_log` 在**同一条路径**上已经对每个
+        // owner 调了 `refresh_ui_inventory`（见那里的注释）；在这里再加一次只会把一次
+        // 完整枚举变成两次，而枚举本身有代次门，重复调用并不便宜。
+        if let Ok(document) = self.editor_document() {
+            document.flush_pending_assembly();
+        }
     }
     pub(super) fn refresh_host_geometry(&self) {
         let Ok(stamp) = self.host_query_stamp() else {
@@ -1758,6 +1977,13 @@ impl ExtensionOwner {
             return;
         }
         let authorized = || self.host_query_authorized(&stamp);
+        // 【为什么几何刷新要重新求值位置】这一轮绑定的候选集、写回目标与旁通读的链
+        // 全部取决于"我挂在哪条链上"。位置在每次绑定后重算是**必须**的（宿主复用同一
+        // 个处理器实例重开工程时也可能换位置），而这里是全部刷新路径的共同入口。
+        if let Some(host) = host.as_ref() {
+            let ranges = Self::assigned_region_ranges(&stamp.0, &stamp.3);
+            host.resolve_placement(&ranges, &authorized);
+        }
         let before = host
             .as_ref()
             .and_then(|host| host.geometry_revision(authorized).ok());
@@ -2010,5 +2236,51 @@ mod host_identity_tests {
             assert_eq!(owner.host_app_name().as_deref(), Some("Cubase"));
             assert_eq!(owner.host_app_version().as_deref(), Some("13.0"));
         }
+    }
+}
+
+#[cfg(test)]
+mod host_geometry_cache_tests {
+    use super::*;
+
+    /// **回归：写回宿主之后必须丢掉几何缓存，并推进呈现代次。**
+    ///
+    /// 【为什么这是"淡化没生效 / 自动交叉淡化没执行"的根因之一】`refresh_host_geometry`
+    /// 的早退判据是"缓存令牌没变 + 宿主 `GetProjectStateChangeCount` 没动"。而 fade
+    /// 长度、方向位这类 **item 级** 读数不推进项目 change count —— 写回之后那次刷新于是
+    /// 命中早退，完成门（`HostEditReceipt`）读回的仍是**写前**那份几何，一直等到重试
+    /// 预算耗尽，报出 "clip was edited in the host but its ARA geometry has not caught up"。
+    ///
+    /// 这条用例钉两件事：① 写回收尾真的把缓存清空了；② 它同时推进呈现代次，
+    /// 于是界面会重新投影（而不是等下一次偶发几何变化）。
+    #[test]
+    fn a_host_write_drops_the_geometry_cache_and_advances_the_presentation() {
+        let (model, owner, _id) = crate::editor::session::tests::fixture();
+        let document = model.session();
+        let host = crate::host::reaper::MockHost::new();
+        host.enable_writer();
+        host.clear_markers();
+        host.set_value("D_POSITION", 0.);
+        host.set_value("D_LENGTH", 4. / 44100.);
+        host.set_value("D_PLAYRATE", 1.);
+        unsafe {
+            owner.bind_host_adapter(host.context());
+        }
+        owner.refresh_host_transport();
+        assert!(
+            owner.host_geometry.lock_or_recover().is_some(),
+            "夹具前提：一次成功的几何刷新必须留下一份缓存，否则这条用例证明不了“清掉了”"
+        );
+        let before = document.presentation_revision.load(Ordering::Acquire);
+        ExtensionOwner::note_host_write_completed(&document);
+        assert!(
+            owner.host_geometry.lock_or_recover().is_none(),
+            "写回后必须丢掉几何缓存：否则完成门读回的是写前那份几何"
+        );
+        assert!(
+            document.presentation_revision.load(Ordering::Acquire) > before,
+            "写回后必须推进呈现代次：否则界面不会重新投影新的 fade/几何"
+        );
+        document.close();
     }
 }

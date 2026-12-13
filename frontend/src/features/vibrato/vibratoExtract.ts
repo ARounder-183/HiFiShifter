@@ -446,7 +446,13 @@ function envelopeEdgesMs(
     releaseMs: number;
 } {
     const n = envelope.length;
-    const peak = Math.max(...envelope);
+    // 包络逐帧一项，选区可达数十万帧；`Math.max(...envelope)` 会把每项作为
+    // 独立实参展开，超过引擎实参上限时直接抛 RangeError，整条"提取颤音"
+    // 命令在最后一步失败。循环求峰值既无上限风险，也免掉实参数组分配。
+    let peak = 0;
+    for (let i = 0; i < n; i += 1) {
+        if (envelope[i] > peak) peak = envelope[i];
+    }
     if (peak <= 1e-12) return { attackMs: 0, releaseMs: 0 };
     const threshold = peak * 0.9;
     let first = -1;

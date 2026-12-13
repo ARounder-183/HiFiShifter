@@ -289,6 +289,13 @@ impl HiFiGanRenderer {
             extra_curves.push(("hifigan_growl", c));
         }
 
+        // `curves_snapshot.pitch_orig` 是 **clip 本地**曲线（索引 0 ↔ clip 起点，
+        // 见 `build_clip_input_pitch_curve`）；哈希窗口是时间轴绝对秒，必须把
+        // 曲线原点声明出去，切片才能与 `clip_midi_at_time` 的本地化读取对齐。
+        // 此前按绝对索引切本地曲线，块哈希与实际读取的曲线区间错位一个
+        // clip 起点：clip 不在时间轴原点时，改音高会命中渲染旧 F0 的陈旧块。
+        let pitch_orig_origin_sec = ctx.clip_start_sec;
+
         // 【已删除的 per-segment 合成缓存查询】这里曾对整段曲线切片做一次
         // `compute_param_hash`（长 clip 数百 KB~MB 逐字节 FNV）再锁全局缓存查询
         // `(clip_id, param_hash)` —— 但全仓库从未有过任何插入方（该缓存家族
@@ -359,6 +366,7 @@ impl HiFiGanRenderer {
                 ctx.channel_index,
                 &renderer_identity,
                 &curves_snapshot,
+                pitch_orig_origin_sec,
                 extra_curves.iter().map(|(k, v)| (*k, *v)),
                 ctx.extra_params,
             )

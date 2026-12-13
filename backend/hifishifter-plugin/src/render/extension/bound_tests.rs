@@ -57,7 +57,7 @@ fn offline_empty_renderer_prepares_silence_without_a_periodic_worker() {
     owner.prepare();
     assert!(owner.preparation().is_none());
     owner
-        .prepare_offline_until(std::time::Instant::now() + std::time::Duration::from_secs(3))
+        .prepare_offline_blocking(std::time::Instant::now() + std::time::Duration::from_secs(3))
         .unwrap();
     let mut left = [9.0; 4];
     let mut right = [9.0; 4];
@@ -275,6 +275,7 @@ fn owned_fade_shape_changes_kernel_pcm_and_state_roundtrip_and_undo_clears_it() 
         input
             .render(Arc::new(std::sync::atomic::AtomicBool::new(false)))
             .unwrap()
+            .into_snapshots()
     };
     let original = render();
     let index = 5512;
@@ -1232,7 +1233,7 @@ fn cold_restores_are_merged_document_wide_before_background_jobs_start() {
         Some(0.25)
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    for (index, owner) in owners.iter().enumerate() {
+    for owner in owners.iter() {
         while owner.preparation_state().0 {
             assert!(std::time::Instant::now() < deadline);
             std::thread::yield_now();
@@ -1250,11 +1251,7 @@ fn cold_restores_are_merged_document_wide_before_background_jobs_start() {
         assert!(unsafe {
             owner.snapshots[0].copy_block(0, 44100, &mut crate::audio_abi::output_bus(&mut bus), 4)
         });
-        for (actual, expected) in left.iter().zip(if index == 0 {
-            [0.05, 0.1, 0.15, 0.2]
-        } else {
-            [0.025, 0.05, 0.075, 0.1]
-        }) {
+        for (actual, expected) in left.iter().zip([0.1, 0.2, 0.3, 0.4]) {
             assert!((*actual - expected).abs() < 1e-6);
         }
     }
@@ -1649,4 +1646,169 @@ fn a_live_document_does_not_block_rebinding_to_another_document() {
     assert_eq!(second.renderer_owners().len(), 1);
     first.close();
     second.close();
+}
+
+/// **同步发布第一份快照的前提：源 PCM 必须已经在手上。**
+///
+/// 【为什么这条是"每隔一小会儿一个静音断点"的一半】**宿主不会等我们的后台队列**：
+/// 实例建好之后 REAPER 立刻按 region 一块块渲染（实测 21 个块 ≈225 ms 里我们还没有
+/// 快照，于是逐样本写零，而宿主把那些零烘进自己的 ARA 缓存）。所以第一份快照必须在
+/// 宿主问第一块之前就发布 —— 这也意味着"什么时候可以同步发布"必须判准：源 PCM 由
+/// 宿主异步授权，素材没到时同步渲染必然 `MissingSource`，白烧掉那次机会。
+///
+/// 本用例钉的就是这个前提：没有 PCM 时不许认为"可以算了"，PCM 到手之后必须是。
+#[test]
+fn the_inline_first_snapshot_sees_the_host_pcm_and_publishes() {
+    let (model, owner, _identity) = crate::editor::session::tests::fixture();
+    let document = model.session();
+    assert!(owner.is_bound(), "夹具的实例绑定在 ARA 文档上");
+    // 夹具只塞了 `edit_sources`（内核渲染读的那一份）；直通通路读的是 `sources`。
+    document.sources.lock_or_recover().insert(
+        "ara://source".into(),
+        Arc::new(crate::render::source::SourcePcm {
+            covered: Vec::new(),
+            sample_rate: 44100,
+            planes: vec![vec![0.1, 0.2, 0.3, 0.4]],
+            version: 0,
+            _reservation: None,
+        }),
+    );
+    assert!(
+        owner.has_pending_render_sources(),
+        "PCM 到手之后必须认为可以渲染，否则第一份快照永远发不出去"
+    );
+    // 并证明这条前提确实通向"能发布"：素材在就是能算出来。
+    owner
+        .prepare_job(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )))
+        .expect("素材在手时第一份快照必须能算出并发布");
+    assert!(
+        owner.snapshots.iter().all(|snapshot| snapshot.is_ready()),
+        "算完就必须有可播的快照"
+    );
+    document.close();
+}
+
+/// **ARA 回退的渲染事实必须与原生写者同身份、同口径（合并，不许整表替换）。**
+///
+/// 现场形状（2026-11-22 02:06:22）：REAPER 按轨道管理 ARA 实例——持有原生适配器的
+/// 编辑实例整表重建 render_facts（item GUID 键、`B_LOOPSRC=true`），而**没有**原生
+/// 适配器的播放实例走 `refresh_ara_render_facts`。此前那里用 `ara-region-*` 键 +
+/// 原生字段硬编码 false 整表替换 —— 两个写者逐轮翻转 `loops=1↔0`，render_epoch 每
+/// 轮推进，`prepare_job` 的版本闸永远失配 ⇒ 一次光标移动连出 4 轮全量 mixdown
+/// （状态栏"渲染中"随清单刷新闪烁）。
+#[test]
+fn the_ara_render_fact_fallback_merges_with_native_facts_instead_of_replacing_them() {
+    use crate::host::geometry::{RenderFacts, RenderItemFacts};
+
+    let owner = ExtensionOwner::default();
+    let document = crate::render::document::DocumentSession::new(202);
+    // 原生写者的产物：item GUID 键 + 原生真值（循环源开、声道模式 2）。
+    document.render_facts.lock_or_recover().items.insert(
+        "item-A".to_string(),
+        RenderItemFacts {
+            reversed: false,
+            loop_enabled: true,
+            channel_mode: 2,
+            timestretch: false,
+            content_fade_head: false,
+            content_fade_tail: false,
+        },
+    );
+    // ARA 侧：region 1 已认领到 item-A，时间拉伸开启。
+    let identity = Box::new(0_u8);
+    let key = (&*identity as *const u8) as u64;
+    document.regions.lock_or_recover().insert(
+        key,
+        crate::ara::AraPlaybackRegion {
+            audio_source_persistent_id: "source".into(),
+            is_timestretch_enabled: true,
+            ..Default::default()
+        },
+    );
+    document
+        .region_items
+        .lock_or_recover()
+        .insert(key, "item-A".to_string());
+
+    let stamp = (
+        document.clone(),
+        document.revision.load(Ordering::Acquire),
+        document.scope_revision.load(Ordering::Acquire),
+        Vec::new(),
+    );
+    owner.refresh_ara_render_facts(&stamp);
+
+    let facts: &RenderFacts = &document.render_facts.lock_or_recover();
+    assert_eq!(
+        facts.items.len(),
+        1,
+        "不许出现 ara-region-* 的并行身份：键必须与原生写者一致"
+    );
+    let entry = facts
+        .items
+        .get("item-A")
+        .expect("item-A 必须仍在（同一身份被更新，而不是被默认表覆盖）");
+    assert!(
+        entry.loop_enabled && entry.channel_mode == 2,
+        "读不到的原生字段必须保留上一轮的真值，不许被安全默认覆盖"
+    );
+    assert!(entry.timestretch, "ARA 能给出的字段必须照实更新");
+}
+
+/// **不变量：宿主回调链上的首快照只排队，绝不等待 worker。**
+///
+/// 【为什么钉死】现场 REAPER 7.8.5 的 `AppHangB1` 就是这条：`endEditing` 里等了 2 s
+/// 的 `wait_idle_until`，Windows 判主线程"不再与窗口交互"并关掉它。上界不是零 ——
+/// 只要宿主在必须立刻返回的回调里等，它就已经在挂起的路上了。
+#[test]
+fn a_host_callback_never_asks_the_worker_to_wait() {
+    let budget = std::time::Duration::from_millis(250);
+    // 守卫外：预算照用（离线/测试这类非宿主线程可以等一个有界的时间）。
+    assert_eq!(
+        ExtensionOwner::first_snapshot_budget(Some(budget)),
+        Some(budget)
+    );
+    assert_eq!(ExtensionOwner::first_snapshot_budget(None), None);
+    {
+        let _call = crate::host::HostCallGuard::enter("test");
+        assert_eq!(
+            ExtensionOwner::first_snapshot_budget(Some(budget)),
+            None,
+            "宿主调用里必须降级成\"只排队\""
+        );
+    }
+    // 守卫退出后立刻恢复：一次宿主调用不能永久关掉这条能力。
+    assert_eq!(
+        ExtensionOwner::first_snapshot_budget(Some(budget)),
+        Some(budget)
+    );
+}
+
+/// **不变量：`prepare_renderers` 走的是"只排队"那条。**
+///
+/// 【为什么单独一条】`DocumentSession::prepare_renderers` 的主要调用者是 ARA 的
+/// `end_editing`（`remap_and_log` 的尾巴）与存档回调 —— 两者都在宿主线程上。
+/// 它一旦传预算，`first_snapshot_budget` 就只剩 `in_host_call()` 一道保险；
+/// 而宿主**自己**触发的编辑（用户在 REAPER 里拖 item）根本不经过我们的守卫。
+#[test]
+fn the_document_prepare_never_waits_for_the_worker() {
+    let (model, _owners, _ids) = crate::editor::session::tests::workspace_fixture();
+    let document = model.session();
+    let owner = Arc::new(ExtensionOwner::default());
+    owner
+        .bind_to_document(
+            document.clone(),
+            ApiGeneration::V2Final,
+            ExtensionRoles::all(),
+            ExtensionRoles::PLAYBACK_RENDERER,
+            None,
+        )
+        .unwrap();
+    // 走的是与 `end_editing` 完全相同的入口。
+    document.prepare_renderers();
+    let waits = owner.preparation().map_or(0, |queue| queue.waits());
+    assert_eq!(waits, 0, "文档收口路径不得等准备 worker");
+    document.close();
 }

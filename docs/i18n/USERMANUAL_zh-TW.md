@@ -11,13 +11,13 @@ HiFiShifter 是一款圖形化人聲編輯與合成工具。它支援多軌道�
 - Windows 版本提供的是 NSIS 安裝包版（`installer`）和可攜版壓縮包（`portable`）這兩版。對於一般使用者，直接選擇安裝包版並安裝即可。  
   如果你是 Windows 使用者，且不知道 `x86_64` 與 `arm64` 有什麼區別，請選擇 `x86_64` 版本。只有你清楚地了解 `arm64` 是什麼，並且你確實擁有一台 Windows ARM 裝置，則可以下載使用 `arm64` 版。
 
-- macOS 版本提供的是未經過簽名的三合一 `pkg` 安裝包：一次裝上 `/Applications/HiFiShifter.app`、VST3/CLAP 外掛與共享模型庫。因為暫未簽名，安裝時需要經過一個比較複雜的步驟來允許安裝。  
-  M 晶片的 macOS 使用者請安裝 `arm64` 版本。只有較老的 Intel 使用者需要安裝 `x86_64` 版本。  
-  如果按兩下 dmg 安裝後提示檔案已損毀，按以下步驟操作：
+- macOS 版本提供的是未經過簽名的三合一 `pkg` 安裝包，一個 `macos-universal` 包同時適用於 Intel 與 Apple Silicon。安裝精靈會列出要裝的東西：`獨立 App` 與 `模型庫` 必裝（App 內沒有單獨的模型下載），`VST3` 與 `CLAP` 可以只勾選你的 DAW 支援的那個。因為暫未簽名，安裝時需要經過一個比較複雜的步驟來允許安裝。  
+  裝完之後 `/Library/Application Support/HiFiShifter` 裡有一份解除安裝包（`Uninstall HiFiShifter.pkg`），也可以直接下載同版本的 `-uninstaller.pkg`；它會移除 App、外掛、模型庫與快取，專案檔、音訊檔、你的設定與自備模型不動。  
+  如果按兩下 pkg 安裝後提示檔案已損毀，按以下步驟操作：
     1. 終端機輸入 `xattr -cr /Applications/HiFiShifter.app`；
     2. 透過系統設定允許執行 `系統設定` -> `隱私權與安全性` -> 點選 `仍要打開`。
 
-- Linux 版本提供的是三合一 `.tar.gz`，內含 AppImage、VST3/CLAP 外掛、共享模型庫與 `install.sh`。解壓後執行 `./install.sh` 裝進目前使用者，或 `sudo ./install.sh --system` 裝到系統。執行前請確認系統已提供 **WebKitGTK 4.1**（見下方「關於 WebView 的說明」），它是 AppImage 唯一需要系統額外提供的大型相依套件。
+- Linux 版本依發行版提供原生安裝包：Debian/Ubuntu 用 `.deb`（`sudo apt install ./hifishifter*.deb`，或在軟體中心雙擊開啟），Fedora/RHEL 用 `.rpm`（`sudo dnf install ./hifishifter*.rpm`）。下載目錄裡是四個套件 —— `hifishifter`（本體與桌面項）、`hifishifter-models`（共享模型庫）、`hifishifter-vst3`、`hifishifter-clap`，一次全部安裝即可；外掛裝進 `/usr/lib/vst3` 與 `/usr/lib/clap`，裝完在 DAW 裡重新掃描外掛。卸載用 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型庫隨後可由 `apt autoremove` 清掉）或對應的 `dnf remove`，設定、專案與你自備的模型（`~/.local/share/HiFiShifter/models-user`）不會被刪除。沒有對應發行版的套件時用可攜包：解壓 `-portable.tar.xz` 後執行 `./install-user.sh`（`--yes` 無人值守，`--prefix=<目錄>` 改安裝位置），裝進目前使用者（`~/.local`、`~/.vst3`、`~/.clap`），`~/.local/bin/hifishifter-uninstall` 卸載；包裡的 AppImage 也可以直接執行。原生套件會宣告相依性；AppImage 與可攜包需要系統自備 **WebKitGTK 4.1**（見下方「關於 WebView 的說明」）。
 
 **關於 GPU 加速**：HiFiShifter 為各平台提供了多種 GPU 加速方案：
 
@@ -312,10 +312,12 @@ HiFiShifter 支援專案內的速度映射，允許在時間軸的不同位置�
 
 ### 音訊塊的速率與增益徽章
 
-每個音訊塊標題列的右側會直接顯示兩個徽章：`速率`（形如 `x1.5`）和 `增益`（形如 `+3.0dB`）。最常用的這兩項調整因此不必開啟任何視窗。
+每個音訊塊標題列的右側會直接顯示兩個徽章：`速率`（形如 `x1.5`）和 `增益`（形如 `+3.0 dB`）。最常用的這兩項調整因此不必開啟任何視窗。這裡的「增益」是 **Clip 增益**（REAPER 的 item 音量），與 Take 音量是兩個獨立旋鈕；波形同時反映兩者。
 
 - 雙擊徽章即可在原位置輸入數值，`Enter` 確認、`Esc` 取消，點擊音訊塊以外的區域也會自動儲存。
-- 音訊塊左上角的音量旋鈕依然可以直接上下拖動，雙擊恢復為 0 dB。
+- 音訊塊左上角的音量旋鈕依然可以直接上下拖動，雙擊恢復為 0 dB。拖動（以及軌道推子、滾輪、淡化手柄、音量自動化筆畫）期間會即時試聽新值，鬆手才寫入一次復原步；試聽不會暫停或跳轉播放。
+- 旋鈕分段錐度：0 dB 向上 48 px 到 +24.08 dB；向下 48 px 到 −60 dB，再向下 9 px 到 −150 dB，最底 1 px 是靜音（顯示 `-inf dB`）。
+- 外掛形態裡 item / Take / 軌道增益由 REAPER 施加，HFS 只顯示與寫回；宿主不提供這些讀數時旋鈕會置灰並顯示「宿主控制」。
 - 音訊塊太窄時徽章會自動隱藏；把軌道拉高或水平放大後即可重新看到。
 
 在速率徽章上按右鍵（或在音訊塊右鍵選單中選擇 `編輯播放速率...`），會開啟一個輕量浮層，適合需要按 BPM 換算或批次調整的場合：
@@ -775,7 +777,7 @@ REAPER 按**軌道**管理 ARA 外掛：它只會把外掛所在**那一條軌�
 
 ### 模型檔案與共享
 
-外掛需要 FCPE、HNSEP 與 HiFiGAN 等模型（目前合計約 200 MB）。三合一安裝程式把模型裝進平台共享庫（Windows `%ProgramData%\HiFiShifter\models\<模型版本>`；macOS `/Library/Application Support/HiFiShifter/models/<模型版本>`；Linux `$XDG_DATA_HOME/HiFiShifter/models/<模型版本>` 或 `/usr/local/share/HiFiShifter/models/<模型版本>`），獨立 App 與所有外掛讀同一份 —— 不會重複佔用這 200 MB。手動複製的純外掛包自帶一份模型，不依賴共享庫。
+外掛需要 FCPE、HNSEP 與 HiFiGAN 等模型（體積以模型清單為準）。三合一安裝程式把模型裝進平台共享庫（Windows `%ProgramData%\HiFiShifter\models\<模型版本>`；macOS `/Library/Application Support/HiFiShifter/models/<模型版本>`；Linux `$XDG_DATA_HOME/HiFiShifter/models/<模型版本>` 或 `/usr/local/share/HiFiShifter/models/<模型版本>`），獨立 App 與所有外掛讀同一份 —— 不會重複佔用這份權重。手動複製的純外掛包自帶一份模型，不依賴共享庫。
 
 - 模型版本由模型內容派生：升級後新版本落在新目錄，同版本的重複安裝會被跳過。
 - 解除安裝外掛**不會**刪除共享模型庫（獨立 App 也在用）。確實需要清理時，手動刪除對應平台的共享模型目錄。
@@ -791,11 +793,12 @@ REAPER 按**軌道**管理 ARA 外掛：它只會把外掛所在**那一條軌�
 - 當宿主開放控制能力時，`停止` 與 `播放 / 暫停` 按鈕用於控制 REAPER 的播放；播放頭以 REAPER 專案的位置為準，BPM 也由 REAPER 決定。宿主不提供播放控制時整組按鈕不出現。
 - 工具列上的 `BPM` / 拍號輸入框、節拍器按鈕與錄音按鈕在外掛裡不出現 —— 它們是宿主的權威讀數或宿主的命令，REAPER 自己的介面就在顯示與操作它們。
 - 片段上的漸變聲音由 REAPER 處理；介面裡顯示的是 HiFiShifter 自己的示意包絡。懸停提示與獨立 App 一樣只給三個量（形狀 / 長度 / 曲率），不顯示宿主的 `c=` / `S=` 讀數 —— 那對使用者沒有可採取行動的資訊。曲線不要求與 REAPER 逐點一致。
-- 速度映射在外掛裡**可用，但只編輯音階那一軸**：速度映射就是「隨時間變化的音階」的儲存，而音階是 HiFiShifter 自有的（REAPER 沒有工程調號概念）。變化點裡的 `BPM` 與拍號是宿主的權威讀數，在對話框裡顯示為唯讀；外掛也不會自動匹配宿主的速度映射（REAPER 不向 ARA 外掛提供速度 / 拍號內容，實測見 `probe/ara/README.md` 的 F-2）。音階變化點存在外掛自己的設定裡。
+- 速度映射在外掛裡**可用，但只編輯音階那一軸**：速度映射就是「隨時間變化的音階」的儲存，而音階是 HiFiShifter 自有的（REAPER 沒有工程調號概念）。變化點裡的 `BPM` 與拍號是宿主的權威讀數，在對話框裡顯示為唯讀；外掛也不會自動匹配宿主的速度映射（REAPER 不向 ARA 外掛提供速度 / 拍號內容，真機實測確認）。音階變化點存在外掛自己的設定裡。
 - 循環源（REAPER 的「循環源」開關）會被如實讀入並寫回：外掛按 REAPER 的循環語意渲染，右鍵選單裡的 `循環` / `取消循環` 可用。
 - 倒放**參與**外掛處理：讀取時依 REAPER 的方向位反向渲染；右鍵選單的 `倒放` / `取消倒放` 會**寫回 REAPER**（把 take 的來源包進一個反向 `SECTION` 並同步 `SOFFS`），一步復原即可退回。寫回只涵蓋單一 take 的音訊 item：帶拉伸標記、或來源不是 WAVE 的片段會被明確拒絕，而不是寫壞。
 - `REAPER 音高` 的兩條一次性轉換：`匯入 REAPER Take 音高` 把 Item 音高偏移（`D_PITCH`）與 Take 音高包絡複製到音高參數線，`轉換為 REAPER Take 音高包絡` 反過來把參數線寫成 Take 音高包絡（並把 Item 音高偏移歸零，讓包絡成為 REAPER 側唯一的音高來源）。兩者都是**複製**：兩側各留一份，誰也不會被疊加兩次 —— Take 音高只在外掛被旁路 / 移除時才作用於那段音訊。
 - 轉換的入口有兩處：片段右鍵的 `REAPER 音高` 子選單（對選取的片段）與**參數編輯器工具列**上的同名按鈕（對整條軌道 / 參數選取範圍內 / 全部片段）。後者是外掛裡較常用的那一個 —— 調音高時人就在參數編輯器裡；它與同一排的其他按鈕遵循同一條操作約定：**左鍵直接匯出目前軌道，右鍵選擇方向與作用範圍**。選單裡每一項都帶片段計數，執行前就能看出這一下會動多少條；`全部片段` 會自動分批執行，復原堆疊上仍然只留**一步**。沒有 Take 音高的片段、以及還沒分析完的片段會被略過並在狀態列如實回報，不會被悄悄重設。
+- `自動寫入 Take 音高`（參數編輯器工具列同一枚按鈕右鍵選單最底下一項，預設關閉）：開啟後，參數編輯器裡**每一次音高編輯**都會在停手約 0.4 秒後自動寫成對應片段的 Take 音高包絡，不需要再點一次轉換。它只在編輯**停手之後**寫一次（一次手勢 = 一次宿主寫入），線沒變時一個位元組都不碰宿主；分析還沒落地的片段、以及 take 自帶 Item 音高偏移（`D_PITCH`）的片段會被略過並在日誌裡說明 —— 後者需要手動轉換一次（那一步由你點名，才會把偏移折進包絡）。復原 / 重做同樣會觸發一次寫回，因此宿主包絡始終跟著 HiFiShifter 的音高線走。
 - 片段沒有音訊時，提示會說明**原因**：`正在等待 REAPER 完成音訊分配`（剛分割 / 裁切 / 貼上後的正常在途）、`等待 REAPER 提供音訊`（該片段拿不到音訊，例如 FX 掛在軌道組父軌上）、`由 REAPER 倒放；HiFiShifter 不處理這一條`。分割出來的片段會立刻繼承父段的音訊，不會長時間停在佔位。
 - 片段浮標只顯示名稱，不顯示檔案路徑。
 - 片段右鍵選單與獨立 App 是**同一份**：Take 子選單、聲道模式、循環、淡變形狀列都會出現；外掛裡做不到的項顯示為停用並說明原因（例如膠合、靜音偵測），而不是整項消失。
@@ -829,7 +832,7 @@ REAPER 按**軌道**管理 ARA 外掛：它只會把外掛所在**那一條軌�
 - 參數沒有生效，或重新開啟專案後不一致：保留專案副本和狀態列上的錯誤訊息，先不要覆寫專案，也不要反覆強制重新載入。
 - 出現記憶體不足的提示：表示這次沒有執行氣聲分離，`氣聲分離` 相關的效果不會被靜默忽略；可以改用更短的素材，或先關閉 `氣聲分離`。
 - 需要提交日誌或排查問題：外掛日誌與獨立 App 的日誌**放在同一個目錄**（外掛按格式與宿主分檔（`plugin-vst3-reaper.log` / `plugin-clap-reaper.log`），獨立 App 是 `hifishifter.log`，檔名不同，互不覆蓋、各自輪轉）。選單 `說明 → 開啟日誌資料夾` 會替你開啟這個資料夾；若宿主環境不允許，則顯示路徑供你複製。`說明 → 匯出診斷資訊...` 與 `選項 → 推理裝置基準測試` 屬於獨立 App，外掛裡不可用。
-- 解除安裝：裝的是安裝程式版本時，在 Windows 的「程式和功能 / 已安裝的應用程式」裡解除安裝 HiFiShifter；手動複製的版本刪除 `HiFiShifter.vst3` 資料夾即可。兩種情況下設定與共享模型庫都會保留（見[模型檔案與共享](#模型檔案與共享)）。
+- 解除安裝：Windows 在「程式和功能 / 已安裝的應用程式」裡解除安裝 HiFiShifter；macOS 執行 `/Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg`（或同版本的 `-uninstaller.pkg`）；Linux 用套件管理員卸載 —— `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型庫隨後 `sudo apt autoremove` 清掉）或對應的 `dnf remove`，可攜包裝的則執行 `~/.local/bin/hifishifter-uninstall`。這些卸載入口會移除本體、外掛、共享模型庫與快取（設定、專案與自備模型保留）；手動複製的版本刪除 `HiFiShifter.vst3` 資料夾即可（設定與共享模型庫會保留，見[模型檔案與共享](#模型檔案與共享)）。
 
 ### 從獨立 App 連線宿主
 

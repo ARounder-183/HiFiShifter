@@ -1,0 +1,402 @@
+//! `TimelineState` 的 **Take 命令层**：take 与 flat 投影的同步、倒放、声道模式、
+//! 打包（pack）与展开（explode）。
+//!
+//! 【为什么单独一个文件】Take 是"一个 clip 装多个版本"的域逻辑，与 Clip 的几何
+//! 命令（[`super::clips`]）关注点不同。方法从 `model.rs` 的巨型 `impl` 块机械
+//! 搬家而来 —— 零行为变化；类型真值仍在 [`super::model`]。
+
+use super::model::*;
+
+impl TimelineState {
+    /// 全部 Clip 统一规范化 Take：旧工程（takes 为空）由 active 投影生成
+    /// 单 Take；新工程把 active take 物化到内存投影。
+    ///
+    /// 同时执行旧 Fade 曲线字段的一次性兼容迁移（v3 / 早期开发版 v4 的
+    /// 命名曲线字符串 → REAPER 形状/曲率模型）。工程加载、剪贴板片段
+    /// 合并等所有反序列化边界都会经过这里，确保迁移不遗漏。
+    pub fn normalize_clip_takes(&mut self) {
+        for clip in &mut self.clips {
+            clip.reconcile_legacy_fade_fields();
+            clip.normalize_takes();
+        }
+    }
+
+    /// 把全部 Clip 的 active 投影写回对应 Take（运行时字段修改后的同步）。
+    pub fn sync_clip_takes_from_flat(&mut self) {
+        for clip in &mut self.clips {
+            clip.sync_take_from_flat();
+        }
+    }
+
+    /// 翻转单个 Take 的播放方向（正放 ↔ 倒放）。
+    ///
+    /// 与 [`TimelineState::patch_clip_state`] 的方向翻转同口径：按翻转前的
+    /// 消费窗口换算该 Take 的源窗口/Loop 锚点（span 用该 Take 的组合消费
+    /// 速率），使消费内容不变。**不**受“同步编辑所有 Take”影响 —— 这是
+    /// 针对单个 Take 的内容操作。
+    ///
+    /// 返回该 Take 是否为 active take（调用方据此决定是否需要重调度音频
+    /// 分析/共振峰重建 —— inactive take 的翻转不改变当前可听内容）。
+    pub fn set_clip_take_reversed(
+        &mut self,
+        clip_id: &str,
+        take_id: &str,
+        reversed: bool,
+    ) -> Result<bool, String> {
+        let clip = self
+            .clips
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+            .ok_or_else(|| format!("clip not found: {clip_id}"))?;
+        let clip_len = clip.length_sec;
+        let clip_rate = clip.clip_playback_rate;
+        let is_active = clip.active_take_id.as_deref() == Some(take_id);
+        if is_active {
+            // active take 以内存投影为消费权威：先把 flat 物化到 Take 条目，
+            // 避免条目滞后的窗口被当作翻转前的消费窗口。
+            clip.sync_take_from_flat();
+        }
+        let take = clip
+            .takes
+            .iter_mut()
+            .find(|t| t.id == take_id)
+            .ok_or_else(|| format!("take not found: {take_id}"))?;
+        if take.reversed != reversed {
+            flip_take_playback_direction(take, clip_len, clip_rate as f64);
+            take.reversed = reversed;
+        }
+        if is_active {
+            // active take 的翻转改变可听内容：物化到内存投影。
+            let take = take.clone();
+            take.apply_to_clip(clip);
+        }
+        Ok(is_active)
+    }
+
+    /// 设置 Take 的声道模式（0..=4，对齐 REAPER CHANMODE）。
+    ///
+    /// 返回该 Take 是否为 active take（active 的模式改变可听内容与渲染缓存
+    /// 语义，调用方据此决定是否重调度分析/共振峰重建）。
+    pub fn set_clip_take_channel_mode(
+        &mut self,
+        clip_id: &str,
+        take_id: &str,
+        channel_mode: i32,
+    ) -> Result<bool, String> {
+        let mode = crate::channel_mode::TakeChannelMode::from_raw(channel_mode);
+        let clip = self
+            .clips
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+            .ok_or_else(|| format!("clip not found: {clip_id}"))?;
+        let is_active = clip.active_take_id.as_deref() == Some(take_id);
+        if is_active {
+            // active take 以内存投影为消费权威：先物化，避免投影中的旧模式
+            // 在下方 apply_to_clip 时把新值覆盖回去。
+            clip.sync_take_from_flat();
+        }
+        let take = clip
+            .takes
+            .iter_mut()
+            .find(|t| t.id == take_id)
+            .ok_or_else(|| format!("take not found: {take_id}"))?;
+        take.channel_mode = mode.raw();
+        // 用户显式设置 ⇒ 盖"用户决定"封印：自动声道扫描从此永不改写这个 Take。
+        // 封印必须记下**用户选的模式**，否则它不可信、会被加载边界当作伪造档案
+        // 清掉（见 `clear_untrusted_channel_seals`）。
+        take.channel_decision = Some(crate::channel_decision::ChannelDecisionRecord::user(
+            take.channel_mode,
+        ));
+        if is_active {
+            let take = take.clone();
+            take.apply_to_clip(clip);
+        }
+        Ok(is_active)
+    }
+
+    /// 把选中的多个 Clip 聚合为一个多 Take Clip。
+    ///
+    /// - 结果 Clip 的时间范围为所有源 Clip 的最小起点～最大终点；
+    /// - 每个源 Clip 的全部 Take 都进入结果 Clip，并按源 Clip 在时间轴上的
+    ///   原始位置换算 source 窗口（正放/倒放/Loop 分别处理），使内容在
+    ///   时间轴上保持原对齐；
+    /// - 结果 Clip 放在 `clip_ids` 第一个源 Clip 的轨道上，并删除所有源 Clip。
+    pub fn pack_clips_into_takes(&mut self, clip_ids: &[String]) -> Option<String> {
+        let mut sources: Vec<Clip> = Vec::new();
+        for id in clip_ids {
+            if let Some(clip) = self.clips.iter().find(|c| c.id == *id) {
+                if !sources.iter().any(|c| c.id == clip.id) {
+                    sources.push(clip.clone());
+                }
+            }
+        }
+        if sources.len() < 2 {
+            return None;
+        }
+
+        let track_id = sources[0].track_id.clone();
+        let start = sources
+            .iter()
+            .map(|c| c.start_sec)
+            .fold(f64::INFINITY, f64::min)
+            .max(0.0);
+        let end = sources
+            .iter()
+            .map(|c| c.start_sec + c.length_sec)
+            .fold(f64::NEG_INFINITY, f64::max)
+            .max(start + 0.01);
+        let length = (end - start).max(0.01);
+
+        let mut packed_takes: Vec<ClipTake> = Vec::new();
+        for source in &mut sources {
+            source.normalize_takes();
+            // 源 Clip 在合并区间内的本地偏移（start 为全部源的最小起点，
+            // 故 delta ≥ 0）。打包后每个 Take 的内容必须仍在自己原本的
+            // 时间位置出声：
+            // - 非 Loop 正放：窗口 [ss,se) 整体前移 δ·rate —— 新起点
+            //   ss−δ·r 使内容在 t=δ 处开始播放（负起点 = 前导静音），
+            //   窗口长度保持源自身的裁剪长度，其余区段渲染静音；
+            // - 非 Loop 倒放：消费锚点是 source_end，整体后移 δ·rate；
+            // - Loop：回绕发生在整个媒体文件上，按锚点在 mod-D 域内
+            //   平移（正放减、倒放加），容器全长由回绕铺满。
+            // 注意：与 split 不同，这里**有意**不继承源 Clip 的 fade/
+            // muted/snap_offset/formant 覆盖 —— 打包产物是全新的多 Take
+            // 容器，这些 Item 级属性以第一个源之外的默认值起步。
+            let delta = (source.start_sec - start).max(0.0);
+            for take in &source.takes {
+                let source_clip_rate =
+                    if source.clip_playback_rate.is_finite() && source.clip_playback_rate > 1e-6 {
+                        source.clip_playback_rate as f64
+                    } else {
+                        1.0
+                    };
+                let take_rate = if take.playback_rate.is_finite() && take.playback_rate > 1e-6 {
+                    take.playback_rate as f64
+                } else {
+                    1.0
+                };
+                // 原 Clip 级速率并入新 Take；新 Clip 级速率归一为 1，
+                // 因此时间轴消费速率保持不变。
+                let rate = source_clip_rate * take_rate;
+                let mut packed = take.clone();
+                packed.id = new_id("take");
+                if source.takes.len() > 1 {
+                    packed.name = format!("{} · {}", source.name, packed.name);
+                } else if !source.name.is_empty() {
+                    packed.name = source.name.clone();
+                }
+                packed.playback_rate = (rate as f32).clamp(0.1, 10.0);
+                if take.loop_enabled {
+                    match clip_take_media_duration_sec(take).filter(|d| d.is_finite() && *d > 1e-9)
+                    {
+                        Some(media_total) => {
+                            let wrap = |value: f64| -> f64 {
+                                let m = value % media_total;
+                                if m < 0.0 {
+                                    m + media_total
+                                } else {
+                                    m
+                                }
+                            };
+                            if take.reversed {
+                                packed.source_end_sec = wrap(take.source_end_sec + delta * rate);
+                            } else {
+                                packed.source_start_sec =
+                                    wrap(take.source_start_sec - delta * rate);
+                            }
+                        }
+                        None => {
+                            // 媒体时长未知：退化为不回绕的相位平移（尽力而为）。
+                            if take.reversed {
+                                packed.source_end_sec = take.source_end_sec + delta * rate;
+                            } else {
+                                packed.source_start_sec = take.source_start_sec - delta * rate;
+                            }
+                        }
+                    }
+                } else if take.reversed {
+                    packed.source_end_sec = take.source_end_sec + delta * rate;
+                    packed.source_start_sec = take.source_start_sec + delta * rate;
+                } else {
+                    packed.source_start_sec = take.source_start_sec - delta * rate;
+                    packed.source_end_sec = take.source_end_sec - delta * rate;
+                }
+                if let Some(notes) = packed.midi_note_data.as_mut() {
+                    for note in notes {
+                        note.start_sec += delta;
+                        note.end_sec += delta;
+                    }
+                }
+                // 【跨 Clip 聚合必须折算 item 层】旧 take 增益与旧 Clip(item)
+                // 增益在源 Clip 上是相乘关系；新容器只有 take 一层可承载，
+                // 因此把 item 折进 take，并把新 Clip 的 item 层保持 1.0。
+                // 源 Clip 静音时把它的 take 折成 0：内容仍在，切过去是静音，
+                // 而不是“打包后突然出声”。
+                let mute_fold = if source.muted { 0.0 } else { 1.0 };
+                packed.gain =
+                    crate::gain::clamp_take_gain(packed.gain * source.item_gain() * mute_fold);
+                packed_takes.push(packed);
+            }
+        }
+        if packed_takes.is_empty() {
+            return None;
+        }
+
+        let active_take_id = Some(packed_takes[0].id.clone());
+        let packed_id = new_id("clip");
+        let name = sources[0].name.clone();
+        let color = sources[0].color.clone();
+        let mut packed = Clip {
+            loop_period_sec: None,
+            id: packed_id.clone(),
+            group_id: None,
+            track_id,
+            name,
+            start_sec: start,
+            length_sec: length,
+            color,
+            takes: packed_takes,
+            active_take_id,
+            clip_playback_rate: 1.0,
+            source_path: None,
+            source_path_relative: None,
+            duration_sec: None,
+            duration_frames: None,
+            source_sample_rate: None,
+            source_file_mtime: None,
+            source_file_size: None,
+            source_file_fingerprint: None,
+            content_id: None,
+            waveform_preview: None,
+            pitch_range: None,
+            gain: 1.0,
+            clip_gain: 1.0,
+            muted: false,
+            source_start_sec: 0.0,
+            source_end_sec: length,
+            playback_rate: 1.0,
+            reversed: false,
+            channel_mode: 0,
+            source_channels: None,
+            loop_enabled: false,
+            snap_offset_sec: 0.0,
+            fade_in_sec: 0.0,
+            fade_out_sec: 0.0,
+            fade_in_shape: 1.0,
+            fade_out_shape: 1.0,
+            fade_in_dir: 0.0,
+            fade_out_dir: 0.0,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
+            fade_in_curve: String::new(),
+            fade_out_curve: String::new(),
+            auto_fade_in_sec: 0.0,
+            auto_fade_out_sec: 0.0,
+            extra_curves: None,
+            extra_params: None,
+            formant_morph: None,
+            midi_note_data: None,
+            midi_fill_gaps: false,
+        };
+        packed.normalize_takes();
+
+        let remove: std::collections::HashSet<&str> =
+            sources.iter().map(|c| c.id.as_str()).collect();
+        self.clips.retain(|c| !remove.contains(c.id.as_str()));
+        self.ensure_project_end_sec(start + length);
+        self.clips.push(packed);
+        self.selected_clip_id = Some(packed_id.clone());
+        self.selected_track_id = Some(
+            self.clips
+                .iter()
+                .find(|c| c.id == packed_id)?
+                .track_id
+                .clone(),
+        );
+        Some(packed_id)
+    }
+
+    /// 把一个多 Take Clip 展开为多个独立 Clip（每个 Take 一个），
+    /// 保留原 Clip 的几何位置、长度与容器级属性。返回新 Clip id 列表。
+    ///
+    /// 放置采用"向下展开"：第 idx 个 Take 放到源轨道可视顺序下方第 idx 行的
+    /// 轨道上（idx=0 即源轨道本身）；下方没有现成轨道时，克隆源轨道的设置
+    /// （父轨道 / 算法 / 音量 / 颜色等）在可视顺序底部新建轨道，保证每个
+    /// Take 独占一行，而不是全部挤在源轨道上。
+    pub fn explode_clip_takes(&mut self, clip_id: &str) -> Vec<String> {
+        let Some(mut source) = self.clips.iter().find(|c| c.id == clip_id).cloned() else {
+            return Vec::new();
+        };
+        source.normalize_takes();
+        let source_track_id = source.track_id.clone();
+        let source_track = self
+            .tracks
+            .iter()
+            .find(|t| t.id == source_track_id)
+            .cloned();
+        let mut visual_ids = self.visual_track_ids();
+        let source_row = visual_ids
+            .iter()
+            .position(|id| *id == source_track_id)
+            .unwrap_or(0);
+
+        let mut created = Vec::new();
+        for (idx, take) in source.takes.iter().enumerate() {
+            // 目标行 = 源轨道下方第 idx 行；没有现成轨道则新建（克隆源轨道
+            // 设置，追加到可视顺序末尾）并重算可视行表。
+            let target_row = source_row + idx;
+            while visual_ids.len() <= target_row {
+                let Some(template) = source_track.as_ref() else {
+                    break;
+                };
+                let track = Track {
+                    id: new_id("track"),
+                    name: template.name.clone(),
+                    parent_id: template.parent_id.clone(),
+                    order: self.next_track_order,
+                    muted: template.muted,
+                    solo: template.solo,
+                    volume: template.volume,
+                    compose_enabled: template.compose_enabled,
+                    pitch_analysis_algo: template.pitch_analysis_algo.clone(),
+                    color: template.color.clone(),
+                };
+                self.next_track_order += 1;
+                self.tracks.push(track);
+                // 维持"Vec 顺序 == 显示顺序"不变式（visual_track_ids 按 Vec 序）。
+                self.normalize_track_vec();
+                visual_ids = self.visual_track_ids();
+            }
+            let Some(target_track_id) = visual_ids.get(target_row).cloned() else {
+                continue;
+            };
+
+            let mut clip = source.clone();
+            clip.id = new_id("clip");
+            clip.group_id = None;
+            clip.track_id = target_track_id;
+            if idx > 0 {
+                clip.name = if take.name.trim().is_empty() {
+                    format!("{} {}", source.name, idx + 1)
+                } else {
+                    take.name.clone()
+                };
+            }
+            clip.takes = vec![take.clone()];
+            clip.active_take_id = Some(take.id.clone());
+            clip.normalize_takes();
+            let id = clip.id.clone();
+            self.ensure_project_end_sec(clip.start_sec + clip.length_sec);
+            self.clips.push(clip);
+            created.push(id);
+        }
+        self.clips.retain(|c| c.id != clip_id);
+        if let Some(first) = created.first() {
+            self.selected_clip_id = Some(first.clone());
+            if let Some(clip) = self.clips.iter().find(|c| c.id == *first) {
+                self.selected_track_id = Some(clip.track_id.clone());
+            }
+        }
+        created
+    }
+}

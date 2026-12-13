@@ -460,8 +460,17 @@ pub struct UiSettings {
     pub secondary_time_unit: String,
     #[serde(default = "default_ruler_label_spacing_px")]
     pub ruler_label_spacing_px: u32,
+    /// 旧字段：只作为**迁移来源**保留（读盘时仍要能认出旧配置）。
     #[serde(default = "default_true")]
     pub show_playhead_time_in_track_header: bool,
+    /// 播放光标时间读数的放置位置：`auto` / `toolbar` / `statusBar` /
+    /// `trackHeader` / `hidden`。`None` = 旧配置（前端按旧布尔迁移）。
+    ///
+    /// 【为什么是 Option 而不是带默认值的字符串】"没有这个字段"与"用户选了 auto"
+    /// 是两件事：前者要按旧布尔迁移（轨道头 / 自动），后者是用户明确的决定。
+    /// 用默认值填平这个差别，会让所有老用户的读数从轨道头被悄悄挪到状态栏。
+    #[serde(default)]
+    pub playhead_time_placement: Option<String>,
     #[serde(default = "default_true")]
     pub param_editor_sync_timeline: bool,
     #[serde(default = "default_true")]
@@ -504,6 +513,22 @@ pub struct UiSettings {
     /// 只有它还能表达「每个 Clip 原本的音高」。纯展示开关，不进工程。
     #[serde(default = "default_true")]
     pub show_clip_pitch_overlay: bool,
+    /// 「自动写入 Take 音高」：插件里**每一次对音高参数的编辑**是否自动写成 REAPER 的
+    /// take 音高包络（`D_PITCH` 归零、`PITCHENV` 整块替换，与手动转换同一条命令）。
+    ///
+    /// 【为什么默认关闭】它是本仓库里唯一会在用户**没点任何东西**的情况下改写宿主工程
+    /// 数据的开关。自动化的边界只能由用户自己划：默认关、明确打开才生效；关着的时候
+    /// 一个字节都不碰宿主，也不留待办（免得打开开关的一瞬间补写历史编辑）。
+    ///
+    /// 【为什么不在这里判断宿主】字段是纯存储：只有 REAPER 能表达 take 音高
+    /// （其他宿主上 `takePitchBridge` 能力位恒假，消费方自己会短路），把宿主判断塞进
+    /// 配置层会让"这个值是什么"依赖"谁在读它"。
+    ///
+    /// 【为什么消费方读进程级副本而不是这个字段】它由会话 actor 的心跳每 100 ms 读一次，
+    /// 而 `UiSettings` 有几十个字段（含若干 `Value` 与 `Vec`）。见
+    /// [`reaper_auto_take_pitch_write`]。
+    #[serde(default)]
+    pub reaper_auto_take_pitch_write: bool,
     /// 纵轴标尺的展示单位（参数 id → `"ratio"` / `"db"`）。
     ///
     /// 只对音量 / 动态这类线性幅值倍率参数有意义（`1× = 0 dB`）：同一个值既能读成
@@ -752,6 +777,18 @@ pub struct UiSettings {
     /// 导入媒体时的声道处理策略（假立体声 → 单声道）。
     #[serde(default)]
     pub channel_import_policy: ChannelImportPolicy,
+    /// take 音高包络里**未识别帧**（辅音、气口、静音）的填充策略。
+    ///
+    /// `"zero"` | `"hold"` | `"bridge"` | `"dry"`，缺省 `"bridge"`。语义见
+    /// [`crate::pitch_bridge::UnvoicedFill`]：宿主包络是**连续控制信号**，把逐帧的
+    /// "这一帧没有音高"写成显式 0 点，等于让宿主的移调器在每个辅音处把比率从 +12
+    /// 拉到 0 再拉回 +12。
+    ///
+    /// 【为什么是字符串而不是 serde 枚举】配置是手可编辑的文本，一个拼写错误不该
+    /// 让整份设置加载失败（与 `ExportSettings` 的既有惯例一致）。解析走
+    /// `UnvoicedFill::from_name`，非法值回退 `bridge`。
+    #[serde(default = "default_unvoiced_pitch_policy")]
+    pub unvoiced_pitch_policy: String,
     /// 记事本（Notebook）设置。
     ///
     /// **后端只做透传存储**：字段语义、取值合法性与默认值都在前端收口
@@ -792,6 +829,20 @@ pub struct UiSettings {
     /// 的共享**（locale / 快捷键 / 主题 / 设备选择仍然共用）。
     #[serde(default)]
     pub dock_plugin: serde_json::Value,
+    /// 移动形态的停靠布局（与 `dock` / `dock_plugin` **同形**，三者互不干扰）。
+    ///
+    /// 【为什么需要第三个槽位】移动端不是"更小的桌面"：390×844 上文件浏览器一开就
+    /// 只剩 134px 给时间轴（实测最小可用宽度是 684px），用户必然把面板全关掉、只留
+    /// 一个标签组。那份布局放到桌面上是"只剩一个面板"，放到插件里是"6 个面板全关"，
+    /// 都不是用户想要的。三个形态各留一份，谁也不覆盖谁。
+    ///
+    /// 判据与 `dock_plugin` 完全一致：**凡是"正确取值取决于视口有多少像素"的设置
+    /// 分形态**；locale / 快捷键 / 主题 / 设备选择仍然共用。
+    ///
+    /// 同样必须在 `editor::settings::DEEP_MERGE_KEYS` 里，否则一次"只改一个行为
+    /// 开关"的部分保存会把 `layout` 子键整块抹掉。
+    #[serde(default)]
+    pub dock_mobile: serde_json::Value,
     /// 插件形态的音乐上下文。
     ///
     /// 【为什么必须存在】REAPER **没有工程调号概念**（`src-tauri/src/import/reaper_import.rs`
@@ -852,6 +903,27 @@ pub fn set_sync_edits_across_takes(enabled: bool) {
     SYNC_EDITS_ACROSS_TAKES.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 「自动写入 Take 音高」的进程级生效值（默认关闭）。
+///
+/// 与 `SYNC_EDITS_ACROSS_TAKES` / `CHANNEL_IMPORT_POLICY` 同款：由
+/// `ui_settings_apply::apply` 在加载与保存设置时同步。
+///
+/// 【为什么不能直接读 `UiSettings`】消费方是**会话 actor 的心跳**（100 ms 一轮），
+/// 每轮克隆整份设置只为读一个布尔，代价与收益完全不成比例（与
+/// `REAPER_AUTO_TAKE_PITCH` 的自动导入同一条理由）。
+pub static REAPER_AUTO_TAKE_PITCH_WRITE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 当前是否开启「自动写入 Take 音高」。
+pub fn reaper_auto_take_pitch_write() -> bool {
+    REAPER_AUTO_TAKE_PITCH_WRITE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 同步「自动写入 Take 音高」的进程级生效值。
+pub fn set_reaper_auto_take_pitch_write(enabled: bool) {
+    REAPER_AUTO_TAKE_PITCH_WRITE.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// 导入声道处理策略的进程级生效值（默认"智能转换"）。
 ///
 /// 与 `LOOP_NEW_CLIPS_DEFAULT` / `SYNC_EDITS_ACROSS_TAKES` 同款：由
@@ -880,6 +952,37 @@ pub fn set_channel_import_policy(policy: &ChannelImportPolicy) {
         .unwrap_or_else(|e| e.into_inner()) = normalized;
 }
 
+/// take 音高包络里未识别帧填充策略的进程级生效值（默认 `bridge`）。
+///
+/// 与 `CHANNEL_IMPORT_POLICY` 同款：由 `ui_settings_apply::apply` 下发，供导出边界
+/// （`pitch_editing::take_pitch_fill_policy`）读取。插件与独立 App 共用同一份
+/// `app_config.json`，因此这一个单元格同时决定两侧的导出行为 —— 不需要第二套机制。
+static UNVOICED_PITCH_POLICY: std::sync::OnceLock<
+    std::sync::RwLock<crate::pitch_bridge::UnvoicedFill>,
+> = std::sync::OnceLock::new();
+
+fn unvoiced_pitch_policy_cell() -> &'static std::sync::RwLock<crate::pitch_bridge::UnvoicedFill> {
+    UNVOICED_PITCH_POLICY
+        .get_or_init(|| std::sync::RwLock::new(crate::pitch_bridge::UnvoicedFill::default()))
+}
+
+/// 读取当前生效的未识别帧填充策略。
+pub fn unvoiced_pitch_policy() -> crate::pitch_bridge::UnvoicedFill {
+    *unvoiced_pitch_policy_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// 同步未识别帧填充策略的进程级生效值（**宽松解析**，非法值回退默认）。
+///
+/// 【为什么不做去重、不做校验失败上报】它是一次纯赋值，代价为零；而"配置里写了
+/// `dry`、导出却按 `bridge` 跑"这类不一致没有任何别的信号能暴露出来。
+pub fn set_unvoiced_pitch_policy(value: &str) {
+    *unvoiced_pitch_policy_cell()
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = crate::pitch_bridge::UnvoicedFill::from_name(value);
+}
+
 /// 测试专用：串行化所有会改写**进程级设置**的测试。
 ///
 /// 这些设置（导入声道策略、Loop 默认值、同步编辑所有 Take…）是进程级单例，
@@ -896,6 +999,19 @@ pub fn channel_policy_test_guard() -> std::sync::MutexGuard<'static, ()> {
 
 fn default_ort_ep() -> String {
     "auto".to_string()
+}
+
+/// take 音高包络未识别帧填充的缺省档位。
+///
+/// 【为什么默认 `bridge`】它是"短间隙插值 + 长可闻间隙 hold"的折中：既消掉辅音处
+/// 的比率跳变，又不在长气口里凭空造出一个谁也没画过的中间调。另外三档取决于素材
+/// 与算法，靠本配置项或 `HIFISHIFTER_TAKE_PITCH_UNVOICED` A/B，不需要重新编译。
+///
+/// 名字取自枚举本身（`as_name`）而不是手写字符串：默认值只能有一个来源。
+fn default_unvoiced_pitch_policy() -> String {
+    crate::pitch_bridge::UnvoicedFill::default()
+        .as_name()
+        .to_string()
 }
 
 /// 导出音频设置（持久化到 app_config.json）
@@ -1763,6 +1879,7 @@ impl Default for UiSettings {
             secondary_time_unit: default_secondary_time_unit(),
             ruler_label_spacing_px: default_ruler_label_spacing_px(),
             show_playhead_time_in_track_header: true,
+            playhead_time_placement: None,
             param_editor_sync_timeline: true,
             param_editor_timeline_click_select_track: true,
             pitch_snap: false,
@@ -1778,6 +1895,8 @@ impl Default for UiSettings {
             show_clipboard_preview: true,
             show_param_value_popup: true,
             show_clip_pitch_overlay: true,
+            // 自动改写用户数据的功能默认关（见字段说明）。
+            reaper_auto_take_pitch_write: false,
             param_axis_units: std::collections::HashMap::new(),
             param_axis_directions: std::collections::HashMap::new(),
             last_project_save_format: default_project_save_format(),
@@ -1839,9 +1958,11 @@ impl Default for UiSettings {
             sync_edits_across_takes: true,
             render_cache: RenderCacheSettings::default(),
             channel_import_policy: ChannelImportPolicy::default(),
+            unvoiced_pitch_policy: default_unvoiced_pitch_policy(),
             notebook: serde_json::Value::Null,
             dock: serde_json::Value::Null,
             dock_plugin: serde_json::Value::Null,
+            dock_mobile: serde_json::Value::Null,
             plugin_musical_context: PluginMusicalContext::default(),
             pen_input: serde_json::Value::Null,
         }
@@ -1890,6 +2011,7 @@ impl UiSettings {
             self.split_transition_overlap_crossfade = default_split_transition_overlap_crossfade();
         }
         self.normalize_time_display();
+        self.normalize_playhead_time_placement();
         self.timeline_snap.normalize();
         self.normalize_ripple_mode();
         self.normalize_auto_scroll_mode();
@@ -1929,6 +2051,22 @@ impl UiSettings {
     pub fn normalize_auto_scroll_mode(&mut self) {
         if !["scroll", "page"].contains(&self.auto_scroll_mode.as_str()) {
             self.auto_scroll_mode = default_auto_scroll_mode();
+        }
+    }
+
+    /// 规范化播放光标时间读数的放置位置。
+    ///
+    /// 【为什么非法值置 None 而不是默认值】`None` 是"没有这一项"，前端据此走**旧布尔
+    /// 迁移**；把非法值改写成 `"auto"` 会让一份手改坏的配置把老用户的读数从轨道头
+    /// 挪到状态栏 —— 脏数据不该改变用户的既有选择。
+    pub fn normalize_playhead_time_placement(&mut self) {
+        const VALID: [&str; 5] = ["auto", "toolbar", "statusBar", "trackHeader", "hidden"];
+        if self
+            .playhead_time_placement
+            .as_deref()
+            .is_some_and(|value| !VALID.contains(&value))
+        {
+            self.playhead_time_placement = None;
         }
     }
 
@@ -2244,6 +2382,51 @@ mod tests {
         }
     }
 
+    /// 未识别帧填充策略：缺省 `bridge`、宽松解析、`set` 之后 `get` 立刻反映。
+    #[test]
+    fn unvoiced_pitch_policy_defaults_and_parses_loosely() {
+        let _guard = super::channel_policy_test_guard();
+        let original = super::unvoiced_pitch_policy();
+        assert_eq!(
+            super::default_unvoiced_pitch_policy(),
+            "bridge",
+            "缺省档位必须是 bridge（唯一被论证过的折中）"
+        );
+        for (text, expected) in [
+            ("zero", crate::pitch_bridge::UnvoicedFill::Zero),
+            ("HOLD", crate::pitch_bridge::UnvoicedFill::Hold),
+            (" dry ", crate::pitch_bridge::UnvoicedFill::Dry),
+            ("bridge", crate::pitch_bridge::UnvoicedFill::Bridge),
+            // 手改配置写错一个字母不该让整份设置加载失败，也不该静默换到别的档。
+            ("brodge", crate::pitch_bridge::UnvoicedFill::Bridge),
+            ("", crate::pitch_bridge::UnvoicedFill::Bridge),
+        ] {
+            super::set_unvoiced_pitch_policy(text);
+            assert_eq!(
+                super::unvoiced_pitch_policy(),
+                expected,
+                "配置值 {text:?} 解析错"
+            );
+        }
+        super::set_unvoiced_pitch_policy(original.as_name());
+    }
+
+    /// 旧配置（没有这个键）必须落到 `bridge`，而不是空串或 `zero`。
+    ///
+    /// 【为什么这条比看起来重要】`zero` 是"今天的行为"，把它当缺省会让升级后的
+    /// 用户一个字节的变化都看不到 —— 功能等于没上线；而空串会让 `from_name` 之外
+    /// 的所有读取点拿到一个不存在的档位。
+    #[test]
+    fn a_config_without_the_unvoiced_policy_key_defaults_to_bridge() {
+        let settings: super::UiSettings = serde_json::from_str("{}").expect("deserialize");
+        assert_eq!(settings.unvoiced_pitch_policy, "bridge");
+        assert_eq!(
+            settings.unvoiced_pitch_policy,
+            super::UiSettings::default().unvoiced_pitch_policy,
+            "serde 缺省与 Default 必须一致"
+        );
+    }
+
     #[test]
     fn process_level_policy_round_trips_and_normalizes() {
         let _guard = super::channel_policy_test_guard();
@@ -2347,6 +2530,38 @@ mod tests {
         assert_eq!(migrate("exponential"), "lateSlight");
         assert_eq!(migrate("logarithmic"), "convexSlight");
         assert_eq!(migrate("bogus"), "keep");
+    }
+
+    /// **放置策略的脏值必须回到"没有这一项"，而不是被改写成默认值。**
+    ///
+    /// 【为什么这条重要】`None` 是"旧配置"，前端据此按旧布尔迁移（轨道头 / 自动）；
+    /// 把非法值改写成 `"auto"` 会让一份手改坏的配置把老用户的读数从轨道头悄悄挪到
+    /// 状态栏 —— 脏数据不该改变用户的既有选择。
+    #[test]
+    fn ui_settings_rejects_an_unknown_playhead_time_placement() {
+        let legacy: UiSettings =
+            serde_json::from_value(serde_json::json!({ "autoCrossfade": true }))
+                .expect("旧配置必须能读");
+        assert_eq!(
+            legacy.playhead_time_placement, None,
+            "缺字段必须读成 None（= 交给前端按旧布尔迁移）"
+        );
+
+        let mut bogus = UiSettings {
+            playhead_time_placement: Some("somewhere".to_string()),
+            ..UiSettings::default()
+        };
+        bogus.normalize_split_transition();
+        assert_eq!(bogus.playhead_time_placement, None, "非法值必须置 None");
+
+        for valid in ["auto", "toolbar", "statusBar", "trackHeader", "hidden"] {
+            let mut settings = UiSettings {
+                playhead_time_placement: Some(valid.to_string()),
+                ..UiSettings::default()
+            };
+            settings.normalize_split_transition();
+            assert_eq!(settings.playhead_time_placement.as_deref(), Some(valid));
+        }
     }
 
     #[test]

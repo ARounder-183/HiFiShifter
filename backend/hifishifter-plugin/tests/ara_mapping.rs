@@ -250,8 +250,13 @@ fn explicit_region_sequence_index_wins_over_count_partition() {
     .expect("document parses");
     let timeline = ara_document_to_timeline(&doc).expect("mapping must succeed");
     assert_eq!(timeline.clips.len(), 2);
+    // 按数量切分会把第 1 条 region 归到 "first"；显式归属边必须让两条都落在
+    // "second" 的轨道上。轨道行按 **id** 断言而不是按位置：第一条序列没有携带任何
+    // region，零 region 的序列不产出轨道行（见 mapping.rs 的 regions_per_sequence
+    // 判据），所以这里只有一条轨 —— 若映射退回数量切分，clip 会落到 "ara-track-0"。
+    assert_eq!(timeline.tracks.len(), 1);
     for clip in &timeline.clips {
-        assert_eq!(clip.track_id, timeline.tracks[1].id);
+        assert_eq!(clip.track_id, "ara-track-1");
     }
 }
 

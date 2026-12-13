@@ -210,6 +210,7 @@ export const enUS = {
     export_dialog_browse: "Browse",
     export_dialog_example_path: "Example output path: {path}",
     export_dialog_open_folder: "Open Folder",
+    export_dialog_save_to_location: "Save to...",
     export_dialog_name_pattern: "Track Name Pattern",
     export_pattern_placeholders: "Placeholders:",
     import_files_selected: "{count} file selected|{count} files selected",
@@ -352,6 +353,9 @@ export const enUS = {
 
     panel_editor: "Editor",
     panel_unavailable: "Panel unavailable",
+    panel_render_failed: "Panel failed to render",
+    error_boundary_copy_details: "Copy details",
+    error_boundary_reload: "Reload",
     detached_shortcut_unavailable: "This shortcut is not available in a detached window",
     panel_timeline: "Timeline",
     panel_io: "I/O",
@@ -369,7 +373,7 @@ export const enUS = {
     dock_expand: "Expand",
     dock_collapse: "Collapse to a tab strip",
     dock_rename_tab: "Rename...",
-    dock_drag_rearrange: "Drag to rearrange",
+    dock_drag_float: "Drag to float",
     dock_dock_hint: "Hold {modifier} to dock",
     dock_dock_hint_always: "Drop on a target to dock",
     dock_hint_dock: "Dock here",
@@ -722,10 +726,12 @@ export const enUS = {
     status_export_done: "Export completed",
     status_export_failed: "Export failed",
     status_export_separated_done: "Separated export completed",
+    status_export_separated_summary: "Separated export completed — {path} ({n} tracks)",
     status_export_separated_failed: "Separated export failed",
     status_clipboard_copy_failed: "Copy failed: cannot access the system clipboard.",
     status_clipboard_cut_failed: "Cut failed: cannot access the system clipboard.",
     status_playing_original: "Playing original",
+    status_playback_requested: "Playback requested",
     status_play_original_failed: "Play original failed",
     status_stopping_audio: "Stopping audio...",
     status_audio_stopped: "Audio stopped",
@@ -734,11 +740,19 @@ export const enUS = {
     status_dropped_audio_imported: "Dropped audio imported",
     status_clips_duplicated: "Clips duplicated",
     status_clip_edit_rejected: "Clip edit rejected",
+    status_track_edit_rejected: "Track edit rejected",
     status_import_done: "Import done",
+    status_import_waiting_host: "Waiting for the host to hand over audio",
+    status_import_audio_stalled:
+        "The host created the item but never handed over its audio; redo the edit in the host or undo the import",
     status_import_failed: "Import failed",
     status_project_imported: "Project imported",
     status_vocalshifter_project_imported: "VocalShifter project imported",
     status_reaper_project_imported: "REAPER project imported",
+    status_import_project_failed: "Import project failed",
+    status_import_vocalshifter_failed: "Import VocalShifter failed",
+    status_import_reaper_failed: "Import REAPER failed",
+    status_request_failed: "Request failed",
     status_pasted_vocalshifter_clipboard: "Pasted VocalShifter clipboard data",
     status_pasted_reaper_clipboard: "Pasted REAPER clipboard data",
     status_timeline_clipboard_pasted: "Timeline clipboard pasted",
@@ -802,6 +816,7 @@ export const enUS = {
 
     menu_open_log_folder: "Open Log Folder",
     menu_export_diagnostics: "Export Diagnostics...",
+    export_diagnostics_dialog_title: "Export Diagnostics",
     menu_open_log_folder_failed: "Could not open the log folder",
     menu_open_log_folder_copy_path: "Copy path",
     menu_open_log_folder_copied: "Copied to clipboard",
@@ -946,6 +961,9 @@ export const enUS = {
     status_param_block_write_failed: "Failed to write parameter blocks",
     status_param_block_not_ready:
         "The parameter block layer is not ready yet. Please try again shortly.",
+    status_param_block_conflict_curve_changed:
+        "Conflict: parameter curve changed during block read",
+    status_param_block_edit_set_not_loaded: "Parameter block edit set is not loaded",
     kb_param_block_split: "Split Parameter Block",
     kb_param_block_delete: "Delete parameter block",
     kb_param_block_group: "Group parameter blocks",
@@ -987,6 +1005,9 @@ export const enUS = {
     fb_searching: "Searching...",
     fb_loading: "Loading...",
     fb_error: "Error loading directory",
+    fb_error_load_directory: "Failed to load directory",
+    fb_error_search_failed: "Search failed",
+    fb_error_unknown: "Unknown error",
 
     ctx_selected_n: "{n} selected",
     ctx_delete_all: "Delete All",
@@ -1003,6 +1024,7 @@ export const enUS = {
     ctx_replace_midi: "Replace MIDI",
     ctx_replace_midi_all: "Replace MIDI All",
     ctx_split_at_playhead: "Split at Playhead",
+    ctx_split_here: "Split Here",
     ctx_silence_detection: "Silence Detection...",
     silence_method: "Detection",
     silence_method_rms: "RMS (energy)",
@@ -1120,8 +1142,9 @@ export const enUS = {
     fade_info_side_type_label: "{side} {type}",
     common_length: "Length",
 
-    gain_value_tooltip: "Gain: {gain} dB",
-    gain_value_tooltip_drag: "Gain: {gain} dB ({delta} dB)",
+    gain_value_tooltip: "Gain: {gain}",
+    gain_value_tooltip_drag: "Gain: {gain} ({delta})",
+    gain_host_controlled: "Host controls this gain",
     clip_pitch_drag_tooltip: "Pitch offset: {delta} ct",
     track_change_color: "Change track color",
     track_clone: "Clone Track",
@@ -1286,6 +1309,7 @@ export const enUS = {
     kb_modifier_copy_drag: "Copy Drag (hold while dragging clip body)",
     kb_modifier_crossfade_grip: "Crossfade Reverse Mode (hold while dragging crossfade grip)",
     kb_modifier_fade_curvature: "Fade Curvature (hold while dragging fade envelope / crossfade)",
+    fade_axis_s: "S axis",
     fade_menu_curvature_hint: "Curvature (hold {keys} and drag the envelope)",
     kb_modifier_fade_shape_cycle: "Cycle Fade Shape (hold while clicking fade envelope)",
     kb_modifier_horizontal_zoom:
@@ -1517,7 +1541,13 @@ export const enUS = {
     kernel_unavailable_diagnostics: "Copy diagnostics",
     kernel_unavailable_copied: "Copied",
     ruler_label_spacing: "Label Spacing",
-    show_playhead_time_in_track_header: "Show playhead time in track header",
+    playhead_time_readout: "Playhead time",
+    playhead_time_placement: "Playhead time position",
+    playhead_time_placement_auto: "Automatic",
+    playhead_time_placement_toolbar: "Toolbar",
+    playhead_time_placement_status_bar: "Status bar",
+    playhead_time_placement_track_header: "Track header",
+    playhead_time_placement_hidden: "Hidden",
     copy_playhead_time: "Copy Playhead Time",
     sync_timeline_view: "Sync Timeline View",
     sync_timeline_view_tooltip:
@@ -1981,6 +2011,7 @@ export const enUS = {
     status_fake_stereo_scan_rejected: "Fake-stereo scan rejected",
     status_fake_stereo_scan_foldable: "Fake-stereo: {m}/{n} foldable",
     status_fake_stereo_scan_folded: "Fake-stereo: {m}/{n} folded",
+    status_fake_stereo_scan_unreadable: ", 1 unreadable|, {count} unreadable",
     status_channel_scan_folded:
         "Folded {count} clip to mono automatically|Folded {count} clips to mono automatically",
     status_channel_scan_pending:
@@ -2333,6 +2364,7 @@ export const enUS = {
     plugin_apply_analyzing_hint:
         "This step runs with the length of the material; seconds to minutes. The raw take plays meanwhile.",
     plugin_apply_rendering: "Synthesising...",
+    plugin_apply_bypassed: "Bypassed · not rendering",
     plugin_render_background_hint:
         "A new version is rendering in the background; you are still hearing the previous one.",
     plugin_daw_controlled_reason:
@@ -2343,6 +2375,37 @@ export const enUS = {
     cap_reason_plugin_only: "Only available in the plug-in",
     cap_reason_piano_roll_only: "Only applies to the parameter editor",
     cap_reason_not_in_plugin: "Not available in the plug-in",
+    // ── 形态能力（surface capabilities）─────────────────────────────
+    // 移动端与桌面端的差异不是"功能少一点"，而是**输入通道不同**：没有悬停、
+    // 没有滚轮、没有右键。界面必须说清"为什么这里没有这个入口"，否则用户看到的
+    // 只是"这个按钮不见了"。
+    surface_reason_touch_input: "Touch input has no such channel",
+    surface_reason_no_path_access: "Apps cannot browse arbitrary folders on this platform",
+    surface_reason_not_on_this_surface: "Not available on this platform",
+    // 移动端抽屉的分段标题。桌面用菜单栏（文件/编辑/视图…），移动端没有菜单栏，
+    // 但分组的**语义**要一致，否则同一批功能在两个形态里归到了不同的类。
+    mobile_section_playback: "Playback",
+    mobile_section_mode: "Mode",
+    mobile_section_clip: "Clips",
+    mobile_section_param_block: "Parameter blocks",
+    mobile_section_project: "Project",
+    mobile_section_param_editor: "Parameter editor",
+    mobile_section_piano_roll: "Piano roll",
+    mobile_project_library: "Project Library",
+    mobile_project_import: "Import from device...",
+    mobile_project_loading: "Loading...",
+    mobile_project_empty: "No projects yet. Save one to see it here.",
+    log_file_disabled_hint:
+        "Log verbosity is set to None, so no log file is being written. Set Help → Log verbosity to Low or higher, then restart the app.",
+    mobile_menu_title: "Menu",
+    mobile_toolbar_title: "Toolbar",
+    mobile_actions_title: "Actions",
+    mobile_windows_section: "Windows",
+    mobile_window_shown: "Shown",
+    mobile_window_hidden: "Closed",
+    mobile_window_close_current: "Close Current Window",
+    mobile_search_placeholder: "Search actions...",
+    mobile_search_empty: "No matching action",
     // ── 片段菜单：REAPER take 音高互转 ─────────────────────────────
     ctx_host_pitch: "REAPER Pitch",
     ctx_host_pitch_import: "Import REAPER Take Pitch",
@@ -2357,6 +2420,7 @@ export const enUS = {
     pitch_bridge_scope_selection: "In selection",
     pitch_bridge_scope_all: "All clips",
     pitch_bridge_scope_item: "{scope} ({count})",
+    pitch_bridge_auto_write: "Auto-write take pitch",
     pitch_bridge_tooltip_export_track: "Take pitch bridge: Export current track",
     pitch_bridge_nothing_converted: "Nothing to convert",
     pitch_bridge_skipped_clips: "{count} clip skipped|{count} clips skipped",
@@ -2420,8 +2484,7 @@ export const enUS = {
     installer_uninstall_options_top:
         "Also remove the data below. Your settings and unsaved work are always kept.",
     installer_uninstall_opt_models: "Remove the shared model library",
-    installer_uninstall_opt_models_desc:
-        "Frees about 150 MB. Shared by every HiFiShifter installation.",
+    installer_uninstall_opt_models_desc: "Shared by every HiFiShifter installation.",
     installer_uninstall_opt_cache: "Remove caches and logs",
     installer_uninstall_opt_cache_desc:
         "Waveform/render caches, logs, WebView data and temporary files.",
@@ -2434,4 +2497,39 @@ export const enUS = {
     installer_reinstall_uninstalling: "Uninstalling the previous version...",
     installer_reinstall_failed:
         "Could not uninstall the previous version. Uninstall it manually and try again.",
+    // ── 安装器（macOS pkg） ─────────────────────────────────────────────────
+    //
+    // 【为什么这些文案也在词表里】macOS 的 Distribution 只有两条本地化通道：'.lproj'
+    // 下的 welcome/readme/conclusion HTML，以及 'Localizable.strings'（choice 的
+    // title/description 是**本地化键**）。两条通道都由
+    // scripts/release/build-macos-pkg.mjs 从这一组条目生成 —— 与 NSIS 共用同一份五语
+    // 词表，因此"新增一种语言"只改词典一处，漏译则在打包时直接失败。
+    //
+    // 正文用 \n 分段：welcome / conclusion 的每行渲染成一个段落，readme 的每行渲染成
+    // 一条列表项。这样译文不需要写 HTML，也就不会有人把标签写错。
+
+    installer_macos_welcome_title: "Welcome to HiFiShifter",
+    installer_macos_welcome_body:
+        "This installer puts the HiFiShifter app, its VST3 and CLAP plug-ins, and the shared model library on this Mac.\nQuit HiFiShifter and every DAW that has loaded the plug-ins before you continue.\nThe model library is installed once and shared by the app and all plug-ins. It is required: the app has no separate model download.\nThe NSF-HiFiGAN weights are CC BY-NC-SA 4.0, non-commercial use only; see LICENSE.",
+    installer_macos_readme_title: "What gets installed",
+    installer_macos_readme_body:
+        "/Applications/HiFiShifter.app - the standalone editor.\n/Library/Application Support/HiFiShifter - the shared model library, LICENSE and third-party licenses.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 - the VST3 plug-in (ARA + Capture).\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap - the CLAP plug-in (ARA + Capture).\nRestart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nTo remove all of it later, open /Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg.",
+    installer_macos_conclusion_title: "HiFiShifter is installed",
+    installer_macos_conclusion_body:
+        "Restart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nThe app is in /Applications. To uninstall later, open Uninstall HiFiShifter.pkg in /Library/Application Support/HiFiShifter.",
+    installer_macos_desc_vst3:
+        "VST3 plug-in (ARA + Capture). Installed into /Library/Audio/Plug-Ins/VST3.",
+    installer_macos_desc_clap:
+        "CLAP plug-in (ARA + Capture). Installed into /Library/Audio/Plug-Ins/CLAP.",
+    installer_macos_desc_models_required:
+        "Required: the app and every plug-in read this one copy, and there is no separate model download.",
+    installer_macos_uninstall_welcome_title: "Uninstall HiFiShifter",
+    installer_macos_uninstall_welcome_body:
+        "This removes the app, the VST3 and CLAP plug-ins, the shared model library, and the caches and logs this Mac has.\nQuit HiFiShifter and every DAW that has loaded the plug-ins before you continue.\nYour projects (.hshp/.hsp), your audio files, your settings and any model files you added yourself are kept.",
+    installer_macos_uninstall_readme_title: "What gets removed",
+    installer_macos_uninstall_readme_body:
+        "/Applications/HiFiShifter.app\n/Library/Application Support/HiFiShifter - model library, LICENSE, licenses and the uninstaller copy.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter, ~/Library/Logs/HiFiShifter, the WebView data and the saved window state.\nLeftovers from older layouts, and the installer's receipts.",
+    installer_macos_uninstall_conclusion_title: "HiFiShifter has been removed",
+    installer_macos_uninstall_conclusion_body:
+        "Restart your DAW so it drops HiFiShifter from its plug-in list.\nYour settings, plug-in notes and any model files you added yourself stay in ~/Library/Application Support/HiFiShifter; delete that folder too if you want them gone.",
 } as const;

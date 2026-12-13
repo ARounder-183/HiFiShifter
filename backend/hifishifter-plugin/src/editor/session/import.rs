@@ -1,0 +1,932 @@
+//! `EditorSession` 的 **装载/导入域命令**：文档装配（`ensure_loaded`）、capture
+//! 时间线装载、素材路径物化、ID 重写、宿主事实投影、导入就绪播报。
+//!
+//! 【为什么单独一个文件】装载是"宿主模型 → TimelineState"的单向累积路径
+//! （判据见 `docs/host-extension-boundary.md`）。方法自 `session.rs` 的巨型
+//! `impl` 块机械搬家而来 —— 会话语义不动。
+
+use super::*;
+impl EditorSession {
+    /// 把文档（宿主 id 空间）的根参数装进本会话（UI id 空间）的时间线。
+    ///
+    /// 【为什么必须映射而不是整份替换】文档的根键是 `track`，本会话的是
+    /// `{namespace}track`（见 `rewrite_ids`）。直接赋值会让根凭空消失：分析轮次
+    /// 找不到它、`pitch_orig_key` 永远是 None，界面停在"在分析"。
+    pub(super) fn install_document_params(
+        &self,
+        timeline: &mut TimelineState,
+        params: &std::collections::BTreeMap<String, TrackParamsState>,
+    ) {
+        let live = timeline
+            .tracks
+            .iter()
+            .map(|track| track.id.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        // 【为什么是逐根补丁而不是整表替换】合成视图只包含"这一轮算得出来"的根
+        // （缺基线的根会被跳过）。整表替换会把缺席的根**直接删掉**，界面上的那条
+        // 参数线随之消失 —— 用户看到的就是"切屏回来线少了一条"。
+        for (root, entry) in params.iter() {
+            let namespaced = format!("{}{root}", self.namespace);
+            let key = if live.contains(&namespaced) {
+                namespaced
+            } else {
+                root.clone()
+            };
+            if live.contains(&key) {
+                timeline.params_by_root_track.insert(key, entry.clone());
+            }
+        }
+    }
+
+    pub(in crate::editor) fn source_files_pending(&self) -> bool {
+        self.source_files.pending()
+    }
+
+    pub(crate) fn ensure_loaded(&self, force: bool) -> Result<(), String> {
+        let _startup_span =
+            crate::startup::Span::new("editor.load", self.document().map_or(0, |d| d.id), 0);
+        if self.is_capture() {
+            return self.load_capture_timeline(force);
+        }
+        let document = self.require_document()?;
+        // GUI清单有独立代次：粘贴/删除可以先于ARA模型回调，不能被模型缓存早退吞掉。
+        if self.loaded.lock_or_recover().initialized
+            && document.renderer_owners().is_empty()
+            && !self.timeline.lock_or_recover().clips.is_empty()
+        {
+            return Err("Conflict: no active renderer; local curves preserved".into());
+        }
+        if self.loaded.lock_or_recover().initialized {
+            self.refresh_ui_geometry(&document, false);
+        }
+        let versions = document.editor_versions()?;
+        {
+            let mut loaded = self.loaded.lock_or_recover();
+            let audio_current =
+                loaded.audio == document.editor_audio_revision.load(Ordering::Acquire);
+            if loaded.initialized
+                && (loaded.edit, loaded.model, loaded.scope) == versions
+                && audio_current
+                && !force
+            {
+                return Ok(());
+            }
+            if loaded.initialized
+                && loaded.model == versions.1
+                && loaded.scope == versions.2
+                && audio_current
+                && !force
+                && loaded.view.as_ref().is_some_and(|view| {
+                    document
+                        .workspace_projection()
+                        .is_ok_and(|now| now == view.projection)
+                })
+            {
+                loaded.edit = versions.0;
+                return Ok(());
+            }
+        }
+        // generation 未应用不等于宿主冲突：workspace_snapshot 会把本地曲线
+        // 叠加到最新宿主几何上。只有 ARA 还没有重新交付输入时才暂缓重载。
+        //
+        // 【为什么"会话中未就绪"不是冲突】`ready` 的语义是"ARA 是否已重新交付可用输入"，
+        // 会被会话内的**真实内容变化**（几何、增删 region、源内容）按回 `false`。
+        // 但那时宿主只是还没发 `endEditing` —— 这是必然收敛的**暂缓**，不是需要用户
+        // 处置的冲突。此前二者共用一个 `ready`，于是用户每做一次编辑都撞一串
+        // "尚未应用：Conflict: host changed"（自伤：插件自己的写回触发了它）。
+        // 现在：会话中保留已有时间线，等 `endEditing` 自己收敛；只有**不在会话中**
+        // 却拿不到输入，才是真正的宿主冲突。从未加载过时仍必须继续往下走，
+        // 否则界面永远空白。
+        if !force && !document.ready.load(Ordering::Acquire) {
+            if document.editing_session.load(Ordering::Acquire) {
+                if self.loaded.lock_or_recover().initialized {
+                    return Ok(());
+                }
+            } else if !document.workspace_timeline()?.clips.is_empty() {
+                // 【为什么不再一律返回 Conflict】宿主改完内容后可能既不发
+                // `endEditing` 也不发 `notifyModelUpdates`（后台恢复、工程加载的
+                // 中段）。那不是用户能处置的冲突 —— 报错只会让窗口永久停在旧读数上，
+                // 而每一次后续操作都重复同一个错误。只要**我们确实观察到了**这次
+                // 内容变化（`last_content_change` 有记录），就继续用最后一份已发布的
+                // 时间线刷新界面（本地曲线仍叠加在上面），等宿主收口后由
+                // `remap_and_log` 自然覆盖。
+                //
+                // 没有观察记录却拿到 `ready == false` 才是真冲突：那说明宿主声称
+                // 输入不可用，而我们没有任何可归因的变化 —— 报出来，不要静默。
+                // 【T2：先问"输入到底卡在哪一步"，再决定要不要报冲突】
+                // `ready == false` 有三种完全不同的成因，此前共用一条 Conflict：
+                //   * 宿主暂时收回了样本访问 / 还没读出 PCM（`AwaitingSamples`）——
+                //     **不是冲突**，等一个 tick 就会好，报错只会让窗口停在旧读数上；
+                //   * 宿主还没交付任何音频源（`AwaitingRegions`）—— 同上；
+                //   * 授权在却读不出来（`Degraded`）—— 真故障，但它是**可行动**的，
+                //     该由 `host_audio` 的分类说清楚，而不是一句"host changed"。
+                // 只有"既没有读数、也没有观察记录"才保留原来的 Conflict 语义。
+                let verdict = document.input_verdict();
+                let known_cause = matches!(
+                    verdict,
+                    Some(
+                        crate::render::document::InputVerdict::AwaitingSamples
+                            | crate::render::document::InputVerdict::AwaitingRegions
+                            | crate::render::document::InputVerdict::Degraded
+                    )
+                );
+                let observed_change = document.last_content_change.lock_or_recover().is_some();
+                if !observed_change && !known_cause {
+                    return Err(
+                        "Conflict: host changed; local curves preserved, host is not ready".into(),
+                    );
+                }
+                let stale = document
+                    .last_content_change
+                    .lock_or_recover()
+                    .is_none_or(|at| at.elapsed() >= crate::render::document::EDIT_SETTLE_GRACE);
+                if stale {
+                    hifishifter_kernel::log_limiter::emit_limited_key(
+                        log::Level::Warn,
+                        "ara.ready.stale",
+                        format_args!(
+                            "[ara] the host changed the model but never closed the edit \
+                             session; publishing the last timeline until it does"
+                        ),
+                    );
+                }
+            }
+        }
+        let (snapshot, scope, view) = document.workspace_snapshot()?;
+        let mut timeline = snapshot.timeline;
+        // 快照冻结take权威；先重建扁平投影，再判断真实的倒放/组合倍率。
+        for clip in &mut timeline.clips {
+            clip.normalize_takes();
+        }
+        // 正向倍率交给原kernel保调处理，不能再把全部拉伸挡在GUI外。
+        //
+        // 【倒放为什么不再是整份失败，也不再隔离】倒放是**宿主**的既有状态（REAPER 的
+        // `SOURCE SECTION MODE` / 负 `PLAYRATE`），用户没做错任何事；而此前这里一句
+        // `any(reversed)` 就 `Err`，于是"一个片段倒放"升级成"整个插件打不开"。
+        // 隔离（`ReversePolicy::Isolate`）只解决了"不打死会话"，代价是倒放片段永远
+        // 渲染不出来。F-4 已判明 ARA 报的是**镜像坐标**，播种层
+        // （`project_host_take_facts_locked`）据此把窗口翻回正向，内核的倒放数学
+        // 自会反向取窗 —— 所以现在**照常物化**（`Materialize`），倒放片段真的会渲染。
+        if timeline.target_param_frames(timeline.frame_period_ms()) > 1_000_000 {
+            return Err("ARA editor parameter frame budget exceeded for project span".into());
+        }
+        let views: Vec<_> = snapshot
+            .sources
+            .iter()
+            .map(|(id, pcm)| PcmView {
+                persistent_id: id,
+                sample_rate: pcm.sample_rate,
+                planes: &pcm.planes,
+            })
+            .collect();
+        // 内容hash决定私有分析路径；model/edit代次和项目位置不应制造新的F0缓存身份。
+        let dir = self.pcm_dir.join("sources");
+        let bytes: usize = snapshot
+            .sources
+            .iter()
+            .map(|(_, pcm)| pcm.planes.iter().map(|p| p.len() * 4).sum::<usize>())
+            .sum();
+        let prepared = if !force && bytes > 64 * 1024 {
+            let wake = self.queue.clone();
+            match self.source_files.prepare(
+                &snapshot.sources,
+                &dir,
+                crate::render::budget::global_budget().limit(),
+                move || {
+                    let _ = wake.try_send(Job::Wake);
+                },
+            )? {
+                Some(paths) => Some(paths),
+                None => {
+                    if !self.loaded.lock_or_recover().initialized {
+                        let mut metadata = timeline;
+                        self.rewrite_ids(&mut metadata, true);
+                        document.present_host_inventory(&mut metadata, &self.namespace);
+                        self.project_host_facts(&mut metadata);
+                        for clip in &mut metadata.clips {
+                            clip.source_path = None;
+                            for take in &mut clip.takes {
+                                take.source_path = None;
+                            }
+                        }
+                        metadata.selected_track_id = metadata
+                            .selected_track_id
+                            .or_else(|| metadata.tracks.first().map(|t| t.id.clone()));
+                        self.restore_take_syllables(
+                            &document.edits.lock_or_recover(),
+                            &mut metadata,
+                        );
+                        {
+                            let mut loaded = self.loaded.lock_or_recover();
+                            loaded.metadata_loaded = true;
+                            loaded.edit = snapshot.revision;
+                            loaded.model = snapshot.model_revision;
+                            loaded.scope = scope;
+                            loaded.audio = snapshot.audio_revision;
+                            loaded.view = Some(view.clone());
+                        }
+                        self.clip_count
+                            .store(metadata.clips.len() as u64, Ordering::Release);
+                        *self.timeline.lock_or_recover() = metadata;
+                        for owner in document.renderer_owners() {
+                            owner.startup_stage(crate::startup::Stage::Metadata);
+                        }
+                        self.notify_timeline();
+                    }
+                    return Err("source files are preparing".into());
+                }
+            }
+        } else {
+            None
+        };
+        let (mut timeline, reverse_paths) = if let Some(paths) = prepared {
+            hifishifter_kernel::editor::host_pcm::materialize_prepared(
+                timeline,
+                &views,
+                &dir,
+                crate::render::budget::global_budget().limit(),
+                hifishifter_kernel::editor::host_pcm::ReversePolicy::Materialize,
+                &paths,
+            )?
+        } else {
+            materialize_with_byte_limit(
+                timeline,
+                &views,
+                &dir,
+                crate::render::budget::global_budget().limit(),
+                hifishifter_kernel::editor::host_pcm::ReversePolicy::Materialize,
+            )?
+        };
+        // 旧状态或同URI换音频的原线不能假报就绪；已有完整clip cache由actor重新组装。
+        //
+        // 【为什么这里要撤销"放弃等待"】这一刻是"该为新素材重新分析"的唯一语义点：
+        // 上一轮素材上卡死的分析结论不该跟着新素材走，否则新录的东西会被当成
+        // "算不出来"，直接降级渲染（见 `analysis_abandoned` 的字段说明）。
+        self.analysis_abandoned.lock_or_recover().clear();
+        // 【T1：这里**不再**清 `pitch_orig_key`】旧实现在加载时逐根清显示层的键，
+        // 那是 R1 的起点。失效判据现在归基线层：`RootBaseline::pitch_key` 与
+        // `build_root_pitch_key` 同源，分析流水线每次组装都会重算它。
+        // （同一源换 PCM 的失效尚未接上 —— 见 Plan §9.2 的未完成项。）
+        self.rewrite_ids(&mut timeline, true);
+        self.retain_display_waveforms(&mut timeline, false);
+        document.present_host_inventory(&mut timeline, &self.namespace);
+        document.present_private_groups(&mut timeline, &self.namespace);
+        // 【必须成对】清单写的是宿主**镜像**坐标，这一步把倒放窗口翻回正向 ——
+        // 少了它，界面上的倒放窗口就与真实声音不一致（见 `project_host_facts`）。
+        self.project_host_facts(&mut timeline);
+        Self::restore_materialized_source_paths(&mut timeline, &reverse_paths);
+        self.retain_display_waveforms(&mut timeline, true);
+        self.restore_take_syllables(&document.edits.lock_or_recover(), &mut timeline);
+        // 音频迟到只能补齐资源，不能把用户已选中的新粘贴片段跳回首个clip。
+        {
+            let previous = self.timeline.lock_or_recover();
+            if previous
+                .selected_track_id
+                .as_ref()
+                .is_some_and(|id| timeline.tracks.iter().any(|track| &track.id == id))
+            {
+                timeline.selected_track_id = previous.selected_track_id.clone();
+            }
+            if previous
+                .selected_clip_id
+                .as_ref()
+                .is_some_and(|id| timeline.clips.iter().any(|clip| &clip.id == id))
+            {
+                timeline.selected_clip_id = previous.selected_clip_id.clone();
+            }
+        }
+        if timeline.selected_track_id.is_none() {
+            timeline.selected_track_id = timeline.tracks.first().map(|t| t.id.clone());
+        }
+        if timeline.selected_clip_id.is_none() {
+            timeline.selected_clip_id = timeline.clips.first().map(|c| c.id.clone());
+        }
+        self.apply_host_selection(&mut timeline);
+        self.publish_duration(timeline.project_sec);
+        self.publish_ui_clips(&timeline);
+        self.clip_count
+            .store(timeline.clips.len() as u64, Ordering::Release);
+        for owner in document.renderer_owners() {
+            owner.startup_stage(crate::startup::Stage::Metadata);
+        }
+        *self.timeline.lock_or_recover() = timeline;
+        {
+            let loaded = self.loaded.lock_or_recover();
+            if force
+                || (!loaded.initialized && !loaded.metadata_loaded)
+                || loaded.model != snapshot.model_revision
+                || loaded.scope != scope
+            {
+                *self.history.lock_or_recover() = Default::default();
+            }
+        }
+        *self.loaded.lock_or_recover() = Loaded {
+            initialized: true,
+            metadata_loaded: true,
+            edit: snapshot.revision,
+            model: snapshot.model_revision,
+            scope,
+            audio: snapshot.audio_revision,
+            reverse_paths,
+            view: Some(view),
+        };
+        *self.error.lock_or_recover() = None;
+        self.clear_render_error();
+        // 【不要在这里宣告"音频已应用"】`applied` 的语义是"这一代的**音频**已经发布"，
+        // 而本函数只装载了编辑/时间线状态。旧实现在这里直接写 `applied = generation`，
+        // 于是任何一次重载（宿主回写、焦点切换、模型回调）都会把"还没重算的音频"
+        // 记成已应用 —— 自动渲染的等待循环因此提前放行，用户听到的是上一版声音。
+        // 真正的写入者是渲染完成分支（见 `complete_render` 的 Ok 分支）。
+        self.peaks.lock_or_recover().clear();
+        // snapshot返回后UI缓存可能再次更新，强制下一轮按短事务版本同步，不能吞掉该变化。
+        self.ui_geometry_version.store(0, Ordering::Release);
+        self.ui_presentation_version.store(0, Ordering::Release);
+        self.complete_cached_analysis();
+        self.schedule_analysis();
+        // 【只有 GUI 真的会看到区别时才请求合成、才通知】见 `notified_fingerprint`。
+        //
+        // 此前这两件事无条件做：一次"版本号动了但内容没动"的重载会既排一次合成
+        // （`render_requested` ⇒ 状态栏的 `rendering=1` 永远为真 ⇒ 一直显示"加载中"）
+        // 又让前端重取一份整图。而重载本身可能就是被那份重取推动的 —— 环闭合。
+        if self.notify_timeline() {
+            self.render_requested.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// Capture 形态的加载：几何来自捕获存储，参数保留本会话已编辑的曲线。
+    ///
+    /// 【为什么每次都重建几何】捕获存储只有"活动 take"这一个版本量，没有 ARA 那样的
+    /// 多级代次。重建的代价被 `materialize` 的内容寻址摊平（同一份 PCM 直接复用已有的
+    /// 分析副本，见 `host_pcm::matches_authorized_pcm`），收益是"录制结束 / 切换 take /
+    /// 清空之后界面必然跟着变"—— 不需要再维护一条失效通知通道。
+    ///
+    /// 【为什么参数要**保留**】`params_by_root_track` 是用户在这个会话里做的编辑，而捕获
+    /// 存储产出的时间线只有几何：整份替换会把曲线清掉（那正是"改了音高，一录就又没了"
+    /// 那类不可见错误）。轨道身份（`capture-track`）跨 take 稳定，因此按键保留是安全的。
+    fn load_capture_timeline(&self, force: bool) -> Result<(), String> {
+        let owner = self.capture_owner().ok_or("capture host is gone")?;
+        // 【为什么版本是"素材代次"而不是 take 号】投影跨全部 take（后录的胜出），
+        // 删掉一个较早的 take 同样会改变时间线 —— 而那一刻 take 号没变。
+        let version = owner.capture().revision();
+        {
+            let loaded = self.loaded.lock_or_recover();
+            if loaded.initialized && !force && loaded.model == version {
+                return Ok(());
+            }
+        }
+        let (timeline, sources) = owner.capture().session_timeline();
+        // 【为什么恢复载荷要并进 `kept`】它必须与"本会话已编辑的曲线"走同一条规整
+        // （`ensure_params_for_root`）。直接 insert 会绕过那一步，曲线长度对不上工程时
+        // 界面会画到末尾之外。存档只在工程打开时到达，此时 `kept` 为空，因此让 `kept`
+        // 覆盖存档是安全的：真同时存在时，用户当前的编辑更权威。
+        let mut restored = self.pending_capture_edits.lock_or_recover().take();
+        // 【为什么在这里绑定命名空间】载荷里的键是稳定的（不带 `hfs-ui-...-`），而
+        // 下面 `rewrite_ids` 会把投影时间线改写成**当前会话**的命名空间。不绑定，
+        // `kept.get(root)` 永远 miss —— 那正是"重开工程参数全丢"的直接原因。
+        if let Some(edits) = restored.as_mut() {
+            edits.bind_to_namespace(&self.namespace);
+        }
+        let mut kept: HashMap<String, TrackParamsState> = restored
+            .as_ref()
+            .map(|edits| {
+                edits
+                    .params_by_root_track
+                    .iter()
+                    .map(|(root, params)| (root.clone(), params.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        kept.extend(
+            self.timeline
+                .lock_or_recover()
+                .params_by_root_track
+                .iter()
+                .map(|(root, params)| (root.clone(), params.clone())),
+        );
+        let views: Vec<PcmView<'_>> = sources
+            .iter()
+            .map(|(id, pcm)| PcmView {
+                persistent_id: id,
+                sample_rate: pcm.sample_rate,
+                planes: &pcm.planes,
+            })
+            .collect();
+        let dir = self.pcm_dir.join("sources");
+        let (mut timeline, reverse_paths) = materialize_with_byte_limit(
+            timeline,
+            &views,
+            &dir,
+            crate::render::budget::global_budget().limit(),
+            hifishifter_kernel::editor::host_pcm::ReversePolicy::Materialize,
+        )?;
+        // 先命名空间化，再按键对曲线 —— 保留的那份键已经是命名空间化的。
+        self.rewrite_ids(&mut timeline, true);
+        // 【内容身份跟着 PCM 走】Capture 的分析缓存键优先读 content_id；这里再写
+        // 内容哈希指纹，保证“同 take 号、不同内容”必定 miss，“同内容、不同 take”
+        // 必定 hit。ARA 的指纹由 refresh_source_fingerprints 负责，这里只服务 Capture。
+        let fingerprints = owner.capture().content_fingerprints();
+        for clip in &mut timeline.clips {
+            if let Some(content_id) = clip.content_id.as_deref() {
+                if let Some(stamp) = fingerprints.get(content_id) {
+                    clip.source_file_fingerprint = Some(*stamp);
+                }
+            }
+        }
+        let roots = timeline
+            .clips
+            .iter()
+            .filter_map(|clip| timeline.resolve_root_track_id(&clip.track_id))
+            .collect::<std::collections::BTreeSet<_>>();
+        // 只有"当前时间线上还存在的根"的旧曲线会被带过来；被删掉的那条不留残渣。
+        timeline.params_by_root_track = roots
+            .iter()
+            .filter_map(|root| kept.get(root).map(|params| (root.clone(), params.clone())))
+            .collect();
+        // 无论有没有旧曲线都要走这一步：它把曲线规整到当前工程长度的目标帧数，并按
+        // 新的源清掉对不上的原线缓存（保留用户显式编辑过的那部分）。
+        for root in roots {
+            timeline.ensure_params_for_root(&root);
+        }
+        // 曲线已随 `kept` 过完规整；其余用户内容（音阶 / Tempo Map / 私有分组 /
+        // 轨道设置）只在这里叠一次 —— 它们在投影里没有对应来源。
+        if let Some(edits) = restored.as_ref() {
+            crate::editor::capture_edits::apply_project_state(&mut timeline, edits);
+        }
+        // 新 take 的源内容不同 ⇒ 缓存的原线/动态谱必须失效。失效的**唯一权威**是
+        // 上面 `ensure_params_for_root` 的期望键比对：键匹配（素材与布局都没变）的根
+        // 键被它保留，键失配（换了 take / 动了源窗口）的根被它清空。这里此前**无条件**
+        // 再清一遍 —— 把它刚刚保下来的键也毁了，而每次强制重载（VEGAS 家族每遍
+        // setActive 都 setState → request_reload 走到这里）因此必然自废渲染版本：
+        // 键一清指纹必变、timeline_revision 必推进，版本闸永远判"过期"，每遍重载
+        // 排一轮输出逐位相同的真渲染（VEGAS 23:43:56~23:44:30 实测：30 秒 15 轮
+        // mixdown，状态栏"渲染中"随每次播放闪）。
+        //
+        // 撤销"放弃等待"保留：素材换了时要再给分析一次机会；素材没换时清一个空集，
+        // 无副作用。
+        self.analysis_abandoned.lock_or_recover().clear();
+        // 宿主音乐读数是**只读**的宿主权威：Capture 没有文档，读 owner 自己的时钟。
+        if let Some(clock) = owner.clock.get() {
+            if let Some(tempo) = clock.tempo() {
+                if tempo.is_finite() && tempo > 0.0 {
+                    timeline.bpm = tempo;
+                }
+            }
+            if let Some((numerator, denominator)) = clock.time_signature() {
+                let mut project = self.project.lock_or_recover();
+                project.beats_per_bar = (numerator as u32).clamp(1, 32);
+                project.time_signature_denominator = (denominator as u32).clamp(1, 32);
+            }
+        }
+        {
+            let previous = self.timeline.lock_or_recover();
+            if previous
+                .selected_track_id
+                .as_ref()
+                .is_some_and(|id| timeline.tracks.iter().any(|track| &track.id == id))
+            {
+                timeline.selected_track_id = previous.selected_track_id.clone();
+            }
+            if previous
+                .selected_clip_id
+                .as_ref()
+                .is_some_and(|id| timeline.clips.iter().any(|clip| &clip.id == id))
+            {
+                timeline.selected_clip_id = previous.selected_clip_id.clone();
+            }
+            // 【为什么要带过轨道自身的设置】投影每次都重建轨道，于是"用户在轨道头上
+            // 关掉了合成 / 换了分析算法"会在下一次录制或删 take 之后被静默重置 ——
+            // 而那两件事都会触发一次重新加载。轨道级设置与选择同性质：它们是**用户的
+            // 选择**，不属于"素材的几何"。只在同名轨道确实存在过时才带过，因此
+            // "第一次创建"仍然拿到投影给的默认值（合成开启，见 `capture/timeline.rs`）。
+            for track in &mut timeline.tracks {
+                let Some(old) = previous.tracks.iter().find(|t| t.id == track.id) else {
+                    continue;
+                };
+                track.compose_enabled = old.compose_enabled;
+                track.pitch_analysis_algo = old.pitch_analysis_algo.clone();
+                track.volume = old.volume;
+                track.muted = old.muted;
+                track.solo = old.solo;
+            }
+            // Rebuilt Takes keep only source/window-current analysis.
+            let frame_period_ms = timeline.frame_period_ms();
+            for clip in &mut timeline.clips {
+                let window = clip_audible_window(clip);
+                for take in &mut clip.takes {
+                    let source = take
+                        .source_path
+                        .as_deref()
+                        .or(clip.source_path.as_deref())
+                        .unwrap_or_default();
+                    let digest = syllable_source_digest(source, take, frame_period_ms);
+                    let cached = take.syllable_analysis.as_ref().or_else(|| {
+                        previous
+                            .clips
+                            .iter()
+                            .find(|old| old.id == clip.id)
+                            .and_then(|old| old.takes.iter().find(|old| old.id == take.id))
+                            .and_then(|old| old.syllable_analysis.as_ref())
+                    });
+                    take.syllable_analysis = cached
+                        .filter(|a| a.is_current_for_window(&digest, window))
+                        .cloned();
+                }
+            }
+        }
+        if timeline.selected_track_id.is_none() {
+            timeline.selected_track_id = timeline.tracks.first().map(|t| t.id.clone());
+        }
+        if timeline.selected_clip_id.is_none() {
+            timeline.selected_clip_id = timeline.clips.first().map(|c| c.id.clone());
+        }
+        self.publish_duration(timeline.project_sec);
+        self.clip_count
+            .store(timeline.clips.len() as u64, Ordering::Release);
+        *self.timeline.lock_or_recover() = timeline;
+        *self.loaded.lock_or_recover() = Loaded {
+            initialized: true,
+            metadata_loaded: true,
+            edit: 0,
+            model: version,
+            scope: version,
+            audio: version,
+            reverse_paths,
+            // Capture 没有宿主图集，也就没有"编辑基线"这回事（提交不走 accept 闸）。
+            view: None,
+        };
+        *self.error.lock_or_recover() = None;
+        self.clear_render_error();
+        self.peaks.lock_or_recover().clear();
+        self.complete_cached_analysis();
+        self.schedule_analysis();
+        self.render_requested.store(true, Ordering::Release);
+        self.host_version.fetch_add(1, Ordering::AcqRel);
+        self.emit(
+            "plugin_host_changed",
+            json!({"version":self.host_version.load(Ordering::Acquire)}),
+        );
+        Ok(())
+    }
+
+    /// 波形入口只接受本会话从宿主PCM生成的路径，不能让JS任意读取本地文件。
+    ///
+    /// 【为什么是三个答案】这个函数此前把两种完全不同的情形压成同一个 `Err`：
+    ///
+    ///   * **尚未授权**：这就是我们刚导入、宿主还没建 region 的那个源。它是**瞬时**
+    ///     状态，下一秒就会自己好；
+    ///   * **拒绝**：这条路径与本会话任何一个宿主 item 都无关 —— 安全边界。
+    ///
+    /// 压成一个之后，前端只能把两种都记成"永久失败"（`failedLevels`），于是"还没轮到"
+    /// 变成"永远没有波形，直到重载" —— 用户报的原话就是"重新加载以后才恢复正常"。
+    /// 协议里其实早就区分开了：空载荷 = 尚未就绪（前端有 3 s 冷却 + 有界重试），
+    /// 缺的只是后端用对它的那一步。
+    pub(in crate::editor) fn check_source(&self, path: &str) -> SourceCheck {
+        if self
+            .loaded
+            .lock_or_recover()
+            .reverse_paths
+            .contains_key(path)
+            || self
+                .display_waveforms
+                .lock_or_recover()
+                .values()
+                .any(|(_, clip)| clip.source_path.as_deref() == Some(path))
+        {
+            return SourceCheck::Ready;
+        }
+        // 【为什么这一条不是放松安全边界】它只承认"我们自己刚为某个宿主 item 写下的
+        // 路径"，而那条记录是导入命令在**宿主的 item 已经建成之后**才写的 —— 证据来自
+        // 宿主，不是来自调用方。
+        if self
+            .document()
+            .is_some_and(|document| document.pending_import_for_source(path))
+        {
+            // 【为什么直接 info 不套限流】门禁（`check-log-levels.py`）的规则是"Info 是
+            // 叙事，不许限流"；而这里每次请求只有一行，且只在"待定导入还活着"的那几百
+            // 毫秒里出现 —— 它本来就该被看见，不该被折进一条 `[throttled]` 汇总。
+            log::info!("[waveform] not-yet-authorized path={path} (a pending import owns it)");
+            return SourceCheck::NotYetAuthorized;
+        }
+        SourceCheck::Denied
+    }
+
+    /// Inventory uses document source IDs; analysis may only use the PCM files
+    /// already materialized from authorized samples. Map identities back after
+    /// every inventory projection, without opening any host media path.
+    pub(super) fn restore_materialized_source_paths(
+        timeline: &mut TimelineState,
+        reverse_paths: &HashMap<String, String>,
+    ) {
+        let paths: HashMap<&str, &str> = reverse_paths
+            .iter()
+            .map(|(path, source)| (source.as_str(), path.as_str()))
+            .collect();
+        let restore = |source: &mut Option<String>| {
+            if let Some(path) = source.as_deref().and_then(|id| paths.get(id)) {
+                *source = Some((*path).to_owned());
+            }
+        };
+        for clip in &mut timeline.clips {
+            restore(&mut clip.source_path);
+            for take in &mut clip.takes {
+                restore(&mut take.source_path);
+            }
+        }
+    }
+
+    fn rewrite_ids(&self, timeline: &mut TimelineState, to_ui: bool) {
+        let id = |value: &str| {
+            if to_ui {
+                format!("{}{value}", self.namespace)
+            } else {
+                value
+                    .strip_prefix(&self.namespace)
+                    .unwrap_or(value)
+                    .to_owned()
+            }
+        };
+        for track in &mut timeline.tracks {
+            track.id = id(&track.id);
+            track.parent_id = track.parent_id.as_deref().map(id);
+        }
+        for clip in &mut timeline.clips {
+            clip.id = id(&clip.id);
+            clip.track_id = id(&clip.track_id);
+        }
+        timeline.selected_track_id = timeline.selected_track_id.as_deref().map(id);
+        timeline.selected_clip_id = timeline.selected_clip_id.as_deref().map(id);
+        timeline.params_by_root_track = std::mem::take(&mut timeline.params_by_root_track)
+            .into_iter()
+            .map(|(key, value)| (id(&key), value))
+            .collect();
+    }
+
+    /// 把**宿主事实**（方向 / 循环源 / 声道模式 / 正向源窗口）投影到编辑器时间线。
+    ///
+    /// 【为什么必须单独一步，且必须在 `present_host_inventory` 之后】
+    /// `present_host_inventory` 写的是宿主 `D_STARTOFFS` 的**原值**（倒放时是镜像
+    /// 坐标），而 `project_host_take_facts_locked` 是全仓**唯一**的镜像复原点。
+    /// 此前编辑器路径只做了前者、漏了后者 —— 于是界面里的倒放窗口是镜像的、声音
+    /// 却是对的（渲染路径做了复原）。用户看到的正是"倒放 Offset 逻辑不对"。
+    ///
+    /// 【为什么不做成"顺手在 present_host_inventory 里加一句"】那条函数还会被
+    /// 别的调用点使用（增量刷新等），把两条职责焊死会让"只想刷清单"的调用方
+    /// 意外触发一次事实投影。分开命名、由调用方显式成对调用，边界才清楚。
+    fn project_host_facts(&self, timeline: &mut TimelineState) {
+        if let Some(document) = self.document() {
+            document.project_host_take_facts_locked(timeline);
+        }
+    }
+
+    /// 只将已授权私有分析路径还原到ARA身份，未知路径明确失败。
+    pub(super) fn native_timeline(
+        &self,
+        mut timeline: TimelineState,
+    ) -> Result<TimelineState, String> {
+        self.rewrite_ids(&mut timeline, false);
+        if let Some(document) = self.document() {
+            if !document.ui_tracks.lock_or_recover().is_empty() {
+                // GUI占位、名字/排序及可见总时长不进入音频权威；只取参数/轨道可编辑值。
+                let mut host = document.workspace_timeline()?;
+                if !document.edits.lock_or_recover().groups.is_empty() {
+                    let ids = host
+                        .tracks
+                        .iter()
+                        .map(|track| track.id.clone())
+                        .collect::<std::collections::BTreeSet<_>>();
+                    let (mut flat, grouped) = document
+                        .private_parameter_views(timeline.selected_clip_id.clone(), None)?;
+                    crate::editor::private_groups::expand_parameter_changes(
+                        &timeline, &grouped, &mut flat,
+                    )?;
+                    flat.tracks.retain(|track| ids.contains(&track.id));
+                    flat.params_by_root_track.retain(|id, _| ids.contains(id));
+                    flat.selected_track_id =
+                        timeline.selected_track_id.filter(|id| ids.contains(id));
+                    return Ok(flat);
+                }
+                for track in &mut host.tracks {
+                    if let Some(client) = timeline.tracks.iter().find(|t| t.id == track.id) {
+                        track.volume = client.volume;
+                        track.muted = client.muted;
+                        track.solo = client.solo;
+                        track.compose_enabled = client.compose_enabled;
+                        track.pitch_analysis_algo = client.pitch_analysis_algo.clone();
+                    }
+                }
+                host.params_by_root_track = timeline
+                    .params_by_root_track
+                    .into_iter()
+                    .filter(|(id, _)| host.tracks.iter().any(|t| &t.id == id))
+                    .collect();
+                host.selected_track_id = timeline
+                    .selected_track_id
+                    .filter(|id| host.tracks.iter().any(|t| &t.id == id));
+                host.selected_clip_id = timeline
+                    .selected_clip_id
+                    .filter(|id| host.clips.iter().any(|clip| &clip.id == id));
+                return Ok(host);
+            }
+        }
+        // 宿主显示占位没有ARA音频授权，只提交真实活动图，不能把占位送入分析/合成。
+        if let Some(document) = self.document() {
+            let ids = document.clip_ids.lock_or_recover();
+            timeline
+                .clips
+                .retain(|clip| ids.values().any(|id| id == &clip.id));
+            drop(ids);
+            let host = document.timeline.lock_or_recover();
+            if let Some(host) = host.as_ref() {
+                timeline
+                    .tracks
+                    .retain(|t| host.tracks.iter().any(|h| h.id == t.id));
+                timeline
+                    .params_by_root_track
+                    .retain(|id, _| host.tracks.iter().any(|t| &t.id == id));
+            }
+        }
+        let loaded = self.loaded.lock_or_recover();
+        for clip in &mut timeline.clips {
+            // 原GUI普通宿主fade仅装饰，参数提交还原到ARA内核域，避免二次淡化。
+            clip.fade_in_sec = 0.;
+            clip.fade_out_sec = 0.;
+            clip.auto_fade_in_sec = 0.;
+            clip.auto_fade_out_sec = 0.;
+            clip.fade_in_shape = 0.;
+            clip.fade_out_shape = 0.;
+            clip.fade_in_dir = 0.;
+            clip.fade_out_dir = 0.;
+            // 宿主 item / take / track 三层增益都由宿主施加。提交参数前把三层
+            // 全部还原为干声，避免同一旋钮在 ARA 合成里再乘一遍。
+            clip.gain = 1.;
+            clip.clip_gain = 1.;
+            for take in &mut clip.takes {
+                take.gain = 1.;
+            }
+            for path in std::iter::once(&mut clip.source_path)
+                .chain(clip.takes.iter_mut().map(|t| &mut t.source_path))
+            {
+                let local = path.as_ref().ok_or("clip analysis source missing")?;
+                *path = Some(
+                    loaded
+                        .reverse_paths
+                        .get(local)
+                        .ok_or("unknown analysis path")?
+                        .clone(),
+                );
+            }
+            clip.normalize_takes();
+        }
+        Ok(timeline)
+    }
+
+    /// 选region后沿当前真实doc取只读投影，防止重叠区仍显示前一素材的曲线。
+    pub(in crate::editor) fn select_source_projection(&self) -> Result<(), String> {
+        if self
+            .error
+            .lock_or_recover()
+            .as_ref()
+            .is_some_and(|error| error.starts_with("Conflict"))
+        {
+            return Ok(());
+        }
+        // Capture：没有"宿主的 region 参数"可投影 —— 时间线里的曲线本来就是权威，
+        // 不存在"选中的那条素材另有一份曲线"这件事。
+        let Some(document) = self.document() else {
+            return Ok(());
+        };
+        let current = self.native_timeline(self.timeline.lock_or_recover().clone())?;
+        let roots = document.selected_source_parameters(&current)?;
+        let mut timeline = self.timeline.lock_or_recover();
+        timeline.params_by_root_track.extend(
+            roots
+                .into_iter()
+                .map(|(root, params)| (format!("{}{root}", self.namespace), params)),
+        );
+        Ok(())
+    }
+
+    /// "GUI 这一轮会看到什么"的指纹：时间线内容 + 两个宿主事实代次。
+    ///
+    /// 【为什么把两个原子也拌进来】`get_timeline_state` 的载荷里还有宿主几何代次与
+    /// 音频代次派生出来的装饰（`host_media`、`host_fades`）。它们变化时时间线本身
+    /// 可能一字不改，而界面必须刷新 —— 只比时间线会把这类更新吞掉。
+    pub(super) fn published_fingerprint(&self) -> u64 {
+        let mut fingerprint =
+            hifishifter_kernel::state::timeline_fingerprint(&self.timeline.lock_or_recover());
+        if let Some(document) = self.document() {
+            fingerprint ^= document
+                .ui_geometry_revision
+                .load(Ordering::Acquire)
+                .rotate_left(17);
+            fingerprint ^= document
+                .editor_audio_revision
+                .load(Ordering::Acquire)
+                .rotate_left(33);
+        }
+        fingerprint
+    }
+
+    /// 把"待定导入转正"发成一条事件。
+    ///
+    /// 【为什么单独一条事件】`plugin_host_changed` 只说"时间线变了"，前端无法区分
+    /// "这次发布是宿主终于认领了那次导入"与"别处改了一笔"。而导入之后要做的事 ——
+    /// 清 pending 状态、补一次规格化、把斜纹占位换成真 clip —— 全都挂在这一次转正上。
+    pub(crate) fn announce_import_ready(
+        &self,
+        resolved: &[crate::render::document::ResolvedImport],
+    ) {
+        for entry in resolved {
+            self.emit(
+                "import_ready",
+                json!({
+                    "item": entry.item,
+                    "clipId": format!("{}{}", self.namespace, entry.clip_id),
+                    // `trackId` 只是诊断线索：落点来自导入时那一轮清单，宿主可能已经
+                    // 换过它。前端按 clipId 定位，不按这条边。
+                    "trackId": entry
+                        .landed_track
+                        .as_ref()
+                        .map(|id| format!("{}{}", self.namespace, id)),
+                    "pending": false,
+                    "rounds": entry.rounds,
+                    "afterMs": entry.elapsed.as_millis() as u64,
+                }),
+            );
+        }
+    }
+
+    /// 报告"等了太久还没被认领"的导入（20 ms 视图定时器驱动；每一条只报一次）。
+    ///
+    /// 【为什么由定时器问、而不是由发布路径问】宿主如果一直不发布，发布路径就一次都
+    /// 不会跑 —— 那正是需要通知用户的场合。定时器是唯一与宿主节奏无关的观测点。
+    pub(crate) fn report_stalled_imports(&self) {
+        let Some(document) = self.document() else {
+            return;
+        };
+        for (item, elapsed) in document.take_stalled_imports(IMPORT_STALL_AFTER) {
+            log::warn!(
+                "[import] stalled item={item} after_ms={} reason=no-region-after-publish",
+                elapsed.as_millis()
+            );
+            self.emit(
+                "import_stalled",
+                json!({"item": item, "afterMs": elapsed.as_millis() as u64, "pending": true}),
+            );
+        }
+    }
+
+    /// 一段 pending 持续多久之后才值得记一行。3 秒：短于它的是正常的一次应用往返。
+    pub(super) const PENDING_REPORT_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+    /// 是否该为这一段 pending 留一行（纯函数，便于钉住"每段只报一次"）。
+    ///
+    /// 【为什么需要它】`pending` 是六个分量的或，而前端只看到一句
+    /// "Applying automatically..." —— 用户无法区分"在正常跑"与"卡住了"，
+    /// 我们自己也一样：日志里没有任何一行说明是哪一个分量把状态按住了。
+    pub(super) fn pending_report_due(elapsed: std::time::Duration, already_reported: bool) -> bool {
+        elapsed >= Self::PENDING_REPORT_AFTER && !already_reported
+    }
+
+    /// 维护 pending 计时段，并在持续过久时把**六个分量**并排打出来。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn note_pending_components(
+        &self,
+        pending: bool,
+        generation: u64,
+        applied: u64,
+        host: bool,
+        inventory: bool,
+        analysis: bool,
+        rendering: bool,
+    ) {
+        if !pending {
+            *self.pending_since.lock_or_recover() = None;
+            self.pending_reported.store(false, Ordering::Release);
+            return;
+        }
+        let started = {
+            let mut since = self.pending_since.lock_or_recover();
+            *since.get_or_insert_with(Instant::now)
+        };
+        let elapsed = started.elapsed();
+        if !Self::pending_report_due(elapsed, self.pending_reported.load(Ordering::Acquire)) {
+            return;
+        }
+        self.pending_reported.store(true, Ordering::Release);
+        let requested = self.render_requested.load(Ordering::Acquire);
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            log::Level::Warn,
+            "state.pending.stuck",
+            format_args!(
+                "[state] pending for {:.1}s: generation={generation} applied={applied}                  host={} inventory={} analysis={} rendering={} requested={requested}",
+                elapsed.as_secs_f32(),
+                u8::from(host),
+                u8::from(inventory),
+                u8::from(analysis),
+                u8::from(rendering),
+            ),
+        );
+    }
+}

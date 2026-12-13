@@ -26,6 +26,25 @@ export function sourceNoteEventId(span: {
     return span.eventId ?? `${span.startSec.toFixed(9)}:${span.endSec.toFixed(9)}`;
 }
 
+/**
+ * MIDI 音符的最大结束时间（空/缺失返回 null，沿用调用方的回退链）。
+ *
+ * 【为什么不用 `Math.max(...notes.map(...))`】音符数由**导入文件**决定而不是用户
+ * 的一次选择，密集 MIDI 可达数万条：spread 把每条变成一个实参，超过引擎实参上限
+ * 就抛 RangeError（与 vibratoExtract 同类问题；本仓 HifiClipNodeView 已有同款
+ * 循环修复）。逐项 `Math.max` 累积与 spread 语义逐位一致（含 NaN 传播）。
+ */
+function maxNoteEndSec(
+    notes: readonly { readonly endSec: number }[] | undefined | null,
+): number | null {
+    if (!notes || notes.length === 0) return null;
+    let max = Number.NEGATIVE_INFINITY;
+    for (const note of notes) {
+        max = Math.max(max, note.endSec);
+    }
+    return max;
+}
+
 export interface ProjectedInterval {
     readonly cycle: number;
     readonly startFrame: number;
@@ -198,12 +217,8 @@ export function projectionForClip(clip: ParamBlockSourceClip): ClipProjection {
         clip.contentDurationSec > 0
             ? clip.contentDurationSec
             : null) ??
-        (take?.midiNoteData?.length
-            ? Math.max(...take.midiNoteData.map((note) => note.endSec))
-            : null) ??
-        (clip.midiNoteData?.length
-            ? Math.max(...clip.midiNoteData.map((note) => note.endSec))
-            : null);
+        maxNoteEndSec(take?.midiNoteData) ??
+        maxNoteEndSec(clip.midiNoteData);
     /*
      * Loop 周期优先级与后端逐项一致：宿主读数 → 精确帧数/采样率 → durationSec
      * → 媒体时长 → 源窗口宽度。空数组/0 都必须继续回退，不能当成“已给出”。
