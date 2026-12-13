@@ -10,7 +10,7 @@ use super::*;
 ///
 /// 【为什么是 3】一次结构编辑（粘贴 / 删除 / 分割）会让清单在 1–2 轮里不完整；3 轮
 /// 给了重连一个明确的窗口，也让"真的删掉了"在 ~60 ms 内被回收。
-const WAVEFORM_MISS_ROUNDS: u8 = 3;
+pub(super) const WAVEFORM_MISS_ROUNDS: u8 = 3;
 impl EditorSession {
     pub(in crate::editor) fn ui_clip_id(&self, native: &str) -> String {
         format!("{}{native}", self.namespace)
@@ -430,6 +430,18 @@ impl EditorSession {
             .collect::<HashMap<_, _>>();
         let before = cache.len();
         let mut evicted = 0usize;
+        // 【"这一轮没看见"永远不是删除证据】见 `retain_display_waveforms` 的文档：
+        // `ui_tracks` 会在授权抖动 / folder 后代读失败 / region 尚未重发时整份变空，
+        // 而 `complete` 那时仍然可能是 true（它回答的是"枚举方认为覆盖了全部对象"，
+        // 不是"这份清单非空"）。现场 `kept=0 evicted=52 complete=true` 就是这么来的：
+        // 一次静音把所有波形清空，解除静音时只剩占位。
+        //
+        // 真正的删除判据只有一条：**这条 clip 已经不在时间线上了**。
+        let live_ids = timeline
+            .clips
+            .iter()
+            .map(|clip| clip.id.clone())
+            .collect::<std::collections::HashSet<_>>();
         cache.retain(|id, entry| match actual.get(id) {
             // 这一轮在清单里、take 也没换 ⇒ 清零缺席计数。
             Some(take) if *take == entry.0 => {
@@ -444,6 +456,12 @@ impl EditorSession {
             None => {
                 if !complete {
                     // 【不完整的枚举不是删除证据】整轮跳过淘汰，也不累计。
+                    entry.2 = 0;
+                    return true;
+                }
+                if live_ids.contains(id) {
+                    // 【清单缺席、但 clip 还在】静音 / 授权抖动 / 枚举抖动。
+                    // 保留缓存并清零计数 —— 下一轮它很可能又出现在清单里。
                     entry.2 = 0;
                     return true;
                 }
@@ -470,20 +488,30 @@ impl EditorSession {
             // 【为什么】占位（"等待宿主提供音频"）与"波形稍旧"是两个量级完全不同的
             // 体验：前者让用户以为片段坏了，后者只是一次短暂的内容过期。缓存键含
             // take GUID（见上面的 `retain`），所以换了 take 绝不会复用旧波形。
-            // 【恢复不看清单】恢复的判据是"这条 clip 现在没有源"，而不是"它在清单里"——
-            // 恰恰是清单缺席的那一轮最需要恢复（静音 / 授权抖动 / 枚举不完整）。
-            if clip.source_path.is_some() {
+            // 【恢复的判据是"这条 clip 现在没有波形"，不是"它没有源"】
+            //
+            // 旧判据 `source_path.is_none()` 假设"有源 ⇒ 有波形"，而波形只能来自
+            // `media_facts`。解除静音时 `present_host_inventory` 会把 `source_path` 写
+            // 回来（授权还在），于是这条 clip 被跳过 —— 而缓存已经被上一轮淘汰，
+            // 结果就是"片段有源、没有波形"，界面停在"等待 REAPER 提供音频"的占位上。
+            if !clip.waveform_preview.as_ref().is_none_or(|p| p.is_empty()) {
                 continue;
             }
             if let Some((_, old, _)) = cache.get(&clip.id) {
-                clip.source_path = old.source_path.clone();
+                // 【有源就不覆盖】缓存里的路径可能比清单旧（换 take / 物化路径变了）。
+                // 只补**缺**的那一格。
+                if clip.source_path.is_none() {
+                    clip.source_path = old.source_path.clone();
+                }
                 clip.duration_sec = old.duration_sec;
                 clip.duration_frames = old.duration_frames;
                 clip.source_sample_rate = old.source_sample_rate;
                 clip.source_channels = old.source_channels;
                 clip.waveform_preview = old.waveform_preview.clone();
                 for current in &mut clip.takes {
-                    current.source_path = old.source_path.clone();
+                    if current.source_path.is_none() {
+                        current.source_path = old.source_path.clone();
+                    }
                     current.duration_sec = old.duration_sec;
                     current.duration_frames = old.duration_frames;
                     current.source_sample_rate = old.source_sample_rate;
@@ -503,7 +531,11 @@ impl EditorSession {
             let Some(facts) = pcm_by_item.get(guid) else {
                 continue;
             };
-            clip.source_path = Some(facts.source_id.clone());
+            // 【有源就不覆盖】`facts.source_id` 是 ARA 的 persistent id，不是文件路径。
+            // 它只在"这条 clip 完全没有源"时才是唯一可用的身份（渲染侧认它）。
+            if clip.source_path.is_none() {
+                clip.source_path = Some(facts.source_id.clone());
+            }
             clip.source_sample_rate = Some(facts.sample_rate);
             clip.source_channels = Some(facts.channels);
             clip.duration_frames = Some(facts.frames as u64);

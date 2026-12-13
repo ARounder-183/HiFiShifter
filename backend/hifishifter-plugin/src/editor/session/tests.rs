@@ -3730,13 +3730,27 @@ fn a_display_waveform_survives_a_short_inventory_gap() {
         "缺席那一轮仍必须从缓存恢复出波形"
     );
 
-    // 连续三轮完整枚举都缺席 ⇒ 淘汰。
-    for _ in 0..2 {
+    // 【清单缺席**永远**不是删除证据】再连续跑十轮也一样：这条 clip 还在时间线上，
+    // 它只是这一轮没被枚举到。旧判据"连续 N 轮完整缺席 ⇒ 淘汰"正是"静音一下、
+    // 波形永久消失"的来源 —— 而 `complete` 回答的是"枚举方认为覆盖了全部对象"，
+    // 不是"这份清单非空"。
+    for _ in 0..10 {
+        editor.retain_display_waveforms(&mut visible, true);
+    }
+    assert_eq!(
+        editor.display_waveforms.lock_or_recover().len(),
+        1,
+        "只要 clip 还在时间线上，清单缺席就不得淘汰缓存"
+    );
+
+    // 真正的删除判据是"这条 clip 不在时间线上了"。
+    visible.clips.clear();
+    for _ in 0..super::publish::WAVEFORM_MISS_ROUNDS {
         editor.retain_display_waveforms(&mut visible, true);
     }
     assert!(
         editor.display_waveforms.lock_or_recover().is_empty(),
-        "连续三轮完整缺席才算删除"
+        "clip 真的消失之后才淘汰"
     );
     document.close();
 }
