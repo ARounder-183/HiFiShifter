@@ -466,3 +466,48 @@ fn a_deleted_item_enters_a_bounded_wait() {
     assert_eq!(third_error.into_message(), super::BINDING_AWAITING_HOST_AUDIO);
     document.close();
 }
+
+/// **不变量：求解用文档已发布的清单，不再逐 owner 枚举（WP-6 / RC-6）。**
+///
+/// 【这条用例的取证方式】让"现枚举"这一条路**必然失败**（宿主报告零 item），同时让
+/// 文档清单里仍然有那条 item。此时求解还能成功，就只可能来自已发布的清单 ——
+/// 这正是"53 个实例共享一次枚举"的机制：枚举由文档级收口做一次，绑定只做匹配。
+///
+/// 认领边（`region_items`）刻意清空：否则验证优先会先命中，这条用例就证明不了
+/// 求解路径。
+#[test]
+fn the_solve_matches_against_the_published_inventory() {
+    let (model, owners, ids) = crate::editor::session::tests::workspace_fixture();
+    let document = model.session();
+    let owner = &owners[0];
+    let first = (&*ids[0] as *const u8) as u64;
+    {
+        let mut regions = document.regions.lock_or_recover();
+        align_with_fixture_item(regions.get_mut(&first).unwrap());
+    }
+    let host = fixture_host();
+    unsafe {
+        owner.bind_host_adapter(host.context());
+    }
+    // 清单落地，但**不**留下认领边。
+    owner.refresh_ui_inventory();
+    document.region_items.lock_or_recover().clear();
+    assert!(
+        !document.ui_tracks.lock_or_recover().is_empty(),
+        "前提：文档清单里必须真的有条目"
+    );
+    // 现枚举这一条路现在必然什么都找不到。
+    host.inventory_empty.set(true);
+    host.reset();
+    let bound = owner
+        .host_geometries()
+        .expect("清单里有那条 item ⇒ 必须能按它匹配出来");
+    assert_eq!(bound.len(), 1);
+    assert_eq!(bound[0].region_key, first);
+    assert!(
+        !host.calls().iter().any(|call| call == "GetTrackMediaItem"),
+        "求解不得再枚举 item；实际调用了 {:?}",
+        host.calls()
+    );
+    document.close();
+}

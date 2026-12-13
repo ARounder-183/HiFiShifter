@@ -959,6 +959,24 @@ impl ExtensionOwner {
                 return Err(GeometryFailure::Structural(BINDING_AWAITING_HOST_AUDIO));
             }
         }
+        // ③ 求解：**先**用文档已发布的清单匹配，匹配不出来才逐 owner 枚举（WP-6 / RC-6）。
+        //
+        // 【为什么能省掉一次枚举】文档级收口（`refresh_ui_inventory_inner`）已经把
+        // 整棵轨道树枚举成 `ui_tracks`，而绑定需要的只是"每条 item 的播放区间"——
+        // 那是纯数据，没有指针、没有实例归属。拿它当候选集，和现场现枚举一遍得到的
+        // 是**同一份几何**，只是新了一拍（20~120 ms）。
+        //
+        // 【为什么失败要退回枚举】清单可能落后于 region 表（刚粘贴、刚撤销）。那时
+        // 用它匹配会得出"对不上"，而现枚举能对上。候选集不全时退回，比让用户看到
+        // 一次假的"在等宿主"好得多。
+        if let Some(bound) = self.solve_from_published_inventory(&stamp) {
+            {
+                let mut retry = self.binding_retry.lock_or_recover();
+                retry.note_resolved();
+                self.report_binding_readout(bound.len(), &retry, now);
+            }
+            return Ok(bound);
+        }
         let host = self.native_host().ok_or("host extension unavailable")?;
         let authorized = || self.host_query_authorized(&stamp);
         // 【候选集按放置位置收窄】`ui_scope` 对 take FX 只返回本实例绑定的那条 take 的
@@ -1054,6 +1072,78 @@ impl ExtensionOwner {
             self.report_binding_readout(bound.len(), &retry, now);
         }
         Ok(bound)
+    }
+
+    /// 用文档**已发布**的清单求解一次绑定；拿不出答案时返回 `None`（调用方退回枚举）。
+    ///
+    /// 【候选集怎么取】本实例所在的那条宿主轨 + 它的 folder 后代 —— 与
+    /// `ui_scope` 对**轨道 FX** 给出的集合逐项相同。take FX 不走这条路：文档清单是
+    /// 全部实例的**并集**，而 take 实例只能看见自己那一条 take，用并集会让它按几何
+    /// 绑到同位置的兄弟 item 上（那正是"移动/切分写到别人身上"的成因）。
+    ///
+    /// 【为什么要求清单完整】不完整的清单里"没有那条 item"不是删除证据，用它跑
+    /// `unique_geometry_for_region` 会把一次枚举抖动写成"这条 region 没有宿主 item"。
+    fn solve_from_published_inventory(
+        &self,
+        stamp: &HostQueryStamp,
+    ) -> Option<Vec<crate::host::geometry::BoundHostGeometry>> {
+        if !stamp.document.inventory_is_complete() {
+            return None;
+        }
+        if self.host_placement().is_take_fx() {
+            return None;
+        }
+        let host = self.native_host()?;
+        let authorized = || self.host_query_authorized(stamp);
+        // 一次宿主调用换"我是哪条轨"，之后全部在本地表里做。
+        let root_guid = host
+            .direct_track_target(&authorized)
+            .ok()?
+            .inventory_guid()
+            .to_owned();
+        let candidates = {
+            let tracks = stamp.document.ui_tracks_guard();
+            if !tracks.contains_key(&root_guid) {
+                return None;
+            }
+            let mut wanted: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+            wanted.insert(root_guid.as_str());
+            let mut frontier: Vec<&str> = vec![root_guid.as_str()];
+            while let Some(parent) = frontier.pop() {
+                for (guid, track) in tracks.iter() {
+                    if track.parent_guid.as_deref() == Some(parent)
+                        && wanted.insert(guid.as_str())
+                    {
+                        frontier.push(guid.as_str());
+                    }
+                }
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            tracks
+                .values()
+                .filter(|track| wanted.contains(track.guid.as_str()))
+                .flat_map(|track| track.items.iter())
+                .filter(|item| seen.insert(item.geometry.item_id.clone()))
+                .map(|item| item.geometry.clone())
+                .collect::<Vec<_>>()
+        };
+        if candidates.is_empty() {
+            return None;
+        }
+        let regions = stamp.document.regions.lock_or_recover();
+        let items = stamp.document.region_items.lock_or_recover();
+        let mut bound = Vec::with_capacity(stamp.keys.len());
+        for key in &stamp.keys {
+            let region = regions.get(key)?;
+            let preferred = items.get(key).map(String::as_str);
+            let geometry =
+                unique_geometry_for_region(region, &candidates, preferred)?;
+            bound.push(crate::host::geometry::BoundHostGeometry {
+                region_key: *key,
+                geometry,
+            });
+        }
+        (!bound.is_empty()).then_some(bound)
     }
 
     /// **验证**上一轮的绑定还成不成立：只看本地事实，一次宿主调用都不发。
@@ -1832,6 +1922,20 @@ impl ExtensionOwner {
             .is_some_and(|at| at.elapsed() < FACTS_REFRESH_INTERVAL);
         let stored = *stamp.document.ui_inventory_stamp.lock_or_recover();
         if self.host_query_authorized(&stamp) && fresh && stored == Some(token) {
+            // 【"这一轮什么都没做"也必须可读】(WP-6) 没有它，"为什么批量粘贴时卡"
+            // 与"为什么粘贴之后没更新"在日志里同形 —— 两者都只有一堆逐实例的生命周期行。
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Debug,
+                "ara.enumeration.reused",
+                (stamp.model, stamp.scope),
+                || {
+                    format!(
+                        "[ara] enumeration: round=0 items=0 owners_served=0 reused=1 \
+                         (model={} scope={})",
+                        stamp.model, stamp.scope
+                    )
+                },
+            );
             return;
         }
         // 令牌本身是否变了。强制重采（令牌没变、只是采样过期）时若事实也没变，
@@ -1861,6 +1965,8 @@ impl ExtensionOwner {
         // 诊断计数：多少 item 认领到了 region（没认领的只能是无源占位）。
         let mut item_count = 0usize;
         let mut claimed_items = 0usize;
+        // 这一轮真正发了几次逐 owner 的 `ui_scope`（WP-6 的代价读数）。
+        let mut owners_served = 0usize;
         // 【整轮作废的唯一出口】见下面枚举循环里的说明（I11）。
         let mut aborted: Option<String> = None;
         // 本实例所在轨道的 `I_FOLDERDEPTH`；读不出来保持 `None`（见 `HostAudioState`）。
@@ -1927,6 +2033,7 @@ impl ExtensionOwner {
             if owner.is_closed() {
                 continue;
             }
+            owners_served += 1;
             let scope = match host.ui_scope(&own_allowed, &adopted) {
                 Ok(scope) => scope,
                 Err(reason) => {
@@ -2288,6 +2395,18 @@ impl ExtensionOwner {
                 || {
                     format!(
                         "[ara] host inventory: {tracks} track(s), {item_count} item(s), {claimed_items} claimed by an assigned region",
+                    )
+                },
+            );
+            // 【这一轮枚举的代价】(WP-6) 一次收口的开销正比于"逐 owner 枚举了几次"，
+            // 而这在稳态下应该是 0（清单令牌没变）或 1（只有文档领导者枚举）。
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Debug,
+                "ara.enumeration",
+                (item_count, owners_served),
+                || {
+                    format!(
+                        "[ara] enumeration: round=1 items={item_count} owners_served={owners_served} reused=0",
                     )
                 },
             );
