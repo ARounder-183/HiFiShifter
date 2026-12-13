@@ -2536,6 +2536,15 @@ pub(crate) struct RenderTicket {
     pub edit: u64,
     pub model: u64,
     pub epoch: u64,
+    /// 渲染**输入指纹**：与票据同刻冻结的一份"宿主给了我们什么"的摘要
+    /// （方向 / 循环源 / 声道模式 / 时间拉伸 / 头尾内容淡化）。
+    ///
+    /// 【为什么需要它】`model` 前进只说明宿主换了一代模型，不说明**这份作业读到的
+    /// 输入**变了。现场那条 `Conflict: host model changed during automatic apply:
+    /// model was 12→13, edit 107→107, epoch 42→43` 就是这种情况：edit 没动、输入
+    /// 也没动，只是一次宿主结构抖动。把它报成 code 17 会让状态栏反复报错，并把一次
+    /// 本来只需重排的作业变成一次用户可见的失败。
+    pub input: u64,
 }
 
 /// 渲染作业出口的判据：这份**已经算完**的成品还能不能发布。
@@ -2572,7 +2581,9 @@ pub(crate) fn exit_verdict(
     if before == after {
         return ExitVerdict::Keep;
     }
-    if before.model != after.model {
+    // 【只有输入真的变了才是"冲突"】模型前进 + 输入指纹不变 = 宿主在作业期间做了
+    // 一次与本次渲染无关的簿记（结构抖动）。静默重排即可，不该报给用户。
+    if before.model != after.model && before.input != after.input {
         return ExitVerdict::ModelConflict;
     }
     ExitVerdict::Superseded
@@ -4854,7 +4865,28 @@ impl DocumentSession {
             edit: self.edits.lock_or_recover().revision,
             model: self.revision.load(Ordering::Acquire),
             epoch: self.render_epoch.load(Ordering::Acquire),
+            input: self.render_facts_fingerprint(),
         }
+    }
+
+    /// 渲染输入指纹（只读 `render_facts`，不取 timeline）。
+    ///
+    /// 【为什么是 render_facts】它正是"宿主给了我们、而 ARA 表达不到"的那一份渲染
+    /// 输入（见 `RenderItemFacts`）。几何 / 参数 / 分配各有自己的代次，不在这里重复。
+    fn render_facts_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let facts = self.render_facts.lock_or_recover();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for (identity, entry) in facts.items.iter() {
+            identity.hash(&mut hasher);
+            entry.reversed.hash(&mut hasher);
+            entry.loop_enabled.hash(&mut hasher);
+            entry.channel_mode.hash(&mut hasher);
+            entry.timestretch.hash(&mut hasher);
+            entry.content_fade_head.hash(&mut hasher);
+            entry.content_fade_tail.hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     /// 当前参数权威 revision（前端水位；只读）。
@@ -7820,7 +7852,12 @@ mod model_settled_tests {
     use super::*;
 
     fn ticket(edit: u64, model: u64, epoch: u64) -> RenderTicket {
-        RenderTicket { edit, model, epoch }
+        RenderTicket {
+            edit,
+            model,
+            epoch,
+            input: 7,
+        }
     }
 
     /// **回归：临时收回 PCM 不是“模型没收口”。**
@@ -7849,6 +7886,35 @@ mod model_settled_tests {
         document.close();
     }
 
+    /// **回归：模型前进而渲染输入没变 ⇒ 静默重排，绝不报 code 17。**
+    ///
+    /// 【现场原形】Conflict: host model changed during automatic apply: model was
+    /// 12→13, edit 107→107, epoch 42→43 —— edit 没动、输入没动，只是一次宿主
+    /// 结构抖动。把它报成冲突会让状态栏反复报错，并把一次只需重排的作业变成一次
+    /// 用户可见的失败。
+    #[test]
+    fn a_model_bump_without_an_input_change_is_only_superseded() {
+        let before = ticket(107, 12, 42);
+        let after = RenderTicket {
+            model: 13,
+            epoch: 43,
+            ..before
+        };
+        assert_eq!(
+            exit_verdict(true, true, before, after),
+            ExitVerdict::Superseded,
+            "输入没变 ⇒ 只是这一版作废，重排一次就好"
+        );
+        let changed_input = RenderTicket {
+            input: before.input.wrapping_add(1),
+            ..after
+        };
+        assert_eq!(
+            exit_verdict(true, true, before, changed_input),
+            ExitVerdict::ModelConflict,
+            "输入真的变了 ⇒ 必须报给用户"
+        );
+    }
     /// **回归：出口只认票据。**
     ///
     /// 【为什么必须钉住】出口判据一旦重新去问 `model_settled`，一次与本次作业无关的
@@ -7870,11 +7936,19 @@ mod model_settled_tests {
             ExitVerdict::Superseded,
             "epoch 变了只是作废，不是冲突"
         );
-        // 宿主在作业期间真的换了模型 ⇒ 这才是 code 17。
+        // 宿主在作业期间真的换了模型**且**渲染输入跟着变了 ⇒ 这才是 code 17。
         assert_eq!(
-            exit_verdict(true, true, before, ticket(107, 5, 166)),
+            exit_verdict(
+                true,
+                true,
+                before,
+                RenderTicket {
+                    input: 8,
+                    ..ticket(107, 5, 166)
+                }
+            ),
             ExitVerdict::ModelConflict,
-            "模型真的换了才报冲突"
+            "模型与输入都变了才报冲突"
         );
         // 文档关了 / 调用方取消 ⇒ 静默。
         assert_eq!(
