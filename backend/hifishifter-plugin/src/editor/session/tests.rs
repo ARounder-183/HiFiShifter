@@ -5001,20 +5001,24 @@ fn pending_pitch_analysis_keeps_the_curve_and_still_needs_the_original_line() {
     );
     editor.close();
 }
-/// 文档键与本投影键不同、**投影指纹也不同** ⇒ 键被保留（`diverged`，不是 `key-mismatch`）。
+/// 文档键与本投影键不同、**投影指纹也不同** ⇒ **一个键都不写**。
 ///
 /// 【为什么这两种失配必须分开】「两份时间线的 clip 集合不同」是**还没对齐**，丢键只会
 /// 把「等一次对齐」记成「要重组装」，而重组装要等的正是那份永远等不到的输入 —— 界面于是
 /// 把原线画成「未组装」的半透明状态。只有「同一份投影、不同内容/几何」才是真的需要重组装。
+///
+/// 【为什么分叉时也不能写"本投影的键"】曲线与「它属于哪一份布局」是不可分割的一对
+/// （见 `pitch_ledger`）。上一轮这里写入了 `pitch_orig_key = Some(local_content)` 却没有
+/// 对应的曲线 —— 比丢键更糟：丢键至少会触发一次组装，而"键在、曲线不在"让这条根永久
+/// 停在"已组装"上，界面画的是上一份布局的线。
 #[test]
-fn a_projection_divergence_keeps_the_local_key() {
+fn a_projection_divergence_writes_no_key() {
     let (_model, owner, _id) = fixture();
     let editor = owner.editor_session().unwrap();
     editor.ensure_loaded(false).unwrap();
     let mut timeline = editor.timeline.lock_or_recover();
     let track_id = timeline.clips[0].track_id.clone();
     let root = timeline.resolve_root_track_id(&track_id).unwrap();
-    let local_content = hifishifter_kernel::pitch_analysis::build_root_pitch_key(&timeline, &root);
     let local_fingerprint =
         hifishifter_kernel::pitch_analysis::projection_fingerprint(&timeline, &root);
     let mut params = std::collections::BTreeMap::new();
@@ -5031,8 +5035,12 @@ fn a_projection_divergence_keeps_the_local_key() {
     let entry = &timeline.params_by_root_track[&root];
     assert_eq!(
         entry.pitch_orig_key.as_deref(),
-        Some(local_content.as_str()),
-        "投影分叉时必须保留本投影的键（丢键会让原线永久半透明）"
+        Some("document-key"),
+        "投影分叉时不得改写内容键：它和曲线是一起组装出来的"
+    );
+    assert!(
+        entry.pitch_layout_key.is_none(),
+        "投影分叉时更不得盖章布局键 —— 那会让组装器以为曲线就是当前布局的"
     );
     assert!(
         entry.pitch_orig_pending_since_ms.is_none(),

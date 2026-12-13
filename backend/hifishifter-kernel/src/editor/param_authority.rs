@@ -1007,9 +1007,15 @@ impl RootBaseline {
             } else {
                 DEFAULT_FRAME_PERIOD_MS
             },
-            // 布局键只有"组装者"知道；从参数表反推的基线一律标成未知，
-            // 由 `baseline_for` 在第一次用到时重建一次。
-            layout_key: None,
+            // 【布局键随参数表走】它由**组装者**写进 `TrackParamsState`
+            // （见 `crate::editor::pitch_ledger::apply_assembled_pitch`），这里原样搬运。
+            //
+            // 【为什么上一轮是 `None`】当时的注释写着"布局键只有组装者知道，由
+            // `baseline_for` 在第一次用到时重建一次"。那个假设在 ARA 形态下不成立：
+            // 文档时间线的 `source_path` 是宿主的 persistent id，内容缓存按真实路径
+            // 建键，`baseline_for` 永远重建不出东西 —— 于是"第一次"永远不会到来，
+            // 基线永久停在"未知布局"，而下游把它当成"就是当前布局"。
+            layout_key: params.pitch_layout_key.clone(),
             content_key: params.pitch_orig_key.clone(),
             pitch_orig: params.pitch_orig.clone(),
             dyn_orig: params.dyn_orig.clone(),
@@ -1031,8 +1037,13 @@ impl RootBaseline {
         }
     }
 
-    /// 给这份基线打上布局键（由"按当前布局组装它"的那一方填写）。
-    pub fn with_layout(mut self, layout_key: String) -> Self {
+    /// 给这份基线打上布局键 —— **只允许测试夹具使用**。
+    ///
+    /// 【为什么生产路径不允许】"把布局键盖成当前布局"正是这一轮要杀掉的缺陷：
+    /// 曲线是按旧布局组装的，键却写成新的，于是组装器认为"已经是最新的"，永远不再
+    /// 重组装。生产路径的布局键只有一个来源：组装时一起算出来的那一个。
+    #[cfg(test)]
+    pub fn with_layout_for_tests(mut self, layout_key: String) -> Self {
         self.layout_key = Some(layout_key);
         self
     }
@@ -1111,6 +1122,11 @@ impl RootBaseline {
             dyn_orig: self.dyn_orig.clone(),
             tension_orig: self.tension_orig.clone(),
             pitch_orig_key: self.pitch_key.clone(),
+            // 【布局键必须原样带出】它是"这条曲线属于哪一份布局"的唯一答案，而三态
+            // 由它推导（见 `crate::editor::pitch_ledger`）。上一轮这里被
+            // `..Default::default()` 一起清零，于是前端永远读到 `Absent` —— 用户
+            // 报的"ARA 插件版根本无法展示原始音高参数线"就是这一行。
+            pitch_layout_key: self.layout_key.clone(),
             dyn_orig_key: self.dyn_key.clone(),
             extra_params: self
                 .extra_params

@@ -151,22 +151,6 @@ impl EditorSession {
                 hifishifter_kernel::gain::GainScope::HostOwned,
             );
         }
-        // 布局键必须取自**这一轮组装所用的**时间线：它与文档侧的键只差命名空间前缀，
-        // 而 `build_root_pitch_layout_key` 已经把前缀剥掉（见 `clip_layout_identity`）。
-        let layout_keys = {
-            let timeline = analysis.lock_or_recover();
-            roots
-                .iter()
-                .map(|root| {
-                    (
-                        root.clone(),
-                        hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(
-                            &timeline, root,
-                        ),
-                    )
-                })
-                .collect::<std::collections::BTreeMap<_, _>>()
-        };
         let params = analysis.into_inner().unwrap().params_by_root_track;
         // 【T1 / T7：分析完成只写**基线层**】旧实现把 pitch_orig / pitch_edit 直接写进
         // 显示时间线，再走"用户提交"漏斗回写文档 —— 于是"分析完成"被捕获成一次
@@ -188,6 +172,9 @@ impl EditorSession {
                     current.pitch_edit = next.pitch_edit.clone();
                 }
                 current.pitch_orig_key = next.pitch_orig_key.clone();
+                // 【布局键必须一起搬】曲线与"它属于哪一份布局"是不可分割的一对
+                // （见 `pitch_ledger`）。只搬曲线会让这条根永久停在 `Stale`。
+                current.pitch_layout_key = next.pitch_layout_key.clone();
                 current.pitch_assembly_partial = next.pitch_assembly_partial;
                 current.dyn_orig = next.dyn_orig.clone();
                 current.dyn_orig_key = next.dyn_orig_key.clone();
@@ -224,13 +211,19 @@ impl EditorSession {
                 .strip_prefix(&self.namespace)
                 .unwrap_or(root)
                 .to_owned();
-            let Some(layout) = layout_keys.get(root) else {
+            // 【布局键只能来自组装】见 `RootBaseline::from_params`：它原样搬运
+            // `params.pitch_layout_key`，而那唯一由组装器写。这里**不再**用"从当前
+            // 时间线现算一个键"去盖章 —— 那正是上一轮把"曲线是旧的"说成"就是当前
+            // 布局"的那一行（`.with_layout(layout)`）。
+            //
+            // 没有布局键 ⇒ 这一轮组装没有收敛（部分命中）⇒ 不发布。发布一份"未知
+            // 布局"的基线只会让下游把它当 `Stale`，而下一轮组装马上就会给出真的那一份。
+            if next.pitch_layout_key.is_none() && next.pitch_orig_key.is_some() {
                 continue;
-            };
+            }
             changed |= document.publish_baseline(
                 &host_root,
-                hifishifter_kernel::editor::param_authority::RootBaseline::from_params(next)
-                    .with_layout(layout.clone()),
+                hifishifter_kernel::editor::param_authority::RootBaseline::from_params(next),
             );
         }
         self.note_analysis_baseline_published(changed);
@@ -1420,13 +1413,11 @@ impl EditorSession {
                     // 要的是**重新组装**（布局键），不是把整条根线打回"未组装"——
                     // 后者会让渲染门禁为一次纯增量更新等待整轮分析。
                     if params.pitch_orig_key.is_some() && !params.pitch_orig.is_empty() {
-                        params.pitch_layout_key = None;
-                        params.pitch_state = hifishifter_kernel::state::OriginalPitchState::Stale {
-                            since_ms: hifishifter_kernel::state::monotonic_ms(),
-                        };
+                        // 曲线留着、只丢布局键 ⇒ 推导出来的状态是 `Stale`。
+                        hifishifter_kernel::editor::pitch_ledger::invalidate_layout(params);
                     } else {
+                        // 从来没有组装成功过 ⇒ 内容键保持空 ⇒ `Absent`，门禁照常等。
                         params.pitch_orig_key = None;
-                        params.pitch_state = hifishifter_kernel::state::OriginalPitchState::Absent;
                     }
                     params.dyn_orig_key = None;
                 }
@@ -1494,6 +1485,50 @@ impl EditorSession {
         }
     }
 
+    /// 几何事务之后按新布局**立刻**重组装原线（不等 GUI 轮询）。
+    ///
+    /// 【为什么需要它】重组装此前只由 `get_param_frames`（前端轮询）驱动。参数面板
+    /// 没打开时，移动 / 拉伸一个 item 不会更新原线 —— 用户看到"线不动"，而渲染用的
+    /// 参考 F0 也停在旧布局。几何事务是"布局变了"这个事实的唯一产出点，所以组装必须
+    /// 挂在它后面，而不是挂在"有人来读参数"后面。
+    ///
+    /// 【为什么逐根走 `refresh_analysis_baseline_for_root`】那条函数已经负责三件事：
+    /// 把宿主根映射回本会话的命名空间、调用组装器、把结果发布成文档基线。再写一份
+    /// 就是第二套语义。
+    pub(super) fn reassemble_pitch_after_geometry(
+        &self,
+        roots: &std::collections::BTreeSet<String>,
+    ) {
+        if roots.is_empty() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        for host_root in roots {
+            self.refresh_analysis_baseline_for_root(host_root, "pitch");
+        }
+        let elapsed = started.elapsed();
+        let frames = {
+            let timeline = self.timeline.lock_or_recover();
+            timeline.target_param_frames(timeline.frame_period_ms())
+        };
+        // 【读数口径】正常一轮是"几十微秒到几毫秒"；超过 8 ms 说明这条根很大或缓存
+        // 大面积未命中 —— 那正是下一次"移动一个 item 卡一下"要解释的东西。
+        let level = if elapsed.as_millis() >= 8 {
+            log::Level::Warn
+        } else {
+            log::Level::Debug
+        };
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            level,
+            "pitch.assemble.geometry",
+            format_args!(
+                "[pitch:assemble] reason=geometry roots={} frames={frames} elapsed_ms={}",
+                roots.len(),
+                elapsed.as_millis()
+            ),
+        );
+    }
+
     /// 读参数前保证分析基线已经按当前 clip 布局重组装。
     ///
     /// 内容分析按源文件缓存；移动/分割/裁剪只改布局，因此这里只做同步拼装，
@@ -1523,29 +1558,22 @@ impl EditorSession {
                 hifishifter_kernel::gain::GainScope::HostOwned,
             );
         }
-        // 【发布的是"分析原线 + 布局键"，不是显示数组】`params.pitch_orig` 由
-        // `maybe_schedule_pitch_orig` 从内容缓存组装（与用户编辑无关）；`pitch_edit`
-        // 不参与（`from_params` 不读它）。布局键让文档侧的 `baseline_for` 在布局
-        // 未变时直接复用、变了就重建 —— 旧实现没有这个键，于是"就绪"变成一次性状态。
+        // 【发布的是"分析原线 + 布局键"，不是显示数组】`params.pitch_orig` 由组装器
+        // 从内容缓存组装（与用户编辑无关）；`pitch_edit` 不参与（`from_params` 不读它）。
+        //
+        // 【布局键不再在这里盖】上一轮这里是 `.with_layout(layout)`，而 `layout` 是
+        // **从当前时间线现算**的 —— 于是"曲线是按旧布局组装的"被写成了"就是当前布局"，
+        // 文档侧的 `baseline_for` 认定它已就绪，重组装永久被短路。现在键只有一个来源：
+        // 组装器写进 `params.pitch_layout_key` 的那一个，`from_params` 原样搬运。
         let snapshot = {
             let timeline = self.timeline.lock_or_recover();
-            timeline
-                .params_by_root_track
-                .get(&root)
-                .cloned()
-                .map(|params| {
-                    let layout = hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(
-                        &timeline, &root,
-                    );
-                    (params, layout)
-                })
+            timeline.params_by_root_track.get(&root).cloned()
         };
-        if let (Some((params, layout)), Some(document)) = (snapshot, self.document()) {
+        if let (Some(params), Some(document)) = (snapshot, self.document()) {
             if params.pitch_orig_key.is_some() || params.dyn_orig_key.is_some() {
                 document.publish_baseline(
                     host_root,
-                    hifishifter_kernel::editor::param_authority::RootBaseline::from_params(&params)
-                        .with_layout(layout),
+                    hifishifter_kernel::editor::param_authority::RootBaseline::from_params(&params),
                 );
             }
         }

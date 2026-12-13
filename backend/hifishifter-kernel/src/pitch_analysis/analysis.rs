@@ -97,7 +97,7 @@ pub fn root_pitch_assembly_pending(tl: &TimelineState, root_track_id: &str) -> b
         // 【Stale 不是"在等"】它表达"曲线是上一份布局的，但可以画、可以渲染"。
         // 把它也算成 pending 会让一次纯几何变化把渲染门禁永久卡住（见
         // `OriginalPitchState` 的说明）。
-        !e.pitch_state.is_stale() && e.pitch_orig_key.is_none()
+        e.pitch_orig_key.is_none()
     }) && assembly_gate_open(tl, root_track_id)
         && pitch_analysis_can_run(tl, root_track_id)
 }
@@ -232,7 +232,6 @@ mod tests {
             params.pitch_orig_key = Some("content-from-the-previous-layout".into());
             params.pitch_layout_key = Some(used);
             params.pitch_orig = vec![1.0; target];
-            params.pitch_state = crate::state::OriginalPitchState::Stale { since_ms: 1 };
         }
         assert!(
             !root_pitch_assembly_pending(&tl, "root"),
@@ -251,7 +250,6 @@ mod tests {
             params.pitch_orig_key = Some(content);
             params.pitch_layout_key = None;
             params.pitch_orig = vec![1.0; target];
-            params.pitch_state = crate::state::OriginalPitchState::Stale { since_ms: 1 };
         }
         assert!(
             build_pitch_job(&tl, "root").is_some(),

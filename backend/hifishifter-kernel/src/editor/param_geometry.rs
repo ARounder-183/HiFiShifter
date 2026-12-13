@@ -308,6 +308,13 @@ pub struct TransformReport {
     pub dropped_frames: usize,
     pub unknown: usize,
     pub applied_deltas: usize,
+    /// 这一笔几何事务**碰到**的根轨（old 与 new 两侧）。
+    ///
+    /// 【为什么不从 `authority.roots` 反推】一次拉伸完全可能落在一条**从没画过线**的
+    /// 根上：那时 `authority.roots` 是空的，事务提前返回默认报告 —— 而原线仍然必须
+    /// 按新布局重组装（那正是用户报的"拉伸之后原线不动"）。报告回答"我改了什么"，
+    /// 这一格回答"谁的世界变了"，两者不能混。
+    pub touched_roots: std::collections::BTreeSet<String>,
 }
 
 impl TransformReport {
@@ -321,6 +328,13 @@ pub fn apply_geometry_transaction(
     authority: &mut ParamAuthority,
     deltas: &[GeometryDelta],
 ) -> Result<TransformReport, String> {
+    // 【在早退之前先记下"谁的世界变了"】下面三条早退都会返回一个**空**报告，
+    // 而调用方仍然必须知道哪些根需要重组装（见 `TransformReport::touched_roots`）。
+    let touched_roots = deltas
+        .iter()
+        .flat_map(|delta| [delta.old_root.clone(), delta.new_root.clone()])
+        .filter(|root| !root.is_empty())
+        .collect::<std::collections::BTreeSet<_>>();
     let active = deltas
         .iter()
         .filter(|delta| {
@@ -336,15 +350,24 @@ pub fn apply_geometry_transaction(
         .filter(|delta| matches!(delta.op, GeometryOp::Copy { .. }))
         .collect::<Vec<_>>();
     if active.is_empty() && copies.is_empty() {
-        return Ok(TransformReport::default());
+        return Ok(TransformReport {
+            touched_roots,
+            ..Default::default()
+        });
     }
     // 【没有任何编辑时，几何事务必须是纯 no-op】否则一次"移动了 clip、但这条轨还没画过线"
     // 也会把 authority.revision 推进一格 —— 那个代次是渲染守卫的一部分，于是每次宿主
     // 移动都会让在途渲染变成 superseded（"尚未应用"的另一条成因）。
     if authority.roots.is_empty() {
-        return Ok(TransformReport::default());
+        return Ok(TransformReport {
+            touched_roots,
+            ..Default::default()
+        });
     }
-    let mut report = TransformReport::default();
+    let mut report = TransformReport {
+        touched_roots,
+        ..Default::default()
+    };
     let mut kept_by_root = BTreeMap::<String, RootParamAuthority>::new();
     let mut moved_by_root = BTreeMap::<String, RootParamAuthority>::new();
     let roots = authority

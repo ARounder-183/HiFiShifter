@@ -3,7 +3,7 @@
 // maybe_schedule_pitch_orig: 对外公开的调度入口。
 
 use super::analysis::build_pitch_job;
-use super::{build_root_pitch_key, PitchOrigUpdatedEvent};
+use super::PitchOrigUpdatedEvent;
 
 pub fn assemble_pitch_orig_from_cache(
     tl: &crate::state::TimelineState,
@@ -369,32 +369,27 @@ pub fn maybe_schedule_pitch_orig(
             None => return false,
         };
 
-        // 直接 per-clip 缓存同步组装整体音高线（不再重新分析音频）
-        let (curve, all_cache_hit, has_pitch_adjustment) =
-            match assemble_pitch_orig_from_cache(&tl, root_track_id) {
-                Some(v) => v,
-                None => {
-                    // assemble_pitch_orig_from_cache 目前永远返回 Some，此分支保留作为安全兜底
-                    return true;
-                }
-            };
+        // 【组装只有一个入口】`crate::editor::pitch_ledger::assemble` 同时算三样：
+        // 曲线、内容键、布局键。旧实现分别算三遍（而布局键还在别处被重新盖过），
+        // 那正是"键是新的、曲线是旧的"这一整类缺陷的来源。
+        let Some(assembly) = crate::editor::pitch_ledger::assemble(&tl, &job.root_track_id) else {
+            // 内容缓存暂不可用：保留现状，下一轮再试。
+            return true;
+        };
+        let has_pitch_adjustment = assembly.has_pitch_adjustment;
+        let all_cache_hit = assembly.all_cache_hit;
 
-        // 将组装好的曲线写?state
+        // 将组装好的曲线写回 state
         tl.ensure_params_for_root(&job.root_track_id);
-        let current_key = build_root_pitch_key(&tl, &job.root_track_id);
+        // 【键必须还是刚才那个】组装与写入在同一把锁里完成，中间没有任何写者；
+        // 这条比较保留下来是因为 `ensure_params_for_root` 会补建 entry，而"补建"
+        // 本身就意味着这一轮之前没有可用的曲线。
+        let current_key = assembly.baseline.content_key.clone().unwrap_or_default();
         if current_key == job.key {
-            let layout_key =
-                crate::pitch_analysis::build_root_pitch_layout_key(&tl, &job.root_track_id);
             if let Some(entry) = tl.params_by_root_track.get_mut(&job.root_track_id) {
                 if all_cache_hit {
-                    // 全部命中：写入曲线、标记完成、通知前端
-                    entry.pitch_orig = curve;
-                    entry.pitch_orig_key = Some(job.key.clone());
-                    entry.pitch_state = crate::state::OriginalPitchState::Ready;
-                    // 【全量命中 = 组装收敛】"在等"的读数必须跟着复位，否则绘制侧
-                    // 会一直按"还在分析"画半透明。
-                    entry.pitch_assembly_partial = false;
-                    entry.pitch_layout_key = Some(layout_key);
+                    // 全部命中：曲线 + 两个键**一次写完**（唯一的写入口）。
+                    crate::editor::pitch_ledger::apply_assembled_pitch(entry, &assembly.baseline);
                     entry.has_pitch_adjustment_active = has_pitch_adjustment;
 
                     // 应用 Reaper 导入的待定音高偏移。
@@ -448,13 +443,11 @@ pub fn maybe_schedule_pitch_orig(
                     // 旧实现一律清空内容键，于是"拉长一个 item、其中一条 clip 的分析
                     // 还没回来"会把整条根线变成"未组装"，渲染门禁跟着永久 pending。
                     if entry.pitch_orig_key.is_some() && !entry.pitch_orig.is_empty() {
-                        entry.pitch_layout_key = None;
-                        entry.pitch_state = crate::state::OriginalPitchState::Stale {
-                            since_ms: crate::state::monotonic_ms(),
-                        };
+                        // 曲线留着、只丢布局键 ⇒ 推导出来的状态是 `Stale`。
+                        crate::editor::pitch_ledger::invalidate_layout(entry);
                     } else {
+                        // 从来没有组装成功过 ⇒ 内容键保持空 ⇒ `Absent`，门禁照常等。
                         entry.pitch_orig_key = None;
-                        entry.pitch_state = crate::state::OriginalPitchState::Absent;
                     }
                     if !entry.pitch_assembly_partial {
                         entry.pitch_assembly_partial = true;

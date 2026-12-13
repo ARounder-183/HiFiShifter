@@ -899,8 +899,13 @@ pub(crate) mod sorted_curve_map {
 
 /// 原线（`pitch_orig`）的状态。
 ///
-/// 【三态而不是布尔】见 `TrackParamsState::pitch_state` 的说明：`Absent` 才允许让
-/// 渲染门禁等，`Stale` 必须照常绘制、照常渲染（带降级标记），只是下一轮组装会替换它。
+/// 【三态是**推导**的，不是存储的】见 `crate::editor::pitch_ledger`：状态只由
+/// (曲线, 内容键, 布局键, 当前布局) 四个输入决定。它曾经是一个字段
+/// （`TrackParamsState` 上曾经有一个三态字段），而那个字段没有任何一个生产者负责维护 ——
+/// 显示合成每轮把它重置成 `Absent`，于是前端一条虚线都画不出来。
+///
+/// `Absent` 才允许让渲染门禁等，`Stale` 必须照常绘制、照常渲染（带降级标记），
+/// 只是下一轮组装会替换它。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OriginalPitchState {
     /// 这条根真的还没有任何原线数据（从未组装成功过）。
@@ -957,17 +962,6 @@ pub struct TrackParamsState {
 
     #[serde(skip)]
     pub pitch_orig_key: Option<String>,
-    /// 原线的**状态**（三态；见 [`OriginalPitchState`]）。
-    ///
-    /// 【为什么不是又一个 Option】`pitch_orig_key == None` 此前同时表达三件不同的事：
-    /// ① 这条根真的还没有任何原线；② 有原线，但布局变了要重新组装；③ 渲染门禁在等
-    /// 分析。三种语义的处置相反（①要让门禁等，②要照常画/照常渲染），而字段只有一个。
-    /// 真机表现就是"拉伸一个 item 之后虚线整条变灰、渲染一直 pending"，或者反过来
-    /// "曲线画着旧的、声音按旧倍率出"。
-    ///
-    /// 现在 `None` 只表示①；②由 `Stale` 表达，并且**保留曲线与内容键**。
-    #[serde(skip)]
-    pub pitch_state: OriginalPitchState,
     /// 根布局键：只回答“这些内容切片摆在哪些工程窗口”。布局变化触发**重新组装**，
     /// 不触发重新分析（分析缓存按内容键复用）。
     #[serde(skip)]

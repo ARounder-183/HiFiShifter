@@ -3914,6 +3914,10 @@ impl DocumentSession {
             params.dyn_orig = base.dyn_orig.clone();
             params.tension_orig = base.tension_orig.clone();
             params.pitch_orig_key = base.pitch_key.clone();
+            // 【布局键必须一起搬】曲线与"它属于哪一份布局"是不可分割的一对。少这一行，
+            // 文档时间线上的每条根都会推导成 `Stale`（布局未知），前端于是把整条虚线
+            // 画成降级色 —— 而它其实是最新的那一份。
+            params.pitch_layout_key = base.layout_key.clone();
             params.dyn_orig_key = base.dyn_key.clone();
         }
     }
@@ -5253,6 +5257,10 @@ impl DocumentSession {
         } else {
             None
         };
+        // 【当前布局键只算一次】它既是载荷里的 `geometry_signature`，也是三态推导的
+        // "当前布局"那一侧。算两次就必然有一天两边不同源。
+        let geometry_signature_for_payload =
+            hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(&host, &root);
         let mut payload = hifishifter_kernel::models::ParamFramesPayload {
             ok: true,
             root_track_id: root.clone(),
@@ -5265,9 +5273,7 @@ impl DocumentSession {
             authority_revision: view.authority_revision,
             baseline_revision: view.baseline_revision,
             geometry_revision: view.geometry_revision,
-            geometry_signature: Some(
-                hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(&host, &root),
-            ),
+            geometry_signature: Some(geometry_signature_for_payload.clone()),
             binary: None,
             reference_kind: if matches!(param, "pitch" | "dyn") {
                 hifishifter_kernel::models::ParamReferenceKind::SourceCurve
@@ -5275,7 +5281,16 @@ impl DocumentSession {
                 hifishifter_kernel::models::ParamReferenceKind::DefaultValue
             },
             analysis_pending: Some(!self.baseline_is_ready(&root)),
-            orig_state: (param == "pitch").then(|| view.params.pitch_state.into()),
+            // 【三态在读边界推导】见 `hifishifter_kernel::editor::pitch_ledger`。
+            // `geometry_signature` 就是当前布局键（上面刚算过同一个值），因此这里比较的
+            // 两侧与 `baseline_for` 用的是同一个函数 —— 不存在"两个地方各算一份"。
+            orig_state: (param == "pitch").then(|| {
+                hifishifter_kernel::editor::pitch_ledger::state_of(
+                    &view.params,
+                    &geometry_signature_for_payload,
+                )
+                .into()
+            }),
             analysis_progress: None,
             pitch_edit_user_modified: (param == "pitch")
                 .then_some(view.params.pitch_edit_user_modified),

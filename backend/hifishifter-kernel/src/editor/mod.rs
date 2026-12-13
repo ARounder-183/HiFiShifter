@@ -11,6 +11,7 @@ pub mod param_authority;
 pub mod param_edit;
 pub mod param_geometry;
 pub mod params;
+pub mod pitch_ledger;
 pub mod selection;
 pub mod settings;
 pub mod waveform;

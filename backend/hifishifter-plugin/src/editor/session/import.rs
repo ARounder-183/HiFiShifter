@@ -73,8 +73,9 @@ impl EditorSession {
                 let mut entry = entry.clone();
                 let local_content =
                     hifishifter_kernel::pitch_analysis::build_root_pitch_key(timeline, &key);
-                let local_layout =
-                    hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(timeline, &key);
+                // 【不再算"本地布局键"】它曾经在这里被盖进 `entry.pitch_layout_key`，
+                // 而那份曲线是按**文档侧**的布局组装的 —— 于是组装器认为"已是最新"，
+                // 移动/拉伸之后永远不再重组装。布局键只有一个来源：组装器。
                 match entry.pitch_orig_key.as_deref() {
                     // 还没组装过：保持"没有"。
                     None => {
@@ -82,10 +83,14 @@ impl EditorSession {
                         entry.pitch_orig_pending_since_ms = None;
                     }
                     Some(document_key) if document_key == local_content => {
-                        // 一致：值与本投影算出来的逐字相同，布局键换成当前这一份。
+                        // 【内容一致 ≠ 布局一致】内容键刻意不含工程位置（移动/拉伸不改它），
+                        // 所以这条分支在**每一次几何变化之后**都会命中。上一轮在这里把
+                        // `pitch_layout_key` 换成"本投影现算的布局"—— 曲线还是旧的，
+                        // 键却说是新的 ⇒ `build_pitch_job` 判定"已是最新" ⇒ 唯一的重组装
+                        // 路径被永久短路。现在这里**什么都不改**：布局键由组装器写，它在
+                        // 这一轮之后会自己发现布局失配并重装。
                         pending.remove(&key);
                         entry.pitch_orig_pending_since_ms = None;
-                        entry.pitch_layout_key = Some(local_layout);
                     }
                     Some(document_key) => {
                         let clips = hifishifter_kernel::pitch_analysis::pitch_source_projection(
@@ -167,19 +172,24 @@ impl EditorSession {
                                 // 组装，与键是否为空无关。
                             }
                         } else {
-                            // 投影分叉：保留**本投影**的键（它描述的是我们真正要画的那份），
-                            // 只记一条读数，不丢键、不触发重组装。
+                            // 【投影分叉：一个键都不写】见 `pitch_ledger`：曲线与"它属于
+                            // 哪一份布局"是不可分割的一对。上一轮这里写入了
+                            // `pitch_orig_key = Some(local_content)`，却没有对应的曲线 ——
+                            // 比丢键更糟：丢键至少会触发一次组装，而"键在、曲线不在"
+                            // 让这条根永久停在"已组装"上，界面画的是上一份布局的线。
+                            //
+                            // 现在保留**文档侧的**键与曲线（它们是一起组装出来的），
+                            // 只记一条读数。等两份投影对齐，下一轮自然收敛。
                             pending.remove(&key);
                             entry.pitch_orig_pending_since_ms = None;
-                            entry.pitch_orig_key = Some(local_content);
-                            entry.pitch_layout_key = Some(local_layout);
                             hifishifter_kernel::log_limiter::emit_limited_key(
                                 log::Level::Warn,
                                 "ara.projection.diverged",
                                 format_args!(
                                     "[ara] the document and this projection cover different clips for \
-                                     root_track={key} (local clips={clips}); the local key is kept instead \
-                                     of dropping it — a divergence is \"not aligned yet\", not \"needs a rebuild\""
+                                     root_track={key} (local clips={clips}); the document key is kept \
+                                     unchanged — a divergence is \"not aligned yet\", not \"needs a rebuild\", \
+                                     and no key may be written without the curve it belongs to"
                                 ),
                             );
                         }

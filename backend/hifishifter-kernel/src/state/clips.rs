@@ -2423,21 +2423,16 @@ impl TimelineState {
         let roots: std::collections::HashSet<&str> =
             clip_infos.iter().map(|info| info.root.as_str()).collect();
         for root in &roots {
-            let (curve, _all_cache_hit, has_pitch_adjustment) =
-                match crate::pitch_analysis::schedule::assemble_pitch_orig_from_cache(self, root) {
-                    Some(v) => v,
-                    None => continue,
-                };
-
+            // 【组装只有一个入口】见 `crate::editor::pitch_ledger`：曲线、内容键、布局键
+            // 由同一个函数算出来、由同一个函数写进去。这里此前自己算三遍 —— 那是
+            // "键是新的、曲线是旧的"这一类缺陷的温床。
+            let Some(assembly) = crate::editor::pitch_ledger::assemble(self, root) else {
+                continue;
+            };
             self.ensure_params_for_root(root);
-            let key = crate::pitch_analysis::build_root_pitch_key(self, root);
-
-            let layout_key = crate::pitch_analysis::build_root_pitch_layout_key(self, root);
             if let Some(entry) = self.params_by_root_track.get_mut(*root) {
-                entry.pitch_orig = curve;
-                entry.pitch_orig_key = Some(key);
-                entry.pitch_layout_key = Some(layout_key);
-                entry.has_pitch_adjustment_active = has_pitch_adjustment;
+                crate::editor::pitch_ledger::apply_assembled_pitch(entry, &assembly.baseline);
+                entry.has_pitch_adjustment_active = assembly.has_pitch_adjustment;
             }
         }
     }

@@ -35,16 +35,18 @@ impl TimelineState {
         let roots: Vec<String> = self.params_by_root_track.keys().cloned().collect();
         let mut invalidated = 0usize;
         for root in roots {
-            // 【没有键就没什么可作废】`pitch_orig_key` 为空 = 门禁本来就闭着，
-            // 下一轮 `build_pitch_job` 会照常组装。早退省掉两次全量哈希 —— 本函数在
-            // 每次装配发布时都会跑，而稳态下（一次组装完成后）键是有的、哈希照算；
-            // 真正昂贵的是"每次装配都白算一遍"的那些轮次。
-            if self.params_by_root_track.get(&root).is_none_or(|entry| {
-                // 【已经在等下一轮组装 ⇒ 没什么可作废】`Stale` + 布局键缺席就是那个
-                // 状态本身；再算两遍全量哈希只是白花时间。
-                entry.pitch_orig_key.is_none()
-                    || (entry.pitch_state.is_stale() && entry.pitch_layout_key.is_none())
-            }) {
+            // 【为什么早退只看内容键】内容键为空 = 这条根从来没有组装成功过，没什么可
+            // 作废，下一轮 `build_pitch_job` 会照常组装。早退还省掉两次全量哈希 ——
+            // 本函数在每次装配发布时都会跑，真正昂贵的是"每次装配都白算一遍"的那些轮次。
+            //
+            // 【为什么**不**看布局键】布局键为空是另一回事：它可能只是"上一轮已经作废过、
+            // 还没重装"，但**内容**仍可能在这一轮变了（换素材 / 换分析算法）。那种情况下
+            // 内容键必须被清掉，否则一条描述着别的素材的曲线会被当成这份内容的原线。
+            if self
+                .params_by_root_track
+                .get(&root)
+                .is_none_or(|entry| entry.pitch_orig_key.is_none())
+            {
                 continue;
             }
             let content = crate::pitch_analysis::build_root_pitch_key(self, &root);
@@ -57,24 +59,24 @@ impl TimelineState {
             if !content_changed && !layout_changed {
                 continue;
             }
-            // 【计数只记一次状态迁移】Stale 是一个**状态**，不是一次事件：同一次布局
-            // 变化之后每轮装配都会再问一遍「键还是那个吗」，答「不是」并不代表又发生
-            // 了一次变化。计数若跟着键走，读数会变成每轮一次。
-            let already_stale = entry.pitch_state.is_stale();
+            // 【计数只记一次状态迁移】"布局键被清空"是一个**状态**，不是一次事件：同一次
+            // 布局变化之后每轮装配都会再问一遍「键还是那个吗」，答「不是」并不代表又
+            // 发生了一次变化。上面那条早退（布局键已经为空 ⇒ 跳过）就是这条计数的实现：
+            // 计数若跟着键走，读数会变成每轮一次。
             if content_changed {
                 if entry.pitch_orig_key.is_some() {
                     invalidated += 1;
                 }
                 // 内容真的变了：旧曲线描述的是**另一份内容**，不能当降级结果继续用。
+                // 清内容键 ⇒ 推导出来的状态就是 `Absent`（见 `pitch_ledger`）。
                 entry.pitch_orig_key = None;
-                entry.pitch_state = crate::state::OriginalPitchState::Absent;
-            } else if !already_stale {
+            } else if entry.pitch_layout_key.is_some() {
+                // 纯布局变化：曲线留着（它是同一份内容的），只丢布局键。
+                // 【计数判据是"布局键还在不在"】它回答的是"这次是不是一次状态迁移"，
+                // 而不是"这一轮有没有发现失配" —— 后者每轮都成立。
                 invalidated += 1;
-                entry.pitch_state = crate::state::OriginalPitchState::Stale {
-                    since_ms: crate::state::monotonic_ms(),
-                };
             }
-            entry.pitch_layout_key = None;
+            crate::editor::pitch_ledger::invalidate_layout(entry);
         }
         if invalidated > 0 && crate::log_policy::probes_enabled() {
             // 【为什么带上投影指纹】"哪个根的键变了"回答不了"为什么变"。clip 数与
@@ -801,9 +803,9 @@ impl TimelineState {
         if let Some(expected_key) = legacy_expected_key.as_deref() {
             let key_changed = entry.pitch_orig_key.as_deref() != Some(expected_key);
             if key_changed && entry.pitch_orig_key.is_some() {
+                // 内容键失配 ⇒ 曲线可能描述的是**另一份内容**：清内容键之后推导出来
+                // 的状态就是 `Absent`（见 `crate::editor::pitch_ledger`）。
                 entry.pitch_orig_key = None;
-                // 内容键失配 ⇒ 曲线可能描述的是**另一份内容**，按 `Absent` 处理。
-                entry.pitch_state = OriginalPitchState::Absent;
                 log::warn!(
                     "state: [INVALIDATE] invalidated the original-pitch cache key for root_track={} \
                      (read-path comparison forced by HFS_PITCH_KEY_INVALIDATE_ON_READ, \
@@ -1115,7 +1117,13 @@ mod tests {
             entry.pitch_orig_key.is_some(),
             "纯布局变化不得丢掉内容键：曲线仍然描述同一份内容，只是落在旧窗口上"
         );
-        assert!(entry.pitch_state.is_stale(), "但它必须被标成 Stale");
+        assert!(
+            matches!(
+                crate::editor::pitch_ledger::state_of(entry, "some-other-layout"),
+                crate::state::OriginalPitchState::Stale { .. }
+            ),
+            "但它必须被推导成 Stale（布局键为空）"
+        );
         assert!(
             entry.pitch_layout_key.is_none(),
             "布局键必须作废（下一轮重新组装）"

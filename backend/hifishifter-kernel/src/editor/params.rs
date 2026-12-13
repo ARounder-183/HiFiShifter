@@ -556,10 +556,14 @@ pub fn get_param_frames(
         authority_revision,
         baseline_revision: 0,
         geometry_revision: 0,
-        geometry_signature: Some(geometry_signature),
+        geometry_signature: Some(geometry_signature.clone()),
         reference_kind: resolve_param_reference_kind(&param),
         analysis_pending,
-        orig_state: (param == "pitch").then(|| entry.pitch_state.into()),
+        // 【三态在读边界推导】见 `crate::editor::pitch_ledger`：它只由
+        // (曲线, 内容键, 布局键, 当前布局) 决定，不存在"忘了维护"的字段。
+        // `geometry_signature` 就是当前布局键 —— 与 `baseline_for` 比较的是同一个值。
+        orig_state: (param == "pitch")
+            .then(|| crate::editor::pitch_ledger::state_of(&entry, &geometry_signature).into()),
         analysis_progress: None,
         pitch_edit_user_modified,
         pitch_edit_backend_available,
@@ -1863,34 +1867,30 @@ mod stride_contract_tests {
         );
     }
 
-    /// **不变量：原线三态（I-5）必须真的到达载荷。**
+    /// **不变量：原线三态（I-5）必须由读边界**推导**出来，并原样到达载荷。**
     ///
-    /// 【为什么钉这一条】这一格是"虚线该画成什么"的唯一数据来源。后端把 Stale
-    /// 写对了、却在前端载荷里丢掉，界面上仍然只有"有/没有"两种画法 —— 用户看到
-    /// 的就是"拉伸之后虚线纹丝不动"。三种状态都必须原样穿过这一层。
+    /// 【为什么钉这一条】这一格是"虚线该画成什么"的唯一数据来源。上一轮的实现把它
+    /// 存成了一个字段，而显示合成每轮把它重置成 `Absent` —— 于是前端**一条虚线都
+    /// 画不出来**，而所有单测都是直接往那个字段里写值、从不经过真实合成路径，因此
+    /// 全绿。
+    ///
+    /// 现在这条用例只写三样**真实输入**（曲线、内容键、布局键），三态由它们推出来。
+    /// 三种状态都必须原样穿过这一层，且 `Stale` 手上仍然是一条真曲线。
     #[test]
-    fn the_original_pitch_state_reaches_the_payload() {
-        for (state, expected) in [
-            (
-                crate::state::OriginalPitchState::Absent,
-                crate::models::ParamOrigState::Absent,
-            ),
-            (
-                crate::state::OriginalPitchState::Stale { since_ms: 1 },
-                crate::models::ParamOrigState::Stale,
-            ),
-            (
-                crate::state::OriginalPitchState::Ready,
-                crate::models::ParamOrigState::Ready,
-            ),
-        ] {
-            let host = host();
-            {
-                let mut tl = host.timeline.lock().unwrap();
-                let entry = tl.params_by_root_track.get_mut("track").unwrap();
-                entry.pitch_state = state;
-            }
-            let payload = get_param_frames(
+    fn the_original_pitch_tri_state_is_derived_from_the_curve_and_the_two_keys() {
+        use crate::models::ParamOrigState;
+        let host = host();
+        let layout = {
+            let mut tl = host.timeline.lock().unwrap();
+            let layout = crate::pitch_analysis::build_root_pitch_layout_key(&tl, "track");
+            let entry = tl.params_by_root_track.get_mut("track").unwrap();
+            entry.pitch_orig = vec![100.0; 8];
+            entry.pitch_orig_key = Some("content".to_owned());
+            entry.pitch_layout_key = Some(layout.clone());
+            layout
+        };
+        let read = || {
+            get_param_frames(
                 &host,
                 "track".to_string(),
                 "pitch".to_string(),
@@ -1899,16 +1899,49 @@ mod stride_contract_tests {
                 None,
                 Some(false),
                 Some(false),
-            );
-            assert_eq!(payload.orig_state, Some(expected), "状态必须原样到达载荷");
-            // 三态只影响**怎么画**，不影响**给什么**：Stale 手上仍是一条真曲线。
-            assert_eq!(payload.orig.len(), 4, "三种状态都照常返回曲线本身");
+            )
+        };
+        assert_eq!(
+            read().orig_state,
+            Some(ParamOrigState::Ready),
+            "键都对 ⇒ Ready"
+        );
+
+        {
+            let mut tl = host.timeline.lock().unwrap();
+            tl.params_by_root_track
+                .get_mut("track")
+                .unwrap()
+                .pitch_layout_key = Some("a-previous-layout".to_owned());
         }
+        let stale = read();
+        assert_eq!(
+            stale.orig_state,
+            Some(ParamOrigState::Stale),
+            "布局变了 ⇒ Stale"
+        );
+        assert_eq!(stale.orig.len(), 4, "Stale 仍要照常返回曲线本身");
+        assert_ne!(layout, "a-previous-layout");
+
+        {
+            // 【"没有原线"是**没有内容键**，不是"数组是空的"】`ensure_params_for_root`
+            // 会把数组补到工程长度（补的是 0），所以"空数组"这个形状在真实读路径上
+            // 根本到不了这里。`Absent` 的判据因此是"这条根从来没有组装成功过"。
+            let mut tl = host.timeline.lock().unwrap();
+            let entry = tl.params_by_root_track.get_mut("track").unwrap();
+            entry.pitch_orig_key = None;
+            entry.pitch_layout_key = None;
+        }
+        assert_eq!(
+            read().orig_state,
+            Some(ParamOrigState::Absent),
+            "从未组装成功 ⇒ Absent（渲染门禁据此等一轮分析）"
+        );
     }
 
     /// 原线只属于 pitch —— 别的参数的"虚线"是处理器默认值，没有"旧的"这回事。
     #[test]
-    fn only_pitch_carries_the_original_pitch_state() {
+    fn only_pitch_carries_the_original_pitch_tri_state() {
         let host = host();
         let payload = get_param_frames(
             &host,
@@ -1925,7 +1958,7 @@ mod stride_contract_tests {
 
     /// 线上载荷里它必须是可读的小写词（前端按字面量比较）。
     #[test]
-    fn the_original_pitch_state_serializes_as_a_word() {
+    fn the_original_pitch_tri_state_serializes_as_a_word() {
         for (state, word) in [
             (crate::models::ParamOrigState::Absent, "absent"),
             (crate::models::ParamOrigState::Stale, "stale"),
