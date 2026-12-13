@@ -254,6 +254,11 @@ impl EditorSession {
     pub(super) fn note_analysis_baseline_published(&self, changed: bool) {
         if changed {
             self.revision_bumps_analysis.fetch_add(1, Ordering::Relaxed);
+            // 【基线真的换了 = 参数语义变了】它包含布局变化（拉伸 / 移动 / 分割一个
+            // item），而**布局变化不推进 `generation`**（那是编辑代次，还要回答
+            // "工程脏不脏"）。少了这一行，前端就永远不会为一次纯几何变化重取参数，
+            // 原始音高线（虚线）因此停在旧数组上 —— 症状一。
+            self.params_revision.fetch_add(1, Ordering::AcqRel);
             self.refresh_display_from_document();
         }
     }

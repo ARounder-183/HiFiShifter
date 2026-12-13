@@ -4921,9 +4921,17 @@ fn a_projection_divergence_keeps_the_local_key() {
     );
 }
 
-/// 同一份投影、不同内容 ⇒ 丢键等一次组装，并且**等待是有起点的**，超预算后回退。
+/// **回归：同一份投影、不同内容键 ⇒ 记"在等一次组装"，但键保留。**
+///
+/// 【为什么不再丢键】`pitch_orig_key` 为 `None` 只该表示"这条根真的还没有任何原线
+/// 数据"（I6）。用它表达"需要重组装"会让 `get_param_frames` 回一份空 `orig`
+/// （前端按"同窗口空响应"保留旧数组，于是界面与后端各说一份），也让渲染门禁以
+/// "键为空"为据把这条轨静音到组装跑完为止。
+///
+/// 【重组装不会因此被跳过】`build_pitch_job` 拿本投影**现算**的内容键与 entry 里的
+/// 旧键比，两者不同就排一次组装 —— 与键是否为空无关。
 #[test]
-fn a_key_mismatch_inside_one_projection_records_when_the_wait_started() {
+fn a_key_mismatch_inside_one_projection_keeps_the_line_and_records_the_wait() {
     let (_model, owner, _id) = fixture();
     let editor = owner.editor_session().unwrap();
     editor.ensure_loaded(false).unwrap();
@@ -4943,9 +4951,10 @@ fn a_key_mismatch_inside_one_projection_records_when_the_wait_started() {
     );
     editor.install_document_params(&mut timeline, &params);
     let entry = &timeline.params_by_root_track[&root];
-    assert!(
-        entry.pitch_orig_key.is_none(),
-        "同集合不同内容必须丢键，让下一轮组装"
+    assert_eq!(
+        entry.pitch_orig_key.as_deref(),
+        Some("document-key"),
+        "键必须保留：它描述的是我们手上这条线，丢键等于宣称「没有原线数据」"
     );
     let started = entry
         .pitch_orig_pending_since_ms
@@ -4968,5 +4977,71 @@ fn a_key_mismatch_inside_one_projection_records_when_the_wait_started() {
     assert!(
         entry.pitch_orig_pending_since_ms.is_none(),
         "超预算之后等待结束，不再记起点"
+    );
+}
+
+/// **回归：参数版本必须随"基线真的换了"前进，且稳态下不动。**
+///
+/// 【为什么这条是症状一的根因读数】时间线载荷里的 `params_revision` 此前复用
+/// `generation` —— 一个只有**参数写入**才会前进的编辑计数器。拉伸一个 item 只改
+/// 几何，于是版本不动 ⇒ 前端不重取 ⇒ 原始音高线（虚线）停在旧数组上，直到用户
+/// 再画一笔才"突然"恢复。
+///
+/// 另一半同样重要：稳态必须**彻底 no-op**。`complete_cached_analysis` 被每次
+/// `get_timeline_state` 与每轮渲染入口调用，若它无条件推进版本，参数编辑器会为一个
+/// 没变的窗口反复取数（现场读数 `ui.fetch.repeat` 同一窗口每秒 6 次）。
+#[test]
+fn a_baseline_publication_advances_the_params_revision() {
+    let (_model, owner, _id) = fixture();
+    let editor = owner.editor_session().unwrap();
+    let before = editor.params_revision();
+    editor.note_analysis_baseline_published(false);
+    assert_eq!(
+        editor.params_revision(),
+        before,
+        "没有新基线时不得推进参数版本（否则就是每秒一次的重取风暴）"
+    );
+    editor.note_analysis_baseline_published(true);
+    assert!(
+        editor.params_revision() > before,
+        "基线真的换了 ⇒ 前端必须重取这一窗"
+    );
+}
+
+/// **回归：时间线载荷带的是参数版本，不是编辑代次。**
+///
+/// 【为什么要钉在载荷上】计数器对了、但载荷仍旧读 `generation` 的话，症状一原样不动 ——
+/// 前端读的是载荷里的那个数。这条同时钉住"纯轮询不推进"（同一个数原样返回）。
+#[test]
+fn the_timeline_payload_carries_the_params_revision() {
+    let (_model, owner, _id) = fixture();
+    let editor = owner.editor_session().unwrap();
+    let (reply, rx) = mpsc::channel();
+    let (events, _) = mpsc::sync_channel(128);
+    let sink = UiSink {
+        view_id: "params-revision".into(),
+        reply,
+        events,
+        closed: Arc::new(AtomicBool::new(false)),
+    };
+    let first = call(&editor, &sink, &rx, 1, "get_timeline_state", json!({}));
+    assert_eq!(
+        first["params_revision"].as_u64(),
+        Some(editor.params_revision()),
+        "载荷里的参数版本必须就是会话里那一个"
+    );
+    // 纯轮询：版本不动。
+    let second = call(&editor, &sink, &rx, 2, "get_timeline_state", json!({}));
+    assert_eq!(
+        second["params_revision"].as_u64(),
+        first["params_revision"].as_u64(),
+        "纯轮询不得推进参数版本"
+    );
+    // 基线换了：载荷必须跟着前进（前端据此推进 `paramsEpoch` 并重取）。
+    editor.note_analysis_baseline_published(true);
+    let third = call(&editor, &sink, &rx, 3, "get_timeline_state", json!({}));
+    assert!(
+        third["params_revision"].as_u64().unwrap() > first["params_revision"].as_u64().unwrap(),
+        "基线换了之后载荷必须带新版本：{third}"
     );
 }

@@ -1654,9 +1654,17 @@ pub(crate) fn payload(session: &EditorSession, lite: bool) -> Result<Value, Stri
         clip.waveform_preview = None;
     }
     payload.playhead_sec = position.max(0.);
-    // 参数模型版本 = 编辑代次。它不是"每个回包都变"：纯轮询在代次不变时
-    // 不推进 paramsEpoch，参数编辑器因此不会为一个没变的窗口反复取数。
-    payload.params_revision = Some(session.generation.load(Ordering::Acquire));
+    // 【参数模型版本 = "参数曲线需要重取吗"】不是编辑代次。
+    //
+    // 它仍然不是"每个回包都变"（纯轮询在版本不变时不推进 `paramsEpoch`，参数编辑器
+    // 因此不会为一个没变的窗口反复取数），但它**必须**包含宿主几何变化：原始音高线
+    // 是按当前 clip 布局组装出来的，拉伸一个 item 之后它就是旧的。旧实现复用
+    // `session.generation`（一个只有参数写入才会前进的**编辑**计数器），于是拉伸
+    // 之后前端不重取，虚线停在旧数组上 —— 症状一。
+    //
+    // 【为什么不直接把几何算进 `generation`】`generation` 同时承担"工程脏不脏"
+    // （见下面 `dirty`），把一次纯移动算进去会让工程凭空变脏。
+    payload.params_revision = Some(session.params_revision());
     let (undo, redo) = history_depths_of(&session.history.lock_or_recover());
     payload.undo_depth = Some(undo);
     payload.redo_depth = Some(redo);

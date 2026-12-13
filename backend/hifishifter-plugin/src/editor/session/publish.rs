@@ -474,6 +474,15 @@ impl EditorSession {
         }
     }
 
+    /// 「参数曲线需要重取吗」的当前版本（时间线载荷携带它，见字段说明）。
+    ///
+    /// 【为什么它住在会话上】两个写者都在会话里：曲线写入（`mark_dirty`）与基线
+    /// 真的换了（`note_analysis_baseline_published`）。放在文档上会让"这条轨现在
+    /// 该画哪份原线"变成跨两个对象的一致性问题，而它本来就是会话的呈现事实。
+    pub(crate) fn params_revision(&self) -> u64 {
+        self.params_revision.load(Ordering::Acquire)
+    }
+
     /// 复用原GUI已订阅的刷新事件；共享选轨/曲线变化让所有视图重取同一个权威payload。
     ///
     /// 【内容没变就不通知】判据是 [`Self::published_fingerprint`]：只要用户能看出

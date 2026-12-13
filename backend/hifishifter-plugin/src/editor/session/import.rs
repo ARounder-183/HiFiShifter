@@ -112,14 +112,17 @@ impl EditorSession {
                                     document_fingerprint == local_fingerprint
                                 });
                         if same_projection {
-                            // 【"等一次组装"必须有界】丢键之后界面把原线画成"未组装"的
-                            // 半透明状态 —— 那是对的，前提是这次等待会结束。而它等的输入
-                            // 正是"组装跑完一轮"：一旦组装因为别的原因（region 挂不上
-                            // item、清单不完整）迟迟不收敛，等待就变成永久，用户看到
-                            // "移动 clip 之后原线再也不更新"。
+                            // 【同一份投影、不同内容键 ⇒ 记"在等一次组装"，但不丢键】
                             //
-                            // 超预算之后选择**显示一份旧原线**（保留旧键）："线是旧的"远比
-                            // "线整条变灰"更接近用户的事实，而且它可被看见、可被再触发。
+                            // 旧实现在这里把两个键都置空，用"键为空"表达"要重组装"。
+                            // 那让同一个字段背上了两种含义，而两种含义的下游完全相反：
+                            // `get_param_frames` 把它读成"没有原线"（回空 `orig`），
+                            // 渲染门禁把它读成"要等分析"（这条轨不出声）。
+                            //
+                            // 现在"在等"由 `pitch_orig_pending_since_ms` 单独表达；
+                            // 键保留 ⇒ 线是旧的，但看得见、也能渲染 —— 与下面超预算分支
+                            // 的取舍一致，只是等待的起点仍然被记下来（否则"等了多久"
+                            // 无从回答）。
                             let started =
                                 *pending.entry(key.clone()).or_insert_with(session_now_ms);
                             let waited = session_now_ms().saturating_sub(started);
@@ -143,13 +146,25 @@ impl EditorSession {
                                     "ara.projection.key-mismatch",
                                     format_args!(
                                         "[ara] the document and this projection disagree on the original-pitch \
-                                         key for root_track={key} (clips={clips}, pending {waited} ms); the key is \
-                                         dropped so the next round assembles instead of two projections taking \
-                                         turns in the same slot (document={document_key:.12}… local={local_content:.12}…)"
+                                         key for root_track={key} (clips={clips}, pending {waited} ms); the previous \
+                                         key is kept so the reference line stays visible and renderable, and the \
+                                         next assembly round replaces it (document={document_key:.12}… \
+                                         local={local_content:.12}…)"
                                     ),
                                 );
-                                entry.pitch_orig_key = None;
-                                entry.pitch_layout_key = None;
+                                // 【**不丢键**】见 `RootBaseline` / I6：`pitch_orig_key`
+                                // 为 `None` 只该表示"这条根真的还没有任何原线数据"。
+                                // 用它表达"需要重新组装"有两个代价：
+                                //   * `get_param_frames` 回一份空 `orig`，前端按"同窗口
+                                //     空响应"保留旧数组 —— 于是界面与后端对"线是哪一份"
+                                //     各执一词（S1 + S2）；
+                                //   * 渲染门禁（`root_pitch_assembly_pending`）以"键为空"
+                                //     为判据，于是这条轨在组装跑完之前完全不出声。
+                                //
+                                // 保留旧键的效果是"线是旧的，但看得见、也能渲染"，与超预算
+                                // 分支的取舍一致。重组装不会因此被跳过：`build_pitch_job`
+                                // 拿**本投影现算的**内容键与 entry 里的旧键比，两者不同就排一次
+                                // 组装，与键是否为空无关。
                             }
                         } else {
                             // 投影分叉：保留**本投影**的键（它描述的是我们真正要画的那份），

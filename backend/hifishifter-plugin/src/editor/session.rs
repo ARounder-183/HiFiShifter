@@ -889,6 +889,26 @@ pub struct EditorSession {
     /// item、清单不完整）迟迟不收敛，等待就变成永久：用户看到"移动 clip 之后原线
     /// 再也不更新"，而日志里只有一条被限流的 `key-mismatch`。
     pitch_assembly_pending: Mutex<HashMap<String, u64>>,
+    /// **「参数曲线需要重取吗」的唯一来源**（前端 `paramsEpoch` 的触发量）。
+    ///
+    /// 【为什么与 `generation` 分开】`generation` 是**编辑**代次，同时承担"工程脏不脏"
+    /// 的判据（`commands.rs` 用 `generation != applied`）。把宿主几何变化算进去，会让
+    /// "宿主只移动了一个 item"把工程标脏。而"参数需要重取"必须把几何算进去 ——
+    /// 原始音高线（虚线）是按**当前 clip 布局**组装出来的，布局一变它就是旧的。
+    ///
+    /// 【旧实现为什么是症状一的根因】时间线载荷里的 `params_revision` 直接复用了
+    /// `generation`，而它只有一个写者：参数写入。于是**拉伸一个 item 不会让它前进**
+    /// ⇒ 前端不重取 ⇒ 虚线保持旧数组，直到用户再画一笔（那笔会推进 `generation`）
+    /// 才"突然"恢复正常。这与用户的描述逐字吻合。
+    ///
+    /// 【两个写者，都只在参数语义真的变化时前进】
+    ///   1. [`Self::mark_dirty`]：用户写入曲线（与旧行为一致）；
+    ///   2. [`Self::note_analysis_baseline_published`]：某条根的基线**真的**换了
+    ///      —— 布局变化、分析完成、冷恢复都走这一条。
+    ///
+    /// 【为什么不能每帧都推进】纯轮询在两者都没变时必须不推进，否则参数编辑器会为
+    /// 一个没变的窗口反复取数（现场读数 `ui.fetch.repeat` 同一窗口每秒 6 次）。
+    params_revision: AtomicU64,
     /// 参考曲线推送的单调序号（会话内唯一）。
     ///
     /// 【为什么需要它】插件推送与前端补取是两条独立通道，晚到的旧回包会覆盖新曲线。
@@ -1260,6 +1280,8 @@ impl ParamHost for EditorSession {
     fn mark_dirty(&self) {
         self.revision_bumps_dirty.fetch_add(1, Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::AcqRel);
+        // 【曲线写入 = 参数语义变了】前端必须重取这一窗（它现在拿着的那份已经旧了）。
+        self.params_revision.fetch_add(1, Ordering::AcqRel);
         self.mark_metadata_dirty();
     }
 

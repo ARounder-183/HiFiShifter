@@ -7989,6 +7989,64 @@ mod restore_identity_tests {
         document.close();
     }
 
+    /// **回归：只改布局也算一次新基线，`revision` 必须前进。**
+    ///
+    /// 【为什么这条是症状一的读数层】前端拿 `baseline_revision` / `geometry_signature`
+    /// 校验"我画的这条原线是不是当前布局的那一份"。数组逐字节相同、只有布局键变了
+    /// 时，`revision` 不前进就等于告诉前端"你手上那份还是对的" —— 而它描述的是旧
+    /// 布局：拉伸一个 item 之后，虚线仍是旧长度、旧形状。
+    #[test]
+    fn the_baseline_revision_advances_on_a_layout_only_change() {
+        use hifishifter_kernel::editor::param_authority::RootBaseline;
+        let document = DocumentSession::new(50_301);
+        let mut baseline = RootBaseline {
+            frame_period_ms: 10.0,
+            layout_key: Some("layout-a".into()),
+            content_key: Some("content".into()),
+            pitch_orig: vec![60.0, 62.0, 64.0],
+            ready: true,
+            ..Default::default()
+        };
+        assert!(
+            document.publish_baseline("root-a", baseline.clone()),
+            "第一次发布必然算一次变化"
+        );
+        let first = document
+            .baseline
+            .lock_or_recover()
+            .get("root-a")
+            .map(|base| base.revision)
+            .expect("基线必须已经在表里");
+        // 只换布局键：曲线数组逐字节相同。
+        baseline.layout_key = Some("layout-b".into());
+        assert!(
+            document.publish_baseline("root-a", baseline.clone()),
+            "只改布局也必须算一次新基线（数组相同不等于描述的对象相同）"
+        );
+        let second = document
+            .baseline
+            .lock_or_recover()
+            .get("root-a")
+            .map(|base| base.revision)
+            .expect("基线必须还在表里");
+        assert!(
+            second > first,
+            "布局变了 revision 必须前进：{first} → {second}"
+        );
+        // 真正什么都没变：不算变化，也不推进。
+        assert!(!document.publish_baseline("root-a", baseline));
+        assert_eq!(
+            document
+                .baseline
+                .lock_or_recover()
+                .get("root-a")
+                .map(|base| base.revision),
+            Some(second),
+            "稳态下不得凭空产生新基线"
+        );
+        document.close();
+    }
+
     /// **回归：合入只重合成载荷作用域内的根。**
     ///
     /// 【为什么这条是必需的】重合成是 `O(工程帧数)` 的一次整长数组分配与填充

@@ -119,6 +119,7 @@ impl EditorSession {
             clip_pitch_emit_seq: AtomicU64::new(0),
             derived_audio_fingerprint: Mutex::new(None),
             revision_bumps_analysis: AtomicU64::new(0),
+            params_revision: AtomicU64::new(1),
             last_revision_report: Mutex::new(None),
             clip_count: AtomicU64::new(0),
             ui_index: Mutex::new(Arc::new(UiIndex::default())),
