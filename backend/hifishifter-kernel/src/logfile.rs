@@ -867,7 +867,11 @@ mod tests {
         for step in 0..30_u64 {
             assert!(
                 tally
-                    .note("hifishifter_kernel::pitch_clip", 1024, start + std::time::Duration::from_secs(step))
+                    .note(
+                        "hifishifter_kernel::pitch_clip",
+                        1024,
+                        start + std::time::Duration::from_secs(step)
+                    )
                     .is_none(),
                 "窗口内不得产出汇总"
             );
@@ -887,7 +891,11 @@ mod tests {
         // 产出之后计数必须清零，否则下一条汇总会把两个窗口加在一起。
         assert!(
             tally
-                .note("a::b", 10, start + VOLUME_WINDOW + std::time::Duration::from_secs(1))
+                .note(
+                    "a::b",
+                    10,
+                    start + VOLUME_WINDOW + std::time::Duration::from_secs(1)
+                )
                 .is_none(),
             "刚产出过的窗口必须重新开始"
         );

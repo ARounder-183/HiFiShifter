@@ -119,8 +119,7 @@ impl HostUndo {
             }
             // 【还有在途请求就交给最后那一笔】此刻关不掉块，但"手势已经结束"这件事
             // 必须记住：否则收尾要等心跳，而心跳被预算饿着。
-            state.gesture_ended_pending =
-                state.groups.is_empty() && !state.requests.is_empty();
+            state.gesture_ended_pending = state.groups.is_empty() && !state.requests.is_empty();
         }
         self.finish_if_idle(false);
     }
@@ -503,7 +502,10 @@ mod gesture_label_tests {
             .unwrap();
         // 手势在请求还在飞的时候结束：块必须还开着。
         undo.end_group("view");
-        assert!(!fixture.calls().contains(&"undo-end".to_string()), "请求未回时不得关块");
+        assert!(
+            !fixture.calls().contains(&"undo-end".to_string()),
+            "请求未回时不得关块"
+        );
         undo.finish_request("view", 1);
         assert!(
             !fixture.calls().contains(&"undo-end".to_string()),
@@ -537,7 +539,10 @@ mod gesture_label_tests {
             "非手势写入必须留着空闲窗口，等下一笔"
         );
         undo.tick();
-        assert!(!fixture.calls().contains(&"undo-end".to_string()), "窗口未到不得收尾");
+        assert!(
+            !fixture.calls().contains(&"undo-end".to_string()),
+            "窗口未到不得收尾"
+        );
         std::thread::sleep(Duration::from_millis(180));
         undo.tick();
         assert_eq!(

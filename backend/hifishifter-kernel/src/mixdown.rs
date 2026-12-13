@@ -1711,10 +1711,7 @@ fn render_mixdown_internal(
                             "mixdown.decode-failed",
                             format_args!(
                                 "mixdown: decode failed; clip_id={} track_id={} path={} err={}",
-                                clip.id,
-                                clip.track_id,
-                                source_path,
-                                error
+                                clip.id, clip.track_id, source_path, error
                             ),
                         );
                     }
@@ -1961,9 +1958,7 @@ fn render_mixdown_internal(
                             "mixdown.formant-morph-failed",
                             format_args!(
                                 "mixdown: formant morph failed; clip_id={} path={} err={}",
-                                clip.id,
-                                source_path,
-                                err
+                                clip.id, source_path, err
                             ),
                         );
                     }

@@ -509,8 +509,9 @@ impl ExtensionOwner {
             .lock_or_recover()
             .as_ref()
             .and_then(std::sync::Weak::upgrade);
-        restored.arrived_in_edit_session =
-            document.as_ref().is_some_and(|document| document.in_edit_session());
+        restored.arrived_in_edit_session = document
+            .as_ref()
+            .is_some_and(|document| document.in_edit_session());
         // 组件通道也是“外部载荷”：只有冷启动或编辑会话（undo/redo）才可覆盖。
         // 重复的焦点切换/组件重交不能把旧数组盖到在线权威上。
         restored.from_archive = true;

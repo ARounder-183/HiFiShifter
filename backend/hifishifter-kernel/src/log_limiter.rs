@@ -281,13 +281,13 @@ where
 /// 一轮汇总的文案（纯函数，便于单测）。
 fn format_pass_summary(key: &str, pairs: &[(&str, u64)]) -> String {
     let mut line = String::with_capacity(32 + pairs.len() * 16);
-    line.push_str("[");
+    line.push('[');
     line.push_str(key);
     line.push_str("] pass");
     for (name, value) in pairs {
-        line.push_str(" ");
+        line.push(' ');
         line.push_str(name);
-        line.push_str("=");
+        line.push('=');
         line.push_str(&value.to_string());
     }
     line

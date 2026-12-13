@@ -324,7 +324,10 @@ impl Store {
                     crate::log_limiter::emit_limited_key(
                         log::Level::Warn,
                         "render_cache.remove-failed",
-                        format_args!("[render_cache] failed to remove {}: {e}", entry.path.display()),
+                        format_args!(
+                            "[render_cache] failed to remove {}: {e}",
+                            entry.path.display()
+                        ),
                     );
                 }
             }

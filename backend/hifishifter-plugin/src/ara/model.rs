@@ -1218,7 +1218,15 @@ impl ModelHandle {
         hifishifter_kernel::log_limiter::emit_on_change(
             log::Level::Info,
             "ara.identity.readings",
-            (live.len(), bound, unmatched, timeline.clips.len(), authorities, derived, unbound),
+            (
+                live.len(),
+                bound,
+                unmatched,
+                timeline.clips.len(),
+                authorities,
+                derived,
+                unbound,
+            ),
             || {
                 format!(
                     "[ara] identity: regions={} bound={bound} unmatched={unmatched} clips={} \

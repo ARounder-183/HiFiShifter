@@ -1590,9 +1590,7 @@ pub fn analyze_clip_pitch_and_level_cancellable(
                     "pitch_clip.stream-analysis-failed",
                     format_args!(
                         "[pitch_clip] streaming analysis failed for clip '{}' ({}): {}",
-                        clip.name,
-                        clip.id,
-                        e
+                        clip.name, clip.id, e
                     ),
                 );
                 return None;

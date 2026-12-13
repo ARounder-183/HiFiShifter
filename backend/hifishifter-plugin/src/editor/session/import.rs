@@ -105,9 +105,12 @@ impl EditorSession {
                             hifishifter_kernel::pitch_analysis::projection_fingerprint(
                                 timeline, &key,
                             );
-                        let same_projection = entry
-                            .pitch_projection_fingerprint
-                            .is_none_or(|document_fingerprint| document_fingerprint == local_fingerprint);
+                        let same_projection =
+                            entry
+                                .pitch_projection_fingerprint
+                                .is_none_or(|document_fingerprint| {
+                                    document_fingerprint == local_fingerprint
+                                });
                         if same_projection {
                             // 【"等一次组装"必须有界】丢键之后界面把原线画成"未组装"的
                             // 半透明状态 —— 那是对的，前提是这次等待会结束。而它等的输入
@@ -117,7 +120,8 @@ impl EditorSession {
                             //
                             // 超预算之后选择**显示一份旧原线**（保留旧键）："线是旧的"远比
                             // "线整条变灰"更接近用户的事实，而且它可被看见、可被再触发。
-                            let started = *pending.entry(key.clone()).or_insert_with(session_now_ms);
+                            let started =
+                                *pending.entry(key.clone()).or_insert_with(session_now_ms);
                             let waited = session_now_ms().saturating_sub(started);
                             if waited >= ASSEMBLY_PENDING_BUDGET_MS {
                                 pending.remove(&key);

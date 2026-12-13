@@ -1295,7 +1295,7 @@ impl ExtensionOwner {
         if let Ok(document) = self.editor_document() {
             document.flush_content_invalidation();
         }
-            // 【旁通读数必须在枚举之前】它决定"这次编辑要不要合成"，而枚举可能正在退避；
+        // 【旁通读数必须在枚举之前】它决定"这次编辑要不要合成"，而枚举可能正在退避；
         // 两者同一 tick 内都要，但只有旁通是"用户刚按了一下"级别的时效。
         self.poll_host_bypass();
         // 【T5：前台恢复的本地信号】编辑器窗口是 `WS_CHILD`，收不到 `WM_ACTIVATEAPP`；
