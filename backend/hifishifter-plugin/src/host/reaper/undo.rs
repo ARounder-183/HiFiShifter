@@ -95,14 +95,18 @@ pub(crate) fn flush_before_block_close() {
     if flushed > 0 {
         // 【Info 不设限】它一个手势最多一条：只有"这个撤销点真的带上了我们的状态"
         // 才走到这里。它正是症状二的正面读数，值得留在默认级别里。
-        log::info!("[undo] block closed: flushed={flushed}/{links} dirty link(s) before Undo_EndBlock2");
+        log::info!(
+            "[undo] block closed: flushed={flushed}/{links} dirty link(s) before Undo_EndBlock2"
+        );
     } else {
         // 【0 是稳态】稳态下它每个手势都会出现一次（拖动期间每 150 ms 一次），
         // 属于高频跟踪：默认级别下不该出现，调到 High 才看。
         hifishifter_kernel::log_limiter::emit_limited_key(
             log::Level::Debug,
             "undo.block-close",
-            format_args!("[undo] block closed: nothing to flush ({links} link(s)) before Undo_EndBlock2"),
+            format_args!(
+                "[undo] block closed: nothing to flush ({links} link(s)) before Undo_EndBlock2"
+            ),
         );
     }
 }

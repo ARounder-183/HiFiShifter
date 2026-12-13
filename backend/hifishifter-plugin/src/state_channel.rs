@@ -1082,7 +1082,10 @@ impl EditState {
         let mut json = self.archive_payload().ok()?;
         // 【revision 归零，不是删除】字段还在（形状与 `encode()` 逐字一致），
         // 只是不再参与"同一份用户数据"的判定。
-        if let Some(edits) = json.get_mut("edits").and_then(|value| value.as_object_mut()) {
+        if let Some(edits) = json
+            .get_mut("edits")
+            .and_then(|value| value.as_object_mut())
+        {
             edits.insert("revision".to_owned(), serde_json::Value::from(0));
         }
         // 【不走 `state_codec::encode`】那个容器要 deflate 一份可能几十 KB 的 JSON，

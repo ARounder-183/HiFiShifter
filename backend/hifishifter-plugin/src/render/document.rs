@@ -669,14 +669,12 @@ impl StructureGate {
         let now = wall_millis().max(1);
         // 【第一笔只写一次】见 `first_at_ms` 的说明：它是饿死保护的起点，
         // 每一笔都重写就等于把它变成第二个 `due_at_ms`。
-        let _ = self.first_at_ms.compare_exchange(
-            0,
-            now,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+        let _ = self
+            .first_at_ms
+            .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire);
         self.dirty.store(true, Ordering::Release);
-        self.due_at_ms.store(now + Self::SETTLE_MS, Ordering::Release);
+        self.due_at_ms
+            .store(now + Self::SETTLE_MS, Ordering::Release);
     }
 
     /// 此刻是否有一笔待办真的到期（合并窗口已过**或**已经饿死，且不在退避）。
@@ -4663,7 +4661,12 @@ impl DocumentSession {
                     "render.round.superseded",
                     format_args!(
                         "[render] round skipped: superseded (model {}→{}, edit {}→{}, epoch {}→{})",
-                        ticket.model, after.model, ticket.edit, after.edit, ticket.epoch, after.epoch
+                        ticket.model,
+                        after.model,
+                        ticket.edit,
+                        after.edit,
+                        ticket.epoch,
+                        after.epoch
                     ),
                 );
                 return Err("automatic apply superseded".into());
@@ -6047,7 +6050,9 @@ impl DocumentSession {
         }
         self.render_epoch.fetch_add(1, Ordering::AcqRel);
         self.playback.lock_or_recover().take();
-        self.model_settled.store(false, Ordering::Release);
+        // 【文档关闭 = 模型不再收口】走具名入口，写者集合因此仍然可枚举
+        // （`scripts/checks/check-ready-writers.py` 只认那三个名字）。
+        self.mark_model_unsettled();
         // 【T1】文档关闭也是"渲染许可失效"的一种。对这份文档本身已无意义，
         // 但让三个置假点语义一致是显式不变量，避免后来者只改其中两个。
         self.note_content_change();
@@ -6546,6 +6551,7 @@ impl DocumentSession {
         // 都没被这次合入碰过，重合成只会得到**逐字节相同**的数组 —— 而它按实例扇出
         // 一次就是 52 份白算的数组（现场 `[param] host replay` 93 行，每一行背后都是
         // 一次全根合成）。
+        let mut recomposed = 0_usize;
         for root in host
             .tracks
             .iter()
@@ -6560,6 +6566,21 @@ impl DocumentSession {
             }
             let view = self.compose_param_view_with(host, &merged, &root);
             merged.params.insert(root, view.params);
+            recomposed += 1;
+        }
+        // 【读数：这次回放到底动了多少】`scope` 是载荷声明的范围，`recomposed` 是
+        // 真正重合成的根数。两者相等说明收窄生效；`scope` 远小于工程根数则说明这份
+        // 载荷本来只负责几条轨（组件状态按实例裁剪，这是常态）。少了这行，"52 个实例
+        // 各合一遍"与"1 个实例合一遍"在日志里只剩行数差别。
+        if authoritative && restored.arrived_in_host_replay {
+            log::info!(
+                "[param] host replay applied: scope={} of {} top-level root(s), recomposed={recomposed}",
+                scope.len(),
+                host.tracks
+                    .iter()
+                    .filter(|track| track.parent_id.is_none())
+                    .count()
+            );
         }
         *edits = merged;
         // 恢复换了参数权威 ⇒ 旧渲染快照不再代表用户数据；必须让准备队列重算。
@@ -7939,8 +7960,7 @@ mod restore_identity_tests {
     fn curve_authority(
         roots: &[&str],
     ) -> hifishifter_kernel::editor::param_authority::ParamAuthority {
-        let mut authority =
-            hifishifter_kernel::editor::param_authority::ParamAuthority::default();
+        let mut authority = hifishifter_kernel::editor::param_authority::ParamAuthority::default();
         authority.frame_period_ms = 10.0;
         for root in roots {
             authority
@@ -7979,7 +7999,10 @@ mod restore_identity_tests {
             "还没合入过任何载荷，不得声称\"已经在位\""
         );
         document.note_payload_merged(digest);
-        assert!(document.payload_already_merged(digest), "刚合入的载荷就是已经在位");
+        assert!(
+            document.payload_already_merged(digest),
+            "刚合入的载荷就是已经在位"
+        );
         // 权威动一次（用户画了一笔，或另一个实例合入了别的根）之后水位失配。
         document.edits.lock_or_recover().revision += 1;
         assert!(

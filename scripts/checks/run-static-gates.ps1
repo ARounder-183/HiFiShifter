@@ -55,6 +55,28 @@ Invoke-Gate 'Effect params survive compose gate' { python scripts/checks/check-e
 # black hole at the default log level: the code looks like it emits diagnostics but prints none.
 Invoke-Gate 'Log level gate' { python scripts/checks/check-log-levels.py }
 
+# A host undo block may only be closed through `HostUndo::close_block`, and that exit
+# must flush `setDirty` first. The host decides at `Undo_EndBlock2` whether to record our
+# component state, and the only thing it consults is that flag. Field session E4: 19
+# minutes, zero setDirty calls -- every undo point was created without our state. Moving
+# the flush back out of the close path raises no error; it just silently returns to
+# "Ctrl+Z does nothing", which is why this is a gate and not a test.
+Invoke-Gate 'Undo block close gate' { python scripts/checks/check-undo-block-close.py }
+
+# The user-data digest must not see `revision` (we bump it ourselves on every merge, so
+# the digest would never match and one Ctrl+Z would run 52 full merges instead of one).
+Invoke-Gate 'User-data digest gate' { python scripts/checks/check-digest-fields.py }
+
+# `model_settled` answers one question and has exactly three writers. A fourth ad-hoc
+# `store(false)` -- the one that fires on a temporary PCM revocation -- turns a finished
+# render into `Conflict: host model changed` (code 17) and the waveform and audio both
+# disappear. Nothing about that is a compile error.
+Invoke-Gate 'Model-settled writer gate' { python scripts/checks/check-ready-writers.py }
+
+# The parameter window key must carry the parameter revision: the original-pitch line is
+# assembled from the current clip layout, so "same window" does not mean "same array".
+Invoke-Gate 'Param fetch key gate' { python scripts/checks/check-param-fetch-key.py }
+
 # Four-tier log verbosity: bans regressions of legacy env vars / production console.* / stale default-level comments.
 Invoke-Gate 'Log verbosity gate' { python scripts/checks/check-log-verbosity.py }
 

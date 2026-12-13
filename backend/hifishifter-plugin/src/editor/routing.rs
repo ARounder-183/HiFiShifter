@@ -136,9 +136,7 @@ pub(crate) fn live_links() -> Vec<Arc<EditorLink>> {
 /// 整个工程标脏。多工程窗口下给另一份工程的实例标脏，用户会在一个自己没碰过的工程
 /// 上看到"保存修改？"。而冲刷（[`flush_all_dirty`]）没有这个问题 —— 它只冲刷
 /// **已经**被标记的链路，而那些标记本来就来自各自的文档。
-pub(crate) fn links_of_document(
-    id: crate::render::ownership::DocumentId,
-) -> Vec<Arc<EditorLink>> {
+pub(crate) fn links_of_document(id: crate::render::ownership::DocumentId) -> Vec<Arc<EditorLink>> {
     live_links()
         .into_iter()
         .filter(|link| {

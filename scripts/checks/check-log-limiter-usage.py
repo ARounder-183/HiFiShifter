@@ -37,6 +37,10 @@ HOT_FILES = (
     'backend/hifishifter-kernel/src/mixdown.rs',
     'backend/hifishifter-plugin/src/render/extension/ara.rs',
     'backend/hifishifter-plugin/src/render/extension/binding.rs',
+    # Per-gesture / per-instance paths: the undo close exit runs on every gesture and the
+    # editor link registry is walked by the 20 ms host tick.
+    'backend/hifishifter-plugin/src/host/reaper/undo.rs',
+    'backend/hifishifter-plugin/src/editor/routing.rs',
 )
 
 # 不许直接出现的两个级别入口。

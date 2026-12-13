@@ -1024,8 +1024,8 @@ impl ExtensionOwner {
             // 无法区分 —— 而它们的处置相反。现在前者由 `published_once` 表达
             // （`revoke_snapshots` 会清它），后者仍要问一次指针，因为**任一**输出率
             // 被清空都必须重发（两个发布器共享同一份 PCM，清一个就是缺一档）。
-            let published = previous.as_ref() == Some(&version)
-                && self.published_once.load(Ordering::Acquire);
+            let published =
+                previous.as_ref() == Some(&version) && self.published_once.load(Ordering::Acquire);
             let snapshots_ready = self.snapshots.iter().all(|snapshot| snapshot.is_ready());
             let render_now = !published || !snapshots_ready;
             // 【只在**结论翻转**时打一行】这条读数每次决策都跑一次（3 小时会话里被限流

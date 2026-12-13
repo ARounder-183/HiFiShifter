@@ -554,9 +554,9 @@ impl ExtensionOwner {
             self.has_pending_restore(),
             document.as_ref(),
             || {
-                document
-                    .as_ref()
-                    .is_some_and(|document| Self::payload_changes_the_authority(document, &restored))
+                document.as_ref().is_some_and(|document| {
+                    Self::payload_changes_the_authority(document, &restored)
+                })
             },
         );
         if duplicate {
@@ -962,10 +962,34 @@ impl ExtensionOwner {
             }
             let _transaction = document.transaction.lock_or_recover();
             if !document.model_settled.load(Ordering::Acquire) {
-                log::warn!(
-                    "[ara] save requested before the host graph is ready; using the last good \
-                     snapshot"
-                );
+                // 【级别：正常路径，不是告警】FX 创建时宿主先 `getState` 再 `setActive`，
+                // 于是**每一次正常加载**都会命中一次"图还没就绪"。写成 WARN，现场 81 条
+                // 正常路径的噪声会把真正的 WARN 淹掉。
+                //
+                // 【为什么仍然保留一条升级】连续命中说明宿主根本没把图交给我们（或我们
+                // 一直没收敛），那时用户每次保存拿到的都是上一份快照 —— 那是需要人看
+                // 一眼的结论。第一次只记 Debug，跨过阈值才升成 Warn。
+                const ESCALATE_AFTER: u32 = 8;
+                let seen = self.save_before_ready.fetch_add(1, Ordering::AcqRel) + 1;
+                if seen >= ESCALATE_AFTER {
+                    hifishifter_kernel::log_limiter::emit_limited_key(
+                        log::Level::Warn,
+                        "ara.save.not-ready",
+                        format_args!(
+                            "[ara] {seen} consecutive save(s) arrived before the host graph was ready; \
+                             the host keeps receiving the last good snapshot"
+                        ),
+                    );
+                } else {
+                    hifishifter_kernel::log_limiter::emit_limited_key(
+                        log::Level::Debug,
+                        "ara.save.not-ready.early",
+                        format_args!(
+                            "[ara] save requested before the host graph is ready ({seen}); using the \
+                             last good snapshot"
+                        ),
+                    );
+                }
                 let edits = self
                     .pending_restore
                     .lock_or_recover()
@@ -976,6 +1000,9 @@ impl ExtensionOwner {
                     .unwrap_or_else(default_edit_state_bytes);
                 return self.wrap_component_state(edits, None);
             }
+            // 【图就绪 ⇒ 连续计数清零】见上面 `save_before_ready` 的说明：
+            // 只有"连续"命中才升级成 WARN，一次正常加载不该留下永久噪声。
+            self.save_before_ready.store(0, Ordering::Release);
             if let Err(error) = self.merge_pending_restore(&document) {
                 log::warn!("[ara] merge pending restore before save failed: {error}");
             }
