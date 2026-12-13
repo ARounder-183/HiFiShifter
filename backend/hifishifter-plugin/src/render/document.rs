@@ -1068,6 +1068,13 @@ pub struct DocumentSession {
     /// 实测会让两个 bound 用例永久挂起。标记把"该重装"与"现在能重装"分开：任何写输入的
     /// 地方只置位，真正重装只发生在**不持任何相关锁**的定时器/收口点。
     pub(crate) assembly_dirty: AtomicBool,
+    /// 【测试】真正执行过的装配次数。
+    ///
+    /// 【为什么要一个计数器】"没有新输入就不重装"的效果是**少做一次工作**，而少做事
+    /// 在外部只能从"耗时短了"间接看出来 —— 那既不稳定也不可断言。计数器让
+    /// "同一对输入装了几次"变成一个可以直接钉住的事实。
+    #[cfg(test)]
+    pub(crate) assembly_runs: AtomicU64,
     /// ARA 模型是否**已经交付过**至少一次。
     ///
     /// 【为什么需要】`rebuild_timeline_locked` 会在每次清单刷新后跑。而清单可能先于
@@ -2866,6 +2873,29 @@ impl DocumentSession {
         use hifishifter_kernel::editor::assembly::{
             assemble, attach, inherit_media, inherit_presentation,
         };
+        // 【没有新输入就不重装】(WP-4)
+        //
+        // 【为什么这一条是"宿主线程 O(1)"的一部分】`end_editing` 里有**两次**
+        // `rebuild_timeline_locked`：第一次消费刚交付的 ARA region 表，第二次本意是
+        // "清单回来了再装一次"。可清单的刷新已经不在那条路径上了（见 `remap_and_log`
+        // 的说明），于是第二次拿到的是**逐字节相同的两份输入** —— 它唯一的效果是把
+        // 同一份时间线再拼一遍：O(item × region) 的纯 CPU，跑在宿主主线程上。
+        //
+        // 判据只用已经存在的两个事实：输入代次对（`assembly_consumed`）没变，且没有
+        // 任何写者登记过脏（`assembly_dirty`）。两者都成立 ⇒ 上一轮发布的那份就是
+        // 当前输入的答案，再算一遍不会产出任何新东西。
+        if !self.assembly_dirty.load(Ordering::Acquire)
+            && self.timeline.lock_or_recover().is_some()
+            && *self.assembly_consumed.lock_or_recover()
+                == Some((
+                    self.ui_tracks_stamp.load(Ordering::Acquire),
+                    self.region_rows_stamp.load(Ordering::Acquire),
+                ))
+        {
+            return Ok(AssemblyOutcome::Published);
+        }
+        #[cfg(test)]
+        self.assembly_runs.fetch_add(1, Ordering::AcqRel);
         // 【模型没交付过 ⇒ 不动已发布的时间线】见 `ara_model_seen` 的说明。装配器的
         // 输入只有两份，缺了 ARA 那一份时它只能给出"没有源窗口的占位" —— 用那份占位
         // 盖掉一份真实的图，比不刷新糟得多。
@@ -8249,6 +8279,49 @@ mod restore_identity_tests {
             roots.contains(&"root-b".to_owned()),
             "作用域外的根一个都不许动：{roots:?}"
         );
+        document.close();
+    }
+}
+
+#[cfg(test)]
+mod assembly_early_out_tests {
+    use super::*;
+
+    /// **不变量：同一对输入只装一次（WP-4）。**
+    ///
+    /// 【为什么这条值得钉死】`end_editing` 里有两次 `rebuild_timeline_locked`，
+    /// 第二次拿到的是逐字节相同的两份输入。它此前照样把整份时间线再拼一遍 ——
+    /// O(item × region) 的纯 CPU，跑在**宿主主线程**上，而用户什么都没做。少了这次
+    /// 重装，批量粘贴/删除时的那段"卡住"就少了一大块。
+    ///
+    /// 【为什么用计数器而不是耗时】"少做一次工作"在外部只能从耗时间接看出来，
+    /// 那既不稳定也不可断言。计数器把"同一对输入装了几次"变成可以直接钉住的事实。
+    #[test]
+    fn the_same_inputs_are_assembled_once() {
+        let document = DocumentSession::new(7);
+        document.note_assembly_input_changed();
+        assert_eq!(
+            document.rebuild_timeline_locked().unwrap(),
+            AssemblyOutcome::Published
+        );
+        assert_eq!(document.assembly_runs.load(Ordering::Acquire), 1);
+        // 输入没变、也没人登记脏 ⇒ 直接返回，不再重拼。
+        assert_eq!(
+            document.rebuild_timeline_locked().unwrap(),
+            AssemblyOutcome::Published
+        );
+        assert_eq!(
+            document.assembly_runs.load(Ordering::Acquire),
+            1,
+            "没有新输入却重装了：这正是 end_editing 里那次多余的全量装配"
+        );
+        // 有新输入就必须真的装。
+        document.note_assembly_input_changed();
+        assert_eq!(
+            document.rebuild_timeline_locked().unwrap(),
+            AssemblyOutcome::Published
+        );
+        assert_eq!(document.assembly_runs.load(Ordering::Acquire), 2);
         document.close();
     }
 }

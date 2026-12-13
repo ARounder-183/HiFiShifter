@@ -188,7 +188,33 @@ pub struct ModelHandle {
     /// 【为什么要在变化时才打】宿主每次收口都会走到这里，而图读数在空闲时逐字不变；
     /// 逐次打只会让"region 数从 3 变成 2"这种真正的事件淹没在同一条字符串里。
     last_graph_summary: std::sync::Mutex<Option<String>>,
+    /// 一次"发布轮"的预算读数（WP-4；见 [`ModelHandle::note_publish_round`]）。
+    publish_budget: PublishBudget,
 }
+
+/// 一轮 ARA 收口（= 一次"发布"）的耗时统计。
+///
+/// 【为什么要有它】`end_editing` 是宿主主线程上唯一一段"我们占住它做全量工作"的
+/// 地方，而它此前的可观测性只有一行 STALL（2.4 秒才报）。有了每轮的耗时读数，
+/// "这一轮贵不贵、贵到多少、有多少轮被合并窗口吃掉"变成日志里的一行事实，
+/// 而不是只能靠现场复盘。
+#[derive(Default)]
+struct PublishBudget {
+    /// 已经跑过多少轮收口。
+    rounds: u64,
+    /// 其中被合并窗口吃掉的轮次（没有真的重算）。
+    merged: u64,
+    /// 其中"补上之前被合并的那一次"的轮次。
+    deferred: u64,
+    /// 其中超预算的轮次。
+    budget_hit: u64,
+}
+
+/// 一次 ARA 收口的预算（毫秒）。
+///
+/// 【为什么是 16 ms】它是一帧的量级：超过它，用户在下一次重绘之前就已经能感觉到
+/// 卡顿。低于它的轮次不需要任何解释，超过才需要在日志里点名。
+const HOST_CALLBACK_BUDGET_MS: u64 = 16;
 
 /// 一次重算所消费的模型输入（每条活 region 一行）。
 ///
@@ -318,6 +344,7 @@ impl Default for ModelHandle {
             remap_stamp: None,
             ledger: std::sync::Arc::new(ara2_bridge::plugin::GraphLedger::default()),
             last_graph_summary: std::sync::Mutex::new(None),
+            publish_budget: PublishBudget::default(),
         }
     }
 }
@@ -1184,6 +1211,51 @@ impl ModelHandle {
         self.session.publish_pending_imports(&claims);
     }
 
+    /// 记一轮收口的耗时；**只在超预算时**留一行读数。
+    ///
+    /// 【为什么按超预算去重】宿主一次编辑会送来成百上千个 `end_editing`；逐轮打一行
+    /// INFO 就是把日志变成噪声（现场 8 MB 轮转件被这类行写满过）。正常轮次不需要任何
+    /// 解释；只有超了才需要知道"这一轮贵到多少、累计几次"。
+    ///
+    /// 【为什么读数标签是 `[pub]`】它回答的是"这一轮发布花了多久"——与方案里给
+    /// publisher 线程定的那组读数同一口径（rounds / merged / deferred / budget_hit /
+    /// elapsed_ms）。publisher 线程尚未落地时，它就是"发布轮"的预算读数；落地之后
+    /// 这两组数字可以直接并排比较。
+    fn note_publish_round(
+        &mut self,
+        elapsed: std::time::Duration,
+        merged: bool,
+        was_deferred: bool,
+    ) {
+        self.publish_budget.rounds = self.publish_budget.rounds.saturating_add(1);
+        if merged {
+            self.publish_budget.merged = self.publish_budget.merged.saturating_add(1);
+        }
+        if !merged && was_deferred {
+            self.publish_budget.deferred = self.publish_budget.deferred.saturating_add(1);
+        }
+        let ms = elapsed.as_millis() as u64;
+        if ms <= HOST_CALLBACK_BUDGET_MS {
+            return;
+        }
+        self.publish_budget.budget_hit = self.publish_budget.budget_hit.saturating_add(1);
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Warn,
+            "ara.publish.budget",
+            (self.publish_budget.budget_hit, ms / 10),
+            || {
+                format!(
+                    "[pub] rounds={} merged={} deferred={} budget_hit={} elapsed_ms={ms} \
+                     (end_editing held the host thread past its {HOST_CALLBACK_BUDGET_MS} ms budget)",
+                    self.publish_budget.rounds,
+                    self.publish_budget.merged,
+                    self.publish_budget.deferred,
+                    self.publish_budget.budget_hit,
+                )
+            },
+        );
+    }
+
     /// 收口之后发一行"读者们拿的是哪一版"的读数。
     ///
     /// 【为什么必须打在收口之后、`prepare_renderers` 之前】用户报的症状是
@@ -1388,10 +1460,14 @@ impl DocumentLifecycle for ModelHandle {
         // 真正被风暴放大的是**文档级**的那部分（枚举整棵轨道树、重绑全部 region、
         // 重建整条时间线），它现在只登记、由闸收口一次（见 `remap_and_log` 末尾的
         // `note_structure_change`）。重映射本身是 `O(region)`，与文档规模同阶。
+        let rollup_started = std::time::Instant::now();
+        let was_deferred = self.deferred_remap;
         let now = std::time::Instant::now();
-        if !self.defer_remap_if_recent(now) {
+        let merged = self.defer_remap_if_recent(now);
+        if !merged {
             self.publish_remap_now(now);
         }
+        self.note_publish_round(rollup_started.elapsed(), merged, was_deferred);
         Ok(())
     }
 
