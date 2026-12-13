@@ -5273,6 +5273,7 @@ impl DocumentSession {
                 hifishifter_kernel::models::ParamReferenceKind::DefaultValue
             },
             analysis_pending: Some(!self.baseline_is_ready(&root)),
+            orig_state: (param == "pitch").then(|| view.params.pitch_state.into()),
             analysis_progress: None,
             pitch_edit_user_modified: (param == "pitch")
                 .then_some(view.params.pitch_edit_user_modified),

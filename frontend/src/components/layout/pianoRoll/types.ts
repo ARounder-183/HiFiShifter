@@ -1,4 +1,5 @@
 import type { ParamReferenceKind } from "../../../types/api";
+import type { ParamOrigStateKind } from "./origCurveState";
 
 // ParamName 是一个字符串，可以是 "pitch"、"tension" 或声码器额外参数 ID。
 // 具体可用值由后端 `get_processor_params` 动态返回。
@@ -47,6 +48,13 @@ export type ParamViewSegment = {
     ///
     /// 【为什么是可选】旧后端 / 合成载荷不带它；缺省按"不是待组装"画（保持现状）。
     analysisPending?: boolean;
+    /// **这条原线属于哪一份布局**（后端 `orig_state`）。
+    ///
+    /// 【为什么与 analysisPending 并存】后者是"重组装还在跑"的过程读数，前者是
+    /// "手上这条属于哪份布局"的结论。三态让绘制侧能分开两种降级：`stale` 降透明度
+    /// 照常画（形状是真的，只是属于上一份布局），`absent` 画空（真的没有原线）。
+    /// 缺省（旧后端 / 非 pitch）按 `ready` 画 —— 与改动前逐像素一致。
+    origState?: ParamOrigStateKind;
     orig: number[];
     edit: number[];
     /** 显式编辑位图；true = 该帧有用户编辑，false = 取当前基线。 */

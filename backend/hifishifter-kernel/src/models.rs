@@ -725,6 +725,37 @@ pub enum ParamReferenceKind {
     DefaultValue,
 }
 
+/// 原线（虚线）的三态，供前端区分"没有"、"是旧的"、"是当前布局的"。
+///
+/// 【为什么不能复用 analysis_pending】那个布尔回答的是"重组装还没跑完吗"，
+/// 而 RC-3 之后后端有三态：真的没有原线（Absent）、手上这条是**上一份布局**
+/// 装的（Stale，可画可渲染，但必须被下一轮组装替换）、以及当前布局的
+/// （Ready）。前两态在"待组装"里混成同一个 true，前端于是只能二选一：
+/// 要么把"没有"画成旧线，要么把"旧线"画成新线。三态让两种降级各自可辨。
+///
+/// 【为什么只有 pitch 带它】原线是音高专用的概念；dyn 的基线由它自己的
+/// dyn_orig_key 溯源，其余参数的"虚线"是处理器默认值，不存在"旧的"这回事。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamOrigState {
+    /// 这条根还没有任何原线数据 —— 前端画空。
+    Absent,
+    /// 曲线描述的是上一份布局：照常画（降透明度）、照常渲染。
+    Stale,
+    /// 曲线与当前布局一致。
+    Ready,
+}
+
+impl From<crate::state::OriginalPitchState> for ParamOrigState {
+    fn from(state: crate::state::OriginalPitchState) -> Self {
+        match state {
+            crate::state::OriginalPitchState::Absent => ParamOrigState::Absent,
+            crate::state::OriginalPitchState::Ready => ParamOrigState::Ready,
+            crate::state::OriginalPitchState::Stale { .. } => ParamOrigState::Stale,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ParamFramesPayload {
@@ -756,6 +787,14 @@ pub struct ParamFramesPayload {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub analysis_pending: Option<bool>,
+
+    /// 原线三态（仅 pitch 携带；见 [ParamOrigState]）。
+    ///
+    /// 【为什么它与 analysis_pending 并存】后者是"重组装还没跑完"的**过程**读数，
+    /// 前者是"手上这条属于哪份布局"的**结论**。前端要用两条不同的降级：Stale
+    /// 降透明度照常画，Absent 画空。缺省（旧后端 / 非 pitch）按 Ready 处理。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orig_state: Option<ParamOrigState>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub analysis_progress: Option<f32>,

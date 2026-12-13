@@ -1052,6 +1052,9 @@ export function usePianoRollData(args: {
                         // 布局（组装还没跑完），绘制侧按"待组装"降透明度显示 ——
                         // 用户因此能一眼分出"线是旧的"与"线是新的"。
                         analysisPending: payload.analysis_pending === true,
+                        // 三态是"属于哪份布局"的**结论**，绘制侧优先用它（见
+                        // `resolveOrigState`）：Stale 降透明度照画、Absent 画空。
+                        origState: payload.orig_state,
                         orig: (payload.orig ?? []).map((v) => Number(v) || 0),
                         edit: (payload.edit ?? []).map((v) => Number(v) || 0),
                         edited: payload.edited ?? [],
@@ -1235,6 +1238,7 @@ export function usePianoRollData(args: {
                     referenceKind: payload.reference_kind ?? "source_curve",
                     // 见上一条：`true` = 原线来自上一份布局，按"待组装"样式画。
                     analysisPending: payload.analysis_pending === true,
+                    origState: payload.orig_state,
                     orig: (payload.orig ?? []).map((v) => Number(v) || 0),
                     edit: (payload.edit ?? []).map((v) => Number(v) || 0),
                     edited: payload.edited ?? [],

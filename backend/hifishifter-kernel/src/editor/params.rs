@@ -204,6 +204,7 @@ pub fn get_param_frames(
                 binary: None,
                 reference_kind: resolve_param_reference_kind(&param),
                 analysis_pending: None,
+                orig_state: None,
                 analysis_progress: None,
                 pitch_edit_user_modified: None,
                 pitch_edit_backend_available: None,
@@ -258,6 +259,7 @@ pub fn get_param_frames(
                     binary: None,
                     reference_kind: resolve_param_reference_kind("pitch"),
                     analysis_pending: None,
+                    orig_state: None,
                     analysis_progress: None,
                     pitch_edit_user_modified: None,
                     pitch_edit_backend_available: None,
@@ -341,6 +343,7 @@ pub fn get_param_frames(
             binary: None,
             reference_kind: resolve_param_reference_kind("pitch"),
             analysis_pending: None,
+            orig_state: None,
             analysis_progress: None,
             pitch_edit_user_modified,
             pitch_edit_backend_available,
@@ -378,7 +381,12 @@ pub fn get_param_frames(
     } else {
         None
     };
-    let (entry, param_reference_value) = if param == "dyn" {
+    // 【为什么 pitch 也要重读一份】调度入口会**同步**改写这条根的原线状态：
+    // 部分命中（几何变、内容没变）当场把它标成 Stale，全量命中当场标回 Ready。
+    // 前面那份 entry 是调度**之前**拍的快照，用它回答 orig_state 会把"刚变旧"
+    // 报成"还是新的" —— 那正是用户看到的"拉伸之后虚线看着没动"。曲线本身不受
+    // 影响（Stale 保留曲线），因此重读只改状态的来源，不改任何数值。
+    let (entry, param_reference_value) = if param == "dyn" || param == "pitch" {
         let tl = state.timeline().lock().unwrap_or_else(|e| e.into_inner());
         let e = tl
             .params_by_root_track
@@ -551,6 +559,7 @@ pub fn get_param_frames(
         geometry_signature: Some(geometry_signature),
         reference_kind: resolve_param_reference_kind(&param),
         analysis_pending,
+        orig_state: (param == "pitch").then(|| entry.pitch_state.into()),
         analysis_progress: None,
         pitch_edit_user_modified,
         pitch_edit_backend_available,
@@ -1852,6 +1861,78 @@ mod stride_contract_tests {
             payload.orig.len() < u32::MAX as usize,
             "上限必须真的生效（否则预分配会把内存打爆）"
         );
+    }
+
+    /// **不变量：原线三态（I-5）必须真的到达载荷。**
+    ///
+    /// 【为什么钉这一条】这一格是"虚线该画成什么"的唯一数据来源。后端把 Stale
+    /// 写对了、却在前端载荷里丢掉，界面上仍然只有"有/没有"两种画法 —— 用户看到
+    /// 的就是"拉伸之后虚线纹丝不动"。三种状态都必须原样穿过这一层。
+    #[test]
+    fn the_original_pitch_state_reaches_the_payload() {
+        for (state, expected) in [
+            (
+                crate::state::OriginalPitchState::Absent,
+                crate::models::ParamOrigState::Absent,
+            ),
+            (
+                crate::state::OriginalPitchState::Stale { since_ms: 1 },
+                crate::models::ParamOrigState::Stale,
+            ),
+            (
+                crate::state::OriginalPitchState::Ready,
+                crate::models::ParamOrigState::Ready,
+            ),
+        ] {
+            let host = host();
+            {
+                let mut tl = host.timeline.lock().unwrap();
+                let entry = tl.params_by_root_track.get_mut("track").unwrap();
+                entry.pitch_state = state;
+            }
+            let payload = get_param_frames(
+                &host,
+                "track".to_string(),
+                "pitch".to_string(),
+                0,
+                4,
+                None,
+                Some(false),
+                Some(false),
+            );
+            assert_eq!(payload.orig_state, Some(expected), "状态必须原样到达载荷");
+            // 三态只影响**怎么画**，不影响**给什么**：Stale 手上仍是一条真曲线。
+            assert_eq!(payload.orig.len(), 4, "三种状态都照常返回曲线本身");
+        }
+    }
+
+    /// 原线只属于 pitch —— 别的参数的"虚线"是处理器默认值，没有"旧的"这回事。
+    #[test]
+    fn only_pitch_carries_the_original_pitch_state() {
+        let host = host();
+        let payload = get_param_frames(
+            &host,
+            "track".to_string(),
+            "tension".to_string(),
+            0,
+            4,
+            None,
+            Some(false),
+            Some(false),
+        );
+        assert_eq!(payload.orig_state, None);
+    }
+
+    /// 线上载荷里它必须是可读的小写词（前端按字面量比较）。
+    #[test]
+    fn the_original_pitch_state_serializes_as_a_word() {
+        for (state, word) in [
+            (crate::models::ParamOrigState::Absent, "absent"),
+            (crate::models::ParamOrigState::Stale, "stale"),
+            (crate::models::ParamOrigState::Ready, "ready"),
+        ] {
+            assert_eq!(serde_json::to_value(state).unwrap(), serde_json::json!(word));
+        }
     }
 
     /// 正常请求不报截断（缺省字段与"未截断"同义）。

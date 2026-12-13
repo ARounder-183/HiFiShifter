@@ -213,6 +213,7 @@ mod fallbacks {
                 binary: None,
                 reference_kind: crate::models::ParamReferenceKind::DefaultValue,
                 analysis_pending: None,
+                orig_state: None,
                 analysis_progress: None,
                 pitch_edit_user_modified: None,
                 pitch_edit_backend_available: None,

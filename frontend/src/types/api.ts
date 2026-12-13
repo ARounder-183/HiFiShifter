@@ -680,6 +680,15 @@ export interface ParamFramesPayload {
     reference_kind: ParamReferenceKind;
 
     analysis_pending?: boolean;
+    /**
+     * 原线三态（仅 pitch 携带）。
+     *
+     * 【为什么需要它】`analysis_pending` 只回答"重组装还在跑吗"，而"手上这条
+     * 属于哪份布局"是另一个结论：`stale` = 来自上一份布局（照常画、降透明度、
+     * 后端也照常渲染）、`absent` = 这条根真的还没有原线（画空）。旧后端缺省，
+     * 前端按 `ready` 处理。
+     */
+    orig_state?: "absent" | "stale" | "ready";
     analysis_progress?: number;
 
     pitch_edit_user_modified?: boolean;

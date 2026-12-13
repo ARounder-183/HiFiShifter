@@ -43,6 +43,7 @@ import {
 } from "../childPitchOffsetParams";
 import type { ParamName, ParamViewSegment, ValueViewport } from "../types";
 import { resolveParamBlockFrameView } from "../paramBlockFrame";
+import { resolveOrigState } from "../origCurveState";
 import { timeToFrame } from "../utils";
 import { viewportEndSec, viewportStartSec } from "../../renderKernel/timelineAxis.js";
 import { verticalScrollTopFromCenter } from "../verticalScrollMapping";
@@ -712,13 +713,19 @@ export function buildCurveLayers(
     if (pv) {
         const editValues = pv.edit;
 
-        if (pv.orig.length >= 2) {
-            // 【"待组装"必须看得见】`analysisPending` = 这条原线来自上一份 clip
-            // 布局（后端刚拉伸 / 移动过 item，重组装还没跑完）。它与"线是新的"
-            // 画出来一模一样，用户只能靠"再画一笔试试"来判断 —— 所以这里降透明度：
-            // 形状仍然按真实数据画（不是占位），但一眼能看出它还没跟上。
+        const origState = resolveOrigState(pv);
+        if (pv.orig.length >= 2 && origState !== "absent") {
+            // 【两种降级必须分得开】
+            //
+            //   * `stale`：这条原线来自**上一份** clip 布局（后端刚拉伸 / 移动过
+            //     item，重组装还没跑完）。它与"线是新的"画出来一模一样，用户只能靠
+            //     "再画一笔试试"来判断 —— 所以降透明度：形状仍按真实数据画（不是
+            //     占位），但一眼能看出它还没跟上。
+            //   * `absent`：这条根**真的**还没有原线。以前它和 `stale` 共用同一个
+            //     布尔，于是要么画出一条早就不存在的旧线，要么把"没有"画成"有"。
+            //     现在整段不画：没有就是没有。
             const origRgba = parseRgbaColor(normalizeCssColor(colors.origCurve));
-            const origAlpha = pv.analysisPending === true ? origRgba[3] * 0.45 : origRgba[3];
+            const origAlpha = origState === "stale" ? origRgba[3] * 0.45 : origRgba[3];
             layers.push({
                 values: pv.orig,
                 param: editParam,
