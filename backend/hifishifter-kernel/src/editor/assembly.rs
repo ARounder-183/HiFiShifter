@@ -1182,6 +1182,84 @@ mod tests {
         assert_eq!(first.clips[0].start_sec, second.clips[0].start_sec);
     }
 
+    /// **K17：装配结果与输入顺序无关。**
+    ///
+    /// 【为什么这条不是 K14 的重复】K14 钉的是"同一份输入装配两次结果相同"（幂等）；
+    /// 这一条钉的是"**输入换一个顺序**结果仍然相同"。宿主交付 items / regions 的顺序
+    /// 没有任何保证（一次粘贴的 52 个 region 到达顺序与工程顺序无关），而装配里到处是
+    /// "先到先得"式的选择（最紧的容器、同分则歧义、span 排序）。任何一处把"遍历顺序"
+    /// 当成"优先级"，就会表现成"粘贴之后某几条 clip 的源换了"—— 一个既不报错、也不
+    /// 可复现的缺陷。
+    #[test]
+    fn k17_the_result_does_not_depend_on_input_order() {
+        let items = vec![
+            item(
+                "a",
+                0.0,
+                4.0,
+                vec![take(
+                    "t1",
+                    geometry(0.0, 4.0, Some(9.0), None, false, false),
+                )],
+            ),
+            item(
+                "b",
+                4.0,
+                4.0,
+                vec![take("t2", geometry(1.0, 4.0, Some(9.0), None, false, true))],
+            ),
+            item(
+                "c",
+                8.0,
+                4.0,
+                vec![take(
+                    "t3",
+                    geometry(0.0, 4.0, Some(9.0), None, false, false),
+                )],
+            ),
+        ];
+        let rows = vec![row(1, 0.0, 4.0), row(2, 4.0, 4.0), row(3, 8.0, 4.0)];
+        // 逐项比较的读数：id、起点、长度、源窗口、循环周期。
+        let readout = |assembly: &Assembly| {
+            let mut rows = assembly
+                .clips
+                .iter()
+                .map(|clip| {
+                    format!(
+                        "{}|{:.6}|{:.6}|{:.6}|{:?}",
+                        clip.id,
+                        clip.start_sec,
+                        clip.length_sec,
+                        clip.source_start_sec,
+                        clip.loop_period_sec,
+                    )
+                })
+                .collect::<Vec<_>>();
+            rows.sort();
+            rows
+        };
+        let expected = readout(&assemble(&items, &rows));
+        assert_eq!(expected.len(), 3, "夹具必须先真的装配出三条 clip");
+
+        // 反转：宿主把同一批内容按相反顺序交付。
+        let reversed_items: Vec<_> = items.iter().rev().cloned().collect();
+        let reversed_rows: Vec<_> = rows.iter().rev().cloned().collect();
+        assert_eq!(
+            readout(&assemble(&reversed_items, &reversed_rows)),
+            expected,
+            "输入顺序不得改变装配结果"
+        );
+
+        // 交叉：items 与 regions 的相对顺序**互相**错开（真实回调就是这样交错的）。
+        let rotated_items = vec![items[1].clone(), items[2].clone(), items[0].clone()];
+        let rotated_rows = vec![rows[2].clone(), rows[0].clone(), rows[1].clone()];
+        assert_eq!(
+            readout(&assemble(&rotated_items, &rotated_rows)),
+            expected,
+            "items 与 regions 的相对顺序错开时结果也必须相同"
+        );
+    }
+
     /// K15：源总长未知 ⇒ loop_period 为 None，且装配结果**明确标出**它。
     ///
     /// 【为什么这条必须可观测】周期未知时内核会退化成"按 clip 自身长度回绕" ——
