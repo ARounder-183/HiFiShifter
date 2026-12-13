@@ -463,7 +463,10 @@ fn a_deleted_item_enters_a_bounded_wait() {
     );
     // 第三轮：退避窗口内根本不该再求解（错误仍是"在等宿主"）。
     let third_error = owner.host_geometries().expect_err("退避期间不该重解");
-    assert_eq!(third_error.into_message(), super::BINDING_AWAITING_HOST_AUDIO);
+    assert_eq!(
+        third_error.into_message(),
+        super::BINDING_AWAITING_HOST_AUDIO
+    );
     document.close();
 }
 

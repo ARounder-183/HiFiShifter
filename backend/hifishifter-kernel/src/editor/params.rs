@@ -1931,7 +1931,10 @@ mod stride_contract_tests {
             (crate::models::ParamOrigState::Stale, "stale"),
             (crate::models::ParamOrigState::Ready, "ready"),
         ] {
-            assert_eq!(serde_json::to_value(state).unwrap(), serde_json::json!(word));
+            assert_eq!(
+                serde_json::to_value(state).unwrap(),
+                serde_json::json!(word)
+            );
         }
     }
 

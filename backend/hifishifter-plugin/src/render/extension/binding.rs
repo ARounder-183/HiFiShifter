@@ -1111,8 +1111,7 @@ impl ExtensionOwner {
             let mut frontier: Vec<&str> = vec![root_guid.as_str()];
             while let Some(parent) = frontier.pop() {
                 for (guid, track) in tracks.iter() {
-                    if track.parent_guid.as_deref() == Some(parent)
-                        && wanted.insert(guid.as_str())
+                    if track.parent_guid.as_deref() == Some(parent) && wanted.insert(guid.as_str())
                     {
                         frontier.push(guid.as_str());
                     }
@@ -1136,8 +1135,7 @@ impl ExtensionOwner {
         for key in &stamp.keys {
             let region = regions.get(key)?;
             let preferred = items.get(key).map(String::as_str);
-            let geometry =
-                unique_geometry_for_region(region, &candidates, preferred)?;
+            let geometry = unique_geometry_for_region(region, &candidates, preferred)?;
             bound.push(crate::host::geometry::BoundHostGeometry {
                 region_key: *key,
                 geometry,
@@ -1226,12 +1224,7 @@ impl ExtensionOwner {
     /// 【为什么按"状态"去重而不是按计数】verified / re-solved 每轮都在涨，把它们放进
     /// 指纹等于每轮都打一行（10 Hz × 53 实例）。指纹只放"结论"（绑上几条、在不在等、
     /// 连续失败几次），计数随那一行一起打出来供对照。
-    fn report_binding_readout(
-        &self,
-        bound: usize,
-        retry: &BindingRetry,
-        now: std::time::Instant,
-    ) {
+    fn report_binding_readout(&self, bound: usize, retry: &BindingRetry, now: std::time::Instant) {
         let awaiting = retry.is_awaiting(now);
         hifishifter_kernel::log_limiter::emit_on_change(
             log::Level::Info,
