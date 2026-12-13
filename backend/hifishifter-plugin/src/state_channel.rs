@@ -694,12 +694,23 @@ impl EditState {
         }
         let mut merged = self.clone();
         merged.revision = self.revision.checked_add(1).ok_or("revision exhausted")?;
-        // 组件作用域：本组件 host 视图里的根由这一份载荷重新定义，其余根保留。
-        merged
-            .params
-            .retain(|id, _| !host_ids.contains(id.as_str()));
+        // 【旧条目必须先取走】"客户端没提到的键必须保留"（见下面静态参数的三态合并）
+        // 要求拿得到上一次的那一条。旧实现在清表之后用 `entry().or_default()` 取条目，
+        // 拿到的永远是默认值 —— 三态合并会当场退化成整份替换。
+        // `merged` 是 `self` 的克隆，`take` 只是把所有权接过来，不额外复制数组。
+        let mut previous = std::mem::take(&mut merged.params);
         for (id, incoming) in params {
-            let entry = merged.params.entry(id.clone()).or_default();
+            // 【只有静态参数从旧条目继承】其余字段整份来自这份载荷：曲线由显示合成
+            // 重算，派生数组（`pitch_orig` / `dyn_orig`）永远只由基线层提供。
+            // 把整条旧条目留下来会让派生数组绕过基线层进到在线状态里。
+            let carried = previous
+                .remove(id)
+                .map(|old| old.extra_params)
+                .unwrap_or_default();
+            let mut entry = TrackParamsState {
+                extra_params: carried,
+                ..Default::default()
+            };
             entry.frame_period_ms = incoming.frame_period_ms;
             if incoming.pitch_edit_user_modified || !incoming.pitch_edit.is_empty() {
                 entry.pitch_edit = incoming.pitch_edit.clone();
@@ -707,13 +718,27 @@ impl EditState {
             }
             entry.tension_edit = incoming.tension_edit.clone();
             entry.extra_curves = incoming.extra_curves.clone();
-            entry.extra_params = incoming.extra_params.clone();
+            // 【静态参数三态合并】送来的键覆盖、显式标记删除的键移除、没提到的键保留。
+            // 整份克隆会让"只提交一部分键"把别的设置一起抹掉 —— 它与"只提交一部分根"
+            // 是同一类缺陷，下一次爆发的形式同样是"某个参数莫名其妙失效"。
+            // 删除意图只在本次合并里有效，不落到在线状态上。
+            for key in &incoming.extra_params_removed {
+                entry.extra_params.remove(key);
+            }
+            for (key, value) in &incoming.extra_params {
+                entry.extra_params.insert(key.clone(), *value);
+            }
+            entry.extra_params_removed.clear();
             // 【T2：派生数组永不从客户端进来】pitch_orig / dyn_orig / tension_orig 由
             // 基线层唯一提供（`DocumentSession::publish_baseline`）。此前这里在
             // "目标为空"时补入客户端的副本，于是"客户端拿旧一代分析结果回传"会覆盖
             // 新基线 —— 用户看到的就是参数线回到旧的原始值。
+            merged.params.insert(id.clone(), entry);
         }
+        // 组件作用域：本组件 host 视图里的根由这一份载荷重新定义，其余根保留。
         // 不按本次传入的 host 子集删根：调用方可能只提交工作区的一部分。
+        previous.retain(|id, _| !host_ids.contains(id.as_str()));
+        merged.params.extend(previous);
         merged
             .tracks
             .retain(|track| !host_ids.contains(track.id.as_str()));
@@ -751,7 +776,11 @@ impl EditState {
             }
             entry.tension_edit = params.tension_edit.clone();
             entry.extra_curves = params.extra_curves.clone();
+            // 【存档是完整快照】这里整份替换（而不是三态合并）：存档描述的是"那一刻
+            // 的全部轨道设置"，缺一个键就是那个键没有被设置过。删除意图随快照一起
+            // 传递，供随后的 `merge_params` 把它落到在线状态上。
             entry.extra_params = params.extra_params.clone();
+            entry.extra_params_removed = params.extra_params_removed.clone();
             // 【T2：派生数组不从这里来】它们属于基线层；恢复路径由
             // `publish_baseline` / `install_baseline_locked` 负责。
         }
@@ -2040,6 +2069,103 @@ mod tests {
             "保存数据中的重复身份不能合并串轨"
         );
         assert!(restored.needs_rebind);
+    }
+
+    /// **提交闸不能把客户端没提到的静态参数抹掉**（第五轮 P1 的三态合并）。
+    ///
+    /// 【回归对象】`merge_params` 此前整份克隆 `incoming.extra_params`，而条目本身
+    /// 是清表之后 `or_default()` 造出来的 —— 客户端只送来它关心的那几个键时，其余
+    /// 设置会被一起抹掉。症状与"显示合成丢参数"完全相同：开关自己弹回去。
+    #[test]
+    fn a_commit_keeps_static_parameters_it_was_not_told_about() {
+        let host = host();
+        let mut state = EditState::default();
+        let mut existing = TrackParamsState::default();
+        existing.extra_params.insert("breath_enabled".into(), 1.0);
+        existing.extra_params.insert("synth_mode".into(), 2.0);
+        state.params.insert("track".into(), existing);
+
+        // 客户端只送来 synth_mode 一项。
+        let mut client = host.clone();
+        let mut sent = TrackParamsState {
+            frame_period_ms: 5.0,
+            ..Default::default()
+        };
+        sent.extra_params.insert("synth_mode".into(), 3.0);
+        client.params_by_root_track.insert("track".into(), sent);
+        let merged = state.merge(&host, &client, 0).unwrap();
+        assert_eq!(
+            merged.params["track"].extra_params.get("synth_mode"),
+            Some(&3.0)
+        );
+        assert_eq!(
+            merged.params["track"].extra_params.get("breath_enabled"),
+            Some(&1.0),
+            "客户端没提到的键被抹掉了"
+        );
+    }
+
+    /// 显式删除是唯一的移除方式，且删除意图不残留到在线状态上。
+    #[test]
+    fn an_explicit_removal_is_the_only_way_to_drop_a_static_parameter() {
+        let host = host();
+        let mut state = EditState::default();
+        let mut existing = TrackParamsState::default();
+        existing.extra_params.insert("breath_enabled".into(), 1.0);
+        existing.extra_params.insert("synth_mode".into(), 2.0);
+        state.params.insert("track".into(), existing);
+
+        let mut client = host.clone();
+        let mut sent = TrackParamsState {
+            frame_period_ms: 5.0,
+            ..Default::default()
+        };
+        sent.extra_params_removed.insert("breath_enabled".into());
+        client.params_by_root_track.insert("track".into(), sent);
+        let merged = state.merge(&host, &client, 0).unwrap();
+        assert!(
+            !merged.params["track"]
+                .extra_params
+                .contains_key("breath_enabled"),
+            "显式删除必须生效"
+        );
+        assert_eq!(
+            merged.params["track"].extra_params.get("synth_mode"),
+            Some(&2.0)
+        );
+        assert!(
+            merged.params["track"].extra_params_removed.is_empty(),
+            "删除意图只对本次合并有效，不得落到在线状态上"
+        );
+    }
+
+    /// **同一份内容必须编码成同一串字节**（第五轮 P2 的判据基础）。
+    ///
+    /// 【为什么这条是正确性而不是性能】`restore_digest` 是"这份载荷与在线状态是否
+    /// 相同"的判据，而那个问题决定一次宿主撤销回放要不要覆盖在线权威。`HashMap`
+    /// 的迭代顺序每个实例各不相同，不排序就会让同一份内容排出两串不同的字节 ——
+    /// 一次**回退**于是会被判成一次**前进**。
+    #[test]
+    fn the_state_digest_does_not_depend_on_map_insertion_order() {
+        fn state(order: [&str; 3]) -> EditState {
+            let mut state = EditState::default();
+            let mut params = TrackParamsState {
+                frame_period_ms: 5.0,
+                ..Default::default()
+            };
+            for key in order {
+                params.extra_params.insert(key.to_string(), 1.0);
+            }
+            state.params.insert("track".into(), params);
+            state
+        }
+        let forward = state(["breath_enabled", "synth_mode", "hifigan_tension"]);
+        let backward = state(["hifigan_tension", "synth_mode", "breath_enabled"]);
+        assert_eq!(
+            forward.encode().unwrap(),
+            backward.encode().unwrap(),
+            "同一份内容排出了两串不同的字节 —— 摘要从此不能当判据"
+        );
     }
 }
 

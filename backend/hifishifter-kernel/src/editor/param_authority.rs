@@ -984,6 +984,19 @@ pub struct RootBaseline {
     pub revision: u64,
     /// 分析未完成时保留上一份完整基线；该标记只用于 UI 提示，不参与合成。
     pub analysis_pending: bool,
+    /// **不属于帧网格**的轨道设置（声码器静态参数：`breath_enabled` /
+    /// `synth_mode` / `hifigan_tension` …）。
+    ///
+    /// 【为什么它住在基线里】`compose_root_view` 的输入只有"权威 + 基线"，而它
+    /// 输出的 `TrackParamsState` 必须是一份**完整**的轨道参数视图 —— 曲线由权威
+    /// 逐帧覆写，设置则由基线原样搬运。此前基线只搬曲线，`display()` 用
+    /// `..Default::default()` 把 `extra_params` 留成空表，于是每一次显示合成都
+    /// 把用户打开的开关抹掉，`gate_hifigan_effect_curves` 随即剥离气声 / 张力 /
+    /// 怒音三条曲线（"这三个参数完全无效"）。
+    ///
+    /// 【新增设置的规矩】任何"用户设置、不随几何变化、不参与帧网格"的字段都必须
+    /// 进 `display()` 的搬运清单，否则它会以同样的方式在下一次合成里消失。
+    pub extra_params: BTreeMap<String, f64>,
 }
 
 impl RootBaseline {
@@ -1009,6 +1022,12 @@ impl RootBaseline {
                 || !params.tension_orig.is_empty(),
             revision: 1,
             analysis_pending: false,
+            // 【轨道设置随基线走】它们不是曲线，但显示数组必须带上它们 —— 见字段文档。
+            extra_params: params
+                .extra_params
+                .iter()
+                .map(|(key, value)| (key.clone(), *value))
+                .collect(),
         }
     }
 
@@ -1076,6 +1095,13 @@ impl RootBaseline {
     }
 
     /// 基线层的显示数组：未编辑帧就是派生原始值。
+    ///
+    /// 【不变量：这里必须搬运"不属于帧网格的轨道设置"】`..Default::default()` 的
+    /// 语义是"其余字段一律回默认值"，它只对**派生缓存**成立。轨道设置不是派生缓存：
+    /// 把它们留在默认值上，就等于在每一次显示合成里把用户的选择清空一次。
+    /// 当前的搬运清单只有两项 —— `extra_params`（声码器静态参数）与
+    /// `frame_period_ms`（帧网格本身）。任何新的轨道设置都必须进这份清单，
+    /// 并由 `scripts/checks/check-effect-params-survive-compose.py` 看住。
     pub fn display(&self) -> TrackParamsState {
         let count = self.frame_count();
         let pitch_orig = self.pitch_orig.clone();
@@ -1086,6 +1112,11 @@ impl RootBaseline {
             tension_orig: self.tension_orig.clone(),
             pitch_orig_key: self.pitch_key.clone(),
             dyn_orig_key: self.dyn_key.clone(),
+            extra_params: self
+                .extra_params
+                .iter()
+                .map(|(key, value)| (key.clone(), *value))
+                .collect(),
             ..Default::default()
         };
         // 0 是“未编辑”的唯一哨兵；目标曲线由 `compose_root_view` 的 run 覆写。
@@ -1693,6 +1724,57 @@ mod tests {
             .expect("子段必须落在 0.25 s");
         assert_eq!(child.values.len(), 50);
         assert!(child.values.iter().all(|value| *value == 61.0));
+    }
+
+    /// **轨道设置必须活着穿过显示合成**（第五轮 P1）。
+    ///
+    /// 【回归对象】`RootBaseline::display()` 用 `..Default::default()` 重建
+    /// `TrackParamsState`，`extra_params` 因此每次合成后都是空表。提交闸
+    /// （`accept_workspace_edits_with_groups`）把合成结果整份写回编辑权威，
+    /// 于是用户打开的开关在下一次提交时被自己抹掉 —— 而
+    /// `gate_hifigan_effect_curves` 读不到 `breath_enabled` 就把气声 / 张力 /
+    /// 怒音三条曲线一起剥离，用户看到的是"这三个参数完全无效"。
+    #[test]
+    fn compose_root_view_preserves_static_track_params() {
+        let mut base = baseline(8);
+        base.extra_params.insert("breath_enabled".into(), 1.0);
+        base.extra_params.insert("synth_mode".into(), 2.0);
+        // 空权威：没有曲线覆写，视图**只有**基线能提供内容 —— 设置最容易被丢掉的一档。
+        let view = compose_root_view("root", &ParamAuthority::default(), &base, 0);
+        assert_eq!(
+            view.params.extra_params.len(),
+            2,
+            "显示合成丢了轨道设置：{:?}",
+            view.params.extra_params
+        );
+        assert_eq!(view.params.extra_params.get("breath_enabled"), Some(&1.0));
+        assert_eq!(view.params.extra_params.get("synth_mode"), Some(&2.0));
+
+        // 有曲线覆写时同样不许丢：曲线走权威，设置走基线，两条路互不覆盖。
+        let mut authority = ParamAuthority::default();
+        authority
+            .write_range("root", "pitch", 0, &[61.0; 4], &[true; 4], 0.0)
+            .unwrap();
+        let view = compose_root_view("root", &authority, &base, 0);
+        assert_eq!(view.params.extra_params.get("breath_enabled"), Some(&1.0));
+        assert_eq!(&view.params.pitch_edit[..4], &[61.0; 4]);
+    }
+
+    /// 从**参数表**反推基线时也要带上设置（冷恢复第一帧走这条路）。
+    #[test]
+    fn a_baseline_built_from_params_keeps_the_track_settings() {
+        let params = TrackParamsState {
+            frame_period_ms: 5.0,
+            extra_params: std::collections::HashMap::from([
+                ("breath_enabled".to_string(), 1.0),
+                ("hifigan_tension".to_string(), 1.0),
+            ]),
+            ..Default::default()
+        };
+        let base = RootBaseline::from_params(&params);
+        assert_eq!(base.extra_params.len(), 2);
+        let view = compose_root_view("root", &ParamAuthority::default(), &base, 0);
+        assert_eq!(view.params.extra_params, params.extra_params);
     }
 
     #[test]

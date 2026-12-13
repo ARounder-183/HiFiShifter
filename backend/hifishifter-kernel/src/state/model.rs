@@ -22,7 +22,7 @@ use crate::models::{PitchRange, TimelineTrack};
 use crate::project::CustomScale;
 use crate::time_stretch::UserStretchAlgorithm;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 pub(super) fn default_frame_period_ms() -> f64 {
@@ -826,6 +826,77 @@ impl SynthPipelineKind {
     }
 }
 
+/// 把 `HashMap` 按**键排序**写成 JSON 对象。
+///
+/// 【为什么必须排序】`TrackParamsState` 的**编码字节**是一等公民：插件用
+/// `restore_digest`（`EditState::encode` 的哈希）回答"这份载荷与在线状态是否相同"，
+/// 而这个问题决定一次宿主撤销回放要不要覆盖在线权威。`HashMap` 的迭代顺序由每个
+/// 实例各自的随机种子决定，同一份内容可以排出两串不同的字节 —— 那样一来
+/// "相同的载荷"时而相等、时而不等，一次**回退**就会被判成一次**前进**。
+/// 排序之后，同一份内容永远得到同一串字节，摘要才配当判据。
+///
+/// 【为什么不换成 `BTreeMap`】这些表的键集只有几个（声码器静态参数 / 自动化曲线），
+/// 类型在渲染链路里被大量 `&HashMap` 签名引用；换类型是一次纯粹的波及面扩大，
+/// 而"写出字节要确定"只需要改编码这一处。
+fn serialize_sorted_map<S, V>(map: &HashMap<String, V>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+    V: Serialize,
+{
+    use serde::ser::SerializeMap as _;
+    let mut state = serializer.serialize_map(Some(map.len()))?;
+    let mut keys = map.keys().collect::<Vec<_>>();
+    keys.sort_unstable();
+    for key in keys {
+        state.serialize_entry(key, &map[key])?;
+    }
+    state.end()
+}
+
+fn deserialize_sorted_map<'de, D, V>(deserializer: D) -> Result<HashMap<String, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    HashMap::<String, V>::deserialize(deserializer)
+}
+
+/// `extra_params` 的确定性编码（见 `serialize_sorted_map`）。
+pub(crate) mod sorted_f64_map {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(
+        map: &HashMap<String, f64>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serialize_sorted_map(map, serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<HashMap<String, f64>, D::Error> {
+        deserialize_sorted_map(deserializer)
+    }
+}
+
+/// `extra_curves` 的确定性编码（见 `serialize_sorted_map`）。
+pub(crate) mod sorted_curve_map {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(
+        map: &HashMap<String, Vec<f32>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serialize_sorted_map(map, serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<HashMap<String, Vec<f32>>, D::Error> {
+        deserialize_sorted_map(deserializer)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TrackParamsState {
     #[serde(
@@ -866,7 +937,11 @@ pub struct TrackParamsState {
     /// 自动化曲线（key = ParamDescriptor::id）。
     /// 多数曲线是声码器专属的；`volume` / `pan` / `dyn` 是所有算法共通的
     /// 混音级参数，切换算法时保留同一条曲线。缺失 key = 使用参数默认值。
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(
+        default,
+        with = "sorted_curve_map",
+        skip_serializing_if = "HashMap::is_empty"
+    )]
     pub extra_curves: HashMap<String, Vec<f32>>,
 
     /// 原声电平基线（DYN 的 `*DYN`）：逐帧原声电平，**绝对倍率**
@@ -907,9 +982,27 @@ pub struct TrackParamsState {
     pub pitch_assembly_partial: bool,
 
     /// 声码器专属静态参数（key = ParamDescriptor::id，值为枚举整数转 f64）。
-    /// 例："synth_mode" = 1.0（SYNTHMODE_MF）。
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    /// 例："synth_mode" = 1.0（SYNTHMODE_MF）、"breath_enabled" = 1.0（气声分离开关）。
+    ///
+    /// 【它是"轨道设置"，不是"曲线视图"】这些值不参与帧网格、不随 clip 几何变化，
+    /// 与 `compose_enabled` / `pitch_analysis_algo` 同类。显示合成（`RootBaseline`）
+    /// 必须把它们**原样搬运**到输出数组上，否则每一次合成都会把它们抹掉 ——
+    /// 那正是"气声 / 张力 / 怒音完全无效"的根因（`gate_hifigan_effect_curves`
+    /// 读不到 `breath_enabled`，于是把三条曲线一起剥离）。
+    #[serde(
+        default,
+        with = "sorted_f64_map",
+        skip_serializing_if = "HashMap::is_empty"
+    )]
     pub extra_params: HashMap<String, f64>,
+
+    /// 客户端**显式删除**的静态参数键。
+    ///
+    /// 【为什么需要第三态】提交侧的合并语义是"送来的键覆盖、没提到的键保留"，
+    /// 它挡住了"只提交一部分根 / 一部分键就把别的设置抹掉"，代价是"删掉一个键"
+    /// 失去了表达方式。这一份补上那一态：只有删除时才非空，正常提交不占一个字节。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub extra_params_removed: BTreeSet<String>,
 
     /// 参数块的唯一用户编辑权威：Take 源域声明式块。
     ///

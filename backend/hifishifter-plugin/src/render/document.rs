@@ -2160,6 +2160,62 @@ mod tests {
         assert!(DocumentSession::lookup(instance.documentControllerRef as usize).is_none());
         factory.entry().uninitialize().unwrap();
     }
+
+    /// **静态轨道参数必须活着穿过每一次显示合成**（第五轮 P1）。
+    ///
+    /// 【回归对象】`compose_param_view_with` 把 `compose_root_view` 的结果整份当成
+    /// 显示数组写回时间线，而 `RootBaseline::display()` 用 `..Default::default()`
+    /// 把 `extra_params` 留成空表 —— 于是"气声分离"这类开关每提交一次就被抹掉一次，
+    /// `gate_hifigan_effect_curves` 随即把气声 / 张力 / 怒音三条曲线一起剥离。
+    /// 这里走的是**真正会写回时间线**的那一步（`materialize_views_locked`），
+    /// 而不是只测纯函数。
+    #[test]
+    fn a_static_track_parameter_survives_the_display_composition() {
+        let document = DocumentSession::new(50_006);
+        let mut timeline: hifishifter_kernel::state::TimelineState =
+            serde_json::from_value(serde_json::json!({
+                "tracks": [{"id": "track", "name": "t", "order": 0}],
+                "clips": [],
+                "bpm": 120.0,
+                "project_sec": 4.0,
+            }))
+            .unwrap();
+        let mut edits = crate::state_channel::EditState::default();
+        let mut params = hifishifter_kernel::state::TrackParamsState {
+            frame_period_ms: 5.0,
+            ..Default::default()
+        };
+        params.extra_params.insert("breath_enabled".into(), 1.0);
+        params.extra_params.insert("synth_mode".into(), 2.0);
+        edits.params.insert("track".into(), params);
+
+        let view = document.compose_param_view_with(&timeline, &edits, "track");
+        assert_eq!(
+            view.params.extra_params.get("breath_enabled"),
+            Some(&1.0),
+            "单次合成丢了轨道设置"
+        );
+
+        document.materialize_views_locked(&mut edits, &mut timeline);
+        let written = &timeline.params_by_root_track["track"];
+        assert_eq!(written.extra_params.get("breath_enabled"), Some(&1.0));
+        assert_eq!(written.extra_params.get("synth_mode"), Some(&2.0));
+        assert_eq!(
+            edits.params["track"].extra_params.get("breath_enabled"),
+            Some(&1.0),
+            "编辑权威被自己的派生视图抹掉了"
+        );
+
+        // 第二轮：输入已经是派生视图，同样不许退化。
+        document.materialize_views_locked(&mut edits, &mut timeline);
+        assert_eq!(
+            timeline.params_by_root_track["track"]
+                .extra_params
+                .get("breath_enabled"),
+            Some(&1.0)
+        );
+        document.close();
+    }
 }
 
 fn controllers() -> &'static Mutex<HashMap<usize, Weak<DocumentSession>>> {
@@ -3504,6 +3560,9 @@ impl DocumentSession {
                 // 恰好一致），键变了也意味着"这份基线描述的是旧布局"，必须重发。
                 || old.layout_key != baseline.layout_key
                 || old.content_key != baseline.content_key
+            // 【`extra_params` 不参与比较】它是被基线**搬运**的轨道设置，不是基线的
+            // 身份：分析侧发布的基线带的是它那一刻的副本，把它算进"变了没有"会让
+            // 一次设置变更凭空产生一条"新基线"（下游据此重发整条参数视图）。
         });
         if changed {
             let mut baseline = baseline;
@@ -4437,6 +4496,25 @@ impl DocumentSession {
         // 旧实现在这里读"上一次发布的基线"，于是移动 clip 之后仍然描述旧布局：
         // 旧位置留着原曲线、新位置 `pitch_orig = 0`（渲染器判定"无源 F0"而直通原音）。
         let mut baseline = self.baseline_for(root, timeline);
+        // 【轨道设置不从基线缓存取】基线缓存的有效性只由"分析数组 × 当前布局"决定
+        // （见 `baseline_for`），而 `extra_params` 是一份**与几何无关**的轨道设置：
+        // 用户拨一下开关不会让基线失效，缓存里那一份因此可能永远是旧值。
+        // 它的权威与曲线权威是同一份 —— 编辑状态（`edits.params`），此处只是把它
+        // 交给基线，让 `compose_root_view` 这个纯函数能把完整视图算出来。
+        // 回落读时间线是为了"第一次投影发生在任何 `materialize_views_locked` 之前"
+        // 的那一刻（冷恢复的第一帧），那时 `edits.params` 还没有这条根。
+        baseline.extra_params = edits
+            .params
+            .get(root)
+            .or_else(|| timeline.params_by_root_track.get(root))
+            .map(|params| {
+                params
+                    .extra_params
+                    .iter()
+                    .map(|(key, value)| (key.clone(), *value))
+                    .collect()
+            })
+            .unwrap_or_default();
         // 分析尚未给出数组时，权威仍必须能显示：用目标帧数撑出基线，未编辑帧是默认值。
         let run_frames = edits
             .authority
@@ -4497,6 +4575,18 @@ impl DocumentSession {
             fp,
         )
         .ok();
+        // 【结构上不可能再丢】合成是纯函数，"轨道设置活着穿过它"是它的不变量
+        // （见 `RootBaseline::display`）。这条断言把下一次"忘记搬运"从"用户报障
+        // 三个参数无效"降级成测试期的一次立刻失败。
+        debug_assert!(
+            view.params.extra_params.len() == baseline.extra_params.len()
+                && baseline.extra_params.iter().all(|(key, value)| view
+                    .params
+                    .extra_params
+                    .get(key)
+                    == Some(value)),
+            "the display composition dropped a static track parameter"
+        );
         view
     }
 

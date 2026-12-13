@@ -1,4 +1,4 @@
-﻿# Static gates: the set of cross-file conventions that compile nothing, touch no network,
+# Static gates: the set of cross-file conventions that compile nothing, touch no network,
 # and finish in tens of seconds.
 #
 # Breaking any one of them raises no error; it only shows up for users as "FFI crashed the
@@ -42,6 +42,14 @@ Invoke-Gate 'Heartbeat single-leader gate' { python scripts/checks/check-heartbe
 # sent, or the incremental geometry path never pushes the curves it invalidated. The reference
 # session had 54 clips stuck in the first state and four "reference line is stale" events.
 Invoke-Gate 'Clip pitch emit gate' { python scripts/checks/check-clip-pitch-emit.py }
+
+# A static track parameter (breath_enabled / synth_mode / the effect gates) is a track
+# *setting*, not a curve: it does not live on the frame grid. The display composition used
+# to rebuild the whole parameter state from the analysis baseline and finish with
+# "..Default::default()" -- which erased the switch on every commit, so the breath / tension
+# / growl curves were stripped by the separation gate and three parameters did nothing at
+# all. Four places have to agree and none of them is a compile error.
+Invoke-Gate 'Effect params survive compose gate' { python scripts/checks/check-effect-params-survive-compose.py }
 
 # Rate-limited logging allows only Warn / Error. Info/Debug under a limiter becomes a silent
 # black hole at the default log level: the code looks like it emits diagnostics but prints none.

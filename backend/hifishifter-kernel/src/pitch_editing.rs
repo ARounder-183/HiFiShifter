@@ -717,6 +717,95 @@ mod tests {
     /// 回归对象：`Unknown` 曾与 `WorldDll` 并在一起走 WORLD，于是工程里存着
     /// 本构建不认识的算法名时，引擎静默换成 WORLD 声码器 —— 而界面显示的是
     /// nsf-hifigan。两处（渲染链路与 pitch edit 链路）必须给出同一个答案。
+    /// **轨道设置必须活着穿过显示合成，一直走到合成侧的门禁**（第五轮 P1）。
+    ///
+    /// 【为什么这条测试必须走完整链路】用户看到的症状是"气声 / 张力 / 怒音一个都
+    /// 不起作用"，它由两个环节共同造成：显示合成把 `extra_params` 抹成空表
+    /// （`RootBaseline::display` 的 `..Default::default()`），随后
+    /// `gate_hifigan_effect_curves` 读不到 `breath_enabled`，把三条曲线一起剥离，
+    /// 决策侧 `hifigan_tension_active_for_clip` 也一并返回 false。
+    /// 只钉住前半段，后半段换一种写法就会静默失效 —— 所以这里从"基线带设置"
+    /// 一路断言到"合成侧不剥离、决策侧判定为活跃"，再反证"没有开关时三条一起消失"。
+    #[test]
+    fn a_composed_track_entry_keeps_the_separation_gate_open() {
+        use crate::editor::param_authority::{
+            compose_clip_params, compose_root_view, ParamAuthority, RootBaseline,
+        };
+
+        let mut base = RootBaseline {
+            frame_period_ms: 5.0,
+            pitch_orig: vec![60.0; 64],
+            pitch_key: Some("pitch".into()),
+            ready: true,
+            revision: 1,
+            ..Default::default()
+        };
+        base.extra_params
+            .insert(crate::renderer::HIFIGAN_SEPARATION_PARAM_ID.into(), 1.0);
+
+        // 三条被门禁的曲线各画一段（16 帧 × 5 ms = 80 ms）。
+        let mut authority = ParamAuthority::default();
+        for param in super::HIFIGAN_SEPARATION_GATED_CURVES {
+            authority
+                .write_range("root", param, 0, &[0.5; 16], &[true; 16], 1.0)
+                .unwrap();
+        }
+        let view = compose_root_view("root", &authority, &base, 0);
+        assert_eq!(
+            view.params
+                .extra_params
+                .get(crate::renderer::HIFIGAN_SEPARATION_PARAM_ID),
+            Some(&1.0),
+            "显示合成丢了轨道设置"
+        );
+
+        // 渲染器读的是 clip 局部数组：它必须同样带着开关。
+        let mut clip = make_clip();
+        clip.track_id = "root".to_string();
+        clip.start_sec = 0.0;
+        clip.length_sec = 0.08;
+        let clip_params = compose_clip_params(&view, &clip, 5.0);
+        assert_eq!(
+            clip_params
+                .extra_params
+                .get(crate::renderer::HIFIGAN_SEPARATION_PARAM_ID),
+            Some(&1.0),
+            "clip 局部参数丢了轨道设置"
+        );
+
+        // 合成侧：开关打开 ⇒ 三条曲线一条都不剥离。
+        let gated =
+            gate_hifigan_effect_curves(&clip_params.extra_curves, &clip_params.extra_params, true);
+        for param in super::HIFIGAN_SEPARATION_GATED_CURVES {
+            assert!(gated.contains_key(param), "开关打开时 {param} 不得被剥离");
+        }
+        // 决策侧：张力在该 clip 区间内必须被判为活跃。
+        assert!(
+            super::hifigan_tension_active_for_clip(&clip_params, &clip, 0.0),
+            "开关打开时张力必须参与渲染决策"
+        );
+        assert!(super::hifigan_growl_active_for_clip(
+            &clip_params,
+            &clip,
+            0.0
+        ));
+
+        // 反证：开关缺席时三条曲线一起消失 —— 这正是用户报障的形状。
+        let mut without = clip_params.clone();
+        without.extra_params.clear();
+        let stripped =
+            gate_hifigan_effect_curves(&without.extra_curves, &without.extra_params, true);
+        for param in super::HIFIGAN_SEPARATION_GATED_CURVES {
+            assert!(
+                !stripped.contains_key(param),
+                "开关关闭时 {param} 必须被剥离"
+            );
+        }
+        assert!(!super::hifigan_tension_active_for_clip(
+            &without, &clip, 0.0
+        ));
+    }
+
     #[test]
     fn unknown_track_algo_edits_with_the_default_algorithm() {
         assert_eq!(
