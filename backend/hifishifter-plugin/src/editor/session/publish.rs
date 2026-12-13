@@ -506,13 +506,37 @@ impl EditorSession {
             }
             restored_from_pcm += 1;
         }
-        if before != cache.len() || restored_from_pcm > 0 {
+        // 【为什么要把"谁没有波形"打出来】这一行此前只回答"缓存里还剩几条"，
+        // 而用户报的是"这个片段没有波形"。两个数字之间差的就是**名单**：
+        // 有 52 条 clip、缓存 30 条，到底是哪 22 条空着，只能靠这一格说。
+        // 最多 8 条 —— 再多就没人读了，而前 8 条已经足够指认"是整轨还是零星"。
+        let missing = timeline
+            .clips
+            .iter()
+            .filter(|clip| clip.waveform_preview.as_ref().is_none_or(|p| p.is_empty()))
+            .map(|clip| {
+                clip.id
+                    .strip_prefix(&self.namespace)
+                    .unwrap_or(&clip.id)
+                    .to_owned()
+            })
+            .take(8)
+            .collect::<Vec<_>>();
+        let missing_total = timeline
+            .clips
+            .iter()
+            .filter(|clip| clip.waveform_preview.as_ref().is_none_or(|p| p.is_empty()))
+            .count();
+        if before != cache.len() || restored_from_pcm > 0 || missing_total > 0 {
             log::debug!(
-                "[hfs] waveform cache: kept={} evicted={} restored_from_pcm={} complete={} ",
+                "[hfs] waveform cache: kept={} evicted={} restored_from_pcm={} complete={} missing={}/{} [{}]",
                 cache.len(),
                 evicted,
                 restored_from_pcm,
-                complete
+                complete,
+                missing_total,
+                timeline.clips.len(),
+                missing.join(",")
             );
         }
     }

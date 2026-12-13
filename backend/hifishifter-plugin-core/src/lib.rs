@@ -24,6 +24,7 @@
 #[allow(missing_docs)]
 pub mod component_state;
 pub mod local_data;
+pub mod lock_watch;
 #[allow(missing_docs)]
 pub mod plugin_log_name;
 pub mod resource_root;

@@ -48,6 +48,49 @@ const MODEL_REMAP_DEADLINE: std::time::Duration = std::time::Duration::from_mill
 /// 一次合并最多持续多久（防止连续不断的收口把发布无限推迟）。
 const MODEL_REMAP_MAX_DEFER: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// 一次收口的**分段计时**（见 `remap_and_log`）。
+///
+/// 【为什么需要它】现场唯一的症状是"宿主卡了 2.2 s"，而日志只说得出总耗时 ——
+/// 于是"是映射贵、装配贵、还是等锁贵"全靠通读代码反推。这个类型把一次收口切成
+/// 若干段，每段独立计时，只在超预算时打一行。
+///
+/// 【为什么是 `lap` 而不是 `Drop`】分段是**显式**的：两个 `lap` 之间的代码就是那一段。
+/// 用作用域守卫会让"哪一段"取决于变量生命周期，读起来比读代码还难。
+struct RemapStage {
+    started: std::time::Instant,
+}
+
+impl RemapStage {
+    fn new() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// 结算上一段并开始下一段。
+    fn lap(&mut self, stage: &'static str) {
+        let elapsed = self.started.elapsed();
+        self.started = std::time::Instant::now();
+        note_remap_stage(stage, elapsed);
+    }
+}
+
+/// 一段收口超过这么久就留一行读数（宿主主线程一帧是 16 ms）。
+const REMAP_STAGE_BUDGET_MS: u128 = 16;
+
+/// 记一段收口的耗时；**只在超预算时**打一行。
+fn note_remap_stage(stage: &'static str, elapsed: std::time::Duration) {
+    let ms = elapsed.as_millis();
+    if ms < REMAP_STAGE_BUDGET_MS {
+        return;
+    }
+    hifishifter_kernel::log_limiter::emit_limited_key(
+        log::Level::Warn,
+        "ara.remap.stage",
+        format_args!("[remap] stage={stage} elapsed_ms={ms}"),
+    );
+}
+
 /// 句柄的可用作键的形式。
 ///
 /// `RawHandle` 自带 `Copy + Eq + Hash`（字段私有但不影响做键），所以直接用它。
@@ -780,9 +823,14 @@ impl ModelHandle {
 
     fn remap_and_log(&mut self) {
         let _startup_span = crate::startup::Span::new("ara.remap", self.session.id, 0);
+        // 【阶段计时】现场唯一的问题是"宿主卡了 2.2 s"，而日志只说得出"总耗时"。
+        // 这一行把它拆成"哪一段贵"：映射 / 装配 / 几何 / 发布各占多少。只在超预算时
+        // 打一行 —— 正常轮次（十几毫秒）不需要解释。
+        let mut stage = RemapStage::new();
         // 先更新 session 的派生表：它们必须**立刻**反映新图，否则渲染/工作区路径
         // 在收口前就读到旧的 region 集合（见 `sync_session_derived_tables`）。
         self.sync_session_derived_tables();
+        stage.lap("derived-tables");
         // 【为什么孤儿回收排在这里】它在**文档级**、且每次 `end_editing` 都跑一次 ——
         // 这两点缺一不可：逐 renderer 的范围会把别的轨道的权威误删（见
         // `reclaim_orphans` 的说明），而放在下面那道去重闸门之后会让"同一份模型连着
@@ -870,6 +918,7 @@ impl ModelHandle {
                 .map(|slot| !self.destroyed_sequences.contains(&slot))
                 .collect(),
         };
+        stage.lap("model-copy");
         match crate::ara::mapping::ara_document_to_rows(&document, Some(&identities)) {
             Ok(mapped) => {
                 let crate::ara::mapping::MappingRows {
@@ -889,6 +938,7 @@ impl ModelHandle {
                 // item 不会被画成 N 条片段"的结构性保证（见 `editor::assembly` 的模块文档）。
                 *self.session.region_rows.lock_or_recover() = region_rows.clone();
                 *self.session.region_tracks.lock_or_recover() = region_tracks.clone();
+                stage.lap("map");
                 // 【装配输入 A 的代次】与 `ui_tracks_stamp` 一起回答"这一轮读到的两份
                 // 输入，与上一次装配尝试相比动过吗"。装配器据此把 `unbound` 分成两种：
                 // "两份输入还没对齐，再等等"与"这就是结论"（见
@@ -974,10 +1024,12 @@ impl ModelHandle {
                 if let Err(error) = self.session.rebuild_timeline_locked() {
                     log::error!("[ara] timeline assembly failed before the inventory: {error}");
                 }
+                stage.lap("assemble-regions");
                 drop(transaction);
                 for owner in self.session.renderer_owners() {
                     owner.refresh_host_state_for_model();
                 }
+                stage.lap("refresh-owners");
                 // 【只登记，不枚举】这一段跑在**宿主主线程**（ARA 模型线程）上，而一次
                 // 完整枚举是 `owner × item` 次宿主调用：104 个 item × 53 个 owner = 5512
                 // 次几何克隆。此前这里**同步**枚举一次（而且还先算了个"挑哪个 owner 来
@@ -996,13 +1048,16 @@ impl ModelHandle {
                 // 意义。收口的执行者由心跳的"文档领导者"担任，与登记者无关。
                 self.session
                     .note_structure_change(crate::render::document::StructureChange::EditSession);
+                stage.lap("structure-note");
                 let transaction = session.transaction.lock_or_recover();
+                stage.lap("wait-transaction");
                 // 清单回来了 ⇒ 装配输入 B 变了 ⇒ 再装配一次。**这是 clip 变成 item 形态的
                 // 那一刻**：一个循环延伸的 item 在这里从"N 条每节一条的 region clip"
                 // 收敛成"一条整段的 item clip"。
                 if let Err(error) = self.session.rebuild_timeline_locked() {
                     log::error!("[ara] timeline assembly failed after the inventory: {error}");
                 }
+                stage.lap("assemble-items");
                 let timeline = self
                     .session
                     .timeline
@@ -1127,6 +1182,7 @@ impl ModelHandle {
                 // 【媒体派生必须在参数投影之前】`derive_split_media` 的消费方在清单刷新
                 // 里读这张表；曲线不再需要它（见 `register_split_media` 的说明）。
                 self.register_split_media();
+                stage.lap("geometry");
                 if let Err(error) = self.session.edits.lock_or_recover().reconcile(&bindings) {
                     log::error!("[ara] edit identity unresolved: {error}");
                 }
@@ -1168,6 +1224,7 @@ impl ModelHandle {
                 self.model_dirty = false;
                 self.session.note_model_clean();
                 self.publish_readiness();
+                stage.lap("publish");
                 drop(transaction);
             }
             Err(err) => {

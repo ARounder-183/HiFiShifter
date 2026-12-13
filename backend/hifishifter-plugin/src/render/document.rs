@@ -4747,7 +4747,9 @@ impl DocumentSession {
     ) -> Result<hifishifter_kernel::editor::param_geometry::TransformReport, String> {
         let _transaction = self.transaction.lock_or_recover();
         let host = self.workspace_timeline_locked()?;
-        let frame = self.geometry_frame(&host, false);
+        let frame = self
+            .geometry_frame(&host, false)
+            .with_reason("the workspace timeline is instance-scoped (assignment filter)");
         let mut edits = self.edits.lock_or_recover();
         self.reconcile_parameter_geometry_locked(&frame, &mut edits)
     }
@@ -5727,9 +5729,10 @@ impl DocumentSession {
                 log::Level::Warn,
                 "ara.geom.trace",
                 format_args!(
-                    "[geom] clips={} complete={} journal={} locked={locked} deltas=[{ops}]",
+                    "[geom] clips={} complete={} incomplete_reason={} journal={} locked={locked} deltas=[{ops}]",
                     frame.clips.len(),
                     frame.complete,
+                    frame.incomplete_reason.unwrap_or("none"),
                     journal.entries().len(),
                 ),
             );

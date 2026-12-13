@@ -646,11 +646,30 @@ fn same_content(a: &ClipGeometry, b: &ClipGeometry) -> bool {
 pub struct GeometryFrame {
     pub clips: Vec<ClipGeometry>,
     pub complete: bool,
+    /// 这一帧为什么**不完整**（只有 `complete == false` 时有意义）。
+    ///
+    /// 【为什么要有它】`[geom] … complete=false` 这一行在现场是"锁定看起来没生效"的
+    /// 第一现场，而它只说得出"不完整"，说不出"因为谁不完整"。五个已知来源的处置各不
+    /// 相同（呈现层过滤要改过滤、scope 为空要等授权、身份迁移窗口只要重试……），
+    /// 没有原因就只能通读调用链。这里是那条原因的唯一落点。
+    pub incomplete_reason: Option<&'static str>,
 }
 
 impl GeometryFrame {
     pub fn new(clips: Vec<ClipGeometry>, complete: bool) -> Self {
-        Self { clips, complete }
+        Self {
+            clips,
+            complete,
+            incomplete_reason: None,
+        }
+    }
+
+    /// 给这一帧记下"为什么不完整"。
+    pub fn with_reason(mut self, reason: &'static str) -> Self {
+        if !self.complete {
+            self.incomplete_reason = Some(reason);
+        }
+        self
     }
 
     /// 完整帧（宿主清单枚举成功时的常态）。
@@ -658,6 +677,7 @@ impl GeometryFrame {
         Self {
             clips,
             complete: true,
+            incomplete_reason: None,
         }
     }
 
@@ -666,6 +686,7 @@ impl GeometryFrame {
         Self {
             clips,
             complete: false,
+            incomplete_reason: None,
         }
     }
 }

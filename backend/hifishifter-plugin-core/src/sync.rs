@@ -15,6 +15,7 @@
 //! 661 处手写必然漏改、也读不出意图。统一成一个方法名之后，"哪些锁允许毒化恢复"
 //! 一眼可查。
 
+use crate::lock_watch::LockWait;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,15 @@ pub trait MutexExt<T> {
     #[track_caller]
     fn lock_or_recover(&self) -> MutexGuard<'_, T>;
 
+    /// 同 [`MutexExt::lock_or_recover`]，但给这把锁一个**稳定名字**，让卡死现场能读到
+    /// "谁在等哪一把锁"，而不只是"哪一行在等"。
+    ///
+    /// 【什么时候必须用它】宿主线程上取的那几把长锁（`document.transaction`、
+    /// `ui_tracks`）。它们正是 ABBA 环的候选边，而 `[lock] thread=… waiting … for …`
+    /// 一行就能把环画出来。
+    #[track_caller]
+    fn lock_or_recover_named(&self, name: &'static str) -> MutexGuard<'_, T>;
+
     /// 取锁并**报告**是否从毒化中恢复（`true` = 数据可能半写）。
     ///
     /// 【为什么需要"报告"这一版】`lock_or_recover` 恢复的是"锁的可用性"，不是"数据一定
@@ -50,18 +60,12 @@ pub trait MutexExt<T> {
 impl<T> MutexExt<T> for Mutex<T> {
     #[track_caller]
     fn lock_or_recover(&self) -> MutexGuard<'_, T> {
-        match self.try_lock() {
-            Ok(guard) => guard,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                let started = Instant::now();
-                let guard = self
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                note_slow_lock(std::panic::Location::caller(), started.elapsed());
-                guard
-            }
-        }
+        blocking_lock(self, "mutex")
+    }
+
+    #[track_caller]
+    fn lock_or_recover_named(&self, name: &'static str) -> MutexGuard<'_, T> {
+        blocking_lock(self, name)
     }
 
     #[track_caller]
@@ -71,12 +75,40 @@ impl<T> MutexExt<T> for Mutex<T> {
             Err(std::sync::TryLockError::Poisoned(poisoned)) => (poisoned.into_inner(), true),
             Err(std::sync::TryLockError::WouldBlock) => {
                 let started = Instant::now();
+                let site = std::panic::Location::caller();
+                // 【登记必须在阻塞**之前**】见 `crate::lock_watch`：取到锁之后才记的那一行，
+                // 在"永远取不到"的现场永远不会出现。
+                let wait = LockWait::enter("mutex", site.file(), site.line());
                 let guard = self
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                note_slow_lock(std::panic::Location::caller(), started.elapsed());
+                drop(wait);
+                note_slow_lock(site, started.elapsed());
                 (guard, false)
             }
+        }
+    }
+}
+
+/// 阻塞取锁的唯一实现：先 `try_lock`，竞争时**先登记再阻塞**。
+///
+/// 【为什么抽出来】`lock_or_recover` 与 `lock_or_recover_named` 只差一个名字；
+/// 两条各写一遍必然有一条将来漏掉登记。
+#[track_caller]
+fn blocking_lock<'a, T>(mutex: &'a Mutex<T>, name: &'static str) -> MutexGuard<'a, T> {
+    match mutex.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let started = Instant::now();
+            let site = std::panic::Location::caller();
+            let wait = LockWait::enter(name, site.file(), site.line());
+            let guard = mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            drop(wait);
+            note_slow_lock(site, started.elapsed());
+            guard
         }
     }
 }
