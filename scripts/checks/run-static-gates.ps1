@@ -208,5 +208,15 @@ Invoke-Gate 'Host thread lock gate' { python scripts/checks/check-host-thread-lo
 # item 的工程里就是"粘贴一下，宿主卡十几秒"——没有异常、没有崩溃栈、日志也停在同一行。
 Invoke-Gate 'Host callback O(1) gate' { python scripts/checks/check-host-callback-o1.py }
 
+# 逐实体循环（`for clip in &timeline.clips` / `for owner in &owners`）的迭代次数由**工程
+# 规模**决定，而工程规模是用户数据。循环里的一行 log::debug! 在 2 个 item 的测试工程里
+# 毫无问题，在 104 个 item 的现场工程里就是每轮 104 行 —— 现场日志 57.3% 的行来自同一种
+# 逐 clip 打点，而被它冲掉的正是事故现场本身。这类缺陷编译不出来、测试也过。
+Invoke-Gate 'Per-entity log budget gate' { python scripts/checks/check-log-budget.py }
+
+# 热路径文件（pitch_clip / mixdown / render::extension::ara / binding）里的 Warn / Error
+# 必须走限流或边沿触发入口：那里逐 clip、逐 owner 地走，直接 log::warn! 会让 WARN 渠道
+# 变成"全部输出"，于是"需要人看一眼"这件事不再有信号。
+Invoke-Gate 'Hot-path log limiter gate' { python scripts/checks/check-log-limiter-usage.py }
 
 Write-Host 'All static gates passed.' -ForegroundColor Green

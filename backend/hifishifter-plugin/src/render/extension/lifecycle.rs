@@ -171,14 +171,20 @@ impl ExtensionOwner {
     /// 组件进入激活状态（VST3 `setActive(true)` / CLAP `activate`）。
     pub fn component_activated(&self) {
         /*
-         * 【每次激活都报一次构建身份】日志头只在**进程启动**写一次，而宿主可以在
-         * 同一进程里卸载/重载插件、也可以在一次会话里多次 setActive。用户报"我装了
-         * 新包但还是旧行为"时，需要一条与这次激活同时刻的证据。
+         * 【构建身份：每次激活都要能回答，但只在**它变化时**打一行】日志头只在进程
+         * 启动写一次，而宿主可以在同一进程里卸载/重载插件、也可以在一次会话里多次
+         * setActive；用户报"我装了新包但还是旧行为"时需要一条与这次激活同时刻的证据。
+         * 现场 366 行 `[build] loaded …` 内容逐字相同（一次 53 实例的工程里每个实例各
+         * 一条），它描述的是构建而不是事件。边沿触发同时满足两件事：第一次激活一定
+         * 有一行，而版本真的变了（换包、热重载）也一定会再出现一行。
          */
-        log::info!(
-            "[build] loaded {} (dirty={})",
-            hifishifter_kernel::build_info::display_version(env!("CARGO_PKG_VERSION")),
-            hifishifter_kernel::build_info::dirty()
+        let version = hifishifter_kernel::build_info::display_version(env!("CARGO_PKG_VERSION"));
+        let dirty = hifishifter_kernel::build_info::dirty();
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Info,
+            "build.loaded",
+            (version.clone(), dirty),
+            || format!("[build] loaded {version} (dirty={dirty})"),
         );
         self.note_component_activated();
         // 【预览跨失活保留 cursor】重新激活时若有一个挂起的预览，恢复它；否则清掉

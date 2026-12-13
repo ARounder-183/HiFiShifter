@@ -1293,7 +1293,7 @@ impl EditorSession {
     }
 
     pub(super) fn emit_clip_pitch_data_if_changed(&self) -> bool {
-        let (payloads, misses) = {
+        let (payloads, built, unchanged, misses) = {
             let timeline = self.timeline.lock_or_recover();
             let fp = timeline.frame_period_ms();
             let mut previous = self.emitted_clip_pitch.lock_or_recover();
@@ -1304,17 +1304,19 @@ impl EditorSession {
                 });
             self.clip_pitch_emit_seq.store(seq, Ordering::Release);
             *previous = next;
-            (payloads, misses)
+            // 【三个数就把"每 clip 一行"说完了】built = 这一轮真的建出曲线并要发的；
+            // unchanged = 几何与内容都没变、直接复用上次身份的；missed = 内容缓存还没好、
+            // 下一轮要再试的。逐条明细在 `build_clip_pitch_curve` 的 trace 里。
+            let built = payloads.len();
+            let unchanged = timeline.clips.len().saturating_sub(built + misses);
+            (payloads, built, unchanged, misses)
         };
-        if misses > 0 {
-            hifishifter_kernel::log_limiter::emit_limited_key(
-                log::Level::Debug,
-                "pitch.emit.miss",
-                format_args!(
-                    "[pitch:emit] {misses} clip curve(s) could not be built yet (content cache miss); they stay pending instead of being marked as sent"
-                ),
-            );
-        }
+        hifishifter_kernel::pass_summary!(
+            "pitch:emit",
+            built = built,
+            unchanged = unchanged,
+            missed = misses,
+        );
         if payloads.is_empty() {
             return false;
         }

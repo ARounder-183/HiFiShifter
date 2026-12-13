@@ -361,7 +361,15 @@ pub fn assemble(items: &[ItemRow], rows: &[RegionRow]) -> Assembly {
                 }
                 assembly.clips.push(clip);
             }
-            Err(error) => log::warn!("[ara] host item {} cannot be assembled: {error}", item.guid),
+            // 【逐 item 的失败必须限流】一张坏 item 不会只坏一条：宿主的整批粘贴
+            // 会让同一个原因连报几十次，而"装配不了"这件事本身只值得看一眼。
+            Err(error) => {
+                crate::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "ara.assembly.item-failed",
+                    format_args!("[ara] host item {} cannot be assembled: {error}", item.guid),
+                );
+            }
         }
     }
     assembly

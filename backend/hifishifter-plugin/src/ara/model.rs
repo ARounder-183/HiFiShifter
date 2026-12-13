@@ -611,6 +611,44 @@ impl ModelHandle {
         }
     }
 
+    /// 只同步**一个槽位**的会话派生表（`regions` / `clip_ids`）。
+    ///
+    /// 【为什么必须能按槽位做】调用它的是三个 ARA region 回调，它们跑在宿主主线程
+    /// 上，而一次粘贴就是 52 次 `create`。全量重建在 104 条 region 上是"清空整表 +
+    /// 逐条深拷贝"：52 次回调 = 5 400 次 region 克隆 + 52 次整表清空，全部发生在
+    /// 宿主泵消息的那条线程上 —— 那正是"粘贴一批 item 之后宿主卡住"的直接来源。
+    ///
+    /// 【为什么它必须与全量版本逐项等价】两条路径写的是同一张表。全量版本仍然是
+    /// 收口与结构变化时的唯一权威；这里只是把"改了一个槽位"的那一次做成增量。
+    /// 等价性由 `a_slot_sync_matches_a_full_rebuild` 对拍。
+    fn sync_session_derived_slot(&mut self, slot: usize) {
+        let live = !self.destroyed_regions.contains(&slot);
+        let key = self.region_keys.get(slot).copied();
+        let region = self.document.playback_regions.get(slot).cloned();
+        if let Some(key) = key {
+            let mut regions = self.session.regions.lock_or_recover();
+            if live {
+                if let Some(region) = region {
+                    regions.insert(key, region);
+                }
+            } else {
+                regions.remove(&key);
+            }
+            drop(regions);
+            let mut clip_ids = self.session.clip_ids.lock_or_recover();
+            if live {
+                // 与全量版本同一纪律：只补**缺席**的 key，绝不覆盖已发布的形态
+                //（`ara-item-{guid}` 由 `remap_and_log` 写，回退成 `ara-region-` 会让
+                // 清单侧的重贴标签永远匹配不到）。
+                clip_ids
+                    .entry(key)
+                    .or_insert_with(|| format!("ara-region-{key}"));
+            } else {
+                clip_ids.remove(&key);
+            }
+        }
+    }
+
     /// 把当前文档映射成时间线并记一行摘要。
     ///
     /// 【为什么在 `end_editing` 调】ARA 约定：一次编辑的所有图变更都在
@@ -1173,16 +1211,22 @@ impl ModelHandle {
                 edits.unbound.len(),
             )
         };
-        log::info!(
-            "[ara] identity: regions={} bound={} unmatched={} clips={} authorities={} \
-             derived={} unbound={}",
-            live.len(),
-            bound,
-            live.len().saturating_sub(bound),
-            timeline.clips.len(),
-            authorities,
-            derived,
-            unbound,
+        // 【只在读数变化时打一行】它每次收口都跑一次（拖一次就是几十次），而稳态下
+        // 这七个数一动不动。变了才是事件 —— 那正是"参数权威认不认得这些 clip"翻转的
+        // 时刻。
+        let unmatched = live.len().saturating_sub(bound);
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Info,
+            "ara.identity.readings",
+            (live.len(), bound, unmatched, timeline.clips.len(), authorities, derived, unbound),
+            || {
+                format!(
+                    "[ara] identity: regions={} bound={bound} unmatched={unmatched} clips={} \
+                     authorities={authorities} derived={derived} unbound={unbound}",
+                    live.len(),
+                    timeline.clips.len(),
+                )
+            },
         );
     }
 
@@ -1194,15 +1238,28 @@ impl ModelHandle {
         let edits_revision = self.session.edits.lock_or_recover().revision;
         let model_revision = self.session.revision.load(Ordering::Acquire);
         let scope_revision = self.session.scope_revision.load(Ordering::Acquire);
-        log::info!(
-            "[ara] endEditing published: regions={} model_rev={} edit_rev={} scope_rev={} \
-             ready={} editing={}",
-            timeline.clips.len(),
-            model_revision,
-            edits_revision,
-            scope_revision,
-            self.session.ready.load(Ordering::Acquire),
-            self.session.editing_session.load(Ordering::Acquire),
+        let ready = self.session.ready.load(Ordering::Acquire);
+        let editing = self.session.editing_session.load(Ordering::Acquire);
+        // 【同上：只在变化时打】它回答"收口之后世界长什么样"，而稳态下四个版本号
+        // 与两个布尔都不动。
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Info,
+            "ara.end-editing.published",
+            (
+                timeline.clips.len(),
+                model_revision,
+                edits_revision,
+                scope_revision,
+                ready,
+                editing,
+            ),
+            || {
+                format!(
+                    "[ara] endEditing published: regions={} model_rev={model_revision} edit_rev={edits_revision} \
+                     scope_rev={scope_revision} ready={ready} editing={editing}",
+                    timeline.clips.len(),
+                )
+            },
         );
     }
 }
@@ -2663,7 +2720,10 @@ impl PlaybackRegions for ModelHandle {
                 .or_default()
                 .insert(key);
         }
-        log::info!(
+        // 【逐对象的生命周期行是 debug】一次粘贴 52 个 item 就是 52 行；它们回答的是
+        // "宿主给了我们什么"，而"给了几条、认领了几条"在 `endEditing` 的读数里已经
+        // 有一条汇总（见 `log_identity_readings`）。
+        log::debug!(
             "[ara] playback_region #{}: source={} startMod={:.6} durationMod={:.6} startPlay={:.6} durationPlay={:.6} flags=0x{:X}",
             index,
             source_persistent_id,
@@ -2688,7 +2748,9 @@ impl PlaybackRegions for ModelHandle {
         self.session.note_content_invalidation();
         // 立刻同步派生表：新建的 region 要能马上被渲染/工作区路径看到 ——
         // 此前它只在 `end_editing` 才进 `clip_ids`，那之前的每次读取都查不到身份。
-        self.sync_session_derived_tables();
+        // 【只同步这一个槽位】见 `sync_session_derived_slot`：一次粘贴 52 次回调，
+        // 全量重建是 52 次"清空整表 + 逐条深拷贝"，而每一次其实只多了一条。
+        self.sync_session_derived_slot(index);
         Ok(index)
     }
 
@@ -2754,10 +2816,14 @@ impl PlaybackRegions for ModelHandle {
                 }
             }
         }
+        // 【先把槽位拷出来】`state` 是 `&mut usize`（不实现 `Copy`），下面既要把它
+        // 交给去重键、又要写进格式化串、还要用它做增量同步；逐处解引用会让第一次
+        // 使用就把它移走。
+        let slot = *state;
         let region = self
             .document
             .playback_regions
-            .get_mut(*state)
+            .get_mut(slot)
             .ok_or(AraError::InvalidArgument("unknown playback region"))?;
         region.name = properties.name().map(str::to_owned);
         region.start_in_modification_time = properties.start_in_modification_time();
@@ -2771,14 +2837,22 @@ impl PlaybackRegions for ModelHandle {
         region.sequence_model_ref = properties
             .region_sequence()
             .map(|reference| reference.as_raw() as u64);
-        log::info!(
-            "[ara] playback_region updated #{}: startPlay={:.6}",
-            state,
-            region.start_in_playback_time
+        // 【只在播放位置真的变了时打一行】拖一个 item 会连续发很多次 update，而其中
+        // 大部分只是把同一组数字再交一遍。
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Debug,
+            "ara.playback-region.updated",
+            (slot, region.start_in_playback_time.to_bits()),
+            || {
+                format!(
+                    "[ara] playback_region updated #{slot}: startPlay={:.6}",
+                    region.start_in_playback_time
+                )
+            },
         );
         // 立刻同步派生表：收口前的渲染/投影必须读到新几何，否则宿主"移动了 item"
-        // 在插件里看起来什么都没发生。
-        self.sync_session_derived_tables();
+        // 在插件里看起来什么都没发生。只刷新这一个槽位（见 `sync_session_derived_slot`）。
+        self.sync_session_derived_slot(slot);
         Ok(())
     }
 
@@ -2825,9 +2899,10 @@ impl PlaybackRegions for ModelHandle {
         if let Err(error) = self.publish_head_tail() {
             log::error!("head/tail snapshot failed: {error}");
         }
-        log::info!("[ara] playback_region destroyed #{}", state);
+        log::debug!("[ara] playback_region destroyed #{}", state);
         // 立刻同步派生表：上面的逐键清理只动了这一个 key，而 `regions` 表里它还留着。
-        self.sync_session_derived_tables();
+        // 只移除这一个槽位（见 `sync_session_derived_slot`）。
+        self.sync_session_derived_slot(state);
     }
 }
 
@@ -3045,6 +3120,128 @@ mod tests {
         assert!(
             model.session.render_epoch.load(Ordering::Acquire) > before_epoch,
             "新建 region 必须推进快照代次，否则 prepare_job 早退、声音停在旧版本"
+        );
+    }
+
+    /// **单槽位同步必须与全量重建逐项等价。**
+    ///
+    /// 【为什么要有这条对拍】三个 ARA region 回调（`create` / `update` / `destroy`）
+    /// 从全量重建改成了 [`ModelHandle::sync_session_derived_slot`]：一次粘贴 52 个 item
+    /// 就是 52 次回调，全量重建在 104 条 region 上是 52 次"清空整表 + 逐条深拷贝"，
+    /// 全部跑在宿主泵消息的那条线程上。增量是对的，但"对"必须被证明 —— 两条路径写
+    /// 同一张表，任何一处分歧（漏删已销毁槽位、把已发布的 `ara-item-{guid}` 形态回退
+    /// 成 `ara-region-`）都会让界面凭过期 id 新建一条轨（"分割后多出一条轨"）。
+    #[test]
+    fn a_slot_sync_matches_a_full_rebuild() {
+        /// 派生表的**规范形**：按 key 排序后的 `(key, 读数)`。
+        ///
+        /// 【为什么用 `Debug` 而不是逐字段比较】`AraPlaybackRegion` 全是标量与
+        /// `String` 字段（`Debug` 由派生得到），整份 `Debug` 比较与逐字段比较等价，
+        /// 而它不会在将来新增字段时悄悄漏比。
+        fn canonical(model: &ModelHandle) -> (Vec<(u64, String)>, Vec<(u64, String)>) {
+            let mut regions: Vec<(u64, String)> = model
+                .session
+                .regions
+                .lock_or_recover()
+                .iter()
+                .map(|(key, region)| (*key, format!("{region:?}")))
+                .collect();
+            regions.sort();
+            let mut clip_ids: Vec<(u64, String)> = model
+                .session
+                .clip_ids
+                .lock_or_recover()
+                .iter()
+                .map(|(key, id)| (*key, id.clone()))
+                .collect();
+            clip_ids.sort();
+            (regions, clip_ids)
+        }
+        type Tables = (
+            HashMap<u64, crate::ara::AraPlaybackRegion>,
+            HashMap<u64, String>,
+        );
+        fn tables(model: &ModelHandle) -> Tables {
+            (
+                model.session.regions.lock_or_recover().clone(),
+                model.session.clip_ids.lock_or_recover().clone(),
+            )
+        }
+        fn restore(model: &ModelHandle, saved: &Tables) {
+            *model.session.regions.lock_or_recover() = saved.0.clone();
+            *model.session.clip_ids.lock_or_recover() = saved.1.clone();
+        }
+
+        let mut model = ModelHandle::new();
+        model.document = identity_document(&["A", "B", "C", "D"]);
+        model.region_keys.extend([11, 22, 33, 44]);
+        // 槽位 1 已销毁（它的 key 不该出现在任何一张表里）；槽位 0 的身份已被
+        // `remap_and_log` 升级成 item GUID 形态 —— 增量路径必须保住那个形态。
+        model.destroyed_regions.insert(1);
+        model
+            .session
+            .clip_ids
+            .lock_or_recover()
+            .insert(11, "ara-item-{11}".to_string());
+
+        model.sync_session_derived_tables();
+        let published = canonical(&model);
+        assert!(
+            published
+                .1
+                .iter()
+                .any(|(key, id)| *key == 11 && id == "ara-item-{11}"),
+            "夹具前提：已发布的 id 形态必须留在表里",
+        );
+        assert!(
+            !published.0.iter().any(|(key, _)| *key == 22),
+            "夹具前提：已销毁槽位的 key 不该在派生表里",
+        );
+        let before = tables(&model);
+
+        // ① 存活槽位（key 33）的几何变了：只同步这一个槽位 == 全量重建。
+        model.document.playback_regions[2].start_in_playback_time = 4.25;
+        model.sync_session_derived_tables();
+        let expected_move = canonical(&model);
+        assert_ne!(
+            expected_move.0, published.0,
+            "夹具前提：几何变化必须真的改变派生表",
+        );
+        restore(&model, &before);
+        model.sync_session_derived_slot(2);
+        assert_eq!(
+            canonical(&model),
+            expected_move,
+            "存活槽位的增量同步必须与全量重建得到同一张表"
+        );
+        let after_move = tables(&model);
+
+        // ② 槽位 3（key 44）被销毁：增量必须把它从两张表里都删掉。
+        model.destroyed_regions.insert(3);
+        model.sync_session_derived_tables();
+        let expected_destroy = canonical(&model);
+        assert!(
+            !expected_destroy.0.iter().any(|(key, _)| *key == 44),
+            "夹具前提：销毁必须从 `regions` 里移除该槽位",
+        );
+        restore(&model, &after_move);
+        model.sync_session_derived_slot(3);
+        assert_eq!(
+            canonical(&model),
+            expected_destroy,
+            "销毁槽位的增量同步必须与全量重建得到同一张表"
+        );
+
+        // ③ 两条增量路径都不得把已发布的 item GUID 形态回退成 `ara-region-`。
+        assert_eq!(
+            model
+                .session
+                .clip_ids
+                .lock_or_recover()
+                .get(&11)
+                .map(String::as_str),
+            Some("ara-item-{11}"),
+            "增量同步只补缺席的 key，绝不覆盖已发布的 id 形态"
         );
     }
 

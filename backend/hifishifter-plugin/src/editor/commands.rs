@@ -1281,7 +1281,10 @@ pub(super) fn export_host_take_pitch(
             // 它发生在用户**没点任何东西**的时候，而"这一轮算出来是平的"既可能是用户把线
             // 拉平了，也可能是原线还没组装好。分不清就不动。
             if auto && points.is_empty() && !clip.points.is_empty() {
-                log::debug!(
+                // 【逐 clip 的循环里只留 trace】"这一条没什么可写"是细节，而 `unresolved`
+                // 已经带着完整的名单上去了 —— 需要它的时候看那份名单，不需要时它不该
+                // 占日志预算。
+                log::trace!(
                     "[pitch] auto take-pitch write keeps the existing envelope of {} (nothing to write)",
                     clip.clip_id
                 );

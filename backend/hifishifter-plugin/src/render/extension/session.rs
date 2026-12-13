@@ -440,9 +440,15 @@ impl ExtensionOwner {
     /// "哪份文档的锁被持有"在签名上是唯一的。
     pub(crate) fn refresh_document_locked(&self, document: &super::document::DocumentSession) {
         let owners = document.renderer_owners();
+        // 【逐 owner 的循环里必须限流】与 `document.rs` / `ara.rs` 的同一条读数共用
+        // 一个桶：它们是同一件事的三个调用点，分开计数只会让"到底报了几次"失真。
         for owner in &owners {
             if let Err(error) = owner.merge_pending_restore(document) {
-                log::warn!("[ara] instance state unresolved: {error}");
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "ara.instance-state-unresolved",
+                    format_args!("[ara] instance state unresolved: {error}"),
+                );
             }
         }
         // 【只通知】同 `DocumentSession::notify_render_input_changed` 的说明：这里是

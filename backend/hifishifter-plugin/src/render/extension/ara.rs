@@ -123,17 +123,24 @@ impl ExtensionOwner {
                 previous.detach_owner(self);
                 previous.report_playback_ownership();
             }
-            log::warn!(
-                "[ara] writer {} moves from document {:?} to {} (previous document {}); \
-                 retiring the old extension binding",
-                self.writer_id(),
-                previous_id,
-                document.id,
-                if self.closed.load(Ordering::Acquire) {
-                    "already closed"
-                } else {
-                    "still alive"
-                }
+            // 【限流】本文件里所有 WARN 都走限流入口：它们要么逐实例、要么逐 owner，
+            // 而"逐实例"在 53 个实例的工程里就是 53 条。限流不损失信息 —— 被压掉的
+            // 那几条会以"抑制了多少条"出现在下一行里，重复本身就是一条结论。
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.writer-moved",
+                format_args!(
+                    "[ara] writer {} moves from document {:?} to {} (previous document {}); \
+                     retiring the old extension binding",
+                    self.writer_id(),
+                    previous_id,
+                    document.id,
+                    if self.closed.load(Ordering::Acquire) {
+                        "already closed"
+                    } else {
+                        "still alive"
+                    }
+                ),
             );
             self.stop_editor_for_document();
             // 旧扩展实例不能立刻 drop：宿主可能还有最后一次合法回调。
@@ -229,10 +236,14 @@ impl ExtensionOwner {
                             ),
                         );
                     } else {
-                        log::warn!(
-                            "[ara] renderer assignment role={} kept {count} region(s) and \
-                             dropped {dropped} unknown or cross-document key(s)",
-                            role.bits()
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Warn,
+                            "ara.assignment-dropped",
+                            format_args!(
+                                "[ara] renderer assignment role={} kept {count} region(s) and \
+                                 dropped {dropped} unknown or cross-document key(s)",
+                                role.bits()
+                            ),
                         );
                     }
                     // 【只有"分配真的变了"才作废】宿主会在一次编辑里把**同一份**分配重发很多遍
@@ -254,9 +265,17 @@ impl ExtensionOwner {
                             .for_each(|snapshot| snapshot.invalidate_generation());
                     }
                     let owners = document.renderer_owners();
+                    // 【逐 owner 的循环里不许直接打 WARN】这里的 `owners` 是**全部**
+                    // 实例（REAPER 下一个 region 一个，实测 53 个），而这次分配回调
+                    // 每次编辑都会来 —— 一个"实例状态解析不了"的系统性问题会瞬间
+                    // 打出几十条。限流之后它仍然一眼可见，还带着抑制计数。
                     for renderer in &owners {
                         if let Err(error) = renderer.merge_pending_restore(&document) {
-                            log::warn!("[ara] instance state unresolved: {error}");
+                            hifishifter_kernel::log_limiter::emit_limited_key(
+                                log::Level::Warn,
+                                "ara.instance-state-unresolved",
+                                format_args!("[ara] instance state unresolved: {error}"),
+                            );
                         }
                     }
                     // 某轨首次获得分配可能恢复其state并推进共享revision；其它轨也需要最新任务。
@@ -345,7 +364,11 @@ impl ExtensionOwner {
         // 还没有任何 owner —— 于是合并的唯一入口（`prepare_renderers`）要等宿主收口。
         // 绑定是**图已经长出来**的第一个确定时刻，在这里补一次尝试。
         if let Err(error) = document.merge_archive_restore() {
-            log::warn!("[ara] archive merge after binding failed: {error}");
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.archive-merge-binding",
+                format_args!("[ara] archive merge after binding failed: {error}"),
+            );
         }
         // 【T8：把图读数打出来】绑定成功的那一刻宿主的图通常还没建（region 在之后才到），
         // 所以这一行几乎总是全零 —— 它的价值在于**当它停在零**：下一次重启报障时，
@@ -984,37 +1007,32 @@ impl ExtensionOwner {
                 *self.last_decision.lock_or_recover() = Some(version.clone());
                 label
             };
-            if previous.as_ref() == Some(&version)
-                && self.snapshots.iter().all(|snapshot| snapshot.is_ready())
-            {
-                hifishifter_kernel::log_limiter::emit_limited_key(
-                    log::Level::Debug,
-                    "ara.render.version",
-                    format_args!(
-                        "[render] version model={} edit={} epoch={} assignment={} keys={} -> skip \
+            let render_now = previous.as_ref() != Some(&version)
+                || !self.snapshots.iter().all(|snapshot| snapshot.is_ready());
+            // 【只在**结论翻转**时打一行】这条读数每次决策都跑一次（3 小时会话里被限流
+            // 抑制 16 670 次，即调用 16 671 次），而它的结论在稳态下几乎恒为"跳过"。
+            // 限流把 16 671 次压成 41 行，但每一次调用照样构造参数、遍历五个分量；
+            // 边沿触发把"没有翻转"的那些**整个省掉**，留下的是"谁让它开始/停止渲染"。
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Debug,
+                "ara.render.version",
+                render_now,
+                || {
+                    format!(
+                        "[render] version model={} edit={} epoch={} assignment={} keys={} -> {} \
                          (deciding={deciding})",
                         version.model,
                         version.edit,
                         version.epoch,
                         version.assignment,
-                        version.keys.len()
-                    ),
-                );
+                        version.keys.len(),
+                        if render_now { "render" } else { "skip" },
+                    )
+                },
+            );
+            if !render_now {
                 return Ok(());
             }
-            hifishifter_kernel::log_limiter::emit_limited_key(
-                log::Level::Debug,
-                "ara.render.version",
-                format_args!(
-                    "[render] version model={} edit={} epoch={} assignment={} keys={} -> render \
-                     (deciding={deciding})",
-                    version.model,
-                    version.edit,
-                    version.epoch,
-                    version.assignment,
-                    version.keys.len()
-                ),
-            );
             (
                 document.revision.load(Ordering::Acquire),
                 edits.revision,
@@ -1337,17 +1355,35 @@ impl ExtensionOwner {
             // 在默认级别下**永远不会打印** —— 那等于把"素材本来就在这里静音"这个结论
             // 藏起来，下一轮排查又只能从"混音写零了"开始。同一函数的 `else` 分支本来
             // 就是一条不带限流的 `log::info!`，这里与它对齐。
-            log::info!(
-                "[ara] snapshot integrity: {from_source} short silent run(s) inside signal are also silent in the source material ({silent_frames} frames total); first at {places:?}s — nothing was introduced by the mixdown",
+            // 【边沿触发】"素材本来就在这里静音"是**结论**，不是事件：同一份工程里它会
+            // 每一份快照都成立（现场 3 小时里 4 236 行）。只有结论变化（洞的数量或位置
+            // 变了）才是新信息 —— 那正是需要看的那一刻。
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Info,
+                "ara.snapshot.integrity.source-silent",
+                (from_source, silent_frames),
+                || {
+                    format!(
+                        "[ara] snapshot integrity: {from_source} short silent run(s) inside signal are also silent in the source material ({silent_frames} frames total); first at {places:?}s — nothing was introduced by the mixdown",
+                    )
+                },
             );
         } else {
-            // 【为什么「没有洞」降到 debug】它是每一份快照的**阴性**读数：稳态下恒为真，
-            // 没有任何信息量；而「有洞」那一条仍然是 info（它是结论，且能指认位置）。
-            log::debug!(
-                "[ara] snapshot integrity: no short silent run inside signal ({} frames @ {} Hz, origin={})",
-                frames,
-                snapshot.sample_rate,
-                snapshot.origin_sample
+            // 【为什么「没有洞」降到 debug + 边沿触发】它是每一份快照的**阴性**读数：
+            // 稳态下恒为真，没有任何信息量；而「有洞」那一条仍然是 info（它是结论，且能
+            // 指认位置）。旧实现每份快照一行（现场 4 236 行），一条都不携带新信息。
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Debug,
+                "ara.snapshot.integrity.clean",
+                (frames, snapshot.sample_rate),
+                || {
+                    format!(
+                        "[ara] snapshot integrity: no short silent run inside signal ({} frames @ {} Hz, origin={})",
+                        frames,
+                        snapshot.sample_rate,
+                        snapshot.origin_sample
+                    )
+                },
             );
         }
     }

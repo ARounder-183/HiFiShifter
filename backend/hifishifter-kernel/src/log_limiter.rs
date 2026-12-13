@@ -9,6 +9,7 @@
 //! 那个模块的 `emit_limited` 现在委托到这里，**两边共用同一个限流状态**。
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -166,6 +167,179 @@ pub fn emit_limited_key(level: log::Level, key: &str, args: std::fmt::Arguments<
         // 就永久消失了。
         EmitDecision::Suppress => false,
     }
+}
+
+/// 惰性限流：**先判定要不要输出，再构造文案**。
+///
+/// 【为什么需要它】[`emit_limited_key`] 的签名是 `(level, key, format_args!(…))`，
+/// 于是调用方**先构造参数**再判断是否输出。对 `regions.len()` 这种廉价参数无所谓，
+/// 但对"遍历整个容器拼一段数组"的调用点（每轮打一次全量 `clipStartsSec`、每 100 ms
+/// 拼一次 `document-derived`）就不便宜：限流只抑制了输出，CPU 一分不少地花掉了。
+/// 那正是"限流即治理"这个反模式的另一半 —— 限流只该是最后一道保险，不是性能方案。
+///
+/// 返回 `true` 表示这一次真的写出去了（与 [`emit_limited_key`] 同一语义）。
+pub fn emit_limited_lazy<F>(level: log::Level, key: &str, render: F) -> bool
+where
+    F: FnOnce() -> String,
+{
+    let filter = level_filter_of(level);
+    if filter > log::STATIC_MAX_LEVEL || filter > log::max_level() {
+        return false;
+    }
+    let now = Instant::now();
+    let decision = {
+        let mut map = dynamic_rate_limiter()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !map.contains_key(key) && map.len() >= DYNAMIC_KEY_CAPACITY {
+            evict_stalest(&mut map);
+        }
+        let state = map.entry(key.to_owned()).or_insert_with(|| RateLimitState {
+            last_emit: None,
+            suppressed: 0,
+        });
+        limited_decision(state, now, RATE_LIMIT_WINDOW)
+    };
+    match decision {
+        EmitDecision::Emit {
+            previously_suppressed,
+        } => {
+            if previously_suppressed > 0 {
+                log::log!(
+                    level,
+                    "[throttled] {key} — {previously_suppressed} message(s) suppressed",
+                );
+            }
+            // 【只有真的要写出去才构造文案】这一行就是本函数存在的理由。
+            log::log!(level, "{}", render());
+            true
+        }
+        EmitDecision::Suppress => false,
+    }
+}
+
+/// 边沿触发的日志状态表（键 → 上一次的状态指纹）。
+static ON_CHANGE: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+
+fn on_change_state() -> &'static Mutex<HashMap<String, u64>> {
+    ON_CHANGE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 把一个状态的哈希值记下来（纯逻辑，便于单测）。
+///
+/// 返回 `true` 表示"这个状态与上一次不同，应当输出"。
+fn record_change(map: &mut HashMap<String, u64>, key: &str, fingerprint: u64) -> bool {
+    match map.get(key) {
+        Some(previous) if *previous == fingerprint => false,
+        _ => {
+            if !map.contains_key(key) && map.len() >= DYNAMIC_KEY_CAPACITY {
+                // 与动态键限流同一套容量纪律：键来自运行期数据时必须有界。
+                if let Some(stalest) = map.keys().next().cloned() {
+                    map.remove(&stalest);
+                }
+            }
+            map.insert(key.to_owned(), fingerprint);
+            true
+        }
+    }
+}
+
+/// **边沿触发**：状态没变就一条都不打，变了才打一行。
+///
+/// 【为什么这是"降密度"而不是"再限流一次"】稳态下这些读数**恒定**（`past_end` 一直是
+/// 同一个数、版本比较的结论一直是"跳过"）。限流把 33 421 次调用压成 37 行，调用本身
+/// 一次没少；边沿触发把调用之后的构造与输出一起省掉，而且**留下的是有用的那一行**
+/// —— 值变的那一刻。
+///
+/// 返回 `true` 表示这一次真的写出去了。
+pub fn emit_on_change<K, F>(level: log::Level, key: &str, state: K, render: F) -> bool
+where
+    K: std::hash::Hash,
+    F: FnOnce() -> String,
+{
+    let filter = level_filter_of(level);
+    if filter > log::STATIC_MAX_LEVEL || filter > log::max_level() {
+        return false;
+    }
+    let fingerprint = {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        state.hash(&mut hasher);
+        hasher.finish()
+    };
+    let changed = {
+        let mut map = on_change_state().lock().unwrap_or_else(|e| e.into_inner());
+        record_change(&mut map, key, fingerprint)
+    };
+    if !changed {
+        return false;
+    }
+    log::log!(level, "{}", render());
+    true
+}
+
+/// 一轮汇总的文案（纯函数，便于单测）。
+fn format_pass_summary(key: &str, pairs: &[(&str, u64)]) -> String {
+    let mut line = String::with_capacity(32 + pairs.len() * 16);
+    line.push_str("[");
+    line.push_str(key);
+    line.push_str("] pass");
+    for (name, value) in pairs {
+        line.push_str(" ");
+        line.push_str(name);
+        line.push_str("=");
+        line.push_str(&value.to_string());
+    }
+    line
+}
+
+/// 一轮的汇总输出：**同一组计数不重复打**。
+///
+/// 【为什么按"计数变化"去重而不是按时间】逐实体打点（每 clip 一行）要的是"每条都看得
+/// 见"，而那一轮的**汇总**要的是"这一轮发生了什么"。两轮之间计数一模一样时，第二行不
+/// 携带任何新信息；计数一变，它就是唯一值得看的那一行。
+///
+/// 调用方用 [`pass_summary!`] 而不是直接调它。
+pub fn emit_pass_summary(level: log::Level, key: &str, pairs: &[(&str, u64)]) -> bool {
+    let filter = level_filter_of(level);
+    if filter > log::STATIC_MAX_LEVEL || filter > log::max_level() {
+        return false;
+    }
+    let fingerprint = {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        for (name, value) in pairs {
+            name.hash(&mut hasher);
+            value.hash(&mut hasher);
+        }
+        hasher.finish()
+    };
+    let changed = {
+        let mut map = on_change_state().lock().unwrap_or_else(|e| e.into_inner());
+        record_change(&mut map, key, fingerprint)
+    };
+    if !changed {
+        return false;
+    }
+    let line = format_pass_summary(key, pairs);
+    log::log!(level, "{line}");
+    true
+}
+
+/// 打一轮的汇总：`pass_summary!("pitch:emit", built = n, skipped = n);`
+///
+/// 输出形如 `[pitch:emit] pass built=104 skipped=0 missed=2`，并且**同一组计数只打一次**
+/// （见 [`emit_pass_summary`]）。逐实体的细节应当只在高档 / 显式开关下输出，不要用这个
+/// 宏绕回去。
+#[macro_export]
+macro_rules! pass_summary {
+    ($key:literal, $($name:ident = $value:expr),+ $(,)?) => {{
+        $crate::log_limiter::emit_pass_summary(
+            log::Level::Debug,
+            $key,
+            &[$( (stringify!($name), ($value) as u64) ),+],
+        )
+    }};
 }
 
 /// 淘汰最久未输出的一条动态键。仅在表满时调用。
@@ -335,5 +509,35 @@ mod tests {
         assert_eq!(map.len(), DYNAMIC_KEY_CAPACITY - 1, "必须真的回收一条");
         assert!(!map.contains_key("key-0"), "最久未见的键应被淘汰");
         assert!(map.contains_key(&format!("key-{}", DYNAMIC_KEY_CAPACITY - 1)));
+    }
+
+    /// 【为什么钉这条】边沿触发是"降低调用密度"的唯一实现：稳态下重复调用必须**一条都
+    /// 不打**，值变了才打。它替代的不是限流，而是"每 tick 打一行"。
+    #[test]
+    fn record_change_reports_only_the_edges() {
+        let mut map: HashMap<String, u64> = HashMap::new();
+        assert!(record_change(&mut map, "k", 7), "第一次必须输出");
+        assert!(!record_change(&mut map, "k", 7), "同一个值不得重复输出");
+        assert!(record_change(&mut map, "k", 8), "值变了必须输出");
+        assert!(record_change(&mut map, "other", 8), "不同的键各自独立");
+    }
+
+    /// 键来自运行期数据时表必须有界（与动态键限流同一套纪律）。
+    #[test]
+    fn the_edge_table_is_bounded() {
+        let mut map: HashMap<String, u64> = HashMap::new();
+        for index in 0..(DYNAMIC_KEY_CAPACITY * 2) {
+            record_change(&mut map, &format!("k-{index}"), index as u64);
+        }
+        assert_eq!(map.len(), DYNAMIC_KEY_CAPACITY, "表必须被容量上限截住");
+    }
+
+    /// 汇总行的形状：一眼能看出这一轮"建了几条、跳了几条、缺了几条"。
+    #[test]
+    fn the_pass_summary_names_every_counter() {
+        assert_eq!(
+            format_pass_summary("pitch:emit", &[("built", 104), ("missed", 2)]),
+            "[pitch:emit] pass built=104 missed=2"
+        );
     }
 }

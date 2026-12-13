@@ -99,6 +99,20 @@ static STARTED: OnceLock<std::time::Instant> = OnceLock::new();
 /// 不因为日志本身让宿主进程 panic。
 static WRITER: Mutex<Option<RotatingLog>> = Mutex::new(None);
 
+/// 日志体量自检（见 [`logfile::LogVolumeTally`]）。
+///
+/// 【为什么在日志器里而不是在某个定时器里】体积只有在"真的写出去"的那一刻才
+/// 知道：行会被截断、会被轮转丢弃、会在落点未定时进缓冲。事后统计文件大小只能
+/// 得到总量，回答不了"是谁写的"。
+///
+/// 【多一把锁的代价】这条路径本来就要取 `WRITER` 互斥量，再多一把同量级的锁不
+/// 改变复杂度；而它换来的是"日志被一个模块吃掉"这件事自己报出来 —— 现场那份
+/// 84 秒 8.3 MB 的日志里，57.3% 来自同一个模块，却没有任何一行说过这件事。
+fn volume_tally() -> &'static Mutex<logfile::LogVolumeTally> {
+    static TALLY: OnceLock<Mutex<logfile::LogVolumeTally>> = OnceLock::new();
+    TALLY.get_or_init(|| Mutex::new(logfile::LogVolumeTally::default()))
+}
+
 struct FileLogger;
 
 impl log::Log for FileLogger {
@@ -119,6 +133,11 @@ impl log::Log for FileLogger {
         // 【取证环的唯一写入点】只收 Error / Warn —— 它的大小是固定的，收 Info 会
         // 让真正的故障信号被读数挤掉（见 `logfile::record_evidence`）。
         logfile::record_evidence(record.level(), &line);
+        // 【体量自检】每行记一次；跨过窗口时返回一行 `[log] volume` 汇总。
+        let volume = volume_tally()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note(record.target(), line.len(), std::time::Instant::now());
         // 【先交宿主，再写文件】宿主面板是实时的，文件是事后取证的；两路都无条件走，
         // 互不阻塞对方的判断。
         if policy.host_sink {
@@ -169,6 +188,15 @@ impl log::Log for FileLogger {
         if let Some(writer) = guard.as_mut() {
             if writer.write_line(&line).is_err() {
                 log_policy::mark_unhealthy("plugin log write failed");
+            }
+            // 汇总行走与普通行**同一条**落盘路径：它必须与它统计的那些行在同一个
+            // 文件里，否则"这份日志是谁写的"又要靠人去别处找。
+            if let Some(summary) = volume {
+                let _ = writer.write_line(&logfile::format_record(
+                    log::Level::Info,
+                    "hifishifter::log_volume",
+                    &summary,
+                ));
             }
         }
     }

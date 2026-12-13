@@ -764,7 +764,9 @@ pub fn build_clip_pitch_curve(
      */
     let (window_start_sec, window_end_sec) = crate::state::clip_playback_window_sec(clip);
     let window_span_sec = window_end_sec - window_start_sec;
-    debug_eprintln!(
+    // 【trace 档】逐 clip 的窗口读数：一条 clip 一行，52 条 clip 的工程每轮 52 行。
+    // 它回答的是"这条 clip 的窗口对不对"，只在排查单条 clip 时需要。
+    log::trace!(
         "[pitch:emit] clip_id={} start={:.3}s len={:.3}s window=[{:.3},{:.3}) span={:.3} ok={} pr={:.3} loop={} root={}",
         clip.id,
         clip.start_sec,
@@ -887,7 +889,7 @@ pub fn build_clip_pitch_curve(
         }
 
         let curve_start_sec = curve_start_sec(clip);
-        debug_eprintln!(
+        log::trace!(
             "[pitch:emit] clip_id={} (MIDI) → curve_start={:.3}s curve_len={} fp={:.1}ms total_dur={:.3}s",
             clip.id,
             curve_start_sec,
@@ -906,11 +908,12 @@ pub fn build_clip_pitch_curve(
 
     // ── 音频 clip 路径：从 FCPE 缓存获取音高曲线 ──
     let Some(cached_midi) = get_clip_pitch_midi_global(clip, frame_period_ms) else {
-        debug_eprintln!("[pitch:emit] clip_id={} → cache miss, skipping", clip.id);
+        // 未命中是"分析还没跑完"的正常现象，计数交给调用方的每轮汇总。
+        log::trace!("[pitch:emit] clip_id={} → cache miss, skipping", clip.id);
         return None;
     };
 
-    debug_eprintln!(
+    log::trace!(
         "[pitch:emit] clip_id={} cached_midi_len={}",
         clip.id,
         cached_midi.len(),
@@ -941,7 +944,7 @@ pub fn build_clip_pitch_curve(
     }
     let curve_start_sec = curve_start_sec(clip);
 
-    debug_eprintln!(
+    log::trace!(
         "[pitch:emit] clip_id={} → curve_start={:.3}s curve_len={} fp={:.1}ms total_dur={:.3}s",
         clip.id,
         curve_start_sec,
@@ -1115,7 +1118,10 @@ pub fn schedule_clip_pitch_jobs_scoped(
     engine_tx: &mpsc::Sender<crate::engine_command::EngineCommand>,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
 ) -> Vec<std::thread::JoinHandle<()>> {
-    debug_eprintln!(
+    // 【为什么是 trace】这是"每 clip 一行"的逐实体打点：一次启动 52 条 clip 就 52 行，
+    // 而它携带的信息（"这一轮扫了几条"）在下面的汇总里已经有一条。逐条细节只留到
+    // trace 档 —— 排查单条 clip 时才需要，稳态下它只是把轮转额度吃掉。
+    log::trace!(
         "[pitch_clip] schedule_clip_pitch_jobs called, clips={}",
         tl.clips.len()
     );
@@ -1138,13 +1144,19 @@ pub fn schedule_clip_pitch_jobs_scoped(
     }
 
     let mut pending_jobs: Vec<PendingJob> = Vec::new();
+    // 这一轮的去向计数（见结尾的汇总）：把"每条 clip 一行"压成"每轮一行"。
+    let mut no_source = 0usize;
+    let mut not_candidate = 0usize;
+    let mut cached = 0usize;
+    let mut inflight = 0usize;
 
     for clip in &tl.clips {
         // 跳过无效 clip
         let source_path = match clip.source_path.as_deref() {
             Some(p) if !p.is_empty() => p,
             _ => {
-                debug_eprintln!("[pitch_clip] clip '{}' skipped: no source_path", clip.id);
+                log::trace!("[pitch_clip] clip '{}' skipped: no source_path", clip.id);
+                no_source += 1;
                 continue;
             }
         };
@@ -1152,10 +1164,11 @@ pub fn schedule_clip_pitch_jobs_scoped(
         // 入选条件：见 [`clip_is_analysis_candidate`]（门禁侧用的是同一个函数）。
         {
             if !clip_is_analysis_candidate(tl, clip, fcpe_available) {
-                debug_eprintln!(
+                log::trace!(
                     "[pitch_clip] clip '{}' is not an analysis candidate (compose / dyn / render gate)",
                     clip.id
                 );
+                not_candidate += 1;
                 continue;
             }
         }
@@ -1171,7 +1184,7 @@ pub fn schedule_clip_pitch_jobs_scoped(
         // 检查排在键之前时键还没算出来，就没有地方记这条结论 —— 于是源文件缺失会让
         // 渲染门禁永远为真：渲染一次都不跑，状态栏永久停在"正在自动应用"（用户报障）。
         if !file_exists_cached(Path::new(source_path)) {
-            debug_eprintln!(
+            log::trace!(
                 "[pitch_clip] clip '{}' skipped: file not found: {}",
                 clip.id,
                 source_path
@@ -1184,14 +1197,15 @@ pub fn schedule_clip_pitch_jobs_scoped(
         {
             let cache = global_cache().lock().unwrap_or_else(|e| e.into_inner());
             if cache.contains_key(&ck.key) {
-                debug_eprintln!(
+                log::trace!(
                     "[pitch_clip] clip '{}' ({}) cache HIT (shared key), skipping",
                     clip.name,
                     clip.id
                 );
+                cached += 1;
                 continue;
             }
-            debug_eprintln!(
+            log::trace!(
                 "[pitch_clip] clip '{}' ({}) cache MISS, will analyze",
                 clip.name,
                 clip.id
@@ -1203,11 +1217,12 @@ pub fn schedule_clip_pitch_jobs_scoped(
         let should_spawn = {
             let mut set = global_inflight().lock().unwrap_or_else(|e| e.into_inner());
             if set.contains(&inflight_key) {
-                debug_eprintln!(
+                log::trace!(
                     "[pitch_clip] clip '{}' ({}) already inflight, skipping",
                     clip.name,
                     clip.id
                 );
+                inflight += 1;
                 false
             } else {
                 set.insert(inflight_key.clone());
@@ -1230,11 +1245,21 @@ pub fn schedule_clip_pitch_jobs_scoped(
         });
     }
 
+    // 【每轮一行】旧实现是"每条 clip 一行 HIT/MISS/inflight"：52 条 clip 的工程一次启动
+    // 就是 104+ 行，而它们回答的其实是同一个问题 —— 这一轮有几个要算。汇总把这个问题
+    // 直接答了；逐条细节留在 trace 档。
+    crate::pass_summary!(
+        "pitch_clip",
+        clips = tl.clips.len(),
+        pending = pending_jobs.len(),
+        cached = cached,
+        inflight = inflight,
+        no_source = no_source,
+        not_candidate = not_candidate,
+    );
     if pending_jobs.is_empty() {
-        debug_eprintln!("[pitch_clip] no pending jobs (all cached or inflight), nothing to do");
         return Vec::new();
     }
-    debug_eprintln!("[pitch_clip] {} clip(s) need analysis", pending_jobs.len());
 
     // ── 阶段2：重置全局进度状态，批量提交分析任务 ────────────────────────────
     let total = pending_jobs.len() as u32;
@@ -1335,8 +1360,12 @@ pub fn schedule_clip_pitch_jobs_scoped(
     ) {
         use crate::pitch_analysis::PitchOrigAnalysisProgressEvent;
 
-        // 通知进度：开始分析此 clip
-        log::warn!(
+        // 通知进度：开始分析此 clip。
+        //
+        // 【为什么是 trace 而不是 warn】这是**逐 clip 的进度**，不是"需要人看一眼"的
+        // 事件。用 WARN 记进度等于把 WARN 渠道变成"全部输出" —— 现场日志里这类行
+        // 一条都没被人看过，却把真正的告警挤出了 8 MiB 的轮转。
+        log::trace!(
             "[pitch_clip] thread: starting analysis for clip '{}'",
             job.clip.name
         );
@@ -1358,7 +1387,7 @@ pub fn schedule_clip_pitch_jobs_scoped(
         // 取消检查：分析期间工程可能已切换（或缓存已被清空）。此时结果属于
         // 旧工程 —— 既不该写进新工程的全局缓存，也不该再推进旧批次的进度。
         if cancelled() {
-            log::warn!(
+            log::debug!(
                 "[pitch_clip] thread: discarding result for clip '{}' (generation changed)",
                 job.clip.name
             );
@@ -1392,7 +1421,7 @@ pub fn schedule_clip_pitch_jobs_scoped(
                 .is_none_or(|a| a.midi.is_empty() || a.midi.len() == a.level.len()),
             "f0 and level must share one frame grid (f0={midi_frames} level={level_frames})"
         );
-        log::warn!(
+        log::debug!(
             "[pitch_clip] thread: clip '{}' analysis done, has_data={}, f0_frames={}, \
              level_frames={}, completed={}/{}",
             job.clip.name,
@@ -1430,7 +1459,7 @@ pub fn schedule_clip_pitch_jobs_scoped(
         // 也无人清理。
         if cancelled() {
             release_inflight(&job.inflight_key);
-            log::warn!(
+            log::debug!(
                 "[pitch_clip] thread: skipping cache store for clip '{}' (generation changed)",
                 job.clip.name
             );
@@ -1457,7 +1486,7 @@ pub fn schedule_clip_pitch_jobs_scoped(
                         .map(|_| c.id.clone())
                 })
                 .collect();
-            log::warn!(
+            log::trace!(
                 "[pitch_clip] thread: notifying {} clip(s) sharing content key",
                 sharing_clip_ids.len()
             );
@@ -1476,16 +1505,23 @@ pub fn schedule_clip_pitch_jobs_scoped(
             // 这一支没有缓存可写，但 inflight 仍然必须释放 —— 否则"不可产出"的结论
             // 永远不会被再试一次（负记忆本身是有寿命的）。
             release_inflight(&job.inflight_key);
-            log::warn!(
-                "[pitch_clip] clip '{}' produced no analysis data; the render gate will stop \
-                 waiting for its original pitch line",
-                job.clip.name
+            // 【这一条留 WARN，但必须限流】它是真的"要人看一眼"（渲染门禁因此不再等
+            // 这条线）。而它逐 clip 发生：一张坏素材可以一次产出几十条 —— 于是把
+            // 它压成"每 10 秒一条 + 抑制计数"，系统性缺陷仍然一眼可见。
+            crate::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "pitch_clip.unproducible",
+                format_args!(
+                    "[pitch_clip] clip '{}' produced no analysis data; the render gate will stop \
+                     waiting for its original pitch line",
+                    job.clip.name
+                ),
             );
         }
 
         // 所有 clip 完成后，重置全局进度状态
         if completed >= total {
-            log::warn!(
+            log::debug!(
                 "[pitch_clip] thread: all {} clips done, resetting batch state",
                 total
             );
@@ -1547,11 +1583,17 @@ pub fn analyze_clip_pitch_and_level_cancellable(
                 (streamed.f0_hz, streamed.level, streamed.cancelled)
             }
             Err(e) => {
-                log::error!(
-                    "[pitch_clip] streaming analysis failed for clip '{}' ({}): {}",
-                    clip.name,
-                    clip.id,
-                    e
+                // 【真失败，但要限流】逐 clip 一次：一张坏素材能让整批都失败，
+                // 逐条 ERROR 会把真正独有的那条冲掉。
+                crate::log_limiter::emit_limited_key(
+                    log::Level::Error,
+                    "pitch_clip.stream-analysis-failed",
+                    format_args!(
+                        "[pitch_clip] streaming analysis failed for clip '{}' ({}): {}",
+                        clip.name,
+                        clip.id,
+                        e
+                    ),
                 );
                 return None;
             }
@@ -1567,7 +1609,7 @@ pub fn analyze_clip_pitch_and_level_cancellable(
     };
 
     if was_cancelled {
-        log::warn!(
+        log::debug!(
             "[pitch_clip] analysis cancelled for clip '{}', discarding partial result",
             clip.name
         );
@@ -1583,9 +1625,13 @@ pub fn analyze_clip_pitch_and_level_cancellable(
             midi.push(hz_to_midi(hz));
         }
     } else if want_pitch {
-        log::warn!(
-            "[pitch_clip] FCPE returned too few frames for clip '{}'",
-            clip.name
+        crate::log_limiter::emit_limited_key(
+            log::Level::Warn,
+            "pitch_clip.few-f0-frames",
+            format_args!(
+                "[pitch_clip] FCPE returned too few frames for clip '{}'",
+                clip.name
+            ),
         );
     }
 
@@ -1749,7 +1795,11 @@ fn analyze_whole_source(
         ) {
             Ok(f0) => f0_hz = f0,
             Err(e) => {
-                log::error!("[pitch_clip] FCPE inference failed: {e}");
+                crate::log_limiter::emit_limited_key(
+                    log::Level::Error,
+                    "pitch_clip.fcpe-inference-failed",
+                    format_args!("[pitch_clip] FCPE inference failed: {e}"),
+                );
             }
         }
     }

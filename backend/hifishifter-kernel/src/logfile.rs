@@ -410,6 +410,151 @@ pub fn write_evidence(main: &Path) -> std::io::Result<()> {
     file.flush()
 }
 
+/// 日志体量自检的窗口长度（见 [`LogVolumeTally`]）。
+///
+/// 【为什么是 60 s】读日志的人在事后问的是"这一段里日志涨得多快"。更短的窗口会
+/// 让汇总行自己变成噪声（一分钟一条 × 每个模块），更长的窗口则在一次 84 秒的会话
+/// 里可能一次都不触发 —— 而那正是最需要它的场合。
+pub const VOLUME_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 汇总行列出的模块个数（按占用排序取前几名）。
+pub const VOLUME_TOP_MODULES: usize = 3;
+
+/// 体量表最多跟踪多少个**具名**模块（其余并入 `<other>`）。
+///
+/// 【为什么需要上限】模块名来自 `log::Record::target()`，正常情况下就是编译期固定
+/// 的模块路径（几十个）。但类型上没有 `&'static str` 的保证，于是"某个库用动态
+/// 字符串当 target"这件事可以让这张表无界增长 —— 而它挂在**每一行日志**的路径上。
+/// 上限让"最坏情况"退化成一行的丢失，而不是一次内存泄漏。
+///
+/// 【为什么表的实际容量是这个数 + 1】`<other>` 桶本身也占一格：具名模块填满之后
+/// 新来的模块只能并进去，而那个桶此前可能还不存在。
+pub const VOLUME_MODULE_CAPACITY: usize = 64;
+
+/// 超出 [`VOLUME_MODULE_CAPACITY`] 之后所有模块共用的桶名。
+const VOLUME_OVERFLOW: &str = "<other>";
+
+/// 人类可读的字节数（`412 KiB` / `1.4 MiB`）。
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.0} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// 按模块累计日志体积，到窗口边界产出一行 `[log] volume` 汇总。
+///
+/// # 为什么需要它
+///
+/// "日志被一个模块吃掉"这件事**自己不会报出来**。现场一份 84 秒的会话写了 8.3 MB，
+/// 其中 57.3% 来自 `hifishifter_kernel::pitch_clip` —— 而没有任何一行日志说过这件事。
+/// 于是"日志太多"只能靠人把文件拉下来按模块数一遍，而 8 MiB 的轮转早就把事故现场
+/// 冲掉了。这一行让日志自己回答"谁在写、写多快"。
+///
+/// # 为什么按模块而不是按级别
+///
+/// "太吵"的责任几乎总落在某个模块的某几条打点上（逐 clip 一行、逐块一行）。按级别
+/// 统计只会得到"INFO 占 90%"，那对定位没有任何帮助。
+///
+/// # 为什么由日志器自己喂
+///
+/// 调用方永远不知道自己那行会被写几次、会不会被轮转丢弃、会不会被截断 —— 只有真正
+/// 写出去的那一刻才知道体积。因此计数发生在 `log::Log::log` 里，而不是各个打点上。
+///
+/// # 为什么不会无界
+///
+/// 键是 `log::Record::target()`，它的类型是 `&'static str` —— 也就是编译期就固定的
+/// 模块路径。这张表的大小因此被**二进制里的模块数**决定，与运行期数据无关。
+#[derive(Default)]
+pub struct LogVolumeTally {
+    window_start: Option<std::time::Instant>,
+    /// 模块（`record.target()`）→ 本窗口内写出去的字节数。
+    ///
+    /// 【为什么是 `String` 而不是 `&'static str`】`log::Record::target()` 的类型没有
+    /// `&'static` 的保证（它只借 `Record` 的生命周期），因此键必须能独立存在。
+    /// 代价只在**首次见到某个模块**时付一次分配：热路径上走 `get_mut`，不构造键。
+    bytes: std::collections::HashMap<String, u64>,
+    /// 本窗口内的行数。
+    lines: u64,
+    /// 本窗口内的总字节数（= `bytes` 各项之和，另存一份省掉每次求和）。
+    total: u64,
+}
+
+impl LogVolumeTally {
+    /// 记一行；到达窗口边界时返回这一窗口的汇总行（否则 `None`）。
+    ///
+    /// `now` 由调用方传入：这个函数每行都要跑一次，读时钟本身可以接受，但**测试**
+    /// 需要一条确定性的时间轴。
+    pub fn note(&mut self, module: &str, bytes: usize, now: std::time::Instant) -> Option<String> {
+        let start = *self.window_start.get_or_insert(now);
+        let bytes = bytes as u64;
+        // 【热路径不分配】命中时 `get_mut` 直接加；只有第一次见到这个模块才构造键。
+        if let Some(counter) = self.bytes.get_mut(module) {
+            *counter = counter.saturating_add(bytes);
+        } else {
+            let bucket = if self.bytes.len() >= VOLUME_MODULE_CAPACITY {
+                VOLUME_OVERFLOW
+            } else {
+                module
+            };
+            let counter = self.bytes.entry(bucket.to_owned()).or_insert(0);
+            *counter = counter.saturating_add(bytes);
+        }
+        self.total = self.total.saturating_add(bytes);
+        self.lines = self.lines.saturating_add(1);
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed < VOLUME_WINDOW {
+            return None;
+        }
+        let line = self.take_summary(elapsed);
+        self.window_start = Some(now);
+        Some(line)
+    }
+
+    /// 取走当前窗口的汇总行，并把计数清零。
+    fn take_summary(&mut self, elapsed: std::time::Duration) -> String {
+        // 按分钟归一：窗口长度不是常量（日志一停就是几分钟），只报绝对值会让人
+        // 误以为"这几分钟比刚才安静"，其实只是窗口被拉长了。
+        let seconds = elapsed.as_secs_f64().max(1.0);
+        let per_minute = |bytes: u64| (bytes as f64) * 60.0 / seconds;
+        let mut rows: Vec<(String, u64)> = self.bytes.drain().collect();
+        // 同量时按名字排，保证两次运行的输出可比（`HashMap` 的迭代顺序不稳定）。
+        rows.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        let total = self.total;
+        let lines = self.lines;
+        self.total = 0;
+        self.lines = 0;
+        let mut line = format!(
+            "[log] volume: {} in {lines} line(s) over {:.0}s ({}/min); top:",
+            format_bytes(total),
+            seconds,
+            format_bytes(per_minute(total) as u64),
+        );
+        for (index, (module, bytes)) in rows.iter().take(VOLUME_TOP_MODULES).enumerate() {
+            if index > 0 {
+                line.push(',');
+            }
+            let share = if total == 0 {
+                0.0
+            } else {
+                (*bytes as f64) * 100.0 / total as f64
+            };
+            line.push_str(&format!(
+                " {} {}/min ({share:.0}%)",
+                module,
+                format_bytes(per_minute(*bytes) as u64),
+            ));
+        }
+        if rows.is_empty() {
+            line.push_str(" (nothing was written)");
+        }
+        line
+    }
+}
+
 /// 追加写入的日志文件，带按大小轮转、单行截断与缓冲写。
 ///
 /// 【为什么两个宿主共用它】轮转策略（上限、份数、检查间隔、命名）是"日志"这件事的
@@ -710,6 +855,84 @@ impl Drop for RotatingLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 窗口内的行不产出汇总，跨过窗口才产出**一条**，且按分钟归一。
+    ///
+    /// 【为什么钉这条】自检行的价值全在"频率"上：每行都产一条就把自己变成了新的
+    /// 噪声源（那正是它要治的病），一次都不产则等于不存在。
+    #[test]
+    fn the_volume_summary_appears_once_per_window() {
+        let mut tally = LogVolumeTally::default();
+        let start = std::time::Instant::now();
+        for step in 0..30_u64 {
+            assert!(
+                tally
+                    .note("hifishifter_kernel::pitch_clip", 1024, start + std::time::Duration::from_secs(step))
+                    .is_none(),
+                "窗口内不得产出汇总"
+            );
+        }
+        // 跨过窗口：这一次才产出一行。
+        let line = tally
+            .note(
+                "hifishifter_kernel::pitch_clip",
+                1024,
+                start + VOLUME_WINDOW,
+            )
+            .expect("跨过窗口必须产出一行汇总");
+        assert!(line.starts_with("[log] volume: "), "{line}");
+        assert!(line.contains("31 line(s)"), "{line}");
+        assert!(line.contains("hifishifter_kernel::pitch_clip"), "{line}");
+        assert!(line.contains("(100%)"), "只有一个模块时它占全部：{line}");
+        // 产出之后计数必须清零，否则下一条汇总会把两个窗口加在一起。
+        assert!(
+            tally
+                .note("a::b", 10, start + VOLUME_WINDOW + std::time::Duration::from_secs(1))
+                .is_none(),
+            "刚产出过的窗口必须重新开始"
+        );
+    }
+
+    /// 模块数必须**有界**：这张表挂在每一行日志的路径上，无界就是内存泄漏。
+    ///
+    /// 【为什么这条不是理论问题】模块名来自 `log::Record::target()`，类型上没有
+    /// `&'static` 保证；一个用动态字符串当 target 的库足以让表一直涨。
+    #[test]
+    fn the_volume_table_folds_extra_modules_into_one_bucket() {
+        let mut tally = LogVolumeTally::default();
+        let start = std::time::Instant::now();
+        for index in 0..(VOLUME_MODULE_CAPACITY * 2) {
+            tally.note(&format!("module::{index}"), 16, start);
+        }
+        assert_eq!(
+            tally.bytes.len(),
+            VOLUME_MODULE_CAPACITY + 1,
+            "表必须被容量上限截住（具名模块 + `<other>` 桶）"
+        );
+        assert!(
+            tally.bytes.contains_key(VOLUME_OVERFLOW),
+            "溢出的模块必须并进同一个桶，而不是被丢掉"
+        );
+    }
+
+    /// 汇总只列前三名，且按占用降序 —— 读的人要的是"谁最吵"。
+    #[test]
+    fn the_volume_summary_names_the_loudest_modules_only() {
+        let mut tally = LogVolumeTally::default();
+        let start = std::time::Instant::now();
+        tally.note("quiet", 10, start);
+        tally.note("loud", 4096, start);
+        tally.note("medium", 1024, start);
+        tally.note("second", 2048, start);
+        let line = tally
+            .note("quiet", 10, start + VOLUME_WINDOW)
+            .expect("跨过窗口必须产出一行汇总");
+        let loud = line.find("loud").expect("最吵的模块必须被点名");
+        let second = line.find("second").expect("第二名必须在");
+        let medium = line.find("medium").expect("第三名必须在");
+        assert!(loud < second && second < medium, "必须按占用降序：{line}");
+        assert!(!line.contains("quiet"), "第四名不得出现在前三里：{line}");
+    }
 
     /// 行格式是**契约**：两个宿主都产出它，任何一侧漂移都会让日志不可比。
     ///

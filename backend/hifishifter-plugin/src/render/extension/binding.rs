@@ -2098,12 +2098,36 @@ impl ExtensionOwner {
         // 用户报障时最需要的一行：宿主清单里有多少 item，其中多少被 ARA region 认领。
         // 认领不到的那些只能以无源占位出现（见方案 Task 5.1 / R4）。
         if item_count > 0 {
-            log::info!(
-                "[ara] host inventory: {} track(s), {} item(s), {} claimed by an assigned region",
-                stamp.document.ui_tracks.lock_or_recover().len(),
-                item_count,
-                claimed_items
+            let tracks = stamp.document.ui_tracks.lock_or_recover().len();
+            // 【只在清单**结论**变化时打一行】它此前是每次枚举一条 INFO（现场 111 行），
+            // 而稳态下三个数一动不动。清单真的变了才值得看 —— 那正是"粘贴之后没认领上"
+            // 需要被看见的时刻。
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Info,
+                "ara.inventory.summary",
+                (tracks, item_count, claimed_items),
+                || {
+                    format!(
+                        "[ara] host inventory: {tracks} track(s), {item_count} item(s), {claimed_items} claimed by an assigned region",
+                    )
+                },
             );
+            // 【回归读数】认领率掉下来就是"region 与 item 的绑定在收尾时全丢了"的现场
+            // 形状（97 条 clip 永远等不到宿主音频）。数字本身不报错，所以必须有一条
+            // 明确的告警，否则下一次同类回归又要从"界面不动"开始猜。
+            if let Ok(keys) = self.host_assigned_regions(&stamp.document) {
+                let assigned = keys.len();
+                if assigned > 0 && claimed_items * 10 < assigned * 9 {
+                    hifishifter_kernel::log_limiter::emit_limited_key(
+                        log::Level::Warn,
+                        "ara.inventory.claim-ratio",
+                        format_args!(
+                            "[ara] only {claimed_items} of {assigned} assigned region(s) are bound to a host item; \
+                             the rest can only show up as placeholder clips without source audio"
+                        ),
+                    );
+                }
+            }
         }
         if status.state != HostAudioState::Ready {
             // 直读病灶：本实例到底拿到几条 region、FX 轨是不是 folder 父轨。下一次同样
@@ -2127,7 +2151,12 @@ impl ExtensionOwner {
         // sequence 边写入 —— "宿主图又长出了一块"的第一个可见信号正是这次清单刷新。
         // 在这里补一次尝试，让"存档先到、图后长成"的窗口按毫秒收敛，而不是等宿主收口。
         if let Err(error) = stamp.document.merge_archive_restore_locked() {
-            log::warn!("[ara] archive merge on inventory refresh failed: {error}");
+            // 【限流】清单刷新是视图节拍的频率，一次失败会跟着节拍反复出现。
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.archive-merge-inventory",
+                format_args!("[ara] archive merge on inventory refresh failed: {error}"),
+            );
         }
         stamp
             .document

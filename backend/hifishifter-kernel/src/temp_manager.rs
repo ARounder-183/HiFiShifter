@@ -140,7 +140,13 @@ fn cleanup_dir_by_prefix_older_than(dir: &Path, prefixes: &[&str], max_age_sec: 
                 removed += 1;
             }
             Err(e) => {
-                log::warn!("[temp_manager] cleanup failed: {} — {}", path.display(), e);
+                // 【逐文件的失败必须限流】一次清理遍历整个临时目录：占用或权限
+                // 问题会让每一条都失败，逐条 WARN 就是一次清理刷出几十行。
+                crate::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "temp_manager.cleanup-failed",
+                    format_args!("[temp_manager] cleanup failed: {} — {}", path.display(), e),
+                );
             }
         }
     }

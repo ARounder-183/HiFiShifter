@@ -2902,14 +2902,29 @@ impl DocumentSession {
         }
         // 【为什么循环要单独一行】周期未知时内核会退化成"完全不循环、后半段静音"，
         // 而那在插件里无法与"宿主没给音频"区分 —— 用户只会以为素材坏了。
+        // 【逐 clip 的读数按"这条 clip 的循环结论变没变"去重】它此前是一条无条件
+        // `log::info!`：循环 clip 有几个就几行，而收口每轮都会重跑一遍。
+        // 键里带 id 与周期，于是"周期从 Some 变成 None"这种真正需要看见的跃迁
+        // 会重新出现，而稳态一条都不打。
         for clip in assembly.clips.iter().filter(|clip| clip.loop_enabled) {
-            log::info!(
-                "[ara] loop clip {}: length={:.6} period={:?} media={:?} section={}",
-                clip.id,
-                clip.length_sec,
-                clip.loop_period_sec,
-                clip.takes.first().and_then(|take| take.duration_sec),
-                clip.loop_period_sec.is_some(),
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Debug,
+                "ara.loop-clip",
+                (
+                    clip.id.clone(),
+                    clip.loop_period_sec.map(f64::to_bits),
+                    clip.takes.first().and_then(|take| take.duration_sec).map(f64::to_bits),
+                ),
+                || {
+                    format!(
+                        "[ara] loop clip {}: length={:.6} period={:?} media={:?} section={}",
+                        clip.id,
+                        clip.length_sec,
+                        clip.loop_period_sec,
+                        clip.takes.first().and_then(|take| take.duration_sec),
+                        clip.loop_period_sec.is_some(),
+                    )
+                },
             );
         }
         if !assembly.unknown_loop_period.is_empty() {
@@ -5916,9 +5931,16 @@ impl DocumentSession {
             Err(error) => log::warn!("[ara] document archive merge failed: {error}"),
         }
 
+        // 【逐 owner 的循环里必须限流】`owners` 是**全部**实例（REAPER 下一个 region
+        // 一个，实测 53 个），而收口每次编辑都会来 —— 一个系统性问题会瞬间打出
+        // 几十条，把真正独有的那条冲掉。键与另外两处调用点共用同一个桶。
         for owner in &owners {
             if let Err(error) = owner.merge_pending_restore(self) {
-                log::warn!("[ara] instance state unresolved: {error}");
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "ara.instance-state-unresolved",
+                    format_args!("[ara] instance state unresolved: {error}"),
+                );
             }
         }
         drop(_transaction);

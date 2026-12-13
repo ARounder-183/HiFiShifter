@@ -964,16 +964,43 @@ impl ExtensionOwner {
         // "位置在走、门却关了"才是缺陷证据（那个块会被真的播出来）。结构上线之
         // 后它应当恒为 0。
         let gate = self.gate_cleared_rolling.load(Ordering::Relaxed);
-        if misses == 0 && fallback == 0 && past_end == 0 && gate == 0 {
+        // 【越界读只有在"位置在走"时才算缺陷】停播 / 光标钉在包尾时宿主照样按固定
+        // 位置 process，读越界是必然的 —— 把它算进告警会让"停在素材末尾"永远刷一行，
+        // 而那一条读数从来不需要人看一眼。与 `gate_cleared_rolling` 同一口径：
+        // 只报"位置在走、内容却没了"的那一半。
+        let rolling = self.transport_is_rolling();
+        let past_end_alarming = rolling && past_end > 0;
+        if misses == 0 && fallback == 0 && gate == 0 && !past_end_alarming {
             return;
         }
-        hifishifter_kernel::log_limiter::emit_limited_key(
+        // 【按"形状"边沿触发，不按计数】四个计数都只增不减：直接拿它们当键等于
+        // 每块都变一次，与"每块打一行"没有区别（现场日志里它占 10162/26617 行正是
+        // 这么来的）。真正携带信息的边沿是"这一类问题出现了"，于是键取四个布尔。
+        // 计数本身仍在行里，读者看到的是"从会话开始累计了多少"。
+        hifishifter_kernel::log_limiter::emit_on_change(
             log::Level::Warn,
             "ara.snapshot.readout",
-            format_args!(
-                "[ara] snapshot readout: misses={misses} past_end={past_end} fallback_blocks={fallback} gate_rolling={gate}                  (misses>0 = 没有快照; past_end>0 = 播放头越过了已发布快照的末尾;                 这两种是逐样本的 0; gate_rolling>0 = 位置在走却把整块门成了零)"
-            ),
+            (misses > 0, past_end_alarming, fallback > 0, gate > 0),
+            || {
+                format!(
+                    "[ara] snapshot readout: misses={misses} past_end={past_end} fallback_blocks={fallback} gate_rolling={gate} rolling={rolling} (misses>0 = 没有快照; past_end>0 且 rolling = 播放头越过了已发布快照的末尾; 这两种是逐样本的 0; gate_rolling>0 = 位置在走却把整块门成了零)"
+                )
+            },
         );
+    }
+
+    /// 传输此刻是不是在走（读最近一块留下的相位读数）。
+    ///
+    /// 【为什么不问宿主】本函数的调用方都在**非实时线程**上（会话 actor / 界面定时器），
+    /// 而宿主的播放位只能由音频线程交付。`last_playing` 正是每个实时块写下的那一份
+    /// 读数（`playback.rs` 每块一次 relaxed store）：读它不需要锁，也不会跨线程等宿主。
+    ///
+    /// 【为什么"最近一块"够用】读数只用来决定"越界读要不要算缺陷"。判断错一个块不
+    /// 影响任何行为 —— 它只影响一行日志要不要打出来。
+    pub(super) fn transport_is_rolling(&self) -> bool {
+        self.streams[ProcessStream::Realtime.index()]
+            .last_playing
+            .load(Ordering::Acquire)
     }
 
     /// 把**最近一块**的宿主上下文打成一行（非实时线程；由会话 actor 驱动）。

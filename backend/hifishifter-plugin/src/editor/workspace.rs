@@ -1249,7 +1249,13 @@ impl DocumentSession {
                         timeline.tracks.push(track);
                     }
                     Err(error) => {
-                        log::warn!("[ara] skipping host track {track_id}: {error}");
+                        // 【逐轨道的失败必须限流】一张解析不了的轨道会让整轮清单刷新
+                        // 反复报同一条；限流之后"有几条轨道被跳过"仍然可见。
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Warn,
+                            "ara.host-track-skipped",
+                            format_args!("[ara] skipping host track {track_id}: {error}"),
+                        );
                         continue;
                     }
                 }
@@ -1297,7 +1303,12 @@ impl DocumentSession {
                     {
                         Some(clip) => timeline.clips.push(clip),
                         None => {
-                            log::warn!("[ara] skipping host item {id}: cannot build a clip");
+                            // 【逐 item 的失败必须限流】见上面同类的说明。
+                            hifishifter_kernel::log_limiter::emit_limited_key(
+                                log::Level::Warn,
+                                "ara.host-item-skipped",
+                                format_args!("[ara] skipping host item {id}: cannot build a clip"),
+                            );
                             present.remove(&id);
                             continue;
                         }
@@ -1317,7 +1328,9 @@ impl DocumentSession {
                     assembled.get(&format!("ara-item-{}", g.item_id)),
                     &prefix,
                 ) {
-                    log::debug!(
+                    // 【逐 item 的细节只留 trace】这是"占位 → 有源"的一次补全，
+                    // 每一轮清单刷新都会为每个 item 各来一次。
+                    log::trace!(
                         "[ara] adopted assembled media for item {} source={}",
                         g.item_id,
                         clip.source_path.as_deref().unwrap_or("-")
@@ -2994,14 +3007,19 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
             // 【为什么必须限流】它挂在工作区刷新路径上：真机 52 个实例时每秒近千次，
             // 单这一句就能在十几秒内把 8 MiB 的轮转额度冲掉 —— 那不是"跟踪信息"，
             // 而是把真正的事故信号挤出去的噪声。键是常量，稳态下每 10 秒最多一行。
-            hifishifter_kernel::log_limiter::emit_limited_key(
+            // 【文案在**确认要输出之后**才构造】这条路径每秒被调近千次，限流只抑制输出、
+            // 不抑制参数构造；`emit_limited_lazy` 把"要不要写"与"写什么"分开，被抑制的
+            // 那一千次连一个 `Arguments` 都不产生。
+            let region_count = regions.len();
+            hifishifter_kernel::log_limiter::emit_limited_lazy(
                 log::Level::Debug,
                 "ara.workspace.document-derived",
-                format_args!(
-                    "[ara] no renderer assignment this round; the workspace scope was derived \
-                     from the document's region sequences ({} region(s))",
-                    regions.len()
-                ),
+                || {
+                    format!(
+                        "[ara] no renderer assignment this round; the workspace scope was derived \
+                         from the document's region sequences ({region_count} region(s))"
+                    )
+                },
             );
         }
         if !regions.is_empty() {

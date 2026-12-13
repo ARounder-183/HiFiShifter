@@ -1702,14 +1702,20 @@ fn render_mixdown_internal(
                 window
             }
             None => {
+                // 【逐 clip 一次，所以必须限流】即使有 `debug` 门禁，一张坏素材也能
+                // 让几十段各打一条 —— 限流之后系统性缺陷仍然可见（带抑制计数）。
                 let log_decode_failure = |error: &str| {
                     if debug {
-                        log::error!(
-                            "mixdown: decode failed; clip_id={} track_id={} path={} err={}",
-                            clip.id,
-                            clip.track_id,
-                            source_path,
-                            error
+                        crate::log_limiter::emit_limited_key(
+                            log::Level::Error,
+                            "mixdown.decode-failed",
+                            format_args!(
+                                "mixdown: decode failed; clip_id={} track_id={} path={} err={}",
+                                clip.id,
+                                clip.track_id,
+                                source_path,
+                                error
+                            ),
                         );
                     }
                 };
@@ -1741,10 +1747,17 @@ fn render_mixdown_internal(
                                 decoded_sources.insert(cache_key.clone(), decoded.clone());
                             } else if !decode_budget_logged {
                                 decode_budget_logged = true;
-                                log::debug!(
-                                    "mixdown: decode cache budget ({} MiB) reached; \
-                                     further shared sources decode per use",
-                                    DECODE_CACHE_BUDGET_BYTES / (1024 * 1024)
+                                // 【逐 clip 的循环里必须限流】`decode_budget_logged` 只保证
+                                // "一轮一次"，而一轮会随每一次编辑重跑 —— 限流把它压成
+                                // "每 10 秒一次"，读数本身没有丢失。
+                                crate::log_limiter::emit_limited_key(
+                                    log::Level::Debug,
+                                    "mixdown.decode-budget",
+                                    format_args!(
+                                        "mixdown: decode cache budget ({} MiB) reached; \
+                                         further shared sources decode per use",
+                                        DECODE_CACHE_BUDGET_BYTES / (1024 * 1024)
+                                    ),
                                 );
                             }
                             decoded
@@ -1943,11 +1956,15 @@ fn render_mixdown_internal(
                 }
                 Err(err) => {
                     if debug {
-                        log::error!(
-                            "mixdown: formant morph failed; clip_id={} path={} err={}",
-                            clip.id,
-                            source_path,
-                            err
+                        crate::log_limiter::emit_limited_key(
+                            log::Level::Error,
+                            "mixdown.formant-morph-failed",
+                            format_args!(
+                                "mixdown: formant morph failed; clip_id={} path={} err={}",
+                                clip.id,
+                                source_path,
+                                err
+                            ),
                         );
                     }
                 }
@@ -2113,7 +2130,14 @@ fn render_mixdown_internal(
                         }
                         // 与既有行为一致：处理器失败不降级为"未处理的原始音频"，
                         // 只记录并继续（该 clip 不参与回填，见下）。
-                        log::error!("[pitch_edit] clip_id={} ERROR: {e}", clip.id);
+                        //
+                        // 【必须限流】这条路径逐 clip 走：一张坏素材能让每一段都失败，
+                        // 逐条 ERROR 会把"这一次合成失败了"这个真正独有的信号冲掉。
+                        crate::log_limiter::emit_limited_key(
+                            log::Level::Error,
+                            "mixdown.pitch-edit-failed",
+                            format_args!("[pitch_edit] clip_id={} ERROR: {e}", clip.id),
+                        );
                     }
                 }
             }
@@ -2455,21 +2479,28 @@ fn render_mixdown_internal(
                 max_abs = a;
             }
         }
-        // 【为什么是 debug】它是**逐窗口**的合成读数，一次拖动就能产出几十行，
-        // 而默认档（Low = Warn）下用户被它淹没、崩溃现场被它冲掉。真正需要它的人
-        // 会把详略调到「高」—— 那一档本来就该看得见这些。
-        log::debug!(
-            "mixdown: rendered window start_sec={:.3} end_sec={:.3} sr={} frames={} max_abs={:.6} clips_considered={} clips_decoded={} clips_mixed={} cache_reused={} cache_stored={}",
+        // 【一次渲染任务一条汇总，同样的计数不重复打】旧实现是"逐窗口一行 + 一串浮点"
+        // （3 小时会话里 5 152 行、1.2 MB，占整份日志 15%），而它携带的其实就是这六个
+        // 计数。`pass_summary!` 只在计数变化时输出：一次拖动里连续几十次"完全相同的
+        // 汇总"只留第一条。
+        //
+        // 【峰值改成整数】`max_abs` 是"这一趟渲染到底有没有声音"的唯一读数，必须留；
+        // 换成 1e6 定点是为了落进计数器的形状（0 表示真的全静音）。
+        crate::pass_summary!(
+            "mixdown",
+            frames = out_frames,
+            peak_1e6 = (max_abs as f64 * 1e6).round() as u64,
+            considered = clips_considered,
+            decoded = clips_decoded,
+            mixed = clips_mixed,
+            cache_reused = clips_cache_reused,
+            cache_stored = clips_cache_stored,
+        );
+        log::trace!(
+            "mixdown: rendered window start_sec={:.3} end_sec={:.3} sr={}",
             start_sec,
             end_sec,
             out_rate,
-            out_frames,
-            max_abs,
-            clips_considered,
-            clips_decoded,
-            clips_mixed,
-            clips_cache_reused,
-            clips_cache_stored
         );
     }
 

@@ -379,6 +379,15 @@ fn is_demoted(target: &str, level: log::Level) -> bool {
     })
 }
 
+/// 日志体量自检（见 [`hifishifter_kernel::logfile::LogVolumeTally`]）。
+///
+/// 【为什么要有一份在 App 侧】与插件侧同一个理由：体积只有真正写出去的那一刻才
+/// 知道。两个宿主各持一份计数是正确的 —— 它们是两个进程、两个文件。
+fn volume_tally() -> &'static Mutex<hifishifter_kernel::logfile::LogVolumeTally> {
+    static TALLY: OnceLock<Mutex<hifishifter_kernel::logfile::LogVolumeTally>> = OnceLock::new();
+    TALLY.get_or_init(|| Mutex::new(hifishifter_kernel::logfile::LogVolumeTally::default()))
+}
+
 impl log::Log for StderrLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
         metadata.level() <= log::max_level()
@@ -395,11 +404,24 @@ impl log::Log for StderrLogger {
         // 写满就会**阻塞调用方** —— 包括主线程。诊断设施不该有能力把产品弄死，因此
         // 本进程自己的日志行走内存队列（[`push_line`]，永不阻塞），由 `log-writer`
         // 线程搬运。落盘形状仍由内核的 `format_record` 定义，与插件同形。
-        push_line(hifishifter_kernel::logfile::format_record(
+        let line = hifishifter_kernel::logfile::format_record(
             record.level(),
             record.target(),
             &record.args().to_string(),
-        ));
+        );
+        // 【体量自检】每行记一次；跨过窗口时补一行 `[log] volume` 汇总。
+        let volume = volume_tally()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note(record.target(), line.len(), std::time::Instant::now());
+        push_line(line);
+        if let Some(summary) = volume {
+            push_line(hifishifter_kernel::logfile::format_record(
+                log::Level::Info,
+                "hifishifter::log_volume",
+                &summary,
+            ));
+        }
     }
 
     fn flush(&self) {

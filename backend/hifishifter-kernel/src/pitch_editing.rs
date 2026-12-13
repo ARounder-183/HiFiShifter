@@ -2620,6 +2620,29 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
     let tension_processing = fx.tension;
     let formant_processing = fx.formant;
     let growl_processing = fx.growl;
+    /*
+     * 【恢复"效果门禁"的诊断读数，但只在结论变化时打】这四个布尔值正是排查
+     * "气声 / 张力 / 怒音无效"与"参考线不更新"唯一需要的读数；逐 clip 逐次打点
+     * （现场 1 152 行）会让它被 8 MiB 轮转吃掉，而那正是它被删掉之后诊断能力
+     * 倒退的地方。边沿触发把"每一帧都是 extra=false"压成一行，把真正的翻转留下。
+     */
+    crate::log_limiter::emit_on_change(
+        log::Level::Debug,
+        "pitch_edit.effect-flags",
+        (
+            extra_processing,
+            tension_processing,
+            formant_processing,
+            growl_processing,
+            track.compose_enabled,
+        ),
+        || {
+            format!(
+                "[pitch_edit] effects extra={extra_processing} tension={tension_processing} growl={growl_processing} formant={formant_processing} compose={}",
+                track.compose_enabled
+            )
+        },
+    );
 
     // 若这类效果启用而 Mel Stretch 又被选中，外部预拉伸必须跳过，让
     // processor 使用真实 playback_rate 完成内部时间伸缩。
@@ -2724,7 +2747,7 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
         return Ok(false);
     }
 
-    debug_eprintln!(
+    log::trace!(
         "[pitch_edit] clip_id={} algo={:?} seg=[{:.3},{:.3}) compose_enabled={} user_modified={}",
         clip.id,
         algo,
