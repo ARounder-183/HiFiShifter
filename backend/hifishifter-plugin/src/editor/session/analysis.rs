@@ -1548,6 +1548,20 @@ impl EditorSession {
                 return;
             }
         };
+        // 【读数口径：先记"这一根的身份"，跑完再比】三个键就是这份基线的全部身份
+        // （曲线是它们的纯函数）。取数路径每次都会走到这里，而下面那一步要**整份
+        // 克隆** `TrackParamsState`（含各条整长曲线）再交给 `publish_baseline` 做
+        // 逐帧比较 —— 稳态下那是纯白烧，且与工程长度成正比。键没变就直接返回。
+        let identity = |timeline: &hifishifter_kernel::state::TimelineState| {
+            timeline.params_by_root_track.get(&root).map(|params| {
+                (
+                    params.pitch_orig_key.clone(),
+                    params.pitch_layout_key.clone(),
+                    params.dyn_orig_key.clone(),
+                )
+            })
+        };
+        let before = { identity(&self.timeline.lock_or_recover()) };
         if param == "pitch" {
             hifishifter_kernel::pitch_analysis::maybe_schedule_pitch_orig(&self.timeline, &root);
         }
@@ -1557,6 +1571,25 @@ impl EditorSession {
                 &root,
                 hifishifter_kernel::gain::GainScope::HostOwned,
             );
+        }
+        let after = { identity(&self.timeline.lock_or_recover()) };
+        let Some((pitch_key, layout_key, dyn_key)) = after.as_ref() else {
+            return;
+        };
+        // 【两个条件都成立才能跳过】时间线里的基线没变 **且** 文档里已经是这一份。
+        // 只比前一个会在冷恢复的第一帧出错：那时时间线的键早就对了，文档的基线表
+        // 还是空的 —— 跳过这一次，`baseline_is_ready` 就永远为假，界面永久停在
+        // "分析未完成"。
+        let document_in_sync = self.document().is_none_or(|document| {
+            document.baseline_identity_matches(
+                host_root,
+                pitch_key.as_deref(),
+                layout_key.as_deref(),
+                dyn_key.as_deref(),
+            )
+        });
+        if before == after && document_in_sync {
+            return;
         }
         // 【发布的是"分析原线 + 布局键"，不是显示数组】`params.pitch_orig` 由组装器
         // 从内容缓存组装（与用户编辑无关）；`pitch_edit` 不参与（`from_params` 不读它）。

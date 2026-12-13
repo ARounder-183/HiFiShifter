@@ -4060,6 +4060,32 @@ impl DocumentSession {
         rebuilt
     }
 
+    /// 文档里这一根的基线身份是否就是这三个键。
+    ///
+    /// 【为什么需要它】`refresh_analysis_baseline_for_root` 挂在**每一次**参数取数上；
+    /// 它只有在"时间线里的基线变了"或"文档里那份还不是这一份"时才需要克隆整份
+    /// `TrackParamsState` 再发布。少了第二个条件，冷恢复的第一帧会被跳过 —— 那时
+    /// 时间线的键早就对了，文档的基线表还是空的，于是 `baseline_is_ready` 永远为假。
+    ///
+    /// 【为什么比三个键就够】曲线是 (内容键, 布局键) 的纯函数（见 `pitch_ledger`），
+    /// 逐帧比较只是同一件事更贵的写法。
+    pub(crate) fn baseline_identity_matches(
+        &self,
+        root: &str,
+        pitch_key: Option<&str>,
+        layout_key: Option<&str>,
+        dyn_key: Option<&str>,
+    ) -> bool {
+        self.baseline
+            .lock_or_recover()
+            .get(root)
+            .is_some_and(|baseline| {
+                baseline.pitch_key.as_deref() == pitch_key
+                    && baseline.layout_key.as_deref() == layout_key
+                    && baseline.dyn_key.as_deref() == dyn_key
+            })
+    }
+
     /// 这一根是否已经有一份**当前几何**的基线。
     pub(crate) fn baseline_is_ready(&self, root: &str) -> bool {
         self.baseline
@@ -5211,6 +5237,10 @@ impl DocumentSession {
         }
     }
 
+    /// 一次参数取数超过它就算"用户会察觉"（前端提示片的静默窗口是 150 ms，
+    /// 而这条路径被每一次缩放 / 滚动驱动，8 ms 已经是一个可疑的量级）。
+    const PARAM_READ_SLOW_MS: u128 = 8;
+
     /// 权威读：GUI 参数编辑器唯一入口。返回 orig/edit/edited 三平面。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn read_authority_frames(
@@ -5223,6 +5253,7 @@ impl DocumentSession {
         with_sentinel: Option<bool>,
         binary: Option<bool>,
     ) -> Result<hifishifter_kernel::models::ParamFramesPayload, String> {
+        let started = std::time::Instant::now();
         let _transaction = self.transaction.lock_or_recover();
         let host = self.workspace_timeline_locked()?;
         let root = host
@@ -5375,6 +5406,23 @@ impl DocumentSession {
             payload.edit.clear();
             payload.edited.clear();
             // sentinel 已在构造前按显式编辑位图算好，不依赖已被清空的三平面。
+        }
+        // 【读数：一次参数取数花了多久】它是"缩放 / 滚动时状态栏一直闪加载中"的
+        // 唯一可归因的数：这条路径由 GUI 的每一次缩放、每一次滚动驱动，而它此前
+        // 内部有一次 O(工程帧数 × 编辑 run 数) 的显示合成（见 `run_frame_window`）。
+        // 合成修好之后，这里仍要能回答"下一次是不是又慢了" —— 所以留一条按调用点
+        // 限流的读数，而不是只在出事时凭印象复述。
+        let elapsed_ms = started.elapsed().as_millis();
+        if elapsed_ms >= Self::PARAM_READ_SLOW_MS {
+            hifishifter_kernel::log_limiter::emit_limited(
+                log::Level::Warn,
+                file!(),
+                line!(),
+                format_args!(
+                    "[param] slow read root={root} param={param} frames={count} stride={step} \
+                     elapsed_ms={elapsed_ms}"
+                ),
+            );
         }
         Ok(payload)
     }

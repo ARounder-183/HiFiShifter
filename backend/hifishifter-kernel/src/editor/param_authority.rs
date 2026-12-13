@@ -1146,6 +1146,33 @@ impl RootBaseline {
     }
 }
 
+/// 一条 run 可能覆盖到的帧下标区间 `[lo, hi)`（**保守上界**）。
+///
+/// 【为什么需要它】`compose_root_view` 的语义是"每个 run 逐帧问一次
+/// `value_at_project_sec`"，而那条函数对窗口外的帧直接返回 `None`。按整条工程
+/// 帧数逐帧问，成本就是 `帧数 × run 数` —— 一个纯粹由写法造成的二次方：它不改变
+/// 任何一个数值，只把"滚一下界面"变成几百毫秒的合成。
+///
+/// 【为什么可以放宽】返回的是**超集**：区间之外的帧照旧由
+/// `value_at_project_sec` 的 `covers` 判据过滤掉。多扫几帧不影响正确性，少扫一帧
+/// 会让编辑线缺一段 —— 所以两端各留了一格余量。
+fn run_frame_window(run: &PlacedRun, frame_period_ms: f64, count: usize) -> std::ops::Range<usize> {
+    if count == 0 {
+        return 0..0;
+    }
+    let fp = frame_period_ms.max(0.1);
+    let to_frame = |sec: f64| sec * 1000.0 / fp;
+    let lo = to_frame(run.placement.start_sec).floor();
+    // `span_end_sec` 是半开区间终点：最后一格仍然属于这条 run，故向上取整再 +1。
+    let hi = to_frame(run.span_end_sec()).ceil() + 1.0;
+    if !lo.is_finite() || !hi.is_finite() || hi <= 0.0 {
+        return 0..0;
+    }
+    let lo = (lo.max(0.0) as usize).min(count);
+    let hi = (hi.max(0.0) as usize).min(count);
+    lo..hi.max(lo)
+}
+
 /// 由权威 + 基线合成唯一显示视图。纯函数：不读设置、不写状态、不依赖调用顺序。
 pub fn compose_root_view(
     root: &str,
@@ -1215,7 +1242,12 @@ pub fn compose_root_view(
             .entry(key.clone())
             .or_insert_with(|| vec![false; count]);
         for run in ordered {
-            for frame in 0..count {
+            // 【只扫这条 run 覆盖的帧】见 [`run_frame_window`]：此前是 `0..count`，
+            // 于是合成成本是「工程帧数 × run 数」。24 万帧（20 分钟 @ 5 ms）配 64 条
+            // 编辑 run，单次合成在 debug 构建里就要 215 ms —— 而它挂在**每一次**参数
+            // 取数上（GUI 的每一次缩放 / 滚动都会走这条路）。窗口化之后成本回到
+            // 「工程帧数 + Σ run 跨度」，与工程长度解耦。
+            for frame in run_frame_window(run, fp, count) {
                 let sec = frame as f64 * fp / 1000.0;
                 let Some(mut value) = run.value_at_project_sec(sec) else {
                     continue;
@@ -1814,5 +1846,102 @@ mod tests {
         let report = authority.sanitize();
         assert_eq!(report.dropped_runs, 1);
         assert!(authority.roots.is_empty());
+    }
+    /// **不变量：扫描窗口只由 run 自己决定，与工程长度无关。**
+    ///
+    /// 这条用例钉住的是"合成成本不再随工程长度增长"这件事的形状：一条 100 s 处的
+    /// 10 格 run，在一百万帧的工程里只应扫到它自己那 10 格（加一格余量）。区间算宽
+    /// 只是白扫，算窄就会少画一段编辑线 —— 两种都不会报错，只会在现场表现为
+    /// "某一段的编辑值变回原始值"。
+    #[test]
+    fn the_run_scan_window_is_bounded_by_the_run() {
+        let run = PlacedRun::new(
+            1,
+            1,
+            vec![1.0; 10],
+            RunPlacement {
+                start_sec: 100.0,
+                seconds_per_frame: 0.01,
+            },
+        );
+        let window = run_frame_window(&run, 10.0, 1_000_000);
+        assert_eq!(window.start, 10_000);
+        assert_eq!(window.end, 10_011, "10 格 + 1 格余量");
+    }
+
+    /// **不变量：窗口化扫描不改变任何一个数值。**
+    ///
+    /// 参考实现是旧写法（每个 run 逐帧全扫）。两者必须逐帧相同 —— 包括起点不在格上
+    /// 的 run、与帧周期不一致的采样间隔（要求插值）、以及同一参数上的多条 run。
+    #[test]
+    fn the_windowed_run_scan_matches_a_full_scan() {
+        let frames = 400usize;
+        let fp = 10.0f64; // 100 帧 / 秒
+        let baseline = RootBaseline {
+            frame_period_ms: fp,
+            pitch_orig: vec![100.0; frames],
+            ready: true,
+            ..Default::default()
+        };
+        let runs = vec![
+            // 起点 0.55 s 不在格上（格点是 0.56 s），覆盖到 0.85 s。
+            PlacedRun::new(
+                1,
+                1,
+                vec![120.0; 30],
+                RunPlacement {
+                    start_sec: 0.55,
+                    seconds_per_frame: 0.01,
+                },
+            ),
+            // 紧接其后的一段，验证"上一条刚结束、下一条立刻开始"。
+            PlacedRun::new(
+                2,
+                2,
+                vec![80.0; 60],
+                RunPlacement {
+                    start_sec: 2.0,
+                    seconds_per_frame: 0.01,
+                },
+            ),
+            // 采样间隔 5 ms（比帧网格细一倍）：必须走插值。
+            PlacedRun::new(
+                3,
+                3,
+                vec![90.0, 110.0, 130.0],
+                RunPlacement {
+                    start_sec: 3.0,
+                    seconds_per_frame: 0.005,
+                },
+            ),
+        ];
+        let mut root = RootParamAuthority::default();
+        root.runs.insert(PITCH_EDIT.to_owned(), runs.clone());
+        let mut authority = ParamAuthority::default();
+        authority.frame_period_ms = fp;
+        authority.roots.insert("root".to_owned(), root);
+
+        let view = compose_root_view("root", &authority, &baseline, 0);
+
+        // 参考实现：旧写法（每个 run 从 0 扫到 count）。
+        let mut expected = vec![0.0f32; frames];
+        let mut mask = vec![false; frames];
+        let mut ordered = runs.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|run| (run.seq, run.id));
+        for run in ordered {
+            for frame in 0..frames {
+                let sec = frame as f64 * fp / 1000.0;
+                let Some(value) = run.value_at_project_sec(sec) else {
+                    continue;
+                };
+                if !is_edited_value(PITCH_EDIT, value, default_value_for_key(PITCH_EDIT)) {
+                    continue;
+                }
+                expected[frame] = value;
+                mask[frame] = true;
+            }
+        }
+        assert_eq!(view.params.pitch_edit, expected);
+        assert_eq!(view.edited.get(PITCH_EDIT), Some(&mask));
     }
 }

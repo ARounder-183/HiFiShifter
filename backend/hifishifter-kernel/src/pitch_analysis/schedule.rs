@@ -388,6 +388,17 @@ pub fn maybe_schedule_pitch_orig(
         if current_key == job.key {
             if let Some(entry) = tl.params_by_root_track.get_mut(&job.root_track_id) {
                 if all_cache_hit {
+                    // 【只有真的换了才发事件】见 `PitchOrigUpdatedEvent`：前端收到它就会
+                    // 立刻重取一次参数曲线（`forceParamFetchToken` 绕过 75 ms 去抖）。
+                    // 此前这里**无条件**置 `should_emit` —— 于是"取数 → 事件 → 取数"
+                    // 是一条闭合回路，只要这一轮走到全量命中，GUI 每读一次参数就会再触发
+                    // 一次读。曲线是 (内容键, 布局键) 的纯函数，因此键相同就一定是同一份。
+                    let changed = entry.pitch_orig_key != assembly.baseline.content_key
+                        || entry.pitch_layout_key != assembly.baseline.layout_key
+                        || entry.pitch_orig != assembly.baseline.curve
+                        // 从"部分命中"收敛成完整的一份，是用户**看得见**的变化（虚线由
+                        // 半透明转为实色），必须通知；反之它不会再产生第二条事件。
+                        || entry.pitch_assembly_partial;
                     // 全部命中：曲线 + 两个键**一次写完**（唯一的写入口）。
                     crate::editor::pitch_ledger::apply_assembled_pitch(entry, &assembly.baseline);
                     entry.has_pitch_adjustment_active = has_pitch_adjustment;
@@ -409,8 +420,10 @@ pub fn maybe_schedule_pitch_orig(
                     }
                     entry.pitch_edit_user_modified =
                         entry.pitch_edit.iter().any(|value| *value > 0.0);
-                    should_emit = true;
-                    emit_root_track_id = job.root_track_id.clone();
+                    if changed {
+                        should_emit = true;
+                        emit_root_track_id = job.root_track_id.clone();
+                    }
                     // 【全量命中 = 组装收敛】此时该根的 pitch_orig_key 已置位，
                     // 渲染键不再漂移。若后台预渲染因"输入未收敛"卫兵跳过了本根
                     // 的 clip（BG_RENDER_PITCH_PENDING 已置位），必须在这里补触发
