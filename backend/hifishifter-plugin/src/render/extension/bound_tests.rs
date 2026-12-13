@@ -43,7 +43,7 @@ fn offline_empty_renderer_prepares_silence_without_a_periodic_worker() {
         }))
         .unwrap(),
     );
-    document.ready.store(true, Ordering::Release);
+    document.model_settled.store(true, Ordering::Release);
     let owner = Arc::new(ExtensionOwner::default());
     owner
         .bind_to_document(
@@ -125,7 +125,7 @@ fn component_state_encoding_after_ready_graph_does_not_relock_transaction() {
         document
             .write_authority_range("track", "pitch", 100, &[64.; 4], None, false)
             .unwrap();
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
         started_tx.send(()).unwrap();
         let result = owners[0].encode_state();
         let _ = result_tx.send(result);
@@ -895,7 +895,7 @@ fn task34_component_state_restore_is_scoped_by_the_real_assignment() {
         ("track".into(), identity.clone()),
         ("b".into(), identity.clone()),
     ]);
-    cold.ready.store(false, Ordering::Release);
+    cold.model_settled.store(false, Ordering::Release);
     for (owner, bytes) in cold_owners.iter().zip(&states) {
         owner.restore_state(bytes).unwrap();
     }
@@ -993,7 +993,7 @@ fn automatic_apply_releases_the_transaction_and_rechecks_model_and_edit_versions
                 "tracks":[],"clips":[],"bpm":120,"project_sec":0}))
             .unwrap(),
         );
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
         let owner = Arc::new(ExtensionOwner::default());
         owner
             .bind_to_document(

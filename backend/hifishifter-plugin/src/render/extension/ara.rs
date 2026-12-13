@@ -714,7 +714,7 @@ impl ExtensionOwner {
             if !document.is_alive() {
                 return Err("offline renderer closed".into());
             }
-            if !document.ready.load(Ordering::Acquire) {
+            if !document.model_settled.load(Ordering::Acquire) {
                 return Err("offline host model/PCM not ready".into());
             }
             let keys = self.assigned_regions().map_err(|e| e.to_string())?;
@@ -814,7 +814,7 @@ impl ExtensionOwner {
                 if self.is_closed() || !document.is_alive() {
                     return Err("offline renderer closed".into());
                 }
-                if !document.ready.load(Ordering::Acquire) {
+                if !document.model_settled.load(Ordering::Acquire) {
                     return Err("offline host model/PCM not ready".into());
                 }
                 let keys = self.assigned_regions().map_err(|e| e.to_string())?;
@@ -981,7 +981,7 @@ impl ExtensionOwner {
         };
         let (model, edit, epoch, assignment, keys, version, input) = {
             let _transaction = document.transaction.lock_or_recover();
-            if !document.ready.load(Ordering::Acquire) {
+            if !document.model_settled.load(Ordering::Acquire) {
                 return Ok(());
             }
             let edits = document.edits.lock_or_recover().clone();
@@ -1195,7 +1195,7 @@ impl ExtensionOwner {
         // 立刻再跑一遍 —— 两条加起来就是现场那"2 s × N"的空转。
         let superseded = {
             let _transaction = document.transaction.lock_or_recover();
-            if cancel.load(Ordering::Acquire) || !document.ready.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire) || !document.model_settled.load(Ordering::Acquire) {
                 return Ok(());
             }
             if document.revision.load(Ordering::Acquire) != model

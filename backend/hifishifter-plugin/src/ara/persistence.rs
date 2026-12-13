@@ -236,7 +236,7 @@ mod tests {
 
         let document = DocumentSession::new(1);
         // `encode_archive` 只在宿主图就绪后允许存档（半张图存出去等于丢编辑）。
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
 
         let mut provider = ArchivePersistence::new(&document);
         let bytes = provider.store_document().expect("archive encodes");
@@ -261,7 +261,7 @@ mod tests {
     fn a_partial_store_keeps_only_the_selected_modification_parameters() {
         use std::sync::atomic::Ordering;
         let document = DocumentSession::new(1);
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
         {
             // 【两条根轨，各绑一条 modification】部分存档按 **modification** 选择，
             // 而权威按 **根轨** 存储 —— 两者之间只有 `track_bindings` 这条边。
@@ -308,7 +308,7 @@ mod tests {
     fn a_partial_restore_remaps_archive_ids_onto_current_ids() {
         use std::sync::atomic::Ordering;
         let source = DocumentSession::new(1);
-        source.ready.store(true, Ordering::Release);
+        source.model_settled.store(true, Ordering::Release);
         // 【为什么必须声明绑定】`encode_partial` 的裁剪口径是"本实例此刻服务的根轨"：
         // 没有 binding 的根一律被 retain 掉（宁可少带，也不按猜的边裁用户数据）。
         // 早先这里只写权威不写绑定，于是载荷本来就是空的 —— 用例在断言端才炸。
@@ -325,7 +325,7 @@ mod tests {
         let bytes = source.encode_partial(None, false).unwrap();
 
         let target = DocumentSession::new(2);
-        target.ready.store(true, Ordering::Release);
+        target.model_settled.store(true, Ordering::Release);
         target.restore_archive_partial(&bytes, &[]).unwrap();
         target.prepare_renderers();
         let edits = target.edits.lock_or_recover();
@@ -356,7 +356,7 @@ mod tests {
         use std::sync::atomic::Ordering;
         let document = DocumentSession::new(7);
         // 只给"图就绪"，**不**绑定任何 renderer：正是还原先到、图还没建的时刻。
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
         document
             .edits
             .lock_or_recover()
@@ -368,7 +368,7 @@ mod tests {
         // 回声判据识别成"宿主把刚才那份还给我"并忽略 —— 那是 G5 的**正确**行为，
         // 而本用例要钉的是"没有 owner 时载荷不被丢掉"，所以载荷必须真的来自别处。
         let source = DocumentSession::new(70);
-        source.ready.store(true, Ordering::Release);
+        source.model_settled.store(true, Ordering::Release);
         source
             .edits
             .lock_or_recover()
@@ -395,7 +395,7 @@ mod tests {
             "没有 owner 时不得把载荷丢掉：下一次收口还要再试"
         );
         assert!(
-            document.ready.load(Ordering::Acquire),
+            document.model_settled.load(Ordering::Acquire),
             "`ready` 是 ensure_loaded 判断\"宿主是否交付了输入\"的依据，假它就是一份 \
              Conflict；它只能由 prepare_renderers 置真（ARAInterface.h:2954-2958 要求 \
              插件\"尽量恢复\"而不是把实例打死）"
@@ -421,7 +421,7 @@ mod tests {
     fn a_partial_archive_is_merged_before_the_full_archive() {
         use std::sync::atomic::Ordering;
         let document = DocumentSession::new(8);
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
         {
             // 两条根轨各绑一条 modification：部分载荷按 modification 选择。
             *document.track_bindings.lock_or_recover() = std::collections::BTreeMap::from([
@@ -492,7 +492,7 @@ mod tests {
     fn a_failed_partial_restore_leaves_the_instance_serving() {
         use std::sync::atomic::Ordering;
         let document = DocumentSession::new(9);
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
         {
             let mut edits = document.edits.lock_or_recover();
             edits
@@ -516,7 +516,7 @@ mod tests {
         );
         document.prepare_renderers();
         assert!(
-            document.ready.load(Ordering::Acquire),
+            document.model_settled.load(Ordering::Acquire),
             "恢复失败也必须保持就绪： ready=false 会让 ensure_loaded 报 Conflict，\
              而它只能由 prepare_renderers 置真（实例可能永久砖化）"
         );

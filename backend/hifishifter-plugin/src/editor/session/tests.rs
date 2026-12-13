@@ -1180,7 +1180,7 @@ pub(crate) fn fixture() -> (ModelHandle, Arc<ExtensionOwner>, Box<u8>) {
             key as *mut _,
         );
     }
-    document.ready.store(true, Ordering::Release);
+    document.model_settled.store(true, Ordering::Release);
     (model, owner, identity)
 }
 fn call(
@@ -1504,7 +1504,7 @@ fn syllable_analysis_commit_fills_the_visible_window_and_is_not_history() {
         "分析缓存不是用户编辑，不得产生撤销步"
     );
     let document = model.session();
-    document.ready.store(false, Ordering::Release);
+    document.model_settled.store(false, Ordering::Release);
     let pending = super::super::commands::dispatch(&editor, "get_timeline_state", json!({}))
         .expect("a transient ARA graph must retain the loaded block snapshot");
     assert_eq!(
@@ -1514,7 +1514,7 @@ fn syllable_analysis_commit_fills_the_visible_window_and_is_not_history() {
             .len(),
         1
     );
-    document.ready.store(true, Ordering::Release);
+    document.model_settled.store(true, Ordering::Release);
     editor.close();
 }
 
@@ -2099,9 +2099,9 @@ fn task34_tail_and_shared_undo_save_restore_both_world_tracks_without_gui() {
     // `project_audio_fades_locked`。`ready=false` 会让 `apply_workspace_edits` 以
     // "host model changed during automatic apply" 拒绝，触发条件等价而不再依赖
     // 那个已被改掉的行为。恢复 `ready` 以免影响后续的撤销/恢复断言。
-    document.ready.store(false, Ordering::Release);
+    document.model_settled.store(false, Ordering::Release);
     let applied = editor.apply(editor.submitted.load(Ordering::Acquire), None);
-    document.ready.store(true, Ordering::Release);
+    document.model_settled.store(true, Ordering::Release);
     assert!(applied.is_err(), "合成必须失败，才能验证尾笔不依赖它");
     assert!(
         authority_curve_has_near(&saved[1], "pitch_edit", 69., 1.5),
@@ -2130,7 +2130,7 @@ fn task34_tail_and_shared_undo_save_restore_both_world_tracks_without_gui() {
         let (cold, cold_owners, _cold_ids) = task34_world_fixture();
         let cold_document = cold.session();
         // 不创建editor_session，不轮询GUI命令，直接驱动原setState和真实publisher供音。
-        cold_document.ready.store(false, Ordering::Release);
+        cold_document.model_settled.store(false, Ordering::Release);
         for (owner, bytes) in cold_owners.iter().zip(&states) {
             owner.restore_state(bytes).unwrap();
         }
@@ -3494,7 +3494,7 @@ fn a_mid_session_not_ready_window_is_deferred_instead_of_reported_as_a_conflict(
     wait_for_source_files(&editor);
 
     // 会话内的一次真实内容变化：`ready` 被按回 false，而宿主尚未发 `endEditing`。
-    document.ready.store(false, Ordering::Release);
+    document.model_settled.store(false, Ordering::Release);
     document.editing_session.store(true, Ordering::Release);
     document.revision.fetch_add(1, Ordering::AcqRel);
     let deferred = editor.ensure_loaded(false);
@@ -3926,14 +3926,17 @@ fn playback_observation_does_not_wait_for_actor_timeline_or_render() {
         })
         .is_err());
 }
-/// 暂时渲染失败只影响就绪状态；宿主恢复后自动重试，不能要求用户手工reload。
+/// **模型还没收口时，这一轮是“被取代”，不是“渲染失败”。**
 ///
-/// 【为什么不再用"内容淡化缺宿主几何"当失败源】那条路径已按 Task 4.1 改为**逐 clip
-/// 降级**（ARA-only 宿主上淡化不再让整条 renderer 失败）—— 它不再产生渲染错误，
-/// 因此这里改用真正**暂时**的失败源：宿主尚未就绪（`host PCM/model not ready`）。
-/// 这与本用例要钉的性质完全一致：失败只影响就绪读数，恢复后自动重试即可。
+/// 【为什么判据变了】旧实现在渲染入口问一次 `ready`，未就绪就报
+/// `Conflict: host model changed during automatic apply`（code 17），于是每次宿主
+/// 内容变化都会在状态栏闪一条红字、消耗重放预算、8 次之后退避到 5 秒。而那一刻
+/// 我们**什么都没算** —— 正确的回答是“稍后重排”，不是“失败”。
+///
+/// 【这条用例仍然钉住原来那半边性质】恢复必须是**自动**的：模型收口之后不需要用户
+/// reload，自动渲染自己就能把这一代应用上去。
 #[test]
-fn automatic_apply_recovers_from_render_failure_without_reload() {
+fn a_round_before_the_model_settles_is_retried_without_reload() {
     let (model, owner, _identity) = fixture();
     let document = model.session();
     let editor = owner.editor_session().unwrap();
@@ -3947,7 +3950,7 @@ fn automatic_apply_recovers_from_render_failure_without_reload() {
     };
     let loaded = call(&editor, &sink, &rx, 1, "get_timeline_state", json!({}));
     // 宿主暂时未就绪 ⇒ 渲染暂时失败（局部/暂时，不是文档级故障）。
-    document.ready.store(false, Ordering::Release);
+    document.model_settled.store(false, Ordering::Release);
     call(
         &editor,
         &sink,
@@ -3956,15 +3959,18 @@ fn automatic_apply_recovers_from_render_failure_without_reload() {
         "set_track_state",
         json!({"trackId":loaded["tracks"][0]["id"],"volume":0.5}),
     );
+    // 【被取代 = 静默】它既不写红字、也不进 `self.error`（那个位置是“终态、要用户
+    // 处置”的）。`clear_render_error` 会被调用，因此这里断言的是“保持为空”。
     let began = Instant::now();
-    while editor.render_error.lock_or_recover().is_none() {
-        assert!(began.elapsed() < ACTOR_REPLY_TIMEOUT);
+    while began.elapsed() < Duration::from_millis(300) {
+        let reported = editor.render_error.lock_or_recover().clone();
+        assert!(reported.is_none(), "模型未收口不是渲染失败：{reported:?}");
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(editor.error.lock_or_recover().is_none());
     assert_eq!(editor.applied.load(Ordering::Acquire), 0);
     // 宿主恢复就绪 ⇒ 自动重试必须自己回到可用状态，不需要 reload。
-    document.ready.store(true, Ordering::Release);
+    document.model_settled.store(true, Ordering::Release);
     let began = Instant::now();
     while editor.applied.load(Ordering::Acquire) < 1 {
         assert!(
@@ -4112,7 +4118,7 @@ fn long_host_source_loads_original_gui_through_shared_pcm_without_ipc_copy() {
 fn two_long_tracks_update_atomically_with_old_ready_audio_inside_pcm_budget() {
     let (model, owners, ids) = workspace_fixture();
     let document = model.session();
-    document.ready.store(false, Ordering::Release);
+    document.model_settled.store(false, Ordering::Release);
     let budget = crate::render::budget::global_budget();
     let baseline = budget.used();
     let frames = 44100 * 180;
@@ -4167,7 +4173,7 @@ fn two_long_tracks_update_atomically_with_old_ready_audio_inside_pcm_budget() {
         }
         document.revision.fetch_add(1, Ordering::AcqRel);
         document.render_epoch.fetch_add(1, Ordering::AcqRel);
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
     }
     let editor = owners[0].editor_session().unwrap();
     let (reply, rx) = mpsc::channel();

@@ -1156,7 +1156,10 @@ impl ModelHandle {
                 // 下一次 `end_editing` 会自然重试；`refresh_host` 的版本比较也会再触发。
                 log::error!("[ara] mapping failed: {err:?}");
                 if self.timeline.is_none() {
-                    self.session.ready.store(false, Ordering::Release);
+                    // 【唯一的第三个写者】首次映射就失败 ⇒ 手里连一份可用时间线都没有。
+                    // 走具名入口，`model_settled` 的写者因此仍然可枚举（见
+                    // `DocumentSession::mark_model_unsettled`）。
+                    self.session.mark_model_unsettled();
                     return;
                 }
                 log::warn!(
@@ -1257,7 +1260,7 @@ impl ModelHandle {
         let edits_revision = self.session.edits.lock_or_recover().revision;
         let model_revision = self.session.revision.load(Ordering::Acquire);
         let scope_revision = self.session.scope_revision.load(Ordering::Acquire);
-        let ready = self.session.ready.load(Ordering::Acquire);
+        let ready = self.session.model_settled.load(Ordering::Acquire);
         let editing = self.session.editing_session.load(Ordering::Acquire);
         // 【同上：只在变化时打】它回答"收口之后世界长什么样"，而稳态下四个版本号
         // 与两个布尔都不动。
@@ -1275,7 +1278,7 @@ impl ModelHandle {
             || {
                 format!(
                     "[ara] endEditing published: regions={} model_rev={model_revision} edit_rev={edits_revision} \
-                     scope_rev={scope_revision} ready={ready} editing={editing}",
+                     scope_rev={scope_revision} settled={ready} editing={editing}",
                     timeline.clips.len(),
                 )
             },
@@ -3551,7 +3554,7 @@ mod tests {
         let published = model.session.revision.load(Ordering::Acquire);
         let prepares = owner.prepare_request_count();
         assert!(
-            model.session.ready.load(Ordering::Acquire),
+            model.session.model_settled.load(Ordering::Acquire),
             "收口必须把 ready 置真：它是 ensure_loaded 判断\"宿主是否交付了输入\"的依据"
         );
 
@@ -3567,7 +3570,7 @@ mod tests {
             "三次冗余收口也必须各自准备一次渲染输入（否则 ready 的置真路径被跳过）"
         );
         assert!(
-            model.session.ready.load(Ordering::Acquire),
+            model.session.model_settled.load(Ordering::Acquire),
             "冗余收口之后 ready 必须仍为真"
         );
         assert_eq!(
@@ -4444,7 +4447,7 @@ mod tests {
         let timeline = model.timeline().expect("归属缺失不得整份失败");
         assert_eq!(timeline.clips.len(), 2);
         assert!(
-            model.session.ready.load(Ordering::Acquire),
+            model.session.model_settled.load(Ordering::Acquire),
             "成功映射必须经 `prepare_renderers` 把 `ready` 置真"
         );
     }

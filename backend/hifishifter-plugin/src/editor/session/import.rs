@@ -234,7 +234,7 @@ impl EditorSession {
         // 现在：会话中保留已有时间线，等 `endEditing` 自己收敛；只有**不在会话中**
         // 却拿不到输入，才是真正的宿主冲突。从未加载过时仍必须继续往下走，
         // 否则界面永远空白。
-        if !force && !document.ready.load(Ordering::Acquire) {
+        if !force && !document.model_settled.load(Ordering::Acquire) {
             if document.editing_session.load(Ordering::Acquire) {
                 if self.loaded.lock_or_recover().initialized {
                     return Ok(());

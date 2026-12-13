@@ -560,8 +560,11 @@ impl ExtensionOwner {
             },
         );
         if duplicate {
+            // 【Debug + 限流，不是 Info】它一次撤销会命中**每一个**实例（现场 51 次）。
+            // Info 是会话叙事（一双手数得过来），这个频率属于高频跟踪：默认级别下
+            // 不该出现，需要它时把日志级别调到 High 复现一次即可。
             hifishifter_kernel::log_limiter::emit_limited_key(
-                log::Level::Info,
+                log::Level::Debug,
                 "ara.restore.duplicate",
                 format_args!(
                     "[param] persisted state unchanged since the last merge; not replaying it"
@@ -744,8 +747,9 @@ impl ExtensionOwner {
                 *self.pending_restore.lock_or_recover() = None;
                 self.reset_restore_budget();
                 self.note_restore_applied();
+                // 【同上：Debug + 限流】见 `restore_state` 里同一条读数的说明。
                 hifishifter_kernel::log_limiter::emit_limited_key(
-                    log::Level::Info,
+                    log::Level::Debug,
                     "ara.restore.duplicate",
                     format_args!(
                         "[param] the payload is already merged; consumed without a replay"
@@ -869,7 +873,7 @@ impl ExtensionOwner {
         let Some(saved) = pending.as_ref() else {
             return Ok(());
         };
-        if !document.ready.load(Ordering::Acquire) {
+        if !document.model_settled.load(Ordering::Acquire) {
             self.note_restore_waiting("document-not-ready");
             return Ok(());
         }
@@ -957,7 +961,7 @@ impl ExtensionOwner {
                 }
             }
             let _transaction = document.transaction.lock_or_recover();
-            if !document.ready.load(Ordering::Acquire) {
+            if !document.model_settled.load(Ordering::Acquire) {
                 log::warn!(
                     "[ara] save requested before the host graph is ready; using the last good \
                      snapshot"

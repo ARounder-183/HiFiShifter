@@ -9,7 +9,7 @@ impl ExtensionOwner {
         edits: &crate::state_channel::EditState,
         edited: bool,
     ) -> Result<(Vec<u64>, super::input::RenderInput), String> {
-        if !document.ready.load(Ordering::Acquire) {
+        if !document.model_settled.load(Ordering::Acquire) {
             return Err(format!(
                 "{}; {}",
                 crate::editor::errors::HOST_PCM_UNAVAILABLE,

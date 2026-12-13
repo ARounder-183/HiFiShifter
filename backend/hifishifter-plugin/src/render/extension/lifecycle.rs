@@ -318,7 +318,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
         let owner = Arc::new(ExtensionOwner::default());
         owner
             .bind_to_document(

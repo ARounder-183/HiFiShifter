@@ -1418,7 +1418,7 @@ mod tests {
             .lock_or_recover()
             .insert(7, Default::default());
         document
-            .ready
+            .model_settled
             .store(true, std::sync::atomic::Ordering::Release);
         (document, item_id)
     }

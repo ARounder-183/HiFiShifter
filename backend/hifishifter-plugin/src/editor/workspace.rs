@@ -4072,7 +4072,7 @@ mod tests {
             owners.push(owner);
             interfaces.push(raw);
         }
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
         (model, owners, identities, interfaces)
     }
     /// 同名/同源不能被合成一条轨，多个renderer也不能把同一个区域重复显示。

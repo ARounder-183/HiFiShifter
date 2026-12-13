@@ -1132,7 +1132,22 @@ pub struct DocumentSession {
     /// 而"读一次工作区"不应改变一个待提交编辑所依赖的指纹（并发的 automatic apply
     /// 会因此判成 workspace changed）。
     resynced_geometry: AtomicU64,
-    pub ready: AtomicBool,
+    /// **模型是否已收口**（与"输入能不能读"无关）。
+    ///
+    /// 【为什么必须与输入可用性分开】它此前同时回答三件事：模型收口、输入可用、
+    /// 能不能渲染。而 `revoke_snapshots`（一次**临时**的 PCM 授权收回）也把它按回
+    /// `false`，于是已经跑了几百毫秒的渲染作业在出口读到"未就绪"，对外报
+    /// `Conflict: host model changed`（code 17）—— 成品被判成冲突、快照不发布，
+    /// 波形与声音一起消失。现场 E6 就是它：一次与本次作业无关的临时事件。
+    ///
+    /// 【写者只有三个，且都在这份文件里】`prepare_renderers` 置真、
+    /// `clear_renderers_locked` 置假、`mark_model_unsettled` 置假（首次映射就失败，
+    /// 手里连一份可用时间线都没有）。第三个不是输入问题，是"模型根本没长成"。
+    ///
+    /// 【读者问的是什么】"能不能按现在这份模型重排并发布"。`input_verdict()`
+    /// （`AwaitingSamples / AwaitingRegions / Ready / Degraded`）回答另一半，两者
+    /// 互不冒充。
+    pub model_settled: AtomicBool,
     /// 宿主是否至少给过一个源样本访问授权。
     ///
     /// 【用途】把"宿主还没交付 region"与"region 有了、但样本访问还没开"分开显示；
@@ -2542,6 +2557,46 @@ pub(crate) struct RenderTicket {
     pub epoch: u64,
 }
 
+/// 渲染作业出口的判据：这份**已经算完**的成品还能不能发布。
+///
+/// 【为什么不是“再问一次 `model_settled`”】见 `apply_workspace_edits_with_progress`
+/// 出口处的说明：那个布尔可能被一次与本次作业**无关**的临时事件按下（宿主临时收回
+/// PCM 授权 1.4 秒），于是一份算完的成品被判成冲突、快照不发布、波形与声音一起消失。
+/// 而作业真正要回答的问题是“我算出来的这份东西，还对应我读到的那一个版本吗”——
+/// 那正是票据的语义，且它比任何一个布尔都精确。
+///
+/// 【为什么 `model` 单独成一档】只有模型分量变化才说明宿主在作业**期间**把模型带到了
+/// 新代次：那是唯一一处“换一份基线也不一定收敛”的失败，值得报给用户（code 17）。
+/// `edit` / `epoch` 变化只是“这一版作废”，重排一次就好。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExitVerdict {
+    /// 票据没变：可以发布。
+    Keep,
+    /// 被更新的一轮取代（或文档已经关了）：静默重排，不报错。
+    Superseded,
+    /// 模型在作业期间真的换了：报 code 17，并带上三个前后值。
+    ModelConflict,
+}
+
+/// 出口判据的唯一实现（纯函数：三个输入都来自调用点，不读任何共享状态）。
+pub(crate) fn exit_verdict(
+    alive: bool,
+    current: bool,
+    before: RenderTicket,
+    after: RenderTicket,
+) -> ExitVerdict {
+    if !alive || !current {
+        return ExitVerdict::Superseded;
+    }
+    if before == after {
+        return ExitVerdict::Keep;
+    }
+    if before.model != after.model {
+        return ExitVerdict::ModelConflict;
+    }
+    ExitVerdict::Superseded
+}
+
 impl DocumentSession {
     /// 取一次事务，**拿不到就返回 `None`**（从不等待）。
     pub(crate) fn try_transaction(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
@@ -2663,7 +2718,7 @@ impl DocumentSession {
         if let Some(editor) = self.existing_editor_session() {
             editor.wake_for_source();
         }
-        if self.ready.load(Ordering::Acquire) {
+        if self.model_settled.load(Ordering::Acquire) {
             self.notify_render_input_changed(RenderDirtyReason::SourcePublished);
         }
     }
@@ -3264,7 +3319,7 @@ impl DocumentSession {
         // 失败"，有些宿主会据此跳过这份工程状态。图未就绪（加载中的自动保存、关闭时
         // 保存）不是"没有编辑可存"，而是"这次还没合并完"；返回最后一份成功快照
         // 永远好过让宿主丢掉整块状态。
-        if !self.ready.load(Ordering::Acquire) {
+        if !self.model_settled.load(Ordering::Acquire) {
             if let Some(cached) = self.archive_cache.lock_or_recover().clone() {
                 log::warn!(
                     "[ara] archive store uses the last good snapshot ({} byte(s)); the host \
@@ -4491,11 +4546,14 @@ impl DocumentSession {
     ) -> Result<ApplyOutcome, String> {
         let (ticket, inputs) = {
             let _transaction = self.transaction.lock_or_recover();
-            if !self.is_alive() || !self.ready.load(Ordering::Acquire) {
-                return Err(format!(
-                    "{} model changed during automatic apply",
-                    crate::editor::errors::CONFLICT_PREFIX
-                ));
+            // 【入口：模型没收口 ⇒ 这一轮根本没开始算】
+            //
+            // 【为什么它必须是"被取代"而不是 code 17】冲突的语义是"算完了，但世界在
+            // 这期间变了，这份成品作废"；而入口未收口时我们连一份可用的宿主图都没有，
+            // 正确的回答是"稍后重排一次"。把它报成冲突的下游是：状态栏闪一条错误、
+            // 重放预算被消耗、8 次之后编辑侧退避到 5 秒 —— 用户看到的是"操作没反应"。
+            if !self.is_alive() || !self.model_settled.load(Ordering::Acquire) {
+                return Err("automatic apply superseded".into());
             }
             // 【入口自取】这一刻之后发生的变化才叫"并发"；之前的变化（例如用户刚画完
             // 那一笔）是这次渲染的**输入**，不是冲突。
@@ -4565,15 +4623,51 @@ impl DocumentSession {
             }
         }
         let _transaction = self.transaction.lock_or_recover();
-        // 复核只看"这份已算好的东西还能不能用"：活着、仍就绪，且票据没有变。
-        if !self.is_alive() || !self.ready.load(Ordering::Acquire) {
-            return Err(format!(
-                "{} model changed during automatic apply",
-                crate::editor::errors::CONFLICT_PREFIX
-            ));
-        }
-        if !current() || self.render_ticket_locked() != ticket {
-            return Err("automatic apply superseded".into());
+        // 【复核只认票据】它回答的是作业真正要问的那一个问题：「我算出来的这份东西，
+        // 还对应我读到的那一个版本吗」。票据已经含 `edit / model / epoch` 三个分量，
+        // 比任何一个布尔都精确。
+        //
+        // 【为什么出口不能再问 `model_settled`】它的假值可能来自一次与本次作业**无关**
+        // 的临时事件：宿主在作业中途临时收回 PCM 授权 1.4 秒（现场 E6），
+        // `revoke_snapshots` 就把渲染许可按了下去。旧实现在这里读到"未就绪"，于是一份
+        // 已经算完的成品被报成 `Conflict: host model changed`（code 17）：快照不发布，
+        // 波形与声音一起消失。那次收回只推进了 `epoch`，而 `epoch` 变了的正确语义是
+        // "这一版作废、重排一次"，不是"宿主模型变了、报错"。
+        let after = self.render_ticket_locked();
+        match exit_verdict(self.is_alive(), current(), ticket, after) {
+            ExitVerdict::Keep => {}
+            ExitVerdict::ModelConflict => {
+                // 【code 17 收窄成“真冲突”：模型真的换了】只有 `model` 分量变化才说明
+                // 宿主在作业**期间**把模型带到了新代次 —— 那是唯一一处“换一份基线也
+                // 不一定收敛”的失败，值得让用户看见。
+                //
+                // 【为什么日志要带三个前后值】下一次现场就能直接回答“是谁动了模型”：
+                // 一次编辑（`edit` 动了）、一次快照作废（`epoch` 动了），还是模型本身
+                // （`model` 动了）。旧读数只有一个“未就绪”，三种原因在日志里长得一样。
+                return Err(format!(
+                    "{} model changed during automatic apply: model was {}→{}, edit {}→{}, \
+                     epoch {}→{}",
+                    crate::editor::errors::CONFLICT_PREFIX,
+                    ticket.model,
+                    after.model,
+                    ticket.edit,
+                    after.edit,
+                    ticket.epoch,
+                    after.epoch
+                ));
+            }
+            ExitVerdict::Superseded => {
+                // 其余一律“被更新的一轮取代”：静默重排，不报错。
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Debug,
+                    "render.round.superseded",
+                    format_args!(
+                        "[render] round skipped: superseded (model {}→{}, edit {}→{}, epoch {}→{})",
+                        ticket.model, after.model, ticket.edit, after.edit, ticket.epoch, after.epoch
+                    ),
+                );
+                return Err("automatic apply superseded".into());
+            }
         }
         for (owner, _assignment, keys, snapshots) in &prepared {
             if owner.is_closed() || owner.assigned_regions().map_err(|e| e.to_string())? != *keys {
@@ -5655,7 +5749,7 @@ impl DocumentSession {
         document_data: bool,
     ) -> Result<Vec<u8>, String> {
         let _transaction = self.transaction.lock_or_recover();
-        if !self.ready.load(Ordering::Acquire) {
+        if !self.model_settled.load(Ordering::Acquire) {
             // 部分存档没有"最后一份同筛选快照"可复用；返回完整缓存是安全的超集，
             // 宿主恢复时会按文档状态合入。没有缓存才返回空载荷（而不是失败）。
             if let Some(cached) = self.archive_cache.lock_or_recover().clone() {
@@ -5953,7 +6047,7 @@ impl DocumentSession {
         }
         self.render_epoch.fetch_add(1, Ordering::AcqRel);
         self.playback.lock_or_recover().take();
-        self.ready.store(false, Ordering::Release);
+        self.model_settled.store(false, Ordering::Release);
         // 【T1】文档关闭也是"渲染许可失效"的一种。对这份文档本身已无意义，
         // 但让三个置假点语义一致是显式不变量，避免后来者只改其中两个。
         self.note_content_change();
@@ -6070,6 +6164,22 @@ impl DocumentSession {
         });
     }
 
+    /// 模型**没有**收口：宿主交来的图连一份可用的时间线都映射不出来。
+    ///
+    /// 【为什么这是第三个写者，而且它合法】另外两个写者说的是“收口完成”与“内容变了”；
+    /// 这一条说的是“模型根本没长成”。它发生在 `end_editing` 的映射失败分支，且只在
+    /// **从未成功发布过时间线**时调用 —— 那时手里没有任何东西可渲染，“能不能重排并
+    /// 发布”的答案确实是否。把它硬塞进 `clear_renderers_locked` 会顺手推进
+    /// `revision` / `render_epoch` 并广播“宿主刚改过内容”，那会把一次失败的映射伪装成
+    /// 一次正常的内容变化。
+    ///
+    /// 【为什么不能就地 `store(false)`】`model_settled` 的写者必须可枚举：多出第四个
+    /// 就地写入，就等于多出第四种“什么算收口”的定义。`scripts/checks/check-ready-writers.py`
+    /// 因此只认这三个名字。
+    pub(crate) fn mark_model_unsettled(&self) {
+        self.model_settled.store(false, Ordering::Release);
+    }
+
     /// 模型线程刷新所有仍存活 renderer，任何 source/geometry/访问变化都触发重新准备。
     pub fn prepare_renderers(&self) {
         let _startup_span = crate::startup::Span::new("ara.prepare_renderers", self.id, 0);
@@ -6085,7 +6195,7 @@ impl DocumentSession {
         // 都失败一次 —— 而失败的下游是"快照停在上一版"，比静音更难排查。
         // 判据的真正消费者是**呈现**：`ensure_loaded` 据此区分"等音频"与"真冲突"，
         // `decorate_host_audio` 据此给出可行动的分类（见 `input_verdict` 的读者）。
-        self.ready.store(true, Ordering::Release);
+        self.model_settled.store(true, Ordering::Release);
         let owners = self
             .renderers
             .lock_or_recover()
@@ -6459,7 +6569,7 @@ impl DocumentSession {
         // 【为什么要退避】它在工作区快照（33–400 ms 一次）上被重试。没有退避就会在
         // "宿主图还没长成"的几秒里每帧跑一次 rebind（那是 O(曲线) 的工作）。
         const RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
-        if !self.ready.load(Ordering::Acquire) {
+        if !self.model_settled.load(Ordering::Acquire) {
             return Ok(false);
         }
         if self.pending_archive_restore.lock_or_recover().is_none() {
@@ -6848,11 +6958,11 @@ impl DocumentSession {
             .map(|owner| owner.seam_summary())
             .unwrap_or_else(|| "seam=none".to_owned());
         format!(
-            "doc={} {} ready={} editing={:?} dirty={:?} sequences={} renderers={} \
+            "doc={} {} settled={} editing={:?} dirty={:?} sequences={} renderers={} \
              ui_tracks={} region_items={} {} {}",
             self.id,
             readiness.map_or_else(|| "verdict=unknown".to_owned(), |r| r.summary()),
-            self.ready.load(Ordering::Acquire),
+            self.model_settled.load(Ordering::Acquire),
             editing,
             self.model_dirty_elapsed()
                 .map(|elapsed| elapsed.as_millis()),
@@ -7089,7 +7199,7 @@ clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved
     fn clear_renderers_locked(&self) {
         self.revision.fetch_add(1, Ordering::AcqRel);
         self.render_epoch.fetch_add(1, Ordering::AcqRel);
-        self.ready.store(false, Ordering::Release);
+        self.model_settled.store(false, Ordering::Release);
         // 记下"宿主刚刚改过内容"：`ensure_loaded` 据此把紧随其后的未就绪窗口
         // 当成"等宿主收口"而不是"宿主冲突"（见字段说明）。
         self.note_content_change();
@@ -7295,7 +7405,19 @@ clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved
 
     fn revoke_snapshots(&self) {
         self.render_epoch.fetch_add(1, Ordering::AcqRel);
-        self.ready.store(false, Ordering::Release);
+        // 【这里**不**动 `model_settled`】收回 PCM 是**输入**问题，不是模型问题。
+        //
+        // 【为什么这条必须显式写下来】旧实现在这里把 `ready` 按回 `false`，于是
+        // `apply_workspace_edits_with_progress` 的**出口**读到"未就绪"，把一份已经
+        // 算完的成品判成 `Conflict: host model changed`（code 17）：快照不发布，波形与
+        // 声音一起消失，重试 8 次后编辑侧退避到 5 秒，此后每 5 秒重来一次。现场 E6 的
+        // 那 1.4 秒正是它 —— 一次与本次作业无关的临时事件。
+        //
+        // 【那"这一版还能不能复用"由谁回答】票据：`render_ticket_locked()` 里的
+        // `edit / model / epoch`。上面那一行已经推进了 `epoch`，出口的票据比较因此
+        // 自然会作废这份成品 —— 这是**正确的**作废，而且它说的是"我算的东西过期了"，
+        // 不是"宿主模型变了"。两者对用户的意义完全不同：前者重排一次就好，后者要报错。
+        //
         // 【T1】这里同样是一次"宿主侧变化"（源权限撤销 / 源内容变了），必须与
         // `clear_renderers()` 一样留下观察时刻。漏掉它会让 `ensure_loaded` 把
         // `refresh_source_pcm` 造成的未就绪窗口判成真实冲突。
@@ -7677,6 +7799,78 @@ mod presentation_revision_tests {
     }
 }
 
+#[cfg(test)]
+mod model_settled_tests {
+    use super::*;
+
+    fn ticket(edit: u64, model: u64, epoch: u64) -> RenderTicket {
+        RenderTicket { edit, model, epoch }
+    }
+
+    /// **回归：临时收回 PCM 不是“模型没收口”。**
+    ///
+    /// 【为什么这条是用户报障的原形】宿主在一次渲染作业中途临时收回 PCM 授权 1.4 秒
+    /// （现场 E6）。旧实现在 `revoke_snapshots` 里把 `ready` 按回 `false`，于是作业
+    /// **出口**读到“未就绪”，把一份已经算完的成品报成 `Conflict: host model changed`
+    /// （code 17）：快照不发布，波形与声音一起消失；重试 8 次后编辑侧退避到 5 秒。
+    ///
+    /// 正确的分工：收回输入只推进 `render_epoch`（成品作废，重排一次），
+    /// `model_settled` 只由“模型收口”改变。
+    #[test]
+    fn revoking_pcm_keeps_the_model_settled_flag() {
+        let document = DocumentSession::new(50_201);
+        document.model_settled.store(true, Ordering::Release);
+        let epoch = document.render_epoch.load(Ordering::Acquire);
+        document.revoke_renderers();
+        assert!(
+            document.model_settled.load(Ordering::Acquire),
+            "收回 PCM 是输入问题，不是模型问题：模型仍然是收口的"
+        );
+        assert!(
+            document.render_epoch.load(Ordering::Acquire) > epoch,
+            "但成品必须作废：代次前进，出口的票据比较因此自然拒绝它"
+        );
+        document.close();
+    }
+
+    /// **回归：出口只认票据。**
+    ///
+    /// 【为什么必须钉住】出口判据一旦重新去问 `model_settled`，一次与本次作业无关的
+    /// 临时输入事件就会把成品判成冲突 —— 这正是 `revoking_pcm_keeps_the_model_settled_flag`
+    /// 那条的另一半：光让那个布尔保持真不够，出口还必须**根本不看它**。
+    #[test]
+    fn the_exit_check_only_looks_at_the_ticket() {
+        let before = ticket(107, 4, 166);
+        assert_eq!(exit_verdict(true, true, before, before), ExitVerdict::Keep);
+        // 一次编辑 ⇒ 这一版作废，重排一次就好。
+        assert_eq!(
+            exit_verdict(true, true, before, ticket(109, 4, 166)),
+            ExitVerdict::Superseded,
+            "edit 变了只是作废，不是冲突"
+        );
+        // 一次输入收回 ⇒ 同上（`revoke_snapshots` 只推进 epoch）。
+        assert_eq!(
+            exit_verdict(true, true, before, ticket(107, 4, 312)),
+            ExitVerdict::Superseded,
+            "epoch 变了只是作废，不是冲突"
+        );
+        // 宿主在作业期间真的换了模型 ⇒ 这才是 code 17。
+        assert_eq!(
+            exit_verdict(true, true, before, ticket(107, 5, 166)),
+            ExitVerdict::ModelConflict,
+            "模型真的换了才报冲突"
+        );
+        // 文档关了 / 调用方取消 ⇒ 静默。
+        assert_eq!(
+            exit_verdict(false, true, before, before),
+            ExitVerdict::Superseded
+        );
+        assert_eq!(
+            exit_verdict(true, false, before, before),
+            ExitVerdict::Superseded
+        );
+    }
+}
 // 测试专用：本轮合入**真正重合成过**的根。
 //
 // 【为什么需要它】收窄作用域在数据上**不可见**：作用域外的根，其权威与基线都没被这次
