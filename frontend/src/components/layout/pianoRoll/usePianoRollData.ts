@@ -25,6 +25,7 @@ import { markStage } from "../../../services/mainThreadBeacon";
 import { framesToTime } from "./utils";
 import { frontendLog, getFrontendLogPolicy } from "../../../services/frontendLog";
 import { pianoRollViewportBus } from "./pianoRollViewportBus";
+import { createParamLoadingIndicator, type ParamLoadingIndicator } from "./paramLoadingIndicator";
 /** 取数重复检测的窗口与阈值。 */
 const FETCH_REPEAT_WINDOW_MS = 1_000;
 const FETCH_REPEAT_LIMIT = 5;
@@ -70,15 +71,6 @@ const pianoRollDebug = createDebugLogger("pianoRoll");
 const paramWindowJitter = createParamWindowJitterReporter({
     emit: (event) => frontendLog("debug", "ui.paramWindow.jitter", event),
 });
-
-/**
- * 「参数曲线取数中」提示的静默窗口（毫秒）。
- *
- * 取数由水平缩放 / 滚动 / 编辑提交驱动，IPC 往返通常 1~5 ms。短于此窗口的取数
- * 完全不让状态栏闪烁 —— 那是正常交互的一部分，不是用户需要知道的"加载"。
- * 只有真慢到会被察觉的取数才点亮提示。
- */
-const LOADING_INDICATOR_DELAY_MS = 150;
 
 export function usePianoRollData(args: {
     editParam: ParamName;
@@ -168,58 +160,27 @@ export function usePianoRollData(args: {
     /**
      * 参数曲线取数中（供状态栏提示）。
      *
-     * ★ 刻意**不**直接由计数器派生。取数极其频繁（水平缩放、滚动、每一笔编辑提交
-     * 都会触发），而 IPC 往返通常只有 1~5 ms —— 若每次取数都翻转一次这个状态，
-     * 用户看到的就是"任何操作都闪一下加载中"，且每次翻转都会惊动订阅者。
+     * ★ 刻意**不**直接由计数器派生。取数的三条规则 —— 显示延迟、熄灭延迟、在途
+     * 计数 —— 全部住在 [`createParamLoadingIndicator`] 里，那里有逐拍断言（一次
+     * 手势里的一串取数只允许点亮一次；5 ms 的快速取数一次都不许点亮）。
      *
-     * 因此改为**延迟显示**：取数开始后静默 `LOADING_INDICATOR_DELAY_MS`，窗口内完成
-     * 则连一次 setState 都不发生（见 `isLoadingRef` 的等值短路）；只有真的慢到用户
-     * 会察觉的取数才点亮。这才是进度提示该有的语义。
+     * 这里只做一件事：把它的 `onChange` 接到一次 `setState` 上。等值短路在那边，
+     * 因此"快速取数"连一次 setState 都不会发生，订阅者也不会被惊动。
      */
     const [isLoading, setIsLoading] = useState(false);
-    /** 在途取数计数。只是"要不要显示"的判定依据，不该触发渲染，故用 ref。 */
-    const loadingCountRef = useRef(0);
-    /** 延迟显示定时器。 */
-    const loadingDelayRef = useRef<number | null>(null);
-    /** `isLoading` 的镜像，用于等值短路 —— 让"快速取数"真正做到零 setState。 */
-    const isLoadingRef = useRef(false);
-
-    function applyLoadingState(next: boolean) {
-        if (isLoadingRef.current === next) return;
-        isLoadingRef.current = next;
-        setIsLoading(next);
+    const loadingIndicatorRef = useRef<ParamLoadingIndicator | null>(null);
+    if (loadingIndicatorRef.current === null) {
+        loadingIndicatorRef.current = createParamLoadingIndicator({
+            setTimer: (callback, ms) => window.setTimeout(callback, ms),
+            clearTimer: (handle) => window.clearTimeout(handle),
+            onChange: setIsLoading,
+        });
     }
+    const beginLoading = () => loadingIndicatorRef.current?.begin();
+    const endLoading = () => loadingIndicatorRef.current?.end();
 
-    function beginLoading() {
-        loadingCountRef.current += 1;
-        if (loadingCountRef.current !== 1 || loadingDelayRef.current != null) return;
-        loadingDelayRef.current = window.setTimeout(() => {
-            loadingDelayRef.current = null;
-            // 到点时若已无在途取数，说明是"刚清零又被取消"的竞态，不点亮。
-            if (loadingCountRef.current > 0) applyLoadingState(true);
-        }, LOADING_INDICATOR_DELAY_MS);
-    }
-
-    function endLoading() {
-        loadingCountRef.current = Math.max(0, loadingCountRef.current - 1);
-        if (loadingCountRef.current > 0) return;
-        if (loadingDelayRef.current != null) {
-            window.clearTimeout(loadingDelayRef.current);
-            loadingDelayRef.current = null;
-        }
-        applyLoadingState(false);
-    }
-
-    // 卸载时清掉悬挂的延迟定时器（否则会在已卸载组件上 setState）。
-    useEffect(
-        () => () => {
-            if (loadingDelayRef.current != null) {
-                window.clearTimeout(loadingDelayRef.current);
-                loadingDelayRef.current = null;
-            }
-        },
-        [],
-    );
+    // 卸载时取消悬挂的定时器（否则会在已卸载组件上 setState）。
+    useEffect(() => () => loadingIndicatorRef.current?.dispose(), []);
 
     const fpRetryRef = useRef<Set<string>>(new Set());
 
