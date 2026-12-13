@@ -240,6 +240,19 @@ Invoke-Gate 'Display cache eviction gate' { python scripts/checks/check-display-
 # 53 个实例各推一次 ⇒ 编辑器每秒数次整份重装（现场 6 分钟 2031 次 projection epoch、
 # 下行 306 KB/s，而没有人操作工程）。文档级代次只能由文档级事实推进。
 Invoke-Gate 'Document scoped revisions gate' { python scripts/checks/check-document-scoped-revisions.py }
+# 绑定求解此前对每个实例各发一次 ui_scope（枚举整棵轨道树）：REAPER 上 52 个 item、
+# 53 个实例的一次结构变化就是约 2756 次宿主调用，全在宿主线程上。绑定一旦成立就只剩
+# **验证**（item 还在清单里、还包含这条 region），而求解应当拿文档已发布的清单匹配。
+# 调换这两步的先后不改变任何答案，只改变我们问宿主的次数 —— 所以只能是闸。
+Invoke-Gate 'Binding verify-first gate' { python scripts/checks/check-binding-verify-first.py }
+# endEditing 里的第二次 rebuild_timeline_locked 拿到的是逐字节相同的两份输入（清单刷新
+# 早已不在那条路径上），却照样把整份时间线再拼一遍：O(item × region) 的纯 CPU，跑在
+# 宿主主线程上，而用户什么都没做。早退条件只用既有的两个事实，删掉它编译通过、答案不变。
+Invoke-Gate 'Assembly early-out gate' { python scripts/checks/check-assembly-early-out.py }
+# 原线的三态（Absent / Ready / Stale）后端早就有了，但载荷此前只有 analysis_pending
+# 一个布尔：前端于是又压回"有/没有"两种画法，Stale 被画成"线是新的"。三态必须一路到
+# 绘制侧，且两条渲染路径必须共用同一份判据（否则它们会各自漂移）。
+Invoke-Gate 'Orig-state payload gate' { python scripts/checks/check-orig-state-payload.py }
 
 # ARA 回调（beginEditing / create|update|destroyPlaybackRegion / endEditing）跑在宿主
 # 主线程上：宿主在这个线程上画窗口、泵消息、响应点击。回调里顺手做一次 O(n) 枚举 /
