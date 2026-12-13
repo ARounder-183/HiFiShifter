@@ -4755,7 +4755,11 @@ impl DocumentSession {
     pub(crate) fn reconcile_parameter_geometry(
         &self,
     ) -> Result<hifishifter_kernel::editor::param_geometry::TransformReport, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        // 【宿主线程上不阻塞】见 `host_query_transaction`。拿不到就报"这一轮没做"
+        // （调用方 `refresh_ui_geometry` 会原样重试同一份 delta）。
+        let Some(_transaction) = self.host_query_transaction() else {
+            return Err("the document transaction is held by another thread".into());
+        };
         let host = self.workspace_timeline_locked()?;
         let frame = self
             .geometry_frame(&host, false)

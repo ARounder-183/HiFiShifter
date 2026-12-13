@@ -877,7 +877,23 @@ impl ModelHandle {
         }
         let fingerprint = self.remap_fingerprint();
         let session = self.session.clone();
-        let transaction = session.transaction.lock_or_recover();
+        // 【宿主线程上不阻塞】见 `host_query_transaction`：`document.transaction` 的持有者
+        // 是编辑器 actor，而 actor 在持锁期间会向 WebView 投递、并可能等待宿主线程。
+        // 宿主线程在这里 `lock()` 就是一条 ABBA —— 现场形状是"进程安静地冻住、日志里
+        // 一个字都没有"（慢锁探针只在**取到锁之后**才记账）。
+        //
+        // 拿不到就整轮跳过：`model_dirty` 保持为真，下一次回调（`flush_pending_model_updates`
+        // 或下一个 `endEditing`）会重跑同一份模型。
+        let Some(transaction) = session.host_query_transaction() else {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "lock.skipped.remap",
+                format_args!(
+                    "[lock] skipped document.transaction for the model remap on the host thread; the model stays dirty"
+                ),
+            );
+            return;
+        };
         let mut document = self.document.clone();
         document.playback_regions = document
             .playback_regions
@@ -1049,7 +1065,10 @@ impl ModelHandle {
                 self.session
                     .note_structure_change(crate::render::document::StructureChange::EditSession);
                 stage.lap("structure-note");
-                let transaction = session.transaction.lock_or_recover();
+                let Some(transaction) = session.host_query_transaction() else {
+                    // 清单已经落地、模型仍脏 —— 下一次回调会重跑这一整段。
+                    return;
+                };
                 stage.lap("wait-transaction");
                 // 清单回来了 ⇒ 装配输入 B 变了 ⇒ 再装配一次。**这是 clip 变成 item 形态的
                 // 那一刻**：一个循环延伸的 item 在这里从"N 条每节一条的 region clip"
