@@ -30,6 +30,65 @@ export function shouldClearParamRefresh(scopeChanged: boolean): boolean {
 export const FORCED_PARAM_REFRESH_MIN_INTERVAL_MS = 120;
 
 /**
+ * 参数窗口键的格式代次。
+ *
+ * 【为什么必须是一个有名字的常量】键既是**缓存身份**（`paramCoversVisible`）又是
+ * **回包仲裁身份**（`shouldAcceptParamPayload`）。两处必须认同一个格式，否则"窗口
+ * 一样但版本不同"会被当成"同一个窗口"——那正是症状一。
+ *
+ * v2 → v3：键尾追加**参数版本**（`params_revision`）。
+ */
+export const PARAM_WINDOW_KEY_VERSION = "v3";
+
+/**
+ * 参数窗口的**身份**：`窗口 + 参数版本`。
+ *
+ * 【为什么版本必须进身份】原线（`orig`）是按**当前 clip 布局**组装出来的，所以
+ * "窗口逐字相同"不等于"数组还是对的"：拉伸一个 item 之后窗口一点没变，原线却
+ * 整条变了。旧键只有窗口 ⇒ `paramCoversVisible` 为真 ⇒ 不取数 ⇒ 虚线停在旧数组上，
+ * 直到用户再画一笔（那笔会推进参数版本）才"突然"恢复。
+ *
+ * 它同时收窄了 `shouldAcceptParamPayload` 的"同窗口空回包"分支：版本变了 ⇒ 键变了
+ * ⇒ 空回包是**权威**（清空并标"待组装"），而不是"暂时还没算完"。
+ */
+export function paramWindowKey(args: {
+    readonly trackId: string;
+    readonly param: string;
+    readonly startFrame: number;
+    readonly frameCount: number;
+    readonly stride: number;
+    readonly paramsEpoch: number;
+}): string {
+    return [
+        PARAM_WINDOW_KEY_VERSION,
+        args.trackId,
+        args.param,
+        args.startFrame,
+        args.frameCount,
+        args.stride,
+        args.paramsEpoch,
+    ].join("|");
+}
+
+/** 某个 `轨道|参数` 的键前缀（判"这份视图还是不是同一轨同一参数"）。 */
+export function paramWindowScope(trackId: string, param: string): string {
+    return `${PARAM_WINDOW_KEY_VERSION}|${trackId}|${param}|`;
+}
+
+/**
+ * 视图键里的参数版本；`null` = 这个键不是本代格式（旧缓存 / 合成载荷）。
+ *
+ * 【为什么读最后一格】版本是键的**尾**字段，于是"取版本"与"比身份"用的是同一份
+ * 字符串，不需要第二份结构去描述窗口。
+ */
+export function paramWindowEpoch(key: string): number | null {
+    if (!key.startsWith(`${PARAM_WINDOW_KEY_VERSION}|`)) return null;
+    const tail = key.slice(key.lastIndexOf("|") + 1);
+    const epoch = Number(tail);
+    return Number.isFinite(epoch) ? epoch : null;
+}
+
+/**
  * 这一次强制刷新是否可以**立刻**发出（否则应合并成一次尾随刷新）。
  *
  * @param args.nowMs 当前时刻（`Date.now()`）。

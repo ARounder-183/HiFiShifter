@@ -38,6 +38,15 @@ export type ParamViewSegment = {
     startFrame: number;
     stride: number;
     referenceKind: ParamReferenceKind;
+    /// **这份原线是不是当前布局的那一份。**
+    ///
+    /// 【为什么它必须进数据模型】后端把"原线是按哪一份 clip 布局组装的"记在
+    /// `analysis_pending` 里：`true` = 手上这条来自上一份布局（重组装还没跑完）。
+    /// 少了这一格，界面无法区分"线是旧的"与"线是新的" —— 而这两种情形画出来
+    /// **一模一样**，用户只能靠"再画一笔试试"来判断，这正是症状一的下一次现场。
+    ///
+    /// 【为什么是可选】旧后端 / 合成载荷不带它；缺省按"不是待组装"画（保持现状）。
+    analysisPending?: boolean;
     orig: number[];
     edit: number[];
     /** 显式编辑位图；true = 该帧有用户编辑，false = 取当前基线。 */

@@ -4,6 +4,9 @@ import type { ParamAuthoritySnapshot } from "./paramBlockTransaction";
 import { createDebugLogger } from "../../../utils/debugLog";
 import {
     FORCED_PARAM_REFRESH_MIN_INTERVAL_MS,
+    paramWindowEpoch,
+    paramWindowKey,
+    paramWindowScope,
     shouldAcceptParamPayload,
     shouldClearParamRefresh,
     shouldIssueParamRequest,
@@ -578,7 +581,11 @@ export function usePianoRollData(args: {
             const pv = paramViewRef.current;
             if (!pv) return false;
             // Check version to invalidate old cache with wrong coordinate calculations
-            if (!pv.key.startsWith(`v2|${trackId}|${editParam}|`)) return false;
+            if (!pv.key.startsWith(paramWindowScope(trackId, editParam))) return false;
+            // 【版本是窗口身份的一部分】键的最后一格是取这份数组时的参数版本。
+            // 版本变了 ⇒ 手上这份描述的已经是旧布局（拉伸 / 移动 / 分析回填），
+            // 即使窗口逐字相同也必须重取 —— 这正是症状一。
+            if (paramWindowEpoch(pv.key) !== paramsEpoch) return false;
             const fp = Math.max(1e-6, pv.framePeriodMs);
             const step = Math.max(1, Math.floor(pv.stride));
             const startSecPv = framesToTime(pv.startFrame, fp);
@@ -604,8 +611,23 @@ export function usePianoRollData(args: {
         const frameCount = mainWindow.requestCount;
         const stride = mainWindow.stride;
         const baseFrameCount = mainWindow.frameCount;
-        // Version 2: Fixed coordinate calculation to use unquantized time
-        const paramKey = `v2|${trackId}|${editParam}|${startFrame}|${frameCount}|${stride}`;
+        // Version 3: the key now carries the **parameter revision** as well.
+        //
+        // 【为什么版本必须进窗口身份】原线（`orig`）是按当前 clip 布局组装出来的，
+        // 所以"窗口逐字相同"不等于"数组还是对的"：拉伸一个 item 之后窗口一点没变，
+        // 原线却整条变了。旧键只有窗口，于是 `paramCoversVisible` 为真、不取数，
+        // 虚线停在旧数组上，直到用户再画一笔（那笔会推进参数版本）才"突然"恢复。
+        //
+        // 它同时收窄了 `shouldAcceptParamPayload` 的"同窗口空回包"分支：版本变了
+        // ⇒ 键变了 ⇒ 空回包是**权威**（清空并标待组装），而不是"暂时还没算完"。
+        const paramKey = paramWindowKey({
+            trackId,
+            param: editParam,
+            startFrame,
+            frameCount,
+            stride,
+            paramsEpoch,
+        });
         paramWindowJitter.note(trackId + "|" + editParam, { startFrame, frameCount, source });
 
         // DEBUG: Log data request parameters（复用函数入口已读取的 debug 开关）
@@ -638,7 +660,14 @@ export function usePianoRollData(args: {
             const secondaryStartFrame = secondaryWindow.startFrame;
             const secondaryFrameCount = secondaryWindow.requestCount;
             const secondaryStride = secondaryWindow.stride;
-            const secondaryParamKey = `v2|${trackId}|${secondaryParam}|${secondaryStartFrame}|${secondaryFrameCount}|${secondaryStride}`;
+            const secondaryParamKey = paramWindowKey({
+                trackId,
+                param: secondaryParam,
+                startFrame: secondaryStartFrame,
+                frameCount: secondaryFrameCount,
+                stride: secondaryStride,
+                paramsEpoch,
+            });
             return {
                 secondaryParam,
                 secondaryFpKey,
@@ -668,7 +697,14 @@ export function usePianoRollData(args: {
                           const referenceStartFrame = referenceWindow.startFrame;
                           const referenceFrameCount = referenceWindow.requestCount;
                           const referenceStride = referenceWindow.stride;
-                          const referenceParamKey = `v2|${referenceTrackId}|pitch|${referenceStartFrame}|${referenceFrameCount}|${referenceStride}`;
+                          const referenceParamKey = paramWindowKey({
+                              trackId: referenceTrackId,
+                              param: "pitch",
+                              startFrame: referenceStartFrame,
+                              frameCount: referenceFrameCount,
+                              stride: referenceStride,
+                              paramsEpoch,
+                          });
                           return {
                               referenceTrackId,
                               referenceFpKey,
@@ -1012,6 +1048,10 @@ export function usePianoRollData(args: {
                         startFrame: receivedStartFrame,
                         stride,
                         referenceKind: payload.reference_kind ?? "source_curve",
+                        // 【这份原线是不是当前布局的那一份】`true` 时它来自上一份
+                        // 布局（组装还没跑完），绘制侧按"待组装"降透明度显示 ——
+                        // 用户因此能一眼分出"线是旧的"与"线是新的"。
+                        analysisPending: payload.analysis_pending === true,
                         orig: (payload.orig ?? []).map((v) => Number(v) || 0),
                         edit: (payload.edit ?? []).map((v) => Number(v) || 0),
                         edited: payload.edited ?? [],
@@ -1193,6 +1233,8 @@ export function usePianoRollData(args: {
                     startFrame: Number(payload.start_frame ?? startFrame) || startFrame,
                     stride,
                     referenceKind: payload.reference_kind ?? "source_curve",
+                    // 见上一条：`true` = 原线来自上一份布局，按"待组装"样式画。
+                    analysisPending: payload.analysis_pending === true,
                     orig: (payload.orig ?? []).map((v) => Number(v) || 0),
                     edit: (payload.edit ?? []).map((v) => Number(v) || 0),
                     edited: payload.edited ?? [],

@@ -713,6 +713,12 @@ export function buildCurveLayers(
         const editValues = pv.edit;
 
         if (pv.orig.length >= 2) {
+            // 【"待组装"必须看得见】`analysisPending` = 这条原线来自上一份 clip
+            // 布局（后端刚拉伸 / 移动过 item，重组装还没跑完）。它与"线是新的"
+            // 画出来一模一样，用户只能靠"再画一笔试试"来判断 —— 所以这里降透明度：
+            // 形状仍然按真实数据画（不是占位），但一眼能看出它还没跟上。
+            const origRgba = parseRgbaColor(normalizeCssColor(colors.origCurve));
+            const origAlpha = pv.analysisPending === true ? origRgba[3] * 0.45 : origRgba[3];
             layers.push({
                 values: pv.orig,
                 param: editParam,
@@ -720,7 +726,7 @@ export function buildCurveLayers(
                 stride: pv.stride,
                 framePeriodMs: pv.framePeriodMs,
                 lineWidthPx: 1.8,
-                rgba: parseRgbaColor(normalizeCssColor(colors.origCurve)),
+                rgba: [origRgba[0], origRgba[1], origRgba[2], origAlpha],
                 dash: toDashTuple(getFixedDashPattern(6, 6)),
                 projection: "curve",
                 valueToY: (v) => project(editParam, v),
