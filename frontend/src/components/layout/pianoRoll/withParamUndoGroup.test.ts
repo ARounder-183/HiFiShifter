@@ -113,13 +113,16 @@ describe("withParamUndoGroup", () => {
         ).rejects.toBe(boom);
     });
 
-    it("begin 抛错（桌面 / 非宿主形态）：业务照常执行，且不去收一个没开的组", async () => {
+    it("begin 抛错（桌面 / 非宿主形态）：业务照常执行，收组照发且是幂等的", async () => {
         mocks.beginUndoGroup.mockImplementation(() => Promise.reject(new Error("no such command")));
 
         const result = await withParamUndoGroup("param_smooth", async () => "written");
 
         expect(result).toBe("written");
-        expect(mocks.endUndoGroup).not.toHaveBeenCalled();
+        // 【为什么仍然发 end】失败的 begin 可能只是"开了一半"（IPC 超时 / 后端开块后
+        // 报错）。不发 end 那块就永久开着，之后所有编辑并进同一个撤销点。后端对
+        // 不存在的手势键什么都不做，所以收组是幂等的。
+        expect(mocks.endUndoGroup).toHaveBeenCalledTimes(1);
         // 只记一次 debug：撤销是增强，缺这条命令不是错误。
         expect(mocks.frontendLog).toHaveBeenCalledTimes(1);
         expect(mocks.frontendLog.mock.calls[0][0]).toBe("debug");
