@@ -1,4 +1,4 @@
-# Static gates: the set of cross-file conventions that compile nothing, touch no network,
+﻿# Static gates: the set of cross-file conventions that compile nothing, touch no network,
 # and finish in tens of seconds.
 #
 # Breaking any one of them raises no error; it only shows up for users as "FFI crashed the
@@ -141,6 +141,12 @@ Invoke-Gate 'Main thread work gate' { python scripts/checks/check-main-thread-wo
 # is what "scrolling is unusable on the phone" looked like in the source.
 Invoke-Gate 'Touch coverage gate' { python scripts/checks/check-touch-coverage.py }
 
+# 参数曲线的每一次逐帧写入都必须落在一次宿主撤销组里。漏掉组不会报错：写库成功、
+# 画面也对，只是宿主的撤销栈里一次拖动变成几十步（Ctrl+Z 要按几十次），或者整批
+# 写入根本不进栈（Ctrl+Z 撤掉的是上一次操作）。两个入口（setParamFrames /
+# restoreParamFrames）散落在多个文件里，人眼很难一直看住。
+Invoke-Gate 'Param undo group coverage gate' { python scripts/checks/check-undo-group-coverage.py }
+
 # REAPER has two gain knobs per clip -- the item D_VOL and the active take D_VOL -- and
 # they sit one word apart in every payload. A bare `gain` names neither: the kernel read
 # it as the take layer while the UI wrote it as the item layer, so a +12 dB knob came
@@ -195,5 +201,12 @@ Invoke-Gate 'vslib architecture gate' { python scripts/checks/check-vslib-arch-g
 # and neither is a compile error. The gate also pins the ARA callbacks, which run on the
 # host's model thread for the same reason.
 Invoke-Gate 'Host thread lock gate' { python scripts/checks/check-host-thread-locks.py }
+
+# ARA 回调（beginEditing / create|update|destroyPlaybackRegion / endEditing）跑在宿主
+# 主线程上：宿主在这个线程上画窗口、泵消息、响应点击。回调里顺手做一次 O(n) 枚举 /
+# 派生表重建 / 睡线程，在 1 个实例 2 个 item 的工程里毫无问题，在 53 个实例 104 个
+# item 的工程里就是"粘贴一下，宿主卡十几秒"——没有异常、没有崩溃栈、日志也停在同一行。
+Invoke-Gate 'Host callback O(1) gate' { python scripts/checks/check-host-callback-o1.py }
+
 
 Write-Host 'All static gates passed.' -ForegroundColor Green

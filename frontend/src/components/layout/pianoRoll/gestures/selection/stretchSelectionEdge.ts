@@ -12,6 +12,7 @@ import {
 import { buildPresentBitmap, fetchFullResCurve, uploadFullResCurve } from "../../selectionEditData";
 import { PARAM_DRAG_DEAD_ZONE_PX, recordGestureParamSelectionStep } from "../pointerSupport";
 import { trackParamBlockCommit } from "../../paramBlockCommitCoordinator";
+import { withParamUndoGroup } from "../../withParamUndoGroup";
 import type { ParamSelection } from "../../paramSelection";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type { PointerDeps } from "../pointerDeps";
@@ -563,16 +564,32 @@ export function handleStretchSelectionEdge(
                 if (isDynParam(editParam)) {
                     restoreDynSentinels(values, fullRes.sentinel);
                 }
-                await trackParamBlockCommit(
-                    "layout",
-                    rootTrackId,
-                    uploadFullResCurve({
-                        trackId: rootTrackId,
-                        param: editParam,
-                        startFrame: fullBuilt.overallMinFrame,
-                        values,
-                        present,
-                    }),
+                /*
+                 * 【一次拉伸 = 一个宿主撤销步】提交是分块写入（每块一次
+                 * `set_param_frames`），块的边界只有后端知道。不显式开组时撤销点只能由
+                 * "首块 checkpoint + 150 ms 空闲窗口"推断 —— 连着拉两下就会被并成一步，
+                 * 用户按 Ctrl+Z 撤掉的是上一次拉伸。
+                 *
+                 * 【写回 promise 必须在 body 里创建】`withParamUndoGroup` 在调用 `body()`
+                 * 之前就把 `begin_undo_group` 发出去（不 await），通道保序 ⇒ "先开组、后写块"
+                 * 由调用顺序保证。若先把 `uploadFullResCurve(...)` 算好再传进来，它的首块写入
+                 * 会在开组之前就发出去，组里只剩后面几块。
+                 *
+                 * 【只包提交】`recordGestureParamSelectionStep` 要把本次拉伸登记到"刚刚建出的
+                 * 那一步"上，必须等组收完再执行，因此它在组外。
+                 */
+                await withParamUndoGroup("param_curve", () =>
+                    trackParamBlockCommit(
+                        "layout",
+                        rootTrackId,
+                        uploadFullResCurve({
+                            trackId: rootTrackId,
+                            param: editParam,
+                            startFrame: fullBuilt.overallMinFrame,
+                            values,
+                            present,
+                        }),
+                    ),
                 );
                 committed = true;
             } catch (err) {

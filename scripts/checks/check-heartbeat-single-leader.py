@@ -22,6 +22,14 @@ Rule:
     (`setActive(true)`, a genuine foreground signal) and the leader tick. A third
     one means somebody is resyncing per instance again.
 
+【本轮追加】`end_editing` 的方法体里不得出现 `refresh_ui_inventory(`。
+
+收口点是"宿主刚把一批图变更交完"的那一刻，看起来正是刷新清单的好时机 —— 但它跑在
+宿主主线程上。一次粘贴 52 个 item 就是 52 次 create，收口时再同步跑一次全工程枚举，
+宿主窗口就会在用户松开鼠标之后卡住十几秒（标题栏"未响应"，日志同时停止，因为写日志
+的线程正是被占住的那一个）。清单刷新属于文档级事实，应当由领导者 tick 在**非宿主
+线程**上按预算分片完成，而不是在回调里顺手做掉。这一句同样编译不出来。
+
 Modeled on check-host-enumeration-indexing.py: same exit style, and it proves it
 can still fail before trusting its own verdict.
 """
@@ -37,6 +45,8 @@ REPO_ROOT = os.path.abspath(os.path.join(CHECKS_DIR, '..', '..'))
 PLUGIN_SRC = os.path.join(REPO_ROOT, 'backend', 'hifishifter-plugin', 'src')
 CLIENT = os.path.join(PLUGIN_SRC, 'editor', 'gui', 'client.rs')
 BINDING = os.path.join(PLUGIN_SRC, 'render', 'extension', 'binding.rs')
+# 收口回调（end_editing）在 ARA 模型实现里；它同样跑在宿主主线程上。
+ARA_MODEL = os.path.join(PLUGIN_SRC, 'ara', 'model.rs')
 
 
 def strip_comments_and_strings(src):
@@ -129,7 +139,7 @@ def clean(path):
     return strip_test_modules(strip_comments_and_strings(text))
 
 
-def violations(heartbeat, tick, binding, resume_calls):
+def violations(heartbeat, tick, binding, resume_calls, end_editing):
     found = []
     if 'live_document_leaders' not in heartbeat:
         found.append('host_heartbeat must pick leaders through live_document_leaders(..)')
@@ -144,35 +154,53 @@ def violations(heartbeat, tick, binding, resume_calls):
         )
     if 'resume_resync' not in tick:
         found.append('the leader tick must be one of the resume_resync call sites')
+    # 收口点只许记账：全工程枚举要留给非宿主线程上的领导者 tick。
+    if end_editing is None:
+        found.append('end_editing not found (the gate would otherwise scan nothing)')
+    elif 'refresh_ui_inventory(' in end_editing:
+        found.append(
+            'end_editing must not enumerate the whole project on the host thread '
+            '(refresh_ui_inventory)'
+        )
     return found
 
 
 def self_test():
     ok_heartbeat = 'let (leaders, followers) = live_document_leaders();'
     ok_tick = 'debug_assert!(cfg!(test) || self.view_attached()); self.resume_resync();'
-    if violations(ok_heartbeat, ok_tick, '', 2):
+    # 收口只做一次 swap，不做全工程枚举。
+    ok_end = 'self.session.flush_content_invalidation(); self.session.note_remap_requested();'
+    # 坏样本：收口时在宿主主线程上同步跑一次全工程枚举（"粘贴 52 个 item 卡住宿主"）。
+    bad_end = 'self.session.flush_content_invalidation(); self.refresh_ui_inventory();'
+    if violations(ok_heartbeat, ok_tick, '', 2, ok_end):
         raise SystemExit('check-heartbeat-single-leader: self-test failed (clean shape flagged)')
-    if not violations('let owners = live_owners();', ok_tick, '', 2):
+    if not violations('let owners = live_owners();', ok_tick, '', 2, ok_end):
         raise SystemExit('check-heartbeat-single-leader: self-test failed (raw owner list accepted)')
-    if not violations(ok_heartbeat, ok_tick, '', 3):
+    if not violations(ok_heartbeat, ok_tick, '', 3, ok_end):
         raise SystemExit('check-heartbeat-single-leader: self-test failed (extra resume caller accepted)')
-    if not violations(ok_heartbeat, 'debug_assert!(self.view_attached());', '', 2):
+    if not violations(ok_heartbeat, 'debug_assert!(self.view_attached());', '', 2, ok_end):
         raise SystemExit('check-heartbeat-single-leader: self-test failed (tick without resume accepted)')
-    if not violations(ok_heartbeat, 'fn f() {}', '', 2):
+    if not violations(ok_heartbeat, 'fn f() {}', '', 2, ok_end):
         raise SystemExit('check-heartbeat-single-leader: self-test failed (missing assertion accepted)')
+    if not violations(ok_heartbeat, ok_tick, '', 2, bad_end):
+        raise SystemExit('check-heartbeat-single-leader: self-test failed (inventory in end_editing accepted)')
+    if not violations(ok_heartbeat, ok_tick, '', 2, None):
+        raise SystemExit('check-heartbeat-single-leader: self-test failed (missing end_editing accepted)')
 
 
 def main():
     self_test()
-    for path in (CLIENT, BINDING):
+    for path in (CLIENT, BINDING, ARA_MODEL):
         if not os.path.isfile(path):
             raise SystemExit(f'check-heartbeat-single-leader: missing {path}')
 
     client = clean(CLIENT)
     binding = clean(BINDING)
+    model = clean(ARA_MODEL)
 
     heartbeat = function_body(client, 'host_heartbeat')
     tick = function_body(binding, 'refresh_host_transport_tick')
+    end_editing = function_body(model, 'end_editing')
     if heartbeat is None:
         raise SystemExit('check-heartbeat-single-leader: host_heartbeat not found')
     if tick is None:
@@ -188,7 +216,7 @@ def main():
                     strip_comments_and_strings(handle.read())
                 ).count('.resume_resync(')
 
-    problems = violations(heartbeat, tick, binding, resume_calls)
+    problems = violations(heartbeat, tick, binding, resume_calls, end_editing)
     if problems:
         print('heartbeat single-leader violations:')
         for problem in problems:
