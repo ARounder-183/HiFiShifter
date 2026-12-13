@@ -4694,6 +4694,13 @@ impl DocumentSession {
             &baseline,
             self.ui_geometry_revision.load(Ordering::Acquire),
         );
+        // 【这份键是在哪份投影上算出来的】见 `TrackParamsState::pitch_projection_fingerprint`：
+        // 编辑器侧要靠它把"两份投影分叉"与"真实几何变化"分开，而两者的键失配
+        // 形状完全相同。指纹只哈希参与组装的 clip 身份（几十条，排序一次），
+        // 与 `baseline_for` 里那条布局键同量级。
+        view.params.pitch_projection_fingerprint = Some(
+            hifishifter_kernel::pitch_analysis::projection_fingerprint(timeline, root),
+        );
         view.params.param_block_edits = edits
             .param_block_edits
             .get(root)

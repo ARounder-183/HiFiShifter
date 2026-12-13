@@ -877,6 +877,18 @@ pub struct EditorSession {
     /// 自己的时间线（命名空间化的 id）。会话换一份时间线时这张表跟着失效，正是
     /// 想要的语义：新时间线上的每条 clip 都该重新发一次。
     emitted_clip_pitch: Mutex<HashMap<String, EmittedClipPitch>>,
+    /// 原线"等待重新组装"的起点（根轨 id → 进程内单调毫秒）。
+    ///
+    /// 【为什么记在会话上而不是参数 entry 上】`install_document_params` 每一轮都从
+    /// **文档侧合成视图**克隆 entry，那份视图由 `RootBaseline::display()` 重建，
+    /// 不携带任何"我这一轮被丢了键"的运行时状态。把它放进 entry 等于每轮清零 ——
+    /// 而"已经等了多久"正是这个读数唯一要说的事。
+    ///
+    /// 【为什么需要它】`pitch_orig_key` 被丢弃后界面把原线画成"未组装"的半透明
+    /// 状态，那是对的，前提是这次等待会结束。一旦组装因为别的原因（region 挂不上
+    /// item、清单不完整）迟迟不收敛，等待就变成永久：用户看到"移动 clip 之后原线
+    /// 再也不更新"，而日志里只有一条被限流的 `key-mismatch`。
+    pitch_assembly_pending: Mutex<HashMap<String, u64>>,
     /// 参考曲线推送的单调序号（会话内唯一）。
     ///
     /// 【为什么需要它】插件推送与前端补取是两条独立通道，晚到的旧回包会覆盖新曲线。

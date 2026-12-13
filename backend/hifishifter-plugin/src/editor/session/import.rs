@@ -6,6 +6,24 @@
 //! `impl` 块机械搬家而来 —— 会话语义不动。
 
 use super::*;
+
+/// "等一次组装"的预算（毫秒）。
+///
+/// 【为什么是 3 秒】正常的一轮组装在 20~120 ms 内完成（见 `should_defer_assembly`
+/// 的既有取舍），而现场那种"永远不收敛"的形状是以**十秒**计的。3 秒足够覆盖一次
+/// 正常的延迟组装，又能在用户还盯着那条线的时候就把读数翻出来。
+pub(crate) const ASSEMBLY_PENDING_BUDGET_MS: u64 = 3_000;
+
+/// 墙钟毫秒（只用于"等了多久"这类读数）。
+///
+/// 【为什么可以用墙钟】它只回答"这次等待是不是已经超过预算"，而超预算的后果是
+/// "保留旧键、记一条 warn" —— 一次校时跳变最多让某次等待提前或延后结束一次，
+/// 不会改变数据。反过来，进程内单调钟在这里不可用：它从 0 起算，于是"多久"在
+/// 进程刚起来的那三秒里恒为 0，边界条件根本到不了（连测试都无法构造）。
+pub(crate) fn session_now_ms() -> u64 {
+    hifishifter_host_link::now_ms()
+}
+
 impl EditorSession {
     /// 把文档（宿主 id 空间）的根参数装进本会话（UI id 空间）的时间线。
     ///
@@ -22,6 +40,9 @@ impl EditorSession {
             .iter()
             .map(|track| track.id.clone())
             .collect::<std::collections::BTreeSet<_>>();
+        // 【锁序：timeline → pitch_assembly_pending】后者只在这里被取，永不回头取
+        // timeline，因此不存在反向路径。它也不跨任何宿主调用。
+        let mut pending = self.pitch_assembly_pending.lock_or_recover();
         // 【为什么是逐根补丁而不是整表替换】合成视图只包含"这一轮算得出来"的根
         // （缺基线的根会被跳过）。整表替换会把缺席的根**直接删掉**，界面上的那条
         // 参数线随之消失 —— 用户看到的就是"切屏回来线少了一条"。
@@ -56,9 +77,14 @@ impl EditorSession {
                     hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(timeline, &key);
                 match entry.pitch_orig_key.as_deref() {
                     // 还没组装过：保持"没有"。
-                    None => {}
+                    None => {
+                        pending.remove(&key);
+                        entry.pitch_orig_pending_since_ms = None;
+                    }
                     Some(document_key) if document_key == local_content => {
                         // 一致：值与本投影算出来的逐字相同，布局键换成当前这一份。
+                        pending.remove(&key);
+                        entry.pitch_orig_pending_since_ms = None;
                         entry.pitch_layout_key = Some(local_layout);
                     }
                     Some(document_key) => {
@@ -66,18 +92,78 @@ impl EditorSession {
                             timeline, &key,
                         )
                         .count();
-                        hifishifter_kernel::log_limiter::emit_limited_key(
-                            log::Level::Warn,
-                            "ara.projection.key-mismatch",
-                            format_args!(
-                                "[ara] the document and this projection disagree on the original-pitch \
-                                 key for root_track={key} (clips={clips}); the key is dropped so the \
-                                 next round assembles instead of two projections taking turns in the \
-                                 same slot (document={document_key:.12}… local={local_content:.12}…)"
-                            ),
-                        );
-                        entry.pitch_orig_key = None;
-                        entry.pitch_layout_key = None;
+                        // 【两种失配必须分开】见 `TrackParamsState::pitch_projection_fingerprint`：
+                        //   * 同一份投影、不同内容/几何 ⇒ 真的需要重组装（丢键）；
+                        //   * 两份投影的 clip 集合不同 ⇒ 这一轮的键不可比。丢键会把
+                        //     "还没对齐"记成"要重组装"，而重组装要等的正是那份永远等不到的
+                        //     输入 —— 界面于是把原线画成"未组装"的半透明状态，用户看到的
+                        //     就是"移动 clip 之后原线不更新"。
+                        //
+                        // 【没有指纹 ⇒ 按"同一份投影"处理】旧载荷没有这一格；对它们保持
+                        // 既有行为（丢键、等一次组装），而不是猜"分叉了"。
+                        let local_fingerprint =
+                            hifishifter_kernel::pitch_analysis::projection_fingerprint(
+                                timeline, &key,
+                            );
+                        let same_projection = entry
+                            .pitch_projection_fingerprint
+                            .is_none_or(|document_fingerprint| document_fingerprint == local_fingerprint);
+                        if same_projection {
+                            // 【"等一次组装"必须有界】丢键之后界面把原线画成"未组装"的
+                            // 半透明状态 —— 那是对的，前提是这次等待会结束。而它等的输入
+                            // 正是"组装跑完一轮"：一旦组装因为别的原因（region 挂不上
+                            // item、清单不完整）迟迟不收敛，等待就变成永久，用户看到
+                            // "移动 clip 之后原线再也不更新"。
+                            //
+                            // 超预算之后选择**显示一份旧原线**（保留旧键）："线是旧的"远比
+                            // "线整条变灰"更接近用户的事实，而且它可被看见、可被再触发。
+                            let started = *pending.entry(key.clone()).or_insert_with(session_now_ms);
+                            let waited = session_now_ms().saturating_sub(started);
+                            if waited >= ASSEMBLY_PENDING_BUDGET_MS {
+                                pending.remove(&key);
+                                entry.pitch_orig_pending_since_ms = None;
+                                hifishifter_kernel::log_limiter::emit_limited_key(
+                                    log::Level::Warn,
+                                    "ara.projection.pending-budget",
+                                    format_args!(
+                                        "[ara] the original-pitch assembly for root_track={key} has been \
+                                         pending for {waited} ms (budget {ASSEMBLY_PENDING_BUDGET_MS} ms); the \
+                                         previous key is kept so the reference line stays visible instead of \
+                                         turning grey forever"
+                                    ),
+                                );
+                            } else {
+                                entry.pitch_orig_pending_since_ms = Some(started);
+                                hifishifter_kernel::log_limiter::emit_limited_key(
+                                    log::Level::Warn,
+                                    "ara.projection.key-mismatch",
+                                    format_args!(
+                                        "[ara] the document and this projection disagree on the original-pitch \
+                                         key for root_track={key} (clips={clips}, pending {waited} ms); the key is \
+                                         dropped so the next round assembles instead of two projections taking \
+                                         turns in the same slot (document={document_key:.12}… local={local_content:.12}…)"
+                                    ),
+                                );
+                                entry.pitch_orig_key = None;
+                                entry.pitch_layout_key = None;
+                            }
+                        } else {
+                            // 投影分叉：保留**本投影**的键（它描述的是我们真正要画的那份），
+                            // 只记一条读数，不丢键、不触发重组装。
+                            pending.remove(&key);
+                            entry.pitch_orig_pending_since_ms = None;
+                            entry.pitch_orig_key = Some(local_content);
+                            entry.pitch_layout_key = Some(local_layout);
+                            hifishifter_kernel::log_limiter::emit_limited_key(
+                                log::Level::Warn,
+                                "ara.projection.diverged",
+                                format_args!(
+                                    "[ara] the document and this projection cover different clips for \
+                                     root_track={key} (local clips={clips}); the local key is kept instead \
+                                     of dropping it — a divergence is \"not aligned yet\", not \"needs a rebuild\""
+                                ),
+                            );
+                        }
                     }
                 }
                 timeline.params_by_root_track.insert(key, entry);

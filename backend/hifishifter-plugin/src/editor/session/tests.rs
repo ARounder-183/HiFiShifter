@@ -4876,3 +4876,91 @@ fn pending_pitch_analysis_keeps_the_curve_and_still_needs_the_original_line() {
     );
     editor.close();
 }
+/// 文档键与本投影键不同、**投影指纹也不同** ⇒ 键被保留（`diverged`，不是 `key-mismatch`）。
+///
+/// 【为什么这两种失配必须分开】「两份时间线的 clip 集合不同」是**还没对齐**，丢键只会
+/// 把「等一次对齐」记成「要重组装」，而重组装要等的正是那份永远等不到的输入 —— 界面于是
+/// 把原线画成「未组装」的半透明状态。只有「同一份投影、不同内容/几何」才是真的需要重组装。
+#[test]
+fn a_projection_divergence_keeps_the_local_key() {
+    let (_model, owner, _id) = fixture();
+    let editor = owner.editor_session().unwrap();
+    editor.ensure_loaded(false).unwrap();
+    let mut timeline = editor.timeline.lock_or_recover();
+    let track_id = timeline.clips[0].track_id.clone();
+    let root = timeline.resolve_root_track_id(&track_id).unwrap();
+    let local_content = hifishifter_kernel::pitch_analysis::build_root_pitch_key(&timeline, &root);
+    let local_fingerprint =
+        hifishifter_kernel::pitch_analysis::projection_fingerprint(&timeline, &root);
+    let mut params = std::collections::BTreeMap::new();
+    params.insert(
+        root.clone(),
+        TrackParamsState {
+            pitch_orig_key: Some("document-key".into()),
+            // 与本地指纹不同 ⇒ 两份投影覆盖的 clip 集合不一样。
+            pitch_projection_fingerprint: Some(local_fingerprint ^ 0xffff),
+            ..Default::default()
+        },
+    );
+    editor.install_document_params(&mut timeline, &params);
+    let entry = &timeline.params_by_root_track[&root];
+    assert_eq!(
+        entry.pitch_orig_key.as_deref(),
+        Some(local_content.as_str()),
+        "投影分叉时必须保留本投影的键（丢键会让原线永久半透明）"
+    );
+    assert!(
+        entry.pitch_orig_pending_since_ms.is_none(),
+        "分叉不是「在等组装」，不该记等待起点"
+    );
+}
+
+/// 同一份投影、不同内容 ⇒ 丢键等一次组装，并且**等待是有起点的**，超预算后回退。
+#[test]
+fn a_key_mismatch_inside_one_projection_records_when_the_wait_started() {
+    let (_model, owner, _id) = fixture();
+    let editor = owner.editor_session().unwrap();
+    editor.ensure_loaded(false).unwrap();
+    let mut timeline = editor.timeline.lock_or_recover();
+    let track_id = timeline.clips[0].track_id.clone();
+    let root = timeline.resolve_root_track_id(&track_id).unwrap();
+    let local_fingerprint =
+        hifishifter_kernel::pitch_analysis::projection_fingerprint(&timeline, &root);
+    let mut params = std::collections::BTreeMap::new();
+    params.insert(
+        root.clone(),
+        TrackParamsState {
+            pitch_orig_key: Some("document-key".into()),
+            pitch_projection_fingerprint: Some(local_fingerprint),
+            ..Default::default()
+        },
+    );
+    editor.install_document_params(&mut timeline, &params);
+    let entry = &timeline.params_by_root_track[&root];
+    assert!(
+        entry.pitch_orig_key.is_none(),
+        "同集合不同内容必须丢键，让下一轮组装"
+    );
+    let started = entry
+        .pitch_orig_pending_since_ms
+        .expect("等待必须有起点，否则「等了多久」无从回答");
+
+    // 超过预算：宁可显示一份旧原线，也不要把线整条变灰。
+    let stale = super::import::session_now_ms()
+        .saturating_sub(super::import::ASSEMBLY_PENDING_BUDGET_MS + 1);
+    editor
+        .pitch_assembly_pending
+        .lock_or_recover()
+        .insert(root.clone(), stale.min(started));
+    editor.install_document_params(&mut timeline, &params);
+    let entry = &timeline.params_by_root_track[&root];
+    assert_eq!(
+        entry.pitch_orig_key.as_deref(),
+        Some("document-key"),
+        "超过预算之后必须保留旧键（线是旧的，但看得见）"
+    );
+    assert!(
+        entry.pitch_orig_pending_since_ms.is_none(),
+        "超预算之后等待结束，不再记起点"
+    );
+}

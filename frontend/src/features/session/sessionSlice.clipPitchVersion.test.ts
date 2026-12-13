@@ -116,3 +116,58 @@ test("没有序号的旧后端载荷保持旧行为（总是写入）", () => {
     });
     expect(state.clipPitchCurves["c"]).toMatchObject({ curveStartSec: 2, midiCurve: [61] });
 });
+test("不带序号的载荷不得覆盖带序号的曲线（补取只能填补空缺）", () => {
+    // 【为什么这条是补取通道的兜底】推送与补取共用同一个序号空间之后，带序号的那份
+    // 一定是其中较新的一条通道产物；不带序号的只可能来自旧后端或别的旁路。允许它
+    // 覆盖，就等于把一条**可比较**的曲线换成一份**不可比较**的 —— 连下一次比较也失效。
+    let state = apply(base(), {
+        clipId: "c",
+        curveStartSec: 0,
+        sourceWindowSec: [0, 1],
+        midiCurve: [60, 61],
+        framePeriodMs: 5,
+        geometryKey: 11,
+        emitSeq: 5,
+    });
+    const epochAfterNew = state.paramsEpoch;
+
+    state = apply(state, {
+        clipId: "c",
+        curveStartSec: 0,
+        sourceWindowSec: [0, 2],
+        midiCurve: [40],
+        framePeriodMs: 5,
+    });
+
+    expect(state.clipPitchCurves["c"]).toMatchObject({
+        sourceWindowSec: [0, 1],
+        midiCurve: [60, 61],
+        emitSeq: 5,
+        geometryKey: 11,
+    });
+    expect(state.paramsEpoch, "被丢弃的载荷不得触发重绘").toBe(epochAfterNew);
+});
+
+test("同一份曲线被重复投递时不推进 paramsEpoch（断掉自激环）", () => {
+    // 【为什么必须钉住】`paramsEpoch` 会触发参数帧取数 ⇒ 会话状态再变 ⇒ 补取 effect
+    // 再跑 ⇒ 又落一份曲线。推送与补取各来一次是常态，重复投递不该有代价。
+    const payload = {
+        clipId: "c",
+        curveStartSec: 0,
+        sourceWindowSec: [0, 1] as [number, number],
+        midiCurve: [60, 61, 62],
+        framePeriodMs: 5,
+        geometryKey: 11,
+        emitSeq: 5,
+    };
+    let state = apply(base(), payload);
+    const epochAfterFirst = state.paramsEpoch;
+    expect(epochAfterFirst).toBe(4);
+
+    state = apply(state, { ...payload });
+    expect(state.paramsEpoch, "同一份曲线不得再推进").toBe(epochAfterFirst);
+
+    // 内容真的变了 ⇒ 必须推进（否则参数线不刷新）。
+    state = apply(state, { ...payload, emitSeq: 6, midiCurve: [60, 61, 70] });
+    expect(state.paramsEpoch).toBe(epochAfterFirst + 1);
+});

@@ -1255,6 +1255,43 @@ impl EditorSession {
     /// 【为什么一次事件发全部】52 条 clip 一起移动是一个用户动作。逐条发 52 个事件，
     /// 前端要重渲染 52 次，IPC 也要多跑 52 趟；一次发完既省，也让"这次移动到底改了
     /// 什么"在日志里是一条可读的事实。
+    /// 这条 clip 的参考曲线身份 `(geometry_key, emit_seq)`：与推送**共用**一个序号空间。
+    ///
+    /// 【为什么必须共用】补取（`get_clip_pitch_data`）与推送（`clip_pitch_data` 事件）
+    /// 是同一份数据的两个通道，而前端的版本守卫只认得 `emit_seq`。补取的载荷此前
+    /// **不带**这两个字段，于是：
+    ///   * 一次晚到的补取可以无条件覆盖刚推送的新曲线（守卫对它完全失效）；
+    ///   * 覆盖时把 `geometry_key` / `emit_seq` 一起写成 `undefined`，让**下一次**比较
+    ///     也失效 —— 用户移动 / 拉伸 clip 之后参考线不更新，就是这个形状。
+    ///
+    /// 【规则】几何与内容都没变 ⇒ 直接复用上一次发出的身份（两次查表，零分配）；
+    /// 变了 ⇒ 领一个新序号并记下来。于是补取**永远**返回当前这一代，而"这一代已经
+    /// 发过"这件事也一并记在 `emitted_clip_pitch` 里 —— 下一轮推送不会重复发同一份。
+    pub(crate) fn clip_pitch_emit_identity(
+        &self,
+        clip: &hifishifter_kernel::state::Clip,
+    ) -> (u64, u64) {
+        let key = hifishifter_kernel::pitch_clip::clip_pitch_emit_key(clip);
+        let mut emitted = self.emitted_clip_pitch.lock_or_recover();
+        if let Some(entry) = emitted.get(&clip.id) {
+            if entry.key == key {
+                return (key, entry.seq);
+            }
+        }
+        let seq = self.clip_pitch_emit_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        emitted.insert(
+            clip.id.clone(),
+            crate::editor::session::EmittedClipPitch {
+                key,
+                seq,
+                // 窗口由调用方在拿到曲线之后才知道；这里只是身份记录，窗口留给推送
+                // 路径覆盖（它对同一个 id 会写入完整条目）。
+                source_window: [clip.start_sec.max(0.0); 2],
+            },
+        );
+        (key, seq)
+    }
+
     pub(super) fn emit_clip_pitch_data_if_changed(&self) -> bool {
         let (payloads, misses) = {
             let timeline = self.timeline.lock_or_recover();

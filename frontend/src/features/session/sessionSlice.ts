@@ -271,6 +271,47 @@ function writeClipSelection(state: SessionState, next: ClipSelectionSnapshot): v
     state.selectionContext = "clips";
 }
 
+/** 一条参考曲线在状态里的形状（`clipPitchCurves` 的值）。 */
+type ClipPitchCurve = SessionState["clipPitchCurves"][string];
+
+/**
+ * 两份参考曲线是不是**同一份**。
+ *
+ * 【为什么需要这个判据】`setClipPitchData` 每落一份曲线就推进 `paramsEpoch`，而
+ * `paramsEpoch` 会触发一次参数帧取数 ⇒ 会话状态再变 ⇒ 补取 effect 再跑 ⇒ 又落一份
+ * 曲线。这条自激环在现场是 `ui.fetch.repeat count=6 windowMs=1000`。断环只能从
+ * "这份回包到底有没有改变画出来的东西"这一侧下手。
+ *
+ * 【为什么不逐帧比较】一条曲线有上千帧，而这段代码每份回包都要跑一次；逐帧比较
+ * 的代价与重画一遍同量级。这里取长度 + 首/中/尾三个采样：曲线是音频分析的产物，
+ * 内容真的变了却在这四处逐位相同，等同于"没变"。
+ */
+function sameClipPitchCurve(
+    current: ClipPitchCurve | undefined,
+    next: ClipPitchCurve,
+): boolean {
+    if (current === undefined) return false;
+    if (current.emitSeq !== next.emitSeq) return false;
+    if (current.geometryKey !== next.geometryKey) return false;
+    if (current.curveStartSec !== next.curveStartSec) return false;
+    if (current.framePeriodMs !== next.framePeriodMs) return false;
+    const a = current.sourceWindowSec;
+    const b = next.sourceWindowSec;
+    if (a === undefined || b === undefined) {
+        if (a !== b) return false;
+    } else if (Math.abs(a[0] - b[0]) > 1e-6 || Math.abs(a[1] - b[1]) > 1e-6) {
+        return false;
+    }
+    const left = current.midiCurve;
+    const right = next.midiCurve;
+    if (left.length !== right.length) return false;
+    if (left.length === 0) return true;
+    const middle = left.length >> 1;
+    for (const index of [0, middle, left.length - 1]) {
+        if (left[index] !== right[index]) return false;
+    }
+    return true;
+}
 const sessionSlice = createSlice({
     name: "session",
     initialState: () =>
@@ -1514,7 +1555,14 @@ const sessionSlice = createSlice({
                     return;
                 }
             }
-            state.clipPitchCurves[clipId] = {
+            /*
+             * 【补取不得覆盖推送】`emitSeq` 是**推送与补取共用的序号空间**：带序号的
+             * 那份一定是其中较新的一条通道产物，不带序号的只可能来自旧后端或别的
+             * 旁路。后者只能填补空缺，不能把一条带序号的曲线（连同它的序号）换成
+             * 一份无法比较的东西 —— 那会让**下一次**比较也失效。
+             */
+            if (current && emitSeq === undefined && current.emitSeq !== undefined) return;
+            const next = {
                 curveStartSec,
                 sourceWindowSec,
                 midiCurve,
@@ -1522,8 +1570,15 @@ const sessionSlice = createSlice({
                 geometryKey,
                 emitSeq,
             };
-            // 同步触发轨道总体音高线刷新
-            state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;
+            const changed = !sameClipPitchCurve(current, next);
+            state.clipPitchCurves[clipId] = next;
+            /*
+             * 【只有"画出来的东西真的变了"才推进 `paramsEpoch`】它是**参数帧取数**的
+             * 触发器：无脑推进会让"落一份曲线 → 取一次参数帧 → 会话状态再变 → 再补取"
+             * 形成自激环（现场 `ui.fetch.repeat count=6 windowMs=1000`）。同一份曲线被
+             * 重复投递（推送与补取各来一次、宿主重同步）是常态，不该有代价。
+             */
+            if (changed) state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;
         },
         setClipFormantStatus(
             state,

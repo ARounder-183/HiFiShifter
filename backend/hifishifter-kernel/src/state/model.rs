@@ -929,6 +929,31 @@ pub struct TrackParamsState {
     #[serde(skip)]
     pub pitch_layout_key: Option<String>,
 
+    /// 写 `pitch_orig_key` 的那一方，当时的**投影指纹**
+    /// （`pitch_analysis::projection_fingerprint`：只哈希参与组装的 clip 身份）。
+    ///
+    /// 【为什么要记它】"文档算出的键与本投影算出的键不同"有两种成因，处置相反：
+    ///   * **投影分叉**（两份时间线的 clip 集合不同，例如一条 region 暂时挂不上
+    ///     item）—— 这一轮的键本来就不可比，丢键只会把"还没对齐"记成"要重组装"，
+    ///     而重组装永远等不到输入，界面把原线画成"未组装"的半透明状态；
+    ///   * **真实几何变化**（用户移动了 clip）—— 键必须变，丢键是对的。
+    /// 指纹是唯一能分开两者的读数：集合相同 ⇒ 指纹相同。
+    #[serde(skip)]
+    pub pitch_projection_fingerprint: Option<u64>,
+
+    /// 原线"等待重新组装"的起点（进程内单调毫秒，`None` = 不等）。
+    ///
+    /// 【为什么要有界】`pitch_orig_key` 被丢弃之后，界面把原线画成"未组装"的半透明
+    /// 状态 —— 那是对的，前提是这次等待会结束。而它等的输入正是"组装跑完一轮"，
+    /// 一旦组装因为别的原因（region 挂不上 item、清单不完整）迟迟不收敛，等待就变成
+    /// 永久：用户看到"移动 clip 之后原线再也不更新"，而日志里只有一条被限流的
+    /// `key-mismatch`。
+    ///
+    /// 有界之后，超预算的那一侧选择**显示一份旧原线**（保留旧键），因为"线是旧的"
+    /// 远比"线整条变灰"更接近用户的事实。
+    #[serde(skip)]
+    pub pitch_orig_pending_since_ms: Option<u64>,
+
     /// 由 Reaper 导入产生的待应用音高偏移（半音）。
     /// 当 pitch_orig 分析完成后，pitch_edit = pitch_orig + 此偏移。
     #[serde(skip)]

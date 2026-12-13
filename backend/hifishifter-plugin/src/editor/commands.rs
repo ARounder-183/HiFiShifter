@@ -1397,12 +1397,19 @@ fn clip_pitch_data(session: &EditorSession, input: &Value) -> Result<Value, Stri
             continue;
         }
         budget -= curve.midi_curve.len();
+        // 【补取与推送共用同一个序号空间】前端的版本守卫只认 `emit_seq`：不带它，
+        // 一次晚到的补取就能覆盖刚推送的新曲线，而且会把 `geometry_key` / `emit_seq`
+        // 一起写成 `undefined`，让下一次比较也失效 —— 用户移动 / 拉伸 clip 之后
+        // 参考线不更新，正是这个形状（见 `clip_pitch_emit_identity`）。
+        let (geometry_key, emit_seq) = session.clip_pitch_emit_identity(clip);
         payloads.push(json!({
             "clip_id": curve.clip_id,
             "curve_start_sec": curve.curve_start_sec,
             "source_window_sec": curve.source_window_sec,
             "midi_curve": curve.midi_curve,
             "frame_period_ms": curve.frame_period_ms,
+            "geometry_key": geometry_key,
+            "emit_seq": emit_seq,
         }));
     }
     Ok(json!({"ok": true, "payloads": payloads, "missing": missing}))
@@ -3942,8 +3949,25 @@ mod pitch_bridge_tests {
             params.pitch_edit = params.pitch_orig.clone();
         }
 
-        let result =
-            import_host_take_pitch(&editor, &json!({ "clipIds": [clip_id.clone()] })).unwrap();
+        // 【为什么要重试】与会话 actor 抢同一个参数 entry（见上一条用例的说明）：
+        // 注入原线与命令执行之间被 actor 的整条重装打断时，这一轮会算成"没有原线"
+        // 而把 8 帧全跳过。真实环境里原线由分析发布、不会被这样抹掉。
+        let mut result = serde_json::Value::Null;
+        for _ in 0..3 {
+            {
+                let mut timeline = editor.timeline.lock_or_recover();
+                timeline.ensure_params_for_root(&root);
+                let params = timeline.params_by_root_track.get_mut(&root).unwrap();
+                params.frame_period_ms = 5.0;
+                params.pitch_orig = vec![60.0, 60.0, 0.0, 0.0, 0.0, 60.0, 60.0, 60.0];
+                params.pitch_edit = params.pitch_orig.clone();
+            }
+            result =
+                import_host_take_pitch(&editor, &json!({ "clipIds": [clip_id.clone()] })).unwrap();
+            if result["framesWritten"].as_u64().unwrap_or(0) > 0 {
+                break;
+            }
+        }
         assert_eq!(
             result["framesSkipped"].as_u64(),
             Some(3),
@@ -4267,5 +4291,121 @@ mod clip_pitch_tests {
         assert_eq!(curve.len(), expected);
         assert_eq!(curve[0], json!(57.0));
         assert_eq!(curve[1], json!(59.0));
+    }
+    /// 装一条"分析已完成、几何可分辨"的参考线 clip。
+    ///
+    /// 【为什么每轮都重新种缓存】音高缓存按 `(内容身份, 消费窗口)` 取键：几何一变，
+    /// 旧缓存就再也命中不了。要考"几何变了会领新序号"，就得让新几何也有缓存 ——
+    /// 否则命令会因为"曲线算不出来"直接不回 payload，测到的就不是序号语义。
+    fn seed_pitch_reference_clip(
+        editor: &EditorSession,
+        token: &str,
+        start_sec: f64,
+        length_sec: f64,
+    ) -> (String, f64) {
+        use hifishifter_kernel::pitch_clip::{
+            clip_pitch_cache_key, store_clip_pitch_cache, CachedClipPitch,
+        };
+        let (clip_id, clip, period) = {
+            let mut timeline = editor.timeline.lock_or_recover();
+            let clip_id = timeline.clips[0].id.clone();
+            let clip = timeline
+                .clips
+                .iter_mut()
+                .find(|clip| clip.id == clip_id)
+                .unwrap();
+            clip.start_sec = start_sec;
+            clip.length_sec = length_sec;
+            clip.source_start_sec = 0.0;
+            clip.source_end_sec = length_sec;
+            clip.playback_rate = 1.0;
+            // 见上一条用例：缓存是进程级的，令牌必须只属于本用例。
+            clip.set_content_identity(
+                hifishifter_kernel::state::ClipContentIdentity::from_published_token(token),
+            );
+            let snapshot = clip.clone();
+            (clip_id, snapshot, timeline.frame_period_ms().max(0.1))
+        };
+        let key = clip_pitch_cache_key(&clip, period).expect("clip has a content identity");
+        let frames = (((length_sec * 1000.0) / period).round().max(2.0) as usize) * 4;
+        let midi = (0..frames)
+            .map(|index| if index % 2 == 0 { 57.0_f32 } else { 59.0_f32 })
+            .collect();
+        store_clip_pitch_cache(CachedClipPitch {
+            key,
+            midi,
+            level: vec![1.0; frames],
+        });
+        (clip_id, period)
+    }
+
+    /// 补取与推送**共用同一个序号空间**（I6）。
+    ///
+    /// 【为什么这条不能只靠"窗口校验"】窗口只回答"这份描述的是不是当前几何"，
+    /// 回答不了"这份比手上的旧"。两条通道各发一份**同一个窗口**、内容却更旧的曲线时，
+    /// 窗口比对会同时接受两者。序号是唯一能排序的读数，而它只有在两条通道**都带**
+    /// 序号时才成立 —— 补取此前不带，于是版本守卫对它完全失效。
+    #[test]
+    fn a_pull_returns_the_same_emit_seq_as_the_last_push() {
+        let (_model, owner, _id) = crate::editor::session::tests::fixture();
+        let editor = owner.editor_session().unwrap();
+        editor.ensure_loaded(false).unwrap();
+        let (clip_id, _period) =
+            seed_pitch_reference_clip(&editor, "test://clip-pitch-emit-stable", 0.05, 0.1);
+
+        let first = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
+        let second = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
+        let a = &first["payloads"][0];
+        let b = &second["payloads"][0];
+        assert_eq!(
+            a["emit_seq"], b["emit_seq"],
+            "同一份几何连取两次必须是同一代：{first} / {second}"
+        );
+        assert_eq!(a["geometry_key"], b["geometry_key"]);
+        assert!(
+            a["emit_seq"].as_u64().unwrap_or(0) >= 1,
+            "序号从 1 起（0 保留给「没有身份」）：{first}"
+        );
+        // 补取认领的那一代必须与推送侧看到的身份逐字段相同。
+        let clip = {
+            let timeline = editor.timeline.lock_or_recover();
+            timeline
+                .clips
+                .iter()
+                .find(|clip| clip.id == clip_id)
+                .unwrap()
+                .clone()
+        };
+        let (key, seq) = editor.clip_pitch_emit_identity(&clip);
+        assert_eq!(a["geometry_key"].as_u64(), Some(key));
+        assert_eq!(a["emit_seq"].as_u64(), Some(seq));
+    }
+
+    /// 几何变了 ⇒ 补取必须领一个**更大**的序号，并且窗口跟着新几何走（I7）。
+    #[test]
+    fn a_pull_for_a_stale_geometry_allocates_a_new_seq() {
+        let (_model, owner, _id) = crate::editor::session::tests::fixture();
+        let editor = owner.editor_session().unwrap();
+        editor.ensure_loaded(false).unwrap();
+        let (clip_id, _period) =
+            seed_pitch_reference_clip(&editor, "test://clip-pitch-emit-stale", 0.05, 0.1);
+        let before = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
+        let before_seq = before["payloads"][0]["emit_seq"].as_u64().unwrap();
+
+        // 拉伸：长度 0.1 → 0.2（源窗口随之变成 [0, 0.2)）。
+        let (_, _period) =
+            seed_pitch_reference_clip(&editor, "test://clip-pitch-emit-stale", 0.05, 0.2);
+        let after = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
+        let after_seq = after["payloads"][0]["emit_seq"].as_u64().unwrap();
+        assert!(
+            after_seq > before_seq,
+            "几何变了必须领新序号（before={before_seq} after={after_seq}）：{after}"
+        );
+        let window = after["payloads"][0]["source_window_sec"].as_array().unwrap();
+        assert!((window[0].as_f64().unwrap() - 0.0).abs() < 1e-9);
+        assert!(
+            (window[1].as_f64().unwrap() - 0.2).abs() < 1e-9,
+            "窗口必须跟到新几何：{after}"
+        );
     }
 }
