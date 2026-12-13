@@ -760,7 +760,7 @@ impl DocumentSession {
     ///
     /// 【只用于显示】这条边不改变 PCM 授权：真正读采样仍走
     /// `edit_sources` / `source_states`（见 `present_host_inventory` 的说明）。
-    fn item_source_pairs(&self) -> Vec<(String, String)> {
+    pub(crate) fn item_source_pairs(&self) -> Vec<(String, String)> {
         // 【锁序】两张装配表只 clone 一次就释放，不与 `regions` / `region_items`
         // 同时持有 —— 不给锁序图加新边（`regions → region_items → …` 是既有顺序）。
         let (spans, rows) = {

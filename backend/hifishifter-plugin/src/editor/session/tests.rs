@@ -3682,6 +3682,125 @@ fn muted_display_keeps_authorized_waveform_without_reentering_audio_assignment()
     assert!(visible.clips[0].source_path.is_none());
     document.close();
 }
+/// **不变量：一次清单缺席不得淘汰显示波形，连续三轮完整缺席才淘汰。**
+///
+/// 【为什么钉死】`ui_tracks` 会不完整（授权抖动 / folder 后代读失败 / region 尚未
+/// 重发）。旧实现用 `retain(actual)` 把"这一轮没枚举到"直接当删除，于是"静音一个
+/// item 再解除"之后 clip 还在、缓存没了、`source_path` 只能从缓存恢复 ⇒ 永久无波形。
+#[test]
+fn a_display_waveform_survives_a_short_inventory_gap() {
+    let (model, owner, _) = fixture();
+    let document = model.session();
+    let editor = owner.editor_session().unwrap();
+    wait_for_source_files(&editor);
+    let host = crate::host::MockHost::new();
+    host.enable_writer();
+    host.enable_media();
+    host.clear_markers();
+    host.inventory_enabled.set(true);
+    let host_api = Arc::new(host.client());
+    let track = host_api.ui_track(&|| true).unwrap();
+    let mut audio = editor.timeline.lock_or_recover().clips[0].clone();
+    audio.id = format!(
+        "{}ara-item-{}",
+        editor.namespace, track.items[0].geometry.item_id
+    );
+    audio.track_id = format!("{}{}", editor.namespace, track.id);
+    document
+        .ui_tracks
+        .lock_or_recover()
+        .insert(track.guid.clone(), track.clone());
+    let mut visible = TimelineState::default();
+    visible.tracks.clear();
+    visible.clips = vec![audio.clone()];
+    editor.retain_display_waveforms(&mut visible, false);
+    assert_eq!(editor.display_waveforms.lock_or_recover().len(), 1);
+
+    // 清单整整缺席一轮（静音 / 授权抖动都会造成）。
+    document.ui_tracks.lock_or_recover().clear();
+    visible.clips[0].source_path = None;
+    editor.retain_display_waveforms(&mut visible, true);
+    assert_eq!(
+        editor.display_waveforms.lock_or_recover().len(),
+        1,
+        "一次缺席不是删除证据"
+    );
+    assert!(
+        visible.clips[0].source_path.is_some(),
+        "缺席那一轮仍必须从缓存恢复出波形"
+    );
+
+    // 连续三轮完整枚举都缺席 ⇒ 淘汰。
+    for _ in 0..2 {
+        editor.retain_display_waveforms(&mut visible, true);
+    }
+    assert!(
+        editor.display_waveforms.lock_or_recover().is_empty(),
+        "连续三轮完整缺席才算删除"
+    );
+    document.close();
+}
+
+/// **不变量：缓存被淘汰后仍能从 `edit_sources` 的 PCM 身份恢复波形。**
+#[test]
+fn an_evicted_display_waveform_is_restored_from_the_pcm_identity() {
+    let (model, owner, _) = fixture();
+    let document = model.session();
+    let editor = owner.editor_session().unwrap();
+    wait_for_source_files(&editor);
+    let host = crate::host::MockHost::new();
+    host.enable_writer();
+    host.enable_media();
+    host.clear_markers();
+    host.inventory_enabled.set(true);
+    let host_api = Arc::new(host.client());
+    let track = host_api.ui_track(&|| true).unwrap();
+    let mut audio = editor.timeline.lock_or_recover().clips[0].clone();
+    audio.id = format!(
+        "{}ara-item-{}",
+        editor.namespace, track.items[0].geometry.item_id
+    );
+    audio.track_id = format!("{}{}", editor.namespace, track.id);
+    document
+        .ui_tracks
+        .lock_or_recover()
+        .insert(track.guid.clone(), track);
+    let mut visible = TimelineState::default();
+    visible.tracks.clear();
+    visible.clips = vec![audio];
+    editor.retain_display_waveforms(&mut visible, false);
+    let path = visible.clips[0]
+        .source_path
+        .clone()
+        .expect("fixture has audio");
+    // 缓存被清空（模拟会话重建 / 三轮缺席之后的淘汰）。
+    editor.display_waveforms.lock_or_recover().clear();
+    document.ui_tracks.lock_or_recover().clear();
+    visible.clips[0].source_path = None;
+    // 第二来源：文档级「这条 item 的采样在哪」的事实（present_host_inventory 写的
+    // 就是这一份）。它不依赖显示缓存，也不依赖这一轮清单是否枚举到它。
+    let guid = visible.clips[0]
+        .id
+        .strip_prefix(&format!("{}ara-item-", editor.namespace))
+        .expect("synthetic clip carries a host item id")
+        .to_owned();
+    document.media_facts.lock_or_recover().insert(
+        guid,
+        crate::editor::media_identity::PcmFacts {
+            source_id: path.clone(),
+            sample_rate: 44100,
+            channels: 2,
+            frames: 44100,
+            has_pcm: true,
+        },
+    );
+    editor.retain_display_waveforms(&mut visible, true);
+    assert!(
+        visible.clips[0].source_path.is_some(),
+        "缓存没了，但本实例手里有这条源的 PCM ⇒ 必须恢复"
+    );
+    document.close();
+}
 /// **ARA-only 全链路**：宿主只提供 ARA、没有原生扩展时，加载仍必须给出带媒体的时间线，
 /// 后端如实报告为只读的 `AraOnly`。
 ///

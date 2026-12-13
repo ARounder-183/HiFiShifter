@@ -232,6 +232,10 @@ Invoke-Gate 'Host projection gate' { python scripts/checks/check-host-projection
 # 重组装 / 内容变了不能用。一次纯几何变化（移动、拉伸、分割）把内容键清掉之后，渲染
 # 门禁会为一场根本没有排期的分析无限等待，虚线整条变灰。
 Invoke-Gate 'Original pitch state gate' { python scripts/checks/check-original-pitch-state.py }
+# 显示波形缓存此前用 `retain(本轮清单)` 淘汰：一次「这一轮没枚举到」（授权抖动 / folder
+# 后代读失败 / region 尚未重发）就被当成「这个 item 没了」。而 clip 的 `source_path`
+# 只有缓存一个恢复来源 —— 用户静音一个 item 再解除，波形就永久消失，直到重开工程。
+Invoke-Gate 'Display cache eviction gate' { python scripts/checks/check-display-cache-eviction.py }
 
 # ARA 回调（beginEditing / create|update|destroyPlaybackRegion / endEditing）跑在宿主
 # 主线程上：宿主在这个线程上画窗口、泵消息、响应点击。回调里顺手做一次 O(n) 枚举 /

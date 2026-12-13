@@ -825,7 +825,14 @@ pub struct EditorSession {
     // 按 GUID 取字节。与 App 侧同形状、同上限，语义见内核 `editor::midi_import`。
     pub(super) clipboard_midi: Mutex<std::collections::VecDeque<(String, Vec<u8>)>>,
     // 只保留已获ARA授权后生成的GUI媒体元信息/路径，不保留或复用实时播放PCM。
-    display_waveforms: Mutex<HashMap<String, (String, hifishifter_kernel::state::Clip)>>,
+    /// 显示波形缓存：clip id → (take GUID, 上一次的 clip, 连续缺席轮数)。
+    ///
+    /// 【为什么带缺席轮数】`ui_tracks` 是一份**会不完整**的读数（授权抖动、folder
+    /// 后代读取失败、region 尚未重发都会让某条 item 缺席一轮）。把"这一轮没枚举到"
+    /// 当成"这个 item 没了"来淘汰缓存，就会出现：静音一个 item ⇒ 缓存被删 ⇒ 解除
+    /// 静音后 clip 仍在，但 `source_path` 只能从缓存恢复 ⇒ 永久停在无源占位。
+    /// 只有**连续若干轮完整枚举**都缺席，才是删除。
+    display_waveforms: Mutex<HashMap<String, (String, hifishifter_kernel::state::Clip, u8)>>,
     pcm_dir: PathBuf,
     source_files: super::source_files::SourceFiles,
     pub(super) peaks: Mutex<HashMap<String, Arc<hifishifter_kernel::hfspeaks_v2::HfsPeakFile>>>,

@@ -5,6 +5,12 @@
 //! 方法自 `session.rs` 的巨型 `impl` 块机械搬家而来 —— 会话语义不动。
 
 use super::*;
+
+/// 显示波形缓存要连续缺席几轮**完整枚举**才算删除。
+///
+/// 【为什么是 3】一次结构编辑（粘贴 / 删除 / 分割）会让清单在 1–2 轮里不完整；3 轮
+/// 给了重连一个明确的窗口，也让"真的删掉了"在 ~60 ms 内被回收。
+const WAVEFORM_MISS_ROUNDS: u8 = 3;
 impl EditorSession {
     pub(in crate::editor) fn ui_clip_id(&self, native: &str) -> String {
         format!("{}{native}", self.namespace)
@@ -347,10 +353,58 @@ impl EditorSession {
     }
 
     /// mute只撤销播放分配，不撤销已经生成的显示波形；take更换/真实删除不沿旧缓存猜。
+    ///
+    /// 【两条纪律】
+    /// 1. **缺席不是删除**：只在"本轮枚举完整"且"连续 [`WAVEFORM_MISS_ROUNDS`] 轮
+    ///    缺席"时才淘汰。`ui_tracks` 会不完整（授权抖动 / folder 后代读失败 / region
+    ///    尚未重发），把一次缺席当删除会让"静音一个 item 再解除"永久丢掉波形。
+    /// 2. **恢复有两个来源**：缓存，以及 `edit_sources` 里那份 PCM 的身份。缓存被
+    ///    淘汰、或会话重建后缓存为空，都还能从"本实例手里有这条源的采样"这一事实
+    ///    恢复出波形，而不是停在"等待 REAPER 提供音频"的占位里。
     pub(super) fn retain_display_waveforms(&self, timeline: &mut TimelineState, restore: bool) {
         let Some(document) = self.document() else {
             return;
         };
+        // 【先算 PCM 索引，再取 ui_tracks】锁序与 `present_host_inventory` 一致：
+        // `region_items`/`edit_sources` 在前，`ui_tracks` 在后。反过来就是死锁窗口。
+        let pcm_by_item: std::collections::HashMap<
+            String,
+            crate::editor::media_identity::PcmFacts,
+        > = {
+            // 两层：本轮 region → source 的边，以及**只增不减**的历史事实
+            // （media_facts，与 present_host_inventory 用的是同一份）。
+            let mut facts: std::collections::HashMap<
+                String,
+                crate::editor::media_identity::PcmFacts,
+            > = document
+                .media_facts
+                .lock_or_recover()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let pairs = document.item_source_pairs();
+            let sources = document.edit_sources.lock_or_recover();
+            pairs
+                .into_iter()
+                .filter_map(|(item, source)| {
+                    let pcm = sources.get(&source)?;
+                    Some((
+                        item,
+                        crate::editor::media_identity::PcmFacts {
+                            source_id: source,
+                            sample_rate: pcm.sample_rate,
+                            channels: pcm.planes.len().max(1) as u16,
+                            frames: pcm.planes.first().map(Vec::len).unwrap_or(0),
+                            has_pcm: true,
+                        },
+                    ))
+                })
+                .for_each(|(item, entry)| {
+                    facts.insert(item, entry);
+                });
+            facts
+        };
+        let complete = document.inventory_is_complete();
         let tracks = document.ui_tracks.lock_or_recover();
         let mut cache = self.display_waveforms.lock_or_recover();
         let actual = tracks
@@ -363,41 +417,105 @@ impl EditorSession {
                 )
             })
             .collect::<HashMap<_, _>>();
-        cache.retain(|id, (take, _)| actual.get(id) == Some(take));
+        let before = cache.len();
+        let mut evicted = 0usize;
+        cache.retain(|id, entry| match actual.get(id) {
+            // 这一轮在清单里、take 也没换 ⇒ 清零缺席计数。
+            Some(take) if *take == entry.0 => {
+                entry.2 = 0;
+                true
+            }
+            // take 换了 ⇒ 旧波形是**另一条** take 的，立即丢（宁可占位，也不显示错图）。
+            Some(_) => {
+                evicted += 1;
+                false
+            }
+            None => {
+                if !complete {
+                    // 【不完整的枚举不是删除证据】整轮跳过淘汰，也不累计。
+                    entry.2 = 0;
+                    return true;
+                }
+                entry.2 = entry.2.saturating_add(1);
+                if entry.2 >= WAVEFORM_MISS_ROUNDS {
+                    evicted += 1;
+                    false
+                } else {
+                    true
+                }
+            }
+        });
+        let mut restored_from_pcm = 0usize;
         for clip in &mut timeline.clips {
-            let Some(take) = actual.get(&clip.id) else {
+            if !restore {
+                // 采集：这一轮**在清单里**且**有源**的 clip 才是缓存候选。
+                if let (Some(take), true) = (actual.get(&clip.id), clip.source_path.is_some()) {
+                    cache.insert(clip.id.clone(), (take.clone(), clip.clone(), 0));
+                }
                 continue;
-            };
-            if !restore && clip.source_path.is_some() {
-                cache.insert(clip.id.clone(), (take.clone(), clip.clone()));
             }
             // 【T-C3：任何"这一轮丢了源"的 clip 都复用上一份显示波形，不再只限 mute】
             //
             // 【为什么】占位（"等待宿主提供音频"）与"波形稍旧"是两个量级完全不同的
             // 体验：前者让用户以为片段坏了，后者只是一次短暂的内容过期。缓存键含
             // take GUID（见上面的 `retain`），所以换了 take 绝不会复用旧波形。
-            // 物化出来的文件是**内容哈希**命名的，旧路径指向的是上一版内容，不会错位。
-            if restore && clip.source_path.is_none() {
-                if let Some((_, old)) = cache.get(&clip.id) {
-                    clip.source_path = old.source_path.clone();
-                    clip.duration_sec = old.duration_sec;
-                    clip.duration_frames = old.duration_frames;
-                    clip.source_sample_rate = old.source_sample_rate;
-                    clip.source_channels = old.source_channels;
-                    clip.waveform_preview = old.waveform_preview.clone();
-                    for current in &mut clip.takes {
-                        current.source_path = old.source_path.clone();
-                        current.duration_sec = old.duration_sec;
-                        current.duration_frames = old.duration_frames;
-                        current.source_sample_rate = old.source_sample_rate;
-                        current.source_channels = old.source_channels;
-                        current.waveform_preview = old.waveform_preview.clone();
-                    }
-                }
+            // 【恢复不看清单】恢复的判据是"这条 clip 现在没有源"，而不是"它在清单里"——
+            // 恰恰是清单缺席的那一轮最需要恢复（静音 / 授权抖动 / 枚举不完整）。
+            if clip.source_path.is_some() {
+                continue;
             }
+            if let Some((_, old, _)) = cache.get(&clip.id) {
+                clip.source_path = old.source_path.clone();
+                clip.duration_sec = old.duration_sec;
+                clip.duration_frames = old.duration_frames;
+                clip.source_sample_rate = old.source_sample_rate;
+                clip.source_channels = old.source_channels;
+                clip.waveform_preview = old.waveform_preview.clone();
+                for current in &mut clip.takes {
+                    current.source_path = old.source_path.clone();
+                    current.duration_sec = old.duration_sec;
+                    current.duration_frames = old.duration_frames;
+                    current.source_sample_rate = old.source_sample_rate;
+                    current.source_channels = old.source_channels;
+                    current.waveform_preview = old.waveform_preview.clone();
+                }
+                continue;
+            }
+            // 【第二来源：本实例手里的 PCM 身份】缓存淘汰 / 会话重建之后仍然成立，
+            // 因为它来自 `region → audio_source → edit_sources`，是文档级事实。
+            let Some(guid) = clip
+                .id
+                .strip_prefix(&format!("{}ara-item-", self.namespace))
+            else {
+                continue;
+            };
+            let Some(facts) = pcm_by_item.get(guid) else {
+                continue;
+            };
+            clip.source_path = Some(facts.source_id.clone());
+            clip.source_sample_rate = Some(facts.sample_rate);
+            clip.source_channels = Some(facts.channels);
+            clip.duration_frames = Some(facts.frames as u64);
+            clip.duration_sec = Some(if facts.sample_rate == 0 {
+                0.0
+            } else {
+                facts.frames as f64 / f64::from(facts.sample_rate)
+            });
+            for current in &mut clip.takes {
+                facts.apply(current);
+            }
+            restored_from_pcm += 1;
+        }
+        if before != cache.len() || restored_from_pcm > 0 {
+            log::debug!(
+                "[hfs] waveform cache: kept={} evicted={} restored_from_pcm={} complete={} ",
+                cache.len(),
+                evicted,
+                restored_from_pcm,
+                complete
+            );
         }
     }
-
     /// 本会话的宿主时钟：ARA 形态是文档的，Capture 形态是 owner 自己的。
     ///
     /// 【为什么必须有这一条】`transport()` 与 `playback_state()` 此前只读**文档**时钟，

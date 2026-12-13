@@ -777,7 +777,7 @@ impl EditorSession {
                 .display_waveforms
                 .lock_or_recover()
                 .values()
-                .any(|(_, clip)| clip.source_path.as_deref() == Some(path))
+                .any(|(_, clip, _)| clip.source_path.as_deref() == Some(path))
         {
             return SourceCheck::Ready;
         }
