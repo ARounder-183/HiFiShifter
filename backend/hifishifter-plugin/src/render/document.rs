@@ -2214,7 +2214,14 @@ mod tests {
         let mut payload = crate::state_channel::EditState::default();
         payload.from_archive = true;
         payload.arrived_in_host_replay = true;
-        let bindings = crate::state_channel::TrackBindings::new();
+        // 【作用域由调用方声明】组件状态是**按实例裁剪**的，所以"这份载荷负责哪几条
+        // 轨"只能由调用方给（见 `merge_restore_locked` 的 `bindings`）。撤销回"什么
+        // 都没画"的载荷里一条根都没有，作用域却必须仍然包含那条轨 —— 否则"删掉这
+        // 条根的权威"永远表达不出来。
+        let bindings = crate::state_channel::TrackBindings::from([(
+            "track".to_string(),
+            vec![("shared-mod".to_string(), "ara://source".to_string())],
+        )]);
         let outcome = document
             .merge_restore_locked(&payload, &timeline, &bindings)
             .unwrap();
@@ -6095,13 +6102,20 @@ impl DocumentSession {
         //
         // 【为什么替换必须**收窄到载荷的作用域**】组件状态是**按实例裁剪**的：一份
         // 52 item 的工程里，每个 playback 实例只写自己那几条根（见 `capture_edits`
-        // 的 assignment 收窄）。若把"载荷说了算"解释成"整份替换"，第二个实例的载荷
-        // 就会把第一个实例的根整条抹掉 —— 表现为"粘贴之后只有最后一个实例的曲线还
-        // 在"。作用域就是**载荷自己提到的那几条根**：它提到的，它说了算（含"它没提
-        // ⇒ 删掉"）；它没提到的，谁都不许动。
-        let scope: std::collections::BTreeSet<String> = restored
-            .params
+        // 的 assignment 收窄，以及 `merge_pending_restore` 把 `bindings` 过滤成本
+        // 实例的分配）。若把"载荷说了算"解释成"整份替换"，第二个实例的载荷就会把
+        // 第一个实例的根整条抹掉 —— 表现为"粘贴之后只有最后一个实例的曲线还在"。
+        //
+        // 作用域因此由**调用方声明**：`bindings` 就是"这份载荷负责哪些轨"。文档级
+        // 存档传的是整份 `track_bindings`（所以它仍然整份替换），组件状态传的是本
+        // 实例的分配。作用域内的根由载荷说了算（含"载荷里没有 ⇒ 删掉"，撤销回空
+        // 状态靠的就是这一条）；作用域外的根谁都不许动。
+        //
+        // 载荷自己提到的根也并入作用域：`unbound` 条目不在 `bindings` 里，但它们
+        // 确实是这份载荷的数据，留着旧权威只会让两份数据轮流写同一个槽位。
+        let scope: std::collections::BTreeSet<String> = bindings
             .keys()
+            .chain(restored.params.keys())
             .chain(restored.authority.roots.keys())
             .chain(restored.param_block_edits.keys())
             .cloned()
