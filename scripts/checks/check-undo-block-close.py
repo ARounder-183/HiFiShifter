@@ -82,17 +82,32 @@ def main() -> int:
                     'only allowed inside HostUndo::close_block (host/reaper/undo.rs)'
                 )
 
-    # 3. Both close paths must flush first.
+    # 3. The flush must sit at the **single** `(write.end)` site.
+    #
+    #    It used to live in `close_block` and in `drain_undo_ends`, i.e. on two of
+    #    the three paths that can close a block -- and the one it missed was the
+    #    common one. There is exactly one place that calls `Undo_EndBlock2` now,
+    #    so there is exactly one place that must declare dirty first.
     if not problems:
-        for fn, needs in (
-            ('close_block', 'flush_before_block_close'),
-            ('drain_undo_ends', 'flush_before_block_close'),
-        ):
-            body = _function_body(undo_src if fn == 'close_block' else write_src, fn)
-            if body is None or needs not in body:
-                problems.append(
-                    f'{fn} must call {needs}() before the block is closed'
-                )
+        end_body = _function_body(write_src, 'end_project_undo')
+        flush_at = end_body.find('flush_before_block_close') if end_body else -1
+        write_at = end_body.find('(write.end)') if end_body else -1
+        if flush_at < 0 or write_at < 0 or flush_at > write_at:
+            problems.append(
+                'end_project_undo must call flush_before_block_close() before (write.end)'
+            )
+        if end_body is not None and 'UndoBlockClosing::enter()' not in end_body:
+            problems.append(
+                'end_project_undo must mark the block as closing around (write.end) so '
+                'getState can emit the document-level snapshot'
+            )
+
+        flush_body = _function_body(undo_src, 'flush_before_block_close')
+        if flush_body is None or 'force_all_dirty' not in flush_body:
+            problems.append(
+                'flush_before_block_close must re-declare dirty when the heartbeat '
+                'already cleared the flag (setDirty is an event, not a level)'
+            )
 
     # 2b. The watchdog must exist and must be wired into the heartbeat tick.
     for needle in ('UNDO_BLOCK_MAX_IDLE', 'UNDO_BLOCK_MAX', 'block_overdue('):

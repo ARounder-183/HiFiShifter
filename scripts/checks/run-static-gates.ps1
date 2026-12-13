@@ -239,6 +239,10 @@ Invoke-Gate 'Display cache eviction gate' { python scripts/checks/check-display-
 # REAPER 每个 playback region 一个实例。实例级几何变化此前直接推进**文档级**代次，
 # 53 个实例各推一次 ⇒ 编辑器每秒数次整份重装（现场 6 分钟 2031 次 projection epoch、
 # 下行 306 KB/s，而没有人操作工程）。文档级代次只能由文档级事实推进。
+# 波形的恢复判据此前是「这条 clip 没有源」，而解除静音会把 `source_path` 写回来（授权还在）——
+# 于是缓存已经被淘汰的那一条被跳过，界面永远停在「等待宿主提供音频」的占位上。同一段代码里，
+# 淘汰判据把「这一轮清单里没枚举到」当成删除：一次静音就能清空 52 条（kept=0 evicted=52）。
+Invoke-Gate 'Waveform restore gate' { python scripts/checks/check-waveform-restore.py }
 Invoke-Gate 'Document scoped revisions gate' { python scripts/checks/check-document-scoped-revisions.py }
 # 绑定求解此前对每个实例各发一次 ui_scope（枚举整棵轨道树）：REAPER 上 52 个 item、
 # 53 个实例的一次结构变化就是约 2756 次宿主调用，全在宿主线程上。绑定一旦成立就只剩

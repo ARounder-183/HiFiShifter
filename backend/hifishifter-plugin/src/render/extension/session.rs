@@ -1036,7 +1036,7 @@ impl ExtensionOwner {
             // 普通保存仍按实例裁剪：那是 ARA 的存档契约（一个组件只拥有它被分配的轨）。
             if closing_undo_block {
                 hifishifter_kernel::log_limiter::emit_limited_key(
-                    log::Level::Info,
+                    log::Level::Debug,
                     "undo.snapshot.scope",
                     format_args!(
                         "[undo] snapshot scope=document (the host is closing an undo block): \
