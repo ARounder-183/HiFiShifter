@@ -1212,6 +1212,11 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
                     dyn_orig_source_key: None,
                     extra_curves,
                     extra_params,
+                    // 【导入是一条新轨的起点】见 `reaper_import.rs` 同处说明：
+                    // "被删掉的参数 / 已投影的指纹 / 在等原线的时刻"三样都必须是空的。
+                    extra_params_removed: Default::default(),
+                    pitch_projection_fingerprint: None,
+                    pitch_orig_pending_since_ms: None,
                     param_block_edits: Default::default(),
                     param_block_view: None,
                 },
@@ -2005,6 +2010,11 @@ pub fn import_vsp_clipboard(
                     dyn_orig_source_key: None,
                     extra_curves,
                     extra_params,
+                    // 【导入是一条新轨的起点】见 `reaper_import.rs` 同处说明：
+                    // "被删掉的参数 / 已投影的指纹 / 在等原线的时刻"三样都必须是空的。
+                    extra_params_removed: Default::default(),
+                    pitch_projection_fingerprint: None,
+                    pitch_orig_pending_since_ms: None,
                     param_block_edits: Default::default(),
                     param_block_view: None,
                 },
@@ -2614,6 +2624,11 @@ fn import_vsp_clipboard_selected_tracks(
                     dyn_orig_source_key: None,
                     extra_curves,
                     extra_params,
+                    // 【导入是一条新轨的起点】见 `reaper_import.rs` 同处说明：
+                    // "被删掉的参数 / 已投影的指纹 / 在等原线的时刻"三样都必须是空的。
+                    extra_params_removed: Default::default(),
+                    pitch_projection_fingerprint: None,
+                    pitch_orig_pending_since_ms: None,
                     param_block_edits: Default::default(),
                     param_block_view: None,
                 },

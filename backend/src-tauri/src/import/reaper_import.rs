@@ -1153,6 +1153,12 @@ fn convert_reaper_data(
                         dyn_orig_source_key: None,
                         extra_curves: Default::default(),
                         extra_params: Default::default(),
+                        // 【导入是一条新轨的起点】没有"被用户删掉的参数"、没有已投影的
+                        // 指纹、也没有在等原线的时刻 —— 三样都必须是空的，否则下一次
+                        // 合成会以为"用户删过这个参数"或"这条线早就投影过"。
+                        extra_params_removed: Default::default(),
+                        pitch_projection_fingerprint: None,
+                        pitch_orig_pending_since_ms: None,
                         param_block_edits: Default::default(),
                         param_block_view: None,
                     },
