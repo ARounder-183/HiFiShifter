@@ -547,18 +547,26 @@ impl ExtensionOwner {
         });
         // 【T-D5】同一份载荷已经合入过就别再排队：宿主重复交回同一份存档时（重开编辑器、
         // 撤销后重做、文档重建），重放只会重复劳动，并在失败时重新点燃"没读回来"。
-        //
-        // 【必须再比一次在线状态】「和上次合入的一样」不等于「和现在的一样」：用户可能
-        // 在两次 `setState` 之间画过线，那时同一份载荷**必须**重放 —— 撤销回到那个状态
-        // 就是一次真实的回退。只与「上次合入的摘要」比，会把这次回退整个吞掉。
-        if Self::restore_digest(&restored).is_some_and(|digest| {
-            *self.restore_applied_digest.lock_or_recover() == Some(digest)
-                && !self.has_pending_restore()
-                && !document.as_ref().is_some_and(|document| {
-                    Self::payload_changes_the_authority(document, &restored)
-                })
-        }) {
-            log::info!("[ara] persisted state unchanged since the last merge; not replaying it");
+        // 两条判据各自的边界见 [`Self::restore_is_redundant`]。
+        let duplicate = Self::restore_is_redundant(
+            Self::restore_digest(&restored),
+            *self.restore_applied_digest.lock_or_recover(),
+            self.has_pending_restore(),
+            document.as_ref(),
+            || {
+                document
+                    .as_ref()
+                    .is_some_and(|document| Self::payload_changes_the_authority(document, &restored))
+            },
+        );
+        if duplicate {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Info,
+                "ara.restore.duplicate",
+                format_args!(
+                    "[param] persisted state unchanged since the last merge; not replaying it"
+                ),
+            );
             self.refresh_document();
             return Ok(());
         }
@@ -577,14 +585,59 @@ impl ExtensionOwner {
     }
     /// 一份载荷的摘要（T-D5）：同一份存档重复交回时不再重放。
     ///
-    /// 【为什么用编码后的字节】它能覆盖"用户真的改了参数"与"宿主只是把同一份又给了
-    /// 一遍"这两种形状，而字段级比较会因为 schema 演进而漏判。
+    /// 【为什么是"用户数据"摘要而不是 `encode()` 的字节摘要】见
+    /// [`crate::state_channel::EditState::user_data_digest`]：编码后的字节里含
+    /// `revision`，而我们自己每合入一次就把它 +1。用字节摘要时"这份载荷与在线状态
+    /// 不同吗"**恒为真**，于是每一次 `setState` 都被当成一次权威回放 —— 宿主按一次
+    /// Ctrl+Z，52 个实例各跑一次全量合入。
+    ///
+    /// 【为什么字段级比较不行】摘要要覆盖"用户真的改了参数"与"宿主只是把同一份又给了
+    /// 一遍"这两种形状，而逐字段列一遍会随 schema 演进而漏判。
     pub(super) fn restore_digest(state: &crate::state_channel::EditState) -> Option<u64> {
-        use std::hash::{Hash, Hasher};
-        let bytes = state.encode().ok()?;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        Some(hasher.finish())
+        state.user_data_digest()
+    }
+    /// 这份载荷是不是「已经在位、再合一次只会得到同一个结果」（T-D5）。
+    ///
+    /// # 两条判据，作用域不同
+    ///
+    /// * **文档级**：这份载荷是**别的实例**刚合入的那一份，而且此后在线权威一个字节都
+    ///   没动（见 [`DocumentSession::payload_already_merged`]）。
+    /// * **本实例**：这份载荷就是我上次合入的那一份，而且此后**我**没有新载荷挂着、
+    ///   在线权威也没有被谁改动过。
+    ///
+    /// # 为什么文档级那条是现场 E3 的正面处置
+    ///
+    /// 宿主按一次 Ctrl+Z 会把同一份组件状态交给**每一个**实例（现场 52 个）。旧实现
+    /// 在这里没有任何判据 —— 摘要含 `revision`，而每合入一次就把它 +1，于是"和上次
+    /// 合入的一样"恒为假。结果是 52 次全量合入 + 146 条渲染失效请求，用户看到的是
+    /// "宿主卡住好久"。
+    ///
+    /// # 为什么必须再问一次在线状态
+    ///
+    /// 「和上次合入的一样」不等于「和现在的一样」：用户可能在两次 `setState` 之间画过
+    /// 线，那时同一份载荷**必须**重放 —— 撤销回到那个状态就是一次真实的回退。只与
+    /// 「上次合入的摘要」比，会把这次回退整个吞掉。
+    ///
+    /// # 为什么 `changes_authority` 是闭包
+    ///
+    /// 它要算一次在线权威的完整摘要（克隆 + 序列化整份 `EditState`）。只有"本实例这条
+    /// 判据真的需要它"时才该付这笔钱 —— 文档级那条一旦成立就已经有结论了。
+    fn restore_is_redundant(
+        digest: Option<u64>,
+        applied: Option<u64>,
+        has_pending: bool,
+        document: Option<&std::sync::Arc<super::document::DocumentSession>>,
+        changes_authority: impl FnOnce() -> bool,
+    ) -> bool {
+        let Some(digest) = digest else {
+            // 编不出摘要说明在线状态本身有问题（被半写、超预算）。那种时刻"多合一次"
+            // 不会让情况更坏，交给既有的补缺路径。
+            return false;
+        };
+        if document.is_some_and(|document| document.payload_already_merged(digest)) {
+            return true;
+        }
+        applied == Some(digest) && !has_pending && !changes_authority()
     }
     /// 宿主是不是**刚刚把它的撤销栈往回拨**了（这次 `setState` 就是一次回放）。
     ///
@@ -673,6 +726,34 @@ impl ExtensionOwner {
         if !self.pending_restore.lock_or_recover().is_some() {
             return Ok(());
         }
+        // 【同一份用户数据已经在位 ⇒ 消费掉它，什么都不做】见 `DocumentSession::last_merged`：
+        // 宿主按一次 Ctrl+Z 会把同一份组件状态交给每一个实例，而其中**只有一个**需要
+        // 真的合入。旧实现在这里没有判据（摘要含 `revision`，恒不相等），于是 52 个
+        // 实例各跑一次全量合入 + 各自推进 `render_epoch`，紧接着 146 条渲染失效请求。
+        //
+        // 【必须**消费**掉，不能留着】留着会让下一次 `refresh_document` 再试一遍，
+        // 而它永远不会成功（那份用户数据已经在位了）—— 于是"还有未合入载荷"恒为真，
+        // 存档路径的守卫会让此后所有新编辑都不落盘。
+        if let Some(digest) = self
+            .pending_restore
+            .lock_or_recover()
+            .as_ref()
+            .and_then(Self::restore_digest)
+        {
+            if document.payload_already_merged(digest) {
+                *self.pending_restore.lock_or_recover() = None;
+                self.reset_restore_budget();
+                self.note_restore_applied();
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Info,
+                    "ara.restore.duplicate",
+                    format_args!(
+                        "[param] the payload is already merged; consumed without a replay"
+                    ),
+                );
+                return Ok(());
+            }
+        }
         let now = std::time::Instant::now();
         let signature = self.restore_signature(document);
         let (waited, reported, changed) = {
@@ -743,6 +824,9 @@ impl ExtensionOwner {
                     document.note_archive_merged();
                     if let Some(digest) = pending_digest {
                         *self.restore_applied_digest.lock_or_recover() = Some(digest);
+                        // 【文档级水位】同一份用户数据的第二份交付（下一个实例、下一次
+                        // 组件状态重交）据此直接消费，不再合一遍。
+                        document.note_payload_merged(digest);
                     }
                     self.reset_restore_budget();
                 }
@@ -1089,5 +1173,129 @@ impl ExtensionOwner {
             capture_edits,
         }
         .encode())
+    }
+}
+
+#[cfg(test)]
+mod restore_identity_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn document() -> std::sync::Arc<super::super::document::DocumentSession> {
+        super::super::document::DocumentSession::new(50_101)
+    }
+
+    /// 一份最小用户数据：只有一条根（组件状态本来就是按实例裁剪的，形状就该是这样）。
+    fn payload() -> crate::state_channel::EditState {
+        let mut payload = crate::state_channel::EditState::default();
+        payload
+            .authority
+            .roots
+            .insert("root-a".into(), Default::default());
+        payload
+    }
+
+    /// **回归：同一份用户数据的第二次交付不再合入。**
+    ///
+    /// 【为什么这条是用户报障的原形】宿主按一次 Ctrl+Z 把同一份组件状态交给现场 52 个
+    /// 实例。旧实现每次都判定"这和我现在的不一样"（摘要里含 `revision`，而每合入一次
+    /// 就把它 +1），于是 52 次全量合入 + 146 条渲染失效请求 —— 用户看到的是"宿主卡住
+    /// 好久"。
+    #[test]
+    fn the_same_payload_does_not_advance_the_edit_revision() {
+        let document = document();
+        let payload = payload();
+        let digest = ExtensionOwner::restore_digest(&payload).expect("digest");
+        let asked = Cell::new(0);
+        let ask = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+        // 第一次交付：还没人合入过，必须合入。
+        assert!(
+            !ExtensionOwner::restore_is_redundant(Some(digest), None, false, Some(&document), ask),
+            "还没合入过的载荷必须合入"
+        );
+        // 模拟第一个实例真的合入了它。
+        *document.edits.lock_or_recover() = payload.clone();
+        document.note_payload_merged(digest);
+        let revision = document.edits.lock_or_recover().revision;
+        // 第二个实例（自己从没合入过任何东西）拿到同一份载荷。
+        assert!(
+            ExtensionOwner::restore_is_redundant(Some(digest), None, false, Some(&document), ask),
+            "同一份用户数据已经在位，第二个实例不该再合一次"
+        );
+        assert_eq!(
+            document.edits.lock_or_recover().revision,
+            revision,
+            "跳过合入不得推进权威水位"
+        );
+        assert_eq!(
+            asked.get(),
+            0,
+            "文档级判据一旦成立，就不该再算一次在线权威的完整摘要"
+        );
+        document.close();
+    }
+
+    /// **回归：真正的撤销绝不被去重吞掉。**
+    ///
+    /// 【为什么必须单独钉住】去重的收益是"少算"，代价可能是"吞掉一次撤销"。用户在两
+    /// 次 `setState` 之间画过线时，宿主交回的那份**旧**载荷正是撤销的目标状态 —— 水位
+    /// 失配，必须重放。
+    #[test]
+    fn a_genuine_undo_is_never_redundant() {
+        let document = document();
+        let payload = payload();
+        let digest = ExtensionOwner::restore_digest(&payload).expect("digest");
+        // 上一次合入的正是这一份，水位是当时那一版。
+        document.note_payload_merged(digest);
+        // 用户此后画了一笔：权威动过，同一份载荷再合一次就是一次真实的回退。
+        document.edits.lock_or_recover().revision += 1;
+        let asked = Cell::new(0);
+        assert!(
+            !ExtensionOwner::restore_is_redundant(
+                Some(digest),
+                Some(digest),
+                false,
+                Some(&document),
+                || {
+                    asked.set(asked.get() + 1);
+                    true
+                },
+            ),
+            "权威动过之后，同一份载荷必须重放"
+        );
+        assert_eq!(
+            asked.get(),
+            1,
+            "本实例这条判据必须真的问一次在线权威，否则它只是在猜"
+        );
+        document.close();
+    }
+
+    /// **回归：还有载荷没合入时不许跳过。**
+    ///
+    /// 【为什么】"上次合入的就是这一份"不等于"这一份已经在位"：中间可能挂着另一份还
+    /// 没合入的载荷（宿主图还没长成），而那一份才可能是用户要的结果。跳过它等于把
+    /// 用户刚做的编辑丢掉。
+    #[test]
+    fn a_payload_still_in_flight_is_never_skipped() {
+        let document = document();
+        let digest = ExtensionOwner::restore_digest(&payload()).expect("digest");
+        document.note_payload_merged(digest);
+        // 权威动过（水位失配），于是只剩"本实例"那条判据在起作用。
+        document.edits.lock_or_recover().revision += 1;
+        assert!(
+            !ExtensionOwner::restore_is_redundant(
+                Some(digest),
+                Some(digest),
+                true,
+                Some(&document),
+                || false,
+            ),
+            "还有载荷挂着没合入时，不许把新到的那份判成重复"
+        );
+        document.close();
     }
 }

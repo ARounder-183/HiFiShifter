@@ -1220,6 +1220,20 @@ pub struct DocumentSession {
     /// 判定）已经完整实现并测试过（`ExtensionOwner::merge_pending_restore`）。存档通道
     /// 只是**另一个来源**，不该有第二份实现 —— 两份实现迟早会漂移。
     pub pending_archive_restore: Mutex<Option<crate::state_channel::EditState>>,
+    /// 最近一次**真正合入**的载荷：`(用户数据摘要, 合入那一刻的 edits.revision)`。
+    ///
+    /// 【为什么需要它】宿主按一次 Ctrl+Z 会把同一份组件状态交给**每一个**实例（现场
+    /// 52 个）。而组件状态是**按实例裁剪**的 —— 一份 52 item 的工程里，每个 playback
+    /// 实例只带自己那几条根。于是"谁先合入"决定了其余 51 个实例看到什么：只要它们
+    /// 手里的载荷与已经合入的那份是同一份用户数据，再合一次就是纯粹的重复劳动
+    /// （整份 `EditState` 克隆 + 枚举宿主 item + 重合成全部根轨 + `render_epoch` 推进）。
+    ///
+    /// 【为什么带 revision 而不是只比摘要】"同一份载荷"不等于"现在这份状态还是它"：
+    /// 用户可能在两次交付之间画过线、或另一个实例合入了别的根。带上"合入那一刻的
+    /// `edits.revision`"，判据就变成**可证**的：在线权威自从那次合入之后一个字节
+    /// 都没动过 ⇒ 把同一份载荷再合一次必然得到同一个结果（合入对它自己是幂等的），
+    /// 跳过它不会丢任何东西。权威一动，水位失配，照常合入。
+    last_merged: Mutex<Option<(u64, u64)>>,
     /// 下一次允许尝试合入文档级存档的时刻（退避）。
     ///
     /// 【为什么需要】合入会在工作区快照上被重试（33–400 ms 一次），而失败原因是
@@ -6164,6 +6178,35 @@ impl DocumentSession {
         self.archive_reading.lock_or_recover().merged_at_ms = Self::monotonic_ms();
     }
 
+    /// 这份载荷是不是**已经合入过、而且此后权威一个字节都没动过**。
+    ///
+    /// 【判据为什么是"摘要 + 水位"两条】见 [`Self::last_merged`] 的说明。摘要回答
+    /// "是不是同一份用户数据"，水位回答"合入之后有没有人改过在线权威"。两条都成立时，
+    /// 再合一次必然得到同一个结果 —— 合入对自身是幂等的（作用域内的根被载荷整份
+    /// 替换、作用域外的根不动、显示由合成重算）。
+    ///
+    /// 【为什么水位不是摘要】用"在线状态的摘要"做第二条判据要求两份状态的**根集合**
+    /// 完全一致，而组件状态是逐实例裁剪的：第一个实例合入根 A 之后在线状态是
+    /// {A}，第二个实例带着根 B 的载荷过来时，两份摘要本来就不该相等（它确实要合入）。
+    /// 反过来，带着根 A 的那份载荷在 {A,B} 上重放时摘要也不相等 —— 于是去重永远不会
+    /// 生效。水位只问"有人动过吗"，与根集合无关。
+    pub(crate) fn payload_already_merged(&self, digest: u64) -> bool {
+        let revision = self.edits.lock_or_recover().revision;
+        self.last_merged
+            .lock_or_recover()
+            .is_some_and(|(merged, at)| merged == digest && at == revision)
+    }
+
+    /// 记下"这份载荷刚合入，那一刻权威是第 `revision` 版"。
+    ///
+    /// 【为什么在合入**之后**读 revision】合入本身会推进它（`merge` 返回
+    /// `base_revision + 1`）。记的是**合入完成后**的那个值 —— 下一次比对时若它没变，
+    /// 就说明这期间没有任何人动过权威。
+    pub(crate) fn note_payload_merged(&self, digest: u64) {
+        let revision = self.edits.lock_or_recover().revision;
+        *self.last_merged.lock_or_recover() = Some((digest, revision));
+    }
+
     /// 存档通道的读数（诊断包与状态栏共用）。
     pub(crate) fn archive_reading(&self) -> serde_json::Value {
         let pending = self.pending_archive_restore.lock_or_recover().is_some()
@@ -6375,13 +6418,24 @@ impl DocumentSession {
         merged.reconcile(&self.track_bindings.lock_or_recover())?;
         merged.authority.sanitize();
         // 恢复后的显示必须立刻由 authority 合成，不能沿用载荷里空的 params。
+        //
+        // 【为什么只重合成**作用域内**的根】合成是 `O(工程帧数)` 的一次整长数组分配与
+        // 填充（一条 96 秒、10 ms 帧的轨约 9600 个 f32）。作用域外的根，其权威与基线
+        // 都没被这次合入碰过，重合成只会得到**逐字节相同**的数组 —— 而它按实例扇出
+        // 一次就是 52 份白算的数组（现场 `[param] host replay` 93 行，每一行背后都是
+        // 一次全根合成）。
         for root in host
             .tracks
             .iter()
             .filter(|track| track.parent_id.is_none())
             .map(|track| track.id.clone())
+            .filter(|root| scope.contains(root))
             .collect::<Vec<_>>()
         {
+            #[cfg(test)]
+            {
+                note_recomposed_root(&root);
+            }
             let view = self.compose_param_view_with(host, &merged, &root);
             merged.params.insert(root, view.params);
         }
@@ -6431,6 +6485,11 @@ impl DocumentSession {
         match outcome {
             Ok(RestoreMerge::Merged) => {
                 self.note_archive_merged();
+                if let Some(digest) = saved.user_data_digest() {
+                    // 与组件状态通道共用同一份水位：存档合入之后紧接着到达的那份
+                    // 组件状态（宿主常在恢复之后立刻重交一次）不该再合一遍。
+                    self.note_payload_merged(digest);
+                }
                 // 【合入之后必须重投影一次】合入是"权威刚换了"，而视图重建只在"几何
                 // 代次变了"时发生。不补这一步，重开工程后第一帧仍然看不见曲线。
                 let mut edits = self.edits.lock_or_recover();
@@ -7613,6 +7672,183 @@ mod presentation_revision_tests {
             document.structure.last_merged(),
             0,
             "登记不消费读数（那是收口的事）"
+        );
+        document.close();
+    }
+}
+
+// 测试专用：本轮合入**真正重合成过**的根。
+//
+// 【为什么需要它】收窄作用域在数据上**不可见**：作用域外的根，其权威与基线都没被这次
+// 合入碰过，重合成得到的是逐字节相同的数组。没有这个计数器，"少算了 51 份"这件事就
+// 没有任何测试能钉住 —— 下一次有人删掉 `merge_restore_locked` 里那行 `.filter()`，
+// 全部测试仍然是绿的，而现场那 52 份白算的数组会原样回来。
+#[cfg(test)]
+std::thread_local! {
+    static RECOMPOSED_ROOTS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn note_recomposed_root(root: &str) {
+    RECOMPOSED_ROOTS.with(|log| log.borrow_mut().push(root.to_owned()));
+}
+
+#[cfg(test)]
+fn take_recomposed_roots() -> Vec<String> {
+    RECOMPOSED_ROOTS.with(|log| std::mem::take(&mut *log.borrow_mut()))
+}
+
+#[cfg(test)]
+mod restore_identity_tests {
+    use super::*;
+
+    /// 两条顶层轨，几何固定：本模块只关心"哪几根被重合成"与"权威被谁替换"。
+    fn host_with_two_roots() -> hifishifter_kernel::state::TimelineState {
+        serde_json::from_value(serde_json::json!({
+            "tracks": [
+                {"id": "root-a", "name": "a", "order": 0},
+                {"id": "root-b", "name": "b", "order": 1},
+            ],
+            "clips": [],
+            "bpm": 120.0,
+            "project_sec": 1.0,
+        }))
+        .unwrap()
+    }
+
+    fn document_with(
+        host: &hifishifter_kernel::state::TimelineState,
+    ) -> std::sync::Arc<DocumentSession> {
+        let document = DocumentSession::new(50_101);
+        *document.timeline.lock_or_recover() = Some(host.clone());
+        document
+    }
+
+    /// 一条**真实的**用户曲线。
+    ///
+    /// 【为什么不能插一个空根】合入末尾会 `authority.sanitize()`，而它最后一步就是
+    /// `roots.retain(!is_empty)`：空根会被剪掉，用它当夹具会把"这根被替换过"伪装成
+    /// "这根本来就没有"。
+    fn curve_authority(
+        roots: &[&str],
+    ) -> hifishifter_kernel::editor::param_authority::ParamAuthority {
+        let mut authority =
+            hifishifter_kernel::editor::param_authority::ParamAuthority::default();
+        authority.frame_period_ms = 10.0;
+        for root in roots {
+            authority
+                .write_range(root, "pitch", 0, &[2.0, 3.0], &[true, true], 0.0)
+                .expect("write");
+        }
+        authority
+    }
+
+    /// 一份**只负责 root-a** 的组件状态载荷 —— 组件状态本来就是按实例裁剪的。
+    fn payload_for_a() -> crate::state_channel::EditState {
+        let mut payload = crate::state_channel::EditState::default();
+        payload.authority = curve_authority(&["root-a"]);
+        payload
+    }
+
+    /// 组件状态的作用域由**调用方声明**：`bindings` 就是"这份载荷负责哪些轨"。
+    fn scope_a() -> crate::state_channel::TrackBindings {
+        let mut bindings = crate::state_channel::TrackBindings::new();
+        bindings.insert("root-a".into(), vec![("mod-a".into(), "src-a".into())]);
+        bindings
+    }
+
+    /// **不变量：水位只在"权威没动过"时才算数。**
+    ///
+    /// 【为什么需要这条】`payload_already_merged` 是"跳过合入"的唯一凭据。它错在
+    /// 放宽（不查水位）⇒ 用户画完线、宿主再交回同一份旧载荷时，那笔编辑被吞掉；
+    /// 它错在收紧（只查水位不查摘要）⇒ 去重整个失效，52 个实例各合一次。
+    #[test]
+    fn the_document_remembers_the_payload_it_just_merged() {
+        let host = host_with_two_roots();
+        let document = document_with(&host);
+        let digest = payload_for_a().user_data_digest().expect("digest");
+        assert!(
+            !document.payload_already_merged(digest),
+            "还没合入过任何载荷，不得声称\"已经在位\""
+        );
+        document.note_payload_merged(digest);
+        assert!(document.payload_already_merged(digest), "刚合入的载荷就是已经在位");
+        // 权威动一次（用户画了一笔，或另一个实例合入了别的根）之后水位失配。
+        document.edits.lock_or_recover().revision += 1;
+        assert!(
+            !document.payload_already_merged(digest),
+            "权威动过之后，同一份载荷不再是\"已经在位\" —— 再合一次是重复劳动，跳过它也不丢东西"
+        );
+        document.close();
+    }
+
+    /// **回归：合入只重合成载荷作用域内的根。**
+    ///
+    /// 【为什么这条是必需的】重合成是 `O(工程帧数)` 的一次整长数组分配与填充
+    /// （一条 96 秒、10 ms 帧的轨约 9600 个 f32）。旧实现对**全部**顶层根各算一遍，
+    /// 而组件状态只覆盖其中几条：现场 52 个实例 × 每实例一次全量合入 = 52 份白算的
+    /// 数组，`[param] host replay` 93 行背后全是它。
+    #[test]
+    fn a_replay_does_not_recompose_out_of_scope_roots() {
+        let host = host_with_two_roots();
+        let document = document_with(&host);
+        let bindings = scope_a();
+        take_recomposed_roots();
+        match document.merge_restore_locked(&payload_for_a(), &host, &bindings) {
+            Ok(RestoreMerge::Merged) => {}
+            Ok(RestoreMerge::Waiting(reason)) => panic!("合入被挂起：{reason}"),
+            Err(error) => panic!("合入失败：{error}"),
+        }
+        assert_eq!(
+            take_recomposed_roots(),
+            vec!["root-a".to_owned()],
+            "只该重合成载荷负责的那一根；作用域外的根重合成出来是逐字节相同的数组"
+        );
+        document.close();
+    }
+
+    /// **回归：真正的撤销仍然整份替换作用域内的权威。**
+    ///
+    /// 去重的代价只能是"跳过重复劳动"，不能是"吞掉一次撤销"。撤销到"这一根上一笔
+    /// 都没有"时，载荷里那条根**不存在** —— 覆盖语义必须把它删掉，而不是留着。
+    /// 同时作用域外的根一个都不许动：否则第二个实例的载荷会把第一个实例的曲线抹掉
+    /// （现场表现为"粘贴之后只有最后一个实例的曲线还在"）。
+    #[test]
+    fn a_genuine_undo_still_overwrites_the_authority() {
+        let host = host_with_two_roots();
+        let document = document_with(&host);
+        {
+            let mut edits = document.edits.lock_or_recover();
+            edits.authority = curve_authority(&["root-a", "root-b"]);
+            edits.revision = 7;
+        }
+        // 撤销目标：root-a 上一笔都没有（作用域仍由 bindings 声明）。
+        let mut undo_target = crate::state_channel::EditState::default();
+        undo_target.from_archive = true;
+        undo_target.arrived_in_host_replay = true;
+        undo_target.revision = 6;
+        let bindings = scope_a();
+        match document.merge_restore_locked(&undo_target, &host, &bindings) {
+            Ok(RestoreMerge::Merged) => {}
+            Ok(RestoreMerge::Waiting(reason)) => panic!("合入被挂起：{reason}"),
+            Err(error) => panic!("合入失败：{error}"),
+        }
+        let roots = document
+            .edits
+            .lock_or_recover()
+            .authority
+            .roots
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        assert!(
+            !roots.contains(&"root-a".to_owned()),
+            "撤销必须把作用域内的根删掉：{roots:?}"
+        );
+        assert!(
+            roots.contains(&"root-b".to_owned()),
+            "作用域外的根一个都不许动：{roots:?}"
         );
         document.close();
     }

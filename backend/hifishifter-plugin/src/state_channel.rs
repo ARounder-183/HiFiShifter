@@ -1046,6 +1046,60 @@ impl EditState {
 
     /// 有版本且有界的组件state；旧空state保持默认编辑。
     pub fn encode(&self) -> Result<Vec<u8>, String> {
+        let json = self.archive_payload()?;
+        let bytes = crate::state_codec::encode(&json)?;
+        if bytes.len() > hifishifter_host_link::MAX_COMPONENT_STATE {
+            return Err("state exceeds transport budget".into());
+        }
+        Ok(bytes)
+    }
+
+    /// **用户数据摘要**：与 [`Self::encode`] 走同一套剥离（显示缓存全部清掉），
+    /// 但把 `revision` 归零。
+    ///
+    /// # 它回答什么问题
+    ///
+    /// 「这两份状态装的是**同一份用户数据**吗」。撤销回放、组件状态重复交付、
+    /// 存档合并这三处都要回答它，而此前用的是 `encode()` 的摘要 —— 那份载荷里
+    /// **含 `revision`**，而我们自己每合入一次就把它 +1。
+    ///
+    /// # 为什么是一个真实的缺陷
+    ///
+    /// 宿主按一次 Ctrl+Z 会把同一份组件状态交给**每一个**实例（现场 52 个）。
+    /// 第 k 个实例合入之后在线状态的 `revision` 变成 108、而载荷里是 107 ——
+    /// 于是"这份载荷与在线状态不同吗"**恒为真**、"同一份载荷已经合入过吗"
+    /// **恒为假**。结果是每一次 `setState` 都被当成一次权威回放：52 次全量合入
+    /// （每一次都克隆整份 `EditState`、枚举宿主 item、重合成全部根轨），
+    /// 紧接着 146 条渲染失效请求。用户看到的是"宿主卡住好久"。
+    ///
+    /// # 为什么不从编码里删掉 `revision`
+    ///
+    /// 它是持久化格式的一部分：旧存档要靠它判断新旧，`merge` 也用它做乐观并发
+    /// 校验。归零只影响"两份状态是不是同一份用户数据"这个问题 —— 而那是本函数
+    /// 唯一的用途。
+    pub(crate) fn user_data_digest(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut json = self.archive_payload().ok()?;
+        // 【revision 归零，不是删除】字段还在（形状与 `encode()` 逐字一致），
+        // 只是不再参与"同一份用户数据"的判定。
+        if let Some(edits) = json.get_mut("edits").and_then(|value| value.as_object_mut()) {
+            edits.insert("revision".to_owned(), serde_json::Value::from(0));
+        }
+        // 【不走 `state_codec::encode`】那个容器要 deflate 一份可能几十 KB 的 JSON，
+        // 而这里只需要一串确定的字节。`serde_json` 的对象键序是确定的
+        // （`BTreeMap`），所以摘要稳定。
+        let bytes = serde_json::to_vec(&json).ok()?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        Some(hasher.finish())
+    }
+
+    /// 存档的**规范化载荷**：[`Self::encode`] 与 [`Self::user_data_digest`] 共用的
+    /// 唯一剥离逻辑。
+    ///
+    /// 【为什么必须共用】两条路径各写一份剥离规则，就会漂移成"存档里有的、摘要里没有"。
+    /// 而摘要的全部价值就在于它描述的**正是**会被存下去的那份用户数据。
+    fn archive_payload(&self) -> Result<serde_json::Value, String> {
         self.groups.validate()?;
         self.authority.validate()?;
         self.validate_fades()?;
@@ -1102,12 +1156,7 @@ impl EditState {
                 (root, params)
             })
             .collect();
-        let json = serde_json::json!({"version":version,"edits":trimmed});
-        let bytes = crate::state_codec::encode(&json)?;
-        if bytes.len() > hifishifter_host_link::MAX_COMPONENT_STATE {
-            return Err("state exceeds transport budget".into());
-        }
-        Ok(bytes)
+        Ok(serde_json::json!({"version":version,"edits":trimmed}))
     }
     /// 把音高来源 / 试听表的键归一到**宿主裸身份**。
     ///
@@ -1303,6 +1352,21 @@ mod tests {
     fn host() -> TimelineState {
         serde_json::from_value(serde_json::json!({"tracks":[{"id":"track","name":"host","order":0}],"clips":[],"bpm":120,"project_sec":1})).unwrap()
     }
+    /// 一条**真实的**用户曲线。
+    ///
+    /// 【为什么不能插一个空根】`archive_payload` 会先走 `absorb_display_only_curves`
+    /// → `ParamAuthority::sanitize`，而它最后一步就是 `roots.retain(!is_empty)`。
+    /// 空根根本到不了载荷里，用它当夹具会把"加了一根"伪装成"什么都没变"。
+    fn curve_authority(roots: &[&str]) -> ParamAuthority {
+        let mut authority = ParamAuthority::default();
+        authority.frame_period_ms = 10.0;
+        for root in roots {
+            authority
+                .write_range(root, "pitch", 0, &[2.0, 3.0], &[true, true], 0.0)
+                .expect("write");
+        }
+        authority
+    }
     #[test]
     fn edits_preserve_host_geometry_and_reject_stale_writer() {
         let mut client = host();
@@ -1315,6 +1379,53 @@ mod tests {
         assert_eq!(rendered.project_sec, 1.);
         assert!(state.merge(&host(), &client, 0).is_err());
     }
+
+    /// **不变量：用户数据摘要不随 `revision` 变化。**
+    ///
+    /// 【为什么这是回归测试】摘要此前取的是 `encode()` 的字节，而 `revision` 在字节里，
+    /// 并且我们**每合入一次就把它 +1**。于是"这份载荷与在线状态是同一份用户数据吗"
+    /// 恒为假：宿主按一次 Ctrl+Z 把同一份组件状态交给现场 52 个实例，每个实例都判定
+    /// "这和我现在的不一样"，各跑一次全量合入（克隆整份 `EditState`、枚举宿主 item、
+    /// 重合成全部根轨）—— 用户看到的是"宿主卡住好久"。
+    ///
+    /// 【为什么编码字节必须仍然随 revision 变】它是持久化格式的一部分：旧存档靠它判
+    /// 新旧，`merge` 靠它做乐观并发校验。归零只发生在"这是不是同一份用户数据"这个
+    /// 问题上，不能顺手把格式改掉。
+    #[test]
+    fn the_digest_ignores_the_revision() {
+        let mut state = EditState::default();
+        state.authority = curve_authority(&["root"]);
+        let digest = state.user_data_digest().expect("digest");
+        state.revision += 1;
+        assert_eq!(
+            state.user_data_digest(),
+            Some(digest),
+            "revision 是乐观并发的水位，不是用户数据"
+        );
+        let encoded_at_one = state.encode().expect("encode");
+        state.revision += 1;
+        assert_ne!(
+            state.encode().expect("encode"),
+            encoded_at_one,
+            "存档字节必须仍然体现 revision，否则旧档判不了新旧"
+        );
+        assert_eq!(
+            state.user_data_digest(),
+            Some(digest),
+            "revision 走多远都不该改变摘要"
+        );
+        // 真正的用户数据一动，摘要必须跟着变 —— 否则去重会吞掉一次真实的撤销。
+        state
+            .authority
+            .write_range("other", "pitch", 0, &[1.0], &[true], 0.0)
+            .expect("write");
+        assert_ne!(
+            state.user_data_digest(),
+            Some(digest),
+            "根集合变了就不再是同一份用户数据"
+        );
+    }
+
     /// **不变量：插件自有逐片段属性必须在共同投影入口重新播种。**
     ///
     /// 【为什么这是回归测试】`session.timeline` 每次 `ensure_loaded` 都被整体替换；
