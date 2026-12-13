@@ -5306,13 +5306,13 @@ impl DocumentSession {
         // 【三态在这里只算一次，并且顺手留一条读数】它回答"虚线为什么是这个画法" ——
         // 而这正是上一轮唯一无法从日志回答的问题（前端一条线都不画，日志里却全是
         // "已发布"。）。只在**变化时**打一行：稳态下它一秒被读 50 次。
-        let pitch_state = (param == "pitch").then(|| {
+        let pitch_tri_state = (param == "pitch").then(|| {
             hifishifter_kernel::editor::pitch_ledger::state_of(
                 &view.params,
                 &geometry_signature_for_payload,
             )
         });
-        if let Some(state) = pitch_state {
+        if let Some(state) = pitch_tri_state {
             Self::note_pitch_state(&root, state, &view.params);
         }
         let mut payload = hifishifter_kernel::models::ParamFramesPayload {
@@ -5338,7 +5338,15 @@ impl DocumentSession {
             // 【三态在读边界推导】见 `hifishifter_kernel::editor::pitch_ledger`。
             // `geometry_signature` 就是当前布局键（上面刚算过同一个值），因此这里比较的
             // 两侧与 `baseline_for` 用的是同一个函数 —— 不存在"两个地方各算一份"。
-            orig_state: pitch_state.map(Into::into),
+            // 【在赋值点再算一次】`state_of` 是三次比较；让它出现在这里，是为了让
+            // 静态闸门能逐字看到"这个值来自推导函数"（见 check-original-pitch-state.py）。
+            orig_state: (param == "pitch").then(|| {
+                hifishifter_kernel::editor::pitch_ledger::state_of(
+                    &view.params,
+                    &geometry_signature_for_payload,
+                )
+                .into()
+            }),
             analysis_progress: None,
             pitch_edit_user_modified: (param == "pitch")
                 .then_some(view.params.pitch_edit_user_modified),
