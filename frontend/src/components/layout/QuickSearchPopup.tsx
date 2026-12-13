@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 
 import { ChevronDownIcon, ChevronUpIcon, MagnifyingGlassIcon } from "@radix-ui/react-icons";
 import { useAppDispatch, useAppSelector } from "../../app/hooks";
-import type { RootState } from "../../app/store";
+import { store, type RootState } from "../../app/store";
 import { useI18n } from "../../i18n/I18nProvider";
 import { selectMergedKeybindings, matchesAnyKeybinding } from "../../features/keybindings";
 import type { Keybinding } from "../../features/keybindings";
@@ -55,7 +55,9 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
 
     const currentPath = useAppSelector((state: RootState) => state.fileBrowser.currentPath);
     const selectedTrackId = useAppSelector((state: RootState) => state.session.selectedTrackId);
-    const playheadSec = useAppSelector((state: RootState) => state.session.playheadSec);
+    // 注意（订阅纪律，与 App.tsx 同一条）：playheadSec 以 ~30Hz 持续变化，唯一消费方
+    // 是 handleConfirm 的放置动作 —— 在回调内经 store.getState() 现读。订阅会让这个
+    // 常驻组件（关闭时渲染 null，但仍挂载）随播放头移动每帧重渲。
     const quickSearchAutoNormalizeEnabled = useAppSelector(
         (state: RootState) => state.session.quickSearchAutoNormalizeEnabled,
     );
@@ -285,6 +287,7 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
     const handleConfirm = useCallback(
         (entry: FileEntry) => {
             stopPreview();
+            const { playheadSec } = store.getState().session;
             if (isMidiFile(entry)) {
                 emitImportMidiRequest({
                     path: entry.path,
@@ -305,14 +308,7 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
             );
             onClose();
         },
-        [
-            dispatch,
-            onClose,
-            playheadSec,
-            quickSearchAutoNormalizeEnabled,
-            selectedTrackId,
-            stopPreview,
-        ],
+        [dispatch, onClose, quickSearchAutoNormalizeEnabled, selectedTrackId, stopPreview],
     );
 
     const focusSearchInput = useCallback(() => {
@@ -443,9 +439,18 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
                 className="fixed z-99999 flex flex-col"
                 style={{
                     left: position.x,
-                    top: position.y,
+                    /*
+                     * 【为什么 top 是 max() 而不是裸数字】`getQuickSearchInitialPosition`
+                     * 把弹窗夹在 `[0, viewportHeight - 高度]` 之间，于是"贴近顶部"是
+                     * 一个合法结果 —— 而移动端的视口从状态栏底下开始（边到边）。
+                     * 直接用它会让搜索框落在状态栏下方：既被系统栏盖住、又因为系统栏
+                     * 吃掉触摸而点不到输入框。`max()` 让安全区成为下界，桌面形态下
+                     * `--qt-safe-top` 不存在、取 0px，行为与引入这行之前完全相同。
+                     */
+                    top: `max(${position.y}px, var(--qt-safe-top, 0px))`,
                     width: QUICK_SEARCH_POPUP_WIDTH,
-                    maxHeight: QUICK_SEARCH_POPUP_HEIGHT,
+                    // 高度同理：不能超出"可视高度减去上下安全区"。
+                    maxHeight: `min(${QUICK_SEARCH_POPUP_HEIGHT}px, calc(100dvh - var(--qt-safe-top, 0px) - var(--qt-safe-bottom, 0px)))`,
                     background: "var(--qt-panel)",
                     border: "1px solid var(--qt-border)",
                     borderRadius: "var(--qt-radius-lg)",

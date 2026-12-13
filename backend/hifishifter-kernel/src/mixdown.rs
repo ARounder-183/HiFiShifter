@@ -1,6 +1,7 @@
 //! 离线时间线混音：文件入口保持独立，宿主入口仅消费显式授权的 PCM。
 
 use crate::encode::{create_encoder, ChannelMode, EncodeError, OutputSpec};
+use crate::gain::GainScope;
 use crate::state::{TimelineState, Track};
 use crate::time_stretch::{time_stretch_interleaved, StretchAlgorithm};
 use std::collections::{HashMap, HashSet};
@@ -60,6 +61,8 @@ pub struct MixdownOptions {
     /// 单例，与后台渲染 pass 并发会互相污染计数器/回调；导出走 `spawn_blocking`，
     /// 必须与之隔离。
     pub progress: Option<ProgressCallback>,
+    /// 增益所有权：AppOwned 自己乘 item×take×track；HostOwned（ARA）保持干声。
+    pub gain_scope: GainScope,
     /// 可选：整 Clip 渲染缓存的复用/回填统计。
     ///
     /// 导出命令用它向用户与日志上报"复用了 N 个片段"（与后台预渲染的
@@ -496,7 +499,10 @@ fn track_lineage(track_id: &str, parent_map: &HashMap<String, Option<String>>) -
     out
 }
 
-fn compute_track_gains(tracks: &[Track]) -> HashMap<String, (f32, bool, bool)> {
+fn compute_track_gains(
+    tracks: &[Track],
+    gain_scope: GainScope,
+) -> HashMap<String, (f32, bool, bool)> {
     let parent_map = build_parent_map(tracks);
     let by_id: HashMap<&str, &Track> = tracks.iter().map(|t| (t.id.as_str(), t)).collect();
 
@@ -515,6 +521,11 @@ fn compute_track_gains(tracks: &[Track]) -> HashMap<String, (f32, bool, bool)> {
                 muted |= node.muted;
                 soloed |= node.solo;
             }
+        }
+
+        // HostOwned：轨道推子属于宿主，插件渲染只保留 muted/solo 语义。
+        if gain_scope == GainScope::HostOwned {
+            gain = 1.0;
         }
 
         // Solo overrides mute: when a track (or its ancestor) is soloed,
@@ -936,8 +947,19 @@ fn apply_host_pitch_edit(
     // 因此必须按 `clip.start_sec` 把 offsets 的起点平移到曲线的帧号上。
     // 少这一项，App 路径的子轨偏移会整段前置 `clip.start_sec` 秒；
     // 多这一项（旧代码在 ARA 上），则整段后置一个分割点。
+    //
+    // 【刻意**不**读 `ExportPitchOffsetFrames::voiced`，也刻意不调
+    // `compute_clip_take_pitch_offsets`】渲染端对"这一帧没有 F0"的语义就是
+    // **不变换**（下面的 `filter(|value| **value > 0.0)` 就是这个语义），而导出侧的
+    // 未识别帧填充是"为了让宿主的连续控制信号不跳变"才存在的补偿。把填充搬到渲染端
+    // 等于改掉插件自己听到的声音 —— 那是另一个变更，不属于导出格式的修正。
     if let Some(offsets) = crate::pitch_editing::compute_clip_export_pitch_offsets(timeline, clip) {
-        let origin = (clip.start_sec.max(0.0) * 1000.0 / fp).floor() as usize;
+        // 【必须与 `compute_clip_export_pitch_offsets` 的起点同一算式】那边按
+        // `frame_grid::clip_frame_window` 读的是工程帧 `round(start)+local`，这里就
+        // 必须写到同一个帧号上。两侧各写一份取整（此前这里是 `floor`）时，
+        // 写进去的是"这一帧的原值 + 下一帧的偏移量"—— 一帧的基线配上另一帧的编辑，
+        // 结果既不是这一帧的目标也不是邻居的目标，而是一个都不对的中间值。
+        let origin = crate::frame_grid::frame_at_time(clip.start_sec, fp);
         for (local, offset) in offsets.offsets.iter().enumerate() {
             let frame = origin + local;
             // 【为什么越界帧直接跳过】`pitch_orig` 越界时回退 0.0 会让目标音高
@@ -1212,7 +1234,7 @@ fn render_mixdown_internal(
     let out_frames = (duration_sec * out_rate as f64).round().max(1.0) as usize;
     let mut mix = vec![0.0f32; out_frames * out_channels as usize];
 
-    let track_gain = compute_track_gains(&timeline.tracks);
+    let track_gain = compute_track_gains(&timeline.tracks, opts.gain_scope);
 
     // Precompute audible tracks set.
     let mut audible_tracks: HashSet<String> = HashSet::new();
@@ -1261,7 +1283,7 @@ fn render_mixdown_internal(
                 .get(&clip.track_id)
                 .cloned()
                 .unwrap_or((1.0, false, true));
-            if crate::gain::clamp_gain(clip.audible_gain() * track_gain_value) <= 0.0 {
+            if clip.render_gain(opts.gain_scope) * track_gain_value == 0.0 {
                 continue;
             }
             let clip_timeline_len_sec = clip.length_sec.max(0.0);
@@ -1310,9 +1332,10 @@ fn render_mixdown_internal(
             .get(&clip.track_id)
             .cloned()
             .unwrap_or((1.0, false, true));
-        // item × take：两层增益都要算进来（见 Clip::audible_gain）。
-        let gain = crate::gain::clamp_gain(clip.audible_gain() * track_gain_value);
-        if gain <= 0.0 {
+        // item × take：AppOwned 两层都要算进来；HostOwned 保持干声（1.0）。
+        // 负增益是反相，不能当静音跳过 —— 只跳过真正的 0。
+        let gain = clip.render_gain(opts.gain_scope) * track_gain_value;
+        if gain == 0.0 {
             continue;
         }
 
@@ -2316,6 +2339,7 @@ mod tests {
                 cancel_flag: None,
                 progress: None,
                 cache_stats: None,
+                gain_scope: crate::gain::GainScope::AppOwned,
             }
         }
 
@@ -2849,6 +2873,7 @@ mod tests {
                     cancel_flag: None,
                     progress: None,
                     cache_stats: None,
+                    gain_scope: crate::gain::GainScope::AppOwned,
                 },
             )
             .unwrap();
@@ -2987,6 +3012,7 @@ mod tests {
                     cancel_flag: None,
                     progress: None,
                     cache_stats: None,
+                    gain_scope: crate::gain::GainScope::AppOwned,
                 },
             )
             .unwrap();
@@ -3112,6 +3138,7 @@ mod tests {
                     sink.lock().unwrap().push(value);
                 })),
                 cache_stats: None,
+                gain_scope: crate::gain::GainScope::AppOwned,
             },
         )
         .unwrap();
@@ -3239,6 +3266,103 @@ mod tests {
         tl
     }
 
+    /// ★★ 未画 DYN 不得成为"静音门"：基线的 0 只表示"这一帧没分析到内容"，
+    /// 绝不能被当成增益 0（用户报告的"每隔一小会儿一个静音断点"）。
+    ///
+    /// 【现场形状】真实 31.8 s 人声（4 段数字静音）上，把一份**含 0 缺口**的电平基线
+    /// 与一条**全线未画**的 `dyn` 曲线一起交给混音：静音段从 4 段变成 38 段、静音总量
+    /// 63k → 221k 帧，洞全部落在有内容的帧上（听感即"每隔一小会儿一个静音断点"，
+    /// 且倒放/取消倒放后洞会跟着上一次渲染的静音区走）。
+    /// 根因是未画帧被解析成"目标 = 基线"，`compute_dyn_gain` 于是退化成
+    /// `no_content_fade(基线)` —— 一个由响度分析曲线驱动的静音门。
+    ///
+    /// 【正对照为什么必须有】没有它，这条用例在"夹具根本没让 DYN 生效"时也会通过。
+    /// 把同一区间画成目标 1.0（基线 0.5）后，该区间必须被放大成两倍 —— 证明 DYN 确实
+    /// 接在这条夹具上。
+    #[test]
+    fn an_unset_dyn_curve_never_gates_the_audio_against_its_baseline() {
+        let identity = "ara://dyn-gate";
+        let plain = reuse_test_timeline(identity, "host-pcm-clip", false);
+        let root = plain.tracks[0].id.clone();
+        const FRAMES: usize = 100; // 0.5 s @ 5 ms
+        const GAP: std::ops::Range<usize> = 40..60;
+        // 基线在 GAP 里是 0（"这里没分析到内容"），其余 0.5。
+        let mut baseline_with_holes = vec![0.5f32; FRAMES];
+        for value in &mut baseline_with_holes[GAP] {
+            *value = 0.0;
+        }
+        let with_dyn = |baseline: Vec<f32>, curve: Vec<f32>| {
+            let mut view = plain.clone();
+            let entry = view.params_by_root_track.get_mut(&root).unwrap();
+            entry.frame_period_ms = 5.0;
+            entry.dyn_orig = baseline;
+            entry.extra_curves.insert("dyn".to_string(), curve);
+            view
+        };
+        // 0.5 s / 44.1 kHz 的谐波音（纯正弦会被分析判为清音，见 host_pcm::tone 的说明）。
+        let samples: Vec<f32> = (0..22_050)
+            .flat_map(|i| {
+                let phase = 2.0 * std::f64::consts::PI * 220.0 * i as f64 / 44_100.0;
+                let sample = (1..=16)
+                    .map(|harmonic| (phase * harmonic as f64).sin() * 0.2 / harmonic as f64)
+                    .sum::<f64>() as f32;
+                [sample, sample * 0.6]
+            })
+            .collect();
+        let src = HashMap::from([(
+            identity.to_string(),
+            MixdownPcm {
+                sample_rate: 44_100,
+                channels: 2,
+                samples: Arc::new(samples),
+            },
+        )]);
+        let options = MixdownOptions {
+            sample_rate: 44_100,
+            start_sec: 0.0,
+            end_sec: None,
+            stretch: StretchAlgorithm::LinearResample,
+            apply_pitch_edit: false,
+            output: OutputSpec::default(),
+            quality_preset: QualityPreset::Export,
+            cancel_flag: None,
+            progress: None,
+            cache_stats: None,
+            gain_scope: crate::gain::GainScope::AppOwned,
+        };
+        let run = |tl: &TimelineState| {
+            render_mixdown_with_pcm(tl, options.clone(), &src)
+                .unwrap()
+                .3
+        };
+        // 帧 → 交错样本：一帧 5 ms ⇒ 每帧 220.5 个样本，两声道交错 ⇒ ×2。
+        let gap_start = GAP.start * 5 * 44_100 / 1000 * 2;
+        let gap_end = GAP.end * 5 * 44_100 / 1000 * 2;
+        let peak = |buf: &[f32], lo: usize, hi: usize| -> f32 {
+            buf[lo..hi].iter().fold(0.0f32, |acc, v| acc.max(v.abs()))
+        };
+
+        let reference = run(&plain);
+        let unset = with_dyn(baseline_with_holes.clone(), vec![-1.0f32; FRAMES]);
+        assert_eq!(
+            run(&unset),
+            reference,
+            "全线未画的 DYN 必须逐样本旁路：基线里的 0 不是增益 0"
+        );
+
+        // 正对照：同一区间改成"目标 1.0 / 基线 0.5" ⇒ 必须放大成两倍。
+        let mut drawn = vec![-1.0f32; FRAMES];
+        for value in &mut drawn[GAP] {
+            *value = 1.0;
+        }
+        let boosted = run(&with_dyn(vec![0.5f32; FRAMES], drawn));
+        let ratio = peak(&boosted, gap_start, gap_end) / peak(&reference, gap_start, gap_end);
+        assert!(
+            (ratio - 2.0).abs() < 0.05,
+            "对照：画成目标 1.0 / 基线 0.5 后该区间应放大两倍，实测 {ratio}"
+        );
+    }
+
     #[test]
     fn export_reuses_rendered_clip_cache_faithfully() {
         use crate::state::TimelineState;
@@ -3299,6 +3423,7 @@ mod tests {
                     cancel_flag: None,
                     progress: None,
                     cache_stats: Some(Arc::clone(stats)),
+                    gain_scope: crate::gain::GainScope::AppOwned,
                 },
             )
             .expect("render ok");
@@ -3454,6 +3579,7 @@ mod tests {
                     cancel_flag: None,
                     progress: None,
                     cache_stats: Some(Arc::clone(&stats)),
+                    gain_scope: crate::gain::GainScope::AppOwned,
                 },
             )
             .expect("render ok");
@@ -3643,6 +3769,7 @@ mod tests {
                     cancel_flag: None,
                     progress: None,
                     cache_stats: None,
+                    gain_scope: crate::gain::GainScope::AppOwned,
                 };
                 let (r, ch, _dur, mix) = render_mixdown_interleaved(&tl, opts).expect("render ok");
                 let ch = ch as usize;
@@ -3757,6 +3884,7 @@ mod tests {
                 cancel_flag: None,
                 progress: None,
                 cache_stats: None,
+                gain_scope: crate::gain::GainScope::AppOwned,
             }
         }
 
@@ -3987,6 +4115,7 @@ mod tests {
                 cancel_flag: None,
                 progress: None,
                 cache_stats: None,
+                gain_scope: crate::gain::GainScope::AppOwned,
             };
             let (_, _, _, forward) =
                 render_mixdown_interleaved(&build(false), options.clone()).unwrap();

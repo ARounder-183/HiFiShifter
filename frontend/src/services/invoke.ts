@@ -310,6 +310,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 pitchAnalysisAlgo: args[5],
                 color: args[6],
                 name: args[7],
+                ...(args[8] !== undefined ? { previewGestureId: args[8] } : {}),
             };
 
         case "select_track":
@@ -383,7 +384,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 name: args[1],
                 startSec: args[2],
                 lengthSec: args[3],
-                gain: args[4],
+                takeGain: args[4],
                 muted: args[5],
                 sourceStartSec: args[6],
                 sourceEndSec: args[7],
@@ -413,6 +414,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             return {
                 updates: args[0],
                 checkpoint: args[1],
+                ...(args[2] !== undefined ? { previewGestureId: args[2] } : {}),
             };
 
         case "set_clip_active_take":
@@ -712,6 +714,22 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
 
         case "pick_midi_output_path":
             return {};
+
+        case "save_output_to_location":
+            return { path: args[0] };
+
+        case "get_surface_insets":
+            return {};
+
+        case "set_system_bars":
+            return { dark: args[0] === true };
+
+        case "pick_files_bytes":
+            return {
+                extensions: args[0] ?? [],
+                multiple: args[1] === true,
+                ...(args[2] !== undefined ? { maxBytes: args[2] } : {}),
+            };
 
         case "export_pitch_to_midi":
             return { request: args[0] };
@@ -1014,6 +1032,11 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[1] !== undefined ? { frontendSettings: args[1] } : {}),
             };
 
+        case "pick_diagnostics_output_path":
+            // 保存对话框标题由前端按当前语言传入（与 open_audio_dialog_for_source
+            // 的 dialog_title 同一约定）；后端空串时回退系统默认标题。
+            return { dialogTitle: args[0] ?? null };
+
         case "export_layout_json":
             return { json: args[0] };
 
@@ -1060,6 +1083,11 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
         // 帮助菜单的四档日志详细程度：唯一的新增带参命令。
         case "set_log_settings":
             return { verbosity: args[0] };
+
+        // 增益试听：调用点传的是单个命名参数对象（gestureId / seq / targets）。
+        case "set_gain_preview":
+        case "clear_gain_preview":
+            return { ...((args[0] ?? {}) as Record<string, unknown>) };
 
         default:
             // 无参命令白名单：不携带参数的命令在此统一登记（invoke 时以空
@@ -1132,6 +1160,8 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "get_recording_settings",
     "get_recording_state",
     "get_runtime_info",
+    // 形态剖面（能力表）。前端在挂载之前拉一次，见 `services/surfaceProfileStore.ts`。
+    "get_surface_profile",
     "get_timeline_state",
     "get_ui_settings",
     "ui_kv_dump",
@@ -1155,7 +1185,6 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "open_project_dialog",
     "open_reaper_dialog",
     "open_vocalshifter_dialog",
-    "pick_diagnostics_output_path",
     "pick_directory",
     "pick_midi_output_path",
     "ping",

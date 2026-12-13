@@ -12,8 +12,8 @@
 //! 文档）；不带 Tauri/wry/app runtime。
 //!
 //! 【为什么本 crate 是独立的外壳】外壳曾住在共享层（`hifishifter-plugin`）里，
-//! 后果是其他外壳的产物被链接并导出 VST3 入口符号、CLAP 构建被迫检出 VST3 SDK。
-//! 拆分设计见 `docs/plans/2026-11-17-vst3-shell-extraction-plan.md`。
+//! 后果是其他外壳的产物被链接并导出 VST3 入口符号、CLAP 构建被迫检出 VST3 SDK，
+//! 这正是拆分外壳的由来。
 
 // ── clippy 策略 ─────────────────────────────────────────────────────────────
 //
@@ -160,6 +160,33 @@ pub extern "system" fn InitDll() -> bool {
 #[no_mangle]
 pub extern "system" fn ExitDll() -> bool {
     hifishifter_plugin_core::guard_ffi(false, module_shutdown)
+}
+
+// ── DLL_PROCESS_ATTACH：VEGAS 家族包裹层的线程 DPI 提升 ─────────────────────
+//
+// 【为什么是 DllMain 而不是 InitDll】`InitDll` 是 VST3 约定入口，REAPER 显式调它；
+// 而 ACID/VEGAS 家族的 sfvstwrap 只 LoadLibrary、不保证调它。提升的意义取决于
+// "赶在包裹窗口创建之前" —— 入口越早越好，DllMain 是我们能拿到的最早一点。
+//
+// 【loader lock 纪律】这里只允许 kernel32 的无同步操作（见
+// `host_identity::promote_wrapper_thread_dpi` 的说明）：映像名查询 + 线程上下文
+// 读/写，不碰 COM、不开线程、不做文件 I/O。结果推迟到附着点的 `editor DPI facts`
+// 行再落日志。
+#[cfg(windows)]
+#[no_mangle]
+extern "system" fn DllMain(
+    _module: *mut core::ffi::c_void,
+    reason: u32,
+    _reserved: *mut core::ffi::c_void,
+) -> i32 {
+    // DLL_PROCESS_ATTACH（winbase.h）；DLL_THREAD_ATTACH 不动 —— 提升只对
+    // "加载线程将来会创建包裹窗口"这一次有意义；DETACH 也不动（卸载清理是
+    // ExitDll 的职责，loader lock 里不做任何有副作用的事）。
+    const DLL_PROCESS_ATTACH: u32 = 1;
+    if reason == DLL_PROCESS_ATTACH {
+        hifishifter_plugin::host_identity::promote_wrapper_thread_dpi();
+    }
+    1 // TRUE：永不阻断加载
 }
 
 // ── Unix 模块入口 ───────────────────────────────────────────────────────────

@@ -11,13 +11,13 @@ HiFiShifter 是一款图形化人声编辑与合成工具。它支持多轨道�
 - Windows 版本提供的是 NSIS 安装包版（`installer`）和便携版压缩包（`portable`）这两版。对于一般用户，直接选择安装包版并安装即可。  
   如果你是 Windows 用户，且不知道 `x86_64` 与 `arm64` 有什么区别，请选择 `x86_64` 版本。只有你清楚地了解 `arm64` 是什么，并且你确实拥有一台 Windows ARM 设备，则可以下载使用 `arm64` 版。
 
-- macOS 版本提供的是未经过签名的三合一 `pkg` 安装包：一次装上 `/Applications/HiFiShifter.app`、VST3/CLAP 插件与共享模型库。因为暂未签名，安装时需要经过一个比较复杂的步骤来允许安装。  
-  M 芯片的 macOS 用户请安装 `arm64` 版本。只有较老的 Intel 用户需要安装 `x86_64` 版本。  
+- macOS 版本提供的是未经过签名的三合一 `pkg` 安装包，一个 `macos-universal` 包同时适用于 Intel 与 Apple Silicon。安装向导会列出要装的东西：`独立 App` 与 `模型库` 必装（App 内没有单独的模型下载），`VST3` 与 `CLAP` 可以只勾选你的 DAW 支持的那个。因为暂未签名，安装时需要经过一个比较复杂的步骤来允许安装。  
+  装完之后 `/Library/Application Support/HiFiShifter` 里有一份卸载包（`Uninstall HiFiShifter.pkg`），也可以直接下载同版本的 `-uninstaller.pkg`；它会移除 App、插件、模型库与缓存，工程文件、音频文件、你的设置与自备模型不动。  
   如果安装后提示文件已损坏，按以下步骤操作：
     1. 终端输入 `xattr -cr /Applications/HiFiShifter.app`；
     2. 通过系统设置允许运行 `系统设置` -> `隐私与安全性` -> 点击 `仍要打开`。
 
-- Linux 版本提供的是三合一 `.tar.gz`，内含 AppImage、VST3/CLAP 插件、共享模型库与 `install.sh`。解压后执行 `./install.sh` 装进当前用户（`~/.local`、`~/.vst3`、`~/.clap`），或执行 `sudo ./install.sh --system` 装到系统目录（`/opt`、`/usr/lib/vst3`、`/usr/lib/clap`）。运行前请确认系统已提供 **WebKitGTK 4.1**（见下方「关于 WebView 的说明」），它是 AppImage 唯一需要宿主额外提供的大型依赖。
+- Linux 版本按发行版提供原生安装包：Debian/Ubuntu 用 `.deb`（`sudo apt install ./hifishifter*.deb`，或在软件中心双击打开），Fedora/RHEL 用 `.rpm`（`sudo dnf install ./hifishifter*.rpm`）。下载目录里是四个包 —— `hifishifter`（本体与桌面项）、`hifishifter-models`（共享模型库）、`hifishifter-vst3`、`hifishifter-clap`，一次全部安装即可；插件装进 `/usr/lib/vst3` 与 `/usr/lib/clap`，装完在 DAW 里重新扫描插件。卸载用 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型库随后可由 `apt autoremove` 清掉）或对应的 `dnf remove`，设置、工程与你自备的模型（`~/.local/share/HiFiShifter/models-user`）不会被删除。没有对应发行版的包时用便携包：解压 `-portable.tar.xz` 后运行 `./install-user.sh`（`--yes` 无人值守，`--prefix=<目录>` 改安装位置），装进当前用户（`~/.local`、`~/.vst3`、`~/.clap`），`~/.local/bin/hifishifter-uninstall` 卸载；包里的 AppImage 也可以直接运行。原生包会声明依赖；AppImage 与便携包需要宿主自备 **WebKitGTK 4.1**（见下方「关于 WebView 的说明」）。
 
 **关于 GPU 加速**：HiFiShifter 为各平台提供了多种 GPU 加速方案：
 
@@ -37,7 +37,7 @@ HiFiShifter 是一款图形化人声编辑与合成工具。它支持多轨道�
 
 在 Windows 上，HiFiShifter 已关闭 WebView2 自带的浏览器快捷键（如 `Ctrl + F`、`Ctrl + P`、`F5` 以及 `Ctrl` 配合 `+` / `-` 的页面缩放），因此这些按键会正常交给 HiFiShifter 处理，不会打断你的编辑操作。
 
-**关于插件**：除独立 App 外，HiFiShifter 还提供 VST3 与 CLAP 两种插件形态，可以把同一套编辑界面直接开在 REAPER 的工程里。在 REAPER 里请用 VST3 形态接入 ARA；CLAP 形态可用作普通插入效果器。三个平台的三合一安装包都包含 VST3 与 CLAP 插件；目前主要针对 REAPER 验证。安装与使用见 [VST3 ARA 插件与 CLAP 插件](#八vst3-ara-插件与-clap-插件reaper)章节。
+**关于插件**：除独立 App 外，HiFiShifter 还提供 VST3 与 CLAP 两种插件形态，可以把同一套编辑界面直接开在 REAPER 的工程里。在 REAPER 里请用 VST3 形态接入 ARA；CLAP 形态可用作普通插入效果器。三个平台的安装包都包含 VST3 与 CLAP 插件；目前主要针对 REAPER 验证。安装与使用见 [VST3 ARA 插件与 CLAP 插件](#八vst3-ara-插件与-clap-插件reaper)章节。
 
 ## 二、菜单
 
@@ -312,10 +312,12 @@ HiFiShifter 支持工程内的速度映射，允许在时间轴的不同位置�
 
 ### 音频块的速率与增益徽标
 
-每个音频块标题栏的右侧会直接显示两个徽标：`速率`（形如 `x1.5`）和 `增益`（形如 `+3.0dB`）。最常用的这两项调整因此不必打开任何窗口。
+每个音频块标题栏的右侧会直接显示两个徽标：`速率`（形如 `x1.5`）和 `增益`（形如 `+3.0 dB`）。最常用的这两项调整因此不必打开任何窗口。这里的“增益”是 **Clip 增益**（REAPER 的 item 音量），与 Take 音量是两个独立旋钮；波形同时反映两者。
 
 - 双击徽标即可在原位置输入数值，`回车` 确认、`Esc` 取消，点击音频块以外的区域也会自动保存。
-- 音频块左上角的音量旋钮依然可以直接上下拖动，双击恢复为 0 dB。
+- 音频块左上角的音量旋钮依然可以直接上下拖动，双击恢复为 0 dB。拖动（以及轨道推子、滚轮、淡化手柄、音量自动化笔画）期间会实时试听新值，松手才写入一次撤销步；试听不会暂停或跳转播放。
+- 旋钮分段锥度：0 dB 向上 48 px 到 +24.08 dB；向下 48 px 到 −60 dB，再向下 9 px 到 −150 dB，最底 1 px 是静音（显示 `-inf dB`）。
+- 插件形态里 item / Take / 轨道增益由 REAPER 施加，HFS 只显示与写回；宿主不提供这些读数时旋钮会置灰并显示“宿主控制”。
 - 音频块太窄时徽标会自动隐藏；把轨道拉高或水平放大后即可重新看到。
 
 在速率徽标上右键（或在音频块右键菜单中选择 `编辑播放速率...`），会打开一个轻量浮层，适合需要按 BPM 换算或批量调整的场景：
@@ -771,13 +773,13 @@ App**，编辑结果随 REAPER 工程一起保存。
 因此本插件只对按 ARA SDK 定稿协议实现的 CLAP 宿主提供 ARA。在 REAPER 里需要 ARA 时，
 请使用 VST3 形态。
 
-三个平台的三合一安装包都包含 VST3 与 CLAP 插件；目前主要针对 REAPER 验证。
+三个平台的安装包都包含 VST3 与 CLAP 插件；目前主要针对 REAPER 验证。
 
 ### 安装与接入
 
 插件有两种装法，任选其一：
 
-- **三合一安装包（推荐）**：Windows 运行 `HiFiShifter_v<版本>_windows-x86_64-setup.exe`；macOS 运行 `HiFiShifter_v<版本>_macos-<架构>-unified.pkg`；Linux 解压 `HiFiShifter_v<版本>_linux-<架构>-unified.tar.gz` 后执行 `./install.sh`（或 `sudo ./install.sh --system`）。**一个安装包同时装上独立 App、VST3/ARA 与 CLAP 插件**；模型只装一遍（共享库，见[模型文件与共享](#模型文件与共享)）。Windows 安装器会先确认 REAPER 与 HiFiShifter 均已退出。
+- **安装包（推荐）**：Windows 运行 `HiFiShifter_v<版本>_windows-x86_64-setup.exe`；macOS 运行 `HiFiShifter_v<版本>_macos-universal-unified.pkg`（安装向导里可只勾选需要的插件格式，App 与模型库必装）；Linux 用 `sudo apt install ./hifishifter*.deb` 或 `sudo dnf install ./hifishifter*.rpm` 一次装齐本体、模型库与 `hifishifter-vst3` / `hifishifter-clap` 两个插件包。**一次安装同时装上独立 App、VST3/ARA 与 CLAP 插件**；模型只装一遍（共享库，见[模型文件与共享](#模型文件与共享)）。Windows 安装器会先确认 REAPER 与 HiFiShifter 均已退出。
 - **手动拷贝**：关闭 REAPER，把**整个** `HiFiShifter.vst3` 文件夹放入一个 VST3 目录（例如 Windows 的 `C:\Program Files\Common Files\VST3`，macOS 的 `~/Library/Audio/Plug-Ins/VST3`，Linux 的 `~/.vst3`），或把它的父目录加入 REAPER 的 VST 扫描路径。不要只复制文件夹里的单个文件 —— 界面与运行依赖都在这个文件夹里。手动拷贝版需要单独准备模型（或把 `HIFISHIFTER_MODELS_DIR` 指向模型目录）。
 
 Windows 需要已安装 WebView2 运行时与 VC++ x64 运行库；macOS 与 Linux 的依赖见[安装](#一安装)章节。
@@ -800,7 +802,7 @@ REAPER 按**轨道**管理 ARA 插件：它只会把插件所在**那一条轨�
 
 ### 模型文件与共享
 
-插件需要 FCPE、HNSEP 与 HiFiGAN 等模型（当前合计约 200 MB）。三合一安装器把模型装进平台共享库（Windows `%ProgramData%\HiFiShifter\models\<模型版本>`；macOS `/Library/Application Support/HiFiShifter/models/<模型版本>`；Linux `$XDG_DATA_HOME/HiFiShifter/models/<模型版本>` 或 `/usr/local/share/HiFiShifter/models/<模型版本>`），独立 App 与所有插件读的是同一份 —— 不会重复占用这 200 MB。手动拷贝的纯插件包自带一份模型，不依赖共享库。
+插件需要 FCPE、HNSEP 与 HiFiGAN 等模型（体积以模型清单为准）。安装包把模型装进平台共享库（Windows `%ProgramData%\HiFiShifter\models\<模型版本>`；macOS `/Library/Application Support/HiFiShifter/models/<模型版本>`；Linux `$XDG_DATA_HOME/HiFiShifter/models/<模型版本>` 或 `/usr/local/share/HiFiShifter/models/<模型版本>`），独立 App 与所有插件读的是同一份 —— 不会重复占用这份权重。手动拷贝的纯插件包自带一份模型，不依赖共享库。
 
 - 模型版本由模型内容派生：升级后新版本落在新目录，同版本的重复安装会被跳过。
 - 卸载插件**不会**删除共享模型库（独立 App 也在用）。确实需要清理时，手动删除对应平台的共享模型目录。
@@ -816,14 +818,17 @@ REAPER 按**轨道**管理 ARA 插件：它只会把插件所在**那一条轨�
 - 当宿主开放控制能力时，`停止` 与 `播放 / 暂停` 按钮用于控制 REAPER 的播放；播放头以 REAPER 工程的位置为准，BPM 也由 REAPER 决定。宿主不提供播放控制时整组按钮不出现。
 - 工具栏上的 `BPM` / 拍号输入框、节拍器按钮与录音按钮在插件里不出现 —— 它们是宿主的权威读数或宿主的命令，REAPER 自己的界面就在显示与操作它们。
 - 片段上的淡变声音由 REAPER 处理；界面里显示的是 HiFiShifter 自己的示意包络。悬停提示与独立 App 一样只给三个量（形状 / 长度 / 曲率），不显示宿主的 `c=` / `S=` 读数 —— 那对用户没有可行动的信息。曲线不要求与 REAPER 逐点一致。
-- 速度映射在插件里**可用，但只编辑音阶那一轴**：速度映射就是"随时间变化的音阶"的存储，而音阶是 HiFiShifter 自有的（REAPER 没有工程调号概念）。变化点里的 `BPM` 与拍号是宿主的权威读数，在对话框里显示为只读；插件也不会自动匹配宿主的速度映射（REAPER 不向 ARA 插件提供速度 / 拍号内容，实测见 `probe/ara/README.md` 的 F-2）。音阶变化点存在插件自己的设置里。
+- 速度映射在插件里**可用，但只编辑音阶那一轴**：速度映射就是"随时间变化的音阶"的存储，而音阶是 HiFiShifter 自有的（REAPER 没有工程调号概念）。变化点里的 `BPM` 与拍号是宿主的权威读数，在对话框里显示为只读；插件也不会自动匹配宿主的速度映射（REAPER 不向 ARA 插件提供速度 / 拍号内容，真机实测确认）。音阶变化点存在插件自己的设置里。
 - 循环源（REAPER 的"循环源"开关）会被如实读入并写回：插件按 REAPER 的循环语义渲染，右键菜单里的 `循环` / `取消循环` 可用。
 - 倒放**参与**插件处理：读取时按 REAPER 的方向位反向渲染；右键菜单的 `倒放` / `取消倒放` 会**写回 REAPER**（把 take 的源包进一个反向 `SECTION` 并同步 `SOFFS`），一步撤销即可回退。写回只覆盖单 take 的音频 item：带拉伸标记、或源不是 WAVE 的片段会被明确拒绝，而不是写坏。
 - `REAPER 音高` 的两条一次性转换：`导入 REAPER Take 音高` 把 Item 音高偏移（`D_PITCH`）与 Take 音高包络复制到音高参数线，`转换为 REAPER Take 音高包络` 反过来把参数线写成 Take 音高包络（并把 Item 音高偏移归零，让包络成为 REAPER 侧唯一的音高来源）。两者都是**复制**：两侧各留一份，谁也不会被叠加两次 —— Take 音高只在插件被旁路 / 移除时才作用于那段音频。
+- 旁通整个插件（REAPER 的 FX 旁通 / 离线 / 关掉整条 FX 链）之后，HiFiShifter **不再为编辑渲染音频**：宿主此刻根本不读插件的输出，合成结果没有任何人会取用。波形、原始音高线与曲线编辑照常工作，`REAPER 音高` 的两条转换也照常可用 —— 这正是「把插件当音高线编辑器 + 用 REAPER 自带变调」的工作流。解除旁通的那一刻会自动补一次渲染，不需要手动触发。
 - 转换的入口有两处：片段右键的 `REAPER 音高` 子菜单（对选中的片段）与**参数编辑器工具栏**上的同名按钮（对整条轨道 / 参数选区内 / 全部片段）。后者是插件里更常用的那一个 —— 调音高时人就在参数编辑器里；它与同一排的其它按钮遵循同一条操作约定：**左键直接导出当前轨道，右键选择方向与作用域**。菜单里每一项都带片段计数，执行前就能看出这一下会动多少条；`全部片段` 会自动分批执行，撤销栈上仍然只留**一步**。没有 Take 音高的片段、以及还没分析完的片段会被跳过并在状态栏如实回报，不会被悄悄重置。
+- `自动写入 Take 音高`（参数编辑器工具栏的同一枚按钮右键菜单最底下一项，默认关闭）：打开后，参数编辑器里**每一次音高编辑**都会在停手约 0.4 秒后自动写成对应片段的 Take 音高包络，不需要再点一次转换。它只在编辑**停手之后**写一次（一次手势 = 一次宿主写入），线没变时一个字节都不碰宿主；分析还没落地的片段、以及 take 自带 Item 音高偏移（`D_PITCH`）的片段会被跳过并在日志里说明 —— 后者需要手动转换一次（那一步由你点名，才会把偏移折进包络）。撤销 / 重做同样会触发一次写回，因此宿主包络始终跟着 HiFiShifter 的音高线走。
 - 片段没有音频时，提示会说明**原因**：`正在等待 REAPER 完成音频分配`（刚分割 / 裁切 / 粘贴后的正常在途）、`等待 REAPER 提供音频`（该片段拿不到音频，例如 FX 挂在轨道组父轨上）、`由 REAPER 倒放；HiFiShifter 不处理这一条`。分割出来的片段会立刻继承父段的音频，不会长时间停在占位。
 - 片段浮标只显示名称，不显示文件路径。
-- 片段右键菜单与独立 App 是**同一份**，但有一条规则：插件里**永远**做不到的项（胶合、静音检测、Take 结构编辑）**不出现**；只是此刻不可用的项（播放头不在片段内的分割）出现并置灰。Take 子菜单退化成「只读 take 列表 + 重命名」—— 切换或新增 take 会打断插件与宿主 item 之间唯一的那条直接绑定。
+- 片段右键菜单与独立 App 是**同一份**，但有一条规则：插件里**永远**做不到的项（胶合、静音检测、Take 结构编辑——切换 / 新增 / 删除 / 打包 Take）**不出现**；只是此刻不可用的项（播放头不在片段内的分割）出现并置灰。Take 子菜单保留可操作的 take 行：行点击（切换 active take）置灰——那属于 Take 结构编辑——但行尾的 `倒放` 与声道模式按钮**可用**，逐 take 写回 REAPER（方向走 chunk / 宿主动作，声道模式写 `I_CHANMODE`），一步撤销即可回退。
+- 编组（快捷键 `G` / 右键菜单 `编组`）在插件里同样可用，并且**直接映射为 REAPER 的 Item 编组**（`I_GROUPID`）：在 HiFiShifter 里编组的片段，在 REAPER 里就是同一组的 item，两边任意一侧的联动编辑都成立；`解组` 同样写回宿主。
 
 ### 编辑与自动应用
 
@@ -854,7 +859,7 @@ REAPER 按**轨道**管理 ARA 插件：它只会把插件所在**那一条轨�
 - 参数没有生效，或重新打开工程后不一致：保留工程副本和状态栏上的错误信息，先不要覆盖工程，也不要反复强制重新载入。
 - 出现内存不足的提示：表示这次没有执行气声分离，`气声分离` 相关的效果不会被静默忽略；可以改用更短的素材，或先关闭 `气声分离`。
 - 需要提交日志或排查问题：插件日志与独立 App 的日志**放在同一个目录**（插件按格式与宿主分文件（`plugin-vst3-reaper.log` / `plugin-clap-reaper.log`），独立 App 是 `hifishifter.log`，文件名不同，互不覆盖、各自轮转）。菜单 `帮助 → 打开日志文件夹` 会替你打开这个文件夹；若宿主环境不允许，则显示路径供你复制。`帮助 → 导出诊断信息...` 与 `选项 → 推理设备基准测试` 属于独立 App，插件里不可用。
-- 卸载：装的是安装器版本时，在 Windows 的「程序和功能 / 已安装的应用」里卸载 HiFiShifter；手动拷贝的版本删除 `HiFiShifter.vst3` 文件夹即可。两种情况下设置与共享模型库都会保留（见[模型文件与共享](#模型文件与共享)）。
+- 卸载：Windows 装的是安装器版本时，在「程序和功能 / 已安装的应用」里卸载 HiFiShifter；macOS 运行 `/Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg`（或同版本的 `-uninstaller.pkg`）；Linux 用包管理器卸载 —— `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型库随后 `sudo apt autoremove` 清掉）或对应的 `dnf remove`，便携包装的则运行 `~/.local/bin/hifishifter-uninstall`。这些卸载入口会移除本体、插件、共享模型库与缓存（设置、工程与自备模型保留）；手动拷贝的版本删除 `HiFiShifter.vst3` 文件夹即可。手动拷贝时设置与共享模型库会保留（见[模型文件与共享](#模型文件与共享)）。
 
 ### 从独立 App 连接宿主
 

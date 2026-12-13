@@ -178,7 +178,7 @@ fn fill_reaper_take(
     dest.play_rate = vec![rate, 1.0, 0.0, -1.0, 0.0, 0.0025];
     // 声道模式回写（0..=4 与 REAPER CHANMODE 一一对应）：
     // 导入时 ≥5 的多声道编码已降级为本工程五模式，导出无法还原原始编码，
-    // 属预期行为（见 docs/plans/2026-09-19-stereo-channel-support-design.md §5）。
+    // 属预期行为。
     dest.chan_mode = crate::channel_mode::TakeChannelMode::to_reaper_chanmode(take.channel_mode);
 
     if let Some(ref midi_data) = take.midi_note_data {
@@ -405,8 +405,11 @@ fn curve_default_value(key: &str) -> f32 {
     }
 }
 
-/// 曲线切片（帧 0 = clip 起点），不足处补参数默认值（与
-/// `extract_linked_params_from_root_range` 的切片语义一致）。
+/// 曲线切片（帧 0 = clip 起点），不足处补参数默认值。
+///
+/// 【`start_frame` 必须来自 `frame_grid::clip_frame_window`】与
+/// `extract_linked_params_from_root_range` 同一个**定位**窗口：帧 k 代表 k·fp。
+/// 自己写一遍 `floor` 会让整条曲线早一帧（见 `frame_grid` 模块文档）。
 fn slice_curve_with_default(
     curve: &[f32],
     start_frame: usize,
@@ -438,12 +441,14 @@ pub fn build_clip_export_curves(timeline: &TimelineState, clip: &Clip) -> ClipEx
     let frame_period_ms = root_entry
         .map(|entry| entry.frame_period_ms.max(0.1))
         .unwrap_or(5.0);
-    let start_frame = ((clip.start_sec.max(0.0) * 1000.0) / frame_period_ms)
-        .floor()
-        .max(0.0) as usize;
-    let frame_count = (((clip.length_sec.max(0.0) * 1000.0) / frame_period_ms)
-        .ceil()
-        .max(1.0)) as usize;
+    // 与音高同一条换算（`frame_grid`）：音量/声像切片也要落在组装侧写入的那几帧上，
+    // 否则导出包络与音高包络相差一帧 —— 同一个片段的两条包络对不上。
+    let (start_frame, end_frame) = hifishifter_kernel::frame_grid::clip_frame_window(
+        clip.start_sec,
+        clip.length_sec,
+        frame_period_ms,
+    );
+    let frame_count = end_frame - start_frame;
 
     let merged_curve = |key: &str| -> Option<Vec<f32>> {
         // 渲染同款合并：clip.extra_curves[key] 覆盖 root[key]（整 key 覆盖）；
@@ -475,9 +480,16 @@ pub fn build_clip_export_curves(timeline: &TimelineState, clip: &Clip) -> ClipEx
         frame_period_ms,
         volume: merged_curve("volume"),
         pan: merged_curve("pan"),
+        // 【未识别帧的填充只装在这一个接缝上】REAPER 剪贴板与 `.rpp` 导出都经本
+        // 函数（事实：`build_clip_export_curves` 的调用者只有 `build_reaper_clipboard`
+        // 与 `build_item`）。因此 `build_take_pitch_envelope` 保持"只负责写"，
+        // 它收到的已经是填好的曲线 —— 写点逻辑与填充逻辑各自可测。
         pitch_offset: if root_compose_enabled {
-            crate::pitch_editing::compute_clip_export_pitch_offsets(timeline, clip)
-                .map(|p| p.offsets)
+            crate::pitch_editing::compute_clip_take_pitch_offsets(
+                timeline,
+                clip,
+                &crate::pitch_editing::take_pitch_fill_policy(frame_period_ms),
+            )
         } else {
             None
         },
@@ -494,8 +506,12 @@ pub fn build_clip_export_curves(timeline: &TimelineState, clip: &Clip) -> ClipEx
 ///
 /// - 坐标 u = t_rel × 组合速率（`item_time_to_take_env_u` 唯一转换点）；
 /// - 端点强制（u=0 与 u=item_length×rate）；值为 0 的帧 = 不做音高修正
-///  （显式 0 落点，不得依赖 hold 语义跨界或桥接邻近帧）；
+///  （显式 0 落点，不得依赖 hold 语义跨界）；
 /// - 值不钳制（REAPER PIT 值域无限制）；DEFSHAPE 范围按最大偏移写入。
+///
+/// 【本函数**不做**任何填充】未识别帧的填充在上游 `build_clip_export_curves`
+/// （`compute_clip_take_pitch_offsets`）里完成，这里收到的已经是最终值。这样"填什么"
+/// 与"怎么写点"各自可测，也不必让写出层知道策略的存在。
 fn build_take_pitch_envelope(
     curves: &ClipExportCurves,
     item_length_sec: f64,
@@ -819,6 +835,7 @@ mod tests {
     use super::*;
     use crate::midi_import::MidiNoteEvent;
     use crate::state::TimelineState;
+    use hifishifter_kernel::pitch_bridge::{UnvoicedFill, UnvoicedFillPolicy};
 
     #[test]
     fn multi_take_export_uses_reaper_takevolpan_layout() {
@@ -1159,8 +1176,7 @@ mod tests {
 
     /// 【u 域是播放时间，不是媒体时间】源起点 30 s 的 clip：`SOFFS` 必须落在媒体
     /// 时间 30 s，而 PITCHENV 的点仍然从 `u = 0` 起、止于 `长度 × 速率`。补一个
-    /// `SOFFS` 就整条平移（真机渲染实测见
-    /// `docs/2026-11-17-take-envelope-axis-findings.md`）。
+    /// `SOFFS` 就整条平移（真机渲染实测确认）。
     #[test]
     fn pitch_envelope_stays_in_playback_time_when_the_source_starts_late() {
         let mut timeline = TimelineState::default();
@@ -1725,12 +1741,244 @@ mod tests {
         );
         // 随后显式升到 +2 并保持到段末。
         assert!((env.points[1][1] - 2.0).abs() < 1e-6);
+        // 【本函数只负责写】上游 `build_clip_export_curves` 会先把"未识别帧"填成
+        // 邻域值，因此真实导出里通常见不到这种曲线。这条用例钉的是**写出层**的契约：
+        // 给它 0 就必须写 0 —— 不要在这里补桥接，那会让"填充"与"写点"又搅在一起。
+    }
+
+    /// 辅音间隙不再掉到 0：填充后的包络跟随邻域，写出的点里没有"由 unvoiced 造成的 0"。
+    ///
+    /// 【回归对象】导出侧曾把 `pitch_orig == 0` 的帧显式写成 0 点，于是 REAPER 拿到一条
+    /// `+2 → 0 → +2` 的折线，在每个辅音处把比率拉回 1 再拉上去。填充只作用于导出
+    /// 边界，渲染端不受影响。
+    #[test]
+    fn a_consonant_gap_no_longer_dips_to_zero() {
+        let mut timeline = TimelineState::default();
+        timeline.tracks[0].compose_enabled = true;
+        let root_id = timeline.tracks[0].id.clone();
+        let clip_id = timeline.add_clip(
+            Some(root_id.clone()),
+            Some("Consonant".to_string()),
+            Some(0.0),
+            Some(0.2),
+            Some("C:/audio/voice.wav".to_string()),
+        );
+        // 40 帧 = 0.2 s：10..16 是 6 帧（30 ms）无 F0 的辅音，正好在阈值上。
+        let mut pitch_orig = vec![60.0f32; 40];
+        let mut pitch_edit = vec![62.0f32; 40];
+        for frame in 10..16 {
+            pitch_orig[frame] = 0.0;
+            pitch_edit[frame] = 0.0;
+        }
+        timeline.params_by_root_track.insert(
+            root_id,
+            crate::state::TrackParamsState {
+                frame_period_ms: 5.0,
+                pitch_orig,
+                pitch_edit,
+                pitch_edit_user_modified: true,
+                ..crate::state::TrackParamsState::default()
+            },
+        );
+        let clip = timeline.clips.iter().find(|c| c.id == clip_id).unwrap();
+        let curves = build_clip_export_curves(&timeline, clip);
+        let values = curves.pitch_offset.clone().expect("pitch curve");
+        assert_eq!(values.len(), 40);
+        assert!(
+            values[10..16]
+                .iter()
+                .all(|value| (value - 2.0).abs() < 1e-6),
+            "辅音间隙必须被填成邻域值，实际 {:?}",
+            &values[10..16]
+        );
+        // 整条曲线现在是平的 +2 ⇒ 恰好 2 个端点，且没有任何 0 点。
+        let env = build_take_pitch_envelope(&curves, 0.2, 1.0).expect("envelope");
+        assert_eq!(env.points.len(), 2, "{:?}", env.points);
+        assert!(
+            env.points.iter().all(|point| point[1] > 1.9),
+            "包络里不得出现由 unvoiced 造成的 0 点：{:?}",
+            env.points
+        );
+    }
+
+    // ─── 未识别帧填充的回归保险 ─────────────────────────────────────────────
+
+    /// 一根根轨（已开 Compose）+ 一个 clip + 指定原线/编辑线的导出夹具。
+    ///
+    /// `length_sec` 由原线长度反算，保证导出窗口正好是 `orig.len()` 帧。
+    fn pitch_timeline(orig: Vec<f32>, edit: Vec<f32>) -> (TimelineState, String) {
+        let mut timeline = TimelineState::default();
+        timeline.tracks[0].compose_enabled = true;
+        let root_id = timeline.tracks[0].id.clone();
+        let clip_id = timeline.add_clip(
+            Some(root_id.clone()),
+            Some("Pitch".to_string()),
+            Some(0.0),
+            Some(orig.len() as f64 * 0.005),
+            Some("C:/audio/voice.wav".to_string()),
+        );
+        timeline.params_by_root_track.insert(
+            root_id,
+            crate::state::TrackParamsState {
+                frame_period_ms: 5.0,
+                pitch_orig: orig,
+                pitch_edit: edit,
+                pitch_edit_user_modified: true,
+                ..crate::state::TrackParamsState::default()
+            },
+        );
+        (timeline, clip_id)
+    }
+
+    fn policy_for(fill: UnvoicedFill) -> UnvoicedFillPolicy {
+        UnvoicedFillPolicy::for_frame_period(fill, 5.0)
+    }
+
+    /// `zero` 档必须与"完全不填充"逐点相同 —— 它是回归开关，不是第五种行为。
+    ///
+    /// 【为什么比 `points` 而不是格式化字符串】浮点格式化会把差异藏起来（1e-17 与 0
+    /// 打印成同一个 `0`）。这里比的是写出层最终的 `Vec<Vec<f64>>`。
+    #[test]
+    fn the_zero_policy_exports_the_same_points_as_before_the_fill() {
+        let mut orig = vec![60.0f32; 40];
+        let mut edit = vec![62.0f32; 40];
+        for frame in 10..16 {
+            orig[frame] = 0.0;
+            edit[frame] = 0.0;
+        }
+        let (timeline, clip_id) = pitch_timeline(orig, edit);
+        let clip = timeline.clips.iter().find(|c| c.id == clip_id).unwrap();
+
+        let raw = crate::pitch_editing::compute_clip_export_pitch_offsets(&timeline, clip)
+            .expect("offsets")
+            .offsets;
+        let zero = crate::pitch_editing::compute_clip_take_pitch_offsets(
+            &timeline,
+            clip,
+            &policy_for(UnvoicedFill::Zero),
+        )
+        .expect("filled");
+        assert_eq!(zero, raw, "zero 档必须逐元素等于不填充");
+
+        let envelope = |values: Vec<f32>| {
+            build_take_pitch_envelope(
+                &ClipExportCurves {
+                    frame_period_ms: 5.0,
+                    pitch_offset: Some(values),
+                    volume: None,
+                    pan: None,
+                },
+                0.2,
+                1.0,
+            )
+            .expect("envelope")
+        };
+        assert_eq!(
+            envelope(zero).points,
+            envelope(raw).points,
+            "zero 档写出的点必须与改动前逐点相同"
+        );
+    }
+
+    /// 填充不得增加断点预算（§5.5）：同一份素材，`bridge` 的点数 ≤ `zero`。
+    #[test]
+    fn filling_never_increases_the_envelope_point_count() {
+        // "整句人声"形态：缓慢上行的音高线 + 长短不一的 unvoiced 间隙。
+        let frames = 400usize;
+        let mut orig = vec![60.0f32; frames];
+        let mut edit: Vec<f32> = (0..frames).map(|i| 60.0 + i as f32 * 0.01).collect();
+        for (start, len) in [(20usize, 4usize), (60, 8), (150, 40), (300, 3)] {
+            for frame in start..start + len {
+                orig[frame] = 0.0;
+                edit[frame] = 0.0;
+            }
+        }
+        let (timeline, clip_id) = pitch_timeline(orig, edit);
+        let clip = timeline.clips.iter().find(|c| c.id == clip_id).unwrap();
+        let count = |fill: UnvoicedFill| {
+            let values = crate::pitch_editing::compute_clip_take_pitch_offsets(
+                &timeline,
+                clip,
+                &policy_for(fill),
+            )
+            .expect("filled");
+            build_take_pitch_envelope(
+                &ClipExportCurves {
+                    frame_period_ms: 5.0,
+                    pitch_offset: Some(values),
+                    volume: None,
+                    pan: None,
+                },
+                2.0,
+                1.0,
+            )
+            .map_or(0, |env| env.points.len())
+        };
+        assert!(
+            count(UnvoicedFill::Bridge) <= count(UnvoicedFill::Zero),
+            "填充把断点从 {} 涨到 {}",
+            count(UnvoicedFill::Zero),
+            count(UnvoicedFill::Bridge)
+        );
+    }
+
+    /// 端点强制必须穿过填充：段首/段尾的 unvoiced run 被 hold 之后，包络仍然从
+    /// `u = 0` 起、止于 `u = 长度 × 速率`（不得依赖宿主的 hold 语义跨界）。
+    #[test]
+    fn the_forced_endpoints_survive_the_fill() {
+        // 段首 6 帧与段尾 6 帧都是 unvoiced（辅音 + 收尾气声）。
+        let frames = 100usize;
+        let mut orig = vec![60.0f32; frames];
+        let mut edit = vec![62.0f32; frames];
+        for frame in 0..6 {
+            orig[frame] = 0.0;
+            edit[frame] = 0.0;
+        }
+        for frame in frames - 6..frames {
+            orig[frame] = 0.0;
+            edit[frame] = 0.0;
+        }
+        let (timeline, clip_id) = pitch_timeline(orig, edit);
+        let clip = timeline.clips.iter().find(|c| c.id == clip_id).unwrap();
+        let curves = build_clip_export_curves(&timeline, clip);
+        // 0.5 s × 0.5 速率 ⇒ u 域 0..0.25。
+        let env = build_take_pitch_envelope(&curves, 0.5, 0.5).expect("envelope");
+        let first = env.points.first().expect("first point");
+        let last = env.points.last().expect("last point");
+        assert!(first[0].abs() < 1e-9, "首点必须在 u = 0，实际 {}", first[0]);
+        assert!(
+            (last[0] - 0.25).abs() < 1e-9,
+            "末点必须在 u = 长度 × 速率 = 0.25，实际 {}",
+            last[0]
+        );
+        // 段首的 unvoiced run 被 hold 成 +2（而不是回到 0）。
+        assert!((first[1] - 2.0).abs() < 1e-6, "段首必须 hold 邻域值");
+    }
+
+    /// 整条曲线都是 unvoiced（全 0）⇒ 填充没有来源 ⇒ 仍然不写包络。
+    ///
+    /// 【为什么这条重要】"填充"很容易顺手把"没有包络"变成"有一条平包络" —— 那会在
+    /// REAPER 里给一个从没编辑过音高的片段加上一条自动化，用户看到的是凭空的点。
+    #[test]
+    fn a_clip_whose_curve_is_all_zero_still_writes_no_envelope() {
+        let (timeline, clip_id) = pitch_timeline(vec![0.0; 40], vec![0.0; 40]);
+        let clip = timeline.clips.iter().find(|c| c.id == clip_id).unwrap();
+        let curves = build_clip_export_curves(&timeline, clip);
+        let values = curves.pitch_offset.clone().expect("曲线仍在（全 0）");
+        assert!(
+            values.iter().all(|value| *value == 0.0),
+            "没有可填的来源时不得凭空造值：{values:?}"
+        );
+        assert!(
+            build_take_pitch_envelope(&curves, 0.2, 1.0).is_none(),
+            "全 0 曲线不得因为填充而写出包络"
+        );
     }
 
     #[test]
     fn pitch_env_u_domain_independent_of_clip_position() {
-        // Take 包络的 u 是**播放时间 × 速率**（不是媒体文件时间，见
-        // docs/2026-11-17-take-envelope-axis-findings.md），与 clip 的工程位置无关：
+        // Take 包络的 u 是**播放时间 × 速率**（不是媒体文件时间，真机实测确认），
+        // 与 clip 的工程位置无关：
         // clip 在 45s 的导出必须与 clip 在 0s 完全一致（PT 0..len×rate），
         // 端点强制落在 item 起止（不得被工程位置污染，也不得依赖 hold）。
         let make_curves = |values: Vec<f32>| ClipExportCurves {

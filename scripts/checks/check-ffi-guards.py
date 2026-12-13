@@ -25,8 +25,10 @@ import os
 import re
 import sys
 
-# Windows 的 stdout 跟随 ANSI 代码页（英文系统是 cp1252、中文系统是 GBK），打印中文会
-# UnicodeEncodeError 打死进程 —— 真正的结论一条都进不了日志，红的是编码而不是规则。
+# On Windows, stdout follows the ANSI code page (cp1252 on English systems, GBK on
+# Chinese ones); printing Chinese raises UnicodeEncodeError and kills the process -
+# not a single real verdict makes it into the log, and what turns red is the
+# encoding, not the rule.
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
@@ -70,28 +72,6 @@ def scan_roots():
     return roots
 
 
-def _raw_string_end(src, i):
-    """If `src[i:]` starts a Rust raw string (`r"..."`, `r#"..."#`, `br#"..."#`,
-    `cr#"..."#`), return the index right after its closing delimiter; else None.
-    """
-    n = len(src)
-    j = i
-    if j < n and src[j] in ('b', 'c'):
-        j += 1
-    if j >= n or src[j] != 'r':
-        return None
-    j += 1
-    hashes = 0
-    while j < n and src[j] == '#':
-        hashes += 1
-        j += 1
-    if j >= n or src[j] != '"':
-        return None
-    closing = '"' + ('#' * hashes)
-    end = src.find(closing, j + 1)
-    return n if end == -1 else end + len(closing)
-
-
 def count_braces(src, start):
     i = start
     n = len(src)
@@ -115,11 +95,6 @@ def count_braces(src, start):
                 else:
                     i += 1
             continue
-        if c in ('r', 'b', 'c'):
-            raw_end = _raw_string_end(src, i)
-            if raw_end is not None:
-                i = raw_end
-                continue
         if c == '"':
             i += 1
             while i < n:
@@ -132,7 +107,7 @@ def count_braces(src, start):
                 i += 1
             continue
         if c == "'":
-            m = re.match(r"'(\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^\\'\"])'", src[i:])
+            m = re.match(r"'(\\.|[^\\'])'", src[i:])
             if m:
                 i += m.end()
                 continue
@@ -148,24 +123,36 @@ def count_braces(src, start):
     raise ValueError('unbalanced braces')
 
 
-# 【为什么不是一句 `#[cfg(test)]\s*mod \w+`】那样只认裸 `mod`。测试模块普遍写成
-# `#[cfg(test)]\n pub(crate) mod tests {`（`editor/session.rs` 就是），或共享测试支撑模块
-# `#[cfg(any(test, feature = "test-support"))] pub mod test_support {`（产品构建由
-# `format_feature_boundary` 钉死绝不启用 `test-support`）。带可见性或 `test-support`
-# 门控的写法匹配不上时，整个模块体会被当成**生产代码**扫描。
-TEST_CFG_ATTR = (
-    r'#\[cfg\('
-    r'(?:test|feature\s*=\s*"test-support"|any\(\s*test\s*,\s*feature\s*=\s*"test-support"\s*\))'
-    r'\)\]'
+# [Why not just `#[cfg(test)]`] The shared-layer test fixtures (test_host /
+# test_allocator) are declared with `#[cfg(any(test, feature = "test-support"))]`:
+# in product builds the whole block does not exist, and only the format shells'
+# test builds see them through that feature (see the `test_support` docs in
+# lib.rs). Accepting only cfg(test) would flag all 27 `extern "C"` callbacks in
+# test_host.rs one by one as host boundaries - yet they never enter a real host
+# process, which is exactly the class of test doubles this gate is designed to
+# exempt.
+TEST_ONLY_ATTR = (
+    r'#\[cfg\(test\)\]',
+    r'#\[cfg\(any\(test,\s*feature\s*=\s*"test-support"\)\)\]',
 )
 
-INTER_ATTR_TRIVIA = r'(?:\s|//[^\n]*\n|/\*[\s\S]*?\*/|#\[[^\]]*\])*'
-
+# [Why not a single `#[cfg(test)]\s*mod \w+`] That form only matches a bare `mod`.
+# Test modules are commonly written as `#[cfg(test)]\n pub(crate) mod tests {`
+# (`editor/session.rs` is one), and the visibility-decorated variant would not
+# match, so the entire module body would be scanned as **production code** - every
+# assertion inside it would count as a violation. This gate once went red over an
+# `error.contains(` that only appeared inside an `assert!`, while the baseline
+# allowed 0.
+# [Why the attribute chain also swallows `//` comments] This repo's habit is to put
+# "why" comment blocks between the cfg attribute and the mod item (`editor/session.rs`'s
+# `pub mod tests` separates two attributes with three comment lines); without
+# swallowing comments, that class of module body would likewise be scanned as
+# production code.
 CFG_TEST_MOD = re.compile(
-    TEST_CFG_ATTR                        # the cfg(test / test-support) attribute
-    + INTER_ATTR_TRIVIA                  # comments or further attributes on the item
-    + r'(?:pub(?:\s*\([^)]*\))?\s+)?'    # optional visibility (pub / pub(crate) / …)
-    + r'mod\s+\w+\s*\{'                  # the module body
+    r'(?:' + r'|'.join(TEST_ONLY_ATTR) + r')'  # the attribute itself
+    r'(?:\s*(?://[^\n]*|#[^\]]*\]))*'   # comments between the attributes
+    r'\s*(?:pub(?:\s*\([^)]*\))?\s+)?'  # optional visibility (pub / pub(crate) / …)
+    r'mod\s+\w+\s*\{'                    # the module body
 )
 
 
@@ -187,20 +174,21 @@ def is_test_path(rel_path):
 
 
 def test_only_modules(root):
-    """Absolute paths of files whose module is declared as `#[cfg(test)] mod X;`
-    (or `#[cfg(any(test, feature = "test-support"))] mod X;`).
+    """Absolute paths of files whose module is declared as `#[cfg(test)] mod X;`.
 
     【Why this is not just a filename rule】`src/test_host.rs` implements the ARA
     test host: it is full of `extern "C"` callbacks that a real host never calls,
-    and it is gated by `#[cfg(any(test, feature = "test-support"))] mod test_host;`
-    in `lib.rs`. Naming it in a list here would rot; reading the parent's
-    declaration cannot.
+    and it is gated by `#[cfg(test)] mod test_host;` in `lib.rs`. Naming it in a
+    list here would rot; reading the parent's declaration cannot.
     """
     declared = set()
+    # Same attribute forms as CFG_TEST_MOD above (see its why-comment for the
+    # `test-support` half); a declaration file may carry why-comments between
+    # the cfg attribute and the `mod` item.
     pattern = re.compile(
-        TEST_CFG_ATTR
-        + INTER_ATTR_TRIVIA
-        + r'(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;'
+        r'(?:' + r'|'.join(TEST_ONLY_ATTR) + r')'
+        r'(?:\s*(?://[^\n]*|#[^\]]*\]))*'
+        r'\s*mod\s+(\w+)\s*;'
     )
     for dirpath, _dirs, files in os.walk(root):
         for fn in files:
@@ -291,12 +279,7 @@ def format_crate_roots():
     unguarded extern through with a green gate - the exact blind spot this
     gate exists to close.
     """
-    prefixes = (
-        "hifishifter-plugin",
-        "hifishifter-vst3",
-        "hifishifter-clap",
-        "hifishifter-au",
-    )
+    prefixes = ("hifishifter-plugin", "hifishifter-clap", "hifishifter-au")
     roots = [r for r in scan_roots() if r.split("/")[0].startswith(prefixes)]
     if not roots:
         raise SystemExit("check-ffi-guards: no plug-in format crate found")

@@ -669,10 +669,14 @@ export function handleSelectPointerDown(
                 invalidate();
             });
         };
-        const onEnd = () => {
+        const onEnd = (reason: "up" | "cancel") => {
             edgeScroll.stop();
             disposeFineAdjustedPointerState(finePointerState);
-            if (!moved) {
+            // 【为什么要求 reason === "up"】"单击空白处 = 取消选择"是一次选区
+            // 变更，与多选追加分支的"原地点击 = 取消该段"同一纪律：pointercancel
+            // 意味着手势不可信（OS 打断 / 指针被抢），凭一个不可信的落点清掉
+            // 用户已有选区等于"什么都没发生却丢了选区"。
+            if (reason === "up" && !moved) {
                 // 单击（含笔/触摸的抖动）：没有拖动就没有新选区，同时把
                 // 按下前的那一段清掉 —— 与"单击空白处 = 取消选择"一致。
                 selectionRef.current = null;

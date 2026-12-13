@@ -24,6 +24,7 @@ import { FadeShapeIcon } from "./FadeShapeIcon";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
 
 import { AppSubMenu } from "../../../ui";
+import { MenuScrollScope } from "../../../ui/MenuScrollScope";
 import { useMenuKeyboard } from "../../../ui/useMenuKeyboard";
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { MessageKey } from "../../../i18n/messages";
@@ -232,6 +233,13 @@ export const ClipContextMenu: React.FC<{
     /** 播放头是否在 clip 范围内（用于分割按钮启用判断）*/
     playheadInClip: boolean;
     canSplitSelected: boolean;
+    /**
+     * 右键 / 长按位置的工程时间（秒）。
+     *
+     * 触摸形态下这是「用户指着哪里」的**唯一**表达：没有光标就没有播放头
+     * 可言，而长按位置天然就是落点。为 `null` 时菜单不出现「在此处分割」。
+     */
+    timeSec?: number | null;
     onClose: () => void;
     onDelete: (ids: string[]) => void;
     onMute: (ids: string[], muted: boolean) => void;
@@ -241,6 +249,8 @@ export const ClipContextMenu: React.FC<{
     onReplaceMidi?: (ids: string[]) => void;
     onQuickExport: (ids: string[]) => void;
     onSplit: (clipIds: string[]) => void;
+    /** 在指定时间点分割（落点 = 右键 / 长按位置）。 */
+    onSplitHere?: (clipIds: string[], splitSec: number) => void;
     onGlue: (ids: string[]) => void;
     onGroup?: (ids: string[]) => void;
     onUngroup?: (ids: string[]) => void;
@@ -280,6 +290,7 @@ export const ClipContextMenu: React.FC<{
     overlappingClips = [],
     playheadInClip,
     canSplitSelected,
+    timeSec = null,
     onClose,
     onDelete,
     onMute,
@@ -289,6 +300,7 @@ export const ClipContextMenu: React.FC<{
     onReplaceMidi,
     onQuickExport,
     onSplit,
+    onSplitHere,
     onGlue,
     onGroup,
     onUngroup,
@@ -311,6 +323,8 @@ export const ClipContextMenu: React.FC<{
     const dispatch = useAppDispatch();
     const menuRef = useRef<HTMLDivElement>(null);
     useMenuKeyboard(menuRef);
+    /** 形态判据只取一次：caps 的 `!pluginMode ||` 与模型的 pluginMode 用同一份。 */
+    const pluginMode = isPluginMode();
     /** Take 重命名的内联输入草稿（替代 window.prompt）。 */
     const [takeRenameDraft, setTakeRenameDraft] = useState<{
         takeId: string;
@@ -356,7 +370,6 @@ export const ClipContextMenu: React.FC<{
         if (rect.right > vw) el.style.left = Math.max(0, vw - rect.width) + "px";
         if (rect.bottom > vh) el.style.top = Math.max(0, vh - rect.height) + "px";
     }, [x, y]);
-
     // Escape 关闭菜单（键盘可达性）；输入框内的 Escape 由其自身的
     // onKeyDown stopPropagation 拦截，不会触发这里。
     useEffect(() => {
@@ -375,11 +388,19 @@ export const ClipContextMenu: React.FC<{
         overlappingClips,
         playheadInClip,
         canSplitSelected,
-        pluginMode: isPluginMode(),
+        pressSec: timeSec,
+        pluginMode: pluginMode,
         caps: {
-            editClips: canEditHostClips(),
-            clipboard: canClipboardHostClips(),
-            split: canSplitHostClips(),
+            // 【为什么每条都带 `!pluginMode ||`】这些能力位在独立 App **同样成立**：
+            // 后端命令（set_clips_state_bulk / split_clip / remove_clip …）在
+            // src-tauri 里全量实现，独立 App 走本地时间线，不需要宿主能力快照。
+            // `canEditHostClips` 一族是"插件形态的宿主写能力"谓词，直接当菜单判据
+            // 会把独立 App 的 删除/复制/静音/声道模式/分割/编组 整段隐藏 —— 那正是
+            // 用户报的"独立 APP 菜单缺一大堆选项"。与 TrackAreaContextMenu 的
+            // `!plugin || cap()` 同一条约定。
+            editClips: !pluginMode || canEditHostClips(),
+            clipboard: !pluginMode || canClipboardHostClips(),
+            split: !pluginMode || canSplitHostClips(),
             takes: canEditHostTakes(),
             glue: canGlueClips(),
             silenceDetection: canDetectSilence(),
@@ -473,6 +494,10 @@ export const ClipContextMenu: React.FC<{
         cut: () => onCut(ids),
         "cut-all": () => onCut(ids),
         split: () => onSplit(ids),
+        "split-here": () => {
+            if (timeSec == null || !Number.isFinite(timeSec)) return;
+            onSplitHere?.(ids, timeSec);
+        },
         normalize: () => onNormalize(ids),
         "normalize-all": () => onNormalize(ids),
         "add-to-param-selection": () => onAddToParamSelection?.(ids),
@@ -664,13 +689,16 @@ export const ClipContextMenu: React.FC<{
             role="menu"
             data-hs-context-menu="1"
             data-hs-floating-menu="1"
-            // --no-scroll：本菜单里挂着 AppSubMenu 的子面板，而子面板是**绝对定位**
-            // 的后代 —— 壳一旦 overflow-y: auto 就会把它裁掉。子面板自己会滚动。
-            className="hs-menu hs-menu--no-scroll"
+            // 壳保持共享样式模型的滚动契约（max-height + overflow-y: auto）：窗口
+            // 高度不够时整张菜单可滚。子菜单面板（AppSubMenu）以 fixed 定位相对
+            // 视口展开，不再被壳的滚动裁切（见 src/index.css 的 .hs-menu--submenu）。
+            className="hs-menu"
             style={{ left: x, top: y }}
             onPointerDown={(e) => e.stopPropagation()}
         >
-            {entries.map(renderEntry)}
+            {/* 壳自己不再持有内边距，也不再画滚动条：内容层负责内边距，两条
+                sticky 提示行负责"这个方向还有内容"。见 `ui/MenuScrollScope`。 */}
+            <MenuScrollScope>{entries.map(renderEntry)}</MenuScrollScope>
         </div>,
         document.body,
     );
