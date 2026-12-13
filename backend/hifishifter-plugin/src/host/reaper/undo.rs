@@ -116,6 +116,21 @@ impl Drop for UndoRequestGuard<'_> {
 /// 由 `HostUndo::close_block` 交给队列，见那里的说明。
 pub(crate) fn flush_before_block_close() {
     let (flushed, links) = crate::editor::routing::flush_all_dirty();
+    // 【心跳已经把标记冲干净了 —— 那就再声明一次】`setDirty` 是**事件**，不是电平：
+    // 20 ms 心跳在手势进行中把它冲掉几十次，等到块真的要关时 `dirty` 早已是 false。
+    // 于是宿主从来没在 `Undo_EndBlock2` 那一刻被告知"这个组件变了"，撤销点里因此
+    // 没有我们的状态。见 `EditorLink::declare_dirty`。
+    let (redeclared, _) = if flushed == 0 {
+        crate::editor::routing::force_all_dirty()
+    } else {
+        (0, 0)
+    };
+    if flushed == 0 && redeclared > 0 {
+        log::info!(
+            "[undo] block closed: re-declared dirty on {redeclared}/{links} link(s) before Undo_EndBlock2"
+        );
+        return;
+    }
     if flushed > 0 {
         // 【Info 不设限】它一个手势最多一条：只有"这个撤销点真的带上了我们的状态"
         // 才走到这里。它正是症状二的正面读数，值得留在默认级别里。
@@ -147,9 +162,10 @@ impl HostUndo {
     /// 结束请求排进队列，由宿主线程在下一次 tick 先冲刷再结束（见
     /// `NativeHost::drain_undo_ends`）—— 那条路径同样满足"先标脏、再关块"。
     fn close_block(&self, block: HostUndoBlock) {
-        if block.on_host_thread() {
-            flush_before_block_close();
-        }
+        // 【冲刷已经搬进 `NativeHost::end_project_undo`】那是 `(write.end)` 的**唯一**
+        // 调用点，也是宿主真正决定"要不要把我们的状态写进撤销点"的那一刻。放在这里
+        // 只覆盖"就地关块"这一条路径，而队列路径（`Drop` 在别的线程上）会绕过它 ——
+        // 现场那 16 次 `nothing to flush` 里有一半就是那么来的。
         drop(block);
     }
 
@@ -165,7 +181,10 @@ impl HostUndo {
 
     /// 此刻是不是"正在关块"（`Undo_EndBlock2` 正在触发 `getState`）。
     pub(crate) fn is_closing_block(&self) -> bool {
-        self.state.lock_or_recover().closing
+        // 【两个来源缺一不可】`closing` 覆盖"我们自己正在收尾"的那几条路径；
+        // `undo_block_is_closing()` 覆盖**真正**的 `Undo_EndBlock2` —— 它可能由宿主
+        // 线程上的队列（`drain_undo_ends`）发起，那时 `closing` 早已复位。
+        self.state.lock_or_recover().closing || crate::host::reaper::write::undo_block_is_closing()
     }
 
     pub(crate) fn begin_group(&self, view: &str) {
@@ -471,6 +490,13 @@ mod tests {
                 assert!(
                     checked.state.try_lock().is_ok(),
                     "调用宿主End不能持有自身mutex"
+                );
+                // 【T-12】`Undo_EndBlock2` 期间 `is_closing_block()` 必须为真：宿主会
+                // 同步回调 `getState`，而那时的载荷必须是**文档级**完整快照。
+                // 这条判据此前只在 `HostUndo::close()`（会话销毁）里成立。
+                assert!(
+                    checked.is_closing_block(),
+                    "Undo_EndBlock2 期间必须报告 closing（否则撤销点里只有实例作用域的快照）"
                 );
             }),
         ));

@@ -1025,44 +1025,68 @@ impl ExtensionOwner {
                 local.capture_take_syllables(timeline);
                 local.prune_take_syllables(timeline);
             }
-            match self.assigned_timeline(&document) {
-                Ok(host) => {
-                    let allowed: BTreeSet<_> = host.tracks.iter().map(|t| t.id.clone()).collect();
-                    local.params.retain(|id, _| allowed.contains(id));
-                    local.param_block_edits.retain(|id, _| allowed.contains(id));
-                    local.tracks.retain(|t| allowed.contains(&t.id));
-                    let clips = host
-                        .clips
-                        .iter()
-                        .map(|clip| clip.id.clone())
-                        .collect::<BTreeSet<_>>();
-                    // 【曲线按**根轨**裁剪】权威是 root 作用域的：一个组件只服务它被分配
-                    // 的那些轨，所以只保留这些根上的 run。不裁剪会让一个组件把另一个组件
-                    // 的参数写进自己的存档（两个组件共享同一 source/modification 身份时
-                    // 尤其明显）。
-                    local.authority.retain_roots(&allowed);
-                    // 音节缓存按 Clip 身份裁剪：它真实持有的片段就是本组件保存时
-                    // 可见的 clip 集，与 authority 的 root 作用域互相独立。
-                    local.prune_take_syllable_clips(&clips);
-                    if !local.fades.is_empty() {
-                        let items = document.fade_items_locked(&clips);
-                        // 【为什么这里不再失败】fade 元数据在途时保留整份 fade 表；
-                        // 恢复端会按 clip 身份逐条 reconcile，丢几条好过整份存不下。
-                        if items.is_empty() && !clips.is_empty() {
-                            log::warn!(
+            // 【关块期间的载荷必须是**文档级**完整快照】见 `encode_state` 的调用方：
+            // `Undo_EndBlock2` 会同步回调本函数来生成撤销快照。而权威是**文档级**的
+            // （`DocumentSession.edits` 被 53 个实例共享），载荷却是**实例级**的 ——
+            // 视图/编辑器形态的实例甚至没有 renderer 分配，`assigned_timeline` 的
+            // `tracks` 为空 ⇒ `allowed` 为空 ⇒ 载荷里一条曲线都没有。于是宿主存下一个
+            // 空撤销点，Ctrl+Z 之后参数线纹丝不动（现场 16 次
+            // `block closed: nothing to flush`）。
+            //
+            // 普通保存仍按实例裁剪：那是 ARA 的存档契约（一个组件只拥有它被分配的轨）。
+            if closing_undo_block {
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Info,
+                    "undo.snapshot.scope",
+                    format_args!(
+                        "[undo] snapshot scope=document (the host is closing an undo block): \
+                         roots={} tracks={} bindings={}",
+                        local.params.len(),
+                        local.tracks.len(),
+                        local.bindings.len()
+                    ),
+                );
+            } else {
+                match self.assigned_timeline(&document) {
+                    Ok(host) => {
+                        let allowed: BTreeSet<_> =
+                            host.tracks.iter().map(|t| t.id.clone()).collect();
+                        local.params.retain(|id, _| allowed.contains(id));
+                        local.param_block_edits.retain(|id, _| allowed.contains(id));
+                        local.tracks.retain(|t| allowed.contains(&t.id));
+                        let clips = host
+                            .clips
+                            .iter()
+                            .map(|clip| clip.id.clone())
+                            .collect::<BTreeSet<_>>();
+                        // 【曲线按**根轨**裁剪】权威是 root 作用域的：一个组件只服务它被分配
+                        // 的那些轨，所以只保留这些根上的 run。不裁剪会让一个组件把另一个组件
+                        // 的参数写进自己的存档（两个组件共享同一 source/modification 身份时
+                        // 尤其明显）。
+                        local.authority.retain_roots(&allowed);
+                        // 音节缓存按 Clip 身份裁剪：它真实持有的片段就是本组件保存时
+                        // 可见的 clip 集，与 authority 的 root 作用域互相独立。
+                        local.prune_take_syllable_clips(&clips);
+                        if !local.fades.is_empty() {
+                            let items = document.fade_items_locked(&clips);
+                            // 【为什么这里不再失败】fade 元数据在途时保留整份 fade 表；
+                            // 恢复端会按 clip 身份逐条 reconcile，丢几条好过整份存不下。
+                            if items.is_empty() && !clips.is_empty() {
+                                log::warn!(
                                 "[ara] fade ownership metadata pending; saving the unpruned fades"
                             );
-                        } else {
-                            local.fades.retain(|item, _| items.contains(item));
+                            } else {
+                                local.fades.retain(|item, _| items.contains(item));
+                            }
                         }
+                        local.bindings.retain(|id, _| allowed.contains(id));
                     }
-                    local.bindings.retain(|id, _| allowed.contains(id));
-                }
-                Err(error) => {
-                    log::warn!(
-                        "[ara] assigned timeline unavailable during save: {error}; saving the \
+                    Err(error) => {
+                        log::warn!(
+                            "[ara] assigned timeline unavailable during save: {error}; saving the \
                          full state"
-                    );
+                        );
+                    }
                 }
             }
             // 存档携带分析基线缓存：它不是编辑真相，但冷恢复渲染需要“原始值”

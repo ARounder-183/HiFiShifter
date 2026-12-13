@@ -1264,8 +1264,21 @@ impl ModelHandle {
         // 【为什么先取快照再对账】对账的输入是**数据**（见 `ImportClaims`）：它自己
         // 不取任何表锁，所以"在某个持锁作用域里调它"不可能变成自锁。这里没有持锁，
         // 直接向文档要一份快照即可。
-        let claims = self.session.import_claims();
-        self.session.publish_pending_imports(&claims);
+        // 【拿不到就跳过这一轮】`ui_tracks` 可能正被 `present_host_inventory` 整段持有，
+        // 而这里是**宿主线程** —— 阻塞取就是一条 ABBA（见 `import_claims`）。
+        // 导入转正本来就是"下一拍会再来"的路径。
+        match self.session.import_claims() {
+            Some(claims) => self.session.publish_pending_imports(&claims),
+            None => {
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Debug,
+                    "ara.import-claims.deferred",
+                    format_args!(
+                        "[ara] import claims deferred: the inventory is held by another thread"
+                    ),
+                );
+            }
+        }
     }
 
     /// 记一轮收口的耗时；**只在超预算时**留一行读数。

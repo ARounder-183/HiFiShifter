@@ -4857,7 +4857,11 @@ mod tests {
         // ① 清单里还没有这条 item ⇒ 不转正（也不是失败，只是"还没轮到"）。
         assert!(
             document
-                .resolve_pending_imports(&document.import_claims())
+                .resolve_pending_imports(
+                    &document
+                        .import_claims()
+                        .expect("the inventory is free in this test")
+                )
                 .is_empty(),
             "清单里没有它的时候不许凭空造一条 clip"
         );
@@ -4874,7 +4878,11 @@ mod tests {
         track.items = vec![item];
         let guid = track.guid.clone();
         document.ui_tracks.lock_or_recover().insert(guid, track);
-        let resolved = document.resolve_pending_imports(&document.import_claims());
+        let resolved = document.resolve_pending_imports(
+            &document
+                .import_claims()
+                .expect("the inventory is free in this test"),
+        );
         assert_eq!(resolved.len(), 1, "下一轮发布必须把它转正");
         assert_eq!(resolved[0].item, "{IMPORT-1}");
         assert_eq!(resolved[0].clip_id, "ara-item-{IMPORT-1}");
@@ -4913,13 +4921,21 @@ mod tests {
         document.ui_tracks.lock_or_recover().insert(guid, track);
         assert_eq!(
             document
-                .resolve_pending_imports(&document.import_claims())
+                .resolve_pending_imports(
+                    &document
+                        .import_claims()
+                        .expect("the inventory is free in this test")
+                )
                 .len(),
             1
         );
         assert!(
             document
-                .resolve_pending_imports(&document.import_claims())
+                .resolve_pending_imports(
+                    &document
+                        .import_claims()
+                        .expect("the inventory is free in this test")
+                )
                 .is_empty(),
             "同一条导入不许被转正两次"
         );
@@ -4955,7 +4971,11 @@ mod tests {
         );
         assert!(
             !document
-                .resolve_pending_imports(&document.import_claims())
+                .resolve_pending_imports(
+                    &document
+                        .import_claims()
+                        .expect("the inventory is free in this test")
+                )
                 .iter()
                 .any(|done| done.item == "{IMPORT-3}"),
             "没有 region 也没有清单条目时，账本不许把它转正"
@@ -4980,7 +5000,9 @@ mod tests {
             rounds: 0,
             stall_reported: false,
         });
-        let claims = document.import_claims();
+        let claims = document
+            .import_claims()
+            .expect("the inventory is free in this test");
         // 同一线程先把账本拿在手上 —— 这正是曾经把宿主卡死的形状。
         let held = document.pending_imports.lock_or_recover();
         document.publish_pending_imports(&claims);

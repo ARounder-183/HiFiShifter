@@ -177,6 +177,20 @@ pub(crate) fn flush_all_dirty() -> (usize, usize) {
     (flushed, links.len())
 }
 
+/// **无条件**给每条存活链路再声明一次脏；返回 `(真的调用了 setDirty 的条数, 遍历到的条数)`。
+///
+/// 【什么时候用】只在关块那一刻（见 `crate::host::undo::flush_before_block_close`），
+/// 而且只在"心跳已经把标记冲干净"时。理由见 `EditorLink::declare_dirty`。
+///
+/// 【为什么也是"全部"】与 `flush_all_dirty` 同一条纪律：标记名单与冲刷名单必须是
+/// 同一张表。按文档过滤会重新引入"标了却没冲"的可能，而代价（一次 owner 解析）
+/// 只省下几十次空转。
+pub(crate) fn force_all_dirty() -> (usize, usize) {
+    let links = live_links();
+    let forced = links.iter().filter(|link| link.declare_dirty()).count();
+    (forced, links.len())
+}
+
 pub struct RouteLease {
     token: String,
 }
@@ -394,6 +408,17 @@ impl EditorLink {
         if !self.dirty.swap(false, Ordering::AcqRel) {
             return false;
         }
+        self.declare_dirty()
+    }
+
+    /// **无条件**再声明一次"本组件状态变了"（`setDirty(1)`）。
+    ///
+    /// 【为什么需要"无条件"】`setDirty` 是一次**事件**，不是一个电平：宿主收到它就把
+    /// 工程标脏、并在下一次保存/撤销点重取组件状态。而 20 ms 心跳会在手势进行中把它
+    /// 冲掉几十次 —— 等到块真的要关（`Undo_EndBlock2`）时，`dirty` 早已是 false，
+    /// 于是那个撤销点里**没有我们的状态**。现场 16 次
+    /// `block closed: nothing to flush` 就是这个形状。
+    pub(crate) fn declare_dirty(&self) -> bool {
         let pointer = *self.handler2.lock().unwrap_or_else(|e| e.into_inner());
         if pointer == 0 {
             return false;

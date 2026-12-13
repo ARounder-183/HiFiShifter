@@ -265,16 +265,7 @@ pub(crate) struct HostUndoBlock {
     /// 于是撤销历史里出现两条同名的记录，用户分不清哪条是哪条。
     label: Option<String>,
 }
-impl HostUndoBlock {
-    /// 这个块能不能在**当前线程**就地结束。
-    ///
-    /// 【为什么块自己要回答】`Undo_EndBlock2` 只能在宿主线程调用，而 `Drop` 可能跑在
-    /// 任意线程上。关块的唯一出口（`HostUndo::close_block`）据此决定"就地冲刷并结束"
-    /// 还是"交给宿主线程的队列"—— 两条路都必须满足"先标脏、再关块"。
-    pub(crate) fn on_host_thread(&self) -> bool {
-        std::thread::current().id() == self.host.thread
-    }
-}
+
 impl Drop for HostUndoBlock {
     fn drop(&mut self) {
         // 【不在宿主线程也必须把块关掉】`Undo_EndBlock2` 只能在宿主线程调用，而
@@ -296,6 +287,36 @@ impl Drop for HostUndoBlock {
         }
         self.host
             .end_project_undo(self.project, self.label.as_deref());
+    }
+}
+
+/// 此刻是不是正在 `Undo_EndBlock2` 里（宿主会同步回调 `getState`）。
+///
+/// 【为什么是进程级原子量】关块这一步由 `NativeHost` 发起，而"要不要交一份**文档级**
+/// 完整快照"这个判据在 `ExtensionOwner::encode_state` 上 —— 两者之间没有一条对象引用
+/// 连得起来（一个文档有几十个实例，每个实例各自持有自己的 `HostUndo`）。
+/// 而"正在关块"本来就是一个**全局**事实：`Undo_EndBlock2` 是一次宿主调用。
+static UNDO_BLOCK_CLOSING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 现在是不是正在 `Undo_EndBlock2` 里。
+pub(crate) fn undo_block_is_closing() -> bool {
+    UNDO_BLOCK_CLOSING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// RAII：进入 `Undo_EndBlock2` 期间置真，任何返回路径都复位。
+struct UndoBlockClosing;
+
+impl UndoBlockClosing {
+    fn enter() -> Self {
+        UNDO_BLOCK_CLOSING.store(true, std::sync::atomic::Ordering::Release);
+        Self
+    }
+}
+
+impl Drop for UndoBlockClosing {
+    fn drop(&mut self) {
+        UNDO_BLOCK_CLOSING.store(false, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -389,10 +410,8 @@ impl NativeHost {
         if queued.is_empty() {
             return;
         }
-        // 【先标脏、再关块】这些块是被 `Drop` 在别的线程上排进来的，而结束它们的这一
-        // 刻正是宿主决定"要不要把我们的组件状态写进撤销点"的时刻。少这一次冲刷，
-        // 队列里的每一个撤销点都不会带上参数编辑。
-        crate::host::undo::flush_before_block_close();
+        // 【先标脏、再关块】已经搬进 `end_project_undo` —— 那是 `(write.end)` 的唯一
+        // 调用点，队列与就地两条路径都经过它。
         for (project, label) in queued {
             self.end_project_undo(project, label.as_deref());
         }
@@ -421,6 +440,14 @@ impl NativeHost {
             // 【标签】`HiFiShifter: <手势名>` 让宿主自己的撤销历史能回答"这一步是什么"。
             // 手势名只保留 ASCII 字母数字与空格，避免把任意用户文本写进宿主栈。
             let name = undo_label(label);
+            // 【顺序写死在这里：先标脏、再关块】宿主在 `Undo_EndBlock2` 那一刻决定要不要
+            // 把本插件的组件状态写进撤销点，判据就是我们有没有声明脏。这是 `(write.end)`
+            // 的**唯一**调用点，两条关块路径（就地 / 队列）都必须经过它。
+            //
+            // 【`closing` 必须覆盖这一整段】`Undo_EndBlock2` 会**同步**回调 `getState`，
+            // 而那时的载荷必须是文档级完整快照（见 `ExtensionOwner::encode_state`）。
+            let _closing = UndoBlockClosing::enter();
+            crate::host::undo::flush_before_block_close();
             (write.end)(project, name.as_ptr(), -1);
         }
         // `Undo_EndBlock2` 之后，刚创建的条目就是当前条目 —— 在这里记下它的墙钟时间。

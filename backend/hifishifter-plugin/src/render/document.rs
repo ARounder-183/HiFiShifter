@@ -3761,17 +3761,23 @@ impl DocumentSession {
     /// 【调用方不得持有任何 `DocumentSession` 锁】它自己会取三把；而在**已经持有**
     /// `ui_tracks` 的作用域里调用它就是自锁。需要"边算边用"的路径（`present_host_inventory`）
     /// 应当自己按 [`ImportClaims`] 的形状就地组一份。
-    pub(crate) fn import_claims(&self) -> ImportClaims {
-        ImportClaims {
-            present_items: self
-                .ui_tracks
-                .lock_or_recover()
-                .values()
-                .flat_map(|track| track.items.iter().map(|item| item.geometry.item_id.clone()))
-                .collect(),
+    /// 返回 `None` 表示这一轮取不到（`ui_tracks` 正被别的线程整段持有）。
+    ///
+    /// 【为什么不是阻塞取】`ui_tracks` 是唯一一张"被长时间持有、而且持有期间还要调用
+    /// 别的函数"的表（见 `present_host_inventory`）。宿主线程在这里 `lock()` 就构成一条
+    /// ABBA：宿主等清单、清单等宿主。而调用方（模型收口）本来就是"下一拍会再来"的路径。
+    pub(crate) fn import_claims(&self) -> Option<ImportClaims> {
+        let tracks = crate::sync::try_lock_or_recover(&self.ui_tracks)?;
+        let present_items = tracks
+            .values()
+            .flat_map(|track| track.items.iter().map(|item| item.geometry.item_id.clone()))
+            .collect();
+        drop(tracks);
+        Some(ImportClaims {
+            present_items,
             clip_ids: self.clip_ids.lock_or_recover().clone(),
             region_items: self.region_items.lock_or_recover().clone(),
-        }
+        })
     }
 
     /// 这条路径是不是一条**还没到**的导入所写下的源？
@@ -6263,7 +6269,18 @@ impl DocumentSession {
     /// 模型线程刷新所有仍存活 renderer，任何 source/geometry/访问变化都触发重新准备。
     pub fn prepare_renderers(&self) {
         let _startup_span = crate::startup::Span::new("ara.prepare_renderers", self.id, 0);
-        let _transaction = self.transaction.lock_or_recover();
+        // 【宿主线程上不阻塞】见 `host_query_transaction`：拿不到就跳过这一轮，
+        // 下一拍（视图定时器 / 模型收口）会再来。
+        let Some(_transaction) = self.host_query_transaction() else {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "lock.skipped.prepare-renderers",
+                format_args!(
+                    "[lock] skipped document.transaction for prepare_renderers on the host thread; this round is deferred"
+                ),
+            );
+            return;
+        };
         // 【T2：`ready` 的语义收窄为"模型已收口"，不再假装"输入可用"】
         //
         // 它此前同时承担两件事："我们跑过一次 settle"与"宿主交付了可用输入"。
@@ -6656,7 +6673,11 @@ impl DocumentSession {
     /// 【为什么要自带事务】它有四个触发点（存档到达 / 实例绑定 / 清单推进 / 模型收口），
     /// 其中两个在文档事务之外。带上事务让调用点不必各自记住这件事。
     pub(crate) fn merge_archive_restore(&self) -> Result<bool, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        // 【宿主线程上不阻塞】见 `host_query_transaction`：拿不到就留给下一拍
+        // （它本来就带 1 s 退避）。
+        let Some(_transaction) = self.host_query_transaction() else {
+            return Ok(false);
+        };
         self.merge_archive_restore_locked()
     }
 
