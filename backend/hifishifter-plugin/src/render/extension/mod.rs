@@ -474,7 +474,13 @@ pub struct ExtensionOwner {
     /// `document.revision`。没有闸时 `prepare_job` 会"发布成功 → 版本已变 → 重排 →
     /// 又变 → …"一直空转：现场 22:58:08–11 的 6 次 mixdown 与 22:58:56 的 3 次全是
     /// 这条链的脚印，而**一行** `[ara] prepared` 都没有。
-    prepare_retry: Mutex<PrepareRetryGate>,
+    /// 下一次允许重试的单调毫秒（`0` = 没有待重试）。
+    ///
+    /// 【为什么是"时刻"而不是"次数"】次数回答不了"现在该不该再试一次"，而 20 ms 的
+    /// 文档节拍每拍都要问这个问题。存一个到期时刻之后，那一次询问是一次原子读。
+    retry_at_ms: AtomicU64,
+    /// 当前退避档位（见 [`PREPARE_RETRY_BACKOFF_MS`]）。
+    retry_step: AtomicU32,
     /// ARA 实例在快照未就绪时退到 layered（宿主原声兜底）的块数。
     ///
     /// 【为什么必须是诊断】它等于"本该由我们出声、实际让宿主原声顶替"的次数。
@@ -818,52 +824,68 @@ const GATE_SETTLE_BLOCKS: u32 = 2;
 /// 的尝试次数上限提前退出，不必空等到这个上限。
 pub(crate) const OFFLINE_PREPARE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// 一个窗口内允许 `prepare_job` 补排几次。
+/// `prepare_job` 放弃之后的退避表（毫秒）。
 ///
-/// 【为什么是 3】一次真实的编辑通常只推进 1–2 次版本（region 创建 + 清单刷新）；
-/// 第三次之后还在变，说明宿主那一轮编辑根本还没结束 —— 再排只会继续被丢弃。
-pub(crate) const PREPARE_RETRY_LIMIT: u32 = 3;
+/// 【为什么第一档是 8 ms】一次宿主编辑事务内部的抖动（清单晚到、模型还没收口）通常在
+/// 一个音频块（512 帧 @48 kHz = 10.7 ms）之内就消失了。等更久会让"画完曲线"到"出声"
+/// 之间出现可感的空隙；不等则会在同一毫秒里重排几十次。
+///
+/// 【为什么每次 ×4、封顶 2 s】真正的持久失败（源永远读不出、模型永远不收敛）会被压到
+/// 每 2 秒一次 —— 那是可接受的背景成本，而自旋不是。
+///
+/// 【为什么**没有**次数上限】上限次数就是"静默放弃"换了个名字。本轮修的第一个缺陷
+/// 正是"跳过之后不会再来"（`Ok(())` 清脏位 ⇒ 补排被自己挡掉）；用次数封住重试，等于
+/// 把同一个缺陷挪到第 6 次之后。持久失败由 `[render] deferred reason=… streak=N` 暴露，
+/// 而不是由"停止重试"来"处理"。
+pub(crate) const PREPARE_RETRY_BACKOFF_MS: [u64; 5] = [8, 32, 128, 512, 2000];
 
-/// 补排闸门的窗口。
+/// 进程级单调毫秒 —— `retry_at_ms` 的时基。
 ///
-/// 【为什么是 1 秒】与宿主一次编辑事务的典型时长同量级（REAPER 实测 0.3–0.8 s）。
-/// 窗口太长会把两次**独立**编辑并成一批、第二次编辑反而被挡住；太短则失去收敛作用。
-pub(crate) const PREPARE_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// `prepare_job` 版本被取代后的补排闸门。
-///
-/// 【为什么需要它】发布成功之后才发现版本已变，是这条链上**唯一**的自旋点：
-/// 补排 → 又变 → 补排。没有闸时一次导入就能让它转上十几圈（现场 6 + 3 次
-/// `mixdown`、零行 `[ara] prepared`）。
-#[derive(Default)]
-pub(crate) struct PrepareRetryGate {
-    window: Option<std::time::Instant>,
-    attempts: u32,
-    reported: bool,
+/// 【为什么不用 `Instant`】它不能存进原子量。而重试的到期判定会在 20 ms 节拍上被
+/// 每个实例各读一次：为它加一把锁，就是把"一个原子的读"换成"一次跨线程争用"。
+pub(crate) fn monotonic_ms() -> u64 {
+    static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BASE.get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
 }
 
-impl PrepareRetryGate {
-    /// 记一次"版本被取代"，返回这一次还允不允许补排。
-    pub(crate) fn allow(&mut self, now: std::time::Instant) -> bool {
-        let expired = self
-            .window
-            .is_none_or(|start| now.duration_since(start) > PREPARE_RETRY_WINDOW);
-        if expired {
-            self.window = Some(now);
-            self.attempts = 0;
-            self.reported = false;
-        }
-        self.attempts = self.attempts.saturating_add(1);
-        self.attempts <= PREPARE_RETRY_LIMIT
+/// `prepare_job` 的三值结论（方案 §3.4）。
+///
+/// 【为什么必须三值】旧签名是 `Result<(), String>`，而调度器把 `Ok` 读作"这一版处理
+/// 完了" —— 于是清掉脏位。可是 `prepare_job` 里有**七条**分支的 `Ok` 意思是"这一轮
+/// 没算"：模型未收口、版本在途、重复闸、没有可渲染的 clip、被取消、空分配、版本被
+/// 取代。把它们与"发布成功"合并成一个返回值，等于让**每一次跳过都取消唯一的重试**：
+/// 脏位被清 ⇒ 补排的第一行 `if !render_dirty { return }` 直接返回 ⇒ 再也没有人来算。
+/// 用户看到的就是"参数线画完了，有时候完全不出声"。
+///
+/// 【三个值各自处置】
+///   * `Published` —— 脏位可以清（真的处理完了）；
+///   * `Deferred` —— 脏位**保持**，按退避表重排（有活没干完）；
+///   * `Superseded` —— 脏位**保持**，按退避表重排（活干完了，但成品作废）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrepareOutcome {
+    /// 这一版算完并发布了，或确认已是最新。
+    Published,
+    /// 这一轮没算；字段同时是 `[render] deferred` 的 `reason=`。
+    Deferred(&'static str),
+    /// 算完了但世界变了，成品作废。
+    Superseded,
+}
+
+impl PrepareOutcome {
+    /// 脏位可以清吗（= 这一版真的处理完了）。
+    pub(crate) fn clears_dirty(self) -> bool {
+        matches!(self, Self::Published)
     }
 
-    /// 本窗口是不是第一次"放弃补排"（每个窗口只记一行）。
-    pub(crate) fn should_report(&mut self) -> bool {
-        if self.reported {
-            return false;
+    /// 诊断里的短名。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Published => "published",
+            Self::Deferred(reason) => reason,
+            Self::Superseded => "superseded",
         }
-        self.reported = true;
-        true
     }
 }
 
@@ -888,8 +910,12 @@ pub(crate) enum RenderDirtyReason {
     RenderEpoch,
     /// 用户编辑（写回 / 分割 / 剪贴板 / 参数提交）。
     UserEdit,
-    /// 本实例自己的补排（版本被取代后重新排队）。
-    Requeue,
+    /// 文档级重试节拍到点（见 `DocumentSession::service_render_retries`）。
+    ///
+    /// 【为什么只有一个"重排"原因】旧枚举里还有 `Requeue`（"期间又有人置脏"），
+    /// 而它只被一条已经被删掉的补排路径用过。两个名字并存时，`[render] deferred`
+    /// 的直方图会把"新编辑"与"还在等模型"混成一类 —— 而它们要查的方向相反。
+    Retry,
 }
 
 impl RenderDirtyReason {
@@ -902,7 +928,7 @@ impl RenderDirtyReason {
             Self::SourcePublished => "source-published",
             Self::RenderEpoch => "render-epoch",
             Self::UserEdit => "user-edit",
-            Self::Requeue => "requeue",
+            Self::Retry => "retry",
         }
     }
 
@@ -919,7 +945,7 @@ impl RenderDirtyReason {
             4 => "source-published",
             5 => "render-epoch",
             6 => "user-edit",
-            7 => "requeue",
+            7 => "retry",
             _ => "none",
         }
     }
@@ -933,7 +959,7 @@ impl RenderDirtyReason {
             Self::SourcePublished => 4,
             Self::RenderEpoch => 5,
             Self::UserEdit => 6,
-            Self::Requeue => 7,
+            Self::Retry => 7,
         }
     }
 }
@@ -1059,7 +1085,7 @@ mod dirty_reason_tests {
             RenderDirtyReason::SourcePublished,
             RenderDirtyReason::RenderEpoch,
             RenderDirtyReason::UserEdit,
-            RenderDirtyReason::Requeue,
+            RenderDirtyReason::Retry,
         ] {
             assert_ne!(reason.code(), 0, "0 保留给\"从未置脏\"：{reason:?}");
             assert_eq!(
@@ -1082,45 +1108,37 @@ mod dirty_reason_tests {
 mod prepare_retry_tests {
     use super::*;
 
-    /// **不变量：同一个窗口里最多补排 `PREPARE_RETRY_LIMIT` 次，之后停下来。**
+    /// 退避表**单调不减**且**有上界**：既不在一毫秒里重排几十次，也不会无限等下去。
+    #[test]
+    fn the_backoff_table_is_monotonic_and_bounded() {
+        for pair in PREPARE_RETRY_BACKOFF_MS.windows(2) {
+            assert!(pair[0] < pair[1], "退避必须递增：{:?}", PREPARE_RETRY_BACKOFF_MS);
+        }
+        assert_eq!(*PREPARE_RETRY_BACKOFF_MS.last().unwrap(), 2000);
+        assert!(PREPARE_RETRY_BACKOFF_MS[0] >= 8, "第一档不得短于一次音频块的一半");
+    }
+
+    /// **不变量 I-9：没有静默放弃。**
     ///
-    /// 【为什么钉死】补排是这条链上唯一会自旋的地方：发布成功 → 版本已变 → 补排 →
-    /// 又变 → ……。现场一次导入就转了 6 + 3 圈，而**一行** `[ara] prepared` 都没有。
+    /// 【为什么钉死】旧实现里 `prepare_job` 的七条分支都返回 `Ok(())`，而调度器把
+    /// `Ok` 读作"处理完了" ⇒ 清脏位 ⇒ 补排被自己挡掉 ⇒ 那一轮永远不再来。三值结论
+    /// 的唯一意义就是让"这一轮没算"与"这一版处理完了"在**类型上**不可混淆。
     #[test]
-    fn a_prepare_that_never_converges_stops_after_the_limit() {
-        let mut gate = PrepareRetryGate::default();
-        let now = std::time::Instant::now();
-        for attempt in 1..=PREPARE_RETRY_LIMIT {
-            assert!(gate.allow(now), "第 {attempt} 次补排必须放行");
-        }
-        assert!(!gate.allow(now), "超过上限之后必须停下来，等下一次模型变化");
+    fn only_a_published_round_may_clear_the_dirty_flag() {
+        assert!(PrepareOutcome::Published.clears_dirty());
+        assert!(!PrepareOutcome::Superseded.clears_dirty());
+        assert!(!PrepareOutcome::Deferred("model-not-settled").clears_dirty());
+        assert_eq!(
+            PrepareOutcome::Deferred("repeat-suppressed").as_str(),
+            "repeat-suppressed"
+        );
     }
 
-    /// 窗口过期之后重新开闸：一次长时间编辑不能让后续**独立**编辑永远补排不了。
+    /// 单调时基必须真的单调（`retry_at_ms` 的到期判定全靠它）。
     #[test]
-    fn a_new_window_reopens_the_gate() {
-        let mut gate = PrepareRetryGate::default();
-        let start = std::time::Instant::now();
-        for _ in 0..=PREPARE_RETRY_LIMIT {
-            gate.allow(start);
-        }
-        assert!(!gate.allow(start));
-        let later = start + PREPARE_RETRY_WINDOW + std::time::Duration::from_millis(1);
-        assert!(gate.allow(later), "新窗口必须重新放行");
-    }
-
-    /// "没有收敛"每个窗口只报一行：它是限流键的另一半，不能靠限流器兜住。
-    #[test]
-    fn the_non_convergence_line_is_reported_once_per_window() {
-        let mut gate = PrepareRetryGate::default();
-        let start = std::time::Instant::now();
-        for _ in 0..=PREPARE_RETRY_LIMIT {
-            gate.allow(start);
-        }
-        assert!(gate.should_report());
-        assert!(!gate.should_report(), "同一窗口不得重复报");
-        let later = start + PREPARE_RETRY_WINDOW + std::time::Duration::from_millis(1);
-        gate.allow(later);
-        assert!(gate.should_report(), "新窗口重新获得一次上报机会");
+    fn the_retry_clock_never_goes_backwards() {
+        let first = monotonic_ms();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert!(monotonic_ms() >= first);
     }
 }

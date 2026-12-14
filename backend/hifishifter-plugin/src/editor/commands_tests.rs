@@ -141,7 +141,7 @@ fn param_block_boundary_undo_keeps_audio_generation_and_empty_layout() {
         }),
     )
     .unwrap();
-    dispatch(&editor, "undo_parameter_edit", json!({})).unwrap();
+    dispatch(&editor, "undo_timeline", json!({})).unwrap();
     let undone = dispatch(
         &editor,
         "get_param_block_view",
@@ -155,7 +155,7 @@ fn param_block_boundary_undo_keeps_audio_generation_and_empty_layout() {
         generation,
         "boundary undo must not regenerate audio"
     );
-    dispatch(&editor, "redo_parameter_edit", json!({})).unwrap();
+    dispatch(&editor, "redo_timeline", json!({})).unwrap();
     assert_eq!(
         dispatch(
             &editor,

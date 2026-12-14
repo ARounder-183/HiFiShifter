@@ -1237,6 +1237,19 @@ pub struct DocumentSession {
     /// 【为什么与 `model_rounds` 成对】两个数字一起才说明"合并得好不好"：
     /// 收口轮数远小于回调数 ⇒ 合并生效；两者相等 ⇒ 每个回调都在跑一遍文档级工作。
     pub model_callbacks: AtomicU64,
+    /// 撤销按钮这一下该由**插件**撤吗（`true` = 当前位置是一次参数手势）。
+    ///
+    /// 【为什么必须放在文档里】`client.rs` 要在**同一条线程**上把 `undo_timeline` 分流成
+    /// "插件撤"或"宿主撤"，而参数历史住在编辑器会话里（另一条线程）。一个原子量是
+    /// 唯一可同步读的答案。
+    ///
+    /// 【为什么不能靠"哪本栈更长"猜】两套栈的长度不对应：宿主为每一笔参数手势开了一个
+    /// undo 块（所以它也有一格），但它**不存**我们的曲线（`[undo] snapshot scope=document`
+    /// 现场 0 条、`archive=1/0`）。按长度猜会让按钮在某些会话里突然改道，而那条路
+    /// 正是让 REAPER 未响应 2–3 秒的那条。
+    param_undo_available: AtomicBool,
+    /// 同上，重做方向。
+    param_redo_available: AtomicBool,
     /// 文档级"模型收口"代次：每收口一次 +1。
     ///
     /// 【为什么需要它】收口之后每个实例都要重新解一次宿主几何（`resolve_placement` /
@@ -6894,6 +6907,31 @@ impl DocumentSession {
     pub(crate) fn mark_host_dirty(&self) -> usize {
         crate::editor::routing::mark_document_dirty(self.id)
     }
+
+    /// 声明"这份工程脏了" —— **一条**链路，一次原子写，与关块无关。
+    ///
+    /// 【为什么从关块路径搬到这里】旧实现在 `Undo_EndBlock2` 之前给全部 105 条链路各发
+    /// 一次 `setDirty`，那是每笔手势 41–105 次 COM 调用，紧贴着 `Undo_EndBlock2` 发生；
+    /// 而宿主并没有因此来取我们的状态（`getState` 0 次）。它买到的只是"工程脏了"，
+    /// 而那件事在**发布之后**声明一次就够了。
+    ///
+    /// 【真正的冲刷仍然在 20 ms 心跳上】见 `EditorLink::flush_dirty`：本函数只置位。
+    /// 这也是"工程会不会提示保存"的保险所在 —— 少发 `setDirty` 不会让工程看起来干净
+    /// （`Undo_BeginBlock2`/`EndBlock2` 本身就会标脏），只是不再额外付 105 次调用。
+    pub(crate) fn note_project_dirty(&self) -> usize {
+        let marked = crate::editor::routing::mark_leader_dirty(self.id);
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Debug,
+            "undo.project-dirty",
+            (marked, self.edits.lock_or_recover().revision),
+            || {
+                format!(
+                    "[undo] setDirty calls={marked} per gesture (leader link only, flushed by the heartbeat)"
+                )
+            },
+        );
+        marked
+    }
     /// 模型**没有**收口：宿主交来的图连一份可用的时间线都映射不出来。
     ///
     /// 【为什么这是第三个写者，而且它合法】另外两个写者说的是“收口完成”与“内容变了”；
@@ -6995,6 +7033,8 @@ impl DocumentSession {
         // 代次去重后刷自己那一份（见 `ExtensionOwner::refresh_if_generation_changed`）。
         // 一条实例的几何只与它自己的 region 有关，本来就轮不到别人替它算。
         let generation = self.publish_generation();
+        // 【工程脏标记在这里声明，不在关块路径上】见 `note_project_dirty`。
+        self.note_project_dirty();
         hifishifter_kernel::log_limiter::emit_on_change(
             log::Level::Debug,
             "ara.model.generation",
@@ -7692,6 +7732,22 @@ impl DocumentSession {
         self.model_dirty_since_ms.store(0, Ordering::Release);
     }
 
+    /// 记下"撤销/重做这一下该由插件处理吗"（见 `param_undo_available`）。
+    pub(crate) fn note_param_history_routing(&self, undo: bool, redo: bool) {
+        self.param_undo_available.store(undo, Ordering::Release);
+        self.param_redo_available.store(redo, Ordering::Release);
+    }
+
+    /// 撤销这一下该由插件处理吗。
+    pub(crate) fn param_undo_available(&self) -> bool {
+        self.param_undo_available.load(Ordering::Acquire)
+    }
+
+    /// 重做这一下该由插件处理吗。
+    pub(crate) fn param_redo_available(&self) -> bool {
+        self.param_redo_available.load(Ordering::Acquire)
+    }
+
     /// 记一次 ARA 模型回调（`beginEditing` / `endEditing` / region 回调）。
     ///
     /// 【为什么数在文档上】合并率是**文档级**结论：105 个实例各自被回调一次，与
@@ -7709,6 +7765,22 @@ impl DocumentSession {
     /// 收口跑了一轮，回报"这一代模型上已经跑了几轮"。
     pub(crate) fn bump_model_round(&self) -> u64 {
         self.model_rounds.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// 文档级重试节拍：把退避到点的实例叫醒。
+    ///
+    /// 【为什么重试必须有一条**文档级**节拍】重试不能依赖宿主回调：工程静止时宿主一个
+    /// 回调都不发，而"模型未收口 / 清单晚到 / 版本在途"恰恰需要再来一次。视图定时器
+    /// （20 ms）是唯一一直会跑的节拍，它由**领导者**实例驱动（见
+    /// `refresh_host_transport_tick`）。
+    ///
+    /// 【代价】每个实例一次原子读。没有宿主调用、没有锁、没有分配、没有格式化 ——
+    /// 这条节拍在稳态下每 20 ms 跑一次，任何一点额外成本都会被乘以 50。
+    pub(crate) fn service_render_retries(&self) {
+        let now = crate::render::extension::monotonic_ms();
+        for owner in self.renderer_owners() {
+            owner.retry_if_due(now);
+        }
     }
 
     /// 一次真正收口完成：这一代模型的轮次计数归零。

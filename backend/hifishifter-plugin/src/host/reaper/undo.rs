@@ -122,63 +122,16 @@ impl Drop for UndoRequestGuard<'_> {
     }
 }
 
-/// 关块之前冲刷 `setDirty` —— **撤销点里有没有我们的状态，全看这一步**。
-///
-/// 【为什么必须在关块之前】宿主在 `Undo_EndBlock2` 那一刻决定要不要把本插件的组件
-/// 状态写进撤销点，判据就是我们有没有声明脏（`IComponentHandler2::setDirty`）。
-/// 旧实现把冲刷留在 20 ms 心跳里，而块是**同步**关的 —— "先关块、后标脏"于是成了
-/// 常态，撤销点里因此从来没有我们的状态：Ctrl+Z 之后参数线纹丝不动（现场 E4：
-/// 19 分钟 0 次 `setDirty`）。
-///
-/// 【只允许在宿主线程调用】`setDirty` 是宿主 UI 线程上的回调。不在宿主线程的调用方
-/// 由 `HostUndo::close_block` 交给队列，见那里的说明。
-pub(crate) fn flush_before_block_close() {
-    let (flushed, links) = crate::editor::routing::flush_all_dirty();
-    // 【心跳已经把标记冲干净了 —— 那就再声明一次】`setDirty` 是**事件**，不是电平：
-    // 20 ms 心跳在手势进行中把它冲掉几十次，等到块真的要关时 `dirty` 早已是 false。
-    // 于是宿主从来没在 `Undo_EndBlock2` 那一刻被告知"这个组件变了"，撤销点里因此
-    // 没有我们的状态。见 `EditorLink::declare_dirty`。
-    let (redeclared, _) = if flushed == 0 {
-        crate::editor::routing::force_all_dirty()
-    } else {
-        (0, 0)
-    };
-    if flushed == 0 && redeclared > 0 {
-        log::info!(
-            "[undo] block closed: re-declared dirty on {redeclared}/{links} link(s) before Undo_EndBlock2"
-        );
-        return;
-    }
-    if flushed > 0 {
-        // 【Info 不设限】它一个手势最多一条：只有"这个撤销点真的带上了我们的状态"
-        // 才走到这里。它正是症状二的正面读数，值得留在默认级别里。
-        log::info!(
-            "[undo] block closed: flushed={flushed}/{links} dirty link(s) before Undo_EndBlock2"
-        );
-    } else {
-        // 【0 是稳态】稳态下它每个手势都会出现一次（拖动期间每 150 ms 一次），
-        // 属于高频跟踪：默认级别下不该出现，调到 High 才看。
-        hifishifter_kernel::log_limiter::emit_limited_key(
-            log::Level::Debug,
-            "undo.block-close",
-            format_args!(
-                "[undo] block closed: nothing to flush ({links} link(s)) before Undo_EndBlock2"
-            ),
-        );
-    }
-}
-
 impl HostUndo {
     /// 关闭一个宿主撤销块。**这是唯一的关块出口。**
     ///
-    /// 【为什么顺序写死在这里，而不是交给调用点】旧实现把"先标脏、再关块"交给
-    /// `end_undo_group` 那一条路径，而块实际上是在**回执线程**上关的（最后一笔请求
-    /// 回来时）—— 那条路径上没有人冲刷，于是 19 分钟 0 次 `setDirty`。关块只有一条
-    /// 出口，正确顺序就必须写在这条出口里，任何调用点都绕不过去。
+    /// 【关块前**不再**冲刷 `setDirty`】旧实现在这里给全部 105 条链路各发一次
+    /// `setDirty`，换来 0 次 `getState` —— 宿主不会在 `Undo_EndBlock2` 那一刻为我们取
+    /// 组件状态。工程脏标记改由 `DocumentSession::note_project_dirty()` 在发布之后
+    /// 声明一次（见方案 WP-9），与关块无关。
     ///
-    /// 【为什么不在宿主线程时**不**就地冲刷】`setDirty` 只能在宿主线程调用。`drop` 会把
-    /// 结束请求排进队列，由宿主线程在下一次 tick 先冲刷再结束（见
-    /// `NativeHost::drain_undo_ends`）—— 那条路径同样满足"先标脏、再关块"。
+    /// 【关块这一刻仍然要留一份权威快照】宿主不会替我们保存曲线，所以曲线必须由插件
+    /// 自己保管；关块时的权威就是"这一笔之后"的状态。
     /// 本文档的强引用（弱引用已失效时返回 `None`）。
     fn document(&self) -> Option<Arc<crate::render::document::DocumentSession>> {
         self.document

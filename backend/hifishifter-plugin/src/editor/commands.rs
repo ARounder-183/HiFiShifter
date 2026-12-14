@@ -29,8 +29,6 @@ pub(super) fn mutates_audio(command: &str) -> bool {
             | "move_track"
             | "undo_timeline"
             | "redo_timeline"
-            | "undo_parameter_edit"
-            | "redo_parameter_edit"
             | "set_history_position"
     )
 }
@@ -1702,6 +1700,10 @@ pub(crate) fn payload(session: &EditorSession, lite: bool) -> Result<Value, Stri
     Ok(result)
 }
 pub(crate) fn history_state(session: &EditorSession) -> Value {
+    // 【顺带把"这一下该谁撤"推给文档】它必须在**每一次历史变化之后**更新：视图层
+    // 拿它同步分流 `undo_timeline`，而那个决定只在"当前位置是不是参数手势"变化时
+    // 才变 —— 那正是本函数被调用的每一个时刻。
+    session.publish_param_history_routing();
     let history = session.history.lock_or_recover();
     let (undo, redo) = history_depths_of(&history);
     let records: Vec<_> = history
@@ -2387,8 +2389,6 @@ pub(super) fn dispatch(
                 | "set_track_state"
                 | "select_clip"
                 | "select_track"
-                | "undo_parameter_edit"
-                | "redo_parameter_edit"
                 | "undo_timeline"
                 | "redo_timeline"
                 | "set_history_position"
@@ -2760,16 +2760,17 @@ pub(super) fn dispatch(
         "begin_undo_group" => {
             // 组内写入用 `checkpoint:false`，因此"组开始前"的权威必须在这里先挂上；
             // 否则 undo 找不到可恢复的快照，整组曲线会留在原位（右键重置后"没反应"）。
-            session.checkpoint_authority_step();
-            let timeline = session.timeline.lock_or_recover();
-            history::checkpoint(
-                &mut session.history.lock_or_recover(),
-                &timeline,
-                input["label"].as_str().unwrap_or("batch").into(),
-                || None,
-            );
+            //
+            // 【一次手势只压**一步**】旧实现连着压了两次检查点：`checkpoint_authority_step`
+            // 内部一次（它要把"写入前"的权威挂到当前步），这里又显式一次。于是
+            // `position` 从 p 走到 p+2，而两次快照都是"写入前"的权威 —— 用户按第一下
+            // 撤销回到 p+1（曲线回来了），按第二下回到 p（**什么都不变**）。也就是
+            // 每一次画线都吃两次撤销，而第二下没有任何可见效果。
+            //
+            // 【为什么标签走 `_as` 变体】既然只剩一次检查点，它就必须带上这次手势的
+            // 名字，否则撤销面板里每一笔都显示成 `param_curve`。
+            session.checkpoint_authority_step_as(input["label"].as_str().unwrap_or("batch"));
             session.suppress_history.store(true, Ordering::Release);
-            drop(timeline);
             session.emit("history_state", history_state(session));
             payload(session, false)
         }
@@ -3343,20 +3344,20 @@ pub(super) fn dispatch(
             after_write(session, json!({"ok":true}))?;
             payload(session, false)
         }
-        "undo_timeline"
-        | "redo_timeline"
-        | "undo_parameter_edit"
-        | "redo_parameter_edit"
-        | "set_history_position" => {
+        // 【只有一条撤销命令】`undo_parameter_edit` / `redo_parameter_edit` 已经删除：
+        // 它们与 `undo_timeline` 的唯一差别是"只恢复参数、不动时间线"，而那个差别现在
+        // 由**谁拥有这一步**决定（见 `client.rs` 的分流与 `param_positions`），不再由
+        // 命令名决定。留着两条命令等于把"这一下该撤什么"交给调用方去猜。
+        "undo_timeline" | "redo_timeline" | "set_history_position" => {
             let mut timeline = session.timeline.lock_or_recover();
             let mut recorded = session.history.lock_or_recover();
+            // 【离开的这一步是不是参数手势】判据取**当前位置**，不是目标位置：参数手势
+            // 把"写入前"的权威挂在 `previous`、把"写入后"的挂在 `next`，而当前位置
+            // 正是 `next`。用目标位置判会把每一笔参数撤销都判成"非参数步"。
+            let from = recorded.position;
             let (target, intent) = match command {
-                "undo_timeline" | "undo_parameter_edit" => {
-                    (recorded.position.saturating_sub(1), HistoryJumpIntent::Undo)
-                }
-                "redo_timeline" | "redo_parameter_edit" => {
-                    (recorded.position.saturating_add(1), HistoryJumpIntent::Redo)
-                }
+                "undo_timeline" => (recorded.position.saturating_sub(1), HistoryJumpIntent::Undo),
+                "redo_timeline" => (recorded.position.saturating_add(1), HistoryJumpIntent::Redo),
                 _ => (
                     input["position"]
                         .as_u64()
@@ -3370,8 +3371,12 @@ pub(super) fn dispatch(
                 let layout_only = hifishifter_kernel::param_blocks::timeline_equal_except_blocks(
                     &timeline, &next,
                 );
-                if matches!(command, "undo_parameter_edit" | "redo_parameter_edit") {
-                    // 参数快照只恢复控制数据，绝不把旧clip位置/源窗口写回或覆盖当前宿主几何。
+                // 【参数步只恢复控制数据】判据是"目标位置是不是一次参数手势"（与撤销
+                // 按钮的分流同一个事实），而不是"调用方发的是哪条命令" —— 后者已经不存在。
+                // 参数快照只恢复控制数据，绝不把旧 clip 位置/源窗口写回或覆盖当前宿主几何：
+                // 一次参数手势期间宿主可能同时移动过 item，把旧几何写回等于把用户刚做的
+                // 移动吃掉。
+                if session.param_positions.lock_or_recover().contains(&from) {
                     timeline.params_by_root_track = next.params_by_root_track;
                     for track in &mut timeline.tracks {
                         if let Some(old) = next.tracks.iter().find(|old| old.id == track.id) {

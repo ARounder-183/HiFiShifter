@@ -175,7 +175,7 @@ fn parameter_history_commands_restore_grouped_curve_and_redo_without_geometry_ch
         json!({"trackId":track,"param":"hifigan_tension","startFrame":2,"values":[45.,45.],"checkpoint":false}),
     );
     call(&editor, &sink, &rx, 6, "end_undo_group", json!({}));
-    let undo = call(&editor, &sink, &rx, 7, "undo_parameter_edit", json!({}));
+    let undo = call(&editor, &sink, &rx, 7, "undo_timeline", json!({}));
     assert_eq!(
         undo["clips"][0]["start_sec"],
         before["clips"][0]["start_sec"]
@@ -193,7 +193,7 @@ fn parameter_history_commands_restore_grouped_curve_and_redo_without_geometry_ch
         .unwrap()
         .iter()
         .all(|value| value.as_f64() == Some(0.)));
-    call(&editor, &sink, &rx, 9, "redo_parameter_edit", json!({}));
+    call(&editor, &sink, &rx, 9, "redo_timeline", json!({}));
     let restored = call(
         &editor,
         &sink,

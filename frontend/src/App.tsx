@@ -2239,11 +2239,12 @@ function AppInner() {
                     // 仅用于撤到空栈后停止长按重复。
                     const fire = () => {
                         const hasUndoableStep = store.getState().session.historyUndoDepth > 0;
-                        void dispatch(
-                            undoRemote({
-                                parametersOnly: isPluginMode() && activeSurface === "pianoRoll",
-                            }),
-                        );
+                        // 【只有一条撤销命令】`parametersOnly` 已经删除：键盘与工具栏
+                        // 现在发的是**同一条** `undo_timeline`，"这一下该由插件撤还是宿主撤"
+                        // 由后端按事实判断（当前位置是不是一次参数手势）。此前键盘在钢琴
+                        // 卷帘下发 `undo_parameter_edit`、其余发 `undo_timeline`，于是同一个
+                        // "撤销"在不同入口做不同的事 —— 而按钮那条路根本撤不动参数线。
+                        void dispatch(undoRemote());
                         return hasUndoableStep;
                     };
                     if (fire() && allowHoldRepeat) {
@@ -2258,11 +2259,7 @@ function AppInner() {
                     // 空栈时同样静默失败；长按 Ctrl+Y = 连续重做（同上）。
                     const fire = () => {
                         const hasRedoableStep = store.getState().session.historyRedoDepth > 0;
-                        void dispatch(
-                            redoRemote({
-                                parametersOnly: isPluginMode() && activeSurface === "pianoRoll",
-                            }),
-                        );
+                        void dispatch(redoRemote());
                         return hasRedoableStep;
                     };
                     if (fire() && allowHoldRepeat) {

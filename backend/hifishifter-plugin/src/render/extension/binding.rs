@@ -1678,6 +1678,12 @@ impl ExtensionOwner {
         // 【文档级清单合并窗口的尾随点】ARA 回调只登记请求，真正枚举在这里发生：
         // 一次批量粘贴的 52 次 `endEditing` 于是收敛成一次完整枚举。
         self.service_structure_settle();
+        // 【渲染重试的唯一节拍】见 `service_render_retries`：`prepare_job` 的每一个
+        // "这一轮没算"都必须在这里被兑现，否则那一版永远不发布（用户看到的是
+        // "参数线画完了，有时候完全不出声"）。它只读原子量，稳态下每个实例一次读。
+        if let Ok(document) = self.editor_document() {
+            document.service_render_retries();
+        }
         // 【读数的唯一出口】上面两条链各有十余处早退，而"读数变了"这件事不能跟着
         // 一起早退 —— 它正是用户看到"卡在等待宿主音频"的那一屏。放在最后，是因为
         // 它要读的 `ui_tracks` / `region_items` 刚刚被那两条链更新过。

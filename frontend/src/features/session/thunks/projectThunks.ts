@@ -1,7 +1,5 @@
 // 工程与历史命令：插件参数面板使用参数历史，宿主clip几何不由本地快照撤销。
 import { createAsyncThunk } from "@reduxjs/toolkit";
-import { getPluginHost } from "../../../services/pluginHost";
-import type { TimelineState } from "../../../types/api";
 import { webApi } from "../../../services/webviewApi";
 import type { ProjectSaveFormat } from "../../../services/api/project";
 import { coreApi } from "../../../services/api/core";
@@ -38,27 +36,25 @@ export type SaveProjectResponse = SaveVersionConflict | Record<string, unknown>;
  * 消失的 trackId 上导 clip，后端 `add_clip` 会凭空造出一条 "Track"，撤销栈就此被
  * 写坏），并通知 UI 复位那些"描述旧时间线"的瞬时状态（音高分析进度）。详见该函数。
  */
-export const undoRemote = createAsyncThunk(
-    "session/undoRemote",
-    async (options?: { parametersOnly?: boolean }) => {
-        await notifyHistoryJump();
-        const plugin = getPluginHost();
-        if (options?.parametersOnly && plugin)
-            return plugin.invoke<TimelineState>("undo_parameter_edit", {});
-        return webApi.undoTimeline();
-    },
-);
+/*
+ * 【只有一条撤销命令】曾经这里有 `parametersOnly` 一档：钢琴卷帘下的键盘发
+ * `undo_parameter_edit`（走插件自己的参数权威），而工具栏 / 菜单 / 笔记本 / 移动端
+ * 一律发 `undo_timeline`（在 ARA 里被视图层转成宿主撤销 `Undo_DoUndo2`）。于是
+ * **同一个"撤销"按钮，键盘与鼠标发的是两条不同的命令** —— 用户按工具栏按钮撤不动
+ * 参数线（那条路根本不碰参数权威），而且宿主会冻 2–3 秒。
+ *
+ * 现在只有一个命令。"这一下该由插件撤还是宿主撤"由后端按**事实**判断（当前位置是不是
+ * 一次参数手势），前端不再猜、也不再分叉。
+ */
+export const undoRemote = createAsyncThunk("session/undoRemote", async () => {
+    await notifyHistoryJump();
+    return webApi.undoTimeline();
+});
 
-export const redoRemote = createAsyncThunk(
-    "session/redoRemote",
-    async (options?: { parametersOnly?: boolean }) => {
-        await notifyHistoryJump();
-        const plugin = getPluginHost();
-        if (options?.parametersOnly && plugin)
-            return plugin.invoke<TimelineState>("redo_parameter_edit", {});
-        return webApi.redoTimeline();
-    },
-);
+export const redoRemote = createAsyncThunk("session/redoRemote", async () => {
+    await notifyHistoryJump();
+    return webApi.redoTimeline();
+});
 
 /**
  * 跳到「操作记录」中的第 `position` 个状态（窗口双击条目 / 点击跳转按钮）。

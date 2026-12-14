@@ -94,9 +94,18 @@ impl<T> MutexExt<T> for Mutex<T> {
                 let guard = self
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // 【阻塞路径也必须报告毒化】`try_lock` 只在对**未上锁**的毒化互斥量调用时
+                // 才返回 `Poisoned`；被别的线程持着时它先返回 `WouldBlock`，而随后的
+                // `lock()` 同样返回 `Err(Poisoned)` —— 那一支若把 `recovered` 写死成
+                // `false`，"毒化"这件事就在**恰好有人争用**时被静默吞掉。
+                //
+                // 现场形状：`a_poisoned_editor_timeline_refuses_host_edits` 单独跑必过、
+                // 全量并行跑偶发失败 —— 因为并行时那把锁偶尔正被别人持着。而这条判据的
+                // 消费者是"拿半写状态去改宿主工程"，静默放行是数据风险。
+                let recovered = self.is_poisoned();
                 drop(wait);
                 note_slow_lock("mutex", site, started.elapsed());
-                (guard, false)
+                (guard, recovered)
             }
         }
     }
@@ -403,6 +412,48 @@ mod tests {
         let site = std::panic::Location::caller();
         assert!(should_report(site), "第一次必须报");
         assert!(!should_report(site), "同一位置 1 秒内不得重复报");
+    }
+
+    /// **不变量：毒化在"有争用"时也必须被报告出来。**
+    ///
+    /// 【为什么这条必须存在】`lock_or_recover_checked` 的消费者是"拿编辑器时间线去改
+    /// 宿主工程"那条路：报告 `true` ⇒ 拒绝写回，报告 `false` ⇒ 拿一份**可能半写**的
+    /// 状态去改 DAW。而 `try_lock` 只在对**未上锁**的毒化互斥量调用时才返回 `Poisoned`；
+    /// 被别的线程持着时它先返回 `WouldBlock`，随后的 `lock()` 才返回 `Err(Poisoned)`。
+    /// 那一支若把结果写死成 `false`，毒化就会**恰好只在有人争用时**被静默吞掉。
+    ///
+    /// 【现场形状】`a_poisoned_editor_timeline_refuses_host_edits` 单独跑必过、全量
+    /// 并行跑偶发失败 —— 并行时那把锁偶尔正被别人持着。
+    #[test]
+    fn a_poisoned_mutex_that_was_busy_still_reports_recovery() {
+        let mutex = Arc::new(Mutex::new(3_u32));
+        // ① 先毒化。
+        let clone = Arc::clone(&mutex);
+        let _ = std::thread::spawn(move || {
+            let _guard = clone.lock_or_recover();
+            panic!("poison the mutex");
+        })
+        .join();
+        assert!(mutex.is_poisoned(), "前提：锁确实被毒化了");
+        // ② 让另一条线程**持着**它，于是主线程的 `try_lock` 走 `WouldBlock` 那一支。
+        //
+        // 【为什么是"持一小会儿"而不是通道握手】握手会让用例自己死锁：主线程要等
+        // `lock_or_recover_checked` 返回才发"可以放了"，而 worker 要等那条消息才放锁。
+        // 用一段有时限的持有把"争用"变成确定事件，用例就没有第二条等待边。
+        let (holding, held) = std::sync::mpsc::channel();
+        let clone = Arc::clone(&mutex);
+        let worker = std::thread::spawn(move || {
+            let _guard = clone.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            holding.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        });
+        held.recv().unwrap();
+        // ③ 主线程此刻必然等一会儿才拿到锁 —— 但"等到了"不等于"没毒化"。
+        let (guard, recovered) = mutex.lock_or_recover_checked();
+        assert!(recovered, "争用路径上的毒化必须照样被报告");
+        assert_eq!(*guard, 3);
+        drop(guard);
+        worker.join().unwrap();
     }
 
     /// **不变量：无竞争的取锁永远走快路径。**

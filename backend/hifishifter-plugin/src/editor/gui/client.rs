@@ -3345,7 +3345,25 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
             let uses_host = link
                 .owner()
                 .is_ok_and(|owner| owner.history_authority().backend() == "host");
-            if !uses_host {
+            // 【这一下该谁撤 —— 不能靠猜】`uses_host` 只说明"宿主**也有**一本撤销栈"，
+            // 它不代表"这一下该让宿主撤"。此前这里把它当成后者：在 REAPER 里
+            // `backend()` 恒为 `"host"`，于是 `undo_timeline` **永远**被转成
+            // `Undo_DoUndo2` —— 而那条路既不碰我们的参数权威（用户："按了没反应"），
+            // 又是让宿主消息泵停摆 2–3 秒的那条（用户："REAPER 未响应"）。
+            //
+            // 【判据是事实，不是启发式】"当前位置是不是一次参数手势建立的"由会话在每次
+            // 历史变化后推给文档（`publish_param_history_routing`）。是 ⇒ 这一下有对应的
+            // 权威快照，交给插件撤（同步、无宿主调用）；不是 ⇒ 交给宿主（那一步是 item
+            // 编辑之类，插件无从撤销）。
+            let plugin_owns = uses_host
+                && link.owner().is_ok_and(|owner| {
+                    owner.editor_document().is_ok_and(|document| match command {
+                        "undo_timeline" => document.param_undo_available(),
+                        "redo_timeline" => document.param_redo_available(),
+                        _ => false,
+                    })
+                });
+            if !uses_host || plugin_owns {
                 // 本地权威栈 ⇒ 与普通命令同一条队列：本地命令天然排在已入队写入之后，
                 // 不需要额外的 barrier，也不会被 `host_undo.pending` 的门控挡住。
                 let full=state.borrow_mut().pending_full(id,false);

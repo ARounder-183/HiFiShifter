@@ -612,15 +612,18 @@ impl ExtensionOwner {
         let ticket = FlightTicket(owner.clone());
         if let Err(error) = worker.request(Box::new(move |cancel| {
             let ticket = ticket;
-            let result = owner.prepare_job(cancel);
-            if result.is_ok() {
+            let outcome = owner.prepare_job(cancel);
+            // 【只有 `Published` 才清脏位】见 `PrepareOutcome`：另外两个值都意味着
+            // "这一版还没处理完"，而清掉脏位就等于把唯一的重试取消掉 ——
+            // `schedule_retry` 的第一行也是 `if !render_dirty { return }`。
+            if outcome.as_ref().is_ok_and(|outcome| outcome.clears_dirty()) {
                 owner.render_dirty.store(false, Ordering::Release);
             }
-            // 【先还闸再补排】顺序反了的话 `requeue_dirty` 会看到 `prepare_inflight`
-            // 仍为真、于是自己的补排被自己挡掉。
+            // 【先还闸再补排】顺序反了的话补排会看到 `prepare_inflight` 仍为真、
+            // 于是自己的补排被自己挡掉。
             drop(ticket);
-            owner.requeue_dirty();
-            result
+            owner.schedule_retry(&outcome);
+            outcome.map(|_| ())
         })) {
             self.prepare_inflight.store(false, Ordering::Release);
             hifishifter_kernel::log_limiter::emit_limited_key(
@@ -633,23 +636,72 @@ impl ExtensionOwner {
             );
         }
     }
-    /// 置脏之后补排一次（版本被取代 / 作业结束时仍有新置脏）。
+    /// 这一轮结束了：按结论决定要不要重排，以及排到多久之后。
     ///
-    /// 【为什么补排要过重试闸】持久失败（源永远读不出、模型永远不收敛）会让
-    /// 「失败 ⇒ 仍有脏 ⇒ 补排 ⇒ 失败」变成一条自旋。`PrepareRetryGate` 把它钉在
-    /// 每个窗口最多三次，并把"没有收敛"如实写进日志。
-    fn requeue_dirty(&self) {
+    /// 【为什么这是**唯一**的重试入口】旧实现有两条：`requeue_dirty`（被
+    /// `PrepareRetryGate` 钉在"每窗口三次"，之后**永久停止**）与
+    /// `requeue_superseded_prepare`（它的补排被 `prepare_inflight` 挡掉，是结构性
+    /// 死代码）。两条都只能"试几次"，而失败的真实原因是"宿主那一轮编辑还没结束"——
+    /// 那件事**一定会**在几百毫秒内结束，所以正确的处置是"再等一会儿，再来"，
+    /// 而不是"放弃"。
+    ///
+    /// 【为什么重排由文档节拍兑现而不是当场 `wake_prepare`】当场唤醒时
+    /// `prepare_inflight` 刚被还回去，`wake_prepare` 会立刻排一次作业 —— 于是"同一
+    /// 毫秒内重排"变成"同一毫秒内自旋"。把到期时刻交给 20 ms 的文档节拍（
+    /// `service_render_retries`）之后，退避表就是真实生效的间隔。
+    fn schedule_retry(&self, outcome: &Result<PrepareOutcome, String>) {
+        // 【发布成功 ⇒ 退避归零】下一次真的需要重试时从 8 ms 重新开始。
+        if outcome.as_ref().is_ok_and(|outcome| outcome.clears_dirty()) {
+            self.retry_step.store(0, Ordering::Release);
+            self.retry_at_ms.store(0, Ordering::Release);
+        }
         if !self.render_dirty.load(Ordering::Acquire) {
+            self.retry_at_ms.store(0, Ordering::Release);
             return;
         }
-        let allowed = self
-            .prepare_retry
-            .lock_or_recover()
-            .allow(std::time::Instant::now());
-        if !allowed {
-            return;
+        let reason = match outcome {
+            Ok(outcome) => outcome.as_str(),
+            // 【失败也重试】失败的原因是"宿主这一刻不给我"（授权失效、工程正在变、
+            // 快照预算暂时不够）。它们都会自愈，而"不重试"把它变成永久静音。
+            Err(_) => "failed",
+        };
+        let step = self
+            .retry_step
+            .fetch_add(1, Ordering::AcqRel)
+            .min(crate::render::extension::PREPARE_RETRY_BACKOFF_MS.len() as u32 - 1);
+        let delay = crate::render::extension::PREPARE_RETRY_BACKOFF_MS[step as usize];
+        self.retry_at_ms.store(
+            crate::render::extension::monotonic_ms() + delay,
+            Ordering::Release,
+        );
+        // 【每一次升级都留一行】`streak` 是"连续第几次没算成"，它单调增长而没有后续
+        // 的 `[render] published` 就是停摆的证据；反过来，每次回到 1 说明每一轮都被
+        // 重排并真的跑了一遍 —— 那是"慢"而不是"死"。
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Debug,
+            "ara.render.retry",
+            (reason, step),
+            || {
+                format!("[render] retry reason={reason} in {delay}ms (step={step})")
+            },
+        );
+    }
+
+    /// 退避到点了吗？到点就唤醒本实例的 worker（由文档节拍每 20 ms 问一次）。
+    ///
+    /// 【为什么在这里而不是在 `prepare_job` 里自旋】唤醒必须发生在"没有作业在跑"的
+    /// 时刻；`prepare_job` 内部自旋会把 worker 占死，而 worker 是共享池。
+    pub(crate) fn retry_if_due(&self, now_ms: u64) -> bool {
+        let due = self.retry_at_ms.load(Ordering::Acquire);
+        if due == 0 || now_ms < due {
+            return false;
         }
-        self.wake_prepare(RenderDirtyReason::Requeue);
+        self.retry_at_ms.store(0, Ordering::Release);
+        if !self.render_dirty.load(Ordering::Acquire) || self.is_closed() {
+            return false;
+        }
+        self.wake_prepare(RenderDirtyReason::Retry);
+        true
     }
     /// 调用者持document事务；完整两输出率发布成功后才登记，不额外持有源或快照。
     ///
@@ -746,10 +798,14 @@ impl ExtensionOwner {
         if !worker.state().0 {
             let owner = Arc::downgrade(self);
             worker.request(Box::new(move |cancel| {
+                // 【这里不关心结论】离线/首次准备要的是"快照就绪了没有"，那一件事由
+                // 调用方在下一轮读 `snapshots.is_ready()` 判定；三值结论只影响"要不要
+                // 再排一次"，而这一条路径本来就是"排一次、不等它"。
                 owner
                     .upgrade()
                     .ok_or("renderer closed".to_owned())?
                     .prepare_job(cancel)
+                    .map(|_| ())
             }))?;
         }
         Ok(OfflineReadiness::NotReady("renderer snapshots"))
@@ -855,10 +911,13 @@ impl ExtensionOwner {
                 }
                 let owner = Arc::downgrade(self);
                 worker.request(Box::new(move |cancel| {
+                    // 【离线路径不关心三值结论】它要的是"快照就绪了没有"，由下面的
+                    // `wait_idle_until` + 版本比较回答。
                     owner
                         .upgrade()
                         .ok_or("renderer closed".to_owned())?
                         .prepare_job(cancel)
+                        .map(|_| ())
                 }))?;
             }
             worker.wait_idle_until(deadline)?;
@@ -972,7 +1031,7 @@ impl ExtensionOwner {
     /// 【为什么按 2 的幂分档而不是限流】要看的恰恰是"连续放弃了多少次"：限流窗口是
     /// 时间，它会把"一秒内放弃了 500 次"读成"一秒放弃了 1 次"。分档把 1000 次放弃压成
     /// 10 行，同时保住"这条路在反复放弃"的形状。
-    fn defer_round(&self, reason: &'static str) -> Result<(), String> {
+    fn defer_round(&self, reason: &'static str) -> Result<PrepareOutcome, String> {
         let streak = self.defer_streak.fetch_add(1, Ordering::AcqRel) + 1;
         let bucket = streak.next_power_of_two();
         hifishifter_kernel::log_limiter::emit_on_change(
@@ -981,7 +1040,7 @@ impl ExtensionOwner {
             (reason, bucket),
             || format!("[render] deferred reason={reason} streak={streak}"),
         );
-        Ok(())
+        Ok(PrepareOutcome::Deferred(reason))
     }
 
     /// 这一轮真的处理完了（发布成功 / 已是最新）：把"连续放弃"归零。
@@ -997,7 +1056,7 @@ impl ExtensionOwner {
     pub(super) fn prepare_job(
         &self,
         cancel: Arc<std::sync::atomic::AtomicBool>,
-    ) -> Result<(), String> {
+    ) -> Result<PrepareOutcome, String> {
         // 【这一轮从什么时候开始】`[render] published … ms=` 的唯一来源。它量的是
         // "这一版从进入决策到发布完成"的墙钟，含合成与等事务的时间 —— 那正是用户
         // 能感觉到的那一段（"画完曲线多久出声"）。
@@ -1018,7 +1077,12 @@ impl ExtensionOwner {
         // `renders()` 早就因为同一理由绕开了 `mode()`（见它的注释）；准入侧与产出侧
         // 必须问同一个问题，否则"该出声"与"还没到时候"会各自漂移。
         if !self.is_bound() && self.capture.has_material() {
-            return self.capture_prepare_job(cancel);
+            // 【Capture 形态没有"模型收口"这回事】它自己那条链已经在内部处理了"素材
+            // 还没到"（`capture_offline_ready` 会重排），所以这里把 `Ok(())` 读成
+            // "这一轮处理完了"是诚实的。
+            return self
+                .capture_prepare_job(cancel)
+                .map(|()| PrepareOutcome::Published);
         }
         let Some(document) = self
             .document
@@ -1125,7 +1189,7 @@ impl ExtensionOwner {
                 // 没干完。调度器对两者的处置相同（清脏位），所以这里顺手把"连续放弃"
                 // 归零 —— 否则一次成功之后的偶发跳过会继承上一次的 streak。
                 self.note_round_clean();
-                return Ok(());
+                return Ok(PrepareOutcome::Published);
             }
             (
                 document.revision.load(Ordering::Acquire),
@@ -1334,51 +1398,15 @@ impl ExtensionOwner {
             }
         };
         if superseded {
-            self.requeue_superseded_prepare();
-            // 【这一条以前是**死代码**】补排顺序逐行是：置脏 → `wake_prepare`（被
+            // 【这一条以前是**死代码**】旧顺序逐行是：置脏 → `wake_prepare`（被
             // `prepare_inflight` 挡掉，闸还没还）→ 返回 `Ok(())` → 调度器清脏位 →
-            // 还闸 → `requeue_dirty()` 看见脏位已是 false ⇒ 什么都不做。也就是说
-            // "渲染期间版本被取代"这一类**永远不会重试**。读数必须说出这件事。
-            return self.defer_round("superseded");
+            // 还闸 → 补排看见脏位已是 false ⇒ 什么都不做。也就是说"渲染期间版本被
+            // 取代"这一类**永远不会重试**，而它恰好是"画完曲线不出声"最常见的那条。
+            // 现在它有一个自己的结论：脏位保持，8 ms 后重排。
+            return Ok(PrepareOutcome::Superseded);
         }
         self.note_round_clean();
-        Ok(())
-    }
-
-    /// 版本被取代后的补排 —— **只排队**，且同一批版本变化最多补排几次。
-    ///
-    /// 【为什么要收敛闸】一次导入会连续触发多条 region 创建/更新，每一条都推进
-    /// `document.revision`。没有闸时这条链是：发布成功 → 版本已变 → 补排 → 又变 →
-    /// …，每次都完整合成一遍。现场 22:58:08–11 的 6 次 `mixdown` 与 22:58:56 的 3 次
-    /// 全是它的脚印，而一行 `[ara] prepared` 都没有 —— 每次都在版本重检处被丢弃。
-    ///
-    /// 【为什么只记一行就停】继续排不会收敛：宿主那一轮编辑还没结束，版本必然还会变。
-    /// 停下来的代价是"这一版快照暂时是旧的"，而下一轮 `endEditing` 会重新驱动它；
-    /// 不停下来的代价是宿主线程与 worker 一起被拖死。
-    fn requeue_superseded_prepare(&self) {
-        let allowed = {
-            let mut gate = self.prepare_retry.lock_or_recover();
-            gate.allow(std::time::Instant::now())
-        };
-        if !allowed {
-            let report = {
-                let mut gate = self.prepare_retry.lock_or_recover();
-                gate.should_report()
-            };
-            if report {
-                hifishifter_kernel::log_limiter::emit_limited_key(
-                    log::Level::Warn,
-                    "ara.prepare.non-convergent",
-                    format_args!(
-                        "[ara] prepare did not converge ({} requeues within {} ms); waiting for the next model change instead of spinning",
-                        crate::render::extension::PREPARE_RETRY_LIMIT,
-                        crate::render::extension::PREPARE_RETRY_WINDOW.as_millis()
-                    ),
-                );
-            }
-            return;
-        }
-        self.mark_render_dirty(RenderDirtyReason::Requeue);
+        Ok(PrepareOutcome::Published)
     }
 
     /// 发布前扫一遍快照**内容**：短洞（2 ~ 250 ms、两侧都有信号）是"断断续续"的直接证据。

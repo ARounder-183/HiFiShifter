@@ -824,6 +824,17 @@ pub struct EditorSession {
             std::collections::BTreeMap<String, hifishifter_kernel::param_blocks::ParamBlockEditSet>,
         >,
     >,
+    /// 由**参数手势**建立的那些历史位置（升序、有界）。
+    ///
+    /// 【为什么需要它】撤销按钮只有一条，而它背后有两套栈：插件自己的参数权威，与宿主
+    /// 的工程撤销栈。今天视图层把 `undo_timeline` **无条件**转成宿主撤销（
+    /// `client.rs` 的那段截获），于是用户按按钮撤掉的是"上一条宿主条目"，参数线纹丝
+    /// 不动 —— 而那条路正是让 REAPER 未响应 2–3 秒的那条。
+    ///
+    /// 【判据】"当前位置是不是一次参数手势建立的"。是 ⇒ 这一下该由插件撤（它有对应的
+    /// 权威快照，且不需要宿主参与）；不是 ⇒ 交给宿主（那一步是 item 编辑之类，插件
+    /// 无从撤销）。这个判断必须是**可判定的事实**，不能靠"哪本栈更长"去猜。
+    pub(super) param_positions: Mutex<std::collections::VecDeque<usize>>,
     pub(super) project: Mutex<ProjectState>,
     // 设置**不在**这里：它属于用户，不属于某一个 ARA 文档。此前它是本结构体的字段，
     // 于是每个工程一份、初始化为出厂默认，换工程即丢。现在由进程级的

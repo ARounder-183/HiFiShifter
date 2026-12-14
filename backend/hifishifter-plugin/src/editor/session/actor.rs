@@ -88,6 +88,7 @@ impl EditorSession {
             history: Mutex::new(Default::default()),
             authority_history: Mutex::new(std::collections::BTreeMap::new()),
             block_edit_history: Mutex::new(std::collections::BTreeMap::new()),
+            param_positions: Mutex::new(std::collections::VecDeque::new()),
             project: Mutex::new(initial_project),
             loaded: Mutex::new(Default::default()),
             // 渲染用的 PCM 暂存同样搬出 `%TEMP%`：磁盘清理在会话进行中删掉这些

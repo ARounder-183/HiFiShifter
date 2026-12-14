@@ -6,6 +6,41 @@
 //! 方法自 `session.rs` 的巨型 `impl` 块机械搬家而来 —— 会话语义不动。
 
 use super::*;
+/// 把按**历史位置**索引的旁路表的键整体左移 `evicted` 格。
+///
+/// 【为什么必须做】`authority_history` / `block_edit_history` 的键是"插入那一刻的历史
+/// 位置"，而历史到达上限之后每打一次点都会从头部淘汰一条 —— `position` 自己跟着减一，
+/// 于是"键与 position 一起左移"在表面上看起来什么都没变。但键是**绝对**数字：淘汰
+/// E 条之后，键 `k` 描述的是当前第 `k - E` 步。不左移就是每一步都错位一格，而撤销
+/// 正是去读它们（用户看到的是"撤销跳到 100 步以前的那一笔"）。
+fn shift_history_keys<T>(map: &mut std::collections::BTreeMap<usize, T>, evicted: usize) {
+    if evicted == 0 {
+        return;
+    }
+    let mut shifted = std::collections::BTreeMap::new();
+    for (index, value) in std::mem::take(map) {
+        // 【小于淘汰数的键直接丢掉】它们指向的那几步已经不在历史里了。
+        if let Some(next) = index.checked_sub(evicted) {
+            shifted.insert(next, value);
+        }
+    }
+    *map = shifted;
+}
+
+/// 把旁路表剪到与时间线上限同长（多出来的最旧几条再也撤不到）。
+///
+/// 【为什么不用 `index + 100 >= keep_from` 那种判据】它在 `position` 饱和到上限之后
+/// **恒为真**，于是从此再也不剪枝，而撤销正是去读那些残留的键。
+fn prune_history_keys<T>(map: &mut std::collections::BTreeMap<usize, T>) {
+    let limit = hifishifter_kernel::state::model::MAX_UNDO_HISTORY + 1;
+    while map.len() > limit {
+        let Some(oldest) = map.keys().next().copied() else {
+            break;
+        };
+        map.remove(&oldest);
+    }
+}
+
 impl EditorSession {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::editor) fn set_param_block_edits(
@@ -177,23 +212,69 @@ impl EditorSession {
         let timeline = self.timeline.lock_or_recover().clone();
         let mut history = self.history.lock_or_recover();
         let previous = history.position;
-        history::checkpoint(&mut history, &timeline, op.to_string(), || None);
+        // 【淘汰条数必须传下去】见 `history::checkpoint` 的返回值说明：位置会左移，
+        // 而按位置索引的旁路表不会自己跟着移。旧实现用 `retain(|index| *index + 100 >=
+        // keep_from)` 兜底 —— 那个判据在 `next` 饱和到 100 之后**恒为真**，于是从此
+        // 再也不剪枝，而撤销正是去读那些错位的键。
+        let evicted = history::checkpoint(&mut history, &timeline, op.to_string(), || None);
         let next = history.position;
         drop(history);
-        let mut steps = self.authority_history.lock_or_recover();
-        steps.insert(previous, authority.clone());
-        steps.insert(next, authority);
-        // 历史分支被截断时，旧 index 的快照已无意义；保留有界即可。
-        let keep_from = next.saturating_sub(1);
-        steps.retain(|index, _| *index + 100 >= keep_from);
-        drop(steps);
-        if let Some(document) = self.document() {
-            let blocks = document.edits.lock_or_recover().param_block_edits.clone();
+        let blocks = self
+            .document()
+            .map(|document| document.edits.lock_or_recover().param_block_edits.clone());
+        {
+            let mut steps = self.authority_history.lock_or_recover();
+            shift_history_keys(&mut steps, evicted);
+            steps.insert(previous, authority.clone());
+            steps.insert(next, authority);
+            prune_history_keys(&mut steps);
+        }
+        if let Some(blocks) = blocks {
             let mut layouts = self.block_edit_history.lock_or_recover();
+            shift_history_keys(&mut layouts, evicted);
             layouts.insert(previous, blocks.clone());
             layouts.insert(next, blocks);
-            layouts.retain(|index, _| *index + 100 >= keep_from);
+            prune_history_keys(&mut layouts);
         }
+        // 【记下"这一步是参数手势"】见 `param_positions` 的说明：撤销按钮靠它决定
+        // 这一下该由插件撤（有权威快照、不需要宿主）还是交给宿主（item 编辑之类）。
+        {
+            let mut positions = self.param_positions.lock_or_recover();
+            if evicted > 0 {
+                while positions.front().is_some_and(|position| *position < evicted) {
+                    positions.pop_front();
+                }
+                for position in positions.iter_mut() {
+                    *position -= evicted;
+                }
+            }
+            positions.push_back(next);
+            while positions.len() > hifishifter_kernel::state::model::MAX_UNDO_HISTORY + 1 {
+                positions.pop_front();
+            }
+        }
+        self.publish_param_history_routing();
+    }
+
+    /// 把"这一下该谁撤"推给文档（视图层要同步答案，不能跨线程问会话）。
+    ///
+    /// 【为什么推而不是拉】`client.rs` 在**同一条线程**上要把 `undo_timeline` 分流成
+    /// "插件撤"或"宿主撤"，而会话在另一条线程上。唯一可同步读的地方是文档里的原子量。
+    ///
+    /// 【为什么两个布尔就够】视图层只需要回答"这一下归谁"；归插件时具体撤到哪一步由
+    /// 会话在命令里算（`position - 1`），那是它本来就有的信息。
+    pub(in crate::editor) fn publish_param_history_routing(&self) {
+        let Some(document) = self.document() else {
+            return;
+        };
+        let position = self.history.lock_or_recover().position;
+        let positions = self.param_positions.lock_or_recover();
+        // 【判据是"当前这一步是参数手势"，不是"参数历史非空"】用户刚改过 item 时
+        // 参数历史仍然非空，但这一下该撤的是那条 item 编辑 —— 撤曲线会让用户觉得
+        // "按了撤销，动的却是别的地方"。
+        let undo = positions.contains(&position);
+        let redo = positions.contains(&(position.saturating_add(1)));
+        document.note_param_history_routing(undo, redo);
     }
 
     pub(in crate::editor) fn restore_authority_step(&self, target: usize) -> Option<bool> {

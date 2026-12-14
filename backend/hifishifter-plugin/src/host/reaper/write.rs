@@ -479,18 +479,23 @@ impl NativeHost {
         // 没跑"，而"没跑"既可能是判据写错（能修），也可能是宿主根本不打算存（只能改
         // 方案）。这个读数必须在任何行为改动之前就存在（见 `ParamHistory` 的 A/B 分支）。
         let cursor_before = self.undo_cursor_gated(&|| true);
-        // 【清零放在 `flush_before_block_close` 之前】那一步自己会发 `setDirty`，而
-        // 某些宿主会在收到它之后立刻回调一次 `getState`；晚一步清就会把它漏掉。
+        // 【清零放在关块之前】关块前后各读一次游标、清一次计数，`getState` 的回调就
+        // 全部落在"这一次关块"里。
         let _ = take_undo_get_state();
         let cursor_after = {
             let _closing = UndoBlockClosing::enter();
-            // 【顺序写死在这里：先标脏、再关块】宿主在 `Undo_EndBlock2` 那一刻决定要不要
-            // 把本插件的组件状态写进撤销点，判据就是我们有没有声明脏。这是 `(write.end)`
-            // 的**唯一**调用点，两条关块路径（就地 / 队列）都必须经过它。
+            // 【这里**不再**冲刷 `setDirty`】旧实现在关块前给**全部 105 条链路**各发
+            // 一次 `setDirty`（现场读数 `re-declared dirty on 105/105`、`flushed=42/105`），
+            // 换来的是 0 次 `getState`：REAPER 7.85 不会在 `Undo_EndBlock2` 那一刻为我们
+            // 取组件状态，`setDirty` 只买得到"工程脏了"。而它紧贴着 `Undo_EndBlock2`
+            // 发生，于是每一份日志读起来都像"撤销点里带上了我们的状态"—— 那正是上一轮
+            // 判断失误的来源。
+            //
+            // 工程脏标记现在由 `DocumentSession::note_project_dirty()` 在**发布之后**
+            // 声明一次（一条链路），由 20 ms 心跳冲刷。位置与关块无关。
             //
             // 【`closing` 必须覆盖这一整段】`Undo_EndBlock2` 会**同步**回调 `getState`，
             // 而那时的载荷必须是文档级完整快照（见 `ExtensionOwner::encode_state`）。
-            crate::host::undo::flush_before_block_close();
             unsafe { (write.end)(project, name.as_ptr(), -1) };
             let get_state = take_undo_get_state();
             let cursor_after = self.undo_cursor_gated(&|| true);

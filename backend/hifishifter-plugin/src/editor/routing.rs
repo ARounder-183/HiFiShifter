@@ -171,24 +171,32 @@ pub(crate) fn mark_document_dirty(id: crate::render::ownership::DocumentId) -> u
 /// 原子读 + 可能的一次 vtbl 调用，而它只在**关块**时发生（每个手势一次）。按文档
 /// 过滤要多付一次 owner 解析，却只省下几次空转 —— 而且会让"标记了却没冲"重新变成
 /// 可能（标记名单与冲刷名单又分成两份）。
+///
+/// 【现在只有测试在用】生产路径改成"文档声明一条 + 心跳逐条冲刷"（见
+/// [`mark_leader_dirty`]）：关块那一刻不再是冲刷点，所以不需要一个"冲刷全部"的入口。
+#[cfg(test)]
 pub(crate) fn flush_all_dirty() -> (usize, usize) {
     let links = live_links();
     let flushed = links.iter().filter(|link| link.flush_dirty()).count();
     (flushed, links.len())
 }
 
-/// **无条件**给每条存活链路再声明一次脏；返回 `(真的调用了 setDirty 的条数, 遍历到的条数)`。
+/// 把这份文档的**一条**链路标脏 —— 工程脏标记的唯一声明点。
 ///
-/// 【什么时候用】只在关块那一刻（见 `crate::host::undo::flush_before_block_close`），
-/// 而且只在"心跳已经把标记冲干净"时。理由见 `EditorLink::declare_dirty`。
+/// 【为什么只需要一条】`IComponentHandler2::setDirty` 的语义是"这个组件变了"，而宿主
+/// 按**工程**记账：落在哪一条链路上并不重要。旧实现给全部 105 条链路各发一次
+/// （`force_all_dirty`），一次手势就是 105 次 COM 调用 —— 而它们换不回任何东西
+/// （`[undo] snapshot scope=document` 现场 0 条）。
 ///
-/// 【为什么也是"全部"】与 `flush_all_dirty` 同一条纪律：标记名单与冲刷名单必须是
-/// 同一张表。按文档过滤会重新引入"标了却没冲"的可能，而代价（一次 owner 解析）
-/// 只省下几十次空转。
-pub(crate) fn force_all_dirty() -> (usize, usize) {
-    let links = live_links();
-    let forced = links.iter().filter(|link| link.declare_dirty()).count();
-    (forced, links.len())
+/// 【为什么挑第一条】它只需要"一条活着的、已登记心跳的链路"。挑最便宜的那条即可；
+/// 挑选本身不该引入一次 owner 解析，所以不按"视图是否挂上"过滤。
+pub(crate) fn mark_leader_dirty(id: crate::render::ownership::DocumentId) -> usize {
+    let links = links_of_document(id);
+    let Some(link) = links.first() else {
+        return 0;
+    };
+    link.mark_dirty();
+    1
 }
 
 pub struct RouteLease {
@@ -893,24 +901,32 @@ mod tests {
         set_dirty: fake_dirty,
     };
 
-    /// **`setDirty` 必须早于 `Undo_EndBlock2`**（第五轮 P2）。
+    /// 脏标记的用例必须串行：`live_links()` / `flush_all_dirty()` 是**进程级**表，
+    /// 并行跑时一个用例的冲刷会把另一个用例刚标记的链路冲干净（实测表现是
+    /// "排空队列的路径也不得声明脏"偶发失败，且计数恰好是 1）。
+    fn serialize_dirty() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// **关块时不再给整个工程发 `setDirty`**（本轮的收敛点）。
     ///
-    /// 【为什么这条必须存在】宿主在**关块那一刻**决定要不要把本插件的组件状态写进
-    /// 撤销点，而"要不要"取决于我们有没有声明脏（`IComponentHandler2::setDirty`）。
-    /// 旧实现把 `setDirty` 留在 20 ms 心跳里，块却是同步关的 —— "先关块、后标脏"
-    /// 于是成了常态，撤销点里因此没有我们的状态：Ctrl+Z 之后参数线纹丝不动。
+    /// 【旧行为】`Undo_EndBlock2` 之前对 `live_links()` 里的**每一条**链路各发一次
+    /// `setDirty`：现场读数 `re-declared dirty on 105/105 link(s)`、`flushed=42/105`。
+    /// 它想买的是"宿主在关块那一刻把我们的组件状态写进撤销点"，而实测买到的是
+    /// **0 次** `getState`（`[undo] snapshot scope=document` 一条都没有、
+    /// `[ara] graph: … archive=1/0`）。105 次 COM 调用换不到任何数据。
     ///
-    /// 【为什么在关块回调里断言】那正是宿主读取"脏没脏"的时刻。断言放在别处只能
-    /// 证明"两次调用都发生了"，证明不了顺序 —— 而顺序就是全部。
+    /// 【新行为】关块只做两件事：留一份权威快照（曲线由插件自己保管）、调
+    /// `Undo_EndBlock2`。工程脏标记改由 `DocumentSession::note_project_dirty()` 在
+    /// **发布之后**声明一次，由 20 ms 心跳冲刷 —— 与关块无关。
     ///
-    /// 【为什么这里**不再**手动 `flush_dirty`】第五轮那条用例在测试体里手动冲刷了
-    /// 一次，于是它证明的是"如果调用了 flush，顺序是对的"，而不是"生产路径会调用
-    /// flush"。而生产路径上**没有任何一处**会在关块之前冲刷（`end_undo_group` 那次
-    /// 冲刷发生在块还开着的时候，真正的关块在回执线程上）—— 现场 19 分钟 0 次
-    /// `setDirty` 就是这么来的。现在冲刷被写进唯一的关块出口，这条用例因此不再需要
-    /// 手动调它：少了那一步，它就必须失败。
+    /// 【为什么这条用例必须存在】少发 `setDirty` 是本轮唯一"删掉一次宿主调用"的改动；
+    /// 它一旦被悄悄加回去，105 次 COM 调用会跟着回来，而症状（撤销点里没有曲线）
+    /// 一点都不会变好。
     #[test]
-    fn set_dirty_is_flushed_before_the_block_closes() {
+    fn closing_a_block_no_longer_declares_dirty_for_the_whole_project() {
+        let _serial = serialize_dirty();
         let fixture = crate::host::reaper::MockHost::new();
         fixture.enable_writer();
         let host = std::sync::Arc::new(fixture.client());
@@ -921,8 +937,6 @@ mod tests {
             dirty: AtomicU32::new(0),
         });
         let pointer = (&*handler as *const FakeHandler) as *mut c_void;
-        // 【必须登记进心跳表】`HostUndo::close_block` 冲刷的是 `live_links()`；
-        // 标记与冲刷取自同一张表正是本轮的修复，不登记就测不到生产路径。
         let link = std::sync::Arc::new(EditorLink::default());
         link.register_heartbeat();
         // SAFETY: pointer 指向本测试构造的 FakeHandler，本次调用期间存活。
@@ -932,38 +946,35 @@ mod tests {
         undo.begin_request("view", 1, true, false, &host, &|| true)
             .unwrap();
         link.mark_dirty();
-        // 关块回调里读同一个计数器：闭包要求 'static，因此传地址而不是引用。
-        let dirty_address = (&handler.dirty as *const AtomicU32) as usize;
-        *fixture.hook.borrow_mut() = Some((
-            "undo-end".into(),
-            Box::new(move || {
-                // SAFETY: 计数器属于本测试的 `handler`，它在 `end_group` 返回前一直存活。
-                let dirty = unsafe { &*(dirty_address as *const AtomicU32) };
-                assert!(
-                    dirty.load(Ordering::Acquire) >= 1,
-                    "宿主关块时我们还没声明脏 —— 撤销点里不会有我们的状态"
-                );
-            }),
-        ));
         undo.finish_request("view", 1);
         undo.end_group("view");
-        assert_eq!(handler.dirty.load(Ordering::Acquire), 1);
         assert!(
             fixture.calls().contains(&"undo-end".to_string()),
             "块必须真的关过，否则这条断言什么也没证明"
         );
+        assert_eq!(
+            handler.dirty.load(Ordering::Acquire),
+            0,
+            "关块路径不得再声明脏：那是每笔手势 41–105 次 COM 调用，且换不回任何数据"
+        );
+        // 【脏标记仍然会落地】它只是换了位置：由心跳（生产里是 20 ms 的 `host_tick`）
+        // 冲刷。这里显式冲一次，证明"标记 → 冲刷"这条链本身没被删掉。
+        let (flushed, _) = flush_all_dirty();
+        assert!(flushed >= 1, "标记过的链路必须能被心跳冲刷掉");
+        assert_eq!(handler.dirty.load(Ordering::Acquire), 1);
         // SAFETY: null 是显式清除路径。
         let _ = unsafe { link.set_component_handler(std::ptr::null_mut()) };
     }
 
-    /// **回归：非宿主线程关块时，冲刷发生在宿主线程排空队列的那一刻。**
+    /// **回归：非宿主线程关块时，块由宿主线程排空队列那一刻关掉。**
     ///
     /// 【为什么必须单独钉住】`Undo_EndBlock2` 只能在宿主线程调用，而块实际上是在
     /// **回执线程**上关的（最后一笔请求回来时）。`HostUndoBlock::drop` 会把结束请求
-    /// 排进队列 —— 如果只在 `close_block` 的宿主线程分支里冲刷，这条路径上的撤销点
-    /// 就永远不会带上我们的状态，而它正是生产里最常见的那条。
+    /// 排进队列 —— 如果只有 `close_block` 的宿主线程分支能关块，这条路径上的块就永远
+    /// 开着，宿主的下一次撤销会把之后所有编辑并成一步。
     #[test]
-    fn closing_a_block_off_the_host_thread_flushes_when_the_queue_drains() {
+    fn closing_a_block_off_the_host_thread_closes_it_when_the_queue_drains() {
+        let _serial = serialize_dirty();
         let fixture = crate::host::reaper::MockHost::new();
         fixture.enable_writer();
         let host = std::sync::Arc::new(fixture.client());
@@ -996,25 +1007,15 @@ mod tests {
             "非宿主线程上不得就地关块"
         );
 
-        // 宿主线程排空队列：**先标脏、再关块**。断言写在关块回调里，因为那正是
-        // 宿主读取"脏没脏"的时刻。
-        let dirty_address = (&handler.dirty as *const AtomicU32) as usize;
-        *fixture.hook.borrow_mut() = Some((
-            "undo-end".into(),
-            Box::new(move || {
-                // SAFETY: 计数器属于本测试的 `handler`，它在 `drain_undo_ends` 返回前存活。
-                let dirty = unsafe { &*(dirty_address as *const AtomicU32) };
-                assert!(
-                    dirty.load(Ordering::Acquire) >= 1,
-                    "宿主关块时我们还没声明脏 —— 这个撤销点里不会有我们的状态"
-                );
-            }),
-        ));
         host.drain_undo_ends();
-        assert_eq!(handler.dirty.load(Ordering::Acquire), 1);
         assert!(
             fixture.calls().contains(&"undo-end".to_string()),
             "队列必须真的被排空，否则这条断言什么也没证明"
+        );
+        assert_eq!(
+            handler.dirty.load(Ordering::Acquire),
+            0,
+            "排空队列的路径也不得声明脏（与就地关块同一条纪律）"
         );
         // SAFETY: null 是显式清除路径。
         let _ = unsafe { link.set_component_handler(std::ptr::null_mut()) };
@@ -1026,6 +1027,7 @@ mod tests {
     /// 还能分叉，"标记了却没人冲"就会以偶发撤销失效的形式回来。
     #[test]
     fn flushing_every_dirty_link_covers_all_of_them() {
+        let _serial = serialize_dirty();
         let handler_a = Box::new(FakeHandler {
             vtbl: &FAKE_HANDLER_VTBL,
             refs: AtomicU32::new(1),
@@ -1066,6 +1068,7 @@ mod tests {
     /// handler查询/引用/dirty调用必须都发生在显式UI flush阶段，清理不泄漏宿主引用。
     #[test]
     fn component_handler_dirty_bridge_retains_and_flushes_on_ui_boundary() {
+        let _serial = serialize_dirty();
         let handler = Box::new(FakeHandler {
             vtbl: &FAKE_HANDLER_VTBL,
             refs: AtomicU32::new(1),

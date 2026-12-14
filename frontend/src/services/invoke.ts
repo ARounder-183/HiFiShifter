@@ -247,8 +247,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             // Some("import_native_audio_file") 与平台改写器处理）：载荷本身就是
             // 命名参数对象，原样透传。运行时不会经 buildTauriArgs，登记是为
             // 布线门禁的穷举契约服务 —— 调用点扫描现已覆盖 `?.invoke(` /
-            // 跨行 `.invoke(`，这三处（含 plugin_ready / undo_parameter_edit /
-            // redo_parameter_edit）此前全部漏扫。
+            // 跨行 `.invoke(`，这几处（含 plugin_ready）此前全部漏扫。
             return { ...((args[0] ?? {}) as Record<string, unknown>) };
         case "emit_ui_event":
             return { event: args[0], payload: args[1] };
@@ -1336,16 +1335,12 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     // 播放从**引擎当前位置**起播：命令本身不再携带起播点（起播点是引擎事实，
     // 见 commands/playback.rs 的 resolve_play_start_sec），因此是无参命令。
     "play_original",
-    // 参数线撤销 / 重做（仅插件形态走 PluginHost 桥；后端在 editor/commands.rs
-    // 与 undo_timeline 同臂处理）。无参。
-    "redo_parameter_edit",
     "redo_timeline",
     "run_vocoder_benchmark",
     "start_background_render",
     "stop_audio",
     "stop_recording",
     "synthesize",
-    "undo_parameter_edit",
     "undo_timeline",
 ]);
 
