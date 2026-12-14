@@ -2236,6 +2236,13 @@ export const zhTW = {
     ara_host_audio_restore_title: "外掛沒能讀回上次儲存的參數",
     ara_host_audio_restore_body:
         "上次儲存的參數與曲線沒能合併進來，目前顯示的是預設值。音訊通路正常；如需找回設定，請重新開啟專案，仍不行時在宿主裡手動恢復。原因：",
+    ui_health_stall_title: "外掛視窗剛才沒有回應",
+    ui_health_stall_body:
+        "介面執行緒被佔住了 {count} 秒，這期間的點選與拖曳都被丟棄了。若反覆出現，請匯出診斷包。",
+    ui_health_hang_title: "上次工作階段中外掛視窗卡死了",
+    ui_health_hang_body:
+        "介面執行緒一直停在這個階段（{stage}）直到處理程序結束，之後的變更都沒有儲存。若再次出現，請匯出診斷包。",
+    ui_health_dismiss: "知道了",
     ara_host_audio_stale_title: "外掛的宿主讀數已停止更新",
     ara_host_audio_stale_body:
         "宿主音訊讀數已經 {count} 秒沒有刷新，表示外掛根本沒有在輪詢宿主，畫面上顯示的是它最後一次看到的值。這不是宿主慢：請匯出診斷包並重新載入外掛。",

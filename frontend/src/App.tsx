@@ -14,6 +14,7 @@ import { ActionBar } from "./components/layout/ActionBar";
 import { ToolbarStrip } from "./components/layout/toolbar/ToolbarStrip";
 import { HostLinkPanel } from "./features/hostLink/HostLinkPanel";
 import { HostAudioNotice } from "./features/ara/HostAudioNotice";
+import { UiHealthNotice } from "./features/health/UiHealthNotice";
 import { useSyllableAnalysisEvents } from "./features/session/useSyllableAnalysisEvents";
 import { useGestureSessionWatchdog } from "./features/session/gestureWatchdog";
 import { installUiStallWatchdog } from "./services/uiStallWatchdog";
@@ -3403,9 +3404,16 @@ function AppInner() {
                     menuBar={menuBarNode}
                     actionBar={<ActionBar />}
                     notice={
-                        isPluginMode() ? (
-                            <HostAudioNotice status={hostAudio} restore={hostAudioRestore} />
-                        ) : null
+                        // 【为什么界面卡顿的横幅排在宿主音频之前】它说的是"这一屏刚才
+                        // 不能动"，比任何一条具体成因都更根本：用户先要知道"刚才那一下
+                        // 不是我点错了"，才谈得上别的。它独立于插件形态（独立 App 也会
+                        // 卡），所以不在 `isPluginMode()` 里面。
+                        <>
+                            <UiHealthNotice />
+                            {isPluginMode() ? (
+                                <HostAudioNotice status={hostAudio} restore={hostAudioRestore} />
+                            ) : null}
+                        </>
                     }
                 />
             }

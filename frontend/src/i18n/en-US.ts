@@ -2294,6 +2294,13 @@ export const enUS = {
     ara_host_audio_restore_title: "The plug-in could not read back the saved parameters",
     ara_host_audio_restore_body:
         "the parameters and curves saved with this project were not merged in, so the defaults are shown. Audio still works; reopen the project to retry, and restore the settings manually in the host if it persists.",
+    ui_health_stall_title: "The plug-in window was unresponsive",
+    ui_health_stall_body:
+        "the interface thread was blocked for {count} second, so clicks and drags made during that time were dropped. If this repeats, export the diagnostics package.|the interface thread was blocked for {count} seconds, so clicks and drags made during that time were dropped. If this repeats, export the diagnostics package.",
+    ui_health_hang_title: "The plug-in window froze in the last session",
+    ui_health_hang_body:
+        "the interface thread stayed blocked (stage: {stage}) until the process ended, so nothing after that point was saved. Export the diagnostics package if it happens again.",
+    ui_health_dismiss: "Dismiss",
     ara_host_audio_stale_title: "The plug-in stopped updating its host reading",
     ara_host_audio_stale_body:
         "the host-audio reading has not been refreshed for {count} second, so the plug-in is not polling the host at all and everything on screen is the last value it saw. This is not the host being slow: export the diagnostics package and reload the plug-in.|the host-audio reading has not been refreshed for {count} seconds, so the plug-in is not polling the host at all and everything on screen is the last value it saw. This is not the host being slow: export the diagnostics package and reload the plug-in.",

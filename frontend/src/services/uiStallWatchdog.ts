@@ -23,6 +23,7 @@
  * 「没有信息」。release 档保留上报、不打印控制台 —— 与其它诊断读数同一口径。
  */
 import { frontendLog } from "./frontendLog";
+import { reportUiBlock } from "./uiHealth";
 
 export interface UiStallReport {
     /** 实际间隔 − 期望间隔（毫秒）。 */
@@ -160,6 +161,14 @@ export function installUiStallWatchdog(args?: {
                 intervalMs: entry.intervalMs,
                 lastAction: entry.lastAction,
                 lastActionAgeMs: Math.round(entry.lastActionAgeMs),
+                at: entry.at,
+            });
+            // 【这条读数必须同时进界面】只写日志的话，用户看到的仍然是"窗口卡住、
+            // 什么都没有"—— 而那正是这条探针要消灭的体验。
+            reportUiBlock({
+                kind: "stall",
+                stage: entry.lastAction,
+                elapsedMs: entry.driftMs,
                 at: entry.at,
             });
         });

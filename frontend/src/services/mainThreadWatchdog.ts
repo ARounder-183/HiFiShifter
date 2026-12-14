@@ -18,6 +18,7 @@
  * 两者用同一条消息名：现场只需要搜 `ui.hang.forensic`。
  */
 import { frontendLog, type FrontendLevel } from "./frontendLog";
+import { reportUiBlock } from "./uiHealth";
 import {
     attachSharedBeacon,
     setSlowStageReporter,
@@ -73,6 +74,17 @@ export function installMainThreadWatchdog(options?: MainThreadWatchdogOptions): 
     const journal = options?.journal !== undefined ? options.journal : createIdbHangJournal();
     const logRecord = (message: string, detail: Record<string, unknown>) => {
         log("error", message, detail);
+        // 【上一次进程的卡死必须让用户看见】`recovered=false` 的含义是"界面线程一直
+        // 停在那里，直到进程被结束" —— 那段时间里用户做的所有编辑都没有保存。此前
+        // 它只进日志，于是用户唯一能感知到的是"刚才拖一下就没了"。
+        if (detail.recovered === false) {
+            reportUiBlock({
+                kind: "hang",
+                stage: typeof detail.stage === "string" ? detail.stage : "unknown",
+                elapsedMs: Number(detail.elapsedMs) || 0,
+                at: Date.now(),
+            });
+        }
     };
 
     // ① 开机取证：上一次进程留下的记录。

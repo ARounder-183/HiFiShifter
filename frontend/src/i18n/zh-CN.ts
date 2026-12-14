@@ -2232,6 +2232,13 @@ export const zhCN = {
     ara_host_audio_restore_title: "插件没能读回上次保存的参数",
     ara_host_audio_restore_body:
         "上次保存的参数与曲线没能合并进来，当前显示的是默认值。音频通路正常；如需找回设置，请重新打开工程，仍不行时在宿主里手动恢复。原因：",
+    ui_health_stall_title: "插件窗口刚才没有响应",
+    ui_health_stall_body:
+        "界面线程被占住了 {count} 秒，这期间的点选与拖动都被丢掉了。若反复出现，请导出诊断包。",
+    ui_health_hang_title: "上次会话中插件窗口卡死了",
+    ui_health_hang_body:
+        "界面线程一直停在这个阶段（{stage}）直到进程结束，之后的改动都没有保存。若再次出现，请导出诊断包。",
+    ui_health_dismiss: "知道了",
     ara_host_audio_stale_title: "插件的宿主读数已停止更新",
     ara_host_audio_stale_body:
         "宿主音频读数已经 {count} 秒没有刷新，说明插件根本没有在轮询宿主，屏幕上显示的是它最后一次看到的值。这不是宿主慢：请导出诊断包并重新加载插件。",
