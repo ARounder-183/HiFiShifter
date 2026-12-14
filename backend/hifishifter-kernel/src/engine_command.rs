@@ -35,7 +35,16 @@ pub struct StretchKey {
 /// 【为什么不是 delta】试听帧最终按 clip 索引存**绝对可听增益**，0 / 负 take
 /// 都能被直接表达；delta 在 0 与反相处没有定义。
 #[derive(Debug, Clone, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    // `rename_all` only renames the enum variants; struct-variant fields need
+    // their own rename rule. The frontend payloads use camelCase (`clipId`,
+    // `fadeInSec`, `trackId`, `paramId`, `volumeCurveWindow`, ...), so without
+    // this every live audition request failed deserialization with
+    // "missing field `clip_id`" while the frontend swallowed the error.
+    rename_all_fields = "camelCase"
+)]
 pub enum GainPreviewTarget {
     Clip {
         clip_id: String,
@@ -183,5 +192,82 @@ mod tests {
     fn commands_are_send() {
         fn assert_send<T: Send>() {}
         assert_send::<EngineCommand>();
+    }
+
+    /// Frontend `GainAudition` payloads use camelCase field names. The serde
+    /// contract must accept them; `rename_all` on the enum alone only covers
+    /// variant names, not struct-variant fields.
+    #[test]
+    fn gain_preview_targets_accept_frontend_camel_case_payloads() {
+        let clip: GainPreviewTarget = serde_json::from_value(serde_json::json!({
+            "kind": "clip",
+            "clipId": "clip-1",
+            "itemGain": 0.5,
+            "fadeInSec": 0.1,
+            "fadeOutSec": 0.2,
+            "fadeInShape": 1.0,
+            "fadeInDir": 0.25,
+            "volumeCurveWindow": {
+                "startFrame": 10,
+                "stride": 2,
+                "values": [0.5, 0.75]
+            }
+        }))
+        .expect("clip target must deserialize");
+        match clip {
+            GainPreviewTarget::Clip {
+                clip_id,
+                item_gain,
+                fade_in_sec,
+                fade_out_sec,
+                volume_curve_window,
+                ..
+            } => {
+                assert_eq!(clip_id, "clip-1");
+                assert_eq!(item_gain, Some(0.5));
+                assert_eq!(fade_in_sec, Some(0.1));
+                assert_eq!(fade_out_sec, Some(0.2));
+                let window = volume_curve_window.expect("curve window");
+                assert_eq!(window.start_frame, 10);
+                assert_eq!(window.stride, 2);
+                assert_eq!(window.values, vec![0.5, 0.75]);
+            }
+            other => panic!("unexpected target: {other:?}"),
+        }
+
+        let track: GainPreviewTarget = serde_json::from_value(serde_json::json!({
+            "kind": "track",
+            "trackId": "track-1",
+            "volume": 0.25
+        }))
+        .expect("track target must deserialize");
+        match track {
+            GainPreviewTarget::Track { track_id, volume } => {
+                assert_eq!(track_id, "track-1");
+                assert_eq!(volume, 0.25);
+            }
+            other => panic!("unexpected target: {other:?}"),
+        }
+
+        let curve: GainPreviewTarget = serde_json::from_value(serde_json::json!({
+            "kind": "trackCurve",
+            "trackId": "track-1",
+            "paramId": "volume",
+            "window": { "startFrame": 0, "values": [1.0] }
+        }))
+        .expect("track curve target must deserialize");
+        match curve {
+            GainPreviewTarget::TrackCurve {
+                track_id,
+                param_id,
+                window,
+            } => {
+                assert_eq!(track_id, "track-1");
+                assert_eq!(param_id, "volume");
+                assert_eq!(window.values, vec![1.0]);
+                assert_eq!(window.stride, 1);
+            }
+            other => panic!("unexpected target: {other:?}"),
+        }
     }
 }

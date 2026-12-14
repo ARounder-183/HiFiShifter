@@ -19,7 +19,14 @@ import {
 import { normalizePlacedClips } from "../session/thunks/importThunks";
 import { persistUiSettings } from "../session/thunks/runtimeThunks";
 import { openCalibration, openVoicebank, useVoicebank } from "./library";
-import { kindLabels, noteName, searchLibrary, type Candidate } from "./model";
+import {
+    kindLabels,
+    noteName,
+    phraseWavRel,
+    reviewLabels,
+    searchLibrary,
+    type Candidate,
+} from "./model";
 import { candidateDuration, nearestVoicebankGridLine, placementParts } from "./placement";
 import { phrasePreview } from "./preview";
 import "./voicebank.css";
@@ -173,6 +180,9 @@ function SoundSearch({ onClose, onSwitch }: { onClose: () => void; onSwitch: () 
     const [query, setQuery] = useState("");
     const [pitch, setPitch] = useState<number>();
     const [combinationsOnly, setCombinationsOnly] = useState(false);
+    const [allowUnconfirmedAuto, setAllowUnconfirmedAuto] = useState(
+        () => localStorage.getItem("voicebank.allowAutoDraft") === "1",
+    );
     const [first, setFirst] = useState<{
         candidate: Candidate;
         query: string;
@@ -212,9 +222,14 @@ function SoundSearch({ onClose, onSwitch }: { onClose: () => void; onSwitch: () 
     const results = useMemo(
         () =>
             left || query.trim() || pitch !== undefined
-                ? searchLibrary(library?.files ?? [], query, { pitch, combinationsOnly, left })
+                ? searchLibrary(library?.files ?? [], query, {
+                      pitch,
+                      combinationsOnly,
+                      left,
+                      allowUnconfirmedAuto,
+                  })
                 : [],
-        [library, query, pitch, combinationsOnly, left],
+        [library, query, pitch, combinationsOnly, left, allowUnconfirmedAuto],
     );
     const selectedIndex = Math.min(index, Math.max(0, results.length - 1));
     const selected = results[selectedIndex];
@@ -262,9 +277,9 @@ function SoundSearch({ onClose, onSwitch }: { onClose: () => void; onSwitch: () 
         if (audition === "context") {
             parts = [
                 {
-                    path: c.phrase.path,
+                    path: c.phrase.wav_path,
                     start: Math.max(0, c.start - 0.2),
-                    end: Math.min(c.phrase.document!.duration, c.end + 0.2),
+                    end: Math.min(c.phrase.document!.duration_sec, c.end + 0.2),
                     offset: 0,
                     fadeIn: 0.003,
                     fadeOut: 0.005,
@@ -369,6 +384,7 @@ function SoundSearch({ onClose, onSwitch }: { onClose: () => void; onSwitch: () 
         const restored = searchLibrary(library?.files ?? [], first.query, {
             pitch,
             combinationsOnly,
+            allowUnconfirmedAuto,
         });
         setQuery(first.query);
         setIndex(
@@ -494,7 +510,7 @@ function SoundSearch({ onClose, onSwitch }: { onClose: () => void; onSwitch: () 
                                             key={c.id}
                                             aria-pressed={c.id === first.candidate.id}
                                             disabled={busy}
-                                            title={c.phrase.relative}
+                                            title={phraseWavRel(c.phrase)}
                                             onClick={() => {
                                                 setFirst({ ...first, candidate: c });
                                                 resetSelection();
@@ -540,7 +556,7 @@ function SoundSearch({ onClose, onSwitch }: { onClose: () => void; onSwitch: () 
                                     onMouseMove={() => setIndex(i)}
                                     onClick={() => void place(c)}
                                     title={[
-                                        `${c.phrase.relative} · ${c.start.toFixed(3)}–${c.end.toFixed(3)}s`,
+                                        `${phraseWavRel(c.phrase)} · ${c.start.toFixed(3)}–${c.end.toFixed(3)}s`,
                                         context,
                                         donor,
                                         join,
@@ -556,9 +572,11 @@ function SoundSearch({ onClose, onSwitch }: { onClose: () => void; onSwitch: () 
                                             ? ` · ${join}`
                                             : c.donor
                                               ? ` · ${c.donor.label} → ${c.context}`
-                                              : ` · ${c.phrase.relative}`}
+                                              : ` · ${phraseWavRel(c.phrase)}`}
                                         {c.tags.length > 0 &&
                                             ` · ${c.tags.map((tag) => `#${tag}`).join(" ")}`}
+                                        {c.review_state !== "confirmed" &&
+                                            ` · ${t(reviewLabels[c.review_state])}`}
                                     </span>
                                     <span className="vb-result-length">
                                         {c.pitch != null ? noteName(c.pitch) : "–"} ·{" "}
@@ -596,6 +614,22 @@ function SoundSearch({ onClose, onSwitch }: { onClose: () => void; onSwitch: () 
                             }}
                         />
                         {t("vb_align_vowel_to_grid")}
+                    </label>
+                    <label>
+                        <input
+                            type="checkbox"
+                            checked={allowUnconfirmedAuto}
+                            onChange={(e) => {
+                                setAllowUnconfirmedAuto(e.target.checked);
+                                localStorage.setItem(
+                                    "voicebank.allowAutoDraft",
+                                    e.target.checked ? "1" : "0",
+                                );
+                                resetSelection();
+                                input.current?.focus();
+                            }}
+                        />
+                        {t("vb_allow_auto_draft")}
                     </label>
                     {!left && (
                         <label title={t("vb_combinations_help")}>

@@ -1,49 +1,162 @@
 import type { MessageKey } from "../../i18n/messages";
 
-export type ReviewState = "draft" | "confirmed" | "review" | "disabled";
-export interface Phone {
+export type ReviewState = "auto_draft" | "needs_review" | "confirmed" | "disabled";
+export type MarkProvenance = "auto" | "manual";
+export type PhoneRole = "onset" | "nucleus" | "coda" | "silence" | "breath";
+export type TransitionKind = "cross_syllable_vc" | "intra_syllable_vc" | "vv";
+
+export interface PhoneSegment {
     id: string;
     label: string;
-    role: "onset" | "nucleus" | "coda" | "breath";
-    start: number;
-    end: number;
-    tags: string[];
-    review: ReviewState;
+    start_sec: number;
+    end_sec: number;
+    role: PhoneRole;
+    provenance?: MarkProvenance;
+    confidence?: number | null;
 }
-export interface Syllable {
+export interface SyllableSegment {
     id: string;
-    label: string;
-    phones: string[];
-    vowelAnchor: number;
-    stableStart?: number;
-    stableEnd?: number;
-    pitch?: number | null;
-    tags: string[];
-    review: ReviewState;
+    reading: string;
+    start_sec: number;
+    end_sec: number;
+    phone_ids: string[];
+    vowel_onset_sec?: number | null;
+    stable_vowel_regions_sec: [number, number][];
+    f0_median_midi?: number | null;
+    review_state: ReviewState;
+    provenance?: MarkProvenance;
 }
-export interface Marks {
-    version: 1;
-    revision: number;
-    duration: number;
-    text: string;
+export interface TransitionSegment {
+    id: string;
+    reading: string;
+    kind: TransitionKind;
+    from_syllable_id: string;
+    to_syllable_id?: string | null;
+    start_sec: number;
+    boundary_sec: number;
+    end_sec: number;
+    review_state: ReviewState;
+    provenance?: MarkProvenance;
+}
+export type TagScope =
+    | { kind: "phrase" }
+    | { kind: "syllable"; syllable_id: string }
+    | { kind: "span"; start_sec: number; end_sec: number };
+export interface ScopedTag {
+    tag: string;
+    scope: TagScope;
+    provenance?: MarkProvenance;
+}
+export interface PhraseMarks {
+    schema_version: 1;
+    phrase_id: string;
+    wav_rel_path: string;
+    content_sha256: string;
+    sample_rate: number;
+    duration_sec: number;
     language: string;
-    source: "manual" | "automatic";
-    review: ReviewState;
+    lyric?: string | null;
+    review_state: ReviewState;
+    phones: PhoneSegment[];
+    syllables: SyllableSegment[];
+    transitions: TransitionSegment[];
+    tags: ScopedTag[];
+}
+export interface PhraseIndexEntry {
+    phrase_id: string;
+    wav_rel_path: string;
+    marks_rel_path: string;
+    content_sha256: string;
+    duration_sec: number;
+    lyric_summary?: string | null;
+    review_state: ReviewState;
     tags: string[];
-    phones: Phone[];
-    syllables: Syllable[];
-    automatic?: { phones: Phone[]; syllables: Syllable[] };
-    warnings?: string[];
+}
+export interface VoicebankManifest {
+    schema_version: 1;
+    library_id: string;
+    name: string;
+    singer?: string | null;
+    default_language: string;
+    aligner_revision?: string | null;
+    phrases: PhraseIndexEntry[];
 }
 export interface Phrase {
-    relative: string;
-    path: string;
-    document: Marks | null;
+    index: PhraseIndexEntry;
+    /** Absolute path used for audio decoding and timeline placement. */
+    wav_path: string;
+    document: PhraseMarks | null;
+    error?: string | null;
 }
 export interface Library {
     directory: string;
+    manifest: VoicebankManifest | null;
+    manifest_path?: string | null;
+    library_revision: string;
     files: Phrase[];
     errors: string[];
+}
+
+export function normalizePhraseMarks(input: PhraseMarks): PhraseMarks {
+    return {
+        ...input,
+        review_state: input.review_state ?? "auto_draft",
+        phones: (input.phones ?? []).map((phone) => ({
+            ...phone,
+            label: phone.label ?? "",
+            provenance: phone.provenance ?? "auto",
+        })),
+        syllables: (input.syllables ?? []).map((syllable) => ({
+            ...syllable,
+            reading: syllable.reading ?? "",
+            phone_ids: syllable.phone_ids ?? [],
+            stable_vowel_regions_sec: (syllable.stable_vowel_regions_sec ?? []).map(
+                ([start, end]) => [start, end] as [number, number],
+            ),
+            review_state: syllable.review_state ?? "auto_draft",
+            provenance: syllable.provenance ?? "auto",
+        })),
+        transitions: (input.transitions ?? []).map((transition) => ({
+            ...transition,
+            review_state: transition.review_state ?? "auto_draft",
+            provenance: transition.provenance ?? "auto",
+        })),
+        tags: (input.tags ?? []).map((tag) => ({
+            ...tag,
+            provenance: tag.provenance ?? "auto",
+        })),
+    };
+}
+export function normalizeManifest(input: VoicebankManifest): VoicebankManifest {
+    return {
+        ...input,
+        phrases: (input.phrases ?? []).map((entry) => ({
+            ...entry,
+            review_state: entry.review_state ?? "auto_draft",
+            tags: entry.tags ?? [],
+        })),
+    };
+}
+export function normalizeIndexEntry(input: PhraseIndexEntry): PhraseIndexEntry {
+    return {
+        ...input,
+        review_state: input.review_state ?? "auto_draft",
+        tags: input.tags ?? [],
+    };
+}
+/** v1 marks omit empty optional arrays on the wire; restore the editor's array invariants. */
+export function normalizeLibrary(input: Library): Library {
+    return {
+        ...input,
+        manifest: input.manifest ? normalizeManifest(input.manifest) : null,
+        library_revision: input.library_revision ?? "",
+        files: (input.files ?? []).map((file) => ({
+            ...file,
+            index: normalizeIndexEntry(file.index),
+            document: file.document ? normalizePhraseMarks(file.document) : null,
+        })),
+        errors: input.errors ?? [],
+    };
 }
 export interface Part {
     path: string;
@@ -53,25 +166,26 @@ export interface Part {
     fadeIn: number;
     fadeOut: number;
 }
+export type CandidateKind =
+    | "natural"
+    | "transition"
+    | "phrase"
+    | "same-vowel"
+    | "similar-vowel"
+    | "other-vowel"
+    | "consonant"
+    | "vowel"
+    | "joined";
 export interface Candidate {
     id: string;
     label: string;
-    kind:
-        | "natural"
-        | "transition"
-        | "phrase"
-        | "same-vowel"
-        | "similar-vowel"
-        | "other-vowel"
-        | "consonant"
-        | "vowel"
-        | "joined";
+    kind: CandidateKind;
     phrase: Phrase;
     context: string;
     previous?: string;
     next?: string;
     tags: string[];
-    review: ReviewState;
+    review_state: ReviewState;
     start: number;
     end: number;
     anchor: number;
@@ -83,13 +197,40 @@ export interface Candidate {
     composition?: { consonant: Candidate; vowel: string; consonantFirst: boolean };
     join?: { leftFile: string; rightFile: string };
 }
+
+export type MarkSelectionKind = "phone" | "syllable" | "transition";
+export interface MarkSelection {
+    kind: MarkSelectionKind;
+    id: string;
+}
+export function selectionKey(kind: MarkSelectionKind, id: string): string {
+    return `${kind}:${id}`;
+}
+export function parseSelection(value: string | null | undefined): MarkSelection | null {
+    if (!value) return null;
+    const separator = value.indexOf(":");
+    if (separator <= 0) return null;
+    const kind = value.slice(0, separator);
+    if (kind !== "phone" && kind !== "syllable" && kind !== "transition") return null;
+    return { kind, id: value.slice(separator + 1) };
+}
+
+export type TagTarget =
+    | { kind: "phrase" }
+    | { kind: "syllable"; syllable_id: string }
+    | { kind: "span"; start_sec: number; end_sec: number };
+
 export const reviewLabels: Record<ReviewState, MessageKey> = {
-    draft: "vb_review_draft",
+    auto_draft: "vb_review_draft",
+    needs_review: "vb_review_pending",
     confirmed: "vb_confirmed",
-    review: "vb_review_pending",
     disabled: "vb_disabled",
 };
-export const kindLabels: Record<Candidate["kind"], MessageKey> = {
+export const provenanceLabels: Record<MarkProvenance, MessageKey> = {
+    auto: "vb_provenance_auto",
+    manual: "vb_provenance_manual",
+};
+export const kindLabels: Record<CandidateKind, MessageKey> = {
     natural: "vb_candidate_single",
     transition: "vb_candidate_transition",
     phrase: "vb_candidate_phrase",
@@ -100,63 +241,171 @@ export const kindLabels: Record<Candidate["kind"], MessageKey> = {
     vowel: "vb_candidate_vowel",
     joined: "vb_candidate_joined",
 };
+export const transitionKindLabels: Record<TransitionKind, MessageKey> = {
+    cross_syllable_vc: "vb_transition_kind_cross_syllable_vc",
+    intra_syllable_vc: "vb_transition_kind_intra_syllable_vc",
+    vv: "vb_transition_kind_vv",
+};
+export const phoneRoleLabels: Record<PhoneRole, MessageKey> = {
+    onset: "vb_onset",
+    nucleus: "vb_vowel_body",
+    coda: "vb_coda",
+    silence: "vb_silence",
+    breath: "vb_breath",
+};
+
 const normalize = (s: string) => s.toLowerCase().normalize("NFKC");
+export function phraseWavRel(phrase: Phrase): string {
+    return phrase.index.wav_rel_path;
+}
 export function queryParts(query: string) {
     const tags = [...query.matchAll(/#([^\s#]+)/g)].map((m) => normalize(m[1]));
     return { tags, sound: normalize(query.replace(/#[^\s#]+/g, "").replace(/[\s'-]/g, "")) };
 }
-export function syllablePhones(doc: Marks, s: Syllable) {
-    return s.phones.map((id) => doc.phones.find((p) => p.id === id)).filter((p): p is Phone => !!p);
+export function syllablePhones(doc: PhraseMarks, s: SyllableSegment): PhoneSegment[] {
+    return s.phone_ids
+        .map((id) => doc.phones.find((p) => p.id === id))
+        .filter((p): p is PhoneSegment => !!p);
 }
-export function tagsFor(doc: Marks, s: Syllable[]) {
-    return [
-        ...new Set([
-            ...doc.tags,
-            ...s.flatMap((x) => [...x.tags, ...syllablePhones(doc, x).flatMap((p) => p.tags)]),
-        ]),
-    ];
+export function syllableForPhone(doc: PhraseMarks, phoneId: string): SyllableSegment | undefined {
+    return doc.syllables.find((s) => s.phone_ids.includes(phoneId));
 }
-function usable(doc: Marks, s: Syllable[]) {
+
+const reviewSeverity: Record<ReviewState, number> = {
+    confirmed: 0,
+    auto_draft: 1,
+    needs_review: 2,
+    disabled: 3,
+};
+/** Combine sentence, candidate and involved syllable states into the strictest one. */
+export function strictestReviewState(states: readonly ReviewState[]): ReviewState {
+    let strictest: ReviewState = "confirmed";
+    for (const state of states) {
+        if (reviewSeverity[state] > reviewSeverity[strictest]) strictest = state;
+    }
+    return strictest;
+}
+export function isSelectableReview(state: ReviewState, allowUnconfirmedAuto: boolean): boolean {
+    return state === "confirmed" || (allowUnconfirmedAuto && state === "auto_draft");
+}
+function reviewOf(
+    doc: PhraseMarks,
+    syllables: readonly SyllableSegment[],
+    extra: readonly ReviewState[] = [],
+): ReviewState {
+    return strictestReviewState([
+        doc.review_state,
+        ...syllables.map((s) => s.review_state),
+        ...extra,
+    ]);
+}
+function usable(
+    doc: PhraseMarks,
+    syllables: readonly SyllableSegment[],
+    allowUnconfirmedAuto: boolean,
+    extra: readonly ReviewState[] = [],
+): boolean {
+    return isSelectableReview(reviewOf(doc, syllables, extra), allowUnconfirmedAuto);
+}
+
+function sameTagScope(a: TagScope, b: TagScope): boolean {
+    if (a.kind !== b.kind) return false;
+    if (a.kind === "phrase") return true;
+    if (a.kind === "syllable") return b.kind === "syllable" && a.syllable_id === b.syllable_id;
     return (
-        doc.review !== "disabled" &&
-        s.every(
-            (x) =>
-                x.review !== "disabled" &&
-                syllablePhones(doc, x).every((p) => p.review !== "disabled"),
-        )
+        b.kind === "span" &&
+        Math.abs(a.start_sec - b.start_sec) < 1e-6 &&
+        Math.abs(a.end_sec - b.end_sec) < 1e-6
     );
 }
+function cloneScope(scope: TagScope): TagScope {
+    if (scope.kind === "syllable") return { kind: "syllable", syllable_id: scope.syllable_id };
+    if (scope.kind === "span")
+        return { kind: "span", start_sec: scope.start_sec, end_sec: scope.end_sec };
+    return { kind: "phrase" };
+}
+export function tagsAtScope(doc: PhraseMarks, scope: TagScope): string[] {
+    return doc.tags.filter((tag) => sameTagScope(tag.scope, scope)).map((tag) => tag.tag);
+}
+export function setScopeTags(
+    doc: PhraseMarks,
+    scope: TagScope,
+    tags: readonly string[],
+    provenance: MarkProvenance = "manual",
+): PhraseMarks {
+    const preserved = doc.tags.filter((tag) => !sameTagScope(tag.scope, scope));
+    const names = [...new Set(tags.map((tag) => tag.trim()).filter(Boolean))];
+    return {
+        ...doc,
+        tags: [
+            ...preserved.map((tag) => ({ ...tag, scope: cloneScope(tag.scope) })),
+            ...names.map((tag) => ({ tag, scope: cloneScope(scope), provenance })),
+        ],
+    };
+}
+export function allTagNames(doc: PhraseMarks): string[] {
+    return [...new Set(doc.tags.map((tag) => tag.tag))];
+}
+function tagsForCandidate(
+    doc: PhraseMarks,
+    syllableIds: readonly string[],
+    start: number,
+    end: number,
+): string[] {
+    const ids = new Set(syllableIds);
+    return [
+        ...new Set(
+            doc.tags
+                .filter(({ scope }) => {
+                    if (scope.kind === "phrase") return true;
+                    if (scope.kind === "syllable") return ids.has(scope.syllable_id);
+                    return scope.start_sec < end + 1e-6 && scope.end_sec > start - 1e-6;
+                })
+                .map(({ tag }) => tag),
+        ),
+    ];
+}
+
+const BOUNDARY_EPSILON = 1e-6;
+const clampTime = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
 function candidate(
     phrase: Phrase,
-    ss: Syllable[],
+    syllables: SyllableSegment[],
     start: number,
     end: number,
     anchor: number,
     label: string,
-    kind: Candidate["kind"],
+    kind: CandidateKind,
+    extraStates: readonly ReviewState[] = [],
 ): Candidate {
     const doc = phrase.document!;
-    const first = doc.syllables.indexOf(ss[0]);
+    const first = doc.syllables.indexOf(syllables[0]);
     return {
-        id: `${phrase.relative}:${ss.map((s) => s.id).join(":")}:${kind}`,
+        id: `${phraseWavRel(phrase)}:${syllables.map((s) => s.id).join(":")}:${kind}`,
         label,
         kind,
         phrase,
-        context: ss.map((s) => s.label).join(" "),
-        previous: doc.syllables[first - 1]?.label,
-        next: doc.syllables[first + ss.length]?.label,
-        tags: tagsFor(doc, ss),
-        review:
-            ss.every((s) => s.review === "confirmed") && doc.review === "confirmed"
-                ? "confirmed"
-                : "draft",
+        context: syllables.map((s) => s.reading).join(" "),
+        previous: first > 0 ? doc.syllables[first - 1]?.reading : undefined,
+        next:
+            first >= 0 && syllables.length > 0
+                ? doc.syllables[first + syllables.length]?.reading
+                : undefined,
+        tags: tagsForCandidate(
+            doc,
+            syllables.map((s) => s.id),
+            start,
+            end,
+        ),
+        review_state: reviewOf(doc, syllables, extraStates),
         start,
         end,
         anchor,
-        pitch: ss[0].pitch,
+        pitch: syllables[0]?.f0_median_midi ?? null,
         parts: [
             {
-                path: phrase.path,
+                path: phrase.wav_path,
                 start,
                 end,
                 offset: start - anchor,
@@ -166,8 +415,6 @@ function candidate(
         ],
     };
 }
-
-const BOUNDARY_EPSILON = 1e-6;
 
 /** Use the consonant recording's adjacent vowel for the overlap, keeping the consonant's timing. */
 function spliceComponents(consonant: Candidate, vowel: Candidate, consonantFirst: boolean): Part[] {
@@ -227,52 +474,61 @@ function joinComponents(left: Candidate, right: Candidate): Candidate | undefine
         next: right.next,
         start: continuous ? parts[0].start : vowel.start,
         end: continuous ? parts[0].end : vowel.end,
-        review: left.review === right.review ? left.review : "draft",
+        review_state: strictestReviewState([left.review_state, right.review_state]),
         tags: [...new Set([...left.tags, ...right.tags])],
         parts,
-        join: { leftFile: left.phrase.relative, rightFile: right.phrase.relative },
+        join: { leftFile: phraseWavRel(left.phrase), rightFile: phraseWavRel(right.phrase) },
     };
 }
 
 function phonemeCandidate(
     phrase: Phrase,
-    s: Syllable,
-    phones: Phone[],
+    s: SyllableSegment,
+    phones: PhoneSegment[],
     kind: "consonant" | "vowel",
+    allowUnconfirmedAuto: boolean,
 ): Candidate {
-    const start = phones[0].start;
-    const end = phones.at(-1)!.end;
-    const anchor = kind === "vowel" ? Math.max(start, Math.min(end, s.vowelAnchor)) : start;
+    const doc = phrase.document!;
+    const start = phones[0].start_sec;
+    const end = phones.at(-1)!.end_sec;
+    const anchor =
+        kind === "vowel"
+            ? s.vowel_onset_sec == null
+                ? start
+                : clampTime(s.vowel_onset_sec, start, end)
+            : start;
     const c = candidate(phrase, [s], start, end, anchor, phones.map((p) => p.label).join(""), kind);
     c.id += `:${phones.map((p) => p.id).join(":")}`;
     c.component = kind;
     if (kind === "consonant") {
         c.pitch = null;
-        const doc = phrase.document!;
-        const before = doc.phones[doc.phones.indexOf(phones[0]) - 1];
-        const after = doc.phones[doc.phones.indexOf(phones.at(-1)!) + 1];
-        const handleLength = (p: Phone | undefined, boundary: number | undefined) => {
+        const firstIndex = doc.phones.indexOf(phones[0]);
+        const lastIndex = doc.phones.indexOf(phones.at(-1)!);
+        const before = firstIndex > 0 ? doc.phones[firstIndex - 1] : undefined;
+        const after = lastIndex >= 0 ? doc.phones[lastIndex + 1] : undefined;
+        const handleLength = (p: PhoneSegment | undefined, boundary: number | undefined) => {
             if (
                 !p ||
                 p.role !== "nucleus" ||
                 !p.label.trim() ||
-                p.review === "disabled" ||
                 boundary === undefined ||
                 Math.abs(boundary) > BOUNDARY_EPSILON
             )
                 return 0;
-            const owner = doc.syllables.find((syllable) => syllable.phones.includes(p.id));
-            return owner && owner.review !== "disabled" ? p.end - p.start : 0;
+            const owner = syllableForPhone(doc, p.id);
+            return owner && usable(doc, [owner], allowUnconfirmedAuto)
+                ? p.end_sec - p.start_sec
+                : 0;
         };
         c.vowelHandles = {
-            before: handleLength(before, before && start - before.end),
-            after: handleLength(after, after && after.start - end),
+            before: handleLength(before, before ? start - before.end_sec : undefined),
+            after: handleLength(after, after ? after.start_sec - end : undefined),
         };
     }
     return c;
 }
 
-/** Search structural phones, never character offsets in a filename. No audio is decoded here. */
+/** Search structured phones/syllables/transitions. No audio is decoded here. */
 export function searchLibrary(
     files: Phrase[],
     query: string,
@@ -280,123 +536,120 @@ export function searchLibrary(
         pitch,
         combinationsOnly = false,
         left,
-    }: { pitch?: number; combinationsOnly?: boolean; left?: Candidate } = {},
+        allowUnconfirmedAuto = false,
+    }: {
+        pitch?: number;
+        combinationsOnly?: boolean;
+        left?: Candidate;
+        allowUnconfirmedAuto?: boolean;
+    } = {},
 ): Candidate[] {
     const parsed = queryParts(query);
     const sound = left ? parsed.sound.replace(/^\*/, "") : parsed.sound;
     const tags = parsed.tags;
     const firstComponent = left?.composition?.consonant ?? left;
     const results: Candidate[] = [];
-    const vowels: Array<{ phrase: Phrase; s: Syllable; ps: Phone[] }> = [];
-    const onsets: typeof vowels = [];
+    type SyllableRef = { phrase: Phrase; s: SyllableSegment; ps: PhoneSegment[] };
+    const vowels: SyllableRef[] = [];
+    const onsets: SyllableRef[] = [];
     const pitchDistance = (value: number | null | undefined) =>
         pitch === undefined ? 0 : value == null ? 128 : Math.abs(value - pitch);
+
     for (const phrase of files) {
         const doc = phrase.document;
-        if (!doc || doc.review === "disabled") continue;
+        if (!doc || !isSelectableReview(doc.review_state, allowUnconfirmedAuto)) continue;
         const syllables = doc.syllables;
         for (let i = 0; i < syllables.length; i++) {
             const s = syllables[i],
                 ps = syllablePhones(doc, s);
-            if (!ps.length || !usable(doc, [s])) continue;
+            if (!ps.length || !usable(doc, [s], allowUnconfirmedAuto)) continue;
             for (const p of ps.filter((p) => p.role === "breath" && p.label.trim())) {
                 if (sound && !["br", "breath", "呼吸", "换气", normalize(p.label)].includes(sound))
                     continue;
                 const breath = candidate(
                     phrase,
                     [s],
-                    p.start,
-                    p.end,
-                    p.start,
+                    p.start_sec,
+                    p.end_sec,
+                    p.start_sec,
                     p.label || "br",
                     "natural",
                 );
                 breath.id += `:breath:${p.id}`;
                 breath.pitch = null;
-                results.push(breath);
+                if (isSelectableReview(breath.review_state, allowUnconfirmedAuto))
+                    results.push(breath);
             }
             if (ps.some((p) => !p.label.trim())) continue;
             const v = ps.find((p) => p.role === "nucleus");
             if (v) vowels.push({ phrase, s, ps });
             if (ps.some((p) => p.role === "onset")) onsets.push({ phrase, s, ps });
-            if ((!sound || normalize(s.label) === sound) && !ps.every((p) => p.role === "breath")) {
-                const natural = candidate(
-                    phrase,
-                    [s],
-                    ps[0].start,
-                    ps.at(-1)!.end,
-                    s.vowelAnchor,
-                    s.label,
-                    "natural",
-                );
+            if (
+                (!sound || normalize(s.reading) === sound) &&
+                s.reading.trim() &&
+                !ps.every((p) => p.role === "breath")
+            ) {
+                const start = ps[0].start_sec;
+                const end = ps.at(-1)!.end_sec;
+                const anchor =
+                    s.vowel_onset_sec == null ? start : clampTime(s.vowel_onset_sec, start, end);
+                const natural = candidate(phrase, [s], start, end, anchor, s.reading, "natural");
                 if (ps.length === 1 && v) natural.component = "vowel";
                 const onset = ps.filter((p) => p.role === "onset");
                 if (v && onset.length && ps[0] === onset[0]) {
-                    natural.composition = {
-                        consonant: phonemeCandidate(phrase, s, onset, "consonant"),
-                        vowel: v.label,
-                        consonantFirst: true,
-                    };
+                    const consonant = phonemeCandidate(
+                        phrase,
+                        s,
+                        onset,
+                        "consonant",
+                        allowUnconfirmedAuto,
+                    );
+                    if (isSelectableReview(consonant.review_state, allowUnconfirmedAuto)) {
+                        natural.composition = {
+                            consonant,
+                            vowel: v.label,
+                            consonantFirst: true,
+                        };
+                    }
                 }
-                results.push(natural);
+                if (isSelectableReview(natural.review_state, allowUnconfirmedAuto))
+                    results.push(natural);
             }
             if (sound || left) {
                 for (const p of ps) {
-                    if (p.role === "breath" || (sound && normalize(p.label) !== sound)) continue;
-                    if (p === v && ps.length === 1 && (!sound || normalize(s.label) === sound))
+                    if (p.role === "breath" || p.role === "silence") continue;
+                    if (sound && normalize(p.label) !== sound) continue;
+                    if (p === v && ps.length === 1 && (!sound || normalize(s.reading) === sound))
                         continue;
                     const kind = p.role === "nucleus" ? "vowel" : "consonant";
                     if (firstComponent?.component === kind) continue;
-                    results.push(phonemeCandidate(phrase, s, [p], kind));
-                }
-            }
-            const next = syllables[i + 1];
-            const tailVowel = ps.at(-1);
-            if (next && usable(doc, [s, next]) && tailVowel?.role === "nucleus") {
-                const onset = syllablePhones(doc, next).filter((p) => p.role === "onset");
-                if (
-                    onset.length &&
-                    onset[0].start - tailVowel.end < 0.08 &&
-                    normalize(tailVowel.label + onset.map((p) => p.label).join("")) === sound
-                ) {
-                    const start = Math.max(
-                        tailVowel.start,
-                        Math.min(
-                            s.stableEnd ??
-                                tailVowel.start + (tailVowel.end - tailVowel.start) * 0.65,
-                            tailVowel.end - 0.01,
-                        ),
-                    );
-                    const transition = candidate(
-                        phrase,
-                        [s, next],
-                        start,
-                        onset.at(-1)!.end,
-                        start,
-                        sound,
-                        "transition",
-                    );
-                    transition.composition = {
-                        consonant: phonemeCandidate(phrase, next, onset, "consonant"),
-                        vowel: tailVowel.label,
-                        consonantFirst: false,
-                    };
-                    results.push(transition);
+                    const pc = phonemeCandidate(phrase, s, [p], kind, allowUnconfirmedAuto);
+                    if (isSelectableReview(pc.review_state, allowUnconfirmedAuto)) results.push(pc);
                 }
             }
             if (sound) {
-                let text = normalize(s.label);
+                let text = normalize(s.reading);
                 for (let j = i + 1; j < syllables.length && text.length < sound.length; j++) {
-                    text += normalize(syllables[j].label);
-                    if (text === sound && usable(doc, syllables.slice(i, j + 1))) {
+                    text += normalize(syllables[j].reading);
+                    if (
+                        text === sound &&
+                        usable(doc, syllables.slice(i, j + 1), allowUnconfirmedAuto)
+                    ) {
                         const tail = syllablePhones(doc, syllables[j]);
+                        if (!tail.length) continue;
+                        const start = ps[0].start_sec;
+                        const end = tail.at(-1)!.end_sec;
+                        const anchor =
+                            s.vowel_onset_sec == null
+                                ? start
+                                : clampTime(s.vowel_onset_sec, start, end);
                         results.push(
                             candidate(
                                 phrase,
                                 syllables.slice(i, j + 1),
-                                ps[0].start,
-                                tail.at(-1)!.end,
-                                s.vowelAnchor,
+                                start,
+                                end,
+                                anchor,
                                 sound,
                                 "phrase",
                             ),
@@ -405,7 +658,66 @@ export function searchLibrary(
                 }
             }
         }
+        for (const tr of doc.transitions) {
+            if (!sound || normalize(tr.reading) !== sound) continue;
+            const from = doc.syllables.find((s) => s.id === tr.from_syllable_id);
+            if (!from) continue;
+            const to = tr.to_syllable_id
+                ? doc.syllables.find((s) => s.id === tr.to_syllable_id)
+                : undefined;
+            if (tr.to_syllable_id && !to) continue;
+            if (
+                !usable(doc, to && to !== from ? [from, to] : [from], allowUnconfirmedAuto, [
+                    tr.review_state,
+                ])
+            )
+                continue;
+            const involved = (to && to !== from ? [from, to] : [from]).sort(
+                (a, b) => doc.syllables.indexOf(a) - doc.syllables.indexOf(b),
+            );
+            const transition = candidate(
+                phrase,
+                involved,
+                tr.start_sec,
+                tr.end_sec,
+                tr.boundary_sec,
+                tr.reading,
+                "transition",
+                [tr.review_state],
+            );
+            transition.id += `:transition:${tr.id}`;
+            if (to && to !== from) {
+                const tailPhone = [...from.phone_ids]
+                    .reverse()
+                    .map((id) => doc.phones.find((p) => p.id === id))
+                    .find(
+                        (p): p is PhoneSegment => !!p && p.role === "nucleus" && !!p.label.trim(),
+                    );
+                const onsetPhones = to.phone_ids
+                    .map((id) => doc.phones.find((p) => p.id === id))
+                    .filter((p): p is PhoneSegment => !!p && p.role === "onset");
+                if (tailPhone && onsetPhones.length) {
+                    const consonant = phonemeCandidate(
+                        phrase,
+                        to,
+                        onsetPhones,
+                        "consonant",
+                        allowUnconfirmedAuto,
+                    );
+                    if (isSelectableReview(consonant.review_state, allowUnconfirmedAuto)) {
+                        transition.composition = {
+                            consonant,
+                            vowel: tailPhone.label,
+                            consonantFirst: false,
+                        };
+                    }
+                }
+            }
+            if (isSelectableReview(transition.review_state, allowUnconfirmedAuto))
+                results.push(transition);
+        }
     }
+
     // Consonants retain their vowel context; prefer natural CVs, then same/similar/other vowels.
     const cv = sound.match(/^([^aeiou]+)([aeiou])$/);
     if (cv && !left) {
@@ -422,11 +734,15 @@ export function searchLibrary(
                 ) === cv[1],
         );
         // Bound synthesis work even for large libraries; acoustic ranking chooses useful targets first.
-        targets.sort((a, b) => pitchDistance(a.s.pitch) - pitchDistance(b.s.pitch));
+        targets.sort(
+            (a, b) => pitchDistance(a.s.f0_median_midi) - pitchDistance(b.s.f0_median_midi),
+        );
         for (const t of targets.slice(0, 100)) {
-            if (normalize(t.s.label) === sound) continue;
+            if (normalize(t.s.reading) === sound) continue;
             const ranked = donors
-                .filter((d) => d.s.id !== t.s.id || d.phrase.path !== t.phrase.path)
+                .filter(
+                    (d) => d.s.id !== t.s.id || phraseWavRel(d.phrase) !== phraseWavRel(t.phrase),
+                )
                 .map((d) => {
                     const v = normalize(d.ps.find((p) => p.role === "nucleus")?.label ?? "");
                     const rank =
@@ -443,37 +759,65 @@ export function searchLibrary(
                 .sort(
                     (a, b) =>
                         a.rank - b.rank ||
-                        Number(b.d.phrase.path === t.phrase.path) -
-                            Number(a.d.phrase.path === t.phrase.path),
+                        Number(phraseWavRel(b.d.phrase) === phraseWavRel(t.phrase)) -
+                            Number(phraseWavRel(a.d.phrase) === phraseWavRel(t.phrase)),
                 );
             for (const { d, rank } of ranked.slice(0, 3)) {
-                const onset = d.ps.filter((p) => p.role === "onset"),
-                    v = t.ps.find((p) => p.role === "nucleus" && normalize(p.label) === cv[2])!;
+                const targetDoc = t.phrase.document!;
+                const donorDoc = d.phrase.document!;
+                const onset = d.ps.filter((p) => p.role === "onset");
+                const v = t.ps.find((p) => p.role === "nucleus" && normalize(p.label) === cv[2])!;
                 const kind = (["same-vowel", "similar-vowel", "other-vowel"] as const)[rank - 1];
+                const targetAnchor =
+                    t.s.vowel_onset_sec == null
+                        ? v.start_sec
+                        : clampTime(t.s.vowel_onset_sec, v.start_sec, v.end_sec);
                 const c = candidate(
                     t.phrase,
                     [t.s],
-                    v.start,
-                    v.end,
-                    Math.max(v.start, Math.min(v.end, t.s.vowelAnchor)),
+                    v.start_sec,
+                    v.end_sec,
+                    targetAnchor,
                     sound,
                     kind,
                 );
-                const consonant = phonemeCandidate(d.phrase, d.s, onset, "consonant");
-                c.id += `:${d.phrase.relative}:${d.s.id}`;
-                c.donor = { file: d.phrase.relative, label: d.s.label };
+                const consonant = phonemeCandidate(
+                    d.phrase,
+                    d.s,
+                    onset,
+                    "consonant",
+                    allowUnconfirmedAuto,
+                );
+                c.id += `:${phraseWavRel(d.phrase)}:${d.s.id}`;
+                c.donor = { file: phraseWavRel(d.phrase), label: d.s.reading };
                 c.composition = {
                     consonant,
                     vowel: v.label,
                     consonantFirst: true,
                 };
-                c.tags = [...new Set([...c.tags, ...tagsFor(d.phrase.document!, [d.s])])];
+                c.review_state = strictestReviewState([
+                    targetDoc.review_state,
+                    donorDoc.review_state,
+                    t.s.review_state,
+                    d.s.review_state,
+                ]);
+                c.tags = [
+                    ...new Set([
+                        ...c.tags,
+                        ...tagsForCandidate(
+                            donorDoc,
+                            [d.s.id],
+                            d.ps[0].start_sec,
+                            d.ps.at(-1)!.end_sec,
+                        ),
+                    ]),
+                ];
                 c.parts = spliceComponents(consonant, c, true);
                 results.push(c);
             }
         }
     }
-    const tiers: Record<Candidate["kind"], number> = {
+    const tiers: Record<CandidateKind, number> = {
         natural: 0,
         transition: 0,
         phrase: 0,
@@ -488,7 +832,7 @@ export function searchLibrary(
         (a, b) =>
             tiers[a.kind] - tiers[b.kind] ||
             pitchDistance(a.pitch) - pitchDistance(b.pitch) ||
-            Number(b.review === "confirmed") - Number(a.review === "confirmed") ||
+            Number(b.review_state === "confirmed") - Number(a.review_state === "confirmed") ||
             a.id.localeCompare(b.id),
     );
     const candidates = firstComponent
@@ -504,28 +848,69 @@ export function searchLibrary(
           ? results.filter((c) => c.donor)
           : results;
     return candidates
+        .filter((c) => isSelectableReview(c.review_state, allowUnconfirmedAuto))
         .filter((c) => tags.every((t) => c.tags.some((tag) => normalize(tag) === t)))
         .slice(0, 500);
 }
 
 /** A split vowel still has one continuous editable vowel range. */
-export function vowelRange(doc: Marks, s: Syllable): [number, number] {
+export function vowelRange(doc: PhraseMarks, s: SyllableSegment): [number, number] {
     const phones = syllablePhones(doc, s);
     const vowels = phones.filter((p) => p.role === "nucleus");
     const range = vowels.length ? vowels : phones;
-    return [range[0]?.start ?? 0, range.at(-1)?.end ?? doc.duration];
+    if (!range.length) {
+        return s.end_sec > s.start_sec ? [s.start_sec, s.end_sec] : [0, doc.duration_sec];
+    }
+    return [Math.min(...range.map((p) => p.start_sec)), Math.max(...range.map((p) => p.end_sec))];
 }
 
-export function constrainSyllableTiming(doc: Marks, s: Syllable) {
-    const [start, end] = vowelRange(doc, s);
-    s.vowelAnchor = Math.max(start, Math.min(end, s.vowelAnchor));
-    if (s.stableStart !== undefined) s.stableStart = Math.max(start, Math.min(end, s.stableStart));
-    if (s.stableEnd !== undefined)
-        s.stableEnd = Math.max(s.stableStart ?? start, Math.min(end, s.stableEnd));
+export function normalizeStableRegions(
+    regions: readonly (readonly [number, number] | number[])[],
+    low: number,
+    high: number,
+): [number, number][] {
+    const cleaned = regions
+        .filter(
+            (region): region is readonly [number, number] =>
+                region.length >= 2 && Number.isFinite(region[0]) && Number.isFinite(region[1]),
+        )
+        .map(([start, end]): [number, number] => [
+            clampTime(start, low, high),
+            clampTime(end, low, high),
+        ])
+        .filter(([start, end]) => end - start > 1e-6)
+        .sort((a, b) => a[0] - b[0]);
+    const output: [number, number][] = [];
+    for (const [start, end] of cleaned) {
+        const nextStart = output.length ? Math.max(start, output[output.length - 1][1]) : start;
+        if (end - nextStart > 1e-6) output.push([nextStart, end]);
+    }
+    return output;
+}
+
+export function constrainSyllableTiming(doc: PhraseMarks, s: SyllableSegment) {
+    const phones = syllablePhones(doc, s);
+    if (phones.length) {
+        s.start_sec = Math.min(...phones.map((p) => p.start_sec));
+        s.end_sec = Math.max(...phones.map((p) => p.end_sec));
+    }
+    const [low, high] = vowelRange(doc, s);
+    if (s.vowel_onset_sec != null) {
+        if (Number.isFinite(s.vowel_onset_sec)) {
+            s.vowel_onset_sec = clampTime(s.vowel_onset_sec, low, high);
+        } else {
+            delete s.vowel_onset_sec;
+        }
+    }
+    s.stable_vowel_regions_sec = normalizeStableRegions(
+        s.stable_vowel_regions_sec ?? [],
+        low,
+        high,
+    );
 }
 
 /** Move an interval atomically so shared edges cannot change its duration. */
-export function moveInterval(doc: Marks, ids: string[], delta: number): Marks {
+export function moveInterval(doc: PhraseMarks, ids: string[], delta: number): PhraseMarks {
     const selected = new Set(ids);
     const firstIndex = doc.phones.findIndex((p) => selected.has(p.id));
     let lastIndex = -1;
@@ -540,80 +925,117 @@ export function moveInterval(doc: Marks, ids: string[], delta: number): Marks {
         last = doc.phones[lastIndex];
     const previous = doc.phones[firstIndex - 1],
         following = doc.phones[lastIndex + 1];
-    const sharedStart = previous && Math.abs(previous.end - first.start) < 1e-5;
-    const sharedEnd = following && Math.abs(following.start - last.end) < 1e-5;
-    const min = previous ? (sharedStart ? previous.start + 0.005 : previous.end) : 0;
-    const max = following ? (sharedEnd ? following.end - 0.005 : following.start) : doc.duration;
-    const offset = Math.max(min - first.start, Math.min(max - last.end, delta));
+    const sharedStart = previous && Math.abs(previous.end_sec - first.start_sec) < 1e-5;
+    const sharedEnd = following && Math.abs(following.start_sec - last.end_sec) < 1e-5;
+    const min = previous ? (sharedStart ? previous.start_sec + 0.005 : previous.end_sec) : 0;
+    const max = following
+        ? sharedEnd
+            ? following.end_sec - 0.005
+            : following.start_sec
+        : doc.duration_sec;
+    const offset = Math.max(min - first.start_sec, Math.min(max - last.end_sec, delta));
     if (Math.abs(offset) < 1e-8) return doc;
     const next = structuredClone(doc);
+    const markManual = (p: PhoneSegment) => {
+        p.provenance = "manual";
+        delete p.confidence;
+    };
     for (const p of next.phones) {
         if (selected.has(p.id)) {
-            p.start += offset;
-            p.end += offset;
-            p.review = "review";
+            p.start_sec += offset;
+            p.end_sec += offset;
+            markManual(p);
         }
     }
-    if (sharedStart) next.phones[firstIndex - 1].end = first.start + offset;
-    if (sharedEnd) next.phones[lastIndex + 1].start = last.end + offset;
+    if (sharedStart) {
+        next.phones[firstIndex - 1].end_sec = first.start_sec + offset;
+        markManual(next.phones[firstIndex - 1]);
+    }
+    if (sharedEnd) {
+        next.phones[lastIndex + 1].start_sec = last.end_sec + offset;
+        markManual(next.phones[lastIndex + 1]);
+    }
     for (const s of next.syllables) {
         const affected =
-            s.phones.some((id) => selected.has(id)) ||
-            (sharedStart && s.phones.includes(previous.id)) ||
-            (sharedEnd && s.phones.includes(following.id));
+            s.phone_ids.some((id) => selected.has(id)) ||
+            (sharedStart && s.phone_ids.includes(previous.id)) ||
+            (sharedEnd && s.phone_ids.includes(following.id));
         if (!affected) continue;
-        const all = s.phones.every((id) => selected.has(id));
+        const all = s.phone_ids.length > 0 && s.phone_ids.every((id) => selected.has(id));
         const anchorPhone = doc.phones.find(
             (p) =>
                 selected.has(p.id) &&
-                s.phones.includes(p.id) &&
-                s.vowelAnchor >= p.start &&
-                s.vowelAnchor <= p.end,
+                s.phone_ids.includes(p.id) &&
+                s.vowel_onset_sec != null &&
+                s.vowel_onset_sec >= p.start_sec &&
+                s.vowel_onset_sec <= p.end_sec,
         );
-        if (all || anchorPhone) s.vowelAnchor += offset;
+        if (all || anchorPhone) {
+            if (s.vowel_onset_sec != null) s.vowel_onset_sec += offset;
+        }
         if (all) {
-            if (s.stableStart !== undefined) s.stableStart += offset;
-            if (s.stableEnd !== undefined) s.stableEnd += offset;
+            s.stable_vowel_regions_sec = s.stable_vowel_regions_sec.map(([start, end]) => [
+                start + offset,
+                end + offset,
+            ]);
         }
         constrainSyllableTiming(next, s);
-        s.review = "review";
+        if (s.review_state !== "disabled") s.review_state = "needs_review";
+        s.provenance = "manual";
     }
-    next.source = "manual";
-    next.review = "review";
+    if (next.review_state !== "disabled") next.review_state = "needs_review";
     return next;
 }
 
 /** Shared phone boundaries move together; existing vowel timing is preserved. */
 export function moveBoundary(
-    doc: Marks,
+    doc: PhraseMarks,
     index: number,
     edge: "start" | "end",
     time: number,
-): Marks {
+): PhraseMarks {
     if (!doc.phones[index] || !Number.isFinite(time)) return doc;
-    const next = structuredClone(doc),
-        p = next.phones[index];
+    const next = structuredClone(doc);
+    const p = next.phones[index];
     const other = next.phones[index + (edge === "start" ? -1 : 1)];
-    const shared = other && Math.abs(p[edge] - other[edge === "start" ? "end" : "start"]) < 1e-5;
+    const shared =
+        other &&
+        Math.abs(
+            (edge === "start" ? p.start_sec : p.end_sec) -
+                (edge === "start" ? other.end_sec : other.start_sec),
+        ) < 1e-5;
     const min =
-        edge === "start" ? (shared ? other.start + 0.005 : (other?.end ?? 0)) : p.start + 0.005;
+        edge === "start"
+            ? shared
+                ? other.start_sec + 0.005
+                : (other?.end_sec ?? 0)
+            : p.start_sec + 0.005;
     const max =
         edge === "end"
             ? shared
-                ? other.end - 0.005
-                : (other?.start ?? doc.duration)
-            : p.end - 0.005;
-    p[edge] = Math.max(min, Math.min(max, time));
-    if (Math.abs(p[edge] - doc.phones[index][edge]) < 1e-8) return doc;
-    if (shared) other[edge === "start" ? "end" : "start"] = p[edge];
+                ? other.end_sec - 0.005
+                : (other?.start_sec ?? doc.duration_sec)
+            : p.end_sec - 0.005;
+    const value = clampTime(time, min, max);
+    if (Math.abs(value - (edge === "start" ? p.start_sec : p.end_sec)) < 1e-8) return doc;
+    if (edge === "start") p.start_sec = value;
+    else p.end_sec = value;
+    p.provenance = "manual";
+    delete p.confidence;
+    if (shared) {
+        if (edge === "start") other.end_sec = value;
+        else other.start_sec = value;
+        other.provenance = "manual";
+        delete other.confidence;
+    }
     for (const s of next.syllables) {
-        if (s.phones.includes(p.id) || (shared && s.phones.includes(other.id))) {
+        if (s.phone_ids.includes(p.id) || (shared && s.phone_ids.includes(other.id))) {
             constrainSyllableTiming(next, s);
-            s.review = "review";
+            if (s.review_state !== "disabled") s.review_state = "needs_review";
+            s.provenance = "manual";
         }
     }
-    next.source = "manual";
-    next.review = "review";
+    if (next.review_state !== "disabled") next.review_state = "needs_review";
     return next;
 }
 

@@ -23,13 +23,169 @@
       "PREVIEW_RENDER_FAILED",
       "WAIT_TIMEOUT",
       "SERIALIZATION_FAILED",
-      "EDITOR_TASK_FAILED"
+      "EDITOR_TASK_FAILED",
+      "VOICEBANK_SCHEMA_INVALID",
+      "MEDIA_HASH_MISMATCH",
+      "MARK_REFERENCE_INVALID",
+      "REVIEW_REQUIRED",
+      "INSUFFICIENT_PREROLL",
+      "NO_STABLE_REGION",
+      "PLAN_STALE",
+      "PHRASE_NOT_FOUND",
+      "CANDIDATE_NOT_FOUND",
+      "IO_ERROR"
     ],
     "title": "McpErrorCode",
     "type": "string"
   },
   "server": "HiFiShifter",
   "tools": {
+    "hfs_compare_preview": {
+      "$defs": {
+        "ComparePreviewGroup": {
+          "additionalProperties": false,
+          "properties": {
+            "group_id": {
+              "type": "string"
+            },
+            "label": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "plan_id": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "track_ids": {
+              "default": null,
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "group_id"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Render reference / existing / candidate versions against the same frozen\nsnapshot and project time origin for like-for-like listening.",
+      "properties": {
+        "end_sec": {
+          "format": "double",
+          "type": "number"
+        },
+        "existing_track_ids": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "groups": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ComparePreviewGroup"
+          },
+          "type": "array"
+        },
+        "include_audio": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "loudness_match": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "output_wav_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overwrite": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "padding_after_sec": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "padding_before_sec": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "plan_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reference_track_ids": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "sample_rate": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "start_sec": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "start_sec",
+        "end_sec"
+      ],
+      "title": "ComparePreviewRequest",
+      "type": "object"
+    },
     "hfs_edit": {
       "$defs": {
         "CandidateTakeSpec": {
@@ -212,6 +368,44 @@
           },
           "type": "object"
         },
+        "CurveAnchor": {
+          "additionalProperties": false,
+          "properties": {
+            "shape_to_next": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CurveSegmentShape"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Interpolation to the next anchor. Omission selects `smooth_step`."
+            },
+            "time_sec": {
+              "description": "Absolute project time in seconds.",
+              "format": "double",
+              "type": "number"
+            },
+            "value": {
+              "description": "Value in the parameter's unit, such as MIDI semitones for pitch.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "time_sec",
+            "value"
+          ],
+          "type": "object"
+        },
+        "CurveSegmentShape": {
+          "enum": [
+            "linear",
+            "smooth_step"
+          ],
+          "type": "string"
+        },
         "CurveTransform": {
           "oneOf": [
             {
@@ -276,6 +470,27 @@
                 "mode",
                 "from",
                 "to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Draw a compact multi-anchor contour. Segments ease smoothly by default.\nThe first and last points must match the operation's start and end times.",
+              "properties": {
+                "mode": {
+                  "const": "contour",
+                  "type": "string"
+                },
+                "points": {
+                  "items": {
+                    "$ref": "#/$defs/CurveAnchor"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "mode",
+                "points"
               ],
               "type": "object"
             },
@@ -1104,6 +1319,28 @@
                 "layout"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Apply a previously planned syllable arrangement atomically. The plan must\nstill match its library revision and the current project version.",
+              "properties": {
+                "kind": {
+                  "const": "apply_syllable_plan",
+                  "type": "string"
+                },
+                "library_revision": {
+                  "type": "string"
+                },
+                "plan_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "plan_id",
+                "library_revision"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -1374,6 +1611,112 @@
       "title": "ViewRequest",
       "type": "object"
     },
+    "hfs_export_audio": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Fixed-snapshot long audio export for P2 voicebank/arrangement delivery.",
+      "properties": {
+        "apply_pitch_edit": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "collect_media_dir": {
+          "default": null,
+          "description": "Copy all selected media into this absolute directory (for project handoff).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end_sec": {
+          "format": "double",
+          "type": "number"
+        },
+        "expected_revision": {
+          "default": null,
+          "description": "Optional expected project revision; mismatch refuses export with old snapshot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "library_id": {
+          "default": null,
+          "description": "Optional voicebank target phrases used to report the final word.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output_path": {
+          "description": "Absolute output `.wav` path for the selected-track mix.",
+          "type": "string"
+        },
+        "overwrite": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "phrase_ids": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "project_copy_path": {
+          "default": null,
+          "description": "Optional absolute `.hshp` project copy. Media referenced by the copied\nproject is collected (into collect_media_dir or a sibling media folder).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sample_rate": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "split_tracks_dir": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start_sec": {
+          "format": "double",
+          "type": "number"
+        },
+        "track_ids": {
+          "description": "Explicit track set; reference/unselected tracks are never included.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "output_path",
+        "start_sec",
+        "end_sec",
+        "track_ids"
+      ],
+      "title": "ExportAudioRequest",
+      "type": "object"
+    },
     "hfs_get_edit_capabilities": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1506,24 +1849,212 @@
       "title": "NotebookRequest",
       "type": "object"
     },
+    "hfs_plan_syllables": {
+      "$defs": {
+        "EditScope": {
+          "description": "Scoped optimistic concurrency token for real-time human-agent co-editing.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Batch only creates brand-new root tracks (plus child tracks, clips, and curves under them).\nSucceeds even if a human concurrently edits existing tracks, provided `tempo_revision` matches.",
+              "properties": {
+                "mode": {
+                  "const": "isolated_new_tracks",
+                  "type": "string"
+                },
+                "tempo_revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "tempo_revision"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Batch only mutates a single root track's subtree (tracks, clips, takes, curves, param blocks).\nSucceeds even if a human concurrently edits other root tracks, provided `track_revision` and\n`tempo_revision` both match.",
+              "properties": {
+                "mode": {
+                  "const": "root_track",
+                  "type": "string"
+                },
+                "root_track_id": {
+                  "type": "string"
+                },
+                "tempo_revision": {
+                  "type": "string"
+                },
+                "track_revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "root_track_id",
+                "track_revision",
+                "tempo_revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "SyllablePlanUnit": {
+          "additionalProperties": false,
+          "description": "One target syllable/segment in a read-only arrangement plan.",
+          "properties": {
+            "anchor_sec": {
+              "description": "Project-time vowel anchor (`A`).",
+              "format": "double",
+              "type": "number"
+            },
+            "candidate_id": {
+              "type": "string"
+            },
+            "end_sec": {
+              "description": "Project-time release end (`E`).",
+              "format": "double",
+              "type": "number"
+            },
+            "fade_sec": {
+              "default": null,
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "gain": {
+              "default": null,
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "stable_vowel_region_sec": {
+              "default": null,
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "target_pitch_midi": {
+              "default": null,
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "transition": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "unit_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "unit_id",
+            "candidate_id",
+            "anchor_sec",
+            "end_sec"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "allow_unconfirmed_auto": {
+          "default": null,
+          "description": "Trial plans allow auto_draft only when explicitly enabled (default false).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "expected_revision": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EditScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "library_id": {
+          "type": "string"
+        },
+        "library_revision": {
+          "type": "string"
+        },
+        "root_track_id": {
+          "type": "string"
+        },
+        "units": {
+          "items": {
+            "$ref": "#/$defs/SyllablePlanUnit"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "library_id",
+        "library_revision",
+        "root_track_id",
+        "units"
+      ],
+      "title": "PlanSyllablesRequest",
+      "type": "object"
+    },
     "hfs_query": {
       "$defs": {
         "QueryKind": {
-          "enum": [
-            "timeline",
-            "tracks",
-            "clips",
-            "curve",
-            "static",
-            "param_blocks",
-            "settings",
-            "playback",
-            "history",
-            "render",
-            "notebook",
-            "ledger"
-          ],
-          "type": "string"
+          "oneOf": [
+            {
+              "enum": [
+                "timeline",
+                "tracks",
+                "clips",
+                "curve",
+                "static",
+                "param_blocks",
+                "settings",
+                "playback",
+                "history",
+                "render",
+                "notebook",
+                "ledger"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "phrases",
+              "description": "Voicebank phrase/pitch inspection for P1 agent workflows.",
+              "type": "string"
+            }
+          ]
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1546,6 +2077,13 @@
         "kind": {
           "$ref": "#/$defs/QueryKind"
         },
+        "library_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "limit": {
           "format": "uint",
           "minimum": 0,
@@ -1563,6 +2101,46 @@
           ]
         },
         "param": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phrase_ids": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "project_end_sec": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "project_start_sec": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "reference_track_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root_track_id": {
+          "default": null,
           "type": [
             "string",
             "null"
@@ -1606,9 +2184,17 @@
           "format": "double",
           "type": "number"
         },
+        "include_audio": {
+          "default": null,
+          "description": "Include the preview as MCP `audio/wav` content. Inline audio is capped at 2.5 MB.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "output_wav_path": {
           "default": null,
-          "description": "Optional absolute `.wav` path to write the rendered preview for multimodal audio listening.",
+          "description": "Optional absolute `.wav` path to save a copy of the rendered preview.",
           "type": [
             "string",
             "null"
@@ -1779,6 +2365,694 @@
       "title": "TransportRequest",
       "type": "object"
     },
+    "hfs_voicebank_open": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Open and validate a v1 voicebank manifest (`voicebank.json`).",
+      "properties": {
+        "manifest_path": {
+          "type": "string"
+        },
+        "validate_only": {
+          "default": null,
+          "description": "Validate only; do not retain the loaded library in the session registry.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "manifest_path"
+      ],
+      "title": "VoicebankOpenRequest",
+      "type": "object"
+    },
+    "hfs_voicebank_query": {
+      "$defs": {
+        "VoicebankQueryKind": {
+          "enum": [
+            "phrase",
+            "syllable",
+            "vowel",
+            "onset",
+            "transition",
+            "cross_syllable_vc",
+            "intra_syllable_vc",
+            "vv"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Search loaded v1 voicebank phrases/syllables/transitions by pronunciation,\ncontext, pitch range, duration, tags and review state.",
+      "properties": {
+        "allow_unconfirmed_auto": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "duration_max_sec": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "duration_min_sec": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoicebankQueryKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "library_id": {
+          "type": "string"
+        },
+        "limit": {
+          "default": null,
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "next": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "offset": {
+          "default": null,
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "phrase_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pitch_max_midi": {
+          "default": null,
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pitch_min_midi": {
+          "default": null,
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "previous": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reading": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "target_duration_sec": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "target_pitch_midi": {
+          "default": null,
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "vowel": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "library_id"
+      ],
+      "title": "VoicebankQueryRequest",
+      "type": "object"
+    },
+    "hfs_voicebank_review": {
+      "$defs": {
+        "MarkProvenance": {
+          "enum": [
+            "auto",
+            "manual"
+          ],
+          "type": "string"
+        },
+        "PhoneRole": {
+          "enum": [
+            "onset",
+            "nucleus",
+            "coda",
+            "silence",
+            "breath"
+          ],
+          "type": "string"
+        },
+        "PhoneSegment": {
+          "additionalProperties": false,
+          "properties": {
+            "confidence": {
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "end_sec": {
+              "format": "double",
+              "type": "number"
+            },
+            "id": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "provenance": {
+              "$ref": "#/$defs/MarkProvenance",
+              "default": "auto"
+            },
+            "role": {
+              "$ref": "#/$defs/PhoneRole"
+            },
+            "start_sec": {
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "start_sec",
+            "end_sec",
+            "role"
+          ],
+          "type": "object"
+        },
+        "ReviewState": {
+          "enum": [
+            "auto_draft",
+            "needs_review",
+            "confirmed",
+            "disabled"
+          ],
+          "type": "string"
+        },
+        "ScopedTag": {
+          "additionalProperties": false,
+          "properties": {
+            "provenance": {
+              "$ref": "#/$defs/MarkProvenance",
+              "default": "auto"
+            },
+            "scope": {
+              "$ref": "#/$defs/TagScope"
+            },
+            "tag": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tag",
+            "scope"
+          ],
+          "type": "object"
+        },
+        "SyllableSegment": {
+          "additionalProperties": false,
+          "properties": {
+            "end_sec": {
+              "format": "double",
+              "type": "number"
+            },
+            "f0_median_midi": {
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "phone_ids": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "provenance": {
+              "$ref": "#/$defs/MarkProvenance",
+              "default": "auto"
+            },
+            "reading": {
+              "type": "string"
+            },
+            "review_state": {
+              "$ref": "#/$defs/ReviewState",
+              "default": "auto_draft"
+            },
+            "stable_vowel_regions_sec": {
+              "description": "Safe time-stretch sub-spans inside the vowel nucleus (`[start_sec, end_sec]`).",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "start_sec": {
+              "format": "double",
+              "type": "number"
+            },
+            "vowel_onset_sec": {
+              "description": "Vowel anchor (`A`) used for beat alignment and vowel-first crossfades.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "reading",
+            "start_sec",
+            "end_sec"
+          ],
+          "type": "object"
+        },
+        "TagScope": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "phrase",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "syllable",
+                  "type": "string"
+                },
+                "syllable_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "syllable_id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "end_sec": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "span",
+                  "type": "string"
+                },
+                "start_sec": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "start_sec",
+                "end_sec"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "TransitionKind": {
+          "oneOf": [
+            {
+              "const": "cross_syllable_vc",
+              "description": "Natural cross-syllable VC transition (e.g. `a -> t` inside `ka ta`).",
+              "type": "string"
+            },
+            {
+              "const": "intra_syllable_vc",
+              "description": "Intra-syllable vowel-to-coda transition (e.g. `a -> n` inside `kan`).",
+              "type": "string"
+            },
+            {
+              "const": "vv",
+              "description": "Vowel-to-vowel continuous transition (e.g. `a -> i`).",
+              "type": "string"
+            }
+          ]
+        },
+        "TransitionSegment": {
+          "additionalProperties": false,
+          "properties": {
+            "boundary_sec": {
+              "description": "Acoustic handoff anchor (e.g. consonant closure / onset start).",
+              "format": "double",
+              "type": "number"
+            },
+            "end_sec": {
+              "format": "double",
+              "type": "number"
+            },
+            "from_syllable_id": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/TransitionKind"
+            },
+            "provenance": {
+              "$ref": "#/$defs/MarkProvenance",
+              "default": "auto"
+            },
+            "reading": {
+              "description": "Searchable transition token such as `\"at\"` (from `ka` -> `ta`).",
+              "type": "string"
+            },
+            "review_state": {
+              "$ref": "#/$defs/ReviewState",
+              "default": "auto_draft"
+            },
+            "start_sec": {
+              "format": "double",
+              "type": "number"
+            },
+            "to_syllable_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "reading",
+            "kind",
+            "from_syllable_id",
+            "start_sec",
+            "boundary_sec",
+            "end_sec"
+          ],
+          "type": "object"
+        },
+        "VoicebankAuditRequest": {
+          "additionalProperties": false,
+          "properties": {
+            "change": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "heard_issue": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "method": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "object_id": {
+              "type": "string"
+            },
+            "remaining_doubt": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "result": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source_version": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "time_window_sec": {
+              "default": null,
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "object_id"
+          ],
+          "type": "object"
+        },
+        "VoicebankReviewPatch": {
+          "additionalProperties": false,
+          "properties": {
+            "language": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "lyric": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "phones": {
+              "default": null,
+              "items": {
+                "$ref": "#/$defs/PhoneSegment"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "review_state": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReviewState"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "syllables": {
+              "default": null,
+              "items": {
+                "$ref": "#/$defs/SyllableSegment"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "tags": {
+              "default": null,
+              "items": {
+                "$ref": "#/$defs/ScopedTag"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "transitions": {
+              "default": null,
+              "items": {
+                "$ref": "#/$defs/TransitionSegment"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Read the review queue or atomically publish a phrase mark review patch.",
+      "properties": {
+        "audit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoicebankAuditRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "expected_library_revision": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "library_id": {
+          "type": "string"
+        },
+        "limit": {
+          "default": null,
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "default": null,
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "patch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoicebankReviewPatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "pending_only": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "phrase_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "default": null
+        }
+      },
+      "required": [
+        "library_id"
+      ],
+      "title": "VoicebankReviewRequest",
+      "type": "object"
+    },
     "hfs_wait_ready": {
       "$defs": {
         "WaitTarget": {
@@ -1801,6 +3075,53 @@
           },
           "type": [
             "array",
+            "null"
+          ]
+        },
+        "library_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phrase_ids": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "project_end_sec": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "project_start_sec": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "reference_track_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root_track_id": {
+          "default": null,
+          "type": [
+            "string",
             "null"
           ]
         },

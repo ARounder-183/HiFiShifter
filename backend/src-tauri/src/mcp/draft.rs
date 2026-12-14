@@ -3,7 +3,7 @@ use hifishifter_kernel::{
     editor::{params, ParamHost},
     state::*,
 };
-use hifishifter_mcp::{CurveTransform, Operation};
+use hifishifter_mcp::{CurveAnchor, CurveSegmentShape, CurveTransform, Operation};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::Path, sync::Mutex};
 
@@ -11,16 +11,26 @@ use std::{collections::HashMap, path::Path, sync::Mutex};
 pub(super) struct Failure {
     pub code: &'static str,
     pub message: String,
+    pub details: Option<serde_json::Value>,
 }
 impl Failure {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
+            details: None,
         }
     }
+    pub fn with_details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(details);
+        self
+    }
     pub fn value(&self) -> Value {
-        json!({"ok":false,"code":self.code,"message":self.message})
+        let mut value = json!({"ok":false,"code":self.code,"message":self.message});
+        if let Some(details) = &self.details {
+            value["details"] = details.clone();
+        }
+        value
     }
 }
 type Result<T> = std::result::Result<T, Failure>;
@@ -417,7 +427,7 @@ pub(super) fn apply(
                             length_sec: Some(length),
                             source_start_sec: Some(source),
                             playback_rate: Some(rate),
-                            gain,
+                            take_gain: gain,
                             loop_enabled: Some(false),
                             ..Default::default()
                         },
@@ -488,7 +498,7 @@ pub(super) fn apply(
                         length_sec: patch.length_sec,
                         source_start_sec: patch.source_start_sec,
                         playback_rate: patch.playback_rate,
-                        gain: patch.gain,
+                        take_gain: patch.gain,
                         item_gain: patch.item_gain,
                         muted: patch.muted,
                         reversed: patch.reversed,
@@ -827,6 +837,11 @@ pub(super) fn apply(
                 entry.param_block_edits = next;
                 entry.param_block_view = None;
             }
+            Operation::ApplySyllablePlan { .. } => {
+                return Err(invalid(
+                    "apply_syllable_plan must be expanded by the App MCP adapter before execution",
+                ));
+            }
         }
     }
     let result = draft
@@ -924,6 +939,33 @@ fn transform_curve(
             return Err(invalid("window_frames must be in 1..=201"));
         }
     }
+    if let CurveTransform::Contour { points } = transform {
+        if !(2..=256).contains(&points.len()) {
+            return Err(invalid("contour points must contain 2..=256 anchors"));
+        }
+        let frame_sec = fp / 1000.0;
+        if (points[0].time_sec - start).abs() > frame_sec
+            || (points[points.len() - 1].time_sec - end).abs() > frame_sec
+        {
+            return Err(invalid(
+                "contour endpoints must match start_sec and end_sec",
+            ));
+        }
+        let mut previous = start - frame_sec;
+        for point in points {
+            finite(point.time_sec, start, end, "contour time_sec")?;
+            if point.time_sec <= previous {
+                return Err(invalid("contour points must be strictly time-ordered"));
+            }
+            finite(
+                point.value as f64,
+                -1_000_000.0,
+                1_000_000.0,
+                "contour value",
+            )?;
+            previous = point.time_sec;
+        }
+    }
 
     let source_edit = values.clone();
     for i in 0..values.len() {
@@ -939,6 +981,10 @@ fn transform_curve(
             CurveTransform::HermiteTransition { from, to } => {
                 let smooth_t = t_norm * t_norm * (3.0 - 2.0 * t_norm);
                 from + (to - from) * smooth_t
+            }
+            CurveTransform::Contour { points } => {
+                let at_sec = (first + i as u32) as f64 * (fp / 1000.0);
+                contour_value(points, at_sec)
             }
             CurveTransform::Shift { amount } => values[i] + amount,
             CurveTransform::ShiftToNote { target_midi } => {
@@ -1021,6 +1067,20 @@ fn transform_curve(
         Some(present),
         Some(false),
     ))
+}
+
+fn contour_value(points: &[CurveAnchor], time_sec: f64) -> f32 {
+    let Some(segment) = points.windows(2).find(|pair| time_sec <= pair[1].time_sec) else {
+        return points.last().map_or(0.0, |point| point.value);
+    };
+    let left = &segment[0];
+    let right = &segment[1];
+    let t = ((time_sec - left.time_sec) / (right.time_sec - left.time_sec)).clamp(0.0, 1.0) as f32;
+    let shaped_t = match left.shape_to_next.unwrap_or(CurveSegmentShape::SmoothStep) {
+        CurveSegmentShape::Linear => t,
+        CurveSegmentShape::SmoothStep => t * t * (3.0 - 2.0 * t),
+    };
+    left.value + (right.value - left.value) * shaped_t
 }
 
 #[cfg(test)]

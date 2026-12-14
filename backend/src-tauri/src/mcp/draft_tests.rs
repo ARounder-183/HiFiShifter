@@ -315,3 +315,73 @@ fn imports_top_k_candidate_takes_and_applies_musical_curve_transforms() {
     assert!(vol[100] >= 0.35 && vol[100] <= 0.5);
     assert!(vol[159] >= 0.90 && vol[159] <= 1.05);
 }
+
+#[test]
+fn contour_transform_draws_smooth_and_linear_curve_segments() {
+    let mut tl = project();
+    tl.project_sec = 1.0;
+    let track = tl.tracks[0].id.clone();
+    let operations: Vec<Operation> = serde_json::from_value(json!([
+        {
+            "kind": "transform_curve",
+            "track_id": track,
+            "param": "volume",
+            "start_sec": 0.5,
+            "end_sec": 0.8,
+            "transform": {
+                "mode": "contour",
+                "points": [
+                    { "time_sec": 0.5, "value": 0.2 },
+                    { "time_sec": 0.65, "value": 0.8, "shape_to_next": "linear" },
+                    { "time_sec": 0.8, "value": 0.4 }
+                ]
+            }
+        },
+        {
+            "kind": "set_static",
+            "track_id": track,
+            "param": "breath_enabled",
+            "value": 1.0
+        },
+        {
+            "kind": "transform_curve",
+            "track_id": track,
+            "param": "breath_gain",
+            "start_sec": 0.5,
+            "end_sec": 0.8,
+            "transform": {
+                "mode": "contour",
+                "points": [
+                    { "time_sec": 0.5, "value": 0.1 },
+                    { "time_sec": 0.65, "value": 0.8 },
+                    { "time_sec": 0.8, "value": 0.2 }
+                ]
+            }
+        },
+        {
+            "kind": "transform_curve",
+            "track_id": track,
+            "param": "hifigan_tension",
+            "start_sec": 0.5,
+            "end_sec": 0.8,
+            "transform": {
+                "mode": "contour",
+                "points": [
+                    { "time_sec": 0.5, "value": -20.0 },
+                    { "time_sec": 0.65, "value": 30.0 },
+                    { "time_sec": 0.8, "value": 0.0 }
+                ]
+            }
+        }
+    ]))
+    .unwrap();
+
+    let (updated, _) = apply(tl, &operations, true).unwrap();
+    let volume = &updated.params_by_root_track[&track].extra_curves["volume"];
+    assert!((volume[115] - 0.5).abs() < 0.02);
+    assert!((volume[130] - 0.8).abs() < 0.02);
+    assert!((volume[145] - 0.6).abs() < 0.02);
+    let params = &updated.params_by_root_track[&track];
+    assert!((params.extra_curves["breath_gain"][130] - 0.8).abs() < 0.02);
+    assert!((params.extra_curves["hifigan_tension"][130] - 30.0).abs() < 0.02);
+}

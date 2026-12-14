@@ -32,13 +32,15 @@ import {
     QUICK_SEARCH_POPUP_HEIGHT,
     QUICK_SEARCH_POPUP_WIDTH,
 } from "./quickSearchPosition";
-import { AppBusy, AppEmptyState, AppIconButton, AppSelect } from "../../ui";
+import { AppButton, AppBusy, AppEmptyState, AppIconButton, AppSelect } from "../../ui";
 import { AppForm, AppSwitchRow } from "../../ui/Field";
 import { useShortcutSuppression } from "../../ui/shortcutScope";
 
 interface QuickSearchPopupProps {
     open: boolean;
     onClose: () => void;
+    modeSwitchLabel?: string;
+    onSwitchMode?: () => void;
 }
 
 /**
@@ -47,7 +49,12 @@ interface QuickSearchPopupProps {
  * - 搜索当前文件管理选中文件夹下的音频/视频媒体文件
  * - ↑/↓ 切换候选项，空格预览，回车放置到当前轨道+playhead位置
  */
-export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClose }) => {
+export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({
+    open,
+    onClose,
+    modeSwitchLabel,
+    onSwitchMode,
+}) => {
     const dispatch = useAppDispatch();
     const { t, tVars } = useI18n();
 
@@ -436,6 +443,8 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
             />
             <div
                 ref={popupRef}
+                role="dialog"
+                aria-label={t("vb_normal_search")}
                 className="fixed z-99999 flex flex-col"
                 style={{
                     left: position.x,
@@ -448,7 +457,7 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
                      * `--qt-safe-top` 不存在、取 0px，行为与引入这行之前完全相同。
                      */
                     top: `max(${position.y}px, var(--qt-safe-top, 0px))`,
-                    width: QUICK_SEARCH_POPUP_WIDTH,
+                    width: `min(${QUICK_SEARCH_POPUP_WIDTH}px, 100vw)`,
                     // 高度同理：不能超出"可视高度减去上下安全区"。
                     maxHeight: `min(${QUICK_SEARCH_POPUP_HEIGHT}px, calc(100dvh - var(--qt-safe-top, 0px) - var(--qt-safe-bottom, 0px)))`,
                     background: "var(--qt-panel)",
@@ -459,7 +468,7 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
                 }}
             >
                 {/* 搜索输入框 */}
-                <div className="flex items-center gap-1.5 px-2 py-1.5 border-b border-qt-border">
+                <div className="flex items-center gap-2 px-2.5 py-2 border-b border-qt-border">
                     <MagnifyingGlassIcon
                         width="14"
                         height="14"
@@ -473,7 +482,7 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
                         onKeyDown={handleKeyDown}
                         placeholder={noFolder ? t("qs_no_folder") : t("qs_placeholder")}
                         disabled={noFolder}
-                        className="flex-1 bg-transparent border-none outline-hidden text-qt-text text-qt-xs placeholder:text-qt-text-muted"
+                        className="min-w-0 flex-1 bg-transparent border-none outline-hidden text-qt-text text-qt-sm placeholder:text-qt-text-muted"
                         autoComplete="off"
                         spellCheck={false}
                         // 输入 + 下拉候选 = 组合框：placeholder 不能当无障碍名称
@@ -498,15 +507,15 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
                         style={{
                             fontFamily: "monospace",
                             fontSize: "var(--qt-fs-micro)",
-                            width: 20,
-                            height: 20,
+                            width: 24,
+                            height: 24,
                             flexShrink: 0,
                         }}
                         icon=".*"
                     />
                     {/* 拼音匹配开关（与两侧的正则 / 仅媒体同为「点击 = 开/关」） */}
                     <SearchTranslitToggle
-                        size={20}
+                        size={24}
                         settings={searchSettings}
                         onChange={(patch) => {
                             dispatch(setSearchSettings(patch));
@@ -547,7 +556,7 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
                             setSortDescending((v) => !v);
                             focusSearchInput();
                         }}
-                        style={{ width: 20, height: 20, flexShrink: 0 }}
+                        style={{ width: 24, height: 24, flexShrink: 0 }}
                         icon={sortDescending ? <ChevronDownIcon /> : <ChevronUpIcon />}
                     />
                     {loading && <AppBusy className="shrink-0" />}
@@ -561,7 +570,6 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
                     role="listbox"
                     aria-labelledby={inputId}
                     className="hs-scroll-gutter flex-1 overflow-y-auto min-h-0"
-                    style={{ maxHeight: 340 }}
                 >
                     {noFolder ? (
                         <AppEmptyState>{t("qs_no_folder_hint")}</AppEmptyState>
@@ -585,7 +593,7 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
                                     role="option"
                                     aria-selected={index === boundedSelectedIndex}
                                     className={[
-                                        "flex items-center gap-1.5 px-2 py-[4px] cursor-pointer text-qt-xs",
+                                        "flex items-center gap-2 px-2.5 py-1.5 cursor-pointer text-qt-sm",
                                         index === boundedSelectedIndex
                                             ? "bg-[color-mix(in_oklab,var(--qt-highlight)_25%,transparent)]"
                                             : "hover:bg-[color-mix(in_oklab,var(--qt-highlight)_10%,transparent)]",
@@ -634,7 +642,7 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
                     快捷键提示此前放在这里，已移除 —— 它是常驻的噪音：用户已经打开
                     了这个弹窗，方向键/回车的行为在第一次使用时就会建立，不需要每次
                     都读一遍；而且它把底栏撑得很宽，把开关挤到左边。 */}
-                <div className="px-2 py-1 border-t border-qt-border flex items-center gap-2">
+                <div className="px-2 py-1 border-t border-qt-border flex flex-wrap items-center gap-2">
                     <AppForm booleanRow="leading">
                         <AppSwitchRow
                             control="checkbox"
@@ -647,6 +655,18 @@ export const QuickSearchPopup: React.FC<QuickSearchPopupProps> = ({ open, onClos
                             }}
                         />
                     </AppForm>
+                    {modeSwitchLabel && onSwitchMode && (
+                        <AppButton
+                            size="sm"
+                            className="ml-auto shrink-0"
+                            onClick={() => {
+                                stopPreview();
+                                onSwitchMode();
+                            }}
+                        >
+                            {modeSwitchLabel}
+                        </AppButton>
+                    )}
                 </div>
             </div>
         </>

@@ -3,10 +3,12 @@
 
 mod draft;
 mod editor;
+mod export;
 mod host;
 mod notebook;
 mod preview;
 mod scope;
+mod voicebank;
 
 use hifishifter_mcp::{
     discovery::{self, InstanceRecord},
@@ -47,6 +49,7 @@ pub(crate) struct McpControl {
     pub(super) next_audit_seq: AtomicU64,
     pub(super) view_revision: Mutex<Option<String>>,
     view_requests: Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<Value>>>,
+    pub(in crate::mcp) voicebank: Mutex<voicebank::VoicebankRegistry>,
 }
 
 impl Default for McpControl {
@@ -59,6 +62,7 @@ impl Default for McpControl {
             next_audit_seq: AtomicU64::new(0),
             view_revision: Mutex::new(None),
             view_requests: Mutex::new(Default::default()),
+            voicebank: Mutex::new(Default::default()),
         }
     }
 }

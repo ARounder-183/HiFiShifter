@@ -61,7 +61,7 @@ try {
 $backendDir = Join-Path $root "backend"
 $null = Clear-StaleCmakeCaches -TargetDir (Get-NativeCargoTargetDir -BackendDir $backendDir)
 Push-Location $backendDir
-try { cargo test -p hifishifter-clap --test clap_layout --locked -- --nocapture }
+try { cargo test -p hifishifter-clap --test clap_layout --locked --offline --jobs 1 -- --nocapture }
 finally { Pop-Location }
 if ($LASTEXITCODE) { throw "CLAP ABI layout oracle failed" }
 Write-Host "OK   abi: CLAP 1.1.9 layout matches the pinned SDK"

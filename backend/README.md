@@ -16,7 +16,7 @@
 | `hifishifter-capture/` | `hifishifter-capture` | 实时效果器捕获录音、侧车持久化与循环段（Loop Pass）合成投影。 |
 | `hifishifter-host-link/` | `hifishifter-host-link` | 无锁双文件原子工作区交接协议（`manifest.hfslink` + `edits.hfsedit` + 采样级 BLAKE3 去重浮点 WAV）。 |
 | `hifishifter-clipboard/` | `hifishifter-clipboard` | REAPER、VocalShifter 与 MIDI 系统剪贴板双向编解码。 |
-| `hifishifter-mcp/` | `hifishifter-mcp` | 基于 `rmcp` 的本机 Streamable HTTP + `stdio` 桥接 MCP 协议层、多实例发现注册表、统一句段音源标记契约 `voicebank` 与强类型工具 Schema。 |
+| `hifishifter-mcp/` | `hifishifter-mcp` | 基于 `rmcp` 的本机 Streamable HTTP + `stdio` 桥接 MCP 协议层、多实例发现注册表与强类型工具 Schema。 |
 
 > 另：`backend/hfs-gui/` 为独立于本 Workspace 的 Unix 插件独立渲染进程包，`cargo fmt` 时需单独包含其 `Cargo.toml`。
 

@@ -142,6 +142,7 @@ function computeAutoCrossfadeCore(
     affectedSides: Record<string, CrossfadeAffectedClip> | undefined,
     editSides: Record<string, CrossfadeAffectedClip> | undefined,
     mode: "full" | "clear-only",
+    includeUnchanged: boolean,
 ): AutoFadeUpdate[] {
     const clipById = new Map(clips.map((c) => [c.id, c] as const));
     const movedSet = new Set(movedIds);
@@ -272,6 +273,7 @@ function computeAutoCrossfadeCore(
             : currentAutoOut;
 
         if (
+            includeUnchanged ||
             Math.abs(nextAutoIn - currentAutoIn) > 0.001 ||
             Math.abs(nextAutoOut - currentAutoOut) > 0.001
         ) {
@@ -425,7 +427,65 @@ export function computeAutoCrossfadeUpdates(
         affectedSides,
         editSides,
         "full",
+        false,
     );
+}
+
+/**
+ * 计算"随几何提交一起写入"的自动交叉淡化目标值。
+ *
+ * 【为什么与预览用的严格差分不同】拖拽预览已经把本地 auto fade 改成了目标值；
+ * 如果提交时仍拿"本地当前值"做差分，结果永远是空数组，后端的旧 auto fade 就
+ * 永远不会更新。这里对开启自动交叉淡化的路径返回**所有受影响 clip 的最终值**
+ * （未受影响的侧沿用当前值），让调用方把它并进几何的同一批 bulk 更新里。
+ * 关闭开关时只返回需要清 0 的脱离侧，语义与 `computeDetachedAutoCrossfadeClears`
+ * 一致。
+ */
+export function computeAutoCrossfadeCommitUpdates(
+    session: SessionState,
+    movedIds: string[],
+    affectedSides: Record<string, CrossfadeAffectedClip> | undefined,
+    editSides: Record<string, CrossfadeAffectedClip> | undefined,
+    enabled: boolean,
+): AutoFadeUpdate[] {
+    return computeAutoCrossfadeCore(
+        sessionClipsToLike(session),
+        movedIds,
+        affectedSides,
+        editSides,
+        enabled ? "full" : "clear-only",
+        enabled,
+    );
+}
+
+/**
+ * 把自动淡化更新合并进同一批几何更新（每个 clip 一条），避免松手后出现
+ * "先落几何+旧淡化，再单独落新淡化" 的中间态：那会让前后两个 clip 的淡化
+ * 在松手瞬间闪回旧值再跳回新值。
+ */
+export function mergeAutoFadeUpdatesIntoClipUpdates<
+    T extends { clipId: string; autoFadeInSec?: number; autoFadeOutSec?: number },
+>(updates: readonly T[], autoUpdates: readonly AutoFadeUpdate[]): T[] {
+    const merged: T[] = updates.map((update) => ({ ...update }));
+    const byId = new Map(merged.map((update) => [update.clipId, update] as const));
+    for (const auto of autoUpdates) {
+        const existing = byId.get(auto.clipId);
+        if (existing) {
+            existing.autoFadeInSec = auto.autoFadeInSec;
+            existing.autoFadeOutSec = auto.autoFadeOutSec;
+            continue;
+        }
+        // 未在几何更新里的邻居 clip：只写自动淡化字段。两份字段都带上，
+        // 避免只写一侧时另一侧沿用后端可能已经陈旧的 auto 值。
+        const entry = {
+            clipId: auto.clipId,
+            autoFadeInSec: auto.autoFadeInSec,
+            autoFadeOutSec: auto.autoFadeOutSec,
+        } as T;
+        byId.set(auto.clipId, entry);
+        merged.push(entry);
+    }
+    return merged;
 }
 
 /**
@@ -486,6 +546,7 @@ export function computeDetachedAutoCrossfadeClears(
         affectedSides,
         editSides,
         "clear-only",
+        false,
     );
 }
 
@@ -554,5 +615,5 @@ export function computeAutoCrossfadeFromPayload(
             autoFadeInSec: Number(c.auto_fade_in_sec ?? 0),
             autoFadeOutSec: Number(c.auto_fade_out_sec ?? 0),
         }));
-    return computeAutoCrossfadeCore(clips, movedIds, undefined, undefined, "full");
+    return computeAutoCrossfadeCore(clips, movedIds, undefined, undefined, "full", false);
 }

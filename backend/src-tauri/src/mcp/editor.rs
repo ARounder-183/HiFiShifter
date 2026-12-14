@@ -6,8 +6,9 @@
 
 use super::{
     draft::{self, Draft, Failure},
+    export,
     host::{McpRuntimeHost, TauriRuntimeHost},
-    notebook, preview, scope, AuditEntry, McpControl,
+    notebook, preview, scope, voicebank, AuditEntry, McpControl,
 };
 use crate::state::AppState;
 use hifishifter_kernel::{
@@ -17,7 +18,7 @@ use hifishifter_kernel::{
 use hifishifter_mcp::*;
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::Write,
     path::Path,
     sync::atomic::Ordering,
@@ -35,7 +36,7 @@ fn settings(state: &AppState) -> Value {
     })
 }
 
-fn stamp(state: &AppState, tl: &TimelineState, instance: &str) -> String {
+pub(super) fn stamp(state: &AppState, tl: &TimelineState, instance: &str) -> String {
     let project = settings(state);
     let config = blake3::hash(project.to_string().as_bytes());
     format!(
@@ -113,7 +114,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                 "view_sync_pending": seen.as_ref() != Some(&revision),
                 "settings": settings(state),
                 "frame_period_ms": 5.0,
-                "algorithm_status": crate::commands::get_onnx_status(),
+                "algorithm_status": crate::commands::onnx_status_commands::get_onnx_status(),
                 "discovery_dir": super::discovery_dir().map(|p| p.to_string_lossy().into_owned()),
                 "next_actions": [
                     "hfs_get_edit_capabilities",
@@ -193,8 +194,8 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     "compose_enabled": { "scope": "root_track_effective" }
                 },
                 "algorithm_status": {
-                    "hifigan": crate::commands::get_onnx_status(),
-                    "vslib": crate::commands::get_vslib_status()
+                    "hifigan": crate::commands::onnx_status_commands::get_onnx_status(),
+                    "vslib": crate::commands::onnx_status_commands::get_vslib_status()
                 },
                 "time_unit": "project_seconds",
                 "curve_frame_period_ms": tl.frame_period_ms(),
@@ -323,6 +324,229 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     json!({
                         "total_retained": audit.len(),
                         "entries": items,
+                    })
+                }
+                QueryKind::Phrases => {
+                    let library_id = q.library_id.as_ref().ok_or_else(|| {
+                        Failure::new(
+                            McpErrorCode::InvalidArgument.as_str(),
+                            "library_id required for kind=phrases",
+                        )
+                    })?;
+                    let (handle, library) = voicebank::library_for_query(host, library_id)?;
+                    let phrase_ids: Vec<String> = match &q.phrase_ids {
+                        Some(ids) => ids.clone(),
+                        None => library
+                            .manifest
+                            .phrases
+                            .iter()
+                            .map(|entry| entry.phrase_id.clone())
+                            .collect(),
+                    };
+                    let window = match (q.project_start_sec, q.project_end_sec) {
+                        (Some(start), Some(end)) if end > start => Some((start, end)),
+                        (Some(_), Some(_)) => {
+                            return Err(Failure::new(
+                                McpErrorCode::InvalidArgument.as_str(),
+                                "project_end_sec must exceed project_start_sec",
+                            ));
+                        }
+                        (Some(start), None) => Some((start, f64::INFINITY)),
+                        (None, Some(end)) => Some((f64::NEG_INFINITY, end)),
+                        (None, None) => None,
+                    };
+                    let library_root = handle
+                        .manifest_path
+                        .parent()
+                        .map(|root| root.to_path_buf())
+                        .unwrap_or_default();
+                    let gui_sync_pending = control
+                        .view_revision
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        != Some(&revision);
+                    let mut phrases = Vec::new();
+                    for phrase_id in phrase_ids {
+                        let Some(loaded) = library.phrase(&phrase_id) else {
+                            phrases.push(json!({
+                                "phrase_id": phrase_id,
+                                "error": { "code": "PHRASE_NOT_FOUND", "message": "phrase not found" }
+                            }));
+                            continue;
+                        };
+                        let wav_abs = library_root.join(&loaded.entry.wav_rel_path);
+                        let matching_clips: Vec<_> = snapshot
+                            .clips
+                            .iter()
+                            .filter(|clip| {
+                                clip.source_path.as_deref().is_some_and(|path| {
+                                    std::path::Path::new(path).canonicalize().ok().is_some_and(
+                                        |resolved| {
+                                            resolved
+                                                == wav_abs
+                                                    .canonicalize()
+                                                    .unwrap_or_else(|_| wav_abs.clone())
+                                        },
+                                    )
+                                })
+                            })
+                            .filter(|clip| {
+                                window.is_none_or(|(start, end)| {
+                                    clip.start_sec < end && clip.start_sec + clip.length_sec > start
+                                })
+                            })
+                            .collect();
+                        let instances: Vec<Value> = matching_clips
+                            .iter()
+                            .map(|clip| {
+                                let root_track = snapshot
+                                    .resolve_root_track_id(&clip.track_id)
+                                    .unwrap_or_else(|| clip.track_id.clone());
+                                let rate = clip.playback_rate as f64;
+                                let syllables: Vec<Value> = loaded
+                                    .marks
+                                    .syllables
+                                    .iter()
+                                    .map(|syllable| {
+                                        let source_vowel_onset = syllable
+                                            .vowel_onset_sec
+                                            .unwrap_or(syllable.start_sec);
+                                        let project_vowel_onset =
+                                            if !clip.reversed && !clip.loop_enabled && rate.abs() > 1e-9
+                                            {
+                                                Some(
+                                                    clip.start_sec
+                                                        + (source_vowel_onset
+                                                            - clip.source_start_sec)
+                                                            / rate,
+                                                )
+                                            } else {
+                                                None
+                                            };
+                                        json!({
+                                            "syllable_id": syllable.id,
+                                            "reading": syllable.reading,
+                                            "source_start_sec": syllable.start_sec,
+                                            "source_end_sec": syllable.end_sec,
+                                            "source_vowel_onset_sec": syllable.vowel_onset_sec,
+                                            "project_vowel_onset_sec": project_vowel_onset,
+                                            "beat": project_vowel_onset.map(|time| time * snapshot.bpm / 60.0),
+                                            "vowel_onset_offset_sec": syllable.vowel_onset_sec.map(|onset| onset - syllable.start_sec),
+                                            "vowel_deviation_sec": syllable.vowel_onset_sec.map(|onset| onset - syllable.start_sec),
+                                        })
+                                    })
+                                    .collect();
+                                json!({
+                                    "clip_id": clip.id,
+                                    "track_id": clip.track_id,
+                                    "root_track_id": root_track,
+                                    "project_window_sec": [clip.start_sec, clip.start_sec + clip.length_sec],
+                                    "source_window_sec": [clip.source_start_sec, clip.source_end_sec],
+                                    "project_start_sec": clip.start_sec,
+                                    "project_end_sec": clip.start_sec + clip.length_sec,
+                                    "source_start_sec": clip.source_start_sec,
+                                    "source_end_sec": clip.source_end_sec,
+                                    "beat_start": clip.start_sec * snapshot.bpm / 60.0,
+                                    "beat_end": (clip.start_sec + clip.length_sec) * snapshot.bpm / 60.0,
+                                    "playback_rate": clip.playback_rate,
+                                    "syllables": syllables,
+                                })
+                            })
+                            .collect();
+                        let audio_peak = audio_prefix_peak(&wav_abs);
+                        let audio_silent = audio_peak.is_some_and(|peak| peak <= 1e-7);
+                        let root_track_id = q.root_track_id.clone().or_else(|| {
+                            matching_clips
+                                .first()
+                                .and_then(|clip| snapshot.resolve_root_track_id(&clip.track_id))
+                        });
+                        let summary_window = window
+                            .filter(|(start, end)| start.is_finite() && end.is_finite())
+                            .or_else(|| {
+                                let start = matching_clips
+                                    .iter()
+                                    .map(|clip| clip.start_sec)
+                                    .fold(f64::INFINITY, f64::min);
+                                let end = matching_clips
+                                    .iter()
+                                    .map(|clip| clip.start_sec + clip.length_sec)
+                                    .fold(f64::NEG_INFINITY, f64::max);
+                                (start.is_finite() && end.is_finite() && end > start)
+                                    .then_some((start, end))
+                            })
+                            .or_else(|| {
+                                let end = snapshot.project_sec.max(4.0);
+                                (end > 0.0).then_some((0.0, end))
+                            });
+                        let pitch_summary = match (&root_track_id, summary_window) {
+                            (Some(root_track_id), Some((start, end))) => {
+                                Some(summarize_pitch_window(&snapshot, root_track_id, start, end))
+                            }
+                            _ => None,
+                        };
+                        let reference_pitch_summary = match (&q.reference_track_id, summary_window)
+                        {
+                            (Some(reference_track_id), Some((start, end))) => Some(
+                                summarize_pitch_window(&snapshot, reference_track_id, start, end),
+                            ),
+                            _ => None,
+                        };
+                        let mut pending_reasons: Vec<String> = Vec::new();
+                        if audio_silent {
+                            pending_reasons.push("audio_silent".into());
+                        }
+                        if matching_clips.is_empty() {
+                            pending_reasons.push("no_project_instance".into());
+                        }
+                        if gui_sync_pending {
+                            pending_reasons.push("gui_sync_pending".into());
+                        }
+                        if let Some(summary) = &pitch_summary {
+                            if let Some(reasons) =
+                                summary.get("pending_reasons").and_then(Value::as_array)
+                            {
+                                for reason in reasons {
+                                    if let Some(reason) = reason.as_str() {
+                                        if !pending_reasons.iter().any(|item| item == reason) {
+                                            pending_reasons.push(reason.to_owned());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        phrases.push(json!({
+                            "phrase": loaded.view(),
+                            "phrase_id": phrase_id,
+                            "lyric": loaded.marks.lyric.clone(),
+                            "audio_peak_linear": audio_peak,
+                            "audio_silent": audio_silent,
+                            "instances": instances,
+                            "pitch_summary": pitch_summary,
+                            "reference_pitch_summary": reference_pitch_summary,
+                            "valid_frames": pitch_summary
+                                .as_ref()
+                                .and_then(|summary| summary.get("valid_frames"))
+                                .cloned()
+                                .unwrap_or(Value::Null),
+                            "f0_summary": pitch_summary
+                                .as_ref()
+                                .and_then(|summary| summary.get("f0_summary"))
+                                .cloned()
+                                .unwrap_or(Value::Null),
+                            "pending_reasons": pending_reasons,
+                            "frame_data_available": true,
+                            "wait_ready": {
+                                "root_track_id": q.root_track_id,
+                                "reference_track_id": q.reference_track_id,
+                            },
+                        }));
+                    }
+                    json!({
+                        "library_id": library_id,
+                        "library_revision": library.library_revision,
+                        "project_window_sec": window.map(|(start, end)| json!([start, end])),
+                        "phrases": phrases,
                     })
                 }
             };
@@ -537,6 +761,12 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
             preview::execute_render_preview(state, &rev, request)
         }
         EditorRequest::Notebook(request) => execute_notebook(host, request),
+        EditorRequest::VoicebankOpen(request) => voicebank::execute_open(host, request),
+        EditorRequest::VoicebankQuery(request) => voicebank::execute_query(host, request),
+        EditorRequest::PlanSyllables(request) => voicebank::execute_plan(host, request),
+        EditorRequest::ComparePreview(request) => voicebank::execute_compare_preview(host, request),
+        EditorRequest::ExportAudio(request) => export::execute_export(host, request),
+        EditorRequest::VoicebankReview(request) => voicebank::execute_review(host, request),
     }
 }
 
@@ -596,17 +826,20 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
         tl.clone()
     };
 
+    let (expanded_operations, plan_bindings) =
+        voicebank::expand_edit_operations(host, &snapshot, &request.operations)?;
     if let Some(expected_scope) = &request.expected_scope {
-        scope::validate_operations_fit_scope(&snapshot, expected_scope, &request.operations)?;
+        scope::validate_operations_fit_scope(&snapshot, expected_scope, &expanded_operations)?;
     }
 
     let old_tracks: HashSet<String> = snapshot.tracks.iter().map(|t| t.id.clone()).collect();
     let old_clips: HashSet<String> = snapshot.clips.iter().map(|c| c.id.clone()).collect();
     let (candidate, created) = draft::apply(
         snapshot.clone(),
-        &request.operations,
+        &expanded_operations,
         state.ui_settings_snapshot().lock_param_lines,
     )?;
+    let syllable_plan_units = voicebank::apply_bindings(&candidate, &created, &plan_bindings);
     let created_tracks: Vec<String> = candidate
         .tracks
         .iter()
@@ -742,6 +975,7 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
         "created_ids": created,
         "created_track_ids": created_tracks,
         "created_clip_ids": created_clips,
+        "syllable_plan_units": syllable_plan_units,
         "view_sync_pending": committed,
         "render_state": "check_app_status",
         "replayed": false,
@@ -751,6 +985,117 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
         ledger.pop_front();
     }
     Ok(result)
+}
+
+fn summarize_pitch_window(
+    snapshot: &TimelineState,
+    root_track_id: &str,
+    start_sec: f64,
+    end_sec: f64,
+) -> Value {
+    let Some(track) = snapshot
+        .tracks
+        .iter()
+        .find(|track| track.id == root_track_id)
+    else {
+        return json!({
+            "root_track_id": root_track_id,
+            "window_sec": [start_sec, end_sec],
+            "valid_frames": 0,
+            "f0_summary": null,
+            "pending_reasons": ["root_track_missing"],
+        });
+    };
+    let mut pending_reasons: Vec<&'static str> = Vec::new();
+    if !track.compose_enabled {
+        pending_reasons.push("compose_disabled");
+    }
+    if !start_sec.is_finite() || !end_sec.is_finite() || end_sec <= start_sec {
+        pending_reasons.push("invalid_project_window");
+        return json!({
+            "root_track_id": root_track_id,
+            "window_sec": [start_sec, end_sec],
+            "valid_frames": 0,
+            "f0_summary": null,
+            "compose_enabled": track.compose_enabled,
+            "pending_reasons": pending_reasons,
+        });
+    }
+    let frame_period_ms = snapshot.frame_period_ms().max(1.0);
+    let start_frame = ((start_sec.max(0.0) * 1000.0) / frame_period_ms).floor() as u32;
+    let end_frame = ((end_sec.max(0.0) * 1000.0) / frame_period_ms).ceil() as u32;
+    let requested_frames = end_frame.saturating_sub(start_frame).max(1);
+    let frame_count = requested_frames.min(20_000);
+    let draft = Draft::new(snapshot.clone());
+    let frames = params::get_param_frames(
+        &draft,
+        root_track_id.to_owned(),
+        "pitch".into(),
+        start_frame,
+        frame_count,
+        None,
+        Some(false),
+        Some(true),
+    );
+    if frames.analysis_pending == Some(true) {
+        pending_reasons.push("pitch_analysis_pending");
+    }
+    if frames.pitch_edit_backend_available == Some(false) {
+        pending_reasons.push("pitch_backend_unavailable");
+    }
+    if !frames.ok {
+        pending_reasons.push("param_read_failed");
+    }
+    let values: Vec<f32> = if frames.edit.iter().any(|v| v.is_finite() && *v > 0.0) {
+        frames.edit.clone()
+    } else {
+        frames.orig.clone()
+    };
+    let mut f0: Vec<f32> = values
+        .into_iter()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .collect();
+    let valid_frames = f0.len();
+    f0.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let f0_summary = if f0.is_empty() {
+        Value::Null
+    } else {
+        json!({
+            "min_midi": f0[0],
+            "median_midi": f0[f0.len() / 2],
+            "max_midi": f0[f0.len() - 1],
+        })
+    };
+    if valid_frames == 0 && !pending_reasons.contains(&"pitch_analysis_pending") {
+        pending_reasons.push("no_valid_pitch_frames");
+    }
+    json!({
+        "root_track_id": root_track_id,
+        "window_sec": [start_sec, end_sec],
+        "frame_period_ms": frames.frame_period_ms,
+        "start_frame": frames.start_frame,
+        "requested_frames": requested_frames,
+        "frame_count": frames.orig.len(),
+        "valid_frames": valid_frames,
+        "f0_summary": f0_summary,
+        "analysis_pending": frames.analysis_pending,
+        "analysis_progress": frames.analysis_progress,
+        "pitch_backend_available": frames.pitch_edit_backend_available,
+        "compose_enabled": track.compose_enabled,
+        "pending_reasons": pending_reasons,
+    })
+}
+
+fn audio_prefix_peak(path: &Path) -> Option<f64> {
+    let (_, _, samples) =
+        hifishifter_kernel::media::decode_media_audio_prefix_f32(path, None, 44_100 * 10).ok()?;
+    Some(
+        samples
+            .into_iter()
+            .filter(|sample| sample.is_finite())
+            .map(|sample| sample.abs() as f64)
+            .fold(0.0, f64::max),
+    )
 }
 
 fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value, Failure> {
@@ -768,7 +1113,19 @@ fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value
     // Validate requested track/clip IDs up front and optionally kick off pitch analysis.
     let target_roots: Vec<String> = {
         let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(tids) = &request.track_ids {
+        if let Some(root_id) = &request.root_track_id {
+            if !tl
+                .tracks
+                .iter()
+                .any(|t| t.id == *root_id && t.parent_id.is_none())
+            {
+                return Err(Failure::new(
+                    McpErrorCode::TrackNotFound.as_str(),
+                    root_id.clone(),
+                ));
+            }
+            vec![root_id.clone()]
+        } else if let Some(tids) = &request.track_ids {
             let mut roots = Vec::new();
             for tid in tids {
                 let root = tl.resolve_root_track_id(tid).ok_or_else(|| {
@@ -786,6 +1143,39 @@ fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value
                 .map(|t| t.id.clone())
                 .collect()
         }
+    };
+    if let Some(reference) = &request.reference_track_id {
+        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        if !tl.tracks.iter().any(|t| t.id == *reference) {
+            return Err(Failure::new(
+                McpErrorCode::TrackNotFound.as_str(),
+                reference.clone(),
+            ));
+        }
+    }
+    let phrase_library = match (&request.library_id, &request.phrase_ids) {
+        (Some(library_id), Some(_)) => {
+            let (handle, library) = voicebank::library_for_query(host, library_id)?;
+            let library_root = handle
+                .manifest_path
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_default();
+            let mut audio_silent = HashMap::new();
+            if let Some(ids) = &request.phrase_ids {
+                for phrase_id in ids {
+                    if let Some(loaded) = library.phrase(phrase_id) {
+                        let wav_abs = library_root.join(&loaded.entry.wav_rel_path);
+                        audio_silent.insert(
+                            phrase_id.clone(),
+                            audio_prefix_peak(&wav_abs).is_some_and(|peak| peak <= 1e-7),
+                        );
+                    }
+                }
+            }
+            Some((handle, library, audio_silent))
+        }
+        _ => None,
     };
     if let Some(cids) = &request.clip_ids {
         let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
@@ -930,6 +1320,196 @@ fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value
             }
         }
 
+        let gui_sync_pending = control
+            .view_revision
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            != Some(&rev);
+        if let (Some(phrase_ids), Some((handle, library, audio_silent))) =
+            (&request.phrase_ids, phrase_library.as_ref())
+        {
+            let library_root = handle
+                .manifest_path
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_default();
+            let auto_bg = state.ui_settings_snapshot().auto_background_render;
+            let manager = hifishifter_kernel::clip_rendering_state::global_clip_rendering_state()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut phrase_statuses = Vec::new();
+            let mut any_pending = false;
+            let mut any_failed = false;
+            for phrase_id in phrase_ids {
+                let Some(loaded) = library.phrase(phrase_id) else {
+                    phrase_statuses.push(json!({
+                        "phrase_id": phrase_id,
+                        "ready": false,
+                        "pending_clips": [],
+                        "failed_clips": [],
+                        "missing": true,
+                        "error": { "code": "PHRASE_NOT_FOUND", "message": "phrase not found" },
+                    }));
+                    any_failed = true;
+                    continue;
+                };
+                let wav_abs = library_root.join(&loaded.entry.wav_rel_path);
+                let clips: Vec<_> = snapshot
+                    .clips
+                    .iter()
+                    .filter(|clip| {
+                        clip.source_path.as_deref().is_some_and(|path| {
+                            std::path::Path::new(path)
+                                .canonicalize()
+                                .ok()
+                                .is_some_and(|resolved| {
+                                    resolved
+                                        == wav_abs
+                                            .canonicalize()
+                                            .unwrap_or_else(|_| wav_abs.clone())
+                                })
+                        })
+                    })
+                    .collect();
+                let mut pending_clips = Vec::new();
+                let mut failed_clips = Vec::new();
+                let mut ready_clips = 0usize;
+                for clip in &clips {
+                    let needed = hifishifter_kernel::pitch_editing::does_clip_need_processor_render(
+                        &snapshot,
+                        clip,
+                        clip.start_sec,
+                    );
+                    if !needed {
+                        ready_clips += 1;
+                        continue;
+                    }
+                    match manager.get_state(&clip.id).map(|info| &info.state) {
+                        Some(
+                            hifishifter_kernel::clip_rendering_state::ClipRenderingState::Ready,
+                        ) => ready_clips += 1,
+                        Some(
+                            hifishifter_kernel::clip_rendering_state::ClipRenderingState::Failed,
+                        ) => failed_clips.push(clip.id.clone()),
+                        _ => pending_clips.push(clip.id.clone()),
+                    }
+                }
+                if !pending_clips.is_empty() {
+                    any_pending = true;
+                }
+                if !failed_clips.is_empty() {
+                    any_failed = true;
+                }
+                let root_for_phrase = request.root_track_id.clone().or_else(|| {
+                    clips
+                        .first()
+                        .and_then(|clip| snapshot.resolve_root_track_id(&clip.track_id))
+                });
+                let phrase_window = match (request.project_start_sec, request.project_end_sec) {
+                    (Some(start), Some(end)) if end > start => Some((start, end)),
+                    _ => {
+                        let start = clips
+                            .iter()
+                            .map(|clip| clip.start_sec)
+                            .fold(f64::INFINITY, f64::min);
+                        let end = clips
+                            .iter()
+                            .map(|clip| clip.start_sec + clip.length_sec)
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        (start.is_finite() && end.is_finite() && end > start)
+                            .then_some((start, end))
+                    }
+                };
+                let pitch_summary = match (&root_for_phrase, phrase_window) {
+                    (Some(root_track_id), Some((start, end))) => {
+                        Some(summarize_pitch_window(&snapshot, root_track_id, start, end))
+                    }
+                    _ => None,
+                };
+                let reference_pitch_summary =
+                    match (&request.reference_track_id, phrase_window) {
+                        (Some(reference_track_id), Some((start, end))) => Some(
+                            summarize_pitch_window(&snapshot, reference_track_id, start, end),
+                        ),
+                        _ => None,
+                    };
+                let mut pending_reasons: Vec<String> = Vec::new();
+                if clips.is_empty() {
+                    pending_reasons.push("no_project_instance".into());
+                }
+                if clips.iter().any(|clip| clip.muted) {
+                    pending_reasons.push("clip_muted".into());
+                }
+                let phrase_audio_silent = audio_silent.get(phrase_id).copied().unwrap_or(false);
+                if phrase_audio_silent {
+                    pending_reasons.push("audio_silent".into());
+                }
+                if gui_sync_pending {
+                    pending_reasons.push("gui_sync_pending".into());
+                }
+                if let Some(summary) = &pitch_summary {
+                    if let Some(reasons) = summary.get("pending_reasons").and_then(Value::as_array)
+                    {
+                        for reason in reasons {
+                            if let Some(reason) = reason.as_str() {
+                                if !pending_reasons.iter().any(|item| item == reason) {
+                                    pending_reasons.push(reason.to_owned());
+                                }
+                            }
+                        }
+                    }
+                }
+                phrase_statuses.push(json!({
+                    "phrase_id": phrase_id,
+                    "reading": loaded.marks.syllables.first().map(|s| s.reading.clone()),
+                    "source_frames": loaded.wav.frames,
+                    "source_sec": [0.0, loaded.entry.duration_sec],
+                    "ready": pending_clips.is_empty() && failed_clips.is_empty(),
+                    "ready_clips": ready_clips,
+                    "pending_clips": pending_clips,
+                    "failed_clips": failed_clips,
+                    "track_ids": clips.iter().map(|c| c.track_id.clone()).collect::<Vec<_>>(),
+                    "match_count": clips.len(),
+                    "audio_silent": phrase_audio_silent,
+                    "pitch_summary": pitch_summary,
+                    "reference_pitch_summary": reference_pitch_summary,
+                    "valid_frames": pitch_summary
+                        .as_ref()
+                        .and_then(|summary| summary.get("valid_frames"))
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    "f0_summary": pitch_summary
+                        .as_ref()
+                        .and_then(|summary| summary.get("f0_summary"))
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    "pending_reasons": pending_reasons,
+                }));
+            }
+            if any_pending && auto_bg {
+                all_ready = false;
+            } else if any_pending && !auto_bg {
+                all_ready = false;
+            }
+            // Terminal failure settles the wait immediately, matching ClipRender.
+            if any_failed {
+                status["phrases_terminal_failure"] = json!(true);
+            }
+            status["phrases"] = json!({
+                "library_id": library.manifest.library_id,
+                "library_revision": library.library_revision,
+                "root_track_id": request.root_track_id,
+                "reference_track_id": request.reference_track_id,
+                "project_window_sec": [
+                    request.project_start_sec,
+                    request.project_end_sec
+                ],
+                "ready": !any_pending && !any_failed,
+                "items": phrase_statuses,
+            });
+        }
+
         if request.targets.contains(&WaitTarget::GuiView) {
             let seen = control
                 .view_revision
@@ -953,7 +1533,14 @@ fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value
             .and_then(Value::as_array)
             .is_some_and(|arr| !arr.is_empty());
 
-        if all_ready || render_aborted || Instant::now() >= deadline {
+        if all_ready
+            || render_aborted
+            || status
+                .get("phrases_terminal_failure")
+                .and_then(Value::as_bool)
+                == Some(true)
+            || Instant::now() >= deadline
+        {
             return Ok(json!({
                 "ok": true,
                 "ready": all_ready && !render_aborted,
@@ -1095,7 +1682,7 @@ fn build_render_status(
         .collect();
     json!({
         "clips": clips,
-        "algorithm_status": crate::commands::get_onnx_status(),
+        "algorithm_status": crate::commands::onnx_status_commands::get_onnx_status(),
         "auto_background_render": state.ui_settings_snapshot().auto_background_render,
     })
 }

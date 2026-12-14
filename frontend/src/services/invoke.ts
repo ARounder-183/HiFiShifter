@@ -347,11 +347,13 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 clipId: args[0],
                 startSec: args[1],
                 trackId: (args[2] ?? null) as unknown,
+                ...(args[3] !== undefined ? { autoFadeUpdates: args[3] } : {}),
             };
 
         case "move_clips":
             return {
                 moves: args[0],
+                ...(args[1] !== undefined ? { autoFadeUpdates: args[1] } : {}),
             };
 
         case "get_clip_linked_params":
@@ -850,7 +852,12 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
         case "voicebank_scan":
             return { directory: args[0] };
         case "voicebank_save":
-            return { directory: args[0], relative: args[1], document: args[2], revision: args[3] };
+            return {
+                directory: args[0],
+                phraseId: args[1],
+                document: args[2],
+                expectedLibraryRevision: args[3],
+            };
         case "voicebank_audio":
             return { path: args[0] };
         case "voicebank_import":

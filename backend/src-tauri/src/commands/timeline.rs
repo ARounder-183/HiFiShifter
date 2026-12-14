@@ -807,6 +807,7 @@ pub(super) fn move_clip(
     start_sec: f64,
     track_id: Option<String>,
     move_linked_params: Option<bool>,
+    auto_fade_updates: Option<Vec<crate::state::BulkClipStatePatch>>,
 ) -> crate::models::TimelineStatePayload {
     move_clips(
         state,
@@ -816,6 +817,7 @@ pub(super) fn move_clip(
             track_id,
         }],
         move_linked_params,
+        auto_fade_updates,
     )
 }
 
@@ -823,6 +825,7 @@ pub(super) fn move_clips(
     state: State<'_, AppState>,
     moves: Vec<crate::state::MoveClipPayload>,
     move_linked_params: Option<bool>,
+    auto_fade_updates: Option<Vec<crate::state::BulkClipStatePatch>>,
 ) -> crate::models::TimelineStatePayload {
     // 【为什么缺省值取**当前设置**而不是 false】「锁定参数线」是用户偏好，不是每次
     // 命令的一次性意图。前端不再传这一维（它曾经是一个会漂移的偏好快照：多选拖动
@@ -913,6 +916,14 @@ pub(super) fn move_clips(
                     affected_root_tracks.insert(root_id);
                 }
             }
+        }
+
+        // 自动交叉淡化与几何同事务写入：调用方（独立 App 的拖拽收尾）把最终
+        // auto fade 值随 move 请求一起送来，避免松手后先回灌旧几何/旧淡化、
+        // 再发第二条 bulk 请求纠正造成的画面与听感跳变。这里的补丁只改
+        // auto_fade_* 字段（或调用方明确给出的字段），不改变移动语义。
+        if let Some(updates) = auto_fade_updates.as_deref() {
+            tl.patch_clips_state(updates);
         }
 
         state.audio_engine.update_timeline(tl.clone());

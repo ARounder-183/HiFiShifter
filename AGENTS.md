@@ -44,7 +44,7 @@ pwsh scripts/checks/run-rust-gates.ps1
 | `hifishifter-capture` | `hifishifter-capture` | Real-time insert capture recorder, sidecar persistence, and loop-pass composite clip projection. |
 | `hifishifter-host-link` | `hifishifter-host-link` | Lock-free two-file workspace handoff (`manifest.hfslink` + `edits.hfsedit` + sample-hashed float WAVs). |
 | `hifishifter-clipboard` | `hifishifter-clipboard` | Native OS + REAPER / VocalShifter / MIDI clipboard codecs. |
-| `hifishifter-mcp` | `hifishifter-mcp` | Streamable HTTP (`rmcp`) + `stdio` proxy, instance discovery, unified `voicebank` marks contract, and typed `EditorRequest` schemas (`docs/schemas/`). |
+| `hifishifter-mcp` | `hifishifter-mcp` | Streamable HTTP (`rmcp`) + `stdio` proxy, instance discovery, and typed `EditorRequest` schemas (`docs/schemas/`). |
 
 *(Separate out-of-workspace crate: `backend/hfs-gui` — standalone GUI helper process for Linux/Unix plugin embedding; remember to format its `Cargo.toml` when editing it.)*
 
@@ -75,12 +75,12 @@ pwsh scripts/checks/run-rust-gates.ps1
 - Bootstrap isolated worktrees via `bash scripts/dev/setup-worktree.sh <branch-name>` (shares `frontend/node_modules`, `third_party/sdk`, and downloaded `resources/models/*` via symlinks).
 - Set an isolated `CARGO_TARGET_DIR` per parallel agent when running concurrent Rust builds so Cargo file locks do not contend.
 - In debug/test builds without the ~200 MB release ONNX weights, `src-tauri/build.rs` automatically overrides `TAURI_CONFIG` `bundle.resources=[]`; release/dist builds still require `python3 scripts/setup/fetch-models.py`.
-- After intentionally modifying MCP contracts (`backend/hifishifter-mcp/src/contract.rs` or `voicebank.rs`), regenerate committed JSON Schemas with:
+- After intentionally modifying MCP contracts, regenerate committed JSON Schemas with:
   `HFS_UPDATE_SCHEMAS=1 cargo test --manifest-path backend/Cargo.toml -p hifishifter-mcp --test schema_snapshot`
 
 ## 5. Subdirectory Guides & Domain Skills
 
 - Plugin internals: [`backend/hifishifter-plugin/AGENTS.md`](backend/hifishifter-plugin/AGENTS.md)
 - Frontend & render kernels: [`frontend/AGENTS.md`](frontend/AGENTS.md)
-- App MCP & Voicebank workflow: [`docs/mcp.md`](docs/mcp.md)
-- Domain skills in `.github/skills/`: `hfs-ipc-command-wiring`, `hfs-coordinate-axes`, `hfs-plugin-ffi-safety`, `hfs-mcp-vocal-workflow`.
+- App MCP: [`docs/mcp.md`](docs/mcp.md)
+- Domain skills in `.github/skills/`: `hfs-ipc-command-wiring`, `hfs-coordinate-axes`, `hfs-plugin-ffi-safety`.

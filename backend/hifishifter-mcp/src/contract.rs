@@ -7,6 +7,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::voicebank::{PhoneSegment, ReviewState, ScopedTag, SyllableSegment, TransitionSegment};
+
 /// Canonical domain error codes returned when `CallToolResult.is_error == Some(true)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -32,6 +34,16 @@ pub enum McpErrorCode {
     WaitTimeout,
     SerializationFailed,
     EditorTaskFailed,
+    VoicebankSchemaInvalid,
+    MediaHashMismatch,
+    MarkReferenceInvalid,
+    ReviewRequired,
+    InsufficientPreroll,
+    NoStableRegion,
+    PlanStale,
+    PhraseNotFound,
+    CandidateNotFound,
+    IoError,
 }
 
 impl McpErrorCode {
@@ -58,6 +70,16 @@ impl McpErrorCode {
             Self::WaitTimeout => "WAIT_TIMEOUT",
             Self::SerializationFailed => "SERIALIZATION_FAILED",
             Self::EditorTaskFailed => "EDITOR_TASK_FAILED",
+            Self::VoicebankSchemaInvalid => "VOICEBANK_SCHEMA_INVALID",
+            Self::MediaHashMismatch => "MEDIA_HASH_MISMATCH",
+            Self::MarkReferenceInvalid => "MARK_REFERENCE_INVALID",
+            Self::ReviewRequired => "REVIEW_REQUIRED",
+            Self::InsufficientPreroll => "INSUFFICIENT_PREROLL",
+            Self::NoStableRegion => "NO_STABLE_REGION",
+            Self::PlanStale => "PLAN_STALE",
+            Self::PhraseNotFound => "PHRASE_NOT_FOUND",
+            Self::CandidateNotFound => "CANDIDATE_NOT_FOUND",
+            Self::IoError => "IO_ERROR",
         }
     }
 }
@@ -222,6 +244,12 @@ pub enum Operation {
         track_id: String,
         layout: serde_json::Value,
     },
+    /// Apply a previously planned syllable arrangement atomically. The plan must
+    /// still match its library revision and the current project version.
+    ApplySyllablePlan {
+        plan_id: String,
+        library_revision: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -287,6 +315,11 @@ pub enum CurveTransform {
         from: f32,
         to: f32,
     },
+    /// Draw a compact multi-anchor contour. Segments ease smoothly by default.
+    /// The first and last points must match the operation's start and end times.
+    Contour {
+        points: Vec<CurveAnchor>,
+    },
     Shift {
         amount: f32,
     },
@@ -310,6 +343,24 @@ pub enum CurveTransform {
     Smooth {
         window_frames: u32,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CurveAnchor {
+    /// Absolute project time in seconds.
+    pub time_sec: f64,
+    /// Value in the parameter's unit, such as MIDI semitones for pitch.
+    pub value: f32,
+    /// Interpolation to the next anchor. Omission selects `smooth_step`.
+    pub shape_to_next: Option<CurveSegmentShape>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CurveSegmentShape {
+    Linear,
+    SmoothStep,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -352,6 +403,8 @@ pub enum QueryKind {
     Render,
     Notebook,
     Ledger,
+    /// Voicebank phrase/pitch inspection for P1 agent workflows.
+    Phrases,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -365,6 +418,18 @@ pub struct QueryRequest {
     pub frame_count: Option<u32>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub library_id: Option<String>,
+    #[serde(default)]
+    pub phrase_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub root_track_id: Option<String>,
+    #[serde(default)]
+    pub project_start_sec: Option<f64>,
+    #[serde(default)]
+    pub project_end_sec: Option<f64>,
+    #[serde(default)]
+    pub reference_track_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -482,6 +547,18 @@ pub struct WaitRequest {
     /// Bounded wait timeout in milliseconds (`0..=30000`, default `5000`).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub library_id: Option<String>,
+    #[serde(default)]
+    pub phrase_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub root_track_id: Option<String>,
+    #[serde(default)]
+    pub project_start_sec: Option<f64>,
+    #[serde(default)]
+    pub project_end_sec: Option<f64>,
+    #[serde(default)]
+    pub reference_track_id: Option<String>,
 }
 
 /// Bounded offline mixdown & deterministic acoustic QA self-check for Agents.
@@ -499,9 +576,12 @@ pub struct RenderPreviewRequest {
     /// Whether to apply vocal synthesis / pitch curves (`true` by default; `false` renders dry arrangement).
     #[serde(default)]
     pub apply_pitch_edit: Option<bool>,
-    /// Optional absolute `.wav` path to write the rendered preview for multimodal audio listening.
+    /// Optional absolute `.wav` path to save a copy of the rendered preview.
     #[serde(default)]
     pub output_wav_path: Option<String>,
+    /// Include the preview as MCP `audio/wav` content. Inline audio is capped at 2.5 MB.
+    #[serde(default)]
+    pub include_audio: Option<bool>,
     /// Must be `true` to replace an existing `.wav` file at `output_wav_path`.
     #[serde(default)]
     pub overwrite: Option<bool>,
@@ -534,6 +614,247 @@ pub enum NotebookAction {
     },
 }
 
+/// Open and validate a v1 voicebank manifest (`voicebank.json`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoicebankOpenRequest {
+    pub manifest_path: String,
+    /// Validate only; do not retain the loaded library in the session registry.
+    #[serde(default)]
+    pub validate_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VoicebankQueryKind {
+    Phrase,
+    Syllable,
+    Vowel,
+    Onset,
+    Transition,
+    CrossSyllableVc,
+    IntraSyllableVc,
+    Vv,
+}
+
+/// Search loaded v1 voicebank phrases/syllables/transitions by pronunciation,
+/// context, pitch range, duration, tags and review state.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoicebankQueryRequest {
+    pub library_id: String,
+    #[serde(default)]
+    pub phrase_id: Option<String>,
+    #[serde(default)]
+    pub reading: Option<String>,
+    #[serde(default)]
+    pub vowel: Option<String>,
+    #[serde(default)]
+    pub kind: Option<VoicebankQueryKind>,
+    #[serde(default)]
+    pub previous: Option<String>,
+    #[serde(default)]
+    pub next: Option<String>,
+    #[serde(default)]
+    pub pitch_min_midi: Option<f32>,
+    #[serde(default)]
+    pub pitch_max_midi: Option<f32>,
+    #[serde(default)]
+    pub duration_min_sec: Option<f64>,
+    #[serde(default)]
+    pub duration_max_sec: Option<f64>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub target_pitch_midi: Option<f32>,
+    #[serde(default)]
+    pub target_duration_sec: Option<f64>,
+    #[serde(default)]
+    pub allow_unconfirmed_auto: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+/// One target syllable/segment in a read-only arrangement plan.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyllablePlanUnit {
+    pub unit_id: String,
+    pub candidate_id: String,
+    /// Project-time vowel anchor (`A`).
+    pub anchor_sec: f64,
+    /// Project-time release end (`E`).
+    pub end_sec: f64,
+    #[serde(default)]
+    pub stable_vowel_region_sec: Option<[f64; 2]>,
+    #[serde(default)]
+    pub transition: Option<String>,
+    #[serde(default)]
+    pub fade_sec: Option<f64>,
+    #[serde(default)]
+    pub gain: Option<f32>,
+    #[serde(default)]
+    pub target_pitch_midi: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSyllablesRequest {
+    pub library_id: String,
+    pub library_revision: String,
+    pub root_track_id: String,
+    #[serde(default)]
+    pub expected_revision: Option<String>,
+    #[serde(default)]
+    pub expected_scope: Option<EditScope>,
+    /// Trial plans allow auto_draft only when explicitly enabled (default false).
+    #[serde(default)]
+    pub allow_unconfirmed_auto: Option<bool>,
+    pub units: Vec<SyllablePlanUnit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComparePreviewGroup {
+    pub group_id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub track_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub plan_id: Option<String>,
+}
+
+/// Render reference / existing / candidate versions against the same frozen
+/// snapshot and project time origin for like-for-like listening.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComparePreviewRequest {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    #[serde(default)]
+    pub padding_before_sec: Option<f64>,
+    #[serde(default)]
+    pub padding_after_sec: Option<f64>,
+    #[serde(default)]
+    pub reference_track_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub existing_track_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub groups: Vec<ComparePreviewGroup>,
+    #[serde(default)]
+    pub plan_id: Option<String>,
+    #[serde(default)]
+    pub loudness_match: Option<bool>,
+    #[serde(default)]
+    pub sample_rate: Option<u32>,
+    #[serde(default)]
+    pub include_audio: Option<bool>,
+    #[serde(default)]
+    pub output_wav_path: Option<String>,
+    #[serde(default)]
+    pub overwrite: Option<bool>,
+}
+
+/// Fixed-snapshot long audio export for P2 voicebank/arrangement delivery.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportAudioRequest {
+    /// Absolute output `.wav` path for the selected-track mix.
+    pub output_path: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    /// Explicit track set; reference/unselected tracks are never included.
+    pub track_ids: Vec<String>,
+    #[serde(default)]
+    pub split_tracks_dir: Option<String>,
+    #[serde(default)]
+    pub sample_rate: Option<u32>,
+    #[serde(default)]
+    pub apply_pitch_edit: Option<bool>,
+    #[serde(default)]
+    pub overwrite: Option<bool>,
+    /// Copy all selected media into this absolute directory (for project handoff).
+    #[serde(default)]
+    pub collect_media_dir: Option<String>,
+    /// Optional expected project revision; mismatch refuses export with old snapshot.
+    #[serde(default)]
+    pub expected_revision: Option<String>,
+    /// Optional voicebank target phrases used to report the final word.
+    #[serde(default)]
+    pub library_id: Option<String>,
+    #[serde(default)]
+    pub phrase_ids: Option<Vec<String>>,
+    /// Optional absolute `.hshp` project copy. Media referenced by the copied
+    /// project is collected (into collect_media_dir or a sibling media folder).
+    #[serde(default)]
+    pub project_copy_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoicebankReviewPatch {
+    #[serde(default)]
+    pub review_state: Option<ReviewState>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub lyric: Option<String>,
+    #[serde(default)]
+    pub phones: Option<Vec<PhoneSegment>>,
+    #[serde(default)]
+    pub syllables: Option<Vec<SyllableSegment>>,
+    #[serde(default)]
+    pub transitions: Option<Vec<TransitionSegment>>,
+    #[serde(default)]
+    pub tags: Option<Vec<ScopedTag>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoicebankAuditRequest {
+    pub object_id: String,
+    #[serde(default)]
+    pub time_window_sec: Option<[f64; 2]>,
+    #[serde(default)]
+    pub source_version: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub heard_issue: Option<String>,
+    #[serde(default)]
+    pub change: Option<String>,
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub remaining_doubt: Option<String>,
+}
+
+/// Read the review queue or atomically publish a phrase mark review patch.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoicebankReviewRequest {
+    pub library_id: String,
+    #[serde(default)]
+    pub expected_library_revision: Option<String>,
+    #[serde(default)]
+    pub phrase_id: Option<String>,
+    #[serde(default)]
+    pub patch: Option<VoicebankReviewPatch>,
+    #[serde(default)]
+    pub source: Option<serde_json::Value>,
+    #[serde(default)]
+    pub audit: Option<VoicebankAuditRequest>,
+    #[serde(default)]
+    pub pending_only: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
 #[derive(Debug, Clone)]
 pub enum EditorRequest {
     Context,
@@ -548,4 +869,10 @@ pub enum EditorRequest {
     Wait(WaitRequest),
     RenderPreview(RenderPreviewRequest),
     Notebook(NotebookRequest),
+    VoicebankOpen(VoicebankOpenRequest),
+    VoicebankQuery(VoicebankQueryRequest),
+    PlanSyllables(PlanSyllablesRequest),
+    ComparePreview(ComparePreviewRequest),
+    ExportAudio(ExportAudioRequest),
+    VoicebankReview(VoicebankReviewRequest),
 }

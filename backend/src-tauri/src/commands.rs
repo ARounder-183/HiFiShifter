@@ -107,8 +107,11 @@ mod ui_settings;
 pub(crate) mod undo_history_file;
 mod vocalshifter;
 mod vocalshifter_clipboard;
+mod voicebank;
 mod vslib_status;
 mod waveform;
+
+use tauri::Manager;
 
 // 命令包装按域拆到 `commands/<domain>_commands.rs`；本门面只保留
 // 模块声明、host-link glue 与对 `generate_handler!` 的导出。
@@ -137,6 +140,7 @@ pub(crate) mod timeline_clipboard_commands;
 pub(crate) mod timeline_commands;
 pub(crate) mod ui_settings_commands;
 pub(crate) mod vocalshifter_commands;
+pub(crate) mod voicebank_commands;
 pub(crate) mod waveform_commands;
 
 #[tauri::command]
