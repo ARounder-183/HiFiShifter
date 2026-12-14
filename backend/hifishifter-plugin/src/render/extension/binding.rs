@@ -1441,12 +1441,100 @@ impl ExtensionOwner {
         let bound = cached.value.ok()?;
         Some((keys, bound))
     }
-    /// 最近一次清单刷新得出的宿主音频读数；GUI 载荷读它。
+    /// 最近一次写下的宿主音频读数；GUI 载荷读它。
     ///
     /// 只读快照，不触发宿主调用 —— 与 `host_geometries_locked` 同一纪律：调用方已经
     /// 在事务里，这里不得再枚举宿主。
     pub(crate) fn host_audio_status(&self) -> HostAudioStatus {
-        *self.host_audio.lock_or_recover()
+        match self.editor_document() {
+            Ok(document) => document.host_audio_reading().status,
+            // 没有文档 = 这一态没有任何可核实的宿主事实。给"无可抱怨"而不是沿用上一份
+            // 文档的结论：沿用会让新文档的第一帧读到上一个工程的故障。
+            Err(_) => HostAudioStatus::default(),
+        }
+    }
+
+    /// 每拍把宿主音频读数重算一次并写下 —— **这份读数的唯一写者**（WP-1）。
+    ///
+    /// 【为什么必须是一条独立的、无早退的路径】读数此前是清单枚举的副作用，而枚举在
+    /// "清单内容没变"时早退。现场于是每秒把答案算出来、每秒扔掉（见 `host_audio`
+    /// 在 `DocumentSession` 上的说明）。这条路径没有早退：不碰宿主、不枚举工程。
+    ///
+    /// 【为什么每拍都跑而不是按需】"读数变了"这件事本身就是按需的反面 —— 它由
+    /// 宿主的异步回调（region 分配、几何求解、模型收口）推动，而那些回调不会告诉我们
+    /// 它们改完了。每拍重算（几十次哈希查表）比"猜什么时候该重算"便宜得多。
+    pub(crate) fn publish_host_audio_status(&self) {
+        let Ok(document) = self.editor_document() else {
+            return;
+        };
+        let folder_depth = *self.host_folder_depth.lock_or_recover();
+        let reading = document.publish_host_audio(folder_depth);
+        let facts = reading.facts;
+        // 【只在结论变化时打一行】它是**状态**读数，不是事件：插入 52 个实例时每一轮
+        // 都会走到这里，而结论在宿主授予 PCM 之前一动不动。此前是逐轮 `info!`，
+        // 现场于是先刷出 52 行"全部在等"—— 那一段是正常加载窗口，读起来像 52 个故障。
+        //
+        // 【为什么把 facts 一起打】"为什么是这个态"此前只能回去读源码猜。带上
+        // `assigned/bound/instances/solve` 之后，一行就能指出是哪一环没走完。
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Info,
+            "ara.host-audio.state",
+            (
+                reading.status.state.as_str(),
+                reading.status.waiting_items,
+                facts.assigned,
+                facts.bound,
+                facts.instances,
+                facts.solve,
+                facts.folder_depth,
+            ),
+            || {
+                format!(
+                    "[ara] host audio: state={} waiting={} assigned={} bound={} instances={}                      solve={:?} folder={:?}",
+                    reading.status.state.as_str(),
+                    reading.status.waiting_items,
+                    facts.assigned,
+                    facts.bound,
+                    facts.instances,
+                    facts.solve,
+                    facts.folder_depth,
+                )
+            },
+        );
+        // 【看门狗触发时说一次】降级本身在 `publish_host_audio` 里做；这里只负责让它在
+        // 日志里留下一条可追的痕迹 —— 否则"进度条停在 7/52"永远只有界面知道。
+        if reading.status.state == HostAudioState::AwaitingBinding && facts.instances < facts.assigned
+        {
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Warn,
+                "ara.host-audio.connecting-timeout",
+                (facts.instances, facts.assigned),
+                || {
+                    format!(
+                        "[ara] only {} of {} ARA instance(s) arrived; the connecting state                          exceeded {:?} and was downgraded to awaiting_binding",
+                        facts.instances,
+                        facts.assigned,
+                        crate::render::extension::CONNECTING_WATCHDOG,
+                    )
+                },
+            );
+        }
+        // 【本实例自己的求解读数】文档级读数回答"这份工程一共绑上了几条"，但它不回答
+        // "**我**解出了几条"。两个数在 folder 父轨 / take FX 上会分叉，而那正是
+        // "别的实例一切正常、我这个实例一片空白"的现场形状。
+        let own = self.host_geometry_readout(&document);
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Debug,
+            "ara.host-audio.own-solve",
+            own,
+            || {
+                let (assigned, bound) = own.unwrap_or((0, 0));
+                format!(
+                    "[ara] this instance solved {bound} of {assigned} assigned region(s)                      (document-wide: {} of {})",
+                    facts.bound, facts.assigned
+                )
+            },
+        );
     }
     /// 本实例的宿主时钟：ARA 形态是文档的，Capture 形态是 owner 自己的。
     ///
@@ -1477,6 +1565,9 @@ impl ExtensionOwner {
     /// 完整刷新：时钟 + 几何 + 清单。写回路径与测试用这个（必须**同步**生效）。
     pub fn refresh_host_transport(&self) {
         self.refresh_host_transport_inner(false);
+        // 【读数必须同步】写回路径的调用方紧接着就要读它（导入 / 分割 / 剪贴板）。
+        // 内部那条链有十余处早退，把发布放在这里才不会被任何一条吞掉。
+        self.publish_host_audio_status();
     }
 
     /// 前台恢复/重新激活时主动重同步一次。
@@ -1587,6 +1678,18 @@ impl ExtensionOwner {
         // 【文档级清单合并窗口的尾随点】ARA 回调只登记请求，真正枚举在这里发生：
         // 一次批量粘贴的 52 次 `endEditing` 于是收敛成一次完整枚举。
         self.service_structure_settle();
+        // 【读数的唯一出口】上面两条链各有十余处早退，而"读数变了"这件事不能跟着
+        // 一起早退 —— 它正是用户看到"卡在等待宿主音频"的那一屏。放在最后，是因为
+        // 它要读的 `ui_tracks` / `region_items` 刚刚被那两条链更新过。
+        self.publish_host_audio_status();
+        // 【撤销日志的唯一节拍】宿主撤销游标只能在宿主线程读；这一拍正是宿主线程
+        // （REAPER 的 timer 回调）或视图线程，两条路径都在这里汇合。没有待办时它只
+        // 读一次游标。
+        if let Some(host) = self.native_host() {
+            if let Ok(document) = self.editor_document() {
+                document.service_undo_journal(&host);
+            }
+        }
     }
 
     /// 非领导者实例的心跳：只采样**本实例**的旁通事实。
@@ -1600,6 +1703,10 @@ impl ExtensionOwner {
     /// 串联之后，稳态下每实例每 750 ms 一次。
     pub(crate) fn refresh_playback_facts_tick(&self) {
         const INTERVAL_MS: u64 = 750;
+        // 【音频线程的读数在这里落地】pass 汇总与旁通采样都是"这一拍读一次原子"，
+        // 而它们此前有一条在**实时线程**上（见 `report_capture_passes`）。
+        // 放在旁通的节流之前：旁通读数新鲜时也要有机会把 pass 汇总写出来。
+        self.report_capture_passes();
         if self.host_bypass_sample_age_ms() < INTERVAL_MS {
             return;
         }
@@ -1887,8 +1994,10 @@ impl ExtensionOwner {
             // 的宿主根本不会有文档，插件报的是 `ARA_NOT_BOUND` 那条终态错误，
             // 不会表现为"空白时间线 + 一条猜错方向的横幅"。
             //
-            // 因此这里只把读数复位为"无可抱怨"，不再产生任何宿主支持类提示。
-            *self.host_audio.lock_or_recover() = HostAudioStatus::default();
+            // 因此这里不再产生任何宿主支持类提示；读数由每拍的
+            // `publish_host_audio_status` 统一产出（它会因为"没有宿主 item 清单"
+            // 而落到 `Ready`，见 `classify_host_audio` 的第一支）。
+            //
             // 【ARA-only 也必须推进 render_epoch】原生扩展缺席不代表"没有渲染输入"：
             // ARA 模型自己就能给出时间拉伸与内容淡化（`RenderItemFacts` 的 ARA 三字段）。
             // 此前这里直接 return ⇒ `render_facts` 永不更新、`render_epoch` 永不推进 ⇒
@@ -2187,35 +2296,13 @@ impl ExtensionOwner {
             );
             return;
         }
-        // 分类只用可核实的事实（见 `classify_host_audio`）。folder 结构读不出来时
-        // `None` ⇒ 退化成"等待中"，绝不给出一个可能指错方向的 folder 提示。
+        // 【分类不在这里做】宿主音频读数是**每拍**由 `publish_host_audio_status` 产出的，
+        // 与本函数是否早退无关。此前它在这里算完再写下去，于是"清单内容没变 ⇒ 早退"
+        // 把结论一起丢掉 —— 界面于是永远停在等待宿主音频（见 WP-1）。
         //
-        // 【为什么不再读 `binding_report`】那是一份为**日志去重**服务的指纹：它记的是
-        // "上一次不干净"，只在多 region 路径上被刷新，而单 region 路径从不刷新它
-        // （`host_geometry()` 里没有 `report_binding`）。把它当现状，就等于把一个可能
-        // 几分钟前的失败永久贴在这一屏上 —— 宿主里一次分割再撤销之后，用户看到的就是
-        // 一条永远不消失的「宿主分配的区域对不上片段」。
-        //
-        // 现在的读数与条目同源（`cached_geometry`）：没求解过 ⇒ 两个计数都是 0 ⇒
-        // 分类退回 folder / awaiting 那两支（"还在等"是**真话**，而不是一句断言）。
-        let (regions_assigned, regions_unmatched) = self
-            .host_geometry_readout(&stamp.document)
-            .map(|(assigned, bound)| (assigned, assigned.saturating_sub(bound)))
-            .unwrap_or((0, 0));
-        // MIDI item 不计入"等待音频"（ARA 2.0 没有 MIDI region，它们永远不会被认领）。
-        let midi_item_count = tracks
-            .values()
-            .flat_map(|track| track.items.iter())
-            .filter(|item| item.takes.iter().any(|take| take.midi_is_midi))
-            .count();
-        let status = classify_host_audio(
-            fx_folder_depth.is_some_and(|depth| depth >= 1),
-            item_count,
-            midi_item_count,
-            claimed_items,
-            regions_assigned,
-            regions_unmatched,
-        );
+        // 本函数对那份读数只有一个贡献：把这一轮读到的 folder 深度记下来（它是实例
+        // 事实，每轮只读一次，不缓存就得每拍再问一次宿主）。
+        *self.host_folder_depth.lock_or_recover() = fx_folder_depth;
         if !allowed() || host.geometry_revision(allowed).ok() != Some(change) {
             return;
         }
@@ -2373,7 +2460,6 @@ impl ExtensionOwner {
         // 现在：这里只置位，重装由 `flush_pending_assembly` 在**不持任何相关锁**的
         // 定时器/收口点完成（见该函数的说明）。
         stamp.document.note_assembly_input_changed();
-        *self.host_audio.lock_or_recover() = status;
         // 用户报障时最需要的一行：宿主清单里有多少 item，其中多少被 ARA region 认领。
         // 认领不到的那些只能以无源占位出现（见方案 Task 5.1 / R4）。
         if item_count > 0 {
@@ -2419,40 +2505,6 @@ impl ExtensionOwner {
                     );
                 }
             }
-        }
-        if status.state != HostAudioState::Ready {
-            // 直读病灶：本实例到底拿到几条 region、FX 轨是不是 folder 父轨。下一次同样
-            // 的报障不必再从位掩码与清单反推（见方案 Task 3.3）。
-            let assigned = self
-                .host_assigned_regions(&stamp.document)
-                .map(|keys| keys.len())
-                .unwrap_or(0);
-            let depth = match fx_folder_depth {
-                Some(depth) => depth.to_string(),
-                None => "unknown".to_owned(),
-            };
-            // 【两行都只在结论变化时打】它们是**状态**读数，不是事件：插入 52 个实例时
-            // 每一轮清单刷新都会走到这里，而结论在宿主授予 PCM 之前一动不动。此前是
-            // 无条件 `info!`，现场于是先刷出 52 行"全部在等"—— 那一段是**正常**的加载
-            // 窗口，读起来却像 52 个故障。
-            hifishifter_kernel::log_limiter::emit_on_change(
-                log::Level::Info,
-                "ara.fx-track.depth",
-                (depth.clone(), assigned),
-                || format!("[ara] fx track: folderDepth={depth}; assigned regions={assigned}"),
-            );
-            hifishifter_kernel::log_limiter::emit_on_change(
-                log::Level::Info,
-                "ara.host-audio.waiting",
-                (status.state.as_str(), status.waiting_items),
-                || {
-                    format!(
-                        "[ara] {} clip(s) still waiting for host audio ({})",
-                        status.waiting_items,
-                        status.state.as_str()
-                    )
-                },
-            );
         }
         // 【触发点③：清单 / 几何推进】合入的候选集是 `track_bindings`，而它由真实
         // sequence 边写入 —— "宿主图又长出了一块"的第一个可见信号正是这次清单刷新。
@@ -2696,6 +2748,13 @@ impl ExtensionOwner {
         // 它只读结果与代次，不碰文档锁。`after` 是本次尝试结束时的宿主几何代次，
         // 用它判断"宿主工程真的变了"。
         self.note_geometry_outcome(&geometry, after);
+        // 【只记成功的那一次】失败（授权中途失效、宿主工程正在变）连结论都不成立 ——
+        // 把它记成"求解了、0 条"会让加载窗口里的正常抖动被说成一次几何失配。
+        if let Ok(ref solved) = geometry {
+            stamp
+                .document
+                .note_binding_solve(stamp.keys.len(), solved.len());
+        }
         let Some(_transaction) = stamp.document.host_query_transaction() else {
             return;
         };

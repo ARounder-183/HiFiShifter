@@ -2232,6 +2232,9 @@ export const zhCN = {
     ara_host_audio_restore_title: "插件没能读回上次保存的参数",
     ara_host_audio_restore_body:
         "上次保存的参数与曲线没能合并进来，当前显示的是默认值。音频通路正常；如需找回设置，请重新打开工程，仍不行时在宿主里手动恢复。原因：",
+    ara_host_audio_stale_title: "插件的宿主读数已停止更新",
+    ara_host_audio_stale_body:
+        "宿主音频读数已经 {count} 秒没有刷新，说明插件根本没有在轮询宿主，屏幕上显示的是它最后一次看到的值。这不是宿主慢：请导出诊断包并重新加载插件。",
     ara_clip_syncing_host_audio: "正在等待宿主完成音频分配",
     clip_media_source_missing: "这个音频块没有可用的媒体源。请重新链接或替换媒体文件。",
     ara_clip_waiting_for_host_audio: "等待宿主提供音频",

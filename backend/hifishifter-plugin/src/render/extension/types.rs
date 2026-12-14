@@ -424,6 +424,14 @@ pub(crate) enum HostAudioState {
     /// 没有等待中的 item（含空工程）—— 无可抱怨。
     #[default]
     Ready,
+    /// 本代次的实例还在陆续创建：宿主正在把这条轨的 region 交给我们。
+    ///
+    /// 【为什么要与 `AwaitingRegions` / `AwaitingBinding` 分开】加载窗口里界面该写的是
+    /// "正在接入 k/n"，而不是一句无限期的"等待宿主音频"。三者的事实各不相同：这一态是
+    /// **宿主还在建实例**（REAPER 按 playback region 建，参考工程 52 个），
+    /// `AwaitingRegions` 是实例到齐了但一条 region 都没给，`AwaitingBinding` 是 region
+    /// 到了而我们还没解出绑定。混成一句会让 3.6 秒的正常加载与一次真故障同形。
+    Connecting,
     /// 清单里有 item，但本实例一个 region 都没拿到：宿主尚未分配。
     AwaitingRegions,
     /// 同上，且本 FX 所在轨道是 folder 父轨：组内子轨的音频不会交给这个实例。
@@ -440,6 +448,17 @@ pub(crate) enum HostAudioState {
     /// （见 [`BindingReport`]）。用户界面上没有任何对应物：时间线是空的，没有任何说明。
     /// 把它接进状态链之后，日志可以安静，用户拿到的是**一句可读的说明**。
     UnmatchedRegions,
+    /// 宿主**分配了** region，但这一轮还没有任何一条解出绑定 —— 我们这边还没算完。
+    ///
+    /// 【为什么必须与 `UnmatchedRegions` 分开】两者的界面症状相同（片段没有内容），
+    /// 处置却相反：这一态是**暂缓**（下一次几何求解会补上），那一态是**对不上**
+    /// （求解跑过、覆盖了当前全部分配，一条也没成）。把暂缓说成对不上，用户会去改
+    /// 一件无关的事；把对不上说成暂缓，用户会无限期等一个不会来的结果。
+    ///
+    /// 【为什么它此前不存在】旧分类只有"拿到了但一条都没绑上 ⇒ 对不上"这一支，
+    /// 而"还没求解"与"求解失败"在读数里都是 `(0, 0)`（见 `host_geometry_readout`
+    /// 的 `unwrap_or((0, 0))`）—— 于是加载窗口里的**正常中间态**被说成了故障。
+    AwaitingBinding,
     /// region 已分配，但宿主还没开启样本访问。
     AwaitingSamplesAccess,
     /// 宿主开启了访问，但样本读取失败（真故障，终态）。
@@ -483,9 +502,11 @@ impl HostAudioState {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             HostAudioState::Ready => "ready",
+            HostAudioState::Connecting => "connecting",
             HostAudioState::AwaitingRegions => "awaiting_regions",
             HostAudioState::FolderParentWithoutRegions => "folder_parent_without_regions",
             HostAudioState::UnmatchedRegions => "unmatched_regions",
+            HostAudioState::AwaitingBinding => "awaiting_binding",
             HostAudioState::AwaitingSamplesAccess => "awaiting_samples_access",
             HostAudioState::SourceReadFailed => "source_read_failed",
             HostAudioState::RegionRejected => "region_rejected",
@@ -503,7 +524,39 @@ pub(crate) enum RestoreIdentityVerdict {
     /// 真失败（存档损坏、修订号耗尽）：报 `failed`。
     Fatal,
 }
-/// 最近一次清单刷新得出的宿主音频读数。
+/// 一次状态轮询（≤20 ms）读到的那一组宿主事实。
+///
+/// 【为什么是一个结构而不是六个位置参数】分类的判据在这几轮里反复增删，位置参数每加
+/// 一个都会让**全部**调用点（含十五条单测）按顺序静默错位。命名结构让"这一支用的是
+/// 哪个事实"在调用点可读，也让分类保持纯函数。
+///
+/// 【为什么用 `Option` 而不是"从缓存里 unwrap 出来的数"】`None` 与 `0` 在这件事上
+/// 含义相反：`0` 是"宿主确实一条都没给"，`None` 是"这一轮读不出来"。把后者压成前者，
+/// 就是把一次读取失败说成一次真实结论 —— 而界面上那句"对不上"正是这么来的。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HostAudioFacts {
+    /// 本文档已知的 ARA playback region 数（`DocumentSession::regions`）。
+    ///
+    /// 这是"宿主**真的**分配了几条"，与几何求解无关 —— 求解缓存缺席时它照样成立。
+    pub assigned: usize,
+    /// 其中已解出唯一宿主 item 的条数（`DocumentSession::region_items`）。
+    pub bound: usize,
+    /// 已发布清单里的 item 数。
+    pub items: usize,
+    /// 其中 MIDI item 数（ARA 2.0 没有 MIDI，它们永远不会被认领）。
+    pub midi_items: usize,
+    /// 清单里被某条 region 认领的 item 数。
+    pub claimed: usize,
+    /// 本代次已创建的实例数（`renderer_owners().len()`）。
+    pub instances: usize,
+    /// 最近一次**成功**几何求解的读数 `(分配的 region 数, 解出绑定的条数)`。
+    /// `None` = 这一代还没有成功求解过。
+    pub solve: Option<(usize, usize)>,
+    /// 本实例所在轨道的 `I_FOLDERDEPTH`；`None` = 这一轮读不出来。
+    pub folder_depth: Option<i32>,
+}
+
+/// 最近一次状态轮询得出的宿主音频读数。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HostAudioStatus {
     pub state: HostAudioState,
@@ -511,24 +564,52 @@ pub(crate) struct HostAudioStatus {
     pub waiting_items: usize,
 }
 
+/// 读数 + 它由哪些事实算出 + 什么时候写下的。
+///
+/// 【为什么把 `at` 与 `facts` 一起带着】"读数停摆"与"读数说在等"在界面上完全同形：
+/// 前者是插件没在跑，后者是宿主还没给。没有写入时刻，`host_audio` 永远无法自证新鲜；
+/// 没有 facts，排查时又只能回去读源码猜"为什么是这个态"。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HostAudioReading {
+    pub status: HostAudioStatus,
+    pub facts: HostAudioFacts,
+    pub at: std::time::Instant,
+}
+
+impl Default for HostAudioReading {
+    fn default() -> Self {
+        Self {
+            status: HostAudioStatus::default(),
+            facts: HostAudioFacts::default(),
+            at: std::time::Instant::now(),
+        }
+    }
+}
+
+impl HostAudioReading {
+    /// 距写下过去了多久（毫秒）。界面用它把"读数停摆"显示出来。
+    pub(crate) fn age_ms(&self) -> u64 {
+        u64::try_from(self.at.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
 /// 纯函数：由宿主侧事实判定状态。可独立单测，不需要 REAPER。
 ///
-/// 判据只用可核实的事实：本 FX 轨是不是 folder 父轨、清单里有多少 item 认领到了
-/// region、以及宿主**分配**了多少 region、其中多少条没绑上。不推断、不猜 ——
-/// 读不出 folder 结构时调用方传 `false`，读不出绑定读数时两个 region 计数传 `0`，
-/// 此时只会退化成"等待中"，不会给出一个可能指错方向的提示。
+/// 判据只用可核实的事实，且每一支都能指出"下一步该谁动"：
 ///
-/// 【为什么 region 计数与 `claimed_items` 都要】`claimed_items` 来自**清单侧**（item
-/// 被谁认领），region 计数来自**绑定侧**（求解结果）。"分配了但一条都没绑上"这个事实
-/// 只有绑定侧有，而它正是 folder 父轨上片段凭空消失的成因。
-pub(crate) fn classify_host_audio(
-    fx_is_folder_parent: bool,
-    item_count: usize,
-    midi_item_count: usize,
-    claimed_items: usize,
-    regions_assigned: usize,
-    regions_unmatched: usize,
-) -> HostAudioStatus {
+/// | 事实 | 结论 | 下一步 |
+/// |---|---|---|
+/// | `assigned > 0 && bound > 0` | `Ready`（仍可能有若干条在等） | 无 |
+/// | `assigned > 0 && bound == 0` 且求解覆盖当前分配、结果为 0 | `UnmatchedRegions` | 改用法 |
+/// | `assigned > 0 && bound == 0` 且实例还在陆续到 | `Connecting` | 等 |
+/// | `assigned > 0 && bound == 0` 其余 | `AwaitingBinding` | 等（我们自己还没算完） |
+/// | `assigned == 0` 且 folder 父轨 | `FolderParentWithoutRegions` | 改用法 |
+/// | `assigned == 0` 其余 | `AwaitingRegions` | 等 |
+///
+/// 【为什么 region 计数与 `claimed` 都要】`claimed` 来自**清单侧**（item 被谁认领），
+/// region 计数来自**绑定侧**（求解结果）。"分配了但一条都没绑上"这个事实只有绑定侧有，
+/// 而它正是 folder 父轨上片段凭空消失的成因。
+pub(crate) fn classify_host_audio(facts: &HostAudioFacts) -> HostAudioStatus {
     /*
      * 【MIDI item 不是"等待音频的 item"】ARA 2.0 没有 MIDI：MIDI item 永远不会被
      * 分配 region，把它算进 `item_count - claimed_items` 就等于让**一个 MIDI item
@@ -544,33 +625,71 @@ pub(crate) fn classify_host_audio(
      * 因此等待量只在**音频 item** 上计算；MIDI-only 工程直接 Ready（它的静音是
      * 预期结果，见 `RenderOutcome::Silence`）。
      */
-    let audio_items = item_count.saturating_sub(midi_item_count);
-    let waiting_items = audio_items.saturating_sub(claimed_items);
-    let state = if regions_assigned > 0 && regions_unmatched > 0 && claimed_items == 0 {
-        // 拿到了 region，但一条都没绑上 —— 比"还没拿到"更具体，优先报它。
-        HostAudioState::UnmatchedRegions
-    } else if claimed_items > 0 || audio_items == 0 {
-        /*
-         * 有认领 = 正常；没有音频 item = 没有"等待"可言（MIDI-only / 空工程）。
-         *
-         * 【为什么不是"必须全部认领"】宿主可能有一些 item 永远不会拿到 region
-         * （不在 ARA 轨上、被禁用、离线……）。要求"全部认领"会把这类工程永久钉在
-         * `AwaitingRegions`，10 秒后又是一条红字 —— 那正是这一轮要消灭的症状。
-         */
-        HostAudioState::Ready
-    } else if fx_is_folder_parent {
-        HostAudioState::FolderParentWithoutRegions
-    } else {
-        HostAudioState::AwaitingRegions
-    };
-    HostAudioStatus {
+    let audio_items = facts.items.saturating_sub(facts.midi_items);
+    let waiting_items = audio_items.saturating_sub(facts.claimed);
+    /*
+     * 【没有宿主 item 清单时，这一套判据没有可核实的事实】ARA-only 宿主
+     * （Studio One / Cubase / Logic …）不提供原生 item 清单，于是 `items == 0`；
+     * 而 region 数照样大于 0。若让判据继续往下走，"有 region、没有清单"会被读成
+     * "有 region、没绑上"，于是每一个 ARA-only 工程都挂着一条假的故障横幅。
+     *
+     * 那种宿主上的"还在等"由 ARA 侧的在途计数给出（见 `decorate_host_audio` 的
+     * `media_in_flight_items` 上调），这里的分类只管**有清单可对**的宿主。
+     */
+    if facts.items == 0 {
+        return HostAudioStatus {
+            state: HostAudioState::Ready,
+            waiting_items: 0,
+        };
+    }
+    let waiting = |state: HostAudioState| HostAudioStatus {
         state,
+        // 【为什么 Ready 归零】Ready 的意思是"没有需要用户处置的等待"；把它也带上
+        // 一个非零的 waiting，前端每一条 Ready 载荷都会带一句"还有 N 条在等"。
         waiting_items: if state == HostAudioState::Ready {
             0
         } else {
             waiting_items
         },
+    };
+    if facts.assigned > 0 {
+        if facts.bound > 0 {
+            /*
+             * 有绑定 = 通路正常。
+             *
+             * 【为什么不是"必须全部绑上"】宿主可能有一些 item 永远不会拿到 region
+             * （不在 ARA 轨上、被禁用、离线……）。要求"全部认领"会把这类工程永久钉在
+             * `AwaitingRegions`，10 秒后又是一条红字 —— 那正是这一轮要消灭的症状。
+             * 还没绑上的条数由 `waiting_items` 如实给出。
+             */
+            return waiting(HostAudioState::Ready);
+        }
+        // 拿到了 region，但一条都没绑上。三种成因，处置相反 —— 必须分开。
+        if facts
+            .solve
+            .is_some_and(|(solved, bound)| bound == 0 && solved >= facts.assigned)
+        {
+            // 求解**跑过**、覆盖了当前全部分配、结果为零：几何真的对不上。
+            return waiting(HostAudioState::UnmatchedRegions);
+        }
+        if facts.instances < facts.assigned {
+            // 实例还在陆续到（REAPER 每个 playback region 一个实例）。
+            return waiting(HostAudioState::Connecting);
+        }
+        // 实例到齐了，只是我们还没解出绑定：暂缓，不是故障。
+        return waiting(HostAudioState::AwaitingBinding);
     }
+    if facts.claimed > 0 || audio_items == 0 {
+        /*
+         * 没有 region 却有认领（宿主换了文档），或没有音频 item（MIDI-only / 空工程）：
+         * 两种都没有"等待"可言。
+         */
+        return waiting(HostAudioState::Ready);
+    }
+    if facts.folder_depth.is_some_and(|depth| depth >= 1) {
+        return waiting(HostAudioState::FolderParentWithoutRegions);
+    }
+    waiting(HostAudioState::AwaitingRegions)
 }
 
 /// 图账本的一行读数（T8）。缺席时给一行可读的"没有接管账本"，而不是空串。

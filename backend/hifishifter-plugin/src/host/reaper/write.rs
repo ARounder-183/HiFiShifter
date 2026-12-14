@@ -266,6 +266,16 @@ pub(crate) struct HostUndoBlock {
     label: Option<String>,
 }
 
+impl HostUndoBlock {
+    /// 这条撤销记录的名字（`Undo_EndBlock2` 的第二个参数）。
+    ///
+    /// 【为什么要有读取器】关块之后要把它记进撤销日志 —— 那一笔的标签就是用户
+    /// 在宿主撤销栈里看到的那个名字，日志与界面必须同源。
+    pub(crate) fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+}
+
 impl Drop for HostUndoBlock {
     fn drop(&mut self) {
         // 【不在宿主线程也必须把块关掉】`Undo_EndBlock2` 只能在宿主线程调用，而
@@ -471,6 +481,27 @@ impl NativeHost {
     ///
     /// 【第一次观察一律算"没后退"】没有上一次读数就没有方向；把它当后退会让每一个
     /// 工程打开时的第一份载荷都被判成回放。
+    /// 读一次宿主撤销游标：`(条目索引, 条目状态标识)`。
+    ///
+    /// 【为什么两个都要】索引回答"撤销栈停在哪"，状态标识回答"那一条还是不是原来那一条"
+    /// —— 宿主的栈在回退点截断，新条目会占用旧索引。只看索引会把新条目当成我们的旧
+    /// 条目，于是把一段已经被撤销的曲线"复活"（见 `render::undo_journal`）。
+    ///
+    /// 【为什么只允许宿主线程】两个都是宿主 API。不在宿主线程时返回 `None`，调用方
+    /// 下一拍再来 —— 这条路径绝不投递等待（那是 250 ms 的预算）。
+    pub(crate) fn undo_cursor(&self, authorized: &impl Fn() -> bool) -> Option<(i32, i32)> {
+        if !self.on_host_thread() {
+            return None;
+        }
+        let history = self.history.as_ref()?;
+        let project = self.project(authorized).ok()?;
+        let entry = checked(authorized, || unsafe { (history.current)(project) }).ok()?;
+        let state = history
+            .state
+            .and_then(|read| checked(authorized, || unsafe { read(project) }).ok())
+            .unwrap_or(entry);
+        Some((entry, state))
+    }
     pub(crate) fn undo_cursor_moved_back(&self, authorized: &impl Fn() -> bool) -> Option<bool> {
         if !self.on_host_thread() {
             return None;

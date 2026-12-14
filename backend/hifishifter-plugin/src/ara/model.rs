@@ -885,11 +885,28 @@ impl ModelHandle {
         // 拿不到就整轮跳过：`model_dirty` 保持为真，下一次回调（`flush_pending_model_updates`
         // 或下一个 `endEditing`）会重跑同一份模型。
         let Some(transaction) = session.host_query_transaction() else {
+            // 【WP-9：跳过之后必须**自己**安排下一次尝试】
+            //
+            // 只把 `model_dirty` 留着，等于把重试交给「宿主下一次回调」—— 而工程静止时
+            // 那个回调可能永远不来。现场形状正是「参数线改完不动，动一下 item 才更新」。
+            //
+            // `deferred_remap` + `remap_deadline` 是模型自己的重试闸（见
+            // `flush_pending_model_updates`）：16 ms 之后的一次 flush 会重新走这条路，
+            // 而那时编辑器 actor 手里的文档事务通常已经放开。再补一个
+            // `forced_model_flush`，让「模型脏了」这件事进入插件侧的超时通道 ——
+            // 它由视图节拍检查（`request_settle_if_overdue`），不依赖宿主回调。
+            self.deferred_remap = true;
+            self.remap_deadline = Some(std::time::Instant::now() + MODEL_REMAP_DEADLINE);
+            self.session
+                .forced_model_flush
+                .store(true, std::sync::atomic::Ordering::Release);
             hifishifter_kernel::log_limiter::emit_limited_key(
                 log::Level::Warn,
                 "lock.skipped.remap",
                 format_args!(
-                    "[lock] skipped document.transaction for the model remap on the host thread; the model stays dirty"
+                    "[lock] skipped document.transaction for the model remap on the host thread; \
+                     a retry is scheduled in {} ms",
+                    MODEL_REMAP_DEADLINE.as_millis()
                 ),
             );
             return;
@@ -952,16 +969,12 @@ impl ModelHandle {
                 // 清单侧写 `ui_tracks`。**clip 不在这里产生** —— 它只在
                 // `DocumentSession::rebuild_timeline_locked` 里产生。这是"一个循环延伸的
                 // item 不会被画成 N 条片段"的结构性保证（见 `editor::assembly` 的模块文档）。
-                *self.session.region_rows.lock_or_recover() = region_rows.clone();
-                *self.session.region_tracks.lock_or_recover() = region_tracks.clone();
-                stage.lap("map");
-                // 【装配输入 A 的代次】与 `ui_tracks_stamp` 一起回答"这一轮读到的两份
-                // 输入，与上一次装配尝试相比动过吗"。装配器据此把 `unbound` 分成两种：
-                // "两份输入还没对齐，再等等"与"这就是结论"（见
-                // `DocumentSession::rebuild_timeline_locked`）。
+                // 【写入口只有一个】它同时推进代次并登记"装配输入变了"——三件事必须
+                // 同进同出，否则"region 表变了、清单没变"这一形状不会触发重装（见
+                // `DocumentSession::replace_region_rows`）。
                 self.session
-                    .region_rows_stamp
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    .replace_region_rows(region_rows.clone(), region_tracks.clone());
+                stage.lap("map");
                 // 从这里起，这份时间线归装配器管（见 `DocumentSession::ara_model_seen`）。
                 self.session
                     .ara_model_seen

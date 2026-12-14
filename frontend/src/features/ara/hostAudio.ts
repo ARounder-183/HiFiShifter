@@ -16,8 +16,10 @@ import type { HostAudioPayload, HostAudioState } from "../../types/api";
 /** 已知分类名白名单；与后端 `render::extension::HostAudioState::as_str` 一一对应。 */
 export const HOST_AUDIO_STATES: ReadonlySet<string> = new Set<HostAudioState>([
     "ready",
+    "connecting",
     "awaiting_regions",
     "folder_parent_without_regions",
+    "awaiting_binding",
     "unmatched_regions",
     "awaiting_samples_access",
     "source_read_failed",
@@ -39,6 +41,8 @@ export function parseHostAudio(raw: unknown): HostAudioPayload | null {
         degenerate_clips?: unknown;
         reason?: unknown;
         restore?: unknown;
+        age_ms?: unknown;
+        progress?: unknown;
     };
     if (typeof candidate.state !== "string" || !HOST_AUDIO_STATES.has(candidate.state)) {
         return null;
@@ -68,8 +72,49 @@ export function parseHostAudio(raw: unknown): HostAudioPayload | null {
     if (candidate.restore && typeof candidate.restore === "object") {
         payload.restore = candidate.restore as HostAudioPayload["restore"];
     }
+    // 【读数的年龄必须保留】它回答"这份读数是不是还在更新"。丢掉它，界面上就只剩
+    // "等待中"这一句话，而"插件没在跑"与"宿主还没给"会永远同形。
+    const age = Number(candidate.age_ms);
+    if (Number.isFinite(age) && age >= 0) {
+        payload.age_ms = Math.floor(age);
+    }
+    // 【进度】只在两个数都合理时带上：缺一个就不是一份可读的进度。
+    if (candidate.progress && typeof candidate.progress === "object") {
+        const progress = candidate.progress as Record<string, unknown>;
+        const created = Number(progress.created);
+        const assigned = Number(progress.assigned);
+        const bound = Number(progress.bound);
+        if ([created, assigned, bound].every((value) => Number.isFinite(value) && value >= 0)) {
+            payload.progress = {
+                created: Math.floor(created),
+                assigned: Math.floor(assigned),
+                bound: Math.floor(bound),
+            };
+        }
+    }
     return payload;
 }
+
+/**
+ * 这份读数是不是**已经停止更新**了（返回陈旧的秒数，0 表示新鲜）。
+ *
+ * 【为什么这条必须存在】读数是插件每 20 ms 重算并写下的。它一旦停摆，屏幕上那份值
+ * 会**永久**保持原样 —— 而"永久等待"看起来与"宿主还没给"一模一样。判据放在这里
+ * （而不是让每个消费点各写一遍 2000 这个数），是为了让阈值只有一处。
+ */
+export function staleReadingSeconds(status: HostAudioPayload | null): number {
+    const age = status?.age_ms ?? 0;
+    if (!Number.isFinite(age) || age <= STALE_READING_MS) return 0;
+    return Math.floor(age / 1000);
+}
+
+/**
+ * 读数超过多久算停摆。
+ *
+ * 【为什么是 2 s】写者是 20 ms 一拍，2 s 是一百拍。任何一次短暂的忙（一次全量装配、
+ * 一次宿主卡顿）都不该触发这条提示；而真正停摆之后，两秒足够让用户看见它。
+ */
+export const STALE_READING_MS = 2000;
 /**
  * 是否有片段被宿主提供了、但插件**无法映射**而跳过（MIDI / 零长度 item…）。
  *

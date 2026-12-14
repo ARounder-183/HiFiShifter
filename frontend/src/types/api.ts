@@ -303,8 +303,26 @@ export interface ProjectMeta {
  */
 export type HostAudioState =
     | "ready"
+    /**
+     * 本代次的实例还在陆续创建：宿主正在把这条轨的 region 交给我们。
+     *
+     * 【为什么要与 `awaiting_regions` / `awaiting_binding` 分开】加载窗口里界面该写的是
+     * "正在接入 k/n"，而不是一句无限期的"等待宿主音频"。三者的事实各不相同：这一态是
+     * **宿主还在建实例**（REAPER 按 playback region 建，参考工程 52 个），
+     * `awaiting_regions` 是实例到齐了但一条 region 都没给，`awaiting_binding` 是 region
+     * 到了而我们还没解出绑定。
+     */
+    | "connecting"
     | "awaiting_regions"
     | "folder_parent_without_regions"
+    /**
+     * 宿主**分配了** region，但还没有一条解出绑定 —— 我们这边还没算完。
+     *
+     * 【为什么必须与 `unmatched_regions` 分开】症状相同（片段没有内容），处置却相反：
+     * 这一态是**暂缓**（下一次几何求解会补上），那一态是**对不上**（求解跑过、覆盖了
+     * 当前全部分配，一条也没成）。
+     */
+    | "awaiting_binding"
     /**
      * 宿主**分配了** region，但没有一条能绑到唯一宿主 item。
      *
@@ -337,6 +355,25 @@ export interface HostAudioPayload {
     state: HostAudioState;
     /** 尚未被任何已分配 region 认领的片段数（"还在等音频"的片段数）。 */
     waiting_clips: number;
+    /**
+     * 距这份读数上一次**写下**的毫秒数。
+     *
+     * 【为什么必须进载荷】"读数停摆"与"读数说在等"在界面上完全同形：前者是插件没在跑，
+     * 后者是宿主还没给。没有这个数，一份几十分钟前的读数会被当成当前事实一直显示下去。
+     * 缺省 = 旧后端不带该字段（视为不陈旧）。
+     */
+    age_ms?: number;
+    /**
+     * 接入进度（只对 `connecting` 有意义）。
+     *
+     * 【为什么带三个数】`connecting` 只说"在接入"，它不回答"接到哪了"。`created` 是
+     * 已创建的实例数，`assigned` 是宿主已分配的 region 数，`bound` 是已解出绑定的条数。
+     */
+    progress?: {
+        created: number;
+        assigned: number;
+        bound: number;
+    };
     /**
      * 宿主给了、但插件**无法映射**而被跳过的 playback region 数（MIDI / 零长度 item…）。
      *

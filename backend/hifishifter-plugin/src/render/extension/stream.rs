@@ -323,6 +323,17 @@ pub(super) struct StreamGeometry {
     /// 而每一次重锚都伴随 `new_pass` —— 于是 31 次回退一次都没被计数，读数看起来
     /// 完全健康。同一个现象的两种数法，必然让其中一种骗人。
     pub(super) pass_rewinds: AtomicU64,
+    /// 最近一次 pass 的原始读数（音频线程只写，宿主节拍读）。
+    ///
+    /// 【为什么搬进原子】`[capture] pass begin` 此前是**音频线程**上的 `log::debug!`：
+    /// 它要取日志的全局互斥锁，`speed` 那一段还要 `format!` 分配。实时线程上一次
+    /// 不可预测的阻塞就是一次爆音 / 丢帧。现在音频线程只做几次 store，由宿主节拍
+    /// 拼成同一行（见 `ExtensionOwner::report_capture_passes`）。
+    pub(super) pass_raw: AtomicI64,
+    pub(super) pass_local: AtomicI64,
+    pub(super) pass_frames: AtomicU32,
+    /// 这一遍的类别（`CapturePassKind::code`）。
+    pub(super) pass_kind: AtomicU8,
     /// 本流此刻属于哪一类时间轴（`FeedKind::code`：0 = transport、1 = pinned）。
     pub(super) feed: AtomicU8,
     /// 本次喂入流已经走了多少块 / 多少帧（`feed end` 的读数）。

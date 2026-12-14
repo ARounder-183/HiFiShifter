@@ -570,18 +570,35 @@ impl EditorSession {
             .iter()
             .filter(|clip| clip.waveform_preview.as_ref().is_none_or(|p| p.is_empty()))
             .count();
-        if before != cache.len() || restored_from_pcm > 0 || missing_total > 0 {
-            log::debug!(
-                "[hfs] waveform cache: kept={} evicted={} restored_from_pcm={} complete={} missing={}/{} [{}]",
+        //
+        // 【为什么是边沿触发】同一轮发布里这个函数会被调用两次（载荷一条、渲染一条），
+        // 于是同一份读数写成两行 —— 现场读数噪声直接翻倍。按结论去重之后，只有"缓存
+        // 真的变了"才写，而"变了"正是要回答的那件事。
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Debug,
+            "hfs.waveform-cache",
+            (
+                before,
                 cache.len(),
                 evicted,
                 restored_from_pcm,
                 complete,
                 missing_total,
                 timeline.clips.len(),
-                missing.join(",")
-            );
-        }
+            ),
+            || {
+                format!(
+                    "[hfs] waveform cache: kept={} evicted={} restored_from_pcm={} complete={} missing={}/{} [{}]",
+                    cache.len(),
+                    evicted,
+                    restored_from_pcm,
+                    complete,
+                    missing_total,
+                    timeline.clips.len(),
+                    missing.join(",")
+                )
+            },
+        );
     }
     /// 本会话的宿主时钟：ARA 形态是文档的，Capture 形态是 owner 自己的。
     ///

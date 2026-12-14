@@ -278,18 +278,36 @@ impl EditorSession {
         if self.bypass_gate_logged.load(Ordering::Acquire) == decision {
             return;
         }
-        let table = votes
-            .iter()
-            .map(|(writer, playback, reading, age)| {
-                format!(
-                    "{writer}{}:{}{}",
-                    if *playback { "p" } else { "e" },
-                    reading.as_str(),
-                    age.map_or_else(|| "/never".to_owned(), |age| format!("/{age}ms"))
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
+        // 【为什么不再逐条列出写入者】53 个实例时那是一条约 1 KB 的行，而它要回答的
+        // 只有三件事（见本函数的说明）：有没有人投票、有没有人明确说"还在出声"、
+        // 票是不是过期了。三个计数就够了，再加上**第一个**说 `active` 的写入者 ——
+        // 那才是"这条轨真的还在出声"的那个实例，名字本身没有别的信息量。
+        let mut active = 0usize;
+        let mut bypassed = 0usize;
+        let mut unknown = 0usize;
+        let mut first_active: Option<String> = None;
+        let mut oldest_age: Option<u64> = None;
+        for (writer, playback, reading, age) in votes {
+            match reading {
+                crate::host::reaper::FxBypass::Active => {
+                    active += 1;
+                    if first_active.is_none() {
+                        first_active = Some(format!("{writer}{}", if *playback { "p" } else { "e" }));
+                    }
+                }
+                crate::host::reaper::FxBypass::Bypassed => bypassed += 1,
+                crate::host::reaper::FxBypass::Unknown => unknown += 1,
+            }
+            if let Some(age) = age {
+                oldest_age = Some(oldest_age.map_or(*age, |oldest: u64| oldest.max(*age)));
+            }
+        }
+        let table = format!(
+            "total={} active={active} bypassed={bypassed} unknown={unknown} oldest_age_ms={} first_active={}",
+            votes.len(),
+            oldest_age.map_or_else(|| "never".to_owned(), |age| age.to_string()),
+            first_active.as_deref().unwrap_or("none"),
+        );
         let written = hifishifter_kernel::log_limiter::emit_limited_key(
             log::Level::Warn,
             "ara.bypass.gate",

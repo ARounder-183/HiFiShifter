@@ -825,6 +825,22 @@ impl Drop for SettleLease<'_> {
     }
 }
 
+/// 一次"实例风暴"的读数：建了几个、多久建完。
+///
+/// 【为什么是一个显式结构】三个量各有含义，混成三个散落的原子就没人说得清"哪一个是
+/// 已经报过的"。而这条读数的全部价值就在于"每个风暴只写一行"。
+#[derive(Default)]
+pub(crate) struct InstanceStorm {
+    /// 当前实例数。
+    count: usize,
+    /// 这个数字从什么时候起没变过。
+    since: Option<std::time::Instant>,
+    /// 这一轮风暴从什么时候开始（第一次看到数量变化）。
+    started: Option<std::time::Instant>,
+    /// 已经报过的数字（避免同一个数字报两次）。
+    reported: usize,
+}
+
 #[derive(Default)]
 pub struct DocumentSession {
     controller: AtomicUsize,
@@ -972,6 +988,34 @@ pub struct DocumentSession {
     /// 超过 [`crate::render::extension::FACTS_REFRESH_INTERVAL`] 就**强制**重采一轮，
     /// 让任何 take 级事实变化都必然穿透这道早退 —— 代价被钉在低频（见该常量）。
     pub ui_inventory_sampled_at: Mutex<Option<std::time::Instant>>,
+    /// 宿主音频读数：**文档级、每拍重算并写下**（见
+    /// `ExtensionOwner::publish_host_audio_status`）。
+    ///
+    /// 【为什么在文档上而不是实例上】它此前是 `ExtensionOwner` 的字段，而唯一的写者是
+    /// "某一次清单枚举"的副作用：谁枚举、谁写自己那一份，而枚举在"内容没变"时**早退**，
+    /// 于是读数被算出来又丢掉。GUI 读的偏偏是**编辑器实例**的那一份，而它可能一次都没
+    /// 当过枚举的写者。挪到文档上之后写者唯一（每拍一次），读的人拿到的必然是最新的。
+    pub host_audio: Mutex<crate::render::extension::HostAudioReading>,
+    /// 最近一次**成功**几何求解的读数 `(分配的 region 数, 解出绑定的条数)`。
+    ///
+    /// 【为什么需要它】`assigned > 0 && bound == 0` 有两种成因（我们还没算完 / 算了但
+    /// 对不上），处置相反。`None` 表示这一代还没成功求解过 —— 必须与"求解得到 0"分开，
+    /// 否则加载窗口里的正常中间态会被说成"宿主分配的区域对不上片段"。
+    pub(crate) binding_solve: Mutex<Option<(usize, usize)>>,
+    /// `Connecting` 这一态是**从什么时候**开始的（离开它时清空）。
+    ///
+    /// 【为什么需要看门狗】`Connecting` 说的是"实例还在陆续到"。若它持续超过
+    /// [`crate::render::extension::CONNECTING_WATCHDOG`]，那就不是"还在到"而是"卡住了"
+    /// —— 界面会永远显示"正在接入 k/n"，而那是一个**看起来会自己好**的谎。
+    /// 超时后降级成 `AwaitingBinding`（"region 到了、我们还没绑上"）并说一次。
+    pub(crate) connecting_since: Mutex<Option<std::time::Instant>>,
+    /// 参数编辑的**撤销日志**（WP-4）。
+    ///
+    /// 【为什么在文档上】宿主按一次 Ctrl+Z 会同时影响整份工程；而撤销数据是**文档级**
+    /// 的编辑权威。挂在实例上会让 53 个实例各存一份、各自判断"游标动没动"。
+    pub(crate) undo_journal: Mutex<crate::render::undo_journal::UndoJournal>,
+    /// 实例风暴的读数：建了几个、花了多久（见 [`InstanceStorm`]）。
+    pub(crate) instance_storm: Mutex<InstanceStorm>,
     /// 上一轮宿主清单里"ARA 表达不到、但会改变渲染结果"的事实快照。
     ///
     /// 【为什么必须有它】`render_epoch` 此前只有**淡变长度**一个写者，于是宿主把一条
@@ -1610,29 +1654,31 @@ mod tests {
         use std::sync::atomic::Ordering;
         let document = document_with_one_empty_track(0.0);
         document.ara_model_seen.store(true, Ordering::Release);
-        *document.region_tracks.lock_or_recover() = vec![TrackRow {
-            id: "track".into(),
-            name: "track".into(),
-            order: 0,
-            color: String::new(),
-        }];
-        *document.region_rows.lock_or_recover() = vec![RegionRow {
-            key: 7,
-            clip_id: "ara-region-7".into(),
-            track_id: "track".into(),
-            start_sec: 0.0,
-            duration_sec: 2.0,
-            source_start_sec: 0.0,
-            source_end_sec: 2.0,
-            playback_rate: 1.0,
-            name: "vocal".into(),
-            source_id: "src".into(),
-            modification_id: "mod".into(),
-            source_sample_rate: 48_000.0,
-            source_duration_sec: 2.0,
-            source_channels: 1,
-            degenerate: false,
-        }];
+        document.install_region_rows_unmarked(
+            vec![RegionRow {
+                key: 7,
+                clip_id: "ara-region-7".into(),
+                track_id: "track".into(),
+                start_sec: 0.0,
+                duration_sec: 2.0,
+                source_start_sec: 0.0,
+                source_end_sec: 2.0,
+                playback_rate: 1.0,
+                name: "vocal".into(),
+                source_id: "src".into(),
+                modification_id: "mod".into(),
+                source_sample_rate: 48_000.0,
+                source_duration_sec: 2.0,
+                source_channels: 1,
+                degenerate: false,
+            }],
+            vec![TrackRow {
+                id: "track".into(),
+                name: "track".into(),
+                order: 0,
+                color: String::new(),
+            }],
+        );
         // ① 没有任何输入变化 ⇒ 一个安全点都不该动它。
         document.flush_pending_assembly();
         assert!(
@@ -4845,7 +4891,7 @@ impl DocumentSession {
     }
     /// 会话与模型同寿，controller 地址在工厂 allocation 完成后登记。
     pub fn new(id: DocumentId) -> Arc<Self> {
-        Arc::new(Self {
+        let session = Arc::new(Self {
             id,
             alive: AtomicBool::new(true),
             // `resynced_geometry` 与 `ui_geometry_revision` 同为 0 起步是**有意**的：
@@ -4854,7 +4900,328 @@ impl DocumentSession {
             // workspace changed（该字段注释与 bound_tests 钉死这一契约）。
             // 冷恢复后首轮跳过的窗口由 restore 路径自己的 inventory 推进兜住。
             ..Default::default()
-        })
+        });
+        // 【撤销日志需要一个回到本文档的弱引用】关块发生在 `HostUndo` 上，而落账与回放
+        // 需要文档的编辑权威。强引用会构成自环（文档永远不会被释放）。
+        session.host_undo.attach(&session);
+        session
+    }
+
+    /// 每拍重算一次宿主音频读数并**无条件写下**（WP-1）。
+    ///
+    /// 【为什么不能由清单枚举代劳】枚举在"清单内容没变"时早退，而"region 绑上了、清单
+    /// 没变"正是现场卡死的形状：分类每秒被算一次、每秒被丢掉一次，界面于是永远停在
+    /// 等待宿主音频。这条路径没有早退 —— 它的输入全是文档级缓存，不碰宿主、不枚举
+    /// 工程、不改任何别的状态，代价是几十次哈希查表。
+    ///
+    /// 【为什么 folder 深度由调用方给】它是**实例**事实（本 FX 挂在哪条轨上），其余
+    /// 事实都是文档级的。GUI 挂在编辑器实例上，所以那一份就是用户该看的读数。
+    pub(crate) fn publish_host_audio(
+        &self,
+        folder_depth: Option<i32>,
+    ) -> crate::render::extension::HostAudioReading {
+        // 【锁序】`region_items` 先于 `ui_tracks`（见 `editor::session::publish` 的声明）。
+        let region_items = self.region_items.lock_or_recover();
+        let bound_items: std::collections::HashSet<&str> =
+            region_items.values().map(String::as_str).collect();
+        let bound = region_items.len();
+        let tracks = self.ui_tracks.lock_or_recover();
+        let mut items = 0usize;
+        let mut midi_items = 0usize;
+        let mut claimed = 0usize;
+        for track in tracks.values() {
+            for item in &track.items {
+                items += 1;
+                // MIDI item 不计入"等待音频"（ARA 2.0 没有 MIDI region，它永远不会被认领）。
+                if item.takes.iter().any(|take| take.midi_is_midi) {
+                    midi_items += 1;
+                }
+                if bound_items.contains(item.geometry.item_id.as_str()) {
+                    claimed += 1;
+                }
+            }
+        }
+        drop(tracks);
+        drop(region_items);
+        let assigned = self.regions.lock_or_recover().len();
+        let facts = crate::render::extension::HostAudioFacts {
+            assigned,
+            // 【为什么夹住】region 表与认领表由不同回调写，某一瞬间前者可能已经缩了而
+            // 后者还没跟上。读出一个 `bound > assigned` 只会让分类落进一支不存在的分支。
+            bound: bound.min(assigned),
+            items,
+            midi_items,
+            claimed,
+            instances: self.renderer_owners().len(),
+            solve: *self.binding_solve.lock_or_recover(),
+            folder_depth,
+        };
+        let mut status = crate::render::extension::classify_host_audio(&facts);
+        // 【连接态不能无限期】见 `connecting_since` 与 `CONNECTING_WATCHDOG`。
+        {
+            let mut since = self.connecting_since.lock_or_recover();
+            if status.state == crate::render::extension::HostAudioState::Connecting {
+                let entered = *since.get_or_insert_with(std::time::Instant::now);
+                if entered.elapsed() >= crate::render::extension::CONNECTING_WATCHDOG {
+                    status.state = crate::render::extension::HostAudioState::AwaitingBinding;
+                }
+            } else {
+                *since = None;
+            }
+        }
+        // 【顺带把"这一代实例建了几个"记下来】它是每拍的读数，而风暴的结论只在
+        // 实例数停下来之后才成立（见 `note_instance_storm`）。
+        self.note_instance_storm(facts.instances);
+        let reading = crate::render::extension::HostAudioReading {
+            status,
+            facts,
+            at: std::time::Instant::now(),
+        };
+        *self.host_audio.lock_or_recover() = reading;
+        reading
+    }
+
+    /// 最近一次写下的宿主音频读数 —— GUI 载荷的**唯一**来源。
+    pub(crate) fn host_audio_reading(&self) -> crate::render::extension::HostAudioReading {
+        *self.host_audio.lock_or_recover()
+    }
+
+    /// 写装配的**输入 A**（region 表）—— 全库唯一的写入口。
+    ///
+    /// 【为什么必须收敛成一个函数】`region_rows` 与 `ui_tracks` 是装配的两份输入，装配器
+    /// 用它们的**代次对**判断"这一轮读到的两份输入，与上一次尝试相比动过吗"。此前 region
+    /// 表的写者只推进代次、**不**登记"装配输入变了"，于是"region 表变了而清单没变"这一
+    /// 形状（宿主里移动 / 分割一条 item，region 重建而 item 几何不变）不会触发重装 ——
+    /// 那些 clip 就一直是没有 `source_path` 的占位，而占位又被算成"在等音频"，反过来把
+    /// 宿主音频读数抬回"等待"。那是一个自锁环，光看界面无法区分它与"宿主还没给"。
+    ///
+    /// 【为什么只在这里推进代次】代次与"置脏"必须是同一次写入的两个后果；分成两处，
+    /// 迟早有一处忘记 —— 而忘记的那一次不会报错，只会让片段永久没有源。
+    pub(crate) fn replace_region_rows(
+        &self,
+        rows: Vec<hifishifter_kernel::editor::assembly::RegionRow>,
+        tracks: Vec<hifishifter_kernel::editor::assembly::TrackRow>,
+    ) {
+        // 【锁序】两张表同属"装配输入"这一层，先后固定为 tracks → rows（与声明顺序一致）。
+        *self.region_tracks.lock_or_recover() = tracks;
+        *self.region_rows.lock_or_recover() = rows;
+        self.region_rows_stamp.fetch_add(1, Ordering::AcqRel);
+        self.note_assembly_input_changed();
+    }
+
+    /// 测试专用：直接安装装配输入，**不**登记"输入变了"。
+    ///
+    /// 【为什么需要它】有一条用例钉的正是"输入表被写入了、但没有登记变化时，安全点
+    /// 什么都不做"。用 [`Self::replace_region_rows`] 无法表达那个形状。
+    #[cfg(test)]
+    pub(crate) fn install_region_rows_unmarked(
+        &self,
+        rows: Vec<hifishifter_kernel::editor::assembly::RegionRow>,
+        tracks: Vec<hifishifter_kernel::editor::assembly::TrackRow>,
+    ) {
+        *self.region_tracks.lock_or_recover() = tracks;
+        *self.region_rows.lock_or_recover() = rows;
+        self.region_rows_stamp.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 记一次"这一代实例建了几个、花了多久"，**每个风暴只写一行**。
+    ///
+    /// 【为什么需要这一行】REAPER 按 playback region 建实例（参考工程 52 个），一次
+    /// 加载于是产生 2 271 行逐实例的生命周期日志 —— 而它们回答的问题只有一个：
+    /// **建了几个、多久建完**。把答案合并成一行之后，风暴期间真正该看的东西（哪一环
+    /// 还没走完）才露得出来。
+    ///
+    /// 【为什么等"稳定 1 秒"才写】实例数在风暴里是单调增长的，任何一次增长都不是结论。
+    /// 只有它停下来一秒，"这一次建了 N 个、用了 M 毫秒"才成立。
+    fn note_instance_storm(&self, instances: usize) {
+        const SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
+        let emit = {
+            let mut storm = self.instance_storm.lock_or_recover();
+            if storm.count != instances {
+                storm.count = instances;
+                storm.since = Some(std::time::Instant::now());
+                if storm.started.is_none() {
+                    storm.started = Some(std::time::Instant::now());
+                }
+                None
+            } else if storm.reported != instances
+                && storm.since.is_some_and(|at| at.elapsed() >= SETTLE)
+            {
+                storm.reported = instances;
+                let elapsed = storm.started.take().map(|at| at.elapsed());
+                Some(elapsed)
+            } else {
+                None
+            }
+        };
+        if let Some(elapsed) = emit {
+            log::info!(
+                "[instances] document={} created={instances} elapsed_ms={}",
+                self.id,
+                elapsed.map_or(0, |elapsed| elapsed.as_millis()),
+            );
+        }
+    }
+
+    /// 记下一次**成功**的几何求解读数 `(分配的 region 数, 解出绑定的条数)`。
+    ///
+    /// 【为什么只记成功的】失败（授权中途失效、宿主工程正在变）不是"对不上"，它连
+    /// 结论都不成立。把失败也记进来，加载窗口里的正常抖动就会被写成一次几何失配。
+    pub(crate) fn note_binding_solve(&self, assigned: usize, bound: usize) {
+        *self.binding_solve.lock_or_recover() = Some((assigned, bound));
+    }
+    /// 抓一份当前编辑权威的快照；**从不阻塞**。
+    ///
+    /// 【为什么必须是 try_lock】两条调用点都可能已经在持有编辑权威的命令里：
+    /// 开块（`begin_request`）与关块（`UndoRequestGuard` 的析构）都发生在命令函数的
+    /// 尾部。`std::sync::Mutex` 不可重入 —— 就地阻塞取锁就是一次自锁，而自锁的现场
+    /// 形状是"进程安静地冻住、日志里一个字都没有"。
+    ///
+    /// 【拿不到怎么办】调用方把这一笔记成"待补拍"，由宿主节拍在**不持锁**的上下文里
+    /// 补上。宁可晚一拍，也不能把宿主冻住。
+    pub(crate) fn snapshot_edit_state(&self) -> Option<Arc<crate::state_channel::EditState>> {
+        crate::sync::try_lock_or_recover(&self.edits).map(|edits| Arc::new(edits.clone()))
+    }
+
+    /// 撤销块要开了：日志还没有基线时抓一份"编辑之前"的权威（WP-4）。
+    ///
+    /// 【为什么抓在开块那一刻】关块时权威已经是编辑**之后**的，而"撤销掉第一笔"要回到
+    /// 的是编辑之前的那一份。只有这一刻还拿得到它。
+    pub(crate) fn note_undo_block_open(&self) {
+        if !self.undo_journal.lock_or_recover().needs_baseline() {
+            return;
+        }
+        let Some(snapshot) = self.snapshot_edit_state() else {
+            // 拿不到就当作还没有基线：下一次开块再抓。抓不到只会让"撤销掉第一笔"
+            // 那一步不可用，绝不会给出一个错的状态。
+            return;
+        };
+        self.undo_journal
+            .lock_or_recover()
+            .note_block_open(snapshot);
+    }
+
+    /// 撤销日志的每拍服务：**落账**（关块之后）与**回放**（游标变了之后）。
+    ///
+    /// 【为什么两件事在同一拍】它们都只读宿主游标，而游标只能在宿主线程读。分成两条
+    /// 路径就要各读一次，还会出现"刚记下的那一笔立刻被自己当成回放"。
+    pub(crate) fn service_undo_journal(&self, host: &Arc<crate::host::reaper::NativeHost>) {
+        let cursor = host.undo_cursor(&|| self.is_alive());
+        // ① 落账：刚关掉的那个块要变成日志里的一条。
+        if let Some((snapshot, label)) = self.host_undo.take_pending_journal() {
+            match cursor {
+                Some((entry, state)) => {
+                    let mut journal = self.undo_journal.lock_or_recover();
+                    journal.record(
+                        crate::render::undo_journal::CursorReading { entry, state },
+                        snapshot,
+                        &label,
+                    );
+                    let depth = journal.len();
+                    drop(journal);
+                    hifishifter_kernel::log_limiter::emit_on_change(
+                        log::Level::Debug,
+                        "ara.undo.journal",
+                        (entry, state, depth),
+                        || {
+                            format!(
+                                "[undo] journal recorded entry={entry} state={state} label={label:?} depth={depth}"
+                            )
+                        },
+                    );
+                }
+                // 读不到游标（不在宿主线程 / 没有撤销 API）：把账还回去，下一拍再试。
+                None => self.host_undo.restore_pending_journal(snapshot, label),
+            }
+        }
+        // ② 回放：游标动了就把它翻译成"我们该处于哪一份快照"。
+        let Some((entry, state)) = cursor else {
+            return;
+        };
+        let reading = crate::render::undo_journal::CursorReading { entry, state };
+        {
+            let mut journal = self.undo_journal.lock_or_recover();
+            journal.observe(reading);
+            if !journal.has_pending() {
+                return;
+            }
+        }
+        let (pending, unresolved) = self.undo_journal.lock_or_recover().take_pending();
+        if unresolved {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.undo.out-of-range",
+                format_args!(
+                    "[undo] the host undo cursor moved past the oldest journal entry ({} such event(s)); \
+                     the parameter curves stay at the last known state",
+                    self.undo_journal.lock_or_recover().unresolved()
+                ),
+            );
+            return;
+        }
+        let Some(apply) = pending else {
+            return;
+        };
+        match self.apply_undo_snapshot(&apply.snapshot) {
+            Ok(true) => {
+                let entry = apply.cursor.entry;
+                let label = apply.label.clone();
+                self.undo_journal.lock_or_recover().note_applied(&apply);
+                // 【Info 不设限】一次用户撤销最多一条，而它正是"曲线回来了"的正面读数。
+                // 标签回答"撤掉的是哪一笔"—— 宿主撤销栈里的那个名字。
+                log::info!(
+                    "[undo] applied the parameter snapshot of host entry {entry} ({label}; curve authority restored)"
+                );
+            }
+            // 时间线还没发布 / 宿主图还没长成：目标留着，下一拍重试。
+            Ok(false) => self.undo_journal.lock_or_recover().requeue(&apply),
+            Err(error) => {
+                self.undo_journal.lock_or_recover().requeue(&apply);
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "ara.undo.apply-failed",
+                    format_args!(
+                        "[undo] applying the parameter snapshot of host entry {} failed: {error}",
+                        apply.cursor.entry
+                    ),
+                );
+            }
+        }
+    }
+
+    /// 把一份撤销快照应用回**文档级**编辑权威。
+    ///
+    /// 【为什么复用 `merge_restore_locked`】它已经处理了 revision 单调、去重、作用域收窄
+    /// 与"恢复后必须重合成显示"。撤销与存档合入是同一件事的两种来源，各写一份实现
+    /// 迟早会漂移 —— 而漂移的代价正是"撤销之后曲线跳两下"。
+    ///
+    /// 【为什么把 `arrived_in_host_replay` 置真】这份快照就是一次宿主回放的载荷：它要
+    /// **覆盖**在线权威（含"载荷里没有 ⇒ 删掉"），而不是只补缺。
+    pub(crate) fn apply_undo_snapshot(
+        &self,
+        snapshot: &crate::state_channel::EditState,
+    ) -> Result<bool, String> {
+        // 【宿主线程上不阻塞】拿不到文档事务就报"这一拍没做"，下一拍再来。
+        let Some(_transaction) = self.host_query_transaction() else {
+            return Ok(false);
+        };
+        let Some(mut host) = self.timeline.lock_or_recover().clone() else {
+            return Ok(false);
+        };
+        let bindings = self.track_bindings.lock_or_recover().clone();
+        let mut saved = snapshot.clone();
+        saved.arrived_in_host_replay = true;
+        saved.arrived_in_edit_session = self.in_edit_session();
+        match self.merge_restore_locked(&saved, &host, &bindings)? {
+            RestoreMerge::Merged => {
+                let mut edits = self.edits.lock_or_recover();
+                if let Err(error) = self.resync_parameter_view_locked(&mut edits, &mut host) {
+                    log::warn!("[ara] parameter view resync after undo failed: {error}");
+                }
+                Ok(true)
+            }
+            RestoreMerge::Waiting(_) => Ok(false),
+        }
     }
 
     /// 宿主几何刷新后调用：锁定开启时变换 run，关闭时只记账。
@@ -6296,6 +6663,9 @@ impl DocumentSession {
         self.interleaved.prune(&HashSet::new());
         // 不持transaction join：actor可能正在收尾短事务；先停止全部编辑/分析再清宿主图。
         self.host_undo.close();
+        // 【撤销日志随文档一起丢弃】它的每一条都持有一份文档级编辑权威；留着等
+        // `Arc` 归零会把整份工程的历史扣在进程内存上，而这份文档已经不编辑了。
+        self.undo_journal.lock_or_recover().clear();
         if let Some(Ok(editor)) = self.editor.get() {
             editor.close();
         }

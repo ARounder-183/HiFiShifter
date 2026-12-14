@@ -73,8 +73,8 @@ pub use render_block::RenderOutcome;
 // render_block 的签名与音频边界测试），随方法一起 pub。
 pub use types::{BlockEvidence, InstanceMode};
 pub(crate) use types::{
-    CaptureOutput, CaptureStage, HostAudioState, RestoreIdentityVerdict, ScopeSource,
-    SnapshotSource,
+    classify_host_audio, CaptureOutput, CaptureStage, HostAudioFacts, HostAudioReading,
+    HostAudioState, HostAudioStatus, RestoreIdentityVerdict, ScopeSource, SnapshotSource,
 };
 pub(crate) use types::{RepeatRenderGate, RepeatVerdict};
 // 只有测试会数这个上界（`bound_tests` 用它把"缺源的轮次"跑满一整轮闸）。
@@ -606,8 +606,21 @@ pub struct ExtensionOwner {
     preparation: Mutex<Option<Arc<super::preparation::PreparationQueue>>>,
     prepare_owner: Mutex<Option<std::sync::Weak<ExtensionOwner>>>,
     pub(crate) clock: std::sync::OnceLock<Arc<super::transport::TransportClock>>,
-    /// 最近一次清单刷新得出的宿主音频读数；GUI 载荷读它（见 [`HostAudioStatus`]）。
-    host_audio: Mutex<HostAudioStatus>,
+    /// 本实例所在轨道的 `I_FOLDERDEPTH`（最近一次清单枚举读到的值）。
+    ///
+    /// 【为什么缓存在实例上】它是**实例**事实（本 FX 挂在哪条轨上），而宿主音频读数的
+    /// 其余输入都是文档级的。枚举每轮已经读过它；缓存下来之后，每拍发布读数的那条
+    /// 路径（[`ExtensionOwner::publish_host_audio_status`]）不必再为它做一次宿主调用。
+    ///
+    /// 【为什么 `None` 不等于"不是 folder 父轨"】读不出来时 `None` 只会让分类退回
+    /// "还在等"，而不会给出一个可能指错方向的 folder 提示（见 [`HostAudioState`]）。
+    host_folder_depth: Mutex<Option<i32>>,
+    /// 上一次"逐流 pass 汇总"的 `(pass 总数, 时刻)`。
+    ///
+    /// 【为什么需要】那条读数此前是**音频线程**上的 `log::debug!`（一次 pass 一行，
+    /// 现场 328 行）。搬到宿主节拍之后仍然要控密度：按 30 s 汇总一次，10 分钟的
+    /// 会话因此只有 20 行，而"换了几遍、最后一遍为什么"这两个问题照样答得出来。
+    last_pass_report: Mutex<Option<(u64, std::time::Instant)>>,
     /// 上一次"重"宿主枚举（几何 + 清单）的时刻。
     ///
     /// 【为什么把时钟与枚举分开节流】UI 定时器是 20ms（50Hz）。播放光标必须跟得上
@@ -740,6 +753,14 @@ const HOST_ENUMERATION_INTERVAL: std::time::Duration = std::time::Duration::from
 /// 情况，把最坏延迟钉在 1s，同时把空闲时的完整枚举压到 1Hz —— 相比 50Hz 定时器可以
 /// 忽略，又足以让用户在放手后立刻看到倒放生效。
 pub(crate) const FACTS_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// `Connecting` 这一态最多允许持续多久。
+///
+/// 【为什么需要上界】加载窗口里的"正在接入 k/n"是一个**会自己好**的状态，所以界面不
+/// 打扰用户。但若实例数停在半路（宿主取消了后面的创建、某条 region 的实例创建失败），
+/// 它就会变成一句永远成立的谎 —— 用户看到进度条停在 7/52，等到天荒地老。
+/// 30 s 是参考工程完整加载（3.8 s）的近八倍，正常加载不可能撞上它。
+pub(crate) const CONNECTING_WATCHDOG: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// 超过这个时间没有成功完整采样过，就认为 UI 定时器曾停摆（后台/挂起）。
 ///

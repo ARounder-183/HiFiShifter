@@ -1038,6 +1038,71 @@ impl ExtensionOwner {
         log::debug!("{line}");
     }
 
+
+    /// 把**音频线程**记下的 pass 读数汇总成一行（非实时线程）。
+    ///
+    /// 【为什么必须搬出来】那一行此前直接在 `process` 里 `log::debug!`：取日志的全局
+    /// 互斥锁、`speed` 那段还要 `format!` 分配，全都在实时线程上。一次不可预测的阻塞
+    /// 就是一次爆音 / 丢帧，而它描述的绝大多数是**正常**的换遍。
+    ///
+    /// 【为什么按 30 s 汇总】一次 10 分钟的会话里逐遍打就是几百行，而"换了几遍、最后
+    /// 一遍为什么"这两个问题一秒钟就能从汇总里读出来。
+    pub(crate) fn report_capture_passes(&self) {
+        const INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+        let total: u64 = self
+            .streams
+            .iter()
+            .map(|geometry| geometry.pass.load(Ordering::Acquire))
+            .sum();
+        if total == 0 {
+            return;
+        }
+        {
+            let mut last = self.last_pass_report.lock_or_recover();
+            if let Some((seen, at)) = *last {
+                if seen == total || at.elapsed() < INTERVAL {
+                    return;
+                }
+            }
+            *last = Some((total, std::time::Instant::now()));
+        }
+        let streams = [
+            ProcessStream::Realtime,
+            ProcessStream::Prefetch,
+            ProcessStream::Offline,
+        ]
+        .into_iter()
+        .filter_map(|stream| {
+            let geometry = &self.streams[stream.index()];
+            let pass = geometry.pass.load(Ordering::Acquire);
+            if pass == 0 {
+                return None;
+            }
+            Some(format!(
+                "{}:pass={pass},reason={},raw={},local={},frames={},kind={}",
+                stream.as_str(),
+                PassReason::from_code(geometry.pass_reason.load(Ordering::Acquire))
+                    .map_or("none", |reason| reason.as_str()),
+                geometry.pass_raw.load(Ordering::Acquire),
+                geometry.pass_local.load(Ordering::Acquire),
+                geometry.pass_frames.load(Ordering::Acquire),
+                CapturePassKind::from_code(geometry.pass_kind.load(Ordering::Acquire)).as_str(),
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+        // 【这两个读数一并带上】它们此前只在音频线程那一行里出现过（`speed=` 是
+        // "这一遍是渲染还是实时监听"的直接证据，`fed=` 是喂入总帧数）。搬走那一行
+        // 之后必须有人继续报它们，否则判读那一段的依据就消失了。
+        log::debug!(
+            "[capture] passes total={total} [{streams}] speed={} fed={}",
+            self.processing_pass
+                .feed_speed()
+                .map(|speed| format!("{speed:.0}x"))
+                .unwrap_or_else(|| "n/a".to_owned()),
+            self.processing_pass.feed_total_frames(),
+        );
+    }
     /// 【B0】把 I-2 / I-3 的读数打成两行。**非实时线程**（UI 定时器）。
     ///
     /// 【为什么要这两行】本轮之前，排查"咔"只能靠"用户再听一遍"：插件里没有

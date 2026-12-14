@@ -2216,98 +2216,96 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
                         .is_ok_and(|bound| bound.id == self.id)
             })
             .cloned();
-        let Some(owner) = owner else {
-            // renderer 存在但都不属于本会话的文档：报一个**终态、可行动**的读数，
-            // 而不是沿用另一份文档的 `Ready`。
-            //
-            // 【T10：不再要求 `is_non_playback()`】这里要表达的事实是"有 renderer，
-            // 但都不服务于这份文档"，与它承担哪个角色无关。旧判据只看非 playback
-            // 实例，于是"所有 owner 都是 playback 且都绑在别的文档上"会落到下面那条
-            // 完全沉默的 `return` —— 屏幕上什么都不更新，用户看到的是"没有报错、
-            // 但片段一直等着"。把角色从判据里去掉，这两种形状得到同一个可行动读数。
-            let bound_elsewhere = owners.iter().any(|owner| {
-                owner
-                    .editor_document()
-                    .is_ok_and(|bound| bound.id != self.id)
-            });
-            if bound_elsewhere {
-                let waiting = payload["clips"].as_array().map_or(0, |clips| {
-                    clips
-                        .iter()
-                        .filter(|clip| {
-                            // MIDI 内容不算"在等音频"（理由见 `clip_has_midi_content`）。
-                            !clip_has_midi_content(clip)
-                                && clip
-                                    .get("source_path")
-                                    .and_then(|value| value.as_str())
-                                    .is_none_or(str::is_empty)
-                        })
-                        .count()
-                });
-                payload["host_audio"] = serde_json::json!({
-                    "state": "not_bound",
-                    "waiting_clips": waiting,
-                    "skipped_clips": self.skipped_regions.lock_or_recover().len(),
-                    "reason": "bound-to-other-document",
-                });
-                payload["ara_binding"] = serde_json::json!({
-                    "bound": false,
-                    "bound_once": self.ever_had_renderer(),
-                    "renderers": owners.len(),
-                    "reason": "bound-to-other-document",
-                    "documents": owners
-                        .iter()
-                        .filter_map(|owner| owner.bound_document_id())
-                        .collect::<Vec<_>>(),
-                });
-                return;
-            }
-            // 有 renderer 但没有非 playback 实例：GUI 挂在别的角色上，沿用旧行为
-            // （不写读数），不能误报成"未绑定"。
-            if !owners.is_empty() {
-                return;
-            }
-            // 【为什么没有 owner 也要写读数】此前这里直接 return，前端沿用上一次
-            // 已知值 —— bind 失败/文档缺失时界面永远停在"等待宿主音频"。现在把
-            // "根本没有 renderer" 报成 `not_bound`（终态、可行动），并带上诊断
-            // 读数回答"到底绑没绑上"。
-            let waiting = payload["clips"].as_array().map_or(0, |clips| {
-                clips
-                    .iter()
-                    .filter(|clip| {
-                        clip.get("source_path")
+        // 【读数只有一个来源】宿主音频读数是**文档级、每拍写下**的那一份（见
+        // `DocumentSession::publish_host_audio`）。它不再挂在某个实例上，于是"编辑器
+        // 实例这一次有没有当过枚举的写者"不再是读数能不能更新的前提 —— 那正是界面
+        // 永远停在"等待宿主音频"的机理。
+        let reading = self.host_audio_reading();
+        let waiting = payload["clips"].as_array().map_or(0, |clips| {
+            clips
+                .iter()
+                .filter(|clip| {
+                    // MIDI 内容不算"在等音频"（理由见 `clip_has_midi_content`）。
+                    !clip_has_midi_content(clip)
+                        && clip
+                            .get("source_path")
                             .and_then(|value| value.as_str())
                             .is_none_or(str::is_empty)
-                    })
-                    .count()
-            });
-            if !self.ever_had_renderer() && waiting == 0 {
-                return;
-            }
+                })
+                .count()
+        });
+        // 【T10】renderer 存在但都不属于本会话的文档：报一个**终态、可行动**的读数，
+        // 而不是沿用另一份文档的 `Ready`。
+        //
+        // 【为什么不再要求 `is_non_playback()`】这里要表达的事实是"有 renderer，
+        // 但都不服务于这份文档"，与它承担哪个角色无关。旧判据只看非 playback 实例，
+        // 于是"所有 owner 都是 playback 且都绑在别的文档上"会落到下面那条完全沉默的
+        // `return` —— 屏幕上什么都不更新，用户看到的是"没有报错、但片段一直等着"。
+        let bound_elsewhere = owners.iter().any(|owner| {
+            owner
+                .editor_document()
+                .is_ok_and(|bound| bound.id != self.id)
+        });
+        if bound_elsewhere {
             payload["host_audio"] = serde_json::json!({
                 "state": "not_bound",
                 "waiting_clips": waiting,
                 "skipped_clips": self.skipped_regions.lock_or_recover().len(),
-                "reason": "no-renderer",
+                "reason": "bound-to-other-document",
             });
             payload["ara_binding"] = serde_json::json!({
                 "bound": false,
                 "bound_once": self.ever_had_renderer(),
                 "renderers": owners.len(),
-                "reason": "no-renderer",
+                "reason": "bound-to-other-document",
+                "documents": owners
+                    .iter()
+                    .filter_map(|owner| owner.bound_document_id())
+                    .collect::<Vec<_>>(),
             });
             return;
+        }
+        // 【唯一保持沉默的情形】确实没有 renderer、从来没绑过、而且没有任何片段在等：
+        // 那是一份空工程，报什么都多余。其余两种"没有 owner"的情形都必须说话 ——
+        // 此前它们都是沉默的 `return`，前端于是沿用上一次的值，"停在等待"可以永久维持。
+        if owner.is_none() && owners.is_empty() && !self.ever_had_renderer() && waiting == 0 {
+            return;
+        }
+        payload["ara_binding"] = match owner.as_ref() {
+            Some(owner) => serde_json::json!({
+                "bound": owner.is_ara_bound(),
+                "bound_once": owner.was_bound_before(),
+                "document_alive": owner.editor_document().is_ok(),
+                "native_host": owner.native_host().is_some(),
+                "bound_document_id": owner.bound_document_id(),
+                "closed": owner.is_closed(),
+                "renderers": owners.len(),
+            }),
+            // 【有 renderer、但没有一个服务于这份文档】这一态此前是完全沉默的
+            // `return`（注释写的是"GUI 挂在别的角色上"）：界面上什么都不更新，用户
+            // 看到的是"没有报错、但片段一直等着"。现在如实报出，并把**本文档自己**的
+            // 读数一起带上 —— 它不是另一份文档的读数，所以不会冒充。
+            None => serde_json::json!({
+                "bound": false,
+                "bound_once": self.ever_had_renderer(),
+                "renderers": owners.len(),
+                "reason": "no-editor-instance",
+                "documents": owners
+                    .iter()
+                    .filter_map(|owner| owner.bound_document_id())
+                    .collect::<Vec<_>>(),
+            }),
         };
-        let status = owner.host_audio_status();
-        payload["ara_binding"] = serde_json::json!({
-            "bound": owner.is_ara_bound(),
-            "bound_once": owner.was_bound_before(),
-            "document_alive": owner.editor_document().is_ok(),
-            "native_host": owner.native_host().is_some(),
-            "bound_document_id": owner.bound_document_id(),
-            "closed": owner.is_closed(),
-            "renderers": owners.len(),
-        });
+        if owner.is_none() {
+            payload["host_audio"] = serde_json::json!({
+                "state": "not_bound",
+                "waiting_clips": waiting,
+                "skipped_clips": self.skipped_regions.lock_or_recover().len(),
+                "reason": if owners.is_empty() { "no-renderer" } else { "no-editor-instance" },
+            });
+            return;
+        }
+        let status = reading.status;
         // 【为什么恢复读数要在这里写】恢复由**哪个实例**完成取决于宿主把载荷发给了谁；
         // 用户要回答"参数到底读回来没有"，所以看文档上全部 renderer，而不只是手里
         // 这一个。pending 不是失败：`pending_reason` 说明在等什么。
@@ -2438,6 +2436,9 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         };
         // 【T-C6】把"是哪一环断了"的计数一起给界面：用户截图就能指认，不必再要日志。
         let debug = serde_json::json!({
+            // 【模型脏了多久】"参数线改完不动"的直因是模型没重新收口；把它变成可读的
+            // 数字之后，用户截图就能指认"模型停在 4 秒前"，不必再要日志。
+            "model_dirty_ms": self.model_dirty_elapsed().map(|elapsed| elapsed.as_millis()),
             "regions": self.regions.lock_or_recover().len(),
             "items": self.region_items.lock_or_recover().len(),
             "authorized": self.authorized_takes.lock_or_recover().len(),
@@ -2463,6 +2464,16 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
             // 只在真故障档带上真因：`awaiting_regions` 是正常的中间态，
             // 给它挂一个 null 只会让前端多一条要处理的分支。
             "reason": reason,
+            // 【读数停摆必须可见】距上一次写下的毫秒数。前端在它超过 2 s 时把横幅从
+            // "等待中"改成"读数已 N 秒未更新" —— 那是插件自己没在跑，与"宿主还没给"
+            // 是两件完全不同的事，而此前两者在界面上完全同形。
+            "age_ms": reading.age_ms(),
+            // 【加载窗口的进度】`connecting` 只说"在接入"，`progress` 才回答"接到哪了"。
+            "progress": {
+                "created": reading.facts.instances,
+                "assigned": reading.facts.assigned,
+                "bound": reading.facts.bound,
+            },
         });
     }
     /// 普通手动/自动fade和吸附偏移投影到原GUI，内核继续消费未烘焙fade的ARA时间线。
@@ -4670,23 +4681,29 @@ mod tests {
             document.item_source_pairs().is_empty(),
             "夹具必须先是一个没有任何映射的文档"
         );
-        document.region_rows.lock_or_recover().push(RegionRow {
-            key: 0x77,
-            clip_id: "ara-item-{SPAN}".into(),
-            track_id: "track".into(),
-            start_sec: 0.0,
-            duration_sec: 1.0,
-            source_start_sec: 0.0,
-            source_end_sec: 1.0,
-            playback_rate: 1.0,
-            name: "span".into(),
-            source_id: "ara://span-source".into(),
-            modification_id: "mod".into(),
-            source_sample_rate: 48_000.0,
-            source_duration_sec: 1.0,
-            source_channels: 2,
-            degenerate: false,
-        });
+        // 【用唯一写入口】装配输入只能通过 `replace_region_rows` 家族写入（静态门禁
+        // 钉住"没有第二个写者"）。这条用例要的是"表里有行、但没有登记变化"这个形状，
+        // 所以走测试专用的那一个。
+        document.install_region_rows_unmarked(
+            vec![RegionRow {
+                key: 0x77,
+                clip_id: "ara-item-{SPAN}".into(),
+                track_id: "track".into(),
+                start_sec: 0.0,
+                duration_sec: 1.0,
+                source_start_sec: 0.0,
+                source_end_sec: 1.0,
+                playback_rate: 1.0,
+                name: "span".into(),
+                source_id: "ara://span-source".into(),
+                modification_id: "mod".into(),
+                source_sample_rate: 48_000.0,
+                source_duration_sec: 1.0,
+                source_channels: 2,
+                degenerate: false,
+            }],
+            vec![],
+        );
         document
             .assembly_spans
             .lock_or_recover()

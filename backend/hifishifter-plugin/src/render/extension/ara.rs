@@ -378,10 +378,15 @@ impl ExtensionOwner {
         // 【T8：把图读数打出来】绑定成功的那一刻宿主的图通常还没建（region 在之后才到），
         // 所以这一行几乎总是全零 —— 它的价值在于**当它停在零**：下一次重启报障时，
         // 若这里 ctx=0，说明宿主要么没发图、要么被我们拒了，不必再从位掩码反推。
-        log::info!(
-            "[ara] {} (document={})",
-            graph_summary_of(&document),
-            document.id
+        //
+        // 【为什么改成惰性 + 按文档限流】`graph_summary_of` 要锁文档、读十个计数器、
+        // 再格式化一个长串。在 52 实例的创建风暴里它被调 52 次，而结论在那一瞬间
+        // 完全相同（图还没建）。`emit_limited_lazy` 被限流时**连字符串都不构造**；
+        // 按文档分键之后，一次加载只剩一行 —— 而"它停在零"这个信号一点没丢。
+        hifishifter_kernel::log_limiter::emit_limited_lazy(
+            log::Level::Debug,
+            &format!("ara.graph.{}", document.id),
+            || format!("[ara] {} (document={})", graph_summary_of(&document), document.id),
         );
         Ok(raw)
     }

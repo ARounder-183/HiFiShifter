@@ -36,6 +36,7 @@ import {
     needsRestoreUnresolvedNotice,
     needsSourceReadFailedNotice,
     needsUnmatchedRegionsNotice,
+    staleReadingSeconds,
 } from "./hostAudio";
 
 /**
@@ -69,6 +70,17 @@ export function HostAudioNotice({
     restore?: HostAudioPayload["restore"] | null;
 }) {
     const { t, plural } = useI18n();
+    // 【停摆排在最前面】它说的是"这一屏的**任何**结论都可能是旧的"—— 比任何一条具体
+    // 成因都更根本。排在后面的话，用户会先去改一件无关的事，而真正的问题是插件没在跑。
+    const stale = staleReadingSeconds(status);
+    if (stale > 0) {
+        return (
+            <Notice
+                title={t("ara_host_audio_stale_title")}
+                body={plural("ara_host_audio_stale_body", stale)}
+            />
+        );
+    }
     // 【为什么排在 folder 之前】"宿主分配了区域但一条都对不上"比"还没拿到区域"更具体：
     // 它排除了"宿主尚未分配"这一成因，用户不必再等。
     // 读取失败是终态故障：比"还没拿到 region"更具体，也最需要用户知道。

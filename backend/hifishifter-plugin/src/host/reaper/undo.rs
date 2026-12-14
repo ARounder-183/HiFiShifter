@@ -62,6 +62,24 @@ pub(crate) struct HostUndo {
     state: Mutex<State>,
     /// 只控制自动合成，不阻塞参数命令/flush屏障，否则宿主getState会与actor循环等待。
     pub pending: AtomicBool,
+    /// 本文档的弱引用：关块之后要把"这一笔之后的权威"记进撤销日志（WP-4）。
+    ///
+    /// 【为什么是弱引用】`HostUndo` 就住在文档里，强引用会构成自环 —— 那份文档
+    /// 永远不会被释放（时间线、参数曲线、PCM 一起泄漏）。
+    document: Mutex<Option<std::sync::Weak<crate::render::document::DocumentSession>>>,
+    /// 关块时**拿不到**编辑权威的标签（见 `close_block` 与 `deferred_journal`）。
+    ///
+    /// 【为什么会拿不到】关块可能发生在"已经持有编辑权威"的命令尾部：
+    /// `UndoRequestGuard` 就在那类函数的末尾析构，而 `std::sync::Mutex` 不可重入。
+    /// 那一刻不能阻塞取锁（会自锁），于是先记下标签，由宿主节拍在**不持锁**的
+    /// 上下文里补拍。
+    deferred_journal: Mutex<Option<String>>,
+    /// 刚关掉的块留给下一拍落账的 `(关块时的权威, 标签)`。
+    ///
+    /// 【为什么不在关块时就写日志】条目索引要等 `Undo_EndBlock2` 之后才存在，而
+    /// 关块可能被排到宿主线程的队列上（`Drop` 在别的线程）。下一拍由宿主线程读
+    /// 游标再落账，两条路径（就地 / 队列）得到同一个结果。
+    pending_journal: Mutex<Option<(Arc<crate::state_channel::EditState>, String)>>,
 }
 /// 一次宿主 undo 请求的 **RAII 收尾**。
 ///
@@ -161,11 +179,67 @@ impl HostUndo {
     /// 【为什么不在宿主线程时**不**就地冲刷】`setDirty` 只能在宿主线程调用。`drop` 会把
     /// 结束请求排进队列，由宿主线程在下一次 tick 先冲刷再结束（见
     /// `NativeHost::drain_undo_ends`）—— 那条路径同样满足"先标脏、再关块"。
+    /// 本文档的强引用（弱引用已失效时返回 `None`）。
+    fn document(&self) -> Option<Arc<crate::render::document::DocumentSession>> {
+        self.document
+            .lock_or_recover()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+    }
+
+    /// 绑定本文档 —— 关块之后撤销日志要靠它落账（见 `pending_journal`）。
+    pub(crate) fn attach(&self, document: &Arc<crate::render::document::DocumentSession>) {
+        *self.document.lock_or_recover() = Some(Arc::downgrade(document));
+    }
+
+    /// 取走"刚关掉的那一笔"，交给下一拍落账。
+    ///
+    /// 【为什么这里还要补拍】关块那一刻可能拿不到编辑权威（见 `deferred_journal`）。
+    /// 宿主节拍**不持任何文档锁**，所以同样的 `try_lock` 在这里几乎必然成功。
+    pub(crate) fn take_pending_journal(&self) -> Option<(Arc<crate::state_channel::EditState>, String)> {
+        if let Some(label) = self.deferred_journal.lock_or_recover().take() {
+            let snapshot = self.document().and_then(|document| document.snapshot_edit_state());
+            match snapshot {
+                Some(snapshot) => return Some((snapshot, label)),
+                // 还是拿不到：放回去，下一拍再试（不丢这一笔）。
+                None => *self.deferred_journal.lock_or_recover() = Some(label),
+            }
+        }
+        self.pending_journal.lock_or_recover().take()
+    }
+
+    /// 这一拍读不到宿主游标（不在宿主线程 / 没有撤销 API）⇒ 把账还回去。
+    pub(crate) fn restore_pending_journal(
+        &self,
+        snapshot: Arc<crate::state_channel::EditState>,
+        label: String,
+    ) {
+        let mut pending = self.pending_journal.lock_or_recover();
+        if pending.is_none() {
+            *pending = Some((snapshot, label));
+        }
+    }
+
     fn close_block(&self, block: HostUndoBlock) {
         // 【冲刷已经搬进 `NativeHost::end_project_undo`】那是 `(write.end)` 的**唯一**
         // 调用点，也是宿主真正决定"要不要把我们的状态写进撤销点"的那一刻。放在这里
         // 只覆盖"就地关块"这一条路径，而队列路径（`Drop` 在别的线程上）会绕过它 ——
         // 现场那 16 次 `nothing to flush` 里有一半就是那么来的。
+        //
+        // 【WP-4：在这里给撤销日志留一笔】宿主不会替我们保存参数曲线（实测
+        // `Undo_EndBlock2` 在 53 个实例存活时只要 4–5 ms，它没有碰任何插件），所以
+        // 曲线必须由插件自己保管。关块这一刻的权威就是"这一笔之后"的状态；快照
+        // 必须在这里取 —— 块一关，下一次编辑就会改它。
+        if let Some(document) = self.document() {
+            let label = block.label().unwrap_or_default().to_owned();
+            // 【必须是 try_lock】见 `deferred_journal`：这条路径可能在"已经持有编辑
+            // 权威"的命令尾部跑（`UndoRequestGuard` 的析构点就在那里），而
+            // `std::sync::Mutex` 不可重入 —— 就地阻塞取锁就是一次自锁。
+            match document.snapshot_edit_state() {
+                Some(snapshot) => *self.pending_journal.lock_or_recover() = Some((snapshot, label)),
+                None => *self.deferred_journal.lock_or_recover() = Some(label),
+            }
+        }
         drop(block);
     }
 
@@ -257,6 +331,12 @@ impl HostUndo {
         };
         let (start, label) = start;
         if start {
+            // 【WP-4：块开之前抓一份基线】"撤销掉第一笔"要回到的是编辑**之前**的那一份，
+            // 而关块时权威已经是编辑之后的。只有这一刻还拿得到它。
+            // 抓不抓由文档决定（日志已经有基线时不必再抓）。
+            if let Some(document) = self.document() {
+                document.note_undo_block_open();
+            }
             self.pending.store(true, Ordering::Release);
             let block = host.begin_project_undo(authorized, label);
             let mut state = self.state.lock_or_recover();

@@ -2294,6 +2294,9 @@ export const enUS = {
     ara_host_audio_restore_title: "The plug-in could not read back the saved parameters",
     ara_host_audio_restore_body:
         "the parameters and curves saved with this project were not merged in, so the defaults are shown. Audio still works; reopen the project to retry, and restore the settings manually in the host if it persists.",
+    ara_host_audio_stale_title: "The plug-in stopped updating its host reading",
+    ara_host_audio_stale_body:
+        "the host-audio reading has not been refreshed for {count} second, so the plug-in is not polling the host at all and everything on screen is the last value it saw. This is not the host being slow: export the diagnostics package and reload the plug-in.|the host-audio reading has not been refreshed for {count} seconds, so the plug-in is not polling the host at all and everything on screen is the last value it saw. This is not the host being slow: export the diagnostics package and reload the plug-in.",
     ara_clip_syncing_host_audio: "Waiting for the host to finish assigning audio",
     clip_media_source_missing:
         "This audio clip has no usable media source. Relink or replace its media file.",

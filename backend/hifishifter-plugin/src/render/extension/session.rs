@@ -287,7 +287,6 @@ impl ExtensionOwner {
             drop(host);
         }
         self.host_geometry.lock_or_recover().take();
-        *self.host_audio.lock_or_recover() = HostAudioStatus::default();
         self.binding_report.lock_or_recover().take();
         *self.last_enumeration.lock_or_recover() = None;
         self.cancel_preparation();
@@ -316,7 +315,6 @@ impl ExtensionOwner {
         self.forget_published();
         self.reset_restore_report();
         self.binding_report.lock_or_recover().take();
-        *self.host_audio.lock_or_recover() = HostAudioStatus::default();
         *self.last_enumeration.lock_or_recover() = None;
         *self.last_failed_revision.lock_or_recover() = None;
         self.enumeration_backoff.store(0, Ordering::Release);

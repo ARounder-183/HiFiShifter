@@ -73,6 +73,20 @@ Invoke-Gate 'User-data digest gate' { python scripts/checks/check-digest-fields.
 # disappear. Nothing about that is a compile error.
 Invoke-Gate 'Model-settled writer gate' { python scripts/checks/check-ready-writers.py }
 
+# The audio callback must not log: the logger takes a process-wide mutex and formats a
+# string, and on the realtime thread an unpredictable block is a click. A rate limiter does
+# not help -- the cost is the lock, not the volume. One documented exception (the two
+# feed-transition lines) is pinned by count, so a third line there fails.
+Invoke-Gate 'Audio-thread logging gate' { python scripts/checks/check-audio-thread-logging.py }
+# The timeline assembly has two inputs (the ARA region table and the host item inventory)
+# and decides whether to re-run by comparing the *pair of generation counters* it consumed
+# last time. Writing one input without bumping its generation and marking the assembly dirty
+# compiles fine and produces a self-locking loop: a region table rebuilt under an unchanged
+# item inventory never reaches the clips, the placeholder counts as "waiting for host audio",
+# and that count pushes the readout back to "waiting" -- which looks exactly like "the host
+# has not delivered anything yet".
+Invoke-Gate 'Assembly input writer gate' { python scripts/checks/check-assembly-input-writer.py }
+
 # The parameter window key must carry the parameter revision: the original-pitch line is
 # assembled from the current clip layout, so "same window" does not mean "same array".
 Invoke-Gate 'Param fetch key gate' { python scripts/checks/check-param-fetch-key.py }

@@ -761,31 +761,20 @@ impl ExtensionOwner {
                 if had && position < last_position {
                     geometry.pass_rewinds.fetch_add(1, Ordering::Relaxed);
                 }
-                // 【为什么敢在音频线程 log】与 `processing_pass` 的同名行同一条纪律：
-                // 一次 pass 只有一行（现场 1/s），不是一块一行。
-                // 【这一遍是渲染还是实时监听】见 `CapturePassKind`。`speed=` 是判据的
-                // 直接证据：没有它，"这一遍是不是渲染"永远只能靠猜。
-                // 【为什么降到 DEBUG、且不用限流器】一次会话里这条行能从 600 多行
-                // 涨到上千行，而它描述的绝大多数是**正常**的换遍；冻结/丢样本的判据
-                // 在其它行里。不用 emit_limited_key 是因为它在音频回调里会分配
-                // （键的 String + 限流表），而 VST3 边界测试把"process 期间零分配"
-                // 钉成了不变量。log::debug! 在级别关闭时连参数都不求值。
-                log::debug!(
-                    "[capture] pass begin stream={} pass={} reason={} raw={} local={} frames={} \
-                     kind={} speed={} fed={}",
-                    stream.as_str(),
-                    geometry.pass.load(Ordering::Acquire),
-                    reason.as_str(),
-                    raw_start,
-                    position,
-                    frames,
-                    self.processing_pass.pass_kind().as_str(),
-                    self.processing_pass
-                        .feed_speed()
-                        .map(|speed| format!("{speed:.0}x"))
-                        .unwrap_or_else(|| "n/a".to_owned()),
-                    self.processing_pass.feed_total_frames(),
-                );
+                // 【音频线程零日志】这一行此前是**实时线程**上的 `log::debug!`：
+                // 它要取日志的全局互斥锁，`speed` 那一段还要 `format!` 分配 —— 而
+                // VST3 边界测试把"process 期间零分配"钉成了不变量。一次不可预测的
+                // 阻塞就是一次爆音 / 丢帧，而这条行描述的是**正常**的换遍。
+                //
+                // 现在音频线程只做几次 store，由宿主节拍拼成同一行（见
+                // `ExtensionOwner::report_capture_passes`）。读到的仍然是逐遍的
+                // 原始读数，只是晚了一拍。
+                geometry.pass_raw.store(raw_start, Ordering::Release);
+                geometry.pass_local.store(position, Ordering::Release);
+                geometry.pass_frames.store(frames as u32, Ordering::Release);
+                geometry
+                    .pass_kind
+                    .store(self.processing_pass.pass_kind().code(), Ordering::Release);
             } else if time_base_switch {
                 // 【时间基切换：把整条流挪到新域里】不是 seek，不能新开段。
                 geometry

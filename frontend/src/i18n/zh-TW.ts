@@ -2236,6 +2236,9 @@ export const zhTW = {
     ara_host_audio_restore_title: "外掛沒能讀回上次儲存的參數",
     ara_host_audio_restore_body:
         "上次儲存的參數與曲線沒能合併進來，目前顯示的是預設值。音訊通路正常；如需找回設定，請重新開啟專案，仍不行時在宿主裡手動恢復。原因：",
+    ara_host_audio_stale_title: "外掛的宿主讀數已停止更新",
+    ara_host_audio_stale_body:
+        "宿主音訊讀數已經 {count} 秒沒有刷新，表示外掛根本沒有在輪詢宿主，畫面上顯示的是它最後一次看到的值。這不是宿主慢：請匯出診斷包並重新載入外掛。",
     ara_clip_syncing_host_audio: "正在等待宿主完成音訊分配",
     clip_media_source_missing: "這個音訊區塊沒有可用的媒體來源。請重新連結或取代媒體檔案。",
     ara_clip_waiting_for_host_audio: "等待宿主提供音訊",

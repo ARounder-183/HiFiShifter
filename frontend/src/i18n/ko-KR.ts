@@ -2281,6 +2281,9 @@ export const koKR = {
     ara_host_audio_restore_title: "플러그인이 저장된 파라미터를 다시 읽지 못했습니다",
     ara_host_audio_restore_body:
         "이 프로젝트와 함께 저장된 파라미터와 곡선을 병합하지 못해 기본값이 표시됩니다. 오디오는 정상입니다. 프로젝트를 다시 열어 재시도하고, 계속되면 호스트에서 직접 복원하세요.",
+    ara_host_audio_stale_title: "플러그인의 호스트 판독값이 갱신되지 않고 있습니다",
+    ara_host_audio_stale_body:
+        "호스트 오디오 판독값이 {count}초 동안 갱신되지 않았습니다. 플러그인이 호스트를 폴링하지 않고 있으며 화면에는 마지막으로 읽은 값이 표시됩니다. 호스트가 느린 것이 아닙니다. 진단 패키지를 내보내고 플러그인을 다시 로드하세요.",
     ara_clip_syncing_host_audio: "호스트의 오디오 할당 완료를 기다리는 중",
     clip_media_source_missing:
         "이 오디오 클립에는 사용할 수 있는 미디어 소스가 없습니다. 미디어 파일을 다시 연결하거나 교체하세요.",
