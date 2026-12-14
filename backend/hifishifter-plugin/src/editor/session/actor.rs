@@ -159,6 +159,7 @@ impl EditorSession {
             apply_cache: std::sync::RwLock::new(None),
             closed: AtomicBool::new(false),
             suppress_history: AtomicBool::new(false),
+            param_commit_seq: AtomicU64::new(0),
             host_selection: Mutex::new(None),
             reload_requested: AtomicBool::new(false),
             initial_retry_at: Mutex::new(None),

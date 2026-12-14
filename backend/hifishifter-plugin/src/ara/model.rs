@@ -2928,6 +2928,7 @@ impl PlaybackRegions for ModelHandle {
         // 【为什么要量】这条回调跑在宿主主线程上，而 104 个 item 的工程里一次粘贴就是
         // 上百次 —— 它自己慢一点，宿主就多卡一点，且日志里没有任何一行能说明是谁慢。
         let _callback = crate::host::AraCallbackGuard::enter("create_playback_region");
+        self.session.note_instance_created();
         // 这两条边（region → modification / region → sequence）来自本地补丁的 trait 参数。
         // 上游的委托层把它们**丢掉**了，而这正是建时间线缺的那两块拼图。
         self.mark_model_dirty();

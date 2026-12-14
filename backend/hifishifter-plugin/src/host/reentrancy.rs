@@ -23,6 +23,7 @@
 use super::stall_watch::{mark, StallTicket};
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -62,6 +63,109 @@ const ARA_CALLBACK_NOTE_GAP: Duration = Duration::from_millis(100);
 /// 【为什么是一张表而不是一个原子量】"哪一类回调慢"才是要回答的问题；共用一个时间戳
 /// 会让 `end_editing` 把 `create_playback_region` 的读数挤掉。
 static CALLBACK_NOTE_AT: OnceLock<Mutex<HashMap<&'static str, Instant>>> = OnceLock::new();
+
+/// 每类 ARA 回调的**累计**耗时汇总窗口。
+///
+/// 【为什么必须有】旧读数只对超过 8/50/250 ms 的**单次**回调打一行；现场批量创建
+/// 54 个实例时，每个实例 30+ 个 0.1–2 ms 的回调没有任何一次过阈值，累计却是秒级。
+/// 这份账本把 count / total / max 按回调名累进固定桶，每 5 s 输出一行
+/// `[ara] callback total name=… n=… total_ms=… max_ms=…`。
+const CALLBACK_TOTAL_WINDOW: Duration = Duration::from_secs(5);
+
+/// 固定回调桶的名字表（16 个）。未知名字落到最后一格 `other`。
+const CALLBACK_BUCKET_NAMES: [&str; 16] = [
+    "begin_editing",
+    "end_editing",
+    "create_playback_region",
+    "update_playback_region",
+    "destroy_playback_region",
+    "setActive",
+    "getState",
+    "setState",
+    "count_playback_regions",
+    "begin_editing_skips",
+    "end_editing_skips",
+    "audio_source_samples_access",
+    "audio_source_read",
+    "audio_modification",
+    "other",
+    "unknown",
+];
+
+struct CallbackBucket {
+    count: AtomicU64,
+    total_ns: AtomicU64,
+    max_ns: AtomicU64,
+}
+
+impl CallbackBucket {
+    const fn new() -> Self {
+        Self {
+            count: AtomicU64::new(0),
+            total_ns: AtomicU64::new(0),
+            max_ns: AtomicU64::new(0),
+        }
+    }
+}
+
+static CALLBACK_BUCKETS: [CallbackBucket; 16] = [
+    CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(),
+    CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(),
+    CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(),
+    CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(),
+];
+static CALLBACK_TOTAL_CLOCK: OnceLock<Instant> = OnceLock::new();
+static CALLBACK_TOTAL_LAST_FLUSH_MS: AtomicU64 = AtomicU64::new(0);
+
+fn callback_bucket_index(name: &str) -> usize {
+    CALLBACK_BUCKET_NAMES
+        .iter()
+        .position(|known| *known == name)
+        .unwrap_or(14)
+}
+
+/// 记一次 ARA 回调的耗时（累加账本；不依赖单次阈值）。
+pub(crate) fn note_callback_total(name: &'static str, elapsed: Duration) {
+    let index = callback_bucket_index(name);
+    let ns = elapsed.as_nanos().min(u64::MAX as u128) as u64;
+    let bucket = &CALLBACK_BUCKETS[index];
+    bucket.count.fetch_add(1, Ordering::Relaxed);
+    bucket.total_ns.fetch_add(ns, Ordering::Relaxed);
+    let mut current = bucket.max_ns.load(Ordering::Relaxed);
+    while ns > current {
+        match bucket.max_ns.compare_exchange_weak(current, ns, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(observed) => current = observed,
+        }
+    }
+    let clock = CALLBACK_TOTAL_CLOCK.get_or_init(Instant::now);
+    let now_ms = clock.elapsed().as_millis() as u64;
+    let previous = CALLBACK_TOTAL_LAST_FLUSH_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(previous) < CALLBACK_TOTAL_WINDOW.as_millis() as u64 {
+        return;
+    }
+    if CALLBACK_TOTAL_LAST_FLUSH_MS
+        .compare_exchange(previous, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    for (i, bucket) in CALLBACK_BUCKETS.iter().enumerate() {
+        let count = bucket.count.swap(0, Ordering::AcqRel);
+        if count == 0 {
+            continue;
+        }
+        let total = bucket.total_ns.swap(0, Ordering::AcqRel);
+        let max = bucket.max_ns.swap(0, Ordering::AcqRel);
+        log::info!(
+            "[ara] callback total name={} n={count} total_ms={:.1} max_ms={:.1} thread={:?}",
+            CALLBACK_BUCKET_NAMES[i],
+            total as f64 / 1_000_000.0,
+            max as f64 / 1_000_000.0,
+            std::thread::current().id()
+        );
+    }
+}
 
 /// 看门狗开关（环境变量 `HFS_HOST_WATCHDOG=0` 关闭）。
 ///
@@ -188,10 +292,12 @@ impl AraCallbackGuard {
 
 impl Drop for AraCallbackGuard {
     fn drop(&mut self) {
+        let elapsed = self.started.elapsed();
+        // 【累计账本永远记】单次阈值看不见"很多次小回调"；见 CALLBACK_TOTAL_WINDOW。
+        note_callback_total(self.name, elapsed);
         if !watchdog_enabled() {
             return;
         }
-        let elapsed = self.started.elapsed();
         if elapsed < ARA_CALLBACK_NOTE {
             return;
         }

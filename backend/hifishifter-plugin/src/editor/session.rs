@@ -1123,6 +1123,8 @@ pub struct EditorSession {
     apply_cache: std::sync::RwLock<Option<std::sync::Arc<Value>>>,
     closed: AtomicBool,
     pub(super) suppress_history: AtomicBool,
+    /// 参数提交手势序号（仅诊断：`[param] commit stroke gesture=…`）。
+    pub(super) param_commit_seq: AtomicU64,
     /// **上一次采纳过的**宿主编辑器视图选择（A5），用于与宿主的新选择比对。
     ///
     /// 【为什么要"上次采纳的"而不是"当前选择"】`notifySelection` 是**通知**不是
@@ -1232,9 +1234,18 @@ impl ParamHost for EditorSession {
         if checkpoint {
             self.checkpoint_authority_step();
         }
+        let rev_before = document.authority_revision();
+        let write_started = std::time::Instant::now();
         let result =
             document.write_authority_range(&host, param, start_frame, values, present, false);
+        let write_ms = write_started.elapsed().as_millis();
         if result.is_ok() {
+            let rev_after = document.authority_revision();
+            let gesture = self.param_commit_seq.fetch_add(1, Ordering::AcqRel) + 1;
+            log::info!(
+                "[param] commit stroke gesture={gesture} start_frame={start_frame} frames={} rev_before={rev_before} rev_after={rev_after} write_ms={write_ms}",
+                values.len()
+            );
             self.note_authority_step();
             self.refresh_display_from_document();
             self.mark_dirty();

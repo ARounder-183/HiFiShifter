@@ -665,6 +665,7 @@ impl ExtensionOwner {
             // 快照预算暂时不够）。它们都会自愈，而"不重试"把它变成永久静音。
             Err(_) => "failed",
         };
+        super::note_render_retry(reason);
         let step = self
             .retry_step
             .fetch_add(1, Ordering::AcqRel)
@@ -1032,6 +1033,7 @@ impl ExtensionOwner {
     /// 时间，它会把"一秒内放弃了 500 次"读成"一秒放弃了 1 次"。分档把 1000 次放弃压成
     /// 10 行，同时保住"这条路在反复放弃"的形状。
     fn defer_round(&self, reason: &'static str) -> Result<PrepareOutcome, String> {
+        super::note_render_deferred(reason);
         let streak = self.defer_streak.fetch_add(1, Ordering::AcqRel) + 1;
         let bucket = streak.next_power_of_two();
         hifishifter_kernel::log_limiter::emit_on_change(

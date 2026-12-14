@@ -1309,6 +1309,7 @@ unsafe extern "system" fn component_set_active(this: *mut c_void, state: i8) -> 
         // 【FFI 守卫】本入口被宿主调用：panic 越界 = abort（宿主崩溃）。
         // 拦成 `K_RESULT_FALSE` 并记日志 —— 全部入口的统一纪律（thread-model.md）。
         hifishifter_plugin_core::guard_ffi(K_RESULT_FALSE, || {
+            let _callback = hifishifter_plugin::ara_callback_scope("setActive");
             let processor = this as *mut Processor;
             // SAFETY: processor 是活动对象。
             unsafe { (*processor).active.store(state as i32, Ordering::SeqCst) };
@@ -1390,6 +1391,7 @@ unsafe extern "system" fn component_get_state(this: *mut c_void, state: *mut c_v
     // 【为什么编码失败也回 OK】`encode_state` 的契约是"永远给出一份可用载荷"；
     // 即使它意外失败，也要写一份合法的空状态，而不是让宿主把这次保存当成失败。
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _callback = hifishifter_plugin::ara_callback_scope("getState");
         let owner = unsafe { &(*this.cast::<Processor>()).extension_owner };
         let bytes = owner.encode_state().unwrap_or_else(|error| {
             log::error!("[state] component getState degraded to an empty payload: {error}");

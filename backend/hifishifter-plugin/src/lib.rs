@@ -293,6 +293,14 @@ pub fn log_line(message: &str) {
     log::info!("[{}] {message}", log_tag());
 }
 
+/// 进入一次由宿主直接调用的 ARA/VST3 回调，把耗时计入 `[ara] callback total` 账本。
+///
+/// 【为什么让外壳也能用】`AraCallbackGuard` 住在 `pub(crate) mod host`，格式外壳
+/// 无法命名它；返回 `impl Drop` 只交出"守卫"这一件事，不暴露内部类型。
+pub fn ara_callback_scope(name: &'static str) -> impl Drop {
+    host::AraCallbackGuard::enter(name)
+}
+
 /// GUI 生命周期的诊断行：会话边界，归「中」档（Info）。
 ///
 /// 【为什么按语义分级】过去抬成 WARN 只因为「默认级别看不到 Info」，于是「低」档

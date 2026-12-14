@@ -860,6 +860,13 @@ pub(crate) struct InstanceStorm {
     /// 而两轮的成本差 2.2 倍（150 ms/个 vs 336 ms/个）。没有波次号时两行读数长得一样，
     /// 谁也无法从日志判断"变慢的是哪一轮"。
     wave: u32,
+    /// 本波第一条 `create_playback_region` 到达的时刻（由 model 回调写入）。
+    ///
+    /// 【为什么不能靠"第一次看到数量变化"】52 个 item 的一次粘贴里，实例数从 55 到
+    /// 109 只体现在下一拍 `publish_host_audio` 的一次观察上：`started` 与 `since`
+    /// 同一瞬间 ⇒ `elapsed_ms=0`（现场原值）。真正开始建实例是宿主第一次回调的
+    /// 那一毫秒，所以时间戳必须在回调里登记。
+    first_created_at: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -5121,6 +5128,14 @@ impl DocumentSession {
     ///
     /// 【为什么等"稳定 1 秒"才写】实例数在风暴里是单调增长的，任何一次增长都不是结论。
     /// 只有它停下来一秒，"这一次建了 N 个、用了 M 毫秒"才成立。
+    /// 记下本波第一条 `create_playback_region` 的到达时刻（WP-1）。
+    pub(crate) fn note_instance_created(&self) {
+        let mut storm = self.instance_storm.lock_or_recover();
+        if storm.first_created_at.is_none() {
+            storm.first_created_at = Some(std::time::Instant::now());
+        }
+    }
+
     fn note_instance_storm(&self, instances: usize) {
         const SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
         let emit = {
@@ -5130,7 +5145,14 @@ impl DocumentSession {
                 // 而不是"上一次观察到的数字"。
                 if storm.started.is_none() {
                     storm.baseline = storm.count;
-                    storm.started = Some(std::time::Instant::now());
+                    // 【起点必须是第一条 create 回调】下一次观察已经是 109，拿"观察到
+                    // 变化"当起点会把 8.6 s 的构造记成 0 ms。
+                    storm.started = Some(
+                        storm
+                            .first_created_at
+                            .take()
+                            .unwrap_or_else(std::time::Instant::now),
+                    );
                 }
                 storm.count = instances;
                 storm.since = Some(std::time::Instant::now());
@@ -5140,6 +5162,7 @@ impl DocumentSession {
             {
                 storm.reported = instances;
                 storm.wave = storm.wave.saturating_add(1);
+                storm.first_created_at = None;
                 let started = storm.started.take();
                 // 【时长量到**最后一个实例到达**那一刻】量到"稳定窗口结束"会把每一波
                 // 都固定多算 1 s —— 而 1 s 正好是这两个数字之间最有意义的那一档
@@ -5992,6 +6015,14 @@ impl DocumentSession {
                 ),
             );
         }
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            log::Level::Debug,
+            "param.view.applied",
+            format_args!(
+                "[param] view applied root={root} param={param} stride={step} frames={count}                  authority_revision={}",
+                payload.authority_revision
+            ),
+        );
         Ok(payload)
     }
 
@@ -7827,6 +7858,7 @@ impl DocumentSession {
         for owner in self.renderer_owners() {
             owner.retry_if_due(now);
         }
+        crate::render::extension::flush_render_reason_totals();
     }
 
     /// 一次真正收口完成：这一代模型的轮次计数归零。

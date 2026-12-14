@@ -850,6 +850,68 @@ pub(crate) fn monotonic_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// 渲染结论的原因总账（WP-1）。
+///
+/// 【为什么需要】`service_render_retries` 与 `defer_round` 的现有读数按 `(reason, bucket)`
+/// 限流，只看得见"有没有变化"，看不见"一共多少次"。这里按 reason 累计 deferred / retry，
+/// 每 5 秒由 `flush_render_reason_totals` 输出一行总计 —— 那份读数才能回答
+/// "repeat-suppressed 1885 条是不是在自旋"。
+struct RenderReasonTotals {
+    deferred: HashMap<&'static str, u64>,
+    retry: HashMap<&'static str, u64>,
+    last_flush: std::time::Instant,
+}
+
+static RENDER_REASON_TOTALS: std::sync::OnceLock<std::sync::Mutex<RenderReasonTotals>> =
+    std::sync::OnceLock::new();
+
+fn render_reason_totals() -> &'static std::sync::Mutex<RenderReasonTotals> {
+    RENDER_REASON_TOTALS.get_or_init(|| {
+        std::sync::Mutex::new(RenderReasonTotals {
+            deferred: HashMap::new(),
+            retry: HashMap::new(),
+            last_flush: std::time::Instant::now(),
+        })
+    })
+}
+
+/// 记一次 `[render] deferred reason=…`。
+pub(crate) fn note_render_deferred(reason: &'static str) {
+    let mut totals = render_reason_totals().lock().unwrap_or_else(|error| error.into_inner());
+    *totals.deferred.entry(reason).or_insert(0) += 1;
+}
+
+/// 记一次 `[render] retry reason=…`。
+pub(crate) fn note_render_retry(reason: &'static str) {
+    let mut totals = render_reason_totals().lock().unwrap_or_else(|error| error.into_inner());
+    *totals.retry.entry(reason).or_insert(0) += 1;
+}
+
+/// 每 5 秒把原因总账输出一次（由 `service_render_retries` 的 20 ms 节拍调用）。
+///
+/// 【为什么用节拍而不是后台线程】文档已经在每拍做这件事；多一条线程只为一个计数。
+pub(crate) fn flush_render_reason_totals() {
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+    let now = std::time::Instant::now();
+    let (deferred, retry) = {
+        let mut totals = render_reason_totals().lock().unwrap_or_else(|error| error.into_inner());
+        if now.duration_since(totals.last_flush) < WINDOW {
+            return;
+        }
+        totals.last_flush = now;
+        (
+            std::mem::take(&mut totals.deferred),
+            std::mem::take(&mut totals.retry),
+        )
+    };
+    for (reason, count) in deferred {
+        log::info!("[render] deferred total reason={reason} count={count}");
+    }
+    for (reason, count) in retry {
+        log::info!("[render] retry total reason={reason} count={count}");
+    }
+}
+
 /// `prepare_job` 的三值结论（方案 §3.4）。
 ///
 /// 【为什么必须三值】旧签名是 `Result<(), String>`，而调度器把 `Ok` 读作"这一版处理
