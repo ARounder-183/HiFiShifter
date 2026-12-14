@@ -166,8 +166,11 @@ export interface ClipSyllableAnalysisResult {
 
 export const timelineApi = {
     // Undo/Redo (backend-authoritative)
-    undoTimeline: () => invoke<TimelineResult>("undo_timeline"),
-    redoTimeline: () => invoke<TimelineResult>("redo_timeline"),
+    // 【一条命令，两个方向】后端不再按命令名区分"撤到哪"，只按 `delta` 走一格。
+    // 这一下该由插件撤还是宿主撤，是后端按"这一步是谁的"决定的（见
+    // `EditorClient` 的分流），前端无权也不该猜。
+    undoTimeline: () => invoke<TimelineResult>("history_step", -1),
+    redoTimeline: () => invoke<TimelineResult>("history_step", 1),
 
     // Undo grouping: all commands between begin/end share a single undo entry
     beginUndoGroup: (label?: string) =>
@@ -177,8 +180,7 @@ export const timelineApi = {
     endUndoGroup: () => invoke<{ ok: boolean }>("end_undo_group"),
 
     /** 跳到「操作记录」中的某个状态（双击条目）。 */
-    setHistoryPosition: (position: number) =>
-        invoke<TimelineResult>("set_history_position", position),
+    setHistoryPosition: (position: number) => invoke<TimelineResult>("history_seek", position),
 
     /** 撤销/重做可用性 + 操作记录：挂载时同步一次，此后由 history_state 事件驱动。 */
     getHistoryState: () => invoke<HistoryStateResult>("get_history_state"),

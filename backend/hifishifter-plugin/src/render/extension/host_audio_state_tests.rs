@@ -357,7 +357,7 @@ fn ara_only_backend_still_advances_the_render_epoch() {
 /// **路由选择：有宿主撤销栈走宿主、没有走本地。**
 ///
 /// 【为什么这是回归测试】`webview.rs` 用 `history_authority().backend() == "host"` 决定
-/// `undo_timeline` / `redo_timeline` / `set_history_position` 走宿主异步路径还是本地队列。
+/// `history_step` / `history_seek` 走宿主异步路径还是本地队列。
 /// 判别式一旦漂移（曾把 `"host"` 写成 `"reaper"`），REAPER 里宿主撤销实际会走本地栈，
 /// `history_jump*` 整条路径不可达。这里把两条栈的路由都钉死。
 #[test]

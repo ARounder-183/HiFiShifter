@@ -1,6 +1,6 @@
 //! 参数分组编辑与组件状态回归；验证 actor/state，不代替真实宿主 GUI 验收。
 use super::*;
-use crate::sync::{DOCUMENT_TRANSACTION, MutexExt};
+use crate::sync::{MutexExt, DOCUMENT_TRANSACTION};
 use std::sync::{atomic::AtomicBool, mpsc, Arc};
 
 #[test]
@@ -141,7 +141,7 @@ fn param_block_boundary_undo_keeps_audio_generation_and_empty_layout() {
         }),
     )
     .unwrap();
-    dispatch(&editor, "undo_timeline", json!({})).unwrap();
+    dispatch(&editor, "history_step", json!({"delta":-1})).unwrap();
     let undone = dispatch(
         &editor,
         "get_param_block_view",
@@ -155,7 +155,7 @@ fn param_block_boundary_undo_keeps_audio_generation_and_empty_layout() {
         generation,
         "boundary undo must not regenerate audio"
     );
-    dispatch(&editor, "redo_timeline", json!({})).unwrap();
+    dispatch(&editor, "history_step", json!({"delta":1})).unwrap();
     assert_eq!(
         dispatch(
             &editor,
@@ -777,7 +777,9 @@ fn startup_editor_lookup_does_not_wait_for_pcm_or_geometry_transaction() {
     let (model, owner, _identity) = crate::editor::session::tests::fixture();
     let document = model.session();
     let expected = document.editor_session().unwrap();
-    let transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+    let transaction = document
+        .transaction
+        .lock_or_recover_named(DOCUMENT_TRANSACTION);
     let (tx, rx) = mpsc::channel();
     let concurrent = document.clone();
     let reader = std::thread::spawn(move || {

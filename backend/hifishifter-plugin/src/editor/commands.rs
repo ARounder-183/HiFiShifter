@@ -27,9 +27,8 @@ pub(super) fn mutates_audio(command: &str) -> bool {
             | "export_host_take_pitch"
             | "set_track_state"
             | "move_track"
-            | "undo_timeline"
-            | "redo_timeline"
-            | "set_history_position"
+            | "history_step"
+            | "history_seek"
     )
 }
 
@@ -1701,8 +1700,8 @@ pub(crate) fn payload(session: &EditorSession, lite: bool) -> Result<Value, Stri
 }
 pub(crate) fn history_state(session: &EditorSession) -> Value {
     // 【顺带把"这一下该谁撤"推给文档】它必须在**每一次历史变化之后**更新：视图层
-    // 拿它同步分流 `undo_timeline`，而那个决定只在"当前位置是不是参数手势"变化时
-    // 才变 —— 那正是本函数被调用的每一个时刻。
+    // 拿它同步分流 `history_step` / `history_seek`，而那个决定只在"当前位置是不是
+    // 参数手势"变化时才变 —— 那正是本函数被调用的每一个时刻。
     session.publish_param_history_routing();
     let history = session.history.lock_or_recover();
     let (undo, redo) = history_depths_of(&history);
@@ -2389,9 +2388,8 @@ pub(super) fn dispatch(
                 | "set_track_state"
                 | "select_clip"
                 | "select_track"
-                | "undo_timeline"
-                | "redo_timeline"
-                | "set_history_position"
+                | "history_step"
+                | "history_seek"
         );
         /*
          * 【"未就绪"是状态，不是错误】读参数的两条命令在加载窗口返回**可重试的
@@ -3344,11 +3342,11 @@ pub(super) fn dispatch(
             after_write(session, json!({"ok":true}))?;
             payload(session, false)
         }
-        // 【只有一条撤销命令】`undo_parameter_edit` / `redo_parameter_edit` 已经删除：
-        // 它们与 `undo_timeline` 的唯一差别是"只恢复参数、不动时间线"，而那个差别现在
-        // 由**谁拥有这一步**决定（见 `client.rs` 的分流与 `param_positions`），不再由
-        // 命令名决定。留着两条命令等于把"这一下该撤什么"交给调用方去猜。
-        "undo_timeline" | "redo_timeline" | "set_history_position" => {
+        // 【只有一条历史命令】此前这里有五个名字，而"只恢复参数、不动时间线"是其中
+        // 两条的全部差别。那个差别现在由**谁拥有这一步**决定（见 `client.rs` 的分流与
+        // `param_positions`），不再由命令名决定 —— 留着按名字分叉的命令，等于把
+        // "这一下该撤什么"重新交给调用方去猜，而那正是"按钮撤不动参数线"的来源。
+        "history_step" | "history_seek" => {
             let mut timeline = session.timeline.lock_or_recover();
             let mut recorded = session.history.lock_or_recover();
             // 【离开的这一步是不是参数手势】判据取**当前位置**，不是目标位置：参数手势
@@ -3356,8 +3354,23 @@ pub(super) fn dispatch(
             // 正是 `next`。用目标位置判会把每一笔参数撤销都判成"非参数步"。
             let from = recorded.position;
             let (target, intent) = match command {
-                "undo_timeline" => (recorded.position.saturating_sub(1), HistoryJumpIntent::Undo),
-                "redo_timeline" => (recorded.position.saturating_add(1), HistoryJumpIntent::Redo),
+                // 【一条命令，两个方向】`delta` 是这条命令唯一的意图来源。此前
+                // `undo_timeline` / `redo_timeline` / `set_history_position` 三条命令
+                // 各自编码一种意图，而"这一下该撤什么"被交给**调用方**去猜 —— 于是
+                // 同一个按钮位置，键盘与鼠标发的是两条不同的命令。
+                "history_step" => match input["delta"].as_i64() {
+                    Some(delta) if delta < 0 => (
+                        recorded
+                            .position
+                            .saturating_sub(delta.unsigned_abs() as usize),
+                        HistoryJumpIntent::Undo,
+                    ),
+                    Some(delta) if delta > 0 => (
+                        recorded.position.saturating_add(delta as usize),
+                        HistoryJumpIntent::Redo,
+                    ),
+                    _ => return Err("history step delta must be non-zero".into()),
+                },
                 _ => (
                     input["position"]
                         .as_u64()
@@ -3376,7 +3389,22 @@ pub(super) fn dispatch(
                 // 参数快照只恢复控制数据，绝不把旧 clip 位置/源窗口写回或覆盖当前宿主几何：
                 // 一次参数手势期间宿主可能同时移动过 item，把旧几何写回等于把用户刚做的
                 // 移动吃掉。
-                if session.param_positions.lock_or_recover().contains(&from) {
+                // 【"这一下到底撤了什么"必须能被日志回答】此前没有任何一行能回答它：
+                // 按钮走宿主、键盘走本地栈，而两条路都不说自己是哪一条。这里记下
+                // 解析出来的目标与它落在谁手里 —— 插件侧的步骤不需要任何宿主调用。
+                let plugin_owned = session.param_positions.lock_or_recover().contains(&from);
+                log::info!(
+                    "[undo] step delta={} target={} from={from} to={} label={}",
+                    target as i64 - from as i64,
+                    if plugin_owned { "plugin" } else { "document" },
+                    recorded.position,
+                    recorded
+                        .records
+                        .get(target)
+                        .and_then(|record| record.label.as_deref())
+                        .unwrap_or("-"),
+                );
+                if plugin_owned {
                     timeline.params_by_root_track = next.params_by_root_track;
                     for track in &mut timeline.tracks {
                         if let Some(old) = next.tracks.iter().find(|old| old.id == track.id) {

@@ -1098,8 +1098,13 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             // 可选 label（语言无关的操作 key）：批量导入等场景给出更准确的名字。
             return args[0] === undefined ? undefined : { label: args[0] };
 
-        case "set_history_position":
+        case "history_seek":
             return { position: args[0] };
+
+        case "history_step":
+            // 【只接受 ±1 的意图】命令本身不带"目标位置"：目标由后端按当前位置算，
+            // 于是"前端算错一步"这类错位不可能发生。
+            return { delta: args[0] };
 
         case "record_param_selection_step":
             // 「边缘拉伸」手势的选区快照：登记到当前那一步历史记录上
@@ -1335,13 +1340,11 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     // 播放从**引擎当前位置**起播：命令本身不再携带起播点（起播点是引擎事实，
     // 见 commands/playback.rs 的 resolve_play_start_sec），因此是无参命令。
     "play_original",
-    "redo_timeline",
     "run_vocoder_benchmark",
     "start_background_render",
     "stop_audio",
     "stop_recording",
     "synthesize",
-    "undo_timeline",
 ]);
 
 export async function invoke<T>(method: string, ...args: unknown[]): Promise<T> {

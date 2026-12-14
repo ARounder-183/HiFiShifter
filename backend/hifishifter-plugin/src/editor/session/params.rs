@@ -27,6 +27,14 @@ fn shift_history_keys<T>(map: &mut std::collections::BTreeMap<usize, T>, evicted
     *map = shifted;
 }
 
+/// 把 64 位十六进制的 blake3 摘要截成日志里可读的短形式。
+///
+/// 【为什么截】两个完整摘要并排就是 128 个字符，那会把整行挤出日志查看器的可视宽度，
+/// 而这条读数的用途是"两个值相等吗" —— 前 16 个十六进制字符（64 位）足够回答它。
+fn short_hash(hash: &str) -> &str {
+    &hash[..hash.len().min(16)]
+}
+
 /// 把旁路表剪到与时间线上限同长（多出来的最旧几条再也撤不到）。
 ///
 /// 【为什么不用 `index + 100 >= keep_from` 那种判据】它在 `position` 饱和到上限之后
@@ -241,7 +249,10 @@ impl EditorSession {
         {
             let mut positions = self.param_positions.lock_or_recover();
             if evicted > 0 {
-                while positions.front().is_some_and(|position| *position < evicted) {
+                while positions
+                    .front()
+                    .is_some_and(|position| *position < evicted)
+                {
                     positions.pop_front();
                 }
                 for position in positions.iter_mut() {
@@ -272,9 +283,12 @@ impl EditorSession {
         // 【判据是"当前这一步是参数手势"，不是"参数历史非空"】用户刚改过 item 时
         // 参数历史仍然非空，但这一下该撤的是那条 item 编辑 —— 撤曲线会让用户觉得
         // "按了撤销，动的却是别的地方"。
-        let undo = positions.contains(&position);
-        let redo = positions.contains(&(position.saturating_add(1)));
-        document.note_param_history_routing(undo, redo);
+        //
+        // 【为什么要交出整张位置表】`history_seek` 问的是"任意目标位置归谁"，
+        // 两个布尔答不了；文档把位置表收成位图，于是两种问法都是 O(1) 无锁读。
+        let snapshot: Vec<usize> = positions.iter().copied().collect();
+        drop(positions);
+        document.note_param_history_routing(position, &snapshot);
     }
 
     pub(in crate::editor) fn restore_authority_step(&self, target: usize) -> Option<bool> {
@@ -290,8 +304,20 @@ impl EditorSession {
             .lock_or_recover()
             .get(&target)
             .cloned();
+        // 【本节的唯一真正验收】要装回去的那一份与装回去之后文档里的那一份必须逐字相同。
+        // 此前现场出现过 `[param] restore range=[161,162)` —— 也就是"只撤了 1 帧"，
+        // 而任何一条日志都说不出它是不是该撤的全部。两个哈希放在一起，那类失败在读数里
+        // 就不可能被误读成成功。
+        let hash_before = authority.content_hash();
         match document.replace_authority_with_edits(authority, blocks) {
             Ok(curve_changed) => {
+                let hash_after = document.edits.lock_or_recover().authority.content_hash();
+                log::info!(
+                    "[undo] verify target={target} hash_before={} hash_after={} equal={} curve_changed={curve_changed}",
+                    short_hash(&hash_before),
+                    short_hash(&hash_after),
+                    hash_before == hash_after,
+                );
                 self.refresh_display_from_document();
                 if curve_changed {
                     self.render_requested.store(true, Ordering::Release);

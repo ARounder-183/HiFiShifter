@@ -6,9 +6,9 @@ use crate::sync::{try_lock_or_recover, MutexExt, DOCUMENT_TRANSACTION};
 use ara2_bridge::companion::CompanionControllerBinding;
 use ara2_bridge::core::{ApiGeneration, AraError};
 use ara2_bridge::plugin::ExtensionControllerLease;
+use hifishifter_kernel::state::Track;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use hifishifter_kernel::state::Track;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 struct RendererLease {
@@ -1237,19 +1237,25 @@ pub struct DocumentSession {
     /// 【为什么与 `model_rounds` 成对】两个数字一起才说明"合并得好不好"：
     /// 收口轮数远小于回调数 ⇒ 合并生效；两者相等 ⇒ 每个回调都在跑一遍文档级工作。
     pub model_callbacks: AtomicU64,
-    /// 撤销按钮这一下该由**插件**撤吗（`true` = 当前位置是一次参数手势）。
+    /// 撤销历史里**哪些位置是一次参数手势**（位置 0..64 的位图）。
     ///
-    /// 【为什么必须放在文档里】`client.rs` 要在**同一条线程**上把 `undo_timeline` 分流成
-    /// "插件撤"或"宿主撤"，而参数历史住在编辑器会话里（另一条线程）。一个原子量是
+    /// 【为什么必须放在文档里】`client.rs` 要在**同一条线程**上把一条历史命令分流成
+    /// "插件撤"或"宿主撤"，而参数历史住在编辑器会话里（另一条线程）。原子量是
     /// 唯一可同步读的答案。
+    ///
+    /// 【为什么是位图而不是两个布尔】两条命令要回答两个不同的问题：`history_step`
+    /// 问"**当前位置**这一步归谁"（±1），`history_seek` 问"**任意目标位置**归谁"。
+    /// 两个布尔只能回答前者，于是后者此前只能硬编码成"宿主"—— 那正好是让
+    /// REAPER 未响应 2–3 秒的那条路。位图两个问题都答，且仍是 O(1) 无锁读。
     ///
     /// 【为什么不能靠"哪本栈更长"猜】两套栈的长度不对应：宿主为每一笔参数手势开了一个
     /// undo 块（所以它也有一格），但它**不存**我们的曲线（`[undo] snapshot scope=document`
-    /// 现场 0 条、`archive=1/0`）。按长度猜会让按钮在某些会话里突然改道，而那条路
-    /// 正是让 REAPER 未响应 2–3 秒的那条。
-    param_undo_available: AtomicBool,
-    /// 同上，重做方向。
-    param_redo_available: AtomicBool,
+    /// 现场 0 条、`archive=1/0`）。按长度猜会让按钮在某些会话里突然改道。
+    param_step_bits_lo: AtomicU64,
+    /// 同上，位置 64..128。
+    param_step_bits_hi: AtomicU64,
+    /// 撤销历史当前停在哪个位置（与位图配合回答"这一下该谁撤"）。
+    param_step_cursor: AtomicU64,
     /// 文档级"模型收口"代次：每收口一次 +1。
     ///
     /// 【为什么需要它】收口之后每个实例都要重新解一次宿主几何（`resolve_placement` /
@@ -2442,7 +2448,9 @@ mod tests {
             let document = Arc::clone(&document);
             let owner = Arc::clone(&owner);
             std::thread::spawn(move || {
-                let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+                let _transaction = document
+                    .transaction
+                    .lock_or_recover_named(DOCUMENT_TRANSACTION);
                 owner.refresh_document_locked(&document);
                 let _ = sender.send(());
             })
@@ -5137,7 +5145,11 @@ impl DocumentSession {
                 // 都固定多算 1 s —— 而 1 s 正好是这两个数字之间最有意义的那一档
                 // （49 个 vs 52 个实例只差 3 个，时长却差 2.3 倍）。
                 let elapsed = started.map(|at| storm.since.unwrap_or(at).duration_since(at));
-                Some((storm.wave, instances.saturating_sub(storm.baseline), elapsed))
+                Some((
+                    storm.wave,
+                    instances.saturating_sub(storm.baseline),
+                    elapsed,
+                ))
             } else {
                 None
             }
@@ -7732,20 +7744,54 @@ impl DocumentSession {
         self.model_dirty_since_ms.store(0, Ordering::Release);
     }
 
-    /// 记下"撤销/重做这一下该由插件处理吗"（见 `param_undo_available`）。
-    pub(crate) fn note_param_history_routing(&self, undo: bool, redo: bool) {
-        self.param_undo_available.store(undo, Ordering::Release);
-        self.param_redo_available.store(redo, Ordering::Release);
+    /// 发布"参数手势占了历史里的哪些位置"（见 `param_step_bits_lo`）。
+    ///
+    /// 【为什么先写位图再写游标】读者可能同时看到两个原子量。位图用 `Release` 先写、
+    /// 游标用 `Release` 后写，读者用 `Acquire` 先读游标 —— 于是"读到了新游标"就
+    /// 保证位图也已经是新的。反过来会把新游标配上旧位图，那会让这一下撤错方向。
+    pub(crate) fn note_param_history_routing(&self, cursor: usize, positions: &[usize]) {
+        let (mut lo, mut hi) = (0u64, 0u64);
+        for position in positions {
+            match position / 64 {
+                0 => lo |= 1u64 << (position % 64),
+                1 => hi |= 1u64 << (position % 64),
+                // 【越界就丢掉】历史位置上限是 100（`MAX_UNDO_HISTORY`），128 位足够。
+                // 真的越界时"答不出"比"答错"安全：调用方会落到宿主那条路。
+                _ => {}
+            }
+        }
+        self.param_step_bits_lo.store(lo, Ordering::Release);
+        self.param_step_bits_hi.store(hi, Ordering::Release);
+        self.param_step_cursor
+            .store(cursor as u64, Ordering::Release);
     }
 
     /// 撤销这一下该由插件处理吗。
     pub(crate) fn param_undo_available(&self) -> bool {
-        self.param_undo_available.load(Ordering::Acquire)
+        let cursor = self.param_step_cursor.load(Ordering::Acquire) as usize;
+        self.param_step_owned(cursor)
     }
 
     /// 重做这一下该由插件处理吗。
     pub(crate) fn param_redo_available(&self) -> bool {
-        self.param_redo_available.load(Ordering::Acquire)
+        let cursor = self.param_step_cursor.load(Ordering::Acquire) as usize;
+        self.param_step_owned(cursor.saturating_add(1))
+    }
+
+    /// 历史位置 `position` 上的这一步是不是一次参数手势。
+    ///
+    /// 【为什么`history_seek`**不**问它】两本栈的下标不对应：REAPER 里操作记录面板
+    /// 显示的是**宿主**的条目索引，而参数手势在本地历史上另有位置。拿宿主的索引去问
+    /// 本地历史"这一步归谁"，答案即使为真也是另一条步骤 —— 跳过去就是跳错地方。
+    /// 面板跳转在宿主权威下只能交给宿主（它会连带把游标带回我们记过的那一笔，见
+    /// `render::undo_journal`）；本地权威下 `!uses_host` 本来就走本地队列。
+    pub(crate) fn param_step_owned(&self, position: usize) -> bool {
+        let bits = match position / 64 {
+            0 => self.param_step_bits_lo.load(Ordering::Acquire),
+            1 => self.param_step_bits_hi.load(Ordering::Acquire),
+            _ => return false,
+        };
+        bits & (1u64 << (position % 64)) != 0
     }
 
     /// 记一次 ARA 模型回调（`beginEditing` / `endEditing` / region 回调）。

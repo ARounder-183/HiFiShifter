@@ -721,17 +721,39 @@ impl NativeHost {
         if target >= checked(authorized, || unsafe { (history.count)(project) })? {
             return Err("host history position does not exist".into());
         }
+        // 【按**真实距离**收敛，不是按一个常数上限】宿主只提供"撤销一格 / 重做一格"，
+        // 所以跳到任意位置只能是逐格走。旧实现写死 `for _ in 0..10000`：目标差 3 格时
+        // 它在到达后返回（无害），但**宿主一旦没有真的移动**（条目被顶掉、块里还有
+        // 未决写入），它就把同一次撤销重复到一万次 —— 每一次都是一轮 105 个实例的
+        // region 重建。现场 `[host] STALL history.jump for 2402ms` 与
+        // `[host] call history.jump took 3321ms` 就是这条路。
+        //
+        // 现在每走一格都要求"距离严格减小"，否则立刻报错：走不动是事实，重复它没有意义。
         let _call = crate::host::HostCallGuard::enter("history.jump_to");
-        for _ in 0..10000 {
+        let mut remaining = (target - self.history_token(authorized)?.1).unsigned_abs();
+        let mut jumps = 0u32;
+        while remaining > 0 {
             let current = self.history_token(authorized)?.1;
             if current == target {
-                return Ok(());
+                break;
             }
             if !self.history_jump(current < target, authorized)? {
                 return Err("host history jump stopped before target".into());
             }
+            jumps += 1;
+            let now = self.history_token(authorized)?.1;
+            let distance = (target - now).unsigned_abs();
+            // 【没有前进就必须停】否则这条循环会把同一次撤销重放一整轮。
+            if distance >= remaining {
+                return Err(format!(
+                    "host history jump did not advance: {} -> {} (target {target})",
+                    current, now
+                ));
+            }
+            remaining = distance;
         }
-        Err("host history jump budget exceeded".into())
+        log::info!("[undo] host seek target={target} jumps={jumps}");
+        Ok(())
     }
     /// 冻结唯一直接take身份；调用方先验证该host对应真实assigned region。
     pub(crate) fn clip_target(

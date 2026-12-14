@@ -285,4 +285,16 @@ Invoke-Gate 'Per-entity log budget gate' { python scripts/checks/check-log-budge
 # 变成"全部输出"，于是"需要人看一眼"这件事不再有信号。
 Invoke-Gate 'Hot-path log limiter gate' { python scripts/checks/check-log-limiter-usage.py }
 
+# 撤销/重做此前有五个名字（undo_timeline / redo_timeline / set_history_position /
+# undo_parameter_edit / redo_parameter_edit），而"这一下该撤什么"被交给**调用方**去猜：
+# 钢琴卷帘的键盘发一条、工具栏按钮发另一条，于是同一个按钮位置做的事不一样，而按钮那条
+# 根本撤不动参数线。现在只剩 history_step { delta } / history_seek { position }，
+# 落点由"这一步是谁的"决定。加回第三个名字不是编译错误 —— 所以是闸。
+Invoke-Gate 'History command gate' { python scripts/checks/check-history-commands.py }
+
+# begin_undo_group 连着压两次检查点是"一次画线要按两下 Ctrl+Z，第二下什么都不动"的
+# 全部原因：两次快照都是"写入前"的权威，而 position 走了两格。压零次同样错 ——
+# 组内写入走 checkpoint:false，没有组首那一次就整组撤不动。两种形状都编译得过。
+Invoke-Gate 'Double checkpoint gate' { python scripts/checks/check-double-checkpoint.py }
+
 Write-Host 'All static gates passed.' -ForegroundColor Green

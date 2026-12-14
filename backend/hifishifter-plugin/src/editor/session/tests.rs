@@ -175,7 +175,7 @@ fn parameter_history_commands_restore_grouped_curve_and_redo_without_geometry_ch
         json!({"trackId":track,"param":"hifigan_tension","startFrame":2,"values":[45.,45.],"checkpoint":false}),
     );
     call(&editor, &sink, &rx, 6, "end_undo_group", json!({}));
-    let undo = call(&editor, &sink, &rx, 7, "undo_timeline", json!({}));
+    let undo = call(&editor, &sink, &rx, 7, "history_step", json!({"delta":-1}));
     assert_eq!(
         undo["clips"][0]["start_sec"],
         before["clips"][0]["start_sec"]
@@ -193,7 +193,7 @@ fn parameter_history_commands_restore_grouped_curve_and_redo_without_geometry_ch
         .unwrap()
         .iter()
         .all(|value| value.as_f64() == Some(0.)));
-    call(&editor, &sink, &rx, 9, "redo_timeline", json!({}));
+    call(&editor, &sink, &rx, 9, "history_step", json!({"delta":1}));
     let restored = call(
         &editor,
         &sink,
@@ -2129,7 +2129,7 @@ fn task34_tail_and_shared_undo_save_restore_both_world_tracks_without_gui() {
             link: Some(links[1].clone())
         })
         .is_err());
-    request(0, 9, "undo_timeline", json!({}));
+    request(0, 9, "history_step", json!({"delta":-1}));
     let undone = [
         owners[0].encode_state().unwrap(),
         owners[1].encode_state().unwrap(),
@@ -2558,7 +2558,7 @@ fn workspace_components_share_the_original_actor_and_cross_track_history() {
         "其它view需要收到原GUI时间线刷新事件"
     );
     assert!(eb.try_iter().any(|e| e["event"] == "plugin_host_changed"));
-    call(&a, &sa, &rx, 7, "undo_timeline", json!({}));
+    call(&a, &sa, &rx, 7, "history_step", json!({"delta":-1}));
     assert_eq!(
         a.timeline.lock_or_recover().params_by_root_track[ta].pitch_edit[0],
         60.
@@ -2567,7 +2567,7 @@ fn workspace_components_share_the_original_actor_and_cross_track_history() {
         a.timeline.lock_or_recover().params_by_root_track[tb].pitch_edit[0],
         64.
     );
-    call(&b, &sb, &rb, 8, "redo_timeline", json!({}));
+    call(&b, &sb, &rb, 8, "history_step", json!({"delta":1}));
     assert_eq!(
         a.timeline.lock_or_recover().params_by_root_track[tb].pitch_edit[0],
         67.
@@ -4771,12 +4771,12 @@ fn automatic_audio_uses_latest_edit_and_follows_undo_redo_without_ui() {
             assert!((actual - want).abs() < 1e-6);
         }
     }
-    call(&editor, &sink, &receiver, 4, "undo_timeline", json!({}));
+    call(&editor, &sink, &receiver, 4, "history_step", json!({"delta":-1}));
     wait(3);
     for (actual, want) in output().0.into_iter().zip([0.1, 0.2, 0.3, 0.4]) {
         assert!((actual - want).abs() < 1e-6);
     }
-    call(&editor, &sink, &receiver, 5, "redo_timeline", json!({}));
+    call(&editor, &sink, &receiver, 5, "history_step", json!({"delta":1}));
     wait(4);
     for (actual, want) in output().0.into_iter().zip([0.1, 0.2, 0.3, 0.4]) {
         assert!((actual - want).abs() < 1e-6);

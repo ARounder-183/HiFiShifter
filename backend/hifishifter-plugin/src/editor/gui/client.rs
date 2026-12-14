@@ -3334,7 +3334,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 owner.history_authority().snapshot(&||interaction_unchanged(&link,&identity))
             })()
         },
-        Some(command @ ("undo_timeline"|"redo_timeline"|"set_history_position"))=>{
+        Some(command @ ("history_step"|"history_seek"))=>{
             let (link,sink)={let state=state.borrow();(state.link.clone(),state.sink.clone())};
             // 宿主权威栈 ⇒ 走异步路径（必须等在途写入落定再跳，否则会跳到一半的状态）。
             //
@@ -3358,8 +3358,18 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
             let plugin_owns = uses_host
                 && link.owner().is_ok_and(|owner| {
                     owner.editor_document().is_ok_and(|document| match command {
-                        "undo_timeline" => document.param_undo_available(),
-                        "redo_timeline" => document.param_redo_available(),
+                        "history_step" => match request["args"]["delta"].as_i64() {
+                            Some(delta) if delta < 0 => document.param_undo_available(),
+                            Some(delta) if delta > 0 => document.param_redo_available(),
+                            // 【0 或缺失不是"撤销"】它什么都不该做；交给插件侧的
+                            // 命令去报错，比在这里悄悄转成宿主撤销安全。
+                            _ => true,
+                        },
+                        // 【面板跳转不能在这里分流】两本栈的下标不对应（面板显示的是
+                        // **宿主**的条目索引，参数手势在本地历史上另有位置）。在宿主
+                        // 权威下它只能交给宿主 —— 那一步会连带把游标带回我们记过的
+                        // 那一笔，由 `render::undo_journal` 装回权威。此前这里写死
+                        // `false`，正是因为"用宿主的索引问本地历史"会跳错地方。
                         _ => false,
                     })
                 });
@@ -3377,7 +3387,16 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
             let outcome=(||->Result<HostReply,String>{
                 if state.borrow_mut().pending_full(id,false) {return Err("native history request budget exceeded".into());}
                 let owner=link.owner()?;let document=owner.editor_document()?;let lease=link.authorize(&document)?;let editor=owner.editor_session()?;
-                let jump=match command {"undo_timeline"=>HistoryJump::Undo,"redo_timeline"=>HistoryJump::Redo,_=>HistoryJump::Position(request["args"]["position"].as_i64().filter(|v|(0..10000).contains(v)).ok_or("invalid host history position")? as i32)};
+                // 【宿主只能一格一格走】所以这里只把"方向"或"目标格"交下去，
+                // 逐格推进由 `history_jump_to` 按真实距离收敛（不再有 10 000 次上限）。
+                // 【同一行读数，两个落点】插件侧的那条在 `editor/commands.rs` 里记。
+                // 两条合起来才回答"我按的这一下到底撤了什么" —— 此前一条都没有。
+                log::info!("[undo] step delta={:?} target=host entry={:?}",request["args"]["delta"].as_i64(),request["args"]["position"].as_i64());
+                let jump=match request["args"]["delta"].as_i64() {
+                    Some(delta) if delta<0=>HistoryJump::Undo,
+                    Some(delta) if delta>0=>HistoryJump::Redo,
+                    _=>HistoryJump::Position(request["args"]["position"].as_i64().filter(|v|(0..10000).contains(v)).ok_or("invalid host history position")? as i32)
+                };
                 state.borrow_mut().undo_document=Some(Arc::downgrade(&document));
                 document.host_undo.begin_history(&view_id,id)?;
                 if let Err(error)=editor.enqueue(crate::editor::session::UiRequest {id,command:"plugin_history_barrier".into(),args:serde_json::json!({}),sink,link:Some(link.clone())}) {

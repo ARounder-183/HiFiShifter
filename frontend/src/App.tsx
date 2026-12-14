@@ -2240,7 +2240,7 @@ function AppInner() {
                     const fire = () => {
                         const hasUndoableStep = store.getState().session.historyUndoDepth > 0;
                         // 【只有一条撤销命令】`parametersOnly` 已经删除：键盘与工具栏
-                        // 现在发的是**同一条** `undo_timeline`，"这一下该由插件撤还是宿主撤"
+                        // 现在发的是**同一条** `history_step`，"这一下该由插件撤还是宿主撤"
                         // 由后端按事实判断（当前位置是不是一次参数手势）。此前键盘在钢琴
                         // 卷帘下发 `undo_parameter_edit`、其余发 `undo_timeline`，于是同一个
                         // "撤销"在不同入口做不同的事 —— 而按钮那条路根本撤不动参数线。

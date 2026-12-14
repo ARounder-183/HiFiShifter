@@ -48,7 +48,6 @@ def main() -> int:
 
     for anchor, src, where in (
         ('fn close_block(', undo_src, 'undo.rs'),
-        ('fn flush_before_block_close(', undo_src, 'undo.rs'),
         ('fn end_project_undo(', write_src, 'write.rs'),
         ('fn drain_undo_ends(', write_src, 'write.rs'),
         ('fn close_overdue_block(', undo_src, 'undo.rs'),
@@ -82,31 +81,40 @@ def main() -> int:
                     'only allowed inside HostUndo::close_block (host/reaper/undo.rs)'
                 )
 
-    # 3. The flush must sit at the **single** `(write.end)` site.
+    # 3. Closing a block must not re-declare the whole project dirty.
     #
-    #    It used to live in `close_block` and in `drain_undo_ends`, i.e. on two of
-    #    the three paths that can close a block -- and the one it missed was the
-    #    common one. There is exactly one place that calls `Undo_EndBlock2` now,
-    #    so there is exactly one place that must declare dirty first.
+    #    It used to: `flush_before_block_close` walked every live link at
+    #    `Undo_EndBlock2` and called `setDirty` on each. Field reading:
+    #    `[undo] block closed: re-declared dirty on 105/105` -- 105 component
+    #    calls per block close, on the host thread, and the measurement proved the
+    #    host does not consult that flag at `Undo_EndBlock2` anyway
+    #    (`[undo] snapshot scope=document`: 0 lines in a 5 h 20 m session).
+    #
+    #    The flag is now declared by the edit that actually changed something. The
+    #    temptation to "just be safe" and flush again at close is exactly what this
+    #    gate exists to stop: it costs 105 host calls and buys nothing.
     if not problems:
         end_body = _function_body(write_src, 'end_project_undo')
-        flush_at = end_body.find('flush_before_block_close') if end_body else -1
         write_at = end_body.find('(write.end)') if end_body else -1
-        if flush_at < 0 or write_at < 0 or flush_at > write_at:
-            problems.append(
-                'end_project_undo must call flush_before_block_close() before (write.end)'
-            )
+        if write_at < 0:
+            problems.append('end_project_undo must still call (write.end)')
         if end_body is not None and 'UndoBlockClosing::enter()' not in end_body:
             problems.append(
                 'end_project_undo must mark the block as closing around (write.end) so '
                 'getState can emit the document-level snapshot'
             )
-
-        flush_body = _function_body(undo_src, 'flush_before_block_close')
-        if flush_body is None or 'force_all_dirty' not in flush_body:
+        if end_body is not None and (
+            'force_all_dirty' in end_body or 'flush_before_block_close' in end_body
+        ):
             problems.append(
-                'flush_before_block_close must re-declare dirty when the heartbeat '
-                'already cleared the flag (setDirty is an event, not a level)'
+                'end_project_undo must not re-declare dirty for every instance: the flag '
+                'is declared by the edit that changed something (105 setDirty calls per '
+                'block close bought nothing -- the host never read it)'
+            )
+        if 'flush_before_block_close' in undo_src:
+            problems.append(
+                'flush_before_block_close() is retired: closing a block no longer '
+                're-declares dirty for the whole project'
             )
 
     # 2b. The watchdog must exist and must be wired into the heartbeat tick.
