@@ -94,9 +94,60 @@ if ($move) {
     Assert-True ($sample.geometry_moves -ge 1) '至少真的动过一个 item（否则场景什么都没测）'
 }
 
+# 【A2 / A3：单条 item 的几何变化】这两条与 `move-stretch` 分开断言，理由见 lua 里
+# 的说明：批量那一条测"宿主卡不卡"，这两条测"一次编辑是不是只收口一次"。判读时把
+# `[pub] rounds` 的增量与 `drag_items` / `stretch_items` 对上。
+$drag = Get-Scenario 'drag-one'
+if ($drag) {
+    Assert-True ($drag.state_change_count_delta -gt 0) '拖动一条 item 必须推进工程状态计数'
+    Assert-True ($sample.drag_items -eq 1) '拖动场景必须只动一条 item（否则测的是批量）'
+}
+$stretch = Get-Scenario 'stretch-one'
+if ($stretch) {
+    Assert-True ($stretch.state_change_count_delta -gt 0) '拉伸一条 item 必须推进工程状态计数'
+    Assert-True ($sample.stretch_items -eq 1) '拉伸场景必须只动一条 item（否则测的是批量）'
+}
+
 $undo = Get-Scenario 'undo'
 if ($undo) {
     Assert-True ($undo.state_change_count_delta -gt 0) '撤销必须推进工程状态计数'
+}
+
+# 【A5 / A6：撤销栈里那一步是不是**我们的**】
+#
+# 【为什么这条必须判】问题二（参数线编辑不进撤销栈）的全部症状就是"按了 Ctrl+Z，
+# 参数线不动"。而它的判据只有一条：刚被撤销的那一步叫什么。`Undo_CanRedo2` 返回的
+# 正是它 —— 名字里没有 `HiFiShifter` 就说明那一笔根本没进撤销栈。
+#
+# 【为什么在没有 `notes` 时不判失败】旧版 lua 产出的 JSON 没有这个字段；把它判成
+# 失败会让"用旧采样配新脚本"看起来像回归。缺字段时明确说一句"没测到"。
+if ($sample.notes) {
+    $noteNames = $sample.notes.PSObject.Properties.Name
+    foreach ($key in @('undone_label', 'redone_label', 'param_undone_label', 'param_redone_label')) {
+        if ($noteNames -contains $key) {
+            Write-Host ("  [info] " + $key + " = " + $sample.notes.$key)
+        }
+    }
+    # 【A5 / A6 的硬断言只压在 param_* 上】那两个键来自「用户先画了一笔，再按
+    # Ctrl+Z / Ctrl+Shift+Z」这两步；undone_label / redone_label 撤销的是脚本自己的
+    # 宿主命令，本来就不该带插件的名字，判定它们等于误判。
+    $paramUndo = Get-Scenario 'undo-param'
+    if ($paramUndo) {
+        if ($noteNames -contains 'param_undone_is_hifishifter') {
+            $a5 = ($sample.notes.param_undone_is_hifishifter -eq 'true')
+            Assert-True $a5 'A5：Ctrl+Z 撤销掉的那一步必须属于 HiFiShifter（否则参数编辑没进撤销栈）'
+        } else {
+            Write-Host '  [info] 采样里没有 param_undone_is_hifishifter（lua 版本较旧）'
+        }
+        if ($noteNames -contains 'param_redone_is_hifishifter') {
+            $a6 = ($sample.notes.param_redone_is_hifishifter -eq 'true')
+            Assert-True $a6 'A6：Ctrl+Shift+Z 之后还能撤销的那一步必须仍属于 HiFiShifter'
+        }
+    } else {
+        Write-Host '  [info] 没有 undo-param 场景（旧采样或未跑交互步骤），A5/A6 未测'
+    }
+} else {
+    Write-Host '  [info] 采样里没有 notes（lua 版本较旧），A5/A6 的标签判据没测到'
 }
 
 Write-Host ''

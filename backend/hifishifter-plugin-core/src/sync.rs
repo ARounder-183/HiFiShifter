@@ -126,12 +126,52 @@ fn note_slow_lock(site: &'static std::panic::Location<'static>, waited: Duration
         return;
     }
     log::warn!(
-        "[lock] waited {} ms for a mutex at {}:{} on thread {} (a critical section that spans a host call is a defect)",
+        "[lock] waited {} ms for a mutex at {}:{} on thread {}{}",
         waited.as_millis(),
         site.file(),
         site.line(),
         thread_label(),
+        wait_verdict(),
     );
+}
+
+/// 这一行 [lock] 该带什么判词。
+///
+/// 【为什么不能一律骂「持锁调宿主」】这句话此前是无条件后缀，而它把**背景线程**的
+/// 正常等待也写成了缺陷。现场读到的是
+///     [lock] waited 57 ms ... on thread hfs-host-prepare (a critical section that spans a host call is a defect)
+/// —— 那条线程是渲染准备池（见 render::preparation），它等 57 ms 只是排队，与宿主调用
+/// 毫无关系。一句冤枉话的代价不是难看：下一次复盘会顺着它去查「谁在持锁调宿主」，
+/// 而真正该查的是「谁的临界区这么长」。
+///
+/// 【判据来自哪】「我在宿主线程上」是**每条线程**的事实，只有插件知道
+/// （host::thread_mark 的角色标记）。核心库看不见它，于是由插件在启动时把探针装进来
+/// （见 [`set_lock_thread_role`]）。没装探针时一律按「不是宿主线程」处理 —— 宁可少骂
+/// 一句，也不要骂错人。
+fn wait_verdict() -> &'static str {
+    match lock_thread_role() {
+        // 宿主线程上的长临界区就是缺陷本身：它把宿主的消息泵按住了。
+        Some(_) => " (host thread: a critical section that spans a host call is a defect)",
+        None => " (not a host thread: this wait only costs latency)",
+    }
+}
+
+/// 插件注入的「本线程是不是宿主线程」探针（返回角色名，非宿主线程返回 None）。
+pub type ThreadRoleProbe = fn() -> Option<&'static str>;
+
+static THREAD_ROLE_PROBE: std::sync::OnceLock<ThreadRoleProbe> = std::sync::OnceLock::new();
+
+/// 装上「本线程是不是宿主线程」的探针（插件在启动时调用一次）。
+///
+/// 【为什么是注入而不是依赖】角色标记住在插件里（host::thread_mark），而本模块在它
+/// 下面一层。反过来依赖会让核心库知道宿主的存在，而「核心库不认宿主」正是这一层存在
+/// 的理由。
+pub fn set_lock_thread_role(probe: ThreadRoleProbe) {
+    let _ = THREAD_ROLE_PROBE.set(probe);
+}
+
+fn lock_thread_role() -> Option<&'static str> {
+    THREAD_ROLE_PROBE.get().copied().and_then(|probe| probe())
 }
 
 /// 当前线程名（没有名字时为 `unnamed`）。
@@ -244,12 +284,16 @@ impl<T> Drop for TrackedGuard<'_, T> {
             // 从哪一行"直接写进日志，而不是等下一次挂起再靠通读代码反推。
             let held = self.since.elapsed();
             if held >= SLOW_LOCK_WAIT {
+                // 【判词同「等锁」那一行】见 [`wait_verdict`]：持锁过久在宿主线程上是
+                // 缺陷，在背景线程上只是延迟。同一句话套在两种线程上，等于让读日志的人
+                // 去猜哪一条是真的。
                 log::warn!(
-                    "[lock] held a mutex for {} ms at {}:{} on thread {} (a critical section that spans a host call is a defect)",
+                    "[lock] held a mutex for {} ms at {}:{} on thread {}{}",
                     held.as_millis(),
                     self.site.file(),
                     self.site.line(),
                     thread_label(),
+                    wait_verdict(),
                 );
             }
             tracker::leave(self.key);

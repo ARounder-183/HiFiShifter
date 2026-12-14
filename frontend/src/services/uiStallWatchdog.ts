@@ -29,6 +29,18 @@ export interface UiStallReport {
     readonly driftMs: number;
     /** 由 `markUiAction` 写入的「主线程当时在干什么」。 */
     readonly lastAction: string;
+    /**
+     * 这个动作名**有多旧**（毫秒）。
+     *
+     * 【为什么必须报它】`lastAction` 是一个**粘性**标签：只在埋点处被改写，做完
+     * 之后没有任何人清它。于是一次与埋点毫无关系的卡顿也会被归到那个名字上 ——
+     * 现场就出现过 `lastAction=pianoroll.fetch` 而那次取数已经是**二十八分钟前**
+     * 的事。有了这个数，读者一眼就能判断这条归因还算不算数（几毫秒 = 就是它；
+     * 几十秒以上 = 标签过期，别顺着它查）。
+     */
+    readonly lastActionAgeMs: number;
+    /** 心跳的期望间隔（毫秒）：`driftMs` 只有相对它才有意义。 */
+    readonly intervalMs: number;
     /** 上报时刻（`Date.now()`，便于与后端日志对齐）。 */
     readonly at: number;
 }
@@ -70,6 +82,8 @@ export function createUiStallMonitor(args: {
     const repeatMs = Math.max(0, Number(args.repeatMs) || UI_STALL_REPEAT_MS);
     const wallClock = args.wallClock ?? (() => Date.now());
     let lastAction = "idle";
+    /** `lastAction` 被写入的墙钟时刻（见 `UiStallReport.lastActionAgeMs`）。 */
+    let lastActionAt = Number.NEGATIVE_INFINITY;
     let lastTick = Number.NaN;
     let lastReportAt = Number.NEGATIVE_INFINITY;
     let lastReportedAction = "";
@@ -80,6 +94,7 @@ export function createUiStallMonitor(args: {
         },
         markAction(action: string) {
             lastAction = action;
+            lastActionAt = wallClock();
         },
         reset(now: number) {
             lastTick = now;
@@ -101,7 +116,10 @@ export function createUiStallMonitor(args: {
             if (lastAction === lastReportedAction && at - lastReportAt < repeatMs) return;
             lastReportedAction = lastAction;
             lastReportAt = at;
-            args.report({ driftMs, lastAction, at });
+            // 【标签的年龄与心跳的间隔都要报】见 `UiStallReport.lastActionAgeMs`：
+            // 没有年龄，一个二十八分钟前的标签会被当成这一次卡顿的现场。
+            const lastActionAgeMs = Number.isFinite(lastActionAt) ? at - lastActionAt : -1;
+            args.report({ driftMs, lastAction, lastActionAgeMs, intervalMs, at });
         },
     };
 }
@@ -139,7 +157,9 @@ export function installUiStallWatchdog(args?: {
         ((entry: UiStallReport) => {
             frontendLog("warn", "ui.stall", {
                 driftMs: Math.round(entry.driftMs),
+                intervalMs: entry.intervalMs,
                 lastAction: entry.lastAction,
+                lastActionAgeMs: Math.round(entry.lastActionAgeMs),
                 at: entry.at,
             });
         });

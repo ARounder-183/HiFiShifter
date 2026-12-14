@@ -2431,11 +2431,27 @@ impl ExtensionOwner {
                 Some(depth) => depth.to_string(),
                 None => "unknown".to_owned(),
             };
-            log::info!("[ara] fx track: folderDepth={depth}; assigned regions={assigned}");
-            log::info!(
-                "[ara] {} clip(s) still waiting for host audio ({})",
-                status.waiting_items,
-                status.state.as_str()
+            // 【两行都只在结论变化时打】它们是**状态**读数，不是事件：插入 52 个实例时
+            // 每一轮清单刷新都会走到这里，而结论在宿主授予 PCM 之前一动不动。此前是
+            // 无条件 `info!`，现场于是先刷出 52 行"全部在等"—— 那一段是**正常**的加载
+            // 窗口，读起来却像 52 个故障。
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Info,
+                "ara.fx-track.depth",
+                (depth.clone(), assigned),
+                || format!("[ara] fx track: folderDepth={depth}; assigned regions={assigned}"),
+            );
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Info,
+                "ara.host-audio.waiting",
+                (status.state.as_str(), status.waiting_items),
+                || {
+                    format!(
+                        "[ara] {} clip(s) still waiting for host audio ({})",
+                        status.waiting_items,
+                        status.state.as_str()
+                    )
+                },
             );
         }
         // 【触发点③：清单 / 几何推进】合入的候选集是 `track_bindings`，而它由真实

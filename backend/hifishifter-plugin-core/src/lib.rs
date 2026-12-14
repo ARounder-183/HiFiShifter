@@ -61,6 +61,15 @@ pub fn product_version() -> &'static str {
     PRODUCT_VERSION.get().copied().unwrap_or("")
 }
 
+/// 登记「本线程是不是宿主线程」的探针（见 [`sync::set_lock_thread_role`]）。
+///
+/// 【为什么在 lib 再转一手】`sync` 的锁探针是全 crate 唯一的 `[lock]` 出口，而
+/// "宿主线程"这个概念属于**外壳**（VST3 / CLAP 各自的 ARA 模型回调、视图定时器）。
+/// 转一手让外壳只需要认一个入口，不必知道探针具体装在哪张表里。
+pub fn set_lock_thread_role(probe: fn() -> Option<&'static str>) {
+    sync::set_lock_thread_role(probe);
+}
+
 /// FFI 入口的 panic 遏制原语。
 ///
 /// 【为什么放在 core】Rust 1.71+ 起 panic 越过 `extern` 边界即 abort；每个格式外壳的

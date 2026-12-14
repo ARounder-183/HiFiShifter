@@ -757,12 +757,34 @@ impl EditorSession {
         // 字段（`param_health` 的整份权威快照、`edit_health`、`audible_state`）
         // 仍然只由 actor 在命令收尾算，ABBA 的那条理由没有被破坏。
         let readout = self.render_readout();
+        // 【`audible_state` 必须与 `render_audible_stale` 一起现算】它是四档字符串，
+        // 而其中两档由渲染读数决定（见 `state()`）：只覆盖 `render_audible_stale` 而
+        // 留着缓存里的 `audible_state`，同一份载荷会自相矛盾 —— 左侧状态片读前者、
+        // 右侧读后者，两句话说的不是同一件事。剩下两档（`awaiting-analysis` /
+        // `current`）只需要缓存里那个 `analysis_pending`。
+        let cached_analysis_pending = state
+            .get("analysis_pending")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let audible_state = if !readout.serviceable {
+            "preparing"
+        } else if readout.audible_stale() {
+            "stale"
+        } else if cached_analysis_pending {
+            "awaiting-analysis"
+        } else {
+            "current"
+        };
         if let Some(object) = state.as_object_mut() {
             object.insert("rendering_active".into(), json!(readout.visible));
             object.insert("render_progress".into(), json!(readout.progress));
             object.insert("render_pass".into(), json!(readout.ticket));
             object.insert("render_stage".into(), json!(readout.stage));
-            object.insert("render_audible_stale".into(), json!(readout.audible_stale));
+            object.insert(
+                "render_audible_stale".into(),
+                json!(readout.audible_stale()),
+            );
+            object.insert("audible_state".into(), json!(audible_state));
         }
         state
     }

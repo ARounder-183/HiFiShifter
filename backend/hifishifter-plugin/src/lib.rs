@@ -263,6 +263,12 @@ pub fn initialize_process_state() {
         hifishifter_kernel::app_paths_migrate::ensure_layout_v2().log_summary("plugin");
     });
     hifishifter_plugin_core::set_product_version(crate::VERSION);
+    // 【让 [lock] 读数说真话】见 `plugin_core::sync::set_lock_thread_role`：核心库看不见
+    // 「本线程是不是宿主线程」，而那句判词此前是无条件后缀 —— 背景线程排队等锁也会被
+    // 写成「持锁调宿主」。角色标记就在本 crate 的 `host::thread_mark` 里，这里把它接过去。
+    hifishifter_plugin_core::set_lock_thread_role(|| {
+        crate::host::host_thread_role().map(|role| role.as_str())
+    });
     hifishifter_plugin_core::ensure_layout_v2_once();
 }
 

@@ -1153,11 +1153,27 @@ impl EditorSession {
         // 等重组的根数（会收敛到 0），`queued_updates` 是还没被消费的分析回执。
         let assembly_pending = self.pitch_assembly_pending.lock_or_recover().len();
         let queued_updates = self.analysis_updates.lock_or_recover().try_iter().count();
+        // 【第三个分界：批次进度本身】上面两个数说的是"还有多少回执没消费"，而
+        // `blocked=analysis` 现场最常见的那一档是**分析线程正在算**（一条 6.6 万帧的
+        // clip 要几秒）。那一档里两个数都是 0，读起来与"它早就停了"完全同形。
+        // 把批次进度原样带出来：`3/52` 在动就是正常，停在同一个数就是卡住。
+        let analysis_progress = hifishifter_kernel::pitch_clip::get_clip_pitch_batch_progress()
+            .map_or_else(
+                || "none".to_owned(),
+                |batch| {
+                    format!(
+                        "{}/{} ({:.0}%)",
+                        batch.completed_clips,
+                        batch.total_clips,
+                        batch.progress * 100.0,
+                    )
+                },
+            );
         hifishifter_kernel::log_limiter::emit_limited_key(
             level,
             "state.pending.stuck",
             format_args!(
-                "[state] pending for {:.1}s (stage={stage}, blocked={blocked}): generation={generation} applied={applied}                  host={} inventory={} analysis={} rendering={} requested={requested} assembly_pending={assembly_pending} queued_updates={queued_updates}",
+                "[state] pending for {:.1}s (stage={stage}, blocked={blocked}): generation={generation} applied={applied}                  host={} inventory={} analysis={} rendering={} requested={requested} assembly_pending={assembly_pending} queued_updates={queued_updates} analysis_progress={analysis_progress}",
                 elapsed.as_secs_f32(),
                 u8::from(host),
                 u8::from(inventory),

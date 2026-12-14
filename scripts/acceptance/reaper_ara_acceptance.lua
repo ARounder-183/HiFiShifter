@@ -24,6 +24,8 @@ local step = 0
 local report = {
     started_at = os.time(),
     scenarios = {},
+    --- 见 `note`：整句读的附带证据（撤销栈标签、动了几个 item）。
+    notes = {},
 }
 
 -- ── 小工具 ────────────────────────────────────────────────────────────────
@@ -58,6 +60,16 @@ local function record(name, before, after)
         state_change_count_delta = after.state_changes - before.state_changes,
         elapsed_ms = after.at_ms - before.at_ms,
     })
+end
+
+--- 一行"附带证据"。
+---
+--- 【为什么需要它】有些判据不是"前后两个数之差"，而是一条**只能整句读**的读数：
+--- 撤销栈里那一步叫什么（A5/A6/A7）、这一步动了几个 item（A2/A3）。把它们塞进每个
+--- 场景行的固定列里会让 JSON 变成一张稀疏表，而判读脚本要的是"这一条断言该看哪一
+--- 个值"。键值对里 key 自己就是那句话。
+local function note(key, value)
+    report.notes[key] = tostring(value)
 end
 
 local function select_all()
@@ -136,6 +148,58 @@ table.insert(STEPS, {
     end,
 })
 
+-- 【A2 / A3：单个 item 的拖动与拉伸】
+--
+-- 批量那两条（paste / delete）回答的是"宿主卡不卡"，而 A2/A3 回答的是另一件事：
+-- **一次**几何变化会不会被插件收口成恰好一次重映射。两者混在一起就分不开"一次编辑
+-- 触发了 N 次收口"与"N 次编辑各触发一次收口"—— 前者是缺陷，后者是正常。
+--
+-- 因此这里只动**一个** item，并在报告里带上"这一步动了几个"。判读脚本据此把
+-- `[pub] rounds` 的增量与移动次数对上。
+local single_item = nil
+
+table.insert(STEPS, {
+    name = "drag-one",
+    run = function()
+        single_item = reaper.GetMediaItem(0, 0)
+        if single_item == nil then
+            error("这个工程里没有 item")
+        end
+        reaper.SetMediaItemSelected(single_item, true)
+        local position = reaper.GetMediaItemInfo_Value(single_item, "D_POSITION")
+        -- 0.25 s 足够跨过一次 ARA 几何事务，又不至于把 item 挪出可视区。
+        reaper.SetMediaItemInfo_Value(single_item, "D_POSITION", position + 0.25)
+        reaper.UpdateArrange()
+    end,
+    settle_ms = 300,
+    after = function(before)
+        record("drag-one", before, snapshot())
+        report.drag_items = 1
+    end,
+})
+
+table.insert(STEPS, {
+    name = "stretch-one",
+    run = function()
+        single_item = reaper.GetMediaItem(0, 0)
+        if single_item == nil then
+            error("这个工程里没有 item")
+        end
+        local length = reaper.GetMediaItemInfo_Value(single_item, "D_LENGTH")
+        -- 改**长度**而不是 `D_PLAYBACK_RATE`：长度变化才是 ARA 的"拉伸"
+        -- （`durationInPlaybackTime` 与 `playback_rate` 一起变），而单独改速率在
+        -- REAPER 里是另一条路径（`B_PPITCH` / preserve-pitch），会引入与本轮无关的
+        -- 变量。
+        reaper.SetMediaItemInfo_Value(single_item, "D_LENGTH", length * 0.9)
+        reaper.UpdateArrange()
+    end,
+    settle_ms = 300,
+    after = function(before)
+        record("stretch-one", before, snapshot())
+        report.stretch_items = 1
+    end,
+})
+
 local geometry_moves = 0
 
 table.insert(STEPS, {
@@ -164,14 +228,71 @@ table.insert(STEPS, {
     name = "undo",
     run = function() reaper.Main_OnCommand(40029, 0) end,
     settle_ms = 300,
-    after = function(before) record("undo", before, snapshot()) end,
+    after = function(before)
+        record("undo", before, snapshot())
+        -- 【只抄读数，不判定】这一步撤销的是**脚本自己**刚才那些宿主命令，它们本来就
+        -- 不该带 HiFiShifter 的标签。判定留给下面的 `undo-param`：那一步的前置条件是
+        -- 用户真的在参数编辑器里画过一笔。
+        note("undone_label", reaper.Undo_CanRedo2(0) or "")
+    end,
 })
 
 table.insert(STEPS, {
     name = "redo",
     run = function() reaper.Main_OnCommand(40030, 0) end,
     settle_ms = 300,
-    after = function(before) record("redo", before, snapshot()) end,
+    after = function(before)
+        record("redo", before, snapshot())
+        note("redone_label", reaper.Undo_CanUndo2(0) or "")
+    end,
+})
+
+-- 【A5 / A6：参数编辑器里的那一笔进没进撤销栈】
+--
+-- 【为什么要让用户点一下】"在参数编辑器里画一笔"没有对应的宿主命令号：那是插件
+-- 自己窗口里的指针操作。脚本能自动化的部分是它**之后**那两步 —— 按 Ctrl+Z 看撤销栈
+-- 里被撤销的是谁、按 Ctrl+Shift+Z 看它有没有回来。模态提示是这里唯一诚实的做法：
+-- 假装画过会让这条断言永远绿。
+table.insert(STEPS, {
+    name = "draw-prompt",
+    run = function()
+        reaper.ShowMessageBox(
+            "接下来测 A5/A6：参数编辑进不进宿主撤销栈。\n\n"
+                .. "请现在到 HiFiShifter 的参数编辑器里画一笔（任何手势都行），"
+                .. "画完再点确定。",
+            "HiFiShifter 验收：请先画一笔",
+            0
+        )
+    end,
+    settle_ms = 600,
+})
+
+table.insert(STEPS, {
+    name = "undo-param",
+    run = function() reaper.Main_OnCommand(40029, 0) end,
+    settle_ms = 400,
+    after = function(before)
+        record("undo-param", before, snapshot())
+        -- 【判据】`Undo_CanRedo2` = "再按一次 Ctrl+Shift+Z 会重做的那一步"，也就是刚
+        -- 被撤销的那一步。插件每一笔手势都以 `HiFiShifter: <手势>` 入栈 —— 名字里没有
+        -- 它就说明那一笔根本没进宿主撤销栈（问题二的形状）。
+        local undone = reaper.Undo_CanRedo2(0) or ""
+        note("param_undone_label", undone)
+        note("param_undone_is_hifishifter", string.find(string.lower(undone), "hifishifter") ~= nil)
+    end,
+})
+
+table.insert(STEPS, {
+    name = "redo-param",
+    run = function() reaper.Main_OnCommand(40030, 0) end,
+    settle_ms = 400,
+    after = function(before)
+        record("redo-param", before, snapshot())
+        -- 【A6】重做之后，"还能撤销的那一步"必须还是同一笔手势。
+        local restored = reaper.Undo_CanUndo2(0) or ""
+        note("param_redone_label", restored)
+        note("param_redone_is_hifishifter", string.find(string.lower(restored), "hifishifter") ~= nil)
+    end,
 })
 
 -- ── 输出 ──────────────────────────────────────────────────────────────────
@@ -185,6 +306,10 @@ local function write_report()
     table.insert(chunks, '"items":' .. tostring(report.items))
     table.insert(chunks, '"project_length_sec":' .. tostring(report.project_length_sec))
     table.insert(chunks, '"geometry_moves":' .. tostring(report.geometry_moves or 0))
+    -- 【A2 / A3 的"这一步动了几个"】判读脚本拿它与 `[pub] rounds` 的增量对账：
+    -- 一次几何变化应当只收口一次。缺省写 0 而不是省略，读侧就不必再判空。
+    table.insert(chunks, '"drag_items":' .. tostring(report.drag_items or 0))
+    table.insert(chunks, '"stretch_items":' .. tostring(report.stretch_items or 0))
     local rows = {}
     for _, row in ipairs(report.scenarios) do
         table.insert(rows, table.concat({
@@ -200,6 +325,18 @@ local function write_report()
         }))
     end
     table.insert(chunks, '"scenarios":[' .. table.concat(rows, ",") .. "]")
+    -- 【`notes` 一律按字符串写出】见 `note`：它们是整句读的证据，不是数值读数；
+    -- 让判读脚本自己决定哪一条要当布尔看（`_is_hifishifter` 后缀那几条）。
+    local note_rows = {}
+    local note_keys = {}
+    for key in pairs(report.notes) do
+        table.insert(note_keys, key)
+    end
+    table.sort(note_keys)
+    for _, key in ipairs(note_keys) do
+        table.insert(note_rows, json_string(key) .. ":" .. json_string(report.notes[key]))
+    end
+    table.insert(chunks, '"notes":{' .. table.concat(note_rows, ",") .. "}")
     table.insert(chunks, "}")
 
     local dir = os.getenv("TEMP") or os.getenv("TMP") or "."

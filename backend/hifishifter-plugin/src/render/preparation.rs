@@ -9,7 +9,8 @@
 //!
 //! # 为什么执行器要共享
 //!
-//! 旧实现每个实例一条 `hfs-host-prepare` 线程。而实例数由宿主决定：REAPER 为每个
+//! 旧实现每个实例一条准备线程（当时叫 `hfs-host-prepare` —— 这个**名字本身**就是误解
+//! 的源头：它并不是宿主的线程）。而实例数由宿主决定：REAPER 为每个
 //! playback region 建一个实例，单轨 52 个 item 就是 52 条线程（实测插入后线程数
 //! 4 → 133）。一条线程 ≈ 1 MiB 栈 + 调度器负担，而它们绝大多数时间都在等同一个
 //! 邮箱。共享 4 条线程之后，52 个实例的**并发上界**由 `render::admission` 决定，
@@ -60,7 +61,7 @@ struct Executor {
     ///
     /// 【为什么需要回收】插入 52 个实例时 `ensure_started` 会把线程从基础值涨到
     /// 积压深度（上限 `MAX_POOL_THREADS`）；积压过去之后如果线程不退出，
-    /// 进程会永久留下 8 条 `hfs-host-prepare`。线程数应当跟随**当前积压**，而不是
+    /// 进程会永久留下 8 条准备线程。线程数应当跟随**当前积压**，而不是
     /// 历史峰值。
     ///
     /// 【为什么不是立刻回收】一次编辑会连续来几拍通知；立刻回收会让下一拍重新
@@ -119,7 +120,7 @@ impl Executor {
         while *started < desired {
             let executor = Arc::clone(self);
             let spawned = std::thread::Builder::new()
-                .name("hfs-host-prepare".into())
+                .name("hfs-render-prepare".into())
                 .spawn(move || executor.run());
             if spawned.is_err() {
                 // 起不来就退回「调用方线程池已满」的现实：至少不要让 `request` 谎称成功。
@@ -257,7 +258,7 @@ impl PreparationQueue {
         let queue = Self::new()?;
         let run = Arc::clone(&queue.state);
         let worker = std::thread::Builder::new()
-            .name("hfs-host-prepare".into())
+            .name("hfs-render-prepare".into())
             .spawn(move || loop {
                 let (job, cancel) = {
                     let mut mailbox = run.mailbox.lock_or_recover();
@@ -635,7 +636,7 @@ mod tests {
     /// **不变量：同一个邮箱最多一条线程在跑，且池化模板不会为每个队列起一条线程。**
     ///
     /// 【为什么钉这条】REAPER 为每个 playback region 建一个实例：单轨 52 个 item
-    /// 就是 52 个队列。旧实现每个队列一条 `hfs-host-prepare`，实测线程数 4 → 133。
+    /// 就是 52 个队列。旧实现每个队列一条准备线程，实测线程数 4 → 133。
     /// 池化之后线程数与实例数**无关**。
     #[test]
     fn n_renderers_share_a_bounded_worker_pool() {

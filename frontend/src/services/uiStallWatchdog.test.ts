@@ -77,6 +77,33 @@ describe("createUiStallMonitor", () => {
         expect(reports.map((report) => report.lastAction)).toEqual(["a", "b"]);
     });
 
+    it("★ 动作名的年龄必须一起报：粘性标签会把卡顿归到很久以前的事情上", () => {
+        const reports: UiStallReport[] = [];
+        const { stall, advance } = monitor({ reports });
+        stall.reset(0);
+        stall.markAction("pianoroll.fetch");
+        // 埋点之后过了 28 分钟：这期间主线程做了别的事，但没有任何人改写标签。
+        advance(28 * 60 * 1000);
+        stall.tick(250);
+        stall.tick(4000);
+        expect(reports).toHaveLength(1);
+        expect(reports[0]!.lastAction).toBe("pianoroll.fetch");
+        // 归因指向的是一个 28 分钟前的动作 ⇒ 读者必须能看出它已经不算数了。
+        expect(reports[0]!.lastActionAgeMs).toBeGreaterThanOrEqual(28 * 60 * 1000);
+        expect(reports[0]!.intervalMs).toBe(250);
+    });
+
+    it("刚标记的动作年龄接近 0（这一条归因还算数）", () => {
+        const reports: UiStallReport[] = [];
+        const { stall } = monitor({ reports });
+        stall.reset(0);
+        stall.tick(250);
+        stall.markAction("slip.preview");
+        stall.tick(4000);
+        expect(reports).toHaveLength(1);
+        expect(reports[0]!.lastActionAgeMs).toBe(0);
+    });
+
     it("未标记动作时归因为 idle", () => {
         const reports: UiStallReport[] = [];
         const { stall } = monitor({ reports });

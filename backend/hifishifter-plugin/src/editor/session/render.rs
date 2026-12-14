@@ -17,7 +17,23 @@ pub(super) struct RenderReadout {
     pub(super) progress: Option<f64>,
     pub(super) stage: Option<&'static str>,
     pub(super) ticket: u64,
-    pub(super) audible_stale: bool,
+    /// 音频线程此刻有没有可服务的快照（`false` = 冷启动 / 素材尚未物化）。
+    ///
+    /// 【为什么带上它而不是只带 `audible_stale`】`audible_state` 的四档里有**两档**
+    /// 由它决定（`preparing` 与 `stale`），而轮询快照必须现算 `audible_state`（见
+    /// `apply_state`）—— 只给一个合成后的布尔，那边就只能猜或者再问一次。
+    pub(super) serviceable: bool,
+}
+
+impl RenderReadout {
+    /// 「你听到的是不是当前编辑」：有作业在跑，**而且**音频线程没有可服务的快照。
+    ///
+    /// 【为什么与 `visible` 分开】后者回答"后台在忙吗"，用户问的是"我听到的是不是
+    /// 旧的"。一次刷新（旧快照仍可服务）在听感上什么都没发生 —— 把它显示成「渲染中」
+    /// 就是本方案要消灭的那句噪音。
+    pub(super) fn audible_stale(&self) -> bool {
+        self.visible && !self.serviceable
+    }
 }
 
 impl EditorSession {
@@ -575,7 +591,7 @@ impl EditorSession {
             progress: self.visible_render_progress(visible),
             stage: self.render_stage_now().as_str(),
             ticket: self.render_ticket.load(Ordering::Acquire),
-            audible_stale: visible && !self.has_serviceable_snapshot(),
+            serviceable: self.has_serviceable_snapshot(),
         }
     }
 

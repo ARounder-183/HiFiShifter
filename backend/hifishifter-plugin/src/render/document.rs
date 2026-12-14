@@ -489,6 +489,25 @@ pub(crate) enum ApplyOutcome {
     Silent,
 }
 
+/// 现在该不该再试一次文档级存档合入（纯函数，见 `archive_merge_input_stamp`）。
+///
+/// 【两条规则】
+///   * 没有在退避窗口里 ⇒ 该试（第一次、或窗口已过）；
+///   * 在窗口里，但**判据输入变了** ⇒ 也该试。退避挡的是"每帧跑一次 O(曲线的)
+///     rebind"，而输入一变，上一次失败的理由就不存在了，再等满窗口只是白让用户的
+///     编辑多缺席一段时间。
+fn archive_merge_due(
+    now: std::time::Instant,
+    next: Option<std::time::Instant>,
+    last_stamp: Option<u64>,
+    stamp: u64,
+) -> bool {
+    match next {
+        Some(at) if now < at => last_stamp != Some(stamp),
+        _ => true,
+    }
+}
+
 /// 连续多少个"空轮"值得说给用户听（≈ 10 s @ 4 Hz，也覆盖一次 Click 的最坏节奏）。
 const EMPTY_ROUNDS_MAX: u32 = 40;
 
@@ -1247,6 +1266,17 @@ pub struct DocumentSession {
     /// "宿主图还没长成"，那要等几百毫秒到几秒。没有退避就会在等待窗口里每帧跑一次
     /// rebind（O(曲线) 的工作）。
     archive_merge_next_attempt: Mutex<Option<std::time::Instant>>,
+    /// 上一次合入尝试时，**判据输入**长什么样（见 [`Self::archive_merge_stamp`]）。
+    ///
+    /// 【为什么退避不能只看时间】退避的理由是"宿主图还没长成"，而那是**状态**，不是
+    /// 时长：它一变，上一次失败的理由就消失了。只看时钟的现场形状是"图已经好了，
+    /// 却还在等下一个 1 s 窗口" —— 实测重开一份 52 item 的工程，存档在 07:53:18 被判
+    /// 成"图还没长成"，而图在 07:53:18.567 就落库了，合入却拖到 07:53:49 —— 那 31 s
+    /// 里用户看到的是**没有任何编辑**的时间线。
+    ///
+    /// 判据输入变了 ⇒ 立刻重试；没变 ⇒ 照常退避（退避本身要挡的是"每帧跑一次 O(曲线)
+    /// 的 rebind"）。
+    archive_merge_input_stamp: Mutex<Option<u64>>,
     /// 本实例**主动创建**的宿主轨道 GUID（`create_host_track` / 粘贴 / 导入建轨）。
     ///
     /// 【为什么必须有这张表】清单的轨道范围是「本轨 + folder 后代」（`ui_folder_tracks`），
@@ -1464,6 +1494,28 @@ mod tests {
     use ara2_bridge::core::ApiGeneration;
     use ara2_bridge::plugin::{FactoryBuilder, PluginBuilder};
     use ara2_bridge::sys::*;
+
+    /// **存档合入的退避必须能被"输入变了"打断。**
+    ///
+    /// 【为什么这是重开工程的回归】退避的理由是"宿主图还没长成"，而那是一条**状态**：
+    /// 图一落库，上一次失败的理由就消失了。只看时钟的现场形状是"图已经好了，却还在
+    /// 等下一个窗口" —— 实测重开一份 52 item 的工程，载荷在 07:53:18 被判成"图还没
+    /// 长成"，而图在 07:53:18.567 就落库了，合入却拖到 07:53:49。那 31 s 里用户看到的
+    /// 是一条**没有任何编辑**的时间线。
+    #[test]
+    fn a_changed_merge_input_breaks_the_archive_retry_backoff() {
+        let now = std::time::Instant::now();
+        let next = Some(now + std::time::Duration::from_secs(1));
+        // 第一次：没有窗口，该试。
+        assert!(archive_merge_due(now, None, None, 7));
+        // 窗口内、输入没动：等（这就是退避本身）。
+        assert!(!archive_merge_due(now, next, Some(7), 7));
+        // 窗口内、输入动了：立刻试 —— 这正是那 31 s 的修复。
+        assert!(archive_merge_due(now, next, Some(7), 8));
+        // 窗口过了：不管输入动没动都该试。
+        let later = now + std::time::Duration::from_secs(2);
+        assert!(archive_merge_due(later, next, Some(7), 7));
+    }
 
     /// **每一个 `ready = false` 的写点都必须留下"宿主刚改过内容"的时刻。**
     ///
@@ -6798,6 +6850,30 @@ impl DocumentSession {
         Ok(RestoreMerge::Merged)
     }
 
+    /// 合入判据的输入长什么样（见 [`Self::archive_merge_input_stamp`]）。
+    ///
+    /// 【为什么是这三样】`reconcile` 的全部输入就是"存档 + 绑定图 + 宿主时间线"：
+    /// 存档在挂起期间不动，所以**能让判据翻盘的只有后两样**。把它们（含成员明细）
+    /// 哈希成一个数，就能回答"上一次失败的理由还在不在"。
+    ///
+    /// 【为什么含成员明细而不只是长度】`pick_binding` 认的是 (modification, source)
+    /// 对；一条 region 换源时长度不变而内容变了，那正是"图长成了"的形状。
+    fn archive_merge_stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.revision.load(Ordering::Acquire).hash(&mut hasher);
+        for (root, members) in self.track_bindings.lock_or_recover().iter() {
+            root.hash(&mut hasher);
+            members.hash(&mut hasher);
+        }
+        self.timeline
+            .lock_or_recover()
+            .as_ref()
+            .map_or(0, |timeline| timeline.clips.len())
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// 尝试把**文档级** ARA 存档载荷合入（幂等，自带事务）。
     ///
     /// 【为什么要自带事务】它有四个触发点（存档到达 / 实例绑定 / 清单推进 / 模型收口），
@@ -6824,10 +6900,16 @@ impl DocumentSession {
         }
         {
             let now = std::time::Instant::now();
+            // 【输入变了就不退避】见 `archive_merge_input_stamp`：退避的理由是
+            // "宿主图还没长成"，而那是一条**状态**。状态一动，上一次失败的理由就没了 ——
+            // 继续等满 1 s 只会让用户的编辑多缺席一段时间。
+            let stamp = self.archive_merge_stamp();
+            let mut last = self.archive_merge_input_stamp.lock_or_recover();
             let mut next = self.archive_merge_next_attempt.lock_or_recover();
-            if next.is_some_and(|at| now < at) {
+            if !archive_merge_due(now, *next, *last, stamp) {
                 return Ok(false);
             }
+            *last = Some(stamp);
             *next = Some(now + RETRY_INTERVAL);
         }
         let Some(saved) = self.pending_archive_restore.lock_or_recover().take() else {
@@ -6856,6 +6938,7 @@ impl DocumentSession {
                 }
                 drop(edits);
                 *self.archive_merge_next_attempt.lock_or_recover() = None;
+                *self.archive_merge_input_stamp.lock_or_recover() = None;
                 Ok(true)
             }
             Ok(RestoreMerge::Waiting(reason)) => {

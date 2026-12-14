@@ -1058,12 +1058,9 @@ impl EditorSession {
         let render_ticket = readout.ticket;
         let render_progress = readout.progress;
         let stage = readout.stage;
-        // 「你听到的是不是旧版本」：有任务在跑，**而且**音频线程此刻没有可服务的快照。
-        //
-        // 【为什么与 `rendering` 分开】后者回答"后台在忙吗"，用户问的是"我听到的是不是
-        // 旧的"。一次刷新（旧快照仍可服务）在听感上什么都没发生 —— 把它显示成「渲染中」
-        // 就是本方案要消灭的那句噪音。
-        let audible_stale = readout.audible_stale;
+        // 「你听到的是不是旧版本」：见 `RenderReadout::audible_stale`（有任务在跑，
+        // **而且**音频线程此刻没有可服务的快照）。
+        let audible_stale = readout.audible_stale();
         // 【为什么不是"有片段缺 source_path 就算在途"】`unavailable` 的三类成因都是终态
         // （folder 父轨 / 样本读取失败 / 超期未认领）。把它们也算作"进行中"会让应用状态
         // 永久停在 pending —— 用户对着一个永远转不完的转圈。口径交给文档侧的唯一判据
