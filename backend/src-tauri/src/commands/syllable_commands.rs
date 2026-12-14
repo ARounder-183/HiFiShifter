@@ -60,6 +60,16 @@ pub fn restore_game_param_blocks(
     )
 }
 
+/// 取消在飞的音节分析（层关闭 / 切换根轨时由前端调用）。
+///
+/// 【为什么 Tauri 也要有】前端 `timeline.ts` 在每个宿主都发 `cancel_clip_syllable_analysis`；
+/// 插件侧一直有，独立 APP 没有 ⇒ `Command cancel_clip_syllable_analysis not found`。
+#[tauri::command(rename_all = "camelCase")]
+pub fn cancel_clip_syllable_analysis() -> serde_json::Value {
+    hifishifter_kernel::pitch_analysis::cancel_syllable_analysis();
+    serde_json::json!({"ok": true})
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub fn get_clip_syllable_spans(
     state: State<'_, AppState>,

@@ -35,7 +35,7 @@ pub struct StretchKey {
 /// 【为什么不是 delta】试听帧最终按 clip 索引存**绝对可听增益**，0 / 负 take
 /// 都能被直接表达；delta 在 0 与反相处没有定义。
 #[derive(Debug, Clone, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum GainPreviewTarget {
     Clip {
         clip_id: String,
@@ -183,5 +183,47 @@ mod tests {
     fn commands_are_send() {
         fn assert_send<T: Send>() {}
         assert_send::<EngineCommand>();
+    }
+
+    /// **前端发来的 camelCase 字段必须能被后端反序列化。**
+    ///
+    /// 【为什么钉死】enum 级 `rename_all` 只重命名 variant，不重命名 struct variant 的
+    /// 字段；旧定义要求 `clip_id`，而前端发 `clipId`——独立 APP 的增益试听因此每条
+    /// `set_gain_preview` 都失败（日志 92+21 条 `missing field clip_id`）。
+    #[test]
+    fn gain_preview_target_accepts_the_frontend_camel_case_fields() {
+        let clip: GainPreviewTarget = serde_json::from_value(serde_json::json!({
+            "kind": "clip",
+            "clipId": "c1",
+            "itemGain": 0.5,
+            "takeGain": 0.25,
+            "fadeInSec": 0.1,
+            "fadeOutSec": 0.2,
+            "fadeInShape": 0.3,
+            "fadeInDir": 1.0,
+            "fadeOutShape": 0.4,
+            "fadeOutDir": -1.0,
+            "volumeCurveWindow": {"startFrame": 10, "stride": 1, "values": [0.1, 0.2]}
+        }))
+        .expect("camelCase clip target must deserialize");
+        match clip {
+            GainPreviewTarget::Clip { clip_id, item_gain, take_gain, .. } => {
+                assert_eq!(clip_id, "c1");
+                assert_eq!(item_gain, Some(0.5));
+                assert_eq!(take_gain, Some(0.25));
+            }
+            other => panic!("wrong variant: {other:?}"),
+        }
+        let track: GainPreviewTarget = serde_json::from_value(serde_json::json!({
+            "kind": "track", "trackId": "t1", "volume": -2.0
+        }))
+        .expect("camelCase track target must deserialize");
+        assert!(matches!(track, GainPreviewTarget::Track { .. }));
+        let curve: GainPreviewTarget = serde_json::from_value(serde_json::json!({
+            "kind": "trackCurve", "trackId": "t1", "paramId": "volume",
+            "window": {"startFrame": 0, "stride": 2, "values": [0.0, 0.5]}
+        }))
+        .expect("camelCase trackCurve target must deserialize");
+        assert!(matches!(curve, GainPreviewTarget::TrackCurve { .. }));
     }
 }

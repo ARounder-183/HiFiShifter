@@ -47,6 +47,18 @@ COMMANDS_RS = os.path.join(PLUGIN_SRC, 'editor', 'commands.rs')
 CLIENT_RS = os.path.join(PLUGIN_SRC, 'editor', 'gui', 'client.rs')
 INVOKE_TS = os.path.join(REPO_ROOT, 'frontend', 'src', 'services', 'invoke.ts')
 TIMELINE_TS = os.path.join(REPO_ROOT, 'frontend', 'src', 'services', 'api', 'timeline.ts')
+TAURI_SRC = os.path.join(REPO_ROOT, 'backend', 'src-tauri', 'src')
+APP_LIB_RS = os.path.join(TAURI_SRC, 'lib.rs')
+APP_CORE_COMMANDS_RS = os.path.join(TAURI_SRC, 'commands', 'core_commands.rs')
+
+# The standalone app keeps its historical wrappers (undo_timeline / redo_timeline /
+# set_history_position) because internal callers still use them. The frontend must
+# never send these names again; that is what the banned-literal rule is about.
+LEGACY_APP_WRAPPER_STRINGS = {
+    '"undo_timeline"',
+    '"redo_timeline"',
+    '"set_history_position"',
+}
 
 # 【为什么是带引号的字面量】本仓的注释一律用反引号提到旧命令名（"此前发的是
 # `undo_timeline`"），那是历史说明，不是调用点。带引号才是真的发给后端的名字。
@@ -67,6 +79,8 @@ def main() -> int:
         text = read_source(path)
         rel = os.path.relpath(path, REPO_ROOT).replace(os.sep, '/')
         for banned in BANNED:
+            if path == APP_CORE_COMMANDS_RS and banned in LEGACY_APP_WRAPPER_STRINGS:
+                continue
             index = text.find(banned)
             while index != -1:
                 problems.append(
@@ -82,6 +96,11 @@ def main() -> int:
         (CLIENT_RS, ['"history_step"', '"history_seek"']),
         (INVOKE_TS, ['"history_step"', '"history_seek"']),
         (TIMELINE_TS, ['"history_step"', '"history_seek"']),
+        (APP_LIB_RS, [
+            'commands::core_commands::history_step',
+            'commands::core_commands::history_seek',
+        ]),
+        (APP_CORE_COMMANDS_RS, ['"history_step"', '"history_seek"']),
     ):
         text = read_source(path)
         rel = os.path.relpath(path, REPO_ROOT).replace(os.sep, '/')
@@ -138,6 +157,11 @@ def _sources():
         dirs[:] = [d for d in dirs if d not in ('node_modules', 'dist')]
         for name in files:
             if name.endswith('.ts') or name.endswith('.tsx'):
+                found.append(os.path.join(base, name))
+    for base, dirs, files in os.walk(TAURI_SRC):
+        dirs[:] = [d for d in dirs if d not in ('target', 'gen')]
+        for name in files:
+            if name.endswith('.rs'):
                 found.append(os.path.join(base, name))
     return found
 

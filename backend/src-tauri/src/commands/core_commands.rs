@@ -160,6 +160,41 @@ pub fn redo_timeline(state: State<'_, AppState>) -> crate::models::TimelineState
     }
 }
 
+/// 撤销 / 重做一步 —— 前端唯一的历史步进入口（与插件侧同名、同参）。
+///
+/// 【为什么必须有】`1b5c02dd6` 把前端全部撤销改成了 `history_step`，但独立 APP 的
+/// Tauri handler 表仍只有 `undo_timeline` / `redo_timeline`：每一次 Ctrl+Z 都是
+/// `Command history_step not found`。两个宿主（Tauri / plugin）必须回答同一张表。
+#[tauri::command(rename_all = "camelCase")]
+pub fn history_step(state: State<'_, AppState>, delta: i64) -> crate::models::TimelineStatePayload {
+    {
+        common::guard_command(
+            "history_step",
+            common::timeline_error_payload("panic in command: history_step"),
+            || match delta {
+                -1 => state.undo_timeline(),
+                1 => state.redo_timeline(),
+                _ => common::timeline_error_payload("history step delta must be non-zero"),
+            },
+        )
+    }
+}
+
+/// 跳到「操作记录」中的第 `position` 个状态（与插件侧 `history_seek` 同参）。
+#[tauri::command(rename_all = "camelCase")]
+pub fn history_seek(
+    state: State<'_, AppState>,
+    position: usize,
+) -> crate::models::TimelineStatePayload {
+    {
+        common::guard_command(
+            "history_seek",
+            common::timeline_error_payload("panic in command: history_seek"),
+            || state.set_history_position(position, crate::state::HistoryJumpIntent::Jump),
+        )
+    }
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub fn begin_undo_group(
     state: State<'_, AppState>,

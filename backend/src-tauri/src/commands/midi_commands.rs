@@ -382,12 +382,25 @@ pub fn read_midi_file_summary(
 #[tauri::command(rename_all = "camelCase")]
 pub fn set_midi_pitch_source(
     state: State<'_, AppState>,
-    request: crate::state::MidiPitchSourceRequest,
+    clip_id: String,
+    take_id: Option<String>,
+    update: crate::state::PitchSourceUpdate,
+    keep_indices: Option<Vec<usize>>,
+    expected_content_hash: Option<String>,
 ) -> crate::models::TimelineStatePayload {
     common::guard_command(
         "set_midi_pitch_source",
         common::timeline_error_payload("panic in command: set_midi_pitch_source"),
-        || midi::set_midi_pitch_source(state.inner(), request),
+        || {
+            let request = crate::state::MidiPitchSourceRequest {
+                clip_id,
+                take_id,
+                update,
+                keep_indices,
+                expected_content_hash,
+            };
+            midi::set_midi_pitch_source(state.inner(), request)
+        },
     )
 }
 
