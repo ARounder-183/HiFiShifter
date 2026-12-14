@@ -1,6 +1,48 @@
 //! 会话生命周期、编辑目标、持久化状态通道与恢复合并。
 use super::*;
 use crate::sync::DOCUMENT_TRANSACTION;
+
+/// 关块期间一次 `getState` 的耗时读数（见 `encode_state` 的说明）。
+///
+/// 【为什么用 RAII】`encode_state` 有十来个提前返回的分支（图未就绪、flush 超时、
+/// 载荷超限……），在每一条上都写一次打点迟早会漏掉一条 —— 而漏掉的那条往往正是
+/// 事故里走的那条。
+struct ClosingGetState {
+    started: Option<std::time::Instant>,
+}
+
+impl ClosingGetState {
+    fn enter() -> Self {
+        if !crate::host::reaper::undo_block_is_closing() {
+            return Self { started: None };
+        }
+        crate::host::reaper::note_undo_get_state();
+        Self {
+            started: Some(std::time::Instant::now()),
+        }
+    }
+}
+
+impl Drop for ClosingGetState {
+    fn drop(&mut self) {
+        let Some(started) = self.started else {
+            return;
+        };
+        // 【为什么是 Debug + 限流】关块时宿主可能对**每一个**组件各取一次（参考工程
+        // 105 个），不节流就是每次关块 105 行。而"取了几次"已经由 `[undo] host entry
+        // … get_state=N` 那条 Info 读数无条件回答了（见 `end_project_undo`）；这里是
+        // 同一件事的另一半 —— **每次有多贵** —— 属于需要时才打开的基线读数。
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            log::Level::Debug,
+            "ara.undo.get-state",
+            format_args!(
+                "[undo] get_state took {}ms inside the closing block",
+                started.elapsed().as_millis()
+            ),
+        );
+    }
+}
+
 impl ExtensionOwner {
     /// 当前生效的编辑后端。
     ///
@@ -939,9 +981,11 @@ impl ExtensionOwner {
         //
         // 【为什么在函数最开头】`Undo_EndBlock2` 的每一次回调都要计入，包括"图还没就绪"
         // 那条提前返回的分支 —— 那正是加载窗口里最常走的一条。
-        if crate::host::reaper::undo_block_is_closing() {
-            crate::host::reaper::note_undo_get_state();
-        }
+        //
+        // 【为什么还要量耗时】"宿主来了，但它来取的那一份有多贵"是同一个问题的另一半：
+        // 关块在宿主主线程上同步发生，`getState` 里多花一毫秒就是工程多冻一毫秒。
+        // 计数器回答"来没来"，`ClosingGetState` 回答"来了多久"。
+        let _closing = ClosingGetState::enter();
         let document = self
             .document
             .lock_or_recover()

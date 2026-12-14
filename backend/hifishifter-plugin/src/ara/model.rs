@@ -2925,6 +2925,9 @@ impl PlaybackRegions for ModelHandle {
         sequence: &Self::RegionSequence,
         properties: PlaybackRegionProperties,
     ) -> Result<Self::PlaybackRegion, AraError> {
+        // 【为什么要量】这条回调跑在宿主主线程上，而 104 个 item 的工程里一次粘贴就是
+        // 上百次 —— 它自己慢一点，宿主就多卡一点，且日志里没有任何一行能说明是谁慢。
+        let _callback = crate::host::AraCallbackGuard::enter("create_playback_region");
         // 这两条边（region → modification / region → sequence）来自本地补丁的 trait 参数。
         // 上游的委托层把它们**丢掉**了，而这正是建时间线缺的那两块拼图。
         self.mark_model_dirty();
@@ -3034,6 +3037,7 @@ impl PlaybackRegions for ModelHandle {
         // "Conflict: host changed"。判据换成 `host_value_compatible`（与分割检测同一套，
         // 已实测对 ARA 的 double 时间类型足够），只挡"宿主重复交付同一份几何"，
         // 不挡真实编辑 —— 真实编辑的位移远大于 1e-6 的相对容差。
+        let _callback = crate::host::AraCallbackGuard::enter("update_playback_region");
         let flags = properties.transformation_flags();
         log_unknown_transformation_flags(flags);
         self.mark_model_dirty();
@@ -3120,6 +3124,7 @@ impl PlaybackRegions for ModelHandle {
 
     /// 标记已销毁区间，编辑结束时只映射存活的区域。
     fn destroy_playback_region(&mut self, state: Self::PlaybackRegion) {
+        let _callback = crate::host::AraCallbackGuard::enter("destroy_playback_region");
         self.mark_model_dirty();
         // 与 create / update 同一条规则：只登记，失效由收口点做一次（见
         // `DocumentSession::note_content_invalidation`）。
