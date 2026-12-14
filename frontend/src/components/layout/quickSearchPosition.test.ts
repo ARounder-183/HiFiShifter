@@ -15,8 +15,8 @@ test("components/layout/quickSearchPosition.test.ts scripted checks", async () =
         pointer: null,
     });
 
-    assertEqual(center.x, 340, "center x");
-    assertEqual(center.y, 200, "center y");
+    assertEqual(center.x, 270, "center x");
+    assertEqual(center.y, 160, "center y");
 
     const pointer = getQuickSearchInitialPosition({
         viewportWidth: 1000,
@@ -24,6 +24,6 @@ test("components/layout/quickSearchPosition.test.ts scripted checks", async () =
         pointer: { x: 950, y: 760 },
     });
 
-    assertEqual(pointer.x, 660, "pointer x clamped");
-    assertEqual(pointer.y, 400, "pointer y clamped");
+    assertEqual(pointer.x, 520, "pointer x clamped");
+    assertEqual(pointer.y, 320, "pointer y clamped");
 });

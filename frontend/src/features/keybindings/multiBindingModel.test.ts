@@ -40,10 +40,16 @@ describe("默认值：重做绑两个键", () => {
         expect(redo[1]).toEqual({ key: "y", ctrl: true });
     });
 
-    it("仅重做与参数块选择切换具有多种默认键法", () => {
-        // 参数块选择切换接受 Backquote 的上下档，重做接受两种常见键法。
+    it("仅显式定义多键方式的动作拥有多个默认键法", () => {
+        // 参数块切换、重做、音源搜索导航与删除动作接受多个快捷键。
         const multi = ALL_ACTION_IDS.filter((id) => DEFAULT_KEYBINDINGS[id].length > 1);
-        expect(multi).toEqual(["mode.toggleBlockSelection", "edit.redo", "paramBlock.delete"]);
+        expect(multi).toEqual([
+            "mode.toggleBlockSelection",
+            "edit.redo",
+            "paramBlock.delete",
+            "quickSearch.navigate.up",
+            "quickSearch.navigate.down",
+        ]);
     });
 });
 

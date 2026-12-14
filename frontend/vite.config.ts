@@ -49,6 +49,8 @@ function buildInputs(mode: string): Record<string, string> {
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => ({
     base: "./",
+    // Keep Vite's generated dependency cache with the repository's other local build artifacts.
+    cacheDir: resolve(projectRoot, "../temp/frontend-vite-cache"),
     plugins: [react()],
     /*
      * 扩展作者用的入口别名。
