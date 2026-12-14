@@ -266,10 +266,11 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
 
     // 快速搜索
     "quickSearch.open": [{ key: "f", ctrl: true }],
-    "quickSearch.navigate.up": [{ key: "arrowup" }],
-    "quickSearch.navigate.down": [{ key: "arrowdown" }],
+    "quickSearch.navigate.up": [{ key: "arrowup" }, { key: "k", ctrl: true }],
+    "quickSearch.navigate.down": [{ key: "arrowdown" }, { key: "j", ctrl: true }],
     "quickSearch.preview": [{ key: "space" }],
     "quickSearch.confirm": [{ key: "enter" }],
+    "quickSearch.confirmContinue": [{ key: "enter", shift: true }],
     "quickSearch.close": [{ key: "escape" }],
 };
 
@@ -806,6 +807,11 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     },
     "quickSearch.confirm": {
         labelKey: "kb_quick_search_confirm",
+        group: "quickSearch",
+        scopedContext: "quickSearch",
+    },
+    "quickSearch.confirmContinue": {
+        labelKey: "kb_quick_search_continue",
         group: "quickSearch",
         scopedContext: "quickSearch",
     },
