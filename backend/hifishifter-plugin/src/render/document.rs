@@ -492,6 +492,10 @@ pub(crate) enum ApplyOutcome {
 /// 连续多少个"空轮"值得说给用户听（≈ 10 s @ 4 Hz，也覆盖一次 Click 的最坏节奏）。
 const EMPTY_ROUNDS_MAX: u32 = 40;
 
+/// 空轮重试的基线与上限（见 [`DocumentSession::empty_round_retry`]）。
+const EMPTY_RETRY_BASE_MS: u32 = 150;
+const EMPTY_RETRY_MAX_MS: u32 = 1_000;
+
 /// 连续为空的墙钟上限：到点就说一次，不再等轮数。
 const EMPTY_BUDGET_MS: u64 = 10_000;
 
@@ -4541,6 +4545,21 @@ impl DocumentSession {
         Some((start, start + window_sec))
     }
 
+    /// 空轮的下一轮重试间隔：随连续空轮数指数退避（150 ms → 1 s）。
+    ///
+    /// 【为什么不能固定 150 ms】空轮的含义是"宿主这一瞬发布的是一份空模型" ——
+    /// 拖动一条 clip 的那几秒里每几百毫秒一次。固定 150 ms 会把这段时间变成每秒七轮
+    /// `workspace_view()` + 一份输入构建，而每一轮都不可能发布任何东西；它唯一可见的
+    /// 后果是任务对象反复生灭（状态栏"渲染中"跟着闪）与 actor 被占满（无关命令排队）。
+    /// 退避只改变"多久之后再试一次"，不改变"一定会再试"：内容回来时下一轮就接住。
+    pub(crate) fn empty_round_retry(&self) -> std::time::Duration {
+        let rounds = self.empty_rounds.load(Ordering::Acquire);
+        // 第 1..4 轮 150 ms，之后每轮翻倍，封顶 1 s。
+        let step = rounds.saturating_sub(1).min(3);
+        let millis = (EMPTY_RETRY_BASE_MS << step).min(EMPTY_RETRY_MAX_MS);
+        std::time::Duration::from_millis(u64::from(millis))
+    }
+
     /// 记一轮"没有可渲染内容"；**只在刚刚跨过预算的那一轮**返回读数。
     ///
     /// 【为什么要"报一次"而不是"每轮都报"】空轮是常态：宿主拖动一条 clip 时每几百毫秒
@@ -4557,6 +4576,19 @@ impl DocumentSession {
                 Err(known) => known,
             };
         let elapsed_ms = now.saturating_sub(since);
+        // 【空轮连成串时留一行】它回答"状态栏为什么在闪"：一轮空转本身只有几毫秒，
+        // 但连续几十轮就意味着"宿主一直在发布空模型"，而 actor 一直在起线程。
+        // 只在第 20 轮记一次（每段空轮一次），不会把日志刷满。
+        if rounds == 20 {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Debug,
+                "render.empty-streak",
+                format_args!(
+                    "[render] {rounds} empty round(s) in {elapsed_ms} ms: the host keeps publishing an empty model; retrying every {} ms",
+                    self.empty_round_retry().as_millis()
+                ),
+            );
+        }
         if rounds < EMPTY_ROUNDS_MAX && elapsed_ms < EMPTY_BUDGET_MS {
             return None;
         }

@@ -318,6 +318,10 @@ fn render_state_reports_active_and_progress() {
     {
         let mut active = editor.render_task.lock_or_recover();
         *active = Some(job);
+        // 【必须记下开始时刻】状态片读的是"这一轮活过门槛了吗"，不是"有没有任务对象"
+        // （见 `RENDER_VISIBLE_AFTER_MS`）。只装任务不记时刻，读侧看到的是"刚建起来"，
+        // 于是这条用例测的就成了另一条判据。
+        editor.note_render_started();
         // 【进度必须带上"它是哪一轮作业的"】`state()` 只报**当前作业**的读数：
         // 没有票据（Capture 那种没有进度回调的作业）或票据过期（被取代）时一律
         // `null`。所以这一组原子量必须一起写 —— 只写数值的旧写法描述的是一份
@@ -337,6 +341,9 @@ fn render_state_reports_active_and_progress() {
             .render_progress_bits
             .store(0.5_f64.to_bits(), Ordering::Release);
     }
+    // 【等门槛】见 `RENDER_VISIBLE_AFTER_MS`：状态片只认"活过 250 ms"的作业。
+    // 短于它的那一轮是"看不见的工作"（拖动 clip 时的空模型），不该占用状态栏。
+    std::thread::sleep(Duration::from_millis(RENDER_VISIBLE_AFTER_MS + 50));
     let state = editor.state();
     assert_eq!(state["rendering_active"], true);
     assert_eq!(state["render_progress"], 0.5);

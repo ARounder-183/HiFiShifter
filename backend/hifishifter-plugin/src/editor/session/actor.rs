@@ -148,6 +148,8 @@ impl EditorSession {
             pending_since: Mutex::new(None),
             pending_report_stage: std::sync::atomic::AtomicU8::new(0),
             render_task: Mutex::new(None),
+            render_started: Mutex::new(None),
+            render_announced: AtomicBool::new(false),
             render_progress_bits: AtomicU64::new(f64::NAN.to_bits()),
             render_ticket: AtomicU64::new(0),
             render_progress_ticket: AtomicU64::new(0),
@@ -434,6 +436,11 @@ impl EditorSession {
                 let _ = render.worker.join();
             }
         }
+        // 【关会话也要收口】"这一轮还活着吗"的判据是 `render_started`，而它与
+        // `render_task` 必须**同时**成立。任务已在这里被取走并 join，留下一个陈旧的
+        // 开始时刻会让任何还在读快照的人（关窗过程中那 250 ms 轮询仍可能在跑）看到
+        // 一个永远亮着的"渲染中"。
+        self.note_render_finished();
         for worker in self.analysis_workers.lock_or_recover().drain(..) {
             let _ = worker.join();
         }
@@ -471,6 +478,10 @@ impl EditorSession {
                     retry.rearm();
                 }
                 session.refresh_host();
+                // 【渲染片的宣告口】见 `announce_visible_render`：渲染入口只建任务、
+                // 不宣告；活过门槛的那一轮由这里补一条 `active:true`。放在循环顶部，
+                // 于是"任务开始"与"宣告"之间最多隔一个空转周期（≤100 ms）。
+                session.announce_visible_render();
                 // 【旁通读数的心跳】三个采样点里有两个只覆盖**可见**实例（视图定时器要开
                 // 窗口、模型收口要宿主改模型），而 REAPER 的播放实例两样都没有。用户按下
                 // 旁通之后它的缓存可以一直停在"上一次采样时的 active"，而渲染门正是拿它
@@ -630,7 +641,11 @@ impl EditorSession {
                                         ),
                                     );
                                 }
-                                deadline = Some(Instant::now() + Duration::from_millis(150));
+                                // 【空轮按退避重试，不是 150 ms 死循环】见
+                                // `DocumentSession::empty_round_retry`：宿主拖动 clip 的
+                                // 那几秒里每几百毫秒一次空模型，固定 150 ms 等于每秒起
+                                // 七个线程、克隆七份工作区，而每一轮都什么也发布不出来。
+                                deadline = Some(Instant::now() + session.empty_round_retry());
                             }
                             Err(error) => {
                                 let RenderAction::Retry(delay) = retry.classify(&session, error);
@@ -1007,7 +1022,7 @@ impl EditorSession {
     /// 【为什么要打这一行】光标卡顿有三种成因：采样通道停摆、外推被夹住、纠偏策略有问题。
     /// 没有这个数，三者在日志里长得一模一样。
     /// 本会话的音频线程此刻有没有可服务的快照（见 `render_audible_stale`）。
-    fn has_serviceable_snapshot(&self) -> bool {
+    pub(super) fn has_serviceable_snapshot(&self) -> bool {
         if let Some(owner) = self.capture_owner() {
             return owner.has_serviceable_snapshot();
         }
@@ -1035,19 +1050,20 @@ impl EditorSession {
         let host_pending = states.iter().any(|state| state.0);
         let host_error = states.into_iter().find_map(|state| state.1);
         let analysis_pending = self.requires_analysis(&self.timeline.lock_or_recover());
-        let rendering = self.render_task.lock_or_recover().is_some();
-        // 【进度只属于**当前作业**】判据收敛在 `visible_render_progress` 一处（见那里的
-        // 说明）：没有作业票据（Capture）、票据过期（被取代）、`publishing` 阶段，
-        // 三种情况都报 `null`。
-        let stage = self.render_stage_now();
-        let render_ticket = self.render_ticket.load(Ordering::Acquire);
-        let render_progress = self.visible_render_progress(rendering);
+        // 【五个读数一次取齐】见 `RenderReadout`：进度只属于**当前作业**（没有票据 /
+        // 票据过期 / `publishing` 阶段一律报 `null`），而"有没有任务"读的是**门槛
+        // 之后**的那一份（见 `RENDER_VISIBLE_AFTER_MS`）—— 空轮不再占用状态栏。
+        let readout = self.render_readout();
+        let rendering = readout.visible;
+        let render_ticket = readout.ticket;
+        let render_progress = readout.progress;
+        let stage = readout.stage;
         // 「你听到的是不是旧版本」：有任务在跑，**而且**音频线程此刻没有可服务的快照。
         //
         // 【为什么与 `rendering` 分开】后者回答"后台在忙吗"，用户问的是"我听到的是不是
         // 旧的"。一次刷新（旧快照仍可服务）在听感上什么都没发生 —— 把它显示成「渲染中」
         // 就是本方案要消灭的那句噪音。
-        let audible_stale = rendering && !self.has_serviceable_snapshot();
+        let audible_stale = readout.audible_stale;
         // 【为什么不是"有片段缺 source_path 就算在途"】`unavailable` 的三类成因都是终态
         // （folder 父轨 / 样本读取失败 / 超期未认领）。把它们也算作"进行中"会让应用状态
         // 永久停在 pending —— 用户对着一个永远转不完的转圈。口径交给文档侧的唯一判据
@@ -1129,7 +1145,7 @@ impl EditorSession {
             // `pass` 是同一个数（作业票据），两条通道因此不会各说一套。
             "render_pass":render_ticket,
             // 作业阶段（`null` = 没有阶段可言）：preparing / synthesizing / publishing。
-            "render_stage":stage.as_str(),
+            "render_stage":stage,
             // 【宿主是否旁通了本 FX】三态字符串（active / bypassed / unknown）。
             // `bypassed` 时插件**故意**不渲染（宿主不会来取输出），状态栏据此说
             // "已旁通 · 不渲染"而不是"正在合成"—— 后者会让用户以为它卡住了。

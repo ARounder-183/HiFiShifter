@@ -61,6 +61,16 @@ const RENDER_RETRY_BACKOFF: Duration = Duration::from_secs(5);
 /// 预算内的快速重试间隔。
 const RENDER_RETRY_INTERVAL: Duration = Duration::from_millis(150);
 
+/// 一轮渲染要持续多久才**值得**占用状态栏。
+///
+/// 【为什么"有任务"不等于"在渲染"】`render_task` 在**每一轮**渲染尝试里都存在，
+/// 包括那些十几毫秒就返回 `Nothing` 的空轮。宿主拖动 clip 的那几秒里每几百毫秒
+/// 就会发布一次空模型，actor 按 [`RENDER_RETRY_INTERVAL`] 重试 —— 任务对象于是以
+/// ~7 Hz 的节奏生灭。状态快照只在命令收尾刷新，用户一动界面（缩放 / 滚动）就恰好
+/// 采到其中几次，左下角"渲染中"于是一闪一闪。看不见的工作不该有读数：门槛取一个
+/// 远高于空轮往返、又远低于人眼可辨的量级。
+const RENDER_VISIBLE_AFTER_MS: u64 = 250;
+
 /// 波形授权判定的三个答案（见 `EditorSession::check_source`）。
 ///
 /// 【为什么必须三态】`Ready` 与 `Denied` 之间那一段不是错误，是**时序**：我们刚
@@ -1040,6 +1050,15 @@ pub struct EditorSession {
     /// 永远不会出现。
     pending_report_stage: std::sync::atomic::AtomicU8,
     render_task: Mutex<Option<RenderTask>>,
+    /// 当前这一轮渲染任务的开始时刻（`None` = 没有任务）。
+    ///
+    /// 【为什么是一把叶子锁而不是原子量】它要回答的是"这轮任务活了多久"，而
+    /// `Instant` 不能塞进原子量；换成墙钟毫秒就会在系统改时间时抖动。这把锁只在
+    /// 任务开始/结束时写、在状态读数里读一个 `Option<Instant>`，从不跨任何调用 ——
+    /// 与 `apply_cache` 同一条"叶子"纪律（见那里的说明）。
+    render_started: Mutex<Option<Instant>>,
+    /// 这一轮任务是否已经向视图宣告过 `active:true`（每个任务只宣告一次）。
+    render_announced: AtomicBool,
     /// 本次渲染的进度（0..1）；`f64::NAN` = 当前没有可报告的进度。
     ///
     /// 【为什么是原子量】写它的是 DSP 线程的进度回调，读它的是 250 ms 轮询的状态

@@ -745,10 +745,26 @@ impl EditorSession {
             .read()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
-        match cached {
-            Some(state) => (*state).clone(),
-            None => Self::busy_apply_state(),
+        let Some(mut state) = cached.map(|state| (*state).clone()) else {
+            return Self::busy_apply_state();
+        };
+        // 【渲染那五个读数**必须现算**】缓存里的它们只反映"上一次命令收尾那一刻"：
+        // 一轮渲染在两条命令之间开始并结束时，缓存从头到尾都是 `false`；反过来，
+        // 缓存若停在"正在渲染"，它会把一轮早已结束的作业一直报下去。
+        //
+        // 轮询方（4 Hz）问的正是"**现在**在不在渲染"，所以这五个量每次都要重读。
+        // 它们是原子量 / 叶子锁上的几个数，代价与一次 `Arc` 克隆同级 —— 而其余
+        // 字段（`param_health` 的整份权威快照、`edit_health`、`audible_state`）
+        // 仍然只由 actor 在命令收尾算，ABBA 的那条理由没有被破坏。
+        let readout = self.render_readout();
+        if let Some(object) = state.as_object_mut() {
+            object.insert("rendering_active".into(), json!(readout.visible));
+            object.insert("render_progress".into(), json!(readout.progress));
+            object.insert("render_pass".into(), json!(readout.ticket));
+            object.insert("render_stage".into(), json!(readout.stage));
+            object.insert("render_audible_stale".into(), json!(readout.audible_stale));
         }
+        state
     }
 
     /// "状态还没算出来"的同形载荷。
