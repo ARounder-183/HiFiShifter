@@ -6,6 +6,7 @@
 //! 机械搬家而来 —— 会话语义不动。
 
 use super::*;
+use crate::sync::DOCUMENT_TRANSACTION;
 impl EditorSession {
     pub(in crate::editor) fn move_private_track(
         &self,
@@ -51,7 +52,7 @@ impl EditorSession {
             .map(|id| id.strip_prefix(&self.namespace).unwrap_or(id).to_owned());
         let (_, grouped) = document.private_parameter_views(selected, Some(&groups))?;
         let revision = {
-            let _transaction = document.transaction.lock_or_recover();
+            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
             let mut edits = document.edits.lock_or_recover();
             if (
                 edits.revision,

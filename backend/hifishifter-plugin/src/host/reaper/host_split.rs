@@ -6,7 +6,7 @@ use crate::render::{
     document::DocumentSession,
     extension::{ExtensionOwner, RenderDirtyReason},
 };
-use crate::sync::MutexExt;
+use crate::sync::{DOCUMENT_TRANSACTION, MutexExt};
 use hifishifter_kernel::state::Clip;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -162,7 +162,7 @@ pub(crate) fn execute(
         // 这里只需要推进一次 revision，让"编辑代次"表达"用户确实做了一次操作"
         // （撤销点、自动渲染的重算都由它驱动）。
         {
-            let _transaction = document.transaction.lock_or_recover();
+            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
             let mut edits = document.edits.lock_or_recover();
             edits.revision = edits
                 .revision

@@ -1,5 +1,6 @@
 //! 会话生命周期、编辑目标、持久化状态通道与恢复合并。
 use super::*;
+use crate::sync::DOCUMENT_TRANSACTION;
 impl ExtensionOwner {
     /// 当前生效的编辑后端。
     ///
@@ -268,7 +269,7 @@ impl ExtensionOwner {
         };
         if let Some(document) = document {
             {
-                let _transaction = document.transaction.lock_or_recover();
+                let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
                 if !self.closed.swap(true, Ordering::AcqRel) {
                     document.scope_revision.fetch_add(1, Ordering::AcqRel);
                 }
@@ -441,7 +442,7 @@ impl ExtensionOwner {
             .as_ref()
             .and_then(std::sync::Weak::upgrade);
         if let Some(document) = document {
-            let _transaction = document.transaction.lock_or_recover();
+            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
             self.refresh_document_locked(&document);
         }
     }
@@ -931,6 +932,16 @@ impl ExtensionOwner {
     /// 可用的最佳载荷"。宿主把 `getState` 的失败当成"插件存档失败"，而那比保存一份
     /// 稍旧的快照糟得多。
     pub fn encode_state(&self) -> Result<Vec<u8>, String> {
+        // 【WP-1 读数：宿主到底来取过没有】"宿主会不会把我们的曲线写进撤销点"这个问题
+        // 此前只有间接证据（`[undo] snapshot scope=document` 0 条）。那一条只能证明
+        // **我们那条分支**没跑 —— 而它没跑既可能是判据写错，也可能是宿主根本没来取。
+        // 这里数的是后者：`getState` 在关块窗口里被调了几次。
+        //
+        // 【为什么在函数最开头】`Undo_EndBlock2` 的每一次回调都要计入，包括"图还没就绪"
+        // 那条提前返回的分支 —— 那正是加载窗口里最常走的一条。
+        if crate::host::reaper::undo_block_is_closing() {
+            crate::host::reaper::note_undo_get_state();
+        }
         let document = self
             .document
             .lock_or_recover()
@@ -958,7 +969,7 @@ impl ExtensionOwner {
                     );
                 }
             }
-            let _transaction = document.transaction.lock_or_recover();
+            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
             if !document.model_settled.load(Ordering::Acquire) {
                 // 【级别：正常路径，不是告警】FX 创建时宿主先 `getState` 再 `setActive`，
                 // 于是**每一次正常加载**都会命中一次"图还没就绪"。写成 WARN，现场 81 条

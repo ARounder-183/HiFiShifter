@@ -1,6 +1,6 @@
 //! 参数分组编辑与组件状态回归；验证 actor/state，不代替真实宿主 GUI 验收。
 use super::*;
-use crate::sync::MutexExt;
+use crate::sync::{DOCUMENT_TRANSACTION, MutexExt};
 use std::sync::{atomic::AtomicBool, mpsc, Arc};
 
 #[test]
@@ -777,7 +777,7 @@ fn startup_editor_lookup_does_not_wait_for_pcm_or_geometry_transaction() {
     let (model, owner, _identity) = crate::editor::session::tests::fixture();
     let document = model.session();
     let expected = document.editor_session().unwrap();
-    let transaction = document.transaction.lock_or_recover();
+    let transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
     let (tx, rx) = mpsc::channel();
     let concurrent = document.clone();
     let reader = std::thread::spawn(move || {

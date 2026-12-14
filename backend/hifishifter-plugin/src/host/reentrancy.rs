@@ -22,6 +22,8 @@
 
 use super::stall_watch::{mark, StallTicket};
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 thread_local! {
@@ -32,11 +34,34 @@ thread_local! {
 /// 一次宿主调用超过这么久就记一行 —— 宿主的 UI 线程被占住 2 s，用户已经在感觉"卡"。
 const HOST_CALL_WARN: Duration = Duration::from_millis(2000);
 
-/// 一次 ARA 回调超过这么久就记一行。
+/// 一次 ARA 回调超过这么久就值得留一行（Debug）：**我们吃掉了大半个音频块**。
 ///
-/// 【为什么比宿主调用更严】ARA 回调是宿主**直接**进入我们的代码（不经过命令队列），
-/// 它占住的正是宿主主线程；1 s 已经足够让 Windows 把窗口画成"未响应"。
-const ARA_CALLBACK_WARN: Duration = Duration::from_millis(1000);
+/// 【为什么阈值是 8 ms，而不是原来的 1000 ms】旧阈值只能抓到"已经挂起"，抓不到
+/// "正在被我们拖慢"。现场 52 对 `beginEditing`/`endEditing` 每对约 55 ms，累计
+/// 3.2 s —— 而 1 s 的阈值让这 3.2 s 里**一行都没有**。宿主一次音频块是 512 帧 @48 kHz
+/// = 10.7 ms；8 ms 是"这一轮我们占了大半块"的量级，也是本条读数第一次能当**性能
+/// 基线**用（而不只是事故证据）的地方。
+const ARA_CALLBACK_NOTE: Duration = Duration::from_millis(8);
+
+/// 越过这一档升到 Info：宿主已经开始掉消息 / 掉帧，用户能感觉到。
+const ARA_CALLBACK_SLOW: Duration = Duration::from_millis(50);
+
+/// 越过这一档升到 Warn：Windows 有把窗口画成"未响应"的风险。
+const ARA_CALLBACK_STALL: Duration = Duration::from_millis(250);
+
+/// 同一类回调的 Debug 读数之间至少隔这么久（自节流）。
+///
+/// 【为什么不能用 `emit_limited_key` 的 10 s 窗口】那个窗口回答的是"这一类回调**一直**
+/// 很慢吗"；本条要回答的是"**每一次**回调花了多少"。现场 52 对回调落在 3.2 s 里，
+/// 10 s 窗口只会留下 1 行 —— 而那正是前几轮看不见扇出的原因之一。100 ms 保住
+/// "每一对都看得见"（5 对/秒），稳态下每类每秒最多 10 行。
+const ARA_CALLBACK_NOTE_GAP: Duration = Duration::from_millis(100);
+
+/// 每类回调上一次输出 Debug 读数的时间。
+///
+/// 【为什么是一张表而不是一个原子量】"哪一类回调慢"才是要回答的问题；共用一个时间戳
+/// 会让 `end_editing` 把 `create_playback_region` 的读数挤掉。
+static CALLBACK_NOTE_AT: OnceLock<Mutex<HashMap<&'static str, Instant>>> = OnceLock::new();
 
 /// 看门狗开关（环境变量 `HFS_HOST_WATCHDOG=0` 关闭）。
 ///
@@ -163,20 +188,63 @@ impl AraCallbackGuard {
 
 impl Drop for AraCallbackGuard {
     fn drop(&mut self) {
-        let elapsed = self.started.elapsed();
-        if elapsed < ARA_CALLBACK_WARN || !watchdog_enabled() {
+        if !watchdog_enabled() {
             return;
         }
+        let elapsed = self.started.elapsed();
+        if elapsed < ARA_CALLBACK_NOTE {
+            return;
+        }
+        // 【三档而不是一档】见三个常量的说明：8 ms 是"我们吃了半个音频块"，50 ms 是
+        // 宿主开始掉消息，250 ms 是窗口会被画成"未响应"。分级之后同一行读数既能当
+        // 性能基线（Debug）也能当事故证据（Warn），不必为了看基线把 Warn 阈值降下来
+        // —— 那样等于用一个必然刷屏的键换来一条再也读不清的日志。
+        let (level, tier) = if elapsed >= ARA_CALLBACK_STALL {
+            (log::Level::Warn, "stall")
+        } else if elapsed >= ARA_CALLBACK_SLOW {
+            (log::Level::Info, "slow")
+        } else {
+            // 【只有这一档自节流】50 ms 以上是事故，每一次都要留下；8~50 ms 是基线，
+            // 每 100 ms 一行已经足够看出"这一轮有多慢"。
+            if !callback_note_due(self.name) {
+                return;
+            }
+            (log::Level::Debug, "note")
+        };
+        // 【键里带档位】三档回答三个不同的问题；共用一个键时"从 slow 掉回 note"会把
+        // 前一条读数挤掉，于是日志里只剩最不严重的那一档。
+        let key = match tier {
+            "stall" => "ara.callback.stall",
+            "slow" => "ara.callback.slow",
+            _ => "ara.callback.note",
+        };
         hifishifter_kernel::log_limiter::emit_limited_key(
-            log::Level::Warn,
-            "ara.callback.exceeded",
+            level,
+            key,
             format_args!(
-                "[ara] callback {} took {}ms on thread {:?}; the host cannot pump while it runs",
+                "[ara] callback {} took {}ms on thread {:?} (tier={tier}); the host cannot pump while it runs",
                 self.name,
                 elapsed.as_millis(),
                 std::thread::current().id()
             ),
         );
+    }
+}
+
+/// 这一类回调的 Debug 读数现在到点了吗（顺手把它记成"刚报过"）。
+///
+/// 【为什么判定与记账是同一个函数】两者分开时，"到点了"与"记下了"之间任何一条早退
+/// 都会让时间戳不动 —— 于是这一类回调**每一轮**都重新到点，节流形同虚设。
+fn callback_note_due(name: &'static str) -> bool {
+    let table = CALLBACK_NOTE_AT.get_or_init(|| Mutex::new(HashMap::new()));
+    let now = Instant::now();
+    let mut table = table.lock().unwrap_or_else(|error| error.into_inner());
+    match table.get(name) {
+        Some(last) if now.duration_since(*last) < ARA_CALLBACK_NOTE_GAP => false,
+        _ => {
+            table.insert(name, now);
+            true
+        }
     }
 }
 

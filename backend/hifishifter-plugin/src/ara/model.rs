@@ -827,6 +827,11 @@ impl ModelHandle {
         // 这一行把它拆成"哪一段贵"：映射 / 装配 / 几何 / 发布各占多少。只在超预算时
         // 打一行 —— 正常轮次（十几毫秒）不需要解释。
         let mut stage = RemapStage::new();
+        // 【这一轮收口花了多久、吃掉了几个回调】见 `DocumentSession::model_rounds`。
+        // 放在**所有早退之前**："模型没变"的那条分支同样是一轮文档级收口（它会跑
+        // `prepare_renderers` 的逐实例扇出），漏掉它等于把现场最贵的那条路排除在读数之外。
+        let round_started = std::time::Instant::now();
+        let round = self.session.bump_model_round();
         // 先更新 session 的派生表：它们必须**立刻**反映新图，否则渲染/工作区路径
         // 在收口前就读到旧的 region 集合（见 `sync_session_derived_tables`）。
         self.sync_session_derived_tables();
@@ -871,6 +876,9 @@ impl ModelHandle {
                  the published timeline is kept without a re-map",
                 self.remap_stamp.as_ref().map_or(0, Vec::len)
             );
+            // 【这一轮读了、但什么都没改】读数必须留下：`rounds` 单调增长而 `changed=false`
+            // 正是"52 对回调跑了 52 轮文档级收口"的形状。
+            self.log_model_round(round, round_started, false);
             // 准备队列仍要保证在跑：宿主可能刚在这一轮授予了 PCM 访问，而那不是模型变化。
             self.session.prepare_renderers();
             return;
@@ -952,6 +960,10 @@ impl ModelHandle {
                 .collect(),
         };
         stage.lap("model-copy");
+        // 【这一轮有没有真的产出】`Ok` 分支末尾置真；`Err` 分支保持假 —— 映射失败
+        // 也是一轮收口，但它的 `changed` 必须说"没有新东西"，否则读数会把一次失败
+        // 写成一次发布。
+        let mut published = false;
         match crate::ara::mapping::ara_document_to_rows(&document, Some(&identities)) {
             Ok(mapped) => {
                 let crate::ara::mapping::MappingRows {
@@ -1257,7 +1269,10 @@ impl ModelHandle {
                 self.session.note_model_clean();
                 self.publish_readiness();
                 stage.lap("publish");
+                // 【必须在放锁之后】读数是格式化 + 一次全局表操作，不能出现在写者临界区里
+                // （`document.transaction` 的目标是 P99 ≤ 5 ms，见 §3.1）。
                 drop(transaction);
+                published = true;
             }
             Err(err) => {
                 // 映射失败必须显式记录：它是"DAW 里看到的时间线不对"这类问题的唯一线索。
@@ -1288,6 +1303,12 @@ impl ModelHandle {
                 drop(transaction);
             }
         }
+        if published {
+            self.log_model_round(round, round_started, true);
+            // 【一次真正收口 ⇒ 这一代的轮次计数归零】下一轮从 `rounds=1` 重新开始，
+            // 于是"一次编辑事务跑了 1 轮"与"一次编辑事务跑了 52 轮"在日志里一眼可分。
+            self.session.reset_model_rounds();
+        }
         self.session.prepare_renderers();
         // 【导入转正挂在"发布完成"之后】这一轮 ARA 图已经写进装配输入、清单也已经
         // 刷新（见上面的 `refresh_ui_inventory`），于是"宿主到底认领了哪些 item"此刻
@@ -1311,6 +1332,34 @@ impl ModelHandle {
                 );
             }
         }
+    }
+
+    /// 一行回答"这一轮收口吃掉了几个回调、跑了多久、有没有产出"。
+    ///
+    /// 【为什么三个数放在一行】它们单独出现时都能被误读：`callbacks` 大是"宿主在猛发
+    /// 回调"（正常），`rounds` 大是"我们在猛收口"（缺陷），`changed=false` 是"白跑了
+    /// 一轮"（缺陷）。合在一行之后，`rounds=52 callbacks=1 changed=false` 与
+    /// `rounds=1 callbacks=52 changed=true` 的区别一眼可见 —— 前者是今天，后者是目标。
+    ///
+    /// 【为什么边沿触发】稳态下这三个数一个都不变；变的那一刻才是需要留下的那一行。
+    fn log_model_round(&self, round: u64, started: std::time::Instant, changed: bool) {
+        let callbacks = self.session.take_model_callbacks();
+        let revision = self
+            .session
+            .revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Debug,
+            "ara.model.round",
+            (revision, round, changed),
+            || {
+                format!(
+                    "[ara] model round gen={revision} rounds={round} callbacks={callbacks} \
+                     elapsed_ms={} changed={changed}",
+                    started.elapsed().as_millis()
+                )
+            },
+        );
     }
 
     /// 记一轮收口的耗时；**只在超预算时**留一行读数。
@@ -1514,6 +1563,9 @@ impl DocumentLifecycle for ModelHandle {
     fn begin_editing(&mut self, _document: &mut Self::Document) -> Result<(), AraError> {
         let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::AraModel);
         let _callback = crate::host::AraCallbackGuard::enter("begin_editing");
+        // 【合并率的分母】见 `DocumentSession::model_callbacks`：目标读数是
+        // "一次编辑事务 52 个回调、1 轮收口"。
+        self.session.note_model_callback();
         self.service_model_thread();
         self.editing = true;
         // 【G5】把"编辑会话中"这个事实推给文档：存档载荷到达时据此判断它是
@@ -1536,6 +1588,7 @@ impl DocumentLifecycle for ModelHandle {
         // 什么"，没有"花了多久"。
         let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::AraModel);
         let _callback = crate::host::AraCallbackGuard::enter("end_editing");
+        self.session.note_model_callback();
         crate::host::mark_progress("end_editing:prune_source_reads");
         self.source_reads.retain(|_, job| !job.finished());
         self.retired_source_reads.retain(|(_, job)| !job.finished());

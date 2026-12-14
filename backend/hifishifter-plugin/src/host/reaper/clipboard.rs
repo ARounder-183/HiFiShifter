@@ -4,7 +4,7 @@ use crate::editor::session::EditorSession;
 use crate::host::geometry::{host_value_compatible, HostClipGeometry};
 use crate::render::document::DocumentSession;
 use crate::render::extension::{ExtensionOwner, RenderDirtyReason};
-use crate::sync::MutexExt;
+use crate::sync::{DOCUMENT_TRANSACTION, MutexExt};
 use hifishifter_kernel::editor::param_authority::PlacedRun;
 use hifishifter_kernel::state::{Clip, TimelineState};
 use serde::{Deserialize, Serialize};
@@ -231,7 +231,7 @@ fn capture(
 /// 【为什么按**根轨**取】权威是 root 作用域的：一条子轨的曲线其实存在它的根上。
 /// 按 `clip.track_id` 直接取会在子轨上取到空表，于是"复制带曲线"静默失效。
 fn capture_curve_seed(document: &DocumentSession, clip: &Clip) -> Option<ClipCurveSeed> {
-    let _transaction = document.transaction.lock_or_recover();
+    let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
     // 【锁序】文档声明的顺序是 `transaction → timeline → edits`。先取 `edits` 再取
     // `timeline` 是反向的 —— 那条路在宿主并发刷新时会构成真实的死锁窗口。
     let timeline = document.timeline.lock_or_recover().clone()?;
@@ -593,7 +593,7 @@ pub(crate) fn execute_paste(
         // 两者之间只差一次线性重映射（`place_runs_from_window`）。这里不碰任何几何
         // 解算：粘贴不改源窗口、不改方向，那两件事已经在 `before` 里冻结了。
         if let Some(seed) = item.seed.as_ref().filter(|seed| !seed.is_empty()) {
-            let _transaction = document.transaction.lock_or_recover();
+            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
             let mut edits = document.edits.lock_or_recover();
             edits.authority.place_runs_from_window(
                 &root,

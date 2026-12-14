@@ -309,6 +309,26 @@ impl Drop for HostUndoBlock {
 static UNDO_BLOCK_CLOSING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// 关块期间宿主回调 `IComponent::getState` 的次数。
+///
+/// 【为什么要单独数它】"宿主会不会把我们的曲线写进撤销点"这件事，此前被两次会话
+/// 反证过（`[undo] snapshot scope=document` 0 条），但那次读数只能证明"我们那条
+/// 分支没跑"，证明不了"宿主根本没来取"。这两件事的处置完全不同：前者是我们的判据
+/// 写错了，后者是宿主根本不打算存 —— 前者能修，后者只能改方案。
+///
+/// 【为什么是进程级原子量】与 [`UNDO_BLOCK_CLOSING`] 同因：`getState` 落在某个实例的
+/// `encode_state` 上，关块发生在 `NativeHost` 上，两者之间没有对象引用连得起来。
+pub(crate) fn note_undo_get_state() {
+    UNDO_GET_STATE_CALLS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+static UNDO_GET_STATE_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 取走并清零本块累计的 `getState` 次数。
+fn take_undo_get_state() -> u32 {
+    UNDO_GET_STATE_CALLS.swap(0, std::sync::atomic::Ordering::AcqRel)
+}
+
 /// 现在是不是正在 `Undo_EndBlock2` 里。
 pub(crate) fn undo_block_is_closing() -> bool {
     UNDO_BLOCK_CLOSING.load(std::sync::atomic::Ordering::Acquire)
@@ -442,28 +462,50 @@ impl NativeHost {
         if !unsafe { (api.validate)(project, project, c"ReaProject*".as_ptr()) } {
             return;
         }
-        unsafe {
-            // 【为什么是品牌名而不是文案】后端不持有 UI 文案（见 `model.rs` 的同名
-            // 约定）。这里写进的是**宿主自己的**撤销栈，宿主会把它显示在它自己的
-            // 界面里；一个稳定的产品名比一句可能过期的英文描述更合适。前端只对
-            // `backend === "local"` 的记录做 `history_op_` 本地化，宿主记录原样显示。
-            // 【标签】`HiFiShifter: <手势名>` 让宿主自己的撤销历史能回答"这一步是什么"。
-            // 手势名只保留 ASCII 字母数字与空格，避免把任意用户文本写进宿主栈。
-            let name = undo_label(label);
+        // 【为什么是品牌名而不是文案】后端不持有 UI 文案（见 `model.rs` 的同名
+        // 约定）。这里写进的是**宿主自己的**撤销栈，宿主会把它显示在它自己的
+        // 界面里；一个稳定的产品名比一句可能过期的英文描述更合适。前端只对
+        // `backend === "local"` 的记录做 `history_op_` 本地化，宿主记录原样显示。
+        // 【标签】`HiFiShifter: <手势名>` 让宿主自己的撤销历史能回答"这一步是什么"。
+        // 手势名只保留 ASCII 字母数字与空格，避免把任意用户文本写进宿主栈。
+        let name = undo_label(label);
+        // 【块前先读一次游标 —— 本方案的第一个决定性读数】它一次回答三个问题：
+        //
+        //   * `get_state > 0` ⇒ 宿主在关块那一刻**真的**来取过我们的状态；
+        //   * `before != after` ⇒ 宿主为这一块在它自己的撤销栈上**新增了条目**；
+        //   * `before == after` ⇒ 宿主没为我们建条目，参数曲线只能由插件自己保管。
+        //
+        // 第三个问题此前从未被回答过：两次会话只证明了"我们那条 `scope=document` 分支
+        // 没跑"，而"没跑"既可能是判据写错（能修），也可能是宿主根本不打算存（只能改
+        // 方案）。这个读数必须在任何行为改动之前就存在（见 `ParamHistory` 的 A/B 分支）。
+        let cursor_before = self.undo_cursor_gated(&|| true);
+        // 【清零放在 `flush_before_block_close` 之前】那一步自己会发 `setDirty`，而
+        // 某些宿主会在收到它之后立刻回调一次 `getState`；晚一步清就会把它漏掉。
+        let _ = take_undo_get_state();
+        let cursor_after = {
+            let _closing = UndoBlockClosing::enter();
             // 【顺序写死在这里：先标脏、再关块】宿主在 `Undo_EndBlock2` 那一刻决定要不要
             // 把本插件的组件状态写进撤销点，判据就是我们有没有声明脏。这是 `(write.end)`
             // 的**唯一**调用点，两条关块路径（就地 / 队列）都必须经过它。
             //
             // 【`closing` 必须覆盖这一整段】`Undo_EndBlock2` 会**同步**回调 `getState`，
             // 而那时的载荷必须是文档级完整快照（见 `ExtensionOwner::encode_state`）。
-            let _closing = UndoBlockClosing::enter();
             crate::host::undo::flush_before_block_close();
-            (write.end)(project, name.as_ptr(), -1);
-        }
+            unsafe { (write.end)(project, name.as_ptr(), -1) };
+            let get_state = take_undo_get_state();
+            let cursor_after = self.undo_cursor_gated(&|| true);
+            log::info!(
+                "[undo] host entry {cursor_before:?} -> {cursor_after:?} label={:?} get_state={get_state}",
+                label.unwrap_or_default()
+            );
+            cursor_after
+        };
         // `Undo_EndBlock2` 之后，刚创建的条目就是当前条目 —— 在这里记下它的墙钟时间。
         // 时间戳只是显示用的缓存，读不到就算了（不阻断任何写路径）。
-        if let Some(history) = &self.history {
-            let index = unsafe { (history.current)(project) };
+        //
+        // 【复用上面那次读数】少一次 `Undo_GetCurEntry`：关块路径每次都要为 105 条链路
+        // 之外的这一处再进一次宿主 API，而答案刚刚已经拿到了。
+        if let Some((index, _)) = cursor_after {
             if index >= 0 {
                 self.note_undo_entry_time(index);
             }
@@ -490,15 +532,26 @@ impl NativeHost {
     /// 【为什么只允许宿主线程】两个都是宿主 API。不在宿主线程时返回 `None`，调用方
     /// 下一拍再来 —— 这条路径绝不投递等待（那是 250 ms 的预算）。
     pub(crate) fn undo_cursor(&self, authorized: &impl Fn() -> bool) -> Option<(i32, i32)> {
+        self.undo_cursor_gated(authorized)
+    }
+
+    /// 读一次宿主撤销游标，授权判据由调用方给。
+    ///
+    /// 【为什么 gate 是参数】正常路径传调用方的授权闭包；关块前后的那条诊断传
+    /// `&|| true` —— 那时工程句柄刚被 `validate` 过，而读数只用于一行日志。宁可拿到
+    /// 一个可能过期的数字，也不要因为"授权刚好被我们自己的重入撤掉"而让"宿主有没有
+    /// 为这一块新增条目"这个决定性读数缺席（`[host] take skipped … revoked by reentry`
+    /// 就是这样让一次完整枚举作废的）。
+    fn undo_cursor_gated(&self, gate: &impl Fn() -> bool) -> Option<(i32, i32)> {
         if !self.on_host_thread() {
             return None;
         }
         let history = self.history.as_ref()?;
-        let project = self.project(authorized).ok()?;
-        let entry = checked(authorized, || unsafe { (history.current)(project) }).ok()?;
+        let project = self.project(gate).ok()?;
+        let entry = checked(gate, || unsafe { (history.current)(project) }).ok()?;
         let state = history
             .state
-            .and_then(|read| checked(authorized, || unsafe { read(project) }).ok())
+            .and_then(|read| checked(gate, || unsafe { read(project) }).ok())
             .unwrap_or(entry);
         Some((entry, state))
     }

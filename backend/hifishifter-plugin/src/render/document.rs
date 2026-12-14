@@ -2,12 +2,13 @@
 
 use super::extension::{ExtensionOwner, RenderDirtyReason};
 use super::ownership::DocumentId;
-use crate::sync::{try_lock_or_recover, MutexExt};
+use crate::sync::{try_lock_or_recover, MutexExt, DOCUMENT_TRANSACTION};
 use ara2_bridge::companion::CompanionControllerBinding;
 use ara2_bridge::core::{ApiGeneration, AraError};
 use ara2_bridge::plugin::ExtensionControllerLease;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use hifishifter_kernel::state::Track;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 struct RendererLease {
@@ -825,6 +826,13 @@ impl Drop for SettleLease<'_> {
     }
 }
 
+/// 授权轨行缓存的输入指纹：`(模型代次, region 表代次, 宿主清单几何代次, 宿主清单内容代次)`。
+///
+/// 【为什么是这四个】它们分别是"已发布时间线变了"、"region 表变了"、"宿主几何变了"、
+/// "宿主清单内容变了"—— 四条正是 `workspace_timeline_locked` 在算 `tracks` 时读的全部
+/// 输入。少一个就会出现"某一类变化之后轨行表永久停在旧值"。
+pub(crate) type WorkspaceTracksStamp = (u64, u64, u64, u64);
+
 /// 一次"实例风暴"的读数：建了几个、多久建完。
 ///
 /// 【为什么是一个显式结构】三个量各有含义，混成三个散落的原子就没人说得清"哪一个是
@@ -835,10 +843,23 @@ pub(crate) struct InstanceStorm {
     count: usize,
     /// 这个数字从什么时候起没变过。
     since: Option<std::time::Instant>,
+    /// 本波**开始**时的实例数（= 上一次稳定下来的那个数字）。
+    ///
+    /// 【为什么不能拿"上一次观察到的数字"当基线】那样同一波里的前 48 个实例会被算进
+    /// "已经建好"，于是 `created` 报的是"最后一段新增了几个"，而 `elapsed_ms` 报的
+    /// 是"最后一段花了多久" —— 现场那条 `created=105 elapsed_ms=1016` 正是这么来的
+    /// （实际是 7.5 s 建 49 个 + 17.5 s 建 52 个）。
+    baseline: usize,
     /// 这一轮风暴从什么时候开始（第一次看到数量变化）。
     started: Option<std::time::Instant>,
     /// 已经报过的数字（避免同一个数字报两次）。
     reported: usize,
+    /// 已经报出去的波次号（从 1 开始）。
+    ///
+    /// 【为什么需要它】一次会话里实例会被建两轮（打开工程一次、宿主撤销后重建一次），
+    /// 而两轮的成本差 2.2 倍（150 ms/个 vs 336 ms/个）。没有波次号时两行读数长得一样，
+    /// 谁也无法从日志判断"变慢的是哪一轮"。
+    wave: u32,
 }
 
 #[derive(Default)]
@@ -1203,6 +1224,46 @@ pub struct DocumentSession {
     /// （`AwaitingSamples / AwaitingRegions / Ready / Degraded`）回答另一半，两者
     /// 互不冒充。
     pub model_settled: AtomicBool,
+    /// 自上一次真正收口以来，模型收口跑了几轮（**含"模型没变"的轮次**）。
+    ///
+    /// 【为什么这是本轮最关键的读数】`end_editing` 的每一轮都会跑一次文档级收口，
+    /// 而收口里是"对全部 105 个实例各做一遍"的扇出。现场 52 对 `beginEditing` /
+    /// `endEditing` 对应 **52 轮**收口、每轮约 55 ms —— 3.2 秒冻结的全部。把这个数
+    /// 写进日志之后，"收口是逐实例还是逐文档"就不再需要读源码才能判断：目标读数是
+    /// `rounds=1 callbacks=52`，今天的读数是 `rounds=52 callbacks=1` × 52。
+    pub model_rounds: AtomicU64,
+    /// 自上一轮收口以来，宿主一共进了几次 ARA 模型回调。
+    ///
+    /// 【为什么与 `model_rounds` 成对】两个数字一起才说明"合并得好不好"：
+    /// 收口轮数远小于回调数 ⇒ 合并生效；两者相等 ⇒ 每个回调都在跑一遍文档级工作。
+    pub model_callbacks: AtomicU64,
+    /// 文档级"模型收口"代次：每收口一次 +1。
+    ///
+    /// 【为什么需要它】收口之后每个实例都要重新解一次宿主几何（`resolve_placement` /
+    /// `geometry_revision` / `geometry` —— 都是真实宿主调用）。旧实现由**收口方**逐个
+    /// 实例去做（`prepare_renderers` 末尾的 owner 循环），于是"一个实例的 `endEditing`"
+    /// 要替**全部 105 个实例**各做一遍：52 轮 × 105 × 4–6 次宿主调用 ≈ 27 000 次，全部
+    /// 落在宿主消息泵停摆的 3.3 秒里。
+    ///
+    /// 现在收口只推进这一格（一次原子写），每个实例在自己的 worker 上按代次去重后
+    /// 刷新自己那一份 —— 扇出因此是 O(1) 次原子写，与实例数无关。
+    pub generation_seq: AtomicU64,
+    /// 授权轨行的缓存：`(算它时的那组输入, 结果)`。
+    ///
+    /// 【为什么需要缓存】`ara_render_input` 只要 `workspace_timeline_locked().tracks`
+    /// 这一件事，而那个函数会克隆整份已发布时间线、重投影宿主静音 / take 事实 / 乐理
+    /// 上下文、再求解整条父链 —— 一次 `apply_workspace_edits_with_progress` 要为**每个**
+    /// playback 实例各做一遍（参考工程 52 个）。那条事务的持有时间因此是**秒级**，
+    /// 而它正是宿主线程上一切阻塞取锁的等待对象。
+    ///
+    /// 【为什么可以缓存】它只依赖四个**代次**：已发布时间线、region 表、宿主清单几何、
+    /// 宿主清单内容。四者任一变化都会让 `stamp` 失配并重算 —— 而它们的变化本来就伴随
+    /// 一次模型收口（那正是 `prepare_renderers` 里刷新它的时刻）。
+    ///
+    /// 【为什么不是"永不失效"】不做代次校验就是"第一次读到什么就一直是什么"：
+    /// 用户在宿主里新增一条轨之后，新轨永远不会进渲染视图（`track` 不在表里 ⇒ 它的
+    /// clip 被当成无主残留丢掉）。那比慢更糟。
+    pub workspace_tracks: Mutex<Option<(WorkspaceTracksStamp, std::sync::Arc<Vec<Track>>)>>,
     /// 宿主是否至少给过一个源样本访问授权。
     ///
     /// 【用途】把"宿主还没交付 region"与"region 有了、但样本访问还没开"分开显示；
@@ -2368,7 +2429,7 @@ mod tests {
             let document = Arc::clone(&document);
             let owner = Arc::clone(&owner);
             std::thread::spawn(move || {
-                let _transaction = document.transaction.lock_or_recover();
+                let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
                 owner.refresh_document_locked(&document);
                 let _ = sender.send(());
             })
@@ -2731,7 +2792,7 @@ impl DocumentSession {
         if crate::host::on_host_thread() {
             return self.try_transaction();
         }
-        Some(self.transaction.lock_or_recover())
+        Some(self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION))
     }
 
     pub(crate) fn publish_source_read_result(
@@ -2741,7 +2802,7 @@ impl DocumentSession {
         cancelled: &AtomicBool,
     ) {
         {
-            let _transaction = self.transaction.lock_or_recover();
+            let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
             if !self.is_alive() || cancelled.load(Ordering::Acquire) {
                 return;
             }
@@ -2825,7 +2886,7 @@ impl DocumentSession {
     }
 
     pub(crate) fn publish_source_pcm(&self, id: String, pcm: Arc<super::source::SourcePcm>) {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         // 【同一代内容不重复发布】见 `publish_source_read_result` 的说明：重读幂等。
         if let Some(existing) = self.edit_sources.lock_or_recover().get(&id) {
             if Self::same_pcm_generation(existing, &pcm) {
@@ -3386,7 +3447,7 @@ impl DocumentSession {
     /// 【为什么先 reconcile】`TrackBindings` 是编辑归属的权威边；存档必须只带当前
     /// 模型图里真实存在的轨道/片段，否则重载后会出现指向不存在对象的编辑。
     pub(crate) fn encode_archive(&self) -> Result<Vec<u8>, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         // 【I3：只要还有一份**没合入**的载荷，交回宿主的就是那一份】
         //
         // 这是"永不回退"最直接的一条实现，也是本轮把"修不好"与"丢数据"解耦的地方：
@@ -3602,7 +3663,7 @@ impl DocumentSession {
     }
     /// edit/model/scope分开计数；assignment变更不能由相同model误判成未变。
     pub(crate) fn editor_versions(&self) -> Result<(u64, u64, u64), String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         if !self.is_alive() {
             return Err(crate::editor::errors::DOCUMENT_CLOSED.error());
         }
@@ -3927,7 +3988,7 @@ impl DocumentSession {
 
     /// scope版本参与投影指纹；区域退出后即便edit/model没动也不能接受旧工作区。
     pub(crate) fn workspace_projection(&self) -> Result<String, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         self.workspace_projection_locked(&self.edits.lock_or_recover())
     }
 
@@ -3937,7 +3998,7 @@ impl DocumentSession {
     /// 在两次之间被宿主推进，得到的视图谁都不认识。这个入口只给"就地补丁后换基线"
     /// 之类的调用方用；正常的读路径走 [`Self::workspace_snapshot`]。
     pub(crate) fn workspace_view(&self) -> Result<Arc<WorkspaceView>, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         let mut edits = self.edits.lock_or_recover();
         let mut timeline = self.workspace_timeline_locked()?;
         // 【锁序】`edits → timeline → baseline → host facts`（文档声明的顺序）。
@@ -3960,7 +4021,7 @@ impl DocumentSession {
         std::collections::BTreeMap<String, hifishifter_kernel::state::TrackParamsState>,
         String,
     > {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         if !self.is_alive() {
             return Err(crate::editor::errors::DOCUMENT_CLOSED.error());
         }
@@ -4249,7 +4310,7 @@ impl DocumentSession {
         &self,
     ) -> Result<(WorkspaceSnapshot, u64, Arc<WorkspaceView>), String> {
         let _startup_span = crate::startup::Span::new("document.snapshot", self.id, 0);
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         // 【T-D7：恢复失败不能连坐显示】这里以前用 `?` 把恢复的**致命**错误传播出去，
         // 于是一份坏存档会让整份工作区快照失败 ⇒ 界面停在空时间线（用户看到的不是
         // "参数没读回来"，而是"什么都没有"）。恢复的载荷与显示的载荷是两件事：
@@ -4453,7 +4514,7 @@ impl DocumentSession {
         baseline: &WorkspaceView,
         groups: Option<crate::editor::private_groups::TrackGroups>,
     ) -> Result<(u64, u64, Arc<WorkspaceView>), String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         let model = self.revision.load(Ordering::Acquire);
         if model != base_model {
             return Err(format!(
@@ -4710,7 +4771,7 @@ impl DocumentSession {
         progress: Option<hifishifter_kernel::mixdown::ProgressCallback>,
     ) -> Result<ApplyOutcome, String> {
         let (ticket, inputs) = {
-            let _transaction = self.transaction.lock_or_recover();
+            let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
             // 【入口：模型没收口 ⇒ 这一轮根本没开始算】
             //
             // 【为什么它必须是"被取代"而不是 code 17】冲突的语义是"算完了，但世界在
@@ -4723,6 +4784,12 @@ impl DocumentSession {
             // 【入口自取】这一刻之后发生的变化才叫"并发"；之前的变化（例如用户刚画完
             // 那一笔）是这次渲染的**输入**，不是冲突。
             let ticket = self.render_ticket_locked();
+            // 【整份作业只重算一次授权轨行】下面那个循环要为**每个** playback 实例
+            // 各构建一份渲染输入，而它们都要同一份 `tracks`。旧实现让每个实例自己去
+            // `workspace_timeline_locked()` 里重建整份工作区时间线（含 105 次
+            // `assigned_scope`）—— 52 个实例 × 那一份代价，全在一个事务里，于是单次
+            // `accept` 就是**秒级**持有。这里算一次，循环里全是缓存命中。
+            self.refresh_workspace_tracks_locked();
             let edits = self.edits.lock_or_recover().clone();
             let inputs = self
                 .renderer_owners()
@@ -4787,7 +4854,7 @@ impl DocumentSession {
                 }
             }
         }
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         // 【复核只认票据】它回答的是作业真正要问的那一个问题：「我算出来的这份东西，
         // 还对应我读到的那一个版本吗」。票据已经含 `edit / model / epoch` 三个分量，
         // 比任何一个布尔都精确。
@@ -5038,27 +5105,36 @@ impl DocumentSession {
         let emit = {
             let mut storm = self.instance_storm.lock_or_recover();
             if storm.count != instances {
-                storm.count = instances;
-                storm.since = Some(std::time::Instant::now());
+                // 【本波从这里开始】基线取"上一次稳定下来的数字"（报出之后 `count` 不再变），
+                // 而不是"上一次观察到的数字"。
                 if storm.started.is_none() {
+                    storm.baseline = storm.count;
                     storm.started = Some(std::time::Instant::now());
                 }
+                storm.count = instances;
+                storm.since = Some(std::time::Instant::now());
                 None
             } else if storm.reported != instances
                 && storm.since.is_some_and(|at| at.elapsed() >= SETTLE)
             {
                 storm.reported = instances;
-                let elapsed = storm.started.take().map(|at| at.elapsed());
-                Some(elapsed)
+                storm.wave = storm.wave.saturating_add(1);
+                let started = storm.started.take();
+                // 【时长量到**最后一个实例到达**那一刻】量到"稳定窗口结束"会把每一波
+                // 都固定多算 1 s —— 而 1 s 正好是这两个数字之间最有意义的那一档
+                // （49 个 vs 52 个实例只差 3 个，时长却差 2.3 倍）。
+                let elapsed = started.map(|at| storm.since.unwrap_or(at).duration_since(at));
+                Some((storm.wave, instances.saturating_sub(storm.baseline), elapsed))
             } else {
                 None
             }
         };
-        if let Some(elapsed) = emit {
+        if let Some((wave, created, elapsed)) = emit {
+            let millis = elapsed.map_or(0, |elapsed| elapsed.as_millis());
             log::info!(
-                "[instances] document={} created={instances} elapsed_ms={}",
+                "[instances] document={} wave={wave} created={created} elapsed_ms={millis} per_instance_ms={}",
                 self.id,
-                elapsed.map_or(0, |elapsed| elapsed.as_millis()),
+                (millis as usize).checked_div(created).unwrap_or(0),
             );
         }
     }
@@ -5107,6 +5183,22 @@ impl DocumentSession {
     /// 路径就要各读一次，还会出现"刚记下的那一笔立刻被自己当成回放"。
     pub(crate) fn service_undo_journal(&self, host: &Arc<crate::host::reaper::NativeHost>) {
         let cursor = host.undo_cursor(&|| self.is_alive());
+        // 【游标读数改成边沿触发】它是"宿主撤销栈此刻停在哪"的唯一直接读数，而本函数
+        // 被 105 个实例各自的心跳调用（约 50 Hz）。旧读数的键是
+        // `(entry, state, depth)` 且只在**落账**那一刻打 —— 于是"游标动了但没落账"
+        // 这个形状（正是宿主回放我们不知道的那一条）在日志里完全不可见。
+        //
+        // 【为什么可以共用进程级键】所有实例读的是**同一个文档**的同一个游标，值必然
+        // 相同；共用一个键不会抖动（抖动只发生在"逐实例各有一个值"的读数上，见
+        // `ara.render.version` 那 3113 行）。
+        if let Some((entry, state)) = cursor {
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Debug,
+                "ara.undo.cursor",
+                (entry, state),
+                || format!("[undo] cursor entry={entry} state={state}"),
+            );
+        }
         // ① 落账：刚关掉的那个块要变成日志里的一条。
         if let Some((snapshot, label)) = self.host_undo.take_pending_journal() {
             match cursor {
@@ -5321,7 +5413,7 @@ impl DocumentSession {
             std::collections::BTreeMap<String, hifishifter_kernel::param_blocks::ParamBlockEditSet>,
         >,
     ) -> Result<bool, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         let mut host = self.workspace_timeline_locked()?;
         let mut edits = self.edits.lock_or_recover();
         authority.sanitize();
@@ -5705,7 +5797,7 @@ impl DocumentSession {
         binary: Option<bool>,
     ) -> Result<hifishifter_kernel::models::ParamFramesPayload, String> {
         let started = std::time::Instant::now();
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         let host = self.workspace_timeline_locked()?;
         let root = host
             .resolve_root_track_id(track_id)
@@ -5941,7 +6033,7 @@ impl DocumentSession {
         before_commit: impl FnOnce(),
     ) -> Result<u64, String> {
         hifishifter_kernel::param_blocks::validate_curve_patches(patches)?;
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         let host = self.workspace_timeline_locked()?;
         if !host.tracks.iter().any(|track| track.id == root) {
             return Err("unknown root parameter line".into());
@@ -6025,7 +6117,7 @@ impl DocumentSession {
         if present.is_some_and(|present| present.len() != values.len()) {
             return Err("values/present length mismatch".into());
         }
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         let host = self.workspace_timeline_locked()?;
         let root = host
             .resolve_root_track_id(track_id)
@@ -6130,7 +6222,7 @@ impl DocumentSession {
         frame_count: u32,
         checkpoint: bool,
     ) -> Result<serde_json::Value, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         let host = self.workspace_timeline_locked()?;
         let root = host
             .resolve_root_track_id(track_id)
@@ -6369,7 +6461,7 @@ impl DocumentSession {
         modifications: Option<&std::collections::BTreeSet<String>>,
         document_data: bool,
     ) -> Result<Vec<u8>, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         if !self.model_settled.load(Ordering::Acquire) {
             // 部分存档没有"最后一份同筛选快照"可复用；返回完整缓存是安全的超集，
             // 宿主恢复时会按文档状态合入。没有缓存才返回空载荷（而不是失败）。
@@ -6652,7 +6744,7 @@ impl DocumentSession {
     /// 同步关闭文档；保持 renderer 的原生接口存储，但撤销模型操作许可。
     pub fn close(&self) {
         {
-            let _transaction = self.transaction.lock_or_recover();
+            let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
             if !self.alive.swap(false, Ordering::AcqRel) {
                 return;
             }
@@ -6882,13 +6974,38 @@ impl DocumentSession {
                 );
             }
         }
+        // 【授权轨行的缓存只在这里刷新】本函数是"模型收口"的唯一出口，且此刻持有
+        // 事务 —— 正好是 `workspace_timeline_locked` 允许被调用的上下文。放在放锁
+        // **之前**：之后就没有事务了，而它需要。
+        self.refresh_workspace_tracks_locked();
         drop(_transaction);
         // 【B0】收口之后打一行读数（同样的读数不重复）。放在释放事务之后：
         // `diag_line` 要取多个文档锁，而本函数的锁序已经足够长，没必要再加一层。
         self.log_diag_if_changed();
-        for owner in owners {
-            owner.refresh_host_state_for_model();
-        }
+        // 【扇出改成 O(1)：只推进代次，不替实例干活】
+        //
+        // 旧实现在这里 `for owner in owners { owner.refresh_host_state_for_model() }`，
+        // 而那个方法里是真实宿主调用（`resolve_placement`、`geometry_revision` ×2、
+        // `geometry`/`geometries`、`ui_scope`）。本函数的调用者是 `end_editing` ——
+        // 于是**一个实例的 `endEditing` 要替全部 105 个实例各解一遍几何**。现场读数：
+        // 3.2 秒里 52 对回调，每对约 55 ms，合计约 27 000 次宿主调用，全部发生在
+        // `Undo_DoUndo2` 内部、宿主消息泵停摆的窗口里（用户看到的是"REAPER 未响应"）。
+        //
+        // 现在这里只做 N 次原子写。每个实例在自己的 `hfs-render-prepare` worker 上按
+        // 代次去重后刷自己那一份（见 `ExtensionOwner::refresh_if_generation_changed`）。
+        // 一条实例的几何只与它自己的 region 有关，本来就轮不到别人替它算。
+        let generation = self.publish_generation();
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Debug,
+            "ara.model.generation",
+            (generation, owners.len()),
+            || {
+                format!(
+                    "[ara] model generation {generation} published to {} instance(s); each refreshes its own geometry",
+                    owners.len()
+                )
+            },
+        );
         // 【这里**绝不**能等】本函数的主要调用者是 ARA 的 `end_editing`（`remap_and_log`
         // 的尾巴）与存档回调 —— 两者都在宿主线程上，且都是宿主**同步**进入我们的代码。
         // 等首快照就是把宿主的消息泵扣在这里，现场 REAPER 因此被判 `AppHangB1`
@@ -7575,6 +7692,88 @@ impl DocumentSession {
         self.model_dirty_since_ms.store(0, Ordering::Release);
     }
 
+    /// 记一次 ARA 模型回调（`beginEditing` / `endEditing` / region 回调）。
+    ///
+    /// 【为什么数在文档上】合并率是**文档级**结论：105 个实例各自被回调一次，与
+    /// 一个实例被回调 105 次，对"这一轮文档级收口要跑几次"是同一件事。数在实例上
+    /// 只能得到"本实例被叫了几次"，而那恰好不是要回答的问题。
+    pub(crate) fn note_model_callback(&self) {
+        self.model_callbacks.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 取走并清零"自上一轮收口以来有几个回调"。
+    pub(crate) fn take_model_callbacks(&self) -> u64 {
+        self.model_callbacks.swap(0, Ordering::AcqRel)
+    }
+
+    /// 收口跑了一轮，回报"这一代模型上已经跑了几轮"。
+    pub(crate) fn bump_model_round(&self) -> u64 {
+        self.model_rounds.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// 一次真正收口完成：这一代模型的轮次计数归零。
+    pub(crate) fn reset_model_rounds(&self) {
+        self.model_rounds.store(0, Ordering::Release);
+    }
+
+    /// 授权轨行缓存当前的输入指纹。
+    fn workspace_tracks_stamp(&self) -> WorkspaceTracksStamp {
+        (
+            self.revision.load(Ordering::Acquire),
+            self.region_rows_stamp.load(Ordering::Acquire),
+            self.ui_geometry_revision.load(Ordering::Acquire),
+            self.ui_tracks_stamp.load(Ordering::Acquire),
+        )
+    }
+
+    /// 授权轨行（缓存命中时 O(1)）。
+    ///
+    /// 【为什么返回 `Option` 而不是自己重算】重算要 `workspace_timeline_locked`，那需要
+    /// 持有 `document.transaction`；而本函数的调用方（`ara_render_input`）虽然处在那条
+    /// 事务里，却**不能**在这里再取一次锁（`Mutex` 不可重入）。所以"没有"就交给调用方
+    /// 走它原来那条路 —— 慢，但正确。
+    pub(crate) fn workspace_tracks(&self) -> Option<std::sync::Arc<Vec<Track>>> {
+        let stamp = self.workspace_tracks_stamp();
+        let cache = self.workspace_tracks.lock_or_recover();
+        match cache.as_ref() {
+            Some((known, tracks)) if *known == stamp => Some(tracks.clone()),
+            _ => None,
+        }
+    }
+
+    /// 重算并缓存授权轨行。**调用方必须已持 `document.transaction`。**
+    ///
+    /// 【为什么失败时保留旧值】`workspace_timeline_locked` 会在"时间线还没发布"的窗口
+    /// 里返回 `Err`。那一刻把缓存清掉，下一次读就退化成重建整份工作区 —— 而那正是
+    /// 加载窗口里最贵的一轮。保留旧值最多让轨行晚一拍，而晚一拍的代价远小于重建。
+    pub(crate) fn refresh_workspace_tracks_locked(&self) {
+        // 【先取指纹再算】反过来（算完再取）会把"计算期间发生的变化"记成"已经反映"，
+        // 于是那一次变化永久丢失。先取则最多多算一次。
+        let stamp = self.workspace_tracks_stamp();
+        let Ok(timeline) = self.workspace_timeline_locked() else {
+            return;
+        };
+        *self.workspace_tracks.lock_or_recover() =
+            Some((stamp, std::sync::Arc::new(timeline.tracks)));
+    }
+
+    /// 文档收口了一次：给每个实例记一代次。**O(实例) 次原子写，零次宿主调用。**
+    ///
+    /// 【不变量 I-12】文档级事件对单个实例的工作量是"一次原子写"。这里刻意不做任何
+    /// 别的事：不求解几何、不枚举清单、不取宿主、不格式化字符串。谁需要新代次，谁在
+    /// 自己的线程上按代次去重后去取 —— 见 `ExtensionOwner::refresh_if_generation_changed`。
+    ///
+    /// 【为什么仍然要遍历实例】"每个实例各有一个原子量"这件事本身决定了必须写 N 次；
+    /// 但 N 次原子写是纳秒级的，与 N 次宿主调用（每次几十微秒到毫秒）差四个数量级。
+    /// 这条边界就是本方案 §3.5 的全部内容。
+    pub(crate) fn publish_generation(&self) -> u64 {
+        let generation = self.generation_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        for owner in self.renderer_owners() {
+            owner.note_document_generation(generation);
+        }
+        generation
+    }
+
     /// 距模型变脏已经过去多久（`None` = 干净）。
     pub(crate) fn model_dirty_elapsed(&self) -> Option<std::time::Duration> {
         let since = self.model_dirty_since_ms.load(Ordering::Acquire);
@@ -7891,7 +8090,7 @@ clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved
     /// 期间答案确实是否；把它留在 true 会让"还没重排完"被误判成"已经就绪"。
     /// 它与"已发布的快照还在不在"是两个问题，本轮只改后者。
     pub fn clear_renderers(&self) {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         self.clear_renderers_locked();
     }
 
@@ -7917,7 +8116,7 @@ clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved
 
     /// 授权开关只撤销播放许可，不改变宿主内容/布局的乐观并发版本。
     pub fn revoke_renderers(&self) {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         self.revoke_snapshots();
     }
 

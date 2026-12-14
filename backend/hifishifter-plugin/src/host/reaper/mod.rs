@@ -9,6 +9,12 @@ pub(super) mod item_chunk;
 pub(crate) use item_chunk::RewrittenItem;
 mod write;
 pub(crate) use write::{HostClipTarget, HostUndoBlock};
+/// "宿主正在 `Undo_EndBlock2` 里"与"它来取过几次状态"（诊断，见 `write.rs`）。
+///
+/// 【为什么要在这里再导出一次】`getState` 落在 `render::extension::session` 上，
+/// 而那个模块不是 `reaper` 的子模块 —— 没有这条再导出，判据只能写在宿主适配层里，
+/// 而它恰好是唯一**看不到**回调的地方。
+pub(crate) use write::{note_undo_get_state, undo_block_is_closing};
 mod media;
 mod midi;
 mod midi_time;

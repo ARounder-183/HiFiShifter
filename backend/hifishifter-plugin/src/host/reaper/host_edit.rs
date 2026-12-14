@@ -3,7 +3,7 @@ use super::{checked, HostClipTarget};
 use crate::editor::session::EditorSession;
 use crate::host::geometry::host_value_compatible;
 use crate::render::extension::{ExtensionOwner, RenderDirtyReason};
-use crate::sync::MutexExt;
+use crate::sync::{DOCUMENT_TRANSACTION, MutexExt};
 use hifishifter_kernel::state::{Clip, ClipStatePatch, TimelineState};
 use serde_json::Value;
 use std::ffi::{c_void, CStr};
@@ -1721,7 +1721,7 @@ pub(crate) fn execute_managed(
     })();
     if result.is_ok() && !styles.is_empty() {
         {
-            let _transaction = document.transaction.lock_or_recover();
+            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
             let mut edits = document.edits.lock_or_recover();
             edits.fades.extend(styles);
             edits.revision = edits
@@ -1736,7 +1736,7 @@ pub(crate) fn execute_managed(
     // 但仍要重新投影，所以放在同一事务里 merge 后由下面统一 `prepare()`。
     if result.is_ok() && !locals.is_empty() {
         let changed = {
-            let _transaction = document.transaction.lock_or_recover();
+            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
             let mut edits = document.edits.lock_or_recover();
             let mut changed = false;
             for (item, local) in locals {

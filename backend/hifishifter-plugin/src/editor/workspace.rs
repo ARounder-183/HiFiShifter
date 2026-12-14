@@ -1,7 +1,7 @@
 //! 工程编辑权限是同一活ARA文档renderer区域并集，音频输出仍按各renderer原分配隔离。
 use crate::render::document::{DocumentSession, ImportClaims};
 use crate::render::ownership::region_owners;
-use crate::sync::MutexExt;
+use crate::sync::{DOCUMENT_TRANSACTION, MutexExt};
 use hifishifter_kernel::state::TimelineState;
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
@@ -721,7 +721,7 @@ impl DocumentSession {
         selected: Option<String>,
         groups: Option<&super::private_groups::TrackGroups>,
     ) -> Result<(TimelineState, TimelineState), String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         let mut flat = self.workspace_timeline_locked()?;
         flat.selected_clip_id = selected;
         let edits = self.edits.lock_or_recover();
@@ -1646,7 +1646,7 @@ impl DocumentSession {
     }
     /// 创建item返回的GUID只用于等待它自己的真实ARA区域，不用文件名/位置匹配新clip。
     pub(crate) fn clip_for_host_item(&self, item: &str) -> Option<String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         if !self.is_alive() {
             return None;
         }
@@ -1744,7 +1744,7 @@ impl DocumentSession {
     }
     /// 无宿主getter的短事务装饰；调用者不得仍持编辑timeline锁。
     pub(crate) fn decorate_host_fades(&self, payload: &mut serde_json::Value, namespace: &str) {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         if self.is_alive() {
             self.decorate_host_fades_locked(
                 payload,
@@ -2950,7 +2950,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
     /// 全部 clip / take / 参数整份克隆一遍，只为拷十二个浮点数，而且那份克隆的淡变值
     /// 在装配重跑之后还是 0。
     pub(crate) fn ui_fade_projection(&self) -> Result<FadeProjection, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         if !self.is_alive() {
             return Err(crate::editor::errors::DOCUMENT_CLOSED.error());
         }
@@ -2961,7 +2961,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
     // 非实时诊断入口，保留供授权范围核对。
     #[cfg(test)]
     pub(crate) fn workspace_scope(&self) -> Result<WorkspaceScope, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         self.workspace_scope_locked()
     }
     /// 调用方已持transaction；真实model-ref所有权再次校验，拒绝跨文档或已销毁区域。
@@ -3042,7 +3042,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
     }
     /// 原GUI的多轨快照只扩展查看/编辑范围，不更改任何播放renderer的混音归属。
     pub fn workspace_timeline(&self) -> Result<TimelineState, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         self.workspace_timeline_locked()
     }
     pub(crate) fn workspace_timeline_locked(&self) -> Result<TimelineState, String> {

@@ -29,6 +29,18 @@ const SLOW_LOCK_WAIT: Duration = Duration::from_millis(50);
 /// 同一个位置最多这么久报一次（`[lock]` 是诊断，不是每轮读数）。
 const SLOW_LOCK_REPORT_FLOOR: Duration = Duration::from_secs(1);
 
+/// `document.transaction` 这把锁的**名字**。
+///
+/// 【为什么常量住在核心库】`lock_or_recover_named` 要求 `&'static str`，而调用点散布在
+/// 十几个模块里。让每处各写一遍字面量，必然有一天出现 `"document.transaction"` 与
+/// `"document transaction"` 两个键 —— 那时 `[lock]` 读数会把同一把锁的等待拆成两份，
+/// 而"谁在等哪一把锁"正是这条读数唯一要回答的问题。
+///
+/// 【为什么是 `document.transaction` 这个名字】它同时是重构后的**写者锁**（见方案 §3.1）：
+/// 改名而不是新建，是为了让 `[lock] waited … for document.transaction at document.rs:2734`
+/// 这条读数在重构前后指得回同一个东西。
+pub const DOCUMENT_TRANSACTION: &str = "document.transaction";
+
 /// `Mutex::lock` 的毒化恢复版本。
 pub trait MutexExt<T> {
     /// 取锁；锁已被毒化时**恢复**内部数据而不是 panic。
@@ -83,7 +95,7 @@ impl<T> MutexExt<T> for Mutex<T> {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 drop(wait);
-                note_slow_lock(site, started.elapsed());
+                note_slow_lock("mutex", site, started.elapsed());
                 (guard, false)
             }
         }
@@ -107,7 +119,7 @@ fn blocking_lock<'a, T>(mutex: &'a Mutex<T>, name: &'static str) -> MutexGuard<'
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             drop(wait);
-            note_slow_lock(site, started.elapsed());
+            note_slow_lock(name, site, started.elapsed());
             guard
         }
     }
@@ -121,12 +133,19 @@ fn blocking_lock<'a, T>(mutex: &'a Mutex<T>, name: &'static str) -> MutexGuard<'
 ///
 /// 【为什么在这里而不是每个调用点】`lock_or_recover` 是六百多处取锁的唯一入口；
 /// 探针放在这里，"新写的一处持锁调宿主"自动也被覆盖。
-fn note_slow_lock(site: &'static std::panic::Location<'static>, waited: Duration) {
+/// 【为什么带锁名】只有 `file:line` 时，同一条调用点会随源码移动而改名，而"是不是同一
+/// 把锁"这个问题必须靠**名字**回答：`document.rs:2734` 与 `ara.rs:988` 等的是同一把
+/// `document.transaction`，这一点从行号读不出来。
+fn note_slow_lock(
+    name: &'static str,
+    site: &'static std::panic::Location<'static>,
+    waited: Duration,
+) {
     if waited < SLOW_LOCK_WAIT || !should_report(site) {
         return;
     }
     log::warn!(
-        "[lock] waited {} ms for a mutex at {}:{} on thread {}{}",
+        "[lock] waited {} ms for {name} at {}:{} on thread {}{}",
         waited.as_millis(),
         site.file(),
         site.line(),

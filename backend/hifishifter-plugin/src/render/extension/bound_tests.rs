@@ -1,6 +1,7 @@
 //! `render/extension.rs` 的 `bound_tests` 测试（从内联模块纯搬到这里，`use super::*` 解析不变）。
 
 use super::*;
+use crate::sync::DOCUMENT_TRANSACTION;
 
 #[test]
 fn an_unassigned_renderer_does_not_start_preparation_work() {
@@ -152,7 +153,7 @@ fn host_tick_defers_instead_of_waiting_for_a_busy_document_transaction() {
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let locked_document = document.clone();
     let holder = std::thread::spawn(move || {
-        let _transaction = locked_document.transaction.lock_or_recover();
+        let _transaction = locked_document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         held_tx.send(()).unwrap();
         let _ = release_rx.recv();
     });
@@ -263,7 +264,7 @@ fn owned_fade_shape_changes_kernel_pcm_and_state_roundtrip_and_undo_clears_it() 
     let before = owners[0].encode_state().unwrap();
     let render = || {
         let input = {
-            let _transaction = document.transaction.lock_or_recover();
+            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
             // 与生产路径同一写法：在短事务里冻结一份编辑快照再交出去。把
             // `lock_or_recover()` 的守卫当参数直接传下去，等于在整个调用期间持有
             // 这把不可重入的锁 —— 任何一次内部回读都会变成自锁。
@@ -393,7 +394,7 @@ fn host_fades_project_into_gui_and_refresh_without_reloading_or_baking_audio() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let (keys, input) = {
-        let _transaction = document.transaction.lock_or_recover();
+        let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         // 同上：冻结一份快照，不在调用期间持有不可重入的编辑锁。
         let edits = document.edits.lock_or_recover().clone();
         owners[0].ara_render_input(&document, &edits, true).unwrap()
@@ -1101,7 +1102,7 @@ fn prepare_callback_does_not_wait_for_a_model_transaction() {
     let sources = document.edit_sources.lock_or_recover().clone();
     *document.sources.lock_or_recover() = sources;
     owner.snapshots.iter().for_each(|snapshot| snapshot.clear());
-    let held = document.transaction.lock_or_recover();
+    let held = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
     let (sent, received) = std::sync::mpsc::channel();
     let requesting = owner.clone();
     let caller = std::thread::spawn(move || {
@@ -1316,7 +1317,7 @@ fn native_assignment_observer_serializes_with_snapshot_publication_transaction()
     let (release, released) = std::sync::mpsc::channel();
     let blocking = document.clone();
     let holder = std::thread::spawn(move || {
-        let _held = blocking.transaction.lock_or_recover();
+        let _held = blocking.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         ready.send(()).unwrap();
         let _ = released.recv_timeout(std::time::Duration::from_millis(300));
     });

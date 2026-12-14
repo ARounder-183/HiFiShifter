@@ -2476,15 +2476,20 @@ fn render_mixdown_internal(
         }
         // 【一次渲染任务一条汇总，同样的计数不重复打】旧实现是"逐窗口一行 + 一串浮点"
         // （3 小时会话里 5 152 行、1.2 MB，占整份日志 15%），而它携带的其实就是这六个
-        // 计数。`pass_summary!` 只在计数变化时输出：一次拖动里连续几十次"完全相同的
-        // 汇总"只留第一条。
+        // 计数。`pass_summary!` 只在计数变化时输出。
         //
-        // 【峰值改成整数】`max_abs` 是"这一趟渲染到底有没有声音"的唯一读数，必须留；
-        // 换成 1e6 定点是为了落进计数器的形状（0 表示真的全静音）。
+        // 【为什么计数里**没有** `frames`】去重键是"这一组计数"，而 `frames` 是每一趟
+        // 渲染的**输入尺寸**：一次粘贴 52 个 item 就有 52 个互不相同的帧数，于是"同一组
+        // 计数"永远不成立 ⇒ 每一趟都打一行（现场 7 383 行）。帧数不是结论，它是输入；
+        // "渲染了几趟"由 `[render] published` 回答。
+        //
+        // 【峰值改成整 dBFS】`max_abs` 是"这一趟渲染到底有没有声音"的唯一读数，必须留；
+        // 但原始的 1e6 定点有六位有效数字，任意两趟都不会相等 —— 那等于把这条读数变成
+        // 另一个"永不重复"的字段。整 dBFS 既保住"有没有声音、多响"，又让稳态下的
+        // 计数向量真的稳定（-120 表示真的全静音）。
         crate::pass_summary!(
             "mixdown",
-            frames = out_frames,
-            peak_1e6 = (max_abs as f64 * 1e6).round() as u64,
+            peak_dbfs = peak_dbfs_bucket(max_abs),
             considered = clips_considered,
             decoded = clips_decoded,
             mixed = clips_mixed,
@@ -2502,6 +2507,28 @@ fn render_mixdown_internal(
     mix_progress.finish();
 
     Ok((out_rate, out_channels, duration_sec, mix))
+}
+
+/// 把峰值折算成"整 dBFS"的计数（`0` 以上夹到 `0`，静音记 `-120`）。
+///
+/// 【为什么需要折叠】见 `pass_summary!` 那一处的说明：`pass_summary!` 的去重键就是
+/// 这组计数本身，而任何带六位有效数字的字段都会让"同一组计数"永不成立。整 dBFS 是
+/// 人能读的最小刻度，也是"有没有声音、大概多响"够用的刻度。
+fn peak_dbfs_bucket(max_abs: f32) -> u64 {
+    // 【先判非有限与零】`log10(0)` 是 -inf，`as i64` 会得到未定义的结果；NaN 同理。
+    if !max_abs.is_finite() || max_abs <= 0.0 {
+        return 120;
+    }
+    let db = 20.0 * (max_abs as f64).log10();
+    let level = db.round();
+    // 【用"离零多少 dB"当计数】`pass_summary!` 的字段是 `u64`，负数落不进去；
+    // 而"峰值比 0 dBFS 低多少"本来就是正值、且越大越安静 —— 语义与 `peak_1e6` 的
+    // "0 表示全静音"不冲突（这里 120 表示全静音）。
+    if level >= 0.0 {
+        0
+    } else {
+        (-level).min(120.0) as u64
+    }
 }
 
 #[cfg(test)]

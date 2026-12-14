@@ -2655,6 +2655,45 @@ impl ExtensionOwner {
             stamp.document.invalidate_render_input();
         }
     }
+    /// 文档收口了一次：**只记一代次，什么都不做**。
+    ///
+    /// 【为什么不能在这里就地刷新】本函数由收口方（`end_editing` / 存档回调，都在宿主
+    /// 线程上）逐个实例调用。就地刷新就是让**一个实例的 `endEditing` 替全部 105 个实例**
+    /// 各做一遍 `resolve_placement` + `geometry_revision` ×2 + `geometry`/`geometries` +
+    /// `ui_scope` —— 现场实测每轮 55 ms，52 轮 3.2 秒，全部落在宿主消息泵停摆的窗口里。
+    ///
+    /// 【为什么 `fetch_max`】代次是单调的；两次收口之间漏掉一次刷新不影响结论，只影响
+    /// "晚一拍"。用 `store` 会让一个更旧的值盖掉更新的值（两个线程的写入顺序不保证）。
+    pub(crate) fn note_document_generation(&self, generation: u64) {
+        self.pending_generation
+            .fetch_max(generation, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// 如果文档收口过而本实例还没刷过，就刷一次自己那一份。
+    ///
+    /// 【只能在自己的 worker 上调用】它内部做真实宿主调用（见 `refresh_host_geometry`），
+    /// 而宿主线程的预算已经写死（§3.6）。调用点只有一个：`prepare_job` 的**第一行**
+    /// （在取文档事务之前）—— 那里正是 `hfs-render-prepare` 线程。
+    ///
+    /// 【为什么先推进 `refreshed_generation` 再刷】刷新本身可能失败（授权中途失效、
+    /// 宿主工程正在变）。失败时把代次停在旧值会让同一次收口被无限重试，而重试的代价是
+    /// 一次完整几何求解。宁可晚一拍，也不要把失败变成自旋 —— 下一次收口会推进代次。
+    pub(crate) fn refresh_if_generation_changed(&self) -> bool {
+        let pending = self.pending_generation.load(std::sync::atomic::Ordering::Acquire);
+        if pending == 0
+            || pending
+                <= self
+                    .refreshed_generation
+                    .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return false;
+        }
+        self.refreshed_generation
+            .store(pending, std::sync::atomic::Ordering::Release);
+        self.refresh_host_state_for_model();
+        true
+    }
+
     /// 元数据单独采集，不让每个隐藏实例重复写工程clock；宿主调用始终不持内部锁。
     pub(crate) fn refresh_host_state_for_model(&self) {
         self.refresh_host_geometry();

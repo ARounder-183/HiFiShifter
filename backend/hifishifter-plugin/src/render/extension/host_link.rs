@@ -19,7 +19,17 @@ impl ExtensionOwner {
         let keys = self.assigned_regions().map_err(|e| e.to_string())?;
         let mut timeline = self.assigned_timeline(document)?;
         // 所有授权轨道保留原kernel的全局solo/父链判定，clip仍只有本renderer分配区域。
-        timeline.tracks = document.workspace_timeline_locked()?.tracks;
+        //
+        // 【为什么不再直接调 `workspace_timeline_locked`】本函数只要它的 `.tracks`，
+        // 而它会克隆整份已发布时间线、重投影宿主静音 / take 事实 / 乐理上下文、再求解
+        // 整条父链 —— 一次 `apply_workspace_edits_with_progress` 要为 52 个实例各做一遍。
+        // 现在文档在**每次模型收口**时算一次并缓存（见 `refresh_workspace_tracks_locked`），
+        // 这里是一次 `Arc` 克隆。缓存缺席（首轮 / 时间线还没发布）时退回原路径：
+        // 慢，但正确 —— 而且那两种情形本来就只发生一次。
+        timeline.tracks = match document.workspace_tracks() {
+            Some(tracks) => (*tracks).clone(),
+            None => document.workspace_timeline_locked()?.tracks,
+        };
         // 【为什么这里也要播种宿主 take 事实】渲染路径**不经过** `workspace_timeline_locked`
         // 的 clip 过滤（见上一行的注释：只借了 tracks）。而 `assigned_timeline` 读的是
         // `document.timeline`（ARA 映射产物），ARA **没有**方向位/循环源/声道模式

@@ -94,6 +94,7 @@ use crate::render::ownership::region_owners;
 use crate::render::source::SourcePcm;
 use ara2_bridge::core::ApiGeneration;
 use ara2_bridge::plugin::ExtensionRoles;
+use crate::sync::DOCUMENT_TRANSACTION;
 
 /// **预算耗尽只是退避，不是永久停止自动渲染。**
 ///
@@ -4275,7 +4276,7 @@ fn two_long_tracks_update_atomically_with_old_ready_audio_inside_pcm_budget() {
     let a = source(0.25);
     let b = source(0.5);
     {
-        let _transaction = document.transaction.lock_or_recover();
+        let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         let mut timeline = document.timeline.lock_or_recover();
         let timeline = timeline.as_mut().unwrap();
         timeline.project_sec = seconds;
@@ -4469,7 +4470,7 @@ fn host_move_without_local_generation_reapplies_and_reuses_analysis_file() {
         std::time::Duration::from_secs(10),
     );
     {
-        let _transaction = document.transaction.lock_or_recover();
+        let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         let mut timeline = document.timeline.lock_or_recover();
         let timeline = timeline.as_mut().unwrap();
         timeline.clips[0].start_sec = 1.;
@@ -4637,7 +4638,7 @@ fn same_host_source_identity_changed_pcm_invalidates_original_pitch_without_relo
         })
         .collect();
     {
-        let _transaction = document.transaction.lock_or_recover();
+        let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
         let pcm = Arc::new(SourcePcm {
             covered: Vec::new(),
             sample_rate: 44100,
