@@ -348,8 +348,24 @@ export const timelineApi = {
     // 真正决定曲线位置的地方现读设置（独立 App 是 `move_clips` 的命令边界，插件是
     // `ParameterAtlas` 的投影）。随命令捎带一份快照，必然得到两个来源 —— 而这一维
     // 曾经因为「放在批次层、后端按每条 move 去读」而**永远**读不到。
-    moveClip: (payload: { clipId: string; startSec: number; trackId?: string }) =>
-        invoke<TimelineResult>("move_clip", payload.clipId, payload.startSec, payload.trackId),
+    moveClip: (payload: {
+        clipId: string;
+        startSec: number;
+        trackId?: string;
+        /** 独立 App：与几何同事务落库的自动交叉淡化补丁（插件模式不传）。 */
+        autoFadeUpdates?: Array<{
+            clipId: string;
+            autoFadeInSec?: number;
+            autoFadeOutSec?: number;
+        }>;
+    }) =>
+        invoke<TimelineResult>(
+            "move_clip",
+            payload.clipId,
+            payload.startSec,
+            payload.trackId,
+            payload.autoFadeUpdates,
+        ),
 
     moveClips: (payload: {
         moves: Array<{
@@ -357,7 +373,13 @@ export const timelineApi = {
             startSec: number;
             trackId?: string;
         }>;
-    }) => invoke<TimelineResult>("move_clips", payload.moves),
+        /** 独立 App：与几何同事务落库的自动交叉淡化补丁（插件模式不传）。 */
+        autoFadeUpdates?: Array<{
+            clipId: string;
+            autoFadeInSec?: number;
+            autoFadeOutSec?: number;
+        }>;
+    }) => invoke<TimelineResult>("move_clips", payload.moves, payload.autoFadeUpdates),
 
     getClipLinkedParams: (clipId: string) =>
         invoke<{ ok: boolean; linkedParams?: LinkedParamCurves }>("get_clip_linked_params", clipId),

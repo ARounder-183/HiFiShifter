@@ -1,28 +1,57 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
-import { labelInterval, removeBoundary, splitBoundary, type BoundaryEdit } from "./edit";
-import { moveBoundary, type Marks } from "./model";
+import {
+    completeTimeline,
+    labelInterval,
+    removeBoundary,
+    splitBoundary,
+    type BoundaryEdit,
+} from "./edit";
+import {
+    moveBoundary,
+    parseSelection,
+    provenanceLabels,
+    reviewLabels,
+    selectionKey,
+    syllableForPhone,
+    transitionKindLabels,
+    type PhraseMarks,
+    type ReviewState,
+} from "./model";
 import { phrasePreview } from "./preview";
 import { useI18n } from "../../i18n/I18nProvider";
 
 interface Props {
     path: string;
-    document: Marks;
+    document: PhraseMarks;
     selected: string | null;
-    onSelect: (id: string) => void;
-    onChange: (doc: Marks) => void;
-    onCommit: (before: Marks) => void;
+    onSelect: (key: string) => void;
+    onChange: (doc: PhraseMarks) => void;
+    onCommit: (before: PhraseMarks) => void;
     onUndo?: () => void;
     onRedo?: () => void;
     playhead: number;
     onSeek: (time: number) => void;
 }
 type Drag =
-    | { kind: "boundary"; id: string; before: Marks; x: number; pointerId: number; moved: boolean }
+    | {
+          kind: "boundary";
+          id: string;
+          before: PhraseMarks;
+          x: number;
+          pointerId: number;
+          moved: boolean;
+      }
     | { kind: "pan"; x: number; left: number; pointerId: number }
     | { kind: "seek"; pointerId: number }
     | null;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const MAX_ZOOM = 512;
+const reviewGlyph: Record<ReviewState, string> = {
+    confirmed: "✓",
+    auto_draft: "○",
+    needs_review: "!",
+    disabled: "×",
+};
 
 export function PhraseAnnotationSurface({
     path,
@@ -47,14 +76,21 @@ export function PhraseAnnotationSurface({
     const scroll = useRef<HTMLDivElement>(null);
     const surface = useRef<HTMLDivElement>(null);
     const labels = useRef(new Map<string, HTMLInputElement>());
-    const labelBefore = useRef<Marks | null>(null);
+    const labelBefore = useRef<PhraseMarks | null>(null);
     const preserveViewForFocus = useRef<string | null>(null);
     const drag = useRef<Drag>(null);
     const [width, setWidth] = useState(900);
     const [viewLeft, setViewLeft] = useState(0);
-    const selectedPhone = doc.phones.find((p) => p.id === selected);
+    const selection = parseSelection(selected);
+    const selectedPhoneId = selection?.kind === "phone" ? selection.id : null;
+    const selectedSyllableId = selection?.kind === "syllable" ? selection.id : null;
+    const selectedTransitionId = selection?.kind === "transition" ? selection.id : null;
+    const selectedPhone = doc.phones.find((p) => p.id === selectedPhoneId);
+    const selectedSyllable = doc.syllables.find((s) => s.id === selectedSyllableId);
+    const selectedTransition = doc.transitions.find((tr) => tr.id === selectedTransitionId);
+    const ownerSyllable = selectedPhoneId ? syllableForPhone(doc, selectedPhoneId) : undefined;
     const boundaryIndex = doc.phones.findIndex((p) => p.id === boundaryId);
-    const pct = (time: number) => `${(time / doc.duration) * 100}%`;
+    const pct = (time: number) => `${(time / doc.duration_sec) * 100}%`;
 
     useEffect(() => {
         let cancelled = false;
@@ -153,14 +189,14 @@ export function PhraseAnnotationSurface({
     useEffect(() => {
         const node = scroll.current;
         if (!phrasePreview.isPlaying() || !node) return;
-        const x = (playhead / doc.duration) * width * zoom;
+        const x = (playhead / doc.duration_sec) * width * zoom;
         if (x < node.scrollLeft || x > node.scrollLeft + width - 20)
             node.scrollLeft = Math.max(0, x - width / 4);
-    }, [playhead, doc.duration, width, zoom]);
+    }, [playhead, doc.duration_sec, width, zoom]);
 
     const timeAt = (clientX: number) => {
         const r = surface.current!.getBoundingClientRect();
-        return clamp(((clientX - r.left) / r.width) * doc.duration, 0, doc.duration);
+        return clamp(((clientX - r.left) / r.width) * doc.duration_sec, 0, doc.duration_sec);
     };
     const revealLabel = (input: HTMLInputElement) => {
         const cell = input.parentElement!;
@@ -189,7 +225,7 @@ export function PhraseAnnotationSurface({
         if (!result) return;
         onChange(result.document);
         onCommit(doc);
-        onSelect(result.id);
+        onSelect(selectionKey("phone", result.id));
         setBoundaryId(null);
         focusLabel(result.id, preserveView);
     };
@@ -221,7 +257,7 @@ export function PhraseAnnotationSurface({
         e.preventDefault();
         e.stopPropagation();
         surface.current?.focus({ preventScroll: true });
-        onSelect(id);
+        onSelect(selectionKey("phone", id));
         setBoundaryId(id);
         surface.current?.setPointerCapture(e.pointerId);
         drag.current = {
@@ -243,19 +279,39 @@ export function PhraseAnnotationSurface({
             if (!d.moved && Math.abs(e.clientX - d.x) < 2) return;
             d.moved = true;
             const index = d.before.phones.findIndex((p) => p.id === d.id);
+            if (index < 0) return;
             const delta =
-                ((e.clientX - d.x) / surface.current!.getBoundingClientRect().width) * doc.duration;
-            onChange(moveBoundary(d.before, index, "start", d.before.phones[index].start + delta));
+                ((e.clientX - d.x) / surface.current!.getBoundingClientRect().width) *
+                doc.duration_sec;
+            onChange(
+                moveBoundary(d.before, index, "start", d.before.phones[index].start_sec + delta),
+            );
         }
     };
-    const idealStep = doc.duration / zoom / 8;
+    const fillSilence = () => {
+        const next = completeTimeline(doc);
+        if (next === doc) return;
+        onChange(next);
+        onCommit(doc);
+    };
+    const reviewBadge = (state: ReviewState) => (
+        <span
+            className="vb-review-badge"
+            data-review-state={state}
+            title={`${t("vb_review_status")}: ${t(reviewLabels[state])}`}
+            aria-label={`${t("vb_review_status")}: ${t(reviewLabels[state])}`}
+        >
+            {reviewGlyph[state]}
+        </span>
+    );
+    const idealStep = doc.duration_sec / zoom / 8;
     const tickBase = 10 ** Math.floor(Math.log10(idealStep));
     const tickStep = [1, 2, 5, 10].find((n) => n * tickBase >= idealStep)! * tickBase;
     const tickDecimals = Math.max(0, -Math.floor(Math.log10(tickStep)));
-    const firstTick = Math.floor(((viewLeft / (width * zoom)) * doc.duration) / tickStep);
+    const firstTick = Math.floor(((viewLeft / (width * zoom)) * doc.duration_sec) / tickStep);
     const lastTick = Math.min(
-        Math.floor(doc.duration / tickStep),
-        Math.ceil((((viewLeft + width) / (width * zoom)) * doc.duration) / tickStep),
+        Math.floor(doc.duration_sec / tickStep),
+        Math.ceil((((viewLeft + width) / (width * zoom)) * doc.duration_sec) / tickStep),
     );
     const ticks = Array.from(
         { length: Math.max(0, lastTick - firstTick + 1) },
@@ -287,6 +343,7 @@ export function PhraseAnnotationSurface({
                 >
                     ◌ {t("vb_mark_breath")}
                 </button>
+                <button onClick={fillSilence}>{t("vb_fill_silence")}</button>
                 <span className="vb-grow" />
                 <span className="vb-zoom-readout">{Math.round(zoom * 100)}%</span>
                 <button
@@ -323,8 +380,10 @@ export function PhraseAnnotationSurface({
                         surface.current?.focus({ preventScroll: true });
                         setBoundaryId(null);
                         const time = timeAt(e.clientX);
-                        const interval = doc.phones.find((p) => time >= p.start && time < p.end);
-                        if (interval) onSelect(interval.id);
+                        const interval = doc.phones.find(
+                            (p) => time >= p.start_sec && time < p.end_sec,
+                        );
+                        if (interval) onSelect(selectionKey("phone", interval.id));
                         onSeek(time);
                         drag.current = { kind: "seek", pointerId: e.pointerId };
                         surface.current?.setPointerCapture(e.pointerId);
@@ -345,9 +404,12 @@ export function PhraseAnnotationSurface({
                         if ((e.target as HTMLElement).matches("input")) {
                             const input = e.target as HTMLInputElement;
                             const before = labelBefore.current;
+                            const inputId = [...labels.current.entries()].find(
+                                ([, node]) => node === input,
+                            )?.[0];
                             const unchangedSinceFocus =
                                 !!before &&
-                                before.phones.find((p) => p.id === selected)?.label === input.value;
+                                before.phones.find((p) => p.id === inputId)?.label === input.value;
                             if (
                                 unchangedSinceFocus &&
                                 (e.ctrlKey || e.metaKey) &&
@@ -382,7 +444,7 @@ export function PhraseAnnotationSurface({
                                     doc,
                                     boundaryIndex,
                                     "start",
-                                    doc.phones[boundaryIndex].start +
+                                    doc.phones[boundaryIndex].start_sec +
                                         (e.key === "ArrowLeft" ? -step : step),
                                 ),
                             );
@@ -410,21 +472,71 @@ export function PhraseAnnotationSurface({
                     </div>
                     <div className="vb-boundary-wave">
                         <canvas ref={canvas} />
+                        {doc.syllables.flatMap((s) =>
+                            (s.stable_vowel_regions_sec ?? []).map(([start, end], index) => (
+                                <div
+                                    key={`stable:${s.id}:${index}`}
+                                    className="vb-stable-region"
+                                    style={{
+                                        left: pct(start),
+                                        width: pct(end - start),
+                                    }}
+                                    title={`${t("vb_stable_regions")} · ${s.reading}`}
+                                    aria-label={`${t("vb_stable_regions")} · ${s.reading}`}
+                                />
+                            )),
+                        )}
+                        {doc.syllables.map((s) =>
+                            s.vowel_onset_sec != null ? (
+                                <button
+                                    type="button"
+                                    key={`anchor:${s.id}`}
+                                    className={`vb-vowel-anchor ${
+                                        selectedSyllableId === s.id ? "selected" : ""
+                                    }`}
+                                    style={{ left: pct(s.vowel_onset_sec) }}
+                                    title={tVars("vb_vowel_anchor", { label: s.reading })}
+                                    aria-label={tVars("vb_vowel_anchor", { label: s.reading })}
+                                    onPointerDown={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        onSelect(selectionKey("syllable", s.id));
+                                    }}
+                                >
+                                    <span aria-hidden="true">A</span>
+                                </button>
+                            ) : null,
+                        )}
                         {!buffer && !error && <span>{t("vb_loading_waveform")}</span>}
                     </div>
                     {doc.phones.map((p) => (
                         <div
                             key={`shade:${p.id}`}
-                            className={`vb-interval-shade ${selected === p.id ? "selected" : ""} ${p.role === "breath" ? "breath" : ""}`}
-                            style={{ left: pct(p.start), width: pct(p.end - p.start) }}
+                            className={`vb-interval-shade ${
+                                selectedPhoneId === p.id ? "selected" : ""
+                            } ${p.role === "breath" ? "breath" : ""} ${
+                                p.role === "silence" ? "silence" : ""
+                            }`}
+                            style={{
+                                left: pct(p.start_sec),
+                                width: pct(p.end_sec - p.start_sec),
+                            }}
                         />
                     ))}
                     <div className="vb-boundary-labels">
                         {doc.phones.map((p, i) => (
                             <div
                                 key={p.id}
-                                className={`vb-interval-label ${p.role === "breath" ? "breath" : ""} ${selected === p.id ? "selected" : ""}`}
-                                style={{ left: pct(p.start), width: pct(p.end - p.start) }}
+                                className={`vb-interval-label ${
+                                    p.role === "breath" ? "breath" : ""
+                                } ${p.role === "silence" ? "silence" : ""} ${
+                                    selectedPhoneId === p.id ? "selected" : ""
+                                }`}
+                                style={{
+                                    left: pct(p.start_sec),
+                                    width: pct(p.end_sec - p.start_sec),
+                                }}
+                                data-provenance={p.provenance ?? "auto"}
                             >
                                 <input
                                     ref={(node) => {
@@ -434,9 +546,10 @@ export function PhraseAnnotationSurface({
                                     value={p.label}
                                     aria-label={tVars("vb_interval_name", { index: i + 1 })}
                                     placeholder={t("vb_sound_name")}
+                                    title={t(provenanceLabels[p.provenance ?? "auto"])}
                                     onFocus={(e) => {
                                         labelBefore.current = structuredClone(doc);
-                                        onSelect(p.id);
+                                        onSelect(selectionKey("phone", p.id));
                                         setBoundaryId(null);
                                         if (preserveViewForFocus.current === p.id)
                                             preserveViewForFocus.current = null;
@@ -472,32 +585,158 @@ export function PhraseAnnotationSurface({
                                 <small>
                                     {p.role === "breath"
                                         ? t("vb_breath")
-                                        : `${Math.round((p.end - p.start) * 1000)} ms`}
+                                        : p.role === "silence"
+                                          ? t("vb_silence")
+                                          : `${Math.round((p.end_sec - p.start_sec) * 1000)} ms`}
                                 </small>
                             </div>
                         ))}
+                    </div>
+                    <div
+                        className="vb-layer-row vb-syllable-row"
+                        role="group"
+                        aria-label={t("vb_syllables")}
+                    >
+                        {doc.syllables.map((s) => {
+                            const tags = doc.tags
+                                .filter(
+                                    (tag) =>
+                                        tag.scope.kind === "syllable" &&
+                                        tag.scope.syllable_id === s.id,
+                                )
+                                .map((tag) => tag.tag);
+                            const title = [
+                                s.reading,
+                                t(reviewLabels[s.review_state]),
+                                ...tags.map((tag) => `#${tag}`),
+                            ].join(" · ");
+                            return (
+                                <button
+                                    type="button"
+                                    key={s.id}
+                                    className={`vb-syllable-chip ${
+                                        selectedSyllableId === s.id ? "selected" : ""
+                                    } ${ownerSyllable?.id === s.id ? "owner" : ""}`}
+                                    style={{
+                                        left: pct(s.start_sec),
+                                        width: pct(s.end_sec - s.start_sec),
+                                    }}
+                                    title={title}
+                                    onPointerDown={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        onSelect(selectionKey("syllable", s.id));
+                                    }}
+                                >
+                                    <span>{s.reading || "…"}</span>
+                                    {reviewBadge(s.review_state)}
+                                </button>
+                            );
+                        })}
+                    </div>
+                    <div
+                        className="vb-layer-row vb-transition-row"
+                        role="group"
+                        aria-label={t("vb_transitions")}
+                    >
+                        {doc.transitions.map((tr) => {
+                            const tags = doc.tags
+                                .filter(
+                                    (tag) =>
+                                        tag.scope.kind === "span" &&
+                                        tag.scope.start_sec < tr.end_sec &&
+                                        tag.scope.end_sec > tr.start_sec,
+                                )
+                                .map((tag) => tag.tag);
+                            const title = [
+                                tr.reading,
+                                t(transitionKindLabels[tr.kind]),
+                                t(reviewLabels[tr.review_state]),
+                                ...tags.map((tag) => `#${tag}`),
+                            ].join(" · ");
+                            return (
+                                <button
+                                    type="button"
+                                    key={tr.id}
+                                    className={`vb-transition-chip ${
+                                        selectedTransitionId === tr.id ? "selected" : ""
+                                    }`}
+                                    style={{
+                                        left: pct(tr.start_sec),
+                                        width: pct(tr.end_sec - tr.start_sec),
+                                    }}
+                                    title={title}
+                                    onPointerDown={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        onSelect(selectionKey("transition", tr.id));
+                                    }}
+                                >
+                                    <span>{tr.reading || "…"}</span>
+                                    <small>{t(transitionKindLabels[tr.kind])}</small>
+                                    {reviewBadge(tr.review_state)}
+                                </button>
+                            );
+                        })}
+                    </div>
+                    <div
+                        className="vb-layer-row vb-tag-lane"
+                        role="group"
+                        aria-label={t("vb_tags")}
+                    >
+                        {doc.tags.map((tag, index) => {
+                            const scope = tag.scope;
+                            let style: { left: string; width?: string } = { left: "0%" };
+                            if (scope.kind === "syllable") {
+                                const syllable = doc.syllables.find(
+                                    (s) => s.id === scope.syllable_id,
+                                );
+                                if (!syllable) return null;
+                                style = {
+                                    left: pct(syllable.start_sec),
+                                    width: pct(syllable.end_sec - syllable.start_sec),
+                                };
+                            } else if (scope.kind === "span") {
+                                style = {
+                                    left: pct(scope.start_sec),
+                                    width: pct(scope.end_sec - scope.start_sec),
+                                };
+                            }
+                            return (
+                                <span
+                                    key={`${index}:${tag.tag}:${scope.kind}`}
+                                    className={`vb-tag-chip ${scope.kind}`}
+                                    style={style}
+                                    title={`#${tag.tag} · ${t(
+                                        provenanceLabels[tag.provenance ?? "auto"],
+                                    )}`}
+                                >
+                                    {tag.tag}
+                                </span>
+                            );
+                        })}
                     </div>
                     {doc.phones.slice(1).map((p, i) => (
                         <button
                             key={`line:${p.id}`}
                             className={`vb-boundary-line ${boundaryId === p.id ? "selected" : ""}`}
-                            style={{ left: pct(p.start) }}
+                            style={{ left: pct(p.start_sec) }}
                             aria-label={tVars("vb_boundary_at", {
                                 index: i + 1,
-                                time: p.start.toFixed(3),
+                                time: p.start_sec.toFixed(3),
                             })}
                             title={tVars("vb_boundary_at", {
                                 index: i + 1,
-                                time: p.start.toFixed(3),
+                                time: p.start_sec.toFixed(3),
                             })}
                             onPointerDown={(e) => beginBoundary(e, p.id)}
                             onFocus={() => {
-                                onSelect(p.id);
+                                onSelect(selectionKey("phone", p.id));
                                 setBoundaryId(p.id);
                             }}
                             onDoubleClick={(e) => e.stopPropagation()}
                         >
-                            <span>{p.start.toFixed(3)}</span>
+                            <span>{p.start_sec.toFixed(3)}</span>
                         </button>
                     ))}
                     <div className="vb-boundary-playhead" style={{ left: pct(playhead) }}>
@@ -509,14 +748,22 @@ export function PhraseAnnotationSurface({
                 <span>
                     {boundaryIndex > 0
                         ? tVars("vb_selected_boundary", {
-                              time: doc.phones[boundaryIndex].start.toFixed(3),
+                              time: doc.phones[boundaryIndex].start_sec.toFixed(3),
                           })
                         : selectedPhone
                           ? tVars("vb_selected_interval", {
-                                start: selectedPhone.start.toFixed(3),
-                                end: selectedPhone.end.toFixed(3),
+                                start: selectedPhone.start_sec.toFixed(3),
+                                end: selectedPhone.end_sec.toFixed(3),
                             })
-                          : t("vb_click_to_seek")}
+                          : selectedSyllable
+                            ? `${tVars("vb_syllable_label", {
+                                  label: selectedSyllable.reading,
+                              })} · ${selectedSyllable.start_sec.toFixed(3)}–${selectedSyllable.end_sec.toFixed(3)}s`
+                            : selectedTransition
+                              ? `${tVars("vb_transition_label", {
+                                    label: selectedTransition.reading,
+                                })} · ${selectedTransition.start_sec.toFixed(3)}–${selectedTransition.end_sec.toFixed(3)}s`
+                              : t("vb_click_to_seek")}
                 </span>
                 <span>{t("vb_label_hint")}</span>
             </div>

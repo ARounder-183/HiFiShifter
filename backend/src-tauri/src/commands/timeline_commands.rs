@@ -343,6 +343,7 @@ pub fn move_clip(
     start_sec: f64,
     track_id: Option<String>,
     move_linked_params: Option<bool>,
+    auto_fade_updates: Option<Vec<crate::state::BulkClipStatePatch>>,
 ) -> crate::models::TimelineStatePayload {
     {
         // 【panic 守卫】同步命令在 WebView IPC 线程内联执行：panic 越过
@@ -350,7 +351,16 @@ pub fn move_clip(
         common::guard_command(
             "move_clip",
             common::timeline_error_payload("panic in command: move_clip"),
-            || timeline::move_clip(state, clip_id, start_sec, track_id, move_linked_params),
+            || {
+                timeline::move_clip(
+                    state,
+                    clip_id,
+                    start_sec,
+                    track_id,
+                    move_linked_params,
+                    auto_fade_updates,
+                )
+            },
         )
     }
 }
@@ -360,6 +370,7 @@ pub fn move_clips(
     state: State<'_, AppState>,
     moves: Vec<crate::state::MoveClipPayload>,
     move_linked_params: Option<bool>,
+    auto_fade_updates: Option<Vec<crate::state::BulkClipStatePatch>>,
 ) -> crate::models::TimelineStatePayload {
     {
         // 【panic 守卫】同步命令在 WebView IPC 线程内联执行：panic 越过
@@ -367,7 +378,7 @@ pub fn move_clips(
         common::guard_command(
             "move_clips",
             common::timeline_error_payload("panic in command: move_clips"),
-            || timeline::move_clips(state, moves, move_linked_params),
+            || timeline::move_clips(state, moves, move_linked_params, auto_fade_updates),
         )
     }
 }

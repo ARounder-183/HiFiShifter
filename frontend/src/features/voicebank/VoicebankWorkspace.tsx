@@ -2,16 +2,28 @@ import { useEffect, useRef, useState } from "react";
 import { fileBrowserApi } from "../../services/api/fileBrowser";
 import { useShortcutSuppression } from "../../ui/shortcutScope";
 import { openVoicebank, useVoicebank } from "./library";
-import { labelInterval } from "./edit";
+import { labelInterval, removeTransition, updateTransition, type TransitionPatch } from "./edit";
 import {
+    allTagNames,
     constrainSyllableTiming,
     moveBoundary,
     noteName,
+    parseSelection,
+    phoneRoleLabels,
+    provenanceLabels,
     reviewLabels,
+    setScopeTags,
+    syllableForPhone,
     syllablePhones,
-    type Marks,
+    tagsAtScope,
+    transitionKindLabels,
+    vowelRange,
+    type PhraseMarks,
     type Part,
+    type PhoneRole,
     type ReviewState,
+    type TagScope,
+    type TransitionKind,
 } from "./model";
 import { PhraseAnnotationSurface } from "./PhraseAnnotationSurface";
 import { phrasePreview } from "./preview";
@@ -35,7 +47,7 @@ function Calibration({ onClose }: { onClose: () => void }) {
     const { t, tVars } = useI18n();
     const library = useVoicebank();
     const editor = useMarksEditor(library?.directory ?? "");
-    const [relative, setRelative] = useState("");
+    const [phraseId, setPhraseId] = useState("");
     const [selected, setSelected] = useState<string | null>(null);
     const [filter, setFilter] = useState("");
     const [reviewFilter, setReviewFilter] = useState("all");
@@ -44,13 +56,15 @@ function Calibration({ onClose }: { onClose: () => void }) {
     const [head, setHead] = useState(0);
     const [playing, setPlaying] = useState(false);
     const [scope, setScope] = useState("selection");
-    const reviewOptions = (["draft", "confirmed", "review", "disabled"] as const).map((value) => ({
-        value,
-        label: t(reviewLabels[value]),
-    }));
+    const reviewOptions = (["auto_draft", "needs_review", "confirmed", "disabled"] as const).map(
+        (value) => ({
+            value,
+            label: t(reviewLabels[value]),
+        }),
+    );
     const root = useRef<HTMLDivElement>(null);
     const doc = editor.doc,
-        phrase = library?.files.find((f) => f.relative === relative);
+        phrase = library?.files.find((f) => f.index.phrase_id === phraseId);
     useShortcutSuppression(true);
     useEffect(() => {
         const previous = document.activeElement as HTMLElement | null;
@@ -80,7 +94,7 @@ function Calibration({ onClose }: { onClose: () => void }) {
             if (picked.path) {
                 phrasePreview.stop();
                 await openVoicebank(picked.path);
-                setRelative("");
+                setPhraseId("");
                 setSelected(null);
             }
         } catch (e) {
@@ -89,12 +103,12 @@ function Calibration({ onClose }: { onClose: () => void }) {
             setBusy(false);
         }
     };
-    const load = async (r: string) => {
-        const f = library?.files.find((f) => f.relative === r);
-        if (!f) return;
-        if (await editor.load(f)) {
+    const load = async (id: string) => {
+        const file = library?.files.find((f) => f.index.phrase_id === id);
+        if (!file) return;
+        if (await editor.load(file)) {
             phrasePreview.stop();
-            setRelative(r);
+            setPhraseId(id);
             setSelected(null);
             setHead(0);
         }
@@ -105,76 +119,70 @@ function Calibration({ onClose }: { onClose: () => void }) {
             onClose();
         }
     };
-    const edit = (mutate: (next: Marks) => void) => {
+    const edit = (mutate: (next: PhraseMarks) => void) => {
         if (!doc) return;
         const next = structuredClone(doc);
         mutate(next);
-        next.source = "manual";
         editor.change(next, doc);
     };
+    const applyDocument = (next: PhraseMarks | null) => {
+        if (!doc || !next || next === doc) return;
+        editor.change(next, doc);
+    };
+    const selection = parseSelection(selected);
+    const phone =
+        selection?.kind === "phone" && doc
+            ? doc.phones.find((p) => p.id === selection.id)
+            : undefined;
+    const transition =
+        selection?.kind === "transition" && doc
+            ? doc.transitions.find((tr) => tr.id === selection.id)
+            : undefined;
+    const explicitSyllable =
+        selection?.kind === "syllable" && doc
+            ? doc.syllables.find((s) => s.id === selection.id)
+            : undefined;
+    const ownerSyllable = phone && doc ? syllableForPhone(doc, phone.id) : undefined;
+    const syllable = explicitSyllable ?? ownerSyllable;
     const setPhoneBoundary = (edge: "start" | "end", value: number) => {
         if (!doc || !phone || !Number.isFinite(value)) return;
-        editor.change(
-            moveBoundary(
-                doc,
-                doc.phones.findIndex((p) => p.id === phone.id),
-                edge,
-                value,
-            ),
-            doc,
-        );
+        const index = doc.phones.findIndex((p) => p.id === phone.id);
+        if (index < 0) return;
+        editor.change(moveBoundary(doc, index, edge, value), doc);
     };
-    const phone = doc?.phones.find((p) => p.id === selected);
-    const syllable = doc?.syllables.find(
-        (s) => s.id === selected || `vc:${s.id}` === selected || s.phones.includes(selected ?? ""),
-    );
-    const vcIndex = doc?.syllables.findIndex((s) => `vc:${s.id}` === selected) ?? -1;
-    const members = doc
-        ? vcIndex >= 0
-            ? [
-                  ...syllablePhones(doc, doc.syllables[vcIndex]).filter(
-                      (p) => p.role === "nucleus",
-                  ),
-                  ...syllablePhones(doc, doc.syllables[vcIndex + 1]).filter(
-                      (p) => p.role === "onset",
-                  ),
-              ]
-            : phone
-              ? [phone]
-              : syllable
-                ? syllablePhones(doc, syllable)
-                : doc.phones
-        : [];
-    const range = members.length
-        ? [
-              vcIndex >= 0
-                  ? Math.max(
-                        members[0].start,
-                        Math.min(
-                            syllable?.stableEnd ??
-                                members[0].start + (members[0].end - members[0].start) * 0.65,
-                            members[0].end - 0.01,
-                        ),
-                    )
-                  : members[0].start,
-              members.at(-1)!.end,
-          ]
-        : [0, doc?.duration ?? 0];
+    const range: [number, number] = !doc
+        ? [0, 0]
+        : transition
+          ? [transition.start_sec, transition.end_sec]
+          : phone
+            ? [phone.start_sec, phone.end_sec]
+            : explicitSyllable
+              ? [explicitSyllable.start_sec, explicitSyllable.end_sec]
+              : doc.phones.length
+                ? [
+                      Math.min(...doc.phones.map((p) => p.start_sec)),
+                      Math.max(...doc.phones.map((p) => p.end_sec)),
+                  ]
+                : [0, doc.duration_sec];
     const play = async (mode: "whole" | "selection" | "boundary" | "context" | "head") => {
         if (!phrase || !doc) return;
         let [start, end] =
-            mode === "whole" ? [0, doc.duration] : mode === "head" ? [head, doc.duration] : range;
+            mode === "whole"
+                ? [0, doc.duration_sec]
+                : mode === "head"
+                  ? [head, doc.duration_sec]
+                  : range;
         if (mode === "boundary") {
             start = Math.max(0, range[0] - 0.12);
-            end = Math.min(doc.duration, range[0] + 0.18);
+            end = Math.min(doc.duration_sec, range[0] + 0.18);
         }
         if (mode === "context") {
             start = Math.max(0, start - 0.25);
-            end = Math.min(doc.duration, end + 0.25);
+            end = Math.min(doc.duration_sec, end + 0.25);
         }
         if (end - start < 0.005) return;
         const part: Part = {
-            path: phrase.path,
+            path: phrase.wav_path,
             start,
             end,
             offset: 0,
@@ -188,61 +196,190 @@ function Calibration({ onClose }: { onClose: () => void }) {
             setError(String(e));
         }
     };
-    const scoped =
-        scope === "phrase" ? doc : vcIndex >= 0 ? members[0] : (phone ?? syllable ?? doc);
-    const updateScope = (tags?: string[], review?: ReviewState) =>
+    const tagScope: TagScope = !doc
+        ? { kind: "phrase" }
+        : scope === "phrase"
+          ? { kind: "phrase" }
+          : transition
+            ? {
+                  kind: "span",
+                  start_sec: transition.start_sec,
+                  end_sec: transition.end_sec,
+              }
+            : explicitSyllable
+              ? { kind: "syllable", syllable_id: explicitSyllable.id }
+              : phone
+                ? { kind: "span", start_sec: phone.start_sec, end_sec: phone.end_sec }
+                : syllable
+                  ? { kind: "syllable", syllable_id: syllable.id }
+                  : { kind: "phrase" };
+    const scopedTags = doc ? tagsAtScope(doc, tagScope) : [];
+    const reviewTarget =
+        scope === "phrase"
+            ? doc
+            : transition
+              ? transition
+              : explicitSyllable
+                ? explicitSyllable
+                : phone
+                  ? ownerSyllable
+                  : syllable
+                    ? syllable
+                    : doc;
+    const updateTags = (tags: string[]) => {
+        if (!doc) return;
         edit((next) => {
-            const targets =
-                scope !== "phrase" && vcIndex >= 0
-                    ? next.phones.filter((p) => members.some((m) => m.id === p.id))
-                    : [
-                          scope === "phrase"
-                              ? next
-                              : (next.phones.find((p) => p.id === selected) ??
-                                next.syllables.find((s) => s.id === selected) ??
-                                next),
-                      ];
-            for (const target of targets) {
-                if (tags) target.tags = tags;
-                if (review) target.review = review;
-            }
+            const updated = setScopeTags(next, tagScope, tags, "manual");
+            next.tags = updated.tags;
         });
+    };
+    const updateReview = (state: ReviewState) => {
+        if (!doc) return;
+        edit((next) => {
+            if (scope === "phrase" || (!transition && !explicitSyllable && !phone && !syllable)) {
+                next.review_state = state;
+                return;
+            }
+            if (transition) {
+                const target = next.transitions.find((tr) => tr.id === transition.id);
+                if (target) target.review_state = state;
+                return;
+            }
+            const target = next.syllables.find(
+                (s) => s.id === (explicitSyllable?.id ?? ownerSyllable?.id),
+            );
+            if (target) target.review_state = state;
+        });
+    };
+    const touchSyllable = (next: PhraseMarks, id: string) => {
+        const target = next.syllables.find((s) => s.id === id);
+        if (!target) return;
+        constrainSyllableTiming(next, target);
+        target.provenance = "manual";
+        if (target.review_state !== "disabled") target.review_state = "needs_review";
+        if (next.review_state !== "disabled") next.review_state = "needs_review";
+    };
+    const updateSyllableAnchor = (id: string, value: number | undefined) => {
+        edit((next) => {
+            const target = next.syllables.find((s) => s.id === id);
+            if (!target) return;
+            if (value === undefined) delete target.vowel_onset_sec;
+            else target.vowel_onset_sec = value;
+            touchSyllable(next, id);
+        });
+    };
+    const updateStableRegion = (
+        id: string,
+        index: number,
+        edge: "start" | "end",
+        value: number,
+    ) => {
+        if (!Number.isFinite(value)) return;
+        edit((next) => {
+            const target = next.syllables.find((s) => s.id === id);
+            if (!target) return;
+            const regions = (target.stable_vowel_regions_sec ?? []).map(
+                ([start, end]) => [start, end] as [number, number],
+            );
+            if (!regions[index]) return;
+            regions[index][edge === "start" ? 0 : 1] = value;
+            target.stable_vowel_regions_sec = regions;
+            touchSyllable(next, id);
+        });
+    };
+    const addStableRegion = (id: string) => {
+        if (!doc) return;
+        const target = doc.syllables.find((s) => s.id === id);
+        if (!target) return;
+        const [low, high] = vowelRange(doc, target);
+        if (high - low < 0.01) return;
+        edit((next) => {
+            const syllable = next.syllables.find((s) => s.id === id);
+            if (!syllable) return;
+            syllable.stable_vowel_regions_sec = [
+                ...(syllable.stable_vowel_regions_sec ?? []),
+                [low, high],
+            ];
+            touchSyllable(next, id);
+        });
+    };
+    const removeStableRegion = (id: string, index: number) => {
+        edit((next) => {
+            const target = next.syllables.find((s) => s.id === id);
+            if (!target) return;
+            target.stable_vowel_regions_sec = (target.stable_vowel_regions_sec ?? []).filter(
+                (_, i) => i !== index,
+            );
+            touchSyllable(next, id);
+        });
+    };
+    const patchTransition = (id: string, patch: TransitionPatch) => {
+        if (!doc) return;
+        applyDocument(updateTransition(doc, id, patch));
+    };
     const visible =
         library?.files.filter((f) => {
-            const d = f.document;
-            return (
-                (reviewFilter === "all" ||
-                    d?.review === reviewFilter ||
-                    (reviewFilter === "issues" &&
-                        (!d || d.warnings?.length || d.review === "review"))) &&
-                `${f.relative} ${d?.text} ${d?.tags.join(" ")} ${d?.phones.map((p) => `${p.label} ${p.tags.join(" ")}`).join(" ")} ${d?.syllables.flatMap((s) => s.tags).join(" ")}`
-                    .toLowerCase()
-                    .includes(filter.toLowerCase().replace(/^#/, ""))
-            );
+            const state = f.document?.review_state ?? f.index.review_state;
+            const matchesReview =
+                reviewFilter === "all" ||
+                state === reviewFilter ||
+                (reviewFilter === "issues" &&
+                    (!f.document ||
+                        !!f.error ||
+                        state === "needs_review" ||
+                        state === "auto_draft"));
+            const haystack = [
+                f.index.phrase_id,
+                f.index.wav_rel_path,
+                f.index.marks_rel_path,
+                f.document?.lyric ?? f.index.lyric_summary ?? "",
+                f.document?.language ?? "",
+                ...(f.document?.syllables.map((s) => s.reading) ?? []),
+                ...(f.document?.phones.map((p) => p.label) ?? []),
+                ...(f.document?.tags.map((tag) => tag.tag) ?? f.index.tags),
+            ]
+                .join(" ")
+                .toLowerCase();
+            return matchesReview && haystack.includes(filter.toLowerCase().replace(/^#/, ""));
         }) ?? [];
     const next = async () => {
         if (!doc) return;
         edit((n) => {
-            n.review = "confirmed";
-            n.phones.forEach((p) => {
-                if (p.review !== "disabled") p.review = "confirmed";
-            });
+            n.review_state = "confirmed";
             n.syllables.forEach((s) => {
-                if (s.review !== "disabled") s.review = "confirmed";
+                if (s.review_state !== "disabled") s.review_state = "confirmed";
+            });
+            n.transitions.forEach((tr) => {
+                if (tr.review_state !== "disabled") tr.review_state = "confirmed";
             });
         });
         if (await editor.save()) {
             const files = library?.files ?? [],
-                index = files.findIndex((f) => f.relative === relative);
-            const following = [...files.slice(index + 1), ...files.slice(0, index)].find(
-                (f) =>
-                    f.document &&
-                    f.document.review !== "confirmed" &&
-                    f.document.review !== "disabled",
-            );
-            if (following) await load(following.relative);
+                index = files.findIndex((f) => f.index.phrase_id === phraseId);
+            const following = [...files.slice(index + 1), ...files.slice(0, index)].find((f) => {
+                const state = f.document?.review_state ?? f.index.review_state;
+                return f.document && state !== "confirmed" && state !== "disabled";
+            });
+            if (following) await load(following.index.phrase_id);
         }
     };
+    const selectedProvenance =
+        phone?.provenance ?? explicitSyllable?.provenance ?? transition?.provenance;
+    const tagSuggestions = [
+        ...new Set(
+            library?.files.flatMap((f) => (f.document ? allTagNames(f.document) : f.index.tags)) ??
+                [],
+        ),
+    ];
+    const transitionFrom = transition
+        ? doc?.syllables.find((s) => s.id === transition.from_syllable_id)?.reading
+        : undefined;
+    const transitionTo = transition
+        ? transition.to_syllable_id
+            ? doc?.syllables.find((s) => s.id === transition.to_syllable_id)?.reading
+            : undefined
+        : undefined;
+    const activeReviewState = reviewTarget?.review_state ?? doc?.review_state ?? "auto_draft";
     return (
         <div className="vb-backdrop">
             <div
@@ -297,8 +434,10 @@ function Calibration({ onClose }: { onClose: () => void }) {
             >
                 <header className="vb-toolbar">
                     <strong>{t("vb_calibration")}</strong>
-                    <span className="vb-grow vb-ellipsis">
-                        {library?.directory ?? t("vb_open_prepared_library")}
+                    <span className="vb-grow vb-ellipsis" title={library?.directory}>
+                        {library?.manifest
+                            ? `${library.manifest.name} · ${library.manifest.library_id}`
+                            : (library?.directory ?? t("vb_open_prepared_library"))}
                     </span>
                     <button disabled={busy} onClick={() => void choose()}>
                         {t("vb_open_library")}
@@ -335,34 +474,51 @@ function Calibration({ onClose }: { onClose: () => void }) {
                             ]}
                         />
                         <div className="vb-file-list">
-                            {visible.map((f) => (
-                                <button
-                                    key={f.relative}
-                                    className={relative === f.relative ? "selected" : ""}
-                                    onClick={() => void load(f.relative)}
-                                >
-                                    <b>{f.relative}</b>
-                                    <span>{f.document?.text ?? t("vb_unmarked")}</span>
-                                    <small>
-                                        {f.document
-                                            ? tVars("vb_file_details", {
-                                                  status: t(reviewLabels[f.document.review]),
-                                                  duration: f.document.duration.toFixed(2),
-                                                  count: f.document.warnings?.length ?? 0,
-                                              })
-                                            : t("vb_generate_marks")}
-                                    </small>
-                                    <small>{f.document?.tags.map((t) => `#${t}`).join(" ")}</small>
-                                </button>
-                            ))}
+                            {visible.map((f) => {
+                                const state = f.document?.review_state ?? f.index.review_state;
+                                const tags = f.document ? allTagNames(f.document) : f.index.tags;
+                                return (
+                                    <button
+                                        key={f.index.phrase_id}
+                                        className={phraseId === f.index.phrase_id ? "selected" : ""}
+                                        title={`${f.index.phrase_id} · ${f.index.wav_rel_path}`}
+                                        onClick={() => void load(f.index.phrase_id)}
+                                    >
+                                        <b>{f.index.phrase_id}</b>
+                                        <span>
+                                            {f.document?.lyric ??
+                                                f.index.lyric_summary ??
+                                                t("vb_unmarked")}
+                                        </span>
+                                        <small>
+                                            {tVars("vb_file_details", {
+                                                status: t(reviewLabels[state]),
+                                                duration: f.index.duration_sec.toFixed(2),
+                                            })}
+                                        </small>
+                                        <small className="vb-ellipsis">
+                                            {tags.map((tag) => `#${tag}`).join(" ")}
+                                        </small>
+                                    </button>
+                                );
+                            })}
                         </div>
                     </aside>
                     <main className="vb-editor">
                         {!doc || !phrase ? (
                             <div className="vb-empty">
-                                <h2>{t("vb_select_phrase_to_calibrate")}</h2>
-                                <p>{t("vb_open_library_hint")}</p>
+                                <h2>
+                                    {phrase && !doc
+                                        ? t("vb_unmarked")
+                                        : t("vb_select_phrase_to_calibrate")}
+                                </h2>
+                                <p>
+                                    {phrase && !doc
+                                        ? t("vb_generate_marks")
+                                        : t("vb_open_library_hint")}
+                                </p>
                                 <p>{t("vb_auto_tag_hint")}</p>
+                                {phrase?.error && <p className="vb-error">{phrase.error}</p>}
                                 {library?.errors.map((e) => (
                                     <p key={e} className="vb-error">
                                         {e}
@@ -372,26 +528,48 @@ function Calibration({ onClose }: { onClose: () => void }) {
                         ) : (
                             <>
                                 <div className="vb-toolbar">
-                                    <strong className="vb-grow">{relative}</strong>
+                                    <strong className="vb-grow vb-ellipsis">
+                                        {phrase.index.phrase_id}
+                                    </strong>
                                     <button onClick={() => void next()}>
                                         {t("vb_confirm_next")}
                                     </button>
                                 </div>
-                                <label className="vb-transcript">
-                                    {t("vb_lyrics_romanization")}{" "}
-                                    <input
-                                        value={doc.text}
-                                        onChange={(e) =>
-                                            edit((n) => {
-                                                n.text = e.target.value;
-                                                n.review = "review";
-                                            })
-                                        }
-                                    />
-                                </label>
+                                {phrase.error && <p className="vb-warning">{phrase.error}</p>}
+                                <div className="vb-transcript">
+                                    <label>
+                                        {t("vb_lyrics_romanization")}{" "}
+                                        <input
+                                            value={doc.lyric ?? ""}
+                                            onChange={(e) =>
+                                                edit((n) => {
+                                                    n.lyric = e.target.value || null;
+                                                    if (n.review_state !== "disabled")
+                                                        n.review_state = "needs_review";
+                                                })
+                                            }
+                                        />
+                                    </label>
+                                    <label>
+                                        {t("vb_language")}{" "}
+                                        <input
+                                            key={`${phraseId}:language:${doc.language}`}
+                                            defaultValue={doc.language}
+                                            onBlur={(e) => {
+                                                const value = e.target.value.trim();
+                                                if (!value || value === doc.language) return;
+                                                edit((n) => {
+                                                    n.language = value;
+                                                    if (n.review_state !== "disabled")
+                                                        n.review_state = "needs_review";
+                                                });
+                                            }}
+                                        />
+                                    </label>
+                                </div>
                                 <PhraseAnnotationSurface
-                                    key={relative}
-                                    path={phrase.path}
+                                    key={phraseId}
+                                    path={phrase.wav_path}
                                     document={doc}
                                     selected={selected}
                                     onSelect={setSelected}
@@ -434,12 +612,23 @@ function Calibration({ onClose }: { onClose: () => void }) {
                                     <strong className="vb-selection-summary">
                                         {phone
                                             ? tVars("vb_phone_label", { label: phone.label })
-                                            : syllable
+                                            : explicitSyllable
                                               ? tVars("vb_syllable_label", {
-                                                    label: syllable.label,
+                                                    label: explicitSyllable.reading,
                                                 })
-                                              : t("vb_whole_phrase")}{" "}
+                                              : transition
+                                                ? tVars("vb_transition_label", {
+                                                      label: transition.reading,
+                                                  })
+                                                : t("vb_whole_phrase")}{" "}
                                         · {range[0].toFixed(3)}–{range[1].toFixed(3)}s
+                                        {selectedProvenance && (
+                                            <>
+                                                {" "}
+                                                · {t("vb_provenance")}:{" "}
+                                                {t(provenanceLabels[selectedProvenance])}
+                                            </>
+                                        )}
                                     </strong>
                                     {phone && (
                                         <div className="vb-property-row">
@@ -451,33 +640,43 @@ function Calibration({ onClose }: { onClose: () => void }) {
                                                 value={phone.role}
                                                 fullWidth={false}
                                                 minWidth={140}
-                                                onValueChange={(value) =>
+                                                onValueChange={(value) => {
+                                                    const nextLabel =
+                                                        value === "breath" && !phone.label.trim()
+                                                            ? "br"
+                                                            : phone.label;
                                                     editor.change(
                                                         labelInterval(
                                                             doc,
                                                             phone.id,
-                                                            value === "breath" ? "br" : phone.label,
-                                                            value as typeof phone.role,
+                                                            nextLabel,
+                                                            value as PhoneRole,
                                                         ),
                                                         doc,
-                                                    )
-                                                }
-                                                options={[
-                                                    { value: "onset", label: t("vb_onset") },
-                                                    { value: "nucleus", label: t("vb_vowel_body") },
-                                                    { value: "coda", label: t("vb_coda") },
-                                                    { value: "breath", label: t("vb_breath") },
-                                                ]}
+                                                    );
+                                                }}
+                                                options={(
+                                                    [
+                                                        "onset",
+                                                        "nucleus",
+                                                        "coda",
+                                                        "silence",
+                                                        "breath",
+                                                    ] as const
+                                                ).map((value) => ({
+                                                    value,
+                                                    label: t(phoneRoleLabels[value]),
+                                                }))}
                                             />
                                             <label>
                                                 {t("vb_interval_start")}{" "}
                                                 <input
-                                                    key={phone.id + ":start:" + phone.start}
+                                                    key={phone.id + ":start:" + phone.start_sec}
                                                     aria-label={t("vb_interval_start")}
                                                     type="number"
                                                     step="0.001"
-                                                    disabled={doc.phones[0].id === phone.id}
-                                                    defaultValue={phone.start.toFixed(3)}
+                                                    disabled={doc.phones[0]?.id === phone.id}
+                                                    defaultValue={phone.start_sec.toFixed(3)}
                                                     onBlur={(e) =>
                                                         setPhoneBoundary(
                                                             "start",
@@ -489,12 +688,12 @@ function Calibration({ onClose }: { onClose: () => void }) {
                                             <label>
                                                 {t("vb_interval_end")}{" "}
                                                 <input
-                                                    key={phone.id + ":end:" + phone.end}
+                                                    key={phone.id + ":end:" + phone.end_sec}
                                                     aria-label={t("vb_interval_end")}
                                                     type="number"
                                                     step="0.001"
-                                                    disabled={doc.phones.at(-1)!.id === phone.id}
-                                                    defaultValue={phone.end.toFixed(3)}
+                                                    disabled={doc.phones.at(-1)?.id === phone.id}
+                                                    defaultValue={phone.end_sec.toFixed(3)}
                                                     onBlur={(e) =>
                                                         setPhoneBoundary(
                                                             "end",
@@ -505,66 +704,245 @@ function Calibration({ onClose }: { onClose: () => void }) {
                                             </label>
                                         </div>
                                     )}
-                                    {syllable && members.some((p) => p.role === "nucleus") && (
-                                        <div className="vb-property-row">
-                                            <span>
-                                                {tVars("vb_vowel_pitch", {
-                                                    pitch:
-                                                        syllable.pitch == null
-                                                            ? t("vb_unknown_pitch")
-                                                            : noteName(syllable.pitch),
-                                                })}
-                                            </span>
-                                            {(
-                                                ["vowelAnchor", "stableStart", "stableEnd"] as const
-                                            ).map((field) => (
-                                                <label key={field}>
-                                                    {tVars(
-                                                        (
-                                                            {
-                                                                vowelAnchor: "vb_vowel_anchor",
-                                                                stableStart: "vb_stable_start",
-                                                                stableEnd: "vb_stable_end",
-                                                            } as const
-                                                        )[field],
-                                                        { label: syllable.label },
-                                                    )}
+                                    {syllable &&
+                                        doc &&
+                                        syllablePhones(doc, syllable).some(
+                                            (p) => p.role === "nucleus",
+                                        ) && (
+                                            <div className="vb-property-row">
+                                                <span>
+                                                    {tVars("vb_vowel_pitch", {
+                                                        pitch:
+                                                            syllable.f0_median_midi == null
+                                                                ? t("vb_unknown_pitch")
+                                                                : noteName(syllable.f0_median_midi),
+                                                    })}
+                                                </span>
+                                                <label>
+                                                    {tVars("vb_vowel_anchor", {
+                                                        label: syllable.reading,
+                                                    })}
                                                     <input
-                                                        key={`${syllable.id}:${field}:${syllable[field]}`}
+                                                        key={`${syllable.id}:vowel_onset:${syllable.vowel_onset_sec ?? ""}`}
                                                         type="number"
                                                         step="0.001"
                                                         defaultValue={
-                                                            syllable[field]?.toFixed(3) ?? ""
+                                                            syllable.vowel_onset_sec?.toFixed(3) ??
+                                                            ""
                                                         }
                                                         onBlur={(e) => {
-                                                            const value =
-                                                                e.target.value === ""
-                                                                    ? undefined
-                                                                    : Number(e.target.value);
+                                                            const raw = e.target.value.trim();
+                                                            if (raw === "") {
+                                                                if (
+                                                                    syllable.vowel_onset_sec == null
+                                                                )
+                                                                    return;
+                                                                updateSyllableAnchor(
+                                                                    syllable.id,
+                                                                    undefined,
+                                                                );
+                                                                return;
+                                                            }
+                                                            const value = Number(raw);
                                                             if (
-                                                                value === syllable[field] ||
-                                                                (value !== undefined &&
-                                                                    !Number.isFinite(value)) ||
-                                                                (field === "vowelAnchor" &&
-                                                                    value === undefined)
+                                                                !Number.isFinite(value) ||
+                                                                value === syllable.vowel_onset_sec
                                                             )
                                                                 return;
-                                                            edit((n) => {
-                                                                const target = n.syllables.find(
-                                                                    (s) => s.id === syllable.id,
-                                                                )!;
-                                                                if (value === undefined) {
-                                                                    if (field !== "vowelAnchor")
-                                                                        delete target[field];
-                                                                } else target[field] = value;
-                                                                constrainSyllableTiming(n, target);
-                                                                target.review = "review";
-                                                                n.review = "review";
-                                                            });
+                                                            updateSyllableAnchor(
+                                                                syllable.id,
+                                                                value,
+                                                            );
                                                         }}
                                                     />
                                                 </label>
-                                            ))}
+                                            </div>
+                                        )}
+                                    {syllable &&
+                                        doc &&
+                                        syllablePhones(doc, syllable).some(
+                                            (p) => p.role === "nucleus",
+                                        ) && (
+                                            <div className="vb-property-row">
+                                                <span className="vb-property-name">
+                                                    {t("vb_stable_regions")}
+                                                </span>
+                                                {(syllable.stable_vowel_regions_sec ?? []).map(
+                                                    ([start, end], index) => {
+                                                        const label = `${syllable.reading} #${index + 1}`;
+                                                        return (
+                                                            <span
+                                                                key={`${syllable.id}:stable:${index}:${start}:${end}`}
+                                                                className="vb-stable-region-editor"
+                                                            >
+                                                                <label>
+                                                                    {tVars("vb_stable_start", {
+                                                                        label,
+                                                                    })}
+                                                                    <input
+                                                                        type="number"
+                                                                        step="0.001"
+                                                                        defaultValue={start.toFixed(
+                                                                            3,
+                                                                        )}
+                                                                        onBlur={(e) =>
+                                                                            updateStableRegion(
+                                                                                syllable.id,
+                                                                                index,
+                                                                                "start",
+                                                                                Number(
+                                                                                    e.target.value,
+                                                                                ),
+                                                                            )
+                                                                        }
+                                                                    />
+                                                                </label>
+                                                                <label>
+                                                                    {tVars("vb_stable_end", {
+                                                                        label,
+                                                                    })}
+                                                                    <input
+                                                                        type="number"
+                                                                        step="0.001"
+                                                                        defaultValue={end.toFixed(
+                                                                            3,
+                                                                        )}
+                                                                        onBlur={(e) =>
+                                                                            updateStableRegion(
+                                                                                syllable.id,
+                                                                                index,
+                                                                                "end",
+                                                                                Number(
+                                                                                    e.target.value,
+                                                                                ),
+                                                                            )
+                                                                        }
+                                                                    />
+                                                                </label>
+                                                                <button
+                                                                    aria-label={t(
+                                                                        "vb_remove_stable_region",
+                                                                    )}
+                                                                    onClick={() =>
+                                                                        removeStableRegion(
+                                                                            syllable.id,
+                                                                            index,
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    ×
+                                                                </button>
+                                                            </span>
+                                                        );
+                                                    },
+                                                )}
+                                                <button
+                                                    onClick={() => addStableRegion(syllable.id)}
+                                                >
+                                                    {t("vb_add_stable_region")}
+                                                </button>
+                                            </div>
+                                        )}
+                                    {transition && (
+                                        <div className="vb-property-row">
+                                            <label>
+                                                {t("vb_transition_reading")}{" "}
+                                                <input
+                                                    key={`${transition.id}:reading:${transition.reading}`}
+                                                    defaultValue={transition.reading}
+                                                    onBlur={(e) => {
+                                                        const value = e.target.value.trim();
+                                                        if (!value || value === transition.reading)
+                                                            return;
+                                                        patchTransition(transition.id, {
+                                                            reading: value,
+                                                        });
+                                                    }}
+                                                />
+                                            </label>
+                                            <label>
+                                                {t("vb_transition_kind")}{" "}
+                                                <AppSelect
+                                                    ariaLabel={t("vb_transition_kind")}
+                                                    value={transition.kind}
+                                                    fullWidth={false}
+                                                    minWidth={160}
+                                                    onValueChange={(value) =>
+                                                        patchTransition(transition.id, {
+                                                            kind: value as TransitionKind,
+                                                        })
+                                                    }
+                                                    options={(
+                                                        [
+                                                            "cross_syllable_vc",
+                                                            "intra_syllable_vc",
+                                                            "vv",
+                                                        ] as const
+                                                    ).map((kind) => ({
+                                                        value: kind,
+                                                        label: t(transitionKindLabels[kind]),
+                                                    }))}
+                                                />
+                                            </label>
+                                            <span className="vb-property-name">
+                                                {t("vb_transition_from")}:{" "}
+                                                {transitionFrom ?? transition.from_syllable_id}
+                                                {" · "}
+                                                {t("vb_transition_to")}: {transitionTo ?? "–"}
+                                            </span>
+                                            <label>
+                                                {t("vb_transition_start")}{" "}
+                                                <input
+                                                    key={`${transition.id}:start:${transition.start_sec}`}
+                                                    type="number"
+                                                    step="0.001"
+                                                    defaultValue={transition.start_sec.toFixed(3)}
+                                                    onBlur={(e) =>
+                                                        patchTransition(transition.id, {
+                                                            start_sec: Number(e.target.value),
+                                                        })
+                                                    }
+                                                />
+                                            </label>
+                                            <label>
+                                                {t("vb_transition_boundary")}{" "}
+                                                <input
+                                                    key={`${transition.id}:boundary:${transition.boundary_sec}`}
+                                                    type="number"
+                                                    step="0.001"
+                                                    defaultValue={transition.boundary_sec.toFixed(
+                                                        3,
+                                                    )}
+                                                    onBlur={(e) =>
+                                                        patchTransition(transition.id, {
+                                                            boundary_sec: Number(e.target.value),
+                                                        })
+                                                    }
+                                                />
+                                            </label>
+                                            <label>
+                                                {t("vb_transition_end")}{" "}
+                                                <input
+                                                    key={`${transition.id}:end:${transition.end_sec}`}
+                                                    type="number"
+                                                    step="0.001"
+                                                    defaultValue={transition.end_sec.toFixed(3)}
+                                                    onBlur={(e) =>
+                                                        patchTransition(transition.id, {
+                                                            end_sec: Number(e.target.value),
+                                                        })
+                                                    }
+                                                />
+                                            </label>
+                                            <button
+                                                onClick={() =>
+                                                    applyDocument(
+                                                        removeTransition(doc, transition.id),
+                                                    )
+                                                }
+                                            >
+                                                {t("vb_remove_transition")}
+                                            </button>
                                         </div>
                                     )}
                                     <div className="vb-property-row vb-tag-row">
@@ -593,11 +971,12 @@ function Calibration({ onClose }: { onClose: () => void }) {
                                         </span>
                                         <AppSelect
                                             ariaLabel={t("vb_review_status")}
-                                            value={scoped?.review ?? "draft"}
+                                            value={activeReviewState}
                                             fullWidth={false}
                                             minWidth={140}
+                                            disabled={!reviewTarget}
                                             onValueChange={(value) =>
-                                                updateScope(undefined, value as ReviewState)
+                                                updateReview(value as ReviewState)
                                             }
                                             options={reviewOptions}
                                         />
@@ -607,47 +986,24 @@ function Calibration({ onClose }: { onClose: () => void }) {
                                             {t("vb_custom_tags_hint")}
                                         </span>
                                         <input
-                                            key={`${relative}:${selected}:${scope}:${doc.revision}`}
+                                            key={`${phraseId}:${selected ?? "none"}:${scope}:${scopedTags.join(" ")}`}
                                             list="vb-tags"
-                                            defaultValue={scoped?.tags.join(" ") ?? ""}
+                                            defaultValue={scopedTags.join(" ")}
                                             onBlur={(e) =>
-                                                updateScope([
-                                                    ...new Set(
-                                                        e.target.value
-                                                            .replace(/#/g, "")
-                                                            .split(/[\s,，]+/)
-                                                            .filter(Boolean),
-                                                    ),
-                                                ])
+                                                updateTags(
+                                                    e.target.value
+                                                        .replace(/#/g, "")
+                                                        .split(/[\s,，]+/)
+                                                        .filter(Boolean),
+                                                )
                                             }
                                         />
                                     </div>
                                     <datalist id="vb-tags">
-                                        {[
-                                            ...new Set(
-                                                library?.files.flatMap((f) =>
-                                                    f.document
-                                                        ? [
-                                                              ...f.document.tags,
-                                                              ...f.document.phones.flatMap(
-                                                                  (p) => p.tags,
-                                                              ),
-                                                              ...f.document.syllables.flatMap(
-                                                                  (s) => s.tags,
-                                                              ),
-                                                          ]
-                                                        : [],
-                                                ),
-                                            ),
-                                        ].map((t) => (
-                                            <option key={t} value={t} />
+                                        {tagSuggestions.map((tag) => (
+                                            <option key={tag} value={tag} />
                                         ))}
                                     </datalist>
-                                    {doc.warnings?.map((w) => (
-                                        <p key={w} className="vb-warning">
-                                            {w}
-                                        </p>
-                                    ))}
                                 </details>
                             </>
                         )}
@@ -674,41 +1030,6 @@ function Calibration({ onClose }: { onClose: () => void }) {
                     </button>
                     <button disabled={!editor.canRedo} onClick={editor.redo}>
                         {t("vb_redo")}
-                    </button>
-                    <button
-                        disabled={!doc?.automatic}
-                        onClick={() => {
-                            if (doc?.automatic)
-                                edit((n) => {
-                                    const phoneState = new Map(
-                                        n.phones.map((p) => [
-                                            p.id,
-                                            { tags: p.tags, review: p.review },
-                                        ]),
-                                    );
-                                    const syllableState = new Map(
-                                        n.syllables.map((s) => [
-                                            s.id,
-                                            { tags: s.tags, review: s.review },
-                                        ]),
-                                    );
-                                    n.phones = structuredClone(doc.automatic!.phones).map((p) => ({
-                                        ...p,
-                                        ...(phoneState.has(p.id) ? phoneState.get(p.id) : {}),
-                                    }));
-                                    n.syllables = structuredClone(doc.automatic!.syllables).map(
-                                        (s) => ({
-                                            ...s,
-                                            ...(syllableState.has(s.id)
-                                                ? syllableState.get(s.id)
-                                                : {}),
-                                        }),
-                                    );
-                                    n.review = "draft";
-                                });
-                        }}
-                    >
-                        {t("vb_restore_automatic_boundaries")}
                     </button>
                 </footer>
             </div>

@@ -3,7 +3,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PhraseAnnotationSurface } from "./PhraseAnnotationSurface";
-import type { Marks } from "./model";
+import type { PhraseMarks } from "./model";
 
 vi.mock("../../i18n/I18nProvider", () => ({
     useI18n: () => ({
@@ -17,7 +17,7 @@ vi.mock("./preview", () => ({
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-let host: HTMLDivElement, root: Root, current: Marks;
+let host: HTMLDivElement, root: Root, current: PhraseMarks;
 const commit = vi.fn(),
     seek = vi.fn(),
     undo = vi.fn(),
@@ -25,22 +25,84 @@ const commit = vi.fn(),
 let captures: Set<number>;
 let frameQueue: FrameRequestCallback[];
 
-const fixture = (): Marks => ({
-    version: 1,
-    revision: 0,
-    duration: 1,
-    text: "ai",
+const fixture = (): PhraseMarks => ({
+    schema_version: 1,
+    phrase_id: "ai",
+    wav_rel_path: "ai.wav",
+    content_sha256: "0".repeat(64),
+    sample_rate: 44100,
+    duration_sec: 1,
     language: "ja",
-    source: "manual",
-    review: "draft",
-    tags: [],
+    lyric: "ai",
+    review_state: "auto_draft",
     phones: [
-        { id: "a", label: "a", role: "nucleus", start: 0, end: 0.3, tags: [], review: "draft" },
-        { id: "i", label: "i", role: "nucleus", start: 0.3, end: 1, tags: [], review: "draft" },
+        {
+            id: "a",
+            label: "a",
+            role: "nucleus",
+            start_sec: 0,
+            end_sec: 0.3,
+            provenance: "auto",
+        },
+        {
+            id: "i",
+            label: "i",
+            role: "nucleus",
+            start_sec: 0.3,
+            end_sec: 1,
+            provenance: "auto",
+        },
     ],
     syllables: [
-        { id: "s1", label: "a", phones: ["a"], vowelAnchor: 0, tags: [], review: "draft" },
-        { id: "s2", label: "i", phones: ["i"], vowelAnchor: 0.3, tags: [], review: "draft" },
+        {
+            id: "s1",
+            reading: "a",
+            start_sec: 0,
+            end_sec: 0.3,
+            phone_ids: ["a"],
+            vowel_onset_sec: 0.05,
+            stable_vowel_regions_sec: [[0.1, 0.25]],
+            review_state: "auto_draft",
+            provenance: "auto",
+        },
+        {
+            id: "s2",
+            reading: "i",
+            start_sec: 0.3,
+            end_sec: 1,
+            phone_ids: ["i"],
+            vowel_onset_sec: 0.3,
+            stable_vowel_regions_sec: [],
+            review_state: "confirmed",
+            provenance: "manual",
+        },
+    ],
+    transitions: [
+        {
+            id: "tr",
+            reading: "ai",
+            kind: "vv",
+            from_syllable_id: "s1",
+            to_syllable_id: "s2",
+            start_sec: 0.25,
+            boundary_sec: 0.3,
+            end_sec: 0.35,
+            review_state: "needs_review",
+            provenance: "auto",
+        },
+    ],
+    tags: [
+        { tag: "soft", scope: { kind: "phrase" }, provenance: "auto" },
+        {
+            tag: "front",
+            scope: { kind: "syllable", syllable_id: "s1" },
+            provenance: "manual",
+        },
+        {
+            tag: "tail",
+            scope: { kind: "span", start_sec: 0.8, end_sec: 1 },
+            provenance: "auto",
+        },
     ],
 });
 function Harness() {
@@ -159,15 +221,15 @@ afterEach(async () => {
 it("drags a full-height shared line, commits once, and restores a cancelled drag", async () => {
     await pointer(lines()[0], "pointerdown", 340);
     await pointer(surface(), "pointermove", 500);
-    expect(current.phones[0].end).toBe(0.5);
-    expect(current.phones[1].start).toBe(0.5);
+    expect(current.phones[0].end_sec).toBe(0.5);
+    expect(current.phones[1].start_sec).toBe(0.5);
     await pointer(surface(), "pointerup", 500);
     expect(commit).toHaveBeenCalledTimes(1);
     expect(captures.size).toBe(0);
     await pointer(lines()[0], "pointerdown", 500);
     await pointer(surface(), "pointermove", 600);
     await pointer(surface(), "pointercancel", 600);
-    expect(current.phones[0].end).toBe(0.5);
+    expect(current.phones[0].end_sec).toBe(0.5);
     expect(commit).toHaveBeenCalledTimes(1);
 });
 
@@ -189,7 +251,7 @@ it("splits with inherited names and left focus, then deletes the line into an em
     await frames();
     expect(names().map((n) => n.value)).toEqual(["a", ""]);
     expect(document.activeElement).toBe(names()[1]);
-    expect(current.phones[1].end).toBe(1);
+    expect(current.phones[1].end_sec).toBe(1);
 });
 
 it("splits with S at the playhead without moving the viewport", async () => {
@@ -267,10 +329,10 @@ it("focuses a tiny newly split interval without zooming or scrolling the view", 
 it("keeps the grabbed line offset and consumes the final release position", async () => {
     await pointer(lines()[0], "pointerdown", 335);
     await pointer(surface(), "pointermove", 415);
-    expect(current.phones[0].end).toBeCloseTo(0.4);
+    expect(current.phones[0].end_sec).toBeCloseTo(0.4);
     await pointer(surface(), "pointerup", 495);
-    expect(current.phones[0].end).toBeCloseTo(0.5);
-    expect(current.phones[1].start).toBeCloseTo(0.5);
+    expect(current.phones[0].end_sec).toBeCloseTo(0.5);
+    expect(current.phones[1].start_sec).toBeCloseTo(0.5);
     expect(commit).toHaveBeenCalledTimes(1);
 });
 
@@ -283,14 +345,26 @@ it("supports keyboard fine adjustment and Escape restores a drag without committ
             new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true }),
         );
     });
-    expect(current.phones[0].end).toBeCloseTo(0.301);
+    expect(current.phones[0].end_sec).toBeCloseTo(0.301);
     expect(commit).toHaveBeenCalledTimes(1);
     await pointer(lines()[0], "pointerdown", 340.8);
     await pointer(surface(), "pointermove", 500);
     await act(async () => {
         surface().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
-    expect(current.phones[0].end).toBeCloseTo(0.301);
+    expect(current.phones[0].end_sec).toBeCloseTo(0.301);
     expect(commit).toHaveBeenCalledTimes(1);
     expect(captures.size).toBe(0);
+});
+
+it("shows anchors, stable regions, layers, scoped tags and review states", async () => {
+    expect(host.querySelectorAll(".vb-vowel-anchor")).toHaveLength(2);
+    expect(host.querySelectorAll(".vb-stable-region")).toHaveLength(1);
+    expect(host.querySelectorAll(".vb-syllable-chip")).toHaveLength(2);
+    expect(host.querySelectorAll(".vb-transition-chip")).toHaveLength(1);
+    expect(host.querySelectorAll(".vb-tag-chip")).toHaveLength(3);
+    expect(host.querySelector('.vb-syllable-chip [data-review-state="auto_draft"]')).not.toBeNull();
+    expect(
+        host.querySelector('.vb-transition-chip [data-review-state="needs_review"]'),
+    ).not.toBeNull();
 });

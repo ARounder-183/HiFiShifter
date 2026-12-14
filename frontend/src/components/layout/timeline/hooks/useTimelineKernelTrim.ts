@@ -41,9 +41,9 @@ import {
     type RippleFollowerMap,
 } from "../../../../features/session/ripplePreview";
 import {
-    applyAutoCrossfade,
-    applyDetachedAutoCrossfadeClears,
+    computeAutoCrossfadeCommitUpdates,
     computeInitialCrossfadeSides,
+    mergeAutoFadeUpdatesIntoClipUpdates,
     previewAutoCrossfade,
 } from "../hooks/autoCrossfade";
 import { computeEffectiveSnap } from "../../../../utils/timelineSnapping";
@@ -931,9 +931,6 @@ export function useTimelineKernelTrim({
             rateWritebacks: ReadonlyArray<{ clipId: string; clipPlaybackRate: number }>;
             /** 锁定参数线开启时改写曲线；`null` = 本次不搬曲线。 */
             rewriteParamLines: (() => Promise<unknown>) | null;
-            xfadeClipIds: string[];
-            initialCrossfadeSides: ReturnType<typeof computeInitialCrossfadeSides>;
-            editSides: Record<string, { fadeIn: boolean; fadeOut: boolean }>;
         }): Promise<void> => {
             for (const writeback of opts.rateWritebacks) {
                 dispatch(setClipPlaybackRate(writeback));
@@ -941,25 +938,10 @@ export function useTimelineKernelTrim({
             if (opts.rewriteParamLines !== null) {
                 await opts.rewriteParamLines();
             }
-            // 自动交叉淡化：按落库后的重叠关系写回自动 fade（开关关闭时只清理
-            // 「已脱离重叠」的自动值）。
-            const latest = sessionRef.current;
-            if (s.autoCrossfadeEnabled) {
-                await applyAutoCrossfade(latest, opts.xfadeClipIds, dispatch, {
-                    affectedSides: opts.initialCrossfadeSides,
-                    editSides: opts.editSides,
-                });
-            } else {
-                await applyDetachedAutoCrossfadeClears(
-                    latest,
-                    opts.xfadeClipIds,
-                    dispatch,
-                    opts.initialCrossfadeSides,
-                    opts.editSides,
-                );
-            }
+            // 自动交叉淡化已随首批几何提交原子落库（见各提交路径），这里只负责
+            // 速率二次写回与参数线搬运。
         },
-        [dispatch, sessionRef, s.autoCrossfadeEnabled],
+        [dispatch],
     );
 
     /**
@@ -1073,12 +1055,29 @@ export function useTimelineKernelTrim({
                         endKernelGestureInteraction();
                         return;
                     }
+                    // 自动交叉淡化目标值必须与几何**同一批**写入：松手后的第一份
+                    // 权威快照若只有新几何、没有新 auto fade，前后两个 clip 的
+                    // 淡化会先退回旧值/手动值，再被第二批请求改回——正是拖拽
+                    // 收尾时肉眼和耳朵都能听到的"突变"。
+                    const autoFadeUpdates = computeAutoCrossfadeCommitUpdates(
+                        groupSession,
+                        origin.xfadeClipIds,
+                        origin.initialCrossfadeSides,
+                        origin.editSides,
+                        s.autoCrossfadeEnabled,
+                    );
+                    const mergedUpdates = mergeAutoFadeUpdatesIntoClipUpdates(
+                        updates,
+                        autoFadeUpdates,
+                    );
                     // 锁定参数线：本次是否要搬曲线（决定取数闸门是否需要合上）。
                     const lockParamLines =
                         canRewriteParamLinesLocally() && sessionRef.current.lockParamLinesEnabled;
                     // 闸门必须在落库派发**之前**合上（见 `loudnessFetchGate`）。
                     if (lockParamLines) holdLoudnessFetch();
-                    const groupPersist = dispatch(setClipsStateBulkRemote({ updates })).unwrap();
+                    const groupPersist = dispatch(
+                        setClipsStateBulkRemote({ updates: mergedUpdates }),
+                    ).unwrap();
                     void (async () => {
                         try {
                             await groupPersist;
@@ -1136,9 +1135,6 @@ export function useTimelineKernelTrim({
                                           );
                                       }
                                     : null,
-                                xfadeClipIds: origin.xfadeClipIds,
-                                initialCrossfadeSides: origin.initialCrossfadeSides,
-                                editSides: origin.editSides,
                             });
                         } catch {
                             // 失败不产生 unhandled rejection；交互锁与闸门仍需释放
@@ -1197,12 +1193,23 @@ export function useTimelineKernelTrim({
                         Number(clip?.snapOffsetSec ?? origin.baseSnapOffsetSec) || 0,
                     ),
                 };
+                // 自动交叉淡化目标值与几何同批提交（见组拉伸分支说明）。
+                const autoFadeUpdates = computeAutoCrossfadeCommitUpdates(
+                    sessionRef.current,
+                    origin.xfadeClipIds,
+                    origin.initialCrossfadeSides,
+                    origin.editSides,
+                    s.autoCrossfadeEnabled,
+                );
+                const mergedUpdates = mergeAutoFadeUpdatesIntoClipUpdates([next], autoFadeUpdates);
                 // 锁定参数线：本次是否要搬曲线（决定取数闸门是否需要合上）。
                 const lockParamLines =
                     canRewriteParamLinesLocally() && sessionRef.current.lockParamLinesEnabled;
                 // 闸门必须在落库派发**之前**合上（见 `loudnessFetchGate`）。
                 if (lockParamLines) holdLoudnessFetch();
-                const persist = dispatch(setClipsStateBulkRemote({ updates: [next] })).unwrap();
+                const persist = dispatch(
+                    setClipsStateBulkRemote({ updates: mergedUpdates }),
+                ).unwrap();
                 void (async () => {
                     try {
                         await persist;
@@ -1225,9 +1232,6 @@ export function useTimelineKernelTrim({
                                           next.lengthSec,
                                       )
                                 : null,
-                            xfadeClipIds: origin.xfadeClipIds,
-                            initialCrossfadeSides: origin.initialCrossfadeSides,
-                            editSides: origin.editSides,
                         });
                     } catch {
                         // 失败不产生 unhandled rejection；交互锁与闸门仍需释放。
@@ -1302,30 +1306,18 @@ export function useTimelineKernelTrim({
                 endKernelGestureInteraction();
                 return;
             }
-            const persist = dispatch(setClipsStateBulkRemote({ updates })).unwrap();
-            void (async () => {
-                try {
-                    await persist;
-                } finally {
-                    // 自动交叉淡化：按落库后的重叠关系写回自动 fade（开关关闭时只清理
-                    // 「已脱离重叠」的自动值，保证分离后手动 fade 能恢复显示）。
-                    const latest = sessionRef.current;
-                    if (s.autoCrossfadeEnabled) {
-                        await applyAutoCrossfade(latest, origin.xfadeClipIds, dispatch, {
-                            affectedSides: origin.initialCrossfadeSides,
-                            editSides: origin.editSides,
-                        });
-                    } else {
-                        await applyDetachedAutoCrossfadeClears(
-                            latest,
-                            origin.xfadeClipIds,
-                            dispatch,
-                            origin.initialCrossfadeSides,
-                            origin.editSides,
-                        );
-                    }
-                }
-            })()
+            // 自动交叉淡化目标值与几何同批提交：避免松手后先回灌旧 auto fade、
+            // 再被第二次写回纠正而让前后两个 clip 的淡化闪一下。
+            const autoFadeUpdates = computeAutoCrossfadeCommitUpdates(
+                session,
+                origin.xfadeClipIds,
+                origin.initialCrossfadeSides,
+                origin.editSides,
+                s.autoCrossfadeEnabled,
+            );
+            const mergedUpdates = mergeAutoFadeUpdatesIntoClipUpdates(updates, autoFadeUpdates);
+            void dispatch(setClipsStateBulkRemote({ updates: mergedUpdates }))
+                .unwrap()
                 .catch(() => undefined)
                 .finally(endKernelGestureInteraction);
         },

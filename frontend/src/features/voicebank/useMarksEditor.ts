@@ -1,36 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { voicebankApi } from "../../services/api/voicebank";
-import { updateVoicebank } from "./library";
-import type { Marks, Phrase } from "./model";
-import { completeTimeline } from "./edit";
+import { applyVoicebankSave, currentVoicebank } from "./library";
+import type { PhraseMarks, Phrase } from "./model";
 import { phrasePreview } from "./preview";
 import { changedVowelPitches, updateVowelPitches } from "./vowelPitch";
 
 interface Snapshot {
-    doc: Marks;
+    doc: PhraseMarks;
     pendingPitch: Set<string>;
 }
 
-/** Serialized sidecar saves; edits arriving during a write keep their own revision. */
+/** Serialized sidecar saves; edits arriving during a write keep their own version. */
 export function useMarksEditor(directory: string) {
-    const [doc, setDoc] = useState<Marks | null>(null);
+    const [doc, setDoc] = useState<PhraseMarks | null>(null);
     const [error, setError] = useState("");
     const [status, setStatus] = useState<"saved" | "unsaved" | "saving" | "failed">("saved");
     const current = useRef<{
-        relative: string;
+        phraseId: string;
         path: string;
-        doc: Marks;
-        preview?: Marks;
+        doc: PhraseMarks;
+        preview?: PhraseMarks;
         pendingPitch: Set<string>;
         version: number;
         saved: number;
-        revision: number;
+        libraryRevision: string;
     } | null>(null);
     const writing = useRef<Promise<boolean> | null>(null);
     const undo = useRef<Snapshot[]>([]),
         redo = useRef<Snapshot[]>([]);
     const [, refresh] = useState(0);
-    const change = useCallback((next: Marks, before?: Marks) => {
+    const change = useCallback((next: PhraseMarks, before?: PhraseMarks) => {
         const c = current.current;
         if (!c) return;
         c.preview = undefined;
@@ -51,7 +50,7 @@ export function useMarksEditor(directory: string) {
         setStatus("unsaved");
         setError("");
     }, []);
-    const preview = (next: Marks) => {
+    const preview = (next: PhraseMarks) => {
         const c = current.current;
         if (!c) return;
         c.preview = next;
@@ -76,11 +75,16 @@ export function useMarksEditor(directory: string) {
                         }
                     }
                     const version = c.version;
-                    const saved = await voicebankApi.save(directory, c.relative, c.doc, c.revision);
-                    c.revision = saved.revision;
+                    const saved = await voicebankApi.save(
+                        directory,
+                        c.phraseId,
+                        c.doc,
+                        c.libraryRevision,
+                    );
+                    c.libraryRevision = saved.library_revision;
                     c.saved = version;
-                    c.doc = { ...c.doc, revision: saved.revision, source: "manual" };
-                    updateVoicebank(c.relative, saved);
+                    c.doc = saved.document;
+                    applyVoicebankSave(c.phraseId, saved);
                 }
                 if (current.current === c) {
                     setDoc(c.preview ?? c.doc);
@@ -106,21 +110,19 @@ export function useMarksEditor(directory: string) {
             if (!(await save())) return false;
             undo.current = [];
             redo.current = [];
-            const completed = phrase.document ? completeTimeline(phrase.document) : null;
-            const changed = completed !== phrase.document;
-            current.current = completed
+            current.current = phrase.document
                 ? {
-                      relative: phrase.relative,
-                      path: phrase.path,
-                      doc: structuredClone(completed),
+                      phraseId: phrase.index.phrase_id,
+                      path: phrase.wav_path,
+                      doc: structuredClone(phrase.document),
                       pendingPitch: new Set<string>(),
-                      version: changed ? 1 : 0,
+                      version: 0,
                       saved: 0,
-                      revision: completed.revision,
+                      libraryRevision: currentVoicebank()?.library_revision ?? "",
                   }
                 : null;
             setDoc(current.current?.doc ?? null);
-            setStatus(changed ? "unsaved" : "saved");
+            setStatus("saved");
             setError("");
             return true;
         },
@@ -152,10 +154,10 @@ export function useMarksEditor(directory: string) {
         if (!previous || !c) return;
         to.push({ doc: c.doc, pendingPitch: new Set(c.pendingPitch) });
         c.pendingPitch = previous.pendingPitch;
-        change({ ...previous.doc, revision: c.revision });
+        change(structuredClone(previous.doc));
         refresh((x) => x + 1);
     };
-    const commit = (before: Marks) => {
+    const commit = (before: PhraseMarks) => {
         const c = current.current;
         if (c?.preview && c.preview !== before) change(c.preview, before);
     };

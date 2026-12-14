@@ -1,5 +1,6 @@
 use super::*;
 use crate::mcp::host::HeadlessMcpHost;
+use base64::Engine as _;
 
 fn write_sine_wav(path: &std::path::Path, freq_hz: f64, duration_sec: f64) {
     let sr = 44_100u32;
@@ -197,6 +198,271 @@ fn notebook_fenced_sections_preserve_human_notes_and_ledger_records_batches() {
 }
 
 #[test]
+fn voicebank_p0_plan_apply_compare_and_review_round_trip() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let phrases_dir = root.join("phrases");
+    std::fs::create_dir_all(&phrases_dir).unwrap();
+    let wav = phrases_dir.join("line01.wav");
+    write_sine_wav(&wav, 220.0, 1.0);
+    let digest = hifishifter_mcp::voicebank::sha256_file(&wav).unwrap();
+    let marks = json!({
+        "schema_version": 1,
+        "phrase_id": "line01",
+        "wav_rel_path": "phrases/line01.wav",
+        "content_sha256": digest,
+        "sample_rate": 44100,
+        "duration_sec": 1.0,
+        "language": "ja",
+        "review_state": "auto_draft",
+        "phones": [
+            {"id":"p1","label":"k","start_sec":0.05,"end_sec":0.12,"role":"onset","provenance":"auto","confidence":0.9},
+            {"id":"p2","label":"a","start_sec":0.12,"end_sec":0.48,"role":"nucleus","provenance":"auto","confidence":0.95}
+        ],
+        "syllables": [{
+            "id":"s1","reading":"ka","start_sec":0.05,"end_sec":0.48,
+            "phone_ids":["p1","p2"],"vowel_onset_sec":0.12,
+            "stable_vowel_regions_sec":[[0.16,0.42]],"f0_median_midi":62.5,
+            "review_state":"auto_draft","provenance":"auto"
+        }],
+        "transitions": [],
+        "tags": []
+    });
+    std::fs::write(
+        phrases_dir.join("line01.marks.json"),
+        serde_json::to_vec_pretty(&marks).unwrap(),
+    )
+    .unwrap();
+    let manifest = json!({
+        "schema_version": 1,
+        "library_id": "demo-ja",
+        "name": "Demo",
+        "default_language": "ja",
+        "phrases": [{
+            "phrase_id": "line01",
+            "wav_rel_path": "phrases/line01.wav",
+            "marks_rel_path": "phrases/line01.marks.json",
+            "content_sha256": digest,
+            "duration_sec": 1.0,
+            "review_state": "auto_draft",
+            "tags": []
+        }]
+    });
+    let manifest_path = root.join("voicebank.json");
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let host = HeadlessMcpHost::default();
+    let lead_track = {
+        let mut tl = host
+            .app_state
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        tl.tracks.clear();
+        tl.clips.clear();
+        let lead = tl.add_track(Some("Lead".into()), None, None);
+        tl.set_track_state(&lead, None, None, None, Some(true), None, None, None);
+        lead
+    };
+    let ctx = execute_with_host(&host, EditorRequest::Context);
+    let revision = ctx["revision"].as_str().unwrap().to_string();
+
+    let open: VoicebankOpenRequest = serde_json::from_value(json!({
+        "manifest_path": manifest_path.to_string_lossy(),
+    }))
+    .unwrap();
+    let opened = execute_with_host(&host, EditorRequest::VoicebankOpen(open));
+    assert_eq!(opened["ok"], true, "{opened}");
+    assert_eq!(opened["library_id"], "demo-ja");
+    let library_revision = opened["library_revision"].as_str().unwrap().to_string();
+
+    let query: VoicebankQueryRequest = serde_json::from_value(json!({
+        "library_id": "demo-ja",
+        "reading": "ka",
+        "allow_unconfirmed_auto": true
+    }))
+    .unwrap();
+    let queried = execute_with_host(&host, EditorRequest::VoicebankQuery(query));
+    assert_eq!(queried["ok"], true, "{queried}");
+    let candidate_id = queried["candidates"][0]["candidate_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Auto-draft trials require a current-revision model/listening audit.
+    let audit_review: VoicebankReviewRequest = serde_json::from_value(json!({
+        "library_id": "demo-ja",
+        "expected_library_revision": library_revision,
+        "phrase_id": "line01",
+        "patch": { "review_state": "auto_draft" },
+        "audit": {
+            "object_id": "s1",
+            "source_version": library_revision,
+            "method": "agent_listen_review",
+            "heard_issue": "none",
+            "change": "audit for auto_draft trial",
+            "result": "ok",
+            "remaining_doubt": "none"
+        }
+    }))
+    .unwrap();
+    let audited = execute_with_host(&host, EditorRequest::VoicebankReview(audit_review));
+    assert_eq!(audited["ok"], true, "{audited}");
+    let library_revision = audited["library_revision"].as_str().unwrap().to_string();
+
+    let plan: PlanSyllablesRequest = serde_json::from_value(json!({
+        "library_id": "demo-ja",
+        "library_revision": library_revision,
+        "root_track_id": lead_track,
+        "expected_revision": revision,
+        "allow_unconfirmed_auto": true,
+        "units": [{
+            "unit_id": "ka",
+            "candidate_id": candidate_id,
+            "anchor_sec": 1.0,
+            "end_sec": 1.62,
+            "fade_sec": 0.012
+        }]
+    }))
+    .unwrap();
+    let planned = execute_with_host(&host, EditorRequest::PlanSyllables(plan));
+    assert_eq!(planned["ok"], true, "{planned}");
+    let plan_id = planned["plan_id"].as_str().unwrap().to_string();
+    assert_eq!(planned["units"][0]["ok"], true, "{planned}");
+
+    let compare: ComparePreviewRequest = serde_json::from_value(json!({
+        "start_sec": 0.9,
+        "end_sec": 1.8,
+        "groups": [
+            {"group_id": "existing", "track_ids": [lead_track]},
+            {"group_id": "candidate", "plan_id": plan_id}
+        ],
+        "include_audio": false
+    }))
+    .unwrap();
+    let compared = execute_with_host(&host, EditorRequest::ComparePreview(compare));
+    assert_eq!(compared["ok"], true, "{compared}");
+    assert_eq!(compared["groups"].as_array().unwrap().len(), 2);
+
+    let edit: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "voicebank-apply-1",
+        "operations": [{
+            "kind": "apply_syllable_plan",
+            "plan_id": plan_id,
+            "library_revision": library_revision
+        }]
+    }))
+    .unwrap();
+    let applied = execute_with_host(&host, EditorRequest::Edit(edit));
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert_eq!(applied["committed"], true);
+    assert!(!applied["syllable_plan_units"][0]["clip_ids"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let new_revision = applied["revision"].as_str().unwrap().to_string();
+
+    let export_output = root.join("long-export.wav");
+    let project_copy = root.join("copy-project.hshp");
+    let export: ExportAudioRequest = serde_json::from_value(json!({
+        "output_path": export_output.to_string_lossy(),
+        "start_sec": 0.9,
+        "end_sec": 1.8,
+        "track_ids": [lead_track],
+        "sample_rate": 44100,
+        "apply_pitch_edit": false,
+        "collect_media_dir": root.join("collected").to_string_lossy(),
+        "library_id": "demo-ja",
+        "phrase_ids": ["line01"],
+        "project_copy_path": project_copy.to_string_lossy(),
+        "overwrite": true
+    }))
+    .unwrap();
+    let exported = execute_with_host(&host, EditorRequest::ExportAudio(export));
+    assert_eq!(exported["ok"], true, "{exported}");
+    assert!(export_output.is_file());
+    assert_eq!(exported["last_word"], "ka");
+    assert!(exported["missing_media"].as_array().unwrap().is_empty());
+    assert!(project_copy.is_file());
+    assert_eq!(
+        exported["project_copy"]["path"],
+        project_copy.to_string_lossy().as_ref()
+    );
+    let copy_bytes = std::fs::read(&project_copy).unwrap();
+    let copy_file =
+        hifishifter_kernel::project::load_project_file(&copy_bytes).expect("project copy parses");
+    let (resolved, missing) = hifishifter_kernel::project::resolve_source_paths_on_open(
+        copy_file.timeline,
+        &project_copy,
+    );
+    assert!(
+        missing.is_empty(),
+        "project copy media missing: {missing:?}"
+    );
+    assert!(!resolved.clips.is_empty());
+    assert!(resolved
+        .clips
+        .iter()
+        .filter_map(|clip| clip.source_path.as_deref())
+        .all(|path| std::path::Path::new(path).is_file()));
+
+    let bad_review: VoicebankReviewRequest = serde_json::from_value(json!({
+        "library_id": "demo-ja",
+        "expected_library_revision": library_revision,
+        "phrase_id": "line01",
+        "patch": { "review_state": "confirmed" },
+        "audit": { "object_id": "s1" }
+    }))
+    .unwrap();
+    let denied = execute_with_host(&host, EditorRequest::VoicebankReview(bad_review));
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert_eq!(denied["code"], "REVIEW_REQUIRED", "{denied}");
+
+    let good_review: VoicebankReviewRequest = serde_json::from_value(json!({
+        "library_id": "demo-ja",
+        "expected_library_revision": library_revision,
+        "phrase_id": "line01",
+        "patch": { "review_state": "needs_review" },
+        "audit": {
+            "object_id": "s1",
+            "method": "agent_listen_review",
+            "heard_issue": "consonant slightly long",
+            "change": "syllable review state",
+            "result": "needs producer review",
+            "remaining_doubt": "vowel onset"
+        }
+    }))
+    .unwrap();
+    let reviewed = execute_with_host(&host, EditorRequest::VoicebankReview(good_review));
+    assert_eq!(reviewed["ok"], true, "{reviewed}");
+    assert_ne!(reviewed["library_revision"], library_revision);
+
+    let phrases: QueryRequest = serde_json::from_value(json!({
+        "kind": "phrases",
+        "library_id": "demo-ja",
+        "phrase_ids": ["line01"],
+        "root_track_id": lead_track
+    }))
+    .unwrap();
+    let inspected = execute_with_host(&host, EditorRequest::Query(phrases));
+    assert_eq!(inspected["ok"], true, "{inspected}");
+    assert_eq!(
+        inspected["data"]["phrases"][0]["phrase"]["phrase_id"],
+        "line01"
+    );
+    assert!(!inspected["data"]["phrases"][0]["instances"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let _ = new_revision;
+}
+
+#[test]
 fn wait_barrier_and_render_preview_deliver_closed_loop_audio_qa() {
     let dir = tempfile::tempdir().unwrap();
     let wav_in = dir.path().join("tone.wav");
@@ -249,15 +515,44 @@ fn wait_barrier_and_render_preview_deliver_closed_loop_audio_qa() {
         "start_sec": 0.0,
         "end_sec": 0.6,
         "apply_pitch_edit": false,
+        "include_audio": true,
         "output_wav_path": wav_out.to_string_lossy()
     }))
     .unwrap();
     let rendered = execute_with_host(&host, EditorRequest::RenderPreview(preview_req.clone()));
     assert_eq!(rendered["ok"], true, "{rendered}");
     assert!(wav_out.is_file());
+    let audio_b64 = rendered["audio_base64"].as_str().unwrap();
+    let audio_bytes = base64::engine::general_purpose::STANDARD
+        .decode(audio_b64)
+        .unwrap();
+    assert_eq!(&audio_bytes[..4], b"RIFF");
+    let inline_preview = execute_with_host(
+        &host,
+        EditorRequest::RenderPreview(
+            serde_json::from_value(json!({
+                "start_sec": 0.0,
+                "end_sec": 0.3,
+                "apply_pitch_edit": false,
+                "include_audio": true
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(inline_preview["ok"], true, "{inline_preview}");
+    assert_eq!(inline_preview["output_wav_path"], Value::Null);
+    assert_eq!(
+        &base64::engine::general_purpose::STANDARD
+            .decode(inline_preview["audio_base64"].as_str().unwrap())
+            .unwrap()[..4],
+        b"RIFF"
+    );
     assert!(rendered["metrics"]["peak_dbfs"].as_f64().unwrap() > -25.0);
     assert_eq!(rendered["metrics"]["clipped_samples"], 0);
     assert_eq!(rendered["metrics"]["non_finite_samples"], 0);
+    let render_elapsed_ms = rendered["render_elapsed_ms"].as_f64().unwrap();
+    assert!(render_elapsed_ms >= 0.0);
+    eprintln!("headless MCP audio preview: {render_elapsed_ms:.2} ms");
     assert_eq!(
         rendered["metrics"]["boundary_checks"]
             .as_array()

@@ -445,8 +445,21 @@ impl AudioEngine {
                         }
                     };
 
-                    let Some(app) = meter_app_handle.lock().ok().and_then(|guard| guard.clone())
-                    else {
+                    // 【为什么在这里惰性取全局句柄】引擎在 `AppState::default()` 里创建，
+                    // 早于 Tauri setup 注册进程级 `app_events` 句柄；原 `SetAppHandle`
+                    // 命令已随内核命令通道纯数据化被删除，worker 改为惰性读取全局句柄，
+                    // 但 meter 线程仍只认创建时的 `None`，导致 `track_meter` 事件永远
+                    // 不发射（音频正常、所有轨道电平恒为 -inf）。
+                    let app = {
+                        let Ok(mut guard) = meter_app_handle.lock() else {
+                            continue;
+                        };
+                        if guard.is_none() {
+                            *guard = crate::app_events::app_handle().cloned();
+                        }
+                        guard.clone()
+                    };
+                    let Some(app) = app else {
                         continue;
                     };
                     let _ = app.emit("track_meter", payload);

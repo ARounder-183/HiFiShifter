@@ -2220,11 +2220,13 @@ name = "hifishifter-mcp"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "hound",
  "reqwest",
  "rmcp",
  "schemars 1.2.2",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tokio-util",
 ]

@@ -60,24 +60,31 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
         match request.action {
             TransportAction::Play => {
                 if let Some(position) = request.position_sec {
-                    let seeked =
-                        crate::commands::set_transport(self.0.state(), Some(position), None);
+                    let seeked = crate::commands::core_commands::set_transport(
+                        self.0.state(),
+                        Some(position),
+                        None,
+                    );
                     if seeked.get("ok").and_then(Value::as_bool) == Some(false) {
                         return seeked;
                     }
                 }
-                crate::commands::play_original(self.0.state())
+                crate::commands::playback_commands::play_original(self.0.state())
             }
-            TransportAction::Stop => crate::commands::stop_audio(self.0.state()),
-            TransportAction::Seek => {
-                crate::commands::set_transport(self.0.state(), request.position_sec, None)
-            }
+            TransportAction::Stop => crate::commands::playback_commands::stop_audio(self.0.state()),
+            TransportAction::Seek => crate::commands::core_commands::set_transport(
+                self.0.state(),
+                request.position_sec,
+                None,
+            ),
         }
     }
 
     fn playback_state(&self) -> Result<Value, Failure> {
-        serde_json::to_value(crate::commands::get_playback_state(self.0.state()))
-            .map_err(|e| Failure::new("SERIALIZATION_FAILED", e.to_string()))
+        serde_json::to_value(crate::commands::playback_commands::get_playback_state(
+            self.0.state(),
+        ))
+        .map_err(|e| Failure::new("SERIALIZATION_FAILED", e.to_string()))
     }
 }
 

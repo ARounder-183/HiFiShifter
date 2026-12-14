@@ -327,6 +327,11 @@ export const moveClipRemote = createAsyncThunk(
             startSec: number;
             trackId?: string;
             moveLinkedParams?: boolean;
+            autoFadeUpdates?: Array<{
+                clipId: string;
+                autoFadeInSec?: number;
+                autoFadeOutSec?: number;
+            }>;
         },
         { rejectWithValue },
     ) => {
@@ -348,6 +353,11 @@ export const moveClipsRemote = createAsyncThunk(
                 trackId?: string;
             }>;
             moveLinkedParams?: boolean;
+            autoFadeUpdates?: Array<{
+                clipId: string;
+                autoFadeInSec?: number;
+                autoFadeOutSec?: number;
+            }>;
         },
         { rejectWithValue },
     ) => {

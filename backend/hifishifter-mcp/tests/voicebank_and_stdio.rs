@@ -33,7 +33,7 @@ fn sample_phrase_marks() -> PhraseMarks {
         schema_version: VOICEBANK_SCHEMA_VERSION,
         phrase_id: "song-a/001".into(),
         wav_rel_path: "song-a/001.wav".into(),
-        content_sha256: "abc123".into(),
+        content_sha256: "0000000000000000000000000000000000000000000000000000000000000000".into(),
         sample_rate: 44_100,
         duration_sec: 1.2,
         language: "ja".into(),
@@ -196,7 +196,7 @@ fn instance_discovery_registry_resolves_by_project_and_recency() {
 }
 
 #[tokio::test]
-async fn stdio_bridge_proxies_handshake_and_all_twelve_tools_over_loopback_http() {
+async fn stdio_bridge_proxies_handshake_and_all_tools_over_loopback_http() {
     let (listener, addr) = server::bind_local(0).unwrap();
     let endpoint = format!("http://{addr}/mcp");
     let cancel = CancellationToken::new();
@@ -259,7 +259,7 @@ async fn stdio_bridge_proxies_handshake_and_all_twelve_tools_over_loopback_http(
         .collect();
     assert_eq!(responses.len(), 3);
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 18);
     for expected in [
         "hfs_get_context",
         "hfs_get_edit_capabilities",
@@ -273,6 +273,12 @@ async fn stdio_bridge_proxies_handshake_and_all_twelve_tools_over_loopback_http(
         "hfs_wait_ready",
         "hfs_render_preview",
         "hfs_notebook",
+        "hfs_voicebank_open",
+        "hfs_voicebank_query",
+        "hfs_plan_syllables",
+        "hfs_compare_preview",
+        "hfs_voicebank_review",
+        "hfs_export_audio",
     ] {
         assert!(
             tools.iter().any(|t| t["name"] == expected),
@@ -288,4 +294,10 @@ async fn stdio_bridge_proxies_handshake_and_all_twelve_tools_over_loopback_http(
     assert!(schemas["tools"]["hfs_render_preview"].is_object());
     assert!(schemas["tools"]["hfs_wait_ready"].is_object());
     assert!(schemas["tools"]["hfs_notebook"].is_object());
+    assert!(schemas["tools"]["hfs_voicebank_open"].is_object());
+    assert!(schemas["tools"]["hfs_voicebank_query"].is_object());
+    assert!(schemas["tools"]["hfs_plan_syllables"].is_object());
+    assert!(schemas["tools"]["hfs_compare_preview"].is_object());
+    assert!(schemas["tools"]["hfs_voicebank_review"].is_object());
+    assert!(schemas["tools"]["hfs_export_audio"].is_object());
 }

@@ -1,20 +1,17 @@
-import { syllablePhones, type Marks, type Syllable } from "./model";
+import { syllablePhones, type PhraseMarks, type SyllableSegment } from "./model";
 
-function vowelWindows(doc: Marks, syllable: Syllable): [number, number][] {
+function vowelWindows(doc: PhraseMarks, syllable: SyllableSegment): [number, number][] {
     const vowels = syllablePhones(doc, syllable).filter(
         (p) => p.role === "nucleus" && p.label.trim(),
     );
-    const full = vowels.map((p): [number, number] => [p.start, p.end]);
-    const usable = full
-        .map(([start, end]): [number, number] => [
-            Math.max(start, syllable.stableStart ?? syllable.vowelAnchor),
-            Math.min(end, syllable.stableEnd ?? end),
-        ])
+    const full = vowels.map((p): [number, number] => [p.start_sec, p.end_sec]);
+    const stable = (syllable.stable_vowel_regions_sec ?? [])
+        .map(([start, end]): [number, number] => [start, end])
         .filter(([start, end]) => end - start >= 0.045);
-    return usable.length ? usable : full;
+    return stable.length ? stable : full;
 }
 
-export function changedVowelPitches(before: Marks, next: Marks): string[] {
+export function changedVowelPitches(before: PhraseMarks, next: PhraseMarks): string[] {
     const previous = new Map(before.syllables.map((s) => [s.id, s]));
     return next.syllables.flatMap((s) => {
         const old = previous.get(s.id);
@@ -98,15 +95,20 @@ function estimate(buffer: AudioBuffer, windows: [number, number][]): number | nu
 }
 
 export function updateVowelPitches(
-    doc: Marks,
+    doc: PhraseMarks,
     ids: ReadonlySet<string>,
     buffer?: AudioBuffer,
-): Marks {
+): PhraseMarks {
     return {
         ...doc,
         syllables: doc.syllables.map((s) =>
             ids.has(s.id)
-                ? { ...s, pitch: buffer ? estimate(buffer, vowelWindows(doc, s)) : null }
+                ? {
+                      ...s,
+                      f0_median_midi: buffer
+                          ? (estimate(buffer, vowelWindows(doc, s)) ?? undefined)
+                          : undefined,
+                  }
                 : s,
         ),
     };

@@ -36,11 +36,7 @@ impl EditorServer {
         }
     }
     async fn call(&self, request: EditorRequest) -> CallToolResult {
-        let value = self.backend.execute(request).await;
-        let failed = value.get("ok").and_then(serde_json::Value::as_bool) == Some(false);
-        let mut result = CallToolResult::structured(value);
-        result.is_error = Some(failed);
-        result
+        result_from_backend(self.backend.execute(request).await)
     }
     #[tool(
         description = "Read the visible HiFiShifter project's current revision, per-root-track scope_revisions, effective App settings and connection state. Call this first. No audio or model inference is run."
@@ -64,7 +60,7 @@ impl EditorServer {
         self.call(EditorRequest::Query(request)).await
     }
     #[tool(
-        description = "Atomically edit the currently visible project. Supports tracks/hierarchy/settings, audio placement/crop/stretch/fades/takes, multi-candidate take packing, every available parameter curve and static value, pitch flatten/shift/hermite/vibrato/smooth, scale-preserving tempo and parameter blocks. Accepts expected_revision (whole-project CAS) or expected_scope (root-track scoped CAS for concurrent human-agent co-editing) plus idempotency_key; one batch is one undo step."
+        description = "Atomically edit the currently visible project. Supports tracks/hierarchy/settings, audio placement/crop/stretch/fades/takes, every available parameter curve and static value, multi-anchor smooth contours, pitch flatten/shift/vibrato, scale-preserving tempo and parameter blocks. Enable breath_enabled before editing breath_gain or hifigan_tension. Accepts expected_revision or expected_scope plus idempotency_key; one batch is one undo step."
     )]
     async fn hfs_edit(&self, Parameters(request): Parameters<EditRequest>) -> CallToolResult {
         self.call(EditorRequest::Edit(request)).await
@@ -118,7 +114,7 @@ impl EditorServer {
         self.call(EditorRequest::Wait(request)).await
     }
     #[tool(
-        description = "Render a bounded phrase window (<= 30s) of the project or selected tracks offline, optionally writing a .wav preview file, and return deterministic acoustic QA metrics (peak/RMS dBFS, clipping, silent dropouts, and clip-boundary click/step checks) so Agents can self-verify audio quality."
+        description = "Render a bounded phrase window (<= 30s) of the project or selected tracks offline and return acoustic QA metrics. Set include_audio=true for an MCP audio/wav content block the model can listen to (maximum 2.5 MB, so keep quick previews short). Optionally save the same WAV to output_wav_path."
     )]
     async fn hfs_render_preview(
         &self,
@@ -134,6 +130,119 @@ impl EditorServer {
         Parameters(request): Parameters<NotebookRequest>,
     ) -> CallToolResult {
         self.call(EditorRequest::Notebook(request)).await
+    }
+    #[tool(
+        description = "Open or validate a v1 voicebank manifest (voicebank.json) and its phrase WAV/marks files. Returns library_id, library_revision, coverage/pending counts and all structured validation issues with file/phrase/field locations. validate_only=true is read-only."
+    )]
+    async fn hfs_voicebank_open(
+        &self,
+        Parameters(request): Parameters<VoicebankOpenRequest>,
+    ) -> CallToolResult {
+        self.call(EditorRequest::VoicebankOpen(request)).await
+    }
+    #[tool(
+        description = "Query an opened v1 voicebank by phrase_id and/or reading, vowel, kind, previous/next sounds, pitch range, duration, tags and review state. Returns candidate IDs with phones/anchors/stable regions/F0, review status, context audition window, expected rate and sort reasons. Supports no-lyric banks and cross-phrase homophones."
+    )]
+    async fn hfs_voicebank_query(
+        &self,
+        Parameters(request): Parameters<VoicebankQueryRequest>,
+    ) -> CallToolResult {
+        self.call(EditorRequest::VoicebankQuery(request)).await
+    }
+    #[tool(
+        description = "Build a read-only arrangement plan for target syllables on a project root track. Returns a plan_id, source/project windows, overlaps, fades, gains, rates, candidate operations, conflicts and alternatives. Plans are bound to library_revision and the project version."
+    )]
+    async fn hfs_plan_syllables(
+        &self,
+        Parameters(request): Parameters<PlanSyllablesRequest>,
+    ) -> CallToolResult {
+        self.call(EditorRequest::PlanSyllables(request)).await
+    }
+    #[tool(
+        description = "Render reference/existing/candidate groups from the same frozen project snapshot and time origin for like-for-like listening. Returns audio (optional), participating tracks and actual gains, raw peaks, loudness-match gains, clipping and seam checks without changing the live transport, selection, mute states or faders."
+    )]
+    async fn hfs_compare_preview(
+        &self,
+        Parameters(request): Parameters<ComparePreviewRequest>,
+    ) -> CallToolResult {
+        self.call(EditorRequest::ComparePreview(request)).await
+    }
+    #[tool(
+        description = "Export a fixed-snapshot long WAV from an explicit track set and target range (optionally also per-track split WAVs and a collected media directory). Reports participating tracks, missing media, peak/clipping metrics, last word and snapshot revision. Reference or unselected tracks are excluded unless explicitly listed."
+    )]
+    async fn hfs_export_audio(
+        &self,
+        Parameters(request): Parameters<ExportAudioRequest>,
+    ) -> CallToolResult {
+        self.call(EditorRequest::ExportAudio(request)).await
+    }
+    #[tool(
+        description = "Read the voicebank review queue or atomically publish a phrase mark review patch (with optional source/audit records) against an expected library revision. Agent edits preserve auto provenance and cannot mark confirmed; confirmed states require the human producer UI."
+    )]
+    async fn hfs_voicebank_review(
+        &self,
+        Parameters(request): Parameters<VoicebankReviewRequest>,
+    ) -> CallToolResult {
+        self.call(EditorRequest::VoicebankReview(request)).await
+    }
+}
+
+fn result_from_backend(mut value: serde_json::Value) -> CallToolResult {
+    let audio = value
+        .as_object_mut()
+        .and_then(|object| object.remove("audio_base64"))
+        .and_then(|value| value.as_str().map(str::to_owned));
+    let mut group_audio = Vec::new();
+    if let Some(groups) = value
+        .get_mut("groups")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for group in groups {
+            if let Some(object) = group.as_object_mut() {
+                if let Some(audio) = object
+                    .remove("audio_base64")
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                {
+                    group_audio.push(audio);
+                }
+            }
+        }
+    }
+    let failed = value.get("ok").and_then(serde_json::Value::as_bool) == Some(false);
+    let mut result = CallToolResult::structured(value);
+    if let Some(audio) = audio {
+        result.content.push(ContentBlock::audio(audio, "audio/wav"));
+    }
+    for audio in group_audio {
+        result.content.push(ContentBlock::audio(audio, "audio/wav"));
+    }
+    result.is_error = Some(failed);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn preview_audio_is_returned_as_an_audio_content_block() {
+        let result = result_from_backend(json!({
+            "ok": true,
+            "metrics": { "clipped_samples": 0 },
+            "audio_base64": "UklGRg=="
+        }));
+
+        assert_eq!(result.structured_content.as_ref().unwrap()["ok"], true);
+        assert!(result
+            .structured_content
+            .as_ref()
+            .unwrap()
+            .get("audio_base64")
+            .is_none());
+        let audio = result.content.last().unwrap().as_audio().unwrap();
+        assert_eq!(audio.mime_type, "audio/wav");
+        assert_eq!(audio.data, "UklGRg==");
     }
 }
 
@@ -155,6 +264,12 @@ pub fn export_contract_schemas() -> serde_json::Value {
             "hfs_wait_ready": schemars::schema_for!(WaitRequest),
             "hfs_render_preview": schemars::schema_for!(RenderPreviewRequest),
             "hfs_notebook": schemars::schema_for!(NotebookRequest),
+            "hfs_voicebank_open": schemars::schema_for!(VoicebankOpenRequest),
+            "hfs_voicebank_query": schemars::schema_for!(VoicebankQueryRequest),
+            "hfs_plan_syllables": schemars::schema_for!(PlanSyllablesRequest),
+            "hfs_compare_preview": schemars::schema_for!(ComparePreviewRequest),
+            "hfs_export_audio": schemars::schema_for!(ExportAudioRequest),
+            "hfs_voicebank_review": schemars::schema_for!(VoicebankReviewRequest),
         }
     })
 }
@@ -163,7 +278,7 @@ pub fn export_contract_schemas() -> serde_json::Value {
 impl ServerHandler for EditorServer {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::default();
-        info.instructions = Some("Control the open, visible HiFiShifter project. Start with hfs_get_context and hfs_get_edit_capabilities. Read revision (or scope_revisions for root-track concurrent co-editing), then send an atomic hfs_edit with explicit IDs and idempotency_key. Use hfs_wait_ready instead of sleep-polling for pitch analysis or synthesis renders, hfs_render_preview for acoustic QA & WAV previews, and hfs_notebook to post review checklists for the human. All time positions are project seconds; source offsets are file seconds.".into());
+        info.instructions = Some("Control the open, visible HiFiShifter project and v1 voicebanks. Start with hfs_get_context and hfs_get_edit_capabilities. Read revision (or scope_revisions for root-track concurrent co-editing), then send an atomic hfs_edit with explicit IDs and idempotency_key. For voicebank work use hfs_voicebank_open, hfs_voicebank_query, hfs_plan_syllables, hfs_compare_preview and ApplySyllablePlan in hfs_edit; review marks with hfs_voicebank_review and deliver long audio with hfs_export_audio. Use hfs_wait_ready instead of sleep-polling for pitch analysis or synthesis renders, hfs_render_preview for acoustic QA & WAV previews, and hfs_notebook to post review checklists for the human. All time positions are project seconds; source offsets are file seconds.".into());
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.server_info.name = "HiFiShifter".into();
         info.server_info.version = env!("CARGO_PKG_VERSION").into();

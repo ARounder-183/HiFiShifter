@@ -8,15 +8,15 @@ pub async fn voicebank_scan(directory: String) -> Result<serde_json::Value, Stri
         .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "camelCase")]
 pub async fn voicebank_save(
     directory: String,
-    relative: String,
-    document: serde_json::Value,
-    revision: u64,
+    phrase_id: String,
+    document: hifishifter_mcp::voicebank::PhraseMarks,
+    expected_library_revision: String,
 ) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        voicebank::save(directory, relative, document, revision)
+        voicebank::save(directory, phrase_id, document, expected_library_revision)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -29,7 +29,7 @@ pub async fn voicebank_audio(path: String) -> Result<serde_json::Value, String> 
         .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "camelCase")]
 pub async fn voicebank_import(
     app: tauri::AppHandle,
     parts: Vec<voicebank::ImportPart>,

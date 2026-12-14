@@ -52,9 +52,11 @@ import {
 import {
     applyAutoCrossfade,
     applyDetachedAutoCrossfadeClears,
+    computeAutoCrossfadeCommitUpdates,
     computeInitialCrossfadeSides,
     previewAutoCrossfade,
 } from "../hooks/autoCrossfade";
+import { isPluginMode } from "../../../../services/hostCapabilities";
 import { computeEffectiveSnap } from "../../../../utils/timelineSnapping";
 import { resolveClipOriginSnap } from "./clipOriginSnap";
 import { clearTrackDropTarget, publishTrackDropTarget } from "../trackDropTargetHighlight";
@@ -1084,34 +1086,56 @@ export function useTimelineKernelSeekDrag({
             // 曲线位置的地方现读设置。随命令捎带一份快照，必然得到两个来源 —— 而这一维
             // 曾经因为「放在批次层、后端按每条 move 去读」而永远读不到，于是多选拖动时
             // 开关完全失效。
+            // 独立 App：把自动交叉淡化目标值与几何放进同一次后端事务。松手后的第一份
+            // 权威快照若没有新的 auto fade，前后两个 clip 的淡化会先退回旧值/手动值，
+            // 再被第二批写回改回来，表现为收尾瞬间的"突变"。插件模式仍走宿主自己的
+            // 写回通路（宿主侧不识别该附加参数）。
+            const appAtomicAutoFade = !isPluginMode();
+            const autoFadeUpdates = appAtomicAutoFade
+                ? computeAutoCrossfadeCommitUpdates(
+                      session,
+                      origin.editedXfadeClipIds,
+                      origin.initialCrossfadeSides,
+                      undefined,
+                      s.autoCrossfadeEnabled,
+                  )
+                : [];
             const movePromise =
                 moves.length > 1
-                    ? dispatch(moveClipsRemote({ moves })).unwrap()
+                    ? dispatch(
+                          moveClipsRemote({
+                              moves,
+                              ...(autoFadeUpdates.length > 0 ? { autoFadeUpdates } : {}),
+                          }),
+                      ).unwrap()
                     : dispatch(
                           moveClipRemote({
                               clipId: moves[0].clipId,
                               startSec: moves[0].startSec,
                               trackId: moves[0].trackId,
+                              ...(autoFadeUpdates.length > 0 ? { autoFadeUpdates } : {}),
                           }),
                       ).unwrap();
             void (async () => {
                 try {
                     await movePromise;
                 } finally {
-                    // 自动交叉淡化：按移动后的新重叠关系写回自动 fade；开关关闭时
-                    // 只清理「已脱离重叠」的自动值（保证分离后手动 fade 能恢复显示）。
-                    const latest = sessionRef.current;
-                    if (s.autoCrossfadeEnabled) {
-                        await applyAutoCrossfade(latest, origin.editedXfadeClipIds, dispatch, {
-                            affectedSides: origin.initialCrossfadeSides,
-                        });
-                    } else {
-                        await applyDetachedAutoCrossfadeClears(
-                            latest,
-                            origin.editedXfadeClipIds,
-                            dispatch,
-                            origin.initialCrossfadeSides,
-                        );
+                    if (!appAtomicAutoFade) {
+                        // 自动交叉淡化：按移动后的新重叠关系写回自动 fade；开关关闭时
+                        // 只清理「已脱离重叠」的自动值（保证分离后手动 fade 能恢复显示）。
+                        const latest = sessionRef.current;
+                        if (s.autoCrossfadeEnabled) {
+                            await applyAutoCrossfade(latest, origin.editedXfadeClipIds, dispatch, {
+                                affectedSides: origin.initialCrossfadeSides,
+                            });
+                        } else {
+                            await applyDetachedAutoCrossfadeClears(
+                                latest,
+                                origin.editedXfadeClipIds,
+                                dispatch,
+                                origin.initialCrossfadeSides,
+                            );
+                        }
                     }
                 }
             })()

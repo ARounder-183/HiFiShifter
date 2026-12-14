@@ -120,8 +120,17 @@
 .vb-transcript {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 12px;
     padding: 10px 14px;
+}
+.vb-transcript label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 180px;
+    color: var(--qt-muted, #aaa);
 }
 .vb-transcript input {
     flex: 1;
@@ -158,7 +167,7 @@
 .vb-boundary-surface {
     --vb-wave-color: #8bb9cc;
     position: relative;
-    height: 312px;
+    height: 398px;
     min-width: 100%;
     outline: none;
     touch-action: none;
@@ -201,6 +210,53 @@
     display: block;
     pointer-events: none;
 }
+.vb-stable-region {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: color-mix(in srgb, var(--qt-highlight, #3b82f6) 14%, transparent);
+    border-inline: 1px solid color-mix(in srgb, var(--qt-highlight, #3b82f6) 45%, transparent);
+    pointer-events: none;
+    z-index: 1;
+}
+.vb-workspace .vb-boundary-surface .vb-vowel-anchor {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 14px;
+    transform: translateX(-50%);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    cursor: pointer;
+    z-index: 3;
+    outline: none;
+}
+.vb-workspace .vb-boundary-surface .vb-vowel-anchor::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 6px;
+    width: 2px;
+    background: color-mix(in srgb, var(--qt-highlight, #3b82f6) 80%, transparent);
+}
+.vb-workspace .vb-boundary-surface .vb-vowel-anchor > span {
+    position: absolute;
+    top: 2px;
+    left: 8px;
+    padding: 0 3px;
+    font-size: var(--qt-fs-micro);
+    line-height: 1.4;
+    color: var(--qt-highlight-contrast, #fff);
+    background: var(--qt-highlight, #3b82f6);
+    border-radius: var(--qt-radius-sm);
+}
+.vb-workspace .vb-boundary-surface .vb-vowel-anchor.selected::after,
+.vb-workspace .vb-boundary-surface .vb-vowel-anchor:hover::after {
+    width: 3px;
+}
 .vb-boundary-wave > span {
     position: absolute;
     inset: 90px 0 auto;
@@ -221,6 +277,9 @@
 }
 .vb-interval-shade.breath.selected {
     background: #84c3a52b;
+}
+.vb-interval-shade.silence {
+    background: color-mix(in srgb, var(--qt-text-muted, #aaa) 6%, transparent);
 }
 .vb-boundary-labels {
     position: relative;
@@ -280,6 +339,116 @@
 }
 .vb-interval-label.breath small {
     color: #a6d7ba;
+}
+.vb-interval-label.silence small {
+    color: var(--qt-muted, #aaa);
+}
+.vb-layer-row {
+    position: relative;
+    height: 30px;
+    box-sizing: border-box;
+    overflow: hidden;
+    border-top: 1px solid var(--qt-border, #505050);
+    background: var(--qt-panel, #2a2a2a);
+}
+.vb-tag-lane {
+    height: 26px;
+}
+.vb-workspace .vb-boundary-surface .vb-syllable-chip,
+.vb-workspace .vb-boundary-surface .vb-transition-chip {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 4px;
+    min-width: 0;
+    padding: 0 6px;
+    overflow: hidden;
+    color: var(--qt-text, #eee);
+    background: var(--qt-base, #242424);
+    border: 1px solid var(--qt-border, #505050);
+    border-radius: var(--qt-radius-sm);
+    box-sizing: border-box;
+    cursor: pointer;
+    font-size: var(--qt-fs-xs);
+    line-height: 1;
+    white-space: nowrap;
+    text-align: start;
+}
+.vb-workspace .vb-boundary-surface .vb-syllable-chip:hover,
+.vb-workspace .vb-boundary-surface .vb-transition-chip:hover {
+    background: var(--qt-button-hover, #484848);
+}
+.vb-workspace .vb-boundary-surface .vb-syllable-chip.owner {
+    border-color: color-mix(in srgb, var(--qt-highlight, #3b82f6) 55%, var(--qt-border, #505050));
+}
+.vb-workspace .vb-boundary-surface .vb-syllable-chip.selected,
+.vb-workspace .vb-boundary-surface .vb-transition-chip.selected {
+    background: color-mix(in oklab, var(--qt-highlight, #3b82f6) 22%, var(--qt-base, #242424));
+    border-color: var(--qt-highlight, #3b82f6);
+}
+.vb-syllable-chip > span,
+.vb-transition-chip > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.vb-transition-chip > small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--qt-muted, #aaa);
+    font-size: var(--qt-fs-micro);
+}
+.vb-review-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+    margin-inline-start: auto;
+    border-radius: var(--qt-radius-pill);
+    background: color-mix(in srgb, var(--qt-text-muted, #aaa) 20%, transparent);
+    color: var(--qt-text, #eee);
+    font-size: var(--qt-fs-micro);
+    line-height: 1;
+}
+.vb-review-badge[data-review-state="confirmed"] {
+    color: var(--qt-highlight-contrast, #fff);
+    background: var(--qt-highlight, #3b82f6);
+}
+.vb-review-badge[data-review-state="auto_draft"] {
+    color: var(--qt-muted, #aaa);
+    background: transparent;
+    border: 1px solid var(--qt-border, #505050);
+    box-sizing: border-box;
+}
+.vb-review-badge[data-review-state="needs_review"] {
+    color: var(--qt-danger-text, #ffd6d7);
+    background: var(--qt-danger-bg, #572f34);
+}
+.vb-review-badge[data-review-state="disabled"] {
+    opacity: 0.6;
+}
+.vb-tag-chip {
+    position: absolute;
+    top: 4px;
+    max-width: 100%;
+    padding: 1px 5px;
+    overflow: hidden;
+    color: var(--qt-text, #eee);
+    background: color-mix(in srgb, var(--qt-highlight, #3b82f6) 16%, transparent);
+    border-radius: var(--qt-radius-sm);
+    box-sizing: border-box;
+    font-size: var(--qt-fs-micro);
+    line-height: 1.4;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    pointer-events: none;
+}
+.vb-tag-chip.phrase {
+    max-width: none;
 }
 .vb-boundary-line {
     position: absolute;
@@ -344,7 +513,7 @@
 .vb-boundary-playhead {
     position: absolute;
     top: 23px;
-    bottom: 64px;
+    bottom: 150px;
     width: 1px;
     background: #efd08b;
     z-index: 5;
@@ -408,6 +577,12 @@
 .vb-property-row > input {
     flex: 1;
     min-width: 100px;
+}
+.vb-stable-region-editor {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
 }
 .vb-property-name {
     color: var(--qt-muted, #aaa);
@@ -572,7 +747,7 @@
         width: 185px;
     }
     .vb-boundary-surface {
-        height: 312px;
+        height: 398px;
     }
     .vb-toolbar {
         gap: 6px;
