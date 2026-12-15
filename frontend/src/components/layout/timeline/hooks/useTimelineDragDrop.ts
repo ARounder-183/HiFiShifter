@@ -13,7 +13,8 @@
  * `TimelineViewportAccess`，由它内部区分「原生 scroller / 内核自绘滚动」。
  */
 import { createDebugLogger } from "../../../../utils/debugLog";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { tauriDragPositionToClient } from "../../../../utils/tauriDragPosition";
 import type { AppDispatch } from "../../../../app/store";
 import type { RootState } from "../../../../app/store";
 import {
@@ -116,7 +117,6 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
         rowTopForTrackId,
         setDropPreview,
         ensureDropPreviewDuration,
-        getDropPreviewWidthPx,
         setImportModeMenu,
         setProjectActionMenu,
         // `pxPerSec` 在 args 里保留供调用方传参；本 hook 的缩放一律读
@@ -128,6 +128,11 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
     const tauriDraggedPathRef = useRef<string | null>(null);
     const tauriLastDropPathRef = useRef<string | null>(null);
     const tauriDropHandledAtRef = useRef<number>(0);
+    const previewPositionRef = useRef<{
+        path: string;
+        trackId: string | null;
+        startSec: number;
+    } | null>(null);
 
     /*
      * 原生拖放监听只在挂载时注册一次（它订阅的是异步 IPC 事件源）。
@@ -158,6 +163,18 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
         dropTrackIndexFromClientY,
         dropRowFractionFromClientY,
     };
+
+    const applyPreviewPosition = () => {
+        const position = previewPositionRef.current;
+        const element = dropPreviewRef.current;
+        if (!position || !element) return;
+        element.style.left = `${Math.max(0, position.startSec * pxPerSecRef.current)}px`;
+        element.style.top = `${geometryRef.current.rowTopForTrackId(position.trackId) + 8}px`;
+    };
+    // Moves remain outside React's state queue. A batched cross-track update or
+    // duration response can commit an older startSec; restore the latest pointer
+    // position after that commit, before paint, without rendering per pointermove.
+    useLayoutEffect(applyPreviewPosition);
 
     /*
      * 与 geometryRef 同一取舍，覆盖**回调**面：Tauri 拖放监听只在挂载时注册一次，
@@ -216,7 +233,6 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                         dropTrackIdFromClientY: dropTrackAt,
                         dropTrackIndexFromClientY: dropTrackIndex,
                         dropRowFractionFromClientY: dropRowFraction,
-                        rowTopForTrackId: rowTopFor,
                         trackIdFromClientY: trackAt,
                     } = geometryRef.current;
                     const payload = ("payload" in event ? event.payload : event) as
@@ -235,9 +251,7 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                     const bounds = viewport.getRect();
                     const pos = (payload?.position ?? payload?.pos ?? payload?.cursorPosition) as
                         { x?: number; y?: number } | undefined;
-                    const dpr = window.devicePixelRatio || 1;
-                    const clientX = typeof pos?.x === "number" ? pos.x / dpr : undefined;
-                    const clientY = typeof pos?.y === "number" ? pos.y / dpr : undefined;
+                    const { clientX, clientY } = tauriDragPositionToClient(pos);
                     const fallbackBeat = sessionRef.current.playheadSec ?? 0;
                     const rawBeat =
                         clientX !== undefined && bounds
@@ -291,33 +305,36 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                                 ensureDropPreviewDuration(primaryPath);
                             }
                         }
+                        const path = primaryPath ?? tauriDraggedPathRef.current;
+                        if (!path) return;
+                        const action = detectExternalPathAction(path);
+                        if (
+                            !isAcceptedDropPath(path) ||
+                            (action !== "importAudio" && action !== "importMidi")
+                        ) {
+                            previewPositionRef.current = null;
+                            setDropPreview(null);
+                            return;
+                        }
+                        previewPositionRef.current = { path, trackId, startSec: beat };
+                        applyPreviewPosition();
                         setDropPreview((prev) => {
-                            const path =
-                                primaryPath ?? tauriDraggedPathRef.current ?? prev?.path ?? null;
-                            if (!path) return prev;
-                            // 准入判据：只接受媒体 / 工程（含 -bak）/ 外部工程 / MIDI。
-                            // 未知扩展名不再显示预览（此前它会一路穿透到音频导入分支）。
-                            if (!isAcceptedDropPath(path)) return null;
-                            const action = detectExternalPathAction(path);
-                            if (action !== "importAudio" && action !== "importMidi") {
-                                return null;
-                            }
-
-                            if (prev && dropPreviewRef.current) {
-                                dropPreviewRef.current.style.left = `${Math.max(0, beat * pxPerSecRef.current)}px`;
-                                dropPreviewRef.current.style.top = `${rowTopFor(trackId) + 8}px`;
-                                dropPreviewRef.current.style.width = `${getDropPreviewWidthPx(prev.durationSec)}px`;
-                            }
-
                             if (!prev || prev.trackId !== trackId || prev.path !== path) {
                                 // 仅仅在真正需要更新对象时，才执行提取文件名的操作
                                 return {
                                     path,
-                                    fileName: prev?.fileName ?? fileNameFromPath(path),
+                                    fileName:
+                                        prev?.path === path
+                                            ? prev.fileName
+                                            : fileNameFromPath(path),
                                     trackId,
                                     startSec: beat,
                                     durationSec:
-                                        action === "importMidi" ? 2 : (prev?.durationSec ?? 0),
+                                        action === "importMidi"
+                                            ? 2
+                                            : prev?.path === path
+                                              ? prev.durationSec
+                                              : 0,
                                 };
                             }
                             return prev;
@@ -326,6 +343,7 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                     }
 
                     if (type === "leave") {
+                        previewPositionRef.current = null;
                         tauriDraggedPathRef.current = null;
                         setDropPreview(null);
                         clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
@@ -333,6 +351,10 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                     }
 
                     if (type === "drop") {
+                        // Claim the native drop before statPaths yields. DOM drop can
+                        // arrive during that await and must not import a second clip.
+                        tauriDropHandledAtRef.current = Date.now();
+                        previewPositionRef.current = null;
                         clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
                         if (primaryPath) {
                             tauriDraggedPathRef.current = primaryPath;
@@ -540,7 +562,6 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                 dropRowFractionFromClientY: dropRowFraction,
                 dropTrackIdFromClientY: dropTrackAt,
                 dropTrackIndexFromClientY: dropTrackIndex,
-                rowTopForTrackId: rowTopFor,
                 trackIdFromClientY: trackAt,
             } = geometryRef.current;
             const bounds = viewport.getRect();
@@ -570,10 +591,6 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
             if (detail.type === "duration") {
                 setDropPreview((prev) => {
                     if (prev && prev.path === detail.filePath) {
-                        if (dropPreviewRef.current) {
-                            const nextDuration = Number(detail.durationSec) || 0;
-                            dropPreviewRef.current.style.width = `${getDropPreviewWidthPx(nextDuration)}px`;
-                        }
                         return {
                             ...prev,
                             durationSec: detail.durationSec,
@@ -597,19 +614,17 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                     if (moveAction !== "importAudio" && moveAction !== "importMidi") {
                         // 非媒体文件不产生 drop 预览：snapDropBeat 已发布过吸附
                         // 高亮，这里必须清除，否则悬停期间的高亮会残留。
+                        previewPositionRef.current = null;
                         setDropPreview(null);
                         clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
                         return;
                     }
 
+                    if (previewPositionRef.current?.path !== path) ensureDropPreviewDuration(path);
+                    previewPositionRef.current = { path, trackId, startSec: beat };
+                    applyPreviewPosition();
                     setDropPreview((prev) => {
-                        if (prev && dropPreviewRef.current) {
-                            dropPreviewRef.current.style.left = `${Math.max(0, beat * pxPerSecRef.current)}px`;
-                            dropPreviewRef.current.style.top = `${rowTopFor(trackId) + 8}px`;
-                            dropPreviewRef.current.style.width = `${getDropPreviewWidthPx(prev.durationSec)}px`;
-                        }
                         if (!prev || prev.trackId !== trackId || prev.path !== path) {
-                            ensureDropPreviewDuration(path);
                             return {
                                 path,
                                 fileName,
@@ -621,6 +636,7 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                         return prev;
                     });
                 } else {
+                    previewPositionRef.current = null;
                     setDropPreview(null);
                     clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
                 }
@@ -631,12 +647,14 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
             // 不执行任何导入。与 `drop` 各走一条直路，不靠 `canceled` 标志在
             // 同一个分支里分叉。
             if (detail.type === "cancel") {
+                previewPositionRef.current = null;
                 setDropPreview(null);
                 clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
                 return;
             }
 
             if (detail.type === "drop") {
+                previewPositionRef.current = null;
                 setDropPreview(null);
                 if (isOverTimeline) {
                     const rawBeat = beatAt(detail.clientX, bounds!, viewport.getScrollLeft());

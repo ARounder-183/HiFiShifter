@@ -22,6 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppDispatch, useAppSelector } from "../../../app/hooks";
 import { store } from "../../../app/store";
 import { isPluginMode } from "../../../services/hostCapabilities";
+import { tauriDragPositionToClient } from "../../../utils/tauriDragPosition";
 import {
     setNotebookAssetIndex,
     setNotebookMode,
@@ -479,9 +480,7 @@ export function NotebookPanel() {
             const paths = payload.paths ?? [];
             const position = payload.position;
             const rect = containerRef.current?.getBoundingClientRect();
-            const dpr = window.devicePixelRatio || 1;
-            const clientX = typeof position?.x === "number" ? position.x / dpr : null;
-            const clientY = typeof position?.y === "number" ? position.y / dpr : null;
+            const { clientX, clientY } = tauriDragPositionToClient(position);
             const inside =
                 rect != null &&
                 clientX != null &&

@@ -65,6 +65,9 @@ export function useTimelineFileDrop({
         const isTauri = isTauriRuntime();
         if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !tauriPath) return;
         e.preventDefault();
+        // Native enter has claimed this drag; its normalized coordinates and
+        // snapping are authoritative. DOM dragover must not overwrite them.
+        if (isTauri && tauriPath) return;
         const info = extractLocalFilePath(dt);
         const el = e.currentTarget as HTMLDivElement;
         const bounds = el.getBoundingClientRect();
@@ -141,8 +144,14 @@ export function useTimelineFileDrop({
         if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !tauriPath) return;
         e.preventDefault();
 
-        if (isTauri && Date.now() - (tauriDropHandledAtRef.current || 0) < 500) {
-            setDropPreview(null);
+        if (
+            isTauri &&
+            (tauriPath ||
+                lastTauriDropPath ||
+                Date.now() - (tauriDropHandledAtRef.current || 0) < 500)
+        ) {
+            // enter may precede the native drop, and native drop may be waiting
+            // on path inspection. In either order only the native handler imports.
             return;
         }
 
