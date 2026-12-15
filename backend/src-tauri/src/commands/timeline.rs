@@ -463,7 +463,7 @@ pub(super) fn remove_track(
     state.checkpoint_timeline(&tl, crate::state::HistoryOp::RemoveTrack);
 
     // 删除前：BFS 收集将被删除的轨道 ID 及其关联的 clip ID，用于后续清理全局缓存。
-    let (clip_ids_to_clean, root_track_ids_to_clean) = {
+    let clip_ids_to_clean = {
         let mut to_remove = vec![track_id.clone()];
         let mut idx = 0;
         while idx < to_remove.len() {
@@ -480,13 +480,11 @@ pub(super) fn remove_track(
         }
         let remove_set: std::collections::HashSet<&str> =
             to_remove.iter().map(|s| s.as_str()).collect();
-        let clip_ids: Vec<String> = tl
-            .clips
+        tl.clips
             .iter()
             .filter(|c| remove_set.contains(c.track_id.as_str()))
             .map(|c| c.id.clone())
-            .collect();
-        (clip_ids, to_remove)
+            .collect::<Vec<String>>()
     };
 
     tl.remove_track(&track_id);
@@ -502,15 +500,6 @@ pub(super) fn remove_track(
         for clip_id in &clip_ids_to_clean {
             mgr.remove_state(clip_id);
         }
-    }
-
-    // 清理 pitch_inflight 中包含被删轨道 ID 的去重 key。
-    if let Ok(mut inflight) = state.pitch_inflight.lock() {
-        inflight.retain(|key| {
-            !root_track_ids_to_clean
-                .iter()
-                .any(|tid| key.contains(tid.as_str()))
-        });
     }
 
     let mut payload = state.timeline_payload(&tl);

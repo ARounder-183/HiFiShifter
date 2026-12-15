@@ -21,6 +21,156 @@ fn write_sine_wav(path: &std::path::Path, freq_hz: f64, duration_sec: f64) {
     writer.finalize().unwrap();
 }
 
+/// 复现：冷缓存时 wait(pitch_analysis) 在后台逐 clip 分析完成前误报 ready，
+/// 紧随的 query 读到旧的占位零曲线。用不可变缓存内容的可控 fixture：
+/// 让 clip 的内容身份不依赖真实 WAV，以便补上「该分析已完成」的缓存条目。
+#[test]
+fn wait_pitch_analysis_stays_pending_until_live_curve_is_published() {
+    let host = HeadlessMcpHost::default();
+    let root = {
+        let mut tl = host.app_state.timeline.lock().unwrap();
+        let root = tl.tracks[0].id.clone();
+        tl.tracks[0].compose_enabled = true;
+        tl.project_sec = 2.0;
+        tl.clips.push(
+            serde_json::from_value::<hifishifter_kernel::state::Clip>(json!({
+                "id": "pending-clip",
+                "track_id": root,
+                "name": "pending-clip",
+                "start_sec": 0.0,
+                "length_sec": 0.2,
+                "source_path": "/hfs-wait-pending-fixture.wav",
+                "content_id": format!("wait-pending-test-{}", std::process::id()),
+            }))
+            .unwrap(),
+        );
+        tl.clips[0].source_end_sec = 0.2;
+        root
+    };
+
+    // 用内核的键函数取得真实 clip 缓存键，不复制内部哈希。
+    let clip_cache_key = {
+        let tl = host.app_state.timeline.lock().unwrap();
+        let clip = &tl.clips[0];
+        let key_result =
+            hifishifter_kernel::pitch_clip::get_clip_pitch_midi_global(&tl, clip, &root, 5.0);
+        assert!(key_result.is_none(), "cold cache starts empty");
+        hifishifter_kernel::pitch_clip::clip_pitch_cache_key(&tl, clip, &root, 5.0)
+            .expect("fixture clip must have a pitch key")
+    };
+
+    // 先验证真实 wait 不会提前 ready。给足时间让修复前的旧路径立即误报。
+    let wait: WaitRequest = serde_json::from_value(json!({
+        "targets": ["pitch_analysis"],
+        "track_ids": [root],
+        "timeout_ms": 150
+    }))
+    .unwrap();
+    let before = execute_with_host(&host, EditorRequest::Wait(wait.clone()));
+    assert_eq!(before["ok"], true);
+    assert_eq!(
+        before["ready"], false,
+        "cold cache must not report ready: {before}"
+    );
+    assert_eq!(before["timed_out"], true);
+    assert_eq!(
+        before["status"]["pitch_analysis"]["pending_root_tracks"],
+        json!([root])
+    );
+    assert_eq!(
+        host.clip_pitch_schedule_requests.load(Ordering::Relaxed),
+        1,
+        "wait must enqueue the real per-clip analysis work"
+    );
+
+    // 在真正发布根原线前立即 query：仍为 pending，且不能把占位零当作分析结果。
+    let query: QueryRequest = serde_json::from_value(json!({
+        "kind": "curve",
+        "track_id": root,
+        "param": "pitch",
+        "start_frame": 0,
+        "frame_count": 10
+    }))
+    .unwrap();
+    let first = execute_with_host(&host, EditorRequest::Query(query.clone()));
+    assert_eq!(first["data"]["analysis_pending"], true);
+    assert!(first["data"]["orig"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|v| v == 0.0));
+
+    // 补上分析完成的缓存条目，模拟后台 worker 已产出结果；此时 wait 应自行
+    // 组装 live 根原线并且紧接着的 query 读取同一版本，不再是 pending。
+    {
+        let midi = vec![60.0f32; 100];
+        let level = vec![0.25f32; 100];
+        let weight = ((midi.len() + level.len()) * std::mem::size_of::<f32>()) as u64
+            + clip_cache_key.len() as u64;
+        let mut cache = hifishifter_kernel::pitch_clip::global_cache()
+            .lock()
+            .unwrap();
+        cache.insert(
+            clip_cache_key.clone(),
+            hifishifter_kernel::pitch_clip::CachedClipPitch {
+                key: clip_cache_key,
+                midi,
+                level,
+            },
+            weight,
+        );
+    }
+    let after = execute_with_host(&host, EditorRequest::Wait(wait));
+    assert_eq!(after["ok"], true);
+    assert_eq!(
+        after["ready"], true,
+        "published cache must converge: {after}"
+    );
+    assert_eq!(after["timed_out"], false);
+    let immediate = execute_with_host(&host, EditorRequest::Query(query.clone()));
+    assert_eq!(immediate["data"]["analysis_pending"], false);
+    assert!(immediate["data"]["orig"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v != 0.0));
+    assert_eq!(
+        after["revision"], immediate["revision"],
+        "wait and immediate query see same revision"
+    );
+
+    // 热缓存复读：直接 ready，结果与刚发布时的版本和曲线一致。
+    let wait_hot: WaitRequest = serde_json::from_value(json!({
+        "targets": ["pitch_analysis"],
+        "track_ids": [root],
+        "timeout_ms": 150
+    }))
+    .unwrap();
+    let hot = execute_with_host(&host, EditorRequest::Wait(wait_hot));
+    assert_eq!(hot["ready"], true);
+    assert_eq!(hot["revision"], immediate["revision"]);
+    let again = execute_with_host(&host, EditorRequest::Query(query.clone()));
+    assert_eq!(again["data"]["orig"], immediate["data"]["orig"]);
+
+    // 读取本身也可能成为第一次收敛：清掉根轨的发布标记但缓存仍全命中，
+    // query 必须重读刚组装好的 entry，而不是把调用前的占位零原样返回。
+    {
+        let mut tl = host.app_state.timeline.lock().unwrap();
+        let entry = tl.params_by_root_track.get_mut(&root).unwrap();
+        entry.pitch_orig.fill(0.0);
+        entry.pitch_orig_key = None;
+        entry.pitch_layout_key = None;
+        entry.pitch_assembly_partial = true;
+    }
+    let refreshed = execute_with_host(&host, EditorRequest::Query(query));
+    assert_eq!(refreshed["data"]["analysis_pending"], false);
+    assert!(refreshed["data"]["orig"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v != 0.0));
+}
+
 #[test]
 fn scoped_cas_allows_concurrent_human_and_agent_edits_on_separate_root_tracks() {
     let host = HeadlessMcpHost::default();

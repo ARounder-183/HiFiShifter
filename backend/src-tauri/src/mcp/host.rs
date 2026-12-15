@@ -16,6 +16,10 @@ pub(super) trait McpRuntimeHost: Sync {
     fn notify_project_changed(&self, revision: &str);
     fn notify_notebook_changed(&self, revision: &str);
     fn schedule_pitch_analysis(&self, root_track_id: &str);
+    /// Submit missing per-clip analysis jobs to the audio worker (not just
+    /// synchronous cache-to-root assembly). Used by the wait barrier's opt-in
+    /// `trigger_analysis`; ordinary edits already enqueue via UpdateTimeline.
+    fn request_clip_pitch_analysis(&self);
     fn request_view(&self, request: ViewRequest) -> Value;
     fn transport(&self, request: &TransportRequest) -> Value;
     fn playback_state(&self) -> Result<Value, Failure>;
@@ -50,6 +54,10 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
 
     fn schedule_pitch_analysis(&self, root_track_id: &str) {
         crate::pitch_analysis::maybe_schedule_pitch_orig(&self.state().timeline, root_track_id);
+    }
+
+    fn request_clip_pitch_analysis(&self) {
+        self.state().audio_engine.schedule_pitch_analysis();
     }
 
     fn request_view(&self, request: ViewRequest) -> Value {
@@ -94,6 +102,7 @@ pub(super) struct HeadlessMcpHost {
     pub mcp_control: McpControl,
     pub notifications: std::sync::Mutex<Vec<String>>,
     pub scheduled_roots: std::sync::Mutex<Vec<String>>,
+    pub clip_pitch_schedule_requests: std::sync::atomic::AtomicUsize,
     pub last_view: std::sync::Mutex<Value>,
 }
 
@@ -105,6 +114,7 @@ impl Default for HeadlessMcpHost {
             mcp_control: McpControl::default(),
             notifications: std::sync::Mutex::new(Vec::new()),
             scheduled_roots: std::sync::Mutex::new(Vec::new()),
+            clip_pitch_schedule_requests: std::sync::atomic::AtomicUsize::new(0),
             last_view: std::sync::Mutex::new(json!({
                 "ok": true,
                 "selected_track_id": "track_main",
@@ -148,6 +158,11 @@ impl McpRuntimeHost for HeadlessMcpHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(root_track_id.to_string());
+    }
+
+    fn request_clip_pitch_analysis(&self) {
+        self.clip_pitch_schedule_requests
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn request_view(&self, request: ViewRequest) -> Value {

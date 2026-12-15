@@ -363,7 +363,15 @@ pub fn assemble_pitch_orig_from_cache(
     Some((out, all_cache_hit, has_pitch_adjustment))
 }
 
-/// Returns whether pitch analysis is currently pending (scheduled or already inflight).
+/// Returns whether this root's original pitch curve is still unpublished.
+///
+/// `true` means the current content/layout has a pitch job whose per-clip cache
+/// is not complete yet (or the key changed while assembling); the previous
+/// curve is intentionally preserved rather than replaced with partial zeros.
+/// `false` means there is nothing to assemble or the full cached result has just
+/// been published into `timeline`. Callers that need the asynchronous jobs must
+/// submit `schedule_clip_pitch_jobs` separately; this function is the synchronous
+/// cache-to-root assembly step.
 ///
 /// 【为什么收 `&Mutex<TimelineState>` 而不是宿主的 `AppState`】同
 /// [`crate::pitch_analysis::dyn_analysis::maybe_schedule_dyn_orig`]：本函数只需要
@@ -378,6 +386,7 @@ pub fn maybe_schedule_pitch_orig(
     let mut should_emit = false;
     let mut emit_root_track_id = String::new();
     let mut should_request_bg_render = false;
+    let mut pending = false;
     {
         let mut tl = timeline.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -458,13 +467,22 @@ pub fn maybe_schedule_pitch_orig(
                     // 降透明度 —— 它表达"还在等"，而不是"这里是 0"。
                     entry.has_pitch_adjustment_active = has_pitch_adjustment;
                     entry.pitch_orig_key = None;
+                    pending = true;
                     if !entry.pitch_assembly_partial {
                         entry.pitch_assembly_partial = true;
                         should_emit = true;
                         emit_root_track_id = job.root_track_id.clone();
                     }
                 }
+            } else {
+                // Defensive: ensure_params_for_root above normally inserts the entry;
+                // without a published key this root must not be reported ready.
+                pending = true;
             }
+        } else {
+            // The timeline changed between build_pitch_job and the key re-check.
+            // It cannot be called ready until the next assembly matches its key.
+            pending = true;
         }
     }
     // lock 释放后再 emit，避免持锁时发事件
@@ -483,5 +501,5 @@ pub fn maybe_schedule_pitch_orig(
         crate::host::host().request_background_render();
     }
 
-    false // 同步完成，不?pending
+    pending
 }
