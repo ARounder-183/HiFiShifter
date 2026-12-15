@@ -16,6 +16,7 @@
  * 【边界】只负责"导入这件事"的状态与指令；真正落库的 `importMidiAsClip` 走后端。
  */
 import { loadStandaloneWindowApi } from "../../../../services/hostWindow";
+import { tauriDragPositionToClient } from "../../../../utils/tauriDragPosition";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { importMidiAsClip } from "../../../../features/session/sessionSlice";
 import { findFirstExternalPathAction } from "../../timeline/dnd";
@@ -247,9 +248,7 @@ export function useMidiImport(deps: MidiImportDeps) {
                     const paths: string[] = Array.isArray(payload.paths) ? payload.paths : [];
                     const pos = (payload.position ?? payload.pos ?? payload.cursorPosition) as
                         { x?: number; y?: number } | undefined;
-                    const dpr = window.devicePixelRatio || 1;
-                    const clientX = typeof pos?.x === "number" ? pos.x / dpr : undefined;
-                    const clientY = typeof pos?.y === "number" ? pos.y / dpr : undefined;
+                    const { clientX, clientY } = tauriDragPositionToClient(pos);
                     const over =
                         clientX !== undefined &&
                         clientY !== undefined &&
