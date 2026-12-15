@@ -406,16 +406,25 @@ export function AppDialog({
                     className,
                 )}
                 style={{
-                    maxWidth: SIZE_PX[size],
+                    // 【必须钳到视口】此前只写 maxWidth: SIZE_PX[size] —— 窗口比档位窄时
+                    // 内容 min-content 一超就被 .app-dialog{overflow:hidden} 直接裁掉
+                    // （没有滚动条，用户看不出"下面还有"）。`100vw - 24px` 给两侧各
+                    // 留 12px 的呼吸位。
+                    maxWidth: `min(${SIZE_PX[size]}px, calc(100vw - 24px))`,
+                    minWidth: 0,
                     // 高度上限统一：小窗口上内容滚动而不是溢出屏幕。
                     // 历史上约 30 个对话框完全没有上限。
                     //
                     // 【移动端为什么换成 dvh】`vh` 在移动浏览器上是"地址栏收起时"的
                     // 高度，用它算上限会让 sheet 顶部被地址栏遮住一截；`dvh` 是当前
                     // 可视高度。安全区再减掉，顶部就永远留出可点关闭的余量。
+                    //
+                    // 【桌面也要 dvh 项】`86vh` 在矮窗口里仍可能比可视高度大（宿主内嵌
+                    // 视图 / 浏览器地址栏）—— 加 `calc(100dvh - 24px)` 这一项作为上限，
+                    // 保证对话框永远不会超过当前可见高度。
                     maxHeight: isMobileSheet
                         ? "calc(100dvh - var(--qt-safe-top, 0px) - 24px)"
-                        : "min(86vh, 960px)",
+                        : "min(86vh, 960px, calc(100dvh - 24px))",
                 }}
                 aria-describedby={ariaDescribedBy}
                 /**
@@ -563,11 +572,13 @@ export function AppDialog({
                     {actions?.length ? (
                         <div
                             className={cx(
-                                "app-dialog__footer mt-4 flex shrink-0 items-center gap-2",
+                                // 【必须换行】动作多时（VibratoDialog 有 9 个）不换行的
+                                // flex 会顶到右缘并被 .app-dialog{overflow:hidden} 裁掉。
+                                "app-dialog__footer mt-4 flex shrink-0 flex-wrap items-center gap-2",
                                 footerDivider && "app-dialog__footer--divided",
                             )}
                         >
-                            <div className="flex items-center gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
                                 {startActions.map((action) => (
                                     <DialogActionButton
                                         key={action.id}
@@ -579,7 +590,7 @@ export function AppDialog({
                                     />
                                 ))}
                             </div>
-                            <div className="flex flex-1 items-center justify-end gap-2">
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
                                 {endActions.map((action) => (
                                     <DialogActionButton
                                         key={action.id}

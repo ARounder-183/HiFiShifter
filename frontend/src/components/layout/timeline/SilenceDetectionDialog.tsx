@@ -181,7 +181,7 @@ export const SilenceDetectionDialog: React.FC<{
                             }
                         >
                             <AppField label={tf("silence_threshold")}>
-                                <Flex align="center" gap="2">
+                                <Flex align="center" gap="2" wrap="wrap">
                                     <AppSlider
                                         value={options.thresholdDb}
                                         unit="levelDb"
@@ -282,7 +282,7 @@ export const SilenceDetectionDialog: React.FC<{
                         }
                     >
                         <AppField label={tf(labelKey)}>
-                            <Flex align="center" gap="2">
+                            <Flex align="center" gap="2" wrap="wrap">
                                 <AppSlider
                                     value={options[key]}
                                     unit="milliseconds"

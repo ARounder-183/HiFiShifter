@@ -84,7 +84,7 @@ export function TimelineDisplaySettingsDialog({ open, onOpenChange }: Props) {
                 </AppField>
 
                 <AppField label={tf("ruler_label_spacing")}>
-                    <Flex align="center" gap="2">
+                    <Flex align="center" gap="2" wrap="wrap">
                         <AppSlider
                             value={s.rulerLabelSpacingPx}
                             unit="pixels"

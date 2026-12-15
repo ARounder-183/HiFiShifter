@@ -161,7 +161,7 @@ export function CaptureSettingsDialog({
                     <AppField label={t("capture_field_takes")}>
                         <Flex direction="column" gap="1">
                             {(status.takes ?? []).map((take) => (
-                                <Flex key={take.id} align="center" gap="2">
+                                <Flex key={take.id} align="center" gap="2" wrap="wrap">
                                     <AppStatusChip
                                         tone={take.active ? "accent" : "neutral"}
                                         tabular

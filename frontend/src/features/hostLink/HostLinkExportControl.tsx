@@ -144,7 +144,7 @@ function HostLinkExportControl() {
                 <Flex direction="column" gap="3">
                     <AppField label={t("host_link_folder")}>
                         {directory ? (
-                            <Flex align="center" gap="2">
+                            <Flex align="center" gap="2" wrap="wrap">
                                 <span
                                     className="hs-type-mono min-w-0 truncate"
                                     data-tooltip={directory}

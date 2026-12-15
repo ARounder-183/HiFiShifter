@@ -115,7 +115,7 @@ export function SplitTransitionSettingsDialog({ open, onOpenChange }: Props) {
                 </AppField>
 
                 <AppField label={tf("split_transition_duration")}>
-                    <Flex align="center" gap="2">
+                    <Flex align="center" gap="2" wrap="wrap">
                         <AppNumberField
                             value={
                                 isPercent

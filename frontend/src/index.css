@@ -1624,12 +1624,90 @@ html[data-form="mobile"]
  *   并被 body 裁剪**。若只做前者，隐藏输入会被裁掉但不跟随内容 —— Radix 的复选框
  *   点击转发与键盘聚焦依赖这些元素的位置，滚动后就会点不中。
  */
+/*
+ * 【容器查询基座】所有对话框都是 .app-dialog，其宽度就是「对话框自己的宽度」。
+ * 有了 container-type: inline-size 之后，窗口内部的任何东西都能写
+ * `@container app-dialog (max-width: 560px) { … }` 随对话框自己变窄而响应 ——
+ * 这是「窄窗口布局」唯一不需要逐窗口写一套的机制。
+ */
 .app-dialog {
     overflow: hidden;
+    container: app-dialog / inline-size;
 }
 
 .app-dialog__body {
     position: relative;
+}
+
+/*
+ * 窄档（对话框自己 ≤ 560px）：页脚按钮可以并排撑满、标题降一档。
+ *
+ * 【为什么用容器查询而不是媒体查询】窗口变窄的来源不止视口 —— REAPER 的
+ * FX 窗口里整个编辑器只是一个内嵌视图（约 640 CSS 宽），媒体查询看到的是
+ * 宿主窗口；容器查询看到的是对话框自己的宽度，才是决定排版的那个量。
+ */
+@container app-dialog (max-width: 560px) {
+    .app-dialog__footer {
+        gap: var(--qt-space-2);
+    }
+    .app-dialog__footer .app-button {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    .app-dialog__title {
+        font-size: var(--qt-fs-xl);
+    }
+}
+
+/*
+ * 对话框两栏布局原语（`DialogSplit`，见 ui/DialogSplit.tsx）。
+ *
+ * 宽档：左右两栏；左栏宽度由 `--hs-dialog-split-left-width` 给出（不写死）。
+ * 窄档（对话框自己 ≤ 560px）：上下堆叠，左栏最多占 30% 高度（仍可滚）。
+ */
+.hs-dialog-split {
+    display: flex;
+    flex: 1 1 auto;
+    gap: var(--qt-space-4);
+    min-height: 0;
+    align-items: stretch;
+}
+
+.hs-dialog-split__left {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 var(--hs-dialog-split-left-width, auto);
+    min-height: 0;
+    min-width: 0;
+}
+
+.hs-dialog-split__right {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+}
+
+@container app-dialog (max-width: 560px) {
+    .hs-dialog-split {
+        flex-direction: column;
+    }
+    .hs-dialog-split__left {
+        flex: 0 1 auto;
+        max-height: 30%;
+        width: 100%;
+    }
+    .hs-dialog-split__right {
+        flex: 1 1 auto;
+    }
+    /* 快捷键窗口的导航栏：宽档是右侧有分隔线的左栏；窄档铺满并改成分隔线在下方。 */
+    .hs-dialog-split__left > nav {
+        width: 100%;
+        max-width: none;
+        border-right: 0;
+        border-bottom: 1px solid var(--qt-border);
+    }
 }
 
 /*

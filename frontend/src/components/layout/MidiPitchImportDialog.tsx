@@ -386,7 +386,7 @@ export const MidiPitchImportDialog: React.FC<MidiPitchImportDialogProps> = ({
             >
                 <Flex direction="column" gap="1" mt="3">
                     <span className="hs-type-label font-medium">{tf("midi_file_path")}</span>
-                    <Flex gap="2" align="center">
+                    <Flex gap="2" align="center" wrap="wrap">
                         <AppTextField
                             type="text"
                             fullWidth={false}
@@ -567,7 +567,7 @@ export const MidiPitchImportDialog: React.FC<MidiPitchImportDialogProps> = ({
                                         </span>
                                     </label>
                                     {noteBpmMode === "specified" && (
-                                        <Flex gap="2" align="center" className="ml-5 mt-1">
+                                        <Flex gap="2" align="center" className="ml-5 mt-1" wrap="wrap">
                                             <AppNumberField
                                                 value={specifiedBpm}
                                                 unit="bpm"

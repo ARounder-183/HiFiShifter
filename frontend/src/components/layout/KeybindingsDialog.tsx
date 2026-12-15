@@ -41,7 +41,7 @@ import { translitTermsOf, useTranslitIndex } from "../../features/search/useTran
 import type { ActionId, ActionMeta, Keybinding } from "../../features/keybindings/types";
 import { canonicalKeyFromEvent } from "../../features/keybindings/keybindingMatch";
 import { useShortcutSuppression } from "../../ui/shortcutScope";
-import { AppDialog, AppSelect } from "../../ui";
+import { AppDialog, AppSelect, DialogSplit } from "../../ui";
 import type { MessageKey } from "../../i18n/messages";
 import {
     KEYBINDING_PRESET_SELECTION_IDS,
@@ -672,7 +672,7 @@ export const KeybindingsDialog: React.FC<KeybindingsDialogProps> = ({ open, onOp
                     )}
                 </TextField.Root>
 
-                <Flex align="center" gap="2" className="shrink-0">
+                <Flex align="center" gap="2" className="shrink-0" wrap="wrap">
                     <span className="hs-type-muted" style={{ whiteSpace: "nowrap" }}>
                         {tf("kb_preset_label")}
                     </span>
@@ -687,7 +687,8 @@ export const KeybindingsDialog: React.FC<KeybindingsDialogProps> = ({ open, onOp
                     />
                 </Flex>
 
-                <Flex className="min-h-0 flex-1 gap-3">
+                {/* 窄档（对话框 ≤ 560px）上下堆叠：左栏导航在上、列表在下。 */}
+                <DialogSplit className="min-h-0 flex-1">
                     <KeybindingsNavRail
                         items={navItems}
                         activeGroup={activeGroup}
@@ -734,7 +735,7 @@ export const KeybindingsDialog: React.FC<KeybindingsDialogProps> = ({ open, onOp
                             </Flex>
                         )}
                     </div>
-                </Flex>
+                </DialogSplit>
 
                 {hasQuery && (
                     <span className="hs-type-caption shrink-0">
@@ -755,8 +756,7 @@ export const KeybindingsDialog: React.FC<KeybindingsDialogProps> = ({ open, onOp
                         background: "var(--qt-danger-bg)",
                         borderRadius: "var(--qt-radius-md)",
                         marginTop: 8,
-                    }}
-                >
+                    }} wrap="wrap">
                     <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
                         <span className="hs-type-body" style={{ color: "var(--qt-danger-text)" }}>
                             {tf("kb_conflict_msg")}

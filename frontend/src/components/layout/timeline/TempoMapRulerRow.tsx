@@ -399,7 +399,7 @@ function TempoPointDialog({
         >
             <AppForm>
                 <AppField label={t("common_bpm")}>
-                    <Flex gap="2" align="center">
+                    <Flex gap="2" align="center" wrap="wrap">
                         <TextField.Root
                             size="1"
                             ref={bpmRef}
@@ -418,7 +418,7 @@ function TempoPointDialog({
                     </Flex>
                 </AppField>
                 <AppField label={t("tempo_map_time_signature")}>
-                    <Flex gap="2" align="center">
+                    <Flex gap="2" align="center" wrap="wrap">
                         <TextField.Root
                             size="1"
                             ref={numRef}
@@ -462,7 +462,7 @@ function TempoPointDialog({
                     </span>
                 )}
                 {!isFirst ? (
-                    <Flex gap="2" align="center" style={{ marginTop: -8 }}>
+                    <Flex gap="2" align="center" style={{ marginTop: -8 }} wrap="wrap">
                         <Checkbox
                             size="1"
                             checked={sigFollow}

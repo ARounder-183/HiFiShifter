@@ -219,8 +219,46 @@ test("宽度档位映射到四档令牌值，不再是 14 种字面量", async (
         });
         const content = document.body.querySelector(".app-dialog") as HTMLElement | null;
         expect(content, `size=${size} 应渲染出 Dialog.Content`).not.toBeNull();
-        expect(content!.style.maxWidth).toBe(`${expected}px`);
+        // 宽度 = 档位值 **与** 视口钳制的较小者（窄窗口不再被 overflow:hidden 裁掉）。
+        // jsdom 会把 calc(100vw - 24px) 序列化成 "-24px + 100vw"。
+        expect(content!.style.maxWidth).toContain(`${expected}px`);
+        expect(content!.style.maxWidth, "宽度必须钳到视口（100vw）").toContain("100vw");
+        expect(content!.style.minWidth).toBe("0px");
     }
+});
+
+test("页脚可换行：动作多时不会顶出对话框右缘", async () => {
+    await act(async () => {
+        root.render(
+            <AppDialog
+                open
+                onOpenChange={() => {}}
+                title="t"
+                actions={[
+                    { id: "a", label: "A", onClick: () => {} },
+                    { id: "b", label: "B", onClick: () => {} },
+                    { id: "c", label: "C", onClick: () => {} },
+                ]}
+            >
+                <span>内容</span>
+            </AppDialog>,
+        );
+    });
+    const footer = document.body.querySelector(".app-dialog__footer") as HTMLElement | null;
+    expect(footer).not.toBeNull();
+    expect(footer!.className).toContain("flex-wrap");
+});
+
+test("高度上限同时受 dvh 约束（矮窗口不溢出）", async () => {
+    await act(async () => {
+        root.render(
+            <AppDialog open onOpenChange={() => {}} title="t">
+                <span>内容</span>
+            </AppDialog>,
+        );
+    });
+    const content = document.body.querySelector(".app-dialog") as HTMLElement | null;
+    expect(content!.style.maxHeight).toContain("100dvh");
 });
 
 test("异步动作进入 pending 且不自动关闭", async () => {

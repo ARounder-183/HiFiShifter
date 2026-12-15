@@ -215,7 +215,7 @@ export function BenchmarkDialog({ open, onOpenChange }: BenchmarkDialogProps) {
             <AppForm>
                 {/* Running state */}
                 {phase === "running" && (
-                    <Flex align="center" gap="2">
+                    <Flex align="center" gap="2" wrap="wrap">
                         <AppBusy size="md" label={t("benchmark_running")} />
                     </Flex>
                 )}

@@ -15,6 +15,7 @@
  * 具体规则见窗口里那两处拟合点。
  */
 
+import { useEffect, useState } from "react";
 import { Box, Flex } from "@radix-ui/themes";
 import { PlayIcon, StopIcon } from "@radix-ui/react-icons";
 
@@ -95,6 +96,11 @@ export interface VibratoPreviewPaneProps {
     onAudition: (kind: VibratoAuditionKind) => void;
     /** 套用页签的两个试听按钮是否可用（取不到原参数线时为否）。 */
     appliedAuditionDisabled: boolean;
+    /**
+     * 预览画布高度上限（px）。省略 = 120。
+     * 窄档对话框（≤ 560px）传更小的一档，别让预览把正文挤成一条缝。
+     */
+    previewHeightCap?: number;
 }
 
 export function VibratoPreviewPane({
@@ -119,8 +125,28 @@ export function VibratoPreviewPane({
     audition,
     onAudition,
     appliedAuditionDisabled,
+    previewHeightCap,
 }: VibratoPreviewPaneProps) {
     const { t } = useI18n();
+    /*
+     * 预览画布高度：`clamp(72px, 18dvh, 120px)`（再受调用方的窄档上限约束）。
+     *
+     * 画布高度是 JS 数值（绘图要按它算纵轴标尺），不能直接写 CSS clamp —— 因此
+     * 用 window.innerHeight 按同一比例算，并监听 resize。矮宿主窗口里 120px 的
+     * 固定高会先吃掉一大半正文（截图现场），所以下限 72 / 上限 120。
+     */
+    const [viewportHeight, setViewportHeight] = useState(() =>
+        typeof window === "undefined" ? 800 : window.innerHeight,
+    );
+    useEffect(() => {
+        const onResize = () => setViewportHeight(window.innerHeight);
+        window.addEventListener("resize", onResize);
+        return () => window.removeEventListener("resize", onResize);
+    }, []);
+    const canvasHeight = Math.min(
+        previewHeightCap ?? 120,
+        Math.max(72, Math.min(120, Math.round(viewportHeight * 0.18))),
+    );
     /** 当前是不是在画"套用"那一页（且确实有这一页）。 */
     const onAppliedTab = tab === "applied" && hasSelection;
     /** 画不出东西时画占位文案 —— 两种情况要分开说（见窗口里的 `unvoicedPitch`）。 */
@@ -192,6 +218,7 @@ export function VibratoPreviewPane({
             ) : (
                 <>
                     <VibratoPreviewCanvas
+                        height={canvasHeight}
                         samples={onAppliedTab ? appliedSamples! : presetSamples}
                         ariaLabel={onAppliedTab ? t("vibrato_apply_preview") : t("vibrato_preview")}
                         halfCents={onAppliedTab ? appliedHalfCents : presetHalfCents}

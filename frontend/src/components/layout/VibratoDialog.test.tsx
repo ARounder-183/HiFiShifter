@@ -344,7 +344,15 @@ test("布局：定高 wrapper + 两栏 flex 填充，且不再依赖 maxHeight�
 
     const wrapperSelector = "[data-vibrato-content]";
     const wrappers = document.querySelectorAll(wrapperSelector);
-    expect(wrappers.length, "定高 wrapper 应恰有一个").toBe(1);
+    expect(wrappers.length, "wrapper 应恰有一个").toBe(1);
+    // 高度由 AppDialog 的 maxHeight + bodyLayout="pane" 裁决：wrapper 自己必须
+    // flex-1 min-h-0，且不得再写死 height（那正是「只剩一条缝」的根因）。
+    const wrapperEl = wrappers[0] as HTMLElement;
+    expect(wrapperEl.className).toContain("min-h-0");
+    expect(wrapperEl.className).toContain("flex-1");
+    expect(wrapperEl.style.height, "不得再写死内容高度").toBe("");
+    // 两栏走 DialogSplit（窄档自动上下堆叠）。
+    expect(document.querySelector(".hs-dialog-split")).not.toBeNull();
     for (const viewport of viewports) {
         expect(
             wrappers[0].contains(viewport),

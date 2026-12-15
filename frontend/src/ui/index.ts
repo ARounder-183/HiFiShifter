@@ -77,6 +77,8 @@ export {
     type AppNoticeDialogProps,
 } from "./Dialog";
 
+export { DialogSplit, type DialogSplitProps } from "./DialogSplit";
+
 export { useDialogDraft } from "./useDialogDraft";
 
 export {

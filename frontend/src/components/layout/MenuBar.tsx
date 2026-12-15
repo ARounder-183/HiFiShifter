@@ -1685,7 +1685,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                 <span>{t("menu_help")}</span>
             </AppMenuBarItem>
 
-            <Flex ml="auto" gap="2" align="center" className="shrink-0">
+            <Flex ml="auto" gap="2" align="center" className="shrink-0" wrap="wrap">
                 <AppMenuBarItem
                     open={openMenu === "language"}
                     onOpenChange={(open) => setOpenMenu(open ? "language" : null)}

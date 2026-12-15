@@ -1,5 +1,5 @@
 // 颤音窗口：预设库 + 套用到选区。逻辑在 vibratoDialog/useVibratoDialogModel。
-import { Fragment } from "react";
+import { Fragment, useRef } from "react";
 import { ShuffleIcon } from "@radix-ui/react-icons";
 import { Box, Flex, ScrollArea, TextField } from "@radix-ui/themes";
 import { persistUiSettings, setVibratoBaseline } from "../../features/session/sessionSlice";
@@ -26,6 +26,7 @@ import {
     AppSlider,
     AppSliderReadout,
     AppSwitchRow,
+    DialogSplit,
 } from "../../ui";
 import { AppFileInput } from "../../ui/FileInput";
 import { VibratoPreviewPane } from "./vibrato/VibratoPreviewPane";
@@ -41,8 +42,9 @@ import {
 } from "./vibrato/vibratoDialogLogic";
 import { VibratoCycleEditor } from "./vibrato/VibratoCycleEditor";
 import { tableFromCycle } from "./vibrato/vibratoCycleEdit";
-import { CONTENT_HEIGHT, LIST_WIDTH, type VibratoDialogProps } from "./vibratoDialog/types";
+import type { VibratoDialogProps } from "./vibratoDialog/types";
 import { useVibratoDialogModel } from "./vibratoDialog/useVibratoDialogModel";
+import { useDialogWidthTier } from "../../ui/useDialogWidthTier";
 import { PresetRow } from "./vibratoDialog/PresetRow";
 
 export type { VibratoApplyTarget } from "./vibratoDialog/types";
@@ -50,6 +52,9 @@ export type { VibratoApplyTarget } from "./vibratoDialog/types";
 export function VibratoDialog(props: VibratoDialogProps) {
     const { open, editParam = "pitch", paramRange, applyTarget } = props;
     const model = useVibratoDialogModel(props);
+    // 窄档（对话框 ≤ 560px）预览再收一档：把高度让给两栏正文。
+    const contentRef = useRef<HTMLDivElement | null>(null);
+    const dialogTier = useDialogWidthTier(contentRef);
     const {
         dispatch,
         t,
@@ -239,12 +244,19 @@ export function VibratoDialog(props: VibratoDialogProps) {
                  */
                 defaultActionId={applyTarget ? "apply" : "save"}
             >
+                {/*
+                 * 【高度由对话框自己裁决，不再写死 min(60vh, 560px)】
+                 * 定高是「视口比例」而不是「对话框可用高度」：矮宿主窗口里 60vh 扣掉
+                 * 标题/页脚/预览后只剩一条缝（截图现场：两栏各露一行）。AppDialog
+                 * 现在有 maxHeight + bodyLayout="pane"，body 是一个确定的 flex 容器；
+                 * 这里只要 flex-1 min-h-0 就会分到真正的剩余高度。
+                 */}
                 <Flex
+                    ref={contentRef}
                     direction="column"
                     gap="3"
                     data-vibrato-content
-                    className="min-h-0"
-                    style={{ height: CONTENT_HEIGHT }}
+                    className="min-h-0 flex-1"
                 >
                     {/* ---- 预览（整行置顶，不参与任何滚动） ----
                         放在两栏之上而不是塞进参数流的头部：整行宽度读波形更清楚，
@@ -254,6 +266,7 @@ export function VibratoDialog(props: VibratoDialogProps) {
                         <>
                             <VibratoPreviewPane
                                 tab={previewTab}
+                                previewHeightCap={dialogTier === "narrow" ? 88 : undefined}
                                 onTabChange={handlePreviewTabChange}
                                 hasSelection={Boolean(applyTarget)}
                                 presetSamples={previewSamples}
@@ -311,14 +324,10 @@ export function VibratoDialog(props: VibratoDialogProps) {
                         </span>
                     ) : null}
 
-                    <Flex gap="4" align="stretch" className="min-h-0 flex-1">
+                    {/* 两栏 → 窄档上下堆叠（DialogSplit 的 @container app-dialog 规则）。 */}
+                    <DialogSplit leftWidth={208} className="min-h-0 flex-1">
                         {/* ---- 预设列表 ---- */}
-                        <Flex
-                            direction="column"
-                            gap="2"
-                            className="min-h-0"
-                            style={{ width: LIST_WIDTH, flexShrink: 0 }}
-                        >
+                        <Flex direction="column" gap="2" className="min-h-0 flex-1">
                             <ScrollArea
                                 className="hs-scroll-area"
                                 style={{ height: "100%" }}
@@ -489,11 +498,7 @@ export function VibratoDialog(props: VibratoDialogProps) {
                         {/* `Flex`（而非 `Box className="flex …"`）：Radix 的 `.rt-Box`
                             以未分层的 `display: block` 压过 Tailwind 4 分层后的
                             `.flex`/`.flex-col`，会把这里退化成块级布局。 */}
-                        <Flex
-                            direction="column"
-                            className="min-h-0"
-                            style={{ minWidth: 0, flex: 1 }}
-                        >
+                        <Flex direction="column" className="min-h-0 flex-1">
                             {draft && previewSamples ? (
                                 <Flex direction="column" gap="3" className="min-h-0 flex-1">
                                     {/*
@@ -503,7 +508,7 @@ export function VibratoDialog(props: VibratoDialogProps) {
                                      * 这条是不是当前用的"，调参数时滚下去就找不到答案了。
                                      * 系统预设没有名字输入框，这一行也是它唯一的署名。
                                      */}
-                                    <Flex align="center" gap="2" className="shrink-0">
+                                    <Flex align="center" gap="2" className="shrink-0" wrap="wrap">
                                         <span
                                             className="hs-type-label min-w-0 flex-1"
                                             style={{
@@ -988,7 +993,7 @@ export function VibratoDialog(props: VibratoDialogProps) {
                                 </span>
                             )}
                         </Flex>
-                    </Flex>
+                    </DialogSplit>
 
                     {/* 预设行右键菜单：把"针对这一条预设"的动作收拢到指针处。
                         **必须渲染在对话框内部** —— 手写菜单的层级（--qt-z-menu: 999）

@@ -1682,3 +1682,74 @@ test("已删除的死导出不得回来", () => {
             .join("\n"),
     ).toEqual([]);
 });
+
+/*
+ * ── 窄窗口对话框布局门禁 ──────────────────────────────────────────────────────
+ *
+ * 【为什么是门禁而不是逐窗跑一遍截图】52 个 AppDialog 的壳层缺陷（没有视口宽度
+ * 钳制、页脚不换行、内容被 overflow:hidden 裁掉）修一次就该对全部窗口成立。下面
+ * 把三条最容易在下次重构里被改回去的结构事实钉住：壳的宽度钳制、容器查询基座、
+ * 以及对话框里"并排控件行必须允许换行"。
+ */
+describe("窄窗口对话框布局门禁", () => {
+    /** 使用了 AppDialog 的源文件（= 全部对话框）。 */
+    const dialogFiles = (): string[] =>
+        walkCached("src").filter(
+            (file) =>
+                /\.tsx?$/.test(file) &&
+                !/\.test\.tsx?$/.test(file) &&
+                readSource(file, "utf8").includes("<AppDialog"),
+        );
+
+    test("AppDialog 的宽度钳到视口，页脚可换行，且允许收缩", () => {
+        const source = readSource(join("src", "ui", "Dialog.tsx"), "utf8");
+        expect(source, "宽度必须钳到 100vw（否则窄窗口被 overflow:hidden 裁掉）").toContain(
+            "calc(100vw - 24px)",
+        );
+        expect(source, "页脚必须可换行（9 个动作的窗口不再顶到右缘）").toContain(
+            "app-dialog__footer mt-4 flex shrink-0 flex-wrap",
+        );
+        expect(source).toContain("minWidth: 0");
+    });
+
+    test(".app-dialog 是容器查询容器，并声明窄档规则与分栏原语", () => {
+        const css = readSource(join("src", "index.css"), "utf8");
+        expect(css, "容器查询基座缺失：没有 container-type 就没有任何东西能随对话框宽度响应").toContain(
+            "container: app-dialog / inline-size",
+        );
+        expect(css).toContain("@container app-dialog (max-width: 560px)");
+        expect(css).toContain(".hs-dialog-split");
+    });
+
+    test("对话框里不得有 ≥200px 的 minWidth 字面量（窄档会把右栏压成一条缝）", () => {
+        const offenders: string[] = [];
+        for (const file of dialogFiles()) {
+            const source = stripCached(readSource(file, "utf8"), true);
+            for (const match of source.matchAll(/minWidth\s*[:=]\s*\{?\s*(\d+)/g)) {
+                if (Number(match[1]) >= 200) offenders.push(`${file}: minWidth ${match[1]}`);
+            }
+        }
+        expect(
+            offenders,
+            "对话框里的 ≥200px minWidth 会随窗口变窄把邻栏压成一条缝。改用 flex / wrap / 容器查询",
+        ).toEqual([]);
+    });
+
+    test("对话框里 align=center + gap=2 的 Flex 行必须允许换行", () => {
+        const offenders: string[] = [];
+        for (const file of dialogFiles()) {
+            const source = stripCached(readSource(file, "utf8"), true);
+            for (const match of source.matchAll(/<Flex\b[^>]*>/g)) {
+                const tag = match[0];
+                if (
+                    tag.includes('align="center"') &&
+                    tag.includes('gap="2"') &&
+                    !tag.includes("wrap=")
+                ) {
+                    offenders.push(`${file}: ${tag.replace(/\s+/g, " ").slice(0, 90)}`);
+                }
+            }
+        }
+        expect(offenders, "并排控件行不可换行 → 窄窗口只能横向溢出被裁").toEqual([]);
+    });
+});
