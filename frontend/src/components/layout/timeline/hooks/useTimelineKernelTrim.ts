@@ -7,9 +7,9 @@ import {
     type TimeValueFormatContext,
     type TimeValueLabelLookup,
 } from "../timeValueText";
+import { commitBulkAtGestureEnd } from "../../../../features/session/commitBulkAtGestureEnd";
 import {
     setClipStateRemote,
-    setClipsStateBulkRemote,
     setClipFades,
     setClipPlaybackRate,
     moveClipStart,
@@ -1078,7 +1078,7 @@ export function useTimelineKernelTrim({
                         canRewriteParamLinesLocally() && sessionRef.current.lockParamLinesEnabled;
                     // 闸门必须在落库派发**之前**合上（见 `loudnessFetchGate`）。
                     if (lockParamLines) holdLoudnessFetch();
-                    const groupPersist = dispatch(setClipsStateBulkRemote({ updates })).unwrap();
+                    const groupPersist = commitBulkAtGestureEnd(dispatch, { updates });
                     void (async () => {
                         try {
                             await groupPersist;
@@ -1214,7 +1214,7 @@ export function useTimelineKernelTrim({
                     canRewriteParamLinesLocally() && sessionRef.current.lockParamLinesEnabled;
                 // 闸门必须在落库派发**之前**合上（见 `loudnessFetchGate`）。
                 if (lockParamLines) holdLoudnessFetch();
-                const persist = dispatch(setClipsStateBulkRemote({ updates: [next] })).unwrap();
+                const persist = commitBulkAtGestureEnd(dispatch, { updates: [next] });
                 void (async () => {
                     try {
                         await persist;
@@ -1314,7 +1314,7 @@ export function useTimelineKernelTrim({
                 endKernelGestureInteraction();
                 return;
             }
-            const persist = dispatch(setClipsStateBulkRemote({ updates })).unwrap();
+            const persist = commitBulkAtGestureEnd(dispatch, { updates });
             void (async () => {
                 try {
                     await persist;

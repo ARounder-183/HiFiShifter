@@ -367,7 +367,7 @@ export const moveClipsRemote = createAsyncThunk(
  * 直到有人真的走这条路径才在运行期发现。派生类型让"改名"永远是一处改动。
  */
 type SetClipStatePayload = Parameters<typeof webApi.setClipState>[0];
-type SetClipsStateBulkPayload = Parameters<typeof webApi.setClipsStateBulk>[0] & {
+export type SetClipsStateBulkPayload = Parameters<typeof webApi.setClipsStateBulk>[0] & {
     /**
      * 这次调用是**手势提交**（而不是逐帧预览）。
      *

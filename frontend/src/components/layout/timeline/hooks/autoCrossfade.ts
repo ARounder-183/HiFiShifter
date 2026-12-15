@@ -2,7 +2,7 @@ import type { AppDispatch } from "../../../../app/store";
 import { classifyClipEditFailure } from "../../../../features/session/clipEditFailure";
 import type { SessionState } from "../../../../features/session/sessionSlice";
 import { setClipAutoFades } from "../../../../features/session/sessionSlice";
-import { setClipsStateBulkRemote } from "../../../../features/session/thunks/timelineThunks";
+import { commitBulkAtGestureEnd } from "../../../../features/session/commitBulkAtGestureEnd";
 import { frontendLog } from "../../../../services/frontendLog";
 import { resolveClipContentKind } from "../../../../utils/clipContentKind";
 
@@ -368,6 +368,8 @@ export interface PersistAutoFadeOptions {
      * 被回滚。跳过它们比让整批失败好得多；下一次时间线到达时调用方会重算。
      */
     requirePresent?: ReadonlySet<string>;
+    /** 结算核对要读的会话状态；缺省读全局 store（测试 / 独立 store 调用方可注入）。 */
+    readSession?: () => SessionState;
 }
 
 /**
@@ -407,16 +409,18 @@ export async function persistAutoFadeUpdates(
 
     // ② 一次批量写回。
     try {
-        await dispatch(
-            setClipsStateBulkRemote({
+        await commitBulkAtGestureEnd(
+            dispatch,
+            {
                 updates: targets.map((u) => ({
                     clipId: u.clipId,
                     autoFadeInSec: u.autoFadeInSec,
                     autoFadeOutSec: u.autoFadeOutSec,
                 })),
                 checkpoint: Boolean(opts?.checkpoint),
-            }),
-        ).unwrap();
+            },
+            opts?.readSession,
+        );
         return "ok";
     } catch (error) {
         const kind = classifyClipEditFailure(error);

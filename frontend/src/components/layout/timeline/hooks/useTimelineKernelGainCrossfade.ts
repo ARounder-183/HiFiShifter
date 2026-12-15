@@ -13,8 +13,8 @@ import {
 import { hostFadeGainForAxes } from "../hostFadeDisplay";
 import { publishFadeRichTooltip } from "../fadeTooltipText";
 import { effectiveFadeSec } from "../kernel/interaction/fadeTargets";
+import { commitBulkAtGestureEnd } from "../../../../features/session/commitBulkAtGestureEnd";
 import {
-    setClipsStateBulkRemote,
     setClipFades,
     setClipGain,
     moveClipStart,
@@ -279,18 +279,14 @@ export function useTimelineKernelGainCrossfade({
             // 提交值取 Redux 当前值（预览已写入钳制后的结果）——用基准 + 位移重算
             // 会绕开钳制，表现为"预览到 ±12dB 上限、落库却超出"。
             const session = sessionRef.current;
-            const persist = dispatch(
-                setClipsStateBulkRemote({
-                    updates: origin.clipIds.map((clipId) => {
-                        // 旋钮写 item 层（REAPER 的 D_VOL）；take 层由 take 面板负责。
-                        const clip = session.clips.find((item) => item.id === clipId);
-                        return { clipId, itemGain: clipItemGain(clip) };
-                    }),
-                    previewGestureId: audition.gestureId ?? undefined,
+            const persist = commitBulkAtGestureEnd(dispatch, {
+                updates: origin.clipIds.map((clipId) => {
+                    // 旋钮写 item 层（REAPER 的 D_VOL）；take 层由 take 面板负责。
+                    const clip = session.clips.find((item) => item.id === clipId);
+                    return { clipId, itemGain: clipItemGain(clip) };
                 }),
-            )
-                .unwrap()
-                .catch(() => undefined);
+                previewGestureId: audition.gestureId ?? undefined,
+            }).catch(() => undefined);
             void audition.commit(persist).finally(endKernelGestureInteraction);
         },
         [audition, dispatch, endKernelGestureInteraction, sessionRef],
@@ -1090,52 +1086,50 @@ export function useTimelineKernelGainCrossfade({
             // （`host_edit.rs` 的 `continue`）—— 于是**纯几何的握把拖拽会把两端曲率
             // 重置成预设默认值**（用户看到的"拖了一下交叉点，曲线形状自己变了"）。
             // 形状的修改只走显式路径（形状行 / Ctrl+点击循环），不搭几何提交的车。
-            const persist = dispatch(
-                setClipsStateBulkRemote({
-                    updates: [
-                        {
-                            clipId: earlier.id,
-                            startSec: earlier.startSec,
-                            lengthSec: earlier.lengthSec,
-                            sourceStartSec: earlier.sourceStartSec,
-                            sourceEndSec: earlier.sourceEndSec,
-                            fadeInSec: Number(earlier.fadeInSec) || 0,
-                            fadeOutSec: Number(earlier.fadeOutSec) || 0,
-                            autoFadeInSec: Number(earlier.autoFadeInSec) || 0,
-                            autoFadeOutSec: Number(earlier.autoFadeOutSec) || 0,
-                            fadeInDir: Number(earlier.fadeInDir) || 0,
-                            fadeOutDir: Number(earlier.fadeOutDir) || 0,
-                            // continuous 宿主：S 是曲线的一部分，随曲率一起提交（旧轴宿主
-                            // 不写 —— `validate_fade_axes` 会拒绝任何 S 字段）。
-                            ...(earlier.hostFades?.curve_mode === "continuous"
-                                ? {
-                                      fadeInS: Number(earlier.fadeInS) || 0,
-                                      fadeOutS: Number(earlier.fadeOutS) || 0,
-                                  }
-                                : {}),
-                        },
-                        {
-                            clipId: later.id,
-                            startSec: later.startSec,
-                            lengthSec: later.lengthSec,
-                            sourceStartSec: later.sourceStartSec,
-                            sourceEndSec: later.sourceEndSec,
-                            fadeInSec: Number(later.fadeInSec) || 0,
-                            fadeOutSec: Number(later.fadeOutSec) || 0,
-                            autoFadeInSec: Number(later.autoFadeInSec) || 0,
-                            autoFadeOutSec: Number(later.autoFadeOutSec) || 0,
-                            fadeInDir: Number(later.fadeInDir) || 0,
-                            fadeOutDir: Number(later.fadeOutDir) || 0,
-                            ...(later.hostFades?.curve_mode === "continuous"
-                                ? {
-                                      fadeInS: Number(later.fadeInS) || 0,
-                                      fadeOutS: Number(later.fadeOutS) || 0,
-                                  }
-                                : {}),
-                        },
-                    ],
-                }),
-            ).unwrap();
+            const persist = commitBulkAtGestureEnd(dispatch, {
+                updates: [
+                    {
+                        clipId: earlier.id,
+                        startSec: earlier.startSec,
+                        lengthSec: earlier.lengthSec,
+                        sourceStartSec: earlier.sourceStartSec,
+                        sourceEndSec: earlier.sourceEndSec,
+                        fadeInSec: Number(earlier.fadeInSec) || 0,
+                        fadeOutSec: Number(earlier.fadeOutSec) || 0,
+                        autoFadeInSec: Number(earlier.autoFadeInSec) || 0,
+                        autoFadeOutSec: Number(earlier.autoFadeOutSec) || 0,
+                        fadeInDir: Number(earlier.fadeInDir) || 0,
+                        fadeOutDir: Number(earlier.fadeOutDir) || 0,
+                        // continuous 宿主：S 是曲线的一部分，随曲率一起提交（旧轴宿主
+                        // 不写 —— `validate_fade_axes` 会拒绝任何 S 字段）。
+                        ...(earlier.hostFades?.curve_mode === "continuous"
+                            ? {
+                                  fadeInS: Number(earlier.fadeInS) || 0,
+                                  fadeOutS: Number(earlier.fadeOutS) || 0,
+                              }
+                            : {}),
+                    },
+                    {
+                        clipId: later.id,
+                        startSec: later.startSec,
+                        lengthSec: later.lengthSec,
+                        sourceStartSec: later.sourceStartSec,
+                        sourceEndSec: later.sourceEndSec,
+                        fadeInSec: Number(later.fadeInSec) || 0,
+                        fadeOutSec: Number(later.fadeOutSec) || 0,
+                        autoFadeInSec: Number(later.autoFadeInSec) || 0,
+                        autoFadeOutSec: Number(later.autoFadeOutSec) || 0,
+                        fadeInDir: Number(later.fadeInDir) || 0,
+                        fadeOutDir: Number(later.fadeOutDir) || 0,
+                        ...(later.hostFades?.curve_mode === "continuous"
+                            ? {
+                                  fadeInS: Number(later.fadeInS) || 0,
+                                  fadeOutS: Number(later.fadeOutS) || 0,
+                              }
+                            : {}),
+                    },
+                ],
+            });
             void (async () => {
                 try {
                     await persist;

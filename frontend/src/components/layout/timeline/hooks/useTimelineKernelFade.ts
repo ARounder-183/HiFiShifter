@@ -34,8 +34,8 @@ import { resolveMidiPreviewIdentity } from "../../../../features/midiEditor/prev
 import { effectiveFadeSec } from "../kernel/interaction/fadeTargets";
 import type { ClipHitRegion } from "../kernel/interaction/hitTest";
 import type { ClipHeaderControl } from "../kernel/interaction/clipHeaderControls";
+import { commitBulkAtGestureEnd } from "../../../../features/session/commitBulkAtGestureEnd";
 import {
-    setClipsStateBulkRemote,
     setClipFades,
     checkpointHistory,
     setClipAutoFades,
@@ -820,14 +820,10 @@ export function useTimelineKernelFade({
             // 淡变手势**不做** `applyAutoCrossfade` 收尾：手动 fade 拖拽的结果就是
             // 手动值 + 该侧自动清零（旧实现同样不在这里重算自动交叉淡化——重算会
             // 立刻把手动值覆盖回自动值，等于拖拽无效）。
-            const persist = dispatch(
-                setClipsStateBulkRemote({
-                    updates,
-                    previewGestureId: audition.gestureId ?? undefined,
-                }),
-            )
-                .unwrap()
-                .catch(() => undefined);
+            const persist = commitBulkAtGestureEnd(dispatch, {
+                updates,
+                previewGestureId: audition.gestureId ?? undefined,
+            }).catch(() => undefined);
             void audition.commit(persist).finally(endKernelGestureInteraction);
         },
         [audition, dispatch, endKernelGestureInteraction, sessionRef],

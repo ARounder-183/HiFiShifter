@@ -13,13 +13,13 @@ import { planSeekGesture, type SeekGesturePhase } from "../kernel/interaction/se
 import {
     selectTrackRemote,
     seekPlayhead,
-    setClipsStateBulkRemote,
     setPlayheadSec,
     moveClipStart,
     moveClipTrack,
     checkpointHistory,
     setClipSourceRange,
 } from "../../../../features/session/sessionSlice";
+import { commitBulkAtGestureEnd } from "../../../../features/session/commitBulkAtGestureEnd";
 import type { TimelineSessionSlice } from "./useTimelineState";
 import { batch } from "react-redux";
 import {
@@ -914,20 +914,16 @@ export function useTimelineKernelSeekDrag({
                 dispatch(checkpointHistory());
                 // 用**交互数学结果**提交（不回读 Redux——防并发更新 / 历史归一化
                 // 把窗口值污染，与旧实现 `lastById` 同源）。
-                void dispatch(
-                    setClipsStateBulkRemote({
-                        updates: [...origin.lastSourceById].map(([clipId, window]) => ({
-                            clipId,
-                            sourceStartSec: window.sourceStartSec,
-                            sourceEndSec: window.sourceEndSec,
-                        })),
-                        // Slip 是**唯一**在交互锁仍被持有时派发提交的路径。标上
-                        // `settlesGesture` 之后，回包当场落地，不再走
-                        // "推迟 → 锁释放时落地" 那条会踩空的路。
-                        settlesGesture: true,
-                    }),
-                )
-                    .unwrap()
+                // 提交发出时交互锁仍被持着（所有内核手势提交都是这样）。
+                // commitBulkAtGestureEnd 标上 settlesGesture，回包当场落地，不再走
+                // "推迟 → 锁释放时落地" 那条会踩空的路。
+                void commitBulkAtGestureEnd(dispatch, {
+                    updates: [...origin.lastSourceById].map(([clipId, window]) => ({
+                        clipId,
+                        sourceStartSec: window.sourceStartSec,
+                        sourceEndSec: window.sourceEndSec,
+                    })),
+                })
                     .catch(() => undefined)
                     .finally(endKernelGestureInteraction);
                 return;

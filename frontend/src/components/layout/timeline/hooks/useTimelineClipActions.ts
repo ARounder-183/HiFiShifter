@@ -30,6 +30,7 @@ import {
     splitClipsAtRemote,
     bumpParamsEpoch,
 } from "../../../../features/session/sessionSlice";
+import { commitBulkAtGestureEnd } from "../../../../features/session/commitBulkAtGestureEnd";
 import { resolveRootTrackId } from "../../../../features/session/trackUtils";
 import { paramsApi } from "../../../../services/api";
 import {
@@ -1200,12 +1201,12 @@ export function useTimelineClipActions(
              * （见 `loudnessFetchGate`）。改写完成后统一释放并补一次权威取数。
              */
             if (rewriteParamLines) holdLoudnessFetch();
-            const persistPromise = dispatch(
-                setClipsStateBulkRemote({
-                    updates: buildBulkClipStateUpdates({ clipIds: targetIds, changesById }),
-                    checkpoint: true,
-                }),
-            );
+            const persistPromise = commitBulkAtGestureEnd(dispatch, {
+                updates: buildBulkClipStateUpdates({ clipIds: targetIds, changesById }),
+                checkpoint: true,
+            });
+            // 没有曲线改写时也要挂一个处理器：helper 失败（快照未结算）不能变成 unhandled rejection。
+            void persistPromise.catch(() => undefined);
             // “锁定参数线”：**落库成功之后**才把旧范围的参数线时域映射到新范围。
             //
             // 【为什么必须 unwrap】thunk 的 `rejectWithValue` 会让 promise 以
@@ -1217,7 +1218,6 @@ export function useTimelineClipActions(
             // 谁先到后端不确定。
             if (rewriteParamLines) {
                 void persistPromise
-                    .unwrap()
                     .then(() =>
                         Promise.allSettled(
                             Array.from(mappingsByRootTrack, ([trackId, mappings]) =>
