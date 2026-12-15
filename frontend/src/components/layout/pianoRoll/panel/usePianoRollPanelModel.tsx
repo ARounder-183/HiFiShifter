@@ -2283,6 +2283,8 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         hoveredReferenceRootTrackId,
         snapToggleHeld,
         paramView,
+        authoritySnapshot: paramAuthoritySnapshot,
+        getAuthorityWatermark,
         paramBlockInteractionCurveRef,
         setParamView,
         secondaryParamViews,

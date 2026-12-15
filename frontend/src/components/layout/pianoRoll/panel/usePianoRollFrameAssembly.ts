@@ -40,6 +40,7 @@ import { frontendLog } from "../../../../services/frontendLog";
 import { beginParamUndoGroup, endParamUndoGroup } from "../withParamUndoGroup";
 import { buildReferencePitchStrokeColor } from "../referenceRootTracks";
 import type { ParamViewSegment, ValueViewport } from "../types";
+import type { ParamAuthoritySnapshot, ParamAuthorityWatermark } from "../paramBlockTransaction";
 import { useClipsPeaksForPianoRoll } from "../useClipsPeaksForPianoRoll";
 import { useLiveParamEditing } from "../useLiveParamEditing";
 import { useGainAudition } from "../../timeline/hooks/useGainAudition";
@@ -112,6 +113,8 @@ type PianoRollFrameAssemblyInputs = {
     snapToggleHeld: boolean;
     // —— 取数 hook（`usePianoRollData`）的切片 ——
     paramView: ModelDeps["paramView"];
+    authoritySnapshot: ParamAuthoritySnapshot;
+    getAuthorityWatermark: () => ParamAuthorityWatermark;
     paramBlockInteractionCurveRef: RefObject<ParamViewSegment | null>;
     setParamView: ModelDeps["setParamView"];
     secondaryParamViews: ModelDeps["secondaryParamViews"];
@@ -180,6 +183,8 @@ export function usePianoRollFrameAssembly({
     hoveredReferenceRootTrackId,
     snapToggleHeld,
     paramView,
+    authoritySnapshot,
+    getAuthorityWatermark,
     paramBlockInteractionCurveRef,
     setParamView,
     secondaryParamViews,
@@ -295,6 +300,8 @@ export function usePianoRollFrameAssembly({
         paramView,
         bumpRefreshToken,
         invalidate,
+        getAuthorityWatermark,
+        getAuthoritySnapshot: () => authoritySnapshot,
         // 平滑度是**提交期**的输入（见 `strokePostProcess.ts`）：预览与提交共用
         // 同一份结果，因此它必须在这里进，而不是在交互层跑完再补一次写。
         drawSmoothnessPercent: s.edgeSmoothnessPercent,
@@ -341,8 +348,10 @@ export function usePianoRollFrameAssembly({
      * 到达"，不会长期遮挡后续状态。
      */
     useEffect(() => {
-        if (paramView !== null) clearCommittedLiveEditOverrideIfCaughtUp(paramView);
-    }, [paramView, clearCommittedLiveEditOverrideIfCaughtUp]);
+        if (paramView !== null) {
+            clearCommittedLiveEditOverrideIfCaughtUp(paramView, authoritySnapshot);
+        }
+    }, [paramView, authoritySnapshot, clearCommittedLiveEditOverrideIfCaughtUp]);
 
     // Clip 音高拖拽（修饰键 + 波形垂直拖拽）的实时预览桥：拖拽侧以节流
     // 后端预览写入修改 pitch 参数线；这里把同一音分偏移实时应用到本地
@@ -476,12 +485,14 @@ export function usePianoRollFrameAssembly({
              * 真实写入才开（空手势因此天然没有撤销记录）；`end_undo_group` 之后
              * 后端要等在途写入全部回执才会真的关块。
              */
-            await beginParamUndoGroup("param_curve");
+            const lease = beginParamUndoGroup("param_curve");
             try {
+                // 上一笔手势还在收尾时，本笔必须等它的 end 回执与自己的 begin 发出。
+                if (lease.queued) await lease.queued;
                 await commitStrokeBase(points, mode);
             } finally {
                 try {
-                    await endParamUndoGroup();
+                    await endParamUndoGroup(lease);
                 } catch {
                     // 收组失败不能影响"已经写进去的曲线"。
                 }

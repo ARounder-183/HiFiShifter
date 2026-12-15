@@ -11,7 +11,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { setParamFrames, restoreParamFrames, getParamFrames } = vi.hoisted(() => ({
-    setParamFrames: vi.fn(async (..._args: unknown[]) => ({ ok: true })),
+    setParamFrames: vi.fn(async (..._args: unknown[]) => ({ ok: true, authority_revision: 1 })),
     restoreParamFrames: vi.fn(async (..._args: unknown[]) => ({ ok: true })),
     getParamFrames: vi.fn(async (..._args: unknown[]) => ({ ok: true })),
 }));
@@ -79,6 +79,8 @@ async function harness(initial: ParamViewSegment, drawSmoothnessPercent = 0) {
             paramView,
             bumpRefreshToken: () => {},
             invalidate: () => {},
+            getAuthorityWatermark: () => ({ issuedRequestSeq: 0, appliedRequestSeq: 0 }),
+            getAuthoritySnapshot: () => ({ curveRevision: 0, requestSeq: 0 }),
             drawSmoothnessPercent,
         });
         return null;
@@ -252,7 +254,12 @@ describe("commitStroke：还原笔", () => {
 
         // 快照带回还原后的值 ⇒ 占位无损退场。
         const caughtUp: ParamViewSegment = { ...pv, edit: pv.orig.slice() };
-        expect(h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(caughtUp)).toBe(true);
+        expect(
+            h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(caughtUp, {
+                requestSeq: 1,
+                curveRevision: 0,
+            }),
+        ).toBe(true);
     });
 
     it("fills frames the gesture skipped so the placeholder covers the committed range", async () => {
@@ -297,11 +304,14 @@ describe("提交后的占位覆盖层", () => {
 
         // 提交成功：覆盖层保留为占位（否则波形会先退回旧快照再跳回来）。
         expect(h.getLive().liveEditOverrideRef.current?.committed).toBe(true);
+        const authority = { requestSeq: 1, curveRevision: 1 };
         // 快照还是旧值 → 不能撤。
-        expect(h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(pv)).toBe(false);
+        expect(h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(pv, authority)).toBe(false);
         // 快照带上提交值 → 撤下，且是无损的。
         const caughtUp = { ...pv, edit: [1.1, 1.2, 1.3, 1.4] };
-        expect(h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(caughtUp)).toBe(true);
+        expect(h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(caughtUp, authority)).toBe(
+            true,
+        );
         expect(h.getLive().liveEditOverrideRef.current).toBeNull();
     });
 
@@ -334,6 +344,94 @@ describe("提交后的占位覆盖层", () => {
 
         expect(Array.from(writtenFrames().keys())).toEqual([2]);
         expect(writtenFrames().get(2)).toBe(1.8);
+    });
+});
+
+describe("提交凭据：fail-closed", () => {
+    it("stride=3 的短段在当前窗口没有采样点时必须 wait", async () => {
+        const pv: ParamViewSegment = {
+            ...view("v2|track|volume|0|30|3", 0, new Array<number>(10).fill(0.5)),
+            stride: 3,
+        };
+        const h = await harness(pv);
+        // 只画第 1 帧：窗口采样在 0,3,6,…，看不到它。
+        await act(async () => {
+            h.getLive().applyDenseToLiveEdit(pv, 1, [1.2], 1, 1, "draw");
+        });
+        await act(async () => {
+            await h.getLive().commitStroke([{ frame: 1, value: 1.2 }], "draw");
+        });
+        const authority = { requestSeq: 1, curveRevision: 1 };
+        // 0 个采样点 ⇒ 不能因为"看起来没变"而放行。
+        expect(h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(pv, authority)).toBe(false);
+
+        // 覆盖它的 stride=1 窗口到达后（内容逐值相同）才允许撤下。
+        const dense: ParamViewSegment = {
+            key: "v2|track|volume|0|30|1",
+            framePeriodMs: 5,
+            startFrame: 0,
+            stride: 1,
+            referenceKind: "source_curve",
+            orig: new Array<number>(30).fill(0.5),
+            edit: new Array<number>(30).fill(0.5),
+        };
+        dense.edit[1] = 1.2;
+        expect(h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(dense, authority)).toBe(true);
+    });
+
+    it("ticket requestSeq 不是提交之后的请求 ⇒ wait；旧快照不撤覆盖层", async () => {
+        const pv = view("v2|track|volume|0|4|1", 0, [0.5, 0.5, 0.5, 0.5]);
+        const h = await harness(pv);
+        await act(async () => {
+            h.getLive().applyDenseToLiveEdit(pv, 0, [1.1, 1.2, 1.3, 1.4], 0, 3, "draw");
+        });
+        await act(async () => {
+            await h.getLive().commitStroke(
+                [
+                    { frame: 0, value: 1.1 },
+                    { frame: 3, value: 1.4 },
+                ],
+                "draw",
+            );
+        });
+        const caughtUp = { ...pv, edit: [1.1, 1.2, 1.3, 1.4] };
+        // 请求序号等于提交时水位（不是"之后"）→ 必须等。
+        expect(
+            h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(caughtUp, {
+                requestSeq: 0,
+                curveRevision: 1,
+            }),
+        ).toBe(false);
+        expect(
+            h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(caughtUp, {
+                requestSeq: 1,
+                curveRevision: 1,
+            }),
+        ).toBe(true);
+    });
+
+    it("curveRevision 早于提交回包 ⇒ wait", async () => {
+        const pv = view("v2|track|volume|0|4|1", 0, [0.5, 0.5, 0.5, 0.5]);
+        const h = await harness(pv);
+        await act(async () => {
+            h.getLive().applyDenseToLiveEdit(pv, 0, [1.1, 1.2, 1.3, 1.4], 0, 3, "draw");
+        });
+        await act(async () => {
+            await h.getLive().commitStroke(
+                [
+                    { frame: 0, value: 1.1 },
+                    { frame: 3, value: 1.4 },
+                ],
+                "draw",
+            );
+        });
+        const caughtUp = { ...pv, edit: [1.1, 1.2, 1.3, 1.4] };
+        expect(
+            h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(caughtUp, {
+                requestSeq: 1,
+                curveRevision: 0,
+            }),
+        ).toBe(false);
     });
 });
 
@@ -389,7 +487,12 @@ describe("useLiveParamEditing：后处理进提交（I-P1 / I-P2）", () => {
             edit: pv.edit.map((base, index) => written.get(index) ?? base),
         };
         expect(liveEditCaughtUp(live!, snapshot)).toBe(true);
-        expect(h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(snapshot)).toBe(true);
+        expect(
+            h.getLive().clearCommittedLiveEditOverrideIfCaughtUp(snapshot, {
+                requestSeq: 1,
+                curveRevision: 1,
+            }),
+        ).toBe(true);
     });
 
     it("平滑度 0 ⇒ 提交值与笔画逐值相同（不引入任何后处理痕迹）", async () => {

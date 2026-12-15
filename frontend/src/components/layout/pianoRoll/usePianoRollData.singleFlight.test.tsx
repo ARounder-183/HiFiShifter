@@ -195,4 +195,31 @@ describe("参数曲线取数的单飞与加载提示", () => {
         expect(view()!.startFrame).toBe(second.startFrame);
         expect(captureRef.current?.isLoading).toBe(false);
     });
+
+    it("提交之后到达的旧回包即使 revision 相同也不得落地（lastCommitWatermark）", async () => {
+        render(0);
+        await settle();
+        expect(getParamFrames).toHaveBeenCalledTimes(1);
+        const stale = pending.shift()!;
+
+        // 提交完成：bumpRefreshToken 记下"已发出的最大请求号"作为水位。
+        act(() => {
+            captureRef.current?.bumpRefreshToken();
+        });
+        // 旧请求的响应在新请求发出之前到达，且 authority_revision 与之后的新包相同。
+        // 没有水位判据时它会通过 `revision >= lastApplied` 并覆盖视图。
+        stale.resolve(payloadOf(stale));
+        await settle();
+        expect(view()).toBeNull();
+
+        // 提交之后发出的请求（序号更大）才是合法的下一份权威。
+        await wait(200);
+        await settle();
+        expect(getParamFrames).toHaveBeenCalledTimes(2);
+        const fresh = pending.shift()!;
+        fresh.resolve(payloadOf(fresh));
+        await settle();
+        expect(view()).not.toBeNull();
+        expect(view()!.startFrame).toBe(fresh.startFrame);
+    });
 });

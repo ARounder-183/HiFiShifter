@@ -194,7 +194,17 @@ export function usePianoRollData(args: {
     const fetchReqIdRef = useRef(0);
     // 权威水位：旧请求的响应即使比 fetchReqId 晚，也不能覆盖新编辑后的视图。
     const lastAppliedAuthorityRevisionRef = useRef(0);
-    const acceptAuthorityRevision = (payload: ParamFramesPayload): boolean => {
+    /**
+     * 提交发生时已发出的最大取数序号。
+     *
+     * 【为什么需要它】提交之后、下一次取数请求发出之前，可能有一份**提交前就发出**
+     * 的旧回包到达。它带着旧曲线，却可能因为代次相同（`authority_revision` 未变）
+     * 而通过 `acceptAuthorityRevision`，落地后触发预览释放判据 —— 这就是"松手后
+     * 先回弹一下再跳到新值"的旧包形状。提交后只接受序号**更大**的请求回包。
+     */
+    const lastCommitWatermarkRef = useRef(0);
+    const acceptAuthorityRevision = (payload: ParamFramesPayload, requestSeq: number): boolean => {
+        if (requestSeq <= lastCommitWatermarkRef.current) return false;
         const revision = Number(payload.authority_revision ?? 0);
         if (revision > 0 && revision < lastAppliedAuthorityRevisionRef.current) return false;
         if (revision > lastAppliedAuthorityRevisionRef.current) {
@@ -329,6 +339,8 @@ export function usePianoRollData(args: {
     const lastParamScopeRef = useRef<string | null>(null);
     useEffect(() => {
         if (!rootTrackId) return;
+        // 任何时间线代次推进都视为"提交之后"：之前发出的在飞取数不得再落地。
+        lastCommitWatermarkRef.current = fetchReqIdRef.current;
         const scope = `${rootTrackId}|${editParam}`;
         const scopeChanged = lastParamScopeRef.current !== scope;
         lastParamScopeRef.current = scope;
@@ -1009,7 +1021,7 @@ export function usePianoRollData(args: {
 
                     markStage("pianoroll.assemble");
                     const payload = res as ParamFramesPayload;
-                    if (!acceptAuthorityRevision(payload)) return;
+                    if (!acceptAuthorityRevision(payload, reqId)) return;
                     if (!acceptParamPayload(payload, paramKey)) {
                         lastAppliedForceParamFetchTokenRef.current = localForceParamFetchToken;
                         return;
@@ -1230,7 +1242,7 @@ export function usePianoRollData(args: {
 
             if (shouldFetchParam && paramRes?.ok) {
                 const payload = paramRes as ParamFramesPayload;
-                if (!acceptAuthorityRevision(payload)) return;
+                if (!acceptAuthorityRevision(payload, reqId)) return;
                 if (!acceptParamPayload(payload, paramKey)) return;
 
                 if (editParam === "pitch") {
@@ -1551,6 +1563,7 @@ export function usePianoRollData(args: {
      * 请求。这里强制取一次，把"松手 → 曲线稳定"压到一个 IPC 往返。
      */
     function notifyLiveEditEnded() {
+        lastCommitWatermarkRef.current = fetchReqIdRef.current;
         setForceParamFetchToken((x) => x + 1);
         setRefreshToken((x) => x + 1);
     }
@@ -1559,6 +1572,7 @@ export function usePianoRollData(args: {
     // 长依赖数组的 useCallback 链消费，内联箭头函数会让整条 memo 体系
     // 每次渲染都失效重建。
     const bumpRefreshToken = useCallback(() => {
+        lastCommitWatermarkRef.current = fetchReqIdRef.current;
         setRefreshToken((x) => x + 1);
         // Also bump forceParamFetchToken so refreshVisible() bypasses the
         // "paramCoversVisible" cache check and actually re-fetches data

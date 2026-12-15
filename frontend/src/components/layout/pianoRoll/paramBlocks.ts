@@ -1370,7 +1370,9 @@ export function paramViewContainsCommittedSegments(args: {
 }): boolean {
     const stride = Math.max(1, Math.round(args.paramView.stride) || 1);
     const tolerance = Math.max(0, args.tolerance ?? 1e-5);
+    let sampled = 0;
     for (const segment of args.segments) {
+        if (segment.values.length === 0) return false;
         const startFrame = Math.floor(segment.startFrame);
         const endFrame = startFrame + segment.values.length - 1;
         const firstIndex = Math.max(
@@ -1381,6 +1383,13 @@ export function paramViewContainsCommittedSegments(args: {
             args.paramView.edit.length - 1,
             Math.floor((endFrame - args.paramView.startFrame) / stride),
         );
+        /*
+         * 【0 个采样点 ⇒ false，不是 true】窗口按 stride 取样，提交段可能落在两个
+         * 采样点之间（例如 stride=3、段长 1）。旧实现直接跳过空循环并返回 true，
+         * 于是"当前窗口看不到这段"被当成了"权威已可见" —— 预览在第一帧就被撤下。
+         * 没看到就必须等覆盖它的窗口（或一次以该段为核心的 stride=1 取数）。
+         */
+        if (firstIndex > lastIndex) return false;
         for (let index = firstIndex; index <= lastIndex; index += 1) {
             const frame = args.paramView.startFrame + index * stride;
             const value = segment.values[frame - startFrame];
@@ -1394,9 +1403,10 @@ export function paramViewContainsCommittedSegments(args: {
             ) {
                 return false;
             }
+            sampled += 1;
         }
     }
-    return true;
+    return sampled > 0;
 }
 
 /** 快速拖动时 pointerup 可能没有对应的最后一条 pointermove；松手坐标必须优先。 */

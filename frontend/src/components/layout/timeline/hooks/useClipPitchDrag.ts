@@ -10,7 +10,11 @@ import type { Keybinding } from "../../../../features/keybindings/types";
 import { isModifierActive } from "../../../../features/keybindings/keybindingsSlice";
 import { advanceFineAxisDrag, type FineAxisDragState } from "../../../../utils/fineAxisDrag";
 import { computePitchDragCents, shiftPitchFrames } from "../clipPitchDrag";
-import { beginParamUndoGroup, endParamUndoGroup } from "../../pianoRoll/withParamUndoGroup";
+import {
+    beginParamUndoGroup,
+    endParamUndoGroup,
+    type ParamUndoLease,
+} from "../../pianoRoll/withParamUndoGroup";
 
 /** 后端预览下发节流间隔（与淡化拖拽的远程同步节奏一致）。 */
 const PITCH_DRAG_SEND_INTERVAL_MS = 120;
@@ -171,12 +175,13 @@ export function useClipPitchDrag(deps: {
             // 【走共享的开合计数】拖拽期间还可能夹着别的命令（例如拖拽中途
             // 触发的参数块写入）。共享计数保证"内层不会把外层的组提前关掉"，
             // 也保证收组一定与开组配对。
-            let undoGroupPromise: Promise<unknown> | null = null;
+            let undoLease: ParamUndoLease | null = null;
             const ensureUndoGroup = (): Promise<unknown> => {
-                if (!undoGroupPromise) {
-                    undoGroupPromise = beginParamUndoGroup("param_curve");
+                if (!undoLease) {
+                    undoLease = beginParamUndoGroup("param_curve");
                 }
-                return undoGroupPromise;
+                // 排在上一笔手势后面时，写入必须等本笔 begin 真的发出（通道保序）。
+                return undoLease.queued ?? Promise.resolve();
             };
 
             const scheduleSend = () => {
@@ -331,14 +336,9 @@ export function useClipPitchDrag(deps: {
                 } catch {
                     // 后端写入失败时保留现状；epoch 仍需推进以让编辑器回读。
                 } finally {
-                    if (undoGroupPromise) {
+                    if (undoLease) {
                         try {
-                            await undoGroupPromise;
-                        } catch {
-                            // ignore
-                        }
-                        try {
-                            await endParamUndoGroup();
+                            await endParamUndoGroup(undoLease);
                         } catch {
                             // 收尾失败不影响下一次拖拽（组已尽力关闭）。
                         }
