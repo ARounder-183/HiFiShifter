@@ -99,6 +99,11 @@ Invoke-Gate 'Log verbosity gate' { python scripts/checks/check-log-verbosity.py 
 # nothing happens" — silent failure, with no compile error.
 Invoke-Gate 'Command gating gate' { python scripts/checks/check-command-gating.py }
 
+# A command name that exists is not enough: the named arguments must match too.
+# The field logs had 92 + 21 `set_gain_preview` failures from an enum-level serde
+# rename that did not rename struct-variant fields, and no gate could see it.
+Invoke-Gate 'Command argument gate' { python scripts/checks/check-command-args.py }
+
 # Every system Save As / Open dialog must carry the type filters from the word list. A missing
 # one does not error: the type dropdown goes empty and the user can save a .zip diagnostic
 # bundle as .txt (has happened in practice).
@@ -236,6 +241,11 @@ Invoke-Gate 'vslib architecture gate' { python scripts/checks/check-vslib-arch-g
 # the field symptom is "REAPER stopped responding" plus a red BackendInvokeError strip,
 # and neither is a compile error. The gate also pins the ARA callbacks, which run on the
 # host's model thread for the same reason.
+# WP-6 / WP-12: host callbacks may only read atomics, enqueue work and touch small
+# snapshots. A blocking document.transaction lock, a workspace projection or a whole
+# EditState clone on the ARA callback thread is the "paste 54 items -> frozen host"
+# shape; nothing about it is a compile error.
+Invoke-Gate 'Host callback work gate' { python scripts/checks/check-host-thread-work.py }
 Invoke-Gate 'Host thread lock gate' { python scripts/checks/check-host-thread-locks.py }
 # 宿主事实只能经 `host::facts::HostFacts::project` 写进 clip。此前编辑器投影只写位置
 # 与长度、渲染投影也只写位置与长度，而 `Clip::playback_rate` 是原线布局键与渲染 F0
@@ -296,5 +306,13 @@ Invoke-Gate 'History command gate' { python scripts/checks/check-history-command
 # 全部原因：两次快照都是"写入前"的权威，而 position 走了两格。压零次同样错 ——
 # 组内写入走 checkpoint:false，没有组首那一次就整组撤不动。两种形状都编译得过。
 Invoke-Gate 'Double checkpoint gate' { python scripts/checks/check-double-checkpoint.py }
+
+# WP-12: the invariants introduced by this round.
+Invoke-Gate 'Document lock order gate' { python scripts/checks/check-document-lock-order.py }
+Invoke-Gate 'Single parameter history gate' { python scripts/checks/check-single-history.py }
+Invoke-Gate 'Authority writer gate' { python scripts/checks/check-authority-writer.py }
+Invoke-Gate 'Parameter preview release gate' { python scripts/checks/check-param-preview-release.py }
+Invoke-Gate 'Render outcome gate' { python scripts/checks/check-render-outcome.py }
+Invoke-Gate 'Gesture settle gate' { python scripts/checks/check-gesture-settle.py }
 
 Write-Host 'All static gates passed.' -ForegroundColor Green

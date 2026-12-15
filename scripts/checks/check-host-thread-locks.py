@@ -23,7 +23,8 @@ Four shapes are checked:
   3. any function in ara/model.rs / render/extension/binding.rs that enters an
      AraCallbackGuard must not take self.timeline;
   4. the pending-import reconciler must take NO table lock at all (try_lock only),
-     and present_host_inventory must drop the ui_tracks guard before it calls it.
+     and present_host_inventory must not hold a ui_tracks guard across it (the table
+     is a published Arc snapshot now, so taking `ui_tracks_snapshot()` is the safe shape).
 
 Shape 4 is the one that cost a host freeze: the inventory pass held ui_tracks for its
 whole body and the reconciler asked the same map a second time. std::sync::Mutex is
@@ -295,12 +296,22 @@ def check_inventory_drops_the_guard(text, label):
             "an imported item would stay pending until some other publish"
             % (label, first_line)
         ]
-    dropped = body.rfind("drop(tracks)", 0, call)
-    if dropped < 0:
+    before_call = body[:call]
+    holds_guard = re.search(r"ui_tracks_guard\(\)|\.ui_tracks\s*\.\s*lock", before_call)
+    if holds_guard is not None:
+        dropped = before_call.rfind("drop(tracks)")
+        if dropped < 0:
+            line = first_line + body.count("\n", 0, call)
+            return [
+                "%s:%d: present_host_inventory reconciles while the ui_tracks guard is still "
+                "alive; std::sync::Mutex is not reentrant, so this is a host freeze"
+                % (label, line)
+            ]
+    elif "ui_tracks_snapshot(" not in before_call:
         line = first_line + body.count("\n", 0, call)
         return [
-            "%s:%d: present_host_inventory reconciles while the ui_tracks guard is still "
-            "alive; std::sync::Mutex is not reentrant, so this is a host freeze"
+            "%s:%d: present_host_inventory neither takes a ui_tracks snapshot nor shows a "
+            "dropped guard before reconciling; the gate cannot prove the lock is released"
             % (label, line)
         ]
     return []
@@ -465,11 +476,29 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
     if check_inventory_drops_the_guard(clean_inventory, "clean"):
         failures.append("an inventory pass that drops the guard first was reported")
 
+    clean_snapshot_inventory = """
+    pub(crate) fn present_host_inventory(&self, timeline: &mut TimelineState, namespace: &str) {
+        let tracks = self.ui_tracks_snapshot();
+        self.publish_pending_imports(&claims);
+    }
+"""
+    if check_inventory_drops_the_guard(clean_snapshot_inventory, "clean-snapshot"):
+        failures.append("an inventory pass that uses a snapshot was reported")
+
+    planted_unknown_inventory = """
+    pub(crate) fn present_host_inventory(&self, timeline: &mut TimelineState, namespace: &str) {
+        let tracks = self.other_table();
+        self.publish_pending_imports(&claims);
+    }
+"""
+    if not check_inventory_drops_the_guard(planted_unknown_inventory, "planted-unknown"):
+        failures.append("an inventory pass without a proven snapshot/guard drop was not reported")
+
     for message in failures:
         print("self-test: " + message)
     if failures:
         return 1
-    print("host-thread lock gate self-test: 12/12")
+    print("host-thread lock gate self-test: ok")
     return 0
 
 

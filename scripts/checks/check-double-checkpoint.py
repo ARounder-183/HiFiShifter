@@ -1,32 +1,7 @@
 #!/usr/bin/env python3
-"""Gate: one gesture pushes exactly one undo step.
+"""Gate: one explicit undo group opens and closes exactly one parameter gesture."""
+from __future__ import annotations
 
-Field symptom (§2 R3): "one drawn line needs two Ctrl+Z, and the second one does
-nothing". The cause was structural, not cosmetic: `begin_undo_group` pushed two
-checkpoints back to back --
-
-  * `checkpoint_authority_step` itself pushes one (it has to: the snapshot it
-    hangs on the *current* position is the "before the write" authority), and
-  * the command arm pushed another one explicitly.
-
-so `position` advanced p -> p+2 while **both** snapshots held the same
-"before" authority. The first undo restored the curve; the second restored
-nothing. Every gesture therefore consumed two undo steps, and the redo tail
-pointed at a step that never existed.
-
-Zero is just as wrong as two: group-internal writes pass `checkpoint: false`,
-so with no checkpoint at the group's start there is no snapshot to restore and
-the whole gesture is un-undoable ("right-click reset did nothing").
-
-Nothing about either shape is a compile error, so it is a gate.
-
-Rules:
-  * the `begin_undo_group` arm calls `checkpoint_authority_step*` exactly once;
-  * the same arm must not call `history::checkpoint` (that is the *timeline*
-    checkpoint; two of them is the same p+2 bug with a different name);
-  * `end_undo_group` must clear `suppress_history` -- leaving it set silences
-    every later checkpoint in the session.
-"""
 import os
 import re
 import sys
@@ -57,30 +32,38 @@ def main() -> int:
         problems.append('editor/commands.rs: no "end_undo_group" arm -- anchor lost')
 
     if begin is not None:
-        pushes = len(re.findall(r'checkpoint_authority_step', begin))
-        if pushes != 1:
+        if len(re.findall(r'\bsession\s*\.\s*begin_undo_group\s*\(', begin)) != 1:
             problems.append(
-                f'begin_undo_group pushes {pushes} authority checkpoints; exactly one is '
-                'correct (0 = the gesture is un-undoable, 2 = every gesture eats two undos)'
+                'begin_undo_group must open exactly one ParamHistory gesture via session.begin_undo_group(..)'
+            )
+        if 'checkpoint_authority_step' in begin:
+            problems.append(
+                'begin_undo_group must not call checkpoint_authority_step anymore; the gesture itself is the checkpoint'
             )
         if re.search(r'history\s*::\s*checkpoint\s*\(', begin):
             problems.append(
-                'begin_undo_group must not push a timeline checkpoint as well -- that is '
-                'the same two-steps-per-gesture bug under a different name'
+                'begin_undo_group must not push a timeline checkpoint as well -- that is the old two-steps-per-gesture bug'
             )
 
-    if end is not None and 'suppress_history' not in end:
+    if end is not None:
+        if len(re.findall(r'\bsession\s*\.\s*end_undo_group\s*\(', end)) != 1:
+            problems.append('end_undo_group must close the ParamHistory gesture via session.end_undo_group()')
+        if 'suppress_history' in end:
+            problems.append(
+                'end_undo_group still mentions suppress_history; that boolean was retired in favour of the gesture state'
+            )
+
+    if 'suppress_history' in stripped:
         problems.append(
-            'end_undo_group must clear suppress_history; leaving it set silences every '
-            'later checkpoint in the session'
+            'suppress_history is retired; a second boolean silently merges independent gestures'
         )
 
     if problems:
-        print('one gesture must push exactly one undo step:')
+        print('one explicit undo group must be exactly one gesture:')
         for problem in problems:
             print('  ' + problem)
         print()
-        print('See the header of this script for the field symptom.')
+        print('See docs/plans/2026-12-15-reaper-ara-undo-granularity-param-flicker-and-batch-freeze.md (WP-3/WP-4).')
         return 1
 
     print('double checkpoint gate: clean')
@@ -88,12 +71,7 @@ def main() -> int:
 
 
 def _arm_body(raw, stripped, literal):
-    """Body of the `literal => { ... }` match arm, located in the raw text.
-
-    The arm literal is a **string**, so it is blanked in `stripped` -- the offset
-    is taken from the raw text and the braces are matched in the blanked text,
-    where comments and strings can no longer unbalance the count.
-    """
+    """Body of the `literal => { ... }` match arm, located in the raw text."""
     index = raw.find(literal)
     if index == -1:
         return None
