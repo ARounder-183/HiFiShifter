@@ -1711,6 +1711,9 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                             <AppSelect
                                                                 // 轨道头内的紧凑控件
                                                                 density="compact"
+                                                                // 轨道列表自己需要滚轮滚动：滚轮落在算法下拉上时
+                                                                // 不得偷偷改算法，而应让事件冒泡去滚列表。
+                                                                wheelSelection="never"
                                                                 value={resolvePitchAlgoSelectValue(
                                                                     track.pitchAnalysisAlgo,
                                                                     algoOptions,

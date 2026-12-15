@@ -55,6 +55,15 @@ export interface AppSelectProps {
     minWidth?: number;
     ariaLabel?: string;
     className?: string;
+    /**
+     * 滚轮是否换项。默认 `"always"`（能力层既有契约）。
+     *
+     * 【什么时候传 `"never"`】控件嵌在一个**自己需要滚轮滚动**的容器里（例如轨道头
+     * 的算法下拉嵌在可滚动的轨道列表里）：滚轮落在触发器上时应当滚列表，而不是
+     * 悄悄改掉用户的算法。此时监听器仍在，但第一行就返回 —— 不 preventDefault，
+     * 事件照常冒泡到滚动容器。
+     */
+    wheelSelection?: "always" | "never";
 }
 
 function isSeparator(entry: AppSelectEntry): entry is { separator: true } {
@@ -81,6 +90,7 @@ export function AppSelect({
     minWidth,
     ariaLabel,
     className,
+    wheelSelection = "always",
 }: AppSelectProps) {
     const size = radixSizeFor(useDensity(density));
     /*
@@ -117,6 +127,9 @@ export function AppSelect({
     }, [open]);
 
     const setWheelTarget = useNonPassiveWheel<HTMLButtonElement>((event) => {
+        // 【`never` 必须最先返回】这一步发生在任何 preventDefault 之前：滚轮事件要
+        // 原样冒泡给外层滚动容器（轨道列表），否则"列表滚不动"就会替代"算法被误改"。
+        if (wheelSelection === "never") return;
         if (disabled) return;
         if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
         if (optionValues.length <= 1) return;
