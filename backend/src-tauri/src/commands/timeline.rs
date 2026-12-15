@@ -1166,7 +1166,7 @@ pub(super) fn set_clips_state_bulk(
     for update in &updates {
         if update.patch.channel_mode.is_some() {
             invalidate_take_related_caches(&update.clip_id);
-            maybe_schedule_formant_rebuild(&state, &tl, &update.clip_id);
+            maybe_schedule_formant_rebuild(state, &tl, &update.clip_id);
         }
     }
 
@@ -1179,7 +1179,7 @@ pub(super) fn set_clips_state_bulk(
         }
     }
 
-    let (ripple_mode, ripple_link) = ripple_settings(&state);
+    let (ripple_mode, ripple_link) = ripple_settings(state);
     let mut ripple_roots: HashSet<String> = HashSet::new();
     if ripple_mode != crate::state::RippleMode::Off && !resized_before.is_empty() {
         // 区域化波纹：把被批量重设尺寸的剪辑视为一个“编辑区域”，以区域最左起点
