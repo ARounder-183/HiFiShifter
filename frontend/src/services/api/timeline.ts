@@ -358,6 +358,12 @@ export const timelineApi = {
             clipId: string;
             startSec: number;
             trackId?: string;
+            /**
+             * 自动交叉淡化目标值（与几何**同一次命令**落盘）。
+             * 见 autoCrossfade.ts 的 computeAutoCrossfadePatch：一次手势一条命令。
+             */
+            autoFadeInSec?: number;
+            autoFadeOutSec?: number;
         }>;
     }) => invoke<TimelineResult>("move_clips", payload.moves),
 

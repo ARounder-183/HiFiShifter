@@ -3552,6 +3552,7 @@ fn move_clips_linked_params_carry_all_curves() {
             clip_id: clip_id.clone(),
             start_sec: 1.0,
             track_id: None,
+            ..Default::default()
         }],
         true,
     );
@@ -3648,6 +3649,7 @@ fn move_clips_linked_params_land_on_the_fractional_clip_window() {
             clip_id,
             start_sec: new_start_sec,
             track_id: None,
+            ..Default::default()
         }],
         true,
     );
@@ -3924,6 +3926,7 @@ fn move_clips_linked_params_cross_root_track() {
             clip_id: clip_id.clone(),
             start_sec: 0.0,
             track_id: Some(track_b.clone()),
+            ..Default::default()
         }],
         true,
     );
@@ -4043,6 +4046,7 @@ fn move_clips_survives_extra_curve_shorter_than_clip_range() {
             clip_id: clip_id.clone(),
             start_sec: 1.0,
             track_id: None,
+            ..Default::default()
         }],
         true,
     );

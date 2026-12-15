@@ -912,6 +912,20 @@ impl AppState {
         history_depths_of(&h)
     }
 
+    /// 当前位置是不是一个**尚未封口**的步骤（`state: None` = 快照待下一次打点补齐）。
+    ///
+    /// `checkpoint:false` 的契约是「并入上一步」；若根本没有这么一步，它就会静默
+    /// 改掉时间线而没人能撤销。调用方据此拒绝（见 `set_clips_state_bulk`）。
+    pub fn history_step_is_open(&self) -> bool {
+        let h = self
+            .timeline_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        h.records
+            .get(h.position)
+            .is_some_and(|record| record.state.is_none())
+    }
+
     /// 当前所处历史位置（= 已应用的步数）。
     pub fn history_position(&self) -> usize {
         let h = self
@@ -1750,5 +1764,103 @@ mod tests {
             .expect("选区注记已登记");
         assert_eq!(step.before, vec![[10.0, 21.0]], "取整并丢弃非有限项");
         assert_eq!(step.after, vec![[-5.0, 0.0]], "帧数下钳 0，起点不夹");
+    }
+
+    /// 【自动交叉淡化并入几何步】WP-3 的核心回归。
+    ///
+    /// 修前：auto 写回是几何提交之后的第二条 `checkpoint:false` 命令，它「属于
+    /// 第 2 步」的唯一凭据是下一次打点拍下的 snapshot —— 只要那一步先拍到了
+    /// 旧 auto 值，撤销就会退回「第 1 步的淡入长度」。
+    /// 修后：auto 与几何在同一次提交（同一个 checkpoint）里落盘。
+    ///
+    /// 复演：初始态（auto=0.1）→ checkpoint → 改几何 + auto（0.2）→
+    /// checkpoint → 改手动 fade → undo ⇒ auto == 0.2（第 2 步），不是 0.1。
+    #[test]
+    fn auto_fade_rides_on_the_same_history_step_as_geometry() {
+        let state = AppState::default();
+        let clip_id = {
+            let mut tl = state.timeline.lock().unwrap();
+            let track_id = tl.tracks[0].id.clone();
+            let clip_id = tl.add_clip(Some(track_id), None, Some(0.0), Some(1.0), None);
+            let clip = tl.clips.iter_mut().find(|c| c.id == clip_id).unwrap();
+            clip.auto_fade_in_sec = 0.1;
+            clip.fade_in_sec = 0.05;
+            clip_id
+        };
+        let read = |state: &AppState| -> (f64, f64, f64) {
+            let tl = state.timeline.lock().unwrap();
+            let clip = tl.clips.iter().find(|c| c.id == clip_id).unwrap();
+            (clip.start_sec, clip.auto_fade_in_sec, clip.fade_in_sec)
+        };
+        assert_eq!(read(&state), (0.0, 0.1, 0.05));
+
+        // 第 2 步：checkpoint 后改几何，并把 auto 目标值并进同一次提交。
+        {
+            let mut tl = state.timeline.lock().unwrap();
+            state.checkpoint_timeline(&tl, HistoryOp::MoveClip);
+            let clip = tl.clips.iter_mut().find(|c| c.id == clip_id).unwrap();
+            clip.start_sec = 2.0;
+            clip.auto_fade_in_sec = 0.2;
+        }
+
+        // 第 3 步：checkpoint 后改手动 fade。
+        {
+            let mut tl = state.timeline.lock().unwrap();
+            state.checkpoint_timeline(&tl, HistoryOp::EditClip);
+            let clip = tl.clips.iter_mut().find(|c| c.id == clip_id).unwrap();
+            clip.fade_in_sec = 0.4;
+        }
+
+        let payload = state.undo_timeline();
+        assert!(payload.ok);
+        assert_eq!(
+            read(&state),
+            (2.0, 0.2, 0.05),
+            "撤销淡变必须回到含 auto 的几何步（auto == 第 2 步的值，不是第 1 步）"
+        );
+
+        let payload = state.undo_timeline();
+        assert!(payload.ok);
+        assert_eq!(read(&state), (0.0, 0.1, 0.05), "再撤销回到第 1 步");
+
+        let payload = state.redo_timeline();
+        assert!(payload.ok);
+        assert_eq!(read(&state), (2.0, 0.2, 0.05));
+
+        let payload = state.redo_timeline();
+        assert!(payload.ok);
+        assert_eq!(read(&state), (2.0, 0.2, 0.4));
+    }
+
+    /// 【硬约束的判据】`checkpoint:false` 只有存在「尚未封口的步」时才能并入；
+    /// 没有的话它就会静默改掉时间线而没人能撤（`set_clips_state_bulk` 据此拒绝）。
+    #[test]
+    fn history_step_is_open_tracks_the_unclosed_step() {
+        let state = AppState::default();
+        assert!(
+            !state.history_step_is_open(),
+            "没有任何打点 → 没有可并入的步"
+        );
+
+        {
+            let tl = state.timeline.lock().unwrap();
+            state.checkpoint_timeline(&tl, HistoryOp::MoveClip);
+        }
+        assert!(
+            state.history_step_is_open(),
+            "打点后当前位置就是尚未封口的步"
+        );
+
+        state.undo_timeline();
+        assert!(!state.history_step_is_open(), "撤销落在已封口的快照上");
+
+        state.redo_timeline();
+        assert!(!state.history_step_is_open(), "重做同理（记录已封口）");
+
+        {
+            let tl = state.timeline.lock().unwrap();
+            state.checkpoint_timeline(&tl, HistoryOp::MoveClip);
+        }
+        assert!(state.history_step_is_open(), "新的打点重新开一步");
     }
 }

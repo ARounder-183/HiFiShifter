@@ -22,10 +22,7 @@ import {
 import { commitBulkAtGestureEnd } from "../../../../features/session/commitBulkAtGestureEnd";
 import type { TimelineSessionSlice } from "./useTimelineState";
 import { batch } from "react-redux";
-import {
-    moveClipRemote,
-    moveClipsRemote,
-} from "../../../../features/session/thunks/timelineThunks";
+import { moveClipsRemote } from "../../../../features/session/thunks/timelineThunks";
 import { NEW_TRACK_SENTINEL } from "../constants";
 import {
     SNAP_HIGHLIGHT_GROUP,
@@ -52,8 +49,7 @@ import {
     type RippleFollowerMap,
 } from "../../../../features/session/ripplePreview";
 import {
-    applyAutoCrossfade,
-    applyDetachedAutoCrossfadeClears,
+    computeAutoCrossfadePatch,
     computeInitialCrossfadeSides,
     previewAutoCrossfade,
 } from "../hooks/autoCrossfade";
@@ -1157,39 +1153,35 @@ export function useTimelineKernelSeekDrag({
             // 曲线位置的地方现读设置。随命令捎带一份快照，必然得到两个来源 —— 而这一维
             // 曾经因为「放在批次层、后端按每条 move 去读」而永远读不到，于是多选拖动时
             // 开关完全失效。
-            const movePromise =
-                moves.length > 1
-                    ? dispatch(moveClipsRemote({ moves })).unwrap()
-                    : dispatch(
-                          moveClipRemote({
-                              clipId: moves[0].clipId,
-                              startSec: moves[0].startSec,
-                              trackId: moves[0].trackId,
-                          }),
-                      ).unwrap();
-            void (async () => {
-                try {
-                    await movePromise;
-                } finally {
-                    // 自动交叉淡化：按移动后的新重叠关系写回自动 fade；开关关闭时
-                    // 只清理「已脱离重叠」的自动值（保证分离后手动 fade 能恢复显示）。
-                    const latest = sessionRef.current;
-                    if (s.autoCrossfadeEnabled) {
-                        await applyAutoCrossfade(latest, origin.editedXfadeClipIds, dispatch, {
-                            affectedSides: origin.initialCrossfadeSides,
-                        });
-                    } else {
-                        await applyDetachedAutoCrossfadeClears(
-                            latest,
-                            origin.editedXfadeClipIds,
-                            dispatch,
-                            origin.initialCrossfadeSides,
-                        );
-                    }
-                }
-            })()
+            // 自动交叉淡化目标值随**同一次 move 提交**（不再有第二条 checkpoint:false
+            // 命令）。computeAutoCrossfadePatch 还会给出不在 moves 里的邻居（重叠变了但
+            // 没移动）：它们以「原位置」进 moves 列表，几何不变、auto 字段照样落盘。
+            const autoPatch = computeAutoCrossfadePatch(
+                session,
+                origin.editedXfadeClipIds,
+                origin.initialCrossfadeSides,
+                undefined,
+                s.autoCrossfadeEnabled ? "full" : "clear-only",
+            );
+            const movesWithAuto = moves.map((move) => ({
+                ...move,
+                ...(autoPatch.get(move.clipId) ?? {}),
+            }));
+            for (const [clipId, fields] of autoPatch) {
+                if (movesWithAuto.some((move) => move.clipId === clipId)) continue;
+                const clip = session.clips.find((item) => item.id === clipId);
+                if (!clip) continue;
+                movesWithAuto.push({
+                    clipId,
+                    startSec: clip.startSec,
+                    trackId: clip.trackId,
+                    ...fields,
+                });
+            }
+            const movePromise = dispatch(moveClipsRemote({ moves: movesWithAuto })).unwrap();
+            void movePromise
                 .catch(() => undefined)
-                // 交互锁在落库（含自动交叉淡化写回）完成后才释放——旧实现同一约定。
+                // 交互锁在落库（含自动交叉淡化）完成后才释放——旧实现同一约定。
                 .finally(endKernelGestureInteraction);
         },
         [

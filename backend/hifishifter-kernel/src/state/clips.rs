@@ -306,6 +306,7 @@ impl TimelineState {
                 clip_id: clip.id.clone(),
                 start_sec: next_start,
                 track_id: None,
+                ..Default::default()
             });
             shifted_ids.push(clip.id.clone());
         }
@@ -501,6 +502,7 @@ impl TimelineState {
                             clip_id: id.clone(),
                             start_sec: cursor,
                             track_id: None,
+                            ..Default::default()
                         });
                         cursor += len;
                     } else {

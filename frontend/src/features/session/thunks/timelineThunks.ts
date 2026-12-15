@@ -346,6 +346,9 @@ export const moveClipsRemote = createAsyncThunk(
                 clipId: string;
                 startSec: number;
                 trackId?: string;
+                /** 自动交叉淡化目标值（与几何同一次命令落盘）。 */
+                autoFadeInSec?: number;
+                autoFadeOutSec?: number;
             }>;
             moveLinkedParams?: boolean;
         },

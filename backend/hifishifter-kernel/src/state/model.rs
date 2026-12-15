@@ -1149,13 +1149,22 @@ impl Default for ClipFormantMorph {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MoveClipPayload {
     pub clip_id: String,
     pub start_sec: f64,
     #[serde(default)]
     pub track_id: Option<String>,
+    /// 自动交叉淡化的目标值（与几何**同一次命令**落盘）。
+    ///
+    /// 此前自动淡化写回是几何提交之后的第二条命令（checkpoint:false）：它靠
+    /// 「下一个打点会把快照一起拍下来」的隐式约定进撤销栈，时序一变就漏。
+    /// 把目标值并进 move 的载荷之后，几何与 auto fade 是同一个 checkpoint。
+    #[serde(default)]
+    pub auto_fade_in_sec: Option<f64>,
+    #[serde(default)]
+    pub auto_fade_out_sec: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3809,6 +3818,7 @@ pub fn close_track_gaps_moves_from(
                 clip_id: id,
                 start_sec: target,
                 track_id: None,
+                ..Default::default()
             });
             prev_delta = target - start_sec;
         } else {

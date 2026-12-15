@@ -1124,6 +1124,17 @@ impl NativeHost {
             .lock_or_recover()
             .insert(item_id.to_owned(), (auto_in, auto_out));
     }
+
+    /// 宿主撤销 / 重做 / 回放之后：本会话记住的 auto fade **目标**全部失效。
+    ///
+    /// 【为什么必须清】`model_auto_fades` 只要 map 里有这条 item 就返回缓存值、
+    /// 完全不看宿主读数。宿主 undo 会恢复 `D_FADE*LEN_AUTO`，但没人清缓存 ⇒
+    /// 模型仍用最后一次写下的值（常常是 0）⇒ 有效淡入退回手动值（用户看到
+    /// 「撤销后回退到第 1 步的淡入长度」）。清掉之后回读走「冷加载」分支，
+    /// 用宿主当前值播种 —— 那才是宿主撤销后的权威。
+    pub(crate) fn forget_auto_fade_intents(&self) {
+        self.auto_fade_intent.lock_or_recover().clear();
+    }
     /// 这条 item 的峰值是不是已经被踢过了（见 `kicked_peaks`）。
     pub(super) fn peaks_kicked(&self, item_guid: &str) -> bool {
         self.kicked_peaks

@@ -1931,6 +1931,46 @@ fn a_host_auto_fade_never_overrides_what_the_plugin_wrote() {
     assert_eq!(warm.auto_fade_in_sec_host, 1.0, "镜像读数仍然如实");
     assert_eq!(warm.auto_fade_out_sec_host, 1.0, "镜像读数仍然如实");
 }
+
+/// 【WP-3 断点 A 回归】宿主 undo 把 item 的 `D_FADE*LEN_AUTO` 恢复之后，本会话
+/// 「插件写过什么」的 `auto_fade_intent` 缓存必须失效；否则下一次回读仍用最后
+/// 写下的 0 当模型值 ⇒ 有效淡入退回手动值（用户看到「回退到第 1 步的淡入长度」）。
+#[test]
+fn host_undo_forgets_auto_fade_intent_and_reseeds_from_the_host() {
+    let f = Fixture::new();
+    f.enable_media();
+    let host = std::sync::Arc::new(f.client());
+
+    // 冷加载：宿主值（0.4 / 0.5）播种进模型。
+    let cold = f.geometry(&host).unwrap();
+    assert_eq!(cold.auto_fade_in_sec, 0.4);
+    assert_eq!(cold.auto_fade_out_sec, 0.5);
+
+    // 插件写下 auto = 0：缓存记 0，宿主值也被写到 0。
+    host.remember_auto_fades(&cold.item_id, 0., 0.);
+    f.set_value("D_FADEINLEN_AUTO", 0.0);
+    f.set_value("D_FADEOUTLEN_AUTO", 0.0);
+    let written = f.geometry(&host).unwrap();
+    assert_eq!(written.auto_fade_in_sec, 0.);
+    assert_eq!(written.auto_fade_out_sec, 0.);
+
+    // 一个可撤销的宿主操作 → 宿主 undo 会把 auto 恢复成原值。
+    let block = host.begin_project_undo(&|| true, None, false).unwrap();
+    drop(block);
+    f.set_value("D_FADEINLEN_AUTO", 0.4);
+    f.set_value("D_FADEOUTLEN_AUTO", 0.5);
+    assert!(host.history_jump(false, &|| true).unwrap());
+
+    // 缓存已失效 ⇒ model_auto_fades 走冷加载，用宿主恢复值播种。
+    let after_undo = f.geometry(&host).unwrap();
+    assert_eq!(
+        after_undo.auto_fade_in_sec, 0.4,
+        "宿主 undo 后模型必须用宿主恢复值播种"
+    );
+    assert_eq!(after_undo.auto_fade_out_sec, 0.5);
+    assert_eq!(after_undo.auto_fade_in_sec_host, 0.4);
+    assert_eq!(after_undo.auto_fade_out_sec_host, 0.5);
+}
 unsafe extern "C" fn update_item(item: *mut c_void) {
     let f = fixture();
     assert!(item == f.item() || item == f.right_item());

@@ -350,6 +350,14 @@ impl HostUndo {
                 state.native_requests.insert((view.into(), id));
             }
             state.idle = None;
+            // 【硬约束】checkpoint:false 的契约是「并入当前还开着的块」。没有块却照常
+            // 放行，这次写入就落在宿主历史之外（永远撤不回）。这里拒绝，而不是悄悄
+            // 替它开块 —— 那会让调用方以为自己在一组里，撤销边界却不是它要的。
+            if !checkpoint && state.block.is_none() {
+                state.requests.remove(&(view.into(), id));
+                state.native_requests.remove(&(view.into(), id));
+                return Err("checkpoint:false without an open undo block".into());
+            }
             let start = state.block.is_none();
             if start {
                 state.starting = true;
@@ -640,6 +648,52 @@ mod tests {
         host.history_jump_to(1, &|| true).unwrap();
         assert_eq!(host.project_history(&|| true).unwrap()["position"], 1);
     }
+    /// 【硬约束】`checkpoint:false` 的契约是「并入还开着的块」。没有块时必须
+    /// 拒绝，而不是自己开一个新块 —— 那会让这次写入变成一条独立的宿主撤销步
+    /// （自动交叉淡化被写成一步的根因，见 WP-3）。
+    #[test]
+    fn checkpoint_false_without_an_open_block_is_rejected() {
+        let fixture = crate::host::reaper::MockHost::new();
+        fixture.enable_writer();
+        let host = Arc::new(fixture.client());
+        let undo = HostUndo::default();
+
+        let error = undo
+            .begin_request("view", 1, false, false, false, &host, &|| true)
+            .unwrap_err();
+        assert!(
+            error.contains("checkpoint:false without an open undo block"),
+            "{error}"
+        );
+        assert!(
+            !fixture.calls().iter().any(|call| call == "undo-begin"),
+            "被拒绝的请求不得开宿主撤销块"
+        );
+        {
+            let state = undo.state.lock_or_recover();
+            assert!(state.block.is_none());
+            assert!(state.requests.is_empty(), "被拒绝的请求必须从在途表里移除");
+            assert!(state.native_requests.is_empty());
+        }
+
+        // 开块之后同一个 checkpoint:false 才合法：并入当前块，不得再开第二个。
+        undo.begin_request("view", 1, true, false, false, &host, &|| true)
+            .unwrap();
+        undo.finish_request("view", 1);
+        undo.begin_request("view", 2, false, false, false, &host, &|| true)
+            .unwrap();
+        undo.finish_request("view", 2);
+        assert_eq!(
+            fixture
+                .calls()
+                .iter()
+                .filter(|call| call.as_str() == "undo-begin")
+                .count(),
+            1,
+            "checkpoint:false 不得再开一个块"
+        );
+    }
+
     /// 新组必须先关掉上一笔留在空闲窗口里的块，否则两笔手势会合并成一个宿主条目。
     #[test]
     fn a_new_group_closes_a_lingering_idle_block() {

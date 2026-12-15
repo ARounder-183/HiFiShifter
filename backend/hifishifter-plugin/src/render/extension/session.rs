@@ -593,6 +593,23 @@ impl ExtensionOwner {
                 || self.host_replayed_its_undo_stack(document)
                 || Self::payload_changes_the_authority(document, &restored)
         });
+        if restored.arrived_in_host_replay {
+            // 宿主回放（Ctrl+Z 等）是权威：宿主里那份 auto fade 才是真的。
+            // 本会话的 auto_fade_intent 缓存必须失效，否则 `model_auto_fades` 仍会
+            // 用最后一次写下的值（常常是 0）→ 撤销后回退到第 1 步的淡入长度。
+            for owner in document
+                .as_ref()
+                .map(|document| document.renderer_owners())
+                .unwrap_or_default()
+            {
+                if let Some(host) = owner.native_host() {
+                    host.forget_auto_fade_intents();
+                }
+            }
+            if let Some(host) = self.native_host() {
+                host.forget_auto_fade_intents();
+            }
+        }
         // 【T-D5】同一份载荷已经合入过就别再排队：宿主重复交回同一份存档时（重开编辑器、
         // 撤销后重做、文档重建），重放只会重复劳动，并在失败时重新点燃"没读回来"。
         // 两条判据各自的边界见 [`Self::restore_is_redundant`]。

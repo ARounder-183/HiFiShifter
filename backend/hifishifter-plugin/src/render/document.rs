@@ -5443,6 +5443,9 @@ impl DocumentSession {
                 let entry = apply.cursor.entry;
                 let label = apply.label.clone();
                 self.param_history.lock_or_recover().note_applied(&apply);
+                // 宿主撤销游标动了：auto fade 的「本会话写过什么」缓存必须失效，
+                // 否则 model_auto_fades 仍用最后一次写下的值（见 forget_auto_fade_intents）。
+                host.forget_auto_fade_intents();
                 // 【Info 不设限】一次用户撤销最多一条，而它正是"曲线回来了"的正面读数。
                 // 标签回答"撤掉的是哪一笔"—— 宿主撤销栈里的那个名字。
                 log::info!(

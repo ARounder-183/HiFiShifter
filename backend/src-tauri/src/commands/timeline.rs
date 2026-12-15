@@ -814,6 +814,7 @@ pub(super) fn move_clip(
             clip_id,
             start_sec,
             track_id,
+            ..Default::default()
         }],
         move_linked_params,
     )
@@ -857,6 +858,25 @@ pub(super) fn move_clips(
         }
 
         tl.move_clips(&moves, move_linked_params);
+
+        // 自动交叉淡化的目标值随**同一次 move** 提交：几何 + auto fade 是同一个
+        // checkpoint。此前它靠几何提交之后的第二条 checkpoint:false 命令，那条路
+        // 在时序/宿主撤销块上有三个洞（见 autoCrossfade.ts 的说明）。
+        let auto_fade_updates: Vec<crate::state::BulkClipStatePatch> = moves
+            .iter()
+            .filter(|m| m.auto_fade_in_sec.is_some() || m.auto_fade_out_sec.is_some())
+            .map(|m| crate::state::BulkClipStatePatch {
+                clip_id: m.clip_id.clone(),
+                patch: crate::state::ClipStatePatch {
+                    auto_fade_in_sec: m.auto_fade_in_sec,
+                    auto_fade_out_sec: m.auto_fade_out_sec,
+                    ..Default::default()
+                },
+            })
+            .collect();
+        if !auto_fade_updates.is_empty() {
+            tl.patch_clips_state(&auto_fade_updates);
+        }
 
         // 波纹编辑：以“编辑区右边缘的变化量”平移后续剪辑。
         if ripple_mode != crate::state::RippleMode::Off && !before.is_empty() {
@@ -1104,7 +1124,7 @@ pub(super) fn set_clip_state(
 }
 
 pub(super) fn set_clips_state_bulk(
-    state: State<'_, AppState>,
+    state: &AppState,
     updates: Vec<crate::state::BulkClipStatePatch>,
     checkpoint: Option<bool>,
     preview_gesture_id: Option<String>,
@@ -1112,6 +1132,13 @@ pub(super) fn set_clips_state_bulk(
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     if checkpoint.unwrap_or(true) {
         state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditClip);
+    } else if !state.history_step_is_open() {
+        // 【硬约束】checkpoint:false 的契约是「并入当前尚未封口的那一步」。没有
+        // 这么一步时若照常写入，这次改动就永远无法撤销 —— 属于静默的数据丢失。
+        // 拒绝而不是悄悄补一步：补一步会让调用方以为自己在合并，撤销边界却变了。
+        return crate::commands::common::timeline_error_payload(
+            "checkpoint:false without an open step",
+        );
     }
     // 波纹编辑（自动跟进，防御性）：批量更新可能携带起点/长度（尺寸）变更时生效。
     // 前端当前的 set_clips_state_bulk 只传 gain/muted/fades，不会触发；该路径用于覆盖
@@ -2572,7 +2599,7 @@ pub(super) fn close_track_gaps(
 ///
 /// 走 AppState 的进程内缓存：本函数在持有 timeline 锁的每个拖拽 tick 里
 /// 被调用，直接读盘会在全局锁内做慢 IO。
-fn ripple_settings(state: &State<'_, AppState>) -> (crate::state::RippleMode, bool) {
+fn ripple_settings(state: &AppState) -> (crate::state::RippleMode, bool) {
     let settings = state.ui_settings_snapshot();
     // 开关与方向是两根轴：关闭时无论方向是什么都折算成 Off。`ripple_enabled` 在
     // normalize 之后总是 `Some`，`unwrap_or(false)` 只是给"未规范化"的调用路径兜底
@@ -2887,5 +2914,65 @@ mod tests {
         // 没有扩展名 / 非法字符都不该原样落盘。
         assert_eq!(import_file_extension("noext"), "bin");
         assert_eq!(import_file_extension("a.b:c"), "bc");
+    }
+
+    /// 【硬约束】`checkpoint:false` 必须并入一个尚未封口的步。
+    ///
+    /// 没有这样的步时若照常写入，这次改动就永远撤不回来 —— `set_clips_state_bulk`
+    /// 必须拒绝而不是静默改掉时间线。这条护栏把「第二条 checkpoint:false 写回」
+    /// 的时序洞变成立刻可见的错误（WP-3）。
+    #[test]
+    fn checkpoint_false_without_an_open_step_is_rejected() {
+        use super::set_clips_state_bulk;
+        use crate::state::{AppState, BulkClipStatePatch, ClipStatePatch};
+
+        let state = AppState::default();
+        let clip_id = {
+            let mut tl = state.timeline.lock().unwrap();
+            let track_id = tl.tracks[0].id.clone();
+            tl.add_clip(Some(track_id), None, Some(0.0), Some(1.0), None)
+        };
+        let updates = || {
+            vec![BulkClipStatePatch {
+                clip_id: clip_id.clone(),
+                patch: ClipStatePatch {
+                    fade_in_sec: Some(0.25),
+                    ..Default::default()
+                },
+            }]
+        };
+        let fade_in = |state: &AppState| {
+            state
+                .timeline
+                .lock()
+                .unwrap()
+                .clips
+                .iter()
+                .find(|c| c.id == clip_id)
+                .unwrap()
+                .fade_in_sec
+        };
+
+        // 还没有任何打点 → 没有可并入的步 → 拒绝，且时间线一字不改。
+        let rejected = set_clips_state_bulk(&state, updates(), Some(false), None);
+        assert!(!rejected.ok);
+        assert_eq!(
+            rejected.missing_files,
+            Some(vec!["checkpoint:false without an open step".to_string()])
+        );
+        assert_eq!(fade_in(&state), 0.0, "被拒绝的写入不得改到时间线");
+
+        // checkpoint:true 打开一步；之后 checkpoint:false 才是合法的「并入」。
+        assert!(set_clips_state_bulk(&state, updates(), Some(true), None).ok);
+        assert_eq!(fade_in(&state), 0.25);
+        let merged = set_clips_state_bulk(&state, updates(), Some(false), None);
+        assert!(merged.ok);
+
+        // 撤销一次回到打点前（0.0）：证明 false 那次确实并入了同一个步，
+        // 而不是自己偷偷开了一步。
+        let undo = state.undo_timeline();
+        assert!(undo.ok);
+        assert_eq!(fade_in(&state), 0.0);
+        assert_eq!(state.history_position(), 0);
     }
 }

@@ -506,7 +506,7 @@ pub async fn set_clips_state_bulk(
      */
     tauri::async_runtime::spawn_blocking(move || {
         let state: State<'_, AppState> = app.state();
-        timeline::set_clips_state_bulk(state, updates, checkpoint, preview_gesture_id)
+        timeline::set_clips_state_bulk(&state, updates, checkpoint, preview_gesture_id)
     })
     .await
     .unwrap_or_else(|error| {

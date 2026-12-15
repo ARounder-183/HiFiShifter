@@ -851,6 +851,11 @@ impl NativeHost {
                 (history.undo)(project)
             }
         })?;
+        if done != 0 {
+            // 宿主 undo/redo 把 item 的 D_FADE*LEN_AUTO 恢复成了它记的那一份 ——
+            // 本会话「插件写过什么」的缓存从此不再是权威（见 forget_auto_fade_intents）。
+            self.forget_auto_fade_intents();
+        }
         Ok(done != 0)
     }
     /// 原操作记录窗口的跳转也使用真实project索引，不回放旧私有几何快照。
