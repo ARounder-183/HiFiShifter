@@ -19,6 +19,7 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import { AppForm, AppSwitchRow } from "../../../ui/Field";
 import { useAppSelector } from "../../../app/hooks";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
+import { wheelPolicyAllows } from "../../../utils/wheelPolicy";
 import { isModifierActive, selectKeybinding } from "../../../features/keybindings/keybindingsSlice";
 import { tempoAtSec, clampBpm } from "../../../utils/tempoMap";
 import type { TempoMap } from "../../../utils/tempoMap";
@@ -232,6 +233,7 @@ function ClipRateEditorFields({
     // 合成事件里的 preventDefault() 是空操作，调值会同时滚动祖先容器
     // （与 FadeContextMenu 的曲率滑块同因同解）。
     const attachRateWheel = useNonPassiveWheel<HTMLInputElement>((e) => {
+        if (!wheelPolicyAllows(e.currentTarget as Element, "auto")) return;
         e.preventDefault();
         e.stopPropagation();
         setRateEdited(true);
@@ -241,6 +243,7 @@ function ClipRateEditorFields({
         updateRateValue(current + step * (e.deltaY < 0 ? 1 : -1));
     });
     const attachOldBpmWheel = useNonPassiveWheel<HTMLInputElement>((e) => {
+        if (!wheelPolicyAllows(e.currentTarget as Element, "auto")) return;
         e.preventDefault();
         e.stopPropagation();
         const fine = isModifierActive(fineAdjustKb, e);
@@ -249,6 +252,7 @@ function ClipRateEditorFields({
         updateOldBpmValue(current + step * (e.deltaY < 0 ? 1 : -1));
     });
     const attachNewBpmWheel = useNonPassiveWheel<HTMLInputElement>((e) => {
+        if (!wheelPolicyAllows(e.currentTarget as Element, "auto")) return;
         e.preventDefault();
         e.stopPropagation();
         const fine = isModifierActive(fineAdjustKb, e);

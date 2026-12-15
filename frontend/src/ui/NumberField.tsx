@@ -31,6 +31,7 @@ import { cx } from "./cx";
 import { stepFor, stepValue, type StepUnit } from "./stepPolicy";
 import { useFineAdjustModifier } from "./useFineAdjustModifier";
 import { useNonPassiveWheel } from "../utils/useNonPassiveWheel";
+import { wheelPolicyAllows, type WheelPolicy } from "../utils/wheelPolicy";
 import { useFrameCommitter, useWheelStepAccumulator } from "./useFrameCommit";
 import { radixSizeFor, useDensity, type AppDensity } from "./density";
 
@@ -82,6 +83,11 @@ export interface AppNumberFieldProps {
     /** 无障碍名称；缺省时用 `aria-label` 传入。 */
     ariaLabel?: string;
     className?: string;
+    /**
+     * 滚轮步进策略。默认 `"auto"`（见 `utils/wheelPolicy.ts`）：没有可纵向滚动的
+     * 祖先时与今天的 always 等价；有则只在控件拥有焦点（焦点在 input 内）时才步进。
+     */
+    wheelPolicy?: WheelPolicy;
 }
 
 /**
@@ -111,6 +117,7 @@ export function AppNumberField({
     suffix,
     ariaLabel,
     className,
+    wheelPolicy = "auto",
 }: AppNumberFieldProps) {
     const spec = stepFor(unit);
     const isFine = useFineAdjustModifier();
@@ -179,6 +186,9 @@ export function AppNumberField({
     const accumulator = useWheelStepAccumulator<number>();
 
     const setWheelTarget = useNonPassiveWheel<HTMLDivElement>((event) => {
+        // 【判据最先】拒绝时不 preventDefault —— 事件原样冒泡给滚动容器（见 wheelPolicy）。
+        const target = event.currentTarget;
+        if (!(target instanceof Element) || !wheelPolicyAllows(target, wheelPolicy)) return;
         if (disabled) return;
         if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
         event.preventDefault();

@@ -7,6 +7,7 @@ import {
     canEditTrackVolume,
 } from "../../../services/hostCapabilities";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
+import { ownsFocus, wheelPolicyAllows } from "../../../utils/wheelPolicy";
 import { beginMiddlePan } from "../shared/middlePan";
 import { formatEditNumber } from "./math";
 import { measureTextWidth } from "./runtime/timelineCanvasStyle";
@@ -559,6 +560,9 @@ const TrackListInner: React.FC<TrackListProps> = ({
         const input = editingGainInputRef.current;
         if (!input || !editingGainTrackId) return;
         const onWheel = (e: WheelEvent) => {
+            // 【归属判据】编辑态输入框是 autoFocus 的（拥有焦点）⇒ 允许；
+            // 万一焦点被别处拿走，滚轮就应当回到列表的滚动/缩放。
+            if (!wheelPolicyAllows(input, "auto")) return;
             e.preventDefault();
             e.stopPropagation();
             const fine = isModifierActive(paramFineAdjustKb, e);
@@ -680,7 +684,10 @@ const TrackListInner: React.FC<TrackListProps> = ({
             const volumeKnobEl = (e.target as HTMLElement | null)?.closest(
                 "[data-track-volume-knob]",
             ) as HTMLElement | null;
-            if (volumeKnobEl && canEditTrackVolume()) {
+            // 【旋钮的滚轮也要过归属判据】列表自己就是那个可滚动容器：未聚焦时
+            // 滚轮应当滚列表（走下面的滚动/缩放分支），只有点过它（beginVolumeKnobDrag
+            // 里 focus）之后才轮到音量步进。
+            if (volumeKnobEl && canEditTrackVolume() && ownsFocus(volumeKnobEl)) {
                 const trackId = volumeKnobEl.dataset.trackId;
                 if (trackId) {
                     const currentVolume = currentTrackVolumeById[trackId];
@@ -840,6 +847,9 @@ const TrackListInner: React.FC<TrackListProps> = ({
         if (shouldSuppressHoverSideEffects(e.nativeEvent)) return;
         e.preventDefault();
         e.stopPropagation();
+        // 【preventDefault 挡掉了「按下即聚焦」】而滚轮门控（ownsFocus）需要焦点：
+        // 不显式 focus，点完旋钮再滚轮仍然只会滚列表，音量步进永远进不来。
+        e.currentTarget.focus({ preventScroll: true });
         clearPendingVolumeCommit(trackId);
 
         const knobEl = e.currentTarget;

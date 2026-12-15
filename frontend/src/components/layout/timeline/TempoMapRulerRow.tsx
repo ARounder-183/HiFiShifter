@@ -10,6 +10,7 @@ import { shouldSuppressHoverSideEffects } from "../../../utils/penInput";
 import { resolveTempoDragOffsetPx } from "./tempoPointDragOffset";
 import { anchoredDeltaSec } from "./runtime/dragAnchor";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
+import { wheelPolicyAllows } from "../../../utils/wheelPolicy";
 import { canEditTempoMapTempo, capabilityReasonText } from "../../../services/hostCapabilities";
 import type { CustomScalePreset } from "../../../utils/customScales";
 import {
@@ -253,6 +254,8 @@ function TempoPointDialog({
         const el = bpmRef.current;
         if (!el) return;
         const listener = (ev: WheelEvent) => {
+            // 【归属判据】对话框正文是可滚动的：未聚焦时滚轮应当滚正文（见 wheelPolicy）。
+            if (!wheelPolicyAllows(el, "auto")) return;
             ev.preventDefault();
             ev.stopPropagation();
             const direction = ev.deltaY < 0 ? 1 : -1;
@@ -271,6 +274,7 @@ function TempoPointDialog({
         const el = numRef.current;
         if (!el) return;
         const listener = (ev: WheelEvent) => {
+            if (!wheelPolicyAllows(el, "auto")) return;
             ev.preventDefault();
             ev.stopPropagation();
             const direction = ev.deltaY < 0 ? 1 : -1;
@@ -329,6 +333,8 @@ function TempoPointDialog({
     // applySelectWheelChange 里的 preventDefault() 是空操作，换项会同时滚动
     // 对话框内容（与同对话框 BPM 字段的原生监听同因同解）。
     const attachDenominatorWheel = useNonPassiveWheel<HTMLButtonElement>((event) => {
+        const el = event.currentTarget;
+        if (!(el instanceof Element) || !wheelPolicyAllows(el, "auto")) return;
         applySelectWheelChange({
             event,
             currentValue: String(denominator),
@@ -340,6 +346,8 @@ function TempoPointDialog({
         });
     });
     const attachScaleWheel = useNonPassiveWheel<HTMLButtonElement>((event) => {
+        const el = event.currentTarget;
+        if (!(el instanceof Element) || !wheelPolicyAllows(el, "auto")) return;
         applySelectWheelChange({
             event,
             currentValue: scaleValue,
@@ -857,6 +865,10 @@ export const TempoMapRulerRow: React.FC<TempoMapRulerRowProps> = ({
      * 逐字符保留；同时把解析出的 BPM 应用到本地草稿，使标尺与提示实时跟随。
      */
     const inlineWheelRef = useNonPassiveWheel<HTMLInputElement>((e) => {
+        // 【归属判据】内联输入框是 autoFocus 的（拥有焦点）⇒ 允许；焦点不在它身上时
+        // 事件原样交给标尺的滚动/缩放（与对话框 BPM 的判据同一口径）。
+        const inlineEl = e.currentTarget;
+        if (!(inlineEl instanceof Element) || !wheelPolicyAllows(inlineEl, "auto")) return;
         // 必须先消费事件再判定编辑状态：标尺根的非被动监听会把它收到的任何 wheel
         // 一律 preventDefault 并转交滚动/缩放 —— 不在这里拦截的话，调整 BPM 的
         // 同一次滚轮还会平移/缩放时间轴（与对话框 BPM 滚轮同一约束）。

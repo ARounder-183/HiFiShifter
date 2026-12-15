@@ -19,6 +19,7 @@ import React, { type ReactNode } from "react";
 import { cx } from "./cx";
 import { radixSizeFor, useDensity, type AppDensity } from "./density";
 import { useNonPassiveWheel } from "../utils/useNonPassiveWheel";
+import { wheelPolicyAllows, type WheelPolicy } from "../utils/wheelPolicy";
 import { useFrameCommitter, useWheelStepAccumulator } from "./useFrameCommit";
 import { pushMenuDismissLayer } from "./menuDismissStack";
 
@@ -56,14 +57,16 @@ export interface AppSelectProps {
     ariaLabel?: string;
     className?: string;
     /**
-     * 滚轮是否换项。默认 `"always"`（能力层既有契约）。
+     * 滚轮换项的策略。默认 `"auto"`（见 `utils/wheelPolicy.ts`）：
+     *   - 没有可纵向滚动的祖先 ⇒ 允许（等价于今天的 always）；
+     *   - 有 ⇒ 只在触发器拥有焦点时才换项，否则事件原样冒泡给滚动容器。
      *
-     * 【什么时候传 `"never"`】控件嵌在一个**自己需要滚轮滚动**的容器里（例如轨道头
-     * 的算法下拉嵌在可滚动的轨道列表里）：滚轮落在触发器上时应当滚列表，而不是
-     * 悄悄改掉用户的算法。此时监听器仍在，但第一行就返回 —— 不 preventDefault，
-     * 事件照常冒泡到滚动容器。
+     * 【`"never"` 是给「聚焦也不该换」的】轨道头算法下拉嵌在可滚动的轨道列表里、
+     * 又紧贴列表边缘：即便用户刚点过它（拥有焦点），滚轮也应当滚列表，而不是悄悄
+     * 改掉算法。此时监听器仍在，但第一行就返回 —— 不 preventDefault，事件照常
+     * 冒泡到滚动容器。
      */
-    wheelSelection?: "always" | "never";
+    wheelSelection?: WheelPolicy;
 }
 
 function isSeparator(entry: AppSelectEntry): entry is { separator: true } {
@@ -90,7 +93,7 @@ export function AppSelect({
     minWidth,
     ariaLabel,
     className,
-    wheelSelection = "always",
+    wheelSelection = "auto",
 }: AppSelectProps) {
     const size = radixSizeFor(useDensity(density));
     /*
@@ -127,9 +130,11 @@ export function AppSelect({
     }, [open]);
 
     const setWheelTarget = useNonPassiveWheel<HTMLButtonElement>((event) => {
-        // 【`never` 必须最先返回】这一步发生在任何 preventDefault 之前：滚轮事件要
-        // 原样冒泡给外层滚动容器（轨道列表），否则"列表滚不动"就会替代"算法被误改"。
-        if (wheelSelection === "never") return;
+        // 【判据必须最先判】这一步发生在任何 preventDefault 之前：滚轮事件要原样
+        // 冒泡给外层滚动容器（轨道列表），否则"列表滚不动"就会替代"算法被误改"。
+        // `auto` 在可滚动祖先里只在触发器拥有焦点时才放行（见 wheelPolicy）。
+        const trigger = event.currentTarget;
+        if (!(trigger instanceof Element) || !wheelPolicyAllows(trigger, wheelSelection)) return;
         if (disabled) return;
         if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
         if (optionValues.length <= 1) return;
@@ -186,6 +191,13 @@ export function AppSelect({
                  */
                 className={cx(fullWidth && "w-full", className)}
                 style={minWidth === undefined ? undefined : { minWidth }}
+                /*
+                 * 【点击必须真的拿得到焦点】Radix 打开下拉时会在 pointerdown 上
+                 * preventDefault —— 浏览器因此不会给触发器焦点。而 `auto` 策略只在
+                 * 控件拥有焦点时才接管滚轮：点击后拿不到焦点，滚轮就永远被容器拿走，
+                 * 等于把「聚焦后滚轮换项」这条路径整个废掉。这里显式把焦点给它。
+                 */
+                onPointerDown={(event) => event.currentTarget.focus({ preventScroll: true })}
             />
             <Select.Content>
                 {options.map((entry, index) =>

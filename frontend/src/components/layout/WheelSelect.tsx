@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useFrameCommitter, useWheelStepAccumulator } from "../../ui/useFrameCommit";
 import { useNonPassiveWheel } from "../../utils/useNonPassiveWheel";
+import { wheelPolicyAllows, type WheelPolicy } from "../../utils/wheelPolicy";
 
 interface WheelSelectProps {
     value: string;
@@ -8,6 +9,8 @@ interface WheelSelectProps {
     disabled?: boolean;
     className?: string;
     children: ReactNode;
+    /** 滚轮换项策略，默认 `"auto"`（见 `utils/wheelPolicy.ts`）。 */
+    wheelPolicy?: WheelPolicy;
 }
 
 /**
@@ -29,6 +32,7 @@ export function WheelSelect({
     disabled,
     className,
     children,
+    wheelPolicy = "auto",
 }: WheelSelectProps) {
     const committer = useFrameCommitter(onValueChange);
     const accumulator = useWheelStepAccumulator<string>();
@@ -36,6 +40,8 @@ export function WheelSelect({
         if (disabled) return;
         const select = event.currentTarget as HTMLSelectElement | null;
         if (!select) return;
+        // 【判据最先】拒绝时不 preventDefault —— 事件原样冒泡给滚动容器（见 wheelPolicy）。
+        if (!wheelPolicyAllows(select, wheelPolicy)) return;
         const values = Array.from(select.options, (option) => option.value);
         if (values.length <= 1 || !Number.isFinite(event.deltaY) || event.deltaY === 0) return;
         // 先接管这次滚轮（阻止祖先滚动），再算值 —— 算不出下一格时也不该滚动容器。

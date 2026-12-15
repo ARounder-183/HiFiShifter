@@ -296,3 +296,63 @@ describe("能力层原语本身是齐备的", () => {
         }
     });
 });
+
+/*
+ * 滚轮归属门禁（wheelPolicy）。
+ *
+ * 取值控件在吃滚轮之前必须过 wheelPolicyAllows —— 否则在可滚动容器（对话框正文、
+ * 轨道列表）里，指针停在数字框/下拉/滑块上滚一下，容器滚不动、数值却被悄悄改掉。
+ * 判据是「控件 × 容器」，所以每个直接挂 useNonPassiveWheel 的处理器都要调它。
+ *
+ * 例外只有「表面自己的滚轮」：时间轴缩放、钢琴卷帘滚动、记事本字号缩放、滚动条
+ * 拖动……它们就是容器/表面本身，不属于「取值控件 vs 容器」的判据。清单逐条写明
+ * 理由 —— 这是已审计的记录，不是静音开关。
+ */
+const WHEEL_SURFACE_ALLOWED: Record<string, string> = {
+    [join("src", "components", "layout", "notebook", "NotebookPanel.tsx")]:
+        "记事本字号缩放（Ctrl+滚轮）：表面自己的手势，不是取值控件。",
+    [join("src", "components", "layout", "midiEditor", "MidiEditorArea.tsx")]:
+        "MIDI 编辑器画布的滚动 / 缩放：表面自己的滚轮职责。",
+    [join("src", "components", "layout", "midiEditor", "MidiEditorKeys.tsx")]:
+        "MIDI 琴键列的滚动：表面自己的滚轮职责，不是取值控件。",
+    [join("src", "components", "layout", "midiEditor", "MidiLaneStack.tsx")]:
+        "MIDI 轨道堆叠的滚动：表面自己的滚轮职责。",
+    [join("src", "components", "layout", "pianoRoll", "panel", "usePianoRollScrollerWiring.ts")]:
+        "钢琴卷帘滚动条拖动：滚动条自己的滚轮职责。",
+    [join("src", "components", "layout", "timeline", "TimeRuler.tsx")]:
+        "时间轴标尺的滚动 / 缩放：表面自己的滚轮职责。",
+};
+
+describe("滚轮归属判据（wheelPolicy）", () => {
+    test("凡 useNonPassiveWheel 的取值控件都必须调 wheelPolicyAllows（表面滚轮除外）", () => {
+        const offenders: string[] = [];
+        for (const file of walk("src")) {
+            if (/\.test\.tsx?$/.test(file)) continue;
+            // 定义处（hook 自己）不是调用点。
+            if (file === join("src", "utils", "useNonPassiveWheel.ts")) continue;
+            const source = stripBlockComments(readFileSync(file, "utf8"));
+            if (!/useNonPassiveWheel\s*(?:<[^>]*>)?\s*\(/.test(source)) continue;
+            if (file in WHEEL_SURFACE_ALLOWED) continue;
+            if (!/wheelPolicyAllows\s*\(/.test(source)) offenders.push(`  ${file}`);
+        }
+        expect(
+            offenders.length === 0
+                ? []
+                : [
+                      "以下 useNonPassiveWheel 调用点没有过 wheelPolicyAllows —— 可滚动容器里会吃掉滚轮：",
+                      ...offenders,
+                  ].join("\n"),
+        ).toEqual([]);
+    });
+
+    test("表面滚轮的例外清单逐条写明理由，且指向真实文件", () => {
+        for (const [file, reason] of Object.entries(WHEEL_SURFACE_ALLOWED)) {
+            expect(reason.length, `${file} 的例外理由过短`).toBeGreaterThan(20);
+            const source = stripBlockComments(readFileSync(file, "utf8"));
+            expect(
+                /useNonPassiveWheel\s*(?:<[^>]*>)?\s*\(/.test(source),
+                `${file} 已不再使用 useNonPassiveWheel，应删掉例外`,
+            ).toBe(true);
+        }
+    });
+});
