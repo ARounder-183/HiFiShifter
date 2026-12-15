@@ -302,7 +302,7 @@ pub fn get_param_frames(
         )
     };
 
-    let pitch_edit_user_modified = (param == "pitch").then_some(entry.pitch_edit_user_modified);
+    let mut pitch_edit_user_modified = (param == "pitch").then_some(entry.pitch_edit_user_modified);
 
     let pitch_edit_backend_available = if param == "pitch" {
         let algo = crate::pitch_editing::PitchEditAlgorithm::from_track_algo(&pitch_algo);
@@ -375,7 +375,11 @@ pub fn get_param_frames(
     } else {
         None
     };
-    let (entry, param_reference_value) = if param == "dyn" {
+    // `maybe_schedule_pitch_orig` / `maybe_schedule_dyn_orig` update the live
+    // timeline in place. Re-read the entry after them: returning the clone from
+    // before the call would report yesterday's zeros (and a stale pending bit)
+    // immediately after the wait barrier has observed the published curve.
+    let (entry, param_reference_value) = if param == "pitch" || param == "dyn" {
         let tl = state.timeline().lock().unwrap_or_else(|e| e.into_inner());
         let e = tl
             .params_by_root_track
@@ -386,6 +390,9 @@ pub fn get_param_frames(
     } else {
         (entry, param_reference_value)
     };
+    if param == "pitch" {
+        pitch_edit_user_modified = Some(entry.pitch_edit_user_modified);
+    }
 
     let start = start_frame as usize;
     // frame_count 来自 UI（u32）：异常大值会让下面三个输出 Vec 按它预分配并

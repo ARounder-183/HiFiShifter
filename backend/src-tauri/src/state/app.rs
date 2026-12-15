@@ -119,9 +119,6 @@ pub struct AppState {
     /// 从而不必认识 Tauri；由 `app_events::install` 在 setup 时注入。
     pub events: OnceLock<hifishifter_kernel::events::SharedEventSink>,
 
-    // De-dup background pitch analysis jobs (keyed by rootTrackId + analysis key).
-    pub pitch_inflight: std::sync::Mutex<std::collections::HashSet<String>>,
-
     // Current pitch analysis progress (for polling from frontend)
     pub pitch_analysis_progress:
         std::sync::RwLock<Option<crate::pitch_analysis::PitchOrigAnalysisProgressEvent>>,
@@ -220,7 +217,6 @@ impl AppState {
 
             app_handle: OnceLock::new(),
             events: OnceLock::new(),
-            pitch_inflight: std::sync::Mutex::new(std::collections::HashSet::new()),
             pitch_analysis_progress: std::sync::RwLock::new(None),
 
             audio_engine,

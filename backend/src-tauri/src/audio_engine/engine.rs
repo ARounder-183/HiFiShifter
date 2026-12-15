@@ -916,6 +916,11 @@ impl AudioEngine {
                             schedule_clip_pitch_jobs(&tl, state.tx, state.sr);
                         }
                     }
+                    EngineCommand::SchedulePitchAnalysis => {
+                        if let Some(tl) = state.last_timeline.clone() {
+                            schedule_clip_pitch_jobs(&tl, state.tx, state.sr);
+                        }
+                    }
                     EngineCommand::AudioReady { key } => {
                         contain_command_panic("AudioReady", || handle_audio_ready(&mut state, key))
                     }
@@ -987,6 +992,14 @@ impl AudioEngine {
 
     pub fn update_timeline(&self, timeline: TimelineState) {
         self.dispatch(EngineCommand::UpdateTimeline(timeline));
+    }
+
+    /// 请求 worker 为当前时间线提交缺失的逐 clip 音高分析任务。
+    ///
+    /// 仅供需要主动补调度的入口使用（MCP wait 的 trigger_analysis）；普通编辑
+    /// 已经通过 `update_timeline` 同一命令序列触发调度。
+    pub fn schedule_pitch_analysis(&self) {
+        self.dispatch(EngineCommand::SchedulePitchAnalysis);
     }
 
     /// 拖动增益的瞬时试听。轻量命令：不取时间线锁、不写 undo、不返回 payload。

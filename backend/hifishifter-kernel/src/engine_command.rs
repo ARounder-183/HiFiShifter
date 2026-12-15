@@ -145,6 +145,11 @@ pub enum EngineCommand {
     /// 命令层拿不到；而动态是**混音级**参数，未开启合成的轨道同样需要它，
     /// 因此不能挂在 pitch（受 compose_enabled 门控）的调度上。
     ScheduleDynLevelAnalysis,
+    /// 请求 worker 按当前时间线提交缺失的逐 clip 音高分析任务。
+    ///
+    /// MCP 的 `hfs_wait_ready(trigger_analysis=true)` 需要启动真实的分析任务，
+    /// 而不只是同步组装已有缓存（逐 clip 分析需要 worker 持有的命令 sender）。
+    SchedulePitchAnalysis,
     /// 拖动增益时的瞬时试听帧：不取时间线锁、不写 undo、不重建大快照。
     SetGainPreview {
         gesture_id: String,

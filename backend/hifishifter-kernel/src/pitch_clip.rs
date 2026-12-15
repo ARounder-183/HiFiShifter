@@ -627,6 +627,20 @@ fn build_clip_pitch_key(
     })
 }
 
+/// 返回该 clip 的逐帧音高全局缓存键（按内容身份 / 文件签名定址）。
+///
+/// 读取侧、调度侧与等待屏障需要知道"当前这份内容是否已有分析结果"。
+/// 只暴露键本身，不暴露内部结构；未命中时仍应通过调度器提交分析，而
+/// 不是在调用线程同步解码。
+pub fn clip_pitch_cache_key(
+    tl: &TimelineState,
+    clip: &Clip,
+    root_track_id: &str,
+    frame_period_ms: f64,
+) -> Option<String> {
+    build_clip_pitch_key(tl, clip, root_track_id, frame_period_ms).map(|key| key.key)
+}
+
 /// 查询 clip 的**逐帧电平**缓存（DYN 的原声基线）。
 ///
 /// 只克隆 `level`：调用方（`dyn_analysis`）不需要音高。旧实现把整个条目
@@ -2550,5 +2564,127 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// 冷缓存（或分批导入只命中一部分）时，根原线尚未完整发布，
+    /// `maybe_schedule_pitch_orig` 必须返回 true；补齐缓存后才发布并返回 false。
+    /// 这是 hfs_wait_ready 不能提前报告 ready 的读取侧不变量。
+    #[test]
+    fn pitch_assembly_is_pending_until_every_root_clip_cache_is_complete() {
+        use crate::pitch_analysis::{build_root_pitch_layout_key, maybe_schedule_pitch_orig};
+        use crate::state::TrackParamsState;
+
+        let mut tl = TimelineState::default();
+        let root = tl.tracks[0].id.clone();
+        tl.tracks[0].compose_enabled = true;
+        let fp = tl.frame_period_ms();
+        let target = tl.target_param_frames(fp);
+        let make_clip = |id: &str, start: f64| {
+            let mut clip = serde_json::from_value::<Clip>(serde_json::json!({
+                "id": id,
+                "track_id": root,
+                "name": id,
+                "start_sec": start,
+                "length_sec": 0.2,
+                "source_path": format!("/hfs-pitch-pending/{id}.wav"),
+                "content_id": format!("pending-test-{}-{id}", std::process::id()),
+            }))
+            .expect("clip fixture");
+            clip.source_end_sec = 0.2;
+            clip
+        };
+        let first = make_clip("first", 0.0);
+        let second = make_clip("second", 0.5);
+        tl.clips.push(first.clone());
+        tl.clips.push(second.clone());
+        tl.params_by_root_track
+            .insert(root.clone(), TrackParamsState::default());
+        let first_key = build_clip_pitch_key(&tl, &first, &root, fp)
+            .expect("first clip key")
+            .key;
+        let second_key = build_clip_pitch_key(&tl, &second, &root, fp)
+            .expect("second clip key")
+            .key;
+        let root_key = crate::pitch_analysis::build_root_pitch_key(&tl, &root);
+        let layout_key = build_root_pitch_layout_key(&tl, &root);
+        let holder = std::sync::Mutex::new(tl);
+
+        // 冷缓存：即使没有任何缓存命中，也必须在等待原线，不能报 ready。
+        assert!(maybe_schedule_pitch_orig(&holder, &root));
+        assert!(holder.lock().unwrap().params_by_root_track[&root]
+            .pitch_orig_key
+            .is_none());
+
+        // 只有第一个 clip 命中：仍然是 pending（不得提前覆盖成部分全零曲线）。
+        store_clip_pitch_cache(CachedClipPitch {
+            key: first_key,
+            midi: vec![60.0; 400],
+            level: vec![0.25; 400],
+        });
+        assert!(maybe_schedule_pitch_orig(&holder, &root));
+        {
+            let guard = holder.lock().unwrap();
+            let entry = &guard.params_by_root_track[&root];
+            assert!(entry.pitch_orig_key.is_none());
+            assert!(entry.pitch_assembly_partial, "部分命中应保持未就绪状态");
+            // 冷缓存时初始的占位曲线仍在，但绝不能标记为已组装。
+            assert_eq!(entry.pitch_orig.len(), target);
+            assert!(entry.pitch_orig.iter().all(|v| *v == 0.0));
+        }
+
+        // 补齐最后一个 clip：组装发布后立即 ready，内容与布局键都置位。
+        store_clip_pitch_cache(CachedClipPitch {
+            key: second_key,
+            midi: vec![72.0; 400],
+            level: vec![0.5; 400],
+        });
+        assert!(!maybe_schedule_pitch_orig(&holder, &root));
+        {
+            let guard = holder.lock().unwrap();
+            let entry = &guard.params_by_root_track[&root];
+            assert_eq!(entry.pitch_orig_key.as_deref(), Some(root_key.as_str()));
+            assert_eq!(entry.pitch_layout_key.as_deref(), Some(layout_key.as_str()));
+            assert!(!entry.pitch_assembly_partial);
+            assert_eq!(entry.pitch_orig.len(), target);
+            assert!((entry.pitch_orig[0] - 60.0).abs() < 1e-4);
+        }
+        // 已收敛后再次读取不得倒退为 pending。
+        assert!(!maybe_schedule_pitch_orig(&holder, &root));
+
+        // 分批追加一个尚无缓存的 clip：旧原线必须保留，同时重新变为 pending，
+        // 直到新内容也组装完成才允许 again 报告 ready。
+        {
+            let mut guard = holder.lock().unwrap();
+            let third_clip = make_clip("third", 1.0);
+            guard.clips.push(third_clip);
+        }
+        assert!(maybe_schedule_pitch_orig(&holder, &root));
+        {
+            let guard = holder.lock().unwrap();
+            let entry = &guard.params_by_root_track[&root];
+            assert!(entry.pitch_orig_key.is_none());
+            assert!(entry.pitch_assembly_partial);
+            assert!((entry.pitch_orig[0] - 60.0).abs() < 1e-4);
+        }
+
+        // 真正分析过的静音片段可以合法缓存全零 MIDI：完成后应 ready，
+        // 不能把“全零帧”本身当作未就绪的依据。
+        let silent_key = {
+            let mut guard = holder.lock().unwrap();
+            let silent = guard.clips.last().unwrap().clone();
+            build_clip_pitch_key(&guard, &silent, &root, fp)
+                .expect("silent clip key")
+                .key
+        };
+        store_clip_pitch_cache(CachedClipPitch {
+            key: silent_key,
+            midi: vec![0.0; 400],
+            level: vec![0.0; 400],
+        });
+        assert!(!maybe_schedule_pitch_orig(&holder, &root));
+        let guard = holder.lock().unwrap();
+        let entry = &guard.params_by_root_track[&root];
+        assert!(entry.pitch_orig_key.is_some());
+        assert!(!entry.pitch_assembly_partial);
     }
 }

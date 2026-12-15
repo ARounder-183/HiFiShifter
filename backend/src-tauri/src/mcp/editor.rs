@@ -1194,47 +1194,43 @@ fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value
         for root in &target_roots {
             host.schedule_pitch_analysis(root);
         }
+        host.request_clip_pitch_analysis();
     }
 
     let started = Instant::now();
     let deadline = started + Duration::from_millis(timeout_ms);
     loop {
-        let snapshot = state
+        let mut snapshot = state
             .timeline
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let rev = stamp(state, &snapshot, instance);
+        let mut rev = stamp(state, &snapshot, instance);
 
         let mut all_ready = true;
         let mut status = json!({});
 
         if request.targets.contains(&WaitTarget::PitchAnalysis) {
-            let inflight = state
-                .pitch_inflight
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            let draft_tl = Draft::new(snapshot.clone());
             let mut pending_roots = Vec::new();
             for root in &target_roots {
-                let busy_inflight = inflight
-                    .iter()
-                    .any(|k| k == root || k.starts_with(&format!("{root}:")));
-                let frames = params::get_param_frames(
-                    &draft_tl,
-                    root.clone(),
-                    "pitch".into(),
-                    0,
-                    1,
-                    None,
-                    Some(false),
-                    Some(true),
-                );
-                if busy_inflight || frames.analysis_pending == Some(true) {
+                // Use the same read-side assembly as `get_param_frames`, but on the
+                // live timeline: a private Draft would publish only a discarded copy
+                // and could report ready before the next hfs_query sees the curve.
+                if hifishifter_kernel::pitch_analysis::maybe_schedule_pitch_orig(
+                    &state.timeline,
+                    root,
+                ) {
                     pending_roots.push(root.clone());
                 }
             }
+            // Assembly above may have just published the live root curve. Refresh
+            // the snapshot and revision so ready=true describes exactly this state.
+            snapshot = state
+                .timeline
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            rev = stamp(state, &snapshot, instance);
             let ready = pending_roots.is_empty();
             if !ready {
                 all_ready = false;
