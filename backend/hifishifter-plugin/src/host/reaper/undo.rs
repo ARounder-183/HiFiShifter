@@ -32,6 +32,13 @@ struct State {
     gesture_ended_pending: bool,
     /// 下一次开块时要写进宿主撤销历史的标签（`begin_param_gesture` 设置）。
     label: Option<String>,
+    /// 下一次开块（或已开着的块）是否要写一个 P_EXT 锚点。
+    ///
+    /// 【为什么需要它】REAPER 不会为纯插件状态改动建撤销条目（实测空块/标记脏/
+    /// Undo_OnStateChange 都不行，只有 project state 真的变了才建档）。参数手势只改
+    /// 插件自己的曲线，所以必须在关块前写一个可逆的最小 state change —— 就是那个
+    /// 单调 token。只对参数手势置真；真正改宿主状态的块（几何、导入）不需要。
+    anchor: bool,
     /// 当前块是什么时候开的（看门狗用；`None` = 没有块）。
     block_opened_at: Option<Instant>,
     /// 当前手势组是什么时候开始的（看门狗用；`None` = 没有手势）。
@@ -67,19 +74,25 @@ pub(crate) struct HostUndo {
     /// 【为什么是弱引用】`HostUndo` 就住在文档里，强引用会构成自环 —— 那份文档
     /// 永远不会被释放（时间线、参数曲线、PCM 一起泄漏）。
     document: Mutex<Option<std::sync::Weak<crate::render::document::DocumentSession>>>,
-    /// 关块时**拿不到**编辑权威的标签（见 `close_block` 与 `deferred_journal`）。
+    /// 刚关掉的块留给下一拍落账的队列。
     ///
-    /// 【为什么会拿不到】关块可能发生在"已经持有编辑权威"的命令尾部：
-    /// `UndoRequestGuard` 就在那类函数的末尾析构，而 `std::sync::Mutex` 不可重入。
-    /// 那一刻不能阻塞取锁（会自锁），于是先记下标签，由宿主节拍在**不持锁**的
-    /// 上下文里补拍。
-    deferred_journal: Mutex<Option<String>>,
-    /// 刚关掉的块留给下一拍落账的 `(关块时的权威, 标签)`。
+    /// 【为什么是队列而不是一格】连续两笔手势（或一笔参数手势紧接一次宿主编辑）
+    /// 都可能在同一个 20 ms 节拍内关块；一格会静默覆盖前一笔，于是那一笔的参数
+    /// 快照永远拿不到宿主条目。
     ///
-    /// 【为什么不在关块时就写日志】条目索引要等 `Undo_EndBlock2` 之后才存在，而
-    /// 关块可能被排到宿主线程的队列上（`Drop` 在别的线程）。下一拍由宿主线程读
-    /// 游标再落账，两条路径（就地 / 队列）得到同一个结果。
-    pending_journal: Mutex<Option<(Arc<crate::state_channel::EditState>, String)>>,
+    /// 【为什么带 `close`】关块后的宿主游标读数由 `Undo_EndBlock2` 之后立刻记下
+    /// （见 `UndoBlockClose`）。落账用**这一块**的条目，不用节拍此刻读到的游标 ——
+    /// 用户可能已经按了 Ctrl+Z，那个读数属于下一格。
+    pending_journal: Mutex<std::collections::VecDeque<PendingJournal>>,
+}
+
+/// 一笔等待落账的宿主撤销块。
+struct PendingJournal {
+    /// 关块那一刻的编辑权威；拿不到时为 `None`，由节拍在不持锁处补拍。
+    snapshot: Option<Arc<crate::state_channel::EditState>>,
+    label: String,
+    /// 关块后的宿主游标读数（见 [`super::write::UndoBlockClose`]）。
+    close: Arc<super::write::UndoBlockClose>,
 }
 /// 一次宿主 undo 请求的 **RAII 收尾**。
 ///
@@ -104,10 +117,11 @@ impl<'a> UndoRequestGuard<'a> {
         id: u64,
         checkpoint: bool,
         native: bool,
+        anchor: bool,
         host: &Arc<NativeHost>,
         authorized: &impl Fn() -> bool,
     ) -> Result<Self, String> {
-        undo.begin_request(view, id, checkpoint, native, host, authorized)?;
+        undo.begin_request(view, id, checkpoint, native, anchor, host, authorized)?;
         Ok(Self {
             undo,
             view: view.to_owned(),
@@ -149,28 +163,44 @@ impl HostUndo {
     ///
     /// 【为什么这里还要补拍】关块那一刻可能拿不到编辑权威（见 `deferred_journal`）。
     /// 宿主节拍**不持任何文档锁**，所以同样的 `try_lock` 在这里几乎必然成功。
-    pub(crate) fn take_pending_journal(&self) -> Option<(Arc<crate::state_channel::EditState>, String)> {
-        if let Some(label) = self.deferred_journal.lock_or_recover().take() {
-            let snapshot = self.document().and_then(|document| document.snapshot_edit_state());
-            match snapshot {
-                Some(snapshot) => return Some((snapshot, label)),
-                // 还是拿不到：放回去，下一拍再试（不丢这一笔）。
-                None => *self.deferred_journal.lock_or_recover() = Some(label),
-            }
+    pub(crate) fn take_pending_journal(
+        &self,
+    ) -> Option<(
+        Arc<crate::state_channel::EditState>,
+        String,
+        Option<(i32, i32)>,
+    )> {
+        let mut queue = self.pending_journal.lock_or_recover();
+        let front = queue.front_mut()?;
+        // 块还没关（排队到宿主线程）⇒ 等。
+        let cursor = front.close.reading()?;
+        if front.snapshot.is_none() {
+            // 关块时拿不到编辑权威（持锁命令尾部）：在节拍上补拍。
+            let snapshot = self
+                .document()
+                .and_then(|document| document.snapshot_edit_state());
+            let Some(snapshot) = snapshot else {
+                return None;
+            };
+            front.snapshot = Some(snapshot);
         }
-        self.pending_journal.lock_or_recover().take()
+        let entry = queue.pop_front()?;
+        Some((entry.snapshot?, entry.label, cursor))
     }
 
-    /// 这一拍读不到宿主游标（不在宿主线程 / 没有撤销 API）⇒ 把账还回去。
+    /// 这一拍既没有块自己的游标、也读不到当前游标 ⇒ 把账还回去。
     pub(crate) fn restore_pending_journal(
         &self,
         snapshot: Arc<crate::state_channel::EditState>,
         label: String,
     ) {
-        let mut pending = self.pending_journal.lock_or_recover();
-        if pending.is_none() {
-            *pending = Some((snapshot, label));
-        }
+        self.pending_journal
+            .lock_or_recover()
+            .push_front(PendingJournal {
+                snapshot: Some(snapshot),
+                label,
+                close: super::write::UndoBlockClose::closed(None),
+            });
     }
 
     fn close_block(&self, block: HostUndoBlock) {
@@ -185,13 +215,18 @@ impl HostUndo {
         // 必须在这里取 —— 块一关，下一次编辑就会改它。
         if let Some(document) = self.document() {
             let label = block.label().unwrap_or_default().to_owned();
-            // 【必须是 try_lock】见 `deferred_journal`：这条路径可能在"已经持有编辑
-            // 权威"的命令尾部跑（`UndoRequestGuard` 的析构点就在那里），而
-            // `std::sync::Mutex` 不可重入 —— 就地阻塞取锁就是一次自锁。
-            match document.snapshot_edit_state() {
-                Some(snapshot) => *self.pending_journal.lock_or_recover() = Some((snapshot, label)),
-                None => *self.deferred_journal.lock_or_recover() = Some(label),
-            }
+            let close = block.close_state();
+            // 【必须是 try_lock】这条路径可能在"已经持有编辑权威"的命令尾部跑
+            // （`UndoRequestGuard` 的析构点就在那里），而 `std::sync::Mutex` 不可重入 ——
+            // 就地阻塞取锁就是一次自锁。拿不到时记 None，由节拍补拍。
+            let snapshot = document.snapshot_edit_state();
+            self.pending_journal
+                .lock_or_recover()
+                .push_back(PendingJournal {
+                    snapshot,
+                    label,
+                    close,
+                });
         }
         drop(block);
     }
@@ -214,12 +249,50 @@ impl HostUndo {
         self.state.lock_or_recover().closing || crate::host::reaper::write::undo_block_is_closing()
     }
 
-    pub(crate) fn begin_group(&self, view: &str) {
+    /// 开一层手势组。`anchor` 为真表示这一组只改插件自己的状态（参数曲线），
+    /// 宿主不会为它建撤销条目，关块前必须写一个 P_EXT 锚点让宿主“看见”这一步。
+    pub(crate) fn begin_group(&self, view: &str, anchor: bool) {
+        // 【新组 = 新手势】上一笔单命令编辑可能还留在 150 ms 空闲窗口里（组与请求都
+        // 已清空，只剩一个块）。若不在这里先关掉它，新组的第一笔写入会并进那个块：
+        // 两笔手势在宿主栈上只剩一个条目，撤销一次会同时退掉两件事。
+        let idle_block = {
+            let mut state = self.state.lock_or_recover();
+            if state.block.is_some()
+                && state.groups.is_empty()
+                && state.requests.is_empty()
+                && !state.starting
+                && !state.closing
+            {
+                state.idle = None;
+                state.block_opened_at = None;
+                state.gesture_started_at = None;
+                state.anchor = false;
+                state.closing = true;
+                state.block.take()
+            } else {
+                None
+            }
+        };
+        if let Some(block) = idle_block {
+            self.close_block(block);
+            let mut state = self.state.lock_or_recover();
+            state.closing = false;
+            self.pending
+                .store(!state.histories.is_empty(), Ordering::Release);
+        }
         let mut state = self.state.lock_or_recover();
         *state.groups.entry(view.into()).or_default() += 1;
         state.idle = None;
         if state.gesture_started_at.is_none() {
             state.gesture_started_at = Some(Instant::now());
+        }
+        if anchor {
+            state.anchor = true;
+            // 块已经开着（上一笔的非参数编辑还在 150 ms 空闲窗口里）：
+            // 锚点必须贴到那个块上，否则这一次手势会与上一笔合并且永远没有条目。
+            if let Some(block) = state.block.as_mut() {
+                block.mark_anchor();
+            }
         }
     }
     pub(crate) fn end_group(&self, view: &str) {
@@ -237,6 +310,7 @@ impl HostUndo {
             // 的名字丢掉，宿主撤销栈里只剩一句 `HiFiShifter`。
             if state.groups.is_empty() {
                 state.label = None;
+                state.anchor = false;
                 state.gesture_started_at = None;
             }
             // 【还有在途请求就交给最后那一笔】此刻关不掉块，但"手势已经结束"这件事
@@ -252,6 +326,7 @@ impl HostUndo {
         id: u64,
         checkpoint: bool,
         native: bool,
+        anchor: bool,
         host: &Arc<NativeHost>,
         authorized: &impl Fn() -> bool,
     ) -> Result<(), String> {
@@ -279,10 +354,22 @@ impl HostUndo {
             if start {
                 state.starting = true;
             }
+            // 参数写入命令（没有显式 begin_undo_group 的单命令手势）也要锚点。
+            if anchor {
+                state.anchor = true;
+                if let Some(block) = state.block.as_mut() {
+                    block.mark_anchor();
+                }
+            }
             let label = if start { state.label.take() } else { None };
-            (start, label)
+            let anchor = if start {
+                std::mem::take(&mut state.anchor)
+            } else {
+                false
+            };
+            (start, label, anchor)
         };
-        let (start, label) = start;
+        let (start, label, anchor) = start;
         if start {
             // 【WP-4：块开之前抓一份基线】"撤销掉第一笔"要回到的是编辑**之前**的那一份，
             // 而关块时权威已经是编辑之后的。只有这一刻还拿得到它。
@@ -291,7 +378,7 @@ impl HostUndo {
                 document.note_undo_block_open();
             }
             self.pending.store(true, Ordering::Release);
-            let block = host.begin_project_undo(authorized, label);
+            let block = host.begin_project_undo(authorized, label, anchor);
             let mut state = self.state.lock_or_recover();
             state.starting = false;
             // 【与 `close()` 的竞争必须在这里收口】`begin_project_undo` 会投递到宿主
@@ -313,6 +400,8 @@ impl HostUndo {
                 Err(error) => {
                     state.requests.remove(&(view.into(), id));
                     state.native_requests.remove(&(view.into(), id));
+                    // 块没开成：锚点标记还回去，下一笔仍属于同一手势。
+                    state.anchor |= anchor;
                     self.pending
                         .store(!state.histories.is_empty(), Ordering::Release);
                     if state.closing {
@@ -372,6 +461,7 @@ impl HostUndo {
             state.gesture_started_at = None;
             state.block_opened_at = None;
             state.gesture_ended_pending = false;
+            state.anchor = false;
             state.closing = state.block.is_some();
             state.block.take()
         };
@@ -400,6 +490,7 @@ impl HostUndo {
                 return false;
             }
             state.groups.clear();
+            state.anchor = false;
         }
         self.finish_if_idle(false);
         true
@@ -482,6 +573,7 @@ impl HostUndo {
         let block = {
             let mut state = self.state.lock_or_recover();
             state.groups.clear();
+            state.anchor = false;
             state.requests.clear();
             state.native_requests.clear();
             state.released.clear();
@@ -508,11 +600,11 @@ mod tests {
         fixture.enable_writer();
         let host = Arc::new(fixture.client());
         let undo = Arc::new(HostUndo::default());
-        undo.begin_group("view");
-        undo.begin_request("view", 1, true, false, &host, &|| true)
+        undo.begin_group("view", false);
+        undo.begin_request("view", 1, true, false, false, &host, &|| true)
             .unwrap();
         undo.finish_request("view", 1);
-        undo.begin_request("view", 2, false, false, &host, &|| true)
+        undo.begin_request("view", 2, false, false, false, &host, &|| true)
             .unwrap();
         undo.finish_request("view", 2);
         let checked = undo.clone();
@@ -548,6 +640,41 @@ mod tests {
         host.history_jump_to(1, &|| true).unwrap();
         assert_eq!(host.project_history(&|| true).unwrap()["position"], 1);
     }
+    /// 新组必须先关掉上一笔留在空闲窗口里的块，否则两笔手势会合并成一个宿主条目。
+    #[test]
+    fn a_new_group_closes_a_lingering_idle_block() {
+        let fixture = crate::host::reaper::MockHost::new();
+        fixture.enable_writer();
+        let host = Arc::new(fixture.client());
+        let undo = HostUndo::default();
+        // 第一笔单命令编辑：没有显式组，完成后块留在 150 ms 空闲窗口里。
+        undo.begin_request("view", 1, true, false, false, &host, &|| true)
+            .unwrap();
+        undo.finish_request("view", 1);
+        assert!(
+            undo.state.lock_or_recover().block.is_some(),
+            "前提：第一笔的块仍开着"
+        );
+        // 新参数手势：begin_group 必须先关掉旧块，再开自己的块。
+        undo.begin_group("view", true);
+        undo.begin_request("view", 2, true, false, false, &host, &|| true)
+            .unwrap();
+        undo.finish_request("view", 2);
+        undo.end_group("view");
+        let calls = fixture.calls();
+        assert_eq!(
+            calls.iter().filter(|call| *call == "undo-begin").count(),
+            2,
+            "two gestures must be two host undo blocks"
+        );
+        assert_eq!(calls.iter().filter(|call| *call == "undo-end").count(), 2);
+        assert_eq!(
+            host.project_history(&|| true).unwrap()["undoDepth"],
+            2,
+            "one host entry per gesture"
+        );
+    }
+
     /// 插件创建的撤销条目要有真实时间；宿主自己的条目没有时间，读作 `null`（**不是 0**，
     /// 否则前端 `new Date(0)` 会显示 1970 —— 这正是此前的报障）。
     #[test]
@@ -562,7 +689,7 @@ mod tests {
         assert!(before["records"][0]["atMs"].is_null(), "{before}");
         assert_eq!(before["backend"], "host");
 
-        undo.begin_request("view", 1, true, false, &host, &|| true)
+        undo.begin_request("view", 1, true, false, false, &host, &|| true)
             .unwrap();
         undo.finish_request("view", 1);
         undo.finish_if_idle(false);
@@ -583,14 +710,14 @@ mod tests {
         fixture.enable_writer();
         let host = Arc::new(fixture.client());
         let undo = HostUndo::default();
-        undo.begin_request("view", 1, true, true, &host, &|| true)
+        undo.begin_request("view", 1, true, true, false, &host, &|| true)
             .unwrap();
         undo.release_view("view");
         assert!(undo.pending.load(Ordering::Acquire));
         assert!(!fixture.calls().contains(&"undo-end".into()));
         undo.finish_request("view", 1);
         assert!(!undo.pending.load(Ordering::Acquire));
-        undo.begin_request("other", 2, true, false, &host, &|| true)
+        undo.begin_request("other", 2, true, false, false, &host, &|| true)
             .unwrap();
         undo.release_view("other");
         assert!(!undo.pending.load(Ordering::Acquire));
@@ -630,7 +757,7 @@ mod tests {
         let timeline = call(1, "get_timeline_state", serde_json::json!({}));
         document
             .host_undo
-            .begin_request("history-actor", 2, true, false, &host, &|| {
+            .begin_request("history-actor", 2, true, false, false, &host, &|| {
                 document.is_alive()
             })
             .unwrap();
@@ -659,8 +786,8 @@ mod gesture_label_tests {
     #[test]
     fn an_open_group_keeps_the_undo_block_from_closing() {
         let undo = HostUndo::default();
-        undo.begin_group("view-1");
-        undo.begin_group("view-1");
+        undo.begin_group("view-1", false);
+        undo.begin_group("view-1", false);
         undo.end_group("view-1");
         // 深度还剩 1 ⇒ 组仍然开着。
         assert!(
@@ -685,10 +812,10 @@ mod gesture_label_tests {
         fixture.enable_writer();
         let host = Arc::new(fixture.client());
         let undo = HostUndo::default();
-        undo.begin_group("view");
-        undo.begin_request("view", 1, true, false, &host, &|| true)
+        undo.begin_group("view", false);
+        undo.begin_request("view", 1, true, false, false, &host, &|| true)
             .unwrap();
-        undo.begin_request("view", 2, false, false, &host, &|| true)
+        undo.begin_request("view", 2, false, false, false, &host, &|| true)
             .unwrap();
         // 手势在请求还在飞的时候结束：块必须还开着。
         undo.end_group("view");
@@ -721,7 +848,7 @@ mod gesture_label_tests {
         fixture.enable_writer();
         let host = Arc::new(fixture.client());
         let undo = HostUndo::default();
-        undo.begin_request("view", 1, true, false, &host, &|| true)
+        undo.begin_request("view", 1, true, false, false, &host, &|| true)
             .unwrap();
         undo.finish_request("view", 1);
         assert!(
@@ -775,7 +902,7 @@ mod gesture_label_tests {
     fn a_label_is_dropped_when_the_gesture_ends_without_a_write() {
         let undo = HostUndo::default();
         undo.set_label("param_curve");
-        undo.begin_group("view-1");
+        undo.begin_group("view-1", false);
         assert_eq!(
             undo.state.lock_or_recover().label.as_deref(),
             Some("param_curve"),
@@ -785,6 +912,90 @@ mod gesture_label_tests {
         assert!(
             undo.state.lock_or_recover().label.is_none(),
             "空手势结束时标签必须作废"
+        );
+    }
+
+    /// 参数手势的宿主块必须在 `Undo_EndBlock2` 之前写一个 P_EXT 锚点。
+    ///
+    /// 【为什么】REAPER 只认 project state 变化（空块不建档）；参数手势只改插件
+    /// 权威。没有这个锚点，宿主撤销栈上就没有这一笔 —— 这就是 R2.1 的修复。
+    #[test]
+    fn a_parameter_gesture_writes_an_anchor_between_begin_and_end() {
+        let fixture = crate::host::reaper::MockHost::new();
+        fixture.enable_media();
+        let host = Arc::new(fixture.client());
+        let undo = HostUndo::default();
+        undo.begin_group("view", true);
+        undo.begin_request("view", 1, true, false, false, &host, &|| true)
+            .unwrap();
+        undo.finish_request("view", 1);
+        undo.end_group("view");
+        let calls = fixture.calls();
+        let begin = calls
+            .iter()
+            .position(|call| call == "undo-begin")
+            .expect("undo-begin");
+        let anchor = calls
+            .iter()
+            .position(|call| call.starts_with("undo-anchor:"))
+            .expect("P_EXT anchor write");
+        let end = calls
+            .iter()
+            .position(|call| call == "undo-end")
+            .expect("undo-end");
+        assert!(begin < anchor, "anchor must be written inside the block");
+        assert!(anchor < end, "anchor must be written before EndBlock2");
+    }
+
+    /// 两笔参数手势 ⇒ 两个真实宿主条目、两个锚点、游标各前进一格。
+    #[test]
+    fn two_parameter_gestures_leave_two_host_entries() {
+        let fixture = crate::host::reaper::MockHost::new();
+        fixture.enable_media();
+        let host = Arc::new(fixture.client());
+        let undo = HostUndo::default();
+        let before = host.undo_cursor(&|| true).expect("mock undo cursor");
+        for id in 1..=2u64 {
+            undo.begin_group("view", true);
+            undo.begin_request("view", id, true, false, false, &host, &|| true)
+                .unwrap();
+            undo.finish_request("view", id);
+            undo.end_group("view");
+        }
+        let calls = fixture.calls();
+        assert_eq!(calls.iter().filter(|call| *call == "undo-begin").count(), 2);
+        assert_eq!(calls.iter().filter(|call| *call == "undo-end").count(), 2);
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call.starts_with("undo-anchor:"))
+                .count(),
+            2,
+            "each gesture needs its own anchor"
+        );
+        let after = host.undo_cursor(&|| true).expect("mock undo cursor");
+        assert!(
+            after.0 > before.0,
+            "the host cursor must advance once per gesture: {before:?} -> {after:?}"
+        );
+        assert_eq!(host.project_history(&|| true).unwrap()["undoDepth"], 2);
+    }
+
+    /// 不带锚点的块（真正改宿主状态的编辑）不得多写 P_EXT。
+    #[test]
+    fn a_non_parameter_block_does_not_write_an_anchor() {
+        let fixture = crate::host::reaper::MockHost::new();
+        fixture.enable_media();
+        let host = Arc::new(fixture.client());
+        let undo = HostUndo::default();
+        undo.begin_request("view", 1, true, false, false, &host, &|| true)
+            .unwrap();
+        undo.finish_request("view", 1);
+        undo.finish_if_idle(false);
+        let calls = fixture.calls();
+        assert!(
+            !calls.iter().any(|call| call.starts_with("undo-anchor:")),
+            "a host-state edit already creates its own undo entry"
         );
     }
 }

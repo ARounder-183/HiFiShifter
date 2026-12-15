@@ -13,7 +13,9 @@ fn a_sequence_without_clips_still_yields_a_parameter_root() {
     let document = model.session();
     let owner = &owners[0];
     {
-        let mut timeline = document.timeline.lock_or_recover();
+        let mut timeline = document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let timeline = timeline.as_mut().unwrap();
         timeline.tracks.push(
             serde_json::from_value(

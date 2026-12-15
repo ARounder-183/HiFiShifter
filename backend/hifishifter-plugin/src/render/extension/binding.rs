@@ -1013,7 +1013,7 @@ impl ExtensionOwner {
             let preferred = stamp
                 .document
                 .region_items
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems)
                 .get(key)
                 .cloned();
             match unique_geometry_for_region(&region, &candidates, preferred.as_deref()) {
@@ -1102,7 +1102,7 @@ impl ExtensionOwner {
             .inventory_guid()
             .to_owned();
         let candidates = {
-            let tracks = stamp.document.ui_tracks_guard();
+            let tracks = stamp.document.ui_tracks_snapshot();
             if !tracks.contains_key(&root_guid) {
                 return None;
             }
@@ -1130,7 +1130,7 @@ impl ExtensionOwner {
             return None;
         }
         let regions = stamp.document.regions.lock_or_recover();
-        let items = stamp.document.region_items.lock_or_recover();
+        let items = stamp.document.region_items_snapshot();
         let mut bound = Vec::with_capacity(stamp.keys.len());
         for key in &stamp.keys {
             let region = regions.get(key)?;
@@ -1167,7 +1167,7 @@ impl ExtensionOwner {
         // 三次短暂取锁，彼此不嵌套（锁序见 document.rs 的层级声明）。
         let wanted = {
             let regions = stamp.document.regions.lock_or_recover();
-            let items = stamp.document.region_items.lock_or_recover();
+            let items = stamp.document.region_items_snapshot();
             let mut wanted = Vec::with_capacity(stamp.keys.len());
             for key in &stamp.keys {
                 let item_id = items.get(key)?.clone();
@@ -1183,7 +1183,7 @@ impl ExtensionOwner {
         };
         let mut bound = Vec::with_capacity(wanted.len());
         {
-            let tracks = stamp.document.ui_tracks_guard();
+            let tracks = stamp.document.ui_tracks_snapshot();
             // 同一份清单里 item GUID 唯一（宿主保证），因此这里建的是"guid → 几何"的
             // 借用表：不克隆整份清单（那是 O(item) 次几何复制，10 Hz × 53 实例下不便宜）。
             let by_id = tracks
@@ -1503,7 +1503,8 @@ impl ExtensionOwner {
         );
         // 【看门狗触发时说一次】降级本身在 `publish_host_audio` 里做；这里只负责让它在
         // 日志里留下一条可追的痕迹 —— 否则"进度条停在 7/52"永远只有界面知道。
-        if reading.status.state == HostAudioState::AwaitingBinding && facts.instances < facts.assigned
+        if reading.status.state == HostAudioState::AwaitingBinding
+            && facts.instances < facts.assigned
         {
             hifishifter_kernel::log_limiter::emit_on_change(
                 log::Level::Warn,
@@ -1588,6 +1589,19 @@ impl ExtensionOwner {
         if let Ok(document) = self.editor_document() {
             document.notify_render_input_changed(RenderDirtyReason::HostResync);
         }
+    }
+
+    /// 登记一次"实例激活后的宿主重同步"（WP-6）。
+    ///
+    /// 只清采样时刻、置文档级待办并登记结构变化 —— 枚举与通知都由结构闸的下一拍
+    /// 合并执行一次。`setActive` 是宿主回调，批量粘贴时逐实例同步枚举就是 O(N²)。
+    pub(crate) fn note_instance_activated(&self) {
+        let Ok(document) = self.editor_document() else {
+            return;
+        };
+        *document.ui_inventory_sampled_at.lock_or_recover() = None;
+        document.note_host_resync_pending();
+        document.note_structure_change(crate::render::document::StructureChange::Inventory);
     }
 
     /// UI 定时器路径：时钟每次跟，几何/清单按 [`ExtensionOwner::enumeration_interval`] 节流。
@@ -1693,7 +1707,7 @@ impl ExtensionOwner {
         // 读一次游标。
         if let Some(host) = self.native_host() {
             if let Ok(document) = self.editor_document() {
-                document.service_undo_journal(&host);
+                document.service_param_history(&host);
             }
         }
     }
@@ -1939,6 +1953,13 @@ impl ExtensionOwner {
         let presentation_before = document.presentation_revision.load(Ordering::Acquire);
         self.refresh_ui_inventory_inner(false);
         document.flush_pending_assembly();
+        // 【WP-6】批量 `setActive` 只登记了重同步请求：这里合并成一次，通知所有实例
+        // 按 HostResync 重新决定是否重排。`refresh_ui_inventory_inner` 已经枚举过清单。
+        if document.take_host_resync_pending() {
+            document.notify_render_input_changed(
+                crate::render::extension::RenderDirtyReason::HostResync,
+            );
+        }
         // 【一条读数回答"这一轮风暴合并了多少、真正重建了几次"】没有它时，
         // "为什么卡" 与 "为什么没更新" 在日志里完全同形 —— 两者都只有一堆
         // 逐实例的生命周期行。
@@ -2066,7 +2087,7 @@ impl ExtensionOwner {
         let known_owner: std::collections::HashMap<String, (String, Option<String>)> = stamp
             .document
             .ui_tracks
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks)
             .iter()
             .map(|(guid, track)| (track.id.clone(), (guid.clone(), track.parent_guid.clone())))
             .collect();
@@ -2178,7 +2199,10 @@ impl ExtensionOwner {
                 // 【锁序】按 `document.rs` 声明的层级取锁：`timeline`(2) 先于
                 // `clip_ids`(4)。此前这里是反的 —— 与 `session.rs::analysis_timeline`
                 // 的正序共存，构成真实的死锁窗口。
-                let timeline = stamp.document.timeline.lock_or_recover();
+                let timeline = stamp
+                    .document
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
                 let ids = stamp.document.clip_ids.lock_or_recover();
 
                 // 这条宿主轨能从 clip 学到的模型身份（见下面的"只学一次"）。
@@ -2221,7 +2245,7 @@ impl ExtensionOwner {
                     let previous = stamp
                         .document
                         .ui_tracks
-                        .lock_or_recover()
+                        .lock_or_recover_ranked(crate::sync::LockRank::UiTracks)
                         .get(&track.guid)
                         .map(|old| old.id.clone());
                     let own_guid = track.guid.clone();
@@ -2343,7 +2367,7 @@ impl ExtensionOwner {
         // 手动 bump）。两个合并入口各写各的字段，谁也不覆盖谁。
         let ara_facts: Vec<(String, bool, bool, bool)> = {
             let regions = stamp.document.regions.lock_or_recover();
-            let items = stamp.document.region_items.lock_or_recover();
+            let items = stamp.document.region_items_snapshot();
             items
                 .iter()
                 .filter_map(|(key, item_id)| {
@@ -2386,7 +2410,7 @@ impl ExtensionOwner {
                 stamp
                     .document
                     .region_items
-                    .lock_or_recover()
+                    .lock_or_recover_ranked(crate::sync::LockRank::RegionItems)
                     .values()
                     .cloned(),
             )
@@ -2414,7 +2438,7 @@ impl ExtensionOwner {
         // （几何、take、名称、facts 任一）才走下面的发布与失效路径。
         if !facts_changed
             && crate::host::reaper::inventory_content_matches(
-                &stamp.document.ui_tracks.lock_or_recover(),
+                &stamp.document.ui_tracks_snapshot(),
                 &tracks,
             )
         {
@@ -2434,7 +2458,10 @@ impl ExtensionOwner {
             .ui_known_tracks
             .lock_or_recover()
             .extend(tracks.values().map(|track| track.id.clone()));
-        *stamp.document.ui_tracks.lock_or_recover() = tracks;
+        *stamp
+            .document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks) = Arc::new(tracks);
         // 【装配输入 B 的代次】装配器用它与 region 表的代次一起判断"这一轮读到的两份
         // 输入，与上一次尝试相比动过吗"。见 `DocumentSession::assembly_consumed`：
         // `unbound` 非空且输入动过 ⇒ 推迟发布、下一个安全点重试（那是"粘贴 / 拖动之后
@@ -2469,7 +2496,7 @@ impl ExtensionOwner {
         // 用户报障时最需要的一行：宿主清单里有多少 item，其中多少被 ARA region 认领。
         // 认领不到的那些只能以无源占位出现（见方案 Task 5.1 / R4）。
         if item_count > 0 {
-            let tracks = stamp.document.ui_tracks.lock_or_recover().len();
+            let tracks = stamp.document.ui_tracks_snapshot().len();
             // 【只在清单**结论**变化时打一行】它此前是每次枚举一条 INFO（现场 111 行），
             // 而稳态下三个数一动不动。清单真的变了才值得看 —— 那正是"粘贴之后没认领上"
             // 需要被看见的时刻。
@@ -2596,7 +2623,7 @@ impl ExtensionOwner {
         // region 消失也必须能删行；region 键在那种宿主上是唯一可用身份。
         let region_facts: Vec<(String, bool, bool, bool)> = {
             let regions = stamp.document.regions.lock_or_recover();
-            let items = stamp.document.region_items.lock_or_recover();
+            let items = stamp.document.region_items_snapshot();
             let mapped = items
                 .iter()
                 .filter_map(|(key, item_id)| {
@@ -2685,7 +2712,9 @@ impl ExtensionOwner {
     /// 宿主工程正在变）。失败时把代次停在旧值会让同一次收口被无限重试，而重试的代价是
     /// 一次完整几何求解。宁可晚一拍，也不要把失败变成自旋 —— 下一次收口会推进代次。
     pub(crate) fn refresh_if_generation_changed(&self) -> bool {
-        let pending = self.pending_generation.load(std::sync::atomic::Ordering::Acquire);
+        let pending = self
+            .pending_generation
+            .load(std::sync::atomic::Ordering::Acquire);
         if pending == 0
             || pending
                 <= self
@@ -2889,7 +2918,11 @@ impl ExtensionOwner {
                     .keys()
                     .copied()
                     .collect();
-                let mut items = stamp.document.region_items.lock_or_recover();
+                let mut items_guard = stamp
+                    .document
+                    .region_items
+                    .lock_or_recover_ranked(crate::sync::LockRank::RegionItems);
+                let items = Arc::make_mut(&mut *items_guard);
                 items.retain(|key, _| live.contains(key));
                 // 【T22：授权记录在这里也有一个写者】此前 `authorized_takes` /
                 // `authorized_sources` 只有一个写者（`remap_and_log`），而它要求

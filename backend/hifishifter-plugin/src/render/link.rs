@@ -6,7 +6,6 @@
 //! the plug-in only exports its own Capture timeline, where both the geometry
 //! and PCM belong to the plug-in.
 use super::extension::ExtensionOwner;
-use crate::sync::MutexExt;
 use hifishifter_host_link::{
     now_ms, AudioState, Capability, EditManifest, LinkManifest, LinkStatus, Producer, Revisions,
     SourceEntry, SourceKind, Workspace,
@@ -201,7 +200,10 @@ impl ExtensionOwner {
         }
         let state = crate::component_state::ComponentState::decode(&self.encode_state()?)?;
         let mut timeline = self.capture().session_timeline().0;
-        let live = session.timeline.lock_or_recover().clone();
+        let live = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone();
         let namespace = session.link_namespace();
         // Projected ids are stable; bind the live, namespaced user data back to
         // the same ids before serialising the workspace manifest.

@@ -1016,7 +1016,16 @@ unsafe extern "C" fn media_track_guid(
 ) -> bool {
     let f = fixture();
     if set {
-        assert_eq!(unsafe { CStr::from_ptr(name) }, c"P_NAME");
+        let key = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
+        // undo 锚点：私有 P_EXT 字符串（`set_undo_anchor` 写的唯一键）。
+        if key == "P_EXT:HiFiShifterUndoAnchor" {
+            let value = unsafe { CStr::from_ptr(buffer) }
+                .to_string_lossy()
+                .into_owned();
+            f.record(format!("undo-anchor:{value}"));
+            return true;
+        }
+        assert_eq!(key, "P_NAME");
         f.record("track-name");
         return true;
     }

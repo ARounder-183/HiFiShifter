@@ -18,7 +18,10 @@ impl EditorSession {
 
     pub(in crate::editor) fn param_block_view_payload(&self, root: &str) -> Result<Value, String> {
         // 【锁序】先取时间线快照并释放，再读文档编辑集；绝不在持时间线锁时取 edits。
-        let timeline = self.timeline.lock_or_recover().clone();
+        let timeline = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone();
         if !timeline.tracks.iter().any(|track| track.id == root) {
             return Err("unknown root parameter line".into());
         }
@@ -26,7 +29,7 @@ impl EditorSession {
         let edits = if let Some(document) = self.document() {
             document
                 .edits
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
                 .param_block_edits
                 .get(native)
                 .cloned()
@@ -104,7 +107,7 @@ impl EditorSession {
         let tracks = match self.document() {
             Some(document) => document
                 .ui_tracks
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks)
                 .values()
                 .map(|track| (track.id.clone(), track.clone()))
                 .collect(),
@@ -130,7 +133,9 @@ impl EditorSession {
             return;
         };
         {
-            let mut timeline = self.timeline.lock_or_recover();
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             self.install_document_params(&mut timeline, view.params.as_ref());
         }
         // 【票据必须一起前进】这份视图就是"编辑器此刻读到的"那一份；不同步
@@ -159,7 +164,9 @@ impl EditorSession {
     pub(super) fn publish_timeline_derived(&self) {
         let (clip_count, mut fingerprint) = {
             use std::hash::{Hash, Hasher};
-            let timeline = self.timeline.lock_or_recover();
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let mut audio = std::collections::hash_map::DefaultHasher::new();
             // 【为什么用渲染指纹而不是 GUI 指纹】这一份指纹的唯一读者是"要不要重渲染"，
             // 而渲染输入是曲线本身，不含分析键。键的 presence 位与键字符串此前都进了
@@ -228,7 +235,9 @@ impl EditorSession {
         // 这一轮淡变发布的读数（在时间线作用域里算，出了作用域再写日志）。
         let mut fade_readout: Option<FadeReadout> = None;
         {
-            let mut timeline = self.timeline.lock_or_recover();
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             self.retain_display_waveforms(&mut timeline, false);
             document.present_host_inventory(&mut timeline, &self.namespace);
             document.present_private_groups(&mut timeline, &self.namespace);
@@ -296,8 +305,12 @@ impl EditorSession {
         // 用户看到的就是"切屏回来参数线回退"。
         // 清单与完整加载都会重建 Takes，必须用同一个恢复入口。
         {
-            let edits = document.edits.lock_or_recover();
-            let mut timeline = self.timeline.lock_or_recover();
+            let edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             self.restore_plugin_clip_state(&edits, &mut timeline);
         }
         let mut adopted = !adopt_view;
@@ -326,7 +339,9 @@ impl EditorSession {
                     // 报的"参数线不跟随"）；而"分割"因为推进了 edit/scope、走了
                     // 整份重载，看起来又是对的 —— 两条路径在这里分叉。
                     let roots = {
-                        let mut timeline = self.timeline.lock_or_recover();
+                        let mut timeline = self
+                            .timeline
+                            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
                         // 视图里的参数**就是**这一轮的完整显示（基线 + 编辑），
                         // 因此整份装上即可 —— 但必须映射 id 空间（见 `install_document_params`）。
                         self.install_document_params(&mut timeline, view.params.as_ref());
@@ -416,7 +431,7 @@ impl EditorSession {
             facts
         };
         let complete = document.inventory_is_complete();
-        let tracks = document.ui_tracks.lock_or_recover();
+        let tracks = document.ui_tracks_snapshot();
         let mut cache = self.display_waveforms.lock_or_recover();
         let actual = tracks
             .values()

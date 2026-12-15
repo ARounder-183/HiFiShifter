@@ -6,7 +6,7 @@ use crate::render::{
     document::DocumentSession,
     extension::{ExtensionOwner, RenderDirtyReason},
 };
-use crate::sync::{DOCUMENT_TRANSACTION, MutexExt};
+use crate::sync::{MutexExt, DOCUMENT_TRANSACTION};
 use hifishifter_kernel::state::Clip;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -43,7 +43,9 @@ impl EditorSession {
         if ids.is_empty() || ids.len() > 512 {
             return Err("split batch must contain 1..512 clips".into());
         }
-        let timeline = self.timeline.lock_or_recover();
+        let timeline = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let mut seen = std::collections::HashSet::new();
         let mut clips = Vec::new();
         for id in ids {
@@ -162,8 +164,12 @@ pub(crate) fn execute(
         // 这里只需要推进一次 revision，让"编辑代次"表达"用户确实做了一次操作"
         // （撤销点、自动渲染的重算都由它驱动）。
         {
-            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
-            let mut edits = document.edits.lock_or_recover();
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             edits.revision = edits
                 .revision
                 .checked_add(1)
@@ -240,7 +246,11 @@ mod tests {
         let (_model, owner, _id) = crate::editor::session::tests::fixture();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let mid = clip.start_sec + clip.length_sec / 2.;
         assert!(editor
             .plan_host_split("split_clip", &json!({"clipId":clip.id,"splitSec":mid}))
@@ -256,7 +266,14 @@ mod tests {
                 &json!({"clipIds":[clip.id,clip.id],"splitSec":mid})
             )
             .is_err());
-        assert_eq!(editor.timeline.lock_or_recover().clips.len(), 1);
+        assert_eq!(
+            editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clips
+                .len(),
+            1
+        );
         editor.close();
     }
     /// 真正经过raw SplitMediaItem绑定取得新GUID；源起点按倍率推进，不改私有timeline冒充回流。
@@ -277,7 +294,11 @@ mod tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_split(
                 "split_clip",
@@ -298,7 +319,11 @@ mod tests {
             1
         );
         assert_eq!(
-            editor.timeline.lock_or_recover().clips.len(),
+            editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clips
+                .len(),
             1,
             "fixture未模拟ARA创建，不能假装已看见两段"
         );

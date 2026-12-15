@@ -35,7 +35,11 @@ pub struct StretchKey {
 /// 【为什么不是 delta】试听帧最终按 clip 索引存**绝对可听增益**，0 / 负 take
 /// 都能被直接表达；delta 在 0 与反相处没有定义。
 #[derive(Debug, Clone, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum GainPreviewTarget {
     Clip {
         clip_id: String,
@@ -207,7 +211,12 @@ mod tests {
         }))
         .expect("camelCase clip target must deserialize");
         match clip {
-            GainPreviewTarget::Clip { clip_id, item_gain, take_gain, .. } => {
+            GainPreviewTarget::Clip {
+                clip_id,
+                item_gain,
+                take_gain,
+                ..
+            } => {
                 assert_eq!(clip_id, "c1");
                 assert_eq!(item_gain, Some(0.5));
                 assert_eq!(take_gain, Some(0.25));

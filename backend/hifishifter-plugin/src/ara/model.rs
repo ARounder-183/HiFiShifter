@@ -164,6 +164,13 @@ pub struct ModelHandle {
     source_reads: HashMap<usize, crate::render::source_reads::SourceRead>,
     retired_source_reads: Vec<(usize, crate::render::source_reads::SourceRead)>,
     head_tail: Option<Arc<ara2_bridge::plugin::RealtimeHeadTailAdapter>>,
+    /// head/tail 快照有未发布的 region 增删（WP-6）。
+    ///
+    /// 【为什么不在 region 回调里直接装】`publish_head_tail` 要遍历整张 region 表并
+    /// 分配一份新快照；批量粘贴 54 个 item 就是 54 次 `create_playback_region`，
+    /// 在宿主回调里逐个重建是 O(N²)。这里只置位，由收口（`endEditing` / `notifyModelUpdates`
+    /// 的 flush）合并成一次安装。
+    pending_head_tail: bool,
     /// 正在累积的 ARA 文档。
     document: AraDocument,
     /// 映射好的时间线（`end_editing` 之后可用）。
@@ -368,6 +375,7 @@ impl Default for ModelHandle {
                     })
                 })
             },
+            pending_head_tail: false,
             document: AraDocument::default(),
             timeline: None,
             generation: None,
@@ -414,6 +422,18 @@ impl ModelHandle {
             .map(|(_, key)| ara2_bridge::core::HeadTailEntry::new(*key, 0., 0.))
             .collect::<Result<Vec<_>, _>>()?;
         head_tail.install(entries)
+    }
+
+    /// 把挂起的 head/tail 快照合并成一次安装（WP-6）。
+    fn flush_pending_head_tail(&mut self) -> bool {
+        if !self.pending_head_tail {
+            return false;
+        }
+        self.pending_head_tail = false;
+        if let Err(error) = self.publish_head_tail() {
+            log::error!("head/tail snapshot failed: {error}");
+        }
+        true
     }
     /// 借出本模型的文档生命周期，供工厂身份通知及 renderer 绑定使用。
     pub fn session(&self) -> Arc<DocumentSession> {
@@ -485,7 +505,7 @@ impl ModelHandle {
 
     /// 当前帧的活 region 几何快照（"分割后子段借父段媒体"的输入）。
     fn region_frames(&self) -> Vec<RegionFrame> {
-        let items = self.session.region_items.lock_or_recover();
+        let items = self.session.region_items_snapshot();
         self.document
             .playback_regions
             .iter()
@@ -728,7 +748,7 @@ impl ModelHandle {
     /// 【为什么排序】宿主交付同一份模型的顺序不保证一致；排序后"同一份模型"才有
     /// 同一个指纹，否则去重会因顺序抖动而失效。
     fn remap_fingerprint(&self) -> Vec<RemapInput> {
-        let items = self.session.region_items.lock_or_recover();
+        let items = self.session.region_items_snapshot();
         let mut rows = self
             .document
             .playback_regions
@@ -782,6 +802,8 @@ impl ModelHandle {
     /// 现在执行一次收口，并清空合并状态。
     fn publish_remap_now(&mut self, now: std::time::Instant) {
         self.remap_and_log();
+        // region 增删的 head/tail 快照在收口时一次性安装，不在每个宿主回调里重建。
+        self.flush_pending_head_tail();
         self.last_remap_at = Some(now);
         self.deferred_remap = false;
         self.deferred_since = None;
@@ -908,12 +930,15 @@ impl ModelHandle {
             self.session
                 .forced_model_flush
                 .store(true, std::sync::atomic::Ordering::Release);
+            static REMAP_RETRIES: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let total = REMAP_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             hifishifter_kernel::log_limiter::emit_limited_key(
                 log::Level::Warn,
                 "lock.skipped.remap",
                 format_args!(
                     "[lock] skipped document.transaction for the model remap on the host thread; \
-                     a retry is scheduled in {} ms",
+                     a retry is scheduled in {} ms (total={total})",
                     MODEL_REMAP_DEADLINE.as_millis()
                 ),
             );
@@ -1025,7 +1050,7 @@ impl ModelHandle {
                 // 宿主轨道才播种插件默认值，保证开箱即用。
                 //
                 // 【锁序】此处持有 `transaction`（见上方），而文档声明的顺序是
-                // `transaction → timeline → edits → host facts`，先取 `edits` 合法。
+                // `transaction → edits → timeline → host facts`，先取 `edits` 合法。
                 // 【默认合成开关与 clip 身份都不在这里写了】
                 //
                 // 轨道默认值（`compose_enabled` / 分析算法）随装配一起播种 —— 见
@@ -1105,7 +1130,7 @@ impl ModelHandle {
                 let timeline = self
                     .session
                     .timeline
-                    .lock_or_recover()
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
                     .clone()
                     .unwrap_or_default();
                 // 记下"授权这一刻"的 active take GUID。
@@ -1117,9 +1142,9 @@ impl ModelHandle {
                 // take 时这条记录保持旧值，于是新 take 不会被挂上旧采样 —— 直到 ARA 模型
                 // 重新认领（那时 region 的 source 也换了，这里跟着更新）。
                 {
-                    let items = self.session.region_items.lock_or_recover().clone();
+                    let items = self.session.region_items_snapshot();
                     let take_by_item = {
-                        let tracks = self.session.ui_tracks.lock_or_recover();
+                        let tracks = self.session.ui_tracks_snapshot();
                         tracks
                             .values()
                             .flat_map(|track| &track.items)
@@ -1132,7 +1157,7 @@ impl ModelHandle {
                     // 文件路径是"换成同一文件的另一个 take"时的回退身份（见
                     // `DocumentSession::authorized_sources`）。
                     let source_by_item = {
-                        let tracks = self.session.ui_tracks.lock_or_recover();
+                        let tracks = self.session.ui_tracks_snapshot();
                         tracks
                             .values()
                             .flat_map(|track| &track.items)
@@ -1193,7 +1218,10 @@ impl ModelHandle {
                     }
                 }
                 {
-                    let mut edits = self.session.edits.lock_or_recover();
+                    let mut edits = self
+                        .session
+                        .edits
+                        .lock_or_recover_ranked(crate::sync::LockRank::Edits);
                     if !edits.needs_rebind {
                         // 【唯一几何事务入口】锁定状态只在事务开始时读一次；关闭时
                         // 这里只更新几何日志，权威哈希不变。分割/裁剪不产生 Move，
@@ -1227,7 +1255,12 @@ impl ModelHandle {
                 // 里读这张表；曲线不再需要它（见 `register_split_media` 的说明）。
                 self.register_split_media();
                 stage.lap("geometry");
-                if let Err(error) = self.session.edits.lock_or_recover().reconcile(&bindings) {
+                if let Err(error) = self
+                    .session
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .reconcile(&bindings)
+                {
                     log::error!("[ara] edit identity unresolved: {error}");
                 }
                 log::info!("{}", crate::ara::summary_line(&document, &timeline));
@@ -1437,11 +1470,14 @@ impl ModelHandle {
             .map(|(_, key)| *key)
             .collect();
         let bound = {
-            let items = self.session.region_items.lock_or_recover();
+            let items = self.session.region_items_snapshot();
             live.iter().filter(|key| items.contains_key(key)).count()
         };
         let (authorities, derived, unbound) = {
-            let edits = self.session.edits.lock_or_recover();
+            let edits = self
+                .session
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             (
                 edits.authority.roots.len(),
                 edits.authority.run_count(),
@@ -1480,7 +1516,11 @@ impl ModelHandle {
         // `transaction` 锁。`remap_and_log` 的调用点持着同一把锁（它在
         // `drop(transaction)` 之后调用本函数，因此这里也是**无锁**状态）——
         // 直接读三个计数既等价又不引入"锁序里有隐藏依赖"的风险。
-        let edits_revision = self.session.edits.lock_or_recover().revision;
+        let edits_revision = self
+            .session
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .revision;
         let model_revision = self.session.revision.load(Ordering::Acquire);
         let scope_revision = self.session.scope_revision.load(Ordering::Acquire);
         let ready = self.session.model_settled.load(Ordering::Acquire);
@@ -1644,6 +1684,8 @@ impl DocumentLifecycle for ModelHandle {
     fn flush_pending_model_updates(&mut self) -> bool {
         let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::AraModel);
         self.service_model_thread();
+        // 即使模型不脏，region 增删留下的 head/tail 快照也必须在宿主下一次查询前装好。
+        self.flush_pending_head_tail();
         let now = std::time::Instant::now();
         let deferred_due = self.deferred_remap && self.remap_deadline.is_none_or(|at| now >= at);
         if !self.model_dirty && !deferred_due {
@@ -2487,22 +2529,55 @@ impl ModelHandle {
         } else {
             self.source_reads.remove(&index);
         }
-        let current = self
+        let cached = self
             .session
             .edit_sources
             .lock_or_recover()
             .get(&id)
-            .is_some_and(|pcm| {
-                pcm.version == version
-                    && pcm.planes.len() == source.channel_count.max(1) as usize
-                    && pcm.sample_rate == source.sample_rate as u32
-                    && pcm.planes.first().map(Vec::len) == usize::try_from(source.sample_count).ok()
-            });
-        if current
-            && self.session.source_states.lock_or_recover().get(&id)
+            .cloned();
+        let current = cached.as_ref().is_some_and(|pcm| {
+            pcm.version == version
+                && pcm.planes.len() == source.channel_count.max(1) as usize
+                && pcm.sample_rate == source.sample_rate as u32
+                && pcm.planes.first().map(Vec::len) == usize::try_from(source.sample_count).ok()
+        });
+        if current {
+            if self.session.source_states.lock_or_recover().get(&id)
                 == Some(&crate::render::document::SourceState::Published)
-        {
-            return;
+            {
+                return;
+            }
+            // 【T7/WP-6：缓存 PCM 直接重新准入，不重读】宿主在每次批量编辑/撤销里
+            // 反复 enable → disable 样本访问；disable 只撤渲染权威，编辑侧副本一直
+            // 留着。重新 enable 时若这份副本仍与当前内容代次/几何一致，直接把它
+            // 放回渲染权威并置 Published —— 此前这里因为 state 是 Revoked 而走
+            // `SourceRead::start`，整份 14.6 M 采样重读 2–3 秒后又在
+            // `publish_source_read_result` 里被判定同代而丢弃。
+            if let Some(pcm) = cached {
+                self.session
+                    .sources
+                    .lock_or_recover()
+                    .insert(id.clone(), pcm);
+                self.session
+                    .source_states
+                    .lock_or_recover()
+                    .insert(id.clone(), crate::render::document::SourceState::Published);
+                self.session.source_failures.lock_or_recover().remove(&id);
+                log::info!(
+                    "[ara] source {id} re-admitted the cached PCM after re-access (no read)"
+                );
+                self.session.note_presentation_changed();
+                self.publish_readiness();
+                if self.session.model_settled.load(Ordering::Acquire) {
+                    self.session.notify_render_input_changed(
+                        crate::render::extension::RenderDirtyReason::SourcePublished,
+                    );
+                }
+                if !self.editing {
+                    self.session.prepare_renderers();
+                }
+                return;
+            }
         }
         if let Ok(frames) = usize::try_from(source.sample_count) {
             if frames
@@ -2638,7 +2713,11 @@ impl ModelHandle {
             .filter(|state| **state == crate::render::document::SourceState::Failed)
             .count();
         drop(states);
-        let model_published = self.session.timeline.lock_or_recover().is_some();
+        let model_published = self
+            .session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .is_some();
         // 【判据收敛到一处】判定在 `InputVerdict::decide`（纯函数、带单测）。
         // `authorized` 仍然照常上报，但**不再单独决定** verdict —— 否则"宿主不授权
         // ARA 样本"会把整个编辑器永久钉在 `awaiting_samples`，而渲染侧其实正拿着
@@ -2977,7 +3056,8 @@ impl PlaybackRegions for ModelHandle {
                 has_content_based_fade_at_tail,
             },
         )?;
-        self.publish_head_tail()?;
+        // 【WP-6：O(N) 不留在宿主回调里】只登记，收口时合并成一次安装。
+        self.pending_head_tail = true;
         if let Some(sequence) = properties.region_sequence() {
             self.session
                 .sequence_regions
@@ -3143,7 +3223,13 @@ impl PlaybackRegions for ModelHandle {
             // 销毁是"这个 key 再也不会被用到"的唯一时刻（槽位还会被 `destroyed_regions`
             // 复用，见 `allocate_region_slot`）。此前它们只在**文档销毁**时清 —— 长会话里
             // 每次分割/移动/粘贴都会留下永不释放的条目，是真正的无界增长。
-            self.session.region_items.lock_or_recover().remove(&key);
+            Arc::make_mut(
+                &mut *self
+                    .session
+                    .region_items
+                    .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+            )
+            .remove(&key);
             self.session.authorized_takes.lock_or_recover().remove(&key);
             self.session
                 .authorized_sources
@@ -3164,9 +3250,7 @@ impl PlaybackRegions for ModelHandle {
             lineage.retain(|_, parent| *parent != clip_id);
         }
         self.destroyed_regions.insert(state);
-        if let Err(error) = self.publish_head_tail() {
-            log::error!("head/tail snapshot failed: {error}");
-        }
+        self.pending_head_tail = true;
         log::debug!("[ara] playback_region destroyed #{}", state);
         // 立刻同步派生表：上面的逐键清理只动了这一个 key，而 `regions` 表里它还留着。
         // 只移除这一个槽位（见 `sync_session_derived_slot`）。
@@ -3246,7 +3330,9 @@ mod tests {
             },
         );
         {
-            let mut edits = document.edits.lock_or_recover();
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             edits.authority.frame_period_ms = 100.;
             // clip 是 [0, 0.5)，也就是 5 格 × 100 ms。这里**只能画 5 帧**：
             // 第 6 帧（0.5 s）是窗口终点那一格，属于下一段素材。写进去会让它跟着
@@ -3264,7 +3350,11 @@ mod tests {
                 .unwrap();
             edits.revision = edits.revision.saturating_add(1);
         }
-        assert!(!document.edits.lock_or_recover().authority.is_pristine());
+        assert!(!document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .authority
+            .is_pristine());
         // 生产路径在绑定/收口时已经用初始几何建立日志；这里是直接写权威的测试夹具，
         // 必须先完成一次 observe，后面的 Move/Stretch 才有“旧窗口”可比较。
         document.reconcile_parameter_geometry().unwrap();
@@ -3657,7 +3747,7 @@ mod tests {
         model
             .session
             .edits
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
             .authority
             .write_range(
                 "ara-track-0",
@@ -3669,7 +3759,11 @@ mod tests {
             )
             .expect("seed the authority");
         // 模拟一次"恢复身份对不上"：`reconcile` 失败 ⇒ 标记留在 true。
-        model.session.edits.lock_or_recover().needs_rebind = true;
+        model
+            .session
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .needs_rebind = true;
 
         // 宿主做了一次真实编辑（几何变了）⇒ 收口必须跑，指纹必须推进。
         let mut state = 0_usize;
@@ -3697,7 +3791,7 @@ mod tests {
         let start = model
             .session
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .as_ref()
             .and_then(|timeline| timeline.clips.first().map(|clip| clip.start_sec))
             .expect("发布时间线必须带 clip");
@@ -3706,7 +3800,10 @@ mod tests {
             "宿主的新几何必须已经发布（否则本用例测的就不是\"投影被跳过\"）：{start}"
         );
         // 3) 投影没跑：权威仍在，但 `params` 里没有被投影出来的新曲线。
-        let edits = model.session.edits.lock_or_recover();
+        let edits = model
+            .session
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         assert!(
             !edits.authority.is_pristine(),
             "权威本身必须保留（跳过投影不等于丢掉曲线）"
@@ -4050,20 +4147,29 @@ mod tests {
         client.tracks.remove(0);
         let mut view = host.clone();
         view.tracks.remove(0);
-        *model.session.edits.lock_or_recover() = crate::state_channel::EditState::default()
-            .merge(&view, &client, 0)
-            .unwrap();
+        *model
+            .session
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits) =
+            crate::state_channel::EditState::default()
+                .merge(&view, &client, 0)
+                .unwrap();
         // 同live图中删A区间，但B的会话slot不压缩。
         model.destroyed_regions.insert(0);
         model.remap_and_log();
-        let bytes = model.session.edits.lock_or_recover().encode().unwrap();
+        let bytes = model
+            .session
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .encode()
+            .unwrap();
         for order in [vec!["B"], vec!["B", "A"]] {
             let mut reopened = ModelHandle::new();
             reopened.document = identity_document(&order);
             reopened
                 .session
                 .edits
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
                 .restore(&bytes)
                 .unwrap();
             reopened.remap_and_log();
@@ -4071,7 +4177,7 @@ mod tests {
             reopened
                 .session
                 .edits
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
                 .apply(&mut timeline);
             assert_eq!(timeline.tracks[0].name, "B");
             assert_eq!(
@@ -4322,6 +4428,106 @@ mod tests {
                 .lock_or_recover()
                 .contains_key(&id),
             "重新激活必须重读 PCM，而不是停在无源状态"
+        );
+    }
+
+    /// **重新授权访问不得重读同一份缓存 PCM**（WP-6）。
+    ///
+    /// 宿主每次批量编辑/撤销都会 enable → disable 抖动；disable 只撤渲染权威、保留
+    /// 编辑侧副本。重新 enable 时必须把这份 Arc 直接放回渲染权威并置 Published，
+    /// 不再走 `SourceRead::start` 整份重读后再被同代判定丢弃。
+    #[test]
+    fn a_re_access_re_admits_the_cached_pcm_without_reading_again() {
+        use crate::render::document::SourceState;
+        use ara2_bridge::plugin::{HostAudioSourceRef, HostClients};
+        let mut model = ModelHandle::new();
+        model.document = identity_document(&["B"]);
+        model.document.audio_sources[0].sample_count = 4;
+        let mut fixture = crate::test_host::HostFixture::new(vec![vec![0.1, 0.2, 0.3, 0.4]]);
+        let host = fixture.instance();
+        // SAFETY: fixture 与不透明源身份保留到所有 scope 被释放。
+        let clients = unsafe { HostClients::from_raw(&host, ApiGeneration::V2Final) }.unwrap();
+        let mut identity = 0_u8;
+        let source = unsafe { HostAudioSourceRef::from_raw((&raw mut identity).cast()) }.unwrap();
+        let mut slot = 0;
+        let id = model.document.audio_sources[0].persistent_id.clone();
+        clients
+            .with_audio_source_management(source, |scope| {
+                AudioSources::enable_audio_source_samples_access(
+                    &mut model, &mut slot, true, &scope,
+                )
+            })
+            .unwrap();
+        let readers_after_first = fixture.created.load(Ordering::Acquire);
+        let cached = model.session.edit_sources.lock_or_recover()[&id].clone();
+        for cycle in 0..5 {
+            clients
+                .with_audio_source_management(source, |scope| {
+                    AudioSources::enable_audio_source_samples_access(
+                        &mut model, &mut slot, false, &scope,
+                    )
+                })
+                .unwrap();
+            assert!(model.session.sources.lock_or_recover().is_empty());
+            assert_eq!(
+                model.session.source_states.lock_or_recover().get(&id),
+                Some(&SourceState::Revoked),
+                "cycle {cycle}: disable revokes the render authority"
+            );
+            clients
+                .with_audio_source_management(source, |scope| {
+                    AudioSources::enable_audio_source_samples_access(
+                        &mut model, &mut slot, true, &scope,
+                    )
+                })
+                .unwrap();
+            assert_eq!(
+                fixture.created.load(Ordering::Acquire),
+                readers_after_first,
+                "cycle {cycle}: re-access must not create another reader"
+            );
+            let readmitted = model.session.sources.lock_or_recover()[&id].clone();
+            assert!(
+                Arc::ptr_eq(&cached, &readmitted),
+                "cycle {cycle}: must re-admit the cached PCM Arc"
+            );
+            assert_eq!(
+                model.session.source_states.lock_or_recover().get(&id),
+                Some(&SourceState::Published),
+                "cycle {cycle}: re-admitted PCM is Published again"
+            );
+        }
+    }
+
+    /// head/tail 快照不在 region 回调里逐个重建，而是在收口时合并安装（WP-6）。
+    #[test]
+    fn head_tail_snapshot_is_installed_once_at_the_settle_point() {
+        let mut model = ModelHandle::new();
+        let key = 0x51_u64;
+        model.region_keys.push(key);
+        let adapter = model.head_tail.clone().unwrap();
+        assert_eq!(adapter.retained_snapshot_count(), 1);
+        PlaybackRegions::destroy_playback_region(&mut model, 0);
+        assert!(
+            model.pending_head_tail,
+            "destroy must only mark the snapshot dirty"
+        );
+        assert_eq!(
+            adapter.retained_snapshot_count(),
+            1,
+            "the region callback must not rebuild the snapshot"
+        );
+        assert!(model.flush_pending_head_tail());
+        assert!(!model.pending_head_tail);
+        assert_eq!(
+            adapter.query(key),
+            None,
+            "the destroyed region is removed from the snapshot"
+        );
+        assert_eq!(
+            adapter.retained_snapshot_count(),
+            1,
+            "the settle point installs exactly one snapshot"
         );
     }
 

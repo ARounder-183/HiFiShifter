@@ -31,7 +31,9 @@ fn bind_take_host(
 
 /// 把夹具的片段改成一个可分辨的时间窗（0 s 起、40 ms 长），返回 (clip, root)。
 fn eight_frame_clip(editor: &EditorSession) -> (String, String) {
-    let mut timeline = editor.timeline.lock_or_recover();
+    let mut timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     let clip_id = timeline.clips[0].id.clone();
     let track_id = timeline.clips[0].track_id.clone();
     let clip = timeline
@@ -55,7 +57,9 @@ fn eight_frame_clip(editor: &EditorSession) -> (String, String) {
 /// 【每轮都要重新喂】权威写入结束时会 `install_document_params`，按文档视图**整条**
 /// 替换该根轨道的参数 entry —— 夹具的 view 里没有原线，注入的那段会被覆盖掉。
 fn feed_original_pitch(editor: &EditorSession, root: &str, semitones: f32) {
-    let mut timeline = editor.timeline.lock_or_recover();
+    let mut timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     let frames = (timeline.project_sec.max(0.0) * 1000.0 / timeline.frame_period_ms().max(0.1))
         .ceil() as usize;
     let params = timeline.params_by_root_track.get_mut(root).unwrap();

@@ -359,7 +359,12 @@ impl ExtensionOwner {
                 // 【为什么还要看 clips 是否为空】版本闸之前还有一道“空时间线直接
                 // 返回”的门（那份输入不会推进 `capture_prepared`）；不把这一支算进
                 // 来，空时间线的会话会在这里永远“不空转”。
-                if session.timeline.lock_or_recover().clips.is_empty() {
+                if session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                    .clips
+                    .is_empty()
+                {
                     return true;
                 }
                 (session.timeline_revision(), true)
@@ -1037,7 +1042,6 @@ impl ExtensionOwner {
         // music 冻结这类**形状**，选了 High 的人一定会看到。
         log::debug!("{line}");
     }
-
 
     /// 把**音频线程**记下的 pass 读数汇总成一行（非实时线程）。
     ///

@@ -1,7 +1,7 @@
 //! 工程编辑权限是同一活ARA文档renderer区域并集，音频输出仍按各renderer原分配隔离。
 use crate::render::document::{DocumentSession, ImportClaims};
 use crate::render::ownership::region_owners;
-use crate::sync::{DOCUMENT_TRANSACTION, MutexExt};
+use crate::sync::{MutexExt, DOCUMENT_TRANSACTION};
 use hifishifter_kernel::state::TimelineState;
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
@@ -653,7 +653,7 @@ impl DocumentSession {
         &self,
         namespace: &str,
     ) -> std::collections::BTreeMap<String, String> {
-        self.ui_tracks_guard()
+        self.ui_tracks_snapshot()
             .values()
             .map(|track| (track.guid.clone(), format!("{namespace}{}", track.id)))
             .collect()
@@ -662,7 +662,9 @@ impl DocumentSession {
     pub(crate) fn present_private_groups(&self, timeline: &mut TimelineState, namespace: &str) {
         // 锁序固定为 edits → host_owned（见 `host_folder_children` 的说明）：
         // `project_private_group_view` 等路径在持 edits 时读 host_owned，反向获取会死锁。
-        let edits = self.edits.lock_or_recover();
+        let edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         let host_owned = self.host_folder_children.lock_or_recover().clone();
         edits
             .groups
@@ -670,7 +672,7 @@ impl DocumentSession {
     }
     /// 显示参数根可包含无播放区域的空父轨；不创建任何clip或未经授权的源。
     fn add_group_view_tracks(&self, timeline: &mut TimelineState) {
-        for host in self.ui_tracks_guard().values() {
+        for host in self.ui_tracks_snapshot().values() {
             if !timeline.tracks.iter().any(|track| track.id == host.id) {
                 // 【为什么不用 unwrap】这条路径跑在**宿主 UI 线程**的清单刷新里，一次
                 // panic 会带走整个 DAW 会话（与同文件 `present_host_inventory` 的注释
@@ -721,10 +723,14 @@ impl DocumentSession {
         selected: Option<String>,
         groups: Option<&super::private_groups::TrackGroups>,
     ) -> Result<(TimelineState, TimelineState), String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         let mut flat = self.workspace_timeline_locked()?;
         flat.selected_clip_id = selected;
-        let edits = self.edits.lock_or_recover();
+        let edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         // 锁序 edits → host_owned（见 `present_private_groups` 的说明）。
         let host_owned = self.host_folder_children.lock_or_recover().clone();
         edits.apply(&mut flat);
@@ -793,7 +799,7 @@ impl DocumentSession {
         // 映射侧作为回退/补充：它同时覆盖 ARA-only 宿主（没有 item 清单、没有 spans）。
         {
             let regions = self.regions.lock_or_recover();
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             for (key, item) in items.iter() {
                 let Some(region) = regions.get(key) else {
                     continue;
@@ -839,18 +845,21 @@ impl DocumentSession {
         // 的一支，而不是错误。用仓库的 `try_lock_or_recover` 而不是裸 `try_lock`：
         // 毒化过的锁也要能读到（见 `hifishifter_plugin_core::sync` 的模块文档）。
         let assembled: std::collections::HashMap<String, hifishifter_kernel::state::Clip> =
-            crate::sync::try_lock_or_recover(&self.timeline)
-                .and_then(|slot| {
-                    slot.as_ref().map(|timeline| {
-                        timeline
-                            .clips
-                            .iter()
-                            .filter(|clip| clip.id.starts_with("ara-item-"))
-                            .map(|clip| (clip.id.clone(), clip.clone()))
-                            .collect::<std::collections::HashMap<_, _>>()
-                    })
+            crate::sync::try_lock_or_recover_ranked(
+                &self.timeline,
+                crate::sync::LockRank::Timeline,
+            )
+            .and_then(|slot| {
+                slot.as_ref().map(|timeline| {
+                    timeline
+                        .clips
+                        .iter()
+                        .filter(|clip| clip.id.starts_with("ara-item-"))
+                        .map(|clip| (clip.id.clone(), clip.clone()))
+                        .collect::<std::collections::HashMap<_, _>>()
                 })
-                .unwrap_or_default();
+            })
+            .unwrap_or_default();
         // 【媒体总时长索引整段删除】它此前只为"占位 clip 的源窗口解算"服务，而那段
         // 解算已经搬进 `hifishifter_kernel::editor::assembly::clip_for_item`（装配器
         // 在装配前会按 region 侧补齐每个 item 的媒体总时长，见
@@ -859,12 +868,16 @@ impl DocumentSession {
         // 都必须用 `try_lock` 或干脆不取。
         // 委托 fade 的样式（宿主把边界包络交给 HFS 渲染时，shape/dir 由插件状态决定）。
         // 一次取出，避免在 track/item 双层循环里反复取锁。
-        let delegated_fades = self.edits.lock_or_recover().fades.clone();
+        let delegated_fades = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .fades
+            .clone();
         // 哪些 item 的边界包络被委托给 HFS（按 item GUID 收集，判据与
         // `project_ui_fades_locked` 相同）。
         let delegated_items: std::collections::BTreeSet<String> = {
             let regions = self.regions.lock_or_recover();
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             items
                 .iter()
                 .filter(|(key, _)| {
@@ -881,7 +894,7 @@ impl DocumentSession {
         // 一个 item 只有一个 active take，多个 region 认领同一 item 时记录的都是同一个
         // GUID，所以这里按 item 取一个即可（见 `DocumentSession::authorized_takes`）。
         let authorized_takes: std::collections::HashMap<String, String> = {
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             let takes = self.authorized_takes.lock_or_recover();
             items
                 .iter()
@@ -891,7 +904,7 @@ impl DocumentSession {
         // item GUID → 授权那一刻 active take 的源文件路径（回退身份，见
         // `DocumentSession::authorized_sources`）。只在 take GUID 对不上时使用。
         let authorized_sources: std::collections::HashMap<String, String> = {
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             let sources = self.authorized_sources.lock_or_recover();
             items
                 .iter()
@@ -967,7 +980,7 @@ impl DocumentSession {
             let ids = self.clip_ids.lock_or_recover();
             (PresentedIds::build(&prefix, &ids), ids.clone())
         };
-        let tracks = self.ui_tracks_guard();
+        let tracks = self.ui_tracks_snapshot();
         if tracks.is_empty() {
             // 【为什么在这里整体返回，而不是只跳过两条 retain】`present` / `owned` 两个集合
             // 都由**这份**宿主清单派生，所以清单一空，下面两条 `retain` 的条件就都恒不成立
@@ -1141,7 +1154,7 @@ impl DocumentSession {
         // 那条模型轨"的宿主轨先占位，第二遍才给其余轨道挑落点。两次现算会读到两份
         // 不同的 `region_items` 快照，于是"占位"与"落地"可能指向不同答案。
         let resolved_by_host: std::collections::HashMap<String, Option<String>> = {
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             tracks
                 .values()
                 .map(|host| {
@@ -1608,19 +1621,17 @@ impl DocumentSession {
         // 这是"用户现在能看见它了"的第一个时刻。待定导入如果只在 ARA 发布时对账，
         // 那么"宿主建了 item、但还没建 region"这一段就永远没有转正的观测点。
         //
-        // 【为什么必须就地组快照、并且显式放锁】对账要问"这条 item 在不在清单里"，
-        // 而答案正是上面这份 `tracks`。把 guard 带进对账 ⇒ 同一个线程第二次取
-        // `ui_tracks` ⇒ `std::sync::Mutex` 自锁 ⇒ 宿主整机未响应（导入成功之后必现）。
-        // 于是这里先把清单折成一份**数据**，放掉 guard，再交给对账器。
+        // 【快照值，不是 guard】对账要问"这条 item 在不在清单里"，而答案正是上面这份
+        // `tracks`。现在 `tracks` 是 Arc 快照、`region_items` 也走 snapshot，
+        // 对账再读两张表时不会（也不可能）重入同一把锁。
         let claims = ImportClaims {
             present_items: tracks
                 .values()
                 .flat_map(|track| track.items.iter().map(|item| item.geometry.item_id.clone()))
                 .collect(),
             clip_ids,
-            region_items: self.region_items.lock_or_recover().clone(),
+            region_items: (*self.region_items_snapshot()).clone(),
         };
-        drop(tracks);
         self.publish_pending_imports(&claims);
     }
     /// 组件保存/恢复仅操作其实际assigned clips的item GUID，防止另一个轨道的形状串入。
@@ -1646,7 +1657,9 @@ impl DocumentSession {
     }
     /// 创建item返回的GUID只用于等待它自己的真实ARA区域，不用文件名/位置匹配新clip。
     pub(crate) fn clip_for_host_item(&self, item: &str) -> Option<String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         if !self.is_alive() {
             return None;
         }
@@ -1666,7 +1679,7 @@ impl DocumentSession {
         if let Some(id) = self.clip_for_host_item(item) {
             return Some(id);
         }
-        self.ui_tracks_guard()
+        self.ui_tracks_snapshot()
             .values()
             .any(|track| {
                 track
@@ -1687,7 +1700,7 @@ impl DocumentSession {
         let Some(clips) = payload["clips"].as_array_mut() else {
             return;
         };
-        for track in self.ui_tracks_guard().values() {
+        for track in self.ui_tracks_snapshot().values() {
             for item in &track.items {
                 if let Some(clip) = clips.iter_mut().find(|clip| {
                     clip["id"] == format!("{namespace}ara-item-{}", item.geometry.item_id)
@@ -1744,12 +1757,17 @@ impl DocumentSession {
     }
     /// 无宿主getter的短事务装饰；调用者不得仍持编辑timeline锁。
     pub(crate) fn decorate_host_fades(&self, payload: &mut serde_json::Value, namespace: &str) {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         if self.is_alive() {
             self.decorate_host_fades_locked(
                 payload,
                 namespace,
-                &self.edits.lock_or_recover().fades,
+                &self
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .fades,
             );
             self.decorate_host_media_locked(payload, namespace);
         }
@@ -1770,17 +1788,13 @@ impl DocumentSession {
         namespace: &str,
     ) {
         // 被某个 region 认领的 item；不在集合里的还没拿到 ARA 音频。
-        let claimed: std::collections::BTreeSet<String> = self
-            .region_items
-            .lock_or_recover()
-            .values()
-            .cloned()
-            .collect();
+        let claimed: std::collections::BTreeSet<String> =
+            self.region_items_snapshot().values().cloned().collect();
         // item GUID → ARA 授权那一刻的 active take GUID。用来把"换了 active take 而
         // ARA 尚未重新认领"（`take_switched`）与"从未被认领"分开 —— 两者的处理方式
         // 完全不同，不能都压成一句"正在等待"。
         let authorized_by_item: std::collections::HashMap<String, String> = {
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             let takes = self.authorized_takes.lock_or_recover();
             items
                 .iter()
@@ -1823,7 +1837,7 @@ impl DocumentSession {
         let Some(clips) = payload["clips"].as_array_mut() else {
             return;
         };
-        for track in self.ui_tracks_guard().values() {
+        for track in self.ui_tracks_snapshot().values() {
             for item in &track.items {
                 let item_id = item.geometry.item_id.clone();
                 let Some(clip) = clips
@@ -2159,7 +2173,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         let failed_items: std::collections::HashSet<String> = {
             // 【锁序】`regions` 先于 `region_items`（见 `document.rs` 的声明）。
             let regions = self.regions.lock_or_recover();
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             let failures = self.source_failures.lock_or_recover();
             items
                 .iter()
@@ -2352,7 +2366,9 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         let mut state = status.state;
         let mut waiting = status.waiting_items;
         if state == crate::render::extension::HostAudioState::Ready {
-            let timeline = self.timeline.lock_or_recover();
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let in_flight = timeline
                 .as_ref()
                 .map_or(0, |timeline| self.media_in_flight_items(timeline));
@@ -2424,7 +2440,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         // 横幅正是这样说的：它报"2 个片段未能映射、没有显示"，而那 2 条**是显示的**。
         // 现在只在**没有宿主清单**（ARA-only 后端）时才把跳过算作"未显示"：那种宿主上
         // 一条被跳过的 region 确实没有任何替代物。
-        let skipped = if self.ui_tracks_guard().is_empty() {
+        let skipped = if self.ui_tracks_snapshot().is_empty() {
             self.skipped_regions.lock_or_recover().len()
         } else {
             0
@@ -2440,7 +2456,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
             // 数字之后，用户截图就能指认"模型停在 4 秒前"，不必再要日志。
             "model_dirty_ms": self.model_dirty_elapsed().map(|elapsed| elapsed.as_millis()),
             "regions": self.regions.lock_or_recover().len(),
-            "items": self.region_items.lock_or_recover().len(),
+            "items": self.region_items_snapshot().len(),
             "authorized": self.authorized_takes.lock_or_recover().len(),
             "pcm": self.edit_sources.lock_or_recover().len(),
             "facts": self.media_facts.lock_or_recover().len(),
@@ -2667,7 +2683,9 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         // 内核再取一次镜像 = 又变正放/偏移（用户报障：分割含倒放 Take 的 Item 后偏移）。
         // ARA 的源时长在映射阶段就存在，用它就能在认领前正确复原。
         let (media_by_item, media_by_source) = {
-            let mapped = self.timeline.lock_or_recover();
+            let mapped = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             mapped
                 .as_ref()
                 .map(media_duration_indexes)
@@ -2679,7 +2697,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         // （见 `document.rs` 的层级声明），而本函数随后要取 `timeline`。持着
         // `region_items` 去取 `timeline` 是反向的，构成真实死锁窗口。
         let region_items: std::collections::HashMap<u64, String> =
-            self.region_items.lock_or_recover().clone();
+            (*self.region_items_snapshot()).clone();
         // 这条 clip 的**宿主 item GUID**：两种 id 形态都能解析（见 `present_identity`）。
         //
         // 【为什么不再只认 `ara-item-` 形态】升级窗口里的 clip 还叫 `ara-region-{key}`，
@@ -2695,8 +2713,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         // 扁平投影描述的就是 active take，`normalize_takes` 之后 clip 的字段来自它。
         // 源窗口 `(start, span)` 只服务倒放的**镜像坐标复原**（见下）。
         let facts: std::collections::HashMap<String, HostItemFacts> = self
-            .ui_tracks
-            .lock_or_recover()
+            .ui_tracks_snapshot()
             .values()
             .flat_map(|track| &track.items)
             .map(|item| {
@@ -2727,7 +2744,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         // 【唯一投影】方向 / 循环源 / 声道模式 / 倍率与位置一样由 `host::facts` 写；
         // 本函数只补它拿不到的那一半：倒放的镜像坐标复原（需要媒体总时长）。
         let host_facts =
-            crate::host::facts::HostFacts::from_tracks(self.ui_tracks_guard().values());
+            crate::host::facts::HostFacts::from_tracks(self.ui_tracks_snapshot().values());
         for clip in &mut timeline.clips {
             // 【为什么按后缀取键】编辑器时间线的 id 带 GUI namespace 前缀，
             // `strip_prefix("ara-item-")` 在它上面恒为 `None` ⇒ 整条投影静默空转
@@ -2844,7 +2861,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         // 【只有一个投影】见 `host::facts`：位置 / 长度 / 倍率 / 方向 / 循环 / 声道 /
         // 静音 / 增益由同一个函数写。此前这里只写 (start, length)，倍率永远停在
         // ARA 映射那一刻的值 —— 而倍率是原线布局键与渲染 F0 映射的成员。
-        let facts = crate::host::facts::HostFacts::from_tracks(self.ui_tracks_guard().values());
+        let facts = crate::host::facts::HostFacts::from_tracks(self.ui_tracks_snapshot().values());
         if facts.is_empty() {
             return 0;
         }
@@ -2950,18 +2967,26 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
     /// 全部 clip / take / 参数整份克隆一遍，只为拷十二个浮点数，而且那份克隆的淡变值
     /// 在装配重跑之后还是 0。
     pub(crate) fn ui_fade_projection(&self) -> Result<FadeProjection, String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         if !self.is_alive() {
             return Err(crate::editor::errors::DOCUMENT_CLOSED.error());
         }
-        let fades = self.edits.lock_or_recover().fades.clone();
+        let fades = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .fades
+            .clone();
         Ok(self.project_ui_fades_locked(&fades))
     }
     /// 非实时短事务读取完整授权scope；零分配只能返回零区域，不能等同全文档。
     // 非实时诊断入口，保留供授权范围核对。
     #[cfg(test)]
     pub(crate) fn workspace_scope(&self) -> Result<WorkspaceScope, String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         self.workspace_scope_locked()
     }
     /// 调用方已持transaction；真实model-ref所有权再次校验，拒绝跨文档或已销毁区域。
@@ -3042,7 +3067,9 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
     }
     /// 原GUI的多轨快照只扩展查看/编辑范围，不更改任何播放renderer的混音归属。
     pub fn workspace_timeline(&self) -> Result<TimelineState, String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         self.workspace_timeline_locked()
     }
     pub(crate) fn workspace_timeline_locked(&self) -> Result<TimelineState, String> {
@@ -3078,7 +3105,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
         }
         let mut timeline = self
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .clone()
             .ok_or("host timeline unavailable")?;
         // MIDI item 没有 ARA region，但仍必须出现在工作区时间线里；它是
@@ -3145,7 +3172,7 @@ unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notr
             .iter()
             .map(|clip| clip.track_id.clone())
             .collect::<BTreeSet<_>>();
-        for track in self.ui_tracks_guard().values() {
+        for track in self.ui_tracks_snapshot().values() {
             if timeline.tracks.iter().any(|t| t.id == track.id) {
                 tracks.insert(track.id.clone());
             }
@@ -3703,7 +3730,7 @@ mod tests {
     #[test]
     fn a_midi_item_without_any_region_does_not_break_the_workspace_timeline() {
         let document = DocumentSession::new(40_004);
-        *document.timeline.lock_or_recover() = Some(
+        *document.timeline.lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(
             serde_json::from_value(serde_json::json!({
                 "tracks":[{"id":"host-track-{midi}","name":"MIDI","order":0}],
                 "clips":[{
@@ -3827,10 +3854,12 @@ mod tests {
         item.geometry.duration_sec = 1.0;
         item.geometry.item_id = "{ITEM-1}".into();
         track.items = vec![item];
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         document.present_host_inventory(&mut timeline, "");
         assert_eq!(
             timeline.clips.len(),
@@ -3871,18 +3900,22 @@ mod tests {
             .clip_ids
             .lock_or_recover()
             .insert(key, region_id.clone());
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(key, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(key, item_id.clone());
         document
             .regions
             .lock_or_recover()
             .insert(key, crate::ara::AraPlaybackRegion::default());
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         let mut timeline: TimelineState = serde_json::from_value(serde_json::json!({
             "tracks":[{"id":"track","name":"t","order":0}],
             "clips":[
@@ -3940,7 +3973,10 @@ mod tests {
         track_b.name = "轨道 2".into();
         track_b.items = vec![item_b.clone()];
         {
-            let mut tracks = document.ui_tracks.lock_or_recover();
+            let mut guard = document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks);
+            let tracks = Arc::make_mut(&mut *guard);
             tracks.insert(track_a.guid.clone(), track_a);
             tracks.insert(track_b.guid.clone(), track_b);
         }
@@ -3953,14 +3989,18 @@ mod tests {
             .clip_ids
             .lock_or_recover()
             .insert(22, format!("ara-item-{}", item_b.geometry.item_id));
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(11, item_a.clone());
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(22, item_b.geometry.item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(11, item_a.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(22, item_b.geometry.item_id.clone());
 
         let mut timeline: TimelineState = serde_json::from_value(serde_json::json!({
             "tracks":[{"id":"ara-sequence-a","name":"轨道 1","order":0}],
@@ -4019,7 +4059,7 @@ mod tests {
     ) {
         let model = ModelHandle::new();
         let document = model.session();
-        *document.timeline.lock_or_recover()=Some(serde_json::from_value(serde_json::json!({
+        *document.timeline.lock_or_recover_ranked(crate::sync::LockRank::Timeline)=Some(serde_json::from_value(serde_json::json!({
             "tracks":[{"id":"a","name":"same-name","order":0},{"id":"b","name":"same-name","order":1}],"bpm":120,"project_sec":1,
             "clips":[{"id":"ca","name":"A","track_id":"a","start_sec":0,"length_sec":0.5,"takes":[{"id":"ta","source_path":"shared-source"}]},
                 {"id":"cb","name":"B","track_id":"b","start_sec":0,"length_sec":0.5,"takes":[{"id":"tb","source_path":"shared-source"}]}]
@@ -4150,7 +4190,10 @@ mod tests {
         let mut timeline = TimelineState::default();
         timeline.tracks.clear();
         {
-            let mut tracks = document.ui_tracks.lock_or_recover();
+            let mut guard = document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks);
+            let tracks = Arc::make_mut(&mut *guard);
             tracks.insert(staying.guid.clone(), staying.clone());
             tracks.insert(leaving.guid.clone(), leaving.clone());
         }
@@ -4165,7 +4208,12 @@ mod tests {
             .any(|track| track.id == "host-leaving"));
 
         // 一条轨道离开清单（例如被拖出 folder），另一条还在 —— 清单非空，本轮照常呈现。
-        document.ui_tracks.lock_or_recover().remove(&leaving.guid);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .remove(&leaving.guid);
         document.present_host_inventory(&mut timeline, "");
         assert!(
             !timeline
@@ -4223,10 +4271,12 @@ mod tests {
         track.id = "host-only-track".into();
         let item_id = track.items[0].geometry.item_id.clone();
         let clip_id = format!("ara-item-{item_id}");
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
 
         // 第一轮：item 在清单里 ⇒ clip 出现，并被记为"见过"。
         let mut timeline = TimelineState::default();
@@ -4237,7 +4287,13 @@ mod tests {
         );
 
         // 第二轮：宿主不再报告它 ⇒ 已经"见过"，立即撤下。
-        for track in document.ui_tracks.lock_or_recover().values_mut() {
+        for track in Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .values_mut()
+        {
             track.items.clear();
         }
         document.present_host_inventory(&mut timeline, "");
@@ -4487,10 +4543,12 @@ mod tests {
 
         // 源读取失败 ⇒ 终态，即便还没超期也不计入。
         document.pending_since.lock_or_recover().clear();
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, "{G}".into());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, "{G}".into());
         document.regions.lock_or_recover().insert(
             7,
             crate::ara::AraPlaybackRegion {
@@ -4551,10 +4609,12 @@ mod tests {
         let api = Arc::new(host.client());
         let track = api.ui_track(&|| true).expect("host inventory");
         let guid = track.items[0].geometry.item_id.clone();
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
 
         // 文档时间线：一条 ARA clip。媒体总长来自 ARA 源（映射阶段就有，与授权无关）。
         let mut mapped: TimelineState = serde_json::from_value(serde_json::json!({
@@ -4568,7 +4628,9 @@ mod tests {
         for clip in &mut mapped.clips {
             clip.normalize_takes();
         }
-        *document.timeline.lock_or_recover() = Some(mapped);
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(mapped);
 
         // 编辑器时间线：id 带 GUI namespace 前缀 —— 与 `rewrite_ids(to_ui=true)` 同形。
         let namespace = "hfs-ui-1-1-";
@@ -4709,7 +4771,7 @@ mod tests {
             .lock_or_recover()
             .insert("ara-item-{SPAN}".into(), vec![0]);
         // region_items 故意保持为空：这正是粘贴后那几百毫秒的形状。
-        assert!(document.region_items.lock_or_recover().is_empty());
+        assert!(document.region_items_snapshot().is_empty());
         assert_eq!(
             document.item_source_pairs(),
             vec![("{SPAN}".to_owned(), "ara://span-source".to_owned())],
@@ -4727,10 +4789,12 @@ mod tests {
         let mut region = AraPlaybackRegion::default();
         region.audio_source_persistent_id = "ara://mapped".into();
         document.regions.lock_or_recover().insert(key, region);
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(key, "{MAPPED}".into());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(key, "{MAPPED}".into());
         assert_eq!(
             document.item_source_pairs(),
             vec![("{MAPPED}".to_owned(), "ara://mapped".to_owned())],
@@ -4762,7 +4826,12 @@ mod tests {
         item.geometry.item_id = "{PASTE-1}".into();
         track.items = vec![item.clone()];
         let guid = track.guid.clone();
-        document.ui_tracks.lock_or_recover().insert(guid, track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(guid, track);
 
         // ① 第一轮：装配还没有这条 clip ⇒ 只能画无源占位。
         let mut editor = TimelineState::default();
@@ -4786,7 +4855,9 @@ mod tests {
         assembled.normalize_takes();
         let mut host_timeline = TimelineState::default();
         host_timeline.clips.push(assembled);
-        *document.timeline.lock_or_recover() = Some(host_timeline);
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(host_timeline);
 
         // ③ 下一轮清单刷新必须把它升级成有源 clip。
         document.present_host_inventory(&mut editor, "");
@@ -4894,7 +4965,12 @@ mod tests {
         item.geometry.item_id = "{IMPORT-1}".into();
         track.items = vec![item];
         let guid = track.guid.clone();
-        document.ui_tracks.lock_or_recover().insert(guid, track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(guid, track);
         let resolved = document.resolve_pending_imports(
             &document
                 .import_claims()
@@ -4935,7 +5011,12 @@ mod tests {
         item.geometry.item_id = "{IMPORT-2}".into();
         track.items = vec![item];
         let guid = track.guid.clone();
-        document.ui_tracks.lock_or_recover().insert(guid, track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(guid, track);
         assert_eq!(
             document
                 .resolve_pending_imports(
@@ -5056,10 +5137,12 @@ mod tests {
         other.id = "other".into();
         other.items[0].geometry.item_id = "{SOMETHING-ELSE}".into();
         let other_guid = other.guid.clone();
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(other_guid, other);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(other_guid, other);
 
         document.begin_pending_import(crate::render::document::PendingImport {
             item: "{IMPORT-LATE}".into(),
@@ -5083,7 +5166,12 @@ mod tests {
         item.geometry.item_id = "{IMPORT-LATE}".into();
         track.items = vec![item];
         let guid = track.guid.clone();
-        document.ui_tracks.lock_or_recover().insert(guid, track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(guid, track);
         document.present_host_inventory(&mut timeline, "");
         assert!(
             !document.pending_import_for_source("C:/audio/late.wav"),
@@ -5107,10 +5195,12 @@ mod tests {
     /// 的读数，不是原因。
     ///
     /// 【为什么这条用例必须走 `present_host_inventory`】缺陷不在对账逻辑里，而在**组合**里：
-    /// `present_host_inventory` 从 `ui_tracks.lock_or_recover()` 那一行起整段持有 guard，
+    /// `present_host_inventory` 曾从 `ui_tracks.lock_or_recover()` 那一行起整段持有 guard，
     /// 并在函数末尾调对账；对账为了回答"这条 item 在不在清单里"**再取一次** `ui_tracks`。
-    /// `std::sync::Mutex` 不可重入 ⇒ 同一线程自锁。单独调 `resolve_pending_imports` 的
-    /// 用例永远看不到它 —— 这正是上一轮四条待定导入用例全绿、现场却必挂的原因。
+    /// `std::sync::Mutex` 不可重入 ⇒ 同一线程自锁。现在两张表都是 Arc 快照
+    /// （见 `DocumentSession` 的字段说明），这条用例钉住"整段持有 guard"不会回来。
+    /// 单独调 `resolve_pending_imports` 的用例永远看不到旧缺陷 —— 这正是上一轮四条待定
+    /// 导入用例全绿、现场却必挂的原因。
     ///
     /// 【为什么要一个线程加超时】自锁的表现是"永不返回"，直接调用的失败形态是整个测试
     /// 进程挂死 —— 那在 CI 上只会变成一次超时，看不出是哪一条。这里把"没有返回"本身
@@ -5129,7 +5219,12 @@ mod tests {
         item.geometry.item_id = "{IMPORT-LOCK}".into();
         track.items = vec![item];
         let guid = track.guid.clone();
-        document.ui_tracks.lock_or_recover().insert(guid, track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(guid, track);
         document.begin_pending_import(crate::render::document::PendingImport {
             item: "{IMPORT-LOCK}".into(),
             source_path: "C:/audio/lock.wav".into(),
@@ -5284,6 +5379,155 @@ mod tests {
         };
         apply_fade_projection(&mut timeline, &projection, "ui-");
         assert_eq!(timeline.clips[0].fade_in_sec, 0.25);
+    }
+
+    /// **WP-5 回归：旧的 `region_items → ui_tracks` 反向取锁不再阻塞。**
+    ///
+    /// 现场的三锁环里，`publish_host_audio` 先持 `region_items` 再等 `ui_tracks`，
+    /// 而 `present_host_inventory` 正持着 `ui_tracks` 等 `region_items`。现在两张表
+    /// 都是 Arc 快照：读者只在 clone 的那一刻取锁，不跨表持有。这里让一个线程持着
+    /// `ui_tracks` 再取 `region_items`，同时让发布线程跑完 —— 旧实现会在后者等
+    /// `ui_tracks` 时把两边一起锁死。
+    #[test]
+    fn publish_host_audio_does_not_block_region_items() {
+        use std::sync::mpsc;
+        let document = Arc::new(DocumentSession::new(40_105));
+        let (holding, holding_rx) = mpsc::channel();
+        let (proceed, proceed_rx) = mpsc::channel();
+        let (holder_done, holder_done_rx) = mpsc::channel();
+        let holder = {
+            let document = Arc::clone(&document);
+            std::thread::spawn(move || {
+                let tracks = document
+                    .ui_tracks
+                    .lock_or_recover_ranked(crate::sync::LockRank::UiTracks);
+                let _ = holding.send(());
+                let _ = proceed_rx.recv_timeout(std::time::Duration::from_secs(5));
+                // 旧 publish_host_audio 会持 region_items 等 ui_tracks；若它仍那样，
+                // 这一句将永远拿不到 region_items。
+                let _items = document
+                    .region_items
+                    .lock_or_recover_ranked(crate::sync::LockRank::RegionItems);
+                drop(tracks);
+                let _ = holder_done.send(());
+            })
+        };
+        assert!(holding_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_ok());
+        let (published, published_rx) = mpsc::channel();
+        let publisher = {
+            let document = Arc::clone(&document);
+            std::thread::spawn(move || {
+                let _ = document.publish_host_audio(None);
+                let _ = published.send(());
+            })
+        };
+        // 给发布线程时间走到第二张表；旧实现在这里会卡在 ui_tracks 上。
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let _ = proceed.send(());
+        assert!(
+            published_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_ok(),
+            "publish_host_audio 没有返回：它仍持着 region_items 等 ui_tracks"
+        );
+        assert!(
+            holder_done_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_ok(),
+            "持 ui_tracks 的线程拿不到 region_items：快照仍在跨表持锁"
+        );
+        // 失败时这里会挂死；成功后线程都已结束。
+        if !holder.is_finished() || !publisher.is_finished() {
+            return;
+        }
+        let _ = holder.join();
+        let _ = publisher.join();
+    }
+
+    /// **WP-5 回归：三线程重现 00:36:38 的三角，旧实现挂死、新实现有界完成。**
+    ///
+    /// T1 持 `transaction` 走 `workspace_timeline_locked`（transaction → timeline →
+    /// region_items），T2 走 `publish_host_audio`（快照），T3 走
+    /// `present_host_inventory`（旧实现持 ui_tracks → 再取 region_items）。
+    #[test]
+    fn three_thread_lock_order_no_cycle() {
+        use std::sync::mpsc;
+        let document = Arc::new(DocumentSession::new(40_106));
+        let host = crate::host::MockHost::new();
+        host.enable_media();
+        host.clear_markers();
+        host.inventory_enabled.set(true);
+        let api = Arc::new(host.client());
+        let mut track = api.ui_track(&|| true).unwrap();
+        track.id = "track".into();
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) =
+            Some(TimelineState::default());
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        let (done, done_rx) = mpsc::channel();
+        const ROUNDS: usize = 40;
+        let mut threads = Vec::new();
+        {
+            let document = Arc::clone(&document);
+            let barrier = Arc::clone(&barrier);
+            let done = done.clone();
+            threads.push(std::thread::spawn(move || {
+                for _ in 0..ROUNDS {
+                    barrier.wait();
+                    let _transaction = document.transaction.lock_or_recover_named(
+                        crate::sync::DOCUMENT_TRANSACTION,
+                        crate::sync::LockRank::Transaction,
+                    );
+                    let _ = document.workspace_timeline_locked();
+                }
+                let _ = done.send(());
+            }));
+        }
+        {
+            let document = Arc::clone(&document);
+            let barrier = Arc::clone(&barrier);
+            let done = done.clone();
+            threads.push(std::thread::spawn(move || {
+                for _ in 0..ROUNDS {
+                    barrier.wait();
+                    let _ = document.publish_host_audio(None);
+                }
+                let _ = done.send(());
+            }));
+        }
+        {
+            let document = Arc::clone(&document);
+            let barrier = Arc::clone(&barrier);
+            let done = done.clone();
+            threads.push(std::thread::spawn(move || {
+                for _ in 0..ROUNDS {
+                    barrier.wait();
+                    let mut timeline = TimelineState::default();
+                    document.present_host_inventory(&mut timeline, "");
+                }
+                let _ = done.send(());
+            }));
+        }
+        for worker in 0..3 {
+            assert!(
+                done_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .is_ok(),
+                "worker {worker} 没有在有界时间内完成：三线程锁环仍然存在"
+            );
+        }
+        for thread in threads {
+            let _ = thread.join();
+        }
     }
 }
 /// 把非 ARA 工作区里的 MIDI item 投影成编辑器时间线。

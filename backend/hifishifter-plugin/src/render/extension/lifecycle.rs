@@ -192,9 +192,10 @@ impl ExtensionOwner {
         if !self.resume_processing_preview() {
             self.reset_transport_session("component_activated");
         }
-        // 后台/前台切换后宿主可能已重建几何或恢复源访问；主动枚举一次，
-        // 不等下一次 UI tick 的节流窗口。
-        self.resume_resync();
+        // 【WP-6：只登记，不在宿主回调里做全量枚举】后台/前台切换后宿主可能已重建
+        // 几何或恢复源访问；但批量粘贴时 108 个实例会各来一次 `setActive`，每次同步
+        // 枚举整棵轨道树就是 O(N²)。登记一次文档级重同步，由结构闸的下一拍合并成一次。
+        self.note_instance_activated();
     }
 
     /// 组件离开激活状态（VST3 `setActive(false)` / CLAP `deactivate`）。
@@ -312,7 +313,9 @@ mod tests {
     fn an_offline_setup_hands_the_work_to_a_worker_instead_of_waiting() {
         let model = crate::ara::model::ModelHandle::new();
         let document = model.session();
-        *document.timeline.lock_or_recover() = Some(
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(
             serde_json::from_value(serde_json::json!({
                 "tracks": [], "clips": [], "bpm": 120, "project_sec": 0
             }))

@@ -82,13 +82,10 @@ impl EditorSession {
         };
         let session = Arc::new(Self {
             backing,
-            timeline: Mutex::new(TimelineState::default()),
+            timeline: EditorTimelineLock::new(TimelineState::default()),
             pending_capture_edits: Mutex::new(None),
             param_intents: Mutex::new(Vec::new()),
             history: Mutex::new(Default::default()),
-            authority_history: Mutex::new(std::collections::BTreeMap::new()),
-            block_edit_history: Mutex::new(std::collections::BTreeMap::new()),
-            param_positions: Mutex::new(std::collections::VecDeque::new()),
             project: Mutex::new(initial_project),
             loaded: Mutex::new(Default::default()),
             // 渲染用的 PCM 暂存同样搬出 `%TEMP%`：磁盘清理在会话进行中删掉这些
@@ -158,7 +155,8 @@ impl EditorSession {
             render_stage: AtomicU8::new(Stage::Idle.encode()),
             apply_cache: std::sync::RwLock::new(None),
             closed: AtomicBool::new(false),
-            suppress_history: AtomicBool::new(false),
+            host_history: AtomicBool::new(false),
+            gesture: Mutex::new(None),
             param_commit_seq: AtomicU64::new(0),
             host_selection: Mutex::new(None),
             reload_requested: AtomicBool::new(false),
@@ -447,7 +445,9 @@ impl EditorSession {
             let _ = worker.join();
         }
         // 旧view可继续持有已关闭actor的Arc；join之后释放分析投影/历史/波形缓存。
-        *self.timeline.lock_or_recover() = Default::default();
+        *self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Default::default();
         *self.history.lock_or_recover() = Default::default();
         *self.loaded.lock_or_recover() = Default::default();
         self.peaks.lock_or_recover().clear();
@@ -1051,7 +1051,11 @@ impl EditorSession {
             .unwrap_or_default();
         let host_pending = states.iter().any(|state| state.0);
         let host_error = states.into_iter().find_map(|state| state.1);
-        let analysis_pending = self.requires_analysis(&self.timeline.lock_or_recover());
+        let analysis_pending = self.requires_analysis(
+            &self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
+        );
         // 【五个读数一次取齐】见 `RenderReadout`：进度只属于**当前作业**（没有票据 /
         // 票据过期 / `publishing` 阶段一律报 `null`），而"有没有任务"读的是**门槛
         // 之后**的那一份（见 `RENDER_VISIBLE_AFTER_MS`）—— 空轮不再占用状态栏。
@@ -1068,7 +1072,9 @@ impl EditorSession {
         // 永久停在 pending —— 用户对着一个永远转不完的转圈。口径交给文档侧的唯一判据
         // （`media_in_flight_items`，与 `decorate_host_media_locked` 同一套分类）。
         let inventory_pending = {
-            let timeline = self.timeline.lock_or_recover();
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             self.document()
                 .is_some_and(|document| document.media_in_flight_items(&timeline) > 0)
         };

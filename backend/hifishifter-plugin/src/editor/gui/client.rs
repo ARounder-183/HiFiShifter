@@ -1256,7 +1256,7 @@ pub(crate) fn pump(state: &Rc<RefCell<EditorClient>>) {
                 // 计划只读预检；native Undo开始后才创建/删除，失败也必须结束请求。
                 let paste=if duplicated {Some(crate::host::clipboard::plan_duplicate(&owner,&editor,&action.input,&allowed)?)} else if pasted {Some(crate::host::clipboard::plan_paste(&owner,&editor,&action.input,&allowed)?)} else {None};
                 let delete=if pasted {None} else {Some(crate::host::clipboard::plan_delete(&owner,&editor,&action.input,action.command=="remove_clip",&allowed)?)};
-                document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
+                document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
                 state.borrow_mut().undo_requests.insert(id,Arc::downgrade(&document));
                 let receipt=if let Some(plan)=paste {crate::host::clipboard::execute_paste(&owner,plan,&allowed)?}
                     else {crate::host::clipboard::execute_delete(&owner,delete.unwrap(),&allowed)?};
@@ -2229,7 +2229,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 // 中间那条路径上 `?` 满地都是，漏一次收尾就让宿主 undo 块永久开着，
                 // 而 `HostUndo::pending` 恒真会把自动合成一起挂起。
                 let _undo = crate::host::undo::UndoRequestGuard::begin(
-                    &document.host_undo,&view_id,id,true,true,&host,&allowed)?;
+                    &document.host_undo,&view_id,id,true,true,false,&host,&allowed)?;
                 // 【顺序】守卫在 `_undo` **之后**进入：Drop 逆序，于是宿主调用先结束、
                 // undo 组后关闭 —— 宿主写入期间那个组必须仍然开着。
                 // 【守卫的作用域就是**宿主写入**的作用域】它必须覆盖 `create_audio_track` 与
@@ -2395,9 +2395,9 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 if needs_write {
                     if let Some(document)=&document {
                         state.borrow_mut().undo_document=Some(Arc::downgrade(document));
-                        document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
+                        document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
                     }
-                    let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None)?)}else{None};
+                    let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
                     let result=target.write_midi_take(&next,&allowed);
                     if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
                     drop(non_ara_undo);
@@ -2524,9 +2524,9 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let host=owner.project_history_host().ok_or("host project history missing")?;
                 if let Some(document)=&document {
                     state.borrow_mut().undo_document=Some(Arc::downgrade(document));
-                    document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
+                    document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
                 }
-                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None)?)}else{None};
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
                 let result=target.write_midi_take(&next,&allowed);
                 if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
                 drop(non_ara_undo);
@@ -2607,9 +2607,9 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 };
                 if let Some(document)=&document {
                     state.borrow_mut().undo_document=Some(Arc::downgrade(document));
-                    document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
+                    document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
                 }
-                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None)?)}else{None};
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
                 let result=target.create_midi_item(start_sec,length_sec,&data,&name,&allowed);
                 if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
                 drop(non_ara_undo);
@@ -2675,9 +2675,9 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 }else{None};
                 if let Some(document)=&document {
                     state.borrow_mut().undo_document=Some(Arc::downgrade(document));
-                    document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
+                    document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
                 }
-                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None)?)}else{None};
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
                 let result=(||->Result<String,String>{
                     match request.target{
                         hifishifter_kernel::state::BakeTarget::SameTrack=>track_target.create_midi_item(source_start,source_len,&baked,&name,&allowed),
@@ -2744,9 +2744,9 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let source_track=source_track.ok_or("MIDI target track not in host inventory")?;
                 if let Some(document)=&document {
                     state.borrow_mut().undo_document=Some(Arc::downgrade(document));
-                    document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
+                    document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
                 }
-                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None)?)}else{None};
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
                 let result=(||->Result<Vec<String>,String>{
                     let mut created=Vec::new();
                     let current=source_track;
@@ -2845,7 +2845,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
                 let target=owner.host_edit_target(bare)?;
                 state.borrow_mut().undo_document=Some(Arc::downgrade(&document));
-                document.host_undo.begin_request(&view_id,id,true,true,&owner.project_history_host().ok_or("host project history missing")?,&allowed)?;
+                document.host_undo.begin_request(&view_id,id,true,true,false,&owner.project_history_host().ok_or("host project history missing")?,&allowed)?;
                 let result=target.write_midi_take(&data,&allowed);
                 document.host_undo.finish_request(&view_id,id);result?;
                 owner.refresh_host_transport();editor.notify_timeline();
@@ -2941,9 +2941,9 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 };
                 if let Some(document)=&document {
                     state.borrow_mut().undo_document=Some(Arc::downgrade(document));
-                    document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
+                    document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
                 }
-                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None)?)}else{None};
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
                 let result=(||->Result<Vec<String>,String>{
                     let mut created=Vec::new();
                     if multi {
@@ -3010,7 +3010,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let adopted=document.adopted_track_ids();
                 let anchor=host.folder_anchor_order(&allowed,&adopted);
                 state.borrow_mut().undo_document=Some(Arc::downgrade(&document));
-                document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
+                document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
                 let result=(||->Result<(),String>{
                     let mut created=host.create_audio_track("HiFiShifter",anchor,&allowed)?;
                     // 【为什么必须先登记再提交】建出来的轨道是本轨的**兄弟**，而清单的
@@ -3266,7 +3266,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 if !host.can_split_clips() {return Err("host split capability unavailable".into());}
                 let allowed=||link.authorize(&document).is_ok_and(|current|current==lease);
                 state.borrow_mut().undo_document=Some(Arc::downgrade(&document));
-                document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
+                document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
                 let outcome=crate::host::host_split::execute(&owner,plan,&allowed);
                 document.host_undo.finish_request(&view_id,id);let split=Some(outcome?);
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
@@ -3292,7 +3292,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 // `true`，任何按帧分块提交的调用方会把宿主撤销栈打爆（对照通用命令
                 // 分支对 `args.checkpoint` 的读法）。缺省仍是 true：整笔提交是常态。
                 let checkpoint=input["checkpoint"].as_bool().unwrap_or(true);
-                document.host_undo.begin_request(&view_id,id,checkpoint,true,&host,&allowed)?;
+                document.host_undo.begin_request(&view_id,id,checkpoint,true,false,&host,&allowed)?;
                 let outcome=crate::host::host_edit::execute_managed(&owner,plan,allowed,true);
                 document.host_undo.finish_request(&view_id,id);outcome?;
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
@@ -3345,35 +3345,12 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
             let uses_host = link
                 .owner()
                 .is_ok_and(|owner| owner.history_authority().backend() == "host");
-            // 【这一下该谁撤 —— 不能靠猜】`uses_host` 只说明"宿主**也有**一本撤销栈"，
-            // 它不代表"这一下该让宿主撤"。此前这里把它当成后者：在 REAPER 里
-            // `backend()` 恒为 `"host"`，于是 `undo_timeline` **永远**被转成
-            // `Undo_DoUndo2` —— 而那条路既不碰我们的参数权威（用户："按了没反应"），
-            // 又是让宿主消息泵停摆 2–3 秒的那条（用户："REAPER 未响应"）。
-            //
-            // 【判据是事实，不是启发式】"当前位置是不是一次参数手势建立的"由会话在每次
-            // 历史变化后推给文档（`publish_param_history_routing`）。是 ⇒ 这一下有对应的
-            // 权威快照，交给插件撤（同步、无宿主调用）；不是 ⇒ 交给宿主（那一步是 item
-            // 编辑之类，插件无从撤销）。
-            let plugin_owns = uses_host
-                && link.owner().is_ok_and(|owner| {
-                    owner.editor_document().is_ok_and(|document| match command {
-                        "history_step" => match request["args"]["delta"].as_i64() {
-                            Some(delta) if delta < 0 => document.param_undo_available(),
-                            Some(delta) if delta > 0 => document.param_redo_available(),
-                            // 【0 或缺失不是"撤销"】它什么都不该做；交给插件侧的
-                            // 命令去报错，比在这里悄悄转成宿主撤销安全。
-                            _ => true,
-                        },
-                        // 【面板跳转不能在这里分流】两本栈的下标不对应（面板显示的是
-                        // **宿主**的条目索引，参数手势在本地历史上另有位置）。在宿主
-                        // 权威下它只能交给宿主 —— 那一步会连带把游标带回我们记过的
-                        // 那一笔，由 `render::undo_journal` 装回权威。此前这里写死
-                        // `false`，正是因为"用宿主的索引问本地历史"会跳错地方。
-                        _ => false,
-                    })
-                });
-            if !uses_host || plugin_owns {
+            // 【宿主模式一律走宿主】一次参数手势现在有真实的宿主撤销条目（anchor），
+            // 宿主退一步 ⇒ 游标移动 ⇒ `service_param_history` 按 host_entry 装回同一份
+            // `ParamHistory` 快照。不再按任何"当前位置是不是参数步"的位图分流 —— 那会让
+            // 同一个按钮在两种历史下标之间跳。没有宿主撤销栈（`LocalHistory`）时才走
+            // 会话队列里的本地历史。
+            if !uses_host {
                 // 本地权威栈 ⇒ 与普通命令同一条队列：本地命令天然排在已入队写入之后，
                 // 不需要额外的 barrier，也不会被 `host_undo.pending` 的门控挡住。
                 let full=state.borrow_mut().pending_full(id,false);
@@ -3542,7 +3519,10 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     if let Some(label)=request["args"]["label"].as_str() {
                         document.host_undo.set_label(label);
                     }
-                    document.host_undo.begin_group(&view_id);
+                    // 参数手势（`param_*`）只改插件自己的曲线：宿主不会为它建撤销条目，
+                    // 必须用 P_EXT 锚点买一个真实的宿主条目。几何/导入类手势本来就改宿主状态。
+                    let anchor=request["args"]["label"].as_str().is_some_and(|label|label.starts_with("param_"));
+                    document.host_undo.begin_group(&view_id,anchor);
                 }
                 if command=="end_undo_group" {
                     // 【顺序写死在这里，不依赖心跳的相对时序】宿主在 `Undo_EndBlock2` 那一刻
@@ -3555,7 +3535,8 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 }
                 if crate::editor::commands::mutates_audio(command) || command=="set_param_block_edits" {
                     let checkpoint=request["args"]["checkpoint"].as_bool().unwrap_or(true);
-                    match document.host_undo.begin_request(&view_id,id,checkpoint,false,host,&||link.authorize(document).is_ok_and(|current|current==*lease)) {
+                    let anchor=crate::editor::commands::anchors_host_undo(command);
+                    match document.host_undo.begin_request(&view_id,id,checkpoint,false,anchor,host,&||link.authorize(document).is_ok_and(|current|current==*lease)) {
                         Ok(())=>undo_started=true,
                         Err(error)=>{state.borrow_mut().post(serde_json::json!({"version":1,"viewId":view_id,"id":id,"ok":false,"error":error}));return;},
                     }

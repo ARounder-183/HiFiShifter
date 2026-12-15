@@ -65,7 +65,7 @@ impl ExtensionOwner {
                 // 权威表里的锚层与 `pitch_edit_user_modified`。
                 // 【为什么读冻结的 `edits` 而不是再锁一次 `document.edits`】本函数在
                 // 调用方的短事务里工作，`edits` 就是那一刻冻结的快照（各调用点都写作
-                // `document.edits.lock_or_recover().clone()`）。回头去锁活表既与本函数
+                // `document.edits.lock_or_recover_ranked(crate::sync::LockRank::Edits).clone()`）。回头去锁活表既与本函数
                 // 其余输入不是同一代数据，也会在"调用方仍持有那把锁"的写法下**自锁**：
                 // `Mutex` 不可重入，整条渲染路径就此停死。
                 let edited = edits
@@ -154,7 +154,7 @@ impl ExtensionOwner {
         // 换不来任何信息，只会白白多算一遍、多占一份工作缓冲。真正会出错的是上面那个
         // 中间窗口，所以判据是"有原生扩展 且 清单还没到"。
         let facts_pending =
-            self.native_host().is_some() && document.ui_tracks.lock_or_recover().is_empty();
+            self.native_host().is_some() && document.ui_tracks_snapshot().is_empty();
         let kernel_render = edited
             || !resolved.authority.is_pristine()
             || stretch
@@ -228,7 +228,7 @@ impl ExtensionOwner {
         }
         let mut timeline = document
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .clone()
             .ok_or("host timeline unavailable")?;
         if let Some(tempo) = document.clock.tempo() {

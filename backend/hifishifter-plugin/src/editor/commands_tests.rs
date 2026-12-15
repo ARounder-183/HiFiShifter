@@ -8,7 +8,12 @@ fn param_block_edits_are_independent_of_clip_members_and_survive_component_save(
     let (model, owner, _identity) = crate::editor::session::tests::fixture();
     let editor = owner.editor_session().unwrap();
     editor.ensure_loaded(false).unwrap();
-    let root = editor.timeline.lock_or_recover().tracks[0].id.clone();
+    let root = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
     let generation = editor.generation.load(Ordering::Acquire);
     let reply = dispatch(
         &editor,
@@ -45,7 +50,12 @@ fn param_block_edits_are_independent_of_clip_members_and_survive_component_save(
     cold_owner.restore_state(&encoded).unwrap();
     let cold_editor = cold_owner.editor_session().unwrap();
     cold_editor.ensure_loaded(false).unwrap();
-    let cold_root = cold_editor.timeline.lock_or_recover().tracks[0].id.clone();
+    let cold_root = cold_editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
     let restored = dispatch(
         &cold_editor,
         "get_param_block_view",
@@ -62,7 +72,12 @@ fn param_block_edit_and_curve_commit_or_reject_together() {
     let (model, owner, _identity) = crate::editor::session::tests::fixture();
     let editor = owner.editor_session().unwrap();
     editor.ensure_loaded(false).unwrap();
-    let root = editor.timeline.lock_or_recover().tracks[0].id.clone();
+    let root = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
     let read = dispatch(
         &editor,
         "get_param_frames",
@@ -117,7 +132,12 @@ fn param_block_boundary_undo_keeps_audio_generation_and_empty_layout() {
     let (model, owner, _) = crate::editor::session::tests::fixture();
     let editor = owner.editor_session().unwrap();
     editor.ensure_loaded(false).unwrap();
-    let root = editor.timeline.lock_or_recover().tracks[0].id.clone();
+    let root = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
     let initial = dispatch(
         &editor,
         "set_param_block_edits",
@@ -174,11 +194,18 @@ fn timeline_payload_omits_redundant_waveforms_and_preserves_all_block_sources() 
     let editor = owner.editor_session().unwrap();
     editor.ensure_loaded(false).unwrap();
     // This test exercises serialization of an isolated snapshot, not the ARA inventory pump.
-    let snapshot = editor.timeline.lock_or_recover().clone();
+    let snapshot = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
     editor.close();
-    *editor.timeline.lock_or_recover() = snapshot;
+    *editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = snapshot;
     let original_bytes = {
-        let mut timeline = editor.timeline.lock_or_recover();
+        let mut timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let mut clip = timeline.clips[0].clone();
         clip.waveform_preview = Some(vec![0.1234567; 4096]);
         let notes = vec![hifishifter_kernel::midi_import::MidiNoteEvent {
@@ -401,7 +428,10 @@ fn the_project_scale_can_be_set_and_survives_a_restart() {
     // `render_scale_signature()` → 渲染缓存键）。只改前者等于"显示成 Gb、内核按 C 渲染"。
     let expected = hifishifter_kernel::state::scale_notes_for_key("Gb").unwrap();
     assert_eq!(
-        editor.timeline.lock_or_recover().project_scale_notes,
+        editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .project_scale_notes,
         expected,
         "音阶必须真的进内核，而不是只改了 GUI 显示值"
     );
@@ -414,7 +444,10 @@ fn the_project_scale_can_be_set_and_survives_a_restart() {
     let payload = call(3, "get_timeline_state", json!({}));
     assert_eq!(payload["project"]["base_scale"], "Gb");
     assert_eq!(
-        editor.timeline.lock_or_recover().project_scale_notes,
+        editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .project_scale_notes,
         expected,
         "音阶必须在每次 ARA 重建后重新播种，否则会被冲回 C 大调"
     );
@@ -491,7 +524,14 @@ fn the_tempo_map_keeps_only_the_scale_axis() {
     // 响应本身就要反映新值：前端把响应当权威回声照单应用，陈旧回声会抹掉用户的编辑。
     assert_eq!(payload["tempo_map"].as_array().map(Vec::len), Some(2));
     // 生效：内核的时间线真的有两段音阶（而不只是设置里存了两条）。
-    assert_eq!(editor.timeline.lock_or_recover().scale_segments().len(), 2);
+    assert_eq!(
+        editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .scale_segments()
+            .len(),
+        2
+    );
 
     // 宿主权威字段以宿主为准：载荷带一个不同的 BPM/拍号时，音阶仍然保存、BPM 不保存。
     let _ = call(
@@ -690,7 +730,9 @@ fn midi_import_writes_the_curve_but_never_a_local_clip() {
         .to_owned();
     let curve = {
         let document = editor.document().unwrap();
-        let state = document.edits.lock_or_recover();
+        let state = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         state
             .authority
             .root(&root)
@@ -779,7 +821,7 @@ fn startup_editor_lookup_does_not_wait_for_pcm_or_geometry_transaction() {
     let expected = document.editor_session().unwrap();
     let transaction = document
         .transaction
-        .lock_or_recover_named(DOCUMENT_TRANSACTION);
+        .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
     let (tx, rx) = mpsc::channel();
     let concurrent = document.clone();
     let reader = std::thread::spawn(move || {
@@ -827,7 +869,10 @@ fn source_preparation_returns_inventory_before_files_and_preserves_history() {
         dispatch(&editor, "get_history_state", json!({})).unwrap()["undoDepth"],
         1
     );
-    assert!(editor.timeline.lock_or_recover().clips[0]
+    assert!(editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clips[0]
         .source_path
         .as_ref()
         .is_some_and(|p| std::path::Path::new(p).is_file()));

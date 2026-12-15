@@ -41,6 +41,49 @@ const SLOW_LOCK_REPORT_FLOOR: Duration = Duration::from_secs(1);
 /// 这条读数在重构前后指得回同一个东西。
 pub const DOCUMENT_TRANSACTION: &str = "document.transaction";
 
+/// 文档锁的**获取次序**（数字越小越靠外）。
+///
+/// 【为什么要有它】本仓的死锁形态只有一种：两条路径以相反顺序拿同一组锁。
+/// 注释里的"锁序"靠人记、靠 review 抓，而 109 实例的密集窗口里真正触发的
+/// 恰恰是没人同时看过的那两条路径。把次序编码成值之后，取锁 wrapper 能在
+/// **运行时**发现"我正持着内层锁，却要去拿外层锁"，而不是等下一次整机未响应。
+///
+/// 【次序来自哪】`DocumentSession` 的字段说明（`render/document.rs`）：
+/// transaction → timeline → edits → 宿主事实（ui_tracks → … → region_items）。
+/// 只有这五把参与排序；其余锁不在这张图里，保持原 API（见 `lock_or_recover`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LockRank {
+    /// 最外层：几何/编辑的短事务。
+    Transaction,
+    /// 编辑状态（`edits`）。
+    ///
+    /// 【为什么排在 timeline 之前】工作区视图/快照（`workspace_view` /
+    /// `workspace_snapshot`）在同一个事务里先持有 `edits` 再合成时间线；这是代码
+    /// 里真实的嵌套顺序。此前注释写的是 timeline → edits，但没有任何一条路径在
+    /// 持 timeline 时取 edits（那条路只把 timeline 克隆出来就放锁）。rank 必须反映
+    /// **实际嵌套**，否则它只会制造误报。
+    Edits,
+    /// 文档时间线快照。
+    Timeline,
+    /// 宿主清单（`ui_tracks`）。
+    UiTracks,
+    /// region key → item GUID 的映射边（`region_items`）。
+    RegionItems,
+}
+
+impl LockRank {
+    /// 稳定锁名（用于 `[lock]` 读数与违规判词）。
+    pub fn name(self) -> &'static str {
+        match self {
+            LockRank::Transaction => DOCUMENT_TRANSACTION,
+            LockRank::Timeline => "document.timeline",
+            LockRank::Edits => "document.edits",
+            LockRank::UiTracks => "document.ui_tracks",
+            LockRank::RegionItems => "document.region_items",
+        }
+    }
+}
+
 /// `Mutex::lock` 的毒化恢复版本。
 pub trait MutexExt<T> {
     /// 取锁；锁已被毒化时**恢复**内部数据而不是 panic。
@@ -51,14 +94,20 @@ pub trait MutexExt<T> {
     #[track_caller]
     fn lock_or_recover(&self) -> MutexGuard<'_, T>;
 
-    /// 同 [`MutexExt::lock_or_recover`]，但给这把锁一个**稳定名字**，让卡死现场能读到
-    /// "谁在等哪一把锁"，而不只是"哪一行在等"。
+    /// 同 [`MutexExt::lock_or_recover`]，但给这把锁一个**稳定名字**并声明它的锁序
+    /// 排位，让卡死现场能读到"谁在等哪一把锁"，也让反序取锁在**发生的那一刻**
+    /// 就被点名（debug panic / release `[lock] order violation` WARN）。
     ///
-    /// 【什么时候必须用它】宿主线程上取的那几把长锁（`document.transaction`、
-    /// `ui_tracks`）。它们正是 ABBA 环的候选边，而 `[lock] thread=… waiting … for …`
-    /// 一行就能把环画出来。
+    /// 【什么时候必须用它】参与文档锁序的锁（见 [`LockRank`]）。`rank` 是必填参数：
+    /// 新加一把参与排序的锁时，必须先决定它在图里的位置，否则编译不过。
     #[track_caller]
-    fn lock_or_recover_named(&self, name: &'static str) -> MutexGuard<'_, T>;
+    fn lock_or_recover_named(&self, name: &'static str, rank: LockRank) -> RankedGuard<'_, T>;
+
+    /// 同 [`MutexExt::lock_or_recover`]，按 [`LockRank`] 取锁并检查锁序。
+    ///
+    /// 锁名由 rank 派生（见 [`LockRank::name`]）。
+    #[track_caller]
+    fn lock_or_recover_ranked(&self, rank: LockRank) -> RankedGuard<'_, T>;
 
     /// 取锁并**报告**是否从毒化中恢复（`true` = 数据可能半写）。
     ///
@@ -67,6 +116,13 @@ pub trait MutexExt<T> {
     /// 时间线写回 DAW）不能拿一份半写状态去改宿主 —— 那会把一次局部 panic 升级成工程级
     /// 损坏。这类调用点在返回 `true` 时必须**放弃本次操作**并留痕，而不是继续。
     fn lock_or_recover_checked(&self) -> (MutexGuard<'_, T>, bool);
+
+    /// 同 [`MutexExt::lock_or_recover_checked`]，但按 [`LockRank`] 登记锁序（WP-5）。
+    ///
+    /// 【为什么不能直接用 checked】它的 guard 不参与 rank 栈，持它期间再取外层锁
+    /// 不会被发现。读改写编辑权威的路径必须既有"毒化即放弃"又有锁序检查。
+    #[track_caller]
+    fn lock_or_recover_checked_ranked(&self, rank: LockRank) -> (RankedGuard<'_, T>, bool);
 }
 
 impl<T> MutexExt<T> for Mutex<T> {
@@ -76,8 +132,21 @@ impl<T> MutexExt<T> for Mutex<T> {
     }
 
     #[track_caller]
-    fn lock_or_recover_named(&self, name: &'static str) -> MutexGuard<'_, T> {
-        blocking_lock(self, name)
+    fn lock_or_recover_named(&self, name: &'static str, rank: LockRank) -> RankedGuard<'_, T> {
+        ranked_lock(self, name, rank)
+    }
+
+    #[track_caller]
+    fn lock_or_recover_ranked(&self, rank: LockRank) -> RankedGuard<'_, T> {
+        ranked_lock(self, rank.name(), rank)
+    }
+
+    #[track_caller]
+    fn lock_or_recover_checked_ranked(&self, rank: LockRank) -> (RankedGuard<'_, T>, bool) {
+        let site = std::panic::Location::caller();
+        ranks::enter(rank, rank.name(), site);
+        let (inner, recovered) = self.lock_or_recover_checked();
+        (RankedGuard { inner, rank }, recovered)
     }
 
     #[track_caller]
@@ -131,6 +200,128 @@ fn blocking_lock<'a, T>(mutex: &'a Mutex<T>, name: &'static str) -> MutexGuard<'
             note_slow_lock(name, site, started.elapsed());
             guard
         }
+    }
+}
+
+/// 按锁序取锁：先检查"本次 rank 是否 ≥ 当前持有最内层 rank"，再真正取锁。
+///
+/// 【为什么检查放在阻塞之前】违规是一条**代码事实**，与竞争无关。等锁 50 ms 之后
+/// 才报，会把"锁序写反了"淹没在"这次恰好没竞争"里；在取锁前检查，违规在第一次
+/// 执行这条路径时就现形。debug 构建 panic（测试当场红），release 只 WARN（不能让
+/// 一次诊断把宿主带走）。
+#[track_caller]
+fn ranked_lock<'a, T>(
+    mutex: &'a Mutex<T>,
+    name: &'static str,
+    rank: LockRank,
+) -> RankedGuard<'a, T> {
+    let site = std::panic::Location::caller();
+    ranks::enter(rank, name, site);
+    let inner = blocking_lock(mutex, name);
+    RankedGuard { inner, rank }
+}
+
+/// 参与锁序检查的 guard：`Drop` 时把本线程的 rank 栈弹回上一层。
+///
+/// 【为什么不直接返回 MutexGuard】锁序检查需要知道"持有多久"——也就是从取到锁
+/// 到 guard 被释放的整段作用域。MutexGuard 的 Drop 不会回调我们的账本，因此包一层。
+/// 行为与 MutexGuard 等价（Deref/DerefMut），并且和 MutexGuard 一样是 `!Send`。
+pub struct RankedGuard<'a, T> {
+    inner: MutexGuard<'a, T>,
+    rank: LockRank,
+}
+
+impl<T> std::ops::Deref for RankedGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.inner
+    }
+}
+
+impl<T> std::ops::DerefMut for RankedGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
+}
+
+impl<T> Drop for RankedGuard<'_, T> {
+    fn drop(&mut self) {
+        ranks::leave(self.rank);
+    }
+}
+
+/// 本线程已持有的**有序锁**栈（只有 [`LockRank`] 里的五把参与）。
+///
+/// 【为什么按栈而不是集合】锁序检查问的是"当前最内层是什么"，只有栈能回答。
+/// 允许乱序释放（`leave` 从栈顶找同 rank 最近的一项删除），因为 Rust 的 drop 顺序
+/// 未必总是与取锁顺序相反（`drop(outer)` 显式释放就是例子）。
+mod ranks {
+    use super::LockRank;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static HELD: RefCell<Vec<LockRank>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn enter(
+        rank: LockRank,
+        name: &'static str,
+        site: &'static std::panic::Location<'static>,
+    ) {
+        HELD.with(|held| {
+            let mut held = held.borrow_mut();
+            if let Some(&outer) = held.last() {
+                if rank < outer {
+                    let message = format!(
+                        "[lock] order violation: taking {name} (rank {rank:?}) while holding {:?} at {}:{} on thread {}",
+                        outer,
+                        site.file(),
+                        site.line(),
+                        super::thread_label(),
+                    );
+                    if cfg!(debug_assertions) {
+                        panic!("{message}");
+                    } else {
+                        log::warn!("{message}");
+                    }
+                }
+            }
+            held.push(rank);
+        });
+    }
+
+    pub(super) fn leave(rank: LockRank) {
+        HELD.with(|held| {
+            let mut held = held.borrow_mut();
+            if let Some(position) = held.iter().rposition(|&held| held == rank) {
+                held.remove(position);
+            }
+        });
+    }
+}
+
+/// 同 [`try_lock_or_recover`]，但按 [`LockRank`] 检查锁序。
+///
+/// 取不到锁时什么都不登记（本次没有持锁）；取到时与阻塞版本一样把 rank 压栈。
+#[track_caller]
+pub fn try_lock_or_recover_ranked<T>(
+    mutex: &Mutex<T>,
+    rank: LockRank,
+) -> Option<RankedGuard<'_, T>> {
+    let site = std::panic::Location::caller();
+    match mutex.try_lock() {
+        Ok(inner) => {
+            ranks::enter(rank, rank.name(), site);
+            Some(RankedGuard { inner, rank })
+        }
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+            ranks::enter(rank, rank.name(), site);
+            Some(RankedGuard {
+                inner: poisoned.into_inner(),
+                rank,
+            })
+        }
+        Err(std::sync::TryLockError::WouldBlock) => None,
     }
 }
 
@@ -443,7 +634,9 @@ mod tests {
         let (holding, held) = std::sync::mpsc::channel();
         let clone = Arc::clone(&mutex);
         let worker = std::thread::spawn(move || {
-            let _guard = clone.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _guard = clone
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             holding.send(()).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(200));
         });

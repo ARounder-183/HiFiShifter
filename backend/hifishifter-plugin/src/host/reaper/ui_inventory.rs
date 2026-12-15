@@ -837,10 +837,12 @@ mod tests {
         assert_eq!(track.items.len(), 1);
         assert!(track.items[0].geometry.muted);
         let document = crate::render::document::DocumentSession::new(9876);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track.clone());
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track.clone());
         let mut timeline = hifishifter_kernel::state::TimelineState::default();
         timeline.tracks.clear();
         document.present_host_inventory(&mut timeline, "ui-");
@@ -853,10 +855,12 @@ mod tests {
         );
         fixture.inventory_empty.set(true);
         let empty = host.ui_track(&|| true).unwrap();
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(empty.guid.clone(), empty);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(empty.guid.clone(), empty);
         document.present_host_inventory(&mut timeline, "ui-");
         assert_eq!(timeline.tracks.len(), 1);
         assert!(timeline.clips.is_empty());
@@ -1148,10 +1152,12 @@ mod tests {
         );
 
         let document = crate::render::document::DocumentSession::new(9877);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         let mut timeline = hifishifter_kernel::state::TimelineState::default();
         timeline.tracks.clear();
         document.present_host_inventory(&mut timeline, "ui-");
@@ -1185,10 +1191,12 @@ mod tests {
             "夹具必须让两套轴取值不同，否则这条测试对缺陷不敏感"
         );
         let document = crate::render::document::DocumentSession::new(9879);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         let mut timeline = hifishifter_kernel::state::TimelineState::default();
         timeline.tracks.clear();
         document.present_host_inventory(&mut timeline, "ui-");
@@ -1209,10 +1217,12 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(9878);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
 
         let mut payload = serde_json::json!({"clips": [
             {"id": format!("ui-ara-item-{item_id}"), "source_path": null, "reversed": false}
@@ -1401,14 +1411,18 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(id);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         document
             .clip_ids
             .lock_or_recover()
@@ -1463,16 +1477,20 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(9879);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
 
         // 该 item 已被 ARA 认领，授权记录指向**另一个** take GUID（= 用户切了 active take）。
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         document
             .authorized_takes
             .lock_or_recover()
@@ -1513,14 +1531,18 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(9882);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         document.regions.lock_or_recover().insert(
             7,
             crate::ara::AraPlaybackRegion {
@@ -1560,10 +1582,12 @@ mod tests {
         let host = Arc::new(fixture.client());
         let track = host.ui_track(&|| true).unwrap();
         let document = crate::render::document::DocumentSession::new(9883);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         document
             .skipped_regions
             .lock_or_recover()
@@ -1599,19 +1623,23 @@ mod tests {
         let item_id = track.items[0].geometry.item_id.clone();
         assert!(!track.items[0].takes[0].reversed);
         let document = crate::render::document::DocumentSession::new(9880);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
 
         let mut payload = serde_json::json!({"clips": [
             {"id": format!("ui-ara-item-{item_id}"), "source_path": null, "reversed": false}
         ]});
         // 已被认领、也没有"授权指向另一个 take" ⇒ 唯一的诚实结论是"还在等"。
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         document.decorate_host_media_locked(&mut payload, "ui-");
         assert!(payload["clips"][0]["reversed_known"].is_null());
         assert_eq!(payload["clips"][0]["host_media"], "pending");
@@ -1642,10 +1670,12 @@ mod tests {
         let host = Arc::new(fixture.client());
         let track = host.ui_track(&|| true).unwrap();
         let document = crate::render::document::DocumentSession::new(9876);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         let mut timeline = hifishifter_kernel::state::TimelineState::default();
         timeline.tracks.clear();
         document.present_host_inventory(&mut timeline, "ui-");
@@ -1684,15 +1714,19 @@ mod tests {
         let item_id = track.items[0].geometry.item_id.clone();
         let active_take = track.items[0].geometry.take_id.clone();
         let document = crate::render::document::DocumentSession::new(9876);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         // ARA 侧认领了该 item，并记下了授权那一刻的 active take GUID。
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         document
             .authorized_takes
             .lock_or_recover()
@@ -1735,10 +1769,12 @@ mod tests {
         let stale = timeline.clips[0].clone();
         fixture.enable_takes(3);
         let grown = host.ui_track(&|| true).unwrap();
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(grown.guid.clone(), grown);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(grown.guid.clone(), grown);
         document
             .authorized_takes
             .lock_or_recover()
@@ -1783,19 +1819,23 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(9876);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         // 该 item 已被某条活 region 认领 —— 但授权记录**一条都没有**（重开工程的形状）。
         document
             .regions
             .lock_or_recover()
             .insert(7, crate::ara::AraPlaybackRegion::default());
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         assert!(document.authorized_takes.lock_or_recover().is_empty());
 
         let mut timeline: hifishifter_kernel::state::TimelineState =
@@ -1848,14 +1888,18 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(9881);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         // GUID 对不上任何一个 take（模拟"切到了别的 take"），但文件路径对得上。
         document
             .authorized_takes
@@ -1919,10 +1963,12 @@ mod tests {
         let host = Arc::new(fixture.client());
         let track = host.ui_track(&|| true).unwrap();
         let document = crate::render::document::DocumentSession::new(9876);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         let mut timeline = hifishifter_kernel::state::TimelineState::default();
         timeline.tracks.clear();
         document.present_host_inventory(&mut timeline, "ui-");
@@ -1932,10 +1978,12 @@ mod tests {
         // 宿主把声道模式改成 3，清单刷新（同一 item、同一 take、同一循环源）。
         fixture.set_value("I_CHANMODE", 3.);
         let refreshed = host.ui_track(&|| true).unwrap();
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(refreshed.guid.clone(), refreshed);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(refreshed.guid.clone(), refreshed);
         document.present_host_inventory(&mut timeline, "ui-");
         assert_eq!(
             timeline.clips[0].channel_mode, 3,
@@ -1966,12 +2014,14 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(9881);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         // 【刻意不写 region_items】这正是"这一轮没有任何 region 认领它"的形状。
-        assert!(document.region_items.lock_or_recover().is_empty());
+        assert!(document.region_items_snapshot().is_empty());
 
         let mut payload = serde_json::json!({"clips": [
             {"id": format!("ui-ara-item-{item_id}"), "source_path": null}

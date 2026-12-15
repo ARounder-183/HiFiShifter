@@ -1558,7 +1558,9 @@ fn a_block_crossing_the_cycle_end_is_split() {
 fn seed_capture_curve(owner: &Arc<ExtensionOwner>) -> Arc<crate::editor::session::EditorSession> {
     let session = owner.capture_session().expect("capture session");
     {
-        let mut timeline = session.timeline.lock_or_recover();
+        let mut timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         timeline.tracks.clear();
         timeline.tracks.push(hifishifter_kernel::state::Track {
             id: "capture-track".into(),

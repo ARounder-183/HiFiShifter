@@ -254,10 +254,60 @@ impl HostClipTarget {
     }
 }
 
+/// 宿主 Undo 块关闭之后的结果：`Undo_GetCurEntry` 的读数（或“没有撤销 API”）。
+///
+/// 【为什么需要共享它】关块可能发生在另一个线程的 `Drop` 上（排队到宿主线程再关），
+/// 而 ParamHistory 的落账需要知道**这一块**对应哪个宿主条目。在服务节拍读“当前游标”
+/// 会把“块关后用户立刻按了 Ctrl+Z”误记成这一块的条目（把撤销当成落账）。
+/// 所以在真正关块的那一刻记下读数，落账只读这一格。
+pub(crate) struct UndoBlockClose {
+    state: std::sync::Mutex<UndoBlockCloseReading>,
+}
+
+enum UndoBlockCloseReading {
+    /// 块还没关（排队中）。
+    Pending,
+    /// 块已关；内层是关块后读到的游标（`None` = 宿主没有撤销 API / 不在宿主线程）。
+    Closed(Option<(i32, i32)>),
+}
+
+impl UndoBlockClose {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: std::sync::Mutex::new(UndoBlockCloseReading::Pending),
+        })
+    }
+
+    pub(crate) fn closed(cursor: Option<(i32, i32)>) -> Arc<Self> {
+        Arc::new(Self {
+            state: std::sync::Mutex::new(UndoBlockCloseReading::Closed(cursor)),
+        })
+    }
+
+    fn mark(&self, cursor: Option<(i32, i32)>) {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) =
+            UndoBlockCloseReading::Closed(cursor);
+    }
+
+    /// `None` = 还没关；`Some(cursor)` = 已关。
+    pub(crate) fn reading(&self) -> Option<Option<(i32, i32)>> {
+        match *self.state.lock().unwrap_or_else(|e| e.into_inner()) {
+            UndoBlockCloseReading::Pending => None,
+            UndoBlockCloseReading::Closed(cursor) => Some(cursor),
+        }
+    }
+}
+
 /// 一个真实宿主Undo块；关闭视图/错误也收尾。析构不在错误线程调用宿主API。
 pub(crate) struct HostUndoBlock {
     host: Arc<NativeHost>,
     project: usize,
+    /// 关块前是否写一个 P_EXT 锚点（参数手势的块：宿主只认 project state 的变化）。
+    anchor: bool,
+    /// 关块后的宿主游标读数（见 [`UndoBlockClose`]）。
+    close: Arc<UndoBlockClose>,
+    /// 是否已经关过（显式关闭 / Drop 只做一次）。
+    closed: bool,
     /// 这条撤销记录的标签（`Undo_EndBlock2` 的第二个参数）。
     ///
     /// 【为什么跟着块走】`Drop` 可能在别的线程上执行，块结束后才由宿主线程补关；
@@ -273,6 +323,16 @@ impl HostUndoBlock {
     /// 在宿主撤销栈里看到的那个名字，日志与界面必须同源。
     pub(crate) fn label(&self) -> Option<&str> {
         self.label.as_deref()
+    }
+
+    /// 给已经开着的块补上锚点（参数手势在非参数编辑的空闲窗口内开始时）。
+    pub(crate) fn mark_anchor(&mut self) {
+        self.anchor = true;
+    }
+
+    /// 关块之后由 `HostUndo` 读取的宿主游标槽。
+    pub(crate) fn close_state(&self) -> Arc<UndoBlockClose> {
+        self.close.clone()
     }
 }
 
@@ -291,12 +351,23 @@ impl Drop for HostUndoBlock {
         // 【为什么不是就地 `on_host`】那会**阻塞**等宿主线程来取任务，而 `Drop` 可能
         // 正跑在宿主线程等待的那把锁上 —— 实测一个 workspace 用例因此永久挂起。
         // 排队是异步的：调用方立刻返回，块由宿主线程在下一次 tick 关掉。
-        if std::thread::current().id() != self.host.thread {
-            self.host.queue_undo_end(self.project, self.label.clone());
+        if self.closed {
             return;
         }
-        self.host
-            .end_project_undo(self.project, self.label.as_deref());
+        self.closed = true;
+        if std::thread::current().id() != self.host.thread {
+            self.host.queue_undo_end(
+                self.project,
+                self.label.clone(),
+                self.anchor,
+                self.close.clone(),
+            );
+            return;
+        }
+        let cursor = self
+            .host
+            .end_project_undo(self.project, self.label.as_deref(), self.anchor);
+        self.close.mark(cursor);
     }
 }
 
@@ -350,7 +421,53 @@ impl Drop for UndoBlockClosing {
     }
 }
 
+/// 写宿主 undo 锚点所需的三个入口（CountTracks / GetTrack / GetSetMediaTrackInfo_String）。
+///
+/// 【为什么单列一束】folder 的只读 API 文档写着“绝不写”；锚点必须写 `P_EXT`。
+/// 单列一束让“这是唯一会写轨道文本的入口”成为类型可见的事实。
+pub(super) struct UndoAnchorApi {
+    pub count: super::folder::CountTracks,
+    pub get: super::folder::GetTrack,
+    pub text: super::folder::TrackText,
+}
+
 impl NativeHost {
+    /// 在第一条轨道上写一个单调的 `P_EXT:HiFiShifterUndoAnchor` 字符串。
+    ///
+    /// 【为什么是它】REAPER 的 Undo 条目判据是 project state 变化（1.4 实测：空
+    /// block、MarkProjectDirty、Undo_OnStateChange 都不建档；写 P_EXT 字符串会）。
+    /// 只写一个计数，不承载状态 —— 参数快照仍由插件的 ParamHistory 拥有。
+    pub(crate) fn set_undo_anchor(&self, project: *mut c_void) -> bool {
+        if !self.on_host_thread() {
+            return false;
+        }
+        let Some(api) = &self.undo_anchor else {
+            return false;
+        };
+        let count = unsafe { (api.count)(project) };
+        if count <= 0 {
+            return false;
+        }
+        let track = unsafe { (api.get)(project, 0) };
+        if track.is_null() {
+            return false;
+        }
+        static NEXT_ANCHOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let token = NEXT_ANCHOR
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            .to_string();
+        let mut buffer = token.into_bytes();
+        buffer.push(0);
+        unsafe {
+            (api.text)(
+                track,
+                c"P_EXT:HiFiShifterUndoAnchor".as_ptr(),
+                buffer.as_mut_ptr() as *mut c_char,
+                true,
+            )
+        }
+    }
+
     /// 可选写能力与只读几何独立；缺setter时GUI保持只读，不调用未查到的函数。
     pub(crate) fn can_edit_clips(&self) -> bool {
         self.write.is_some() && self.geometry.is_some()
@@ -389,10 +506,11 @@ impl NativeHost {
         self: &Arc<Self>,
         authorized: &impl Fn() -> bool,
         label: Option<String>,
+        anchor: bool,
     ) -> Result<HostUndoBlock, String> {
         // 宿主调用必须在宿主线程上执行；不在就投递过去并原地等它完成（见 `host::marshal`）。
         if std::thread::current().id() != self.thread {
-            return self.on_host(|| self.begin_project_undo(authorized, label.clone()))?;
+            return self.on_host(|| self.begin_project_undo(authorized, label.clone(), anchor))?;
         }
         if !self.has_project_history() {
             return Err("REAPER project history API unavailable".into());
@@ -407,6 +525,9 @@ impl NativeHost {
             host: self.clone(),
             project: project as usize,
             label,
+            anchor,
+            close: UndoBlockClose::new(),
+            closed: false,
         };
         checked(authorized, || unsafe {
             (self.write.as_ref().unwrap().begin)(project)
@@ -418,17 +539,24 @@ impl NativeHost {
     /// 【为什么是队列而不是阻塞投递】见 [`HostUndoBlock::drop`]：阻塞投递会在
     /// "`Drop` 跑在宿主线程正等的那把锁上"时自锁。队列由宿主线程的下一次
     /// [`Self::drain_undo_ends`] 排空。
-    pub(crate) fn queue_undo_end(&self, project: usize, label: Option<String>) {
+    pub(crate) fn queue_undo_end(
+        &self,
+        project: usize,
+        label: Option<String>,
+        anchor: bool,
+        close: Arc<UndoBlockClose>,
+    ) {
         let mut queued = self.undo_ends.lock_or_recover();
         // 同一个项目只留一次：一个块只会结束一次，重复排队没有意义。
         // 【标签取第一个非空的】块只开一次，先排队的那一笔就是它的真实标签。
-        if let Some(entry) = queued.iter_mut().find(|(known, _)| *known == project) {
+        if let Some(entry) = queued.iter_mut().find(|(known, _, _, _)| *known == project) {
             if entry.1.is_none() {
                 entry.1 = label;
             }
+            entry.2 = entry.2 || anchor;
             return;
         }
-        queued.push((project, label));
+        queued.push((project, label, anchor, close));
     }
 
     /// 在宿主线程上排空待结束的 Undo 块。**不在宿主线程时什么都不做**（留给下一次）。
@@ -442,8 +570,9 @@ impl NativeHost {
         }
         // 【先标脏、再关块】已经搬进 `end_project_undo` —— 那是 `(write.end)` 的唯一
         // 调用点，队列与就地两条路径都经过它。
-        for (project, label) in queued {
-            self.end_project_undo(project, label.as_deref());
+        for (project, label, anchor, close) in queued {
+            let cursor = self.end_project_undo(project, label.as_deref(), anchor);
+            close.mark(cursor);
         }
     }
 
@@ -451,16 +580,21 @@ impl NativeHost {
     ///
     /// 抽成方法是为了让 [`HostUndoBlock::drop`] 在**别的线程**上也能把块关掉：
     /// 那时它把这次调用投递到宿主线程，而不是就地放弃（见那里的说明）。
-    pub(crate) fn end_project_undo(&self, project: usize, label: Option<&str>) {
+    pub(crate) fn end_project_undo(
+        &self,
+        project: usize,
+        label: Option<&str>,
+        anchor: bool,
+    ) -> Option<(i32, i32)> {
         let Some(api) = &self.geometry else {
-            return;
+            return None;
         };
         let Some(write) = &self.write else {
-            return;
+            return None;
         };
         let project = project as *mut c_void;
         if !unsafe { (api.validate)(project, project, c"ReaProject*".as_ptr()) } {
-            return;
+            return None;
         }
         // 【为什么是品牌名而不是文案】后端不持有 UI 文案（见 `model.rs` 的同名
         // 约定）。这里写进的是**宿主自己的**撤销栈，宿主会把它显示在它自己的
@@ -494,6 +628,21 @@ impl NativeHost {
             // 工程脏标记现在由 `DocumentSession::note_project_dirty()` 在**发布之后**
             // 声明一次（一条链路），由 20 ms 心跳冲刷。位置与关块无关。
             //
+            // 【anchor：让宿主“看见”这一笔】REAPER 7.85 实测：空的 Undo_BeginBlock2/
+            // Undo_EndBlock2 不建条目 —— 它的判据是 project state 变了。给第一条轨写
+            // 一个私有 P_EXT 字符串是唯一最小的、可逆的 state change（用 1.4 的
+            // ReaScript 探针验证过：n 1→2→3，undo 恢复旧值）。它只存一个单调计数，
+            // **不承载任何曲线数据**。
+            if anchor && !self.set_undo_anchor(project) {
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "undo.anchor.failed",
+                    format_args!(
+                        "[undo] anchor failed: could not write P_EXT:HiFiShifterUndoAnchor (label={:?})",
+                        label.unwrap_or_default()
+                    ),
+                );
+            }
             // 【`closing` 必须覆盖这一整段】`Undo_EndBlock2` 会**同步**回调 `getState`，
             // 而那时的载荷必须是文档级完整快照（见 `ExtensionOwner::encode_state`）。
             unsafe { (write.end)(project, name.as_ptr(), -1) };
@@ -515,6 +664,7 @@ impl NativeHost {
                 self.note_undo_entry_time(index);
             }
         }
+        cursor_after
     }
     /// 读一次宿主撤销游标，并回答"它是不是刚刚**后退**过"。
     ///
@@ -532,7 +682,7 @@ impl NativeHost {
     ///
     /// 【为什么两个都要】索引回答"撤销栈停在哪"，状态标识回答"那一条还是不是原来那一条"
     /// —— 宿主的栈在回退点截断，新条目会占用旧索引。只看索引会把新条目当成我们的旧
-    /// 条目，于是把一段已经被撤销的曲线"复活"（见 `render::undo_journal`）。
+    /// 条目，于是把一段已经被撤销的曲线"复活"（见 `render::param_history`）。
     ///
     /// 【为什么只允许宿主线程】两个都是宿主 API。不在宿主线程时返回 `None`，调用方
     /// 下一拍再来 —— 这条路径绝不投递等待（那是 250 ms 的预算）。
@@ -1134,6 +1284,9 @@ impl HostClipTarget {
             host: self.host.clone(),
             project: self.project,
             label: None,
+            anchor: false,
+            close: UndoBlockClose::new(),
+            closed: false,
         };
         let api = self.api()?;
         checked(authorized, || unsafe {

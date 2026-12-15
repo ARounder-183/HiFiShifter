@@ -792,6 +792,49 @@ pub(crate) struct EmittedClipPitch {
     pub source_window: [f64; 2],
 }
 
+/// 编辑器时间线锁：**不属于**文档锁序图（`DocumentSession` 的五把锁）。
+///
+/// 【为什么包一层】`DocumentSession` 的锁序是 `transaction → edits → timeline →
+/// 宿主事实`；而 `EditorSession.timeline` 是另一个对象。命令路径经常先持它再读
+/// 文档（例如 `present_host_inventory` 会取 `document.edits`），工作区路径又持
+/// `document.edits` 再取 `document.timeline`。把编辑器时间线也按 `Timeline` 排位，
+/// 会把这两条**互不相干**的锁误判成环。这里保留锁与毒化恢复行为，但显式不登记 rank。
+pub(crate) struct EditorTimelineLock(Mutex<TimelineState>);
+
+impl EditorTimelineLock {
+    pub(crate) fn new(value: TimelineState) -> Self {
+        Self(Mutex::new(value))
+    }
+
+    /// 兼容调用点：参数只是文档锁序的标记，编辑器时间线不参与排序。
+    #[track_caller]
+    pub(crate) fn lock_or_recover_ranked(
+        &self,
+        _rank: crate::sync::LockRank,
+    ) -> std::sync::MutexGuard<'_, TimelineState> {
+        self.0.lock_or_recover()
+    }
+
+    #[track_caller]
+    pub(crate) fn lock_or_recover_checked(
+        &self,
+    ) -> (std::sync::MutexGuard<'_, TimelineState>, bool) {
+        self.0.lock_or_recover_checked()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.0.is_poisoned()
+    }
+}
+
+impl std::ops::Deref for EditorTimelineLock {
+    type Target = Mutex<TimelineState>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 pub struct EditorSession {
     /// 时间线/参数来源（[`SessionBacking`]）。
     ///
@@ -799,7 +842,7 @@ pub struct EditorSession {
     /// 一个枚举让"Capture 没有文档"成为**编译期可见**的事实，而不是一个可能被忽略的
     /// `Option`。取值一律通过 [`Self::document`] / [`Self::require_document`]。
     backing: SessionBacking,
-    pub(crate) timeline: Mutex<TimelineState>,
+    pub(crate) timeline: EditorTimelineLock,
     /// 组件 state 恢复出来的 Capture 用户编辑，等待下一次时间线加载时叠上去。
     ///
     /// 【为什么放在会话上而不是 owner 上】它是"要应用进本会话时间线的数据"，
@@ -810,31 +853,6 @@ pub struct EditorSession {
     /// "几何刷新后整份视图看起来不同"。
     pub(super) param_intents: Mutex<Vec<hifishifter_kernel::editor::ParamEditIntent>>,
     pub(super) history: Mutex<TimelineHistory>,
-    /// 参数权威的逐步快照：history record index → authority。
-    /// 显示数组不再进历史；undo/redo 只回放这一层。
-    authority_history: Mutex<
-        std::collections::BTreeMap<
-            usize,
-            hifishifter_kernel::editor::param_authority::ParamAuthority,
-        >,
-    >,
-    block_edit_history: Mutex<
-        std::collections::BTreeMap<
-            usize,
-            std::collections::BTreeMap<String, hifishifter_kernel::param_blocks::ParamBlockEditSet>,
-        >,
-    >,
-    /// 由**参数手势**建立的那些历史位置（升序、有界）。
-    ///
-    /// 【为什么需要它】撤销按钮只有一条，而它背后有两套栈：插件自己的参数权威，与宿主
-    /// 的工程撤销栈。今天视图层把 `history_step` **无条件**转成宿主撤销（
-    /// `client.rs` 的那段截获），于是用户按按钮撤掉的是"上一条宿主条目"，参数线纹丝
-    /// 不动 —— 而那条路正是让 REAPER 未响应 2–3 秒的那条。
-    ///
-    /// 【判据】"当前位置是不是一次参数手势建立的"。是 ⇒ 这一下该由插件撤（它有对应的
-    /// 权威快照，且不需要宿主参与）；不是 ⇒ 交给宿主（那一步是 item 编辑之类，插件
-    /// 无从撤销）。这个判断必须是**可判定的事实**，不能靠"哪本栈更长"去猜。
-    pub(super) param_positions: Mutex<std::collections::VecDeque<usize>>,
     pub(super) project: Mutex<ProjectState>,
     // 设置**不在**这里：它属于用户，不属于某一个 ARA 文档。此前它是本结构体的字段，
     // 于是每个工程一份、初始化为出厂默认，换工程即丢。现在由进程级的
@@ -1122,7 +1140,20 @@ pub struct EditorSession {
     /// 没有任何代码在持有别的锁时取它，也没有任何代码在持有它时取别的锁 —— 它是叶子。
     apply_cache: std::sync::RwLock<Option<std::sync::Arc<Value>>>,
     closed: AtomicBool,
-    pub(super) suppress_history: AtomicBool,
+    /// 宿主是否为本文档提供撤销栈（`ProjectHistory`）。
+    ///
+    /// 【为什么必须有它】宿主模式下参数历史**只有一本**：宿主栈 + `ParamHistory`。
+    /// `TimelineHistory` 只服务 LocalHistory（宿主没有撤销栈 / Capture），在宿主模式下
+    /// 再记一份参数步骤就是上一轮 R2.3 的“两本账互相踩”。由 `ExtensionOwner::editor_session`
+    /// 在拿到会话时按 `project_history_host().is_some()` 写入；Capture 恒为假。
+    host_history: AtomicBool,
+    /// 当前显式的撤销组（`begin_undo_group` 打开；`end_undo_group` 关闭）。
+    ///
+    /// 【为什么是带身份的状态而不是布尔】旧 `suppress_history: AtomicBool` 只能表达
+    /// “现在在组里”，并发第二笔手势看到它就直接吞掉自己的检查点 —— 两笔手势并成
+    /// 一笔。现在组保存着它自己的标签，重复 begin 会如实报告
+    /// `nested gesture group while one is open`。
+    gesture: Mutex<Option<String>>,
     /// 参数提交手势序号（仅诊断：`[param] commit stroke gesture=…`）。
     pub(super) param_commit_seq: AtomicU64,
     /// **上一次采纳过的**宿主编辑器视图选择（A5），用于与宿主的新选择比对。
@@ -1181,6 +1212,48 @@ struct FadeReadout {
     min_out: f64,
     min_auto_in: f64,
     min_auto_out: f64,
+}
+
+impl EditorSession {
+    /// 宿主是否为本文档提供撤销栈（由 `ExtensionOwner::editor_session` 写入）。
+    pub(crate) fn set_host_history(&self, available: bool) {
+        // Capture 没有文档：它的历史永远是本地时间线历史。
+        if self.document().is_some() {
+            self.host_history.store(available, Ordering::Release);
+        }
+    }
+
+    /// 宿主模式（有宿主撤销栈）：`TimelineHistory` 不记任何步骤，参数历史只在 ParamHistory。
+    pub(super) fn host_history_enabled(&self) -> bool {
+        self.document().is_some() && self.host_history.load(Ordering::Acquire)
+    }
+
+    /// 是否有显式的 `begin_undo_group` 组开着。
+    pub(super) fn gesture_open(&self) -> bool {
+        self.gesture.lock_or_recover().is_some()
+    }
+
+    /// 推一次本地历史状态事件。宿主模式不发：那一份由 `owner.history_authority().snapshot`
+    /// 推送（宿主栈），本地 `TimelineHistory` 的载荷会把它覆盖成另一本账。
+    pub(super) fn emit_history_state(&self) {
+        if self.host_history_enabled() {
+            return;
+        }
+        self.emit(
+            "history_state",
+            crate::editor::commands::history_state(self),
+        );
+    }
+
+    /// 本地（无宿主撤销栈）时间线历史打点；调用方已判定应记录。
+    pub(super) fn record_local_history_checkpoint(&self, timeline: &TimelineState, label: &str) {
+        history::checkpoint(
+            &mut self.history.lock_or_recover(),
+            timeline,
+            label.to_owned(),
+            || None,
+        );
+    }
 }
 
 impl ParamHost for EditorSession {
@@ -1315,15 +1388,11 @@ impl ParamHost for EditorSession {
         &self.timeline
     }
     fn checkpoint_timeline(&self, timeline: &TimelineState, operation: HistoryOp) {
-        if self.suppress_history.load(Ordering::Acquire) {
+        // 宿主模式只有一本历史（宿主栈 + ParamHistory）；组内写入由组自己的检查点覆盖。
+        if self.host_history_enabled() || self.gesture_open() {
             return;
         }
-        history::checkpoint(
-            &mut self.history.lock_or_recover(),
-            timeline,
-            operation.key().into(),
-            || None,
-        );
+        self.record_local_history_checkpoint(timeline, operation.key());
     }
     fn mark_dirty(&self) {
         self.revision_bumps_dirty.fetch_add(1, Ordering::Relaxed);

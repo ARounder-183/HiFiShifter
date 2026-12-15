@@ -43,7 +43,11 @@ impl EditorSession {
     /// 磁盘读），而 `RenderInput.sources` 按**源 id** 索引 —— 不做这一步，渲染会因为
     /// "找不到素材"失败。参数曲线不受影响：它就是时间线本身。
     pub(crate) fn render_timeline(&self) -> Result<TimelineState, String> {
-        self.native_timeline(self.timeline.lock_or_recover().clone())
+        self.native_timeline(
+            self.timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clone(),
+        )
     }
 
     /// 把"这次编辑还没被渲染"重新排上队（不推进任何票据）。
@@ -146,7 +150,11 @@ impl EditorSession {
     /// "取新基线 → 再交一次"这一件事。
     pub(super) fn submit_workspace_edit(&self, timeline: &TimelineState) -> Result<(), String> {
         let document = self.require_document()?;
-        let groups = document.edits.lock_or_recover().groups.clone();
+        let groups = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .groups
+            .clone();
         let groups = if groups.is_empty() {
             None
         } else {
@@ -249,7 +257,11 @@ impl EditorSession {
         // 【为什么排在旁通门之后】"要不要工作"必须先于"能不能开始"：旁通时宿主不会来
         // 取输出，分析是否收敛**不影响**这一轮的结论。把顺序倒过来，一个还没收敛的分析
         // 就会让旁通门永远走不到，而状态栏会一直显示"在分析"。
-        if self.requires_analysis(&self.timeline.lock_or_recover()) {
+        if self.requires_analysis(
+            &self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
+        ) {
             return Err("pitch analysis pending".into());
         }
         Ok(Some((document, generation)))
@@ -292,7 +304,8 @@ impl EditorSession {
                 crate::host::reaper::FxBypass::Active => {
                     active += 1;
                     if first_active.is_none() {
-                        first_active = Some(format!("{writer}{}", if *playback { "p" } else { "e" }));
+                        first_active =
+                            Some(format!("{writer}{}", if *playback { "p" } else { "e" }));
                     }
                 }
                 crate::host::reaper::FxBypass::Bypassed => bypassed += 1,
@@ -465,7 +478,11 @@ impl EditorSession {
             self.emit_state();
             return Ok(());
         }
-        if self.requires_analysis(&self.timeline.lock_or_recover()) {
+        if self.requires_analysis(
+            &self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
+        ) {
             return Err("pitch analysis pending".into());
         }
         let generation = self.generation.load(Ordering::Acquire);

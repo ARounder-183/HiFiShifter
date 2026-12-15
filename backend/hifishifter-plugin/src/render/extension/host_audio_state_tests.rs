@@ -292,7 +292,9 @@ fn render_input_invalidation_reaches_the_playback_instance() {
     // 持事务调用：`prepare_job` 会在事务处阻塞，后台不会真的去渲染合成夹具文档
     // （与 `vst3.rs` 的离线 setup 用例同一手法）。`invalidate_render_input` 刻意
     // **不**取事务，所以这里不会自锁。
-    let held = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+    let held = document
+        .transaction
+        .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
     document.invalidate_render_input();
     assert!(
         document.render_epoch.load(Ordering::Acquire) > epoch_before,

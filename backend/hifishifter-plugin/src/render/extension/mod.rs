@@ -71,11 +71,11 @@ use types::*;
 pub use render_block::RenderOutcome;
 // BlockEvidence / InstanceMode 进了壳的 process/测试 API 面（capture_observe /
 // render_block 的签名与音频边界测试），随方法一起 pub。
-pub use types::{BlockEvidence, InstanceMode};
 pub(crate) use types::{
     classify_host_audio, CaptureOutput, CaptureStage, HostAudioFacts, HostAudioReading,
     HostAudioState, HostAudioStatus, RestoreIdentityVerdict, ScopeSource, SnapshotSource,
 };
+pub use types::{BlockEvidence, InstanceMode};
 pub(crate) use types::{RepeatRenderGate, RepeatVerdict};
 // 只有测试会数这个上界（`bound_tests` 用它把"缺源的轮次"跑满一整轮闸）。
 #[cfg(test)]
@@ -318,6 +318,8 @@ pub struct ExtensionOwner {
     /// 【为什么在实例上】"这一轮不算"是**逐实例**的事实（版本、分配、快照都是本实例
     /// 的），文档级计数会把一个实例的永久停摆平均掉。
     defer_streak: AtomicU32,
+    /// 上一轮 Deferred 的原因：连续同一原因才升级为 WARN（WP-7）。
+    defer_reason: Mutex<Option<&'static str>>,
     /// 文档最近一次收口的代次（由 [`super::document::DocumentSession::publish_generation`]
     /// 写入）。`fetch_max` 语义：中间漏掉几代不影响结论，只影响"少刷一次"。
     pending_generation: AtomicU64,
@@ -877,13 +879,17 @@ fn render_reason_totals() -> &'static std::sync::Mutex<RenderReasonTotals> {
 
 /// 记一次 `[render] deferred reason=…`。
 pub(crate) fn note_render_deferred(reason: &'static str) {
-    let mut totals = render_reason_totals().lock().unwrap_or_else(|error| error.into_inner());
+    let mut totals = render_reason_totals()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     *totals.deferred.entry(reason).or_insert(0) += 1;
 }
 
 /// 记一次 `[render] retry reason=…`。
 pub(crate) fn note_render_retry(reason: &'static str) {
-    let mut totals = render_reason_totals().lock().unwrap_or_else(|error| error.into_inner());
+    let mut totals = render_reason_totals()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     *totals.retry.entry(reason).or_insert(0) += 1;
 }
 
@@ -894,7 +900,9 @@ pub(crate) fn flush_render_reason_totals() {
     const WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
     let now = std::time::Instant::now();
     let (deferred, retry) = {
-        let mut totals = render_reason_totals().lock().unwrap_or_else(|error| error.into_inner());
+        let mut totals = render_reason_totals()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if now.duration_since(totals.last_flush) < WINDOW {
             return;
         }
@@ -929,6 +937,9 @@ pub(crate) fn flush_render_reason_totals() {
 pub(crate) enum PrepareOutcome {
     /// 这一版算完并发布了，或确认已是最新。
     Published,
+    /// 这一轮处理完了、但没有新产物（重复闸、没有可渲染 clip、预期静音）。
+    /// 字段是 `[render] settled` 的 `reason=`。
+    Settled(&'static str),
     /// 这一轮没算；字段同时是 `[render] deferred` 的 `reason=`。
     Deferred(&'static str),
     /// 算完了但世界变了，成品作废。
@@ -936,15 +947,16 @@ pub(crate) enum PrepareOutcome {
 }
 
 impl PrepareOutcome {
-    /// 脏位可以清吗（= 这一版真的处理完了）。
+    /// 脏位可以清吗（= 这一版真的处理完了，或已确认这一版没有可产出的东西）。
     pub(crate) fn clears_dirty(self) -> bool {
-        matches!(self, Self::Published)
+        matches!(self, Self::Published | Self::Settled(_))
     }
 
     /// 诊断里的短名。
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Published => "published",
+            Self::Settled(reason) => reason,
             Self::Deferred(reason) => reason,
             Self::Superseded => "superseded",
         }
@@ -1174,10 +1186,17 @@ mod prepare_retry_tests {
     #[test]
     fn the_backoff_table_is_monotonic_and_bounded() {
         for pair in PREPARE_RETRY_BACKOFF_MS.windows(2) {
-            assert!(pair[0] < pair[1], "退避必须递增：{:?}", PREPARE_RETRY_BACKOFF_MS);
+            assert!(
+                pair[0] < pair[1],
+                "退避必须递增：{:?}",
+                PREPARE_RETRY_BACKOFF_MS
+            );
         }
         assert_eq!(*PREPARE_RETRY_BACKOFF_MS.last().unwrap(), 2000);
-        assert!(PREPARE_RETRY_BACKOFF_MS[0] >= 8, "第一档不得短于一次音频块的一半");
+        assert!(
+            PREPARE_RETRY_BACKOFF_MS[0] >= 8,
+            "第一档不得短于一次音频块的一半"
+        );
     }
 
     /// **不变量 I-9：没有静默放弃。**
@@ -1186,13 +1205,20 @@ mod prepare_retry_tests {
     /// `Ok` 读作"处理完了" ⇒ 清脏位 ⇒ 补排被自己挡掉 ⇒ 那一轮永远不再来。三值结论
     /// 的唯一意义就是让"这一轮没算"与"这一版处理完了"在**类型上**不可混淆。
     #[test]
-    fn only_a_published_round_may_clear_the_dirty_flag() {
+    fn only_a_published_or_settled_round_may_clear_the_dirty_flag() {
         assert!(PrepareOutcome::Published.clears_dirty());
+        assert!(PrepareOutcome::Settled("repeat-suppressed").clears_dirty());
+        assert!(PrepareOutcome::Settled("nothing-to-render").clears_dirty());
+        assert!(PrepareOutcome::Settled("silence-expected").clears_dirty());
         assert!(!PrepareOutcome::Superseded.clears_dirty());
         assert!(!PrepareOutcome::Deferred("model-not-settled").clears_dirty());
         assert_eq!(
-            PrepareOutcome::Deferred("repeat-suppressed").as_str(),
+            PrepareOutcome::Settled("repeat-suppressed").as_str(),
             "repeat-suppressed"
+        );
+        assert_eq!(
+            PrepareOutcome::Deferred("model-not-settled").as_str(),
+            "model-not-settled"
         );
     }
 

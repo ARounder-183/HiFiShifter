@@ -9,7 +9,6 @@
 //! 的唯一写入口（write_range）上，显示数组由 materialize_views_locked 自然派生。
 //! 这里**不**直接改 params_by_root_track —— 那条路会在下一次投影时被覆盖。
 
-use crate::sync::MutexExt;
 use hifishifter_kernel::editor::clipboard_paste::{plan_paste, PastePoint};
 use hifishifter_kernel::editor::{params, ParamSelectionWindow, SelectionFrameRange};
 use hifishifter_kernel::state::PitchAnalysisAlgo;
@@ -68,7 +67,9 @@ pub(crate) fn paste_vocalshifter_clipboard(
     };
 
     let (track_id, root, frame_period_ms, max_frames, algorithm) = {
-        let mut timeline = session.timeline.lock_or_recover();
+        let mut timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let Some(track_id) = timeline.selected_track_id.clone() else {
             return Ok(json!({"ok": false, "error": "no_pitch_line_selected"}));
         };

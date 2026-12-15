@@ -4,7 +4,7 @@ use crate::editor::session::EditorSession;
 use crate::host::geometry::{host_value_compatible, HostClipGeometry};
 use crate::render::document::DocumentSession;
 use crate::render::extension::{ExtensionOwner, RenderDirtyReason};
-use crate::sync::{DOCUMENT_TRANSACTION, MutexExt};
+use crate::sync::{MutexExt, DOCUMENT_TRANSACTION};
 use hifishifter_kernel::editor::param_authority::PlacedRun;
 use hifishifter_kernel::state::{Clip, TimelineState};
 use serde::{Deserialize, Serialize};
@@ -111,7 +111,9 @@ fn selected_clips(
     if ids.is_empty() || ids.len() > MAX_CLIPS {
         return Err("clip operation batch must contain 1..512 items".into());
     }
-    let timeline = editor.timeline.lock_or_recover();
+    let timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     let mut seen = BTreeSet::new();
     ids.into_iter()
         .map(|id| {
@@ -169,7 +171,11 @@ fn capture(
 ) -> Result<ClipboardItems, String> {
     let document = owner.editor_document()?;
     let mut clips = selected_clips(editor, input, false)?;
-    let mut tracks = editor.timeline.lock_or_recover().tracks.clone();
+    let mut tracks = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks
+        .clone();
     tracks.sort_by_key(|track| track.order);
     tracks.retain(|track| clips.iter().any(|clip| clip.track_id == track.id));
     let origin_sec = clips
@@ -231,11 +237,18 @@ fn capture(
 /// 【为什么按**根轨**取】权威是 root 作用域的：一条子轨的曲线其实存在它的根上。
 /// 按 `clip.track_id` 直接取会在子轨上取到空表，于是"复制带曲线"静默失效。
 fn capture_curve_seed(document: &DocumentSession, clip: &Clip) -> Option<ClipCurveSeed> {
-    let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
-    // 【锁序】文档声明的顺序是 `transaction → timeline → edits`。先取 `edits` 再取
-    // `timeline` 是反向的 —— 那条路在宿主并发刷新时会构成真实的死锁窗口。
-    let timeline = document.timeline.lock_or_recover().clone()?;
-    let edits = document.edits.lock_or_recover();
+    let _transaction = document
+        .transaction
+        .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
+    // 【锁序】文档声明的顺序是 `transaction → edits → timeline`。这里先克隆
+    // `timeline`（guard 立即释放）再取 `edits`，不构成嵌套。
+    let timeline = document
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone()?;
+    let edits = document
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits);
     let root = root_track_of(&timeline, &clip.track_id);
     let authority = edits.authority.root(&root)?;
     let start = clip.start_sec;
@@ -499,7 +512,9 @@ pub(crate) fn plan_paste(
         .filter(|host| host.can_clipboard_items())
         .ok_or("host clipboard capability unavailable")?;
     let (mut current, selected) = {
-        let timeline = editor.timeline.lock_or_recover();
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         (timeline.tracks.clone(), timeline.selected_track_id.clone())
     };
     current.sort_by_key(|track| track.order);
@@ -583,7 +598,7 @@ pub(crate) fn execute_paste(
         let target = &tracks[item.slot];
         owner.refresh_host_transport();
         let root = {
-            let tracks = document.ui_tracks.lock_or_recover();
+            let tracks = document.ui_tracks_snapshot();
             tracks
                 .get(target.inventory_guid())
                 .map(|track| track.id.clone())
@@ -593,8 +608,12 @@ pub(crate) fn execute_paste(
         // 两者之间只差一次线性重映射（`place_runs_from_window`）。这里不碰任何几何
         // 解算：粘贴不改源窗口、不改方向，那两件事已经在 `before` 里冻结了。
         if let Some(seed) = item.seed.as_ref().filter(|seed| !seed.is_empty()) {
-            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
-            let mut edits = document.edits.lock_or_recover();
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             edits.authority.place_runs_from_window(
                 &root,
                 (seed.start_sec, seed.start_sec + seed.length_sec),
@@ -752,7 +771,7 @@ impl MediaReceipt {
             }
             let track = document
                 .ui_tracks
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks)
                 .get(track_guid)
                 .map(|track| track.id.clone());
             if track.is_none_or(|track| clip["track_id"] != format!("{namespace}{track}")) {
@@ -781,10 +800,12 @@ mod tests {
         let track = api.ui_track(&|| true).unwrap();
         let geometry = track.items[0].geometry.clone();
         let document = DocumentSession::new(987654);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track.clone());
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track.clone());
         let mut timeline = hifishifter_kernel::state::TimelineState::default();
         document.present_host_inventory(&mut timeline, "fast-");
         let mut payload = serde_json::to_value(timeline.to_payload()).unwrap();

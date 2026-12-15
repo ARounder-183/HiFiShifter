@@ -8,13 +8,13 @@ use std::ffi::{c_char, c_void};
 pub(super) mod item_chunk;
 pub(crate) use item_chunk::RewrittenItem;
 mod write;
-pub(crate) use write::{HostClipTarget, HostUndoBlock};
 /// "宿主正在 `Undo_EndBlock2` 里"与"它来取过几次状态"（诊断，见 `write.rs`）。
 ///
 /// 【为什么要在这里再导出一次】`getState` 落在 `render::extension::session` 上，
 /// 而那个模块不是 `reaper` 的子模块 —— 没有这条再导出，判据只能写在宿主适配层里，
 /// 而它恰好是唯一**看不到**回调的地方。
 pub(crate) use write::{note_undo_get_state, undo_block_is_closing};
+pub(crate) use write::{HostClipTarget, HostUndoBlock};
 mod media;
 mod midi;
 mod midi_time;
@@ -237,12 +237,21 @@ pub(crate) struct NativeHost {
     /// 记录新条目时先丢掉所有索引大于它的旧记录，于是"用户回退后再编辑"造成的重编号
     /// 不会留下错位的时间。宿主的自有条目（不是本插件创建的）没有时间，读作 `null`。
     undo_entry_times: std::sync::Mutex<std::collections::BTreeMap<i32, u64>>,
+    /// 写 undo 锚点的宿主入口（可选：缺它时退化为“无宿主条目”，并记 Warn）。
+    undo_anchor: Option<write::UndoAnchorApi>,
     /// 需要在宿主线程结束、但 `Drop` 发生在别的线程上的 Undo 块（项目指针）。
     ///
     /// 【为什么是队列】见 `HostUndoBlock::drop`：就地阻塞投递会在"Drop 跑在宿主
     /// 线程正等的那把锁上"时自锁。队列由 [`NativeHost::drain_undo_ends`] 在宿主
     /// 线程上排空。
-    undo_ends: std::sync::Mutex<Vec<(usize, Option<String>)>>,
+    undo_ends: std::sync::Mutex<
+        Vec<(
+            usize,
+            Option<String>,
+            bool,
+            std::sync::Arc<write::UndoBlockClose>,
+        )>,
+    >,
     /// 上一次观察到的宿主撤销游标 `(entry, state)`。
     ///
     /// 【为什么需要记住"上一次"】`setState` 到达时，"宿主在回放撤销栈"与"宿主把刚才
@@ -962,6 +971,10 @@ impl NativeHost {
             }
             _ => None,
         };
+        let undo_anchor = lookup!(c"CountTracks", folder::CountTracks)
+            .zip(lookup!(c"GetTrack", folder::GetTrack))
+            .zip(lookup!(c"GetSetMediaTrackInfo_String", folder::TrackText))
+            .map(|((count, get), text)| write::UndoAnchorApi { count, get, text });
         // FX 旁通读数：**每条链**各自四件，缺一不可（缺了就整体降级为 Unknown）。
         //
         // 【为什么 take 侧独立可选】`TakeFX_*` 是后来才进宿主的一族。缺它时 take 链上
@@ -1046,6 +1059,7 @@ impl NativeHost {
             bypass_note: std::sync::Mutex::new(String::new()),
             item_track,
             undo_entry_times: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            undo_anchor,
             undo_ends: std::sync::Mutex::new(Vec::new()),
             undo_cursor: std::sync::Mutex::new(None),
             kicked_peaks: std::sync::Mutex::new(std::collections::VecDeque::new()),
@@ -1172,14 +1186,19 @@ impl NativeHost {
                     // failed: host thread did not pick ...`），但它真正描述的是**宿主没在
                     // 泵**：那条线程正卡在某处（可能正是我们自己）。一行带 `pending` 与
                     // `kind` 的读数让"谁在等谁"当场可读，而不是等下一次现场复盘。
+                    static MARSHAL_TIMEOUTS: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    let total =
+                        MARSHAL_TIMEOUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     hifishifter_kernel::log_limiter::emit_limited_key(
                         log::Level::Warn,
                         "host.marshal.timeout",
                         format_args!(
-                            "[host] marshal timeout kind={} waited_ms={} pending={}",
+                            "[host] marshal timeout kind={} waited_ms={} pending={} total={}",
                             std::thread::current().name().unwrap_or("unnamed"),
                             crate::host::marshal::host_thread_timeout().as_millis(),
-                            crate::host::marshal::pending()
+                            crate::host::marshal::pending(),
+                            total
                         ),
                     );
                 }

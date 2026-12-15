@@ -38,7 +38,9 @@ fn an_unassigned_renderer_does_not_start_preparation_work() {
 fn offline_empty_renderer_prepares_silence_without_a_periodic_worker() {
     let model = crate::ara::model::ModelHandle::new();
     let document = model.session();
-    *document.timeline.lock_or_recover() = Some(
+    *document
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(
         serde_json::from_value(serde_json::json!({
             "tracks": [], "clips": [], "bpm": 120, "project_sec": 0
         }))
@@ -153,7 +155,9 @@ fn host_tick_defers_instead_of_waiting_for_a_busy_document_transaction() {
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let locked_document = document.clone();
     let holder = std::thread::spawn(move || {
-        let _transaction = locked_document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = locked_document
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         held_tx.send(()).unwrap();
         let _ = release_rx.recv();
     });
@@ -212,7 +216,9 @@ fn owned_fade_shape_changes_kernel_pcm_and_state_roundtrip_and_undo_clears_it() 
     let document = model.session();
     let key = (&*ids[0] as *const u8) as u64;
     {
-        let mut timeline = document.timeline.lock_or_recover();
+        let mut timeline = document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let clip = &mut timeline.as_mut().unwrap().clips[0];
         clip.start_sec = 1.;
         clip.length_sec = 1.;
@@ -264,11 +270,16 @@ fn owned_fade_shape_changes_kernel_pcm_and_state_roundtrip_and_undo_clears_it() 
     let before = owners[0].encode_state().unwrap();
     let render = || {
         let input = {
-            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
             // 与生产路径同一写法：在短事务里冻结一份编辑快照再交出去。把
             // `lock_or_recover()` 的守卫当参数直接传下去，等于在整个调用期间持有
             // 这把不可重入的锁 —— 任何一次内部回读都会变成自锁。
-            let edits = document.edits.lock_or_recover().clone();
+            let edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .clone();
             owners[0]
                 .ara_render_input(&document, &edits, true)
                 .unwrap()
@@ -309,14 +320,18 @@ fn owned_fade_shape_changes_kernel_pcm_and_state_roundtrip_and_undo_clears_it() 
     assert_eq!(value["edits"]["fades"].as_object().unwrap().len(), 1);
     owners[0].restore_state(&before).unwrap();
     assert!(
-        document.edits.lock_or_recover().fades.is_empty(),
+        document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .fades
+            .is_empty(),
         "恢复旧无形状状态必须撤销HFS形状，不保留未来编辑"
     );
     owners[0].restore_state(&saved).unwrap();
     assert_eq!(
         document
             .edits
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
             .fades
             .values()
             .next()
@@ -394,9 +409,14 @@ fn host_fades_project_into_gui_and_refresh_without_reloading_or_baking_audio() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let (keys, input) = {
-        let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = document
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         // 同上：冻结一份快照，不在调用期间持有不可重入的编辑锁。
-        let edits = document.edits.lock_or_recover().clone();
+        let edits = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .clone();
         owners[0].ara_render_input(&document, &edits, true).unwrap()
     };
     let canonical = input.timeline.unwrap().clips[0].fade_in_sec;
@@ -901,7 +921,10 @@ fn task34_component_state_restore_is_scoped_by_the_real_assignment() {
         owner.restore_state(bytes).unwrap();
     }
     cold.prepare_renderers();
-    let accepted = cold.edits.lock_or_recover().clone();
+    let accepted = cold
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .clone();
     assert_eq!(
         authority_curve(&accepted, "track", "pitch_edit"),
         vec![32.; 4],
@@ -948,7 +971,10 @@ fn task34_component_state_restore_is_scoped_by_the_real_assignment() {
             key as *mut _,
         );
     }
-    let before = cold.edits.lock_or_recover().revision;
+    let before = cold
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .revision;
     cold_owners[0].restore_state(&states[1]).unwrap();
     // 【为什么不再要求失败】身份歧义只该让这一份恢复不套用，不该让宿主保存失败；
     // 权威仍保留原曲线（下面两条断言）。
@@ -956,9 +982,17 @@ fn task34_component_state_restore_is_scoped_by_the_real_assignment() {
         cold_owners[0].encode_state().is_ok(),
         "身份歧义不能让保存失败"
     );
-    assert_eq!(cold.edits.lock_or_recover().revision, before);
     assert_eq!(
-        cold.edits.lock_or_recover().params["b"].pitch_edit[200],
+        cold.edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .revision,
+        before
+    );
+    assert_eq!(
+        cold.edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .params["b"]
+            .pitch_edit[200],
         64.
     );
     // 缺少真实身份也不能按旧序号恢复；既有曲线留在权威中。
@@ -976,7 +1010,10 @@ fn task34_component_state_restore_is_scoped_by_the_real_assignment() {
         "缺身份不能让保存失败"
     );
     assert_eq!(
-        cold.edits.lock_or_recover().params["b"].pitch_edit[200],
+        cold.edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .params["b"]
+            .pitch_edit[200],
         64.
     );
     cold.close();
@@ -989,7 +1026,9 @@ fn automatic_apply_releases_the_transaction_and_rechecks_model_and_edit_versions
     for model_changed in [true, false] {
         let model = crate::ara::model::ModelHandle::new();
         let document = model.session();
-        *document.timeline.lock_or_recover() = Some(
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(
             serde_json::from_value(serde_json::json!({
                 "tracks":[],"clips":[],"bpm":120,"project_sec":0}))
             .unwrap(),
@@ -1040,7 +1079,11 @@ fn automatic_apply_releases_the_transaction_and_rechecks_model_and_edit_versions
                             None,
                         );
                     } else {
-                        let timeline = document.timeline.lock_or_recover().clone().unwrap();
+                        let timeline = document
+                            .timeline
+                            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                            .clone()
+                            .unwrap();
                         document
                             .accept_workspace_edits(
                                 0,
@@ -1061,7 +1104,10 @@ fn automatic_apply_releases_the_transaction_and_rechecks_model_and_edit_versions
             "superseded"
         }));
         assert_eq!(
-            document.edits.lock_or_recover().revision,
+            document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .revision,
             if model_changed { 0 } else { 1 }
         );
         let mut left = [9.0; 4];
@@ -1102,7 +1148,9 @@ fn prepare_callback_does_not_wait_for_a_model_transaction() {
     let sources = document.edit_sources.lock_or_recover().clone();
     *document.sources.lock_or_recover() = sources;
     owner.snapshots.iter().for_each(|snapshot| snapshot.clear());
-    let held = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+    let held = document
+        .transaction
+        .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
     let (sent, received) = std::sync::mpsc::channel();
     let requesting = owner.clone();
     let caller = std::thread::spawn(move || {
@@ -1155,7 +1203,9 @@ fn cold_restores_are_merged_document_wide_before_background_jobs_start() {
     for clip in &mut timeline.clips {
         clip.normalize_takes();
     }
-    *document.timeline.lock_or_recover() = Some(timeline);
+    *document
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(timeline);
     let pcm = Arc::new(super::super::source::SourcePcm {
         covered: Vec::new(),
         sample_rate: 44100,
@@ -1245,7 +1295,10 @@ fn cold_restores_are_merged_document_wide_before_background_jobs_start() {
         owners.push(owner);
     }
     document.prepare_renderers();
-    let accepted = document.edits.lock_or_recover().clone();
+    let accepted = document
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .clone();
     // 先释放测试屏障再断言，旧实现失败也不能把真实worker留在无限等待里。
     for gate in gates {
         gate.send(()).unwrap();
@@ -1317,7 +1370,9 @@ fn native_assignment_observer_serializes_with_snapshot_publication_transaction()
     let (release, released) = std::sync::mpsc::channel();
     let blocking = document.clone();
     let holder = std::thread::spawn(move || {
-        let _held = blocking.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _held = blocking
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         ready.send(()).unwrap();
         let _ = released.recv_timeout(std::time::Duration::from_millis(300));
     });
@@ -1897,10 +1952,12 @@ fn the_ara_render_fact_fallback_merges_with_native_facts_instead_of_replacing_th
             ..Default::default()
         },
     );
-    document
-        .region_items
-        .lock_or_recover()
-        .insert(key, "item-A".to_string());
+    Arc::make_mut(
+        &mut *document
+            .region_items
+            .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+    )
+    .insert(key, "item-A".to_string());
 
     let stamp = super::binding::HostQueryStamp {
         document: document.clone(),

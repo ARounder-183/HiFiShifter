@@ -109,10 +109,22 @@ impl CallbackBucket {
 }
 
 static CALLBACK_BUCKETS: [CallbackBucket; 16] = [
-    CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(),
-    CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(),
-    CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(),
-    CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(), CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
 ];
 static CALLBACK_TOTAL_CLOCK: OnceLock<Instant> = OnceLock::new();
 static CALLBACK_TOTAL_LAST_FLUSH_MS: AtomicU64 = AtomicU64::new(0);
@@ -133,7 +145,10 @@ pub(crate) fn note_callback_total(name: &'static str, elapsed: Duration) {
     bucket.total_ns.fetch_add(ns, Ordering::Relaxed);
     let mut current = bucket.max_ns.load(Ordering::Relaxed);
     while ns > current {
-        match bucket.max_ns.compare_exchange_weak(current, ns, Ordering::Relaxed, Ordering::Relaxed) {
+        match bucket
+            .max_ns
+            .compare_exchange_weak(current, ns, Ordering::Relaxed, Ordering::Relaxed)
+        {
             Ok(_) => break,
             Err(observed) => current = observed,
         }

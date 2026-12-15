@@ -183,7 +183,10 @@ impl ExtensionOwner {
                         return;
                     };
                     // assignment写入、撤销和最终发布必须共用此短事务，消除check→publish竞态。
-                    let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+                    let _transaction = document.transaction.lock_or_recover_named(
+                        DOCUMENT_TRANSACTION,
+                        crate::sync::LockRank::Transaction,
+                    );
                     let keys = keys.iter().map(|key| *key as RegionKey).collect::<Vec<_>>();
                     // 【为什么逐条过滤而不是整批作废】`resolve` 是整批语义：一条坏 key
                     // （跨文档/已销毁）就让**整批**返回 `Err`。而宿主会把当前分配整体重发，
@@ -387,7 +390,13 @@ impl ExtensionOwner {
         hifishifter_kernel::log_limiter::emit_limited_lazy(
             log::Level::Debug,
             &format!("ara.graph.{}", document.id),
-            || format!("[ara] {} (document={})", graph_summary_of(&document), document.id),
+            || {
+                format!(
+                    "[ara] {} (document={})",
+                    graph_summary_of(&document),
+                    document.id
+                )
+            },
         );
         Ok(raw)
     }
@@ -613,9 +622,9 @@ impl ExtensionOwner {
         if let Err(error) = worker.request(Box::new(move |cancel| {
             let ticket = ticket;
             let outcome = owner.prepare_job(cancel);
-            // 【只有 `Published` 才清脏位】见 `PrepareOutcome`：另外两个值都意味着
-            // "这一版还没处理完"，而清掉脏位就等于把唯一的重试取消掉 ——
-            // `schedule_retry` 的第一行也是 `if !render_dirty { return }`。
+            // 【只有 `Published` / `Settled` 才清脏位】见 `PrepareOutcome`：
+            // `Deferred` / `Superseded` 都意味着"这一版还没处理完"，清掉脏位就等于把
+            // 唯一的重试取消掉 —— `schedule_retry` 的第一行也是 `if !render_dirty { return }`。
             if outcome.as_ref().is_ok_and(|outcome| outcome.clears_dirty()) {
                 owner.render_dirty.store(false, Ordering::Release);
             }
@@ -682,9 +691,7 @@ impl ExtensionOwner {
             log::Level::Debug,
             "ara.render.retry",
             (reason, step),
-            || {
-                format!("[render] retry reason={reason} in {delay}ms (step={step})")
-            },
+            || format!("[render] retry reason={reason} in {delay}ms (step={step})"),
         );
     }
 
@@ -769,7 +776,9 @@ impl ExtensionOwner {
         self.refresh_host_geometry();
         let document = self.editor_document()?;
         {
-            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
             if !document.is_alive() {
                 return Err("offline renderer closed".into());
             }
@@ -779,7 +788,10 @@ impl ExtensionOwner {
             let keys = self.assigned_regions().map_err(|e| e.to_string())?;
             let version = PreparedVersion {
                 model: document.revision.load(Ordering::Acquire),
-                edit: document.edits.lock_or_recover().revision,
+                edit: document
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .revision,
                 epoch: document.render_epoch.load(Ordering::Acquire),
                 assignment: self.assignment_revision(),
                 keys,
@@ -873,7 +885,10 @@ impl ExtensionOwner {
         let mut attempts = 0usize;
         loop {
             {
-                let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+                let _transaction = document.transaction.lock_or_recover_named(
+                    DOCUMENT_TRANSACTION,
+                    crate::sync::LockRank::Transaction,
+                );
                 if self.is_closed() || !document.is_alive() {
                     return Err("offline renderer closed".into());
                 }
@@ -883,7 +898,10 @@ impl ExtensionOwner {
                 let keys = self.assigned_regions().map_err(|e| e.to_string())?;
                 let version = PreparedVersion {
                     model: document.revision.load(Ordering::Acquire),
-                    edit: document.edits.lock_or_recover().revision,
+                    edit: document
+                        .edits
+                        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                        .revision,
                     epoch: document.render_epoch.load(Ordering::Acquire),
                     assignment: self.assignment_revision(),
                     keys,
@@ -1034,7 +1052,17 @@ impl ExtensionOwner {
     /// 10 行，同时保住"这条路在反复放弃"的形状。
     fn defer_round(&self, reason: &'static str) -> Result<PrepareOutcome, String> {
         super::note_render_deferred(reason);
-        let streak = self.defer_streak.fetch_add(1, Ordering::AcqRel) + 1;
+        // 【WP-7】连续**同一个**原因才累计；换了原因说明卡点是另一件事。
+        let streak = {
+            let mut last = self.defer_reason.lock_or_recover();
+            if *last == Some(reason) {
+                self.defer_streak.fetch_add(1, Ordering::AcqRel) + 1
+            } else {
+                *last = Some(reason);
+                self.defer_streak.store(1, Ordering::Release);
+                1
+            }
+        };
         let bucket = streak.next_power_of_two();
         hifishifter_kernel::log_limiter::emit_on_change(
             log::Level::Debug,
@@ -1042,7 +1070,46 @@ impl ExtensionOwner {
             (reason, bucket),
             || format!("[render] deferred reason={reason} streak={streak}"),
         );
+        // 【连续同因超过 N 次必须是一条 WARN】退避表会把"永远 2 s"压成安静的重排，
+        // 只留 Debug 时它看起来与正常慢渲染完全一样。按 2 的幂次触发一次（键限流兜底），
+        // 让真正停摆的形状在默认级别也看得见。
+        const STUCK_WARN_AFTER: u32 = 8;
+        if streak >= STUCK_WARN_AFTER && streak.is_power_of_two() {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.render.deferred.stuck",
+                format_args!(
+                    "[render] deferred reason={reason} streak={streak}: the same round keeps being rescheduled without settling"
+                ),
+            );
+        }
         Ok(PrepareOutcome::Deferred(reason))
+    }
+
+    /// 这一轮处理完了、但没有新产物（WP-7）：清脏、归零退避，并留一条边沿读数。
+    ///
+    /// 【为什么是终态】重复闸、空输入与预期静音都已经得出确定结论；把它们记成
+    /// `Deferred` 会让 worker 按退避表永远重排同一份不变的世界（现场 1885 条
+    /// `repeat-suppressed`）。
+    fn settle_round(
+        &self,
+        reason: &'static str,
+        model: u64,
+        edit: u64,
+        epoch: u64,
+    ) -> Result<PrepareOutcome, String> {
+        self.note_round_clean();
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Info,
+            "ara.render.settled",
+            (reason, model, edit, epoch),
+            || {
+                format!(
+                    "[render] settled reason={reason} version=model:{model} edit:{edit} epoch:{epoch}"
+                )
+            },
+        );
+        Ok(PrepareOutcome::Settled(reason))
     }
 
     /// 这一轮真的处理完了（发布成功 / 已是最新）：把"连续放弃"归零。
@@ -1052,6 +1119,7 @@ impl ExtensionOwner {
     /// 始放弃"的意思。
     fn note_round_clean(&self) {
         self.defer_streak.store(0, Ordering::Release);
+        *self.defer_reason.lock_or_recover() = None;
     }
 
     /// 后台冻结/计算/发布三阶段；撤销标记和全部版本在发布短事务内重新验证。
@@ -1095,15 +1163,23 @@ impl ExtensionOwner {
             return Err("document closed".into());
         };
         let (model, edit, epoch, assignment, keys, version, input) = {
-            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
             if !document.model_settled.load(Ordering::Acquire) {
                 // 【这一条是"完全不渲染"的头号来源】`model_settled` 只有
                 // `prepare_renderers` 能置真，而它自己会因为拿不到事务而早退（现场
                 // 52 次 `[lock] skipped … for prepare_renderers`）。于是这里早退 ⇒ 脏位
                 // 被清 ⇒ 补排被自己挡掉 ⇒ 再也没有人来置真 ⇒ 曲线画完了不出声。
+                // 【WP-6】除了实例自己的退避，再登记一次文档级待办，让 20 ms 节拍
+                // 替宿主线程重试 `prepare_renderers`。
+                document.note_model_settle_pending();
                 return self.defer_round("model-not-settled");
             }
-            let edits = document.edits.lock_or_recover().clone();
+            let edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .clone();
             let (keys, input) = self.ara_render_input(&document, &edits, edits.revision > 0)?;
             // 【版本必须与输入同代】assignment 在 `ara_render_input` 之前读：它描述的是
             // "这份输入是按哪一版分配冻结的"。放在后面读会把中途的分配变化当成已有内容。
@@ -1188,7 +1264,7 @@ impl ExtensionOwner {
             if !render_now {
                 // 【正常路径，不是放弃】这一版已经算过并发布过，产物还在。它与
                 // `defer_round` 的区别是**结论**：这里什么都不用做，而那条路上有活
-                // 没干完。调度器对两者的处置相同（清脏位），所以这里顺手把"连续放弃"
+                // 没干完。它仍走 `Published`（产物确实在位），并顺手把"连续放弃"
                 // 归零 —— 否则一次成功之后的偶发跳过会继承上一次的 streak。
                 self.note_round_clean();
                 return Ok(PrepareOutcome::Published);
@@ -1229,7 +1305,7 @@ impl ExtensionOwner {
                     elapsed.as_millis()
                 ),
             );
-            return self.defer_round("repeat-suppressed");
+            return self.settle_round("repeat-suppressed", model, edit, epoch);
         }
         if let Some(timeline) = input.timeline.as_ref() {
             self.midi_preview.store(std::sync::Arc::new(
@@ -1299,7 +1375,7 @@ impl ExtensionOwner {
                         "[ara] this round has no renderable clip; the published snapshot is kept"
                     ),
                 );
-                return self.defer_round("nothing-to-render");
+                return self.settle_round("nothing-to-render", model, edit, epoch);
             }
             crate::render::input::RenderOutcome::Silence => {
                 // 预期静音（只有 MIDI / 没有音频内容）：不发布、不报错，上一份快照
@@ -1309,7 +1385,7 @@ impl ExtensionOwner {
                     "ara.prepare.silence",
                     format_args!("[ara] timeline has no audio content; silence is expected"),
                 );
-                return self.defer_round("silence-expected");
+                return self.settle_round("silence-expected", model, edit, epoch);
             }
         };
         Self::log_snapshot_integrity(&snapshots, input.timeline.as_ref(), &input.sources);
@@ -1318,7 +1394,9 @@ impl ExtensionOwner {
         // 任意其它锁"这条隐藏锁序成立；而 `prepare_job` 自己的 `Retry` 又会被 worker
         // 立刻再跑一遍 —— 两条加起来就是现场那"2 s × N"的空转。
         let superseded = {
-            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
             if cancel.load(Ordering::Acquire) || !document.model_settled.load(Ordering::Acquire) {
                 // 【这里丢掉的是**一份已经算完的快照**】渲染已经跑完了，只是世界在
                 // 这之后变了。丢掉它是正确的（旧内容不能发布），但把脏位一起清掉是
@@ -1326,7 +1404,11 @@ impl ExtensionOwner {
                 return self.defer_round("cancelled-or-unsettled");
             }
             if document.revision.load(Ordering::Acquire) != model
-                || document.edits.lock_or_recover().revision != edit
+                || document
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .revision
+                    != edit
                 || document.render_epoch.load(Ordering::Acquire) != epoch
                 || self.assignment_revision() != assignment
                 || self.assigned_regions().map_err(|e| e.to_string())? != keys

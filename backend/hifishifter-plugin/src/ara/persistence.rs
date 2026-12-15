@@ -275,7 +275,9 @@ mod tests {
                     vec![("b".to_owned(), "src".to_owned())],
                 ),
             ]);
-            let mut edits = document.edits.lock_or_recover();
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             edits
                 .authority
                 .write_range("root-a", "pitch", 0, &[60., 62.], &[true; 2], 0.0)
@@ -318,7 +320,7 @@ mod tests {
             .insert("root-a".into(), vec![("a".into(), "ara://source".into())]);
         source
             .edits
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
             .authority
             .write_range("root-a", "pitch", 0, &[60., 62.], &[true; 2], 0.0)
             .unwrap();
@@ -328,7 +330,9 @@ mod tests {
         target.model_settled.store(true, Ordering::Release);
         target.restore_archive_partial(&bytes, &[]).unwrap();
         target.prepare_renderers();
-        let edits = target.edits.lock_or_recover();
+        let edits = target
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         // 【这条用例的口径变了】它原本钉的是"曲线按 modification ID 重映射"。
         // 权威的键是 (root, param, 工程秒)，跨文档导入要重映射的是**轨道身份**
         // （由 `reconcile` 按 bindings 处理）—— 曲线本身没有需要搬的 ID。
@@ -359,7 +363,7 @@ mod tests {
         document.model_settled.store(true, Ordering::Release);
         document
             .edits
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
             .authority
             .write_range("root-held", "pitch", 0, &[60., 62.], &[true; 2], 0.0)
             .unwrap();
@@ -371,7 +375,7 @@ mod tests {
         source.model_settled.store(true, Ordering::Release);
         source
             .edits
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
             .authority
             .write_range("root-held", "pitch", 0, &[60., 62.], &[true; 2], 0.0)
             .unwrap();
@@ -434,7 +438,9 @@ mod tests {
                     vec![("full".to_owned(), "src".to_owned())],
                 ),
             ]);
-            let mut edits = document.edits.lock_or_recover();
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             edits
                 .authority
                 .write_range("root-partial", "pitch", 0, &[60., 62.], &[true; 2], 0.0)
@@ -466,7 +472,9 @@ mod tests {
         document.restore_archive_partial(&partial, &[]).unwrap();
 
         document.prepare_renderers();
-        let edits = document.edits.lock_or_recover();
+        let edits = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         assert!(
             edits.authority.root("root-partial").is_some(),
             "部分存档带上的根必须存活（它不得被整份存档冲掉）"
@@ -494,7 +502,9 @@ mod tests {
         let document = DocumentSession::new(9);
         document.model_settled.store(true, Ordering::Release);
         {
-            let mut edits = document.edits.lock_or_recover();
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             edits
                 .authority
                 .write_range("root-keep", "pitch", 0, &[60., 62.], &[true; 2], 0.0)
@@ -523,7 +533,7 @@ mod tests {
         assert!(
             document
                 .edits
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
                 .authority
                 .root("root-keep")
                 .is_some(),

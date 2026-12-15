@@ -183,7 +183,7 @@ impl ExtensionOwner {
             let target = {
                 document
                     .ui_tracks
-                    .lock_or_recover()
+                    .lock_or_recover_ranked(crate::sync::LockRank::UiTracks)
                     .values()
                     .find(|t| t.id == id)
                     .map(|t| t.target.clone())
@@ -195,7 +195,9 @@ impl ExtensionOwner {
         if let Some(track) = track {
             let document = self.editor_document()?;
             let clips = {
-                let timeline = document.timeline.lock_or_recover();
+                let timeline = document
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
                 timeline
                     .as_ref()
                     .ok_or("host timeline unavailable")?
@@ -238,7 +240,7 @@ impl ExtensionOwner {
             }
             let target = document
                 .ui_tracks
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks)
                 .values()
                 .flat_map(|track| &track.items)
                 .find(|entry| entry.geometry.item_id == item)
@@ -311,7 +313,10 @@ impl ExtensionOwner {
         };
         if let Some(document) = document {
             {
-                let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+                let _transaction = document.transaction.lock_or_recover_named(
+                    DOCUMENT_TRANSACTION,
+                    crate::sync::LockRank::Transaction,
+                );
                 if !self.closed.swap(true, Ordering::AcqRel) {
                     document.scope_revision.fetch_add(1, Ordering::AcqRel);
                 }
@@ -484,7 +489,9 @@ impl ExtensionOwner {
             .as_ref()
             .and_then(std::sync::Weak::upgrade);
         if let Some(document) = document {
-            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
             self.refresh_document_locked(&document);
         }
     }
@@ -710,7 +717,9 @@ impl ExtensionOwner {
         let Some(payload_digest) = Self::restore_digest(payload) else {
             return false;
         };
-        let live = document.edits.lock_or_recover();
+        let live = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         Self::restore_digest(&live) != Some(payload_digest)
     }
     /// 宿主图的形状摘要：**它是等待时间的唯一时钟**（T-D3）。
@@ -731,7 +740,7 @@ impl ExtensionOwner {
         document.regions.lock_or_recover().len().hash(&mut hasher);
         document
             .region_items
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::RegionItems)
             .len()
             .hash(&mut hasher);
         hasher.finish()
@@ -921,7 +930,11 @@ impl ExtensionOwner {
         // 【为什么先看 timeline】`assigned_timeline` 在时间线还没发布时会返回
         // "host timeline unavailable"；把它当失败会让正常重开过程显示
         // `RestoreUnresolved`。这里把它归为"还在等宿主收口"，并留下可读原因。
-        if document.timeline.lock_or_recover().is_none() {
+        if document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .is_none()
+        {
             self.note_restore_waiting("host-timeline-not-ready");
             return Ok(());
         }
@@ -929,7 +942,9 @@ impl ExtensionOwner {
         if host.tracks.is_empty() {
             // 空轨组件仍能恢复私有参数分组；不借零音频scope恢复其它轨的源曲线。
             if saved.params.is_empty() && saved.tracks.is_empty() && saved.authority.is_pristine() {
-                let mut edits = document.edits.lock_or_recover();
+                let mut edits = document
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits);
                 edits.groups = saved.groups.clone();
                 edits.revision = edits
                     .revision
@@ -1013,7 +1028,9 @@ impl ExtensionOwner {
                     );
                 }
             }
-            let _transaction = document.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
             if !document.model_settled.load(Ordering::Acquire) {
                 // 【级别：正常路径，不是告警】FX 创建时宿主先 `getState` 再 `setActive`，
                 // 于是**每一次正常加载**都会命中一次"图还没就绪"。写成 WARN，现场 81 条
@@ -1049,7 +1066,13 @@ impl ExtensionOwner {
                     .as_ref()
                     .and_then(|state| state.encode().ok())
                     .or_else(|| document.archive_cache.lock_or_recover().clone())
-                    .or_else(|| document.edits.lock_or_recover().encode().ok())
+                    .or_else(|| {
+                        document
+                            .edits
+                            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                            .encode()
+                            .ok()
+                    })
                     .unwrap_or_else(default_edit_state_bytes);
                 return self.wrap_component_state(edits, None);
             }
@@ -1060,7 +1083,9 @@ impl ExtensionOwner {
                 log::warn!("[ara] merge pending restore before save failed: {error}");
             }
             let mut local = {
-                let mut edits = document.edits.lock_or_recover();
+                let mut edits = document
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits);
                 if let Err(error) = edits.reconcile(&document.track_bindings.lock_or_recover()) {
                     log::warn!(
                         "[ara] reconcile before save failed: {error}; saving the unpruned state"
@@ -1198,7 +1223,12 @@ impl ExtensionOwner {
                 .lock_or_recover()
                 .as_ref()
                 .and_then(|state| state.encode().ok())
-                .or_else(|| self.edits.lock_or_recover().encode().ok())
+                .or_else(|| {
+                    self.edits
+                        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                        .encode()
+                        .ok()
+                })
                 .unwrap_or_else(default_edit_state_bytes);
             let capture_edits = self.capture_edits_for_save();
             (edits, capture_edits)
@@ -1325,16 +1355,24 @@ mod restore_identity_tests {
             "还没合入过的载荷必须合入"
         );
         // 模拟第一个实例真的合入了它。
-        *document.edits.lock_or_recover() = payload.clone();
+        *document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits) = payload.clone();
         document.note_payload_merged(digest);
-        let revision = document.edits.lock_or_recover().revision;
+        let revision = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .revision;
         // 第二个实例（自己从没合入过任何东西）拿到同一份载荷。
         assert!(
             ExtensionOwner::restore_is_redundant(Some(digest), None, false, Some(&document), ask),
             "同一份用户数据已经在位，第二个实例不该再合一次"
         );
         assert_eq!(
-            document.edits.lock_or_recover().revision,
+            document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .revision,
             revision,
             "跳过合入不得推进权威水位"
         );
@@ -1359,7 +1397,10 @@ mod restore_identity_tests {
         // 上一次合入的正是这一份，水位是当时那一版。
         document.note_payload_merged(digest);
         // 用户此后画了一笔：权威动过，同一份载荷再合一次就是一次真实的回退。
-        document.edits.lock_or_recover().revision += 1;
+        document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .revision += 1;
         let asked = Cell::new(0);
         assert!(
             !ExtensionOwner::restore_is_redundant(
@@ -1393,7 +1434,10 @@ mod restore_identity_tests {
         let digest = ExtensionOwner::restore_digest(&payload()).expect("digest");
         document.note_payload_merged(digest);
         // 权威动过（水位失配），于是只剩"本实例"那条判据在起作用。
-        document.edits.lock_or_recover().revision += 1;
+        document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .revision += 1;
         assert!(
             !ExtensionOwner::restore_is_redundant(
                 Some(digest),

@@ -25,7 +25,9 @@ fn the_apply_state_is_readable_while_the_timeline_is_locked() {
         let editor = editor.clone();
         let released = released.clone();
         std::thread::spawn(move || {
-            let _guard = editor.timeline.lock_or_recover();
+            let _guard = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let _ = ready_tx.send(());
             while !released.load(Ordering::Acquire) {
                 std::thread::sleep(std::time::Duration::from_millis(1));

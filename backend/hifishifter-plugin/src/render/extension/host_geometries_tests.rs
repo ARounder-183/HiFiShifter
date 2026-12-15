@@ -1,6 +1,7 @@
 //! 多 region 几何匹配的纯函数回归。
 
 use crate::sync::MutexExt;
+use std::sync::Arc;
 
 /// 把某条 region 调成与夹具 item 相容的窗口。
 ///
@@ -376,7 +377,10 @@ fn a_verified_binding_costs_no_host_calls() {
     assert_eq!(bound.len(), 1);
     // 绑定边由清单刷新写入；这里照同一条语义把它记下来。
     {
-        let mut items = document.region_items.lock_or_recover();
+        let mut items = document
+            .region_items
+            .lock_or_recover_ranked(crate::sync::LockRank::RegionItems);
+        let items = Arc::make_mut(&mut *items);
         for entry in &bound {
             items.insert(entry.region_key, entry.geometry.item_id.clone());
         }
@@ -386,7 +390,7 @@ fn a_verified_binding_costs_no_host_calls() {
         "前提：清单完整，验证才有资格下结论"
     );
     assert!(
-        !document.ui_tracks.lock_or_recover().is_empty(),
+        !document.ui_tracks_snapshot().is_empty(),
         "前提：清单里真的有条目，否则这条用例证明不了\"零调用\""
     );
     host.reset();
@@ -428,7 +432,10 @@ fn a_deleted_item_enters_a_bounded_wait() {
     owner.refresh_ui_inventory();
     let bound = owner.host_geometries().expect("夹具里的 region 必须绑得上");
     {
-        let mut items = document.region_items.lock_or_recover();
+        let mut items = document
+            .region_items
+            .lock_or_recover_ranked(crate::sync::LockRank::RegionItems);
+        let items = Arc::make_mut(&mut *items);
         for entry in &bound {
             items.insert(entry.region_key, entry.geometry.item_id.clone());
         }
@@ -440,7 +447,13 @@ fn a_deleted_item_enters_a_bounded_wait() {
     // 而不是"用户删光了"）。这里要测的是"清单**确实**不再包含那条 item"时绑定怎么走，
     // 所以直接按一次成功的完整枚举会给出的结果去改清单。
     host.inventory_empty.set(true);
-    for track in document.ui_tracks.lock_or_recover().values_mut() {
+    for track in Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .values_mut()
+    {
         track.items.clear();
     }
     assert!(
@@ -494,9 +507,14 @@ fn the_solve_matches_against_the_published_inventory() {
     }
     // 清单落地，但**不**留下认领边。
     owner.refresh_ui_inventory();
-    document.region_items.lock_or_recover().clear();
+    Arc::make_mut(
+        &mut *document
+            .region_items
+            .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+    )
+    .clear();
     assert!(
-        !document.ui_tracks.lock_or_recover().is_empty(),
+        !document.ui_tracks_snapshot().is_empty(),
         "前提：文档清单里必须真的有条目"
     );
     // 现枚举这一条路现在必然什么都找不到。

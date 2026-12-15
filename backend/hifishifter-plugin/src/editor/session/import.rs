@@ -214,7 +214,11 @@ impl EditorSession {
         // GUI清单有独立代次：粘贴/删除可以先于ARA模型回调，不能被模型缓存早退吞掉。
         if self.loaded.lock_or_recover().initialized
             && document.renderer_owners().is_empty()
-            && !self.timeline.lock_or_recover().clips.is_empty()
+            && !self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clips
+                .is_empty()
         {
             return Err("Conflict: no active renderer; local curves preserved".into());
         }
@@ -303,12 +307,21 @@ impl EditorSession {
                     .lock_or_recover()
                     .is_none_or(|at| at.elapsed() >= crate::render::document::EDIT_SETTLE_GRACE);
                 if stale {
+                    static STALE_EDIT_SESSIONS: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    let total =
+                        STALE_EDIT_SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let waited_ms = document
+                        .last_content_change
+                        .lock_or_recover()
+                        .map_or(0, |at| at.elapsed().as_millis());
                     hifishifter_kernel::log_limiter::emit_limited_key(
                         log::Level::Warn,
                         "ara.ready.stale",
                         format_args!(
                             "[ara] the host changed the model but never closed the edit \
-                             session; publishing the last timeline until it does"
+                             session; publishing the last timeline until it does \
+                             (waited_ms={waited_ms} total={total})"
                         ),
                     );
                 }
@@ -376,7 +389,9 @@ impl EditorSession {
                             .selected_track_id
                             .or_else(|| metadata.tracks.first().map(|t| t.id.clone()));
                         self.restore_plugin_clip_state(
-                            &document.edits.lock_or_recover(),
+                            &document
+                                .edits
+                                .lock_or_recover_ranked(crate::sync::LockRank::Edits),
                             &mut metadata,
                         );
                         {
@@ -390,7 +405,9 @@ impl EditorSession {
                         }
                         self.clip_count
                             .store(metadata.clips.len() as u64, Ordering::Release);
-                        *self.timeline.lock_or_recover() = metadata;
+                        *self
+                            .timeline
+                            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = metadata;
                         for owner in document.renderer_owners() {
                             owner.startup_stage(crate::startup::Stage::Metadata);
                         }
@@ -440,10 +457,17 @@ impl EditorSession {
         self.project_host_facts(&mut timeline);
         Self::restore_materialized_source_paths(&mut timeline, &reverse_paths);
         self.retain_display_waveforms(&mut timeline, true);
-        self.restore_plugin_clip_state(&document.edits.lock_or_recover(), &mut timeline);
+        self.restore_plugin_clip_state(
+            &document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits),
+            &mut timeline,
+        );
         // 音频迟到只能补齐资源，不能把用户已选中的新粘贴片段跳回首个clip。
         {
-            let previous = self.timeline.lock_or_recover();
+            let previous = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             if previous
                 .selected_track_id
                 .as_ref()
@@ -473,7 +497,9 @@ impl EditorSession {
         for owner in document.renderer_owners() {
             owner.startup_stage(crate::startup::Stage::Metadata);
         }
-        *self.timeline.lock_or_recover() = timeline;
+        *self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = timeline;
         {
             let loaded = self.loaded.lock_or_recover();
             if force
@@ -566,7 +592,7 @@ impl EditorSession {
             .unwrap_or_default();
         kept.extend(
             self.timeline
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
                 .params_by_root_track
                 .iter()
                 .map(|(root, params)| (root.clone(), params.clone())),
@@ -672,7 +698,9 @@ impl EditorSession {
             }
         }
         {
-            let previous = self.timeline.lock_or_recover();
+            let previous = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             if previous
                 .selected_track_id
                 .as_ref()
@@ -736,7 +764,9 @@ impl EditorSession {
         self.publish_duration(timeline.project_sec);
         self.clip_count
             .store(timeline.clips.len() as u64, Ordering::Release);
-        *self.timeline.lock_or_recover() = timeline;
+        *self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = timeline;
         *self.loaded.lock_or_recover() = Loaded {
             initialized: true,
             metadata_loaded: true,
@@ -882,10 +912,15 @@ impl EditorSession {
     ) -> Result<TimelineState, String> {
         self.rewrite_ids(&mut timeline, false);
         if let Some(document) = self.document() {
-            if !document.ui_tracks.lock_or_recover().is_empty() {
+            if !document.ui_tracks_snapshot().is_empty() {
                 // GUI占位、名字/排序及可见总时长不进入音频权威；只取参数/轨道可编辑值。
                 let mut host = document.workspace_timeline()?;
-                if !document.edits.lock_or_recover().groups.is_empty() {
+                if !document
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .groups
+                    .is_empty()
+                {
                     let ids = host
                         .tracks
                         .iter()
@@ -932,7 +967,9 @@ impl EditorSession {
                 .clips
                 .retain(|clip| ids.values().any(|id| id == &clip.id));
             drop(ids);
-            let host = document.timeline.lock_or_recover();
+            let host = document
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             if let Some(host) = host.as_ref() {
                 timeline
                     .tracks
@@ -992,9 +1029,15 @@ impl EditorSession {
         let Some(document) = self.document() else {
             return Ok(());
         };
-        let current = self.native_timeline(self.timeline.lock_or_recover().clone())?;
+        let current = self.native_timeline(
+            self.timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clone(),
+        )?;
         let roots = document.selected_source_parameters(&current)?;
-        let mut timeline = self.timeline.lock_or_recover();
+        let mut timeline = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         timeline.params_by_root_track.extend(
             roots
                 .into_iter()
@@ -1009,8 +1052,11 @@ impl EditorSession {
     /// 音频代次派生出来的装饰（`host_media`、`host_fades`）。它们变化时时间线本身
     /// 可能一字不改，而界面必须刷新 —— 只比时间线会把这类更新吞掉。
     pub(super) fn published_fingerprint(&self) -> u64 {
-        let mut fingerprint =
-            hifishifter_kernel::state::timeline_fingerprint(&self.timeline.lock_or_recover());
+        let mut fingerprint = hifishifter_kernel::state::timeline_fingerprint(
+            &self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
+        );
         if let Some(document) = self.document() {
             fingerprint ^= document
                 .ui_geometry_revision

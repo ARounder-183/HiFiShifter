@@ -31,7 +31,9 @@ fn the_health_snapshot_answers_while_the_timeline_is_locked() {
     let (locked_tx, locked_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let guard = std::thread::spawn(move || {
-        let _timeline = holder.timeline.lock_or_recover();
+        let _timeline = holder
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         locked_tx.send(()).unwrap();
         // 一直持锁，直到主线程量完这次探活。
         let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));

@@ -221,7 +221,12 @@ fn async_dsp_does_not_block_parameter_commands_or_state_barriers() {
     document.host_undo.pending.store(true, Ordering::Release);
     let editor = owner.editor_session().unwrap();
     wait_for_source_files(&editor);
-    let track = editor.timeline.lock_or_recover().tracks[0].id.clone();
+    let track = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
     let (release, wait) = mpsc::channel();
     let mut release = ReleaseDsp(Some(release));
     let (started, ready) = mpsc::channel();
@@ -404,7 +409,10 @@ fn host_clip_gain_display_is_removed_before_parameter_commit() {
     let (_model, owner, _id) = fixture();
     let editor = owner.editor_session().unwrap();
     wait_for_source_files(&editor);
-    let mut display = editor.timeline.lock_or_recover().clone();
+    let mut display = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
     display.clips[0].gain = 0.5;
     display.clips[0].takes[0].gain = 0.5;
     let native = editor.native_timeline(display).unwrap();
@@ -617,7 +625,9 @@ fn a_derived_publish_only_advances_the_render_revision_when_content_changes() {
         "同一份内容重复发布不得推进渲染版本"
     );
     {
-        let mut timeline = session.timeline.lock_or_recover();
+        let mut timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         timeline.bpm = if timeline.bpm.is_finite() && timeline.bpm > 0.0 {
             timeline.bpm + 1.0
         } else {
@@ -668,7 +678,7 @@ fn measure_convergence_against_material_length() {
         session.ensure_loaded(true).unwrap();
         let root = session
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .params_by_root_track
             .keys()
             .next()
@@ -729,7 +739,7 @@ fn a_drawn_curve_reaches_the_processed_output() {
         session.ensure_loaded(true).unwrap();
         let root = session
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .params_by_root_track
             .keys()
             .next()
@@ -804,7 +814,10 @@ fn a_published_timeline_change_advances_the_render_version_without_marking_dirty
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let before = owner.capture_render_input(true).unwrap().unwrap().1;
         // 模拟 `convert_mix_param` 的收尾：发布，但不标脏。
-        let snapshot = session.timeline.lock_or_recover().clone();
+        let snapshot = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone();
         session.publish_timeline(snapshot);
         assert_ne!(
             owner.capture_render_input(true).unwrap().unwrap().1,
@@ -868,7 +881,9 @@ fn capture_session_body(session: &Arc<EditorSession>) {
     session.ensure_loaded(true).unwrap();
 
     let (root, path) = {
-        let timeline = session.timeline.lock_or_recover();
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         assert_eq!(timeline.tracks.len(), 1, "Capture 只有一条自建轨道");
         assert_eq!(timeline.clips.len(), 1, "录进来的音频必须出现在时间线上");
         assert_eq!(
@@ -893,14 +908,18 @@ fn capture_session_body(session: &Arc<EditorSession>) {
     // 曲线在源变化时清空（它是从旧原线推导出来的），显式编辑过的保留"。真实的参数
     // 写入会置这一位（`ParamHost` 的写入路径），测试要按同一形状喂。
     {
-        let mut timeline = session.timeline.lock_or_recover();
+        let mut timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let params = timeline.params_by_root_track.get_mut(&root).unwrap();
         params.pitch_edit = vec![62.0; 8];
         params.pitch_edit_user_modified = true;
     }
     session.ensure_loaded(true).unwrap();
     {
-        let timeline = session.timeline.lock_or_recover();
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let params = timeline.params_by_root_track.get(&root).unwrap();
         // 【为什么不断言长度】`ensure_params_for_root` 会把曲线规整到"当前工程长度的
         // 目标帧数"（这里比 8 长），那是它的既定职责。要看的是**用户写下的那几个值
@@ -928,7 +947,10 @@ fn capture_session_body(session: &Arc<EditorSession>) {
     // 没有文档时播放读数、传输读数、发布都仍然可用（界面每 250ms 问一次）。
     assert_eq!(session.playback_state()["ok"], true);
     assert!(!session.transport().1, "Capture 没有宿主播放控制");
-    let current = session.timeline.lock_or_recover().clone();
+    let current = session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
     session.publish_timeline(current);
     assert!(
         session.error.lock_or_recover().is_none(),
@@ -1134,7 +1156,9 @@ pub(crate) fn fixture() -> (ModelHandle, Arc<ExtensionOwner>, Box<u8>) {
     for clip in &mut timeline.clips {
         clip.normalize_takes();
     }
-    *document.timeline.lock_or_recover() = Some(timeline);
+    *document
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(timeline);
     document.track_bindings.lock_or_recover().insert(
         "track".into(),
         vec![("modification".into(), "ara://source".into())],
@@ -1247,7 +1271,12 @@ fn a_slow_command_replies_without_touching_the_actor_queue() {
     );
     assert_eq!(editor.processed.load(Ordering::Acquire), processed);
     // actor 仍然活着：紧接着的一条普通命令照常得到回答。
-    let track = editor.timeline.lock_or_recover().tracks[0].id.clone();
+    let track = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
     let frames = call(
         &editor,
         &sink,
@@ -1310,7 +1339,9 @@ fn derived_publication_deduplicates_metadata_but_keeps_audio_updates() {
     );
     editor.render_requested.store(false, Ordering::Release);
     {
-        let mut timeline = editor.timeline.lock_or_recover();
+        let mut timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let root = timeline.tracks[0].id.clone();
         timeline.ensure_params_for_root(&root);
         timeline
@@ -1327,7 +1358,9 @@ fn derived_publication_deduplicates_metadata_but_keeps_audio_updates() {
     );
     editor.render_requested.store(false, Ordering::Release);
     {
-        let mut timeline = editor.timeline.lock_or_recover();
+        let mut timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let root = timeline.tracks[0].id.clone();
         let params = timeline.params_by_root_track.get_mut(&root).unwrap();
         // 分析基线"到达"在真实流程里就是曲线从无到有/由旧变新 —— 这里按同一形状喂
@@ -1370,9 +1403,15 @@ fn a_batch_of_52_clips_freezes_one_request_per_clip() {
         events,
         closed: Arc::new(AtomicBool::new(false)),
     };
-    let template = editor.timeline.lock_or_recover().clips[0].clone();
+    let template = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clips[0]
+        .clone();
     {
-        let mut timeline = editor.timeline.lock_or_recover();
+        let mut timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         timeline.clips.clear();
         for index in 0..52 {
             let mut clip = template.clone();
@@ -1414,20 +1453,41 @@ fn syllable_analysis_commit_fills_the_visible_window_and_is_not_history() {
     let (model, owner, _identity) = fixture();
     let editor = owner.editor_session().unwrap();
     wait_for_source_files(&editor);
-    let clip_id = editor.timeline.lock_or_recover().clips[0].id.clone();
-    let track_id = editor.timeline.lock_or_recover().tracks[0].id.clone();
-    let take_id = editor.timeline.lock_or_recover().clips[0]
+    let clip_id = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clips[0]
+        .id
+        .clone();
+    let track_id = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
+    let take_id = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clips[0]
         .active_take()
         .id
         .clone();
-    let frame_period_ms = editor.timeline.lock_or_recover().frame_period_ms();
-    let source_path = editor.timeline.lock_or_recover().clips[0]
+    let frame_period_ms = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .frame_period_ms();
+    let source_path = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clips[0]
         .active_take()
         .source_path
         .clone()
         .unwrap();
     let digest = {
-        let timeline = editor.timeline.lock_or_recover();
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         syllable_source_digest(
             &source_path,
             timeline.clips[0].active_take(),
@@ -1442,7 +1502,10 @@ fn syllable_analysis_commit_fills_the_visible_window_and_is_not_history() {
         frame_period_ms,
         root_track_id: track_id,
         source_window: (0.0, 4.0 / 44100.0),
-        snapshot: editor.timeline.lock_or_recover().clone(),
+        snapshot: editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone(),
     };
     editor.syllable_flights.lock_or_recover().insert(
         (clip_id.clone(), take_id.clone()),
@@ -1471,7 +1534,9 @@ fn syllable_analysis_commit_fills_the_visible_window_and_is_not_history() {
         request,
         result: Ok(value),
     });
-    let timeline = editor.timeline.lock_or_recover();
+    let timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     let analysis = timeline.clips[0]
         .active_take()
         .syllable_analysis
@@ -1532,7 +1597,9 @@ fn a_stale_syllable_result_is_dropped_without_touching_the_timeline() {
     let editor = owner.editor_session().unwrap();
     wait_for_source_files(&editor);
     let (clip_id, take_id, source_path) = {
-        let timeline = editor.timeline.lock_or_recover();
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let clip = &timeline.clips[0];
         (
             clip.id.clone(),
@@ -1565,7 +1632,10 @@ fn a_stale_syllable_result_is_dropped_without_touching_the_timeline() {
     // 不会被当作测试体剥掉 —— 换个写法，棘轮就不必动（`editor::errors` 同款纪律）。
     assert!(error.find(STALE_SYLLABLE_ANALYSIS).is_some(), "{error}");
     assert!(
-        editor.timeline.lock_or_recover().clips[0]
+        editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
             .active_take()
             .syllable_analysis
             .is_none(),
@@ -1635,10 +1705,12 @@ fn an_assembly_publish_never_flashes_the_gui_fades_to_zero() {
     let api = Arc::new(host.client());
     let mut track = api.ui_track(&|| true).unwrap();
     track.items.truncate(1);
-    document
-        .ui_tracks
-        .lock_or_recover()
-        .insert(track.guid.clone(), track);
+    Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .insert(track.guid.clone(), track);
     document.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
     // 让装配真的跑一次：夹具的文档时间线里已经有 clip，而装配器只在
     // 「ARA 模型交付过」之后才允许覆盖它。
@@ -1652,7 +1724,7 @@ fn an_assembly_publish_never_flashes_the_gui_fades_to_zero() {
         document.flush_pending_assembly();
         let ready = document
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .as_ref()
             .is_some_and(|timeline| {
                 timeline
@@ -1668,7 +1740,9 @@ fn an_assembly_publish_never_flashes_the_gui_fades_to_zero() {
     // 【旧实现盖上去的那个值】装配产出的 clip 淡变恒为 0（输入 `ItemRow` 里没有
     // 这些字段），而旧实现把整份工作区时间线覆盖到界面上 —— 盖的就是这个 0。
     {
-        let timeline = document.timeline.lock_or_recover();
+        let timeline = document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let timeline = timeline.as_ref().expect("装配必须发布一份时间线");
         let zeroed = timeline
             .clips
@@ -1685,7 +1759,9 @@ fn an_assembly_publish_never_flashes_the_gui_fades_to_zero() {
     }
     let editor = owners[0].editor_session().unwrap();
     let read = |editor: &EditorSession| {
-        let timeline = editor.timeline.lock_or_recover();
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         timeline
             .clips
             .iter()
@@ -1731,7 +1807,9 @@ pub fn workspace_fixture() -> (ModelHandle, Vec<Arc<ExtensionOwner>>, Vec<Box<u8
     let (model, a, first) = fixture();
     let document = model.session();
     {
-        let mut host = document.timeline.lock_or_recover();
+        let mut host = document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let host = host.as_mut().unwrap();
         let mut track = host.tracks[0].clone();
         track.id = "b".into();
@@ -1803,10 +1881,12 @@ fn goal_feedback_private_group_actor_edit_and_state_roundtrip() {
         track.guid = guid.into();
         track.order = order;
         track.items.clear();
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(guid.into(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(guid.into(), track);
     }
     document.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
     let editor = owners[0].editor_session().unwrap();
@@ -1843,7 +1923,7 @@ fn goal_feedback_private_group_actor_edit_and_state_roundtrip() {
     assert!(
         document
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .as_ref()
             .unwrap()
             .tracks
@@ -1852,7 +1932,11 @@ fn goal_feedback_private_group_actor_edit_and_state_roundtrip() {
         "REAPER图必须保持原样"
     );
     assert_eq!(
-        document.edits.lock_or_recover().params["b"].extra_curves["hifigan_tension"][0],
+        document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .params["b"]
+            .extra_curves["hifigan_tension"][0],
         20.,
         "仅分组不覆盖子轨曲线"
     );
@@ -1867,7 +1951,9 @@ fn goal_feedback_private_group_actor_edit_and_state_roundtrip() {
     // 【T2：曲线只在权威里】显示数组不再承载用户曲线，读权威的稀疏 run。
     for id in ["track", "b"] {
         let curve = {
-            let state = document.edits.lock_or_recover();
+            let state = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             state
                 .authority
                 .root(id)
@@ -1893,7 +1979,10 @@ fn goal_feedback_private_group_actor_edit_and_state_roundtrip() {
     );
     assert_eq!(
         restored.groups,
-        document.edits.lock_or_recover().groups,
+        document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .groups,
         "组件保存必须保留共享GUID分组"
     );
     let parent_state = owners[0].encode_state().unwrap();
@@ -1903,12 +1992,17 @@ fn goal_feedback_private_group_actor_edit_and_state_roundtrip() {
         .host_undo
         .pending
         .store(true, Ordering::Release);
-    *cold_document.ui_tracks.lock_or_recover() = document.ui_tracks.lock_or_recover().clone();
+    *cold_document
+        .ui_tracks
+        .lock_or_recover_ranked(crate::sync::LockRank::UiTracks) = document.ui_tracks_snapshot();
     cold_owners[0].restore_state(&parent_state).unwrap();
     cold_owners[1].restore_state(&encoded).unwrap();
     let cold_editor = cold_owners[0].editor_session().unwrap();
     wait_for_source_files(&cold_editor);
-    let cold = cold_editor.timeline.lock_or_recover().clone();
+    let cold = cold_editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
     let cold_b = cold
         .tracks
         .iter()
@@ -1921,7 +2015,11 @@ fn goal_feedback_private_group_actor_edit_and_state_roundtrip() {
             .is_some_and(|id| id.ends_with("-track")),
         "冷恢复后GUID分组必须重投影到新GUI namespace"
     );
-    let cold_bytes = cold_document.edits.lock_or_recover().encode().unwrap();
+    let cold_bytes = cold_document
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .encode()
+        .unwrap();
     assert!(
         authority_curve_has(&cold_bytes, "extra:hifigan_tension", 65.),
         "冷恢复后 hifigan_tension 必须留在权威里"
@@ -1954,7 +2052,9 @@ fn task34_world_fixture() -> (ModelHandle, Vec<Arc<ExtensionOwner>>, Vec<Box<u8>
     let (model, owners, ids) = workspace_fixture();
     let document = model.session();
     {
-        let mut known = document.timeline.lock_or_recover();
+        let mut known = document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let timeline = known.as_mut().unwrap();
         timeline.project_sec = 2.;
         for track in &mut timeline.tracks {
@@ -2083,7 +2183,9 @@ fn task34_tail_and_shared_undo_save_restore_both_world_tracks_without_gui() {
         "set_param_frames",
         json!({"trackId":tb,"param":"pitch","startFrame":0,"values":vec![67.;400],"checkpoint":true}),
     );
-    let held = editor.timeline.lock_or_recover();
+    let held = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     editor
         .enqueue(UiRequest {
             id: 6,
@@ -2244,7 +2346,9 @@ fn task34_tail_and_shared_undo_save_restore_both_world_tracks_without_gui() {
     // 继续发布不代表丢掉本地曲线，下面的本地曲线断言仍然有效。
     let published = receivers[0].recv_timeout(ACTOR_REPLY_TIMEOUT).unwrap();
     assert_eq!(published["ok"], true, "{published}");
-    let local = editor.timeline.lock_or_recover();
+    let local = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     assert_eq!(local.params_by_root_track[ta].pitch_edit[100], 60.);
     assert_eq!(local.params_by_root_track[tb].pitch_edit[100], 64.);
     drop(local);
@@ -2340,7 +2444,11 @@ fn task34_document_close_releases_state_even_when_the_closed_actor_is_retained()
     assert!(editor.worker.lock_or_recover().is_none());
     assert!(editor.analysis_workers.lock_or_recover().is_empty());
     assert!(
-        editor.timeline.lock_or_recover().clips.is_empty(),
+        editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips
+            .is_empty(),
         "join后旧actor不得继续持有分析投影"
     );
     assert!(editor.history.lock_or_recover().records.is_empty());
@@ -2559,16 +2667,25 @@ fn workspace_components_share_the_original_actor_and_cross_track_history() {
     assert!(eb.try_iter().any(|e| e["event"] == "plugin_host_changed"));
     call(&a, &sa, &rx, 7, "history_step", json!({"delta":-1}));
     assert_eq!(
-        a.timeline.lock_or_recover().params_by_root_track[ta].pitch_edit[0],
+        a.timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .params_by_root_track[ta]
+            .pitch_edit[0],
         60.
     );
     assert_eq!(
-        a.timeline.lock_or_recover().params_by_root_track[tb].pitch_edit[0],
+        a.timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .params_by_root_track[tb]
+            .pitch_edit[0],
         64.
     );
     call(&b, &sb, &rb, 8, "history_step", json!({"delta":1}));
     assert_eq!(
-        a.timeline.lock_or_recover().params_by_root_track[tb].pitch_edit[0],
+        a.timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .params_by_root_track[tb]
+            .pitch_edit[0],
         67.
     );
     assert!(event_rx.try_iter().any(|e| e["event"] == "history_state"));
@@ -2600,7 +2717,9 @@ fn workspace_queued_requests_revalidate_original_routes_and_reject_unknown_views
         closed: Arc::new(AtomicBool::new(false)),
     };
     // 真实命令在timeline锁上停住，随后命令一定排队；clear/bind不需持document事务。
-    let held = editor.timeline.lock_or_recover();
+    let held = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     editor
         .enqueue(UiRequest {
             id: 1,
@@ -2624,7 +2743,14 @@ fn workspace_queued_requests_revalidate_original_routes_and_reject_unknown_views
         results[1]["ok"], false,
         "排队入口不能重新绑定别的组件继续写入"
     );
-    assert_eq!(model.session().edits.lock_or_recover().revision, 0);
+    assert_eq!(
+        model
+            .session()
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .revision,
+        0
+    );
     drop(rb);
     assert!(
         editor
@@ -2707,7 +2833,9 @@ fn workspace_queued_origin_close_cannot_borrow_the_other_live_component() {
         events,
         closed: Arc::new(AtomicBool::new(false)),
     };
-    let held = editor.timeline.lock_or_recover();
+    let held = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     editor
         .enqueue(UiRequest {
             id: 1,
@@ -2772,7 +2900,10 @@ fn workspace_document_close_joins_actor_revokes_views_and_releases_model_pcm() {
     );
     assert!(editor.worker.lock_or_recover().is_none());
     assert!(editor.analysis_workers.lock_or_recover().is_empty());
-    assert!(document.timeline.lock_or_recover().is_none());
+    assert!(document
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .is_none());
     assert!(document.edit_sources.lock_or_recover().is_empty());
     assert!(
         sink.closed.load(Ordering::Acquire),
@@ -2809,7 +2940,10 @@ fn workspace_scope_and_geometry_checks_reject_partial_or_stale_transactions() {
             .accept_workspace_edits(0, version, &client, &baseline)
             .is_err());
         assert_eq!(
-            document.edits.lock_or_recover().revision,
+            document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .revision,
             0,
             "拒绝前不能部分提交"
         );
@@ -2823,7 +2957,13 @@ fn workspace_scope_and_geometry_checks_reject_partial_or_stale_transactions() {
             .starts_with("Conflict"),
         "scope必须独立于model校验"
     );
-    assert_eq!(document.edits.lock_or_recover().revision, 0);
+    assert_eq!(
+        document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .revision,
+        0
+    );
 }
 /// **并发几何变化必须被吸收，但客户端改不动文档里的几何。**
 ///
@@ -2998,14 +3138,26 @@ fn invalid_track_patch_cannot_partially_mutate_volume_or_create_history() {
     let (_model, owner, _identity) = fixture();
     let editor = owner.editor_session().unwrap();
     wait_for_source_files(&editor);
-    let track = editor.timeline.lock_or_recover().tracks[0].id.clone();
+    let track = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
     let result = super::super::commands::dispatch(
         &editor,
         "set_track_state",
         json!({"trackId":track,"volume":0.5,"pitchAnalysisAlgo":"not-an-algorithm"}),
     );
     assert!(result.is_err());
-    assert_eq!(editor.timeline.lock_or_recover().tracks[0].volume, 1.);
+    assert_eq!(
+        editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .tracks[0]
+            .volume,
+        1.
+    );
     assert!(editor.history.lock_or_recover().records.is_empty());
     assert_eq!(editor.generation.load(Ordering::Acquire), 0);
     assert_eq!(
@@ -3090,11 +3242,20 @@ fn host_changes_and_bpm_sync_automatically_without_reloading() {
             ..Default::default()
         });
     let document = model.session();
-    document.timeline.lock_or_recover().as_mut().unwrap().clips[0].start_sec = 2.;
+    document
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .as_mut()
+        .unwrap()
+        .clips[0]
+        .start_sec = 2.;
     document.revision.fetch_add(1, Ordering::AcqRel);
     let deadline = Instant::now() + PROJECTION_CATCH_UP;
     loop {
-        let synced = editor.timeline.lock_or_recover().clone();
+        let synced = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone();
         if synced.clips[0].start_sec == 2. && synced.bpm == 150. {
             break;
         }
@@ -3120,7 +3281,9 @@ fn host_changes_and_bpm_sync_automatically_without_reloading() {
 fn a_reversed_clip_is_materialized_instead_of_failing_the_session() {
     let (model, owner, _identity) = fixture();
     let document = model.session();
-    let mut timeline = document.timeline.lock_or_recover();
+    let mut timeline = document
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     let clip = &mut timeline.as_mut().unwrap().clips[0];
     clip.reversed = true;
     clip.takes[0].reversed = true;
@@ -3128,7 +3291,10 @@ fn a_reversed_clip_is_materialized_instead_of_failing_the_session() {
     let editor = owner.editor_session().unwrap();
     // 会话照常加载 —— 既不整份失败，也不再隔离。
     wait_for_source_files(&editor);
-    let loaded = editor.timeline.lock_or_recover().clone();
+    let loaded = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
     let clip = &loaded.clips[0];
     assert!(clip.reversed, "宿主事实要保留下来，界面才能显示倒放标记");
     assert!(
@@ -3219,10 +3385,12 @@ fn ui_inventory_keeps_the_materialized_source_for_game_and_pitch() {
     let clip_id = format!("ara-item-{}", item.geometry.item_id);
     let take_id = item.geometry.take_id.clone();
     let key = (&*identity as *const u8) as u64;
-    document
-        .region_items
-        .lock_or_recover()
-        .insert(key, item.geometry.item_id.clone());
+    Arc::make_mut(
+        &mut *document
+            .region_items
+            .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+    )
+    .insert(key, item.geometry.item_id.clone());
     document
         .clip_ids
         .lock_or_recover()
@@ -3230,7 +3398,9 @@ fn ui_inventory_keeps_the_materialized_source_for_game_and_pitch() {
     // Deliberately no authorized_takes observation: the live PCM edge must
     // be sufficient, including the first inventory after reopening.
     {
-        let mut timeline = document.timeline.lock_or_recover();
+        let mut timeline = document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let timeline = timeline.as_mut().unwrap();
         timeline.tracks[0].id = track.id.clone();
         timeline.clips[0].id = clip_id;
@@ -3243,14 +3413,19 @@ fn ui_inventory_keeps_the_materialized_source_for_game_and_pitch() {
         vec![("modification".into(), "ara://source".into())],
     );
     track.items = vec![item];
-    document
-        .ui_tracks
-        .lock_or_recover()
-        .insert(track.guid.clone(), track);
+    Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .insert(track.guid.clone(), track);
     let editor = owner.editor_session().unwrap();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         wait_for_source_files(&editor);
-        let source = editor.timeline.lock_or_recover().clips[0]
+        let source = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
             .active_take()
             .source_path
             .clone()
@@ -3263,7 +3438,10 @@ fn ui_inventory_keeps_the_materialized_source_for_game_and_pitch() {
         document.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
         editor.refresh_ui_geometry(&document, false);
         assert_eq!(
-            editor.timeline.lock_or_recover().clips[0]
+            editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clips[0]
                 .active_take()
                 .source_path
                 .as_deref(),
@@ -3290,12 +3468,17 @@ fn a_committed_syllable_result_is_captured_into_the_document_edits() {
         if namespace_takes {
             // REAPER's inventory projection namespaces Take IDs too, whereas
             // the ARA-only fixture and Capture keep their original Take IDs.
-            let mut live = editor.timeline.lock_or_recover();
+            let mut live = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let take_id = format!("{}take", editor.namespace);
             live.clips[0].takes[0].id = take_id.clone();
             live.clips[0].active_take_id = Some(take_id);
         }
-        let timeline = editor.timeline.lock_or_recover().clone();
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone();
         let clip = &timeline.clips[0];
         let take = clip.active_take().clone();
         let analysis = hifishifter_kernel::pitch_analysis::TakeSyllableAnalysis {
@@ -3335,24 +3518,32 @@ fn a_committed_syllable_result_is_captured_into_the_document_edits() {
                 }),
             )
             .unwrap();
-        let committed = editor.timeline.lock_or_recover().clips[0]
+        let committed = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
             .active_take()
             .syllable_analysis
             .clone()
             .unwrap();
         assert_eq!(
-            document.edits.lock_or_recover().take_syllables.get(
-                &crate::state_channel::TakeSyllableKey {
+            document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .take_syllables
+                .get(&crate::state_channel::TakeSyllableKey {
                     clip_id: "clip".into(),
                     take_id: "take".into(),
-                }
-            ),
+                }),
             Some(&committed),
             "document caches must use canonical IDs, without the UI session namespace"
         );
         editor.ensure_loaded(true).unwrap();
         assert_eq!(
-            editor.timeline.lock_or_recover().clips[0]
+            editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clips[0]
                 .active_take()
                 .syllable_analysis
                 .as_ref(),
@@ -3362,7 +3553,10 @@ fn a_committed_syllable_result_is_captured_into_the_document_edits() {
         document.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
         editor.refresh_ui_geometry(&document, true);
         assert_eq!(
-            editor.timeline.lock_or_recover().clips[0]
+            editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clips[0]
                 .active_take()
                 .syllable_analysis
                 .as_ref(),
@@ -3385,13 +3579,21 @@ fn a_committed_syllable_result_is_captured_into_the_document_edits() {
         assert_ne!(editor.namespace, cold_editor.namespace);
         assert_ne!(
             request.source_path,
-            cold_editor.timeline.lock_or_recover().clips[0]
+            cold_editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clips[0]
                 .active_take()
                 .source_path
                 .clone()
                 .unwrap()
         );
-        let cold_clip_id = cold_editor.timeline.lock_or_recover().clips[0].id.clone();
+        let cold_clip_id = cold_editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .id
+            .clone();
         let cold_query = super::super::commands::dispatch(
             &cold_editor,
             "get_clip_syllable_spans",
@@ -3402,7 +3604,10 @@ fn a_committed_syllable_result_is_captured_into_the_document_edits() {
             cold_query["analyzed"], true,
             "new-session digest rejected identical PCM"
         );
-        let restored = cold_editor.timeline.lock_or_recover().clips[0]
+        let restored = cold_editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
             .active_take()
             .syllable_analysis
             .clone()
@@ -3434,7 +3639,10 @@ fn a_committed_syllable_result_is_captured_into_the_document_edits() {
         );
         cold_editor.ensure_loaded(true).unwrap();
         assert!(
-            cold_editor.timeline.lock_or_recover().clips[0]
+            cold_editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clips[0]
                 .active_take()
                 .syllable_analysis
                 .is_none(),
@@ -3455,24 +3663,28 @@ fn take_syllables_do_not_invalidate_the_audio_workspace_projection() {
     let (model, owner, _identity) = fixture();
     let document = model.session();
     let before = document.workspace_projection().unwrap();
-    document.edits.lock_or_recover().take_syllables.insert(
-        crate::state_channel::TakeSyllableKey {
-            clip_id: "clip".into(),
-            take_id: "take".into(),
-        },
-        hifishifter_kernel::pitch_analysis::TakeSyllableAnalysis {
-            algorithm: hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM.into(),
-            algorithm_version: hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
-            source_digest: "digest".into(),
-            source_spans_sec: vec![hifishifter_kernel::pitch_analysis::SyllableSpan {
-                start_sec: 0.0,
-                end_sec: 0.1,
-                midi_note: None,
-                event_id: None,
-            }],
-            analyzed_window_sec: [0.0, 0.0],
-        },
-    );
+    document
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .take_syllables
+        .insert(
+            crate::state_channel::TakeSyllableKey {
+                clip_id: "clip".into(),
+                take_id: "take".into(),
+            },
+            hifishifter_kernel::pitch_analysis::TakeSyllableAnalysis {
+                algorithm: hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM.into(),
+                algorithm_version: hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
+                source_digest: "digest".into(),
+                source_spans_sec: vec![hifishifter_kernel::pitch_analysis::SyllableSpan {
+                    start_sec: 0.0,
+                    end_sec: 0.1,
+                    midi_note: None,
+                    event_id: None,
+                }],
+                analyzed_window_sec: [0.0, 0.0],
+            },
+        );
     let after = document.workspace_projection().unwrap();
     assert_eq!(
         before, after,
@@ -3572,7 +3784,11 @@ fn inventory_only_read_refreshes_existing_editor_without_resetting_parameter_his
     let versions = document.editor_versions().unwrap();
     let history =
         super::super::commands::dispatch(&editor, "get_history_state", json!({})).unwrap();
-    let selected = editor.timeline.lock_or_recover().selected_clip_id.clone();
+    let selected = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .selected_clip_id
+        .clone();
     let host = crate::host::MockHost::new();
     host.enable_writer();
     host.enable_media();
@@ -3583,17 +3799,21 @@ fn inventory_only_read_refreshes_existing_editor_without_resetting_parameter_his
     track.id = "track".into();
     let item = track.items[0].clone();
     track.items.clear();
-    document
-        .ui_tracks
-        .lock_or_recover()
-        .insert(track.guid.clone(), track.clone());
+    Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .insert(track.guid.clone(), track.clone());
     document.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
     super::super::commands::dispatch(&editor, "get_timeline_state", json!({})).unwrap();
     track.items.push(item.clone());
-    document
-        .ui_tracks
-        .lock_or_recover()
-        .insert(track.guid.clone(), track.clone());
+    Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .insert(track.guid.clone(), track.clone());
     document.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
     let added = super::super::commands::dispatch(&editor, "get_timeline_state", json!({})).unwrap();
     let id = format!("{}ara-item-{}", editor.namespace, item.geometry.item_id);
@@ -3610,12 +3830,20 @@ fn inventory_only_read_refreshes_existing_editor_without_resetting_parameter_his
         versions,
         "清单不伪造ARA/edit/scope代次"
     );
-    assert_eq!(editor.timeline.lock_or_recover().selected_clip_id, selected);
+    assert_eq!(
+        editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .selected_clip_id,
+        selected
+    );
     track.items.clear();
-    document
-        .ui_tracks
-        .lock_or_recover()
-        .insert(track.guid.clone(), track);
+    Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .insert(track.guid.clone(), track);
     document.ui_geometry_revision.fetch_add(1, Ordering::AcqRel);
     let removed =
         super::super::commands::dispatch(&editor, "get_timeline_state", json!({})).unwrap();
@@ -3652,26 +3880,34 @@ fn muted_display_keeps_authorized_waveform_without_reentering_audio_assignment()
     host.inventory_enabled.set(true);
     let host_api = Arc::new(host.client());
     let mut track = host_api.ui_track(&|| true).unwrap();
-    let mut audio = editor.timeline.lock_or_recover().clips[0].clone();
+    let mut audio = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clips[0]
+        .clone();
     let path = audio.source_path.clone().unwrap();
     audio.id = format!(
         "{}ara-item-{}",
         editor.namespace, track.items[0].geometry.item_id
     );
     audio.track_id = format!("{}{}", editor.namespace, track.id);
-    document
-        .ui_tracks
-        .lock_or_recover()
-        .insert(track.guid.clone(), track.clone());
+    Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .insert(track.guid.clone(), track.clone());
     let mut visible = TimelineState::default();
     visible.tracks.clear();
     visible.clips = vec![audio];
     editor.retain_display_waveforms(&mut visible, false);
     track.items[0].geometry.muted = true;
-    document
-        .ui_tracks
-        .lock_or_recover()
-        .insert(track.guid.clone(), track.clone());
+    Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .insert(track.guid.clone(), track.clone());
     visible.clips.clear();
     document.present_host_inventory(&mut visible, &editor.namespace);
     editor.retain_display_waveforms(&mut visible, true);
@@ -3679,10 +3915,12 @@ fn muted_display_keeps_authorized_waveform_without_reentering_audio_assignment()
     assert_eq!(visible.clips[0].source_path.as_ref(), Some(&path));
     assert_eq!(editor.check_source(&path), SourceCheck::Ready);
     track.items[0].geometry.take_id = "different-take".into();
-    document
-        .ui_tracks
-        .lock_or_recover()
-        .insert(track.guid.clone(), track);
+    Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .insert(track.guid.clone(), track);
     visible.clips.clear();
     document.present_host_inventory(&mut visible, &editor.namespace);
     editor.retain_display_waveforms(&mut visible, true);
@@ -3707,16 +3945,22 @@ fn a_display_waveform_survives_a_short_inventory_gap() {
     host.inventory_enabled.set(true);
     let host_api = Arc::new(host.client());
     let track = host_api.ui_track(&|| true).unwrap();
-    let mut audio = editor.timeline.lock_or_recover().clips[0].clone();
+    let mut audio = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clips[0]
+        .clone();
     audio.id = format!(
         "{}ara-item-{}",
         editor.namespace, track.items[0].geometry.item_id
     );
     audio.track_id = format!("{}{}", editor.namespace, track.id);
-    document
-        .ui_tracks
-        .lock_or_recover()
-        .insert(track.guid.clone(), track.clone());
+    Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .insert(track.guid.clone(), track.clone());
     let mut visible = TimelineState::default();
     visible.tracks.clear();
     visible.clips = vec![audio.clone()];
@@ -3724,7 +3968,12 @@ fn a_display_waveform_survives_a_short_inventory_gap() {
     assert_eq!(editor.display_waveforms.lock_or_recover().len(), 1);
 
     // 清单整整缺席一轮（静音 / 授权抖动都会造成）。
-    document.ui_tracks.lock_or_recover().clear();
+    Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .clear();
     visible.clips[0].source_path = None;
     editor.retain_display_waveforms(&mut visible, true);
     assert_eq!(
@@ -3776,16 +4025,22 @@ fn an_evicted_display_waveform_is_restored_from_the_pcm_identity() {
     host.inventory_enabled.set(true);
     let host_api = Arc::new(host.client());
     let track = host_api.ui_track(&|| true).unwrap();
-    let mut audio = editor.timeline.lock_or_recover().clips[0].clone();
+    let mut audio = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clips[0]
+        .clone();
     audio.id = format!(
         "{}ara-item-{}",
         editor.namespace, track.items[0].geometry.item_id
     );
     audio.track_id = format!("{}{}", editor.namespace, track.id);
-    document
-        .ui_tracks
-        .lock_or_recover()
-        .insert(track.guid.clone(), track);
+    Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .insert(track.guid.clone(), track);
     let mut visible = TimelineState::default();
     visible.tracks.clear();
     visible.clips = vec![audio];
@@ -3796,7 +4051,12 @@ fn an_evicted_display_waveform_is_restored_from_the_pcm_identity() {
         .expect("fixture has audio");
     // 缓存被清空（模拟会话重建 / 三轮缺席之后的淘汰）。
     editor.display_waveforms.lock_or_recover().clear();
-    document.ui_tracks.lock_or_recover().clear();
+    Arc::make_mut(
+        &mut *document
+            .ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+    )
+    .clear();
     visible.clips[0].source_path = None;
     // 第二来源：文档级「这条 item 的采样在哪」的事实（present_host_inventory 写的
     // 就是这一份）。它不依赖显示缓存，也不依赖这一轮清单是否枚举到它。
@@ -3835,7 +4095,7 @@ fn an_ara_only_host_loads_a_timeline_with_media_and_reports_read_only() {
     let (model, owner, _identity) = fixture();
     let document = model.session();
     // 前提：ARA-only 宿主的形状就是"没有任何宿主清单"。
-    assert!(document.ui_tracks.lock_or_recover().is_empty());
+    assert!(document.ui_tracks_snapshot().is_empty());
     let editor = owner.editor_session().unwrap();
     wait_for_source_files(&editor);
 
@@ -3848,7 +4108,10 @@ fn an_ara_only_host_loads_a_timeline_with_media_and_reports_read_only() {
     assert!(!caps.clip_write, "ARA-only 后端不得宣称可写片段几何");
 
     // 时间线：clip 带媒体身份，不是"等待宿主提供音频"的占位。
-    let timeline = editor.timeline.lock_or_recover().clone();
+    let timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
     assert_eq!(timeline.clips.len(), 1, "ARA-only 也必须出时间线");
     let source = timeline.clips[0]
         .source_path
@@ -3873,7 +4136,9 @@ fn forward_time_stretch_loads_the_real_host_geometry_in_original_gui_state() {
     let (model, owner, _identity) = fixture();
     let document = model.session();
     {
-        let mut timeline = document.timeline.lock_or_recover();
+        let mut timeline = document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let clip = &mut timeline.as_mut().unwrap().clips[0];
         clip.length_sec = 8.0 / 44100.0;
         clip.takes[0].playback_rate = 0.5;
@@ -3888,7 +4153,9 @@ fn forward_time_stretch_loads_the_real_host_geometry_in_original_gui_state() {
     }
     let editor = owner.editor_session().unwrap();
     wait_for_source_files(&editor);
-    let timeline = editor.timeline.lock_or_recover();
+    let timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     assert_eq!(timeline.clips[0].playback_rate, 0.5);
     assert_eq!(timeline.clips[0].length_sec, 8.0 / 44100.0);
     drop(timeline);
@@ -3970,7 +4237,11 @@ fn cached_other_track_pitch_applies_after_selection_without_reload_or_parameter_
     );
     wait(2);
     let restored = owners[1].encode_state().unwrap();
-    let accepted = document.edits.lock_or_recover().params["b"].pitch_edit[100];
+    let accepted = document
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .params["b"]
+        .pitch_edit[100];
     document.close();
     assert_eq!(accepted, 67.);
     assert!(!restored.is_empty());
@@ -4041,7 +4312,9 @@ fn playback_observation_does_not_wait_for_actor_timeline_or_render() {
         events,
         closed: Arc::new(AtomicBool::new(false)),
     };
-    let held = editor.timeline.lock_or_recover();
+    let held = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     editor
         .enqueue(UiRequest {
             id: 1,
@@ -4137,7 +4410,10 @@ fn effect_only_analysis_gate_does_not_block_none_or_plain_mix() {
     let (_model, owner, _identity) = fixture();
     let editor = owner.editor_session().unwrap();
     wait_for_source_files(&editor);
-    let mut timeline = editor.timeline.lock_or_recover().clone();
+    let mut timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
     let root = timeline.tracks[0].id.clone();
     timeline.ensure_params_for_root(&root);
     timeline.tracks[0].pitch_analysis_algo = PitchAnalysisAlgo::NsfHifiganOnnx;
@@ -4214,7 +4490,9 @@ fn long_host_source_loads_original_gui_through_shared_pcm_without_ipc_copy() {
         .lock_or_recover()
         .insert("ara://source".into(), pcm.clone());
     {
-        let mut timeline = document.timeline.lock_or_recover();
+        let mut timeline = document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let timeline = timeline.as_mut().unwrap();
         timeline.project_sec = seconds;
         for clip in &mut timeline.clips {
@@ -4237,7 +4515,9 @@ fn long_host_source_loads_original_gui_through_shared_pcm_without_ipc_copy() {
     drop(snapshot);
     let editor = owner.editor_session().unwrap();
     wait_for_source_files(&editor);
-    let timeline = editor.timeline.lock_or_recover();
+    let timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     assert_eq!(timeline.clips[0].length_sec, seconds);
     assert_eq!(timeline.clips[0].duration_frames, Some(frames as u64));
     let path = timeline.clips[0].source_path.clone().unwrap();
@@ -4275,10 +4555,13 @@ fn two_long_tracks_update_atomically_with_old_ready_audio_inside_pcm_budget() {
     let a = source(0.25);
     let b = source(0.5);
     {
-        let _transaction = document
-            .transaction
-            .lock_or_recover_named(crate::sync::DOCUMENT_TRANSACTION);
-        let mut timeline = document.timeline.lock_or_recover();
+        let _transaction = document.transaction.lock_or_recover_named(
+            crate::sync::DOCUMENT_TRANSACTION,
+            crate::sync::LockRank::Transaction,
+        );
+        let mut timeline = document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let timeline = timeline.as_mut().unwrap();
         timeline.project_sec = seconds;
         for (index, clip) in timeline.clips.iter_mut().enumerate() {
@@ -4462,7 +4745,10 @@ fn host_move_without_local_generation_reapplies_and_reuses_analysis_file() {
     let document = model.session();
     let editor = owner.editor_session().unwrap();
     wait_for_source_files(&editor);
-    let before_path = editor.timeline.lock_or_recover().clips[0]
+    let before_path = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clips[0]
         .source_path
         .clone()
         .unwrap();
@@ -4471,10 +4757,13 @@ fn host_move_without_local_generation_reapplies_and_reuses_analysis_file() {
         std::time::Duration::from_secs(10),
     );
     {
-        let _transaction = document
-            .transaction
-            .lock_or_recover_named(crate::sync::DOCUMENT_TRANSACTION);
-        let mut timeline = document.timeline.lock_or_recover();
+        let _transaction = document.transaction.lock_or_recover_named(
+            crate::sync::DOCUMENT_TRANSACTION,
+            crate::sync::LockRank::Transaction,
+        );
+        let mut timeline = document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let timeline = timeline.as_mut().unwrap();
         timeline.clips[0].start_sec = 1.;
         timeline.project_sec = 2.;
@@ -4516,7 +4805,10 @@ fn host_move_without_local_generation_reapplies_and_reuses_analysis_file() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    let after_path = editor.timeline.lock_or_recover().clips[0]
+    let after_path = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clips[0]
         .source_path
         .clone()
         .unwrap();
@@ -4535,7 +4827,12 @@ fn late_host_pcm_refreshes_existing_editor_without_model_change() {
     let document = model.session();
     let editor = owner.editor_session().unwrap();
     wait_for_source_files(&editor);
-    let root = editor.timeline.lock_or_recover().tracks[0].id.clone();
+    let root = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
     super::super::commands::dispatch(
         &editor,
         "set_track_state",
@@ -4543,11 +4840,17 @@ fn late_host_pcm_refreshes_existing_editor_without_model_change() {
     )
     .unwrap();
     let versions = document.editor_versions().unwrap();
-    let selected = editor.timeline.lock_or_recover().selected_clip_id.clone();
+    let selected = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .selected_clip_id
+        .clone();
     let history = editor.history.lock_or_recover().position;
     assert!(history > 0);
     {
-        let mut timeline = editor.timeline.lock_or_recover();
+        let mut timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         timeline.clips[0].source_path = None;
         for take in &mut timeline.clips[0].takes {
             take.source_path = None;
@@ -4565,7 +4868,9 @@ fn late_host_pcm_refreshes_existing_editor_without_model_change() {
     );
     assert_eq!(document.editor_versions().unwrap(), versions);
     editor.refresh_host();
-    let timeline = editor.timeline.lock_or_recover();
+    let timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     let clip = &timeline.clips[0];
     let path = clip
         .source_path
@@ -4610,17 +4915,26 @@ fn same_host_source_identity_changed_pcm_invalidates_original_pitch_without_relo
     wait(&|| {
         editor
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .params_by_root_track
             .get(root)
             .is_some_and(|params| params.pitch_orig_key.is_some())
     });
-    let old_path = editor.timeline.lock_or_recover().clips[0]
+    let old_path = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clips[0]
         .source_path
         .clone()
         .unwrap();
     assert!(
-        (editor.timeline.lock_or_recover().params_by_root_track[root].pitch_orig[100] - 57.).abs()
+        (editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .params_by_root_track[root]
+            .pitch_orig[100]
+            - 57.)
+            .abs()
             < 1.
     );
     call(
@@ -4641,9 +4955,10 @@ fn same_host_source_identity_changed_pcm_invalidates_original_pitch_without_relo
         })
         .collect();
     {
-        let _transaction = document
-            .transaction
-            .lock_or_recover_named(crate::sync::DOCUMENT_TRANSACTION);
+        let _transaction = document.transaction.lock_or_recover_named(
+            crate::sync::DOCUMENT_TRANSACTION,
+            crate::sync::LockRank::Transaction,
+        );
         let pcm = Arc::new(SourcePcm {
             covered: Vec::new(),
             sample_rate: 44100,
@@ -4672,7 +4987,9 @@ fn same_host_source_identity_changed_pcm_invalidates_original_pitch_without_relo
         "the fixture publishes this source"
     );
     wait(&|| {
-        let timeline = editor.timeline.lock_or_recover();
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         timeline
             .params_by_root_track
             .get(root)
@@ -4687,7 +5004,7 @@ fn same_host_source_identity_changed_pcm_invalidates_original_pitch_without_relo
     wait(&|| {
         document
             .edits
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
             .params
             .get("track")
             .is_some_and(|params| {
@@ -4697,7 +5014,9 @@ fn same_host_source_identity_changed_pcm_invalidates_original_pitch_without_relo
                     .is_some_and(|note| (*note - 69.).abs() < 1.)
             })
     });
-    let timeline = editor.timeline.lock_or_recover();
+    let timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     assert_ne!(
         timeline.clips[0].source_path.as_deref(),
         Some(old_path.as_str())
@@ -4776,12 +5095,26 @@ fn automatic_audio_uses_latest_edit_and_follows_undo_redo_without_ui() {
             assert!((actual - want).abs() < 1e-6);
         }
     }
-    call(&editor, &sink, &receiver, 4, "history_step", json!({"delta":-1}));
+    call(
+        &editor,
+        &sink,
+        &receiver,
+        4,
+        "history_step",
+        json!({"delta":-1}),
+    );
     wait(3);
     for (actual, want) in output().0.into_iter().zip([0.1, 0.2, 0.3, 0.4]) {
         assert!((actual - want).abs() < 1e-6);
     }
-    call(&editor, &sink, &receiver, 5, "history_step", json!({"delta":1}));
+    call(
+        &editor,
+        &sink,
+        &receiver,
+        5,
+        "history_step",
+        json!({"delta":1}),
+    );
     wait(4);
     for (actual, want) in output().0.into_iter().zip([0.1, 0.2, 0.3, 0.4]) {
         assert!((actual - want).abs() < 1e-6);
@@ -4818,7 +5151,9 @@ fn world_pitch_case(wait_for_analysis: bool) {
     let (model, owner, _identity) = fixture();
     let document = model.session();
     {
-        let mut known = document.timeline.lock_or_recover();
+        let mut known = document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let timeline = known.as_mut().unwrap();
         timeline.project_sec = 2.;
         timeline.tracks[0].compose_enabled = true;
@@ -4870,7 +5205,9 @@ fn world_pitch_case(wait_for_analysis: bool) {
     assert_eq!(timeline["clips"].as_array().unwrap().len(), 1);
     wait_for_source_files(&editor);
     {
-        let live = editor.timeline.lock_or_recover();
+        let live = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         assert!(live.tracks[0].compose_enabled);
         assert!(!live.clips[0].muted);
         assert_eq!(live.clips[0].track_id, live.tracks[0].id);
@@ -4997,7 +5334,9 @@ fn pending_pitch_analysis_keeps_the_curve_and_still_needs_the_original_line() {
     let editor = owner.editor_session().unwrap();
     wait_for_source_files(&editor);
     let root = {
-        let mut timeline = editor.timeline.lock_or_recover();
+        let mut timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         timeline.tracks[0].pitch_analysis_algo = PitchAnalysisAlgo::WorldDll;
         timeline.tracks[0].compose_enabled = true;
         timeline.tracks[0].id.clone()
@@ -5016,7 +5355,9 @@ fn pending_pitch_analysis_keeps_the_curve_and_still_needs_the_original_line() {
     }
     editor.refresh_display_from_document();
     {
-        let timeline = editor.timeline.lock_or_recover();
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let entry = &timeline.params_by_root_track[&root];
         assert!(entry.pitch_edit_user_modified, "用户曲线必须被记为显式编辑");
         assert!(entry.pitch_orig_key.is_none(), "这一轮原线还没组装");
@@ -5043,7 +5384,9 @@ fn a_projection_divergence_writes_no_key() {
     let (_model, owner, _id) = fixture();
     let editor = owner.editor_session().unwrap();
     editor.ensure_loaded(false).unwrap();
-    let mut timeline = editor.timeline.lock_or_recover();
+    let mut timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     let track_id = timeline.clips[0].track_id.clone();
     let root = timeline.resolve_root_track_id(&track_id).unwrap();
     let local_fingerprint =
@@ -5089,7 +5432,9 @@ fn a_key_mismatch_inside_one_projection_keeps_the_line_and_records_the_wait() {
     let (_model, owner, _id) = fixture();
     let editor = owner.editor_session().unwrap();
     editor.ensure_loaded(false).unwrap();
-    let mut timeline = editor.timeline.lock_or_recover();
+    let mut timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     let track_id = timeline.clips[0].track_id.clone();
     let root = timeline.resolve_root_track_id(&track_id).unwrap();
     let local_fingerprint =

@@ -339,17 +339,21 @@ impl ExtensionOwner {
     pub fn editor_session(
         self: &Arc<Self>,
     ) -> Result<Arc<crate::editor::session::EditorSession>, String> {
-        if !self.is_bound() && !self.bound_once.load(Ordering::Acquire) {
+        let session = if !self.is_bound() && !self.bound_once.load(Ordering::Acquire) {
             // 【为什么"形态还没落定"也要给会话】形态要等 `setActive` 之后
             // `ARA_BINDING_GRACE`（5 秒）才落定，而**窗口打开的那一刻必然早于它**：
             // 那时拒绝服务就等于"非 ARA 宿主永远打不开界面"—— 探活拿到
             // `ARA_NOT_BOUND`（终态），整页替换成"插件会话不可用"，而且不可恢复。
             // 从未绑定过 ARA 的实例只有一条能服务界面的路（Capture 会话），所以这里
             // 不按形态分支。宿主**真的**绑上 ARA 之后 `is_bound()` 为真，自然走文档那份。
-            return self.capture_session();
-        }
-        // 绑定过又关闭：那才是真的"会话已结束"，必须如实报错而不是悄悄变成 Capture。
-        self.editor_document()?.editor_session()
+            self.capture_session()?
+        } else {
+            // 绑定过又关闭：那才是真的"会话已结束"，必须如实报错而不是悄悄变成 Capture。
+            self.editor_document()?.editor_session()?
+        };
+        // 宿主是否提供撤销栈决定参数历史记在哪一本账里（见 `EditorSession::host_history`）。
+        session.set_host_history(self.project_history_host().is_some());
+        Ok(session)
     }
 
     /// Capture 形态的会话；每个实例唯一（`OnceLock`）。

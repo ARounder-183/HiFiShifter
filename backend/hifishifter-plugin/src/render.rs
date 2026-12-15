@@ -22,13 +22,13 @@ pub(crate) mod input;
 pub(crate) mod interleaved;
 pub(crate) mod link;
 pub(crate) mod ownership;
+/// 参数编辑的撤销日志（见模块文档：宿主不替我们保存曲线，插件自己保管）。
+pub(crate) mod param_history;
 pub(crate) mod preparation;
 pub mod snapshot;
 pub(crate) mod source;
 pub(crate) mod source_reads;
 pub(crate) mod transport;
-/// 参数编辑的撤销日志（见模块文档：宿主不替我们保存曲线，插件自己保管）。
-pub(crate) mod undo_journal;
 
 /// 一段离线渲染产物。
 #[derive(Debug, Clone)]

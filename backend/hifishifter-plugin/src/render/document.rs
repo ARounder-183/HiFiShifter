@@ -132,8 +132,8 @@ pub(crate) enum RestoreMerge {
 /// 多把锁同时持有时，一律按下面的顺序获取；**反向获取会死锁**：
 ///
 /// 1. `transaction` —— 最外层：几何/编辑的短事务
-/// 2. `timeline`
-/// 3. `edits`
+/// 2. `edits` —— 编辑权威；工作区视图/快照先持它再合成时间线
+/// 3. `timeline`
 /// 4. 宿主事实：`ui_tracks` → `host_folder_children` / `clip_ids` / `regions` /
 ///    `region_items` / `authorized_takes` / `authorized_sources` / `render_facts`
 /// 5. `region_owners()`（进程级全局表）—— 最内层叶子锁
@@ -894,7 +894,14 @@ pub struct DocumentSession {
     /// identity` 等），而 `clip_ids` 只在 `end_editing` 时整体重写，于是"region 已分配、
     /// identity 还没重算"这个窗口里的每次渲染都必然失败。
     pub clip_ids: Mutex<HashMap<u64, String>>,
-    pub region_items: Mutex<HashMap<u64, String>>,
+    /// region key → 宿主 item GUID。**快照表**：`Mutex<Arc<…>>`，读者只做一次
+    /// lock+clone（纳秒级），绝不持 guard 跨越别的取锁或函数调用。
+    ///
+    /// 【为什么】`ui_tracks` 与 `region_items` 曾被两条路径以相反顺序持有
+    /// （`present_host_inventory`：ui_tracks→region_items；`publish_host_audio`：
+    /// region_items→ui_tracks），在 109 实例的密集窗口里构成三锁环。把"读一张表"
+    /// 变成"拿一个 Arc"之后，锁只存在于那一次 clone 里，环从结构上不存在。
+    pub region_items: Mutex<Arc<HashMap<u64, String>>>,
     /// ARA 授权那一刻，每个 region 对应 item 的 **active take GUID**（region_key → take GUID）。
     ///
     /// 【为什么需要】ARA 只授权 active take 的 PCM（真机实测）。宿主清单重建 take 列表时（`sync_host_takes`），
@@ -941,7 +948,8 @@ pub struct DocumentSession {
     /// 这里 —— 一条不需要反向引用的通道。缺席时降级为空账本（账本是纯观测）。
     pub graph_ledger: Mutex<Option<std::sync::Arc<ara2_bridge::plugin::GraphLedger>>>,
     pub readiness: Mutex<Option<InputReadiness>>,
-    pub ui_tracks: Mutex<std::collections::BTreeMap<String, crate::host::UiTrack>>,
+    /// 宿主清单（轨道/ item 几何）。与 [`Self::region_items`] 同样是快照表。
+    pub ui_tracks: Mutex<Arc<std::collections::BTreeMap<String, crate::host::UiTrack>>>,
     pub ui_known_tracks: Mutex<HashSet<String>>,
     /// 由 REAPER folder 结构**得到父级**的轨道 id（见 `host::folder`）。
     ///
@@ -1037,11 +1045,11 @@ pub struct DocumentSession {
     /// —— 界面会永远显示"正在接入 k/n"，而那是一个**看起来会自己好**的谎。
     /// 超时后降级成 `AwaitingBinding`（"region 到了、我们还没绑上"）并说一次。
     pub(crate) connecting_since: Mutex<Option<std::time::Instant>>,
-    /// 参数编辑的**撤销日志**（WP-4）。
+    /// 参数编辑的**唯一**历史：`ParamHistory`（宿主条目 + 本地快照）。
     ///
     /// 【为什么在文档上】宿主按一次 Ctrl+Z 会同时影响整份工程；而撤销数据是**文档级**
     /// 的编辑权威。挂在实例上会让 53 个实例各存一份、各自判断"游标动没动"。
-    pub(crate) undo_journal: Mutex<crate::render::undo_journal::UndoJournal>,
+    pub(crate) param_history: Mutex<crate::render::param_history::ParamHistory>,
     /// 实例风暴的读数：建了几个、花了多久（见 [`InstanceStorm`]）。
     pub(crate) instance_storm: Mutex<InstanceStorm>,
     /// 上一轮宿主清单里"ARA 表达不到、但会改变渲染结果"的事实快照。
@@ -1244,25 +1252,6 @@ pub struct DocumentSession {
     /// 【为什么与 `model_rounds` 成对】两个数字一起才说明"合并得好不好"：
     /// 收口轮数远小于回调数 ⇒ 合并生效；两者相等 ⇒ 每个回调都在跑一遍文档级工作。
     pub model_callbacks: AtomicU64,
-    /// 撤销历史里**哪些位置是一次参数手势**（位置 0..64 的位图）。
-    ///
-    /// 【为什么必须放在文档里】`client.rs` 要在**同一条线程**上把一条历史命令分流成
-    /// "插件撤"或"宿主撤"，而参数历史住在编辑器会话里（另一条线程）。原子量是
-    /// 唯一可同步读的答案。
-    ///
-    /// 【为什么是位图而不是两个布尔】两条命令要回答两个不同的问题：`history_step`
-    /// 问"**当前位置**这一步归谁"（±1），`history_seek` 问"**任意目标位置**归谁"。
-    /// 两个布尔只能回答前者，于是后者此前只能硬编码成"宿主"—— 那正好是让
-    /// REAPER 未响应 2–3 秒的那条路。位图两个问题都答，且仍是 O(1) 无锁读。
-    ///
-    /// 【为什么不能靠"哪本栈更长"猜】两套栈的长度不对应：宿主为每一笔参数手势开了一个
-    /// undo 块（所以它也有一格），但它**不存**我们的曲线（`[undo] snapshot scope=document`
-    /// 现场 0 条、`archive=1/0`）。按长度猜会让按钮在某些会话里突然改道。
-    param_step_bits_lo: AtomicU64,
-    /// 同上，位置 64..128。
-    param_step_bits_hi: AtomicU64,
-    /// 撤销历史当前停在哪个位置（与位图配合回答"这一下该谁撤"）。
-    param_step_cursor: AtomicU64,
     /// 文档级"模型收口"代次：每收口一次 +1。
     ///
     /// 【为什么需要它】收口之后每个实例都要重新解一次宿主几何（`resolve_placement` /
@@ -1325,6 +1314,18 @@ pub struct DocumentSession {
     pub forced_edit_close: AtomicBool,
     /// 插件侧请求"把积压的模型变化 flush 一次"（同上的通道）。
     pub forced_model_flush: AtomicBool,
+    /// 宿主线程上的 `prepare_renderers` 因拿不到事务而跳过时留下的待办（WP-6）。
+    ///
+    /// 【为什么必须留这一格】`model_settled` 只有 `prepare_renderers` 能置真，而它在
+    /// 宿主线程上只做 `try_lock`。拿不到事务就空手走人，会让渲染一直停在
+    /// `model-not-settled`；这里记下待办，20 ms 节拍（`service_render_retries`）重试一次。
+    pub model_settle_pending: AtomicBool,
+    /// `setActive` 等入口登记的"宿主重同步"待办（WP-6）。
+    ///
+    /// 【为什么是文档级】批量粘贴时 108 个实例各收到一次 `setActive`；每次都同步枚举
+    /// 整棵轨道树就是 O(N²)。只登记，由结构闸的下一拍合并成一次清单刷新 + 一次
+    /// `HostResync` 通知。
+    pub pending_host_resync: AtomicBool,
     /// 最近一次因宿主内容变化而撤销渲染许可的时刻（见 [`Self::clear_renderers`]）。
     ///
     /// 【为什么需要它】`ready == false` 有两种完全不同的来源：宿主正在一次编辑
@@ -1669,7 +1670,9 @@ mod tests {
 
     fn document_with_one_empty_track(project_sec: f64) -> Arc<DocumentSession> {
         let document = DocumentSession::new(9_001);
-        *document.timeline.lock_or_recover() = Some(
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(
             serde_json::from_value(serde_json::json!({
                 "tracks": [{"id": "track", "name": "t", "order": 0}],
                 "clips": [],
@@ -1703,7 +1706,9 @@ mod tests {
         for clip in &mut timeline.clips {
             clip.normalize_takes();
         }
-        *document.timeline.lock_or_recover() = Some(timeline);
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(timeline);
         document
     }
 
@@ -1713,11 +1718,13 @@ mod tests {
     ) -> hifishifter_kernel::editor::param_geometry::TransformReport {
         let host = document
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .clone()
             .expect("the fixture installs a timeline");
         let frame = document.geometry_frame(&host, true);
-        let mut edits = document.edits.lock_or_recover();
+        let mut edits = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         document
             .reconcile_parameter_geometry_locked(&frame, &mut edits)
             .expect("a well-formed frame must reconcile")
@@ -2078,17 +2085,31 @@ mod tests {
         document
             .write_authority_range("track", "pitch", 0, &[61.0; 200], Some(&[true; 200]), false)
             .unwrap();
-        let before = document.edits.lock_or_recover().authority.content_hash();
+        let before = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .authority
+            .content_hash();
         assert!(
             reconcile_geometry_once(&document).is_empty(),
             "首次事务只记账（日志为空 ⇒ 没有 delta）"
         );
         // 宿主在 5 s 处分割：item 变短，循环源的源窗口不变（仍是 [0, 10)）。
-        document.timeline.lock_or_recover().as_mut().unwrap().clips[0].length_sec = 5.0;
+        document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .as_mut()
+            .unwrap()
+            .clips[0]
+            .length_sec = 5.0;
         let report = reconcile_geometry_once(&document);
         assert!(report.is_empty(), "分割不是拉伸：{report:?}");
         assert_eq!(
-            document.edits.lock_or_recover().authority.content_hash(),
+            document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .authority
+                .content_hash(),
             before,
             "锁定参数线开启时，分割前后参数权威必须逐字节相等"
         );
@@ -2110,10 +2131,16 @@ mod tests {
         document
             .write_authority_range("track", "pitch", 0, &[61.0; 200], Some(&[true; 200]), false)
             .unwrap();
-        let before = document.edits.lock_or_recover().authority.content_hash();
+        let before = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .authority
+            .content_hash();
         assert!(reconcile_geometry_once(&document).is_empty());
         {
-            let mut slot = document.timeline.lock_or_recover();
+            let mut slot = document
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let clip = &mut slot.as_mut().unwrap().clips[0];
             clip.start_sec = 3.0; // 移动
             clip.length_sec = 5.0; // 分割 / 裁剪
@@ -2125,7 +2152,11 @@ mod tests {
             "锁关闭时任何几何变化都不搬参数：{report:?}"
         );
         assert_eq!(
-            document.edits.lock_or_recover().authority.content_hash(),
+            document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .authority
+                .content_hash(),
             before,
             "锁关闭时，宿主编辑前后参数权威必须逐字节相等"
         );
@@ -2151,10 +2182,20 @@ mod tests {
         document
             .write_authority_range("track", "pitch", 0, &[61.0; 200], Some(&[true; 200]), false)
             .unwrap();
-        let period_ms = document.edits.lock_or_recover().authority.frame_period_ms;
+        let period_ms = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .authority
+            .frame_period_ms;
         let frames_per_second = (1000.0 / period_ms).round() as u32;
         assert!(reconcile_geometry_once(&document).is_empty());
-        document.timeline.lock_or_recover().as_mut().unwrap().clips[0].start_sec = 1.0;
+        document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .as_mut()
+            .unwrap()
+            .clips[0]
+            .start_sec = 1.0;
         let report = reconcile_geometry_once(&document);
         assert_eq!(
             report.affected_runs, 1,
@@ -2214,7 +2255,11 @@ mod tests {
             .restore_authority_range("track", "pitch", 5_000, 1, false)
             .unwrap();
         assert_eq!(value["changed"], serde_json::json!(true));
-        assert!(document.edits.lock_or_recover().authority.is_pristine());
+        assert!(document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .authority
+            .is_pristine());
     }
 
     /// **【第三轮 P4】重复擦除必须报 `changed == false`，且不推进 revision。**
@@ -2248,10 +2293,12 @@ mod tests {
     fn the_diag_line_names_the_ring_that_broke_and_prints_once() {
         let document = Arc::new(DocumentSession::new(41));
         // 宿主交付了 item，但授权表是空的 —— 重开工程最典型的断点形状。
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, "item-a".to_owned());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, "item-a".to_owned());
         let line = document.diag_line();
         assert!(line.starts_with("[hfs] diag v1"), "{line}");
         assert!(line.contains("items=1"), "{line}");
@@ -2455,9 +2502,10 @@ mod tests {
             let document = Arc::clone(&document);
             let owner = Arc::clone(&owner);
             std::thread::spawn(move || {
-                let _transaction = document
-                    .transaction
-                    .lock_or_recover_named(DOCUMENT_TRANSACTION);
+                let _transaction = document.transaction.lock_or_recover_named(
+                    DOCUMENT_TRANSACTION,
+                    crate::sync::LockRank::Transaction,
+                );
                 owner.refresh_document_locked(&document);
                 let _ = sender.send(());
             })
@@ -2571,16 +2619,24 @@ mod tests {
                 "project_sec": 4.0,
             }))
             .unwrap();
-        *document.timeline.lock_or_recover() = Some(timeline.clone());
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(timeline.clone());
         // 用户画了一笔。
         {
-            let mut edits = document.edits.lock_or_recover();
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             edits
                 .authority
                 .write_range("track", "pitch", 0, &[61.0; 8], &[true; 8], 0.0)
                 .unwrap();
         }
-        assert!(!document.edits.lock_or_recover().authority.is_pristine());
+        assert!(!document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .authority
+            .is_pristine());
 
         // 宿主回放"画之前"的状态（Ctrl+Z）。
         let mut payload = crate::state_channel::EditState::default();
@@ -2602,7 +2658,11 @@ mod tests {
             RestoreMerge::Waiting(reason) => panic!("the payload must merge, not wait: {reason}"),
         }
         assert!(
-            document.edits.lock_or_recover().authority.is_pristine(),
+            document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .authority
+                .is_pristine(),
             "宿主回放的载荷必须覆盖在线权威，否则撤销等于没发生"
         );
         document.close();
@@ -2623,9 +2683,13 @@ mod tests {
                 "project_sec": 4.0,
             }))
             .unwrap();
-        *document.timeline.lock_or_recover() = Some(timeline.clone());
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(timeline.clone());
         {
-            let mut edits = document.edits.lock_or_recover();
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             edits
                 .authority
                 .write_range("track", "pitch", 0, &[61.0; 8], &[true; 8], 0.0)
@@ -2642,7 +2706,11 @@ mod tests {
             RestoreMerge::Waiting(reason) => panic!("the payload must merge, not wait: {reason}"),
         }
         assert!(
-            !document.edits.lock_or_recover().authority.is_pristine(),
+            !document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .authority
+                .is_pristine(),
             "非回放的旧载荷不得抹掉在线权威"
         );
         document.close();
@@ -2789,12 +2857,11 @@ pub(crate) fn exit_verdict(
 
 impl DocumentSession {
     /// 取一次事务，**拿不到就返回 `None`**（从不等待）。
-    pub(crate) fn try_transaction(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
-        match self.transaction.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        }
+    pub(crate) fn try_transaction(&self) -> Option<crate::sync::RankedGuard<'_, ()>> {
+        crate::sync::try_lock_or_recover_ranked(
+            &self.transaction,
+            crate::sync::LockRank::Transaction,
+        )
     }
 
     /// 宿主查询路径的取事务方式：**在宿主线程上绝不等待**，其余线程照常等。
@@ -2816,11 +2883,14 @@ impl DocumentSession {
     /// 【为什么其余线程照常等】写回路径（导入 / 分割 / 剪贴板）**依赖**同步把新几何
     /// 取回来；在那里"拿不到就算了"会让一次成功的写回看起来像失败。它们跑在 actor /
     /// 命令线程上，等一个 20 ms 级的短事务是正常代价。
-    pub(crate) fn host_query_transaction(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+    pub(crate) fn host_query_transaction(&self) -> Option<crate::sync::RankedGuard<'_, ()>> {
         if crate::host::on_host_thread() {
             return self.try_transaction();
         }
-        Some(self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION))
+        Some(
+            self.transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction),
+        )
     }
 
     pub(crate) fn publish_source_read_result(
@@ -2830,7 +2900,9 @@ impl DocumentSession {
         cancelled: &AtomicBool,
     ) {
         {
-            let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+            let _transaction = self
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
             if !self.is_alive() || cancelled.load(Ordering::Acquire) {
                 return;
             }
@@ -2914,7 +2986,9 @@ impl DocumentSession {
     }
 
     pub(crate) fn publish_source_pcm(&self, id: String, pcm: Arc<super::source::SourcePcm>) {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         // 【同一代内容不重复发布】见 `publish_source_read_result` 的说明：重读幂等。
         if let Some(existing) = self.edit_sources.lock_or_recover().get(&id) {
             if Self::same_pcm_generation(existing, &pcm) {
@@ -2961,7 +3035,7 @@ impl DocumentSession {
     /// 失败模式。这里每次都从同一份清单派生，装配结果因此永远与"用户此刻在宿主里
     /// 看到的东西"一致。
     pub(crate) fn collect_item_rows(&self) -> Vec<hifishifter_kernel::editor::assembly::ItemRow> {
-        let tracks = self.ui_tracks_guard();
+        let tracks = self.ui_tracks_snapshot();
         tracks
             .values()
             .flat_map(|track| {
@@ -3051,7 +3125,7 @@ impl DocumentSession {
     /// 各自的**输入表**（`ui_tracks` / `region_rows`）。
     ///
     /// 【锁序】调用方必须已持有 `transaction`。本函数先取两张输入表（宿主事实层级），
-    /// 立刻释放，再取 `timeline` / `clip_ids` —— 与 `transaction → timeline → edits →
+    /// 立刻释放，再取 `timeline` / `clip_ids` —— 与 `transaction → edits → timeline →
     /// host facts` 同向。
     pub(crate) fn rebuild_timeline_locked(&self) -> Result<AssemblyOutcome, String> {
         use hifishifter_kernel::editor::assembly::{
@@ -3065,7 +3139,7 @@ impl DocumentSession {
             .load(std::sync::atomic::Ordering::Acquire)
             && self
                 .timeline
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
                 .as_ref()
                 .is_some_and(|timeline| !timeline.clips.is_empty())
         {
@@ -3126,7 +3200,7 @@ impl DocumentSession {
             .collect();
         let previous_clips = self
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .as_ref()
             .map(|timeline| timeline.clips.clone())
             .unwrap_or_default();
@@ -3215,7 +3289,9 @@ impl DocumentSession {
         // `bound_tests` 用例因此永久挂起）。上一轮时间线里的值本来就是
         // `edits.apply` 的产物，继承它等价，而且不碰第二把锁。
         {
-            let mut slot = self.timeline.lock_or_recover();
+            let mut slot = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let previous = slot.clone();
             for track in &mut timeline.tracks {
                 let Some(old) = previous
@@ -3475,7 +3551,9 @@ impl DocumentSession {
     /// 【为什么先 reconcile】`TrackBindings` 是编辑归属的权威边；存档必须只带当前
     /// 模型图里真实存在的轨道/片段，否则重载后会出现指向不存在对象的编辑。
     pub(crate) fn encode_archive(&self) -> Result<Vec<u8>, String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         // 【I3：只要还有一份**没合入**的载荷，交回宿主的就是那一份】
         //
         // 这是"永不回退"最直接的一条实现，也是本轮把"修不好"与"丢数据"解耦的地方：
@@ -3518,7 +3596,9 @@ impl DocumentSession {
                 );
                 return Ok(cached);
             }
-            let edits = self.edits.lock_or_recover();
+            let edits = self
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             return match edits.encode() {
                 Ok(bytes) => Ok(bytes),
                 Err(error) => {
@@ -3535,7 +3615,9 @@ impl DocumentSession {
                 }
             };
         }
-        let mut edits = self.edits.lock_or_recover();
+        let mut edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         if let Err(error) = edits.reconcile(&self.track_bindings.lock_or_recover()) {
             // 身份暂时对不上不该让整份存档失败；保留未裁剪状态，恢复端会逐条 reconcile。
             log::warn!("[ara] archive store reconcile failed: {error}");
@@ -3691,12 +3773,16 @@ impl DocumentSession {
     }
     /// edit/model/scope分开计数；assignment变更不能由相同model误判成未变。
     pub(crate) fn editor_versions(&self) -> Result<(u64, u64, u64), String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         if !self.is_alive() {
             return Err(crate::editor::errors::DOCUMENT_CLOSED.error());
         }
         Ok((
-            self.edits.lock_or_recover().revision,
+            self.edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .revision,
             self.revision.load(Ordering::Acquire),
             self.scope_revision.load(Ordering::Acquire),
         ))
@@ -3932,42 +4018,40 @@ impl DocumentSession {
         Some(resolved)
     }
 
-    /// 取宿主清单（`ui_tracks`）。**本仓对这张表的所有访问都走这里**。
+    /// 宿主清单（`ui_tracks`）的 **Arc 快照**。
     ///
-    /// 【为什么要包一层】它是唯一一张"被长时间持有、而且持有期间还要调用别的函数"的
-    /// 表：`present_host_inventory` 拿着它跑完整个投影。一次重入就是宿主级挂死
-    /// （REAPER 现场：导入成功之后整机未响应），而挂死的样子与"什么都没发生"完全同形。
-    /// `lock_tracked` 在调试构建里让重入**当场点名**（见 `hifishifter_plugin_core::sync`），
-    /// 发布构建里与直接取锁逐字等价。
-    #[track_caller]
-    pub(crate) fn ui_tracks_guard(
+    /// 【为什么是快照而不是 guard】读者只需一次 lock + Arc clone（纳秒级），拿到的
+    /// `Arc` 在任意长的时间里都可安全遍历，不必（也不得）再持锁跨别的取锁或函数调用。
+    /// 锁序死锁因此从结构上消失 —— 见 `region_items` 的字段说明。
+    pub(crate) fn ui_tracks_snapshot(
         &self,
-    ) -> crate::sync::TrackedGuard<'_, std::collections::BTreeMap<String, crate::host::UiTrack>>
-    {
-        crate::sync::lock_tracked(&self.ui_tracks)
+    ) -> Arc<std::collections::BTreeMap<String, crate::host::UiTrack>> {
+        self.ui_tracks
+            .lock_or_recover_ranked(crate::sync::LockRank::UiTracks)
+            .clone()
+    }
+
+    /// `region_items` 的 Arc 快照（同上）。
+    pub(crate) fn region_items_snapshot(&self) -> Arc<HashMap<u64, String>> {
+        self.region_items
+            .lock_or_recover_ranked(crate::sync::LockRank::RegionItems)
+            .clone()
     }
 
     /// 一份对账输入（三张表的快照）。
     ///
-    /// 【调用方不得持有任何 `DocumentSession` 锁】它自己会取三把；而在**已经持有**
-    /// `ui_tracks` 的作用域里调用它就是自锁。需要"边算边用"的路径（`present_host_inventory`）
-    /// 应当自己按 [`ImportClaims`] 的形状就地组一份。
-    /// 返回 `None` 表示这一轮取不到（`ui_tracks` 正被别的线程整段持有）。
-    ///
-    /// 【为什么不是阻塞取】`ui_tracks` 是唯一一张"被长时间持有、而且持有期间还要调用
-    /// 别的函数"的表（见 `present_host_inventory`）。宿主线程在这里 `lock()` 就构成一条
-    /// ABBA：宿主等清单、清单等宿主。而调用方（模型收口）本来就是"下一拍会再来"的路径。
+    /// 【不再可能"取不到"】`ui_tracks` / `region_items` 已是 Arc 快照表：一次 clone
+    /// 就结束取锁，不存在"整段被别的线程持有"的窗口（旧实现因此返回 `Option`）。
     pub(crate) fn import_claims(&self) -> Option<ImportClaims> {
-        let tracks = crate::sync::try_lock_or_recover(&self.ui_tracks)?;
+        let tracks = self.ui_tracks_snapshot();
         let present_items = tracks
             .values()
             .flat_map(|track| track.items.iter().map(|item| item.geometry.item_id.clone()))
             .collect();
-        drop(tracks);
         Some(ImportClaims {
             present_items,
             clip_ids: self.clip_ids.lock_or_recover().clone(),
-            region_items: self.region_items.lock_or_recover().clone(),
+            region_items: (*self.region_items_snapshot()).clone(),
         })
     }
 
@@ -4016,8 +4100,14 @@ impl DocumentSession {
 
     /// scope版本参与投影指纹；区域退出后即便edit/model没动也不能接受旧工作区。
     pub(crate) fn workspace_projection(&self) -> Result<String, String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
-        self.workspace_projection_locked(&self.edits.lock_or_recover())
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
+        self.workspace_projection_locked(
+            &self
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits),
+        )
     }
 
     /// 一份**自洽**的工作区视图：指纹与逐根轨参数在同一事务里读出。
@@ -4026,8 +4116,12 @@ impl DocumentSession {
     /// 在两次之间被宿主推进，得到的视图谁都不认识。这个入口只给"就地补丁后换基线"
     /// 之类的调用方用；正常的读路径走 [`Self::workspace_snapshot`]。
     pub(crate) fn workspace_view(&self) -> Result<Arc<WorkspaceView>, String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
-        let mut edits = self.edits.lock_or_recover();
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
+        let mut edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         let mut timeline = self.workspace_timeline_locked()?;
         // 【锁序】`edits → timeline → baseline → host facts`（文档声明的顺序）。
         edits.apply(&mut timeline);
@@ -4049,13 +4143,17 @@ impl DocumentSession {
         std::collections::BTreeMap<String, hifishifter_kernel::state::TrackParamsState>,
         String,
     > {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         if !self.is_alive() {
             return Err(crate::editor::errors::DOCUMENT_CLOSED.error());
         }
         let host = self.workspace_timeline_locked()?;
         Self::validate_workspace_geometry(&host, selection)?;
-        let edits = self.edits.lock_or_recover();
+        let edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         let mut grouped = host;
         edits.apply(&mut grouped);
         grouped.selected_clip_id = selection.selected_clip_id.clone();
@@ -4338,7 +4436,9 @@ impl DocumentSession {
         &self,
     ) -> Result<(WorkspaceSnapshot, u64, Arc<WorkspaceView>), String> {
         let _startup_span = crate::startup::Span::new("document.snapshot", self.id, 0);
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         // 【T-D7：恢复失败不能连坐显示】这里以前用 `?` 把恢复的**致命**错误传播出去，
         // 于是一份坏存档会让整份工作区快照失败 ⇒ 界面停在空时间线（用户看到的不是
         // "参数没读回来"，而是"什么都没有"）。恢复的载荷与显示的载荷是两件事：
@@ -4355,13 +4455,15 @@ impl DocumentSession {
             }
         }
         // 【为什么先取 `edits` 再取时间线】文档声明的锁序是
-        // `transaction → timeline → edits → host facts`（见 `DocumentSession` 的说明），
+        // `transaction → edits → timeline → host facts`（见 `DocumentSession` 的说明），
         // 而 `workspace_timeline_locked` 内部要取 `clip_ids` / `ui_tracks`（host facts）。
         // 先取时间线就是 `host facts → edits`，与 `accept_workspace_edits_with_groups`
         // 的 `edits → host facts`（它持 `edits` 时调 `parameter_identities_locked`）
         // 构成 ABBA —— 两条路径分别跑在编辑器 actor 与 ARA 模型线程上，是真死锁候选。
         // `workspace_timeline_locked` 本身不碰 `edits`，所以把顺序倒过来是安全的。
-        let mut edits = self.edits.lock_or_recover();
+        let mut edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         let mut timeline = self.workspace_timeline_locked()?;
         edits.reconcile(&self.track_bindings.lock_or_recover())?;
         // 【为什么这里**不**重投影视图】`workspace_snapshot` 是**读**路径：它随时可能被
@@ -4542,7 +4644,9 @@ impl DocumentSession {
         baseline: &WorkspaceView,
         groups: Option<crate::editor::private_groups::TrackGroups>,
     ) -> Result<(u64, u64, Arc<WorkspaceView>), String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         let model = self.revision.load(Ordering::Acquire);
         if model != base_model {
             return Err(format!(
@@ -4563,7 +4667,9 @@ impl DocumentSession {
         // 中途 panic，`edits` 可能停在半写状态 —— 拿它推导再写回，会把一次局部 panic
         // 升级成工程级的编辑损坏（而它随后会经 VST3 `getState` 落进宿主工程）。
         // 宁可放弃这一次编辑并留痕，也不要拿半写状态去改宿主。
-        let (mut edits, poisoned) = self.edits.lock_or_recover_checked();
+        let (mut edits, poisoned) = self
+            .edits
+            .lock_or_recover_checked_ranked(crate::sync::LockRank::Edits);
         if poisoned {
             log::error!(
                 "[ara] workspace edit refused: the edit authority was left half-written by an                  earlier panic; this edit is dropped instead of being derived from it"
@@ -4799,7 +4905,9 @@ impl DocumentSession {
         progress: Option<hifishifter_kernel::mixdown::ProgressCallback>,
     ) -> Result<ApplyOutcome, String> {
         let (ticket, inputs) = {
-            let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+            let _transaction = self
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
             // 【入口：模型没收口 ⇒ 这一轮根本没开始算】
             //
             // 【为什么它必须是"被取代"而不是 code 17】冲突的语义是"算完了，但世界在
@@ -4818,7 +4926,10 @@ impl DocumentSession {
             // `assigned_scope`）—— 52 个实例 × 那一份代价，全在一个事务里，于是单次
             // `accept` 就是**秒级**持有。这里算一次，循环里全是缓存命中。
             self.refresh_workspace_tracks_locked();
-            let edits = self.edits.lock_or_recover().clone();
+            let edits = self
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .clone();
             let inputs = self
                 .renderer_owners()
                 .into_iter()
@@ -4882,7 +4993,9 @@ impl DocumentSession {
                 }
             }
         }
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         // 【复核只认票据】它回答的是作业真正要问的那一个问题：「我算出来的这份东西，
         // 还对应我读到的那一个版本吗」。票据已经含 `edit / model / epoch` 三个分量，
         // 比任何一个布尔都精确。
@@ -5015,12 +5128,12 @@ impl DocumentSession {
         &self,
         folder_depth: Option<i32>,
     ) -> crate::render::extension::HostAudioReading {
-        // 【锁序】`region_items` 先于 `ui_tracks`（见 `editor::session::publish` 的声明）。
-        let region_items = self.region_items.lock_or_recover();
+        // 两张表都先取 Arc 快照：锁只在 clone 那一刻存在，不再有跨表持锁。
+        let region_items = self.region_items_snapshot();
         let bound_items: std::collections::HashSet<&str> =
             region_items.values().map(String::as_str).collect();
         let bound = region_items.len();
-        let tracks = self.ui_tracks.lock_or_recover();
+        let tracks = self.ui_tracks_snapshot();
         let mut items = 0usize;
         let mut midi_items = 0usize;
         let mut claimed = 0usize;
@@ -5204,7 +5317,8 @@ impl DocumentSession {
     /// 【拿不到怎么办】调用方把这一笔记成"待补拍"，由宿主节拍在**不持锁**的上下文里
     /// 补上。宁可晚一拍，也不能把宿主冻住。
     pub(crate) fn snapshot_edit_state(&self) -> Option<Arc<crate::state_channel::EditState>> {
-        crate::sync::try_lock_or_recover(&self.edits).map(|edits| Arc::new(edits.clone()))
+        crate::sync::try_lock_or_recover_ranked(&self.edits, crate::sync::LockRank::Edits)
+            .map(|edits| Arc::new(edits.clone()))
     }
 
     /// 撤销块要开了：日志还没有基线时抓一份"编辑之前"的权威（WP-4）。
@@ -5212,7 +5326,7 @@ impl DocumentSession {
     /// 【为什么抓在开块那一刻】关块时权威已经是编辑**之后**的，而"撤销掉第一笔"要回到
     /// 的是编辑之前的那一份。只有这一刻还拿得到它。
     pub(crate) fn note_undo_block_open(&self) {
-        if !self.undo_journal.lock_or_recover().needs_baseline() {
+        if !self.param_history.lock_or_recover().needs_baseline() {
             return;
         }
         let Some(snapshot) = self.snapshot_edit_state() else {
@@ -5220,7 +5334,7 @@ impl DocumentSession {
             // 那一步不可用，绝不会给出一个错的状态。
             return;
         };
-        self.undo_journal
+        self.param_history
             .lock_or_recover()
             .note_block_open(snapshot);
     }
@@ -5229,7 +5343,7 @@ impl DocumentSession {
     ///
     /// 【为什么两件事在同一拍】它们都只读宿主游标，而游标只能在宿主线程读。分成两条
     /// 路径就要各读一次，还会出现"刚记下的那一笔立刻被自己当成回放"。
-    pub(crate) fn service_undo_journal(&self, host: &Arc<crate::host::reaper::NativeHost>) {
+    pub(crate) fn service_param_history(&self, host: &Arc<crate::host::reaper::NativeHost>) {
         let cursor = host.undo_cursor(&|| self.is_alive());
         // 【游标读数改成边沿触发】它是"宿主撤销栈此刻停在哪"的唯一直接读数，而本函数
         // 被 105 个实例各自的心跳调用（约 50 Hz）。旧读数的键是
@@ -5248,24 +5362,46 @@ impl DocumentSession {
             );
         }
         // ① 落账：刚关掉的那个块要变成日志里的一条。
-        if let Some((snapshot, label)) = self.host_undo.take_pending_journal() {
-            match cursor {
+        // 条目取**关块那一刻**的游标（`recorded`）：节拍读到的 `cursor` 可能已经是
+        // 用户随后按 Ctrl+Z 之后的位置，用它落账会把撤销误记成新条目。
+        if let Some((snapshot, label, recorded)) = self.host_undo.take_pending_journal() {
+            match recorded.or(cursor) {
                 Some((entry, state)) => {
-                    let mut journal = self.undo_journal.lock_or_recover();
-                    journal.record(
-                        crate::render::undo_journal::CursorReading { entry, state },
+                    let mut journal = self.param_history.lock_or_recover();
+                    let outcome = journal.record(
+                        crate::render::param_history::CursorReading { entry, state },
                         snapshot,
                         &label,
                     );
                     let depth = journal.len();
                     drop(journal);
+                    let anchored = matches!(
+                        outcome,
+                        crate::render::param_history::RecordOutcome::Annotated
+                    );
+                    let advanced = matches!(
+                        outcome,
+                        crate::render::param_history::RecordOutcome::Recorded { advanced: true }
+                    );
+                    if matches!(
+                        outcome,
+                        crate::render::param_history::RecordOutcome::Recorded { advanced: false }
+                    ) {
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Warn,
+                            "undo.anchor.no-advance",
+                            format_args!(
+                                "[undo] host anchor did not advance: entry={entry} state={state} label={label:?} depth={depth}; the host did not create an undo entry for this block"
+                            ),
+                        );
+                    }
                     hifishifter_kernel::log_limiter::emit_on_change(
                         log::Level::Debug,
                         "ara.undo.journal",
-                        (entry, state, depth),
+                        (entry, state, depth, anchored, advanced),
                         || {
                             format!(
-                                "[undo] journal recorded entry={entry} state={state} label={label:?} depth={depth}"
+                                "[undo] journal recorded entry={entry} state={state} label={label:?} depth={depth} anchored={anchored} advanced={advanced}"
                             )
                         },
                     );
@@ -5278,15 +5414,15 @@ impl DocumentSession {
         let Some((entry, state)) = cursor else {
             return;
         };
-        let reading = crate::render::undo_journal::CursorReading { entry, state };
+        let reading = crate::render::param_history::CursorReading { entry, state };
         {
-            let mut journal = self.undo_journal.lock_or_recover();
+            let mut journal = self.param_history.lock_or_recover();
             journal.observe(reading);
             if !journal.has_pending() {
                 return;
             }
         }
-        let (pending, unresolved) = self.undo_journal.lock_or_recover().take_pending();
+        let (pending, unresolved) = self.param_history.lock_or_recover().take_pending();
         if unresolved {
             hifishifter_kernel::log_limiter::emit_limited_key(
                 log::Level::Warn,
@@ -5294,7 +5430,7 @@ impl DocumentSession {
                 format_args!(
                     "[undo] the host undo cursor moved past the oldest journal entry ({} such event(s)); \
                      the parameter curves stay at the last known state",
-                    self.undo_journal.lock_or_recover().unresolved()
+                    self.param_history.lock_or_recover().unresolved()
                 ),
             );
             return;
@@ -5306,7 +5442,7 @@ impl DocumentSession {
             Ok(true) => {
                 let entry = apply.cursor.entry;
                 let label = apply.label.clone();
-                self.undo_journal.lock_or_recover().note_applied(&apply);
+                self.param_history.lock_or_recover().note_applied(&apply);
                 // 【Info 不设限】一次用户撤销最多一条，而它正是"曲线回来了"的正面读数。
                 // 标签回答"撤掉的是哪一笔"—— 宿主撤销栈里的那个名字。
                 log::info!(
@@ -5314,9 +5450,9 @@ impl DocumentSession {
                 );
             }
             // 时间线还没发布 / 宿主图还没长成：目标留着，下一拍重试。
-            Ok(false) => self.undo_journal.lock_or_recover().requeue(&apply),
+            Ok(false) => self.param_history.lock_or_recover().requeue(&apply),
             Err(error) => {
-                self.undo_journal.lock_or_recover().requeue(&apply);
+                self.param_history.lock_or_recover().requeue(&apply);
                 hifishifter_kernel::log_limiter::emit_limited_key(
                     log::Level::Warn,
                     "ara.undo.apply-failed",
@@ -5345,7 +5481,11 @@ impl DocumentSession {
         let Some(_transaction) = self.host_query_transaction() else {
             return Ok(false);
         };
-        let Some(mut host) = self.timeline.lock_or_recover().clone() else {
+        let Some(mut host) = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone()
+        else {
             return Ok(false);
         };
         let bindings = self.track_bindings.lock_or_recover().clone();
@@ -5354,7 +5494,9 @@ impl DocumentSession {
         saved.arrived_in_edit_session = self.in_edit_session();
         match self.merge_restore_locked(&saved, &host, &bindings)? {
             RestoreMerge::Merged => {
-                let mut edits = self.edits.lock_or_recover();
+                let mut edits = self
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits);
                 if let Err(error) = self.resync_parameter_view_locked(&mut edits, &mut host) {
                     log::warn!("[ara] parameter view resync after undo failed: {error}");
                 }
@@ -5381,7 +5523,9 @@ impl DocumentSession {
         let frame = self
             .geometry_frame(&host, false)
             .with_reason("the workspace timeline is instance-scoped (assignment filter)");
-        let mut edits = self.edits.lock_or_recover();
+        let mut edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         self.reconcile_parameter_geometry_locked(&frame, &mut edits)
     }
 
@@ -5401,7 +5545,9 @@ impl DocumentSession {
         let Some(root) = host.resolve_root_track_id(track_id) else {
             return false;
         };
-        let edits = self.edits.lock_or_recover();
+        let edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         edits
             .authority
             .has_runs_in(&root, param, start_frame as usize, frame_count as usize)
@@ -5450,7 +5596,10 @@ impl DocumentSession {
     pub(crate) fn authority_snapshot(
         &self,
     ) -> hifishifter_kernel::editor::param_authority::ParamAuthority {
-        self.edits.lock_or_recover().authority.clone()
+        self.edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .authority
+            .clone()
     }
 
     /// 用历史快照整体替换权威，然后失效派生视图。
@@ -5461,9 +5610,13 @@ impl DocumentSession {
             std::collections::BTreeMap<String, hifishifter_kernel::param_blocks::ParamBlockEditSet>,
         >,
     ) -> Result<bool, String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         let mut host = self.workspace_timeline_locked()?;
-        let mut edits = self.edits.lock_or_recover();
+        let mut edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         authority.sanitize();
         let changed = authority.content_hash() != edits.authority.content_hash();
         if changed {
@@ -5524,7 +5677,10 @@ impl DocumentSession {
     /// （`transaction → edits → timeline → clip_ids`）加新边。
     pub(crate) fn render_ticket_locked(&self) -> RenderTicket {
         RenderTicket {
-            edit: self.edits.lock_or_recover().revision,
+            edit: self
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .revision,
             model: self.revision.load(Ordering::Acquire),
             epoch: self.render_epoch.load(Ordering::Acquire),
             input: self.render_facts_fingerprint(),
@@ -5553,7 +5709,10 @@ impl DocumentSession {
 
     /// 当前参数权威 revision（前端水位；只读）。
     pub(crate) fn authority_revision(&self) -> u64 {
-        self.edits.lock_or_recover().authority.revision
+        self.edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .authority
+            .revision
     }
 
     /// 把"权威 + 基线"合成进时间线（只读 `edits`，不写派生缓存）。
@@ -5845,12 +6004,16 @@ impl DocumentSession {
         binary: Option<bool>,
     ) -> Result<hifishifter_kernel::models::ParamFramesPayload, String> {
         let started = std::time::Instant::now();
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         let host = self.workspace_timeline_locked()?;
         let root = host
             .resolve_root_track_id(track_id)
             .ok_or_else(|| "unknown parameter track".to_owned())?;
-        let edits = self.edits.lock_or_recover();
+        let edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         let fp = if edits.authority.frame_period_ms.is_finite()
             && edits.authority.frame_period_ms > 0.0
         {
@@ -6089,12 +6252,16 @@ impl DocumentSession {
         before_commit: impl FnOnce(),
     ) -> Result<u64, String> {
         hifishifter_kernel::param_blocks::validate_curve_patches(patches)?;
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         let host = self.workspace_timeline_locked()?;
         if !host.tracks.iter().any(|track| track.id == root) {
             return Err("unknown root parameter line".into());
         }
-        let edits = self.edits.lock_or_recover();
+        let edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         let current = edits
             .param_block_edits
             .get(root)
@@ -6153,7 +6320,9 @@ impl DocumentSession {
         let revision = next.authority.revision;
         drop(edits);
         before_commit();
-        *self.edits.lock_or_recover() = next;
+        *self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits) = next;
         self.archive_cache.lock_or_recover().take();
         if changed {
             self.notify_parameters_changed();
@@ -6173,7 +6342,9 @@ impl DocumentSession {
         if present.is_some_and(|present| present.len() != values.len()) {
             return Err("values/present length mismatch".into());
         }
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         let host = self.workspace_timeline_locked()?;
         let root = host
             .resolve_root_track_id(track_id)
@@ -6187,7 +6358,9 @@ impl DocumentSession {
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| vec![true; normalized.len()]);
         self.checkpoint_authority(checkpoint)?;
-        let mut edits = self.edits.lock_or_recover();
+        let mut edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         // `EditState.tracks` 是轨道级设置的持久化容器；新权威写路径也必须
         // 在第一次写入时把当前宿主轨道登记进去，否则存档/诊断会看到空轨道表。
         if edits.tracks.is_empty() {
@@ -6278,7 +6451,9 @@ impl DocumentSession {
         frame_count: u32,
         checkpoint: bool,
     ) -> Result<serde_json::Value, String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         let host = self.workspace_timeline_locked()?;
         let root = host
             .resolve_root_track_id(track_id)
@@ -6293,7 +6468,9 @@ impl DocumentSession {
             }));
         }
         self.checkpoint_authority(checkpoint)?;
-        let mut edits = self.edits.lock_or_recover();
+        let mut edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         let (mut revision, mut changed) = edits.authority.restore_range(&root, param, start, count);
         // 【分组根重置 = 整组重置】与写入同一条理由（见 `private_group_descendants`）：
         // 右键"重置"作用的是分组共享的那一条线，子轨必须一起回到基线。
@@ -6374,7 +6551,7 @@ impl DocumentSession {
         complete: bool,
     ) -> hifishifter_kernel::editor::param_geometry::GeometryFrame {
         use hifishifter_kernel::editor::param_geometry::{ClipGeometry, GeometryFrame};
-        let region_items = self.region_items.lock_or_recover();
+        let region_items = self.region_items_snapshot();
         let clips = timeline
             .clips
             .iter()
@@ -6517,7 +6694,9 @@ impl DocumentSession {
         modifications: Option<&std::collections::BTreeSet<String>>,
         document_data: bool,
     ) -> Result<Vec<u8>, String> {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         if !self.model_settled.load(Ordering::Acquire) {
             // 部分存档没有"最后一份同筛选快照"可复用；返回完整缓存是安全的超集，
             // 宿主恢复时会按文档状态合入。没有缓存才返回空载荷（而不是失败）。
@@ -6535,7 +6714,9 @@ impl DocumentSession {
             );
             return Ok(Vec::new());
         }
-        let mut edits = self.edits.lock_or_recover();
+        let mut edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         if let Err(error) = edits.reconcile(&self.track_bindings.lock_or_recover()) {
             log::warn!("[ara] partial archive reconcile failed: {error}");
         }
@@ -6622,7 +6803,9 @@ impl DocumentSession {
         if pending.is_empty() {
             return;
         }
-        let mut edits = self.edits.lock_or_recover();
+        let mut edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         for partial in pending {
             for (root, authority) in partial.authority.roots {
                 edits.authority.roots.insert(root, authority);
@@ -6800,7 +6983,9 @@ impl DocumentSession {
     /// 同步关闭文档；保持 renderer 的原生接口存储，但撤销模型操作许可。
     pub fn close(&self) {
         {
-            let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+            let _transaction = self
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
             if !self.alive.swap(false, Ordering::AcqRel) {
                 return;
             }
@@ -6813,7 +6998,7 @@ impl DocumentSession {
         self.host_undo.close();
         // 【撤销日志随文档一起丢弃】它的每一条都持有一份文档级编辑权威；留着等
         // `Arc` 归零会把整份工程的历史扣在进程内存上，而这份文档已经不编辑了。
-        self.undo_journal.lock_or_recover().clear();
+        self.param_history.lock_or_recover().clear();
         if let Some(Ok(editor)) = self.editor.get() {
             editor.close();
         }
@@ -6863,7 +7048,12 @@ impl DocumentSession {
             .cloned()
             .collect::<Vec<_>>();
         self.clip_ids.lock_or_recover().clear();
-        self.region_items.lock_or_recover().clear();
+        Arc::make_mut(
+            &mut *self
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .clear();
         // 授权/事实映射随文档一起释放：此前 `region_items` / `authorized_takes` /
         // `authorized_sources` / `split_media_from` 只在文档销毁时清，而 region 销毁
         // 回调并不回收它们 —— 长会话里每次分割/移动/粘贴都会留下永不释放的条目。
@@ -6875,14 +7065,23 @@ impl DocumentSession {
         self.region_rejections.lock_or_recover().clear();
         self.pending_since.lock_or_recover().clear();
         self.skipped_regions.lock_or_recover().clear();
-        self.ui_tracks_guard().clear();
+        Arc::make_mut(
+            &mut *self
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .clear();
         self.ui_known_tracks.lock_or_recover().clear();
         *self.ui_inventory_stamp.lock_or_recover() = None;
         *self.ui_inventory_sampled_at.lock_or_recover() = None;
         *self.render_facts.lock_or_recover() = Default::default();
-        self.timeline.lock_or_recover().take();
+        self.timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .take();
         self.track_bindings.lock_or_recover().clear();
-        *self.edits.lock_or_recover() = Default::default();
+        *self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits) = Default::default();
         self.sources.lock_or_recover().clear();
         self.edit_sources.lock_or_recover().clear();
         self.media_facts.lock_or_recover().clear();
@@ -6966,7 +7165,12 @@ impl DocumentSession {
         hifishifter_kernel::log_limiter::emit_on_change(
             log::Level::Debug,
             "undo.project-dirty",
-            (marked, self.edits.lock_or_recover().revision),
+            (
+                marked,
+                self.edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .revision,
+            ),
             || {
                 format!(
                     "[undo] setDirty calls={marked} per gesture (leader link only, flushed by the heartbeat)"
@@ -6997,8 +7201,12 @@ impl DocumentSession {
         // 【宿主线程上不阻塞】见 `host_query_transaction`：拿不到就跳过这一轮，
         // 下一拍（视图定时器 / 模型收口）会再来。
         let Some(_transaction) = self.host_query_transaction() else {
+            // 【WP-6】不再空手走人：记下待办让 20 ms 节拍重试，并把这次跳过计入
+            // `[render] deferred model-not-settled` 的成因总账。
+            self.model_settle_pending.store(true, Ordering::Release);
+            crate::render::extension::note_render_deferred("model-not-settled");
             hifishifter_kernel::log_limiter::emit_limited_key(
-                log::Level::Warn,
+                log::Level::Debug,
                 "lock.skipped.prepare-renderers",
                 format_args!(
                     "[lock] skipped document.transaction for prepare_renderers on the host thread; this round is deferred"
@@ -7006,6 +7214,7 @@ impl DocumentSession {
             );
             return;
         };
+        self.model_settle_pending.store(false, Ordering::Release);
         // 【T2：`ready` 的语义收窄为"模型已收口"，不再假装"输入可用"】
         //
         // 它此前同时承担两件事："我们跑过一次 settle"与"宿主交付了可用输入"。
@@ -7150,7 +7359,10 @@ impl DocumentSession {
     /// 反过来，带着根 A 的那份载荷在 {A,B} 上重放时摘要也不相等 —— 于是去重永远不会
     /// 生效。水位只问"有人动过吗"，与根集合无关。
     pub(crate) fn payload_already_merged(&self, digest: u64) -> bool {
-        let revision = self.edits.lock_or_recover().revision;
+        let revision = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .revision;
         self.last_merged
             .lock_or_recover()
             .is_some_and(|(merged, at)| merged == digest && at == revision)
@@ -7162,7 +7374,10 @@ impl DocumentSession {
     /// `base_revision + 1`）。记的是**合入完成后**的那个值 —— 下一次比对时若它没变，
     /// 就说明这期间没有任何人动过权威。
     pub(crate) fn note_payload_merged(&self, digest: u64) {
-        let revision = self.edits.lock_or_recover().revision;
+        let revision = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .revision;
         *self.last_merged.lock_or_recover() = Some((digest, revision));
     }
 
@@ -7198,7 +7413,7 @@ impl DocumentSession {
     /// 是**文档级**的归属事实。按实例分配范围收窄它是 VST3 组件状态的语义，不是存档的。
     ///
     /// 【调用方必须持 `transaction`】本函数会取 `edits` 与宿主事实，锁序是
-    /// `transaction → timeline → edits → host facts`。
+    /// `transaction → edits → timeline → host facts`。
     pub(crate) fn merge_restore_locked(
         &self,
         saved: &crate::state_channel::EditState,
@@ -7250,7 +7465,9 @@ impl DocumentSession {
         // 曲线真相在下面的 `authority` 合并里（显示由 `compose_param_view_with` 重算）。
         let mut client = host.clone();
         restored.apply(&mut client);
-        let mut edits = self.edits.lock_or_recover();
+        let mut edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         let mut merged = edits.merge(host, &client, edits.revision)?;
         merged.groups = restored.groups.clone();
         let clip_ids = host
@@ -7437,7 +7654,7 @@ impl DocumentSession {
             members.hash(&mut hasher);
         }
         self.timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .as_ref()
             .map_or(0, |timeline| timeline.clips.len())
             .hash(&mut hasher);
@@ -7485,7 +7702,11 @@ impl DocumentSession {
         let Some(saved) = self.pending_archive_restore.lock_or_recover().take() else {
             return Ok(false);
         };
-        let Some(host) = self.timeline.lock_or_recover().clone() else {
+        let Some(host) = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone()
+        else {
             *self.pending_archive_restore.lock_or_recover() = Some(saved);
             return Ok(false);
         };
@@ -7501,7 +7722,9 @@ impl DocumentSession {
                 }
                 // 【合入之后必须重投影一次】合入是"权威刚换了"，而视图重建只在"几何
                 // 代次变了"时发生。不补这一步，重开工程后第一帧仍然看不见曲线。
-                let mut edits = self.edits.lock_or_recover();
+                let mut edits = self
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits);
                 let mut host = host;
                 if let Err(error) = self.resync_parameter_view_locked(&mut edits, &mut host) {
                     log::warn!("[ara] parameter view resync after archive merge failed: {error}");
@@ -7775,56 +7998,6 @@ impl DocumentSession {
         self.model_dirty_since_ms.store(0, Ordering::Release);
     }
 
-    /// 发布"参数手势占了历史里的哪些位置"（见 `param_step_bits_lo`）。
-    ///
-    /// 【为什么先写位图再写游标】读者可能同时看到两个原子量。位图用 `Release` 先写、
-    /// 游标用 `Release` 后写，读者用 `Acquire` 先读游标 —— 于是"读到了新游标"就
-    /// 保证位图也已经是新的。反过来会把新游标配上旧位图，那会让这一下撤错方向。
-    pub(crate) fn note_param_history_routing(&self, cursor: usize, positions: &[usize]) {
-        let (mut lo, mut hi) = (0u64, 0u64);
-        for position in positions {
-            match position / 64 {
-                0 => lo |= 1u64 << (position % 64),
-                1 => hi |= 1u64 << (position % 64),
-                // 【越界就丢掉】历史位置上限是 100（`MAX_UNDO_HISTORY`），128 位足够。
-                // 真的越界时"答不出"比"答错"安全：调用方会落到宿主那条路。
-                _ => {}
-            }
-        }
-        self.param_step_bits_lo.store(lo, Ordering::Release);
-        self.param_step_bits_hi.store(hi, Ordering::Release);
-        self.param_step_cursor
-            .store(cursor as u64, Ordering::Release);
-    }
-
-    /// 撤销这一下该由插件处理吗。
-    pub(crate) fn param_undo_available(&self) -> bool {
-        let cursor = self.param_step_cursor.load(Ordering::Acquire) as usize;
-        self.param_step_owned(cursor)
-    }
-
-    /// 重做这一下该由插件处理吗。
-    pub(crate) fn param_redo_available(&self) -> bool {
-        let cursor = self.param_step_cursor.load(Ordering::Acquire) as usize;
-        self.param_step_owned(cursor.saturating_add(1))
-    }
-
-    /// 历史位置 `position` 上的这一步是不是一次参数手势。
-    ///
-    /// 【为什么`history_seek`**不**问它】两本栈的下标不对应：REAPER 里操作记录面板
-    /// 显示的是**宿主**的条目索引，而参数手势在本地历史上另有位置。拿宿主的索引去问
-    /// 本地历史"这一步归谁"，答案即使为真也是另一条步骤 —— 跳过去就是跳错地方。
-    /// 面板跳转在宿主权威下只能交给宿主（它会连带把游标带回我们记过的那一笔，见
-    /// `render::undo_journal`）；本地权威下 `!uses_host` 本来就走本地队列。
-    pub(crate) fn param_step_owned(&self, position: usize) -> bool {
-        let bits = match position / 64 {
-            0 => self.param_step_bits_lo.load(Ordering::Acquire),
-            1 => self.param_step_bits_hi.load(Ordering::Acquire),
-            _ => return false,
-        };
-        bits & (1u64 << (position % 64)) != 0
-    }
-
     /// 记一次 ARA 模型回调（`beginEditing` / `endEditing` / region 回调）。
     ///
     /// 【为什么数在文档上】合并率是**文档级**结论：105 个实例各自被回调一次，与
@@ -7854,6 +8027,11 @@ impl DocumentSession {
     /// 【代价】每个实例一次原子读。没有宿主调用、没有锁、没有分配、没有格式化 ——
     /// 这条节拍在稳态下每 20 ms 跑一次，任何一点额外成本都会被乘以 50。
     pub(crate) fn service_render_retries(&self) {
+        // 【WP-6】宿主线程上被锁挡住的模型收口在这里重试一次。拿不到事务时
+        // `prepare_renderers` 会把待办重新置位，下一拍再来。
+        if self.model_settle_pending.swap(false, Ordering::AcqRel) {
+            self.prepare_renderers();
+        }
         let now = crate::render::extension::monotonic_ms();
         for owner in self.renderer_owners() {
             owner.retry_if_due(now);
@@ -7990,8 +8168,8 @@ impl DocumentSession {
         let readiness = self.readiness();
         let scope_regions = self.sequence_regions.lock_or_recover().len();
         let assignments = self.renderer_owners().len();
-        let ui_tracks = self.ui_tracks_guard().len();
-        let region_items = self.region_items.lock_or_recover().len();
+        let ui_tracks = self.ui_tracks_snapshot().len();
+        let region_items = self.region_items_snapshot().len();
         let editing = self.editing_elapsed().map(|elapsed| elapsed.as_millis());
         // 【T11：图账本进这一行】没有它，"宿主没发图"与"我们拒了图"在这里完全同形 ——
         // 而那正是四类症状反复复发的共同形状：两条路径共用一句读数。
@@ -8040,7 +8218,7 @@ impl DocumentSession {
     /// 因此可以直接对比两次运行。
     pub(crate) fn diag_line(&self) -> String {
         let regions = self.regions.lock_or_recover().len();
-        let items = self.region_items.lock_or_recover().len();
+        let items = self.region_items_snapshot().len();
         let authorized = self.authorized_takes.lock_or_recover().len();
         let pcm = self.edit_sources.lock_or_recover().len();
         let facts = self.media_facts.lock_or_recover().len();
@@ -8058,7 +8236,9 @@ impl DocumentSession {
             )
         };
         let (clips, clips_src) = {
-            let timeline = self.timeline.lock_or_recover();
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let clips = timeline.as_ref().map_or(0, |timeline| timeline.clips.len());
             let with_source = timeline.as_ref().map_or(0, |timeline| {
                 timeline
@@ -8188,6 +8368,21 @@ clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved
         self.structure.note(change);
     }
 
+    /// 登记一次"模型收口被宿主线程的锁挡住了"（WP-6）。O(1)、不取锁。
+    pub(crate) fn note_model_settle_pending(&self) {
+        self.model_settle_pending.store(true, Ordering::Release);
+    }
+
+    /// 登记一次"宿主要求重同步"（`setActive` 等）。由结构收口合并成一次。
+    pub(crate) fn note_host_resync_pending(&self) {
+        self.pending_host_resync.store(true, Ordering::Release);
+    }
+
+    /// 取走并清空"宿主重同步"待办。
+    pub(crate) fn take_host_resync_pending(&self) -> bool {
+        self.pending_host_resync.swap(false, Ordering::AcqRel)
+    }
+
     /// 登记一次"内容变了"，**不做**任何 O(n) 工作。
     ///
     /// 【为什么 ARA 的 region 回调必须走这条】它们在宿主主线程上逐个到达：一次粘贴
@@ -8240,7 +8435,9 @@ clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved
     /// 期间答案确实是否；把它留在 true 会让"还没重排完"被误判成"已经就绪"。
     /// 它与"已发布的快照还在不在"是两个问题，本轮只改后者。
     pub fn clear_renderers(&self) {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         self.clear_renderers_locked();
     }
 
@@ -8266,7 +8463,9 @@ clips_src={clips_src} dupes={dupes} interleaved={interleaved_count}/{interleaved
 
     /// 授权开关只撤销播放许可，不改变宿主内容/布局的乐观并发版本。
     pub fn revoke_renderers(&self) {
-        let _transaction = self.transaction.lock_or_recover_named(DOCUMENT_TRANSACTION);
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         self.revoke_snapshots();
     }
 
@@ -8657,7 +8856,9 @@ mod presentation_revision_tests {
     /// 媒体身份变了（占位 → 有源）。它正是粘贴后卡在"正在等待宿主完成音频分配"的形状。
     fn document_with_one_empty_track(project_sec: f64) -> Arc<DocumentSession> {
         let document = DocumentSession::new(50_003);
-        *document.timeline.lock_or_recover() = Some(
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(
             serde_json::from_value(serde_json::json!({
                 "tracks": [{"id": "track", "name": "t", "order": 0}],
                 "clips": [],
@@ -9031,7 +9232,9 @@ mod restore_identity_tests {
         host: &hifishifter_kernel::state::TimelineState,
     ) -> std::sync::Arc<DocumentSession> {
         let document = DocumentSession::new(50_101);
-        *document.timeline.lock_or_recover() = Some(host.clone());
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(host.clone());
         document
     }
 
@@ -9087,7 +9290,10 @@ mod restore_identity_tests {
             "刚合入的载荷就是已经在位"
         );
         // 权威动一次（用户画了一笔，或另一个实例合入了别的根）之后水位失配。
-        document.edits.lock_or_recover().revision += 1;
+        document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .revision += 1;
         assert!(
             !document.payload_already_merged(digest),
             "权威动过之后，同一份载荷不再是\"已经在位\" —— 再合一次是重复劳动，跳过它也不丢东西"
@@ -9189,7 +9395,9 @@ mod restore_identity_tests {
         let host = host_with_two_roots();
         let document = document_with(&host);
         {
-            let mut edits = document.edits.lock_or_recover();
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             edits.authority = curve_authority(&["root-a", "root-b"]);
             edits.revision = 7;
         }
@@ -9206,7 +9414,7 @@ mod restore_identity_tests {
         }
         let roots = document
             .edits
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
             .authority
             .roots
             .keys()

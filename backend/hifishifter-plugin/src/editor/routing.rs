@@ -942,8 +942,8 @@ mod tests {
         // SAFETY: pointer 指向本测试构造的 FakeHandler，本次调用期间存活。
         unsafe { link.set_component_handler(pointer) }.unwrap();
 
-        undo.begin_group("view");
-        undo.begin_request("view", 1, true, false, &host, &|| true)
+        undo.begin_group("view", false);
+        undo.begin_request("view", 1, true, false, false, &host, &|| true)
             .unwrap();
         link.mark_dirty();
         undo.finish_request("view", 1);
@@ -990,8 +990,8 @@ mod tests {
         // SAFETY: pointer 指向本测试构造的 FakeHandler，本次调用期间存活。
         unsafe { link.set_component_handler(pointer) }.unwrap();
 
-        undo.begin_group("view");
-        undo.begin_request("view", 1, true, false, &host, &|| true)
+        undo.begin_group("view", false);
+        undo.begin_request("view", 1, true, false, false, &host, &|| true)
             .unwrap();
         link.mark_dirty();
         // 在**别的线程**上关块：`Undo_EndBlock2` 只能在宿主线程调用，于是块进队列。

@@ -10,7 +10,9 @@ pub(super) fn apply(
         return Err("host-link edits only apply to Capture sessions".into());
     }
     let known: std::collections::BTreeSet<String> = {
-        let timeline = session.timeline.lock_or_recover();
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         timeline
             .tracks
             .iter()
@@ -28,7 +30,10 @@ pub(super) fn apply(
             return Err("invalid curve track or frame period".into());
         }
     }
-    let mut timeline = session.timeline.lock_or_recover().clone();
+    let mut timeline = session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
     timeline.params_by_root_track = params.clone();
     for edited in tracks {
         let Some(track) = timeline
@@ -44,7 +49,9 @@ pub(super) fn apply(
         track.compose_enabled = edited.compose_enabled;
         track.pitch_analysis_algo = edited.pitch_analysis_algo.clone();
     }
-    *session.timeline.lock_or_recover() = timeline;
+    *session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = timeline;
     session.request_reload();
     Ok(())
 }

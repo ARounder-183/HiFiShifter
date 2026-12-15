@@ -256,7 +256,10 @@ fn offline_setup_waits_for_the_current_snapshot_and_the_post_edit_export_reads_d
     processor.extension_owner = owners[0].clone();
     // SAFETY: Box保留稳定处理器地址到离线setup测试线程join。
     let audio = unsafe { audio_ptr(&mut *processor) };
-    let held = document.transaction.lock_or_recover();
+    let held = document.transaction.lock_or_recover_named(
+        hifishifter_plugin::sync::DOCUMENT_TRANSACTION,
+        hifishifter_plugin::sync::LockRank::Transaction,
+    );
     owners[0].prepare();
     let mut normal = ProcessSetup {
         process_mode: 0,
@@ -314,10 +317,21 @@ fn offline_setup_waits_for_the_current_snapshot_and_the_post_edit_export_reads_d
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     {
-        let _transaction = document.transaction.lock_or_recover();
-        let mut edits = document.edits.lock_or_recover();
+        let _transaction = document.transaction.lock_or_recover_named(
+            hifishifter_plugin::sync::DOCUMENT_TRANSACTION,
+            hifishifter_plugin::sync::LockRank::Transaction,
+        );
+        let mut edits = document
+            .edits
+            .lock_or_recover_ranked(hifishifter_plugin::sync::LockRank::Edits);
         edits.revision += 1;
-        let mut track = document.timeline.lock_or_recover().as_ref().unwrap().tracks[0].clone();
+        let mut track = document
+            .timeline
+            .lock_or_recover_ranked(hifishifter_plugin::sync::LockRank::Timeline)
+            .as_ref()
+            .unwrap()
+            .tracks[0]
+            .clone();
         track.volume = 0.5;
         edits.tracks = vec![track];
     }

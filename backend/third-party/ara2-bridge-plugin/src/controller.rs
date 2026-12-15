@@ -236,8 +236,12 @@ impl<P: PluginModel> ControllerAdapter<P> {
             // 【它为什么不会刷屏】`request_settle_if_overdue` 只在编辑会话**超期**
             // 时置位，而 `finish_editing` 会把会话关掉（`editing_since_ms` 随之清零）
             // —— 于是同一次超期只会有这一条。宿主卡死期间根本不会有回调进来。
+            static FORCED_EDIT_CLOSES: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let total = FORCED_EDIT_CLOSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             log::info!(
-                "[ara] the host never closed its editing session; the plugin forced the settle"
+                "[ara] the host never closed its editing session; the plugin forced the settle \
+                 (reason=forced-edit-close total={total})"
             );
             self.finish_editing();
         }
@@ -249,9 +253,14 @@ impl<P: PluginModel> ControllerAdapter<P> {
             if let Some(runtime) = self.runtime.as_mut() {
                 if runtime.flush_pending_model_updates() {
                     // 同上：宿主没发 `notifyModelUpdates`，插件替它补了一次。
+                    static FORCED_MODEL_FLUSHES: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    let total =
+                        FORCED_MODEL_FLUSHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                            + 1;
                     log::info!(
                         "[ara] the host never published pending model changes; the plugin \
-                         flushed them"
+                         flushed them (reason=forced-model-flush total={total})"
                     );
                 }
             }
@@ -576,9 +585,13 @@ impl<P: PluginModel> ControllerDelegate for ControllerAdapter<P> {
             .and_then(PluginRuntime::editing_elapsed)
             .is_some_and(|elapsed| elapsed >= DEFERRED_EDITING_GRACE);
         if stuck_editing {
+            static STUCK_EDIT_CLOSES: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let total = STUCK_EDIT_CLOSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             log::error!(
                 "[ara] forcing endEditing after the edit session stayed open longer than {:.1}s; \
-                 the host never closed it, so pending model changes could not be published",
+                 the host never closed it, so pending model changes could not be published \
+                 (reason=stuck-editing total={total})",
                 DEFERRED_EDITING_GRACE.as_secs_f32()
             );
             self.finish_editing();
