@@ -28,6 +28,7 @@ import {
     depthUnitLabelKey,
     fitPreviewRangeCents,
     formatNumber,
+    previewCanvasHeight,
     previewScaleCents,
     vibratoPresetDescription,
     vibratoPresetLabel,
@@ -976,5 +977,29 @@ describe("直线预设的读数（peakCents）", () => {
             }),
         );
         expect(samples.peakCents).toBeCloseTo(40, 6);
+    });
+});
+
+describe("预览画布高度（previewCanvasHeight）", () => {
+    test("560 以上的视口沿用旧公式（18% 收缩、上限 120）", () => {
+        expect(previewCanvasHeight(700)).toBe(120);
+        expect(previewCanvasHeight(600)).toBe(108);
+        expect(previewCanvasHeight(560)).toBe(101);
+    });
+
+    test("矮视口走低档：400 → 48、380 → 46、500 → 60（不再锁死在 72）", () => {
+        expect(previewCanvasHeight(400)).toBe(48);
+        expect(previewCanvasHeight(380)).toBe(46);
+        expect(previewCanvasHeight(500)).toBe(60);
+    });
+
+    test("cap 仍然生效（窄档 88）", () => {
+        expect(previewCanvasHeight(700, 88)).toBe(88);
+        expect(previewCanvasHeight(400, 88)).toBe(48);
+        expect(previewCanvasHeight(400, 30)).toBe(30);
+    });
+
+    test("极矮视口不跌破下限 44", () => {
+        expect(previewCanvasHeight(200)).toBe(44);
     });
 });

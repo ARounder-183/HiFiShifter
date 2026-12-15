@@ -1755,6 +1755,72 @@ describe("窄窗口对话框布局门禁", () => {
         expect(row).toContain("data-hs-kb-slots");
     });
 
+    test("560 容器查询不再把页脚按钮撑满（常态 sm/md 不是窄档）", () => {
+        const css = readSource(join("src", "index.css"), "utf8");
+        const blocks = [
+            ...css.matchAll(/@container app-dialog \(max-width: 560px\)\s*\{([\s\S]*?)\n\}/g),
+        ]
+            .map((match) => match[1])
+            .join("\n");
+        expect(blocks, "560 容器查询必须仍在（DialogSplit 上下堆叠靠它）").not.toBe("");
+        expect(
+            blocks,
+            "页脚按钮不得再被绝对宽度查询撑满：sm 内容盒 352 / md 472 永远命中 560 档",
+        ).not.toContain(".app-dialog__footer");
+        expect(blocks).not.toMatch(/\.app-button[\s\S]{0,80}flex:\s*1/);
+        // 触摸形态的等宽 footer 是另一套已定设计，必须保留。
+        expect(css).toContain('html[data-form="mobile"] .app-dialog__footer .app-button');
+    });
+
+    test("被压缩的信号是 data-dialog-compressed；420 的 AppField 规则受它门控", () => {
+        const css = readSource(join("src", "index.css"), "utf8");
+        const block =
+            css.match(/@container app-dialog \(max-width: 420px\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+        expect(block).not.toBe("");
+        const fieldLines = block
+            .split("\n")
+            .filter((line) => line.includes(".app-field__row.items-center"));
+        expect(fieldLines.length).toBeGreaterThan(0);
+        expect(
+            fieldLines.every((line) => line.includes("data-dialog-compressed")),
+            "AppField 的上下排规则必须只对『真的被压窄』的对话框生效（常态 sm 不再命中）",
+        ).toBe(true);
+        const kbLines = block.split("\n").filter((line) => line.includes("[data-hs-kb-row]"));
+        expect(kbLines.every((line) => line.includes("data-dialog-compressed"))).toBe(true);
+
+        const dialog = readSource(join("src", "ui", "Dialog.tsx"), "utf8");
+        expect(dialog).toContain("useDialogCompressed");
+        expect(dialog).toContain("data-dialog-compressed");
+        const hook = readSource(join("src", "ui", "useDialogWidthTier.ts"), "utf8");
+        expect(hook).toContain("export function useDialogCompressed");
+        expect(hook).toContain("element.offsetWidth");
+    });
+
+    test("矮窗口：壳层压缩 + 480px 高度兜底 + 预览走低档", () => {
+        const css = readSource(join("src", "index.css"), "utf8");
+        expect(css).toContain("@media (max-height: 560px)");
+        expect(css).toContain("--dialog-content-padding: 16px");
+        const dialog = readSource(join("src", "ui", "Dialog.tsx"), "utf8");
+        expect(dialog).toContain("max(86vh, 480px)");
+        const pane = readSource(
+            join("src", "components", "layout", "vibrato", "VibratoPreviewPane.tsx"),
+            "utf8",
+        );
+        expect(pane).toContain("previewCanvasHeight(viewportHeight, previewHeightCap)");
+        expect(pane, "旧的 72 下限（400×0.18=72 锁死）不得回来").not.toContain("Math.max(72");
+        const logic = readSource(
+            join("src", "components", "layout", "vibrato", "vibratoDialogLogic.ts"),
+            "utf8",
+        );
+        expect(logic).toContain("viewportHeight < 560");
+        expect(logic).toContain("short ? 44 : 72");
+        const vibrato = readSource(
+            join("src", "components", "layout", "VibratoDialog.tsx"),
+            "utf8",
+        );
+        expect(vibrato).toContain("data-hs-vibrato-editor");
+    });
+
     test("对话框里 align=center + gap=2 的 Flex 行必须允许换行", () => {
         const offenders: string[] = [];
         for (const file of dialogFiles()) {
@@ -1771,5 +1837,30 @@ describe("窄窗口对话框布局门禁", () => {
             }
         }
         expect(offenders, "并排控件行不可换行 → 窄窗口只能横向溢出被裁").toEqual([]);
+    });
+});
+
+describe("颤音预览纵轴的拟合时机", () => {
+    const source = readSource(
+        join("src", "components", "layout", "vibratoDialog", "useVibratoDialogModel.tsx"),
+        "utf8",
+    );
+
+    test("handleSave 不写预览标尺", () => {
+        const body = source.match(/function handleSave\(\) \{[\s\S]*?\n {4}\}/)?.[0] ?? "";
+        expect(body, "handleSave 应能找到").not.toBe("");
+        expect(body, "保存不得调用 fitPreviewAxis").not.toContain("fitPreviewAxis");
+        expect(body, "保存不得直接写 previewHalfCents").not.toContain("setPreviewHalfCents");
+    });
+
+    test("appliedHalfCents 不用 draft?.id 当「换预设」的代理", () => {
+        expect(source).not.toContain("[original, draft?.id, appliedRefitToken]");
+        expect(source).toContain("[original, previewAxisEpoch, appliedRefitToken]");
+        expect(source).toContain("const [previewAxisEpoch, setPreviewAxisEpoch] = useState(0);");
+    });
+
+    test("换预设的四个入口都走 reseedPreviewAxis", () => {
+        const count = source.match(/reseedPreviewAxis\(/g)?.length ?? 0;
+        expect(count).toBeGreaterThanOrEqual(4);
     });
 });

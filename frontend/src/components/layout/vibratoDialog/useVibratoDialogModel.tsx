@@ -289,14 +289,24 @@ export function useVibratoDialogModel({
      *
      * 【为什么要稳定】若标尺跟着当前深度自适应，波形永远填满画布：调深度时看到的
      * 只是整幅在竖直方向"抖一下"，读不出幅度大小。把标尺固定下来，波形高度就等于
-     * 深度，配合轴上的刻度标签可以直读。换预设 / 打开 / 点「适应」/ 保存时才重新
-     * 拟合（那是离散动作，不是每帧都在跳）。
+     * 深度，配合轴上的刻度标签可以直读。打开 / 换预设 / 点「适应」时才重新拟合
+     * （那是离散动作，不是每帧都在跳）。保存**不**在此列：它是写库，不是视图动作。
      */
     const [previewHalfCents, setPreviewHalfCents] = useState<number>(() =>
         seedPreset
             ? fitPreviewRangeCents(buildVibratoPreview(seedPreset).peakCents)
             : fitPreviewRangeCents(0),
     );
+    /**
+     * 「换预设」的显式代号：只在真正换预设时自增，让套用页的 `appliedHalfCents`
+     * 跟着重算。
+     *
+     * 【为什么不能用 `draft?.id` 当代理】保存系统预设会另存为一份**新 id 的
+     * 副本**（内容没变）—— `draft?.id` 随之改变，套用页的标尺因此会被悄悄重算，
+     * 这就是「保存后图像被适应」的第二条路径。用显式 epoch 才能把「换预设」与
+     * 「保存 / 编辑」彻底分开。
+     */
+    const [previewAxisEpoch, setPreviewAxisEpoch] = useState(0);
 
     /** 按给定草稿重新拟合纵轴。 */
     const fitPreviewAxis = useCallback(
@@ -305,6 +315,20 @@ export function useVibratoDialogModel({
             setPreviewHalfCents(fitPreviewRangeCents(buildVibratoPreview(preset).peakCents));
         },
         [setPreviewHalfCents],
+    );
+
+    /**
+     * 换预设（打开后的首次播种之外的所有「换人」）时用：两把标尺一起重新拟合。
+     *
+     * 【唯一入口】selectPreset / 提取 / 删除 / 导入 — 只有它们让「当前预设」换人。
+     * 保存不是换预设，不能走这里（见 handleSave）。
+     */
+    const reseedPreviewAxis = useCallback(
+        (preset: VibratoPreset | null) => {
+            setPreviewAxisEpoch((epoch) => epoch + 1);
+            fitPreviewAxis(preset);
+        },
+        [fitPreviewAxis],
     );
 
     const isBuiltin = Boolean(draft?.builtin);
@@ -369,13 +393,15 @@ export function useVibratoDialogModel({
      * 套用页签的纵轴半幅（cents）。
      *
      * 【什么时候重算】依赖数组就是答案：**换选区**（`original`）、**换预设**
-     * （`draft?.id`）、**点「适应」**（令牌）。深度 / 速率的改动刻意不在其中 ——
-     * 内容会变，但那是"编辑期间"，标尺不动（否则深度一调整幅就重新缩放）。
+     * （`previewAxisEpoch`）、**点「适应」**（令牌）。深度 / 速率的改动刻意不在
+     * 其中 —— 内容会变，但那是"编辑期间"，标尺不动（否则深度一调整幅就重新
+     * 缩放）。**保存也不在**：保存不换预设，换 id 的副本同样不是换预设 —— 用
+     * `draft?.id` 当「换预设」的代理会让保存系统预设时悄悄重算。
      */
     const appliedHalfCents = useMemo(
         () => fitPreviewRangeCents(appliedPreview ? appliedPreview.peakCents : 0),
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 内容变化（深度 / 速率）刻意不重算标尺，见上
-        [original, draft?.id, appliedRefitToken],
+        [original, previewAxisEpoch, appliedRefitToken],
     );
 
     /** A/B 试听的两条曲线：同一中心、同一基音，差异只来自颤音。 */
@@ -750,8 +776,8 @@ export function useVibratoDialogModel({
         if (draft && draft.id !== preset.id) commitDraft();
         setHandDraw(null);
         setDraft(preset);
-        // 换预设 = 换一段波形，纵轴跟着重新拟合（编辑期间则保持不动）。
-        fitPreviewAxis(preset);
+        // 换预设 = 换一段波形，两把纵轴跟着重新拟合（编辑期间则保持不动）。
+        reseedPreviewAxis(preset);
     }
 
     /** 进入手绘：把当前波形采样成表作为起点（改形比从零画顺手）。 */
@@ -824,8 +850,13 @@ export function useVibratoDialogModel({
         if (!saved) return;
         setDraft(saved);
         if (isBuiltin) activatePreset(saved);
-        // 保存是"这段波形定稿了"的时机：顺势把纵轴重新拟合回六成上下。
-        fitPreviewAxis(saved);
+        /*
+         * 【保存不碰标尺】保存是写库，不是视图动作。纵轴只在打开 / 换预设 /
+         * 用户点「适应」时动（见 fitPreviewRangeCents 的契约）：否则深度 90 时
+         * 一点保存，轴从 50 跳到 200，图像"突然变样" —— 那不是新数值，只是
+         * 没被要求的重新缩放。草稿换到副本（新 id）同样不该触发（见
+         * previewAxisEpoch 的说明）。
+         */
     }
 
     /**
@@ -941,7 +972,7 @@ export function useVibratoDialogModel({
          */
         setHandDraw(null);
         setDraft(extracted);
-        fitPreviewAxis(extracted);
+        reseedPreviewAxis(extracted);
         markCreatedPresetForScroll(extracted.id);
     }
 
@@ -1020,6 +1051,8 @@ export function useVibratoDialogModel({
         if (last) {
             dispatch(setActiveVibratoPreset(last.id));
             setDraft(last);
+            // 导入也是一次「换预设」：补上预设页签的标尺拟合（旧实现漏了这一笔）。
+            reseedPreviewAxis(last);
             markCreatedPresetForScroll(last.id);
         }
         void dispatch(persistUiSettings());
@@ -1063,7 +1096,7 @@ export function useVibratoDialogModel({
         const remaining = resolved.all.filter((preset) => preset.id !== removedId);
         const next = findVibratoPreset(remaining, nextActiveId) ?? remaining[0] ?? null;
         setDraft(next);
-        fitPreviewAxis(next);
+        reseedPreviewAxis(next);
     }
 
     /**

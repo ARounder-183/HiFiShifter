@@ -534,6 +534,7 @@ export function VibratoDialog(props: VibratoDialogProps) {
                                         </AppButton>
                                     </Flex>
                                     <ScrollArea
+                                        data-hs-vibrato-editor=""
                                         className="hs-scroll-area min-h-0 flex-1"
                                         scrollbars="vertical"
                                         type="auto"

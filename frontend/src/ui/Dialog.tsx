@@ -36,6 +36,7 @@ import { translateOutsideReact } from "../i18n/I18nProvider";
 import { acquireShortcutSuppression, releaseShortcutSuppression } from "./shortcutScope";
 import { frontendLog } from "../services/frontendLog";
 import { appForm } from "../services/hostDetect";
+import { useDialogCompressed } from "./useDialogWidthTier";
 
 /**
  * 对话框宽度档位。四档取代历史上的 14 个字面量。
@@ -235,6 +236,20 @@ export function AppDialog({
      * 「正文里某个按钮被点击」—— 两者都表现为一次 submit 事件。
      */
     const defaultSubmitRef = useRef<HTMLButtonElement | null>(null);
+    /**
+     * 内容框节点：量「实际宽度 vs 该 size 的设计宽度」，得出 data-dialog-compressed。
+     *
+     * 【为什么不用 @container 的绝对宽度】`@container (max-width: 420px)` 命中的
+     * 不只是被挤窄的窗口：sm 对话框常态内容宽 352，永远 ≤ 420。CSS 容器查询拿不到
+     * 「设计宽度」这个参照量，于是把 83% 的常态对话框都当成窄档。真正要表达的是
+     * 「实际宽度 < 设计宽度」—— 那只有把 `SIZE_PX` 交给 JS 才量得出来。
+     *
+     * 【为什么用 state 而不是 useRef】Radix 的 Portal 要等一层 layout effect 才挂
+     * 内容；首次渲染时 ref.current 是 null，之后也不会再跑 effect。回调 ref 写 state
+     * 让节点一到就触发重新测量。
+     */
+    const [contentElement, setContentElement] = useState<HTMLDivElement | null>(null);
+    const dialogCompressed = useDialogCompressed(contentElement, SIZE_PX[size]);
     /** 正在执行的异步动作 id；非空时禁用全部按钮。 */
     const [pendingActionId, setPendingActionId] = useState<string | null>(null);
     /** 异步动作失败的内联错误（动作重新开始或对话框重开时清除）。 */
@@ -399,6 +414,8 @@ export function AppDialog({
     return (
         <Dialog.Root open={open} onOpenChange={requestClose}>
             <Dialog.Content
+                ref={setContentElement}
+                data-dialog-compressed={dialogCompressed ? "true" : undefined}
                 className={cx(
                     "app-dialog flex flex-col",
                     isMobileSheet && "hs-dialog-sheet",
@@ -422,9 +439,14 @@ export function AppDialog({
                     // 【桌面也要 dvh 项】`86vh` 在矮窗口里仍可能比可视高度大（宿主内嵌
                     // 视图 / 浏览器地址栏）—— 加 `calc(100dvh - 24px)` 这一项作为上限，
                     // 保证对话框永远不会超过当前可见高度。
+                    //
+                    // 【矮窗口为什么要有 480px 兜底】86vh 在 400 高的视口里只给 344，
+                    // 而 `calc(100dvh - 24px)` 明明还有 376 —— 恰恰是矮窗口最缺像素的
+                    // 时候，它白扔了 14% 的视口。`max(86vh, 480px)` 让正常高度（≥558）
+                    // 维持原值，矮下去时用 480 兜底、再由 `100dvh - 24px` 钳住不溢出。
                     maxHeight: isMobileSheet
                         ? "calc(100dvh - var(--qt-safe-top, 0px) - 24px)"
-                        : "min(86vh, 960px, calc(100dvh - 24px))",
+                        : "min(960px, calc(100dvh - 24px), max(86vh, 480px))",
                 }}
                 aria-describedby={ariaDescribedBy}
                 /**

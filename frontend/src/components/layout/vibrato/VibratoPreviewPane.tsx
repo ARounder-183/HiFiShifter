@@ -26,7 +26,12 @@ import { VibratoPreviewCanvas } from "./VibratoPreviewCanvas";
 import type { PreviewHandleLayout, PreviewZone } from "./vibratoPreviewGestures";
 import type { VibratoPreviewGestureInfo, VibratoPreviewInputState } from "./VibratoPreviewCanvas";
 import type { VibratoAppliedPreview, VibratoPreviewSamples } from "./vibratoDialogLogic";
-import { BASELINE_MODE_KEYS, BASELINE_MODE_ORDER, formatNumber } from "./vibratoDialogLogic";
+import {
+    BASELINE_MODE_KEYS,
+    BASELINE_MODE_ORDER,
+    formatNumber,
+    previewCanvasHeight,
+} from "./vibratoDialogLogic";
 
 /** 预览区的两个页签。 */
 export type VibratoPreviewTab = "preset" | "applied";
@@ -129,11 +134,11 @@ export function VibratoPreviewPane({
 }: VibratoPreviewPaneProps) {
     const { t } = useI18n();
     /*
-     * 预览画布高度：`clamp(72px, 18dvh, 120px)`（再受调用方的窄档上限约束）。
+     * 预览画布高度随视口高度收缩；矮视口走独立的低档（见 previewCanvasHeight）。
      *
      * 画布高度是 JS 数值（绘图要按它算纵轴标尺），不能直接写 CSS clamp —— 因此
-     * 用 window.innerHeight 按同一比例算，并监听 resize。矮宿主窗口里 120px 的
-     * 固定高会先吃掉一大半正文（截图现场），所以下限 72 / 上限 120。
+     * 用 window.innerHeight 按同一比例算，并监听 resize。旧公式的 72 下限在
+     * 400 高的宿主里正好锁死（400×0.18=72），矮窗口等于完全不缩。
      */
     const [viewportHeight, setViewportHeight] = useState(() =>
         typeof window === "undefined" ? 800 : window.innerHeight,
@@ -143,10 +148,7 @@ export function VibratoPreviewPane({
         window.addEventListener("resize", onResize);
         return () => window.removeEventListener("resize", onResize);
     }, []);
-    const canvasHeight = Math.min(
-        previewHeightCap ?? 120,
-        Math.max(72, Math.min(120, Math.round(viewportHeight * 0.18))),
-    );
+    const canvasHeight = previewCanvasHeight(viewportHeight, previewHeightCap);
     /** 当前是不是在画"套用"那一页（且确实有这一页）。 */
     const onAppliedTab = tab === "applied" && hasSelection;
     /** 画不出东西时画占位文案 —— 两种情况要分开说（见窗口里的 `unvoicedPitch`）。 */

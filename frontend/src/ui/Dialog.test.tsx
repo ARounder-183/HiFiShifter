@@ -249,7 +249,7 @@ test("页脚可换行：动作多时不会顶出对话框右缘", async () => {
     expect(footer!.className).toContain("flex-wrap");
 });
 
-test("高度上限同时受 dvh 约束（矮窗口不溢出）", async () => {
+test("高度上限同时受 dvh 约束，且矮窗口有 480px 兜底（矮窗口不溢出）", async () => {
     await act(async () => {
         root.render(
             <AppDialog open onOpenChange={() => {}} title="t">
@@ -259,6 +259,40 @@ test("高度上限同时受 dvh 约束（矮窗口不溢出）", async () => {
     });
     const content = document.body.querySelector(".app-dialog") as HTMLElement | null;
     expect(content!.style.maxHeight).toContain("100dvh");
+    // 86vh 在 400 高的视口里只给 344，白扔 14% 视口；`max(86vh, 480px)` 把
+    // 矮下去的部分兜住，再由 100dvh - 24px 钳到不溢出。
+    expect(content!.style.maxHeight).toContain("max(86vh, 480px)");
+});
+
+test("data-dialog-compressed 只在「实际宽度 < 设计宽度」时出现", async () => {
+    await act(async () => {
+        root.render(
+            <AppDialog open onOpenChange={() => {}} title="t" size="sm">
+                <span>内容</span>
+            </AppDialog>,
+        );
+    });
+    const content = document.body.querySelector(".app-dialog") as HTMLElement | null;
+    expect(content, "对话框应已渲染").toBeTruthy();
+    // jsdom 的 offsetWidth 恒为 0：量不到就保持未压缩（不闪）。
+    expect(content!.getAttribute("data-dialog-compressed")).toBeNull();
+
+    const setWidth = async (width: number) => {
+        Object.defineProperty(content!, "offsetWidth", {
+            value: width,
+            configurable: true,
+        });
+        await act(async () => {
+            window.dispatchEvent(new Event("resize"));
+        });
+    };
+
+    // 352 = 360 宽视口里 sm 对话框的实测宽度：真的被压窄了。
+    await setWidth(352);
+    expect(content!.getAttribute("data-dialog-compressed")).toBe("true");
+    // 400 = sm 的设计宽度：常态窗口不是窄档（回归点：旧容器查询把 400 当窄档）。
+    await setWidth(400);
+    expect(content!.getAttribute("data-dialog-compressed")).toBeNull();
 });
 
 test("异步动作进入 pending 且不自动关闭", async () => {

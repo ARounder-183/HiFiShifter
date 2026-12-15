@@ -1640,27 +1640,55 @@ html[data-form="mobile"]
 }
 
 /*
- * 窄档（对话框自己 ≤ 560px）：页脚按钮可以并排撑满、标题降一档。
+ * 矮视口（高度 ≤ 560px）：把对话框壳的固定开销压下来，把高度留给正文。
  *
- * 【为什么用容器查询而不是媒体查询】窗口变窄的来源不止视口 —— REAPER 的
- * FX 窗口里整个编辑器只是一个内嵌视图（约 640 CSS 宽），媒体查询看到的是
- * 宿主窗口；容器查询看到的是对话框自己的宽度，才是决定排版的那个量。
+ * 【为什么必须压壳】1024×400 的「颤音预设」实测：dialog 344 = 48 padding + 21
+ * title + 12 body mt + 213 body + 16 footer mt + 32 footer。正文只拿到 213，扣掉
+ * 预览与列头后编辑滚动区只剩 47px（内容 842px 的 5.6%）。四层固定开销里 padding
+ * 24×2 + 两处 margin 共 44px，矮窗口里没有理由还按常态留白。
+ *
+ * 【为什么是媒体查询】壳的开销与「窗口多高」直接相关，不是容器宽度的函数；
+ * `max-height` 媒体查询量到的正是当前可视高度（含宿主内嵌视图）。
+ * 只改 padding / 间距，不动字号（字号只有一个来源，见 typography.test.ts）。
  */
-@container app-dialog (max-width: 560px) {
-    .app-dialog__footer {
-        gap: var(--qt-space-2);
+@media (max-height: 560px) {
+    .app-dialog {
+        --dialog-content-padding: 16px;
     }
-    .app-dialog__footer .app-button {
-        flex: 1 1 auto;
-        min-width: 0;
+    .app-dialog .app-dialog__body {
+        margin-top: 8px;
+    }
+    .app-dialog .app-dialog__footer {
+        margin-top: 8px;
     }
     /*
-     * 【为什么没有「标题字号降一档」】标题的字号只有一个来源（.hs-type-display
-     * 角色类，见 typography.test.ts 的门禁）：在 .app-dialog__title 上再写一条
-     * font-size 等于把同一个决定复制成两份。窄档改的应该是布局（页脚换行、分栏
-     * 堆叠、标签列让位），不是排版角色。
+     * Radix 的外层滚动垫片常态是上下各 32px（--space-6）= 64px。它是给「居中且
+     * 不超高」的对话框用的；矮窗口里这 64px 正好让 maxHeight 的 `100dvh - 24px`
+     * 溢出视口 8px（1024×400 实测：dialog top=32、高 376、bottom=408）。这里把垫片
+     * 收到 12+12，376 + 24 = 400 正好放得下，也给高对话框滚动的空间。
      */
+    .rt-BaseDialogScrollPadding {
+        padding-top: 12px;
+        padding-bottom: 12px;
+    }
 }
+
+/*
+ * 【这里刻意没有页脚规则】`@container app-dialog (max-width: 560px)` 只看**绝对
+ * 宽度**，分不清「sm 对话框本来就 400 宽」与「800 宽的对话框被挤到 400 宽」——
+ * sm 的内容盒是 352、md 是 472，200 个常态窗口里有 59 个（83%）永远命中。上一轮
+ * 在这里给所有页脚按钮加的 `flex: 1 1 auto` 正是这样把「未保存更改」等对话框的
+ * 按钮拉成整行的。
+ *
+ * 页脚的基线已经具备换行能力（`flex-wrap` + 内容宽按钮 + justify-end）—— 被压缩
+ * 时改布局的信号走 JS 的 `data-dialog-compressed`（useDialogCompressed 按「实际
+ * 宽度 < 设计宽度」判定），不要再往容器查询里加「撑满」。
+ *
+ * 【为什么仍然保留容器查询】窗口变窄的来源不止视口 —— REAPER 的 FX 窗口里整个
+ * 编辑器只是一个内嵌视图（约 640 CSS 宽），媒体查询看到的是宿主窗口；容器查询
+ * 看到的是对话框自己的宽度，才是决定排版的那个量。本块原先的「标题字号降一档」
+ * 也不在：字号只有一个来源（.hs-type-display 角色类，见 typography.test.ts）。
+ */
 
 /*
  * 更窄档（对话框自己 ≤ 420px）：`AppField` 的标签列改为「标签在上、控件在下」。
@@ -1670,18 +1698,26 @@ html[data-form="mobile"]
  * 溢出 7px 被 `.app-dialog{overflow:hidden}` 裁掉（布局矩阵 360×640 实测）。
  * 把标签列让出来，控件列就拿到整行宽度。
  *
- * 【阈值为什么是 420 而不是 560】560 档的 md 对话框（520）是常态宽度，标签列
- * 在那里本来够用；420 只命中真正窄的窗口，不改变常态排版。
+ * 【为什么仍写 420，还要加 data-dialog-compressed】绝对宽度本身说明不了「被压
+ * 窄」：sm 的内容盒 352 永远 ≤ 420。420 只限定「窄到需要重排」的量级，真正的
+ * 门控是 JS 写入的 data-dialog-compressed（实际宽度 < 设计宽度）—— 常态 sm /
+ * md 对话框因此不再被上下排。
  */
 @container app-dialog (max-width: 420px) {
-    .app-field__row.items-center {
+    /*
+     * 【必须再加 data-dialog-compressed】这条查询量的是内容盒：sm 对话框的
+     * 352 ≤ 420，常态 1280×800 也命中 —— 实测「搜索与匹配…」的字段行变成上下
+     * 排。真正的条件应是「被压到比设计宽度还窄」（useDialogCompressed 写入
+     * 内容框属性）。两个条件同时成立时才让出标签列。
+     */
+    .app-dialog[data-dialog-compressed] .app-field__row.items-center {
         flex-direction: column;
         align-items: stretch;
     }
-    .app-field__label {
+    .app-dialog[data-dialog-compressed] .app-field__label {
         min-width: 0 !important;
     }
-    .app-field__hint {
+    .app-dialog[data-dialog-compressed] .app-field__hint {
         margin-left: 0 !important;
     }
     /*
@@ -1689,11 +1725,11 @@ html[data-form="mobile"]
      * 360 宽对话框的 260px 行宽（实测右缘溢出 26px）。窄档让整行与 chip 组
      * 都可以换行 —— 宽档（> 420）的固定宽度对齐不受影响。
      */
-    [data-hs-kb-row] {
+    .app-dialog[data-dialog-compressed] [data-hs-kb-row] {
         flex-wrap: wrap;
         row-gap: var(--qt-space-1);
     }
-    [data-hs-kb-slots] {
+    .app-dialog[data-dialog-compressed] [data-hs-kb-slots] {
         flex-wrap: wrap;
         min-width: 0;
         max-width: 100%;
@@ -1731,19 +1767,19 @@ html[data-form="mobile"]
 }
 
 @container app-dialog (max-width: 560px) {
-    .hs-dialog-split {
+    .app-dialog[data-dialog-compressed] .hs-dialog-split {
         flex-direction: column;
     }
-    .hs-dialog-split__left {
+    .app-dialog[data-dialog-compressed] .hs-dialog-split__left {
         flex: 0 1 auto;
         max-height: 30%;
         width: 100%;
     }
-    .hs-dialog-split__right {
+    .app-dialog[data-dialog-compressed] .hs-dialog-split__right {
         flex: 1 1 auto;
     }
     /* 快捷键窗口的导航栏：宽档是右侧有分隔线的左栏；窄档铺满并改成分隔线在下方。 */
-    .hs-dialog-split__left > nav {
+    .app-dialog[data-dialog-compressed] .hs-dialog-split__left > nav {
         width: 100%;
         max-width: none;
         border-right: 0;
