@@ -138,14 +138,14 @@ export function AppField({
      */
     return (
         <div className={cx("flex flex-col gap-1", className)}>
-            <div className="flex items-center gap-2">
+            <div className="app-field__row flex items-center gap-2">
                 {/*
                  * 标签用 `hs-type-label`（12px、正文色），不是 `text-qt-sm` + muted。
                  * 原实现 11px + muted 让标签比它自己的提示（12px）和取值（12px）都小、
                  * 还更淡 —— 主次完全反了。现在：label(12) > caption(11) 且同为正文色系。
                  */}
                 <label
-                    className="hs-type-label shrink-0"
+                    className="app-field__label hs-type-label shrink-0"
                     htmlFor={htmlFor}
                     style={width === "auto" ? undefined : { minWidth: LABEL_WIDTH_PX[width] }}
                 >
@@ -156,13 +156,16 @@ export function AppField({
             {error ? (
                 // 错误用 caption 的尺寸但换成危险色（保留语义区分）
                 <span
-                    className="hs-type-caption"
+                    className="app-field__hint hs-type-caption"
                     style={{ marginLeft: gutterStyle, color: "var(--qt-danger-text)" }}
                 >
                     {error}
                 </span>
             ) : hint ? (
-                <span className="hs-type-caption" style={{ marginLeft: gutterStyle }}>
+                <span
+                    className="app-field__hint hs-type-caption"
+                    style={{ marginLeft: gutterStyle }}
+                >
                     {hint}
                 </span>
             ) : null}

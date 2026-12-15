@@ -494,7 +494,9 @@ export function AppDialogs({
                             align="center"
                             gap="2"
                             mt="1"
-                            className="rounded border border-qt-border bg-qt-base px-2 py-1.5" wrap="wrap">
+                            className="rounded border border-qt-border bg-qt-base px-2 py-1.5"
+                            wrap="wrap"
+                        >
                             <span className="hs-type-label min-w-0 truncate">
                                 {t("recapture_missing_media_search_result_summary")
                                     .replace("{total}", String(sourceFileSearchMatchTotal))

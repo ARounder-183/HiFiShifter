@@ -126,6 +126,10 @@ export function VibratoDialog(props: VibratoDialogProps) {
                 onOpenChange={handleOpenChange}
                 title={t("vibrato_manager_title")}
                 size="xl"
+                // pane：正文是确定高度的 flex 容器，由预览 / 两栏（DialogSplit）自己
+                // 用 flex-1 min-h-0 划分滚动区。默认的 scroll 会让内容按自然高度排，
+                // 内层 ScrollArea 的 flex-1 就永远不生效（见 Dialog.tsx bodyLayout 注释）。
+                bodyLayout="pane"
                 actions={[
                     /*
                      * 【「从选区提取」排在页脚最左】它是作用于**选区**的动作，与右边

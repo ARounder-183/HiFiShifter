@@ -415,7 +415,9 @@ export const MidiTrackSelectDialog: React.FC<MidiTrackSelectDialogProps> = ({
                                                     <Flex
                                                         gap="2"
                                                         align="center"
-                                                        className="ml-5 mt-1" wrap="wrap">
+                                                        className="ml-5 mt-1"
+                                                        wrap="wrap"
+                                                    >
                                                         <AppNumberField
                                                             value={specifiedBpm}
                                                             unit="bpm"

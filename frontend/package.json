@@ -20,7 +20,8 @@
         "build:installer-strings": "node ../scripts/release/build-installer-strings.mjs",
         "check:bundle": "node scripts/check-bundle-size.mjs",
         "verify:reaper-midi": "node ../scripts/checks/verify-reaper-midi-probe.mjs",
-        "verify:midi-browser": "node tests/acceptance/midi-editor.spec.mjs"
+        "verify:midi-browser": "node tests/acceptance/midi-editor.spec.mjs",
+        "verify:dialog-layout": "node tests/acceptance/dialog-layout.spec.mjs"
     },
     "engines": {
         "node": ">=22.12"

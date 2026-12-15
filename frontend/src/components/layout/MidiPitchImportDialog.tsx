@@ -567,7 +567,12 @@ export const MidiPitchImportDialog: React.FC<MidiPitchImportDialogProps> = ({
                                         </span>
                                     </label>
                                     {noteBpmMode === "specified" && (
-                                        <Flex gap="2" align="center" className="ml-5 mt-1" wrap="wrap">
+                                        <Flex
+                                            gap="2"
+                                            align="center"
+                                            className="ml-5 mt-1"
+                                            wrap="wrap"
+                                        >
                                             <AppNumberField
                                                 value={specifiedBpm}
                                                 unit="bpm"

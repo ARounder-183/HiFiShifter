@@ -1654,8 +1654,49 @@ html[data-form="mobile"]
         flex: 1 1 auto;
         min-width: 0;
     }
-    .app-dialog__title {
-        font-size: var(--qt-fs-xl);
+    /*
+     * 【为什么没有「标题字号降一档」】标题的字号只有一个来源（.hs-type-display
+     * 角色类，见 typography.test.ts 的门禁）：在 .app-dialog__title 上再写一条
+     * font-size 等于把同一个决定复制成两份。窄档改的应该是布局（页脚换行、分栏
+     * 堆叠、标签列让位），不是排版角色。
+     */
+}
+
+/*
+ * 更窄档（对话框自己 ≤ 420px）：`AppField` 的标签列改为「标签在上、控件在下」。
+ *
+ * 【为什么需要】标签列是定宽的（80 / 112 / 132px）。360 宽的对话框里它把控件列
+ * 压到 ~120px，而导出格式的三段控（WAV / MP3 / FLAC）min-content 是 144px ——
+ * 溢出 7px 被 `.app-dialog{overflow:hidden}` 裁掉（布局矩阵 360×640 实测）。
+ * 把标签列让出来，控件列就拿到整行宽度。
+ *
+ * 【阈值为什么是 420 而不是 560】560 档的 md 对话框（520）是常态宽度，标签列
+ * 在那里本来够用；420 只命中真正窄的窗口，不改变常态排版。
+ */
+@container app-dialog (max-width: 420px) {
+    .app-field__row.items-center {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .app-field__label {
+        min-width: 0 !important;
+    }
+    .app-field__hint {
+        margin-left: 0 !important;
+    }
+    /*
+     * 快捷键行：chip 是固定宽（132px），3 个槽位 + 追加钮 = 296px，超过
+     * 360 宽对话框的 260px 行宽（实测右缘溢出 26px）。窄档让整行与 chip 组
+     * 都可以换行 —— 宽档（> 420）的固定宽度对齐不受影响。
+     */
+    [data-hs-kb-row] {
+        flex-wrap: wrap;
+        row-gap: var(--qt-space-1);
+    }
+    [data-hs-kb-slots] {
+        flex-wrap: wrap;
+        min-width: 0;
+        max-width: 100%;
     }
 }
 

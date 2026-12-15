@@ -1714,9 +1714,10 @@ describe("窄窗口对话框布局门禁", () => {
 
     test(".app-dialog 是容器查询容器，并声明窄档规则与分栏原语", () => {
         const css = readSource(join("src", "index.css"), "utf8");
-        expect(css, "容器查询基座缺失：没有 container-type 就没有任何东西能随对话框宽度响应").toContain(
-            "container: app-dialog / inline-size",
-        );
+        expect(
+            css,
+            "容器查询基座缺失：没有 container-type 就没有任何东西能随对话框宽度响应",
+        ).toContain("container: app-dialog / inline-size");
         expect(css).toContain("@container app-dialog (max-width: 560px)");
         expect(css).toContain(".hs-dialog-split");
     });
@@ -1733,6 +1734,25 @@ describe("窄窗口对话框布局门禁", () => {
             offenders,
             "对话框里的 ≥200px minWidth 会随窗口变窄把邻栏压成一条缝。改用 flex / wrap / 容器查询",
         ).toEqual([]);
+    });
+
+    test("≤420 窄档：AppField 标签列改为上下排，快捷键行可换行", () => {
+        const css = readSource(join("src", "index.css"), "utf8");
+        // 360 宽的对话框里定宽标签列会把控件列压到 ~120px：导出格式三段控
+        // （144px min-content）实测溢出 7px。窄档必须把标签列让出来。
+        expect(css).toContain("@container app-dialog (max-width: 420px)");
+        expect(css).toContain(".app-field__row.items-center");
+        expect(css).toContain(".app-field__label");
+        // 快捷键行 3 个 132px chip + 追加钮 = 296px > 260px 行宽（实测溢出 26px）。
+        expect(css).toContain("[data-hs-kb-slots]");
+        const field = readSource(join("src", "ui", "Field.tsx"), "utf8");
+        expect(field).toContain("app-field__row");
+        expect(field).toContain("app-field__label");
+        const row = readSource(
+            join("src", "components", "layout", "keybindings", "KeybindingsActionRow.tsx"),
+            "utf8",
+        );
+        expect(row).toContain("data-hs-kb-slots");
     });
 
     test("对话框里 align=center + gap=2 的 Flex 行必须允许换行", () => {

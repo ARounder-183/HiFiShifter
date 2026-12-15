@@ -756,7 +756,9 @@ export const KeybindingsDialog: React.FC<KeybindingsDialogProps> = ({ open, onOp
                         background: "var(--qt-danger-bg)",
                         borderRadius: "var(--qt-radius-md)",
                         marginTop: 8,
-                    }} wrap="wrap">
+                    }}
+                    wrap="wrap"
+                >
                     <Flex direction="column" gap="1" style={{ flex: 1, minWidth: 0 }}>
                         <span className="hs-type-body" style={{ color: "var(--qt-danger-text)" }}>
                             {tf("kb_conflict_msg")}

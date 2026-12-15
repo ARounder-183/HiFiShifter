@@ -667,7 +667,12 @@ export const FileBrowserPanel: React.FC = () => {
 
             {/* 底部：点击试听开关 + 音量滑块 —— 两者回答同一个问题（"点一下会发生什么"），
                 所以同一行。开关放行首（音量控件的最左侧）。 */}
-            <Flex align="center" gap="2" className="px-2 py-1.5 border-t border-qt-border shrink-0" wrap="wrap">
+            <Flex
+                align="center"
+                gap="2"
+                className="px-2 py-1.5 border-t border-qt-border shrink-0"
+                wrap="wrap"
+            >
                 <AppIconButton
                     active={view.previewOnClick}
                     // 表达"这个功能开着"，必须显式声明 accent（默认 neutral 是灰的）。

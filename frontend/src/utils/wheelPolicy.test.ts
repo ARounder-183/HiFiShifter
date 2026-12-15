@@ -14,7 +14,12 @@ afterEach(() => {
 });
 
 /** jsdom 没有布局引擎：用 defineProperty 模拟「可滚」的两个读数。 */
-function makeScrollable(el: HTMLElement, overflowY: string, scrollHeight = 300, clientHeight = 100) {
+function makeScrollable(
+    el: HTMLElement,
+    overflowY: string,
+    scrollHeight = 300,
+    clientHeight = 100,
+) {
     el.style.overflowY = overflowY;
     Object.defineProperty(el, "scrollHeight", { configurable: true, value: scrollHeight });
     Object.defineProperty(el, "clientHeight", { configurable: true, value: clientHeight });

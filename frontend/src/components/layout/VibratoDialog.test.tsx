@@ -339,6 +339,14 @@ test("布局：定高 wrapper + 两栏 flex 填充，且不再依赖 maxHeight�
      * 3. 面板以 flex 填充（min-h-0 + flex-1），jsdom 无排版引擎，测不了
      *    真实高度，结构属性是能钉住的最强代理。
      */
+    // AppDialog 的正文必须是 pane 模式（flex 列 + 不滚）：只有确定高度的容器，
+    // 内层 DialogSplit 的 flex-1 min-h-0 才真的分到剩余高度；scroll 模式下它们空转。
+    const body = document.querySelector<HTMLElement>(".app-dialog__body");
+    expect(body, "对话框正文应已渲染").toBeTruthy();
+    expect(body!.className).toContain("flex-col");
+    expect(body!.className).toContain("overflow-hidden");
+    expect(body!.className, "pane 模式不得再让 body 自己滚").not.toContain("overflow-y-auto");
+
     const viewports = [...document.querySelectorAll<HTMLElement>(SCROLL_VIEWPORT)];
     expect(viewports.length).toBeGreaterThanOrEqual(2);
 
