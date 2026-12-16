@@ -46,13 +46,13 @@ export interface VibratoDialogProps {
     applyTarget?: VibratoApplyTarget;
 }
 
-/** 列表列的宽度（CSS 像素）。 */
-
-/** 列表列的宽度（CSS 像素）。 */
-export const LIST_WIDTH = 208;
-
 /** 预设列表的两个分组。 */
 export type PresetGroup = "system" | "user";
 
-/** 对话框内容的定高。 */
-export const CONTENT_HEIGHT = "min(60vh, 560px)";
+/*
+ * 【LIST_WIDTH / CONTENT_HEIGHT 已删除】它们曾是 VibratoDialog 的两条定宽/定高
+ * 假设：208px 的定宽列会把右栏压成一条缝；min(60vh, 560px) 的定高是「视口比例」
+ * 而不是「对话框可用高度」。现在两栏走 DialogSplit（左栏宽度是
+ * `--hs-dialog-split-left-width`，窄档上下堆叠），高度由 AppDialog 的
+ * maxHeight + bodyLayout="pane" 裁决。别再把它加回来。
+ */

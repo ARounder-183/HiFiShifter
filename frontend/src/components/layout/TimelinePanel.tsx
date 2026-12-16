@@ -48,6 +48,7 @@ import { DEFAULT_GUTTER_SIZES, GUTTER_LIMITS } from "../../features/dock/dockSch
 import { setGutterSize } from "../../features/dock/dockSlice";
 import { isModifierActive } from "../../features/keybindings/keybindingsSlice";
 import { isClipSplittableAtSec, resolveSplitTargetsAtSec } from "./timeline/splitTargets";
+import { clipHasMidiTake } from "../../utils/takeContentKind";
 import { normalizedTrackColorCss } from "./timeline/runtime/timelineCanvasStyle";
 import { defaultFadeDirFor, FADE_PRESETS } from "./timeline/reaperFade";
 import { hostFadeDisplayShape } from "./timeline/hostFadeDisplay";
@@ -69,7 +70,11 @@ import {
     updatePitchReferenceRemote,
     removeClipsRemote,
     closeTrackGapsRemote,
+    hydrateMidiTakeNotes,
+    setMidiEditorBinding,
+    setClipSelection as setClipSelectionAction,
 } from "../../features/session/sessionSlice";
+import type { ClipSelectionSnapshot } from "../../features/selection/clipSelectionModel";
 import { batch } from "react-redux";
 import { NEW_TRACK_SENTINEL } from "./timeline/constants";
 import { getBulkEditableClipIds } from "./timeline/hooks/bulkClipEdit";
@@ -82,7 +87,10 @@ import { formatPitchDragCents } from "./timeline/clipPitchDrag";
 import { QuickClipExportDialog } from "./QuickClipExportDialog";
 import { SilenceDetectionDialog } from "./timeline/SilenceDetectionDialog";
 import { MidiTrackSelectDialog } from "./MidiTrackSelectDialog";
+import { openMidiEditor } from "../../features/midiEditor/openMidiEditor";
+import { store } from "../../app/store";
 import { ClipContextMenu, TrackAreaContextMenu, TimeRuler, TrackList } from "./timeline";
+import { beginMiddlePan } from "./shared/middlePan";
 import { timeRulerHeightPx } from "./timeline/rulerHeight";
 import { requestResetFadeCurvature } from "./timeline/fadeContextMenuBus";
 import { clearSnapHighlights } from "../../utils/snapHighlight";
@@ -105,7 +113,6 @@ import { useTimelineMidiActions } from "./timeline/hooks/useTimelineMidiActions"
 import { useTimelineFileDrop } from "./timeline/hooks/useTimelineFileDrop";
 import { useTimelineViewportController } from "./timeline/hooks/useTimelineViewportController";
 import { TimelineTransportBridge } from "./timeline/TimelineTransportBridge";
-import type { TimelinePanelProps } from "./timeline/TimelinePanelProps";
 import { useTimelineDragDrop } from "./timeline/hooks/useTimelineDragDrop";
 import { useTimelineClipActions } from "./timeline/hooks/useTimelineClipActions";
 import { useTimelineEventHandlers } from "./timeline/hooks/useTimelineEventHandlers";
@@ -117,49 +124,10 @@ import { type ClipFormantMorph } from "../../features/session/sessionTypes";
 import { ClipFormantToolWindow } from "./timeline/clip/ClipFormantToolWindow";
 import { timelineViewportBus } from "../../utils/timelineViewportBus";
 import { frontendLog } from "../../services/frontendLog";
+import { useMidiTakeNoteHydration } from "./pianoRoll/panel/useMidiTakeNoteHydration";
+import { toggleClipLoop } from "../../features/session/clipLoop";
 
-export const TimelinePanel: React.FC<TimelinePanelProps> = ({
-    midiClipDialogOpen,
-    midiClipPath,
-    midiClipStartSec,
-    midiClipTrackId,
-    fillGaps,
-    multiTrackMerge,
-    importBpmAsProject,
-    noteBpmMode,
-    specifiedBpm,
-    onMidiClipDialogOpenChange,
-    onMidiClipPathChange,
-    onMidiClipStartSecChange,
-    onMidiClipTrackIdChange,
-    onFillGapsChange,
-    onMultiTrackMergeChange,
-    onImportBpmAsProjectChange,
-    onNoteBpmModeChange,
-    onSpecifiedBpmChange,
-    midiClipClipboardGuid,
-    importPosition,
-    onImportPositionChange,
-    closeLeadingGap,
-    onCloseLeadingGapChange,
-    midiDialogSource,
-    onMidiDialogSourceChange,
-    importTargetMenu,
-    onImportTargetMenuChange,
-    importTargetDragDrop,
-    onImportTargetDragDropChange,
-    importTempoMapEnabled,
-    onImportTempoMapEnabledChange,
-    importTempoMapTempo,
-    onImportTempoMapTempoChange,
-    importTempoMapTimeSignature,
-    onImportTempoMapTimeSignatureChange,
-    importTempoMapKeySignature,
-    onImportTempoMapKeySignatureChange,
-}) => {
-    const importTarget = midiDialogSource === "dragDrop" ? importTargetDragDrop : importTargetMenu;
-    const onImportTargetChange =
-        midiDialogSource === "dragDrop" ? onImportTargetDragDropChange : onImportTargetMenuChange;
+export const TimelinePanel: React.FC = () => {
     const { t, tf, tVars } = useI18n();
     // 轨道头宽度是**布局状态**的一部分（用户调过的尺寸必须随布局持久化），
     // 取代了原先写死的 `w-64`。
@@ -191,6 +159,11 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     const [silenceDialogIds, setSilenceDialogIds] = React.useState<string[] | null>(null);
 
     const [replaceMidiDialog, setReplaceMidiDialog] = React.useState<{
+        open: boolean;
+        clipId: string | null;
+        midiPath: string | null;
+    }>({ open: false, clipId: null, midiPath: null });
+    const [splitMidiDialog, setSplitMidiDialog] = React.useState<{
         open: boolean;
         clipId: string | null;
         midiPath: string | null;
@@ -363,6 +336,27 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         keyboardZoomPendingRef,
     } = state;
 
+    /*
+     * lite 载荷不带 clip 级 MIDI notes（只有 midi_take_note_count / hash）。
+     * 冷启动时对缺少音符的 MIDI clip 按需取一次；同一 clip + hash 只请求一次。
+     */
+    /*
+     * 音符补水：与参数编辑器共用同一个 hook（见 `useMidiTakeNoteHydration`）。
+     * 两处各写一份会让"同一条 clip 被两个面板各请求一次"，而且补水的键
+     * （clip + hash）会在两处各维护一份。
+     */
+    useMidiTakeNoteHydration({
+        clips: s.clips,
+        // 展开全部 Take 时，非活跃 MIDI Take 的 lane 才有内容要画 —— 也只有那时
+        // 才值得为它补一次音符。
+        includeInactiveTakes: s.showAllTakes,
+        hydrate: React.useCallback(
+            (payload: Parameters<typeof hydrateMidiTakeNotes>[0]) =>
+                dispatch(hydrateMidiTakeNotes(payload)),
+            [dispatch],
+        ),
+    });
+
     /**
      * 模式无关的视口访问器。
      *
@@ -439,6 +433,15 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         setSameSourceConfirmOpen,
         setPlayheadFromClientX,
     });
+    /*
+     * Clip 选择只有一个真值（`session.clipSelection`）。两个旧字段是它的投影，
+     * 仍然从 `clipActions` 拿 —— 但框选写入走下面这个**一次写完整快照**的入口。
+     */
+    const clipSelection = useAppSelector((state) => state.session.clipSelection);
+    const setClipSelection = React.useCallback(
+        (snapshot: ClipSelectionSnapshot) => dispatch(setClipSelectionAction(snapshot)),
+        [dispatch],
+    );
     const {
         multiSelectedClipIds,
         multiSelectedSet,
@@ -504,7 +507,19 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
     const activateTrackLaneTake = React.useCallback(
         (clipId: string, takeId: string) => {
             void dispatch(setClipActiveTakeRemote({ clipId, takeId }));
+            /*
+             * **切 Take 要把编辑器带过去**。
+             *
+             * 点一条非活跃 lane 的语义是"我要看/改这一条"，而 MIDI 编辑器此刻可能
+             * 还绑在同一个 Clip 的另一条 Take 上 —— 只切 active 会让"时间轴上高亮
+             * 的是 B、编辑器里改的是 A"。只在这条 Clip 已经被绑定时才跟，避免用户
+             * 在时间轴上随手点一下就把编辑器换源。
+             */
+            if (store.getState().session.midiEditorBinding?.clipId === clipId) {
+                dispatch(setMidiEditorBinding({ clipId, takeId }));
+            }
         },
+        // `store` 是模块级单例（不是 state），不参与依赖比较。
         [dispatch],
     );
     /**
@@ -608,20 +623,20 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
 
     // ── MIDI clip drag-drop handler ──────────────────────
     const {
-        handleMidiClipImport,
+        handleDirectMidiImport,
         handleReplaceMidiImport,
+        handleSplitMidiTracks,
         openReplaceMidiForClip,
-        midiClipRootTrackComposeEnabled,
-        handleRequestEnableCompose,
+        openSplitMidiForClip,
         handleExportMidi,
     } = useTimelineMidiActions({
         dispatch,
         s,
         sessionRef,
-        midiClipTrackId,
-        midiClipStartSec,
         replaceMidiDialog,
         setReplaceMidiDialog,
+        splitMidiDialog,
+        setSplitMidiDialog,
     });
     const { tauriDraggedPathRef, tauriLastDropPathRef, tauriDropHandledAtRef } =
         useTimelineDragDrop({
@@ -640,18 +655,19 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             dropRowFractionFromClientY: resolveDropRowFractionAtClientY,
             rowTopForTrackId,
             setDropPreview,
+            dropPreview,
             ensureDropPreviewDuration,
             getDropPreviewWidthPx,
             setImportModeMenu,
             setProjectActionMenu,
             pxPerSec,
             rowHeight,
+            // 轨道头也是拖放接收者（落点 = 播放头）：原生通道需要它的宽度。
+            dropHeaderWidthPx: trackHeaderWidthPx,
             onMidiDrop: (payload) => {
-                onMidiDialogSourceChange("dragDrop");
-                onMidiClipPathChange(payload.midiPath);
-                onMidiClipStartSecChange(payload.startSec);
-                onMidiClipTrackIdChange(payload.trackId);
-                onMidiClipDialogOpenChange(true);
+                // 拖入 .mid 的**默认**行为：立即导入。想挑轨道走文件菜单的
+                // 「导入 MIDI（选择轨道）…」，那条路径会显式打开选择器。
+                void handleDirectMidiImport(payload.midiPath, payload.trackId, payload.startSec);
             },
         });
 
@@ -665,7 +681,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
      * @returns 当前水平滚动量（CSS px）。
      */
     const {
-        dragScrollLeftOf,
         handleKernelSeek,
         handleKernelSeekTo,
         handleKernelSelectClip,
@@ -726,8 +741,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         handleKernelRateBadgeMenu,
     } = useTimelineKernelSelection({
         sessionRef,
-        multiSelectedClipIds,
-        setMultiSelectedClipIds,
+        clipSelection,
+        setClipSelection,
         dispatch,
         clearContextMenu,
         setContextMenu,
@@ -785,6 +800,25 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             onRenameClipStart: handleKernelRenameClipStart,
             onBadgeEditStart: handleKernelBadgeEditStart,
             // 拦截经 ref 中转：面板的接管实现（音高拖拽）在渲染后段才实例化。
+            onClipDoubleClick: ({ clipId }: { clipId: string }) => {
+                const current = sessionRef.current;
+                const target = current.clips.find((entry) => entry.id === clipId);
+                // 【判据是"这条 Clip 里有没有 MIDI Take"】混合 Take 的 Clip 在
+                // active 是音频时也必须能双击打开 —— 否则用户以为它没有 MIDI。
+                if (!target || !clipHasMidiTake(target)) return false;
+                if (!current.timelineSnap.doubleClickMidiClipOpensEditor) return false;
+                // takeId = null ⇒ 跟随 active；目标解析器会把"active 是音频"的
+                // 混合 Clip 解析到它的第一条 MIDI Take。
+                openMidiEditor(dispatch, store.getState, clipId, null);
+                return true;
+            },
+            // MIDI 身份 chip：左键永远打开编辑器（不读"双击打开"设置）。
+            onMidiChipActivate: (clipId: string) => {
+                const current = sessionRef.current;
+                const target = current.clips.find((entry) => entry.id === clipId);
+                if (!target || !clipHasMidiTake(target)) return;
+                openMidiEditor(dispatch, store.getState, clipId, null);
+            },
             onClipPointerDownIntercept: (args: {
                 clipId: string;
                 clientX: number;
@@ -869,6 +903,8 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
             handleKernelCrossfadeGripCommit,
             handleFadeShapeCycleClick,
             handleCrossfadeCycleClick,
+            dispatch,
+            sessionRef,
         ],
     );
 
@@ -1089,18 +1125,83 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
         tauriDraggedPathRef,
         tauriLastDropPathRef,
         tauriDropHandledAtRef,
-        beatFromClientX,
-        dragScrollLeftOf,
-        resolveTrackIdAtClientY,
+        /*
+         * 几何全部来自**视口**与**轨道头**两个矩形，而不是事件目标：
+         * HTML5 处理器挂在面板根（轨道头 + 视口），用面板根算 x 会整体偏移一个
+         * 轨道头宽度 —— 落点永远偏左（I26 的另一半：位置决定接收者，也决定落点）。
+         */
+        viewRect: () => viewportAccess.getRect(),
+        headerRect: () => trackHeaderRef.current?.getBoundingClientRect() ?? null,
+        scrollLeftPx: () => viewportAccess.getScrollLeft(),
+        pxPerSec,
+        // 播放头是**读**出来的（`sessionRef` 由 store.subscribe 同步），不是渲染期快照：
+        // 面板不因播放头变化而重渲染（见 `TIMELINE_VOLATILE_SESSION_KEYS`）。
+        playheadSec: () => sessionRef.current.playheadSec ?? 0,
+        snapDropStartSec: (sec, trackId) =>
+            s.timelineSnap.enabled
+                ? snapTimeline(sec, "clip", {
+                      anchorTrackId: trackId,
+                      originSec: sec,
+                      highlight: { sources: [{ trackId }] },
+                  })
+                : sec,
+        resolveTrackIdAtClientY: resolveDropTrackIdAtClientY,
         dropPreview,
         setDropPreview,
         ensureDropPreviewDuration,
         dispatch,
-        onMidiClipPathChange,
-        onMidiClipStartSecChange,
-        onMidiClipTrackIdChange,
-        onMidiClipDialogOpenChange,
+        onDirectMidiImport: handleDirectMidiImport,
     });
+    /*
+     * 中键平移：轨道区两轴、标尺横轴、轨道头纵轴。区域表与参数编辑器 / MIDI
+     * 同一份原语；光标由根属性统一表达。
+     */
+    const onMiddlePanPointerDown = React.useCallback(
+        (event: React.PointerEvent<HTMLDivElement>) => {
+            const host = kernelHostRef.current;
+            beginMiddlePan({
+                event: event.nativeEvent,
+                root: event.currentTarget,
+                regions: [
+                    {
+                        axis: "none",
+                        matches: (target) => target.closest("[data-hs-scrollbar]") != null,
+                        onPan: () => undefined,
+                    },
+                    {
+                        axis: "y",
+                        matches: (target) => target.closest("[data-track-list-panel]") != null,
+                        onPan: ({ dy }) => {
+                            const list = trackListScrollRef.current;
+                            if (!list) return;
+                            list.scrollTop -= dy;
+                        },
+                    },
+                    {
+                        axis: "x",
+                        matches: (target) => target.closest("[data-hs-time-ruler]") != null,
+                        onPan: ({ dx }) => {
+                            if (!host) return;
+                            host.setScrollLeft(host.getViewport().scrollLeft - dx);
+                        },
+                    },
+                    {
+                        axis: "xy",
+                        matches: (target) =>
+                            target.closest("[data-hs-timeline-track-area]") != null,
+                        onPan: ({ dx, dy }) => {
+                            if (!host) return;
+                            const view = host.getViewport();
+                            host.setScrollLeft(view.scrollLeft - dx);
+                            host.setScrollTop(view.scrollTop - dy);
+                        },
+                    },
+                ],
+            });
+        },
+        [kernelHostRef, trackListScrollRef],
+    );
+
     return (
         <Profiler
             id="TimelinePanel"
@@ -1127,6 +1228,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                 data-hs-surface="timeline"
                 data-panel-hairline="timeline"
                 onPointerDownCapture={(e) => {
+                    onMiddlePanPointerDown(e);
                     // 点击轨道背景等非输入区域时，主动失焦当前聚焦的输入框，
                     // 让名称/速率/增益/轨道增益等行内编辑器走各自的 onBlur
                     // 提交路径（背景 pointerdown 会 preventDefault，焦点不
@@ -1153,6 +1255,23 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                             }
                         });
                     }
+                }}
+                /*
+                 * 拖放处理器挂在**面板根**（轨道头 + 标尺 + 轨道区），不是轨道区。
+                 *
+                 * 【为什么】轨道头也是时间轴的一部分：拖到轨道头 = 在该轨道、以播放头
+                 * 为起点导入（REAPER 的 TCP 拖放惯例）。挂在轨道区时轨道头没有任何
+                 * 接收者，拖上去什么都不发生（S-10）。而"这一次是谁的"由位置唯一决定
+                 * （`resolveDropRegion`），所以两个接收者不会各接一次。
+                 */
+                onDragOver={handleTimelineDragOver}
+                onDrop={handleTimelineDrop}
+                onDragLeave={(event) => {
+                    const related = event.relatedTarget as Node | null;
+                    if (related !== null && event.currentTarget.contains(related)) {
+                        return;
+                    }
+                    setDropPreview(null);
                 }}
             >
                 {/*
@@ -1325,20 +1444,7 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                               contentHeight,
                                           }
                                 }
-                                onDragOver={handleTimelineDragOver}
-                                onDrop={handleTimelineDrop}
-                                // 拖出容器即清掉落点预览。旧实现（`TimelineScrollArea`
-                                // 的 `onDragLeave`）同源：只看 `relatedTarget` 是否仍在
-                                // 容器内——子元素之间移动也会触发 `dragleave`，不加这层
-                                // 判断会把预览抖掉。缺了它，把文件拖出时间轴后预览会一直
-                                // 挂着（没有任何后续事件会清它）。
-                                onDragLeave={(event) => {
-                                    const related = event.relatedTarget as Node | null;
-                                    if (related !== null && event.currentTarget.contains(related)) {
-                                        return;
-                                    }
-                                    setDropPreview(null);
-                                }}
+                                // 拖放处理器在**面板根**（见那里的说明）：轨道头也是接收者。
                                 // 预览内层元素的 ref：`useTimelineDragDrop` 拖动期间
                                 // 直接写它的 style 移动预览（不 setState）。不接上时
                                 // 同一条轨道内移动指针预览不动（见该 prop 的说明）。
@@ -1628,6 +1734,22 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                               void openReplaceMidiForClip(ids[0]);
                                           }
                                       }}
+                                      onSplitMidiTracks={(clipId) => {
+                                          setContextMenu(null);
+                                          openSplitMidiForClip(clipId);
+                                      }}
+                                      onEditMidi={(clipId, takeId) => {
+                                          setContextMenu(null);
+                                          openMidiEditor(dispatch, store.getState, clipId, takeId);
+                                      }}
+                                      onCopyMidi={(clipId, takeId) => {
+                                          setContextMenu(null);
+                                          void webApi.copyMidiTake(clipId, takeId);
+                                      }}
+                                      onOpenHostMidiEditor={(clipId) => {
+                                          setContextMenu(null);
+                                          void webApi.openHostMidiEditor(clipId);
+                                      }}
                                       onQuickExport={(ids) => {
                                           setQuickExportDialog({
                                               open: true,
@@ -1776,46 +1898,19 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                               }),
                                           );
                                       }}
-                                      onToggleLoop={(ids, loopEnabled) => {
-                                          const session = sessionRef.current;
-                                          const updates = ids.map((id) => {
-                                              const clip = session.clips.find(
-                                                  (entry) => entry.id === id,
-                                              );
-                                              const update: {
-                                                  clipId: string;
-                                                  loopEnabled: boolean;
-                                                  sourceEndSec?: number;
-                                              } = { clipId: id, loopEnabled };
-                                              // 关闭循环的瞬间：非 Loop 正放 Clip 按
-                                              // 派生窗口模型归一 source_end
-                                              //（= 起点+长度×速率）。循环期间锚点被
-                                              // 回绕/窗口被保持，直接关掉会把陈旧
-                                              // 窗口带入非 Loop 状态 —— 静音区冻结、
-                                              // 音频错位都源于此。
-                                              // 与后端 clip_effective_source_end_sec
-                                              // 一致：不按 midiNoteData 排除 —— 音高
-                                              // 参考块等无源媒体 Clip 的音高曲线
-                                              //（trim_and_resample_midi）同样使用派生
-                                              // 窗口，存储值也必须一并归一。
-                                              if (!loopEnabled && clip && !clip.reversed) {
-                                                  const rate =
-                                                      Number(clip.playbackRate) > 0
-                                                          ? Number(clip.playbackRate)
-                                                          : 1;
-                                                  update.sourceEndSec =
-                                                      (Number(clip.sourceStartSec) || 0) +
-                                                      Math.max(0, clip.lengthSec) * rate;
-                                              }
-                                              return update;
-                                          });
-                                          void dispatch(
-                                              setClipsStateBulkRemote({
-                                                  updates,
-                                                  checkpoint: true,
-                                              }),
-                                          );
-                                      }}
+                                      onToggleLoop={(ids, loopEnabled) =>
+                                          /*
+                                           * 循环开关的**唯一写路径**（I307）：关掉时的窗口归一
+                                           * 与 MIDI 工具条的循环开关共用同一份（见
+                                           * `features/session/clipLoop`）。
+                                           */
+                                          toggleClipLoop({
+                                              clips: sessionRef.current.clips,
+                                              ids,
+                                              loopEnabled,
+                                              dispatch,
+                                          })
+                                      }
                                       onSetChannelMode={(ids, mode) => {
                                           // 批量走 bulk 通道：单次 IPC + 单个撤销步。
                                           // 作用范围（active take / 全部 take）跟随全局的
@@ -1913,41 +2008,6 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                     />
 
                     <MidiTrackSelectDialog
-                        open={midiClipDialogOpen}
-                        onOpenChange={onMidiClipDialogOpenChange}
-                        midiPath={midiClipPath}
-                        importTarget={importTarget}
-                        onImportTargetChange={onImportTargetChange}
-                        clipboardGuid={midiClipClipboardGuid ?? null}
-                        rootTrackComposeEnabled={midiClipRootTrackComposeEnabled}
-                        onRequestEnableCompose={handleRequestEnableCompose}
-                        onImportAsClip={handleMidiClipImport}
-                        importPosition={importPosition}
-                        onImportPositionChange={onImportPositionChange}
-                        fillGaps={fillGaps}
-                        onFillGapsChange={onFillGapsChange}
-                        multiTrackMerge={multiTrackMerge}
-                        onMultiTrackMergeChange={onMultiTrackMergeChange}
-                        projectBpm={s.bpm}
-                        importBpmAsProject={importBpmAsProject}
-                        onImportBpmAsProjectChange={onImportBpmAsProjectChange}
-                        noteBpmMode={noteBpmMode}
-                        onNoteBpmModeChange={onNoteBpmModeChange}
-                        specifiedBpm={specifiedBpm}
-                        onSpecifiedBpmChange={onSpecifiedBpmChange}
-                        closeLeadingGap={closeLeadingGap}
-                        onCloseLeadingGapChange={onCloseLeadingGapChange}
-                        importTempoMapEnabled={importTempoMapEnabled}
-                        onImportTempoMapEnabledChange={onImportTempoMapEnabledChange}
-                        importTempoMapTempo={importTempoMapTempo}
-                        onImportTempoMapTempoChange={onImportTempoMapTempoChange}
-                        importTempoMapTimeSignature={importTempoMapTimeSignature}
-                        onImportTempoMapTimeSignatureChange={onImportTempoMapTimeSignatureChange}
-                        importTempoMapKeySignature={importTempoMapKeySignature}
-                        onImportTempoMapKeySignatureChange={onImportTempoMapKeySignatureChange}
-                    />
-
-                    <MidiTrackSelectDialog
                         open={replaceMidiDialog.open}
                         onOpenChange={(open) => {
                             if (!open)
@@ -1957,20 +2017,25 @@ export const TimelinePanel: React.FC<TimelinePanelProps> = ({
                                     midiPath: null,
                                 });
                         }}
+                        mode="replace"
                         midiPath={replaceMidiDialog.midiPath}
-                        mode="replaceMidi"
-                        onImportAsClip={handleReplaceMidiImport}
-                        fillGaps={fillGaps}
-                        onFillGapsChange={onFillGapsChange}
-                        projectBpm={s.bpm}
-                        importBpmAsProject={importBpmAsProject}
-                        onImportBpmAsProjectChange={onImportBpmAsProjectChange}
-                        noteBpmMode={noteBpmMode}
-                        onNoteBpmModeChange={onNoteBpmModeChange}
-                        specifiedBpm={specifiedBpm}
-                        onSpecifiedBpmChange={onSpecifiedBpmChange}
-                        closeLeadingGap={closeLeadingGap}
-                        onCloseLeadingGapChange={onCloseLeadingGapChange}
+                        sourceClipId={replaceMidiDialog.clipId}
+                        onConfirm={handleReplaceMidiImport}
+                    />
+                    <MidiTrackSelectDialog
+                        open={splitMidiDialog.open}
+                        onOpenChange={(open) => {
+                            if (!open)
+                                setSplitMidiDialog({
+                                    open: false,
+                                    clipId: null,
+                                    midiPath: null,
+                                });
+                        }}
+                        mode="split"
+                        midiPath={splitMidiDialog.midiPath}
+                        sourceClipId={splitMidiDialog.clipId}
+                        onConfirm={handleSplitMidiTracks}
                     />
 
                     <AppDialog

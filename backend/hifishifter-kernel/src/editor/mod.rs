@@ -1,6 +1,7 @@
 //! 独立app与插件共享的原编辑命令；平台只适配undo、dirty与音频发布副作用。
 pub mod assembly;
 pub mod capabilities;
+pub mod clipboard_paste;
 pub mod history;
 pub mod host;
 pub mod host_pcm;
@@ -10,6 +11,7 @@ pub mod param_authority;
 pub mod param_edit;
 pub mod param_geometry;
 pub mod params;
+pub mod pitch_ledger;
 pub mod selection;
 pub mod settings;
 pub mod waveform;

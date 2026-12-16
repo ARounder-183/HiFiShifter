@@ -2,6 +2,8 @@
 import React from "react";
 import { sameKernelGhostGeometry, type KernelGhostEntry } from "./kernelGhostGeometry";
 import { useKernelGestureInteractionLock } from "./useKernelGestureInteractionLock";
+import { markUiAction } from "../../../../services/uiStallWatchdog";
+import { markStage } from "../../../../services/mainThreadBeacon";
 import { isModifierActive } from "../../../../features/keybindings/keybindingsSlice";
 import { resolveClipDragCopyMode } from "../hooks/clipDragCopyMode";
 import { copyClipsFromDrag } from "../hooks/copyClipsFromDrag";
@@ -11,19 +13,16 @@ import { planSeekGesture, type SeekGesturePhase } from "../kernel/interaction/se
 import {
     selectTrackRemote,
     seekPlayhead,
-    setClipsStateBulkRemote,
     setPlayheadSec,
     moveClipStart,
     moveClipTrack,
     checkpointHistory,
     setClipSourceRange,
 } from "../../../../features/session/sessionSlice";
+import { commitBulkAtGestureEnd } from "../../../../features/session/commitBulkAtGestureEnd";
 import type { TimelineSessionSlice } from "./useTimelineState";
 import { batch } from "react-redux";
-import {
-    moveClipRemote,
-    moveClipsRemote,
-} from "../../../../features/session/thunks/timelineThunks";
+import { moveClipsRemote } from "../../../../features/session/thunks/timelineThunks";
 import { NEW_TRACK_SENTINEL } from "../constants";
 import {
     SNAP_HIGHLIGHT_GROUP,
@@ -50,13 +49,10 @@ import {
     type RippleFollowerMap,
 } from "../../../../features/session/ripplePreview";
 import {
-    applyAutoCrossfade,
-    applyDetachedAutoCrossfadeClears,
-    computeAutoCrossfadeCommitUpdates,
+    computeAutoCrossfadePatch,
     computeInitialCrossfadeSides,
     previewAutoCrossfade,
 } from "../hooks/autoCrossfade";
-import { isPluginMode } from "../../../../services/hostCapabilities";
 import { computeEffectiveSnap } from "../../../../utils/timelineSnapping";
 import { resolveClipOriginSnap } from "./clipOriginSnap";
 import { clearTrackDropTarget, publishTrackDropTarget } from "../trackDropTargetHighlight";
@@ -430,6 +426,45 @@ export function useTimelineKernelSeekDrag({
     } | null>(null);
 
     /**
+     * 把参与者还原到按下时的位置（取消 / 从移动切到复制）。
+     *
+     * 乐观预览已经改写了 Redux 里的 `startSec` / `trackId`；复制语义要求原片
+     * 不动，取消要求回到原点。两处都必须同步还原并重算自动交叉淡化，否则
+     * 画面停在半途（或残留移动阶段写下的自动 fade），直到下一次后端快照。
+     */
+    const restoreKernelParticipants = React.useCallback(
+        (origin: NonNullable<typeof kernelDragOriginRef.current>) => {
+            batch(() => {
+                for (const participant of origin.participants) {
+                    dispatch(
+                        moveClipStart({
+                            clipId: participant.clipId,
+                            startSec: participant.startSec,
+                        }),
+                    );
+                    dispatch(
+                        moveClipTrack({
+                            clipId: participant.clipId,
+                            trackId: participant.trackId,
+                        }),
+                    );
+                }
+            });
+            applyRippleFollowerShift(dispatch, origin.rippleFollowers, 0);
+            // 自动交叉淡化按**还原后**的几何重算（移动阶段可能已写过 auto fade）。
+            if (s.autoCrossfadeEnabled) {
+                previewAutoCrossfade(
+                    store.getState().session,
+                    origin.editedXfadeClipIds,
+                    dispatch,
+                    origin.initialCrossfadeSides,
+                );
+            }
+        },
+        [dispatch, s.autoCrossfadeEnabled],
+    );
+
+    /**
      * 内核拖拽预览：写乐观位置（拖拽期间每帧，内核已按值去重）。
      *
      * 特殊说明：内核回调的是**相对按下位置的位移**，而 Redux 里该 clip 的位置
@@ -626,6 +661,11 @@ export function useTimelineKernelSeekDrag({
                 }
                 const dApplied = desiredTotal - origin.appliedSlipSec;
                 if (Math.abs(dApplied) < 1e-12) return;
+                // Slip 的每一帧都要重算被拖片段的 MIDI 几何：卡顿探针靠这一行归因。
+                markUiAction("slip.preview");
+                // 同一件事的**跨线程**版本：主线程若在这一帧里卡死，Worker 读到的
+                // 阶段名就是它（markUiAction 只存在主线程内存里，卡死时读不到）。
+                markStage("slip.preview");
                 origin.appliedSlipSec = desiredTotal;
                 const updates: Array<{
                     clipId: string;
@@ -663,11 +703,18 @@ export function useTimelineKernelSeekDrag({
             }
             // copy 模式判定：复用旧实现的函数（含"已配置绑定为准 + 非 macOS 的 Ctrl
             // 回退"）。**单向**——一旦进入 copy 就不再退回移动，避免松手瞬间语义反转。
+            const wasCopyMode = origin.copyMode;
             origin.copyMode = resolveClipDragCopyMode({
                 existingCopyMode: origin.copyMode,
                 ctrlKey: args.modifiers.ctrlKey,
                 modifierActive: isModifierActive(copyDragKb, args.modifiers),
             });
+            // 拖拽中途才按下复制键：此前的移动预览已经把原片挪走了，而复制语义
+            // 要求原片留在按下时的位置。只恢复波纹跟随集（下方 copy 分支）不够 ——
+            // 参与者自身会一直停在半途，直到松手后的权威快照才弹回。
+            if (origin.copyMode && !wasCopyMode) {
+                restoreKernelParticipants(origin);
+            }
             // 免吸附修饰键（默认 Shift）把吸附总开关临时取反——与旧实现同一函数，
             // 拖拽中途按下/松开即时生效。
             const snapActive = computeEffectiveSnap(
@@ -806,6 +853,7 @@ export function useTimelineKernelSeekDrag({
             s.multiSelectionIntentional,
             noSnapKb,
             pxPerSec,
+            restoreKernelParticipants,
             s.autoCrossfadeEnabled,
             s.snapEnabled,
             sessionRef,
@@ -857,19 +905,21 @@ export function useTimelineKernelSeekDrag({
                     endKernelGestureInteraction();
                     return;
                 }
+                markUiAction("slip.commit");
+                markStage("slip.commit");
                 dispatch(checkpointHistory());
                 // 用**交互数学结果**提交（不回读 Redux——防并发更新 / 历史归一化
                 // 把窗口值污染，与旧实现 `lastById` 同源）。
-                void dispatch(
-                    setClipsStateBulkRemote({
-                        updates: [...origin.lastSourceById].map(([clipId, window]) => ({
-                            clipId,
-                            sourceStartSec: window.sourceStartSec,
-                            sourceEndSec: window.sourceEndSec,
-                        })),
-                    }),
-                )
-                    .unwrap()
+                // 提交发出时交互锁仍被持着（所有内核手势提交都是这样）。
+                // commitBulkAtGestureEnd 标上 settlesGesture，回包当场落地，不再走
+                // "推迟 → 锁释放时落地" 那条会踩空的路。
+                void commitBulkAtGestureEnd(dispatch, {
+                    updates: [...origin.lastSourceById].map(([clipId, window]) => ({
+                        clipId,
+                        sourceStartSec: window.sourceStartSec,
+                        sourceEndSec: window.sourceEndSec,
+                    })),
+                })
                     .catch(() => undefined)
                     .finally(endKernelGestureInteraction);
                 return;
@@ -892,8 +942,11 @@ export function useTimelineKernelSeekDrag({
                     kernelDropToNewTrackRef.current = false;
                     setKernelDropToNewTrack(false);
                 }
-                // copy 模式下原 clip 从未被移动：既不需要回滚，也不走 move 提交。
+                // copy 模式下原 clip 应当停在按下时的位置。拖拽中途才切入复制时，
+                // 之前的移动预览已经把原片挪走 —— 取消必须显式还原（提交路径由
+                // 下方的权威快照收尾，这里同样先还原，避免松手前闪一帧）。
                 if (args.cancelled) {
+                    restoreKernelParticipants(origin);
                     endKernelGestureInteraction();
                     return;
                 }
@@ -1032,14 +1085,28 @@ export function useTimelineKernelSeekDrag({
                     ),
                     // 各成员的初始轨道序号：跨轨选区据此按跨度建多条新轨并各自落位
                     // （与 copy 路径的 `hasMixedTrackSelection` / span 建轨同源）。
+                    // 【键必须是轨道 id】`computeSelectedTrackSpan` /
+                    // `createNewTrackForKernelDrop` 都按 `initialById[clipId].trackId`
+                    // 查这张表（与 copy 路径、`kernelEditSet` 同一口径）。此前按
+                    // clipId 建键，跨轨多选拖到轨道区下方时每次查表都 miss ⇒ 跨度
+                    // 恒为 1 ⇒ 整组塌到同一条新轨上，相对轨道布局静默丢失。
                     trackIndexById: Object.fromEntries(
-                        origin.participants.map((item) => [item.clipId, item.trackIndex] as const),
+                        origin.participants.map((item) => [item.trackId, item.trackIndex] as const),
                     ),
                     dispatch,
                     sessionRef,
                     moveLinkedParams: sessionRef.current.lockParamLinesEnabled,
                 })
-                    .catch(() => undefined)
+                    .then((createdTrackId) => {
+                        // 建轨 / 移动失败：helper 已把参与者还原，波纹跟随集也必须
+                        // 一起回到原位（预览期间已被平移，漏掉会停在半途）。
+                        if (createdTrackId === null) {
+                            applyRippleFollowerShift(dispatch, origin.rippleFollowers, 0);
+                        }
+                    })
+                    .catch(() => {
+                        applyRippleFollowerShift(dispatch, origin.rippleFollowers, 0);
+                    })
                     .finally(endKernelGestureInteraction);
                 return;
             }
@@ -1086,66 +1153,41 @@ export function useTimelineKernelSeekDrag({
             // 曲线位置的地方现读设置。随命令捎带一份快照，必然得到两个来源 —— 而这一维
             // 曾经因为「放在批次层、后端按每条 move 去读」而永远读不到，于是多选拖动时
             // 开关完全失效。
-            // 独立 App：把自动交叉淡化目标值与几何放进同一次后端事务。松手后的第一份
-            // 权威快照若没有新的 auto fade，前后两个 clip 的淡化会先退回旧值/手动值，
-            // 再被第二批写回改回来，表现为收尾瞬间的"突变"。插件模式仍走宿主自己的
-            // 写回通路（宿主侧不识别该附加参数）。
-            const appAtomicAutoFade = !isPluginMode();
-            const autoFadeUpdates = appAtomicAutoFade
-                ? computeAutoCrossfadeCommitUpdates(
-                      session,
-                      origin.editedXfadeClipIds,
-                      origin.initialCrossfadeSides,
-                      undefined,
-                      s.autoCrossfadeEnabled,
-                  )
-                : [];
-            const movePromise =
-                moves.length > 1
-                    ? dispatch(
-                          moveClipsRemote({
-                              moves,
-                              ...(autoFadeUpdates.length > 0 ? { autoFadeUpdates } : {}),
-                          }),
-                      ).unwrap()
-                    : dispatch(
-                          moveClipRemote({
-                              clipId: moves[0].clipId,
-                              startSec: moves[0].startSec,
-                              trackId: moves[0].trackId,
-                              ...(autoFadeUpdates.length > 0 ? { autoFadeUpdates } : {}),
-                          }),
-                      ).unwrap();
-            void (async () => {
-                try {
-                    await movePromise;
-                } finally {
-                    if (!appAtomicAutoFade) {
-                        // 自动交叉淡化：按移动后的新重叠关系写回自动 fade；开关关闭时
-                        // 只清理「已脱离重叠」的自动值（保证分离后手动 fade 能恢复显示）。
-                        const latest = sessionRef.current;
-                        if (s.autoCrossfadeEnabled) {
-                            await applyAutoCrossfade(latest, origin.editedXfadeClipIds, dispatch, {
-                                affectedSides: origin.initialCrossfadeSides,
-                            });
-                        } else {
-                            await applyDetachedAutoCrossfadeClears(
-                                latest,
-                                origin.editedXfadeClipIds,
-                                dispatch,
-                                origin.initialCrossfadeSides,
-                            );
-                        }
-                    }
-                }
-            })()
+            // 自动交叉淡化目标值随**同一次 move 提交**（不再有第二条 checkpoint:false
+            // 命令）。computeAutoCrossfadePatch 还会给出不在 moves 里的邻居（重叠变了但
+            // 没移动）：它们以「原位置」进 moves 列表，几何不变、auto 字段照样落盘。
+            const autoPatch = computeAutoCrossfadePatch(
+                session,
+                origin.editedXfadeClipIds,
+                origin.initialCrossfadeSides,
+                undefined,
+                s.autoCrossfadeEnabled ? "full" : "clear-only",
+            );
+            const movesWithAuto = moves.map((move) => ({
+                ...move,
+                ...(autoPatch.get(move.clipId) ?? {}),
+            }));
+            for (const [clipId, fields] of autoPatch) {
+                if (movesWithAuto.some((move) => move.clipId === clipId)) continue;
+                const clip = session.clips.find((item) => item.id === clipId);
+                if (!clip) continue;
+                movesWithAuto.push({
+                    clipId,
+                    startSec: clip.startSec,
+                    trackId: clip.trackId,
+                    ...fields,
+                });
+            }
+            const movePromise = dispatch(moveClipsRemote({ moves: movesWithAuto })).unwrap();
+            void movePromise
                 .catch(() => undefined)
-                // 交互锁在落库（含自动交叉淡化写回）完成后才释放——旧实现同一约定。
+                // 交互锁在落库（含自动交叉淡化）完成后才释放——旧实现同一约定。
                 .finally(endKernelGestureInteraction);
         },
         [
             dispatch,
             endKernelGestureInteraction,
+            restoreKernelParticipants,
             s.autoCrossfadeEnabled,
             sessionRef,
             setMultiSelectedClipIds,

@@ -1,4 +1,5 @@
 // 时间轴内核淡变 hover / 预览 / 提交与右键菜单。拆自 TimelinePanel。
+import { isMidiContentClip, resolveClipContentKind } from "../../../../utils/clipContentKind";
 import React from "react";
 import {
     isPluginMode,
@@ -25,14 +26,16 @@ import {
 import type { HostFadeMetadata } from "../../../../types/api";
 import {
     buildSnapOffsetInfoText,
+    formatDurationText,
     type TimeValueFormatContext,
     type TimeValueLabelLookup,
 } from "../timeValueText";
+import { resolveMidiPreviewIdentity } from "../../../../features/midiEditor/previewIdentity";
 import { effectiveFadeSec } from "../kernel/interaction/fadeTargets";
 import type { ClipHitRegion } from "../kernel/interaction/hitTest";
 import type { ClipHeaderControl } from "../kernel/interaction/clipHeaderControls";
+import { commitBulkAtGestureEnd } from "../../../../features/session/commitBulkAtGestureEnd";
 import {
-    setClipsStateBulkRemote,
     setClipFades,
     checkpointHistory,
     setClipAutoFades,
@@ -175,10 +178,13 @@ export function useTimelineKernelFade({
                 case "name": {
                     // 名称行只给名字，不给路径（见 `clipTooltipTitle`）。
                     const label = clipTooltipTitle(clip);
-                    const base =
-                        clip.midiNoteCount != null
-                            ? `${t("clip_type_midi_prefix")} ${label}`.trim()
-                            : label;
+                    const base = isMidiContentClip(clip)
+                        ? `${t(
+                              resolveClipContentKind(clip) === "midi_take"
+                                  ? "clip_type_midi_take_prefix"
+                                  : "clip_type_midi_prefix",
+                          )} ${label}`.trim()
+                        : label;
                     // 插件不渲染非线性拉伸 / take 包络。事先在浮标里说清楚，而不是让用户
                     // 点了分割/拖边再撞一个"operation refused"（独立 App 会物化它们，
                     // 因此只在插件模式下提示）。
@@ -208,6 +214,35 @@ export function useTimelineKernelFade({
                 case "rate-label":
                     text = t("clip_badge_rate_tip");
                     break;
+                /*
+                 * MIDI 身份 chip（M-16）：一句话说清"这条片段里有多少内容、多长、
+                 * 如果它是来源则用哪条规则"。
+                 *
+                 * 【为什么值得一个浮标】chip 的图形只回答"是 MIDI / 是来源"，回答不了
+                 * "里面有什么"。用户想确认"这条来源片段到底取了哪些音"时，此前只能
+                 * 打开编辑器或音高来源对话框 —— 一次悬停就够了。
+                 */
+                case "identity": {
+                    const identity = resolveMidiPreviewIdentity(clip);
+                    if (identity.kind === "midiPitchSource") {
+                        const mode = t(
+                            identity.options.flatten === "lowest"
+                                ? "midi_pitch_source_lowest"
+                                : "midi_pitch_source_highest",
+                        );
+                        text = tVars("clip_midi_chip_tooltip", {
+                            count: identity.noteCount,
+                            length: formatDurationText(clip.lengthSec, timeValueFormatCtx),
+                            mode,
+                        });
+                    } else if (identity.kind === "midiNotes") {
+                        text = tVars("clip_midi_chip_tooltip_plain", {
+                            count: identity.noteCount,
+                            length: formatDurationText(clip.lengthSec, timeValueFormatCtx),
+                        });
+                    }
+                    break;
+                }
                 case "gain-label":
                     text = canEditItemGain() ? t("clip_badge_gain_tip") : t("gain_host_controlled");
                     break;
@@ -253,9 +288,21 @@ export function useTimelineKernelFade({
              * 于是"我刚分割了一下"看起来像"插件坏了"。
              */
             if (text === null) {
-                switch (hostMediaState(clip)) {
+                switch (hostMediaState(clip, isPluginMode())) {
                     case "pending":
-                        text = t("ara_clip_syncing_host_audio");
+                        // 【原因码优先】"还在等"与"为什么在等"是两件事：没有被任何 ARA
+                        // 区域认领的 item 等的是**宿主下一次分配**，而通用文案只会让人以为
+                        // 插件在忙。`unclaimed` 是唯一能让用户知道"去宿主里编辑一下"的读数。
+                        text =
+                            hostMediaReason(clip) === "unclaimed"
+                                ? t("ara_clip_host_unclaimed")
+                                : t("ara_clip_syncing_host_audio");
+                        break;
+                    case "source_missing":
+                        // 独立 App 没有宿主可等：没有媒体源就是媒体源缺失。
+                        // 这条文案与 ARA 完全无关，绝不能在插件以外的场景借用
+                        // "等待宿主完成音频分配"。
+                        text = t("clip_media_source_missing");
                         break;
                     case "unavailable":
                         // 【为什么按原因分开】"等待 REAPER 提供音频"回答不了用户最需要
@@ -773,14 +820,10 @@ export function useTimelineKernelFade({
             // 淡变手势**不做** `applyAutoCrossfade` 收尾：手动 fade 拖拽的结果就是
             // 手动值 + 该侧自动清零（旧实现同样不在这里重算自动交叉淡化——重算会
             // 立刻把手动值覆盖回自动值，等于拖拽无效）。
-            const persist = dispatch(
-                setClipsStateBulkRemote({
-                    updates,
-                    previewGestureId: audition.gestureId ?? undefined,
-                }),
-            )
-                .unwrap()
-                .catch(() => undefined);
+            const persist = commitBulkAtGestureEnd(dispatch, {
+                updates,
+                previewGestureId: audition.gestureId ?? undefined,
+            }).catch(() => undefined);
             void audition.commit(persist).finally(endKernelGestureInteraction);
         },
         [audition, dispatch, endKernelGestureInteraction, sessionRef],

@@ -247,8 +247,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             // Some("import_native_audio_file") 与平台改写器处理）：载荷本身就是
             // 命名参数对象，原样透传。运行时不会经 buildTauriArgs，登记是为
             // 布线门禁的穷举契约服务 —— 调用点扫描现已覆盖 `?.invoke(` /
-            // 跨行 `.invoke(`，这三处（含 plugin_ready / undo_parameter_edit /
-            // redo_parameter_edit）此前全部漏扫。
+            // 跨行 `.invoke(`，这几处（含 plugin_ready）此前全部漏扫。
             return { ...((args[0] ?? {}) as Record<string, unknown>) };
         case "emit_ui_event":
             return { event: args[0], payload: args[1] };
@@ -347,13 +346,11 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 clipId: args[0],
                 startSec: args[1],
                 trackId: (args[2] ?? null) as unknown,
-                ...(args[3] !== undefined ? { autoFadeUpdates: args[3] } : {}),
             };
 
         case "move_clips":
             return {
                 moves: args[0],
-                ...(args[1] !== undefined ? { autoFadeUpdates: args[1] } : {}),
             };
 
         case "get_clip_linked_params":
@@ -364,8 +361,14 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
 
         case "analyze_clip_formants":
         case "get_clip_syllable_spans":
-        case "analyze_clip_syllables":
             return { clipId: args[0] };
+
+        // 批量音节分析：数组 = 一次 IPC 收下整批；字符串保留为单条兼容入口。
+        case "analyze_clip_syllables":
+            return Array.isArray(args[0]) ? { clipIds: args[0] } : { clipId: args[0] };
+
+        case "cancel_clip_syllable_analysis":
+            return {};
 
         case "get_param_block_view":
             return { rootTrackId: args[0] };
@@ -678,7 +681,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
 
         case "pick_project_save_path":
             return {
-                format: args[0],
+                ...(args[0] !== undefined ? { format: args[0] } : {}),
                 ...(args[1] !== undefined ? { defaultName: args[1] } : {}),
             };
 
@@ -937,6 +940,154 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[14] !== undefined ? { importMidiKeySignature: args[14] } : {}),
             };
 
+        case "import_midi_as_take":
+            return {
+                midiPath: args[0],
+                ...(args[1] !== undefined ? { trackIndices: args[1] } : {}),
+                ...(args[2] !== undefined ? { trackId: args[2] } : {}),
+                ...(args[3] !== undefined ? { startSec: args[3] } : {}),
+                ...(args[4] !== undefined ? { multiTrackMerge: args[4] } : {}),
+                ...(args[5] !== undefined ? { noteBpmMode: args[5] } : {}),
+                ...(args[6] !== undefined ? { specifiedBpm: args[6] } : {}),
+                ...(args[7] !== undefined ? { importMidiBpmAsProject: args[7] } : {}),
+                ...(args[8] != null ? { clipboardGuid: args[8] } : {}),
+                ...(args[9] !== undefined ? { closeLeadingGap: args[9] } : {}),
+                ...(args[10] !== undefined ? { midiPitchSource: args[10] } : {}),
+            };
+
+        case "import_midi_as_host_take":
+            return {
+                midiPath: args[0],
+                ...(args[1] !== undefined ? { trackIndices: args[1] } : {}),
+                ...(args[2] !== undefined ? { trackId: args[2] } : {}),
+                ...(args[3] !== undefined ? { startSec: args[3] } : {}),
+                ...(args[4] !== undefined ? { multiTrackMerge: args[4] } : {}),
+                ...(args[5] !== undefined ? { noteBpmMode: args[5] } : {}),
+                ...(args[6] !== undefined ? { specifiedBpm: args[6] } : {}),
+                ...(args[7] !== undefined ? { importMidiBpmAsProject: args[7] } : {}),
+                ...(args[8] != null ? { clipboardGuid: args[8] } : {}),
+                ...(args[9] !== undefined ? { closeLeadingGap: args[9] } : {}),
+                ...(args[10] !== undefined ? { midiPitchSource: args[10] } : {}),
+            };
+
+        case "read_midi_file_notes":
+            return {
+                path: args[0],
+                ...(args[1] !== undefined ? { fallbackBpm: args[1] } : {}),
+            };
+
+        case "read_midi_file_summary":
+            // 拖放伪影只需要摘要：参数与 `read_midi_file_notes` 同形（路径 + 回退速度）。
+            return {
+                path: args[0],
+                ...(args[1] != null ? { fallbackBpm: args[1] } : {}),
+            };
+
+        case "bake_midi_pitch_source":
+            // 整个请求体原样透传：后端收一个 serde 结构。
+            return { request: args[0] };
+
+        case "set_midi_pitch_source":
+            // 唯一请求形状：clipId / takeId / update / keepIndices / expectedContentHash。
+            // keepIndices 与 expectedContentHash 是**顶层字段**，不是 update 的私货 ——
+            // 后端只认这一种，避免两套形状各自返回 ok:true。
+            return {
+                clipId: args[0],
+                takeId: args[1] ?? null,
+                update: args[2],
+                ...(args[3] !== undefined ? { keepIndices: args[3] } : {}),
+                ...(args[4] !== undefined ? { expectedContentHash: args[4] } : {}),
+            };
+
+        case "attach_midi_pitch_source":
+            /*
+             * 取自 MIDI 片段：目标片段 + 源片段 + 目标 take + 规则。
+             *
+             * 【为什么规则是可选的】"换一条来源"不该重置用户调过的通道掩码与压平
+             * 方式；省略 = 沿用目标 take 现有的规则。
+             */
+            return {
+                clipId: args[0],
+                sourceClipId: args[1],
+                takeId: args[2] ?? null,
+                ...(args[3] != null ? { options: args[3] } : {}),
+            };
+
+        case "set_midi_preview":
+            return {
+                clipId: args[0],
+                takeId: args[1] ?? null,
+                enabled: args[2],
+                ...(args[3] !== undefined ? { gainDb: args[3] } : {}),
+                ...(args[4] !== undefined ? { timbre: args[4] } : {}),
+                ...(args[5] !== undefined ? { polyphony: args[5] } : {}),
+                ...(args[6] !== undefined ? { channels: args[6] } : {}),
+            };
+
+        case "get_midi_take":
+            return { clipId: args[0], takeId: args[1] ?? null };
+
+        case "edit_midi_take":
+            return { clipId: args[0], takeId: args[1] ?? null, patch: args[2] };
+
+        case "create_midi_clip":
+        case "create_midi_item":
+            // 整个请求体原样透传：`init`（第一笔内容）是一个可选的结构，逐字段
+            // 拆开只会让"新增一个字段"变成"两个文件各改一处、漏一处静默丢数据"。
+            return args[0] as BuildArgsResult;
+
+        case "replace_midi_take":
+            return {
+                clipId: args[0],
+                midiPath: args[1],
+                trackIndices: args[2],
+                ...(args[3] !== undefined ? { noteBpmMode: args[3] } : {}),
+                ...(args[4] !== undefined ? { specifiedBpm: args[4] } : {}),
+                ...(args[5] !== undefined ? { importMidiBpmAsProject: args[5] } : {}),
+                ...(args[6] != null ? { clipboardGuid: args[6] } : {}),
+                ...(args[7] !== undefined ? { closeLeadingGap: args[7] } : {}),
+                ...(args[8] !== undefined ? { multiTrackMerge: args[8] } : {}),
+            };
+
+        case "split_midi_clip_tracks":
+            return { clipId: args[0], trackIndices: args[1] ?? [] };
+
+        case "export_midi_take":
+            // 第三个参数 = "只导出这些下标"（省略 / null = 整条）。
+            return {
+                clipId: args[0],
+                outputPath: args[1],
+                ...(args[2] != null ? { noteIndices: args[2] } : {}),
+            };
+
+        case "copy_midi_take":
+            return { clipId: args[0], takeId: args[1] ?? null };
+
+        case "copy_midi_notes":
+            return {
+                clipId: args[0],
+                takeId: args[1] ?? null,
+                indices: args[2] ?? [],
+            };
+
+        case "paste_midi_notes":
+            return { fallbackBpm: args[0] ?? null };
+
+        case "open_host_midi_editor":
+            return { clipId: args[0] };
+
+        case "replace_midi_host_take":
+            return {
+                clipId: args[0],
+                midiPath: args[1],
+                trackIndices: args[2],
+                ...(args[3] != null ? { clipboardGuid: args[3] } : {}),
+                ...(args[4] !== undefined ? { noteBpmMode: args[4] } : {}),
+                ...(args[5] !== undefined ? { specifiedBpm: args[5] } : {}),
+                ...(args[6] !== undefined ? { importBpmAsProject: args[6] } : {}),
+                ...(args[7] !== undefined ? { closeLeadingGap: args[7] } : {}),
+            };
+
         case "set_timeline_tempo_map":
             return { tempoMap: args[0] };
 
@@ -975,8 +1126,13 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             // 可选 label（语言无关的操作 key）：批量导入等场景给出更准确的名字。
             return args[0] === undefined ? undefined : { label: args[0] };
 
-        case "set_history_position":
+        case "history_seek":
             return { position: args[0] };
+
+        case "history_step":
+            // 【只接受 ±1 的意图】命令本身不带"目标位置"：目标由后端按当前位置算，
+            // 于是"前端算错一步"这类错位不可能发生。
+            return { delta: args[0] };
 
         case "record_param_selection_step":
             // 「边缘拉伸」手势的选区快照：登记到当前那一步历史记录上
@@ -1214,17 +1370,11 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     // 播放从**引擎当前位置**起播：命令本身不再携带起播点（起播点是引擎事实，
     // 见 commands/playback.rs 的 resolve_play_start_sec），因此是无参命令。
     "play_original",
-    // 参数线撤销 / 重做（仅插件形态走 PluginHost 桥；后端在 editor/commands.rs
-    // 与 undo_timeline 同臂处理）。无参。
-    "redo_parameter_edit",
-    "redo_timeline",
     "run_vocoder_benchmark",
     "start_background_render",
     "stop_audio",
     "stop_recording",
     "synthesize",
-    "undo_parameter_edit",
-    "undo_timeline",
 ]);
 
 export async function invoke<T>(method: string, ...args: unknown[]): Promise<T> {

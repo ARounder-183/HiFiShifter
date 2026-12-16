@@ -4,6 +4,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import {
     setPitchSnapUnit,
     setPitchSnapToleranceCents,
+    setTimelineSnapSettings,
     persistUiSettings,
 } from "../../features/session/sessionSlice";
 import type { PitchSnapUnit } from "../../features/session/sessionTypes";
@@ -18,9 +19,9 @@ interface Props {
 
 export function PitchSnapSettingsDialog({ open, onOpenChange }: Props) {
     const dispatch = useAppDispatch();
-    const { pitchSnapUnit, pitchSnapToleranceCents } = useAppSelector(
-        (state: RootState) => state.session,
-    );
+    const session = useAppSelector((state: RootState) => state.session);
+    const { pitchSnapUnit, pitchSnapToleranceCents } = session;
+    const midiPitchSnapScope = session.timelineSnap.midiPitchSnapScope;
     const { tf } = useI18n();
 
     // 容差提交：输入后按 Enter / 点遮罩关闭也应生效（与
@@ -60,10 +61,34 @@ export function PitchSnapSettingsDialog({ open, onOpenChange }: Props) {
                         options={[
                             { value: "semitone", label: tf("quantize_semitone") },
                             { value: "scale", label: tf("quantize_scale") },
+                            { value: "midi_note", label: tf("quantize_midi_note") },
                         ]}
                     />
                 </AppField>
 
+                {pitchSnapUnit === "midi_note" ? (
+                    <AppField label={tf("midi_pitch_snap_scope")}>
+                        <AppSelect
+                            value={midiPitchSnapScope}
+                            onValueChange={(value) => {
+                                dispatch(
+                                    setTimelineSnapSettings({
+                                        midiPitchSnapScope: value as "clip" | "root" | "reference",
+                                    }),
+                                );
+                                void dispatch(persistUiSettings());
+                            }}
+                            options={[
+                                { value: "clip", label: tf("midi_pitch_snap_scope_clip") },
+                                { value: "root", label: tf("midi_pitch_snap_scope_root") },
+                                {
+                                    value: "reference",
+                                    label: tf("midi_pitch_snap_scope_reference"),
+                                },
+                            ]}
+                        />
+                    </AppField>
+                ) : null}
                 <AppField label={tf("pitch_snap_tolerance")}>
                     <AppNumberField
                         value={pitchSnapToleranceCents}

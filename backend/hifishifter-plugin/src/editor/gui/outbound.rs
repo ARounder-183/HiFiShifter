@@ -54,6 +54,15 @@ impl OutboundKind {
             Self::Bulk => "bulk",
         }
     }
+
+    /// 出站字节直方图的下标（`EditorClient::outbound_by_kind`）。
+    pub(crate) fn slot(self) -> usize {
+        match self {
+            Self::Reply => 0,
+            Self::State => 1,
+            Self::Bulk => 2,
+        }
+    }
 }
 
 /// 给一条出站消息分类。
@@ -166,6 +175,17 @@ mod tests {
     }
 
     /// 分类判据本身。
+    /// 三类消息必须各有独立的字节槽 —— 混槽会让"哪一类在占带宽"重新变回猜。
+    #[test]
+    fn every_outbound_kind_has_a_distinct_byte_slot() {
+        let slots = [
+            OutboundKind::Reply.slot(),
+            OutboundKind::State.slot(),
+            OutboundKind::Bulk.slot(),
+        ];
+        assert_eq!(slots, [0, 1, 2]);
+    }
+
     #[test]
     fn the_kind_follows_the_payload_shape() {
         assert_eq!(classify(&json!({"id":1,"ok":true})), OutboundKind::Reply);

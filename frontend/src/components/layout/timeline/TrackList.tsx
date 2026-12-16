@@ -7,6 +7,8 @@ import {
     canEditTrackVolume,
 } from "../../../services/hostCapabilities";
 import { registerDragAbort } from "../../../utils/gestureFocusGuard";
+import { ownsFocus, wheelPolicyAllows } from "../../../utils/wheelPolicy";
+import { beginMiddlePan } from "../shared/middlePan";
 import { formatEditNumber } from "./math";
 import { measureTextWidth } from "./runtime/timelineCanvasStyle";
 import { Flex, Box, IconButton } from "@radix-ui/themes";
@@ -228,11 +230,6 @@ const TrackListInner: React.FC<TrackListProps> = ({
     if (wheelZoomAccumulatorRef.current === null) {
         wheelZoomAccumulatorRef.current = createWheelZoomAccumulator();
     }
-    const panRef = useRef<{
-        pointerId: number | null;
-        startY: number;
-        scrollTop: number;
-    } | null>(null);
     const dragRef = useRef<{
         pointerId: number;
         trackId: string;
@@ -563,6 +560,9 @@ const TrackListInner: React.FC<TrackListProps> = ({
         const input = editingGainInputRef.current;
         if (!input || !editingGainTrackId) return;
         const onWheel = (e: WheelEvent) => {
+            // 【归属判据】编辑态输入框是 autoFocus 的（拥有焦点）⇒ 允许；
+            // 万一焦点被别处拿走，滚轮就应当回到列表的滚动/缩放。
+            if (!wheelPolicyAllows(input, "auto")) return;
             e.preventDefault();
             e.stopPropagation();
             const fine = isModifierActive(paramFineAdjustKb, e);
@@ -652,69 +652,27 @@ const TrackListInner: React.FC<TrackListProps> = ({
     }
 
     function startPanPointerLocal(e: React.PointerEvent) {
-        // Intercept middle-button mouse to prevent browser native autoscroll
-        if (e.pointerType === "mouse" && e.button === 1) {
-            e.preventDefault();
-            e.stopPropagation();
-        }
-        if (e.pointerType !== "mouse") return;
-        if (e.button !== 1) return;
-        if (isEditableTarget(e.target)) return;
         const el = listRef.current;
         if (!el) return;
-
-        panRef.current = {
-            pointerId: e.pointerId,
-            startY: e.clientY,
-            scrollTop: el.scrollTop,
-        };
-
-        const prevCursor = document.body.style.cursor;
-        const prevSelect = document.body.style.userSelect;
-        document.body.style.cursor = "grabbing";
-        document.body.style.userSelect = "none";
-
-        try {
-            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-        } catch {
-            // Pointer capture can fail in some WebView/edge cases; panning still works.
-        }
-
-        function onMove(ev: PointerEvent) {
-            const pan = panRef.current;
-            const cur = listRef.current;
-            if (!pan || !cur) return;
-            if (pan.pointerId != null && ev.pointerId !== pan.pointerId) return;
-            cur.scrollTop = pan.scrollTop - (ev.clientY - pan.startY);
-            onScrollTopChange?.(cur.scrollTop);
-        }
-
-        function finish() {
-            const pan = panRef.current;
-            if (!pan) return;
-            panRef.current = null;
-            unregisterAbort(); // 收尾第一步注销失焦守卫（幂等防双触发）
-            document.body.style.cursor = prevCursor;
-            document.body.style.userSelect = prevSelect;
-            window.removeEventListener("pointermove", onMove);
-            window.removeEventListener("pointerup", end);
-            window.removeEventListener("pointercancel", end);
-        }
-
-        function end(ev: PointerEvent) {
-            const pan = panRef.current;
-            if (!pan) return;
-            if (pan.pointerId != null && ev.pointerId !== pan.pointerId) return;
-            finish();
-        }
-
-        // 失焦取消：切屏期间 pointerup/pointercancel 不送达本窗口，blur 时
-        // 走与 end 相同的收尾 —— 关键：复位 body 的 grabbing 光标与 userSelect。
-        const unregisterAbort = registerDragAbort(finish);
-
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", end);
-        window.addEventListener("pointercancel", end);
+        beginMiddlePan({
+            event: e.nativeEvent,
+            root: el,
+            regions: [
+                {
+                    axis: "none",
+                    matches: (target) => target.closest("[data-hs-scrollbar]") != null,
+                    onPan: () => undefined,
+                },
+                {
+                    axis: "y",
+                    matches: () => true,
+                    onPan: ({ dy }) => {
+                        el.scrollTop -= dy;
+                        onScrollTopChange?.(el.scrollTop);
+                    },
+                },
+            ],
+        });
     }
 
     useEffect(() => {
@@ -726,7 +684,10 @@ const TrackListInner: React.FC<TrackListProps> = ({
             const volumeKnobEl = (e.target as HTMLElement | null)?.closest(
                 "[data-track-volume-knob]",
             ) as HTMLElement | null;
-            if (volumeKnobEl && canEditTrackVolume()) {
+            // 【旋钮的滚轮也要过归属判据】列表自己就是那个可滚动容器：未聚焦时
+            // 滚轮应当滚列表（走下面的滚动/缩放分支），只有点过它（beginVolumeKnobDrag
+            // 里 focus）之后才轮到音量步进。
+            if (volumeKnobEl && canEditTrackVolume() && ownsFocus(volumeKnobEl)) {
                 const trackId = volumeKnobEl.dataset.trackId;
                 if (trackId) {
                     const currentVolume = currentTrackVolumeById[trackId];
@@ -886,6 +847,9 @@ const TrackListInner: React.FC<TrackListProps> = ({
         if (shouldSuppressHoverSideEffects(e.nativeEvent)) return;
         e.preventDefault();
         e.stopPropagation();
+        // 【preventDefault 挡掉了「按下即聚焦」】而滚轮门控（ownsFocus）需要焦点：
+        // 不显式 focus，点完旋钮再滚轮仍然只会滚列表，音量步进永远进不来。
+        e.currentTarget.focus({ preventScroll: true });
         clearPendingVolumeCommit(trackId);
 
         const knobEl = e.currentTarget;
@@ -1342,7 +1306,6 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                         const el = e.currentTarget as HTMLDivElement;
                                         el.setPointerCapture(e.pointerId);
 
-                                        const prevCursor = document.body.style.cursor;
                                         const prevSelect = document.body.style.userSelect;
 
                                         let lastClientX = e.clientX;
@@ -1366,7 +1329,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
 
                                         function onMove(ev: PointerEvent) {
                                             const drag = dragRef.current;
-                                            if (!drag || drag.pointerId !== e.pointerId) return;
+                                            if (!drag || drag.pointerId !== ev.pointerId) return;
 
                                             lastClientX = ev.clientX;
                                             lastClientY = ev.clientY;
@@ -1378,7 +1341,10 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                     return;
                                                 }
                                                 drag.hasMoved = true;
-                                                document.body.style.cursor = "grabbing";
+                                                document.body.setAttribute(
+                                                    "data-hs-track-drag",
+                                                    "1",
+                                                );
                                                 document.body.style.userSelect = "none";
                                             }
 
@@ -1387,7 +1353,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
 
                                         function applyDragUi(ev: PointerEvent) {
                                             const drag = dragRef.current;
-                                            if (!drag || drag.pointerId !== e.pointerId) return;
+                                            if (!drag || drag.pointerId !== ev.pointerId) return;
                                             // 复制拖动修饰键按住时：预览与放置都按
                                             // “源轨道不剔除”的复制索引计算。
                                             const copyMode = Boolean(
@@ -1445,7 +1411,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                             });
                                         }
 
-                                        function finish() {
+                                        function finish(ev?: PointerEvent) {
                                             // 无条件收尾：组件卸载时 unmount effect 会把
                                             // dragRef 置空，若仍以"drag 存在"为收尾前提，
                                             // window 监听与 body 光标将永久残留。因此先做
@@ -1462,7 +1428,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                             }
                                             queuedMoveEvent = null;
 
-                                            document.body.style.cursor = prevCursor;
+                                            document.body.removeAttribute("data-hs-track-drag");
                                             document.body.style.userSelect = prevSelect;
 
                                             if (!drag) {
@@ -1476,13 +1442,16 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                 return;
                                             }
 
-                                            // 与预览一致：按复制/移动语义计算放置位置
-                                            // （blur 收尾用最后一次已知指针位置；修饰键
-                                            // 以按下瞬间的状态为准 —— 失焦时没有可信的实时按键）。
+                                            // 与预览一致：按复制/移动语义计算放置位置。
+                                            //
+                                            // 【修饰键取**松手时**的状态】预览（`applyDragUi`）
+                                            // 逐帧读 pointermove 的修饰键；提交若只看 pointerdown
+                                            // 的按键，就会"预览显示复制、松手却移动"（或反之）。
+                                            // 失焦收尾没有可信的实时按键，此时才回落到按下时的状态。
                                             const copyActive = Boolean(
                                                 !isPluginMode() &&
                                                 copyDragKb &&
-                                                isModifierActive(copyDragKb, e),
+                                                isModifierActive(copyDragKb, ev ?? e),
                                             );
                                             const spec = computeDropSpec(
                                                 drag.trackId,
@@ -1524,10 +1493,13 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                 finish();
                                                 return;
                                             }
-                                            if (drag.pointerId !== e.pointerId) return;
+                                            // 用**本轮事件**的 pointerId 判定：用按下事件的
+                                            // `e.pointerId` 会放行第二根手指的 pointerup，让一次
+                                            // 无关抬指提前结束拖动（坐标还取自那根手指）。
+                                            if (drag.pointerId !== ev.pointerId) return;
                                             lastClientX = ev.clientX;
                                             lastClientY = ev.clientY;
-                                            finish();
+                                            finish(ev);
                                         }
 
                                         // 失焦取消：切屏期间 pointerup/pointercancel 不送达
@@ -1749,6 +1721,9 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                             <AppSelect
                                                                 // 轨道头内的紧凑控件
                                                                 density="compact"
+                                                                // 轨道列表自己需要滚轮滚动：滚轮落在算法下拉上时
+                                                                // 不得偷偷改算法，而应让事件冒泡去滚列表。
+                                                                wheelSelection="never"
                                                                 value={resolvePitchAlgoSelectValue(
                                                                     track.pitchAnalysisAlgo,
                                                                     algoOptions,

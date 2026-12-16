@@ -22,6 +22,7 @@ vi.mock("../../services/api/settings", () => ({ settingsApi: api }));
 import dockReducer, { hydrateDock } from "./dockSlice";
 import { PLUGIN_DEFAULT_TRACK_HEADER_PX } from "./dockSchema";
 import { loadDockSettings, persistDockSettings } from "./dockThunks";
+import { DOCK_LAYOUT_SCHEMA } from "./dockTypes";
 
 function buildStore() {
     return configureStore({
@@ -50,7 +51,7 @@ test("standalone reads and writes the shared dock field", async () => {
     api.getUiSettings.mockResolvedValue({ dock: { layout: { schema: 2 }, startupLayout: "last" } });
 
     await store.dispatch(loadDockSettings());
-    expect(store.getState().dock.layout.schema).toBe(2);
+    expect(store.getState().dock.layout.schema).toBe(DOCK_LAYOUT_SCHEMA);
 
     await store.dispatch(persistDockSettings());
     const patch = api.saveUiSettings.mock.calls[0][0];
@@ -125,7 +126,8 @@ test("a plugin with no stored layout gets the plugin default layout", async () =
     const root = layout.roots.main;
     expect(root.t).toBe("tabset");
     if (root.t !== "tabset") throw new Error("unreachable");
-    expect(root.tabs).toEqual(["timeline", "paramEditor"]);
+    // MIDI 编辑器在出厂标签组里（否则用户第一次打开插件根本看不到它）。
+    expect(root.tabs).toEqual(["timeline", "paramEditor", "midiEditor"]);
     expect(root.active, "插件默认停在参数编辑器上").toBe("paramEditor");
 });
 

@@ -40,6 +40,13 @@ pub(super) struct BindingReport {
 pub(super) const BINDING_NO_UNIQUE_ITEM: &str = "no assigned ARA region matched a unique host item";
 pub(super) const BINDING_GEOMETRY_INCOMPATIBLE: &str =
     "direct take geometry incompatible with assigned ARA playback window";
+/// 绑定正在"等宿主"：连续几轮既验证不过、也解不出来，已进入有界退避。
+///
+/// 【为什么要单独一句措辞】它与上面两条的区别是**下一步在谁手里**：那两条是"宿主
+/// 工程的结构决定它绑不上"（用户得动一下工程），这一条是"我们主动停手，等宿主把
+/// 事实补齐"。混成同一句会让用户以为插件坏了，而其实只是还在等一次枚举。
+pub(super) const BINDING_AWAITING_HOST_AUDIO: &str =
+    "waiting for the host to expose the item behind this ARA region";
 
 /// 一次 region → 宿主 item 的几何求解为什么失败。
 ///
@@ -239,13 +246,141 @@ pub(super) fn unique_geometry_for_region(
     best.map(|(candidate, _, _)| candidate.clone())
 }
 
+/// 渲染缓存键：这五个分量全都变才允许"跳过重算"。
+///
+/// 【为什么第四个分量是 **本实例** 的 assignment 版本，而不是文档作用域版本】
+/// ARA2 的实例数由宿主决定，且与 playback region 数成正比（REAPER 一个 region 一个
+/// 实例，单轨 52 个 item ⇒ 53 个实例）。而"某个实例的分配变了"是**实例级**事实：
+/// 用文档级计数器当分量，任何一个实例的分配抖动都会让其余 51 个实例的缓存键一起
+/// 失配 —— 它们随即各自重跑一整次神经合成，而输入一个字节都没变。现场表现为
+/// "空闲工程以 4–30 Hz 持续重渲染、日志 116 行/秒"。
+///
+/// 现在它读 [`crate::render::extension::ExtensionOwner::assignment_revision`]：只有
+/// 本实例自己的观察器会推进它。文档级变化仍然存在（`scope_revision`），但它只服务
+/// 工作区/几何/清单这些**并集语义**的读者。
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct PreparedVersion {
     pub(super) model: u64,
     pub(super) edit: u64,
     pub(super) epoch: u64,
-    pub(super) scope: u64,
+    /// 本实例 assignment 的版本（实例级，见上方说明）。
+    pub(super) assignment: u64,
     pub(super) keys: Vec<u64>,
+}
+
+impl PreparedVersion {
+    /// 这一轮与上一轮相比，**是哪一个分量**让版本变了。
+    ///
+    /// 【为什么值得一个函数】"又渲染了一轮"回答不了"为什么"：五个分量里 `epoch` 变化
+    /// 是宿主改了渲染事实（正常），`assignment` 变化是分配抖动（可等），而 `model`/`edit`
+    /// 在没有用户操作时反复变化就是自激。把这一个词写进日志，下一次同类报障不必再从
+    /// 8 MiB 里反推（现场只有 `dirty_reason` 一个原子读数）。
+    pub(crate) fn deciding_component<'a>(
+        previous: &'a PreparedVersion,
+        current: &'a PreparedVersion,
+    ) -> &'static str {
+        if previous.model != current.model {
+            "model"
+        } else if previous.edit != current.edit {
+            "edit"
+        } else if previous.epoch != current.epoch {
+            "epoch"
+        } else if previous.assignment != current.assignment {
+            "assignment"
+        } else if previous.keys != current.keys {
+            "keys"
+        } else {
+            "unchanged"
+        }
+    }
+}
+
+/// 同一份 `PreparedVersion` 的重复渲染闸（I8：自激必须可判、可停）。
+///
+/// 【为什么必须有它】现场那条闭环里，每一轮渲染的输入都"确实变了"（曲线长度 / 内容
+/// 在抖），所以任何基于"输入没变"的闸都不会响。能识别它的只有"同样的版本号反复出现"
+/// 这一条：版本号是五个计数器 + 一份 region key 表的元组，只有真的变了才会变；若它在
+/// **没有用户操作**时反复变化，那就是自激，而不是内容更新。
+///
+/// 【为什么窗口而不是纯计数】真实的连续编辑（拖滑块的每一帧）也会产出连续不同的版本，
+/// 那必须全部放行 —— 它们的版本号**各不相同**，本闸对它们恒为 `Proceed`。只有"同一个
+/// 版本号在短窗口内被反复渲染"才计次，而那在物理上只可能来自自激（同一个输入不可能
+/// 产生两次不同的产物，重算的产物逐字节相同）。
+///
+/// 【触发后做什么】压住后续重排（`prepare_job` 直接返回成功，脏位被清），直到
+/// `model / edit / epoch / assignment / keys` 中**任意一项真的变化** —— 那正是用户
+/// 做了点什么、或宿主补发了输入的时刻。
+pub(crate) struct RepeatRenderGate {
+    window: std::time::Duration,
+    limit: u32,
+    last: Option<PreparedVersion>,
+    first_seen: std::time::Instant,
+    count: u32,
+}
+
+/// 一次 `observe` 的结论。
+pub(crate) enum RepeatVerdict {
+    /// 放行（版本变了，或还在窗口内的前几次）。
+    Proceed,
+    /// 压住：同一版本已在窗口内渲染了 `count` 次。
+    Suppress {
+        count: u32,
+        elapsed: std::time::Duration,
+    },
+}
+
+/// 判定窗口：8 秒内同一版本被渲染超过 4 次即判自激。
+///
+/// 【为什么是这两个数】正常情况下一份版本只渲染一次；即使"发布失败 → 重排 → 再发布"
+/// 也只会有两三次。而现场是 4.5 次/秒 —— 8 秒内会到 36 次，远超阈值。取 8 秒是为了
+/// 让"用户按住方向键微调"这种高频真实编辑（版本每帧都变，计数恒为 1）完全不受影响。
+pub(crate) const REPEAT_RENDER_WINDOW: std::time::Duration = std::time::Duration::from_secs(8);
+/// 同一版本在窗口内允许渲染的次数。
+pub(crate) const REPEAT_RENDER_LIMIT: u32 = 4;
+
+impl Default for RepeatRenderGate {
+    fn default() -> Self {
+        Self {
+            window: REPEAT_RENDER_WINDOW,
+            limit: REPEAT_RENDER_LIMIT,
+            last: None,
+            first_seen: std::time::Instant::now(),
+            count: 0,
+        }
+    }
+}
+
+impl RepeatRenderGate {
+    pub(crate) fn observe(
+        &mut self,
+        version: &PreparedVersion,
+        now: std::time::Instant,
+    ) -> RepeatVerdict {
+        let same = self.last.as_ref() == Some(version);
+        if !same {
+            self.last = Some(version.clone());
+            self.first_seen = now;
+            self.count = 1;
+            return RepeatVerdict::Proceed;
+        }
+        let elapsed = now.saturating_duration_since(self.first_seen);
+        if elapsed > self.window {
+            // 窗口过期：这是"隔了很久又渲染了同一版本"，属于正常重放（用户重新播放 /
+            // 宿主重新取音频），重新计次。
+            self.first_seen = now;
+            self.count = 1;
+            return RepeatVerdict::Proceed;
+        }
+        self.count = self.count.saturating_add(1);
+        if self.count > self.limit {
+            RepeatVerdict::Suppress {
+                count: self.count,
+                elapsed,
+            }
+        } else {
+            RepeatVerdict::Proceed
+        }
+    }
 }
 
 /// 宿主音频是否已经到达本实例 —— **语言无关**的分类，文案由前端 catalog 本地化。
@@ -289,6 +424,14 @@ pub(crate) enum HostAudioState {
     /// 没有等待中的 item（含空工程）—— 无可抱怨。
     #[default]
     Ready,
+    /// 本代次的实例还在陆续创建：宿主正在把这条轨的 region 交给我们。
+    ///
+    /// 【为什么要与 `AwaitingRegions` / `AwaitingBinding` 分开】加载窗口里界面该写的是
+    /// "正在接入 k/n"，而不是一句无限期的"等待宿主音频"。三者的事实各不相同：这一态是
+    /// **宿主还在建实例**（REAPER 按 playback region 建，参考工程 52 个），
+    /// `AwaitingRegions` 是实例到齐了但一条 region 都没给，`AwaitingBinding` 是 region
+    /// 到了而我们还没解出绑定。混成一句会让 3.6 秒的正常加载与一次真故障同形。
+    Connecting,
     /// 清单里有 item，但本实例一个 region 都没拿到：宿主尚未分配。
     AwaitingRegions,
     /// 同上，且本 FX 所在轨道是 folder 父轨：组内子轨的音频不会交给这个实例。
@@ -305,6 +448,17 @@ pub(crate) enum HostAudioState {
     /// （见 [`BindingReport`]）。用户界面上没有任何对应物：时间线是空的，没有任何说明。
     /// 把它接进状态链之后，日志可以安静，用户拿到的是**一句可读的说明**。
     UnmatchedRegions,
+    /// 宿主**分配了** region，但这一轮还没有任何一条解出绑定 —— 我们这边还没算完。
+    ///
+    /// 【为什么必须与 `UnmatchedRegions` 分开】两者的界面症状相同（片段没有内容），
+    /// 处置却相反：这一态是**暂缓**（下一次几何求解会补上），那一态是**对不上**
+    /// （求解跑过、覆盖了当前全部分配，一条也没成）。把暂缓说成对不上，用户会去改
+    /// 一件无关的事；把对不上说成暂缓，用户会无限期等一个不会来的结果。
+    ///
+    /// 【为什么它此前不存在】旧分类只有"拿到了但一条都没绑上 ⇒ 对不上"这一支，
+    /// 而"还没求解"与"求解失败"在读数里都是 `(0, 0)`（见 `host_geometry_readout`
+    /// 的 `unwrap_or((0, 0))`）—— 于是加载窗口里的**正常中间态**被说成了故障。
+    AwaitingBinding,
     /// region 已分配，但宿主还没开启样本访问。
     AwaitingSamplesAccess,
     /// 宿主开启了访问，但样本读取失败（真故障，终态）。
@@ -348,9 +502,11 @@ impl HostAudioState {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             HostAudioState::Ready => "ready",
+            HostAudioState::Connecting => "connecting",
             HostAudioState::AwaitingRegions => "awaiting_regions",
             HostAudioState::FolderParentWithoutRegions => "folder_parent_without_regions",
             HostAudioState::UnmatchedRegions => "unmatched_regions",
+            HostAudioState::AwaitingBinding => "awaiting_binding",
             HostAudioState::AwaitingSamplesAccess => "awaiting_samples_access",
             HostAudioState::SourceReadFailed => "source_read_failed",
             HostAudioState::RegionRejected => "region_rejected",
@@ -368,7 +524,39 @@ pub(crate) enum RestoreIdentityVerdict {
     /// 真失败（存档损坏、修订号耗尽）：报 `failed`。
     Fatal,
 }
-/// 最近一次清单刷新得出的宿主音频读数。
+/// 一次状态轮询（≤20 ms）读到的那一组宿主事实。
+///
+/// 【为什么是一个结构而不是六个位置参数】分类的判据在这几轮里反复增删，位置参数每加
+/// 一个都会让**全部**调用点（含十五条单测）按顺序静默错位。命名结构让"这一支用的是
+/// 哪个事实"在调用点可读，也让分类保持纯函数。
+///
+/// 【为什么用 `Option` 而不是"从缓存里 unwrap 出来的数"】`None` 与 `0` 在这件事上
+/// 含义相反：`0` 是"宿主确实一条都没给"，`None` 是"这一轮读不出来"。把后者压成前者，
+/// 就是把一次读取失败说成一次真实结论 —— 而界面上那句"对不上"正是这么来的。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HostAudioFacts {
+    /// 本文档已知的 ARA playback region 数（`DocumentSession::regions`）。
+    ///
+    /// 这是"宿主**真的**分配了几条"，与几何求解无关 —— 求解缓存缺席时它照样成立。
+    pub assigned: usize,
+    /// 其中已解出唯一宿主 item 的条数（`DocumentSession::region_items`）。
+    pub bound: usize,
+    /// 已发布清单里的 item 数。
+    pub items: usize,
+    /// 其中 MIDI item 数（ARA 2.0 没有 MIDI，它们永远不会被认领）。
+    pub midi_items: usize,
+    /// 清单里被某条 region 认领的 item 数。
+    pub claimed: usize,
+    /// 本代次已创建的实例数（`renderer_owners().len()`）。
+    pub instances: usize,
+    /// 最近一次**成功**几何求解的读数 `(分配的 region 数, 解出绑定的条数)`。
+    /// `None` = 这一代还没有成功求解过。
+    pub solve: Option<(usize, usize)>,
+    /// 本实例所在轨道的 `I_FOLDERDEPTH`；`None` = 这一轮读不出来。
+    pub folder_depth: Option<i32>,
+}
+
+/// 最近一次状态轮询得出的宿主音频读数。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HostAudioStatus {
     pub state: HostAudioState,
@@ -376,43 +564,132 @@ pub(crate) struct HostAudioStatus {
     pub waiting_items: usize,
 }
 
+/// 读数 + 它由哪些事实算出 + 什么时候写下的。
+///
+/// 【为什么把 `at` 与 `facts` 一起带着】"读数停摆"与"读数说在等"在界面上完全同形：
+/// 前者是插件没在跑，后者是宿主还没给。没有写入时刻，`host_audio` 永远无法自证新鲜；
+/// 没有 facts，排查时又只能回去读源码猜"为什么是这个态"。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HostAudioReading {
+    pub status: HostAudioStatus,
+    pub facts: HostAudioFacts,
+    pub at: std::time::Instant,
+}
+
+impl Default for HostAudioReading {
+    fn default() -> Self {
+        Self {
+            status: HostAudioStatus::default(),
+            facts: HostAudioFacts::default(),
+            at: std::time::Instant::now(),
+        }
+    }
+}
+
+impl HostAudioReading {
+    /// 距写下过去了多久（毫秒）。界面用它把"读数停摆"显示出来。
+    pub(crate) fn age_ms(&self) -> u64 {
+        u64::try_from(self.at.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
 /// 纯函数：由宿主侧事实判定状态。可独立单测，不需要 REAPER。
 ///
-/// 判据只用可核实的事实：本 FX 轨是不是 folder 父轨、清单里有多少 item 认领到了
-/// region、以及宿主**分配**了多少 region、其中多少条没绑上。不推断、不猜 ——
-/// 读不出 folder 结构时调用方传 `false`，读不出绑定读数时两个 region 计数传 `0`，
-/// 此时只会退化成"等待中"，不会给出一个可能指错方向的提示。
+/// 判据只用可核实的事实，且每一支都能指出"下一步该谁动"：
 ///
-/// 【为什么 region 计数与 `claimed_items` 都要】`claimed_items` 来自**清单侧**（item
-/// 被谁认领），region 计数来自**绑定侧**（求解结果）。"分配了但一条都没绑上"这个事实
-/// 只有绑定侧有，而它正是 folder 父轨上片段凭空消失的成因。
-pub(crate) fn classify_host_audio(
-    fx_is_folder_parent: bool,
-    item_count: usize,
-    claimed_items: usize,
-    regions_assigned: usize,
-    regions_unmatched: usize,
-) -> HostAudioStatus {
-    let waiting_items = item_count.saturating_sub(claimed_items);
-    let state = if regions_assigned > 0 && regions_unmatched > 0 && claimed_items == 0 {
-        // 拿到了 region，但一条都没绑上 —— 比"还没拿到"更具体，优先报它。
-        HostAudioState::UnmatchedRegions
-    } else if claimed_items > 0 || item_count == 0 {
-        // 有认领 = 正常；一个 item 都没有 = 没有"等待"可言（空工程不该报障）。
-        HostAudioState::Ready
-    } else if fx_is_folder_parent {
-        HostAudioState::FolderParentWithoutRegions
-    } else {
-        HostAudioState::AwaitingRegions
-    };
-    HostAudioStatus {
+/// | 事实 | 结论 | 下一步 |
+/// |---|---|---|
+/// | `assigned > 0 && bound > 0` | `Ready`（仍可能有若干条在等） | 无 |
+/// | `assigned > 0 && bound == 0` 且求解覆盖当前分配、结果为 0 | `UnmatchedRegions` | 改用法 |
+/// | `assigned > 0 && bound == 0` 且实例还在陆续到 | `Connecting` | 等 |
+/// | `assigned > 0 && bound == 0` 其余 | `AwaitingBinding` | 等（我们自己还没算完） |
+/// | `assigned == 0` 且 folder 父轨 | `FolderParentWithoutRegions` | 改用法 |
+/// | `assigned == 0` 其余 | `AwaitingRegions` | 等 |
+///
+/// 【为什么 region 计数与 `claimed` 都要】`claimed` 来自**清单侧**（item 被谁认领），
+/// region 计数来自**绑定侧**（求解结果）。"分配了但一条都没绑上"这个事实只有绑定侧有，
+/// 而它正是 folder 父轨上片段凭空消失的成因。
+pub(crate) fn classify_host_audio(facts: &HostAudioFacts) -> HostAudioStatus {
+    /*
+     * 【MIDI item 不是"等待音频的 item"】ARA 2.0 没有 MIDI：MIDI item 永远不会被
+     * 分配 region，把它算进 `item_count - claimed_items` 就等于让**一个 MIDI item
+     * 把整份文档锁死在 `AwaitingRegions`**：
+     *
+     *   MIDI item 未认领 → claimed=0 → AwaitingRegions → 文档不发布
+     *   → 宿主不会给音频 item 分配 region → claimed 永远是 0（自锁）
+     *
+     * 现场（2026-12-01 01:40）就是这个形状：`1 track, 1 item, 0 claimed` 之后
+     * 10 秒红字；同一工程里 7 条 MIDI + 1 条音频时，`8 item(s), 1 claimed` 仍然
+     * 报"7 条还在等"。
+     *
+     * 因此等待量只在**音频 item** 上计算；MIDI-only 工程直接 Ready（它的静音是
+     * 预期结果，见 `RenderOutcome::Silence`）。
+     */
+    let audio_items = facts.items.saturating_sub(facts.midi_items);
+    let waiting_items = audio_items.saturating_sub(facts.claimed);
+    /*
+     * 【没有宿主 item 清单时，这一套判据没有可核实的事实】ARA-only 宿主
+     * （Studio One / Cubase / Logic …）不提供原生 item 清单，于是 `items == 0`；
+     * 而 region 数照样大于 0。若让判据继续往下走，"有 region、没有清单"会被读成
+     * "有 region、没绑上"，于是每一个 ARA-only 工程都挂着一条假的故障横幅。
+     *
+     * 那种宿主上的"还在等"由 ARA 侧的在途计数给出（见 `decorate_host_audio` 的
+     * `media_in_flight_items` 上调），这里的分类只管**有清单可对**的宿主。
+     */
+    if facts.items == 0 {
+        return HostAudioStatus {
+            state: HostAudioState::Ready,
+            waiting_items: 0,
+        };
+    }
+    let waiting = |state: HostAudioState| HostAudioStatus {
         state,
+        // 【为什么 Ready 归零】Ready 的意思是"没有需要用户处置的等待"；把它也带上
+        // 一个非零的 waiting，前端每一条 Ready 载荷都会带一句"还有 N 条在等"。
         waiting_items: if state == HostAudioState::Ready {
             0
         } else {
             waiting_items
         },
+    };
+    if facts.assigned > 0 {
+        if facts.bound > 0 {
+            /*
+             * 有绑定 = 通路正常。
+             *
+             * 【为什么不是"必须全部绑上"】宿主可能有一些 item 永远不会拿到 region
+             * （不在 ARA 轨上、被禁用、离线……）。要求"全部认领"会把这类工程永久钉在
+             * `AwaitingRegions`，10 秒后又是一条红字 —— 那正是这一轮要消灭的症状。
+             * 还没绑上的条数由 `waiting_items` 如实给出。
+             */
+            return waiting(HostAudioState::Ready);
+        }
+        // 拿到了 region，但一条都没绑上。三种成因，处置相反 —— 必须分开。
+        if facts
+            .solve
+            .is_some_and(|(solved, bound)| bound == 0 && solved >= facts.assigned)
+        {
+            // 求解**跑过**、覆盖了当前全部分配、结果为零：几何真的对不上。
+            return waiting(HostAudioState::UnmatchedRegions);
+        }
+        if facts.instances < facts.assigned {
+            // 实例还在陆续到（REAPER 每个 playback region 一个实例）。
+            return waiting(HostAudioState::Connecting);
+        }
+        // 实例到齐了，只是我们还没解出绑定：暂缓，不是故障。
+        return waiting(HostAudioState::AwaitingBinding);
     }
+    if facts.claimed > 0 || audio_items == 0 {
+        /*
+         * 没有 region 却有认领（宿主换了文档），或没有音频 item（MIDI-only / 空工程）：
+         * 两种都没有"等待"可言。
+         */
+        return waiting(HostAudioState::Ready);
+    }
+    if facts.folder_depth.is_some_and(|depth| depth >= 1) {
+        return waiting(HostAudioState::FolderParentWithoutRegions);
+    }
+    waiting(HostAudioState::AwaitingRegions)
 }
 
 /// 图账本的一行读数（T8）。缺席时给一行可读的"没有接管账本"，而不是空串。
@@ -693,5 +970,124 @@ impl Default for BlockEvidence {
             transport_generation: 0,
             preview: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn version(edit: u64) -> PreparedVersion {
+        PreparedVersion {
+            model: 1,
+            edit,
+            epoch: 1,
+            assignment: 1,
+            keys: vec![7],
+        }
+    }
+
+    /// **I8：同一版本在窗口内反复渲染 ⇒ 必须停下来。**
+    ///
+    /// 【为什么这是回归】现场那条闭环里每一轮渲染的输入都"确实变了"（曲线长度/内容
+    /// 在抖），所以任何基于"输入没变"的闸都不会响。能识别它的只有"同样的版本号反复
+    /// 出现"：版本号是五个计数器的元组，只有真的变了才会变。
+    #[test]
+    fn the_repeat_gate_stops_a_self_exciting_render_loop() {
+        let mut gate = RepeatRenderGate::default();
+        let now = Instant::now();
+        // 前 LIMIT 次放行。
+        for step in 0..REPEAT_RENDER_LIMIT {
+            assert!(matches!(
+                gate.observe(&version(9), now + Duration::from_millis(step as u64 * 10)),
+                RepeatVerdict::Proceed
+            ));
+        }
+        // 第 LIMIT + 1 次开始压住。
+        let verdict = gate.observe(
+            &version(9),
+            now + Duration::from_millis(REPEAT_RENDER_LIMIT as u64 * 10),
+        );
+        match verdict {
+            RepeatVerdict::Suppress { count, .. } => {
+                assert_eq!(count, REPEAT_RENDER_LIMIT + 1);
+            }
+            RepeatVerdict::Proceed => panic!("同一版本第 {} 次必须被压住", REPEAT_RENDER_LIMIT + 1),
+        }
+    }
+
+    /// **真实编辑永远过闸**：版本号每次都不一样（拖滑块的每一帧都是新版本）。
+    #[test]
+    fn a_real_edit_always_gets_through_the_repeat_gate() {
+        let mut gate = RepeatRenderGate::default();
+        let now = Instant::now();
+        for step in 0..500u64 {
+            assert!(
+                matches!(
+                    gate.observe(&version(step), now + Duration::from_millis(step)),
+                    RepeatVerdict::Proceed
+                ),
+                "版本一直在变 ⇒ 每次都放行（第 {step} 帧）"
+            );
+        }
+    }
+
+    /// 窗口过期后同一版本重新计次：那是"隔了很久又渲染了同一版本"（用户重新播放 /
+    /// 宿主重新取音频），属于正常重放，不是自激。
+    #[test]
+    fn a_replay_after_the_window_is_not_treated_as_self_excitation() {
+        let mut gate = RepeatRenderGate::default();
+        let now = Instant::now();
+        for step in 0..=REPEAT_RENDER_LIMIT {
+            gate.observe(&version(3), now + Duration::from_millis(step as u64));
+        }
+        let later = now + REPEAT_RENDER_WINDOW + Duration::from_millis(1);
+        assert!(matches!(
+            gate.observe(&version(3), later),
+            RepeatVerdict::Proceed
+        ));
+    }
+
+    /// **版本分量：先变的那个就是"为什么又渲染了"的答案。**
+    ///
+    /// 【为什么要钉顺序】五个分量各自对应一种成因（宿主改内容 / 用户改曲线 / 宿主改渲染
+    /// 事实 / 分配抖动 / region 集合变化）。日志里那一个词必须稳定，否则"上一次是 epoch、
+    /// 这一次是 keys"会被读成两种完全不同的故障。
+    #[test]
+    fn the_deciding_component_names_the_first_difference() {
+        let base = version(5);
+        assert_eq!(
+            PreparedVersion::deciding_component(&base, &base),
+            "unchanged"
+        );
+
+        let mut edit = version(5);
+        edit.edit = 6;
+        assert_eq!(PreparedVersion::deciding_component(&base, &edit), "edit");
+
+        let mut model = version(5);
+        model.model = 2;
+        model.edit = 6;
+        assert_eq!(
+            PreparedVersion::deciding_component(&base, &model),
+            "model",
+            "多个分量同时变时，报最先判定的那一个"
+        );
+
+        let mut epoch = version(5);
+        epoch.epoch = 9;
+        assert_eq!(PreparedVersion::deciding_component(&base, &epoch), "epoch");
+
+        let mut assignment = version(5);
+        assignment.assignment = 9;
+        assert_eq!(
+            PreparedVersion::deciding_component(&base, &assignment),
+            "assignment"
+        );
+
+        let mut keys = version(5);
+        keys.keys = vec![8];
+        assert_eq!(PreparedVersion::deciding_component(&base, &keys), "keys");
     }
 }

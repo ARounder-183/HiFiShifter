@@ -121,12 +121,26 @@ export function AppToolbar({
  * 取代此前 5 种做法。用 1px 竖线 + 令牌高度，不依赖 Radix `Separator`
  * （它带自己的颜色变量，与 `--qt-*` 主题体系是两套）。
  */
-export function AppToolbarSeparator({ className }: { className?: string }) {
+export function AppToolbarSeparator({
+    className,
+    height = 16,
+}: {
+    className?: string;
+    /**
+     * 竖线高度（CSS px）。
+     *
+     * 【为什么可调】主工具栏（32px 高、24px 按钮）用 16px 就够；编辑器面板的工具条
+     * 同为 32px，但它相邻的按钮组更密，18px 的分隔线在视觉上与按钮同高。
+     * 这个维度此前写死成 `h-4`，于是需要 18px 的调用方只能绕过原语自己画一条
+     * —— 那正是"同一个工具栏里两种分隔线"的来源。
+     */
+    height?: number;
+}) {
     return (
         <div
             aria-hidden="true"
-            className={cx("mx-1 h-4 shrink-0 bg-qt-border", className)}
-            style={{ width: "var(--hs-toolbar-hairline, 1px)" }}
+            className={cx("mx-1 shrink-0 bg-qt-border", className)}
+            style={{ width: "var(--hs-toolbar-hairline, 1px)", height }}
         />
     );
 }

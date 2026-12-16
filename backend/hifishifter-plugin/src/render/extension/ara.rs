@@ -1,5 +1,6 @@
 //! ARA 文档绑定、region 分配与离线准备。
 use super::*;
+use crate::sync::DOCUMENT_TRANSACTION;
 
 /// 实例 **writer 身份**的发号器（诊断 / 日志读数，不参与任何行为判定 —— 旁通表决
 /// 看的是输入读数，不是身份）。
@@ -39,6 +40,41 @@ impl OfflineReadiness {
             Self::NotReady(reason) => reason,
         }
     }
+}
+
+/// 合并闸的**所有权票据**：谁把它交给作业，谁就不再持有"在途"声明；作业被丢弃
+/// （邮箱只保留最新一条待办）时票据随闭包一起 drop，闸同样被还回去。
+///
+/// 【为什么票据必须被**移进闭包**】`PreparationQueue` 只保留最新一条待办：后一个
+/// `request` 会**直接丢弃**前一条待办，而那条闭包里的代码一行都不会执行。任何"在
+/// 闭包里才建立"的守卫于是永远建立不了，而一个在**外面**建立、只由作业结束负责归还
+/// 的闸就会永久卡在"在途" —— 本实例此后再也不重算，且完全安静。
+struct FlightTicket(Arc<ExtensionOwner>);
+
+impl Drop for FlightTicket {
+    fn drop(&mut self) {
+        self.0.prepare_inflight.store(false, Ordering::Release);
+    }
+}
+/// 让一个实例只刷新**它自己**的宿主几何，并**登记**一次清单收口（绝不自己枚举）。
+///
+/// 【为什么必须收窄成「自己」】这一对动作曾经是**一整次宿主工程枚举**（folder 树 +
+/// 每条后代轨道的 item × take）。让每一个实例的绑定/分配回调去遍历全部 owner，等于把这个
+/// 代价乘以实例数：第 k 个实例绑定时要枚举 k 次，插入 52 个实例总计约 1 352 次完整枚举，
+/// 而它们全部跑在宿主同步进入的 `bindDocumentToExtension` 栈上（实测插入阻塞 5.67 s）。
+///
+/// 【为什么几何仍然是**同步**的】它是**本实例写回指向**的依据：它的 take FX 位置、
+/// `parent(2)` 指向哪条 take、清单里哪条 item 属于它 —— 这些必须在绑定/分配变化后的
+/// 第一拍就正确，否则用户拖一下 FX 就会写到别人的 take 上。代价是**本实例自己的**
+/// region 数（REAPER 下一个 playback region 一个实例 ⇒ 通常是 1），与文档规模无关，
+/// 因此它满足 I-R1-1（per-instance 回调的宿主调用次数与文档规模无关）。
+///
+/// 【为什么清单只是**登记**】清单枚举是唯一一处 `O(实例 × item)` 的工作，而它在一次
+/// 结构性改动里会被调用上百次（现场 5 秒 105 次）。登记只写两个原子量，收口由文档闸
+/// 在宿主安静下来之后做一次 —— 见 [`crate::render::document::StructureGate`]。
+fn owner_refresh_self(owner: &ExtensionOwner) {
+    owner.refresh_host_geometry();
+    owner.mark_inventory_dirty();
 }
 
 /// 给本实例发一个一次性 writer 身份（详见 [`NEXT_WRITER_ID`]）。
@@ -93,17 +129,24 @@ impl ExtensionOwner {
                 previous.detach_owner(self);
                 previous.report_playback_ownership();
             }
-            log::warn!(
-                "[ara] writer {} moves from document {:?} to {} (previous document {}); \
-                 retiring the old extension binding",
-                self.writer_id(),
-                previous_id,
-                document.id,
-                if self.closed.load(Ordering::Acquire) {
-                    "already closed"
-                } else {
-                    "still alive"
-                }
+            // 【限流】本文件里所有 WARN 都走限流入口：它们要么逐实例、要么逐 owner，
+            // 而"逐实例"在 53 个实例的工程里就是 53 条。限流不损失信息 —— 被压掉的
+            // 那几条会以"抑制了多少条"出现在下一行里，重复本身就是一条结论。
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.writer-moved",
+                format_args!(
+                    "[ara] writer {} moves from document {:?} to {} (previous document {}); \
+                     retiring the old extension binding",
+                    self.writer_id(),
+                    previous_id,
+                    document.id,
+                    if self.closed.load(Ordering::Acquire) {
+                        "already closed"
+                    } else {
+                        "still alive"
+                    }
+                ),
             );
             self.stop_editor_for_document();
             // 旧扩展实例不能立刻 drop：宿主可能还有最后一次合法回调。
@@ -111,6 +154,9 @@ impl ExtensionOwner {
                 self.retired.lock_or_recover().push(old);
             }
             self.prepare_rebind_from_previous_document();
+            // 【清空也是写】assignment 的每一个写点都要推进实例版本，否则
+            // "授权判据只看版本"这条不变量会出现一个静默缺口（见字段说明）。
+            self.assignment_revision.fetch_add(1, Ordering::AcqRel);
             self.assignments.lock_or_recover().clear();
             self.sequences.lock_or_recover().clear();
             self.document.lock_or_recover().take();
@@ -137,7 +183,10 @@ impl ExtensionOwner {
                         return;
                     };
                     // assignment写入、撤销和最终发布必须共用此短事务，消除check→publish竞态。
-                    let _transaction = document.transaction.lock_or_recover();
+                    let _transaction = document.transaction.lock_or_recover_named(
+                        DOCUMENT_TRANSACTION,
+                        crate::sync::LockRank::Transaction,
+                    );
                     let keys = keys.iter().map(|key| *key as RegionKey).collect::<Vec<_>>();
                     // 【为什么逐条过滤而不是整批作废】`resolve` 是整批语义：一条坏 key
                     // （跨文档/已销毁）就让**整批**返回 `Err`。而宿主会把当前分配整体重发，
@@ -166,7 +215,13 @@ impl ExtensionOwner {
                         || owner.sequences.lock_or_recover().get(&role.bits())
                             != Some(&next_sequences);
                     if changed {
+                        // 【两条版本各归其位】`scope_revision` 是**文档级**事实（这份文档上
+                        // 的分配变过），服务工作区 / 几何 / 清单这些**并集语义**的读者；
+                        // `assignment_revision` 是**本实例**事实，服务本实例的授权判据与
+                        // 渲染缓存键。把后者塞进前者曾经的用途里，就是 52 个实例互相撤销
+                        // 授权、互相重渲的那条正反馈（见该字段的说明）。
                         document.scope_revision.fetch_add(1, Ordering::AcqRel);
+                        owner.assignment_revision.fetch_add(1, Ordering::AcqRel);
                     }
                     owner
                         .assignments
@@ -178,15 +233,26 @@ impl ExtensionOwner {
                         sequences.iter().map(|key| *key as u64).collect(),
                     );
                     if valid {
-                        log::info!(
-                            "[ara] renderer assignment role={} regions={count}",
-                            role.bits()
+                        // 【为什么降级 + 限流】宿主在一次编辑里会把同一份分配重发很多遍
+                        // （实测 1 ms 内三次）；现场 136 秒 1 090 行。它是心跳，不是事件 ——
+                        // 「分配变了」这件事由下面的 `changed` 分支负责失效与通知。
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Debug,
+                            "ara.assignment",
+                            format_args!(
+                                "[ara] renderer assignment role={} regions={count}",
+                                role.bits()
+                            ),
                         );
                     } else {
-                        log::warn!(
-                            "[ara] renderer assignment role={} kept {count} region(s) and \
-                             dropped {dropped} unknown or cross-document key(s)",
-                            role.bits()
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Warn,
+                            "ara.assignment-dropped",
+                            format_args!(
+                                "[ara] renderer assignment role={} kept {count} region(s) and \
+                                 dropped {dropped} unknown or cross-document key(s)",
+                                role.bits()
+                            ),
                         );
                     }
                     // 【只有"分配真的变了"才作废】宿主会在一次编辑里把**同一份**分配重发很多遍
@@ -208,9 +274,17 @@ impl ExtensionOwner {
                             .for_each(|snapshot| snapshot.invalidate_generation());
                     }
                     let owners = document.renderer_owners();
+                    // 【逐 owner 的循环里不许直接打 WARN】这里的 `owners` 是**全部**
+                    // 实例（REAPER 下一个 region 一个，实测 53 个），而这次分配回调
+                    // 每次编辑都会来 —— 一个"实例状态解析不了"的系统性问题会瞬间
+                    // 打出几十条。限流之后它仍然一眼可见，还带着抑制计数。
                     for renderer in &owners {
                         if let Err(error) = renderer.merge_pending_restore(&document) {
-                            log::warn!("[ara] instance state unresolved: {error}");
+                            hifishifter_kernel::log_limiter::emit_limited_key(
+                                log::Level::Warn,
+                                "ara.instance-state-unresolved",
+                                format_args!("[ara] instance state unresolved: {error}"),
+                            );
                         }
                     }
                     // 某轨首次获得分配可能恢复其state并推进共享revision；其它轨也需要最新任务。
@@ -219,10 +293,14 @@ impl ExtensionOwner {
                     // playback 角色交给某个实例。报一次读数，便于从日志判断
                     // "到底有没有实例在渲染"。
                     document.report_playback_ownership();
-                    for renderer in owners {
-                        renderer.refresh_host_geometry();
-                        renderer.prepare();
-                    }
+                    // 【只做自己的那三件事】旧实现让**每一个**实例的分配回调去遍历
+                    // 全部 owner 做「刷几何 + 刷清单 + prepare」：第 k 个实例绑定时要
+                    // 枚举 k 次宿主工程，插入 52 个实例总计约 1 352 次完整枚举，全部
+                    // 跑在宿主的 `bindDocumentToExtension` 栈上（实测插入阻塞 5.67 s）。
+                    // 现在：自己的几何/清单立刻刷新（它关乎本实例的写回指向），其余
+                    // 交给 20 ms 的视图定时器 —— 那条路径本来就有节流与令牌闸。
+                    owner_refresh_self(&owner);
+                    document.notify_render_input_changed(RenderDirtyReason::Assignment);
                 }
             },
         );
@@ -287,24 +365,38 @@ impl ExtensionOwner {
         // 【新文档必须从一次完整枚举开始】`ui_tracks` / `region_items` 是文档级
         // 缓存，重绑后是一份空表；只靠 20ms 定时器要等到节流窗口过期才会填。
         // 这里同步采一次，界面在绑定成功的当帧就能看到 item 与授权媒体。
-        for renderer in document.renderer_owners() {
-            renderer.refresh_host_geometry();
-            renderer.refresh_ui_inventory();
-            renderer.prepare();
-        }
+        // 【同上：只做自己的】见分配观察器里那段说明 —— 逐实例扇出是 O(N²) 次宿主
+        // 枚举，而它们全在宿主同步进入的绑定栈上。
+        owner_refresh_self(self);
+        document.notify_render_input_changed(RenderDirtyReason::Assignment);
         // 【触发点②：实例绑定】重开工程时"先给存档、再交付模型"，而存档到达那一刻
         // 还没有任何 owner —— 于是合并的唯一入口（`prepare_renderers`）要等宿主收口。
         // 绑定是**图已经长出来**的第一个确定时刻，在这里补一次尝试。
         if let Err(error) = document.merge_archive_restore() {
-            log::warn!("[ara] archive merge after binding failed: {error}");
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.archive-merge-binding",
+                format_args!("[ara] archive merge after binding failed: {error}"),
+            );
         }
         // 【T8：把图读数打出来】绑定成功的那一刻宿主的图通常还没建（region 在之后才到），
         // 所以这一行几乎总是全零 —— 它的价值在于**当它停在零**：下一次重启报障时，
         // 若这里 ctx=0，说明宿主要么没发图、要么被我们拒了，不必再从位掩码反推。
-        log::info!(
-            "[ara] {} (document={})",
-            graph_summary_of(&document),
-            document.id
+        //
+        // 【为什么改成惰性 + 按文档限流】`graph_summary_of` 要锁文档、读十个计数器、
+        // 再格式化一个长串。在 52 实例的创建风暴里它被调 52 次，而结论在那一瞬间
+        // 完全相同（图还没建）。`emit_limited_lazy` 被限流时**连字符串都不构造**；
+        // 按文档分键之后，一次加载只剩一行 —— 而"它停在零"这个信号一点没丢。
+        hifishifter_kernel::log_limiter::emit_limited_lazy(
+            log::Level::Debug,
+            &format!("ara.graph.{}", document.id),
+            || {
+                format!(
+                    "[ara] {} (document={})",
+                    graph_summary_of(&document),
+                    document.id
+                )
+            },
         );
         Ok(raw)
     }
@@ -327,10 +419,12 @@ impl ExtensionOwner {
         if let Some(document) = document {
             document.report_playback_ownership();
         }
+        self.assignment_revision.fetch_add(1, Ordering::AcqRel);
         self.assignments.lock_or_recover().clear();
         self.sequences.lock_or_recover().clear();
         self.document.lock_or_recover().take();
         self.snapshots.iter().for_each(|snapshot| snapshot.clear());
+        self.forget_published();
         // 【刻意不清 `bound_once`】绑定过又关闭就是真的关闭了，措辞必须保持
         // DOCUMENT_CLOSED。清掉它会让 "document closed" 静默退化成
         // ARA_NOT_BOUND（"宿主从未绑定"）—— 那是在陈述一件没发生过的事。
@@ -406,28 +500,64 @@ impl ExtensionOwner {
         }
     }
 
-    /// 首快照同步发布的等待预算。
+    /// 让本实例排一次渲染准备。
     ///
-    /// 【为什么从 2 s 降到 250 ms】那个上界的本意是"第一块之前必须有内容"，但它支付
-    /// 的是**宿主消息泵**的时间。现场一次导入的挂起里，2 s 的上界意味着宿主每问一次
-    /// 就卡满两秒，Windows 直接判 `AppHangB1`。250 ms 覆盖实测的宿主预渲染窗口
-    /// （REAPER ≈225 ms），超过它的合成本来也不可能在宿主问第一块之前完成 —— 继续等
-    /// 只会把宿主拖死，而实时通路的 `layered` 回退已经保证那一段不是静音。
-    pub(crate) const FIRST_SNAPSHOT_BUDGET: std::time::Duration =
-        std::time::Duration::from_millis(250);
-
+    /// # 这一轮改了什么
+    ///
+    /// 旧实现有一个"首快照等待预算"（默认 250 ms，`HFS_FIRST_SNAPSHOT_MS` 可调）：
+    /// 排完队之后**在调用者线程上** `wait_idle_until(deadline)`。而这条函数几乎总是
+    /// 被宿主线程调用（ARA 模型回调、写回、分割、剪贴板、视图节拍），于是那 250 ms
+    /// 花掉的是**宿主的消息泵**。现场 REAPER 一次导入就因此被判 `AppHangB1`
+    /// （"stopped interacting with Windows and was closed"）。
+    ///
+    /// 更糟的是它被**放大**了：文档级变化会扇出到本文档的每一个实例（REAPER 一个
+    /// playback region 一个实例，单轨 52 个 item ⇒ 53 个实例），于是一次 `endEditing`
+    /// 就是 53 × 250 ms 的等待预算，而且每个实例还可能再扇出一次。
+    ///
+    /// 现在：**只排队，绝不等待**。第一块之前有没有内容由两件事保证 ——
+    ///   * 实时通路的 `layered` 回退：快照没就绪时输出宿主原声总线（`input_at`），
+    ///     比一串零诚实，也不会被烘进宿主的 ARA 缓存；
+    ///   * 离线/导出通路的 `prepare_offline_blocking`：它显式地等，且**只在专用
+    ///     worker 上**被允许（`in_host_call()`/宿主线程角色为真时直接拒绝）。
     pub fn prepare(&self) {
-        self.prepare_with_budget(Some(Self::FIRST_SNAPSHOT_BUDGET));
-    }
-
-    /// 与 [`Self::prepare`] 相同，但可以指定首快照的等待预算（`None` = 只排队）。
-    ///
-    /// 【谁传 `None`】所有**宿主回调链**：`DocumentSession::prepare_renderers` 从
-    /// `end_editing` 进来，写回/分割/剪贴板从宿主命令进来。那些线程上一律不许等 ——
-    /// 这是本轮的主题（见 `host::reentrancy` 的模块文档）。
-    pub(crate) fn prepare_with_budget(&self, budget: Option<std::time::Duration>) {
         // 【B0】先报告上一批可疑块。放在早退**之前**：Capture 实例在没有素材时
         // `renders()` 为假，而那正是"刚录完、播放中"这个最需要读数的时刻。
+        self.log_click_report();
+        self.log_capture_report();
+        self.log_snapshot_readout();
+        self.wake_prepare(RenderDirtyReason::UserEdit);
+    }
+
+    /// 置脏并**只**唤醒本实例的 worker（不等待、不扇出、可合并）。
+    ///
+    /// 【为什么所有"该重算了"的入口都收敛到这一条】见 [`RenderDirtyReason`]：扇出
+    /// 本身是 O(N)，而 N 可以是 52。文档级变化只负责通知（
+    /// [`super::document::DocumentSession::notify_render_input_changed`]），每个实例
+    /// 自己决定这一轮要不要算。
+    ///
+    /// 【为什么重复通知是安全的】`wake_prepare` 在"已经有一个在跑/待跑"时直接返回；
+    /// 那一轮结束时会在自己的事务里看到最新版本，因此合并不会漏掉任何一次变化。
+    pub(crate) fn mark_render_dirty(&self, reason: RenderDirtyReason) {
+        if self.is_closed() || !self.renders() {
+            return;
+        }
+        self.render_dirty.store(true, Ordering::Release);
+        self.render_dirty_reason
+            .store(reason.code(), Ordering::Release);
+        self.wake_prepare(reason);
+    }
+
+    /// 本实例的渲染输入是否被标记为脏。
+    pub(crate) fn render_dirty(&self) -> bool {
+        self.render_dirty.load(Ordering::Acquire)
+    }
+
+    /// 最近一次置脏的原因（`0` = 从未）。
+    pub(crate) fn render_dirty_reason(&self) -> u8 {
+        self.render_dirty_reason.load(Ordering::Acquire)
+    }
+
+    fn wake_prepare(&self, reason: RenderDirtyReason) {
         self.log_click_report();
         self.log_capture_report();
         self.log_snapshot_readout();
@@ -439,9 +569,9 @@ impl ExtensionOwner {
         // 判据只认宿主自己报的读数（见 `sample_host_bypass`）：非 REAPER 宿主恒为
         // Unknown，走的是改动前的行为。
         //
-        // 【为什么用 `fresh_host_bypass`】`host_bypass` 给的是"最后一次确定读到的
-        // 结论"，它可能已经过期（宿主换轨 / 切工程 / 卸载 FX）。拿过期读数挡渲染，
-        // 用户解除旁通后就没有声音了；而"从没读到过"更不是旁通。两者都必须回到
+        // 【为什么用 `fresh_host_bypass`】`host_bypass` 给的是「最后一次确定读到的
+        // 结论」，它可能已经过期（宿主换轨 / 切工程 / 卸载 FX）。拿过期读数挡渲染，
+        // 用户解除旁通后就没有声音了；而「从没读到过」更不是旁通。两者都必须回到
         // 改动前的行为（照常渲染）。
         if self.fresh_host_bypass() == Some(crate::host::reaper::FxBypass::Bypassed) {
             return;
@@ -449,8 +579,7 @@ impl ExtensionOwner {
         // 源/assignment撤销在文档事务内清理；此函数只排队，不能在事务外clear旧任务刚发布的音频。
         #[cfg(test)]
         self.prepare_requests.fetch_add(1, Ordering::AcqRel);
-        let weak = self.prepare_owner.lock_or_recover().clone();
-        let Some(weak) = weak else {
+        let Some(weak) = self.prepare_owner.lock_or_recover().clone() else {
             return;
         };
         if self.is_bound() {
@@ -469,35 +598,142 @@ impl ExtensionOwner {
                 return;
             }
         }
-        // 【第一次只是"抢一拍"，不再同步】见 `request_first_snapshot`。
-        self.request_first_snapshot(budget);
+        // 【合并】已经有一个**本实例的**作业在途 ⇒ 不再排队。
+        //
+        // 那一轮结束时会重新看 `render_dirty`：若期间又有人置脏，它自己补排一次
+        // （见 `FlightTicket` 与 `requeue_dirty`）。因此合并不会漏掉变化，而每条通知都排一次队会在
+        // 52 实例的工程里堆出 52 条互相争预算的作业。
+        if self.prepare_inflight.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.note_first_snapshot_attempt();
         self.ensure_preparation();
-        if let Some(worker) = self.preparation() {
-            if let Err(error) = worker.request(Box::new(move |cancel| {
-                weak.upgrade()
-                    .ok_or("renderer closed".to_owned())?
-                    .prepare_job(cancel)
-            })) {
-                log::warn!("[ara] preparation unavailable: {error}");
+        let Some(worker) = self.preparation() else {
+            // 【闸门必须在这里还回去】`prepare_inflight` 是合并闸，漏还一次就等于
+            // 本实例此后**再也不重算** —— 一个安静的永久停摆。
+            self.prepare_inflight.store(false, Ordering::Release);
+            return;
+        };
+        let Some(owner) = weak.upgrade() else {
+            self.prepare_inflight.store(false, Ordering::Release);
+            return;
+        };
+        let ticket = FlightTicket(owner.clone());
+        if let Err(error) = worker.request(Box::new(move |cancel| {
+            let ticket = ticket;
+            let outcome = owner.prepare_job(cancel);
+            // 【只有 `Published` / `Settled` 才清脏位】见 `PrepareOutcome`：
+            // `Deferred` / `Superseded` 都意味着"这一版还没处理完"，清掉脏位就等于把
+            // 唯一的重试取消掉 —— `schedule_retry` 的第一行也是 `if !render_dirty { return }`。
+            if outcome.as_ref().is_ok_and(|outcome| outcome.clears_dirty()) {
+                owner.render_dirty.store(false, Ordering::Release);
             }
+            // 【先还闸再补排】顺序反了的话补排会看到 `prepare_inflight` 仍为真、
+            // 于是自己的补排被自己挡掉。
+            drop(ticket);
+            owner.schedule_retry(&outcome);
+            outcome.map(|_| ())
+        })) {
+            self.prepare_inflight.store(false, Ordering::Release);
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.prepare.queue-failed",
+                format_args!(
+                    "[ara] preparation unavailable ({}): {error}",
+                    reason.as_str()
+                ),
+            );
         }
     }
+    /// 这一轮结束了：按结论决定要不要重排，以及排到多久之后。
+    ///
+    /// 【为什么这是**唯一**的重试入口】旧实现有两条：`requeue_dirty`（被
+    /// `PrepareRetryGate` 钉在"每窗口三次"，之后**永久停止**）与
+    /// `requeue_superseded_prepare`（它的补排被 `prepare_inflight` 挡掉，是结构性
+    /// 死代码）。两条都只能"试几次"，而失败的真实原因是"宿主那一轮编辑还没结束"——
+    /// 那件事**一定会**在几百毫秒内结束，所以正确的处置是"再等一会儿，再来"，
+    /// 而不是"放弃"。
+    ///
+    /// 【为什么重排由文档节拍兑现而不是当场 `wake_prepare`】当场唤醒时
+    /// `prepare_inflight` 刚被还回去，`wake_prepare` 会立刻排一次作业 —— 于是"同一
+    /// 毫秒内重排"变成"同一毫秒内自旋"。把到期时刻交给 20 ms 的文档节拍（
+    /// `service_render_retries`）之后，退避表就是真实生效的间隔。
+    fn schedule_retry(&self, outcome: &Result<PrepareOutcome, String>) {
+        // 【发布成功 ⇒ 退避归零】下一次真的需要重试时从 8 ms 重新开始。
+        if outcome.as_ref().is_ok_and(|outcome| outcome.clears_dirty()) {
+            self.retry_step.store(0, Ordering::Release);
+            self.retry_at_ms.store(0, Ordering::Release);
+        }
+        if !self.render_dirty.load(Ordering::Acquire) {
+            self.retry_at_ms.store(0, Ordering::Release);
+            return;
+        }
+        let reason = match outcome {
+            Ok(outcome) => outcome.as_str(),
+            // 【失败也重试】失败的原因是"宿主这一刻不给我"（授权失效、工程正在变、
+            // 快照预算暂时不够）。它们都会自愈，而"不重试"把它变成永久静音。
+            Err(_) => "failed",
+        };
+        super::note_render_retry(reason);
+        let step = self
+            .retry_step
+            .fetch_add(1, Ordering::AcqRel)
+            .min(crate::render::extension::PREPARE_RETRY_BACKOFF_MS.len() as u32 - 1);
+        let delay = crate::render::extension::PREPARE_RETRY_BACKOFF_MS[step as usize];
+        self.retry_at_ms.store(
+            crate::render::extension::monotonic_ms() + delay,
+            Ordering::Release,
+        );
+        // 【每一次升级都留一行】`streak` 是"连续第几次没算成"，它单调增长而没有后续
+        // 的 `[render] published` 就是停摆的证据；反过来，每次回到 1 说明每一轮都被
+        // 重排并真的跑了一遍 —— 那是"慢"而不是"死"。
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Debug,
+            "ara.render.retry",
+            (reason, step),
+            || format!("[render] retry reason={reason} in {delay}ms (step={step})"),
+        );
+    }
+
+    /// 退避到点了吗？到点就唤醒本实例的 worker（由文档节拍每 20 ms 问一次）。
+    ///
+    /// 【为什么在这里而不是在 `prepare_job` 里自旋】唤醒必须发生在"没有作业在跑"的
+    /// 时刻；`prepare_job` 内部自旋会把 worker 占死，而 worker 是共享池。
+    pub(crate) fn retry_if_due(&self, now_ms: u64) -> bool {
+        let due = self.retry_at_ms.load(Ordering::Acquire);
+        if due == 0 || now_ms < due {
+            return false;
+        }
+        self.retry_at_ms.store(0, Ordering::Release);
+        if !self.render_dirty.load(Ordering::Acquire) || self.is_closed() {
+            return false;
+        }
+        self.wake_prepare(RenderDirtyReason::Retry);
+        true
+    }
     /// 调用者持document事务；完整两输出率发布成功后才登记，不额外持有源或快照。
+    ///
+    /// 【为什么 `assignment` 由调用方传而不是这里现读】它必须与**这份快照的输入**
+    /// 同代：输入是在某个 assignment 版本下冻结的，登记时若现读，中途发生的分配变化
+    /// 会让"已准备"的版本比内容更新 —— 下一轮 `prepare_job` 就会拿旧内容当最新。
     pub(crate) fn record_prepared(
         &self,
         model: u64,
         edit: u64,
         epoch: u64,
-        scope: u64,
+        assignment: u64,
         keys: Vec<u64>,
     ) {
         *self.prepared.lock_or_recover() = Some(PreparedVersion {
             model,
             edit,
             epoch,
-            scope,
+            assignment,
             keys,
         });
+        // 【发布成功 ⇒ 这一版真的产出了东西】见 `published_once` 的说明：它与
+        // `prepared` 成对写入、成对清理，两者一起回答"这一版算过了吗、产物还在吗"。
+        self.published_once.store(true, Ordering::Release);
         if let Some(queue) = self.preparation() {
             queue.acknowledge_idle_success();
         }
@@ -540,19 +776,24 @@ impl ExtensionOwner {
         self.refresh_host_geometry();
         let document = self.editor_document()?;
         {
-            let _transaction = document.transaction.lock_or_recover();
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
             if !document.is_alive() {
                 return Err("offline renderer closed".into());
             }
-            if !document.ready.load(Ordering::Acquire) {
+            if !document.model_settled.load(Ordering::Acquire) {
                 return Err("offline host model/PCM not ready".into());
             }
             let keys = self.assigned_regions().map_err(|e| e.to_string())?;
             let version = PreparedVersion {
                 model: document.revision.load(Ordering::Acquire),
-                edit: document.edits.lock_or_recover().revision,
+                edit: document
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .revision,
                 epoch: document.render_epoch.load(Ordering::Acquire),
-                scope: document.scope_revision.load(Ordering::Acquire),
+                assignment: self.assignment_revision(),
                 keys,
             };
             if self.prepared.lock_or_recover().as_ref() == Some(&version)
@@ -570,10 +811,14 @@ impl ExtensionOwner {
         if !worker.state().0 {
             let owner = Arc::downgrade(self);
             worker.request(Box::new(move |cancel| {
+                // 【这里不关心结论】离线/首次准备要的是"快照就绪了没有"，那一件事由
+                // 调用方在下一轮读 `snapshots.is_ready()` 判定；三值结论只影响"要不要
+                // 再排一次"，而这一条路径本来就是"排一次、不等它"。
                 owner
                     .upgrade()
                     .ok_or("renderer closed".to_owned())?
                     .prepare_job(cancel)
+                    .map(|_| ())
             }))?;
         }
         Ok(OfflineReadiness::NotReady("renderer snapshots"))
@@ -592,7 +837,11 @@ impl ExtensionOwner {
         self: &Arc<Self>,
         deadline: std::time::Instant,
     ) -> Result<(), String> {
-        if crate::host::in_host_call() {
+        // 【判据是「任何宿主线程」，不只是「正在一次宿主调用里」】这条线程会 `sleep` 满
+        // 15 s 的预算。视图节拍（`plugin_register("timer")`）与 ARA 模型回调都是宿主
+        // 主线程，但它们**不是**一次 `HostCallGuard` 的作用域 —— 只看 `in_host_call()`
+        // 会把它们漏掉，而那正是旧 `AppHangB1` 的发生地。
+        if crate::host::on_host_thread() {
             return Err(
                 "offline preparation must not block a host callback; it belongs on a worker".into(),
             );
@@ -636,19 +885,25 @@ impl ExtensionOwner {
         let mut attempts = 0usize;
         loop {
             {
-                let _transaction = document.transaction.lock_or_recover();
+                let _transaction = document.transaction.lock_or_recover_named(
+                    DOCUMENT_TRANSACTION,
+                    crate::sync::LockRank::Transaction,
+                );
                 if self.is_closed() || !document.is_alive() {
                     return Err("offline renderer closed".into());
                 }
-                if !document.ready.load(Ordering::Acquire) {
+                if !document.model_settled.load(Ordering::Acquire) {
                     return Err("offline host model/PCM not ready".into());
                 }
                 let keys = self.assigned_regions().map_err(|e| e.to_string())?;
                 let version = PreparedVersion {
                     model: document.revision.load(Ordering::Acquire),
-                    edit: document.edits.lock_or_recover().revision,
+                    edit: document
+                        .edits
+                        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                        .revision,
                     epoch: document.render_epoch.load(Ordering::Acquire),
-                    scope: document.scope_revision.load(Ordering::Acquire),
+                    assignment: self.assignment_revision(),
                     keys,
                 };
                 if self.prepared.lock_or_recover().as_ref() == Some(&version)
@@ -675,125 +930,76 @@ impl ExtensionOwner {
                 }
                 let owner = Arc::downgrade(self);
                 worker.request(Box::new(move |cancel| {
+                    // 【离线路径不关心三值结论】它要的是"快照就绪了没有"，由下面的
+                    // `wait_idle_until` + 版本比较回答。
                     owner
                         .upgrade()
                         .ok_or("renderer closed".to_owned())?
                         .prepare_job(cancel)
+                        .map(|_| ())
                 }))?;
             }
             worker.wait_idle_until(deadline)?;
         }
     }
-    /// 宿主拿到 region 之后**立刻**开始渲染，而渲染线程不会等后台队首的任务。
+    /// 首快照的「抢一拍」记一步：**只是读数与限流，不排队**。
     ///
-    /// 【为什么要在 `prepare()` 里抢这一拍】实测（REAPER，48 kHz）：实例建好到第一份
-    /// 快照发布之间，宿主已经渲染了 21 个块（≈225 ms），那段窗口里 `copy_block_at`
-    /// 没有快照。抢一拍的价值是把这段窗口尽量压短。
+    /// 【为什么它不再自己排队】旧实现从 `prepare()` 里直接 `worker.request` 抢一个
+    /// 首快照作业，而 `prepare()` 末尾又会排一个 —— 两条路径都只是排队，看起来无害，
+    /// 但它们让「这一轮到底排了几次队」变成不可判定的。现在排队只有一个出口
+    /// （`wake_prepare`），这里只负责回答两个问题：这次抢拍该不该记一笔（退避闸），
+    /// 以及上一轮失败的真因是什么（读数）。
     ///
-    /// 【为什么**不再**在调用线程上等它做完】旧实现在这里 `wait_idle_until(2 s)`，理由是
-    /// "第一块之前必须有内容"。那个理由本身没错，但代价选错了支付方：`prepare()` 的调用者
-    /// 几乎全部在**宿主线程**上（ARA 模型回调、写回、视图节拍），于是那 2 秒花掉的是
-    /// 宿主的消息泵。现场（2026-11-25，REAPER 7.8.5）`文件 → 导入媒体` 之后主线程就停在
-    /// 这里，Windows 记录 `AppHangB1` ——"stopped interacting with Windows and was closed"。
-    ///
-    /// 【那"第一块之前必须有内容"怎么办】它有两个**不需要阻塞宿主**的替代：
-    ///
-    ///   1. 实时通路：快照未就绪时 `CaptureOutput::Untouched` 以 `layered: true` 输出，
-    ///      回退取宿主输入总线（`snapshot.rs` 的 `input_at`）—— 那是宿主本来会播的东西，
-    ///      比一串零诚实得多，也不会被烘进宿主的 ARA 缓存；
-    ///   2. 离线/导出通路：`prepare_offline_until` 显式地等（它有一次性的预算与自己的
-    ///      收敛判据），那条路不在宿主的消息泵上。
-    ///
-    /// 【为什么保留一次性闸门】`has_pending_render_sources()` 要取三张表；把它挂在 20 ms
-    /// 节拍上没有必要。抢过一拍之后，后续的排队由 `prepare()` 末尾那次 `worker.request`
-    /// 负责 —— 它本来就是每拍都在做的。
-    /// 首快照这一次允许等多久（`None` = 只排队）。
-    ///
-    /// 【判据只有一条】**宿主回调链上不许等**。`in_host_call()` 为真说明这条线程是
-    /// 宿主同步进入我们的（`UpdateItem` / `UpdateArrange` / `SetItemStateChunk` /
-    /// 撤销跳转 / 导入……），它此刻唯一的职责是把控制权还给宿主的消息泵。
-    ///
-    /// 【为什么抽成纯函数】它是这一轮的核心纪律，必须能被直接断言 —— 藏在
-    /// `request_first_snapshot` 里就只能靠"跑一遍再量耗时"来间接证明。
-    pub(crate) fn first_snapshot_budget(
-        requested: Option<std::time::Duration>,
-    ) -> Option<std::time::Duration> {
-        if crate::host::in_host_call() {
-            None
-        } else {
-            requested
-        }
-    }
-
-    fn request_first_snapshot(&self, budget: Option<std::time::Duration>) {
+    /// 【为什么仍然需要退避闸】它会去读三张表（regions → sources → edit_sources）
+    /// 判断素材在不在。素材可能几十毫秒后才到（宿主授权是异步的），而通知可能连着来
+    /// 好几条 —— 没有闸时每一条都会走一遍这三张表，并在失败时重复写同一行读数。
+    fn note_first_snapshot_attempt(&self) {
         if !self.is_bound() {
             return;
         }
         // 【为什么只在有原生扩展时做】会提前渲染的宿主，就是会按 region 抢在播放头
         // 之前把音频烘进自己缓存的宿主（REAPER 的 ARA 渲染器实测 100% 走 prefetch）。
-        // 没有原生扩展就没有这条渲染通路，"第一块之前必须有内容"也就无从谈起 —— 那
+        // 没有原生扩展就没有这条渲染通路，「第一块之前必须有内容」也就无从谈起 —— 那
         // 一侧保持改动前的行为，别为一条用不上的前提在别处多算一次完整合成。
         if self.native_host().is_none() {
             return;
         }
-        if self.first_snapshot_inlined.swap(true, Ordering::AcqRel) {
-            return;
-        }
+        // 【成功即归零】快照已经齐了：下一次真的失去它时，应该从最短间隔重新开始，
+        // 而不是继承上一次失败留下的长退避。
         if self.snapshots.iter().all(|snapshot| snapshot.is_ready()) {
+            self.first_snapshot_gate.lock_or_recover().satisfied();
             return;
         }
-        // 【素材还没到就别把这一次机会用掉】宿主授权源 PCM 是异步的（实测 32 ms），
-        // 而 `prepare_job` 在源还没到时会以 `MissingSource` 失败。这一拍只允许抢一次 ——
-        // 在素材到达之前就花掉，等于等宿主真正开始问音频时我们再没有机会。
+        // 【素材还没到就别把这一拍算失败】没有源 PCM 时 `prepare_job` 必然
+        // `MissingSource`。这一拍不登记、不推进退避 —— 它什么都还没试。
         if !self.has_pending_render_sources() {
-            self.first_snapshot_inlined.store(false, Ordering::Release);
             return;
         }
-        let Some(weak) = self.prepare_owner.lock_or_recover().clone() else {
-            self.first_snapshot_inlined.store(false, Ordering::Release);
-            return;
-        };
-        self.ensure_preparation();
-        let Some(worker) = self.preparation() else {
-            self.first_snapshot_inlined.store(false, Ordering::Release);
-            return;
-        };
-        // 【为什么是排队而不是直接调 `prepare_job`】它会在这条线程上跑一次完整合成，
-        // 而这条线程是宿主的。让 worker 做；`prepare()` 末尾还会再排一次，两处都只是
-        // 排队，不会叠加成"每问一次就阻塞一次"。
-        if let Err(error) = worker.request(Box::new(move |cancel| {
-            weak.upgrade()
-                .ok_or("renderer closed".to_owned())?
-                .prepare_job(cancel)
-        })) {
-            log::warn!("[ara] the first snapshot could not be queued: {error}");
-            self.first_snapshot_inlined.store(false, Ordering::Release);
+        if !self
+            .first_snapshot_gate
+            .lock_or_recover()
+            .allow(std::time::Instant::now())
+        {
             return;
         }
-        // 【纪律的读数】`in_host_call()` 为真 = 我们正处在一次宿主调用里（宿主 API
-        // 同步回调进来的）。那种线程上**任何**等待都是在扣宿主的消息泵，所以只排队。
-        // `HFS_HOST_WATCHDOG=0` 只关掉看门狗日志，不影响这条判据。
-        let budget = Self::first_snapshot_budget(budget);
-        let Some(budget) = budget else {
-            log::debug!(
-                "[ara] the first snapshot was queued; in_host_call={} (this thread must not wait)",
-                crate::host::in_host_call()
-            );
-            return;
-        };
-        let deadline = std::time::Instant::now() + budget;
-        let _ = worker.wait_idle_until(deadline);
-        if self.snapshots.iter().all(|snapshot| snapshot.is_ready()) {
-            log::info!("[ara] the first snapshot is ready before the host can ask for audio");
-            return;
+        // 【失败原因要如实说出来】首块没有内容时，现场唯一可查的线索就是上一轮 job
+        // 的失败原因。旧实现只写「did not finish within 250 ms」—— 那是一个与事实
+        // 无关的常量（实测只等了 3–8 ms，因为 `wait_idle_until` 等的是**邮箱空闲**）。
+        if let Some(error) = self.preparation().and_then(|worker| worker.state().1) {
+            Self::note_first_snapshot_miss(&format!("worker_error: {error}"));
         }
-        self.first_snapshot_inlined.store(false, Ordering::Release);
-        log::warn!(
-            "[ara] the first snapshot did not finish within {} ms; the background worker keeps going",
-            budget.as_millis()
-        );
     }
 
+    /// 首快照没抢到的那一行。**必须按限流键发**，否则一次失败会被每一拍重报一遍。
+    fn note_first_snapshot_miss(reason: &str) {
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            log::Level::Debug,
+            "ara.first-snapshot.missed",
+            format_args!(
+                "[ara] the first snapshot is not ready yet ({reason}); the background worker keeps going and the realtime path falls back to the host bus until it is"
+            ),
+        );
+    }
     /// 已分配的 region 里，是否至少有一条的源 PCM 已经在手上。
     ///
     /// 【为什么这件事要单独判】见 `request_first_snapshot`：没有源 PCM 的
@@ -831,11 +1037,105 @@ impl ExtensionOwner {
         ids.iter().any(|id| edits.contains_key(id))
     }
 
+    /// 这一轮不算：记一条 `deferred` 读数，然后按"什么都没发生"返回。
+    ///
+    /// 【为什么把这个出口收敛成一个函数】`prepare_job` 里有七个"这一轮不算"的分支，
+    /// 它们的共同缺陷是**形状**：都写成 `return Ok(())`，而调度器把 `Ok` 读作"这一版
+    /// 已经处理完了" —— 于是清掉脏位、并让补排被自己挡掉（`requeue_dirty` 的第一行就是
+    /// `if !render_dirty { return; }`）。也就是说**每一次跳过都取消了唯一的重试**。
+    ///
+    /// 收敛到一个出口之后，"每个早退都必须说出理由"就成为一条可检查的规则：唯一的
+    /// 早退在这里，而它一定留下一条读数（`check-render-outcome.py` 钉住这一点）。
+    ///
+    /// 【为什么按 2 的幂分档而不是限流】要看的恰恰是"连续放弃了多少次"：限流窗口是
+    /// 时间，它会把"一秒内放弃了 500 次"读成"一秒放弃了 1 次"。分档把 1000 次放弃压成
+    /// 10 行，同时保住"这条路在反复放弃"的形状。
+    fn defer_round(&self, reason: &'static str) -> Result<PrepareOutcome, String> {
+        super::note_render_deferred(reason);
+        // 【WP-7】连续**同一个**原因才累计；换了原因说明卡点是另一件事。
+        let streak = {
+            let mut last = self.defer_reason.lock_or_recover();
+            if *last == Some(reason) {
+                self.defer_streak.fetch_add(1, Ordering::AcqRel) + 1
+            } else {
+                *last = Some(reason);
+                self.defer_streak.store(1, Ordering::Release);
+                1
+            }
+        };
+        let bucket = streak.next_power_of_two();
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Debug,
+            "ara.render.deferred",
+            (reason, bucket),
+            || format!("[render] deferred reason={reason} streak={streak}"),
+        );
+        // 【连续同因超过 N 次必须是一条 WARN】退避表会把"永远 2 s"压成安静的重排，
+        // 只留 Debug 时它看起来与正常慢渲染完全一样。按 2 的幂次触发一次（键限流兜底），
+        // 让真正停摆的形状在默认级别也看得见。
+        const STUCK_WARN_AFTER: u32 = 8;
+        if streak >= STUCK_WARN_AFTER && streak.is_power_of_two() {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.render.deferred.stuck",
+                format_args!(
+                    "[render] deferred reason={reason} streak={streak}: the same round keeps being rescheduled without settling"
+                ),
+            );
+        }
+        Ok(PrepareOutcome::Deferred(reason))
+    }
+
+    /// 这一轮处理完了、但没有新产物（WP-7）：清脏、归零退避，并留一条边沿读数。
+    ///
+    /// 【为什么是终态】重复闸、空输入与预期静音都已经得出确定结论；把它们记成
+    /// `Deferred` 会让 worker 按退避表永远重排同一份不变的世界（现场 1885 条
+    /// `repeat-suppressed`）。
+    fn settle_round(
+        &self,
+        reason: &'static str,
+        model: u64,
+        edit: u64,
+        epoch: u64,
+    ) -> Result<PrepareOutcome, String> {
+        self.note_round_clean();
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Info,
+            "ara.render.settled",
+            (reason, model, edit, epoch),
+            || {
+                format!(
+                    "[render] settled reason={reason} version=model:{model} edit:{edit} epoch:{epoch}"
+                )
+            },
+        );
+        Ok(PrepareOutcome::Settled(reason))
+    }
+
+    /// 这一轮真的处理完了（发布成功 / 已是最新）：把"连续放弃"归零。
+    ///
+    /// 【为什么必须归零】不归零时 `streak` 会跨越成功继续累加，于是分档读数会把"偶尔
+    /// 跳过"与"一直跳过"写成同一个数。归零之后，下一行的 `streak=1` 就是"刚刚又开
+    /// 始放弃"的意思。
+    fn note_round_clean(&self) {
+        self.defer_streak.store(0, Ordering::Release);
+        *self.defer_reason.lock_or_recover() = None;
+    }
+
     /// 后台冻结/计算/发布三阶段；撤销标记和全部版本在发布短事务内重新验证。
     pub(super) fn prepare_job(
         &self,
         cancel: Arc<std::sync::atomic::AtomicBool>,
-    ) -> Result<(), String> {
+    ) -> Result<PrepareOutcome, String> {
+        // 【这一轮从什么时候开始】`[render] published … ms=` 的唯一来源。它量的是
+        // "这一版从进入决策到发布完成"的墙钟，含合成与等事务的时间 —— 那正是用户
+        // 能感觉到的那一段（"画完曲线多久出声"）。
+        let round_started = std::time::Instant::now();
+        // 【先刷自己那一份几何，再取事务】见 `refresh_if_generation_changed`：本函数跑在
+        // `hfs-render-prepare` 线程上，是"实例自己干活"的唯一合法位置。放在取事务**之前**
+        // 是硬要求 —— 那里面有真实宿主调用，而 `document.transaction` 的持有时间预算是
+        // P99 ≤ 5 ms。
+        self.refresh_if_generation_changed();
         // Capture 形态没有 ARA 文档；在取文档**之前**分流，否则它会以
         // "document closed" 收场，而那条路对 Capture 是常态而非错误。
         //
@@ -847,7 +1147,12 @@ impl ExtensionOwner {
         // `renders()` 早就因为同一理由绕开了 `mode()`（见它的注释）；准入侧与产出侧
         // 必须问同一个问题，否则"该出声"与"还没到时候"会各自漂移。
         if !self.is_bound() && self.capture.has_material() {
-            return self.capture_prepare_job(cancel);
+            // 【Capture 形态没有"模型收口"这回事】它自己那条链已经在内部处理了"素材
+            // 还没到"（`capture_offline_ready` 会重排），所以这里把 `Ok(())` 读成
+            // "这一轮处理完了"是诚实的。
+            return self
+                .capture_prepare_job(cancel)
+                .map(|()| PrepareOutcome::Published);
         }
         let Some(document) = self
             .document
@@ -857,35 +1162,177 @@ impl ExtensionOwner {
         else {
             return Err("document closed".into());
         };
-        let (model, edit, epoch, scope, keys, input) = {
-            let _transaction = document.transaction.lock_or_recover();
-            if !document.ready.load(Ordering::Acquire) {
-                return Ok(());
+        let (model, edit, epoch, assignment, keys, version, input) = {
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
+            if !document.model_settled.load(Ordering::Acquire) {
+                // 【这一条是"完全不渲染"的头号来源】`model_settled` 只有
+                // `prepare_renderers` 能置真，而它自己会因为拿不到事务而早退（现场
+                // 52 次 `[lock] skipped … for prepare_renderers`）。于是这里早退 ⇒ 脏位
+                // 被清 ⇒ 补排被自己挡掉 ⇒ 再也没有人来置真 ⇒ 曲线画完了不出声。
+                // 【WP-6】除了实例自己的退避，再登记一次文档级待办，让 20 ms 节拍
+                // 替宿主线程重试 `prepare_renderers`。
+                document.note_model_settle_pending();
+                return self.defer_round("model-not-settled");
             }
-            let edits = document.edits.lock_or_recover().clone();
+            let edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .clone();
             let (keys, input) = self.ara_render_input(&document, &edits, edits.revision > 0)?;
+            // 【版本必须与输入同代】assignment 在 `ara_render_input` 之前读：它描述的是
+            // "这份输入是按哪一版分配冻结的"。放在后面读会把中途的分配变化当成已有内容。
+            let assignment = self.assignment_revision();
             // actor可能已发布本代两率结果；同版本重排队不应再争预算或留下伪失败状态。
             let version = PreparedVersion {
                 model: document.revision.load(Ordering::Acquire),
                 edit: edits.revision,
                 epoch: document.render_epoch.load(Ordering::Acquire),
-                scope: document.scope_revision.load(Ordering::Acquire),
+                assignment,
                 keys: keys.clone(),
             };
-            if self.prepared.lock_or_recover().as_ref() == Some(&version)
-                && self.snapshots.iter().all(|snapshot| snapshot.is_ready())
-            {
-                return Ok(());
+            // 【WP-15：一行回答"为什么又渲染了"】版本五分量的读数 + 这一轮是渲染还是
+            // 跳过 + **是哪个分量让版本变了**。没有这一行时，同类报障只能从 8 MiB 日志里
+            // 反推"到底谁在动"（现场只有 `dirty_reason` 一个原子读数，且只在关闭时打印）。
+            let previous = self.prepared.lock_or_recover().clone();
+            // 【上一次**决策**，不是上一次成功发布】见 last_decision 的说明。
+            // 同一版本再次进入决策 = 上一轮被 supersede / 空轮 / 静音轮，
+            // 这一轮是**重试**而不是"内容又变了"。
+            let deciding = {
+                let previous_decision = self.last_decision.lock_or_recover().clone();
+                let label = previous_decision.as_ref().map_or("first", |decision| {
+                    if decision == &version {
+                        "retry"
+                    } else {
+                        PreparedVersion::deciding_component(decision, &version)
+                    }
+                });
+                *self.last_decision.lock_or_recover() = Some(version.clone());
+                label
+            };
+            // 【两个事实，两个判据】见 `published_once` 的说明：
+            //   * `published` = 这一版**算过并发布了**（版本相同 **且** 产物还在）；
+            //   * `snapshots_ready` = 两个输出率的原子指针都非空。
+            //
+            // 合成一个布尔（旧实现只有后者的否定）会让"输入被临时收回"与"内容变了"
+            // 无法区分 —— 而它们的处置相反。现在前者由 `published_once` 表达
+            // （`revoke_snapshots` 会清它），后者仍要问一次指针，因为**任一**输出率
+            // 被清空都必须重发（两个发布器共享同一份 PCM，清一个就是缺一档）。
+            let published =
+                previous.as_ref() == Some(&version) && self.published_once.load(Ordering::Acquire);
+            let snapshots_ready = self.snapshots.iter().all(|snapshot| snapshot.is_ready());
+            let render_now = !published || !snapshots_ready;
+            // 【只在**结论翻转**时打一行】这条读数每次决策都跑一次（3 小时会话里被限流
+            // 抑制 16 670 次，即调用 16 671 次），而它的结论在稳态下几乎恒为"跳过"。
+            // 限流把 16 671 次压成 41 行，但每一次调用照样构造参数、遍历五个分量；
+            // 边沿触发把"没有翻转"的那些**整个省掉**，留下的是"谁让它开始/停止渲染"。
+            // 【`since_publish` 与 `deciding` 回答的是两个不同的问题】
+            //   * `deciding` = 与**上一次决策**比，谁变了 —— 用来识别"同一版本又被决策
+            //     了一次"（`retry`）；
+            //   * `since_publish` = 与**已发布的那一版**比，谁变了 —— 这才是"为什么又
+            //     要渲染"的真答案。旧读数只有前者，于是"发布成功后的正常跳过"与
+            //     "算了一轮却什么都没发布"在日志里都写作 `retry`：现场 752 次决策里
+            //     376 次是 render，而真正发布的行远少于此，两者无法区分。
+            let since_publish = previous.as_ref().map_or("never", |published| {
+                if published == &version {
+                    "same"
+                } else {
+                    PreparedVersion::deciding_component(published, &version)
+                }
+            });
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Debug,
+                "ara.render.version",
+                render_now,
+                || {
+                    format!(
+                        "[render] version model={} edit={} epoch={} assignment={} keys={} -> {} \
+                         (deciding={deciding} since_publish={since_publish} \
+                         published={} snapshots_ready={})",
+                        version.model,
+                        version.edit,
+                        version.epoch,
+                        version.assignment,
+                        version.keys.len(),
+                        if render_now { "render" } else { "skip" },
+                        self.published_once.load(Ordering::Acquire),
+                        snapshots_ready,
+                    )
+                },
+            );
+            if !render_now {
+                // 【正常路径，不是放弃】这一版已经算过并发布过，产物还在。它与
+                // `defer_round` 的区别是**结论**：这里什么都不用做，而那条路上有活
+                // 没干完。它仍走 `Published`（产物确实在位），并顺手把"连续放弃"
+                // 归零 —— 否则一次成功之后的偶发跳过会继承上一次的 streak。
+                self.note_round_clean();
+                return Ok(PrepareOutcome::Published);
             }
             (
                 document.revision.load(Ordering::Acquire),
                 edits.revision,
                 document.render_epoch.load(Ordering::Acquire),
-                document.scope_revision.load(Ordering::Acquire),
+                assignment,
                 keys,
+                version,
                 input,
             )
         };
+        // 【I8：同一份版本反复渲染 ⇒ 判自激、停】
+        //
+        // 这一段必须在"真正要渲染"的位置（`prepared` 早退之后）：闸要数的是**渲染**，
+        // 不是"被通知了几次"。触发后直接返回成功 —— 脏位由 worker 清掉，于是"失败 ⇒
+        // 仍有脏 ⇒ 补排 ⇒ 再失败"那条自旋被截断；下一次版本真的变化（用户编辑 / 宿主
+        // 补发输入）时闸自动放行。
+        let now = std::time::Instant::now();
+        // 【缺源的轮次不进重复闸】见 `RenderInput::has_unpublished_sources`：素材迟到
+        // 既不是"同一版本又被渲染了一次"，也不会推进版本，让它计次等于把恢复的那一次
+        // 亲手压掉。失败重排本身仍由 `PrepareRetryGate` 限流，不会因此变成自旋。
+        let verdict = if input.has_unpublished_sources() {
+            crate::render::extension::RepeatVerdict::Proceed
+        } else {
+            self.repeat_gate.lock_or_recover().observe(&version, now)
+        };
+        if let crate::render::extension::RepeatVerdict::Suppress { count, elapsed } = verdict {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.render.repeat-gate",
+                format_args!(
+                    "[render] the same prepared version rendered {count} times in {} ms without a \
+                     user edit (deciding component: pitch-key); further rounds are suppressed until \
+                     something really changes",
+                    elapsed.as_millis()
+                ),
+            );
+            return self.settle_round("repeat-suppressed", model, edit, epoch);
+        }
+        if let Some(timeline) = input.timeline.as_ref() {
+            self.midi_preview.store(std::sync::Arc::new(
+                hifishifter_kernel::midi_preview::MidiPreviewSchedule::from_timeline(timeline),
+            ));
+            // 【退化片段的渲染读数】源窗口收成空 = 这一条只出静音（I9 的降级），而它
+            // 在界面上仍然是一条**存在**的片段。没有这条读数时，"某一段没声音"会被
+            // 误判成渲染失败 —— 而事实是映射层已经判定它没有可读素材。
+            let degenerate = timeline
+                .clips
+                .iter()
+                .filter(|clip| {
+                    clip.source_path.is_some()
+                        && (clip.source_end_sec - clip.source_start_sec).abs() <= 1e-9
+                })
+                .count();
+            if degenerate > 0 {
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Debug,
+                    "ara.render.degenerate-region",
+                    format_args!(
+                        "[ara] {degenerate} clip(s) in this round have an empty source window; \
+                         they render silence by design (the region lies outside its source)"
+                    ),
+                );
+            }
+        }
         for publisher in &self.snapshots {
             publisher.collect_retired();
         }
@@ -894,7 +1341,31 @@ impl ExtensionOwner {
         // regions=0`）。旧实现把这份空输入渲成**空快照**再发布：`is_ready()` 变真、
         // 播放侧逐样本返回 0 —— 整条轨静音，直到下一次真正的分配把快照换回来。
         // 现在它有一个自己的名字：什么都不发布，上一份好快照继续可听。
-        let snapshots = match input.render(cancel.clone())? {
+        // 【准入：同时进行的整段合成有上界】并发度由宿主决定（REAPER 一个 playback
+        // region 一个实例），所以「N 个实例同时醒着」必须被收敛成「最多 K 个整段合成
+        // 同时在跑」。拿不到名额时它做**有界退让**然后照常渲染 —— 正确性永远高于这条
+        // 良性指标（见 `render::admission`）。
+        let admitted = crate::render::admission::global_admission().acquire();
+        if !admitted.admitted() {
+            // 【超时放行必须留痕】它是「上界没生效」的唯一证据；静默放行会让
+            // 「并发真的有界吗」永远无法从日志回答。
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.render.admission-overflow",
+                format_args!(
+                    "[ara] the render admission ceiling was exhausted for 2 s; this round renders anyway (ceiling={})",
+                    crate::render::admission::global_admission().ceiling()
+                ),
+            );
+        }
+        // 【借文档级交错视图】见 `render::interleaved`：52 个实例渲染同一份源时，
+        // 源在进程内只有一份，本次渲染不再为它付预算。
+        let rendered =
+            input.render_with_progress_and_cache(cancel.clone(), None, Some(&document.interleaved));
+        // 【名额在渲染一结束就归还】后面的发布与日志不需要它，而 52 个实例的
+        // 等待时间直接取决于这里占了多久。
+        drop(admitted);
+        let snapshots = match rendered? {
             crate::render::input::RenderOutcome::Snapshots(snapshots) => snapshots,
             crate::render::input::RenderOutcome::Nothing => {
                 hifishifter_kernel::log_limiter::emit_limited_key(
@@ -904,23 +1375,42 @@ impl ExtensionOwner {
                         "[ara] this round has no renderable clip; the published snapshot is kept"
                     ),
                 );
-                return Ok(());
+                return self.settle_round("nothing-to-render", model, edit, epoch);
+            }
+            crate::render::input::RenderOutcome::Silence => {
+                // 预期静音（只有 MIDI / 没有音频内容）：不发布、不报错，上一份快照
+                // 继续沿用。与 Nothing 的区别只在**语义**上（这条不是"还在等"）。
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Debug,
+                    "ara.prepare.silence",
+                    format_args!("[ara] timeline has no audio content; silence is expected"),
+                );
+                return self.settle_round("silence-expected", model, edit, epoch);
             }
         };
-        Self::log_snapshot_integrity(&snapshots);
+        Self::log_snapshot_integrity(&snapshots, input.timeline.as_ref(), &input.sources);
         // 【重排必须发生在**出锁之后**】`prepare()` 会走一串取锁路径（诊断行、形态
         // 判定、准备队列）。在持有 `document.transaction` 时调用它，就是让"文档事务 →
         // 任意其它锁"这条隐藏锁序成立；而 `prepare_job` 自己的 `Retry` 又会被 worker
         // 立刻再跑一遍 —— 两条加起来就是现场那"2 s × N"的空转。
         let superseded = {
-            let _transaction = document.transaction.lock_or_recover();
-            if cancel.load(Ordering::Acquire) || !document.ready.load(Ordering::Acquire) {
-                return Ok(());
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
+            if cancel.load(Ordering::Acquire) || !document.model_settled.load(Ordering::Acquire) {
+                // 【这里丢掉的是**一份已经算完的快照**】渲染已经跑完了，只是世界在
+                // 这之后变了。丢掉它是正确的（旧内容不能发布），但把脏位一起清掉是
+                // 错的 —— 那一轮的工作白做，而且没有人会再来一次。
+                return self.defer_round("cancelled-or-unsettled");
             }
             if document.revision.load(Ordering::Acquire) != model
-                || document.edits.lock_or_recover().revision != edit
+                || document
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .revision
+                    != edit
                 || document.render_epoch.load(Ordering::Acquire) != epoch
-                || document.scope_revision.load(Ordering::Acquire) != scope
+                || self.assignment_revision() != assignment
                 || self.assigned_regions().map_err(|e| e.to_string())? != keys
             {
                 // 跨轨接受新参数不一定有新的 model callback；丢弃后补排最新任务，
@@ -943,7 +1433,7 @@ impl ExtensionOwner {
                 "ara.prepare.empty-assignment",
                 format_args!("[ara] no region is assigned to this renderer right now; the published snapshot is kept instead of replacing it with an empty one"),
             );
-                    return Ok(());
+                    return self.defer_round("empty-assignment");
                 }
                 if !self
                     .snapshots
@@ -958,55 +1448,49 @@ impl ExtensionOwner {
                         .publish_shared(snapshot)
                         .map_err(|e| format!("snapshot publish failed: {e:?}"))?;
                 }
-                self.record_prepared(model, edit, epoch, scope, keys.clone());
-                log::info!(
-                "[ara] background snapshot ready role={} revision={edit} model={model} regions={}",
-                self.role.load(Ordering::Relaxed),
-                keys.len()
-            );
+                self.record_prepared(model, edit, epoch, assignment, keys.clone());
+                // 【发布成功 ⇒ 首快照闸门归零】下一次真的失去快照时从最短间隔重新开始，
+                // 而不是继承失败留下的长退避。（脏位由 `prepare_job` 统一清。）
+                self.first_snapshot_gate.lock_or_recover().satisfied();
+                // 【"真的发布了"必须有一条正面读数】此前这条路径唯一的痕迹是
+                // `[ara] background snapshot ready`（Debug + 10 s 限流），于是
+                // "画完曲线 300 ms 内有没有出声"这个问题只能靠猜。这一行是它的答案，
+                // 也是本方案 §6.3 三条验收读数里的第三条。
+                self.note_round_clean();
+                // 【为什么是边沿触发而不是限流】这一行的判据是"**这一版**发布了"，
+                // 而一版会被 105 个实例各自发布一次。按版本去重之后，一次用户编辑
+                // 只留一行；按时间限流则会把"画了五笔、只看到一行"读成"只发布了一次"。
+                hifishifter_kernel::log_limiter::emit_on_change(
+                    log::Level::Info,
+                    "ara.render.published",
+                    (model, edit, epoch),
+                    || {
+                        format!(
+                            "[render] published version=model:{model} edit:{edit} epoch:{epoch} \
+                             keys:{} ms={}",
+                            keys.len(),
+                            round_started.elapsed().as_millis()
+                        )
+                    },
+                );
+                // 【这条读数已经删除】它此前每发布一份快照打一行（现场 5 784 行），而
+                // 携带的信息与上面那行 `[render] published` 完全重合 —— 后者按**版本**
+                // 去重，105 个实例发布同一版只留一行。两份读数并存时，任何一次"到底发布
+                // 了几次"的判断都要先减掉其中一份，那正是上一轮把 3 113 次决策读错的
+                // 同一个原因。
                 false
             }
         };
         if superseded {
-            self.requeue_superseded_prepare();
+            // 【这一条以前是**死代码**】旧顺序逐行是：置脏 → `wake_prepare`（被
+            // `prepare_inflight` 挡掉，闸还没还）→ 返回 `Ok(())` → 调度器清脏位 →
+            // 还闸 → 补排看见脏位已是 false ⇒ 什么都不做。也就是说"渲染期间版本被
+            // 取代"这一类**永远不会重试**，而它恰好是"画完曲线不出声"最常见的那条。
+            // 现在它有一个自己的结论：脏位保持，8 ms 后重排。
+            return Ok(PrepareOutcome::Superseded);
         }
-        Ok(())
-    }
-
-    /// 版本被取代后的补排 —— **只排队**，且同一批版本变化最多补排几次。
-    ///
-    /// 【为什么要收敛闸】一次导入会连续触发多条 region 创建/更新，每一条都推进
-    /// `document.revision`。没有闸时这条链是：发布成功 → 版本已变 → 补排 → 又变 →
-    /// …，每次都完整合成一遍。现场 22:58:08–11 的 6 次 `mixdown` 与 22:58:56 的 3 次
-    /// 全是它的脚印，而一行 `[ara] prepared` 都没有 —— 每次都在版本重检处被丢弃。
-    ///
-    /// 【为什么只记一行就停】继续排不会收敛：宿主那一轮编辑还没结束，版本必然还会变。
-    /// 停下来的代价是"这一版快照暂时是旧的"，而下一轮 `endEditing` 会重新驱动它；
-    /// 不停下来的代价是宿主线程与 worker 一起被拖死。
-    fn requeue_superseded_prepare(&self) {
-        let allowed = {
-            let mut gate = self.prepare_retry.lock_or_recover();
-            gate.allow(std::time::Instant::now())
-        };
-        if !allowed {
-            let report = {
-                let mut gate = self.prepare_retry.lock_or_recover();
-                gate.should_report()
-            };
-            if report {
-                hifishifter_kernel::log_limiter::emit_limited_key(
-                    log::Level::Warn,
-                    "ara.prepare.non-convergent",
-                    format_args!(
-                        "[ara] prepare did not converge ({} requeues within {} ms); waiting for the next model change instead of spinning",
-                        crate::render::extension::PREPARE_RETRY_LIMIT,
-                        crate::render::extension::PREPARE_RETRY_WINDOW.as_millis()
-                    ),
-                );
-            }
-            return;
-        }
-        self.prepare();
+        self.note_round_clean();
+        Ok(PrepareOutcome::Published)
     }
 
     /// 发布前扫一遍快照**内容**：短洞（2 ~ 250 ms、两侧都有信号）是"断断续续"的直接证据。
@@ -1021,6 +1505,11 @@ impl ExtensionOwner {
     /// 一句唱完的换气、间奏、句尾收音都长得多或一侧没有信号，不该进这份读数。
     fn log_snapshot_integrity(
         snapshots: &[std::sync::Arc<crate::render::snapshot::PlaybackSnapshot>],
+        timeline: Option<&hifishifter_kernel::state::TimelineState>,
+        sources: &std::collections::HashMap<
+            String,
+            std::sync::Arc<crate::render::source::SourcePcm>,
+        >,
     ) {
         let Some(snapshot) = snapshots.first() else {
             return;
@@ -1039,9 +1528,14 @@ impl ExtensionOwner {
             let hi = hi.min(frames);
             lo < hi && (lo..hi).any(|index| level(index) >= SNAPSHOT_HOLE_SIGNAL)
         };
-        let mut holes = 0usize;
         let mut silent_frames = 0usize;
         let mut places: Vec<f64> = Vec::new();
+        // 【为什么要把洞分两类】"内容里就有洞"与"混音造出了洞"在播放侧的所有读数里
+        // 逐样本相同，而处置相反：前者要去核对素材，后者要在合成/窗口映射里修。
+        // 判据是**同一段素材在同一时刻是不是也静音** —— 那需要源的 PCM，而它只在
+        // 这一层（`prepare_job` 的渲染输入）还活着。
+        let mut from_source = 0usize;
+        let mut introduced = 0usize;
         // 【为什么用 `is_finite && <= 地板` 而不是 `> 地板` 取反】NaN 与地板的比较
         // 两边都假：写成 `if value > FLOOR { 前进 } else { 进入静音段 }` 时，一个
         // 非有限采样会让内层循环**一步都不前进** —— 那就是一次不返回的发布
@@ -1068,22 +1562,57 @@ impl ExtensionOwner {
             if !has_signal(before, start) || !has_signal(index, index + SNAPSHOT_HOLE_LOOKAROUND) {
                 continue;
             }
-            holes += 1;
             silent_frames += len;
+            let at_sec = (snapshot.origin_sample + start as i64) as f64 / rate;
             if places.len() < 8 {
-                places.push((snapshot.origin_sample + start as i64) as f64 / rate);
+                places.push(at_sec);
+            }
+            if source_is_silent_across(timeline, sources, at_sec, len as f64 / rate) {
+                from_source += 1;
+            } else {
+                introduced += 1;
             }
         }
-        if holes > 0 {
+        if introduced > 0 {
+            // 只有**混音引入**的洞才是缺陷：它意味着同一段素材本来有信号，被我们写成了零。
             hifishifter_kernel::log_limiter::emit_limited_key(
                 log::Level::Warn,
                 "ara.snapshot.integrity",
                 format_args!(
-                    "[ara] the published snapshot has {holes} short silent run(s) inside signal ({silent_frames} frames); first at {places:?}s — the content itself is chopped, not the playback path",
+                    "[ara] the published snapshot has {introduced} short silent run(s) that are NOT in the source material ({silent_frames} frames total); first at {places:?}s — the mixdown introduced them, not the source",
                 ),
             );
+        } else if from_source > 0 {
+            // 【为什么降成 INFO】这些洞在源文件里逐样本相同。它们不是缺陷，而是"这段
+            // 素材本身就在这里静音"。现场（REAPER 7.8.5，2026-12-01 01:40:39）那条
+            // `8426 frames at 138.338s` 的 WARN 就是这样一条 —— 同一份 `Vocal-5-1.wav`
+            // 在 3.8245 s 处有一段 8425 帧的数字零，item 起点不同 ⇒ 洞落在不同的工程秒。
+            // 报成 WARN 会让每一轮排查都从"混音写零了"开始，而方向恰好相反。
+            //
+            // 【为什么不过限流器】限流器只放行 Warn / Error：一条挂在它下面的 `Info`
+            // 在默认级别下**永远不会打印** —— 那等于把"素材本来就在这里静音"这个结论
+            // 藏起来，下一轮排查又只能从"混音写零了"开始。同一函数的 `else` 分支本来
+            // 就是一条不带限流的 `log::info!`，这里与它对齐。
+            // 【边沿触发】"素材本来就在这里静音"是**结论**，不是事件：同一份工程里它会
+            // 每一份快照都成立（现场 3 小时里 4 236 行）。只有结论变化（洞的数量或位置
+            // 变了）才是新信息 —— 那正是需要看的那一刻。
+            hifishifter_kernel::log_limiter::emit_on_change(
+                log::Level::Info,
+                "ara.snapshot.integrity.source-silent",
+                (from_source, silent_frames),
+                || {
+                    format!(
+                        "[ara] snapshot integrity: {from_source} short silent run(s) inside signal are also silent in the source material ({silent_frames} frames total); first at {places:?}s — nothing was introduced by the mixdown",
+                    )
+                },
+            );
         } else {
-            log::info!(
+            // 【为什么降到 trace】它是每一份快照的**阴性**读数：稳态下恒为真，没有任何
+            // 信息量。此前它挂在 `emit_on_change` 上，而那个去重键是**进程级**的、状态里
+            // 却带着**逐实例**的 `frames` —— 105 个实例共用一个键时，A 的 8005 帧与 B 的
+            // 14783 帧会互相触发，于是每一份快照都打一行（现场 5 759 行，占整份日志的
+            // 六分之一）。阴性读数本来就不需要去重机制，只需要一个静态级别判定。
+            log::trace!(
                 "[ara] snapshot integrity: no short silent run inside signal ({} frames @ {} Hz, origin={})",
                 frames,
                 snapshot.sample_rate,
@@ -1091,6 +1620,71 @@ impl ExtensionOwner {
             );
         }
     }
+}
+
+/// 这一小段静音在**源素材**里是不是也是静音。
+///
+/// 【判据】取覆盖该时刻的片段，把工程时间按 `source_start + (t - clip.start) * rate`
+/// 映射回源域，再在源 PCM 的同一段上数零帧。95% 以上是零才认——留 5% 余量给重采样/
+/// 抖动，避免"源里几乎全静音、混音里恰好有一个采样非零"被误判成"混音造出来的洞"。
+///
+/// 【为什么找不到源就答"不是"】`false` 会让这条洞走 WARN 分支。宁可多报一次可疑，
+/// 也不要把一个真的混音缺陷说成"素材本来如此"。
+fn source_is_silent_across(
+    timeline: Option<&hifishifter_kernel::state::TimelineState>,
+    sources: &std::collections::HashMap<String, std::sync::Arc<crate::render::source::SourcePcm>>,
+    at_sec: f64,
+    dur_sec: f64,
+) -> bool {
+    let Some(timeline) = timeline else {
+        return false;
+    };
+    let Some(clip) = timeline
+        .clips
+        .iter()
+        .find(|clip| clip.start_sec <= at_sec && at_sec < clip.start_sec + clip.length_sec)
+    else {
+        return false;
+    };
+    // 倒放/循环源的映射比这里能表达的复杂（见 `snapshot_covered`）：退回"不是"。
+    if clip.reversed {
+        return false;
+    }
+    let take = clip
+        .takes
+        .get(clip.active_take_index())
+        .or_else(|| clip.takes.first());
+    if take.is_some_and(|take| take.loop_enabled) {
+        return false;
+    }
+    let ratio = take
+        .map(|take| f64::from(take.playback_rate))
+        .unwrap_or(f64::from(clip.playback_rate));
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return false;
+    }
+    let Some(source_id) = clip.source_path.as_ref() else {
+        return false;
+    };
+    let Some(pcm) = sources.get(source_id) else {
+        return false;
+    };
+    let rate = f64::from(pcm.sample_rate.max(1));
+    let source_start = clip.source_start_sec + (at_sec - clip.start_sec) * ratio;
+    let lo = (source_start * rate).floor().max(0.0) as usize;
+    let hi = ((source_start + dur_sec * ratio) * rate).ceil().max(0.0) as usize;
+    let Some(plane) = pcm.planes.first() else {
+        return false;
+    };
+    if lo >= hi || hi > plane.len() {
+        return false;
+    }
+    let window = &plane[lo..hi];
+    let silent = window
+        .iter()
+        .filter(|value| value.abs().is_finite() && value.abs() <= SNAPSHOT_HOLE_FLOOR)
+        .count();
+    silent * 20 >= window.len() * 19
 }
 
 /// 判"静音"的地板：低于它就是数字零（或残余噪声底）。

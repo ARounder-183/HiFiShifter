@@ -51,10 +51,9 @@ fn wait_pitch_analysis_stays_pending_until_live_curve_is_published() {
     let clip_cache_key = {
         let tl = host.app_state.timeline.lock().unwrap();
         let clip = &tl.clips[0];
-        let key_result =
-            hifishifter_kernel::pitch_clip::get_clip_pitch_midi_global(&tl, clip, &root, 5.0);
+        let key_result = hifishifter_kernel::pitch_clip::get_clip_pitch_midi_global(clip, 5.0);
         assert!(key_result.is_none(), "cold cache starts empty");
-        hifishifter_kernel::pitch_clip::clip_pitch_cache_key(&tl, clip, &root, 5.0)
+        hifishifter_kernel::pitch_clip::clip_pitch_cache_key(clip, 5.0)
             .expect("fixture clip must have a pitch key")
     };
 

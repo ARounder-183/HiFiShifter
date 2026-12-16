@@ -24,7 +24,21 @@
  * 参数编辑器刻意在 pointerdown 里 preventDefault 自管焦点，只按 `document.activeElement`
  * 判断会把它们的按键抢到文件列表里。
  */
-export type EditSurfaceId = "timeline" | "pianoRoll" | "trackHeader" | "fileBrowser";
+export type EditSurfaceId =
+    | "timeline"
+    | "pianoRoll"
+    | "trackHeader"
+    | "fileBrowser"
+    /**
+     * MIDI 音符编辑器面板。
+     *
+     * 【为什么必须是一个**合法**表面】旧面板在画布上写了
+     * `data-hs-surface="midiEditor"`，但那个值不在这里 —— `resolveSurfaceFromTarget`
+     * 会把它**丢弃**并返回 null。于是"在 MIDI 编辑器里按 Ctrl+C"归属到上一个
+     * 被点过的表面（通常是时间轴），复制的是片段而不是音符。声明一个系统不认识的
+     * 表面比不声明更糟：它看起来是对的。
+     */
+    | "midiEditor";
 
 /** 各编辑表面根元素声明的规范属性（closest 就近解析，允许嵌套）。 */
 export const EDIT_SURFACE_ATTR = "data-hs-surface";
@@ -53,7 +67,8 @@ export function resolveSurfaceFromTarget(target: EventTarget | null): EditSurfac
         value === "timeline" ||
         value === "pianoRoll" ||
         value === "trackHeader" ||
-        value === "fileBrowser"
+        value === "fileBrowser" ||
+        value === "midiEditor"
     ) {
         return value;
     }

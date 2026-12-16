@@ -110,6 +110,75 @@ test("包装盒是块级 flex 容器，非 flex 父元素里也能铺满", () =>
     expect(tokens).not.toContain("inline-flex");
 });
 
+/*
+ * 滚轮归属判据（wheelPolicy）的回归：可滚动祖先里未聚焦时不得吃滚轮，
+ * 聚焦（焦点在 Radix 的 thumb 上）之后才步进。
+ */
+test("可滚动祖先里：未聚焦滚轮不改值也不 preventDefault；聚焦后步进", async () => {
+    const store = configureStore({ reducer: { keybindings: keybindingsReducer } });
+    const onChange = vi.fn();
+    act(() => {
+        root.render(
+            <Provider store={store}>
+                <div
+                    ref={(el) => {
+                        if (!el) return;
+                        el.style.overflowY = "auto";
+                        Object.defineProperty(el, "scrollHeight", {
+                            configurable: true,
+                            value: 300,
+                        });
+                        Object.defineProperty(el, "clientHeight", {
+                            configurable: true,
+                            value: 100,
+                        });
+                    }}
+                >
+                    <AppDensityProvider value="form">
+                        <AppSlider
+                            value={0}
+                            unit="percent"
+                            min={0}
+                            max={100}
+                            ariaLabel="test slider"
+                            onChange={onChange}
+                        />
+                    </AppDensityProvider>
+                </div>
+            </Provider>,
+        );
+    });
+    const box = container.querySelector<HTMLElement>(".hs-slider-box")!;
+    const thumb = container.querySelector<HTMLElement>('[role="slider"]')!;
+
+    const first = new WheelEvent("wheel", { deltaY: -100, bubbles: true, cancelable: true });
+    act(() => {
+        box.dispatchEvent(first);
+    });
+    await nextFrame();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(first.defaultPrevented).toBe(false);
+
+    act(() => {
+        thumb.focus();
+    });
+    const second = new WheelEvent("wheel", { deltaY: -100, bubbles: true, cancelable: true });
+    act(() => {
+        box.dispatchEvent(second);
+    });
+    await nextFrame();
+    expect(second.defaultPrevented).toBe(true);
+    expect(onChange).toHaveBeenCalled();
+});
+
+/** 等两帧，让帧合并提交器落地（与 wheelThrottle.test.tsx 同一手法）。 */
+async function nextFrame() {
+    await act(async () => {
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    });
+}
+
 test("显式 step=0.01 时方向键以 0.01 前进", () => {
     const store = configureStore({ reducer: { keybindings: keybindingsReducer } });
     const onChange = vi.fn();

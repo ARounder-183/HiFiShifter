@@ -50,6 +50,14 @@ export interface AppStatusChipProps {
     tooltip?: string;
     /** 原生浏览器提示。新代码优先用 `tooltip`。 */
     title?: string;
+    /**
+     * 是否作为 **live region** 播报。
+     *
+     * 【为什么默认 `off`】状态片有二十来处调用点，其中绝大多数是"会自己变化的计数"
+     * （载入中、已选 3 项）。默认播报等于每次数字变化都打断读屏。只有"用户现在必须
+     * 知道、而且只发生一次"的结论（错误、只读）才该显式打开。
+     */
+    live?: "off" | "polite" | "assertive";
 }
 
 /**
@@ -66,11 +74,15 @@ export function AppStatusChip({
     className,
     tooltip,
     title,
+    live = "off",
 }: AppStatusChipProps) {
     const { background, color } = TONE_STYLE[tone];
+    const liveProps =
+        live === "off" ? {} : ({ role: "status", "aria-live": live, "aria-atomic": true } as const);
     return (
         <span
             title={title}
+            {...liveProps}
             // 【为什么只写一个属性】与 `AppListRow` 同口径（`ui/ListRow.tsx:166`）：
             // `data-tooltip` 就是自定义通道的唯一入口，命中判据在
             // `AppTooltipProvider`（`components/AppTooltip.tsx:256`）。空串与

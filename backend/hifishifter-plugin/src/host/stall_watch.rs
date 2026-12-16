@@ -38,6 +38,13 @@ pub(crate) const DEFAULT_STALL_MS: u64 = 2000;
 /// 看门狗的采样间隔。
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 
+/// 一次取锁等这么久就整表打印（§[lock] thread=… waiting … at …§）。
+///
+/// 【为什么比宿主调用的阈值（2 s）短】取锁的正常上界是**毫秒**：本仓最长的临界区就是
+/// 毫秒级。等满 1 s 只可能是"有人持着它去做了一件慢事"或自锁 —— 两者都该在宿主被画成
+/// "未响应"之前就被点名。
+const LOCK_STALL_THRESHOLD: Duration = Duration::from_secs(1);
+
 /// 一个槽位：一次在飞的调用。
 struct Slot {
     active: AtomicBool,
@@ -319,6 +326,14 @@ fn ensure_watchdog() {
             .name("hfs-stall-watch".to_owned())
             .spawn(|| loop {
                 std::thread::sleep(SAMPLE_INTERVAL);
+                // 【锁等待先于宿主调用检查】卡死现场最常见的一条是"谁持着锁不放手"，
+                // 而它不是一次宿主调用 —— 上面那张表里根本没有它。见 §lock_watch§：
+                // 登记发生在**阻塞之前**，所以"永远取不到"在这里是可见的。
+                let lock_stalled =
+                    hifishifter_plugin_core::lock_watch::dump_if_stalled(LOCK_STALL_THRESHOLD);
+                if lock_stalled {
+                    crate::diagnostics::flush_writer_soon();
+                }
                 let Some(threshold) = stall_threshold() else {
                     continue;
                 };

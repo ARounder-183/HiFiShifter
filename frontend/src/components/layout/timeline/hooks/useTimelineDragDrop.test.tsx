@@ -71,11 +71,15 @@ function Harness() {
     preview = value;
     rerender = () => setRenderCount((n) => n + 1);
     finishDuration = () => setValue((prev) => (prev ? { ...prev, durationSec: 3 } : prev));
-    nativeResult = useTimelineDragDrop({ ...args, setDropPreview: setValue });
+    nativeResult = useTimelineDragDrop({ ...args, dropPreview: value, setDropPreview: setValue });
     domHandlers = useTimelineFileDrop({
         ...nativeResult,
-        beatFromClientX: args.beatFromClientX,
-        dragScrollLeftOf: () => 200,
+        viewRect: () => new DOMRect(300, 100, 800, 500),
+        headerRect: () => null,
+        scrollLeftPx: () => 200,
+        pxPerSec: 100,
+        playheadSec: () => 0,
+        snapDropStartSec: (sec: number) => sec,
         resolveTrackIdAtClientY: args.trackIdFromClientY,
         dropPreview: value,
         setDropPreview: (next) => {
@@ -84,10 +88,7 @@ function Harness() {
         },
         ensureDropPreviewDuration: args.ensureDropPreviewDuration,
         dispatch: args.dispatch,
-        onMidiClipPathChange: vi.fn(),
-        onMidiClipStartSecChange: vi.fn(),
-        onMidiClipTrackIdChange: vi.fn(),
-        onMidiClipDialogOpenChange: vi.fn(),
+        onDirectMidiImport: vi.fn(),
     });
     return (
         <div data-render={renderCount}>

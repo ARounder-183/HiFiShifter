@@ -12,46 +12,20 @@ use super::types::{EngineClip, EngineSnapshot, ResampledStereo, StretchJob, Stre
 use super::util::{quantize_i64, quantize_u32};
 
 pub(crate) fn compute_track_gains(tracks: &[Track]) -> HashMap<&str, (f32, bool, bool)> {
-    let by_id: HashMap<&str, &Track> = tracks.iter().map(|t| (t.id.as_str(), t)).collect();
-    let any_solo = tracks.iter().any(|t| t.solo);
-
-    let mut out = HashMap::with_capacity(tracks.len());
-
-    for t in tracks {
-        let mut gain = 1.0f32;
-        let mut muted = false;
-        let mut soloed = false;
-
-        let mut cur = Some(t.id.as_str());
-        let mut safety = 0;
-
-        while let Some(id) = cur {
-            if let Some(node) = by_id.get(id) {
-                gain *= crate::gain::clamp_gain(node.volume);
-                muted |= node.muted;
-                soloed |= node.solo;
-                cur = node.parent_id.as_deref();
-            } else {
-                break;
-            }
-
-            safety += 1;
-            if safety > 2048 {
-                break;
-            }
-        }
-
-        // Solo overrides mute: when a track (or its ancestor) is soloed,
-        // its own mute flag is ignored so that solo always wins.
-        let effective_muted = if any_solo && soloed { false } else { muted };
-
-        out.insert(
-            t.id.as_str(),
-            (gain, effective_muted, if any_solo { soloed } else { true }),
-        );
-    }
-
-    out
+    // 唯一语义在 kernel：这里只把拥有所有权的 map 投影成借用键，避免快照
+    // 与离线混音 / MIDI 试听各维护一份父子链与 solo 规则。
+    let outputs = hifishifter_kernel::state::compute_track_output_gains(tracks);
+    tracks
+        .iter()
+        .filter_map(|track| {
+            outputs.get(&track.id).map(|output| {
+                (
+                    track.id.as_str(),
+                    (output.gain, output.muted, output.solo_ok),
+                )
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn source_bounds_frames(
@@ -252,6 +226,9 @@ pub(crate) fn build_snapshot(
     let duration_frames = (timeline.project_sec.max(0.0) * out_rate as f64)
         .round()
         .max(0.0) as u64;
+    let midi_preview = std::sync::Arc::new(
+        hifishifter_kernel::midi_preview::MidiPreviewSchedule::from_timeline(timeline),
+    );
 
     let mut track_gain = compute_track_gains(&timeline.tracks);
     if gain_scope == crate::gain::GainScope::HostOwned {
@@ -950,9 +927,7 @@ pub(crate) fn build_snapshot(
                                 .and_then(|root| {
                                     timeline.params_by_root_track.get(root).map(|entry| {
                                         crate::pitch_clip::get_clip_pitch_midi_global(
-                                            timeline,
                                             clip,
-                                            root,
                                             entry.frame_period_ms.max(0.1),
                                         )
                                         .is_some()
@@ -1092,6 +1067,7 @@ pub(crate) fn build_snapshot(
         duration_frames,
         track_ids: Arc::new(track_ids),
         clips: Arc::new(clips_out),
+        midi_preview,
     }
 }
 
@@ -1118,6 +1094,7 @@ pub(crate) fn build_snapshot_for_file(
         sample_rate: out_rate,
         duration_frames: length_frames,
         track_ids: Arc::new(vec!["__file_preview__".to_string()]),
+        midi_preview: Arc::new(hifishifter_kernel::midi_preview::MidiPreviewSchedule::default()),
         clips: Arc::new(vec![EngineClip {
             clip_id: "__file_preview__".to_string(),
             track_id: "__file_preview__".to_string(),
@@ -1199,6 +1176,7 @@ mod tests {
         tl.tracks[0].pitch_analysis_algo = crate::state::PitchAnalysisAlgo::NsfHifiganOnnx;
         tl.clips.push(Clip {
             content_id: None,
+            content_identity: None,
             loop_period_sec: None,
             takes: vec![],
             active_take_id: None,
@@ -1248,6 +1226,8 @@ mod tests {
             group_id: None,
             midi_fill_gaps: false,
             midi_note_data: None,
+
+            midi_take: None,
         });
         let params = tl.params_by_root_track.entry(root).or_default();
         params

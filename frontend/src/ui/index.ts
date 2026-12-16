@@ -34,10 +34,12 @@ export {
 export {
     AppForm,
     AppField,
+    AppTextField,
     AppFormSection,
     AppSwitchRow,
     type AppFieldLabelWidth,
     type AppFieldProps,
+    type AppTextFieldProps,
     type AppFormProps,
     type AppFormSectionProps,
     type AppSwitchRowProps,
@@ -74,6 +76,8 @@ export {
     type AppDialogSize,
     type AppNoticeDialogProps,
 } from "./Dialog";
+
+export { DialogSplit, type DialogSplitProps } from "./DialogSplit";
 
 export { useDialogDraft } from "./useDialogDraft";
 

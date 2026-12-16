@@ -166,7 +166,7 @@ export function ChannelImportDialog({ open, onOpenChange }: ChannelImportDialogP
                             label={tf("clip_channel_import_tolerance")}
                             hint={tf("clip_channel_import_tolerance_hint")}
                         >
-                            <Flex align="center" gap="2">
+                            <Flex align="center" gap="2" wrap="wrap">
                                 <AppNumberField
                                     value={toleranceToPercent(draft.tolerance)}
                                     unit="percentFine"

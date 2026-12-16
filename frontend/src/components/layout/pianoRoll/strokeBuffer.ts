@@ -106,6 +106,15 @@ export interface StrokeBuffer {
     project(base: readonly number[], startFrame: number, stride: number, out?: number[]): number[];
     /** 提交用：把覆盖切成不超过 `maxFrames` 的连续段（升序）。 */
     segments(maxFrames: number): { startFrame: number; values: number[] }[];
+    /**
+     * 是否覆盖了 `[startFrame, startFrame + (frameCount - 1) * stride]` 取样网格上的
+     * 至少一帧。
+     *
+     * 【为什么需要它】提交后的释放判据不能只看"投影值相等"：缓冲没覆盖任何采样点时，
+     * 投影结果就是基准数组本身，逐点比较恒等 ⇒ 会被误判为"已追上"。这条检查把
+     * "覆盖层其实什么都没画"的窗口挡在门外。
+     */
+    coversAnySampledFrame(startFrame: number, frameCount: number, stride: number): boolean;
     /** 覆盖的帧区间（闭开区间）；空缓冲为 null。 */
     range(): { start: number; end: number } | null;
     clear(): void;
@@ -369,6 +378,19 @@ export function createStrokeBuffer(scope: string): StrokeBuffer {
             return target;
         },
 
+        coversAnySampledFrame(startFrame, frameCount, stride) {
+            if (frameCount <= 0 || !(stride > 0) || runs.length === 0) return false;
+            const lastFrame = startFrame + (frameCount - 1) * stride;
+            for (const run of runs) {
+                const end = runEnd(run);
+                if (end <= startFrame || run.startFrame > lastFrame) continue;
+                const firstIndex = Math.max(0, Math.ceil((run.startFrame - startFrame) / stride));
+                const frame = startFrame + firstIndex * stride;
+                if (frame <= lastFrame && frame < end) return true;
+            }
+            return false;
+        },
+
         segments(maxFrames) {
             const out: { startFrame: number; values: number[] }[] = [];
             const limit = Math.max(1, Math.floor(maxFrames));
@@ -411,6 +433,27 @@ export function createStrokeBuffer(scope: string): StrokeBuffer {
  * 而这两件事的变更语义相反：换参数该丢弃笔画，换窗口什么都不该发生。缓冲是绝对帧的，
  * 于是"窗口在哪"从类型里彻底消失，只剩作用域。
  */
+/**
+ * 一次参数提交的"权威已可见"凭据。
+ *
+ * 【为什么是 ticket 而不是几个布尔】提交成功后必须等到**这次写入之后**取的快照，
+ * 且快照的曲线代次不早于写入回包里的代次，还要在取样网格上真的看到提交段的每一段。
+ * 少任何一条，旧快照/空窗口就会把预览撤下，用户看到"松手先回弹再跳到新值"。
+ */
+export interface ParamCommitTicket {
+    /** 产生这张凭据的手势（用覆盖层创建时的全局版本号标识）。 */
+    readonly gestureId: number;
+    /** 写入回包里的后端曲线代次（`authority_revision`）。 */
+    readonly curveRevisionAtCommit: number;
+    /** 提交时已发出的最大取数序号（只有更大的序号才可能是提交之后取的）。 */
+    readonly requestSeqAtCommit: number;
+    /** 这次提交实际写入的片段（绝对帧 + 逐帧值）。 */
+    readonly committedRanges: readonly {
+        readonly startFrame: number;
+        readonly values: readonly number[];
+    }[];
+}
+
 export interface LiveEditOverride {
     /** 作用域（`v2|trackId|paramId`）。 */
     readonly scope: string;
@@ -430,6 +473,8 @@ export interface LiveEditOverride {
      * 而用户再次落笔时 {@link createLiveEditOverride} 会换一份新缓冲，旧值不会盖住新笔画。
      */
     committed?: boolean;
+    /** 本次提交的释放凭据；只有它满足全部条件才能撤下覆盖层。 */
+    commitTicket?: ParamCommitTicket;
     /** 投影缓存（同一窗口 + 同一缓冲版本只算一次）。 */
     cache: LiveProjectionCache | null;
 }
@@ -498,17 +543,51 @@ export function projectLiveEdit(live: LiveEditOverride, window: LiveProjectionWi
 }
 
 /**
+ * 曲线快照比较的 **f32 相对容差**。
+ *
+ * 【为什么绝对容差 1e-9 不够 —— 这是"旧位置参数线擦不掉"的根因】
+ * 后端把曲线存成 `Vec<f32>`，`get_param_frames` 的 PFB2 二进制路径又按
+ * `f32::to_le_bytes` 原样返回（见 `paramFramesBinaryCodec.ts` 的协议说明）。
+ * 前端笔画缓冲里是 JS 双精度：写进去的 `60.3` 回读成 `60.29999923706055`，
+ * 差 7.6e-7。1e-9 的绝对容差因此**永远**判为"还没追上"，已提交的 live 覆盖层
+ * 挂在屏幕上不撤；随后的剪辑移动（锁定参数线）把 `pv.edit` 搬到新位置时，
+ * 覆盖层仍按绝对帧把旧笔画画在旧位置 —— 用户看到"新位置有新线、旧位置旧线还在"。
+ *
+ * 相对项按 f32 的量级给出（≈2⁻²⁰，约 8 个 f32 ulp），既覆盖 `pitch_orig + edit`
+ * 这类后端 f32 合成误差，又远小于任何可听/可见的编辑量。
+ */
+const F32_RELATIVE_TOLERANCE = 1e-6;
+
+/**
  * 覆盖层是否已经把当前窗口的每一帧都兑现（提交后"等快照追上"的判据）。
  *
  * 【为什么不是"引用相等"】覆盖层与快照是两路独立 IPC；判据必须是**内容**：窗口里每一帧
- * 的投影值都等于后端刚给的曲线值，才算追上。容差与旧实现同口径（1e-9），因为快照是
- * f32 往返，逐位比较会把"已经一致"误判成"还没追上"，覆盖层就永远撤不下来。
+ * 的投影值都等于后端刚给的曲线值，才算追上。
+ *
+ * 【为什么先按 f32 量化再比】快照是 f32 往返（见 {@link F32_RELATIVE_TOLERANCE}）：
+ * 本地 `60.3` 与回读 `60.29999923706055` 是同一个存储值，必须先 `Math.fround`
+ * 再看是否逐位相等；后端若在 f32 上做过合成（pitch 的 orig+edit），再用相对容差兜底。
  */
 export function liveEditCaughtUp(
     live: LiveEditOverride,
     window: LiveProjectionWindow,
+    ticket?: ParamCommitTicket,
     tolerance = 1e-9,
 ): boolean {
+    /*
+     * 【先证明覆盖层真的落在窗口的取样网格上】没有覆盖点时 projectLiveEdit 返回的
+     * 就是基准数组，逐点比较恒等 —— 不先查这一条，空缓冲会被判为"已追上"。
+     */
+    if (
+        !live.buffer.coversAnySampledFrame(
+            window.startFrame,
+            window.edit.length,
+            Math.max(1, Math.round(window.stride) || 1),
+        )
+    ) {
+        return false;
+    }
+    if (ticket !== undefined && ticket.committedRanges.length === 0) return false;
     const projected = projectLiveEdit(live, window);
     const base = window.edit;
     if (projected.length !== base.length) return false;
@@ -517,7 +596,12 @@ export function liveEditCaughtUp(
         const right = base[i];
         if (left === right) continue;
         if (!Number.isFinite(left) || !Number.isFinite(right)) return false;
-        if (Math.abs(left - right) > tolerance) return false;
+        if (Math.fround(left) === right) continue;
+        const scale = Math.max(1, Math.abs(left), Math.abs(right));
+        if (Math.abs(left - right) <= Math.max(tolerance, scale * F32_RELATIVE_TOLERANCE)) {
+            continue;
+        }
+        return false;
     }
     return true;
 }

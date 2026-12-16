@@ -796,7 +796,6 @@ pub(super) fn move_clip(
     start_sec: f64,
     track_id: Option<String>,
     move_linked_params: Option<bool>,
-    auto_fade_updates: Option<Vec<crate::state::BulkClipStatePatch>>,
 ) -> crate::models::TimelineStatePayload {
     move_clips(
         state,
@@ -804,9 +803,9 @@ pub(super) fn move_clip(
             clip_id,
             start_sec,
             track_id,
+            ..Default::default()
         }],
         move_linked_params,
-        auto_fade_updates,
     )
 }
 
@@ -814,7 +813,6 @@ pub(super) fn move_clips(
     state: State<'_, AppState>,
     moves: Vec<crate::state::MoveClipPayload>,
     move_linked_params: Option<bool>,
-    auto_fade_updates: Option<Vec<crate::state::BulkClipStatePatch>>,
 ) -> crate::models::TimelineStatePayload {
     // 【为什么缺省值取**当前设置**而不是 false】「锁定参数线」是用户偏好，不是每次
     // 命令的一次性意图。前端不再传这一维（它曾经是一个会漂移的偏好快照：多选拖动
@@ -849,6 +847,25 @@ pub(super) fn move_clips(
         }
 
         tl.move_clips(&moves, move_linked_params);
+
+        // 自动交叉淡化的目标值随**同一次 move** 提交：几何 + auto fade 是同一个
+        // checkpoint。此前它靠几何提交之后的第二条 checkpoint:false 命令，那条路
+        // 在时序/宿主撤销块上有三个洞（见 autoCrossfade.ts 的说明）。
+        let auto_fade_updates: Vec<crate::state::BulkClipStatePatch> = moves
+            .iter()
+            .filter(|m| m.auto_fade_in_sec.is_some() || m.auto_fade_out_sec.is_some())
+            .map(|m| crate::state::BulkClipStatePatch {
+                clip_id: m.clip_id.clone(),
+                patch: crate::state::ClipStatePatch {
+                    auto_fade_in_sec: m.auto_fade_in_sec,
+                    auto_fade_out_sec: m.auto_fade_out_sec,
+                    ..Default::default()
+                },
+            })
+            .collect();
+        if !auto_fade_updates.is_empty() {
+            tl.patch_clips_state(&auto_fade_updates);
+        }
 
         // 波纹编辑：以“编辑区右边缘的变化量”平移后续剪辑。
         if ripple_mode != crate::state::RippleMode::Off && !before.is_empty() {
@@ -905,14 +922,6 @@ pub(super) fn move_clips(
                     affected_root_tracks.insert(root_id);
                 }
             }
-        }
-
-        // 自动交叉淡化与几何同事务写入：调用方（独立 App 的拖拽收尾）把最终
-        // auto fade 值随 move 请求一起送来，避免松手后先回灌旧几何/旧淡化、
-        // 再发第二条 bulk 请求纠正造成的画面与听感跳变。这里的补丁只改
-        // auto_fade_* 字段（或调用方明确给出的字段），不改变移动语义。
-        if let Some(updates) = auto_fade_updates.as_deref() {
-            tl.patch_clips_state(updates);
         }
 
         state.audio_engine.update_timeline(tl.clone());
@@ -1104,7 +1113,7 @@ pub(super) fn set_clip_state(
 }
 
 pub(super) fn set_clips_state_bulk(
-    state: State<'_, AppState>,
+    state: &AppState,
     updates: Vec<crate::state::BulkClipStatePatch>,
     checkpoint: Option<bool>,
     preview_gesture_id: Option<String>,
@@ -1112,6 +1121,13 @@ pub(super) fn set_clips_state_bulk(
     let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     if checkpoint.unwrap_or(true) {
         state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditClip);
+    } else if !state.history_step_is_open() {
+        // 【硬约束】checkpoint:false 的契约是「并入当前尚未封口的那一步」。没有
+        // 这么一步时若照常写入，这次改动就永远无法撤销 —— 属于静默的数据丢失。
+        // 拒绝而不是悄悄补一步：补一步会让调用方以为自己在合并，撤销边界却变了。
+        return crate::commands::common::timeline_error_payload(
+            "checkpoint:false without an open step",
+        );
     }
     // 波纹编辑（自动跟进，防御性）：批量更新可能携带起点/长度（尺寸）变更时生效。
     // 前端当前的 set_clips_state_bulk 只传 gain/muted/fades，不会触发；该路径用于覆盖
@@ -1139,7 +1155,7 @@ pub(super) fn set_clips_state_bulk(
     for update in &updates {
         if update.patch.channel_mode.is_some() {
             invalidate_take_related_caches(&update.clip_id);
-            maybe_schedule_formant_rebuild(&state, &tl, &update.clip_id);
+            maybe_schedule_formant_rebuild(state, &tl, &update.clip_id);
         }
     }
 
@@ -1152,7 +1168,7 @@ pub(super) fn set_clips_state_bulk(
         }
     }
 
-    let (ripple_mode, ripple_link) = ripple_settings(&state);
+    let (ripple_mode, ripple_link) = ripple_settings(state);
     let mut ripple_roots: HashSet<String> = HashSet::new();
     if ripple_mode != crate::state::RippleMode::Off && !resized_before.is_empty() {
         // 区域化波纹：把被批量重设尺寸的剪辑视为一个“编辑区域”，以区域最左起点
@@ -1209,7 +1225,10 @@ pub(super) fn set_clips_state_bulk(
     if let Some(gesture_id) = preview_gesture_id {
         state.audio_engine.clear_gain_preview(gesture_id);
     }
-    let mut payload = state.timeline_payload(&tl);
+    // 作用域载荷：只回被改过的那几条。Slip 松手时的整份工程回包（含每条 clip
+    // 的完整 MIDI 音符数组）要在 WebView 主线程上反序列化，工程越大停顿越久。
+    let touched: Vec<String> = updates.iter().map(|u| u.clip_id.clone()).collect();
+    let mut payload = state.timeline_payload_scoped(&tl, &touched);
     payload.project = Some(state.project_meta_payload());
     drop(tl);
     for root in &root_track_ids {
@@ -1270,6 +1289,8 @@ fn take_error_payload_with_missing(
         param_selection_restore: None,
         // 合成载荷（错误/占位）：不带版本号，前端不会拿它去覆盖真实状态。
         revision: None,
+        params_revision: None,
+        scope_clip_ids: None,
     };
     payload.project = Some(state.project_meta_payload());
     payload
@@ -1908,6 +1929,7 @@ pub(super) fn add_clip_take_from_media(
         .unwrap_or_else(|| "Take".to_string());
     let mut take = crate::state::ClipTake {
         content_id: None,
+        content_identity: None,
         id: crate::state::new_id("take"),
         name: name.filter(|n| !n.trim().is_empty()).unwrap_or(file_name),
         gain: 1.0,
@@ -1942,6 +1964,8 @@ pub(super) fn add_clip_take_from_media(
         game_block_baseline: None,
         stretch_markers: Vec::new(),
         envelopes: None,
+
+        midi_take: None,
     };
     crate::channel_policy::apply_resolution(&mut take, channel_decision);
     if let Some(clip) = tl.clips.iter_mut().find(|c| c.id == clip_id) {
@@ -1986,6 +2010,7 @@ pub(super) fn import_media_files_as_takes(
             .unwrap_or_else(|| "Take".to_string());
         let take = crate::state::ClipTake {
             content_id: None,
+            content_identity: None,
             id: crate::state::new_id("take"),
             name: file_name.clone(),
             gain: 1.0,
@@ -2020,6 +2045,8 @@ pub(super) fn import_media_files_as_takes(
             game_block_baseline: None,
             stretch_markers: Vec::new(),
             envelopes: None,
+
+            midi_take: None,
         };
         // 声道判定不在本循环里逐条做：同一文件被多次拖入时那会把解码量按引用
         // 数放大，而这条路径用户正在等进度。改为下面的**分组一次性判定**。
@@ -2079,6 +2106,7 @@ pub(super) fn import_media_files_as_takes(
     let clip_id = crate::state::new_id("clip");
     let mut clip = crate::state::Clip {
         content_id: None,
+        content_identity: None,
         loop_period_sec: None,
         id: clip_id.clone(),
         takes,
@@ -2128,6 +2156,8 @@ pub(super) fn import_media_files_as_takes(
         formant_morph: None,
         midi_note_data: None,
         midi_fill_gaps: false,
+
+        midi_take: None,
     };
     clip.normalize_takes();
     crate::state::TimelineState::populate_clip_file_metadata(&mut clip);
@@ -2558,7 +2588,7 @@ pub(super) fn close_track_gaps(
 ///
 /// 走 AppState 的进程内缓存：本函数在持有 timeline 锁的每个拖拽 tick 里
 /// 被调用，直接读盘会在全局锁内做慢 IO。
-fn ripple_settings(state: &State<'_, AppState>) -> (crate::state::RippleMode, bool) {
+fn ripple_settings(state: &AppState) -> (crate::state::RippleMode, bool) {
     let settings = state.ui_settings_snapshot();
     // 开关与方向是两根轴：关闭时无论方向是什么都折算成 Off。`ripple_enabled` 在
     // normalize 之后总是 `Some`，`unwrap_or(false)` 只是给"未规范化"的调用路径兜底
@@ -2873,5 +2903,65 @@ mod tests {
         // 没有扩展名 / 非法字符都不该原样落盘。
         assert_eq!(import_file_extension("noext"), "bin");
         assert_eq!(import_file_extension("a.b:c"), "bc");
+    }
+
+    /// 【硬约束】`checkpoint:false` 必须并入一个尚未封口的步。
+    ///
+    /// 没有这样的步时若照常写入，这次改动就永远撤不回来 —— `set_clips_state_bulk`
+    /// 必须拒绝而不是静默改掉时间线。这条护栏把「第二条 checkpoint:false 写回」
+    /// 的时序洞变成立刻可见的错误（WP-3）。
+    #[test]
+    fn checkpoint_false_without_an_open_step_is_rejected() {
+        use super::set_clips_state_bulk;
+        use crate::state::{AppState, BulkClipStatePatch, ClipStatePatch};
+
+        let state = AppState::default();
+        let clip_id = {
+            let mut tl = state.timeline.lock().unwrap();
+            let track_id = tl.tracks[0].id.clone();
+            tl.add_clip(Some(track_id), None, Some(0.0), Some(1.0), None)
+        };
+        let updates = || {
+            vec![BulkClipStatePatch {
+                clip_id: clip_id.clone(),
+                patch: ClipStatePatch {
+                    fade_in_sec: Some(0.25),
+                    ..Default::default()
+                },
+            }]
+        };
+        let fade_in = |state: &AppState| {
+            state
+                .timeline
+                .lock()
+                .unwrap()
+                .clips
+                .iter()
+                .find(|c| c.id == clip_id)
+                .unwrap()
+                .fade_in_sec
+        };
+
+        // 还没有任何打点 → 没有可并入的步 → 拒绝，且时间线一字不改。
+        let rejected = set_clips_state_bulk(&state, updates(), Some(false), None);
+        assert!(!rejected.ok);
+        assert_eq!(
+            rejected.missing_files,
+            Some(vec!["checkpoint:false without an open step".to_string()])
+        );
+        assert_eq!(fade_in(&state), 0.0, "被拒绝的写入不得改到时间线");
+
+        // checkpoint:true 打开一步；之后 checkpoint:false 才是合法的「并入」。
+        assert!(set_clips_state_bulk(&state, updates(), Some(true), None).ok);
+        assert_eq!(fade_in(&state), 0.25);
+        let merged = set_clips_state_bulk(&state, updates(), Some(false), None);
+        assert!(merged.ok);
+
+        // 撤销一次回到打点前（0.0）：证明 false 那次确实并入了同一个步，
+        // 而不是自己偷偷开了一步。
+        let undo = state.undo_timeline();
+        assert!(undo.ok);
+        assert_eq!(fade_in(&state), 0.0);
+        assert_eq!(state.history_position(), 0);
     }
 }

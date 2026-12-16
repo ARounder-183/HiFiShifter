@@ -11,24 +11,37 @@
  * （MIDI 或空素材）这几条分支上分叉——而这些分支的差异只在听感/波形上体现，
  * 极难归因。
  *
- * 【三条分支（与旧实现逐条一致）】
+ * 【三条分支（几何实现已下沉到 `features/session/clipSourceWindow`）】
  * 1. `loopEnabled`：窗口两端对内容时长取模环绕（floor_mod），与渲染/引擎的回绕
- *    映射一致；内容时长未知时保持平移（避免卡死）。
- * 2. 非 Loop **正放**且内容承载：窗口按派生模型给出 —— 终点 = 起点 + 长度 × 速率，
- *    越出媒体的部分渲染静音（前导/尾部对称无界）。
- * 3. 其余（非 Loop 倒放 / 非内容承载）：只做整体平移，保持跨度不变
- *    （倒放的 `sourceEndSec` 是反向锚点，跨度可合法大于 长度 × 速率）。
+ *    映射一致；内容时长未知时保持平移（避免卡死）。环绕之后若跨度塌成 0
+ *    （窗口恰好等于一个完整周期），保留未环绕的平移量 —— 跨度才是那条信息。
+ * 2. 非 Loop **正放**（不论素材是音频还是 MIDI）：派生模型 —— 终点 = 起点 +
+ *    长度 × 速率，越出媒体的部分渲染静音（前导/尾部对称无界）。
+ * 3. 非 Loop 倒放：只做整体平移，保持跨度不变（`sourceEndSec` 是反向锚点，
+ *    跨度可合法大于 长度 × 速率）。
+ *
+ * ⚠️ 上一轮把分支 2 的条件写成了"且**有源媒体**"，于是纯 MIDI Take 落进分支 3，
+ * Slip 只平移不改跨度 —— 而它进来时的跨度可能已经是 0。判据现在是**锚点语义**：
+ * `loopEnabled || reversed`（见 `clipSourceWindow.isSourceWindowAnchored`）。
  *
  * 【方向语义】倒放的播放时间轴是镜像的，源窗口必须沿指针**反方向**平移。
  *
  * 【与其他模块的关系】
  * - 上游：`useSlipDrag`（旧实现 DOM 拖拽）与 `TimelinePanel`（内核手势）。
- * - 依赖：`utils/loopRender` 的内容时长解析、`features/session` 的 ClipInfo 类型。
+ * - 依赖：`utils/loopRender` 的内容时长解析、`features/session` 的 ClipInfo 类型，
+ *   以及 `features/session/clipSourceWindow` 的窗口几何（唯一实现）。
+ * - 下游：本模块的返回值被直接写进 `session/setClipSourceRange`，再由后端
+ *   `patch_clip_state` 落库；两侧都有跨度闸门（见 G-04）。
  */
 
 import type { SessionState } from "../../../../features/session/sessionSlice";
 import { resolveClipContentDurationSec } from "../../../../utils/loopRender";
 import type { BoundarySnapClip } from "../../../../utils/loopSnap";
+import {
+    isSourceWindowAnchored,
+    proposeSourceWindow,
+} from "../../../../features/session/clipSourceWindow";
+import { emitEditTelemetry } from "../../../../features/session/editTelemetry";
 
 /** slip 计算所需的 clip 视图（从 ClipInfo 提取，缺省值已归一化）。 */
 export interface SlipClipView {
@@ -39,6 +52,21 @@ export interface SlipClipView {
     readonly reversed: boolean;
     readonly loopEnabled: boolean;
     readonly isContentBearing: boolean;
+    /**
+     * `sourceEndSec` 是否是**独立锚点**（= `loopEnabled || reversed`）。
+     *
+     * 【为什么它必须与 `isContentBearing` 分开】后者回答「这条片段有没有内容」
+     * （决定边界吸附与波形占位），前者回答「`sourceEndSec` 是不是消费锚点」。
+     *
+     * 【为什么判据不是"有没有 sourcePath"】上一轮用 `!!clip.sourcePath` 当判据，
+     * 于是纯 MIDI Take 正放被归到"锚点"一侧，Slip 只做整体平移 —— 而它进来时
+     * 的跨度可能已经是 0（lite 载荷可以不带 `sourceEndSec`），于是"保持跨度"
+     * 保住的恰好是零宽窗口。那正是 115 秒片段被塌成 `[99.211, 99.211)` 的路径。
+     *
+     * 正确的判据是**锚点语义**：非 Loop 正放的终点由"起点 + 长度 × 速率"派生，
+     * 与素材是音频还是 MIDI 无关；倒放与 Loop 的终点才是必须平移的锚点。
+     */
+    readonly anchored: boolean;
     readonly contentDurSec: number | null;
 }
 
@@ -58,10 +86,20 @@ export function readSlipClip(clip: SessionState["clips"][number]): SlipClipView 
         reversed: !!clip.reversed,
         loopEnabled: !!clip.loopEnabled,
         isContentBearing:
-            !!clip.sourcePath || !!(clip.midiNoteData && clip.midiNoteData.length > 0),
+            !!clip.sourcePath ||
+            !!(clip.midiNoteData && clip.midiNoteData.length > 0) ||
+            !!(clip.midiTakeNoteData && clip.midiTakeNoteData.length > 0) ||
+            (clip.midiTakeLengthSec ?? 0) > 1e-9,
+        // 【唯一判据】非 Loop 正放 = 派生终点（与素材类型无关）；倒放 / Loop = 锚点。
+        anchored: isSourceWindowAnchored({
+            reversed: !!clip.reversed,
+            loopEnabled: !!clip.loopEnabled,
+        }),
         contentDurSec: resolveClipContentDurationSec({
             sourcePath: clip.sourcePath,
             midiNoteData: clip.midiNoteData ?? null,
+            midiTakeNoteData: clip.midiTakeNoteData ?? null,
+            midiTakeLengthSec: clip.midiTakeLengthSec,
             durationFrames: clip.durationFrames,
             sourceSampleRate: clip.sourceSampleRate,
             durationSec: clip.durationSec,
@@ -135,28 +173,47 @@ export function computeSlipWindow(
     deltaSec: number,
 ): { sourceStartSec: number; sourceEndSec: number } | null {
     if (!Number.isFinite(deltaSec)) return null;
-    const v = readSlipClip(clip);
-    // 方向语义：倒放的播放时间轴是镜像的，源窗口必须沿指针反方向平移。
-    const dir = v.reversed ? -1 : 1;
-    const deltaSrcSec = deltaSec * v.playbackRate * dir;
-    let nextSourceStart = v.sourceStartSec + deltaSrcSec;
-    let nextSourceEnd = v.sourceEndSec + deltaSrcSec;
-
-    if (v.loopEnabled) {
-        // Loop（循环源）：窗口两端对内容时长取模环绕（floor_mod），与
-        // 渲染/引擎的回绕映射一致；音高参考块的 D = 音符内容范围。
-        if (v.contentDurSec != null && v.contentDurSec > 1e-9) {
-            const mediaDur = v.contentDurSec;
-            nextSourceStart = ((nextSourceStart % mediaDur) + mediaDur) % mediaDur;
-            nextSourceEnd = ((nextSourceEnd % mediaDur) + mediaDur) % mediaDur;
-        }
-        // 内容时长未知：保持平移，避免卡死。
-    } else if (v.isContentBearing && !v.reversed) {
-        // 非 Loop 正放：派生窗口模型 —— 终点 = 起点 + 长度 × 速率；
-        // 越出媒体的部分渲染静音（前导/尾部对称无界）。
-        nextSourceEnd = nextSourceStart + v.lengthSec * v.playbackRate;
+    /*
+     * 具体几何全部在 `clipSourceWindow.proposeSourceWindow` 里：
+     *
+     * - 平移量夹到 ±1e6（理由见该模块的 MAX_SHIFT_SEC 说明）；
+     * - 倒放反向平移；
+     * - Loop 两端 floor_mod 环绕；
+     * - **非 Loop 正放派生终点**（本轮修掉的那条分支）；
+     * - 塌陷窗口拒绝写出。
+     *
+     * 本函数保留为稳定入口：两个调用点（内核手势 / 旧 DOM 拖拽）与既有单测都
+     * 依赖这个名字与签名。窗口的**语义**只有一个实现，这里只做适配。
+     */
+    const view = readSlipClip(clip);
+    const proposal = proposeSourceWindow(view, deltaSec);
+    if (proposal === null) {
+        reportRejectedWindow(clip.id);
     }
-    // 其余分支：只做整体平移（保持跨度）。
+    return proposal;
+}
 
-    return { sourceStartSec: nextSourceStart, sourceEndSec: nextSourceEnd };
+/**
+ * 被拒绝的 Slip 帧**按片段去重**上报。
+ *
+ * 【为什么要去重】Slip 每帧都会调一次；一次卡在非法窗口上的拖拽会在几百毫秒内
+ * 刷满 `editTelemetry` 的 96 槽缓冲，把真正有用的事件挤掉 —— 那正是"日志里
+ * 什么都看不到"的成因之一。
+ */
+const REJECT_LOG_COOLDOWN_MS = 1_000;
+let lastRejectedClipId = "";
+let lastRejectedAt = Number.NEGATIVE_INFINITY;
+
+function reportRejectedWindow(clipId: string): void {
+    const now = Date.now();
+    if (clipId === lastRejectedClipId && now - lastRejectedAt < REJECT_LOG_COOLDOWN_MS) return;
+    lastRejectedClipId = clipId;
+    lastRejectedAt = now;
+    emitEditTelemetry("warn", "clip.window.rejected", { clipId });
+}
+
+/** 仅测试用：清掉拒绝上报的去重状态。 */
+export function resetSlipWindowTelemetryForTests(): void {
+    lastRejectedClipId = "";
+    lastRejectedAt = Number.NEGATIVE_INFINITY;
 }

@@ -1,5 +1,7 @@
 //! 插件侧编辑状态；客户端只能提交参数，宿主的clip几何始终权威。
-use hifishifter_kernel::editor::param_authority::ParamAuthority;
+use hifishifter_kernel::editor::param_authority::{
+    compose_root_view, ParamAuthority, RootBaseline,
+};
 use hifishifter_kernel::state::{TimelineState, Track, TrackParamsState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,6 +47,68 @@ pub struct ClipLocalState {
     pub formant_morph: Option<hifishifter_kernel::state::ClipFormantMorph>,
 }
 
+/// MIDI 角色 / 试听设置的键：JSON map 的 key 必须可序列化为字符串，
+/// 用不会出现在 id 里的单元分隔符把 clip/take 身份拼起来。
+///
+/// 【为什么必须剥掉 GUI 命名空间】同一份设置会被**两个 id 空间**读到：
+///
+///   * 写入口是编辑器时间线（`EditorSession::timeline`）：clip id 与 take id 都带
+///     `hfs-ui-{pid}-{n}-` 前缀（见 `sync_host_takes` 与 `EditorSession::rewrite_ids`）；
+///   * 读入口是文档时间线（`DocumentSession::workspace_timeline_locked`）：两者都是
+///     宿主裸身份。
+///
+/// 键一旦按写入侧的形状存下来，读入口就永远查不到 —— 表现是"把 MIDI Take 转成音高
+/// 参考，下一次宿主刷新又变回 MIDI Take"。这不是缓存问题，是**两个键空间**。
+/// 归一化放在唯一的键构造函数里，两个读者就不可能再各说一套。
+pub(crate) fn midi_take_key(clip_id: &str, take_id: &str) -> String {
+    let clip = crate::editor::capture_edits::strip_session_namespace(clip_id);
+    let take = crate::editor::capture_edits::strip_session_namespace(take_id);
+    format!("{clip}\u{001f}{take}")
+}
+
+/// 片段级音高来源默认值（键里没有 take 段）。
+///
+/// 【为什么需要第二把键】新建宿主 MIDI item 的那一刻**还不知道**它的 take GUID
+/// （`CreateNewMIDIItemInProj` 只返回 item），而"导入为音高来源"这个决定必须在
+/// 那时记下来 —— 否则下一次清单刷新用宿主快照覆盖 `midi_take` 时，
+/// `read_midi_take` 的默认值（不是来源）会把用户的决定抹掉。片段级键表达
+/// "这条 clip 的 active take 默认是不是来源"；take 级键（[`midi_take_key`]）表达
+/// "用户显式改过的那一条"，后者优先。
+pub(crate) fn midi_clip_pitch_source_key(clip_id: &str) -> String {
+    crate::editor::capture_edits::strip_session_namespace(clip_id).to_owned()
+}
+
+/// 把任意键归一到宿主裸身份（片段级键与 take 级键共用一条规则）。
+fn normalize_midi_key(key: &str) -> String {
+    match key.split_once('\u{001f}') {
+        Some((clip, take)) => midi_take_key(clip, take),
+        None => midi_clip_pitch_source_key(key),
+    }
+}
+
+/// 旧选项 → 新来源规则（`Channel(n)` ⇒ 掩码只有第 n 位）。
+pub(crate) fn legacy_pitch_source_options(
+    options: Option<hifishifter_kernel::midi_take::LegacyPitchReferenceOptions>,
+) -> hifishifter_kernel::midi_take::PitchSourceOptions {
+    use hifishifter_kernel::midi_take::{
+        MidiFlattenMode, MidiFlattenModeLegacy, PitchSourceOptions,
+    };
+    let Some(options) = options else {
+        return PitchSourceOptions::default();
+    };
+    PitchSourceOptions {
+        channels: match options.flatten {
+            MidiFlattenModeLegacy::Channel(n) => 1u16 << n.min(15),
+            _ => hifishifter_kernel::midi_take::default_pitch_source_channels(),
+        },
+        flatten: match options.flatten {
+            MidiFlattenModeLegacy::Lowest => MidiFlattenMode::Lowest,
+            _ => MidiFlattenMode::Highest,
+        },
+        fill_gaps: options.fill_gaps,
+    }
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct EditState {
     pub revision: u64,
@@ -75,6 +139,26 @@ pub struct EditState {
     )]
     pub take_syllables:
         BTreeMap<TakeSyllableKey, hifishifter_kernel::pitch_analysis::TakeSyllableAnalysis>,
+    /// 插件私有的**音高来源**（宿主只提供音符，不提供“这条 take 是不是参考”）。
+    ///
+    /// 【为什么值是 Option】键的**存在**表示“用户决定过”，值表示“决定成什么”：
+    /// `Some(options)` = 作为来源，`None` = 不是来源。缺失 = 从未决定（保留导入时
+    /// 的默认），这样“宿主读回来的 take”不会被一张空表静默改掉。
+    ///
+    /// 【为什么必须持久化】宿主只保存音符，不保存“用哪条通道当参考”。不存这一份，
+    /// 用户选完通道 3 之后下一次刷新就回到全部通道。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub midi_pitch_sources: BTreeMap<String, hifishifter_kernel::midi_take::PitchSourceState>,
+    /// 旧存档：MIDI 角色表。读到就折算进 `midi_pitch_sources`，随后清空。
+    #[serde(default, skip_serializing, rename = "midi_roles")]
+    pub legacy_midi_roles: BTreeMap<String, hifishifter_kernel::midi_take::MidiTakeRole>,
+    /// 旧存档：音高参考选项表。只在角色是参考时读。
+    #[serde(default, skip_serializing, rename = "midi_pitch_references")]
+    pub legacy_midi_pitch_references:
+        BTreeMap<String, hifishifter_kernel::midi_take::LegacyPitchReferenceOptions>,
+    /// 插件私有的 MIDI 试听设置。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub midi_previews: BTreeMap<String, hifishifter_kernel::midi_take::MidiPreviewSettings>,
     /// 参数块的唯一用户编辑权威：root → Take 源域编辑集。
     ///
     /// 【为什么独立于音频权威】块是离散分段，曲线是连续函数；宿主重建不能把
@@ -115,6 +199,18 @@ pub struct EditState {
     /// 【为什么不进存档】它是"这一份载荷是怎么来的"这个**事件**的属性，不是用户数据。
     #[serde(skip)]
     pub arrived_in_edit_session: bool,
+    /// 【G5】宿主此刻是在**回放它自己的撤销栈**（而不是把刚才那份又交一遍）。
+    ///
+    /// 【为什么必须与"编辑会话"分开】编辑会话是 ARA 的还原通道；而参数编辑的撤销点
+    /// 是**VST3 组件状态**，宿主按 Ctrl+Z 时走的是 `setState`，那时既没有
+    /// `beginEditing` 也没有插件自己的撤销按钮。少了这一格，"撤销"与"重复交付"
+    /// 就只能靠猜，而猜错的代价是两个方向都错：判成重复交付 ⇒ 撤销纹丝不动（用户
+    /// 报的"根本没接入撤销"）；判成撤销 ⇒ 一次切屏就把刚画的线回退掉。
+    ///
+    /// 【为什么它是"事件"的属性】与 `arrived_in_edit_session` 同理：它描述这份载荷
+    /// **怎么来的**，不是用户数据，因此不进存档。
+    #[serde(skip)]
+    pub arrived_in_host_replay: bool,
     /// 【G5】这份载荷来自 **ARA 文档存档**通道（而不是 VST3 组件状态）。
     ///
     /// 【为什么必须区分】两条通道的权威语义不同：
@@ -610,12 +706,23 @@ impl EditState {
         }
         let mut merged = self.clone();
         merged.revision = self.revision.checked_add(1).ok_or("revision exhausted")?;
-        // 组件作用域：本组件 host 视图里的根由这一份载荷重新定义，其余根保留。
-        merged
-            .params
-            .retain(|id, _| !host_ids.contains(id.as_str()));
+        // 【旧条目必须先取走】"客户端没提到的键必须保留"（见下面静态参数的三态合并）
+        // 要求拿得到上一次的那一条。旧实现在清表之后用 `entry().or_default()` 取条目，
+        // 拿到的永远是默认值 —— 三态合并会当场退化成整份替换。
+        // `merged` 是 `self` 的克隆，`take` 只是把所有权接过来，不额外复制数组。
+        let mut previous = std::mem::take(&mut merged.params);
         for (id, incoming) in params {
-            let entry = merged.params.entry(id.clone()).or_default();
+            // 【只有静态参数从旧条目继承】其余字段整份来自这份载荷：曲线由显示合成
+            // 重算，派生数组（`pitch_orig` / `dyn_orig`）永远只由基线层提供。
+            // 把整条旧条目留下来会让派生数组绕过基线层进到在线状态里。
+            let carried = previous
+                .remove(id)
+                .map(|old| old.extra_params)
+                .unwrap_or_default();
+            let mut entry = TrackParamsState {
+                extra_params: carried,
+                ..Default::default()
+            };
             entry.frame_period_ms = incoming.frame_period_ms;
             if incoming.pitch_edit_user_modified || !incoming.pitch_edit.is_empty() {
                 entry.pitch_edit = incoming.pitch_edit.clone();
@@ -623,13 +730,27 @@ impl EditState {
             }
             entry.tension_edit = incoming.tension_edit.clone();
             entry.extra_curves = incoming.extra_curves.clone();
-            entry.extra_params = incoming.extra_params.clone();
+            // 【静态参数三态合并】送来的键覆盖、显式标记删除的键移除、没提到的键保留。
+            // 整份克隆会让"只提交一部分键"把别的设置一起抹掉 —— 它与"只提交一部分根"
+            // 是同一类缺陷，下一次爆发的形式同样是"某个参数莫名其妙失效"。
+            // 删除意图只在本次合并里有效，不落到在线状态上。
+            for key in &incoming.extra_params_removed {
+                entry.extra_params.remove(key);
+            }
+            for (key, value) in &incoming.extra_params {
+                entry.extra_params.insert(key.clone(), *value);
+            }
+            entry.extra_params_removed.clear();
             // 【T2：派生数组永不从客户端进来】pitch_orig / dyn_orig / tension_orig 由
             // 基线层唯一提供（`DocumentSession::publish_baseline`）。此前这里在
             // "目标为空"时补入客户端的副本，于是"客户端拿旧一代分析结果回传"会覆盖
             // 新基线 —— 用户看到的就是参数线回到旧的原始值。
+            merged.params.insert(id.clone(), entry);
         }
+        // 组件作用域：本组件 host 视图里的根由这一份载荷重新定义，其余根保留。
         // 不按本次传入的 host 子集删根：调用方可能只提交工作区的一部分。
+        previous.retain(|id, _| !host_ids.contains(id.as_str()));
+        merged.params.extend(previous);
         merged
             .tracks
             .retain(|track| !host_ids.contains(track.id.as_str()));
@@ -667,7 +788,11 @@ impl EditState {
             }
             entry.tension_edit = params.tension_edit.clone();
             entry.extra_curves = params.extra_curves.clone();
+            // 【存档是完整快照】这里整份替换（而不是三态合并）：存档描述的是"那一刻
+            // 的全部轨道设置"，缺一个键就是那个键没有被设置过。删除意图随快照一起
+            // 传递，供随后的 `merge_params` 把它落到在线状态上。
             entry.extra_params = params.extra_params.clone();
+            entry.extra_params_removed = params.extra_params_removed.clone();
             // 【T2：派生数组不从这里来】它们属于基线层；恢复路径由
             // `publish_baseline` / `install_baseline_locked` 负责。
         }
@@ -678,6 +803,39 @@ impl EditState {
                 entry.param_block_edits = edits.clone();
                 entry.param_block_view = None;
             }
+        }
+        /*
+         * 【存档只带权威，时间线要的是显示数组】v5 的载荷里没有曲线数组，权威是
+         * 唯一的事实。不在这里铺一次，冷恢复之后时间线上的曲线就是空的 —— 用户
+         * 看到"工程打开，画的线全没了"，哪怕权威里 run 一条不少。
+         *
+         * 【为什么用 entry 自己的基线】`merged` 里那一条来自宿主时间线（带着分析
+         * 结果），`compose_root_view` 拿它算出来的才是**绝对音高** —— 与卷帘读到
+         * 的是同一份。用空基线算会得到一串只含哨兵值的数组，下游会把它读成
+         * "用户把这些线擦掉了"。
+         *
+         * 【为什么不覆盖已有的数组】非空数组说明这次合并已经给了**更近**的事实
+         * （客户端刚提交的曲线）；权威只是它上一轮的影子。
+         */
+        for (root, authority) in &self.authority.roots {
+            if authority.is_empty()
+                || self.unbound.contains(root)
+                || !timeline.tracks.iter().any(|track| track.id == *root)
+            {
+                continue;
+            }
+            let Some(entry) = merged.get_mut(root) else {
+                continue;
+            };
+            if !entry.pitch_edit.is_empty() {
+                continue;
+            }
+            let baseline = RootBaseline::from_params(entry);
+            let view = compose_root_view(root, &self.authority, &baseline, 0);
+            entry.pitch_edit = view.params.pitch_edit;
+            entry.tension_edit = view.params.tension_edit;
+            entry.extra_curves = view.params.extra_curves;
+            entry.pitch_edit_user_modified = view.params.pitch_edit_user_modified;
         }
         timeline.params_by_root_track = merged;
         for track in &mut timeline.tracks {
@@ -698,6 +856,7 @@ impl EditState {
             let Some(local) = self.clip_local.get(&clip.id) else {
                 // clip_local 不是音节缓存的准入条件；两类字段独立播种。
                 self.apply_take_syllables(clip);
+                self.apply_midi_take_settings(clip);
                 continue;
             };
             if let Some(color) = &local.color {
@@ -707,7 +866,47 @@ impl EditState {
                 clip.formant_morph = local.formant_morph.clone();
             }
             self.apply_take_syllables(clip);
+            self.apply_midi_take_settings(clip);
         }
+    }
+
+    /// 把持久化的 MIDI 角色 / 试听播种到整条时间线。
+    ///
+    /// 【为什么必须与音节缓存同一个入口】两者都是"插件私有、宿主表达不到、每次
+    /// 重建都要重新播种"的逐片段状态。分开写就一定会有一条路径漏掉 —— MIDI 角色
+    /// 的漏点正是"转成音高参考块，下一次刷新又变回 MIDI Take"。
+    pub(crate) fn apply_midi_settings(&self, timeline: &mut TimelineState) {
+        for clip in &mut timeline.clips {
+            self.apply_midi_take_settings(clip);
+        }
+    }
+
+    fn apply_midi_take_settings(&self, clip: &mut hifishifter_kernel::state::Clip) {
+        let clip_default = midi_clip_pitch_source_key(&clip.id);
+        let active = clip.active_take_index();
+        for (index, take) in clip.takes.iter_mut().enumerate() {
+            let key = midi_take_key(&clip.id, &take.id);
+            // 片段级默认只作用于**当前 take**：它是"这条 clip 的默认来源"，不是
+            // "这条 clip 里每一条 take 的来源"（多 take item 的兄弟 take 各有自己的
+            // 内容，用户对它们的选择走 take 级键）。
+            let fallback = (index == active)
+                .then(|| self.midi_pitch_sources.get(&clip_default))
+                .flatten();
+            let decided = self.midi_pitch_sources.get(&key).or(fallback);
+            if let Some(source) = decided {
+                if let Some(data) = take.midi_take.as_mut() {
+                    // 补丁语义：私有表只决定「是不是来源」与规则，不覆盖 take 的其它字段。
+                    data.pitch_source = *source;
+                }
+            }
+            if let Some(preview) = self.midi_previews.get(&key) {
+                if let Some(data) = take.midi_take.as_mut() {
+                    data.preview = *preview;
+                }
+            }
+            take.sync_legacy_midi_mirror();
+        }
+        clip.normalize_takes();
     }
 
     fn apply_take_syllables(&self, clip: &mut hifishifter_kernel::state::Clip) {
@@ -838,10 +1037,72 @@ impl EditState {
     ///
     /// 【音节缓存不升代际】`take_syllables` 缺省为空，是**可选缓存**；升代会让已经
     /// 写出的第 2 代载荷被整份拒绝，而缺少缓存最多回退成整段 / MIDI 音符。
-    pub(crate) const STATE_VERSION: u64 = 3;
+    /// 【为什么从 4 升到 5】第 4 代是**裸 JSON**，曲线以显示数组的形式写在 `params` 里：
+    /// 一份 96.5 秒的工程里三个默认数组就占 251 KB，而它们一条用户编辑都没有。
+    /// 第 5 代把载荷封进 `HFS5` 容器（deflate），并且**只写权威**。读的一侧同时
+    /// 接受 v4 裸 JSON（`adopt_legacy_curves` 把唯一的用户数据搬进权威），
+    /// 写的一侧只有 v5 —— 单向迁移，没有"双写"的中间态。
+    pub(crate) const STATE_VERSION: u64 = 5;
 
     /// 有版本且有界的组件state；旧空state保持默认编辑。
     pub fn encode(&self) -> Result<Vec<u8>, String> {
+        let json = self.archive_payload()?;
+        let bytes = crate::state_codec::encode(&json)?;
+        if bytes.len() > hifishifter_host_link::MAX_COMPONENT_STATE {
+            return Err("state exceeds transport budget".into());
+        }
+        Ok(bytes)
+    }
+
+    /// **用户数据摘要**：与 [`Self::encode`] 走同一套剥离（显示缓存全部清掉），
+    /// 但把 `revision` 归零。
+    ///
+    /// # 它回答什么问题
+    ///
+    /// 「这两份状态装的是**同一份用户数据**吗」。撤销回放、组件状态重复交付、
+    /// 存档合并这三处都要回答它，而此前用的是 `encode()` 的摘要 —— 那份载荷里
+    /// **含 `revision`**，而我们自己每合入一次就把它 +1。
+    ///
+    /// # 为什么是一个真实的缺陷
+    ///
+    /// 宿主按一次 Ctrl+Z 会把同一份组件状态交给**每一个**实例（现场 52 个）。
+    /// 第 k 个实例合入之后在线状态的 `revision` 变成 108、而载荷里是 107 ——
+    /// 于是"这份载荷与在线状态不同吗"**恒为真**、"同一份载荷已经合入过吗"
+    /// **恒为假**。结果是每一次 `setState` 都被当成一次权威回放：52 次全量合入
+    /// （每一次都克隆整份 `EditState`、枚举宿主 item、重合成全部根轨），
+    /// 紧接着 146 条渲染失效请求。用户看到的是"宿主卡住好久"。
+    ///
+    /// # 为什么不从编码里删掉 `revision`
+    ///
+    /// 它是持久化格式的一部分：旧存档要靠它判断新旧，`merge` 也用它做乐观并发
+    /// 校验。归零只影响"两份状态是不是同一份用户数据"这个问题 —— 而那是本函数
+    /// 唯一的用途。
+    pub(crate) fn user_data_digest(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut json = self.archive_payload().ok()?;
+        // 【revision 归零，不是删除】字段还在（形状与 `encode()` 逐字一致），
+        // 只是不再参与"同一份用户数据"的判定。
+        if let Some(edits) = json
+            .get_mut("edits")
+            .and_then(|value| value.as_object_mut())
+        {
+            edits.insert("revision".to_owned(), serde_json::Value::from(0));
+        }
+        // 【不走 `state_codec::encode`】那个容器要 deflate 一份可能几十 KB 的 JSON，
+        // 而这里只需要一串确定的字节。`serde_json` 的对象键序是确定的
+        // （`BTreeMap`），所以摘要稳定。
+        let bytes = serde_json::to_vec(&json).ok()?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        Some(hasher.finish())
+    }
+
+    /// 存档的**规范化载荷**：[`Self::encode`] 与 [`Self::user_data_digest`] 共用的
+    /// 唯一剥离逻辑。
+    ///
+    /// 【为什么必须共用】两条路径各写一份剥离规则，就会漂移成"存档里有的、摘要里没有"。
+    /// 而摘要的全部价值就在于它描述的**正是**会被存下去的那份用户数据。
+    fn archive_payload(&self) -> Result<serde_json::Value, String> {
         self.groups.validate()?;
         self.authority.validate()?;
         self.validate_fades()?;
@@ -860,33 +1121,36 @@ impl EditState {
         // 【存档只带权威】曲线只有一份（`authority`，工程时间的稀疏 run）。
         // `params` 里的显示数组是**派生缓存**：写进去，读回来就会被当成"用户编辑"，
         // 那正是"存档一次、参数线回退一次"的来源。
+        //
+        // 【为什么不再区分"权威在不在"】此前只在 `authority` 非空时才清曲线，因为
+        // "权威为空时显示数组是唯一的一份数据"。那条判断把**迁移**塞进了写路径 ——
+        // 结果是未编辑工程的三个默认数组被完整写进存档（一份 96.5 秒的工程里
+        // 251 KB，没有一条用户编辑）。迁移现在发生在读的一侧
+        // （`adopt_legacy_curves`）：读进来就搬进权威，写出去只有权威。
         let mut trimmed = self.clone();
-        let authority_present = !trimmed.authority.is_pristine();
+        // 【存之前先把"只在显示数组里"的用户曲线搬进权威】`merge_params` 是客户端提交
+        // 曲线的入口，它写的是 `params`；`authority` 可能还是空的。直接丢掉数组就是
+        // "用户画的线存档一次就消失"。搬进权威之后曲线变成稀疏 run —— 体积由**编辑量**
+        // 决定，不再由工程长度决定。
+        trimmed.absorb_display_only_curves()?;
+        // 【搬完再看一眼】`absorb_display_only_curves` 刚把一批显示数组折成了 run，
+        // 那些根此刻**已经**有权威了 —— 它们的分析基线必须留着（见 `persisted_params`）。
+        let roots_with_runs: BTreeSet<String> = trimmed
+            .authority
+            .roots
+            .iter()
+            .filter(|(_, authority)| !authority.is_empty())
+            .map(|(root, _)| root.clone())
+            .collect();
         trimmed.params = trimmed
             .params
             .into_iter()
             .map(|(root, params)| {
-                // 保留根的存在性（空轨也要能被认回），只清派生数组：
-                // 用户曲线不能按"标记是否存在"推断丢弃（旧载荷没有那个标记）。
-                // 权威存在时保留分析基线（pitch_orig/dyn_orig），它是渲染“原始值”
-                // 的缓存；只清显示编辑数组。缺少基线的冷恢复会退回源 PCM 原始音高。
-                // 【T2：权威在时 params 只是显示缓存】把整条显示数组写进存档，
-                // 读回来会被当成"用户编辑"—— 那正是"存档一次、参数线回退一次"。
-                //
-                // 【权威**不在**时不能清】此时显示数组就是**唯一**的一份数据（旧载荷、
-                // 或还没迁移到权威的编辑）。此前这一句无条件执行，于是"曲线只在显示
-                // 数组里"的工程存档一次就永久丢掉它 —— 用户画了线、保存、重开就没了。
-                // 只剥真正的派生缓存（分析基线），那是可以重算的。
-                let mut params = if authority_present {
-                    let mut params = params;
-                    params.pitch_edit.clear();
-                    params.tension_edit.clear();
-                    params.extra_curves.clear();
-                    params.pitch_edit_user_modified = false;
-                    params
-                } else {
-                    crate::editor::capture_edits::strip_derived_curves(&params)
-                };
+                // 保留根的存在性（空轨也要能被认回），清掉全部曲线。
+                let mut params = crate::editor::capture_edits::persisted_params(
+                    &params,
+                    roots_with_runs.contains(&root),
+                );
                 // The root map is authoritative; params is only a view cache.
                 if trimmed.param_block_edits.contains_key(&root) {
                     params.param_block_edits = Default::default();
@@ -895,13 +1159,116 @@ impl EditState {
                 (root, params)
             })
             .collect();
-        let bytes = serde_json::to_vec(&serde_json::json!({"version":version,"edits":trimmed}))
-            .map_err(|e| e.to_string())?;
-        if bytes.len() > hifishifter_host_link::MAX_COMPONENT_STATE {
-            return Err("state exceeds transport budget".into());
-        }
-        Ok(bytes)
+        Ok(serde_json::json!({"version":version,"edits":trimmed}))
     }
+    /// 把音高来源 / 试听表的键归一到**宿主裸身份**。
+    ///
+    /// 【为什么要做】早期版本的写入口用了编辑器时间线的 id（带 `hfs-ui-{pid}-{n}-`
+    /// 前缀）当键，而读入口用文档时间线的裸 id —— 同一份设置被写进了另一个键空间，
+    /// 于是"转成音高参考块"在下一次刷新后回退。修复落在键构造函数里，但**已经写进
+    /// 存档**的旧键仍是前缀形态：加载时归一化一次，用户的历史选择才不会凭空消失。
+    fn normalize_midi_keys(&mut self) {
+        self.migrate_legacy_pitch_source_tables();
+        let sources = std::mem::take(&mut self.midi_pitch_sources);
+        self.midi_pitch_sources = sources
+            .into_iter()
+            .map(|(key, source)| (normalize_midi_key(&key), source))
+            .collect();
+        let previews = std::mem::take(&mut self.midi_previews);
+        self.midi_previews = previews
+            .into_iter()
+            .map(|(key, preview)| {
+                let normalized = match key.split_once('\u{001f}') {
+                    Some((clip, take)) => midi_take_key(clip, take),
+                    None => key,
+                };
+                (normalized, preview)
+            })
+            .collect();
+    }
+    /// 把旧存档里的 `midi_roles` + `midi_pitch_references` 折算成来源表。
+    ///
+    /// 【为什么值得写】它们是用户手选过的设置：旧版存的是"角色 + 压平方式"，
+    /// 新版存的是"来源 + 掩码"。不迁移的话，所有既有工程打开后来源全部丢失。
+    /// 迁移只发生一次：旧字段 `skip_serializing`，落盘即消失。
+    fn migrate_legacy_pitch_source_tables(&mut self) {
+        let roles = std::mem::take(&mut self.legacy_midi_roles);
+        let references = std::mem::take(&mut self.legacy_midi_pitch_references);
+        if roles.is_empty() {
+            return;
+        }
+        for (key, role) in roles {
+            let options = references.get(&key).copied();
+            let source = match role {
+                hifishifter_kernel::midi_take::MidiTakeRole::PitchReference => {
+                    Some(legacy_pitch_source_options(options))
+                }
+                hifishifter_kernel::midi_take::MidiTakeRole::MidiTake => None,
+            };
+            self.midi_pitch_sources
+                .entry(normalize_midi_key(&key))
+                .or_insert_with(|| {
+                    source.map_or_else(
+                        Default::default,
+                        hifishifter_kernel::midi_take::PitchSourceState::enabled_with,
+                    )
+                });
+        }
+    }
+
+    /// 把旧载荷里"只有显示数组"的用户曲线搬进权威。
+    ///
+    /// # 为什么必须搬
+    ///
+    /// v4 的存档把用户曲线存在 `params.pitch_edit` / `tension_edit` / `extra_curves`。
+    /// v5 只写 `authority`。不搬的话，用户打开的旧工程只要保存一次，那条手画的线
+    /// 就永久消失 —— 它的**唯一副本**就在这个数组里。
+    ///
+    /// # 什么情况下不搬
+    ///
+    /// - `authority` 非空：曲线只是它的视图缓存，搬进去会把同一段编辑写两遍；
+    /// - 帧率对不上：数组下标只有在"一帧 = `frame_period_ms`"成立时才是工程位置，
+    ///   帧率不同说明这份载荷来自别的构建 —— 猜位置比丢掉更糟。此时记一行日志，
+    ///   不阻断整份恢复。
+    ///
+    /// # 为什么要逐个根做
+    ///
+    /// 权威按根（轨）组织，一份"没有身份"的根也会被搬：它的数据留着、不套用
+    /// （见 `restore` 的 `unbound` 处置），但至少不会在保存时被静默抹掉。
+    fn adopt_legacy_curves(&mut self) {
+        // 读的一侧不能因为一条曲线搬不动就拒收整份工程：记一行日志，其余照常。
+        if let Err(reason) = self.absorb_display_only_curves() {
+            crate::log_line(&format!("[state] legacy curves not adopted: {reason}"));
+        }
+    }
+
+    /// 把 `params` 里"只在显示数组里"的用户曲线搬进权威（幂等）。
+    ///
+    /// 只在权威为空时搬：权威非空说明曲线已经是它的视图缓存，再搬一次会把同一段
+    /// 编辑写成两份。搬完 `params` 保持不变 —— 读的一侧还要靠它物化视图，
+    /// 写的一侧紧接着就会把数组丢掉。
+    fn absorb_display_only_curves(&mut self) -> Result<(), String> {
+        for (root, params) in self.params.clone() {
+            // 【判据必须按根，不能按整份载荷】"权威为空"是一个**逐根**的事实：
+            // 一条轨已经画过线、另一条轨刚通过 `merge_params` 提交了显示数组时，
+            // 整份判据会跳过第二条 —— 它的曲线随即被写出去的一侧丢掉。真机表现是
+            // "只画一条轨没问题，画第二条轨就丢"。
+            if self
+                .authority
+                .root(&root)
+                .is_some_and(|authority| !authority.is_empty())
+            {
+                continue;
+            }
+            // 【为什么写存档时失败要报错】`encode` 的调用方把错误降级成空载荷 ——
+            // 但"搬不进来"意味着这条曲线**只**存在于显示数组里，而写出去的一侧
+            // 只有权威。静默丢一条曲线比报一句"参数帧超预算"严重得多。
+            self.authority.adopt_legacy_display(&root, &params)?;
+        }
+        self.authority.sanitize();
+        Ok(())
+    }
+
     /// 恢复使乐观并发revision前进，防止旧GUI再次覆盖宿主undo/恢复。
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), String> {
         if bytes.is_empty() {
@@ -910,17 +1277,22 @@ impl EditState {
         if bytes.len() > hifishifter_host_link::MAX_COMPONENT_STATE {
             return Err("state too large".into());
         }
-        let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let value: serde_json::Value = crate::state_codec::decode(bytes)?;
         // 【为什么区分"更新版保存"与"损坏"】两者此前都报同一句
         // `unsupported state version`，用户看到"编辑全没了"却不知道原因。版本高于本
         // 构建时明确说明"由更新的插件保存"，让人知道该升级而不是以为档坏了。
         let version = value["version"].as_u64().unwrap_or(0);
         // 【单一版本，不做迁移】读到别的代际一律拒绝，并把"为什么没有迁移"说清楚 ——
         // 用户（开发者）看到的是一句可行动的话，而不是一条 serde 报错或静默丢数据。
-        if version != Self::STATE_VERSION {
+        //
+        // 【v4 是例外，而且只在读的一侧】v4 是**已经写出来**的工程文件（裸 JSON，
+        // 曲线在 `params` 里）。它不需要"代际迁移"，只需要 `adopt_legacy_curves`
+        // 把唯一的那份用户数据搬进权威 —— 见下面。写出去的一律是 v5。
+        let legacy_json = version == 4;
+        if version != Self::STATE_VERSION && !legacy_json {
             return Err(format!(
-                "plugin state v{version} cannot be read by this build (it reads v{} only); \
-                 the VST plug-in has not shipped yet, so no migration is provided",
+                "plugin state v{version} cannot be read by this build (it reads v4 legacy JSON \
+                 and v{}); the VST plug-in has not shipped yet, so no migration is provided",
                 Self::STATE_VERSION
             ));
         }
@@ -929,6 +1301,9 @@ impl EditState {
         restored.groups.validate()?;
         restored.validate_fades()?;
         restored.authority.sanitize();
+        // 【v4 的曲线只有一份副本】搬进权威之后 `params` 里的数组就只是缓存，
+        // 下一次 `encode` 会把它丢掉 —— 这是"读旧、写新"的唯一时点。
+        restored.adopt_legacy_curves();
         // 【加载即修复】历史存档可能带着层内重叠（旧版本能写进去）。`sanitize` 在
         // 上面已经跑过：无效 run 被丢弃、重叠被规范化 —— 读回来就是一份合法权威。
         restored.authority.sanitize();
@@ -955,6 +1330,7 @@ impl EditState {
             || !restored.param_block_edits.is_empty();
         restored.validate_clip_local()?;
         restored.validate_take_syllables()?;
+        restored.normalize_midi_keys();
         restored.revision = self
             .revision
             .max(restored.revision)
@@ -968,8 +1344,31 @@ impl EditState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 测试用的"改一份存档再读回"：走容器编码，而不是手搓 JSON。
+    ///
+    /// 【为什么不能 `serde_json::to_vec`】v5 的载荷是 `HFS5` 容器；直接写 JSON 会
+    /// 被当成 v4 旧档（version 4 才按裸 JSON 读），而这些夹具的版本号是 5。
+    fn repack(value: &serde_json::Value) -> Vec<u8> {
+        crate::state_codec::encode(value).unwrap()
+    }
     fn host() -> TimelineState {
         serde_json::from_value(serde_json::json!({"tracks":[{"id":"track","name":"host","order":0}],"clips":[],"bpm":120,"project_sec":1})).unwrap()
+    }
+    /// 一条**真实的**用户曲线。
+    ///
+    /// 【为什么不能插一个空根】`archive_payload` 会先走 `absorb_display_only_curves`
+    /// → `ParamAuthority::sanitize`，而它最后一步就是 `roots.retain(!is_empty)`。
+    /// 空根根本到不了载荷里，用它当夹具会把"加了一根"伪装成"什么都没变"。
+    fn curve_authority(roots: &[&str]) -> ParamAuthority {
+        let mut authority = ParamAuthority::default();
+        authority.frame_period_ms = 10.0;
+        for root in roots {
+            authority
+                .write_range(root, "pitch", 0, &[2.0, 3.0], &[true, true], 0.0)
+                .expect("write");
+        }
+        authority
     }
     #[test]
     fn edits_preserve_host_geometry_and_reject_stale_writer() {
@@ -983,6 +1382,53 @@ mod tests {
         assert_eq!(rendered.project_sec, 1.);
         assert!(state.merge(&host(), &client, 0).is_err());
     }
+
+    /// **不变量：用户数据摘要不随 `revision` 变化。**
+    ///
+    /// 【为什么这是回归测试】摘要此前取的是 `encode()` 的字节，而 `revision` 在字节里，
+    /// 并且我们**每合入一次就把它 +1**。于是"这份载荷与在线状态是同一份用户数据吗"
+    /// 恒为假：宿主按一次 Ctrl+Z 把同一份组件状态交给现场 52 个实例，每个实例都判定
+    /// "这和我现在的不一样"，各跑一次全量合入（克隆整份 `EditState`、枚举宿主 item、
+    /// 重合成全部根轨）—— 用户看到的是"宿主卡住好久"。
+    ///
+    /// 【为什么编码字节必须仍然随 revision 变】它是持久化格式的一部分：旧存档靠它判
+    /// 新旧，`merge` 靠它做乐观并发校验。归零只发生在"这是不是同一份用户数据"这个
+    /// 问题上，不能顺手把格式改掉。
+    #[test]
+    fn the_digest_ignores_the_revision() {
+        let mut state = EditState::default();
+        state.authority = curve_authority(&["root"]);
+        let digest = state.user_data_digest().expect("digest");
+        state.revision += 1;
+        assert_eq!(
+            state.user_data_digest(),
+            Some(digest),
+            "revision 是乐观并发的水位，不是用户数据"
+        );
+        let encoded_at_one = state.encode().expect("encode");
+        state.revision += 1;
+        assert_ne!(
+            state.encode().expect("encode"),
+            encoded_at_one,
+            "存档字节必须仍然体现 revision，否则旧档判不了新旧"
+        );
+        assert_eq!(
+            state.user_data_digest(),
+            Some(digest),
+            "revision 走多远都不该改变摘要"
+        );
+        // 真正的用户数据一动，摘要必须跟着变 —— 否则去重会吞掉一次真实的撤销。
+        state
+            .authority
+            .write_range("other", "pitch", 0, &[1.0], &[true], 0.0)
+            .expect("write");
+        assert_ne!(
+            state.user_data_digest(),
+            Some(digest),
+            "根集合变了就不再是同一份用户数据"
+        );
+    }
+
     /// **不变量：插件自有逐片段属性必须在共同投影入口重新播种。**
     ///
     /// 【为什么这是回归测试】`session.timeline` 每次 `ensure_loaded` 都被整体替换；
@@ -1062,7 +1508,7 @@ mod tests {
         };
         assert_eq!(edits.take_syllables.get(&keys), Some(&syllable_analysis()));
         let bytes = edits.encode().expect("encode");
-        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let value = crate::state_codec::decode(&bytes).unwrap();
         assert_eq!(value["version"], EditState::STATE_VERSION);
         let mut restored = EditState::default();
         restored.restore(&bytes).expect("restore");
@@ -1533,12 +1979,9 @@ mod tests {
         // 第 1 代（按会话轨序号索引、没有持久身份）必须被明确拒绝 —— 它现在走的是
         // "版本不等于当前代际"那一条，而不是一条单独的 legacy 分支（那条分支永远
         // 到不了：版本检查在它之前就返回了）。
-        let mut legacy =
-            serde_json::from_slice::<serde_json::Value>(&state.encode().unwrap()).unwrap();
+        let mut legacy = crate::state_codec::decode(&state.encode().unwrap()).unwrap();
         legacy["version"] = serde_json::json!(1);
-        let error = state
-            .restore(&serde_json::to_vec(&legacy).unwrap())
-            .unwrap_err();
+        let error = state.restore(&repack(&legacy)).unwrap_err();
         assert!(error.contains("cannot be read"), "{error}");
         assert_eq!(state.revision, 1, "拒绝旧state保留现有编辑");
     }
@@ -1555,7 +1998,7 @@ mod tests {
     #[test]
     fn a_foreign_state_version_is_rejected_with_an_actionable_message() {
         let mut state = EditState::default();
-        let value: serde_json::Value = serde_json::from_slice(&state.encode().unwrap()).unwrap();
+        let value = crate::state_codec::decode(&state.encode().unwrap()).unwrap();
         assert_eq!(
             value["version"].as_u64(),
             Some(EditState::STATE_VERSION),
@@ -1564,16 +2007,14 @@ mod tests {
         // 旧 v11 载荷（开发者机子上可能存在）：明确拒绝，且**不覆盖**在线状态。
         let mut legacy = value.clone();
         legacy["version"] = serde_json::json!(11);
-        let error = state
-            .restore(&serde_json::to_vec(&legacy).unwrap())
-            .unwrap_err();
+        let error = state.restore(&repack(&legacy)).unwrap_err();
         assert!(error.contains("cannot be read"), "{error}");
         assert!(error.contains("no migration"), "{error}");
         // 缺版本：同样是拒绝（version 0 != STATE_VERSION）。
         let mut missing = value.clone();
         missing.as_object_mut().unwrap().remove("version");
         assert!(state
-            .restore(&serde_json::to_vec(&missing).unwrap())
+            .restore(&repack(&missing))
             .unwrap_err()
             .contains("cannot be read"));
     }
@@ -1622,6 +2063,33 @@ mod tests {
         let again = EditState::default().encode().unwrap();
         assert!(!again.is_empty());
         assert_eq!(restored.params.len(), 3);
+    }
+
+    /// **音高来源键必须跨两个 id 空间**。
+    ///
+    /// 写入口是编辑器时间线（clip/take id 带 `hfs-ui-{pid}-{n}-` 前缀），读入口是
+    /// 文档时间线（宿主裸身份）。键一旦按写入侧的形状存下来，读入口就永远查不到 ——
+    /// 用户看到的是"把 MIDI Take 转成音高参考块，下一次刷新又变回 MIDI Take"。
+    #[test]
+    fn pitch_source_keys_are_identical_across_editor_and_document_id_spaces() {
+        let editor_clip = "hfs-ui-4242-7-ara-item-{11111111-2222-3333-4444-555555555555}";
+        let editor_take = "hfs-ui-4242-7-{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}";
+        let document_clip = "ara-item-{11111111-2222-3333-4444-555555555555}";
+        let document_take = "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}";
+        assert_eq!(
+            midi_take_key(editor_clip, editor_take),
+            midi_take_key(document_clip, document_take),
+            "同一份设置必须落在同一个键上"
+        );
+        assert_eq!(
+            midi_clip_pitch_source_key(editor_clip),
+            midi_clip_pitch_source_key(document_clip)
+        );
+        assert_ne!(
+            midi_clip_pitch_source_key(document_clip),
+            midi_take_key(document_clip, document_take),
+            "片段级默认来源与 take 级显式选择是两把键，不得混同"
+        );
     }
 
     /// **I3-3 的另一半：没有身份的条目不得被"套用"到一条同名的 live 轨上。**
@@ -1673,7 +2141,7 @@ mod tests {
             },
         );
         let bytes = state.encode().unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let value = crate::state_codec::decode(&bytes).unwrap();
         assert_eq!(value["version"].as_u64(), Some(EditState::STATE_VERSION));
         assert!(
             value["edits"]["atlas"]["authorities"]
@@ -1710,8 +2178,7 @@ mod tests {
         state
             .reconcile(&BTreeMap::from([("track".into(), identity.clone())]))
             .unwrap();
-        let mut saved =
-            serde_json::from_slice::<serde_json::Value>(&state.encode().unwrap()).unwrap();
+        let mut saved = crate::state_codec::decode(&state.encode().unwrap()).unwrap();
         let mut duplicate = saved["edits"]["tracks"][0].clone();
         duplicate["id"] = serde_json::json!("other-old-track");
         saved["edits"]["tracks"]
@@ -1720,9 +2187,7 @@ mod tests {
             .push(duplicate);
         saved["edits"]["bindings"]["other-old-track"] = serde_json::to_value(&identity).unwrap();
         let mut restored = EditState::default();
-        restored
-            .restore(&serde_json::to_vec(&saved).unwrap())
-            .unwrap();
+        restored.restore(&repack(&saved)).unwrap();
         assert!(
             restored
                 .reconcile(&BTreeMap::from([("new-track".into(), identity)]))
@@ -1730,5 +2195,215 @@ mod tests {
             "保存数据中的重复身份不能合并串轨"
         );
         assert!(restored.needs_rebind);
+    }
+
+    /// **提交闸不能把客户端没提到的静态参数抹掉**（第五轮 P1 的三态合并）。
+    ///
+    /// 【回归对象】`merge_params` 此前整份克隆 `incoming.extra_params`，而条目本身
+    /// 是清表之后 `or_default()` 造出来的 —— 客户端只送来它关心的那几个键时，其余
+    /// 设置会被一起抹掉。症状与"显示合成丢参数"完全相同：开关自己弹回去。
+    #[test]
+    fn a_commit_keeps_static_parameters_it_was_not_told_about() {
+        let host = host();
+        let mut state = EditState::default();
+        let mut existing = TrackParamsState::default();
+        existing.extra_params.insert("breath_enabled".into(), 1.0);
+        existing.extra_params.insert("synth_mode".into(), 2.0);
+        state.params.insert("track".into(), existing);
+
+        // 客户端只送来 synth_mode 一项。
+        let mut client = host.clone();
+        let mut sent = TrackParamsState {
+            frame_period_ms: 5.0,
+            ..Default::default()
+        };
+        sent.extra_params.insert("synth_mode".into(), 3.0);
+        client.params_by_root_track.insert("track".into(), sent);
+        let merged = state.merge(&host, &client, 0).unwrap();
+        assert_eq!(
+            merged.params["track"].extra_params.get("synth_mode"),
+            Some(&3.0)
+        );
+        assert_eq!(
+            merged.params["track"].extra_params.get("breath_enabled"),
+            Some(&1.0),
+            "客户端没提到的键被抹掉了"
+        );
+    }
+
+    /// 显式删除是唯一的移除方式，且删除意图不残留到在线状态上。
+    #[test]
+    fn an_explicit_removal_is_the_only_way_to_drop_a_static_parameter() {
+        let host = host();
+        let mut state = EditState::default();
+        let mut existing = TrackParamsState::default();
+        existing.extra_params.insert("breath_enabled".into(), 1.0);
+        existing.extra_params.insert("synth_mode".into(), 2.0);
+        state.params.insert("track".into(), existing);
+
+        let mut client = host.clone();
+        let mut sent = TrackParamsState {
+            frame_period_ms: 5.0,
+            ..Default::default()
+        };
+        sent.extra_params_removed.insert("breath_enabled".into());
+        client.params_by_root_track.insert("track".into(), sent);
+        let merged = state.merge(&host, &client, 0).unwrap();
+        assert!(
+            !merged.params["track"]
+                .extra_params
+                .contains_key("breath_enabled"),
+            "显式删除必须生效"
+        );
+        assert_eq!(
+            merged.params["track"].extra_params.get("synth_mode"),
+            Some(&2.0)
+        );
+        assert!(
+            merged.params["track"].extra_params_removed.is_empty(),
+            "删除意图只对本次合并有效，不得落到在线状态上"
+        );
+    }
+
+    /// **同一份内容必须编码成同一串字节**（第五轮 P2 的判据基础）。
+    ///
+    /// 【为什么这条是正确性而不是性能】`restore_digest` 是"这份载荷与在线状态是否
+    /// 相同"的判据，而那个问题决定一次宿主撤销回放要不要覆盖在线权威。`HashMap`
+    /// 的迭代顺序每个实例各不相同，不排序就会让同一份内容排出两串不同的字节 ——
+    /// 一次**回退**于是会被判成一次**前进**。
+    #[test]
+    fn the_state_digest_does_not_depend_on_map_insertion_order() {
+        fn state(order: [&str; 3]) -> EditState {
+            let mut state = EditState::default();
+            let mut params = TrackParamsState {
+                frame_period_ms: 5.0,
+                ..Default::default()
+            };
+            for key in order {
+                params.extra_params.insert(key.to_string(), 1.0);
+            }
+            state.params.insert("track".into(), params);
+            state
+        }
+        let forward = state(["breath_enabled", "synth_mode", "hifigan_tension"]);
+        let backward = state(["hifigan_tension", "synth_mode", "breath_enabled"]);
+        assert_eq!(
+            forward.encode().unwrap(),
+            backward.encode().unwrap(),
+            "同一份内容排出了两串不同的字节 —— 摘要从此不能当判据"
+        );
+    }
+}
+
+/// 存档体积与**编辑量**成正比，与工程长度无关。
+///
+/// # 这三个预算为什么必须断言
+///
+/// 旧载荷里三个 19,300 样本的默认数组占了 251 KB（一份 96.5 秒的工程）。
+/// 没有预算就一定会再长回去：任何"顺手把某个缓存也存一下"的改动都不会有人拦住。
+/// 预算写成断言，越界的那一刻就有一条失败的测试指着它。
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    /// 10 分钟 × 5 毫秒 = 120,000 帧 —— 正是"整份工程长度的默认数组"。
+    const TEN_MINUTE_FRAMES: usize = 120_000;
+
+    fn silent_ten_minute_state(points: Option<usize>) -> EditState {
+        let mut state = EditState::default();
+        let mut params = TrackParamsState {
+            frame_period_ms: 5.0,
+            // 【旧载荷的形状】三条曲线都是**满长度**，值全是默认值。
+            pitch_edit: vec![0.0; TEN_MINUTE_FRAMES],
+            tension_edit: vec![0.0; TEN_MINUTE_FRAMES],
+            ..Default::default()
+        };
+        params
+            .extra_curves
+            .insert("dyn".to_owned(), vec![-1.0; TEN_MINUTE_FRAMES]);
+        if let Some(points) = points {
+            // 用户在 10 分钟里画了 `points` 个音高帧。
+            for frame in 0..points.min(TEN_MINUTE_FRAMES) {
+                params.pitch_edit[frame] = 60.0 + (frame % 12) as f32;
+            }
+        }
+        state.params.insert("track".into(), params);
+        state
+    }
+
+    /// **S1**：10 分钟、无用户编辑 ⇒ < 8 KiB。
+    #[test]
+    fn an_unedited_ten_minute_project_saves_under_eight_kib() {
+        let bytes = silent_ten_minute_state(None).encode().unwrap();
+        assert!(
+            bytes.len() < 8 * 1024,
+            "默认曲线不得进入存档，实际 {} 字节",
+            bytes.len()
+        );
+    }
+
+    /// **S2**：10 分钟、10,000 个用户音高点 ⇒ < 256 KiB。
+    #[test]
+    fn ten_thousand_user_points_save_under_a_quarter_megabyte() {
+        let bytes = silent_ten_minute_state(Some(10_000)).encode().unwrap();
+        assert!(
+            bytes.len() < 256 * 1024,
+            "一万个用户点必须装得下，实际 {} 字节",
+            bytes.len()
+        );
+    }
+
+    /// **S3**：超过 4 MiB 返回可操作错误，不静默截断。
+    #[test]
+    fn an_oversized_payload_is_refused_instead_of_truncated() {
+        let mut state = EditState::default();
+        let mut params = TrackParamsState {
+            frame_period_ms: 5.0,
+            ..Default::default()
+        };
+        // 500 万个随机点：deflate 压不动，必然越界。
+        params.pitch_edit = (0..5_000_000)
+            .map(|index| ((index as f32) * 0.618_034).sin() * 12.0)
+            .collect();
+        state.params.insert("track".into(), params);
+        let error = state.encode().unwrap_err();
+        assert!(error.contains("budget"), "{error}");
+    }
+
+    /// 空载荷小、且是**当前**版本。
+    #[test]
+    fn an_empty_payload_is_small_and_current() {
+        let bytes = empty_state_payload();
+        assert!(!bytes.is_empty());
+        // 容器头 9 字节 + 一份最小 JSON（`{"version":5,"edits":…}`）。
+        assert!(
+            bytes.len() < 256,
+            "空载荷不应超过 256 字节，实际 {}",
+            bytes.len()
+        );
+        let value = crate::state_codec::decode(&bytes).unwrap();
+        assert_eq!(value["version"].as_u64(), Some(EditState::STATE_VERSION));
+    }
+
+    /// 默认数组不进存档；用户曲线以**稀疏 run**进。
+    #[test]
+    fn default_curves_are_dropped_and_user_curves_become_runs() {
+        let state = silent_ten_minute_state(Some(4));
+        let bytes = state.encode().unwrap();
+        let value = crate::state_codec::decode(&bytes).unwrap();
+        let params = &value["edits"]["params"]["track"];
+        assert!(
+            params["pitch_edit"].as_array().is_none_or(Vec::is_empty),
+            "显示数组不得进入存档"
+        );
+        assert!(
+            params["extra_curves"]["dyn"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+            "默认的 dyn 不得进入存档"
+        );
+        let runs = &value["edits"]["authority"]["roots"]["track"]["runs"]["pitch_edit"];
+        assert_eq!(runs.as_array().map(Vec::len), Some(1), "四个点是一条 run");
+        assert_eq!(runs[0]["values"].as_array().map(Vec::len), Some(4));
     }
 }

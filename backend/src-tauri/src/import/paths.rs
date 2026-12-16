@@ -5,7 +5,7 @@
 //! 之间传递），而 `std::path::Path::is_absolute` 是**平台相关**的 —— 这正是
 //! 本文件存在的唯一原因。
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// 路径是否是绝对路径，**两种平台的写法都认**。
 ///
@@ -32,9 +32,45 @@ pub(crate) fn is_cross_platform_absolute(raw_path: &str) -> bool {
         && (bytes[2] == b'\\' || bytes[2] == b'/')
 }
 
+/// 规范化导入路径里的 `.` 与可消去的 `..`（纯词法，不碰文件系统）。
+///
+/// 【为什么需要它】`vsp_dir.join(".\\Vocal-1.wav")` 会保留 `.`：同一份素材
+/// 在不同写法下会成为不同缓存键（`source_not_in_resource_cache path=...\test2\.\Vocal-1.wav`），
+/// 每次 decode 一份。在导入边界统一一次即可，不动路径语义（不解析符号链接）。
+pub(crate) fn normalize_import_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else {
+                    out.push(component.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_cross_platform_absolute;
+    use super::{is_cross_platform_absolute, normalize_import_path};
+    use std::path::Path;
+
+    #[test]
+    fn import_paths_drop_cur_dir_and_resolvable_parent_dir() {
+        assert_eq!(
+            normalize_import_path(Path::new("a/b/../c/./d.wav")),
+            Path::new("a/c/d.wav")
+        );
+        assert_eq!(
+            normalize_import_path(Path::new("C:/tmp/project/./Vocal-1.wav")),
+            Path::new("C:/tmp/project/Vocal-1.wav")
+        );
+    }
 
     #[test]
     fn both_platform_absolute_forms_are_recognized() {

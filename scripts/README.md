@@ -3,17 +3,18 @@
 构建、发布与门禁脚本。原则很简单：**一个平台一条构建入口，产物只有一处（`dist/`）**。
 不建中间交付目录、不写构建清单、不算源码指纹 —— 构建产物的身份由它来自的那个 git 提交决定。
 
-| 子目录     | 用途                                                                                                                                                                              |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `env/`     | 构建环境：MSVC 导入（`msvc-env.ps1`）、插件 SDK 路径（`sdk-env.ps1`）、pin 清单（`plugin-sdks.json`）。                                                                           |
-| `setup/`   | 前置准备：安装系统依赖、按 pin 拉取插件 SDK、取模型权重与生成清单（`fetch-models.py`，含打包/校验发布资产，见 [docs/models.md](../docs/models.md)）、导出离网用的本地镜像。       |
-| `build/`   | 构建：Windows 的 `build.ps1`、Linux AppImage、macOS 统一 pkg 与插件分发（`unix/package.sh`）、CoreML 补丁。                                                                       |
-| `release/` | 发布物：VST3 的 NSIS 安装器（`.nsi` + 五语词表）、版本号同步（`version.py` + 落盘清单 `version-sources.json`）。                                                                  |
-| `checks/`  | CI 门禁：FFI panic 守卫、日志级别、日志详细程度（四档）、命令接线、产品一致性、依赖通告扫描；`-Package hifishifter-plugin-core` 只跑格式无关层。                                  |
-| `clap/`    | CLAP 自检与构建：`probe.c`（黑盒 dlopen + 短流宿主）、`verify.sh`、`unix/build.sh`、`windows/build.ps1`；ABI 布局 oracle 在 `backend/hifishifter-clap/tests/clap_layout.{c,rs}`。 |
-| `plugin/`  | 插件打包的共享规则：`unix/lib.sh`（运行时依赖 / rpath / 前端 / 许可证 / 签名）；Linux 的原生包在 `release/linux-packages/`，便携安装器在 `release/linux-portable/`。              |
-| `vst3/`    | 自检与 Unix 构建：`windows/verify.ps1`（导出表 + 依赖 + 黑盒加载）、`unix/build.sh`、`unix/verify.sh`。                                                                           |
-| `dev/`     | 开发期辅助：`tauri dev` 的前端启动脚本、音高分析内存计量。                                                                                                                        |
+| 子目录        | 用途                                                                                                                                                                               |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `env/`        | 构建环境：MSVC 导入（`msvc-env.ps1`）、插件 SDK 路径（`sdk-env.ps1`）、pin 清单（`plugin-sdks.json`）。                                                                            |
+| `setup/`      | 前置准备：安装系统依赖、按 pin 拉取插件 SDK、取模型权重与生成清单（`fetch-models.py`，含打包/校验发布资产，见 [docs/models.md](../docs/models.md)）、导出离网用的本地镜像。        |
+| `build/`      | 构建：Windows 的 `build.ps1`、Linux AppImage、macOS 统一 pkg 与插件分发（`unix/package.sh`）、CoreML 补丁。                                                                        |
+| `release/`    | 发布物：VST3 的 NSIS 安装器（`.nsi` + 五语词表）、版本号同步（`version.py` + 落盘清单 `version-sources.json`）。                                                                   |
+| `checks/`     | CI 门禁：FFI panic 守卫、日志级别、日志详细程度（四档）、命令接线、产品一致性、依赖通告扫描；`-Package hifishifter-plugin-core` 只跑格式无关层。                                   |
+| `clap/`       | CLAP 自检与构建：`probe.c`（黑盒 dlopen + 短流宿主）、`verify.sh`、`unix/build.sh`、`windows/build.ps1`；ABI 布局 oracle 在 `backend/hifishifter-clap/tests/clap_layout.{c,rs}`。  |
+| `plugin/`     | 插件打包的共享规则：`unix/lib.sh`（运行时依赖 / rpath / 前端 / 许可证 / 签名）；Linux 的原生包在 `release/linux-packages/`，便携安装器在 `release/linux-portable/`。               |
+| `vst3/`       | 自检与 Unix 构建：`windows/verify.ps1`（导出表 + 依赖 + 黑盒加载）、`unix/build.sh`、`unix/verify.sh`。                                                                            |
+| `dev/`        | 开发期辅助：`tauri dev` 的前端启动脚本、音高分析内存计量。                                                                                                                         |
+| `acceptance/` | 真机验收（需要宿主，不进 CI）：`reaper_ara_acceptance.lua` 在 REAPER 里跑粘贴 / 删除 / 移动拉伸 / 撤销重做并采样宿主侧事实，`reaper_ara_acceptance.ps1` 把采样与插件日志一起判读。 |
 
 ## 常用入口
 

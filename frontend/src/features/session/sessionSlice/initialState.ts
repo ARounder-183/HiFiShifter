@@ -19,7 +19,9 @@ import {
 } from "./settings";
 import { createDefaultTimelineSnapSettings } from "./settings";
 import { SILENCE_DETECT_DEFAULTS } from "../sessionTypes";
+import { DEFAULT_MIDI_EDITOR_SETTINGS } from "../../midiEditor/settings";
 import type { SessionState } from "./types";
+import { EMPTY_CLIP_SELECTION } from "../../selection/clipSelectionModel";
 
 export const initialState: SessionState = {
     toolMode: "draw",
@@ -50,6 +52,8 @@ export const initialState: SessionState = {
     splitTransitionOverlapCrossfade: "auto",
     snapEnabled: true,
     timelineSnap: createDefaultTimelineSnapSettings(),
+    midiEditor: { ...DEFAULT_MIDI_EDITOR_SETTINGS },
+    midiEditorBinding: null,
     tempoMap: null,
     tempoMapVisible: true,
     pitchSnapEnabled: false,
@@ -145,6 +149,7 @@ export const initialState: SessionState = {
     // 还没有任何导入在等宿主交付音频（见 SessionState.pendingImports）。
     pendingImports: [],
     selectedTrackId: "track_main",
+    clipSelection: EMPTY_CLIP_SELECTION,
     selectedClipId: null,
     multiSelectedClipIds: [],
     multiSelectionIntentional: false,
@@ -202,7 +207,6 @@ export const initialState: SessionState = {
     builtinVibratoPresetOrder: [],
     project: {
         name: "Untitled",
-        lastSaveFormat: "hshp",
         path: null,
         dirty: false,
         recent: [],
@@ -231,6 +235,7 @@ export const initialState: SessionState = {
     _latestHistoryOpRequestId: null,
     historyUndoDepth: 0,
     historyRedoDepth: 0,
+    historyRevision: 0,
     historyRecords: [],
     pendingParamSelectionRestore: null,
     _paramSelectionRestoreSeq: 0,
@@ -241,6 +246,8 @@ export const initialState: SessionState = {
     _gestureKind: null,
     _gestureBaseRevision: -1,
     _deferredSnapshot: null,
+    _gestureOpenedAtMs: 0,
+    _gestureAbortReason: null,
     _transportEpoch: 0,
     _stopInterruptedPlayback: false,
 };

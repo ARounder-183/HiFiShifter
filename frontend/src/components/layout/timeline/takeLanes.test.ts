@@ -131,14 +131,18 @@ test("timeline/takeLanes.test.ts scripted checks", async () => {
         ),
         "three-take clip",
     );
+    /*
+     * **等高**（I406）：50px / 3 条 = 16px 一条，余下的 2px 留在 body 底部。
+     * 旧实现把最后一条拉高到 18px —— 那会让同一音高在不同 lane 落在不同 y。
+     */
     assertEqual(
         remainder.map((entry) => [entry.laneTopPx, entry.laneHeightPx]),
         [
             [0, 16],
             [16, 16],
-            [32, 18],
+            [32, 16],
         ],
-        "the last lane absorbs the body height remainder",
+        "all lanes are the same height; the remainder stays at the bottom",
     );
 
     const slipped = requireExpanded(
@@ -225,7 +229,7 @@ test("timeline/takeLanes.test.ts scripted checks", async () => {
                 activeTakeId: "midi",
             }),
             true,
-            40,
+            45,
         ),
         "midi-active clip",
     );
@@ -272,6 +276,27 @@ test("timeline/takeLanes.test.ts scripted checks", async () => {
             ["h3", true],
         ],
         "host takes without a source path still get lanes",
+    );
+
+    // MIDI Take 与音频 Take 平级：即使一条音频都没有，lane 布局也必须列出全部
+    // MIDI Take（音符预览由时间轴画布细节层绘制，不经过波形面）。
+    assertEqual(
+        resolveTakeLaneLayouts(
+            clip({
+                takes: [
+                    take({ id: "m1", midiContentKind: "midi_take", midiTakeNoteCount: 1 }),
+                    take({ id: "m2", midiContentKind: "midi_take", midiTakeNoteCount: 1 }),
+                ],
+                activeTakeId: "m1",
+            }),
+            true,
+            40,
+        )?.map((lane) => [lane.takeId, lane.inactive]),
+        [
+            ["m1", false],
+            ["m2", true],
+        ],
+        "MIDI-only clips still get take lanes",
     );
 });
 

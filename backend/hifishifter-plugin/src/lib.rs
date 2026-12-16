@@ -91,6 +91,14 @@ pub mod runtime;
 mod settings_store;
 pub mod startup;
 pub mod state_channel;
+mod state_codec;
+/// 测试专用：把宿主可见的组件 state 字节块剥成 `EditState` 的 JSON。
+///
+/// 【为什么从 crate 根导出】`hifishifter-vst3` / `hifishifter-clap` 的测试要断言
+/// "宿主存下来的到底是什么" —— 它们看到的是**已封装**的字节（容器 + 可选压缩），
+/// 而两层解封只有这里一份实现。
+#[cfg(any(test, feature = "test-support"))]
+pub use state_codec::decode_component_state_json;
 pub mod state_stream;
 pub use hifishifter_plugin_core::sync;
 #[cfg(any(test, feature = "test-support"))]
@@ -255,6 +263,12 @@ pub fn initialize_process_state() {
         hifishifter_kernel::app_paths_migrate::ensure_layout_v2().log_summary("plugin");
     });
     hifishifter_plugin_core::set_product_version(crate::VERSION);
+    // 【让 [lock] 读数说真话】见 `plugin_core::sync::set_lock_thread_role`：核心库看不见
+    // 「本线程是不是宿主线程」，而那句判词此前是无条件后缀 —— 背景线程排队等锁也会被
+    // 写成「持锁调宿主」。角色标记就在本 crate 的 `host::thread_mark` 里，这里把它接过去。
+    hifishifter_plugin_core::set_lock_thread_role(|| {
+        crate::host::host_thread_role().map(|role| role.as_str())
+    });
     hifishifter_plugin_core::ensure_layout_v2_once();
 }
 
@@ -277,6 +291,14 @@ pub fn initialize_resources() {
 /// built` 出现在 CLAP 日志里的根因。
 pub fn log_line(message: &str) {
     log::info!("[{}] {message}", log_tag());
+}
+
+/// 进入一次由宿主直接调用的 ARA/VST3 回调，把耗时计入 `[ara] callback total` 账本。
+///
+/// 【为什么让外壳也能用】`AraCallbackGuard` 住在 `pub(crate) mod host`，格式外壳
+/// 无法命名它；返回 `impl Drop` 只交出"守卫"这一件事，不暴露内部类型。
+pub fn ara_callback_scope(name: &'static str) -> impl Drop {
+    host::AraCallbackGuard::enter(name)
 }
 
 /// GUI 生命周期的诊断行：会话边界，归「中」档（Info）。

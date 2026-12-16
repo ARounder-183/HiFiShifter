@@ -7,6 +7,7 @@ import type { TimelineAxis } from "../renderKernel/timelineAxis";
 import type { TimelineTick } from "./runtime/buildTimelineTicks";
 import type { TimelineLayer } from "./runtime/timelineFrameCommitter";
 import { subscribeDevicePixelRatio } from "../../../hooks/useDevicePixelRatio";
+import { BAR_LINE_PHYSICAL_PX, HAIRLINE_PHYSICAL_PX } from "../../../utils/devicePixelLine";
 
 /**
  * Grid lines are drawn as SVG paths computed directly from beat positions.
@@ -70,6 +71,14 @@ export const BackgroundGrid: React.FC<{
      * （参数编辑器）过渡使用。
      */
     ticks?: readonly TimelineTick[] | null;
+    /**
+     * 本帧**真的画了**之后回报它所用的投影（供调用方做帧日志与浏览器门禁）。
+     *
+     * 【为什么必须是"画完之后"而不是"paint 被调用时"】去重键命中时 `draw` 会
+     * 原地返回，那一帧的网格像素没有任何变化。若此时回报，门禁会拿一个"没画"
+     * 的帧去给"网格偏移正确"背书 —— 这正是 MIDI 面板那条假门禁的成因。
+     */
+    onPainted?: (axis: TimelineAxis) => void;
 }> = ({
     contentWidth,
     contentHeight,
@@ -91,6 +100,7 @@ export const BackgroundGrid: React.FC<{
     viewportBus,
     layerOrder,
     ticks = null,
+    onPainted,
 }) => {
     const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -106,12 +116,18 @@ export const BackgroundGrid: React.FC<{
         return { weak, strong };
     }, [ticks]);
 
+    /*
+     * 「是不是 sticky 视口」只看**有没有视口尺寸**与**偏移来源**。
+     *
+     * 【为什么视口总线也算来源】MIDI 卷帘不再传 `scrollLeft`（那是 React 的量化
+     * 锚点，只服务刻度窗口化）—— 绘制偏移由总线快照提供。若这里仍要求
+     * `scrollLeft != null`，网格会退化成非 sticky 的内容坐标层，画在错误的位置。
+     */
     const useViewport =
         viewportWidth != null &&
         Number.isFinite(viewportWidth) &&
         viewportWidth > 0 &&
-        scrollLeft != null &&
-        Number.isFinite(scrollLeft);
+        (viewportBus != null || (scrollLeft != null && Number.isFinite(scrollLeft)));
     const isSticky = sticky && useViewport;
 
     // 统一刻度源优先：网格线与标尺同源。退化路径用调用方显式传入的数组
@@ -186,9 +202,17 @@ export const BackgroundGrid: React.FC<{
     const lastDrawKeyRef = useRef<string | null>(null);
     /** 上次绘制的 svg 节点：DOM 被 React 重建时必须强制重绘（见 draw 内）。 */
     const lastDrawSvgRef = useRef<SVGSVGElement | null>(null);
+    /** 本帧绘制回报：走 ref，避免回调换身份时重建 draw（它也注册在总线里）。 */
+    const onPaintedRef = useRef(onPainted);
+    onPaintedRef.current = onPainted;
 
     const draw = useCallback(
-        (nextScrollLeft?: number, nextViewportTopPx?: number) => {
+        (
+            nextScrollLeft?: number,
+            nextViewportTopPx?: number,
+            /** 本次绘制所用的投影（有总线时由总线给出，供帧日志回报）。 */
+            paintedAxis?: TimelineAxis | null,
+        ) => {
             const svg = svgRef.current;
             if (!svg) return;
             const paths = svg.querySelectorAll<SVGPathElement>("path");
@@ -341,8 +365,9 @@ export const BackgroundGrid: React.FC<{
             };
 
             // 线宽用物理像素整数，并按奇偶选择对应的中心吸附（见上）。
-            paths[0].setAttribute("stroke-width", String(1 / dpr));
-            paths[1].setAttribute("stroke-width", String(2 / dpr));
+            // 宽度取**唯一一份线宽表**（`devicePixelLine`）：标尺读的是同一张表。
+            paths[0].setAttribute("stroke-width", String(HAIRLINE_PHYSICAL_PX / dpr));
+            paths[1].setAttribute("stroke-width", String(BAR_LINE_PHYSICAL_PX / dpr));
             paths[0].setAttribute(
                 "d",
                 useExplicitLines
@@ -355,6 +380,8 @@ export const BackgroundGrid: React.FC<{
                     ? buildExplicitPath(latest.strongLineXs, deviceSnapBoundary)
                     : buildUniformPath(latest.strongStepPx, deviceSnapBoundary),
             );
+            // 【真的画完了】才回报 —— 见 `onPainted` 的契约。
+            if (paintedAxis) onPaintedRef.current?.(paintedAxis);
         },
         [useExplicitLines],
     );
@@ -364,15 +391,22 @@ export const BackgroundGrid: React.FC<{
     // gridDrawViewport.ts 顶注——React 重绘若消费量化 scrollLeft，拖拽 Clip
     // 改变 contentWidth 触发重绘时会把网格画在滞后偏移上，且帧提交器按
     // axisEquals 去重后不会再纠正。
-    const resolveDrawViewport = useCallback(
-        (): { scrollLeftPx: number; scrollTopPx: number } =>
-            resolveGridDrawViewport({
-                busAxis: viewportBus?.getAxis() ?? null,
+    const resolveDrawViewport = useCallback((): {
+        scrollLeftPx: number;
+        scrollTopPx: number;
+        /** 总线快照（无总线时为 null）：绘制回报要能给出**本次用的**那份投影。 */
+        axis: TimelineAxis | null;
+    } => {
+        const axis = viewportBus?.getAxis() ?? null;
+        return {
+            ...resolveGridDrawViewport({
+                busAxis: axis,
                 propScrollLeftPx: latestRef.current.scrollLeft,
                 propViewportTopPx: latestRef.current.viewportTopPx,
             }),
-        [viewportBus],
-    );
+            axis,
+        };
+    }, [viewportBus]);
 
     // 浏览器缩放 / 跨屏拖动会改变 devicePixelRatio：线宽按物理像素取整，
     // dpr 变化后必须重绘一次，否则旧的吸附相位会残留。
@@ -383,7 +417,7 @@ export const BackgroundGrid: React.FC<{
     useEffect(() => {
         const onResize = () => {
             const vp = resolveDrawViewport();
-            draw(vp.scrollLeftPx, vp.scrollTopPx);
+            draw(vp.scrollLeftPx, vp.scrollTopPx, vp.axis);
         };
         window.addEventListener("resize", onResize);
         const unsubscribeDpr = subscribeDevicePixelRatio(onResize);
@@ -404,7 +438,7 @@ export const BackgroundGrid: React.FC<{
     // 变化触发的本次重绘必须与总线 paint 输出逐像素一致。
     useLayoutEffect(() => {
         const vp = resolveDrawViewport();
-        draw(vp.scrollLeftPx, vp.scrollTopPx);
+        draw(vp.scrollLeftPx, vp.scrollTopPx, vp.axis);
     }, [
         draw,
         resolveDrawViewport,
@@ -448,7 +482,7 @@ export const BackgroundGrid: React.FC<{
         return bus.register(
             {
                 name: `grid-${layerOrder}`,
-                paint: (axis) => draw(axis.scrollLeftPx, axis.scrollTopPx),
+                paint: (axis) => draw(axis.scrollLeftPx, axis.scrollTopPx, axis),
             },
             layerOrder,
         );

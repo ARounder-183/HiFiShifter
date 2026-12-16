@@ -49,7 +49,32 @@ pub(crate) fn breadcrumb(command: &str) {
 
 pub(crate) fn guard_command<T>(name: &str, fallback: T, f: impl FnOnce() -> T) -> T {
     breadcrumb(name);
-    match catch_unwind(AssertUnwindSafe(f)) {
+    /*
+     * 记录「主线程当前在跑哪条命令」。
+     *
+     * 【为什么写在这里】同步 Tauri 命令在 WebView IPC 线程内联执行（见下方
+     * `PanicFallback` 的说明），而那条线程同时是窗口消息泵。`guard_command` 是
+     * 全部同步命令的唯一入口，因此这里写入之后，「主线程卡住时在跑什么」就只有
+     * 一处写入者、一处读者（`diagnostics::main_thread_beat`）。
+     *
+     * 【为什么必须在 panic 路径上也离开】leave 漏掉会让「当前命令」永久停在一条
+     * 早已结束的命令上 —— 下一次挂起会被归因到完全无关的地方。
+     */
+    crate::diagnostics::main_thread_beat::enter_command(name);
+    let excluded_before = crate::diagnostics::main_thread_beat::external_wait_nanos();
+    let started = std::time::Instant::now();
+    let result = catch_unwind(AssertUnwindSafe(f));
+    let measured = started.elapsed();
+    crate::diagnostics::main_thread_beat::leave_command();
+    // 【为什么要扣掉模态对话框的等待】等用户选文件不是“主线程被占”。`ExternalWaitScope`
+    // 把这段记进线程局部账本，这里只按调用前后的差值扣除，正常命令的计时不变。
+    let excluded =
+        crate::diagnostics::main_thread_beat::external_wait_nanos().saturating_sub(excluded_before);
+    let elapsed = measured.saturating_sub(std::time::Duration::from_nanos(excluded));
+    // 【为什么在这里计时】同步命令内联跑在窗口消息泵线程上，"它花了多久"此前
+    // 完全没有观测 —— 现场只看到日志断掉，看不到是哪一条把泵按住了。
+    crate::diagnostics::main_thread_beat::note_slow_command(name, elapsed);
+    match result {
         Ok(v) => v,
         Err(_) => {
             log::error!("command panicked: {name}");
@@ -96,6 +121,7 @@ mod fallbacks {
                 playback_target: None,
                 timeline: None,
                 gpu_backend: String::new(),
+                build: hifishifter_kernel::build_info::about_payload("", env!("CARGO_PKG_VERSION")),
             }
         }
     }
@@ -193,11 +219,13 @@ mod fallbacks {
                 binary: None,
                 reference_kind: crate::models::ParamReferenceKind::DefaultValue,
                 analysis_pending: None,
+                orig_state: None,
                 analysis_progress: None,
                 pitch_edit_user_modified: None,
                 pitch_edit_backend_available: None,
                 edit_sentinel: None,
                 dyn_orig_key: None,
+                truncated: false,
             }
         }
     }
@@ -371,6 +399,8 @@ pub(crate) fn timeline_error_payload(error: &str) -> crate::models::TimelineStat
         param_selection_restore: None,
         // 合成载荷（错误/占位）：不带版本号，前端不会拿它去覆盖真实状态。
         revision: None,
+        params_revision: None,
+        scope_clip_ids: None,
     }
 }
 

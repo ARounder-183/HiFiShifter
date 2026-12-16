@@ -23,6 +23,14 @@ export interface ClipHeaderLayoutArgs {
     readonly showPlaybackRate: boolean;
     readonly gainLabelWidth: number;
     readonly rateLabelWidth: number;
+    /**
+     * MIDI 片段的事实读数（音域 · 音符数，见 F-5）。
+     *
+     * 【为什么宽度由调用方量好传进来】它和增益 / 倍率标签是同一条纪律：绘制端与
+     * 命中端必须读同一份宽度，否则"看到的"与"可点的"会分叉。
+     */
+    readonly showMidiFacts?: boolean;
+    readonly midiFactsWidth?: number;
 }
 
 export interface ClipHeaderLayout {
@@ -40,6 +48,9 @@ export interface ClipHeaderLayout {
     readonly rateLabelLeftPx: number;
     readonly rateLabelRightPx: number;
     readonly rateLabelVisible: boolean;
+    readonly midiFactsLeftPx: number;
+    readonly midiFactsRightPx: number;
+    readonly midiFactsVisible: boolean;
 }
 
 /** 与绘制端“> 12px 才画名称”同一阈值。 */
@@ -93,11 +104,31 @@ export function resolveClipHeaderLayout(args: ClipHeaderLayoutArgs): ClipHeaderL
         rateLabelRightPx - rateLabelLeftPx > EPS &&
         rateLabelRightPx <= visibleRightPx + EPS;
 
-    const labelsLeftPx = rateLabelVisible
-        ? rateLabelLeftPx
-        : gainLabelVisible
-          ? gainLabelLeftPx
-          : contentRightPx;
+    /*
+     * 事实读数排在倍率 / 增益**左侧**：它是"这条片段是什么"，而那两者是"它被
+     * 怎么处理"。左→右的读法因此是 名字 → 内容 → 参数，与用户的提问顺序一致。
+     */
+    const factsWidth = finiteNonNegative(args.midiFactsWidth ?? 0);
+    const factsLabelRightPx = Math.max(
+        0,
+        (rateLabelVisible ? rateLabelLeftPx : gainLabelVisible ? gainLabelLeftPx : contentRightPx) -
+            CLIP_HEADER_RATE_GAP_PX,
+    );
+    const midiFactsLeftPx = Math.max(0, factsLabelRightPx - factsWidth);
+    const midiFactsVisible =
+        args.showMidiFacts === true &&
+        factsWidth > EPS &&
+        midiFactsLeftPx >= controls - EPS &&
+        factsLabelRightPx - midiFactsLeftPx > EPS &&
+        factsLabelRightPx <= visibleRightPx + EPS;
+
+    const labelsLeftPx = midiFactsVisible
+        ? midiFactsLeftPx
+        : rateLabelVisible
+          ? rateLabelLeftPx
+          : gainLabelVisible
+            ? gainLabelLeftPx
+            : contentRightPx;
     const nameLeftPx = controls;
     const nameRightPx = Math.max(
         nameLeftPx,
@@ -120,6 +151,9 @@ export function resolveClipHeaderLayout(args: ClipHeaderLayoutArgs): ClipHeaderL
         rateLabelLeftPx,
         rateLabelRightPx,
         rateLabelVisible,
+        midiFactsLeftPx,
+        midiFactsRightPx: factsLabelRightPx,
+        midiFactsVisible,
     };
 }
 

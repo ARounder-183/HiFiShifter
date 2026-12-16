@@ -60,6 +60,15 @@ export interface CurvePointsArgs {
     readonly valueToY: (value: number) => number;
     /** 视口高度（CSS px），仅用于把投影结果限制在合理范围（可省略）。 */
     readonly heightPx?: number;
+    /**
+     * 是否需要 `dashPhasePx`（只有虚线图层会用它）。
+     *
+     * 【为什么需要】相位要求扫描「曲线起点 → 首个可见点」的整段前缀；实线图层
+     * 拿到这个值也没有任何消费者。最小缩放下窗口可有 6 万点，而可见区只占三分之一
+     * —— 不传 `false` 时每个实线图层每帧都要白算几万次投影。缺省 `true` 保持
+     * 既有调用方（含测试）的逐值行为。
+     */
+    readonly needsDashPhase?: boolean;
 }
 
 /** 一个视口坐标点。 */
@@ -128,8 +137,27 @@ export function projectCurvePoints(args: CurvePointsArgs): CurvePointsResult {
     const visibleStartSec = viewportStartSec(axis);
     const visibleEndSec = viewportEndSec(axis);
     const isPitch = param === "pitch";
+    const needsDashPhase = args.needsDashPhase !== false;
 
-    const out: CurvePoint[] = [];
+    /** 采样下标 → 秒（只依赖采样栅格，与视口无关）。 */
+    const frameToSec = (index: number): number => framesToTime(startFrame + index * step, fp);
+
+    /*
+     * 首个可见下标：`frameToSec` 关于下标严格单调，二分即可跳过整段窗口外前缀。
+     * 旧实现从 0 开始逐点投影（只为给虚线算相位），最小缩放下每层每帧扫几万点。
+     */
+    let firstVisible = 0;
+    if (frameToSec(0) < visibleStartSec) {
+        let lo = 0;
+        let hi = values.length; // 半开区间：第一个满足 tSec >= visibleStartSec 的下标
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (frameToSec(mid) < visibleStartSec) lo = mid + 1;
+            else hi = mid;
+        }
+        firstVisible = lo;
+    }
+
     /**
      * 相位 = 曲线起点到**首个可见点**的前缀弧长。
      *
@@ -140,15 +168,30 @@ export function projectCurvePoints(args: CurvePointsArgs): CurvePointsResult {
      * 【为什么只累加到首个可见点为止】首个可见点之后的前缀由宿主的 `along`
      * 累加接管（`v_along + u_dashPhase` 恰好等于该点相对曲线起点的绝对弧长）。
      * 两段用同一套"相邻采样点欧氏距离"口径，缩放/滚动下连续一致。
+     *
+     * 【为什么只在需要时算】实线图层没有相位消费者（见 `needsDashPhase`）。
      */
     let dashPhasePx = 0;
-    let phaseComplete = false;
-    let havePrev = false;
-    let prevX = 0;
-    let prevY = 0;
-    for (let i = 0; i < values.length; i += 1) {
-        const frame = startFrame + i * step;
-        const tSec = framesToTime(frame, fp);
+    if (needsDashPhase) {
+        let havePrev = false;
+        let prevX = 0;
+        let prevY = 0;
+        for (let i = 0; i <= firstVisible && i < values.length; i += 1) {
+            const tSec = frameToSec(i);
+            const x = secToViewportPx(axis, tSec);
+            const rawValue = values[i] ?? 0;
+            const y = valueToY(isPitch ? rawValue + 0.5 : rawValue);
+            if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+            if (havePrev) dashPhasePx += Math.hypot(x - prevX, y - prevY);
+            prevX = x;
+            prevY = y;
+            havePrev = true;
+        }
+    }
+
+    const out: CurvePoint[] = [];
+    for (let i = firstVisible; i < values.length; i += 1) {
+        const tSec = frameToSec(i);
         // 右缘之后：采样时间单调递增，直接结束（与 drawCurveTimed 的 break 一致）
         if (tSec > visibleEndSec) break;
 
@@ -157,28 +200,13 @@ export function projectCurvePoints(args: CurvePointsArgs): CurvePointsResult {
         const y = valueToY(isPitch ? rawValue + 0.5 : rawValue);
         const finite = Number.isFinite(x) && Number.isFinite(y);
 
-        if (finite && !phaseComplete) {
-            // 前缀段（含首个可见点之前与它本身）：累加到首个可见点为止。
-            if (havePrev) {
-                dashPhasePx += Math.hypot(x - prevX, y - prevY);
-            }
-            if (tSec >= visibleStartSec) {
-                phaseComplete = true;
-            }
-        }
-        if (finite) {
-            prevX = x;
-            prevY = y;
-            havePrev = true;
-        }
-
         // 左缘之前：不产出子路径（与 started=false; continue 一致）
         if (tSec >= visibleStartSec && finite) {
             out.push({ x, y });
         }
     }
     // 无可见点时相位无锚，按 0 返回（调用方本就不会绘制空序列）。
-    return { points: out, dashPhasePx: phaseComplete ? dashPhasePx : 0 };
+    return { points: out, dashPhasePx: out.length > 0 ? dashPhasePx : 0 };
 }
 
 /**

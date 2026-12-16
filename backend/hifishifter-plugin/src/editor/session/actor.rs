@@ -10,18 +10,20 @@ use super::*;
 impl EditorSession {
     /// 导入目标只接受当前原GUI已授权轨道；未指定时由native直接parent决定空轨首次导入。
     pub(crate) fn host_track_id(&self, id: &str) -> Result<String, String> {
-        if !self
-            .timeline
-            .lock_or_recover()
-            .tracks
-            .iter()
-            .any(|track| track.id == id)
-        {
+        let bare = id
+            .strip_prefix(&self.namespace)
+            .ok_or_else(|| "import track belongs to another editor".to_owned())?;
+        // 【为什么读发布快照而不是 timeline】本函数在宿主 UI 线程上被调用
+        // （MIDI 新建 / 导入），而 timeline 会被 actor 在整份投影期间持有 ——
+        // 在宿主线程上等它，就是"宿主未响应"。快照由清单投影发布，读它只克隆一个 Arc。
+        let in_timeline = self.host_track(bare).is_some();
+        // 非 ARA 的宿主轨道可能还没有任何 MIDI item，因此不在时间线投影里；
+        // 工作区仍然知道它，创建 MIDI item 必须能用这条轨。
+        let in_workspace = self.host_midi.track_target(bare).is_some();
+        if !in_timeline && !in_workspace {
             return Err("unknown editor import track".into());
         }
-        id.strip_prefix(&self.namespace)
-            .map(str::to_owned)
-            .ok_or_else(|| "import track belongs to another editor".into())
+        Ok(bare.to_owned())
     }
 
     /// 每个真实文档唯一actor；worker与会话均用weak，不形成document→actor→document循环。
@@ -80,12 +82,10 @@ impl EditorSession {
         };
         let session = Arc::new(Self {
             backing,
-            timeline: Mutex::new(TimelineState::default()),
+            timeline: EditorTimelineLock::new(TimelineState::default()),
             pending_capture_edits: Mutex::new(None),
             param_intents: Mutex::new(Vec::new()),
             history: Mutex::new(Default::default()),
-            authority_history: Mutex::new(std::collections::BTreeMap::new()),
-            block_edit_history: Mutex::new(std::collections::BTreeMap::new()),
             project: Mutex::new(initial_project),
             loaded: Mutex::new(Default::default()),
             // 渲染用的 PCM 暂存同样搬出 `%TEMP%`：磁盘清理在会话进行中删掉这些
@@ -112,11 +112,16 @@ impl EditorSession {
             revision_bumps_dirty: AtomicU64::new(0),
             revision_bumps_publish: AtomicU64::new(0),
             syllable_revision: AtomicU64::new(0),
+            emitted_clip_pitch: Mutex::new(HashMap::new()),
+            pitch_assembly_pending: Mutex::new(HashMap::new()),
+            clip_pitch_emit_seq: AtomicU64::new(0),
             derived_audio_fingerprint: Mutex::new(None),
             revision_bumps_analysis: AtomicU64::new(0),
+            params_revision: AtomicU64::new(1),
             last_revision_report: Mutex::new(None),
             clip_count: AtomicU64::new(0),
-            ui_clips: Mutex::new(Arc::new(Vec::new())),
+            ui_index: Mutex::new(Arc::new(UiIndex::default())),
+            host_tracks: Mutex::new(Arc::new(Default::default())),
             analysis_abandoned: Mutex::new(std::collections::BTreeSet::new()),
             auto_pitch_write: Mutex::new(AutoPitchWrite::default()),
             suppress_auto_pitch_write: AtomicBool::new(false),
@@ -125,6 +130,7 @@ impl EditorSession {
             applied: AtomicU64::new(0),
             host_version: AtomicU64::new(0),
             notified_fingerprint: Mutex::new(None),
+            host_midi: crate::host::HostMidiService::default(),
             ui_geometry_version: AtomicU64::new(0),
             ui_presentation_version: AtomicU64::new(0),
             project_duration: AtomicU64::new(0),
@@ -138,8 +144,10 @@ impl EditorSession {
             playhead_gaps: Mutex::new(PlayheadGaps::default()),
             transport_stall: Mutex::new(None),
             pending_since: Mutex::new(None),
-            pending_reported: AtomicBool::new(false),
+            pending_report_stage: std::sync::atomic::AtomicU8::new(0),
             render_task: Mutex::new(None),
+            render_started: Mutex::new(None),
+            render_announced: AtomicBool::new(false),
             render_progress_bits: AtomicU64::new(f64::NAN.to_bits()),
             render_ticket: AtomicU64::new(0),
             render_progress_ticket: AtomicU64::new(0),
@@ -147,7 +155,9 @@ impl EditorSession {
             render_stage: AtomicU8::new(Stage::Idle.encode()),
             apply_cache: std::sync::RwLock::new(None),
             closed: AtomicBool::new(false),
-            suppress_history: AtomicBool::new(false),
+            host_history: AtomicBool::new(false),
+            gesture: Mutex::new(None),
+            param_commit_seq: AtomicU64::new(0),
             host_selection: Mutex::new(None),
             reload_requested: AtomicBool::new(false),
             initial_retry_at: Mutex::new(None),
@@ -426,17 +436,27 @@ impl EditorSession {
                 let _ = render.worker.join();
             }
         }
+        // 【关会话也要收口】"这一轮还活着吗"的判据是 `render_started`，而它与
+        // `render_task` 必须**同时**成立。任务已在这里被取走并 join，留下一个陈旧的
+        // 开始时刻会让任何还在读快照的人（关窗过程中那 250 ms 轮询仍可能在跑）看到
+        // 一个永远亮着的"渲染中"。
+        self.note_render_finished();
         for worker in self.analysis_workers.lock_or_recover().drain(..) {
             let _ = worker.join();
         }
         // 旧view可继续持有已关闭actor的Arc；join之后释放分析投影/历史/波形缓存。
-        *self.timeline.lock_or_recover() = Default::default();
+        *self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Default::default();
         *self.history.lock_or_recover() = Default::default();
         *self.loaded.lock_or_recover() = Default::default();
         self.peaks.lock_or_recover().clear();
         // MIDI 剪贴板此前只增不减、连 close 都不清 —— 每次"读 MIDI 剪贴板"都往
         // 队列尾部追加一份字节，长会话里就是一条无界增长。
         self.clipboard_midi.lock_or_recover().clear();
+        // 宿主轨道快照随会话一起作废：文档关闭会先清空 `ui_tracks`，而这份快照是它的
+        // 副本 —— 不清的话，关闭之后仍会有人从这里读到已经不存在的轨道。
+        *self.host_tracks.lock_or_recover() = Arc::new(Default::default());
     }
 
     fn run(weak: Weak<Self>, receiver: mpsc::Receiver<Job>) {
@@ -460,6 +480,10 @@ impl EditorSession {
                     retry.rearm();
                 }
                 session.refresh_host();
+                // 【渲染片的宣告口】见 `announce_visible_render`：渲染入口只建任务、
+                // 不宣告；活过门槛的那一轮由这里补一条 `active:true`。放在循环顶部，
+                // 于是"任务开始"与"宣告"之间最多隔一个空转周期（≤100 ms）。
+                session.announce_visible_render();
                 // 【旁通读数的心跳】三个采样点里有两个只覆盖**可见**实例（视图定时器要开
                 // 窗口、模型收口要宿主改模型），而 REAPER 的播放实例两样都没有。用户按下
                 // 旁通之后它的缓存可以一直停在"上一次采样时的 active"，而渲染门正是拿它
@@ -586,6 +610,23 @@ impl EditorSession {
                                 session.clear_render_error();
                                 retry.rearm();
                             }
+                            Ok(ApplyOutcome::Silent) => {
+                                /*
+                                 * 时间线上没有音频内容（只有 MIDI）。
+                                 *
+                                 * 【为什么写 applied】这一代确实处理完了：再重试也只会
+                                 * 得到同一个静音结论，而"不写 applied"会让每一轮都重新提交
+                                 * 一次渲染作业，白烧 CPU。
+                                 *
+                                 * 【为什么清错误】用户可能刚从"有音频"改成"只剩 MIDI"，
+                                 * 上一次的 NoRenderableClip 红字必须跟着消失 —— 现在没有
+                                 * 音频是**正确**的。
+                                 */
+                                session.applied.store(generation, Ordering::Release);
+                                session.render_requested.store(false, Ordering::Release);
+                                session.clear_render_error();
+                                retry.rearm();
+                            }
                             Ok(ApplyOutcome::Nothing { report }) => {
                                 // 【不写 `applied`】宿主这一瞬发布的是一份空模型（拖动 clip 时
                                 // 每几百毫秒一次）。写下去就等于"这一代处理完了"，而真正的内容
@@ -602,7 +643,11 @@ impl EditorSession {
                                         ),
                                     );
                                 }
-                                deadline = Some(Instant::now() + Duration::from_millis(150));
+                                // 【空轮按退避重试，不是 150 ms 死循环】见
+                                // `DocumentSession::empty_round_retry`：宿主拖动 clip 的
+                                // 那几秒里每几百毫秒一次空模型，固定 150 ms 等于每秒起
+                                // 七个线程、克隆七份工作区，而每一轮都什么也发布不出来。
+                                deadline = Some(Instant::now() + session.empty_round_retry());
                             }
                             Err(error) => {
                                 let RenderAction::Retry(delay) = retry.classify(&session, error);
@@ -683,11 +728,18 @@ impl EditorSession {
                 // 一次重载是"用户确实做了个动作"，因此把重试预算也重新武装：
                 // 否则此前失败过的合成会因预算耗尽而拒绝这一次的新请求。
                 Ok(Job::Wake) => retry.rearm(),
-                Ok(Job::SyllableAnalysis(completion)) => {
+                Ok(Job::SyllableAnalysisBatch(completion)) => {
                     let Some(session) = weak.upgrade() else {
                         break;
                     };
-                    session.commit_syllable_analysis(*completion);
+                    let completion = *completion;
+                    session.commit_syllable_analysis_batch(
+                        completion.id,
+                        &completion.sink,
+                        completion.batched,
+                        completion.slots,
+                        completion.results.into_iter(),
+                    );
                     session.emit_state();
                 }
                 Ok(Job::EnqueueSyllableAnalysis(request, lease)) => {
@@ -723,35 +775,102 @@ impl EditorSession {
                                 _ => {}
                             }
                         }
-                        let clip_id = request
-                            .args
-                            .get("clipId")
-                            .and_then(Value::as_str)
-                            .ok_or("clipId missing")?
-                            .to_owned();
-                        let Some(analysis) =
-                            session.begin_syllable_analysis(&clip_id, request.id, &request.sink)?
-                        else {
-                            // 同一 Clip/Take 已有在途分析：`begin` 已把本请求
-                            // 登记为 waiter，等那条任务完成后统一回执。
-                            return Ok(());
+                        let batched = request.args.get("clipIds").is_some();
+                        let clip_ids: Vec<String> = match request.args.get("clipIds") {
+                            Some(Value::Array(items)) => items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect(),
+                            _ => vec![request
+                                .args
+                                .get("clipId")
+                                .and_then(Value::as_str)
+                                .ok_or("clipId missing")?
+                                .to_owned()],
                         };
-                        // 这一条即使后来失败，也必须把前端 promise 结掉；派发失败
-                        // 的错误收口在下面的 `if let Err(error)` 分支里，先保留
-                        // request 身份供它按 viewId + id 清掉在途登记。
+                        if clip_ids.is_empty() || clip_ids.len() > 512 {
+                            return Err("clipIds must contain 1..=512 ids".into());
+                        }
+                        let slots = session.begin_syllable_analysis_batch(
+                            &clip_ids,
+                            request.id,
+                            &request.sink,
+                        )?;
+                        let requests = slots
+                            .iter()
+                            .filter_map(|slot| match slot {
+                                super::SyllableBatchSlot::Request(request) => {
+                                    Some(request.as_ref().clone())
+                                }
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>();
+                        let request_count = requests.len();
+                        let total_slots = slots.len();
                         let commit_id = request.id;
-                        let commit_request = analysis.clone();
+                        let commit_sink = request.sink.clone();
                         let commit_session = Arc::downgrade(&session);
+                        if requests.is_empty() {
+                            // Every clip was already current (or already running):
+                            // answer without occupying the slow lane.
+                            session.commit_syllable_analysis_batch(
+                                commit_id,
+                                &commit_sink,
+                                batched,
+                                slots,
+                                Vec::new().into_iter(),
+                            );
+                            return Ok(());
+                        }
                         crate::editor::slow_lane::submit(
                             crate::editor::slow_lane::SlowTask::commit(
                                 commit_id,
                                 "analyze_clip_syllables".into(),
                                 Box::new(move || {
-                                    crate::editor::commands::analyze_syllables(analysis)
+                                    let results = crate::editor::commands::analyze_syllables_batch(
+                                        requests,
+                                        total_slots,
+                                    )
+                                    .into_iter()
+                                    .map(|(_, result)| result)
+                                    .collect::<Vec<_>>();
+                                    Ok(json!({"results": results}))
                                 }),
                                 Box::new(move |result| {
                                     if let Some(session) = commit_session.upgrade() {
-                                        session.request_syllable_commit(&commit_request, result);
+                                        let results = match result {
+                                            Ok(value) => value["results"]
+                                                .as_array()
+                                                .map(|items| {
+                                                    items
+                                                        .iter()
+                                                        .cloned()
+                                                        .map(Ok)
+                                                        .collect::<Vec<_>>()
+                                                })
+                                                .unwrap_or_default(),
+                                            Err(error) => vec![Err(error)],
+                                        };
+                                        let mut results = results.into_iter();
+                                        let mut completed = Vec::with_capacity(request_count);
+                                        for result in results.by_ref().take(request_count) {
+                                            completed.push(result);
+                                        }
+                                        while completed.len() < request_count {
+                                            completed.push(Err("analysis_cancelled".into()));
+                                        }
+                                        // 计算线程绝不碰会话状态：把整批交回 actor，
+                                        // 由 actor 统一过身份闸、写 Take、发视图与回执。
+                                        let _ = session.queue.send(Job::SyllableAnalysisBatch(
+                                            Box::new(super::SyllableAnalysisBatchCompletion {
+                                                id: commit_id,
+                                                sink: commit_sink,
+                                                batched,
+                                                slots,
+                                                results: completed,
+                                            }),
+                                        ));
                                     }
                                 }),
                             ),
@@ -856,8 +975,17 @@ impl EditorSession {
                             // 唯一出口，而它此前完全静默：前端只看到 `Invoke failed: …`，
                             // 插件侧没有任何原因。按命令名分桶限流（10 s 一行 + 被压掉的
                             // 条数），所以高频重试的命令不会刷屏，也不会消失。
+                            //
+                            // 【级别由"我方是否已处理"决定】见 `errors::is_caller_handled`：
+                            // 前端有确定分支的那一类（波形降级、等待授权）不是故障，降到
+                            // DEBUG —— 否则 WARN 里一半是"我们正常地告诉前端再试一次"。
+                            let level = if crate::editor::errors::is_caller_handled(&error) {
+                                log::Level::Debug
+                            } else {
+                                log::Level::Warn
+                            };
                             hifishifter_kernel::log_limiter::emit_limited_key(
-                                log::Level::Warn,
+                                level,
                                 &format!("cmd_failed:{}", request.command),
                                 format_args!("[cmd] {} failed (actor): {error}", request.command),
                             );
@@ -896,7 +1024,7 @@ impl EditorSession {
     /// 【为什么要打这一行】光标卡顿有三种成因：采样通道停摆、外推被夹住、纠偏策略有问题。
     /// 没有这个数，三者在日志里长得一模一样。
     /// 本会话的音频线程此刻有没有可服务的快照（见 `render_audible_stale`）。
-    fn has_serviceable_snapshot(&self) -> bool {
+    pub(super) fn has_serviceable_snapshot(&self) -> bool {
         if let Some(owner) = self.capture_owner() {
             return owner.has_serviceable_snapshot();
         }
@@ -923,26 +1051,30 @@ impl EditorSession {
             .unwrap_or_default();
         let host_pending = states.iter().any(|state| state.0);
         let host_error = states.into_iter().find_map(|state| state.1);
-        let analysis_pending = self.requires_analysis(&self.timeline.lock_or_recover());
-        let rendering = self.render_task.lock_or_recover().is_some();
-        // 【进度只属于**当前作业**】判据收敛在 `visible_render_progress` 一处（见那里的
-        // 说明）：没有作业票据（Capture）、票据过期（被取代）、`publishing` 阶段，
-        // 三种情况都报 `null`。
-        let stage = self.render_stage_now();
-        let render_ticket = self.render_ticket.load(Ordering::Acquire);
-        let render_progress = self.visible_render_progress(rendering);
-        // 「你听到的是不是旧版本」：有任务在跑，**而且**音频线程此刻没有可服务的快照。
-        //
-        // 【为什么与 `rendering` 分开】后者回答"后台在忙吗"，用户问的是"我听到的是不是
-        // 旧的"。一次刷新（旧快照仍可服务）在听感上什么都没发生 —— 把它显示成「渲染中」
-        // 就是本方案要消灭的那句噪音。
-        let audible_stale = rendering && !self.has_serviceable_snapshot();
+        let analysis_pending = self.requires_analysis(
+            &self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
+        );
+        // 【五个读数一次取齐】见 `RenderReadout`：进度只属于**当前作业**（没有票据 /
+        // 票据过期 / `publishing` 阶段一律报 `null`），而"有没有任务"读的是**门槛
+        // 之后**的那一份（见 `RENDER_VISIBLE_AFTER_MS`）—— 空轮不再占用状态栏。
+        let readout = self.render_readout();
+        let rendering = readout.visible;
+        let render_ticket = readout.ticket;
+        let render_progress = readout.progress;
+        let stage = readout.stage;
+        // 「你听到的是不是旧版本」：见 `RenderReadout::audible_stale`（有任务在跑，
+        // **而且**音频线程此刻没有可服务的快照）。
+        let audible_stale = readout.audible_stale();
         // 【为什么不是"有片段缺 source_path 就算在途"】`unavailable` 的三类成因都是终态
         // （folder 父轨 / 样本读取失败 / 超期未认领）。把它们也算作"进行中"会让应用状态
         // 永久停在 pending —— 用户对着一个永远转不完的转圈。口径交给文档侧的唯一判据
         // （`media_in_flight_items`，与 `decorate_host_media_locked` 同一套分类）。
         let inventory_pending = {
-            let timeline = self.timeline.lock_or_recover();
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             self.document()
                 .is_some_and(|document| document.media_in_flight_items(&timeline) > 0)
         };
@@ -1018,7 +1150,7 @@ impl EditorSession {
             // `pass` 是同一个数（作业票据），两条通道因此不会各说一套。
             "render_pass":render_ticket,
             // 作业阶段（`null` = 没有阶段可言）：preparing / synthesizing / publishing。
-            "render_stage":stage.as_str(),
+            "render_stage":stage,
             // 【宿主是否旁通了本 FX】三态字符串（active / bypassed / unknown）。
             // `bypassed` 时插件**故意**不渲染（宿主不会来取输出），状态栏据此说
             // "已旁通 · 不渲染"而不是"正在合成"—— 后者会让用户以为它卡住了。

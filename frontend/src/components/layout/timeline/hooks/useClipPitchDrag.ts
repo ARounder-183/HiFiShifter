@@ -10,6 +10,11 @@ import type { Keybinding } from "../../../../features/keybindings/types";
 import { isModifierActive } from "../../../../features/keybindings/keybindingsSlice";
 import { advanceFineAxisDrag, type FineAxisDragState } from "../../../../utils/fineAxisDrag";
 import { computePitchDragCents, shiftPitchFrames } from "../clipPitchDrag";
+import {
+    beginParamUndoGroup,
+    endParamUndoGroup,
+    type ParamUndoLease,
+} from "../../pianoRoll/withParamUndoGroup";
 
 /** 后端预览下发节流间隔（与淡化拖拽的远程同步节奏一致）。 */
 const PITCH_DRAG_SEND_INTERVAL_MS = 120;
@@ -167,12 +172,16 @@ export function useClipPitchDrag(deps: {
             // 快照 = 拖拽前状态；最终写入留在组内（checkpoint:false），
             // 收尾时关闭 —— 整个拖拽 = 单个撤销步，且零位移点击不开组、
             // 不产生死撤销步。
-            let undoGroupPromise: Promise<unknown> | null = null;
+            // 【走共享的开合计数】拖拽期间还可能夹着别的命令（例如拖拽中途
+            // 触发的参数块写入）。共享计数保证"内层不会把外层的组提前关掉"，
+            // 也保证收组一定与开组配对。
+            let undoLease: ParamUndoLease | null = null;
             const ensureUndoGroup = (): Promise<unknown> => {
-                if (!undoGroupPromise) {
-                    undoGroupPromise = webApi.beginUndoGroup("param_curve");
+                if (!undoLease) {
+                    undoLease = beginParamUndoGroup("param_curve");
                 }
-                return undoGroupPromise;
+                // 排在上一笔手势后面时，写入必须等本笔 begin 真的发出（通道保序）。
+                return undoLease.queued ?? Promise.resolve();
             };
 
             const scheduleSend = () => {
@@ -199,7 +208,17 @@ export function useClipPitchDrag(deps: {
                                 new Array<boolean>(values.length).fill(true),
                             ),
                         )
-                        .catch(() => undefined);
+                        .then((result) => {
+                            if (!result?.ok) throw new Error("pitch drag preview rejected");
+                        })
+                        .catch(() => {
+                            /*
+                             * 预览没落库时不能让 `sentCents` 继续冒充"已发送"：
+                             * 收尾比较 `currentCents !== sentCents` 会因此跳过最终
+                             * 写入，后端永久停在旧曲线。置 NaN 强制收尾重写。
+                             */
+                            state.sentCents = Number.NaN;
+                        });
                 }, wait);
             };
 
@@ -304,7 +323,7 @@ export function useClipPitchDrag(deps: {
                     // （拖回原点）时必须显式写回，否则音频与 UI 分叉。
                     if (st.currentCents !== st.sentCents) {
                         const finalValues = shiftPitchFrames(st.base, st.currentCents / 100);
-                        await webApi.setParamFrames(
+                        const writeResult = await webApi.setParamFrames(
                             st.rootTrackId,
                             "pitch",
                             st.startFrame,
@@ -312,18 +331,14 @@ export function useClipPitchDrag(deps: {
                             false,
                             new Array<boolean>(finalValues.length).fill(true),
                         );
+                        if (!writeResult?.ok) throw new Error("pitch drag commit rejected");
                     }
                 } catch {
                     // 后端写入失败时保留现状；epoch 仍需推进以让编辑器回读。
                 } finally {
-                    if (undoGroupPromise) {
+                    if (undoLease) {
                         try {
-                            await undoGroupPromise;
-                        } catch {
-                            // ignore
-                        }
-                        try {
-                            await webApi.endUndoGroup();
+                            await endParamUndoGroup(undoLease);
                         } catch {
                             // 收尾失败不影响下一次拖拽（组已尽力关闭）。
                         }

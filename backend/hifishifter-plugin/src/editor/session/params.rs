@@ -6,6 +6,14 @@
 //! 方法自 `session.rs` 的巨型 `impl` 块机械搬家而来 —— 会话语义不动。
 
 use super::*;
+/// 把 64 位十六进制的 blake3 摘要截成日志里可读的短形式。
+///
+/// 【为什么截】两个完整摘要并排就是 128 个字符，那会把整行挤出日志查看器的可视宽度，
+/// 而这条读数的用途是"两个值相等吗" —— 前 16 个十六进制字符（64 位）足够回答它。
+fn short_hash(hash: &str) -> &str {
+    &hash[..hash.len().min(16)]
+}
+
 impl EditorSession {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::editor) fn set_param_block_edits(
@@ -20,12 +28,15 @@ impl EditorSession {
         expected_signature: Option<&str>,
     ) -> Result<Value, String> {
         let current: hifishifter_kernel::param_blocks::ParamBlockEditSet = {
-            let timeline = self.timeline.lock_or_recover().clone();
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clone();
             let native = root.strip_prefix(&self.namespace).unwrap_or(root);
             if let Some(document) = self.document() {
                 document
                     .edits
-                    .lock_or_recover()
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
                     .param_block_edits
                     .get(native)
                     .cloned()
@@ -58,7 +69,9 @@ impl EditorSession {
                 },
             )?
         } else {
-            let mut timeline = self.timeline.lock_or_recover();
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             if !patches.is_empty()
                 && expected_curve != Some(self.generation.load(Ordering::Acquire))
             {
@@ -76,7 +89,9 @@ impl EditorSession {
             self.generation.load(Ordering::Acquire)
         };
         {
-            let mut timeline = self.timeline.lock_or_recover();
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             timeline.ensure_params_for_root(root);
             timeline
                 .params_by_root_track
@@ -95,10 +110,7 @@ impl EditorSession {
             self.notify_timeline();
         }
         self.note_authority_step();
-        self.emit(
-            "history_state",
-            crate::editor::commands::history_state(self),
-        );
+        self.emit_history_state();
         let view = self.param_block_view_payload(root)?;
         self.emit(
             "param_block_view_updated",
@@ -114,12 +126,15 @@ impl EditorSession {
         checkpoint: bool,
     ) -> Result<Value, String> {
         let (current, timeline) = {
-            let timeline = self.timeline.lock_or_recover().clone();
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clone();
             let native = root.strip_prefix(&self.namespace).unwrap_or(root);
             let current = if let Some(document) = self.document() {
                 document
                     .edits
-                    .lock_or_recover()
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
                     .param_block_edits
                     .get(native)
                     .cloned()
@@ -152,8 +167,11 @@ impl EditorSession {
         )
     }
 
-    /// 参数写入前的 undo 点：先把当前 authority 挂到当前位置，再把新步的占位
-    /// 也填成“写入前”的权威；写入成功后再用 `note_authority_step` 覆盖新步。
+    /// 参数写入前的 undo 点：记录“写前快照”并开始一次参数手势。
+    ///
+    /// 【历史是唯一的一本】`ParamHistory`（文档上的 `param_history`）同时保存
+    /// 宿主撤销条目的快照与本地历史位置的快照；旧 `authority_history` /
+    /// 旧的两张旁路表已删除。
     ///
     /// 操作名固定是 `param_curve`；一次操作有自己名字时用
     /// `checkpoint_authority_step_as`。
@@ -163,61 +181,145 @@ impl EditorSession {
 
     /// 带操作名的 undo 点。
     ///
-    /// 【为什么需要】撤销面板按这个 key 显示"这一步做了什么"（词典里
-    /// `history_op_<key>`）。`HistoryOp::HostPitchImport` / `HostPitchExport` 与它们的
-    /// 五语系文案一直存在，但此前没有任何调用点用它们 —— 于是"导入 REAPER Take
-    /// 音高"在撤销面板里显示成"参数曲线"，用户回退时看不出自己退回的是哪一步。
+    /// 【`checkpoint` 不再是语义边界】组内的写入不再在这里开新步：组（`begin_undo_group`）
+    /// 已开始时，写入只更新那一个手势的快照；没有组时这里开一个 autocommit 手势
+    /// （单命令写入）。
     pub(in crate::editor) fn checkpoint_authority_step_as(&self, op: &str) {
-        if self.suppress_history.load(Ordering::Acquire) {
+        if self.gesture_open() {
             return;
         }
-        let Some(authority) = self.authority_step_snapshot() else {
+        let Some(document) = self.document() else {
             return;
         };
-        let timeline = self.timeline.lock_or_recover().clone();
+        let Some(authority) = document.snapshot_edit_state() else {
+            return;
+        };
+        let local_position = if self.host_history_enabled() {
+            None
+        } else {
+            self.local_authority_checkpoint(op, &authority)
+        };
+        document
+            .param_history
+            .lock_or_recover()
+            .begin_gesture(op, authority, local_position, true);
+    }
+
+    /// 本地历史（无宿主撤销栈）里为一次参数手势压检查点并记下前后快照。
+    fn local_authority_checkpoint(
+        &self,
+        op: &str,
+        authority: &Arc<crate::state_channel::EditState>,
+    ) -> Option<usize> {
+        let document = self.document()?;
+        let timeline = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone();
         let mut history = self.history.lock_or_recover();
         let previous = history.position;
-        history::checkpoint(&mut history, &timeline, op.to_string(), || None);
+        let evicted = history::checkpoint(&mut history, &timeline, op.to_string(), || None);
         let next = history.position;
         drop(history);
-        let mut steps = self.authority_history.lock_or_recover();
-        steps.insert(previous, authority.clone());
-        steps.insert(next, authority);
-        // 历史分支被截断时，旧 index 的快照已无意义；保留有界即可。
-        let keep_from = next.saturating_sub(1);
-        steps.retain(|index, _| *index + 100 >= keep_from);
-        drop(steps);
-        if let Some(document) = self.document() {
-            let blocks = document.edits.lock_or_recover().param_block_edits.clone();
-            let mut layouts = self.block_edit_history.lock_or_recover();
-            layouts.insert(previous, blocks.clone());
-            layouts.insert(next, blocks);
-            layouts.retain(|index, _| *index + 100 >= keep_from);
+        let mut steps = document.param_history.lock_or_recover();
+        if evicted > 0 {
+            steps.shift_local_keys(evicted);
+        }
+        steps.set_local_snapshot(previous, authority.clone());
+        steps.set_local_snapshot(next, authority.clone());
+        steps.prune_local_snapshots(hifishifter_kernel::state::model::MAX_UNDO_HISTORY + 1);
+        Some(next)
+    }
+
+    /// 打开一个显式撤销组（`begin_undo_group`）。
+    ///
+    /// 重复 begin 是**乱序**，不是嵌套：前端必须显式传父 lease 折叠嵌套，后端不能
+    /// 静默沿用上一笔的组状态（那会把两笔独立手势并成一个撤销点）。
+    pub(in crate::editor) fn begin_undo_group(&self, label: &str) -> Result<(), String> {
+        let mut gesture = self.gesture.lock_or_recover();
+        if gesture.is_some() {
+            return Err("nested gesture group while one is open".into());
+        }
+        *gesture = Some(label.to_owned());
+        drop(gesture);
+        // 任何组都可能包含参数写入（导入、音高互转、块命令…），所以组入口统一开始
+        // 一次手势：没有参数写入的组在 end 时被丢弃（空手势不产生 Step / 宿主条目）。
+        let Some(document) = self.document() else {
+            return Ok(());
+        };
+        let Some(authority) = document.snapshot_edit_state() else {
+            return Ok(());
+        };
+        let local_position = if self.host_history_enabled() {
+            None
+        } else {
+            self.local_authority_checkpoint(label, &authority)
+        };
+        document.param_history.lock_or_recover().begin_gesture(
+            label,
+            authority,
+            local_position,
+            false,
+        );
+        Ok(())
+    }
+
+    /// 关闭显式撤销组（`end_undo_group`）。没有组时是幂等 no-op。
+    pub(in crate::editor) fn end_undo_group(&self) {
+        if self.gesture.lock_or_recover().take().is_some() {
+            if let Some(document) = self.document() {
+                document.param_history.lock_or_recover().end_gesture();
+            }
         }
     }
 
+    /// 当前本地历史位置是不是一次参数手势的落点。
+    ///
+    /// 【为什么还需要它】无宿主撤销栈的宿主（LocalHistory）走本地 TimelineHistory；
+    /// 那里“只恢复控制数据、不回写宿主几何”的判据就是这一格。它是旧
+    /// 旧位图的唯一用途，已并进 ParamHistory 的本地账。
+    pub(in crate::editor) fn history_position_is_param(&self, position: usize) -> bool {
+        self.document().is_some_and(|document| {
+            document
+                .param_history
+                .lock_or_recover()
+                .is_local_param_position(position)
+        })
+    }
+
     pub(in crate::editor) fn restore_authority_step(&self, target: usize) -> Option<bool> {
-        let authority = self
-            .authority_history
-            .lock_or_recover()
-            .get(&target)
-            .cloned();
-        let authority = authority?;
         let document = self.document()?;
-        let blocks = self
-            .block_edit_history
+        let snapshot = document
+            .param_history
             .lock_or_recover()
-            .get(&target)
-            .cloned();
-        match document.replace_authority_with_edits(authority, blocks) {
+            .local_snapshot(target)?;
+        let authority = snapshot.authority.clone();
+        let blocks = snapshot.param_block_edits.clone();
+        let hash_before = authority.content_hash();
+        match document.replace_authority_with_edits(authority, Some(blocks)) {
             Ok(curve_changed) => {
+                let hash_after = document
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .authority
+                    .content_hash();
+                log::info!(
+                    "[undo] verify target={target} hash_before={} hash_after={} equal={} curve_changed={curve_changed}",
+                    short_hash(&hash_before),
+                    short_hash(&hash_after),
+                    hash_before == hash_after,
+                );
                 self.refresh_display_from_document();
                 if curve_changed {
                     self.render_requested.store(true, Ordering::Release);
                 } else {
                     self.mark_metadata_dirty();
                 }
-                let layouts = document.edits.lock_or_recover().param_block_edits.clone();
+                let layouts = document
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .param_block_edits
+                    .clone();
                 for root in layouts.keys() {
                     if let Ok(view) =
                         self.param_block_view_payload(&format!("{}{root}", self.namespace))

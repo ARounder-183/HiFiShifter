@@ -18,11 +18,30 @@
  * vite.config.ts 的默认导出是 `defineConfig(({ mode }) => …)` 函数形态，
  * 这里以 serve/test 模式先求值再合并。
  *
- * 【刻意不开的开关】`isolate: false`（约 15s 提速）与 `fsModuleCache` 需要
- * 逐一验证隔离正确性（模块级可变状态、sinon 恢复、诊断计数器），留待后续
- * 专项（见修复方案 T4-6），本文件先只做零行为变化的集中声明。
+ * 【为什么 isolate: false 是安全的】默认的 `isolate: true` 给每个测试文件
+ * 开一个全新 worker：新进程、新 globalThis、新 jsdom、新模块图。815 个文件
+ * 就要建 815 次 jsdom 环境，实测占全套约 35% 的时间 —— 这是本仓测试慢的
+ * 最大单项。`isolate: false` 让一个 worker 依次跑多个文件，环境只建一次。
+ *
+ * 代价是模块图 / mock 注册表 / globalThis / DOM / 定时器全部跨文件共享，
+ * 默认状态下会互相污染。因此本仓**不是**直接打开这个开关，而是把隔离语义
+ * 显式重建：`src/test/isolation.ts` 在每个测试文件被 import 之前，把上面
+ * 五类状态逐项复原（等价于 vitest 自己在 `isolate: true` 下文件之间做的
+ * `mocker.reset()` + `resetModules()`，再补上 DOM 与全局对象）。该重置在
+ * `isolate: true` 下是幂等的无操作，所以开关与实现不会失配。
+ *
+ * 【顺序无关怎么验】npm run test:shuffled（= --sequence.shuffle）把文件
+ * 与用例顺序都打乱重跑。它抓的是「只在某个顺序下才成立」的用例：模块级一次性
+ * 开关、按注册顺序生效的监听器、beforeAll 与 beforeEach 混用、写在某个 describe
+ * 里而漏掉其它 describe 的清理钩子。换一次种子换一组红，正是这类问题的指纹。
+ *
+ * 【判据】开关的正确性由三件事守着：
+ * 1. `tests/isolationContract.test.ts` 静态校验本文件的 `isolate` 与
+ *    `src/test/isolation.ts` 的复位项一一对应（谁删了复位项就会红）；
+ * 2. 同一份用例在 `--sequence.shuffle` 下多种子重排后仍然全绿（顺序无关）；
+ * 3. 全套与 `isolate: true` 的逐用例结果逐条一致。
  */
-import { defineConfig, mergeConfig, type ViteUserConfig } from "vitest/config";
+import { configDefaults, defineConfig, mergeConfig, type ViteUserConfig } from "vitest/config";
 import viteConfig from "./vite.config.ts";
 
 // vite.config.ts 的默认导出是 `defineConfig(({ mode }) => …)` 的函数形态；
@@ -41,11 +60,26 @@ export default mergeConfig(
             //   // @vitest-environment jsdom
             environment: "node",
             setupFiles: ["./src/test/setup.ts"],
-            // 【为什么 CI 上允许一次重试】427 个测试文件在 4 核 runner 上并发，
-            // 5 s 的超时断言和个别依赖模块级单例的用例会偶发失败 —— 实测两次
-            // 流水线红在不同的用例上，而两条单独跑都是绿的。真回归两次都会红，
-            // 所以重试一次不会把判据变成"碰运气"，只把噪声挡在外面。
+            /*
+             * 【一个 worker 跑多个文件】见文件头。前提是 src/test/setup.ts 会在
+             * 每个文件开始前重建隔离（src/test/isolation.ts）。
+             */
+            isolate: false,
+            /*
+             * 【为什么 CI 上允许一次重试】427 个测试文件在 4 核 runner 上并发，
+             * 5 s 的超时断言和个别依赖模块级单例的用例会偶发失败 —— 实测两次
+             * 流水线红在不同的用例上，而两条单独跑都是绿的。真回归两次都会红，
+             * 所以重试一次不会把判据变成"碰运气"，只把噪声挡在外面。
+             */
             retry: process.env.CI ? 1 : 0,
+            /*
+             * 【为什么验收脚本要排除】`tests/acceptance/*.spec.mjs` 是**独立的
+             * Playwright 脚本**（自己 launch 浏览器、自己 `process.exit`），不是
+             * vitest 用例。它的文件名命中 vitest 的默认 `*.spec.mjs` 通配，于是
+             * 被当成测试文件加载 —— 表现是整套测试里多一条
+             * "process.exit unexpectedly called"。排除它，同时保留默认排除表。
+             */
+            exclude: [...configDefaults.exclude, "tests/acceptance/**"],
         },
     }),
 );

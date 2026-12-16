@@ -191,11 +191,8 @@ export function RecordingSettingsDialog({ open, onOpenChange }: RecordingSetting
 
                 {draft.captureMode === "device" ? (
                     <AppField label={tf("recording_device")}>
-                        <Flex align="center" gap="2">
+                        <Flex align="center" gap="2" wrap="wrap">
                             <AppSelect
-                                fullWidth={false}
-                                // 不定长文本（设备名/应用名），给下限防止塌缩与切换时宽度跳动
-                                minWidth={260}
                                 value={draft.sourceDevice}
                                 onValueChange={(value) =>
                                     setDraft((prev) => ({ ...prev, sourceDevice: value }))
@@ -219,11 +216,8 @@ export function RecordingSettingsDialog({ open, onOpenChange }: RecordingSetting
 
                 {draft.captureMode === "loopback" ? (
                     <AppField label={tf("recording_loopback_device")}>
-                        <Flex align="center" gap="2">
+                        <Flex align="center" gap="2" wrap="wrap">
                             <AppSelect
-                                fullWidth={false}
-                                // 不定长文本（设备名/应用名），给下限防止塌缩与切换时宽度跳动
-                                minWidth={260}
                                 value={loopbackValue}
                                 onValueChange={(value) =>
                                     setDraft((prev) => ({ ...prev, loopbackDevice: value }))
@@ -254,11 +248,8 @@ export function RecordingSettingsDialog({ open, onOpenChange }: RecordingSetting
                             label={tf("recording_application")}
                             hint={tf("recording_application_hint")}
                         >
-                            <Flex align="center" gap="2">
+                            <Flex align="center" gap="2" wrap="wrap">
                                 <AppSelect
-                                    fullWidth={false}
-                                    // 不定长文本（设备名/应用名），给下限防止塌缩与切换时宽度跳动
-                                    minWidth={260}
                                     value={draft.captureAppId}
                                     onValueChange={(value) => {
                                         const app = apps.find((item) => item.id === value);
@@ -309,11 +300,9 @@ export function RecordingSettingsDialog({ open, onOpenChange }: RecordingSetting
                 </AppField>
 
                 <AppField label={tf("recording_bit_depth")}>
-                    <Flex align="center" gap="2">
+                    <Flex align="center" gap="2" wrap="wrap">
                         <AppSelect
                             fullWidth={false}
-                            // 不定长文本（设备名/应用名），给下限防止塌缩与切换时宽度跳动
-                            minWidth={120}
                             value={String(draft.bitDepth)}
                             onValueChange={(value) =>
                                 setDraft((prev) => ({
@@ -331,8 +320,6 @@ export function RecordingSettingsDialog({ open, onOpenChange }: RecordingSetting
                         <span className="hs-type-label ml-4">{tf("recording_channels")}</span>
                         <AppSelect
                             fullWidth={false}
-                            // 不定长文本（设备名/应用名），给下限防止塌缩与切换时宽度跳动
-                            minWidth={100}
                             value={String(draft.channels)}
                             onValueChange={(value) =>
                                 setDraft((prev) => ({

@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Flex, Text } from "@radix-ui/themes";
 import { useI18n } from "../../i18n/I18nProvider";
 import { mcpApi, type McpStatus } from "../../services/api/mcp";
 import { AppButton, AppDialog } from "../../ui";
@@ -59,20 +58,22 @@ export function McpDialog({
             description={t("mcp_description")}
             size="md"
         >
-            <Flex direction="column" gap="3">
-                <Text size="2">{status?.enabled ? t("mcp_enabled") : t("mcp_disabled")}</Text>
-                {status?.endpoint ? <Text size="2">{status.endpoint}</Text> : null}
-                <Flex gap="2">
+            <div className="flex flex-col gap-3">
+                <span className="hs-type-body">
+                    {status?.enabled ? t("mcp_enabled") : t("mcp_disabled")}
+                </span>
+                {status?.endpoint ? <span className="hs-type-body">{status.endpoint}</span> : null}
+                <div className="flex gap-2">
                     <AppButton disabled={busy || !status} onClick={() => void toggle()}>
                         {status?.enabled ? t("mcp_disable") : t("mcp_enable")}
                     </AppButton>
                     <AppButton disabled={!status?.enabled || busy} onClick={() => void copy()}>
                         {t("mcp_copy_config")}
                     </AppButton>
-                </Flex>
+                </div>
                 {status?.client_config ? (
                     <>
-                        <Text size="2">{t("mcp_config_label")}</Text>
+                        <span className="hs-type-body">{t("mcp_config_label")}</span>
                         <textarea
                             readOnly
                             value={JSON.stringify(status.client_config, null, 2)}
@@ -83,11 +84,11 @@ export function McpDialog({
                     </>
                 ) : null}
                 {message ? (
-                    <Text size="2" role="status">
+                    <span className="hs-type-body" role="status">
                         {message}
-                    </Text>
+                    </span>
                 ) : null}
-            </Flex>
+            </div>
         </AppDialog>
     );
 }

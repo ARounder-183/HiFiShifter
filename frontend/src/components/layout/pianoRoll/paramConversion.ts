@@ -65,8 +65,9 @@ export function planParamConversion(from: ParamName): ParamConversionPlan | null
 /**
  * 判断互转在当前选区下是否可用。
  *
- * 约束来自后端 `MAX_SELECTION_FRAMES` 与"必须有选区"：没有选区时无从搬迁
- * （那等价于"整条曲线互换"，语义上应该用两参数的初始化，而不是一个菜单项）。
+ * 唯一约束是"必须有选区"：没有选区时无从搬迁（那等价于"整条曲线互换"，
+ * 语义上应该用两参数的初始化，而不是一个菜单项）。帧数上限由选区层
+ * （`MAX_SELECTION_FRAMES`）统一钳制，这里不再重复判定。
  */
 export function canConvertParam(args: {
     editParam: ParamName;

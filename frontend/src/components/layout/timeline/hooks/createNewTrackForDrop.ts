@@ -116,7 +116,11 @@ export interface CreateNewTrackForDropDeps {
     /** 各 clip 取消 / 失败时回滚到的原起点（秒）。 */
     readonly originStartSecById: Readonly<Record<string, number>>;
     /**
-     * 各 clip 按下时的**轨道序号**（用于解析选区跨度）。
+     * 各**来源轨道**的序号（`trackId → index`，用于解析选区跨度）。
+     *
+     * 【键是轨道 id】`computeSelectedTrackSpan` 与 `resolveTargetTrackId` 都按
+     * `initialById[clipId].trackId` 查表；按 clipId 建键会让每次查表都 miss、
+     * 跨度恒为 1，跨轨多选于是被塌到同一条新轨上。
      *
      * 选区跨多条轨道时必须按跨度建同样多的新轨并让成员各自落位
      * （旧实现 `useClipDrag` 的 `hasMixedTrackSelection` +

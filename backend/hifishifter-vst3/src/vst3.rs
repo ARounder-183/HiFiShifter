@@ -38,6 +38,13 @@ use std::sync::Arc;
 /// `PClassInfo::kManyInstances`。
 const K_MANY_INSTANCES: i32 = 0x7FFF_FFFF;
 
+/// 控制器 `getState` 的占位标记：组件那一份已经写出了完整文档。
+///
+/// 【为什么是 1 字节】它必须**不可能**被误认成一份真载荷：状态容器以 `HFS5` 开头、
+/// v4 旧档以 `{` 开头，两者都不是大写 `C`。同时它足够小 —— 宿主把两份 state
+/// 都塞进工程文件时，第二份的代价从一个完整文档降到 1 字节。
+const CONTROLLER_STATE_MARKER: &[u8] = b"C";
+
 /// 处理器 / 控制器 / ARA 工厂的身份**字**（四个 32 位字，与 C++ 侧 `DECLARE_CLASS_IID` 同形）。
 ///
 /// 【为什么存"字"而不是存"字节"】宿主把类 ID 写进工程时用的是**平台自己的文本化规则**：
@@ -133,9 +140,21 @@ unsafe fn hex_iid(iid: *const u8) -> String {
 fn log_query_interface_miss(owner: &str, iid: *const u8) {
     // SAFETY: 调用方保证 iid 指向可读的 16 字节 TUID（或为空）。
     let iid = unsafe { hex_iid(iid) };
-    // 探一个可选接口没命中是**正常**的（这里会逐个试很多 IID），属于跟踪信息：
-    // 由日志级别控制，不套限流 —— `Info + 限流` 在默认级别下等于没有。
-    log::debug!("[vst3] {owner} queryInterface miss iid={iid}");
+    // 探一个可选接口没命中是**正常**的（这里会逐个试很多 IID），属于跟踪信息。
+    // 【为什么是进程级首次】同一个 IID 在一轮枚举里会被查询几十次（每个对象各一次），
+    // 重复行不携带任何新事实。首次一行足够回答"宿主想用什么"；后续重复交给 trace 档。
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    let first = seen
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(iid.clone());
+    if first {
+        log::debug!("[vst3] {owner} queryInterface miss iid={iid}");
+    } else {
+        log::trace!("[vst3] {owner} queryInterface miss iid={iid}");
+    }
 }
 
 /// 读取 companion 侧声明的 ARA 接口 IID（四个 32 位字）。
@@ -1290,6 +1309,7 @@ unsafe extern "system" fn component_set_active(this: *mut c_void, state: i8) -> 
         // 【FFI 守卫】本入口被宿主调用：panic 越界 = abort（宿主崩溃）。
         // 拦成 `K_RESULT_FALSE` 并记日志 —— 全部入口的统一纪律（thread-model.md）。
         hifishifter_plugin_core::guard_ffi(K_RESULT_FALSE, || {
+            let _callback = hifishifter_plugin::ara_callback_scope("setActive");
             let processor = this as *mut Processor;
             // SAFETY: processor 是活动对象。
             unsafe { (*processor).active.store(state as i32, Ordering::SeqCst) };
@@ -1371,11 +1391,17 @@ unsafe extern "system" fn component_get_state(this: *mut c_void, state: *mut c_v
     // 【为什么编码失败也回 OK】`encode_state` 的契约是"永远给出一份可用载荷"；
     // 即使它意外失败，也要写一份合法的空状态，而不是让宿主把这次保存当成失败。
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _callback = hifishifter_plugin::ara_callback_scope("getState");
         let owner = unsafe { &(*this.cast::<Processor>()).extension_owner };
         let bytes = owner.encode_state().unwrap_or_else(|error| {
             log::error!("[state] component getState degraded to an empty payload: {error}");
             Vec::new()
         });
+        // 【只在真的写出了一份完整载荷之后才置标记】失败时载荷是空的，控制器仍然
+        // 应该拿到一份完整的那一份（它会自己再编码一次）。
+        if !bytes.is_empty() {
+            owner.mark_component_state_saved();
+        }
         unsafe { hifishifter_plugin::state_stream::write_state(state, &bytes) }
     }));
     if matches!(outcome, Ok(Ok(()))) {
@@ -1915,8 +1941,22 @@ impl EditController {
     }
 
     /// 控制器通道的状态载荷：owner 可用时镜像组件状态，否则用暂存/空状态。
+    ///
+    /// # 组件已经写过时只回一个标记
+    ///
+    /// VST3 要求组件与控制器各自 `getState`，而宿主会把两份字节都放进工程文件。
+    /// 两份内容逐字节相同时，工程体积里有一半是同一份文档 —— 真机取证：`<VST>`
+    /// 块里两份 251 KB 的 JSON，SHA-1 相同。组件已经写完时控制器只需回
+    /// [`CONTROLLER_STATE_MARKER`]，读回来被认出就是 no-op。
+    ///
+    /// 【为什么这样是安全的】标记是"组件那一份已经在了"的断言，而宿主调
+    /// `getState` 的顺序永远是组件在前（VST3 的保存顺序）。若宿主只保存控制器
+    /// （不调组件 `getState`），标记不会被置上，控制器照旧写完整载荷。
     fn state_bytes(&self) -> Vec<u8> {
         if let Ok(owner) = self.editor_link.owner() {
+            if owner.component_state_saved() {
+                return CONTROLLER_STATE_MARKER.to_vec();
+            }
             return owner.encode_state().unwrap_or_else(|error| {
                 log::error!("[state] controller getState degraded to an empty payload: {error}");
                 Vec::new()
@@ -1932,6 +1972,12 @@ impl EditController {
     /// 控制器通道的恢复：owner 可用就直接应用，否则暂存。
     fn restore_bytes(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
+            return;
+        }
+        // 组件那一份已经恢复过了（见 `state_bytes`）：这是它的占位标记，不是数据。
+        if bytes.as_slice() == CONTROLLER_STATE_MARKER {
+            // 标记的含义就是"组件那一份已经在了"。这里不再置位：读到标记说明这次
+            // 加载的工程里组件载荷确实存在，而组件自己的 `setState` 会把标记置上。
             return;
         }
         match self.editor_link.owner() {

@@ -243,6 +243,32 @@
     --qt-snap-sample: #94a3b8;
     --qt-snap-loop: #22c55e;
     --qt-snap-origin: #fb7185;
+    /*
+     * MIDI 画布自己的颜色。
+     *
+     * 【为什么它们是令牌而不是画布里的一串 rgba】画布的 23 个颜色值此前全部硬编码在
+     * `midiEditorColors` 里：换主题时画布不跟、同一件事（吸附提示）在时间轴与卷帘里
+     * 是两个颜色。令牌化之后，画布与 DOM 表面读的是同一份主题。
+     */
+    --qt-midi-black-key-band: rgba(0, 0, 0, 0.25);
+    --qt-midi-note-muted-fill: rgba(148, 163, 184, 0.5);
+    --qt-midi-note-muted-text: rgba(15, 23, 42, 0.9);
+    --qt-midi-ghost-fill: rgba(203, 213, 225, 0.75);
+    --qt-midi-selection-band: rgba(100, 200, 255, 0.1);
+    --qt-midi-selection-border: rgba(100, 200, 255, 0.45);
+    --qt-midi-lane-bg: rgba(0, 0, 0, 0.18);
+    --qt-midi-focus-row: rgba(96, 165, 250, 0.28);
+    /*
+     * 播放窗口：这条片段播 take 的哪一段、播几遍。
+     *
+     * 【为什么是三个中性色而不是一个强调色】范围带是**注记**，不是控件：
+     * 它不能与播放头（强调色）或内容末端手柄（高亮色）争注意力。60% 的白色
+     * 在深色底上刚好"看得见但不跳"，浅色主题取 45% 的黑 —— 同一层级，两个方向。
+     */
+    --qt-midi-window-band: rgba(255, 255, 255, 0.6);
+    --qt-midi-window-edge: rgba(255, 255, 255, 0.28);
+    /* 窗口之外的背景洗色：只作用于背景，音符保持 100% 对比。 */
+    --qt-midi-outside-window: rgba(0, 0, 0, 0.08);
 }
 
 .qt-theme.light,
@@ -310,6 +336,17 @@
     --qt-snap-sample: #64748b;
     --qt-snap-loop: #16a34a;
     --qt-snap-origin: #be123c;
+    --qt-midi-black-key-band: rgba(0, 0, 0, 0.06);
+    --qt-midi-note-muted-fill: rgba(120, 130, 145, 0.55);
+    --qt-midi-note-muted-text: rgba(15, 23, 42, 0.9);
+    --qt-midi-ghost-fill: rgba(71, 85, 105, 0.75);
+    --qt-midi-selection-band: rgba(0, 116, 200, 0.1);
+    --qt-midi-selection-border: rgba(0, 116, 200, 0.45);
+    --qt-midi-lane-bg: rgba(0, 0, 0, 0.04);
+    --qt-midi-focus-row: rgba(37, 99, 235, 0.22);
+    --qt-midi-window-band: rgba(0, 0, 0, 0.45);
+    --qt-midi-window-edge: rgba(0, 0, 0, 0.18);
+    --qt-midi-outside-window: rgba(0, 0, 0, 0.06);
 }
 
 /*
@@ -708,6 +745,109 @@ textarea {
 }
 
 /*
+ * MIDI 琴键列：画布自己画不了焦点环（Canvas2D 读不到 `var(--qt-focus-ring)`），
+ * 而它是可 Tab 进来、用 ↑/↓ 试听的表面对 —— 没有环，键盘用户不知道焦点在哪。
+ *
+ * 【为什么内嵌（负偏移）】琴键列是面板最左的 56px 一列，外扩的环会被面板边缘裁掉。
+ *
+ * 【为什么用属性选择器而不是 Tailwind 类】与上面两条焦点规则同一条理由：
+ * 焦点环是**一条**约定，取值必须来自 `--qt-focus-ring` / `--qt-focus-ring-width`，
+ * 不能在组件里再写一份色值。
+ *
+ * 【为什么是 `:focus-visible` 而不是 `:focus`】鼠标点一下琴键也会让它获得焦点，
+ * 那时画环等于"每点一个音就闪一下边框"。
+ */
+[data-hs-midi-keys]:focus-visible {
+    outline: var(--qt-focus-ring-width) solid var(--qt-focus-ring);
+    outline-offset: calc(-1 * var(--qt-focus-ring-width));
+}
+
+/*
+ * MIDI 卷帘容器：可 Tab 进来（方向键滚屏、PageUp/Down、Home/End），因此也需要环。
+ *
+ * 【为什么与琴键列同一条规则】它们是同一个面板里两个相邻的键盘表面；环的宽度、
+ * 颜色、内嵌方式必须一致，否则"焦点在哪"要靠猜。
+ *
+ * 【为什么不再在类名里写 `outline-hidden`】那会编译成 `outline: 2px solid transparent`
+ * 的简写，且带 `:focus`，优先级高于本条 —— 环会被整体改写成透明（琴键列踩过这个坑，
+ * 见上面的注释）。
+ */
+[data-hs-midi-scroller]:focus-visible {
+    outline: var(--qt-focus-ring-width) solid var(--qt-focus-ring);
+    outline-offset: calc(-1 * var(--qt-focus-ring-width));
+}
+
+/*
+ * MIDI 行栈的**两块**绘图区：都是可 Tab 进来的键盘表面
+ * （控制器行：Delete / ←→ / ↑↓ / Enter / Esc；力度行：↑↓ / Home / End / Enter）。
+ *
+ * 【为什么两条必须在同一条规则里】它们是同一条行栈上相邻的两块编辑面。只有一条
+ * 有环，等于"这个面板有一半能用键盘"—— 而用户看不出是哪一半。
+ *
+ * 【为什么与上面两条同一条规则】它们同属一个面板；环的宽度、颜色、内嵌方式一致，
+ * "焦点在哪"才不需要靠猜。
+ *
+ * 【为什么内嵌】两块绘图区都贴着行带的左右边缘，外扩的环会被行带裁掉。
+ */
+[data-hs-midi-expression-lane]:focus-visible,
+[data-hs-midi-velocity-lane]:focus-visible {
+    outline: var(--qt-focus-ring-width) solid var(--qt-focus-ring);
+    outline-offset: calc(-1 * var(--qt-focus-ring-width));
+}
+
+/*
+ * 框选矩形：时间轴与 MIDI 编辑器**唯一**的视觉。
+ *
+ * 虚线表示"这是瞬态的框"，12% 填充让框里的内容仍然可读；模式只改边：
+ * 水平框选保留左右边，竖直框选保留上下边。与旧 MIDI 画布的实心青框相比，
+ * 这里没有第二套颜色、没有第二套线宽。
+ */
+/*
+ * 中键平移期间：根属性是唯一的光标来源。
+ *
+ * 不用 `document.body.style.cursor`：子元素的内联 `cursor` 会覆盖 body 的继承，
+ * 用户看到的仍是箭头。`!important` 只在这一次拖拽期间存在，松手即移除。
+ */
+[data-hs-track-drag="1"],
+[data-hs-track-drag="1"] *,
+[data-hs-middle-pan="1"],
+[data-hs-middle-pan="1"] * {
+    cursor: grabbing !important;
+    user-select: none !important;
+}
+
+.hs-marquee-box {
+    position: absolute;
+    pointer-events: none;
+    border: 1px dashed var(--qt-highlight);
+    background: color-mix(in oklab, var(--qt-highlight) 12%, transparent);
+    z-index: 15;
+}
+.hs-marquee-box[data-mode="horizontal"] {
+    border-top-width: 0;
+    border-bottom-width: 0;
+}
+.hs-marquee-box[data-mode="vertical"] {
+    border-left-width: 0;
+    border-right-width: 0;
+}
+.hs-marquee-box__badge:empty {
+    display: none;
+}
+.hs-marquee-box__badge {
+    position: absolute;
+    top: 2px;
+    left: 4px;
+    padding: 0 4px;
+    border-radius: var(--qt-radius-sm);
+    background: var(--qt-window);
+    color: var(--qt-text-muted);
+    font-size: var(--qt-font-2xs);
+    line-height: 14px;
+    white-space: nowrap;
+}
+
+/*
  * Qt/DAW 风格滚动条（标准 CSS 滚动条属性）。
  *
  * 不用 ::-webkit-scrollbar 自绘：WebView2/Chromium 在分数设备缩放
@@ -767,15 +907,6 @@ textarea {
 /* 容器自身已有右侧留白（本来就与滚动条保持距离）：只预留槽位，不再叠加 padding。 */
 .hs-scroll-gutter-flush {
     scrollbar-gutter: stable;
-}
-
-/*
- * Radix `ScrollArea`：它**自绘滑块**（原生滚动条被隐藏），因此 `scrollbar-gutter`
- * 对它无效 —— 滑块绝对定位在 root 的 padding box 右缘，给 root 留出右侧内边距，
- * 滑块就落在那条带子里，内容自然让开。
- */
-.hs-scroll-area {
-    padding-right: var(--qt-scrollbar-gutter);
 }
 
 /*
@@ -1008,8 +1139,14 @@ textarea {
  * `position: fixed`（`.hs-menu--submenu`），任何建立包含块的属性都会把它钉回壳里、
  * 被 `overflow` 裁掉 —— 历史事故：子菜单可见宽度 5px。
  */
+/* 【为什么这里必须写 pointer-events】它是**继承属性**：菜单只要还留在任何一个
+   `pointer-events: none` 的祖先里，自己算出来的值就是 `none` —— 菜单看得见、
+   点不到（实测内容长度手柄的菜单：`elementFromPoint` 在菜单项中心返回的是底下的
+   画布）。portal 到 body 之后那个祖先关系不存在，但这条声明仍然是纵深防御：
+   任何一次"顺手内联渲染"都不会再让整张菜单失去命中。 */
 .hs-menu {
     position: fixed;
+    pointer-events: auto;
     z-index: var(--qt-z-menu);
     min-width: var(--qt-menu-min-w);
     max-height: var(--qt-menu-max-h);
@@ -1333,9 +1470,10 @@ html[data-form="mobile"]
  * 正是本次要消除的问题（统一前有 text-qt-sm / text-qt-md / hs-type-label /
  * hs-type-body 四种）。
  *
- * 【为什么同时支持 :disabled 与 [aria-disabled]】原语用真实 `<button disabled>`，
- * 而带尾随按钮的复合行（Take 行）整行是 `<div>`，只能用 `aria-disabled` 表达。
- * 两者必须同款，否则"禁用"在同一张菜单里长成两样。
+ * 【为什么同时支持 :disabled 与 [aria-disabled]】原语已统一改用 `aria-disabled`
+ * （原生 `disabled` 在 Chromium 上不派发 mouseenter，禁用项因此永远拿不到悬停带 ——
+ * 见 `ui/Menu.tsx` 的说明）。仍认 `:disabled` 是因为同一张菜单里还有复合行
+ * （Take 行）与历史写法，两者必须同款，否则"禁用"在同一张菜单里长成两样。
  *
  * 【为什么禁用态是弱化色而不是 opacity】不透明度会同时削弱文字与底色的对比度，
  * 浅色主题下不可控；直接给弱化色是"这一项不可点"的诚实表达。
@@ -1371,21 +1509,34 @@ html[data-form="mobile"]
    而它**不会自己消失** —— 点过的触发项从此一直亮着，指针再划到别的项上就是
    两条同时高亮（实测：点「格式」后划进它的子菜单，「格式」与子项一起亮）。
    `:focus-visible` 只在键盘交互导致的焦点上生效，鼠标点击不匹配。 */
-.hs-menu__item:hover:not(:disabled):not([aria-disabled="true"]),
+/* 【为什么悬停不排除禁用项】见 docs/plans/2026-12-04-…-gesture-safety.md §5.5 的
+   三态模型：**悬停带 = "这是一行"**，**弱化文字 = "它现在不能用"**。两者正交，
+   所以禁用命令与分组标题在任何时候都分得开（前者能被指到，后者不能）。
+   原生菜单（Windows / macOS / REAPER / Ableton）全部是"禁用项可高亮、不可激活"。 */
+.hs-menu__item:hover,
 .hs-menu__item:focus-visible,
 .hs-menu__item[data-active="1"] {
     background: var(--qt-menu-item-hover);
 }
 
+/* 禁用态只弱化**文字**与光标，不碰底色 —— 悬停带照常出现，但文字不提亮
+   （提亮会让它读起来像可用项，那正是这一条要避免的误读）。 */
 .hs-menu__item:disabled,
 .hs-menu__item[aria-disabled="true"] {
     color: var(--qt-menu-item-disabled);
     cursor: default;
 }
 
-.hs-menu__item[data-danger="1"]:hover:not(:disabled):not([aria-disabled="true"]),
+/* 破坏性项：底色说"这一行会做危险的事"，文字色说"它现在能不能做"。
+   禁用时仍然给底色（破坏性项被禁用时更该能被指到 —— 用户需要知道
+   "这里有一条危险的命令，现在不能用"），但不换成危险文字色。 */
+.hs-menu__item[data-danger="1"]:hover,
 .hs-menu__item[data-danger="1"][data-active="1"] {
     background: var(--qt-danger-bg);
+}
+
+.hs-menu__item[data-danger="1"]:not(:disabled):not([aria-disabled="true"]):hover,
+.hs-menu__item[data-danger="1"]:not(:disabled):not([aria-disabled="true"])[data-active="1"] {
     color: var(--qt-danger-text);
 }
 
@@ -1473,12 +1624,167 @@ html[data-form="mobile"]
  *   并被 body 裁剪**。若只做前者，隐藏输入会被裁掉但不跟随内容 —— Radix 的复选框
  *   点击转发与键盘聚焦依赖这些元素的位置，滚动后就会点不中。
  */
+/*
+ * 【容器查询基座】所有对话框都是 .app-dialog，其宽度就是「对话框自己的宽度」。
+ * 有了 container-type: inline-size 之后，窗口内部的任何东西都能写
+ * `@container app-dialog (max-width: 560px) { … }` 随对话框自己变窄而响应 ——
+ * 这是「窄窗口布局」唯一不需要逐窗口写一套的机制。
+ */
 .app-dialog {
     overflow: hidden;
+    container: app-dialog / inline-size;
 }
 
 .app-dialog__body {
     position: relative;
+}
+
+/*
+ * 矮视口（高度 ≤ 560px）：把对话框壳的固定开销压下来，把高度留给正文。
+ *
+ * 【为什么必须压壳】1024×400 的「颤音预设」实测：dialog 344 = 48 padding + 21
+ * title + 12 body mt + 213 body + 16 footer mt + 32 footer。正文只拿到 213，扣掉
+ * 预览与列头后编辑滚动区只剩 47px（内容 842px 的 5.6%）。四层固定开销里 padding
+ * 24×2 + 两处 margin 共 44px，矮窗口里没有理由还按常态留白。
+ *
+ * 【为什么是媒体查询】壳的开销与「窗口多高」直接相关，不是容器宽度的函数；
+ * `max-height` 媒体查询量到的正是当前可视高度（含宿主内嵌视图）。
+ * 只改 padding / 间距，不动字号（字号只有一个来源，见 typography.test.ts）。
+ */
+@media (max-height: 560px) {
+    .app-dialog {
+        --dialog-content-padding: 16px;
+    }
+    .app-dialog .app-dialog__body {
+        margin-top: 8px;
+    }
+    .app-dialog .app-dialog__footer {
+        margin-top: 8px;
+    }
+    /*
+     * Radix 的外层滚动垫片常态是上下各 32px（--space-6）= 64px。它是给「居中且
+     * 不超高」的对话框用的；矮窗口里这 64px 正好让 maxHeight 的 `100dvh - 24px`
+     * 溢出视口 8px（1024×400 实测：dialog top=32、高 376、bottom=408）。这里把垫片
+     * 收到 12+12，376 + 24 = 400 正好放得下，也给高对话框滚动的空间。
+     */
+    .rt-BaseDialogScrollPadding {
+        padding-top: 12px;
+        padding-bottom: 12px;
+    }
+}
+
+/*
+ * 【这里刻意没有页脚规则】`@container app-dialog (max-width: 560px)` 只看**绝对
+ * 宽度**，分不清「sm 对话框本来就 400 宽」与「800 宽的对话框被挤到 400 宽」——
+ * sm 的内容盒是 352、md 是 472，200 个常态窗口里有 59 个（83%）永远命中。上一轮
+ * 在这里给所有页脚按钮加的 `flex: 1 1 auto` 正是这样把「未保存更改」等对话框的
+ * 按钮拉成整行的。
+ *
+ * 页脚的基线已经具备换行能力（`flex-wrap` + 内容宽按钮 + justify-end）—— 被压缩
+ * 时改布局的信号走 JS 的 `data-dialog-compressed`（useDialogCompressed 按「实际
+ * 宽度 < 设计宽度」判定），不要再往容器查询里加「撑满」。
+ *
+ * 【为什么仍然保留容器查询】窗口变窄的来源不止视口 —— REAPER 的 FX 窗口里整个
+ * 编辑器只是一个内嵌视图（约 640 CSS 宽），媒体查询看到的是宿主窗口；容器查询
+ * 看到的是对话框自己的宽度，才是决定排版的那个量。本块原先的「标题字号降一档」
+ * 也不在：字号只有一个来源（.hs-type-display 角色类，见 typography.test.ts）。
+ */
+
+/*
+ * 更窄档（对话框自己 ≤ 420px）：`AppField` 的标签列改为「标签在上、控件在下」。
+ *
+ * 【为什么需要】标签列是定宽的（80 / 112 / 132px）。360 宽的对话框里它把控件列
+ * 压到 ~120px，而导出格式的三段控（WAV / MP3 / FLAC）min-content 是 144px ——
+ * 溢出 7px 被 `.app-dialog{overflow:hidden}` 裁掉（布局矩阵 360×640 实测）。
+ * 把标签列让出来，控件列就拿到整行宽度。
+ *
+ * 【为什么仍写 420，还要加 data-dialog-compressed】绝对宽度本身说明不了「被压
+ * 窄」：sm 的内容盒 352 永远 ≤ 420。420 只限定「窄到需要重排」的量级，真正的
+ * 门控是 JS 写入的 data-dialog-compressed（实际宽度 < 设计宽度）—— 常态 sm /
+ * md 对话框因此不再被上下排。
+ */
+@container app-dialog (max-width: 420px) {
+    /*
+     * 【必须再加 data-dialog-compressed】这条查询量的是内容盒：sm 对话框的
+     * 352 ≤ 420，常态 1280×800 也命中 —— 实测「搜索与匹配…」的字段行变成上下
+     * 排。真正的条件应是「被压到比设计宽度还窄」（useDialogCompressed 写入
+     * 内容框属性）。两个条件同时成立时才让出标签列。
+     */
+    .app-dialog[data-dialog-compressed] .app-field__row.items-center {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .app-dialog[data-dialog-compressed] .app-field__label {
+        min-width: 0 !important;
+    }
+    .app-dialog[data-dialog-compressed] .app-field__hint {
+        margin-left: 0 !important;
+    }
+    /*
+     * 快捷键行：chip 是固定宽（132px），3 个槽位 + 追加钮 = 296px，超过
+     * 360 宽对话框的 260px 行宽（实测右缘溢出 26px）。窄档让整行与 chip 组
+     * 都可以换行 —— 宽档（> 420）的固定宽度对齐不受影响。
+     */
+    .app-dialog[data-dialog-compressed] [data-hs-kb-row] {
+        flex-wrap: wrap;
+        row-gap: var(--qt-space-1);
+    }
+    .app-dialog[data-dialog-compressed] [data-hs-kb-slots] {
+        flex-wrap: wrap;
+        min-width: 0;
+        max-width: 100%;
+    }
+}
+
+/*
+ * 对话框两栏布局原语（`DialogSplit`，见 ui/DialogSplit.tsx）。
+ *
+ * 宽档：左右两栏；左栏宽度由 `--hs-dialog-split-left-width` 给出（不写死）。
+ * 窄档（对话框自己 ≤ 560px）：上下堆叠，左栏最多占 30% 高度（仍可滚）。
+ */
+.hs-dialog-split {
+    display: flex;
+    flex: 1 1 auto;
+    gap: var(--qt-space-4);
+    min-height: 0;
+    align-items: stretch;
+}
+
+.hs-dialog-split__left {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 var(--hs-dialog-split-left-width, auto);
+    min-height: 0;
+    min-width: 0;
+}
+
+.hs-dialog-split__right {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+}
+
+@container app-dialog (max-width: 560px) {
+    .app-dialog[data-dialog-compressed] .hs-dialog-split {
+        flex-direction: column;
+    }
+    .app-dialog[data-dialog-compressed] .hs-dialog-split__left {
+        flex: 0 1 auto;
+        max-height: 30%;
+        width: 100%;
+    }
+    .app-dialog[data-dialog-compressed] .hs-dialog-split__right {
+        flex: 1 1 auto;
+    }
+    /* 快捷键窗口的导航栏：宽档是右侧有分隔线的左栏；窄档铺满并改成分隔线在下方。 */
+    .app-dialog[data-dialog-compressed] .hs-dialog-split__left > nav {
+        width: 100%;
+        max-width: none;
+        border-right: 0;
+        border-bottom: 1px solid var(--qt-border);
+    }
 }
 
 /*

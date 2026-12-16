@@ -1,6 +1,6 @@
 //! 参数分组编辑与组件状态回归；验证 actor/state，不代替真实宿主 GUI 验收。
 use super::*;
-use crate::sync::MutexExt;
+use crate::sync::{MutexExt, DOCUMENT_TRANSACTION};
 use std::sync::{atomic::AtomicBool, mpsc, Arc};
 
 #[test]
@@ -8,7 +8,12 @@ fn param_block_edits_are_independent_of_clip_members_and_survive_component_save(
     let (model, owner, _identity) = crate::editor::session::tests::fixture();
     let editor = owner.editor_session().unwrap();
     editor.ensure_loaded(false).unwrap();
-    let root = editor.timeline.lock_or_recover().tracks[0].id.clone();
+    let root = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
     let generation = editor.generation.load(Ordering::Acquire);
     let reply = dispatch(
         &editor,
@@ -45,7 +50,12 @@ fn param_block_edits_are_independent_of_clip_members_and_survive_component_save(
     cold_owner.restore_state(&encoded).unwrap();
     let cold_editor = cold_owner.editor_session().unwrap();
     cold_editor.ensure_loaded(false).unwrap();
-    let cold_root = cold_editor.timeline.lock_or_recover().tracks[0].id.clone();
+    let cold_root = cold_editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
     let restored = dispatch(
         &cold_editor,
         "get_param_block_view",
@@ -62,7 +72,12 @@ fn param_block_edit_and_curve_commit_or_reject_together() {
     let (model, owner, _identity) = crate::editor::session::tests::fixture();
     let editor = owner.editor_session().unwrap();
     editor.ensure_loaded(false).unwrap();
-    let root = editor.timeline.lock_or_recover().tracks[0].id.clone();
+    let root = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
     let read = dispatch(
         &editor,
         "get_param_frames",
@@ -117,7 +132,12 @@ fn param_block_boundary_undo_keeps_audio_generation_and_empty_layout() {
     let (model, owner, _) = crate::editor::session::tests::fixture();
     let editor = owner.editor_session().unwrap();
     editor.ensure_loaded(false).unwrap();
-    let root = editor.timeline.lock_or_recover().tracks[0].id.clone();
+    let root = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
     let initial = dispatch(
         &editor,
         "set_param_block_edits",
@@ -141,7 +161,7 @@ fn param_block_boundary_undo_keeps_audio_generation_and_empty_layout() {
         }),
     )
     .unwrap();
-    dispatch(&editor, "undo_parameter_edit", json!({})).unwrap();
+    dispatch(&editor, "history_step", json!({"delta":-1})).unwrap();
     let undone = dispatch(
         &editor,
         "get_param_block_view",
@@ -155,7 +175,7 @@ fn param_block_boundary_undo_keeps_audio_generation_and_empty_layout() {
         generation,
         "boundary undo must not regenerate audio"
     );
-    dispatch(&editor, "redo_parameter_edit", json!({})).unwrap();
+    dispatch(&editor, "history_step", json!({"delta":1})).unwrap();
     assert_eq!(
         dispatch(
             &editor,
@@ -174,11 +194,18 @@ fn timeline_payload_omits_redundant_waveforms_and_preserves_all_block_sources() 
     let editor = owner.editor_session().unwrap();
     editor.ensure_loaded(false).unwrap();
     // This test exercises serialization of an isolated snapshot, not the ARA inventory pump.
-    let snapshot = editor.timeline.lock_or_recover().clone();
+    let snapshot = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
     editor.close();
-    *editor.timeline.lock_or_recover() = snapshot;
+    *editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = snapshot;
     let original_bytes = {
-        let mut timeline = editor.timeline.lock_or_recover();
+        let mut timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let mut clip = timeline.clips[0].clone();
         clip.waveform_preview = Some(vec![0.1234567; 4096]);
         let notes = vec![hifishifter_kernel::midi_import::MidiNoteEvent {
@@ -187,6 +214,8 @@ fn timeline_payload_omits_redundant_waveforms_and_preserves_all_block_sources() 
             note: 60.0,
             velocity: 100,
             channel: 0,
+            muted: false,
+            release_velocity: 0,
         }];
         clip.midi_note_data = Some(notes.clone());
         clip.takes[0].midi_note_data = Some(notes);
@@ -334,7 +363,7 @@ fn diagnostic_grouped_state_round_trip_without_host_history() {
     );
     call(4, "end_undo_group", json!({}));
     let after = owner.encode_state().unwrap();
-    let saved: Value = serde_json::from_slice(&after).unwrap();
+    let saved: Value = crate::state_codec::decode_component_state_json(&after);
     assert_eq!(saved["edits"]["tracks"][0]["volume"], json!(0.5));
     assert_ne!(before, after, "未等待音频渲染，组件state已包含分组编辑");
     owner.restore_state(&before).unwrap();
@@ -399,7 +428,10 @@ fn the_project_scale_can_be_set_and_survives_a_restart() {
     // `render_scale_signature()` → 渲染缓存键）。只改前者等于"显示成 Gb、内核按 C 渲染"。
     let expected = hifishifter_kernel::state::scale_notes_for_key("Gb").unwrap();
     assert_eq!(
-        editor.timeline.lock_or_recover().project_scale_notes,
+        editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .project_scale_notes,
         expected,
         "音阶必须真的进内核，而不是只改了 GUI 显示值"
     );
@@ -412,7 +444,10 @@ fn the_project_scale_can_be_set_and_survives_a_restart() {
     let payload = call(3, "get_timeline_state", json!({}));
     assert_eq!(payload["project"]["base_scale"], "Gb");
     assert_eq!(
-        editor.timeline.lock_or_recover().project_scale_notes,
+        editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .project_scale_notes,
         expected,
         "音阶必须在每次 ARA 重建后重新播种，否则会被冲回 C 大调"
     );
@@ -489,7 +524,14 @@ fn the_tempo_map_keeps_only_the_scale_axis() {
     // 响应本身就要反映新值：前端把响应当权威回声照单应用，陈旧回声会抹掉用户的编辑。
     assert_eq!(payload["tempo_map"].as_array().map(Vec::len), Some(2));
     // 生效：内核的时间线真的有两段音阶（而不只是设置里存了两条）。
-    assert_eq!(editor.timeline.lock_or_recover().scale_segments().len(), 2);
+    assert_eq!(
+        editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .scale_segments()
+            .len(),
+        2
+    );
 
     // 宿主权威字段以宿主为准：载荷带一个不同的 BPM/拍号时，音阶仍然保存、BPM 不保存。
     let _ = call(
@@ -688,7 +730,9 @@ fn midi_import_writes_the_curve_but_never_a_local_clip() {
         .to_owned();
     let curve = {
         let document = editor.document().unwrap();
-        let state = document.edits.lock_or_recover();
+        let state = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         state
             .authority
             .root(&root)
@@ -775,7 +819,9 @@ fn startup_editor_lookup_does_not_wait_for_pcm_or_geometry_transaction() {
     let (model, owner, _identity) = crate::editor::session::tests::fixture();
     let document = model.session();
     let expected = document.editor_session().unwrap();
-    let transaction = document.transaction.lock_or_recover();
+    let transaction = document
+        .transaction
+        .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
     let (tx, rx) = mpsc::channel();
     let concurrent = document.clone();
     let reader = std::thread::spawn(move || {
@@ -823,7 +869,10 @@ fn source_preparation_returns_inventory_before_files_and_preserves_history() {
         dispatch(&editor, "get_history_state", json!({})).unwrap()["undoDepth"],
         1
     );
-    assert!(editor.timeline.lock_or_recover().clips[0]
+    assert!(editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clips[0]
         .source_path
         .as_ref()
         .is_some_and(|p| std::path::Path::new(p).is_file()));
@@ -953,4 +1002,72 @@ fn a_batch_reports_each_source_separately() {
         "拒绝的理由必须与原句一致，前端按它分类: {reason}"
     );
     model.session().close();
+}
+
+/// **回归：波形降级在**后端**完成，正常路径一次错误都不该产生。**
+///
+/// 【现场原形】332 s 的立体声素材在 L0 是 16 MB 二进制：`get_waveform_mipmap_binary`
+/// 回一个 `waveform_mipmap_too_large` 让前端降级，于是日志里同时出现
+/// `[cmd] get_waveform_mipmap_binary failed`（WARN）与 `Invoke failed`（ERROR）——
+/// 而用户看到的结果是"波形以更粗的分辨率出现"。一次成功的降级被记成了两级告警。
+///
+/// 【为什么用假编码器】真正的边界需要 16 MB 素材才能触发。判定逻辑（该降几级、
+/// 什么时候停）是这里唯一会错的部分，把它抽成纯函数之后这些边界都能直接钉住。
+#[test]
+fn a_oversized_mipmap_degrades_to_the_coarsest_level_that_fits() {
+    // 每一级的字节数：L0 远超上限，L1 放得下。
+    let sizes = [16 * 1024 * 1024_usize, 4 * 1024 * 1024, 1024 * 1024];
+    let encode = |level: usize| vec![0_u8; sizes[level]];
+    let (level, bytes) = mipmap_level_within_budget(0, encode);
+    assert_eq!(level, 1, "L0 放不下就必须降到 L1，而不是把错误抛给前端");
+    assert_eq!(bytes.len(), sizes[1]);
+    assert!(
+        bytes.len() <= MAX_MIPMAP_PAYLOAD,
+        "降级之后必须真的在预算内"
+    );
+}
+
+/// 请求本来就放得下时**不许**降级：多降一级是白白丢掉分辨率。
+#[test]
+fn a_mipmap_that_already_fits_is_served_unchanged() {
+    let encode = |level: usize| vec![0_u8; MAX_MIPMAP_PAYLOAD / (level + 1)];
+    let (level, bytes) = mipmap_level_within_budget(0, encode);
+    assert_eq!(level, 0);
+    assert_eq!(bytes.len(), MAX_MIPMAP_PAYLOAD);
+    // 正好等于上限也算放得下（判据是 `>`，不是 `>=`）。
+}
+
+/// **素材只有一级 mipmap 时不许空转。**
+///
+/// 【为什么这条必须钉住】`to_binary_level` 会把越界请求钳到最粗一级，于是"再粗一级"
+/// 返回的是**同一份**数据。没有这条终止条件，循环会一路加到 `MAX_MIPMAP_LEVEL`，
+/// 每一轮都在编码整份 16 MB —— 而结果一模一样。
+#[test]
+fn a_single_level_mipmap_stops_instead_of_spinning() {
+    let mut encodes = 0_usize;
+    let (level, bytes) = mipmap_level_within_budget(0, |_| {
+        encodes += 1;
+        vec![0_u8; MAX_MIPMAP_PAYLOAD + 1]
+    });
+    assert_eq!(level, 0, "没有更粗的一级可降，级别不该变");
+    assert_eq!(
+        encodes, 2,
+        "只该多试一次（确认没有再粗一级），而不是一路加到上限"
+    );
+    assert!(bytes.len() > MAX_MIPMAP_PAYLOAD, "调用方仍要能看见它放不下");
+}
+
+/// 连最粗一级都放不下：级别停在最粗一级，且数据仍然超限（调用方据此报终态错误）。
+#[test]
+fn an_unsatisfiable_mipmap_stops_at_the_coarsest_level() {
+    // 每一级都比上一级小（否则循环会按"没有更粗的一级"提前停），而**最粗一级**
+    // 仍然超限 —— 那才是"这条素材在这个预算下根本传不出去"。
+    let (level, bytes) = mipmap_level_within_budget(0, |level| {
+        vec![0_u8; MAX_MIPMAP_PAYLOAD + (MAX_MIPMAP_LEVEL - level + 1) * 1024 * 1024]
+    });
+    assert_eq!(level, MAX_MIPMAP_LEVEL);
+    assert!(bytes.len() > MAX_MIPMAP_PAYLOAD);
+    // 请求级别本身越界时也要被钳住。
+    let (clamped, _) = mipmap_level_within_budget(9, |_| vec![0_u8; 8]);
+    assert_eq!(clamped, MAX_MIPMAP_LEVEL);
 }

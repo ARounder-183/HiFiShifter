@@ -46,6 +46,7 @@
 import { PANEL_REATTACHED_EVENT } from "../../../../dock/useDockSlot";
 import { clipItemGain } from "../../clipGain";
 import { createElementValueWriter, shouldWrite } from "./timelineDomWriteGuards";
+import { withStage } from "../../../../../services/mainThreadBeacon";
 import type { ClipInfo, TrackInfo } from "../../../../../features/session/sessionTypes";
 import {
     isModifierActive,
@@ -57,6 +58,7 @@ import type { Keybinding } from "../../../../../features/keybindings/types";
 import { isPrimaryModifierDown } from "../../../../../utils/platform";
 import { WHEEL_LINE_HEIGHT_PX } from "../../../../../utils/pinchGesture";
 import { armRightDragContextMenuGuard } from "../../../../../utils/rightDragContextMenuGuard";
+import { resolveClipContentKind } from "../../../../../utils/clipContentKind";
 
 import { getTimelineWheelAction, type ScrollbarZone } from "../../../wheelGesture";
 import { buildTimelineTicks, type TimelineTick } from "../../runtime/buildTimelineTicks";
@@ -112,6 +114,7 @@ import {
     WHEEL_ZOOM_OUT_FACTOR,
 } from "../../constants";
 import { hitTest, type ClipHitRegion, type HitTestClip } from "../interaction/hitTest";
+import { resolveMidiPreviewIdentity } from "../../../../../features/midiEditor/previewIdentity";
 import type { SeekGesturePhase } from "../interaction/seekGesture";
 import {
     resolveDragDelta,
@@ -121,6 +124,17 @@ import {
     type TrimEdge,
 } from "../interaction/dragGeometry";
 import { clipIntersectsBox, resolveBoxBounds, type BoxBounds } from "../interaction/boxSelection";
+import {
+    rowBandIntersects,
+    timeBandIntersects,
+} from "../../../../../features/selection/marqueeHit";
+import {
+    MARQUEE_MODE_ORDER,
+    marqueeModeGlyph,
+    type MarqueeMode,
+} from "../../../../../features/selection/marqueeMode";
+import { installConstraintCycler } from "../../../../../features/selection/constraintCycler";
+import { beginMiddlePan } from "../../../shared/middlePan";
 // （拖拽起手的选区收敛判定在面板侧，见 `interaction/primeSelection`：它需要
 // "选区来源"这一 Redux 事实，宿主不持有。）
 // 逐帧手势分派表：穷尽性由 `moveDispatch.test.ts` 守住（漏分支曾是
@@ -269,6 +283,8 @@ export interface TimelineKernelData {
          * 不与任何既有手势冲突。
          */
         readonly clipRangeToParamSelection: Keybinding | null;
+        /** 框选模式循环（`selection.cycleMarqueeMode`）。 */
+        readonly cycleMarqueeMode: Keybinding | null;
         /**
          * 拉伸（`modifier.clipStretch`，默认 Alt）。
          *
@@ -288,10 +304,20 @@ export interface TimelineKernelData {
     readonly playheadZoomEnabled: boolean;
     /** 初始水平缩放（CSS px/秒）：仅用于首次创建滚动内核。 */
     readonly initialPxPerSec: number;
-    /** 单选焦点 clip（选中样式与旧实现同源，由样式模块消费）。 */
-    readonly selectedClipId: string | null;
-    /** 多选集合（与 `selectedClipId` 一起决定描边 / 高亮）。 */
+    /**
+     * **被选中的全部 Clip**（唯一真值，来自 `session.clipSelection.ids`）。
+     *
+     * 【为什么不再用 "selectedClipId || multiSelectedClipIds"】那是两个真值加一个
+     * "或"：Ctrl 框选把 multi 清空之后，最后点击的那条 clip 仍然靠 `selectedClipId`
+     * 留着描边 —— 用户看到的是"框选全取消了，还剩一个"。
+     */
+    readonly selectedClipIds: readonly string[];
+    /** 焦点 / 主目标（只决定焦点环与参数编辑器目标，不决定描边）。 */
+    readonly primaryClipId: string | null;
+    /** @deprecated 投影：= `selectedClipIds`。仅为尚未迁移的消费者保留。 */
     readonly multiSelectedClipIds: readonly string[];
+    /** @deprecated 投影：= `primaryClipId`。 */
+    readonly selectedClipId: string | null;
     /**
      * 静音检测预览区段（`session.silencePreviewSegments`）。
      *
@@ -655,6 +681,16 @@ export interface TimelineKernelInteractions {
      *   capture 或坐标换算）。
      * @returns true = 面板已接管本次按下。
      */
+    /** 双击 clip 主体：面板可接管（例如 MIDI Clip 打开音符编辑器）。 */
+    readonly onClipDoubleClick?: (args: { readonly clipId: string }) => boolean;
+    /**
+     * MIDI 身份 chip 被左键激活：打开 MIDI 编辑器。
+     *
+     * 【为什么单列一条】chip 是「这条片段是什么」的控件化表达，与"双击主体"
+     * 是两条独立入口：前者永远打开编辑器（不读 `doubleClickMidiClipOpensEditor`
+     * 设置），后者是可选的手势。
+     */
+    readonly onMidiChipActivate?: (clipId: string) => void;
     readonly onClipPointerDownIntercept?: (args: {
         readonly clipId: string;
         readonly clientX: number;
@@ -1349,6 +1385,49 @@ export interface TimelineKernelHost {
         readonly sec?: number;
     };
     /**
+     * 调试用：读某个 clip 的**细节层模型**（lane 几何 / 循环标记 / 音符块）。
+     *
+     * 【为什么需要】混合 Take 的 lane 对齐、共享音高轴、逐 lane 循环三角都是
+     * canvas 里的几何，DOM 上没有任何可读事实。验收要量"三条 lane 是否等高、
+     * 同一音高是否同一 y"，只能读模型侧已经算好的那一份 —— 而不是在测试里
+     * 重新实现一遍投影（那会变成第二个真值）。
+     *
+     * @param clipId 目标 clip。
+     * @returns 细节模型；clip 不在当前可见窗口时返回 null。
+     */
+    debugClipDetails(clipId: string): {
+        readonly id: string;
+        readonly leftPx: number;
+        readonly topPx: number;
+        readonly widthPx: number;
+        readonly heightPx: number;
+        readonly bodyTopPx: number;
+        readonly bodyHeightPx: number;
+        readonly midiLoopMarkerOffsetsPx: readonly number[] | null;
+        readonly takeLaneSeparatorOffsetsPx: readonly number[] | null;
+        readonly midiTakePreviewLanes: ReadonlyArray<{
+            readonly takeId: string;
+            readonly topPx: number;
+            readonly heightPx: number;
+            readonly inactive: boolean;
+            readonly loopMarkersPx: readonly number[] | null;
+            readonly noteMode: string | null;
+            readonly noteBlocks: ReadonlyArray<{
+                readonly leftPx: number;
+                readonly topPx: number;
+                readonly widthPx: number;
+                readonly heightPx: number;
+            }>;
+            readonly pitchCurvePx: ReadonlyArray<{ readonly x: number; readonly y: number }>;
+        }> | null;
+        readonly midiNotePreviewBlocks: ReadonlyArray<{
+            readonly leftPx: number;
+            readonly topPx: number;
+            readonly widthPx: number;
+            readonly heightPx: number;
+        }>;
+    } | null;
+    /**
      * 注册独立画布图层：内核在每次视口提交（滚动 / 缩放 / 重建）后按 order 调用其 paint。
      *
      * 特殊说明：只在**视口变化或几何重建**时调用，播放头移动这类纯 DOM 更新不触发
@@ -1595,13 +1674,14 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
     // 用 DOM 而不是 canvas 绘制：虚线框是瞬态 chrome，DOM 的 border-dashed 与主题
     // 变量天然一致；它只在拖拽期间可见，且位置每帧只写 4 个属性。
     const boxSelectEl = document.createElement("div");
-    boxSelectEl.style.position = "absolute";
-    boxSelectEl.style.pointerEvents = "none";
+    boxSelectEl.className = "hs-marquee-box";
     boxSelectEl.style.display = "none";
-    boxSelectEl.style.zIndex = "15";
-    boxSelectEl.style.border = "1px dashed var(--qt-highlight, #3b82f6)";
-    boxSelectEl.style.backgroundColor = "rgba(59, 130, 246, 0.12)";
+    boxSelectEl.dataset.mode = "normal";
+    const boxSelectBadge = document.createElement("div");
+    boxSelectBadge.className = "hs-marquee-box__badge";
+    boxSelectEl.appendChild(boxSelectBadge);
     container.appendChild(boxSelectEl);
+    let marqueeModeDispose: (() => void) | null = null;
 
     // ── 淡变浮标：把内核容器本身注册为 AppTooltip 的载体 ──────────────
     //
@@ -2381,7 +2461,11 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 playbackRate: clip.playbackRate,
                 name: clip.name,
                 groupId: clip.groupId,
-                isMidiClip: clip.midiNoteCount != null,
+                isMidiClip: resolveClipContentKind(clip) !== "audio",
+                contentKind: resolveClipContentKind(clip),
+                // 身份与监听：MIDI chip 的可见性与"有没有小圆点"都读它们。
+                previewIdentityKind: resolveMidiPreviewIdentity(clip).kind,
+                midiPreviewEnabled: clip.midiPreviewEnabled === true,
                 fadeInSec: clip.fadeInSec,
                 autoFadeInSec: clip.autoFadeInSec,
                 fadeInShape: clip.fadeInShape,
@@ -2589,6 +2673,15 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
      * `kernel-draw` 图层，便于与既有实现同面板对比；探针未启用时只有一次属性查找。
      */
     function draw(): void {
+        /*
+         * 阶段标签 timeline.render：与参数编辑器侧同一条理由 —— 整帧提交（GL 块面 +
+         * Canvas2D 细节层 + 刻度）此前没有阶段名，于是卡在这里时转储只能报出它前面那个
+         * **已经结束**的阶段（2026-12-05 07:03 的 114 秒记录正是这个形状）。
+         */
+        withStage("timeline.render", drawInner);
+    }
+
+    function drawInner(): void {
         const profiler = readFrameProfiler();
         const startMs = profiler === undefined ? 0 : performance.now();
         // 【顺序承重】先把 React 镜像的行高同步进内核，**再**取本帧快照。
@@ -3084,11 +3177,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
     // ── 输入：中键平移 ───────────────────────────────────────────────
     // 与旧实现一致：仅鼠标中键（pointerType === "mouse"）、按下期间抓取指针，
     // 位移按 1:1 反向映射到滚动位置（抓取内容而不是"推视口"的手感）。
-    let panPointerId: number | null = null;
-    let panStartX = 0;
-    let panStartY = 0;
-    let panStartScrollLeft = 0;
-    let panStartScrollTop = 0;
+    let middlePanDispose: (() => void) | null = null;
 
     // ── 输入：左键手势（选中 / seek）─────────────────────────────────
     /**
@@ -3180,7 +3269,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                * 派发，于是"按一下静音键再拖走"也会切换静音，且双击静音会落到参数
                * 编辑器选区。这里改成延后到松开、并复用同一套阈值/收尾。
                */
-              headerControl: "mute" | "chain" | "formant" | null;
+              headerControl: "mute" | "chain" | "formant" | "identity" | null;
           }
         | {
               kind: "clip-fade";
@@ -3254,6 +3343,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
               active: boolean;
               /** 最近一次命中的 clip 集合（去重：同集合不重复回调）。 */
               lastClipIds: readonly string[];
+              /** 临时框选模式：每次手势从 normal 开始，结束即丢弃。 */
+              mode: MarqueeMode;
               /**
                * 按下时是否按住了 `modifier.clipRangeToParamSelection`（默认 Alt）。
                *
@@ -3435,7 +3526,10 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
      */
     function tickDragAutoScroll(): void {
         dragAutoScrollFrame = null;
-        const axes = dragAutoScrollAxesForGesture(gesture.kind);
+        const axes = dragAutoScrollAxesForGesture(
+            gesture.kind,
+            gesture.kind === "box-select" ? gesture.mode : undefined,
+        );
         if (!axes.x && !axes.y) {
             stopDragAutoScroll();
             return;
@@ -3482,7 +3576,10 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         // `replayGesturePreviewAtLastPointer`），因此**每个**手势都需要它，
         // 而不只是需要自动滚屏的那些。
         dragAutoScrollEvent = event;
-        const axes = dragAutoScrollAxesForGesture(gesture.kind);
+        const axes = dragAutoScrollAxesForGesture(
+            gesture.kind,
+            gesture.kind === "box-select" ? gesture.mode : undefined,
+        );
         if (!axes.x && !axes.y) return;
         if (dragAutoScrollFrame !== null) return;
         dragAutoScrollLastTs = 0;
@@ -3767,6 +3864,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 additive: isPrimaryModifierDown(event),
                 active: false,
                 lastClipIds: [],
+                mode: "normal",
                 toParamSelection,
             };
             return;
@@ -3785,16 +3883,43 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
      * @param view 当前视口。
      * @returns 命中的 clip id 列表。
      */
-    function collectClipsInBox(box: BoxBounds, view: TimelineViewportState): string[] {
+    function collectClipsInMarquee(
+        box: BoxBounds,
+        view: TimelineViewportState,
+        mode: MarqueeMode,
+    ): string[] {
         ensureHitIndex();
         const trackIndexById = new Map<string, number>();
         for (let index = 0; index < hitTracks.length; index += 1) {
             trackIndexById.set(hitTracks[index].id, index);
         }
+        const pxPerSec = Math.max(1e-9, view.pxPerSec);
+        const bandStartSec = box.left / pxPerSec;
+        const bandEndSec = box.right / pxPerSec;
         const result: string[] = [];
         for (const clip of data().clips) {
             const trackIndex = trackIndexById.get(clip.trackId);
             if (trackIndex === undefined) continue;
+            const rowTop = trackIndex * view.rowHeight;
+            if (mode === "horizontal") {
+                if (
+                    timeBandIntersects(
+                        clip.startSec,
+                        clip.startSec + Math.max(0, clip.lengthSec),
+                        bandStartSec,
+                        bandEndSec,
+                    )
+                ) {
+                    result.push(clip.id);
+                }
+                continue;
+            }
+            if (mode === "vertical") {
+                if (rowBandIntersects(rowTop, view.rowHeight, box.top, box.bottom)) {
+                    result.push(clip.id);
+                }
+                continue;
+            }
             if (
                 clipIntersectsBox({
                     box,
@@ -3820,13 +3945,14 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
      * @param event 指针事件。
      * @returns 无返回值。
      */
-    function applyBoxSelect(event: PointerEvent): void {
+    function applyBoxSelect(event: MouseEvent): void {
         if (gesture.kind !== "box-select") return;
         const dx = event.clientX - gesture.startClientX;
         const dy = event.clientY - gesture.startClientY;
         if (!gesture.active) {
             if (dx * dx + dy * dy < BOX_SELECT_THRESHOLD_PX * BOX_SELECT_THRESHOLD_PX) return;
             gesture.active = true;
+            gesture.mode = "normal";
             // 拖拽已成立：抑制随后的 contextmenu（否则松手会弹右键菜单）。
             // 参数选区模式同样抑制——松手语义是"写入参数选区"，不是弹菜单。
             suppressNextContextMenu = true;
@@ -3834,6 +3960,23 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             // 只挂在轨道区容器上，若松手发生在兄弟表面（标尺 / 轨道头），
             // 容器收不到那次 contextmenu，那时由全局守卫兜底。
             armRightDragContextMenuGuard();
+            marqueeModeDispose = installConstraintCycler<MarqueeMode>({
+                modes: MARQUEE_MODE_ORDER,
+                cycleKeybinding: data().keybindings.cycleMarqueeMode,
+                fineAdjust: null,
+                getMode: () => (gesture.kind === "box-select" ? gesture.mode : "normal"),
+                setMode: (mode) => {
+                    if (gesture.kind === "box-select") gesture.mode = mode;
+                },
+                onChanged: (pointer) => {
+                    if (gesture.kind !== "box-select") return;
+                    // 始终按**当前**指针位置重算：快捷键切换时没有新的指针事件，
+                    // 用最近一次记录的指针；左键切换时则是触发切换的那一次事件。
+                    // 用安装时捕获的 `event` 会把框留在越过阈值那一刻的位置。
+                    const latest = pointer ?? dragAutoScrollEvent ?? event;
+                    applyBoxSelect(latest);
+                },
+            });
         }
         const rect = container.getBoundingClientRect();
         const view = scroll.get();
@@ -3843,13 +3986,16 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             view.scrollLeft + (event.clientX - rect.left),
             view.scrollTop + (event.clientY - rect.top),
         );
+        const mode = gesture.mode;
         boxSelectEl.style.display = "block";
-        boxSelectEl.style.left = `${box.left - view.scrollLeft}px`;
-        boxSelectEl.style.top = `${box.top - view.scrollTop}px`;
-        boxSelectEl.style.width = `${Math.max(0, box.right - box.left)}px`;
-        boxSelectEl.style.height = `${Math.max(0, box.bottom - box.top)}px`;
+        boxSelectEl.dataset.mode = mode;
+        boxSelectBadge.textContent = marqueeModeGlyph(mode);
+        boxSelectEl.style.left = `${mode === "vertical" ? 0 : box.left - view.scrollLeft}px`;
+        boxSelectEl.style.top = `${mode === "horizontal" ? 0 : box.top - view.scrollTop}px`;
+        boxSelectEl.style.width = `${mode === "vertical" ? container.clientWidth : Math.max(0, box.right - box.left)}px`;
+        boxSelectEl.style.height = `${mode === "horizontal" ? container.clientHeight : Math.max(0, box.bottom - box.top)}px`;
 
-        const ids = collectClipsInBox(box, view);
+        const ids = collectClipsInMarquee(box, view, mode);
         if (ids.length === gesture.lastClipIds.length) {
             let same = true;
             for (let index = 0; index < ids.length; index += 1) {
@@ -3899,11 +4045,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
     ): void {
         if (selectionMods === null) return;
         const d = data();
-        const inMultiSelection =
-            d.multiSelectedClipIds.length > 0 && d.multiSelectedClipIds.includes(clipId);
-        // 与旧实现同一口径：多选非空时以"是否在多选集合内"为准，否则看单选。
-        const isSelected =
-            d.multiSelectedClipIds.length > 0 ? inMultiSelection : d.selectedClipId === clipId;
+        const isSelected = d.selectedClipIds.includes(clipId);
         if (isSelected) return;
         const ungated = fromOverlapRegion || region === "snap-offset-handle";
         if (!ungated && !selectionMods.shouldPrimeSelection) return;
@@ -4022,13 +4164,17 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         return buildTimelineClipVisualStyle({
             widthPx: clipWidthPx,
             trackColor: track?.color,
-            selected: d.selectedClipId === clip.id || d.multiSelectedClipIds.includes(clip.id),
+            // 描边只问"是否在选中集合里"。焦点环由 header 的 primary 判定另画，
+            // 因此"焦点仍在 C、但 C 未被选中"不会在视觉上装成选中。
+            selected: d.selectedClipIds.includes(clip.id),
             muted: clip.muted === true,
             gain: clip.gain ?? 0,
             playbackRate: clip.playbackRate ?? 1,
             name: clip.name ?? "",
             fontFamily: resolveFontFamily(),
-            isPitchAdjustment: clip.isMidiClip === true,
+            contentKind: clip.contentKind,
+            identityKind: clip.previewIdentityKind ?? null,
+            midiPreviewEnabled: clip.midiPreviewEnabled === true,
             groupId: clip.groupId,
             isGroupActive: clip.groupId != null && d.activeGroupIds.includes(clip.groupId),
             isGroupDisabled: clip.groupId != null && d.disabledGroupIds.includes(clip.groupId),
@@ -4250,6 +4396,9 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 } else if (control === "gain-knob") {
                     // 双击旋钮 = 恢复 0 dB（手册：「双击恢复为 0 dB」）。
                     interactions?.onGainReset?.(hit.clip.id);
+                } else if (control === "identity") {
+                    // 双击 chip 与单击同义（幂等）。
+                    interactions?.onMidiChipActivate?.(hit.clip.id);
                 } else if (control === "gain-label" || control === "rate-label") {
                     // 双击徽标 = 原地输入数值（手册：「双击徽标即可在原位置输入数值」）。
                     interactions?.onBadgeEditStart?.(
@@ -4259,8 +4408,9 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                         anchor.y,
                     );
                 } else {
-                    // clip 主体双击：不拦截，交给下方的选中 / 拖拽逻辑。
-                    handled = false;
+                    // clip 主体双击：先问面板（MIDI Clip 打开音符编辑器），
+                    // 没有任何接管者时仍退回普通点击。
+                    handled = interactions?.onClipDoubleClick?.({ clipId: hit.clip.id }) === true;
                 }
                 if (handled) return;
             }
@@ -4296,7 +4446,12 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 }
                 // 增益 / 速率徽标：单击不进入编辑（手册：「双击徽标即可在原位置输入
                 // 数值」），因此这里只放行——继续往下走选中 / 拖拽，双击在双击分支处理。
-                if (control === "mute" || control === "chain" || control === "formant") {
+                if (
+                    control === "mute" ||
+                    control === "chain" ||
+                    control === "formant" ||
+                    control === "identity"
+                ) {
                     // 消费型控件：按下**吃掉**事件（不选中、不拖拽），动作延后到松开
                     // 且指针仍在同一控件上时触发——旧实现是 `<button onClick>` 加法
                     // `onPointerDown` 里的 `stopPropagation`。见手势类型里
@@ -4399,6 +4554,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                 hit.fromOverlapRegion === true,
             );
         } else {
+            // 空白按下 = seek。双击空白**不再**创建 MIDI 片段：本项目的工作流
+            // 重心是人声编辑，新建片段走显式入口（工具栏 / 菜单 / 对话框）。
             gesture = { kind: "seek" };
             // 空白按下：连同**指针所在轨道**一起交给面板——「清空选中 + 按设置
             // 切换当前轨道」是旧实现 pointerdown 捕获分支的语义，不能在面板侧
@@ -4426,7 +4583,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
      * @returns 无返回值。
      */
     function updateHoverCursor(event: PointerEvent): void {
-        if (gesture.kind !== "none" || panPointerId !== null) {
+        if (gesture.kind !== "none" || middlePanDispose !== null) {
             // 手势期间的移动不进悬停链；顺手清空指针签名，让手势结束后的第一次
             // 移动必然重算（手势已改变场景，旧签名对应的悬停结果是过期的）。
             // 内容签名同理失效：手势期间发布的浮标是**拖动变体**（增益 / 吸附偏移 /
@@ -5260,6 +5417,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             });
         }
         if (gesture.kind === "box-select") {
+            marqueeModeDispose?.();
+            marqueeModeDispose = null;
             const boxActive = gesture.active;
             if (gesture.toParamSelection) {
                 // ── `modifier.clipRangeToParamSelection`（默认 Alt）模式 ──
@@ -5368,6 +5527,9 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                         interactions?.onToggleClipMute?.(pressedClipId, muted !== true);
                     } else if (pressedControl === "formant") {
                         interactions?.onOpenClipFormant?.(pressedClipId, anchor.x, anchor.y);
+                    } else if (pressedControl === "identity") {
+                        // chip 左键 = 打开 MIDI 编辑器（报告 4）。
+                        interactions?.onMidiChipActivate?.(pressedClipId);
                     } else {
                         const groupId = data().clips.find(
                             (item) => item.id === pressedClipId,
@@ -5463,41 +5625,29 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         onGesturePointerUp(event, true);
     }
 
-    /** 中键平移的按下处理（抓取式：记录起点与当时的滚动位置）。 */
+    /** 中键平移：交给共享原语；这里只提供轨道区的轴与滚动写入。 */
     function startMiddlePan(event: PointerEvent): void {
-        event.preventDefault();
-        const view = scroll.get();
-        panPointerId = event.pointerId;
-        panStartX = event.clientX;
-        panStartY = event.clientY;
-        panStartScrollLeft = view.scrollLeft;
-        panStartScrollTop = view.scrollTop;
-        document.body.style.cursor = "grabbing";
-        document.body.style.userSelect = "none";
-        try {
-            container.setPointerCapture(event.pointerId);
-        } catch {
-            // 指针捕获失败不影响手势（window 上的 move 监听仍会收到事件）。
-        }
-    }
-
-    function onPanPointerMove(event: PointerEvent): void {
-        if (panPointerId === null || event.pointerId !== panPointerId) return;
-        scroll.setScrollLeft(panStartScrollLeft - (event.clientX - panStartX));
-        scroll.setScrollTop(panStartScrollTop - (event.clientY - panStartY));
-    }
-
-    function endPan(event?: PointerEvent): void {
-        if (panPointerId === null) return;
-        if (event !== undefined && event.pointerId !== panPointerId) return;
-        try {
-            container.releasePointerCapture(panPointerId);
-        } catch {
-            // 已释放 / 未捕获：忽略。
-        }
-        panPointerId = null;
-        document.body.style.cursor = "";
-        document.body.style.userSelect = "";
+        middlePanDispose?.();
+        middlePanDispose = beginMiddlePan({
+            event,
+            root: container,
+            regions: [
+                {
+                    axis: "none",
+                    matches: (target) => target.closest("[data-hs-scrollbar]") != null,
+                    onPan: () => undefined,
+                },
+                {
+                    axis: "xy",
+                    matches: () => true,
+                    onPan: ({ dx, dy }) => {
+                        const view = scroll.get();
+                        scroll.setScrollLeft(view.scrollLeft - dx);
+                        scroll.setScrollTop(view.scrollTop - dy);
+                    },
+                },
+            ],
+        });
     }
 
     /** 中键的 auxclick（抬起）与浏览器"自动滚动"：内核自绘滚动，必须全部吞掉。 */
@@ -5552,7 +5702,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         // 多选集合里已有多个 clip 时保留整套选择，否则把右键的那个设为选中。
         // 不这么做的话菜单里"删除 / 编组 / 复制"的作用对象会与用户的右键目标不一致
         // ——右键的直觉就是"我要操作这个东西"。
-        if (hit.kind === "clip" && data().multiSelectedClipIds.length <= 1) {
+        if (hit.kind === "clip" && data().selectedClipIds.length <= 1) {
             interactions?.onSelectClip?.(hit.clip.id, false, false, clientX);
         }
         // 淡变包络 / 交叉点抓手右键 → **淡变专属菜单**（曲率、形状、长度、重置…），
@@ -5707,7 +5857,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
 
     /** 指针离开轨道区：清掉自定义光标与所有悬停态。 */
     function onPointerLeave(): void {
-        if (gesture.kind === "none" && panPointerId === null) container.style.cursor = "";
+        if (gesture.kind === "none") container.style.cursor = "";
         // 指针离开轨道区：淡变浮标必须收起，否则它会因为没有后续 move 事件而
         // 永久停在画面上。
         if (lastFadeHoverKey !== "") {
@@ -5734,10 +5884,9 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
     container.addEventListener("contextmenu", onContextMenu);
     container.addEventListener("pointermove", updateHoverCursor);
     container.addEventListener("pointerleave", onPointerLeave);
-    window.addEventListener("pointermove", onPanPointerMove);
+    // 中键平移的监听由 `beginMiddlePan` 自己安装/卸载。
     window.addEventListener("pointermove", onGesturePointerMove);
-    window.addEventListener("pointerup", endPan);
-    window.addEventListener("pointercancel", endPan);
+    window.addEventListener("blur", () => middlePanDispose?.());
     window.addEventListener("pointerup", onGesturePointerUp);
     window.addEventListener("pointercancel", onGesturePointerCancel);
     // 窗口失焦 / 页面隐藏也要中止手势（旧实现 `registerDragAbort` 的等价物）：
@@ -5993,6 +6142,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             return true;
         }
         if (gesture.kind === "box-select") {
+            marqueeModeDispose?.();
+            marqueeModeDispose = null;
             // 框选取消：恢复拖动前的选择，且**不补发**被抑制的右键菜单——Esc /
             // 失焦的语义是「放弃这次交互」，再弹菜单与之相悖。待发菜单一并丢弃，
             // 并抑制紧随的 contextmenu（部分平台在松开右键时才触发），避免它在下
@@ -6040,10 +6191,11 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         // 重新聚焦后无按键的悬停移动会继续滚动画布。
         endThumbDrag();
         // 中键平移也必须收尾：window 失焦后 pointerup 不会派发到本窗口，
-        // 悬挂的 panPointerId 会在重新聚焦后让"悬停移动"继续平移（没有按键
+        // 悬挂的中键平移会在重新聚焦后继续吃 move（没有按键
         // 却在滚动），grabbing 光标 / 禁选中也会一直挂着 —— 与其他手势统一
-        // 走失焦收尾（endPan 自身有空值守卫，无平移时是空操作）。
-        endPan();
+        // 走失焦收尾（dispose 自身幂等，无平移时是空操作）。
+        middlePanDispose?.();
+        middlePanDispose = null;
         finalizeActiveGesture(
             {
                 clientX: 0,
@@ -6327,7 +6479,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                     playbackRate: clip.playbackRate,
                     name: clip.name,
                     groupId: clip.groupId,
-                    isMidiClip: clip.midiNoteCount != null,
+                    isMidiClip: resolveClipContentKind(clip) !== "audio",
+                    contentKind: resolveClipContentKind(clip),
                 },
                 clipWidthPx,
             );
@@ -6344,7 +6497,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
                     playbackRate: clip.playbackRate,
                     name: clip.name,
                     groupId: clip.groupId,
-                    isMidiClip: clip.midiNoteCount != null,
+                    isMidiClip: resolveClipContentKind(clip) !== "audio",
+                    contentKind: resolveClipContentKind(clip),
                 };
                 const headerLayout = resolveClipHeaderLayout({
                     clipWidthPx,
@@ -6437,6 +6591,55 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             );
         },
 
+        debugClipDetails(clipId: string) {
+            const clip = detailDrawClips.find((entry) => entry.id === clipId);
+            if (!clip) return null;
+            const headerHeight = Math.max(1, Math.min(clip.heightPx, clip.headerHeightPx));
+            const noteBlocks = (preview: unknown) => {
+                const value = preview as
+                    | {
+                          mode?: string;
+                          blocks?: readonly {
+                              leftPx: number;
+                              topPx: number;
+                              widthPx: number;
+                              heightPx: number;
+                          }[];
+                      }
+                    | undefined;
+                if (value?.mode !== "blocks" || value.blocks == null) return [];
+                return value.blocks.slice(0, 256).map((block) => ({
+                    leftPx: block.leftPx,
+                    topPx: block.topPx,
+                    widthPx: block.widthPx,
+                    heightPx: block.heightPx,
+                }));
+            };
+            return {
+                id: clip.id,
+                leftPx: clip.leftPx,
+                topPx: clip.topPx,
+                widthPx: clip.widthPx,
+                heightPx: clip.heightPx,
+                bodyTopPx: clip.topPx + headerHeight,
+                bodyHeightPx: Math.max(1, clip.heightPx - headerHeight),
+                midiLoopMarkerOffsetsPx: clip.midiLoopMarkerOffsetsPx ?? null,
+                takeLaneSeparatorOffsetsPx: clip.takeLaneSeparatorOffsetsPx ?? null,
+                midiTakePreviewLanes:
+                    clip.midiTakePreviewLanes?.map((lane) => ({
+                        takeId: lane.takeId,
+                        topPx: lane.topPx,
+                        heightPx: lane.heightPx,
+                        inactive: lane.inactive,
+                        loopMarkersPx: lane.loopMarkersPx ?? null,
+                        noteMode: lane.notePreview?.mode ?? null,
+                        noteBlocks: noteBlocks(lane.notePreview),
+                        pitchCurvePx: (lane.pitchCurvePx ?? []).slice(0, 256),
+                    })) ?? null,
+                midiNotePreviewBlocks: noteBlocks(clip.midiNotePreviewPx),
+            };
+        },
+
         debugHitAt(clientX: number, clientY: number) {
             const hit = hitAt(clientX, clientY);
             if (hit.kind !== "clip") {
@@ -6478,6 +6681,8 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             container.removeEventListener("contextmenu", onContextMenu);
             container.removeEventListener("pointermove", updateHoverCursor);
             container.removeEventListener("pointerleave", onPointerLeave);
+            marqueeModeDispose?.();
+            marqueeModeDispose = null;
             boxSelectEl.remove();
             window.removeEventListener("pointermove", onGesturePointerMove);
             window.removeEventListener("pointerup", onGesturePointerUp);
@@ -6491,13 +6696,10 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
             window.removeEventListener("pointermove", onPointerMove);
             window.removeEventListener("pointerup", onPointerUp);
             window.removeEventListener("pointercancel", onPointerUp);
-            window.removeEventListener("pointermove", onPanPointerMove);
-            window.removeEventListener("pointerup", endPan);
-            window.removeEventListener("pointercancel", endPan);
+            middlePanDispose?.();
+            middlePanDispose = null;
             window.removeEventListener("resize", onWindowResize);
             unsubscribeDpr();
-            // 平移中途卸载：光标 / 选择态是写在 body 上的全局状态，必须复原。
-            endPan();
             detailCanvas.remove();
             // 这两个属性写在**调用方**的容器上（见创建时的 tooltip 锚点说明），
             // 不属于内核自建的 DOM。重挂载（StrictMode / HMR / 面板重建）会复用

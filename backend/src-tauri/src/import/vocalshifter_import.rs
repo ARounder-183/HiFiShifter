@@ -524,6 +524,7 @@ fn create_midi_clip_from_file(
 
     Ok(Clip {
         content_id: None,
+        content_identity: None,
         loop_period_sec: None,
         takes: vec![],
         active_take_id: None,
@@ -577,6 +578,8 @@ fn create_midi_clip_from_file(
         formant_morph: None,
         midi_note_data: Some(notes),
         midi_fill_gaps: false,
+
+        midi_take: None,
     })
 }
 
@@ -936,6 +939,7 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
 
                 hs_clips.push(Clip {
                     content_id: None,
+                    content_identity: None,
                     loop_period_sec: None,
                     takes: vec![],
                     active_take_id: None,
@@ -988,6 +992,8 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
                     formant_morph: None,
                     midi_note_data: None,
                     midi_fill_gaps: false,
+
+                    midi_take: None,
                 });
                 segment_clip_indices.push(clip_index);
                 segment_actual_pre_tl.push(actual_pre_tl);
@@ -1062,6 +1068,7 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
 
             hs_clips.push(Clip {
                 content_id: None,
+                content_identity: None,
                 loop_period_sec: None,
                 takes: vec![],
                 active_take_id: None,
@@ -1114,6 +1121,8 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
+
+                midi_take: None,
             });
 
             // 写入 pitch 数据
@@ -1186,26 +1195,12 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
 
             params_by_root_track.insert(
                 track.id.clone(),
-                TrackParamsState {
-                    pitch_assembly_partial: false,
+                build_imported_track_params(
                     frame_period_ms,
-                    pitch_orig: pitch_edit.clone(),
                     pitch_edit,
-                    pitch_edit_user_modified: true,
-                    has_pitch_adjustment_active: false,
-                    tension_orig: Vec::new(),
-                    tension_edit: Vec::new(),
-                    pitch_orig_key: None,
-                    pitch_layout_key: None,
-                    pending_pitch_offset: None,
-                    dyn_orig: Vec::new(),
-                    dyn_orig_key: None,
-                    dyn_orig_source_key: None,
                     extra_curves,
                     extra_params,
-                    param_block_edits: Default::default(),
-                    param_block_view: None,
-                },
+                ),
             );
         }
     }
@@ -1233,6 +1228,7 @@ pub fn import_vsp(data: &[u8], vsp_file_dir: &Path) -> Result<VspImportResult, S
         next_track_order: track_order,
     };
     timeline.normalize_clip_takes();
+    log_imported_pitch_params(&timeline);
 
     Ok(VspImportResult {
         timeline,
@@ -1406,6 +1402,65 @@ fn write_extra_curves_for_segment(
         acc.pan_sum += point.pan * weight;
         acc.breathiness_sum += point.bre as f64 * weight;
         acc.weight += weight;
+    }
+}
+
+/// 导入结束时打一条逐轨读数：`pitch_edit` 的非零帧数、user_modified、长度。
+/// 下次再遇“导入后参数线消失”，不必靠 `needs_pitch_edit` 的翻转反推。
+fn log_imported_pitch_params(timeline: &TimelineState) {
+    let tracks = timeline.tracks.len();
+    let params = timeline.params_by_root_track.len();
+    for (track_id, entry) in &timeline.params_by_root_track {
+        let nonzero = entry
+            .pitch_edit
+            .iter()
+            .filter(|value| value.is_finite() && **value > 0.0)
+            .count();
+        log::info!(
+            "[import_vocalshifter] tracks={tracks} params={params} track={track_id} frames={} pitch_edit_nonzero={nonzero} user_modified={}",
+            entry.pitch_edit.len(),
+            entry.pitch_edit_user_modified
+        );
+    }
+}
+
+/// 用导入的 `pitch_edit` 目标与额外曲线组装一条根的 TrackParamsState。
+///
+/// 【导入不伪造 pitch_orig】`pitch_orig` 是分析基线（只有分析/组装写它）。
+/// VocalShifter 的目标线只写 `pitch_edit`；`pitch_orig_key=None` / `pitch_layout_key=None`
+/// 让 `build_pitch_job` 自然排期分析。旧实现把 pitch_edit clone 进 pitch_orig，再
+/// 撞上读路径的等值归一化，整条目标线被清零。
+fn build_imported_track_params(
+    frame_period_ms: f64,
+    pitch_edit: Vec<f32>,
+    extra_curves: std::collections::HashMap<String, Vec<f32>>,
+    extra_params: std::collections::HashMap<String, f64>,
+) -> TrackParamsState {
+    let pitch_edit_user_modified = pitch_edit
+        .iter()
+        .any(|value| value.is_finite() && *value > 0.0);
+    TrackParamsState {
+        pitch_assembly_partial: false,
+        frame_period_ms,
+        pitch_orig: Vec::new(),
+        pitch_edit,
+        pitch_edit_user_modified,
+        has_pitch_adjustment_active: false,
+        tension_orig: Vec::new(),
+        tension_edit: Vec::new(),
+        pitch_orig_key: None,
+        pitch_layout_key: None,
+        pending_pitch_offset: None,
+        dyn_orig: Vec::new(),
+        dyn_orig_key: None,
+        dyn_orig_source_key: None,
+        extra_curves,
+        extra_params,
+        extra_params_removed: Default::default(),
+        pitch_projection_fingerprint: None,
+        pitch_orig_pending_since_ms: None,
+        param_block_edits: Default::default(),
+        param_block_view: None,
     }
 }
 
@@ -1727,6 +1782,7 @@ pub fn import_vsp_clipboard(
 
                 hs_clips.push(Clip {
                     content_id: None,
+                    content_identity: None,
                     loop_period_sec: None,
                     takes: vec![],
                     active_take_id: None,
@@ -1779,6 +1835,8 @@ pub fn import_vsp_clipboard(
                     formant_morph: None,
                     midi_note_data: None,
                     midi_fill_gaps: false,
+
+                    midi_take: None,
                 });
                 segment_clip_indices.push(clip_index);
                 segment_actual_pre_tl.push(actual_pre_tl);
@@ -1852,6 +1910,7 @@ pub fn import_vsp_clipboard(
 
             hs_clips.push(Clip {
                 content_id: None,
+                content_identity: None,
                 loop_period_sec: None,
                 takes: vec![],
                 active_take_id: None,
@@ -1904,6 +1963,8 @@ pub fn import_vsp_clipboard(
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
+
+                midi_take: None,
             });
 
             write_pitch_data_for_segment(
@@ -1973,26 +2034,12 @@ pub fn import_vsp_clipboard(
 
             params_by_root_track.insert(
                 track_id.clone(),
-                TrackParamsState {
-                    pitch_assembly_partial: false,
+                build_imported_track_params(
                     frame_period_ms,
-                    pitch_orig: pitch_edit.clone(),
                     pitch_edit,
-                    pitch_edit_user_modified: true,
-                    has_pitch_adjustment_active: false,
-                    tension_orig: Vec::new(),
-                    tension_edit: Vec::new(),
-                    pitch_orig_key: None,
-                    pitch_layout_key: None,
-                    pending_pitch_offset: None,
-                    dyn_orig: Vec::new(),
-                    dyn_orig_key: None,
-                    dyn_orig_source_key: None,
                     extra_curves,
                     extra_params,
-                    param_block_edits: Default::default(),
-                    param_block_view: None,
-                },
+                ),
             );
         }
     }
@@ -2019,6 +2066,7 @@ pub fn import_vsp_clipboard(
         next_track_order: next_order,
     };
     timeline.normalize_clip_takes();
+    log_imported_pitch_params(&timeline);
 
     Ok(VspImportResult {
         timeline,
@@ -2336,6 +2384,7 @@ fn import_vsp_clipboard_selected_tracks(
 
                 hs_clips.push(Clip {
                     content_id: None,
+                    content_identity: None,
                     loop_period_sec: None,
                     takes: vec![],
                     active_take_id: None,
@@ -2388,6 +2437,8 @@ fn import_vsp_clipboard_selected_tracks(
                     formant_morph: None,
                     midi_note_data: None,
                     midi_fill_gaps: false,
+
+                    midi_take: None,
                 });
                 segment_clip_indices.push(clip_index);
                 segment_actual_pre_tl.push(actual_pre_tl);
@@ -2459,6 +2510,7 @@ fn import_vsp_clipboard_selected_tracks(
 
             hs_clips.push(Clip {
                 content_id: None,
+                content_identity: None,
                 loop_period_sec: None,
                 takes: vec![],
                 active_take_id: None,
@@ -2511,6 +2563,8 @@ fn import_vsp_clipboard_selected_tracks(
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
+
+                midi_take: None,
             });
 
             write_pitch_data_for_segment(
@@ -2576,26 +2630,12 @@ fn import_vsp_clipboard_selected_tracks(
 
             params_by_root_track.insert(
                 track.id.clone(),
-                TrackParamsState {
-                    pitch_assembly_partial: false,
+                build_imported_track_params(
                     frame_period_ms,
-                    pitch_orig: pitch_edit.clone(),
                     pitch_edit,
-                    pitch_edit_user_modified: true,
-                    has_pitch_adjustment_active: false,
-                    tension_orig: Vec::new(),
-                    tension_edit: Vec::new(),
-                    pitch_orig_key: None,
-                    pitch_layout_key: None,
-                    pending_pitch_offset: None,
-                    dyn_orig: Vec::new(),
-                    dyn_orig_key: None,
-                    dyn_orig_source_key: None,
                     extra_curves,
                     extra_params,
-                    param_block_edits: Default::default(),
-                    param_block_view: None,
-                },
+                ),
             );
         }
     }
@@ -2622,6 +2662,7 @@ fn import_vsp_clipboard_selected_tracks(
         next_track_order: track_order,
     };
     timeline.normalize_clip_takes();
+    log_imported_pitch_params(&timeline);
 
     Ok(VspImportResult {
         timeline,
@@ -2640,5 +2681,30 @@ fn resolve_audio_path(raw_path: &str, vsp_dir: &Path) -> String {
     }
     // 相对路径：基于 .vshp/.vsp 所在目录拼接
     let resolved = vsp_dir.join(p);
-    resolved.to_string_lossy().to_string()
+    crate::import_paths::normalize_import_path(&resolved)
+        .to_string_lossy()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_imported_track_params;
+
+    #[test]
+    fn imported_params_leave_pitch_orig_empty_and_mark_the_target() {
+        let params = build_imported_track_params(
+            5.0,
+            vec![60.0, 0.0, 62.0],
+            Default::default(),
+            Default::default(),
+        );
+        assert!(
+            params.pitch_orig.is_empty(),
+            "the analysis baseline must not be forged by import"
+        );
+        assert_eq!(params.pitch_edit, vec![60.0, 0.0, 62.0]);
+        assert!(params.pitch_edit_user_modified);
+        assert!(params.pitch_orig_key.is_none());
+        assert!(params.pitch_layout_key.is_none());
+    }
 }

@@ -1,4 +1,5 @@
 import { modifierView } from "../../../../features/keybindings/modifierState";
+import { frontendLog } from "../../../../services/frontendLog";
 import { startPointerGesture, type PointerGesture } from "./pointerGesture";
 import {
     cycleVibratoChoice,
@@ -44,7 +45,6 @@ type PointerDownLocals = {
 type VibratoPointerDeps = Pick<
     PointerDeps,
     | "applyDenseToLiveEdit"
-    | "applyPostStrokeSmoothing"
     | "applyVibratoChoice"
     | "applyVibratoReset"
     | "buildVibratoDense"
@@ -93,7 +93,6 @@ export function handleVibratoPointerDown(
 ): void {
     const {
         applyDenseToLiveEdit,
-        applyPostStrokeSmoothing,
         applyVibratoChoice,
         applyVibratoReset,
         buildVibratoDense,
@@ -365,12 +364,13 @@ export function handleVibratoPointerDown(
                     value: valueAtFrame,
                 }));
                 await commitStroke(densePoints, st.mode);
-                await applyPostStrokeSmoothing(densePoints, st.mode);
             } else {
                 await commitStroke(st.points, st.mode);
-                await applyPostStrokeSmoothing(st.points, st.mode);
             }
-        })();
+        })().catch((err: unknown) => {
+            // 与 freehand 同一理由：没有 catch 的 IIFE 会变成 unhandledrejection。
+            frontendLog("error", "[vibrato] commitStroke failed:", err);
+        });
         finishVibratoDrag();
         vibratoStateRef.current = null;
         setVibratoDragCaptureActive(false);

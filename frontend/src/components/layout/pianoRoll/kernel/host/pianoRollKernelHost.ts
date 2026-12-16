@@ -88,13 +88,15 @@ import {
 import { createSdfBoxProgram, type SdfBoxProgram } from "../../../renderKernel/gl/sdfBoxProgram";
 import { createRenderLoop } from "../../../renderKernel/renderLoop";
 import { createScrollKernel, type TimelineViewportState } from "../../../renderKernel/scrollKernel";
-import { isBlackKey, midiToLabel } from "../../utils";
+import { withStage } from "../../../../../services/mainThreadBeacon";
+import { isBlackKey } from "../../utils";
 import {
     AXIS_TICK_LABEL_DESCENT_PX,
     AXIS_TICK_LABEL_FONT_SIZE_PX,
     axisTickLabelAnchorBounds,
     type TextRequest,
 } from "../glyph/pianoRollGlyphs";
+import { buildKeyboardLabelRequests } from "../scene/keyboardLabels";
 import { buildAxisMarkInstances, resolveAxisKind } from "../scene/axisMarkInstances";
 import { buildKeyboardInstances } from "../scene/keyboardInstances";
 import type { GlyphQuad } from "../../../renderKernel/gl/glyphQuads";
@@ -1020,6 +1022,7 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
         if (spec == null || view === null) return "";
         return gridGeometrySignature({
             kind: spec.kind,
+            axisDirection: spec.axisDirection,
             view,
             absMin: spec.absMin,
             absMax: spec.absMax,
@@ -1167,6 +1170,7 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             paramName: spec.paramName,
             axisUnit: spec.axisUnit,
             axisDirection: spec.axisDirection,
+            fontFamily: spec.fontFamily,
             view,
             absMin: spec.absMin,
             absMax: spec.absMax,
@@ -1639,6 +1643,9 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
                     framePeriodMs: layer.framePeriodMs,
                     axis,
                     valueToY,
+                    // 只有虚线图层消费相位；实线图层跳过"曲线起点 → 首个可见点"
+                    // 的前缀扫描（最小缩放下可达数万点/层/帧）。
+                    needsDashPhase: layer.dash != null,
                 });
                 points = projected.points;
                 dashPhasePx = projected.dashPhasePx;
@@ -1783,30 +1790,27 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             const startMidi = Math.min(Math.max(Math.floor(min), spec.absMin), spec.absMax);
             const endMidi = Math.min(Math.max(Math.ceil(min + span), spec.absMin), spec.absMax);
 
-            for (let midi = startMidi; midi < endMidi; midi += 1) {
-                const y0 = spec.valueToY(midi, viewportHeightPx);
-                const y1 = spec.valueToY(midi + 1, viewportHeightPx);
-                const top = Math.min(y0, y1);
-                const keyH = Math.max(1, Math.max(y0, y1) - top);
-                // 与 render.ts:464 一致：键高不足 6px 时省略音名
-                if (keyH < 6) continue;
-                const black = isBlackKey(midi);
-                const pc = ((midi % 12) + 12) % 12;
-                requests.push({
-                    text: midiToLabel(midi),
-                    fontKey: black
-                        ? `8px ${family}`
-                        : pc === 0
-                          ? `bold 9px ${family}`
-                          : `9px ${family}`,
-                    // 黑键标签 x=3、白键 x=4（render.ts:488/497）
-                    x: black ? 3 : 4,
-                    y: top + keyH / 2,
-                    align: "left",
-                    baseline: "middle",
-                    rgba: black ? blackRgba : pc === 0 ? cRgba : whiteRgba,
-                });
-            }
+            /*
+             * 标签规则**只有一份**：`buildKeyboardLabelRequests`（MIDI 卷帘也用它）。
+             *
+             * 旧实现把"每个键写音名 / 黑键 8px / C 加粗 9px / 键高 < 6px 不画"这套
+             * 规则写在这里，MIDI 那边又写了一份"只标 C"—— 两个面板并排时两架钢琴
+             * 长得不一样。抽出去之后，改规则只改一处。
+             */
+            requests.push(
+                ...buildKeyboardLabelRequests({
+                    lowPitch: startMidi,
+                    highPitch: Math.max(startMidi, endMidi - 1),
+                    heightPx: viewportHeightPx,
+                    valueToY: (pitch: number) => spec.valueToY(pitch, viewportHeightPx),
+                    fontFamily: family,
+                    colors: {
+                        whiteKeyLabel: whiteRgba,
+                        blackKeyLabel: blackRgba,
+                        cLabel: cRgba,
+                    },
+                }),
+            );
             return requests;
         }
 
@@ -2283,6 +2287,19 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
      * 完全不显示，直到发生一次滚动才出现」。这个顺序是有数据依赖的，不能调换。
      */
     function draw(): void {
+        /*
+         * 【阶段标签：`pianoroll.render`】整帧提交（面板 Canvas2D + 曲线 GL）此前
+         * **完全没有埋点**。于是"主线程卡住了"只能被归因到它前面那个已经结束的
+         * 阶段（2026-12-05 07:03 的 114 秒记录就报在 `midi.preview.rebuild` 上，
+         * 而那次重建实测只有几毫秒）。
+         *
+         * 信标的顶层进入/退出都是无条件推送的，因此这一层标签的代价是每帧两条
+         * 极小消息；它换来的是"下一份转储会直接说出是不是绘制卡住"。
+         */
+        withStage("pianoroll.render", drawInner);
+    }
+
+    function drawInner(): void {
         if (disposed) return;
         const view = scroll.get();
 
@@ -2304,7 +2321,7 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
         // 【即使本帧只画叠加层也要跑】`onFrame` 负责刷新本帧的图层描述符与
         // DOM/Canvas2D 侧内容；叠加层要用到 `data().overlay`，跳过它会让播放头
         // 读到上一帧的描述符。它本身不做曲线几何重建（那是 `drawGlCurves` 的事）。
-        onFrame?.(currentAxis());
+        withStage("pianoroll.render.panel", () => onFrame?.(currentAxis()));
 
         // 【本帧只需叠加层？】`invalidatePlayhead()` 置位、`draw()` 读取后立即复位。
         // 播放头前进不改变曲线几何（几何是视口坐标，视口没动），因此这些图层可以
@@ -2328,7 +2345,7 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
                 lastGridSignature = signature;
                 rebuildGlGeometry(spec);
             }
-            drawGlScene();
+            withStage("pianoroll.render.gl", () => drawGlScene());
         }
 
         // 键盘 / 数值轴 GL 层：与网格共用同一份 spec，但几何与画布独立。
@@ -2382,7 +2399,7 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             ensureBlockViewport();
             // 正确层序：块是曲线下的实心底色，曲线最后覆盖上缘。
             drawGlParamBlocks();
-            drawGlCurves();
+            withStage("pianoroll.render.gl", () => drawGlCurves());
         }
 
         // 动态叠加层（选区块 + 播放头）：每帧重建 + 绘制，但它清的是**空画布**，
@@ -2392,8 +2409,10 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             drawGlOverlay();
         }
 
-        updateScrollbars(view);
-        syncDom(view);
+        withStage("pianoroll.render.dom", () => {
+            updateScrollbars(view);
+            syncDom(view);
+        });
 
         // 逐帧回报：把真值交给面板去广播共享视口。无条件调用（不做步长判定）——
         // 广播侧自己带变化判定（≥0.5px 才写），而漏报会让时间轴停在旧位置上。

@@ -28,6 +28,15 @@ pub struct MidiTrackInfo {
     pub min_note: u8,
     /// 最高音高 (MIDI note number)
     pub max_note: u8,
+    pub channel_mask: u16,
+    pub has_pitch_bend: bool,
+    pub has_cc: bool,
+    pub has_sysex: bool,
+    pub program: Option<u8>,
+    pub length_sec: f64,
+    pub tempo_event_count: usize,
+    pub time_signature_count: usize,
+    pub key_signature_count: usize,
 }
 
 /// 单个音符事件
@@ -47,13 +56,21 @@ pub struct MidiNoteEvent {
     /// MIDI 通道 (0-15)
     #[serde(alias = "channel")]
     pub channel: u8,
+    /// 音符是否静音（宿主/文件里的 mute 标记）。
+    #[serde(default)]
+    pub muted: bool,
+    /// Note Off 力度；文件没有时为 0。
+    #[serde(default)]
+    pub release_velocity: u8,
 }
 
 /// MIDI 文件解析结果
 pub struct MidiParseResult {
     pub tracks: Vec<MidiTrackInfo>,
-    /// 每个轨道的音符事件列表
+    /// 每个轨道的音符事件列表（旧音高路径：弯音已烘焙、复调已切分）
     pub track_notes: Vec<Vec<MidiNoteEvent>>,
+    /// 每个轨道的完整 MIDI Take 数据（新路径：名义音高 + 表情/控制事件）
+    pub track_data: Vec<crate::midi_take::MidiTakeData>,
     /// MIDI 初始 BPM（第一个 Tempo 事件的 BPM，或回退默认值）
     pub initial_bpm: f64,
     /// MIDI 文件是否包含实际的 Tempo 事件（非回退值）
@@ -63,7 +80,7 @@ pub struct MidiParseResult {
     /// 全局拍号事件：(abs_tick, 分子, 分母)。
     pub time_signature_events: Vec<(u64, u32, u32)>,
     /// 全局音阶（调号）事件：(abs_tick, 升降号数 -7..=7)。
-    pub key_signature_events: Vec<(u64, i8)>,
+    pub key_signature_events: Vec<(u64, i8, bool)>,
     /// 每四分音符 tick 数（SMTPE 时为每秒 tick 数）。
     pub ticks_per_beat: f64,
     pub is_smpte: bool,
@@ -101,6 +118,8 @@ fn split_active_notes_on_channel(
                     note: adjusted_note,
                     velocity,
                     channel: note_ch,
+                    muted: false,
+                    release_velocity: 0,
                 });
                 // 开启新段（从当前时间继续）
                 active_notes[note_idx as usize] = Some((split_time_sec, velocity, note_ch));
@@ -127,7 +146,21 @@ pub fn parse_midi_bytes(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiPa
 }
 
 fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseResult, String> {
+    const MAX_MIDI_BYTES: usize = 64 * 1024 * 1024;
+    const MAX_TRACKS: usize = 256;
+    const MAX_EVENTS: usize = 1_000_000;
+    const MAX_NOTES_PER_TRACK: usize = 200_000;
+    if data.len() > MAX_MIDI_BYTES {
+        return Err("midi_too_large".to_string());
+    }
     let smf = Smf::parse(data).map_err(|e| format!("midi_parse_error: {}", e))?;
+    if smf.tracks.len() > MAX_TRACKS {
+        return Err("midi_track_budget_exceeded".to_string());
+    }
+    let event_count: usize = smf.tracks.iter().map(|track| track.len()).sum();
+    if event_count > MAX_EVENTS {
+        return Err("midi_event_budget_exceeded".to_string());
+    }
 
     // 解析 tempo map（用于将 tick 转换为秒）
     let ticks_per_beat = match smf.header.timing {
@@ -162,7 +195,7 @@ fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseRe
     // 就是原始指数字节，需要转换成实际分母值。
     let mut time_signature_events: Vec<(u64, u32, u32)> = Vec::new();
     // 收集全局音阶/调号事件（FF 59 02 sf mi）
-    let mut key_signature_events: Vec<(u64, i8)> = Vec::new();
+    let mut key_signature_events: Vec<(u64, i8, bool)> = Vec::new();
     for track in &smf.tracks {
         let mut abs_tick: u64 = 0;
         for event in track {
@@ -175,15 +208,15 @@ fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseRe
                         .unwrap_or(4);
                     time_signature_events.push((abs_tick, num as u32, denominator));
                 }
-                TrackEventKind::Meta(MetaMessage::KeySignature(sf, _mi)) => {
-                    key_signature_events.push((abs_tick, sf));
+                TrackEventKind::Meta(MetaMessage::KeySignature(sf, mi)) => {
+                    key_signature_events.push((abs_tick, sf, mi));
                 }
                 _ => {}
             }
         }
     }
     time_signature_events.sort_by_key(|&(tick, _, _)| tick);
-    key_signature_events.sort_by_key(|&(tick, _)| tick);
+    key_signature_events.sort_by_key(|&(tick, _, _)| tick);
 
     let has_tempo = !tempo_events.is_empty();
 
@@ -266,6 +299,8 @@ fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseRe
                                         note: adjusted_note,
                                         velocity: start_vel,
                                         channel: note_ch,
+                                        muted: false,
+                                        release_velocity: 0,
                                     });
                                 }
                             } else {
@@ -284,6 +319,8 @@ fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseRe
                                         note: adjusted_note,
                                         velocity: start_vel,
                                         channel: prev_ch,
+                                        muted: false,
+                                        release_velocity: 0,
                                     });
                                 }
                                 active_notes[raw_note as usize] = Some((current_sec, velocity, ch));
@@ -307,6 +344,8 @@ fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseRe
                                     note: adjusted_note,
                                     velocity: start_vel,
                                     channel: note_ch,
+                                    muted: false,
+                                    release_velocity: 0,
                                 });
                             }
                         }
@@ -380,6 +419,8 @@ fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseRe
                     note: adjusted_note,
                     velocity,
                     channel: ch,
+                    muted: false,
+                    release_velocity: 0,
                 });
             }
         }
@@ -392,6 +433,9 @@ fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseRe
         });
 
         let note_count = notes.len();
+        if note_count > MAX_NOTES_PER_TRACK {
+            return Err("midi_note_budget_exceeded".to_string());
+        }
         let (min_note, max_note) = if notes.is_empty() {
             (0.0f32, 0.0f32)
         } else {
@@ -408,13 +452,65 @@ fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseRe
             note_count,
             min_note: min_note as u8,
             max_note: max_note as u8,
+            channel_mask: 0,
+            has_pitch_bend: false,
+            has_cc: false,
+            has_sysex: false,
+            program: None,
+            length_sec: end_sec.max(0.0),
+            tempo_event_count: 0,
+            time_signature_count: 0,
+            key_signature_count: 0,
         });
         all_track_notes.push(notes);
     }
 
+    let track_data = build_track_data(
+        &smf,
+        ticks_per_beat,
+        is_smpte,
+        &tempo_events,
+        initial_bpm,
+        &time_signature_events,
+        &key_signature_events,
+    );
+    for (info, data) in all_tracks.iter_mut().zip(&track_data) {
+        let mut channel_mask = 0u16;
+        for note in &data.notes {
+            channel_mask |= 1u16 << note.channel.min(15);
+        }
+        info.channel_mask = channel_mask;
+        info.has_pitch_bend = data.expression.iter().any(|event| {
+            matches!(
+                event.kind,
+                crate::midi_take::MidiExpressionKind::PitchBend { .. }
+            )
+        });
+        info.has_cc = data.expression.iter().any(|event| {
+            matches!(
+                event.kind,
+                crate::midi_take::MidiExpressionKind::ControlChange { .. }
+            )
+        });
+        info.has_sysex = data.expression.iter().any(|event| {
+            matches!(
+                event.kind,
+                crate::midi_take::MidiExpressionKind::SysEx { .. }
+            )
+        });
+        info.program = data.expression.iter().find_map(|event| match event.kind {
+            crate::midi_take::MidiExpressionKind::ProgramChange { program, .. } => Some(program),
+            _ => None,
+        });
+        info.length_sec = data.effective_length_sec();
+        info.tempo_event_count = data.tempo_map.len();
+        info.time_signature_count = data.time_signatures.len();
+        info.key_signature_count = data.key_signatures.len();
+    }
     Ok(MidiParseResult {
         tracks: all_tracks,
         track_notes: all_track_notes,
+        track_data,
         initial_bpm,
         has_tempo,
         tempo_events,
@@ -423,6 +519,296 @@ fn parse_midi_data(data: &[u8], fallback_bpm: Option<f64>) -> Result<MidiParseRe
         ticks_per_beat,
         is_smpte,
     })
+}
+
+/// 把一条轨道解析成完整的 MIDI Take 数据（名义音高 + 表情/控制事件）。
+///
+/// 与上面的旧解析器**并行存在**：旧解析器把弯音烘焙进音符并按弯音切分，供
+/// 音高参考路径使用；本函数保留名义音高与原始表情，供 MIDI Take 路径使用。
+/// 两条路径共享同一个 tick→秒换算，因此导入后时间轴完全一致。
+fn build_track_data(
+    smf: &Smf,
+    ticks_per_beat: f64,
+    is_smpte: bool,
+    tempo_events: &[(u64, f64)],
+    initial_bpm: f64,
+    time_signature_events: &[(u64, u32, u32)],
+    key_signature_events: &[(u64, i8, bool)],
+) -> Vec<crate::midi_take::MidiTakeData> {
+    use crate::midi_take::{
+        MidiExpressionEvent, MidiExpressionKind, MidiKeySignatureEvent, MidiTakeData,
+        MidiTempoEvent, MidiTimeSignatureEvent, PitchSourceState, PitchSourceTarget,
+    };
+
+    let to_sec = |tick: u64| tick_to_sec(tick, ticks_per_beat, tempo_events, is_smpte);
+    let tempo_map: Vec<MidiTempoEvent> = tempo_events
+        .iter()
+        .filter_map(|&(tick, us)| {
+            if us > 0.0 && us.is_finite() {
+                Some(MidiTempoEvent {
+                    time_sec: to_sec(tick),
+                    bpm: (60_000_000.0 / us).clamp(10.0, 960.0),
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+    let time_signatures: Vec<MidiTimeSignatureEvent> = time_signature_events
+        .iter()
+        .map(|&(tick, numerator, denominator)| MidiTimeSignatureEvent {
+            time_sec: to_sec(tick),
+            numerator,
+            denominator,
+        })
+        .collect();
+    let key_signatures: Vec<MidiKeySignatureEvent> = key_signature_events
+        .iter()
+        .map(|&(tick, sharps_flats, minor)| MidiKeySignatureEvent {
+            time_sec: to_sec(tick),
+            sharps_flats,
+            minor,
+        })
+        .collect();
+
+    smf.tracks
+        .iter()
+        .enumerate()
+        .map(|(track_index, track)| {
+            let mut name = format!("MIDI {}", track_index + 1);
+            let mut notes: Vec<MidiNoteEvent> = Vec::new();
+            // 每个 (channel,key) 一个栈：同一音高重叠时 NoteOff 先关闭最早的一个。
+            let mut active: Vec<Vec<(f64, u8)>> = vec![Vec::new(); 16 * 128];
+            let mut expression: Vec<MidiExpressionEvent> = Vec::new();
+            let mut bend_ranges = [2.0f32; 16];
+            let mut rpn_msb = [0x7Fu8; 16];
+            let mut rpn_lsb = [0x7Fu8; 16];
+            let mut pending_cents = [0.0f32; 16];
+            let mut abs_tick = 0u64;
+            let mut last_event_tick = 0u64;
+
+            for event in track {
+                abs_tick += event.delta.as_int() as u64;
+                last_event_tick = last_event_tick.max(abs_tick);
+                let now = to_sec(abs_tick);
+                match event.kind {
+                    TrackEventKind::Meta(meta) => match meta {
+                        MetaMessage::TrackName(bytes) => {
+                            let decoded = String::from_utf8_lossy(bytes).trim().to_string();
+                            if !decoded.is_empty() {
+                                name = decoded;
+                            }
+                        }
+                        MetaMessage::Tempo(_)
+                        | MetaMessage::TimeSignature(..)
+                        | MetaMessage::KeySignature(..)
+                        | MetaMessage::EndOfTrack => {}
+                        other => {
+                            if let Some((kind, data)) = meta_to_expression(other) {
+                                expression.push(MidiExpressionEvent {
+                                    time_sec: now,
+                                    kind: MidiExpressionKind::Meta { kind, data },
+                                });
+                            }
+                        }
+                    },
+                    TrackEventKind::SysEx(data) => {
+                        expression.push(MidiExpressionEvent {
+                            time_sec: now,
+                            kind: MidiExpressionKind::SysEx {
+                                data: data.to_vec(),
+                            },
+                        });
+                    }
+                    TrackEventKind::Escape(data) => {
+                        expression.push(MidiExpressionEvent {
+                            time_sec: now,
+                            kind: MidiExpressionKind::SysEx {
+                                data: [vec![0xF7], data.to_vec()].concat(),
+                            },
+                        });
+                    }
+                    TrackEventKind::Midi { channel, message } => {
+                        let ch = channel.as_int();
+                        match message {
+                            MidiMessage::NoteOn { key, vel } => {
+                                let key = key.as_int();
+                                if vel.as_int() == 0 {
+                                    if let Some((start, velocity)) =
+                                        close_note(&mut active, ch, key)
+                                    {
+                                        notes.push(MidiNoteEvent {
+                                            start_sec: start,
+                                            end_sec: now,
+                                            note: key as f32,
+                                            velocity,
+                                            channel: ch,
+                                            muted: false,
+                                            release_velocity: 0,
+                                        });
+                                    }
+                                } else {
+                                    active[(ch as usize) * 128 + key as usize]
+                                        .push((now, vel.as_int()));
+                                }
+                            }
+                            MidiMessage::NoteOff { key, vel } => {
+                                let key = key.as_int();
+                                if let Some((start, velocity)) = close_note(&mut active, ch, key) {
+                                    notes.push(MidiNoteEvent {
+                                        start_sec: start,
+                                        end_sec: now,
+                                        note: key as f32,
+                                        velocity,
+                                        channel: ch,
+                                        muted: false,
+                                        release_velocity: vel.as_int(),
+                                    });
+                                }
+                            }
+                            MidiMessage::PitchBend { bend } => {
+                                expression.push(MidiExpressionEvent {
+                                    time_sec: now,
+                                    kind: MidiExpressionKind::PitchBend {
+                                        channel: ch,
+                                        value: (bend.0.as_int() as i32 - 8192).clamp(-8192, 8191)
+                                            as i16,
+                                    },
+                                });
+                            }
+                            MidiMessage::Controller { controller, value } => {
+                                let cc = controller.as_int();
+                                let val = value.as_int();
+                                expression.push(MidiExpressionEvent {
+                                    time_sec: now,
+                                    kind: MidiExpressionKind::ControlChange {
+                                        channel: ch,
+                                        controller: cc,
+                                        value: val,
+                                    },
+                                });
+                                match cc {
+                                    101 => rpn_msb[ch as usize] = val,
+                                    100 => rpn_lsb[ch as usize] = val,
+                                    6 if rpn_msb[ch as usize] == 0 && rpn_lsb[ch as usize] == 0 => {
+                                        bend_ranges[ch as usize] = (val as f32
+                                            + pending_cents[ch as usize])
+                                            .clamp(0.0, 96.0);
+                                        pending_cents[ch as usize] = 0.0;
+                                    }
+                                    38 if rpn_msb[ch as usize] == 0
+                                        && rpn_lsb[ch as usize] == 0 =>
+                                    {
+                                        pending_cents[ch as usize] = val as f32 / 100.0;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            MidiMessage::ProgramChange { program } => {
+                                expression.push(MidiExpressionEvent {
+                                    time_sec: now,
+                                    kind: MidiExpressionKind::ProgramChange {
+                                        channel: ch,
+                                        program: program.as_int(),
+                                    },
+                                });
+                            }
+                            MidiMessage::ChannelAftertouch { vel } => {
+                                expression.push(MidiExpressionEvent {
+                                    time_sec: now,
+                                    kind: MidiExpressionKind::ChannelAftertouch {
+                                        channel: ch,
+                                        value: vel.as_int(),
+                                    },
+                                });
+                            }
+                            MidiMessage::Aftertouch { key, vel } => {
+                                expression.push(MidiExpressionEvent {
+                                    time_sec: now,
+                                    kind: MidiExpressionKind::PolyAftertouch {
+                                        channel: ch,
+                                        key: key.as_int(),
+                                        value: vel.as_int(),
+                                    },
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            let end_sec = to_sec(last_event_tick);
+            for (slot, stack) in active.iter_mut().enumerate() {
+                for (start, velocity) in stack.drain(..) {
+                    notes.push(MidiNoteEvent {
+                        start_sec: start,
+                        end_sec: end_sec.max(start),
+                        note: (slot % 128) as f32,
+                        velocity,
+                        channel: (slot / 128) as u8,
+                        muted: false,
+                        release_velocity: 0,
+                    });
+                }
+            }
+            notes.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+            let mut data = MidiTakeData {
+                pitch_source: PitchSourceState::default(),
+                pitch_target: PitchSourceTarget::default(),
+                legacy_role: None,
+                legacy_pitch_reference: None,
+                notes,
+                expression,
+                length_sec: end_sec.max(0.0),
+                source_bpm: initial_bpm,
+                ticks_per_beat: if is_smpte {
+                    0
+                } else {
+                    ticks_per_beat.round() as u16
+                },
+                pitch_bend_ranges: bend_ranges,
+                tempo_map: tempo_map.clone(),
+                time_signatures: time_signatures.clone(),
+                key_signatures: key_signatures.clone(),
+                name,
+                source_path: String::new(),
+                content_hash: String::new(),
+                preview: crate::midi_take::MidiPreviewSettings::default(),
+            };
+            data.normalize();
+            data.refresh_hash();
+            data
+        })
+        .collect()
+}
+
+fn close_note(active: &mut [Vec<(f64, u8)>], channel: u8, key: u8) -> Option<(f64, u8)> {
+    let slot = (channel as usize) * 128 + key as usize;
+    let stack = active.get_mut(slot)?;
+    if stack.is_empty() {
+        None
+    } else {
+        Some(stack.remove(0))
+    }
+}
+
+fn meta_to_expression(meta: MetaMessage<'_>) -> Option<(u8, Vec<u8>)> {
+    match meta {
+        MetaMessage::Text(bytes) => Some((0x01, bytes.to_vec())),
+        MetaMessage::Copyright(bytes) => Some((0x02, bytes.to_vec())),
+        MetaMessage::TrackName(_) => None,
+        MetaMessage::InstrumentName(bytes) => Some((0x04, bytes.to_vec())),
+        MetaMessage::Lyric(bytes) => Some((0x05, bytes.to_vec())),
+        MetaMessage::Marker(bytes) => Some((0x06, bytes.to_vec())),
+        MetaMessage::CuePoint(bytes) => Some((0x07, bytes.to_vec())),
+        MetaMessage::ProgramName(bytes) => Some((0x08, bytes.to_vec())),
+        MetaMessage::DeviceName(bytes) => Some((0x09, bytes.to_vec())),
+        MetaMessage::MidiChannel(ch) => Some((0x20, vec![ch.as_int()])),
+        MetaMessage::MidiPort(port) => Some((0x21, vec![port.as_int()])),
+        MetaMessage::SequencerSpecific(bytes) => Some((0x7F, bytes.to_vec())),
+        MetaMessage::Unknown(kind, bytes) => Some((kind, bytes.to_vec())),
+        _ => None,
+    }
 }
 
 /// 将 MIDI 调号（升降号数 -7..=7）映射为 HiFiShifter 内置音阶键名。
@@ -517,7 +903,7 @@ pub fn build_tempo_map_points_from_midi(
         }
     }
     if import_key_signature {
-        for &(tick, sf) in &result.key_signature_events {
+        for &(tick, sf, _minor) in &result.key_signature_events {
             if let Some(key) = key_signature_to_scale_key(sf) {
                 events.push(Event {
                     sec: to_sec(tick),
@@ -829,4 +1215,210 @@ pub fn split_notes_into_non_overlapping_groups(notes: &[MidiNoteEvent]) -> Vec<V
     }
 
     groups
+}
+
+// ── 文件摘要（拖放伪影用）────────────────────────────────────────────────
+
+/// 一个 MIDI 文件的**摘要**：落成片段之后它有多长、有多大。
+///
+/// 【为什么不是"整份音符"】拖放伪影只要一个宽度。把 `track_notes` 全送到前端，
+/// 一次拖拽要传几百 KB 的 JSON —— 而伪影在指针移动时每秒重画几十次。
+///
+/// 【为什么 `duration_sec` 是 `end - start`】导入默认 `close_leading_gap = true`
+/// （见 `import_midi_as_clip`）：片段长度就是内容跨度，不是"文件末事件的时间"。
+/// 伪影若按后者画，用户会看到"放下去之后变短了"。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MidiFileSummary {
+    /// 第一枚音符的起点（秒）。
+    pub content_start_sec: f64,
+    /// 最后一枚音符的终点（秒）。
+    pub content_end_sec: f64,
+    /// 导入之后片段的长度。
+    pub duration_sec: f64,
+    /// 有音符的轨道数（= 能导入的轨道数）。
+    pub track_count: usize,
+    pub note_count: usize,
+    /// 文件里的初始 BPM（没有 Tempo 事件时是回退值）。
+    pub initial_bpm: f64,
+}
+
+impl MidiParseResult {
+    /// 这份解析结果落成**一个片段**时的跨度与规模。
+    pub fn summary(&self) -> MidiFileSummary {
+        let mut start = f64::INFINITY;
+        let mut end = f64::NEG_INFINITY;
+        let mut note_count = 0usize;
+        let mut track_count = 0usize;
+        for track in &self.track_notes {
+            if track.is_empty() {
+                continue;
+            }
+            track_count += 1;
+            for note in track {
+                note_count += 1;
+                start = start.min(note.start_sec);
+                end = end.max(note.end_sec);
+            }
+        }
+        if note_count == 0 {
+            return MidiFileSummary {
+                content_start_sec: 0.0,
+                content_end_sec: 0.0,
+                duration_sec: 0.0,
+                track_count: 0,
+                note_count: 0,
+                initial_bpm: self.initial_bpm,
+            };
+        }
+        /*
+         * 【为什么至少 0.1 秒】与 `import_midi_as_clip` 的 `length_sec` 逐字一致：
+         * 零长度片段在时间轴上不可见、也抓不住。
+         */
+        MidiFileSummary {
+            content_start_sec: start,
+            content_end_sec: end,
+            duration_sec: (end - start).max(0.1),
+            track_count,
+            note_count,
+            initial_bpm: self.initial_bpm,
+        }
+    }
+}
+
+/// 摘要缓存的容量。
+const MIDI_SUMMARY_CACHE_MAX: usize = 8;
+
+/// 缓存键：`(路径, mtime 毫秒, 字节数)`。
+type MidiSummaryCacheKey = (String, u64, u64);
+
+fn midi_summary_cache(
+) -> &'static std::sync::Mutex<std::collections::VecDeque<(MidiSummaryCacheKey, MidiFileSummary)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::VecDeque<(MidiSummaryCacheKey, MidiFileSummary)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()))
+}
+
+/// 读一个 MIDI 文件的摘要（带 `(path, mtime, size)` 的 8 项 LRU 缓存）。
+///
+/// 【为什么键里有 mtime 与 size】拖拽期间同一个文件会被问几十次，而摘要不会变；
+/// 但用户完全可能在两次拖拽之间重新导出一份同名文件。键里带上它们之后，
+/// "文件变了"自然失效 —— 不需要任何"清缓存"入口，也就不会有人忘了清。
+pub fn midi_file_summary(
+    path: &Path,
+    fallback_bpm: Option<f64>,
+) -> Result<MidiFileSummary, String> {
+    let metadata = fs::metadata(path).map_err(|error| format!("io_error: {}", error))?;
+    let mtime_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    let key: MidiSummaryCacheKey = (path.to_string_lossy().to_string(), mtime_ms, metadata.len());
+    {
+        let mut cache = midi_summary_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(index) = cache.iter().position(|(cached, _)| *cached == key) {
+            // 命中即提到队尾：这八项的顺序是"最近用过"，不是"最近写过"。
+            let (cached_key, cached) = cache.remove(index).expect("index from position");
+            let summary = cached.clone();
+            cache.push_back((cached_key, cached));
+            return Ok(summary);
+        }
+    }
+    let summary = parse_midi_file(path, fallback_bpm)?.summary();
+    {
+        let mut cache = midi_summary_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.push_back((key, summary.clone()));
+        while cache.len() > MIDI_SUMMARY_CACHE_MAX {
+            cache.pop_front();
+        }
+    }
+    Ok(summary)
+}
+
+/// 摘要的 IPC 载荷：`{ ok: true, ...summary }`。
+///
+/// 【为什么形状在核心里】独立 App 与插件是两条 IPC 通道，而前端只认一种形状。
+/// 各写一份 `json!({...})` 就是两份会漂移的字段名。
+pub fn midi_file_summary_payload(summary: MidiFileSummary) -> serde_json::Value {
+    match serde_json::to_value(summary) {
+        Ok(serde_json::Value::Object(mut fields)) => {
+            fields.insert("ok".to_string(), serde_json::Value::Bool(true));
+            serde_json::Value::Object(fields)
+        }
+        _ => serde_json::json!({"ok": false, "error": "summary_serialize_failed"}),
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    fn note(start_sec: f64, end_sec: f64) -> MidiNoteEvent {
+        MidiNoteEvent {
+            start_sec,
+            end_sec,
+            note: 60.0,
+            velocity: 100,
+            channel: 0,
+            muted: false,
+            release_velocity: 0,
+        }
+    }
+
+    /// 只填摘要用得到的字段：其余字段在这三条断言里不参与计算。
+    fn parsed(tracks: Vec<Vec<MidiNoteEvent>>) -> MidiParseResult {
+        MidiParseResult {
+            tracks: vec![],
+            track_notes: tracks,
+            track_data: vec![],
+            initial_bpm: 120.0,
+            has_tempo: false,
+            tempo_events: vec![],
+            time_signature_events: vec![],
+            key_signature_events: vec![],
+            ticks_per_beat: 480.0,
+            is_smpte: false,
+        }
+    }
+
+    #[test]
+    fn summary_of_an_empty_file_is_zero() {
+        let summary = parsed(vec![vec![], vec![]]).summary();
+        assert_eq!(summary.note_count, 0);
+        assert_eq!(summary.track_count, 0);
+        assert_eq!(summary.duration_sec, 0.0);
+    }
+
+    /// 前导空隙：跨度是 `末音符终点 - 首音符起点`，不是"文件末事件的时间"。
+    /// 导入默认 `close_leading_gap`，片段落地之后就是 6 秒 —— 伪影必须画 6 秒。
+    #[test]
+    fn summary_measures_the_content_span_not_the_file_end() {
+        let summary = parsed(vec![vec![note(2.0, 5.0), note(6.0, 8.0)]]).summary();
+        assert_eq!(summary.content_start_sec, 2.0);
+        assert_eq!(summary.content_end_sec, 8.0);
+        assert_eq!(summary.duration_sec, 6.0);
+    }
+
+    /// 多轨：合并之后的跨度横跨所有轨道的音符；只有带音符的轨道算"能导入的轨道"。
+    #[test]
+    fn summary_spans_every_track_with_notes() {
+        let summary = parsed(vec![vec![note(1.0, 2.0)], vec![], vec![note(3.0, 9.0)]]).summary();
+        assert_eq!(summary.track_count, 2);
+        assert_eq!(summary.note_count, 2);
+        assert_eq!(summary.duration_sec, 8.0);
+    }
+
+    /// 零长度文件给 0.1 秒：与 `import_midi_as_clip` 的 `length_sec` 逐字一致。
+    #[test]
+    fn summary_never_returns_a_zero_length_clip() {
+        let summary = parsed(vec![vec![note(4.0, 4.0)]]).summary();
+        assert_eq!(summary.duration_sec, 0.1);
+    }
 }

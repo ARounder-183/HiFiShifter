@@ -9,10 +9,11 @@
 //! 不随 `setupProcessing` 变化。
 
 use super::snapshot::{mix_plain_regions, PlaybackSnapshot};
-use super::source::SourcePcm;
+use super::source::{source_content_stamp, SourcePcm};
 use crate::ara::AraPlaybackRegion;
 use hifishifter_kernel::mixdown::{
-    render_mixdown_with_pcm, MixdownOptions, MixdownPcm, QualityPreset,
+    clip_source_read, render_mixdown_with_pcm, MixdownOptions, MixdownPcm, QualityPreset,
+    SourceIdentity, SourceRead,
 };
 use hifishifter_kernel::state::TimelineState;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -33,8 +34,19 @@ use std::sync::Arc;
 pub(crate) enum RenderOutcome {
     /// 有内容：交给发布器。
     Snapshots(Vec<Arc<PlaybackSnapshot>>),
-    /// 这一轮没有可渲染的 clip。**不是失败**，是"没有新东西要发布"。
+    /// 有音频内容，但这一轮还没有可渲染的 clip（拖动 / 未授权 / 宿主尚未补 region）。
+    /// **不是失败**，是"没有新东西要发布"。
     Nothing,
+    /// 时间线上**只有 MIDI / 完全没有音频内容**：预期静音。
+    ///
+    /// # 为什么必须有这个第三态
+    ///
+    /// MIDI item 在 ARA 里没有音频源，于是"整条工程只有 MIDI"时 region 集合为空、
+    /// 渲染跨度为 0。旧实现把它归到 `Nothing`，而 `Nothing` 是"正在等待"的语义 ——
+    /// 会话 actor 连续 10 秒收到空轮就报 `NoRenderableClip`，用户看到
+    /// "No audio reached the renderer for 10 s"。但那个工程本来就是静音的：没有音频
+    /// 不是故障，是**正确结果**。把它和"还在等宿主"分开，看门狗才不会误报。
+    Silence,
 }
 
 impl RenderOutcome {
@@ -46,7 +58,7 @@ impl RenderOutcome {
     pub(crate) fn into_snapshots(self) -> Vec<Arc<PlaybackSnapshot>> {
         match self {
             Self::Snapshots(snapshots) => snapshots,
-            Self::Nothing => Vec::new(),
+            Self::Nothing | Self::Silence => Vec::new(),
         }
     }
 }
@@ -117,6 +129,25 @@ pub(crate) struct RenderInput {
     /// 增益所有权：ARA 的 item/take/track 全由宿主施加（HostOwned）；
     /// Capture 的时间线属于插件自己（AppOwned）。
     pub gain_scope: hifishifter_kernel::gain::GainScope,
+}
+
+impl RenderInput {
+    /// 这份输入里是否有 region 的源还没发布 —— `SnapshotError::MissingSource` 的直接判据。
+    ///
+    /// 【为什么渲染前就要能回答】重复闸（I8）数的是"同一版本又被**渲染**了一次"，
+    /// 而"宿主还没把这条素材交出来"根本不是一次渲染：它必然以 `MissingSource` 收场，
+    /// 且**源到位不会改变 `PreparedVersion` 的任何一个分量**（model / edit / epoch /
+    /// assignment / keys 全都不动）。把这种轮次算进闸里，闸就会在源刚到的这一刻恰好
+    /// 把恢复的那一次压掉 —— 此后每一轮都是"同一版本第 N 次"，于是一条已经可渲染的
+    /// 时间线永久停在"尚未应用"。这与 `note_first_snapshot_attempt` 里那条"素材还没到
+    /// 就别把这一拍算失败"是同一条纪律，只是判据从"抢首块"扩到"重复闸"。
+    pub(crate) fn has_unpublished_sources(&self) -> bool {
+        self.regions.iter().any(|region| {
+            !self
+                .sources
+                .contains_key(&region.audio_source_persistent_id)
+        })
+    }
 }
 /// 输出帧域的"这些帧真的属于我们"覆盖区间（升序、不重叠，已夹进快照窗口）。
 ///
@@ -240,6 +271,81 @@ fn push_covered(covered: &mut Vec<std::ops::Range<i64>>, range: std::ops::Range<
     }
 }
 
+/// 这一轮渲染要为一组 clip 从同一份源里取的帧区间（源域**绝对**帧）。
+///
+/// 【判据只有一个】逐条 clip 调 `hifishifter_kernel::mixdown::clip_source_read` 取并集 ——
+/// 那正是内核切片用的**同一个函数**。两边各推一份窗口必然漂移，而漂移的后果是"某一段
+/// 音频变成窗口外的错误"，或更糟：某一段被悄悄钳掉。
+///
+/// 【为什么不按"这条 clip 在窗口外"收缩】那条跳过条件属于内核（它还要判静音、增益、
+/// 可听轨道、长度合法性）。在这里复制一份，一旦漂移就会**少取**；而多取的最坏情形只是
+/// 回到窗口化之前的"整份源"，不构成回归。
+///
+/// 返回 `None` = 这一轮没有任何 clip 会读这条源。
+fn source_frame_window(
+    timeline: &TimelineState,
+    id: &str,
+    pcm: &SourcePcm,
+    window: (f64, f64),
+) -> Option<std::ops::Range<usize>> {
+    let total_frames = pcm.planes.first().map_or(0, Vec::len);
+    if pcm.planes.is_empty() || total_frames < 2 {
+        return None;
+    }
+    let mut need: Option<std::ops::Range<usize>> = None;
+    for clip in &timeline.clips {
+        if clip.source_path.as_deref() != Some(id) {
+            continue;
+        }
+        match clip_source_read(clip, pcm.sample_rate, total_frames, window) {
+            SourceRead::None => {}
+            // 循环回绕：所需帧集合不是单一区间，只能要整份媒体。
+            SourceRead::WholeMedia => return Some(0..total_frames),
+            SourceRead::Frames(range) => {
+                need = Some(match need {
+                    None => range,
+                    Some(acc) => acc.start.min(range.start)..acc.end.max(range.end),
+                });
+            }
+        }
+    }
+    need
+}
+
+/// 平面视图的一段 → 交错副本（**没有文档缓存时唯一的复制点**）。
+///
+/// 返回 `(样本, 字节数)`：字节数是这次真的新分配的显式 PCM 额度，调用方必须记进
+/// 本次渲染的 `required`，否则"没有文档缓存"的形状会变成一条不计费的旁路。
+fn interleave_window(
+    pcm: &SourcePcm,
+    want: &std::ops::Range<usize>,
+) -> Result<(Vec<f32>, usize), String> {
+    let channels = pcm.planes.len();
+    if channels == 0 {
+        return Err("host interleaved PCM has no channels".into());
+    }
+    let total_frames = pcm.planes.first().map_or(0, Vec::len);
+    if want.start >= want.end || want.end > total_frames {
+        return Err(format!(
+            "host interleaved PCM window [{}, {}) is outside the media ({total_frames} frames)",
+            want.start, want.end
+        ));
+    }
+    let samples_len = (want.end - want.start)
+        .checked_mul(channels)
+        .ok_or("host interleaved PCM size overflow")?;
+    let bytes = samples_len
+        .checked_mul(4)
+        .ok_or("host interleaved PCM size overflow")?;
+    let mut samples = Vec::with_capacity(samples_len);
+    for frame in want.clone() {
+        for plane in &pcm.planes {
+            samples.push(plane[frame]);
+        }
+    }
+    Ok((samples, bytes))
+}
+
 /// 一段混音请求（播放快照与导出共用）。
 ///
 /// 【为什么打包】这七个值在两条路径上逐一对应，分开传参数会让
@@ -270,6 +376,34 @@ impl RenderInput {
     /// 本函数只消费冻结值；调用前必须已释放文档transaction。新模型只能取消/拒绝发布。
     pub fn render(&self, cancel: Arc<AtomicBool>) -> Result<RenderOutcome, String> {
         self.render_with_progress(cancel, None)
+    }
+
+    /// 时间线上是否存在**音频内容**。
+    ///
+    /// # 判据
+    ///
+    /// - 宿主已经发布了 region ⇒ 有（region 本身就是音频）；
+    /// - 否则看内核时间线：存在 `source_path.is_some()` 且 `midi_content_kind().is_none()`
+    ///   的 clip ⇒ 有；
+    /// - 两者都没有 ⇒ **没有音频内容**。
+    ///
+    /// # 为什么用 `midi_role` 而不是 `source_path`
+    ///
+    /// MIDI take 也可以带 `source_path`（导入的 .mid 落在源文件名上），但它**不产生
+    /// 音频**。把它算成音频内容，会让 MIDI-only 工程继续走"等待渲染"的分支 —— 也就是
+    /// 这一轮要消灭的 10 秒误报。
+    pub(crate) fn has_audio_content(&self) -> bool {
+        if !self.regions.is_empty() {
+            return true;
+        }
+        let Some(timeline) = &self.timeline else {
+            // 没有内核时间线时唯一的音频来源就是已发布的源。
+            return !self.sources.is_empty();
+        };
+        timeline
+            .clips
+            .iter()
+            .any(|clip| clip.source_path.is_some() && clip.midi_content_kind().is_none())
     }
 
     /// 宿主声明的工程率（Hz）；缺席/非法时退回 44100。
@@ -312,6 +446,24 @@ impl RenderInput {
         cancel: Arc<AtomicBool>,
         progress: Option<hifishifter_kernel::mixdown::ProgressCallback>,
     ) -> Result<RenderOutcome, String> {
+        self.render_with_progress_and_cache(cancel, progress, None)
+    }
+
+    /// 与 [`Self::render_with_progress`] 相同，但可以**借用文档级的交错视图缓存**。
+    ///
+    /// 【为什么是一个参数而不是 `RenderInput` 的字段】`RenderInput` 的契约是
+    /// 「冻结的 Rust 值，不借文档锁」。把缓存句柄做成字段会把它变成第二种形状；
+    /// 做成参数则让「谁借了文档的缓存」在调用点上一目了然。
+    ///
+    /// 【为什么缓存命中的渲染不需要为源付预算】那份交错副本已经在文档里记过一次账
+    /// （见 `render::interleaved`），本次渲染只是借了它的 `Arc`。这正是「52 个实例
+    /// 同时渲染同一份源」从 5.7 GiB 降到几百 KB 的地方。
+    pub(crate) fn render_with_progress_and_cache(
+        &self,
+        cancel: Arc<AtomicBool>,
+        progress: Option<hifishifter_kernel::mixdown::ProgressCallback>,
+        cache: Option<&super::interleaved::InterleavedCache>,
+    ) -> Result<RenderOutcome, String> {
         if cancel.load(Ordering::Acquire) {
             return Err("host preparation cancelled".into());
         }
@@ -326,6 +478,15 @@ impl RenderInput {
             let shared = Arc::new(snapshot);
             return Ok(RenderOutcome::Snapshots(vec![Arc::clone(&shared), shared]));
         };
+        /*
+         * 【顺序很重要】“没有音频内容”必须排在“region 为空”之前。
+         *
+         * 只有 MIDI 的工程两个条件同时成立；先判 region 会把常态的静音工程
+         * 归到“等待宿主补 region”，10 秒后就是一条红字。
+         */
+        if !self.has_audio_content() {
+            return Ok(RenderOutcome::Silence);
+        }
         if self.regions.is_empty() {
             // 【为什么不是空快照】见 `RenderOutcome`：发布空快照会把上一份好快照换掉。
             return Ok(RenderOutcome::Nothing);
@@ -335,6 +496,8 @@ impl RenderInput {
         // `unsupported host region: MissingSource` —— 一句纯内部诊断，既不该进状态栏，
         // 也不该让这一轮变成失败。没有 clip 就没有活。
         if timeline.clips.is_empty() {
+            // 走到这里说明 `has_audio_content` 已经为真（region 非空），
+            // 而内核时间线是空的：宿主发布了 region 但模型还没装配好 —— 等下一轮。
             return Ok(RenderOutcome::Nothing);
         }
         // 只放行原kernel负责的真实正向时间拉伸；普通PCM mixer不放行，content-based fades另有契约。
@@ -434,26 +597,68 @@ impl RenderInput {
         if !(end.is_finite() && end > start) {
             return Ok(RenderOutcome::Nothing);
         }
+        // 【源窗口：只取这一轮真的要读的那一段】
+        //
+        // `required` 只算「这一轮真的新分配的东西」：输出平面 + 工作区 + **没有被文档缓存
+        // 覆盖的窗口**。旧实现把**整份源**算进来（而且每次渲染都真的复制一份），于是
+        // 52 个实例 × 112 MiB 直接把 4 GiB 的显式预算打穿 —— 而每个实例真正要读的只有
+        // 它那段 region 的切片（0.3 s ≈ 115 KB，约 1000 倍之差）。
         let mut input = HashMap::new();
-        let source_bytes = timeline
+        let mut source_bytes = 0_usize;
+        for id in timeline
             .clips
             .iter()
             .filter_map(|clip| clip.source_path.as_ref())
             .collect::<BTreeSet<_>>()
-            .into_iter()
-            .try_fold(0_usize, |total, id| {
-                let pcm = self.sources.get(id).ok_or_else(|| {
-                    format!("{}: {id}", crate::editor::errors::HOST_PCM_UNAVAILABLE)
-                })?;
-                total
-                    .checked_add(
-                        pcm.planes
-                            .iter()
-                            .map(|plane| plane.len() * 4)
-                            .sum::<usize>(),
-                    )
-                    .ok_or_else(|| "host interleaved PCM size overflow".to_owned())
-            })?;
+        {
+            let pcm = self
+                .sources
+                .get(id)
+                .ok_or_else(|| format!("{}: {id}", crate::editor::errors::HOST_PCM_UNAVAILABLE))?;
+            // 这一轮没有任何 clip 会读它 ⇒ 内核也在同一判据下跳过它，不必进输入表。
+            let Some(want) = source_frame_window(timeline, id, pcm, (start, end)) else {
+                continue;
+            };
+            // 【身份与窗口无关】它由 id + 代次 + 指纹唯一决定；两个实例拿同一份源的不同
+            // 窗口时，DSP 缓存仍然认得出"这是同一代内容"（见 `SourceIdentity`）。
+            let identity = SourceIdentity {
+                version: pcm.version,
+                stamp: source_content_stamp(pcm),
+            };
+            let (source, bytes) = match cache {
+                Some(cache) => {
+                    // 命中即零拷贝：与文档缓存共享同一份交错样本（预算已在文档里记过）。
+                    let view = cache.view(id, pcm, want)?;
+                    let source = MixdownPcm {
+                        sample_rate: view.sample_rate,
+                        channels: view.channels,
+                        total_frames: view.total_frames,
+                        origin_frame: view.origin_frame,
+                        samples: Arc::clone(&view.samples),
+                        identity,
+                    };
+                    (source, 0)
+                }
+                // 【没有缓存 = 这一轮真的要为这个窗口付一次】导出通路与用例走这里；它必须
+                // 照常记账，否则「没有文档缓存」的形状会变成一条**不计费**的旁路。
+                None => {
+                    let (samples, bytes) = interleave_window(pcm, &want)?;
+                    let source = MixdownPcm {
+                        sample_rate: pcm.sample_rate,
+                        channels: pcm.planes.len() as u16,
+                        total_frames: pcm.planes.first().map_or(0, Vec::len),
+                        origin_frame: want.start,
+                        samples: Arc::new(samples),
+                        identity,
+                    };
+                    (source, bytes)
+                }
+            };
+            source_bytes = source_bytes
+                .checked_add(bytes)
+                .ok_or("host interleaved PCM size overflow")?;
+            input.insert(id.clone(), source);
+        }
         // 只预检**一档**最终PCM：第二档采样率不再物化（见 `native_sample_rate`）。
         let sample_rate = Self::native_sample_rate(project_rate);
         let frames = ((end - start) * sample_rate as f64).round();
@@ -500,32 +705,6 @@ impl RenderInput {
         let _working = batch
             .split_off(working)
             .ok_or("invalid render budget partition")?;
-        for id in timeline
-            .clips
-            .iter()
-            .filter_map(|clip| clip.source_path.as_ref())
-            .collect::<BTreeSet<_>>()
-        {
-            let pcm = self
-                .sources
-                .get(id)
-                .ok_or_else(|| format!("{}: {id}", crate::editor::errors::HOST_PCM_UNAVAILABLE))?;
-            let channels = pcm.planes.len();
-            let mut samples = Vec::with_capacity(pcm.planes[0].len() * channels);
-            for frame in 0..pcm.planes[0].len() {
-                for plane in &pcm.planes {
-                    samples.push(plane[frame]);
-                }
-            }
-            input.insert(
-                id.clone(),
-                MixdownPcm {
-                    sample_rate: pcm.sample_rate,
-                    channels: channels as u16,
-                    samples: Arc::new(samples),
-                },
-            );
-        }
         let reservation = batch
             .split_off(frames * 8)
             .ok_or("invalid render budget partition")?;
@@ -570,14 +749,15 @@ impl RenderInput {
             return 0;
         }
         let rate = f64::from(Self::native_sample_rate(self.project_rate()));
-        // 输出（left+right，8 字节/帧）+ 工作区（交错 samples，8 字节/帧）
-        // + 每个源的整份交错副本（按源率 × 声道 × 4）。
-        let source_per_sec: f64 = self
-            .sources
-            .values()
-            .map(|pcm| f64::from(pcm.sample_rate) * (pcm.planes.len().max(1) as f64) * 4.0)
-            .sum();
-        let per_sec = rate * 8.0 + rate * 8.0 + source_per_sec;
+        // 输出（left+right，8 字节/帧）+ 工作区（交错 samples，8 字节/帧）。
+        //
+        // 【源项为什么是 0】源的交错视图由**文档级缓存**持有并记过一次账
+        // （`render::interleaved`），单次渲染只是借它的 `Arc`。这条估算必须与
+        // `render_with_progress` 的 `required` **同口径** —— 口径不一致时
+        // `plan_render_window` 会永远判「整段装得下」，于是窗口回退从不生效：
+        // 真实 `required` 是 117 MB、估算是 345 KB（低估约 340 倍），而现场日志里
+        // `[render] span=… does not fit in the PCM budget` **一行都没有**。
+        let per_sec = rate * 8.0 + rate * 8.0;
         let bytes = per_sec * span_sec;
         if !bytes.is_finite() || bytes >= usize::MAX as f64 {
             return usize::MAX;
@@ -589,10 +769,14 @@ impl RenderInput {
     fn interleaved_sources(
         &self,
         timeline: &TimelineState,
+        window: (f64, f64),
     ) -> Result<HashMap<String, MixdownPcm>, String> {
         let mut sources = HashMap::new();
         // 【与 `render_with_progress` 同一条纪律】导出也按"源缺席=该 clip 静音"处理：
         // 导出比预览更不能因为同轨上一条还没授权的 clip 就整份失败。
+        //
+        // 【窗口同样按消费量取】导出跨度通常覆盖整条 clip，于是窗口往往就是整份媒体 ——
+        // 与窗口化之前等价；而"只导出一小段"的请求现在只付那一小段。
         for id in timeline
             .clips
             .iter()
@@ -604,19 +788,22 @@ impl RenderInput {
                 .sources
                 .get(id)
                 .ok_or_else(|| format!("{}: {id}", crate::editor::errors::HOST_PCM_UNAVAILABLE))?;
-            let channels = pcm.planes.len();
-            let mut samples = Vec::with_capacity(pcm.planes[0].len() * channels);
-            for frame in 0..pcm.planes[0].len() {
-                for plane in &pcm.planes {
-                    samples.push(plane[frame]);
-                }
-            }
+            let Some(want) = source_frame_window(timeline, id, pcm, window) else {
+                continue;
+            };
+            let (samples, _bytes) = interleave_window(pcm, &want)?;
             sources.insert(
                 id.clone(),
                 MixdownPcm {
                     sample_rate: pcm.sample_rate,
-                    channels: channels as u16,
+                    channels: pcm.planes.len() as u16,
+                    total_frames: pcm.planes.first().map_or(0, Vec::len),
+                    origin_frame: want.start,
                     samples: Arc::new(samples),
+                    identity: SourceIdentity {
+                        version: pcm.version,
+                        stamp: source_content_stamp(pcm),
+                    },
                 },
             );
         }
@@ -808,7 +995,7 @@ impl RenderInput {
         if !matches!(sample_rate, 44_100 | 48_000) {
             return Err("unsupported export sample rate".into());
         }
-        let sources = self.interleaved_sources(timeline)?;
+        let sources = self.interleaved_sources(timeline, (start_sec, end_sec))?;
         let samples = self.mix_interleaved(MixRequest {
             timeline,
             sources: &sources,
@@ -837,6 +1024,212 @@ impl RenderInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 一条 0.1 s 的片段 + 一份可指定长度的立体声源（源窗口测试夹具）。
+    fn shared_view_fixture(source_frames: usize) -> RenderInput {
+        windowed_fixture(source_frames, 0.0, 0.0)
+    }
+
+    /// 同上，但片段落在时间线 `clip_start_sec`、消费源的 `source_start_sec`。
+    ///
+    /// 【为什么需要它】"窗口起点在源域而不是 0"是本轮修复的一半；只有把片段挪到源中间，
+    /// 才能把"窗口 = 整份源"和"窗口 = 这一段的切片"区分开。
+    fn windowed_fixture(
+        source_frames: usize,
+        clip_start_sec: f64,
+        source_start_sec: f64,
+    ) -> RenderInput {
+        let mut timeline: TimelineState = serde_json::from_value(serde_json::json!({
+            "tracks": [{"id": "t", "name": "t", "order": 0}],
+            "clips": [{
+                "id": "c", "track_id": "t", "name": "c",
+                "start_sec": clip_start_sec, "length_sec": 0.1,
+                "takes": [{
+                    "id": "k", "name": "k", "source_path": "source",
+                    "source_start_sec": source_start_sec,
+                    "source_end_sec": source_start_sec + 0.1
+                }]
+            }],
+            "bpm": 120.0, "project_sec": clip_start_sec + 1.0
+        }))
+        .unwrap();
+        timeline.clips[0].normalize_takes();
+        let source = Arc::new(SourcePcm {
+            covered: Vec::new(),
+            sample_rate: 44100,
+            planes: vec![vec![0.25; source_frames], vec![0.25; source_frames]],
+            version: 5,
+            _reservation: None,
+        });
+        RenderInput {
+            timeline: Some(timeline),
+            regions: vec![AraPlaybackRegion {
+                audio_source_persistent_id: "source".into(),
+                duration_in_modification_time: 0.1,
+                duration_in_playback_time: 0.1,
+                ..Default::default()
+            }],
+            sources: HashMap::from([("source".into(), source)]),
+            project_sample_rate: Some(44100.0),
+            clip_parameters: BTreeMap::new(),
+            window: None,
+            gain_scope: hifishifter_kernel::gain::GainScope::HostOwned,
+        }
+    }
+
+    /// **不变量 I2：N 个 renderer 并发渲染同一份源的同一段窗口时，那段只有一份。**
+    ///
+    /// 【为什么钉这条】旧实现每次渲染都从平面视图现场复制一份**整份源**：52 个实例
+    /// 同醒 ⇒ 52 × 112 MiB ⇒ 4 GiB 的显式预算被打穿 ⇒ `render PCM budget exceeded`，
+    /// 而且是**永久失败**（跨度没变，重试多少次都一样）。
+    ///
+    /// 判据三条：缓存里始终**只有一条**窗口；它覆盖的字节是"这一段 clip 要读的量"而不是
+    /// 整份源；并发渲染之后它仍然是**同一份分配**（若某一次偷偷重建了整份源，条目数照样
+    /// 是 1，但分配已经换了 —— `Arc::ptr_eq` 认得出）。
+    #[test]
+    fn n_renderers_share_one_source_window_and_the_budget_stays_bounded() {
+        const SOURCE_FRAMES: usize = 441_000; // 10 s 立体声 ≈ 3.4 MiB
+        const RENDERERS: usize = 8;
+        // 夹具是 0.1 s @44.1k ⇒ 4410 帧；`ceil` 取整最多再多一帧。
+        const WINDOW_FRAMES_MAX: usize = 4_411;
+        let cache = super::super::interleaved::InterleavedCache::default();
+        let input = shared_view_fixture(SOURCE_FRAMES);
+        let whole_source_bytes = SOURCE_FRAMES * 2 * 4;
+        let before = cache
+            .view("source", input.sources.get("source").unwrap(), 0..4_410)
+            .unwrap();
+        assert_eq!(before.total_frames, SOURCE_FRAMES, "窗口仍要记住媒体总长");
+        assert_eq!(before.origin_frame, 0);
+        assert_eq!(
+            before.samples.len(),
+            4_410 * 2,
+            "交错窗口只该装下这一段的样本"
+        );
+        assert_eq!(cache.readout().0, 1, "每份源只能有一条交错窗口");
+        // 【为什么不比全局预算计数器的绝对值】`global_budget()` 是**进程级**的，同一进程里
+        // 并行的其它用例随时在收放额度 —— 拿它的前后差值当判据只会随并行度漂移。这里改成
+        // 比**结构**：窗口的长度、缓存的条目数、以及并发之后是否还是同一份分配。
+        // "一次渲染不为源计费"由 `the_render_estimate_is_independent_of_the_source_length` 钉。
+
+        // 并发渲染：每个 renderer 只借 `Arc`，不复制窗口。
+        let snapshots = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..RENDERERS {
+                let input = shared_view_fixture(SOURCE_FRAMES);
+                let cache = &cache;
+                let snapshots = &snapshots;
+                scope.spawn(move || {
+                    let outcome = input
+                        .render_with_progress_and_cache(
+                            Arc::new(AtomicBool::new(false)),
+                            None,
+                            Some(cache),
+                        )
+                        .expect("并发渲染必须成功");
+                    snapshots.lock().unwrap().extend(outcome.into_snapshots());
+                });
+            }
+        });
+        let (views, window_bytes) = cache.readout();
+        assert_eq!(views, 1, "并发渲染不得再建第二条窗口");
+        assert!(
+            window_bytes <= WINDOW_FRAMES_MAX * 2 * 4,
+            "窗口只该覆盖 clip 读到的那 0.1 s，实际 {window_bytes} 字节"
+        );
+        assert!(
+            window_bytes < whole_source_bytes,
+            "窗口必须比整份源小一个数量级：window={window_bytes} whole={whole_source_bytes}"
+        );
+        let held = snapshots.lock().unwrap().len();
+        assert!(
+            held >= RENDERERS,
+            "每个 renderer 都必须产出快照，实际 {held}"
+        );
+        // 【为什么钉「同一份分配」】条目数仍然是 1 也可能来自「重建后替换」—— 8 个 renderer
+        // 各复制一份整份源再互相覆盖，条目数照样是 1，但那正是这条不变量要拦的故障。
+        // `Arc::ptr_eq` 直接问"还是不是同一块内存"，并行与否都不影响结论。
+        let after = cache
+            .view("source", input.sources.get("source").unwrap(), 0..4_410)
+            .unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&before.samples, &after.samples),
+            "并发渲染之后窗口必须还是同一份分配，而不是重建后再替换"
+        );
+        drop(snapshots);
+    }
+
+    /// **WP-2b 的核心判据：窗口只覆盖这一轮真的要读的那一段，且起点在源域。**
+    ///
+    /// 一条 0.1 s、从源 5.0 s 处开始的 clip 引用 10 s 的素材：它只该为那 0.1 s 取窗口
+    /// —— 起点必须是 220 500 帧（5 s @44.1k）而不是 0。起点错了不会报错，只会让"整份源
+    /// 都取回来"这件事看起来像成功了。
+    #[test]
+    fn the_source_window_covers_only_the_frames_this_round_reads() {
+        const SOURCE_FRAMES: usize = 441_000;
+        let input = windowed_fixture(SOURCE_FRAMES, 5.0, 5.0);
+        let timeline = input.timeline.as_ref().unwrap();
+        let pcm = input.sources.get("source").unwrap();
+        let want = source_frame_window(timeline, "source", pcm, (0.0, 6.0))
+            .expect("这一轮有 clip 要读这条源");
+        assert_eq!(want.start, 220_500, "窗口起点必须是 5 s 处，而不是媒体起点");
+        assert!(
+            (4_410..=4_411).contains(&want.len()),
+            "窗口长度只该是 0.1 s（含 ceil 取整余量），实际 {}",
+            want.len()
+        );
+        assert!(
+            want.len() * 2 * 4 * 50 < SOURCE_FRAMES * 2 * 4,
+            "窗口必须比整份源小两个数量级"
+        );
+        // 没有任何 clip 引用它 ⇒ 没有窗口（内核在同一判据下也不会读它）。
+        assert!(
+            source_frame_window(timeline, "other-source", pcm, (0.0, 6.0)).is_none(),
+            "没人读的源不该进输入表"
+        );
+    }
+
+    /// **循环源的窗口由回绕决定**：不跨媒体末端 ⇒ 仍是普通区间；跨了 ⇒ 只能要整份。
+    ///
+    /// 【为什么这条值得钉】它是窗口化唯一"可能退化成整份"的形状。退化必须**可解释**：
+    /// 要么"这一轮真的会读到整份"（消费量 ≥ 媒体长度），要么"所需帧集合不是单一区间"
+    /// （回绕）。两种都不允许悄悄把整份源塞给内核。
+    #[test]
+    fn a_loop_clip_asks_for_the_whole_media_only_when_it_wraps() {
+        const SOURCE_FRAMES: usize = 44_100; // 1 s @44.1k
+        let mut input = windowed_fixture(SOURCE_FRAMES, 0.0, 0.0);
+        let timeline = input.timeline.as_mut().unwrap();
+        let clip = &mut timeline.clips[0];
+        clip.loop_enabled = true;
+        clip.length_sec = 0.1;
+        clip.source_start_sec = 0.2; // 0.2 s + 0.1 s = 0.3 s，不跨末端
+        let pcm = input.sources.get("source").unwrap();
+        let want = source_frame_window(timeline, "source", pcm, (0.0, 1.0)).unwrap();
+        assert_eq!(want.start, 8_820, "0.2 s 处的回绕锚点");
+        assert_eq!(want.len(), 4_410, "0.1 s 的消费量，没有跨媒体末端");
+        // 把锚点推到末尾：回绕之后所需帧集合是 [a, D) ∪ [0, b)，单一区间表达不了。
+        let clip = &mut timeline.clips[0];
+        clip.source_start_sec = 0.95;
+        let pcm = input.sources.get("source").unwrap();
+        let want = source_frame_window(timeline, "source", pcm, (0.0, 1.0)).unwrap();
+        assert_eq!(want, 0..SOURCE_FRAMES, "跨末端时必须退化成整份媒体");
+    }
+
+    /// **不变量：`estimate_bytes` 不把源算进单次渲染。**
+    ///
+    /// 【为什么钉这条】`plan_render_window` 拿它与真实 `required` 比口径。旧实现把
+    /// 源成本乘上**跨度**，而真实计费是**常量整份源** ⇒ 低估约 340 倍 ⇒ 「整段装得下」
+    /// 永远为真 ⇒ 窗口回退一次都没生效（现场日志里 `does not fit in the PCM budget`
+    /// 零行）。
+    #[test]
+    fn the_render_estimate_is_independent_of_the_source_length() {
+        let short = shared_view_fixture(4_410).estimate_bytes(0.1);
+        let long = shared_view_fixture(4_410_000).estimate_bytes(0.1);
+        assert_eq!(
+            short, long,
+            "源的长度不得进入单次渲染的估算：交错视图由文档级缓存记过一次账"
+        );
+        assert!(short > 0, "空估算会让窗口回退永远认为「装得下」");
+    }
 
     /// 跑一次渲染，只要**块**。
     ///
@@ -1740,7 +2133,9 @@ mod tests {
             gain_scope: hifishifter_kernel::gain::GainScope::HostOwned,
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let sources = input.interleaved_sources(&timeline).unwrap();
+        let sources = input
+            .interleaved_sources(&timeline, (0.0, seconds))
+            .unwrap();
         let expected = input
             .mix_interleaved(MixRequest {
                 timeline: &timeline,
@@ -1789,6 +2184,65 @@ mod tests {
             );
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 【回归】"时间线上只有 MIDI"是**预期静音**，不是失败。
+    ///
+    /// 现场：工程里只有一条 MIDI item。它没有 ARA 音频 region，于是 `regions` 为空、
+    /// 渲染跨度为 0，会话 actor 连续 10 秒收到空轮 → 状态栏
+    /// "No audio reached the renderer for 10 s"。但那个工程本来就是静音的。
+    #[test]
+    fn a_midi_only_timeline_is_expected_silence() {
+        let mut timeline = plain_clip();
+        for clip in &mut timeline.clips {
+            // MIDI take 也可以带 source_path（导入的 .mid 落在源文件名上），
+            // 但它不产生音频 —— 判据必须用 midi_content_kind 而不是 source_path。
+            clip.source_path = Some("imported.mid".into());
+            clip.midi_note_data = Some(Vec::new());
+        }
+        let input = RenderInput {
+            timeline: Some(timeline),
+            regions: Vec::new(),
+            sources: HashMap::new(),
+            project_sample_rate: None,
+            clip_parameters: BTreeMap::new(),
+            window: None,
+            gain_scope: hifishifter_kernel::gain::GainScope::HostOwned,
+        };
+        assert!(!input.has_audio_content(), "只有 MIDI 的时间线没有音频内容");
+        assert!(
+            matches!(
+                input.render(Arc::new(AtomicBool::new(false))).unwrap(),
+                RenderOutcome::Silence
+            ),
+            "没有音频内容 ⇒ 预期静音（不是 Nothing，也不是 Err）"
+        );
+    }
+
+    /// 有音频 clip 时不能误判成静音。
+    #[test]
+    fn an_audio_timeline_is_not_silence() {
+        let timeline = plain_clip();
+        assert!(
+            timeline
+                .clips
+                .iter()
+                .any(|clip| clip.source_path.is_some() && clip.midi_content_kind().is_none()),
+            "夹具必须是一条真正的音频 clip，否则这条测试什么也没证明"
+        );
+        let input = RenderInput {
+            timeline: Some(timeline),
+            regions: Vec::new(),
+            sources: HashMap::new(),
+            project_sample_rate: None,
+            clip_parameters: BTreeMap::new(),
+            window: None,
+            gain_scope: hifishifter_kernel::gain::GainScope::HostOwned,
+        };
+        assert!(
+            input.has_audio_content(),
+            "有音频源的 clip ⇒ 有音频内容（即使这一轮 regions 还没到）"
+        );
     }
 
     /// 【回归】"这一轮时间线里一条 clip 都没有"是**常态**，不是故障。

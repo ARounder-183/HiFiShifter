@@ -17,6 +17,8 @@ import {
     normalizeChannelMode,
 } from "../../../utils/channelMode";
 import { sharedFadeShape, sortAndFilterFadedClips } from "./clipFadeContext";
+import { resolveClipContentKind } from "../../../utils/clipContentKind";
+import { clipHasMidiTake, listMidiTakes } from "../../../utils/takeContentKind";
 
 // ── 条目类型 ────────────────────────────────────────────────────────────────
 
@@ -92,6 +94,20 @@ export type ClipMenuEntry =
     | ClipMenuTakeRow
     | ClipMenuFadeRow;
 
+/**
+ * 「取自 MIDI 片段」的一个候选（同一组里所有含 MIDI 的片段）。
+ *
+ * 【为什么 label 由调用方拼好】模型是纯函数、不认识时间单位；而"两条同名片段"
+ * 只能靠起点区分。把时间换算留在有 `TimeContext` 的那一层，模型只排序与分组。
+ */
+export interface ClipMenuPitchReferenceCandidate {
+    readonly clipId: string;
+    /** 已经拼好的显示名（片段名 + 起点）。 */
+    readonly label: string;
+    /** 所在轨道名（多于一条轨道时用作分组标题）。 */
+    readonly trackName: string;
+}
+
 // ── 输入 ────────────────────────────────────────────────────────────────────
 
 /**
@@ -122,6 +138,9 @@ export interface ClipMenuCaps {
     pitchBridge: boolean;
     /** 能把 MIDI 建成片段（决定「替换 MIDI」是否出现）。 */
     midiAsClip: boolean;
+    /** 能按源文件把 MIDI 拆成多条宿主 item（midiCreate && source_path）。 */
+    midiSplitTracks?: boolean;
+    midiWrite?: boolean;
     /** 淡变形状轴可写。 */
     fadeShape: boolean;
 }
@@ -129,11 +148,26 @@ export interface ClipMenuCaps {
 /** 哪些可选回调真的传进来了（父组件按场景给，菜单不能凭空造入口）。 */
 export interface ClipMenuAvailability {
     replaceMidi?: boolean;
+    /** 把一条 MIDI 片段按轨道拆成多条（只在独立 App 可用：要建新片段）。 */
+    splitMidi?: boolean;
     group?: boolean;
     ungroup?: boolean;
     convertToPitchRef?: boolean;
     updatePitchRef?: boolean;
+    /**
+     * 「取自 MIDI 片段」（独立 App 的显式参考）。
+     *
+     * 【为什么挂在可用性上而不是能力位上】插件里恒不可用 —— 宿主 item 的 take 同时
+     * 持有音频与 MIDI，没有"另一条片段"这个概念（I8）。这是**形态**差异，不是宿主
+     * 能力位。
+     */
+    attachPitchReference?: boolean;
     exportMidi?: boolean;
+    midiTake?: boolean;
+    midiPreview?: boolean;
+    editMidi?: boolean;
+    copyMidi?: boolean;
+    openHostMidiEditor?: boolean;
     addToParamSelection?: boolean;
     silenceDetection?: boolean;
     scanFakeStereo?: boolean;
@@ -177,6 +211,8 @@ export interface ClipMenuInput {
     pluginMode: boolean;
     caps: ClipMenuCaps;
     available: ClipMenuAvailability;
+    /** 「取自 MIDI 片段」的候选清单（独立 App 由调用方按同组筛好）。 */
+    pitchReferenceCandidates?: readonly ClipMenuPitchReferenceCandidate[];
     shortcuts?: ClipMenuShortcuts;
     t: (key: MessageKey) => string;
 }
@@ -213,7 +249,16 @@ export function collapseClipMenuEntries(entries: readonly ClipMenuEntry[]): Clip
 
 // ── 纯判定 ──────────────────────────────────────────────────────────────────
 
-export const isPitchClip = (clip: ClipInfo): boolean => clip.midiNoteCount != null;
+export const isPitchClip = (clip: ClipInfo): boolean =>
+    resolveClipContentKind(clip) === "pitch_reference";
+
+/** 普通 MIDI Take：有 MIDI 内容，但不覆盖原声。 */
+export const isMidiTakeClip = (clip: ClipInfo): boolean =>
+    resolveClipContentKind(clip) === "midi_take";
+
+/** 任一 MIDI 内容（音高参考或普通 MIDI Take）。 */
+export const isMidiContentClip = (clip: ClipInfo): boolean =>
+    resolveClipContentKind(clip) !== "audio";
 
 /** 某个片段是否至少有一个 take 带音频源（静音检测的前提）。 */
 export const hasAudioTake = (clip: ClipInfo): boolean =>
@@ -251,6 +296,7 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
         pluginMode,
         caps,
         available,
+        pitchReferenceCandidates = [],
         shortcuts = {},
         t,
     } = input;
@@ -260,8 +306,9 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
     const activeTake = takes.find((take) => take.id === clip.activeTakeId) ?? takes[0];
 
     const allPitch = selectedClips.length > 0 && selectedClips.every(isPitchClip);
-    const anyPitch = selectedClips.some(isPitchClip);
-    const hasMixedTypes = anyPitch && !allPitch;
+    const allMidiContent = selectedClips.length > 0 && selectedClips.every(isMidiContentClip);
+    const anyMidiContent = selectedClips.some(isMidiContentClip);
+    const hasMixedTypes = anyMidiContent && !allMidiContent;
 
     const allMuted = isMulti ? selectedClips.every((c) => c.muted) : clip.muted;
     const allReversed = isMulti ? selectedClips.every((c) => c.reversed) : clip.reversed;
@@ -276,6 +323,7 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
     const glueDisabled =
         !isMulti ||
         hasMixedTypes ||
+        anyMidiContent ||
         !selectedClips[0]?.trackId ||
         selectedClips.some((c) => c.trackId !== selectedClips[0].trackId);
 
@@ -418,7 +466,7 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
                 );
             }
             // 替换素材：作用对象是**活跃 take** 的源媒体，因此归入 Take 范畴。
-            if (!allPitch) {
+            if (!allMidiContent) {
                 takeChildren.push(
                     item(
                         isMulti ? "replace-all" : "replace",
@@ -427,13 +475,31 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
                     ),
                 );
             }
-            if (anyPitch && available.replaceMidi && caps.midiAsClip) {
+            // 【替换已有 MIDI 内容的判据是「能写宿主 take」】`midiAsClip` 回答的是
+            // "能不能新建一个 MIDI 片段"，而替换写的是**已有 take** 的事件流 ——
+            // 两者可以各自缺失（例如只有创建接口的宿主）。独立 App 没有宿主，
+            // 判据退回 `midiAsClip`（它在本地的含义就是"能建/能改 MIDI 片段"）。
+            // 【为什么按 pluginMode 分支而不是 `??`】能力位在独立 App 里是 `false`
+            // 而不是 `undefined`，用空值合并会把独立 App 的入口整条吃掉。
+            if (
+                anyMidiContent &&
+                available.replaceMidi &&
+                (pluginMode ? caps.midiWrite === true : caps.midiAsClip)
+            ) {
                 takeChildren.push(
                     item(
                         isMulti ? "replace-midi-all" : "replace-midi",
                         isMulti ? t("ctx_replace_midi_all") : t("ctx_replace_midi"),
                     ),
                 );
+            }
+            /*
+             * 「按轨道拆分」是**事后动作**：导入时不再问"要不要分轨"，用户看到内容
+             * 之后才决定。它要建新片段，因此与"替换 MIDI"共用 `caps.midiAsClip`
+             * —— 插件里片段归宿主，拆不出来（该能力位在插件里恒为 false）。
+             */
+            if (anyMidiContent && available.splitMidi && caps.midiSplitTracks === true) {
+                takeChildren.push(item("split-midi-tracks", t("ctx_split_midi_tracks")));
             }
         }
     }
@@ -446,7 +512,7 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
     });
 
     // ── 声道模式 / 倒放 / 循环 ─────────────────────────────────────────────
-    if (available.channelMode && caps.editClips) {
+    if (available.channelMode && caps.editClips && !anyMidiContent) {
         const channelChildren: ClipMenuEntry[] = CHANNEL_MODE_OPTIONS.map((option) =>
             item(
                 "channel-mode-" + String(option.value),
@@ -539,13 +605,15 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
                 }),
             );
         }
-        out.push(
-            item(
-                isMulti ? "normalize-all" : "normalize",
-                isMulti ? t("ctx_normalize_all") : t("ctx_normalize"),
-                { shortcut: shortcuts.normalize },
-            ),
-        );
+        if (!allMidiContent) {
+            out.push(
+                item(
+                    isMulti ? "normalize-all" : "normalize",
+                    isMulti ? t("ctx_normalize_all") : t("ctx_normalize"),
+                    { shortcut: shortcuts.normalize },
+                ),
+            );
+        }
         if (available.addToParamSelection) {
             out.push(
                 item("add-to-param-selection", t("ctx_add_to_param_selection"), {
@@ -571,9 +639,65 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
         return out;
     });
 
+    // ── MIDI Take / 音高参考 ───────────────────────────────────────────────
+    section(() => {
+        const out: ClipMenuEntry[] = [];
+        /*
+         * 【判据是 `clipHasMidiTake`，不是 `isMidiContentClip`】后者读的是 Clip 的
+         * **active-take 投影**：混合 Take 的 Clip 在 active 是音频时会被判成音频，
+         * 于是右键里根本没有"编辑 MIDI"。用户以为这条 Clip 没有 MIDI。
+         */
+        const midiTakes = !isMulti && clipHasMidiTake(clip) ? listMidiTakes(clip) : [];
+        if (!isMulti && clipHasMidiTake(clip) && available.editMidi) {
+            if (midiTakes.length > 1) {
+                // 多条 MIDI Take：直接给出「编辑哪一条」，不必先切 active 再右键。
+                out.push({
+                    kind: "submenu",
+                    key: "edit-midi-take",
+                    label: t("midi_context_edit"),
+                    children: midiTakes.map((take) =>
+                        item(
+                            "edit-midi-take:" + take.id,
+                            (take.id === clip.activeTakeId ? "\u2713 " : "\u2003 ") +
+                                (take.name || take.id),
+                        ),
+                    ),
+                });
+            } else {
+                out.push(item("edit-midi", t("midi_context_edit")));
+            }
+        }
+        // 【复制 MIDI 不需要宿主写能力】它只读快照、写系统剪贴板，与「导出 MIDI」
+        // 同一类纯数据变换。因此判据只是"这个片段有 MIDI 内容"，不挂宿主能力位。
+        if (!isMulti && clipHasMidiTake(clip) && available.copyMidi) {
+            out.push(item("copy-midi", t("ctx_copy_midi")));
+        }
+        // 【宿主原生编辑器只在插件里存在】它是"回到 REAPER 改 MPE/articulation"
+        // 的出口；独立 App 没有宿主，这一条自然不出现。
+        if (!isMulti && clipHasMidiTake(clip) && available.openHostMidiEditor) {
+            out.push(item("host-midi-editor", t("ctx_open_host_midi_editor")));
+        }
+        if (!isMulti && clipHasMidiTake(clip) && available.midiTake) {
+            out.push(
+                item(
+                    "midi-preview",
+                    clip.midiPreviewEnabled === false
+                        ? t("ctx_midi_monitor_on")
+                        : t("ctx_midi_monitor_off"),
+                    { disabled: available.midiPreview === false },
+                ),
+                item("midi-as-pitch-ref", t("ctx_midi_as_pitch_ref")),
+            );
+        }
+        if (!isMulti && isPitchClip(clip) && available.midiTake) {
+            out.push(item("midi-clear-pitch-ref", t("ctx_midi_clear_pitch_ref")));
+        }
+        return out;
+    });
+
     // ── 音高参考 ───────────────────────────────────────────────────────────
     section(() => {
-        if (!allPitch && available.convertToPitchRef) {
+        if (!allPitch && !allMidiContent && available.convertToPitchRef) {
             return [item("pitch-reference-convert", t("ctx_convert_to_pitch_ref"))];
         }
         if (allPitch && available.updatePitchRef) {
@@ -582,10 +706,66 @@ export function buildClipMenuModel(input: ClipMenuInput): ClipMenuEntry[] {
         return [];
     });
 
+    // ── 取自 MIDI 片段（独立 App 的显式音高参考） ────────────────────────────
+    section(() => {
+        if (isMulti || !available.attachPitchReference) return [];
+        const candidates = pitchReferenceCandidates;
+        const current = clip.midiPitchReference ?? null;
+        const children: ClipMenuEntry[] = [];
+        if (candidates.length === 0) {
+            /*
+             * 空清单**要说话**：这一条出现就说明"这条片段可以挂参考"，而同一组里
+             * 一条 MIDI 都没有。静默隐藏会让人以为菜单里根本没有这个功能。
+             */
+            children.push({
+                kind: "heading",
+                key: "pitch-reference-empty",
+                text: t("midi_reference_attach_empty"),
+            });
+        } else {
+            /*
+             * 【为什么按轨道分组】候选是"同组里所有含 MIDI 的片段"：一个编曲组里可能
+             * 同时有贝斯、铺底、旋律三条 MIDI 轨。不分组时用户看到的是十几个名字，
+             * 而他要找的往往只是"我那条贝斯"。
+             */
+            const trackNames = [...new Set(candidates.map((candidate) => candidate.trackName))];
+            for (const trackName of trackNames) {
+                if (trackNames.length > 1) {
+                    children.push({
+                        kind: "heading",
+                        key: "pitch-reference-track-" + trackName,
+                        text: trackName,
+                    });
+                }
+                for (const candidate of candidates) {
+                    if (candidate.trackName !== trackName) continue;
+                    children.push(
+                        item(
+                            "pitch-reference-attach:" + candidate.clipId,
+                            (current?.clipId === candidate.clipId ? "\u2713 " : "\u2003 ") +
+                                candidate.label,
+                        ),
+                    );
+                }
+            }
+        }
+        if (current != null) {
+            children.push(item("pitch-reference-clear", t("midi_reference_attach_clear")));
+        }
+        return [
+            {
+                kind: "submenu",
+                key: "pitch-reference",
+                label: t("midi_reference_attach_from"),
+                children,
+            },
+        ];
+    });
     // ── 导出 ───────────────────────────────────────────────────────────────
     section(() => {
         const out: ClipMenuEntry[] = [];
-        if (!allPitch && caps.quickExport) out.push(item("quick-export", t("ctx_quick_export")));
+        if (!allMidiContent && caps.quickExport)
+            out.push(item("quick-export", t("ctx_quick_export")));
         if (available.exportMidi) out.push(item("export-midi", t("ctx_export_midi")));
         return out;
     });

@@ -442,7 +442,9 @@ export function registerAudio(builder: ActionReducerMapBuilder<SessionState>) {
                 return;
             }
             const ok = Boolean(payload.ok);
-            state.status = ok ? "MIDI clip created" : "MIDI import failed";
+            // 【成功不发言】导入的反馈是片段出现在时间轴上（并且会被选中）。状态栏
+            // 只在失败时说话 —— "已创建 MIDI 音频块"是操作回执，不是状态。
+            state.status = ok ? "" : "MIDI import failed";
             if (ok && payload.imported && payload.imported.tracks) {
                 applyTimelineStatePreservingPitchVisuals(state, payload.imported);
                 if (payload.newClipIds && payload.newClipIds.length > 0) {

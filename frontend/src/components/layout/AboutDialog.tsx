@@ -142,7 +142,7 @@ export function AboutDialog({ open, onOpenChange }: AboutDialogProps) {
         >
             <AppForm>
                 <Flex direction="column" gap="2">
-                    <Flex align="center" gap="2">
+                    <Flex align="center" gap="2" wrap="wrap">
                         <span className="hs-type-muted">{tf("about_version")}</span>
                         <span className="hs-type-body font-medium">{info?.version ?? "…"}</span>
                         {info?.dirty ? (
@@ -155,7 +155,7 @@ export function AboutDialog({ open, onOpenChange }: AboutDialogProps) {
                         ) : null}
                     </Flex>
                     {showCommit ? (
-                        <Flex align="center" gap="2">
+                        <Flex align="center" gap="2" wrap="wrap">
                             <span className="hs-type-muted">{tf("about_commit")}</span>
                             {pluginMode ? (
                                 <>
@@ -204,7 +204,7 @@ export function AboutDialog({ open, onOpenChange }: AboutDialogProps) {
                          * 完成前是 null。若在这里直接渲染"不含 Commit"，打开对话框的头
                          * 一帧会闪一句错误结论，随后被真实值替换 —— 那比不显示更糟。
                          */
-                        <Flex align="center" gap="2">
+                        <Flex align="center" gap="2" wrap="wrap">
                             <span className="hs-type-muted">{tf("about_commit")}</span>
                             <span className="hs-type-caption">
                                 {tf("about_commit_unavailable")}

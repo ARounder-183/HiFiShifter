@@ -2,8 +2,8 @@
 use super::{checked, HostClipTarget};
 use crate::editor::session::EditorSession;
 use crate::host::geometry::host_value_compatible;
-use crate::render::extension::ExtensionOwner;
-use crate::sync::MutexExt;
+use crate::render::extension::{ExtensionOwner, RenderDirtyReason};
+use crate::sync::{MutexExt, DOCUMENT_TRANSACTION};
 use hifishifter_kernel::state::{Clip, ClipStatePatch, TimelineState};
 use serde_json::Value;
 use std::ffi::{c_void, CStr};
@@ -1314,7 +1314,9 @@ pub(crate) fn execute_managed(
             None
         } else {
             let clip = {
-                let timeline = document.timeline.lock_or_recover();
+                let timeline = document
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
                 timeline
                     .as_ref()
                     .ok_or("host timeline unavailable")?
@@ -1376,7 +1378,7 @@ pub(crate) fn execute_managed(
                 }
                 let mut style = document
                     .edits
-                    .lock_or_recover()
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
                     .fades
                     .get(&target.geometry.item_id)
                     .cloned()
@@ -1721,25 +1723,31 @@ pub(crate) fn execute_managed(
     })();
     if result.is_ok() && !styles.is_empty() {
         {
-            let _transaction = document.transaction.lock_or_recover();
-            let mut edits = document.edits.lock_or_recover();
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             edits.fades.extend(styles);
             edits.revision = edits
                 .revision
                 .checked_add(1)
                 .ok_or("edit revision exhausted")?;
         }
-        for owner in document.renderer_owners() {
-            owner.prepare();
-        }
+        document.notify_render_input_changed(RenderDirtyReason::UserEdit);
     }
     // 本地属性与几何写回同一提交点：宿主写回失败时一并回滚（`locals` 被丢弃）。
     // 这里**不** bump revision —— 几何已经 bump 过；只带本地属性的批次不写宿主，
     // 但仍要重新投影，所以放在同一事务里 merge 后由下面统一 `prepare()`。
     if result.is_ok() && !locals.is_empty() {
         let changed = {
-            let _transaction = document.transaction.lock_or_recover();
-            let mut edits = document.edits.lock_or_recover();
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             let mut changed = false;
             for (item, local) in locals {
                 let entry = edits.clip_local.entry(item).or_default();
@@ -1757,9 +1765,7 @@ pub(crate) fn execute_managed(
             changed
         };
         if changed {
-            for owner in document.renderer_owners() {
-                owner.prepare();
-            }
+            document.notify_render_input_changed(RenderDirtyReason::UserEdit);
         }
     }
     let result = match result {
@@ -1844,7 +1850,7 @@ pub(crate) fn execute_managed(
     //   * 清单早退"令牌未变 + 距上次采集 < 1 s"（方向位**不**推进宿主的
     //     `GetProjectStateChangeCount`，令牌不变是常态）；
     //   * 定时器 100 ms 枚举节流（忙时静默跳过）；
-    //   * `host_query_transaction` 在后台事务持有文档时直接放弃本轮。
+    //   * `try_transaction` 在后台事务持有文档时直接放弃本轮。
     // 三道叠加的真机后果（23 次现场失败）：完成门把预算（24 次退避 ≈ 10.6 s）耗尽，
     // 而 REAPER 的 ARA 文档再同步在 +11.2 s 才到 —— 用户看到
     // "clip was edited in the host but its ARA geometry has not caught up"，
@@ -1999,7 +2005,11 @@ mod tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         for gain in [0.5, 0.] {
             let plan = editor
                 .plan_host_edit("set_clip_state", &json!({"clipId":clip.id,"itemGain":gain}))
@@ -2068,7 +2078,11 @@ mod tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         // 【先记 item 层】这一条要证明的是"item 层一位都没动"，所以基准必须来自
         // 写之前的宿主读数，而不是内核里的 clip 值（两者在夹具里本来就可以不同）。
         let native = clip.id.strip_prefix(&editor.namespace).unwrap();
@@ -2126,7 +2140,11 @@ mod tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_edit("set_clip_state", &json!({"clipId":clip.id,"itemGain":1.7}))
             .unwrap();
@@ -2198,7 +2216,11 @@ mod tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_edit("set_clip_state", &json!({"clipId":clip.id,"itemGain":4.0}))
             .unwrap();
@@ -2233,11 +2255,18 @@ mod tests {
         let (_model, owner, _id) = crate::editor::session::tests::fixture();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip_id = editor.timeline.lock_or_recover().clips[0].id.clone();
+        let clip_id = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .id
+            .clone();
         // 在另一线程持锁 panic ⇒ 毒化时间线锁（模拟"某线程在写时间线时崩了"）。
         let poisoned = Arc::clone(&editor);
         let _ = std::thread::spawn(move || {
-            let _guard = poisoned.timeline.lock_or_recover();
+            let _guard = poisoned
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             panic!("poison the editor timeline");
         })
         .join();
@@ -2255,7 +2284,11 @@ mod tests {
         let (_model, owner, _id) = crate::editor::session::tests::fixture();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_edit(
                 "set_clip_state",
@@ -2309,7 +2342,11 @@ mod tests {
             )
             .is_err());
         assert_eq!(
-            editor.timeline.lock_or_recover().clips[0].start_sec,
+            editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clips[0]
+                .start_sec,
             clip.start_sec,
             "纯规划不得修改actor私有几何"
         );
@@ -2322,12 +2359,22 @@ mod tests {
     /// 此前规划器用 `(end − start) / rate` 反推长度，对回绕窗口必然得出负数 ⇒
     /// 一次 slip 提交整批被拒："source trim window must have positive length"。
     /// 修复后 Loop 分支不动长度（长度只能来自补丁或编辑前的值）。
+    ///
+    /// 【回绕窗口的落点】规划器接受它，但内核的 `normalize_source_window` 把
+    /// `loop && end < start` 判成**内翻**（跨度变负，回绕数学整体反向），并按
+    /// "起点 + 长度 × 速率"重写成一条跨度一致的正向窗口。于是这里钉的是
+    /// "起点原样、跨度等于本片段真正消费掉的素材"，而不是"终点逐字等于送进来的
+    /// 那个回绕值" —— 后者与片段长度无关，本来就不是一条自洽的窗口。
     #[test]
     fn a_loop_slip_with_a_wrapped_window_keeps_its_length() {
         let (_model, owner, _id) = crate::editor::session::tests::fixture();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         // 回绕窗口：媒体长 2.0，slip 把窗口推过文件头，end(0.4) < start(1.6)。
         // 前端 `computeSlipWindow` 的取模输出就长这样。
         let plan = editor
@@ -2350,9 +2397,14 @@ mod tests {
             edit.after.length_sec
         );
         assert!(
-            (edit.after.source_start_sec - 1.6).abs() < 1e-9
-                && (edit.after.source_end_sec - 0.4).abs() < 1e-9,
+            (edit.after.source_start_sec - 1.6).abs() < 1e-9,
             "回绕锚点必须原样入库：{:?}",
+            edit.after.source_start_sec
+        );
+        let consumed = clip.length_sec * f64::from(clip.playback_rate);
+        assert!(
+            (edit.after.source_end_sec - (1.6 + consumed)).abs() < 1e-9,
+            "回绕窗口必须被修成一条跨度一致的正向窗口：{:?}",
             (edit.after.source_start_sec, edit.after.source_end_sec)
         );
         editor.close();
@@ -2375,7 +2427,11 @@ mod tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan=editor.plan_host_edit("set_clip_state",&json!({"clipId":clip.id,"startSec":3.,"lengthSec":8./44100.,"clipPlaybackRate":0.5})).unwrap();
         host.reset();
         execute(&owner, plan, || document.is_alive()).unwrap();
@@ -2401,7 +2457,14 @@ mod tests {
             geometry.to_string().contains("incompatible"),
             "未模拟ARA回流，不能伪造已同步模型"
         );
-        assert_eq!(editor.timeline.lock_or_recover().clips[0].start_sec, 0.);
+        assert_eq!(
+            editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clips[0]
+                .start_sec,
+            0.
+        );
         document.close();
     }
     /// 旧快照仍ok也不能结束移动；长度/倍率/淡变宽度均须准确回流，且缺失clip不可成功。
@@ -2410,7 +2473,11 @@ mod tests {
         let (_model, owner, _id) = crate::editor::session::tests::fixture();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_edit(
                 "set_clip_state",
@@ -2441,7 +2508,11 @@ mod tests {
         let (_model, owner, _id) = crate::editor::session::tests::fixture();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_edit("set_clip_state", &json!({"clipId":clip.id,"startSec":3.}))
             .unwrap();
@@ -2475,7 +2546,11 @@ mod tests {
         let (_model, owner, _id) = crate::editor::session::tests::fixture();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
 
         let plan = editor
             .plan_host_edit(
@@ -2531,7 +2606,11 @@ mod tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_edit(
                 "set_clip_state",
@@ -2595,7 +2674,11 @@ mod tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         // ① 宿主先自作主张了一次（真实形状：REAPER 按工程级 auto-crossfade 写了 1.0）。
         // 模型此刻是夹具的冷播种值 0.4 —— 插件**没有**写过它，这正是"移动要与几何
         // 一起把宿主拉回模型值"要覆盖的那一档。
@@ -2646,7 +2729,11 @@ mod tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan=editor.plan_host_edit("set_clip_state",&json!({"clipId":clip.id,"fadeInSec":0.00002,"fadeOutSec":0.00003,
             "autoFadeInSec":0.,"autoFadeOutSec":0.,"fadeInShape":clip.fade_in_shape,"fadeOutShape":clip.fade_out_shape,
             "fadeInDir":clip.fade_in_dir,"fadeOutDir":clip.fade_out_dir})).unwrap();
@@ -2828,7 +2915,11 @@ mod tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_edit("set_clip_state", &json!({"clipId":clip.id,"reversed":true}))
             .expect("倒放补丁必须被接受");
@@ -2878,7 +2969,11 @@ mod tests {
         let (_model, owner, _id) = crate::editor::session::tests::fixture();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let payload = |after: &Clip, reversed: bool, loop_enabled: bool| {
             json!({"clips":[{
                 "id": after.id,
@@ -2949,7 +3044,11 @@ mod tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_edit("set_clip_state", &json!({"clipId":clip.id,"reversed":true}))
             .expect("倒放补丁必须被接受");
@@ -2997,7 +3096,11 @@ mod tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_edit("set_clip_state", &json!({"clipId":clip.id,"reversed":true}))
             .expect("倒放补丁必须被接受");
@@ -3069,7 +3172,11 @@ FILE \"ara://source\"
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let sibling = clip
             .takes
             .iter()
@@ -3138,7 +3245,11 @@ FILE \"ara://source\"
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_edit("set_clip_state", &json!({"clipId":clip.id,"reversed":true}))
             .expect("倒放补丁必须被接受");
@@ -3202,7 +3313,11 @@ FILE \"ara://source\"
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let sibling = clip
             .takes
             .iter()
@@ -3286,7 +3401,11 @@ FILE \"ara://source\"
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let sibling = clip
             .takes
             .iter()
@@ -3333,7 +3452,11 @@ FILE \"ara://source\"
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let active_take = clip
             .active_take_id
             .clone()
@@ -3371,7 +3494,11 @@ FILE \"ara://source\"
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let group = 123_456_789_i32;
         let plan = editor
             .plan_host_edit(
@@ -3444,7 +3571,11 @@ FILE \"ara://source\"
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
 
         // 回执的字段表现在是三元的（键 / 期望值 / 本次补丁是否写过它）；
         // 这条用例只关心"哪些字段进了门"，把第三位剥掉即可。
@@ -3550,7 +3681,11 @@ FILE \"ara://source\"
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_edit(
                 "set_clip_state",
@@ -3597,7 +3732,11 @@ FILE \"ara://source\"
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let plan = editor
             .plan_host_edit(
                 "set_clip_state",

@@ -76,6 +76,33 @@ export function isScaleKey(value: string): value is ScaleKey {
     return (SCALE_KEYS as readonly string[]).includes(value);
 }
 
+/**
+ * 调号（升降号个数）→ 内置音阶键名。
+ *
+ * # 为什么只按调号、不看 `minor`
+ *
+ * `ScaleLike` 的键名代表的是**音级集合**（`SCALE_LABELS` 把它写成「C / Am」）。
+ * 关系小调与它的关系大调七个音完全相同，因此 `sf = 0` 无论写大调还是小调，
+ * 高亮的都是 C / Am 那一组。把 `minor` 折进键名只会得到「A 大调」—— 三个升号，
+ * 与小调差三个音。
+ *
+ * # 为什么超界要夹而不是返回 null
+ *
+ * `sf` 超出 ±7 是非法 SMF 数据（标准只定义 -7..+7）。夹到最近的一端让那一行
+ * 仍然有音阶参照；返回 null 会让整块音阶带熄灭，用户看不出"是数据坏了"。
+ *
+ * @param sharpsFlats 调号里的升降号个数（负 = 降号）。
+ * @returns 该调号对应的内置音阶键名。
+ */
+export function scaleKeyForSignature(sharpsFlats: number): ScaleKey {
+    const sf = Number.isFinite(sharpsFlats) ? Math.round(sharpsFlats) : 0;
+    // 升号顺序 / 降号顺序（C 起，每步一个纯五度）；末尾两项是等音替代。
+    const sharps: readonly ScaleKey[] = ["C", "G", "D", "A", "E", "B", "Gb", "Db"];
+    const flats: readonly ScaleKey[] = ["C", "F", "Bb", "Eb", "Ab", "Db", "Gb", "B"];
+    if (sf >= 0) return sharps[Math.min(sf, sharps.length - 1)]!;
+    return flats[Math.min(-sf, flats.length - 1)]!;
+}
+
 export function normalizeCustomScaleNotes(notes: readonly number[]): number[] {
     return normalizePitchClasses(notes);
 }

@@ -29,6 +29,7 @@ import {
     type PluginApplyState,
 } from "../../features/ara/pluginApplyStore";
 import { AppStatusProgressChips } from "./AppStatusProgressChips";
+import { RENDER_CHIP_SHOW_DELAY_MS } from "../../features/ara/useRenderStatus";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -60,6 +61,7 @@ function pluginState(overrides: Partial<PluginApplyState> = {}): PluginApplyStat
 }
 
 beforeEach(() => {
+    vi.useFakeTimers();
     localStorage.setItem(LOCALE_KEY, "en-US");
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     resetPluginApplyStoreForTests();
@@ -75,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
     act(() => root.unmount());
+    vi.useRealTimers();
     container.remove();
     document.body.innerHTML = "";
     localStorage.removeItem(LOCALE_KEY);
@@ -96,6 +99,14 @@ async function render() {
     });
 }
 
+/** 渲染并把"亮起延迟"走完：状态片只在持续为真超过门槛之后才出现。 */
+async function renderAndSettle(): Promise<void> {
+    await render();
+    await act(async () => {
+        vi.advanceTimersByTime(RENDER_CHIP_SHOW_DELAY_MS + 10);
+    });
+}
+
 function text(): string {
     return container.textContent ?? "";
 }
@@ -108,7 +119,7 @@ test("插件模式下快照的 rendering_active / render_progress 驱动渲染�
     publishPluginApplyStateForTests(
         pluginState({ rendering_active: true, render_progress: 0.42, render_audible_stale: false }),
     );
-    await render();
+    await renderAndSettle();
     expect(text()).toContain(enUS.common_rendering);
     expect(text()).toContain("42%");
 });
@@ -121,7 +132,7 @@ test("渲染中片跟随用户自定义的强调色，而不是灰色", async ()
     publishPluginApplyStateForTests(
         pluginState({ rendering_active: true, render_progress: 0.42, render_audible_stale: false }),
     );
-    await render();
+    await renderAndSettle();
     const chip = Array.from(container.querySelectorAll("span")).find((element) =>
         element.textContent?.includes(enUS.common_rendering),
     );
@@ -140,7 +151,7 @@ test("stale 时左侧仍然显示百分比（百分比只有一个来源）", as
     publishPluginApplyStateForTests(
         pluginState({ rendering_active: true, render_progress: 0.42, render_audible_stale: true }),
     );
-    await render();
+    await renderAndSettle();
     // 【为什么不再让位】右侧那条百分比只在 `audible_state === "stale"` 时出现，而那个
     // 分支在 ARA 下恒不成立（一旦发布过快照就永远不是 stale）。两边都不显示，用户就
     // 永远看不到百分比 —— 这正是报障的形状。现在百分比固定由左侧承担。
@@ -156,7 +167,7 @@ test("0% 是真读数，不是「没有进度」", async () => {
     publishPluginApplyStateForTests(
         pluginState({ rendering_active: true, render_progress: 0, render_audible_stale: false }),
     );
-    await render();
+    await renderAndSettle();
     expect(text()).toContain(enUS.common_rendering);
     expect(text()).toContain("0%");
 });
@@ -169,7 +180,7 @@ test("null 进度只显示「渲染中」，不编一个数字", async () => {
     publishPluginApplyStateForTests(
         pluginState({ rendering_active: true, render_progress: null, render_audible_stale: false }),
     );
-    await render();
+    await renderAndSettle();
     expect(text()).toContain(enUS.common_rendering);
     expect(text()).not.toMatch(/\d+%/);
 });
@@ -179,7 +190,7 @@ test("独立 App 仍读 Redux 与 appStatusProgressBus", async () => {
         setPlaybackRenderingState({ active: true, target: "background", blocking: false }),
     );
     appStatusProgressBus.setRenderingProgress(0.42);
-    await render();
+    await renderAndSettle();
     expect(text()).toContain(enUS.common_rendering);
     expect(text()).toContain("42%");
 });

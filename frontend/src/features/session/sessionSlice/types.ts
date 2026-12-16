@@ -1,4 +1,5 @@
 // Session 状态类型。拆自 sessionSlice，供 reducer / helper / thunk 共享。
+import type { MidiEditorSettings } from "../../midiEditor/settings";
 import type { DeferredSnapshot, GestureKind } from "../gestureSession";
 import type { HistoryRecordSummary, HostAudioPayload } from "../../../types/api";
 import type {
@@ -37,6 +38,7 @@ import type { CustomScalePreset } from "../../../utils/customScales";
 import type { AutoScrollMode } from "../../../utils/autoFollowScroll";
 import type { RippleScope } from "../rippleMode";
 import type { BaselineMode, VibratoPreset } from "../../vibrato/vibratoTypes";
+import type { ClipSelectionSnapshot } from "../../selection/clipSelectionModel";
 
 export type { FadeCurveType } from "../sessionTypes";
 export type {
@@ -132,6 +134,23 @@ export interface SessionState {
     snapEnabled: boolean;
     /** 完整的时间轴吸附/网格设置（snapEnabled 仅作为旧字段镜像 enabled）。 */
     timelineSnap: TimelineSnapSettings;
+    /**
+     * MIDI 编辑器自己的网格 / 吸附 / 默认值设置片。
+     *
+     * 【为什么与 timelineSnap 并列而不是塞进它】两者服务不同的编辑对象：
+     * 时间轴吸附对 clip 边界与光标，MIDI 吸附对音符起止。共用一份会让
+     * “为把音符对到 1/16 而改整个工程网格”成为唯一路径（见 features/midiEditor/settings.ts）。
+     */
+    midiEditor: MidiEditorSettings;
+    /**
+     * MIDI 编辑器**当前绑定**到哪个片段 / take。
+     *
+     * 【为什么属于会话而不是停靠布局】窗口只描述"在哪、多大、和谁一组"；内容属于
+     * 工程。旧实现把 `clipId`/`takeId` 写进 `dock.forms[id].props`，于是绑定跨工程、
+     * 跨崩溃存活 —— 用户换一个工程后，那五个窗口仍然绑着上个工程的片段，双击新片段
+     * 只会再追加第六个。这里与工程同寿：新建 / 打开 / 关闭工程一律清空。
+     */
+    midiEditorBinding: { clipId: string; takeId: string | null } | null;
     /**
      * Tempo Map 数据（null = 无 Tempo Map，使用工程全局 BPM/拍号/音阶）。
      * 变化点按秒锚定；0 位置点始终存在。
@@ -368,6 +387,13 @@ export interface SessionState {
     // - Not included in undo/redo snapshots.
     // - Should be bumped on any timeline/undo/redo operation that may affect param rendering.
     paramsEpoch: number;
+    /**
+     * 上一次看到的时间线载荷里的参数模型版本（缺省 = 旧后端 / 还没收到过）。
+     *
+     * 用来区分「参数真的变了」与「只是一次与参数无关的时间线刷新」；后者不再
+     * 推进 paramsEpoch，参数编辑器因此不会为没变的窗口反复取数。
+     */
+    lastParamsRevision?: number;
     /** 单调递增，任何 clip 的 playbackRate 变更时 +1，强制 UI 刷新 */
     playbackRateVersion: number;
 
@@ -422,8 +448,25 @@ export interface SessionState {
      */
     pendingImports: PendingImportRecord[];
     selectedTrackId: string | null;
+    /**
+     * Clip 选择的**唯一真值**。
+     *
+     * 【为什么是一个快照而不是三个字段】`selectedClipId` + `multiSelectedClipIds` +
+     * `multiSelectionIntentional` 可以组合出五种互相矛盾的状态，渲染层只能靠
+     * "或"去兜底 —— 于是 Ctrl 框选把 multi 清空后，最后点击的那条 clip 仍然留着
+     * 描边。快照里 `ids` 是全部被选中的对象，`primaryId` 只是焦点，空集合是合法
+     * 状态（此时 primary 必须为 null）。见 `features/selection/clipSelectionModel`。
+     */
+    clipSelection: ClipSelectionSnapshot;
+    /**
+     * **投影**：主目标（= `clipSelection.primaryId`）。
+     *
+     * 【为什么还留着】尚未迁移的消费者仍在读它。它由同一个 reducer 与快照一起
+     * 写入，因此不可能与 `ids` 打架 —— 但它**不是**真值，新代码请用
+     * `selectPrimaryClipId` / `clipSelection`。
+     */
     selectedClipId: string | null;
-    /** 多选 clip 的 id 列表（框选 / 主修饰键 + 点击） */
+    /** **投影**：= `clipSelection.ids`（框选 / 主修饰键 + 点击）。 */
     multiSelectedClipIds: string[];
     /**
      * 多选集合是否来自**用户显式选择**。
@@ -438,6 +481,7 @@ export interface SessionState {
      * 多个 clip 都在集合里，用户随手抓一个拖，右邻就跟着走——这正是
      * 「拖一个 clip，右边的 clip 也跟着动」的根因（多选描边仅 2px，看不出来）。
      */
+    /** **投影**：= `clipSelection.intentional`（见上）。 */
     multiSelectionIntentional: boolean;
     /** 参数编辑器当前是否存在参数线选区（PianoRollPanel selectionUi 同步；
      *  复制/剪切路由依据之一，见 focusRouting.resolveCopyCutRoute） */
@@ -457,15 +501,38 @@ export interface SessionState {
      *   Clip 自己的曲线，与根轨道合成的 pv.orig 不同）。
      *
      * key: clip_id
-     * value: { curveStartSec, midiCurve, framePeriodMs }
+     * value: { curveStartSec, sourceWindowSec, midiCurve, framePeriodMs }
      */
     clipPitchCurves: Record<
         string,
         {
             /** MIDI 曲线第 0 帧对应的 timeline 绝对时间（秒） */
             curveStartSec: number;
+            /**
+             * 这条曲线描述的是**哪一段源**（源域秒，含两端）。
+             *
+             * 【为什么它是有效性的唯一判据】参考线是"某一段源内容"的采样，而它画在
+             * 哪由 clip 的**工程位置**决定。移动 clip 不换源窗口 —— 曲线仍然有效，
+             * 只是要画在别处；裁剪 / 拉伸换源窗口 —— 曲线必须重取。此前判据只有
+             * `curveStartSec`（= 工程位置），于是"移动"被误判成"失效"，参考线消失
+             * 且永不回来（补取只补"完全没有曲线"的 clip）。
+             *
+             * 旧后端没有这个字段：那时只能退回按位置判断（见 `clipPitchOverlay`）。
+             */
+            sourceWindowSec?: [number, number];
             midiCurve: number[];
             framePeriodMs: number;
+            /**
+             * 生成这条曲线时的几何指纹（与后端 `clip_pitch_emit_key` 同一算法）。
+             *
+             * 【为什么需要它】推送通道与补取通道是两条独立链路，晚到的旧回包会覆盖
+             * 新曲线。窗口比对只能判断"这份描述的是不是当前几何"，判断不了"这份比
+             * 手上的旧" —— 两条通道各发一份**同一个**窗口、但内容更旧的曲线时，
+             * 窗口比对会同时接受两者。
+             */
+            geometryKey?: number;
+            /** 推送序号（会话内单调）。旧后端没有该字段。 */
+            emitSeq?: number;
         }
     >;
     clipFormantStatus: Record<string, "ready" | "rebuilding" | "failed">;
@@ -579,8 +646,6 @@ export interface SessionState {
     project: {
         name: string;
         path: string | null;
-        /** 上次“另存为”选择的格式（默认 hshp）。 */
-        lastSaveFormat: ProjectSaveFormat;
         dirty: boolean;
         recent: string[];
         notesMarkdown: string;
@@ -656,6 +721,17 @@ export interface SessionState {
     historyRedoDepth: number;
 
     /**
+     * 历史跳转版本号：每次 undo / redo / 操作记录跳转成功后 +1。
+     *
+     * 【为什么需要它】MIDI 编辑器此前只订阅 `clip.midiTakeContentHash`，而宿主
+     * undo 的载荷是时间线快照 —— 它**不保证**推进 MIDI take 的 hash（尤其宿主 MIDI
+     * take 要等下一次清单枚举才更新）。于是“撤销之后画布继续画旧音符，直到用户
+     * 再点一下”。版本号是一个**无条件**的重读信号：不看 hash，只看“发生过一次
+     * 历史跳转”。
+     */
+    historyRevision: number;
+
+    /**
      * 「操作记录」条目（后端权威：`history_state` 事件同步）。
      *
      * 下标即历史位置：`records[historyUndoDepth]` 是当前状态；其后的条目是
@@ -714,6 +790,19 @@ export interface SessionState {
 
     /** 手势期间被推迟的最新一份快照（深度归零时落地一次后清空）。 */
     _deferredSnapshot: DeferredSnapshot | null;
+
+    /**
+     * 当前手势会话开启的墙钟时刻（ms）；0 = 没有会话。
+     *
+     * 【为什么它必须进 store】会话深度只能靠一次**成功执行完**的 reducer 递减。
+     * 任何一次抛异常都会把深度永久留在 1，而"永远为 1"= 所有后端快照被无限推迟、
+     * 时间轴冻死。有了这个时间戳，下一份载荷到达时就能判定"这个会话已经死了"
+     * 并强制收尾（见 `expireStaleGesture`）。
+     */
+    _gestureOpenedAtMs: number;
+
+    /** 上一次手势会话是被谁中止的（`null` = 正常结束 / 从未中止）。诊断用。 */
+    _gestureAbortReason: string | null;
 
     /**
      * 最近一次**编辑类**请求的 requestId（setClipState / bulk / move 族）。

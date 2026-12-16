@@ -680,6 +680,7 @@ pub(super) fn apply(
                         clip_id: id,
                         start_sec: *start_sec,
                         track_id: target,
+                        ..Default::default()
                     }],
                     move_linked,
                 );

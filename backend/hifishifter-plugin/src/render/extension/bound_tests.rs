@@ -1,6 +1,7 @@
 //! `render/extension.rs` 的 `bound_tests` 测试（从内联模块纯搬到这里，`use super::*` 解析不变）。
 
 use super::*;
+use crate::sync::DOCUMENT_TRANSACTION;
 
 #[test]
 fn an_unassigned_renderer_does_not_start_preparation_work() {
@@ -37,13 +38,15 @@ fn an_unassigned_renderer_does_not_start_preparation_work() {
 fn offline_empty_renderer_prepares_silence_without_a_periodic_worker() {
     let model = crate::ara::model::ModelHandle::new();
     let document = model.session();
-    *document.timeline.lock_or_recover() = Some(
+    *document
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(
         serde_json::from_value(serde_json::json!({
             "tracks": [], "clips": [], "bpm": 120, "project_sec": 0
         }))
         .unwrap(),
     );
-    document.ready.store(true, Ordering::Release);
+    document.model_settled.store(true, Ordering::Release);
     let owner = Arc::new(ExtensionOwner::default());
     owner
         .bind_to_document(
@@ -125,7 +128,7 @@ fn component_state_encoding_after_ready_graph_does_not_relock_transaction() {
         document
             .write_authority_range("track", "pitch", 100, &[64.; 4], None, false)
             .unwrap();
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
         started_tx.send(()).unwrap();
         let result = owners[0].encode_state();
         let _ = result_tx.send(result);
@@ -152,7 +155,9 @@ fn host_tick_defers_instead_of_waiting_for_a_busy_document_transaction() {
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let locked_document = document.clone();
     let holder = std::thread::spawn(move || {
-        let _transaction = locked_document.transaction.lock_or_recover();
+        let _transaction = locked_document
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         held_tx.send(()).unwrap();
         let _ = release_rx.recv();
     });
@@ -163,8 +168,9 @@ fn host_tick_defers_instead_of_waiting_for_a_busy_document_transaction() {
     let query_owner = owner.clone();
     let query = std::thread::spawn(move || {
         query_owner.refresh_host_transport_tick();
-        let _query_scope = super::document::HostQueryScope::nonblocking();
-        let deferred = query_owner.host_query_stamp().is_err();
+        // 节拍路径用**不等待**的取法（见 `try_host_query_stamp`）：事务被占住时
+        // 这一拍跳过，而不是停在这把锁上。
+        let deferred = query_owner.try_host_query_stamp().is_err();
         let authorized = query_owner.host_query_authorized(&stamp);
         done_tx.send((deferred, authorized)).unwrap();
     });
@@ -172,9 +178,14 @@ fn host_tick_defers_instead_of_waiting_for_a_busy_document_transaction() {
     release_tx.send(()).unwrap();
     holder.join().unwrap();
     query.join().unwrap();
+    // 【为什么第二项现在是 true】"取不到事务"回答的是"这一拍能不能开始一轮新的读数"，
+    // 而"这张票据还作不作数"是另一个问题：票据里的四个版本分量是在**同一个**短事务里
+    // 读出来的，别人此刻正持有事务并不让它们变旧。旧实现把两者合成一次 `try_lock`，
+    // 于是后台事务期间每一个 item 的授权检查都判假 —— 一次 52 item 的粘贴里，
+    // 任何一轮枚举都必然"被撤销授权"、退避、再作废，这就是"宿主卡住好久"的闭环。
     assert_eq!(
         before_release.expect("host UI tick must not wait for a background document transaction"),
-        (true, false)
+        (true, true)
     );
     let resumed = owner.host_query_stamp().unwrap();
     assert!(owner.host_query_authorized(&resumed));
@@ -205,7 +216,9 @@ fn owned_fade_shape_changes_kernel_pcm_and_state_roundtrip_and_undo_clears_it() 
     let document = model.session();
     let key = (&*ids[0] as *const u8) as u64;
     {
-        let mut timeline = document.timeline.lock_or_recover();
+        let mut timeline = document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let clip = &mut timeline.as_mut().unwrap().clips[0];
         clip.start_sec = 1.;
         clip.length_sec = 1.;
@@ -257,11 +270,16 @@ fn owned_fade_shape_changes_kernel_pcm_and_state_roundtrip_and_undo_clears_it() 
     let before = owners[0].encode_state().unwrap();
     let render = || {
         let input = {
-            let _transaction = document.transaction.lock_or_recover();
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
             // 与生产路径同一写法：在短事务里冻结一份编辑快照再交出去。把
             // `lock_or_recover()` 的守卫当参数直接传下去，等于在整个调用期间持有
             // 这把不可重入的锁 —— 任何一次内部回读都会变成自锁。
-            let edits = document.edits.lock_or_recover().clone();
+            let edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .clone();
             owners[0]
                 .ara_render_input(&document, &edits, true)
                 .unwrap()
@@ -292,7 +310,7 @@ fn owned_fade_shape_changes_kernel_pcm_and_state_roundtrip_and_undo_clears_it() 
     assert!((updated[0].left[index] as f64 - 0.25).abs() < 0.001);
     assert!((updated[0].left[index] - original[0].left[index]).abs() > 0.1);
     let saved = owners[0].encode_state().unwrap();
-    let value: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    let value: serde_json::Value = crate::state_codec::decode_component_state_json(&saved);
     // 【为什么断言常量而不是字面量】与 `state_channel` 自己的用例同一口径：
     // 字面量会在下一次提升代际时悄悄变成"测试要求旧格式"。
     assert_eq!(
@@ -302,14 +320,18 @@ fn owned_fade_shape_changes_kernel_pcm_and_state_roundtrip_and_undo_clears_it() 
     assert_eq!(value["edits"]["fades"].as_object().unwrap().len(), 1);
     owners[0].restore_state(&before).unwrap();
     assert!(
-        document.edits.lock_or_recover().fades.is_empty(),
+        document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .fades
+            .is_empty(),
         "恢复旧无形状状态必须撤销HFS形状，不保留未来编辑"
     );
     owners[0].restore_state(&saved).unwrap();
     assert_eq!(
         document
             .edits
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
             .fades
             .values()
             .next()
@@ -387,9 +409,14 @@ fn host_fades_project_into_gui_and_refresh_without_reloading_or_baking_audio() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let (keys, input) = {
-        let _transaction = document.transaction.lock_or_recover();
+        let _transaction = document
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         // 同上：冻结一份快照，不在调用期间持有不可重入的编辑锁。
-        let edits = document.edits.lock_or_recover().clone();
+        let edits = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .clone();
         owners[0].ara_render_input(&document, &edits, true).unwrap()
     };
     let canonical = input.timeline.unwrap().clips[0].fade_in_sec;
@@ -568,7 +595,14 @@ fn task38b_hidden_getter_revokes_closed_editor_batch_before_next_renderer() {
     let sampled_next = owners[1].host_geometry.lock_or_recover().is_some();
     let sampled_first = owners[0].host_geometry.lock_or_recover().is_some();
     document.close();
-    assert_eq!(calls.last().map(String::as_str), Some("D_LENGTH"));
+    // 【为什么不再断言"最后一次宿主调用是 D_LENGTH"】那条代理判据假设"整批枚举在撤销
+    // 的那一格立刻停下"，而那正是本轮要拆掉的行为：撤销是**实例级**的，被关掉的是
+    // **这个入口**，另一个实例自己的枚举有权跑完（它的授权不受影响）。真正的判据是
+    // 下面两条 —— 本入口的数据不许发布、本入口不许把批次带到下一个实例。
+    assert!(
+        calls.iter().any(|name| name == "D_LENGTH"),
+        "前提：本轮必须真的发生过那次重入（否则测不到撤销）"
+    );
     assert!(!sampled_first, "撤销后的第一份数据不能发布");
     assert!(!sampled_next, "入口关闭后不能继续读取另一活renderer");
 }
@@ -622,9 +656,15 @@ fn task38b_stable_geometry_skips_raw_fields_but_fade_change_and_model_refresh_do
 }
 
 /// 原生getter可同步调用真实doc.close/owner.stop/assignment回调，不能持任何内部锁。
+///
+/// 【为什么第四种情形是 assignment 而不是 scope】授权判据已经收窄到**本实例**的
+/// assignment 版本（见 `host_query_authorized`）：文档级 `scope_revision` 的变化
+/// 不再撤销任何实例的枚举。用例要钉的是"枚举中途被撤销"这个形状 —— 它现在的唯一
+/// 来源就是本实例自己那一版。继续拿 `scope_revision` 当触发器，测的是一条已经
+/// 不存在的通路。
 #[test]
-fn task38a_owner_gate_rechecks_document_close_owner_scope_and_model_after_transport_state() {
-    for change in ["document", "owner", "scope", "model"] {
+fn task38a_owner_gate_rechecks_document_close_owner_assignment_and_model_after_transport_state() {
+    for change in ["document", "owner", "assignment", "model"] {
         let (model, owners, _ids) = crate::editor::session::tests::workspace_fixture();
         let document = model.session();
         let owner = owners[0].clone();
@@ -640,8 +680,11 @@ fn task38a_owner_gate_rechecks_document_close_owner_scope_and_model_after_transp
             Box::new(move || match change {
                 "document" => doc.close(),
                 "owner" => weak.upgrade().unwrap().stop_editor(),
-                "scope" => {
-                    doc.scope_revision.fetch_add(1, Ordering::AcqRel);
+                "assignment" => {
+                    weak.upgrade()
+                        .unwrap()
+                        .assignment_revision
+                        .fetch_add(1, Ordering::AcqRel);
                 }
                 _ => {
                     doc.revision.fetch_add(1, Ordering::AcqRel);
@@ -741,9 +784,11 @@ fn task38a_owner_geometry_requires_unique_actual_assignment_and_compatible_playb
     document.close();
 }
 
+/// 【为什么第四种情形是 assignment】同 `task38a_owner_gate_rechecks_*`：撤销判据
+/// 已是实例级的 assignment 版本，文档级 scope 变化不再作废几何求解的授权。
 #[test]
-fn task38a_owner_geometry_getter_reentry_discards_closed_or_changed_scope() {
-    for change in ["document", "owner", "scope", "model"] {
+fn task38a_owner_geometry_getter_reentry_discards_closed_or_changed_assignment() {
+    for change in ["document", "owner", "assignment", "model"] {
         let (model, owners, _ids) = crate::editor::session::tests::workspace_fixture();
         let document = model.session();
         let owner = owners[0].clone();
@@ -759,8 +804,11 @@ fn task38a_owner_geometry_getter_reentry_discards_closed_or_changed_scope() {
             Box::new(move || match change {
                 "document" => doc.close(),
                 "owner" => weak.upgrade().unwrap().stop_editor(),
-                "scope" => {
-                    doc.scope_revision.fetch_add(1, Ordering::AcqRel);
+                "assignment" => {
+                    weak.upgrade()
+                        .unwrap()
+                        .assignment_revision
+                        .fetch_add(1, Ordering::AcqRel);
                 }
                 _ => {
                     doc.revision.fetch_add(1, Ordering::AcqRel);
@@ -868,12 +916,15 @@ fn task34_component_state_restore_is_scoped_by_the_real_assignment() {
         ("track".into(), identity.clone()),
         ("b".into(), identity.clone()),
     ]);
-    cold.ready.store(false, Ordering::Release);
+    cold.model_settled.store(false, Ordering::Release);
     for (owner, bytes) in cold_owners.iter().zip(&states) {
         owner.restore_state(bytes).unwrap();
     }
     cold.prepare_renderers();
-    let accepted = cold.edits.lock_or_recover().clone();
+    let accepted = cold
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .clone();
     assert_eq!(
         authority_curve(&accepted, "track", "pitch_edit"),
         vec![32.; 4],
@@ -890,7 +941,7 @@ fn task34_component_state_restore_is_scoped_by_the_real_assignment() {
         .all(|track| track.id == "track" || track.id == "b"));
     for (index, id) in ["track", "b"].into_iter().enumerate() {
         let bytes = cold_owners[index].encode_state().unwrap();
-        let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let saved: serde_json::Value = crate::state_codec::decode_component_state_json(&bytes);
         // 【单一版本】组件状态只有一个代际（`EditState::STATE_VERSION`），内容不再
         // 决定版本号 —— 此前那个"没有曲线 ⇒ 2 / 有曲线 ⇒ 3"的阶梯与全部迁移一起删掉了。
         assert_eq!(
@@ -920,7 +971,10 @@ fn task34_component_state_restore_is_scoped_by_the_real_assignment() {
             key as *mut _,
         );
     }
-    let before = cold.edits.lock_or_recover().revision;
+    let before = cold
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .revision;
     cold_owners[0].restore_state(&states[1]).unwrap();
     // 【为什么不再要求失败】身份歧义只该让这一份恢复不套用，不该让宿主保存失败；
     // 权威仍保留原曲线（下面两条断言）。
@@ -928,9 +982,17 @@ fn task34_component_state_restore_is_scoped_by_the_real_assignment() {
         cold_owners[0].encode_state().is_ok(),
         "身份歧义不能让保存失败"
     );
-    assert_eq!(cold.edits.lock_or_recover().revision, before);
     assert_eq!(
-        cold.edits.lock_or_recover().params["b"].pitch_edit[200],
+        cold.edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .revision,
+        before
+    );
+    assert_eq!(
+        cold.edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .params["b"]
+            .pitch_edit[200],
         64.
     );
     // 缺少真实身份也不能按旧序号恢复；既有曲线留在权威中。
@@ -948,7 +1010,10 @@ fn task34_component_state_restore_is_scoped_by_the_real_assignment() {
         "缺身份不能让保存失败"
     );
     assert_eq!(
-        cold.edits.lock_or_recover().params["b"].pitch_edit[200],
+        cold.edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .params["b"]
+            .pitch_edit[200],
         64.
     );
     cold.close();
@@ -961,12 +1026,14 @@ fn automatic_apply_releases_the_transaction_and_rechecks_model_and_edit_versions
     for model_changed in [true, false] {
         let model = crate::ara::model::ModelHandle::new();
         let document = model.session();
-        *document.timeline.lock_or_recover() = Some(
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(
             serde_json::from_value(serde_json::json!({
                 "tracks":[],"clips":[],"bpm":120,"project_sec":0}))
             .unwrap(),
         );
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
         let owner = Arc::new(ExtensionOwner::default());
         owner
             .bind_to_document(
@@ -1005,8 +1072,18 @@ fn automatic_apply_releases_the_transaction_and_rechecks_model_and_edit_versions
                     );
                     if model_changed {
                         document.clear_renderers();
+                        // 【冲突要求输入也跟着变】见 `exit_verdict`：模型前进但渲染
+                        // 输入指纹不变只是宿主的一次簿记，不报 code 17。
+                        document.render_facts.lock_or_recover().merge_native_fields(
+                            [("item-conflict".to_string(), true, false, 0)],
+                            None,
+                        );
                     } else {
-                        let timeline = document.timeline.lock_or_recover().clone().unwrap();
+                        let timeline = document
+                            .timeline
+                            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                            .clone()
+                            .unwrap();
                         document
                             .accept_workspace_edits(
                                 0,
@@ -1027,7 +1104,10 @@ fn automatic_apply_releases_the_transaction_and_rechecks_model_and_edit_versions
             "superseded"
         }));
         assert_eq!(
-            document.edits.lock_or_recover().revision,
+            document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                .revision,
             if model_changed { 0 } else { 1 }
         );
         let mut left = [9.0; 4];
@@ -1068,7 +1148,9 @@ fn prepare_callback_does_not_wait_for_a_model_transaction() {
     let sources = document.edit_sources.lock_or_recover().clone();
     *document.sources.lock_or_recover() = sources;
     owner.snapshots.iter().for_each(|snapshot| snapshot.clear());
-    let held = document.transaction.lock_or_recover();
+    let held = document
+        .transaction
+        .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
     let (sent, received) = std::sync::mpsc::channel();
     let requesting = owner.clone();
     let caller = std::thread::spawn(move || {
@@ -1121,7 +1203,9 @@ fn cold_restores_are_merged_document_wide_before_background_jobs_start() {
     for clip in &mut timeline.clips {
         clip.normalize_takes();
     }
-    *document.timeline.lock_or_recover() = Some(timeline);
+    *document
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(timeline);
     let pcm = Arc::new(super::super::source::SourcePcm {
         covered: Vec::new(),
         sample_rate: 44100,
@@ -1211,7 +1295,10 @@ fn cold_restores_are_merged_document_wide_before_background_jobs_start() {
         owners.push(owner);
     }
     document.prepare_renderers();
-    let accepted = document.edits.lock_or_recover().clone();
+    let accepted = document
+        .edits
+        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+        .clone();
     // 先释放测试屏障再断言，旧实现失败也不能把真实worker留在无限等待里。
     for gate in gates {
         gate.send(()).unwrap();
@@ -1283,7 +1370,9 @@ fn native_assignment_observer_serializes_with_snapshot_publication_transaction()
     let (release, released) = std::sync::mpsc::channel();
     let blocking = document.clone();
     let holder = std::thread::spawn(move || {
-        let _held = blocking.transaction.lock_or_recover();
+        let _held = blocking
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         ready.send(()).unwrap();
         let _ = released.recv_timeout(std::time::Duration::from_millis(300));
     });
@@ -1648,16 +1737,104 @@ fn a_live_document_does_not_block_rebinding_to_another_document() {
     second.close();
 }
 
-/// **同步发布第一份快照的前提：源 PCM 必须已经在手上。**
+/// **不变量 I1：一个实例的 assignment 抖动，不得作废另一个实例的授权。**
 ///
-/// 【为什么这条是"每隔一小会儿一个静音断点"的一半】**宿主不会等我们的后台队列**：
-/// 实例建好之后 REAPER 立刻按 region 一块块渲染（实测 21 个块 ≈225 ms 里我们还没有
-/// 快照，于是逐样本写零，而宿主把那些零烘进自己的 ARA 缓存）。所以第一份快照必须在
+/// 【为什么这条是崩溃的直接来源】REAPER 为**每一个 playback region** 建一个插件实例，
+/// 单轨 52 个 item 就是 1 个编辑实例 + 52 个播放实例。而旧实现把**文档级**的
+/// `scope_revision` 当本实例的授权判据：任何一个实例的分配变化（宿主在一次编辑里会
+/// 重发很多遍）都会让其余实例正在进行的宿主枚举当场判成
+/// `host query authorization revoked by reentry` ⇒ `read_take` 全部读不出 ⇒ 清单空表 ⇒
+/// 越界 panic。
+///
+/// 判据两条：**别人**变化时我的票据仍然有效；**自己**变化时必须立刻失效（授权判据不能
+/// 松到把真正过期的票据也放行）。
+#[test]
+fn one_instance_assignment_does_not_invalidate_another_prepared_version() {
+    use ara2_bridge::core::ApiGeneration;
+    use ara2_bridge::plugin::ExtensionRoles;
+
+    let document = crate::render::document::DocumentSession::new(777);
+    let first = Arc::new(ExtensionOwner::default());
+    let second = Arc::new(ExtensionOwner::default());
+    for owner in [&first, &second] {
+        owner
+            .bind_to_document(
+                document.clone(),
+                ApiGeneration::V2Final,
+                ExtensionRoles::all(),
+                ExtensionRoles::PLAYBACK_RENDERER,
+                None,
+            )
+            .expect("两个 playback 实例必须能绑到同一份文档");
+    }
+    let stamp = second.host_query_stamp().expect("前提：票据可得");
+    assert!(second.host_query_authorized(&stamp), "前提：票据有效");
+
+    // 第一份实例的分配变了 —— 这正是宿主每次编辑都会重发的那一步。
+    first.assignment_revision.fetch_add(1, Ordering::AcqRel);
+    assert!(
+        second.host_query_authorized(&stamp),
+        "另一个实例的 assignment 变化不得撤销本实例的枚举授权"
+    );
+    assert_eq!(
+        second.assignment_revision(),
+        0,
+        "本实例的版本必须只由本实例的观察器推进"
+    );
+
+    // 自己的变化仍然必须立刻作废自己的票据：授权判据不能松到放行过期票据。
+    second.assignment_revision.fetch_add(1, Ordering::AcqRel);
+    assert!(
+        !second.host_query_authorized(&stamp),
+        "本实例自己的 assignment 变化必须让旧票据失效"
+    );
+
+    first.document_closed();
+    second.document_closed();
+    document.close();
+}
+/// **首快照闸门：第一次放行、窗口内拒绝、失败翻倍退避、成功归零。**
+///
+/// 【为什么这条取代了「等待预算的三条边界」】旧实现把预算当**等待时长**
+/// （`HFS_FIRST_SNAPSHOT_MS`），于是「这台机器等多久」直接等于「宿主消息泵被按住多久」
+/// —— 现场 REAPER 一次导入就因此被判 `AppHangB1`。等待已经整条删除；同一份配置现在
+/// 只决定**两次抢拍之间的最短间隔**，而闸门本身还负责「失败之后别再每一拍重抢一次」
+/// （现场 7 秒里 4 134 行 `did not finish within 250 ms` 就是缺了它）。
+#[test]
+fn the_first_snapshot_gate_backs_off_and_resets_on_success() {
+    let mut gate = super::FirstSnapshotGate::default();
+    let start = std::time::Instant::now();
+    assert!(gate.allow(start), "第一次必须放行");
+    assert!(
+        !gate.allow(start + std::time::Duration::from_millis(1)),
+        "最短间隔之内不得重抢"
+    );
+    // 第一次失败之后退避翻倍：窗口 1 里放行一次，窗口 2 必须更长。
+    let first_window = start + std::time::Duration::from_millis(300);
+    assert!(gate.allow(first_window), "首个窗口到期必须重试");
+    assert!(
+        !gate.allow(first_window + std::time::Duration::from_millis(300)),
+        "第二次失败之后退避必须翻倍"
+    );
+    // 退避有上限：再怎么失败也不会超过两秒。
+    let mut later = first_window;
+    for _ in 0..8 {
+        later += std::time::Duration::from_secs(2);
+        assert!(gate.allow(later), "上限之内必须每两秒重试一次");
+    }
+    // 成功发布 ⇒ 归零：下一次从最短间隔重新开始。
+    gate.satisfied();
+    assert!(
+        gate.allow(later + std::time::Duration::from_millis(300)),
+        "成功之后闸门必须归零"
+    );
+}
 /// 宿主问第一块之前就发布 —— 这也意味着"什么时候可以同步发布"必须判准：源 PCM 由
 /// 宿主异步授权，素材没到时同步渲染必然 `MissingSource`，白烧掉那次机会。
 ///
 /// 本用例钉的就是这个前提：没有 PCM 时不许认为"可以算了"，PCM 到手之后必须是。
 #[test]
+
 fn the_inline_first_snapshot_sees_the_host_pcm_and_publishes() {
     let (model, owner, _identity) = crate::editor::session::tests::fixture();
     let document = model.session();
@@ -1686,6 +1863,54 @@ fn the_inline_first_snapshot_sees_the_host_pcm_and_publishes() {
     assert!(
         owner.snapshots.iter().all(|snapshot| snapshot.is_ready()),
         "算完就必须有可播的快照"
+    );
+    document.close();
+}
+/// **素材迟到不是"同一版本又渲染了一次"。**
+///
+/// 【现场原形】源 PCM 由宿主异步授权：分配已经到手、`sources` 还是空的，于是每一轮
+/// `prepare_job` 都以 `MissingSource` 收场。旧实现把这些失败轮次也记进重复闸（I8），
+/// 而**源到位不改变 `PreparedVersion` 的任何一个分量**（model / edit / epoch /
+/// assignment / keys 全都不动）—— 闸于是在源刚到的这一刻恰好把恢复的那一次压掉，
+/// 一条已经可渲染的时间线永久停在"尚未应用"。
+///
+/// 判据：空源期间反复失败之后，素材到手的那一轮必须照常发布。
+#[test]
+fn a_late_source_still_gets_rendered_after_repeated_missing_source_rounds() {
+    let (model, owner, _identity) = crate::editor::session::tests::fixture();
+    let document = model.session();
+    let cancel = || std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // 夹具只塞了 `edit_sources`；直通通路读的 `sources` 是空的。
+    for round in 0..=crate::render::extension::REPEAT_RENDER_LIMIT {
+        let error = owner
+            .prepare_job(cancel())
+            .expect_err("缺源的轮次必须显式失败，而不是被当成发布成功");
+        assert!(
+            error.contains("MissingSource"),
+            "第 {round} 轮的失败原因必须是缺源，实际是 {error}"
+        );
+    }
+    assert!(
+        !owner.snapshots.iter().all(|snapshot| snapshot.is_ready()),
+        "缺源期间不可能有可播快照"
+    );
+    // 素材到手 —— 版本五分量一个都没变，这一轮必须照常发布。
+    document.sources.lock_or_recover().insert(
+        "ara://source".into(),
+        Arc::new(crate::render::source::SourcePcm {
+            covered: Vec::new(),
+            sample_rate: 44100,
+            planes: vec![vec![0.1, 0.2, 0.3, 0.4]],
+            version: 0,
+            _reservation: None,
+        }),
+    );
+    owner
+        .prepare_job(cancel())
+        .expect("素材到手的那一轮必须照常发布");
+    assert!(
+        owner.snapshots.iter().all(|snapshot| snapshot.is_ready()),
+        "闸把恢复的那一次压掉时，这条时间线就永久停在尚未应用"
     );
     document.close();
 }
@@ -1727,17 +1952,20 @@ fn the_ara_render_fact_fallback_merges_with_native_facts_instead_of_replacing_th
             ..Default::default()
         },
     );
-    document
-        .region_items
-        .lock_or_recover()
-        .insert(key, "item-A".to_string());
+    Arc::make_mut(
+        &mut *document
+            .region_items
+            .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+    )
+    .insert(key, "item-A".to_string());
 
-    let stamp = (
-        document.clone(),
-        document.revision.load(Ordering::Acquire),
-        document.scope_revision.load(Ordering::Acquire),
-        Vec::new(),
-    );
+    let stamp = super::binding::HostQueryStamp {
+        document: document.clone(),
+        model: document.revision.load(Ordering::Acquire),
+        scope: document.scope_revision.load(Ordering::Acquire),
+        assignment: owner.assignment_revision(),
+        keys: Vec::new(),
+    };
     owner.refresh_ara_render_facts(&stamp);
 
     let facts: &RenderFacts = &document.render_facts.lock_or_recover();
@@ -1757,35 +1985,34 @@ fn the_ara_render_fact_fallback_merges_with_native_facts_instead_of_replacing_th
     assert!(entry.timestretch, "ARA 能给出的字段必须照实更新");
 }
 
-/// **不变量：宿主回调链上的首快照只排队，绝不等待 worker。**
+/// **不变量：`prepare()` 在任何线程上都不等待。**
 ///
 /// 【为什么钉死】现场 REAPER 7.8.5 的 `AppHangB1` 就是这条：`endEditing` 里等了 2 s
-/// 的 `wait_idle_until`，Windows 判主线程"不再与窗口交互"并关掉它。上界不是零 ——
+/// 的 `wait_idle_until`，Windows 判主线程「不再与窗口交互」并关掉它。上界不是零 ——
 /// 只要宿主在必须立刻返回的回调里等，它就已经在挂起的路上了。
+///
+/// 判据直接读 `PreparationQueue::waits()`：等待次数必须**恒为 0**，与是否在宿主调用里、
+/// 是否有素材、是否已经就绪全都无关。
 #[test]
-fn a_host_callback_never_asks_the_worker_to_wait() {
-    let budget = std::time::Duration::from_millis(250);
-    // 守卫外：预算照用（离线/测试这类非宿主线程可以等一个有界的时间）。
+fn prepare_never_asks_the_worker_to_wait() {
+    let (model, owner, _identity) = crate::editor::session::tests::fixture();
+    let document = model.session();
+    let baseline = owner.preparation().map_or(0, |queue| queue.waits());
     assert_eq!(
-        ExtensionOwner::first_snapshot_budget(Some(budget)),
-        Some(budget)
+        baseline, 0,
+        "夹具建立过程不得有等待（否则本用例对缺陷不敏感）"
     );
-    assert_eq!(ExtensionOwner::first_snapshot_budget(None), None);
+    owner.prepare();
     {
         let _call = crate::host::HostCallGuard::enter("test");
-        assert_eq!(
-            ExtensionOwner::first_snapshot_budget(Some(budget)),
-            None,
-            "宿主调用里必须降级成\"只排队\""
-        );
+        owner.prepare();
     }
-    // 守卫退出后立刻恢复：一次宿主调用不能永久关掉这条能力。
-    assert_eq!(
-        ExtensionOwner::first_snapshot_budget(Some(budget)),
-        Some(budget)
-    );
+    owner.prepare();
+    document.prepare_renderers();
+    let waits = owner.preparation().map_or(0, |queue| queue.waits());
+    assert_eq!(waits, 0, "准备入口不得在任何线程上等待 worker");
+    document.close();
 }
-
 /// **不变量：`prepare_renderers` 走的是"只排队"那条。**
 ///
 /// 【为什么单独一条】`DocumentSession::prepare_renderers` 的主要调用者是 ARA 的

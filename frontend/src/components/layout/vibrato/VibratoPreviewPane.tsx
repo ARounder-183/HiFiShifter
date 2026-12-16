@@ -15,6 +15,7 @@
  * 具体规则见窗口里那两处拟合点。
  */
 
+import { useEffect, useState } from "react";
 import { Box, Flex } from "@radix-ui/themes";
 import { PlayIcon, StopIcon } from "@radix-ui/react-icons";
 
@@ -25,7 +26,12 @@ import { VibratoPreviewCanvas } from "./VibratoPreviewCanvas";
 import type { PreviewHandleLayout, PreviewZone } from "./vibratoPreviewGestures";
 import type { VibratoPreviewGestureInfo, VibratoPreviewInputState } from "./VibratoPreviewCanvas";
 import type { VibratoAppliedPreview, VibratoPreviewSamples } from "./vibratoDialogLogic";
-import { BASELINE_MODE_KEYS, BASELINE_MODE_ORDER, formatNumber } from "./vibratoDialogLogic";
+import {
+    BASELINE_MODE_KEYS,
+    BASELINE_MODE_ORDER,
+    formatNumber,
+    previewCanvasHeight,
+} from "./vibratoDialogLogic";
 
 /** 预览区的两个页签。 */
 export type VibratoPreviewTab = "preset" | "applied";
@@ -95,6 +101,11 @@ export interface VibratoPreviewPaneProps {
     onAudition: (kind: VibratoAuditionKind) => void;
     /** 套用页签的两个试听按钮是否可用（取不到原参数线时为否）。 */
     appliedAuditionDisabled: boolean;
+    /**
+     * 预览画布高度上限（px）。省略 = 120。
+     * 窄档对话框（≤ 560px）传更小的一档，别让预览把正文挤成一条缝。
+     */
+    previewHeightCap?: number;
 }
 
 export function VibratoPreviewPane({
@@ -119,8 +130,25 @@ export function VibratoPreviewPane({
     audition,
     onAudition,
     appliedAuditionDisabled,
+    previewHeightCap,
 }: VibratoPreviewPaneProps) {
     const { t } = useI18n();
+    /*
+     * 预览画布高度随视口高度收缩；矮视口走独立的低档（见 previewCanvasHeight）。
+     *
+     * 画布高度是 JS 数值（绘图要按它算纵轴标尺），不能直接写 CSS clamp —— 因此
+     * 用 window.innerHeight 按同一比例算，并监听 resize。旧公式的 72 下限在
+     * 400 高的宿主里正好锁死（400×0.18=72），矮窗口等于完全不缩。
+     */
+    const [viewportHeight, setViewportHeight] = useState(() =>
+        typeof window === "undefined" ? 800 : window.innerHeight,
+    );
+    useEffect(() => {
+        const onResize = () => setViewportHeight(window.innerHeight);
+        window.addEventListener("resize", onResize);
+        return () => window.removeEventListener("resize", onResize);
+    }, []);
+    const canvasHeight = previewCanvasHeight(viewportHeight, previewHeightCap);
     /** 当前是不是在画"套用"那一页（且确实有这一页）。 */
     const onAppliedTab = tab === "applied" && hasSelection;
     /** 画不出东西时画占位文案 —— 两种情况要分开说（见窗口里的 `unvoicedPitch`）。 */
@@ -192,6 +220,7 @@ export function VibratoPreviewPane({
             ) : (
                 <>
                     <VibratoPreviewCanvas
+                        height={canvasHeight}
                         samples={onAppliedTab ? appliedSamples! : presetSamples}
                         ariaLabel={onAppliedTab ? t("vibrato_apply_preview") : t("vibrato_preview")}
                         halfCents={onAppliedTab ? appliedHalfCents : presetHalfCents}

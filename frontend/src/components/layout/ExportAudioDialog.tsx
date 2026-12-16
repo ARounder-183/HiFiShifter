@@ -1441,8 +1441,8 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                     </AppField>
 
                     {rangeKind === "custom" && (
-                        <Flex gap="2" align="center">
-                            <span className="hs-type-label shrink-0" style={{ minWidth: 132 }}>
+                        <Flex gap="2" align="center" wrap="wrap">
+                            <span className="hs-type-label shrink-0">
                                 {tf("export_dialog_range_custom_label")}
                             </span>
                             <AppNumberField
@@ -1535,7 +1535,7 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                         </span>
                     )}
 
-                    <Flex align="center" gap="2">
+                    <Flex align="center" gap="2" wrap="wrap">
                         <AppButton size="sm" onClick={() => setEncoderOpen((prev) => !prev)}>
                             {encoderOpen ? "▾" : "▸"} {tf("export_dialog_encoder_params")}
                         </AppButton>
@@ -1635,11 +1635,8 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
 
                             {format === "flac" && (
                                 <>
-                                    <Flex align="center" gap="2">
-                                        <span
-                                            className="hs-type-label shrink-0"
-                                            style={{ minWidth: 132 }}
-                                        >
+                                    <Flex align="center" gap="2" wrap="wrap">
+                                        <span className="hs-type-label shrink-0">
                                             {tf("export_dialog_flac_level")}
                                         </span>
                                         <AppSlider
@@ -1708,8 +1705,8 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
 
                     {mode === "project" ? (
                         <>
-                            <Flex align="center" gap="2">
-                                <span className="hs-type-label shrink-0" style={{ minWidth: 132 }}>
+                            <Flex align="center" gap="2" wrap="wrap">
+                                <span className="hs-type-label shrink-0">
                                     {tf("export_dialog_output_dir")}
                                 </span>
                                 <TextField.Root
@@ -1772,8 +1769,8 @@ export function ExportAudioDialog({ open, onOpenChange }: ExportAudioDialogProps
                         </>
                     ) : (
                         <>
-                            <Flex align="center" gap="2">
-                                <span className="hs-type-label shrink-0" style={{ minWidth: 132 }}>
+                            <Flex align="center" gap="2" wrap="wrap">
+                                <span className="hs-type-label shrink-0">
                                     {tf("export_dialog_output_dir")}
                                 </span>
                                 <TextField.Root

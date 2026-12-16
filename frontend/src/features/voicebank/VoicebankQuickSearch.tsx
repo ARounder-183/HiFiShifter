@@ -8,7 +8,7 @@ import { reportFrontendError } from "../../services/frontendErrorLog";
 import { voicebankApi } from "../../services/api/voicebank";
 import { isPluginMode } from "../../services/hostCapabilities";
 import { useShortcutSuppression } from "../../ui/shortcutScope";
-import { AppSelect } from "../../ui";
+import { AppSelect, AppSwitchRow } from "../../ui";
 import { pianoKeySound } from "../../utils/PianoKeySound";
 import { matchesAnyKeybinding, selectMergedKeybindings } from "../keybindings";
 import {
@@ -592,58 +592,49 @@ function SoundSearch({ onClose, onSwitch }: { onClose: () => void; onSwitch: () 
                     </div>
                 </div>
                 <div className="vb-search-toolbar">
-                    <label>
-                        <input
-                            type="checkbox"
-                            checked={normalizeAfterPlacement}
-                            onChange={() => {
-                                dispatch(toggleQuickSearchAutoNormalize());
-                                void dispatch(persistUiSettings());
-                                input.current?.focus();
-                            }}
-                        />
-                        {t("qs_auto_normalize")}
-                    </label>
-                    <label>
-                        <input
-                            type="checkbox"
-                            checked={alignGrid}
-                            onChange={(e) => {
-                                setAlignGrid(e.target.checked);
-                                input.current?.focus();
-                            }}
-                        />
-                        {t("vb_align_vowel_to_grid")}
-                    </label>
-                    <label>
-                        <input
-                            type="checkbox"
-                            checked={allowUnconfirmedAuto}
-                            onChange={(e) => {
-                                setAllowUnconfirmedAuto(e.target.checked);
-                                localStorage.setItem(
-                                    "voicebank.allowAutoDraft",
-                                    e.target.checked ? "1" : "0",
-                                );
-                                resetSelection();
-                                input.current?.focus();
-                            }}
-                        />
-                        {t("vb_allow_auto_draft")}
-                    </label>
+                    <AppSwitchRow
+                        control="checkbox"
+                        label={t("qs_auto_normalize")}
+                        checked={normalizeAfterPlacement}
+                        onCheckedChange={() => {
+                            dispatch(toggleQuickSearchAutoNormalize());
+                            void dispatch(persistUiSettings());
+                            input.current?.focus();
+                        }}
+                    />
+                    <AppSwitchRow
+                        control="checkbox"
+                        label={t("vb_align_vowel_to_grid")}
+                        checked={alignGrid}
+                        onCheckedChange={(checked) => {
+                            setAlignGrid(checked);
+                            input.current?.focus();
+                        }}
+                    />
+                    <AppSwitchRow
+                        control="checkbox"
+                        label={t("vb_allow_auto_draft")}
+                        checked={allowUnconfirmedAuto}
+                        onCheckedChange={(checked) => {
+                            setAllowUnconfirmedAuto(checked);
+                            localStorage.setItem("voicebank.allowAutoDraft", checked ? "1" : "0");
+                            resetSelection();
+                            input.current?.focus();
+                        }}
+                    />
                     {!left && (
-                        <label title={t("vb_combinations_help")}>
-                            <input
-                                type="checkbox"
+                        <span title={t("vb_combinations_help")}>
+                            <AppSwitchRow
+                                control="checkbox"
+                                label={t("vb_combinations_only")}
                                 checked={combinationsOnly}
-                                onChange={(e) => {
-                                    setCombinationsOnly(e.target.checked);
+                                onCheckedChange={(checked) => {
+                                    setCombinationsOnly(checked);
                                     resetSelection();
                                     input.current?.focus();
                                 }}
                             />
-                            {t("vb_combinations_only")}
-                        </label>
+                        </span>
                     )}
                     <span className="vb-search-count" title={library?.directory}>
                         {selected

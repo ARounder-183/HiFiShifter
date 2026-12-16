@@ -1,6 +1,7 @@
 // 共享波形几何：UI包络与曲线描边同源；宿主示意fade不改变实际PCM。
 import { fadeGainIn, fadeGainOut } from "../components/layout/timeline/paths.ts";
 import { visualFadeGain } from "../components/layout/timeline/hostFadeDisplay.ts";
+import { loopMarkerRows } from "../components/layout/timeline/loopMarkerGeometry.ts";
 import type { HostFadeMetadata } from "../types/api";
 import {
     INACTIVE_TAKE_COLOR_ALPHA,
@@ -966,43 +967,28 @@ export function buildWaveformGeometry(args: {
     }
 
     for (const marker of args.scene.markers) {
-        const size = Math.min(7, Math.max(4.5, marker.heightPx * 0.16));
-        const halfWidth = size * 0.62;
         const inactive = Boolean(marker.inactive);
         const markerRed = inactive ? red * INACTIVE_TAKE_RGB_SCALE : red;
         const markerGreen = inactive ? green * INACTIVE_TAKE_RGB_SCALE : green;
         const markerBlue = inactive ? blue * INACTIVE_TAKE_RGB_SCALE : blue;
         const alpha = colorAlpha * (inactive ? INACTIVE_TAKE_COLOR_ALPHA : 1);
-        // 实心 ▽：按**设备像素**扫描线逐行填充（行高 = 包络列同款 W 物理像素、
-        // 行距与首行同走设备网格 —— 行与行无缝拼合，任何 DPR 下都不会出现
-        // "行高 1~2px 抖动"或行间缝隙）。旧版是 1px 空心折线，WebGL
-        // 线元无抗锯齿，两条斜边锯齿非常明显；横线落在设备行中心上天然锐利，
-        // 小尺寸下实心标记也更易读。
-        // x 轴与首行 y 都对齐到设备像素中心；步数按设备行数取整，dpr=1 时与
-        // 旧实现逐值相等（size CSS px 高、每行 1 设备像素）。
-        const x = (Math.round(marker.xPx * dpr) + 0.5) / dpr;
-        const firstRowDevice = Math.round(marker.yPx * dpr);
-        const steps = Math.max(2, Math.round((size * dpr) / columnDeviceWidth));
-        // 标记是固定半宽的实心 ▽，贴着 Clip 边缘时会有一半探出本体之外。逐行把
-        // 横向范围**裁到 Clip 本体**，超出的部分被边缘切断 —— 而不是悬空画在
-        // Clip 外面。边界缺失（测试桩 / 旧调用方）时退化为不裁。
-        const hasBounds = Number.isFinite(marker.clipLeftPx) && Number.isFinite(marker.clipRightPx);
-        const boundsLo = hasBounds
-            ? Math.min(marker.clipLeftPx, marker.clipRightPx)
-            : Number.NEGATIVE_INFINITY;
-        const boundsHi = hasBounds
-            ? Math.max(marker.clipLeftPx, marker.clipRightPx)
-            : Number.POSITIVE_INFINITY;
-        for (let i = 0; i < steps; i += 1) {
-            const hw = halfWidth * (1 - i / steps);
-            if (hw < 0.5 / dpr) break;
-            const y = (firstRowDevice + i * columnDeviceWidth + 0.5) / dpr;
-            const xLo = Math.max(x - hw, boundsLo);
-            const xHi = Math.min(x + hw, boundsHi);
-            // 该行完全落在 Clip 之外 ⇒ 不产生退化线段。
-            if (!(xHi > xLo)) continue;
-            push(xLo, y, markerRed, markerGreen, markerBlue, alpha);
-            push(xHi, y, markerRed, markerGreen, markerBlue, alpha);
+        /*
+         * 实心 ▽ 的逐行扫描几何只有一份（`loopMarkerRows`）：Canvas 细节层
+         * 把同一批行填成矩形，波形面把每行展开成一对顶点。这里不再自己算
+         * size / halfWidth / 贴边裁剪 —— 两处各算一份正是"音频 lane 与 MIDI
+         * lane 的三角一大一小"的来源。
+         */
+        const rows = loopMarkerRows({
+            xPx: marker.xPx,
+            topPx: marker.yPx,
+            heightPx: marker.heightPx,
+            dpr,
+            clipLeftPx: marker.clipLeftPx,
+            clipRightPx: marker.clipRightPx,
+        });
+        for (const row of rows) {
+            push(row.x0, row.y, markerRed, markerGreen, markerBlue, alpha);
+            push(row.x1, row.y, markerRed, markerGreen, markerBlue, alpha);
         }
     }
 

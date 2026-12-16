@@ -253,15 +253,6 @@ impl<'a> MixdownProgress<'a> {
     }
 }
 
-/// 轨道推子的有效增益。
-///
-/// 【为什么转发到 `gain::clamp_gain`】推子与 clip 增益共用一个值域（REAPER 的
-/// +24.08 dB）。此前这里是独立的字面量 `4.0`，于是"把推子推到底"在混音里是 +12 dB、
-/// 在界面上却可以显示 +24 —— 同一个数在两处有不同的含义。
-fn clamp_track_volume(x: f32) -> f32 {
-    crate::gain::clamp_gain(x)
-}
-
 fn clamp11(x: f32) -> f32 {
     x.clamp(-1.0, 1.0)
 }
@@ -476,82 +467,189 @@ pub fn build_loop_tiled_segment(
     out
 }
 
-fn build_parent_map(tracks: &[Track]) -> HashMap<String, Option<String>> {
-    let mut map = HashMap::new();
-    for t in tracks {
-        map.insert(t.id.clone(), t.parent_id.clone());
-    }
-    map
+/// 一条 clip 会从源里读到的帧集合（源域**绝对**帧）。
+///
+/// 【为什么它不是"内部细节"】窗口化之后，"这条 clip 要读哪一段"同时决定了三件事：
+/// 内核切哪一段、调用方要为它取多长的窗口、以及两者对不对得上。把判据留在这一个
+/// 函数里，两边调用同一个实现，才不会有"各推一份然后静默漂移"的形状。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceRead {
+    /// 这条 clip 一个源样本都不读（窗口落在媒体之外 / 媒体太短）。
+    None,
+    /// 读 `range` 这一段。
+    Frames(std::ops::Range<usize>),
+    /// 需要**整份媒体**：循环源回绕之后所需帧集合不再是单一区间。
+    WholeMedia,
 }
 
-fn track_lineage(track_id: &str, parent_map: &HashMap<String, Option<String>>) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = Some(track_id.to_string());
-    let mut safety = 0;
-    while let Some(id) = cur {
-        out.push(id.clone());
-        cur = parent_map.get(&id).and_then(|p| p.clone());
-        safety += 1;
-        if safety > 2048 {
-            break;
+/// 循环源平铺段的几何：`(窗口起点的 clip 局部偏移秒, 首帧绝对锚点, 消费源帧数)`。
+///
+/// # 语义
+///
+/// Loop（循环源）按**整个文件**做模运算回绕：
+///   正放 idx(f) = floor_mod(anchor + f, D)
+///   倒放 idx(f) = floor_mod(anchor − 1 − f, D)
+/// 其中正放锚点 = `round(source_start·in_rate)`、倒放锚点 =
+/// `round(source_end·in_rate)`（exclusive 末端）。越过文件边界后环绕到另一侧继续
+/// —— 即"循环原始音频文件"，与 REAPER Loop source 一致。
+///
+/// # 为什么只物化【导出窗口 ∩ clip】的消费量
+///
+/// 整条 clip 的平铺段在"导出局部区间 / 长循环 clip"场景会产生多份全尺寸缓冲的瞬时
+/// 峰值（tiled 段 + resample 副本 + formant 产物），分配失败即进程 abort。锚点按窗口
+/// 起点前移等量消费帧，内容相位不变。
+///
+/// # 为什么窗口起点要量化到 1 s 网格
+///
+/// 波形 peaks 与区间导出以任意浮点窗口反复调用本函数；若直接用原始窗口，Loop+Formant
+/// 的缓存 key 会随每次滚动/缩放变化 ⇒ 全量 Formant DSP 重算并冲刷 LRU。量化后滑动窗口
+/// 只命中小集合 key；多消费的边界帧由【导出窗口 ∩ clip】交集裁掉，不影响输出内容与
+/// 淡化相位。
+///
+/// # 为什么这组数必须由一个函数给出
+///
+/// 片段构建、Formant 缓存键、淡化/曲线相位三处都要它；任何一处自己再算一遍，改动时
+/// 就会静默漂移 —— 键与内容不再对应，缓存互相投毒/永不命中。
+pub fn clip_loop_tile(
+    clip: &crate::state::Clip,
+    in_rate: u32,
+    total_frames: usize,
+    window: (f64, f64),
+) -> (f64, i64, usize) {
+    let (start_sec, end_sec) = window;
+    let rate = f64::from(in_rate.max(1));
+    let total_sec = total_frames as f64 / rate;
+    let playback_rate = {
+        let value = clip.playback_rate as f64;
+        if value.is_finite() && value > 0.0 {
+            value
+        } else {
+            1.0
+        }
+    };
+    let anchor_frame: i64 = if clip.reversed {
+        (clip.source_end_sec.min(total_sec) * rate).round() as i64
+    } else {
+        (clip.source_start_sec * rate).round() as i64
+    };
+    // 窗口起点/终点量化到固定网格（1 s）。
+    const LOOP_SEG_QUANTUM_SEC: f64 = 1.0;
+    let clip_start_sec = clip.start_sec.max(0.0);
+    let clip_timeline_len_sec = clip.length_sec.max(0.0);
+    let local_start = (start_sec - clip_start_sec).max(0.0);
+    let local_end = (end_sec - clip_start_sec).min(clip_timeline_len_sec);
+    let q_start = (local_start - local_start % LOOP_SEG_QUANTUM_SEC).max(0.0);
+    let q_end = ((local_end / LOOP_SEG_QUANTUM_SEC).ceil() * LOOP_SEG_QUANTUM_SEC)
+        .min(clip_timeline_len_sec.max(0.0));
+    let seg_len = (q_end - q_start).max(0.0);
+    let skip_src_frames = (q_start * playback_rate * rate).round() as i64;
+    let advanced_anchor = if clip.reversed {
+        anchor_frame - skip_src_frames
+    } else {
+        anchor_frame + skip_src_frames
+    };
+    let out_source_frames = ((seg_len * playback_rate * rate).ceil().max(2.0)) as usize;
+    (q_start, advanced_anchor, out_source_frames)
+}
+
+/// 一条 clip 会读到的源帧区间 —— 内核切片与调用方取窗口共用的**唯一**判据。
+///
+/// `window` = 本次渲染的工程时间窗（秒）。非 Loop 的读集合与它无关（内核总是物化整条
+/// clip 的消费窗口，再按窗口混音）；Loop 的平铺段随窗口滑动，见 [`clip_loop_tile`]。
+///
+/// 【为什么 Loop 有时要整份媒体】回绕让所需帧集合变成 `[a, D) ∪ [0, b)` 这种形状 ——
+/// 单一区间的窗口表达不了它。此时只能要整份（与窗口化之前的行为相同，不构成回归）；
+/// 而只要这一轮的消费量没有跨过媒体末端，仍然是一个普通区间，照样能窗口化。
+pub fn clip_source_read(
+    clip: &crate::state::Clip,
+    in_rate: u32,
+    total_frames: usize,
+    window: (f64, f64),
+) -> SourceRead {
+    if in_rate == 0 || total_frames < 2 {
+        return SourceRead::None;
+    }
+    let total_sec = total_frames as f64 / f64::from(in_rate);
+    let (win_start_sec, win_end_sec) = crate::state::clip_playback_window_sec(clip);
+    let slice_start_sec = win_start_sec.max(0.0);
+    let src_end_limit_sec = win_end_sec.min(total_sec).max(slice_start_sec);
+    let rate = f64::from(in_rate);
+    if !clip.loop_enabled {
+        // 非 Loop：按消费窗口切片（正放 [ss, ss+len·r)、倒放 [se−len·r, se)，均 clamp
+        // 到媒体内；域外部分由前导/尾部静音表达）。
+        if src_end_limit_sec - slice_start_sec <= 1e-9 {
+            return SourceRead::None;
+        }
+        let first = (slice_start_sec * rate).floor().max(0.0) as usize;
+        let last = (src_end_limit_sec * rate).ceil().max(first as f64) as usize;
+        let last = last.min(total_frames);
+        if last <= first {
+            return SourceRead::None;
+        }
+        return SourceRead::Frames(first..last);
+    }
+    let (_, anchor, consumed) = clip_loop_tile(clip, in_rate, total_frames, window);
+    if consumed >= total_frames {
+        // 一整圈以上：每个源帧都会被读到。
+        return SourceRead::WholeMedia;
+    }
+    let total = total_frames as i64;
+    if clip.reversed {
+        // 倒放从 anchor−1 起向低处走 consumed 帧；越过 0 就要回绕到末尾。
+        let last = (anchor - 1).rem_euclid(total) as usize;
+        if last + 1 >= consumed {
+            SourceRead::Frames((last + 1 - consumed)..(last + 1))
+        } else {
+            SourceRead::WholeMedia
+        }
+    } else {
+        let first = anchor.rem_euclid(total) as usize;
+        if first + consumed <= total_frames {
+            SourceRead::Frames(first..(first + consumed))
+        } else {
+            SourceRead::WholeMedia
         }
     }
-    out
 }
 
 fn compute_track_gains(
     tracks: &[Track],
     gain_scope: GainScope,
 ) -> HashMap<String, (f32, bool, bool)> {
-    let parent_map = build_parent_map(tracks);
-    let by_id: HashMap<&str, &Track> = tracks.iter().map(|t| (t.id.as_str(), t)).collect();
-
-    let any_solo = tracks.iter().any(|t| t.solo);
-    let mut out = HashMap::new();
-
-    for t in tracks {
-        let lineage = track_lineage(&t.id, &parent_map);
-
-        let mut gain = 1.0f32;
-        let mut muted = false;
-        let mut soloed = false;
-        for id in &lineage {
-            if let Some(node) = by_id.get(id.as_str()) {
-                gain *= clamp_track_volume(node.volume);
-                muted |= node.muted;
-                soloed |= node.solo;
-            }
-        }
-
-        // HostOwned：轨道推子属于宿主，插件渲染只保留 muted/solo 语义。
-        if gain_scope == GainScope::HostOwned {
-            gain = 1.0;
-        }
-
-        // Solo overrides mute: when a track (or its ancestor) is soloed,
-        // its own mute flag is ignored so that solo always wins.
-        let effective_muted = if any_solo && soloed { false } else { muted };
-
-        if any_solo {
-            out.insert(t.id.clone(), (gain, effective_muted, soloed));
-        } else {
-            out.insert(t.id.clone(), (gain, effective_muted, true));
-        }
-    }
-
-    out
+    // 与实时播放 / MIDI 试听共用 kernel 的唯一实现：父子链、静音与 solo 规则
+    // 只有一份（[crate::state::compute_track_output_gains]）。这里只负责收敛
+    // 本作用域的差异 —— 宿主已施加轨道推子时渲染必须保持 1.0。
+    crate::state::compute_track_output_gains(tracks)
+        .into_iter()
+        .map(|(id, output)| {
+            let gain = if gain_scope == GainScope::HostOwned {
+                1.0
+            } else {
+                output.gain
+            };
+            (id, (gain, output.muted, output.solo_ok))
+        })
+        .collect()
 }
 
 pub fn clip_duration_sec_from_wav(sample_rate: u32, channels: u16, pcm: &[f32]) -> Option<f64> {
     let ch = channels as usize;
-    if sample_rate == 0 || ch == 0 {
+    if ch == 0 {
         return None;
     }
-    let frames = pcm.len() / ch;
-    if frames == 0 {
+    media_duration_sec(sample_rate, channels, pcm.len() / ch)
+}
+
+/// 媒体总时长（秒）：由**总帧数**给出，与这次拿了哪一段无关。
+///
+/// 【为什么要与 `clip_duration_sec_from_wav` 分开】窗口化之后，"缓冲有多长"不再等于
+/// "媒体有多长"。时长必须从 `total_frames` 算 —— 否则一次 0.3 s 的窗口会让 332 s 的
+/// 素材被当成 0.3 s，前导/尾部静音与循环模数同时错位。
+pub fn media_duration_sec(sample_rate: u32, channels: u16, total_frames: usize) -> Option<f64> {
+    if sample_rate == 0 || channels == 0 || total_frames == 0 {
         return None;
     }
-    Some(frames as f64 / sample_rate as f64)
+    Some(total_frames as f64 / sample_rate as f64)
 }
 
 /// 导出侧复用整 Clip 渲染缓存的开关（默认开启）。
@@ -709,12 +807,100 @@ pub fn render_mixdown_to_file(
     }
 }
 
-/// 宿主授权的完整交错 PCM；源身份只用于映射，不作为文件路径打开。
+/// 宿主授权的交错 PCM **窗口**；源身份只用于映射，不作为文件路径打开。
+///
+/// # 为什么是「窗口」而不是「整份」
+///
+/// 【为什么必须把 `origin_frame` / `total_frames` 显式写出来】旧形状里 `samples` 恒等于
+/// 整份媒体，于是"这份缓冲有多长"同时回答三件事：媒体总时长、循环回绕的模数、这次渲染
+/// 真正要读的那一段。三者被绑死，代价是**每个 renderer 都为整份源付内存** —— 一条
+/// 0.3 s 的 ARA region 引用 332 s 的素材，就要背 112 MiB，而它只读其中 13 k 帧。
+///
+/// 拆开之后三个问题各有各的答案：`total_frames` 是媒体总帧数（时长与回绕模数都从它
+/// 算），`origin_frame` 是 `samples[0]` 的源帧号，`samples` 只覆盖这一轮真的要读的那
+/// 一段。内核里所有"绝对帧"的算术照旧在**媒体帧域**里进行，只在真正取样本时减去
+/// `origin_frame`（见 [`Self::slice`]）。
+///
+/// # 窗口不够必须响亮地失败
+///
+/// [`Self::slice`] 越界返回错误，不钳位、不补零：少取一段的听感是"某处掉了一段音频"，
+/// 那是所有缺陷里最难归因的一种。窗口该有多大由 [`clip_source_read`] 一处给出，内核与
+/// 调用方共用同一个函数 —— 两边不会各推一份再静默漂移。
 #[derive(Debug, Clone)]
 pub struct MixdownPcm {
     pub sample_rate: u32,
     pub channels: u16,
+    /// 整份媒体的总帧数（**不是** `samples.len() / channels`）。
+    pub total_frames: usize,
+    /// `samples[0]` 对应的源帧号。
+    pub origin_frame: usize,
+    /// 本窗口的交错样本；长度 = 窗口帧数 × `channels`。
     pub samples: Arc<Vec<f32>>,
+    /// 内容身份：DSP 单飞键与处理器缓存键的唯一来源，与"这次取了哪一段"无关。
+    pub identity: SourceIdentity,
+}
+
+/// 一份源的内容身份。
+///
+/// 【为什么不哈希整份样本】那是每次渲染一次 O(源长) 扫描（332 s 立体声 ≈ 2 900 万样本），
+/// 而它要回答的问题只有"两份渲染输入是不是同一代内容"。代次由宿主声明（`version`），
+/// 兜底由既有内容指纹（`stamp`）—— 两个都是 O(1) / O(4096) 的读数。
+///
+/// 【为什么"同代但内容被就地改写"仍然认得出】`stamp` 就是系统里既有的那条兜底口径
+/// （发布去重与 `source_file_fingerprint` 用的是同一个函数）。身份与它们同源，于是
+/// "渲染认得出内容变了"不会比"编辑器认得出内容变了"更弱。
+///
+/// 【为什么错误方向是安全的】即便身份比真实内容更粗，后果也只是两个**内容相同**的渲染
+/// 共用一条缓存 —— 因为 DSP 键里还逐字节并入了本次实际处理的片段（见
+/// `apply_host_pitch_edit` 的 `hash_f32_slice(pcm_stereo)`）。它不会让两段不同的音频
+/// 共用同一条缓存。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceIdentity {
+    /// 宿主声明的内容代次（0 = 从未变更）。
+    pub version: u64,
+    /// 内容代次指纹：兜住"代次没变但内容被就地改写"。
+    pub stamp: u64,
+}
+
+impl MixdownPcm {
+    /// 整份媒体（窗口 = 全片）：文件入口与测试的便捷构造。
+    pub fn whole(
+        sample_rate: u32,
+        channels: u16,
+        samples: Vec<f32>,
+        identity: SourceIdentity,
+    ) -> Self {
+        let total_frames = samples.len() / usize::from(channels.max(1));
+        Self {
+            sample_rate,
+            channels,
+            total_frames,
+            origin_frame: 0,
+            samples: Arc::new(samples),
+            identity,
+        }
+    }
+
+    /// 本窗口的帧数。
+    pub fn frames(&self) -> usize {
+        self.samples.len() / usize::from(self.channels)
+    }
+
+    /// 本窗口覆盖的源帧区间。
+    pub fn window(&self) -> std::ops::Range<usize> {
+        self.origin_frame..self.origin_frame + self.frames()
+    }
+
+    /// 取 `[start, end)` 的源帧；窗口没覆盖就是错误。
+    pub fn slice(&self, start: usize, end: usize) -> Result<&[f32], String> {
+        window_slice(
+            &self.samples,
+            usize::from(self.channels),
+            self.window(),
+            start,
+            end,
+        )
+    }
 }
 
 /// 使用实际源文件渲染，保持独立 app 的解码与文件域缓存行为。
@@ -734,6 +920,89 @@ pub fn render_mixdown_with_pcm(
     render_mixdown_internal(timeline, opts, Some(sources))
 }
 
+/// 从一段交错缓冲里按**源帧号**取窗口内的子切片。
+///
+/// 【为什么单独抽成函数】宿主入口（[`MixdownPcm`]）与文件入口（整份解码结果）共用同一条
+/// 边界判据：越界一律报错，绝不静默钳位。
+fn window_slice(
+    samples: &[f32],
+    channels: usize,
+    window: std::ops::Range<usize>,
+    start: usize,
+    end: usize,
+) -> Result<&[f32], String> {
+    if channels == 0 {
+        return Err("invalid host PCM channels".into());
+    }
+    if start >= end {
+        return Err(format!("empty host PCM read [{start}, {end})"));
+    }
+    if start < window.start || end > window.end {
+        return Err(format!(
+            "host PCM window does not cover [{start}, {end}): have [{}, {})",
+            window.start, window.end
+        ));
+    }
+    Ok(&samples[(start - window.start) * channels..(end - window.start) * channels])
+}
+
+/// 内核眼里的一份源：一段交错样本 + 它在**媒体帧域**里的位置。
+///
+/// 【为什么要有这层】宿主入口的窗口来自 [`MixdownPcm`]（可能只是媒体的一小段），文件
+/// 入口的窗口恒为整份解码结果。两条通路在这里收敛成同一个形状，于是切片、回绕、时长
+/// 三处判据各只有一份，不会因为"这条路径是文件"而少一条边界检查。
+struct SourceWindow {
+    sample_rate: u32,
+    channels: usize,
+    total_frames: usize,
+    origin_frame: usize,
+    samples: Arc<Vec<f32>>,
+}
+
+impl SourceWindow {
+    fn from_host(source: &MixdownPcm) -> Self {
+        Self {
+            sample_rate: source.sample_rate,
+            channels: usize::from(source.channels),
+            total_frames: source.total_frames,
+            origin_frame: source.origin_frame,
+            samples: Arc::clone(&source.samples),
+        }
+    }
+
+    /// 整份媒体（文件入口：解码结果就是全部）。
+    fn whole(sample_rate: u32, channels: u16, samples: Arc<Vec<f32>>) -> Self {
+        let channels = usize::from(channels.max(1));
+        let total_frames = samples.len() / channels;
+        Self {
+            sample_rate,
+            channels,
+            total_frames,
+            origin_frame: 0,
+            samples,
+        }
+    }
+
+    fn frames(&self) -> usize {
+        self.samples.len() / self.channels.max(1)
+    }
+
+    /// 这份缓冲是不是整份媒体（循环回绕唯一允许的输入形状）。
+    fn covers_whole_media(&self) -> bool {
+        self.origin_frame == 0 && self.frames() == self.total_frames
+    }
+
+    fn slice(&self, want: std::ops::Range<usize>) -> Result<&[f32], String> {
+        window_slice(
+            &self.samples,
+            self.channels,
+            self.origin_frame..self.origin_frame + self.frames(),
+            want.start,
+            want.end,
+        )
+    }
+}
+
 /// 校验宿主音频边界，避免零声道除法、残帧与非有限样本进入原生 DSP。
 fn validate_host_pcm(source: &MixdownPcm) -> Result<(), String> {
     if source.sample_rate == 0 || source.sample_rate > i32::MAX as u32 {
@@ -742,24 +1011,22 @@ fn validate_host_pcm(source: &MixdownPcm) -> Result<(), String> {
     if !(1..=2).contains(&source.channels) {
         return Err("invalid host PCM channels".into());
     }
-    let channels = source.channels as usize;
-    if source.samples.len() < channels * 2 || !source.samples.len().is_multiple_of(channels) {
+    let channels = usize::from(source.channels);
+    // 【"至少两帧"判的是媒体而不是窗口】1 帧的源在时间线上没有意义（重采样与淡化都要
+    // 至少两帧）；而 1 帧的**窗口**是合法的 —— 极短的 region 真的会只读一帧。
+    if source.total_frames < 2 {
         return Err("invalid host PCM length".into());
+    }
+    if !source.samples.len().is_multiple_of(channels) || source.frames() == 0 {
+        return Err("invalid host PCM window length".into());
+    }
+    if source.origin_frame.saturating_add(source.frames()) > source.total_frames {
+        return Err("host PCM window exceeds the media".into());
     }
     if source.samples.iter().any(|sample| !sample.is_finite()) {
         return Err("invalid host PCM non-finite sample".into());
     }
     Ok(())
-}
-
-/// 哈希全部样本位模式及格式；同身份换源必须影响每层处理器缓存。
-fn host_pcm_hash(source: &MixdownPcm) -> blake3::Hash {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"host-pcm-v1");
-    hasher.update(&source.sample_rate.to_le_bytes());
-    hasher.update(&source.channels.to_le_bytes());
-    hash_f32_slice(&mut hasher, &source.samples);
-    hasher.finalize()
 }
 
 /// 把 f32 切片按位模式整块喂进哈希（逐样本 4 字节 update 在长素材上是
@@ -776,6 +1043,32 @@ fn hash_f32_slice(hash: &mut blake3::Hasher, samples: &[f32]) {
         )
     };
     hash.update(bytes);
+}
+
+/// 源身份哈希：内容代次 + 几何，**不含**"这次拿了哪一段"。
+///
+/// 【为什么把 id 也拌进去】两份素材可能同代次、同几何、连前 4096 个样本都相同（例如同
+/// 一段静音的两个副本）。只按 `stamp` 判会把它们并成一条缓存 —— 结果仍正确（片段内容
+/// 另行并入键），但"哪条源"这件事就在键里彻底消失了。id 是它的锚点。
+///
+/// 【为什么不再逐样本哈希】见 [`SourceIdentity`]：那是每次渲染一次 O(源长) 扫描，而它
+/// 能多给出的信息只有"同代次下更细的内容差异" —— 那件事已经由 `stamp` 兜住。
+fn host_pcm_hash(
+    id: &str,
+    identity: &SourceIdentity,
+    sample_rate: u32,
+    channels: usize,
+    total_frames: usize,
+) -> blake3::Hash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"host-pcm-v2");
+    hasher.update(id.as_bytes());
+    hasher.update(&identity.version.to_le_bytes());
+    hasher.update(&identity.stamp.to_le_bytes());
+    hasher.update(&sample_rate.to_le_bytes());
+    hasher.update(&(channels as u16).to_le_bytes());
+    hasher.update(&(total_frames as u64).to_le_bytes());
+    hasher.finalize()
 }
 
 /// 同实际DSP源内容在多个ARA renderer并发到达时共用单飞；不串行整个工程或持文档锁。
@@ -916,6 +1209,29 @@ fn apply_host_pitch_edit(
         // 需要音高合成却没有可用 F0 ⇒ 本次不渲染，等分析补齐后由重渲染补上。
         // 直接带着全 0 的 F0 进声码器会产出静音 / 纯气声，比不渲染更糟。
         if pitch_pending {
+            // 【为什么这条读数是"一次性"的】现场最贵的问题是"两个键不一样"，而
+            // 两个键在日志里从来没有同时出现过。这一行把**键本身**打出来（它现在是
+            // 可读字符串，见 `clip_pitch_key`），于是"为什么读不到"退化成一次
+            // 字符串比较。每个进程最多三条：再多就只是同一件事重复 52 遍。
+            static F0_KEY_READOUTS: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            if F0_KEY_READOUTS.fetch_add(1, std::sync::atomic::Ordering::AcqRel) < 3 {
+                let token = clip
+                    .resolved_content_identity()
+                    .map(|identity| identity.token().to_owned())
+                    .unwrap_or_else(|| "<none>".to_string());
+                let key = crate::pitch_clip::clip_pitch_cache_key(clip, fp)
+                    .unwrap_or_else(|| "<no-key>".to_string());
+                let cached = crate::pitch_clip::clip_pitch_cache_contains(&key);
+                crate::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "ara.render.f0-key",
+                    format_args!(
+                        "[pitch:f0-key] clip={} token={} key={} cached={} fp={}",
+                        clip.id, token, key, cached, fp
+                    ),
+                );
+            }
             crate::log_limiter::emit_limited_key(
                 log::Level::Warn,
                 "ara.render.f0-unavailable",
@@ -1031,7 +1347,9 @@ fn apply_host_pitch_edit(
         return Err("host pitch processor unavailable".into());
     }
 
-    // 内部缓存有按 clip_id 索引且不含源波形的分支，必须隔离完整PCM及实际DSP输入。
+    // 内部缓存有按 clip_id 索引且不含源波形的分支，必须把「这是哪份源」与「实际 DSP
+    // 输入」一起拌进键：前者由 `host_pcm_hash` 给出（与本次取了哪一段无关），后者在这里
+    // 逐样本并入 —— 窗口化之后 `pcm_stereo` 只是这一轮的那一段，正是处理器真正看到的输入。
     let mut hasher = blake3::Hasher::new();
     hasher.update(source_hash.as_bytes());
     hash_f32_slice(&mut hasher, pcm_stereo);
@@ -1363,30 +1681,38 @@ fn render_mixdown_internal(
         };
 
         // 宿主身份绝不作为文件路径；仅独立文件入口允许解码失败后跳过片段。
-        let (in_rate, in_channels, pcm) = match sources {
+        let source: SourceWindow = match sources {
             Some(sources) => {
                 let source = sources
                     .get(source_path)
                     .ok_or_else(|| format!("missing host PCM: {source_path}"))?;
                 validate_host_pcm(source)?;
-                host_hashes
-                    .entry(source_path)
-                    .or_insert_with(|| host_pcm_hash(source));
-                (
-                    source.sample_rate,
-                    source.channels,
-                    Arc::clone(&source.samples),
-                )
+                let window = SourceWindow::from_host(source);
+                // 【身份只拌一次】同一份源在一趟混音里可能被 N 条 clip 引用，而身份与
+                // 窗口无关 —— 它由 id + 代次 + 几何唯一决定，见 `SourceIdentity`。
+                host_hashes.entry(source_path).or_insert_with(|| {
+                    host_pcm_hash(
+                        source_path,
+                        &source.identity,
+                        window.sample_rate,
+                        window.channels,
+                        window.total_frames,
+                    )
+                });
+                window
             }
             None => {
+                // 【逐 clip 一次，所以必须限流】即使有 `debug` 门禁，一张坏素材也能
+                // 让几十段各打一条 —— 限流之后系统性缺陷仍然可见（带抑制计数）。
                 let log_decode_failure = |error: &str| {
                     if debug {
-                        log::error!(
-                            "mixdown: decode failed; clip_id={} track_id={} path={} err={}",
-                            clip.id,
-                            clip.track_id,
-                            source_path,
-                            error
+                        crate::log_limiter::emit_limited_key(
+                            log::Level::Error,
+                            "mixdown.decode-failed",
+                            format_args!(
+                                "mixdown: decode failed; clip_id={} track_id={} path={} err={}",
+                                clip.id, clip.track_id, source_path, error
+                            ),
                         );
                     }
                 };
@@ -1418,17 +1744,26 @@ fn render_mixdown_internal(
                                 decoded_sources.insert(cache_key.clone(), decoded.clone());
                             } else if !decode_budget_logged {
                                 decode_budget_logged = true;
-                                log::debug!(
-                                    "mixdown: decode cache budget ({} MiB) reached; \
-                                     further shared sources decode per use",
-                                    DECODE_CACHE_BUDGET_BYTES / (1024 * 1024)
+                                // 【逐 clip 的循环里必须限流】`decode_budget_logged` 只保证
+                                // "一轮一次"，而一轮会随每一次编辑重跑 —— 限流把它压成
+                                // "每 10 秒一次"，读数本身没有丢失。
+                                crate::log_limiter::emit_limited_key(
+                                    log::Level::Debug,
+                                    "mixdown.decode-budget",
+                                    format_args!(
+                                        "mixdown: decode cache budget ({} MiB) reached; \
+                                         further shared sources decode per use",
+                                        DECODE_CACHE_BUDGET_BYTES / (1024 * 1024)
+                                    ),
                                 );
                             }
                             decoded
                         }
                     };
                     match entry {
-                        Ok((rate, channels, pcm)) => (rate, channels, Arc::clone(&pcm)),
+                        Ok((rate, channels, pcm)) => {
+                            SourceWindow::whole(rate, channels, Arc::clone(&pcm))
+                        }
                         Err(error) => {
                             log_decode_failure(error.as_str());
                             continue;
@@ -1436,7 +1771,9 @@ fn render_mixdown_internal(
                     }
                 } else {
                     match crate::audio_utils::decode_audio_f32_interleaved(Path::new(source_path)) {
-                        Ok((rate, channels, pcm)) => (rate, channels, Arc::new(pcm)),
+                        Ok((rate, channels, pcm)) => {
+                            SourceWindow::whole(rate, channels, Arc::new(pcm))
+                        }
                         Err(error) => {
                             log_decode_failure(&error);
                             continue;
@@ -1448,8 +1785,12 @@ fn render_mixdown_internal(
 
         clips_decoded = clips_decoded.saturating_add(1);
 
-        let in_channels_usize = in_channels as usize;
-        let in_frames = pcm.len() / in_channels_usize;
+        let in_rate = source.sample_rate;
+        let in_channels = source.channels as u16;
+        let in_channels_usize = source.channels;
+        // 【媒体总帧数从窗口里读，不再从缓冲长度推】窗口化之后"缓冲有多长"只回答
+        // "这次取了多少"，媒体长度是另一个量（见 `MixdownPcm`）。
+        let in_frames = source.total_frames;
         if in_frames < 2 {
             continue;
         }
@@ -1462,7 +1803,7 @@ fn render_mixdown_internal(
         // 再触发前导静音 —— 否则内容整体后移、该有声处被静音吞掉）。
         let loop_mode = clip.loop_enabled;
 
-        let total_sec = match clip_duration_sec_from_wav(in_rate, in_channels, &pcm) {
+        let total_sec = match media_duration_sec(in_rate, in_channels, in_frames) {
             Some(v) => v,
             None => continue,
         };
@@ -1475,90 +1816,58 @@ fn render_mixdown_internal(
         // 与引擎 snapshot 的 pre_silence_sec 同源；这里不能再除一次。
         let pre_silence_sec = crate::state::clip_leading_silence_sec(clip, Some(total_sec));
 
-        let src_end_limit_sec = win_end_sec.min(total_sec).max(win_start_sec.max(0.0));
         let slice_start_sec = win_start_sec.max(0.0);
-        if !loop_mode && src_end_limit_sec - slice_start_sec <= 1e-9 {
-            continue;
-        }
 
         // ── 片段构建 ─────────────────────────────────────────────────────────
-        // Loop（循环源）：从完整媒体按整文件模运算回绕生成片段
-        //   正放 idx(f) = floor_mod(source_start + f, D_frames)
-        //   倒放 idx(f) = floor_mod(source_end − 1 − f, D_frames)
-        // 即"循环原始音频文件"：先消费 source_start → 文件末尾，
-        // 之后每个周期都是整个文件（对齐 REAPER Loop source）。
-        // 锚点直接取原始字段：正放可为负（floor_mod 环绕到末尾一侧）；
-        // 倒放只把末端 clamp 到媒体时长 —— 不能用含 `.max(source_start)`
-        // 的 src_end_limit_sec（那是为非 Loop 切片准备的），否则 Loop 下
-        // split 产生的"环绕窗口"会把倒放锚点错误地推回窗口起点。
-        // 非 Loop 保持原窗口切片行为。
-        let anchor_frame: i64 = if clip.reversed {
-            (clip.source_end_sec.min(total_sec) * in_rate as f64).round() as i64
+        // 【要读哪一段由 `clip_source_read` 一处给出】它与调用方取窗口用的是同一个函数；
+        // 非 Loop 仍按消费窗口切片、Loop 仍按整文件模运算回绕，语义逐字未变 —— 变的
+        // 只是"这些帧从哪块内存里来"。
+        let (loop_seg_local_start_sec, loop_advanced_anchor, loop_out_source_frames) = if loop_mode
+        {
+            clip_loop_tile(clip, in_rate, in_frames, (start_sec, end_sec))
         } else {
-            (clip.source_start_sec * in_rate as f64).round() as i64
+            (0.0, 0, 0usize)
         };
-        // Loop（循环源）：只物化【导出窗口 ∩ clip】对应的消费量 —— 整条 clip
-        // 的平铺段在"导出局部区间 / 长循环 clip"场景会产生多份全尺寸缓冲的
-        // 瞬时峰值（tiled 段 + resample 副本 + formant 产物），分配失败即
-        // 进程 abort。锚点按窗口起点前移等量消费帧，内容相位不变。
-        //
-        // 窗口起点/终点量化到固定网格（1s）：波形 peaks 与区间导出以任意
-        // 浮点窗口反复调用本函数，若直接使用原始窗口，Loop+Formant 的缓存
-        // key 会随每次滚动/缩放变化 → 全量 Formant DSP 重算并冲刷 LRU。
-        // 量化后滑动窗口只命中小集合 key；多消费的边界帧由下方
-        // 【导出窗口 ∩ clip】交集裁掉，不影响输出内容与淡化相位。
-        const LOOP_SEG_QUANTUM_SEC: f64 = 1.0;
-        let (loop_seg_local_start_sec, loop_seg_len_sec) = if loop_mode {
-            let local_start = (start_sec - clip_start_sec).max(0.0);
-            let local_end = (end_sec - clip_start_sec).min(clip_timeline_len_sec);
-            let q_start = (local_start - local_start % LOOP_SEG_QUANTUM_SEC).max(0.0);
-            let q_end = ((local_end / LOOP_SEG_QUANTUM_SEC).ceil() * LOOP_SEG_QUANTUM_SEC)
-                .min(clip_timeline_len_sec.max(0.0));
-            (q_start, (q_end - q_start).max(0.0))
-        } else {
-            (0.0, clip_timeline_len_sec)
-        };
-        // Loop（循环源）平铺段几何 —— 只计算一次，片段构建与 Formant 缓存键
-        // 必须共享同一组数值（此前两处各算一遍，一旦某处改动就会静默漂移：
-        // 键与内容不再对应，缓存互相投毒/永不命中）。
-        let (loop_advanced_anchor, loop_out_source_frames) = if loop_mode {
-            let skip_src_frames =
-                (loop_seg_local_start_sec * playback_rate * in_rate as f64).round() as i64;
-            let advanced_anchor = if clip.reversed {
-                anchor_frame - skip_src_frames
-            } else {
-                anchor_frame + skip_src_frames
+        let segment: Vec<f32> =
+            match clip_source_read(clip, in_rate, in_frames, (start_sec, end_sec)) {
+                SourceRead::None => continue,
+                SourceRead::WholeMedia => {
+                    // 循环回绕：所需帧集合不是单一区间，只能拿整份媒体（窗口化之前的行为）。
+                    if !source.covers_whole_media() {
+                        return Err(format!(
+                        "host PCM window does not cover loop wrap: have [{}, {}) of {in_frames}",
+                        source.origin_frame,
+                        source.origin_frame + source.frames()
+                    ));
+                    }
+                    build_loop_tiled_segment(
+                        &source.samples,
+                        in_channels_usize,
+                        loop_advanced_anchor,
+                        clip.reversed,
+                        loop_out_source_frames,
+                    )
+                }
+                SourceRead::Frames(range) => {
+                    let slice = source.slice(range.clone())?;
+                    if loop_mode {
+                        // 区间内不再回绕（`clip_source_read` 只在"不跨媒体边界"时给区间），
+                        // 于是锚点退化成区间内的相对位置：正放从区间头、倒放从区间尾开始。
+                        let anchor = if clip.reversed { range.len() as i64 } else { 0 };
+                        build_loop_tiled_segment(
+                            slice,
+                            in_channels_usize,
+                            anchor,
+                            clip.reversed,
+                            loop_out_source_frames,
+                        )
+                    } else {
+                        // 非 Loop：按消费窗口切片（正放 [ss, ss+len·r)、倒放
+                        // [se−len·r, se)，均 clamp 到媒体内；域外部分由前导/尾部静音表达）。
+                        slice.to_vec()
+                    }
+                }
             };
-            let out_source_frames = ((loop_seg_len_sec.max(0.0) * playback_rate * in_rate as f64)
-                .ceil()
-                .max(2.0)) as usize;
-            (advanced_anchor, out_source_frames)
-        } else {
-            (anchor_frame, 0usize)
-        };
-        let segment: Vec<f32> = if loop_mode {
-            build_loop_tiled_segment(
-                &pcm,
-                in_channels_usize,
-                loop_advanced_anchor,
-                clip.reversed,
-                loop_out_source_frames,
-            )
-        } else {
-            // 非 Loop：按消费窗口切片（正放 [ss, ss+len·r)、倒放
-            // [se−len·r, se)，均 clamp 到媒体内；域外部分由前导/尾部静音表达）。
-            let src_i0 = (slice_start_sec * in_rate as f64).floor().max(0.0) as usize;
-            let src_i1 = (src_end_limit_sec * in_rate as f64)
-                .ceil()
-                .max(src_i0 as f64) as usize;
-            let src_i1 = src_i1.min(in_frames);
-            // Keep 1-frame slices audible (matches the real-time engine path);
-            // only drop truly empty source ranges.
-            if src_i1 <= src_i0 {
-                continue;
-            }
-            pcm[(src_i0 * in_channels_usize)..(src_i1 * in_channels_usize)].to_vec()
-        };
 
         let mut segment =
             linear_resample_interleaved(&segment, in_channels_usize, in_rate, out_rate);
@@ -1644,11 +1953,13 @@ fn render_mixdown_internal(
                 }
                 Err(err) => {
                     if debug {
-                        log::error!(
-                            "mixdown: formant morph failed; clip_id={} path={} err={}",
-                            clip.id,
-                            source_path,
-                            err
+                        crate::log_limiter::emit_limited_key(
+                            log::Level::Error,
+                            "mixdown.formant-morph-failed",
+                            format_args!(
+                                "mixdown: formant morph failed; clip_id={} path={} err={}",
+                                clip.id, source_path, err
+                            ),
                         );
                     }
                 }
@@ -1814,7 +2125,14 @@ fn render_mixdown_internal(
                         }
                         // 与既有行为一致：处理器失败不降级为"未处理的原始音频"，
                         // 只记录并继续（该 clip 不参与回填，见下）。
-                        log::error!("[pitch_edit] clip_id={} ERROR: {e}", clip.id);
+                        //
+                        // 【必须限流】这条路径逐 clip 走：一张坏素材能让每一段都失败，
+                        // 逐条 ERROR 会把"这一次合成失败了"这个真正独有的信号冲掉。
+                        crate::log_limiter::emit_limited_key(
+                            log::Level::Error,
+                            "mixdown.pitch-edit-failed",
+                            format_args!("[pitch_edit] clip_id={} ERROR: {e}", clip.id),
+                        );
                     }
                 }
             }
@@ -2156,18 +2474,33 @@ fn render_mixdown_internal(
                 max_abs = a;
             }
         }
-        log::warn!(
-            "mixdown: rendered window start_sec={:.3} end_sec={:.3} sr={} frames={} max_abs={:.6} clips_considered={} clips_decoded={} clips_mixed={} cache_reused={} cache_stored={}",
+        // 【一次渲染任务一条汇总，同样的计数不重复打】旧实现是"逐窗口一行 + 一串浮点"
+        // （3 小时会话里 5 152 行、1.2 MB，占整份日志 15%），而它携带的其实就是这六个
+        // 计数。`pass_summary!` 只在计数变化时输出。
+        //
+        // 【为什么计数里**没有** `frames`】去重键是"这一组计数"，而 `frames` 是每一趟
+        // 渲染的**输入尺寸**：一次粘贴 52 个 item 就有 52 个互不相同的帧数，于是"同一组
+        // 计数"永远不成立 ⇒ 每一趟都打一行（现场 7 383 行）。帧数不是结论，它是输入；
+        // "渲染了几趟"由 `[render] published` 回答。
+        //
+        // 【峰值改成整 dBFS】`max_abs` 是"这一趟渲染到底有没有声音"的唯一读数，必须留；
+        // 但原始的 1e6 定点有六位有效数字，任意两趟都不会相等 —— 那等于把这条读数变成
+        // 另一个"永不重复"的字段。整 dBFS 既保住"有没有声音、多响"，又让稳态下的
+        // 计数向量真的稳定（-120 表示真的全静音）。
+        crate::pass_summary!(
+            "mixdown",
+            peak_dbfs = peak_dbfs_bucket(max_abs),
+            considered = clips_considered,
+            decoded = clips_decoded,
+            mixed = clips_mixed,
+            cache_reused = clips_cache_reused,
+            cache_stored = clips_cache_stored,
+        );
+        log::trace!(
+            "mixdown: rendered window start_sec={:.3} end_sec={:.3} sr={}",
             start_sec,
             end_sec,
             out_rate,
-            out_frames,
-            max_abs,
-            clips_considered,
-            clips_decoded,
-            clips_mixed,
-            clips_cache_reused,
-            clips_cache_stored
         );
     }
 
@@ -2176,10 +2509,244 @@ fn render_mixdown_internal(
     Ok((out_rate, out_channels, duration_sec, mix))
 }
 
+/// 把峰值折算成"整 dBFS"的计数（`0` 以上夹到 `0`，静音记 `-120`）。
+///
+/// 【为什么需要折叠】见 `pass_summary!` 那一处的说明：`pass_summary!` 的去重键就是
+/// 这组计数本身，而任何带六位有效数字的字段都会让"同一组计数"永不成立。整 dBFS 是
+/// 人能读的最小刻度，也是"有没有声音、大概多响"够用的刻度。
+fn peak_dbfs_bucket(max_abs: f32) -> u64 {
+    // 【先判非有限与零】`log10(0)` 是 -inf，`as i64` 会得到未定义的结果；NaN 同理。
+    if !max_abs.is_finite() || max_abs <= 0.0 {
+        return 120;
+    }
+    let db = 20.0 * (max_abs as f64).log10();
+    let level = db.round();
+    // 【用"离零多少 dB"当计数】`pass_summary!` 的字段是 `u64`，负数落不进去；
+    // 而"峰值比 0 dBFS 低多少"本来就是正值、且越大越安静 —— 语义与 `peak_1e6` 的
+    // "0 表示全静音"不冲突（这里 120 表示全静音）。
+    if level >= 0.0 {
+        0
+    } else {
+        (-level).min(120.0) as u64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::build_loop_tiled_segment;
     use super::*;
+
+    /// 用例里的固定内容身份（内容不变 ⇒ 身份不变）。
+    fn test_identity() -> SourceIdentity {
+        SourceIdentity {
+            version: 0,
+            stamp: 0,
+        }
+    }
+
+    /// WP-2b：**按窗口取源**的判据。
+    ///
+    /// 这组用例钉的是同一件事的三个面：窗口化的渲染必须与整份源**逐样本一致**；
+    /// 窗口不够时必须**响亮地失败**（而不是悄悄少读一段）；以及"媒体总时长"必须来自
+    /// `total_frames` 而不是窗口长度。
+    mod source_window {
+        use super::*;
+        use crate::state::TimelineState;
+
+        const RATE: u32 = 44_100;
+        const SOURCE_PATH: &str = "ara://window";
+
+        /// 一段可分辨的交错立体声（左右反相，便于发现声道串位）。
+        fn ramp_frames(frames: usize) -> Vec<f32> {
+            (0..frames)
+                .flat_map(|i| {
+                    let value = (i as f32) / (frames.max(1) as f32);
+                    [value, -value]
+                })
+                .collect()
+        }
+
+        /// 单 clip：时间线 `[start, start+len)`，消费源同相位的一段。
+        fn timeline(source_sec: f64, start_sec: f64, len_sec: f64) -> TimelineState {
+            let mut tl = TimelineState::default();
+            let track_id = tl.tracks[0].id.clone();
+            let clip_id = tl.add_clip(
+                Some(track_id),
+                Some("W".into()),
+                Some(start_sec),
+                Some(len_sec),
+                None,
+            );
+            {
+                let c = tl.clips.iter_mut().find(|c| c.id == clip_id).unwrap();
+                c.source_path = Some(SOURCE_PATH.into());
+                c.source_start_sec = start_sec;
+                c.source_end_sec = start_sec + len_sec;
+                c.duration_sec = Some(source_sec);
+                c.playback_rate = 1.0;
+                c.loop_enabled = false;
+            }
+            tl.project_sec = start_sec + len_sec;
+            tl
+        }
+
+        fn options() -> MixdownOptions {
+            MixdownOptions {
+                sample_rate: RATE,
+                start_sec: 0.0,
+                end_sec: None,
+                stretch: StretchAlgorithm::LinearResample,
+                apply_pitch_edit: false,
+                output: OutputSpec::wav_32f(),
+                quality_preset: QualityPreset::Export,
+                cancel_flag: None,
+                progress: None,
+                cache_stats: None,
+                gain_scope: GainScope::AppOwned,
+            }
+        }
+
+        fn host(
+            samples: Vec<f32>,
+            total_frames: usize,
+            origin_frame: usize,
+        ) -> HashMap<String, MixdownPcm> {
+            HashMap::from([(
+                SOURCE_PATH.to_string(),
+                MixdownPcm {
+                    sample_rate: RATE,
+                    channels: 2,
+                    total_frames,
+                    origin_frame,
+                    samples: Arc::new(samples),
+                    identity: test_identity(),
+                },
+            )])
+        }
+
+        fn render(tl: &TimelineState, sources: &HashMap<String, MixdownPcm>) -> Vec<f32> {
+            render_mixdown_with_pcm(tl, options(), sources)
+                .expect("render")
+                .3
+        }
+
+        /// **窗口化不得改变任何一个样本。**
+        #[test]
+        fn a_windowed_source_renders_exactly_like_the_whole_one() {
+            let total = 10 * RATE as usize;
+            let tl = timeline(10.0, 5.0, 0.1);
+            let whole = ramp_frames(total);
+            let full = render(&tl, &host(whole.clone(), total, 0));
+            assert!(
+                full.iter().any(|value| *value != 0.0),
+                "夹具必须产出非零音频，否则这条用例什么也没证明"
+            );
+            let need = match clip_source_read(&tl.clips[0], RATE, total, (5.0, 5.1)) {
+                SourceRead::Frames(range) => range,
+                other => panic!("非 Loop clip 必须是单一区间，实际 {other:?}"),
+            };
+            assert_eq!(need.start, 220_500, "5 s @44.1k");
+            let windowed: Vec<f32> = whole[need.start * 2..need.end * 2].to_vec();
+            let win = render(&tl, &host(windowed, total, need.start));
+            assert_eq!(full.len(), win.len());
+            assert!(
+                full == win,
+                "窗口化渲染必须与整份源逐样本一致（差异即「少读了一段」）"
+            );
+        }
+
+        /// **窗口不够必须报错，不能钳位、不能补零。**
+        #[test]
+        fn a_window_that_does_not_cover_the_read_range_fails_loudly() {
+            let total = 10 * RATE as usize;
+            let tl = timeline(10.0, 5.0, 0.1);
+            let error =
+                render_mixdown_with_pcm(&tl, options(), &host(ramp_frames(1_000), total, 0))
+                    .unwrap_err();
+            assert!(
+                error.contains("does not cover"),
+                "错误必须指名「窗口不足」，实际：{error}"
+            );
+        }
+
+        /// **窗口越过媒体末端要报错。**
+        #[test]
+        fn a_window_past_the_media_end_is_rejected() {
+            let total = 10 * RATE as usize;
+            let tl = timeline(10.0, 5.0, 0.1);
+            let mut sources = host(ramp_frames(1_000), total, total - 500);
+            // 人为造一个"窗口超出媒体"的形状：500 帧的缓冲声称从 total−500 开始，
+            // 但 total 被写小 ⇒ origin + frames > total。
+            sources.get_mut(SOURCE_PATH).unwrap().total_frames = total - 600;
+            let error = render_mixdown_with_pcm(&tl, options(), &sources).unwrap_err();
+            assert!(
+                error.contains("exceeds the media"),
+                "错误必须指名窗口越过媒体，实际：{error}"
+            );
+        }
+
+        /// **媒体总时长来自 `total_frames`，不是窗口长度。**
+        ///
+        /// 一条跨过媒体末端的 clip：只有前 0.05 s 有内容，其余是尾部静音。若实现拿窗口
+        /// 长度当媒体长度，`src_end_limit` 会夹到窗口内 ⇒ 整条 clip 变静音。
+        #[test]
+        fn the_media_duration_comes_from_total_frames_not_from_the_window() {
+            let total = 10 * RATE as usize;
+            let tl = timeline(10.0, 9.95, 0.1);
+            let whole = ramp_frames(total);
+            let need = match clip_source_read(&tl.clips[0], RATE, total, (9.95, 10.05)) {
+                SourceRead::Frames(range) => range,
+                other => panic!("非 Loop clip 必须是单一区间，实际 {other:?}"),
+            };
+            let windowed = whole[need.start * 2..need.end * 2].to_vec();
+            let out = render(&tl, &host(windowed, total, need.start));
+            let boundary = (10.0 * f64::from(RATE)) as usize * 2;
+            let head: f32 = out[..boundary].iter().map(|value| value.abs()).sum();
+            assert!(head > 1.0, "媒体末端之前的内容必须还在，实际幅度和 {head}");
+            // 重采样后的混音窗口按帧取整，末端允许 1~2 帧的落点余量。
+            let tail: f32 = out[boundary + 4..].iter().map(|value| value.abs()).sum();
+            assert!(tail < 1e-3, "媒体末端之后必须是静音，实际幅度和 {tail}");
+        }
+
+        /// **循环源：不跨末端可窗口化；跨了就必须整份媒体。**
+        #[test]
+        fn a_loop_clip_needs_the_whole_media_only_when_it_wraps() {
+            let total = RATE as usize; // 1 s
+            let mut tl = timeline(1.0, 0.0, 0.1);
+            {
+                let c = &mut tl.clips[0];
+                c.loop_enabled = true;
+                c.source_start_sec = 0.2;
+                c.source_end_sec = 0.3;
+            }
+            assert_eq!(
+                clip_source_read(&tl.clips[0], RATE, total, (0.0, 0.1)),
+                SourceRead::Frames(8_820..13_230),
+                "0.2 s 处的锚点 + 0.1 s 消费量：一个普通区间"
+            );
+            let whole = ramp_frames(total);
+            let windowed = whole[8_820 * 2..13_230 * 2].to_vec();
+            let by_window = render(&tl, &host(windowed, total, 8_820));
+            let by_whole = render(&tl, &host(whole.clone(), total, 0));
+            assert!(by_window == by_whole, "不跨末端的循环段必须逐样本一致");
+            assert!(by_whole.iter().any(|value| *value != 0.0));
+
+            // 锚点推到末尾：回绕让所需帧集合变成 [a, D) ∪ [0, b)。
+            tl.clips[0].source_start_sec = 0.95;
+            tl.clips[0].source_end_sec = 0.95;
+            assert_eq!(
+                clip_source_read(&tl.clips[0], RATE, total, (0.0, 0.1)),
+                SourceRead::WholeMedia
+            );
+            let error =
+                render_mixdown_with_pcm(&tl, options(), &host(ramp_frames(1_000), total, 0))
+                    .unwrap_err();
+            assert!(
+                error.contains("does not cover loop wrap"),
+                "回绕窗口不足必须报错，实际：{error}"
+            );
+        }
+    }
 
     /// 宿主 PCM 注入的真实音频断言。
     mod host_pcm {
@@ -2244,11 +2811,7 @@ mod tests {
             let samples = tone(220.).chunks_exact(2).map(|pair| pair[0]).collect();
             let src = HashMap::from([(
                 identity.into(),
-                MixdownPcm {
-                    sample_rate: 44100,
-                    channels: 1,
-                    samples: Arc::new(samples),
-                },
+                MixdownPcm::whole(44100, 1, samples, test_identity()),
             )]);
             let render = || render_mixdown_with_pcm(&tl, opts(true), &src).unwrap().3;
             let hash = |pcm: &[f32]| {
@@ -2346,11 +2909,7 @@ mod tests {
         fn sources(identity: &str, samples: Vec<f32>) -> HashMap<String, MixdownPcm> {
             HashMap::from([(
                 identity.to_string(),
-                MixdownPcm {
-                    sample_rate: 44_100,
-                    channels: 2,
-                    samples: Arc::new(samples),
-                },
+                MixdownPcm::whole(44_100, 2, samples, test_identity()),
             )])
         }
 
@@ -2531,11 +3090,7 @@ mod tests {
             ] {
                 let src = HashMap::from([(
                     "ara://bad".into(),
-                    MixdownPcm {
-                        sample_rate: rate,
-                        channels,
-                        samples: Arc::new(samples),
-                    },
+                    MixdownPcm::whole(rate, channels, samples, test_identity()),
                 )]);
                 assert!(
                     render_mixdown_with_pcm(&timeline("ara://bad"), opts(false), &src).is_err(),
@@ -2726,11 +3281,7 @@ mod tests {
             samples.extend(vec![-0.3; 11_025]);
             let src = HashMap::from([(
                 "ara://mono-trim".into(),
-                MixdownPcm {
-                    sample_rate: 44_100,
-                    channels: 1,
-                    samples: Arc::new(samples),
-                },
+                MixdownPcm::whole(44_100, 1, samples, test_identity()),
             )]);
             let mut options = opts(false);
             options.sample_rate = 48_000;
@@ -2824,6 +3375,7 @@ mod tests {
                 source_file_size: None,
                 source_file_fingerprint: None,
                 content_id: None,
+                content_identity: None,
                 waveform_preview: None,
                 pitch_range: None,
                 gain: 1.0,
@@ -2853,6 +3405,7 @@ mod tests {
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
+                midi_take: None,
             };
             tl.clips.push(clip);
             tl.normalize_clip_takes();
@@ -2963,6 +3516,7 @@ mod tests {
                 source_file_size: None,
                 source_file_fingerprint: None,
                 content_id: None,
+                content_identity: None,
                 waveform_preview: None,
                 pitch_range: None,
                 gain: 1.0,
@@ -2992,6 +3546,7 @@ mod tests {
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
+                midi_take: None,
             };
             tl.clips.push(clip);
             tl.normalize_clip_takes();
@@ -3087,6 +3642,7 @@ mod tests {
                 source_file_size: None,
                 source_file_fingerprint: None,
                 content_id: None,
+                content_identity: None,
                 waveform_preview: None,
                 pitch_range: None,
                 gain: 1.0,
@@ -3116,6 +3672,7 @@ mod tests {
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
+                midi_take: None,
             };
             tl.clips.push(clip);
         }
@@ -3231,6 +3788,7 @@ mod tests {
             source_file_size: None,
             source_file_fingerprint: None,
             content_id: None,
+            content_identity: None,
             waveform_preview: None,
             pitch_range: None,
             gain: 1.0,
@@ -3260,6 +3818,7 @@ mod tests {
             formant_morph: None,
             midi_note_data: None,
             midi_fill_gaps: false,
+            midi_take: None,
         };
         tl.clips.push(clip);
         tl.normalize_clip_takes();
@@ -3311,11 +3870,7 @@ mod tests {
             .collect();
         let src = HashMap::from([(
             identity.to_string(),
-            MixdownPcm {
-                sample_rate: 44_100,
-                channels: 2,
-                samples: Arc::new(samples),
-            },
+            MixdownPcm::whole(44_100, 2, samples, test_identity()),
         )]);
         let options = MixdownOptions {
             sample_rate: 44_100,

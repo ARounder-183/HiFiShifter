@@ -149,7 +149,7 @@ export function KeybindingsActionRow({
                     </span>
                 )}
             </Flex>
-            <Flex align="center" gap="1" className="shrink-0">
+            <Flex align="center" gap="1" className="shrink-0" data-hs-kb-slots="">
                 {Array.from({ length: slotCount }, (_, slot) => {
                     const binding = bindings[slot];
                     const slotIsRecording = recordingSlot === slot;

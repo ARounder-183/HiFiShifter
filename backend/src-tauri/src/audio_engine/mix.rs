@@ -875,6 +875,14 @@ fn render_snapshot_window_with_live(
         meter,
         live,
     );
+    // 试听只叠加在实时播放混音上；导出/离线路径不经过本函数（二者直接读 PCM）。
+    hifishifter_kernel::midi_preview::mix_into_interleaved(
+        scratch.as_mut_slice(),
+        &snap.midi_preview,
+        pos0,
+        pos1,
+        snap.sample_rate,
+    );
     true
 }
 fn blend_snapshot_windows_in_place(
@@ -1917,6 +1925,9 @@ mod tests {
             duration_frames: 0,
             track_ids: Arc::new(vec!["t".to_string()]),
             clips: Arc::new(vec![clip]),
+            midi_preview: Arc::new(
+                hifishifter_kernel::midi_preview::MidiPreviewSchedule::default(),
+            ),
         };
         let mut ramp = LiveGainRampState::default();
         ramp.prepare(&snap);
@@ -1961,6 +1972,9 @@ mod tests {
             duration_frames: 64,
             track_ids: Arc::new(vec!["track-a".to_string()]),
             clips: Arc::new(vec![clip]),
+            midi_preview: Arc::new(
+                hifishifter_kernel::midi_preview::MidiPreviewSchedule::default(),
+            ),
         };
 
         let mut scratch = vec![0.0f32; 64 * 2];

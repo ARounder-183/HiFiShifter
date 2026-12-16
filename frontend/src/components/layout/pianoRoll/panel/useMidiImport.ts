@@ -15,11 +15,12 @@
  *
  * 【边界】只负责"导入这件事"的状态与指令；真正落库的 `importMidiAsClip` 走后端。
  */
-import { loadStandaloneWindowApi } from "../../../../services/hostWindow";
+import { isHostControlledError, loadStandaloneWindowApi } from "../../../../services/hostWindow";
 import { tauriDragPositionToClient } from "../../../../utils/tauriDragPosition";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { importMidiAsClip } from "../../../../features/session/sessionSlice";
 import { findFirstExternalPathAction } from "../../timeline/dnd";
+import { resolveDropRegion } from "../../../../features/timeline/dropRegion";
 import { selectionToFrameRanges, type ParamSelection } from "../paramSelection";
 import { settingsApi } from "../../../../services/api/settings";
 
@@ -156,16 +157,24 @@ export function useMidiImport(deps: MidiImportDeps) {
 
     const [paramEditorMidiDragOver, setParamEditorMidiDragOver] = useState(false);
 
-    const isPointOverParamEditor = useCallback(
+    /*
+     * "这个点是不是参数编辑器的" —— 与时间轴那边**同一个判据**（I26）。
+     *
+     * 【为什么不再自己写一个矩形包含判断】参数编辑器与时间轴的 Tauri 监听会收到
+     * 同一个事件，两份判据各自"尽力而为"的结果是一个 .mid 被导入两次。判据收敛到
+     * `resolveDropRegion` 之后，两个面板对"这一次拖放是谁的"不可能给出两个答案。
+     */
+    const isOverParamEditor = useCallback(
         (clientX: number, clientY: number) => {
             const el = paramEditorRef.current;
             if (!el) return false;
-            const rect = el.getBoundingClientRect();
             return (
-                clientX >= rect.left &&
-                clientX <= rect.right &&
-                clientY >= rect.top &&
-                clientY <= rect.bottom
+                resolveDropRegion({
+                    point: { x: clientX, y: clientY },
+                    timelineView: null,
+                    timelineHeader: null,
+                    paramEditor: el.getBoundingClientRect(),
+                }) === "paramEditor"
             );
         },
         [paramEditorRef],
@@ -196,7 +205,7 @@ export function useMidiImport(deps: MidiImportDeps) {
             const clientY = Number(detail.clientY);
             const x = Number.isFinite(clientX) ? clientX : undefined;
             const y = Number.isFinite(clientY) ? clientY : undefined;
-            const over = x !== undefined && y !== undefined && isPointOverParamEditor(x, y);
+            const over = x !== undefined && y !== undefined && isOverParamEditor(x, y);
             if (detail.type === "start" || detail.type === "move") {
                 setParamEditorMidiDragOver(
                     Boolean(over && firstMidiPath(detail.filePaths, detail.filePath)),
@@ -252,7 +261,7 @@ export function useMidiImport(deps: MidiImportDeps) {
                     const over =
                         clientX !== undefined &&
                         clientY !== undefined &&
-                        isPointOverParamEditor(clientX, clientY);
+                        isOverParamEditor(clientX, clientY);
                     if (type === "enter" || type === "over") {
                         setParamEditorMidiDragOver(Boolean(over && firstMidiPath(paths, null)));
                         return;
@@ -279,6 +288,10 @@ export function useMidiImport(deps: MidiImportDeps) {
                 unlisten = fn;
             })
             .catch((err) => {
+                // 【插件里这是预期行为】窗口由宿主拥有，文件拖放由宿主接管 —— 而这条
+                // 通路在插件里**每次挂载**都会走到。此前它落一条 WARN 加整个调用栈，
+                // 于是"日志里全是正常路径"又演一遍。判据是码，不是本地化文案。
+                if (isHostControlledError(err)) return;
                 frontendLog(
                     "warn",
                     "[param-editor-midi-drop] Failed to attach Tauri drag-drop listener",
@@ -291,7 +304,7 @@ export function useMidiImport(deps: MidiImportDeps) {
             window.removeEventListener("hifi-file-drag", onHifiFileDrag);
             if (unlisten) unlisten();
         };
-    }, [isPointOverParamEditor, openParamEditorMidiImport]);
+    }, [isOverParamEditor, openParamEditorMidiImport]);
 
     // 记录打开 MIDI 弹窗时的 editParam / toolMode 快照，避免异步加载轨道期间 Redux 状态变化导致 selectionAvailable 跳变
     const midiDialogOpenParamsRef = useRef<{

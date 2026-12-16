@@ -38,7 +38,6 @@ function model(overrides: Record<string, unknown> = {}) {
         blockSelectionKb: [{ key: "__none__" }],
         selectToolButtonTitle: "参数线选择",
         currentSelectToolIcon: <span data-testid="range-icon">range</span>,
-        paramBlockToolIcon: <span data-testid="block-icon">block</span>,
         tf: (key: string) => labels[key] ?? key,
         ...overrides,
     } as unknown as React.ComponentProps<typeof SelectToolMenu>["m"];

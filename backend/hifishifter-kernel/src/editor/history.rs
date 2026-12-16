@@ -2,12 +2,20 @@
 use crate::state::*;
 
 /// 登记操作前状态，截断redo分支并保留现有100步上限；notes只在旧实现需要时读取。
+///
+/// 【返回值：这一次从**头部**淘汰了几条】调用方可能同时维护着"按位置索引"的旁路表
+/// （插件里的 `authority_history` / `block_edit_history` 就是）。淘汰会让**所有**位置
+/// 左移一格，而 `position` 自己也在左移 —— 两者一起移时表面上"没变"，于是那些表
+/// 里的键从此全部错位：撤销第 N 步读到的是第 N-E 步的快照。
+///
+/// 报告淘汰条数是让调用方能把键一起左移的唯一办法。**0 是常态**（不到上限就一条都不淘汰），
+/// 所以调用方通常什么都不用做。
 pub fn checkpoint(
     h: &mut TimelineHistory,
     snapshot: &TimelineState,
     label: String,
     mut notes: impl FnMut() -> Option<String>,
-) {
+) -> usize {
     let now = now_unix_ms();
     if h.started_at_ms == 0 {
         h.started_at_ms = now;
@@ -58,10 +66,16 @@ pub fn checkpoint(
     });
     h.position = h.records.len() - 1;
     // 上限：丢最旧的状态（当前位置随之左移）。
+    //
+    // 【为什么要数】见本函数的返回值说明：`position` 与旁路表的键必须**同步**左移，
+    // 否则"撤销第 N 步"会读到第 N-E 步的快照。此前没有任何调用方能知道淘汰了几条。
+    let mut evicted = 0usize;
     while h.records.len() > MAX_UNDO_HISTORY + 1 {
         h.records.remove(0);
         h.position = h.position.saturating_sub(1);
+        evicted += 1;
     }
+    evicted
 }
 
 /// 历史跳转的纯状态部分；窗口、设备、dirty等副作用由各宿主执行。

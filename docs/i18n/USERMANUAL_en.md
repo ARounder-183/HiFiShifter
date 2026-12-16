@@ -100,7 +100,7 @@ The `View` menu contains options related to the interface display:
 
 - `Window` / `Layout`: manage the visibility of the dock panels and the layout presets, import/export, reset, etc.
 - `Tempo Map`: Show or hide the Tempo Map row (enabled by default; the row is not shown when the project has no Tempo Map data).
-- `Show all takes (when room)`: Toggle the expanded display of multi-take clips.
+- `Show all takes`: Toggle the expanded display of multi-take clips.
 - `Clipboard Preview`: Toggle the parameter editor clipboard preview.
 - `Popup Param Values`: Toggle the parameter value popup.
 - `Time Display`: Lets you choose the primary/secondary time units of the timeline ruler and open `Timeline Display Settings...`.
@@ -186,7 +186,7 @@ An audio clip can contain multiple Takes (similar to Reaper's Takes), for compar
 
 - Adding / managing Takes: right-click a clip and use the `Take` submenu for `Add Take from Media...`, `Duplicate Current Take`, `Rename Take`, `Delete Take`, etc.; when a clip contains multiple Takes, you can also click an entry in the submenu to switch the active Take, or use `Switch to Next Take` / `Switch to Previous Take` (shortcuts `T` / `Shift + T`, which cycle). `Explode Takes into Clips` splits each Take of the clip into separate clips on the timeline. `Replace` also lives in this submenu and swaps the current Take's audio source with a new media file. Each Take row also has its own `Reverse` and `Channel Mode` mini buttons on the right, which act on that single Take.
 - Packing Takes across tracks: after selecting multiple clips on different tracks, the context menu's `Pack Clips into Takes` merges them into multiple Takes under a single clip.
-- `View -> Show all takes (when room)`: when enabled, multi-take clips are laid out showing all Takes when the track is tall enough; otherwise only the active Take is shown.
+- `View -> Show all takes`: when enabled, multi-take clips are laid out showing all Takes when the track is tall enough; otherwise only the active Take is shown.
 - `Options -> Sync Edits Across Takes`: when enabled, edits to any Take (gain, trim, rate, reverse, loop, etc.) are also applied to all other Takes of the same clip.
 
 On the left side of the track view is the track header area, where you can add or delete tracks, adjust track parameters, etc. Right-click a track to clone it; right-click empty track space to paste clips from the clipboard.
@@ -226,7 +226,7 @@ Settings:
 - `Snap Targets / Objects`: independently configure whether `Clips` (audio clips), `Selection`, and `Cursor` snap to `selection / markers / cursor` or to the grid. For example, clips can snap only to the grid while the playhead snaps to both the grid and clip edges.
 - `Snap Behavior`: `Snap settings follow grid visibility` stops snapping to the grid when grid lines are hidden; `Snap to grid at any distance` is an aggressive mode that always forces the drag to the grid; `Use independent snap spacing` provides a dedicated snap spacing (separate from the display grid) with its own minimum pixel value.
 - `Clip & Special Interactions`: choose whether only clip start/end edges snap or the `snap offset` (content start) also snaps; enable `Snap clips across tracks` and set how many tracks away targets are considered; `Snap razor edits` applies snapping to split operations (`S`).
-- `Advanced`: `Snap to project sample rate` provides sample-accurate snapping; `Snap clip edges to source media start/end` pulls trimmed clip edges back to the original source start/end; `Force selections to be multiples of` rounds marquee selections to the selected grid (the `Selection multiple` dropdown chooses how many grid units to round to); `Use the same grid division in arrange view and MIDI editor` keeps the timeline and parameter editor grid precision synchronized.
+- `Advanced`: `Snap to project sample rate` provides sample-accurate snapping; `Snap clip edges to source media start/end` pulls trimmed clip edges back to the original source start/end; `Force selections to be multiples of` rounds marquee selections to the selected grid (the `Selection multiple` dropdown chooses how many grid units to round to).
 
 ### Split Transition
 
@@ -364,6 +364,161 @@ The metronome gives you a steady click reference while playing, which helps when
     - `Accent Downbeats`: when enabled, the first beat of each bar is louder so the meter is easy to hear.
 - When the project has a Tempo Map, the metronome follows every BPM change point automatically, so the clicks never drift out of sync with the music.
 
+### MIDI Clips and the MIDI Note Editor
+
+Besides audio, a clip can carry **MIDI**. A clip's content has one of three kinds:
+
+- **Audio**: an ordinary waveform clip;
+- **MIDI take**: MIDI notes owned by the clip, played and exported as musical content;
+- **Pitch reference**: the same MIDI data in another role, used only to override the clip's pitch curve.
+
+A MIDI clip has no audio file. An empty `source file` is normal — do not go looking for "audio that has not been assigned yet".
+
+**Create**: `File → New MIDI clip...`, or the plus button on the editor's toolbar. In plugin mode the new clip is a MIDI item in the host project; the notes still belong to the host.
+
+**Open**: double-click a MIDI clip (you can turn off "double-click MIDI clip opens editor" in `Snap / Grid Settings`), pick `Edit MIDI` from the clip context menu, or open `View → MIDI Note Editor` and select a clip. In plugin mode, double-clicking the host's MIDI item works too.
+
+**Opening never touches your layout**: opening the editor only switches the tab group to it (next to the parameter editor) — it does **not** maximise, and it changes no split ratio, so the timeline stays exactly where it is. Want more room? Drag the splitter, or use the maximise button in the title bar.
+
+**Title**: the window title is always the **panel name** (`MIDI Editor`); *what* is inside is answered by the `Target` breadcrumb at the left of the toolbar, which reads `track › clip › take` and folds every target action (switch clip, switch take, make a take active, follow selection) into one menu. The title never derives from content: renaming, multiple takes and duplicate names cannot turn it into a half-automatic `MIDI Editor · Fn` (a name you can neither edit nor trust after the clip is renamed).
+
+**One instance per clip**: re-opening the same clip (same take) focuses the existing instance. Different clips get their own instance, and each keeps its own scroll position, zoom and selection — switch away and back and the viewport and selection are restored.
+
+**An empty window is an empty window**: with no MIDI clip bound, the panel still renders the full shell (toolbar + ruler + piano keys + empty grid) and writes **no centred prose**, and there is no status strip inside the panel — every conclusion (`No MIDI clip selected` / `The selected clip is not a MIDI clip` / read-only / load failure) lives in the **application's bottom status bar**. Next to the target breadcrumb is the "New MIDI clip" button (disabled when the host does not support MIDI items, with the reason in its tooltip).
+
+**Layout**: a **single 32px toolbar** that shares its shell with the parameter editor, and a ruler / grid / key column / scrollbars that are pixel-for-pixel identical to it.
+
+From left to right:
+
+| Control             | Contents                                                                          |
+| ------------------- | --------------------------------------------------------------------------------- |
+| `Target` | Breadcrumb `track › clip › take`: click to switch clip or take, right-click for follow-selection; a lock appears while a non-active take is bound |
+| `Go to clip start` | Locate button (disabled while drafting) |
+| `New MIDI Clip` | Only shown while no clip is bound: create a MIDI clip (disabled when the host does not support MIDI items, with the reason in its tooltip) |
+| `Grid` | Grid value dropdown (shows the grid division, `1/1` … `1/16d`) |
+| `Default length` | Default duration of a new note |
+| `MIDI snap` | Magnet button: click to toggle snapping, right-click for the snap division |
+| `Loop` | The clip's own loop switch (always available: whether a second pass is useful is your call) |
+| `Controller lane` | Icon button: click to show or hide the lanes, right-click to pick lanes / add / remove |
+| `Monitoring` | Monitoring switch (right-click = the Sound section of the settings dialog) |
+| `Monitor channels` | Entry to the 16 × 3 channel matrix (right-click opens it; click = all ↔ last set) |
+| `MIDI settings` | Settings dialog (right-click = open settings / restore defaults) |
+| `More MIDI actions` | "⋯": menu form of the controls that yielded on a narrow panel |
+
+**There is no tool mode**: the toolbar has no Select / Draw / Erase buttons. As in REAPER, **mouse modifiers** decide what happens:
+
+| Where      | Input                 | Action                                                                 |
+| ---------- | --------------------- | ---------------------------------------------------------------------- |
+| Empty roll | left click            | Move the playhead (does not create a note)                            |
+| Empty roll | left drag             | Draw a note: horizontal sets the end, vertical sets the pitch          |
+| Note body  | left click            | Select (`Ctrl` toggles, `Shift` selects a range)                       |
+| Note body  | left drag             | Move (`Ctrl` copy-drags, `Shift` ignores snap)                         |
+| Note edge  | left drag             | Change start / end (`Shift` ignores snap)                              |
+| Note right edge | `Alt` + left drag | Time stretch: the group scales by a ratio (anchor = selection start) |
+| Anywhere   | right click (no drag) | Context menu                                                           |
+| Anywhere   | right drag            | Marquee select (`Shift` adds, `Ctrl` toggles)                          |
+| Anywhere   | middle drag           | Pan the view                                                           |
+| Note       | double-click          | Delete that note                                                       |
+| Empty      | double-click          | Insert a note there                                                    |
+| Anywhere   | `Alt` + left drag     | Erase the notes you drag over                                          |
+| Ruler      | left click / drag     | Move the playhead (snapped to MIDI grid; `Shift` ignores snap)         |
+| Key column | left press / drag     | Audition; double-click = centre that pitch                             |
+
+**Selection modifiers match clips exactly** — one language, not two:
+
+| Modifier         | Click                                                                    | Drag        |
+| ---------------- | ------------------------------------------------------------------------ | ----------- |
+| none             | single select (keeps a multi-selection if the note is already in it)     | move        |
+| `Ctrl` / `⌘`     | toggle that note                                                         | copy-drag   |
+| `Shift`          | time × pitch range select from the anchor                                | ignore snap |
+| `Ctrl` + `Shift` | plain single select (the two selection modifiers are mutually exclusive) | axis lock   |
+| `Alt`            | bypass selection (used for erasing)                                      | erase       |
+
+The marquee anchor belongs to the **content**: dragging to the viewport edge scrolls, and the box grows with the content; after zooming, the same box still covers the same notes.
+
+**The wheel is routed by surface** (modifiers are configurable in `Options → Keybindings...`):
+
+| Surface                    | no modifier       | `Shift`           | `Ctrl` / `⌘`      | `Alt`           |
+| -------------------------- | ----------------- | ----------------- | ----------------- | --------------- |
+| Ruler                      | horizontal zoom   | horizontal scroll | vertical zoom     | vertical scroll |
+| Key column                 | vertical scroll   | horizontal scroll | horizontal zoom   | vertical zoom   |
+| Roll body                  | horizontal zoom   | horizontal scroll | vertical zoom     | vertical scroll |
+| Velocity / controller lane | horizontal zoom   | horizontal scroll | vertical zoom     | vertical scroll |
+| Horizontal scrollbar       | horizontal scroll | horizontal scroll | horizontal scroll | horizontal zoom |
+| Vertical scrollbar         | vertical scroll   | vertical scroll   | vertical scroll   | vertical zoom   |
+
+When no binding matches, the wheel is **not** intercepted — native scrolling keeps working. Zooming accumulates "one notch = one step", so a trackpad's small deltas do not fly to the end.
+
+**MIDI snap is independent**: the magnet button and grid dropdown only change the MIDI editor, **not** the timeline's snap and grid — and vice versa. With snap off the grid is still drawn; it just stops snapping.
+
+**Playhead**: the roll and the ruler draw the same line — same frame, same pixel mapping, same colour (`--qt-playhead`, theme-aware). Playback does not re-render the whole panel. Auto-scroll is still the global `Auto-scroll` (`F`); there is no second "follow playhead" here.
+
+**Content length**: how long this take is, and the cycle a looped clip wraps on. Two entry points — drag the line in the ruler (`left/right` steps, `Home` fits to content), or type into the numeric field on the inspector's Clip page. There is no dialog, and no third entry point in the toolbar.
+
+**Playback window band**: a 2px band along the bottom of the ruler marks which part of the take this clip plays, with the lap count at its right end (`×4.5`). In the roll, the background *outside* that window is washed slightly — notes keep full contrast: they are still yours, still editable, still exported; this clip simply does not play them.
+
+The most common clip (untrimmed, no loop, rate 1, clip length = content length) gets **nothing extra**: the band coincides with the content end and the wash is zero. Only when the clip and the content are not the same thing does the interface explain it.
+
+The band is **read-only**: to change the clip length drag the clip edge in the timeline; to change the content length drag the content-length handle or edit the toolbar field.
+
+**Ruler unit**: `bar.beat` by default (changeable in the settings dialog). The roll's grid is musical time and the ruler shares its coordinate system, so there is no "bar of grid with second ticks" situation.
+
+**Drag constraint**: marquee selection and note dragging share one constraint key (default `M`). The marquee cycles "normal / horizontal only / vertical only"; note dragging cycles "free / horizontal only / vertical only". One press per step while dragging, and the readout bubble names the active constraint.
+
+**Audition**: clicking a note plays a short tone; the key column sounds on press, glides while dragging, stops on release; double-clicking a key centres that pitch. Audition is monitoring only — it **never** reaches export, the render cache, or the plugin's offline render.
+
+**Controller lanes** (at most **4**, one shown at a time):
+
+- `Hidden`: takes no roll height;
+- `Velocity`: writable — drag up/down to change velocity (`Ctrl` for fine steps, relative differences kept across a selection);
+- `Controller`: **writable** — pitch bend and any CC (0–127 in four pages). Left click draws a point, drag changes its value, `Delete` removes it, `Enter` inserts one at the playhead; the left end switches source and channel.
+
+**"Read-only" appears in exactly one situation**: the take's round-trip capability is limited (it contains sys_ex / meta events that would be lost on write-back). The lane tooltip then says why and the write commands grey out — when the take is writable there is no "read-only" text anywhere.
+
+**Command palette (`Ctrl + K`)**: the **executable** index of this editor. Typing filters (labels and command names both match, so `quantize` and `Quantize` find the same row), `up` / `down` select, `Enter` runs, `Esc` closes. Every row carries three things: its keybinding, its location (context menu / widget menu / keys only) and whether it can run **right now** — disabled rows are still listed, because "what this editor can do" and "what it can do now" are two different questions. The palette, the context menus, the toolbar and the keybindings are four projections of **one** command table: a command says the same thing in all four.
+
+**Inspector rail (four tabs)**: the rail on the right of the roll is the **inspector** — not a floating layer, not a dialog. It is **visible by default**; the ⓘ button at the right of the panel header opens and closes it (there is no eleventh control on the toolbar). Collapsed, the canvas gets the full width; reopened, it gets the same width back. Each tab answers exactly one question:
+
+- **Notes** tab: the seven editable fields of the selected note (pitch / start / end / velocity / release velocity / channel / muted). With a multi-selection the per-note fields are disabled and marked `—`;
+- **Clip** tab: **content length** (**the only editable field on this page**) plus the clip and take **facts** (length / playback window / laps / rate / reversed / loop / source BPM / ticks per beat / notes / density / controller events);
+- **Source** tab: the **“Use as pitch source” switch** at the top (clickable even when off); once on, the rules appear — channel mask (16 cells), flatten mode, fill gaps, derived-row statistics. Every change applies **immediately**, one click per undo step;
+- **List** tab: the **event list**.
+
+- **Notes** tab: the seven editable fields of the selected note (pitch / start / end / velocity / release velocity / channel / muted). With a multi-selection the per-note fields are disabled and marked `—`;
+- **Clip** tab: the clip and take **facts** (length / content length / playback window / laps / rate / reversed / loop / source BPM / ticks per beat / notes / density / controller events), and below them the **event list**.
+
+The event list is the only precise entry point for notes you cannot click: a 3 ms note is 0.3 pixels wide. Clicking a row selects that note and scrolls the viewport to it — something only a **non-modal** rail can offer, since a dialog would cover the canvas you need to look at.
+
+**Channel matrix (16 × 3)**: right-click the toolbar's channel button. The three columns are three questions about one channel — **audible** (which channels sound during playback and audition), **visible** (which are drawn and selectable) and **write** (which channel new notes land on). The first two are switches, the third is a single choice. They share one table so that "I cannot see it, therefore it cannot be heard" is refuted at a glance: they are three independent columns.
+
+**Loop switch**: the loop button in the toolbar changes the **clip's own** loop — the same command and the same undo step as `Loop` in the timeline's clip menu. It is disabled when the clip is not longer than its content, because then looping would not repeat.
+
+**Context menus**: notes / empty space / ruler each have their own, and none of them explain why an item is unavailable — structurally impossible commands simply do not appear, temporarily impossible ones are greyed out.
+
+**Note menu**: Cut / Copy / Paste / Duplicate / Delete, then `More ▸` with the Transform / Velocity / Select / View submenus plus Split / Join / Mute / Note properties. File commands (Copy as MIDI / Paste SMF / Import / Export / Open in host editor / Clip info) are **not** in the note menu — they live in the inspector's Clip tab, the source menu and the command palette; menus never go deeper than two levels.
+
+| Action                         | How                                                                                        |
+| ------------------------------ | ------------------------------------------------------------------------------------------ |
+| Play / pause / stop            | the three buttons on the left (same transport state as the main toolbar and the space bar) |
+| Draw a note                    | left press and drag on empty space; double-clicking empty space works too                  |
+| Delete a note                  | double-click it, or `Alt` + left drag, or select and press `Delete`                        |
+| Select                         | click / `Ctrl` toggle / `Shift` range / right-drag marquee / `Ctrl + A` / `Esc`            |
+| Change pitch / time            | drag the note body                                                                         |
+| Change length                  | drag either edge                                                                           |
+| Change velocity                | drag up/down in the velocity lane                                                          |
+| Precise editing                | `F2` (double-click deletes), or right click → `Note properties...`                         |
+| Quantize / transpose / legato  | `Q` / `T` / `L`                                                                            |
+| Copy / cut / paste / duplicate | `Ctrl + C` / `X` / `V` / `D` (duplicates one grid step; `Ctrl + Shift + D` by span)        |
+| Split / join                   | `S` / `J`                                                                                  |
+| Nudge                          | arrow keys nudge the selection; with **no** selection they scroll the view                 |
+| Zoom                           | `=` / `-`, or `Shift + Z`                                                                  |
+| Undo / redo                    | global `Ctrl + Z` / `Ctrl + Shift + Z` (the canvas snaps back immediately)                 |
+| Command palette                | `Ctrl + K` (searchable, executable command index)                                          |
+
+**Plugin-mode boundaries**: track FX covers this track and its folder descendants and can read / create / write host MIDI items; take FX covers only the bound take (host semantics) and **can still edit MIDI** but cannot create items; a project with only MIDI and no audio plays as **silence** — that is expected, not an error; edits made in REAPER's MIDI editor show up in the plugin within about a second.
+
+**Non-ARA works too**: a plain VST3 / CLAP insert has no ARA document, so the plug-in recognises the MIDI items on its own track from the host's UI inventory instead — read / create / write all go through the same commands. When the host exposes no MIDI API the MIDI surface is honestly disabled by capability; a pure-ARA host has no MIDI item layer, so the MIDI surface stays unavailable.
+
 ## 4. File Browser
 
 The file browser allows you to open a specific folder, search and sort audio and video media files within it, and drag them into the HiFiShifter track view. Video files use a purple icon; audio files use a blue icon. Search supports regular expressions. Clicking a media file automatically plays a preview (videos preview their audio track). You can hold `Ctrl` and `Shift` for multi-selection. Left-dragging files adds one or more media files across time into the timeline. Right-dragging files brings up a menu with `Add Across Time` / `Add Across Tracks`. `Add Across Tracks` allows you to add multiple media audio clips vertically across multiple tracks.
@@ -473,7 +628,7 @@ Right-drag resets the current curve.
 
 **Right-click** the draw-type tool button in the parameter editor toolbar to switch between the three drawing tools: Draw, Line and Vibrato (the menu also lists each one's shortcut). The button itself shows the tool you are currently on, and left-clicking it activates that tool directly.
 
-The parameter editor has **two tool families**: Selection (`F7` goes straight to Range Selection) and Drawing (`F8` Draw / `F9` Line / `F10` Vibrato). `~` switches between Range and Block Selection inside the selection family (pressing it from the drawing family enters Block Selection directly); `Tab` switches families and restores each family's last submode. **Both the current family and the selection submode are remembered** and restored the next time you start the program.
+The parameter editor has **two tool families**: Selection (`F7` goes straight to Range Selection) and Drawing (`F8` Draw / `F9` Line / `F10` Vibrato). `~` switches between Range and Block Selection inside the selection family (pressing it from the drawing family enters Block Selection directly); `F6` switches families and restores each family's last submode. **Both the current family and the selection submode are remembered** and restored the next time you start the program.
 
 ### 4. Line Tool
 
@@ -650,7 +805,7 @@ For a quick flatten, you can also hold the right button inside a selection and d
 
 ### 11. Parameter Block Editing
 
-Parameter blocks divide a parameter line into editable segments anchored to Clip / Take source ranges. To enter block editing, click the selection family button in the toolbar and choose **Block Selection**, or press `~`; the selection button's context menu offers the same switch. Press `~` again to return to Range Selection, or `Tab` to return to the drawing family.
+Parameter blocks divide a parameter line into editable segments anchored to Clip / Take source ranges. To enter block editing, click the selection family button in the toolbar and choose **Block Selection**, or press `~`; the selection button's context menu offers the same switch. Press `~` again to return to Range Selection, or `F6` to return to the drawing family.
 
 - **Create**: hold **Alt + left button** on empty space and drag horizontally for a normal create that shifts the original curve; hold **Ctrl+Alt + left button** to create and flatten the current parameter line (pitch keeps its 0 unvoiced sentinel; other parameters are filled completely). Plain Alt no longer flattens implicitly. While creating, press or release Ctrl at any time to switch between normal and flat immediately. You can also use “Create Parameter Block from Selection” in the context menu. Timeline snap settings apply; the “toggle snap while dragging” modifier (default Shift) temporarily inverts the snap switch. Dragging to any viewport edge keeps auto-scrolling.
 - **Select / multi-select**: Block Selection uses the **same selection semantics as Range Selection**. Left-drag on empty space replaces the selection; right-drag adds to it; holding the multi-select modifier (default Ctrl / ⌘) while dragging adds. **Ctrl / ⌘ + click a block** toggles that logical block; **Shift + click a block** range-selects whole blocks from the anchor; Ctrl + Shift falls back to a plain single select. **Alt + click a block** splits at the click position; Ctrl+Alt on a block falls back to Ctrl selection. A two-dimensional 3 px dead zone separates clicks from drags: Shift-click and Shift-drag both select the whole block range from the anchor to the target, and a drag uses that range as its drag set; Ctrl-clicking a block to remove it never starts a drag. The range selection is the single source of truth for block highlighting (a block is highlighted only when all of its visible runs are fully covered), and switching between Range and Block Selection does not clear it.
@@ -669,6 +824,12 @@ Parameter blocks divide a parameter line into editable segments anchored to Clip
 - **While a Clip is being dragged**: the block layer stays where the gesture started and snaps into place in one step once the edit is committed. The parameter line itself also only refreshes after the commit, so the two always stay aligned — blocks no longer slide off the line they annotate.
 
 When a block action's preconditions are not met the menu item is greyed out (same as splitting / grouping audio clips). The one exception is “playhead inside the block but too close to its edge”, which now shows a status-bar hint instead of failing silently. Edits that the backend actually rejects appear in the bottom-left status bar; hover to read the backend detail.
+
+### 12. MIDI Note Layer and MIDI Pitch Snap
+
+While the `Pitch` parameter is being edited, the parameter editor overlays the MIDI notes of the current clip (or of the reference clips) as a read-only layer of blocks, so you can tune against the notes. The layer is view-only: it cannot be dragged and it never modifies MIDI data. The switch lives in `Snap / Grid Settings` as "Show MIDI notes in the parameter editor".
+
+Pitch snap gained a `MIDI note` unit: with the draw tool the pitch snaps to the MIDI note nearest in time. The range is set by `MIDI snap range` — `Current MIDI clip` looks at the current clip only, `Root` looks at the pitch reference that holds the root, `Reference` looks at all reference clips. It only affects the value written by the draw tool and changes no MIDI data.
 
 ## 6. Export Audio
 
@@ -884,12 +1045,12 @@ HiFiShifter automatically writes its run log to the platform-standard log direct
 
 Besides the logs, the user data lives here (the standalone app and the plug-in share the same directories):
 
-| Purpose                                                       | Windows                                        | macOS                                                         | Linux                                                            |
-| ------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------- |
-| Settings                                                      | `%APPDATA%\HiFiShifter`                        | `~/Library/Application Support/HiFiShifter`                   | `$XDG_CONFIG_HOME/HiFiShifter` (default `~/.config/HiFiShifter`) |
-| Caches (waveform / render)                                    | `%LOCALAPPDATA%\HiFiShifter\cache`             | `~/Library/Caches/HiFiShifter`                                | `$XDG_CACHE_HOME/HiFiShifter` (default `~/.cache/HiFiShifter`)   |
-| Imported media of unsaved sessions                            | `%LOCALAPPDATA%\HiFiShifter\unsaved\<session>` | `~/Library/Application Support/HiFiShifter/unsaved/<session>` | `$XDG_DATA_HOME/HiFiShifter/unsaved/<session>`                   |
-| Shared model library (written by the installer) | `%PROGRAMDATA%\HiFiShifter\models\<version>` | `/Library/Application Support/HiFiShifter/models/<version>` | `$XDG_DATA_HOME/HiFiShifter/models/<version>` or `/usr/local/share/HiFiShifter/models/<version>` |
+| Purpose                                         | Windows                                        | macOS                                                         | Linux                                                                                            |
+| ----------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Settings                                        | `%APPDATA%\HiFiShifter`                        | `~/Library/Application Support/HiFiShifter`                   | `$XDG_CONFIG_HOME/HiFiShifter` (default `~/.config/HiFiShifter`)                                 |
+| Caches (waveform / render)                      | `%LOCALAPPDATA%\HiFiShifter\cache`             | `~/Library/Caches/HiFiShifter`                                | `$XDG_CACHE_HOME/HiFiShifter` (default `~/.cache/HiFiShifter`)                                   |
+| Imported media of unsaved sessions              | `%LOCALAPPDATA%\HiFiShifter\unsaved\<session>` | `~/Library/Application Support/HiFiShifter/unsaved/<session>` | `$XDG_DATA_HOME/HiFiShifter/unsaved/<session>`                                                   |
+| Shared model library (written by the installer) | `%PROGRAMDATA%\HiFiShifter\models\<version>`   | `/Library/Application Support/HiFiShifter/models/<version>`   | `$XDG_DATA_HOME/HiFiShifter/models/<version>` or `/usr/local/share/HiFiShifter/models/<version>` |
 
 - Imported media of a saved project lives in a `<project name>_media` folder next to the project file; copy the project together with that folder.
 - When upgrading from an older version, the first launch moves the old `com.arounder.hifishifter` directories to the new locations. If both the old and the new directory exist, they are **not merged** (both are left untouched) and a note is written to the log.

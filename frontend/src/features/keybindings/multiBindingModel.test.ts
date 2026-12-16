@@ -40,13 +40,24 @@ describe("默认值：重做绑两个键", () => {
         expect(redo[1]).toEqual({ key: "y", ctrl: true });
     });
 
-    it("仅显式定义多键方式的动作拥有多个默认键法", () => {
-        // 参数块切换、重做、音源搜索导航与删除动作接受多个快捷键。
+    it("仅少数动作具有多种默认键法", () => {
+        /*
+         * 多绑定是例外而非常态：每多一个默认键法，就多一处与用户自定义冲突的
+         * 机会。目前只有少数几条，各有明确理由：
+         * - 参数块选择切换接受 Backquote 的上下档；
+         * - 重做接受两种通行键法（Ctrl+Shift+Z / Ctrl+Y）；
+         * - 参数块删除与 MIDI 音符删除同时接受 Delete 与 Backspace —— 两个键
+         *   在所有编辑器里都是"删除"，只给一个会让另一半用户按了没反应；
+         * - MIDI 重复的 Ctrl+D / Ctrl+Shift+D 是同一个动作的两种落点。
+         * - 音源快速搜索导航把上/下方向各绑定了一次。
+         */
         const multi = ALL_ACTION_IDS.filter((id) => DEFAULT_KEYBINDINGS[id].length > 1);
         expect(multi).toEqual([
             "mode.toggleBlockSelection",
             "edit.redo",
             "paramBlock.delete",
+            "midiEditor.duplicate",
+            "midiEditor.delete",
             "quickSearch.navigate.up",
             "quickSearch.navigate.down",
         ]);

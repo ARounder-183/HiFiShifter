@@ -256,7 +256,10 @@ fn offline_setup_waits_for_the_current_snapshot_and_the_post_edit_export_reads_d
     processor.extension_owner = owners[0].clone();
     // SAFETY: Box保留稳定处理器地址到离线setup测试线程join。
     let audio = unsafe { audio_ptr(&mut *processor) };
-    let held = document.transaction.lock_or_recover();
+    let held = document.transaction.lock_or_recover_named(
+        hifishifter_plugin::sync::DOCUMENT_TRANSACTION,
+        hifishifter_plugin::sync::LockRank::Transaction,
+    );
     owners[0].prepare();
     let mut normal = ProcessSetup {
         process_mode: 0,
@@ -294,15 +297,41 @@ fn offline_setup_waits_for_the_current_snapshot_and_the_post_edit_export_reads_d
         K_RESULT_OK
     );
     job.join().unwrap();
-    assert!(owners[0]
+    // 【为什么这里要等，而不是 join 完就断言】离线 setup 从 634d5fc81 起**不在宿主 UI
+    // 线程上睡等**：`prepare_offline_now` 发现没就绪就起一条专用收尾线程再返回 Err，
+    // 外壳仍回 kResultOk。于是"setup 返回"与"快照就绪"之间隔着一条后台线程，紧接着
+    // 断言读到的是它的进度 —— 实测 20 次里有 5~6 次落在它前面（改前改后都是这个比例，
+    // 与本次改动无关），一条真契约就这样变成了抛硬币。
+    // 下面那段内容断言早就按同一理由等过一次收敛，这里照同一粒度再等一次：
+    // 收敛窗口有界，断言仍然钉住"导出开始前快照必须齐"这条契约。
+    let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !owners[0]
         .snapshots
         .iter()
-        .all(|snapshot| snapshot.is_ready()));
+        .all(|snapshot| snapshot.is_ready())
     {
-        let _transaction = document.transaction.lock_or_recover();
-        let mut edits = document.edits.lock_or_recover();
+        assert!(
+            std::time::Instant::now() < ready_deadline,
+            "离线准备没有在 3 s 内收敛：快照仍未就绪"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    {
+        let _transaction = document.transaction.lock_or_recover_named(
+            hifishifter_plugin::sync::DOCUMENT_TRANSACTION,
+            hifishifter_plugin::sync::LockRank::Transaction,
+        );
+        let mut edits = document
+            .edits
+            .lock_or_recover_ranked(hifishifter_plugin::sync::LockRank::Edits);
         edits.revision += 1;
-        let mut track = document.timeline.lock_or_recover().as_ref().unwrap().tracks[0].clone();
+        let mut track = document
+            .timeline
+            .lock_or_recover_ranked(hifishifter_plugin::sync::LockRank::Timeline)
+            .as_ref()
+            .unwrap()
+            .tracks[0]
+            .clone();
         track.volume = 0.5;
         edits.tracks = vec![track];
     }

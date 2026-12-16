@@ -60,8 +60,19 @@ export interface HitTestClip {
     readonly name?: string;
     /** 分组 id（决定链徽标是否显示，进而决定静音徽标的 x 偏移）。 */
     readonly groupId?: string;
-    /** 是否为 MIDI clip（`isPitchAdjustment`：会隐藏部分 header 控件）。 */
+    /** 是否为 MIDI clip（旧字段；仅用于兼容旧测试夹具）。 */
     readonly isMidiClip?: boolean;
+    /** 内容类型：header 控件可见性必须与绘制端使用同一判据。 */
+    readonly contentKind?: import("../../../../../utils/clipContentKind").ClipContentKind;
+    /**
+     * 预览身份（与 `contentKind` 正交）：决定 MIDI 身份 chip 是否存在。
+     *
+     * 【为什么必须透传】chip 是**控件**（左键打开编辑器、右键出菜单）。命中端
+     * 若不知道身份，就只能把它当普通 header 背景 —— 用户点上去什么也不会发生。
+     */
+    readonly previewIdentityKind?: import("../../../../../features/midiEditor/previewIdentity").MidiPreviewIdentityKind;
+    /** 监听开（preview.enabled）：chip 右上角的小圆点。 */
+    readonly midiPreviewEnabled?: boolean;
     /**
      * 淡变参数。
      *

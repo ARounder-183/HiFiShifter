@@ -1,3 +1,4 @@
+import { resolveClipContentKind } from "../../utils/clipContentKind";
 /**
  * 宿主音频读数（插件模式）的解析与判定。
  *
@@ -15,8 +16,10 @@ import type { HostAudioPayload, HostAudioState } from "../../types/api";
 /** 已知分类名白名单；与后端 `render::extension::HostAudioState::as_str` 一一对应。 */
 export const HOST_AUDIO_STATES: ReadonlySet<string> = new Set<HostAudioState>([
     "ready",
+    "connecting",
     "awaiting_regions",
     "folder_parent_without_regions",
+    "awaiting_binding",
     "unmatched_regions",
     "awaiting_samples_access",
     "source_read_failed",
@@ -35,8 +38,11 @@ export function parseHostAudio(raw: unknown): HostAudioPayload | null {
         state?: unknown;
         waiting_clips?: unknown;
         skipped_clips?: unknown;
+        degenerate_clips?: unknown;
         reason?: unknown;
         restore?: unknown;
+        age_ms?: unknown;
+        progress?: unknown;
     };
     if (typeof candidate.state !== "string" || !HOST_AUDIO_STATES.has(candidate.state)) {
         return null;
@@ -51,6 +57,10 @@ export function parseHostAudio(raw: unknown): HostAudioPayload | null {
     if (Number.isFinite(skipped) && skipped > 0) {
         payload.skipped_clips = Math.floor(skipped);
     }
+    const degenerate = Number(candidate.degenerate_clips);
+    if (Number.isFinite(degenerate) && degenerate > 0) {
+        payload.degenerate_clips = Math.floor(degenerate);
+    }
     // 【为什么必须保留 `reason`】它是后端给出的**机器可读**原因码；丢了它，界面只能说
     // "等待宿主音频"这一句话，而这句话同时覆盖"可等"与"用法错了"两种处置相反的处境。
     // 空串与缺失同义（一样按没有处理）。
@@ -62,8 +72,49 @@ export function parseHostAudio(raw: unknown): HostAudioPayload | null {
     if (candidate.restore && typeof candidate.restore === "object") {
         payload.restore = candidate.restore as HostAudioPayload["restore"];
     }
+    // 【读数的年龄必须保留】它回答"这份读数是不是还在更新"。丢掉它，界面上就只剩
+    // "等待中"这一句话，而"插件没在跑"与"宿主还没给"会永远同形。
+    const age = Number(candidate.age_ms);
+    if (Number.isFinite(age) && age >= 0) {
+        payload.age_ms = Math.floor(age);
+    }
+    // 【进度】只在两个数都合理时带上：缺一个就不是一份可读的进度。
+    if (candidate.progress && typeof candidate.progress === "object") {
+        const progress = candidate.progress as Record<string, unknown>;
+        const created = Number(progress.created);
+        const assigned = Number(progress.assigned);
+        const bound = Number(progress.bound);
+        if ([created, assigned, bound].every((value) => Number.isFinite(value) && value >= 0)) {
+            payload.progress = {
+                created: Math.floor(created),
+                assigned: Math.floor(assigned),
+                bound: Math.floor(bound),
+            };
+        }
+    }
     return payload;
 }
+
+/**
+ * 这份读数是不是**已经停止更新**了（返回陈旧的秒数，0 表示新鲜）。
+ *
+ * 【为什么这条必须存在】读数是插件每 20 ms 重算并写下的。它一旦停摆，屏幕上那份值
+ * 会**永久**保持原样 —— 而"永久等待"看起来与"宿主还没给"一模一样。判据放在这里
+ * （而不是让每个消费点各写一遍 2000 这个数），是为了让阈值只有一处。
+ */
+export function staleReadingSeconds(status: HostAudioPayload | null): number {
+    const age = status?.age_ms ?? 0;
+    if (!Number.isFinite(age) || age <= STALE_READING_MS) return 0;
+    return Math.floor(age / 1000);
+}
+
+/**
+ * 读数超过多久算停摆。
+ *
+ * 【为什么是 2 s】写者是 20 ms 一拍，2 s 是一百拍。任何一次短暂的忙（一次全量装配、
+ * 一次宿主卡顿）都不该触发这条提示；而真正停摆之后，两秒足够让用户看见它。
+ */
+export const STALE_READING_MS = 2000;
 /**
  * 是否有片段被宿主提供了、但插件**无法映射**而跳过（MIDI / 零长度 item…）。
  *
@@ -73,6 +124,19 @@ export function parseHostAudio(raw: unknown): HostAudioPayload | null {
 export function needsSkippedClipsNotice(status: HostAudioPayload | null): number {
     const skipped = status?.skipped_clips ?? 0;
     return Number.isFinite(skipped) && skipped > 0 ? Math.floor(skipped) : 0;
+}
+
+/**
+ * 有多少片段落在自己素材之外、因此只出静音（I9 的降级）。
+ *
+ * 【为什么值得单独一条提示】这些片段**看得见**（有名字、有几何、能拖），只是没有
+ * 声音 —— 那与"渲染失败 / 插件坏了"在界面上完全同形，而真相是"映射层已经判定它
+ * 没有可读素材"（素材被替换、宿主折算误差、浮点尾差）。用户能做的只有一件事：
+ * 回宿主里核对那一条 item 的源窗口。
+ */
+export function needsDegenerateClipsNotice(status: HostAudioPayload | null): number {
+    const degenerate = status?.degenerate_clips ?? 0;
+    return Number.isFinite(degenerate) && degenerate > 0 ? Math.floor(degenerate) : 0;
 }
 
 /**
@@ -146,27 +210,67 @@ export function needsNotBoundNotice(status: HostAudioPayload | null): boolean {
 }
 
 /**
- * 该片段是否"还在等宿主音频"。
+ * 该片段是否**没有可画的音频源**。
  *
  * 【判据沿用既有的 `source_path` 缺失】占位片段没有 `source_path`（见后端
  * `present_host_inventory` 与 `retain_display_waveforms`：未经 ARA 授权不得读 PCM）。
  *
- * MIDI / 音高参考片段同样没有 `source_path`，但它有音符内容可画，不该被标成"等待音频"。
+ * MIDI / 音高参考片段同样没有 `source_path`，但它有音符内容可画，不该被标成无源占位。
  *
- * 【与 `hostMediaState` 的关系】本函数只回答"要不要画占位"，不回答"为什么"。
- * 悬停文案必须用 [`hostMediaState`] —— 一个布尔承载不了四种成因。
+ * 【这是纯呈现判据】插件里它表示"宿主还没给音频"，独立 App 里它表示"媒体源缺失"。
+ * 两者画同一个无源斜纹占位，但悬停文案必须分开 —— 见 [`hostMediaState`]。
  */
-export function isAwaitingHostAudio(clip: {
+export function needsAudioPlaceholder(clip: {
     sourcePath?: string | null;
+    midiContentKind?: "midi_take" | "pitch_reference" | string | null;
     midiNoteCount?: number | null;
+    midiTakeNoteCount?: number | null;
 }): boolean {
-    return !clip.sourcePath && clip.midiNoteCount == null;
+    // 判据与 `hostMediaState` 共用同一个内容分类：MIDI 内容永远不是无源音频。
+    if (resolveClipContentKind(clip) !== "audio") return false;
+    return !clip.sourcePath?.trim();
 }
 
-/** 后端给出的逐 clip 宿主媒体分类；与 `render::editor::workspace` 一一对应。 */
-export const HOST_MEDIA_STATES: ReadonlySet<string> = new Set(["ready", "pending", "unavailable"]);
+/**
+ * 插件模式：该片段是否**仍在等宿主音频**。
+ *
+ * 独立 App 没有宿主可等 —— 同样的"没有 source_path"只能说明媒体源缺失。
+ * 把形态判断放在这里，而不是让调用方各自猜，才能保证 ARA 文案永远不出现在独立 App。
+ */
+export function isAwaitingHostAudio(
+    clip: {
+        sourcePath?: string | null;
+        midiContentKind?: "midi_take" | "pitch_reference" | string | null;
+        midiNoteCount?: number | null;
+        midiTakeNoteCount?: number | null;
+    },
+    pluginMode: boolean,
+): boolean {
+    return pluginMode && needsAudioPlaceholder(clip);
+}
 
-export type HostMediaState = "ready" | "pending" | "unavailable";
+/**
+ * 后端给出的逐 clip 宿主媒体分类；与 `render::editor::workspace` 一一对应。
+ *
+ * `midi_ready` 是**内容就绪但音频通路不适用**：MIDI item 在宿主里没有可授权的
+ * PCM，所以"缺 source_path"是它的正常形状。它与 `ready` 在"要不要取波形"上
+ * 结论相反，因此必须是独立的一档 —— 混进 `ready` 会让"8 条 clip 全就绪"
+ * 看起来像 8 条都有音频。
+ */
+export const HOST_MEDIA_STATES: ReadonlySet<string> = new Set([
+    "ready",
+    "midi_ready",
+    "pending",
+    "unavailable",
+]);
+
+export type HostMediaState =
+    | "ready"
+    | "midi_ready"
+    | "pending"
+    | "unavailable"
+    /** 独立 App 的音频片段没有可用的 source_path：媒体源缺失，不是宿主在分配。 */
+    | "source_missing";
 
 /**
  * 该片段为什么没有（或已有）音频。
@@ -182,14 +286,30 @@ export type HostMediaState = "ready" | "pending" | "unavailable";
  * 【为什么没有"倒放"这一态】倒放现在由本插件渲染（内核装配期翻转），与正放同为
  * `ready`。方向是纯渲染输入，不是用户需要处置的状态。
  *
- * 缺省（独立 App、或旧后端不带该字段）时按 `source_path` 推断 —— 沿用旧行为，
- * 不猜一个新状态。
+ * 形态由调用方显式传入：只有插件模式才读后端分类。独立 App 没有宿主，
+ * 没有 `source_path` 只能是 `source_missing` —— 绝不借用宿主的"等待"文案。
  */
-export function hostMediaState(clip: {
-    sourcePath?: string | null;
-    midiNoteCount?: number | null;
-    hostMedia?: string | null;
-}): HostMediaState {
+export function hostMediaState(
+    clip: {
+        sourcePath?: string | null;
+        midiContentKind?: "midi_take" | "pitch_reference" | string | null;
+        midiNoteCount?: number | null;
+        midiTakeNoteCount?: number | null;
+        hostMedia?: string | null;
+    },
+    pluginMode: boolean,
+): HostMediaState {
+    // 【MIDI 内容永远不是"等宿主音频"】MIDI item 在宿主里没有可授权的音频源，
+    // 所以"缺 source_path"是它的正常形状。后端已经按同一判据给 `midi_ready`，
+    // 这里再兜一次：旧载荷 / 竞态里的 `pending` 不该把 MIDI 片段渲染成占位。
+    if (resolveClipContentKind(clip) !== "audio") return "midi_ready";
+    // 【独立 App 没有宿主】这里必须先判形态，不能先读 host_media，也不能回落到
+    // pending：一份从插件工程拷来的载荷可能残留 host_media；而独立 App 里
+    // "没有 source_path"是**本地媒体源缺失**，唯一正确的下一步是重新链接/替换媒体，
+    // 不是等一个永远不存在的宿主。
+    if (!pluginMode) {
+        return needsAudioPlaceholder(clip) ? "source_missing" : "ready";
+    }
     const raw = clip.hostMedia;
     if (typeof raw === "string" && HOST_MEDIA_STATES.has(raw)) {
         return raw as HostMediaState;
@@ -201,7 +321,7 @@ export function hostMediaState(clip: {
     // 没说"—— 直接推成 unavailable，会让任何一条没来得及装饰的 clip 都显示成
     // "等待"，而 20 轮排查里那个"所有 Clip 都在等"的症状正是这么来的。
     // 缺字段 ⇒ pending（在途，会自己好），只有后端明确说 unavailable 才允许断言。
-    return isAwaitingHostAudio(clip) ? "pending" : "ready";
+    return isAwaitingHostAudio(clip, true) ? "pending" : "ready";
 }
 
 /**

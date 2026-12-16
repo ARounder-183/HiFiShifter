@@ -16,6 +16,16 @@ import {
 } from "../../timeline";
 import type { AppDispatch } from "../../../../app/store";
 import type React from "react";
+import {
+    resolveDropRegion,
+    resolveDropTarget,
+    type DropRect,
+} from "../../../../features/timeline/dropRegion";
+import {
+    MIDI_DROP_PREVIEW_FALLBACK_SEC,
+    readDropPreviewDuration,
+    type DropPreviewDurationKind,
+} from "../../../../features/timeline/dropPreviewDuration";
 
 type DropPreview = {
     path: string;
@@ -29,51 +39,116 @@ type Deps = {
     tauriDraggedPathRef: React.MutableRefObject<string | null>;
     tauriLastDropPathRef: React.MutableRefObject<string | null>;
     tauriDropHandledAtRef: React.MutableRefObject<number>;
-    beatFromClientX: (clientX: number, rect: DOMRect, scrollLeft: number) => number;
-    dragScrollLeftOf: (el: HTMLElement) => number;
+    /** 时间轴视口矩形（client 坐标）；没挂载时为 null。 */
+    viewRect: () => DropRect | null;
+    /** 轨道头列矩形；没挂载时为 null。 */
+    headerRect: () => DropRect | null;
+    /** 模式无关的水平滚动量（内核模式下 DOM 容器的 scrollLeft 恒为 0）。 */
+    scrollLeftPx: () => number;
+    pxPerSec: number;
+    /**
+     * 播放头（秒）—— **读的时候才取**，不是渲染期捕获的常数。
+     *
+     * 【为什么必须是 getter】面板的会话选集刻意忽略 `playheadSec`（播放时 30 Hz
+     * 变化，见 `TIMELINE_VOLATILE_SESSION_KEYS`）：捕获成 prop 的话，这个值会冻结在
+     * "上一次因为别的字段变化而重渲染"的那一刻。播放中拖一个 .mid 到轨道头，落点
+     * 就成了几秒前的光标位置 —— 而"轨道头 = 在播放头处导入"正是这条通道的定义。
+     */
+    playheadSec: () => number;
+    /** 落点吸附（与拖动同一条网格）。 */
+    snapDropStartSec: (sec: number, trackId: string | null) => number;
     resolveTrackIdAtClientY: (clientY: number) => string | null;
     dropPreview: DropPreview | null;
     setDropPreview: React.Dispatch<React.SetStateAction<DropPreview | null>>;
-    ensureDropPreviewDuration: (path: string) => void;
+    ensureDropPreviewDuration: (path: string, kind?: DropPreviewDurationKind) => void;
     dispatch: AppDispatch;
-    onMidiClipPathChange: (path: string | null) => void;
-    onMidiClipStartSecChange: (sec: number) => void;
-    onMidiClipTrackIdChange: (trackId: string | null) => void;
-    onMidiClipDialogOpenChange: (open: boolean) => void;
+    /**
+     * 默认路径：**没有对话框**地导入一个 .mid。
+     *
+     * 【为什么不再先开对话框】旧流程要先选轨道、再选目标、再确认才肯落下一个片段。
+     * 一次导入 = 一个撤销步，所以"做错了"有全局撤销；"想改主意"有片段右键菜单里的
+     * 角色转换与拆分 —— 都是**事后**动作，不需要在导入前回答（见
+     * `features/timeline/midiImport`）。
+     */
+    onDirectMidiImport: (path: string, trackId: string | null, startSec: number) => void;
 };
 
 export function useTimelineFileDrop({
     tauriDraggedPathRef,
     tauriLastDropPathRef,
     tauriDropHandledAtRef,
-    beatFromClientX,
-    dragScrollLeftOf,
+    viewRect,
+    headerRect,
+    scrollLeftPx,
+    pxPerSec,
+    playheadSec,
+    snapDropStartSec,
     resolveTrackIdAtClientY,
     dropPreview,
     setDropPreview,
     ensureDropPreviewDuration,
     dispatch,
-    onMidiClipPathChange,
-    onMidiClipStartSecChange,
-    onMidiClipTrackIdChange,
-    onMidiClipDialogOpenChange,
+    onDirectMidiImport,
 }: Deps) {
+    /**
+     * 这一次拖放的接收者与落点（I26）。
+     *
+     * 【为什么事件挂在面板根、x 却从视口算】拖到轨道头也是拖到时间轴上（S-10），
+     * 而轨道头在视口左侧之外。事件挂在面板根才能同时收到两处；x 必须从**视口**
+     * 矩形算，否则面板根的左缘（= 轨道头左缘）会让落点整体偏移一个轨道头宽度。
+     */
+    const dropTargetAt = (e: { clientX: number; clientY: number }) => {
+        const view = viewRect();
+        if (!view) return null;
+        const region = resolveDropRegion({
+            point: { x: e.clientX, y: e.clientY },
+            timelineView: view,
+            timelineHeader: headerRect(),
+            paramEditor: null,
+        });
+        return resolveDropTarget({
+            region,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            viewRect: view,
+            scrollLeftPx: scrollLeftPx(),
+            pxPerSec,
+            playheadSec: playheadSec(),
+            trackIdAt: resolveTrackIdAtClientY,
+            snap: snapDropStartSec,
+        });
+    };
+
     const handleTimelineDragOver = (e: React.DragEvent<HTMLDivElement>) => {
         const dt = e.dataTransfer;
         const tauriPath = tauriDraggedPathRef.current;
         const hasDomFile = Boolean(dt?.files && dt.files.length > 0);
         const isTauri = isTauriRuntime();
-        if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !tauriPath) return;
-        e.preventDefault();
+        /*
+         * 自定义 MIME 的本地路径：桌面 WebView 与浏览器验收的**同一条**入口。
+         * 真实拖放由 Tauri 原生通道给出 `tauriPath`；在浏览器里没有那条通道，
+         * 但 `DataTransfer` 可以携带这条路径（验收脚本据此走真实的 dragover/drop
+         * 处理器，而不是绕过它直接调导入函数）。
+         */
+        const customPath = dt?.getData?.("application/x-hifishifter-path") ?? "";
+        if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !customPath && !tauriPath) return;
         // Native enter has claimed this drag; its normalized coordinates and
         // snapping are authoritative. DOM dragover must not overwrite them.
-        if (isTauri && tauriPath) return;
+        if (isTauri && tauriPath) {
+            e.preventDefault();
+            return;
+        }
         const info = extractLocalFilePath(dt);
-        const el = e.currentTarget as HTMLDivElement;
-        const bounds = el.getBoundingClientRect();
-        const beat = beatFromClientX(e.clientX, bounds, dragScrollLeftOf(el));
-        const trackId = resolveTrackIdAtClientY(e.clientY);
-        const path = info?.path || tauriPath || "";
+        const target = dropTargetAt(e);
+        // 不是我的落点（面板外 / 参数编辑器）⇒ 不认领这次拖放，预览清掉。
+        if (!target) {
+            if (dropPreview !== null) setDropPreview(null);
+            return;
+        }
+        e.preventDefault();
+        const beat = target.startSec;
+        const trackId = target.trackId;
+        const path = info?.path || customPath || tauriPath || "";
         const fileName =
             info?.name ||
             (tauriPath
@@ -97,7 +172,14 @@ export function useTimelineFileDrop({
         // 整条挡掉，理由是"插件没有 MIDI 导入链路" —— 那条理由已经不成立。
         // dragover 在文件悬停期间高频连发；落点各字段都没变时不 setState（新对象
         // 无法让 React 跳过重渲，逐事件重渲整个面板纯属浪费）。
-        const nextDurationSec = dragAction === "importMidi" ? 2 : 0;
+        /*
+         * 伪影宽度：音频与 MIDI 走**同一条**探测（`probeDropPreviewDuration`）。
+         * 旧实现给 MIDI 一个字面量 2 秒，于是 8 秒的素材在松手那一刻突然变长。
+         */
+        const nextDurationSec =
+            dragAction === "importMidi"
+                ? (readDropPreviewDuration(path) ?? MIDI_DROP_PREVIEW_FALLBACK_SEC)
+                : (readDropPreviewDuration(path) ?? 0);
         if (
             dropPreview !== null &&
             dropPreview.path === path &&
@@ -108,40 +190,36 @@ export function useTimelineFileDrop({
         ) {
             return;
         }
-        if (dragAction === "importMidi") {
-            // MIDI 文件使用默认时长显示 drop preview
-            setDropPreview({
+        if (path) {
+            ensureDropPreviewDuration(
                 path,
-                fileName,
-                trackId,
-                startSec: beat,
-                durationSec: 2,
-            });
-        } else {
-            if (path) {
-                ensureDropPreviewDuration(path);
-            }
-            setDropPreview({
-                path,
-                fileName,
-                trackId,
-                startSec: beat,
-                durationSec: 0,
-            });
+                dragAction === "importMidi" ? "importMidi" : "importAudio",
+            );
         }
+        setDropPreview({
+            path,
+            fileName,
+            trackId,
+            startSec: beat,
+            durationSec: nextDurationSec,
+        });
     };
 
     const handleTimelineDrop = (e: React.DragEvent<HTMLDivElement>) => {
-        if (isPluginMode() && !canImportHostAudio()) {
-            e.preventDefault();
-            return;
-        }
+        /*
+         * 【只挡音频，不挡 MIDI】插件里"能不能导入音频"取决于宿主写接口，而 MIDI 导入
+         * 的落点是插件自己的音高曲线（所有宿主）或宿主 MIDI item（REAPER 原生）—— 两者
+         * 都与那条能力无关。此前整条 drop 被一起挡掉，于是插件里拖入 .mid **没有任何
+         * 反应**：既不开对话框，也不报错（用户报障"MIDI 文件拖不进来"）。
+         */
+        const audioImportBlocked = isPluginMode() && !canImportHostAudio();
         const dt = e.dataTransfer;
         const tauriPath = tauriDraggedPathRef.current;
         const lastTauriDropPath = tauriLastDropPathRef.current;
         const hasDomFile = Boolean(dt?.files && dt.files.length > 0);
         const isTauri = isTauriRuntime();
-        if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !tauriPath) return;
+        const customPath = dt?.getData?.("application/x-hifishifter-path") ?? "";
+        if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !customPath && !tauriPath) return;
         e.preventDefault();
 
         if (
@@ -156,12 +234,17 @@ export function useTimelineFileDrop({
         }
 
         const info = extractLocalFilePath(dt);
-        const el = e.currentTarget as HTMLDivElement;
-        const bounds = el.getBoundingClientRect();
-        const beat = beatFromClientX(e.clientX, bounds, dragScrollLeftOf(el));
-        const trackId = resolveTrackIdAtClientY(e.clientY);
+        /*
+         * 落点由位置决定（I26）：落在参数编辑器或面板外时**不处理**。
+         * 旧实现挂在校滚容器上，于是拖到轨道头什么都不会发生（S-10）；
+         * 而两条通道各自判断"是不是我的"，又会让同一个文件被导入两次。
+         */
+        const target = dropTargetAt(e);
+        const beat = target?.startSec ?? playheadSec();
+        const trackId = target?.trackId ?? null;
         setDropPreview(null);
-        const resolvedPath = info?.path || lastTauriDropPath || tauriPath;
+        if (!target) return;
+        const resolvedPath = info?.path || customPath || lastTauriDropPath || tauriPath;
         if (resolvedPath) {
             tauriDraggedPathRef.current = null;
             tauriLastDropPathRef.current = null;
@@ -169,10 +252,8 @@ export function useTimelineFileDrop({
             // 准入判据（缺陷修复点）：未知扩展名不再落入下面的音频导入默认分支。
             if (actionKind === null) return;
             if (actionKind === "importMidi") {
-                onMidiClipPathChange(resolvedPath);
-                onMidiClipStartSecChange(beat);
-                onMidiClipTrackIdChange(trackId);
-                onMidiClipDialogOpenChange(true);
+                // 默认路径：直接导入，不弹对话框。
+                onDirectMidiImport(resolvedPath, trackId, beat);
                 return;
             }
             if (actionKind !== "importAudio") {
@@ -182,6 +263,7 @@ export function useTimelineFileDrop({
                 if (actionKind !== "importFolder") emitExternalFileAction(actionKind, resolvedPath);
                 return;
             }
+            if (audioImportBlocked) return;
             void dispatch(
                 importAudioAtPosition({
                     audioPath: resolvedPath,
@@ -202,10 +284,7 @@ export function useTimelineFileDrop({
                 // 同上的准入判据：延迟分支也必须拒绝未知类型。
                 if (actionKind === null) return;
                 if (actionKind === "importMidi") {
-                    onMidiClipPathChange(p);
-                    onMidiClipStartSecChange(beat);
-                    onMidiClipTrackIdChange(trackId);
-                    onMidiClipDialogOpenChange(true);
+                    onDirectMidiImport(p, trackId, beat);
                     return;
                 }
                 if (actionKind !== "importAudio") {
@@ -213,6 +292,7 @@ export function useTimelineFileDrop({
                     if (actionKind !== "importFolder") emitExternalFileAction(actionKind, p);
                     return;
                 }
+                if (audioImportBlocked) return;
                 void dispatch(
                     importAudioAtPosition({
                         audioPath: p,
@@ -225,6 +305,7 @@ export function useTimelineFileDrop({
 
         const fallbackFile = dt.files?.[0] ?? null;
         if (isPluginMode() && dt.files?.length > 1) {
+            if (audioImportBlocked) return;
             const files = Array.from(dt.files).filter(isAcceptedDropFile);
             if (files.length)
                 void dispatch(
@@ -239,6 +320,7 @@ export function useTimelineFileDrop({
         }
         // 无本地路径的兜底分支同样必须过准入判据：此前它**完全不做校验**就把任何
         // `File` 按音频导入（后端内容嗅探会放行，于是无关文件也变成 Clip）。
+        if (audioImportBlocked) return;
         if (fallbackFile && isAcceptedDropFile(fallbackFile)) {
             void dispatch(
                 importAudioFileAtPosition({
