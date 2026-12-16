@@ -20,16 +20,39 @@ pub(super) fn mutates_audio(command: &str) -> bool {
             | "stretch_track_linked_params"
             // MIDI 导入整段改写音高曲线，与 `set_param_frames` 同一类改动。
             | "import_midi_to_pitch"
+            // 外部剪贴板粘贴整段改写曲线：在途渲染必须作废。
+            | "paste_vocalshifter_clipboard"
             // REAPER 音高互转同样整段改写曲线（两个方向都会写），在途渲染必须作废。
             | "import_host_take_pitch"
             | "export_host_take_pitch"
             | "set_track_state"
             | "move_track"
-            | "undo_timeline"
-            | "redo_timeline"
-            | "undo_parameter_edit"
-            | "redo_parameter_edit"
-            | "set_history_position"
+            | "history_step"
+            | "history_seek"
+    )
+}
+
+/// 这条命令是否只改插件自己的状态（参数曲线 / 参数块布局），完全不改宿主 project state。
+///
+/// 【为什么要单独一张表】REAPER 的 Undo 条目判据是 project state 真的变了（空块、
+/// MarkProjectDirty、Undo_OnStateChange 都不建档）。这些命令只写 `EditState` 的权威，
+/// 宿主看不见任何变化 ⇒ 不写 P_EXT 锚点就没有撤销条目、一次手势一次撤销的保证不存在。
+/// 几何 / 导入 / MIDI item / 轨道操作都直接改宿主状态，不需要（也不应该再）重复锚点。
+pub(crate) fn anchors_host_undo(command: &str) -> bool {
+    matches!(
+        command,
+        "set_param_frames"
+            | "restore_param_frames"
+            | "set_static_param"
+            | "convert_mix_param"
+            | "stretch_track_linked_params"
+            | "import_midi_to_pitch"
+            | "paste_vocalshifter_clipboard"
+            | "import_host_take_pitch"
+            | "set_param_block_edits"
+            // 轨道视图 / 私有编组同样只写插件权威（宿主不会为它们建条目）。
+            | "set_track_state"
+            | "move_track"
     )
 }
 
@@ -50,6 +73,55 @@ pub(crate) enum Lane {
 /// 【加一条新命令时】必须在 [`dispatch_slow`] 里加同名 arm；
 /// `every_slow_command_is_dispatchable` 会立刻发现漏加。
 const SLOW_COMMANDS: &[&str] = &["run_vocoder_benchmark", "analyze_clip_syllables"];
+
+/// 一级波形 mipmap 的**原始字节**上限。
+///
+/// 【为什么不是 8 MiB】出站预算（`RESPONSE_BUDGET`）量的是**整条 JSON**，而波形走
+/// base64（膨胀 4/3）再加引号与转义。5 MiB 原始字节 ⇒ 约 6.7 MiB 的字符串，给回执
+/// 的其余字段留出了余量。
+///
+/// 【为什么必须有这条闸】超限的响应在 `gui::client` 里会被**整条**替换成一句笼统的
+/// `native response budget exceeded`，前端只能把它记成「这个级别永久失败」—— 用户
+/// 在那个缩放级别下再也看不到波形。有了这条闸，后端给的是**可据以行动**的答复
+/// （`waveform_mipmap_too_large` + 建议级别），前端据此降级到粗一级。
+pub(crate) const MAX_MIPMAP_PAYLOAD: usize = 5 * 1024 * 1024;
+
+/// 在载荷预算内挑一个 mipmap 级别：从请求的那一级开始，逐级变粗，直到放得下。
+///
+/// 返回 `(实际采用的级别, 该级别的二进制)`。调用方只需再判一次 `len()`：
+/// 返回的数据**仍然可能超限**（素材只有几级、最粗一级也放不下），那是真正的终态。
+///
+/// 【为什么是纯函数 + 闭包编码】这里唯一会错的部分是"该降几级、什么时候停"，而它
+/// 需要一份**真的超预算**的素材才能被触发 —— 332 s 立体声的 L0 是 16 MB，为一条
+/// 判定逻辑在测试里造这么多数据不值得。抽出来之后，一个假的编码器就能覆盖全部边界：
+/// 正好等于上限、越界一级、素材只有一级、连最粗一级都放不下。
+fn mipmap_level_within_budget(
+    requested: usize,
+    mut encode: impl FnMut(usize) -> Vec<u8>,
+) -> (usize, Vec<u8>) {
+    let mut level = requested.min(MAX_MIPMAP_LEVEL);
+    let mut bytes = encode(level);
+    while bytes.len() > MAX_MIPMAP_PAYLOAD && level < MAX_MIPMAP_LEVEL {
+        let next_level = level + 1;
+        let next = encode(next_level);
+        // 【素材只有几级 mipmap】`to_binary_level` 会把越界的请求钳到最粗一级，于是
+        // "再粗一级"可能**一个字节都没少**。那种情况下继续加只会空转到上限，而每一轮
+        // 都在编码整份数据。
+        if next.len() >= bytes.len() {
+            break;
+        }
+        level = next_level;
+        bytes = next;
+    }
+    (level, bytes)
+}
+
+/// 最粗一级 mipmap 的编号（`to_binary_level` 会把更粗的请求钳到这里）。
+///
+/// 【为什么要有个常量】"降级到粗一级"的终点与"请求级别"的上界是同一个数。
+/// 两处各写一个 `2`，改分级方案时必然只改一处 —— 于是降级链在一个方向上
+/// 永远走不到底，另一个方向上会越界请求。
+pub(crate) const MAX_MIPMAP_LEVEL: usize = 2;
 
 /// 某条命令该走哪条线。
 pub(crate) fn lane(command: &str) -> Lane {
@@ -138,133 +210,250 @@ fn syllable_payload(
 /// 【为什么仍然显式接收整个请求类型】只靠 `TimelineState + clipId` 也能算，但那样
 /// worker 就得自己再查一次 Clip/Take/源，而查询到的版本未必与分析时一致。把身份
 /// 与快照绑在一个不可变值里，计算阶段天然不会“看着新源算旧窗口”。
-pub(crate) fn analyze_syllables(
-    request: super::session::SyllableAnalysisRequest,
-) -> Result<Value, String> {
-    let clip = request
-        .snapshot
-        .clips
-        .iter()
-        .find(|clip| clip.id == request.clip_id)
-        .ok_or("clip_not_found")?;
-    let take = clip
-        .takes
-        .iter()
-        .find(|take| take.id == request.take_id)
-        .ok_or("take_not_found")?;
-    // MIDI 音符本身已有精确边界，不应被音频估计覆盖；但这次仍返回一个明确的
-    // “无可分析音频”结果，由 actor 决定保留现有缓存还是回退。
-    if take
-        .midi_note_data
-        .as_ref()
-        .is_some_and(|notes| !notes.is_empty())
-    {
-        hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
-        return Ok(json!({
-            "clipId": request.clip_id,
-            "takeId": request.take_id,
-            "sourceSpansSec": [],
-            "sourceNotes": [],
-            "analyzedWindowSec": [
-                request.source_window.0.min(request.source_window.1),
-                request.source_window.0.max(request.source_window.1)
-            ],
-            "algorithm": hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM,
-            "algorithmVersion": hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
-            "analyzed": false,
-        }));
+/// Analyse a whole batch on the syllable slow lane.
+///
+/// 【为什么按源文件分组】GAME 的代价由推理窗口决定，解码只是前奏。52 条
+/// Clip 共享同一份 332 s 源时，逐条调用会把这份源解码 52 次；按源分组后
+/// 只解码一次，窗口先合并再推理。每条 Clip 仍然各自提交、各自过身份闸。
+///
+/// 【为什么进度按窗口而不是按 Clip】一次推理可能覆盖多条 Clip 的窗口；
+/// 按 Clip 报进度会在合并区间结束时跳变。窗口数是真实的算力单位，前端
+/// 因此看到一条单调推进的进度条。
+pub(crate) fn analyze_syllables_batch(
+    requests: Vec<super::session::SyllableAnalysisRequest>,
+    total_clips: usize,
+) -> Vec<(
+    super::session::SyllableAnalysisRequest,
+    Result<Value, String>,
+)> {
+    // 新一次分析从"未取消"开始；取消是**边沿事件**，不能粘到下一次上。
+    hifishifter_kernel::pitch_analysis::resume_syllable_analysis();
+    let request_count = requests.len();
+    let total_clips = total_clips.max(request_count);
+    let pending: Vec<Option<super::session::SyllableAnalysisRequest>> =
+        requests.into_iter().map(Some).collect();
+    let mut results: Vec<Option<Result<Value, String>>> = (0..total_clips).map(|_| None).collect();
+    let mut groups: std::collections::BTreeMap<String, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (index, slot) in pending.iter().enumerate() {
+        let Some(request) = slot else { continue };
+        let Some(clip) = request
+            .snapshot
+            .clips
+            .iter()
+            .find(|clip| clip.id == request.clip_id)
+        else {
+            results[index] = Some(Err("clip_not_found".into()));
+            continue;
+        };
+        let Some(take) = clip.takes.iter().find(|take| take.id == request.take_id) else {
+            results[index] = Some(Err("take_not_found".into()));
+            continue;
+        };
+        // MIDI 音符本身已有精确边界，不应被音频估计覆盖；但这次仍返回一个
+        // 明确的"无可分析音频"结果，由 actor 决定保留现有缓存还是回退。
+        if take
+            .midi_note_data
+            .as_ref()
+            .is_some_and(|notes| !notes.is_empty())
+            || (take.source_path.is_none() && clip.source_path.is_none())
+        {
+            results[index] = Some(Ok(syllable_skipped_payload(request)));
+            continue;
+        }
+        groups
+            .entry(request.source_path.clone())
+            .or_default()
+            .push(index);
     }
-    // 插件这里读到的 `source_path` 一定是本会话物化的授权 PCM（在 actor 冻结快照
-    // 前已由 `check_source` 校验）。worker 只做计算，不重新解释路径。
-    if take.source_path.is_none() && clip.source_path.is_none() {
-        hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
-        return Ok(json!({
-            "clipId": request.clip_id,
-            "takeId": request.take_id,
-            "sourceSpansSec": [],
-            "sourceNotes": [],
-            "analyzedWindowSec": [
-                request.source_window.0.min(request.source_window.1),
-                request.source_window.0.max(request.source_window.1)
-            ],
-            "algorithm": hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM,
-            "algorithmVersion": hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
-            "analyzed": false,
-        }));
+    let pad = hifishifter_kernel::game_onnx::GAME_WINDOW_PAD_SEC;
+    let mut total_windows = 0usize;
+    for indices in groups.values() {
+        let windows = batch_windows(&pending, indices);
+        total_windows += hifishifter_kernel::game_onnx::merged_window_count(&windows, pad).max(1);
     }
-    let source_path = take
-        .source_path
-        .as_deref()
-        .or(clip.source_path.as_deref())
-        .ok_or_else(|| {
-            hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
-            "source_missing".to_string()
-        })?;
-    let window_start = request.source_window.0.min(request.source_window.1);
-    let window_end = request.source_window.0.max(request.source_window.1);
+    let mut completed_windows = 0usize;
+    // 已经是最新分析的 Clip 不经过慢车道，但它们已经“完成”了。
+    let mut completed_clips = total_clips.saturating_sub(request_count);
+    let model_dir = hifishifter_kernel::game_onnx::resolve_model_dir();
+    for indices in groups.values() {
+        let windows = batch_windows(&pending, indices);
+        let group_windows =
+            hifishifter_kernel::game_onnx::merged_window_count(&windows, pad).max(1);
+        let group_clips = indices.len();
+        publish_batch_progress(
+            completed_windows,
+            total_windows,
+            completed_clips,
+            total_clips,
+            "diffusion",
+        );
+        let source_path = pending[indices[0]]
+            .as_ref()
+            .map(|request| request.source_path.clone())
+            .unwrap_or_default();
+        let analysed = match model_dir.as_deref() {
+            Some(dir) => hifishifter_kernel::game_onnx::analyze_source_windows(
+                std::path::Path::new(&source_path),
+                dir,
+                &windows,
+                pad,
+                hifishifter_kernel::game_onnx::GameInferenceConfig::default(),
+                &hifishifter_kernel::pitch_analysis::syllable_analysis_cancelled,
+                &|done, _total| {
+                    publish_batch_progress(
+                        completed_windows + done,
+                        total_windows,
+                        completed_clips,
+                        total_clips,
+                        "diffusion",
+                    );
+                },
+            ),
+            None => Err("GAME model unavailable".into()),
+        };
+        match analysed {
+            Ok(per_window) => {
+                for (offset, index) in indices.iter().enumerate() {
+                    let request = pending[*index].as_ref().expect("pending slot");
+                    let spans = hifishifter_kernel::game_onnx::full_source_voiced_spans(
+                        per_window.get(offset).map(Vec::as_slice).unwrap_or(&[]),
+                    )
+                    .into_iter()
+                    .map(|span| hifishifter_kernel::pitch_analysis::SyllableSpan {
+                        start_sec: span.0,
+                        end_sec: span.1,
+                        midi_note: Some(span.2),
+                        event_id: Some(hifishifter_kernel::pitch_analysis::source_event_id(
+                            span.0, span.1,
+                        )),
+                    })
+                    .collect::<Vec<_>>();
+                    results[*index] = Some(Ok(syllable_spans_payload(
+                        request,
+                        spans,
+                        hifishifter_kernel::game_onnx::GAME_ALGORITHM,
+                        hifishifter_kernel::game_onnx::GAME_ALGORITHM_VERSION,
+                    )));
+                }
+            }
+            Err(error) => {
+                if hifishifter_kernel::pitch_analysis::syllable_analysis_cancelled() {
+                    for index in indices {
+                        results[*index] = Some(Err("analysis_cancelled".into()));
+                    }
+                    break;
+                }
+                log::warn!("GAME batch syllable analysis failed: {error}");
+                for index in indices {
+                    let request = pending[*index].as_ref().expect("pending slot");
+                    let Some(clip) = request
+                        .snapshot
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == request.clip_id)
+                    else {
+                        results[*index] = Some(Err("clip_not_found".into()));
+                        continue;
+                    };
+                    match vad_fallback_spans(request, clip) {
+                        Ok(spans) => {
+                            results[*index] = Some(Ok(syllable_spans_payload(
+                                request,
+                                spans,
+                                hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM,
+                                hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
+                            )));
+                        }
+                        Err(error) => results[*index] = Some(Err(error)),
+                    }
+                }
+            }
+        }
+        completed_windows += group_windows;
+        completed_clips += group_clips;
+        publish_batch_progress(
+            completed_windows,
+            total_windows,
+            completed_clips,
+            total_clips,
+            "projecting",
+        );
+    }
+    hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
+    pending
+        .into_iter()
+        .zip(results)
+        .map(|(request, result)| {
+            (
+                request.expect("pending request"),
+                result.unwrap_or_else(|| Err("analysis_missing".into())),
+            )
+        })
+        .collect()
+}
+
+fn batch_windows(
+    pending: &[Option<super::session::SyllableAnalysisRequest>],
+    indices: &[usize],
+) -> Vec<(f64, f64)> {
+    indices
+        .iter()
+        .map(|index| {
+            let request = pending[*index].as_ref().expect("pending slot");
+            (
+                request.source_window.0.min(request.source_window.1),
+                request.source_window.0.max(request.source_window.1),
+            )
+        })
+        .collect()
+}
+
+fn publish_batch_progress(
+    completed_windows: usize,
+    total_windows: usize,
+    completed_clips: usize,
+    total_clips: usize,
+    stage: &str,
+) {
+    let progress = if total_windows == 0 {
+        0.0
+    } else {
+        (completed_windows as f32 / total_windows as f32).clamp(0.0, 1.0)
+    };
     hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(Some(
         hifishifter_kernel::pitch_analysis::SyllableAnalysisProgress {
             active: true,
-            clip_id: request.clip_id.clone(),
-            clip_name: clip.name.clone(),
-            progress: 0.02,
-            stage: "decoding".into(),
+            clip_id: String::new(),
+            clip_name: String::new(),
+            progress,
+            stage: stage.into(),
             algorithm: hifishifter_kernel::game_onnx::GAME_ALGORITHM.into(),
-            message: None,
+            message: Some(format!("{completed_clips}/{total_clips} clips")),
+            completed_clips: Some(completed_clips as u32),
+            total_clips: Some(total_clips as u32),
         },
     ));
-    let game = hifishifter_kernel::game_onnx::resolve_model_dir().map(|dir| {
-        hifishifter_kernel::game_onnx::analyze_source_file(
-            std::path::Path::new(source_path),
-            &dir,
-            hifishifter_kernel::game_onnx::GameInferenceConfig::default(),
-        )
-    });
-    let (spans, algorithm, version) = match game {
-        Some(Ok(events)) => (
-            hifishifter_kernel::game_onnx::full_source_voiced_spans(&events)
-                .into_iter()
-                .filter(|(start, end, _)| *end > window_start && *start < window_end)
-                .map(|span| hifishifter_kernel::pitch_analysis::SyllableSpan {
-                    start_sec: span.0,
-                    end_sec: span.1,
-                    midi_note: Some(span.2),
-                    event_id: Some(hifishifter_kernel::pitch_analysis::source_event_id(
-                        span.0, span.1,
-                    )),
-                })
-                .collect::<Vec<_>>(),
-            hifishifter_kernel::game_onnx::GAME_ALGORITHM,
-            hifishifter_kernel::game_onnx::GAME_ALGORITHM_VERSION,
-        ),
-        Some(Err(error)) => {
-            log::warn!("GAME plugin syllable analysis failed: {error}");
-            (
-                match vad_fallback_spans(&request, clip) {
-                    Ok(spans) => spans,
-                    Err(error) => {
-                        hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
-                        return Err(error);
-                    }
-                },
-                hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM,
-                hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
-            )
-        }
-        None => (
-            match vad_fallback_spans(&request, clip) {
-                Ok(spans) => spans,
-                Err(error) => {
-                    hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
-                    return Err(error);
-                }
-            },
-            hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM,
-            hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
-        ),
-    };
-    hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(None);
-    Ok(json!({
+}
+
+fn syllable_skipped_payload(request: &super::session::SyllableAnalysisRequest) -> Value {
+    syllable_spans_payload(
+        request,
+        Vec::new(),
+        hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM,
+        hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM_VERSION,
+    )
+}
+
+fn syllable_spans_payload(
+    request: &super::session::SyllableAnalysisRequest,
+    spans: Vec<hifishifter_kernel::pitch_analysis::SyllableSpan>,
+    algorithm: &str,
+    algorithm_version: u32,
+) -> Value {
+    let window_start = request.source_window.0.min(request.source_window.1);
+    let window_end = request.source_window.0.max(request.source_window.1);
+    json!({
         "clipId": request.clip_id,
         "takeId": request.take_id,
         "sourceSpansSec": spans.iter().map(|span| json!({
@@ -275,22 +464,38 @@ pub(crate) fn analyze_syllables(
         "sourceNotes": spans.iter().map(|span| span.midi_note).collect::<Vec<_>>(),
         "analyzedWindowSec": [window_start, window_end],
         "algorithm": algorithm,
-        "algorithmVersion": version,
-        // 空 spans 代表“没检测到发声”，不是分析失败；actor 会保留旧缓存并回退。
+        "algorithmVersion": algorithm_version,
+        // 空 spans 代表"没检测到发声"，不是分析失败；actor 会保留旧缓存并回退。
         "analyzed": !spans.is_empty(),
-    }))
+    })
 }
 
 fn vad_fallback_spans(
     request: &super::session::SyllableAnalysisRequest,
     clip: &hifishifter_kernel::state::Clip,
 ) -> Result<Vec<hifishifter_kernel::pitch_analysis::SyllableSpan>, String> {
+    /*
+     * 【降级必须说出来】GAME 建会话失败 / 这份内容被判定产不出来时，走 VAD 是
+     * **正确的**降级 —— 但界面必须显示"现在用的是 VAD"，而不是停在 GAME 的 2%。
+     * 旧实现只打一条 WARN，用户看到的是进度条不动、算法栏写着 GAME。
+     */
+    hifishifter_kernel::pitch_analysis::set_syllable_analysis_progress(Some(
+        hifishifter_kernel::pitch_analysis::SyllableAnalysisProgress {
+            active: true,
+            clip_id: request.clip_id.clone(),
+            clip_name: clip.name.clone(),
+            progress: 0.9,
+            stage: "vad_fallback".into(),
+            algorithm: hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM.into(),
+            message: Some("GAME unavailable; segmenting with VAD instead".into()),
+            completed_clips: None,
+            total_clips: None,
+        },
+    ));
     let (level, pitch) = hifishifter_kernel::pitch_clip::analyze_clip_for_syllables_isolated(
-        &request.snapshot,
         clip,
-        &request.root_track_id,
         request.frame_period_ms,
-        &|| false,
+        &hifishifter_kernel::pitch_analysis::syllable_analysis_cancelled,
     )
     .ok_or("source_missing")?;
     let spans = hifishifter_kernel::pitch_analysis::estimate_syllable_spans(
@@ -390,7 +595,9 @@ mod lane_tests {
         let timeline = call(1, "get_timeline_state", json!({}));
         let track = timeline["tracks"][0]["id"].as_str().unwrap().to_owned();
         {
-            let mut timeline = editor.timeline.lock_or_recover();
+            let mut timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             timeline.clips[0].takes[0].syllable_analysis =
                 Some(hifishifter_kernel::pitch_analysis::TakeSyllableAnalysis {
                     algorithm: hifishifter_kernel::pitch_analysis::SYLLABLE_ALGORITHM.into(),
@@ -613,7 +820,10 @@ fn export_audio_to_file(
         Some(_) => return Err("unsupported export sample rate".into()),
     };
     let (start_sec, end_sec) = {
-        let timeline = session.timeline.lock_or_recover().clone();
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone();
         let range = &request["range"];
         match range["kind"].as_str().unwrap_or("all") {
             "custom" => (
@@ -648,7 +858,10 @@ fn export_audio_to_file(
             .into_iter()
             .next()
             .ok_or("no ARA instance is bound to this document yet")?;
-        let edits = document.edits.lock_or_recover().clone();
+        let edits = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .clone();
         owner.ara_render_input(&document, &edits, false)?.1
     };
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -836,7 +1049,10 @@ fn pitch_bridge_collect(
     clip_ids: &[String],
     tolerant: bool,
 ) -> Result<(Vec<PitchBridgeClip>, Vec<String>), String> {
-    let snapshot = session.timeline.lock_or_recover().clone();
+    let snapshot = session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
     let mut collected = Vec::with_capacity(clip_ids.len());
     let mut unresolved: Vec<String> = Vec::new();
     for clip_id in clip_ids {
@@ -913,7 +1129,9 @@ fn import_host_take_pitch(session: &EditorSession, input: &Value) -> Result<Valu
     let mut skipped_frames = 0usize;
     let mut windows: Vec<(String, u32, Vec<f32>, Vec<bool>)> = Vec::new();
     {
-        let mut timeline = session.timeline.lock_or_recover();
+        let mut timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let frame_period_ms = timeline.frame_period_ms().max(0.1);
         let mut before_by_root: std::collections::BTreeMap<String, Vec<f32>> =
             std::collections::BTreeMap::new();
@@ -1083,7 +1301,7 @@ pub(super) fn export_host_take_pitch(
     } else {
         clips
     };
-    // 能量通道：必须在下面的 `session.timeline.lock_or_recover()` **之前**
+    // 能量通道：必须在下面的 `session.timeline.lock_or_recover_ranked(crate::sync::LockRank::Timeline)` **之前**
     // （`maybe_schedule_dyn_orig` 内部会再取一次时间线锁）。
     schedule_dyn_orig_for_roots(session, clips.iter().map(|clip| clip.root_track.as_str()));
     let mut converted = 0usize;
@@ -1093,7 +1311,9 @@ pub(super) fn export_host_take_pitch(
         Vec<hifishifter_kernel::pitch_bridge::EnvelopePoint>,
     )> = Vec::new();
     {
-        let timeline = session.timeline.lock_or_recover();
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let frame_period_ms = timeline.frame_period_ms().max(0.1);
         // 【策略只解析一次】放在循环外：循环内每次重算等于每个 clip 读一遍配置、
         // 四次环境变量 —— 而结果对整批 clip 完全相同。
@@ -1134,7 +1354,10 @@ pub(super) fn export_host_take_pitch(
             // 它发生在用户**没点任何东西**的时候，而"这一轮算出来是平的"既可能是用户把线
             // 拉平了，也可能是原线还没组装好。分不清就不动。
             if auto && points.is_empty() && !clip.points.is_empty() {
-                log::debug!(
+                // 【逐 clip 的循环里只留 trace】"这一条没什么可写"是细节，而 `unresolved`
+                // 已经带着完整的名单上去了 —— 需要它的时候看那份名单，不需要时它不该
+                // 占日志预算。
+                log::trace!(
                     "[pitch] auto take-pitch write keeps the existing envelope of {} (nothing to write)",
                     clip.clip_id
                 );
@@ -1144,28 +1367,50 @@ pub(super) fn export_host_take_pitch(
             plans.push((clip, points));
         }
     }
+    // 【整批只 arrange 一次】`UpdateItem` 会同步回调全部 ARA 实例，`UpdateArrange`
+    // 更贵（整条时间轴重排）。旧实现对每条 clip 各调一次这两个 API：52 条自动写入
+    // = 52 轮全量回调，宿主播放位置因此冻结 4311 ms。现在：
+    //   * 只改了包络（包络对象已存在）⇒ **一次 `UpdateItem` 都不调**；
+    //   * 真的动了 Item 结构 ⇒ 每条一次 `UpdateItem`；
+    //   * 整批结束时 `UpdateArrange` 一次。
+    let mut item_updates = 0usize;
+    let mut envelope_only = 0usize;
+    let mut arrange_target: Option<&crate::host::reaper::HostClipTarget> = None;
     for (clip, points) in plans {
         // 目标在收集阶段已经解析过（并校验过 GUID）；这里**复用**同一份，不再重新查
         // 一次 —— 两次解析之间的时间窗里，片段完全可能被宿主删掉或换掉 take，而
         // 写错对象的表现是"另一个片段的音高变了"。
         let target = &clip.target;
-        target.write_take_pitch_points(&points, &|| true)?;
+        let outcome = target.write_take_pitch_points(&points, &|| true)?;
+        let mut changed_item = outcome.changed_item;
         // 「需重置 Item 音高偏移」：`D_PITCH` 与包络会叠加，而这条命令的语义是让
         // 包络成为 REAPER 侧唯一的音高来源；它的值在导入方向已经折进 `pitch_edit`。
         // 【为 0 时不写】自动档会在每次编辑后跑一遍，而"写一次 0"没有任何效果却要过一次
         // 宿主 API；这一句只是省掉那次空写，语义与无条件写入逐字相同。
         if clip.static_semitones.abs() > 1e-6 {
             target.set_take(c"D_PITCH", 0., &|| true)?;
+            changed_item = true;
         }
-        target.update(&|| true)?;
-        points_written += points.len();
+        if changed_item {
+            target.update_item_only(&|| true)?;
+            item_updates += 1;
+        } else {
+            envelope_only += 1;
+        }
+        arrange_target = Some(target);
+        points_written += outcome.points_written;
         converted += 1;
+    }
+    if let Some(target) = arrange_target {
+        target.update_arrange(&|| true)?;
     }
     Ok(json!({
         "ok": true,
         "clips": clip_ids.len(),
         "clipsConverted": converted,
         "pointsWritten": points_written,
+        "envelopeOnly": envelope_only,
+        "itemUpdates": item_updates,
         "unresolved": unresolved,
     }))
 }
@@ -1197,63 +1442,55 @@ fn clip_pitch_data(session: &EditorSession, input: &Value) -> Result<Value, Stri
     if clip_ids.is_empty() || clip_ids.len() > MAX_CLIPS {
         return Err(format!("the pitch data request needs 1..{MAX_CLIPS} clips"));
     }
-    let timeline = session.timeline.lock_or_recover();
-    let timeline_period = timeline.frame_period_ms().max(0.1);
+    let timeline = session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+    let period = timeline.frame_period_ms().max(0.1);
     let mut payloads = Vec::new();
+    // 【为什么要把"没给出来"也告诉前端】补取路径此前只看到"没有这条 clip 的
+    // payload"，无法区分"clip 不存在"与"曲线还没算完"。前者该等几何，后者该
+    // 等分析 —— 两种等待的重试节奏不同，混在一起就只能靠固定超时。
+    let mut missing = Vec::new();
     let mut budget = MAX_FRAMES_TOTAL;
     for clip_id in clip_ids {
         let Some(clip) = timeline.clips.iter().find(|clip| clip.id == clip_id) else {
+            missing.push(clip_id);
             continue;
         };
-        let Some(root) = timeline.resolve_root_track_id(&clip.track_id) else {
+        /*
+         * 【曲线必须来自 per-clip 内容缓存，不是根轨道的合成线】
+         * 根轨道的 `pitch_orig` 是**单值合成**：两条 clip 重合时同一帧只有一个值赢，
+         * 音高参考块还会整段盖掉原声。参数编辑器要的恰恰是"每条 clip 自己的那条线"
+         * —— 重合与覆盖时它才是唯一信息。这与 App 用的是同一个构造函数
+         * （`pitch_clip::build_clip_pitch_curve`），形状因此逐字段一致。
+         */
+        let Some(curve) =
+            hifishifter_kernel::pitch_clip::build_clip_pitch_curve(&timeline, clip, period)
+        else {
+            missing.push(clip_id);
             continue;
         };
-        let Some(params) = timeline.params_by_root_track.get(&root) else {
-            continue;
-        };
-        if params.pitch_orig.is_empty() {
+        if curve.midi_curve.len() > MAX_FRAMES_PER_CLIP || curve.midi_curve.len() > budget {
+            missing.push(clip_id);
             continue;
         }
-        let period = if params.frame_period_ms.is_finite() && params.frame_period_ms > 0.0 {
-            params.frame_period_ms
-        } else {
-            timeline_period
-        };
-        // 与组装侧同一个窗口（`frame_grid`）：参考线必须与导出包络落在同一帧上，
-        // 否则用户看到"界面上的线和导出的不一样"却查不出差在哪。
-        let (start_frame, end_frame) = hifishifter_kernel::frame_grid::clip_frame_window(
-            clip.start_sec,
-            clip.length_sec,
-            period,
-        );
-        let count = end_frame - start_frame;
-        if count > MAX_FRAMES_PER_CLIP || count > budget {
-            continue;
-        }
-        budget -= count;
-        let mut curve = Vec::with_capacity(count);
-        let mut voiced = false;
-        for index in 0..count {
-            let value = params
-                .pitch_orig
-                .get(start_frame + index)
-                .copied()
-                .unwrap_or(0.0);
-            voiced |= value > 0.0;
-            curve.push(value);
-        }
-        if !voiced {
-            // 这一段没有能量（静音 / 还没分析到）⇒ 没有可画的参考线。
-            continue;
-        }
+        budget -= curve.midi_curve.len();
+        // 【补取与推送共用同一个序号空间】前端的版本守卫只认 `emit_seq`：不带它，
+        // 一次晚到的补取就能覆盖刚推送的新曲线，而且会把 `geometry_key` / `emit_seq`
+        // 一起写成 `undefined`，让下一次比较也失效 —— 用户移动 / 拉伸 clip 之后
+        // 参考线不更新，正是这个形状（见 `clip_pitch_emit_identity`）。
+        let (geometry_key, emit_seq) = session.clip_pitch_emit_identity(clip);
         payloads.push(json!({
-            "clip_id": clip.id,
-            "curve_start_sec": clip.start_sec.max(0.0),
-            "midi_curve": curve,
-            "frame_period_ms": period,
+            "clip_id": curve.clip_id,
+            "curve_start_sec": curve.curve_start_sec,
+            "source_window_sec": curve.source_window_sec,
+            "midi_curve": curve.midi_curve,
+            "frame_period_ms": curve.frame_period_ms,
+            "geometry_key": geometry_key,
+            "emit_seq": emit_seq,
         }));
     }
-    Ok(json!({"ok": true, "payloads": payloads}))
+    Ok(json!({"ok": true, "payloads": payloads, "missing": missing}))
 }
 
 /// 快速导出**选中片段**：范围取选中片段在工程时间上的并集，其余走同一条路径。
@@ -1267,7 +1504,9 @@ fn quick_export_selected_clips(
     let clip_ids: Vec<String> = serde_json::from_value(request["clipIds"].clone())
         .map_err(|_| "invalid clip id list".to_string())?;
     let (start_sec, end_sec) = {
-        let timeline = session.timeline.lock_or_recover();
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let mut range: Option<(f64, f64)> = None;
         for clip in timeline
             .clips
@@ -1422,7 +1661,9 @@ fn estimated_full_payload_bytes(
 /// 构造原payload，包括真实本地dirty和历史深度，不伪造工程文件路径。
 pub(crate) fn payload(session: &EditorSession, lite: bool) -> Result<Value, String> {
     let (position, _) = session.transport();
-    let timeline = session.timeline.lock_or_recover();
+    let timeline = session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     // 【为什么在这里判，而不是在投递处判】只有这里还拿得到 `TimelineState` ——
     // 一旦它变成 `Value`，"降级"就无从做起了。判据是**估算**体积（见上）。
     let estimated = if lite {
@@ -1455,6 +1696,17 @@ pub(crate) fn payload(session: &EditorSession, lite: bool) -> Result<Value, Stri
         clip.waveform_preview = None;
     }
     payload.playhead_sec = position.max(0.);
+    // 【参数模型版本 = "参数曲线需要重取吗"】不是编辑代次。
+    //
+    // 它仍然不是"每个回包都变"（纯轮询在版本不变时不推进 `paramsEpoch`，参数编辑器
+    // 因此不会为一个没变的窗口反复取数），但它**必须**包含宿主几何变化：原始音高线
+    // 是按当前 clip 布局组装出来的，拉伸一个 item 之后它就是旧的。旧实现复用
+    // `session.generation`（一个只有参数写入才会前进的**编辑**计数器），于是拉伸
+    // 之后前端不重取，虚线停在旧数组上 —— 症状一。
+    //
+    // 【为什么不直接把几何算进 `generation`】`generation` 同时承担"工程脏不脏"
+    // （见下面 `dirty`），把一次纯移动算进去会让工程凭空变脏。
+    payload.params_revision = Some(session.params_revision());
     let (undo, redo) = history_depths_of(&session.history.lock_or_recover());
     payload.undo_depth = Some(undo);
     payload.redo_depth = Some(redo);
@@ -1508,7 +1760,7 @@ pub(crate) fn history_state(session: &EditorSession) -> Value {
 fn track_exists(session: &EditorSession, track: &str) -> Result<(), String> {
     if session
         .timeline
-        .lock_or_recover()
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
         .tracks
         .iter()
         .any(|t| t.id == track)
@@ -1528,6 +1780,83 @@ fn budget(start: u32, count: usize) -> Result<(), String> {
     }
     Ok(())
 }
+/// 加载窗口里 `get_param_frames` 的**可重试中性值**。
+///
+/// 【为什么不是 Err】会话尚未物化（宿主正在准备素材 / 这一轮没有 PCM）时，"读不到
+/// 参数"是**状态**，不是命令错误。返回 Err 会让前端把它记成 `Invoke failed`（ERROR），
+/// 并在面板上弹错；而它下一秒就会自己好。中性值 + `retryable` 让前端保持空帧、按自己的
+/// 节奏重试，日志里也不再出现那一片 `missing host PCM`。
+fn neutral_param_frames(input: &Value) -> Value {
+    json!({
+        "ok": false,
+        "retryable": true,
+        "retryAfterMs": 250,
+        "root_track_id": "",
+        "param": input["param"].as_str().unwrap_or_default(),
+        "frame_period_ms": 5.0,
+        "start_frame": input["startFrame"].as_u64().unwrap_or(0),
+        "orig": [],
+        "edit": [],
+        "edited": [],
+    })
+}
+
+/// 加载窗口里 `get_static_param` 的可重试中性值（与 `neutral_param_frames` 同一契约）。
+fn neutral_static_param(input: &Value) -> Value {
+    json!({
+        "ok": false,
+        "retryable": true,
+        "retryAfterMs": 250,
+        "root_track_id": "",
+        "param": input["param"].as_str().unwrap_or_default(),
+        "value": 0.0,
+    })
+}
+
+/// 插件形态的**形态剖面**（与独立 App 的 `get_surface_profile` 同形）。
+///
+/// 【为什么插件必须自己回答】插件没有 Tauri 的 `platform` 模块，这条命令此前落到
+/// `dispatch` 的兜底 arm —— 而它在加载闸**之后**，于是宿主准备素材的那几秒里前端拿到
+/// 的是 `missing host PCM`（现场日志 01:40:00.081）。形态剖面是**进程级常量**，与
+/// 时间线毫无关系，必须在闸前回答。
+fn plugin_surface_profile() -> Value {
+    json!({
+        "form": "desktop",
+        "os": std::env::consts::OS,
+        "input": {
+            "primary": "pointer",
+            "hover": true,
+            "wheel": true,
+            "secondary_button": true,
+            "modifier_keys": true,
+            "pressure": true,
+            "multi_touch": true,
+            "two_finger_gesture": false,
+            "long_press_menu": false,
+        },
+        "viewport": {
+            "safe_area": false,
+            "insets": {"top": 0, "right": 0, "bottom": 0, "left": 0},
+            "resizable": true,
+            "multi_window": true,
+        },
+        "storage": {
+            "path_access": true,
+            "sandboxed": false,
+            "import_copies": false,
+            "reveal_in_folder": true,
+            "share_sheet": true,
+        },
+        "audio": {
+            "output": true,
+            "microphone": false,
+            "background": false,
+            "focus_events": false,
+        },
+        "capabilities": {},
+    })
+}
+
 fn after_write(session: &EditorSession, result: Value) -> Result<Value, String> {
     // 【为什么在这里留一行】这是**所有**曲线写入命令的统一收尾，而它此前是静默的：
     // 前端只看到一句 `Invoke failed: set_param_frames`，插件侧没有任何一行说明被什么
@@ -1549,7 +1878,7 @@ fn after_write(session: &EditorSession, result: Value) -> Result<Value, String> 
     // 错误当成"这次也失败了"会让一次历史失败永久污染之后每一次成功写入：前端收到
     // Err 就把本地已经生效的笔画回滚，用户看到"画完就没了"。会话级错误现在只由
     // `ensure_loaded` 这类**终态**失败设置，并通过 `get_state` 呈现给界面。
-    session.emit("history_state", history_state(session));
+    session.emit_history_state();
     session.notify_timeline();
     Ok(result)
 }
@@ -1571,7 +1900,11 @@ fn after_musical_context_write(session: &EditorSession) {
     let Some(document) = session.document() else {
         return;
     };
-    document.project_plugin_musical_context_locked(&mut session.timeline.lock_or_recover());
+    document.project_plugin_musical_context_locked(
+        &mut session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
+    );
     document.render_epoch.fetch_add(1, Ordering::AcqRel);
 }
 /// 一条源的峰值文件；`Ok(None)` = **还没轮到它**（宿主尚未授权这条刚导入的源）。
@@ -1741,7 +2074,9 @@ pub(super) fn dispatch(
             return Err("run_vocoder_benchmark must run on the slow lane".into());
         }
         "plugin_history_barrier" => {
-            session.suppress_history.store(false, Ordering::Release);
+            // 宿主历史跳转前的屏障：此前发过 begin 但还没 end 的手势在这里收口，
+            // 否则它的 ParamHistory 步骤会在跳转之后才提交、与宿主条目错位。
+            session.end_undo_group();
             return Ok(json!({"ok":true}));
         }
         "plugin_editor_barrier" => return Ok(json!({"ok":true})),
@@ -1760,10 +2095,15 @@ pub(super) fn dispatch(
             if command == "select_track" {
                 let id = input["trackId"].as_str().ok_or("trackId missing")?;
                 track_exists(session, id)?;
-                session.timeline.lock_or_recover().select_track(id);
+                session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                    .select_track(id);
             } else {
                 let id = input["clipId"].as_str().map(str::to_owned);
-                let mut timeline = session.timeline.lock_or_recover();
+                let mut timeline = session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
                 if let Some(id) = &id {
                     if !timeline.clips.iter().any(|clip| &clip.id == id) {
                         return Err("unknown host clip".into());
@@ -1773,7 +2113,9 @@ pub(super) fn dispatch(
             }
             // 只有已授权clip才切换源曲线，未就绪的显示占位绝不读本地原文件。
             let authorized = {
-                let timeline = session.timeline.lock_or_recover();
+                let timeline = session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
                 timeline.selected_clip_id.as_ref().is_none_or(|id| {
                     timeline
                         .clips
@@ -1801,7 +2143,9 @@ pub(super) fn dispatch(
         // 分流到慢车道，worker 只计算、actor 复核后提交。
         "get_clip_syllable_spans" => {
             let clip_id = input["clipId"].as_str().ok_or("clipId missing")?;
-            let timeline = session.timeline.lock_or_recover();
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let clip = timeline
                 .clips
                 .iter()
@@ -2046,12 +2390,28 @@ pub(super) fn dispatch(
                 },
             )
         }
+        "cancel_clip_syllable_analysis" => {
+            // 层关闭 / 切根：让在飞的 GAME 推理在下一次检查点停下。
+            hifishifter_kernel::pitch_analysis::cancel_syllable_analysis();
+            return Ok(json!({"ok": true}));
+        }
         "get_syllable_analysis_progress" => {
             return Ok(
                 hifishifter_kernel::pitch_analysis::syllable_analysis_progress()
                     .map(|progress| serde_json::to_value(progress).unwrap_or(Value::Null))
                     .unwrap_or(Value::Null),
             )
+        }
+        // 【进程级 / 只读探针：必须在加载闸**之前**】它们回答的是"这是什么形态 /
+        // 这台机器有哪些推理设备"，与时间线是否就绪无关。放在闸后会变成
+        // "宿主准备素材时前端每次轮询都记一条 missing host PCM"（现场日志
+        // 01:40:00.081 的 `get_surface_profile` 正是这一条）。
+        "get_surface_profile" => return Ok(plugin_surface_profile()),
+        // 插件没有宿主窗口边距：语义就是 0。此前它落到"命令不可用"，前端把一次
+        // 正常的形态查询记成失败 —— 与 get_surface_profile 同一个坑。
+        "get_surface_insets" => return Ok(json!({"top": 0, "right": 0, "bottom": 0, "left": 0})),
+        "get_dml_adapters" => {
+            return value(hifishifter_kernel::dml_adapters::enumerate_dml_adapters())
         }
         _ => {}
     }
@@ -2061,14 +2421,17 @@ pub(super) fn dispatch(
                 return payload(session, command == "get_timeline_state_lite");
             }
             if let Some(document) = session.document() {
-                if !document.ui_tracks.lock_or_recover().is_empty() {
+                if !document.ui_tracks_snapshot().is_empty() {
                     {
-                        let mut timeline = session.timeline.lock_or_recover();
+                        let mut timeline = session
+                            .timeline
+                            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
                         document.present_host_inventory(&mut timeline, &session.namespace);
                         // 与 `ensure_loaded` 同一条不变量：清单之后补一次事实投影，
                         // 否则倒放窗口在这里会被重新打回镜像。
                         document.project_host_take_facts_locked(&mut timeline);
                     }
+                    session.publish_host_tracks();
                     return payload(session, command == "get_timeline_state_lite");
                 }
             }
@@ -2083,12 +2446,19 @@ pub(super) fn dispatch(
                 | "set_track_state"
                 | "select_clip"
                 | "select_track"
-                | "undo_parameter_edit"
-                | "redo_parameter_edit"
-                | "undo_timeline"
-                | "redo_timeline"
-                | "set_history_position"
+                | "history_step"
+                | "history_seek"
         );
+        /*
+         * 【"未就绪"是状态，不是错误】读参数的两条命令在加载窗口返回**可重试的
+         * 中性值**：前端保持空帧、按 `retryAfterMs` 重试，不记 ERROR、不弹错。
+         * 其余命令保持原有语义（写入必须失败 —— 在没准备好的会话上写曲线是错的）。
+         */
+        match command {
+            "get_param_frames" => return Ok(neutral_param_frames(&input)),
+            "get_static_param" => return Ok(neutral_static_param(&input)),
+            _ => {}
+        }
         if !session.source_files_pending() || !inventory_command {
             return Err(error);
         }
@@ -2205,7 +2575,9 @@ pub(super) fn dispatch(
                     .map_err(|_| "invalid tempo map payload".to_string())?,
             };
             let (host_bpm, host_numerator, host_denominator) = {
-                let timeline = session.timeline.lock_or_recover();
+                let timeline = session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
                 let project = session.project.lock_or_recover();
                 (
                     timeline.bpm,
@@ -2264,7 +2636,6 @@ pub(super) fn dispatch(
         "get_timeline_state_lite" => payload(session, true),
         "get_project_meta" => Ok(payload(session, true)?["project"].clone()),
         "get_gpu_devices" => value(hifishifter_kernel::gpu_info::enumerate_gpus()),
-        "get_dml_adapters" => value(hifishifter_kernel::dml_adapters::enumerate_dml_adapters()),
         // 记事本正文：独立 App 把它写进工程文件；插件没有工程文件，写进插件自己的
         // 数据目录（见 `editor/notebook.rs`）。此前这条落到 `Command unavailable`，
         // 而前端把失败吞掉 —— 症状是"在插件里写的笔记重载即消失"。
@@ -2426,7 +2797,11 @@ pub(super) fn dispatch(
             // `plugin_refresh`），独立 App 的同一命令也**从不**带 timeline
             // （`RuntimeInfoPayload.timeline = None`）。这里与 App 对齐，只回报摘要。
             let (_, playing) = session.transport();
-            let clip_count = session.timeline.lock_or_recover().clips.len();
+            let clip_count = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clips
+                .len();
             Ok(json!({
                 "ok": true,
                 "device": "Host / ARA",
@@ -2437,27 +2812,33 @@ pub(super) fn dispatch(
                 "playback_target": if playing { Some("synthesized") } else { None },
                 "gpu_backend": "",
                 "clip_count": clip_count,
+                "build": hifishifter_kernel::build_info::about_payload(
+                    "VST3 / ARA plug-in",
+                    env!("CARGO_PKG_VERSION"),
+                ),
             }))
         }
         "get_history_state" => Ok(history_state(session)),
         "begin_undo_group" => {
             // 组内写入用 `checkpoint:false`，因此"组开始前"的权威必须在这里先挂上；
             // 否则 undo 找不到可恢复的快照，整组曲线会留在原位（右键重置后"没反应"）。
-            session.checkpoint_authority_step();
-            let timeline = session.timeline.lock_or_recover();
-            history::checkpoint(
-                &mut session.history.lock_or_recover(),
-                &timeline,
-                input["label"].as_str().unwrap_or("batch").into(),
-                || None,
-            );
-            session.suppress_history.store(true, Ordering::Release);
-            drop(timeline);
-            session.emit("history_state", history_state(session));
+            //
+            // 【一次手势只压**一步**】旧实现连着压了两次检查点：`checkpoint_authority_step`
+            // 内部一次（它要把"写入前"的权威挂到当前步），这里又显式一次。于是
+            // `position` 从 p 走到 p+2，而两次快照都是"写入前"的权威 —— 用户按第一下
+            // 撤销回到 p+1（曲线回来了），按第二下回到 p（**什么都不变**）。也就是
+            // 每一次画线都吃两次撤销，而第二下没有任何可见效果。
+            //
+            // 【为什么标签走 `_as` 变体】既然只剩一次检查点，它就必须带上这次手势的
+            // 名字，否则撤销面板里每一笔都显示成 `param_curve`。
+            // 显式手势组：组内写入共用这一个手势，快照在 end_undo_group 才提交为一步。
+            // 重复 begin 是乱序（前端必须传父 lease 折叠嵌套）⇒ 如实报错。
+            session.begin_undo_group(input["label"].as_str().unwrap_or("batch"))?;
+            session.emit_history_state();
             payload(session, false)
         }
         "end_undo_group" => {
-            session.suppress_history.store(false, Ordering::Release);
+            session.end_undo_group();
             Ok(json!({"ok":true}))
         }
         "set_transport" => {
@@ -2466,7 +2847,10 @@ pub(super) fn dispatch(
             }
             if let Some(position) = input["playheadSec"].as_f64() {
                 if position.is_finite() {
-                    session.timeline.lock_or_recover().playhead_sec = position.max(0.);
+                    session
+                        .timeline
+                        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                        .playhead_sec = position.max(0.);
                 }
             }
             payload(session, true)
@@ -2519,10 +2903,54 @@ pub(super) fn dispatch(
             if !path.parent().is_some_and(std::path::Path::is_dir) {
                 return Err("the output folder does not exist".into());
             }
-            let timeline = session.timeline.lock_or_recover().clone();
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clone();
             Ok(hifishifter_kernel::midi_export::export_pitch_to_midi(
                 &timeline, request,
             ))
+        }
+        // 直接导出某个 MIDI Take 的**复调**内容（不压平成音高曲线）。
+        //
+        // 【为什么插件里必须支持】MIDI Take 在插件里就是宿主 item 的 take，而导出是
+        // 纯数据变换：读音符 → 写 .mid，不需要任何宿主写接口。此前这条命令只在独立
+        // App 的命令表里，插件落到通用分派后返回 "command unavailable" —— 用户在插件
+        // 里对 MIDI Take 点「导出 MIDI」永远失败，而那正是这条内容最常见的下一步。
+        "export_midi_take" => {
+            let clip_id = input["clipId"].as_str().ok_or("clipId missing")?.to_owned();
+            let output_path = input["outputPath"]
+                .as_str()
+                .ok_or("outputPath missing")?
+                .to_owned();
+            let path = std::path::Path::new(&output_path);
+            if !path.is_absolute()
+                || !path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi")
+                    })
+            {
+                return Err("an absolute .mid output path is required".into());
+            }
+            if !path.parent().is_some_and(std::path::Path::is_dir) {
+                return Err("the output folder does not exist".into());
+            }
+            let (data, bpm) = {
+                let timeline = session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+                let clip = timeline
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == clip_id)
+                    .ok_or_else(|| format!("clip_not_found: {clip_id}"))?;
+                let data = clip.midi_take.as_ref().ok_or("not_a_midi_take")?.clone();
+                (data, timeline.bpm)
+            };
+            hifishifter_kernel::midi_export::export_midi_take_to_file(&data, path, bpm)?;
+            Ok(serde_json::json!({"ok": true, "path": output_path}))
         }
         // ── MIDI 导入 ──
         //
@@ -2556,8 +2984,288 @@ pub(super) fn dispatch(
             }
             after_write(session, result)
         }
+        // MIDI 角色/试听是**插件私有**状态：宿主只提供音符，不知道“音高参考”。
+        // 写进 EditState 的持久化 map，同时投影到当前时间线，下一次宿主重建
+        // 由 EditState::apply 重新播种。
+        // 编辑器加载所需的完整 MIDI 快照。插件的时间线已经由宿主清单投影出
+        // midi_take（含 expression），因此这里直接读会话即可；冲突检测用
+        // edit_midi_take 在宿主线程重新读取的 hash。
+        "get_midi_take" => {
+            let clip_id = input["clipId"].as_str().ok_or("clipId missing")?;
+            let take_id = input["takeId"].as_str();
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            let mut snapshot = timeline
+                .midi_take_snapshot(clip_id, take_id)
+                .map_err(|error| error.to_string())?;
+            /*
+             * 能力位由**插件侧**填：内核的快照默认 Full（独立 App 的写回无损），
+             * 而这里要回答的是"宿主能不能把我们改的控制器事件原样写回去"。
+             *
+             * 【判据是读路径，不是内容】旧实现是一个返回常量的函数
+             * （`expression_round_trip(_data) -> Full`），于是插件一直在用
+             * `MIDI_GetNote` 兜底读取（一个 CC 都没读到），却告诉前端"写回无损"。
+             * 现在由 `MidiReadPath` 回答：只有事件表读出来的内容才允许写回控制器。
+             */
+            snapshot.expression_round_trip = session.host_midi_read_path(clip_id).map_or(
+                hifishifter_kernel::midi_take::ExpressionRoundTrip::Full,
+                |path| path.expression_round_trip(),
+            );
+            Ok(serde_json::json!({"ok": true, "snapshot": snapshot}))
+        }
+        // "复制 MIDI"：把快照编码成 Standard MIDI File 写进系统剪贴板。
+        // 与独立 App 走同一个编码器（build_midi_take_bytes），因此从插件复制
+        // 出去的字节和从 App 复制出去的逐字节一致，宿主/别的 DAW 都能粘回去。
+        "copy_midi_take" => {
+            let clip_id = input["clipId"].as_str().ok_or("clipId missing")?;
+            let take_id = input["takeId"].as_str();
+            let (bytes, notes) = {
+                let timeline = session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+                let snapshot = timeline
+                    .midi_take_snapshot(clip_id, take_id)
+                    .map_err(|error| error.to_string())?;
+                let notes = snapshot.data.notes.len();
+                let bytes = hifishifter_kernel::midi_export::build_midi_take_bytes(
+                    &snapshot.data,
+                    timeline.bpm,
+                )
+                .map_err(|error| error.to_string())?;
+                (bytes, notes)
+            };
+            match hifishifter_clipboard::write_standard_midi_file(&bytes) {
+                Ok(()) => Ok(serde_json::json!({
+                    "ok": true,
+                    "bytes": bytes.len(),
+                    "notes": notes,
+                })),
+                Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
+            }
+        }
+        // 选区 ↔ 系统剪贴板的 SMF 往返（与应用内剪贴板并存）。
+        "copy_midi_notes" => {
+            let clip_id = input["clipId"].as_str().ok_or("clipId missing")?;
+            let take_id = input["takeId"].as_str();
+            let indices: Vec<usize> = input["indices"]
+                .as_array()
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|value| value.as_u64().map(|n| n as usize))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let (bytes, notes) = {
+                let timeline = session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+                let snapshot = timeline
+                    .midi_take_snapshot(clip_id, take_id)
+                    .map_err(|error| error.to_string())?;
+                let notes = indices.len();
+                let bytes = hifishifter_kernel::midi_clipboard::selection_to_smf(
+                    &snapshot.data,
+                    &indices,
+                    timeline.bpm,
+                )
+                .map_err(|error| error.to_string())?;
+                (bytes, notes)
+            };
+            match hifishifter_clipboard::write_standard_midi_file(&bytes) {
+                Ok(()) => Ok(serde_json::json!({
+                    "ok": true,
+                    "bytes": bytes.len(),
+                    "notes": notes,
+                })),
+                Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
+            }
+        }
+        "paste_midi_notes" => {
+            let fallback_bpm = input["fallbackBpm"].as_f64().unwrap_or_else(|| {
+                session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                    .bpm
+            });
+            match hifishifter_clipboard::read_standard_midi_file() {
+                Ok(bytes) => match hifishifter_kernel::midi_clipboard::parse_smf_to_take(
+                    &bytes,
+                    fallback_bpm,
+                ) {
+                    Ok(data) => Ok(serde_json::json!({"ok": true, "data": data})),
+                    Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
+                },
+                Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
+            }
+        }
+        "read_midi_file_notes" => {
+            /*
+             * 【为什么插件也要一条】插件里的"从文件导入"与独立 App 是同一个菜单项；
+             * 只实现一侧会让同一个命令在两个形态里一个能用、一个静默失败。
+             * 解析器与剪贴板粘贴共用一份（`parse_smf_to_take`）。
+             */
+            let path = input["path"].as_str().ok_or("path missing")?.to_owned();
+            let fallback_bpm = input["fallbackBpm"].as_f64().unwrap_or_else(|| {
+                session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                    .bpm
+            });
+            match std::fs::read(&path) {
+                Ok(bytes) => match hifishifter_kernel::midi_clipboard::parse_smf_to_take(
+                    &bytes,
+                    fallback_bpm,
+                ) {
+                    Ok(data) => Ok(serde_json::json!({"ok": true, "data": data})),
+                    Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
+                },
+                Err(error) => Ok(serde_json::json!({"ok": false, "error": error.to_string()})),
+            }
+        }
+        "read_midi_file_summary" => {
+            /*
+             * 【为什么插件也要一条】拖放伪影是界面的事，与宿主无关；只实现一侧会让
+             * 插件里的伪影永远停在 fallback 宽度（用户看到的是"拖进来之后变长了"）。
+             * 解析与缓存在核心里，与独立 App 逐字同一条路径。
+             */
+            let path = input["path"].as_str().ok_or("path missing")?.to_owned();
+            let fallback_bpm = input["fallbackBpm"].as_f64().unwrap_or_else(|| {
+                session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                    .bpm
+            });
+            match hifishifter_kernel::midi_import::midi_file_summary(
+                std::path::Path::new(&path),
+                Some(fallback_bpm),
+            ) {
+                Ok(summary) => Ok(hifishifter_kernel::midi_import::midi_file_summary_payload(
+                    summary,
+                )),
+                Err(error) => Ok(serde_json::json!({"ok": false, "error": error})),
+            }
+        }
+        "set_midi_pitch_source" | "set_midi_preview" => {
+            let clip_id = input["clipId"].as_str().ok_or("clipId missing")?.to_owned();
+            let take_id = input["takeId"].as_str().map(str::to_owned);
+            let enabled = input["enabled"].as_bool().unwrap_or(false);
+            let gain_db = input["gainDb"].as_f64().map(|value| value as f32);
+            /*
+             * 【请求形状只有一种】前端发 { clipId, takeId, update, keepIndices,
+             * expectedContentHash }。旧实现读 input["pitchSource"] / input["enabled"]，
+             * 而前端发的是 input["update"] —— 于是命令返回 ok:true，状态一个字节
+             * 都没改。这里先反序列化整份请求，再走同一份 PitchSourceUpdate。
+             */
+            let pitch_request = (command == "set_midi_pitch_source")
+                .then(|| {
+                    serde_json::from_value::<hifishifter_kernel::state::MidiPitchSourceRequest>(
+                        input.clone(),
+                    )
+                    .map_err(|error| format!("invalid pitch source request: {error}"))
+                })
+                .transpose()?;
+            let document = session.document();
+            let canonical = clip_id
+                .strip_prefix(&session.namespace)
+                .unwrap_or(&clip_id)
+                .to_owned();
+            let take_key = {
+                let tl = session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+                let clip = tl.clips.iter().find(|clip| clip.id == clip_id);
+                let take = clip.and_then(|clip| {
+                    let wanted = take_id.as_deref();
+                    clip.takes
+                        .iter()
+                        .find(|take| wanted.is_none_or(|id| take.id == id))
+                });
+                take.map(|take| crate::state_channel::midi_take_key(&canonical, &take.id))
+            };
+            let Some(take_key) = take_key else {
+                return Err("MIDI take not found".into());
+            };
+            let mut tl = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            let mutable_id = clip_id.clone();
+            if let Some(request) = pitch_request {
+                let update = request.into_update();
+                tl.set_midi_pitch_source(&mutable_id, take_id.as_deref(), update)
+                    .map_err(|error| error.to_string())?;
+                let next = tl
+                    .clips
+                    .iter()
+                    .find(|clip| clip.id == mutable_id)
+                    .and_then(|clip| {
+                        let wanted = take_id.as_deref();
+                        clip.takes
+                            .iter()
+                            .find(|take| wanted.is_none_or(|id| take.id == id))
+                    })
+                    .and_then(|take| take.midi_take.as_ref())
+                    .map(|data| data.pitch_source)
+                    .unwrap_or_default();
+                if let Some(document) = &document {
+                    document
+                        .edits
+                        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                        .midi_pitch_sources
+                        .insert(take_key.clone(), next);
+                }
+            } else {
+                // 【补丁语义】只改用户真正动过的字段；音色/复音数等未传字段
+                // 保持原值，不被 MidiPreviewSettings::default() 重置。
+                let patch = hifishifter_kernel::midi_take::MidiPreviewPatch {
+                    enabled: Some(enabled),
+                    gain_db: gain_db.filter(|value| value.is_finite()),
+                    timbre: input["timbre"].as_str().and_then(|value| match value {
+                        "triangle" => {
+                            Some(hifishifter_kernel::midi_take::MidiPreviewTimbre::Triangle)
+                        }
+                        "saw" => Some(hifishifter_kernel::midi_take::MidiPreviewTimbre::Saw),
+                        "soft_sine" => {
+                            Some(hifishifter_kernel::midi_take::MidiPreviewTimbre::SoftSine)
+                        }
+                        _ => None,
+                    }),
+                    polyphony: input["polyphony"]
+                        .as_u64()
+                        .map(|value| value.clamp(1, 64) as u16),
+                    channels: input["channels"].as_u64().map(|value| value as u16),
+                };
+                tl.set_midi_preview_patch(&mutable_id, take_id.as_deref(), patch)
+                    .map_err(|error| error.to_string())?;
+                // EditState 里保存的是整份设置：读回刚写入的那一份，而不是用
+                // 默认值重新构造。
+                let preview = {
+                    let clip = tl.clips.iter().find(|clip| clip.id == mutable_id);
+                    clip.and_then(|clip| {
+                        clip.takes
+                            .iter()
+                            .find(|take| take_id.as_deref().is_none_or(|id| take.id == id))
+                            .and_then(|take| take.midi_take.as_ref().map(|data| data.preview))
+                    })
+                    .unwrap_or_default()
+                };
+                if let Some(document) = &document {
+                    document
+                        .edits
+                        .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                        .midi_previews
+                        .insert(take_key, preview);
+                }
+            }
+            drop(tl);
+            session.mark_dirty();
+            after_write(session, json!({"ok": true}))
+        }
         "get_track_summary" => {
-            let timeline = session.timeline.lock_or_recover();
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             Ok(
                 json!({"ok":true,"track_id":input["trackId"].as_str().map(str::to_owned).or_else(||timeline.selected_track_id.clone()),
                 "waveform_preview":[],"pitch_range":{"min":-24,"max":24}}),
@@ -2594,6 +3302,14 @@ pub(super) fn dispatch(
                     a.checkpoint,
                 ),
             )
+        }
+        // VocalShifter 文件型剪贴板：参数线路径。
+        //
+        // 【为什么不在慢车道】解析上限 64 MiB、真实文件几百 KB，映射是纯内存计算；
+        // 而写权威必须在 actor 上（它要读时间线、压撤销点、发布派生视图）。把它
+        // 拆成"慢车道算计划 + actor 写"只会让一次几毫秒的操作多两条线程边界。
+        "paste_vocalshifter_clipboard" => {
+            super::vocalshifter_paste::paste_vocalshifter_clipboard(session, &input)
         }
         "restore_param_frames" => {
             let a: Frames = args(input)?;
@@ -2694,7 +3410,9 @@ pub(super) fn dispatch(
             }) {
                 return Err("track volume out of range".into());
             }
-            let mut timeline = session.timeline.lock_or_recover();
+            let mut timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let mut candidate = timeline.clone();
             let track = candidate.tracks.iter_mut().find(|t| t.id == id).unwrap();
             if let Some(volume) = patch.volume {
@@ -2720,20 +3438,37 @@ pub(super) fn dispatch(
             after_write(session, json!({"ok":true}))?;
             payload(session, false)
         }
-        "undo_timeline"
-        | "redo_timeline"
-        | "undo_parameter_edit"
-        | "redo_parameter_edit"
-        | "set_history_position" => {
-            let mut timeline = session.timeline.lock_or_recover();
+        // 【只有一条历史命令】此前这里有五个名字，而"只恢复参数、不动时间线"是其中
+        // 两条的全部差别。那个差别现在由**谁拥有这一步**决定（见 `client.rs` 的分流），
+        // 不再由命令名决定 —— 留着按名字分叉的命令，等于把"这一下该撤什么"重新交给
+        // 调用方去猜，而那正是"按钮撤不动参数线"的来源。
+        "history_step" | "history_seek" => {
+            let mut timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let mut recorded = session.history.lock_or_recover();
+            // 【离开的这一步是不是参数手势】判据取**当前位置**，不是目标位置：参数手势
+            // 把"写入前"的权威挂在 `previous`、把"写入后"的挂在 `next`，而当前位置
+            // 正是 `next`。用目标位置判会把每一笔参数撤销都判成"非参数步"。
+            let from = recorded.position;
             let (target, intent) = match command {
-                "undo_timeline" | "undo_parameter_edit" => {
-                    (recorded.position.saturating_sub(1), HistoryJumpIntent::Undo)
-                }
-                "redo_timeline" | "redo_parameter_edit" => {
-                    (recorded.position.saturating_add(1), HistoryJumpIntent::Redo)
-                }
+                // 【一条命令，两个方向】`delta` 是这条命令唯一的意图来源。此前
+                // `undo_timeline` / `redo_timeline` / `set_history_position` 三条命令
+                // 各自编码一种意图，而"这一下该撤什么"被交给**调用方**去猜 —— 于是
+                // 同一个按钮位置，键盘与鼠标发的是两条不同的命令。
+                "history_step" => match input["delta"].as_i64() {
+                    Some(delta) if delta < 0 => (
+                        recorded
+                            .position
+                            .saturating_sub(delta.unsigned_abs() as usize),
+                        HistoryJumpIntent::Undo,
+                    ),
+                    Some(delta) if delta > 0 => (
+                        recorded.position.saturating_add(delta as usize),
+                        HistoryJumpIntent::Redo,
+                    ),
+                    _ => return Err("history step delta must be non-zero".into()),
+                },
                 _ => (
                     input["position"]
                         .as_u64()
@@ -2747,8 +3482,27 @@ pub(super) fn dispatch(
                 let layout_only = hifishifter_kernel::param_blocks::timeline_equal_except_blocks(
                     &timeline, &next,
                 );
-                if matches!(command, "undo_parameter_edit" | "redo_parameter_edit") {
-                    // 参数快照只恢复控制数据，绝不把旧clip位置/源窗口写回或覆盖当前宿主几何。
+                // 【参数步只恢复控制数据】判据是"目标位置是不是一次参数手势"（与撤销
+                // 按钮的分流同一个事实），而不是"调用方发的是哪条命令" —— 后者已经不存在。
+                // 参数快照只恢复控制数据，绝不把旧 clip 位置/源窗口写回或覆盖当前宿主几何：
+                // 一次参数手势期间宿主可能同时移动过 item，把旧几何写回等于把用户刚做的
+                // 移动吃掉。
+                // 【"这一下到底撤了什么"必须能被日志回答】此前没有任何一行能回答它：
+                // 按钮走宿主、键盘走本地栈，而两条路都不说自己是哪一条。这里记下
+                // 解析出来的目标与它落在谁手里 —— 插件侧的步骤不需要任何宿主调用。
+                let plugin_owned = session.history_position_is_param(from);
+                log::info!(
+                    "[undo] step delta={} target={} from={from} to={} label={}",
+                    target as i64 - from as i64,
+                    if plugin_owned { "plugin" } else { "document" },
+                    recorded.position,
+                    recorded
+                        .records
+                        .get(target)
+                        .and_then(|record| record.label.as_deref())
+                        .unwrap_or("-"),
+                );
+                if plugin_owned {
                     timeline.params_by_root_track = next.params_by_root_track;
                     for track in &mut timeline.tracks {
                         if let Some(old) = next.tracks.iter().find(|old| old.id == track.id) {
@@ -2778,7 +3532,7 @@ pub(super) fn dispatch(
                 } else {
                     session.mark_metadata_dirty();
                 }
-                session.emit("history_state", history_state(session));
+                session.emit_history_state();
                 session.notify_timeline();
                 let mut payload = payload(session, false)?;
                 if let Some(selection) = selection {
@@ -2796,14 +3550,51 @@ pub(super) fn dispatch(
         }
         "get_waveform_mipmap_binary" => {
             let path = input["sourcePath"].as_str().ok_or("sourcePath missing")?;
-            let level = input["level"].as_u64().unwrap_or(2).min(2) as usize;
+            let requested = input["level"].as_u64().unwrap_or(MAX_MIPMAP_LEVEL as u64) as usize;
             // 空串 = 尚未就绪（见 `peaks`）：前端对它有 3 s 冷却 + 有界重试，
             // 绝不会把它记成永久失败。
             let Some(data) = peaks(session, path)? else {
                 return Ok(Value::String(String::new()));
             };
+            // 【降级在**后端**完成，不交给前端】出站预算（8 MiB）到不了前端：超限的响应
+            // 会被整条替换成一句笼统的 `native response budget exceeded`，而前端除了
+            // 「这个级别失败了」读不出第二种信息 —— 于是它把这个级别记成永久失败，用户
+            // 在那个缩放级别下**再也看不到波形**。
+            //
+            // 332 s 的立体声素材在 L0（除数 16）是 14.7 MB 二进制、base64 之后 19.6 MB，
+            // 必然超限。此前这里的做法是回一个专用错误码让前端降级 —— 那条路会**穿过**
+            // 前端的失败通道：`[cmd] … failed (actor)` 一条 WARN、`Invoke failed` 一条
+            // ERROR，而用户看到的结果其实是"波形以更粗的分辨率出现"。把降级放在这里，
+            // 正常路径就一次错误都没有。
+            //
+            // 【载荷自描述，所以前端不会误解】每份二进制自带 `level` 与 `division_factor`
+            // 头（见 `to_binary_level`），消费方一律按头里的除数换算时间轴 —— 于是"请求
+            // L0 却拿到 L1"只是更粗，不是错位。
+            let (level, bytes) =
+                mipmap_level_within_budget(requested, |level| data.to_binary_level(level));
+            if bytes.len() > MAX_MIPMAP_PAYLOAD {
+                // 【连最粗一级都放不下】这时候没有"建议级别"可给了：降级已经做完，
+                // 再降只会得到同一份数据。前端据此把这一档记成终态失败（波形在这个
+                // 缩放级别下不可用），而不是无休止地重试同一个级别。
+                return Err(format!(
+                    "{} level={level} bytes={} limit={MAX_MIPMAP_PAYLOAD} suggested_level={level}",
+                    crate::editor::errors::MIPMAP_TOO_LARGE,
+                    bytes.len()
+                ));
+            }
+            if level != requested {
+                // 【降级必须留痕，但只留一次】否则"这条素材在 L0 永远拿不到波形"这件事
+                // 会以"怎么模糊了"的形式出现，而没有任何一行说明是我们主动降的。
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Debug,
+                    "waveform.mipmap-degraded",
+                    format_args!(
+                        "[waveform] level {requested} exceeds the payload budget; serving level {level} instead"
+                    ),
+                );
+            }
             Ok(Value::String(
-                base64::engine::general_purpose::STANDARD.encode(data.to_binary_level(level)),
+                base64::engine::general_purpose::STANDARD.encode(bytes),
             ))
         }
         "preload_waveform_mipmap" => {
@@ -2828,10 +3619,38 @@ pub(super) fn dispatch(
             // 它自己。`pending` 与 `error` 必须分开 —— 前者是瞬时（宿主尚未授权这条刚导入
             // 的源、峰值还没算完），前端对它有冷却与有界重试；后者是终态，不该重试。
             let mut results = Vec::with_capacity(paths.len());
+            // 【按**字节**预算切批，而不是按源数】64 条源 × 3 级同样会把出站预算打穿，
+            // 而超限的响应会被整条替换成一句笼统的错误 —— 同批**所有**源一起退化成
+            // 「加载中」。这里给整批一个共享的原始字节额度；超出的条目如实回答
+            // `pending: true`（+ 建议的重试间隔），前端下一拍继续。
+            let mut batch_budget = MAX_MIPMAP_PAYLOAD;
             for path in paths {
                 let entry = match peaks(session, &path) {
                     Ok(Some(data)) => {
-                        let encoded: Vec<_> = (0..3)
+                        let wanted: Vec<usize> = (0..=MAX_MIPMAP_LEVEL)
+                            .filter(|level| {
+                                levels
+                                    .as_ref()
+                                    .is_none_or(|l| l.is_empty() || l.contains(level))
+                            })
+                            .collect();
+                        let needed: usize = wanted
+                            .iter()
+                            .map(|level| data.to_binary_level(*level).len())
+                            .sum();
+                        if needed > batch_budget {
+                            results.push(json!({
+                                "path": path,
+                                "ok": false,
+                                "pending": true,
+                                "retryAfterMs": 500,
+                                "data": null,
+                                "error": null,
+                            }));
+                            continue;
+                        }
+                        batch_budget -= needed;
+                        let encoded: Vec<_> = (0..=MAX_MIPMAP_LEVEL)
                             .map(|level| {
                                 if levels
                                     .as_ref()
@@ -2958,7 +3777,10 @@ pub(super) fn dispatch(
         // `Command unavailable`，于是前端对应的整块控件不可用。
         "get_clip_linked_params" => {
             // `extract_*` 取 `&mut self`（为借用便利），但它不改时间线：克隆一份调用。
-            let mut timeline = session.timeline.lock_or_recover().clone();
+            let mut timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clone();
             match timeline.extract_clip_linked_params(input["clipId"].as_str().unwrap_or_default())
             {
                 Some(linked) => Ok(json!({"ok": true, "linkedParams": linked})),
@@ -2969,7 +3791,9 @@ pub(super) fn dispatch(
             let clip_id = input["clipId"].as_str().unwrap_or_default().to_owned();
             let linked: hifishifter_kernel::state::LinkedParamCurvesPayload =
                 args(input.get("linkedParams").cloned().unwrap_or(Value::Null))?;
-            let mut timeline = session.timeline.lock_or_recover();
+            let mut timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             session.checkpoint_timeline(&timeline, HistoryOp::ApplyLinkedParams);
             let mut candidate = timeline.clone();
             candidate.apply_linked_params_to_clip(&clip_id, &linked);
@@ -2984,7 +3808,9 @@ pub(super) fn dispatch(
         "convert_clips_to_pitch_reference" | "update_pitch_reference" => {
             let clip_ids: Vec<String> = serde_json::from_value(input["clipIds"].clone())
                 .map_err(|_| "invalid clip id list".to_string())?;
-            let mut timeline = session.timeline.lock_or_recover();
+            let mut timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             session.checkpoint_timeline(&timeline, HistoryOp::PitchReference);
             let mut candidate = timeline.clone();
             if command == "convert_clips_to_pitch_reference" {
@@ -3109,7 +3935,11 @@ mod pitch_bridge_tests {
         owner.refresh_host_transport();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let clip = editor.timeline.lock_or_recover().clips[0].clone();
+        let clip = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clips[0]
+            .clone();
         let native = clip
             .id
             .strip_prefix(&editor.namespace)
@@ -3147,7 +3977,9 @@ mod pitch_bridge_tests {
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
         let (clip_id, root) = {
-            let mut timeline = editor.timeline.lock_or_recover();
+            let mut timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let clip_id = timeline.clips[0].id.clone();
             let track_id = timeline.clips[0].track_id.clone();
             // 窗口拉长到 8 帧（5 ms 一帧）：旧实现的 `restore_authority_frames` 会正好
@@ -3224,7 +4056,9 @@ mod pitch_bridge_tests {
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
         let (clip_id, root) = {
-            let mut timeline = editor.timeline.lock_or_recover();
+            let mut timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let clip_id = timeline.clips[0].id.clone();
             let track_id = timeline.clips[0].track_id.clone();
             let root = timeline.resolve_root_track_id(&track_id).unwrap();
@@ -3235,17 +4069,28 @@ mod pitch_bridge_tests {
         // 派生参数缓存按基线重装一遍 —— 注入的值会被它抹掉。不预热，这条用例就会随
         // 线程时序红绿不定（注入 → 重建 → 命令读到全 0）。
         pitch_bridge_target(&editor, &clip_id).expect("夹具的宿主身份必须可解析");
-        {
-            let mut timeline = editor.timeline.lock_or_recover();
-            timeline.ensure_params_for_root(&root);
-            let params = timeline.params_by_root_track.get_mut(&root).unwrap();
-            params.frame_period_ms = 5.0;
-            params.pitch_orig = vec![60.0; 8];
-            params.pitch_edit = vec![60.0; 8];
+        // 【为什么要重试】夹具没有分析基线，而会话 actor 每 100 ms 会按文档视图
+        // **整条重装**参数 entry：注入原线与命令执行之间被它打断时，这一轮会
+        // 算成"没有原线"而跳过。真实环境里原线由分析发布、不会被这样抹掉；
+        // 重试只让用例判"导入链路通不通"，不去赌两个线程的时序。
+        let mut result = serde_json::Value::Null;
+        for _ in 0..3 {
+            {
+                let mut timeline = editor
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+                timeline.ensure_params_for_root(&root);
+                let params = timeline.params_by_root_track.get_mut(&root).unwrap();
+                params.frame_period_ms = 5.0;
+                params.pitch_orig = vec![60.0; 8];
+                params.pitch_edit = vec![60.0; 8];
+            }
+            result =
+                import_host_take_pitch(&editor, &json!({ "clipIds": [clip_id.clone()] })).unwrap();
+            if result["framesWritten"].as_u64().unwrap_or(0) > 0 {
+                break;
+            }
         }
-
-        let result =
-            import_host_take_pitch(&editor, &json!({ "clipIds": [clip_id.clone()] })).unwrap();
         assert!(
             result["framesWritten"].as_u64().unwrap() > 0,
             "导入必须真的写帧：{result}"
@@ -3295,7 +4140,9 @@ mod pitch_bridge_tests {
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
         let (clip_id, root) = {
-            let mut timeline = editor.timeline.lock_or_recover();
+            let mut timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let clip_id = timeline.clips[0].id.clone();
             let track_id = timeline.clips[0].track_id.clone();
             let root = timeline.resolve_root_track_id(&track_id).unwrap();
@@ -3306,7 +4153,9 @@ mod pitch_bridge_tests {
         // 片段几何与派生参数一起冲掉）。
         pitch_bridge_target(&editor, &clip_id).expect("夹具的宿主身份必须可解析");
         {
-            let mut timeline = editor.timeline.lock_or_recover();
+            let mut timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             // 【几何必须在预热之后写】否则被上面那次重建还原成宿主的 D_LENGTH
             // （4 样本 ⇒ 1 帧），这条用例就退化成"只导一帧"。
             if let Some(clip) = timeline.clips.iter_mut().find(|clip| clip.id == clip_id) {
@@ -3321,8 +4170,27 @@ mod pitch_bridge_tests {
             params.pitch_edit = params.pitch_orig.clone();
         }
 
-        let result =
-            import_host_take_pitch(&editor, &json!({ "clipIds": [clip_id.clone()] })).unwrap();
+        // 【为什么要重试】与会话 actor 抢同一个参数 entry（见上一条用例的说明）：
+        // 注入原线与命令执行之间被 actor 的整条重装打断时，这一轮会算成"没有原线"
+        // 而把 8 帧全跳过。真实环境里原线由分析发布、不会被这样抹掉。
+        let mut result = serde_json::Value::Null;
+        for _ in 0..3 {
+            {
+                let mut timeline = editor
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+                timeline.ensure_params_for_root(&root);
+                let params = timeline.params_by_root_track.get_mut(&root).unwrap();
+                params.frame_period_ms = 5.0;
+                params.pitch_orig = vec![60.0, 60.0, 0.0, 0.0, 0.0, 60.0, 60.0, 60.0];
+                params.pitch_edit = params.pitch_orig.clone();
+            }
+            result =
+                import_host_take_pitch(&editor, &json!({ "clipIds": [clip_id.clone()] })).unwrap();
+            if result["framesWritten"].as_u64().unwrap_or(0) > 0 {
+                break;
+            }
+        }
         assert_eq!(
             result["framesSkipped"].as_u64(),
             Some(3),
@@ -3358,7 +4226,9 @@ mod pitch_bridge_tests {
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
         let clip_id = {
-            let mut timeline = editor.timeline.lock_or_recover();
+            let mut timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let clip_id = timeline.clips[0].id.clone();
             let track_id = timeline.clips[0].track_id.clone();
             let root = timeline.resolve_root_track_id(&track_id).unwrap();
@@ -3423,7 +4293,9 @@ mod pitch_bridge_tests {
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
         let clip_id = {
-            let mut timeline = editor.timeline.lock_or_recover();
+            let mut timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let clip_id = timeline.clips[0].id.clone();
             // 第二条片段：时间线上存在，但没有任何宿主 take 绑定它。
             let mut ghost = timeline.clips[0].clone();
@@ -3471,7 +4343,9 @@ mod pitch_bridge_tests {
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
         let clip_id = {
-            let mut timeline = editor.timeline.lock_or_recover();
+            let mut timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let clip_id = timeline.clips[0].id.clone();
             let track_id = timeline.clips[0].track_id.clone();
             let root = timeline.resolve_root_track_id(&track_id).unwrap();
@@ -3529,7 +4403,9 @@ mod pitch_bridge_tests {
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
         let clip_id = {
-            let mut timeline = editor.timeline.lock_or_recover();
+            let mut timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let clip_id = timeline.clips[0].id.clone();
             let track_id = timeline.clips[0].track_id.clone();
             let root = timeline.resolve_root_track_id(&track_id).unwrap();
@@ -3563,73 +4439,212 @@ mod pitch_bridge_tests {
 mod clip_pitch_tests {
     use super::*;
 
-    /// 参考线命令必须按 clip 的**时间窗**切出原线，并且没分析到就不返回 payload。
+    /// 参考线命令的曲线来自**这条 clip 自己的内容缓存**，并且没分析到就不返回 payload。
     ///
-    /// 【为什么钉死这两条】插件里这条命令此前根本不存在（`Command unavailable`），
-    /// 前端每次挂载都刷一条 ERROR 且参考线永远空白。补上之后最危险的错误形态是
-    /// "把全 0 当曲线发回去" —— 那会让前端把"还没算"缓存成"就是没有"，
-    /// 而参考线不会取第二次（见 `useClipPitchHydration` 的 requested 集合）。
+    /// 【为什么不再切根轨道合成线】根轨道的 `pitch_orig` 是单值合成：两条 clip 重合
+    /// 时同一帧只有一个值赢，音高参考块还会整段盖掉原声。参数编辑器要的恰恰是"每条
+    /// clip 自己的那条线" —— 重合与覆盖时它才是唯一信息。App 一直用的是 per-clip
+    /// 内容缓存，插件此前切合成线，于是同一份工程在两端画出的参考线不一样。
+    ///
+    /// 【为什么钉死"没数据就不发"】把全 0 当曲线发回去会让前端把"还没算"缓存成
+    /// "就是没有"，而参考线不会取第二次（见 `useClipPitchHydration` 的 requested 集合）。
     #[test]
-    fn the_pitch_reference_curve_is_sliced_from_the_root_line() {
+    fn the_pitch_reference_curve_comes_from_the_clip_content_cache() {
+        use hifishifter_kernel::pitch_clip::{
+            clip_pitch_cache_key, store_clip_pitch_cache, CachedClipPitch,
+        };
         let (_model, owner, _id) = crate::editor::session::tests::fixture();
         let editor = owner.editor_session().unwrap();
         editor.ensure_loaded(false).unwrap();
-        let (clip_id, root, start_sec, length_sec, period) = {
-            let mut timeline = editor.timeline.lock_or_recover();
+        let (clip_id, clip, period) = {
+            let mut timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let clip_id = timeline.clips[0].id.clone();
-            // 夹具的 clip 只有 4 个采样点；这里给它一个可分辨的时间窗（50 ms 起、100 ms 长）。
-            let track_id = {
-                let clip = timeline
-                    .clips
-                    .iter_mut()
-                    .find(|clip| clip.id == clip_id)
-                    .unwrap();
-                clip.start_sec = 0.05;
-                clip.length_sec = 0.1;
-                clip.track_id.clone()
-            };
-            let root = timeline.resolve_root_track_id(&track_id).unwrap();
-            timeline.ensure_params_for_root(&root);
-            let params = timeline.params_by_root_track.get_mut(&root).unwrap();
-            params.frame_period_ms = 5.0;
-            // 时间线是 5 ms 一帧：在 clip 窗口上填一段 57/59 交替的音高。
-            let period = params.frame_period_ms;
-            let start_frame = 10usize; // 0.05 s ÷ 5 ms
-            let count = 20usize; // 0.1 s ÷ 5 ms
-            params.pitch_orig = vec![0.0; start_frame + count + 4];
-            for index in 0..count {
-                params.pitch_orig[start_frame + index] = if index % 2 == 0 { 57.0 } else { 59.0 };
-            }
-            (clip_id, root, 0.05_f64, 0.1_f64, period)
+            let clip = timeline
+                .clips
+                .iter_mut()
+                .find(|clip| clip.id == clip_id)
+                .unwrap();
+            // 夹具的 clip 只有 4 个采样点；给它一个可分辨的时间窗（50 ms 起、100 ms 长）。
+            clip.start_sec = 0.05;
+            clip.length_sec = 0.1;
+            clip.source_start_sec = 0.0;
+            clip.source_end_sec = 0.1;
+            clip.playback_rate = 1.0;
+            // 【内容身份必须独一无二】音高缓存是**进程级**的，而这个夹具的源 id
+            // （`ara://source`）被几十条测试共用。用默认身份种一条缓存，会把
+            // "这份内容已经分析好了"泄漏给所有同源测试 —— 那种失败会随调度顺序
+            // 出现或消失，是最难查的一类。这里给它一个只属于本用例的令牌。
+            clip.set_content_identity(
+                hifishifter_kernel::state::ClipContentIdentity::from_published_token(
+                    "test://clip-pitch-command",
+                ),
+            );
+            let snapshot = clip.clone();
+            (clip_id, snapshot, timeline.frame_period_ms().max(0.1))
         };
+
+        // ① 没有缓存 ⇒ 一条 payload 都不回（绝不发全 0 曲线）。
+        let empty = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
+        assert_eq!(
+            empty["payloads"].as_array().unwrap().len(),
+            0,
+            "分析未完成时不得回一条全 0 曲线：{empty}"
+        );
+
+        // ② 种一份"分析已完成"的缓存（唯一写入点），命令必须按 clip 窗口切出它。
+        let key = clip_pitch_cache_key(&clip, period).expect("clip has a content identity");
+        let mut midi = Vec::with_capacity(200);
+        for index in 0..200 {
+            midi.push(if index % 2 == 0 { 57.0_f32 } else { 59.0_f32 });
+        }
+        store_clip_pitch_cache(CachedClipPitch {
+            key,
+            midi,
+            level: vec![1.0; 200],
+        });
 
         let payload = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
         let payloads = payload["payloads"].as_array().unwrap();
         assert_eq!(
             payloads.len(),
             1,
-            "有原线的 clip 必须回一条 payload：{payload}"
+            "有内容缓存的 clip 必须回一条 payload：{payload}"
         );
         assert_eq!(payloads[0]["clip_id"], json!(clip_id));
-        assert!((payloads[0]["curve_start_sec"].as_f64().unwrap() - start_sec).abs() < 1e-9);
+        assert!((payloads[0]["curve_start_sec"].as_f64().unwrap() - 0.05).abs() < 1e-9);
         assert!((payloads[0]["frame_period_ms"].as_f64().unwrap() - period).abs() < 1e-9);
+        // 曲线描述的是 clip 现在消费的那一段源 —— 前端据此判断"移动算不算失效"。
+        let window = payloads[0]["source_window_sec"].as_array().unwrap();
+        assert!((window[0].as_f64().unwrap() - 0.0).abs() < 1e-9);
+        assert!((window[1].as_f64().unwrap() - 0.1).abs() < 1e-9);
         let curve = payloads[0]["midi_curve"].as_array().unwrap();
-        let expected = (((length_sec.max(0.0) * 1000.0) / period).ceil()).max(1.0) as usize;
+        let expected = (((0.1_f64 * 1000.0) / period).round()).max(1.0) as usize;
         assert_eq!(curve.len(), expected);
         assert_eq!(curve[0], json!(57.0));
         assert_eq!(curve[1], json!(59.0));
+    }
+    /// 装一条"分析已完成、几何可分辨"的参考线 clip。
+    ///
+    /// 【为什么每轮都重新种缓存】音高缓存按 `(内容身份, 消费窗口)` 取键：几何一变，
+    /// 旧缓存就再也命中不了。要考"几何变了会领新序号"，就得让新几何也有缓存 ——
+    /// 否则命令会因为"曲线算不出来"直接不回 payload，测到的就不是序号语义。
+    fn seed_pitch_reference_clip(
+        editor: &EditorSession,
+        token: &str,
+        start_sec: f64,
+        length_sec: f64,
+    ) -> (String, f64) {
+        use hifishifter_kernel::pitch_clip::{
+            clip_pitch_cache_key, store_clip_pitch_cache, CachedClipPitch,
+        };
+        let (clip_id, clip, period) = {
+            let mut timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            let clip_id = timeline.clips[0].id.clone();
+            let clip = timeline
+                .clips
+                .iter_mut()
+                .find(|clip| clip.id == clip_id)
+                .unwrap();
+            clip.start_sec = start_sec;
+            clip.length_sec = length_sec;
+            clip.source_start_sec = 0.0;
+            clip.source_end_sec = length_sec;
+            clip.playback_rate = 1.0;
+            // 见上一条用例：缓存是进程级的，令牌必须只属于本用例。
+            clip.set_content_identity(
+                hifishifter_kernel::state::ClipContentIdentity::from_published_token(token),
+            );
+            let snapshot = clip.clone();
+            (clip_id, snapshot, timeline.frame_period_ms().max(0.1))
+        };
+        let key = clip_pitch_cache_key(&clip, period).expect("clip has a content identity");
+        let frames = (((length_sec * 1000.0) / period).round().max(2.0) as usize) * 4;
+        let midi = (0..frames)
+            .map(|index| if index % 2 == 0 { 57.0_f32 } else { 59.0_f32 })
+            .collect();
+        store_clip_pitch_cache(CachedClipPitch {
+            key,
+            midi,
+            level: vec![1.0; frames],
+        });
+        (clip_id, period)
+    }
 
-        // 分析未完成（原线为空）⇒ 不返回 payload，而不是一条全 0 曲线。
-        {
-            let mut timeline = editor.timeline.lock_or_recover();
+    /// 补取与推送**共用同一个序号空间**（I6）。
+    ///
+    /// 【为什么这条不能只靠"窗口校验"】窗口只回答"这份描述的是不是当前几何"，
+    /// 回答不了"这份比手上的旧"。两条通道各发一份**同一个窗口**、内容却更旧的曲线时，
+    /// 窗口比对会同时接受两者。序号是唯一能排序的读数，而它只有在两条通道**都带**
+    /// 序号时才成立 —— 补取此前不带，于是版本守卫对它完全失效。
+    #[test]
+    fn a_pull_returns_the_same_emit_seq_as_the_last_push() {
+        let (_model, owner, _id) = crate::editor::session::tests::fixture();
+        let editor = owner.editor_session().unwrap();
+        editor.ensure_loaded(false).unwrap();
+        let (clip_id, _period) =
+            seed_pitch_reference_clip(&editor, "test://clip-pitch-emit-stable", 0.05, 0.1);
+
+        let first = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
+        let second = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
+        let a = &first["payloads"][0];
+        let b = &second["payloads"][0];
+        assert_eq!(
+            a["emit_seq"], b["emit_seq"],
+            "同一份几何连取两次必须是同一代：{first} / {second}"
+        );
+        assert_eq!(a["geometry_key"], b["geometry_key"]);
+        assert!(
+            a["emit_seq"].as_u64().unwrap_or(0) >= 1,
+            "序号从 1 起（0 保留给「没有身份」）：{first}"
+        );
+        // 补取认领的那一代必须与推送侧看到的身份逐字段相同。
+        let clip = {
+            let timeline = editor
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             timeline
-                .params_by_root_track
-                .get_mut(&root)
+                .clips
+                .iter()
+                .find(|clip| clip.id == clip_id)
                 .unwrap()
-                .pitch_orig
-                .clear();
-        }
-        let empty = clip_pitch_data(&editor, &json!({"clipIds": [clip_id]})).unwrap();
-        assert_eq!(empty["payloads"].as_array().unwrap().len(), 0);
+                .clone()
+        };
+        let (key, seq) = editor.clip_pitch_emit_identity(&clip);
+        assert_eq!(a["geometry_key"].as_u64(), Some(key));
+        assert_eq!(a["emit_seq"].as_u64(), Some(seq));
+    }
+
+    /// 几何变了 ⇒ 补取必须领一个**更大**的序号，并且窗口跟着新几何走（I7）。
+    #[test]
+    fn a_pull_for_a_stale_geometry_allocates_a_new_seq() {
+        let (_model, owner, _id) = crate::editor::session::tests::fixture();
+        let editor = owner.editor_session().unwrap();
+        editor.ensure_loaded(false).unwrap();
+        let (clip_id, _period) =
+            seed_pitch_reference_clip(&editor, "test://clip-pitch-emit-stale", 0.05, 0.1);
+        let before = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
+        let before_seq = before["payloads"][0]["emit_seq"].as_u64().unwrap();
+
+        // 拉伸：长度 0.1 → 0.2（源窗口随之变成 [0, 0.2)）。
+        let (_, _period) =
+            seed_pitch_reference_clip(&editor, "test://clip-pitch-emit-stale", 0.05, 0.2);
+        let after = clip_pitch_data(&editor, &json!({"clipIds": [clip_id.clone()]})).unwrap();
+        let after_seq = after["payloads"][0]["emit_seq"].as_u64().unwrap();
+        assert!(
+            after_seq > before_seq,
+            "几何变了必须领新序号（before={before_seq} after={after_seq}）：{after}"
+        );
+        let window = after["payloads"][0]["source_window_sec"]
+            .as_array()
+            .unwrap();
+        assert!((window[0].as_f64().unwrap() - 0.0).abs() < 1e-9);
+        assert!(
+            (window[1].as_f64().unwrap() - 0.2).abs() < 1e-9,
+            "窗口必须跟到新几何：{after}"
+        );
     }
 }

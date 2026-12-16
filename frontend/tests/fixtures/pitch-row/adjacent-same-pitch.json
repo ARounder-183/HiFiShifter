@@ -1,0 +1,43 @@
+{
+    "name": "adjacent-same-pitch",
+    "notes": [
+        {
+            "start_sec": 0,
+            "end_sec": 1,
+            "note": 60,
+            "velocity": 100,
+            "channel": 0,
+            "muted": false,
+            "release_velocity": 0
+        },
+        {
+            "start_sec": 1,
+            "end_sec": 2,
+            "note": 60,
+            "velocity": 100,
+            "channel": 0,
+            "muted": false,
+            "release_velocity": 0
+        }
+    ],
+    "expression": [],
+    "pitch_bend_ranges": [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2],
+    "cases": [
+        {
+            "options": {
+                "channels": 65535,
+                "flatten": "highest",
+                "fill_gaps": false
+            },
+            "expected": [
+                {
+                    "start_sec": 0,
+                    "end_sec": 2,
+                    "note": 60,
+                    "velocity": 100,
+                    "channel": 0
+                }
+            ]
+        }
+    ]
+}

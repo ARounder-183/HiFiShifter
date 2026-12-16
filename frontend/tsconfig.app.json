@@ -1,6 +1,22 @@
 {
     "compilerOptions": {
         "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
+        /*
+         * 【为什么必须有 composite】`tsc -b` 的"是否要重建"只认两件事：复合项目的
+         * 构建信息，或**已声明的输出文件**。本工程是 noEmit，一个输出文件也不会
+         * 产生 —— 于是没有 composite 时，每次 `tsc -b` 都判"输出文件不存在 ⇒
+         * 过期"，把 2600 个文件全量重查一遍（实测 32 s），构建信息里只留下一份
+         * 空壳。加上它之后，判定改为"构建信息 vs 输入时间戳"，实测热跑 2.5 s。
+         *
+         * 【为什么只在本工程加】复合项目要求**文件集闭合**（TS6307）：被引用的
+         * 文件必须全部落在 include 里。tsconfig.node.json 的 include 是 tests/，
+         * 而测试会 import src/ 下的模块，闭合不了；它保持非复合，全量重查只有
+         * 2 s，不值得为它引入 src 的第二份类型检查。
+         *
+         * 【noEmit 与 composite 并不冲突】TypeScript 5.6 起允许 composite + noEmit
+         * （此前的"必须产出声明"约束已解除）。本仓 TS 5.9，实测通过。
+         */
+        "composite": true,
         "target": "ES2022",
         "useDefineForClassFields": true,
         "lib": ["ES2022", "DOM", "DOM.Iterable"],

@@ -206,6 +206,7 @@ mod tests {
             source_file_size: Some(123_456),
             source_file_fingerprint: Some(0xDEAD_BEEF),
             content_id: None,
+            content_identity: None,
             waveform_preview: None,
             pitch_range: None,
             gain: 1.0,
@@ -237,6 +238,7 @@ mod tests {
             group_id: None,
             midi_fill_gaps: false,
             midi_note_data: None,
+            midi_take: None,
         }
     }
 

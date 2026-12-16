@@ -21,7 +21,8 @@ import {
 import { TimelineDisplaySettingsDialog } from "../../TimelineDisplaySettingsDialog";
 import { wholeDevicePxLength } from "../../../../utils/devicePixelLine";
 import { AppIconButton } from "../../../../ui";
-import { ToolbarSlot } from "./toolbarParts";
+import { EDITOR_TOOLBAR_CLASS, EDITOR_TOOLBAR_GAP } from "../../shared/editorToolbar";
+import { ToolbarSlot } from "../../shared/ToolbarSlot";
 import { ParamButtons } from "./ParamButtons";
 import { DrawToolMenu } from "./DrawToolMenu";
 import { SelectToolMenu } from "./SelectToolMenu";
@@ -34,7 +35,7 @@ import { ChildPitchGroup } from "./ChildPitchGroup";
 import { SmoothingSlider } from "./SmoothingSlider";
 import { ParamStaticControls } from "./ParamStaticControls";
 import { ToolbarOverflowMenu } from "./ToolbarOverflowMenu";
-import { TIER_ALL_PILLS, TIER_STATIC_PARAMS } from "../toolbarOverflow";
+import { TIER_ALL_PILLS, TIER_STATIC_PARAMS } from "../../shared/toolbarOverflow";
 import type { PianoRollPanelModel } from "./usePianoRollPanelModel";
 
 /**
@@ -76,7 +77,6 @@ export type Props = {
         | "getStaticOptionLabel"
         | "handleOpenMidiDialog"
         | "handleStaticParamChange"
-        | "lineToolIcon"
         | "lineToolKb"
         | "openVibratoDialog"
         | "orderedProcessorParams"
@@ -91,8 +91,6 @@ export type Props = {
         | "pitchSnapMenuOpen"
         | "pitchSnapMenuRef"
         | "pitchSnapOpen"
-        | "pitchSnapScaleIcon"
-        | "pitchSnapSemitoneIcon"
         | "presetFlyoutMaxHeight"
         | "processorParamsRef"
         | "processorStaticParams"
@@ -108,7 +106,6 @@ export type Props = {
         | "setDrawToolMenuOpen"
         | "setHoveredReferenceRootTrackId"
         | "setPitchSnapMenuOpen"
-        | "paramBlockToolIcon"
         | "alwaysShowParamBlocks"
         | "selectToolButtonTitle"
         | "selectToolKb"
@@ -126,7 +123,6 @@ export type Props = {
         | "toolbarRowRef"
         | "toolbarTier"
         | "updateVisibleReferenceRootTrackIds"
-        | "vibratoToolIcon"
         | "vibratoToolKb"
         | "visibleReferenceRootTrackIds"
     >;
@@ -154,14 +150,14 @@ export function ParamToolbar({ m }: Props) {
         <Flex
             align="center"
             justify="between"
-            className="h-qt-bar-main bg-qt-base border-b border-qt-border px-2 shrink-0 overflow-hidden whitespace-nowrap"
+            className={EDITOR_TOOLBAR_CLASS}
             ref={toolbarRowRef}
             /* 当前隐藏层级（0 = 全部显示）：观测与调试出口，见 toolbarOverflow.ts。 */
             data-toolbar-tier={toolbarTier}
         >
             <Flex
                 align="center"
-                gap="2"
+                gap={EDITOR_TOOLBAR_GAP}
                 style={{ flex: "1 1 auto", minWidth: 0, overflow: "hidden" }}
             >
                 <AppIconButton
@@ -191,7 +187,11 @@ export function ParamToolbar({ m }: Props) {
                     实测 384px —— 面板比它窄时整组拒绝收缩、直接溢出，于是组内的滑块永远
                     停在 120px（用户报告"平滑度滑块无法缩小"）。置 0 后收缩按 base 分摊：
                     按钮（min-content = 24px）保持不动，滑块与标签先让位。 */}
-                <Flex gap="1" align="center" style={{ marginLeft: 8, minWidth: 0 }}>
+                <Flex
+                    gap={EDITOR_TOOLBAR_GAP}
+                    align="center"
+                    style={{ marginLeft: 8, minWidth: 0 }}
+                >
                     {/* 两个工具族各占一个 24px 槽位；菜单本体挂到 document.body，
                         这里的锚点外壳只负责提供"菜单该贴在哪"的矩形。 */}
                     <SelectToolMenu m={m} />
@@ -332,10 +332,10 @@ export function ParamToolbar({ m }: Props) {
                 onOpenChange={setTimeDisplaySettingsOpen}
             />
 
-            <Flex gap="2" align="center">
+            <Flex gap={EDITOR_TOOLBAR_GAP} align="center">
                 {/* 第 11 级：药丸整排搬进「⋯」。它们是唯一入口，所以是"搬走"不是"藏掉"。 */}
                 <ToolbarSlot hideAt={TIER_ALL_PILLS} tier={toolbarTier}>
-                    <Flex gap="1" align="center">
+                    <Flex gap={EDITOR_TOOLBAR_GAP} align="center">
                         <ReferenceTrackGroup m={m} />
                         <ChildPitchGroup m={m} />
                         {/* 由后端 processorParams 驱动的动态参数按钮（按算法排列后的顺序） */}

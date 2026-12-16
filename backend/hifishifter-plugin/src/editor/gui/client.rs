@@ -309,8 +309,16 @@ pub(crate) struct EditorClient {
     /// **完全不可见**：出站只有一个 `bool`（投没投出去），投了多大没人知道。用户报的
     /// Out of Memory 之所以只能靠猜，一半原因就在这里。
     outbound_bytes: u64,
+    /// 出站字节按 `OutboundKind` 分槽：reply / state / bulk。
+    ///
+    /// 【为什么要有】`outbound bytes=33 MB` 只说"大"，不说"哪一类大" —— 于是它只能
+    /// 被猜成"参数窗口重发"，不能证明。`Reply` 是 get_param_frames 那种整窗回包，
+    /// `State` 是合并后的提示事件，`Bulk` 是其余通知；三者数量级差两个数量级。
+    outbound_by_kind: [u64; 3],
     /// 上一次汇报时的累计值（用来"只在变化时打一行"）。
     outbound_reported: u64,
+    /// 上一次汇报时各类别的累计值（同上，按槽）。
+    outbound_reported_by_kind: [u64; 3],
     /// 上一次汇报的时刻（汇报窗口见 [`OUTBOUND_REPORT_EVERY`]）。
     outbound_at: std::time::Instant,
 }
@@ -542,6 +550,14 @@ struct HostReply {
     split: Option<crate::host::host_split::SplitReceipt>,
     media: Option<crate::host::clipboard::MediaReceipt>,
     action: Option<MediaAction>,
+    /// 这条命令**自己**的回包值；`None` = 用时间线载荷当值（绝大多数命令）。
+    ///
+    /// 【为什么需要】`edit_midi_take` 的"内容已在别处改过"是一个**用户可恢复**状态，
+    /// 它必须回 `{ok:false, error, snapshot}` 而不是 `Err` —— `Err` 会被前端压成一句
+    /// `BackendInvokeError: Backend invoke failed: plugin:edit_midi_take`，用户既看不到
+    /// 发生了什么、也不知道下一步该做什么。而这条命令的常规回包是时间线载荷（形状由
+    /// actor 决定），所以需要一个显式的覆盖值。
+    value: Option<serde_json::Value>,
 }
 
 /// 导入回执的**三态**（见 `ImportState` 的说明与计划 §4）。
@@ -575,6 +591,11 @@ impl EditorClient {
         let view_id = format!("view-{}-{token}", std::process::id());
         // 登记到心跳表：宿主侧周期工作要能找到这条链路（见 `host_heartbeat`）。
         link.register_heartbeat();
+        // 【视图事实】只有真的建了 `IPlugView` 的实例才做文档级心跳工作。这条写入
+        // 必须发生在链路登记之后：领导者选举在同一拍就可能读到它。
+        if let Ok(owner) = link.owner() {
+            owner.set_view_attached(true);
+        }
         let (reply, replies) = mpsc::channel();
         let (event_sender, events) = mpsc::sync_channel(128);
         let sink = crate::editor::session::UiSink {
@@ -622,7 +643,9 @@ impl EditorClient {
             last_transport_position: f64::NAN,
             transport_pinned_since: None,
             outbound_bytes: 0,
+            outbound_by_kind: [0; 3],
             outbound_reported: 0,
+            outbound_reported_by_kind: [0; 3],
             outbound_at: std::time::Instant::now(),
         }))
     }
@@ -704,7 +727,9 @@ impl EditorClient {
         self.reported_not_ready = false;
         self.pending.clear();
         self.outbound_bytes = 0;
+        self.outbound_by_kind = [0; 3];
         self.outbound_reported = 0;
+        self.outbound_reported_by_kind = [0; 3];
         self.outbound_at = std::time::Instant::now();
         self.opened_at = std::time::Instant::now();
         // 端口由平台在重建时重新挂上；先摘掉，免得关闭过程中的迟到回调往旧端口写。
@@ -796,6 +821,8 @@ impl EditorClient {
         if port.post_message(text) {
             self.post_failures = 0;
             self.outbound_bytes = self.outbound_bytes.saturating_add(text.len() as u64);
+            self.outbound_by_kind[kind.slot()] =
+                self.outbound_by_kind[kind.slot()].saturating_add(text.len() as u64);
             // 【为什么大消息要单独一行】它是唯一能在"渲染进程被一条消息打死"这类
             // 事故里指出**是哪一条**的读数。
             if text.len() >= BIG_MESSAGE_BYTES {
@@ -875,6 +902,11 @@ impl EditorClient {
         for document in documents.into_iter().filter_map(|doc| doc.upgrade()) {
             document.host_undo.release_view(&view_id);
         }
+        // 【视图已销毁】领导者选举必须立刻看到这条事实，否则一条已经关掉的视图会
+        // 继续占着"有视图"的优先级，直到下一次 `host_heartbeat` 才发现它不能工作。
+        if let Ok(owner) = self.link.owner() {
+            owner.set_view_attached(false);
+        }
         self.port = None;
     }
 }
@@ -910,25 +942,35 @@ pub(crate) fn host_tick(link: &Arc<crate::editor::routing::EditorLink>) {
 pub(crate) fn host_heartbeat() {
     use crate::host::work_budget::{round_robin, WorkBudget};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
-    static OWNER_CURSOR: AtomicUsize = AtomicUsize::new(0);
+    static LEADER_CURSOR: AtomicUsize = AtomicUsize::new(0);
+    static FOLLOWER_CURSOR: AtomicUsize = AtomicUsize::new(0);
     static LINK_CURSOR: AtomicUsize = AtomicUsize::new(0);
     static LINKS_FIRST: AtomicBool = AtomicBool::new(false);
-    let _query_scope = crate::render::document::HostQueryScope::nonblocking();
     let mut budget = WorkBudget::new(std::time::Duration::from_millis(2), 32);
-    let owners = crate::editor::routing::live_owners();
+    // 【每文档一个领导者】53 个实例的 round-robin 会让每个实例约 510 ms 才被访问
+    // 一次，而"视图定时器恢复"的阈值是 500 ms ⇒ 每一次访问都判前台恢复 ⇒ 文档级
+    // 采样时刻被反复清空、清单被反复整轮枚举。分组之后，transport / 清单 / 模型收口
+    // 每条文档只有一条车道，实例数不再乘进节拍里。
+    let (leaders, followers) = crate::editor::routing::live_document_leaders();
     let links = crate::editor::routing::live_links();
-    // Alternate the first lane so a busy group of owners cannot starve view/undo maintenance.
+    // 交替两条关键车道，避免一条忙车道把另一条饿死（Undo 收口挂在链路车道上）。
     if LINKS_FIRST.fetch_xor(true, Ordering::Relaxed) {
         round_robin(&links, &LINK_CURSOR, &mut budget, host_tick);
-        round_robin(&owners, &OWNER_CURSOR, &mut budget, |owner| {
+        round_robin(&leaders, &LEADER_CURSOR, &mut budget, |owner| {
             owner.refresh_host_transport_tick()
         });
     } else {
-        round_robin(&owners, &OWNER_CURSOR, &mut budget, |owner| {
+        round_robin(&leaders, &LEADER_CURSOR, &mut budget, |owner| {
             owner.refresh_host_transport_tick()
         });
         round_robin(&links, &LINK_CURSOR, &mut budget, host_tick);
     }
+    // 【非领导者只做自己的旁通采样】它们不碰 transport、不碰清单、不碰几何 ——
+    // 那些是文档级事实，由领导者一次做完。这里剩下的唯一职责是"宿主把我旁通了吗"，
+    // 因为旁通是**实例级**的（REAPER 的每个 region 各有自己的 FX 状态）。
+    round_robin(&followers, &FOLLOWER_CURSOR, &mut budget, |owner| {
+        owner.refresh_playback_facts_tick()
+    });
 }
 
 /// 往页面的**非回执**事件流里塞一条（没有 id，不属于任何一次 `invoke`）。
@@ -1009,16 +1051,17 @@ fn push_transport(state: &Rc<RefCell<EditorClient>>) {
         if first {
             state.borrow_mut().transport_pinned_since =
                 Some(std::time::Instant::now() - frozen_for);
-        }
-        hifishifter_kernel::log_limiter::emit_limited_key(
-            log::Level::Warn,
-            "transport.frozen",
-            format_args!(
+            // 【为什么是 INFO，且每个卡住段只一行】宿主报 is_playing=true 而位置不动，
+            // 是**读数**而不是错误：播放引擎可能正在等自己的磁盘/渲染线程。真正的错误
+            // 由恢复行的 after_ms 与前端的外推状态共同说明。Info 不能套限流器
+            // （见 check-log-levels.py 的规则），因此用"进入卡住段"这一个状态边沿来
+            // 决定是否输出 —— 一段卡住只一行，恢复时再一行。
+            log::info!(
                 "[transport] pinned: the host reports playing but the position has not moved for {} ms ({}); the editor keeps extrapolating at 1x",
                 frozen_for.as_millis(),
                 view.to_json(clock.duration(), true)
-            ),
-        );
+            );
+        }
     } else if let Some(since) = state.borrow_mut().transport_pinned_since.take() {
         // 【为什么这里**不用**限流】这一行每次"卡住 → 恢复"只出现一次（起点被 `take`
         // 掉了）。限流键会把"恢复了又卡住"的第二次恢复吞掉 —— 而那正是最需要看的
@@ -1028,9 +1071,22 @@ fn push_transport(state: &Rc<RefCell<EditorClient>>) {
             since.elapsed().as_millis()
         );
     }
-    // 【载荷与 `get_playback_state` 同形】见 `TransportView::to_json`：缺 `ok` 的那一版
-    // 让前端 reducer 把**每一条**推送都丢掉了。
-    push_view_event(state, "transport", view.to_json(clock.duration(), true));
+    /*
+     * 【载荷与 `get_playback_state` 同形】见 `TransportView::to_json`：缺 `ok` 的那一版
+     * 让前端 reducer 把**每一条**推送都丢掉了。
+     *
+     * 【位置冻结 ⇒ 让前端停止外推】`is_playing=true` 但位置在 `TRANSPORT_FROZEN` 内
+     * 没有前进，说明宿主自己卡住了（或正在等它自己的渲染）。旧实现只在日志里报
+     * `transport pinned`，界面仍按 1x 外推 —— 用户看到"光标在走、声音不在"，然后
+     * 恢复时一次跳变。复用前端已有的 `waiting_for_render` 语义（保持播放态、冻结
+     * 光标、归零外推锚点）就是这件事的正确表达；`waiting_reason` 说明是谁在等。
+     */
+    let mut payload = view.to_json(clock.duration(), true);
+    if frozen_for >= TRANSPORT_FROZEN {
+        payload["waiting_for_render"] = serde_json::json!(true);
+        payload["waiting_reason"] = serde_json::json!("host_position_frozen");
+    }
+    push_view_event(state, "transport", payload);
 }
 
 /// 宽限期到了还没绑定 ⇒ 试一次「进程内唯一活实例」兜底。
@@ -1146,6 +1202,11 @@ fn report_outbound(state: &Rc<RefCell<EditorClient>>) {
     }
     let delta = state.outbound_bytes - state.outbound_reported;
     state.outbound_reported = state.outbound_bytes;
+    let mut kind_deltas = [0_u64; 3];
+    for slot in 0..3 {
+        kind_deltas[slot] = state.outbound_by_kind[slot] - state.outbound_reported_by_kind[slot];
+        state.outbound_reported_by_kind[slot] = state.outbound_by_kind[slot];
+    }
     state.outbound_at = std::time::Instant::now();
     let per_sec = delta as f64 / elapsed.as_secs_f64().max(0.001);
     drop(state);
@@ -1153,10 +1214,13 @@ fn report_outbound(state: &Rc<RefCell<EditorClient>>) {
         log::Level::Warn,
         "gui_outbound",
         format_args!(
-            "[gui] outbound bytes={} over {:.1}s ({:.0} B/s)",
+            "[gui] outbound bytes={} over {:.1}s ({:.0} B/s) reply={} state={} bulk={}",
             delta,
             elapsed.as_secs_f64(),
-            per_sec
+            per_sec,
+            kind_deltas[0],
+            kind_deltas[1],
+            kind_deltas[2]
         ),
     );
 }
@@ -1214,7 +1278,7 @@ pub(crate) fn pump(state: &Rc<RefCell<EditorClient>>) {
                 // 计划只读预检；native Undo开始后才创建/删除，失败也必须结束请求。
                 let paste=if duplicated {Some(crate::host::clipboard::plan_duplicate(&owner,&editor,&action.input,&allowed)?)} else if pasted {Some(crate::host::clipboard::plan_paste(&owner,&editor,&action.input,&allowed)?)} else {None};
                 let delete=if pasted {None} else {Some(crate::host::clipboard::plan_delete(&owner,&editor,&action.input,action.command=="remove_clip",&allowed)?)};
-                document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
+                document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
                 state.borrow_mut().undo_requests.insert(id,Arc::downgrade(&document));
                 let receipt=if let Some(plan)=paste {crate::host::clipboard::execute_paste(&owner,plan,&allowed)?}
                     else {crate::host::clipboard::execute_delete(&owner,delete.unwrap(),&allowed)?};
@@ -1421,6 +1485,14 @@ pub(crate) fn pump(state: &Rc<RefCell<EditorClient>>) {
                     reply["value"]["import_pending"],
                 );
             }
+            /*
+             * 【覆盖值必须是最后一步】上面所有后处理（几何回声叠加、导入判据、
+             * 历史深度）都作用于**时间线载荷**；这一条命令的值由它自己给出，
+             * 覆盖掉载荷才不会让前端拿到一份形状不对的回包。
+             */
+            if let Some(value) = host.value.as_ref() {
+                reply["value"] = value.clone();
+            }
         }
         let done_history=state.history_requests.remove(&id);let view_id=state.view_id.clone();
         let finished_undo=state.undo_requests.remove(&id).and_then(|document|document.upgrade());
@@ -1487,10 +1559,22 @@ pub(crate) fn pump(state: &Rc<RefCell<EditorClient>>) {
         }
     }
     for response in replies {
-        let oversized = response.to_string().len() > RESPONSE_BUDGET;
-        let response = if oversized {
-            serde_json::json!({"version":1,"viewId":response["viewId"],"id":response["id"],
-                "ok":false,"error":"native response budget exceeded"})
+        let bytes = response.to_string().len();
+        let response = if bytes > RESPONSE_BUDGET {
+            // 【为什么回执要带上 command 与 bytes】旧回执只有一句
+            // `native response budget exceeded`：现场定位变成「猜哪条命令」。
+            // 真有用户为了一条波形把整个日志翻一遍。三个字段把这一步变成读一行。
+            serde_json::json!({
+                "version": 1,
+                "viewId": response["viewId"],
+                "id": response["id"],
+                "command": response["command"],
+                "ok": false,
+                "error": "native response budget exceeded",
+                "code": "payload_too_large",
+                "bytes": bytes,
+                "limit": RESPONSE_BUDGET,
+            })
         } else {
             response
         };
@@ -1939,7 +2023,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
         // 是纳秒级，且永不跨 `post_message`。
         if let Ok(owner) = link.owner() {
             if let Some(editor) = owner.existing_editor_session() {
-                let clips = editor.ui_clips();
+                let clips = editor.ui_index().clips.clone();
                 let rows = clips
                     .iter()
                     .filter(|clip| clip.track_id == track)
@@ -1967,7 +2051,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
         if let Ok(owner) = link.owner() {
             // 【同 `close_track_gaps`：这里也不许取时间线锁】见那里的说明。
             if let Some(editor) = owner.existing_editor_session() {
-                let clips = editor.ui_clips();
+                let clips = editor.ui_index().clips.clone();
                 let active = clips
                     .iter()
                     .find(|clip| clip.id == clip_id)
@@ -2167,7 +2251,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 // 中间那条路径上 `?` 满地都是，漏一次收尾就让宿主 undo 块永久开着，
                 // 而 `HostUndo::pending` 恒真会把自动合成一起挂起。
                 let _undo = crate::host::undo::UndoRequestGuard::begin(
-                    &document.host_undo,&view_id,id,true,true,&host,&allowed)?;
+                    &document.host_undo,&view_id,id,true,true,false,&host,&allowed)?;
                 // 【顺序】守卫在 `_undo` **之后**进入：Drop 逆序，于是宿主调用先结束、
                 // undo 组后关闭 —— 宿主写入期间那个组必须仍然开着。
                 // 【守卫的作用域就是**宿主写入**的作用域】它必须覆盖 `create_audio_track` 与
@@ -2254,7 +2338,675 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 );
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:Some(imported),geometry:None,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:Some(imported),geometry:None,split:None,media:None,action:None})
+            })();
+            match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
+        },
+        // 提交一次 MIDI 编辑并写回宿主 take。
+        //
+        // 【为什么在视图层】写回必须走宿主线程与 host_undo block；actor 线程
+        // 只有时间线模型，拿不到 take 指针。与 replace_midi_host_take 同一条路。
+        // 【为什么先读宿主再 apply】宿主可能在编辑器打开期间被用户改过；以宿主
+        // 当前内容为 base，用 patch 的 expectedHash 做 CAS，冲突时拒绝而不是覆盖。
+        // 音高来源：读宿主 -> 按请求改来源/静音其余音符 -> 写回 -> 更新会话状态。
+        //
+        // 【为什么在 GUI 层】keepIndices 要把其余音符的 mute flags 写回宿主；actor
+        // 线程没有 take 指针。旧实现只在 actor 里改时间线，宿主下一次清单刷新就把
+        // 它覆盖掉 —— 用户看到“开关是开的，派生线却没有”。
+        Some("set_midi_pitch_source")=>{
+            let (link,sink,full)={let mut state=state.borrow_mut();(state.link.clone(),state.sink.clone(),state.pending_full(id,false))};
+            let outcome=(||->Result<HostReply,String>{
+                if full {return Err("native pitch source request budget exceeded".into());}
+                let owner=link.owner()?;
+                let document=owner.editor_document().ok();
+                let editor=owner.editor_session()?;
+                let lease=document.as_ref().map(|document|link.authorize(document)).transpose()?;
+                let allowed=||match (&document,&lease){
+                    (Some(document),Some(lease))=>link.authorize(document).is_ok_and(|current|current==*lease),
+                    _=>!owner.is_closed(),
+                };
+                let request: hifishifter_kernel::state::MidiPitchSourceRequest =
+                    serde_json::from_value(request["args"].clone())
+                        .map_err(|error|format!("invalid pitch source request: {error}"))?;
+                let clip_id=request.clip_id.clone();
+                let take_id=request.take_id.clone();
+                let update=request.clone().into_update();
+                if document.is_none(){let _=editor.refresh_host_midi_workspace(&owner);}
+                let target=if document.is_some(){
+                    let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(&clip_id);
+                    owner.host_edit_target(bare)?
+                }else{
+                    editor.host_midi_write_target(&clip_id)?
+                };
+                let host_snapshot=target.read_midi_take(&allowed)?.ok_or("host MIDI take is unavailable")?;
+                let mut base=host_snapshot.data.clone();
+                let (current_source,current_preview)={
+                    let index=editor.ui_index();
+                    let clip=index.clip(&clip_id).ok_or("clip_not_found")?;
+                    (clip.midi_pitch_source,clip.midi_preview)
+                };
+                base.pitch_source=current_source;
+                if let Some(preview)=current_preview{base.preview=preview;}
+                if let Some(expected)=update.expected_content_hash.as_deref().filter(|hash|!hash.is_empty()){
+                    if base.content_hash!=expected{
+                        return Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(serde_json::json!({"ok":false,"error":"midi_pitch_source_stale"})),jump:None,imported:None,geometry:None,split:None,media:None,action:None});
+                    }
+                }
+                let mut next=base.clone();
+                if let Some(enabled)=update.enabled{next.pitch_source.enabled=enabled;}
+                if let Some(options)=update.options{next.pitch_source.options=options;}
+                if let Some(keep)=update.keep_indices.as_deref(){
+                    if keep.iter().any(|index|*index>=next.notes.len()){
+                        return Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(serde_json::json!({"ok":false,"error":"midi_pitch_source_invalid_index"})),jump:None,imported:None,geometry:None,split:None,media:None,action:None});
+                    }
+                    let keep:std::collections::BTreeSet<usize>=keep.iter().copied().collect();
+                    for (index,note) in next.notes.iter_mut().enumerate(){note.muted = !keep.contains(&index);}
+                }
+                next.normalize();
+                next.refresh_hash();
+                let needs_write=update.keep_indices.is_some();
+                /*
+                 * 同上：兜底读取（`NotesOnly`）下这张表里有多少控制器我们并不知道，
+                 * 整表写回会把它们删掉。只有"保留这几枚音符"这条需要落盘的命令
+                 * 受影响 —— 纯会话内的开关不受它约束。
+                 */
+                if needs_write && host_snapshot.read_path.write_is_lossy() {
+                    return Err("midi_take_read_degraded".into());
+                }
+                let host=owner.project_history_host().ok_or("host project history missing")?;
+                if needs_write {
+                    if let Some(document)=&document {
+                        state.borrow_mut().undo_document=Some(Arc::downgrade(document));
+                        document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
+                    }
+                    let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
+                    let result=target.write_midi_take(&next,&allowed);
+                    if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
+                    drop(non_ara_undo);
+                    result?;
+                    if document.is_some(){owner.refresh_ui_inventory();if let Some(document)=&document{document.note_presentation_changed();}}
+                    else {let _=editor.refresh_host_midi_workspace(&owner);}
+                }
+                // 会话时间线也要更新：投影里的 pitch_source 不是宿主内容，下一次
+                // get_midi_take 必须看到它。走同一条 actor 命令，避免第二条状态写路径。
+                editor.enqueue(crate::editor::session::UiRequest {
+                    id,
+                    command:"set_midi_pitch_source".into(),
+                    args:serde_json::json!({
+                        "clipId":clip_id,
+                        "takeId":take_id,
+                        "update":{"enabled":update.enabled,"options":update.options},
+                        "keepIndices":update.keep_indices,
+                        "expectedContentHash":update.expected_content_hash,
+                        "hostApplied":true,
+                    }),
+                    sink,
+                    link:Some(link.clone()),
+                })?;
+                owner.refresh_host_transport();editor.notify_timeline();
+                Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(serde_json::json!({"ok":true})),jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+            })();
+            match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
+        },
+        Some("edit_midi_take")=>{
+            let (link,sink,full)={let mut state=state.borrow_mut();(state.link.clone(),state.sink.clone(),state.pending_full(id,false))};
+            let outcome=(||->Result<HostReply,String>{
+                if full {return Err("native MIDI edit request budget exceeded".into());}
+                let owner=link.owner()?;
+                let document=owner.editor_document().ok();
+                let editor=owner.editor_session()?;
+                let lease=document.as_ref().map(|document|link.authorize(document)).transpose()?;
+                let allowed=||match (&document,&lease){
+                    (Some(document),Some(lease))=>link.authorize(document).is_ok_and(|current|current==*lease),
+                    _=>!owner.is_closed(),
+                };
+                if owner.project_history_host().is_none_or(|host| !host.capabilities_for(host.placement()).midi_write) {
+                    return Err("host MIDI write is unavailable".into());
+                }
+                let clip_id=request["args"]["clipId"].as_str().ok_or("clipId missing")?;
+                let take_id=request["args"]["takeId"].as_str();
+                let patch: hifishifter_kernel::midi_edit::MidiEditPatch =
+                    serde_json::from_value(request["args"]["patch"].clone())
+                        .map_err(|error| format!("invalid_patch: {error}"))?;
+                let (base_role, resolved_take) = {
+                    let index = editor.ui_index();
+                    let clip = index.clip(clip_id).ok_or("clip_not_found")?;
+                    if let Some(wanted) = take_id {
+                        if clip.active_take_id.as_deref() != Some(wanted) {
+                            return Err("MIDI editing is limited to the active take of a host item".into());
+                        }
+                    }
+                    let take = take_id
+                        .map(str::to_owned)
+                        .or_else(|| clip.active_take_id.clone())
+                        .unwrap_or_default();
+                    (
+                        clip.midi_preview
+                            .map(|preview| (clip.midi_pitch_source, preview)),
+                        take,
+                    )
+                };
+                // 非 ARA 没有文档：target 来自 HostMidiWorkspace；ARA 仍走清单里的
+                // 唯一 host_edit_target。命令层不再自己 strip_prefix。
+                if document.is_none() {
+                    let _ = editor.refresh_host_midi_workspace(&owner);
+                }
+                let target=if document.is_some(){
+                    let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
+                    owner.host_edit_target(bare)?
+                } else {
+                    editor.host_midi_write_target(clip_id)?
+                };
+                let host_snapshot=target.read_midi_take(&allowed)?.ok_or("host MIDI take is unavailable")?;
+                let mut base=host_snapshot.data.clone();
+                if let Some((source,preview))=base_role {
+                    base.pitch_source=source;
+                    base.preview=preview;
+                }
+                /*
+                 * 【兜底读取不许写回】`NotesOnly` 意味着 CC / PB / SysEx / Meta
+                 * 一条都没读到。此时整表写回会把用户在这些 lane 上的内容删掉 ——
+                 * 宁可不编辑，也不能静默毁掉看不见的数据。
+                 */
+                if host_snapshot.read_path.write_is_lossy() {
+                    return Err("midi_take_read_degraded".into());
+                }
+                let failure_value = |error: String| {
+                    let mut fresh = base.clone();
+                    fresh.normalize();
+                    fresh.refresh_hash();
+                    let round_trip = host_snapshot.read_path.expression_round_trip();
+                    let snapshot = hifishifter_kernel::state::MidiTakeSnapshot {
+                        clip_id: clip_id.to_owned(),
+                        take_id: resolved_take.clone(),
+                        pitch_source: fresh.pitch_source,
+                        pitch_source_notes: fresh.pitch_source_notes().unwrap_or_default(),
+                        content_hash: fresh.content_hash.clone(),
+                        expression_round_trip: round_trip,
+                        data: fresh,
+                    };
+                    serde_json::json!({
+                        "ok": false,
+                        "error": error,
+                        "snapshot": snapshot,
+                    })
+                };
+                let mut next = match hifishifter_kernel::midi_edit::apply_patch(&base, &patch) {
+                    Ok(next) => next,
+                    Err(error) => {
+                        let value = failure_value(error);
+                        return Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(value),jump:None,imported:None,geometry:None,split:None,media:None,action:None});
+                    }
+                };
+                if let Some((source,preview))=base_role {
+                    next.pitch_source=source;
+                    next.preview=preview;
+                }
+                next.refresh_hash();
+                let host=owner.project_history_host().ok_or("host project history missing")?;
+                if let Some(document)=&document {
+                    state.borrow_mut().undo_document=Some(Arc::downgrade(document));
+                    document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
+                }
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
+                let result=target.write_midi_take(&next,&allowed);
+                if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
+                drop(non_ara_undo);
+                result?;
+                let readback=target.read_midi_take(&allowed)?.ok_or("host MIDI take is unavailable after write")?;
+                let mut data=readback.data.clone();
+                if let Some((source,preview))=base_role { data.pitch_source=source; data.preview=preview; }
+                data.normalize();
+                data.refresh_hash();
+                let content_hash=data.content_hash.clone();
+                let round_trip=readback.read_path.expression_round_trip();
+                if document.is_some(){
+                    owner.refresh_ui_inventory();
+                    if let Some(document)=&document {document.note_presentation_changed();}
+                } else {
+                    let _ = editor.refresh_host_midi_workspace(&owner);
+                }
+                owner.refresh_host_transport();editor.notify_timeline();
+                editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
+                let value=serde_json::json!({
+                    "ok": true,
+                    "data": data,
+                    "contentHash": content_hash,
+                    "expressionRoundTrip": round_trip,
+                });
+                Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(value),jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+            })();
+            match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
+        },
+        // 新建空白宿主 MIDI item（编辑器空状态 / 文件菜单）。
+        Some("create_midi_item")=>{
+            let (link,sink,full)={let mut state=state.borrow_mut();(state.link.clone(),state.sink.clone(),state.pending_full(id,false))};
+            let outcome=(||->Result<HostReply,String>{
+                if full {return Err("native MIDI create request budget exceeded".into());}
+                let owner=link.owner()?;
+                let document=owner.editor_document().ok();
+                let editor=owner.editor_session()?;
+                let lease=document.as_ref().map(|document|link.authorize(document)).transpose()?;
+                let allowed=||match (&document,&lease){
+                    (Some(document),Some(lease))=>link.authorize(document).is_ok_and(|current|current==*lease),
+                    _=>!owner.is_closed(),
+                };
+                let host=owner.project_history_host().ok_or("host project history missing")?;
+                if !host.capabilities_for(host.placement()).midi_create {return Err("host MIDI item creation is unavailable".into());}
+                if document.is_none(){let _=editor.refresh_host_midi_workspace(&owner);}
+                let requested_track=request["args"]["trackId"].as_str().map(str::to_owned).or_else(||{
+                    editor.ui_index().selected_track_id.clone()
+                });
+                let track_id=match requested_track{Some(id)=>editor.host_track_id(&id)?,None=>return Err("MIDI target track missing".into())};
+                let start_sec=request["args"]["startSec"].as_f64().unwrap_or(0.0);
+                let length_sec=request["args"]["lengthSec"].as_f64().unwrap_or(4.0).clamp(0.01,86_400.0);
+                let name=request["args"]["name"].as_str().unwrap_or("MIDI").to_owned();
+                let pitch_source=request["args"]["pitchSource"].as_bool().unwrap_or(false)
+                    .then(hifishifter_kernel::midi_take::PitchSourceOptions::default);
+                let init=request["args"].get("init").cloned().filter(|value|!value.is_null());
+                let (init_notes,init_expression)=match init{
+                    None=>(Vec::new(),Vec::new()),
+                    Some(init)=>{
+                        let notes=serde_json::from_value::<Vec<hifishifter_kernel::midi_import::MidiNoteEvent>>(
+                            init.get("notes").cloned().unwrap_or_else(||serde_json::json!([])),
+                        ).map_err(|error|format!("invalid midi init notes: {error}"))?;
+                        let expression=serde_json::from_value::<Vec<hifishifter_kernel::midi_take::MidiExpressionEvent>>(
+                            init.get("expression").cloned().unwrap_or_else(||serde_json::json!([])),
+                        ).map_err(|error|format!("invalid midi init expression: {error}"))?;
+                        (notes,expression)
+                    }
+                };
+                let mut data=hifishifter_kernel::midi_take::MidiTakeData::new_midi_take(init_notes,length_sec,name.clone());
+                data.expression=init_expression;
+                data.normalize();
+                data.pitch_source=pitch_source.map_or_else(Default::default,hifishifter_kernel::midi_take::PitchSourceState::enabled_with);
+                data.preview.enabled=pitch_source.is_none();
+                data.refresh_hash();
+                let target=if document.is_some(){
+                    editor.host_track(&track_id).map(|track|track.target).ok_or("MIDI target track not in host inventory")?
+                }else{
+                    editor.host_midi_track_target(&track_id).ok_or("MIDI target track not in host inventory")?
+                };
+                if let Some(document)=&document {
+                    state.borrow_mut().undo_document=Some(Arc::downgrade(document));
+                    document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
+                }
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
+                let result=target.create_midi_item(start_sec,length_sec,&data,&name,&allowed);
+                if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
+                drop(non_ara_undo);
+                let guid=result?;
+                if let Some(source)=pitch_source{
+                    editor.seed_midi_pitch_source(&guid,hifishifter_kernel::midi_take::PitchSourceState::enabled_with(source));
+                }
+                if document.is_some(){owner.refresh_ui_inventory();if let Some(document)=&document{document.note_presentation_changed();}}
+                else {let _=editor.refresh_host_midi_workspace(&owner);}
+                owner.refresh_host_transport();editor.notify_timeline();
+                editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
+                Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:Some(guid),geometry:None,split:None,media:None,action:None})
+            })();
+            match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
+        },
+        // 把音高来源烘焙成独立宿主 MIDI item。一个请求 = 一个 undo block。
+        Some("bake_midi_pitch_source")=>{
+            let (link,sink,full)={let mut state=state.borrow_mut();(state.link.clone(),state.sink.clone(),state.pending_full(id,false))};
+            let outcome=(||->Result<HostReply,String>{
+                if full {return Err("native pitch source bake request budget exceeded".into());}
+                let owner=link.owner()?;
+                let document=owner.editor_document().ok();
+                let editor=owner.editor_session()?;
+                let lease=document.as_ref().map(|document|link.authorize(document)).transpose()?;
+                let allowed=||match (&document,&lease){
+                    (Some(document),Some(lease))=>link.authorize(document).is_ok_and(|current|current==*lease),
+                    _=>!owner.is_closed(),
+                };
+                let host=owner.project_history_host().ok_or("host project history missing")?;
+                if !host.capabilities_for(host.placement()).midi_create {return Err("host MIDI item creation is unavailable".into());}
+                if document.is_none(){let _=editor.refresh_host_midi_workspace(&owner);}
+                let request:hifishifter_kernel::state::BakePitchSourceRequest=serde_json::from_value(request["args"].clone()).map_err(|error|format!("invalid bake request: {error}"))?;
+                let source_clip=request.source_clip_id.clone();
+                let source_target=if document.is_some(){
+                    let bare=source_clip.strip_prefix(&editor.namespace).unwrap_or(&source_clip);
+                    owner.host_edit_target(bare)?
+                }else{
+                    editor.host_midi_target(&source_clip).map(|target|target.target).ok_or("host MIDI target unavailable")?
+                };
+                let source_start=source_target.geometry.start_sec;
+                let source_len=source_target.geometry.duration_sec.max(0.1);
+                let snapshot=source_target.read_midi_take(&allowed)?.ok_or("host MIDI take is unavailable")?;
+                let source=snapshot.data.clone();
+                if !source.pitch_source.enabled{return Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(serde_json::json!({"ok":false,"error":"midi_pitch_source_missing"})),jump:None,imported:None,geometry:None,split:None,media:None,action:None});}
+                if !request.expected_content_hash.is_empty() && source.content_hash!=request.expected_content_hash{
+                    return Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(serde_json::json!({"ok":false,"error":"midi_pitch_source_stale"})),jump:None,imported:None,geometry:None,split:None,media:None,action:None});
+                }
+                let derived=source.flatten_with(source.pitch_source.options);
+                if derived.is_empty(){return Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(serde_json::json!({"ok":false,"error":"midi_pitch_source_empty"})),jump:None,imported:None,geometry:None,split:None,media:None,action:None});}
+                let name=request.name.clone().filter(|name|!name.trim().is_empty()).unwrap_or_else(||"Pitch Source".to_owned());
+                let mut baked=hifishifter_kernel::midi_take::MidiTakeData::new_midi_take(derived,source.length_sec.max(0.1),name.clone());
+                baked.pitch_source=hifishifter_kernel::midi_take::PitchSourceState::enabled_with(source.pitch_source.options);
+                baked.preview.enabled=false;
+                baked.refresh_hash();
+                let source_track_id=editor.ui_index().clip(&source_clip).map(|clip|clip.track_id.clone()).ok_or("clip_not_found")?;
+                let source_track_bare=source_track_id.strip_prefix(&editor.namespace).unwrap_or(&source_track_id).to_owned();
+                let track_target=if document.is_some(){
+                    editor.host_track(&source_track_bare).map(|track|track.target)
+                }else{editor.host_midi_track_target(&source_track_id)};
+                let track_target=track_target.ok_or("MIDI target track not in host inventory")?;
+                let order=if document.is_some(){
+                    editor.host_track(&source_track_bare).map(|track|track.order)
+                }else{None};
+                if let Some(document)=&document {
+                    state.borrow_mut().undo_document=Some(Arc::downgrade(document));
+                    document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
+                }
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
+                let result=(||->Result<String,String>{
+                    match request.target{
+                        hifishifter_kernel::state::BakeTarget::SameTrack=>track_target.create_midi_item(source_start,source_len,&baked,&name,&allowed),
+                        target=>{
+                            let anchor=match (target,order){
+                                (hifishifter_kernel::state::BakeTarget::NewTrackAbove,Some(order))=>Some(order.saturating_sub(1)),
+                                (hifishifter_kernel::state::BakeTarget::NewTrackBelow,Some(order))=>Some(order),
+                                _=>None,
+                            };
+                            let mut created=host.create_audio_track(&name,anchor,&allowed)?;
+                            let item=created.target.create_midi_item(source_start,source_len,&baked,&name,&allowed);
+                            match item{Ok(guid)=>{created.commit();Ok(guid)},Err(error)=>Err(error)}
+                        }
+                    }
+                })();
+                if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
+                drop(non_ara_undo);
+                let created=result?;
+                if document.is_some(){owner.refresh_ui_inventory();if let Some(document)=&document{document.note_presentation_changed();}}
+                else {let _=editor.refresh_host_midi_workspace(&owner);}
+                owner.refresh_host_transport();editor.notify_timeline();
+                editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
+                Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(serde_json::json!({"ok":true,"createdClipId":format!("ara-item-{created}")})),jump:None,imported:Some(created),geometry:None,split:None,media:None,action:None})
+            })();
+            match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
+        },
+        // 按原始 MIDI 文件的轨道拆分：源 item 删除，N 条宿主 MIDI item 在原轨/下方轨道重建。
+        Some("split_midi_clip_tracks")=>{
+            let (link,sink,full)={let mut state=state.borrow_mut();(state.link.clone(),state.sink.clone(),state.pending_full(id,false))};
+            let outcome=(||->Result<HostReply,String>{
+                if full {return Err("native MIDI split request budget exceeded".into());}
+                let owner=link.owner()?;
+                let document=owner.editor_document().ok();
+                let editor=owner.editor_session()?;
+                let lease=document.as_ref().map(|document|link.authorize(document)).transpose()?;
+                let allowed=||match (&document,&lease){
+                    (Some(document),Some(lease))=>link.authorize(document).is_ok_and(|current|current==*lease),
+                    _=>!owner.is_closed(),
+                };
+                let host=owner.project_history_host().ok_or("host project history missing")?;
+                if !host.capabilities_for(host.placement()).midi_create {return Err("host MIDI item creation is unavailable".into());}
+                if document.is_none(){let _=editor.refresh_host_midi_workspace(&owner);}
+                let clip_id=request["args"]["clipId"].as_str().ok_or("clipId missing")?;
+                let source_target=if document.is_some(){
+                    let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
+                    owner.host_edit_target(bare)?
+                }else{
+                    editor.host_midi_target(clip_id).map(|target|target.target).ok_or("host MIDI target unavailable")?
+                };
+                let snapshot=source_target.read_midi_take(&allowed)?.ok_or("host MIDI take is unavailable")?;
+                let source=snapshot.data.clone();
+                if source.source_path.trim().is_empty(){return Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(serde_json::json!({"ok":false,"error":"midi_split_source_missing"})),jump:None,imported:None,geometry:None,split:None,media:None,action:None});}
+                let fallback_bpm=editor.ui_index().bpm;
+                let parsed=hifishifter_kernel::midi_import::parse_midi_file(std::path::Path::new(&source.source_path),Some(fallback_bpm))?;
+                let indices:Vec<usize>=request["args"]["trackIndices"].as_array().map(|values|values.iter().filter_map(|value|value.as_u64().map(|value|value as usize)).collect()).unwrap_or_default();
+                let indices:Vec<usize>=if indices.is_empty(){(0..parsed.track_data.len()).collect()}else{indices.into_iter().filter(|index|*index<parsed.track_data.len()).collect()};
+                if indices.is_empty(){return Err("no_notes_in_track".into());}
+                let source_start=source_target.geometry.start_sec;
+                let source_track_id=editor.ui_index().clip(clip_id).map(|clip|clip.track_id.clone()).ok_or("clip_not_found")?;
+                let source_track_bare=source_track_id.strip_prefix(&editor.namespace).unwrap_or(&source_track_id).to_owned();
+                let source_track=if document.is_some(){
+                    editor.host_track(&source_track_bare).map(|track|track.target)
+                }else{editor.host_midi_track_target(&source_track_id)};
+                let source_track=source_track.ok_or("MIDI target track not in host inventory")?;
+                if let Some(document)=&document {
+                    state.borrow_mut().undo_document=Some(Arc::downgrade(document));
+                    document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
+                }
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
+                let result=(||->Result<Vec<String>,String>{
+                    let mut created=Vec::new();
+                    let current=source_track;
+                    for (position,index) in indices.iter().enumerate(){
+                        let mut data=parsed.track_data.get(*index).cloned().ok_or("MIDI track missing")?;
+                        if data.notes.is_empty(){continue;}
+                        data.pitch_source=source.pitch_source;
+                        data.preview.enabled = !source.pitch_source.enabled;
+                        let label=if data.name.trim().is_empty(){format!("{} {}",clip_id,"MIDI")}else{format!("{} - {}",clip_id,data.name)};
+                        if position>0{
+                            let mut track=host.create_audio_track(&label,None,&allowed)?;
+                            let guid=track.target.create_midi_item(source_start,data.effective_length_sec().max(0.1),&data,&label,&allowed)?;
+                            track.commit();
+                            created.push(guid);
+                        }else{
+                            created.push(current.create_midi_item(source_start,data.effective_length_sec().max(0.1),&data,&label,&allowed)?);
+                        }
+                    }
+                    if created.is_empty(){return Err("no_notes_in_track".into());}
+                    source_target.delete_item(&allowed)?;
+                    Ok(created)
+                })();
+                if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
+                drop(non_ara_undo);
+                let created=result?;
+                if document.is_some(){owner.refresh_ui_inventory();if let Some(document)=&document{document.note_presentation_changed();}}
+                else {let _=editor.refresh_host_midi_workspace(&owner);}
+                owner.refresh_host_transport();editor.notify_timeline();
+                editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
+                Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:Some(serde_json::json!({"ok":true,"created":created.len()})),jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+            })();
+            match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
+        },
+        // 在宿主自己的 MIDI 编辑器里打开这条 item（逃生口）。
+        //
+        // 【为什么不需要 undo / 刷新】这条命令不写工程数据：它只把用户送到宿主那个
+        // 能编 MPE / articulation / item 级量化的界面。宿主改完之后由常规清单轮询
+        // 把新音符带回来，因此这里既不 checkpoint 也不 enqueue get_timeline_state。
+        Some("open_host_midi_editor")=>{
+            // 这条命令不产生新的时间线快照，因此不需要 sink（其余 MIDI 命令会 enqueue）。
+            let (link,full)={let mut state=state.borrow_mut();(state.link.clone(),state.pending_full(id,false))};
+            let outcome=(||->Result<HostReply,String>{
+                if full {return Err("native MIDI open request budget exceeded".into());}
+                let owner=link.owner()?;let document=owner.editor_document()?;let lease=link.authorize(&document)?;
+                let editor=owner.editor_session()?;
+                let allowed=||link.authorize(&document).is_ok_and(|current|current==lease);
+                if owner.project_history_host().is_none_or(|host| !host.capabilities_for(host.placement()).midi_read) {
+                    return Err("host MIDI is unavailable".into());
+                }
+                let clip_id=request["args"]["clipId"].as_str().ok_or("clipId missing")?;
+                let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
+                let target=owner.host_edit_target(bare)?;
+                target.open_host_midi_editor(&allowed)?;
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+            })();
+            match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
+        },
+        // 替换已有宿主 MIDI take 的内容。目标 take 由同一 ARA/item 绑定认领，
+        // 不接受前端传来的地址，也不按 clip 名字搜索。
+        Some("replace_midi_host_take")=>{
+            let (link,sink,full)={let mut state=state.borrow_mut();(state.link.clone(),state.sink.clone(),state.pending_full(id,false))};
+            let outcome=(||->Result<HostReply,String>{
+                if full {return Err("native MIDI replace request budget exceeded".into());}
+                let owner=link.owner()?;let document=owner.editor_document()?;let lease=link.authorize(&document)?;
+                let editor=owner.editor_session()?;
+                let allowed=||link.authorize(&document).is_ok_and(|current|current==lease);
+                if owner.project_history_host().is_none_or(|host| !host.capabilities_for(host.placement()).midi_write) {
+                    return Err("host MIDI write is unavailable".into());
+                }
+                let clip_id=request["args"]["clipId"].as_str().ok_or("clipId missing")?;
+                let midi_path=request["args"]["midiPath"].as_str().unwrap_or_default();
+                let clipboard_guid=request["args"]["clipboardGuid"].as_str().unwrap_or_default();
+                // 宿主线程：BPM 从已发布索引读（见 `close_track_gaps`）。
+                let fallback_bpm=editor.ui_index().bpm;
+                let parsed=if !midi_path.is_empty() {
+                    hifishifter_kernel::midi_import::parse_midi_file(std::path::Path::new(midi_path),Some(fallback_bpm))?
+                } else if !clipboard_guid.is_empty() {
+                    let bytes=editor.clipboard_midi_payload(clipboard_guid).ok_or("MIDI clipboard payload missing")?;
+                    hifishifter_kernel::midi_import::parse_midi_bytes(&bytes,Some(fallback_bpm))?
+                } else {return Err("MIDI path missing".into());};
+                let index=request["args"]["trackIndices"].as_array().and_then(|values|values.first()).and_then(|v|v.as_u64()).unwrap_or(0) as usize;
+                let mut data=parsed.track_data.get(index).cloned().ok_or("MIDI track missing")?;
+                // 与 `import_midi_as_host_take` 同一口径：替换素材时音符时间轴同样按
+                // 对话框选的 BPM 模式缩放（此前完全忽略，替换后节奏与新建时不一致）。
+                let import_as_project=request["args"]["importBpmAsProject"].as_bool().unwrap_or(false);
+                let target_bpm=match request["args"]["noteBpmMode"].as_str().unwrap_or("midi"){
+                    "project" if !import_as_project=>Some(fallback_bpm),
+                    "specified"=>request["args"]["specifiedBpm"].as_f64().filter(|bpm|bpm.is_finite()&&*bpm>0.0),
+                    _=>None,
+                };
+                if let Some(target)=target_bpm{
+                    let scale=parsed.initial_bpm/target;
+                    if scale.is_finite()&&scale>0.0{data.scale_time(scale);}
+                }
+                if request["args"]["closeLeadingGap"].as_bool().unwrap_or(false){data.trim_leading_silence();}
+                let bare=clip_id.strip_prefix(&editor.namespace).unwrap_or(clip_id);
+                let target=owner.host_edit_target(bare)?;
+                state.borrow_mut().undo_document=Some(Arc::downgrade(&document));
+                document.host_undo.begin_request(&view_id,id,true,true,false,&owner.project_history_host().ok_or("host project history missing")?,&allowed)?;
+                let result=target.write_midi_take(&data,&allowed);
+                document.host_undo.finish_request(&view_id,id);result?;
+                owner.refresh_host_transport();editor.notify_timeline();
+                editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+            })();
+            match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
+        },
+        // 把 MIDI 文件建成**宿主** MIDI item（REAPER 原生）。ARA-only 宿主没有
+        // MIDI 对象，能力位会先把它挡在 UI 外；这里再守一次，避免脚本调用绕过。
+        Some("import_midi_as_host_take")=>{
+            let (link,sink,full)={let mut state=state.borrow_mut();(state.link.clone(),state.sink.clone(),state.pending_full(id,false))};
+            let outcome=(||->Result<HostReply,String>{
+                if full {return Err("native MIDI import request budget exceeded".into());}
+                let owner=link.owner()?;
+                let document=owner.editor_document().ok();
+                let editor=owner.editor_session()?;
+                let lease=document.as_ref().map(|document|link.authorize(document)).transpose()?;
+                let allowed=||match (&document,&lease){
+                    (Some(document),Some(lease))=>link.authorize(document).is_ok_and(|current|current==*lease),
+                    _=>!owner.is_closed(),
+                };
+                let host=owner.project_history_host().ok_or("host project history missing")?;
+                if !host.capabilities_for(host.placement()).midi_create {return Err("host MIDI item creation is unavailable".into());}
+                if document.is_none(){let _=editor.refresh_host_midi_workspace(&owner);}
+                let midi_path=request["args"]["midiPath"].as_str().unwrap_or_default();
+                let clipboard_guid=request["args"]["clipboardGuid"].as_str().unwrap_or_default();
+                // 【目标轨必须是**宿主裸身份**】前端拿到的是编辑器时间线的 id
+                // （带 `hfs-ui-{pid}-{n}-` 前缀），而 `ui_tracks[].id` 记的是宿主身份。
+                // 直接比较永远不相等 ⇒ 每次导入都报 "MIDI target track not in host
+                // inventory"。换算收敛到 `EditorSession::host_track_id`（音频导入走的
+                // 同一条），未指定时退回当前选中轨。
+                let requested_track=request["args"]["trackId"].as_str().map(str::to_owned).or_else(||{
+                    // 宿主线程：只读已发布的索引，不取时间线锁（见 `close_track_gaps`）。
+                    editor.ui_index().selected_track_id.clone()
+                });
+                let track_id=match requested_track{
+                    Some(id)=>editor.host_track_id(&id)?,
+                    None=>return Err("MIDI target track missing".into()),
+                };
+                let start_sec=request["args"]["startSec"].as_f64().unwrap_or(0.0);
+                let multi=request["args"]["multiTrackMerge"].as_bool().unwrap_or(true);
+                let close_gap=request["args"]["closeLeadingGap"].as_bool().unwrap_or(false);
+                // 宿主线程：BPM 从已发布索引读（见 `close_track_gaps`）。
+                let fallback_bpm=editor.ui_index().bpm;
+                let parsed=if !midi_path.is_empty() {
+                    hifishifter_kernel::midi_import::parse_midi_file(
+                        std::path::Path::new(midi_path), Some(fallback_bpm)
+                    )?
+                } else if !clipboard_guid.is_empty() {
+                    let bytes=editor.clipboard_midi_payload(clipboard_guid).ok_or("MIDI clipboard payload missing")?;
+                    hifishifter_kernel::midi_import::parse_midi_bytes(&bytes, Some(fallback_bpm))?
+                } else {
+                    return Err("MIDI path missing".into());
+                };
+                let indices:Vec<usize>=request["args"]["trackIndices"].as_array().map(|values|values.iter().filter_map(|v|v.as_u64().map(|n|n as usize)).collect()).unwrap_or_default();
+                let indices=if indices.is_empty(){(0..parsed.track_data.len()).collect()}else{indices};
+                let mut track_data:Vec<_>=indices.iter().filter_map(|index|parsed.track_data.get(*index).cloned()).collect();
+                if track_data.is_empty(){return Err("no_notes_in_track".into());}
+                // 【BPM 选项必须真的生效】对话框把「音符 BPM 模式 / 指定 BPM」当作音符
+                // 时间轴的缩放依据；此前插件这条路径把它们**整个忽略**，于是同一个 MIDI
+                // 文件在独立 App 与插件里落成不同长度（用户看到的是"插件里节奏不对"）。
+                // 缩放规则与独立 App 的 `import_midi_as_take` 逐字相同：目标 BPM 已知时
+                // 按 initial/target 缩放全部音符；「导入为工程 BPM」在插件里做不到
+                // （工程 BPM 属于宿主），因此按"保持 MIDI 自身速度"处理 —— 那正是独立
+                // App 设完工程 BPM 之后的同一条路径（不再二次缩放）。
+                let initial_bpm=parsed.initial_bpm;
+                let import_as_project=request["args"]["importBpmAsProject"].as_bool().unwrap_or(false);
+                let target_bpm=match request["args"]["noteBpmMode"].as_str().unwrap_or("midi"){
+                    "project" if !import_as_project=>Some(fallback_bpm),
+                    "specified"=>request["args"]["specifiedBpm"].as_f64().filter(|bpm|bpm.is_finite()&&*bpm>0.0),
+                    _=>None,
+                };
+                if let Some(target)=target_bpm{
+                    let scale=initial_bpm/target;
+                    if scale.is_finite()&&scale>0.0{
+                        for data in &mut track_data{data.scale_time(scale);}
+                    }
+                }
+                let requested_source=request["args"]["midiPitchSource"].as_bool();
+                if let Some(as_source)=requested_source{
+                    let source=as_source.then(hifishifter_kernel::midi_take::PitchSourceOptions::default);
+                    for data in &mut track_data{
+                        data.pitch_source=source.map_or_else(Default::default,hifishifter_kernel::midi_take::PitchSourceState::enabled_with);
+                        data.preview.enabled=source.is_none();
+                    }
+                }
+                if close_gap { for data in &mut track_data { data.trim_leading_silence(); } }
+                let target=if document.is_some(){
+                    editor.host_track(&track_id).map(|track|track.target).ok_or("MIDI target track not in host inventory")?
+                }else{
+                    editor.host_midi_track_target(&track_id).ok_or("MIDI target track not in host inventory")?
+                };
+                if let Some(document)=&document {
+                    state.borrow_mut().undo_document=Some(Arc::downgrade(document));
+                    document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
+                }
+                let non_ara_undo=if document.is_none(){Some(host.begin_project_undo(&allowed,None,false)?)}else{None};
+                let result=(||->Result<Vec<String>,String>{
+                    let mut created=Vec::new();
+                    if multi {
+                        let mut merged=hifishifter_kernel::midi_take::MidiTakeData::default();
+                        for data in &track_data { if !data.notes.is_empty(){merged.merge_from(data,0.0);} }
+                        if merged.notes.is_empty(){return Err("no_notes_in_track".into());}
+                        let length=merged.effective_length_sec().max(0.1);
+                        created.push(target.create_midi_item(start_sec,length,&merged,"HiFiShifter MIDI",&allowed)?);
+                    } else {
+                        let mut offset=0.0;
+                        for data in &track_data {
+                            if data.notes.is_empty(){continue;}
+                            let length=data.effective_length_sec().max(0.1);
+                            created.push(target.create_midi_item(start_sec+offset,length,data,"HiFiShifter MIDI",&allowed)?);
+                            offset+=length;
+                        }
+                    }
+                    Ok(created)
+                })();
+                if let Some(document)=&document {document.host_undo.finish_request(&view_id,id);}
+                drop(non_ara_undo);
+                let created=result?;
+                // 【角色没有宿主字段可存】宿主的 MIDI take 里没有"音高参考"这个概念，
+                // 下一次清单刷新用宿主快照覆盖 `midi_take` 时角色会被重置成 MIDI Take。
+                // 这里按**片段级默认角色**记进插件私有表（键用 clip 身份，见
+                // `midi_clip_role_key`）—— 装配与呈现随后都会按它播种。
+                if requested_source==Some(true){
+                    for guid in &created{
+                        editor.seed_midi_pitch_source(
+                            guid,
+                            hifishifter_kernel::midi_take::PitchSourceState::enabled_with(
+                                hifishifter_kernel::midi_take::PitchSourceOptions::default(),
+                            ),
+                        );
+                    }
+                }
+                if document.is_some(){owner.refresh_ui_inventory();if let Some(document)=&document{document.note_presentation_changed();}}
+                else {let _=editor.refresh_host_midi_workspace(&owner);}
+                owner.refresh_host_transport();editor.notify_timeline();
+                editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
+                Ok(HostReply {editor,document:document.as_ref().map(Arc::downgrade).unwrap_or_else(std::sync::Weak::new),lease:lease.unwrap_or(0),until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:created.first().cloned(),geometry:None,split:None,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },
@@ -2280,7 +3032,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 let adopted=document.adopted_track_ids();
                 let anchor=host.folder_anchor_order(&allowed,&adopted);
                 state.borrow_mut().undo_document=Some(Arc::downgrade(&document));
-                document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
+                document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
                 let result=(||->Result<(),String>{
                     let mut created=host.create_audio_track("HiFiShifter",anchor,&allowed)?;
                     // 【为什么必须先登记再提交】建出来的轨道是本轨的**兄弟**，而清单的
@@ -2293,7 +3045,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 document.host_undo.finish_request(&view_id,id);result?;
                 owner.refresh_host_transport();editor.notify_timeline();
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:None,geometry:None,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split:None,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },
@@ -2536,11 +3288,11 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 if !host.can_split_clips() {return Err("host split capability unavailable".into());}
                 let allowed=||link.authorize(&document).is_ok_and(|current|current==lease);
                 state.borrow_mut().undo_document=Some(Arc::downgrade(&document));
-                document.host_undo.begin_request(&view_id,id,true,true,&host,&allowed)?;
+                document.host_undo.begin_request(&view_id,id,true,true,false,&host,&allowed)?;
                 let outcome=crate::host::host_split::execute(&owner,plan,&allowed);
                 document.host_undo.finish_request(&view_id,id);let split=Some(outcome?);
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:None,geometry:None,split,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry:None,split,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
         },
@@ -2562,11 +3314,11 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 // `true`，任何按帧分块提交的调用方会把宿主撤销栈打爆（对照通用命令
                 // 分支对 `args.checkpoint` 的读法）。缺省仍是 true：整笔提交是常态。
                 let checkpoint=input["checkpoint"].as_bool().unwrap_or(true);
-                document.host_undo.begin_request(&view_id,id,checkpoint,true,&host,&allowed)?;
+                document.host_undo.begin_request(&view_id,id,checkpoint,true,false,&host,&allowed)?;
                 let outcome=crate::host::host_edit::execute_managed(&owner,plan,allowed,true);
                 document.host_undo.finish_request(&view_id,id);outcome?;
                 editor.enqueue(crate::editor::session::UiRequest {id,command:"get_timeline_state".into(),args:serde_json::json!({}),sink,link:Some(link.clone())})?;
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,imported:None,geometry,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,imported:None,geometry,split:None,media:None,action:None})
             })();
             match outcome {
                 Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.host_replies.insert(id,reply);return;},
@@ -2585,7 +3337,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 if let Err(error)=editor.enqueue(crate::editor::session::UiRequest {id,command:"plugin_editor_barrier".into(),args:serde_json::json!({}),sink,link:Some(link.clone())}) {
                     document.host_undo.finish_history(&view_id,id);return Err(error);
                 }
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:None,
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:None,
                     imported:None,geometry:None,split:None,media:None,action:Some(MediaAction {command:command.into(),input:request.get("args").cloned().unwrap_or_else(||serde_json::json!({}))})})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.undo_document=Some(reply.document.clone());state.mark_pending(id,false);state.history_requests.insert(id);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
@@ -2604,7 +3356,7 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                 owner.history_authority().snapshot(&||interaction_unchanged(&link,&identity))
             })()
         },
-        Some(command @ ("undo_timeline"|"redo_timeline"|"set_history_position"))=>{
+        Some(command @ ("history_step"|"history_seek"))=>{
             let (link,sink)={let state=state.borrow();(state.link.clone(),state.sink.clone())};
             // 宿主权威栈 ⇒ 走异步路径（必须等在途写入落定再跳，否则会跳到一半的状态）。
             //
@@ -2615,6 +3367,11 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
             let uses_host = link
                 .owner()
                 .is_ok_and(|owner| owner.history_authority().backend() == "host");
+            // 【宿主模式一律走宿主】一次参数手势现在有真实的宿主撤销条目（anchor），
+            // 宿主退一步 ⇒ 游标移动 ⇒ `service_param_history` 按 host_entry 装回同一份
+            // `ParamHistory` 快照。不再按任何"当前位置是不是参数步"的位图分流 —— 那会让
+            // 同一个按钮在两种历史下标之间跳。没有宿主撤销栈（`LocalHistory`）时才走
+            // 会话队列里的本地历史。
             if !uses_host {
                 // 本地权威栈 ⇒ 与普通命令同一条队列：本地命令天然排在已入队写入之后，
                 // 不需要额外的 barrier，也不会被 `host_undo.pending` 的门控挡住。
@@ -2629,13 +3386,22 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
             let outcome=(||->Result<HostReply,String>{
                 if state.borrow_mut().pending_full(id,false) {return Err("native history request budget exceeded".into());}
                 let owner=link.owner()?;let document=owner.editor_document()?;let lease=link.authorize(&document)?;let editor=owner.editor_session()?;
-                let jump=match command {"undo_timeline"=>HistoryJump::Undo,"redo_timeline"=>HistoryJump::Redo,_=>HistoryJump::Position(request["args"]["position"].as_i64().filter(|v|(0..10000).contains(v)).ok_or("invalid host history position")? as i32)};
+                // 【宿主只能一格一格走】所以这里只把"方向"或"目标格"交下去，
+                // 逐格推进由 `history_jump_to` 按真实距离收敛（不再有 10 000 次上限）。
+                // 【同一行读数，两个落点】插件侧的那条在 `editor/commands.rs` 里记。
+                // 两条合起来才回答"我按的这一下到底撤了什么" —— 此前一条都没有。
+                log::info!("[undo] step delta={:?} target=host entry={:?}",request["args"]["delta"].as_i64(),request["args"]["position"].as_i64());
+                let jump=match request["args"]["delta"].as_i64() {
+                    Some(delta) if delta<0=>HistoryJump::Undo,
+                    Some(delta) if delta>0=>HistoryJump::Redo,
+                    _=>HistoryJump::Position(request["args"]["position"].as_i64().filter(|v|(0..10000).contains(v)).ok_or("invalid host history position")? as i32)
+                };
                 state.borrow_mut().undo_document=Some(Arc::downgrade(&document));
                 document.host_undo.begin_history(&view_id,id)?;
                 if let Err(error)=editor.enqueue(crate::editor::session::UiRequest {id,command:"plugin_history_barrier".into(),args:serde_json::json!({}),sink,link:Some(link.clone())}) {
                     document.host_undo.finish_history(&view_id,id);return Err(error);
                 }
-                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),jump:Some(jump),imported:None,geometry:None,split:None,media:None,action:None})
+                Ok(HostReply {editor,document:Arc::downgrade(&document),lease,until:std::time::Instant::now()+std::time::Duration::from_secs(30),attempts:0,next_attempt:std::time::Instant::now(),value:None,jump:Some(jump),imported:None,geometry:None,split:None,media:None,action:None})
             })();
             match outcome {Ok(reply)=>{let mut state=state.borrow_mut();state.mark_pending(id,false);state.history_requests.insert(id);state.host_replies.insert(id,reply);return;},Err(error)=>Err(error)}
             }
@@ -2768,11 +3534,31 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
             let mut undo_started=false;
             if let Some((document,host,lease))=&history_context {
                 state.borrow_mut().undo_document=Some(Arc::downgrade(document));
-                if command=="begin_undo_group" {document.host_undo.begin_group(&view_id);}
-                if command=="end_undo_group" {document.host_undo.end_group(&view_id);}
+                if command=="begin_undo_group" {
+                    // 【标签必须在开块之前记下】块是在第一次真实写入时开的，而
+                    // `Undo_EndBlock2` 的标签只能在开块时给。空手势不该产生撤销
+                    // 记录，所以"标签先存着、开块时取走"是唯一正确的时序。
+                    if let Some(label)=request["args"]["label"].as_str() {
+                        document.host_undo.set_label(label);
+                    }
+                    // 参数手势（`param_*`）只改插件自己的曲线：宿主不会为它建撤销条目，
+                    // 必须用 P_EXT 锚点买一个真实的宿主条目。几何/导入类手势本来就改宿主状态。
+                    let anchor=request["args"]["label"].as_str().is_some_and(|label|label.starts_with("param_"));
+                    document.host_undo.begin_group(&view_id,anchor);
+                }
+                if command=="end_undo_group" {
+                    // 【顺序写死在这里，不依赖心跳的相对时序】宿主在 `Undo_EndBlock2` 那一刻
+                    // 决定要不要把本插件的组件状态写进撤销点，而"要不要"取决于我们有没有
+                    // 声明脏（`IComponentHandler2::setDirty`）。旧实现把 `setDirty` 留在
+                    // 20 ms 心跳里，而块是**同步**关的 —— "先关块、后标脏"于是成了常态，
+                    // 撤销点里因此没有我们的状态：Ctrl+Z 之后参数线纹丝不动。
+                    link.flush_dirty();
+                    document.host_undo.end_group(&view_id);
+                }
                 if crate::editor::commands::mutates_audio(command) || command=="set_param_block_edits" {
                     let checkpoint=request["args"]["checkpoint"].as_bool().unwrap_or(true);
-                    match document.host_undo.begin_request(&view_id,id,checkpoint,false,host,&||link.authorize(document).is_ok_and(|current|current==*lease)) {
+                    let anchor=crate::editor::commands::anchors_host_undo(command);
+                    match document.host_undo.begin_request(&view_id,id,checkpoint,false,anchor,host,&||link.authorize(document).is_ok_and(|current|current==*lease)) {
                         Ok(())=>undo_started=true,
                         Err(error)=>{state.borrow_mut().post(serde_json::json!({"version":1,"viewId":view_id,"id":id,"ok":false,"error":error}));return;},
                     }
@@ -2803,8 +3589,15 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
     // 每 10 s 一行，并带上被压掉的条数；不同命令各自计数，互不遮蔽。
     if let Err(error) = &result {
         let command = request["command"].as_str().unwrap_or("?");
+        // 与 actor 侧同一口径：前端有确定分支去处理的错误不是故障，见
+        // `errors::is_caller_handled`。
+        let level = if crate::editor::errors::is_caller_handled(error) {
+            log::Level::Debug
+        } else {
+            log::Level::Warn
+        };
         hifishifter_kernel::log_limiter::emit_limited_key(
-            log::Level::Warn,
+            level,
             &format!("cmd_failed:{command}"),
             format_args!("[cmd] {command} failed (client): {error}"),
         );

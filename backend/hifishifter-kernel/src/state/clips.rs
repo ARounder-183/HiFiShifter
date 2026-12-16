@@ -146,6 +146,7 @@ impl TimelineState {
             source_file_size: computed_size,
             source_file_fingerprint: computed_fp,
             content_id: None,
+            content_identity: None,
             waveform_preview: computed_waveform,
             pitch_range: inherited
                 .as_ref()
@@ -185,6 +186,7 @@ impl TimelineState {
             formant_morph: None,
             midi_note_data: None,
             midi_fill_gaps: false,
+            midi_take: None,
         };
         self.clips.push(clip);
         // 确保文件元数据始终被填充（包括继承 waveform 但未计算 metadata 的情况）
@@ -304,6 +306,7 @@ impl TimelineState {
                 clip_id: clip.id.clone(),
                 start_sec: next_start,
                 track_id: None,
+                ..Default::default()
             });
             shifted_ids.push(clip.id.clone());
         }
@@ -499,6 +502,7 @@ impl TimelineState {
                             clip_id: id.clone(),
                             start_sec: cursor,
                             track_id: None,
+                            ..Default::default()
                         });
                         cursor += len;
                     } else {
@@ -545,6 +549,9 @@ impl TimelineState {
                 self.selected_clip_id = None;
             }
         }
+        // 删掉一条 MIDI 片段会让挂在它上面的「取自」出处悬空：立刻回落成
+        // 自己的音符，别让横幅继续宣称「取自 Bass」而那条片段已经不在了。
+        self.project_pitch_references();
     }
 
     pub fn move_clips(&mut self, moves: &[MoveClipPayload], move_linked_params: bool) {
@@ -723,6 +730,19 @@ impl TimelineState {
         let content_sync_patch = patch.clone();
         let mut end_sec: Option<f64> = None;
         if let Some(c) = self.clips.iter_mut().find(|c| c.id == clip_id) {
+            /*
+             * “同步编辑所有 Take”的源窗口是**相对**语义：需要知道编辑前的
+             * flat 投影与 active Take 速率，才能把 patch 的绝对写入换算成
+             * 其他 Take 的位移。
+             */
+            let before_source_start_sec = c.source_start_sec;
+            let before_source_end_sec = c.source_end_sec;
+            let before_active_take_rate = c
+                .takes
+                .get(c.active_take_index().min(c.takes.len().saturating_sub(1)))
+                .map(|take| take.playback_rate)
+                .filter(|rate| rate.is_finite() && *rate > 1e-6)
+                .unwrap_or(1.0);
             if let Some(v) = patch.name {
                 c.name = v;
             }
@@ -875,14 +895,18 @@ impl TimelineState {
             // active take 的权威），再在下方按"同步所有 Take"决定是否扩散。
             if let Some(v) = patch.channel_mode {
                 c.channel_mode = crate::channel_mode::TakeChannelMode::normalize_raw(v);
-            } // “同步编辑所有 Take”：内容级编辑（源偏移/速率/倒放/Loop/增益/
-              // 声道模式）同步到该 Clip 的全部 Take；容器级属性（位置/长度/
-              // fade/颜色等）保持 Clip 级语义，不参与同步。
+            }
+            // “同步编辑所有 Take”：内容级编辑（源偏移/速率/倒放/Loop/增益/
+            // 声道模式）同步到该 Clip 的全部 Take；容器级属性（位置/长度/
+            // fade/颜色等）保持 Clip 级语义，不参与同步。
+            //
+            // 【源窗口必须按相对位移同步】patch 里的 source_start/end 是
+            // active Take 的**绝对**窗口。直接把同一个数写进其他 Take，会
+            // 把每条 Take 各自的素材位置与窗口长度一起抹掉 —— 用户拖一下
+            // Clip 起点/长度，inactive 波形就先跳到 active 的窗口、再被后端
+            // 快照拉回。这里只取 active 的“旧 → 新”位移，按每条 Take 自己的
+            // 速率缩放后平移它自己的窗口。
             if crate::config::sync_edits_across_takes() {
-                // playback_rate 请求的是“组合有效速率”（clip 倍率 × take 速率），
-                // 写入各 Take 自身速率前必须按当前倍率反推 —— 否则 inactive take
-                // 在切换后有效速率会被放大 clip_rate 倍（与 from_clip 对 active
-                // take 的口径不一致）。
                 let clip_rate_for_sync =
                     if c.clip_playback_rate.is_finite() && c.clip_playback_rate > 1e-6 {
                         c.clip_playback_rate
@@ -890,34 +914,100 @@ impl TimelineState {
                         1.0
                     };
                 let clip_len_for_sync = c.length_sec;
-                for take in &mut c.takes {
+                let active_reversed = c.reversed;
+                let active_idx = if c.takes.is_empty() {
+                    None
+                } else {
+                    Some(c.active_take_index().min(c.takes.len() - 1))
+                };
+                let source_edited = content_sync_patch.source_start_sec.is_some()
+                    || content_sync_patch.source_end_sec.is_some();
+                let delta_start = c.source_start_sec - before_source_start_sec;
+                let delta_end = c.source_end_sec - before_source_end_sec;
+                let has_start = delta_start.abs() > 1e-9;
+                let has_end = delta_end.abs() > 1e-9;
+                let slip = has_start && has_end;
+                /*
+                 * trim 的单端位移 → 被拖的是哪条时间轴边缘。
+                 * true = 左缘；false = 右缘；None = 无位移 / 无源窗口编辑。
+                 * 倒放下源字段与时间轴边缘镜像（与前端
+                 * `resolveTrimSourceWindow` 同一映射）。
+                 */
+                let trim_edge_left = if source_edited && !slip {
+                    if has_start {
+                        Some(!active_reversed)
+                    } else if has_end {
+                        Some(active_reversed)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                for (idx, take) in c.takes.iter_mut().enumerate() {
+                    // active Take 由下面的 `sync_take_from_flat` 写入权威值；
+                    // 这里再翻一次方向会把它的窗口翻两遍。
+                    if Some(idx) == active_idx {
+                        continue;
+                    }
+                    let take_reversed_before = take.reversed;
+                    let take_loop_before = take.loop_enabled;
+                    let take_rate_before =
+                        if take.playback_rate.is_finite() && take.playback_rate > 1e-6 {
+                            take.playback_rate
+                        } else {
+                            1.0
+                        };
                     if let Some(v) = content_sync_patch.take_gain {
                         take.gain = crate::gain::clamp_take_gain(v);
-                    }
-                    if let Some(v) = content_sync_patch.source_start_sec {
-                        if v.is_finite() {
-                            take.source_start_sec = v.clamp(-1_000_000.0, 1_000_000.0);
-                        }
-                    }
-                    if let Some(v) = content_sync_patch.source_end_sec {
-                        // 与 flat 投影同口径：se<0 合法（倒放负窗口/前导静音），
-                        // 不得钳回 0（详情见 patch_clip_state 中 source_end_sec）。
-                        if v.is_finite() {
-                            take.source_end_sec = v.clamp(-1_000_000.0, 1_000_000.0);
-                        }
                     }
                     if let Some(v) = content_sync_patch.playback_rate {
                         take.playback_rate =
                             (v.clamp(0.1, 10.0) / clip_rate_for_sync).clamp(0.1, 10.0);
                     }
+                    if source_edited && (has_start || has_end) {
+                        let ratio = (take_rate_before / before_active_take_rate) as f64;
+                        if slip {
+                            take.source_start_sec += delta_start * ratio;
+                            take.source_end_sec += delta_end * ratio;
+                        } else if let Some(edge_left) = trim_edge_left {
+                            // Loop 的右缘裁切只改长度：相位锚点决定左端内容，
+                            // 动它会把左端一起带走（与前端 trim 数学同源）。
+                            if !(take_loop_before && !edge_left) {
+                                let delta = (if has_start { delta_start } else { delta_end })
+                                    * ratio
+                                    * if take_reversed_before == active_reversed {
+                                        1.0
+                                    } else {
+                                        -1.0
+                                    };
+                                if edge_left {
+                                    if take_reversed_before {
+                                        take.source_end_sec += delta;
+                                    } else {
+                                        take.source_start_sec += delta;
+                                    }
+                                } else if take_reversed_before {
+                                    take.source_start_sec += delta;
+                                } else {
+                                    take.source_end_sec += delta;
+                                }
+                            }
+                        }
+                        if take_loop_before {
+                            if let Some(duration) = clip_take_media_duration_sec(take)
+                                .filter(|duration| duration.is_finite() && *duration > 1e-9)
+                            {
+                                take.source_start_sec = take.source_start_sec.rem_euclid(duration);
+                                take.source_end_sec = take.source_end_sec.rem_euclid(duration);
+                            }
+                        }
+                    }
                     if let Some(v) = content_sync_patch.reversed {
                         // 与 flat 投影同口径：方向翻转时按各 Take **自身**的
                         // 组合消费速率换算源窗口/锚点，保持每个 Take 的消费
                         // 内容不变（不同 Take 速率/窗口各不相同，不能只翻布尔）。
-                        if take.reversed != v
-                            && content_sync_patch.source_start_sec.is_none()
-                            && content_sync_patch.source_end_sec.is_none()
-                        {
+                        if take_reversed_before != v && !source_edited {
                             flip_take_playback_direction(
                                 take,
                                 clip_len_for_sync,
@@ -933,6 +1023,25 @@ impl TimelineState {
                         take.channel_mode = crate::channel_mode::TakeChannelMode::normalize_raw(v);
                     }
                 }
+            }
+            /*
+             * 修复塌陷的源窗口。
+             *
+             * 【为什么必须在 sync_take_from_flat 之前】那一步会把 Clip 的投影写回
+             * Take；顺序反了就会把 Take 里的塌陷值写回 Clip，修复白做。
+             *
+             * 【为什么每次 patch 都查一次】它是一次浮点比较；而"什么时候会写进一个
+             * 塌陷窗口"没有单一入口（set_clip_state / set_clips_state_bulk /
+             * 粘贴 / 分割 / 宿主同步都走这里）。放在唯一的公共出口上，才不需要
+             * 每个调用点各自记得校验。
+             */
+            if c.normalize_source_window() {
+                log::warn!(
+                    "[clip] repaired a collapsed source window: id={} window=[{:.3},{:.3})",
+                    c.id,
+                    c.source_start_sec,
+                    c.source_end_sec
+                );
             }
             // active 投影已更新，写回 Take 权威数据。
             c.sync_take_from_flat();
@@ -956,6 +1065,26 @@ impl TimelineState {
         for update in updates {
             self.patch_clip_state(&update.clip_id, update.patch.clone());
         }
+    }
+
+    /// 修复**全部**塌陷的源窗口，返回修好的条数。
+    ///
+    /// 【用途】打开旧工程时跑一次。崩溃现场留下的是 `[99.211, 99.211)` 这样的
+    /// 零宽窗口，它已经被写进磁盘；只在前端 Slip 与写入路径上加闸，修不了
+    /// **已经存下来的**那些工程。
+    ///
+    /// 【为什么只修 Clip 不修 Take】Clip 的窗口是 Take 的投影（见
+    /// `ClipTake::apply_to_clip`），修好 Clip 之后一次 `sync_clip_takes_from_flat`
+    /// 就会把它投影到 Take；反过来在迁移里两头各修一遍，反而会造出两个不同步的
+    /// 值。
+    pub fn normalize_clip_source_windows(&mut self) -> usize {
+        let mut repaired = 0usize;
+        for clip in &mut self.clips {
+            if clip.normalize_source_window() {
+                repaired = repaired.saturating_add(1);
+            }
+        }
+        repaired
     }
 
     pub fn create_clips_bulk(&mut self, payload: &CreateClipsBulkPayload) -> Vec<String> {
@@ -1044,7 +1173,12 @@ impl TimelineState {
             if template.midi_note_data.is_some() || template.midi_fill_gaps.is_some() {
                 if let Some(clip) = self.clips.iter_mut().find(|c| c.id == created_id) {
                     if let Some(ref midi_data) = template.midi_note_data {
-                        clip.midi_note_data = Some(midi_data.clone());
+                        // 写权威 MIDI 内容（旧镜像由 set_pitch_reference_notes 同步），
+                        // 不能只改投影再 sync —— 那样 fill_gaps 会随结构体拷贝漂移。
+                        clip.set_pitch_reference_notes(
+                            midi_data.clone(),
+                            template.midi_fill_gaps.unwrap_or(false),
+                        );
                         clip.source_path = None;
                         clip.source_path_relative = None;
                         clip.color = "cyan".to_string();
@@ -1053,11 +1187,6 @@ impl TimelineState {
                             max: 127.0,
                         });
                     }
-                    if let Some(fill_gaps) = template.midi_fill_gaps {
-                        clip.midi_fill_gaps = fill_gaps;
-                    }
-                    // MIDI 内容写在投影上，写回 Take 权威数据。
-                    clip.sync_take_from_flat();
                 }
             }
 
@@ -1458,7 +1587,26 @@ impl TimelineState {
                 (left_len + right_len) * opts.duration_percent / 100.0
             }
         };
-        if opts.enabled && effective_duration_sec.is_finite() && effective_duration_sec > 0.0 {
+        /*
+         * 分割过渡只服务于音频。活跃 Take 是 MIDI（MIDI Take / 旧音高参考）时，
+         * 淡入淡出与延伸重叠都没有可处理的声音内容 —— 强行写入只会在 MIDI 块上
+         * 留下看不见的 fade / 重叠几何，并让相邻音频块据此错误地产生交叉淡化。
+         * 分割本身照常发生，只是跳过过渡处理。
+         */
+        let midi_involved = [Some(clip_id), Some(right_id.as_str())]
+            .into_iter()
+            .flatten()
+            .any(|id| {
+                self.clips
+                    .iter()
+                    .find(|clip| clip.id == id)
+                    .is_some_and(|clip| clip.midi_content_kind().is_some())
+            });
+        if opts.enabled
+            && !midi_involved
+            && effective_duration_sec.is_finite()
+            && effective_duration_sec > 0.0
+        {
             self.apply_split_transition(clip_id, &right_id, opts, effective_duration_sec);
         }
 
@@ -1879,7 +2027,7 @@ impl TimelineState {
         selected.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
 
         // 针对音高参考块的胶合流程
-        let all_pitch = selected.iter().all(|c| c.midi_note_data.is_some());
+        let all_pitch = selected.iter().all(|c| c.has_pitch_source());
         if all_pitch {
             let original_ids: Vec<String> = clip_ids.to_vec();
             self.glue_pitch_clips(&selected, &original_ids);
@@ -2085,23 +2233,22 @@ impl TimelineState {
                 None => continue,
             };
 
-            // 跳过已经是音高块的 clip
-            if clip.midi_note_data.is_some() {
+            // 跳过已经是音高参考块的 clip；普通 MIDI Take 有内容但不是参考。
+            if clip.has_pitch_source() {
                 continue;
             }
 
-            // 获取原始音高数据
-            let root_track_id = match self.resolve_root_track_id(&clip.track_id) {
-                Some(id) => id,
-                None => continue,
-            };
+            // 【只做归属校验】内容键不再需要根轨（见 `ClipContentIdentity`），但"这条
+            // clip 找不到根轨"仍然说明它不在任何可渲染的根组里 —— 不为它写音符。
+            if self.resolve_root_track_id(&clip.track_id).is_none() {
+                continue;
+            }
 
-            let pitch_midi: Vec<f32> =
-                match crate::pitch_clip::compute_clip_pitch_midi(self, clip, &root_track_id, fp_ms)
-                {
-                    Some(curve) if !curve.is_empty() => curve,
-                    _ => continue,
-                };
+            let pitch_midi: Vec<f32> = match crate::pitch_clip::compute_clip_pitch_midi(clip, fp_ms)
+            {
+                Some(curve) if !curve.is_empty() => curve,
+                _ => continue,
+            };
 
             // 将 pitch 曲线转换为 midiNoteData（合并相邻的相同音符）。
             //
@@ -2124,8 +2271,7 @@ impl TimelineState {
 
             // 更新 clip
             if let Some(clip) = self.clips.iter_mut().find(|c| c.id == *clip_id) {
-                clip.midi_note_data = Some(midi_notes);
-                clip.midi_fill_gaps = true;
+                clip.set_pitch_reference_notes(midi_notes, true);
                 clip.source_path = None;
                 clip.source_path_relative = None;
                 clip.duration_sec = None;
@@ -2176,7 +2322,7 @@ impl TimelineState {
             .iter()
             .filter_map(|clip_id| {
                 let clip = self.clips.iter().find(|c| c.id == *clip_id)?;
-                clip.midi_note_data.as_ref()?;
+                let original_midi = clip.pitch_source_notes()?;
                 let root = self.resolve_root_track_id(&clip.track_id)?;
                 // 源域上下文（消费窗口 + Loop 回绕描述）与转换路径共用同一份
                 // 实现，保证两条写音符的路径落在同一个坐标系里。
@@ -2191,7 +2337,7 @@ impl TimelineState {
                     loop_cycle,
                     src_start,
                     src_end,
-                    original_midi: clip.midi_note_data.clone(),
+                    original_midi: Some(original_midi),
                 })
             })
             .collect();
@@ -2267,9 +2413,11 @@ impl TimelineState {
                     min: (min_note - padding).max(0.0),
                     max: (max_note + padding).min(127.0),
                 });
-                clip.midi_note_data = Some(remapped);
-                // midi_note_data 是 active-take 投影字段，写回 Take 权威数据。
-                clip.sync_take_from_flat();
+                clip.set_pitch_reference_notes(remapped, true);
+                clip.pitch_range = Some(PitchRange {
+                    min: (min_note - padding).max(0.0),
+                    max: (max_note + padding).min(127.0),
+                });
             }
         }
 
@@ -2277,21 +2425,16 @@ impl TimelineState {
         let roots: std::collections::HashSet<&str> =
             clip_infos.iter().map(|info| info.root.as_str()).collect();
         for root in &roots {
-            let (curve, _all_cache_hit, has_pitch_adjustment) =
-                match crate::pitch_analysis::schedule::assemble_pitch_orig_from_cache(self, root) {
-                    Some(v) => v,
-                    None => continue,
-                };
-
+            // 【组装只有一个入口】见 `crate::editor::pitch_ledger`：曲线、内容键、布局键
+            // 由同一个函数算出来、由同一个函数写进去。这里此前自己算三遍 —— 那是
+            // "键是新的、曲线是旧的"这一类缺陷的温床。
+            let Some(assembly) = crate::editor::pitch_ledger::assemble(self, root) else {
+                continue;
+            };
             self.ensure_params_for_root(root);
-            let key = crate::pitch_analysis::build_root_pitch_key(self, root);
-
-            let layout_key = crate::pitch_analysis::build_root_pitch_layout_key(self, root);
             if let Some(entry) = self.params_by_root_track.get_mut(*root) {
-                entry.pitch_orig = curve;
-                entry.pitch_orig_key = Some(key);
-                entry.pitch_layout_key = Some(layout_key);
-                entry.has_pitch_adjustment_active = has_pitch_adjustment;
+                crate::editor::pitch_ledger::apply_assembled_pitch(entry, &assembly.baseline);
+                entry.has_pitch_adjustment_active = assembly.has_pitch_adjustment;
             }
         }
     }
@@ -2337,21 +2480,12 @@ impl TimelineState {
                     note.start_sec,
                     note.end_sec,
                 ) {
-                    let mut cycle_offset = 0usize;
-                    while cycle_offset < total_frames {
-                        let write_start = cycle_offset + placement.first_start_frame;
-                        let write_end =
-                            (cycle_offset + placement.first_start_frame + placement.len_frames)
-                                .min(total_frames);
-                        if write_start >= write_end {
-                            break;
-                        }
+                    for (write_start, write_end) in placement.write_ranges(total_frames) {
                         for f in write_start..write_end {
                             if note_value > curve[f] || curve[f] <= 0.0 {
                                 curve[f] = note_value;
                             }
                         }
-                        cycle_offset += placement.cycle_frames;
                     }
                     continue;
                 }
@@ -2503,6 +2637,8 @@ impl TimelineState {
                     note: current_note,
                     velocity: 100,
                     channel: 0,
+                    muted: false,
+                    release_velocity: 0,
                 });
                 seg_start_frame = i;
                 current_note = note;
@@ -2517,6 +2653,8 @@ impl TimelineState {
             note: current_note,
             velocity: 100,
             channel: 0,
+            muted: false,
+            release_velocity: 0,
         });
 
         notes
@@ -2538,7 +2676,7 @@ impl TimelineState {
         let mut merged_notes: Vec<MidiNoteEvent> = Vec::new();
         for clip in selected {
             let offset = clip.start_sec - start;
-            if let Some(ref notes) = clip.midi_note_data {
+            if let Some(notes) = clip.pitch_source_notes() {
                 for note in notes {
                     merged_notes.push(MidiNoteEvent {
                         start_sec: note.start_sec + offset,
@@ -2546,6 +2684,8 @@ impl TimelineState {
                         note: note.note,
                         velocity: note.velocity,
                         channel: note.channel,
+                        muted: note.muted,
+                        release_velocity: note.release_velocity,
                     });
                 }
             }
@@ -2570,6 +2710,8 @@ impl TimelineState {
                     note: 0.0, // rest
                     velocity: 0,
                     channel: 0,
+                    muted: false,
+                    release_velocity: 0,
                 });
             }
             filled_notes.push(*note);
@@ -2584,6 +2726,8 @@ impl TimelineState {
                 note: 0.0,
                 velocity: 0,
                 channel: 0,
+                muted: false,
+                release_velocity: 0,
             });
         }
 
@@ -2593,8 +2737,7 @@ impl TimelineState {
         glued.name = "Glued".to_string();
         glued.start_sec = start;
         glued.length_sec = length;
-        glued.midi_note_data = Some(filled_notes);
-        glued.midi_fill_gaps = true;
+        glued.set_pitch_reference_notes(filled_notes, true);
         glued.color = "cyan".to_string();
         glued.source_path = None;
         glued.source_path_relative = None;
@@ -2891,5 +3034,120 @@ impl TimelineState {
         }
 
         changed
+    }
+}
+
+#[cfg(test)]
+mod slip_guard_tests {
+    use super::*;
+
+    /// **非有限的源窗口必须被忽略，而不是 panic**（I-09）。
+    ///
+    /// 【为什么这条测试值得存在】Alt+Slip 的输入来自指针位移，合成事件 / 极端缩放
+    /// 都可能送进 NaN / Inf。内核里所有 clamp 的边界都是常量，NaN 不会被 clamp
+    /// 拦住 —— 只要有一条路径把它写进状态，之后每一帧的投影都会产出 NaN 坐标，
+    /// 表现为「整个时间轴消失」或直接崩溃。
+    #[test]
+    fn a_non_finite_source_window_is_ignored_not_panicked() {
+        let mut state = TimelineState::default();
+        let track = state.tracks[0].id.clone();
+        let clip = state
+            .create_midi_clip(Some(track), 0.0, 4.0, "slip".into(), None, None)
+            .unwrap();
+        let (before_start, before_end) = {
+            let c = state.clips.iter().find(|c| c.id == clip).unwrap();
+            (c.source_start_sec, c.source_end_sec)
+        };
+        state.set_clip_state(
+            &clip,
+            None,
+            None,
+            None,
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            None,
+            None,
+            None,
+            None,
+        );
+        let after = state.clips.iter().find(|c| c.id == clip).unwrap();
+        assert_eq!(after.source_start_sec, before_start, "NaN 不得写进窗口");
+        assert_eq!(after.source_end_sec, before_end, "Inf 不得写进窗口");
+        assert!(after.source_start_sec.is_finite());
+        assert!(after.source_end_sec.is_finite());
+
+        // 合法的平移仍然生效（护栏不能把正常路径一起挡掉）。
+        state.set_clip_state(
+            &clip,
+            None,
+            None,
+            None,
+            Some(before_start + 0.5),
+            Some(before_end + 0.5),
+            None,
+            None,
+            None,
+            None,
+        );
+        let moved = state.clips.iter().find(|c| c.id == clip).unwrap();
+        assert!((moved.source_start_sec - (before_start + 0.5)).abs() < 1e-9);
+    }
+
+    /// **把源窗口推到 ±1e6 之后，MIDI 内容与来源规则必须原样保留**（G-1）。
+    ///
+    /// 【为什么这条测试值得存在】报告 6 的崩溃修好之后，真正需要钉住的是**它没有
+    /// 顺手改坏别的东西**。Slip 只该平移源窗口；而 MIDI Take 与音高来源都是"内容
+    /// 上的可选字段"，一次越界的 clamp 若写错位置（例如写进了 take 重建路径），
+    /// 症状会是"拖一下，这条 take 的 MIDI 内容没了"——它不崩、不报错，只是内容
+    /// 消失，而用户的工程里已经存不回来了。
+    ///
+    /// 因此判据是三条：take 还在、来源还开着、窗口本身仍然有限。
+    #[test]
+    fn slip_with_extreme_window_keeps_the_take_intact() {
+        let mut state = TimelineState::default();
+        let track = state.tracks[0].id.clone();
+        let clip = state
+            .create_midi_clip(
+                Some(track),
+                0.0,
+                4.0,
+                "slip-midi".into(),
+                Some(crate::midi_take::PitchSourceOptions::default()),
+                None,
+            )
+            .unwrap();
+
+        {
+            let before = state.clips.iter().find(|c| c.id == clip).unwrap();
+            assert!(
+                before.midi_take.is_some(),
+                "前提：这条片段必须带着 MIDI Take"
+            );
+            assert!(before.has_pitch_source(), "前提：这条片段必须已是音高来源");
+        }
+
+        for (start, end) in [
+            (1_000_000.0_f64, 1_000_004.0_f64),
+            (-1_000_000.0, -999_996.0),
+        ] {
+            state.set_clip_state(
+                &clip,
+                None,
+                None,
+                None,
+                Some(start),
+                Some(end),
+                None,
+                None,
+                None,
+                None,
+            );
+            let after = state.clips.iter().find(|c| c.id == clip).unwrap();
+            assert!(after.midi_take.is_some(), "Slip 不得顺带丢掉 MIDI Take");
+            assert!(after.has_pitch_source(), "Slip 不得顺带关掉音高来源");
+            assert!(after.source_start_sec.is_finite());
+            assert!(after.source_end_sec.is_finite());
+            assert!((after.source_start_sec - start.clamp(-1_000_000.0, 1_000_000.0)).abs() < 1e-9);
+        }
     }
 }

@@ -13,6 +13,7 @@ use crate::reaper_parser::{
 use crate::state::{
     Clip, PitchAnalysisAlgo, TempoPointData, TimelineState, Track, TrackParamsState,
 };
+use hifishifter_kernel::midi_take::{MidiExpressionEvent, MidiExpressionKind};
 use hifishifter_kernel::take_geometry::ForwardWindow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -378,6 +379,7 @@ fn build_audio_clip_take(
 
     crate::state::ClipTake {
         content_id: None,
+        content_identity: None,
         id: new_clip_id().replace("clip_", "take_"),
         name,
         gain: convert_volume(take_linear_gain(item, take, take_volume_overridden)),
@@ -415,6 +417,8 @@ fn build_audio_clip_take(
         game_block_baseline: None,
         stretch_markers: Vec::new(),
         envelopes: None,
+
+        midi_take: None,
     }
 }
 
@@ -427,10 +431,43 @@ pub struct ReaperImportResult {
 }
 
 /// 导入 Reaper 工程文件（.rpp）。
-pub fn import_rpp(path: &Path) -> Result<ReaperImportResult, String> {
+///
+/// `as_pitch_source` 决定工程里的 MIDI item 是否**作为音高来源**（给音频当参考线，
+/// 覆盖 pitch 曲线）。**为什么用后置改写而不是把参数一路传下去**：来源只是
+/// `MidiTakeData` 上的一个字段，转换过程对两种情况完全相同；把参数塞进 6 层私有
+/// 函数只会让每个调用点都要多传一个它们并不关心的值。
+pub fn import_rpp(path: &Path, as_pitch_source: bool) -> Result<ReaperImportResult, String> {
     let data = reaper_parser::parse_rpp_file(path)?;
     let rpp_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    convert_reaper_data(data, Some(rpp_dir), 120.0)
+    let mut result = convert_reaper_data(data, Some(rpp_dir), 120.0)?;
+    apply_midi_import_pitch_source(&mut result, as_pitch_source);
+    Ok(result)
+}
+
+/// 把导入结果里的 MIDI 内容整体设成 / 取消音高来源。
+///
+/// 同时刷新 legacy 镜像：`midi_note_data` 只对"作为来源"的 take 有意义，
+/// 取消来源后必须清掉（与 `ClipTake::sync_legacy_midi_mirror` 同一套语义），
+/// 否则前端的兼容读取会看到一份"不是来源、却还带着音高参考音符"的片段。
+fn apply_midi_import_pitch_source(result: &mut ReaperImportResult, as_pitch_source: bool) {
+    let source = as_pitch_source.then(hifishifter_kernel::midi_take::PitchSourceOptions::default);
+    for clip in &mut result.timeline.clips {
+        let Some(data) = clip.midi_take.as_mut() else {
+            continue;
+        };
+        data.pitch_source = source.map_or_else(
+            Default::default,
+            hifishifter_kernel::midi_take::PitchSourceState::enabled_with,
+        );
+        if source.is_some() {
+            data.preview.enabled = false;
+        }
+    }
+    for clip in &mut result.timeline.clips {
+        if clip.midi_take.is_some() {
+            clip.sync_legacy_midi_mirror();
+        }
+    }
 }
 
 /// 导入 Reaper 剪贴板数据。
@@ -446,9 +483,10 @@ pub fn import_reaper_clipboard(
     ordered_track_volumes: &[f32],
     project_bpm: f64,
     next_track_order: i32,
+    as_pitch_source: bool,
 ) -> Result<ReaperImportResult, String> {
     let reaper_data = reaper_parser::parse_clipboard_bytes(data)?;
-    convert_reaper_data_clipboard(
+    let mut result = convert_reaper_data_clipboard(
         reaper_data,
         playhead_sec,
         selected_track_idx,
@@ -456,7 +494,9 @@ pub fn import_reaper_clipboard(
         ordered_track_volumes,
         project_bpm,
         next_track_order,
-    )
+    )?;
+    apply_midi_import_pitch_source(&mut result, as_pitch_source);
+    Ok(result)
 }
 
 /// 剪贴板导入逻辑：
@@ -1113,6 +1153,12 @@ fn convert_reaper_data(
                         dyn_orig_source_key: None,
                         extra_curves: Default::default(),
                         extra_params: Default::default(),
+                        // 【导入是一条新轨的起点】没有"被用户删掉的参数"、没有已投影的
+                        // 指纹、也没有在等原线的时刻 —— 三样都必须是空的，否则下一次
+                        // 合成会以为"用户删过这个参数"或"这条线早就投影过"。
+                        extra_params_removed: Default::default(),
+                        pitch_projection_fingerprint: None,
+                        pitch_orig_pending_since_ms: None,
                         param_block_edits: Default::default(),
                         param_block_view: None,
                     },
@@ -1442,6 +1488,7 @@ fn process_item(
 
             clips.push(Clip {
                 content_id: None,
+                content_identity: None,
                 loop_period_sec: None,
                 takes: vec![],
                 active_take_id: None,
@@ -1510,6 +1557,7 @@ fn process_item(
                 formant_morph: None,
                 midi_note_data: None,
                 midi_fill_gaps: false,
+                midi_take: None,
             });
             if let Some(gid) = item.group_id {
                 reaper_group_map.entry(gid).or_default().push(clip_id);
@@ -1643,6 +1691,7 @@ fn process_item(
 
         let mut clip = Clip {
             content_id: None,
+            content_identity: None,
             loop_period_sec: None,
             takes: hs_takes,
             active_take_id,
@@ -1707,6 +1756,8 @@ fn process_item(
             formant_morph: None,
             midi_note_data: None,
             midi_fill_gaps: false,
+
+            midi_take: None,
         };
         // active take 的投影以现有计算（含零窗口兜底）为准写回。
         clip.sync_take_from_flat();
@@ -2099,7 +2150,9 @@ fn resolve_path(raw_path: &str, base_dir: Option<&Path>) -> String {
     }
     if let Some(dir) = base_dir {
         let resolved = dir.join(p);
-        return resolved.to_string_lossy().to_string();
+        return crate::import_paths::normalize_import_path(&resolved)
+            .to_string_lossy()
+            .to_string();
     }
     raw_path.to_string()
 }
@@ -2155,6 +2208,8 @@ fn reaper_midi_events_to_notes(
                             note: note as f32,
                             velocity: start_vel,
                             channel,
+                            muted: false,
+                            release_velocity: 0,
                         });
                     }
                 } else {
@@ -2168,6 +2223,8 @@ fn reaper_midi_events_to_notes(
                             note: note as f32,
                             velocity: start_vel,
                             channel,
+                            muted: false,
+                            release_velocity: 0,
                         });
                     }
                     active.insert(key, (cumulative_ticks, velocity));
@@ -2186,6 +2243,8 @@ fn reaper_midi_events_to_notes(
                         note: note as f32,
                         velocity: start_vel,
                         channel,
+                        muted: false,
+                        release_velocity: 0,
                     });
                 }
             }
@@ -2211,6 +2270,8 @@ fn reaper_midi_events_to_notes(
             note: note as f32,
             velocity,
             channel,
+            muted: false,
+            release_velocity: 0,
         });
     }
 
@@ -2221,6 +2282,55 @@ fn reaper_midi_events_to_notes(
     });
 
     notes
+}
+
+/// 把 REAPER MIDI 源里的 CC / 弯音 / 程序切换 / 触后事件转成表达式事件。
+///
+/// 时间用与音符完全相同的 delta-tick 累计与 BPM 换算；返回值仍在“源域绝对秒”
+/// 坐标系，调用方随后与音符一起应用 SOFFS / 倒放 / 首音对齐。
+fn reaper_midi_events_to_expression(
+    events: &[ReaperMidiEvent],
+    ticks_per_qn: u32,
+    bpm: f64,
+) -> Vec<MidiExpressionEvent> {
+    let mut out = Vec::new();
+    let mut cumulative_ticks: u64 = 0;
+    for event in events {
+        cumulative_ticks += event.tick_offset;
+        let channel = event.status & 0x0F;
+        let kind = match event.status & 0xF0 {
+            0xB0 => Some(MidiExpressionKind::ControlChange {
+                channel,
+                controller: event.data1,
+                value: event.data2,
+            }),
+            0xE0 => Some(MidiExpressionKind::PitchBend {
+                channel,
+                value: (((event.data2 as i16) << 7) | event.data1 as i16) - 8192,
+            }),
+            0xC0 => Some(MidiExpressionKind::ProgramChange {
+                channel,
+                program: event.data1,
+            }),
+            0xD0 => Some(MidiExpressionKind::ChannelAftertouch {
+                channel,
+                value: event.data1,
+            }),
+            0xA0 => Some(MidiExpressionKind::PolyAftertouch {
+                channel,
+                key: event.data1,
+                value: event.data2,
+            }),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            out.push(MidiExpressionEvent {
+                time_sec: midi_ticks_to_seconds(cumulative_ticks, ticks_per_qn, bpm),
+                kind,
+            });
+        }
+    }
+    out
 }
 
 fn process_midi_item(
@@ -2236,6 +2346,8 @@ fn process_midi_item(
     let bpm = resolve_midi_bpm(midi_source, project_bpm);
 
     let mut notes = reaper_midi_events_to_notes(&midi_source.events, midi_source.ticks_per_qn, bpm);
+    let mut expression =
+        reaper_midi_events_to_expression(&midi_source.events, midi_source.ticks_per_qn, bpm);
 
     if notes.is_empty() {
         return;
@@ -2250,6 +2362,9 @@ fn process_midi_item(
     for note in &mut notes {
         note.start_sec -= soffs;
         note.end_sec -= soffs;
+    }
+    for event in &mut expression {
+        event.time_sec -= soffs;
     }
 
     let item_length = clamp_import_length(item.length);
@@ -2273,6 +2388,10 @@ fn process_midi_item(
                 .partial_cmp(&b.start_sec)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
+        for event in &mut expression {
+            event.time_sec = (span - event.time_sec).clamp(0.0, span);
+        }
+        expression.retain(|event| event.time_sec >= 0.0 && event.time_sec <= span);
     }
 
     if notes.is_empty() {
@@ -2288,6 +2407,11 @@ fn process_midi_item(
         note.start_sec -= first_start;
         note.end_sec -= first_start;
     }
+    expression.retain(|event| event.time_sec >= first_start - 1e-9);
+    for event in &mut expression {
+        event.time_sec = (event.time_sec - first_start).max(0.0);
+    }
+    expression.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
 
     let min_note = notes.iter().fold(127.0f32, |m, n| m.min(n.note));
     let max_note = notes.iter().fold(0.0f32, |m, n| m.max(n.note));
@@ -2308,6 +2432,7 @@ fn process_midi_item(
 
     clips.push(Clip {
         content_id: None,
+        content_identity: None,
         loop_period_sec: None,
         takes: vec![],
         active_take_id: None,
@@ -2360,6 +2485,19 @@ fn process_midi_item(
         extra_curves: None,
         extra_params: None,
         formant_morph: None,
+        midi_take: Some({
+            let mut data = hifishifter_kernel::midi_take::MidiTakeData::from_legacy_notes(
+                notes.clone(),
+                false,
+                "MIDI".to_string(),
+            );
+            data.expression = expression;
+            data.ticks_per_beat = midi_source.ticks_per_qn.min(u16::MAX as u32) as u16;
+            data.source_bpm = bpm;
+            data.length_sec = item_length * play_rate;
+            data.refresh_hash();
+            data
+        }),
         midi_note_data: Some(notes),
         midi_fill_gaps: false,
     });

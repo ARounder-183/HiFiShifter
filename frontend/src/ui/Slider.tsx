@@ -21,6 +21,7 @@ import { cx } from "./cx";
 import { stepFor, stepValue, type StepUnit } from "./stepPolicy";
 import { useFineAdjustModifier } from "./useFineAdjustModifier";
 import { useNonPassiveWheel } from "../utils/useNonPassiveWheel";
+import { wheelPolicyAllows, type WheelPolicy } from "../utils/wheelPolicy";
 import { useFrameCommitter, useWheelStepAccumulator } from "./useFrameCommit";
 import { radixSizeFor, useDensity, type AppDensity } from "./density";
 
@@ -73,6 +74,11 @@ export interface AppSliderProps {
     /** 密度覆盖，默认继承容器。 */
     density?: AppDensity;
     className?: string;
+    /**
+     * 滚轮步进策略。默认 `"auto"`（见 `utils/wheelPolicy.ts`）：没有可纵向滚动的
+     * 祖先时与今天的 always 等价；有则只在滑块拥有焦点（焦点在 thumb 上）时才步进。
+     */
+    wheelPolicy?: WheelPolicy;
 }
 
 /**
@@ -101,6 +107,7 @@ export function AppSlider({
     density,
     ariaLabel,
     className,
+    wheelPolicy = "auto",
 }: AppSliderProps) {
     const size = radixSizeFor(useDensity(density));
     const isFine = useFineAdjustModifier();
@@ -125,6 +132,9 @@ export function AppSlider({
     const accumulator = useWheelStepAccumulator<number>();
 
     const setWheelTarget = useNonPassiveWheel<HTMLSpanElement>((event) => {
+        // 【判据最先】拒绝时不 preventDefault —— 事件原样冒泡给滚动容器（见 wheelPolicy）。
+        const target = event.currentTarget;
+        if (!(target instanceof Element) || !wheelPolicyAllows(target, wheelPolicy)) return;
         if (disabled) return;
         if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
         event.preventDefault();
@@ -153,6 +163,17 @@ export function AppSlider({
         // 行里本来就与相邻行重叠。
         <span
             ref={setWheelTarget}
+            /*
+             * 【点击必须真的拿得到焦点】`auto` 策略只在滑块拥有焦点时才接管滚轮，而
+             * 焦点在 Radix 的 thumb（`[role="slider"]`）上。点轨道是否把焦点给 thumb
+             * 取决于 Radix 内部实现 —— 这里显式补上，否则「点一下再滚」这条路走不通。
+             * 不 preventDefault：拖拽/点击的默认语义照旧。
+             */
+            onPointerDown={(event) => {
+                event.currentTarget
+                    .querySelector<HTMLElement>('[role="slider"]')
+                    ?.focus({ preventScroll: true });
+            }}
             // 行高不变：盒高 ≤ 同一行里读数文字的 16px（紧凑表面里更是如此）。
             style={{ minHeight: DECORATION_BOX_PX[size] }}
             // `hs-touch-none`：滑块自己实现拖拽，触摸设备上必须收回手势所有权，

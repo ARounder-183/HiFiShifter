@@ -717,6 +717,95 @@ mod tests {
     /// 回归对象：`Unknown` 曾与 `WorldDll` 并在一起走 WORLD，于是工程里存着
     /// 本构建不认识的算法名时，引擎静默换成 WORLD 声码器 —— 而界面显示的是
     /// nsf-hifigan。两处（渲染链路与 pitch edit 链路）必须给出同一个答案。
+    /// **轨道设置必须活着穿过显示合成，一直走到合成侧的门禁**（第五轮 P1）。
+    ///
+    /// 【为什么这条测试必须走完整链路】用户看到的症状是"气声 / 张力 / 怒音一个都
+    /// 不起作用"，它由两个环节共同造成：显示合成把 `extra_params` 抹成空表
+    /// （`RootBaseline::display` 的 `..Default::default()`），随后
+    /// `gate_hifigan_effect_curves` 读不到 `breath_enabled`，把三条曲线一起剥离，
+    /// 决策侧 `hifigan_tension_active_for_clip` 也一并返回 false。
+    /// 只钉住前半段，后半段换一种写法就会静默失效 —— 所以这里从"基线带设置"
+    /// 一路断言到"合成侧不剥离、决策侧判定为活跃"，再反证"没有开关时三条一起消失"。
+    #[test]
+    fn a_composed_track_entry_keeps_the_separation_gate_open() {
+        use crate::editor::param_authority::{
+            compose_clip_params, compose_root_view, ParamAuthority, RootBaseline,
+        };
+
+        let mut base = RootBaseline {
+            frame_period_ms: 5.0,
+            pitch_orig: vec![60.0; 64],
+            pitch_key: Some("pitch".into()),
+            ready: true,
+            revision: 1,
+            ..Default::default()
+        };
+        base.extra_params
+            .insert(crate::renderer::HIFIGAN_SEPARATION_PARAM_ID.into(), 1.0);
+
+        // 三条被门禁的曲线各画一段（16 帧 × 5 ms = 80 ms）。
+        let mut authority = ParamAuthority::default();
+        for param in super::HIFIGAN_SEPARATION_GATED_CURVES {
+            authority
+                .write_range("root", param, 0, &[0.5; 16], &[true; 16], 1.0)
+                .unwrap();
+        }
+        let view = compose_root_view("root", &authority, &base, 0);
+        assert_eq!(
+            view.params
+                .extra_params
+                .get(crate::renderer::HIFIGAN_SEPARATION_PARAM_ID),
+            Some(&1.0),
+            "显示合成丢了轨道设置"
+        );
+
+        // 渲染器读的是 clip 局部数组：它必须同样带着开关。
+        let mut clip = make_clip();
+        clip.track_id = "root".to_string();
+        clip.start_sec = 0.0;
+        clip.length_sec = 0.08;
+        let clip_params = compose_clip_params(&view, &clip, 5.0);
+        assert_eq!(
+            clip_params
+                .extra_params
+                .get(crate::renderer::HIFIGAN_SEPARATION_PARAM_ID),
+            Some(&1.0),
+            "clip 局部参数丢了轨道设置"
+        );
+
+        // 合成侧：开关打开 ⇒ 三条曲线一条都不剥离。
+        let gated =
+            gate_hifigan_effect_curves(&clip_params.extra_curves, &clip_params.extra_params, true);
+        for param in super::HIFIGAN_SEPARATION_GATED_CURVES {
+            assert!(gated.contains_key(param), "开关打开时 {param} 不得被剥离");
+        }
+        // 决策侧：张力在该 clip 区间内必须被判为活跃。
+        assert!(
+            super::hifigan_tension_active_for_clip(&clip_params, &clip, 0.0),
+            "开关打开时张力必须参与渲染决策"
+        );
+        assert!(super::hifigan_growl_active_for_clip(
+            &clip_params,
+            &clip,
+            0.0
+        ));
+
+        // 反证：开关缺席时三条曲线一起消失 —— 这正是用户报障的形状。
+        let mut without = clip_params.clone();
+        without.extra_params.clear();
+        let stripped =
+            gate_hifigan_effect_curves(&without.extra_curves, &without.extra_params, true);
+        for param in super::HIFIGAN_SEPARATION_GATED_CURVES {
+            assert!(
+                !stripped.contains_key(param),
+                "开关关闭时 {param} 必须被剥离"
+            );
+        }
+        assert!(!super::hifigan_tension_active_for_clip(
+            &without, &clip, 0.0
+        ));
+    }
+
     #[test]
     fn unknown_track_algo_edits_with_the_default_algorithm() {
         assert_eq!(
@@ -798,6 +887,23 @@ mod tests {
         // 所以它同样不会再等 —— 两边是同一个判据，不是两份。
     }
 
+    /// 导入的目标线即使逐帧等于原线，也必须触发处理器渲染。
+    #[test]
+    fn an_imported_pitch_target_equal_to_the_original_still_needs_a_render() {
+        let (mut timeline, root) = timeline_with_curve(true, false);
+        let clip = timeline.clips[0].clone();
+        {
+            let entry = timeline.params_by_root_track.get_mut(&root).unwrap();
+            entry.pitch_orig = vec![60.0; 64];
+            entry.pitch_edit = vec![60.0; 64];
+            entry.pitch_edit_user_modified = true;
+        }
+        assert!(
+            does_clip_need_processor_render(&timeline, &clip, 0.0),
+            "an explicit target equal to the analysis baseline must still render"
+        );
+    }
+
     fn make_clip() -> Clip {
         Clip {
             loop_period_sec: None,
@@ -819,6 +925,7 @@ mod tests {
             source_file_size: None,
             source_file_fingerprint: None,
             content_id: None,
+            content_identity: None,
             waveform_preview: None,
             pitch_range: None,
             gain: 1.0,
@@ -850,6 +957,7 @@ mod tests {
             group_id: None,
             midi_fill_gaps: false,
             midi_note_data: None,
+            midi_take: None,
         }
     }
 
@@ -2170,13 +2278,7 @@ pub fn build_clip_input_pitch_curve(
     let timeline_midi_raw: Vec<f32> = if is_vslib {
         Vec::new()
     } else {
-        let clip_root = clip_root_track_id(timeline, clip)?;
-        let clip_pitch = crate::pitch_clip::get_clip_pitch_midi_global(
-            timeline,
-            clip,
-            &clip_root,
-            frame_period_ms,
-        )?;
+        let clip_pitch = crate::pitch_clip::get_clip_pitch_midi_global(clip, frame_period_ms)?;
 
         // 非 Loop 倒放：传入真实消费窗口 [se−len·r, se]。
         let (trim_src_start, trim_src_end) = crate::state::clip_pitch_trim_window_sec(clip);
@@ -2271,10 +2373,6 @@ fn clip_pitch_edit_state<'a>(
 ) -> Option<(&'a crate::state::Track, &'a crate::state::TrackParamsState)> {
     let clip_root = timeline.resolve_root_track_id(&clip.track_id)?;
     root_pitch_edit_state(timeline, &clip_root)
-}
-
-fn clip_root_track_id(timeline: &TimelineState, clip: &crate::state::Clip) -> Option<String> {
-    timeline.resolve_root_track_id(&clip.track_id)
 }
 
 fn edit_midi_at_time_or_none(
@@ -2539,6 +2637,29 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
     let tension_processing = fx.tension;
     let formant_processing = fx.formant;
     let growl_processing = fx.growl;
+    /*
+     * 【恢复"效果门禁"的诊断读数，但只在结论变化时打】这四个布尔值正是排查
+     * "气声 / 张力 / 怒音无效"与"参考线不更新"唯一需要的读数；逐 clip 逐次打点
+     * （现场 1 152 行）会让它被 8 MiB 轮转吃掉，而那正是它被删掉之后诊断能力
+     * 倒退的地方。边沿触发把"每一帧都是 extra=false"压成一行，把真正的翻转留下。
+     */
+    crate::log_limiter::emit_on_change(
+        log::Level::Debug,
+        "pitch_edit.effect-flags",
+        (
+            extra_processing,
+            tension_processing,
+            formant_processing,
+            growl_processing,
+            track.compose_enabled,
+        ),
+        || {
+            format!(
+                "[pitch_edit] effects extra={extra_processing} tension={tension_processing} growl={growl_processing} formant={formant_processing} compose={}",
+                track.compose_enabled
+            )
+        },
+    );
 
     // 若这类效果启用而 Mel Stretch 又被选中，外部预拉伸必须跳过，让
     // processor 使用真实 playback_rate 完成内部时间伸缩。
@@ -2643,7 +2764,7 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
         return Ok(false);
     }
 
-    debug_eprintln!(
+    log::trace!(
         "[pitch_edit] clip_id={} algo={:?} seg=[{:.3},{:.3}) compose_enabled={} user_modified={}",
         clip.id,
         algo,
@@ -3120,10 +3241,6 @@ pub fn does_clip_need_processor_render(
     // 例外：needs_processor_stretch 时必须触发预渲染以执行其内部拉伸。
     // 例外：has_pitch_adjustment_active 时，音高参考块提供的 MIDI 音高数据已写入 pitch_edit，
     //       即使 pitch_edit_user_modified 为 false 也应触发渲染。
-    debug_eprintln!("[pitch_edit] does_clip_need_processor_render: clip={} user_modified={} has_adj={} extra={} tension={} formant={} growl={} child_off={} child_formant={} stretch={}",
-        clip.id, entry.pitch_edit_user_modified, entry.has_pitch_adjustment_active,
-        fx.breath, fx.tension, fx.formant, fx.growl, has_child_pitch_offset,
-        has_child_formant_offset, needs_processor_stretch);
     if !entry.pitch_edit_user_modified
         && !entry.has_pitch_adjustment_active
         && !fx.breath

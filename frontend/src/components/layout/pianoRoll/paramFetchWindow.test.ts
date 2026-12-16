@@ -7,7 +7,7 @@
  */
 import { expect, test } from "vitest";
 
-import { resolveParamFetchWindow } from "./paramFetchWindow";
+import { MAX_PARAM_FRAMES, resolveParamFetchWindow } from "./paramFetchWindow";
 import { timeToFrame } from "./utils";
 
 test("远距滚动 + 宽视口：请求窗口必须覆盖可见区右端", () => {
@@ -48,6 +48,45 @@ test("极端宽视口也不会把 frameCount 钳到可见区以内", () => {
     expect(window.startFrame).toBe(0);
 });
 
+test("普通视口不降采样：stride = 1，requestCount = frameCount", () => {
+    const window = resolveParamFetchWindow({
+        visibleStartSec: 100,
+        visibleEndSec: 110,
+        framePeriodMs: 5,
+    });
+    expect(window.stride).toBe(1);
+    expect(window.requestCount).toBe(window.frameCount);
+});
+
+test("★ 缩放到最小时采样点数被压到预算内，且仍覆盖可见区", () => {
+    // 最小缩放（1 px/s）+ 1600px 视口 = 1600 s 可见；5 ms 帧周期 ≈ 320 000 帧。
+    const visibleStartSec = 0;
+    const visibleEndSec = 1600;
+    const window = resolveParamFetchWindow({ visibleStartSec, visibleEndSec, framePeriodMs: 5 });
+    expect(window.requestCount).toBeLessThanOrEqual(MAX_PARAM_FRAMES);
+    expect(window.stride).toBeGreaterThan(1);
+    // 覆盖不变量：最后一个采样点必须落在可见区右端之后。
+    const visibleEndFrame = timeToFrame(visibleEndSec, 5);
+    expect(window.startFrame + (window.requestCount - 1) * window.stride).toBeGreaterThanOrEqual(
+        visibleEndFrame,
+    );
+    expect(window.startFrame).toBeLessThanOrEqual(timeToFrame(visibleStartSec, 5));
+});
+
+test("stride 恒为整数，且 requestCount × stride ≥ frameCount", () => {
+    for (const visibleEndSec of [1, 60, 300, 900, 5000, 100_000]) {
+        const window = resolveParamFetchWindow({
+            visibleStartSec: 0,
+            visibleEndSec,
+            framePeriodMs: 5,
+        });
+        expect(Number.isInteger(window.stride)).toBe(true);
+        expect(window.stride).toBeGreaterThanOrEqual(1);
+        expect(window.requestCount * window.stride).toBeGreaterThanOrEqual(window.frameCount);
+        expect(window.requestCount).toBeLessThanOrEqual(MAX_PARAM_FRAMES);
+    }
+});
+
 test("非法输入不产生负 startFrame / 0 frameCount", () => {
     const window = resolveParamFetchWindow({
         visibleStartSec: Number.NaN,
@@ -56,4 +95,22 @@ test("非法输入不产生负 startFrame / 0 frameCount", () => {
     });
     expect(window.startFrame).toBeGreaterThanOrEqual(0);
     expect(window.frameCount).toBeGreaterThan(0);
+    expect(window.requestCount).toBeGreaterThan(0);
+    expect(window.stride).toBeGreaterThanOrEqual(1);
+});
+
+test("整工程缩放必须降采样：出站体积与采样点数挂钩", () => {
+    // 332 s 工程、5 ms 帧周期、可见区就是整段 ⇒ 约 66 000 帧。
+    // 旧预算 60 000 会让这条窗口以 stride=1 取 66 000 个点（两份数组 + JSON），
+    // 现场出站因此达到 48 MB / 60 s，主线程被解析压住。
+    const window = resolveParamFetchWindow({
+        visibleStartSec: 0,
+        visibleEndSec: 332,
+        framePeriodMs: 5,
+    });
+    expect(window.frameCount).toBeGreaterThan(MAX_PARAM_FRAMES);
+    expect(window.stride).toBeGreaterThanOrEqual(2);
+    expect(window.requestCount).toBeLessThanOrEqual(MAX_PARAM_FRAMES);
+    // 采样跨度必须覆盖整个基础窗口（与 `planParamStride` 的既有契约一致）。
+    expect(window.requestCount * window.stride).toBeGreaterThanOrEqual(window.frameCount);
 });

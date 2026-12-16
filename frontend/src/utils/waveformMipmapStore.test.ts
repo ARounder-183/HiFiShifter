@@ -129,3 +129,28 @@ describe("getBestSliceView 立体声双带兜底", () => {
         expect(view?.ch1Max).toBeUndefined();
     });
 });
+
+/**
+ * 批量预载必须消费**逐源条目数组**（`BatchWaveformMipmapEntry[]`）。
+ *
+ * 回归：后端曾返回 `HashMap<path, [L0,L1,L2]>`，Tauri 序列化成 JSON object，
+ * `for (const entry of batchResult)` 直接抛 `TypeError: e is not iterable`，
+ * 导入后的波形预载整批失败（现场 `batchPreload failed`）。
+ */
+describe("batchPreload 逐源数组契约", () => {
+    beforeEach(() => {
+        waveformMipmapStore.clear();
+        vi.clearAllMocks();
+        singleMock.mockResolvedValue(encodeStereoMipmapV2(2));
+    });
+
+    it("consumes per-source entries from the batch API and lands L2", async () => {
+        const l2 = encodeStereoMipmapV2(2);
+        vi.mocked(waveformApi.batchGetWaveformMipmap).mockResolvedValue([
+            { path: "/batch.wav", ok: true, pending: false, data: ["", "", l2], error: null },
+        ]);
+        await waveformMipmapStore.batchPreload(["/batch.wav"]);
+        await flush();
+        expect(waveformMipmapStore.getPeaks("/batch.wav", 2)).not.toBeNull();
+    });
+});

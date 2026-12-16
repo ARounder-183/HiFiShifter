@@ -23,7 +23,7 @@
 import { useCallback, useEffect } from "react";
 import type { RootState } from "../../../../app/store";
 import { readDevicePixelRatio } from "../../../../utils/devicePixelLine";
-import { pianoRollInteractionViewportBus } from "../pianoRollInteractionViewportBus";
+import { pianoRollGestureViewportBus } from "../pianoRollGestureViewportBus";
 import {
     timelineViewportNativeToState,
     timelineViewportStateToNative,
@@ -182,7 +182,7 @@ export function usePianoRollScrollKernel({
             pianoRollViewportBus.emit(next, emitPxPerSec, viewSizeRef.current.w);
             const param = editParamRef.current;
             const view = getCurrentViewportForScrollbar(param);
-            pianoRollInteractionViewportBus.publish({
+            pianoRollGestureViewportBus.publish({
                 scrollLeftPx: next,
                 pxPerSec: emitPxPerSec,
                 viewportWidthPx: viewSizeRef.current.w,

@@ -2,7 +2,7 @@
 //!
 //! 【为什么需要 trait】此前"宿主历史"在类型上就是 `Arc<NativeHost>`（具体类型），
 //! 于是"宿主不提供撤销栈"只能表达为 `None`，调用点用 `is_some()` 做 match guard 跳过
-//! —— 跳过意味着 `undo_timeline` / `redo_timeline` / `set_history_position` 在
+//! —— 跳过意味着 `history_step` / `history_seek` 在
 //! Cubase / Logic / Studio One 这类不暴露撤销栈的宿主上**静默 no-op**，用户按 Ctrl+Z
 //! 什么都不发生，也没有任何提示。
 //!
@@ -102,8 +102,8 @@ mod tests {
 
     /// 没有宿主撤销栈时，权威必须是**本地**实现而不是 `None`。
     ///
-    /// 【为什么这是回归测试】此前 `get_history_state` / `undo_timeline` / `redo_timeline`
-    /// / `set_history_position` 都用 `project_history_host().is_some()` 做 match guard ——
+    /// 【为什么这是回归测试】此前 `get_history_state` / `history_step` / `history_seek`
+    /// 都用 `project_history_host().is_some()` 做 match guard ——
     /// 宿主不提供撤销栈时这几条命令落到通用分支被静默丢弃，用户按 Ctrl+Z 毫无反应。
     /// 现在"没有宿主撤销栈"是 `LocalHistory` 这个实现，快照带 `backend: "local"`，
     /// 前端据此按 op key 本地化。

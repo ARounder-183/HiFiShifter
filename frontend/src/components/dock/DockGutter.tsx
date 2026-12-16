@@ -98,6 +98,36 @@ export function DockGutter({
         [dir, max, min, onCommit, onLive, sign, value],
     );
 
+    /*
+     * 键盘可达：`↑/↓`（row）或 `←/→`（col）每次 8px，`Home/End` 到极值，
+     * `Enter` 复位。此前它只有 `role="separator"` 与 aria 数值 —— 读屏能读出
+     * "可调"，键盘却调不动。
+     */
+    const onKeyDown = useCallback(
+        (event: React.KeyboardEvent<HTMLDivElement>) => {
+            const increase = dir === "row" ? event.key === "ArrowUp" : event.key === "ArrowRight";
+            const decrease = dir === "row" ? event.key === "ArrowDown" : event.key === "ArrowLeft";
+            if (increase || decrease) {
+                event.preventDefault();
+                // 键盘语义与指针方向无关：↑/→ 永远是"变大"。
+                const step = 8 * (increase ? 1 : -1);
+                const next = Math.min(max, Math.max(min, Math.round(value + step)));
+                onCommit(next);
+                return;
+            }
+            if (event.key === "Home" || event.key === "End") {
+                event.preventDefault();
+                onCommit(event.key === "Home" ? min : max);
+                return;
+            }
+            if (event.key === "Enter" && onReset) {
+                event.preventDefault();
+                onReset();
+            }
+        },
+        [dir, max, min, onCommit, onReset, value],
+    );
+
     return (
         <div
             // `hs-touch-none`：与 `DockSplitter` 同因 —— 按下即拖，触摸上要收回
@@ -111,8 +141,10 @@ export function DockGutter({
             aria-valuenow={value}
             aria-valuemin={min}
             aria-valuemax={max}
+            tabIndex={0}
             onPointerDown={onPointerDown}
             onDoubleClick={onReset}
+            onKeyDown={onKeyDown}
         />
     );
 }

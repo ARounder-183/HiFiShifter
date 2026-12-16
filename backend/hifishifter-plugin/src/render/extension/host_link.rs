@@ -9,7 +9,7 @@ impl ExtensionOwner {
         edits: &crate::state_channel::EditState,
         edited: bool,
     ) -> Result<(Vec<u64>, super::input::RenderInput), String> {
-        if !document.ready.load(Ordering::Acquire) {
+        if !document.model_settled.load(Ordering::Acquire) {
             return Err(format!(
                 "{}; {}",
                 crate::editor::errors::HOST_PCM_UNAVAILABLE,
@@ -19,7 +19,17 @@ impl ExtensionOwner {
         let keys = self.assigned_regions().map_err(|e| e.to_string())?;
         let mut timeline = self.assigned_timeline(document)?;
         // 所有授权轨道保留原kernel的全局solo/父链判定，clip仍只有本renderer分配区域。
-        timeline.tracks = document.workspace_timeline_locked()?.tracks;
+        //
+        // 【为什么不再直接调 `workspace_timeline_locked`】本函数只要它的 `.tracks`，
+        // 而它会克隆整份已发布时间线、重投影宿主静音 / take 事实 / 乐理上下文、再求解
+        // 整条父链 —— 一次 `apply_workspace_edits_with_progress` 要为 52 个实例各做一遍。
+        // 现在文档在**每次模型收口**时算一次并缓存（见 `refresh_workspace_tracks_locked`），
+        // 这里是一次 `Arc` 克隆。缓存缺席（首轮 / 时间线还没发布）时退回原路径：
+        // 慢，但正确 —— 而且那两种情形本来就只发生一次。
+        timeline.tracks = match document.workspace_tracks() {
+            Some(tracks) => (*tracks).clone(),
+            None => document.workspace_timeline_locked()?.tracks,
+        };
         // 【为什么这里也要播种宿主 take 事实】渲染路径**不经过** `workspace_timeline_locked`
         // 的 clip 过滤（见上一行的注释：只借了 tracks）。而 `assigned_timeline` 读的是
         // `document.timeline`（ARA 映射产物），ARA **没有**方向位/循环源/声道模式
@@ -55,7 +65,7 @@ impl ExtensionOwner {
                 // 权威表里的锚层与 `pitch_edit_user_modified`。
                 // 【为什么读冻结的 `edits` 而不是再锁一次 `document.edits`】本函数在
                 // 调用方的短事务里工作，`edits` 就是那一刻冻结的快照（各调用点都写作
-                // `document.edits.lock_or_recover().clone()`）。回头去锁活表既与本函数
+                // `document.edits.lock_or_recover_ranked(crate::sync::LockRank::Edits).clone()`）。回头去锁活表既与本函数
                 // 其余输入不是同一代数据，也会在"调用方仍持有那把锁"的写法下**自锁**：
                 // `Mutex` 不可重入，整条渲染路径就此停死。
                 let edited = edits
@@ -144,7 +154,7 @@ impl ExtensionOwner {
         // 换不来任何信息，只会白白多算一遍、多占一份工作缓冲。真正会出错的是上面那个
         // 中间窗口，所以判据是"有原生扩展 且 清单还没到"。
         let facts_pending =
-            self.native_host().is_some() && document.ui_tracks.lock_or_recover().is_empty();
+            self.native_host().is_some() && document.ui_tracks_snapshot().is_empty();
         let kernel_render = edited
             || !resolved.authority.is_pristine()
             || stretch
@@ -218,7 +228,7 @@ impl ExtensionOwner {
         }
         let mut timeline = document
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .clone()
             .ok_or("host timeline unavailable")?;
         if let Some(tempo) = document.clock.tempo() {

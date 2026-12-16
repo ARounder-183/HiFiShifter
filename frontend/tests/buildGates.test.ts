@@ -23,7 +23,8 @@
  * 与门禁各写一份 `tsc` 参数，改一处就会让两边对"什么叫类型检查"产生分歧，而
  * 那正是这类门禁最常见的失效方式。
  *
- * 【代价】约 15 秒（`tsc -b` 是增量构建，CI 冷启动更久）。因此超时给到 5 分钟。
+ * 【代价】热跑约 4 秒（`tsc -b` 命中增量构建信息；CI 冷启动仍是全量，几十秒）。
+ * 因此超时给到 5 分钟。
  * 这点时间换"构建不可能在测试全绿时坏掉"，是划算的。
  *
  * 【为什么这个文件在 `tests/` 而不在 `src/`】它要起子进程，于是需要
@@ -353,4 +354,111 @@ test("前端门禁入口调用体积预算", () => {
         bundleIndex,
         "体积预算必须排在 vite build 之后（dist 还不存在时无法测量）",
     ).toBeGreaterThan(buildIndex);
+});
+/*
+ * ── 第二轮：崩溃取证与预算门禁 ───────────────────────────────────────────────
+ *
+ * 这一组守的是 2026-12-05 那次"Alt+Slip 长 MIDI Take ⇒ 窗口永久无响应"留下的
+ * 三条结构性教训。三条都**编译得过、测试也绿**，只有机械检查才记得住。
+ */
+
+/** 递归收集目录下的源文件（跳过测试与 node_modules）。 */
+function collectSources(dir: string, out: string[] = []): string[] {
+    for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        if (statSync(full).isDirectory()) {
+            if (entry !== "node_modules") collectSources(full, out);
+        } else if (/\.(ts|tsx)$/.test(entry) && !/\.test\./.test(entry)) {
+            out.push(full);
+        }
+    }
+    return out;
+}
+
+test("★ 平铺原语的每一个生产调用点都显式给预算（G-02）", () => {
+    /*
+     * 【要钉死什么】上一轮把预算加在**调用点**上，于是漏掉一个调用点就等于
+     * 无界平铺 —— 而漏掉的那一个（钢琴卷帘的派生参考线）正好开在崩溃现场。
+     * 原语现在有有限缺省值（第二道防线），这条门禁守的是**第一道**：调用点必须
+     * 自己说清楚它允许算多少。
+     */
+    const allowed = new Set(["features/midiEditor/clipPreview.ts"]);
+    const findings: string[] = [];
+    for (const file of collectSources(join(process.cwd(), "src"))) {
+        const text = readFileSync(file, "utf8");
+        if (!text.includes("buildMidiNoteOccurrences(")) continue;
+        // 定义处不算调用点（它就是那个原语本身）。
+        if (text.includes("export function buildMidiNoteOccurrences(")) continue;
+        const relativePath = relative(process.cwd(), file)
+            .replaceAll("\\", "/")
+            .replace("src/", "");
+        if (allowed.has(relativePath)) continue;
+        findings.push(relativePath);
+    }
+    expect(
+        findings,
+        "这些文件调用了 buildMidiNoteOccurrences 却不在白名单里：新增调用点必须显式传 maxIterations，并在这里登记",
+    ).toEqual([]);
+
+    // 白名单里的那个文件：每个调用点都必须带 maxIterations。
+    const preview = readFileSync(
+        join(process.cwd(), "src/features/midiEditor/clipPreview.ts"),
+        "utf8",
+    );
+    const callCount = preview.split("buildMidiNoteOccurrences(").length - 1;
+    const budgetCount = preview.split("maxIterations:").length - 1;
+    expect(callCount, "clipPreview 里应有至少两个铺音符调用点").toBeGreaterThanOrEqual(2);
+    expect(budgetCount, "每个铺音符调用点都必须传 maxIterations").toBeGreaterThanOrEqual(callCount);
+});
+
+test("★ 平铺原语的缺省预算必须有限（G-01）", () => {
+    const source = readFileSync(
+        join(process.cwd(), "src/components/layout/timeline/runtime/midiNoteGeometry.ts"),
+        "utf8",
+    );
+    // 缺省值一旦退回 Infinity，"漏掉一个调用点"就重新等于"挂死"。
+    expect(source).toContain("MIDI_OCCURRENCE_ITERATIONS_DEFAULT");
+    expect(
+        /export const MIDI_OCCURRENCE_ITERATIONS_DEFAULT = \d/.test(source),
+        "缺省预算必须是一个字面数字（不能是 Infinity / 表达式）",
+    ).toBe(true);
+});
+
+test("★ 后台渲染的 idle 日志不得再按全局键去重（G-07）", () => {
+    /*
+     * 【为什么这条值得门禁】那次调查被它骗过一次：最后三条 collect 全部命中
+     * 进程全局的去重键，于是"日志停在 collect 之后"看起来像"卡在 collect 里面"。
+     * 诊断信息说谎比没有诊断信息更贵，而它删掉只需要一行。
+     */
+    const playback = readFileSync(
+        join(process.cwd(), "../backend/src-tauri/src/commands/playback.rs"),
+        "utf8",
+    );
+    expect(playback, "全局去重键必须已经删除").not.toContain("LAST_IDLE_LOG_KEY");
+    expect(playback, "每条 idle 日志都要带请求序号").toContain("[bg_render] idle: request=");
+});
+
+test("★ 挂起探针必须在另一条线程上，且记录要落盘（G-05）", () => {
+    const services = join(process.cwd(), "src/services");
+    // ① 判定跑在 Worker 里（主线程永久阻塞时它照常醒来）。
+    expect(existsSync(join(services, "mainThreadWatchdog.worker.ts"))).toBe(true);
+    const worker = readFileSync(join(services, "mainThreadWatchdog.worker.ts"), "utf8");
+    expect(worker, "Worker 必须真的起一个定时器判定").toContain("setInterval(");
+    // ② 记录落 IndexedDB（进程被杀也留得下）。
+    const report = readFileSync(join(services, "hangReport.ts"), "utf8");
+    expect(report, "挂起记录必须落 IndexedDB").toContain("indexedDB");
+    // ③ 应用入口真的装了它，而且**只装一次**。
+    //
+    // 【为什么两端都要钉】"写了安全网却没接线"等于没有安全网（这一轮就是这么
+    // 白丢了一整次现场）；而"接两次"会得到两份 Worker + 两份日志本，把现场搅浑。
+    // 入口必须在 `main.tsx`：它比 `App.tsx` 早，覆盖偏好灌入到应用挂载的整段时间。
+    const entry = readFileSync(join(process.cwd(), "src/main.tsx"), "utf8");
+    expect(entry, "main.tsx 必须安装看门狗").toContain("installMainThreadWatchdog()");
+    const app = readFileSync(join(process.cwd(), "src/App.tsx"), "utf8");
+    expect(app, "App.tsx 不得再装一次（会得到两份 Worker）").not.toContain(
+        "installMainThreadWatchdog()",
+    );
+    // ④ 跨线程读不到 SharedArrayBuffer 时必须有降级路径。
+    const installer = readFileSync(join(services, "mainThreadWatchdog.ts"), "utf8");
+    expect(installer, "必须实现 postMessage 降级路径").toContain('kind: "beacon"');
 });

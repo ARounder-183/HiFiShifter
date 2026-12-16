@@ -74,9 +74,10 @@ export const TimelineWaveformSurface = React.memo(function TimelineWaveformSurfa
                     1,
                     props.rowHeight - CLIP_BODY_PADDING_Y - CLIP_HEADER_HEIGHT,
                 );
-                // 多 Take clip 展开为每音频 Take 一个 lane 场景 clip；空间不足
-                // 或开关关闭时回退为单 active-take 投影（与 DOM 命中区同套
-                // takeLanes 数学，lane 边界逐像素一致）。
+                // 多 Take clip 展开为每个**音频** Take 一条波形 lane；lane
+                // 布局本身覆盖全部 Take（含 MIDI），MIDI lane 的音符预览由
+                // 画布细节层画在同一几何上。空间不足或开关关闭时回退为单
+                // active-take 投影（与 DOM 命中区同套 takeLanes 数学）。
                 const sceneClips: WaveformSceneClip[] = [];
                 for (const clip of clips.slice().sort(compareClipLayerOrder)) {
                     const laneClips = expandClipToTakeSceneClips(

@@ -85,7 +85,16 @@ impl ExtensionOwner {
         if slot.as_ref().is_some_and(|queue| !queue.is_closed()) {
             return;
         }
-        match super::preparation::PreparationQueue::new() {
+        // 【回滚阀】池化是这一轮最大的一处结构改动，出问题时要能一行切回去：
+        // `HFS_PREPARE_DEDICATED=1` 让每个实例回到「自己一条线程」的旧形态。
+        let dedicated = std::env::var("HFS_PREPARE_DEDICATED")
+            .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+        let built = if dedicated {
+            super::preparation::PreparationQueue::new_dedicated()
+        } else {
+            super::preparation::PreparationQueue::new()
+        };
+        match built {
             Ok(queue) => *slot = Some(Arc::new(queue)),
             Err(error) => {
                 // 【为什么只记日志】绑定本身仍然有效；没有准备队列只会让快照停在
@@ -330,17 +339,21 @@ impl ExtensionOwner {
     pub fn editor_session(
         self: &Arc<Self>,
     ) -> Result<Arc<crate::editor::session::EditorSession>, String> {
-        if !self.is_bound() && !self.bound_once.load(Ordering::Acquire) {
+        let session = if !self.is_bound() && !self.bound_once.load(Ordering::Acquire) {
             // 【为什么"形态还没落定"也要给会话】形态要等 `setActive` 之后
             // `ARA_BINDING_GRACE`（5 秒）才落定，而**窗口打开的那一刻必然早于它**：
             // 那时拒绝服务就等于"非 ARA 宿主永远打不开界面"—— 探活拿到
             // `ARA_NOT_BOUND`（终态），整页替换成"插件会话不可用"，而且不可恢复。
             // 从未绑定过 ARA 的实例只有一条能服务界面的路（Capture 会话），所以这里
             // 不按形态分支。宿主**真的**绑上 ARA 之后 `is_bound()` 为真，自然走文档那份。
-            return self.capture_session();
-        }
-        // 绑定过又关闭：那才是真的"会话已结束"，必须如实报错而不是悄悄变成 Capture。
-        self.editor_document()?.editor_session()
+            self.capture_session()?
+        } else {
+            // 绑定过又关闭：那才是真的"会话已结束"，必须如实报错而不是悄悄变成 Capture。
+            self.editor_document()?.editor_session()?
+        };
+        // 宿主是否提供撤销栈决定参数历史记在哪一本账里（见 `EditorSession::host_history`）。
+        session.set_host_history(self.project_history_host().is_some());
+        Ok(session)
     }
 
     /// Capture 形态的会话；每个实例唯一（`OnceLock`）。
@@ -484,10 +497,13 @@ impl ExtensionOwner {
 
     /// 只返回同文档活入口的拥有引用接口；其project()仍钉在初始化时的真实所属工程。
     pub(crate) fn project_history_host(&self) -> Option<Arc<crate::host::NativeHost>> {
-        let document = self.editor_document().ok()?;
+        // 【非 ARA 也要能拿到宿主历史】旧实现第一行就要求文档，普通插入因此永远
+        // 没有 undo，连带所有 MIDI 写命令都被判成“宿主 MIDI 不可用”。原生宿主
+        // 自己就有 project history；文档只对“同文档的其它实例”这条回退有意义。
         if let Some(host) = self.native_host().filter(|host| host.has_project_history()) {
             return Some(host);
         }
+        let document = self.editor_document().ok()?;
         document.renderer_owners().iter().find_map(|owner| {
             owner
                 .native_host()
@@ -635,6 +651,16 @@ impl ExtensionOwner {
     ///
     /// 【为什么不用枚举那套节流】见 [Self::host_bypass] 与 `host_bypass_sample_ms` 的
     /// 说明：枚举会退避到秒级，而旁通必须在一个 tick 的量级内被看见。
+    /// 宿主是否为本实例创建了编辑器视图（见 `ExtensionOwner::view_attached`）。
+    pub(crate) fn view_attached(&self) -> bool {
+        self.view_attached.load(Ordering::Acquire)
+    }
+
+    /// 视图创建 / 销毁时由 GUI 层写入（见 `EditorClient::open` / `close`）。
+    pub(crate) fn set_view_attached(&self, attached: bool) {
+        self.view_attached.store(attached, Ordering::Release);
+    }
+
     pub(super) fn poll_host_bypass(&self) {
         const INTERVAL_MS: u64 = 100;
         if self.host_bypass_sample_age_ms() < INTERVAL_MS {

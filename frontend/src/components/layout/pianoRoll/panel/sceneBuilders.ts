@@ -19,6 +19,7 @@
 import { resolveScaleNotes, transposePitchByScaleSteps } from "../../../../utils/musicalScales";
 import type { ScaleLike } from "../../../../utils/musicalScales";
 import { clamp } from "../../timeline";
+import { pitchValueToY } from "../../../../features/midiEditor/previewProjection";
 import { buildScaleSegments } from "../../../../utils/tempoMap";
 import { PITCH_MAX_MIDI, PITCH_MIN_MIDI } from "../constants";
 import {
@@ -42,6 +43,7 @@ import {
 } from "../childPitchOffsetParams";
 import type { ParamName, ParamViewSegment, ValueViewport } from "../types";
 import { resolveParamBlockFrameView } from "../paramBlockFrame";
+import { resolveOrigState } from "../origCurveState";
 import { timeToFrame } from "../utils";
 import { viewportEndSec, viewportStartSec } from "../../renderKernel/timelineAxis.js";
 import { verticalScrollTopFromCenter } from "../verticalScrollMapping";
@@ -280,13 +282,7 @@ export function valueToY(
 
     const H = Math.max(1, h);
     if (param === "pitch") {
-        const absMin = PITCH_MIN_MIDI;
-        const absMax = PITCH_MAX_MIDI;
-        const view = pitchViewRef.current;
-        const span = clamp(view.span, 1e-6, absMax - absMin);
-        const min = clamp(view.center - span / 2, absMin, absMax - span);
-        const t = (clamp(v, absMin, absMax) - min) / Math.max(1e-9, span);
-        return (1 - t) * H;
+        return pitchValueToY(v, pitchViewRef.current.center, pitchViewRef.current.span, H);
     }
 
     if (isChildPitchOffsetCentsParam(param)) {
@@ -717,7 +713,19 @@ export function buildCurveLayers(
     if (pv) {
         const editValues = pv.edit;
 
-        if (pv.orig.length >= 2) {
+        const origState = resolveOrigState(pv);
+        if (pv.orig.length >= 2 && origState !== "absent") {
+            // 【两种降级必须分得开】
+            //
+            //   * `stale`：这条原线来自**上一份** clip 布局（后端刚拉伸 / 移动过
+            //     item，重组装还没跑完）。它与"线是新的"画出来一模一样，用户只能靠
+            //     "再画一笔试试"来判断 —— 所以降透明度：形状仍按真实数据画（不是
+            //     占位），但一眼能看出它还没跟上。
+            //   * `absent`：这条根**真的**还没有原线。以前它和 `stale` 共用同一个
+            //     布尔，于是要么画出一条早就不存在的旧线，要么把"没有"画成"有"。
+            //     现在整段不画：没有就是没有。
+            const origRgba = parseRgbaColor(normalizeCssColor(colors.origCurve));
+            const origAlpha = origState === "stale" ? origRgba[3] * 0.45 : origRgba[3];
             layers.push({
                 values: pv.orig,
                 param: editParam,
@@ -725,7 +733,7 @@ export function buildCurveLayers(
                 stride: pv.stride,
                 framePeriodMs: pv.framePeriodMs,
                 lineWidthPx: 1.8,
-                rgba: parseRgbaColor(normalizeCssColor(colors.origCurve)),
+                rgba: [origRgba[0], origRgba[1], origRgba[2], origAlpha],
                 dash: toDashTuple(getFixedDashPattern(6, 6)),
                 projection: "curve",
                 valueToY: (v) => project(editParam, v),

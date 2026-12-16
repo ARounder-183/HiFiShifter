@@ -61,6 +61,16 @@ const RENDER_RETRY_BACKOFF: Duration = Duration::from_secs(5);
 /// 预算内的快速重试间隔。
 const RENDER_RETRY_INTERVAL: Duration = Duration::from_millis(150);
 
+/// 一轮渲染要持续多久才**值得**占用状态栏。
+///
+/// 【为什么"有任务"不等于"在渲染"】`render_task` 在**每一轮**渲染尝试里都存在，
+/// 包括那些十几毫秒就返回 `Nothing` 的空轮。宿主拖动 clip 的那几秒里每几百毫秒
+/// 就会发布一次空模型，actor 按 [`RENDER_RETRY_INTERVAL`] 重试 —— 任务对象于是以
+/// ~7 Hz 的节奏生灭。状态快照只在命令收尾刷新，用户一动界面（缩放 / 滚动）就恰好
+/// 采到其中几次，左下角"渲染中"于是一闪一闪。看不见的工作不该有读数：门槛取一个
+/// 远高于空轮往返、又远低于人眼可辨的量级。
+const RENDER_VISIBLE_AFTER_MS: u64 = 250;
+
 /// 波形授权判定的三个答案（见 `EditorSession::check_source`）。
 ///
 /// 【为什么必须三态】`Ready` 与 `Denied` 之间那一段不是错误，是**时序**：我们刚
@@ -269,6 +279,8 @@ enum Job {
     /// 两条线程之间。
     EnqueueSyllableAnalysis(UiRequest, Option<u64>),
     Barrier(mpsc::Sender<()>),
+    /// 一批音节分析算完的结果，只能在 actor 上提交。
+    SyllableAnalysisBatch(Box<SyllableAnalysisBatchCompletion>),
     /// 只唤醒 actor 回到循环顶部，不携带命令、不推进任何票据。
     ///
     /// 【为什么需要它】`request_reload` 要"立刻"被看到，但它不是用户编辑。
@@ -276,12 +288,6 @@ enum Job {
     /// 永远追不上的位置（见 `request_reload` 的说明）。专用唤醒把"叫醒"与
     /// "记账"彻底分开。
     Wake,
-    /// 慢车道算完的结果，只能在 actor 上提交。
-    ///
-    /// 【为什么载荷里带请求身份】分析是异步的，提交时的时间线可能已经换过
-    /// Clip/Take/源。actor 必须在提交前用同一份身份复核，过期结果直接丢弃；
-    /// 身份记录也负责“同一 Clip/Take 只跑一次”的去重，以及每个请求只回执一次。
-    SyllableAnalysis(Box<SyllableAnalysisCompletion>),
     Close,
 }
 
@@ -314,15 +320,48 @@ impl Clone for SyllableAnalysisRequest {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct SyllableAnalysisCompletion {
     pub request: SyllableAnalysisRequest,
     pub result: Result<Value, String>,
+}
+
+/// A finished batch on its way back to the actor. The slow-lane worker only
+/// computes; every state mutation (flight removal, take write, block view,
+/// response) happens on the actor thread.
+pub(crate) struct SyllableAnalysisBatchCompletion {
+    pub id: u64,
+    pub sink: UiSink,
+    pub batched: bool,
+    pub slots: Vec<SyllableBatchSlot>,
+    pub results: Vec<Result<Value, String>>,
 }
 
 /// One in-flight analysis per Clip/Take; duplicate requests share its sink.
 struct SyllableAnalysisWaiter {
     id: u64,
     sink: UiSink,
+    /// True when the waiter is one slot of a batch command. Batch waiters are
+    /// answered **once** with a results array after every slot is settled;
+    /// single waiters keep the historical one-response-per-clip shape.
+    batch: bool,
+}
+
+/// One slot of a batch analysis request, in the caller's original order.
+///
+/// 【为什么用槽位而不是两个数组】批量的回执必须与请求同序：前端把结果按
+/// clipId 合并，乱序不会丢数据，但“已经是最新分析”的 Clip 不经过慢车道，
+/// 它们与真正计算的 Clip 必须共享同一份顺序来源。槽位把“立即结果 / 待计算 /
+/// 重复请求”三种状态写在类型里，提交时只按顺序走一遍。
+pub(crate) enum SyllableBatchSlot {
+    /// Already current; no slow-lane work is needed.
+    Immediate(serde_json::Value),
+    /// Frozen request that will run on the syllable slow lane.
+    Request(Box<SyllableAnalysisRequest>),
+    /// The same command id is already waiting on an in-flight analysis. This
+    /// only happens for a duplicated batch invocation; report it per clip
+    /// instead of leaving that promise unanswered.
+    AlreadyRunning { clip_id: String },
 }
 
 struct SyllableAnalysisFlight {
@@ -541,7 +580,22 @@ struct Loaded {
 const AUTO_PITCH_WRITE_QUIET: Duration = Duration::from_millis(400);
 
 /// 单轮最多发多少条片段（见 [`EditorSession::service_auto_pitch_write`] 的批次说明）。
-const AUTO_PITCH_WRITE_BATCH: usize = 64;
+///
+/// 【为什么是 8 而不是 64】这一轮之前在**一次心跳里**写完 52 条：每条都要读一次
+/// 宿主 chunk、写一次包络，再 `UpdateItem` + `UpdateArrange` —— 而后者会同步回调
+/// 全部 53 个 ARA 实例。actor 被占住 4.3 s，渲染命令一条都进不来（现场宿主播放
+/// 位置冻结 4311 ms）。
+///
+/// 8 条一片之后，actor 每 100 ms 只被占住一小段，其余时间照常服务渲染与 GUI 命令；
+/// 52 条会在 7 个心跳内收敛完（约 0.7 s），而**用户可感的"卡住"消失了**。
+const AUTO_PITCH_WRITE_BATCH: usize = 8;
+
+/// 两片之间的让路间隔。
+///
+/// 【为什么需要它】心跳本身就是 100 ms 一拍，但 `due` 若被设成"立刻"，下一拍会
+/// 紧接着再来一片。留 50 ms 的空隙让渲染/命令队列真的能插进来 —— 这正是"自动写入
+/// 与渲染并行"的实现方式：不是多线程，而是**把 actor 的占用切碎**。
+const AUTO_PITCH_WRITE_SLICE_GAP: Duration = Duration::from_millis(50);
 
 /// 「算不出包络」这个状态的指纹值。
 ///
@@ -687,6 +741,98 @@ pub(crate) struct UiClip {
     pub(crate) start_sec: f64,
     pub(crate) length_sec: f64,
     pub(crate) active_take_id: Option<String>,
+    /// 活动 take 的音高来源；`None` = 不是来源（与"不是 MIDI 内容"用
+    /// `midi_preview` 区分）。
+    ///
+    /// 【为什么进这份索引】`edit_midi_take` 在宿主线程上要回答"这条 clip 是不是
+    /// 音高来源、试听设置是什么"，而它此前为此取 `timeline` 锁 —— 那把锁会被
+    /// 会话 actor 在整份投影期间持有（见 [`UiIndex`]）。两者都在发布时已知，
+    /// 没有理由让宿主线程再问一次时间线。
+    pub(crate) midi_pitch_source: hifishifter_kernel::midi_take::PitchSourceState,
+    /// 活动 take 的 MIDI 试听设置（与 `midi_pitch_source` 同源、同一次发布写入）。
+    /// `None` = 这条片段没有 MIDI 内容。
+    pub(crate) midi_preview: Option<hifishifter_kernel::midi_take::MidiPreviewSettings>,
+}
+
+/// GUI 线程可读的**整份**只读索引：片段 + 选中轨 + BPM。
+///
+/// 【为什么把三样东西放在一次 `Arc` 交换里】它们都来自同一份已发布的时间线，
+/// 而宿主线程上的命令（`close_track_gaps` / `rename_clip_take` /
+/// `create_midi_item` / `import_midi_as_host_take` / `replace_midi_host_take` /
+/// `edit_midi_take`）需要其中两三项。分成三个锁就有三个不一致的窗口 ——
+/// "选中的轨"与"这条 clip 在不在"会短暂互相矛盾，而调用方只能猜哪一个是新的。
+/// 一次交换同时给出三者，读方只克隆一个 `Arc`，持有时间是纳秒级。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct UiIndex {
+    pub(crate) clips: Vec<UiClip>,
+    /// 当前选中轨（编辑器命名空间里的 id）。
+    pub(crate) selected_track_id: Option<String>,
+    /// 工程 BPM（MIDI 导入的默认换算依据）。
+    pub(crate) bpm: f64,
+}
+
+impl UiIndex {
+    pub(crate) fn clip(&self, id: &str) -> Option<&UiClip> {
+        self.clips.iter().find(|clip| clip.id == id)
+    }
+}
+
+/// 一条已经推送出去的参考曲线身份。
+///
+/// 【为什么不能只存指纹】指纹只回答"这条 clip 的几何/内容变了吗"，而前端还需要
+/// 回答"这份载荷比手上的新吗"。序号是**发出顺序**，窗口是**这份载荷描述的是哪一段
+/// 源**；三者缺一，晚到的旧回包就会覆盖新曲线（现场：拉伸后参考线永久 stale）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EmittedClipPitch {
+    /// 曲线指纹（`pitch_clip::clip_pitch_emit_key`）。
+    pub key: u64,
+    /// 推送序号（会话内单调）。
+    pub seq: u64,
+    /// 这条曲线覆盖的源窗口（秒）。
+    pub source_window: [f64; 2],
+}
+
+/// 编辑器时间线锁：**不属于**文档锁序图（`DocumentSession` 的五把锁）。
+///
+/// 【为什么包一层】`DocumentSession` 的锁序是 `transaction → edits → timeline →
+/// 宿主事实`；而 `EditorSession.timeline` 是另一个对象。命令路径经常先持它再读
+/// 文档（例如 `present_host_inventory` 会取 `document.edits`），工作区路径又持
+/// `document.edits` 再取 `document.timeline`。把编辑器时间线也按 `Timeline` 排位，
+/// 会把这两条**互不相干**的锁误判成环。这里保留锁与毒化恢复行为，但显式不登记 rank。
+pub(crate) struct EditorTimelineLock(Mutex<TimelineState>);
+
+impl EditorTimelineLock {
+    pub(crate) fn new(value: TimelineState) -> Self {
+        Self(Mutex::new(value))
+    }
+
+    /// 兼容调用点：参数只是文档锁序的标记，编辑器时间线不参与排序。
+    #[track_caller]
+    pub(crate) fn lock_or_recover_ranked(
+        &self,
+        _rank: crate::sync::LockRank,
+    ) -> std::sync::MutexGuard<'_, TimelineState> {
+        self.0.lock_or_recover()
+    }
+
+    #[track_caller]
+    pub(crate) fn lock_or_recover_checked(
+        &self,
+    ) -> (std::sync::MutexGuard<'_, TimelineState>, bool) {
+        self.0.lock_or_recover_checked()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.0.is_poisoned()
+    }
+}
+
+impl std::ops::Deref for EditorTimelineLock {
+    type Target = Mutex<TimelineState>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 pub struct EditorSession {
@@ -696,7 +842,7 @@ pub struct EditorSession {
     /// 一个枚举让"Capture 没有文档"成为**编译期可见**的事实，而不是一个可能被忽略的
     /// `Option`。取值一律通过 [`Self::document`] / [`Self::require_document`]。
     backing: SessionBacking,
-    pub(crate) timeline: Mutex<TimelineState>,
+    pub(crate) timeline: EditorTimelineLock,
     /// 组件 state 恢复出来的 Capture 用户编辑，等待下一次时间线加载时叠上去。
     ///
     /// 【为什么放在会话上而不是 owner 上】它是"要应用进本会话时间线的数据"，
@@ -707,20 +853,6 @@ pub struct EditorSession {
     /// "几何刷新后整份视图看起来不同"。
     pub(super) param_intents: Mutex<Vec<hifishifter_kernel::editor::ParamEditIntent>>,
     pub(super) history: Mutex<TimelineHistory>,
-    /// 参数权威的逐步快照：history record index → authority。
-    /// 显示数组不再进历史；undo/redo 只回放这一层。
-    authority_history: Mutex<
-        std::collections::BTreeMap<
-            usize,
-            hifishifter_kernel::editor::param_authority::ParamAuthority,
-        >,
-    >,
-    block_edit_history: Mutex<
-        std::collections::BTreeMap<
-            usize,
-            std::collections::BTreeMap<String, hifishifter_kernel::param_blocks::ParamBlockEditSet>,
-        >,
-    >,
     pub(super) project: Mutex<ProjectState>,
     // 设置**不在**这里：它属于用户，不属于某一个 ARA 文档。此前它是本结构体的字段，
     // 于是每个工程一份、初始化为出厂默认，换工程即丢。现在由进程级的
@@ -732,7 +864,14 @@ pub struct EditorSession {
     // 按 GUID 取字节。与 App 侧同形状、同上限，语义见内核 `editor::midi_import`。
     pub(super) clipboard_midi: Mutex<std::collections::VecDeque<(String, Vec<u8>)>>,
     // 只保留已获ARA授权后生成的GUI媒体元信息/路径，不保留或复用实时播放PCM。
-    display_waveforms: Mutex<HashMap<String, (String, hifishifter_kernel::state::Clip)>>,
+    /// 显示波形缓存：clip id → (take GUID, 上一次的 clip, 连续缺席轮数)。
+    ///
+    /// 【为什么带缺席轮数】`ui_tracks` 是一份**会不完整**的读数（授权抖动、folder
+    /// 后代读取失败、region 尚未重发都会让某条 item 缺席一轮）。把"这一轮没枚举到"
+    /// 当成"这个 item 没了"来淘汰缓存，就会出现：静音一个 item ⇒ 缓存被删 ⇒ 解除
+    /// 静音后 clip 仍在，但 `source_path` 只能从缓存恢复 ⇒ 永久停在无源占位。
+    /// 只有**连续若干轮完整枚举**都缺席，才是删除。
+    display_waveforms: Mutex<HashMap<String, (String, hifishifter_kernel::state::Clip, u8)>>,
     pcm_dir: PathBuf,
     source_files: super::source_files::SourceFiles,
     pub(super) peaks: Mutex<HashMap<String, Arc<hifishifter_kernel::hfspeaks_v2::HfsPeakFile>>>,
@@ -777,6 +916,50 @@ pub struct EditorSession {
     /// 归因到了音高分析上 —— 而分析其实只跑了 3 次。
     revision_bumps_dirty: AtomicU64,
     revision_bumps_publish: AtomicU64,
+    /// 上一次推送给前端的参考曲线身份：clip id → 曲线指纹（见
+    /// `pitch_clip::clip_pitch_emit_key`）。
+    ///
+    /// 【为什么按会话存】曲线是"这条 clip 的窗口长什么样"的函数，而窗口属于会话
+    /// 自己的时间线（命名空间化的 id）。会话换一份时间线时这张表跟着失效，正是
+    /// 想要的语义：新时间线上的每条 clip 都该重新发一次。
+    emitted_clip_pitch: Mutex<HashMap<String, EmittedClipPitch>>,
+    /// 原线"等待重新组装"的起点（根轨 id → 进程内单调毫秒）。
+    ///
+    /// 【为什么记在会话上而不是参数 entry 上】`install_document_params` 每一轮都从
+    /// **文档侧合成视图**克隆 entry，那份视图由 `RootBaseline::display()` 重建，
+    /// 不携带任何"我这一轮被丢了键"的运行时状态。把它放进 entry 等于每轮清零 ——
+    /// 而"已经等了多久"正是这个读数唯一要说的事。
+    ///
+    /// 【为什么需要它】`pitch_orig_key` 被丢弃后界面把原线画成"未组装"的半透明
+    /// 状态，那是对的，前提是这次等待会结束。一旦组装因为别的原因（region 挂不上
+    /// item、清单不完整）迟迟不收敛，等待就变成永久：用户看到"移动 clip 之后原线
+    /// 再也不更新"，而日志里只有一条被限流的 `key-mismatch`。
+    pitch_assembly_pending: Mutex<HashMap<String, u64>>,
+    /// **「参数曲线需要重取吗」的唯一来源**（前端 `paramsEpoch` 的触发量）。
+    ///
+    /// 【为什么与 `generation` 分开】`generation` 是**编辑**代次，同时承担"工程脏不脏"
+    /// 的判据（`commands.rs` 用 `generation != applied`）。把宿主几何变化算进去，会让
+    /// "宿主只移动了一个 item"把工程标脏。而"参数需要重取"必须把几何算进去 ——
+    /// 原始音高线（虚线）是按**当前 clip 布局**组装出来的，布局一变它就是旧的。
+    ///
+    /// 【旧实现为什么是症状一的根因】时间线载荷里的 `params_revision` 直接复用了
+    /// `generation`，而它只有一个写者：参数写入。于是**拉伸一个 item 不会让它前进**
+    /// ⇒ 前端不重取 ⇒ 虚线保持旧数组，直到用户再画一笔（那笔会推进 `generation`）
+    /// 才"突然"恢复正常。这与用户的描述逐字吻合。
+    ///
+    /// 【两个写者，都只在参数语义真的变化时前进】
+    ///   1. [`Self::mark_dirty`]：用户写入曲线（与旧行为一致）；
+    ///   2. [`Self::note_analysis_baseline_published`]：某条根的基线**真的**换了
+    ///      —— 布局变化、分析完成、冷恢复都走这一条。
+    ///
+    /// 【为什么不能每帧都推进】纯轮询在两者都没变时必须不推进，否则参数编辑器会为
+    /// 一个没变的窗口反复取数（现场读数 `ui.fetch.repeat` 同一窗口每秒 6 次）。
+    params_revision: AtomicU64,
+    /// 参考曲线推送的单调序号（会话内唯一）。
+    ///
+    /// 【为什么需要它】插件推送与前端补取是两条独立通道，晚到的旧回包会覆盖新曲线。
+    /// 序号让前端能判断"这一份比手上的旧"，而窗口比对只能判断"这份是不是当前几何"。
+    clip_pitch_emit_seq: AtomicU64,
     syllable_revision: AtomicU64,
     derived_audio_fingerprint: Mutex<Option<u64>>,
     revision_bumps_analysis: AtomicU64,
@@ -800,7 +983,15 @@ pub struct EditorSession {
     /// 【为什么是 `Mutex<Arc<Vec<..>>>` 而不是直接给 `timeline` 加锁助手】这里要守的
     /// 不是"不取任何锁"，而是**不等待长临界区**。写方只在发布时构造一次索引，读方
     /// 只克隆一个 `Arc` —— 两个方向的持有时间都是纳秒级，且**永不跨** `post_message`。
-    ui_clips: Mutex<Arc<Vec<UiClip>>>,
+    ui_index: Mutex<Arc<UiIndex>>,
+    /// 宿主清单里**已发布**的轨道快照（键 = 宿主轨道 id）。
+    ///
+    /// 【为什么不是直接读 `document.ui_tracks`】那把锁在**整轮**清单投影期间被持有
+    /// （见 `present_host_inventory`）。宿主 UI 线程上的命令（新建 / 烘焙 / 拆分 MIDI
+    /// item）恰恰要问"这条轨的写目标是谁"：在宿主线程上等那把锁，等于等 actor 把投影
+    /// 做完，而 actor 的回执又要宿主泵消息 —— 这正是现场那条 ABBA 挂死。这里发布的是
+    /// 同一份表的克隆，读方只克隆一个 `Arc`，与 `ui_index` 同一纪律。
+    host_tracks: Mutex<Arc<std::collections::BTreeMap<String, crate::host::UiTrack>>>,
     /// 已经**放弃等待**原线分析的根轨道（见 [`RetryState::classify`] 的上限分支）。
     ///
     /// 【为什么需要这份状态】等待本身是对的（原线是渲染的输入之一），但等待必须**有界**：
@@ -834,6 +1025,12 @@ pub struct EditorSession {
     /// 指纹把"要不要通知"从"谁调用了"换成"内容变了没有"。
     notified_fingerprint: Mutex<Option<u64>>,
     ui_geometry_version: AtomicU64,
+    /// 非 ARA 形态的宿主 MIDI 工作区（ARA 形态不读取它）。
+    ///
+    /// 普通插入没有 DocumentSession，MIDI target 只能从 NativeHost 的 UI 清单来。
+    /// 放在会话上而不是 owner 上：它是“这个编辑器能看到哪些 MIDI”的缓存，与
+    /// 时间线同寿；owner 只负责提供宿主适配器。
+    pub(super) host_midi: crate::host::HostMidiService,
     /// 上一次把**呈现代次**（`DocumentSession::presentation_revision`）投影进
     /// `self.timeline` 时的读数。
     ///
@@ -875,8 +1072,22 @@ pub struct EditorSession {
     /// `pending` 持续为真的起点；不 pending 时为 `None`（诊断用）。
     pending_since: Mutex<Option<Instant>>,
     /// 本段 pending 是否已经报过 —— 每段只报一次，避免把诊断变成刷屏。
-    pending_reported: AtomicBool,
+    /// 已经报告到第几档（0=未报，1=3s，2=10s，3=60s）。
+    ///
+    /// 【为什么是档位而不是布尔】"pending 3 秒"与"pending 60 秒"是两件事：
+    /// 前者可能是正常往返，后者才是卡住。布尔只能报一次，于是最需要看的那一档
+    /// 永远不会出现。
+    pending_report_stage: std::sync::atomic::AtomicU8,
     render_task: Mutex<Option<RenderTask>>,
+    /// 当前这一轮渲染任务的开始时刻（`None` = 没有任务）。
+    ///
+    /// 【为什么是一把叶子锁而不是原子量】它要回答的是"这轮任务活了多久"，而
+    /// `Instant` 不能塞进原子量；换成墙钟毫秒就会在系统改时间时抖动。这把锁只在
+    /// 任务开始/结束时写、在状态读数里读一个 `Option<Instant>`，从不跨任何调用 ——
+    /// 与 `apply_cache` 同一条"叶子"纪律（见那里的说明）。
+    render_started: Mutex<Option<Instant>>,
+    /// 这一轮任务是否已经向视图宣告过 `active:true`（每个任务只宣告一次）。
+    render_announced: AtomicBool,
     /// 本次渲染的进度（0..1）；`f64::NAN` = 当前没有可报告的进度。
     ///
     /// 【为什么是原子量】写它的是 DSP 线程的进度回调，读它的是 250 ms 轮询的状态
@@ -929,7 +1140,22 @@ pub struct EditorSession {
     /// 没有任何代码在持有别的锁时取它，也没有任何代码在持有它时取别的锁 —— 它是叶子。
     apply_cache: std::sync::RwLock<Option<std::sync::Arc<Value>>>,
     closed: AtomicBool,
-    pub(super) suppress_history: AtomicBool,
+    /// 宿主是否为本文档提供撤销栈（`ProjectHistory`）。
+    ///
+    /// 【为什么必须有它】宿主模式下参数历史**只有一本**：宿主栈 + `ParamHistory`。
+    /// `TimelineHistory` 只服务 LocalHistory（宿主没有撤销栈 / Capture），在宿主模式下
+    /// 再记一份参数步骤就是上一轮 R2.3 的“两本账互相踩”。由 `ExtensionOwner::editor_session`
+    /// 在拿到会话时按 `project_history_host().is_some()` 写入；Capture 恒为假。
+    host_history: AtomicBool,
+    /// 当前显式的撤销组（`begin_undo_group` 打开；`end_undo_group` 关闭）。
+    ///
+    /// 【为什么是带身份的状态而不是布尔】旧 `suppress_history: AtomicBool` 只能表达
+    /// “现在在组里”，并发第二笔手势看到它就直接吞掉自己的检查点 —— 两笔手势并成
+    /// 一笔。现在组保存着它自己的标签，重复 begin 会如实报告
+    /// `nested gesture group while one is open`。
+    gesture: Mutex<Option<String>>,
+    /// 参数提交手势序号（仅诊断：`[param] commit stroke gesture=…`）。
+    pub(super) param_commit_seq: AtomicU64,
     /// **上一次采纳过的**宿主编辑器视图选择（A5），用于与宿主的新选择比对。
     ///
     /// 【为什么要"上次采纳的"而不是"当前选择"】`notifySelection` 是**通知**不是
@@ -988,6 +1214,48 @@ struct FadeReadout {
     min_auto_out: f64,
 }
 
+impl EditorSession {
+    /// 宿主是否为本文档提供撤销栈（由 `ExtensionOwner::editor_session` 写入）。
+    pub(crate) fn set_host_history(&self, available: bool) {
+        // Capture 没有文档：它的历史永远是本地时间线历史。
+        if self.document().is_some() {
+            self.host_history.store(available, Ordering::Release);
+        }
+    }
+
+    /// 宿主模式（有宿主撤销栈）：`TimelineHistory` 不记任何步骤，参数历史只在 ParamHistory。
+    pub(super) fn host_history_enabled(&self) -> bool {
+        self.document().is_some() && self.host_history.load(Ordering::Acquire)
+    }
+
+    /// 是否有显式的 `begin_undo_group` 组开着。
+    pub(super) fn gesture_open(&self) -> bool {
+        self.gesture.lock_or_recover().is_some()
+    }
+
+    /// 推一次本地历史状态事件。宿主模式不发：那一份由 `owner.history_authority().snapshot`
+    /// 推送（宿主栈），本地 `TimelineHistory` 的载荷会把它覆盖成另一本账。
+    pub(super) fn emit_history_state(&self) {
+        if self.host_history_enabled() {
+            return;
+        }
+        self.emit(
+            "history_state",
+            crate::editor::commands::history_state(self),
+        );
+    }
+
+    /// 本地（无宿主撤销栈）时间线历史打点；调用方已判定应记录。
+    pub(super) fn record_local_history_checkpoint(&self, timeline: &TimelineState, label: &str) {
+        history::checkpoint(
+            &mut self.history.lock_or_recover(),
+            timeline,
+            label.to_owned(),
+            || None,
+        );
+    }
+}
+
 impl ParamHost for EditorSession {
     /// ARA 形态：曲线权威在文档里，时间线上的数组只是派生缓存。
     /// Capture 形态没有文档 —— 那里的时间线**就是**权威（与独立 App 同义）。
@@ -1039,9 +1307,18 @@ impl ParamHost for EditorSession {
         if checkpoint {
             self.checkpoint_authority_step();
         }
+        let rev_before = document.authority_revision();
+        let write_started = std::time::Instant::now();
         let result =
             document.write_authority_range(&host, param, start_frame, values, present, false);
+        let write_ms = write_started.elapsed().as_millis();
         if result.is_ok() {
+            let rev_after = document.authority_revision();
+            let gesture = self.param_commit_seq.fetch_add(1, Ordering::AcqRel) + 1;
+            log::info!(
+                "[param] commit stroke gesture={gesture} start_frame={start_frame} frames={} rev_before={rev_before} rev_after={rev_after} write_ms={write_ms}",
+                values.len()
+            );
             self.note_authority_step();
             self.refresh_display_from_document();
             self.mark_dirty();
@@ -1111,19 +1388,17 @@ impl ParamHost for EditorSession {
         &self.timeline
     }
     fn checkpoint_timeline(&self, timeline: &TimelineState, operation: HistoryOp) {
-        if self.suppress_history.load(Ordering::Acquire) {
+        // 宿主模式只有一本历史（宿主栈 + ParamHistory）；组内写入由组自己的检查点覆盖。
+        if self.host_history_enabled() || self.gesture_open() {
             return;
         }
-        history::checkpoint(
-            &mut self.history.lock_or_recover(),
-            timeline,
-            operation.key().into(),
-            || None,
-        );
+        self.record_local_history_checkpoint(timeline, operation.key());
     }
     fn mark_dirty(&self) {
         self.revision_bumps_dirty.fetch_add(1, Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::AcqRel);
+        // 【曲线写入 = 参数语义变了】前端必须重取这一窗（它现在拿着的那份已经旧了）。
+        self.params_revision.fetch_add(1, Ordering::AcqRel);
         self.mark_metadata_dirty();
     }
 

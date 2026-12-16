@@ -2,6 +2,7 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import { isPluginMode } from "../../services/hostCapabilities";
 import {
+    abortGestureReducer,
     beginGestureReducer,
     endGestureReducer,
     flushDeferredSnapshot,
@@ -22,6 +23,7 @@ import type {
     SilenceDetectSettings,
     TrackMeterInfo,
     ToolMode,
+    MidiNoteEvent,
 } from "./sessionTypes";
 import { normalizeSearchSettings, type SearchSettings } from "../search/searchSettings";
 import {
@@ -76,8 +78,10 @@ import type { BaselineMode, VibratoPreset } from "../../features/vibrato/vibrato
 import type { TempoMap } from "../../utils/tempoMap";
 import { clampDenominator, normalizeTempoMap } from "../../utils/tempoMap";
 import { markProjectDirty } from "./sessionDirtyState";
+import { markStage } from "../../services/mainThreadBeacon";
+import { isUsableSourceWindow } from "./clipSourceWindow";
+import { emitEditTelemetry } from "./editTelemetry";
 import type { ClipColor, StretchAlgorithmOption } from "./sessionSlice/types";
-import type { ProjectSaveFormat } from "../../services/api/project";
 import { resolveTrackIdForClipSelection } from "./selectionFocus";
 import { applyHistoryDepths } from "./sessionSlice/history";
 import { applyTimelineState } from "./sessionSlice/helpersTimeline";
@@ -90,9 +94,14 @@ import {
     VALID_TIME_UNITS,
     MAX_TRACK_VOLUME,
 } from "./sessionSlice/settings";
+import { normalizeMidiEditorSettings, type MidiEditorSettings } from "../midiEditor/settings";
 import { clamp, normalizeClipColor } from "./sessionSlice/helpersCore";
 import { applyHostFadeAxesPreviewToClip } from "./fadeAxesPreview";
-import { getClipRateMultiplier, updateActiveTakeFromFlat } from "./sessionSlice/helpersTakes";
+import {
+    captureClipTakeSyncBefore,
+    getClipRateMultiplier,
+    syncTakesForClipEdit,
+} from "./sessionSlice/helpersTakes";
 import { initialState } from "./sessionSlice/initialState";
 import { applyClipSyllableAnalysisReducer } from "./sessionSlice/syllableMetadata";
 import { setAutoScrollModeReducer, toggleAutoScrollReducer } from "./sessionSlice/autoScroll";
@@ -107,6 +116,14 @@ import { registerTimelineEdits } from "./sessionSlice/extraReducers/timelineEdit
 import { registerClipState } from "./sessionSlice/extraReducers/clipState";
 import { registerTrack } from "./sessionSlice/extraReducers/track";
 import { registerMatchers } from "./sessionSlice/extraReducers/matchers";
+import type { SessionState } from "./sessionSlice/types";
+import {
+    clearClipSelection,
+    normalizeClipSelection,
+    replaceClipSelection,
+    selectOnlyClip,
+    type ClipSelectionSnapshot,
+} from "../selection/clipSelectionModel";
 export { rejectedMessage } from "./sessionSlice/helpersCore";
 export type { FadeCurveType } from "./sessionTypes";
 export type {
@@ -228,6 +245,7 @@ export {
     importAudioAtPosition,
     importAudioFileAtPosition,
     importMidiAsClip,
+    importMidiDirectRemote,
     importMultipleAudioAtPosition,
     importMultipleAudioFilesAtPosition,
 } from "./thunks/importThunks";
@@ -237,6 +255,60 @@ export {
     isParamBlockLayerVisible,
 } from "./sessionSlice/settings";
 
+/**
+ * 把一份 Clip 选择快照写进状态，并同步三个**投影**字段。
+ *
+ * 【为什么只能有一个写入口】选择有两个真值的时候，渲染层必然要靠"或"兜底，
+ * 而"或"会让"multi 已清空、selected 还在"变成一条永远擦不掉的描边。这里把
+ * 快照与投影写在同一次 reducer 里：任何一次选择写入之后，三者必然自洽。
+ */
+function writeClipSelection(state: SessionState, next: ClipSelectionSnapshot): void {
+    const snapshot = normalizeClipSelection(next);
+    state.clipSelection = snapshot;
+    state.multiSelectedClipIds = [...snapshot.ids];
+    state.selectedClipId = snapshot.primaryId;
+    state.multiSelectionIntentional = snapshot.intentional;
+    state.selectionContext = "clips";
+}
+
+/** 一条参考曲线在状态里的形状（`clipPitchCurves` 的值）。 */
+type ClipPitchCurve = SessionState["clipPitchCurves"][string];
+
+/**
+ * 两份参考曲线是不是**同一份**。
+ *
+ * 【为什么需要这个判据】`setClipPitchData` 每落一份曲线就推进 `paramsEpoch`，而
+ * `paramsEpoch` 会触发一次参数帧取数 ⇒ 会话状态再变 ⇒ 补取 effect 再跑 ⇒ 又落一份
+ * 曲线。这条自激环在现场是 `ui.fetch.repeat count=6 windowMs=1000`。断环只能从
+ * "这份回包到底有没有改变画出来的东西"这一侧下手。
+ *
+ * 【为什么不逐帧比较】一条曲线有上千帧，而这段代码每份回包都要跑一次；逐帧比较
+ * 的代价与重画一遍同量级。这里取长度 + 首/中/尾三个采样：曲线是音频分析的产物，
+ * 内容真的变了却在这四处逐位相同，等同于"没变"。
+ */
+function sameClipPitchCurve(current: ClipPitchCurve | undefined, next: ClipPitchCurve): boolean {
+    if (current === undefined) return false;
+    if (current.emitSeq !== next.emitSeq) return false;
+    if (current.geometryKey !== next.geometryKey) return false;
+    if (current.curveStartSec !== next.curveStartSec) return false;
+    if (current.framePeriodMs !== next.framePeriodMs) return false;
+    const a = current.sourceWindowSec;
+    const b = next.sourceWindowSec;
+    if (a === undefined || b === undefined) {
+        if (a !== b) return false;
+    } else if (Math.abs(a[0] - b[0]) > 1e-6 || Math.abs(a[1] - b[1]) > 1e-6) {
+        return false;
+    }
+    const left = current.midiCurve;
+    const right = next.midiCurve;
+    if (left.length !== right.length) return false;
+    if (left.length === 0) return true;
+    const middle = left.length >> 1;
+    for (const index of [0, middle, left.length - 1]) {
+        if (left[index] !== right[index]) return false;
+    }
+    return true;
+}
 const sessionSlice = createSlice({
     name: "session",
     initialState: () =>
@@ -274,6 +346,15 @@ const sessionSlice = createSlice({
         beginGesture: beginGestureReducer,
         /** 结束一次手势会话；深度归零时落地被推迟的最新快照。 */
         endGesture: endGestureReducer,
+        /**
+         * 显式中止一次手势会话（窗口失焦 / 页面隐藏 / `pointercancel`）。
+         *
+         * 【为什么需要它】会话深度只能靠一次成功执行完的 reducer 递减。指针事件
+         * 丢了（切窗口、被系统打断、触摸被浏览器接管）时，收尾的 reducer 永远不会
+         * 被派发，深度就永久停在 1 —— 之后所有后端快照被无限推迟，时间轴冻死。
+         * 中止是一条不依赖指针事件的收尾通道。
+         */
+        abortGesture: abortGestureReducer,
         /** 乐观更新轨道名称（立即反映到 UI，不等后端响应） */
         setTrackName(state, action: PayloadAction<{ trackId: string; name: string }>) {
             const track = state.tracks.find((entry) => entry.id === action.payload.trackId);
@@ -354,7 +435,9 @@ const sessionSlice = createSlice({
             markProjectDirty(state.project);
         },
         checkpointHistory(state) {
-            // 撤销/重做由后端权威管理（undo_timeline / redo_timeline 返回完整
+            // 阶段归因：撤销检查点是一次纯主线程的同步工作，且总在"用户刚松手"时发生。
+            markStage("history.checkpoint");
+            // 撤销/重做由后端权威管理（history_step 返回完整
             // 时间线快照）。前端不再维护平行的快照栈——旧实现的本检查点与
             // 后端检查点在深度与内容上都可能错位，撤销时会先乐观渲染出任意
             // 旧状态、再被后端快照纠正，造成轨道视图闪屏。此 action 现在
@@ -368,6 +451,36 @@ const sessionSlice = createSlice({
             if (isPluginMode()) state._pluginTimelineEpoch += 1;
             // 后端直接导入的权威快照（如录音导入）：采纳其后端播放头。
             applyTimelineState(state, action.payload, { force: true, adoptPlayhead: true });
+        },
+        /**
+         * MIDI 写回 / 物化带回的**作用域**时间线载荷。
+         *
+         * 【为什么单独一个 action】它有两个与 `applyTimelinePayload` 相反的取舍：
+         *
+         * 1. `preserveSelection`：MIDI 编辑是**编辑器内部**的动作，用户此刻的注意力
+         *    在卷帘里，时间线选中的片段不该跟着换。显式"新建 MIDI 片段"对话框不走
+         *    这里（那是用户的直接意图，采纳后端选区）。
+         * 2. `adoptPlayhead: false`：一次音符编辑不该把光标挪回命令发生时的位置。
+         *
+         * 回包只描述被写的那一条片段（`scope_clip_ids`），其余片段由
+         * `applyTimelineState` 按 id 合并保持引用。
+         */
+        applyMidiEditPayload(state, action: PayloadAction<unknown>) {
+            applyTimelineState(state, action.payload, {
+                force: true,
+                adoptPlayhead: false,
+                preserveSelection: true,
+            });
+        },
+        /**
+         * **显式**新建 MIDI 片段带回的作用域载荷。
+         *
+         * 与 `applyMidiEditPayload` 的唯一差别：它采纳后端选区。用户在对话框里按了
+         * 「新建」，新片段就该被选中 —— 那是他的直接意图，不是编辑器的内部动作。
+         * 播放头仍然不采纳（新建不移动光标）。
+         */
+        applyMidiCreatePayload(state, action: PayloadAction<unknown>) {
+            applyTimelineState(state, action.payload, { force: true, adoptPlayhead: false });
         },
         bumpParamsEpoch(state) {
             state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;
@@ -466,6 +579,114 @@ const sessionSlice = createSlice({
         setTimelineSnapSettings(state, action: PayloadAction<Partial<TimelineSnapSettings>>) {
             state.timelineSnap = normalizeTimelineSnapSettings(state.timelineSnap, action.payload);
             state.snapEnabled = state.timelineSnap.enabled;
+        },
+        /**
+         * MIDI 编辑器自己的设置片。
+         *
+         * 【为什么不复用 setTimelineSnapSettings】那份会写回 `state.snapEnabled`
+         * —— 改 MIDI 网格顺手关掉时间轴吸附，正是这一轮要删掉的行为。
+         */
+        setMidiEditorSettings(state, action: PayloadAction<Partial<MidiEditorSettings>>) {
+            state.midiEditor = normalizeMidiEditorSettings(state.midiEditor, action.payload);
+        },
+        /**
+         * MIDI 编辑器的**唯一**绑定写入口。
+         *
+         * 【为什么只有一个】绑定是"这个窗口现在是谁"的唯一真值；任何第二处写入
+         * （面板 props、独立窗口标题、会话缓存）都会与它分叉，而分叉的表现就是
+         * "窗口里显示 A、工具条说 B"。
+         */
+        setMidiEditorBinding(
+            state,
+            action: PayloadAction<{ clipId: string; takeId: string | null } | null>,
+        ) {
+            const next = action.payload;
+            if (!next || !next.clipId) {
+                state.midiEditorBinding = null;
+                return;
+            }
+            state.midiEditorBinding = {
+                clipId: next.clipId,
+                takeId: next.takeId ?? null,
+            };
+        },
+        /**
+         * 把可见 MIDI Take 的按需音符缓存写回会话（lite 载荷不带 note data）。
+         *
+         * `takeId` 缺省 = 旧的扁平写法（active Take 的投影）；给了 `takeId` 就写**那一条
+         * Take** —— 混合 Clip 里非活跃 MIDI Take 的 lane 预览只能靠这份缓存存在。
+         */
+        hydrateMidiTakeNotes(
+            state,
+            action: PayloadAction<{
+                clipId: string;
+                takeId?: string | null;
+                contentHash: string;
+                notes: MidiNoteEvent[];
+            }>,
+        ) {
+            const clip = state.clips.find((entry) => entry.id === action.payload.clipId);
+            if (!clip) return;
+            const { contentHash, notes, takeId } = action.payload;
+            if (takeId) {
+                const take = clip.takes?.find((entry) => entry.id === takeId);
+                if (take) {
+                    if (take.midiTakeContentHash !== contentHash) return;
+                    if (take.midiTakeNoteData != null && take.midiTakeNoteData.length > 0) return;
+                    take.midiTakeNoteData = notes;
+                }
+                if (clip.activeTakeId === takeId) {
+                    if (clip.midiTakeContentHash !== contentHash) return;
+                    if (clip.midiTakeNoteData != null && clip.midiTakeNoteData.length > 0) return;
+                    clip.midiTakeNoteData = notes;
+                }
+                return;
+            }
+            if (clip.midiTakeContentHash !== contentHash) return;
+            if (clip.midiTakeNoteData != null && clip.midiTakeNoteData.length > 0) return;
+            // 只补音符；count 是服务端权威值，不在这里改写。
+            clip.midiTakeNoteData = notes;
+        },
+        /**
+         * **编辑器权威快照 → 时间轴缓存**（覆盖写，不只在空的时候补）。
+         *
+         * 编辑一条非活跃 MIDI Take 之后，时间轴上的那条 lane 必须立刻跟着变；而
+         * `hydrateMidiTakeNotes` 是"只补空"的语义，正好写不进去。两者分工：
+         *
+         * | 动作 | 语义 |
+         * |---|---|
+         * | `hydrateMidiTakeNotes` | lite 载荷缺数组时**补一次** |
+         * | `syncTakeMidiNotes` | 编辑器拿到了**权威内容**，覆盖缓存 |
+         */
+        syncTakeMidiNotes(
+            state,
+            action: PayloadAction<{
+                clipId: string;
+                takeId?: string | null;
+                contentHash: string;
+                notes: MidiNoteEvent[];
+            }>,
+        ) {
+            const clip = state.clips.find((entry) => entry.id === action.payload.clipId);
+            if (!clip) return;
+            const { contentHash, notes, takeId } = action.payload;
+            const take = takeId ? clip.takes?.find((entry) => entry.id === takeId) : undefined;
+            const unchanged = (
+                hash: string | undefined,
+                data: readonly unknown[] | undefined,
+            ): boolean => hash === contentHash && data != null && data.length === notes.length;
+            if (take) {
+                if (unchanged(take.midiTakeContentHash, take.midiTakeNoteData)) return;
+                take.midiTakeNoteData = notes;
+                take.midiTakeNoteCount = notes.length;
+                take.midiTakeContentHash = contentHash;
+            }
+            if (takeId == null || clip.activeTakeId === takeId) {
+                if (unchanged(clip.midiTakeContentHash, clip.midiTakeNoteData)) return;
+                clip.midiTakeNoteData = notes;
+                clip.midiTakeNoteCount = notes.length;
+                clip.midiTakeContentHash = contentHash;
+            }
         },
         togglePitchSnap(state) {
             state.pitchSnapEnabled = !state.pitchSnapEnabled;
@@ -888,10 +1109,6 @@ const sessionSlice = createSlice({
             const next = nextParamAxisUnit(resolveParamAxisUnit(state.paramAxisUnits, param));
             state.paramAxisUnits = { ...state.paramAxisUnits, [param]: next };
         },
-        /** 切换 pan 纵轴方向；其它参数静默忽略。 */
-        setProjectLastSaveFormat(state, action: PayloadAction<ProjectSaveFormat>) {
-            state.project.lastSaveFormat = action.payload;
-        },
         toggleParamAxisDirection(state, action: PayloadAction<string>) {
             const param = action.payload;
             if (!isPanParam(param)) return;
@@ -951,13 +1168,27 @@ const sessionSlice = createSlice({
             state.saveVersionConflictDialog = null;
         },
         setSelectedClip(state, action: PayloadAction<string | null>) {
-            state.selectedClipId = action.payload;
-            state.selectionContext = "clips";
-            if (action.payload) {
+            /*
+             * 【语义：设主目标】对象已经在集合里 ⇒ 只挪焦点；不在（或传 null）⇒
+             * 整份替换。这一条让"先 setMulti 再 setSelected"的老写法仍然成立，
+             * 但它写的是**一个**快照，不是第二个真值。
+             */
+            const id = action.payload;
+            if (id == null) {
+                writeClipSelection(state, clearClipSelection());
+                return;
+            }
+            writeClipSelection(
+                state,
+                state.clipSelection.ids.includes(id)
+                    ? { ...state.clipSelection, primaryId: id }
+                    : selectOnlyClip(id),
+            );
+            {
                 const nextTrackId = resolveTrackIdForClipSelection({
                     currentTrackId: state.selectedTrackId,
                     clips: state.clips,
-                    clipId: action.payload,
+                    clipId: id,
                 });
                 if (nextTrackId !== state.selectedTrackId) {
                     state.selectedTrackId = nextTrackId;
@@ -965,15 +1196,32 @@ const sessionSlice = createSlice({
             }
         },
         setSelectedClipPreservingTrack(state, action: PayloadAction<string | null>) {
-            state.selectedClipId = action.payload;
-            state.selectionContext = "clips";
+            // 与 setSelectedClip 同语义，只是不联动"选中轨道"。
+            const id = action.payload;
+            if (id == null) {
+                writeClipSelection(state, clearClipSelection());
+                return;
+            }
+            writeClipSelection(
+                state,
+                state.clipSelection.ids.includes(id)
+                    ? { ...state.clipSelection, primaryId: id }
+                    : selectOnlyClip(id),
+            );
         },
         setMultiSelectedClipIds(state, action: PayloadAction<string[]>) {
-            state.multiSelectedClipIds = action.payload;
             // 本 action 是**用户显式选择**的入口（框选 / 修饰键点击 / 范围选择 /
             // 全选 / 取消选择），因此标记为有意图。
-            state.multiSelectionIntentional = true;
-            state.selectionContext = "clips";
+            writeClipSelection(state, replaceClipSelection(action.payload, { intentional: true }));
+        },
+        /**
+         * 一次写入完整快照（框选 / Ctrl 翻转 / Shift 范围）。
+         *
+         * 【为什么必须有它】`setMultiSelectedClipIds` 只能表达"集合是什么"，
+         * 表达不了"这次是翻转还是替换"，也带不上锚点。框选提交需要三样一起写。
+         */
+        setClipSelection(state, action: PayloadAction<ClipSelectionSnapshot>) {
+            writeClipSelection(state, action.payload);
         },
         /**
          * 动作驱动的批量选中（粘贴 / 复制拖拽 / 分割 / 导入等）。
@@ -983,9 +1231,7 @@ const sessionSlice = createSlice({
          * 设为当前选中"，用户并未表达"我要整组拖动"，因此内核拖拽起手会收敛选区。
          */
         setMultiSelectedClipIdsFromAction(state, action: PayloadAction<string[]>) {
-            state.multiSelectedClipIds = action.payload;
-            state.multiSelectionIntentional = false;
-            state.selectionContext = "clips";
+            writeClipSelection(state, replaceClipSelection(action.payload, { intentional: false }));
         },
         /** 参数线选区存在性同步（PianoRollPanel 在 selectionUi 变化时派发），
          *  同时把剪贴板上下文标记为参数侧。拖拽期间的重复派发值不变，
@@ -1073,15 +1319,12 @@ const sessionSlice = createSlice({
                 : clamp(clip.playbackRate / getClipRateMultiplier(clip), 0.1, 10);
             clip.clipPlaybackRate = clamp(action.payload.clipPlaybackRate, 0.1, 10);
             clip.playbackRate = clamp(clip.clipPlaybackRate * takeRate, 0.1, 10);
-            // "同步编辑所有 Take"开启时，后端会把全部 take 的速率统一为
-            // 有效速率 ÷ 倍率；乐观阶段同步镜像，否则拖拽期间 inactive lane
-            // 按旧速率渲染、persist+fulfilled 才收敛（视觉瞬态失真）。
-            if (state.syncEditsAcrossTakes && takes.length > 1) {
-                const mirrored = clamp(clip.playbackRate / getClipRateMultiplier(clip), 0.1, 10);
-                for (const take of takes) {
-                    take.playbackRate = mirrored;
-                }
-            }
+            /*
+             * Clip 级倍率是**乘数**：它天然作用于每条 Take（有效速率 = 倍率 ×
+             * Take 速率）。这里不能把各 Take 的自身速率改成同一个值 —— 那会
+             * 抹掉多 Take 之间本来就不同的速率，且后端快照又会还原，拖拽期间
+             * 表现为 inactive 波形反复抽搐。
+             */
             state.playbackRateVersion = (Number(state.playbackRateVersion) || 0) + 1;
         },
         setClipSourceRange(
@@ -1094,6 +1337,29 @@ const sessionSlice = createSlice({
         ) {
             const clip = state.clips.find((entry) => entry.id === action.payload.clipId);
             if (!clip) return;
+            const takeSyncBefore = captureClipTakeSyncBefore(clip);
+            /*
+             * 【两端同时给出时校验跨度】Slip 是唯一同时写两端的调用点，而它曾经
+             * 把一条 115 秒 MIDI Take 的窗口写成 `(99.211, 99.211)` —— 零跨度是
+             * 所有 Loop / 平铺数学的周期来源，归零之后代价放大 23 042 倍。
+             *
+             * 只校验**两端都给**的写入：trim 是单边写入，单边时跨度由另一端与
+             * 长度共同决定，不该在这里被拒绝。
+             *
+             * 拒绝的方式是"这一帧不写"（保留旧窗口），而不是把跨度夹到某个最小值
+             * —— 后者会把一个明显的错误变成一个看起来正常的状态。
+             */
+            if (
+                action.payload.sourceStartSec !== undefined &&
+                action.payload.sourceEndSec !== undefined &&
+                !isUsableSourceWindow(action.payload.sourceStartSec, action.payload.sourceEndSec)
+            ) {
+                emitEditTelemetry("warn", "clip.window.rejected", {
+                    clipId: clip.id,
+                    where: "reducer",
+                });
+                return;
+            }
             if (action.payload.sourceStartSec !== undefined) {
                 // 与 sourceEndSec 同一口径：**不得钳制到 ≥0**（Slip 向左滑出媒体
                 // 起点 ⇒ 负起点 = 前导静音，是既定合法状态；见下方注释）。这里用
@@ -1111,19 +1377,18 @@ const sessionSlice = createSlice({
                 clip.sourceEndSec = Number.isFinite(value) ? value : clip.sourceEndSec;
             }
 
-            // Slip 的实时预览写在 active-take 投影上；展开全部 Take 时，
-            // 必须同步对应 lane，否则拖拽期间波形不会移动。
-            updateActiveTakeFromFlat(clip);
-            if (state.syncEditsAcrossTakes) {
-                for (const take of clip.takes ?? []) {
-                    if (action.payload.sourceStartSec !== undefined) {
-                        take.sourceStartSec = clip.sourceStartSec;
-                    }
-                    if (action.payload.sourceEndSec !== undefined) {
-                        take.sourceEndSec = clip.sourceEndSec;
-                    }
-                }
-            }
+            // active take 的乐观投影 + 其余 Take 的**相对**源窗口位移。
+            // 绝对复制会让 Slip / trim 把 inactive lane 拽到 active 的窗口上
+            // （用户报告的"波形先闪回再闪回"）。
+            syncTakesForClipEdit(
+                state,
+                clip,
+                {
+                    sourceStartSec: action.payload.sourceStartSec,
+                    sourceEndSec: action.payload.sourceEndSec,
+                },
+                takeSyncBefore,
+            );
         },
         setClipFades(
             state,
@@ -1246,18 +1511,71 @@ const sessionSlice = createSlice({
             action: PayloadAction<{
                 clipId: string;
                 curveStartSec: number;
+                sourceWindowSec?: [number, number];
                 midiCurve: number[];
                 framePeriodMs: number;
+                geometryKey?: number;
+                emitSeq?: number;
             }>,
         ) {
-            const { clipId, curveStartSec, midiCurve, framePeriodMs } = action.payload;
-            state.clipPitchCurves[clipId] = {
+            const {
+                clipId,
                 curveStartSec,
+                sourceWindowSec,
                 midiCurve,
                 framePeriodMs,
+                geometryKey,
+                emitSeq,
+            } = action.payload;
+            /*
+             * 【晚到的旧载荷必须被丢掉】推送与补取是两条独立通道：一次拉伸会让两条
+             * 通道各回一份曲线，而它们的到达顺序没有任何保证。旧实现无条件写入，
+             * 于是"先到的新曲线被后到的旧曲线覆盖" —— 用户看到的是参考线永久停在
+             * 旧窗口上（overlay 判它 stale，补取又认为"已有曲线"）。
+             *
+             * 判据只用载荷自带的序号与几何指纹，不猜时间：
+             *   * 两份都带 `emitSeq` ⇒ 小的那份是旧的；
+             *   * 序号相同或缺失 ⇒ 比 `geometryKey`（不同 = 不同几何，不可比，接受）；
+             *   * 都没有 ⇒ 保持旧行为（旧后端）。
+             */
+            const current = state.clipPitchCurves[clipId];
+            if (current && emitSeq !== undefined) {
+                const previousSeq = current.emitSeq;
+                if (previousSeq !== undefined && emitSeq < previousSeq) return;
+                if (
+                    previousSeq !== undefined &&
+                    emitSeq === previousSeq &&
+                    geometryKey !== undefined &&
+                    current.geometryKey !== undefined &&
+                    geometryKey !== current.geometryKey
+                ) {
+                    return;
+                }
+            }
+            /*
+             * 【补取不得覆盖推送】`emitSeq` 是**推送与补取共用的序号空间**：带序号的
+             * 那份一定是其中较新的一条通道产物，不带序号的只可能来自旧后端或别的
+             * 旁路。后者只能填补空缺，不能把一条带序号的曲线（连同它的序号）换成
+             * 一份无法比较的东西 —— 那会让**下一次**比较也失效。
+             */
+            if (current && emitSeq === undefined && current.emitSeq !== undefined) return;
+            const next = {
+                curveStartSec,
+                sourceWindowSec,
+                midiCurve,
+                framePeriodMs,
+                geometryKey,
+                emitSeq,
             };
-            // 同步触发轨道总体音高线刷新
-            state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;
+            const changed = !sameClipPitchCurve(current, next);
+            state.clipPitchCurves[clipId] = next;
+            /*
+             * 【只有"画出来的东西真的变了"才推进 `paramsEpoch`】它是**参数帧取数**的
+             * 触发器：无脑推进会让"落一份曲线 → 取一次参数帧 → 会话状态再变 → 再补取"
+             * 形成自激环（现场 `ui.fetch.repeat count=6 windowMs=1000`）。同一份曲线被
+             * 重复投递（推送与补取各来一次、宿主重同步）是常态，不该有代价。
+             */
+            if (changed) state.paramsEpoch = (Number(state.paramsEpoch) || 0) + 1;
         },
         setClipFormantStatus(
             state,
@@ -1325,6 +1643,7 @@ export const {
     endInteraction,
     beginGesture,
     endGesture,
+    abortGesture,
     setTrackName,
     setTrackMeters,
     clearTrackMeters,
@@ -1332,6 +1651,8 @@ export const {
     checkpointHistory,
     markProjectEdited,
     applyTimelinePayload,
+    applyMidiEditPayload,
+    applyMidiCreatePayload,
     setToolMode,
     setSelectToolMode,
     setEditParam,
@@ -1356,6 +1677,10 @@ export const {
     setSplitTransitionOverlapCrossfade,
     toggleSnap,
     setTimelineSnapSettings,
+    setMidiEditorSettings,
+    setMidiEditorBinding,
+    hydrateMidiTakeNotes,
+    syncTakeMidiNotes,
     setTempoMap,
     setTempoMapVisible,
     toggleTempoMapVisible,
@@ -1378,7 +1703,6 @@ export const {
     toggleReaperAutoTakePitchWrite,
     toggleParamAxisUnit,
     toggleParamAxisDirection,
-    setProjectLastSaveFormat,
     cycleDragDirection,
     setDragDirection,
     setEdgeSmoothnessPercent,
@@ -1426,6 +1750,7 @@ export const {
     toggleVisibleReferenceRootTrackId,
     setSelectedClip,
     setSelectedClipPreservingTrack,
+    setClipSelection,
     setMultiSelectedClipIds,
     setMultiSelectedClipIdsFromAction,
     setParamSelectionActive,

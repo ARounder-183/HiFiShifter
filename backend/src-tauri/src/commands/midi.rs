@@ -28,6 +28,27 @@ fn midi_log(message: impl AsRef<str>) {
     log::error!("[midi_import] {}", message.as_ref());
 }
 
+/// 把前端标注的"这一步是什么"翻译成撤销历史的条目类型。
+///
+/// 【为什么要翻译而不是直接存 key】`HistoryOp` 是内核的封闭枚举（前端不能凭空
+/// 造一个 key 写进历史文件）；这一层只做"受控映射"，未知/缺省一律落到音符编辑。
+///
+/// 【为什么默认是 Notes】不带 `step` 的调用方只有两类：老前端，以及内核自己的
+/// 测试。它们改的都是音符，因此默认值就是最准确的那个。
+fn history_op_for(
+    step: Option<hifishifter_kernel::midi_edit::MidiEditStep>,
+) -> crate::state::HistoryOp {
+    use hifishifter_kernel::midi_edit::MidiEditStep;
+    match step {
+        Some(MidiEditStep::Velocity) => crate::state::HistoryOp::EditMidiVelocity,
+        Some(MidiEditStep::Expression) => crate::state::HistoryOp::EditMidiExpression,
+        Some(MidiEditStep::Transform) => crate::state::HistoryOp::EditMidiTransform,
+        Some(MidiEditStep::Quantize) => crate::state::HistoryOp::EditMidiQuantize,
+        Some(MidiEditStep::PitchSource) => crate::state::HistoryOp::EditMidiPitchSource,
+        Some(MidiEditStep::Notes) | None => crate::state::HistoryOp::EditMidiNotes,
+    }
+}
+
 fn error_payload(error: &str) -> crate::models::TimelineStatePayload {
     crate::models::TimelineStatePayload {
         ok: false,
@@ -50,6 +71,8 @@ fn error_payload(error: &str) -> crate::models::TimelineStatePayload {
         param_selection_restore: None,
         // 合成载荷（错误/占位）：不带版本号，前端不会拿它去覆盖真实状态。
         revision: None,
+        params_revision: None,
+        scope_clip_ids: None,
     }
 }
 
@@ -107,6 +130,120 @@ pub(super) fn import_midi_to_pitch(
             close_leading_gap,
         },
     )
+}
+
+/// 把一条 MIDI 片段按**原始文件里的轨道**拆成多条。
+///
+/// 【为什么重读文件而不是按音符分组】多轨合并之后，音符没有"来自第几条轨道"
+/// 的标记；而拆分要重建的不仅是音符，还有每条轨道的名字、tempo/拍号、角色。
+/// 片段在 Take 上保留了 `source_path`（见 `MidiTakeData::source_path`），
+/// 这里用**同一个解析器**重读 —— 结果与"当初不合并、逐轨导入"逐字相同。
+///
+/// 第一段留在原轨道，其余各建一条新轨道（与导入时多轨不合并的行为同构）。
+pub(super) fn split_midi_clip_tracks(
+    state: &AppState,
+    clip_id: String,
+    track_indices: Vec<usize>,
+) -> crate::models::TimelineStatePayload {
+    let (source_path, start_sec, track_id, clip_name, pitch_source, project_bpm) = {
+        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(clip) = tl.clips.iter().find(|clip| clip.id == clip_id) else {
+            return error_payload("clip_not_found");
+        };
+        let Some(take) = clip.midi_take.as_ref() else {
+            return error_payload("not_midi_item");
+        };
+        if take.source_path.trim().is_empty() {
+            return error_payload("midi_split_source_missing");
+        }
+        (
+            take.source_path.clone(),
+            clip.start_sec,
+            clip.track_id.clone(),
+            clip.name.clone(),
+            take.pitch_source,
+            tl.bpm,
+        )
+    };
+
+    let (parse_result, _) =
+        match resolve_midi_source(state, Some(&source_path), None, Some(project_bpm)) {
+            Ok(value) => value,
+            Err(error) => return error_payload(&error),
+        };
+    let indices: Vec<usize> = if track_indices.is_empty() {
+        (0..parse_result.track_data.len()).collect()
+    } else {
+        track_indices
+            .iter()
+            .copied()
+            .filter(|index| *index < parse_result.track_data.len())
+            .collect()
+    };
+    if indices.is_empty() {
+        return error_payload("no_notes_in_track");
+    }
+
+    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
+
+    let mut created_clip_ids: Vec<String> = Vec::new();
+    let mut current_track_id = Some(track_id);
+    for (position, &index) in indices.iter().enumerate() {
+        let mut data = parse_result.track_data[index].clone();
+        if data.notes.is_empty() {
+            continue;
+        }
+        // 这里是"按轨道拆分"：新片段原样继承源 take 的来源状态（开关 + 规则）。
+        data.pitch_source = pitch_source;
+        data.preview.enabled = !pitch_source.enabled;
+        let track_label = if data.name.trim().is_empty() {
+            clip_name.clone()
+        } else {
+            format!("{} - {}", clip_name, data.name)
+        };
+        if position > 0 {
+            current_track_id = Some(tl.add_track(Some(track_label.clone()), None, None));
+        }
+        let length = data.effective_length_sec().max(0.1);
+        let new_clip_id = tl.add_clip(
+            current_track_id.clone(),
+            Some(track_label),
+            Some(start_sec),
+            Some(length),
+            None,
+        );
+        if let Some(clip) = tl.clips.iter_mut().find(|clip| clip.id == new_clip_id) {
+            clip.pitch_range = Some(crate::models::PitchRange {
+                min: data.notes.iter().fold(127.0f32, |m, note| m.min(note.note)),
+                max: data.notes.iter().fold(0.0f32, |m, note| m.max(note.note)),
+            });
+            clip.color = if pitch_source.enabled {
+                "cyan".to_string()
+            } else {
+                "blue".to_string()
+            };
+            clip.source_path = None;
+            clip.source_path_relative = None;
+            clip.set_midi_take(data);
+        }
+        created_clip_ids.push(new_clip_id);
+    }
+
+    if created_clip_ids.is_empty() {
+        return error_payload("no_notes_in_track");
+    }
+    // 拆分 = 用 N 条替换 1 条。按 id 移除，避免按位置误删刚建出的片段。
+    tl.clips.retain(|clip| clip.id != clip_id);
+    if tl.selected_clip_id.as_deref() == Some(clip_id.as_str()) {
+        tl.selected_clip_id = created_clip_ids.first().cloned();
+    }
+    tl.sync_clip_takes_from_flat();
+    state.audio_engine.update_timeline(tl.clone());
+    let mut payload = state.timeline_payload(&tl);
+    payload.created_clip_ids = Some(created_clip_ids);
+    payload.project = Some(state.project_meta_payload());
+    payload
 }
 
 /// 导入 MIDI 文件为时间线上的 MIDI clip（无音频源）。
@@ -379,6 +516,8 @@ pub(super) fn import_midi_as_clip(
                 note: n.note,
                 velocity: n.velocity,
                 channel: n.channel,
+                muted: false,
+                release_velocity: 0,
             })
             .collect();
 
@@ -402,8 +541,7 @@ pub(super) fn import_midi_as_clip(
         );
 
         if let Some(clip) = tl.clips.iter_mut().find(|c| c.id == clip_id) {
-            clip.midi_note_data = Some(normalized_notes);
-            clip.midi_fill_gaps = fill;
+            clip.set_pitch_reference_notes(normalized_notes, fill);
             clip.pitch_range = pitch_range;
             clip.color = "cyan".to_string();
             clip.source_path = None;
@@ -509,6 +647,8 @@ pub(super) fn import_midi_as_clip(
                         note: n.note,
                         velocity: n.velocity,
                         channel: n.channel,
+                        muted: false,
+                        release_velocity: 0,
                     })
                     .collect();
 
@@ -540,8 +680,7 @@ pub(super) fn import_midi_as_clip(
                 );
 
                 if let Some(clip) = tl.clips.iter_mut().find(|c| c.id == clip_id) {
-                    clip.midi_note_data = Some(normalized);
-                    clip.midi_fill_gaps = fill;
+                    clip.set_pitch_reference_notes(normalized, fill);
                     clip.pitch_range = pitch_range;
                     clip.color = "cyan".to_string();
                     clip.source_path = None;
@@ -620,6 +759,778 @@ pub(super) fn import_midi_as_clip(
 
 /// 替换指定 MIDI clip 的音符数据。
 ///
+/// 导入 MIDI 为真正的 Take 级 MIDI 内容（MIDI Take 或音高参考角色）。
+///
+/// 与旧的 import_midi_as_clip 分开：旧路径把音符压成 pitch reference 的单线，
+/// 本路径保留复调/通道/力度/弯音/CC，写进 ClipTake.midi_take。
+pub(super) fn import_midi_as_take(
+    state: &AppState,
+    midi_path: String,
+    track_indices: Vec<usize>,
+    track_id: Option<String>,
+    start_sec: f64,
+    multi_track_merge: Option<bool>,
+    note_bpm_mode: Option<String>,
+    specified_bpm: Option<f64>,
+    import_midi_bpm_as_project: Option<bool>,
+    clipboard_guid: Option<String>,
+    close_leading_gap: Option<bool>,
+    midi_pitch_source: Option<bool>,
+) -> crate::models::TimelineStatePayload {
+    let project_bpm = {
+        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        tl.bpm
+    };
+    let (mut parse_result, source_stem) = match resolve_midi_source(
+        state,
+        Some(&midi_path).filter(|s| !s.is_empty()),
+        clipboard_guid.as_deref(),
+        Some(project_bpm),
+    ) {
+        Ok(value) => value,
+        Err(error) => return error_payload(&error),
+    };
+    let initial_bpm = parse_result.initial_bpm;
+    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    let import_as_project = import_midi_bpm_as_project.unwrap_or(false);
+    if import_as_project {
+        set_project_bpm_syncing_tempo_map(&mut tl, initial_bpm);
+    }
+    let target_bpm = match note_bpm_mode.as_deref().unwrap_or("midi") {
+        "project" if !import_as_project => Some(project_bpm),
+        "specified" => specified_bpm.filter(|b| b.is_finite() && *b > 0.0),
+        _ => None,
+    };
+    if let Some(target) = target_bpm {
+        let scale = initial_bpm / target;
+        if scale.is_finite() && scale > 0.0 {
+            for data in &mut parse_result.track_data {
+                data.scale_time(scale);
+            }
+        }
+    }
+    /*
+     * 记录来源文件：多轨合并之后，"按轨道拆分"只能重读原始文件 —— 音符本身
+     * 没有轨道标记。剪贴板来源没有路径，保持空串（拆分入口据此不出现）。
+     */
+    let source_path = if !midi_path.is_empty() && clipboard_guid.is_none() {
+        midi_path.clone()
+    } else {
+        String::new()
+    };
+    for data in &mut parse_result.track_data {
+        data.source_path = source_path.clone();
+    }
+
+    /*
+     * 【为什么默认是"作为音高来源"】REAPER / 外部 .mid 最常见的用途是给人声当参考线。
+     * 想只要内容，用户在片段右键里取消来源即可 —— 而且取消不会丢音符。
+     */
+    let pitch_source = midi_pitch_source
+        .unwrap_or(true)
+        .then(crate::midi_take::PitchSourceOptions::default);
+    let close_gap = close_leading_gap.unwrap_or(pitch_source.is_some());
+    let merge = multi_track_merge.unwrap_or(true);
+    let indices: Vec<usize> = if track_indices.is_empty() {
+        (0..parse_result.track_data.len()).collect()
+    } else {
+        track_indices
+            .iter()
+            .copied()
+            .filter(|index| *index < parse_result.track_data.len())
+            .collect()
+    };
+    if indices.is_empty() {
+        return error_payload("no_notes_in_track");
+    }
+    let file_stem = source_stem.unwrap_or_else(|| "MIDI".to_string());
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
+
+    let mut created_clip_ids = Vec::new();
+    let mut created_track_ids = Vec::new();
+    let mut current_track_id = track_id;
+    if merge {
+        let mut merged = crate::midi_take::MidiTakeData::default();
+        for &index in &indices {
+            let data = parse_result.track_data[index].clone();
+            if data.notes.is_empty() {
+                continue;
+            }
+            merged.merge_from(&data, 0.0);
+        }
+        if merged.notes.is_empty() {
+            return error_payload("no_notes_in_track");
+        }
+        if close_gap {
+            merged.trim_leading_silence();
+        }
+        merged.pitch_source = pitch_source.map_or_else(
+            Default::default,
+            crate::midi_take::PitchSourceState::enabled_with,
+        );
+        merged.source_path = source_path.clone();
+        merged.preview.enabled = pitch_source.is_none();
+        let length = merged.effective_length_sec().max(0.1);
+        let clip_id = tl.add_clip(
+            current_track_id.clone(),
+            Some(file_stem.clone()),
+            Some(start_sec),
+            Some(length),
+            None,
+        );
+        if let Some(clip) = tl.clips.iter_mut().find(|clip| clip.id == clip_id) {
+            clip.set_midi_take(merged.clone());
+            clip.pitch_range = Some(crate::models::PitchRange {
+                min: merged.notes.iter().fold(127.0f32, |m, n| m.min(n.note)),
+                max: merged.notes.iter().fold(0.0f32, |m, n| m.max(n.note)),
+            });
+            clip.color = if pitch_source.is_some() {
+                "cyan".to_string()
+            } else {
+                "blue".to_string()
+            };
+            clip.source_path = None;
+            clip.source_path_relative = None;
+        }
+        created_clip_ids.push(clip_id);
+    } else {
+        for (position, &index) in indices.iter().enumerate() {
+            let mut data = parse_result.track_data[index].clone();
+            data.pitch_source = pitch_source.map_or_else(
+                Default::default,
+                crate::midi_take::PitchSourceState::enabled_with,
+            );
+            data.preview.enabled = pitch_source.is_none();
+            if data.notes.is_empty() {
+                continue;
+            }
+            if close_gap {
+                data.trim_leading_silence();
+            }
+            if position > 0 {
+                current_track_id = Some(tl.add_track(Some(file_stem.clone()), None, None));
+                if let Some(id) = current_track_id.clone() {
+                    created_track_ids.push(id);
+                }
+            }
+            let length = data.effective_length_sec().max(0.1);
+            let name = if data.name.trim().is_empty() {
+                file_stem.clone()
+            } else {
+                format!("{} - {}", file_stem, data.name)
+            };
+            let clip_id = tl.add_clip(
+                current_track_id.clone(),
+                Some(name),
+                Some(start_sec),
+                Some(length),
+                None,
+            );
+            if let Some(clip) = tl.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                clip.set_midi_take(data.clone());
+                clip.pitch_range = Some(crate::models::PitchRange {
+                    min: data.notes.iter().fold(127.0f32, |m, n| m.min(n.note)),
+                    max: data.notes.iter().fold(0.0f32, |m, n| m.max(n.note)),
+                });
+                clip.color = if pitch_source.is_some() {
+                    "cyan".to_string()
+                } else {
+                    "blue".to_string()
+                };
+                clip.source_path = None;
+                clip.source_path_relative = None;
+            }
+            created_clip_ids.push(clip_id);
+        }
+    }
+    if created_clip_ids.is_empty() {
+        return error_payload("no_notes_in_track");
+    }
+    tl.sync_clip_takes_from_flat();
+    state.audio_engine.update_timeline(tl.clone());
+    let mut payload = state.timeline_payload(&tl);
+    payload.created_clip_ids = Some(created_clip_ids);
+    payload.created_track_ids = Some(created_track_ids);
+    payload.project = Some(state.project_meta_payload());
+    drop(tl);
+    if let Some(ref guid) = clipboard_guid {
+        if !guid.is_empty() {
+            take_clipboard_midi(state, guid);
+        }
+    }
+    payload
+}
+
+/// 读取编辑器所需的完整 MIDI 快照（含 expression / tempo map）。
+pub(super) fn get_midi_take(
+    state: &AppState,
+    clip_id: String,
+    take_id: Option<String>,
+) -> serde_json::Value {
+    let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    match tl.midi_take_snapshot(&clip_id, take_id.as_deref()) {
+        Ok(snapshot) => serde_json::json!({"ok": true, "snapshot": snapshot}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    }
+}
+
+/// 提交一次 MIDI 编辑（一次手势 = 一次历史）。
+///
+/// 先在不改状态的前提下跑一遍纯函数 patch：失败（哈希冲突 / 下标越界）不会
+/// 留下一个空的撤销步。成功后才 checkpoint，再写回。
+pub(super) fn edit_midi_take(
+    state: &AppState,
+    clip_id: String,
+    take_id: Option<String>,
+    patch: serde_json::Value,
+) -> serde_json::Value {
+    /*
+     * 【失败也要回快照】前端按"回包里有没有 snapshot"决定下一步：有快照 =
+     * 内容在别处变了，可以把这笔编辑重基上去；没有快照 = 完全不知道发生了什么。
+     * 曾经每条失败路径都不带快照，于是前端那个"没有快照"的分支把**所有**失败
+     * 都静默丢掉了 —— 用户点确定之后既不成功、也没有任何提示。
+     */
+    let patch: crate::midi_edit::MidiEditPatch = match serde_json::from_value(patch) {
+        Ok(patch) => patch,
+        Err(error) => {
+            let snapshot = {
+                let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+                tl.midi_take_snapshot(&clip_id, take_id.as_deref()).ok()
+            };
+            return serde_json::json!({
+                "ok": false,
+                "error": format!("invalid_patch: {error}"),
+                "snapshot": snapshot,
+            });
+        }
+    };
+    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    let snapshot = match tl.midi_take_snapshot(&clip_id, take_id.as_deref()) {
+        Ok(snapshot) => snapshot,
+        // 连快照都读不到：没有可回的内容，前端只能按错误码报错。
+        Err(error) => return serde_json::json!({"ok": false, "error": error}),
+    };
+    if let Err(error) = crate::midi_edit::apply_patch(&snapshot.data, &patch) {
+        return serde_json::json!({"ok": false, "error": error, "snapshot": snapshot});
+    }
+    state.checkpoint_timeline(&tl, history_op_for(patch.step));
+    let data = match tl.edit_midi_take(&clip_id, take_id.as_deref(), patch) {
+        Ok(data) => data,
+        Err(error) => return serde_json::json!({"ok": false, "error": error, "snapshot": snapshot}),
+    };
+    tl.sync_clip_takes_from_flat();
+    state.audio_engine.update_timeline(tl.clone());
+    /*
+     * 【一次提交的终态 = 读回】`edit_midi_take` 返回的 `data` 是写入后的规范化
+     * 内容；再读一次快照，把 `contentHash` 与 `expressionRoundTrip` 一并交给前端。
+     * 前端只认这一份，因此不会出现"写进去的"与"下一笔 CAS 基准"不一致。
+     */
+    let snapshot = match tl.midi_take_snapshot(&clip_id, take_id.as_deref()) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return serde_json::json!({"ok": false, "error": error}),
+    };
+    /*
+     * 【载荷只描述被写的那一条】这份回包此前带的是**全量**时间线：一条 5 万音符的
+     * take 序列化出来是 4–6 MB，而前端只改了其中一条片段。载荷在 WebView 主线程上
+     * 反序列化，所以每一次「改一枚音符」都要搬一遍整个工程 —— 用户只是拖了一下。
+     *
+     * 作用域载荷（`to_payload_scoped`）本来就是为这件事准备的：它只带 `clip_id`
+     * 那一条，其余片段由前端按 id 合并保持引用（见 `helpersTimeline` 的
+     * `scope_clip_ids` 分支）。
+     */
+    let mut payload = state.timeline_payload_scoped(&tl, std::slice::from_ref(&clip_id));
+    payload.project = Some(state.project_meta_payload());
+    drop(tl);
+    serde_json::json!({
+        "ok": true,
+        "data": data,
+        "contentHash": snapshot.content_hash.clone(),
+        "expressionRoundTrip": snapshot.expression_round_trip,
+        "snapshot": snapshot,
+        "payload": payload,
+    })
+}
+
+/// 新建 MIDI Clip（空内容仍是 MIDI Take，长度不因无音符变成 0）。
+///
+/// # 为什么回包里带 `snapshot` 与 `takeId`
+///
+/// 这条命令也是**空编辑器的物化**入口：用户画下第一枚音符时，前端把那一笔内容
+/// 放进 `init`，于是"建片段"与"写第一笔内容"是同一次状态变更、只经过一个
+/// `checkpoint_timeline` —— 操作记录里因此只有**一条**「新建片段」。
+///
+/// 而前端接着要做的三件事（绑定到哪条 take、内容是什么、时间线怎么变）必须一次
+/// 问清：`takeId` 回答第一件（新片段一定有 active take，猜 null 会让绑定键与
+/// 会话缓存键错开），`snapshot` 回答第二件（省掉一次 `get_midi_take`，也省掉
+/// 轮询），作用域 `payload` 回答第三件（省掉一次全量 `fetchTimeline`）。
+///
+/// 【为什么载荷是**作用域**的】新建片段只改了工程里的一条片段。全量载荷要序列化
+/// 每一条 take 的音符（一条 5 万音符的 take 是 4–6 MB），而前端只需要按 id 合并
+/// 这一条（见 `helpersTimeline` 的 `scope_clip_ids` 分支）。
+pub(super) fn create_midi_clip(
+    state: &AppState,
+    track_id: Option<String>,
+    start_sec: f64,
+    length_sec: f64,
+    name: String,
+    pitch_source: Option<bool>,
+    init: Option<crate::state::MidiTakeInit>,
+) -> serde_json::Value {
+    let pitch_source = pitch_source
+        .unwrap_or(false)
+        .then(crate::midi_take::PitchSourceOptions::default);
+    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::AddClip);
+    let clip_id =
+        match tl.create_midi_clip(track_id, start_sec, length_sec, name, pitch_source, init) {
+            Ok(clip_id) => clip_id,
+            Err(error) => return serde_json::json!({"ok": false, "error": error}),
+        };
+    tl.sync_clip_takes_from_flat();
+    state.audio_engine.update_timeline(tl.clone());
+    /*
+     * 快照必须在 `drop(tl)` 之前读：它是"这条 take 现在是什么"的唯一权威，
+     * 而前端拿它当下一笔写入的 CAS 基准。读不到就不算成功 —— 建出来的片段没有
+     * 可编辑的内容，比一次明确的失败更难查。
+     */
+    let snapshot = match tl.midi_take_snapshot(&clip_id, None) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return serde_json::json!({"ok": false, "error": error}),
+    };
+    let take_id = snapshot.take_id.clone();
+    let mut payload = state.timeline_payload_scoped(&tl, std::slice::from_ref(&clip_id));
+    payload.created_clip_ids = Some(vec![clip_id.clone()]);
+    payload.project = Some(state.project_meta_payload());
+    drop(tl);
+    serde_json::json!({
+        "ok": true,
+        "clipId": clip_id,
+        "takeId": take_id,
+        "snapshot": snapshot,
+        "payload": payload,
+    })
+}
+
+/// 用新 MIDI 文件替换已有 MIDI Take，保留角色/试听/名称。
+///
+/// 与 replace_midi_clip_data 的区别：那条路径写的是旧音高参考镜像，角色会被
+/// 强制成 PitchReference；本路径写 midi_take，并沿用目标 Take 的角色与试听设置。
+pub(super) fn replace_midi_take(
+    state: &AppState,
+    clip_id: String,
+    midi_path: String,
+    track_indices: Vec<usize>,
+    note_bpm_mode: Option<String>,
+    specified_bpm: Option<f64>,
+    import_midi_bpm_as_project: Option<bool>,
+    clipboard_guid: Option<String>,
+    close_leading_gap: Option<bool>,
+    multi_track_merge: Option<bool>,
+) -> crate::models::TimelineStatePayload {
+    let project_bpm = {
+        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        tl.bpm
+    };
+    let (mut parse_result, _stem) = match resolve_midi_source(
+        state,
+        Some(&midi_path).filter(|path| !path.is_empty()),
+        clipboard_guid.as_deref(),
+        Some(project_bpm),
+    ) {
+        Ok(value) => value,
+        Err(error) => return error_payload(&error),
+    };
+    let initial_bpm = parse_result.initial_bpm;
+    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    let import_as_project = import_midi_bpm_as_project.unwrap_or(false);
+    if import_as_project {
+        set_project_bpm_syncing_tempo_map(&mut tl, initial_bpm);
+    }
+    let target_bpm = match note_bpm_mode.as_deref().unwrap_or("midi") {
+        "project" if !import_as_project => Some(project_bpm),
+        "specified" => specified_bpm.filter(|bpm| bpm.is_finite() && *bpm > 0.0),
+        _ => None,
+    };
+    if let Some(target) = target_bpm {
+        let scale = initial_bpm / target;
+        if scale.is_finite() && scale > 0.0 {
+            for data in &mut parse_result.track_data {
+                data.scale_time(scale);
+            }
+        }
+    }
+    let indices: Vec<usize> = if track_indices.is_empty() {
+        (0..parse_result.track_data.len()).collect()
+    } else {
+        track_indices
+            .iter()
+            .copied()
+            .filter(|index| *index < parse_result.track_data.len())
+            .collect()
+    };
+    if indices.is_empty() {
+        return error_payload("no_notes_in_track");
+    }
+    let merge = multi_track_merge.unwrap_or(true);
+    let mut merged = crate::midi_take::MidiTakeData::default();
+    for &index in &indices {
+        if merge {
+            merged.merge_from(&parse_result.track_data[index], 0.0);
+        } else if merged.notes.is_empty() {
+            merged = parse_result.track_data[index].clone();
+        }
+    }
+    if merged.notes.is_empty() && merged.length_sec <= 0.0 {
+        return error_payload("no_notes_in_track");
+    }
+    if close_leading_gap.unwrap_or(false) {
+        merged.trim_leading_silence();
+    }
+    let existing = tl
+        .clips
+        .iter()
+        .find(|clip| clip.id == clip_id)
+        .and_then(|clip| clip.active_take().midi_take.clone());
+    let Some(existing) = existing else {
+        return error_payload("not_a_midi_take");
+    };
+    merged.pitch_source = existing.pitch_source;
+    merged.preview = existing.preview;
+    if merged.name.trim().is_empty() {
+        merged.name = existing.name.clone();
+    }
+    let length = merged.effective_length_sec().max(0.1);
+    // 语义是"从文件导入音符"，不是"编辑"—— 撤销列表里应该写「导入 MIDI」。
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
+    if let Some(clip) = tl.clips.iter_mut().find(|clip| clip.id == clip_id) {
+        clip.set_midi_take(merged.clone());
+        clip.length_sec = length;
+        clip.source_start_sec = 0.0;
+        clip.source_end_sec = length;
+        clip.playback_rate = 1.0;
+        clip.clip_playback_rate = 1.0;
+        clip.reversed = false;
+        clip.pitch_range = Some(crate::models::PitchRange {
+            min: merged
+                .notes
+                .iter()
+                .fold(127.0f32, |m, note| m.min(note.note)),
+            max: merged.notes.iter().fold(0.0f32, |m, note| m.max(note.note)),
+        });
+    } else {
+        return error_payload("clip_not_found");
+    }
+    tl.sync_clip_takes_from_flat();
+    state.audio_engine.update_timeline(tl.clone());
+    let mut payload = state.timeline_payload(&tl);
+    payload.project = Some(state.project_meta_payload());
+    payload
+}
+
+/// 设置 / 取消一条 MIDI Take 的**音高来源**（I20）。写权威数据并同步旧镜像。
+///
+/// `update.pitch_source = None` ⇒ 关掉来源；内容一个音符都不动。
+/// `update.keep_indices` ⇒ 只让这些音符参与派生（其余静音），与来源同一个撤销步。
+pub(super) fn set_midi_pitch_source(
+    state: &AppState,
+    request: crate::state::MidiPitchSourceRequest,
+) -> crate::models::TimelineStatePayload {
+    let clip_id = request.clip_id.clone();
+    let take_id = request.take_id.clone();
+    let update = request.into_update();
+    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    // 【先校验、后 checkpoint】失败（CAS 冲突 / 下标越界）不得留下一个空的撤销步。
+    if let Err(error) = tl.validate_midi_pitch_source(&clip_id, take_id.as_deref(), &update) {
+        return error_payload(&error);
+    }
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidiPitchSource);
+    if let Err(error) = tl.set_midi_pitch_source(&clip_id, take_id.as_deref(), update) {
+        return error_payload(&error);
+    }
+    tl.sync_clip_takes_from_flat();
+    state.audio_engine.update_timeline(tl.clone());
+    let mut payload = state.timeline_payload(&tl);
+    payload.project = Some(state.project_meta_payload());
+    payload
+}
+
+/// 「取自 MIDI 片段」：把源片段的 MIDI 内容挂到目标片段的 active take 上（§3.4）。
+///
+/// 【为什么是一条命令】写 take 内容、打开音高参考、刷新派生镜像必须落在**一个**
+/// checkpoint 里。拆成多次 IPC 就是多个撤销步，而用户只做了一次点击。
+///
+/// 【为什么规则是可选的】换一条来源不该把用户调过的通道掩码与压平方式重置成出厂
+/// 默认 —— 那是「我只想换个人唱」，不是「重新配置规则」。
+pub(super) fn attach_midi_pitch_source(
+    state: &AppState,
+    clip_id: String,
+    source_clip_id: String,
+    take_id: Option<String>,
+    options: Option<hifishifter_kernel::midi_take::PitchSourceOptions>,
+) -> crate::models::TimelineStatePayload {
+    let request = hifishifter_kernel::state::AttachPitchSourceRequest {
+        clip_id,
+        source_clip_id,
+        take_id,
+        options,
+    };
+    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    // 【先校验、后 checkpoint】失败（片段不存在 / 源不是 MIDI）不得留下空的撤销步。
+    if let Err(error) = tl.validate_attach_midi_pitch_source(&request) {
+        return error_payload(&error);
+    }
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidiPitchSource);
+    let outcome = match tl.attach_midi_pitch_source(
+        &request.clip_id,
+        &request.source_clip_id,
+        request.take_id.as_deref(),
+        request.options.unwrap_or_default(),
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => return error_payload(&error),
+    };
+    log::info!(
+        "[midi_import] pitch reference attached: {} notes from {:?}",
+        outcome.note_count,
+        outcome.source_name
+    );
+    tl.sync_clip_takes_from_flat();
+    state.audio_engine.update_timeline(tl.clone());
+    let mut payload = state.timeline_payload(&tl);
+    payload.project = Some(state.project_meta_payload());
+    payload
+}
+
+///
+/// 把音高来源**烘焙**成一条独立片段。
+///
+/// 【为什么与"原地当来源"并存】原地是默认（一份数据）；烘焙是"我现在要一份快照，
+/// 之后改源不影响它"。两者都只在用户显式要求时才发生。
+pub(super) fn bake_midi_pitch_source(
+    state: &AppState,
+    request: hifishifter_kernel::state::BakePitchSourceRequest,
+) -> crate::models::TimelineStatePayload {
+    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    // 【先校验、后 checkpoint】同 `set_midi_pitch_source`：失败的烘焙不留空撤销步。
+    if let Err(error) = tl.validate_bake_midi_pitch_source(&request) {
+        return error_payload(&error);
+    }
+    // 烘焙也是"来源"这一步：用户看到的是「人声音高线来源」，而不是「编辑 MIDI」。
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidiPitchSource);
+    let outcome = match tl.bake_midi_pitch_source(&request, "Pitch Source") {
+        Ok(outcome) => outcome,
+        Err(error) => return error_payload(&error),
+    };
+    tl.sync_clip_takes_from_flat();
+    state.audio_engine.update_timeline(tl.clone());
+    let mut payload = state.timeline_payload(&tl);
+    payload.project = Some(state.project_meta_payload());
+    payload.created_clip_ids = Some(outcome.created_clip_ids);
+    payload.created_track_ids = Some(outcome.created_track_ids);
+    payload
+}
+
+/// 切换 MIDI Take 的试听开关（只影响监听，不进入导出/渲染）。
+pub(super) fn set_midi_preview(
+    state: &AppState,
+    clip_id: String,
+    take_id: Option<String>,
+    enabled: bool,
+    gain_db: Option<f32>,
+    timbre: Option<String>,
+    polyphony: Option<u16>,
+    channels: Option<u16>,
+) -> crate::models::TimelineStatePayload {
+    let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    // 补丁语义：只改传入字段，保留音色/复音数等未传字段。
+    let patch = crate::midi_take::MidiPreviewPatch {
+        enabled: Some(enabled),
+        gain_db: gain_db.filter(|gain| gain.is_finite()),
+        timbre: timbre.as_deref().and_then(|value| match value {
+            "triangle" => Some(crate::midi_take::MidiPreviewTimbre::Triangle),
+            "saw" => Some(crate::midi_take::MidiPreviewTimbre::Saw),
+            "soft_sine" => Some(crate::midi_take::MidiPreviewTimbre::SoftSine),
+            _ => None,
+        }),
+        polyphony: polyphony.map(|value| value.clamp(1, 64)),
+        channels,
+    };
+    if let Err(error) = tl.set_midi_preview_patch(&clip_id, take_id.as_deref(), patch) {
+        return error_payload(&error);
+    }
+    tl.sync_clip_takes_from_flat();
+    state.audio_engine.update_timeline(tl.clone());
+    let mut payload = state.timeline_payload(&tl);
+    payload.project = Some(state.project_meta_payload());
+    payload
+}
+
+///
+/// 直接导出某个 MIDI Take 的复调内容，不做音高曲线压平。
+///
+/// `note_indices = Some(..)` 时只导出这些下标（"导出选中"）：
+/// tempo map / 拍号 / 调号 / 通道全部原样保留，只在轨道事件里过滤音符 ——
+/// 一个只含选中音符的 .mid 仍然要能在别的 DAW 里按原来的速度播放。
+pub(super) fn export_midi_take(
+    state: &AppState,
+    clip_id: String,
+    output_path: String,
+    note_indices: Option<Vec<usize>>,
+) -> serde_json::Value {
+    let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(clip) = tl.clips.iter().find(|clip| clip.id == clip_id) else {
+        return serde_json::json!({"ok":false,"error":"clip_not_found"});
+    };
+    let Some(data) = clip.midi_take.as_ref() else {
+        return serde_json::json!({"ok":false,"error":"not_a_midi_take"});
+    };
+    let path = std::path::Path::new(&output_path);
+    if !path.is_absolute() {
+        return serde_json::json!({"ok":false,"error":"an absolute .mid output path is required"});
+    }
+    let export = match note_indices {
+        None => data.clone(),
+        Some(indices) => {
+            let mut picked: Vec<usize> = indices
+                .into_iter()
+                .filter(|index| *index < data.notes.len())
+                .collect();
+            picked.sort_unstable();
+            picked.dedup();
+            if picked.is_empty() {
+                return serde_json::json!({"ok":false,"error":"midi_export_empty"});
+            }
+            let mut filtered = data.clone();
+            filtered.notes = picked
+                .iter()
+                .filter_map(|index| data.notes.get(*index).cloned())
+                .collect();
+            filtered.refresh_hash();
+            filtered
+        }
+    };
+    match crate::midi_export::export_midi_take_to_file(&export, path, tl.bpm) {
+        Ok(()) => serde_json::json!({"ok":true,"path":output_path}),
+        Err(error) => serde_json::json!({"ok":false,"error":error}),
+    }
+}
+
+/// 把某个 MIDI Take 以 Standard MIDI File 写进系统剪贴板。
+///
+/// 【为什么要和导出共用编码器】"导出 .mid" 与 "复制到 DAW" 必须是同一份字节：
+/// 两条路各写一遍 SMF 编码器，迟早会出现"导出的能往返、复制的不能"。这里走
+/// build_midi_take_bytes —— 与 export_midi_take 逐字节同源。
+///
+/// 【为什么先 drop 锁再写剪贴板】写系统剪贴板可能因为外部程序独占而退避重试
+/// 到 800ms 量级；攥着时间线锁等它，会让播放轮询与所有编辑一起卡住。
+pub(super) fn copy_midi_take(
+    state: &AppState,
+    clip_id: String,
+    take_id: Option<String>,
+) -> serde_json::Value {
+    let (bytes, notes) = {
+        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = match tl.midi_take_snapshot(&clip_id, take_id.as_deref()) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return serde_json::json!({"ok": false, "error": error}),
+        };
+        let notes = snapshot.data.notes.len();
+        match crate::midi_export::build_midi_take_bytes(&snapshot.data, tl.bpm) {
+            Ok(bytes) => (bytes, notes),
+            Err(error) => return serde_json::json!({"ok": false, "error": error}),
+        }
+    };
+    match crate::commands::reaper_clipboard::write_midi_clipboard(&bytes) {
+        Ok(()) => serde_json::json!({"ok": true, "bytes": bytes.len(), "notes": notes}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    }
+}
+
+/// 把**选区**编码成 SMF 写进系统剪贴板。
+pub(super) fn copy_midi_notes(
+    state: &AppState,
+    clip_id: String,
+    take_id: Option<String>,
+    indices: Vec<usize>,
+) -> serde_json::Value {
+    let (bytes, notes) = {
+        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = match tl.midi_take_snapshot(&clip_id, take_id.as_deref()) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return serde_json::json!({"ok": false, "error": error}),
+        };
+        let notes = indices.len();
+        match hifishifter_kernel::midi_clipboard::selection_to_smf(&snapshot.data, &indices, tl.bpm)
+        {
+            Ok(bytes) => (bytes, notes),
+            Err(error) => return serde_json::json!({"ok": false, "error": error}),
+        }
+    };
+    match crate::commands::reaper_clipboard::write_midi_clipboard(&bytes) {
+        Ok(()) => serde_json::json!({"ok": true, "bytes": bytes.len(), "notes": notes}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    }
+}
+
+/// 读系统剪贴板里的 SMF，解析成可粘贴的 take 数据（**不写时间线**）。
+pub(super) fn paste_midi_notes(state: &AppState, fallback_bpm: Option<f64>) -> serde_json::Value {
+    let bytes = match hifishifter_clipboard::read_standard_midi_file() {
+        Ok(bytes) => bytes,
+        Err(error) => return serde_json::json!({"ok": false, "error": error}),
+    };
+    let bpm = fallback_bpm
+        .unwrap_or_else(|| state.timeline.lock().unwrap_or_else(|e| e.into_inner()).bpm);
+    match hifishifter_kernel::midi_clipboard::parse_smf_to_take(&bytes, bpm) {
+        Ok(data) => serde_json::json!({"ok": true, "data": data}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    }
+}
+
+/// 读一个 MIDI **文件**，解析成可并入当前 take 的音符（**不写时间线**）。
+///
+/// 【为什么与 `paste_midi_notes` 分开】后者读的是**系统剪贴板**里的 SMF blob ——
+/// 它要求用户先在别处"复制为 MIDI 文件"。而"把这个 .mid 的第二段并进来"没有入口。
+/// 两者共用同一个解析器（`parse_smf_to_take`），因此"多轨合并 / 时间归零 / 通道保留"
+/// 三条行为只有一份实现。
+pub(super) fn read_midi_file_notes(
+    state: &AppState,
+    path: String,
+    fallback_bpm: Option<f64>,
+) -> serde_json::Value {
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return serde_json::json!({"ok": false, "error": format!("read failed: {error}")})
+        }
+    };
+    let bpm = fallback_bpm
+        .unwrap_or_else(|| state.timeline.lock().unwrap_or_else(|e| e.into_inner()).bpm);
+    match hifishifter_kernel::midi_clipboard::parse_smf_to_take(&bytes, bpm) {
+        Ok(data) => serde_json::json!({"ok": true, "data": data}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    }
+}
+
+/// 一个 MIDI 文件的**摘要**（拖放伪影只需要跨度，不要整份音符）。
+///
+/// 【为什么单独一条命令】伪影的宽度 = 导入之后片段的长度 = 内容跨度（导入默认
+/// `close_leading_gap = true`）。为了两个数把整份音符送到前端，等于每次拖拽都
+/// 传一遍几百 KB 的 JSON —— 而伪影在指针移动时每秒重画几十次。缓存在核心里
+/// （按 `(path, mtime, size)`，8 项），因此同一个文件的几十次询问只解析一次。
+pub(super) fn read_midi_file_summary(
+    state: &AppState,
+    path: String,
+    fallback_bpm: Option<f64>,
+) -> serde_json::Value {
+    let bpm = fallback_bpm
+        .unwrap_or_else(|| state.timeline.lock().unwrap_or_else(|e| e.into_inner()).bpm);
+    match hifishifter_kernel::midi_import::midi_file_summary(std::path::Path::new(&path), Some(bpm))
+    {
+        Ok(summary) => hifishifter_kernel::midi_import::midi_file_summary_payload(summary),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    }
+}
+
 /// 从新的 MIDI 文件中解析音符，替换已有 MIDI clip 的 `midi_note_data`、
 /// `midi_pitch_bends`、`pitch_range` 和时长。
 ///
@@ -750,6 +1661,8 @@ pub(super) fn replace_midi_clip_data(
             note: n.note,
             velocity: n.velocity,
             channel: n.channel,
+            muted: false,
+            release_velocity: 0,
         })
         .collect();
 
@@ -762,14 +1675,14 @@ pub(super) fn replace_midi_clip_data(
         })
     };
 
-    state.checkpoint_timeline(&tl, crate::state::HistoryOp::EditMidi);
+    // 用文件内容整份替换 = 一次导入（不是"编辑"）。
+    state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportMidi);
 
     // 找到目标 clip 并替换其 MIDI 数据
     if let Some(clip) = tl.clips.iter_mut().find(|c| c.id == clip_id) {
         clip.name = file_stem;
         clip.length_sec = length_sec;
-        clip.midi_note_data = Some(normalized_notes);
-        clip.midi_fill_gaps = fill;
+        clip.set_pitch_reference_notes(normalized_notes, fill);
         clip.pitch_range = pitch_range;
         clip.source_path = None;
         clip.source_path_relative = None;

@@ -47,15 +47,17 @@ fn import_audio_item_uses_the_display_name_for_the_clip() {
 /// 另一个正在断言“关闭同步”行为的测试就会读到错误的值）。
 static SYNC_EDITS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// **内核不得把"用户数据"标记的音高曲线当陈旧分析结果清掉。**
+/// **内核不得把"用户数据"标记的音高曲线当陈旧分析结果清掉，也不得在读路径上改状态。**
 ///
-/// 【为什么这是独立于图集的重置路径】`build_root_pitch_key` 把每条 clip 的
-/// id / start_sec / length_sec / 播放倍率都喂进哈希 ⇒ 宿主**分割 / 移动 / 拉伸**
-/// 都会改变它 ⇒ `ensure_params_for_root` 会清 `pitch_edit`。插件侧现在把
-/// "权威持有音高曲线"翻译成 `pitch_edit_user_modified`，这条测试钉住内核确实
-/// 尊重这个标记：只清分析缓存，不动用户曲线。
+/// 【契约（I7）】缓存键的失效只发生在**写者**身上
+/// （`invalidate_pitch_caches_for_projection_change`），而 `ensure_params_for_root` 是
+/// **读路径**（GUI 每次取参数都会调）—— 它只补长度、只迁移旧键，不比较、不清键。
+/// 这条测试同时钉住两件事：
+/// 1. 用户曲线（`pitch_edit` / `pitch_orig`）在任何路径下都不得被清空；
+/// 2. "键变了"这件事由写者清、由读者留 —— 反过来的话，一次投影不一致会被读放大成
+///    每秒数次的整轨重组装（现场 389 条 INVALIDATE / 86 s）。
 #[test]
-fn a_changed_root_pitch_key_clears_the_cache_but_keeps_user_marked_curves() {
+fn a_stale_key_survives_a_read_and_the_writer_clears_it() {
     let mut timeline = TimelineState::default();
     timeline.bpm = 120.;
     timeline.params_by_root_track.insert(
@@ -76,25 +78,30 @@ fn a_changed_root_pitch_key_clears_the_cache_but_keeps_user_marked_curves() {
         "用户音高曲线必须保留（数组会被补齐到工程长度，但值不得被清掉）：{:?}",
         &entry.pitch_edit[..entry.pitch_edit.len().min(8)]
     );
-    // 【契约变了：缓存失效 ≠ 用户数据消失】此前这里断言 `pitch_orig` 被清成全 0。
-    // 而"键变了"只说明**我们手上的原线可能是旧的**，不说明用户画的那条线无效：
-    // 键会因为一次素材重发布、一次采样率变化、甚至一次会话重建而变。清空之后
-    // 用户看到的是曲线凭空消失，随后被重新分析的结果覆盖回一条**不一样**的曲线
-    // —— 一次可见的闪烁 + 一次数据丢失。
-    //
-    // 现在只把键置 None（下次组装会重算），曲线原样保留。
     assert!(
         entry.pitch_orig[..4].iter().all(|v| *v == 57.),
         "原线不得被清空（它仍是我们手上最可信的一份）：{:?}",
         &entry.pitch_orig[..entry.pitch_orig.len().min(8)]
     );
-    assert_ne!(
+    // 【读路径无副作用】键仍是那个旧值：`ensure_params_for_root` 不再比较键。
+    assert_eq!(
         entry.pitch_orig_key.as_deref(),
         Some("stale-key"),
-        "旧缓存键必须被换掉，否则重分析不会发生"
+        "读路径不得改键 —— 失效归写者"
+    );
+
+    // 【写者清它】投影算出来的键与记着的那个不符 ⇒ 作废（重分析才会发生）。
+    assert_eq!(timeline.invalidate_pitch_caches_for_projection_change(), 1);
+    let entry = &timeline.params_by_root_track["root"];
+    assert!(
+        entry.pitch_orig_key.is_none(),
+        "写者必须清掉过期键，否则重分析不会发生"
+    );
+    assert!(
+        entry.pitch_orig[..4].iter().all(|v| *v == 57.),
+        "失效 ≠ 用户数据消失"
     );
 }
-
 /// 算法 id 是前后端与工程文件共用的规范字符串：必须与 serde 的 wire 形式
 /// 逐字一致，且能往返解析。
 #[test]
@@ -1128,6 +1135,40 @@ fn loop_note_placement_uses_media_cycle_for_trimmed_windows() {
     assert_eq!(pr.first_start_frame, 100);
 }
 
+/// Loop 平铺必须包含**上一圈溢回**的那一段：源位置落在音符内部就发声
+/// （与试听 `note_age` 同一判据）。
+///
+/// 现场：一条 Loop 片段（周期 = 内容长度 20 s、放置 20 s）左缘向右修剪 0.3 s。
+/// 相位随之回绕到 ~19.7 s —— 越过片段末端。旧实现据此**什么都不写**，于是"刚被
+/// 越过"的那几枚音符整块从渲染 / 导出里消失，而试听里它们的年龄仍是 0.22 s，
+/// 照常在响。
+#[test]
+fn loop_note_write_ranges_include_the_tail_wrapped_in_from_the_previous_cycle() {
+    let cycle = 20.0f64;
+    let fp = 5.0f64;
+    // 修剪后：锚点 0.3，音符源 0.08~20。
+    let p = place_note_occurrence_frames(false, 1.0, fp, 0.3, 20.0, cycle, 0.08, 20.0)
+        .expect("valid placement");
+    assert_eq!(p.first_start_frame, 3956, "相位回绕到周期末端");
+    assert_eq!(p.cycle_frames, 4000);
+
+    // 片段放置 19.7 s = 3940 帧：唯一可见区间是整条片段（上一圈的尾音）。
+    let ranges: Vec<(usize, usize)> = p.write_ranges(3940).collect();
+    assert_eq!(ranges, vec![(0, 3940)]);
+
+    // 更长的片段：先铺上一圈的尾音，再铺这一圈与下一圈的起点（末端裁到片段长）。
+    let ranges: Vec<(usize, usize)> = p.write_ranges(8000).collect();
+    assert_eq!(ranges, vec![(0, 3940), (3956, 7940), (7956, 8000)]);
+
+    // 不越过周期时没有溢回：区间就是"从相位开始"。
+    let plain = place_note_occurrence_frames(false, 1.0, fp, 0.0, 20.0, cycle, 1.0, 2.0)
+        .expect("valid placement");
+    assert_eq!(
+        plain.write_ranges(4000).collect::<Vec<_>>(),
+        vec![(200, 400)]
+    );
+}
+
 #[test]
 fn clip_loop_cycle_span_prefers_media_duration_and_falls_back_to_window() {
     let mut tl = TimelineState::default();
@@ -1490,6 +1531,103 @@ fn timeline_with_two_takes() -> (TimelineState, String) {
         clip.active_take_id = Some(clip.takes[0].id.clone());
     }
     (tl, clip_id)
+}
+
+/// “同步编辑所有 Take”必须把源窗口编辑当成**相对位移**：
+/// - 只改 Clip 起点 / 长度 / 拉伸，绝不触碰其他 Take 的窗口；
+/// - Slip 两端同移时，其他 Take 按自己的速率平移同样长的时间；
+/// - trim 单端移动时，按该 Take 自己的方向改对应端点（不写绝对窗口）。
+#[test]
+fn sync_edits_apply_source_edits_as_relative_deltas() {
+    let _sync_guard = SYNC_EDITS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let original = crate::config::sync_edits_across_takes();
+    crate::config::set_sync_edits_across_takes(true);
+
+    let (mut tl, clip_id) = timeline_with_two_takes();
+    {
+        let clip = tl.clips.iter_mut().find(|c| c.id == clip_id).unwrap();
+        clip.loop_enabled = false;
+        clip.length_sec = 2.0;
+        clip.source_start_sec = 10.0;
+        clip.source_end_sec = 12.0;
+        clip.playback_rate = 1.0;
+        clip.clip_playback_rate = 1.0;
+        clip.sync_take_from_flat();
+        let second = &mut clip.takes[1];
+        second.playback_rate = 2.0;
+        second.source_start_sec = 100.0;
+        second.source_end_sec = 104.0;
+        second.reversed = false;
+        second.loop_enabled = false;
+    }
+
+    // ① 只移动 Clip 起点：容器级编辑，其他 Take 的源窗口一字不动。
+    tl.patch_clip_state(
+        &clip_id,
+        ClipStatePatch {
+            start_sec: Some(5.0),
+            ..Default::default()
+        },
+    );
+    {
+        let clip = tl.clips.iter().find(|c| c.id == clip_id).unwrap();
+        assert!((clip.takes[1].source_start_sec - 100.0).abs() < 1e-9);
+        assert!((clip.takes[1].source_end_sec - 104.0).abs() < 1e-9);
+    }
+
+    // ② Slip：active 源窗口整体 +0.5s；第二个 Take 速率 2 ⇒ 源域 +1.0s。
+    tl.patch_clip_state(
+        &clip_id,
+        ClipStatePatch {
+            source_start_sec: Some(10.5),
+            source_end_sec: Some(12.5),
+            ..Default::default()
+        },
+    );
+    {
+        let clip = tl.clips.iter().find(|c| c.id == clip_id).unwrap();
+        assert!((clip.source_start_sec - 10.5).abs() < 1e-9);
+        assert!((clip.source_end_sec - 12.5).abs() < 1e-9);
+        assert!((clip.takes[1].source_start_sec - 101.0).abs() < 1e-9);
+        assert!((clip.takes[1].source_end_sec - 105.0).abs() < 1e-9);
+    }
+
+    // ③ 左缘裁切 +0.5s：active 的 ss 10.5→11.0、se 不变；第二个 Take
+    // 速率 2 ⇒ ss +1.0（se 固定），窗口长度仍由新 Clip 长度×速率决定。
+    tl.patch_clip_state(
+        &clip_id,
+        ClipStatePatch {
+            start_sec: Some(5.5),
+            length_sec: Some(1.5),
+            source_start_sec: Some(11.0),
+            source_end_sec: Some(12.5),
+            ..Default::default()
+        },
+    );
+    {
+        let clip = tl.clips.iter().find(|c| c.id == clip_id).unwrap();
+        assert!((clip.takes[1].source_start_sec - 102.0).abs() < 1e-9);
+        assert!((clip.takes[1].source_end_sec - 105.0).abs() < 1e-9);
+    }
+
+    // ④ 拉伸（长度 + Clip 倍率）：仍然不写其他 Take 的源窗口。
+    tl.patch_clip_state(
+        &clip_id,
+        ClipStatePatch {
+            length_sec: Some(1.0),
+            clip_playback_rate: Some(2.0),
+            ..Default::default()
+        },
+    );
+    {
+        let clip = tl.clips.iter().find(|c| c.id == clip_id).unwrap();
+        assert!((clip.takes[1].source_start_sec - 102.0).abs() < 1e-9);
+        assert!((clip.takes[1].source_end_sec - 105.0).abs() < 1e-9);
+    }
+
+    crate::config::set_sync_edits_across_takes(original);
 }
 
 #[test]
@@ -2397,6 +2535,8 @@ fn make_pitch_reference_clip(length_sec: f64) -> (TimelineState, String, Vec<Mid
             note: 60.0 + i as f32,
             velocity: 100,
             channel: 0,
+            muted: false,
+            release_velocity: 0,
         })
         .collect();
     let clip = tl.clips.iter_mut().find(|c| c.id == id).unwrap();
@@ -2878,6 +3018,90 @@ fn split_transition_keep_preserves_original_fade_curves() {
     assert_eq!(right.fade_in_dir, -0.4);
 }
 
+/// 活跃 Take 为 MIDI 时，分割过渡（淡化 / 延伸重叠）必须被忽略：
+/// 分割照常发生，但不得在 MIDI 块上写 fade / auto fade / 延长几何。
+#[test]
+fn split_transition_is_ignored_for_midi_active_take() {
+    let note = MidiNoteEvent {
+        start_sec: 0.0,
+        end_sec: 1.0,
+        note: 60.0,
+        velocity: 100,
+        channel: 0,
+        muted: false,
+        release_velocity: 0,
+    };
+    let make_clip = |tl: &mut TimelineState| -> String {
+        let track_id = tl.add_track(Some("MIDI".to_string()), None, None);
+        let clip_id = tl
+            .add_clip(
+                Some(track_id),
+                Some("MIDI".into()),
+                Some(0.0),
+                Some(2.0),
+                None,
+            )
+            .clone();
+        let clip = tl.clips.iter_mut().find(|c| c.id == clip_id).unwrap();
+        clip.loop_enabled = false;
+        clip.set_midi_take(crate::midi_take::MidiTakeData::new_midi_take(
+            vec![note],
+            2.0,
+            "MIDI".into(),
+        ));
+        clip_id
+    };
+
+    // ① 淡化模式：不写 fade。
+    let mut tl = TimelineState::default();
+    let clip_id = make_clip(&mut tl);
+    let fade_options = SplitTransitionOptions {
+        enabled: true,
+        mode: SplitTransitionMode::FadeOnly,
+        duration_unit: SplitTransitionDurationUnit::Seconds,
+        duration_sec: 0.2,
+        duration_percent: 1.0,
+        curve: Some("linear".to_string()),
+        overlap_fades: false,
+    };
+    let right_id = tl
+        .split_clip_with_transition(&clip_id, 1.0, &fade_options)
+        .expect("split should create right clip");
+    {
+        let left = tl.clips.iter().find(|c| c.id == clip_id).unwrap();
+        let right = tl.clips.iter().find(|c| c.id == right_id).unwrap();
+        assert!((left.length_sec - 1.0).abs() < 1e-9);
+        assert!((right.length_sec - 1.0).abs() < 1e-9);
+        assert!((left.fade_out_sec - 0.0).abs() < 1e-9);
+        assert!((right.fade_in_sec - 0.0).abs() < 1e-9);
+    }
+
+    // ② 延伸重叠模式：分割几何保持原样，不产生重叠/auto fade。
+    let mut tl2 = TimelineState::default();
+    let clip_id2 = make_clip(&mut tl2);
+    let overlap_options = SplitTransitionOptions {
+        enabled: true,
+        mode: SplitTransitionMode::ExtendOverlap,
+        duration_unit: SplitTransitionDurationUnit::Seconds,
+        duration_sec: 0.5,
+        duration_percent: 1.0,
+        curve: None,
+        overlap_fades: true,
+    };
+    let right_id2 = tl2
+        .split_clip_with_transition(&clip_id2, 1.0, &overlap_options)
+        .expect("split should create right clip");
+    {
+        let left = tl2.clips.iter().find(|c| c.id == clip_id2).unwrap();
+        let right = tl2.clips.iter().find(|c| c.id == right_id2).unwrap();
+        assert!((left.length_sec - 1.0).abs() < 1e-9);
+        assert!((right.start_sec - 1.0).abs() < 1e-9);
+        assert!((right.length_sec - 1.0).abs() < 1e-9);
+        assert!((left.auto_fade_out_sec - 0.0).abs() < 1e-9);
+        assert!((right.auto_fade_in_sec - 0.0).abs() < 1e-9);
+    }
+}
+
 #[test]
 fn split_clip_with_transition_extend_overlap_preserves_source_position() {
     let mut tl = TimelineState::default();
@@ -3183,7 +3407,7 @@ fn split_clip_with_transition_overlap_grows_into_silence_beyond_material() {
     assert!((left.length_sec - 1.05).abs() < 1e-9);
     assert!((left.source_end_sec - 3.05).abs() < 1e-9);
     assert!((right.start_sec - 0.85).abs() < 1e-9);
-    // 右段原长 0.05 + 头部延伸 0.1 = 0.15（尾部保持在原 clip 末端 1.0，
+    // 右段内容长度 0.05 + 头部延伸 0.1 = 0.15（尾部保持在原 clip 末端 1.0，
     // 延伸只向外侧扩展）。
     assert!((right.length_sec - 0.15).abs() < 1e-9);
     assert!((right.source_start_sec - 2.85).abs() < 1e-9);
@@ -3328,6 +3552,7 @@ fn move_clips_linked_params_carry_all_curves() {
             clip_id: clip_id.clone(),
             start_sec: 1.0,
             track_id: None,
+            ..Default::default()
         }],
         true,
     );
@@ -3424,6 +3649,7 @@ fn move_clips_linked_params_land_on_the_fractional_clip_window() {
             clip_id,
             start_sec: new_start_sec,
             track_id: None,
+            ..Default::default()
         }],
         true,
     );
@@ -3700,6 +3926,7 @@ fn move_clips_linked_params_cross_root_track() {
             clip_id: clip_id.clone(),
             start_sec: 0.0,
             track_id: Some(track_b.clone()),
+            ..Default::default()
         }],
         true,
     );
@@ -3819,6 +4046,7 @@ fn move_clips_survives_extra_curve_shorter_than_clip_range() {
             clip_id: clip_id.clone(),
             start_sec: 1.0,
             track_id: None,
+            ..Default::default()
         }],
         true,
     );
@@ -4296,4 +4524,334 @@ fn migration_ignores_sub_threshold_curve_noise() {
             .is_none(),
         "a curve below TENSION_ACTIVE_EPSILON must not be treated as edited"
     );
+}
+
+// ─── 源窗口不变量（第二轮）───────────────────────────────────────────────────
+//
+// 崩溃现场唯一稳定复现的状态破坏是"Slip 一次就把 115 秒 MIDI Take 的窗口塌成
+// 零宽"。零跨度是所有 Loop / 回绕 / 平铺数学的周期来源，归零之后代价放大
+// 23 042 倍 —— 所以它必须在**两侧**都被拒绝，并且历史数据必须被修好。
+
+/// 造一条可以自由改窗口的片段。
+fn clip_with_window(length_sec: f64, rate: f32) -> Clip {
+    let mut tl = TimelineState::default();
+    let track_id = tl.tracks[0].id.clone();
+    let clip_id = tl
+        .add_clip(
+            Some(track_id),
+            Some("W".into()),
+            Some(0.0),
+            Some(length_sec),
+            None,
+        )
+        .clone();
+    let mut clip = tl.clips.iter().find(|c| c.id == clip_id).cloned().unwrap();
+    clip.playback_rate = rate;
+    clip
+}
+
+#[test]
+fn normalize_source_window_repairs_a_collapsed_forward_window() {
+    let mut clip = clip_with_window(115.211, 1.0);
+    clip.source_start_sec = 99.211;
+    clip.source_end_sec = 99.211;
+    assert!(
+        clip.normalize_source_window(),
+        "collapsed window must be repaired"
+    );
+    assert!((clip.source_start_sec - 99.211).abs() < 1e-9);
+    // 正放：终点 = 起点 + 长度 × 速率。
+    assert!((clip.source_end_sec - (99.211 + 115.211)).abs() < 1e-6);
+}
+
+#[test]
+fn normalize_source_window_uses_one_cycle_for_a_collapsed_loop_window() {
+    let mut clip = clip_with_window(115.211, 1.0);
+    clip.loop_enabled = true;
+    // 纯 MIDI 内容时长 = 4 s（Loop 的回绕周期）。
+    clip.duration_sec = Some(4.0);
+    clip.source_start_sec = 3.0;
+    clip.source_end_sec = 3.0;
+    assert!(clip.normalize_source_window());
+    assert!((clip.source_end_sec - 7.0).abs() < 1e-9);
+}
+
+#[test]
+fn normalize_source_window_leaves_a_healthy_anchor_alone() {
+    /*
+     * Loop / 倒放的 `source_end_sec` 是**独立锚点**：它与"起点 + 长度 × 速率"
+     * 不相等是合法且必要的。无条件按派生公式重写会把锚点语义整条抹掉。
+     */
+    let mut clip = clip_with_window(4.0, 1.0);
+    clip.loop_enabled = true;
+    clip.duration_sec = Some(10.0);
+    clip.source_start_sec = 2.0;
+    clip.source_end_sec = 7.0; // 跨度 5，而长度 × 速率 = 4 —— 合法。
+    assert!(
+        !clip.normalize_source_window(),
+        "a healthy window must not be touched"
+    );
+    assert!((clip.source_start_sec - 2.0).abs() < 1e-9);
+    assert!((clip.source_end_sec - 7.0).abs() < 1e-9);
+}
+
+#[test]
+fn normalize_source_window_repairs_a_non_finite_end() {
+    let mut clip = clip_with_window(4.0, 2.0);
+    clip.source_start_sec = -3.0;
+    clip.source_end_sec = f64::NAN;
+    assert!(clip.normalize_source_window());
+    assert!((clip.source_start_sec + 3.0).abs() < 1e-9);
+    // 跨度 = 长度 × 速率 = 8。
+    assert!((clip.source_end_sec - 5.0).abs() < 1e-9);
+}
+
+#[test]
+fn normalize_source_window_clears_a_degenerate_loop_period() {
+    let mut clip = clip_with_window(4.0, 1.0);
+    clip.loop_enabled = true;
+    clip.source_start_sec = 0.0;
+    clip.source_end_sec = 4.0;
+    clip.loop_period_sec = Some(1e-7);
+    assert!(
+        clip.normalize_source_window(),
+        "a sub-frame loop period must be cleared"
+    );
+    assert_eq!(
+        clip.loop_period_sec, None,
+        "the degenerate period must not survive"
+    );
+    // 窗口本身健康：不能被顺手改写（Loop 的终点是独立锚点）。
+    assert!(clip.source_start_sec.abs() < 1e-9);
+    assert!((clip.source_end_sec - 4.0).abs() < 1e-9);
+}
+
+#[test]
+fn normalize_source_window_keeps_a_healthy_loop_period() {
+    let mut clip = clip_with_window(4.0, 1.0);
+    clip.loop_enabled = true;
+    clip.source_start_sec = 0.0;
+    clip.source_end_sec = 4.0;
+    clip.loop_period_sec = Some(2.27);
+    assert!(!clip.normalize_source_window());
+    assert_eq!(clip.loop_period_sec, Some(2.27));
+}
+
+#[test]
+fn normalize_source_window_repairs_an_inside_out_loop_window() {
+    /*
+     * 现场记录里的真实片段：`window=[-54.855,-170.066) span=-115.211 loop=true`。
+     * 旧守卫只看 `|end − start|`，内翻的绝对值是正的，于是被当成健康放行 ——
+     * 而回绕数学随后整体反向，前端按「每音符 ceil(跨度/周期) 块」展开时爆掉。
+     */
+    let mut clip = clip_with_window(257.711, 1.0);
+    clip.loop_enabled = true;
+    clip.duration_sec = Some(115.211);
+    clip.source_start_sec = -54.855;
+    clip.source_end_sec = -170.066;
+    assert!(
+        clip.normalize_source_window(),
+        "an inside-out loop window must be repaired"
+    );
+    assert!((clip.source_start_sec + 54.855).abs() < 1e-9);
+    // 用一个完整回绕周期把窗口翻回正向。
+    assert!((clip.source_end_sec - (-54.855 + 115.211)).abs() < 1e-6);
+}
+
+#[test]
+fn normalize_clip_source_windows_reports_how_many_it_fixed() {
+    let mut tl = TimelineState::default();
+    let track_id = tl.tracks[0].id.clone();
+    for index in 0..3 {
+        let clip_id = tl
+            .add_clip(
+                Some(track_id.clone()),
+                Some(format!("C{index}")),
+                Some(index as f64),
+                Some(4.0),
+                None,
+            )
+            .clone();
+        if index < 2 {
+            let clip = tl.clips.iter_mut().find(|c| c.id == clip_id).unwrap();
+            clip.source_start_sec = 1.0;
+            clip.source_end_sec = 1.0;
+        }
+    }
+    assert_eq!(tl.normalize_clip_source_windows(), 2);
+    for clip in &tl.clips {
+        assert!((clip.source_end_sec - clip.source_start_sec).abs() > 1e-9);
+    }
+    // 幂等：再跑一次什么都不用修。
+    assert_eq!(tl.normalize_clip_source_windows(), 0);
+}
+
+// ─── 退化周期（D-11 / E-2）───────────────────────────────────────────────────
+
+/// 周期小到不足一帧时必须**拒绝平铺**，而不是 `max(1)` 兜底。
+///
+/// 【为什么这条比"能跑通"重要】`max(1)` 把一个非法状态变成了一个看起来完全
+/// 合法的 1 帧周期，于是下游 `while cycle_offset < total_frames` 会转
+/// `total_frames` 轮 —— 一条 115 秒片段（23 042 帧）乘以音符数就是天文数字，
+/// 而日志里一个异常都没有。返回 None 让调用方走非循环路径。
+#[test]
+fn place_note_occurrence_refuses_a_cycle_shorter_than_one_frame() {
+    // fp = 5 ms、rate = 1：1e-9 秒的周期换算成帧是 0。
+    let placement = place_note_occurrence_frames(false, 1.0, 5.0, 0.0, 0.0, 2e-9, 0.0, 0.5);
+    assert!(
+        placement.is_none(),
+        "a sub-frame cycle must not become a 1-frame cycle"
+    );
+}
+
+#[test]
+fn place_note_occurrence_still_tiles_a_representable_cycle() {
+    // fp = 5 ms、rate = 1：50 ms 的周期 = 10 帧，可以平铺。
+    let placement = place_note_occurrence_frames(false, 1.0, 5.0, 0.0, 0.0, 0.05, 0.0, 0.01)
+        .expect("a representable cycle still tiles");
+    assert_eq!(placement.cycle_frames, 10);
+}
+
+/// **读路径不得按值归一化**：VocalShifter 形状的导入（pitch_edit 是目标、
+/// pitch_orig 初始为空）在第一次 ensure_params_for_root 之后目标必须原样保留。
+#[test]
+fn a_dense_pitch_target_survives_ensure_params_for_root() {
+    let mut timeline = TimelineState::default();
+    let target: Vec<f32> = (0..40).map(|i| 60.0 + (i % 5) as f32).collect();
+    timeline.params_by_root_track.insert(
+        "root".into(),
+        TrackParamsState {
+            frame_period_ms: 5.0,
+            pitch_edit: target.clone(),
+            pitch_edit_user_modified: true,
+            ..Default::default()
+        },
+    );
+    timeline.ensure_params_for_root("root");
+    {
+        let entry = &timeline.params_by_root_track["root"];
+        assert_eq!(
+            entry.pitch_edit[..40],
+            target[..],
+            "the first read must not zero an imported pitch target"
+        );
+        assert!(entry.pitch_edit_user_modified);
+    }
+    let first_edit = timeline.params_by_root_track["root"].pitch_edit.clone();
+    let first_orig = timeline.params_by_root_track["root"].pitch_orig.clone();
+    timeline.ensure_params_for_root("root");
+    let entry = &timeline.params_by_root_track["root"];
+    assert_eq!(
+        entry.pitch_edit, first_edit,
+        "a second read must change nothing"
+    );
+    assert_eq!(
+        entry.pitch_orig, first_orig,
+        "a second read must change nothing"
+    );
+}
+
+/// **target == orig 是合法目标**：读路径不得把“和原线相等”当没编辑。
+#[test]
+fn ensure_params_for_root_never_normalises_a_target_equal_to_the_original() {
+    let mut timeline = TimelineState::default();
+    let curve: Vec<f32> = (0..40).map(|i| 60.0 + i as f32 * 0.01).collect();
+    timeline.params_by_root_track.insert(
+        "root".into(),
+        TrackParamsState {
+            frame_period_ms: 5.0,
+            pitch_orig: curve.clone(),
+            pitch_edit: curve.clone(),
+            pitch_edit_user_modified: true,
+            ..Default::default()
+        },
+    );
+    timeline.ensure_params_for_root("root");
+    timeline.ensure_params_for_root("root");
+    let entry = &timeline.params_by_root_track["root"];
+    assert_eq!(entry.pitch_edit[..40], curve[..]);
+    assert!(
+        entry.pitch_edit_user_modified,
+        "an explicit target equal to the analysis baseline is still an edit"
+    );
+}
+
+/// 加载迁移：旧 dense 副本整条清零；sparse 的目标（中间有 0 洞）即使个别帧等于
+/// 原线也必须原样保留。
+#[test]
+fn legacy_dense_pitch_edit_normalises_only_the_whole_curve_copy_shape() {
+    let mut timeline = TimelineState::default();
+    let dense: Vec<f32> = (0..8).map(|i| 55.0 + i as f32).collect();
+    timeline.params_by_root_track.insert(
+        "dense".into(),
+        TrackParamsState {
+            frame_period_ms: 5.0,
+            pitch_orig: dense.clone(),
+            pitch_edit: dense.clone(),
+            pitch_edit_user_modified: true,
+            ..Default::default()
+        },
+    );
+    let sparse_orig = vec![60.0f32; 8];
+    let mut sparse_edit = sparse_orig.clone();
+    sparse_edit[4] = 0.0;
+    timeline.params_by_root_track.insert(
+        "sparse".into(),
+        TrackParamsState {
+            frame_period_ms: 5.0,
+            pitch_orig: sparse_orig.clone(),
+            pitch_edit: sparse_edit.clone(),
+            pitch_edit_user_modified: true,
+            ..Default::default()
+        },
+    );
+    let cleared = timeline.migrate_legacy_dense_pitch_edit();
+    assert_eq!(cleared, 1);
+    let dense_entry = &timeline.params_by_root_track["dense"];
+    assert!(dense_entry.pitch_edit.iter().all(|value| *value == 0.0));
+    assert!(!dense_entry.pitch_edit_user_modified);
+    assert_eq!(
+        timeline.params_by_root_track["sparse"].pitch_edit,
+        sparse_edit
+    );
+    assert!(timeline.params_by_root_track["sparse"].pitch_edit_user_modified);
+}
+
+/// 拉伸后重算 user-modified 不能用 `|edit - orig|`：target 恰好等于原线时
+/// 仍然是显式目标（旧实现会在此处把标记清成 false）。
+#[test]
+fn stretch_keeps_a_target_equal_to_the_original() {
+    let mut tl = TimelineState::default();
+    let track_id = tl.tracks[0].id.clone();
+    tl.add_clip(
+        Some(track_id.clone()),
+        Some("StretchEqual".into()),
+        Some(1.0),
+        Some(2.0),
+        Some("C:/audio/a.wav".into()),
+    );
+    let root_track_id = tl.resolve_root_track_id(&track_id).unwrap();
+    tl.ensure_params_for_root(&root_track_id);
+    {
+        let entry = tl.params_by_root_track.get_mut(&root_track_id).unwrap();
+        let len = entry.pitch_edit.len();
+        entry.pitch_orig = vec![60.0f32; len];
+        entry.pitch_edit = vec![60.0f32; len];
+        entry.pitch_edit_user_modified = true;
+    }
+    tl.stretch_linked_params_in_root_range(
+        &root_track_id,
+        &[StretchLinkedRangeSec {
+            old_start_sec: 1.0,
+            old_length_sec: 2.0,
+            new_start_sec: 0.0,
+            new_length_sec: 1.0,
+        }],
+    );
+    let entry = tl.params_by_root_track.get(&root_track_id).unwrap();
+    assert!(
+        entry.pitch_edit_user_modified,
+        "target == orig must stay an explicit target after a stretch"
+    );
+    assert!((entry.pitch_edit[0] - 60.0).abs() < 1e-4);
 }

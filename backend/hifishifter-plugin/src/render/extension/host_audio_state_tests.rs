@@ -1,31 +1,60 @@
 //! 宿主音频分类的纯函数回归。
 
 use super::*;
+use crate::sync::DOCUMENT_TRANSACTION;
+
+/// 造一组事实。
+///
+/// 【为什么是命名构造而不是继续用位置参数】判据在这几轮里反复增删，六个位置参数每加
+/// 一个都会让**全部**用例按顺序静默错位 —— 而错位不会报错，只会让"folder 父轨"被喂进
+/// "item 数"这类槽位，用例照样通过。
+///
+/// 默认值表达的是**最常见的稳态**：实例已到齐、已经求解过、而且解出的条数与 `bound`
+/// 一致。只有钉住"实例还在到"或"还没求解"的用例才显式改这两个字段。
+fn facts(
+    folder_parent: bool,
+    items: usize,
+    midi_items: usize,
+    claimed: usize,
+    assigned: usize,
+    bound: usize,
+) -> HostAudioFacts {
+    HostAudioFacts {
+        assigned,
+        bound,
+        items,
+        midi_items,
+        claimed,
+        instances: assigned,
+        solve: Some((assigned, bound)),
+        folder_depth: if folder_parent { Some(1) } else { None },
+    }
+}
 
 #[test]
 fn a_claimed_item_means_ready() {
-    let status = classify_host_audio(false, 3, 1, 0, 0);
+    let status = classify_host_audio(&facts(false, 3, 0, 1, 0, 0));
     assert_eq!(status.state, HostAudioState::Ready);
     assert_eq!(status.waiting_items, 0);
 }
 
 #[test]
 fn an_empty_project_is_not_a_fault() {
-    let status = classify_host_audio(false, 0, 0, 0, 0);
+    let status = classify_host_audio(&facts(false, 0, 0, 0, 0, 0));
     assert_eq!(status.state, HostAudioState::Ready);
     assert_eq!(status.waiting_items, 0);
 }
 
 #[test]
 fn items_without_regions_on_a_plain_track_are_awaiting() {
-    let status = classify_host_audio(false, 2, 0, 0, 0);
+    let status = classify_host_audio(&facts(false, 2, 0, 0, 0, 0));
     assert_eq!(status.state, HostAudioState::AwaitingRegions);
     assert_eq!(status.waiting_items, 2);
 }
 
 #[test]
 fn items_without_regions_on_a_folder_parent_are_named_precisely() {
-    let status = classify_host_audio(true, 2, 0, 0, 0);
+    let status = classify_host_audio(&facts(true, 2, 0, 0, 0, 0));
     assert_eq!(status.state, HostAudioState::FolderParentWithoutRegions);
     assert_eq!(status.waiting_items, 2);
 }
@@ -33,7 +62,7 @@ fn items_without_regions_on_a_folder_parent_are_named_precisely() {
 /// 认领数超过清单数（诊断计数口径不一致）时不得下溢成天文数字。
 #[test]
 fn an_over_counted_claim_does_not_underflow() {
-    let status = classify_host_audio(false, 1, 5, 0, 0);
+    let status = classify_host_audio(&facts(false, 1, 0, 5, 0, 0));
     assert_eq!(status.state, HostAudioState::Ready);
     assert_eq!(status.waiting_items, 0);
 }
@@ -46,16 +75,69 @@ fn an_over_counted_claim_does_not_underflow() {
 /// 判据一旦退化成"等待中"，用户就又回到"时间线是空的、没有任何说明"。
 #[test]
 fn assigned_but_unbound_regions_are_reported_as_such() {
-    let status = classify_host_audio(false, 1, 0, 2, 2);
+    // 求解跑过、覆盖了当前全部分配、结果为 0 —— 这才是"对不上"。
+    let status = classify_host_audio(&facts(false, 1, 0, 0, 2, 0));
     assert_eq!(status.state, HostAudioState::UnmatchedRegions);
     assert_eq!(status.waiting_items, 1);
     // 优先于 folder 判定：它更具体（folder 判定说的是"一个都没拿到"）。
-    let status = classify_host_audio(true, 1, 0, 2, 2);
+    let status = classify_host_audio(&facts(true, 1, 0, 0, 2, 0));
     assert_eq!(
         status.state,
         HostAudioState::UnmatchedRegions,
         "已分配但未绑定比 folder 父轨更具体，必须优先报出"
     );
+}
+
+/// **"还没求解"与"求解了对不上"必须分开。**
+///
+/// 【为什么这是回归测试】旧读数把两者压成同一对 `(0, 0)`（`unwrap_or((0, 0))`），
+/// 于是重开工程后那 3.6 秒的**正常加载窗口**被报成"宿主分配的区域对不上片段"——
+/// 用户照着这条提示去改工程，而真正该做的是等。
+#[test]
+fn an_unsolved_assignment_is_not_a_mismatch() {
+    // 实例到齐、region 也到齐，只是还没求解 ⇒ 暂缓。
+    let mut pending = facts(false, 1, 0, 0, 2, 0);
+    pending.solve = None;
+    let status = classify_host_audio(&pending);
+    assert_eq!(status.state, HostAudioState::AwaitingBinding);
+    assert_eq!(status.waiting_items, 1);
+
+    // 求解只覆盖了 1 条（新来的 region 还没轮到）⇒ 仍然不是"对不上"。
+    let mut stale = facts(false, 2, 0, 0, 2, 0);
+    stale.solve = Some((1, 0));
+    assert_eq!(
+        classify_host_audio(&stale).state,
+        HostAudioState::AwaitingBinding,
+        "求解覆盖不到当前分配时，「对不上」这个结论不成立"
+    );
+}
+
+/// **实例还在陆续到达时是"正在接入"，不是任何故障。**
+///
+/// 【为什么必须单列】REAPER 按 playback region 建实例（参考工程 52 个）。加载窗口里
+/// 界面上该显示"正在接入 k/n"，而此前它与"宿主分配的区域对不上片段"同形。
+#[test]
+fn instances_still_arriving_are_connecting() {
+    let mut arriving = facts(false, 52, 0, 0, 52, 0);
+    arriving.instances = 7;
+    arriving.solve = None;
+    let status = classify_host_audio(&arriving);
+    assert_eq!(status.state, HostAudioState::Connecting);
+    assert_eq!(status.waiting_items, 52);
+}
+
+/// **没有宿主 item 清单的宿主（ARA-only）不得被这套判据误判。**
+///
+/// 【为什么这是回归测试】Studio One / Cubase / Logic 不提供原生 item 清单，于是
+/// `items == 0` 而 region 数照样大于 0。让判据继续往下走，每一个 ARA-only 工程都会
+/// 挂着一条假的故障横幅。
+#[test]
+fn a_host_without_an_item_inventory_stays_ready() {
+    let mut ara_only = facts(false, 0, 0, 0, 52, 0);
+    ara_only.solve = None;
+    let status = classify_host_audio(&ara_only);
+    assert_eq!(status.state, HostAudioState::Ready);
+    assert_eq!(status.waiting_items, 0);
 }
 
 /// 部分绑定（1/2）不算本态：有片段能显示，就不是"片段凭空消失"那种症状。
@@ -64,16 +146,44 @@ fn assigned_but_unbound_regions_are_reported_as_such() {
 /// 误导性的警告。本态专指"一条都没绑上"。
 #[test]
 fn partial_binding_is_not_reported_as_unmatched() {
-    let status = classify_host_audio(false, 2, 1, 2, 1);
+    let status = classify_host_audio(&facts(false, 2, 0, 1, 2, 1));
     assert_eq!(status.state, HostAudioState::Ready);
 }
 
-/// 读不出绑定读数（还没求解过）时传 0 ⇒ 退回既有判定，不得凭空报"未绑定"。
+/// **MIDI item 不计入"等待宿主音频"。**
+///
+/// 【为什么这是回归测试】ARA 2.0 没有 MIDI region，MIDI item 永远不会被认领。
+/// 旧判据 `item_count - claimed_items` 于是把"1 个 MIDI item、0 个 region"判成
+/// `AwaitingRegions`：文档不发布 → 宿主不给音频 item 分配 region → claimed 永远
+/// 是 0。一个 MIDI item 就能把整份文档锁死，10 秒后是一条红字。
 #[test]
-fn an_unknown_binding_reading_falls_back_to_the_previous_classification() {
-    let status = classify_host_audio(false, 2, 0, 0, 0);
+fn classify_ignores_midi_items() {
+    // 1 个 MIDI、0 个音频 ⇒ Ready，且没有"等待"。
+    let status = classify_host_audio(&facts(false, 1, 1, 0, 0, 0));
+    assert_eq!(status.state, HostAudioState::Ready);
+    assert_eq!(status.waiting_items, 0);
+
+    // 1 MIDI + 1 音频、音频已认领 ⇒ Ready。
+    let status = classify_host_audio(&facts(false, 2, 1, 1, 0, 0));
+    assert_eq!(status.state, HostAudioState::Ready);
+    assert_eq!(status.waiting_items, 0);
+
+    // 1 音频未认领 ⇒ Awaiting，等待量是 1（不是 2）。
+    let status = classify_host_audio(&facts(false, 2, 1, 0, 0, 0));
     assert_eq!(status.state, HostAudioState::AwaitingRegions);
-    let status = classify_host_audio(true, 2, 0, 0, 0);
+    assert_eq!(status.waiting_items, 1);
+
+    // 全是 MIDI ⇒ Ready。
+    let status = classify_host_audio(&facts(true, 3, 3, 0, 0, 0));
+    assert_eq!(status.state, HostAudioState::Ready);
+}
+
+/// 读不出 folder 结构（`None`）时退回"等待中"，不得凭空报 folder 父轨。
+#[test]
+fn an_unknown_folder_structure_falls_back_to_the_previous_classification() {
+    let status = classify_host_audio(&facts(false, 2, 0, 0, 0, 0));
+    assert_eq!(status.state, HostAudioState::AwaitingRegions);
+    let status = classify_host_audio(&facts(true, 2, 0, 0, 0, 0));
     assert_eq!(status.state, HostAudioState::FolderParentWithoutRegions);
 }
 
@@ -182,7 +292,9 @@ fn render_input_invalidation_reaches_the_playback_instance() {
     // 持事务调用：`prepare_job` 会在事务处阻塞，后台不会真的去渲染合成夹具文档
     // （与 `vst3.rs` 的离线 setup 用例同一手法）。`invalidate_render_input` 刻意
     // **不**取事务，所以这里不会自锁。
-    let held = document.transaction.lock_or_recover();
+    let held = document
+        .transaction
+        .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
     document.invalidate_render_input();
     assert!(
         document.render_epoch.load(Ordering::Acquire) > epoch_before,
@@ -247,7 +359,7 @@ fn ara_only_backend_still_advances_the_render_epoch() {
 /// **路由选择：有宿主撤销栈走宿主、没有走本地。**
 ///
 /// 【为什么这是回归测试】`webview.rs` 用 `history_authority().backend() == "host"` 决定
-/// `undo_timeline` / `redo_timeline` / `set_history_position` 走宿主异步路径还是本地队列。
+/// `history_step` / `history_seek` 走宿主异步路径还是本地队列。
 /// 判别式一旦漂移（曾把 `"host"` 写成 `"reaper"`），REAPER 里宿主撤销实际会走本地栈，
 /// `history_jump*` 整条路径不可达。这里把两条栈的路由都钉死。
 #[test]
@@ -342,6 +454,52 @@ fn a_take_level_fact_change_survives_the_change_count_early_return() {
     document.close();
 }
 
+/// **不变量：空闲工程反复刷清单，不得推进 `render_epoch`。**
+///
+/// 【为什么这是本轮的核心回归】现场一份没有任何人操作的工程，136 秒里跑了
+/// 1 420 次 mixdown、写了 15 742 行日志。成因是 `render_facts` 的两个写者用**不同
+/// 键空间**（宿主 item 身份 vs `ara-region-*`）交替**整表替换**同一张表 ⇒ 内容在
+/// 真值与默认值之间逐轮翻转 ⇒ `facts_changed` 每轮为真 ⇒ `invalidate_render_input()`
+/// ⇒ `render_epoch++` ⇒ 扇出全部实例的 `prepare()`。
+///
+/// 判据：连续 10 轮「强制重采」（把采样时刻倒推到间隔之前，模拟空闲时 `FACTS_
+/// REFRESH_INTERVAL` 到期的兜底采样）之后，`render_epoch` 一格都没动、`render_facts`
+/// 逐字相同。
+#[test]
+fn idle_inventory_refresh_does_not_advance_render_epoch() {
+    let (model, owner, _identity) = crate::editor::session::tests::fixture();
+    let document = model.session();
+    let host = crate::host::MockHost::new();
+    host.enable_takes(0);
+    host.enable_media();
+    host.clear_markers();
+    // SAFETY: 夹具与 owner 在整个用例期间存活。
+    unsafe {
+        owner.bind_host_adapter(host.context());
+    }
+    // 第一轮建立基线。
+    owner.refresh_host_transport();
+    let epoch_before = document.render_epoch.load(Ordering::Acquire);
+    let facts_before = document.render_facts.lock_or_recover().clone();
+    for round in 0..10 {
+        // 强制重采：这是空闲工程里唯一还在跑的路径（令牌不动，兜底间隔到期）。
+        *document.ui_inventory_sampled_at.lock_or_recover() = Some(
+            std::time::Instant::now() - FACTS_REFRESH_INTERVAL - std::time::Duration::from_secs(1),
+        );
+        owner.refresh_ui_inventory();
+        assert_eq!(
+            document.render_epoch.load(Ordering::Acquire),
+            epoch_before,
+            "第 {round} 轮空闲刷新推进了 render_epoch：渲染事实每轮都在「变」"
+        );
+        assert_eq!(
+            &*document.render_facts.lock_or_recover(),
+            &facts_before,
+            "第 {round} 轮空闲刷新改写了 render_facts"
+        );
+    }
+    document.close();
+}
 /// **不变量：纯几何变化（清单令牌变、渲染事实不变）必须把自动渲染重新排上队。**
 ///
 /// 【为什么这是回归】`refresh_ui_inventory` 的纯几何分支此前只推进
@@ -398,11 +556,15 @@ fn a_geometry_only_inventory_change_rearms_the_auto_render() {
     document.close();
 }
 
-/// GUI 载荷只带**编辑器实例**的读数：playback 实例没有 GUI，它的读数不该出现在
-/// 用户的窗口里（那会让一个正常工作的实例替另一个实例"背锅"）。
+/// GUI 载荷带的是**文档级**读数，而且它由 `publish_host_audio` 每拍写下。
+///
+/// 【为什么这条取代了"只带编辑器实例的读数"】读数此前挂在实例上，于是 GUI 读到的
+/// 是"编辑器实例**上一次被枚举写进去**的那一份" —— 而枚举在内容没变时早退，
+/// 那一份可以是几十分钟前的。现在它只有一个写者、只有一个位置，读的人拿到的必然
+/// 是最新的那一份（`age_ms` 让"停摆"本身也可读）。
 #[test]
-fn the_payload_carries_the_editor_instances_reading() {
-    let (model, owners, _ids) = crate::editor::session::tests::workspace_fixture();
+fn the_payload_carries_the_document_reading_and_its_age() {
+    let (model, _owners, _ids) = crate::editor::session::tests::workspace_fixture();
     let document = model.session();
     let editor = Arc::new(ExtensionOwner::default());
     let _raw = editor
@@ -418,11 +580,16 @@ fn the_payload_carries_the_editor_instances_reading() {
         editor.is_editor_only(),
         "本夹具的第二个实例必须是编辑器实例"
     );
-    // playback 实例报"正常"、编辑器实例报 folder 判据：载荷必须取后者。
-    *owners[0].host_audio.lock_or_recover() = HostAudioStatus::default();
-    *editor.host_audio.lock_or_recover() = HostAudioStatus {
-        state: HostAudioState::FolderParentWithoutRegions,
-        waiting_items: 2,
+    *document.host_audio.lock_or_recover() = HostAudioReading {
+        status: HostAudioStatus {
+            state: HostAudioState::FolderParentWithoutRegions,
+            waiting_items: 2,
+        },
+        facts: HostAudioFacts {
+            folder_depth: Some(1),
+            ..Default::default()
+        },
+        at: std::time::Instant::now(),
     };
     let mut payload = serde_json::json!({"ok":true});
     document.decorate_host_audio(&mut payload);
@@ -431,39 +598,53 @@ fn the_payload_carries_the_editor_instances_reading() {
         "folder_parent_without_regions"
     );
     assert_eq!(payload["host_audio"]["waiting_clips"], 2);
+    // 【停摆必须可见】刚写下 ⇒ 年龄是 0 量级；字段本身必须存在。
+    assert!(
+        payload["host_audio"]["age_ms"].as_u64().is_some(),
+        "载荷必须带上读数的年龄，否则\"读数停摆\"与\"宿主还没给\"在界面上同形"
+    );
     document.close();
 }
 
-/// 没有编辑器实例时**不写**该字段：前端沿用上一次已知值，而不是凭空报一个"正常"。
+/// 有 renderer、但没有一个服务于本文档时，仍然要**说话**。
+///
+/// 【为什么这条取代了"什么都不写"】沉默意味着前端沿用上一次的值 —— 于是一个已经
+/// 不再被任何实例服务的文档可以**永久**显示上一次的读数。现在它报 `not_bound`
+/// 并给出原因码，界面因此能把"没有可用的编辑器实例"变成一句可行动的话。
 #[test]
-fn a_document_without_an_editor_instance_writes_nothing() {
+fn a_document_without_an_editor_instance_still_reports() {
     let (model, _owners, _ids) = crate::editor::session::tests::workspace_fixture();
     let document = model.session();
     let mut payload = serde_json::json!({"ok":true});
     document.decorate_host_audio(&mut payload);
-    assert!(payload.get("host_audio").is_none());
+    assert_eq!(
+        payload["host_audio"]["state"], "not_bound",
+        "没有编辑器实例时必须如实报出，而不是沉默"
+    );
+    assert_eq!(payload["host_audio"]["reason"], "no-editor-instance");
+    assert_eq!(payload["ara_binding"]["reason"], "no-editor-instance");
     document.close();
 }
 
-/// **文档里没有任何 playback 实例时，唯一的编辑实例必须接管渲染。**
+/// **没有可发布的快照时，唯一的编辑实例不得接管渲染（透传宿主原声）。**
 ///
-/// 【为什么这条契约反过来了】改行为前这里断言的是"编辑实例保持透传"，理由是
-/// `renders_playback()` 只能比"本实例是不是 editor"，而 REAPER 的编辑实例与
-/// "Cubase 没分配 playback"在**实例级**确实同形。改用**文档级**判据
-/// （`DocumentSession::report_playback_ownership` 推送的 `playback_covered`）之后两者
-/// 就区分开了，而实测证明必须区分：
+/// 【这条契约为什么反过来了】此前这里断言"编辑实例必须接管"，理由是"不接管就永远
+/// 听不到编辑"。但接管的代价在真机上更大：编辑实例的 `prepare()` 在
+/// `!renders_playback()` 时直接返回，快照是空的 —— 接管等于**发布一串零**。
+///
+/// 现场（REAPER，2026-12-01 01:39:59）：
 ///
 /// ```text
-/// [ara] playback ownership: 1 live renderer instance(s) but NONE holds the playback role
-///       (writers: [1]); audio will pass through the host untouched.
+/// [ara] writer 1 takes over rendering: no instance ... holds the playback role (roles=0x6)
+/// [ara] snapshot readout: misses=3074 past_end=0 fallback_blocks=3074
 /// ```
 ///
-/// 这是 Cubase 15 的**正常**加载形态（只给一个实例、角色 `[editor]`）。保持透传意味着
-/// 插件的任何编辑都不可能被听到 —— 用户报的"编辑操作未能更新 ARA"里，有一半就是它。
-/// 反过来，REAPER 的编辑实例**总有** playback 兄弟，所以它的透传契约不受影响
-/// （见 `an_editor_instance_with_a_playback_sibling_stays_passthrough`）。
+/// 40 秒之后宿主才给第二个实例分配 playback。用户听到的是"插件一装上就没声音"。
+///
+/// 现在的取舍：**透传宿主原声**优于**发布零**；等 playback 实例出现或某个实例完成
+/// 一次 prepare，`report_playback_ownership` 会再跑一次并正确接管。
 #[test]
-fn a_sole_editor_instance_takes_over_rendering() {
+fn a_sole_editor_instance_without_a_snapshot_waits_for_the_host() {
     let model = crate::ara::model::ModelHandle::new();
     let document = model.session();
     let editor = Arc::new(ExtensionOwner::default());
@@ -481,10 +662,13 @@ fn a_sole_editor_instance_takes_over_rendering() {
         "本用例的实例没有拿到宿主分配的 playback 角色"
     );
     assert!(
-        editor.renders_playback(),
-        "文档上没有任何 playback 实例时必须接管渲染，否则编辑永远听不出来"
+        editor.is_editor_only(),
+        "没有可发布快照时不得接管渲染：接管只会把宿主原声换成零"
     );
-    assert!(!editor.is_editor_only(), "接管渲染的实例不能走透传分支");
+    assert!(
+        !editor.renders_playback(),
+        "没有 playback 实例也没有快照 ⇒ 等宿主创建播放实例，而不是发布零"
+    );
     document.close();
 }
 
@@ -524,9 +708,13 @@ fn an_editor_instance_with_a_playback_sibling_stays_passthrough() {
     document.close();
 }
 
-/// **playback 实例退出后，留下的编辑实例接管渲染**（否则整档静音）。
+/// **playback 实例退出后，留下的编辑实例保持透传**（而不是发布零）。
+///
+/// 【为什么不再"接管"】接管的前提是"这个实例有可发布的快照"；没有快照时接管等于
+/// 把宿主原声换成零。透传至少让用户继续听到素材，等某个实例完成一次 prepare
+/// （或宿主重新分配 playback 角色）之后 `report_playback_ownership` 会再跑一次。
 #[test]
-fn losing_the_playback_instance_hands_rendering_to_the_survivor() {
+fn losing_the_playback_instance_keeps_passthrough_until_a_snapshot_exists() {
     let (model, owners, _ids) = crate::editor::session::tests::workspace_fixture();
     let document = model.session();
     let editor = Arc::new(ExtensionOwner::default());
@@ -546,8 +734,9 @@ fn losing_the_playback_instance_hands_rendering_to_the_survivor() {
         owner.document_closed();
     }
     assert!(
-        editor.renders_playback(),
-        "最后一个持渲染职责的实例退出后，留下的实例必须接管，而不是整档静音"
+        editor.is_editor_only(),
+        "没有可发布快照时不得接管：透传宿主原声优于发布零"
     );
+    assert!(!editor.renders_playback());
     document.close();
 }

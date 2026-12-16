@@ -23,7 +23,7 @@ import { setTrackStateRemote } from "../../../../features/session/sessionSlice";
 import { resolvePitchAlgoSelectValue } from "../../../../features/tracks/pitchAlgoOptions";
 import { AppSelect } from "../../../../ui";
 import type { PianoRollPanelModel } from "./usePianoRollPanelModel";
-import { ToolbarSlot } from "./toolbarParts";
+import { ToolbarSlot } from "../../shared/ToolbarSlot";
 
 /** 本文件用到的模型字段（AST 扫描得出）。 */
 type Props = {

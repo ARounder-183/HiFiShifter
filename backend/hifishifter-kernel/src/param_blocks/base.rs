@@ -110,7 +110,23 @@ pub fn base_blocks_for_root(
             continue;
         };
         let projection = ClipProjection::from_clip_take(clip, &take);
-        for (index, normalized) in normalized_spans(spans).into_iter().enumerate() {
+        /*
+         * 【先按可听源窗口筛，再建块】块只可能出现在这条 Clip **消费得到**的源区间里。
+         * 旧实现对每条 Clip 遍历它的**全部分析分段**，投影不出区间的那些白算一遍
+         * —— 代价因此是 O(Clip 数 × 源域分段数)。52 条 Clip 共享一份 332 s 的源时，
+         * 那是 52 × 几千次投影 + 每次一个 blake3 与一次 `ClipProjection` 克隆：
+         * 打开参数块编辑模式就卡死，内存也跟着涨（每块还留一份投影）。
+         *
+         * 分段已按起点排序（`normalized_spans` 保证），所以这里用两次二分把
+         * "与窗口相交的那一段连续区间"取出来 —— 代价与**可见块数**成正比。
+         */
+        let window = projection.audible_source_window();
+        let spans = normalized_spans(spans);
+        let first = spans.partition_point(|span| span.end_sec <= window.0 + 1e-9);
+        for (index, normalized) in spans.iter().enumerate().skip(first) {
+            if normalized.start_sec >= window.1 - 1e-9 {
+                break;
+            }
             let (start_sec, end_sec) = (normalized.start_sec, normalized.end_sec);
             let identity = format!(
                 "span:{}:{}:{:08}",
@@ -173,8 +189,7 @@ pub fn root_analysis_pending(timeline: &TimelineState, root_track_id: &str) -> b
         };
         clip.source_path.is_some()
             && take
-                .midi_note_data
-                .as_ref()
+                .pitch_source_notes()
                 .is_none_or(|notes| notes.is_empty())
             && take.syllable_analysis.as_ref().is_none_or(|analysis| {
                 crate::pitch_analysis::analysis_window_status(

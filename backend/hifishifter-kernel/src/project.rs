@@ -105,8 +105,17 @@ impl SynthConfig {
 ///
 /// v7：参数块改为“Take 源域编辑集 + 派生视图”。
 ///
-/// v8：增益三层归一。v7 及更早的工程只有一个增益（存在 take 上），打开时
-/// 一次性提升到 item 层；v8 起 normalize_takes 不再做层间搬移。
+/// v8 有两件事同时落定：
+/// 1. 增益三层归一。v7 及更早的工程只有一个增益（存在 take 上），打开时
+///    一次性提升到 item 层；v8 起 normalize_takes 不再做层间搬移。
+/// 2. Take 级 MIDI 内容（`ClipTake.midi_take`）成为权威；旧
+///    `midi_note_data` 降为 `role=PitchReference` 的兼容镜像。加载时自动
+///    把旧音高参考块迁移成 `MidiTakeData{ role: PitchReference }`，因此旧工程
+///    的听感/渲染行为不变。
+///
+/// 【为什么 v7 不保留兼容分支】开发版从未分发给终端用户；旧的绝对帧块、
+/// 合并意图与切分/伸缩记录全部删除。旧工程里的这些字段被 serde 忽略，
+/// 块编辑从空集开始。
 pub const CURRENT_PROJECT_FILE_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,42 +231,81 @@ pub fn read_project_file_version(bytes: &[u8]) -> Option<u32> {
         .and_then(|probe| probe.version)
 }
 
+/// 所有磁盘形态共用的加载迁移。
+///
+/// JSON 与 MessagePack 两条分支必须走同一套规则，否则同一种旧工程会因为保存
+/// 格式不同而表现不一致。
+fn apply_load_migrations(mut pf: ProjectFile) -> ProjectFile {
+    // 【顺序红线】normalize_clip_takes() 必须发生在任何
+    // sync_clip_takes_from_flat() 之前。
+    //
+    // Clip 上的媒体字段（source_path / duration_* / loop_enabled / channel_mode…）
+    // 是 active take 的**内存投影**，用 #[serde(skip_serializing)] 省略。
+    // 刚从磁盘反序列化时它们全是 None；而 v7 及更早的工程把媒体只存在 takes
+    // 里。先 sync 会把空投影写回 Take，抹掉 source_path、时长、Loop、声道模式，
+    // 于是打开旧工程后每条 Clip 都变成"没有音频源"的无源占位 —— 界面再把它
+    // 误报成"正在等待宿主完成音频分配"。
+    //
+    // 正确方向永远是 Take → Clip：先 normalize 物化投影，再让后续迁移读 Take。
+    pf.timeline.normalize_clip_takes();
+    // v8 一次性迁移：旧工程的"唯一那层增益"住在 take 上，而 v8 起旋钮编辑
+    // item 层。只在这里搬一次，normalize_takes / pack / duplicate 不再搬层。
+    // 必须放在 normalize 之后：v4 之前的扁平工程还没有 takes，normalize 会先
+    // 由 Clip 投影物化出单 Take，迁移才看得见那个增益。
+    if pf.version < 8 {
+        for clip in &mut pf.timeline.clips {
+            clip.migrate_legacy_gain_split();
+        }
+    }
+    pf.timeline.migrate_legacy_common_param_curves();
+    // 旧 dense 格式（pitch_edit 是 pitch_orig 的整条副本）只在这里归零一次；
+    // 读路径 `ensure_params_for_root` 不再按值归一化（那会把 VocalShifter 导入
+    // 的合法目标线清零）。
+    let cleared_dense = pf.timeline.migrate_legacy_dense_pitch_edit();
+    if cleared_dense > 0 {
+        log::info!(
+            "[migrate] cleared {cleared_dense} legacy dense pitch_edit curve(s) to the 0 sentinel"
+        );
+    }
+    pf.timeline.migrate_legacy_breath_separation(pf.version);
+    pf.timeline.restore_derived_clip_fields();
+    /*
+     * 一次性修复**已经落盘**的、没有合法解释的源窗口与循环周期。
+     *
+     * 覆盖三种状态（判据全在 `Clip::normalize_source_window`）：
+     * - 跨度塌成零（所有回绕 / 平铺数学的周期归零）；
+     * - Loop 窗口**内翻**（`source_end < source_start`，回绕方向整体反向）；
+     * - `loop_period_sec` 退化到比一帧还小。
+     *
+     * 【为什么必须在 sync_clip_takes_from_flat 之前】那一步把 Clip 的投影写回
+     * Take；先修 Clip 才能让修好的值一起投影过去。顺序反了会白修一次。
+     *
+     * 【为什么要在加载时做】这三种状态都是"拖一下就整窗卡死"的周期来源，而且已经
+     * 被写进了用户工程。只在前端 Slip 与写入路径上加闸，修不了历史数据。
+     */
+    let repaired_windows = pf.timeline.normalize_clip_source_windows();
+    if repaired_windows > 0 {
+        log::warn!(
+            "[migrate] repaired {repaired_windows} degenerate clip source window(s) \
+             (collapsed span, inside-out loop window, or sub-frame loop period)"
+        );
+    }
+    pf.timeline.sync_clip_takes_from_flat();
+    pf
+}
+
 /// 从字节流加载工程文件，自动检测格式。
 ///
 /// 优先尝试 MessagePack 格式（v3），失败后 fallback 到 JSON（v1/v2 兼容）。
 pub fn load_project_file(bytes: &[u8]) -> Result<ProjectFile, String> {
     // 先尝试 MessagePack（新格式）
-    if let Ok(mut pf) = rmp_serde::from_slice::<ProjectFile>(bytes) {
-        if pf.version < 8 {
-            pf.timeline.sync_clip_takes_from_flat();
-            for clip in &mut pf.timeline.clips {
-                clip.migrate_legacy_gain_split();
-            }
-        }
-        pf.timeline.normalize_clip_takes();
-        pf.timeline.migrate_legacy_common_param_curves();
-        pf.timeline.migrate_legacy_breath_separation(pf.version);
-        pf.timeline.restore_derived_clip_fields();
-        pf.timeline.sync_clip_takes_from_flat();
-        return Ok(pf);
+    if let Ok(pf) = rmp_serde::from_slice::<ProjectFile>(bytes) {
+        return Ok(apply_load_migrations(pf));
     }
     // fallback：JSON（兼容旧工程文件）
     serde_json::from_slice(bytes)
         .map_err(|e| format!("无法解析工程文件: {}", e))
-        .map(|mut pf: ProjectFile| {
-            if pf.version < 8 {
-                pf.timeline.sync_clip_takes_from_flat();
-                for clip in &mut pf.timeline.clips {
-                    clip.migrate_legacy_gain_split();
-                }
-            }
-            pf.timeline.normalize_clip_takes();
-            pf.timeline.migrate_legacy_common_param_curves();
-            pf.timeline.migrate_legacy_breath_separation(pf.version);
-            pf.timeline.restore_derived_clip_fields();
-            pf.timeline.sync_clip_takes_from_flat();
-            pf
-        })
+        .map(apply_load_migrations)
 }
 
 pub fn is_json_project_path(path: &Path) -> bool {
@@ -396,6 +444,10 @@ pub fn prepare_timeline_for_project_save(
     tl.sync_clip_takes_from_flat();
     for clip in &mut tl.clips {
         for take in &mut clip.takes {
+            // 保存前把权威 MIDI 内容写成旧版本可读镜像：音高参考仍可被旧
+            // 版本打开；普通 MIDI Take 的镜像为空（旧版本看到空片段，而不是
+            // 一条错误的音高覆盖）。
+            take.normalize_midi_take();
             take.waveform_preview = None;
             // 保证保存的工程中携带用于后续哈希匹配的内容指纹。
             // 已持久化或运行时刚更新的值保持不变；旧工程没有指纹时按当前
@@ -1149,5 +1201,262 @@ mod gain_migration_tests {
         assert!((clip.clip_gain - 1.0).abs() < 1e-6);
         assert!((clip.takes[0].gain - 0.5).abs() < 1e-6);
         assert!((clip.gain - 0.5).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod load_migration_tests {
+    use super::*;
+
+    /// A v7 project stores media fields only inside takes; the Clip-level
+    /// fields are an in-memory projection and are not serialized. Loading must
+    /// materialize the projection from the takes, never the other way around.
+    fn v7_project_value() -> serde_json::Value {
+        serde_json::json!({
+            "version": 7,
+            "name": "old",
+            "timeline": {
+                "tracks": [{
+                    "id": "track_main",
+                    "name": "Main",
+                    "parent_id": null,
+                    "order": 0,
+                    "muted": false,
+                    "solo": false,
+                    "volume": 1.0,
+                    "compose_enabled": false,
+                    "pitch_analysis_algo": "nsf_hifigan_onnx",
+                    "color": "#74787e"
+                }],
+                "clips": [{
+                    "id": "clip_1",
+                    "track_id": "track_main",
+                    "name": "Vocal-5-1.wav",
+                    "start_sec": 0.0,
+                    "length_sec": 31.798583333333333,
+                    "color": "emerald",
+                    "takes": [{
+                        "id": "take_1",
+                        "name": "Vocal-5-1.wav",
+                        "gain": 1.0,
+                        "source_path": "C:\\Users\\z\\Desktop\\test2\\Vocal-5-1.wav",
+                        "source_path_relative": "test2/Vocal-5-1.wav",
+                        "duration_sec": 31.798583333333333,
+                        "duration_frames": 1526332,
+                        "source_sample_rate": 48000,
+                        "source_file_fingerprint": 193043913448794067_u64,
+                        "waveform_preview": null,
+                        "pitch_range": { "min": -24.0, "max": 24.0 },
+                        "source_start_sec": 0.0,
+                        "source_end_sec": 31.798583333333333,
+                        "playback_rate": 1.0,
+                        "reversed": false,
+                        "loop_enabled": true,
+                        "channel_mode": 2,
+                        "source_channels": 2,
+                        "channel_decision": {
+                            "origin": 0,
+                            "verdict": 2,
+                            "fingerprint": 193043913448794067_u64,
+                            "policySig": 15814786815805823004_u64,
+                            "regionQ": [0, 31799]
+                        }
+                    }],
+                    "active_take_id": "take_1",
+                    "clip_playback_rate": 1.0,
+                    "clip_gain": 1.0,
+                    "muted": false,
+                    "snap_offset_sec": 0.0,
+                    "fade_in_sec": 0.0,
+                    "fade_out_sec": 0.0,
+                    "fade_in_shape": 1.0,
+                    "fade_out_shape": 1.0,
+                    "fade_in_dir": 0.0,
+                    "fade_out_dir": 0.0,
+                    "fade_in_s": 0.0,
+                    "fade_out_s": 0.0,
+                    "auto_fade_in_sec": 0.0,
+                    "auto_fade_out_sec": 0.0
+                }],
+                "selected_track_id": "track_main",
+                "selected_clip_id": "clip_1",
+                "bpm": 120.0,
+                "playhead_sec": 13.5,
+                "project_sec": 32.0,
+                "next_track_order": 1
+            },
+            "base_scale": "C",
+            "beats_per_bar": 4,
+            "time_signature_denominator": 4,
+            "grid_size": "1/4",
+            "use_custom_scale": false,
+            "synth_config": {
+                "stretch_algorithm_override": "signalsmith",
+                "hifigan_mel_stretch_override": true
+            },
+            "save_undo_history": false
+        })
+    }
+
+    #[test]
+    fn a_v7_project_keeps_the_media_inside_its_takes() {
+        let value = v7_project_value();
+        let cases = [
+            ("json", serde_json::to_vec(&value).expect("json")),
+            ("msgpack", rmp_serde::to_vec_named(&value).expect("msgpack")),
+        ];
+        for (label, bytes) in cases {
+            let pf = load_project_file(&bytes).unwrap_or_else(|e| panic!("{label}: {e}"));
+            let clip = &pf.timeline.clips[0];
+            let take = &clip.takes[0];
+            assert_eq!(
+                take.source_path.as_deref(),
+                Some("C:\\Users\\z\\Desktop\\test2\\Vocal-5-1.wav"),
+                "{label}: take source_path must survive loading"
+            );
+            assert_eq!(
+                take.source_path_relative.as_deref(),
+                Some("test2/Vocal-5-1.wav"),
+                "{label}: relative path must survive loading"
+            );
+            assert_eq!(take.duration_frames, Some(1_526_332), "{label}");
+            assert_eq!(take.source_sample_rate, Some(48_000), "{label}");
+            assert!(take.loop_enabled, "{label}");
+            assert_eq!(take.channel_mode, 2, "{label}");
+            assert_eq!(take.source_channels, Some(2), "{label}");
+            assert_eq!(
+                clip.source_path.as_deref(),
+                Some("C:\\Users\\z\\Desktop\\test2\\Vocal-5-1.wav"),
+                "{label}: active take must be projected onto the clip"
+            );
+        }
+    }
+
+    /// Before v4 a project had no takes at all: the only gain sat on the Clip
+    /// projection. Normalization must materialize that take first, otherwise
+    /// the v8 hoist would silently skip it.
+    #[test]
+    fn a_pre_take_project_still_moves_its_gain_to_the_item_layer() {
+        let value = serde_json::json!({
+            "version": 3,
+            "name": "legacy-flat",
+            "timeline": {
+                "tracks": [{
+                    "id": "track_main",
+                    "name": "Main",
+                    "parent_id": null,
+                    "order": 0,
+                    "muted": false,
+                    "solo": false,
+                    "volume": 1.0,
+                    "compose_enabled": false,
+                    "pitch_analysis_algo": "nsf_hifigan_onnx",
+                    "color": "#74787e"
+                }],
+                "clips": [{
+                    "id": "clip_1",
+                    "track_id": "track_main",
+                    "name": "legacy.wav",
+                    "start_sec": 0.0,
+                    "length_sec": 2.0,
+                    "color": "blue",
+                    "source_path": "C:/audio/a.wav",
+                    "duration_sec": 2.0,
+                    "gain": 0.5,
+                    "muted": false,
+                    "source_start_sec": 0.0,
+                    "source_end_sec": 2.0,
+                    "playback_rate": 1.0,
+                    "reversed": false,
+                    "fade_in_sec": 0.0,
+                    "fade_out_sec": 0.0
+                }],
+                "bpm": 120.0,
+                "playhead_sec": 0.0,
+                "project_sec": 32.0,
+                "next_track_order": 1
+            },
+            "base_scale": "C",
+            "beats_per_bar": 4,
+            "time_signature_denominator": 4,
+            "grid_size": "1/4",
+            "use_custom_scale": false,
+            "save_undo_history": false
+        });
+        let bytes = serde_json::to_vec(&value).expect("json");
+        let pf = load_project_file(&bytes).expect("legacy flat project must load");
+        let clip = &pf.timeline.clips[0];
+        assert_eq!(clip.takes.len(), 1, "normalization must materialize a take");
+        assert!((clip.clip_gain - 0.5).abs() < 1e-6);
+        assert!((clip.takes[0].gain - 1.0).abs() < 1e-6);
+        assert!((clip.gain - 1.0).abs() < 1e-6);
+        assert_eq!(clip.takes[0].source_path.as_deref(), Some("C:/audio/a.wav"));
+    }
+    /// 旧 dense 副本的归零只发生在加载边界，且判据是整条曲线的形状。
+    #[test]
+    fn legacy_dense_pitch_edit_is_cleared_once_at_load() {
+        let timeline = serde_json::from_value(serde_json::json!({
+            "tracks": [], "clips": [], "bpm": 120.0, "project_sec": 1.0
+        }))
+        .unwrap();
+        let mut pf = ProjectFile::new(
+            "dense".to_string(),
+            timeline,
+            default_base_scale(),
+            4,
+            4,
+            "1/4".to_string(),
+        );
+        let dense: Vec<f32> = (0..8).map(|i| 55.0 + i as f32).collect();
+        pf.timeline.params_by_root_track.insert(
+            "track".into(),
+            crate::state::TrackParamsState {
+                frame_period_ms: 5.0,
+                pitch_orig: dense.clone(),
+                pitch_edit: dense.clone(),
+                pitch_edit_user_modified: true,
+                ..Default::default()
+            },
+        );
+        let bytes = serde_json::to_vec(&pf).unwrap();
+        let loaded = load_project_file(&bytes).unwrap();
+        let entry = &loaded.timeline.params_by_root_track["track"];
+        assert!(
+            entry.pitch_edit.iter().all(|value| *value == 0.0),
+            "a whole-curve copy of pitch_orig is the legacy dense format"
+        );
+        assert!(!entry.pitch_edit_user_modified);
+
+        // 稀疏目标（中间有 0 洞）即使某个帧等于原线也不得被清掉。
+        let timeline = serde_json::from_value(serde_json::json!({
+            "tracks": [], "clips": [], "bpm": 120.0, "project_sec": 1.0
+        }))
+        .unwrap();
+        let mut sparse = ProjectFile::new(
+            "sparse".to_string(),
+            timeline,
+            default_base_scale(),
+            4,
+            4,
+            "1/4".to_string(),
+        );
+        let orig = vec![60.0f32; 8];
+        let mut edit = orig.clone();
+        edit[4] = 0.0;
+        sparse.timeline.params_by_root_track.insert(
+            "track".into(),
+            crate::state::TrackParamsState {
+                frame_period_ms: 5.0,
+                pitch_orig: orig,
+                pitch_edit: edit.clone(),
+                pitch_edit_user_modified: true,
+                ..Default::default()
+            },
+        );
+        let bytes = serde_json::to_vec(&sparse).unwrap();
+        let loaded = load_project_file(&bytes).unwrap();
+        let entry = &loaded.timeline.params_by_root_track["track"];
+        assert_eq!(entry.pitch_edit, edit);
+        assert!(entry.pitch_edit_user_modified);
     }
 }

@@ -1,9 +1,12 @@
 // 手势会话纯逻辑：三条规则（深度、推迟、落地）各自钉死。
 import { describe, expect, it } from "vitest";
 import {
+    abortGestureSession,
     beginGestureSession,
     deferSnapshot,
     endGestureSession,
+    expireStaleGesture,
+    GESTURE_MAX_MS,
     isGestureActive,
     isStaleSnapshot,
     readPayloadRevision,
@@ -17,6 +20,8 @@ function slot(): GestureSessionState {
         _gestureKind: null,
         _gestureBaseRevision: 7,
         _deferredSnapshot: null,
+        _gestureOpenedAtMs: 0,
+        _gestureAbortReason: null,
     };
 }
 
@@ -113,5 +118,53 @@ describe("isGestureActive / isStaleSnapshot", () => {
         expect(isStaleSnapshot(4, 5)).toBe(true);
         expect(isStaleSnapshot(6, 5)).toBe(false);
         expect(isStaleSnapshot(null, 5)).toBe(false);
+    });
+});
+
+describe("会话自愈：超时与显式中止", () => {
+    it("未超时的会话不受影响", () => {
+        const state = slot();
+        beginGestureSession(state, { kind: "clip-move" }, 1);
+        const openedAt = state._gestureOpenedAtMs;
+        expect(openedAt).toBeGreaterThan(0);
+        expect(expireStaleGesture(state, openedAt + GESTURE_MAX_MS - 1).expired).toBe(false);
+        expect(state._gestureDepth).toBe(1);
+    });
+
+    it("★ 超时：深度归零、推迟项丢弃、原因留档", () => {
+        const state = slot();
+        beginGestureSession(state, { kind: "clip-move" }, 1);
+        deferSnapshot(state, { revision: 5, payload: payload("a") });
+        const openedAt = state._gestureOpenedAtMs;
+        const result = expireStaleGesture(state, openedAt + GESTURE_MAX_MS + 1);
+        expect(result.expired).toBe(true);
+        expect(result.kind).toBe("clip-move");
+        expect(result.droppedDeferred).toBe(true);
+        expect(state._gestureDepth).toBe(0);
+        expect(state._deferredSnapshot).toBeNull();
+        expect(state._gestureAbortReason).toBe("watchdog-timeout");
+    });
+
+    it("没有会话时看门狗什么都不做", () => {
+        const state = slot();
+        expect(expireStaleGesture(state, Date.now() + 10 * GESTURE_MAX_MS).expired).toBe(false);
+    });
+
+    it("★ 显式中止：深度归零，原因可读", () => {
+        const state = slot();
+        beginGestureSession(state, undefined, 1);
+        const result = abortGestureSession(state, "window-blur");
+        expect(result.expired).toBe(true);
+        expect(state._gestureDepth).toBe(0);
+        expect(state._gestureAbortReason).toBe("window-blur");
+    });
+
+    it("重新开始会话会清掉上一次的中止原因", () => {
+        const state = slot();
+        beginGestureSession(state, undefined, 1);
+        abortGestureSession(state, "window-blur");
+        beginGestureSession(state, undefined, 1);
+        expect(state._gestureAbortReason).toBeNull();
+        expect(state._gestureOpenedAtMs).toBeGreaterThan(0);
     });
 });

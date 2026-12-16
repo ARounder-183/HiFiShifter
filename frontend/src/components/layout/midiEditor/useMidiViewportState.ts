@@ -1,0 +1,693 @@
+/**
+ * MIDI 卷帘视口的 React 适配层：**只做四件事**。
+ *
+ * 1. 建一个 `MidiViewportKernel`（唯一真值，见该模块头注）；
+ * 2. 把**滚动容器**的尺寸量给它（`ResizeObserver`）；
+ * 3. 把内核的 live 视口**量化**成 React 锚点，只用于刻度窗口化；
+ * 4. 把滚轮语义（六表面矩阵）翻译成视口写入。
+ *
+ * # 缩放为什么必须是一次**事务**（这是本模块最要紧的一段）
+ *
+ * 刻度几何（`ticks.contentPx = sec × pxPerSec`、`contentWidth`、`pxPerBeat`）是 React
+ * 算出来的，而绘制偏移来自内核（同步、命令式）。旧实现在滚轮事件里**直接改内核**，
+ * 再让 React 去追：于是必然存在一个"内核已新、刻度还旧"的窗口。而面板模型有三千行、
+ * 底下挂着上百条 SVG path 与三块 canvas，这次更新必然越过一帧预算、被 React 让出 ——
+ * 浏览器就把"新偏移 + 旧几何"画了出来（用户报告的"缩放时网格/标尺先跳到错误偏移"）。
+ *
+ * 参数编辑器早就有正确的时序（`usePianoRollViewport.queueHorizontalZoom`），本模块与它
+ * **逐字同构**：
+ *
+ * ```text
+ * 事件 → 只记意图（pending）            ← 不碰任何真值
+ *      → rAF 合并成一次
+ *      → flushSync(setViewState)        ← 一次不可中断的 React 提交
+ *      → useLayoutEffect → kernel.commit(target)   ← 同任务内落进内核并重绘
+ * ```
+ *
+ * 【为什么 layout effect 放在这里】React 的 layout effect 自下而上执行：子组件
+ * （网格、标尺、琴键、lane）的 effect 先跑，本 hook 所在的父组件最后跑。于是
+ * `kernel.commit` 是这一帧的**最后一次**绘制，它覆盖掉子组件用旧偏移画的那一次。
+ * 两次绘制都在同一帧、都在 paint 之前，用户只看得到最后一次。
+ *
+ * 【为什么纯滚动不走事务】刻度的 `contentPx` 是 `sec × pxPerSec` —— 与滚动无关。
+ * 滚动只改窗口化范围，而窗口化本来就是量化锚点的职责，所以滚动仍然是"内核直写 +
+ * 每帧重绘"（与参数编辑器的 `onScrollLeftCommit` 同一条）。
+ */
+
+import React from "react";
+import { flushSync } from "react-dom";
+
+import type {
+    MidiEditorViewportApi,
+    MidiViewportReactState,
+    MidiViewportStateArgs,
+} from "./midiViewportController";
+
+export type {
+    MidiEditorViewportApi,
+    MidiLiveViewport,
+    MidiViewportStateArgs,
+} from "./midiViewportController";
+
+import { resolveAutoScrollTarget, type AutoScrollMode } from "../../../utils/autoFollowScroll";
+import { buildTimelineTicks } from "../timeline/runtime/buildTimelineTicks";
+import { createTickAxis } from "../timeline/runtime/tickAxis";
+import type { MidiEditorSessionViewport } from "./midiEditorSessionCache";
+import {
+    applyCommitToView,
+    clampRowHeightPx,
+    clampScrollTopPx,
+    midiScrollRange,
+    mergeCommit,
+    planFitRange,
+    planScrollBy,
+    planScrollTo,
+    planZoom,
+    planZoomVertical,
+    scrollTopForCenterPitch,
+    type MidiViewport,
+    type MidiViewportCommit,
+} from "./midiViewport";
+import {
+    createMidiViewportKernel,
+    quantizeMidiAnchor,
+    type MidiViewportKernel,
+} from "./midiViewportController";
+import { createMidiViewportBus } from "./midiViewportController";
+import { useMidiContentExtension } from "./useMidiContentExtension";
+import { useMidiWheelHandlers } from "./useMidiWheelHandlers";
+import { isActiveMidiEditorRoot } from "./midiEditorActiveRoot";
+import { rulerLayerTranslatePx } from "../renderKernel/timelineAxis";
+
+/** 一次滚轮 = 一步的缩放倍率。 */
+
+/**
+ * 卷帘视口 hook（内核 + 事务 + 量化锚点）。
+ *
+ * @param args 与内容宽度、刻度生成相关的会话值。
+ */
+export function useMidiViewportState(args: MidiViewportStateArgs): MidiEditorViewportApi {
+    const {
+        lengthSec,
+        primaryUnit,
+        secondaryUnit,
+        bpm,
+        beatsPerBar,
+        grid,
+        minLabelSpacingPx,
+        minGridSpacingPx,
+        swingPercent,
+        tempoMap,
+        initialViewport,
+        restoreKey,
+    } = args;
+
+    /*
+     * 缩放锚点策略的**最新值**。
+     *
+     * 【为什么走 ref 而不是依赖】`zoomBy` 的 identity 挂在滚轮矩阵与工具条按钮上；
+     * 把这两个值放进依赖会让它每次渲染都换身份。它们又必须读"此刻"的值 ——
+     * 与 `viewportRef.current` 同一条做法。
+     */
+    const playheadZoomEnabledRef = React.useRef(args.playheadZoomEnabled);
+    playheadZoomEnabledRef.current = args.playheadZoomEnabled;
+    const readPlayheadSourceSecRef = React.useRef(args.readPlayheadSourceSec);
+    readPlayheadSourceSecRef.current = args.readPlayheadSourceSec;
+
+    const kernelRef = React.useRef<MidiViewportKernel | null>(null);
+    if (kernelRef.current === null) {
+        kernelRef.current = createMidiViewportKernel({
+            lengthSec,
+            initial: initialViewport ?? null,
+        });
+    }
+    const kernel = kernelRef.current;
+
+    /*
+     * 总线与内核**同寿**：由同一个 ref 创建、随同一个 hook 一起丢弃。
+     *
+     * 【为什么不在卸载时 dispose】dev 的 StrictMode 会跑一次"挂载 → 清理 → 再挂载"，
+     * 而 `useMemo` 的值在同一次挂载里不会重建 —— 一旦在清理里摘掉订阅，网格就永久
+     * 停在最后一帧。内核与总线都是本 hook 的私有对象，随组件一起被 GC，无需显式释放。
+     */
+    const bus = React.useMemo(() => createMidiViewportBus(kernel), [kernel]);
+
+    const scrollerRef = React.useRef<HTMLDivElement | null>(null);
+    const spacerRef = React.useRef<HTMLDivElement | null>(null);
+    const rulerContentRef = React.useRef<HTMLDivElement | null>(null);
+    const hScrollbarThumbRef = React.useRef<HTMLDivElement | null>(null);
+    const vScrollbarThumbRef = React.useRef<HTMLDivElement | null>(null);
+    const hScrollbarTrackRef = React.useRef<HTMLDivElement | null>(null);
+    const vScrollbarTrackRef = React.useRef<HTMLDivElement | null>(null);
+
+    const [viewState, setViewState] = React.useState<MidiViewportReactState>(() => {
+        const frame = kernel.read();
+        const anchor = quantizeMidiAnchor(frame);
+        return {
+            pxPerSec: frame.pxPerSec,
+            rowHeightPx: frame.rowHeightPx,
+            scrollLeftAnchorPx: anchor.scrollLeftAnchorPx,
+            scrollTopAnchorPx: anchor.scrollTopAnchorPx,
+        };
+    });
+    const [size, setSize] = React.useState({ w: 0, h: 0 });
+
+    // ── 事务 ────────────────────────────────────────────────────────
+    /** 待落地的写入（同一帧多次只留合并后的一个）。 */
+    const pendingCommitRef = React.useRef<MidiViewportCommit | null>(null);
+    /** 合帧的 rAF 句柄。 */
+    const commitRafRef = React.useRef<number | null>(null);
+    /**
+     * 下一次 layout effect 是否属于本事务。
+     *
+     * 【为什么必须有它】layout effect 每次渲染后都会跑。若只看 `pendingCommitRef`，
+     * 一个**无关**的重渲染（滚动锚点跨过 256px、工具条状态片…）会把还没提交到 React
+     * 的缩放提前写进内核 —— 于是又出现"内核已新、刻度还旧"的混合帧。
+     * 只有事务自己发起的那一次渲染才允许落地。
+     */
+    const commitArmedRef = React.useRef(false);
+    /** 规划用的片段长度（规划函数是纯的，长度是显式入参）。 */
+    const lengthRef = React.useRef(lengthSec);
+    lengthRef.current = lengthSec;
+
+    /** 把"尚未落地的写入"套到内核当前帧上 —— 事务的规划基准。 */
+    const pendingView = React.useCallback(
+        () => applyCommitToView(kernel.read(), pendingCommitRef.current, lengthRef.current),
+        [kernel],
+    );
+
+    const queueCommit = React.useCallback(
+        (target: MidiViewportCommit) => {
+            pendingCommitRef.current = mergeCommit(pendingCommitRef.current, target);
+            if (commitRafRef.current != null) return;
+            commitRafRef.current = requestAnimationFrame(() => {
+                commitRafRef.current = null;
+                const pending = pendingCommitRef.current;
+                if (pending == null) return;
+                const frame = kernel.read();
+                const pxPerSec = pending.pxPerSec ?? frame.pxPerSec;
+                const rowHeightPx = pending.rowHeightPx ?? frame.rowHeightPx;
+                const anchor = quantizeMidiAnchor({
+                    ...frame,
+                    pxPerSec,
+                    rowHeightPx,
+                    scrollLeftPx: pending.scrollLeftPx,
+                    scrollTopPx: pending.scrollTopPx,
+                });
+                commitArmedRef.current = true;
+                // 【不可中断】这一次提交必须在同一个任务里完成：刻度几何、内容宽、
+                // 标尺刻度、lane 与琴键的可见范围全部按**新**缩放落地，然后由下面的
+                // layout effect 把同一个目标写进内核。中间让出一次，混合帧就回来了。
+                flushSync(() => {
+                    setViewState({
+                        pxPerSec,
+                        rowHeightPx,
+                        scrollLeftAnchorPx: anchor.scrollLeftAnchorPx,
+                        scrollTopAnchorPx: anchor.scrollTopAnchorPx,
+                    });
+                });
+                // 状态没有变化时 React 不会重渲染，layout effect 也就不会跑 —— 那就
+                // 当场落地，别把这次写入留在 ref 里等下一次无关渲染。
+                if (commitArmedRef.current) {
+                    commitArmedRef.current = false;
+                    pendingCommitRef.current = null;
+                    kernel.commit(pending);
+                }
+            });
+        },
+        [kernel],
+    );
+
+    /*
+     * **事务的落地端**：React 已经提交完这一次的刻度几何，现在把同一个目标写进内核。
+     *
+     * 【为什么是 layout effect】它在 paint 之前、在子组件的 layout effect 之后执行。
+     * 子组件（网格 / 标尺 / 琴键 / lane）此刻画的是"旧偏移 + 新几何"，本 hook 紧接着
+     * 用新偏移重画一遍 —— 两次都在同一帧里，用户只看得到后者。
+     */
+    React.useLayoutEffect(() => {
+        if (!commitArmedRef.current) return;
+        commitArmedRef.current = false;
+        const pending = pendingCommitRef.current;
+        pendingCommitRef.current = null;
+        if (pending != null) kernel.commit(pending);
+    });
+
+    // 卸载时丢掉还没落地的写入与 rAF（否则回调会写进一个已卸载的内核）。
+    React.useEffect(
+        () => () => {
+            if (commitRafRef.current != null) {
+                cancelAnimationFrame(commitRafRef.current);
+                commitRafRef.current = null;
+            }
+            pendingCommitRef.current = null;
+            commitArmedRef.current = false;
+        },
+        [],
+    );
+
+    /*
+     * 锚点订阅：内核每帧都会通知，这里**只在值真的变了**才 setState。
+     * 这是"滚动不重渲染整块面板"的全部机制 —— 一个 60fps 的 setState 会把工具条、
+     * 菜单、对话框一起重新协调。
+     */
+    React.useEffect(() => {
+        const sync = () => {
+            const frame = kernel.read();
+            const next = quantizeMidiAnchor(frame);
+            setViewState((previous) =>
+                previous.scrollLeftAnchorPx === next.scrollLeftAnchorPx &&
+                previous.scrollTopAnchorPx === next.scrollTopAnchorPx &&
+                previous.pxPerSec === frame.pxPerSec &&
+                previous.rowHeightPx === frame.rowHeightPx
+                    ? previous
+                    : {
+                          pxPerSec: frame.pxPerSec,
+                          rowHeightPx: frame.rowHeightPx,
+                          scrollLeftAnchorPx: next.scrollLeftAnchorPx,
+                          scrollTopAnchorPx: next.scrollTopAnchorPx,
+                      },
+            );
+        };
+        sync();
+        return kernel.subscribe(sync);
+    }, [kernel]);
+
+    /*
+     * 尺寸的**唯一来源是滚动容器**。
+     *
+     * 【为什么不量画布】画布的 CSS 尺寸由视口尺寸决定，视口尺寸又来自量测 ——
+     * 量画布是循环定义：初值 0 ⇒ 画布塌成 0 ⇒ 报回 1×1 ⇒ 永远 1×1。
+     */
+    React.useLayoutEffect(() => {
+        const scroller = scrollerRef.current;
+        if (!scroller) return;
+        const measure = () => {
+            const w = Math.max(1, scroller.clientWidth);
+            const h = Math.max(1, scroller.clientHeight);
+            kernel.setSize(w, h);
+            setSize((previous) => (previous.w === w && previous.h === h ? previous : { w, h }));
+        };
+        measure();
+        if (typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(scroller);
+        return () => observer.disconnect();
+    }, [kernel]);
+
+    // 内核与 DOM 挂钩（scroller / spacer）。
+    const { extendContentTo, releaseContentExtension } = useMidiContentExtension({
+        lengthSec,
+        kernel,
+        kernelRef,
+    });
+
+    const setScroller = React.useCallback(
+        (element: HTMLDivElement | null) => {
+            scrollerRef.current = element;
+            kernel.attach({ scroller: element, spacer: spacerRef.current });
+        },
+        [kernel],
+    );
+    const setSpacer = React.useCallback(
+        (element: HTMLDivElement | null) => {
+            spacerRef.current = element;
+            kernel.attach({ scroller: scrollerRef.current, spacer: element });
+        },
+        [kernel],
+    );
+
+    const readViewport = React.useCallback(() => kernel.read(), [kernel]);
+    const readScrollLeft = React.useCallback(() => kernel.read().scrollLeftPx, [kernel]);
+    const subscribe = React.useCallback(
+        (listener: () => void) => kernel.subscribe(listener),
+        [kernel],
+    );
+
+    /**
+     * 标尺内容层的平移：**每帧**跟着 live 走（不经过 React）。
+     *
+     * 【必须吸附到设备像素】内容层里是 DOM 竖线；层原点落在分数设备像素上时，
+     * 每条 1 物理像素的线都会跨两列被抗锯齿，粗细随平移的小数部分变化。
+     * 网格（canvas/SVG）本来就是设备像素对齐的，两边一旦不同源，用户看到的就是
+     * "标尺和网格两套线"。`rulerLayerTranslatePx` 是全应用唯一那份吸附
+     * （时间轴、参数编辑器内核都在用），MIDI 此前漏了它。
+     */
+    React.useEffect(() => {
+        const syncRuler = () => {
+            const ruler = rulerContentRef.current;
+            if (ruler) {
+                const frame = kernel.read();
+                ruler.style.transform = `translateX(${-rulerLayerTranslatePx(
+                    frame.scrollLeftPx,
+                    frame.dpr,
+                )}px)`;
+            }
+        };
+        syncRuler();
+        return kernel.subscribe(syncRuler);
+    }, [kernel]);
+
+    // 换绑定时恢复一次会话视口（等容器有真实尺寸再恢复）。
+    const restoredKeyRef = React.useRef<string | null>(null);
+    React.useLayoutEffect(() => {
+        const key = restoreKey ?? "";
+        if (restoredKeyRef.current === key) return;
+        if (size.w <= 1 || size.h <= 1) return;
+        restoredKeyRef.current = key;
+        if (initialViewport) {
+            // 走事务：会话恢复同样会改缩放，直接写内核就会先画一帧旧缩放。
+            queueCommit({
+                pxPerSec: initialViewport.pxPerSec,
+                rowHeightPx: initialViewport.rowHeightPx,
+                scrollLeftPx: initialViewport.scrollLeftPx,
+                scrollTopPx: initialViewport.scrollTopPx,
+                reason: "restore",
+            });
+        }
+    }, [initialViewport, queueCommit, restoreKey, size.h, size.w]);
+
+    // ── 缩放入口（全部走事务）───────────────────────────────────────
+    /**
+     * 一次水平缩放（唯一实现）。
+     *
+     * @param forcePlayhead 工具条 / 快捷键的聚焦缩放**强制**以播放头为中心 ——
+     *   与时间轴、参数编辑器同一条（它们在那条路径上写死 `playheadZoomEnabled: true`）。
+     *   播放头不在片段内时自动退化为 `anchorLocalX`（视口中心）。
+     */
+    const applyZoom = React.useCallback(
+        (factor: number, anchorLocalX: number, forcePlayhead: boolean) => {
+            if (!Number.isFinite(factor) || factor <= 0) return;
+            const target = planZoom(
+                { view: pendingView(), lengthSec: lengthRef.current },
+                factor,
+                anchorLocalX,
+                {
+                    // 工具条上那个开关与时间轴 / 参数编辑器是**同一个**会话字段。
+                    playheadZoomEnabled: forcePlayhead || playheadZoomEnabledRef.current,
+                    playheadSourceSec: readPlayheadSourceSecRef.current(),
+                },
+            );
+            if (target) queueCommit(target);
+        },
+        [pendingView, queueCommit],
+    );
+
+    const zoomBy = React.useCallback(
+        (factor: number, anchorClientX?: number | null) => {
+            const frame = pendingView();
+            const rect = scrollerRef.current?.getBoundingClientRect();
+            const localX =
+                anchorClientX != null && rect
+                    ? anchorClientX - rect.left
+                    : frame.viewportWidthPx / 2;
+            applyZoom(factor, localX, false);
+        },
+        [applyZoom, pendingView, scrollerRef],
+    );
+
+    /*
+     * 工具条缩放按钮 / 缩放快捷键（`hifi:zoomTimelineFocus`）。
+     *
+     * 【为什么 MIDI 必须接它】这个事件只有两个监听者（时间轴、参数编辑器）。面板聚焦
+     * 在 MIDI 上时按放大键，缩放的却是**别的面板** —— 用户看不到任何反应，而另一块
+     * 界面在动。
+     */
+    React.useEffect(() => {
+        const onZoomFocus = (event: Event) => {
+            if (!isActiveMidiEditorRoot(args.rootRef.current)) return;
+            const factor = Number((event as CustomEvent<{ factor?: number }>).detail?.factor ?? 1);
+            if (!Number.isFinite(factor) || factor <= 0) return;
+            applyZoom(factor, kernel.read().viewportWidthPx / 2, true);
+        };
+        window.addEventListener("hifi:zoomTimelineFocus", onZoomFocus as EventListener);
+        return () =>
+            window.removeEventListener("hifi:zoomTimelineFocus", onZoomFocus as EventListener);
+    }, [applyZoom, args.rootRef, kernel]);
+
+    const zoomVerticalBy = React.useCallback(
+        (factor: number, anchorClientY?: number | null) => {
+            if (!Number.isFinite(factor) || factor <= 0) return;
+            const frame = pendingView();
+            const rect = scrollerRef.current?.getBoundingClientRect();
+            const localY =
+                anchorClientY != null && rect
+                    ? anchorClientY - rect.top
+                    : frame.viewportHeightPx / 2;
+            const target = planZoomVertical(
+                { view: frame, lengthSec: lengthRef.current },
+                factor,
+                localY,
+            );
+            if (target) queueCommit(target);
+        },
+        [pendingView, queueCommit],
+    );
+
+    const zoomToRange = React.useCallback(
+        (startSec: number, endSec: number) => {
+            const target = planFitRange(
+                { view: pendingView(), lengthSec: lengthRef.current },
+                startSec,
+                endSec,
+            );
+            if (target) queueCommit(target);
+        },
+        [pendingView, queueCommit],
+    );
+
+    const zoomToPitchRange = React.useCallback(
+        (lowPitch: number, highPitch: number) => {
+            const frame = pendingView();
+            const span = Math.max(2, Math.abs(highPitch - lowPitch) + 2);
+            const targetRow = Math.max(1e-9, frame.viewportHeightPx / span);
+            // 行高与纵向位置**一次**写入：分两次会先画一帧"新行高 + 旧位置"。
+            const rowHeightPx = clampRowHeightPx(targetRow);
+            const view = { ...frame, rowHeightPx };
+            queueCommit({
+                rowHeightPx,
+                scrollLeftPx: frame.scrollLeftPx,
+                scrollTopPx: clampScrollTopPx(
+                    view,
+                    scrollTopForCenterPitch(view, (lowPitch + highPitch) / 2),
+                ),
+                reason: "zoom-vertical",
+            });
+        },
+        [pendingView, queueCommit],
+    );
+
+    // ── 滚动入口（纯位置：直接写内核，不经过 React）──────────────────
+    const commitScroll = React.useCallback(
+        (target: MidiViewportCommit) => kernel.commit(target),
+        [kernel],
+    );
+
+    const scrollToSec = React.useCallback(
+        (sec: number) => {
+            if (!Number.isFinite(sec)) return;
+            const frame = kernel.read();
+            const target = sec * frame.pxPerSec;
+            const margin = frame.viewportWidthPx * 0.1;
+            if (
+                target < frame.scrollLeftPx ||
+                target > frame.scrollLeftPx + frame.viewportWidthPx - margin
+            ) {
+                commitScroll(
+                    planScrollTo(
+                        { view: frame, lengthSec: lengthRef.current },
+                        target - margin,
+                        frame.scrollTopPx,
+                    ),
+                );
+            }
+        },
+        [commitScroll, kernel],
+    );
+
+    const autoScrollTo = React.useCallback(
+        (sec: number, mode: AutoScrollMode) => {
+            const frame = kernel.read();
+            const next = resolveAutoScrollTarget({
+                mode,
+                playheadSec: sec,
+                pxPerSec: frame.pxPerSec,
+                viewportWidth: frame.viewportWidthPx,
+                scrollLeft: frame.scrollLeftPx,
+                contentWidth: frame.contentWidthPx,
+            });
+            if (next == null) return;
+            commitScroll({
+                scrollLeftPx: next,
+                scrollTopPx: frame.scrollTopPx,
+                reason: "autoscroll",
+            });
+        },
+        [commitScroll, kernel],
+    );
+
+    const centerOnPitch = React.useCallback(
+        (pitch: number) => {
+            const frame = kernel.read();
+            commitScroll({
+                scrollLeftPx: frame.scrollLeftPx,
+                scrollTopPx: scrollTopForCenterPitch(frame, pitch),
+                reason: "scroll",
+            });
+        },
+        [commitScroll, kernel],
+    );
+
+    const scrollBy = React.useCallback(
+        (deltaLeftPx: number, deltaTopPx: number) => {
+            commitScroll(
+                planScrollBy(
+                    { view: kernel.read(), lengthSec: lengthRef.current },
+                    deltaLeftPx,
+                    deltaTopPx,
+                ),
+            );
+        },
+        [commitScroll, kernel],
+    );
+
+    const scrollToPx = React.useCallback(
+        (leftPx: number, topPx: number) => {
+            commitScroll(
+                planScrollTo({ view: kernel.read(), lengthSec: lengthRef.current }, leftPx, topPx),
+            );
+        },
+        [commitScroll, kernel],
+    );
+
+    /*
+     * 滚轮：六个表面 × 六种意图的翻译住在 `useMidiWheelHandlers` 里。
+     * 这里只把它接上 —— 事件语义（哪个表面 = 哪个动作）与视口写入是两件事。
+     */
+    const { handleSurfaceWheel, handleRulerWheel, handleRollWheel, handleScrollbarWheel } =
+        useMidiWheelHandlers({
+            kernel,
+            scrollerRef,
+            wheelBindings: args.wheelBindings,
+            zoomBy,
+            zoomVerticalBy,
+            scrollBy,
+        });
+
+    const captureViewport = React.useCallback(
+        (): MidiEditorSessionViewport => kernel.capture(),
+        [kernel],
+    );
+    const applyViewport = React.useCallback(
+        (state: MidiEditorSessionViewport) => {
+            queueCommit({
+                pxPerSec: state.pxPerSec,
+                rowHeightPx: state.rowHeightPx,
+                scrollLeftPx: state.scrollLeftPx,
+                scrollTopPx: state.scrollTopPx,
+                reason: "restore",
+            });
+        },
+        [queueCommit],
+    );
+
+    const tickAxis = React.useMemo(
+        () =>
+            createTickAxis({
+                pxPerSec: viewState.pxPerSec,
+                scrollLeftPx: viewState.scrollLeftAnchorPx,
+                viewportWidthPx: Math.max(1, size.w),
+            }),
+        [viewState.pxPerSec, viewState.scrollLeftAnchorPx, size.w],
+    );
+
+    const timelineTicks = React.useMemo(
+        () =>
+            buildTimelineTicks({
+                axis: tickAxis.axis,
+                bpm,
+                beatsPerBar,
+                grid,
+                primaryUnit,
+                secondaryUnit,
+                minLabelSpacingPx,
+                minGridSpacingPx,
+                swingPercent,
+                tempoMap,
+            }),
+        [
+            bpm,
+            beatsPerBar,
+            grid,
+            minGridSpacingPx,
+            minLabelSpacingPx,
+            primaryUnit,
+            secondaryUnit,
+            swingPercent,
+            tempoMap,
+            tickAxis,
+        ],
+    );
+
+    const viewport = React.useMemo<MidiViewport>(() => {
+        const range = midiScrollRange(viewState.pxPerSec, lengthSec, size.w);
+        return {
+            pxPerSec: viewState.pxPerSec,
+            scrollLeftPx: viewState.scrollLeftAnchorPx,
+            scrollTopPx: viewState.scrollTopAnchorPx,
+            /*
+             * React 侧的这份视口只服务**文档级**几何（网格可见范围、滚动条 thumb、
+             * 标尺）。手势的临时扩展是内核的私有事实，不经过 React —— 否则每个
+             * pointermove 都要重渲染整块面板。
+             */
+            documentWidthPx: range.maxScrollLeft,
+            contentWidthPx: range.maxScrollLeft,
+            paddedContentWidthPx: range.paddedContentWidth,
+            rowHeightPx: viewState.rowHeightPx,
+            viewportWidthPx: Math.max(1, size.w),
+            viewportHeightPx: Math.max(1, size.h),
+        };
+    }, [viewState, lengthSec, size.h, size.w]);
+
+    return {
+        kernel,
+        bus,
+        viewport,
+        canvasWidthPx: size.w,
+        canvasHeightPx: size.h,
+        pxPerSec: viewState.pxPerSec,
+        rowHeightPx: viewState.rowHeightPx,
+        timelineTicks,
+        scrollerRef,
+        spacerRef,
+        setScroller,
+        setSpacer,
+        rulerContentRef,
+        hScrollbarThumbRef,
+        vScrollbarThumbRef,
+        hScrollbarTrackRef,
+        vScrollbarTrackRef,
+        readViewport,
+        readScrollLeft,
+        subscribe,
+        reportCanvasSize: (widthPx: number, heightPx: number) => kernel.setSize(widthPx, heightPx),
+        onScroll: () => kernel.onNativeScroll(),
+        handleSurfaceWheel,
+        handleRulerWheel,
+        handleRollWheel,
+        handleScrollbarWheel,
+        zoomBy,
+        zoomVerticalBy,
+        zoomToRange,
+        zoomToPitchRange,
+        scrollToSec,
+        autoScrollTo,
+        centerOnPitch,
+        scrollBy,
+        scrollToPx,
+        captureViewport,
+        applyViewport,
+        extendContentTo,
+        releaseContentExtension,
+    };
+}

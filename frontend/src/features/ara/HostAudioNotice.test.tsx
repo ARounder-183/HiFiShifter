@@ -100,3 +100,17 @@ test("a zero skipped count stays quiet", async () => {
     await render({ state: "ready", waiting_clips: 0, skipped_clips: 0 });
     expect(container.querySelector('[role="status"]')).toBeNull();
 });
+
+/*
+ * 退化片段：**看得见、听不到**。不给提示时它与"渲染失败"在界面上完全同形 ——
+ * 用户只会以为插件坏了，而真相是那条 region 的源窗口整条越界（素材被替换 /
+ * 宿主折算误差），映射层已经把它的源窗口收成空 ⇒ 只出静音。
+ */
+test("degenerate clips surface a notice with the count", async () => {
+    await render({ state: "ready", waiting_clips: 0, degenerate_clips: 2 });
+    const notice = container.querySelector('[role="status"]');
+    expect(notice).toBeTruthy();
+    expect(notice?.textContent).toContain(enUS.ara_host_audio_degenerate_title);
+    expect(notice?.textContent).toContain("2");
+    expect(notice?.textContent).toContain("silence");
+});

@@ -81,6 +81,28 @@ pub struct TakeSyllableAnalysis {
 /// contains the current audible window and it has at least one note event.
 /// This controls whether another inference can be skipped; it never controls
 /// whether still-intersecting cached events are drawn.
+/// 当前音节分析是否已被用户取消（层关闭 / 切换根轨道）。
+///
+/// 【为什么是进程级】分析跑在慢车道上，取消来自 UI 线程；两端没有共享的会话句柄
+/// 可以传一个 token。这个标志只需要回答"下一次检查时该不该停"，一个原子量就够。
+static SYLLABLE_CANCELLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 请求取消当前/下一次音节分析。
+pub fn cancel_syllable_analysis() {
+    SYLLABLE_CANCELLED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// 分析开始时清掉上一次的取消请求。
+pub fn resume_syllable_analysis() {
+    SYLLABLE_CANCELLED.store(false, std::sync::atomic::Ordering::Release);
+}
+
+/// 当前分析是否应停止。
+pub fn syllable_analysis_cancelled() -> bool {
+    SYLLABLE_CANCELLED.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub fn analysis_window_status(
     analyzed: [f64; 2],
     window: (f64, f64),

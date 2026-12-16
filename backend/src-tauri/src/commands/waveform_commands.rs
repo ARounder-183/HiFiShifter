@@ -128,7 +128,7 @@ pub async fn batch_get_waveform_mipmap(
     app: tauri::AppHandle,
     source_paths: Vec<String>,
     levels: Option<Vec<u8>>,
-) -> std::collections::HashMap<String, [String; 3]> {
+) -> Vec<waveform::BatchWaveformMipmapEntry> {
     tauri::async_runtime::spawn_blocking(move || {
         let state: State<'_, AppState> = app.state();
         waveform::batch_get_waveform_mipmap(state, source_paths, levels)
@@ -136,6 +136,6 @@ pub async fn batch_get_waveform_mipmap(
     .await
     .unwrap_or_else(|join_error| {
         log::error!("batch_get_waveform_mipmap join failed: {join_error}");
-        std::collections::HashMap::new()
+        Vec::new()
     })
 }

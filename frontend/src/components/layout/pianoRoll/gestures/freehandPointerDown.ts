@@ -15,6 +15,7 @@
  * 那个槽位；按值传进来会得到一份副本，写入到不了驱动的闭包。与颤音分支同一约定。
  */
 import { modifierView } from "../../../../features/keybindings/modifierState";
+import { frontendLog } from "../../../../services/frontendLog";
 import { startPointerGesture, type PointerGesture } from "./pointerGesture";
 import { PEN_ERASER_BUTTONS_MASK, coalescedEventsOf } from "../../../../utils/penInput";
 import {
@@ -42,7 +43,6 @@ type PointerDownLocals = {
 type FreehandPointerDeps = Pick<
     PointerDeps,
     | "applyDenseToLiveEdit"
-    | "applyPostStrokeSmoothing"
     | "clearActivePointerGestureEnd"
     | "commitStroke"
     | "createFineAdjustedPointerState"
@@ -81,7 +81,6 @@ export function handleFreehandPointerDown(
 ): void {
     const {
         applyDenseToLiveEdit,
-        applyPostStrokeSmoothing,
         clearActivePointerGestureEnd,
         commitStroke,
         createFineAdjustedPointerState,
@@ -313,10 +312,20 @@ export function handleFreehandPointerDown(
         ) {
             onPitchSnapGestureActiveChange?.(false);
         }
+        /*
+         * 【为什么必须 `.catch`】`commitStroke` 内部已经自兜底（IPC 失败只记日志），
+         * 但它自己也可能抛（例如缓冲的 `write` 被超长笔画拒收之后又走到别处）。
+         * 没有 catch 的 IIFE 会变成 unhandledrejection：控制台里一条红色错误，
+         * 而用户看到的是"画完没反应"，两者都对不上。
+         *
+         * 【为什么不再有 `applyPostStrokeSmoothing`】平滑已经是提交的一个阶段
+         *（见 `strokePostProcess.ts`）：提交值就是预览值，不需要再补一次写。
+         */
         void (async () => {
             await commitStroke(st.points, st.mode);
-            await applyPostStrokeSmoothing(st.points, st.mode);
-        })();
+        })().catch((err: unknown) => {
+            frontendLog("error", "[freehand] commitStroke failed:", err);
+        });
     };
 
     /**

@@ -14,7 +14,10 @@ import { ActionBar } from "./components/layout/ActionBar";
 import { ToolbarStrip } from "./components/layout/toolbar/ToolbarStrip";
 import { HostLinkPanel } from "./features/hostLink/HostLinkPanel";
 import { HostAudioNotice } from "./features/ara/HostAudioNotice";
+import { UiHealthNotice } from "./features/health/UiHealthNotice";
 import { useSyllableAnalysisEvents } from "./features/session/useSyllableAnalysisEvents";
+import { useGestureSessionWatchdog } from "./features/session/gestureWatchdog";
+import { installUiStallWatchdog } from "./services/uiStallWatchdog";
 import { PluginApplyStatus } from "./features/ara/PluginApplyStatus";
 import { CaptureHostLinkExportControl } from "./features/hostLink/HostLinkExportControl";
 import { getPluginApplySnapshot, subscribePluginApply } from "./features/ara/pluginApplyStore";
@@ -47,14 +50,17 @@ const PianoRollPanel = lazy(() =>
         default: module.PianoRollPanel,
     })),
 );
+const MidiEditorPanel = lazy(() =>
+    import("./components/layout/midiEditor/MidiEditorPanel").then((module) => ({
+        default: module.MidiEditorPanel,
+    })),
+);
 import { useAppDispatch, useAppSelector } from "./app/hooks";
-import {
-    runSaveAsFormatAction,
-    saveProjectAsWithLastFormat,
-} from "./features/session/saveProjectCommands";
+import { runSaveAsFormatAction } from "./features/session/saveProjectCommands";
 import { useSaveProjectAsNotice } from "./features/session/useSaveProjectAsNotice";
 import { useSaveVersionConflictActions } from "./features/session/useSaveVersionConflictActions";
 import { webApi } from "./services/webviewApi";
+import { MidiTempoMapImportDialog } from "./components/layout/midiEditor/MidiTempoMapImportDialog";
 import { settingsApi } from "./services/api/settings";
 import { clipboardErrorKey } from "./utils/clipboardError";
 import { resolveStatusText } from "./utils/statusText";
@@ -91,6 +97,9 @@ import {
     setTrackStateRemote,
     cycleDragDirection,
     persistUiSettings,
+    toggleAutoScroll,
+    importMidiDirectRemote,
+    importMidiAsClip,
 } from "./features/session/sessionSlice";
 import { resolveTransportShortcutCommand } from "./features/session/transportShortcuts";
 import { resolveDragDirectionTool } from "./features/session/dragDirection";
@@ -103,6 +112,7 @@ import { useBrowserDefaultGuards } from "./hooks/useBrowserDefaultGuards";
 import { PitchAnalysisProvider } from "./contexts/PitchAnalysisContext";
 import { PitchAnalysisStatusChip } from "./components/layout/PitchAnalysisStatusChip";
 import { ParamDataLoadingChip } from "./components/layout/ParamDataLoadingChip";
+import { AppPanelNoticeChip } from "./components/layout/AppPanelNoticeChip";
 import { AppStatusProgressChips } from "./components/layout/AppStatusProgressChips";
 import { ParamBlockAnalysisStatus } from "./components/layout/pianoRoll/panel/ParamBlockAnalysisStatus";
 import { ParamBlockFeedbackChip } from "./components/layout/pianoRoll/panel/ParamBlockFeedbackChip";
@@ -128,6 +138,7 @@ import {
     PANEL_HOST_LINK,
     PANEL_FILE_BROWSER,
     PANEL_NOTEBOOK,
+    PANEL_MIDI_EDITOR,
     PANEL_PARAM_EDITOR,
     PANEL_TIMELINE,
     PANEL_UNDO_HISTORY,
@@ -192,6 +203,7 @@ import {
     resolvePasteRoute,
     type EditOpChannel,
 } from "./features/keybindings/focusRouting";
+import { isMidiEditCommand } from "./components/layout/midiEditor/midiMenuModel";
 import {
     installFocusSurfaceTracking,
     getActiveSurface,
@@ -224,6 +236,7 @@ import { runConfirmedExitClose } from "./confirmedExitClose";
 import { createWindowCloseGuard } from "./windowCloseGuard";
 import { paramsApi } from "./services/api";
 import { coreApi } from "./services/api/core";
+import { withParamUndoGroup } from "./components/layout/pianoRoll/withParamUndoGroup";
 import { AppDialogs } from "./components/layout/AppDialogs";
 import { useSourceFileMonitor } from "./features/session/useSourceFileMonitor";
 import { useExternalFileEvents } from "./features/session/useExternalFileEvents";
@@ -313,7 +326,6 @@ const statusKey: Record<string, string> = {
     "Load model failed": "status_load_model_failed",
     "Audio processed": "status_audio_processed",
     "Process audio failed": "status_process_audio_failed",
-    "MIDI clip created": "status_midi_clip_created",
     "MIDI import failed": "status_midi_import_failed",
     "Pitch shift applied": "status_pitch_shift_applied",
     "Pitch shift failed": "status_pitch_shift_failed",
@@ -352,6 +364,7 @@ const errorCodeKey: Record<string, string> = {
     clipboard_not_found: "vs_paste_clipboard_not_found",
     clipboard_invalid_format: "vs_paste_clipboard_invalid_format",
     clipboard_io_error: "vs_paste_clipboard_io_error",
+    clipboard_scope_unsupported: "vs_paste_scope_unsupported",
     no_pitch_line_selected: "vs_paste_no_pitch_line",
     import_read_failed: "vs_import_read_failed",
     import_parse_failed: "vs_import_parse_failed",
@@ -437,6 +450,23 @@ const MOBILE_ACTION_STROKE: HostKeyStroke = {
 
 function AppInner() {
     useSyllableAnalysisEvents();
+    // 手势会话看门狗：把窗口失焦 / 页面隐藏 / pointercancel 映射成一次显式收尾。
+    // 挂一次就够 —— 会话深度是全局状态，不区分是哪个画布开的会。
+    useGestureSessionWatchdog();
+    /*
+     * 主线程卡顿探针：心跳晚到多少，主线程就被占住了多久。没有它，
+     * 「拖一下就整窗卡死」在日志里连一行都不会留下（见 services/uiStallWatchdog）。
+     *
+     * 【它只覆盖"卡了但活过来了"】心跳定时器跑在主线程上：主线程**永久**阻塞时
+     * 它自己也不会触发，于是上一轮 23 秒的挂起上报了 0 条。永久挂起由下一行
+     * 的看门狗负责（Worker 线程 + 落盘，下次启动读出来上报）。
+     */
+    useEffect(() => installUiStallWatchdog(), []);
+    /*
+     * 主线程看门狗（信标 + Worker + IndexedDB）**不在**这里装：它住在 `main.tsx`，
+     * 因为那一段比本组件早 —— 覆盖偏好灌入、形态剖面、应用挂载的整段时间。
+     * 两处都装会得到两份 Worker、两份日志本，反而把现场搅浑。
+     */
     const dispatch = useAppDispatch();
     const { t, tf, tVars, plural } = useI18n();
 
@@ -479,7 +509,6 @@ function AppInner() {
     // 注意：playbackPositionSec 以 ~30Hz 持续变化，这里不能订阅（否则每次
     // 播放 tick 都重渲 AppInner）；需要它的地方（录音自动停止）在回调内经
     // store.getState() 同步读取最新值。
-    const projectPath = useAppSelector((state) => state.session.project.path);
     const hasExistingTempoMap = useAppSelector((state) => Boolean(state.session.tempoMap));
     // 当前会话中已忽略的缺失媒体路径集合（用户点击"忽略"后不再重复弹窗）
     const vocalShifterSkippedFilesDialog = useAppSelector(
@@ -521,26 +550,8 @@ function AppInner() {
     const allowWindowCloseRef = useRef(false);
     const processorParamCacheRef = useRef(new Map<string, ProcessorParamDescriptor[]>());
 
-    // MIDI clip import dialog state (lifted from TimelinePanel)
-    const [midiClipDialogOpen, setMidiClipDialogOpen] = useState(false);
-    const [midiClipPath, setMidiClipPath] = useState<string | null>(null);
-    const [midiClipStartSec, setMidiClipStartSec] = useState(0);
-    const [midiClipTrackId, setMidiClipTrackId] = useState<string | null>(null);
-    const [midiClipClipboardGuid, setMidiClipClipboardGuid] = useState<string | null>(null);
-    const [fillGaps, setFillGaps] = useState(false);
-    const [multiTrackMerge, setMultiTrackMerge] = useState(true);
-    const [importBpmAsProject, setImportBpmAsProject] = useState(false);
-    const [noteBpmMode, setNoteBpmMode] = useState<string>("midi");
-    const [specifiedBpm, setSpecifiedBpm] = useState<number>(120);
-    const [importPosition, setImportPosition] = useState<string>("selection");
-    const [closeLeadingGap, setCloseLeadingGap] = useState(true);
-    const [importTempoMapEnabled, setImportTempoMapEnabled] = useState(false);
-    const [importTempoMapTempo, setImportTempoMapTempo] = useState(true);
-    const [importTempoMapTimeSignature, setImportTempoMapTimeSignature] = useState(true);
-    const [importTempoMapKeySignature, setImportTempoMapKeySignature] = useState(false);
-    const [midiImportTargetMenu, setMidiImportTargetMenu] = useState<string>("pitchRef");
-    const [midiImportTargetDragDrop, setMidiImportTargetDragDrop] = useState<string>("pitchRef");
-    const [midiDialogSource, setMidiDialogSource] = useState<"menu" | "dragDrop">("menu");
+    /** 从 MIDI 导入速度映射的源文件（null = 对话框关闭）。 */
+    const [tempoMapImportPath, setTempoMapImportPath] = useState<string | null>(null);
     const [autoReloadModifiedMedia, setAutoReloadModifiedMedia] = useState(true);
     // 为新的音频块启用循环（Loop / 循环源，默认开启）
     const [loopNewClips, setLoopNewClips] = useState(true);
@@ -558,45 +569,6 @@ function AppInner() {
             .unwrap()
             .then((s) => {
                 if (cancelled) return;
-                if (s?.midiFillGaps != null) {
-                    setFillGaps(s.midiFillGaps);
-                }
-                if (s?.midiMultiTrackMerge != null) {
-                    setMultiTrackMerge(s.midiMultiTrackMerge);
-                }
-                if (s?.midiImportBpmAsProject != null) {
-                    setImportBpmAsProject(s.midiImportBpmAsProject);
-                }
-                if (s?.midiNoteBpmMode != null) {
-                    setNoteBpmMode(s.midiNoteBpmMode);
-                }
-                if (s?.midiSpecifiedBpm != null) {
-                    setSpecifiedBpm(s.midiSpecifiedBpm);
-                }
-                if (s?.midiImportPosition != null) {
-                    setImportPosition(s.midiImportPosition);
-                }
-                if (s?.midiCloseLeadingGap != null) {
-                    setCloseLeadingGap(s.midiCloseLeadingGap);
-                }
-                if (s?.midiImportAsTempoMap != null) {
-                    setImportTempoMapEnabled(Boolean(s.midiImportAsTempoMap));
-                }
-                if (s?.midiImportTempoMapTempo != null) {
-                    setImportTempoMapTempo(Boolean(s.midiImportTempoMapTempo));
-                }
-                if (s?.midiImportTempoMapTimeSignature != null) {
-                    setImportTempoMapTimeSignature(Boolean(s.midiImportTempoMapTimeSignature));
-                }
-                if (s?.midiImportTempoMapKeySignature != null) {
-                    setImportTempoMapKeySignature(Boolean(s.midiImportTempoMapKeySignature));
-                }
-                if (s?.midiImportTargetMenu != null) {
-                    setMidiImportTargetMenu(s.midiImportTargetMenu);
-                }
-                if (s?.midiImportTargetDragDrop != null) {
-                    setMidiImportTargetDragDrop(s.midiImportTargetDragDrop);
-                }
                 if (typeof s?.autoReloadModifiedMedia === "boolean") {
                     setAutoReloadModifiedMedia(s.autoReloadModifiedMedia);
                 }
@@ -636,34 +608,51 @@ function AppInner() {
     }, [dispatch]);
 
     /**
-     * MIDI 导入对话框的**唯一**开启闸门。
+     * 文件 → 导入 MIDI：**选文件之后直接导入**，不再先问五个问题。
      *
-     * 【为什么在开启处收口】MIDI 导入有三个入口（文件菜单、拖入 MIDI、文件浏览器
-     * 右键），它们各自先把路径/落点写进一组 state，再打开对话框。收口在这里，三个
-     * 入口就不会各自漂移。
-     *
-     * 【为什么现在插件里也放行】"导入到音高曲线"在插件里可用（写的是插件自己的
-     * 曲线）；只有"建成片段"不可用，而那是**对话框内部**的选项问题 —— 由
-     * `MidiTrackSelectDialog` 按 `canImportMidiAsClip()` 把目标锁到音高曲线。在开启
-     * 点整条挡掉，会让一个本来能用的功能消失。
+     * 【为什么不再开对话框】一次导入 = 一个撤销步；角色、拆分都是**事后**动作
+     * （片段右键菜单）。默认值见 `MIDI_DIRECT_IMPORT`。
      */
-    // setState 本身就是稳定引用：包一层 useCallback 只是无谓的间接层，直接传 setMidiClipDialogOpen。
-    const openMidiClipDialog = setMidiClipDialogOpen;
-
-    const handleImportMidiFromMenu = useCallback(() => {
-        const session = store.getState().session;
-        setMidiDialogSource("menu");
-        setMidiClipPath(null);
-        setMidiClipClipboardGuid(null);
-        setMidiClipStartSec(session.playheadSec ?? 0);
-        setMidiClipTrackId(session.selectedTrackId ?? null);
-        openMidiClipDialog(true);
-    }, [openMidiClipDialog]);
-
-    const handleFillGapsChange = useCallback((v: boolean) => {
-        setFillGaps(v);
-        void settingsApi.saveUiSettings({ midiFillGaps: v }).catch(() => {});
+    /**
+     * 文件 → 从 MIDI 导入速度映射。
+     *
+     * 【为什么是一条独立命令】tempo map 是**工程级**数据。把它挂在"导入为音高参考块"
+     * 下面，等于说"只有音高参考块才需要速度"—— 而任何 MIDI 导入都可能需要它。
+     */
+    const handleImportMidiTempoMapFromMenu = useCallback(async () => {
+        const picked = await webApi.openMidiDialog();
+        if (!picked.ok || picked.canceled || !picked.path) return;
+        setTempoMapImportPath(picked.path);
     }, []);
+
+    /**
+     * 没有对话框的 MIDI 导入（菜单 / 文件关联 / 默认拖放共用）。
+     *
+     * 默认值集中在 `MIDI_DIRECT_IMPORT`。一次导入 = 一个撤销步，所以"做错了"
+     * 有全局撤销。
+     *
+     * 【为什么导入后**不**打开 MIDI 编辑器】用户拖一个 .mid 进来，想要的是时间轴上
+     * 多出一条片段；不是丢掉当前布局、把焦点切到一个他还没选中的编辑器上。
+     * REAPER 导入 MIDI 也不会打开 MIDI 编辑器。真正的反馈是片段出现在时间轴上，
+     * 而"想编辑它"有它自己的入口（双击片段）。
+     */
+    const importMidiDirectly = useCallback(
+        async (midiPath: string, trackId: string | null, startSec: number) => {
+            await dispatch(importMidiDirectRemote({ midiPath, trackId, startSec })).unwrap();
+        },
+        [dispatch],
+    );
+
+    const handleImportMidiFromMenu = useCallback(async () => {
+        const picked = await webApi.openMidiDialog();
+        if (!picked.ok || picked.canceled || !picked.path) return;
+        const session = store.getState().session;
+        await importMidiDirectly(
+            picked.path,
+            session.selectedTrackId ?? null,
+            session.playheadSec ?? 0,
+        );
+    }, [importMidiDirectly]);
 
     const handleAutoReloadModifiedMediaChange = useCallback((v: boolean) => {
         setAutoReloadModifiedMedia(v);
@@ -673,63 +662,6 @@ function AppInner() {
     const handleLoopNewClipsChange = useCallback((v: boolean) => {
         setLoopNewClips(v);
         void settingsApi.saveUiSettings({ loopNewClips: v }).catch(() => {});
-    }, []);
-
-    const handleMultiTrackMergeChange = useCallback((v: boolean) => {
-        setMultiTrackMerge(v);
-        void settingsApi.saveUiSettings({ midiMultiTrackMerge: v }).catch(() => {});
-    }, []);
-
-    const handleImportBpmAsProjectChange = useCallback((v: boolean) => {
-        setImportBpmAsProject(v);
-        void settingsApi.saveUiSettings({ midiImportBpmAsProject: v }).catch(() => {});
-    }, []);
-
-    const handleNoteBpmModeChange = useCallback((v: string) => {
-        setNoteBpmMode(v);
-        void settingsApi.saveUiSettings({ midiNoteBpmMode: v }).catch(() => {});
-    }, []);
-
-    const handleSpecifiedBpmChange = useCallback((v: number) => {
-        setSpecifiedBpm(v);
-        void settingsApi.saveUiSettings({ midiSpecifiedBpm: v }).catch(() => {});
-    }, []);
-
-    const handleImportPositionChange = useCallback((position: string) => {
-        setImportPosition(position);
-        void settingsApi.saveUiSettings({ midiImportPosition: position }).catch(() => {});
-    }, []);
-
-    const handleCloseLeadingGapChange = useCallback((v: boolean) => {
-        setCloseLeadingGap(v);
-        void settingsApi.saveUiSettings({ midiCloseLeadingGap: v }).catch(() => {});
-    }, []);
-
-    const handleImportTempoMapEnabledChange = useCallback((v: boolean) => {
-        setImportTempoMapEnabled(v);
-        void settingsApi.saveUiSettings({ midiImportAsTempoMap: v }).catch(() => {});
-    }, []);
-    const handleImportTempoMapTempoChange = useCallback((v: boolean) => {
-        setImportTempoMapTempo(v);
-        void settingsApi.saveUiSettings({ midiImportTempoMapTempo: v }).catch(() => {});
-    }, []);
-    const handleImportTempoMapTimeSignatureChange = useCallback((v: boolean) => {
-        setImportTempoMapTimeSignature(v);
-        void settingsApi.saveUiSettings({ midiImportTempoMapTimeSignature: v }).catch(() => {});
-    }, []);
-    const handleImportTempoMapKeySignatureChange = useCallback((v: boolean) => {
-        setImportTempoMapKeySignature(v);
-        void settingsApi.saveUiSettings({ midiImportTempoMapKeySignature: v }).catch(() => {});
-    }, []);
-
-    const handleImportTargetMenuChange = useCallback((v: string) => {
-        setMidiImportTargetMenu(v);
-        void settingsApi.saveUiSettings({ midiImportTargetMenu: v }).catch(() => {});
-    }, []);
-
-    const handleImportTargetDragDropChange = useCallback((v: string) => {
-        setMidiImportTargetDragDrop(v);
-        void settingsApi.saveUiSettings({ midiImportTargetDragDrop: v }).catch(() => {});
     }, []);
 
     /**
@@ -1686,11 +1618,7 @@ function AppInner() {
     const saveUnsavedAndContinue = useCallback(() => {
         void (async () => {
             try {
-                const result = (await (
-                    projectPath
-                        ? dispatch(saveProjectRemote())
-                        : saveProjectAsWithLastFormat(dispatch, store.getState)
-                ).unwrap()) as {
+                const result = (await dispatch(saveProjectRemote()).unwrap()) as {
                     canceled?: boolean;
                     versionConflict?: boolean;
                 };
@@ -1702,7 +1630,7 @@ function AppInner() {
                 // Keep the dialog open so the user can retry or cancel.
             }
         })();
-    }, [dispatch, executePendingUnsavedAction, projectPath]);
+    }, [dispatch, executePendingUnsavedAction]);
 
     const showProjectVersionConfirmationIfNeeded = useCallback((result: unknown) => {
         const payload = result as
@@ -1962,11 +1890,8 @@ function AppInner() {
         onOpenProjectPath: handleExternalFileAction,
         onImportProjectPick: (path) => setProjectImportPick({ open: true, path }),
         onImportMidi: (detail: ImportMidiRequestDetail) => {
-            setMidiClipPath(detail.path);
-            setMidiClipStartSec(detail.startSec ?? 0);
-            setMidiClipTrackId(detail.trackId ?? null);
-            setMidiClipClipboardGuid(null);
-            openMidiClipDialog(true);
+            // 文件关联 / 系统"打开方式"：与菜单导入同一件事 —— 立即导入，不弹窗。
+            void importMidiDirectly(detail.path, detail.trackId ?? null, detail.startSec ?? 0);
         },
     });
 
@@ -2185,6 +2110,34 @@ function AppInner() {
                 }
                 return;
             }
+            /*
+             * MIDI 音符编辑器命令。
+             *
+             * 【为什么在这里而不是面板自己的 keydown】面板内的监听与全局分发器会
+             * **同时**响应同一个按键（旧实现就是这样：在 MIDI 编辑器里按 Delete
+             * 连片段一起删掉）。走全局系统之后，键位可改、菜单能显示快捷键、
+             * 焦点裁决只有一处。
+             *
+             * 【为什么先判前缀再看类型】ActionId 的字符串前缀就是通道归属；
+             * 后缀由 `isMidiEditCommand` 收窄，未知后缀被显式丢弃而不是强转。
+             */
+            if (actionId.startsWith("midiEditor.")) {
+                const command = actionId.slice("midiEditor.".length);
+                if (isMidiEditCommand(command)) {
+                    /*
+                     * 【Shift 是"重复"的第二个落点】键位表里 `Ctrl+D` 与
+                     * `Ctrl+Shift+D` 映射到同一个动作；把修饰键翻译成载荷之后，
+                     * 命令层仍然只有一条"重复"。
+                     */
+                    const payload = command === "duplicate" && stroke.shift ? "span" : undefined;
+                    window.dispatchEvent(
+                        new CustomEvent("hifi:midiEditOp", {
+                            detail: payload == null ? { op: command } : { op: command, payload },
+                        }),
+                    );
+                }
+                return;
+            }
             // 三种「另存为指定格式」由同一张表驱动（与文件菜单子项共用映射）。
             if (runSaveAsFormatAction(dispatch, actionId)) return;
             switch (actionId) {
@@ -2240,6 +2193,18 @@ function AppInner() {
                         }),
                     );
                     break;
+                case "view.toggleAutoScroll":
+                    /*
+                     * 自动滚屏的统一入口。
+                     *
+                     * 【为什么需要一条快捷键】它是一个"开着就一直生效"的视图状态，
+                     * 而此前只有工具栏上那枚按钮能改它 —— 键盘用户没有任何入口。
+                     * 与按钮同一条路径（同一个 action、同一次落盘），
+                     * 因此两处不可能分叉成"按钮开了、快捷键关了"。
+                     */
+                    dispatch(toggleAutoScroll());
+                    void dispatch(persistUiSettings());
+                    break;
                 case "host.handKeyboardToHost":
                     /*
                      * 把键盘交还宿主：一次性、低频、破坏性（焦点走了要再点回来）。
@@ -2277,11 +2242,12 @@ function AppInner() {
                     // 仅用于撤到空栈后停止长按重复。
                     const fire = () => {
                         const hasUndoableStep = store.getState().session.historyUndoDepth > 0;
-                        void dispatch(
-                            undoRemote({
-                                parametersOnly: isPluginMode() && activeSurface === "pianoRoll",
-                            }),
-                        );
+                        // 【只有一条撤销命令】`parametersOnly` 已经删除：键盘与工具栏
+                        // 现在发的是**同一条** `history_step`，"这一下该由插件撤还是宿主撤"
+                        // 由后端按事实判断（当前位置是不是一次参数手势）。此前键盘在钢琴
+                        // 卷帘下发 `undo_parameter_edit`、其余发 `undo_timeline`，于是同一个
+                        // "撤销"在不同入口做不同的事 —— 而按钮那条路根本撤不动参数线。
+                        void dispatch(undoRemote());
                         return hasUndoableStep;
                     };
                     if (fire() && allowHoldRepeat) {
@@ -2296,11 +2262,7 @@ function AppInner() {
                     // 空栈时同样静默失败；长按 Ctrl+Y = 连续重做（同上）。
                     const fire = () => {
                         const hasRedoableStep = store.getState().session.historyRedoDepth > 0;
-                        void dispatch(
-                            redoRemote({
-                                parametersOnly: isPluginMode() && activeSurface === "pianoRoll",
-                            }),
-                        );
+                        void dispatch(redoRemote());
                         return hasRedoableStep;
                     };
                     if (fire() && allowHoldRepeat) {
@@ -2343,7 +2305,7 @@ function AppInner() {
                     void dispatch(saveProjectRemote());
                     break;
                 case "project.saveAs":
-                    void saveProjectAsWithLastFormat(dispatch, store.getState);
+                    void dispatch(saveProjectRemote({ saveAs: true }));
                     break;
                 case "project.export":
                     window.dispatchEvent(
@@ -2719,15 +2681,21 @@ function AppInner() {
                                     }
                                 }
 
-                                await paramsApi.setParamFrames(
-                                    rootTrkId,
-                                    editP,
-                                    extStart,
-                                    editedDense,
-                                    true,
-                                    // 这一笔整段都改过（选区平滑），每一帧都是显式编辑。
-                                    new Array<boolean>(editedDense.length).fill(true),
+                                // 一次按键（含长按连发的一拍）= 一个宿主撤销块。
+                                // 这条路径是「整体上移 / 下移参数线」的全局快捷键
+                                // 兜底，整条命令只有这一次写入，因此分组直接包住它。
+                                const writeResult = await withParamUndoGroup("param_curve", () =>
+                                    paramsApi.setParamFrames(
+                                        rootTrkId,
+                                        editP,
+                                        extStart,
+                                        editedDense,
+                                        true,
+                                        // 这一笔整段都改过（选区平滑），每一帧都是显式编辑。
+                                        new Array<boolean>(editedDense.length).fill(true),
+                                    ),
                                 );
+                                if (!writeResult?.ok) return;
                                 // 通知 PianoRoll 刷新曲线
                                 dispatch(checkpointHistory());
                             } finally {
@@ -3240,45 +3208,7 @@ function AppInner() {
     // 且读取发生在同一趟渲染里更靠后的子组件（见 `panelRenderer` 注释）。
     setPanelRenderer(PANEL_TIMELINE, () => (
         <Suspense fallback={null}>
-            <TimelinePanel
-                midiClipDialogOpen={midiClipDialogOpen}
-                midiClipPath={midiClipPath}
-                midiClipStartSec={midiClipStartSec}
-                midiClipTrackId={midiClipTrackId}
-                midiClipClipboardGuid={midiClipClipboardGuid}
-                fillGaps={fillGaps}
-                multiTrackMerge={multiTrackMerge}
-                importBpmAsProject={importBpmAsProject}
-                noteBpmMode={noteBpmMode}
-                specifiedBpm={specifiedBpm}
-                importPosition={importPosition}
-                closeLeadingGap={closeLeadingGap}
-                onMidiClipDialogOpenChange={openMidiClipDialog}
-                onMidiClipPathChange={setMidiClipPath}
-                onMidiClipStartSecChange={setMidiClipStartSec}
-                onMidiClipTrackIdChange={setMidiClipTrackId}
-                onFillGapsChange={handleFillGapsChange}
-                onMultiTrackMergeChange={handleMultiTrackMergeChange}
-                onImportBpmAsProjectChange={handleImportBpmAsProjectChange}
-                onNoteBpmModeChange={handleNoteBpmModeChange}
-                onSpecifiedBpmChange={handleSpecifiedBpmChange}
-                onImportPositionChange={handleImportPositionChange}
-                onCloseLeadingGapChange={handleCloseLeadingGapChange}
-                importTempoMapEnabled={importTempoMapEnabled}
-                onImportTempoMapEnabledChange={handleImportTempoMapEnabledChange}
-                importTempoMapTempo={importTempoMapTempo}
-                onImportTempoMapTempoChange={handleImportTempoMapTempoChange}
-                importTempoMapTimeSignature={importTempoMapTimeSignature}
-                onImportTempoMapTimeSignatureChange={handleImportTempoMapTimeSignatureChange}
-                importTempoMapKeySignature={importTempoMapKeySignature}
-                onImportTempoMapKeySignatureChange={handleImportTempoMapKeySignatureChange}
-                midiDialogSource={midiDialogSource}
-                onMidiDialogSourceChange={setMidiDialogSource}
-                importTargetMenu={midiImportTargetMenu}
-                onImportTargetMenuChange={handleImportTargetMenuChange}
-                importTargetDragDrop={midiImportTargetDragDrop}
-                onImportTargetDragDropChange={handleImportTargetDragDropChange}
-            />
+            <TimelinePanel />
         </Suspense>
     ));
     // 把窗体身份传进去：参数编辑器要判断"我是否与时间轴上下堆叠"，以决定同步
@@ -3286,6 +3216,13 @@ function AppInner() {
     setPanelRenderer(PANEL_PARAM_EDITOR, (form) => (
         <Suspense fallback={null}>
             <PianoRollPanel dockFormId={form.id} />
+        </Suspense>
+    ));
+    // MIDI 音符编辑器：与参数编辑器同级的工作面板；面板内部从 Redux 读目标
+    // Clip/Take，面板 props 只记绑定身份（多实例时各绑各的）。
+    setPanelRenderer(PANEL_MIDI_EDITOR, (form) => (
+        <Suspense fallback={null}>
+            <MidiEditorPanel dockFormId={form.id} panelProps={form.props} />
         </Suspense>
     ));
     setPanelRenderer(PANEL_FILE_BROWSER, () => (
@@ -3365,6 +3302,8 @@ function AppInner() {
                 {importBusy ? (
                     <AppStatusChip tone="accent">{t("status_importing")}</AppStatusChip>
                 ) : null}
+                {/* 面板提示（MIDI 编辑器等）：它们不再有自己的状态条。 */}
+                <AppPanelNoticeChip />
                 <PitchAnalysisStatusChip />
                 <ParamBlockAnalysisStatus enabled />
                 <ParamBlockFeedbackChip />
@@ -3410,6 +3349,7 @@ function AppInner() {
             style={{ minHeight: "var(--qt-bar-status)" }}
         >
             {noticeText ? <AppStatusChip tone={noticeTone}>{noticeText}</AppStatusChip> : null}
+            <AppPanelNoticeChip />
             <span className="truncate text-qt-text-muted">{errorText}</span>
         </div>
     );
@@ -3434,6 +3374,7 @@ function AppInner() {
             onImportProject={handleImportProject}
             onExit={handleExitApp}
             onImportMidiFromMenu={handleImportMidiFromMenu}
+            onImportMidiTempoMapFromMenu={handleImportMidiTempoMapFromMenu}
             autoBackupSettings={autoBackupSettings}
             onAutoBackupSettingsSaved={handleAutoBackupSettingsSaved}
             autoReloadModifiedMedia={autoReloadModifiedMedia}
@@ -3463,9 +3404,16 @@ function AppInner() {
                     menuBar={menuBarNode}
                     actionBar={<ActionBar />}
                     notice={
-                        isPluginMode() ? (
-                            <HostAudioNotice status={hostAudio} restore={hostAudioRestore} />
-                        ) : null
+                        // 【为什么界面卡顿的横幅排在宿主音频之前】它说的是"这一屏刚才
+                        // 不能动"，比任何一条具体成因都更根本：用户先要知道"刚才那一下
+                        // 不是我点错了"，才谈得上别的。它独立于插件形态（独立 App 也会
+                        // 卡），所以不在 `isPluginMode()` 里面。
+                        <>
+                            <UiHealthNotice />
+                            {isPluginMode() ? (
+                                <HostAudioNotice status={hostAudio} restore={hostAudioRestore} />
+                            ) : null}
+                        </>
                     }
                 />
             }
@@ -3507,8 +3455,41 @@ function AppInner() {
                 sourceFiles={sourceFileMonitor}
             />
 
+            {/*
+              从 MIDI 导入**速度映射**：工程级命令，与"导入一个片段"是两件事。
+              对话框本身只回答"这三类事件要不要写进工程"。
+            */}
+            <MidiTempoMapImportDialog
+                key={tempoMapImportPath ?? "tempo-map-closed"}
+                open={tempoMapImportPath != null}
+                midiPath={tempoMapImportPath}
+                onOpenChange={(next) => {
+                    if (!next) setTempoMapImportPath(null);
+                }}
+                onConfirm={(selection) => {
+                    const path = tempoMapImportPath;
+                    if (!path) return;
+                    void dispatch(
+                        importMidiAsClip({
+                            midiPath: path,
+                            trackIndices: [],
+                            // 导入速度映射时音符时间沿用文件自身速度（不做全局缩放）。
+                            noteBpmMode: "midi",
+                            importAsTempoMap: true,
+                            importTempo: selection.tempo,
+                            importTimeSignature: selection.timeSignature,
+                            importKeySignature: selection.keySignature,
+                        }),
+                    );
+                }}
+            />
+
             <ImportProjectDialog
-                key={projectImportPick.open ? (projectImportPick.path ?? "open") : "closed"}
+                key={
+                    projectImportPick.open
+                        ? (projectImportPick.path ?? "project-import-open")
+                        : "project-import-closed"
+                }
                 open={projectImportPick.open}
                 projectPath={projectImportPick.path}
                 hasExistingTempoMap={hasExistingTempoMap}

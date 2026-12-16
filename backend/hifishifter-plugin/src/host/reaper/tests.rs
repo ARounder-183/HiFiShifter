@@ -71,6 +71,8 @@ pub struct Fixture {
     pub source_file_name: RefCell<Option<String>>,
     undo_records: RefCell<Vec<std::ffi::CString>>,
     undo_position: Cell<i32>,
+    /// 当前项目状态的 `P_EXT:HiFiShifterUndoAnchor` 文本（`None` = 没有）。
+    undo_anchor: RefCell<Option<String>>,
     media_enabled: Cell<bool>,
     media_sources: RefCell<Vec<Box<u8>>>,
     take_source: Cell<usize>,
@@ -95,7 +97,13 @@ pub struct Fixture {
     markers: RefCell<Vec<(f64, f64, f64)>>,
     count_override: Cell<Option<i32>>,
     bad_marker: Cell<bool>,
-    bad_guid: Cell<bool>,
+    /// `GUID`（item 与 take 共用这一条通路）是否返回畸形字符串。
+    ///
+    /// 【为什么需要跨模块可见】"每一条 take 的几何都读不出来"是清单枚举在**授权
+    /// 中途被撤销**时的真实形状（见 `ui_inventory` 的空表守卫）：那一步的唯一可观测
+    /// 后果就是 `geometry_for_take` 对每一条 take 都返回 `Err`。用例要在清单层钉住
+    /// "这种形状只让这一条 item 降级、绝不 panic"，就必须能从清单模块里把它打开。
+    pub bad_guid: Cell<bool>,
     change: Cell<i32>,
     /// 轨道级 `GetMediaTrackInfo_Value` 的读数。
     ///
@@ -174,6 +182,7 @@ impl Fixture {
             source_file_name: RefCell::new(None),
             undo_records: RefCell::new(vec![std::ffi::CString::new("Initial state").unwrap()]),
             undo_position: Cell::new(0),
+            undo_anchor: RefCell::new(None),
             media_enabled: Cell::new(false),
             media_sources: RefCell::new(Vec::new()),
             take_source: Cell::new(0),
@@ -1010,9 +1019,37 @@ unsafe extern "C" fn media_track_guid(
 ) -> bool {
     let f = fixture();
     if set {
-        assert_eq!(unsafe { CStr::from_ptr(name) }, c"P_NAME");
+        let key = unsafe { CStr::from_ptr(name) }.to_str().unwrap_or("");
+        // undo 锚点：私有 P_EXT 字符串（`set_undo_anchor` 写的唯一键）。
+        if key == "P_EXT:HiFiShifterUndoAnchor" {
+            let value = unsafe { CStr::from_ptr(buffer) }
+                .to_string_lossy()
+                .into_owned();
+            f.record(format!("undo-anchor:{value}"));
+            *f.undo_anchor.borrow_mut() = Some(value);
+            return true;
+        }
+        assert_eq!(key, "P_NAME");
         f.record("track-name");
         return true;
+    }
+    if unsafe { CStr::from_ptr(name) } == c"P_EXT:HiFiShifterUndoAnchor" {
+        let anchor = f.undo_anchor.borrow().clone();
+        return match anchor {
+            Some(anchor) => {
+                let bytes = anchor.as_bytes();
+                assert!(
+                    bytes.len() + 1 < 64,
+                    "anchor text must fit the fixed buffer"
+                );
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer as *mut u8, bytes.len());
+                    *buffer.add(bytes.len()) = 0;
+                }
+                true
+            }
+            None => false,
+        };
     }
     if unsafe { CStr::from_ptr(name) } == c"P_NAME" {
         let text = c"Inventory track";
@@ -1916,6 +1953,46 @@ fn a_host_auto_fade_never_overrides_what_the_plugin_wrote() {
     assert_eq!(warm.auto_fade_in_sec_host, 1.0, "镜像读数仍然如实");
     assert_eq!(warm.auto_fade_out_sec_host, 1.0, "镜像读数仍然如实");
 }
+
+/// 【WP-3 断点 A 回归】宿主 undo 把 item 的 `D_FADE*LEN_AUTO` 恢复之后，本会话
+/// 「插件写过什么」的 `auto_fade_intent` 缓存必须失效；否则下一次回读仍用最后
+/// 写下的 0 当模型值 ⇒ 有效淡入退回手动值（用户看到「回退到第 1 步的淡入长度」）。
+#[test]
+fn host_undo_forgets_auto_fade_intent_and_reseeds_from_the_host() {
+    let f = Fixture::new();
+    f.enable_media();
+    let host = std::sync::Arc::new(f.client());
+
+    // 冷加载：宿主值（0.4 / 0.5）播种进模型。
+    let cold = f.geometry(&host).unwrap();
+    assert_eq!(cold.auto_fade_in_sec, 0.4);
+    assert_eq!(cold.auto_fade_out_sec, 0.5);
+
+    // 插件写下 auto = 0：缓存记 0，宿主值也被写到 0。
+    host.remember_auto_fades(&cold.item_id, 0., 0.);
+    f.set_value("D_FADEINLEN_AUTO", 0.0);
+    f.set_value("D_FADEOUTLEN_AUTO", 0.0);
+    let written = f.geometry(&host).unwrap();
+    assert_eq!(written.auto_fade_in_sec, 0.);
+    assert_eq!(written.auto_fade_out_sec, 0.);
+
+    // 一个可撤销的宿主操作 → 宿主 undo 会把 auto 恢复成原值。
+    let block = host.begin_project_undo(&|| true, None, false).unwrap();
+    drop(block);
+    f.set_value("D_FADEINLEN_AUTO", 0.4);
+    f.set_value("D_FADEOUTLEN_AUTO", 0.5);
+    assert!(host.history_jump(false, &|| true).unwrap());
+
+    // 缓存已失效 ⇒ model_auto_fades 走冷加载，用宿主恢复值播种。
+    let after_undo = f.geometry(&host).unwrap();
+    assert_eq!(
+        after_undo.auto_fade_in_sec, 0.4,
+        "宿主 undo 后模型必须用宿主恢复值播种"
+    );
+    assert_eq!(after_undo.auto_fade_out_sec, 0.5);
+    assert_eq!(after_undo.auto_fade_in_sec_host, 0.4);
+    assert_eq!(after_undo.auto_fade_out_sec_host, 0.5);
+}
 unsafe extern "C" fn update_item(item: *mut c_void) {
     let f = fixture();
     assert!(item == f.item() || item == f.right_item());
@@ -2583,7 +2660,9 @@ fn a_take_fx_inventory_lists_only_the_bound_take() {
     f.parent_take.set(f.take_at(2) as usize);
     let host = std::sync::Arc::new(f.client());
     assert!(host.resolve_placement(&[], &|| true).is_take_fx());
-    let tracks = host.ui_scope(&|| true, &[]).unwrap();
+    let scope = host.ui_scope(&|| true, &[]).unwrap();
+    assert!(scope.complete, "单条 take 的作用域必须完整枚举");
+    let tracks = scope.tracks;
     assert_eq!(tracks.len(), 1, "take FX 只属于一条轨道");
     assert_eq!(tracks[0].items.len(), 1, "take FX 只列自己那个 item");
     let item = &tracks[0].items[0];

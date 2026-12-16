@@ -396,7 +396,7 @@ export function AppDialogs({
                  * flex 列，好让列表用 `flex-1 min-h-0` 吃掉剩余高度。
                  */}
                 <div className="flex h-full min-h-0 flex-col">
-                    <Flex justify="between" align="center" gap="2" mt="2">
+                    <Flex justify="between" align="center" gap="2" mt="2" wrap="wrap">
                         <Flex gap="1" align="center" className="shrink-0">
                             <span className="shrink-0 text-qt-micro text-qt-text-muted">
                                 {t("recapture_missing_media_search_mode_label")}
@@ -495,6 +495,7 @@ export function AppDialogs({
                             gap="2"
                             mt="1"
                             className="rounded border border-qt-border bg-qt-base px-2 py-1.5"
+                            wrap="wrap"
                         >
                             <span className="hs-type-label min-w-0 truncate">
                                 {t("recapture_missing_media_search_result_summary")
@@ -731,7 +732,7 @@ export function AppDialogs({
                             );
                         })}
                     </div>
-                    <Flex justify="between" align="center" gap="2" mt="3">
+                    <Flex justify="between" align="center" gap="2" mt="3" wrap="wrap">
                         <span className="hs-type-label">
                             {t("recapture_missing_media_summary")
                                 .replace(

@@ -20,7 +20,11 @@
  */
 import { formatGainDbLabel, gainKnobAngleDeg } from "../../../../utils/gainDb";
 import { canEditItemGain } from "../../../../services/hostCapabilities";
-import { resolveTimelineClipHeaderVisibility } from "./timelineClipHeaderVisibility.js";
+import {
+    resolveTimelineClipHeaderVisibility,
+    type TimelineClipHeaderContentKind,
+    type TimelineClipIdentityKind,
+} from "./timelineClipHeaderVisibility.js";
 
 // ── Font helpers ─────────────────────────────────────────────────────────
 //
@@ -179,7 +183,15 @@ export function resolveThemeColor(name: string, fallback: string): string {
 }
 
 const NAME_FONT_STYLE = "12px";
-const LABEL_FONT_STYLE = "10px";
+/**
+ * 头部尾部标签（倍率 / 增益 / MIDI 事实读数）的字体。
+ *
+ * 【为什么导出】绘制端要用**同一个**字号画，而宽度是用它量出来的。两处各写一个
+ * 字面量时，改字号会让"量出来的宽度"与"画出来的宽度"分叉 —— 表现为文字压到
+ * 名字上，或者明明放得下却提前隐藏。
+ */
+export const CLIP_HEADER_LABEL_FONT_STYLE = "10px";
+const LABEL_FONT_STYLE = CLIP_HEADER_LABEL_FONT_STYLE;
 
 /** A representative character set for estimating average char width. */
 const CHAR_SAMPLE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -522,6 +534,19 @@ export function buildTimelineClipVisualStyle(args: {
     playbackRate: number;
     name: string;
     fontFamily?: string;
+    /**
+     * 片段内容类型。缺省 audio；isPitchAdjustment 仅保留给旧调用点。
+     */
+    contentKind?: TimelineClipHeaderContentKind;
+    /**
+     * 预览身份（与 contentKind 正交）：决定是否挂 `SRC` / `MIDI` 徽标。
+     *
+     * 缺省 `null` = 不挂徽标（旧调用点 / 基准脚本不需要它）。
+     */
+    identityKind?: TimelineClipIdentityKind | null;
+    /** 监听开（preview.enabled）：MIDI chip 右上角的小圆点。 */
+    midiPreviewEnabled?: boolean;
+    /** @deprecated 使用 contentKind。true 等价于 pitch_reference。 */
     isPitchAdjustment?: boolean;
     groupId?: string;
     isGroupActive?: boolean;
@@ -587,6 +612,25 @@ export function buildTimelineClipVisualStyle(args: {
     showMuteBadge: boolean;
     showChainBadge: boolean;
     showFormantBadge: boolean;
+    /**
+     * MIDI 身份 chip：**控件**（左键打开编辑器、右键出菜单），不是状态文字。
+     *
+     * 【为什么不再是 MIDI / SRC 文字】它们是同一条信息的两种取值，而文字既不可点、
+     * 又占掉 26–30px 的头部空间。一个 16×14 的图标 chip 同时解决了「太长」与
+     * 「不像按钮」两件事。
+     */
+    showIdentityBadge: boolean;
+    identityBadgeKind: "audio" | "midiNotes" | "midiPitchSource" | "midiPitchReference" | "";
+    /** 监听开（preview.enabled）—— chip 右上角的小圆点。 */
+    identityBadgeMonitor: boolean;
+    identityBadgeFill: string;
+    identityBadgeStroke: string;
+    identityBadgeGlyph: string;
+    identityBadgeWidth: number;
+    identityBadgeHeight: number;
+    identityBadgeRadius: number;
+    identityBadgeOffsetX: number;
+    identityBadgeOffsetY: number;
     showGainKnob: boolean;
     showGainLabel: boolean;
     showName: boolean;
@@ -623,7 +667,8 @@ export function buildTimelineClipVisualStyle(args: {
         darkMode ? -HEADER_LUMINANCE_STEP : HEADER_LUMINANCE_STEP,
     );
 
-    const isPitchAdj = args.isPitchAdjustment === true;
+    const contentKind: TimelineClipHeaderContentKind =
+        args.contentKind ?? (args.isPitchAdjustment === true ? "pitch_reference" : "audio");
     const {
         showChain,
         showMute,
@@ -632,7 +677,10 @@ export function buildTimelineClipVisualStyle(args: {
         showPlaybackRate,
         showGainLabel,
         showName,
-    } = resolveTimelineClipHeaderVisibility(args.widthPx, isPitchAdj);
+        showSourceBadge,
+        showMidiBadge,
+    } = resolveTimelineClipHeaderVisibility(args.widthPx, contentKind, args.identityKind ?? null);
+    // ARA-only 宿主读不到 item D_VOL：旋钮不显示（读数由 gainEditable 兜底）。
     const gainEditable = canEditItemGain();
     const showGainKnob = gainKnobAllowed && gainEditable;
     const showChainBadge = showChain && args.groupId != null;
@@ -692,7 +740,32 @@ export function buildTimelineClipVisualStyle(args: {
             : showGainKnob
               ? gainKnobCenterOffsetX + gainKnobRadius + 2
               : 8;
-    const leadingControlsWidth = controlsRightEdge + 10;
+    /*
+     * 身份徽标：`SRC`（音高来源）/ `MIDI`（普通 MIDI 内容）。两者互斥 ——
+     * 一条片段在预览上只有一种身份 —— 因此**一个槽位**就够了，不需要两套
+     * 偏移量。它排在控件条的最右端：控件是"能点的"，身份是"读的"。
+     */
+    /*
+     * chip 的可见性沿用绘制端原有的三档宽度阈值（它们保证"放得下"），
+     * 但宽度从 26/30 收到 16 —— 省下的 10–14px 直接还给名称区。
+     */
+    const identityBadgeKind = (args.identityKind ?? "") as
+        "audio" | "midiNotes" | "midiPitchSource" | "midiPitchReference" | "";
+    const showIdentityBadge =
+        identityBadgeKind === "midiPitchSource"
+            ? showSourceBadge
+            : identityBadgeKind === "midiNotes"
+              ? showMidiBadge
+              : identityBadgeKind === "midiPitchReference";
+    const identityBadgeWidth = showIdentityBadge ? 16 : 0;
+    const identityBadgeHeight = 14;
+    const identityBadgeRadius = 4;
+    const identityBadgeOffsetX = controlsRightEdge + 2;
+    const identityBadgeOffsetY = 3;
+    const controlsRightEdgeWithBadge = showIdentityBadge
+        ? identityBadgeOffsetX + identityBadgeWidth
+        : controlsRightEdge;
+    const leadingControlsWidth = controlsRightEdgeWithBadge + 10;
 
     // Chain badge：禁用=红（白字）、激活=金（深字）、中性=随主题的半透明底。
     const chainBadgeFill = args.isGroupDisabled
@@ -717,7 +790,7 @@ export function buildTimelineClipVisualStyle(args: {
             ? "rgba(235, 240, 248, 0.95)"
             : "rgba(28, 32, 40, 0.92)";
 
-    const textStartPx = controlsRightEdge + 6;
+    const textStartPx = controlsRightEdgeWithBadge + 6;
 
     // Font-aware average char width for name truncation.
     // 平均字宽只依赖 (fontStyle, fontFamily) 这一个组合，而它此前**每个 clip
@@ -801,6 +874,54 @@ export function buildTimelineClipVisualStyle(args: {
         formantBadgeRadius,
         formantBadgeOffsetX,
         formantBadgeOffsetY,
+        /*
+         * 来源徽标用**固定的青**，不是片段颜色：音高来源是一个身份，不是一种
+         * 素材色。同一条来源放在任何轨道色上都该长得一样，而且要与卷帘里的
+         * 派生线同色 —— 否则"这两个东西是一回事"只能靠记忆。
+         */
+        showIdentityBadge,
+        identityBadgeKind,
+        identityBadgeMonitor: args.midiPreviewEnabled === true,
+        /*
+         * 徽标颜色一律走主题 token（N-06）。
+         *
+         * 【为什么不能再写死 rgba】这三笔是时间轴上**唯一**还硬编码颜色的控件：
+         * 换主题、换强调色之后，其它所有控件都跟着变，只有 MIDI chip 还是那抹青 ——
+         * 而它恰好是"这条片段是什么"的第一眼信息。token 的兜底值保留旧观感，
+         * 只用于没有 CSS 变量的环境（单测、离屏渲染）。
+         */
+        identityBadgeFill: showSourceBadge
+            ? resolveThemeColor(
+                  "--qt-accent-subtle",
+                  darkMode ? "rgba(34, 211, 238, 0.20)" : "rgba(8, 145, 178, 0.18)",
+              )
+            : resolveThemeColor(
+                  "--qt-subtle-3",
+                  darkMode ? "rgba(255, 255, 255, 0.14)" : "rgba(0, 0, 0, 0.16)",
+              ),
+        identityBadgeStroke: showSourceBadge
+            ? resolveThemeColor(
+                  "--qt-accent",
+                  darkMode ? "rgba(34, 211, 238, 0.55)" : "rgba(8, 145, 178, 0.50)",
+              )
+            : resolveThemeColor(
+                  "--qt-border",
+                  darkMode ? "rgba(255, 255, 255, 0.25)" : "rgba(0, 0, 0, 0.28)",
+              ),
+        identityBadgeGlyph: showSourceBadge
+            ? resolveThemeColor(
+                  "--qt-accent-text",
+                  darkMode ? "rgba(34, 211, 238, 0.95)" : "rgba(8, 145, 178, 0.95)",
+              )
+            : resolveThemeColor(
+                  "--qt-text",
+                  darkMode ? "rgba(235, 240, 248, 0.95)" : "rgba(28, 32, 40, 0.92)",
+              ),
+        identityBadgeWidth,
+        identityBadgeHeight,
+        identityBadgeRadius,
+        identityBadgeOffsetX,
+        identityBadgeOffsetY,
         gainKnobFill: darkMode ? "rgba(255, 255, 255, 0.16)" : "rgba(0, 0, 0, 0.2)",
         gainKnobStroke: darkMode ? "rgba(255, 255, 255, 0.32)" : "rgba(0, 0, 0, 0.38)",
         gainKnobIndicator: darkMode ? "rgba(235, 240, 248, 0.95)" : "rgba(28, 32, 40, 0.95)",

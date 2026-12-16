@@ -15,18 +15,21 @@
  *   细节字段（`silenceSpansPx` / `takeLaneSeparatorOffsetsPx` /
  *   `midiPitchCurvePx` / `midiLoopMarkerOffsetsPx`）。
  * - 横向：样式一律走 `timelineCanvasStyle`；音高折线的数学走
- *   `midiPitchCurve`；回绕标记的绘制走 `utils/loopRender.drawLoopMarkers`。
+ *   `features/midiEditor/pitchCurve`；回绕标记的绘制走 `utils/loopRender.drawLoopMarkers`。
  * - 本文件**不得**自行做时间↔像素换算（模型侧已投影；拿到的是 CSS 像素）。
  */
 
 import {
     buildTimelineClipVisualStyle,
     CLIP_CORNER_RADIUS_PX,
+    CLIP_HEADER_LABEL_FONT_STYLE,
     ellipsizeClipNameToWidth,
+    measureTextWidth,
     resolveFontFamily,
     resolveThemeColor,
     timelineLaneBackgroundCss,
 } from "./timelineCanvasStyle.js";
+import { midiChipBars, midiChipGeometry } from "../kernel/interaction/clipMidiChip.js";
 import {
     fadeCornerHandleBoxPx,
     isFadeCornerBandReachable,
@@ -44,6 +47,12 @@ import {
     isClipHeaderControlVisible,
     resolveClipHeaderLayout,
 } from "../kernel/interaction/clipHeaderLayout.js";
+import {
+    midiChannelMutedFill,
+    midiChannelPaint,
+} from "../../../../features/midiEditor/channelIdentity.js";
+import { MIDI_PREVIEW_ALPHA } from "../../../../features/midiEditor/midiPreviewAlpha.js";
+import { deviceSpan } from "../../../../utils/devicePixelRect.js";
 
 /**
  * GL 实例数据的模块级复用缓冲。
@@ -294,14 +303,15 @@ export function drawTimelineCanvas(
             groupId?: string;
             name: string;
             isMidiClip?: boolean;
+            contentKind?: import("../../../../utils/clipContentKind").ClipContentKind;
             /**
-             * 该 clip 是**无源占位**：宿主尚未把音频交给插件（未分配 ARA region）。
+             * 该 clip 是**无源占位**：没有可画的音频源。
              *
-             * 模型侧由 `isAwaitingHostAudio` 判定（`source_path` 缺失且没有 MIDI
-             * 音符）。绘制端只画语言无关的斜纹底 —— 本地化文案在 DOM 侧（提示条与
-             * 悬停浮标），与 `muteBadgeLabel: "M"` 同一约定。
+             * 模型侧由 `needsAudioPlaceholder` 判定（`source_path` 缺失且没有 MIDI
+             * 音符）。插件里是"等宿主音频"，独立 App 里是"媒体源缺失"；绘制端只画
+             * 语言无关的斜纹底，本地化文案在 DOM 侧，与 `muteBadgeLabel: "M"` 同一约定。
              */
-            awaitingHostAudio?: boolean;
+            audioPlaceholder?: boolean;
             trackColor?: string;
             isRenaming?: boolean;
             /** 吸附偏移（像素，相对 Clip 左缘）—— 左下角 ◣ 标记。 */
@@ -324,6 +334,32 @@ export function drawTimelineCanvas(
              * 路径，否则音符间的静音会被连成一条不存在的斜线。
              */
             midiPitchCurvePx?: Array<{ x: number; y: number }>;
+            /** 预览身份（I28）：决定 header 是否挂 MIDI 身份 chip。 */
+            previewIdentityKind?: import("../../../../features/midiEditor/previewIdentity").MidiPreviewIdentityKind;
+            /** 监听开（preview.enabled）：chip 右上角的小圆点。 */
+            midiPreviewEnabled?: boolean;
+            /** 音符预览（块或密度带）；与参数编辑器同一份几何。 */
+            midiNotePreviewPx?: import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview;
+            /** 展开全部 Take 时，每条 MIDI Take 在 lane 内的预览。 */
+            midiTakePreviewLanes?: Array<{
+                /** 这条 lane 属于哪条 Take。 */
+                takeId: string;
+                topPx: number;
+                heightPx: number;
+                inactive: boolean;
+                notePreview?: import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview;
+                pitchCurvePx?: Array<{ x: number; y: number }>;
+                pitchStroke?: string;
+                /** 这条 lane 自己的回绕 / 媒体边界标记（相对 clip 左缘）。 */
+                loopMarkersPx?: number[];
+            }>;
+            /**
+             * 头部事实读数（音域 · 音符数，F-5）。
+             *
+             * 模型侧按**当前宽度**决定好字符串（§8.3 的 120 / 200 两档），绘制端
+             * 只负责量宽度、排版、落笔 —— 它不该再判断一次「这个宽度显示什么」。
+             */
+            midiFactsLabel?: string;
             /** 音高折线的描边色（缺省走 clip 调色板回退色）。 */
             midiPitchStroke?: string;
             /**
@@ -580,7 +616,9 @@ export function drawTimelineCanvas(
             playbackRate: clip.playbackRate,
             name: clip.name,
             fontFamily,
-            isPitchAdjustment: clip.isMidiClip,
+            contentKind: clip.contentKind,
+            identityKind: clip.previewIdentityKind ?? null,
+            midiPreviewEnabled: clip.midiPreviewEnabled === true,
             groupId: clip.groupId,
             isGroupActive,
             isGroupDisabled,
@@ -788,6 +826,16 @@ export function drawTimelineCanvas(
     function drawClipHeader(item: PreparedClip): void {
         const { clip, style } = item;
         const { left: clipLeft, top: clipTop, width: clipWidth } = item;
+        /*
+         * 事实读数（F-5）的宽度**在这里量**：字符串由模型侧按宽度决定好（§8.3 的
+         * 120 / 200 两档），绘制端只负责量它、排版、落笔。把它放进样式解析器意味着
+         * 样式层要知道「片段里有哪些音符」，那是另一件事的输入。
+         */
+        const factsLabel = clip.midiFactsLabel ?? null;
+        const factsWidth =
+            factsLabel === null
+                ? 0
+                : measureTextWidth(factsLabel, CLIP_HEADER_LABEL_FONT_STYLE, fontFamily);
         const headerLayout = resolveClipHeaderLayout({
             clipWidthPx: clipWidth,
             trailingOverlapPx: item.trailingHeaderOverlapPx,
@@ -796,6 +844,8 @@ export function drawTimelineCanvas(
             showPlaybackRate: style.showPlaybackRate,
             gainLabelWidth: style.gainLabelWidth,
             rateLabelWidth: style.rateLabelWidth,
+            showMidiFacts: factsLabel !== null,
+            midiFactsWidth: factsWidth,
         });
         ctx.globalAlpha = style.mutedAlpha;
 
@@ -883,54 +933,106 @@ export function drawTimelineCanvas(
             }
         }
 
-        for (const [visible, leftPx, widthPx, yPx, label, fillStyle, strokeStyle, textFill] of [
-            [
-                style.showMuteBadge,
-                style.muteBadgeOffsetX,
-                style.muteBadgeWidth,
-                style.muteBadgeOffsetY,
-                style.muteBadgeLabel,
-                style.muteBadgeFill,
-                style.muteBadgeStroke,
-                style.muteBadgeTextFill,
-            ],
-            [
-                style.showFormantBadge,
-                style.formantBadgeOffsetX,
-                style.formantBadgeWidth,
-                style.formantBadgeOffsetY,
-                style.formantBadgeLabel,
-                style.formantBadgeFill,
-                style.formantBadgeStroke,
-                style.formantBadgeTextFill,
-            ],
-        ] as const) {
-            if (!visible || !isClipHeaderControlVisible({ leftPx, widthPx }, headerLayout)) {
+        /*
+         * 三类徽标走同一个循环：静音 / 共振峰 / **身份**（`SRC` 或 `MIDI`）。
+         *
+         * 【为什么身份也在这一行】徽标是**状态**，不是按钮：它们都不接指针事件，
+         * 只在 header 里回答"这条片段现在是什么"。把身份塞进控件条会让它看起来
+         * 可点，塞进名字里会被截断。
+         */
+        for (const badge of [
+            {
+                visible: style.showMuteBadge,
+                leftPx: style.muteBadgeOffsetX,
+                widthPx: style.muteBadgeWidth,
+                yPx: style.muteBadgeOffsetY,
+                heightPx: style.muteBadgeHeight,
+                radius: style.muteBadgeRadius,
+                label: style.muteBadgeLabel,
+                fillStyle: style.muteBadgeFill,
+                strokeStyle: style.muteBadgeStroke,
+                textFill: style.muteBadgeTextFill,
+            },
+            {
+                visible: style.showFormantBadge,
+                leftPx: style.formantBadgeOffsetX,
+                widthPx: style.formantBadgeWidth,
+                yPx: style.formantBadgeOffsetY,
+                heightPx: style.formantBadgeHeight,
+                radius: style.formantBadgeRadius,
+                label: style.formantBadgeLabel,
+                fillStyle: style.formantBadgeFill,
+                strokeStyle: style.formantBadgeStroke,
+                textFill: style.formantBadgeTextFill,
+            },
+        ]) {
+            if (
+                !badge.visible ||
+                !isClipHeaderControlVisible(
+                    { leftPx: badge.leftPx, widthPx: badge.widthPx },
+                    headerLayout,
+                )
+            ) {
                 continue;
             }
-            const heightPx =
-                leftPx === style.muteBadgeOffsetX
-                    ? style.muteBadgeHeight
-                    : style.formantBadgeHeight;
-            const radius =
-                leftPx === style.muteBadgeOffsetX
-                    ? style.muteBadgeRadius
-                    : style.formantBadgeRadius;
-            const badgeX = clipLeft + leftPx;
-            const badgeY = clipTop + yPx;
+            const badgeX = clipLeft + badge.leftPx;
+            const badgeY = clipTop + badge.yPx;
             ctx.beginPath();
-            ctx.roundRect(badgeX, badgeY, widthPx, heightPx, radius);
-            ctx.fillStyle = fillStyle;
+            ctx.roundRect(badgeX, badgeY, badge.widthPx, badge.heightPx, badge.radius);
+            ctx.fillStyle = badge.fillStyle;
             ctx.fill();
-            ctx.strokeStyle = strokeStyle;
+            ctx.strokeStyle = badge.strokeStyle;
             ctx.lineWidth = 1;
             ctx.stroke();
-            ctx.fillStyle = textFill;
+            ctx.fillStyle = badge.textFill;
             ctx.font = `bold 9px ${fontFamily}`;
             ctx.textBaseline = "middle";
             ctx.textAlign = "center";
-            ctx.fillText(label, badgeX + widthPx / 2, badgeY + heightPx / 2 + 0.5);
+            ctx.fillText(
+                badge.label,
+                badgeX + badge.widthPx / 2,
+                badgeY + badge.heightPx / 2 + 0.5,
+            );
             ctx.textAlign = "start";
+        }
+
+        /*
+         * MIDI 身份 chip（报告 4）：三段琴键 + 来源下划线 + 监听圆点。
+         *
+         * 【为什么不再是文字】它现在是**控件**：左键打开 MIDI 编辑器、右键出片段
+         * 菜单。绘制与命中读同一份矩形（midiChipGeometry），因此「看到的」与
+         * 「可点的」不会分叉。
+         */
+        if (style.showIdentityBadge) {
+            const chip = midiChipGeometry(style);
+            if (
+                chip.visible &&
+                isClipHeaderControlVisible({ leftPx: chip.x, widthPx: chip.width }, headerLayout)
+            ) {
+                const chipX = clipLeft + chip.x;
+                const chipY = clipTop + chip.y;
+                ctx.beginPath();
+                ctx.roundRect(chipX, chipY, chip.width, chip.height, style.identityBadgeRadius);
+                ctx.fillStyle = style.identityBadgeFill;
+                ctx.fill();
+                ctx.strokeStyle = style.identityBadgeStroke;
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.fillStyle = style.identityBadgeGlyph;
+                for (const bar of midiChipBars(chip, style.identityBadgeKind)) {
+                    ctx.fillRect(clipLeft + bar.x, clipTop + bar.y, bar.width, bar.height);
+                }
+                // 来源：底部 2px 的 accent 下划线（与「普通 MIDI」在不看颜色时也能分开）。
+                if (style.identityBadgeKind === "midiPitchSource") {
+                    ctx.fillRect(chipX + 2, chipY + chip.height - 3, chip.width - 4, 2);
+                }
+                // 监听开：右上角 3px 圆点。
+                if (style.identityBadgeMonitor) {
+                    ctx.beginPath();
+                    ctx.arc(chipX + chip.width - 3.5, chipY + 3.5, 1.5, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
         }
 
         if (style.showGainLabel && headerLayout.gainLabelVisible) {
@@ -945,6 +1047,27 @@ export function drawTimelineCanvas(
                 );
             }
             ctx.fillText(style.gainLabel, clipLeft + headerLayout.gainLabelLeftPx, clipTop + 9);
+        }
+
+        /*
+         * MIDI 事实读数：`C3–C5 · 128`。
+         *
+         * 【为什么用 0.75 的透明度而不是另取一个颜色】Canvas2D 读不到 `--qt-text-muted`
+         * （那是一个 CSS 变量），而头部文字色已经是按主题算好的对比色；压到 75% 就是
+         * 「同一行里更次要的那一段」，与 `x1 0 dB` 并排但不同档 —— 不需要第二份色值。
+         */
+        if (factsLabel !== null && headerLayout.midiFactsVisible) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(clipLeft, clipTop, clipWidth, item.headerHeight);
+            ctx.clip();
+            ctx.fillStyle = style.textFill;
+            ctx.globalAlpha = style.mutedAlpha * 0.75;
+            ctx.font = CLIP_HEADER_LABEL_FONT_STYLE + " " + fontFamily;
+            ctx.textBaseline = "middle";
+            ctx.fillText(factsLabel, clipLeft + headerLayout.midiFactsLeftPx, clipTop + 9);
+            ctx.restore();
+            ctx.globalAlpha = style.mutedAlpha;
         }
 
         if (!clip.isRenaming && style.showName && headerLayout.nameVisible) {
@@ -966,13 +1089,49 @@ export function drawTimelineCanvas(
         ctx.globalAlpha = 1;
     }
 
-    /** 绘制 body 级细节（淡变、渐变角、吸附三角）。 */
+    /**
+     * 「等待宿主音频」占位：body 画 8px 斜纹底。
+     *
+     * 【为什么必须有】注释在这里声称了它很多轮，实现却一直没画 —— 于是
+     * "宿主还没把音频给我"与"这条片段本来就是空的"在画面上**完全一样**。
+     * 斜纹是 DAW 里"这里应该有东西但没有"的通用符号，而且语言无关（时间轴上的
+     * 标记一律如此，见 `muteBadgeLabel: "M" `）。
+     *
+     * 裁剪到 body 的圆角矩形：斜线不能溢到 header 或相邻 clip 上。
+     */
+    function drawAudioPlaceholderHatch(item: PreparedClip): void {
+        const { clip, style } = item;
+        if (clip.audioPlaceholder !== true) return;
+        const { left: clipLeft, width: clipWidth } = item;
+        const bodyTop = item.bodyTop;
+        const bodyHeight = item.bodyHeight;
+        const radius = item.radius;
+        if (!(bodyHeight > 0) || !(clipWidth > 0)) return;
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(clipLeft, bodyTop, clipWidth, bodyHeight, [0, 0, 0, radius]);
+        ctx.clip();
+        ctx.globalAlpha = style.mutedAlpha;
+        ctx.strokeStyle = darkMode ? "rgba(255, 255, 255, 0.10)" : "rgba(0, 0, 0, 0.08)";
+        ctx.lineWidth = 1;
+        const step = 8;
+        for (let offset = -bodyHeight; offset < clipWidth; offset += step) {
+            ctx.beginPath();
+            ctx.moveTo(clipLeft + offset, bodyTop + bodyHeight);
+            ctx.lineTo(clipLeft + offset + bodyHeight, bodyTop);
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+
+    /** 绘制 body 级细节（斜纹占位、淡变、渐变角、吸附三角）。 */
     function drawClipBodyDetails(item: PreparedClip): void {
         const { clip, style } = item;
         const { left: clipLeft, top: clipTop, width: clipWidth, height: clipHeight } = item;
         const bodyTop = item.bodyTop;
         const bodyHeight = item.bodyHeight;
         const radius = item.radius;
+        drawAudioPlaceholderHatch(item);
         ctx.globalAlpha = style.mutedAlpha;
 
         // ── 淡入淡出 ────────────────────────────────────────────
@@ -1254,7 +1413,7 @@ export function drawTimelineCanvas(
      * 的 body 色块之上**，因此只能等全部块面提交后统一画。
      *
      * 【数据来源】模型侧 `midiPitchCurvePx`（数学来自随内核改造成为孤儿的
-     * `components/waveform/MidiPitchTrackCanvas.tsx`，已搬进 `midiPitchCurve.ts`）。
+     * `components/waveform/MidiPitchTrackCanvas.tsx`，已搬进 `features/midiEditor/pitchCurve.ts`）。
      * 该组件唯一的挂载点 `TrackLane` 被删除后，MIDI clip 的 body 因此变成空白
      * ——这是本次修复的功能回归点。
      */
@@ -1265,16 +1424,26 @@ export function drawTimelineCanvas(
         /** 该 clip 的 body 矩形（内容坐标），用于**逐条**裁剪。 */
         clip: { left: number; top: number; width: number; height: number };
     }> = [];
-    /** 回绕标记：颜色 + 位置（相对 clip 左缘）+ 所属 clip 的 body 矩形。 */
+    /** MIDI Take 的音符预览（块或密度带；最后一遍画，避免被后续块面盖住）。 */
+    const midiNotePreviews: Array<{
+        preview: import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview;
+        muted: boolean;
+        /** 多 Take lane 的非活跃档（整块 body 预览恒为 false）。 */
+        inactive: boolean;
+        clip: { left: number; top: number; width: number; height: number };
+    }> = [];
+    /** 回绕标记：颜色 + 位置（相对 clip 左缘）+ 所属区域（body 或某条 lane）。 */
     const midiLoopMarkers: Array<{
         xs: number[];
         color: string;
-        /** body 顶部（内容坐标 y）：标记贴在该 clip 的 body 上缘。 */
+        /** 标记贴附区域的上缘（内容坐标 y）：body 顶或某条 lane 的顶。 */
         top: number;
         height: number;
         /** 所属 clip 的左右缘（内容坐标）：标记水平方向按 clip 裁剪。 */
         left: number;
         right: number;
+        /** 非活跃 lane：与音符预览同一档压暗。 */
+        alpha: number;
     }> = [];
 
     /**
@@ -1321,19 +1490,80 @@ export function drawTimelineCanvas(
         }
         // MIDI 音高折线：点坐标相对 clip 左缘 / body 顶部，绘制时加回原点。
         // 与静音覆盖一样，**逐条**记录裁剪矩形（一次全局裁剪只能覆盖一个 clip）。
-        if (clip.midiPitchCurvePx !== undefined && clip.midiPitchCurvePx.length >= 2) {
+        const pushPitchCurve = (
+            points: Array<{ x: number; y: number }> | undefined,
+            color: string | undefined,
+            top: number,
+            height: number,
+            inactive: boolean,
+        ): void => {
+            if (points === undefined || points.length < 2) return;
+            const baseAlpha = clip.muted ? 0.4 : 0.85;
             midiPitchCurves.push({
-                points: clip.midiPitchCurvePx,
-                color: clip.midiPitchStroke ?? "rgba(34, 211, 238, 0.78)",
+                points,
+                color: color ?? "rgba(34, 211, 238, 0.78)",
                 // 与搬迁前 MidiPitchTrackCanvas 同一透明度语义：静音整体压暗。
-                alpha: clip.muted ? 0.4 : 0.85,
+                alpha: inactive ? baseAlpha * MIDI_PREVIEW_ALPHA.takeLaneInactive : baseAlpha,
                 clip: {
                     left: item.left,
-                    top: item.bodyTop,
+                    top,
                     width: item.width,
-                    height: item.bodyHeight,
+                    height,
                 },
             });
+        };
+        pushPitchCurve(
+            clip.midiPitchCurvePx,
+            clip.midiPitchStroke,
+            item.bodyTop,
+            item.bodyHeight,
+            false,
+        );
+        for (const lane of clip.midiTakePreviewLanes ?? []) {
+            pushPitchCurve(
+                lane.pitchCurvePx,
+                lane.pitchStroke,
+                item.bodyTop + lane.topPx,
+                lane.heightPx,
+                lane.inactive,
+            );
+        }
+        const pushNotePreview = (
+            preview:
+                | import("../../../../features/midiEditor/midiNotePreview").MidiNotePreview
+                | undefined,
+            top: number,
+            height: number,
+            inactive: boolean,
+        ): void => {
+            if (preview === undefined) return;
+            const empty =
+                preview.mode === "blocks"
+                    ? preview.blocks.length === 0
+                    : preview.mode === "grid"
+                      ? preview.runs.length === 0
+                      : preview.columns.length === 0;
+            if (empty) return;
+            midiNotePreviews.push({
+                preview,
+                muted: clip.muted,
+                inactive,
+                clip: {
+                    left: item.left,
+                    top,
+                    width: item.width,
+                    height,
+                },
+            });
+        };
+        pushNotePreview(clip.midiNotePreviewPx, item.bodyTop, item.bodyHeight, false);
+        for (const lane of clip.midiTakePreviewLanes ?? []) {
+            pushNotePreview(
+                lane.notePreview,
+                item.bodyTop + lane.topPx,
+                lane.heightPx,
+                lane.inactive,
+            );
         }
         if (clip.midiLoopMarkerOffsetsPx !== undefined) {
             midiLoopMarkers.push({
@@ -1343,6 +1573,26 @@ export function drawTimelineCanvas(
                 height: item.bodyHeight,
                 left: item.left,
                 right: item.left + item.width,
+                alpha: 1,
+            });
+        }
+        /*
+         * **逐 lane 的循环节标记**。
+         *
+         * 展开全部 Take 时 body 级标记被模型层抑制（否则三角横跨所有 lane），
+         * 每条 lane 自己带一份 `loopMarkersPx`：它按**这条 Take** 的窗口 / 速率 /
+         * Loop 算出来，因此"MIDI A 循环 1 秒、MIDI B 不循环"能同时正确显示。
+         */
+        for (const lane of clip.midiTakePreviewLanes ?? []) {
+            if (lane.loopMarkersPx === undefined || lane.loopMarkersPx.length === 0) continue;
+            midiLoopMarkers.push({
+                xs: lane.loopMarkersPx,
+                color: lane.pitchStroke ?? "rgba(34, 211, 238, 0.78)",
+                top: item.bodyTop + lane.topPx,
+                height: lane.heightPx,
+                left: item.left,
+                right: item.left + item.width,
+                alpha: lane.inactive ? MIDI_PREVIEW_ALPHA.takeLaneInactive : 1,
             });
         }
     }
@@ -1405,6 +1655,119 @@ export function drawTimelineCanvas(
         ctx.restore();
     }
 
+    // ── MIDI Take 的音符预览（块 / 密度带）────────────────────────────
+    if (midiNotePreviews.length > 0) {
+        /*
+         * 【颜色只表达身份，音高只由 y 表达】填充色来自**唯一**的通道身份板
+         * （features/midiEditor/channelIdentity），与卷帘、参数编辑器 overlay、
+         * 通道矩阵逐色相同。
+         *
+         * 【不再用力度改 alpha】力度已经在编辑器的力度行里表达；时间轴预览的
+         * 职责是"这里有哪些音符、分别是哪个通道"。
+         */
+        const midiDpr = window.devicePixelRatio || 1;
+        const theme = darkMode ? "dark" : "light";
+        const mutedFill = midiChannelMutedFill(theme);
+        // 不透明度只来自 `MIDI_PREVIEW_ALPHA`（D-19）：三个表面共用一套数字，
+        // 否则同一条片段在时间轴 / 参数编辑器 / 卷帘上浓淡不一致。
+        const alpha = MIDI_PREVIEW_ALPHA;
+        ctx.save();
+        for (const entry of midiNotePreviews) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(entry.clip.left, entry.clip.top, entry.clip.width, entry.clip.height);
+            ctx.clip();
+            // 非活跃 lane 与波形面的 inactive take 同一意图：退到背景里。
+            const laneDim = entry.inactive ? alpha.takeLaneInactive : 1;
+            ctx.globalAlpha = (entry.muted ? alpha.muted : alpha.timeline) * laneDim;
+            if (entry.preview.mode === "grid") {
+                /*
+                 * 占用栅格：每一行是音高，每一段 run 是该行连续被占用的列。
+                 * 颜色仍按 run 的主导通道；只有整段都静音时才用 muted 灰。
+                 */
+                for (const run of entry.preview.runs) {
+                    const paint = midiChannelPaint(run.channel, theme, "preview");
+                    const span = deviceSpan(entry.clip.left + run.leftPx, run.widthPx, midiDpr);
+                    const vertical = deviceSpan(entry.clip.top + run.topPx, run.heightPx, midiDpr);
+                    ctx.globalAlpha =
+                        (entry.muted
+                            ? alpha.muted
+                            : run.muted
+                              ? alpha.muted
+                              : alpha.timeline * alpha.run) * laneDim;
+                    ctx.fillStyle = run.muted ? mutedFill : paint.fill;
+                    ctx.fillRect(span.left, vertical.left, span.width, vertical.width);
+                }
+                ctx.restore();
+                continue;
+            }
+            if (entry.preview.mode === "profile") {
+                /*
+                 * 极窄片段：p10–p90 半透明带 + p50 实线。它们仍然回答"音符在
+                 * 哪些音高/什么时候出现"，而不是"这一段有多密"。
+                 */
+                for (const column of entry.preview.columns) {
+                    const paint = midiChannelPaint(column.channel, theme, "preview");
+                    const span = deviceSpan(
+                        entry.clip.left + column.leftPx,
+                        column.widthPx,
+                        midiDpr,
+                    );
+                    const band = deviceSpan(
+                        entry.clip.top + column.topPx,
+                        column.heightPx,
+                        midiDpr,
+                    );
+                    ctx.globalAlpha =
+                        (entry.muted
+                            ? alpha.muted
+                            : column.muted
+                              ? alpha.muted
+                              : alpha.timeline * alpha.profileBand) * laneDim;
+                    ctx.fillStyle = column.muted ? mutedFill : paint.fill;
+                    ctx.fillRect(span.left, band.left, span.width, band.width);
+                    const center = deviceSpan(entry.clip.top + column.centerPx, 1, midiDpr);
+                    ctx.globalAlpha =
+                        (entry.muted
+                            ? alpha.muted
+                            : column.muted
+                              ? alpha.muted
+                              : alpha.timeline * alpha.profileLine) * laneDim;
+                    ctx.fillStyle = column.muted ? mutedFill : paint.fill;
+                    ctx.fillRect(span.left, center.left, span.width, center.width);
+                }
+                ctx.restore();
+                continue;
+            }
+            /*
+             * 逐枚块：**只有填充，没有描边**。
+             *
+             * 【为什么删掉那条 1 物理像素的描边】它描的是块的边界，而 Canvas2D 的
+             * 描边以路径为**中心线** —— 于是块四周各被撑出半个物理像素，且它只在
+             * `取整后高度 >= 3` 时生效：同一条片段在 100% 与 150% 缩放下"有边"的行数
+             * 不同，屏幕上就是"有的块有边、有的没有"。这正是用户报告的
+             * "按住 Alt 拖动时一排粗细不均的线"里最后那半个像素。
+             *
+             * 【为什么也不用 roundRect】块高在低缩放下只有 1–2 物理像素，圆角半径
+             * `min(2, w/2, h/2)` 会在"有圆角"与"没有圆角"之间跳；而且每条块一次
+             * 路径分配，2048 枚就是 2048 次。行缝（`ROW_GAP_PHYSICAL_PX`）已经给出
+             * 了块之间的分界，不需要再画一圈边。
+             */
+            for (const note of entry.preview.blocks) {
+                const paint = midiChannelPaint(note.channel, theme, "preview");
+                ctx.globalAlpha =
+                    (entry.muted ? alpha.muted : note.muted ? alpha.muted : alpha.timeline) *
+                    laneDim;
+                ctx.fillStyle = note.muted ? mutedFill : paint.fill;
+                const span = deviceSpan(entry.clip.left + note.leftPx, note.widthPx, midiDpr);
+                const vertical = deviceSpan(entry.clip.top + note.topPx, note.heightPx, midiDpr);
+                ctx.fillRect(span.left, vertical.left, span.width, vertical.width);
+            }
+            ctx.restore();
+        }
+        ctx.restore();
+    }
+
     // ── MIDI / 音高参考块的音高折线 ──────────────────────────────────
     // 【为什么在最后一遍】折线要压在**本 clip 的 body 色块**之上，而重叠区里
     // 靠后的 clip 块面可能属于后续批次（见 `barrier`）；在细节阶段逐 clip 画
@@ -1451,7 +1814,7 @@ export function drawTimelineCanvas(
 
     // ── Loop 回绕 / 媒体边界 "▽" 标记 ────────────────────────────────
     // 复用 `loopRender.drawLoopMarkers`（与波形分段边界同一套锚点数学，
-    // 见 `midiPitchCurve.resolveClipLoopMarkerOffsetsSec`）。标记位置已由模型
+    // 见 `features/midiEditor/pitchCurve.resolveClipLoopMarkerOffsetsSec`）。标记位置已由模型
     // 侧投影为相对 clip 左缘的像素，这里把原点平移到 body 左上角后再调用——
     // 该函数以 (0,0) 为区域左上角、向下画三角。
     if (midiLoopMarkers.length > 0) {
@@ -1464,9 +1827,10 @@ export function drawTimelineCanvas(
             ctx.rect(marker.left, marker.top, marker.right - marker.left, marker.height);
             ctx.clip();
             ctx.translate(marker.left, marker.top);
-            // 标记恒为不透明（与搬迁前 `MidiPitchTrackCanvas` 一致：只有折线受
-            // `muted` 压暗，回绕标记不受影响）。显式赋值以免受上游环境 alpha 影响。
-            ctx.globalAlpha = 1;
+            // 标记本身不随 muted 压暗（与搬迁前 `MidiPitchTrackCanvas` 一致），
+            // 但**非活跃 lane** 的标记要跟着那条 lane 一起退后 —— 否则一排里只有
+            // 三角是满亮的，看起来像"这三条都在响"。
+            ctx.globalAlpha = marker.alpha;
             drawLoopMarkers(ctx, marker.xs, marker.height, marker.color);
             ctx.restore();
         }

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildClipPitchOverlays, resolveClipPitchOverlayVisual } from "./clipPitchOverlay";
+import {
+    buildClipPitchOverlayReport,
+    buildClipPitchOverlays,
+    clipConsumedSourceWindow,
+    resolveClipPitchOverlayVisual,
+} from "./clipPitchOverlay";
 
 const ROOT = new Set(["root"]);
 
@@ -185,7 +190,7 @@ describe("buildClipPitchOverlays · 切段只在静音处", () => {
     it("splits voiced runs at silent frames instead of connecting across them", () => {
         const overlays = buildClipPitchOverlays({
             clips: [clip({ id: "a", lengthSec: 0.5 })],
-            curves: { a: curve([60, 61, 0, 64, 65], 100) },
+            curves: { a: curve([60, 61, Number.NaN, 64, 65], 100) },
             groupTrackIds: ROOT,
             focusClipId: null,
         });
@@ -199,11 +204,27 @@ describe("buildClipPitchOverlays · 切段只在静音处", () => {
     it("首尾静音不会让 run 越过有声区间", () => {
         const overlays = buildClipPitchOverlays({
             clips: [clip({ id: "a", lengthSec: 0.8 })],
-            curves: { a: curve([0, 0, 62, 63, 64, 0, 0, 0], 100) },
+            curves: {
+                a: curve(
+                    [Number.NaN, Number.NaN, 62, 63, 64, Number.NaN, Number.NaN, Number.NaN],
+                    100,
+                ),
+            },
             groupTrackIds: ROOT,
             focusClipId: null,
         });
         expect(overlays[0]!.runs).toEqual([{ startIndex: 2, endIndexExclusive: 5 }]);
+    });
+
+    it("音高 0（C-1）是有效音高，不是静音", () => {
+        const overlays = buildClipPitchOverlays({
+            clips: [clip({ id: "a", lengthSec: 0.3 })],
+            curves: { a: curve([0, 0, 0], 100) },
+            groupTrackIds: ROOT,
+            focusClipId: null,
+        });
+        expect(overlays).toHaveLength(1);
+        expect(overlays[0]!.runs).toEqual([{ startIndex: 0, endIndexExclusive: 3 }]);
     });
 });
 
@@ -343,5 +364,87 @@ describe("resolveClipPitchOverlayVisual · 视觉层级", () => {
                 ).toBeLessThanOrEqual(0.5);
             }
         }
+    });
+});
+
+describe("buildClipPitchOverlays · 源窗口身份（移动不得丢线）", () => {
+    /** 一条 1 s 的 clip 消费源 [10, 11)。 */
+    const sourceClip = (overrides: Record<string, unknown> = {}) =>
+        clip({
+            id: "a",
+            startSec: 2,
+            lengthSec: 1,
+            sourceStartSec: 10,
+            sourceEndSec: 11,
+            playbackRate: 1,
+            ...overrides,
+        });
+
+    it("源窗口就是后端 clip_playback_window_sec 的同一条算式", () => {
+        expect(clipConsumedSourceWindow(sourceClip())).toEqual([10, 11]);
+        // 倒放：窗口下探 length×rate
+        expect(
+            clipConsumedSourceWindow(
+                sourceClip({ reversed: true, lengthSec: 0.5, playbackRate: 2 }),
+            ),
+        ).toEqual([10, 11]);
+        // Loop：原始存储窗口
+        expect(clipConsumedSourceWindow(sourceClip({ loopEnabled: true, lengthSec: 3 }))).toEqual([
+            10, 11,
+        ]);
+    });
+
+    it("移动 Clip 之后曲线仍然有效，并且画在新位置", () => {
+        // 曲线是"源 [10,11) 的采样"，clip 从 2 s 挪到 5 s。
+        const moved = sourceClip({ startSec: 5 });
+        const report = buildClipPitchOverlayReport({
+            clips: [moved],
+            curves: {
+                a: {
+                    curveStartSec: 2,
+                    sourceWindowSec: [10, 11],
+                    midiCurve: new Array(10).fill(60),
+                    framePeriodMs: 100,
+                },
+            },
+            groupTrackIds: ROOT,
+            focusClipId: null,
+        });
+        expect(report.staleClipIds).toEqual([]);
+        expect(report.overlays).toHaveLength(1);
+        expect(report.overlays[0]!.startFrame).toBe(50);
+    });
+
+    it("裁剪换了源窗口之后曲线必须作废（不画在旧内容上）", () => {
+        const trimmed = sourceClip({ sourceStartSec: 10.5, sourceEndSec: 11, lengthSec: 0.5 });
+        const report = buildClipPitchOverlayReport({
+            clips: [trimmed],
+            curves: {
+                a: {
+                    curveStartSec: 2,
+                    sourceWindowSec: [10, 11],
+                    midiCurve: new Array(10).fill(60),
+                    framePeriodMs: 100,
+                },
+            },
+            groupTrackIds: ROOT,
+            focusClipId: null,
+        });
+        expect(report.overlays).toEqual([]);
+        expect(report.staleClipIds).toEqual(["a"]);
+    });
+
+    it("没有 sourceWindowSec 的旧载荷退回按位置判断，并如实报 stale", () => {
+        const moved = sourceClip({ startSec: 5 });
+        const report = buildClipPitchOverlayReport({
+            clips: [moved],
+            curves: {
+                a: { curveStartSec: 2, midiCurve: new Array(10).fill(60), framePeriodMs: 100 },
+            },
+            groupTrackIds: ROOT,
+            focusClipId: null,
+        });
+        expect(report.overlays).toEqual([]);
+        expect(report.staleClipIds).toEqual(["a"]);
     });
 });

@@ -95,6 +95,7 @@ import { SELECTION_SCOPE_EXEMPT_OPS, clipTimeRangeToFrameBounds } from "./panelH
 
 import type { ModelDeps } from "./modelDeps";
 import { frontendLog } from "../../../../services/frontendLog";
+import { withParamUndoGroup } from "../withParamUndoGroup";
 
 /** 执行一条编辑命令所需的全部捕获值（字段清单由 AST 扫描得出）。 */
 type EditOpDeps = Pick<
@@ -135,13 +136,61 @@ type EditOpDeps = Pick<
 >;
 
 /**
- * 执行一条编辑命令。
+ * 菜单命令 → 宿主撤销组标签。
+ *
+ * 【为什么按 op 分档】标签会出现在宿主的撤销历史里，用户靠它认出"这一步是
+ * 什么"。分档只覆盖语义明确的几类，其余落到 `param_curve` —— 与笔画提交同一个
+ * 名字（见 `commitStroke`），因为它们的共同点正是"改了一段参数曲线"。
+ */
+function paramUndoLabelForOp(op: string): string {
+    switch (op) {
+        // 还原成原值：剪切 / 初始化（两者都只写回"原始值"）。
+        case "cut":
+        case "initialize":
+            return "param_erase";
+        case "paste":
+            return "param_paste";
+        case "smooth":
+            return "param_smooth";
+        default:
+            return "param_curve";
+    }
+}
+
+/**
+ * 执行一条编辑命令（**入口**）：整条命令包在**一个**宿主撤销组里。
+ *
+ * 【为什么包在这里，而不是那五个写调用点】菜单 / 快捷键 / 宿主转发都汇聚到
+ * 这一个函数（见 `usePianoRollEditCommands.handleEditOp`），所以一次分组 =
+ * 一次用户动作。五个 `setParamFrames` / `restoreParamFrames` 调用点各自开组
+ * 会让"复制 + 还原"这类命令变成两步，且多选区循环里还会漏掉一部分。
+ * 粘贴走的 `uploadFullResCurveSegments`（selectionEditData）与选区变换走的
+ * `applySelectionEditOverRanges`（selectionEditApply）同样落在这一个组里 ——
+ * 它们是**共享写入原语**（拖动类手势也调），分组放在原语里反而会把外层标签
+ * 覆盖成手势的名字。
+ *
+ * 【为什么它不可能是笔画路径】笔画提交走 `commitStroke`（freehand /
+ * canvas / vibrato 三个 pointerDown 直接调用），**不经过** `runEditOp`；后者
+ * 只由菜单、键盘与宿主转发的命令触发。两者互不嵌套，因此这里不会把笔画
+ * 切成两段，也不会被笔画的外层组套住。
+ *
+ * 【空命令没有代价】后端只在第一次真实写入时才开块，所以"全选 / 取消选择 /
+ * 复制"这类不写曲线的命令即使被包住也不会产生撤销点。
  *
  * @param deps 捕获值（store 快照 / ref / setState / 派生值）。
  * @param op 命令名（见 `keybindings` 与右键菜单的 op 表）。
  * @param data 命令参数（选区、目标参数、幅度等），各 op 自解释。
  */
 export async function runEditOp(
+    deps: EditOpDeps,
+    op: string,
+    data?: Record<string, unknown>,
+): Promise<void> {
+    await withParamUndoGroup(paramUndoLabelForOp(op), () => runEditOpBody(deps, op, data));
+}
+
+/** 命令执行体；分组与标签由 {@link runEditOp} 负责。 */
+async function runEditOpBody(
     deps: EditOpDeps,
     op: string,
     data?: Record<string, unknown>,

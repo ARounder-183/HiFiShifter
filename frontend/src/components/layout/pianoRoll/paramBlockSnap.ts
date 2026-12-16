@@ -76,7 +76,7 @@ export function resolveParamBlockPitchSnapDelta(args: {
     readonly startValue: number;
     readonly rawDelta: number;
     readonly pitchSnapEnabled: boolean;
-    readonly pitchSnapUnit: "semitone" | "scale";
+    readonly pitchSnapUnit: "semitone" | "scale" | "midi_note";
     readonly pitchSnapToleranceCents: number;
     readonly projectScale: ScaleLike | null;
     readonly scaleAtSec?: (sec: number) => ScaleLike | null;

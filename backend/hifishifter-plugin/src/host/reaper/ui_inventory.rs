@@ -21,6 +21,23 @@ pub(crate) struct UiTake {
     /// 渲染，与 `loop_enabled`（`geometry.rs` 的同名注释）是同一条纪律。此前把"读不到"
     /// 投影成一个面向用户的提示，等于让用户为一个**不可操作**的内部读数负责。
     pub reversed: bool,
+    /// MIDI take 的只读快照；None = 音频 take / 宿主未提供 MIDI API / 这次读失败。
+    ///
+    /// 【为什么不再另存一份 `midi_hash`】快照里已经有**两个**哈希（规范哈希与宿主令牌），
+    /// 再在 UiTake 上抄一份就是第三份真值 —— 而它们此前正是被混用的那两个。
+    /// 比较时直接从快照派生（见 `UiTake::midi_content` / `UiTake::midi_token`）。
+    pub midi: Option<Arc<MidiTakeSnapshot>>,
+    /// 宿主是否把这条 take 报告成 MIDI take。
+    ///
+    /// 【为什么与 `midi` 分开】空 MIDI take 的快照是 `Some`（0 个音符也是 MIDI），
+    /// 但"宿主 MIDI API 不可用"时两者都是 `None`。这个布尔让下游能区分
+    /// "这是 MIDI，只是没有内容"与"这是音频"。
+    pub midi_is_midi: bool,
+    /// 宿主读取降级的原因；`Some` = 这条 take 的某些字段读不出来。
+    ///
+    /// 【为什么不是 Err】一条 take 的字段问题不允许让同轨其他 item 一起消失
+    /// （见 `read_take` 的说明）。降级项仍然进清单，前端据它显示"宿主读取失败"。
+    pub degraded: Option<String>,
 }
 
 #[derive(Clone)]
@@ -54,10 +71,21 @@ pub(crate) struct UiTrack {
     /// 时间线据此设置 `Track.parent_id`，于是参数根、合成开关与分析算法的既有继承
     /// 逻辑零改动即可工作 —— 注意它只决定**参数根**，与 REAPER 的音频路由无关。
     pub parent_guid: Option<String>,
+    /// 本轨是否有 VSTi（TrackFX_GetInstrument >= 0）。用于 MIDI 试听默认值：
+    /// 有乐器时默认关闭 HFS 正弦试听，避免与宿主乐器叠音。
+    pub has_instrument: bool,
     // 宿主 change 代次字段保留，随 UiTrack 一起快照（当前无读取方）。
     #[allow(dead_code)]
     pub change: i32,
     pub target: HostTrackTarget,
+    /// 这一轮枚举里被**跳过**的 item 数（`0` = 完整）。
+    ///
+    /// 【为什么它必须存在】一条 take 读不出来时我们只降级**那一条 item**（I4：不 panic、
+    /// 不整轮失败）。但"少了一条 item 的清单"与"用户真的删了一条 item"在内容比较上
+    /// **同形**：两者都表现为 `items.len()` 少一。把它发布出去，就等于把一次授权抖动
+    /// 说成一次真实删除 —— 装配随之少一条 clip，53 个实例一起重渲，界面上那条片段闪一下。
+    /// 有了这个计数，调用方才能区分"这一轮不完整"与"这一轮真的变了"。
+    pub omitted_items: usize,
 }
 
 impl UiTrack {
@@ -68,6 +96,7 @@ impl UiTrack {
             && self.name == other.name
             && self.order == other.order
             && self.parent_guid == other.parent_guid
+            && self.has_instrument == other.has_instrument
             && self.items.len() == other.items.len()
             && self
                 .items
@@ -92,11 +121,85 @@ impl UiItem {
 }
 
 impl UiTake {
+    /// 规范内容哈希（blake3）—— "内容变了吗"的**主**判据。
+    fn midi_content(&self) -> Option<&str> {
+        self.midi
+            .as_ref()
+            .map(|snapshot| snapshot.data.content_hash.as_str())
+    }
+
+    /// 宿主变更令牌 —— **辅**判据。
+    ///
+    /// 【为什么两个都要比】规范哈希只覆盖我们建模的那部分内容（音符 / 表情 / 长度 /
+    /// 速度映射…）。宿主里改一条 text/sysex 事件，规范哈希不变而宿主令牌会变 ——
+    /// 那一类变更同样要放行发布，否则插件会一直拿着旧清单。
+    fn midi_token(&self) -> Option<&str> {
+        self.midi
+            .as_ref()
+            .and_then(|snapshot| snapshot.host_token.as_deref())
+    }
+
     fn content_matches(&self, other: &Self) -> bool {
         self.geometry == other.geometry
             && self.name == other.name
             && self.active == other.active
             && self.reversed == other.reversed
+            /*
+             * 【为什么必须比 MIDI 内容】此前清单只比几何 / 名字 / active / reversed：
+             * 用户在 REAPER 的 MIDI 编辑器里改了一个音符，`MIDI_GetHash` 变了，但
+             * `inventory_content_matches` 仍然判"逐字相同" —— 于是不发布新清单、
+             * 不推进 revision，前端也就永远不会重读 MIDI。用户看到的是"插件不反映
+             * REAPER 的修改"。
+             *
+             * `midi.is_some()` 与 `degraded` 同理：快照从"没有"变成"有"（或反过来）
+             * 也是内容变化。
+             */
+            && self.midi_content() == other.midi_content()
+            && self.midi_token() == other.midi_token()
+            && self.midi.is_some() == other.midi.is_some()
+            && self.midi_is_midi == other.midi_is_midi
+            && self.degraded == other.degraded
+    }
+}
+
+/// 一次清单作用域枚举的结果：轨道表 + **这一轮是否完整**。
+///
+/// 【为什么把"完整"单独建模】清单是装配的输入之一。一份"少了 N 条"的清单会让装配
+/// 少 N 条 clip、让 `clip_ids` 变一次、让文档代次前进一格 —— 于是 53 个实例各自重渲
+/// 一轮，而用户什么都没做（现场 2026-12-12 18:29–18:30 三次）。I11：`ui_tracks` 的
+/// 每一次替换都必须来自一次**完整**枚举；不完整时保留上一份。
+pub(crate) struct UiScope {
+    pub tracks: Vec<UiTrack>,
+    /// `false` = 作用域内至少有一条轨道 / 一个 item 这一轮没读到。
+    pub complete: bool,
+    /// 第一条不完整的原因（诊断用）。
+    pub reason: Option<String>,
+}
+
+impl UiScope {
+    fn incomplete(reason: String) -> Self {
+        Self {
+            tracks: Vec::new(),
+            complete: false,
+            reason: Some(reason),
+        }
+    }
+
+    /// 由一组轨道汇总出完整性：任何一条轨道有被跳过的 item 都算不完整。
+    fn from_tracks(tracks: Vec<UiTrack>, reason: Option<String>) -> Self {
+        let omitted: usize = tracks.iter().map(|track| track.omitted_items).sum();
+        if omitted == 0 {
+            return Self {
+                tracks,
+                complete: true,
+                reason: None,
+            };
+        }
+        Self {
+            tracks,
+            complete: false,
+            reason: reason.or_else(|| Some(format!("{omitted} item(s) were not readable"))),
+        }
     }
 }
 
@@ -175,7 +278,7 @@ impl NativeHost {
         self: &Arc<Self>,
         authorized: &impl Fn() -> bool,
         adopted: &[String],
-    ) -> Result<Vec<UiTrack>, String> {
+    ) -> Result<UiScope, String> {
         let placement = self.placement();
         if let HostPlacement::TakeFx { item, track, .. } = placement {
             if !self.on_host_thread() {
@@ -184,7 +287,7 @@ impl NativeHost {
             let project = self.project(authorized)?;
             let track =
                 self.ui_track_at(project, track as *mut c_void, None, Some(item), authorized)?;
-            return Ok(vec![track]);
+            return Ok(UiScope::from_tracks(vec![track], None));
         }
         self.ui_folder_tracks(authorized, adopted)
     }
@@ -206,7 +309,7 @@ impl NativeHost {
         self: &Arc<Self>,
         authorized: &impl Fn() -> bool,
         adopted: &[String],
-    ) -> Result<Vec<UiTrack>, String> {
+    ) -> Result<UiScope, String> {
         // 宿主调用必须在宿主线程上执行；不在就投递过去并原地等它完成（见 `host::marshal`）。
         if std::thread::current().id() != self.thread {
             return self.on_host(|| self.ui_folder_tracks(authorized, adopted))?;
@@ -221,10 +324,18 @@ impl NativeHost {
                 crate::log_line(&format!(
                     "[reaper-folder] track group unavailable ({error}); showing the FX track only"
                 ));
-                return Ok(vec![own]);
+                // 【退回单轨 = 这一轮不完整】"看不到 folder 结构"与"folder 里只有这一条轨"
+                // 是两件事：把前者发布出去会让后代轨道上的 item 集体消失一次（装配随之
+                // 少一批 clip），而用户什么都没做。整轮作废、下一轮再试。
+                return Ok(UiScope::incomplete(format!(
+                    "folder structure unavailable ({error})"
+                )));
             }
         };
         let mut tracks = vec![own];
+        // 【第一处不完整的原因】只要有一条轨道 / 一个 item 这一轮没读到，整轮就不能
+        // 用来替换已发布的清单（I11）。原因只留第一条：诊断要的是"从哪开始坏的"。
+        let mut incomplete: Option<String> = None;
         for node in tree.descendant_nodes(&own_guid) {
             // 父级取自重建出的树，而不是一律挂到 FX 轨上 —— 否则嵌套 folder 会被压平。
             let parent_guid = tree.parent_of(&node.guid).flatten();
@@ -237,10 +348,13 @@ impl NativeHost {
             ) {
                 Ok(track) => tracks.push(track),
                 // 单条后代读不到不该让整组消失；如实记账并继续。
-                Err(error) => crate::log_line(&format!(
-                    "[reaper-folder] descendant {} unavailable: {error}",
-                    node.guid
-                )),
+                Err(error) => {
+                    crate::log_line(&format!(
+                        "[reaper-folder] descendant {} unavailable: {error}",
+                        node.guid
+                    ));
+                    incomplete = Some(format!("descendant {} unavailable: {error}", node.guid));
+                }
             }
         }
         // 自己建出来的轨道：不在 folder 后代里，必须单独补上。
@@ -263,12 +377,16 @@ impl NativeHost {
                 authorized,
             ) {
                 Ok(track) => tracks.push(track),
-                Err(error) => crate::log_line(&format!(
-                    "[reaper-folder] adopted track {guid} unavailable: {error}"
-                )),
+                Err(error) => {
+                    crate::log_line(&format!(
+                        "[reaper-folder] adopted track {guid} unavailable: {error}"
+                    ));
+                    incomplete = incomplete
+                        .or_else(|| Some(format!("adopted track {guid} unavailable: {error}")));
+                }
             }
         }
-        Ok(tracks)
+        Ok(UiScope::from_tracks(tracks, incomplete))
     }
 
     /// 本实例能看到的最下方宿主轨道的 `IP_TRACKNUMBER`；用作"新轨道插在它之后"的锚点。
@@ -291,6 +409,7 @@ impl NativeHost {
         }
         self.ui_folder_tracks(authorized, adopted)
             .ok()?
+            .tracks
             .iter()
             .map(|track| track.order)
             .max()
@@ -387,6 +506,9 @@ impl NativeHost {
             return Err("UI item inventory budget exceeded".into());
         }
         let mut items = Vec::new();
+        // 【这一轮被跳过的 item 数】见 `UiTrack::omitted_items`：它让调用方能区分
+        // "授权抖动导致少了一条"与"用户真的删了一条"。
+        let mut omitted_items = 0_usize;
         for index in 0..count {
             valid(track, c"MediaTrack*")?;
             let item = checked(authorized, || unsafe { get_item(track, index) })?;
@@ -413,15 +535,95 @@ impl NativeHost {
                 }
                 Ok(value.to_str().map_err(|_| "invalid take UTF-8")?.to_owned())
             };
-            let read_take = |take: *mut c_void, is_active: bool| -> Result<UiTake, String> {
-                let geometry = self.geometry_for_take(take, authorized)?;
-                Ok(UiTake {
-                    name: read_name(take)?,
+            /*
+             * 【为什么不返回 Result】旧实现每个字段都 `?`：一个 MIDI take 的某个字段
+             * 读不出来（空 take 的 D_LENGTH、宿主版本差异导致的 D_PLAYRATE=0…），
+             * 整个 `read_take` 失败 ⇒ 整个 item 失败 ⇒ `ui_track_at` 失败 ⇒
+             * `refresh_ui_inventory` 把整个 owner 都 `continue` 掉。用户看到的是
+             * "一个 MIDI item 让同轨的音频 item 一起消失了"。
+             *
+             * 现在：几何读不出来 = 这条 take 不存在（跳过它，记一条日志，item 仍在）；
+             * 名字读不出来 = 降级为空串 + degraded 原因（仍可编辑）。MIDI take 的几何
+             * 另有宽松路径（`geometry_for_midi_take`），因此它不再是最常见的失败点。
+             */
+            let read_take = |take: *mut c_void, is_active: bool| -> Option<UiTake> {
+                let geometry = match self.geometry_for_take(take, authorized) {
+                    Ok(geometry) => geometry,
+                    // 【为什么必须限流】这一行是「授权在枚举中途被撤销」的唯一指纹，
+                    // 而撤销是**常态**：REAPER 按 region 建实例，一个实例的分配抖动会
+                    // 让另一个实例正在进行的枚举整轮读不出任何 take。现场实测 136 秒
+                    // 里这条会跟着每一次枚举重放一遍。限流之后「发生过」仍然可数，
+                    // 而日志不再被它淹没。
+                    Err(reason) => {
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Warn,
+                            "reaper.inventory.take-unreadable",
+                            format_args!("[host] take skipped from UI inventory: {reason}"),
+                        );
+                        return None;
+                    }
+                };
+                let midi_is_midi = self.midi.as_ref().is_some_and(|api| {
+                    checked(authorized, || unsafe { (api.take_is_midi)(take) }).unwrap_or(false)
+                });
+                /*
+                 * 【MIDI 读取失败也是"降级"，不是"不是 MIDI"】
+                 *
+                 * 旧实现把它压成 `None`，上游 `workspace` 据此保留上一轮内容 ——
+                 * 用户删光音符后画布永远停在删除前，而且**界面上没有任何提示**。
+                 * 现在：内容仍然保留上一轮（宁可不显示，也不拿空内容当真相去写回），
+                 * 但原因进 `degraded`，清单比较看得到、界面能显示。
+                 */
+                let (midi, midi_degraded) = match self.read_midi_take(take, &geometry, authorized) {
+                    Ok(snapshot) => (snapshot, None),
+                    Err(reason) => {
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Debug,
+                            "reaper.inventory.take-midi-degraded",
+                            format_args!("[host] take MIDI degraded in UI inventory: {reason}"),
+                        );
+                        (None, Some(format!("midi: {reason}")))
+                    }
+                };
+                // 兜底读取（只有音符）也必须自报家门：控制器面在这一轮是只读的。
+                if let Some(snapshot) = midi
+                    .as_ref()
+                    .filter(|snapshot| snapshot.read_path.write_is_lossy())
+                {
+                    log::debug!(
+                        "[host] take MIDI read path={} (notes only): controller lanes are read-only",
+                        snapshot.read_path.as_str()
+                    );
+                }
+                let (name, name_degraded) = match read_name(take) {
+                    Ok(name) => (name, None),
+                    Err(reason) => {
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Debug,
+                            "reaper.inventory.take-name-degraded",
+                            format_args!("[host] take name degraded in UI inventory: {reason}"),
+                        );
+                        (String::new(), Some(reason))
+                    }
+                };
+                // 两个降级原因都要保留：一个是"名字读不出"，一个是"MIDI 读不出"，
+                // 后者的处置（内容保持上一轮 + 显示提示）完全不同，不能被前者盖掉。
+                let degraded = match (name_degraded, midi_degraded) {
+                    (None, None) => None,
+                    (Some(name), None) => Some(name),
+                    (None, Some(midi)) => Some(midi),
+                    (Some(name), Some(midi)) => Some(format!("{name}; {midi}")),
+                };
+                Some(UiTake {
+                    name,
                     // 方向已经在 `geometry_for_take` 里连同 SECTION 边界一起读过一次；
                     // 这里复用，避免对同一个 take 重复调用宿主。
                     reversed: geometry.reversed,
                     geometry,
                     active: is_active,
+                    midi,
+                    midi_is_midi,
+                    degraded,
                 })
             };
             // 【为什么先枚举再补 active】宿主清单与 active 指针之间没有原子性保证
@@ -441,14 +643,18 @@ impl NativeHost {
                             continue;
                         }
                         valid(take, c"MediaItem_Take*")?;
-                        takes.push((read_take(take, take == active)?, take as usize));
+                        if let Some(entry) = read_take(take, take == active) {
+                            takes.push((entry, take as usize));
+                        }
                     }
                     takes
                 }
                 None => Vec::new(),
             };
             if !takes.iter().any(|(take, _)| take.active) {
-                takes.insert(0, (read_take(active, true)?, active as usize));
+                if let Some(entry) = read_take(active, true) {
+                    takes.insert(0, (entry, active as usize));
+                }
             }
             // 【本实例绑定的那条 take】take FX 下 `parent(2)` 就是它；轨道 FX 下没有
             // 绑定 take（写回沿用 active take，与改动前一致）。
@@ -461,7 +667,9 @@ impl NativeHost {
                     match position {
                         Some(position) => position,
                         None => {
-                            let entry = read_take(bound as *mut c_void, false)?;
+                            let Some(entry) = read_take(bound as *mut c_void, false) else {
+                                continue;
+                            };
                             takes.insert(0, (entry, bound));
                             0
                         }
@@ -469,15 +677,48 @@ impl NativeHost {
                 }
                 None => takes.iter().position(|(take, _)| take.active).unwrap_or(0),
             };
-            let g = takes[bound_index].0.geometry.clone();
-            let name = takes[bound_index].0.name.clone();
+            // 【为什么必须在这里再判一次空】read_take 的契约是「读不出就返回 None」，
+            // 而它唯一的上游判据是**本实例的授权令牌**。REAPER 的 ARA 文档上同时挂着
+            // 几十个实例（每个 playback region 一个），任何一个实例的 assignment 抖动
+            // 都会让别处的授权在**一次枚举的中途**失效 —— 于是上面那个循环可以一条
+            // take 都收不到。旧实现直接写下标访问：bound_index 在 bound 为 None 时取自
+            // position(..).unwrap_or(0)，空表 + 0 就是一次
+            // index out of bounds: the len is 0 but the index is 0 panic。
+            //
+            // 【为什么是「跳过这一条 item」而不是「整轮失败」】一条 take 读不出只说明
+            // **这一条**这一轮看不到内容；让整份清单失败会把同一轨道上其余全部 item
+            // 一起变成占位（用户看到「什么都没了」）。I4：枚举是全函数，任何一步读失败
+            // 都只产出「这一条降级/跳过」，绝不产出 panic。
+            if takes.is_empty() {
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "reaper.inventory.no-take",
+                    format_args!(
+                        "[host] item #{index} produced no readable take this round; it is \
+                         omitted from the UI inventory (host authorization changed mid-enumeration)"
+                    ),
+                );
+                omitted_items += 1;
+                continue;
+            }
+            // 空表已在上面被挡掉：这句是对「结构不变量」的可执行陈述，而不是一条
+            // 可能被优化掉的注释。
+            debug_assert!(!takes.is_empty(), "empty take table must be skipped above");
+            let Some((take_entry, take_pointer)) = takes.get(bound_index) else {
+                // bound_index 只可能来自本表（position 命中）或插入后的下标 0，
+                // 越界即「本轮数据自相矛盾」。跳过而不是 panic —— 同上，I4。
+                omitted_items += 1;
+                continue;
+            };
+            let g = take_entry.geometry.clone();
+            let name = take_entry.name.clone();
             let bound_take = (bound.is_some()).then(|| g.take_id.clone());
             let target = super::write::inventory_target(
                 self.clone(),
                 project as usize,
                 track as usize,
                 item as usize,
-                takes[bound_index].1,
+                *take_pointer,
                 g.clone(),
                 authorized,
             )?;
@@ -492,7 +733,30 @@ impl NativeHost {
         if change != checked(authorized, || unsafe { (geometry.change)(project) })? {
             return Err("host changed during UI inventory".into());
         }
+        // 【数量对不上 ⇒ 这一轮不完整】宿主此刻说这条轨有 `count` 条 item，而清单里
+        // 只有 `items + omitted` 条 —— 差的那几条**没有留下任何痕迹**（授权抖动让
+        // `get_item` 返回空、或者宿主在枚举途中换了集合）。把它们当成"用户删掉了"
+        // 是这里最贵的误判：装配会少几条 clip ⇒ `clip_ids` 变 ⇒ 53 个实例全部重渲，
+        // 而现场"粘贴 52 个 item 之后清单只剩 97 条"正是这么发生的。
+        //
+        // 【take FX 例外】那个作用域**有意**只枚举自己那条 take 的 item（见上面的
+        // `only_item` 过滤），数量天然对不上。
+        let readable = items.len() + omitted_items;
+        // `count` 是宿主给的 i32（上面的预算检查已保证它在 0..=10000）。
+        let expected = count.max(0) as usize;
+        if only_item.is_none() && readable != expected {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "reaper.inventory.count-mismatch",
+                format_args!(
+                    "[host] track {guid} reported {count} item(s) but only {readable} were \
+                     readable; this round is published as incomplete instead of as a deletion"
+                ),
+            );
+            omitted_items += expected.saturating_sub(readable);
+        }
         let target = self.track_target(project as usize, track as usize, authorized)?;
+        let has_instrument = self.track_has_instrument(track, authorized);
         let name = if name.is_empty() {
             format!("Track {order}")
         } else {
@@ -505,8 +769,10 @@ impl NativeHost {
             order,
             items,
             parent_guid,
+            has_instrument,
             change,
             target,
+            omitted_items,
         })
     }
 }
@@ -515,6 +781,48 @@ impl NativeHost {
 mod tests {
     use super::*;
     use crate::sync::MutexExt;
+
+    /// **不变量 I4：一条 take 都读不出来时，这一条 item 降级，清单绝不 panic。**
+    ///
+    /// 【为什么钉这条】现场（REAPER，单轨 52 个 item）每份日志里都有
+    /// `index out of bounds: the len is 0 but the index is 0`，而它前面恰好是两行
+    /// `take skipped from UI inventory: host query authorization revoked by reentry`。
+    /// 也就是说：授权在**一次枚举的中途**被撤销 ⇒ `read_take` 对每条 take 都返回
+    /// `None` ⇒ 这张表为空 ⇒ 旧实现拿 `bound_index`（默认 0）去索引它。
+    ///
+    /// 触发条件是常态而不是异常：REAPER 为每个 playback region 建一个实例，任何一个
+    /// 实例的 assignment 抖动都会撤销别处的枚举授权。
+    ///
+    /// 判据：返回 `Ok`（这一条 item 缺席），而不是 `Err`（整条轨、整份清单消失），
+    /// 更不是 panic。
+    #[test]
+    fn ui_inventory_never_indexes_an_empty_take_table() {
+        let fixture = super::super::MockHost::new();
+        fixture.enable_media();
+        fixture.inventory_enabled.set(true);
+        let host = Arc::new(fixture.client());
+        // 形状一：没有多 take 枚举接口（老宿主 / take FX 之外的常态），active take
+        // 那一次补读也失败。
+        fixture.bad_guid.set(true);
+        let single = host.ui_track(&|| true);
+        // 形状二：有多 take 枚举接口，但每一条 take 都读不出来。
+        fixture.enable_takes(2);
+        let multi = host.ui_track(&|| true);
+        fixture.bad_guid.set(false);
+        for (label, outcome) in [("single-take", single), ("multi-take", multi)] {
+            let track = outcome.unwrap_or_else(|error| {
+                panic!("{label}: 一份读不出 take 的清单必须降级，而不是整轨失败: {error}")
+            });
+            assert!(
+                track.items.is_empty(),
+                "{label}: 读不出内容的 item 必须被跳过，而不是拿别人的几何顶替"
+            );
+        }
+        // 同一个夹具恢复后仍然完整枚举 —— 降级不得留下粘性状态。
+        let recovered = host.ui_track(&|| true).expect("授权恢复后清单必须重新完整");
+        assert_eq!(recovered.items.len(), 1, "恢复后那一条 item 必须回来");
+    }
+
     /// 不依赖ARA assignment的显示清单必须保留mute item及空轨，不产生音频source读取。
     #[test]
     fn ui_inventory_keeps_muted_item_and_empty_track_without_audio_assignments() {
@@ -529,10 +837,12 @@ mod tests {
         assert_eq!(track.items.len(), 1);
         assert!(track.items[0].geometry.muted);
         let document = crate::render::document::DocumentSession::new(9876);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track.clone());
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track.clone());
         let mut timeline = hifishifter_kernel::state::TimelineState::default();
         timeline.tracks.clear();
         document.present_host_inventory(&mut timeline, "ui-");
@@ -545,10 +855,12 @@ mod tests {
         );
         fixture.inventory_empty.set(true);
         let empty = host.ui_track(&|| true).unwrap();
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(empty.guid.clone(), empty);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(empty.guid.clone(), empty);
         document.present_host_inventory(&mut timeline, "ui-");
         assert_eq!(timeline.tracks.len(), 1);
         assert!(timeline.clips.is_empty());
@@ -697,6 +1009,91 @@ mod tests {
         );
     }
 
+    /// 造一条合成快照（宿主令牌 + 规范哈希都由构造函数给出）。
+    fn midi_snapshot(pitches: &[f32], host_token: Option<&str>) -> Arc<MidiTakeSnapshot> {
+        let notes = pitches
+            .iter()
+            .map(|pitch| hifishifter_kernel::midi_import::MidiNoteEvent {
+                start_sec: 0.0,
+                end_sec: 1.0,
+                note: *pitch,
+                velocity: 100,
+                channel: 0,
+                muted: false,
+                release_velocity: 0,
+            })
+            .collect();
+        let mut data =
+            hifishifter_kernel::midi_take::MidiTakeData::new_midi_take(notes, 4.0, "x".into());
+        data.refresh_hash();
+        Arc::new(MidiTakeSnapshot {
+            host_token: host_token.map(str::to_owned),
+            data,
+            read_path: crate::host::reaper::MidiReadPath::EventTable,
+        })
+    }
+
+    /// **回归：清单必须能看见"只有 MIDI 内容变了"。**
+    ///
+    /// 【现场】用户在 REAPER 的 MIDI 编辑器里改了一个音符。`MIDI_GetHash` 变了，
+    /// 但几何 / 名字 / active / reversed 全部一字未改。旧的内容比较器不看 MIDI，
+    /// 于是判"清单逐字相同" ⇒ 不发布新清单、不推进 revision ⇒ 插件永远不重读 MIDI。
+    /// 用户看到的是"插件里的 MIDI 块不反映 REAPER 自己的修改"。
+    #[test]
+    fn inventory_content_gate_sees_midi_changes() {
+        let fixture = super::super::MockHost::new();
+        fixture.enable_writer();
+        fixture.enable_media();
+        fixture.inventory_enabled.set(true);
+        let host = Arc::new(fixture.client());
+        let first = host.ui_track(&|| true).unwrap();
+        let mut published = std::collections::BTreeMap::new();
+        published.insert(first.guid.clone(), first);
+
+        // ① 音符变了 ⇒ 规范哈希变 ⇒ 真实变更。
+        let mut with_notes = published.clone();
+        {
+            let take = &mut with_notes.values_mut().next().unwrap().items[0].takes[0];
+            take.midi_is_midi = true;
+            take.midi = Some(midi_snapshot(&[60.0], Some("token-a")));
+        }
+        assert!(
+            !inventory_content_matches(&published, &with_notes),
+            "快照从无到有是真实变更"
+        );
+
+        // ② 只有宿主令牌变了（我们没建模的事件，例如 text/sysex）⇒ 也必须放行。
+        let mut with_token = with_notes.clone();
+        {
+            let take = &mut with_token.values_mut().next().unwrap().items[0].takes[0];
+            take.midi = Some(midi_snapshot(&[60.0], Some("token-b")));
+        }
+        assert!(
+            !inventory_content_matches(&with_notes, &with_token),
+            "宿主令牌变化也是真实变更（规范哈希覆盖不到的内容）"
+        );
+
+        // ③ 内容与令牌都没变 ⇒ 必须判相同（否则每次轮询都重新发布清单）。
+        let mut same = with_notes.clone();
+        {
+            let take = &mut same.values_mut().next().unwrap().items[0].takes[0];
+            take.midi = Some(midi_snapshot(&[60.0], Some("token-a")));
+        }
+        assert!(
+            inventory_content_matches(&with_notes, &same),
+            "逐字相同的两轮枚举不得被当成变更"
+        );
+
+        // ④ 降级状态变化也是真实变更（界面要跟着从可编辑变成读取失败）。
+        let mut degraded = published.clone();
+        degraded.values_mut().next().unwrap().items[0].takes[0].degraded =
+            Some("host field unreadable".into());
+        assert!(
+            !inventory_content_matches(&published, &degraded),
+            "降级状态变化也是真实变更（界面要跟着从可编辑变成读取失败）"
+        );
+    }
+
     /// **回归：负 `D_PLAYRATE` 也是倒放的一种表达，必须与方向位等价。**
     ///
     /// 【为什么这是回归测试】REAPER 用**两种**方式表达倒放：负速率、或
@@ -755,10 +1152,12 @@ mod tests {
         );
 
         let document = crate::render::document::DocumentSession::new(9877);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         let mut timeline = hifishifter_kernel::state::TimelineState::default();
         timeline.tracks.clear();
         document.present_host_inventory(&mut timeline, "ui-");
@@ -792,10 +1191,12 @@ mod tests {
             "夹具必须让两套轴取值不同，否则这条测试对缺陷不敏感"
         );
         let document = crate::render::document::DocumentSession::new(9879);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         let mut timeline = hifishifter_kernel::state::TimelineState::default();
         timeline.tracks.clear();
         document.present_host_inventory(&mut timeline, "ui-");
@@ -816,10 +1217,12 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(9878);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
 
         let mut payload = serde_json::json!({"clips": [
             {"id": format!("ui-ara-item-{item_id}"), "source_path": null, "reversed": false}
@@ -1008,14 +1411,18 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(id);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         document
             .clip_ids
             .lock_or_recover()
@@ -1025,7 +1432,7 @@ mod tests {
             .lock_or_recover()
             .insert(7, Default::default());
         document
-            .ready
+            .model_settled
             .store(true, std::sync::atomic::Ordering::Release);
         (document, item_id)
     }
@@ -1070,16 +1477,20 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(9879);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
 
         // 该 item 已被 ARA 认领，授权记录指向**另一个** take GUID（= 用户切了 active take）。
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         document
             .authorized_takes
             .lock_or_recover()
@@ -1120,14 +1531,18 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(9882);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         document.regions.lock_or_recover().insert(
             7,
             crate::ara::AraPlaybackRegion {
@@ -1167,10 +1582,12 @@ mod tests {
         let host = Arc::new(fixture.client());
         let track = host.ui_track(&|| true).unwrap();
         let document = crate::render::document::DocumentSession::new(9883);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         document
             .skipped_regions
             .lock_or_recover()
@@ -1206,19 +1623,23 @@ mod tests {
         let item_id = track.items[0].geometry.item_id.clone();
         assert!(!track.items[0].takes[0].reversed);
         let document = crate::render::document::DocumentSession::new(9880);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
 
         let mut payload = serde_json::json!({"clips": [
             {"id": format!("ui-ara-item-{item_id}"), "source_path": null, "reversed": false}
         ]});
         // 已被认领、也没有"授权指向另一个 take" ⇒ 唯一的诚实结论是"还在等"。
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         document.decorate_host_media_locked(&mut payload, "ui-");
         assert!(payload["clips"][0]["reversed_known"].is_null());
         assert_eq!(payload["clips"][0]["host_media"], "pending");
@@ -1249,10 +1670,12 @@ mod tests {
         let host = Arc::new(fixture.client());
         let track = host.ui_track(&|| true).unwrap();
         let document = crate::render::document::DocumentSession::new(9876);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         let mut timeline = hifishifter_kernel::state::TimelineState::default();
         timeline.tracks.clear();
         document.present_host_inventory(&mut timeline, "ui-");
@@ -1291,15 +1714,19 @@ mod tests {
         let item_id = track.items[0].geometry.item_id.clone();
         let active_take = track.items[0].geometry.take_id.clone();
         let document = crate::render::document::DocumentSession::new(9876);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         // ARA 侧认领了该 item，并记下了授权那一刻的 active take GUID。
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         document
             .authorized_takes
             .lock_or_recover()
@@ -1342,10 +1769,12 @@ mod tests {
         let stale = timeline.clips[0].clone();
         fixture.enable_takes(3);
         let grown = host.ui_track(&|| true).unwrap();
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(grown.guid.clone(), grown);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(grown.guid.clone(), grown);
         document
             .authorized_takes
             .lock_or_recover()
@@ -1390,19 +1819,23 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(9876);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         // 该 item 已被某条活 region 认领 —— 但授权记录**一条都没有**（重开工程的形状）。
         document
             .regions
             .lock_or_recover()
             .insert(7, crate::ara::AraPlaybackRegion::default());
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         assert!(document.authorized_takes.lock_or_recover().is_empty());
 
         let mut timeline: hifishifter_kernel::state::TimelineState =
@@ -1455,14 +1888,18 @@ mod tests {
         let track = host.ui_track(&|| true).unwrap();
         let item_id = track.items[0].geometry.item_id.clone();
         let document = crate::render::document::DocumentSession::new(9881);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, item_id.clone());
         // GUID 对不上任何一个 take（模拟"切到了别的 take"），但文件路径对得上。
         document
             .authorized_takes
@@ -1526,10 +1963,12 @@ mod tests {
         let host = Arc::new(fixture.client());
         let track = host.ui_track(&|| true).unwrap();
         let document = crate::render::document::DocumentSession::new(9876);
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         let mut timeline = hifishifter_kernel::state::TimelineState::default();
         timeline.tracks.clear();
         document.present_host_inventory(&mut timeline, "ui-");
@@ -1539,10 +1978,12 @@ mod tests {
         // 宿主把声道模式改成 3，清单刷新（同一 item、同一 take、同一循环源）。
         fixture.set_value("I_CHANMODE", 3.);
         let refreshed = host.ui_track(&|| true).unwrap();
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(refreshed.guid.clone(), refreshed);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(refreshed.guid.clone(), refreshed);
         document.present_host_inventory(&mut timeline, "ui-");
         assert_eq!(
             timeline.clips[0].channel_mode, 3,
@@ -1556,5 +1997,73 @@ mod tests {
             "每个 take 都要拿到新的声道模式"
         );
         document.close();
+    }
+
+    /// **没有被任何 region 认领的 item 要说出"没有 region"，而不是别的 item 的故障。**
+    ///
+    /// 【为什么这是诚实性问题】现场（REAPER 52 item）里两条越界 region 的 item 被报成
+    /// `unavailable/source_revoked` —— 那句话在界面上是"宿主暂时收回了样本访问"，
+    /// 而真相是"这一条根本没有 ARA 区域"。两者的处置方向完全相反：一个要等一个 tick，
+    /// 一个要去宿主里做一次编辑。
+    #[test]
+    fn an_unclaimed_item_reports_unclaimed() {
+        let fixture = super::super::MockHost::new();
+        fixture.enable_takes(0);
+        fixture.enable_media();
+        let host = Arc::new(fixture.client());
+        let track = host.ui_track(&|| true).unwrap();
+        let item_id = track.items[0].geometry.item_id.clone();
+        let document = crate::render::document::DocumentSession::new(9881);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
+        // 【刻意不写 region_items】这正是"这一轮没有任何 region 认领它"的形状。
+        assert!(document.region_items_snapshot().is_empty());
+
+        let mut payload = serde_json::json!({"clips": [
+            {"id": format!("ui-ara-item-{item_id}"), "source_path": null}
+        ]});
+        document.decorate_host_media_locked(&mut payload, "ui-");
+        assert_eq!(
+            payload["clips"][0]["host_media"], "pending",
+            "还在等就是还在等：不得升级成终态"
+        );
+        assert_eq!(
+            payload["clips"][0]["host_media_reason"], "unclaimed",
+            "原因码必须说「没有 region 认领」，而不是借用别人的源故障"
+        );
+        document.close();
+    }
+
+    /// **I11：任何一条轨道有被跳过的 item ⇒ 整轮不完整。**
+    ///
+    /// 【为什么钉聚合而不是逐条】`ui_scope` 的消费者（清单发布、几何绑定）只读这个布尔。
+    /// 聚合规则错了（例如只看最后一条轨道），"少了一条 item"就又会冒充"用户删了一条"。
+    #[test]
+    fn a_scope_with_an_omitted_item_is_incomplete() {
+        let fixture = super::super::MockHost::new();
+        fixture.enable_takes(0);
+        fixture.enable_media();
+        let host = Arc::new(fixture.client());
+        let mut track = host.ui_track(&|| true).unwrap();
+        assert_eq!(track.omitted_items, 0, "前提：完整枚举");
+        let complete = UiScope::from_tracks(vec![track.clone()], None);
+        assert!(complete.complete);
+        assert!(complete.reason.is_none());
+
+        track.omitted_items = 2;
+        let incomplete = UiScope::from_tracks(vec![track], None);
+        assert!(!incomplete.complete, "有被跳过的 item ⇒ 整轮不可用");
+        assert!(
+            incomplete
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains('2')),
+            "原因里必须带上数量：{:?}",
+            incomplete.reason
+        );
     }
 }

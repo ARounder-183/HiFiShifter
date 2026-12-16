@@ -1,11 +1,11 @@
 import { startPointerGesture, type GestureEndReason, type PointerGesture } from "../pointerGesture";
 import { secToViewportPx } from "../../../renderKernel/timelineAxis.js";
 import { clamp } from "../../../timeline";
-import { isDynParam } from "../../paramRanges";
+import { isDynParam, restoreDynSentinels } from "../../paramRanges";
 import { snapFrame } from "../../paramSelection";
 import {
-    expandStrideSampledDense,
-    restoreDynSentinelsFromParamView,
+    buildPresentBitmap,
+    fetchFullResCurve,
     uploadFullResCurveSegments,
 } from "../../selectionEditData";
 import type { ParamMorphOverlay, ParamViewSegment } from "../../types";
@@ -291,32 +291,22 @@ export function handleMorphPointerDown(
             }
 
             // 每段各自的控制线 → 逐段 dense；整次提交一个撤销点。
-            // 回写必须逐帧：buildMorphDense 产出的是 pv 步距采样
-            // （dense[k] ↔ startFrame + k×stride），把 stride 间隔
-            // 采样当连续帧写回会造成时间压缩 + 覆盖未选帧
-            // （stride=1 时原样返回，零开销）。
-            const packedPerOverlay = overlayNow.map((overlay) => {
-                const packed = buildMorphDense(overlay, stride);
-                const values = expandStrideSampledDense(packed.dense, stride);
-                return {
-                    startFrame: packed.startFrame,
-                    // dyn 哨兵保留（与拉伸 / 选区拖拽同一契约）：
-                    // 未画帧写回哨兵，不物化成显式基线。
-                    values: isDynParam(editParam)
-                        ? restoreDynSentinelsFromParamView(values.slice(), packed.startFrame, pvNow)
-                        : values,
-                };
-            });
+            // 预览用 pv 步距采样（dense[k] ↔ startFrame + k×stride）；
+            // 提交必须回源到 stride=1 的真实曲线。否则低缩放下只会把
+            // 降采样值按线性插值展开 —— 采样间隔内的曲线细节已被显示
+            // 数据丢掉，"读-变换-写回"会永久覆盖它们。
+            const previewPacked = overlayNow.map((overlay) => ({
+                packed: buildMorphDense(overlay, stride),
+            }));
 
             const nextEdit = pvNow.edit.slice();
             const pvStepUp = Math.max(1, Math.floor(pvNow.stride));
-            for (const packed of packedPerOverlay) {
-                for (let i = 0; i < packed.values.length; i += 1) {
-                    const globalIdx = Math.round(
-                        (packed.startFrame + i - pvNow.startFrame) / pvStepUp,
-                    );
+            for (const { packed } of previewPacked) {
+                for (let i = 0; i < packed.dense.length; i += 1) {
+                    const frame = packed.startFrame + i * stride;
+                    const globalIdx = Math.round((frame - pvNow.startFrame) / pvStepUp);
                     if (globalIdx >= 0 && globalIdx < nextEdit.length) {
-                        nextEdit[globalIdx] = packed.values[i];
+                        nextEdit[globalIdx] = packed.dense[i];
                     }
                 }
             }
@@ -324,10 +314,57 @@ export function handleMorphPointerDown(
 
             void (async () => {
                 try {
+                    const segments = await Promise.all(
+                        overlayNow.map(async (overlay) => {
+                            const startFrame = overlay.selectionStartFrame;
+                            const endFrame = overlay.selectionEndFrame;
+                            const fullRes = await fetchFullResCurve({
+                                trackId: rootTrackId,
+                                param: editParam,
+                                startFrame,
+                                endFrame,
+                                forceAuthority: true,
+                                withSentinel: isDynParam(editParam),
+                                withEdited: true,
+                            });
+                            const baselineAt = (frame: number) => {
+                                const index = frame - fullRes.startFrame;
+                                return index >= 0 && index < fullRes.values.length
+                                    ? fullRes.values[index]
+                                    : 0;
+                            };
+                            const packed = buildMorphDense(overlay, 1, baselineAt);
+                            const present = buildPresentBitmap({
+                                startFrame: packed.startFrame,
+                                values: packed.dense,
+                                sourceAt: baselineAt,
+                                editedAt: (frame) => {
+                                    const index = frame - fullRes.startFrame;
+                                    return index >= 0 && index < (fullRes.edited?.length ?? 0)
+                                        ? fullRes.edited?.[index] === true
+                                        : undefined;
+                                },
+                                sentinelAt: (frame) => {
+                                    const index = frame - fullRes.startFrame;
+                                    return index >= 0 && index < (fullRes.sentinel?.length ?? 0)
+                                        ? fullRes.sentinel?.[index] === true
+                                        : undefined;
+                                },
+                            });
+                            if (isDynParam(editParam)) {
+                                restoreDynSentinels(packed.dense, fullRes.sentinel);
+                            }
+                            return {
+                                startFrame: packed.startFrame,
+                                values: packed.dense,
+                                present,
+                            };
+                        }),
+                    );
                     await uploadFullResCurveSegments({
                         trackId: rootTrackId,
                         param: editParam,
-                        segments: packedPerOverlay,
+                        segments,
                     });
                     // 提交成功：保留覆盖层让波形继续显示提交值，等
                     // 提交之后取的响度快照到达再撤下（消除松手闪屏）。

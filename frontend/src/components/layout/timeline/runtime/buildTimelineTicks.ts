@@ -23,6 +23,8 @@
  */
 
 import type { GridSize } from "../../../../features/session/sessionTypes.ts";
+import { withStage } from "../../../../services/mainThreadBeacon";
+import { growStepUntilSpacing, reportLoopGuard } from "../../../../utils/loopBudget.ts";
 import type { TempoMap } from "../../../../utils/tempoMap.ts";
 import {
     buildTempoGridLines,
@@ -162,7 +164,7 @@ export interface TimelineTick {
  */
 export { TICK_WINDOW_STEP_PX } from "./tickWindow.js";
 
-export function buildTimelineTicks(args: {
+export interface TimelineTicksArgs {
     axis: TimelineAxis;
     bpm: number;
     beatsPerBar: number;
@@ -173,8 +175,44 @@ export function buildTimelineTicks(args: {
     minGridSpacingPx?: number;
     swingPercent?: number;
     tempoMap?: TempoMap | null;
-}): TimelineTick[] {
+}
+
+/**
+ * 生成可见范围内的统一刻度序列。
+ *
+ * 【为什么要包一层 `withStage`】这是**渲染期**最重的一次计算，而它此前完全不在
+ * 信标里。2026-12-05 03:48 那次主线程停了 42 秒，转储只能说出"停在
+ * `history.checkpoint` 之后（`depth=0`）"—— 再往后就没有名字了。包上之后：
+ *
+ * - 卡在里面 ⇒ 转储直接给出 `timeline.ticks`，且 `depth=1`；
+ * - 正常返回 ⇒ 信标退回原处，下一次卡死不会被误归因到这里；
+ * - 超过 16 ms ⇒ 自动落一条 `ui.stage.slow`（见 `mainThreadBeacon`）。
+ */
+export function buildTimelineTicks(args: TimelineTicksArgs): TimelineTick[] {
+    return withStage("timeline.ticks", () => buildTimelineTicksInner(args));
+}
+
+function buildTimelineTicksInner(args: TimelineTicksArgs): TimelineTick[] {
     const axis = args.axis;
+    // 【为什么在这里钳住 `pxPerSec`】下面每个范围都是 `像素 / pxPerSec`。它等于 0
+    // 时得到 `Infinity`，而那会一路传进 `buildTempoGridLines` 的生成循环 —— 那条
+    // 循环在 `Infinity` 上永不结束（见该函数的说明，也正是 2026-12-05 03:48 那次
+    // 42 秒卡死的形状）。钳到一个**正的有限值**之后，退化输入只会得到"一段极长但
+    // 有限的视口"，而那条路径上有条数上限兜底。
+    /*
+     * 【退化轴：直接返回空，而不是把它钳成一个极小的正数】
+     *
+     * 钳成 `1e-9` 看起来"安全"，实际是把 `像素 / pxPerSec` 变成了 `1.2e12` 秒的
+     * 视口跨度 —— 而生成循环会真的去铺满它。实测：把 `pxPerSec` 钳到 `1e-9` 之后，
+     * `buildTimelineTicks` 直接把测试进程的堆打爆（4 GB）。
+     *
+     * 物理上，`pxPerSec <= 0` 或非有限意味着**时间根本投影不到像素**：这种轴画不出
+     * 任何刻度。返回空 + 留一条读数，比"画出一段看似合理、实则无意义的刻度"诚实。
+     */
+    if (!Number.isFinite(axis.pxPerSec) || axis.pxPerSec <= 0) {
+        reportLoopGuard("buildTimelineTicks.degenerateAxis", { pxPerSec: axis.pxPerSec });
+        return [];
+    }
     const pxPerSec = axis.pxPerSec;
     const bpm = Math.max(1, args.bpm);
     const beatsPerBar = Math.max(1, Math.round(args.beatsPerBar || 4));
@@ -216,10 +254,14 @@ export function buildTimelineTicks(args: {
                 ) || MAX_WEAK_GRID_LINES,
             ),
         );
-        stepBeats = Math.max(1e-9, gridStepBeats(grid));
-        while (spanBeats / stepBeats > maxWeak) {
-            stepBeats *= 2;
-        }
+        // `spanBeats / stepBeats <= maxWeak` ⇔ `stepBeats >= spanBeats / maxWeak`。
+        // 有界放大：`maxWeak` 或 `spanBeats` 退化时裸 `while` 不会终止。
+        stepBeats = growStepUntilSpacing({
+            step: Math.max(1e-9, gridStepBeats(grid)),
+            unit: 1,
+            target: spanBeats / maxWeak,
+            label: "buildTimelineTicks.stepBeats",
+        });
         const maxStrong = Math.max(1, Math.ceil(maxWeak / 3));
         strongStride = Math.max(1, Math.ceil(spanBeats / beatsPerBar / maxStrong));
     } else {
@@ -346,9 +388,12 @@ export function buildTimelineTicks(args: {
             if (swingOn && stride % 2 !== 0) continue;
             return stride;
         }
-        let stride = minStride;
-        while (stride * stepPx < spacingPx - 1e-9) stride *= 2;
-        return stride;
+        return growStepUntilSpacing({
+            step: minStride,
+            unit: stepPx,
+            target: spacingPx - 1e-9,
+            label: "buildTimelineTicks.labelStrideFor",
+        });
     };
     /** 本视口的标签栅格步长（以 `stepBeats` 为单位）。 */
     const labelStride = labelStrideFor(pxPerBeat, beatsPerBar);

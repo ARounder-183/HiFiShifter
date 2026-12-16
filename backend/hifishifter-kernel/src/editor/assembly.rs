@@ -82,6 +82,14 @@ pub struct RegionRow {
     /// ARA `AudioSource.durationSeconds`；`0` = 未知。
     pub source_duration_sec: f64,
     pub source_channels: i32,
+    /// 这条 region 的源窗口**整条越界**，没有任何可读素材。
+    ///
+    /// 【为什么仍然要产出这一行】I9：任何映射异常都只允许降级一段**音频**，绝不允许
+    /// 让一个**片段**从时间线上消失。退化行保留媒体身份、名称与几何，只把源窗口收成
+    /// 空 —— 渲染侧据此输出静音，界面上是一条"有名字、静音的片段"。
+    /// 此前这类 region 被整条跳过：item 拿不到媒体身份 ⇒ 界面出现一条永远"正在等待
+    /// 宿主完成音频分配"的占位 ⇒ 它进不了 `clip_ids` ⇒ 显示/分析两份投影永久不同。
+    pub degenerate: bool,
 }
 
 /// 一条 take 的宿主读数 —— 与 [TakeGeometry] **逐字段同形**，
@@ -94,6 +102,8 @@ pub struct TakeRow {
     pub active: bool,
     pub geometry: TakeGeometry,
     pub channel_mode: i32,
+    /// Take 级 MIDI 内容；None = 音频 take。
+    pub midi_take: Option<crate::midi_take::MidiTakeData>,
 }
 
 /// 一个宿主 item —— **输入**，一行。
@@ -164,6 +174,29 @@ impl Assembly {
         timeline.clips = self.clips.clone();
         timeline.bpm = bpm;
         timeline.project_sec = project_sec;
+        // 【不变量：clip 必须有轨】装配的轨道行来自 **region 侧**（`ara-sequence-*`），
+        // 而 MIDI item 没有 ARA region —— 它的 clip 只能拿宿主清单给的轨道 id
+        // （`host-track-{guid}`）。那条轨不在 region 表里，于是"clip 指向一条不存在的
+        // 轨道"会成为**装配产物**的常态，而下游（`workspace_timeline_locked` 的父链
+        // 求解）把它当成"轨道身份缺失"直接失败 ⇒ 一个 MIDI item 能让整份工作区
+        // 时间线打不开（用户看到的是报错 + 所有 Clip 停在占位）。
+        //
+        // 修法放在装配器：它已经知道"有哪些 clip"，补一条占位轨是**结构上正确**的
+        // （轨道名/顺序随后由清单投影覆盖），而不是让每个读者各自兜底。
+        let mut known: BTreeSet<String> = timeline.tracks.iter().map(|t| t.id.clone()).collect();
+        for clip in &timeline.clips {
+            if !known.insert(clip.track_id.clone()) {
+                continue;
+            }
+            if let Ok(track) = serde_json::from_value::<crate::state::Track>(json!({
+                "id": clip.track_id,
+                "name": clip.track_id,
+                "order": timeline.tracks.len() as i32,
+                "compose_enabled": true,
+            })) {
+                timeline.tracks.push(track);
+            }
+        }
         timeline
     }
 
@@ -328,7 +361,15 @@ pub fn assemble(items: &[ItemRow], rows: &[RegionRow]) -> Assembly {
                 }
                 assembly.clips.push(clip);
             }
-            Err(error) => log::warn!("[ara] host item {} cannot be assembled: {error}", item.guid),
+            // 【逐 item 的失败必须限流】一张坏 item 不会只坏一条：宿主的整批粘贴
+            // 会让同一个原因连报几十次，而"装配不了"这件事本身只值得看一眼。
+            Err(error) => {
+                crate::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "ara.assembly.item-failed",
+                    format_args!("[ara] host item {} cannot be assembled: {error}", item.guid),
+                );
+            }
         }
     }
     assembly
@@ -340,8 +381,19 @@ pub fn assemble(items: &[ItemRow], rows: &[RegionRow]) -> Assembly {
 /// 手写字面量意味着每一处默认值都有**两个**来源（serde 与这里），而它们迟早会分叉。
 /// 走同一条反序列化路径，本函数产出的 clip 与"产品加载工程时"的 clip 逐字段同构。
 pub fn clip_for_region(row: &RegionRow) -> Result<Clip, String> {
+    if row.degenerate {
+        log::warn!(
+            "[ara] region {} has no readable source window; the clip is kept and plays silence",
+            row.key
+        );
+    }
     let clip_id = row.clip_id.clone();
     let take_id = format!("{clip_id}-take-1");
+    // 【内容身份的唯一发布点】见 [`crate::state::ClipContentIdentity`]。
+    let identity_json = serde_json::to_value(crate::state::ClipContentIdentity::for_ara_source(
+        &row.source_id,
+    ))
+    .ok();
     let name = if row.name.trim().is_empty() {
         clip_id.clone()
     } else {
@@ -359,6 +411,8 @@ pub fn clip_for_region(row: &RegionRow) -> Result<Clip, String> {
             "id": take_id,
             "name": name,
             "source_path": row.source_id,
+            "content_id": format!("ara://{}", row.source_id),
+            "content_identity": identity_json,
             "source_start_sec": row.source_start_sec,
             "source_end_sec": row.source_end_sec,
             "playback_rate": row.playback_rate,
@@ -397,7 +451,16 @@ pub fn clip_for_item(
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| clip_id.clone())
     };
+    // 【退化 region ⇒ 空源窗口】这条 item 的 ARA 源窗口整条越界（素材被替换 / 宿主
+    // 折算误差）：几何与媒体身份照旧，但**音频**必须是静音。空窗口就是"没有可读样本"
+    // 的唯一表达 —— 渲染侧对空窗口输出静音，而不是去读一段不存在的素材。
+    let degenerate_window = media
+        .filter(|row| row.degenerate)
+        .map(|row| (row.source_start_sec, row.source_end_sec));
     let window_of = |take: &TakeRow| -> (f64, f64) {
+        if let Some(window) = degenerate_window {
+            return window;
+        }
         take.geometry
             .forward_source_window()
             .map(|window| (window.start(), window.end()))
@@ -417,6 +480,20 @@ pub fn clip_for_item(
     } else {
         None
     };
+    if degenerate_window.is_some() {
+        log::warn!(
+            "[ara] host item {} maps to a region whose source window is outside the source; \
+             the clip keeps its identity and plays silence",
+            item.guid
+        );
+    }
+    // 【内容身份的唯一发布点】见 [`crate::state::ClipContentIdentity`]。
+    let identity_json = media.and_then(|row| {
+        serde_json::to_value(crate::state::ClipContentIdentity::for_ara_source(
+            &row.source_id,
+        ))
+        .ok()
+    });
     let takes: Vec<serde_json::Value> = item
         .takes
         .iter()
@@ -426,12 +503,15 @@ pub fn clip_for_item(
                 "id": take.id,
                 "name": take.name,
                 "source_path": media.map(|row| row.source_id.clone()),
+                "content_id": media.map(|row| format!("ara://{}", row.source_id)),
+                "content_identity": identity_json,
                 "source_start_sec": start,
                 "source_end_sec": end,
                 "playback_rate": take.geometry.play_rate_magnitude(),
                 "reversed": take.geometry.is_reversed(),
                 "loop_enabled": item.loop_source,
                 "channel_mode": take.channel_mode,
+                "midi_take": take.midi_take,
                 "source_sample_rate": media.map(|row| row.source_sample_rate.max(0.0) as u32),
                 "duration_sec": media.map(|row| row.source_duration_sec),
                 "source_channels": media.map(|row| row.source_channels.max(0) as u16),
@@ -536,6 +616,10 @@ pub fn inherit_media(
             take.source_file_mtime = media.source_file_mtime;
             take.source_file_size = media.source_file_size;
             take.content_id = media.content_id;
+            // 【身份也必须借】见 [`crate::state::ClipContentIdentity`]：它是内容键的
+            // 全部输入。只借 `source_path` 而不借身份，这一轮就会退回到"从路径现算"
+            // —— 而渲染视图与编辑器视图的路径本来就不一样，两个键又回来了。
+            take.content_identity = media.content_identity;
             take.waveform_preview = media.waveform_preview;
             take.pitch_range = media.pitch_range;
         }
@@ -644,6 +728,7 @@ mod tests {
             active: true,
             geometry,
             channel_mode: 0,
+            midi_take: None,
         }
     }
 
@@ -678,6 +763,7 @@ mod tests {
             source_sample_rate: 44_100.0,
             source_duration_sec: 3.0,
             source_channels: 2,
+            degenerate: false,
         }
     }
 
@@ -688,6 +774,41 @@ mod tests {
             order: 0,
             color: String::new(),
         }
+    }
+
+    /// **不变量：每条 clip 都有一条轨道可落脚。**
+    ///
+    /// 【为什么这是回归】MIDI item 没有 ARA region，它的 clip 只能带宿主清单给的轨道
+    /// id（`host-track-{guid}`），而装配的轨道行来自 region 侧（`ara-sequence-*`）。
+    /// 少了补位，装配产物里就有一条"指向不存在轨道"的 clip —— 下游
+    /// `workspace_timeline_locked` 的父链求解会以 `workspace track identity missing`
+    /// 整体失败，用户看到的是报错 + 全部 Clip 停在占位。
+    #[test]
+    fn every_clip_lands_on_an_existing_track() {
+        let mut item = item(
+            "midi-guid",
+            0.0,
+            2.0,
+            vec![take(
+                "t1",
+                geometry(0.0, 2.0, Some(2.0), None, false, false),
+            )],
+        );
+        item.track_id = "host-track-{midi-guid}".into();
+        // region 表为空：这条 item 没有任何 ARA region（正是 MIDI item 的形状）。
+        let assembly = assemble(&[item], &[]);
+        assert_eq!(assembly.clips.len(), 1);
+        let timeline = assembly.timeline(&[], 120.0);
+        assert_eq!(timeline.clips.len(), 1);
+        let clip = &timeline.clips[0];
+        assert!(
+            timeline
+                .tracks
+                .iter()
+                .any(|track| track.id == clip.track_id),
+            "clip 的轨道必须真实存在：clip.track_id={}",
+            clip.track_id
+        );
     }
 
     /// K1：没有宿主清单（ARA-only 后端）时，每条 region 一条 clip，id 与旧映射逐字相同。
@@ -718,6 +839,57 @@ mod tests {
         assert_eq!(assembly.clips[1].source_path.as_deref(), Some("source-22"));
         assert_eq!(assembly.clips[1].source_start_sec, 0.0);
         assert_eq!(assembly.clips[1].source_end_sec, 3.0);
+    }
+
+    /// **I9：一条越界的 region 只降级一段音频，不让 item 失去媒体身份。**
+    ///
+    /// 【为什么这是回归】越界 region 此前被整条跳过 ⇒ 该 item 拿不到 `media` ⇒
+    /// `clip_for_item` 写出 `source_path = null` ⇒ 界面上一条永远"正在等待宿主完成
+    /// 音频分配"的占位，而且它永远进不了 `clip_ids`（`spans` 只为有 region 的 item 建
+    /// 条目）⇒ 显示/分析两份投影永久不同 ⇒ 自激渲染。
+    ///
+    /// 现在：退化行照常给出媒体身份，源窗口收成空（= 静音），`spans` 照常建条目。
+    #[test]
+    fn a_degenerate_region_keeps_the_item_and_plays_silence() {
+        let item = item(
+            "degenerate-guid",
+            0.0,
+            1.0,
+            vec![take(
+                "t1",
+                geometry(0.0, 1.0, Some(1.0), None, false, false),
+            )],
+        );
+        let mut degenerate = row(9, 0.0, 1.0);
+        degenerate.degenerate = true;
+        degenerate.source_start_sec = 3.0;
+        degenerate.source_end_sec = 3.0;
+        let assembly = assemble(&[item], &[degenerate]);
+        assert_eq!(assembly.clips.len(), 1, "item 必须仍然产出一条 clip");
+        let clip = &assembly.clips[0];
+        assert_eq!(
+            clip.source_path.as_deref(),
+            Some("source-9"),
+            "媒体身份必须保留（否则界面是一条永远等待的占位）"
+        );
+        assert_eq!(clip.source_start_sec, 3.0);
+        assert_eq!(clip.source_end_sec, 3.0, "空源窗口 ⇒ 渲染输出静音");
+        assert_eq!(clip.length_sec, 1.0, "几何仍然是宿主的事实");
+        assert_eq!(assembly.spans.get(&clip.id).map(Vec::len), Some(1));
+    }
+
+    /// 没有宿主清单时，退化 region 同样产出一条（静音的）clip，而不是消失。
+    #[test]
+    fn an_unmappable_region_no_longer_hides_the_item() {
+        let mut degenerate = row(4, 0.0, 0.5);
+        degenerate.degenerate = true;
+        degenerate.source_start_sec = 0.0;
+        degenerate.source_end_sec = 0.0;
+        let assembly = assemble(&[], &[degenerate]);
+        assert_eq!(assembly.clips.len(), 1);
+        assert_eq!(assembly.clips[0].source_start_sec, 0.0);
+        assert_eq!(assembly.clips[0].source_end_sec, 0.0);
+        assert_eq!(assembly.spans.len(), 1, "clip_ids 必须仍然能反算出它");
     }
 
     /// K2：**clip 条数 == item 条数**。
@@ -942,18 +1114,22 @@ mod tests {
     /// K12：工程长度 = max(item.start + item.length)，与 region 无关。
     #[test]
     fn k12_project_length_follows_the_items() {
-        let a = item(
+        // 两条 item 落在**同一条**轨道上（本用例只关心工程长度；轨道补位由
+        // `every_clip_lands_on_an_existing_track` 单独覆盖）。
+        let mut a = item(
             "a",
             0.0,
             4.0,
             vec![take("t", geometry(0.0, 4.0, Some(9.0), None, false, false))],
         );
-        let b = item(
+        a.track_id = "track-a".into();
+        let mut b = item(
             "b",
             10.0,
             5.0,
             vec![take("t", geometry(0.0, 5.0, Some(9.0), None, false, false))],
         );
+        b.track_id = "track-a".into();
         let assembly = assemble(&[a, b], &[row(1, 0.0, 1.0)]);
         let timeline = assembly.timeline(&[track("track-a")], 120.0);
         assert_eq!(timeline.project_sec, 15.0);
@@ -1004,6 +1180,84 @@ mod tests {
         assert_eq!(ids(&first), ids(&second));
         assert_eq!(first.spans, second.spans);
         assert_eq!(first.clips[0].start_sec, second.clips[0].start_sec);
+    }
+
+    /// **K17：装配结果与输入顺序无关。**
+    ///
+    /// 【为什么这条不是 K14 的重复】K14 钉的是"同一份输入装配两次结果相同"（幂等）；
+    /// 这一条钉的是"**输入换一个顺序**结果仍然相同"。宿主交付 items / regions 的顺序
+    /// 没有任何保证（一次粘贴的 52 个 region 到达顺序与工程顺序无关），而装配里到处是
+    /// "先到先得"式的选择（最紧的容器、同分则歧义、span 排序）。任何一处把"遍历顺序"
+    /// 当成"优先级"，就会表现成"粘贴之后某几条 clip 的源换了"—— 一个既不报错、也不
+    /// 可复现的缺陷。
+    #[test]
+    fn k17_the_result_does_not_depend_on_input_order() {
+        let items = vec![
+            item(
+                "a",
+                0.0,
+                4.0,
+                vec![take(
+                    "t1",
+                    geometry(0.0, 4.0, Some(9.0), None, false, false),
+                )],
+            ),
+            item(
+                "b",
+                4.0,
+                4.0,
+                vec![take("t2", geometry(1.0, 4.0, Some(9.0), None, false, true))],
+            ),
+            item(
+                "c",
+                8.0,
+                4.0,
+                vec![take(
+                    "t3",
+                    geometry(0.0, 4.0, Some(9.0), None, false, false),
+                )],
+            ),
+        ];
+        let rows = vec![row(1, 0.0, 4.0), row(2, 4.0, 4.0), row(3, 8.0, 4.0)];
+        // 逐项比较的读数：id、起点、长度、源窗口、循环周期。
+        let readout = |assembly: &Assembly| {
+            let mut rows = assembly
+                .clips
+                .iter()
+                .map(|clip| {
+                    format!(
+                        "{}|{:.6}|{:.6}|{:.6}|{:?}",
+                        clip.id,
+                        clip.start_sec,
+                        clip.length_sec,
+                        clip.source_start_sec,
+                        clip.loop_period_sec,
+                    )
+                })
+                .collect::<Vec<_>>();
+            rows.sort();
+            rows
+        };
+        let expected = readout(&assemble(&items, &rows));
+        assert_eq!(expected.len(), 3, "夹具必须先真的装配出三条 clip");
+
+        // 反转：宿主把同一批内容按相反顺序交付。
+        let reversed_items: Vec<_> = items.iter().rev().cloned().collect();
+        let reversed_rows: Vec<_> = rows.iter().rev().cloned().collect();
+        assert_eq!(
+            readout(&assemble(&reversed_items, &reversed_rows)),
+            expected,
+            "输入顺序不得改变装配结果"
+        );
+
+        // 交叉：items 与 regions 的相对顺序**互相**错开（真实回调就是这样交错的）。
+        let rotated_items = vec![items[1].clone(), items[2].clone(), items[0].clone()];
+        let rotated_rows = vec![rows[2].clone(), rows[0].clone(), rows[1].clone()];
+        assert_eq!(
+            readout(&assemble(&rotated_items, &rotated_rows)),
+            expected,
+            "items 与 regions 的相对顺序错开时结果也必须相同"
+        );
     }
 
     /// K15：源总长未知 ⇒ loop_period 为 None，且装配结果**明确标出**它。

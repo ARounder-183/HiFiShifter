@@ -24,7 +24,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import dockReducer from "../features/dock/dockSlice";
 import fileBrowserReducer from "../features/fileBrowser/fileBrowserSlice";
 import keybindingsReducer from "../features/keybindings/keybindingsSlice";
-import { ACTION_META } from "../features/keybindings/defaultKeybindings";
+import { buildMobileActionSections } from "./mobileActions";
 import notebookReducer from "../features/notebook/notebookSlice";
 import recordingReducer from "../features/recording/recordingSlice";
 import sessionReducer from "../features/session/sessionSlice";
@@ -179,13 +179,21 @@ test("顶栏的工具栏按钮打开 sheet，且三个入口互斥", async () =>
     ).toBeNull();
 });
 
-test("ACTION_META 里不得有与工具栏开关同义的重复动作", async () => {
+test("抽屉里不得有与工具栏开关同义的重复动作", async () => {
     // 同一切换在两处各有一份，状态必然不同步（用户会看到"抽屉里关了、工具栏还亮着"）。
+    //
+    // 【为什么判据是**渲染后的抽屉**而不是 ACTION_META】工具栏开关本身也常常需要一个
+    // 键盘入口（例如自动滚屏的 F），于是它必须登记在 ACTION_META 里；真正要防的是
+    // "同一个开关在抽屉里再出现一次"。这条区分由 MOBILE_UNAVAILABLE 承担
+    // （自动滚屏在移动端工具栏 sheet 里已有按钮，抽屉里不再重复）。
     const forbidden = /autoscroll|ripple|playheadzoom|ignoregrouping|dragdirection/i;
     // 钢琴卷帘的"循环拖拽方向"是**另一个面**的画笔方向（与时间轴的 clip 拖拽方向
     // 不是同一个设置），因此不在这条断言的范围里。
-    const duplicates = Object.keys(ACTION_META).filter(
-        (id) => !id.startsWith("pianoRoll.") && forbidden.test(id),
-    );
+    const duplicates = buildMobileActionSections(
+        (key) => String(key),
+        () => null,
+    )
+        .flatMap((section) => section.items.map((item) => item.id))
+        .filter((id) => !id.startsWith("pianoRoll.") && forbidden.test(id));
     expect(duplicates, "工具栏开关不得在动作抽屉里再有一份").toEqual([]);
 });

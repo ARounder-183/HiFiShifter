@@ -22,7 +22,7 @@ import {
     findMainTabset,
     findVisibleFormForPanel,
     normalizeDockLayout,
-    openPanelInLayout,
+    openPanelInLayoutWithForm,
     placeForm,
     type DockPlacement,
     type DockMode,
@@ -299,9 +299,20 @@ const dockSlice = createSlice({
             }>,
         ) {
             const { panelId, placement, float } = action.payload;
-            const existing = findVisibleFormForPanel(state.layout, panelId);
-            state.layout = openPanelInLayout(state.layout, panelId, placement, float ?? null);
-            state.activeFormId = existing ?? findVisibleFormForPanel(state.layout, panelId);
+            /*
+             * 【为什么用 WithForm】多实例面板（MIDI 音符编辑器）每打开一个新片段就
+             * 新建一个窗体。旧写法先取 findVisibleFormForPanel（**第一个**可见实例）
+             * 再打开，于是第二个实例打开后活动标签仍停在第一个上 —— 界面不切换。
+             * 新实现直接用"这次落到的窗体 id"。
+             */
+            const opened = openPanelInLayoutWithForm(
+                state.layout,
+                panelId,
+                placement,
+                float ?? null,
+            );
+            state.layout = opened.layout;
+            state.activeFormId = opened.formId ?? findVisibleFormForPanel(state.layout, panelId);
         },
         closeForm(state, action: PayloadAction<string>) {
             const formId = action.payload;
@@ -579,6 +590,27 @@ const dockSlice = createSlice({
                 forms: {
                     ...state.layout.forms,
                     [formId]: { ...form, title: trimmed || undefined },
+                },
+            };
+        },
+        /**
+         * 写入面板**按内容派生**的标题。
+         *
+         * 与 `renameForm` 分开：那个写的是用户意图（`title`），这个写的是派生结果
+         * （`autoTitle`）。`displayTitleOf` 的优先级是 `title > autoTitle > 注册表`，
+         * 因此自动标题永远不会覆盖用户改名；用户清空标题后自动标题回来。
+         */
+        setFormAutoTitle(state, action: PayloadAction<{ formId: string; title: string }>) {
+            const { formId, title } = action.payload;
+            const form = state.layout.forms[formId];
+            if (!form) return;
+            const trimmed = title.trim().slice(0, 200);
+            if ((form.autoTitle ?? "") === trimmed) return;
+            state.layout = {
+                ...state.layout,
+                forms: {
+                    ...state.layout.forms,
+                    [formId]: { ...form, autoTitle: trimmed || undefined },
                 },
             };
         },
@@ -1249,6 +1281,7 @@ export const {
     setFormFloatMode,
     setTabPosition,
     renameForm,
+    setFormAutoTitle,
     setFormProps,
     saveDockPreset,
     applyDockPreset,

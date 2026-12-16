@@ -71,8 +71,16 @@ export type FrameSpan = { startFrame: number; endFrame: number };
 /** 多选区：归一化的帧区间列表（升序、互不相交也不相接、非空）。 */
 export type ParamSelection = FrameRange[];
 
-/** 与旧 `handleEditOp` 的 `clamp(..., 1, 200_000)` 保持一致的一次操作帧数上限。 */
-export const MAX_SELECTION_FRAMES = 200_000;
+/**
+ * 单个帧区间的**防御性**上限（1 000 000 帧 ≈ 83 分钟 @ 5 ms）。
+ *
+ * 【为什么从 200_000 提高】旧值是 Canvas2D 时代 `handleEditOp` 的钳制，5 ms 帧周期
+ * 下只有 16 分 40 秒 —— 长工程里「全选」会**静默漏掉**后 3/4 的歌，移调 / 量化 /
+ * 复制都只作用于前 16 分钟。读写路径本身早已分段：写入按 65 536 帧 / 512 帧分块，
+ * 读取由工程长度决定（全选一条 83 分钟的曲线 ≈ 8 MB 二进制，一次性可达）。
+ * 保留上限只是为了挡住"选区被拖到天外"这类异常输入，而不是当作工程时长限制。
+ */
+export const MAX_SELECTION_FRAMES = 1_000_000;
 
 function clamp(value: number, min: number, max: number): number {
     return Math.min(max, Math.max(min, value));

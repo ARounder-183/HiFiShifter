@@ -6,6 +6,36 @@
 //! 块机械搬家而来 —— 会话语义不动。
 
 use super::*;
+
+/// 状态栏要读的五个渲染读数（[`EditorSession::render_readout`] 的返回值）。
+///
+/// 【为什么是一个结构而不是五个 getter】这五个量必须来自**同一瞬**：分开读时，
+/// "任务已结束"与"进度还是上一轮的"会各自被采到一次，拼出来的状态片会说
+/// "渲染中 100%"。收成一个结构之后，读侧只可能拿到一份自洽的读数。
+pub(super) struct RenderReadout {
+    pub(super) visible: bool,
+    pub(super) progress: Option<f64>,
+    pub(super) stage: Option<&'static str>,
+    pub(super) ticket: u64,
+    /// 音频线程此刻有没有可服务的快照（`false` = 冷启动 / 素材尚未物化）。
+    ///
+    /// 【为什么带上它而不是只带 `audible_stale`】`audible_state` 的四档里有**两档**
+    /// 由它决定（`preparing` 与 `stale`），而轮询快照必须现算 `audible_state`（见
+    /// `apply_state`）—— 只给一个合成后的布尔，那边就只能猜或者再问一次。
+    pub(super) serviceable: bool,
+}
+
+impl RenderReadout {
+    /// 「你听到的是不是当前编辑」：有作业在跑，**而且**音频线程没有可服务的快照。
+    ///
+    /// 【为什么与 `visible` 分开】后者回答"后台在忙吗"，用户问的是"我听到的是不是
+    /// 旧的"。一次刷新（旧快照仍可服务）在听感上什么都没发生 —— 把它显示成「渲染中」
+    /// 就是本方案要消灭的那句噪音。
+    pub(super) fn audible_stale(&self) -> bool {
+        self.visible && !self.serviceable
+    }
+}
+
 impl EditorSession {
     /// 把界面时间线还原成**音频权威**形态，供 Capture 渲染使用。
     ///
@@ -13,7 +43,11 @@ impl EditorSession {
     /// 磁盘读），而 `RenderInput.sources` 按**源 id** 索引 —— 不做这一步，渲染会因为
     /// "找不到素材"失败。参数曲线不受影响：它就是时间线本身。
     pub(crate) fn render_timeline(&self) -> Result<TimelineState, String> {
-        self.native_timeline(self.timeline.lock_or_recover().clone())
+        self.native_timeline(
+            self.timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clone(),
+        )
     }
 
     /// 把"这次编辑还没被渲染"重新排上队（不推进任何票据）。
@@ -88,6 +122,10 @@ impl EditorSession {
         };
         let current = task.take().unwrap();
         drop(task);
+        // 【任务一离开容器就要收口读数】见 [`Self::render_visible`]：状态快照与
+        // `state()` 读的是"这一轮还活着吗"，晚一步清就等于让一轮已经结束的作业
+        // 继续占用状态栏（而下一轮往往在同一毫秒内就开始）。
+        self.note_render_finished();
         // 【任务结束后必须回到"没有进度"】否则下一次渲染开始前，快照会带着上一轮
         // 的 100% 显示成"渲染中 100%"。
         //
@@ -112,7 +150,11 @@ impl EditorSession {
     /// "取新基线 → 再交一次"这一件事。
     pub(super) fn submit_workspace_edit(&self, timeline: &TimelineState) -> Result<(), String> {
         let document = self.require_document()?;
-        let groups = document.edits.lock_or_recover().groups.clone();
+        let groups = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .groups
+            .clone();
         let groups = if groups.is_empty() {
             None
         } else {
@@ -215,7 +257,11 @@ impl EditorSession {
         // 【为什么排在旁通门之后】"要不要工作"必须先于"能不能开始"：旁通时宿主不会来
         // 取输出，分析是否收敛**不影响**这一轮的结论。把顺序倒过来，一个还没收敛的分析
         // 就会让旁通门永远走不到，而状态栏会一直显示"在分析"。
-        if self.requires_analysis(&self.timeline.lock_or_recover()) {
+        if self.requires_analysis(
+            &self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
+        ) {
             return Err("pitch analysis pending".into());
         }
         Ok(Some((document, generation)))
@@ -244,18 +290,37 @@ impl EditorSession {
         if self.bypass_gate_logged.load(Ordering::Acquire) == decision {
             return;
         }
-        let table = votes
-            .iter()
-            .map(|(writer, playback, reading, age)| {
-                format!(
-                    "{writer}{}:{}{}",
-                    if *playback { "p" } else { "e" },
-                    reading.as_str(),
-                    age.map_or_else(|| "/never".to_owned(), |age| format!("/{age}ms"))
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
+        // 【为什么不再逐条列出写入者】53 个实例时那是一条约 1 KB 的行，而它要回答的
+        // 只有三件事（见本函数的说明）：有没有人投票、有没有人明确说"还在出声"、
+        // 票是不是过期了。三个计数就够了，再加上**第一个**说 `active` 的写入者 ——
+        // 那才是"这条轨真的还在出声"的那个实例，名字本身没有别的信息量。
+        let mut active = 0usize;
+        let mut bypassed = 0usize;
+        let mut unknown = 0usize;
+        let mut first_active: Option<String> = None;
+        let mut oldest_age: Option<u64> = None;
+        for (writer, playback, reading, age) in votes {
+            match reading {
+                crate::host::reaper::FxBypass::Active => {
+                    active += 1;
+                    if first_active.is_none() {
+                        first_active =
+                            Some(format!("{writer}{}", if *playback { "p" } else { "e" }));
+                    }
+                }
+                crate::host::reaper::FxBypass::Bypassed => bypassed += 1,
+                crate::host::reaper::FxBypass::Unknown => unknown += 1,
+            }
+            if let Some(age) = age {
+                oldest_age = Some(oldest_age.map_or(*age, |oldest: u64| oldest.max(*age)));
+            }
+        }
+        let table = format!(
+            "total={} active={active} bypassed={bypassed} unknown={unknown} oldest_age_ms={} first_active={}",
+            votes.len(),
+            oldest_age.map_or_else(|| "never".to_owned(), |age| age.to_string()),
+            first_active.as_deref().unwrap_or("none"),
+        );
         let written = hifishifter_kernel::log_limiter::emit_limited_key(
             log::Level::Warn,
             "ara.bypass.gate",
@@ -338,18 +403,17 @@ impl EditorSession {
             progress_session
                 .render_progress_bits
                 .store(value.to_bits(), Ordering::Release);
-            progress_session.emit(
-                "playback_rendering_state",
-                json!({"active":true,"progress":value,"target":"background"}),
-            );
+            // 【只宣告"看得见"的作业】见 [`RENDER_VISIBLE_AFTER_MS`]：十几毫秒的空轮
+            // 也会走这条回调前的路径，而它一宣告 `active:true` 就必然紧跟一条
+            // `active:false` —— 状态片于是闪一下。快照里的进度值照写，事件只负责
+            // "让已经点亮的状态片动起来"。
+            if progress_session.render_visible() {
+                progress_session.emit(
+                    "playback_rendering_state",
+                    json!({"active":true,"progress":value,"target":"background"}),
+                );
+            }
         });
-        // 【`pass` 就是作业票据】前端用它判断"这是一轮新的作业"，并把上一轮的高水位
-        // 清零。没有它，一次被取消的作业留下的 60% 会挡住下一个作业的 0~59% ——
-        // 用户看到的就是"卡在某个百分比不动"或"一直 100%"。
-        self.emit(
-            "playback_rendering_state",
-            json!({"active":true,"progress":0.0,"target":"background","pass":ticket}),
-        );
         let worker = RenderTask::spawn(ticket, generation, cancel, move || {
             document.apply_workspace_edits_with_progress(
                 job_cancel.clone(),
@@ -364,6 +428,14 @@ impl EditorSession {
             )
         })?;
         *self.render_task.lock_or_recover() = Some(worker);
+        // 【`pass` 就是作业票据】前端用它判断"这是一轮新的作业"，并把上一轮的高水位
+        // 清零。没有它，一次被取消的作业留下的 60% 会挡住下一个作业的 0~59% ——
+        // 用户看到的就是"卡在某个百分比不动"或"一直 100%"。
+        //
+        // 【为什么宣告不在这里】见 [`RENDER_VISIBLE_AFTER_MS`]：这一刻任务才刚建起来，
+        // 大多数轮次会在几十毫秒内返回 `Nothing`。宣告交给 actor 的
+        // `announce_visible_render`，它只在任务真的活过了门槛之后发一次。
+        self.note_render_started();
         Ok(())
     }
 
@@ -406,7 +478,11 @@ impl EditorSession {
             self.emit_state();
             return Ok(());
         }
-        if self.requires_analysis(&self.timeline.lock_or_recover()) {
+        if self.requires_analysis(
+            &self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
+        ) {
             return Err("pitch analysis pending".into());
         }
         let generation = self.generation.load(Ordering::Acquire);
@@ -420,10 +496,6 @@ impl EditorSession {
             .store(Stage::Idle.encode(), Ordering::Release);
         self.render_progress_bits
             .store(0.0_f64.to_bits(), Ordering::Release);
-        self.emit(
-            "playback_rendering_state",
-            json!({"active":true,"progress":0.0,"target":"background"}),
-        );
         let worker = RenderTask::spawn(ticket, generation, cancel, move || {
             owner.capture_prepare_job(job_cancel.clone())?;
             if current.closed.load(Ordering::Acquire) {
@@ -439,6 +511,7 @@ impl EditorSession {
             Ok(ApplyOutcome::Published)
         })?;
         *self.render_task.lock_or_recover() = Some(worker);
+        self.note_render_started();
         Ok(())
     }
 
@@ -461,6 +534,100 @@ impl EditorSession {
                 progress,
             )
             .map(|_| ())
+    }
+
+    /// 这一轮渲染是否**值得**出现在状态栏上（见 [`RENDER_VISIBLE_AFTER_MS`]）。
+    pub(super) fn render_visible(&self) -> bool {
+        self.render_visible_for().is_some()
+    }
+
+    /// 门槛之后已经活了多久（`None` = 没有任务，或还没跨过门槛）。
+    ///
+    /// 【为什么要返回时长而不是布尔】宣告日志要能回答「它活了多久才被看见」—— 那个数
+    /// 正是判断「该不该点亮」的唯一依据；分两次读会把同一把叶子锁取两遍，也允许
+    /// 「刚跨过门槛」与「已经很久」之间插进一次翻转。
+    fn render_visible_for(&self) -> Option<Duration> {
+        let started = *self.render_started.lock_or_recover();
+        let elapsed = started?.elapsed();
+        (elapsed >= Duration::from_millis(RENDER_VISIBLE_AFTER_MS)).then_some(elapsed)
+    }
+
+    /// 空轮的下一轮重试间隔（见 `DocumentSession::empty_round_retry`）。
+    ///
+    /// 【为什么在会话上再包一层】判据住在文档里（它才是空轮计数的所有者），而调用方
+    /// 是 actor —— 它手上只有会话。没有文档（Capture）时会话自己的重试节奏就是答案。
+    pub(super) fn empty_round_retry(&self) -> Duration {
+        self.document().map_or(RENDER_RETRY_INTERVAL, |document| {
+            document.empty_round_retry()
+        })
+    }
+
+    /// 记下"这一轮任务开始了"（任务对象入表**之后**调用）。
+    pub(super) fn note_render_started(&self) {
+        *self.render_started.lock_or_recover() = Some(Instant::now());
+        self.render_announced.store(false, Ordering::Release);
+    }
+
+    /// 记下"这一轮任务结束了"（`complete_render` 取走任务**之后**调用）。
+    ///
+    /// 【为什么在这里打一行】状态片"闪了一下"是用户报障的原文，而它有两类完全不同的
+    /// 成因：真的有一轮看得见的作业（那就该亮，用户看到的是正常工作），或者一轮短到
+    /// 本该被门槛挡住的作业（那是缺陷）。只有"亮过就记一行熄灭"能把两者分开 ——
+    /// 亮/灭各一行，中间夹着的时长就是答案。没亮过的轮次**一行都不写**。
+    pub(super) fn note_render_finished(&self) {
+        let started = self.render_started.lock_or_recover().take();
+        let announced = self.render_announced.swap(false, Ordering::AcqRel);
+        if let (Some(started), true) = (started, announced) {
+            log::debug!(
+                "[render] status chip off after {} ms (ticket={})",
+                started.elapsed().as_millis(),
+                self.render_ticket.load(Ordering::Acquire),
+            );
+        }
+    }
+
+    /// 任务活过门槛之后向视图宣告一次 `active:true`（actor 每轮调用，幂等）。
+    ///
+    /// 【为什么宣告要由 actor 做】渲染入口这一刻刚把任务建起来，而绝大多数轮次会在
+    /// 几十毫秒内返回 `Nothing`（宿主拖动 clip 时的空模型）。在入口处宣告就是给每一
+    /// 个空轮发一对 `active:true`/`active:false`，状态片随之闪烁。actor 每轮醒一次
+    /// （≤100 ms），只有真的活过 [`RENDER_VISIBLE_AFTER_MS`] 的任务才值得这一条。
+    pub(super) fn announce_visible_render(&self) {
+        let Some(elapsed) = self.render_visible_for() else {
+            return;
+        };
+        if self.render_announced.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // 【亮起那一行】与 `note_render_finished` 的熄灭行成对：中间那个时长就是状态片
+        // 在屏幕上停留的时间。一眼就能看出"闪了一下"（几十毫秒）与"渲染了三秒"。
+        log::debug!(
+            "[render] status chip lit after {} ms (ticket={} stage={})",
+            elapsed.as_millis(),
+            self.render_ticket.load(Ordering::Acquire),
+            self.render_stage_now().as_str().unwrap_or("none"),
+        );
+        self.emit(
+            "playback_rendering_state",
+            json!({
+                "active":true,
+                "progress":self.visible_render_progress(true),
+                "target":"background",
+                "pass":self.render_ticket.load(Ordering::Acquire),
+            }),
+        );
+    }
+
+    /// 状态栏要读的渲染读数 —— **唯一判据**（`state()` 与 250 ms 快照共用）。
+    pub(super) fn render_readout(&self) -> RenderReadout {
+        let visible = self.render_visible();
+        RenderReadout {
+            visible,
+            progress: self.visible_render_progress(visible),
+            stage: self.render_stage_now().as_str(),
+            ticket: self.render_ticket.load(Ordering::Acquire),
+            serviceable: self.has_serviceable_snapshot(),
+        }
     }
 
     /// 快照里该报的渲染进度（`None` = 没有可报的进度）。

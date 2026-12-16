@@ -48,6 +48,10 @@ def main() -> int:
             ".prettierignore",
         }:
             continue
+        # A tracked file deleted in the working tree (but not staged yet) has no
+        # content to validate; the commit that removes it drops it from the index.
+        if not path.is_file():
+            continue
         try:
             data = path.read_bytes()
         except OSError as error:

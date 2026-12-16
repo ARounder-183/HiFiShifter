@@ -359,7 +359,12 @@ impl ExtensionOwner {
                 // 【为什么还要看 clips 是否为空】版本闸之前还有一道“空时间线直接
                 // 返回”的门（那份输入不会推进 `capture_prepared`）；不把这一支算进
                 // 来，空时间线的会话会在这里永远“不空转”。
-                if session.timeline.lock_or_recover().clips.is_empty() {
+                if session
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                    .clips
+                    .is_empty()
+                {
                     return true;
                 }
                 (session.timeline_revision(), true)
@@ -458,6 +463,10 @@ impl ExtensionOwner {
             crate::render::input::RenderOutcome::Snapshots(snapshots) => snapshots,
             crate::render::input::RenderOutcome::Nothing => {
                 log::debug!("[capture] this round has no renderable clip; nothing is published");
+                return Ok(());
+            }
+            crate::render::input::RenderOutcome::Silence => {
+                log::debug!("[capture] timeline has no audio content; silence is expected");
                 return Ok(());
             }
         };
@@ -960,16 +969,43 @@ impl ExtensionOwner {
         // "位置在走、门却关了"才是缺陷证据（那个块会被真的播出来）。结构上线之
         // 后它应当恒为 0。
         let gate = self.gate_cleared_rolling.load(Ordering::Relaxed);
-        if misses == 0 && fallback == 0 && past_end == 0 && gate == 0 {
+        // 【越界读只有在"位置在走"时才算缺陷】停播 / 光标钉在包尾时宿主照样按固定
+        // 位置 process，读越界是必然的 —— 把它算进告警会让"停在素材末尾"永远刷一行，
+        // 而那一条读数从来不需要人看一眼。与 `gate_cleared_rolling` 同一口径：
+        // 只报"位置在走、内容却没了"的那一半。
+        let rolling = self.transport_is_rolling();
+        let past_end_alarming = rolling && past_end > 0;
+        if misses == 0 && fallback == 0 && gate == 0 && !past_end_alarming {
             return;
         }
-        hifishifter_kernel::log_limiter::emit_limited_key(
+        // 【按"形状"边沿触发，不按计数】四个计数都只增不减：直接拿它们当键等于
+        // 每块都变一次，与"每块打一行"没有区别（现场日志里它占 10162/26617 行正是
+        // 这么来的）。真正携带信息的边沿是"这一类问题出现了"，于是键取四个布尔。
+        // 计数本身仍在行里，读者看到的是"从会话开始累计了多少"。
+        hifishifter_kernel::log_limiter::emit_on_change(
             log::Level::Warn,
             "ara.snapshot.readout",
-            format_args!(
-                "[ara] snapshot readout: misses={misses} past_end={past_end} fallback_blocks={fallback} gate_rolling={gate}                  (misses>0 = 没有快照; past_end>0 = 播放头越过了已发布快照的末尾;                 这两种是逐样本的 0; gate_rolling>0 = 位置在走却把整块门成了零)"
-            ),
+            (misses > 0, past_end_alarming, fallback > 0, gate > 0),
+            || {
+                format!(
+                    "[ara] snapshot readout: misses={misses} past_end={past_end} fallback_blocks={fallback} gate_rolling={gate} rolling={rolling} (misses>0 = 没有快照; past_end>0 且 rolling = 播放头越过了已发布快照的末尾; 这两种是逐样本的 0; gate_rolling>0 = 位置在走却把整块门成了零)"
+                )
+            },
         );
+    }
+
+    /// 传输此刻是不是在走（读最近一块留下的相位读数）。
+    ///
+    /// 【为什么不问宿主】本函数的调用方都在**非实时线程**上（会话 actor / 界面定时器），
+    /// 而宿主的播放位只能由音频线程交付。`last_playing` 正是每个实时块写下的那一份
+    /// 读数（`playback.rs` 每块一次 relaxed store）：读它不需要锁，也不会跨线程等宿主。
+    ///
+    /// 【为什么"最近一块"够用】读数只用来决定"越界读要不要算缺陷"。判断错一个块不
+    /// 影响任何行为 —— 它只影响一行日志要不要打出来。
+    pub(super) fn transport_is_rolling(&self) -> bool {
+        self.streams[ProcessStream::Realtime.index()]
+            .last_playing
+            .load(Ordering::Acquire)
     }
 
     /// 把**最近一块**的宿主上下文打成一行（非实时线程；由会话 actor 驱动）。
@@ -1007,6 +1043,70 @@ impl ExtensionOwner {
         log::debug!("{line}");
     }
 
+    /// 把**音频线程**记下的 pass 读数汇总成一行（非实时线程）。
+    ///
+    /// 【为什么必须搬出来】那一行此前直接在 `process` 里 `log::debug!`：取日志的全局
+    /// 互斥锁、`speed` 那段还要 `format!` 分配，全都在实时线程上。一次不可预测的阻塞
+    /// 就是一次爆音 / 丢帧，而它描述的绝大多数是**正常**的换遍。
+    ///
+    /// 【为什么按 30 s 汇总】一次 10 分钟的会话里逐遍打就是几百行，而"换了几遍、最后
+    /// 一遍为什么"这两个问题一秒钟就能从汇总里读出来。
+    pub(crate) fn report_capture_passes(&self) {
+        const INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+        let total: u64 = self
+            .streams
+            .iter()
+            .map(|geometry| geometry.pass.load(Ordering::Acquire))
+            .sum();
+        if total == 0 {
+            return;
+        }
+        {
+            let mut last = self.last_pass_report.lock_or_recover();
+            if let Some((seen, at)) = *last {
+                if seen == total || at.elapsed() < INTERVAL {
+                    return;
+                }
+            }
+            *last = Some((total, std::time::Instant::now()));
+        }
+        let streams = [
+            ProcessStream::Realtime,
+            ProcessStream::Prefetch,
+            ProcessStream::Offline,
+        ]
+        .into_iter()
+        .filter_map(|stream| {
+            let geometry = &self.streams[stream.index()];
+            let pass = geometry.pass.load(Ordering::Acquire);
+            if pass == 0 {
+                return None;
+            }
+            Some(format!(
+                "{}:pass={pass},reason={},raw={},local={},frames={},kind={}",
+                stream.as_str(),
+                PassReason::from_code(geometry.pass_reason.load(Ordering::Acquire))
+                    .map_or("none", |reason| reason.as_str()),
+                geometry.pass_raw.load(Ordering::Acquire),
+                geometry.pass_local.load(Ordering::Acquire),
+                geometry.pass_frames.load(Ordering::Acquire),
+                CapturePassKind::from_code(geometry.pass_kind.load(Ordering::Acquire)).as_str(),
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+        // 【这两个读数一并带上】它们此前只在音频线程那一行里出现过（`speed=` 是
+        // "这一遍是渲染还是实时监听"的直接证据，`fed=` 是喂入总帧数）。搬走那一行
+        // 之后必须有人继续报它们，否则判读那一段的依据就消失了。
+        log::debug!(
+            "[capture] passes total={total} [{streams}] speed={} fed={}",
+            self.processing_pass
+                .feed_speed()
+                .map(|speed| format!("{speed:.0}x"))
+                .unwrap_or_else(|| "n/a".to_owned()),
+            self.processing_pass.feed_total_frames(),
+        );
+    }
     /// 【B0】把 I-2 / I-3 的读数打成两行。**非实时线程**（UI 定时器）。
     ///
     /// 【为什么要这两行】本轮之前，排查"咔"只能靠"用户再听一遍"：插件里没有

@@ -6,6 +6,7 @@
 //! 机械搬家而来 —— 会话语义不动。
 
 use super::*;
+use crate::sync::DOCUMENT_TRANSACTION;
 impl EditorSession {
     pub(in crate::editor) fn move_private_track(
         &self,
@@ -13,7 +14,10 @@ impl EditorSession {
         index: usize,
         parent: Option<String>,
     ) -> Result<(), String> {
-        let before = self.timeline.lock_or_recover().clone();
+        let before = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone();
         if !before.tracks.iter().any(|track| track.id == id) || index > 10000 {
             return Err("unknown private track or invalid index".into());
         }
@@ -33,7 +37,9 @@ impl EditorSession {
         // 只记一次历史并通知，不走宿主分组通道 —— 那条通道写的是宿主撤销栈。
         let Some(document) = self.document() else {
             self.checkpoint_timeline(&before, HistoryOp::MoveTrack);
-            *self.timeline.lock_or_recover() = candidate;
+            *self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = candidate;
             self.mark_dirty();
             self.render_requested.store(true, Ordering::Release);
             self.schedule_analysis();
@@ -51,8 +57,12 @@ impl EditorSession {
             .map(|id| id.strip_prefix(&self.namespace).unwrap_or(id).to_owned());
         let (_, grouped) = document.private_parameter_views(selected, Some(&groups))?;
         let revision = {
-            let _transaction = document.transaction.lock_or_recover();
-            let mut edits = document.edits.lock_or_recover();
+            let _transaction = document
+                .transaction
+                .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             if (
                 edits.revision,
                 document.revision.load(Ordering::Acquire),
@@ -75,7 +85,9 @@ impl EditorSession {
             .map(|(root, params)| (format!("{}{root}", self.namespace), params))
             .collect();
         self.checkpoint_timeline(&before, HistoryOp::MoveTrack);
-        *self.timeline.lock_or_recover() = candidate;
+        *self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = candidate;
         {
             let view = document.workspace_view()?;
             let mut loaded = self.loaded.lock_or_recover();
@@ -99,13 +111,119 @@ impl EditorSession {
         }
     }
 
+    /// 刷新非 ARA 的宿主 MIDI 工作区。
+    ///
+    /// 只读 NativeHost 的 UI 清单；不需要 DocumentSession。ARA 形态返回 `Ok(false)`
+    /// （由清单投影负责），Capture 形态返回 `Ok(true)`。
+    pub(crate) fn refresh_host_midi_workspace(
+        &self,
+        owner: &Arc<crate::render::extension::ExtensionOwner>,
+    ) -> Result<bool, String> {
+        if !self.is_capture() {
+            return Ok(false);
+        }
+        let host = owner
+            .native_host()
+            .ok_or("host MIDI requires a native host")?;
+        let authorized = || !owner.is_closed();
+        self.host_midi.refresh(&host, &authorized, &[])?;
+        Ok(true)
+    }
+
+    /// 按 clip id 取非 ARA 的宿主 MIDI target。
+    pub(crate) fn host_midi_target(&self, clip_id: &str) -> Option<crate::host::HostMidiTarget> {
+        self.host_midi.find(clip_id)
+    }
+
+    /// 这条片段最近一次 MIDI 读取走的路径。
+    ///
+    /// 【为什么它属于会话而不是快照】内核的 `MidiTakeSnapshot.expression_round_trip`
+    /// 是**能力位**，而能力位由宿主读路径决定（`EventTable` 才允许写回控制器）。
+    /// 时间线里只存 `MidiTakeData`，读路径只存在于宿主清单的快照上 —— 因此
+    /// `get_midi_take` 必须回到这里问一次。ARA 形态没有这条工作区，恒返回 `None`
+    /// （ARA 的 take 由清单投影，能力位保持内核默认的 Full）。
+    pub(crate) fn host_midi_read_path(
+        &self,
+        clip_id: &str,
+    ) -> Option<crate::host::reaper::MidiReadPath> {
+        let bare = clip_id.strip_prefix(&self.namespace).unwrap_or(clip_id);
+        self.host_midi
+            .find(bare)
+            .and_then(|target| target.snapshot)
+            .map(|snapshot| snapshot.read_path)
+    }
+
+    /// 非 ARA 工作区里的**写**目标：宿主没报可写时给出与能力位同一句错误。
+    ///
+    /// 【为什么单独一个入口】"这个宿主有没有 MIDI 写口"（能力位）与"这条 take 可不可写"
+    /// （宿主自己报的）是两件事；命令层只该看到结论，不该自己拼两个判据。
+    pub(crate) fn host_midi_write_target(
+        &self,
+        clip_id: &str,
+    ) -> Result<crate::host::HostClipTarget, String> {
+        let target = self
+            .host_midi
+            .find(clip_id)
+            .ok_or("host MIDI target unavailable")?;
+        if !target.writable {
+            return Err("host MIDI write is unavailable".into());
+        }
+        Ok(target.target)
+    }
+
+    /// 剪贴板里那一段 MIDI 载荷（按 GUID）。锁只覆盖一次克隆。
+    ///
+    /// 【为什么收成方法】宿主 UI 线程上的导入命令要读它；把锁留在会话里，命令层就只剩
+    /// "要一段字节"，而这段临界区从不跨宿主回调（见 `check-host-thread-locks`）。
+    pub(crate) fn clipboard_midi_payload(&self, guid: &str) -> Option<Vec<u8>> {
+        let cache = self.clipboard_midi.lock_or_recover();
+        cache
+            .iter()
+            .find(|(id, _)| id == guid)
+            .map(|(_, bytes)| bytes.clone())
+    }
+
+    /// 把"这条新 item 的音高来源"种进文档编辑表。
+    ///
+    /// 【为什么必须同步种】宿主不保存音高来源；下一轮清单投影会用宿主快照覆盖
+    /// `midi_take`，只有编辑表里先有这一条，投影才知道来源是开的。锁只覆盖一次
+    /// `BTreeMap` 插入，与 `ui_index` 同级的短临界区。
+    pub(crate) fn seed_midi_pitch_source(
+        &self,
+        item_guid: &str,
+        state: hifishifter_kernel::midi_take::PitchSourceState,
+    ) {
+        let Some(document) = self.document() else {
+            return;
+        };
+        document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .midi_pitch_sources
+            .insert(
+                crate::state_channel::midi_clip_pitch_source_key(&format!("ara-item-{item_guid}")),
+                state,
+            );
+    }
+
+    /// 非 ARA 工作区里的轨道写目标。
+    pub(crate) fn host_midi_track_target(
+        &self,
+        track_id: &str,
+    ) -> Option<crate::host::HostTrackTarget> {
+        let bare = track_id.strip_prefix(&self.namespace).unwrap_or(track_id);
+        self.host_midi.track_target(bare)
+    }
+
     /// 时间线上是否有**可保存的用户内容**（不要求 `is_loaded`）。
     ///
     /// 【为什么不能只看 `is_loaded`】`setState` 恢复后、actor 第一次加载前，时间线
     /// 可能已经被测试/恢复路径直接写入；此时 live 编辑就是权威，不能因为"还没走
     /// 加载流程"而回落到空载荷。
     pub(crate) fn has_live_capture_edits(&self) -> bool {
-        let timeline = self.timeline.lock_or_recover();
+        let timeline = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         !timeline.params_by_root_track.is_empty()
             || !timeline.tracks.is_empty()
             || !timeline.project_scale_notes.is_empty()
@@ -141,8 +259,13 @@ impl EditorSession {
     /// 【为什么 ARA 形态也允许调用】调用方已经按形态分支；这里不做形态判断，
     /// 是为了让"存的是不是用户内容"这一条只有一个定义。
     pub(crate) fn serialize_capture_edits(&self) -> Result<Vec<u8>, String> {
-        crate::editor::capture_edits::capture(&self.timeline.lock_or_recover(), &self.namespace)
-            .encode()
+        crate::editor::capture_edits::capture(
+            &self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
+            &self.namespace,
+        )
+        .encode()
     }
 
     /// 会话尚未加载时间线时，序列化**恢复载荷**。
@@ -322,7 +445,9 @@ impl EditorSession {
         // 刷新会让 GUI 做两遍工作。
         let tempo_changed = match document.clock.tempo() {
             Some(tempo) => {
-                let mut timeline = self.timeline.lock_or_recover();
+                let mut timeline = self
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
                 let changed = (timeline.bpm - tempo).abs() > 1e-6;
                 timeline.bpm = tempo;
                 changed
@@ -433,11 +558,21 @@ impl EditorSession {
                 // 把它当位置发出去，等于让一次时间线刷新把光标拽回一个已经过期的点。
                 // 本地查看游标至少是用户自己放的位置（与"没有时钟"同一处置）。
                 if view.provenance == crate::render::transport::Provenance::Stale && !view.playing {
-                    return (self.timeline.lock_or_recover().playhead_sec, false);
+                    return (
+                        self.timeline
+                            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                            .playhead_sec,
+                        false,
+                    );
                 }
                 (view.position_sec, view.playing)
             }
-            None => (self.timeline.lock_or_recover().playhead_sec, false),
+            None => (
+                self.timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                    .playhead_sec,
+                false,
+            ),
         }
     }
 

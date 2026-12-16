@@ -92,11 +92,30 @@ pub(super) fn preload_waveform_mipmap(
 
 // ===================== batch preload =====================
 
+/// 批量 mipmap 的**逐源**结果：与前端 `BatchWaveformMipmapEntry` 一一对应。
+///
+/// 【为什么不是 HashMap】Tauri 会把 HashMap 序列化成 JSON object，而前端是按
+/// **数组**逐条 `for (const entry of batchResult)` 的 —— 对 object 迭代直接抛
+/// `TypeError: e is not iterable`（VocalShifter 导入后的 batchPreload 现场）。
+/// 数组还保证返回顺序与 `source_paths` 一致。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BatchWaveformMipmapEntry {
+    /// 回显请求里的路径（调用方按它 `indexOf` 找回本地缓存条目）。
+    pub path: String,
+    pub ok: bool,
+    /// 尚未就绪（瞬时，可重试）；当前没有独立的 pending 状态，恒为 false。
+    pub pending: bool,
+    /// `[L0_base64, L1_base64, L2_base64]`；失败时为 `None`。
+    pub data: Option<[String; 3]>,
+    /// 终态失败原因；成功时为 `None`。
+    pub error: Option<String>,
+}
+
 /// 批量获取多个音频文件的所有 3 级 mipmap 数据（Base64 编码）
 ///
 /// 将 N 个文件 × 3 级 = 3N 次 IPC 合并为 1 次，大幅减少 IPC 往返开销。
-/// 返回 HashMap<sourcePath, [L0_base64, L1_base64, L2_base64]>。
-/// 若某个文件计算失败，对应值为 3 个空字符串。
+/// 返回逐源结果数组（顺序与 `source_paths` 相同）。
 ///
 /// `levels` 为要**编码并传输**的级别白名单（`None` = 全部三级，与旧行为一致；
 /// 空列表同样按全部处理）。批量预载只落地 L2，却曾让后端把 L0（单级 ≈ 159MB/小时
@@ -106,9 +125,9 @@ pub(super) fn batch_get_waveform_mipmap(
     state: State<'_, AppState>,
     source_paths: Vec<String>,
     levels: Option<Vec<u8>>,
-) -> std::collections::HashMap<String, [String; 3]> {
+) -> Vec<BatchWaveformMipmapEntry> {
     let encoder = base64::engine::general_purpose::STANDARD;
-    let mut result = std::collections::HashMap::with_capacity(source_paths.len());
+    let mut result = Vec::with_capacity(source_paths.len());
 
     let mut selected = [false; 3];
     match &levels {
@@ -135,14 +154,55 @@ pub(super) fn batch_get_waveform_mipmap(
                         encoded[level] = encoder.encode(data.to_binary_level(level));
                     }
                 }
-                result.insert(path, encoded);
+                result.push(BatchWaveformMipmapEntry {
+                    path,
+                    ok: true,
+                    pending: false,
+                    data: Some(encoded),
+                    error: None,
+                });
             }
             Err(e) => {
                 log::warn!("waveform mipmap batch compute failed for {path}: {e}");
-                result.insert(path, [String::new(), String::new(), String::new()]);
+                result.push(BatchWaveformMipmapEntry {
+                    path,
+                    ok: false,
+                    pending: false,
+                    data: None,
+                    error: Some(e),
+                });
             }
         }
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BatchWaveformMipmapEntry;
+
+    /// 前端按数组 `for (const entry of batchResult)` 消费这一条：object 会直接抛
+    /// `TypeError: e is not iterable`。形状必须是 `{path,ok,pending,data,error}`。
+    #[test]
+    fn batch_entries_serialise_as_the_frontend_array_contract() {
+        let entries = vec![BatchWaveformMipmapEntry {
+            path: "a.wav".to_string(),
+            ok: true,
+            pending: false,
+            data: Some(["L0".to_string(), String::new(), "L2".to_string()]),
+            error: None,
+        }];
+        let value = serde_json::to_value(&entries).unwrap();
+        assert!(
+            value.is_array(),
+            "the frontend iterates the result with for..of"
+        );
+        let first = &value[0];
+        assert_eq!(first["path"], "a.wav");
+        assert_eq!(first["ok"], true);
+        assert_eq!(first["pending"], false);
+        assert_eq!(first["data"][2], "L2");
+        assert!(first["error"].is_null());
+    }
 }

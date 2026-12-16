@@ -1,6 +1,6 @@
 import { clamp } from "../../../timeline";
 import { startPointerGesture, type GestureEndReason, type PointerGesture } from "../pointerGesture";
-import { isDynParam } from "../../paramRanges";
+import { isDynParam, restoreDynSentinels } from "../../paramRanges";
 import {
     frameBoundLeftFromPointer,
     frameBoundRightFromPointer,
@@ -9,18 +9,28 @@ import {
     normalizeSelection,
     snapFrame,
 } from "../../paramSelection";
-import {
-    expandStrideSampledDense,
-    restoreDynSentinelsFromParamView,
-    uploadFullResCurve,
-} from "../../selectionEditData";
+import { buildPresentBitmap, fetchFullResCurve, uploadFullResCurve } from "../../selectionEditData";
 import { PARAM_DRAG_DEAD_ZONE_PX, recordGestureParamSelectionStep } from "../pointerSupport";
 import { trackParamBlockCommit } from "../../paramBlockCommitCoordinator";
+import { withParamUndoGroup } from "../../withParamUndoGroup";
 import type { ParamSelection } from "../../paramSelection";
-import type { ParamViewSegment } from "../../types";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type { PointerDeps } from "../pointerDeps";
 import { frontendLog } from "../../../../../services/frontendLog";
+
+/** 拉伸手势的曲线数据源：采样起点、步距与值数组。 */
+type StretchCurveSource = {
+    startFrame: number;
+    stride: number;
+    values: readonly number[];
+};
+
+/** 按源自身的采样栅格读取一帧（越界补 0）。 */
+function sourceValueAt(source: StretchCurveSource, frame: number): number {
+    const step = Math.max(1, Math.floor(source.stride));
+    const index = Math.round((frame - source.startFrame) / step);
+    return index >= 0 && index < source.values.length ? Number(source.values[index]) || 0 : 0;
+}
 
 /** `handleSelectPointerDown` 作用域里的局部量。 */
 type SelectLocals = {
@@ -137,6 +147,8 @@ export function handleStretchSelectionEdge(
         oldStartIdx,
         pv.edit.length - 1,
     );
+    // 预览的源值在按下时固定：拖动期间 pv 可能被后台刷新，
+    // 逐帧重读会让重采样基准漂移。
     const oldValues = pv.edit.slice(oldStartIdx, oldLastIdx + 1);
     if (oldValues.length <= 0) return true;
 
@@ -156,54 +168,56 @@ export function handleStretchSelectionEdge(
     );
 
     const buildDense = (
-        pvNow: ParamViewSegment,
+        source: StretchCurveSource,
+        sourceOldValues: readonly number[],
         nextStartBoundRaw: number,
         nextEndBoundRaw: number,
     ) => {
+        const step = Math.max(1, Math.floor(source.stride));
+        const sourceLen = source.values.length;
+        if (sourceLen <= 0 || sourceOldValues.length <= 0) return null;
         // 数据边界归一为整数帧，并把归一后的值返回给调用方复用 ——
         // 于是"预览画出来的选区"与"提交写回去的选区"必然是同一组
         // 数字，不会差半帧。
         const nextStartBound = Math.max(0, snapFrame(nextStartBoundRaw));
         const nextEndBound = Math.max(nextStartBound, snapFrame(nextEndBoundRaw));
         const nextStartIdx = clamp(
-            Math.round((nextStartBound - pvNow.startFrame) / stride),
+            Math.round((nextStartBound - source.startFrame) / step),
             0,
-            pvNow.edit.length - 1,
+            sourceLen - 1,
         );
         const nextLastIdx = clamp(
-            Math.round((nextEndBound - 1 - pvNow.startFrame) / stride),
+            Math.round((nextEndBound - 1 - source.startFrame) / step),
             nextStartIdx,
-            pvNow.edit.length - 1,
+            sourceLen - 1,
         );
         const nextLen = nextLastIdx - nextStartIdx + 1;
         if (nextLen <= 0) return null;
 
         // 平滑度 → 毫秒定标的过渡带半宽（dense 索引）
-        const edgeHalfSpanIdx = edgeHalfSpanForIndices(nextLen, stride);
-        const extraEdgeFrames = Math.ceil(edgeHalfSpanIdx) * stride;
+        const edgeHalfSpanIdx = edgeHalfSpanForIndices(nextLen, step);
+        const extraEdgeFrames = Math.ceil(edgeHalfSpanIdx) * step;
         const overallMinFrame = Math.max(
             0,
             Math.min(oldStartBound, nextStartBound) - extraEdgeFrames,
         );
         const overallMaxFrame = Math.max(oldEndBound, nextEndBound) + extraEdgeFrames;
-        const overallLen = Math.floor((overallMaxFrame - overallMinFrame) / stride) + 1;
+        const overallLen = Math.floor((overallMaxFrame - overallMinFrame) / step) + 1;
         const dense = new Array<number>(overallLen);
         for (let i = 0; i < overallLen; i += 1) {
-            const frame = overallMinFrame + i * stride;
-            const idx = Math.round((frame - pvNow.startFrame) / stride);
-            dense[i] = idx >= 0 && idx < pvNow.edit.length ? pvNow.edit[idx] : 0;
+            dense[i] = sourceValueAt(source, overallMinFrame + i * step);
         }
         const denseBefore = dense.slice();
 
         const newValues = new Array<number>(nextLen);
         for (let i = 0; i < nextLen; i += 1) {
             const t = nextLen > 1 ? i / (nextLen - 1) : 0;
-            const srcF = t * (oldValues.length - 1);
+            const srcF = t * (sourceOldValues.length - 1);
             const lo = Math.floor(srcF);
-            const hi = Math.min(lo + 1, oldValues.length - 1);
+            const hi = Math.min(lo + 1, sourceOldValues.length - 1);
             const frac = srcF - lo;
-            const loVal = Number(oldValues[lo] ?? 0);
-            const hiVal = Number(oldValues[hi] ?? 0);
+            const loVal = Number(sourceOldValues[lo] ?? 0);
+            const hiVal = Number(sourceOldValues[hi] ?? 0);
             if (editParam === "pitch" && loVal === 0 && hiVal === 0) {
                 newValues[i] = 0;
             } else {
@@ -212,57 +226,57 @@ export function handleStretchSelectionEdge(
         }
 
         for (let i = 0; i < nextLen; i += 1) {
-            const frame = nextStartBound + i * stride;
-            const dIdx = Math.round((frame - overallMinFrame) / stride);
+            const frame = nextStartBound + i * step;
+            const dIdx = Math.round((frame - overallMinFrame) / step);
             if (dIdx >= 0 && dIdx < dense.length) {
                 dense[dIdx] = newValues[i];
             }
         }
 
         const sampleOutsideValue = (srcFrame: number, fallback: number) => {
-            const srcIdx = Math.round((srcFrame - pvNow.startFrame) / stride);
-            if (srcIdx >= 0 && srcIdx < pvNow.edit.length) {
-                return pvNow.edit[srcIdx];
+            const srcIdx = Math.round((srcFrame - source.startFrame) / step);
+            if (srcIdx >= 0 && srcIdx < sourceLen) {
+                return source.values[srcIdx];
             }
             return fallback;
         };
 
-        const maxOutsideWindow = Math.max(1, Math.round(oldValues.length * 0.2));
+        const maxOutsideWindow = Math.max(1, Math.round(sourceOldValues.length * 0.2));
         const smoothRatio = clamp(Number(edgeSmoothnessPercent) || 0, 0, 100) / 100;
         const outsideWindowLen = Math.max(1, Math.round(maxOutsideWindow * smoothRatio));
 
         // 缩短时，用原选区内侧一小段值回填被腾空区域。
         // smoothness=0 时 outsideWindowLen=1，相当于边缘值沿边界内侧延展。
         if (nextStartBound > oldStartBound) {
-            const fillLen = Math.floor((nextStartBound - oldStartBound) / stride);
+            const fillLen = Math.floor((nextStartBound - oldStartBound) / step);
             for (let i = 0; i < fillLen; i += 1) {
-                const targetFrame = oldStartBound + i * stride;
-                const targetIdx = Math.round((targetFrame - overallMinFrame) / stride);
+                const targetFrame = oldStartBound + i * step;
+                const targetIdx = Math.round((targetFrame - overallMinFrame) / step);
                 const srcWindowPos =
                     fillLen > 1 ? Math.round((i / (fillLen - 1)) * (outsideWindowLen - 1)) : 0;
-                const srcFrame = oldStartBound + srcWindowPos * stride;
+                const srcFrame = oldStartBound + srcWindowPos * step;
                 if (targetIdx >= 0 && targetIdx < dense.length) {
                     dense[targetIdx] = sampleOutsideValue(srcFrame, dense[targetIdx]);
                 }
             }
         }
         if (nextEndBound < oldEndBound) {
-            const fillLen = Math.floor((oldEndBound - nextEndBound) / stride);
+            const fillLen = Math.floor((oldEndBound - nextEndBound) / step);
             for (let i = 0; i < fillLen; i += 1) {
-                const targetFrame = nextEndBound + (i + 1) * stride;
-                const targetIdx = Math.round((targetFrame - overallMinFrame) / stride);
+                const targetFrame = nextEndBound + (i + 1) * step;
+                const targetIdx = Math.round((targetFrame - overallMinFrame) / step);
                 const srcWindowPos =
                     fillLen > 1 ? Math.round((i / (fillLen - 1)) * (outsideWindowLen - 1)) : 0;
                 // 源取**末帧往内**（`oldEndBound - 1`）：源窗口就是选区内
                 // 那些帧，右切点本身不属于选区。
-                const srcFrame = oldEndBound - 1 - srcWindowPos * stride;
+                const srcFrame = oldEndBound - 1 - srcWindowPos * step;
                 if (targetIdx >= 0 && targetIdx < dense.length) {
                     dense[targetIdx] = sampleOutsideValue(srcFrame, dense[targetIdx]);
                 }
             }
         }
 
-        const movedStartDenseIdx = Math.round((nextStartBound - overallMinFrame) / stride);
+        const movedStartDenseIdx = Math.round((nextStartBound - overallMinFrame) / step);
         blendDenseEdges(dense, denseBefore, movedStartDenseIdx, nextLen, edgeHalfSpanIdx);
 
         return {
@@ -308,7 +322,12 @@ export function handleStretchSelectionEdge(
             edgeKind === "left" ? clamp(cursorBound, 0, bBound - minFrameSpan) : aBound;
         const nextEndBound =
             edgeKind === "right" ? Math.max(aBound + minFrameSpan, cursorBound) : bBound;
-        const built = buildDense(pvNow, nextStartBound, nextEndBound);
+        const built = buildDense(
+            { startFrame: pvNow.startFrame, stride, values: pvNow.edit },
+            oldValues,
+            nextStartBound,
+            nextEndBound,
+        );
         if (!built) return;
         // 用 buildDense **归一后**的边界：选区与曲线因此逐帧一致。
         stretchStartBound = built.nextStartBound;
@@ -428,7 +447,12 @@ export function handleStretchSelectionEdge(
         // 被拉伸那一段的最终边界（多选区只改这一段；帧口径）
         const nextStartBound = stretchStartBound;
         const nextEndBound = stretchEndBound;
-        const built = buildDense(pvNow, nextStartBound, nextEndBound);
+        const built = buildDense(
+            { startFrame: pvNow.startFrame, stride, values: pvNow.edit },
+            oldValues,
+            nextStartBound,
+            nextEndBound,
+        );
         if (!built) {
             setCanvasCursor("default");
             return;
@@ -461,20 +485,6 @@ export function handleStretchSelectionEdge(
         // 同上：不立刻撤下覆盖层（见 onParamCommitSucceeded）。
         onParamCommitSucceeded();
 
-        // 全分辨率无损提交（与右拖 / 选区拖拽同一范式）：
-        // buildDense 产生的是 pv 步距采样（dense[k] ↔
-        // overallMinFrame + k×stride）；按渲染同款线性插值
-        // 展开为逐帧值后分块回写 —— 绝不把 stride 间隔采样
-        // 当连续帧写入（旧实现在 stride>1 时时间压缩 +
-        // 覆盖未选帧，见 selectionEditData.expandStrideSampledDense）。
-        const expanded = expandStrideSampledDense(built.dense, stride);
-        // dyn 哨兵保留：拉伸是"读-变换-写回"，未画帧必须以哨兵
-        // 写回（数据源 = pv 自带位图，见
-        // restoreDynSentinelsFromParamView），否则被物化成显式
-        // 基线，日后基线重分析时响度静默漂移。
-        const expandedForUpload = isDynParam(editParam)
-            ? restoreDynSentinelsFromParamView(expanded.slice(), built.overallMinFrame, pvNow)
-            : expanded;
         // 拉伸后的选区（本轮手势的最终形态）：与拉伸前的快照
         // 一起登记为该历史步骤的选区。
         const selectionAfterStretch = selectionRef.current
@@ -483,15 +493,103 @@ export function handleStretchSelectionEdge(
         void (async () => {
             let committed = false;
             try {
-                await trackParamBlockCommit(
-                    "layout",
-                    rootTrackId,
-                    uploadFullResCurve({
-                        trackId: rootTrackId,
-                        param: editParam,
-                        startFrame: built.overallMinFrame,
-                        values: expandedForUpload,
-                    }),
+                /*
+                 * 全分辨率无损提交。
+                 *
+                 * 预览的 `buildDense` 以 pv 为源，低缩放下 pv 的 stride > 1；
+                 * 仅把采样点线性展开只能恢复近似形状 —— 采样间隔内的真实
+                 * 曲线细节已经被显示数据丢掉了。提交因此按**同一窗口**向后端
+                 * 取 stride=1 的数据，再用同一个 `buildDense`（step=1）重建：
+                 * 预览与提交只在采样密度上不同，公式不分叉。
+                 */
+                const nextLenFull = Math.max(1, nextEndBound - nextStartBound);
+                const edgeExtra = Math.ceil(edgeHalfSpanForIndices(nextLenFull, 1));
+                const fullStart = Math.max(0, Math.min(oldStartBound, nextStartBound) - edgeExtra);
+                const fullEnd = Math.max(oldEndBound, nextEndBound) + edgeExtra;
+                const fullRes = await fetchFullResCurve({
+                    trackId: rootTrackId,
+                    param: editParam,
+                    startFrame: fullStart,
+                    endFrame: fullEnd,
+                    // 提交必须拿到权威数据（pv 快路径不携带 revision，
+                    // 且这里需要与 pv 无关的全分辨率源）。
+                    forceAuthority: true,
+                    withSentinel: isDynParam(editParam),
+                    withEdited: true,
+                });
+                const fullSource: StretchCurveSource = {
+                    startFrame: fullRes.startFrame,
+                    stride: 1,
+                    values: fullRes.values,
+                };
+                const oldValuesFull = fullRes.values.slice(
+                    oldStartBound - fullRes.startFrame,
+                    oldEndBound - fullRes.startFrame,
+                );
+                const fullBuilt = buildDense(
+                    fullSource,
+                    oldValuesFull,
+                    nextStartBound,
+                    nextEndBound,
+                );
+                if (!fullBuilt) throw new Error("stretch commit produced an empty window");
+                const values = fullBuilt.dense;
+                /*
+                 * 显式编辑位图：窗口里只有被拉伸/回填/边缘淡化的帧应成为
+                 * 硬编辑；用于上下文的基线帧必须保持 `present=false`。
+                 * dyn 的未画帧同样不写显式编辑（值随后还原成哨兵）。
+                 */
+                const present = buildPresentBitmap({
+                    startFrame: fullBuilt.overallMinFrame,
+                    values,
+                    sourceAt: (frame) => {
+                        const index = frame - fullRes.startFrame;
+                        return index >= 0 && index < fullRes.values.length
+                            ? fullRes.values[index]
+                            : 0;
+                    },
+                    editedAt: (frame) => {
+                        const index = frame - fullRes.startFrame;
+                        return index >= 0 && index < (fullRes.edited?.length ?? 0)
+                            ? fullRes.edited?.[index] === true
+                            : undefined;
+                    },
+                    sentinelAt: (frame) => {
+                        const index = frame - fullRes.startFrame;
+                        return index >= 0 && index < (fullRes.sentinel?.length ?? 0)
+                            ? fullRes.sentinel?.[index] === true
+                            : undefined;
+                    },
+                });
+                if (isDynParam(editParam)) {
+                    restoreDynSentinels(values, fullRes.sentinel);
+                }
+                /*
+                 * 【一次拉伸 = 一个宿主撤销步】提交是分块写入（每块一次
+                 * `set_param_frames`），块的边界只有后端知道。不显式开组时撤销点只能由
+                 * "首块 checkpoint + 150 ms 空闲窗口"推断 —— 连着拉两下就会被并成一步，
+                 * 用户按 Ctrl+Z 撤掉的是上一次拉伸。
+                 *
+                 * 【写回 promise 必须在 body 里创建】`withParamUndoGroup` 在调用 `body()`
+                 * 之前就把 `begin_undo_group` 发出去（不 await），通道保序 ⇒ "先开组、后写块"
+                 * 由调用顺序保证。若先把 `uploadFullResCurve(...)` 算好再传进来，它的首块写入
+                 * 会在开组之前就发出去，组里只剩后面几块。
+                 *
+                 * 【只包提交】`recordGestureParamSelectionStep` 要把本次拉伸登记到"刚刚建出的
+                 * 那一步"上，必须等组收完再执行，因此它在组外。
+                 */
+                await withParamUndoGroup("param_curve", () =>
+                    trackParamBlockCommit(
+                        "layout",
+                        rootTrackId,
+                        uploadFullResCurve({
+                            trackId: rootTrackId,
+                            param: editParam,
+                            startFrame: fullBuilt.overallMinFrame,
+                            values,
+                            present,
+                        }),
+                    ),
                 );
                 committed = true;
             } catch (err) {

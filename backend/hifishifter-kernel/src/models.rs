@@ -85,6 +85,33 @@ pub struct TimelineClipTake {
     pub midi_note_data: Option<Vec<MidiNoteEvent>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_fill_gaps: Option<bool>,
+    /// MIDI **内容种类**（`midi_take` / `pitch_reference`）；不是角色。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_content_kind: Option<String>,
+    /// 音高来源的**派生规则**（I20）。`None` = 不是来源；与内容种类正交。
+    ///
+    /// 【为什么发规则而不是布尔】前端要自己画派生线（时间轴 body、参数编辑器），
+    /// 而"画成什么样"由 `channels` / `flatten` / `fill_gaps` 三个字段决定。
+    /// 发规则（3 个标量）比发结果（压平后上万段）小三个数量级。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_pitch_source: Option<crate::midi_take::PitchSourceState>,
+    /// 「取自 MIDI 片段」的出处（`None` = 音高线来自本 take 自己的音符）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_pitch_reference: Option<MidiPitchReferencePayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_take_note_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_take_length_sec: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_take_note_data: Option<Vec<MidiNoteEvent>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_preview_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_preview_gain_db: Option<f32>,
+    /// MIDI 内容哈希（短字符串）。lite 载荷也携带，编辑器据此判断缓存是否失效；
+    /// 完整内容仍走 `get_midi_take` 按需读取，不进入常规载荷。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_take_content_hash: Option<String>,
     /// 源域音节区间；前端据此派生参数块，不重复做时间映射。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub syllable_spans_sec: Option<Vec<[f64; 2]>>,
@@ -134,6 +161,37 @@ impl TimelineClipTake {
             } else {
                 None
             },
+            midi_content_kind: take.midi_content_kind().map(|kind| match kind {
+                crate::state::MidiContentKind::MidiTake => "midi_take".to_string(),
+                crate::state::MidiContentKind::PitchReference => "pitch_reference".to_string(),
+            }),
+            midi_pitch_source: take.midi_take.as_ref().map(|data| data.pitch_source),
+            // 单个 take 不知道自己被哪条片段引用，因此名字留空；片段级载荷
+            // （`state::payload`）会把它解析成源片段名。
+            midi_pitch_reference: take
+                .midi_take
+                .as_ref()
+                .and_then(|data| data.pitch_reference())
+                .and_then(|target| MidiPitchReferencePayload::from_target(target, None)),
+            midi_take_note_count: take.midi_take.as_ref().map(|data| data.notes.len()),
+            midi_take_length_sec: take
+                .midi_take
+                .as_ref()
+                .map(|data| data.effective_length_sec()),
+            midi_take_note_data: if include_midi {
+                take.midi_take.as_ref().map(|data| data.notes.clone())
+            } else {
+                None
+            },
+            midi_preview_enabled: take.midi_take.as_ref().map(|data| data.preview.enabled),
+            midi_preview_gain_db: take.midi_take.as_ref().map(|data| data.preview.gain_db),
+            // 空串 = "还没有哈希"（工程文件不落盘缓存键），映射成 None 让前端走兜底判据。
+            // 见 state/payload.rs 同一字段的说明。
+            midi_take_content_hash: take
+                .midi_take
+                .as_ref()
+                .map(|data| data.content_hash.clone())
+                .filter(|hash| !hash.is_empty()),
             // 音节区间是参数块的前端输入，不是 MIDI 内容。它必须在 lite
             // 轮询里照常下发，否则插件/App 的常规刷新会把刚写回的缓存
             // 当成“尚未分析”，触发无限重分析（编辑器表现为卡死）。
@@ -244,8 +302,71 @@ pub struct TimelineClip {
     pub midi_note_data: Option<Vec<MidiNoteEvent>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midi_fill_gaps: Option<bool>,
+    /// MIDI **内容种类**（`midi_take` / `pitch_reference`）；不是角色。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_content_kind: Option<String>,
+    /// 音高来源的**派生规则**（I20）。`None` = 不是来源；与内容种类正交。
+    ///
+    /// 【为什么发规则而不是布尔】前端要自己画派生线（时间轴 body、参数编辑器），
+    /// 而"画成什么样"由 `channels` / `flatten` / `fill_gaps` 三个字段决定。
+    /// 发规则（3 个标量）比发结果（压平后上万段）小三个数量级。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_pitch_source: Option<crate::midi_take::PitchSourceState>,
+    /// 「取自 MIDI 片段」的出处（`None` = 音高线来自本 take 自己的音符）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_pitch_reference: Option<MidiPitchReferencePayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_take_note_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_take_length_sec: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_take_note_data: Option<Vec<MidiNoteEvent>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_preview_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_preview_gain_db: Option<f32>,
+    /// MIDI 内容哈希（短字符串）。lite 载荷也携带，编辑器据此判断缓存是否失效；
+    /// 完整内容仍走 `get_midi_take` 按需读取，不进入常规载荷。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_take_content_hash: Option<String>,
+    /// MIDI 内容的源文件路径（仅文件导入的 Take 有值）。
+    ///
+    /// 供「按轨道拆分」重读原始文件；剪贴板来源与旧工程没有这个字段，前端据此
+    /// 隐藏拆分入口（而不是让命令在点击后报错）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub midi_source_path: Option<String>,
 }
 
+/// 「取自 MIDI 片段」的出处（片段级载荷）。
+///
+/// 【为什么单独一份载荷】横幅要写「取自「Bass」」，片段头部要显示 `◇ 参考` 徽标。
+/// 两者是「这条 take 的音高线来自别处」这同一个事实的两种画法，因此只有一份载荷 ——
+/// 前端不该为了写一个名字去翻片段数组。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MidiPitchReferencePayload {
+    pub clip_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub take_id: Option<String>,
+    /// 源片段名（解析后的显示名）。源片段已被删除时为 `None`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
+}
+
+impl MidiPitchReferencePayload {
+    /// 由 take 上的出处构造载荷；`source_name` 由调用方解析（内核知道片段名，
+    /// 单个 take 不知道自己被谁引用）。
+    pub fn from_target(
+        target: &crate::midi_take::PitchSourceTarget,
+        source_name: Option<String>,
+    ) -> Option<Self> {
+        Some(Self {
+            clip_id: target.clip_id()?.to_string(),
+            take_id: target.take_id().map(str::to_string),
+            source_name,
+        })
+    }
+}
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ClipFormantMorphPayload {
@@ -495,6 +616,30 @@ pub struct TimelineStatePayload {
     /// 的字段对旧前端也无害。字段缺省时**不得**当作 0 处理。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
+
+    /// 这份载荷对应的**参数模型版本**（只有参数/几何真的变化时才推进）。
+    ///
+    /// 【为什么与 revision 分开】revision 回答"哪份载荷更新"（每个回包都推进），
+    /// params_revision 回答"参数曲线需要重取吗"。前端此前把后者等同于前者，
+    /// 于是任何一次时间线刷新（包括与参数无关的）都让参数编辑器重取整窗；
+    /// 现场读数 ui.fetch.repeat 同一窗口每秒 6 次。只有这份版本变化时才推进
+    /// 参数 epoch，其余刷新继续走普通 revision 仲裁。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params_revision: Option<u64>,
+
+    /// 本次载荷的**作用域**：`clips` 只描述这些 clip，其余条目保持原值。
+    ///
+    /// 【为什么需要它】一次「批量改两条片段」与「改整个工程」此前回同一种载荷：
+    /// 整份工程、每条 clip 都带完整的 `midi_take_note_data`。一个 5 万音符的 take
+    /// 序列化出来是 4–6 MB，工程里有几条就是几十 MB —— 全部要在 WebView 主线程上
+    /// 反序列化并逐条映射。Slip 松手时那一下停顿就来自这里。
+    ///
+    /// 【为什么不是 lite 载荷】lite 会丢掉 `midi_note_data` / `waveform_preview`，
+    /// 需要一整套「按 hash 回填」的兜底；作用域载荷保留**完整字段**，只是范围更小。
+    ///
+    /// `None` = 全量（与旧行为逐位相同）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_clip_ids: Option<Vec<String>>,
 }
 
 /// `open_project` 的返回载荷。
@@ -534,6 +679,12 @@ pub struct RuntimeInfoPayload {
     /// Empty until the first session has been built (or after an EP switch
     /// that has not been picked up by a render yet).
     pub gpu_backend: String,
+    /// 构建身份（`{version, commit, commitShort, dirty, repoUrl, host}`）。
+    ///
+    /// 【为什么运行时状态必须带它】日志头是判断"宿主到底加载了哪个构建"的唯一权威，
+    /// 而用户在界面里看不到它 —— 于是"我装了新包但还是旧行为"只能靠翻日志排除。
+    /// 这一条让前端（关于对话框 / MIDI 信息对话框）能直接显示短哈希。
+    pub build: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -574,6 +725,37 @@ pub enum ParamReferenceKind {
     DefaultValue,
 }
 
+/// 原线（虚线）的三态，供前端区分"没有"、"是旧的"、"是当前布局的"。
+///
+/// 【为什么不能复用 analysis_pending】那个布尔回答的是"重组装还没跑完吗"，
+/// 而 RC-3 之后后端有三态：真的没有原线（Absent）、手上这条是**上一份布局**
+/// 装的（Stale，可画可渲染，但必须被下一轮组装替换）、以及当前布局的
+/// （Ready）。前两态在"待组装"里混成同一个 true，前端于是只能二选一：
+/// 要么把"没有"画成旧线，要么把"旧线"画成新线。三态让两种降级各自可辨。
+///
+/// 【为什么只有 pitch 带它】原线是音高专用的概念；dyn 的基线由它自己的
+/// dyn_orig_key 溯源，其余参数的"虚线"是处理器默认值，不存在"旧的"这回事。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamOrigState {
+    /// 这条根还没有任何原线数据 —— 前端画空。
+    Absent,
+    /// 曲线描述的是上一份布局：照常画（降透明度）、照常渲染。
+    Stale,
+    /// 曲线与当前布局一致。
+    Ready,
+}
+
+impl From<crate::state::OriginalPitchState> for ParamOrigState {
+    fn from(state: crate::state::OriginalPitchState) -> Self {
+        match state {
+            crate::state::OriginalPitchState::Absent => ParamOrigState::Absent,
+            crate::state::OriginalPitchState::Ready => ParamOrigState::Ready,
+            crate::state::OriginalPitchState::Stale { .. } => ParamOrigState::Stale,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ParamFramesPayload {
@@ -606,6 +788,14 @@ pub struct ParamFramesPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub analysis_pending: Option<bool>,
 
+    /// 原线三态（仅 pitch 携带；见 [ParamOrigState]）。
+    ///
+    /// 【为什么它与 analysis_pending 并存】后者是"重组装还没跑完"的**过程**读数，
+    /// 前者是"手上这条属于哪份布局"的**结论**。前端要用两条不同的降级：Stale
+    /// 降透明度照常画，Absent 画空。缺省（旧后端 / 非 pitch）按 Ready 处理。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orig_state: Option<ParamOrigState>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub analysis_progress: Option<f32>,
 
@@ -635,6 +825,20 @@ pub struct ParamFramesPayload {
     /// 渲染里，从结构上消除"松手闪一下"。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dyn_orig_key: Option<String>,
+
+    /// 请求的 `frame_count` 被服务端上限**截断**了（返回的采样点比要的少）。
+    ///
+    /// 【为什么要有这个读数】后端必须有一道上限（一个 `u32` 满值的 `frame_count`
+    /// 会让三个输出 Vec 按它预分配 ≈ 50 GB，分配失败即进程 abort）。但"被截断"与
+    /// "这段真的没有数据"在回包里长得一模一样：两者都是"返回的点数少于我要的"。
+    /// 前端据此就知道该缩小窗口 / 放大 stride，而不是把缺的那段当成静音画出来。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+/// `skip_serializing_if` 的谓词：`false` 不打进 JSON（与"旧后端不带该字段"同义）。
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Serialize)]

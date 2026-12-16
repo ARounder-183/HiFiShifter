@@ -513,6 +513,8 @@ function addClipEdgeCandidates(
         const mediaDur = resolveClipContentDurationSec({
             sourcePath: clip.sourcePath,
             midiNoteData: clip.midiNoteData ?? null,
+            midiTakeNoteData: clip.midiTakeNoteData ?? null,
+            midiTakeLengthSec: clip.midiTakeLengthSec,
             durationFrames: clip.durationFrames,
             sourceSampleRate: clip.sourceSampleRate,
             durationSec: clip.durationSec,
@@ -758,38 +760,59 @@ export function computeEffectiveSnap(snapEnabled: boolean, toggleModifierActive:
     return toggleModifierActive ? !snapEnabled : snapEnabled;
 }
 
-// ── 吸附手势登记 ──
-// 拖拽期间工具栏"吸附"按钮需要临时视觉切换。通过轻量发布/订阅解耦：
-// 各拖拽 hook 在手势起止处登记深度，ActionBar 订阅后计算有效视觉状态。
+// ── 吸附手势登记（带主人）──
+//
+// 拖拽期间工具条上的"吸附"按钮要临时翻转高亮。登记表按**主人**分域：时间轴与
+// MIDI 编辑器各自有自己的一次拖拽，两边的按钮各自跟随自己那一次。
+//
+// 【为什么必须分域】不分域时，MIDI 的手势结束会把深度降到 0，于是顺手清掉
+// **时间轴**的吸附竖线高亮 —— 用户正在时间轴上拖着片段，MIDI 面板里恰好松了一次
+// 手，高亮就没了。反过来也一样。这是"瞬态没有主人"的典型症状（I24）。
 
-let snapGestureDepth = 0;
+/** 谁在拖。 */
+export type SnapGestureOwner = "timeline" | "midi";
+
+const snapGestureDepth: Record<SnapGestureOwner, number> = { timeline: 0, midi: 0 };
 const snapGestureListeners = new Set<() => void>();
 
 function emitSnapGestureChange(): void {
     for (const listener of snapGestureListeners) listener();
 }
 
-export function beginSnapGesture(): void {
-    snapGestureDepth += 1;
+/** 一次吸附感知的拖拽开始（默认时间轴，既有调用点一行不改）。 */
+export function beginSnapGesture(owner: SnapGestureOwner = "timeline"): void {
+    snapGestureDepth[owner] += 1;
     emitSnapGestureChange();
 }
 
-export function endSnapGesture(): void {
-    snapGestureDepth = Math.max(0, snapGestureDepth - 1);
-    // 手势深度归零 = 所有吸附感知的拖拽都已结束：清空吸附竖线高亮，
-    // 保证任何路径（含异常卸载）都不会残留上一手势的高亮。
-    if (snapGestureDepth === 0) {
+/** 一次吸附感知的拖拽结束。 */
+export function endSnapGesture(owner: SnapGestureOwner = "timeline"): void {
+    snapGestureDepth[owner] = Math.max(0, snapGestureDepth[owner] - 1);
+    /*
+     * 时间轴深度归零 = 时间轴上所有吸附感知的拖拽都已结束：清空吸附竖线高亮，
+     * 保证任何路径（含异常卸载）都不会残留上一手势的高亮。
+     *
+     * 【为什么 MIDI 不清】那组高亮是**时间轴**的全局组，MIDI 没有第二份；
+     * MIDI 的手势结束去清它，等于替别人擦桌子。
+     */
+    if (owner === "timeline" && snapGestureDepth.timeline === 0) {
         clearSnapHighlights();
     }
     emitSnapGestureChange();
 }
 
-/** 当前是否有吸附感知的拖拽手势进行中。 */
-export function isSnapGestureActive(): boolean {
-    return snapGestureDepth > 0;
+/** 这个主人是否有吸附感知的拖拽手势进行中（默认时间轴）。 */
+export function isSnapGestureActive(owner: SnapGestureOwner = "timeline"): boolean {
+    return snapGestureDepth[owner] > 0;
 }
 
-/** 订阅手势状态变化；返回取消订阅函数。 */
+/**
+ * 订阅手势状态变化；返回取消订阅函数。
+ *
+ * 【为什么订阅不按主人过滤】通知的语义是"某个主人的深度变了"，读者自己用
+ * `isSnapGestureActive(owner)` 问"是不是我"。按主人过滤只会让订阅方多背一份
+ * 账，而多收到一次无害通知的代价是零。
+ */
 export function subscribeSnapGesture(listener: () => void): () => void {
     snapGestureListeners.add(listener);
     return () => {

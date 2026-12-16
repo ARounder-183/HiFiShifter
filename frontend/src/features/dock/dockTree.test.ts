@@ -20,7 +20,6 @@ import {
     removeForm,
     setSplitRatio,
     setTabsetCollapsed,
-    splitRect,
     splitTabsetWith,
     zoneIdAllocator,
 } from "./dockTree.ts";
@@ -222,50 +221,6 @@ test("features/dock/dockTree.test.ts scripted checks", async () => {
         const tree = split("z1", tabset("z2", ["a"]), tabset("z3", ["b"]));
         assertEqual(findParentSplit(tree, "z3")?.id, "z1", "finds parent split");
         assertEqual(findParentSplit(tree, "z1"), null, "root has no parent");
-    }
-
-    // ── splitRect：比例与固定像素两种模式 ────────────────────────
-    {
-        const rect = { x: 0, y: 0, w: 1000, h: 400 };
-        const [a1, b1] = splitRect(rect, { dir: "row", ratio: 0.6, fixed: null }, 4);
-        assertEqual(Math.round(a1.w), 598, "ratio split side A");
-        assertEqual(Math.round(b1.w), 398, "ratio split side B");
-        assertEqual(b1.x, a1.w + 4, "splitter gap honoured");
-
-        const [a2, b2] = splitRect(
-            rect,
-            { dir: "row", ratio: 0.6, fixed: { side: "b", px: 360 } },
-            4,
-        );
-        assertEqual(Math.round(b2.w), 360, "fixed side B keeps its pixels");
-        assertEqual(Math.round(a2.w), 636, "free side absorbs the remainder");
-
-        const [a3, b3] = splitRect(
-            rect,
-            { dir: "row", ratio: 0.6, fixed: { side: "a", px: 360 } },
-            4,
-        );
-        assertEqual(Math.round(a3.w), 360, "fixed side A keeps its pixels");
-        assertEqual(Math.round(b3.w), 636, "free side absorbs the remainder");
-
-        const [a4, b4] = splitRect(
-            { x: 0, y: 0, w: 400, h: 300 },
-            { dir: "col", ratio: 0.5, fixed: null },
-            4,
-        );
-        assertEqual(Math.round(a4.h), 148, "column split side A height");
-        assertEqual(Math.round(b4.h), 148, "column split side B height");
-    }
-
-    // ── 固定像素超过可用空间时被钳制，不产生负宽度 ────────────────
-    {
-        const [a, b] = splitRect(
-            { x: 0, y: 0, w: 200, h: 100 },
-            { dir: "row", ratio: 0.5, fixed: { side: "b", px: 9999 } },
-            4,
-        );
-        assertEqual(Math.round(a.w), 0, "free side collapses instead of going negative");
-        assertEqual(Math.round(b.w), 196, "fixed side clamped to available space");
     }
 
     // ── 可见性判定 ──────────────────────────────────────────────

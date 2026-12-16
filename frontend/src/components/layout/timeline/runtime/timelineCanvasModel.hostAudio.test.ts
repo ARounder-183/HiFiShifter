@@ -1,9 +1,10 @@
 /**
- * 渲染模型侧「等待宿主音频」标记的契约。
+ * 渲染模型侧「无源占位」标记的契约。
  *
  * 【为什么在模型层钉住】占位识别沿用 `source_path` 缺失这一既有判据（与后端
  * `retain_display_waveforms` 同源），所以这一层是"哪条 clip 被标成占位"的唯一决定点。
- * 判错会让一条**功能正常**的片段被画上斜纹、并在悬停时被告知"没有音频"。
+ * 占位只是视觉事实：插件里是等宿主音频，独立 App 里是媒体源缺失 —— 文案由
+ * `hostMediaState` 按形态决定。
  */
 import { expect, test } from "vitest";
 
@@ -44,14 +45,14 @@ function flags(clips: ClipInput[]): Array<boolean | undefined> {
         selectedClipId: null,
         multiSelectedClipIds: [],
         renamingClipId: null,
-    }).drawClips.map((model) => model.awaitingHostAudio);
+    }).drawClips.map((model) => model.audioPlaceholder);
 }
 
 test("a clip with a source file is not a placeholder", () => {
     expect(flags([clip({ id: "a", sourcePath: "ara://source" })])).toEqual([false]);
 });
 
-test("a clip with neither audio nor notes is marked as waiting for host audio", () => {
+test("a clip with neither audio nor notes is marked as an audio placeholder", () => {
     expect(flags([clip({ id: "a" })])).toEqual([true]);
 });
 

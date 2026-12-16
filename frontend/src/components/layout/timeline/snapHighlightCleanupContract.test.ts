@@ -106,8 +106,16 @@ describe("吸附高亮的收尾门禁", () => {
                 body.indexOf("clearSnapHighlights("),
                 body.indexOf("endSnapGesture()"),
             );
-            const persistAt = body.indexOf("setClipsStateBulkRemote");
-            if (clearAt < 0 || persistAt < 0) continue;
+            // 落库既可以直派，也可以经 commitBulkAtGestureEnd（同步派发 bulk）。
+            const persistAt = Math.min(
+                body.indexOf("setClipsStateBulkRemote") < 0
+                    ? Number.POSITIVE_INFINITY
+                    : body.indexOf("setClipsStateBulkRemote"),
+                body.indexOf("commitBulkAtGestureEnd(") < 0
+                    ? Number.POSITIVE_INFINITY
+                    : body.indexOf("commitBulkAtGestureEnd("),
+            );
+            if (clearAt < 0 || !Number.isFinite(persistAt)) continue;
             expect(clearAt, `${commit} 的清除应早于落库`).toBeLessThan(persistAt);
         }
     });

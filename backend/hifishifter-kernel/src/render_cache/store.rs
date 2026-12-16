@@ -319,9 +319,15 @@ impl Store {
                     bytes += entry.bytes;
                 }
                 Err(e) => {
-                    log::warn!(
-                        "[render_cache] failed to remove {}: {e}",
-                        entry.path.display()
+                    // 【逐文件的失败必须限流】淘汰是成批删的：一个目录的权限问题
+                    // 会让每一条都失败，而"删不掉"这件事只值得看一眼。
+                    crate::log_limiter::emit_limited_key(
+                        log::Level::Warn,
+                        "render_cache.remove-failed",
+                        format_args!(
+                            "[render_cache] failed to remove {}: {e}",
+                            entry.path.display()
+                        ),
                     );
                 }
             }

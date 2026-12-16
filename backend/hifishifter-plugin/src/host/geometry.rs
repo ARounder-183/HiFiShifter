@@ -180,12 +180,13 @@ pub(crate) struct RenderItemFacts {
 }
 
 impl RenderFacts {
-    /// 从 (item id, facts) 对采样。取 **active take** 的事实：扁平投影描述的就是
-    /// active take，`normalize_takes()` 之后 clip 的字段来自它。
+    /// 从 (item id, facts) 对整表构造 —— **只给用例夹用**。
     ///
-    /// 【为什么不用 `impl Iterator<Item = &UiTrack>`】`UiTrack` 是 `host::reaper` 的
-    /// 私有子模块类型，这里不引入它 —— 调用点就地展开成 `(item_id, facts)` 迭代即可。
-    /// 调用点可以先填原生字段、再按 region 叠加 ARA 字段（见 `RenderItemFacts` 的两来源）。
+    /// 【为什么带 `#[cfg(test)]`】生产路径必须走 [`Self::merge_native_fields`] /
+    /// [`Self::merge_ara_fields`]：那两条是「两个写者共享同一张表」的唯一正确写法，
+    /// 而整表构造正是它们的反例。留着它只是免得用例为了造一个「上一轮」再重复实现
+    /// 一遍合并语义。
+    #[cfg(test)]
     pub(crate) fn from_items<I>(items: I) -> Self
     where
         I: IntoIterator<Item = (String, RenderItemFacts)>,
@@ -194,8 +195,89 @@ impl RenderFacts {
             items: items.into_iter().collect(),
         }
     }
-}
 
+    /// 只更新**原生扩展能给出的三项**（方向 / 循环源 / 声道模式）。
+    ///
+    /// # 为什么不是「整条目替换」
+    ///
+    /// 同一份文档上可能有两个写者：带原生扩展的编辑实例给出这三项（ARA 表达不到，见
+    /// `RenderItemFacts` 的两来源说明），而没有原生适配器的播放实例只能给出 ARA 那三项。
+    /// 整条目替换会让两个写者**交替把对方的真值刷成默认值** ⇒ 事实在 `loops=1`（真值）
+    /// 与 `loops=0`（默认值）之间逐轮翻转 ⇒ 每轮都判定「渲染事实变了」⇒ 推进
+    /// `render_epoch` ⇒ 扇出全部实例重渲。现场 136 秒内 1 420 次 mixdown、15 742 行日志
+    /// 就是这条正反馈（一份**没有人操作**的工程）。
+    ///
+    /// # `drop_missing` 的语义
+    ///
+    /// 两个写者的**键空间**并不总是同一个：原生分支用宿主 item 身份，ARA-only 分支在
+    /// 没有 item 清单时只能用 `ara-region-{key}`。让一方按「本轮我没看见就删」去清另一
+    /// 方的键，等于把「共享键空间」与「独占键空间」混成一种。`drop_missing` 因此是
+    /// **这一轮该写者拥有的完整键集**：给了就按它收敛，`None` 表示「只 upsert，不删」。
+    pub(crate) fn merge_native_fields<I>(
+        &mut self,
+        incoming: I,
+        drop_missing: Option<&std::collections::BTreeSet<String>>,
+    ) -> bool
+    where
+        I: IntoIterator<Item = (String, bool, bool, i32)>,
+    {
+        let mut changed = false;
+        for (identity, reversed, loop_enabled, channel_mode) in incoming {
+            let entry = self.items.entry(identity).or_default();
+            if entry.reversed != reversed
+                || entry.loop_enabled != loop_enabled
+                || entry.channel_mode != channel_mode
+            {
+                entry.reversed = reversed;
+                entry.loop_enabled = loop_enabled;
+                entry.channel_mode = channel_mode;
+                changed = true;
+            }
+        }
+        if let Some(owned) = drop_missing {
+            changed |= self.retain_owned(owned);
+        }
+        changed
+    }
+
+    /// 只更新**ARA 能给出的三项**（时间拉伸 / 头尾内容淡化），其余字段保持上一轮的值。
+    ///
+    /// 【为什么需要一条专门的合并】理由与 [`Self::merge_native_fields`] 完全对称：
+    /// 用整条目替换会把原生字段刷成默认值，两个写者就此互相点燃。
+    pub(crate) fn merge_ara_fields<I>(
+        &mut self,
+        incoming: I,
+        drop_missing: Option<&std::collections::BTreeSet<String>>,
+    ) -> bool
+    where
+        I: IntoIterator<Item = (String, bool, bool, bool)>,
+    {
+        let mut changed = false;
+        for (identity, timestretch, head, tail) in incoming {
+            let entry = self.items.entry(identity).or_default();
+            if entry.timestretch != timestretch
+                || entry.content_fade_head != head
+                || entry.content_fade_tail != tail
+            {
+                entry.timestretch = timestretch;
+                entry.content_fade_head = head;
+                entry.content_fade_tail = tail;
+                changed = true;
+            }
+        }
+        if let Some(owned) = drop_missing {
+            changed |= self.retain_owned(owned);
+        }
+        changed
+    }
+
+    /// 按显式键集收敛：不属于本写者键空间的条目被删除（删除本身算一次变化）。
+    fn retain_owned(&mut self, owned: &std::collections::BTreeSet<String>) -> bool {
+        let before = self.items.len();
+        self.items.retain(|identity, _| owned.contains(identity));
+        self.items.len() != before
+    }
+}
 /// 宿主清单里的一行 → 装配器认得的 item 行。
 ///
 /// 【为什么这一层是纯翻译、不含判断】装配（"有哪些 clip"）与清单（"宿主里有什么"）
@@ -212,31 +294,45 @@ pub(crate) fn item_row_from_host(
 ) -> hifishifter_kernel::editor::assembly::ItemRow {
     use hifishifter_kernel::editor::assembly::{ItemRow, TakeRow};
     use hifishifter_kernel::take_geometry::TakeGeometry;
-    let take_of = |geometry: &HostClipGeometry, name: &str, active: bool, reversed: bool| TakeRow {
-        id: geometry.take_id.clone(),
-        name: name.to_string(),
-        active,
-        geometry: TakeGeometry {
-            start_offset_sec: geometry.source_start_sec,
-            item_length_sec: geometry.duration_sec,
-            play_rate_signed: geometry.play_rate_signed,
-            // 【宿主自己报的源总长优先】它来自 `GetMediaSourceLength`，不依赖 ARA
-            // 是否已经认领到这个 item —— 于是"宿主刚把 item 拖出 region 的几何范围"
-            // 那一刻，倒放的镜像轴与循环的回绕周期仍然是已知的（真机上观测到过
-            // `ara.loop-period-unknown`：那一条 clip 因此完全不循环、后半段静音）。
-            // 读不到才留 `None`，由装配器在"挂过一次 region"之后按 ARA 侧补齐（见
-            // `DocumentSession::rebuild_timeline_locked`）。
-            media_duration_sec: geometry.source_length_sec,
-            section: geometry.section,
-            reversed: Some(reversed),
-            loop_enabled: geometry.loop_source,
-        },
-        channel_mode: geometry.channel_mode,
-    };
+    let take_of =
+        |geometry: &HostClipGeometry,
+         name: &str,
+         active: bool,
+         reversed: bool,
+         midi_take: Option<hifishifter_kernel::midi_take::MidiTakeData>| TakeRow {
+            id: geometry.take_id.clone(),
+            name: name.to_string(),
+            active,
+            geometry: TakeGeometry {
+                start_offset_sec: geometry.source_start_sec,
+                item_length_sec: geometry.duration_sec,
+                play_rate_signed: geometry.play_rate_signed,
+                // 【宿主自己报的源总长优先】它来自 `GetMediaSourceLength`，不依赖 ARA
+                // 是否已经认领到这个 item —— 于是"宿主刚把 item 拖出 region 的几何范围"
+                // 那一刻，倒放的镜像轴与循环的回绕周期仍然是已知的（真机上观测到过
+                // `ara.loop-period-unknown`：那一条 clip 因此完全不循环、后半段静音）。
+                // 读不到才留 `None`，由装配器在"挂过一次 region"之后按 ARA 侧补齐（见
+                // `DocumentSession::rebuild_timeline_locked`）。
+                media_duration_sec: geometry.source_length_sec,
+                section: geometry.section,
+                reversed: Some(reversed),
+                loop_enabled: geometry.loop_source,
+            },
+            channel_mode: geometry.channel_mode,
+            midi_take,
+        };
     let mut takes: Vec<TakeRow> = item
         .takes
         .iter()
-        .map(|take| take_of(&take.geometry, &take.name, take.active, take.reversed))
+        .map(|take| {
+            take_of(
+                &take.geometry,
+                &take.name,
+                take.active,
+                take.reversed,
+                take.midi.as_ref().map(|snapshot| snapshot.data.clone()),
+            )
+        })
         .collect();
     // 【本实例绑定的那条 take 优先】轨道 FX 下 `bound_take` 是 `None`，行为与改动前
     // 完全一致（取宿主选中的 active take）。take FX 下它指向 `parent(2)` 那条 ——
@@ -255,6 +351,7 @@ pub(crate) fn item_row_from_host(
             &item.name,
             true,
             item.geometry.reversed,
+            None,
         ));
     }
     ItemRow {
@@ -276,6 +373,54 @@ mod tests {
     use super::host_value_compatible;
     use super::{RenderFacts, RenderItemFacts};
 
+    /// **不变量：两个写者不得互相把对方的字段刷成默认值。**
+    ///
+    /// 【为什么钉这条】`render_facts` 有两个写者：原生扩展的实例给出方向 / 循环源 /
+    /// 声道模式，没有原生适配器的实例只能给出 ARA 那三项（时间拉伸 / 头尾淡化）。
+    /// 旧实现是**整表替换**，于是两者交替把对方的真值刷成默认值 ⇒ 每一轮都
+    /// `facts_changed == true` ⇒ 推进 `render_epoch` ⇒ 扇出全部实例重渲。现场就是
+    /// 这样把一份没有人操作的空闲工程烧成 4–30 Hz 的持续重算。
+    ///
+    /// 判据三条：原生字段在 ARA 写入之后仍在；ARA 字段真的更新了；**第二轮**同样的
+    /// 写入不再算作变化（收敛，而不是每轮都报「变了」）。
+    #[test]
+    fn the_two_fact_writers_cannot_flip_each_others_fields() {
+        let mut facts = RenderFacts::default();
+        // 原生写者：循环源开、声道模式 2。
+        assert!(facts.merge_native_fields([("item-A".to_string(), false, true, 2)], None));
+        // ARA 写者：同一条 item 上开时间拉伸。
+        assert!(facts.merge_ara_fields([("item-A".to_string(), true, false, false)], None));
+        let entry = *facts.items.get("item-A").expect("同一个身份只能有一条");
+        assert!(
+            entry.loop_enabled && entry.channel_mode == 2,
+            "ARA 写者不得把原生字段刷成默认值，得到 {entry:?}"
+        );
+        assert!(entry.timestretch, "ARA 自己的字段必须照实更新");
+        assert_eq!(facts.items.len(), 1, "不许出现并行的第二份身份");
+        // 收敛：同样的两轮写入再来一次，都不该再报「变了」。
+        assert!(!facts.merge_native_fields([("item-A".to_string(), false, true, 2)], None));
+        assert!(!facts.merge_ara_fields([("item-A".to_string(), true, false, false)], None));
+    }
+
+    /// **不变量：显式删除集只收敛到本写者拥有的键空间。**
+    #[test]
+    fn an_owned_key_set_removes_only_the_identities_it_covers() {
+        let mut facts = RenderFacts::default();
+        facts.merge_native_fields(
+            [
+                ("item-A".to_string(), false, false, 0),
+                ("item-B".to_string(), false, false, 0),
+            ],
+            None,
+        );
+        let owned: std::collections::BTreeSet<String> = ["item-A".to_string()].into();
+        assert!(
+            facts.merge_native_fields([("item-A".to_string(), false, false, 0)], Some(&owned)),
+            "item-B 消失必须算作变化"
+        );
+        assert_eq!(facts.items.len(), 1);
+        assert!(facts.items.contains_key("item-A"));
+    }
     /// 两个来源的字段都必须参与相等判定 —— 否则"宿主改了内容淡化/时间拉伸"不会推进
     /// `render_epoch`，波形更新而声音不变（`RenderFacts` 存在的唯一理由）。
     #[test]

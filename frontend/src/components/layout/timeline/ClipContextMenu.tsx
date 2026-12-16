@@ -4,6 +4,8 @@
 // 情境性不可用的项只用 disabled 表示 —— 两者都不写「为什么」。原因在这里对用户
 // 不可操作（换不了设置、换不了宿主），代价却是整张菜单被撑成两倍高。
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { MenuBackdrop } from "../../../ui/Menu";
+import { pushMenuDismissLayer } from "../../../ui/menuDismissStack";
 import { createPortal } from "react-dom";
 import {
     isPluginMode,
@@ -12,6 +14,7 @@ import {
     canEditHostClips,
     canEditFadeShape,
     canImportMidiAsClip,
+    canSplitHostMidiTracks,
     canEditHostTakes,
     canGlueClips,
     canDetectSilence,
@@ -19,6 +22,8 @@ import {
     canReverseHostClips,
     canBridgeHostTakePitch,
     canExportAudio,
+    canReadHostMidi,
+    canWriteHostMidi,
 } from "../../../services/hostCapabilities";
 import { FadeShapeIcon } from "./FadeShapeIcon";
 import type { ClipInfo } from "../../../features/session/sessionTypes";
@@ -28,7 +33,7 @@ import { MenuScrollScope } from "../../../ui/MenuScrollScope";
 import { useMenuKeyboard } from "../../../ui/useMenuKeyboard";
 import { useI18n } from "../../../i18n/I18nProvider";
 import type { MessageKey } from "../../../i18n/messages";
-import { useAppDispatch } from "../../../app/hooks";
+import { useAppDispatch, useAppSelector } from "../../../app/hooks";
 import { useMenuShortcut } from "../../../ui/useMenuShortcut";
 import {
     addClipTakeFromMediaRemote,
@@ -48,10 +53,18 @@ import {
     nextChannelMode,
 } from "../../../utils/channelMode";
 import { webApi } from "../../../services/webviewApi";
+import { paramsApi } from "../../../services/api/params";
+import { clipHasMidiTake, resolveActiveMidiTake } from "../../../utils/takeContentKind";
+import { formatSecondsCursor } from "./timeFormat";
+import { fetchTimeline } from "../../../features/session/thunks/transportThunks";
 import {
     buildClipMenuModel,
+    isMidiContentClip,
+    isMidiTakeClip,
+    isPitchClip,
     type ClipMenuEntry,
     type ClipMenuFadeRow,
+    type ClipMenuPitchReferenceCandidate,
     type ClipMenuTakeRow,
 } from "./clipMenuModel";
 
@@ -67,12 +80,21 @@ const MenuItem: React.FC<{
 }> = ({ label, shortcut, disabled, danger, onClick }) => (
     <button
         role="menuitem"
-        disabled={disabled}
+        // 与 `AppContextMenuItem` 同一条纪律：禁用项仍要能被指到（悬停带），
+        // 只是点不动。原生 `disabled` 会连 mouseenter 一起吞掉。
+        aria-disabled={disabled || undefined}
+        data-disabled={disabled ? "1" : undefined}
+        tabIndex={-1}
         data-danger={danger ? "1" : undefined}
         className="hs-menu__item"
         onPointerDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+            if (!disabled) return;
+            if (e.key === "Enter" || e.key === " ") e.preventDefault();
+        }}
         onClick={(e) => {
             e.stopPropagation();
+            if (disabled) return;
             onClick();
         }}
     >
@@ -120,10 +142,18 @@ const TakeMenuItem: React.FC<{
         <button
             role="menuitem"
             className="hs-menu__item flex-1 min-w-0"
-            disabled={disabled}
+            // 不可切换的 Take 行同样要能被指到（见 `MenuItem` 的说明）。
+            aria-disabled={disabled || undefined}
+            data-disabled={disabled ? "1" : undefined}
+            tabIndex={-1}
             onPointerDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+                if (!disabled) return;
+                if (e.key === "Enter" || e.key === " ") e.preventDefault();
+            }}
             onClick={(e) => {
                 e.stopPropagation();
+                if (disabled) return;
                 onSwitch();
             }}
         >
@@ -247,6 +277,14 @@ export const ClipContextMenu: React.FC<{
     onCut: (ids: string[]) => void;
     onReplace: (ids: string[]) => void;
     onReplaceMidi?: (ids: string[]) => void;
+    /** 把一条 MIDI 片段按轨道拆成多条（独立 App）。 */
+    onSplitMidiTracks?: (clipId: string) => void;
+    /** 打开 MIDI 音符编辑器（以当前 Clip/Take 为上下文）。 */
+    onEditMidi?: (clipId: string, takeId: string | null) => void;
+    /** 把该 Clip/Take 的 MIDI 内容以 SMF 写进系统剪贴板。 */
+    onCopyMidi?: (clipId: string, takeId: string | null) => void;
+    /** 在宿主自己的 MIDI 编辑器里打开该 item（插件模式）。 */
+    onOpenHostMidiEditor?: (clipId: string) => void;
     onQuickExport: (ids: string[]) => void;
     onSplit: (clipIds: string[]) => void;
     /** 在指定时间点分割（落点 = 右键 / 长按位置）。 */
@@ -298,6 +336,10 @@ export const ClipContextMenu: React.FC<{
     onCut,
     onReplace,
     onReplaceMidi,
+    onSplitMidiTracks,
+    onEditMidi,
+    onCopyMidi,
+    onOpenHostMidiEditor,
     onQuickExport,
     onSplit,
     onSplitHere,
@@ -337,8 +379,37 @@ export const ClipContextMenu: React.FC<{
     const allReversed = isMulti ? selectedClips.every((c) => c.reversed) : clip.reversed;
     const allLooped = isMulti ? selectedClips.every((c) => c.loopEnabled) : clip.loopEnabled;
 
-    const audioOnlyIds = selectedClips.filter((c) => c.midiNoteCount == null).map((c) => c.id);
-    const pitchOnlyIds = selectedClips.filter((c) => c.midiNoteCount != null).map((c) => c.id);
+    /*
+     * 「取自 MIDI 片段」的候选清单：**同一组里所有含 MIDI 的片段**（不含自己）。
+     *
+     * 【为什么按组而不是按轨道】一个编曲组里通常有贝斯、铺底、旋律三条 MIDI 轨，
+     * 而人声要跟的是它们合起来的和声走向。按轨道筛会逼用户先想"我要的是哪条轨"，
+     * 而他要回答的问题其实是"我要跟哪一段"。
+     *
+     * 【为什么没有组时退化成全部】没编组的工程是最常见的第一种状态。此时"同组"
+     * 无意义，退化成"工程里所有 MIDI 片段" —— 比整条入口消失好得多。
+     */
+    const allClips = useAppSelector((state) => state.session.clips);
+    const trackNames = useAppSelector((state) => state.session.tracks);
+    const pitchReferenceCandidates = React.useMemo<ClipMenuPitchReferenceCandidate[]>(() => {
+        const trackNameById = new Map(trackNames.map((track) => [track.id, track.name] as const));
+        const groupId = clip.groupId ?? null;
+        return allClips
+            .filter((candidate) => candidate.id !== clip.id)
+            .filter((candidate) => clipHasMidiTake(candidate))
+            .filter((candidate) => (groupId == null ? true : candidate.groupId === groupId))
+            .map((candidate) => ({
+                clipId: candidate.id,
+                // 名字 + 起点：两条同名片段（复制出来的）只能靠起点区分。
+                label: `${candidate.name || candidate.id}  ${formatSecondsCursor(candidate.startSec)}`,
+                trackName: trackNameById.get(candidate.trackId) ?? candidate.trackId,
+            }));
+    }, [allClips, trackNames, clip.groupId, clip.id]);
+    const audioOnlyIds = selectedClips
+        .filter((c) => !isPitchClip(c) && !isMidiTakeClip(c))
+        .map((c) => c.id);
+    const pitchOnlyIds = selectedClips.filter(isPitchClip).map((c) => c.id);
+    const midiContentIds = selectedClips.filter(isMidiContentClip).map((c) => c.id);
     const anyPitch = pitchOnlyIds.length > 0;
 
     // 菜单项右侧的快捷键提示：从快捷键注册表读取当前生效的绑定
@@ -370,6 +441,13 @@ export const ClipContextMenu: React.FC<{
         if (rect.right > vw) el.style.left = Math.max(0, vw - rect.width) + "px";
         if (rect.bottom > vh) el.style.top = Math.max(0, vh - rect.height) + "px";
     }, [x, y]);
+    // 登记为模态菜单层：背景 pointermove / 点击被背板截断。
+    useEffect(() => {
+        const element = menuRef.current;
+        if (!element) return;
+        return pushMenuDismissLayer(element, onClose);
+    }, [onClose]);
+
     // Escape 关闭菜单（键盘可达性）；输入框内的 Escape 由其自身的
     // onKeyDown stopPropagation 拦截，不会触发这里。
     useEffect(() => {
@@ -411,15 +489,32 @@ export const ClipContextMenu: React.FC<{
                 canBridgeHostTakePitch() &&
                 (onImportHostPitch != null || onExportHostPitch != null),
             midiAsClip: canImportMidiAsClip(),
+            midiSplitTracks: canSplitHostMidiTracks(),
+            midiWrite: canWriteHostMidi(),
             fadeShape: canEditFadeShape(),
         },
         available: {
             replaceMidi: onReplaceMidi != null,
+            splitMidi: onSplitMidiTracks != null,
             group: onGroup != null,
             ungroup: onUngroup != null,
             convertToPitchRef: onConvertToPitchRef != null,
             updatePitchRef: onUpdatePitchRef != null,
+            // 「取自 MIDI 片段」是**独立 App 独有**的入口（插件里 take 同时持有音频与
+            // MIDI，没有"另一条片段"这个概念，I8）。
+            attachPitchReference: !pluginMode,
             exportMidi: onExportMidi != null,
+            // 【角色转换与试听都是**插件私有**状态】`set_midi_take_role` /
+            // `set_midi_preview` 只写插件自己的 `EditState`（宿主只提供音符，不知道
+            // "音高参考"），不需要任何宿主 MIDI 写接口。此前它们被 `canWriteHostMidi()`
+            // 门住，于是非 REAPER 插件里这两个入口整段消失 —— 而那正是 MIDI Take 唯一
+            // 的"下一步"。真正需要宿主写能力的只有「替换 MIDI」（`caps.midiAsClip`），
+            // 那一条仍在 `clipMenuModel` 里按能力位把关。
+            midiTake: true,
+            midiPreview: true,
+            editMidi: onEditMidi != null && (!pluginMode || canWriteHostMidi()),
+            copyMidi: onCopyMidi != null,
+            openHostMidiEditor: onOpenHostMidiEditor != null && pluginMode && canReadHostMidi(),
             addToParamSelection: onAddToParamSelection != null,
             silenceDetection: onSilenceDetection != null,
             scanFakeStereo: onScanFakeStereo != null,
@@ -428,6 +523,7 @@ export const ClipContextMenu: React.FC<{
             editRate: onEditRate != null,
             fadeShape: onFadeShapeChange != null,
         },
+        pitchReferenceCandidates,
         shortcuts,
         t,
     });
@@ -484,8 +580,21 @@ export const ClipContextMenu: React.FC<{
         "take-explode": () => void dispatch(explodeClipTakesRemote({ clipId: clip.id })),
         replace: () => onReplace(anyPitch ? audioOnlyIds : ids),
         "replace-all": () => onReplace(anyPitch ? audioOnlyIds : ids),
-        "replace-midi": () => onReplaceMidi?.(pitchOnlyIds),
-        "replace-midi-all": () => onReplaceMidi?.(pitchOnlyIds),
+        "replace-midi": () => onReplaceMidi?.(midiContentIds),
+        "replace-midi-all": () => onReplaceMidi?.(midiContentIds),
+        "split-midi-tracks": () => onSplitMidiTracks?.(clip.id),
+        /*
+         * MIDI 动作一律指向**活跃的 MIDI Take**（active 是 MIDI 就是它，否则第一条
+         * MIDI Take）。旧实现取的是 `clip.takes[0]` —— 混合 Take 的 Clip 里那可能
+         * 是一条音频 Take，于是"编辑 MIDI"打开的是空画布。
+         */
+        "edit-midi": () => {
+            onEditMidi?.(clip.id, resolveActiveMidiTake(clip)?.id ?? null);
+        },
+        "copy-midi": () => {
+            onCopyMidi?.(clip.id, resolveActiveMidiTake(clip)?.id ?? null);
+        },
+        "host-midi-editor": () => onOpenHostMidiEditor?.(clip.id),
         "scan-fake-stereo": () => onScanFakeStereo?.(ids),
         reverse: () => onToggleReverse(ids, !allReversed),
         loop: () => onToggleLoop?.(ids, !allLooped),
@@ -509,6 +618,38 @@ export const ClipContextMenu: React.FC<{
         "pitch-reference-update": () => {
             if (pitchOnlyIds.length > 0) onUpdatePitchRef?.(pitchOnlyIds);
         },
+        "midi-preview": () => {
+            void paramsApi
+                .setMidiPreview(
+                    clip.id,
+                    resolveActiveMidiTake(clip)?.id ?? null,
+                    clip.midiPreviewEnabled === false,
+                )
+                .then(() => void dispatch(fetchTimeline()));
+        },
+        "midi-as-pitch-ref": () => {
+            void paramsApi
+                // 只打开开关：已选好的规则（通道 / 压平）必须原样保留。
+                .setMidiPitchSource(clip.id, resolveActiveMidiTake(clip)?.id ?? null, {
+                    enabled: true,
+                })
+                .then(() => void dispatch(fetchTimeline()));
+        },
+        "pitch-reference-clear": () => {
+            // 只翻开关：规则与音符原样保留，重开时用户拿到的是同一份参考。
+            void paramsApi
+                .setMidiPitchSource(clip.id, resolveActiveMidiTake(clip)?.id ?? null, {
+                    enabled: false,
+                })
+                .then(() => void dispatch(fetchTimeline()));
+        },
+        "midi-clear-pitch-ref": () => {
+            void paramsApi
+                .setMidiPitchSource(clip.id, resolveActiveMidiTake(clip)?.id ?? null, {
+                    enabled: false,
+                })
+                .then(() => void dispatch(fetchTimeline()));
+        },
         "quick-export": () => onQuickExport(anyPitch ? audioOnlyIds : ids),
         "export-midi": () => onExportMidi?.(ids),
         group: () => onGroup?.(ids),
@@ -519,6 +660,24 @@ export const ClipContextMenu: React.FC<{
     };
     // 声道模式是一族同形项：按前缀解析出模式号，避免在模型里塞 5 个闭包。
     const runAction = (key: string) => {
+        if (key.startsWith("pitch-reference-attach:")) {
+            const sourceClipId = key.slice("pitch-reference-attach:".length);
+            /*
+             * 【为什么 take 传 null】内核签名里的 take 是**源**片段的 take；空 = 源片段
+             * 的 active take。目标片段的 take 由内核自己取 active —— 用户刚右键的那条
+             * 片段，它的 active take 就是屏幕上那一条，没有第二个答案。
+             */
+            void paramsApi
+                .attachMidiPitchSource(clip.id, sourceClipId, null)
+                .then(() => void dispatch(fetchTimeline()));
+            close();
+            return;
+        }
+        if (key.startsWith("edit-midi-take:")) {
+            onEditMidi?.(clip.id, key.slice("edit-midi-take:".length));
+            close();
+            return;
+        }
         if (key.startsWith("channel-mode-")) {
             const mode = Number(key.slice("channel-mode-".length));
             onSetChannelMode?.(ids, mode);
@@ -684,22 +843,25 @@ export const ClipContextMenu: React.FC<{
     // 由组件自己 portal（而不是让调用方 portal）—— 表面归组件所有，这样
     // 「菜单表面必须挂到 body」这条不变量对每个菜单都成立、也能被门禁检查。
     return createPortal(
-        <div
-            ref={menuRef}
-            role="menu"
-            data-hs-context-menu="1"
-            data-hs-floating-menu="1"
-            // 壳保持共享样式模型的滚动契约（max-height + overflow-y: auto）：窗口
-            // 高度不够时整张菜单可滚。子菜单面板（AppSubMenu）以 fixed 定位相对
-            // 视口展开，不再被壳的滚动裁切（见 src/index.css 的 .hs-menu--submenu）。
-            className="hs-menu"
-            style={{ left: x, top: y }}
-            onPointerDown={(e) => e.stopPropagation()}
-        >
-            {/* 壳自己不再持有内边距，也不再画滚动条：内容层负责内边距，两条
+        <>
+            <MenuBackdrop />
+            <div
+                ref={menuRef}
+                role="menu"
+                data-hs-context-menu="1"
+                data-hs-floating-menu="1"
+                // 壳保持共享样式模型的滚动契约（max-height + overflow-y: auto）：窗口
+                // 高度不够时整张菜单可滚。子菜单面板（AppSubMenu）以 fixed 定位相对
+                // 视口展开，不再被壳的滚动裁切（见 src/index.css 的 .hs-menu--submenu）。
+                className="hs-menu"
+                style={{ left: x, top: y }}
+                onPointerDown={(e) => e.stopPropagation()}
+            >
+                {/* 壳自己不再持有内边距，也不再画滚动条：内容层负责内边距，两条
                 sticky 提示行负责"这个方向还有内容"。见 `ui/MenuScrollScope`。 */}
-            <MenuScrollScope>{entries.map(renderEntry)}</MenuScrollScope>
-        </div>,
+                <MenuScrollScope>{entries.map(renderEntry)}</MenuScrollScope>
+            </div>
+        </>,
         document.body,
     );
 };

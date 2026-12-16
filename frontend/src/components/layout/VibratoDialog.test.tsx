@@ -339,12 +339,28 @@ test("布局：定高 wrapper + 两栏 flex 填充，且不再依赖 maxHeight�
      * 3. 面板以 flex 填充（min-h-0 + flex-1），jsdom 无排版引擎，测不了
      *    真实高度，结构属性是能钉住的最强代理。
      */
+    // AppDialog 的正文必须是 pane 模式（flex 列 + 不滚）：只有确定高度的容器，
+    // 内层 DialogSplit 的 flex-1 min-h-0 才真的分到剩余高度；scroll 模式下它们空转。
+    const body = document.querySelector<HTMLElement>(".app-dialog__body");
+    expect(body, "对话框正文应已渲染").toBeTruthy();
+    expect(body!.className).toContain("flex-col");
+    expect(body!.className).toContain("overflow-hidden");
+    expect(body!.className, "pane 模式不得再让 body 自己滚").not.toContain("overflow-y-auto");
+
     const viewports = [...document.querySelectorAll<HTMLElement>(SCROLL_VIEWPORT)];
     expect(viewports.length).toBeGreaterThanOrEqual(2);
 
     const wrapperSelector = "[data-vibrato-content]";
     const wrappers = document.querySelectorAll(wrapperSelector);
-    expect(wrappers.length, "定高 wrapper 应恰有一个").toBe(1);
+    expect(wrappers.length, "wrapper 应恰有一个").toBe(1);
+    // 高度由 AppDialog 的 maxHeight + bodyLayout="pane" 裁决：wrapper 自己必须
+    // flex-1 min-h-0，且不得再写死 height（那正是「只剩一条缝」的根因）。
+    const wrapperEl = wrappers[0] as HTMLElement;
+    expect(wrapperEl.className).toContain("min-h-0");
+    expect(wrapperEl.className).toContain("flex-1");
+    expect(wrapperEl.style.height, "不得再写死内容高度").toBe("");
+    // 两栏走 DialogSplit（窄档自动上下堆叠）。
+    expect(document.querySelector(".hs-dialog-split")).not.toBeNull();
     for (const viewport of viewports) {
         expect(
             wrappers[0].contains(viewport),
@@ -1066,6 +1082,138 @@ test("预览卡片有「适应」按钮（重新拟合纵轴）", async () => {
     expect(fitButton, "适应按钮应已渲染").toBeTruthy();
 });
 
+/** 预览画布当前暴露的纵轴半幅（cents）。 */
+function previewAxisCents(): number {
+    const container = document.querySelector<HTMLElement>("[data-axis-cents]");
+    expect(container, "预览画布应暴露纵轴量程").toBeTruthy();
+    return Number(container!.getAttribute("data-axis-cents"));
+}
+
+/*
+ * 保存不是「适应」：写完库，纵轴必须原地不动。
+ *
+ * 【为什么值得钉】此前 `handleSave` 末尾直接调了 `fitPreviewAxis(saved)`：
+ * 深度从 30 改到 90，编辑期间标尺停在 50（对，这样高度=深度），一点保存就
+ * 跳到 200 —— 用户看到图像"突然变样"，以为是保存改了参数。`fitPreviewRangeCents`
+ * 的注释早就写明只在打开 / 换预设 / 点「适应」时调用。
+ */
+test("保存不改预览纵轴：深度 90 点保存后仍是 50，点「适应」才到 200", async () => {
+    const custom = sanitizeVibratoPreset({
+        id: "custom_axis_save",
+        name: "Axis Save",
+        depthCents: 40,
+        irregularity: 0,
+    });
+    await mountDialog((store) => {
+        store.dispatch(upsertVibratoPreset(custom));
+        store.dispatch(setActiveVibratoPreset(custom.id));
+    });
+    expect(previewAxisCents()).toBe(50);
+
+    await typeNumber("Depth", 90);
+    // 编辑期间标尺保持不动（既有契约）。
+    expect(previewAxisCents(), "编辑期间标尺不动").toBe(50);
+
+    await clickButton("Save");
+    expect(previewAxisCents(), "保存不是「适应」—— 标尺不该被重新拟合").toBe(50);
+
+    await clickButton("Fit");
+    expect(previewAxisCents(), "点「适应」才重新拟合").toBe(200);
+});
+
+/*
+ * 同一条契约的第二条路径：系统预设「保存为副本」换了 id，但内容没换。
+ *
+ * 【为什么单独测】原实现用 `draft?.id` 当「换预设」的代理 —— 系统预设保存时
+ * 新副本的 id 变了，套用页的 appliedHalfCents 也跟着重算。这条与 handleSave 里
+ * 的 fitPreviewAxis 是**两把尺**，只删 828 那一行修不掉这一条。
+ */
+test("系统预设：保存为副本不改预览纵轴（草稿换 id 不算换预设）", async () => {
+    const store = await mountDialog((s) => {
+        s.dispatch(setActiveVibratoPreset("builtin.natural"));
+    });
+    expect(previewAxisCents()).toBe(50);
+
+    await typeNumber("Depth", 90);
+    expect(previewAxisCents()).toBe(50);
+
+    await clickButton("Save");
+    expect(previewAxisCents(), "保存为副本换了 id，标尺仍不该动").toBe(50);
+    expect(userPresets(store).length, "保存应当产出了一份副本").toBe(1);
+});
+
+test("套用页：保存系统预设不改 applied 标尺", async () => {
+    await mountDialog(
+        (s) => {
+            s.dispatch(setActiveVibratoPreset("builtin.natural"));
+        },
+        () => undefined,
+        { applyTarget: {} },
+    );
+    // 有宿主时打开即落在套用页，data-axis-cents 读到的就是 appliedHalfCents。
+    const before = previewAxisCents();
+    expect(before).toBeGreaterThan(0);
+
+    await typeNumber("Depth", 90);
+    expect(previewAxisCents(), "编辑期间 applied 标尺不动").toBe(before);
+
+    await clickButton("Save");
+    expect(previewAxisCents(), "保存为副本不该重算 applied 标尺").toBe(before);
+});
+
+test("换预设仍会重新拟合纵轴（守住既有行为）", async () => {
+    const low = sanitizeVibratoPreset({
+        id: "custom_axis_low",
+        name: "Axis Low",
+        depthCents: 40,
+        irregularity: 0,
+    });
+    const high = sanitizeVibratoPreset({
+        id: "custom_axis_high",
+        name: "Axis High",
+        depthCents: 90,
+        irregularity: 0,
+    });
+    await mountDialog((store) => {
+        store.dispatch(upsertVibratoPreset(low));
+        store.dispatch(upsertVibratoPreset(high));
+        store.dispatch(setActiveVibratoPreset(low.id));
+    });
+    expect(previewAxisCents()).toBe(50);
+
+    const row = document.querySelector<HTMLElement>('[data-preset-row="custom_axis_high"]');
+    expect(row, "高深度预设行应已渲染").toBeTruthy();
+    const option = row!.querySelector<HTMLElement>('[role="option"]');
+    await act(async () => {
+        option!.click();
+    });
+
+    expect(previewAxisCents(), "换预设仍然要拟合到新档位").toBe(200);
+});
+
+/*
+ * 源码契约：保存路径不得再出现任何标尺写入，且 applied 标尺不再依赖 draft?.id。
+ *
+ * 【为什么用源码断言】jsdom 的 DOM 断言行得通，但"下一轮重构又把 fit 加回
+ * handleSave"这种退化只有第二遍才看得出来。这条把意图钉在文本上：要再调标尺，
+ * 请走 reseedPreviewAxis（真实换预设的四个入口）。
+ */
+test("源码契约：handleSave 不碰标尺，appliedHalfCents 不用 draft?.id 当换预设代理", () => {
+    const source = readFileSync(
+        "src/components/layout/vibratoDialog/useVibratoDialogModel.tsx",
+        "utf8",
+    );
+    const body = source.match(/function handleSave\(\) \{[\s\S]*?\n {4}\}/)?.[0] ?? "";
+    expect(body, "handleSave 应能找到").not.toBe("");
+    expect(body, "保存不得调 fitPreviewAxis").not.toContain("fitPreviewAxis");
+    expect(body, "保存不得直接写 previewHalfCents").not.toContain("setPreviewHalfCents");
+    expect(source, "appliedHalfCents 不得再依赖 draft?.id").not.toContain(
+        "[original, draft?.id, appliedRefitToken]",
+    );
+    expect(source).toContain("[original, previewAxisEpoch, appliedRefitToken]");
+    expect(source.match(/reseedPreviewAxis\(/g)?.length ?? 0).toBeGreaterThanOrEqual(4);
+});
+
 /*
  * 停用 / 启用：每行一个按钮，停用后该预设不进工具栏列表、拖拽循环切换也跳过。
  * 这里断言按钮确实写进了切片里的停用名单。
@@ -1113,14 +1261,15 @@ test("右键预设行打开上下文菜单", async () => {
         (button) => button.textContent?.trim() === "Move up",
     ) as HTMLButtonElement | undefined;
     expect(moveUp, "上移菜单项应已渲染").toBeTruthy();
-    expect(moveUp!.disabled, "首项的「上移」应禁用").toBe(true);
+    // 菜单项的禁用态是 `aria-disabled`（原生 disabled 会吞掉悬停，见 ui/Menu.tsx）。
+    expect(moveUp!.getAttribute("aria-disabled"), "首项的「上移」应禁用").toBe("true");
 
     // 系统预设的名字来自词条：重命名不可用。
     const renameItem = [...document.querySelectorAll("button")].find(
         (button) => button.textContent?.trim() === "Rename",
     ) as HTMLButtonElement | undefined;
     expect(renameItem, "重命名菜单项应已渲染").toBeTruthy();
-    expect(renameItem!.disabled, "系统预设的「重命名」应禁用").toBe(true);
+    expect(renameItem!.getAttribute("aria-disabled"), "系统预设的「重命名」应禁用").toBe("true");
 
     /*
      * 层级契约：菜单必须在**对话框的 DOM 子树里**。

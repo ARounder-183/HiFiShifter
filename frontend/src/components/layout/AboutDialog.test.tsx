@@ -50,7 +50,16 @@ let container: HTMLDivElement;
 let root: Root;
 let writeText: ReturnType<typeof vi.fn>;
 
-beforeEach(() => {
+beforeEach(async () => {
+    /*
+     * 【为什么每条用例都重装默认回执】本文件有一条用例会 `vi.spyOn(getAboutInfo)`
+     * 造一个"没有 commit"的回执，而 `afterEach` 的 `vi.restoreAllMocks()` 对
+     * **模块 mock 上的 vi.fn** 只还原实现、不保证回到工厂里那份 async 回执。
+     * 于是下一条用例可能拿到 undefined / 缺字段的 AboutInfo，渲染成"没有按钮"。
+     * 在 beforeEach 里显式装一次，用例之间就只依赖自己声明的状态。
+     */
+    const core = await import("../../services/api/core");
+    vi.mocked(core.coreApi.getAboutInfo).mockResolvedValue({ ...ABOUT });
     localStorage.setItem("hifishifter.locale", "en-US");
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     writeText = vi.fn().mockResolvedValue(undefined);

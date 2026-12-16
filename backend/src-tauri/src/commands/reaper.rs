@@ -20,11 +20,15 @@ fn update_window_title(window: &Window, name: &str, dirty: bool) {
 
 /// 弹出文件选择对话框，选择 .rpp / .rpp-bak 文件。
 pub(super) fn open_reaper_dialog(app: &tauri::AppHandle) -> serde_json::Value {
-    let picked = crate::platform::dialog::FileDialog::new()
-        .add_filter("Reaper Project", &["rpp"])
-        .add_filter("Reaper Backup Project", &["rpp-bak"])
-        .set_import_target(crate::platform::paths::ImportTarget::Document)
-        .pick_file(app);
+    let picked = {
+        // 等用户选文件不算主线程被占：把这段从慢命令计时里扣掉（见 ExternalWaitScope）。
+        let _wait = crate::diagnostics::main_thread_beat::ExternalWaitScope::enter();
+        crate::platform::dialog::FileDialog::new()
+            .add_filter("Reaper Project", &["rpp"])
+            .add_filter("Reaper Backup Project", &["rpp-bak"])
+            .set_import_target(crate::platform::paths::ImportTarget::Document)
+            .pick_file(app)
+    };
 
     match picked {
         None => serde_json::json!({"ok": true, "canceled": true}),
@@ -42,7 +46,13 @@ pub(super) fn import_reaper_project(
 ) -> serde_json::Value {
     let path = Path::new(&rpp_path);
 
-    let mut result = match reaper_import::import_rpp(path) {
+    // MIDI item 落到哪种角色由 UI 设置决定（默认音高参考，与既有行为一致）。
+    // 设置读取可能触发一次磁盘 IO，放在取时间线锁之前。
+    let midi_role = state
+        .ui_settings_snapshot()
+        .timeline_snap
+        .reaper_midi_import_pitch_source();
+    let mut result = match reaper_import::import_rpp(path, midi_role) {
         Ok(r) => r,
         Err(_e) => {
             let mut payload = get_timeline_state_from_ref(state);
@@ -139,7 +149,7 @@ pub(super) fn import_reaper_project(
         let midi_root_tracks: Vec<String> = tl
             .clips
             .iter()
-            .filter(|c| c.midi_note_data.is_some())
+            .filter(|c| c.has_pitch_source())
             .filter_map(|c| tl.resolve_root_track_id(&c.track_id))
             .collect::<std::collections::HashSet<_>>()
             .into_iter()

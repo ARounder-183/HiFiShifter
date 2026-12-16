@@ -6,7 +6,7 @@
  */
 import { planParamConversion } from "../paramConversion";
 import { VibratoDialog } from "../../VibratoDialog";
-import { MidiTrackSelectDialog } from "../../MidiTrackSelectDialog";
+import { MidiPitchImportDialog } from "../../MidiPitchImportDialog";
 import { EditContextMenu } from "../../../editDialogs/EditContextMenu";
 import { ParamBlockContextMenu } from "./ParamBlockContextMenu";
 
@@ -27,34 +27,19 @@ type Props = {
         | "handleEditOp"
         | "handleExportMidiFromEditor"
         | "handleFillGapsChange"
-        | "handleImportAsClip"
         | "handleImportBpmAsProjectChange"
         | "handleImportPositionChange"
-        | "handleImportTargetChange"
-        | "handleImportTempoMapEnabledChange"
-        | "handleImportTempoMapKeySignatureChange"
-        | "handleImportTempoMapTempoChange"
-        | "handleImportTempoMapTimeSignatureChange"
         | "handleMidiImported"
-        | "handleMultiTrackMergeChange"
         | "handleNoteBpmModeChange"
         | "handleRequestEnableCompose"
         | "handleSaveAsPitchRef"
         | "handleSpecifiedBpmChange"
         | "importBpmAsProject"
         | "importPosition"
-        | "importTargetParamEditor"
-        | "importTargetReaperClipboard"
-        | "importTempoMapEnabled"
-        | "importTempoMapKeySignature"
-        | "importTempoMapTempo"
-        | "importTempoMapTimeSignature"
         | "midiDialogOpen"
-        | "midiDialogSourceRef"
         | "midiPath"
         | "midiSelRanges"
         | "midiSelectionAvailable"
-        | "multiTrackMerge"
         | "noteBpmMode"
         | "openEditDialog"
         | "openVibratoDialog"
@@ -92,34 +77,19 @@ export function PanelOverlays({ m }: Props) {
         handleEditOp,
         handleExportMidiFromEditor,
         handleFillGapsChange,
-        handleImportAsClip,
         handleImportBpmAsProjectChange,
         handleImportPositionChange,
-        handleImportTargetChange,
-        handleImportTempoMapEnabledChange,
-        handleImportTempoMapKeySignatureChange,
-        handleImportTempoMapTempoChange,
-        handleImportTempoMapTimeSignatureChange,
         handleMidiImported,
-        handleMultiTrackMergeChange,
         handleNoteBpmModeChange,
         handleRequestEnableCompose,
         handleSaveAsPitchRef,
         handleSpecifiedBpmChange,
         importBpmAsProject,
         importPosition,
-        importTargetParamEditor,
-        importTargetReaperClipboard,
-        importTempoMapEnabled,
-        importTempoMapKeySignature,
-        importTempoMapTempo,
-        importTempoMapTimeSignature,
         midiDialogOpen,
-        midiDialogSourceRef,
         midiPath,
         midiSelRanges,
         midiSelectionAvailable,
-        multiTrackMerge,
         noteBpmMode,
         openEditDialog,
         openVibratoDialog,
@@ -150,22 +120,15 @@ export function PanelOverlays({ m }: Props) {
                     {tf("param_editor_drop_midi_hint")}
                 </div>
             ) : null}
-            <MidiTrackSelectDialog
+            <MidiPitchImportDialog
                 open={midiDialogOpen}
                 onOpenChange={setMidiDialogOpen}
                 midiPath={midiPath}
-                importTarget={
-                    midiDialogSourceRef.current === "reaperClipboard"
-                        ? importTargetReaperClipboard
-                        : importTargetParamEditor
-                }
-                onImportTargetChange={handleImportTargetChange}
+                clipboardGuid={clipboardGuid}
                 rootTrackComposeEnabled={rootTrack?.composeEnabled ?? true}
                 onRequestEnableCompose={handleRequestEnableCompose}
-                clipboardGuid={clipboardGuid}
                 selectionRanges={midiSelRanges}
                 onImported={handleMidiImported}
-                onImportAsClip={handleImportAsClip}
                 importPosition={importPosition}
                 onImportPositionChange={handleImportPositionChange}
                 selectionAvailable={midiSelectionAvailable}
@@ -178,18 +141,8 @@ export function PanelOverlays({ m }: Props) {
                 onNoteBpmModeChange={handleNoteBpmModeChange}
                 specifiedBpm={specifiedBpm}
                 onSpecifiedBpmChange={handleSpecifiedBpmChange}
-                multiTrackMerge={multiTrackMerge}
-                onMultiTrackMergeChange={handleMultiTrackMergeChange}
                 closeLeadingGap={closeLeadingGap}
                 onCloseLeadingGapChange={handleCloseLeadingGapChange}
-                importTempoMapEnabled={importTempoMapEnabled}
-                onImportTempoMapEnabledChange={handleImportTempoMapEnabledChange}
-                importTempoMapTempo={importTempoMapTempo}
-                onImportTempoMapTempoChange={handleImportTempoMapTempoChange}
-                importTempoMapTimeSignature={importTempoMapTimeSignature}
-                onImportTempoMapTimeSignatureChange={handleImportTempoMapTimeSignatureChange}
-                importTempoMapKeySignature={importTempoMapKeySignature}
-                onImportTempoMapKeySignatureChange={handleImportTempoMapKeySignatureChange}
             />
             {/*
              * 标准参数菜单与块菜单共享同一组编辑回调。block 是 select 的子模式，

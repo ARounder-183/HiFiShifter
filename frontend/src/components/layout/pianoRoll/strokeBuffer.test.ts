@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { createStrokeBuffer, MAX_STROKE_FRAMES } from "./strokeBuffer";
+import {
+    createStrokeBuffer,
+    createLiveEditOverride,
+    liveEditCaughtUp,
+    MAX_STROKE_FRAMES,
+} from "./strokeBuffer";
 import type { StrokeBuffer } from "./strokeBuffer";
 
 /**
@@ -272,5 +277,49 @@ describe("createStrokeBuffer：与朴素模型对拍", () => {
                 expect(actual.get(frame)).toBe(value);
             }
         }
+    });
+});
+
+describe("liveEditCaughtUp：f32 往返", () => {
+    /** 构造一份只覆盖 `values` 的提交后覆盖层。 */
+    function liveOverWindow(values: number[], startFrame = 0, stride = 1) {
+        const live = createLiveEditOverride("v2|track|pitch", 1);
+        live.buffer.write(startFrame, values);
+        live.committed = true;
+        return {
+            live,
+            window: {
+                key: "v2|track|pitch|0|8|1",
+                edit: new Array<number>(values.length).fill(0),
+                startFrame,
+                stride,
+            },
+        };
+    }
+
+    it("★ 回归：后端按 f32 回读的非整数必须判为已追上", () => {
+        // 60.3 在 f32 里是 60.29999923706055；旧实现用 1e-9 绝对容差，
+        // 差值 7.6e-7 永远超过阈值 ⇒ 已提交的覆盖层永远撤不下来。
+        const values = [60.3, 61.7, 62.1, 60.05];
+        const { live, window } = liveOverWindow(values);
+        window.edit = values.map((value) => Math.fround(value));
+        expect(liveEditCaughtUp(live, window)).toBe(true);
+    });
+
+    it("后端在 f32 上做过合成（相差一个 ulp）也必须判为已追上", () => {
+        const values = [60.3, 61.7];
+        const { live, window } = liveOverWindow(values);
+        window.edit = values.map((value) => {
+            const f32 = Math.fround(value);
+            return f32 + Math.pow(2, Math.floor(Math.log2(Math.abs(f32))) - 23);
+        });
+        expect(liveEditCaughtUp(live, window)).toBe(true);
+    });
+
+    it("真正不同的编辑值不得判为已追上", () => {
+        const values = [60.3, 61.7, 62.1];
+        const { live, window } = liveOverWindow(values);
+        window.edit = [60.3, 61.701, 62.1].map((value) => Math.fround(value));
+        expect(liveEditCaughtUp(live, window)).toBe(false);
     });
 });

@@ -537,8 +537,6 @@ const mockUiSettings: Record<string, unknown> = {
     midiNoteBpmMode: "midi",
     midiSpecifiedBpm: 120,
     midiCloseLeadingGap: true,
-    midiImportTargetMenu: "pitchRef",
-    midiImportTargetDragDrop: "pitchRef",
     midiImportAsTempoMap: false,
     midiImportTempoMapTempo: true,
     midiImportTempoMapTimeSignature: true,
@@ -580,8 +578,21 @@ function base64ByteLen(dataBase64: string): number {
  *
  * @returns 与后端 `TimelineState` 结构一致的假状态。
  */
+/**
+ * 浏览器验收里新建的 MIDI 片段（导入 / 草稿物化 / 长片段缩放）。
+ *
+ * 【为什么要可变】静态夹具无法表达"导入之后时间线上多了一条片段"。这些条目
+ * 由 mock 的 MIDI 命令写入，buildMockTimeline() 每次重建时把它们接在静态
+ * 夹具后面 —— 与真实后端"命令返回全量时间轴"同形。
+ */
+const mockAddedClips: Record<string, unknown>[] = [];
+let mockAddedClipSeq = 0;
+
+/** 提取音高参考时新建的轨道（与 `mockAddedClips` 同一条思路：夹具是静态的，命令会加东西）。 */
+const mockAddedTracks: Record<string, unknown>[] = [];
+
 function buildMockTimeline(): Record<string, unknown> {
-    const tracks = Array.from({ length: 6 }, (_, index) => ({
+    const tracks: Record<string, unknown>[] = Array.from({ length: 6 }, (_, index) => ({
         id: `track-${index + 1}`,
         name: `Track ${index + 1}`,
         parent_id: null,
@@ -767,6 +778,44 @@ function buildMockTimeline(): Record<string, unknown> {
         }
     }
 
+    for (const extra of mockAddedTracks) tracks.push({ ...extra });
+    for (const extra of mockAddedClips) clips.push({ ...extra });
+
+    /*
+     * 把 MIDI Take 的**当前内容 / 角色 / 压平结果**合并回时间轴夹具。
+     *
+     * 真实后端的时间轴载荷里，`midi_note_data` 是角色派生的（音高参考块用压平后的
+     * 单声部事件），`midi_take_note_data` 才是原始复调内容。假后端此前只给静态
+     * 夹具，于是"切角色后曲线变化"在浏览器里没有观察面。
+     */
+    for (const clip of clips) {
+        const clipId = String(clip.id);
+        const notes = mockMidiNotes.get(clipId);
+        if (!notes) continue;
+        const meta = mockMidiMetaFor(clipId);
+        mockClipNames.set(clipId, String(clip.name ?? clipId));
+        clip.midi_note_count = notes.length;
+        clip.midi_take_note_data = notes.map((note) => ({ ...note }));
+        clip.midi_take_note_count = notes.length;
+        clip.midi_take_length_sec = mockMidiLengthSec(clipId, notes);
+        clip.midi_take_content_hash = mockMidiHash(notes);
+        clip.midi_content_kind = "midi_take";
+        clip.midi_pitch_source = {
+            enabled: meta.pitchSource.enabled,
+            options: { ...meta.pitchSource.options },
+        };
+        clip.midi_pitch_reference =
+            meta.pitchSource.enabled && meta.pitchReference
+                ? { ...meta.pitchReference }
+                : undefined;
+        const preview = mockMidiPreviewFor(clipId);
+        clip.midi_preview_enabled = preview.enabled;
+        clip.midi_monitor_gain_db = preview.gainDb;
+        clip.midi_note_data = meta.pitchSource.enabled
+            ? mockMidiFlatten(notes, meta.pitchSource.options)
+            : notes.map((note) => ({ ...note }));
+    }
+
     return {
         ok: true,
         tracks,
@@ -792,7 +841,627 @@ function buildMockTimeline(): Record<string, unknown> {
     };
 }
 
+/**
+ * ── 假后端的 MIDI Take ────────────────────────────────────────────────
+ *
+ * 【为什么假后端必须有这一层】没有它，MIDI 编辑器在 `?mock=1` 下只能走到
+ * "快照不可用" —— 于是这个面板的**几何**（工具条高度、标尺与参数编辑器的对齐、
+ * 画布尺寸是否等于绘制尺寸）在纯浏览器里一条都验不了，而它恰恰是最靠几何吃饭的
+ * 面板。更糟的是兜底代理对 `get_midi_take` 会返回 `{ ok: true }`：前端看到
+ * `ok` 却没有 `snapshot`，最终只显示一条错误提示 —— 一个**假成功**。
+ *
+ * 音符从时间线夹具里那条 MIDI clip 自己的 `midi_note_data` 播种，因此"时间线上
+ * 的音符折线"与"编辑器里的音符"同源：改夹具不会出现两处不一致。
+ *
+ * 覆盖范围：读取、编辑（含哈希 CAS）。角色切换 / 导出 / 宿主编辑器仍走兜底
+ * `{ ok: true }` —— 它们在浏览器里没有可观察的结果，不假装支持。
+ */
+const mockMidiNotes = new Map<string, Array<Record<string, unknown>>>();
+
+/**
+ * Take 级音符（混合 Take 夹具用）：key = `clipId::takeId`。
+ *
+ * 现有假后端按 clip 存一条 MIDI；混合 Take 的 Clip 需要"同一条 Clip 下两条
+ * MIDI Take 各自一份内容"，而 active 那条又可能是音频。take 级键让
+ * `get_midi_take(clipId, takeId)` 能回答正确的音符，同时不改变 clip 级路径。
+ */
+const mockMidiTakeNotes = new Map<string, Array<Record<string, unknown>>>();
+
+/**
+ * MIDI Take 的**显式内容长度**（`data.length_sec`）。
+ *
+ * 【为什么必须记住它】长度是 take 上的一个**字段**，不是音符的派生量：标尺手柄
+ * 拖长之后内容长度可以**超过**最后一个音符的末端，用户也会把长度收口到更短。
+ * 假后端此前把这个字段当成 `max(end_sec)`，于是 `set_length` 变成一条空操作 ——
+ * 浏览器门禁量"拖长之后长度真的变了"时，前后读到的永远是同一个派生数。
+ */
+const mockMidiLength = new Map<string, number>();
+
+/**
+ * 一条 take 的内容长度：**显式写入过就用它**，否则按内容末端推。
+ *
+ * 【为什么两处都要读它】时间轴载荷里的 `midi_take_length_sec` 与快照里的
+ * `length_sec` 是同一个量的两个出口；只改一处会让"拖长之后时间轴上的片段长度
+ * 变了、编辑器里的读数没变"这种假分叉出现在假后端里，而它并不存在于真实后端。
+ */
+function mockMidiLengthSec(clipId: string, notes: Array<Record<string, unknown>>): number {
+    const explicit = mockMidiLength.get(clipId);
+    if (explicit != null) return explicit;
+    const derived = notes.reduce((max, note) => Math.max(max, Number(note.end_sec ?? 0)), 0);
+    // 空 take 的长度不能是 0（空内容仍是 MIDI take），至少给一个 4 秒窗口。
+    return derived > 0 ? derived : 4;
+}
+
+/**
+ * MIDI Take 的**角色与音高参考选项**。
+ *
+ * 【为什么假后端要记住它】角色切换此前走兜底 `{ ok: true }`，浏览器里因此
+ * 永远看不到"音高参考 · 通道 3"这类可观察结果，G-PITCH 只能靠源码门禁。
+ * 这里按真实后端的形状保存一份最小状态：角色 + 压平方式 + 填充空隙。
+ */
+interface MockMidiPitchSource {
+    channels: number;
+    flatten: "highest" | "lowest";
+    fillGaps: boolean;
+}
+
+/** 音高来源状态：开关与规则是两个字段（与内核 `PitchSourceState` 同形）。 */
+interface MockMidiPitchState {
+    enabled: boolean;
+    options: MockMidiPitchSource;
+}
+
+const MOCK_PITCH_OPTIONS_DEFAULT: MockMidiPitchSource = {
+    channels: 0xffff,
+    flatten: "highest",
+    fillGaps: false,
+};
+
+interface MockMidiTakeMeta {
+    /** 关闭时 `options` 仍然保留（重开不需要重新选规则）。 */
+    pitchSource: MockMidiPitchState;
+    /**
+     * 「取自 MIDI 片段」的出处（`null` = 音高线来自本 take 自己的音符）。
+     *
+     * 【为什么假后端要记它】横幅的「取自「Bass」」与片段头部的徽标都读它；
+     * 不记的话，"挂上参考之后界面有什么变化"在浏览器里没有观察面。
+     */
+    pitchReference: { clipId: string; takeId?: string; sourceName?: string } | null;
+}
+
+const mockMidiTakeMeta = new Map<string, MockMidiTakeMeta>();
+
+/**
+ * 上一次构造出的 MIDI 片段名。
+ *
+ * 【为什么需要它】「取自「Bass」」里的那个名字来自**源片段**，而这条命令的参数只有
+ * 一个 id。真实后端由内核解析名字；假后端只能记住它自己刚构造过的那份夹具。
+ */
+const mockClipNames = new Map<string, string>();
+
+/** 片段 id → 显示名（未知 id 退回 id 本身，横幅不会写出空名字）。 */
+function mockClipName(clipId: string): string {
+    return mockClipNames.get(clipId) ?? clipId;
+}
+
+/** MIDI Take 的**试听设置**（监听状态；与角色/音符内容正交）。 */
+interface MockMidiPreview {
+    enabled: boolean;
+    gainDb: number;
+    timbre: "soft_sine" | "triangle" | "saw";
+    polyphony: number;
+    channels: number;
+}
+
+const mockMidiPreview = new Map<string, MockMidiPreview>();
+
+/** 取（或惰性创建）某条 MIDI Take 的试听设置。 */
+function mockMidiPreviewFor(clipId: string): MockMidiPreview {
+    const existing = mockMidiPreview.get(clipId);
+    if (existing) return existing;
+    const created: MockMidiPreview = {
+        enabled: false,
+        gainDb: 0,
+        timbre: "soft_sine",
+        polyphony: 8,
+        channels: 0xffff,
+    };
+    mockMidiPreview.set(clipId, created);
+    return created;
+}
+
+/** 取（或惰性创建）某条 MIDI Take 的角色状态。 */
+function mockMidiMetaFor(clipId: string): MockMidiTakeMeta {
+    const existing = mockMidiTakeMeta.get(clipId);
+    if (existing) return existing;
+    const created: MockMidiTakeMeta = {
+        pitchSource: { enabled: false, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } },
+        pitchReference: null,
+    };
+    mockMidiTakeMeta.set(clipId, created);
+    return created;
+}
+
+/**
+ * MIDI Take 的**音乐时间**（速度 / 拍号 / 调号，源域秒）。
+ *
+ * 【为什么假后端要记它】编辑器的网格与音阶都从 take 自己的速度图来：
+ * Swing / Tempo Map / 转调三条门禁（G-TEMPO-GRID / G-SCALE-TIME）必须能让
+ * 一份 take 在 4 秒处换速度、换调。只给静态夹具的话，这些行为在浏览器里
+ * 没有任何观察面。
+ */
+interface MockMidiTakeTempo {
+    sourceBpm: number;
+    tempoMap: Array<{ time_sec: number; bpm: number }>;
+    timeSignatures: Array<{ time_sec: number; numerator: number; denominator: number }>;
+    keySignatures: Array<{ time_sec: number; sharps_flats: number; minor: boolean }>;
+}
+
+const mockMidiTakeTempo = new Map<string, MockMidiTakeTempo>();
+
+/**
+ * 撤销历史里的**一条记录**（与后端 `HistoryRecordSummary` 同形）。
+ *
+ * 【为什么假后端也要有它】「这一步在撤销列表里叫什么」是**后端**决定的事实
+ * （`history_op_for(patch.step)` → `HistoryOp::key()`）。门禁 G-UNDO-LABEL-NAMED
+ * 要断言"量化这一笔带的是 quantize 种类"：只读前端发出去的 patch 只能证明一半
+ * （前端确实标了 step），另一半（后端把它翻成 `edit_midi_quantize`）在浏览器里
+ * 没有任何观察面。假后端因此照抄同一张映射表 —— 它模拟的是**后端**，不是前端。
+ */
+interface MockHistoryRecord {
+    label: string | null;
+    atMs: number | null;
+}
+
+/**
+ * `MidiEditStep` → `HistoryOp::key()`。
+ *
+ * 与 `backend/src-tauri/src/commands/midi.rs` 的 `history_op_for` 逐项一致。
+ * 【为什么默认是 notes】不带 step 的调用方只有老前端与内核测试，它们改的都是音符。
+ */
+function mockHistoryLabelForStep(step: unknown): string {
+    switch (typeof step === "string" ? step : "") {
+        case "velocity":
+            return "edit_midi_velocity";
+        case "expression":
+            return "edit_midi_expression";
+        case "transform":
+            return "edit_midi_transform";
+        case "quantize":
+            return "edit_midi_quantize";
+        case "pitch_source":
+            return "edit_midi_pitch_source";
+        case "notes":
+        default:
+            return "edit_midi_notes";
+    }
+}
+
+/** 撤销历史（第一条恒为"初始状态"，与真实后端的记录表同构）。 */
+const mockHistoryRecords: MockHistoryRecord[] = [{ label: null, atMs: null }];
+
+/** 记一步（时间戳取当下，供「操作记录」的时间列使用）。 */
+function pushMockHistory(label: string): void {
+    mockHistoryRecords.push({ label, atMs: Date.now() });
+}
+
+/** 归一一份 take 音乐时间（缺省 120 BPM、无变化）。 */
+function mockMidiTempoFrom(input: {
+    sourceBpm?: number;
+    tempoMap?: Array<{ time_sec: number; bpm: number }>;
+    timeSignatures?: Array<{ time_sec: number; numerator: number; denominator: number }>;
+    keySignatures?: Array<{ time_sec: number; sharps_flats: number; minor?: boolean }>;
+}): MockMidiTakeTempo {
+    return {
+        sourceBpm:
+            Number.isFinite(input.sourceBpm) && (input.sourceBpm as number) > 0
+                ? (input.sourceBpm as number)
+                : 120,
+        tempoMap: (input.tempoMap ?? []).map((event) => ({
+            time_sec: Number(event.time_sec) || 0,
+            bpm: Number(event.bpm) || 120,
+        })),
+        timeSignatures: (input.timeSignatures ?? []).map((event) => ({
+            time_sec: Number(event.time_sec) || 0,
+            numerator: Number(event.numerator) || 4,
+            denominator: Number(event.denominator) || 4,
+        })),
+        keySignatures: (input.keySignatures ?? []).map((event) => ({
+            time_sec: Number(event.time_sec) || 0,
+            sharps_flats: Number(event.sharps_flats) || 0,
+            minor: Boolean(event.minor),
+        })),
+    };
+}
+
+/** 取（或惰性创建）某条 take 的音乐时间。 */
+function mockMidiTempoFor(clipId: string): MockMidiTakeTempo {
+    const existing = mockMidiTakeTempo.get(clipId);
+    if (existing) return existing;
+    const created = mockMidiTempoFrom({});
+    mockMidiTakeTempo.set(clipId, created);
+    return created;
+}
+
+/** 把后端可能传来的**规则**归一成假后端认识的形状。 */
+function mockMidiPitchOptionsFrom(value: unknown): MockMidiPitchSource {
+    if (value == null || typeof value !== "object") return { ...MOCK_PITCH_OPTIONS_DEFAULT };
+    const record = value as { channels?: unknown; flatten?: unknown; fill_gaps?: unknown };
+    const rawChannels = Number(record.channels ?? 0xffff);
+    return {
+        channels: Number.isFinite(rawChannels)
+            ? Math.max(0, Math.min(0xffff, Math.round(rawChannels)))
+            : 0xffff,
+        flatten: record.flatten === "lowest" ? "lowest" : "highest",
+        fillGaps: record.fill_gaps === true,
+    };
+}
+
+/**
+ * 把后端可能传来的**状态**归一成假后端认识的形状。
+ *
+ * 同时接受三种历史形状：`{ enabled, options }`、旧规则对象（= 已启用）、
+ * `true` / `false` / `null`。
+ */
+function mockMidiPitchStateFrom(value: unknown): MockMidiPitchState {
+    if (value == null || value === false) {
+        return { enabled: false, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } };
+    }
+    if (value === true) {
+        return { enabled: true, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } };
+    }
+    if (typeof value !== "object") {
+        return { enabled: false, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } };
+    }
+    const record = value as { enabled?: unknown; options?: unknown };
+    if (typeof record.enabled === "boolean") {
+        return { enabled: record.enabled, options: mockMidiPitchOptionsFrom(record.options) };
+    }
+    return { enabled: true, options: mockMidiPitchOptionsFrom(value) };
+}
+
+/** 与内核同一排序：起点升序，同起点按音高。下标操作依赖这个顺序。 */
+function sortMockNotes(notes: Array<Record<string, unknown>>): void {
+    notes.sort((left, right) => {
+        const start = Number(left.start_sec ?? 0) - Number(right.start_sec ?? 0);
+        if (start !== 0) return start;
+        return Number(left.note ?? 0) - Number(right.note ?? 0);
+    });
+}
+
+/** 取（或惰性播种）某条 clip 的音符表；不是 MIDI clip 时返回 null。 */
+function mockMidiNotesFor(
+    clipId: string,
+    takeId?: string | null,
+): Array<Record<string, unknown>> | null {
+    const takeKey = takeId ? clipId + "::" + takeId : null;
+    if (takeKey) {
+        const takeNotes = mockMidiTakeNotes.get(takeKey);
+        if (takeNotes) return takeNotes;
+    }
+    const existing = mockMidiNotes.get(clipId);
+    if (existing) return existing;
+    const timeline = buildMockTimeline() as {
+        clips?: Array<{ id: string; midi_note_data?: Array<Record<string, unknown>> }>;
+    };
+    const clip = timeline.clips?.find((item) => item.id === clipId);
+    if (!clip?.midi_note_data) return null;
+    const notes = clip.midi_note_data.map((note) => ({ ...note }));
+    sortMockNotes(notes);
+    mockMidiNotes.set(clipId, notes);
+    return notes;
+}
+
+/**
+ * 内容哈希（CAS 用）。
+ *
+ * 不是真哈希，但**同职责**：音符一变就变。于是"拿着旧哈希提交"在假后端上也会被
+ * 拒 —— 与真实路径同一形状，前端处理冲突的那条分支因此在浏览器里可复现。
+ */
+function mockMidiHash(notes: Array<Record<string, unknown>>): string {
+    let hash = 2166136261;
+    for (const note of notes) {
+        const text = [note.start_sec, note.end_sec, note.note, note.velocity, note.channel].join(
+            ":",
+        );
+        for (let index = 0; index < text.length; index += 1) {
+            hash ^= text.charCodeAt(index);
+            hash = Math.imul(hash, 16777619);
+        }
+    }
+    return (hash >>> 0).toString(16);
+}
+
+/**
+ * 按角色把复调音符压平成不重叠的单声部事件。
+ *
+ * 与内核 `MidiTakeData::flatten_to_note_events` 同一算法（最高 / 最低 / 指定通道），
+ * 只服务浏览器验收：时间轴预览与音高折线必须能观察到角色/选项的变化。
+ */
+function mockMidiFlatten(
+    notes: Array<Record<string, unknown>>,
+    options: MockMidiPitchSource,
+): Array<Record<string, unknown>> {
+    const source = notes
+        .filter((note) => !note.muted)
+        .map((note) => ({
+            start_sec: Number(note.start_sec ?? 0),
+            end_sec: Number(note.end_sec ?? 0),
+            note: Number(note.note ?? 0),
+            velocity: Number(note.velocity ?? 100),
+            channel: Number(note.channel ?? 0),
+            release_velocity: Number(note.release_velocity ?? 0),
+        }))
+        .filter((note) => note.end_sec > note.start_sec + 1e-9);
+    if (source.length === 0) return [];
+    const bounds = [...new Set(source.flatMap((note) => [note.start_sec, note.end_sec]))].sort(
+        (left, right) => left - right,
+    );
+    const out: Array<Record<string, unknown>> = [];
+    for (let index = 0; index + 1 < bounds.length; index += 1) {
+        const start = bounds[index]!;
+        const end = bounds[index + 1]!;
+        if (end <= start + 1e-9) continue;
+        let active = source.filter(
+            (note) => note.start_sec < end - 1e-9 && note.end_sec > start + 1e-9,
+        );
+        // 掩码是"只要哪几路"的唯一表达方式（旧实现的 Channel(n) 只是单通道的特例）。
+        active = active.filter((note) => (options.channels & (1 << note.channel)) !== 0);
+        if (active.length === 0) continue;
+        const selected =
+            options.flatten === "lowest"
+                ? active.reduce((left, right) => (right.note < left.note ? right : left))
+                : active.reduce((left, right) => (right.note > left.note ? right : left));
+        const last = out[out.length - 1];
+        if (
+            last &&
+            Number(last.channel) === selected.channel &&
+            Math.abs(Number(last.end_sec) - start) <= 1e-6 &&
+            Math.abs(Number(last.note) - selected.note) <= 1e-6
+        ) {
+            last.end_sec = end;
+            continue;
+        }
+        out.push({
+            start_sec: start,
+            end_sec: end,
+            note: selected.note,
+            velocity: selected.velocity,
+            channel: selected.channel,
+            muted: false,
+            release_velocity: selected.release_velocity,
+        });
+    }
+    return out;
+}
+
+/** 应用一条编辑 op（只覆盖前端实际会发的几种）。 */
+function applyMockMidiOp(
+    clipId: string,
+    notes: Array<Record<string, unknown>>,
+    op: Record<string, unknown>,
+): void {
+    switch (op.type) {
+        /*
+         * 内容长度：与真实内核一样写进 take 自己的字段（`MidiTakeData.length_sec`），
+         * 而不是靠音符末端推出来。门禁因此读得到"拖动之后长度真的变了"。
+         */
+        case "set_length": {
+            const next = Number(op.lengthSec);
+            if (Number.isFinite(next)) mockMidiLength.set(clipId, Math.max(0, next));
+            return;
+        }
+        case "insert_notes": {
+            const incoming = (op.notes ?? []) as Array<Record<string, unknown>>;
+            notes.push(...incoming.map((note) => ({ ...note })));
+            return;
+        }
+        case "remove_notes": {
+            // 从后往前删：下标是相对提交时的快照算的，正序删会串位。
+            const indices = [...new Set((op.indices ?? []) as number[])].sort((a, b) => b - a);
+            for (const index of indices) notes.splice(index, 1);
+            return;
+        }
+        case "update_notes": {
+            const updates = (op.updates ?? []) as Array<{
+                index: number;
+                note: Record<string, unknown>;
+            }>;
+            for (const update of updates) {
+                if (notes[update.index]) notes[update.index] = { ...update.note };
+            }
+            return;
+        }
+        case "replace_notes": {
+            const incoming = (op.notes ?? []) as Array<Record<string, unknown>>;
+            notes.length = 0;
+            notes.push(...incoming.map((note) => ({ ...note })));
+            return;
+        }
+        default:
+            // set_expression / set_name：假后端里没有可观察结果。
+            return;
+    }
+}
+
+/** 组装一条快照（字段名用后端的 snake_case，前端归一化器两种都认）。 */
+function mockMidiSnapshot(clipId: string, takeId: string): Record<string, unknown> | null {
+    const notes = mockMidiNotesFor(clipId, takeId);
+    if (!notes) return null;
+    const meta = mockMidiMetaFor(clipId);
+    const preview = mockMidiPreviewFor(clipId);
+    const tempo = mockMidiTempoFor(clipId);
+    const lengthSec = mockMidiLengthSec(clipId, notes);
+    const derived = meta.pitchSource.enabled
+        ? mockMidiFlatten(notes, meta.pitchSource.options)
+        : [];
+    const pitchSourcePayload = {
+        enabled: meta.pitchSource.enabled,
+        options: {
+            channels: meta.pitchSource.options.channels,
+            flatten: meta.pitchSource.options.flatten,
+            fill_gaps: meta.pitchSource.options.fillGaps,
+        },
+    };
+    return {
+        clipId,
+        takeId,
+        pitch_source: pitchSourcePayload,
+        pitch_source_notes: derived,
+        contentHash: mockMidiHash(notes),
+        data: {
+            pitch_source: pitchSourcePayload,
+            notes,
+            expression: [],
+            // 长度已经由 mockMidiLengthSec 归一（含「空 take 至少 4 秒」）。
+            length_sec: lengthSec,
+            source_bpm: tempo.sourceBpm,
+            ticks_per_beat: 480,
+            pitch_bend_ranges: Array.from({ length: 16 }, () => 2),
+            tempo_map: tempo.tempoMap.map((event) => ({ ...event })),
+            time_signatures: tempo.timeSignatures.map((event) => ({ ...event })),
+            key_signatures: tempo.keySignatures.map((event) => ({ ...event })),
+            name: "MIDI 1",
+            preview: {
+                enabled: preview.enabled,
+                gain_db: preview.gainDb,
+                timbre: preview.timbre,
+                polyphony: preview.polyphony,
+                channels: preview.channels,
+            },
+        },
+    };
+}
+
+/**
+ * 拖放伪影夹具：路径 → MIDI 文件摘要（由 `__mockMidi.setFileSummary` 注册）。
+ *
+ * 【为什么按路径注册，而不是按扩展名编一个数】`read_midi_file_summary` 的载荷是
+ * 内核的 `MidiFileSummary`（`midi_import.rs`）—— 六个数，其中 `durationSec`
+ * 才是伪影宽度。只有让两个路径给出**不同**的跨度，门禁才能断言"伪影宽度随文件
+ * 跨度变化"；一个常数只能断言"伪影有一个宽度"，那正是旧的字面量 2 秒也能通过的判据。
+ */
+const mockFileSummaries = new Map<string, Record<string, unknown>>();
+
+/**
+ * 在 mock 时间线里新建一条 MIDI 片段。
+ *
+ * 【与真实后端的共同点】片段长度是 `clip.length_sec`，音符长度是 take 的内容
+ * 长度 —— 两者刻意可以不同（长片段 + 短内容正是"缩放下限"与"片段末端"两条
+ * 门禁需要的夹具）。
+ */
+function mockAddMidiClip(args: {
+    trackId?: string | null;
+    startSec: number;
+    lengthSec: number;
+    name?: string;
+    pitchSource?: MockMidiPitchState | null;
+    notes?: Array<Record<string, unknown>>;
+    /**
+     * 消费窗口（源域）。缺省 = 未裁剪、未变速的正放片段。
+     *
+     * 【为什么验收需要它】消费换算（周期 / 一遍跨度 / 锚点 / 播放头落点）的全部
+     * 行为只在 rate ≠ 1、sourceStart > 0、倒放、Loop 时才与"工程长度"不同。
+     * 没有这些字段，那几条门禁在浏览器里根本搭不出夹具。
+     */
+    sourceStartSec?: number;
+    sourceEndSec?: number;
+    playbackRate?: number;
+    reversed?: boolean;
+    loopEnabled?: boolean;
+    loopPeriodSec?: number | null;
+    /** take 自带的速度 / 拍号 / 调号（源域秒）。缺省 120 BPM、无变化。 */
+    tempo?: {
+        sourceBpm?: number;
+        tempoMap?: Array<{ time_sec: number; bpm: number }>;
+        timeSignatures?: Array<{ time_sec: number; numerator: number; denominator: number }>;
+        keySignatures?: Array<{ time_sec: number; sharps_flats: number; minor?: boolean }>;
+    };
+}): string {
+    mockAddedClipSeq += 1;
+    const id = `mock-midi-${mockAddedClipSeq}`;
+    const lengthSec = Math.max(0.1, Number(args.lengthSec) || 4);
+    const notes = args.notes ?? [];
+    sortMockNotes(notes);
+    mockMidiNotes.set(id, notes);
+    mockMidiMetaFor(id).pitchSource = mockMidiPitchStateFrom(args.pitchSource);
+    if (args.tempo) mockMidiTakeTempo.set(id, mockMidiTempoFrom(args.tempo));
+    const playbackRate =
+        Number.isFinite(args.playbackRate) && (args.playbackRate as number) > 0
+            ? (args.playbackRate as number)
+            : 1;
+    const sourceStartSec = Math.max(0, Number(args.sourceStartSec) || 0);
+    const sourceEndSec =
+        args.sourceEndSec != null && Number.isFinite(Number(args.sourceEndSec))
+            ? Number(args.sourceEndSec)
+            : sourceStartSec + lengthSec * playbackRate;
+    mockAddedClips.push({
+        id,
+        track_id: args.trackId ?? "track-1",
+        name: args.name ?? "Mock MIDI",
+        start_sec: Math.max(0, Number(args.startSec) || 0),
+        length_sec: lengthSec,
+        color: "blue",
+        source_start_sec: sourceStartSec,
+        source_end_sec: sourceEndSec,
+        duration_sec: Math.max(sourceEndSec, lengthSec),
+        gain: 0,
+        clip_gain: 0,
+        muted: false,
+        playback_rate: playbackRate,
+        clip_playback_rate: playbackRate,
+        reversed: Boolean(args.reversed),
+        loop_enabled: Boolean(args.loopEnabled),
+        loop_period_sec: args.loopPeriodSec ?? null,
+        snap_offset_sec: 0,
+        fade_in_sec: 0,
+        fade_out_sec: 0,
+        fade_in_shape: 0,
+        fade_out_shape: 0,
+        fade_in_dir: 0,
+        fade_out_dir: 0,
+        auto_fade_in_sec: 0,
+        auto_fade_out_sec: 0,
+        active_take_id: `${id}-take-1`,
+    });
+    mockSelectedClipId = id;
+    return id;
+}
+
 /** 显式实现的 mock 方法表；未命中的方法由 Proxy 兜底。 */
+function mockAnalyzeClipSyllables(clipId: string): Record<string, unknown> {
+    const mockTimeline = buildMockTimeline() as {
+        clips?: Array<{ id: string; duration_sec?: number; length_sec?: number }>;
+    };
+    const clip = mockTimeline.clips?.find((item) => item.id === clipId);
+    // mock 源文件比 clip 长（见 buildMockTimeline 的 duration_sec = length + 8）。
+    // 音节区间按 clip 可见长度生成，避免把不可见尾部也画成块。
+    const duration = Number(clip?.length_sec ?? 0) || 4;
+    const spans: Array<{ startSec: number; endSec: number }> = [];
+    // 浏览器实验用：把每个 clip 切成 4 个等长音节，保证块数可数、可拖动。
+    const count = Math.max(1, Math.min(4, Math.ceil(duration / 1.2)));
+    const step = duration / count;
+    for (let index = 0; index < count; index += 1) {
+        const startSec = index * step;
+        spans.push({ startSec, endSec: Math.min(duration, startSec + step) });
+    }
+    mockSyllableSpans.set(clipId, spans);
+    return {
+        ok: true,
+        clipId,
+        takeId: `${clipId}_take_1`,
+        sourceSpansSec: spans,
+        sourceNotes: spans.map(() => null),
+        sourceEventIds: spans.map(
+            (span) => `${span.startSec.toFixed(9)}:${span.endSec.toFixed(9)}`,
+        ),
+        analyzedWindowSec: mockSyllableWindow(clipId),
+        algorithm: "level_vad+pitch_stability+spectral_onset",
+        algorithmVersion: 1,
+        analyzed: spans.length > 0,
+    };
+}
+
 function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
     /**
      * 静态 clips（供 `analyze_clip_silence` 这类只读几何查询使用）。
@@ -843,6 +1512,385 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             if (selected) mockSelectedClipId = selected;
             return buildMockTimeline();
         },
+        /*
+         * ── MIDI Take（见上方 mockMidiNotes 的说明）─────────────────────────
+         */
+        set_midi_preview: (...args: unknown[]) => {
+            const clipId = String(args[0] ?? "");
+            const notes = mockMidiNotesFor(clipId);
+            if (!notes) return { ok: false, error: "clip_not_found" };
+            const preview = mockMidiPreviewFor(clipId);
+            preview.enabled = Boolean(args[2]);
+            if (args[3] != null) preview.gainDb = Number(args[3]);
+            if (args[4] != null) {
+                const timbre = String(args[4]);
+                preview.timbre = timbre === "triangle" || timbre === "saw" ? timbre : "soft_sine";
+            }
+            if (args[5] != null) preview.polyphony = Number(args[5]);
+            if (args[6] != null) preview.channels = Number(args[6]) & 0xffff;
+            return { ok: true };
+        },
+        set_midi_pitch_source: (...args: unknown[]) => {
+            const clipId = String(args[0] ?? "");
+            const notes = mockMidiNotesFor(clipId);
+            if (!notes) return { ok: false, error: "clip_not_found" };
+            const update = (args[2] ?? {}) as {
+                enabled?: unknown;
+                options?: unknown;
+                keepIndices?: number[];
+                expectedContentHash?: string;
+            };
+            /*
+             * 位置参数是 clipId / takeId / update / keepIndices / expectedContentHash；
+             * 后两者是顶层字段（见 `services/invoke.ts`），不能只从 update 里找。
+             */
+            const keepIndices = (args[3] as number[] | undefined) ?? update.keepIndices;
+            const expectedContentHash =
+                (args[4] as string | undefined) ?? update.expectedContentHash;
+            if (expectedContentHash && expectedContentHash !== mockMidiHash(notes)) {
+                return { ok: false, error: "midi_pitch_source_stale" };
+            }
+            if (keepIndices) {
+                const wanted = new Set(keepIndices);
+                if (keepIndices.some((index) => index >= notes.length)) {
+                    return { ok: false, error: "midi_pitch_source_invalid_index" };
+                }
+                notes.forEach((note, index) => {
+                    note.muted = !wanted.has(index);
+                });
+            }
+            // 补丁语义：只改传入的字段（开关与规则互不牵连）。
+            const meta = mockMidiMetaFor(clipId);
+            const state = meta.pitchSource;
+            if (typeof update.enabled === "boolean") {
+                state.enabled = update.enabled;
+                // 关掉来源 = 回到自己的音符；出处随之消失（与内核 normalize 同口径）。
+                if (!state.enabled) meta.pitchReference = null;
+            }
+            if (update.options !== undefined) {
+                state.options = mockMidiPitchOptionsFrom(update.options);
+            }
+            // 音高来源开关在后端是**独立的一步**（`EditMidiPitchSource`），不是音符编辑。
+            pushMockHistory("edit_midi_pitch_source");
+            return { ok: true };
+        },
+        /**
+         * 取自 MIDI 片段：把源片段的音符写进目标片段（音频 + MIDI 同一 take）。
+         *
+         * 【为什么假后端要答这一条】它与 `set_midi_pitch_source` 是两条不同的写入：
+         * 这一条**搬内容**（源 take 的音符 → 目标 take），那一条只改派生规则。混成
+         * 一条的话，"换一条来源"在假后端里会静默变成"什么都不变"。
+         */
+        attach_midi_pitch_source: (...args: unknown[]) => {
+            const clipId = String(args[0] ?? "");
+            const sourceClipId = String(args[1] ?? "");
+            const targetNotes = mockMidiNotesFor(clipId);
+            const sourceNotes = mockMidiNotesFor(sourceClipId);
+            if (!targetNotes || !sourceNotes) return { ok: false, error: "clip_not_found" };
+            const options = args[3];
+            targetNotes.splice(0, targetNotes.length, ...sourceNotes.map((note) => ({ ...note })));
+            const meta = mockMidiMetaFor(clipId);
+            const state = meta.pitchSource;
+            state.enabled = true;
+            if (options !== undefined && options !== null) {
+                state.options = mockMidiPitchOptionsFrom(options);
+            }
+            meta.pitchReference = {
+                clipId: sourceClipId,
+                sourceName: mockClipName(sourceClipId),
+            };
+            pushMockHistory("edit_midi_pitch_source");
+            return { ok: true };
+        },
+        /**
+         * 撤销 / 重做深度 + 「操作记录」。
+         *
+         * 【为什么假后端要答这一条】`useHistoryStateListener` 在挂载时同步一次，
+         * 「操作记录」面板与撤销按钮的置灰都读它。不实现的话 `Proxy` 兜底返回
+         * `{ ok: true }`，记录表永远是空的 —— 门禁因此没有观察面。
+         */
+        get_history_state: () => ({
+            ok: true,
+            backend: "local",
+            undoDepth: Math.max(0, mockHistoryRecords.length - 1),
+            redoDepth: 0,
+            position: Math.max(0, mockHistoryRecords.length - 1),
+            records: mockHistoryRecords.map((record) => ({
+                label: record.label,
+                atMs: record.atMs,
+                backend: "local",
+            })),
+        }),
+        get_midi_take: (...args: unknown[]) => {
+            const clipId = String(args[0] ?? "");
+            const takeId = args[1] == null ? "" : String(args[1]);
+            const snapshot = mockMidiSnapshot(clipId, takeId);
+            return snapshot ? { ok: true, snapshot } : { ok: false, error: "clip_not_found" };
+        },
+        edit_midi_take: (...args: unknown[]) => {
+            const clipId = String(args[0] ?? "");
+            const takeId = args[1] == null ? "" : String(args[1]);
+            const patch = (args[2] ?? {}) as {
+                expectedHash?: string;
+                ops?: Array<Record<string, unknown>>;
+                /** 前端标注的"这一步是什么"（见 `mockHistoryLabelForStep`）。 */
+                step?: string;
+            };
+            const notes = mockMidiNotesFor(clipId, takeId);
+            if (!notes) return { ok: false, error: "clip_not_found" };
+            // 与内核同一判据：哈希不符就**整体拒绝**，绝不部分应用。
+            if (patch.expectedHash && patch.expectedHash !== mockMidiHash(notes)) {
+                return { ok: false, error: "midi_take_conflict" };
+            }
+            for (const op of patch.ops ?? []) applyMockMidiOp(clipId, notes, op);
+            sortMockNotes(notes);
+            // 与后端同一件事：这一笔按 patch 自报的 step 记进撤销列表。
+            pushMockHistory(mockHistoryLabelForStep(patch.step));
+            const snapshot = mockMidiSnapshot(clipId, takeId);
+            return { ok: true, data: snapshot?.data, contentHash: snapshot?.contentHash };
+        },
+        get_midi_tracks: () => ({
+            ok: true,
+            tracks: [
+                { index: 0, name: "Mock Piano", note_count: 4, min_note: 60, max_note: 72 },
+                { index: 1, name: "Mock Bass", note_count: 2, min_note: 36, max_note: 48 },
+            ],
+            initial_bpm: 120,
+            has_bpm: true,
+            has_time_signature: true,
+            has_key_signature: false,
+            tempo_point_count: 1,
+            time_signature_count: 1,
+            key_signature_count: 0,
+        }),
+        /*
+         * 拖放伪影的宽度：一个 MIDI 文件的**摘要**（与内核 `midi_file_summary_payload`
+         * 同形：camelCase 六字段 + `ok`）。
+         *
+         * 未注册的路径回 `{ ok: false }` —— 与真实后端"读不到文件"同形，前端据此
+         * 走 fallback 宽度（1 秒）。这使"探测失败"与"探测到 8 秒"在门禁里可区分。
+         */
+        read_midi_file_summary: (...args: unknown[]) => {
+            const path = String(args[0] ?? "");
+            const summary = mockFileSummaries.get(path);
+            if (!summary) return { ok: false, error: "io_error: mock file not found" };
+            return { ok: true, ...summary };
+        },
+        bake_midi_pitch_source: (...args: unknown[]) => {
+            const request = (args[0] ?? {}) as {
+                sourceClipId?: string;
+                target?: string;
+                name?: string | null;
+                expectedContentHash?: string;
+            };
+            const clipId = String(request.sourceClipId ?? "");
+            const notes = mockMidiNotesFor(clipId);
+            if (!notes) return { ok: false, error: "clip_not_found" };
+            if (
+                request.expectedContentHash &&
+                request.expectedContentHash !== mockMidiHash(notes)
+            ) {
+                return { ok: false, error: "midi_pitch_source_stale" };
+            }
+            const meta = mockMidiMetaFor(clipId);
+            if (!meta.pitchSource.enabled) {
+                return { ok: false, error: "midi_pitch_source_missing" };
+            }
+            const derived = mockMidiFlatten(notes, meta.pitchSource.options);
+            if (derived.length === 0) return { ok: false, error: "midi_pitch_source_empty" };
+            const source = (
+                buildMockTimeline() as { clips?: Array<Record<string, unknown>> }
+            ).clips?.find((clip) => clip.id === clipId);
+            if (!source) return { ok: false, error: "clip_not_found" };
+
+            const createdTrackIds: string[] = [];
+            let trackId = String(source.track_id ?? "track-1");
+            if (request.target && request.target !== "same_track") {
+                const id = "mock-ref-track-" + String(mockAddedTracks.length + 1);
+                mockAddedTracks.push({
+                    id,
+                    name: String(request.name ?? "Pitch Source"),
+                    parent_id: null,
+                    depth: 0,
+                    child_track_ids: [],
+                    muted: false,
+                    solo: false,
+                    volume: 1,
+                    compose_enabled: true,
+                    pitch_analysis_algo: "rmvpe",
+                    color: "cyan",
+                });
+                createdTrackIds.push(id);
+                trackId = id;
+            }
+            const created = mockAddMidiClip({
+                trackId,
+                startSec: Number(source.start_sec ?? 0),
+                lengthSec: Number(source.length_sec ?? 4),
+                name: String(request.name ?? "Pitch Source"),
+                // 烘焙出来的片段**自己也是来源**：它的派生行与源片段完全重合。
+                pitchSource: {
+                    enabled: true,
+                    options: { ...meta.pitchSource.options },
+                },
+                notes: derived.map((note) => ({ ...note })),
+            });
+            return {
+                ...buildMockTimeline(),
+                created_clip_ids: [created],
+                created_track_ids: createdTrackIds,
+            };
+        },
+        /*
+         * 导出 / 选择保存路径（G-EXPORT-SELECTION 的观察面）。
+         *
+         * 真实实现会弹系统对话框；浏览器里没有文件系统，这里给一条固定路径，
+         * 并把**实际传进来的 note_indices** 记下来 —— 门禁要断言的正是"只导出
+         * 选中的那些音符"，而不是"导出成功"。
+         */
+        pick_midi_output_path: () => ({
+            ok: true,
+            canceled: false,
+            path: "/mock/out/midi.mid",
+        }),
+        export_midi_take: (...args: unknown[]) => {
+            const holder = window as unknown as {
+                __mockExports?: Array<Record<string, unknown>>;
+            };
+            const record = {
+                clipId: String(args[0] ?? ""),
+                path: String(args[1] ?? ""),
+                noteIndices: args[2] ?? null,
+            };
+            holder.__mockExports = [...(holder.__mockExports ?? []), record];
+            return { ok: true, path: record.path };
+        },
+        /*
+         * 非 ARA 的"新建宿主 MIDI item"。
+         *
+         * 【为什么与 `create_midi_clip` 分开】回包形状不同：宿主自己造 item，身份只有
+         * 它知道 —— `imported_clip_id` 是**唯一**能指向"刚建出来的那一条"的字段。
+         * 缺了它，前端只能靠"名字 + 起点"去时间线里猜（见 `NewMidiClipDialog` 的注释）。
+         */
+        create_midi_item: (...args: unknown[]) => {
+            const request = (args[0] ?? {}) as Record<string, unknown>;
+            const init = request.init as { notes?: Array<Record<string, unknown>> } | undefined;
+            const clipId = mockAddMidiClip({
+                trackId: request.trackId == null ? null : String(request.trackId),
+                startSec: Number(request.startSec ?? 0),
+                lengthSec: Number(request.lengthSec ?? 4),
+                name: request.name == null ? undefined : String(request.name),
+                pitchSource:
+                    request.pitchSource === true
+                        ? { enabled: true, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } }
+                        : null,
+                notes: init?.notes ?? [],
+            });
+            return {
+                ...buildMockTimeline(),
+                ok: true,
+                imported_clip_id: clipId,
+                imported_item: `mock-item-${clipId}`,
+                created_clip_ids: [clipId],
+            };
+        },
+        create_midi_clip: (...args: unknown[]) => {
+            const request = (args[0] ?? {}) as Record<string, unknown>;
+            const init = request.init as { notes?: Array<Record<string, unknown>> } | undefined;
+            const clipId = mockAddMidiClip({
+                trackId: request.trackId == null ? null : String(request.trackId),
+                startSec: Number(request.startSec ?? 0),
+                lengthSec: Number(request.lengthSec ?? 4),
+                name: request.name == null ? undefined : String(request.name),
+                pitchSource:
+                    request.pitchSource === true
+                        ? { enabled: true, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } }
+                        : null,
+                // 第一笔内容随创建一起落地（一次命令 = 一条撤销）。
+                notes: init?.notes ?? [],
+            });
+            const takeId = `${clipId}-take-1`;
+            return {
+                ok: true,
+                clipId,
+                takeId,
+                snapshot: mockMidiSnapshot(clipId, takeId),
+                payload: {
+                    ...buildMockTimeline(),
+                    created_clip_ids: [clipId],
+                    scope_clip_ids: [clipId],
+                },
+            };
+        },
+        import_midi_as_host_take: (...args: unknown[]) => {
+            const clipId = mockAddMidiClip({
+                trackId: args[2] == null ? null : String(args[2]),
+                startSec: Number(args[3] ?? 0),
+                lengthSec: 4,
+                name: "Imported MIDI",
+                pitchSource:
+                    args[10] === true
+                        ? { enabled: true, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } }
+                        : null,
+                notes: [
+                    { start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 },
+                    { start_sec: 1, end_sec: 2, note: 64, velocity: 100, channel: 0 },
+                    { start_sec: 2, end_sec: 3, note: 67, velocity: 100, channel: 0 },
+                    { start_sec: 3, end_sec: 4, note: 72, velocity: 100, channel: 0 },
+                ],
+            });
+            return {
+                ...buildMockTimeline(),
+                imported_clip_id: clipId,
+                created_clip_ids: [clipId],
+            };
+        },
+        import_midi_as_take: (...args: unknown[]) => {
+            const clipId = mockAddMidiClip({
+                trackId: args[2] == null ? null : String(args[2]),
+                startSec: Number(args[3] ?? 0),
+                lengthSec: 4,
+                name: "Imported MIDI",
+                pitchSource:
+                    args[10] === true
+                        ? { enabled: true, options: { ...MOCK_PITCH_OPTIONS_DEFAULT } }
+                        : null,
+                notes: [
+                    { start_sec: 0, end_sec: 1, note: 60, velocity: 100, channel: 0 },
+                    { start_sec: 1, end_sec: 2, note: 64, velocity: 100, channel: 0 },
+                    { start_sec: 2, end_sec: 3, note: 67, velocity: 100, channel: 0 },
+                    { start_sec: 3, end_sec: 4, note: 72, velocity: 100, channel: 0 },
+                ],
+            });
+            return { ...buildMockTimeline(), created_clip_ids: [clipId] };
+        },
+        split_midi_clip_tracks: (...args: unknown[]) => {
+            const clipId = String(args[0] ?? "");
+            const source = mockAddedClips.find((clip) => clip.id === clipId);
+            const startSec = Number(source?.start_sec ?? 0);
+            mockAddedClips.splice(
+                mockAddedClips.findIndex((clip) => clip.id === clipId),
+                1,
+            );
+            mockMidiNotes.delete(clipId);
+            const created = [0, 1].map((index) =>
+                mockAddMidiClip({
+                    startSec,
+                    lengthSec: 2,
+                    name: `Split ${index + 1}`,
+                    notes: [
+                        {
+                            start_sec: 0,
+                            end_sec: 2,
+                            note: 60 + index * 7,
+                            velocity: 100,
+                            channel: 0,
+                        },
+                    ],
+                }),
+            );
+            return { ...buildMockTimeline(), created_clip_ids: created };
+        },
         get_clip_syllable_spans: (...args: unknown[]) => {
             const clipId = String(args[0] ?? "");
             const spans = mockSyllableSpans.get(clipId) ?? [];
@@ -862,37 +1910,12 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
             };
         },
         analyze_clip_syllables: (...args: unknown[]) => {
-            const clipId = String(args[0] ?? "");
-            const mockTimeline = buildMockTimeline() as {
-                clips?: Array<{ id: string; duration_sec?: number; length_sec?: number }>;
-            };
-            const clip = mockTimeline.clips?.find((item) => item.id === clipId);
-            // mock 源文件比 clip 长（见 buildMockTimeline 的 duration_sec = length + 8）。
-            // 音节区间按 clip 可见长度生成，避免把不可见尾部也画成块。
-            const duration = Number(clip?.length_sec ?? 0) || 4;
-            const spans: Array<{ startSec: number; endSec: number }> = [];
-            // 浏览器实验用：把每个 clip 切成 4 个等长音节，保证块数可数、可拖动。
-            const count = Math.max(1, Math.min(4, Math.ceil(duration / 1.2)));
-            const step = duration / count;
-            for (let index = 0; index < count; index += 1) {
-                const startSec = index * step;
-                spans.push({ startSec, endSec: Math.min(duration, startSec + step) });
+            if (Array.isArray(args[0])) {
+                return {
+                    results: args[0].map((id) => mockAnalyzeClipSyllables(String(id))),
+                };
             }
-            mockSyllableSpans.set(clipId, spans);
-            return {
-                ok: true,
-                clipId,
-                takeId: `${clipId}_take_1`,
-                sourceSpansSec: spans,
-                sourceNotes: spans.map(() => null),
-                sourceEventIds: spans.map(
-                    (span) => `${span.startSec.toFixed(9)}:${span.endSec.toFixed(9)}`,
-                ),
-                analyzedWindowSec: mockSyllableWindow(clipId),
-                algorithm: "level_vad+pitch_stability+spectral_onset",
-                algorithmVersion: 1,
-                analyzed: spans.length > 0,
-            };
+            return mockAnalyzeClipSyllables(String(args[0] ?? ""));
         },
         get_param_block_view: (...args: unknown[]) => {
             const root = String(args[0] ?? "");
@@ -1410,7 +2433,11 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
  * @param args 位置参数。
  */
 function recordWriteArgs(method: string, args: unknown[]): void {
-    if (!/^(set_|move_|update_|save_)/.test(method) || args.length === 0) return;
+    /*
+     * `edit_midi_take` 也记：它是"一笔写"里唯一携带 `step` 的命令，
+     * 是「撤销列表里这一步叫什么」的第一段证据（第二段是 `get_history_state`）。
+     */
+    if (!/^(set_|move_|update_|save_|edit_)/.test(method) || args.length === 0) return;
     const holder = window as unknown as {
         __mockArgs?: Record<string, unknown>;
         __mockArgsAll?: Record<string, unknown[]>;
@@ -1465,4 +2492,69 @@ export function installMockBackend(): void {
     });
 
     (window as unknown as { pywebview?: { api: unknown } }).pywebview = { api };
+
+    /*
+     * 验收脚本的**夹具入口**（dev-only，仅 `?mock=1`）。
+     *
+     * 【为什么需要它】浏览器门禁要造"rate = 2 / 倒放 / 转调 / 换速度"这类片段，
+     * 而它们只能由后端状态决定。让脚本走一条 dev 出口，比在 UI 里模拟十几次
+     * 拖动可靠得多 —— 门禁验证的是**编辑器如何读这份状态**，不是"如何造出它"。
+     * 生产构建不打包本模块（见 main.tsx 的 `import.meta.env.DEV`）。
+     */
+    (window as unknown as { __mockMidi?: unknown }).__mockMidi = {
+        addClip: (args: Parameters<typeof mockAddMidiClip>[0]) => mockAddMidiClip(args),
+        /**
+         * 直接注入一条**完整后端形状**的 clip（混合 Take 夹具）。
+         *
+         * 【为什么不能复用 addClip】addClip 只建"一条 MIDI Take"的片段；
+         * 混合 Take 需要 takes[] 里同时有音频与多条 MIDI，且 active 是音频。
+         * 这里只把 take 级音符登记进 `mockMidiTakeNotes`，其余字段原样透传。
+         */
+        addRawClip: (clip: Record<string, unknown>) => {
+            const id = String(clip.id ?? "");
+            if (!id) throw new Error("addRawClip: id required");
+            const takes = Array.isArray(clip.takes) ? clip.takes : [];
+            for (const take of takes) {
+                const entry = take as Record<string, unknown>;
+                const takeId = String(entry.id ?? "");
+                const notes = entry.midi_take_note_data;
+                if (!takeId || !Array.isArray(notes)) continue;
+                mockMidiTakeNotes.set(
+                    id + "::" + takeId,
+                    notes.map((note) => ({ ...(note as Record<string, unknown>) })),
+                );
+            }
+            mockAddedClips.push({ ...clip });
+            mockSelectedClipId = id;
+            return id;
+        },
+        setNotes: (clipId: string, notes: Array<Record<string, unknown>>) => {
+            const next = notes.map((note) => ({ ...note }));
+            sortMockNotes(next);
+            mockMidiNotes.set(String(clipId), next);
+            return true;
+        },
+        setTempo: (clipId: string, tempo: Parameters<typeof mockMidiTempoFrom>[0]) => {
+            mockMidiTakeTempo.set(String(clipId), mockMidiTempoFrom(tempo));
+            return true;
+        },
+        /** 注册一个"磁盘上存在的 .mid"及其内容跨度（拖放伪影门禁的夹具）。 */
+        setFileSummary: (path: string, summary: Record<string, unknown>) => {
+            mockFileSummaries.set(String(path), { ...summary });
+            return true;
+        },
+        timeline: () => buildMockTimeline(),
+        /** 把夹具恢复到静态基线（门禁之间互不污染）。 */
+        reset: () => {
+            mockAddedClips.length = 0;
+            mockAddedTracks.length = 0;
+            mockMidiNotes.clear();
+            mockMidiTakeNotes.clear();
+            mockMidiTakeMeta.clear();
+            mockMidiPreview.clear();
+            mockMidiTakeTempo.clear();
+            mockFileSummaries.clear();
+            mockHistoryRecords.length = 1;
+        },
+    };
 }

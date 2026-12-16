@@ -41,12 +41,13 @@ import {
     isSeparationEnabled,
 } from "../../../../features/pitch/separationGate";
 import { useNonPassiveWheel } from "../../../../utils/useNonPassiveWheel";
+import { wheelPolicyAllows } from "../../../../utils/wheelPolicy";
 import type { ScaleLike } from "../../../../utils/musicalScales";
 import { clamp } from "../../timeline";
 import { effectiveScaleAtSec } from "../../../../utils/tempoMap";
 import { resolveTimelineScrollRange } from "../../timeline/runtime/timelineScrollRange";
-import { TOOLBAR_MAX_TIER } from "../toolbarOverflow";
-import { useToolbarOverflowTier } from "../useToolbarOverflowTier";
+import { TOOLBAR_MAX_TIER } from "../../shared/toolbarOverflow";
+import { useToolbarOverflowTier } from "../../shared/useToolbarOverflowTier";
 import { selectionBoundingSpan, type ParamSelection } from "../paramSelection";
 import {
     expandParamBlockSelection,
@@ -145,7 +146,7 @@ import { createLiveOverrideReader, type LiveOverrideReader } from "../liveLoudne
 import { paramWindowScope } from "../paramWindowKey";
 import { projectLiveEdit } from "../strokeBuffer";
 import { pianoRollViewportBus } from "../pianoRollViewportBus";
-import { pianoRollInteractionViewportBus } from "../pianoRollInteractionViewportBus";
+import { pianoRollGestureViewportBus } from "../pianoRollGestureViewportBus";
 import { createLoudnessGeometryWarp, type LoudnessGeometryWarp } from "../loudnessGeometryWarp";
 import { createRenderLoop, type RenderLoop } from "../../renderKernel/renderLoop.js";
 import {
@@ -237,6 +238,14 @@ import { usePianoRollProjection } from "./usePianoRollProjection";
 import { useParamValueFormatter } from "./useParamValueFormatter";
 import { useProcessorParams } from "./useProcessorParams";
 import { EMPTY_BLOCK_ID_SET, pianoRollSessionEqual } from "./panelSessionSubscription";
+
+/**
+ * "没有块"的**同一份**空数组。
+ *
+ * 【为什么不能每次 `[]`】面板块会进若干 `useMemo` / `useLayoutEffect` 的依赖。
+ * 每次给一个新数组，等于每次都说"块变了" —— 块层关闭时那条链会永久自激。
+ */
+const NO_PARAM_BLOCKS: ParamBlock[] = [];
 
 /**
  * 装配参数编辑器面板的模型。
@@ -428,6 +437,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
     // 属性，取到 undefined 之后 `isModifierActive` 读 `ctrlKey` 直接抛异常 ——
     // 处理器在第一行就炸，后面的 dispatch 从未执行，表现为**滚轮完全无效**。
     const attachEdgeSmoothnessWheel = useNonPassiveWheel<HTMLInputElement>((e) => {
+        if (!wheelPolicyAllows(e.currentTarget as Element, "auto")) return;
         e.preventDefault();
         const fine = isModifierActive(paramFineAdjustKb, e);
         const step = fine ? 1 : 5;
@@ -911,7 +921,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
 
     function publishInteractionViewport(param: string, view: ValueViewport): void {
         const size = viewSizeRef.current;
-        pianoRollInteractionViewportBus.publish({
+        pianoRollGestureViewportBus.publish({
             scrollLeftPx: scrollLeftRef.current,
             pxPerSec: pxPerSecRef.current,
             viewportWidthPx: size.w,
@@ -2275,6 +2285,8 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         hoveredReferenceRootTrackId,
         snapToggleHeld,
         paramView,
+        authoritySnapshot: paramAuthoritySnapshot,
+        getAuthorityWatermark,
         paramBlockInteractionCurveRef,
         setParamView,
         secondaryParamViews,
@@ -2532,6 +2544,51 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         canvasRef,
         setPreview: setParamValuePreview,
     });
+    /** MIDI 音高吸附：按当前范围找覆盖该时刻的最近音符。 */
+    const midiSnapPitchAtSec = useCallback(
+        (sec: number, value: number, toleranceSemitone: number): number | null => {
+            const scope = s.timelineSnap.midiPitchSnapScope;
+            let best: { distance: number; note: number } | null = null;
+            for (const clip of s.clips) {
+                if (clip.muted) continue;
+                const root = resolveRootTrackId(s.tracks, clip.trackId);
+                if (scope === "clip" && clip.id !== s.selectedClipId) continue;
+                if (scope === "root" && root !== rootTrackId) continue;
+                if (scope === "reference" && root === rootTrackId) continue;
+                const notes = clip.midiTakeNoteData;
+                if (!notes || notes.length === 0) continue;
+                const rate =
+                    Number.isFinite(clip.playbackRate) && clip.playbackRate > 1e-6
+                        ? clip.playbackRate
+                        : 1;
+                const local = sec - clip.startSec;
+                if (!Number.isFinite(local) || local < -1e-9 || local > clip.lengthSec + 1e-9)
+                    continue;
+                const end =
+                    Number.isFinite(clip.sourceEndSec) && clip.sourceEndSec > 0
+                        ? clip.sourceEndSec
+                        : clip.lengthSec * rate;
+                const source = clip.reversed
+                    ? end - local * rate
+                    : Math.max(0, clip.sourceStartSec) + local * rate;
+                for (const note of notes) {
+                    if (source < note.startSec - 1e-6 || source > note.endSec + 1e-6) continue;
+                    const distance = Math.abs(note.note - value);
+                    if (distance > toleranceSemitone + 1e-9) continue;
+                    if (
+                        best == null ||
+                        distance < best.distance ||
+                        (distance === best.distance && note.note > best.note)
+                    ) {
+                        best = { distance, note: note.note };
+                    }
+                }
+            }
+            return best?.note ?? null;
+        },
+        [rootTrackId, s.clips, s.selectedClipId, s.timelineSnap.midiPitchSnapScope, s.tracks],
+    );
+
     const interactions = usePianoRollInteractions({
         dispatch,
         rootTrackId,
@@ -2622,11 +2679,12 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         playheadZoomEnabled: s.playheadZoomEnabled,
         paramEditorSeekPlayheadEnabled: s.paramEditorSeekPlayheadEnabled,
         pitchSnapEnabled: s.pitchSnapEnabled,
-        pitchSnapUnit: s.pitchSnapUnit,
+        pitchSnapUnit: s.pitchSnapUnit === "midi_note" ? "semitone" : s.pitchSnapUnit,
         projectScale: effectiveProjectScale,
         /** Tempo Map 感知：按帧时刻解析生效音阶。 */
         scaleAtSec: projectScaleAtSec,
         pitchSnapToleranceCents: s.pitchSnapToleranceCents,
+        midiSnapPitchAtSec,
         keybindingMap: mergedKeybindings,
         onEditAction: stableEditAction,
         dragDirection: activeDragDirection,
@@ -3108,6 +3166,18 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
             autoAnalysisRootRef.current = null;
         };
     }, [paramBlocksLayerVisible, pitchEnabled, rootTrackId]);
+    /*
+     * 层关闭 / 切根 = 取消在飞分析。
+     *
+     * 【为什么不能只靠"下一次不再发"】GAME 是注意力图推理，一次可能跑十几秒；
+     * 用户关掉块层之后，后台还在为一条看不见的 Clip 烧 GPU，而这期间任何新
+     * 编辑都要排在它后面。取消让"关掉"真的是关掉。
+     */
+    useEffect(() => {
+        return () => {
+            void timelineApi.cancelClipSyllableAnalysis();
+        };
+    }, [paramBlocksLayerVisible, rootTrackId]);
     /** Geometry/window changes create a fresh request key; stale results stay visible. */
     useEffect(() => {
         const current = new Set(paramBlockSyllableSpans.keys());
@@ -3317,22 +3387,36 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
                     const key = staleKeys.get(clip.id);
                     if (key !== undefined) autoAnalysisAttemptsRef.current.delete(key);
                 },
-                onStart: (clip) =>
+                onStart: (clips) =>
                     publishBlockAnalysisProgress({
                         active: true,
-                        clipId: clip.id,
-                        clipName: clip.name,
+                        clipId: "",
+                        clipName: "",
                         progress: 0,
                         stage: "queued",
                         algorithm: "game",
                         message: null,
+                        completedClips: 0,
+                        totalClips: clips.length,
                     }),
-                analyze: async (clip) => {
-                    const result = await timelineApi.analyzeClipSyllables(clip.id);
-                    dispatch(applyClipSyllableAnalysis({ ...result, sourcePath: clip.sourcePath }));
-                    // 几何是派生的：分析回填只要重读一次编辑集，块就会自己长出来。
-                    if (result.rootTrackId) blockPersistence.receive(result.rootTrackId);
-                    return result.analyzed && result.sourceSpansSec.length > 0;
+                analyze: async (clips) => {
+                    const results = await timelineApi.analyzeClipSyllablesBatch(
+                        clips.map((clip) => clip.id),
+                    );
+                    const clipsById = new Map(clips.map((clip) => [clip.id, clip]));
+                    for (const result of results) {
+                        const clip = clipsById.get(result.clipId);
+                        if (clip === undefined) continue;
+                        dispatch(
+                            applyClipSyllableAnalysis({
+                                ...result,
+                                sourcePath: clip.sourcePath,
+                            }),
+                        );
+                        // 几何是派生的：分析回填只要重读一次编辑集，块就会自己长出来。
+                        if (result.rootTrackId) blockPersistence.receive(result.rootTrackId);
+                    }
+                    return results;
                 },
             })
             .then((results) => {
@@ -3373,10 +3457,27 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         // eslint-disable-next-line react-hooks/exhaustive-deps -- blockPersistence 是稳定 facade；只读其 persist 方法。
         [blockPersistence.persist],
     );
+    /*
+     * 【块层没在画时，块的面板管线**不跑**】
+     *
+     * 这是本文件里唯一一处"按可见性裁剪工作量"的地方，而它必须存在：块层的
+     * 物化与取值是 O(块数) 的，一条 115 s / 4000 枚音符的 MIDI Take 就是 4000 个
+     * 块 —— 而默认设置下块层**根本不可见**（`alwaysShowParamBlocks` 缺省 false，
+     * 块选择子模式也没进）。也就是说用户在时间轴上按住 Alt 做 Slip 时，参数编辑器
+     * 每帧都在为一张不存在的图算 4000 个块的值。
+     *
+     * 判据与绘制判据**同一个**（`isParamBlockLayerVisible`）：能看见块 ⇔ 需要块的
+     * 值。合成（`composeParamBlockView`）不在这里裁剪 —— 它是块层的几何真值，
+     * `curveOwned`、布局键与编辑命令都要读它；被裁剪的只是"把几何翻成画布值"
+     * 这一步。
+     */
     /** Panel blocks = derived view + current parameter curve. */
     const paramBlocksForPanel = useMemo(
-        () => materializeParamBlocks({ rootTrackId: rootTrackId ?? "", view: paramBlockView }),
-        [rootTrackId, paramBlockView],
+        () =>
+            paramBlocksLayerVisible
+                ? materializeParamBlocks({ rootTrackId: rootTrackId ?? "", view: paramBlockView })
+                : NO_PARAM_BLOCKS,
+        [paramBlocksLayerVisible, rootTrackId, paramBlockView],
     );
     const paramBlocksForPanelRef =
         useRef<ReturnType<typeof materializeParamBlocks>>(paramBlocksForPanel);
@@ -3384,6 +3485,7 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         paramBlocksForPanelRef.current = paramBlocksForPanel;
     }, [paramBlocksForPanel]);
     const paramBlocksWithValues = useMemo(() => {
+        if (!paramBlocksLayerVisible) return NO_PARAM_BLOCKS;
         const cacheKey = `${rootTrackId ?? ""}|${editParam}`;
         const previousValues =
             paramBlockValueCacheKeyRef.current === cacheKey
@@ -3399,8 +3501,20 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
             allowFallback: false,
             currentParamDefaultValue,
         });
-    }, [currentParamDefaultValue, editParam, paramBlocksForPanel, paramView, rootTrackId]);
+    }, [
+        currentParamDefaultValue,
+        editParam,
+        paramBlocksForPanel,
+        paramBlocksLayerVisible,
+        paramView,
+        rootTrackId,
+    ]);
     useLayoutEffect(() => {
+        /*
+         * 块层没在画时**不动**这份缓存：它在 Slip 期间是块高的唯一连续性来源，
+         * 而"看不见"不等于"值作废"。清空会让下次打开块层时整片块闪一帧。
+         */
+        if (!paramBlocksLayerVisible) return;
         const cacheKey = `${rootTrackId ?? ""}|${editParam}`;
         const currentIds = new Set(paramBlocksForPanel.map((block) => logicalBlockKey(block)));
         const next = new Map<string, ParamBlockCachedValue>();
@@ -3426,7 +3540,13 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         }
         paramBlockValueCacheKeyRef.current = cacheKey;
         paramBlockValueCacheRef.current = next;
-    }, [editParam, paramBlocksForPanel, paramBlocksWithValues, rootTrackId]);
+    }, [
+        editParam,
+        paramBlocksForPanel,
+        paramBlocksLayerVisible,
+        paramBlocksWithValues,
+        rootTrackId,
+    ]);
     const paramBlocksWithValuesRef = useRef(paramBlocksWithValues);
     useLayoutEffect(() => {
         paramBlocksWithValuesRef.current = paramBlocksWithValues;
@@ -3692,7 +3812,8 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
                             startValue,
                             rawDelta,
                             pitchSnapEnabled: s.pitchSnapEnabled,
-                            pitchSnapUnit: s.pitchSnapUnit,
+                            pitchSnapUnit:
+                                s.pitchSnapUnit === "midi_note" ? "semitone" : s.pitchSnapUnit,
                             pitchSnapToleranceCents: s.pitchSnapToleranceCents,
                             projectScale: effectiveProjectScale,
                             scaleAtSec: (sec) => projectScaleAtSec(sec) ?? effectiveProjectScale,
@@ -4407,16 +4528,13 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         drawParamBlocks(null);
     }, [drawParamBlocks, paramView]);
 
-    // 工具图标是纯 JSX 常量（只依赖当前工具），见 `toolIcons.tsx`。
-    const {
-        vibratoToolIcon,
-        lineToolIcon,
-        pitchSnapSemitoneIcon,
-        pitchSnapScaleIcon,
-        currentDrawToolIcon,
-        currentSelectToolIcon,
-        paramBlockToolIcon,
-    } = buildToolIcons(currentDrawTool, s.selectToolMode);
+    // 工具图标来自 `toolIcons.tsx` 的注册表（只依赖当前工具）。
+    // 菜单里的三枚 / 两枚固定图标由各自的菜单组件直接取注册表 —— 它们不随
+    // 当前工具变化，绕一层模型只会多一次"模型里有没有这一项"的维护成本。
+    const { currentDrawToolIcon, currentSelectToolIcon } = buildToolIcons(
+        currentDrawTool,
+        s.selectToolMode,
+    );
 
     // 标尺刻度 / 时间格式 / 复制播放头时间整块在 `useTimelineDisplayControls` 里
     // （见该文件头）。它们只依赖会话切片与刻度轴。
@@ -4548,7 +4666,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         selectToolKb,
         blockSelectionKb,
         selectToolButtonTitle,
-        paramBlockToolIcon,
         paramBlockToolActive,
         effectivePitchSnapVisual,
         enabledVibratoPresetList,
@@ -4558,7 +4675,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         getStaticOptionLabel,
         handleOpenMidiDialog,
         handleStaticParamChange,
-        lineToolIcon,
         lineToolKb,
         openVibratoDialog,
         orderedProcessorParams,
@@ -4609,8 +4725,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         onCanvasPointerMoveForBlocks,
         canSplitParamBlockAtPlayhead,
         splitParamBlockAtPlayhead,
-        pitchSnapScaleIcon,
-        pitchSnapSemitoneIcon,
         presetFlyoutMaxHeight,
         processorParamsRef,
         processorStaticParams,
@@ -4637,7 +4751,6 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         toolbarRowRef,
         toolbarTier,
         updateVisibleReferenceRootTrackIds,
-        vibratoToolIcon,
         vibratoToolKb,
         visibleReferenceRootTrackIds,
         attachHorizontalScrollbarTrack,
@@ -4753,6 +4866,8 @@ export function usePianoRollPanelModel(dockFormId: string | undefined) {
         setMidiDialogSelection,
         setMidiPath,
         setParamView,
+        setPitchView,
+        setParamViewport,
         setSelectionUi,
         store,
         vibratoBaseline,

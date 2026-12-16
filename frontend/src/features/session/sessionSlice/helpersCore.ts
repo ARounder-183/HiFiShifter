@@ -4,6 +4,7 @@ import type { ClipInfo, ClipFormantMorph, TrackInfo } from "../sessionTypes";
 import { resolveLoopMediaDurationSec } from "../../../utils/loopRender";
 import { clampGain, clampTakeGain } from "../../../utils/gainDb";
 import { normalizeChannelMode } from "../../../utils/channelMode";
+import { isMidiContentClip } from "../../../utils/clipContentKind";
 import { markProjectDirty } from "../sessionDirtyState";
 import { resolveRootTrackId } from "../trackUtils";
 import type { ClipColor, SessionState } from "./types";
@@ -11,9 +12,10 @@ import { MAX_TRACK_VOLUME } from "./settings";
 import { applyTimelineState } from "./helpersTimeline";
 import { applyHostFadeAxesPreviewToClip } from "../fadeAxesPreview";
 import {
+    captureClipTakeSyncBefore,
     getClipRateMultiplier,
     flipSourceWindowForDirection,
-    updateTakesFromFlatWithSync,
+    syncTakesForClipEdit,
 } from "./helpersTakes";
 export function clamp(value: number, minValue: number, maxValue: number): number {
     return Math.min(maxValue, Math.max(minValue, value));
@@ -91,8 +93,10 @@ export function applyAutoCrossfadeInReducer(state: SessionState, movedIds: strin
     const trackClipsMap: Record<string, ClipInfo[]> = {};
     const clipMap: Record<string, ClipInfo> = {};
 
-    // 一次性建立轨道分组和全局 ID 索引，时间复杂度 O(N)
+    // 一次性建立轨道分组和全局 ID 索引，时间复杂度 O(N)。
+    // MIDI Clip 不参与自动交叉淡化：它没有 PCM，也不需要 auto fade。
     for (const clip of state.clips) {
+        if (isMidiContentClip(clip)) continue;
         clipMap[clip.id] = clip;
         if (!trackClipsMap[clip.trackId]) trackClipsMap[clip.trackId] = [];
         trackClipsMap[clip.trackId].push(clip);
@@ -200,9 +204,26 @@ export function mapTimelineTracks(tracks: TimelineState["tracks"]): TrackInfo[] 
     }));
 }
 
-export function applyTimelineTracksOnly(state: SessionState, timeline: TimelineState) {
-    state.tracks = mapTimelineTracks(timeline.tracks);
-    state.selectedTrackId = timeline.selected_track_id;
+/**
+ * 只应用轨道列表（不动片段）。
+ *
+ * 【为什么签名是 `tracks` 而不是 `timeline`】旧签名收一份 `TimelineState`，函数体
+ * 读 `timeline.tracks` —— 于是一个**没有** `tracks` 的载荷（批量 clip 补丁回执、
+ * 派生发布、宿主差量）会让 `tracks.map` 抛异常。抛在 Immer 的 `produce` 内部时，
+ * 连"手势深度减一"都一起作废，会话永久卡死。改成收数组之后，
+ * "传进来一个没有 tracks 的东西"在类型上就不可能了。
+ *
+ * @param selectedTrackId 传 `undefined` = 不改选中轨道（缺字段 = 不动）。
+ */
+export function applyTimelineTracksOnly(
+    state: SessionState,
+    tracks: TimelineState["tracks"] | undefined | null,
+    selectedTrackId?: string | null,
+) {
+    // 运行时兜底：插件宿主/旧后端可能给出非数组。缺字段一律"不动"，绝不铺空。
+    if (!Array.isArray(tracks)) return;
+    state.tracks = mapTimelineTracks(tracks);
+    if (selectedTrackId !== undefined) state.selectedTrackId = selectedTrackId;
 }
 
 /** 建轨回执的形状（插件自己的轨道与宿主轨道共用）。 */
@@ -225,7 +246,7 @@ export function applyAddedTrack(state: SessionState, payload: AddedTrackPayload)
     }
     markProjectDirty(state.project);
     if (state._interactionLockCount > 0) {
-        applyTimelineTracksOnly(state, payload);
+        applyTimelineTracksOnly(state, payload.tracks, payload.selected_track_id);
         return;
     }
     applyTimelineState(state, payload, { force: true });
@@ -261,6 +282,7 @@ export function applyTimelineStatePreservingPitchVisuals(
     timeline: TimelineState,
 ) {
     const currentParamsEpoch = state.paramsEpoch;
+    const currentLastParamsRevision = state.lastParamsRevision;
     // 参数编辑器的“作用域”是 root track + 当前参数。导入只新增媒体，不得把用户
     // 正在编辑的轨道组参数当成新 Clip 的上下文重取：后端快照可能把
     // selected_track_id 切到新 Clip 所在轨，前端若无条件采纳，参数编辑器会突然
@@ -288,6 +310,7 @@ export function applyTimelineStatePreservingPitchVisuals(
         state.selectedTrackId = currentRootTrackId;
     }
     state.paramsEpoch = currentParamsEpoch;
+    state.lastParamsRevision = currentLastParamsRevision;
     restoreClipPitchCurves(state, currentClipPitchCurves);
 }
 
@@ -370,6 +393,7 @@ export function applyOptimisticClipState(
 ) {
     const clip = state.clips.find((entry) => entry.id === payload.clipId);
     if (!clip) return;
+    const takeSyncBefore = captureClipTakeSyncBefore(clip);
     if (payload.name !== undefined) {
         clip.name = String(payload.name || clip.name);
     }
@@ -489,7 +513,7 @@ export function applyOptimisticClipState(
     if (payload.formantMorph !== undefined) {
         clip.formantMorph = payload.formantMorph ? { ...payload.formantMorph } : undefined;
     }
-    updateTakesFromFlatWithSync(state, clip);
+    syncTakesForClipEdit(state, clip, payload, takeSyncBefore);
 
     const clipEnd = clip.startSec + clip.lengthSec;
     if (clipEnd > state.projectSec) {
@@ -534,6 +558,7 @@ export function applyOptimisticBulkClipState(
     for (const update of updates) {
         const clip = clipsById.get(update.clipId);
         if (!clip) continue;
+        const takeSyncBefore = captureClipTakeSyncBefore(clip);
         if (update.itemGain !== undefined) {
             clip.clip_gain = clampGain(Number(update.itemGain));
         }
@@ -644,6 +669,6 @@ export function applyOptimisticBulkClipState(
         if (update.channelMode !== undefined) {
             clip.channelMode = normalizeChannelMode(update.channelMode);
         }
-        updateTakesFromFlatWithSync(state, clip);
+        syncTakesForClipEdit(state, clip, update, takeSyncBefore);
     }
 }

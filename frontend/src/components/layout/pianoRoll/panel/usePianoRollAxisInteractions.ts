@@ -31,6 +31,7 @@ import { isPanParam } from "../paramPan";
 import type { PanAxisDirection } from "../paramPan";
 import { midiToLabel } from "../utils";
 import type { ParamName, ValueViewport } from "../types";
+import { isMenuDismissOpen, subscribeMenuDismiss } from "../../../../ui/menuDismissStack";
 
 /** 本 hook 读取的会话切片（只声明真正用到的字段）。 */
 type AxisSession = Pick<RootState["session"], "showParamValuePopup">;
@@ -271,6 +272,13 @@ export function usePianoRollAxisInteractions({
         };
 
         const onPointerMove = (e: PointerEvent) => {
+            if (isMenuDismissOpen()) {
+                pending = null;
+                lastPointerRef.current = null;
+                pointerInsideRef.current = false;
+                setAxisValuePreview(null);
+                return;
+            }
             lastPointerRef.current = { clientX: e.clientX, clientY: e.clientY };
             pointerInsideRef.current = true;
             const text = describe(e.clientY);
@@ -278,6 +286,7 @@ export function usePianoRollAxisInteractions({
             if (previewRafId == null) previewRafId = requestAnimationFrame(flushPreview);
         };
         const onPointerEnter = (e: PointerEvent) => {
+            if (isMenuDismissOpen()) return;
             lastPointerRef.current = { clientX: e.clientX, clientY: e.clientY };
             pointerInsideRef.current = true;
             const text = describe(e.clientY);
@@ -303,6 +312,16 @@ export function usePianoRollAxisInteractions({
             // 当前读数，由下面的刷新 effect 立即按最后指针位置重算。
         };
     }, [s.showParamValuePopup, editParam, axisWrapRef, setAxisValuePreview, viewSizeRef]);
+
+    // 菜单打开时清空轴列读数；关闭后等下一次 pointermove。
+    useEffect(() => {
+        return subscribeMenuDismiss(() => {
+            if (!isMenuDismissOpen()) return;
+            pointerInsideRef.current = false;
+            lastPointerRef.current = null;
+            setAxisValuePreview(null);
+        });
+    }, [setAxisValuePreview]);
 
     // 格式化 / 单位 / 方向变化后，立即用最后指针位置重算当前读数。
     // 不能等下一次 pointermove：用户点击轴后指针往往停在原地。

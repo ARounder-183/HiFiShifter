@@ -3,7 +3,12 @@ import type { StretchAlgorithmOption } from "./settings";
 
 import { invoke } from "../invoke";
 
-/** 工程保存格式：由应用内先选，原生对话框只负责路径。 */
+/**
+ * 工程保存格式。
+ *
+ * 「另存为其他格式」在应用内先选定格式，原生对话框只负责路径；普通「保存 / 另存为」
+ * 不预先限定格式，最终格式由用户输入的文件名（扩展名）决定。
+ */
 export type ProjectSaveFormat = "hshp" | "json" | "zip";
 
 /** 保存类命令的返回体：目标已存在版本不一致工程时携带冲突信号，其余字段未定形。 */
@@ -173,7 +178,13 @@ export const projectApi = {
     saveProjectAs: (notesMarkdown?: string, format?: ProjectSaveFormat) =>
         invoke<SaveProjectResult>("save_project_as", notesMarkdown, format),
 
-    pickProjectSavePath: (format: ProjectSaveFormat, defaultName?: string) =>
+    /**
+     * 打开原生保存对话框。
+     *
+     * `format` 缺省 = 列表包含全部可保存格式（普通保存 / 另存为）；给出时只带该格式的
+     * 单一过滤器（另存为其他格式）。返回值只有路径，具体格式由路径扩展名决定。
+     */
+    pickProjectSavePath: (format?: ProjectSaveFormat, defaultName?: string) =>
         invoke<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>(
             "pick_project_save_path",
             format,

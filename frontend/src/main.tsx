@@ -13,6 +13,7 @@
  */
 
 import { installGlobalErrorReporting, installFrontendLogPolicy } from "./services/frontendErrorLog";
+import { installMainThreadWatchdog } from "./services/mainThreadWatchdog";
 import { hydrateUiStorage, installUiStorageFlushHooks } from "./services/uiStorage";
 import { invoke } from "./services/invoke";
 import { hydrateSurfaceProfile } from "./services/surfaceProfileStore";
@@ -21,6 +22,15 @@ import { hydrateSurfaceProfile } from "./services/surfaceProfileStore";
 void installFrontendLogPolicy();
 // 全局兜底：未捕获异常 / 未处理的 Promise rejection 回传到后端统一日志。
 installGlobalErrorReporting();
+
+// ── 主线程看门狗 ──────────────────────────────────────────────────────────
+//
+// 【为什么必须在这里】这套机制（跨线程判定 + IndexedDB 日志本 + 慢阶段上报）
+// 此前**只被它自己的单测调用过** —— 代码、门禁、测试全都在，入口没接。于是现场
+// 一条 `ui.hang.forensic` 都没有、一条 `ui.stage.slow` 都没有，而"日志里什么都
+// 没有"正是这一轮反复踩的坑。装在这里之后，从偏好灌入到应用挂载的整段时间都在
+// 监控范围内；开机取证（上一次进程若被强杀，记录还躺在 IndexedDB 里）也随之生效。
+installMainThreadWatchdog();
 
 // dev-only 后端替身：URL 带 `?mock=1` 时在灌数据之前安装假后端，使前端可在纯浏览器
 // 里独立运行（本工程默认依赖 pywebview / Tauri 后端）。生产构建不打包该模块。

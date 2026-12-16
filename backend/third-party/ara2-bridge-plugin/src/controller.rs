@@ -17,6 +17,33 @@ use std::ffi::{CStr, CString};
 use std::mem::offset_of;
 use std::ptr::null_mut;
 
+/// 已经报过 `getAudioSourceContentGrade` 的内容类型名（每进程每种一次）。
+///
+/// 【为什么要这张表】那是一句**常量事实**（本工厂广告哪些可分析内容 ⇒ 某个类型的
+/// 等级必然是什么），而宿主会为每条音频源逐个问一遍 —— 现场 136 秒 624 行。第一次
+/// 仍要说清楚：它是「插件不生产速度映射」这件事唯一的可读证据。
+static CONTENT_GRADE_REPORTED: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<&'static str>>> =
+    std::sync::OnceLock::new();
+
+/// `notifyModelUpdates` 心跳日志的限流闸：返回 true 表示这一次可以写。
+///
+/// 【为什么不用内核的 log_limiter】本 crate 是 ARA 桥接的独立构建单元，不依赖
+/// 产品内核；这里只要一个"每 10 秒最多一行"的进程级时间戳，没必要为此加依赖。
+fn notify_heartbeat_due() -> bool {
+    const WINDOW_MS: u64 = 10_000;
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let last = LAST.load(std::sync::atomic::Ordering::Relaxed);
+    if now.saturating_sub(last) < WINDOW_MS {
+        return false;
+    }
+    LAST.store(now, std::sync::atomic::Ordering::Relaxed);
+    true
+}
+
 const fn ffi_bool(value: bool) -> ARABool {
     if value {
         kARATrue
@@ -201,8 +228,20 @@ impl<P: PluginModel> ControllerAdapter<P> {
             .as_mut()
             .is_some_and(PluginRuntime::take_forced_edit_close);
         if force_close {
-            log::warn!(
-                "[ara] the host never closed its editing session; the plugin forced the settle"
+            // 【为什么是 INFO 而不是 WARN】这是**宿主的行为**，不是我们的错误：
+            // 有些宿主在 `beginEditing` 之后就是不收口，插件被迫自己收尾，
+            // 而用户侧看到的结果完全正确。把它记成 WARN 等于让"需要人看一眼"
+            // 这件事多出一个永远存在、永远不需要人看的条目。
+            //
+            // 【它为什么不会刷屏】`request_settle_if_overdue` 只在编辑会话**超期**
+            // 时置位，而 `finish_editing` 会把会话关掉（`editing_since_ms` 随之清零）
+            // —— 于是同一次超期只会有这一条。宿主卡死期间根本不会有回调进来。
+            static FORCED_EDIT_CLOSES: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let total = FORCED_EDIT_CLOSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            log::info!(
+                "[ara] the host never closed its editing session; the plugin forced the settle \
+                 (reason=forced-edit-close total={total})"
             );
             self.finish_editing();
         }
@@ -213,9 +252,15 @@ impl<P: PluginModel> ControllerAdapter<P> {
         if force_flush && self.runtime.as_ref().is_some_and(|r| !r.is_editing()) {
             if let Some(runtime) = self.runtime.as_mut() {
                 if runtime.flush_pending_model_updates() {
-                    log::warn!(
+                    // 同上：宿主没发 `notifyModelUpdates`，插件替它补了一次。
+                    static FORCED_MODEL_FLUSHES: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    let total =
+                        FORCED_MODEL_FLUSHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                            + 1;
+                    log::info!(
                         "[ara] the host never published pending model changes; the plugin \
-                         flushed them"
+                         flushed them (reason=forced-model-flush total={total})"
                     );
                 }
             }
@@ -505,7 +550,13 @@ impl<P: PluginModel> ControllerDelegate for ControllerAdapter<P> {
         // 【本地补丁 11】宿主用它让插件把待发的更新推回去（ARA 2.0 起替代旧的归档路径），
         // 并且规定"宿主不编辑时须周期性调用"。早退条件与宿主拿不到我们的更新直接相关，
         // 因此把三条早退原因都记下来。
-        log::info!("[ara] host notifyModelUpdates");
+        // 【为什么是 debug】宿主在一次编辑里会调它几十次（现场 136 秒 677 行）。它描述
+        // 的是**心跳**，不是事件；默认档看不见它，需要时把详略调到「高」。
+        // 【为什么还要再限流】"高"档正是排查现场用的档位：52 个实例时这一句每秒
+        // 近十行，会把同一档位里真正的事件挤出去。稳态下每 10 秒最多一行。
+        if notify_heartbeat_due() {
+            log::debug!("[ara] host notifyModelUpdates");
+        }
         // 【T23】这是宿主空闲时最可靠的一次到达：先把插件侧置位的强制收口消费掉，
         // 再走下面既有的收口/补跑逻辑。
         self.service_forced_settle();
@@ -534,9 +585,13 @@ impl<P: PluginModel> ControllerDelegate for ControllerAdapter<P> {
             .and_then(PluginRuntime::editing_elapsed)
             .is_some_and(|elapsed| elapsed >= DEFERRED_EDITING_GRACE);
         if stuck_editing {
+            static STUCK_EDIT_CLOSES: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let total = STUCK_EDIT_CLOSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             log::error!(
                 "[ara] forcing endEditing after the edit session stayed open longer than {:.1}s; \
-                 the host never closed it, so pending model changes could not be published",
+                 the host never closed it, so pending model changes could not be published \
+                 (reason=stuck-editing total={total})",
                 DEFERRED_EDITING_GRACE.as_secs_f32()
             );
             self.finish_editing();
@@ -1631,12 +1686,40 @@ impl<P: PluginModel> ControllerDelegate for ControllerAdapter<P> {
         content_type: ARAContentType,
     ) -> ARAContentGrade {
         // 【本地补丁 11】0 = 最低等级（未分析）。宿主可能等它升到"最终"才继续。
+        //
+        // 【本地补丁 12】把内容类型翻译成名字，并说明 0 的**含义**。现场日志里
+        // `getAudioSourceContentGrade(type=20) -> 0` 出现过 6 次，而 20 是
+        // `kARAContentTypeTempoEntries`（速度条目）。本工厂没有广告任何可分析内容，
+        // 所以 0 是**正确答案**：速度映射归宿主，插件不生产它。原日志既没有名字也
+        // 没有结论，读起来像"某个内容不可用"，把三轮排查引向 ARA 内容通路。
         let grade = self.audio_source_object(reference).map_or(0, |object| {
             self.capabilities
                 .content_grade(object, content_type)
                 .as_raw()
         });
-        log::info!("[ara] host getAudioSourceContentGrade(type={content_type}) -> {grade}");
+        let advertised = self.factory_analyzable_content.contains(&content_type);
+        // 【每进程每种内容类型只报一次】它是**常量事实**（本工厂广告哪些可分析内容、
+        // 于是某个类型的等级必然是什么），而宿主会为每条音频源逐个问一遍 —— 现场
+        // 136 秒 624 行。第一次仍然要说清楚（它是「插件不生产速度映射」这件事唯一
+        // 的可读证据），重复就没有新信息了。
+        let first_time = CONTENT_GRADE_REPORTED
+            .get_or_init(Default::default)
+            .lock()
+            .map(|mut seen| seen.insert(content_type_name(content_type)))
+            .unwrap_or(true);
+        if first_time {
+        log::info!(
+            "[ara] host getAudioSourceContentGrade(type={} {}) -> {} ({})",
+            content_type,
+            content_type_name(content_type),
+            grade,
+            if advertised {
+                "this factory advertises this content; the grade rises when the analysis lands"
+            } else {
+                "this factory does not advertise this content type; the host's own data stays authoritative"
+            }
+        );
+        }
         grade
     }
 
@@ -2514,5 +2597,46 @@ mod budget_tests {
         ));
         // 0 = 不限制：永远不到点。
         assert!(!budget_expired(started, None));
+    }
+}
+
+/// ARA 内容类型的可读名字（只用于日志）。
+///
+/// 【为什么不在回调里直接 match 数字】类型值是 ARA 2.0 的 ABI 常量（10 = 音符、
+/// 20 = 速度条目、21 = 拍号、31 = 静态调音、42 = 调号、45 = 和弦）；日志里写数字
+/// 等于要求读日志的人先去翻头文件。未知类型原样报数字 —— 新宿主可能请求我们
+/// 没见过的东西，那时"它是什么"正是最需要的信息。
+fn content_type_name(content_type: i32) -> &'static str {
+    match content_type {
+        10 => "notes",
+        20 => "tempo entries",
+        21 => "bar signatures",
+        31 => "static tuning",
+        42 => "key signatures",
+        45 => "sheet chords",
+        _ => "unknown content type",
+    }
+}
+
+#[cfg(test)]
+mod content_type_name_tests {
+    use super::content_type_name;
+
+    /// **内容类型的名字表必须覆盖 ARA 2.0 的六个常量。**
+    ///
+    /// 【为什么钉死】`getAudioSourceContentGrade(type=20) -> 0` 在真机日志里出现过
+    /// 6 次，而 20 是 `kARAContentTypeTempoEntries`。没有名字时，0 读起来像
+    /// "某个内容不可用"，把排查引向 ARA 内容通路 —— 而正确答案是"本工厂不生产
+    /// 速度条目，速度映射归宿主"。
+    #[test]
+    fn the_ara_content_types_have_readable_names() {
+        assert_eq!(content_type_name(10), "notes");
+        assert_eq!(content_type_name(20), "tempo entries");
+        assert_eq!(content_type_name(21), "bar signatures");
+        assert_eq!(content_type_name(31), "static tuning");
+        assert_eq!(content_type_name(42), "key signatures");
+        assert_eq!(content_type_name(45), "sheet chords");
+        // 未知类型必须原样说明，而不是冒充已知类型。
+        assert_eq!(content_type_name(999), "unknown content type");
     }
 }

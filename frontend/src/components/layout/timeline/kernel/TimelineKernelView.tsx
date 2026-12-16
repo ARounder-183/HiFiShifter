@@ -417,6 +417,13 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
     const swingPercent = timelineSnap.swingEnabled ? timelineSnap.swingPercent : 0;
     const tempoMap = useAppSelector((state) => state.session.tempoMap);
     const playheadZoomEnabled = useAppSelector((state) => state.session.playheadZoomEnabled);
+    /*
+     * Clip 选择只有一个真值：`clipSelection`。两个旧字段是它的**投影**（由同一个
+     * reducer 写入），这里仍然传下去，是因为内核里还有几处旧消费者；描边与命中
+     * 已经改读 `selectedClipIds`。
+     */
+    const selectedClipIds = useAppSelector((state) => state.session.clipSelection.ids);
+    const primaryClipId = useAppSelector((state) => state.session.clipSelection.primaryId);
     const selectedClipId = useAppSelector((state) => state.session.selectedClipId);
     const multiSelectedClipIds = useAppSelector((state) => state.session.multiSelectedClipIds);
     const horizontalZoomKb = useAppSelector((state) =>
@@ -453,6 +460,9 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
     const clipRangeToParamKb = useAppSelector((state) =>
         selectKeybinding(state, "modifier.clipRangeToParamSelection"),
     );
+    const cycleMarqueeModeKb = useAppSelector((state) =>
+        selectKeybinding(state, "selection.cycleMarqueeMode"),
+    );
     // 拉伸 / 曲率修饰键：内核只用于**悬停光标**（按住 = 这个拖拽会做别的事）。
     const clipStretchKb = useAppSelector((state) =>
         selectKeybinding(state, "modifier.clipStretch"),
@@ -476,6 +486,7 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
         clipMultiSelectToggle: clipMultiSelectToggleKb,
         clipRangeSelect: clipRangeSelectKb,
         clipRangeToParamSelection: clipRangeToParamKb,
+        cycleMarqueeMode: cycleMarqueeModeKb,
         clipStretch: clipStretchKb,
         fadeCurvatureDrag: fadeCurvatureKb,
     });
@@ -499,6 +510,8 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
         keybindings: keybindingsRef.current,
         playheadZoomEnabled,
         initialPxPerSec,
+        selectedClipIds,
+        primaryClipId,
         selectedClipId,
         multiSelectedClipIds,
         activeGroupIds: activeGroupIds ?? NO_GROUP_IDS,
@@ -628,6 +641,9 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
                 interactionsRef.current?.onBadgeEditStart?.(clipId, field, screenX, screenY),
             onClipPointerDownIntercept: (args) =>
                 interactionsRef.current?.onClipPointerDownIntercept?.(args) ?? false,
+            onClipDoubleClick: (args) =>
+                interactionsRef.current?.onClipDoubleClick?.(args) ?? false,
+            onMidiChipActivate: (clipId) => interactionsRef.current?.onMidiChipActivate?.(clipId),
             onGainDragPreview: (args) => interactionsRef.current?.onGainDragPreview?.(args),
             onGainDragCommit: (args) => interactionsRef.current?.onGainDragCommit?.(args),
             onGainReset: (clipId) => interactionsRef.current?.onGainReset?.(clipId),
@@ -955,6 +971,8 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
         tempoMap,
         mode,
         rowHeight,
+        selectedClipIds,
+        primaryClipId,
         selectedClipId,
         multiSelectedClipIds,
         activeGroupIds,
@@ -970,6 +988,7 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
             ref={containerRef}
             tabIndex={0}
             data-hs-timeline-kernel="1"
+            data-hs-timeline-track-area
             /* `data-timeline-scroller`：旧实现挂在原生滚动容器上，被
                `measureTimelineViewportOffsetPx()`（参数编辑器同步的左右偏移测量）与
                参数编辑器的 ResizeObserver 当作「时间轴轨道区视口元素」查询。
@@ -990,7 +1009,7 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
                 标记由细节层（`timelineCanvasRenderer`）绘制，与波形同一次内容
                 坐标提交；此处**不得**再挂一个音高线面，否则同一批 clip 会被画
                 两遍（合并 feature/tools 时其独立 sticky 音高线层即因此移除，
-                数学统一在 `runtime/midiPitchCurve.ts`）。 */}
+                数学统一在 `features/midiEditor/pitchCurve.ts`）。 */}
             {hostReady && waveformAxis !== null && visibleRows.rowCount > 0 ? (
                 <div className="pointer-events-none absolute inset-0 z-1">
                     <TimelineWaveformSurface

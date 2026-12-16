@@ -11,14 +11,19 @@ use hifishifter_kernel::encode::OutputSpec;
 use hifishifter_kernel::mixdown::{render_mixdown_interleaved, MixdownOptions, QualityPreset};
 use hifishifter_kernel::state::TimelineState;
 
+pub(crate) mod admission;
 pub(crate) mod budget;
 pub(crate) mod click;
 pub(crate) mod crossfade;
 pub mod document;
 pub mod extension;
 pub(crate) mod input;
+/// 文档级的源交错视图缓存（见模块文档：N 个 renderer 共享一份源）。
+pub(crate) mod interleaved;
 pub(crate) mod link;
 pub(crate) mod ownership;
+/// 参数编辑的撤销日志（见模块文档：宿主不替我们保存曲线，插件自己保管）。
+pub(crate) mod param_history;
 pub(crate) mod preparation;
 pub mod snapshot;
 pub(crate) mod source;

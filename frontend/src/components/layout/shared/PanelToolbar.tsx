@@ -87,33 +87,75 @@ export function PanelToolbarTextButton({
     label,
     tooltip,
     active = false,
+    icon,
+    trailing,
+    size = "sm",
+    disabled = false,
+    className,
+    buttonRef,
     onClick,
 }: {
     label: string;
     tooltip?: string;
     active?: boolean;
+    /** 真禁用（不是"看起来灰"）：点不动、键盘跳过、读屏报 disabled。 */
+    disabled?: boolean;
+    /**
+     * 字号档位：`sm` = 面板条默认；`micro` = 极窄的分区标签（MIDI 行栈的 56px 列）。
+     *
+     * 【为什么必须是一个 prop】字号写在内联 style 里（`--qt-fs-sm`），而内联 style
+     * 永远压过 `className` 里的 `text-qt-micro`。MIDI 行标签因此一直按 12px 排版，
+     * 56px 的列里「力度」被截成「力...」—— 调 class 是调不动的。
+     */
+    size?: "sm" | "micro";
+    /**
+     * 文字前的小图标（可选）。
+     *
+     * 【为什么允许它】MIDI 力度 lane 的标签需要一枚"只读锁"——"这里画不了"的唯一
+     * 提示。为它另写一个按钮就等于又开一套外观；给原语加一个可选槽位，外观仍然
+     * 只有这一份。
+     */
+    icon?: ReactNode;
+    /** 文字后的小图标（可选，例如下拉箭头）。 */
+    trailing?: ReactNode;
+    /** 追加的布局类（宽度、对齐等由调用方决定；外观仍由本组件决定）。 */
+    className?: string;
+    /** 按钮元素引用（需要按按钮位置定位浮层的调用方用）。 */
+    buttonRef?: React.Ref<HTMLButtonElement>;
     onClick: () => void;
 }) {
     const tip = tooltip ?? label;
     return (
         <button
+            ref={buttonRef}
             type="button"
             data-tooltip={tip}
             aria-label={tip}
             aria-pressed={active}
+            aria-disabled={disabled || undefined}
+            disabled={disabled}
             onClick={onClick}
-            className="rounded px-1.5 text-qt-text-muted transition-colors hover:bg-qt-hover hover:text-qt-text"
+            className={
+                "flex min-w-0 items-center justify-center gap-1 rounded px-1.5 text-qt-text-muted transition-colors hover:bg-qt-hover hover:text-qt-text disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-qt-text-muted " +
+                (className ?? "")
+            }
             style={{
-                height: "var(--qt-ctl-sm)",
-                fontSize: "var(--qt-fs-sm)",
-                lineHeight: "var(--qt-ctl-sm)",
+                /*
+                 * 高度走**共享档位**（不是字面量）：文字按钮与图标按钮并排时，1px 的差
+                 * 会让那一排看起来是"贴上去的"。`--qt-ctl-md` 是同一套控件档位里的中档。
+                 */
+                height: "var(--qt-ctl-md)",
+                fontSize: size === "micro" ? "var(--qt-fs-micro)" : "var(--qt-fs-sm)",
+                lineHeight: "var(--qt-ctl-md)",
                 color: active ? "var(--qt-highlight)" : undefined,
                 background: active
                     ? "color-mix(in srgb, var(--qt-highlight) 16%, transparent)"
                     : undefined,
             }}
         >
-            {label}
+            {icon}
+            <span className="truncate">{label}</span>
+            {trailing}
         </button>
     );
 }

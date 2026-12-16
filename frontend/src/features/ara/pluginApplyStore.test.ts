@@ -157,12 +157,12 @@ test("host version progress refetches the timeline, and a failed refetch retries
     await flush();
     expect(refetches).toBe(1);
     // 重取失败 ⇒ 版本号不推进 ⇒ 下一次轮询必须再试一次。
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(500);
     await flush();
     expect(refetches).toBe(2);
 
     failNext = false;
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(500);
     await flush();
     expect(refetches).toBe(3);
     // 版本号已推进 ⇒ 状态没变时不再重取。
@@ -283,10 +283,10 @@ test("a terminal failure stops polling for good and marks the session ended", as
 
 /**
  * 【为什么要退避】暂时性失败（宿主正在重载、PCM 尚未就绪）确实值得重试，但按
- * 250 ms 的节奏重试 4 次/秒同样是白费 IPC。策略是"起步仍然快、随后成倍拉长"：
+ * 基础间隔的节奏重试同样是白费 IPC。策略是"起步仍然快、随后成倍拉长"：
  * 第一次重试仍等基础间隔（保持状态栏响应），之后每失败一次 ×4，上限 30s。
  */
-test("a transient failure backs off instead of retrying every 250ms", async () => {
+test("a transient failure backs off instead of retrying every base interval", async () => {
     const transient = Object.assign(new Error("host busy"), { kind: "transient" });
     invokeMock.mockRejectedValue(transient);
     stop = startPluginApplyPolling(async () => undefined);
@@ -295,19 +295,19 @@ test("a transient failure backs off instead of retrying every 250ms", async () =
     expect(getPluginApplySnapshot().sessionEnded).toBe(false);
     const afterFirst = invokeMock.mock.calls.length;
 
-    // 第一次重试仍等基础间隔（250 ms）：起步不牺牲响应。
-    await vi.advanceTimersByTimeAsync(250);
+    // 第一次重试仍等基础间隔（500 ms）：起步不牺牲响应。
+    await vi.advanceTimersByTimeAsync(500);
     await flush();
     const afterSecond = invokeMock.mock.calls.length;
     expect(afterSecond).toBeGreaterThan(afterFirst);
 
-    // 第二次失败后间隔翻到 1s（250×4）：再等 250 ms 不该有新请求。
-    await vi.advanceTimersByTimeAsync(250);
+    // 第二次失败后间隔翻到 2 s（500×4）：再等 500 ms 不该有新请求。
+    await vi.advanceTimersByTimeAsync(500);
     await flush();
     expect(invokeMock.mock.calls.length).toBe(afterSecond);
 
-    // 满 1s 之后才重试。
-    await vi.advanceTimersByTimeAsync(750);
+    // 满 2 s 之后才重试。
+    await vi.advanceTimersByTimeAsync(1500);
     await flush();
     expect(invokeMock.mock.calls.length).toBeGreaterThan(afterSecond);
 });
@@ -326,9 +326,9 @@ test("a success after a transient failure resets the poll cadence", async () => 
     expect(invokeMock.mock.calls.length).toBeGreaterThan(afterFailure);
     expect(getPluginApplySnapshot().failure).toBe("");
 
-    // 复位后回到 250 ms 节奏：再等一个基础间隔就应有新请求。
+    // 复位后回到基础间隔：再等一个 500 ms 就应有新请求。
     const afterSuccess = invokeMock.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(500);
     await flush();
     expect(invokeMock.mock.calls.length).toBeGreaterThan(afterSuccess);
 });
@@ -384,7 +384,7 @@ test("a busy apply state is transient, not an error, and never refetches the tim
 
     // 仍按正常间隔继续轮询：缓存就绪之后下一拍就会拿到真读数。
     const calls = invokeMock.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(500);
     await flush();
     expect(invokeMock.mock.calls.length).toBeGreaterThan(calls);
 });

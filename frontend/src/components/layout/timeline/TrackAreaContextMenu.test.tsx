@@ -91,7 +91,8 @@ async function mountMenu(options?: {
     const entries = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')];
     return {
         items: entries.map((item) => item.textContent ?? ""),
-        disabled: entries.map((item) => item.hasAttribute("disabled")),
+        // 禁用态是 `aria-disabled`（原生 disabled 会吞掉 mouseenter，见 ui/Menu.tsx）。
+        disabled: entries.map((item) => item.getAttribute("aria-disabled") === "true"),
         binding: (id) => bindings[id],
     };
 }

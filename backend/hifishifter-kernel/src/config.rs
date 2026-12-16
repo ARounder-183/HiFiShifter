@@ -72,8 +72,34 @@ pub struct TimelineSnapSettings {
     pub force_selections_to_multiples: bool,
     #[serde(default = "default_grid_size")]
     pub selection_multiple: String,
+    /// 双击 MIDI Clip 主体是否打开 MIDI 编辑器（默认开）。
     #[serde(default = "default_true")]
-    pub sync_arrange_and_midi_grid: bool,
+    pub double_click_midi_clip_opens_editor: bool,
+    /// 参数编辑器是否绘制只读 MIDI 音符层（默认开）。
+    #[serde(default = "default_true")]
+    pub show_midi_notes_in_param_editor: bool,
+    /// MIDI 音高吸附范围：clip / root / reference。
+    #[serde(default = "default_midi_pitch_snap_scope")]
+    pub midi_pitch_snap_scope: String,
+    /// REAPER 工程 / REAPER 剪贴板导入的 MIDI item 是否**作为音高来源**。
+    ///
+    /// 【为什么默认是 true】REAPER 里 MIDI item 最常见的用途是给人声当参考线
+    /// （覆盖 pitch 曲线）；改成 false 会静默改变既有工程的打开效果。想要"只是
+    /// 一段 MIDI 内容"，用户在片段右键里取消来源即可 —— 而且**不必**再选一次，
+    /// 因为来源与内容现在可以同时成立。
+    #[serde(default = "default_reaper_midi_import_pitch_source")]
+    pub reaper_midi_import_pitch_source: bool,
+    /// 旧设置（字符串角色）。读到就折算进上面的布尔，随后清空，永不落盘。
+    #[serde(default, skip_serializing, rename = "reaperMidiImportRole")]
+    pub legacy_reaper_midi_import_role: Option<String>,
+}
+
+fn default_reaper_midi_import_pitch_source() -> bool {
+    true
+}
+
+fn default_midi_pitch_snap_scope() -> String {
+    "root".to_string()
 }
 
 fn default_grid_min_spacing_px() -> u32 {
@@ -116,7 +142,11 @@ impl Default for TimelineSnapSettings {
             snap_clips_to_source_media: true,
             force_selections_to_multiples: false,
             selection_multiple: default_grid_size(),
-            sync_arrange_and_midi_grid: true,
+            double_click_midi_clip_opens_editor: true,
+            show_midi_notes_in_param_editor: true,
+            midi_pitch_snap_scope: default_midi_pitch_snap_scope(),
+            reaper_midi_import_pitch_source: default_reaper_midi_import_pitch_source(),
+            legacy_reaper_midi_import_role: None,
         }
     }
 }
@@ -177,6 +207,17 @@ impl TimelineSnapSettings {
         if !Self::valid_grid(&self.selection_multiple) {
             self.selection_multiple = default_grid_size();
         }
+        // 旧设置迁移：`"midi_take"` ⇒ 不设来源；其余（含手改坏的取值）⇒ 设来源。
+        // 【为什么坏值按"是来源"处理】默认值是 true；把坏值当成 false 会让一份
+        // 手改坏的配置静默改变所有旧工程的打开效果。
+        if let Some(role) = self.legacy_reaper_midi_import_role.take() {
+            self.reaper_midi_import_pitch_source = role != "midi_take";
+        }
+    }
+
+    /// REAPER 导入时 MIDI item 是否作为音高来源。
+    pub fn reaper_midi_import_pitch_source(&self) -> bool {
+        self.reaper_midi_import_pitch_source
     }
 }
 
@@ -422,6 +463,205 @@ impl Default for FileBrowserViewSettings {
     }
 }
 
+/// MIDI 编辑器自己的网格 / 吸附 / 默认值设置片。
+///
+/// 字段表由前端 `features/midiEditor/settings.ts` 决定，两侧由门禁
+/// `G-SETTINGS-PERSISTED` 对齐（camelCase 序列化后同名）。与
+/// `TimelineSnapSettings` 同样的分工：后端只做透传存储，取值合法性由前端的
+/// `normalizeMidiEditorSettings` 收口 —— 这里再写一份校验会让"支持哪些网格"的
+/// 业务知识在两处各写一遍。
+///
+/// 【为什么必须有 `extra`】这一层是**透传存储**。前端加一个字段而后端忘了加时，
+/// 没有兜底就会在**下一次保存**时把它静默丢掉 —— 用户看到的是"设置重启就没了"，
+/// 而没有任何一处日志会说这件事（见计划 §0.5：24 个字段里有 15 个曾经这样丢掉）。
+///
+/// 【为什么必须是独立字段而不是复用 `snap_enabled` / `grid_size`】时间轴吸附服务
+/// 于 clip 边界与光标，MIDI 吸附服务于音符起止：常用划分不同（时间轴 1/4、MIDI 1/16）、
+/// 作用对象不同。共用一份会让"为了把音符对到 1/16 而改整个工程网格"成为唯一路径。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MidiEditorSettings {
+    /// 显示网格 / 吸附划分（`1/16` 等，与前端 `GridSize` 同一词表）。
+    #[serde(default = "default_midi_editor_grid")]
+    pub grid: String,
+    /// MIDI 吸附总开关（与时间轴 `snap_enabled` 无关）。
+    #[serde(default = "default_true")]
+    pub snap_enabled: bool,
+    /// Swing 网格开关。
+    #[serde(default)]
+    pub swing_enabled: bool,
+    /// Swing 强度 0..100。
+    #[serde(default)]
+    pub swing_percent: f64,
+    /// 新音符默认长度。
+    #[serde(default = "default_midi_editor_grid")]
+    pub note_length: String,
+    /// 新音符默认力度 0..127。
+    #[serde(default = "default_midi_editor_velocity")]
+    pub default_velocity: u8,
+    /// 新音符默认通道 0..15。
+    #[serde(default)]
+    pub default_channel: u8,
+    /// 是否显示同片段其他 take 的鬼影音符。
+    #[serde(default)]
+    pub show_ghosts: bool,
+    /// 显示网格是否跟随工程全局网格（只影响显示，不影响吸附）。
+    #[serde(default)]
+    pub follow_arrange_grid: bool,
+    /// 试听总开关（点击 / 绘制 / 拖动时发一个短音）。
+    #[serde(default = "default_true")]
+    pub audition_enabled: bool,
+    /// **编辑时试听**：画音符 / 拖音符音高时各发一个短音。
+    ///
+    /// 【为什么是一个字段】画与拖是同一个动作的两个粒度，它们回答同一个问题 ——
+    /// "我改内容的时候要不要听见它"。两个字段的后果是"一半有声音"的编辑器，
+    /// 而界面上没有任何东西解释为什么（见前端 `MidiEditorSettings`）。
+    #[serde(default = "default_true")]
+    pub audition_while_editing: bool,
+    /// 时间轴选中 MIDI 片段时是否自动换源。
+    #[serde(default)]
+    pub follow_selection: bool,
+    /// 控制器**行栈**。
+    ///
+    /// `None` = 配置里没有这个字段（新装 / 旧版本），前端因此可以用自己的出厂
+    /// 行栈；`Some` = 用户搭过一份，原样存回去。**不写默认值**是刻意的：后端不认识
+    /// 行栈的内部形状，也就没有资格替用户决定"默认是哪几条行"。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lanes: Option<serde_json::Value>,
+    /// 行栈是否展开（与 `lanes` 正交：隐藏不丢配置）。
+    #[serde(default = "default_true")]
+    pub lane_visible: bool,
+    /// 新音符是否吸附到当前音阶。
+    #[serde(default)]
+    pub scale_snap: bool,
+    /// 与其他 take 的差异高亮。
+    #[serde(default)]
+    pub highlight_take_diff: bool,
+    /// 音符着色模式（`channel` / `velocity` / `pitch`）。
+    #[serde(default = "default_midi_note_color_mode")]
+    pub note_color_mode: String,
+    /// 音符块上的**标签**：`none` / `channel` / `length` / `both`。
+    ///
+    /// 【为什么是一个四值枚举而不是两个布尔】"通道号"与"时值"写在同一枚音符的
+    /// 右端，两个布尔能造出四种状态，其中两种要靠用户自己记住哪个开关对应哪个
+    /// 数字。一个枚举把四种状态变成四个**名字**。
+    #[serde(default = "default_midi_note_labels")]
+    pub note_labels: String,
+    /// 上一次用过的试听掩码（16 位）。
+    #[serde(default = "default_channel_mask")]
+    pub last_audible_channels: u32,
+    /// 可见通道掩码（16 位，1 = 画出来 / 可选）。
+    #[serde(default = "default_channel_mask")]
+    pub visible_channels: u32,
+    /// 参数编辑器的预览是否跟随可见通道过滤。
+    #[serde(default = "default_true")]
+    pub preview_follows_channel_filter: bool,
+    /// 吸附目标集合（形状同 `lanes`：`None` = 配置里没有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snap_targets: Option<serde_json::Value>,
+    /// 标尺单位（`barBeats` / `barDivisions` / `seconds` / `clock`）。
+    ///
+    /// 【为什么 MIDI 有自己的一份】卷帘的网格是**音乐**时值（十六分音符、小节线），
+    /// 而工程的主单位默认是秒 —— 同一根标尺上"格子是小节、刻度是秒"就是两个坐标系。
+    #[serde(default = "default_midi_ruler_unit")]
+    pub ruler_unit: String,
+    /// 命令带（`Ctrl+K`）的最近使用：命令名，最多 8 条。
+    ///
+    /// 【为什么是字符串数组而不是枚举】它跨版本读写：删掉一条命令之后，旧配置里
+    /// 的那一项必须**安静地消失**，而不是让整份配置反序列化失败。过滤在读出时做
+    /// （前端 `midiCommandPaletteModel`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette_recent: Vec<String>,
+    /// 前端新增、后端还没认识的字段：**原样保留**。
+    ///
+    /// 【为什么必须有】见类型注释。这一条是"下一次加字段不会再丢"的唯一保证。
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn default_midi_editor_grid() -> String {
+    "1/16".to_string()
+}
+
+fn default_midi_editor_velocity() -> u8 {
+    100
+}
+
+fn default_midi_note_color_mode() -> String {
+    "channel".to_string()
+}
+
+/// 音符标签的出厂值：两者都写（见 `MidiEditorSettings::note_labels`）。
+fn default_midi_note_labels() -> String {
+    "both".to_string()
+}
+
+/// 卷帘标尺的默认单位：**小节.拍**（与网格同一个坐标系）。
+fn default_midi_ruler_unit() -> String {
+    "barBeats".to_string()
+}
+
+/// 16 位通道掩码的满值（"全部通道"）。
+fn default_channel_mask() -> u32 {
+    0xffff
+}
+
+impl Default for MidiEditorSettings {
+    fn default() -> Self {
+        Self {
+            grid: default_midi_editor_grid(),
+            snap_enabled: true,
+            swing_enabled: false,
+            swing_percent: 0.0,
+            note_length: default_midi_editor_grid(),
+            default_velocity: default_midi_editor_velocity(),
+            default_channel: 0,
+            show_ghosts: false,
+            follow_arrange_grid: false,
+            audition_enabled: true,
+            audition_while_editing: true,
+            follow_selection: false,
+            lanes: None,
+            lane_visible: true,
+            scale_snap: false,
+            highlight_take_diff: false,
+            note_color_mode: default_midi_note_color_mode(),
+            note_labels: default_midi_note_labels(),
+            last_audible_channels: default_channel_mask(),
+            visible_channels: default_channel_mask(),
+            preview_follows_channel_filter: true,
+            palette_recent: Vec::new(),
+            snap_targets: None,
+            ruler_unit: default_midi_ruler_unit(),
+            extra: serde_json::Map::new(),
+        }
+    }
+}
+
+impl MidiEditorSettings {
+    /// 收敛越界值（配置是运行时不可信输入）。
+    pub fn normalize(&mut self) {
+        if !TimelineSnapSettings::valid_grid(&self.grid) {
+            self.grid = default_midi_editor_grid();
+        }
+        if !TimelineSnapSettings::valid_grid(&self.note_length) {
+            self.note_length = default_midi_editor_grid();
+        }
+        if !self.swing_percent.is_finite() {
+            self.swing_percent = 0.0;
+        }
+        self.swing_percent = self.swing_percent.clamp(0.0, 100.0);
+        self.default_velocity = self.default_velocity.min(127);
+        self.default_channel = self.default_channel.min(15);
+        if !["none", "channel", "length", "both"].contains(&self.note_labels.as_str()) {
+            self.note_labels = default_midi_note_labels();
+        }
+        // 掩码是 16 位宽：这是**物理**上界，不是业务规则。
+        self.last_audible_channels = self.last_audible_channels.min(0xffff);
+        self.visible_channels = self.visible_channels.min(0xffff);
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSettings {
@@ -451,6 +691,12 @@ pub struct UiSettings {
     /// 完整时间轴吸附/网格设置。
     #[serde(default)]
     pub timeline_snap: TimelineSnapSettings,
+    /// MIDI 编辑器自己的网格 / 吸附 / 默认值设置片。
+    ///
+    /// 【为什么必须在这里有字段】`save_ui_settings` 是「读-改-写整个配置文件」：
+    /// 本结构缺字段时前端每次保存都会把它**静默丢弃**，用户改完 MIDI 吸附重开就回到默认。
+    #[serde(default)]
+    pub midi_editor: MidiEditorSettings,
     /// Tempo Map 标尺行可见性（默认开启）。
     #[serde(default = "default_true")]
     pub tempo_map_visible: bool,
@@ -544,9 +790,6 @@ pub struct UiSettings {
     /// 后端只做透传存储（与 param_axis_units 同一约定）。
     #[serde(default)]
     pub param_axis_directions: std::collections::HashMap<String, String>,
-    /// 上次另存为选择的格式（`hshp` / `json` / `zip`）。
-    #[serde(default = "default_project_save_format")]
-    pub last_project_save_format: String,
     #[serde(default = "default_true")]
     pub lock_param_lines: bool,
 
@@ -1744,10 +1987,6 @@ impl Default for ExportSettings {
     }
 }
 
-fn default_project_save_format() -> String {
-    "hshp".to_string()
-}
-
 fn default_true() -> bool {
     true
 }
@@ -1874,6 +2113,7 @@ impl Default for UiSettings {
             snap_enabled: true,
             grid_size: default_grid_size(),
             timeline_snap: TimelineSnapSettings::default(),
+            midi_editor: MidiEditorSettings::default(),
             tempo_map_visible: true,
             primary_time_unit: default_primary_time_unit(),
             secondary_time_unit: default_secondary_time_unit(),
@@ -1899,7 +2139,6 @@ impl Default for UiSettings {
             reaper_auto_take_pitch_write: false,
             param_axis_units: std::collections::HashMap::new(),
             param_axis_directions: std::collections::HashMap::new(),
-            last_project_save_format: default_project_save_format(),
             lock_param_lines: true,
             metronome_enabled: false,
             metronome_gain: default_metronome_gain(),
@@ -2013,6 +2252,7 @@ impl UiSettings {
         self.normalize_time_display();
         self.normalize_playhead_time_placement();
         self.timeline_snap.normalize();
+        self.midi_editor.normalize();
         self.normalize_ripple_mode();
         self.normalize_auto_scroll_mode();
     }
@@ -2089,6 +2329,149 @@ impl UiSettings {
 mod tests {
     use super::{acquire_config_file_lock, UiSettings};
     use crate::time_stretch::UserStretchAlgorithm;
+
+    /// **前端 23 个 MIDI 字段必须原样往返。**
+    ///
+    /// 【为什么钉这一条】这一层是透传存储；字段表两侧不一致时，用户的表现是
+    /// "行栈重启就没了"，而没有任何一处日志会说这件事（计划 §0.5：24 个字段里
+    /// 有 15 个曾经在每一次保存时被静默丢弃）。
+    #[test]
+    fn every_frontend_midi_field_survives_a_save_and_load() {
+        let payload = serde_json::json!({
+            "grid": "1/16",
+            "snapEnabled": true,
+            "swingEnabled": true,
+            "swingPercent": 25.0,
+            "noteLength": "1/8",
+            "defaultVelocity": 96,
+            "defaultChannel": 2,
+            "showGhosts": true,
+            "followArrangeGrid": false,
+            "auditionEnabled": false,
+            "auditionWhileEditing": false,
+            "followSelection": true,
+            "lanes": [{ "id": "lane-1", "heightPx": 96 }],
+            "laneVisible": false,
+            "scaleSnap": true,
+            "highlightTakeDiff": true,
+            "noteColorMode": "velocity",
+            "noteLabels": "channel",
+            "lastAudibleChannels": 5,
+            "visibleChannels": 3,
+            "previewFollowsChannelFilter": false,
+            "snapTargets": { "grid": true, "contentEnd": false, "playhead": true, "note": true },
+            "rulerUnit": "barBeats"
+        });
+        let settings: UiSettings =
+            serde_json::from_value(serde_json::json!({ "midiEditor": payload.clone() }))
+                .expect("配置必须能读");
+        let back = serde_json::to_value(&settings).expect("配置必须能写");
+        assert_eq!(back["midiEditor"], payload, "23 个字段必须一个不少地回来");
+    }
+
+    /// 前端**明天**加的字段也不能丢（`extra` 兜底）。
+    ///
+    /// 【为什么这一条比上一条更重要】上一条钉的是"这一次补齐了"；这一条钉的是
+    /// "下一次加字段不会重演"。没有它，本轮的修复只是把同一个缺陷推迟一轮。
+    #[test]
+    fn unknown_midi_fields_are_preserved() {
+        let payload = serde_json::json!({ "grid": "1/16", "brandNewField": { "a": 1 } });
+        let settings: UiSettings =
+            serde_json::from_value(serde_json::json!({ "midiEditor": payload.clone() }))
+                .expect("配置必须能读");
+        let back = serde_json::to_value(&settings).expect("配置必须能写");
+        assert_eq!(
+            back["midiEditor"]["brandNewField"],
+            serde_json::json!({ "a": 1 })
+        );
+    }
+
+    /// 没有写过的 `lanes` / `snapTargets` 不许凭空长出一个值。
+    ///
+    /// 【为什么是"缺席"而不是"默认值"】后端不认识行栈的内部形状，也就没有资格替
+    /// 用户决定"默认是哪几条行"。它写一个空数组回来，前端会把它读成"用户把行栈
+    /// 清空了"—— 一条没人做过的决定。
+    #[test]
+    fn absent_midi_shapes_stay_absent() {
+        let settings: UiSettings =
+            serde_json::from_value(serde_json::json!({ "midiEditor": { "grid": "1/8" } }))
+                .expect("配置必须能读");
+        let back = serde_json::to_value(&settings).expect("配置必须能写");
+        assert!(back["midiEditor"].get("lanes").is_none());
+        assert!(back["midiEditor"].get("snapTargets").is_none());
+        assert_eq!(back["midiEditor"]["grid"], serde_json::json!("1/8"));
+        // 而缺席的布尔 / 数字字段按默认值补齐（它们与前端出厂值一致）。
+        assert_eq!(back["midiEditor"]["laneVisible"], serde_json::json!(true));
+        assert_eq!(
+            back["midiEditor"]["noteColorMode"],
+            serde_json::json!("channel")
+        );
+        assert_eq!(
+            back["midiEditor"]["visibleChannels"],
+            serde_json::json!(0xffff)
+        );
+    }
+
+    /// REAPER 导入的 MIDI 默认**作为音高来源**；旧字符串设置单向迁移。
+    ///
+    /// 【为什么要钉死默认值】它决定"打开一个旧 .rpp"看到的是音高参考线还是
+    /// 一段普通 MIDI 内容；默认值一变，所有既有工程的打开效果都会跟着变。
+    #[test]
+    fn reaper_midi_import_defaults_to_a_pitch_source() {
+        let settings: UiSettings =
+            serde_json::from_value(serde_json::json!({})).expect("空配置必须能读");
+        assert!(settings.timeline_snap.reaper_midi_import_pitch_source());
+        assert!(settings
+            .timeline_snap
+            .legacy_reaper_midi_import_role
+            .is_none());
+
+        let explicit: UiSettings = serde_json::from_value(serde_json::json!({
+            "timelineSnap": { "reaperMidiImportPitchSource": false }
+        }))
+        .expect("显式配置必须能读");
+        assert!(!explicit.timeline_snap.reaper_midi_import_pitch_source());
+
+        // 旧设置：`"midi_take"` ⇒ 不设来源。
+        let mut legacy: UiSettings = serde_json::from_value(serde_json::json!({
+            "timelineSnap": { "reaperMidiImportRole": "midi_take" }
+        }))
+        .expect("旧配置必须能读");
+        legacy.timeline_snap.normalize();
+        assert!(!legacy.timeline_snap.reaper_midi_import_pitch_source());
+        assert!(legacy
+            .timeline_snap
+            .legacy_reaper_midi_import_role
+            .is_none());
+
+        // 旧设置：`"pitch_reference"` / 手改坏的值 ⇒ 是来源（默认值优先）。
+        for role in ["pitch_reference", "nonsense"] {
+            let mut legacy: UiSettings = serde_json::from_value(serde_json::json!({
+                "timelineSnap": { "reaperMidiImportRole": role }
+            }))
+            .expect("旧配置必须能读");
+            legacy.timeline_snap.normalize();
+            assert!(
+                legacy.timeline_snap.reaper_midi_import_pitch_source(),
+                "{role}"
+            );
+        }
+
+        // 迁移是单向的：落盘不再写旧键。
+        let mut migrated: UiSettings = serde_json::from_value(serde_json::json!({
+            "timelineSnap": { "reaperMidiImportRole": "midi_take" }
+        }))
+        .expect("旧配置必须能读");
+        migrated.timeline_snap.normalize();
+        let written = serde_json::to_value(&migrated).unwrap();
+        assert!(written["timelineSnap"]
+            .get("reaperMidiImportRole")
+            .is_none());
+        assert_eq!(
+            written["timelineSnap"]["reaperMidiImportPitchSource"],
+            serde_json::json!(false)
+        );
+    }
 
     /// 新旧配置都必须能反序列化出 `dockPlugin` 键（旧文件里没有它）。
     #[test]

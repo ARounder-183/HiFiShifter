@@ -98,7 +98,8 @@ test("渲染出 aria 名称与全部条目（含分组标题与禁用项）", as
     expect(surface()?.getAttribute("aria-label")).toBe("test menu");
     expect(itemByText("Copy")).toBeTruthy();
     expect(itemByText("Bold")).toBeTruthy();
-    expect(itemByText("Cut").disabled).toBe(true);
+    // 禁用态用 `aria-disabled`（原生 disabled 会吞掉悬停，见 ui/Menu.tsx）。
+    expect(itemByText("Cut").getAttribute("aria-disabled")).toBe("true");
     // 分组标题不是可点的按钮。
     expect(
         Array.from(document.querySelectorAll(".hs-menu__item")).some(
