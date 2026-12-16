@@ -35,6 +35,7 @@
 //!
 //! 2026-12-05 那次**无法区分**前两种 —— 这正是本模块存在的理由。
 
+use std::cell::Cell;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
@@ -176,11 +177,54 @@ const SLOW_REPORT_INTERVAL: Duration = Duration::from_secs(1);
 /// 上一条慢读数（按命令名去重）。只在真的超预算时才会被取到，属于冷路径。
 static SLOW_REPORT: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
 
+thread_local! {
+    /// 本线程累计花在“等用户”的模态对话框上的纳秒数。
+    ///
+    /// 【为什么按线程】`guard_command` 的计时是线程局部的；`spawn_blocking` 的
+    /// 对话框守卫也只影响它自己那条阻塞线程。
+    static EXTERNAL_WAIT_NS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// 一次“等用户”的 RAII 作用域（模态文件对话框）。
+///
+/// 【为什么要把这段从慢命令计时里扣掉】`open_vocalshifter_dialog` 的 6505 ms
+/// 不是主线程被占，而是对话框开着等用户选文件。把它记成 `[main-thread] slow
+/// sync command` 是一条假读数（它甚至不在主线程：命令跑在 spawn_blocking）。
+pub struct ExternalWaitScope {
+    started: Instant,
+}
+
+impl ExternalWaitScope {
+    pub fn enter() -> Self {
+        Self {
+            started: Instant::now(),
+        }
+    }
+}
+
+impl Drop for ExternalWaitScope {
+    fn drop(&mut self) {
+        let elapsed = self.started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        EXTERNAL_WAIT_NS.with(|cell| cell.set(cell.get().saturating_add(elapsed)));
+    }
+}
+
+/// 本线程累计的外部等待（纳秒）。`guard_command` 用调用前后的差值扣掉。
+pub(crate) fn external_wait_nanos() -> u64 {
+    EXTERNAL_WAIT_NS.with(Cell::get)
+}
+
 /// 记录一条"同步命令超过了单片预算"的读数。
 ///
 /// 【为什么值得一条读数】同步命令内联跑在窗口消息泵线程上，而"它到底花了多久"
 /// 此前完全没有观测：现场只看到日志断掉，看不到是哪一条把泵按住了。
 pub fn note_slow_command(name: &str, elapsed: Duration) {
+    // 【只报真正的消息泵线程】`guard_command` 也包着 `spawn_blocking` 里的命令
+    // （例如模态文件对话框 `open_vocalshifter_dialog` 6505 ms）。那条线程不是主
+    // 线程，把它写成 `[main-thread] slow sync command` 是一条假读数。
+    if !on_main_thread() {
+        return;
+    }
     if elapsed < SLOW_COMMAND {
         return;
     }
@@ -463,6 +507,26 @@ mod tests {
         .expect("worker thread");
         assert_eq!(current_command_name(), "idle");
         assert_eq!(current_stage().0, STAGE_IDLE);
+
+        // 【不要再把阻塞池上的命令写成主线程慢命令】async 命令的 guard_command 在
+        // spawn_blocking 线程里跑；note_slow_command 必须先判 on_main_thread。
+        if let Some((_, at)) = SLOW_REPORT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+        {
+            let _ = at;
+        }
+        std::thread::spawn(|| note_slow_command("from_a_worker", Duration::from_secs(60)))
+            .join()
+            .expect("worker thread");
+        assert!(
+            SLOW_REPORT
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .is_none(),
+            "a blocking-pool command must not be reported as a main-thread slow command"
+        );
     }
 
     /// 步骤 id 必须都有名字。新增步骤而忘记起名，转储里会出现 `unknown`。

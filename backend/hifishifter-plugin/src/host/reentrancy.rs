@@ -64,6 +64,62 @@ const ARA_CALLBACK_NOTE_GAP: Duration = Duration::from_millis(100);
 /// 会让 `end_editing` 把 `create_playback_region` 的读数挤掉。
 static CALLBACK_NOTE_AT: OnceLock<Mutex<HashMap<&'static str, Instant>>> = OnceLock::new();
 
+/// 当前正在执行的宿主回调栈（由 `AraCallbackGuard` 的进出维护）。
+///
+/// 【为什么需要它】`host marshal timeout` 只写了等待线程名，没写宿主线程当时在跑
+/// 什么；没有这一格，timeout 无法归因到某个 ARA 回调 / 某次 beginEditing。
+static CALLBACK_STACK: OnceLock<Mutex<Vec<(&'static str, Instant)>>> = OnceLock::new();
+
+/// 最近一次完成的宿主回调（名，耗时毫秒）。
+static LAST_CALLBACK: OnceLock<Mutex<Option<(&'static str, u64)>>> = OnceLock::new();
+
+fn callback_stack() -> &'static Mutex<Vec<(&'static str, Instant)>> {
+    CALLBACK_STACK.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn last_callback_state() -> &'static Mutex<Option<(&'static str, u64)>> {
+    LAST_CALLBACK.get_or_init(|| Mutex::new(None))
+}
+
+fn mark_callback_entered(name: &'static str) {
+    callback_stack()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push((name, Instant::now()));
+}
+
+fn mark_callback_finished(name: &'static str, elapsed: Duration) {
+    {
+        let mut stack = callback_stack()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(position) = stack.iter().rposition(|(entry, _)| *entry == name) {
+            stack.remove(position);
+        }
+    }
+    let elapsed_ms = elapsed.as_millis().min(u64::MAX as u128) as u64;
+    *last_callback_state()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some((name, elapsed_ms));
+}
+
+/// 当前宿主回调名与已持续毫秒（供 `host marshal timeout` 归因）。
+pub(crate) fn current_callback() -> Option<(&'static str, u64)> {
+    let stack = callback_stack()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    stack
+        .last()
+        .map(|(name, started)| (*name, started.elapsed().as_millis() as u64))
+}
+
+/// 最近一次完成的宿主回调（名，耗时毫秒）。
+pub(crate) fn last_completed_callback() -> Option<(&'static str, u64)> {
+    *last_callback_state()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 /// 每类 ARA 回调的**累计**耗时汇总窗口。
 ///
 /// 【为什么必须有】旧读数只对超过 8/50/250 ms 的**单次**回调打一行；现场批量创建
@@ -291,6 +347,7 @@ pub(crate) struct AraCallbackGuard {
 
 impl AraCallbackGuard {
     pub(crate) fn enter(name: &'static str) -> Self {
+        mark_callback_entered(name);
         Self {
             name,
             started: Instant::now(),
@@ -308,6 +365,7 @@ impl AraCallbackGuard {
 impl Drop for AraCallbackGuard {
     fn drop(&mut self) {
         let elapsed = self.started.elapsed();
+        mark_callback_finished(self.name, elapsed);
         // 【累计账本永远记】单次阈值看不见"很多次小回调"；见 CALLBACK_TOTAL_WINDOW。
         note_callback_total(self.name, elapsed);
         if !watchdog_enabled() {

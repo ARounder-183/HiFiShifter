@@ -61,10 +61,16 @@ pub(crate) fn guard_command<T>(name: &str, fallback: T, f: impl FnOnce() -> T) -
      * 早已结束的命令上 —— 下一次挂起会被归因到完全无关的地方。
      */
     crate::diagnostics::main_thread_beat::enter_command(name);
+    let excluded_before = crate::diagnostics::main_thread_beat::external_wait_nanos();
     let started = std::time::Instant::now();
     let result = catch_unwind(AssertUnwindSafe(f));
-    let elapsed = started.elapsed();
+    let measured = started.elapsed();
     crate::diagnostics::main_thread_beat::leave_command();
+    // 【为什么要扣掉模态对话框的等待】等用户选文件不是“主线程被占”。`ExternalWaitScope`
+    // 把这段记进线程局部账本，这里只按调用前后的差值扣除，正常命令的计时不变。
+    let excluded =
+        crate::diagnostics::main_thread_beat::external_wait_nanos().saturating_sub(excluded_before);
+    let elapsed = measured.saturating_sub(std::time::Duration::from_nanos(excluded));
     // 【为什么在这里计时】同步命令内联跑在窗口消息泵线程上，"它花了多久"此前
     // 完全没有观测 —— 现场只看到日志断掉，看不到是哪一条把泵按住了。
     crate::diagnostics::main_thread_beat::note_slow_command(name, elapsed);

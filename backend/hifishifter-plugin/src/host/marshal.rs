@@ -105,6 +105,37 @@ struct Queued {
     queued_at: Instant,
     /// 投递入口（[`scoped`] / [`post_owned`]），决定清退阈值。
     kind: EntryKind,
+    /// 投递方线程名（诊断：pending 直方图按它分组）。
+    caller: &'static str,
+}
+
+thread_local! {
+    /// 本线程名字的 `'static` 化缓存（每线程只分配一次，供 `Queued::caller` 用）。
+    static THREAD_LABEL: &'static str = {
+        let name = std::thread::current().name().unwrap_or("unnamed").to_owned();
+        Box::leak(name.into_boxed_str()) as &'static str
+    };
+}
+
+fn thread_label() -> &'static str {
+    THREAD_LABEL.with(|label| *label)
+}
+
+/// pending 队列按投递线程名分组的直方图（`name:count,name:count`）。
+pub(crate) fn pending_summary() -> String {
+    let pending = lock_queue();
+    if pending.is_empty() {
+        return "none".to_owned();
+    }
+    let mut counts: std::collections::BTreeMap<&'static str, usize> = Default::default();
+    for entry in pending.iter() {
+        *counts.entry(entry.caller).or_default() += 1;
+    }
+    counts
+        .iter()
+        .map(|(name, count)| format!("{name}:{count}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// 投递入口 → 清退阈值。
@@ -340,6 +371,7 @@ pub(crate) fn scoped<R: Send, F: FnOnce() -> R>(
                 job: Box::new(move || ticket.run()),
                 queued_at: Instant::now(),
                 kind: EntryKind::Scoped,
+                caller: thread_label(),
             });
         }
         wait(&slot)?;
@@ -525,6 +557,7 @@ pub(crate) fn post_owned(
         job,
         queued_at: Instant::now(),
         kind: EntryKind::Owned,
+        caller: thread_label(),
     });
     true
 }
@@ -656,6 +689,7 @@ mod tests {
             }),
             queued_at: Instant::now(),
             kind: EntryKind::Owned,
+            caller: thread_label(),
         });
         assert!(drain() >= 1);
         assert_eq!(receiver.try_recv().unwrap(), 7);
@@ -674,6 +708,7 @@ mod tests {
             }),
             queued_at: Instant::now(),
             kind: EntryKind::Owned,
+            caller: thread_label(),
         });
         pump();
         assert!(receiver.try_recv().is_err(), "本线程的泵取走了别人的任务");
@@ -699,12 +734,14 @@ mod tests {
                 // 直接构造一个已滞留超限的时刻，测试不等真实的 60 s。
                 queued_at: Instant::now() - MAX_QUEUE_AGE - Duration::from_secs(1),
                 kind: EntryKind::Scoped,
+                caller: thread_label(),
             });
             pending.push_back(Queued {
                 target: dead_target,
                 job: Box::new(|| {}),
                 queued_at: Instant::now(),
                 kind: EntryKind::Scoped,
+                caller: thread_label(),
             });
         }
         // 队列是进程级的：别的测试可能留下针对死线程的残留条目，因此断言
@@ -814,6 +851,7 @@ mod tests {
                 job: Box::new(|| {}),
                 queued_at,
                 kind,
+                caller: thread_label(),
             });
         };
         let now = Instant::now();
@@ -851,6 +889,7 @@ mod tests {
                     job: Box::new(|| {}),
                     queued_at: Instant::now(),
                     kind: EntryKind::Owned,
+                    caller: thread_label(),
                 });
             }
         }
