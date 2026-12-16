@@ -13,7 +13,7 @@
 ## 已实现内容
 
 ### 1. 倍率契约与写读回执
-- `PLAYBACK_RATE_MIN..MAX`（0.1..10.0）统一用于 `import_clip`、`import_candidate_takes.candidates[]`、`patch_clip` 与 `hfs_plan_syllables`。技能脚本 `tools/voicebank/plan_syllable.py` 的 CV/VCV/CVVC 与倍率/细调行为已由 MCP 原生规划吸收并保持一致；该外部脚本只作为旧版遗留入口保留。
+- `PLAYBACK_RATE_MIN..MAX`（0.1..10.0）统一用于 `import_clip`、`import_candidate_takes.candidates[]`、`patch_clip` 与 `hfs_plan_syllables`。MCP 原生规划支持 CV、VCV、CVVC 及倍率和接缝细调。
 - 越界（如 `0.075757`）返回 `INVALID_ARGUMENT`，`details` 含 `field/requested/actual:null/min/max/effective_source/range_source/reason:"playback_rate_out_of_range"`，不写入也不钳制。
 - 合法且显式倍率的写入在 `hfs_edit.write_receipts[]` 返回 `field:"clip.playback_rate"`、`clip_id`、`track_id`、`requested`、`actual`、`matches_request`、`effective_source`、`source_window_sec`、`reason`；`actual` 从候选时间线回读。
 - 能力工具暴露 `playback_rate_range`。
@@ -49,7 +49,7 @@
 
 ### 7. 契约聚合与范围说明
 - `hfs_get_edit_capabilities` 现包含 `playback_rate_range`、`workspace`、`preview_contracts`、`normalize_contract`、`plan_contracts`、`query_contracts`、`wait_contracts`。工具数 19（新增 `hfs_set_workspace`）；`docs/schemas/mcp-tools.schema.json` 由 lead 单独重新生成。
-- 与需求提案的差异/未实现：不做持久化“归一化媒体副本”，改为放置时 `normalize` 写入 clip/take/part gain（计划按 unit 的 parts 源窗并集测量一次）；原生 CV/VCV/CVVC 规划已与技能脚本行为对齐并吸收进 MCP，外部 `plan_syllable.py` 仅作旧版遗留入口；不返回内联音频，本地 WAV 是唯一试听传输；需求提案 P1 的增量追加、分组缓存优化、异步 job/取消等不在本次范围。旧草案中的等待状态 `expected_revision`/`outcome`、context 快照摘要与内联音频元数据未采用。
+- 与需求提案的差异/未实现：不做持久化“归一化媒体副本”，改为放置时 `normalize` 写入 clip/take/part gain（计划按 unit 的 parts 源窗并集测量一次）；不返回内联音频，本地 WAV 是唯一试听传输；需求提案 P1 的增量追加、分组缓存优化、异步 job/取消等不在本次范围。旧草案中的等待状态 `expected_revision`/`outcome`、context 快照摘要与内联音频元数据未采用。
 
 ## 验证入口
 
@@ -61,4 +61,3 @@
 - `HFS_UPDATE_SCHEMAS=1 cargo test --manifest-path backend/Cargo.toml -p hifishifter-mcp --test schema_snapshot`（重生成 schema，由 lead 执行）后跑 `schema_snapshot` 防漂移
 - `python3 scripts/checks/run-fast-gates.py`
 - `python3 scripts/checks/verify-changed.py --run`
-- 可用 Python 环境运行 `tools/voicebank/test_prepare.py`

@@ -142,7 +142,7 @@ HiFiShifter 的独立 App 可作为本机 MCP 服务，供 Agent 读取和编辑
 
 ### 播放倍率契约与放置时归一化
 
-`import_clip`、`import_candidate_takes.candidates[]`、`patch_clip` 以及 `hfs_plan_syllables` 共用原生 `playback_rate` 范围 `[0.1, 10.0]`（见 `hfs_get_edit_capabilities.playback_rate_range`；`tools/voicebank/plan_syllable.py` 仅作旧版遗留脚本保留）。越界值（如 `0.075757`）返回 `INVALID_ARGUMENT`，`details` 含 `field/requested/actual:null/min/max/effective_source/range_source/reason: "playback_rate_out_of_range"`，**不会**静默钳制到 `0.1`。合法且显式写了倍率的 `hfs_edit` 在 `write_receipts[]` 中返回 `{field:"clip.playback_rate", clip_id, track_id, requested, actual, matches_request, effective_source, source_window_sec, reason}`，`actual` 是提交前从候选时间线回读的值。
+`import_clip`、`import_candidate_takes.candidates[]`、`patch_clip` 以及 `hfs_plan_syllables` 共用原生 `playback_rate` 范围 `[0.1, 10.0]`（见 `hfs_get_edit_capabilities.playback_rate_range`）。越界值（如 `0.075757`）返回 `INVALID_ARGUMENT`，`details` 含 `field/requested/actual:null/min/max/effective_source/range_source/reason: "playback_rate_out_of_range"`，**不会**静默钳制到 `0.1`。合法且显式写了倍率的 `hfs_edit` 在 `write_receipts[]` 中返回 `{field:"clip.playback_rate", clip_id, track_id, requested, actual, matches_request, effective_source, source_window_sec, reason}`，`actual` 是提交前从候选时间线回读的值。
 
 放置时可在 `import_clip`、`import_candidate_takes.candidates[]` 和 `hfs_plan_syllables.units[]` 传可选 `normalize`：
 
