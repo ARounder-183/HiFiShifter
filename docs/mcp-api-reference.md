@@ -105,7 +105,7 @@
 }
 ```
 
-### 4.2 `hfs_edit.operations` 操作类型（27 种）
+### 4.2 `hfs_edit.operations` 操作类型（33 种）
 
 | `kind` | 必填/关键字段 | 说明 |
 | --- | --- | --- |
@@ -136,6 +136,12 @@
 | `set_project_length` | `seconds` | 设置工程长度 |
 | `set_param_blocks` | `track_id`, `layout` | 提交参数块编辑集（需来自最近查询的 revision） |
 | `apply_syllable_plan` | `plan_id`, `library_revision` | 提交已生成的拼字计划，仍受工程 CAS 保护 |
+| `create_midi_clip` | `client_id`, `track_id`, `start_sec`, `length_sec` | 新建 MIDI Take Clip；可选 `name`、`notes[]`、`expression[]`、`pitch_source`（出现即启用）。`client_id` 进 `created_ids` |
+| `edit_midi_take` | `clip_id`, `expected_content_hash`, `ops` | 编辑一个 MIDI Take；`take_id` 省略=active。`ops` 支持 `insert_notes`/`remove_notes`/`update_notes`/`replace_notes`/`set_expression`/`set_length`/`set_name` |
+| `set_midi_pitch_source` | `clip_id`, `expected_content_hash` | 改 `enabled` / `options{channels,flatten,fill_gaps}` / `keep_indices` 至少一项；不传的字段保持 |
+| `quantize_midi_take` | `clip_id`, `expected_content_hash`, `grid_sec`, `target` | `grid_sec>0`、`target=start|end|both`、可选 `strength`（0..1，默认 1）与 `selection[]` |
+| `transpose_midi_take` | `clip_id`, `expected_content_hash`, `semitones` | 半音移调，可选 `selection[]`（全局音符下标） |
+| `legato_midi_take` | `clip_id`, `expected_content_hash`, `mode` | `mode={type:"next_note"}` / `{type:"next_note_overlap",overlap_sec}` / `{type:"fixed_length",length_sec}`；可选 `selection[]` |
 
 `TrackPatch` 字段：`name`、`color`、`muted`、`solo`、`volume`、`compose_enabled`、`algorithm`。  
 `ClipPatch` 字段：`name`、`start_sec`、`length_sec`、`source_start_sec`、`playback_rate`、`gain`、`item_gain`、`muted`、`reversed`、`loop_enabled`、`color`、`fade_in_sec`、`fade_out_sec`、`auto_fade_in_sec`、`auto_fade_out_sec`、`fade_in_shape`、`fade_out_shape`、`fade_in_dir`、`fade_out_dir`。  
@@ -145,6 +151,10 @@
 `playback_rate` 统一使用原生范围 `[0.1, 10.0]`（`PLAYBACK_RATE_MIN..PLAYBACK_RATE_MAX`，`hfs_get_edit_capabilities.playback_rate_range` 返回 `min`/`max`/`source`），`import_clip`、`import_candidate_takes.candidates[]`、`patch_clip` 与 `hfs_plan_syllables` 共用该范围且不静默钳制；越界返回 `INVALID_ARGUMENT`，`details` 含 `field`、`requested`、`actual:null`、`min`、`max`、`effective_source`、`range_source`、`reason:"playback_rate_out_of_range"`。显式倍率写入的 `hfs_edit.write_receipts[]` 字段为 `field:"clip.playback_rate"`、`clip_id`、`track_id`、`requested`、`actual`、`matches_request`、`effective_source`、`source_window_sec`、`reason`（`readback_match`/`kernel_clamped_or_missing`）。
 
 `client_id` 是同批操作可引用的别名；响应 `created_ids` 返回别名到真实 ID 的映射。
+
+`MidiNoteSpec`：`start_sec`、`end_sec`（Take 源域秒；`0 <= start < end <= 86400`）、`note`（0..127，可为小数）、`velocity`（0..127）、`channel`（0..15）、可选 `muted`、`release_velocity`（0..127）。`update_notes[]` 的 `note` 是完整替换，不是增量 patch（字段名 `index` + `note`）。
+`MidiExpressionEventSpec`：`time_sec` + `kind`（`{type:"control_change",channel,controller,value}`、`pitch_bend`、`program_change`、`channel_aftertouch`、`poly_aftertouch`、`sysex{data}`、`meta{kind,data}`、`raw{data}`）。内核会拒绝/丢弃非法通道、控制器或数值，MCP 在适配层先行校验，不静默丢弃。
+MIDI 编辑预算：单个 `edit_midi_take.ops` 1..64 条；每个 `hfs_edit` 批次合计写入音符 ≤4096、表情事件 ≤4096 且其 JSON 序列化字节 ≤262144。`expected_content_hash` 必填且必须匹配当前 Take 内容（`content_hash` 从 MIDI 查询结果读取）；不符返回 `MIDI_CONTENT_CONFLICT`。`set_midi_pitch_source`/量化的 `keep_indices`/`selection` 都与查询返回的全局 `index` 同一规范化快照；越界整笔 `INVALID_ARGUMENT`。
 
 ### 4.3 `CurveTransform`
 
@@ -250,7 +260,8 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 | --- | --- | --- | --- |
 | `kind` | `QueryKind` | 是 | 查询类别 |
 | `track_id` | string | 否 | 轨道过滤（`tracks`/`clips` 等）；`curve`/`static`/`param_blocks` 的规范字段（也可是子轨 ID） |
-| `clip_id` | string | 否 | Clip 过滤 |
+| `clip_id` | string | 否 | Clip 过滤；`midi_take`/`midi_notes`/`midi_expression` 的必填目标 |
+| `take_id` | string | 否 | MIDI 查询的 Take 选择；省略=active take（`clip_id` 之外独立可选） |
 | `param` | string | 否 | 参数 ID（`curve`/`static`） |
 | `start_frame` | integer | 否 | 曲线起始帧 |
 | `frame_count` | integer | 否 | 曲线帧数，最多 20,000 |
@@ -272,6 +283,8 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 - `curve`：`track_id` 为规范字段，省略时 `root_track_id` 可作为根轨别名（`track_id_alias_used` 标识）；响应始终含 `orig`、`edit`、`edited` 三个数组，`edited` 是逐帧显式编辑布尔掩码（Compose 关闭时仍存在但为空数组 `[]`）、`analysis_pending`、`compose_enabled`、`empty_reason`（如 `compose_disabled`、`empty_curve_range`、`pitch_analysis_pending`）、`target_track_id`、`track_id_alias_used`，以及 `root_track_id`、`param`、`frame_period_ms`、`start_frame`、`analysis_progress`、`pitch_edit_user_modified`、`pitch_edit_backend_available` 等。缺 `track_id`/`root_track_id` 或 `param` 返回 `INVALID_ARGUMENT`，`details` 含 `missing_fields`、`target_root_track_id`、`example`。
 - `settings` / `playback` / `history` / `render` / `notebook` / `ledger`：对应状态快照。
 - `phrases`（P1 扩展）：返回 `library_id`、`library_revision`、`project_window_sec` 与 `phrases[]`；每句包含 `phrase` 原句视图、`lyric`、`instances[]`（clip/track/root、工程窗、源窗、拍位、按音节映射的 `source_vowel_onset_sec` / `project_vowel_onset_sec` / `vowel_onset_offset_sec` / `vowel_deviation_sec`）、`pitch_summary`、`reference_pitch_summary`、`valid_frames`、`f0_summary`、`pending_reasons`、`frame_data_available`。`pending_reasons` 可区分 `compose_disabled`、`audio_silent`、`pitch_analysis_pending`、`pitch_backend_unavailable`、`gui_sync_pending` 等。
+- `midi_take`：仅元数据（`clip_id` 必填）：`take_id`、`is_active`、`name`、`content_hash`、`length_sec`、`note_count`、`expression_count`、`pitch_source`、`pitch_target`、`preview`、`expression_round_trip`、`source_bpm`、`ticks_per_beat`、`pitch_bend_ranges`、`source_path`、各类 tempo/拍号/调号计数；**不内联音符/事件数组**。
+- `midi_notes` / `midi_expression`：`clip_id` 必填，`offset`/`limit` 分页（默认 100，最大 500）；返回 `data.{clip_id,take_id,content_hash,total,offset,returned,has_more,notes|events}`。每个条目带整份快照全局 `index`（不是页内下标）。`clips` 默认已剥离波形与 MIDI 数组（`midi_take_note_data` / `midi_note_data` 不再内联）。
 
 ```json
 {
@@ -296,7 +309,9 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 
 `import_clip.normalize`、`import_candidate_takes.candidates[].normalize` 接受 `NormalizeSpec`（见 4.2）：按实际放置的源窗测量并计算增益，显式 `gain` 在归一化之后相乘；只写 clip/take 的 gain，不改源文件。规格无效或测量失败返回 `INVALID_ARGUMENT`。
 
-返回字段：`ok`、`committed`、`revision`、`scope_revisions`、`created_ids`、`created_track_ids`、`created_clip_ids`、`syllable_plan_units`、`write_receipts`、`normalization_receipts`、`view_sync_pending`、`render_state`、`replayed`。
+返回字段：`ok`、`committed`、`revision`、`scope_revisions`、`created_ids`、`created_track_ids`、`created_clip_ids`、`syllable_plan_units`、`write_receipts`、`midi_receipts`、`normalization_receipts`、`view_sync_pending`、`render_state`、`replayed`。
+
+`midi_receipts[]`：每个 `create_midi_clip` / `edit_midi_take` / `set_midi_pitch_source` / `quantize_midi_take` / `transpose_midi_take` / `legato_midi_take` 一项，字段 `operation_index`、`kind`、`client_id`、`clip_id`、`take_id`、`previous_content_hash`、`content_hash`、`name`、`note_count`、`expression_count`、`length_sec`、`pitch_source`、`pitch_source_note_count`、`content_changed`。重名/只改 `enabled` 或 `options` 时 `content_hash` 可能不变，但项目 `revision`/`committed` 仍推进。
 
 `write_receipts[]`：每个显式写了 `playback_rate` 的 `import_clip` / `import_candidate_takes` / `patch_clip` 一项，字段 `field:"clip.playback_rate"`、`clip_id`、`track_id`、`requested`、`actual`（提交前从候选时间线回读）、`matches_request`、`effective_source`、`source_window_sec`、`reason`（`readback_match` | `kernel_clamped_or_missing`）。
 
@@ -602,6 +617,7 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 - 参数与模型：`PARAM_NOT_SUPPORTED`、`PARAM_DISABLED`、`PARAM_BLOCK_INVALID`、`ANALYSIS_PENDING`、`PITCH_UNAVAILABLE`
 - 历史/编辑器/视图：`HISTORY_EMPTY`、`EDITOR_BUSY`、`VIEW_BUSY`、`VIEW_UNAVAILABLE`、`VIEW_UPDATE_FAILED`
 - 保存/预览/等待：`SAVE_FAILED`、`PREVIEW_RENDER_FAILED`、`WAIT_TIMEOUT`、`SERIALIZATION_FAILED`、`EDITOR_TASK_FAILED`
+- MIDI：`TAKE_NOT_FOUND`、`NOT_A_MIDI_TAKE`、`MIDI_CONTENT_CONFLICT`（MIDI 哈希过期/并发修改；`details.current_content_hash`）
 - Voicebank：`VOICEBANK_SCHEMA_INVALID`、`MEDIA_HASH_MISMATCH`、`MARK_REFERENCE_INVALID`、`REVIEW_REQUIRED`、`INSUFFICIENT_PREROLL`、`NO_STABLE_REGION`、`PLAN_STALE`、`PHRASE_NOT_FOUND`、`CANDIDATE_NOT_FOUND`、`IO_ERROR`
 
 补充：`playback_rate` 越界（`details.reason="playback_rate_out_of_range"`）、`normalize` 规格/测量无效、`hfs_query` 缺必填字段或未知投影字段、`workspace` 与 `output_wav_path` 同时给出等均返回 `INVALID_ARGUMENT`；`hfs_plan_syllables` 的细调校验码（`PITCH_CONTOUR_INVALID` 等）位于 `details.conflicts[].code`，顶层仍是 `INVALID_ARGUMENT`。`PLAN_STALE` 语义不变，另用于 `replace` 源计划未在本会话成功应用或绑定 clip 已被删除的情况。

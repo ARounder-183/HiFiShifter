@@ -212,6 +212,14 @@ pub(super) fn validate_operations_fit_scope(
                 check_track(track_id, &created_track_aliases)?;
                 created_clip_aliases.insert(client_id.clone());
             }
+            Operation::CreateMidiClip {
+                client_id,
+                track_id,
+                ..
+            } => {
+                check_track(track_id, &created_track_aliases)?;
+                created_clip_aliases.insert(client_id.clone());
+            }
             Operation::PatchClip { clip_id, .. }
             | Operation::SplitClip { clip_id, .. }
             | Operation::RemoveClip { clip_id }
@@ -220,6 +228,13 @@ pub(super) fn validate_operations_fit_scope(
             | Operation::DuplicateTake { clip_id, .. }
             | Operation::RemoveTake { clip_id, .. }
             | Operation::ExplodeTakes { clip_id } => {
+                check_clip(clip_id, &created_clip_aliases)?;
+            }
+            Operation::EditMidiTake { clip_id, .. }
+            | Operation::SetMidiPitchSource { clip_id, .. }
+            | Operation::QuantizeMidiTake { clip_id, .. }
+            | Operation::TransposeMidiTake { clip_id, .. }
+            | Operation::LegatoMidiTake { clip_id, .. } => {
                 check_clip(clip_id, &created_clip_aliases)?;
             }
             Operation::MoveClip {

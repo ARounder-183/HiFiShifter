@@ -1008,8 +1008,14 @@ mod tests {
         let (resolved, missing) = resolve_source_paths_on_open(tl, &root.join("copy.hshp"));
         assert!(missing.is_empty());
         assert_eq!(
-            resolved.clips[0].takes[0].source_path.as_deref(),
-            local.to_str()
+            std::path::Path::new(
+                resolved.clips[0].takes[0]
+                    .source_path
+                    .as_deref()
+                    .expect("resolved source path")
+            ),
+            local.as_path(),
+            "source_path must point at the collected local media (Windows accepts both separators)"
         );
         std::fs::remove_dir_all(root).unwrap();
     }

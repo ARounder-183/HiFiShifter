@@ -5,6 +5,7 @@ mod draft;
 mod editor;
 mod export;
 mod host;
+mod midi;
 mod notebook;
 mod preview;
 mod scope;

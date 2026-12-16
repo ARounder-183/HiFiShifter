@@ -179,6 +179,15 @@ const CLIP_PROJECTION_FIELDS: &[&str] = &[
     "midi_note_count",
     "midi_note_data",
     "midi_fill_gaps",
+    "midi_content_kind",
+    "midi_pitch_source",
+    "midi_pitch_reference",
+    "midi_take_note_count",
+    "midi_take_length_sec",
+    "midi_take_content_hash",
+    "midi_preview_enabled",
+    "midi_preview_gain_db",
+    "midi_source_path",
 ];
 
 fn query_target_root(snapshot: &TimelineState, q: &QueryRequest) -> Option<String> {
@@ -329,6 +338,19 @@ fn validate_query_request(snapshot: &TimelineState, q: &QueryRequest) -> Result<
                 ));
             }
         }
+        QueryKind::MidiTake | QueryKind::MidiNotes | QueryKind::MidiExpression => {
+            if q.clip_id.as_deref().is_none_or(str::is_empty) {
+                return Err(query_contract_failure(
+                    snapshot,
+                    q,
+                    &["clip_id"],
+                    None,
+                    "hfs_query(kind=midi_take|midi_notes|midi_expression) requires clip_id; \
+                     pass take_id to address a non-active take, or omit it for the active take. \
+                     Read content_hash from midi_take / midi_notes before editing.",
+                ));
+            }
+        }
         QueryKind::Phrases => {
             if q.library_id.as_deref().is_none_or(str::is_empty) {
                 return Err(query_contract_failure(
@@ -437,7 +459,25 @@ fn query_contracts_documentation() -> Value {
                 "kind": "clips",
                 "fields": ["id", "source_path", "source_start_sec", "source_end_sec", "takes", "gain", "fade_in_sec", "fade_out_sec", "playback_rate"]
             },
-            "notes": "By default waveform_preview is NOT inlined: each clip with a cached waveform gets waveform_preview_file (local SVG path), waveform_preview_json_file, a file:// url and waveform_preview_summary. Pass include_waveform=true to opt in to the legacy inline float array (large). fields always retains id and returns only id plus requested clip keys."
+            "notes": "By default waveform_preview is NOT inlined: each clip with a cached waveform gets waveform_preview_file (local SVG path), waveform_preview_json_file, a file:// url and waveform_preview_summary. Pass include_waveform=true to opt in to the legacy inline float array (large). fields always retains id and returns only id plus requested clip keys. MIDI note arrays are always stripped from clip listings (use kind=midi_notes/midi_expression)."
+        },
+        "midi_take": {
+            "required_fields": ["clip_id"],
+            "optional_fields": ["take_id"],
+            "example": {"kind": "midi_take", "clip_id": "<clip_id>", "take_id": "<optional_take_id>"},
+            "notes": "Returns MIDI take metadata, counts, content_hash, pitch_source rules/target, preview settings and expression_round_trip. Notes/expression arrays are never inlined here; page them with kind=midi_notes / midi_expression."
+        },
+        "midi_notes": {
+            "required_fields": ["clip_id"],
+            "optional_fields": ["take_id", "offset", "limit"],
+            "example": {"kind": "midi_notes", "clip_id": "<clip_id>", "offset": 0, "limit": 100},
+            "notes": "Paged normalized notes: each entry carries its global index in the take snapshot (the same index used by edit_midi_take remove_notes/update_notes and set_midi_pitch_source keep_indices). total/returned/has_more and content_hash are always present."
+        },
+        "midi_expression": {
+            "required_fields": ["clip_id"],
+            "optional_fields": ["take_id", "offset", "limit"],
+            "example": {"kind": "midi_expression", "clip_id": "<clip_id>", "offset": 0, "limit": 100},
+            "notes": "Paged CC / pitch-bend / program-change / aftertouch / SysEx / meta / raw expression events. Use the returned content_hash before a whole-table set_expression edit."
         }
     })
 }
@@ -623,6 +663,34 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     "example": { "normalize": { "mode": "peak", "target_dbfs": -1.0, "max_gain": 12.0 } },
                     "notes": "ImportClip/CandidateTakes measure the exact placed source window. A planned unit measures the union of that unit's part source windows once (for example the whole k/a syllable, not k and a separately) and shares that single gain across all parts. Explicit placement gain is multiplied after normalization. Receipts are returned in hfs_edit.normalization_receipts or hfs_plan_syllables.units[].normalization (scope=unit_parts_union, source_windows)."
                 },
+                "midi_contract": {
+                    "time_domain": "take_source_seconds",
+                    "notes": "Note/expression times are seconds inside the take source content, not project seconds. clip.start_sec is placement; clip.length_sec is the item rectangle. set_length changes MIDI content length (loop period), not clip.length_sec — use patch_clip to resize the clip. MIDI is data only: audition monitoring is not part of hfs_render_preview / export.",
+                    "query_kinds": ["midi_take", "midi_notes", "midi_expression"],
+                    "query_fields": {"clip_id": "required", "take_id": "optional; omit for active take", "offset": "page offset", "limit": "page size, default 100, max 500"},
+                    "content_hash_cas": "Read data.content_hash from midi_take / midi_notes / midi_expression. edit_midi_take and set_midi_pitch_source require expected_content_hash; a stale value returns MIDI_CONTENT_CONFLICT without mutation.",
+                    "edit_operations": ["create_midi_clip", "edit_midi_take", "set_midi_pitch_source", "quantize_midi_take", "transpose_midi_take", "legato_midi_take"],
+                    "edit_midi_take_op_kinds": ["insert_notes", "remove_notes", "update_notes", "replace_notes", "set_expression", "set_length", "set_name"],
+                    "transform_ops": {"quantize_midi_take": "grid_sec, target=start|end|both, strength=0..1 (default 1), optional selection indices", "transpose_midi_take": "semitones (integer chromatic steps), optional selection", "legato_midi_take": "mode={type:next_note|next_note_overlap(with overlap_sec)|fixed_length(with length_sec)}, optional selection"},
+                    "indices": "remove_notes/update_notes indices refer to the same normalized note snapshot that produced expected_content_hash. index is the global index shown by hfs_query(kind=midi_notes), not the page offset. update_notes replaces the complete note; replace_notes is mutually exclusive with insert/remove/update notes. New notes are normalized and sorted after each patch.",
+                    "defaults": {"clip_name": "MIDI", "pitch_source_enabled_by_create": "presence of pitch_source", "take_id_omitted": "active take"},
+                    "budgets": {
+                        "ops_per_edit_midi_take": MIDI_MAX_OPS_PER_EDIT,
+                        "notes_per_hfs_edit_batch": MIDI_MAX_NOTES_PER_EDIT,
+                        "expression_events_per_hfs_edit_batch": MIDI_MAX_EXPRESSION_EVENTS_PER_EDIT,
+                        "expression_json_bytes_per_hfs_edit_batch": MIDI_MAX_EXPRESSION_BYTES_PER_EDIT,
+                        "query_limit_default": 100,
+                        "query_limit_max": 500
+                    },
+                    "pitch_source": {
+                        "enabled": "optional bool; toggling keeps options and notes",
+                        "options": {"channels": "u16 bit mask; bit i = channel i; 0xFFFF = all", "flatten": "highest|lowest", "fill_gaps": "bool"},
+                        "keep_indices": "optional normalized note index list; notes not listed are muted (content_hash changes); out-of-range rejects"
+                    },
+                    "clips_query": "hfs_query(kind=clips) strips inline midi_note_data and midi_take_note_data; use midi_notes / midi_expression for paged note- or event-level reads.",
+                    "example_create": {"kind": "create_midi_clip", "client_id": "lead-midi", "track_id": "<track_id>", "start_sec": 0.0, "length_sec": 4.0, "name": "Lead", "notes": [{"start_sec": 0.0, "end_sec": 0.5, "note": 60.0, "velocity": 100, "channel": 0}]},
+                    "example_edit": {"kind": "edit_midi_take", "clip_id": "<clip_id>", "expected_content_hash": "<content_hash>", "ops": [{"kind": "insert_notes", "notes": [{"start_sec": 1.0, "end_sec": 1.5, "note": 62.0, "velocity": 100, "channel": 0}]}]}
+                },
                 "plan_contracts": {
                     "fine_tuning_fields": ["fade_sec", "fade_in_sec", "fade_out_sec", "seams", "pitch_contour", "normalize","fragments","expression"],
                     "fragments":"Explicit cuts from one or more candidates. Specify source_window_sec and either start_sec or signed gap_sec from preceding end. No inferred fades or splits. Use expression for writable parameter curves and append_from_plan_id for an unapplied prefix.",
@@ -690,6 +758,16 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     if !include_waveform {
                         for clip in &mut payload.clips {
                             clip.waveform_preview = None;
+                        }
+                    }
+                    // MIDI note arrays can be megabytes per take; never inline them
+                    // in the clip listing. Use kind=midi_notes/midi_expression
+                    // (paged, max 500) for note-level reads.
+                    for clip in &mut payload.clips {
+                        clip.midi_note_data = None;
+                        for take in &mut clip.takes {
+                            take.midi_note_data = None;
+                            take.midi_take_note_data = None;
                         }
                     }
                     let clips: Vec<_> = payload
@@ -781,6 +859,30 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                         "notes": if include_waveform { "Legacy inline waveform arrays requested." } else { "waveform_preview is null; open waveform_preview_file (SVG) or read waveform_preview_json_file." }
                     }));
                     Value::Array(values)
+                }
+                QueryKind::MidiTake => {
+                    let clip_id = q.clip_id.as_deref().unwrap_or_default();
+                    super::midi::query_take(&snapshot, clip_id, q.take_id.as_deref())?
+                }
+                QueryKind::MidiNotes => {
+                    let clip_id = q.clip_id.as_deref().unwrap_or_default();
+                    super::midi::query_notes(
+                        &snapshot,
+                        clip_id,
+                        q.take_id.as_deref(),
+                        offset,
+                        limit,
+                    )?
+                }
+                QueryKind::MidiExpression => {
+                    let clip_id = q.clip_id.as_deref().unwrap_or_default();
+                    super::midi::query_expression(
+                        &snapshot,
+                        clip_id,
+                        q.take_id.as_deref(),
+                        offset,
+                        limit,
+                    )?
                 }
                 QueryKind::Curve => {
                     let id = q
@@ -1462,6 +1564,8 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
         state.ui_settings_snapshot().lock_param_lines,
     )?;
     let write_receipts = playback_rate_receipts(&candidate, &created, &expanded_operations);
+    let midi_receipts =
+        super::midi::receipts(&snapshot, &candidate, &created, &expanded_operations);
     let syllable_plan_units = voicebank::apply_bindings(&candidate, &created, &plan_bindings);
     let created_tracks: Vec<String> = candidate
         .tracks
@@ -1603,6 +1707,7 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
         "created_clip_ids": created_clips,
         "syllable_plan_units": syllable_plan_units,
         "write_receipts": write_receipts,
+        "midi_receipts": midi_receipts,
         "normalization_receipts": normalization_receipts,
         "view_sync_pending": committed,
         "render_state": "check_app_status",
