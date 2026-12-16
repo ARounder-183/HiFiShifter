@@ -739,8 +739,8 @@ class PreparationTests(unittest.TestCase):
             (region[1] - region[0]) / (region[1] - region[0] + delta),
         )
         for op in imports:
-            self.assertGreaterEqual(op["playback_rate"], 0.05)
-            self.assertLessEqual(op["playback_rate"], 20)
+            self.assertGreaterEqual(op["playback_rate"], 0.1)
+            self.assertLessEqual(op["playback_rate"], 10)
             self.assertLessEqual(
                 op["source_start_sec"] + op["length_sec"] * op["playback_rate"],
                 marks["duration_sec"] + 1e-7,
@@ -753,6 +753,13 @@ class PreparationTests(unittest.TestCase):
         blocked.allow_draft = False
         with self.assertRaises(ValueError):
             plan_syllable.plan(blocked)
+
+        # The helper and plan/apply contract use the native 0.1..10 range;
+        # accepting a wider range here produces a silent kernel clamp later.
+        too_slow = copy.copy(plan_args)
+        too_slow.end = anchor + 50.0
+        with self.assertRaises(ValueError):
+            plan_syllable.plan(too_slow)
 
 
 if __name__ == "__main__":

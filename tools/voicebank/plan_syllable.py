@@ -1,8 +1,7 @@
-"""Plan one v1 syllable as hfs_edit operations. No network or file writes.
+"""Legacy helper for old MCP instances only. Excluded from the hfs-voicebank workflow.
 
-Synced copy of the skill script `hfs-voicebank/scripts/plan_syllable.py`. Reads a
-v1 `voicebank.json` + phrase `*.marks.json` pair and emits only a JSON operations
-array; reviewing and submitting the operations is left to the Agent.
+Use hfs_plan_syllables and hfs_edit.apply_syllable_plan on current instances.
+This helper reads a v1 voicebank and prints operations for one syllable.
 """
 import argparse
 import hashlib
@@ -73,7 +72,7 @@ def plan(args):
     operations = []
 
     def add(part, source, position, length, speed, fade_in, fade_out):
-        require(0.05 <= speed <= 20, "Choose another sample or stable region")
+        require(0.1 <= speed <= 10, "Playback rate must be in [0.1, 10]; choose another sample or stable region")
         require(length >= 0.001 and length >= fade_in + fade_out, "Segment too short")
         require(source >= 0 and source + length * speed <= duration + 1e-7, "Source overflow")
         alias = f"{args.prefix}_{part}"

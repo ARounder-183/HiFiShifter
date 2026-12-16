@@ -8,7 +8,7 @@ use super::{
     draft::{self, Draft, Failure},
     export,
     host::{McpRuntimeHost, TauriRuntimeHost},
-    notebook, preview, scope, voicebank, AuditEntry, McpControl,
+    notebook, preview, scope, voicebank, waveform, workspace, AuditEntry, McpControl,
 };
 use crate::state::AppState;
 use hifishifter_kernel::{
@@ -43,7 +43,7 @@ pub(super) fn stamp(state: &AppState, tl: &TimelineState, instance: &str) -> Str
         "{instance}:{}:{}:{:016x}:{}",
         state.timeline_version.load(Ordering::Acquire),
         state.param_curve_revision.load(Ordering::Acquire),
-        hifishifter_kernel::state::timeline_fingerprint(tl),
+        hifishifter_kernel::state::timeline_edit_fingerprint(tl),
         &config.to_hex()[..16]
     )
 }
@@ -63,6 +63,408 @@ fn conflict() -> Failure {
 fn encode<T: serde::Serialize>(value: T) -> Result<Value, Failure> {
     serde_json::to_value(value)
         .map_err(|e| Failure::new(McpErrorCode::SerializationFailed.as_str(), e.to_string()))
+}
+
+fn resolved_created_id(created: &Value, id: &str) -> String {
+    created
+        .get(id)
+        .and_then(Value::as_str)
+        .unwrap_or(id)
+        .to_owned()
+}
+
+/// Read requested playback rates back from the candidate timeline before the
+/// batch is committed. This makes a native clamp visible in the same receipt
+/// instead of leaving plan/readback reconciliation to the client.
+fn playback_rate_receipts(
+    timeline: &TimelineState,
+    created: &Value,
+    operations: &[Operation],
+) -> Vec<Value> {
+    let mut receipts = Vec::new();
+    for operation in operations {
+        let (requested, clip_id, fallback_track) = match operation {
+            Operation::ImportClip {
+                client_id,
+                track_id,
+                playback_rate: Some(requested),
+                ..
+            } => (
+                *requested,
+                resolved_created_id(created, client_id),
+                track_id.as_str(),
+            ),
+            Operation::ImportCandidateTakes {
+                client_id,
+                track_id,
+                candidates,
+                ..
+            } => {
+                let Some(requested) = candidates
+                    .iter()
+                    .find_map(|candidate| candidate.playback_rate)
+                else {
+                    continue;
+                };
+                (
+                    requested,
+                    resolved_created_id(created, client_id),
+                    track_id.as_str(),
+                )
+            }
+            Operation::PatchClip {
+                clip_id,
+                patch:
+                    ClipPatch {
+                        playback_rate: Some(requested),
+                        ..
+                    },
+            } => (*requested, resolved_created_id(created, clip_id), ""),
+            _ => continue,
+        };
+        let clip = timeline.clips.iter().find(|clip| clip.id == clip_id);
+        receipts.push(draft::rate_receipt(
+            requested,
+            clip,
+            &clip_id,
+            fallback_track,
+        ));
+    }
+    receipts
+}
+
+const CLIP_PROJECTION_FIELDS: &[&str] = &[
+    "id",
+    "group_id",
+    "track_id",
+    "name",
+    "start_sec",
+    "length_sec",
+    "color",
+    "takes",
+    "active_take_id",
+    "source_path",
+    "source_path_relative",
+    "duration_sec",
+    "duration_frames",
+    "source_sample_rate",
+    "waveform_preview",
+    "pitch_range",
+    "gain",
+    "clip_gain",
+    "muted",
+    "source_start_sec",
+    "source_end_sec",
+    "playback_rate",
+    "clip_playback_rate",
+    "reversed",
+    "channel_mode",
+    "source_channels",
+    "loop_enabled",
+    "snap_offset_sec",
+    "fade_in_sec",
+    "fade_out_sec",
+    "fade_in_shape",
+    "fade_out_shape",
+    "fade_in_dir",
+    "fade_out_dir",
+    "auto_fade_in_sec",
+    "auto_fade_out_sec",
+    "waveform_preview_file",
+    "waveform_preview_url",
+    "waveform_preview_json_file",
+    "waveform_preview_json_url",
+    "waveform_preview_summary",
+    "formant_morph",
+    "midi_note_count",
+    "midi_note_data",
+    "midi_fill_gaps",
+];
+
+fn query_target_root(snapshot: &TimelineState, q: &QueryRequest) -> Option<String> {
+    let candidate = q.root_track_id.as_deref().or(q.track_id.as_deref())?;
+    snapshot
+        .resolve_root_track_id(candidate)
+        .filter(|root| snapshot.tracks.iter().any(|track| track.id == *root))
+}
+
+fn query_contract_failure(
+    snapshot: &TimelineState,
+    q: &QueryRequest,
+    missing: &[&str],
+    param: Option<&str>,
+    note: &str,
+) -> Failure {
+    let kind = q.kind.as_str();
+    let target_root = query_target_root(snapshot, q);
+    let track_placeholder = target_root
+        .clone()
+        .unwrap_or_else(|| "<root_track_id>".into());
+    let example = match q.kind {
+        QueryKind::Curve => json!({
+            "kind": "curve",
+            "track_id": track_placeholder,
+            "param": param.unwrap_or("pitch"),
+            "start_frame": 0,
+            "frame_count": 100
+        }),
+        QueryKind::Static => json!({
+            "kind": "static",
+            "track_id": track_placeholder,
+            "param": param.unwrap_or("<param from hfs_get_edit_capabilities>")
+        }),
+        QueryKind::ParamBlocks => json!({
+            "kind": "param_blocks",
+            "track_id": track_placeholder
+        }),
+        QueryKind::Phrases => json!({
+            "kind": "phrases",
+            "library_id": "<library_id from hfs_voicebank_open>",
+            "phrase_ids": ["line01"],
+            "root_track_id": track_placeholder
+        }),
+        _ => json!({ "kind": kind }),
+    };
+    let message = format!(
+        "kind={kind} is missing required field(s): {}; pass track_id (or root_track_id as an alias for a root track); target root track: {}",
+        missing.join(", "),
+        target_root
+            .as_deref()
+            .unwrap_or("<not provided / not resolvable>")
+    );
+    Failure::new("INVALID_ARGUMENT", message).with_details(json!({
+        "kind": kind,
+        "missing_fields": missing,
+        "target_root_track_id": target_root,
+        "provided_root_track_id": q.root_track_id,
+        "provided_track_id": q.track_id,
+        "example": example,
+        "note": note,
+    }))
+}
+
+/// Validate optional `kind`-specific fields at the MCP boundary, returning
+/// actionable details instead of a bare "track_id required" message.
+fn validate_query_request(snapshot: &TimelineState, q: &QueryRequest) -> Result<(), Failure> {
+    if q.fields.is_some() && !matches!(&q.kind, QueryKind::Clips) {
+        return Err(Failure::new(
+            "INVALID_ARGUMENT",
+            "fields projection is only supported for hfs_query(kind=clips)",
+        )
+        .with_details(json!({
+            "kind": q.kind.as_str(),
+            "field": "fields",
+            "reason": "unsupported_for_kind",
+            "example": { "kind": "clips", "include_waveform": false, "fields": ["id", "source_start_sec", "source_end_sec", "takes", "gain", "fade_in_sec", "fade_out_sec"] }
+        })));
+    }
+    if q.include_waveform.is_some() && !matches!(&q.kind, QueryKind::Clips) {
+        return Err(Failure::new(
+            "INVALID_ARGUMENT",
+            "include_waveform is only supported for hfs_query(kind=clips)",
+        )
+        .with_details(json!({
+            "kind": q.kind.as_str(),
+            "field": "include_waveform",
+            "reason": "unsupported_for_kind"
+        })));
+    }
+    match q.kind {
+        QueryKind::Curve => {
+            let mut missing = Vec::new();
+            if q.track_id
+                .as_deref()
+                .or(q.root_track_id.as_deref())
+                .is_none_or(str::is_empty)
+            {
+                missing.push("track_id");
+            }
+            if q.param.as_deref().is_none_or(str::is_empty) {
+                missing.push("param");
+            }
+            if !missing.is_empty() {
+                return Err(query_contract_failure(
+                    snapshot,
+                    q,
+                    &missing,
+                    q.param.as_deref(),
+                    "hfs_query(kind=curve) takes track_id (canonical) or root_track_id (alias for a root track), plus param. Call hfs_get_edit_capabilities first; check data.edited, data.analysis_pending and data.compose_enabled.",
+                ));
+            }
+        }
+        QueryKind::Static => {
+            let mut missing = Vec::new();
+            if q.track_id
+                .as_deref()
+                .or(q.root_track_id.as_deref())
+                .is_none_or(str::is_empty)
+            {
+                missing.push("track_id");
+            }
+            if q.param.as_deref().is_none_or(str::is_empty) {
+                missing.push("param");
+            }
+            if !missing.is_empty() {
+                return Err(query_contract_failure(
+                    snapshot,
+                    q,
+                    &missing,
+                    q.param.as_deref(),
+                    "hfs_query(kind=static) requires track_id and param from hfs_get_edit_capabilities.",
+                ));
+            }
+        }
+        QueryKind::ParamBlocks => {
+            if q.track_id
+                .as_deref()
+                .or(q.root_track_id.as_deref())
+                .is_none_or(str::is_empty)
+            {
+                return Err(query_contract_failure(
+                    snapshot,
+                    q,
+                    &["track_id"],
+                    None,
+                    "hfs_query(kind=param_blocks) takes track_id (root or child); read layout before editing.",
+                ));
+            }
+        }
+        QueryKind::Phrases => {
+            if q.library_id.as_deref().is_none_or(str::is_empty) {
+                return Err(query_contract_failure(
+                    snapshot,
+                    q,
+                    &["library_id"],
+                    None,
+                    "Open the voicebank first; kind=phrases uses library_id, while root_track_id only selects the F0/Compose root.",
+                ));
+            }
+        }
+        QueryKind::Clips => {
+            if let Some(fields) = &q.fields {
+                if fields.is_empty() || fields.len() > 128 {
+                    return Err(Failure::new(
+                        "INVALID_ARGUMENT",
+                        "fields must contain 1..128 clip field names",
+                    )
+                    .with_details(json!({
+                        "kind": "clips",
+                        "field": "fields",
+                        "available_fields": CLIP_PROJECTION_FIELDS,
+                    })));
+                }
+                let unknown: Vec<&str> = fields
+                    .iter()
+                    .filter(|field| {
+                        !CLIP_PROJECTION_FIELDS
+                            .iter()
+                            .any(|available| *available == field.as_str())
+                    })
+                    .map(String::as_str)
+                    .collect();
+                if !unknown.is_empty() {
+                    return Err(Failure::new(
+                        "INVALID_ARGUMENT",
+                        format!(
+                            "unknown clip projection field(s): {}; available fields are listed in details.available_fields",
+                            unknown.join(", ")
+                        ),
+                    )
+                    .with_details(json!({
+                        "kind": "clips",
+                        "unknown_fields": unknown,
+                        "available_fields": CLIP_PROJECTION_FIELDS,
+                        "example": {
+                            "kind": "clips",
+                            "include_waveform": false,
+                            "fields": ["id", "source_path", "source_start_sec", "source_end_sec", "fade_in_sec", "fade_out_sec", "takes", "gain", "playback_rate"]
+                        }
+                    })));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn query_contracts_documentation() -> Value {
+    json!({
+        "beat_position":{"example":{"kind":"beat_position","project_start_sec":2.0,"project_end_sec":2.5},"notes":"1-based bar/beat and zero-based fractional beat; duration in quarter_notes and whole_notes"},
+        "curve": {
+            "required_fields": ["track_id", "param"],
+            "optional_fields": ["start_frame", "frame_count"],
+            "field_notes": {
+                "track_id": "Root or child track ID (canonical).",
+                "param": "Parameter ID from hfs_get_edit_capabilities for this track.",
+                "root_track_id": "Accepted as an alias for track_id when track_id is omitted (root tracks only). hfs_wait_ready uses the same spelling."
+            },
+            "accepted_aliases": { "root_track_id": "track_id" },
+            "example": {
+                "kind": "curve",
+                "track_id": "<root_track_id>",
+                "param": "pitch",
+                "start_frame": 0,
+                "frame_count": 100
+            },
+            "always_present_response_fields": ["orig", "edit", "edited", "analysis_pending", "compose_enabled", "empty_reason"],
+            "notes": "Check hfs_get_edit_capabilities.parameters[].writable/disabled_reason before writing. compose_disabled does not remove the edited key: it is always an empty array. When track_id is omitted, root_track_id is used as the track alias."
+        },
+        "static": {
+            "required_fields": ["track_id", "param"],
+            "accepted_aliases": { "root_track_id": "track_id" },
+            "example": { "kind": "static", "track_id": "<track_id>", "param": "<static param from capabilities>" }
+        },
+        "param_blocks": {
+            "required_fields": ["track_id"],
+            "accepted_aliases": { "root_track_id": "track_id" },
+            "example": { "kind": "param_blocks", "track_id": "<root_or_child_track_id>" }
+        },
+        "phrases": {
+            "required_fields": ["library_id"],
+            "optional_fields": ["phrase_ids", "root_track_id", "reference_track_id", "project_start_sec", "project_end_sec"],
+            "example": {
+                "kind": "phrases",
+                "library_id": "<library_id>",
+                "phrase_ids": ["line01"],
+                "root_track_id": "<root_track_id>"
+            },
+            "notes": "root_track_id selects the F0/Compose root for phrase checks; other kinds also accept it as a track_id alias."
+        },
+        "clips_projection": {
+            "optional_fields": ["include_waveform", "fields"],
+            "example": {
+                "kind": "clips",
+                "fields": ["id", "source_path", "source_start_sec", "source_end_sec", "takes", "gain", "fade_in_sec", "fade_out_sec", "playback_rate"]
+            },
+            "notes": "By default waveform_preview is NOT inlined: each clip with a cached waveform gets waveform_preview_file (local SVG path), waveform_preview_json_file, a file:// url and waveform_preview_summary. Pass include_waveform=true to opt in to the legacy inline float array (large). fields always retains id and returns only id plus requested clip keys."
+        }
+    })
+}
+
+fn wait_contracts_documentation() -> Value {
+    json!({
+        "common": {
+            "required_fields": ["targets"],
+            "optional_fields": ["track_ids", "clip_ids", "root_track_id", "trigger_analysis", "timeout_ms", "library_id", "phrase_ids", "project_start_sec", "project_end_sec", "reference_track_id"],
+            "response_fields": ["ok", "ready", "timed_out", "elapsed_ms", "revision", "status"],
+            "notes": "hfs_wait_ready does not take expected_revision. Call it after reading the desired revision inside the same edit workflow; phrase targets use root_track_id, clip_render/pitch_analysis also accept track_ids."
+        },
+        "clip_render": {
+            "optional_fields": ["track_ids", "clip_ids", "timeout_ms"],
+            "example": { "targets": ["clip_render"], "track_ids": ["<root_track_id>"], "timeout_ms": 8000 },
+            "notes": "status.clip_render lists ready_clips/pending_clips/failed_clips and auto_background_render. timed_out with pending clips means the background render has not completed; check failed_clips separately."
+        },
+        "pitch_analysis": {
+            "root_track_field": "root_track_id",
+            "example": { "targets": ["pitch_analysis"], "root_track_id": "<root_track_id>", "timeout_ms": 8000 }
+        },
+        "phrases": {
+            "required_fields": ["library_id", "phrase_ids"],
+            "optional_fields": ["root_track_id", "reference_track_id", "project_start_sec", "project_end_sec"],
+            "example": { "targets": ["clip_render"], "library_id": "<library_id>", "phrase_ids": ["line01"], "root_track_id": "<root_track_id>", "timeout_ms": 8000 }
+        }
+    })
 }
 
 pub(super) fn view_snapshot(app: &tauri::AppHandle) -> Value {
@@ -116,6 +518,8 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                 "frame_period_ms": 5.0,
                 "algorithm_status": crate::commands::onnx_status_commands::get_onnx_status(),
                 "discovery_dir": super::discovery_dir().map(|p| p.to_string_lossy().into_owned()),
+                "workspace": workspace::status(control),
+                "preview_transport": "local_wav_files_only",
                 "next_actions": [
                     "hfs_get_edit_capabilities",
                     "hfs_query",
@@ -126,6 +530,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                 ]
             }))
         }
+        EditorRequest::Workspace(request) => workspace::execute(control, &request),
         EditorRequest::Capabilities(target) => {
             let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
             let scopes = scope::compute_scope_revisions(state, &tl, instance);
@@ -193,6 +598,48 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     "algorithm": { "scope": "root_track_effective" },
                     "compose_enabled": { "scope": "root_track_effective" }
                 },
+                "playback_rate_range": {
+                    "min": PLAYBACK_RATE_MIN,
+                    "max": PLAYBACK_RATE_MAX,
+                    "source": "kernel TimelineState::patch_clip_state; shared by manual edits, hfs_edit and hfs_plan_syllables"
+                },
+                "workspace": workspace::status(control),
+                "preview_contracts": {
+                    "transport": "local_wav_files_only",
+                    "no_inline_audio": true,
+                    "request_fields": ["workspace", "output_wav_path", "expected_revision", "overwrite"],
+                    "workspace_example": {
+                        "directory": "E:/work/listen",
+                        "request_id": "line07-round03",
+                        "reel": false
+                    },
+                    "response_fields": ["output_wav_path", "bytes_written", "sha256", "frames", "manifest_path", "groups[].path", "groups[].frames", "groups[].sha256", "groups[].reel_start_frame", "reel_path"],
+                    "notes": "hfs_render_preview and hfs_compare_preview always write local WAV files. include_audio is accepted only for backward compatibility and ignored; audio_base64/audio content blocks are never returned. workspace and output_wav_path are mutually exclusive. A workspace job gets a fresh server-named directory with manifest.json; reel=true concatenates compare groups in request order with 250 ms silence."
+                },
+                "normalize_contract": {
+                    "fields": ["import_clip.normalize", "import_candidate_takes.candidates[].normalize", "hfs_plan_syllables.units[].normalize"],
+                    "mode": ["peak", "rms"],
+                    "defaults": { "mode": "peak", "target_dbfs_peak": -1.0, "target_dbfs_rms": -18.0, "max_gain": 16.0, "allow_attenuation": true },
+                    "example": { "normalize": { "mode": "peak", "target_dbfs": -1.0, "max_gain": 12.0 } },
+                    "notes": "ImportClip/CandidateTakes measure the exact placed source window. A planned unit measures the union of that unit's part source windows once (for example the whole k/a syllable, not k and a separately) and shares that single gain across all parts. Explicit placement gain is multiplied after normalization. Receipts are returned in hfs_edit.normalization_receipts or hfs_plan_syllables.units[].normalization (scope=unit_parts_union, source_windows)."
+                },
+                "plan_contracts": {
+                    "fine_tuning_fields": ["fade_sec", "fade_in_sec", "fade_out_sec", "seams", "pitch_contour", "normalize","fragments","expression"],
+                    "fragments":"Explicit cuts from one or more candidates. Specify source_window_sec and either start_sec or signed gap_sec from preceding end. No inferred fades or splits. Use expression for writable parameter curves and append_from_plan_id for an unapplied prefix.",
+                    "modes": {
+                        "field": "mode",
+                        "values": ["cv", "vcv", "cvvc"],
+                        "default": "cv",
+                        "related_fields": ["previous_vowel", "transition_candidate_id", "transition"],
+                        "notes": "cv plans the target syllable [consonant+vowel]. vcv requires previous_vowel + a cross_syllable_vc transition from the same phrase adjacent to the target, extends the source window back to the previous vowel, and preserves that previous vowel/consonant at original speed. cvvc uses a VC bridge (may be cross-phrase via transition_candidate_id) aligned to the target consonant boundary, plus the CV target; the bridge overlaps the target by a short fade-in. Output units[].handoff reports mode, boundary_sec, vowel_anchor_sec, target_start_sec, target_end_sec, previous_window_sec, previous_vowel, transition_candidate_id. Part roles add vc (left neighbour bridge). Legacy `transition` without mode keeps the old natural-transition attachment."
+                    },
+                    "seams": { "fields": ["left", "right", "head", "vowel", "tail", "transition", "vc"], "override_fields": ["fade_sec", "fade_in_sec", "fade_out_sec", "shape", "fade_in_shape", "fade_out_shape"] },
+                    "pitch_contour": { "type": "CurveAnchor[]", "time_unit": "absolute_project_seconds", "requires": "first and last point time match the unit main window; mutually exclusive with target_pitch_midi" },
+                    "parts": "units[].parts[] include role, part_index, client_id, windows/rate/gain/fades; hfs_edit syllable_plan_units[].parts[] add clip_id/take_id after apply. Neighbour roles (transition/vc) are excluded from the target main pitch window.",
+                    "replace": { "request": { "replace": { "source_plan_id": "<applied plan id>", "unit_ids": ["unit-a"] } }, "requires": "source plan successfully applied in this session; units contains exactly the replace unit_ids, candidate_id changed, anchor_sec/end_sec optional (locked), unit gain/curves/neighbour clips preserved, stale bindings return PLAN_STALE" }
+                },
+                "query_contracts": query_contracts_documentation(),
+                "wait_contracts": wait_contracts_documentation(),
                 "algorithm_status": {
                     "hifigan": crate::commands::onnx_status_commands::get_onnx_status(),
                     "vslib": crate::commands::onnx_status_commands::get_vslib_status()
@@ -209,9 +656,20 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             let revision = stamp(state, &snapshot, instance);
+            validate_query_request(&snapshot, &q)?;
             let offset = q.offset.unwrap_or(0);
             let limit = q.limit.unwrap_or(100).clamp(1, 500);
+            let mut query_meta: Option<Value> = None;
             let data = match q.kind {
+                QueryKind::BeatPosition => {
+                    let start = q.project_start_sec.unwrap_or(snapshot.playhead_sec);
+                    let end = q.project_end_sec.unwrap_or(start);
+                    draft::finite(start, 0., 86400., "project_start_sec")?;
+                    draft::finite(end, start, 86400., "project_end_sec")?;
+                    let (a, x) = beat_position(&snapshot, start);
+                    let (b, y) = beat_position(&snapshot, end);
+                    json!({"start":a,"end":b,"quarter_notes":y-x,"whole_notes":(y-x)/4.0})
+                }
                 QueryKind::Timeline => {
                     let mut v = snapshot.to_payload_lite();
                     v.clips = v.clips.into_iter().skip(offset).take(limit).collect();
@@ -226,9 +684,15 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                         .take(limit)
                         .collect::<Vec<_>>(),
                 )?,
-                QueryKind::Clips => encode(
-                    snapshot
-                        .to_payload()
+                QueryKind::Clips => {
+                    let include_waveform = q.include_waveform == Some(true);
+                    let mut payload = snapshot.to_payload();
+                    if !include_waveform {
+                        for clip in &mut payload.clips {
+                            clip.waveform_preview = None;
+                        }
+                    }
+                    let clips: Vec<_> = payload
                         .clips
                         .into_iter()
                         .filter(|c| {
@@ -237,12 +701,98 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                         })
                         .skip(offset)
                         .take(limit)
-                        .collect::<Vec<_>>(),
-                )?,
+                        .collect();
+                    let mut values = encode(clips)?.as_array().cloned().unwrap_or_default();
+                    let waveform_dir = if include_waveform {
+                        None
+                    } else {
+                        Some(workspace::waveform_dir(control)?)
+                    };
+                    if !include_waveform {
+                        for clip in &mut values {
+                            let Some(object) = clip.as_object_mut() else {
+                                continue;
+                            };
+                            let clip_id = object
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned();
+                            object.insert("waveform_preview".into(), Value::Null);
+                            let preview = snapshot
+                                .clips
+                                .iter()
+                                .find(|clip| clip.id == clip_id)
+                                .and_then(|clip| clip.waveform_preview.as_ref());
+                            if let (Some(dir), Some(preview)) = (waveform_dir.as_deref(), preview) {
+                                let artifact =
+                                    waveform::write_waveform_artifact(&dir, &clip_id, preview)
+                                        .map_err(|error| {
+                                            Failure::new(McpErrorCode::SaveFailed.as_str(), error)
+                                        })?;
+                                object.insert(
+                                    "waveform_preview_file".into(),
+                                    artifact["path"].clone(),
+                                );
+                                object
+                                    .insert("waveform_preview_url".into(), artifact["url"].clone());
+                                object.insert(
+                                    "waveform_preview_json_file".into(),
+                                    artifact["json_path"].clone(),
+                                );
+                                object.insert(
+                                    "waveform_preview_json_url".into(),
+                                    artifact["json_url"].clone(),
+                                );
+                                object.insert(
+                                    "waveform_preview_summary".into(),
+                                    artifact["summary"].clone(),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(fields) = &q.fields {
+                        for clip in &mut values {
+                            let Some(object) = clip.as_object() else {
+                                continue;
+                            };
+                            let mut projected = serde_json::Map::new();
+                            // `id` is always retained so each result row is addressable.
+                            projected.insert(
+                                "id".into(),
+                                object.get("id").cloned().unwrap_or(Value::Null),
+                            );
+                            for field in fields {
+                                if field == "id" || projected.contains_key(field) {
+                                    continue;
+                                }
+                                projected.insert(
+                                    field.clone(),
+                                    object.get(field).cloned().unwrap_or(Value::Null),
+                                );
+                            }
+                            *clip = Value::Object(projected);
+                        }
+                    }
+                    query_meta = Some(json!({
+                        "waveform_preview_storage": if include_waveform { "inline" } else { "local_file" },
+                        "include_waveform": include_waveform,
+                        "waveform_dir": waveform_dir.map(|dir| dir.to_string_lossy().into_owned()),
+                        "notes": if include_waveform { "Legacy inline waveform arrays requested." } else { "waveform_preview is null; open waveform_preview_file (SVG) or read waveform_preview_json_file." }
+                    }));
+                    Value::Array(values)
+                }
                 QueryKind::Curve => {
-                    let id = q.track_id.as_ref().ok_or_else(|| {
-                        Failure::new(McpErrorCode::InvalidArgument.as_str(), "track_id required")
-                    })?;
+                    let id = q
+                        .track_id
+                        .as_deref()
+                        .or(q.root_track_id.as_deref())
+                        .ok_or_else(|| {
+                            Failure::new(
+                                McpErrorCode::InvalidArgument.as_str(),
+                                "track_id required",
+                            )
+                        })?;
                     let param = q.param.as_ref().ok_or_else(|| {
                         Failure::new(McpErrorCode::InvalidArgument.as_str(), "param required")
                     })?;
@@ -254,21 +804,82 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                             "frame_count must be 1..20000",
                         ));
                     }
-                    encode(params::get_param_frames(
-                        &Draft::new(snapshot),
-                        id.clone(),
+                    let payload = params::get_param_frames(
+                        &Draft::new(snapshot.clone()),
+                        id.to_owned(),
                         param.clone(),
                         q.start_frame.unwrap_or(0),
                         count,
                         None,
                         Some(false),
                         Some(true),
-                    ))?
+                    );
+                    let mut value = encode(payload)?;
+                    let root_track_id = value
+                        .get("root_track_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .or_else(|| snapshot.resolve_root_track_id(id));
+                    let compose_enabled = root_track_id
+                        .as_deref()
+                        .and_then(|root| snapshot.tracks.iter().find(|track| track.id == root))
+                        .is_some_and(|track| track.compose_enabled);
+                    let object = value.as_object_mut().ok_or_else(|| {
+                        Failure::new(
+                            McpErrorCode::SerializationFailed.as_str(),
+                            "curve query serialization failed",
+                        )
+                    })?;
+                    for field in ["orig", "edit", "edited"] {
+                        if !object.contains_key(field) {
+                            object.insert(field.into(), json!([]));
+                        }
+                    }
+                    let pending = object
+                        .get("analysis_pending")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let ok = object.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                    let empty = object
+                        .get("orig")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                        && object
+                            .get("edit")
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty);
+                    let empty_reason = if !ok {
+                        Some("param_read_failed")
+                    } else if param == "pitch" && !compose_enabled {
+                        Some("compose_disabled")
+                    } else if pending {
+                        Some("pitch_analysis_pending")
+                    } else if empty {
+                        Some("empty_curve_range")
+                    } else {
+                        None
+                    };
+                    object.insert("analysis_pending".into(), json!(pending));
+                    object.insert("compose_enabled".into(), json!(compose_enabled));
+                    object.insert("target_track_id".into(), json!(id));
+                    object.insert(
+                        "track_id_alias_used".into(),
+                        json!(q.track_id.is_none() && q.root_track_id.is_some()),
+                    );
+                    object.insert("empty_reason".into(), json!(empty_reason));
+                    value
                 }
                 QueryKind::Static => {
-                    let id = q.track_id.ok_or_else(|| {
-                        Failure::new(McpErrorCode::InvalidArgument.as_str(), "track_id required")
-                    })?;
+                    let id = q
+                        .track_id
+                        .clone()
+                        .or(q.root_track_id.clone())
+                        .ok_or_else(|| {
+                            Failure::new(
+                                McpErrorCode::InvalidArgument.as_str(),
+                                "track_id required",
+                            )
+                        })?;
                     let param = q.param.ok_or_else(|| {
                         Failure::new(McpErrorCode::InvalidArgument.as_str(), "param required")
                     })?;
@@ -276,9 +887,16 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     encode(params::get_static_param(&Draft::new(snapshot), id, param))?
                 }
                 QueryKind::ParamBlocks => {
-                    let id = q.track_id.ok_or_else(|| {
-                        Failure::new(McpErrorCode::InvalidArgument.as_str(), "track_id required")
-                    })?;
+                    let id = q
+                        .track_id
+                        .clone()
+                        .or(q.root_track_id.clone())
+                        .ok_or_else(|| {
+                            Failure::new(
+                                McpErrorCode::InvalidArgument.as_str(),
+                                "track_id required",
+                            )
+                        })?;
                     let root = snapshot
                         .resolve_root_track_id(&id)
                         .ok_or_else(|| Failure::new(McpErrorCode::TrackNotFound.as_str(), id))?;
@@ -550,13 +1168,17 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     })
                 }
             };
-            Ok(json!({
+            let mut response = json!({
                 "ok": true,
                 "revision": revision,
                 "offset": offset,
                 "limit": limit,
                 "data": data
-            }))
+            });
+            if let Some(meta) = query_meta {
+                response["meta"] = meta;
+            }
+            Ok(response)
         }
         EditorRequest::Edit(request) => execute_edit(host, request),
         EditorRequest::History(request) => {
@@ -758,7 +1380,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
         EditorRequest::Wait(request) => execute_wait(host, request),
         EditorRequest::RenderPreview(request) => {
             let rev = current_revision(state, instance);
-            preview::execute_render_preview(state, &rev, request)
+            preview::execute_render_preview(state, control, &rev, request)
         }
         EditorRequest::Notebook(request) => execute_notebook(host, request),
         EditorRequest::VoicebankOpen(request) => voicebank::execute_open(host, request),
@@ -834,11 +1456,12 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
 
     let old_tracks: HashSet<String> = snapshot.tracks.iter().map(|t| t.id.clone()).collect();
     let old_clips: HashSet<String> = snapshot.clips.iter().map(|c| c.id.clone()).collect();
-    let (candidate, created) = draft::apply(
+    let (candidate, created, normalization_receipts) = draft::apply(
         snapshot.clone(),
         &expanded_operations,
         state.ui_settings_snapshot().lock_param_lines,
     )?;
+    let write_receipts = playback_rate_receipts(&candidate, &created, &expanded_operations);
     let syllable_plan_units = voicebank::apply_bindings(&candidate, &created, &plan_bindings);
     let created_tracks: Vec<String> = candidate
         .tracks
@@ -967,6 +1590,9 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
             audit.pop_front();
         }
     }
+    if committed {
+        voicebank::record_applied(host, &plan_bindings, &syllable_plan_units);
+    }
     let result = json!({
         "ok": true,
         "committed": committed,
@@ -976,6 +1602,8 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
         "created_track_ids": created_tracks,
         "created_clip_ids": created_clips,
         "syllable_plan_units": syllable_plan_units,
+        "write_receipts": write_receipts,
+        "normalization_receipts": normalization_receipts,
         "view_sync_pending": committed,
         "render_state": "check_app_status",
         "replayed": false,
@@ -1098,6 +1726,39 @@ fn audio_prefix_peak(path: &Path) -> Option<f64> {
     )
 }
 
+/// Count quarter notes continuously across speed changes. A meter change
+/// starts a new bar, even if the previous bar was incomplete.
+fn beat_position(tl: &hifishifter_kernel::state::TimelineState, t: f64) -> (Value, f64) {
+    let (mut pos, mut bpm, mut n, mut d) = (0., tl.bpm, 4u32, 4u32);
+    let (mut bar, mut quarters, mut since) = (1u64, 0.0, 0.0);
+    for point in tl
+        .tempo_map
+        .iter()
+        .flatten()
+        .take_while(|p| p.position_sec <= t)
+    {
+        let delta = (point.position_sec - pos) * bpm / 60.;
+        quarters += delta;
+        since += delta;
+        let meter = (point.numerator.unwrap_or(n), point.denominator.unwrap_or(d));
+        if meter != (n, d) {
+            bar += ((since * d as f64 / (4. * n as f64)) - 1e-9).ceil().max(0.) as u64;
+            since = 0.;
+            (n, d) = meter;
+        }
+        pos = point.position_sec;
+        bpm = point.bpm;
+    }
+    let delta = (t - pos) * bpm / 60.;
+    quarters += delta;
+    let beats = (since + delta) * d as f64 / 4.;
+    let index = (beats + 1e-9).floor() as u64;
+    (
+        json!({"sec":t,"bar":bar+index/n as u64,"beat":1+index%n as u64,"fraction":(beats-index as f64).max(0.),"bpm":bpm,"numerator":n,"denominator":d}),
+        quarters,
+    )
+}
+
 fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value, Failure> {
     if request.targets.is_empty() {
         return Err(Failure::new(
@@ -1199,6 +1860,7 @@ fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value
 
     let started = Instant::now();
     let deadline = started + Duration::from_millis(timeout_ms);
+    let mut retried = false;
     loop {
         let mut snapshot = state
             .timeline
@@ -1256,6 +1918,7 @@ fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value
             let manager = hifishifter_kernel::clip_rendering_state::global_clip_rendering_state()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            let mut blockers = Vec::new();
             let mut pending_clips = Vec::new();
             let mut failed_clips = Vec::new();
             let mut ready_clips = 0usize;
@@ -1295,6 +1958,16 @@ fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value
                         failed_clips.push(json!({ "clip_id": clip.id, "error": err }));
                     }
                     _ => {
+                        let reason = if !auto_bg {
+                            "background_disabled"
+                        } else {
+                            match manager.get_state(&clip.id).map(|i|i.state) {
+                            None=>"not_queued",
+                            Some(hifishifter_kernel::clip_rendering_state::ClipRenderingState::Rendering)=>"rendering",
+                            _=>"pending",
+                        }
+                        };
+                        blockers.push(json!({"clip_id":clip.id,"reason":reason}));
                         pending_clips.push(clip.id.clone());
                     }
                 }
@@ -1306,11 +1979,23 @@ fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value
             }
             status["clip_render"] = json!({
                 "ready": pending_clips.is_empty() && failed_clips.is_empty(),
+                "blockers":blockers,
+                "recovery":if !failed_clips.is_empty() {"inspect_failed_clip_media_and_algorithm"} else if pending_clips.is_empty() {"none"} else if !auto_bg {"enable_background_render_or_render_preview"} else {"check_pitch_analysis_then_retry_or_render_preview"},
                 "ready_clips": ready_clips,
                 "pending_clips": pending_clips,
                 "failed_clips": failed_clips,
                 "auto_background_render": auto_bg,
             });
+            drop(manager);
+            if !pending_clips.is_empty()
+                && auto_bg
+                && !retried
+                && request.trigger_analysis.unwrap_or(true)
+                && failed_clips.is_empty()
+            {
+                retried = true;
+                host.ensure_render();
+            }
             if !pending_clips.is_empty() && !auto_bg {
                 all_ready = false;
             }

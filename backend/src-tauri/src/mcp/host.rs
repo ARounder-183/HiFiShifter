@@ -20,6 +20,7 @@ pub(super) trait McpRuntimeHost: Sync {
     /// synchronous cache-to-root assembly). Used by the wait barrier's opt-in
     /// `trigger_analysis`; ordinary edits already enqueue via UpdateTimeline.
     fn request_clip_pitch_analysis(&self);
+    fn ensure_render(&self) {}
     fn request_view(&self, request: ViewRequest) -> Value;
     fn transport(&self, request: &TransportRequest) -> Value;
     fn playback_state(&self) -> Result<Value, Failure>;
@@ -52,6 +53,9 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
         super::sync_discovery_record(self.state(), self.control());
     }
 
+    fn ensure_render(&self) {
+        crate::commands::playback::ensure_render_pass_running(self.0);
+    }
     fn schedule_pitch_analysis(&self, root_track_id: &str) {
         crate::pitch_analysis::maybe_schedule_pitch_orig(&self.state().timeline, root_track_id);
     }

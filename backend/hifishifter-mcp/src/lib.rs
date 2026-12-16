@@ -1,6 +1,7 @@
 //! Protocol boundary. The App implements `EditorBackend`; this crate never owns a project copy.
 pub mod contract;
 pub mod discovery;
+pub mod normalize;
 pub mod server;
 pub mod stdio;
 pub mod voicebank;

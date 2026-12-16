@@ -9,6 +9,63 @@ use serde::{Deserialize, Serialize};
 
 use crate::voicebank::{PhoneSegment, ReviewState, ScopedTag, SyllableSegment, TransitionSegment};
 
+/// The clip-level effective playback rate range used by the native App editor.
+///
+/// `TimelineState::patch_clip_state` intentionally keeps this range for manual
+/// edits too. MCP planning and execution must share it instead of accepting a
+/// wider range and then reading back a silently clamped value.
+pub const PLAYBACK_RATE_MIN: f64 = 0.1;
+pub const PLAYBACK_RATE_MAX: f64 = 10.0;
+
+/// Default target peak used by placement normalization.
+pub const NORMALIZE_DEFAULT_PEAK_DBFS: f32 = -1.0;
+/// Default target RMS used by placement normalization.
+pub const NORMALIZE_DEFAULT_RMS_DBFS: f32 = -18.0;
+/// Hard upper bound for normalization gain (same as the native clip gain limit).
+pub const NORMALIZE_MAX_GAIN: f32 = 16.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NormalizeMode {
+    /// Normalize the window's absolute sample peak (`target_dbfs`, default -1 dBFS).
+    Peak,
+    /// Normalize the window's RMS level (`target_dbfs`, default -18 dBFS).
+    Rms,
+}
+
+/// Optional loudness normalization applied when an audio window is placed.
+///
+/// The measurement always uses the exact source window being placed. A `gain`
+/// supplied by the same placement is applied after normalization, so callers can
+/// still make relative level adjustments.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NormalizeSpec {
+    #[serde(default)]
+    pub mode: Option<NormalizeMode>,
+    /// Target level in dBFS. Peak mode defaults to -1, RMS mode to -18.
+    #[serde(default)]
+    pub target_dbfs: Option<f32>,
+    /// Upper bound for the computed linear gain (default 16).
+    #[serde(default)]
+    pub max_gain: Option<f32>,
+    /// When false a quiet-normalizing calculation never attenuates (default true).
+    #[serde(default)]
+    pub allow_attenuation: Option<bool>,
+}
+
+/// Native planning mode of one syllable unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanSyllableMode {
+    /// Consonant + vowel (CV) window from the target syllable itself.
+    Cv,
+    /// Continuous previous-vowel + target syllable window from the same phrase.
+    Vcv,
+    /// VC bridge aligned to the target consonant boundary plus the CV target.
+    Cvvc,
+}
+
 /// Canonical domain error codes returned when `CallToolResult.is_error == Some(true)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -153,6 +210,9 @@ pub enum Operation {
         source_start_sec: Option<f64>,
         length_sec: Option<f64>,
         playback_rate: Option<f32>,
+        /// Optional placement-time normalization measured over the exact source window.
+        #[serde(default)]
+        normalize: Option<NormalizeSpec>,
     },
     /// Import Top-K ranked vocal candidates into a single Clip's Takes in one step.
     /// Candidate 0 becomes the active take; remaining candidates become alternative takes
@@ -261,6 +321,9 @@ pub struct CandidateTakeSpec {
     pub length_sec: Option<f64>,
     pub playback_rate: Option<f32>,
     pub gain: Option<f32>,
+    /// Optional per-candidate placement-time normalization.
+    #[serde(default)]
+    pub normalize: Option<NormalizeSpec>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -345,7 +408,7 @@ pub enum CurveTransform {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CurveAnchor {
     /// Absolute project time in seconds.
@@ -356,7 +419,7 @@ pub struct CurveAnchor {
     pub shape_to_next: Option<CurveSegmentShape>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CurveSegmentShape {
     Linear,
@@ -392,6 +455,7 @@ pub struct TempoPoint {
 #[serde(rename_all = "snake_case")]
 pub enum QueryKind {
     Timeline,
+    BeatPosition,
     Tracks,
     Clips,
     Curve,
@@ -407,10 +471,34 @@ pub enum QueryKind {
     Phrases,
 }
 
+impl QueryKind {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Timeline => "timeline",
+            Self::BeatPosition => "beat_position",
+            Self::Tracks => "tracks",
+            Self::Clips => "clips",
+            Self::Curve => "curve",
+            Self::Static => "static",
+            Self::ParamBlocks => "param_blocks",
+            Self::Settings => "settings",
+            Self::Playback => "playback",
+            Self::History => "history",
+            Self::Render => "render",
+            Self::Notebook => "notebook",
+            Self::Ledger => "ledger",
+            Self::Phrases => "phrases",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueryRequest {
     pub kind: QueryKind,
+    /// Required for `curve`, `static` and `param_blocks`; may be a root or child track ID
+    /// (child virtual parameters use their own synthetic parameter ID). Canonical spelling;
+    /// for root tracks `root_track_id` is accepted as an alias when this field is omitted.
     pub track_id: Option<String>,
     pub clip_id: Option<String>,
     pub param: Option<String>,
@@ -422,6 +510,9 @@ pub struct QueryRequest {
     pub library_id: Option<String>,
     #[serde(default)]
     pub phrase_ids: Option<Vec<String>>,
+    /// Root track for `kind=phrases` checks (also used by `hfs_wait_ready`).
+    /// For `kind=curve`/`static`/`param_blocks` it is accepted as an alias for `track_id`
+    /// when `track_id` is omitted (root tracks only).
     #[serde(default)]
     pub root_track_id: Option<String>,
     #[serde(default)]
@@ -430,6 +521,14 @@ pub struct QueryRequest {
     pub project_end_sec: Option<f64>,
     #[serde(default)]
     pub reference_track_id: Option<String>,
+    /// `kind=clips` only: `true` opts in to the legacy inline `waveform_preview` float
+    /// array (large). Default/`false` returns local waveform file addresses instead.
+    #[serde(default)]
+    pub include_waveform: Option<bool>,
+    /// `kind=clips` only: project each clip to `id` plus these field names.
+    /// Omission preserves the legacy full clip object. Unknown fields are rejected.
+    #[serde(default)]
+    pub fields: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -564,9 +663,27 @@ pub struct WaitRequest {
 /// Bounded offline mixdown & deterministic acoustic QA self-check for Agents.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct PreviewWorkspace {
+    /// Absolute local directory that receives a fresh server-named job folder
+    /// containing the WAV files and `manifest.json`.
+    pub directory: String,
+    /// Optional caller tag recorded in the manifest and job folder name.
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// Concatenate all compare groups (in request order) into `reel.wav`,
+    /// separated by 250 ms of silence.
+    #[serde(default)]
+    pub reel: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RenderPreviewRequest {
     pub start_sec: f64,
     pub end_sec: f64,
+    /// Optional project revision guard: refuse to render a stale snapshot.
+    #[serde(default)]
+    pub expected_revision: Option<String>,
     /// Optional subset of tracks (root or child) to solo-isolate in an offscreen snapshot.
     #[serde(default)]
     pub track_ids: Option<Vec<String>>,
@@ -576,12 +693,18 @@ pub struct RenderPreviewRequest {
     /// Whether to apply vocal synthesis / pitch curves (`true` by default; `false` renders dry arrangement).
     #[serde(default)]
     pub apply_pitch_edit: Option<bool>,
-    /// Optional absolute `.wav` path to save a copy of the rendered preview.
+    /// Optional absolute `.wav` path to save the rendered preview (local file).
     #[serde(default)]
     pub output_wav_path: Option<String>,
-    /// Include the preview as MCP `audio/wav` content. Inline audio is capped at 2.5 MB.
+    /// Deprecated and ignored: previews are always written to a local WAV file.
+    /// No base64/audio content block is transferred through MCP.
     #[serde(default)]
     pub include_audio: Option<bool>,
+    /// Optional per-request workspace output. Mutually exclusive with
+    /// `output_wav_path`; omitted uses the MCP session workspace (or its
+    /// local temporary fallback).
+    #[serde(default)]
+    pub workspace: Option<PreviewWorkspace>,
     /// Must be `true` to replace an existing `.wav` file at `output_wav_path`.
     #[serde(default)]
     pub overwrite: Option<bool>,
@@ -677,31 +800,152 @@ pub struct VoicebankQueryRequest {
     pub offset: Option<usize>,
 }
 
+/// Per-side seam/fade override. `fade_sec` and `shape` set both sides; the
+/// explicit `fade_in_*` / `fade_out_*` fields take precedence for their side.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSeamOverride {
+    #[serde(default)]
+    pub fade_sec: Option<f64>,
+    #[serde(default)]
+    pub fade_in_sec: Option<f64>,
+    #[serde(default)]
+    pub fade_out_sec: Option<f64>,
+    /// Clip fade shape (1.0 is the native linear shape).
+    #[serde(default)]
+    pub shape: Option<f64>,
+    #[serde(default)]
+    pub fade_in_shape: Option<f64>,
+    #[serde(default)]
+    pub fade_out_shape: Option<f64>,
+}
+
+/// Independent seam overrides for a planned unit.
+///
+/// `left`/`right` address the outer unit edges, role fields override every side
+/// of that part role, and apply order is: unit outer fades → left/right → role.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyllablePlanSeams {
+    #[serde(default)]
+    pub left: Option<PlanSeamOverride>,
+    #[serde(default)]
+    pub right: Option<PlanSeamOverride>,
+    #[serde(default)]
+    pub head: Option<PlanSeamOverride>,
+    #[serde(default)]
+    pub vowel: Option<PlanSeamOverride>,
+    #[serde(default)]
+    pub tail: Option<PlanSeamOverride>,
+    #[serde(default)]
+    pub transition: Option<PlanSeamOverride>,
+    /// Left-neighbour VC bridge part used by `mode = cvvc`.
+    #[serde(default)]
+    pub vc: Option<PlanSeamOverride>,
+}
+
+/// One clip chosen by the caller. All windows are half-open seconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceFragment {
+    /// Defaults to the unit candidate. Use another candidate for a cross-sample cut.
+    pub candidate_id: Option<String>,
+    pub source_window_sec: [f64; 2],
+    /// Absolute onset, or omit to follow the preceding fragment/unit.
+    pub start_sec: Option<f64>,
+    /// Signed separation from previous end: positive gap, zero abut, negative overlap.
+    pub gap_sec: Option<f64>,
+    pub playback_rate: Option<f64>,
+    pub name: Option<String>,
+    pub gain: Option<f64>,
+    pub fade_in_sec: Option<f64>,
+    pub fade_out_sec: Option<f64>,
+    pub fade_in_shape: Option<f64>,
+    pub fade_out_shape: Option<f64>,
+}
+
 /// One target syllable/segment in a read-only arrangement plan.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SyllablePlanUnit {
+    /// Explicit media cuts. No phonetic splitting, automatic fades or stretching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fragments: Option<Vec<crate::contract::VoiceFragment>>,
+    /// Per-parameter contours on this unit's root track, in absolute project seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<std::collections::BTreeMap<String, Vec<crate::contract::CurveAnchor>>>,
+
     pub unit_id: String,
     pub candidate_id: String,
     /// Project-time vowel anchor (`A`).
-    pub anchor_sec: f64,
+    /// Required for new placements; optional on `replace` where the server
+    /// reuses the geometry bound to the applied source plan.
+    #[serde(default)]
+    pub anchor_sec: Option<f64>,
     /// Project-time release end (`E`).
-    pub end_sec: f64,
+    /// Required for new placements; optional on `replace`.
+    #[serde(default)]
+    pub end_sec: Option<f64>,
     #[serde(default)]
     pub stable_vowel_region_sec: Option<[f64; 2]>,
     #[serde(default)]
     pub transition: Option<String>,
+    /// Planning mode: `cv` (default), `vcv`, or `cvvc`.
+    #[serde(default)]
+    pub mode: Option<PlanSyllableMode>,
+    /// Previous nucleus label required by `vcv` / `cvvc`.
+    #[serde(default)]
+    pub previous_vowel: Option<String>,
+    /// Canonical transition candidate ID used by `vcv` / `cvvc`; for `cvvc`
+    /// it may come from another phrase (cross-phrase VC).
+    #[serde(default)]
+    pub transition_candidate_id: Option<String>,
     #[serde(default)]
     pub fade_sec: Option<f64>,
+    /// Independent outer (left) fade. Overrides `fade_sec` for the left edge.
+    #[serde(default)]
+    pub fade_in_sec: Option<f64>,
+    /// Independent outer (right) fade. Overrides `fade_sec` for the right edge.
+    #[serde(default)]
+    pub fade_out_sec: Option<f64>,
+    /// Per-edge/per-role seam overrides.
+    #[serde(default)]
+    pub seams: Option<SyllablePlanSeams>,
+    /// Complete F0 control-point contour in absolute project seconds. First and
+    /// last point must match the unit main window boundaries. Mutually exclusive
+    /// with `target_pitch_midi`.
+    #[serde(default)]
+    pub pitch_contour: Option<Vec<CurveAnchor>>,
+    /// Optional placement-time normalization. In a plan it is computed once per
+    /// unit over the union of that unit's part source windows (the whole syllable,
+    /// e.g. k/a as one sound) and shared by all its parts.
+    #[serde(default)]
+    pub normalize: Option<NormalizeSpec>,
     #[serde(default)]
     pub gain: Option<f32>,
     #[serde(default)]
     pub target_pitch_midi: Option<f32>,
 }
 
+/// Replace one or more already-applied planned units while keeping their
+/// anchor/end geometry and every other clip/curve in the project.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanReplaceRequest {
+    /// Plan id that was successfully applied and whose server-side unit → part
+    /// → clip/take binding is authoritative.
+    pub source_plan_id: String,
+    /// Applied unit ids to regenerate. `units` in the same request must contain
+    /// exactly these unit ids (typically with a new `candidate_id`).
+    pub unit_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlanSyllablesRequest {
+    /// Reuse the complete uncommitted prefix from a compatible plan.
+    #[serde(default)]
+    pub append_from_plan_id: Option<String>,
     pub library_id: String,
     pub library_revision: String,
     pub root_track_id: String,
@@ -712,6 +956,10 @@ pub struct PlanSyllablesRequest {
     /// Trial plans allow auto_draft only when explicitly enabled (default false).
     #[serde(default)]
     pub allow_unconfirmed_auto: Option<bool>,
+    /// Regenerate applied units by server-side binding instead of client-side
+    /// query-array indexes. Only plans applied in this MCP session are accepted.
+    #[serde(default)]
+    pub replace: Option<PlanReplaceRequest>,
     pub units: Vec<SyllablePlanUnit>,
 }
 
@@ -734,6 +982,9 @@ pub struct ComparePreviewGroup {
 pub struct ComparePreviewRequest {
     pub start_sec: f64,
     pub end_sec: f64,
+    /// Optional project revision guard: refuse to render a stale snapshot.
+    #[serde(default)]
+    pub expected_revision: Option<String>,
     #[serde(default)]
     pub padding_before_sec: Option<f64>,
     #[serde(default)]
@@ -754,6 +1005,10 @@ pub struct ComparePreviewRequest {
     pub include_audio: Option<bool>,
     #[serde(default)]
     pub output_wav_path: Option<String>,
+    /// Optional per-request workspace output (fresh job folder + manifest).
+    /// Mutually exclusive with `output_wav_path`.
+    #[serde(default)]
+    pub workspace: Option<PreviewWorkspace>,
     #[serde(default)]
     pub overwrite: Option<bool>,
 }
@@ -858,6 +1113,7 @@ pub struct VoicebankReviewRequest {
 #[derive(Debug, Clone)]
 pub enum EditorRequest {
     Context,
+    Workspace(WorkspaceRequest),
     Capabilities(TargetRequest),
     Query(QueryRequest),
     Edit(EditRequest),
@@ -875,4 +1131,19 @@ pub enum EditorRequest {
     ComparePreview(ComparePreviewRequest),
     ExportAudio(ExportAudioRequest),
     VoicebankReview(VoicebankReviewRequest),
+}
+
+/// Set, clear or read the per-MCP-session local workspace. All preview and
+/// waveform files are written below this directory; project edits and undo
+/// history are unaffected.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceRequest {
+    /// Absolute local directory. Omit together with `clear` to read status.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Clear the configured workspace (local previews then use the OS temp
+    /// fallback) without deleting files already written.
+    #[serde(default)]
+    pub clear: Option<bool>,
 }

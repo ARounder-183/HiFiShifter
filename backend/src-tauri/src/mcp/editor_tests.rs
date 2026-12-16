@@ -1,6 +1,5 @@
 use super::*;
 use crate::mcp::host::HeadlessMcpHost;
-use base64::Engine as _;
 
 fn write_sine_wav(path: &std::path::Path, freq_hz: f64, duration_sec: f64) {
     let sr = 44_100u32;
@@ -517,6 +516,111 @@ fn voicebank_p0_plan_apply_compare_and_review_round_trip() {
         .is_empty());
     let new_revision = applied["revision"].as_str().unwrap().to_string();
 
+    // Applied units expose a stable server-side part mapping; replace uses it
+    // instead of any query array index.
+    let first_parts = applied["syllable_plan_units"][0]["parts"]
+        .as_array()
+        .expect("parts binding");
+    assert_eq!(first_parts.len(), 3);
+    assert_eq!(first_parts[0]["role"], "head");
+    assert_eq!(first_parts[1]["role"], "vowel");
+    assert_eq!(first_parts[2]["role"], "tail");
+    for (index, part) in first_parts.iter().enumerate() {
+        assert_eq!(part["part_index"], index);
+        assert!(part["client_id"].as_str().is_some());
+        assert!(part["clip_id"].as_str().is_some());
+        assert!(part["take_id"].as_str().is_some(), "{part}");
+        assert!(part["source_window_sec"].is_array(), "{part}");
+        assert!(part["project_window_sec"].is_array(), "{part}");
+        assert!(part["fade_in_sec"].is_number(), "{part}");
+        assert!(part["fade_out_sec"].is_number(), "{part}");
+    }
+    let old_clip_ids: Vec<String> = applied["syllable_plan_units"][0]["clip_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    let replace: PlanSyllablesRequest = serde_json::from_value(json!({
+        "library_id": "demo-ja",
+        "library_revision": library_revision,
+        "root_track_id": lead_track,
+        "expected_revision": new_revision,
+        "allow_unconfirmed_auto": true,
+        "replace": { "source_plan_id": plan_id, "unit_ids": ["ka"] },
+        "units": [{ "unit_id": "ka", "candidate_id": candidate_id }]
+    }))
+    .unwrap();
+    let planned_replace = execute_with_host(&host, EditorRequest::PlanSyllables(replace));
+    assert_eq!(planned_replace["ok"], true, "{planned_replace}");
+    assert_eq!(
+        planned_replace["units"][0]["replaced_clip_ids"],
+        serde_json::to_value(&old_clip_ids).unwrap()
+    );
+    assert_eq!(planned_replace["operations"][0]["kind"], "remove_clip");
+    assert!(planned_replace["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|operation| operation["kind"] == "import_clip"));
+    let replacement_plan_id = planned_replace["plan_id"].as_str().unwrap().to_string();
+
+    // A plan that was never applied is not a valid replace source.
+    let unapplied_replace: PlanSyllablesRequest = serde_json::from_value(json!({
+        "library_id": "demo-ja",
+        "library_revision": library_revision,
+        "root_track_id": lead_track,
+        "expected_revision": new_revision,
+        "allow_unconfirmed_auto": true,
+        "replace": { "source_plan_id": replacement_plan_id, "unit_ids": ["ka"] },
+        "units": [{ "unit_id": "ka", "candidate_id": candidate_id }]
+    }))
+    .unwrap();
+    let refused = execute_with_host(&host, EditorRequest::PlanSyllables(unapplied_replace));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["code"], "PLAN_STALE", "{refused}");
+
+    let replace_edit: EditRequest = serde_json::from_value(json!({
+        "expected_revision": new_revision,
+        "idempotency_key": "voicebank-replace-1",
+        "operations": [{
+            "kind": "apply_syllable_plan",
+            "plan_id": replacement_plan_id,
+            "library_revision": library_revision
+        }]
+    }))
+    .unwrap();
+    let replaced = execute_with_host(&host, EditorRequest::Edit(replace_edit));
+    assert_eq!(replaced["ok"], true, "{replaced}");
+    let replaced_unit = &replaced["syllable_plan_units"][0];
+    assert_eq!(replaced_unit["unit_id"], "ka");
+    let replaced_clip_ids: Vec<String> = replaced_unit["clip_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(replaced_clip_ids.len(), old_clip_ids.len());
+    assert_ne!(replaced_clip_ids, old_clip_ids);
+    {
+        let tl = host
+            .app_state
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert!(old_clip_ids
+            .iter()
+            .all(|id| tl.clips.iter().all(|clip| &clip.id != id)));
+        assert!(replaced_clip_ids
+            .iter()
+            .all(|id| tl.clips.iter().any(|clip| &clip.id == id)));
+        assert_eq!(
+            tl.clips.len(),
+            replaced_clip_ids.len(),
+            "replace must atomically swap the unit's clips"
+        );
+    }
+
     let export_output = root.join("long-export.wav");
     let project_copy = root.join("copy-project.hshp");
     let export: ExportAudioRequest = serde_json::from_value(json!({
@@ -672,11 +776,17 @@ fn wait_barrier_and_render_preview_deliver_closed_loop_audio_qa() {
     let rendered = execute_with_host(&host, EditorRequest::RenderPreview(preview_req.clone()));
     assert_eq!(rendered["ok"], true, "{rendered}");
     assert!(wav_out.is_file());
-    let audio_b64 = rendered["audio_base64"].as_str().unwrap();
-    let audio_bytes = base64::engine::general_purpose::STANDARD
-        .decode(audio_b64)
-        .unwrap();
+    assert!(rendered.get("audio_base64").is_none(), "{rendered}");
+    assert_eq!(rendered["local_file"], true);
+    let audio_bytes = std::fs::read(&wav_out).unwrap();
     assert_eq!(&audio_bytes[..4], b"RIFF");
+    assert_eq!(rendered["bytes_written"], audio_bytes.len() as u64);
+    assert_eq!(rendered["sha256"].as_str().unwrap().len(), 64);
+    assert!(rendered["warnings"]
+        .as_array()
+        .is_some_and(|warnings| warnings
+            .iter()
+            .any(|w| w == "include_audio_ignored_local_files_only")));
     let inline_preview = execute_with_host(
         &host,
         EditorRequest::RenderPreview(
@@ -690,13 +800,17 @@ fn wait_barrier_and_render_preview_deliver_closed_loop_audio_qa() {
         ),
     );
     assert_eq!(inline_preview["ok"], true, "{inline_preview}");
-    assert_eq!(inline_preview["output_wav_path"], Value::Null);
-    assert_eq!(
-        &base64::engine::general_purpose::STANDARD
-            .decode(inline_preview["audio_base64"].as_str().unwrap())
-            .unwrap()[..4],
-        b"RIFF"
+    assert!(
+        inline_preview.get("audio_base64").is_none(),
+        "{inline_preview}"
     );
+    let local_preview = inline_preview["output_wav_path"].as_str().unwrap();
+    assert!(
+        std::path::Path::new(local_preview).is_file(),
+        "{local_preview}"
+    );
+    assert_eq!(&std::fs::read(local_preview).unwrap()[..4], b"RIFF");
+    assert!(inline_preview["manifest_path"].as_str().is_some());
     assert!(rendered["metrics"]["peak_dbfs"].as_f64().unwrap() > -25.0);
     assert_eq!(rendered["metrics"]["clipped_samples"], 0);
     assert_eq!(rendered["metrics"]["non_finite_samples"], 0);
@@ -724,4 +838,347 @@ fn wait_barrier_and_render_preview_deliver_closed_loop_audio_qa() {
         ledger_res["data"]["entries"][0]["idempotency_key"],
         "place-sine-1"
     );
+}
+
+#[test]
+fn edit_receipts_show_requested_actual_rate_and_reject_raw157_clamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("rate.wav");
+    write_sine_wav(&wav, 220.0, 1.0);
+    let host = HeadlessMcpHost::default();
+    let ctx = execute_with_host(&host, EditorRequest::Context);
+    let rev = ctx["revision"].as_str().unwrap().to_string();
+    let main_track = "track_main";
+
+    let request = |rate: f64| -> EditRequest {
+        serde_json::from_value(json!({
+            "expected_revision": rev,
+            "idempotency_key": format!("rate-{rate}"),
+            "operations": [{
+                "kind": "import_clip",
+                "client_id": "rate_clip",
+                "track_id": main_track,
+                "path": wav.to_string_lossy(),
+                "start_sec": 0.0,
+                "source_start_sec": 0.0,
+                "length_sec": 1.0 / rate,
+                "playback_rate": rate
+            }]
+        }))
+        .unwrap()
+    };
+
+    let rejected = execute_with_host(&host, EditorRequest::Edit(request(0.075757)));
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    assert_eq!(rejected["code"], "INVALID_ARGUMENT");
+    assert_eq!(rejected["details"]["field"], "playback_rate");
+    assert!(rejected["details"]["actual"].is_null());
+    assert_eq!(rejected["details"]["min"], 0.1);
+    assert_eq!(rejected["details"]["max"], 10.0);
+    assert_eq!(rejected["details"]["reason"], "playback_rate_out_of_range");
+    assert!(host.app_state.timeline.lock().unwrap().clips.is_empty());
+
+    let accepted = execute_with_host(&host, EditorRequest::Edit(request(0.125)));
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    assert_eq!(accepted["write_receipts"][0]["field"], "clip.playback_rate");
+    assert_eq!(accepted["write_receipts"][0]["requested"], 0.125);
+    assert_eq!(accepted["write_receipts"][0]["actual"], 0.125);
+    assert_eq!(accepted["write_receipts"][0]["matches_request"], true);
+    assert_eq!(
+        accepted["write_receipts"][0]["effective_source"],
+        "readback from timeline clip after applying the edit batch"
+    );
+    let clip_id = accepted["created_ids"]["rate_clip"].as_str().unwrap();
+    assert_eq!(accepted["write_receipts"][0]["clip_id"], clip_id);
+}
+
+#[test]
+fn query_projection_and_curve_contracts_are_compatible_and_actionable() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("tone.wav");
+    write_sine_wav(&wav, 330.0, 0.8);
+    let host = HeadlessMcpHost::default();
+    let ctx = execute_with_host(&host, EditorRequest::Context);
+    let rev = ctx["revision"].as_str().unwrap().to_string();
+    let main_track = "track_main";
+
+    let edit: EditRequest = serde_json::from_value(json!({
+        "expected_revision": rev,
+        "idempotency_key": "query-contract-clip",
+        "operations": [
+            {
+                "kind": "import_clip",
+                "client_id": "tone",
+                "track_id": main_track,
+                "path": wav.to_string_lossy(),
+                "start_sec": 0.0,
+                "length_sec": 0.6,
+                "playback_rate": 0.5
+            },
+            {
+                "kind": "patch_clip",
+                "clip_id": "tone",
+                "patch": { "fade_in_sec": 0.03, "fade_out_sec": 0.04, "gain": 0.6 }
+            }
+        ]
+    }))
+    .unwrap();
+    let applied = execute_with_host(&host, EditorRequest::Edit(edit));
+    assert_eq!(applied["ok"], true, "{applied}");
+
+    // Explicit opt-in still carries the legacy inline waveform and all existing fields.
+    let legacy: QueryRequest =
+        serde_json::from_value(json!({"kind":"clips", "include_waveform": true})).unwrap();
+    let legacy = execute_with_host(&host, EditorRequest::Query(legacy));
+    assert_eq!(legacy["ok"], true, "{legacy}");
+    assert!(legacy["data"][0]["waveform_preview"].is_array());
+    assert!(legacy["data"][0]["takes"].is_array());
+
+    // Lightweight readback drops waveforms but keeps source window, fades, takes and gains.
+    let project_fields = json!([
+        "track_id",
+        "source_path",
+        "source_start_sec",
+        "source_end_sec",
+        "start_sec",
+        "length_sec",
+        "fade_in_sec",
+        "fade_out_sec",
+        "takes",
+        "gain",
+        "clip_gain",
+        "playback_rate"
+    ]);
+    let light: QueryRequest = serde_json::from_value(json!({
+        "kind": "clips",
+        "include_waveform": false,
+        "fields": project_fields
+    }))
+    .unwrap();
+    let light = execute_with_host(&host, EditorRequest::Query(light));
+    assert_eq!(light["ok"], true, "{light}");
+    let clip = light["data"][0].as_object().unwrap();
+    assert!(clip.contains_key("id"));
+    assert_eq!(clip.len(), 13);
+    assert_eq!(clip["source_start_sec"], 0.0);
+    assert!(
+        !clip.contains_key("played"),
+        "unknown fields are never silently added"
+    );
+    assert!(clip["takes"]
+        .as_array()
+        .is_some_and(|takes| !takes.is_empty()));
+    assert_eq!(clip["fade_in_sec"].as_f64().unwrap(), 0.03);
+    assert!((clip["gain"].as_f64().unwrap() - 0.6).abs() < 1e-6);
+    assert!(!clip.contains_key("waveform_preview"));
+
+    let light_only: QueryRequest = serde_json::from_value(json!({
+        "kind": "clips",
+        "include_waveform": false
+    }))
+    .unwrap();
+    let light_only = execute_with_host(&host, EditorRequest::Query(light_only));
+    assert_eq!(light_only["ok"], true, "{light_only}");
+    assert!(light_only["data"][0]["waveform_preview"].is_null());
+    assert_eq!(light_only["meta"]["waveform_preview_storage"], "local_file");
+    let waveform_file = light_only["data"][0]["waveform_preview_file"]
+        .as_str()
+        .expect("default clip query must return a local waveform SVG path");
+    assert!(waveform_file.ends_with(".svg"), "{waveform_file}");
+    assert!(
+        std::path::Path::new(waveform_file).is_file(),
+        "{waveform_file}"
+    );
+    let waveform_json = light_only["data"][0]["waveform_preview_json_file"]
+        .as_str()
+        .expect("local waveform JSON path");
+    assert!(
+        std::path::Path::new(waveform_json).is_file(),
+        "{waveform_json}"
+    );
+    assert_eq!(
+        light_only["data"][0]["waveform_preview_summary"]["points"],
+        4096
+    );
+    let default_only: QueryRequest = serde_json::from_value(json!({"kind":"clips"})).unwrap();
+    let default_only = execute_with_host(&host, EditorRequest::Query(default_only));
+    assert_eq!(default_only["ok"], true, "{default_only}");
+    assert_eq!(default_only["meta"]["include_waveform"], false);
+    assert!(default_only["data"][0]["waveform_preview"].is_null());
+    let legacy_chars = legacy.to_string().len();
+    let light_chars = default_only.to_string().len();
+    assert!(
+        light_chars < legacy_chars,
+        "{light_chars} !< {legacy_chars}"
+    );
+
+    let typo: QueryRequest = serde_json::from_value(json!({
+        "kind": "clips",
+        "fields": ["id", "source_windw"]
+    }))
+    .unwrap();
+    let typo = execute_with_host(&host, EditorRequest::Query(typo));
+    assert_eq!(typo["ok"], false);
+    assert_eq!(typo["code"], "INVALID_ARGUMENT");
+    assert_eq!(typo["details"]["unknown_fields"], json!(["source_windw"]));
+    assert!(typo["details"]["available_fields"]
+        .as_array()
+        .is_some_and(|fields| fields.iter().any(|field| field == "source_start_sec")));
+
+    // The field-report spelling now works as an alias instead of a bare INVALID_ARGUMENT.
+    let alias_curve: QueryRequest = serde_json::from_value(json!({
+        "kind": "curve",
+        "root_track_id": main_track,
+        "param": "pitch",
+        "frame_count": 10
+    }))
+    .unwrap();
+    let alias_curve = execute_with_host(&host, EditorRequest::Query(alias_curve));
+    assert_eq!(alias_curve["ok"], true, "{alias_curve}");
+    assert_eq!(alias_curve["data"]["track_id_alias_used"], true);
+    assert_eq!(alias_curve["data"]["target_track_id"], main_track);
+    assert_eq!(alias_curve["data"]["edited"], json!([]));
+
+    // Missing both spellings is still an actionable INVALID_ARGUMENT.
+    let missing_curve: QueryRequest = serde_json::from_value(json!({
+        "kind": "curve",
+        "param": "pitch"
+    }))
+    .unwrap();
+    let missing_curve = execute_with_host(&host, EditorRequest::Query(missing_curve));
+    assert_eq!(missing_curve["ok"], false);
+    assert_eq!(missing_curve["code"], "INVALID_ARGUMENT");
+    assert_eq!(
+        missing_curve["details"]["missing_fields"],
+        json!(["track_id"])
+    );
+    assert_eq!(missing_curve["details"]["example"]["kind"], "curve");
+
+    // Compose is off on the fixture: `edited` is still present (empty), with explicit semantics.
+    let curve: QueryRequest = serde_json::from_value(json!({
+        "kind": "curve",
+        "track_id": main_track,
+        "param": "pitch",
+        "start_frame": 0,
+        "frame_count": 10
+    }))
+    .unwrap();
+    let curve = execute_with_host(&host, EditorRequest::Query(curve));
+    assert_eq!(curve["ok"], true, "{curve}");
+    assert_eq!(curve["data"]["edited"], json!([]));
+    assert!(curve["data"]["orig"].is_array());
+    assert!(curve["data"]["edit"].is_array());
+    assert_eq!(curve["data"]["compose_enabled"], false);
+    assert_eq!(curve["data"]["empty_reason"], "compose_disabled");
+    assert_eq!(curve["data"]["analysis_pending"], false);
+    assert_eq!(curve["data"]["target_track_id"], main_track);
+
+    let caps = execute_with_host(
+        &host,
+        EditorRequest::Capabilities(TargetRequest {
+            track_id: Some(main_track.into()),
+        }),
+    );
+    assert_eq!(caps["ok"], true, "{caps}");
+    assert_eq!(caps["playback_rate_range"]["min"], 0.1);
+    assert_eq!(caps["playback_rate_range"]["max"], 10.0);
+    assert_eq!(
+        caps["query_contracts"]["curve"]["required_fields"],
+        json!(["track_id", "param"])
+    );
+    assert_eq!(caps["query_contracts"]["curve"]["example"]["kind"], "curve");
+    assert_eq!(
+        caps["query_contracts"]["curve"]["always_present_response_fields"],
+        json!([
+            "orig",
+            "edit",
+            "edited",
+            "analysis_pending",
+            "compose_enabled",
+            "empty_reason"
+        ])
+    );
+    assert_eq!(
+        caps["wait_contracts"]["pitch_analysis"]["root_track_field"],
+        "root_track_id"
+    );
+    assert!(caps["wait_contracts"]["common"]["notes"]
+        .as_str()
+        .is_some_and(|notes| notes.contains("does not take expected_revision")));
+}
+
+#[test]
+fn workspace_setting_drives_local_preview_files_without_server_transfer() {
+    let host = HeadlessMcpHost::default();
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("工作 区");
+    let set: WorkspaceRequest =
+        serde_json::from_value(json!({"path": target.to_string_lossy()})).unwrap();
+    let status = execute_with_host(&host, EditorRequest::Workspace(set));
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(status["configured"], true);
+    assert_eq!(status["local_file_only"], true);
+    let canonical = std::fs::canonicalize(&target).unwrap();
+    assert_eq!(status["path"], canonical.to_string_lossy().as_ref());
+
+    let ctx = execute_with_host(&host, EditorRequest::Context);
+    assert_eq!(ctx["preview_transport"], "local_wav_files_only");
+    assert_eq!(ctx["workspace"]["configured"], true);
+    assert_eq!(
+        ctx["workspace"]["path"],
+        canonical.to_string_lossy().as_ref()
+    );
+
+    let preview: RenderPreviewRequest = serde_json::from_value(json!({
+        "start_sec": 0.0,
+        "end_sec": 0.2,
+        "include_audio": true
+    }))
+    .unwrap();
+    let rendered = execute_with_host(&host, EditorRequest::RenderPreview(preview));
+    assert_eq!(rendered["ok"], true, "{rendered}");
+    assert!(rendered.get("audio_base64").is_none(), "{rendered}");
+    assert_eq!(rendered["local_file"], true);
+    let path = rendered["output_wav_path"].as_str().unwrap();
+    assert!(
+        std::path::Path::new(path).starts_with(&canonical),
+        "{path} must stay inside {}",
+        canonical.display()
+    );
+    assert!(std::path::Path::new(path).is_file());
+    assert!(rendered["manifest_path"]
+        .as_str()
+        .is_some_and(|manifest| std::path::Path::new(manifest).is_file()));
+    assert!(rendered["warnings"]
+        .as_array()
+        .is_some_and(|warnings| warnings
+            .iter()
+            .any(|warning| warning == "include_audio_ignored_local_files_only")));
+
+    let clear: WorkspaceRequest = serde_json::from_value(json!({"clear": true})).unwrap();
+    let cleared = execute_with_host(&host, EditorRequest::Workspace(clear));
+    assert_eq!(cleared["configured"], false);
+    assert!(std::path::Path::new(path).is_file());
+}
+
+#[test]
+fn beat_query_and_edit_revision_ignore_analysis_only() {
+    let mut tl = hifishifter_kernel::state::TimelineState::default();
+    tl.bpm = 120.;
+    let (pos, q) = beat_position(&tl, 2.75);
+    assert_eq!(pos["bar"], 2);
+    assert_eq!(pos["beat"], 2);
+    assert_eq!(pos["fraction"], 0.5);
+    assert_eq!(q, 5.5);
+    let id = tl.add_track(None, None, None);
+    tl.ensure_params_for_root(&id);
+    let fp = hifishifter_kernel::state::timeline_edit_fingerprint;
+    let before = fp(&tl);
+    let p = tl.params_by_root_track.get_mut(&id).unwrap();
+    p.pitch_orig = vec![64.; 50];
+    p.pitch_orig_key = Some("ready".into());
+    p.dyn_orig = vec![0.1; 50];
+    assert_eq!(fp(&tl), before);
+    tl.params_by_root_track.get_mut(&id).unwrap().pitch_edit = vec![66.; 50];
+    assert_ne!(fp(&tl), before);
 }

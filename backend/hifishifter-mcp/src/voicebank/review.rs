@@ -798,6 +798,10 @@ pub struct SourceRecord {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReviewAuditRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wav_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks_sha256: Option<String>,
     pub phrase_id: String,
     pub object_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -823,6 +827,8 @@ pub struct ReviewAuditRecord {
 impl ReviewAuditRecord {
     pub fn new(phrase_id: impl Into<String>, object_id: impl Into<String>) -> Self {
         Self {
+            wav_sha256: None,
+            marks_sha256: None,
             phrase_id: phrase_id.into(),
             object_id: object_id.into(),
             time_window_sec: None,
@@ -2131,6 +2137,8 @@ impl ReviewAuditRecord {
         Self {
             phrase_id: phrase_id.to_owned(),
             object_id: audit.object_id.clone(),
+            wav_sha256: None,
+            marks_sha256: None,
             time_window_sec: audit.time_window_sec,
             source_version: audit.source_version.clone(),
             method: audit.method.clone(),

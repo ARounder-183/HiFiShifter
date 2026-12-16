@@ -39,10 +39,19 @@ impl EditorServer {
         result_from_backend(self.backend.execute(request).await)
     }
     #[tool(
-        description = "Read the visible HiFiShifter project's current revision, per-root-track scope_revisions, effective App settings and connection state. Call this first. No audio or model inference is run."
+        description = "Read the visible HiFiShifter project's current revision, per-root-track scope_revisions, effective App settings, connection state and per-session local preview workspace status (effective_root, preview_dir, waveform_dir). Call this first. No audio or model inference is run."
     )]
     async fn hfs_get_context(&self) -> CallToolResult {
         self.call(EditorRequest::Context).await
+    }
+    #[tool(
+        description = "Set, clear or read the per-MCP-session local workspace used for preview and waveform output. Pass an absolute local directory path (created if missing) or clear=true to drop the binding without deleting files; omit both to read configured/effective_root/preview_dir/waveform_dir. Never edits the project, undo history or playback state."
+    )]
+    async fn hfs_set_workspace(
+        &self,
+        Parameters(request): Parameters<WorkspaceRequest>,
+    ) -> CallToolResult {
+        self.call(EditorRequest::Workspace(request)).await
     }
     #[tool(
         description = "Discover all track properties, available algorithms, root-owned curves, child-track offsets, static parameters, units, bounds and disabled dependencies. Pitch and virtual child parameters are included."
@@ -114,7 +123,7 @@ impl EditorServer {
         self.call(EditorRequest::Wait(request)).await
     }
     #[tool(
-        description = "Render a bounded phrase window (<= 30s) of the project or selected tracks offline and return acoustic QA metrics. Set include_audio=true for an MCP audio/wav content block the model can listen to (maximum 2.5 MB, so keep quick previews short). Optionally save the same WAV to output_wav_path."
+        description = "Render a bounded phrase window (<= 30s) of the project or selected tracks offline and write exactly one local float32 WAV file (a fresh job folder with manifest.json under the session workspace/temp, or at absolute output_wav_path). Returns acoustic QA metrics plus absolute output_wav_path, bytes_written, sha256, frames, sample_format and workspace/manifest_path. No base64 or audio content blocks are returned; include_audio is deprecated and ignored (true adds a warning)."
     )]
     async fn hfs_render_preview(
         &self,
@@ -150,7 +159,7 @@ impl EditorServer {
         self.call(EditorRequest::VoicebankQuery(request)).await
     }
     #[tool(
-        description = "Build a read-only arrangement plan for target syllables on a project root track. Returns a plan_id, source/project windows, overlaps, fades, gains, rates, candidate operations, conflicts and alternatives. Plans are bound to library_revision and the project version."
+        description = "Plan explicit voicebank fragments (caller-chosen windows, cross-sample cuts, signed gaps, expression) or automatic syllables. Append to an unapplied prefix with append_from_plan_id. Returns a plan_id, source/project windows, overlaps, fades, gains, rates, candidate operations, conflicts and alternatives. Plans are bound to library_revision and the project version."
     )]
     async fn hfs_plan_syllables(
         &self,
@@ -159,7 +168,7 @@ impl EditorServer {
         self.call(EditorRequest::PlanSyllables(request)).await
     }
     #[tool(
-        description = "Render reference/existing/candidate groups from the same frozen project snapshot and time origin for like-for-like listening. Returns audio (optional), participating tracks and actual gains, raw peaks, loudness-match gains, clipping and seam checks without changing the live transport, selection, mute states or faders."
+        description = "Render reference/existing/candidate groups from the same frozen project snapshot and time origin, in request order, writing each group as a local float32 WAV (fresh job folder with manifest.json, or ordered files derived from absolute output_wav_path). Workspace reel=true also concatenates groups into reel.wav with 250 ms silence and reports reel_start_frame/reel_frames. Returns absolute file paths, bytes, sha256, frames, participating tracks, raw peaks, loudness-match gains, clipping and seam checks without changing the live transport, selection, mute states or faders. Never returns base64 or audio content blocks; include_audio is deprecated and ignored."
     )]
     async fn hfs_compare_preview(
         &self,
@@ -187,35 +196,29 @@ impl EditorServer {
     }
 }
 
-fn result_from_backend(mut value: serde_json::Value) -> CallToolResult {
-    let audio = value
-        .as_object_mut()
-        .and_then(|object| object.remove("audio_base64"))
-        .and_then(|value| value.as_str().map(str::to_owned));
-    let mut group_audio = Vec::new();
-    if let Some(groups) = value
-        .get_mut("groups")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for group in groups {
-            if let Some(object) = group.as_object_mut() {
-                if let Some(audio) = object
-                    .remove("audio_base64")
-                    .and_then(|value| value.as_str().map(str::to_owned))
-                {
-                    group_audio.push(audio);
-                }
+fn strip_audio_base64(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            object.remove("audio_base64");
+            for child in object.values_mut() {
+                strip_audio_base64(child);
             }
         }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                strip_audio_base64(item);
+            }
+        }
+        _ => {}
     }
+}
+
+fn result_from_backend(mut value: serde_json::Value) -> CallToolResult {
+    // Listening output is only ever local WAV files. Defensively drop any
+    // legacy inline audio key and never emit audio content blocks.
+    strip_audio_base64(&mut value);
     let failed = value.get("ok").and_then(serde_json::Value::as_bool) == Some(false);
     let mut result = CallToolResult::structured(value);
-    if let Some(audio) = audio {
-        result.content.push(ContentBlock::audio(audio, "audio/wav"));
-    }
-    for audio in group_audio {
-        result.content.push(ContentBlock::audio(audio, "audio/wav"));
-    }
     result.is_error = Some(failed);
     result
 }
@@ -226,23 +229,53 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn preview_audio_is_returned_as_an_audio_content_block() {
+    fn preview_audio_is_never_returned_as_audio_or_base64() {
         let result = result_from_backend(json!({
             "ok": true,
             "metrics": { "clipped_samples": 0 },
-            "audio_base64": "UklGRg=="
+            "local_file": true,
+            "output_wav_path": "C:/tmp/预览/preview.wav",
+            "audio_base64": "UklGRg==",
+            "groups": [
+                { "group_id": "reference", "audio_base64": "UklGRg==", "path": "C:/tmp/预览/01.wav" },
+                { "group_id": "C1", "path": "C:/tmp/预览/02.wav" }
+            ],
+            "workspace": { "request_id": "r1", "audio_base64": "UklGRg==" }
         }));
 
-        assert_eq!(result.structured_content.as_ref().unwrap()["ok"], true);
+        let structured = result.structured_content.as_ref().unwrap();
+        assert_eq!(structured["ok"], true);
+        assert!(structured.get("audio_base64").is_none());
+        assert!(structured["groups"][0].get("audio_base64").is_none());
+        assert!(structured["workspace"].get("audio_base64").is_none());
+        assert_eq!(structured["local_file"], true);
+        assert_eq!(structured["output_wav_path"], "C:/tmp/预览/preview.wav");
         assert!(result
-            .structured_content
-            .as_ref()
+            .content
+            .iter()
+            .all(|block| block.as_audio().is_none()));
+        assert!(!serde_json::to_string(&result)
             .unwrap()
-            .get("audio_base64")
-            .is_none());
-        let audio = result.content.last().unwrap().as_audio().unwrap();
-        assert_eq!(audio.mime_type, "audio/wav");
-        assert_eq!(audio.data, "UklGRg==");
+            .contains("audio_base64"));
+        assert_eq!(result.is_error, Some(false));
+    }
+
+    #[test]
+    fn failed_backend_result_is_marked_as_error_without_audio_blocks() {
+        let result = result_from_backend(json!({
+            "ok": false,
+            "code": "REVISION_CONFLICT",
+            "message": "stale"
+        }));
+        assert_eq!(result.is_error, Some(true));
+        assert!(result
+            .content
+            .iter()
+            .all(|block| block.as_audio().is_none()));
+        assert_eq!(
+            result.structured_content.as_ref().unwrap()["code"],
+            "REVISION_CONFLICT"
+        );
     }
 }
 
@@ -254,6 +287,7 @@ pub fn export_contract_schemas() -> serde_json::Value {
         "error_codes": schemars::schema_for!(McpErrorCode),
         "tools": {
             "hfs_get_edit_capabilities": schemars::schema_for!(TargetRequest),
+            "hfs_set_workspace": schemars::schema_for!(WorkspaceRequest),
             "hfs_query": schemars::schema_for!(QueryRequest),
             "hfs_edit": schemars::schema_for!(EditRequest),
             "hfs_history": schemars::schema_for!(HistoryRequest),
@@ -278,7 +312,7 @@ pub fn export_contract_schemas() -> serde_json::Value {
 impl ServerHandler for EditorServer {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::default();
-        info.instructions = Some("Control the open, visible HiFiShifter project and v1 voicebanks. Start with hfs_get_context and hfs_get_edit_capabilities. Read revision (or scope_revisions for root-track concurrent co-editing), then send an atomic hfs_edit with explicit IDs and idempotency_key. For voicebank work use hfs_voicebank_open, hfs_voicebank_query, hfs_plan_syllables, hfs_compare_preview and ApplySyllablePlan in hfs_edit; review marks with hfs_voicebank_review and deliver long audio with hfs_export_audio. Use hfs_wait_ready instead of sleep-polling for pitch analysis or synthesis renders, hfs_render_preview for acoustic QA & WAV previews, and hfs_notebook to post review checklists for the human. All time positions are project seconds; source offsets are file seconds.".into());
+        info.instructions = Some("Control the open, visible HiFiShifter project and v1 voicebanks. Start with hfs_get_context and hfs_get_edit_capabilities. Read revision (or scope_revisions for root-track concurrent co-editing), then send an atomic hfs_edit with explicit IDs and idempotency_key. For voicebank work use hfs_voicebank_open, hfs_voicebank_query, hfs_plan_syllables, hfs_compare_preview and ApplySyllablePlan in hfs_edit; review marks with hfs_voicebank_review and deliver long audio with hfs_export_audio. Use hfs_wait_ready instead of sleep-polling for pitch analysis or synthesis renders, and hfs_notebook to post review checklists for the human. Preview listening is local-file-only: call hfs_set_workspace to choose a per-session absolute output directory (or pass a request workspace), then hfs_render_preview for acoustic QA & one WAV or hfs_compare_preview for ordered per-group WAVs, manifest.json and optional reel.wav with 250 ms gaps; both return absolute local paths plus bytes/sha256/frames and never inline base64 or audio content blocks (include_audio is deprecated and ignored). All time positions are project seconds; source offsets are file seconds.".into());
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.server_info.name = "HiFiShifter".into();
         info.server_info.version = env!("CARGO_PKG_VERSION").into();

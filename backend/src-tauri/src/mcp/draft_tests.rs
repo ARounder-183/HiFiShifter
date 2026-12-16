@@ -1,5 +1,5 @@
 use super::*;
-use hifishifter_mcp::{EditRequest, TrackPatch};
+use hifishifter_mcp::{EditRequest, NormalizeSpec, TrackPatch};
 
 fn project() -> TimelineState {
     let mut tl = TimelineState::default();
@@ -46,7 +46,7 @@ fn aliases_and_parameter_units_are_resolved_in_one_transaction() {
         {"kind":"write_curve","track_id":"lead","param":"volume","start_frame":0,"values":[0.5,0.8]},
         {"kind":"create_track","client_id":"child","name":"Harmony","parent_id":"lead"},
     ]})).unwrap();
-    let (tl, ids) = apply(tl, &request.operations, true).unwrap();
+    let (tl, ids, _) = apply(tl, &request.operations, true).unwrap();
     let lead = ids["lead"].as_str().unwrap();
     let child = ids["child"].as_str().unwrap();
     assert_eq!(
@@ -147,13 +147,14 @@ fn imports_and_splits_real_audio_with_source_coordinates_and_persisted_takes() {
             source_start_sec: Some(0.02),
             length_sec: Some(0.2),
             playback_rate: Some(2.0),
+            normalize: None,
         },
         Operation::SplitClip {
             clip_id: "note".into(),
             at_sec: 2.1,
         },
     ];
-    let (tl, _) = apply(tl, &operations, true).unwrap();
+    let (tl, _, _) = apply(tl, &operations, true).unwrap();
     assert_eq!(tl.clips.len(), 2);
     let mut clips = tl.clips.clone();
     clips.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
@@ -181,6 +182,120 @@ fn rejects_gain_that_the_native_editor_would_silently_clamp() {
 }
 
 #[test]
+fn playback_rate_contract_matches_kernel_and_rejects_silent_clamping() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("rate.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 8000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    for i in 0..8000 {
+        writer
+            .write_sample(((i as f64 * 0.13).sin() * 1000.0) as i16)
+            .unwrap();
+    }
+    writer.finalize().unwrap();
+
+    let tl = project();
+    let track = tl.tracks[0].id.clone();
+    let make_import = |rate: f32| {
+        let length = (0.5 / f64::from(rate)).min(0.25);
+        Operation::ImportClip {
+            client_id: "rate_test".into(),
+            track_id: track.clone(),
+            path: path.to_string_lossy().into(),
+            start_sec: 0.1,
+            source_start_sec: Some(0.0),
+            length_sec: Some(length),
+            playback_rate: Some(rate),
+            normalize: None,
+        }
+    };
+
+    // The historical raw157 sample was accepted by MCP's old 0.05..20 check and
+    // then silently changed to 0.1 by TimelineState::patch_clip_state.
+    let err = apply(tl.clone(), &[make_import(0.075757)], true).unwrap_err();
+    assert_eq!(err.code, "INVALID_ARGUMENT");
+    let details = err
+        .details
+        .expect("range failure must explain requested/actual");
+    assert_eq!(details["field"], "playback_rate");
+    assert!(
+        (details["requested"].as_f64().unwrap() - 0.075757).abs() < 1e-6,
+        "{details}"
+    );
+    assert!(details["actual"].is_null(), "{details}");
+    assert_eq!(details["min"], 0.1);
+    assert_eq!(details["max"], 10.0);
+    assert_eq!(details["reason"], "playback_rate_out_of_range");
+    assert!(details["effective_source"]
+        .as_str()
+        .is_some_and(|value| value.contains("clip.playback_rate")));
+
+    for rate in [0.1_f32, 10.0_f32] {
+        let (out, ids, _) = apply(tl.clone(), &[make_import(rate)], true).unwrap();
+        let clip_id = ids["rate_test"].as_str().unwrap();
+        let clip = out.clips.iter().find(|clip| clip.id == clip_id).unwrap();
+        assert!(
+            (clip.playback_rate - rate).abs() <= f32::EPSILON,
+            "requested {rate}, got {}",
+            clip.playback_rate
+        );
+    }
+}
+
+#[test]
+fn placement_normalization_sets_one_gain_and_reports_the_measurement() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("quiet.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 8000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    for i in 0..8000 {
+        writer
+            .write_sample(((i as f64 * 0.13).sin() * 1000.0) as i16)
+            .unwrap();
+    }
+    writer.finalize().unwrap();
+    let tl = project();
+    let track = tl.tracks[0].id.clone();
+    let operation = Operation::ImportClip {
+        client_id: "normalized".into(),
+        track_id: track,
+        path: path.to_string_lossy().into(),
+        start_sec: 0.0,
+        source_start_sec: Some(0.0),
+        length_sec: Some(0.25),
+        playback_rate: None,
+        normalize: Some(NormalizeSpec {
+            target_dbfs: Some(-10.0),
+            ..Default::default()
+        }),
+    };
+    let (out, ids, receipts) = apply(tl, &[operation], true).unwrap();
+    let clip_id = ids["normalized"].as_str().unwrap();
+    let clip = out.clips.iter().find(|clip| clip.id == clip_id).unwrap();
+    let expected = 10f64.powf(-10.0 / 20.0) / (1000.0 / 32767.0);
+    assert!(
+        (f64::from(clip.clip_gain) - expected).abs() < 0.05,
+        "{} vs {expected}",
+        clip.clip_gain
+    );
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["clip_id"], clip_id);
+    assert_eq!(receipts[0]["details"]["reason"], "normalized");
+    assert_eq!(receipts[0]["details"]["mode"], "peak");
+    assert_eq!(receipts[0]["details"]["source_window_sec"][1], 0.25);
+}
+
+#[test]
 fn set_tempo_preserves_existing_scale_unless_overridden_or_cleared() {
     let mut tl = project();
     tl.tempo_map = Some(vec![TempoPointData {
@@ -204,7 +319,7 @@ fn set_tempo_preserves_existing_scale_unless_overridden_or_cleared() {
         }
     ]))
     .unwrap();
-    let (tl_kept, _) = apply(tl, &keep_ops, true).unwrap();
+    let (tl_kept, _, _) = apply(tl, &keep_ops, true).unwrap();
     let tp0 = &tl_kept.tempo_map.as_ref().unwrap()[0];
     assert_eq!(tp0.bpm, 148.0);
     assert_eq!(tp0.scale.as_ref().unwrap().key.as_deref(), Some("Eb"));
@@ -230,7 +345,7 @@ fn set_tempo_preserves_existing_scale_unless_overridden_or_cleared() {
         }
     ]))
     .unwrap();
-    let (tl_updated, _) = apply(tl_kept, &set_ops, true).unwrap();
+    let (tl_updated, _, _) = apply(tl_kept, &set_ops, true).unwrap();
     let pts = tl_updated.tempo_map.as_ref().unwrap();
     assert_eq!(
         pts[0].scale.as_ref().unwrap().notes.as_deref(),
@@ -302,7 +417,7 @@ fn imports_top_k_candidate_takes_and_applies_musical_curve_transforms() {
     ]))
     .unwrap();
 
-    let (tl_after, ids) = apply(tl, &ops, true).unwrap();
+    let (tl_after, ids, _) = apply(tl, &ops, true).unwrap();
     assert_eq!(tl_after.clips.len(), 1);
     let clip_id = ids["ka_slot"].as_str().unwrap();
     let packed = tl_after.clips.iter().find(|c| c.id == clip_id).unwrap();
@@ -376,7 +491,7 @@ fn contour_transform_draws_smooth_and_linear_curve_segments() {
     ]))
     .unwrap();
 
-    let (updated, _) = apply(tl, &operations, true).unwrap();
+    let (updated, _, _) = apply(tl, &operations, true).unwrap();
     let volume = &updated.params_by_root_track[&track].extra_curves["volume"];
     assert!((volume[115] - 0.5).abs() < 0.02);
     assert!((volume[130] - 0.8).abs() < 0.02);

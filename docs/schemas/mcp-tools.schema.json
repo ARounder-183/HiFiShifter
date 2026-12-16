@@ -77,6 +77,36 @@
             "group_id"
           ],
           "type": "object"
+        },
+        "PreviewWorkspace": {
+          "additionalProperties": false,
+          "description": "Bounded offline mixdown & deterministic acoustic QA self-check for Agents.",
+          "properties": {
+            "directory": {
+              "description": "Absolute local directory that receives a fresh server-named job folder\ncontaining the WAV files and `manifest.json`.",
+              "type": "string"
+            },
+            "reel": {
+              "default": null,
+              "description": "Concatenate all compare groups (in request order) into `reel.wav`,\nseparated by 250 ms of silence.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "request_id": {
+              "default": null,
+              "description": "Optional caller tag recorded in the manifest and job folder name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "directory"
+          ],
+          "type": "object"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -94,6 +124,14 @@
           },
           "type": [
             "array",
+            "null"
+          ]
+        },
+        "expected_revision": {
+          "default": null,
+          "description": "Optional project revision guard: refuse to render a stale snapshot.",
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -177,6 +215,18 @@
         "start_sec": {
           "format": "double",
           "type": "number"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreviewWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional per-request workspace output (fresh job folder + manifest).\nMutually exclusive with `output_wav_path`."
         }
       },
       "required": [
@@ -210,6 +260,18 @@
                 "string",
                 "null"
               ]
+            },
+            "normalize": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NormalizeSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional per-candidate placement-time normalization."
             },
             "path": {
               "type": "string"
@@ -666,6 +728,64 @@
             }
           ]
         },
+        "NormalizeMode": {
+          "oneOf": [
+            {
+              "const": "peak",
+              "description": "Normalize the window's absolute sample peak (`target_dbfs`, default -1 dBFS).",
+              "type": "string"
+            },
+            {
+              "const": "rms",
+              "description": "Normalize the window's RMS level (`target_dbfs`, default -18 dBFS).",
+              "type": "string"
+            }
+          ]
+        },
+        "NormalizeSpec": {
+          "additionalProperties": false,
+          "description": "Optional loudness normalization applied when an audio window is placed.\n\nThe measurement always uses the exact source window being placed. A `gain`\nsupplied by the same placement is applied after normalization, so callers can\nstill make relative level adjustments.",
+          "properties": {
+            "allow_attenuation": {
+              "default": null,
+              "description": "When false a quiet-normalizing calculation never attenuates (default true).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "max_gain": {
+              "default": null,
+              "description": "Upper bound for the computed linear gain (default 16).",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NormalizeMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "target_dbfs": {
+              "default": null,
+              "description": "Target level in dBFS. Peak mode defaults to -1, RMS mode to -18.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "Operation": {
           "oneOf": [
             {
@@ -803,6 +923,18 @@
                     "number",
                     "null"
                   ]
+                },
+                "normalize": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/NormalizeSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Optional placement-time normalization measured over the exact source window."
                 },
                 "path": {
                   "type": "string"
@@ -1851,6 +1983,44 @@
     },
     "hfs_plan_syllables": {
       "$defs": {
+        "CurveAnchor": {
+          "additionalProperties": false,
+          "properties": {
+            "shape_to_next": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CurveSegmentShape"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Interpolation to the next anchor. Omission selects `smooth_step`."
+            },
+            "time_sec": {
+              "description": "Absolute project time in seconds.",
+              "format": "double",
+              "type": "number"
+            },
+            "value": {
+              "description": "Value in the parameter's unit, such as MIDI semitones for pitch.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "time_sec",
+            "value"
+          ],
+          "type": "object"
+        },
+        "CurveSegmentShape": {
+          "enum": [
+            "linear",
+            "smooth_step"
+          ],
+          "type": "string"
+        },
         "EditScope": {
           "description": "Scoped optimistic concurrency token for real-time human-agent co-editing.",
           "oneOf": [
@@ -1900,28 +2070,318 @@
             }
           ]
         },
-        "SyllablePlanUnit": {
-          "additionalProperties": false,
-          "description": "One target syllable/segment in a read-only arrangement plan.",
-          "properties": {
-            "anchor_sec": {
-              "description": "Project-time vowel anchor (`A`).",
-              "format": "double",
-              "type": "number"
-            },
-            "candidate_id": {
+        "NormalizeMode": {
+          "oneOf": [
+            {
+              "const": "peak",
+              "description": "Normalize the window's absolute sample peak (`target_dbfs`, default -1 dBFS).",
               "type": "string"
             },
-            "end_sec": {
-              "description": "Project-time release end (`E`).",
+            {
+              "const": "rms",
+              "description": "Normalize the window's RMS level (`target_dbfs`, default -18 dBFS).",
+              "type": "string"
+            }
+          ]
+        },
+        "NormalizeSpec": {
+          "additionalProperties": false,
+          "description": "Optional loudness normalization applied when an audio window is placed.\n\nThe measurement always uses the exact source window being placed. A `gain`\nsupplied by the same placement is applied after normalization, so callers can\nstill make relative level adjustments.",
+          "properties": {
+            "allow_attenuation": {
+              "default": null,
+              "description": "When false a quiet-normalizing calculation never attenuates (default true).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "max_gain": {
+              "default": null,
+              "description": "Upper bound for the computed linear gain (default 16).",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NormalizeMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "target_dbfs": {
+              "default": null,
+              "description": "Target level in dBFS. Peak mode defaults to -1, RMS mode to -18.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "PlanReplaceRequest": {
+          "additionalProperties": false,
+          "description": "Replace one or more already-applied planned units while keeping their\nanchor/end geometry and every other clip/curve in the project.",
+          "properties": {
+            "source_plan_id": {
+              "description": "Plan id that was successfully applied and whose server-side unit → part\n→ clip/take binding is authoritative.",
+              "type": "string"
+            },
+            "unit_ids": {
+              "description": "Applied unit ids to regenerate. `units` in the same request must contain\nexactly these unit ids (typically with a new `candidate_id`).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "source_plan_id",
+            "unit_ids"
+          ],
+          "type": "object"
+        },
+        "PlanSeamOverride": {
+          "additionalProperties": false,
+          "description": "Per-side seam/fade override. `fade_sec` and `shape` set both sides; the\nexplicit `fade_in_*` / `fade_out_*` fields take precedence for their side.",
+          "properties": {
+            "fade_in_sec": {
+              "default": null,
               "format": "double",
-              "type": "number"
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fade_in_shape": {
+              "default": null,
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fade_out_sec": {
+              "default": null,
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fade_out_shape": {
+              "default": null,
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "fade_sec": {
               "default": null,
               "format": "double",
               "type": [
                 "number",
+                "null"
+              ]
+            },
+            "shape": {
+              "default": null,
+              "description": "Clip fade shape (1.0 is the native linear shape).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "PlanSyllableMode": {
+          "description": "Native planning mode of one syllable unit.",
+          "oneOf": [
+            {
+              "const": "cv",
+              "description": "Consonant + vowel (CV) window from the target syllable itself.",
+              "type": "string"
+            },
+            {
+              "const": "vcv",
+              "description": "Continuous previous-vowel + target syllable window from the same phrase.",
+              "type": "string"
+            },
+            {
+              "const": "cvvc",
+              "description": "VC bridge aligned to the target consonant boundary plus the CV target.",
+              "type": "string"
+            }
+          ]
+        },
+        "SyllablePlanSeams": {
+          "additionalProperties": false,
+          "description": "Independent seam overrides for a planned unit.\n\n`left`/`right` address the outer unit edges, role fields override every side\nof that part role, and apply order is: unit outer fades → left/right → role.",
+          "properties": {
+            "head": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSeamOverride"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "left": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSeamOverride"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "right": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSeamOverride"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tail": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSeamOverride"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "transition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSeamOverride"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "vc": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSeamOverride"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Left-neighbour VC bridge part used by `mode = cvvc`."
+            },
+            "vowel": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSeamOverride"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "type": "object"
+        },
+        "SyllablePlanUnit": {
+          "additionalProperties": false,
+          "description": "One target syllable/segment in a read-only arrangement plan.",
+          "properties": {
+            "anchor_sec": {
+              "default": null,
+              "description": "Project-time vowel anchor (`A`).\nRequired for new placements; optional on `replace` where the server\nreuses the geometry bound to the applied source plan.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "candidate_id": {
+              "type": "string"
+            },
+            "end_sec": {
+              "default": null,
+              "description": "Project-time release end (`E`).\nRequired for new placements; optional on `replace`.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "expression": {
+              "additionalProperties": {
+                "items": {
+                  "$ref": "#/$defs/CurveAnchor"
+                },
+                "type": "array"
+              },
+              "description": "Per-parameter contours on this unit's root track, in absolute project seconds.",
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "fade_in_sec": {
+              "default": null,
+              "description": "Independent outer (left) fade. Overrides `fade_sec` for the left edge.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fade_out_sec": {
+              "default": null,
+              "description": "Independent outer (right) fade. Overrides `fade_sec` for the right edge.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fade_sec": {
+              "default": null,
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fragments": {
+              "description": "Explicit media cuts. No phonetic splitting, automatic fades or stretching.",
+              "items": {
+                "$ref": "#/$defs/VoiceFragment"
+              },
+              "type": [
+                "array",
                 "null"
               ]
             },
@@ -1932,6 +2392,61 @@
                 "number",
                 "null"
               ]
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanSyllableMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Planning mode: `cv` (default), `vcv`, or `cvvc`."
+            },
+            "normalize": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NormalizeSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional placement-time normalization. In a plan it is computed once per\nunit over the union of that unit's part source windows (the whole syllable,\ne.g. k/a as one sound) and shared by all its parts."
+            },
+            "pitch_contour": {
+              "default": null,
+              "description": "Complete F0 control-point contour in absolute project seconds. First and\nlast point must match the unit main window boundaries. Mutually exclusive\nwith `target_pitch_midi`.",
+              "items": {
+                "$ref": "#/$defs/CurveAnchor"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "previous_vowel": {
+              "default": null,
+              "description": "Previous nucleus label required by `vcv` / `cvvc`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "seams": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SyllablePlanSeams"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Per-edge/per-role seam overrides."
             },
             "stable_vowel_region_sec": {
               "default": null,
@@ -1961,15 +2476,111 @@
                 "null"
               ]
             },
+            "transition_candidate_id": {
+              "default": null,
+              "description": "Canonical transition candidate ID used by `vcv` / `cvvc`; for `cvvc`\nit may come from another phrase (cross-phrase VC).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "unit_id": {
               "type": "string"
             }
           },
           "required": [
             "unit_id",
-            "candidate_id",
-            "anchor_sec",
-            "end_sec"
+            "candidate_id"
+          ],
+          "type": "object"
+        },
+        "VoiceFragment": {
+          "additionalProperties": false,
+          "description": "One clip chosen by the caller. All windows are half-open seconds.",
+          "properties": {
+            "candidate_id": {
+              "description": "Defaults to the unit candidate. Use another candidate for a cross-sample cut.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fade_in_sec": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fade_in_shape": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fade_out_sec": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fade_out_shape": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "gain": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "gap_sec": {
+              "description": "Signed separation from previous end: positive gap, zero abut, negative overlap.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "playback_rate": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "source_window_sec": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "start_sec": {
+              "description": "Absolute onset, or omit to follow the preceding fragment/unit.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "source_window_sec"
           ],
           "type": "object"
         }
@@ -1982,6 +2593,14 @@
           "description": "Trial plans allow auto_draft only when explicitly enabled (default false).",
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "append_from_plan_id": {
+          "default": null,
+          "description": "Reuse the complete uncommitted prefix from a compatible plan.",
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -2009,6 +2628,18 @@
         "library_revision": {
           "type": "string"
         },
+        "replace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReplaceRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Regenerate applied units by server-side binding instead of client-side\nquery-array indexes. Only plans applied in this MCP session are accepted."
+        },
         "root_track_id": {
           "type": "string"
         },
@@ -2035,6 +2666,7 @@
             {
               "enum": [
                 "timeline",
+                "beat_position",
                 "tracks",
                 "clips",
                 "curve",
@@ -2066,11 +2698,30 @@
             "null"
           ]
         },
+        "fields": {
+          "default": null,
+          "description": "`kind=clips` only: project each clip to `id` plus these field names.\nOmission preserves the legacy full clip object. Unknown fields are rejected.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "frame_count": {
           "format": "uint32",
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "include_waveform": {
+          "default": null,
+          "description": "`kind=clips` only: `true` opts in to the legacy inline `waveform_preview` float\narray (large). Default/`false` returns local waveform file addresses instead.",
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -2141,6 +2792,7 @@
         },
         "root_track_id": {
           "default": null,
+          "description": "Root track for `kind=phrases` checks (also used by `hfs_wait_ready`).\nFor `kind=curve`/`static`/`param_blocks` it is accepted as an alias for `track_id`\nwhen `track_id` is omitted (root tracks only).",
           "type": [
             "string",
             "null"
@@ -2155,6 +2807,7 @@
           ]
         },
         "track_id": {
+          "description": "Required for `curve`, `static` and `param_blocks`; may be a root or child track ID\n(child virtual parameters use their own synthetic parameter ID). Canonical spelling;\nfor root tracks `root_track_id` is accepted as an alias when this field is omitted.",
           "type": [
             "string",
             "null"
@@ -2168,9 +2821,40 @@
       "type": "object"
     },
     "hfs_render_preview": {
+      "$defs": {
+        "PreviewWorkspace": {
+          "additionalProperties": false,
+          "description": "Bounded offline mixdown & deterministic acoustic QA self-check for Agents.",
+          "properties": {
+            "directory": {
+              "description": "Absolute local directory that receives a fresh server-named job folder\ncontaining the WAV files and `manifest.json`.",
+              "type": "string"
+            },
+            "reel": {
+              "default": null,
+              "description": "Concatenate all compare groups (in request order) into `reel.wav`,\nseparated by 250 ms of silence.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "request_id": {
+              "default": null,
+              "description": "Optional caller tag recorded in the manifest and job folder name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "directory"
+          ],
+          "type": "object"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "description": "Bounded offline mixdown & deterministic acoustic QA self-check for Agents.",
       "properties": {
         "apply_pitch_edit": {
           "default": null,
@@ -2184,9 +2868,17 @@
           "format": "double",
           "type": "number"
         },
+        "expected_revision": {
+          "default": null,
+          "description": "Optional project revision guard: refuse to render a stale snapshot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "include_audio": {
           "default": null,
-          "description": "Include the preview as MCP `audio/wav` content. Inline audio is capped at 2.5 MB.",
+          "description": "Deprecated and ignored: previews are always written to a local WAV file.\nNo base64/audio content block is transferred through MCP.",
           "type": [
             "boolean",
             "null"
@@ -2194,7 +2886,7 @@
         },
         "output_wav_path": {
           "default": null,
-          "description": "Optional absolute `.wav` path to save a copy of the rendered preview.",
+          "description": "Optional absolute `.wav` path to save the rendered preview (local file).",
           "type": [
             "string",
             "null"
@@ -2232,6 +2924,18 @@
             "array",
             "null"
           ]
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreviewWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional per-request workspace output. Mutually exclusive with\n`output_wav_path`; omitted uses the MCP session workspace (or its\nlocal temporary fallback)."
         }
       },
       "required": [
@@ -2257,6 +2961,31 @@
         "path"
       ],
       "title": "SaveRequest",
+      "type": "object"
+    },
+    "hfs_set_workspace": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Set, clear or read the per-MCP-session local workspace. All preview and\nwaveform files are written below this directory; project edits and undo\nhistory are unaffected.",
+      "properties": {
+        "clear": {
+          "default": null,
+          "description": "Clear the configured workspace (local previews then use the OS temp\nfallback) without deleting files already written.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "description": "Absolute local directory. Omit together with `clear` to read status.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "WorkspaceRequest",
       "type": "object"
     },
     "hfs_settings": {
