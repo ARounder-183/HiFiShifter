@@ -8,13 +8,13 @@ use std::ffi::{c_char, c_void};
 pub(super) mod item_chunk;
 pub(crate) use item_chunk::RewrittenItem;
 mod write;
+pub(crate) use write::{anchor_label, HostClipTarget, HostUndoBlock};
 /// "宿主正在 `Undo_EndBlock2` 里"与"它来取过几次状态"（诊断，见 `write.rs`）。
 ///
 /// 【为什么要在这里再导出一次】`getState` 落在 `render::extension::session` 上，
 /// 而那个模块不是 `reaper` 的子模块 —— 没有这条再导出，判据只能写在宿主适配层里，
 /// 而它恰好是唯一**看不到**回调的地方。
 pub(crate) use write::{note_undo_get_state, undo_block_is_closing};
-pub(crate) use write::{HostClipTarget, HostUndoBlock};
 mod media;
 mod midi;
 mod midi_time;
@@ -252,13 +252,15 @@ pub(crate) struct NativeHost {
             std::sync::Arc<write::UndoBlockClose>,
         )>,
     >,
-    /// 上一次观察到的宿主撤销游标 `(entry, state)`。
+    /// 上一次观察到的宿主撤销读数（`undo_cursor_moved_back` 的"上一次"）。
     ///
     /// 【为什么需要记住"上一次"】`setState` 到达时，"宿主在回放撤销栈"与"宿主把刚才
     /// 那份又交了一遍"是同一个形状：两者都不进编辑会话、都不经过插件自己的撤销按钮。
     /// 唯一可证的差别是**游标方向** —— 回放让它变小，重复交付让它不动。判据必须拿
     /// 两次读数相比，所以这一次读数必须留下。
-    undo_cursor: std::sync::Mutex<Option<(i32, i32)>>,
+    undo_cursor: std::sync::Mutex<Option<write::UndoReading>>,
+    /// 参数历史读数缓存：entry / num_entries 不变时不重复逐轨读 anchor。
+    undo_reading_cache: std::sync::Mutex<Option<write::UndoReading>>,
     /// 本实例**持有**一个节拍引用（只有它为真时才在析构里减计数）。
     host_timer_held: std::sync::atomic::AtomicBool,
     /// 节拍此刻是否挂着（不论是谁挂的）。`refresh_host_transport_tick` 读它决定要不要自愈。
@@ -860,7 +862,6 @@ impl NativeHost {
                 current,
                 count,
                 entry,
-                state: lookup!(c"Undo_GetCurState", write::UndoAction),
             }),
             _ => None,
         };
@@ -1062,6 +1063,7 @@ impl NativeHost {
             undo_anchor,
             undo_ends: std::sync::Mutex::new(Vec::new()),
             undo_cursor: std::sync::Mutex::new(None),
+            undo_reading_cache: std::sync::Mutex::new(None),
             kicked_peaks: std::sync::Mutex::new(std::collections::VecDeque::new()),
             auto_fade_intent: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             action_ids: std::sync::Mutex::new(std::collections::BTreeMap::new()),
@@ -1201,14 +1203,21 @@ impl NativeHost {
                         std::sync::atomic::AtomicU64::new(0);
                     let total =
                         MARSHAL_TIMEOUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let callback = crate::host::reentrancy::current_callback();
+                    let last_callback = crate::host::reentrancy::last_completed_callback();
                     hifishifter_kernel::log_limiter::emit_limited_key(
                         log::Level::Warn,
                         "host.marshal.timeout",
                         format_args!(
-                            "[host] marshal timeout kind={} waited_ms={} pending={} total={}",
+                            "[host] marshal timeout kind={} waited_ms={} pending={} pending_kinds={} host_callback={} age_ms={} last_callback={} last_ms={} total={}",
                             std::thread::current().name().unwrap_or("unnamed"),
                             crate::host::marshal::host_thread_timeout().as_millis(),
                             crate::host::marshal::pending(),
+                            crate::host::marshal::pending_summary(),
+                            callback.map(|value| value.0).unwrap_or("none"),
+                            callback.map(|value| value.1).unwrap_or(0),
+                            last_callback.map(|value| value.0).unwrap_or("none"),
+                            last_callback.map(|value| value.1).unwrap_or(0),
                             total
                         ),
                     );

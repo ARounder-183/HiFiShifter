@@ -71,6 +71,8 @@ pub struct Fixture {
     pub source_file_name: RefCell<Option<String>>,
     undo_records: RefCell<Vec<std::ffi::CString>>,
     undo_position: Cell<i32>,
+    /// 当前项目状态的 `P_EXT:HiFiShifterUndoAnchor` 文本（`None` = 没有）。
+    undo_anchor: RefCell<Option<String>>,
     media_enabled: Cell<bool>,
     media_sources: RefCell<Vec<Box<u8>>>,
     take_source: Cell<usize>,
@@ -180,6 +182,7 @@ impl Fixture {
             source_file_name: RefCell::new(None),
             undo_records: RefCell::new(vec![std::ffi::CString::new("Initial state").unwrap()]),
             undo_position: Cell::new(0),
+            undo_anchor: RefCell::new(None),
             media_enabled: Cell::new(false),
             media_sources: RefCell::new(Vec::new()),
             take_source: Cell::new(0),
@@ -1023,11 +1026,30 @@ unsafe extern "C" fn media_track_guid(
                 .to_string_lossy()
                 .into_owned();
             f.record(format!("undo-anchor:{value}"));
+            *f.undo_anchor.borrow_mut() = Some(value);
             return true;
         }
         assert_eq!(key, "P_NAME");
         f.record("track-name");
         return true;
+    }
+    if unsafe { CStr::from_ptr(name) } == c"P_EXT:HiFiShifterUndoAnchor" {
+        let anchor = f.undo_anchor.borrow().clone();
+        return match anchor {
+            Some(anchor) => {
+                let bytes = anchor.as_bytes();
+                assert!(
+                    bytes.len() + 1 < 64,
+                    "anchor text must fit the fixed buffer"
+                );
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer as *mut u8, bytes.len());
+                    *buffer.add(bytes.len()) = 0;
+                }
+                true
+            }
+            None => false,
+        };
     }
     if unsafe { CStr::from_ptr(name) } == c"P_NAME" {
         let text = c"Inventory track";

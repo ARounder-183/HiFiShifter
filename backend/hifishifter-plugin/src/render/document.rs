@@ -5353,12 +5353,19 @@ impl DocumentSession {
         // 【为什么可以共用进程级键】所有实例读的是**同一个文档**的同一个游标，值必然
         // 相同；共用一个键不会抖动（抖动只发生在"逐实例各有一个值"的读数上，见
         // `ara.render.version` 那 3113 行）。
-        if let Some((entry, state)) = cursor {
+        if let Some(reading) = cursor {
             hifishifter_kernel::log_limiter::emit_on_change(
                 log::Level::Debug,
                 "ara.undo.cursor",
-                (entry, state),
-                || format!("[undo] cursor entry={entry} state={state}"),
+                (reading.entry, reading.num_entries, reading.anchor),
+                || {
+                    format!(
+                        "[undo] cursor entry={} anchor={} num={}",
+                        reading.entry,
+                        crate::host::reaper::anchor_label(reading.anchor),
+                        reading.num_entries
+                    )
+                },
             );
         }
         // ① 落账：刚关掉的那个块要变成日志里的一条。
@@ -5366,42 +5373,46 @@ impl DocumentSession {
         // 用户随后按 Ctrl+Z 之后的位置，用它落账会把撤销误记成新条目。
         if let Some((snapshot, label, recorded)) = self.host_undo.take_pending_journal() {
             match recorded.or(cursor) {
-                Some((entry, state)) => {
+                Some(reading) => {
+                    let cursor = crate::render::param_history::CursorReading {
+                        entry: reading.entry,
+                        num_entries: reading.num_entries,
+                        anchor: reading.anchor,
+                    };
                     let mut journal = self.param_history.lock_or_recover();
-                    let outcome = journal.record(
-                        crate::render::param_history::CursorReading { entry, state },
-                        snapshot,
-                        &label,
-                    );
+                    let outcome = journal.record(cursor, snapshot, &label);
                     let depth = journal.len();
                     drop(journal);
-                    let anchored = matches!(
-                        outcome,
-                        crate::render::param_history::RecordOutcome::Annotated
-                    );
-                    let advanced = matches!(
-                        outcome,
-                        crate::render::param_history::RecordOutcome::Recorded { advanced: true }
-                    );
-                    if matches!(
-                        outcome,
-                        crate::render::param_history::RecordOutcome::Recorded { advanced: false }
-                    ) {
+                    let annotated = outcome.annotated();
+                    let advanced = outcome.advanced();
+                    if !advanced {
                         hifishifter_kernel::log_limiter::emit_limited_key(
                             log::Level::Warn,
                             "undo.anchor.no-advance",
                             format_args!(
-                                "[undo] host anchor did not advance: entry={entry} state={state} label={label:?} depth={depth}; the host did not create an undo entry for this block"
+                                "[undo] host anchor did not advance: entry={} anchor={} label={label:?} depth={depth}; the host did not create an undo entry for this block",
+                                cursor.entry,
+                                crate::host::reaper::anchor_label(cursor.anchor)
                             ),
                         );
                     }
                     hifishifter_kernel::log_limiter::emit_on_change(
                         log::Level::Debug,
                         "ara.undo.journal",
-                        (entry, state, depth, anchored, advanced),
+                        (
+                            cursor.entry,
+                            cursor.anchor,
+                            cursor.num_entries,
+                            depth,
+                            annotated,
+                            advanced,
+                        ),
                         || {
                             format!(
-                                "[undo] journal recorded entry={entry} state={state} label={label:?} depth={depth} anchored={anchored} advanced={advanced}"
+                                "[undo] journal recorded entry={} anchor={} num={} label={label:?} depth={depth} annotated={annotated} advanced={advanced}",
+                                cursor.entry,
+                                crate::host::reaper::anchor_label(cursor.anchor),
+                                cursor.num_entries
                             )
                         },
                     );
@@ -5411,10 +5422,14 @@ impl DocumentSession {
             }
         }
         // ② 回放：游标动了就把它翻译成"我们该处于哪一份快照"。
-        let Some((entry, state)) = cursor else {
+        let Some(reading) = cursor else {
             return;
         };
-        let reading = crate::render::param_history::CursorReading { entry, state };
+        let reading = crate::render::param_history::CursorReading {
+            entry: reading.entry,
+            num_entries: reading.num_entries,
+            anchor: reading.anchor,
+        };
         {
             let mut journal = self.param_history.lock_or_recover();
             journal.observe(reading);
@@ -5449,7 +5464,8 @@ impl DocumentSession {
                 // 【Info 不设限】一次用户撤销最多一条，而它正是"曲线回来了"的正面读数。
                 // 标签回答"撤掉的是哪一笔"—— 宿主撤销栈里的那个名字。
                 log::info!(
-                    "[undo] applied the parameter snapshot of host entry {entry} ({label}; curve authority restored)"
+                    "[undo] applied the parameter snapshot of host entry {entry} anchor={} ({label}; curve authority restored)",
+                    crate::host::reaper::anchor_label(apply.cursor.anchor)
                 );
             }
             // 时间线还没发布 / 宿主图还没长成：目标留着，下一拍重试。

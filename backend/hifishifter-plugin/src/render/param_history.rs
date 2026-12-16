@@ -8,9 +8,11 @@
 //! 同一个按钮位置可能由宿主撤，也可能由插件撤，而两边历史下标互不对应。
 //! 现在只有这一本：宿主模式按 `host_entry` 解析，无宿主时按本地历史位置解析。
 //!
-//! 【为什么游标还要带 host_state】宿主的撤销栈在回退点截断：用户撤销到 k 之后再编辑，
+//! 【为什么游标还要带 anchor】宿主的撤销栈在回退点截断：用户撤销到 k 之后再编辑，
 //! 新条目会**占用** k+1。只看索引会把新条目当成旧条目，把已经被撤销的曲线“复活”。
-//! 状态标识是宿主给的、逐条目唯一的值 —— 索引相同而标识不同，说明那一条被顶掉了。
+//! 索引只是座位，真正的身份是每次参数手势写进项目状态（`P_EXT:HiFiShifterUndoAnchor`）
+//! 的 token：同一个座位上 anchor 不同，说明那一条已经被宿主的新编辑顶掉了。
+//! （REAPER 7.85 没有可用的逐条目状态读数：旧实现把状态当成索引的别名。）
 //!
 //! 【手势生命周期】`begin_gesture` 记录 pre（写前权威）；多段写只 `note_write` 更新
 //! 同一个 pending 快照；`end_gesture` 才把这一步推入历史。`begin_gesture` 的
@@ -32,8 +34,11 @@ pub(crate) struct ParamStep {
     pub label: String,
     /// 宿主撤销栈条目索引；`None` = 这一步还没被宿主看见（或不在宿主模式）。
     pub host_entry: Option<i32>,
-    /// 同一刻 `Undo_GetUndoState` 的读数。
-    pub host_state: Option<i32>,
+    /// 与 `host_entry` 同一个宿主条目的**项目状态锚点**（`P_EXT:HiFiShifterUndoAnchor`）。
+    ///
+    /// 【为什么不能用索引当身份】REAPER 在回退点截断：撤销到 k 之后再编辑，新条目会
+    /// 占用 k+1。索引相同而 anchor 不同 ⇒ 那个座位已经换了条目，旧快照必须丢掉。
+    pub host_anchor: Option<u64>,
     /// 手势序号（单调；历史真正的键）。
     #[allow(dead_code)]
     pub gesture: u64,
@@ -42,11 +47,15 @@ pub(crate) struct ParamStep {
     pub local_position: Option<usize>,
 }
 
-/// 游标读数：宿主索引 + 状态标识。
+/// 游标读数：宿主索引 + 栈深度 + 当前项目状态的 anchor（真正的条目身份）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CursorReading {
+    /// `Undo_GetCurEntry`：当前撤销条目索引（撤销时变小）。
     pub entry: i32,
-    pub state: i32,
+    /// `Undo_GetNumEntries`：当前撤销栈的条目数（含初始状态）。
+    pub num_entries: i32,
+    /// 当前项目状态的 `P_EXT:HiFiShifterUndoAnchor` 值；`None` = 读不到。
+    pub anchor: Option<u64>,
 }
 
 /// 一次待应用的撤销目标。
@@ -54,16 +63,34 @@ pub(crate) struct UndoApply {
     pub cursor: CursorReading,
     pub snapshot: Arc<EditState>,
     pub label: String,
-    pub target: Option<i32>,
+    /// 目标 step 的手势号（`None` = 基线）。
+    ///
+    /// 【为什么不是 entry】索引会被宿主复用：拿 entry 去重迟早会把新条目误判成
+    /// "上次已经应用过的那一条"。手势号只在我们的历史里单调，不受宿主复用影响。
+    pub target: Option<u64>,
 }
 
 /// 一次 `record` 的结论（调用方据此打印“锚点是否前进”的读数）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RecordOutcome {
     /// 给刚刚提交、尚无宿主条目的参数手势补上了宿主条目。
-    Annotated,
+    Annotated { advanced: bool },
     /// 新记了一条宿主条目；`advanced` 为假表示条目索引没有前进。
     Recorded { advanced: bool },
+}
+
+impl RecordOutcome {
+    /// 这一笔的宿主条目索引有没有真的前进（`Annotated` 也要如实算）。
+    pub(crate) fn advanced(self) -> bool {
+        match self {
+            Self::Annotated { advanced } | Self::Recorded { advanced } => advanced,
+        }
+    }
+
+    /// 是给已提交手势补的宿主条目，还是新记的一条。
+    pub(crate) fn annotated(self) -> bool {
+        matches!(self, Self::Annotated { .. })
+    }
 }
 
 struct OpenGesture {
@@ -88,8 +115,8 @@ pub(crate) struct ParamHistory {
     open: Option<OpenGesture>,
     /// 已经应用到的游标（去重）。
     applied: Option<CursorReading>,
-    /// 上一次**成功**应用的目标（同目标不重复应用）。
-    last_target: Option<Option<i32>>,
+    /// 上一次**成功**应用的目标（同目标不重复应用；按手势号去重）。
+    last_target: Option<Option<u64>>,
     /// 待应用的目标（应用失败时留着，下一拍重试）。
     pending: Option<CursorReading>,
     /// 因为“超出可撤销范围”而放弃的次数。
@@ -141,6 +168,37 @@ impl ParamHistory {
         if self.open.as_ref().is_some_and(|open| open.post.is_some()) {
             self.commit_open();
         }
+        let previous_host_entry = self.steps.iter().rev().find_map(|s| s.host_entry);
+        // anchor 是唯一的身份。读不到 anchor（写失败 / 旧工程 / 用户改过 P_EXT）时
+        // 不得把这一步记成宿主条目 —— 否则下一次 observe 会拿「同索引」把它当旧条目
+        // 复活。快照仍可留作一条没有宿主条目的本地 step。
+        let Some(anchor) = cursor.anchor else {
+            let merged = self.steps.back_mut().is_some_and(|last| {
+                if last.host_entry.is_none() {
+                    last.snapshot = post.clone();
+                    if !label.is_empty() {
+                        last.label = label.to_owned();
+                    }
+                    true
+                } else {
+                    false
+                }
+            });
+            if !merged {
+                self.next_gesture = self.next_gesture.saturating_add(1);
+                self.steps.push_back(ParamStep {
+                    snapshot: post,
+                    label: label.to_owned(),
+                    host_entry: None,
+                    host_anchor: None,
+                    gesture: self.next_gesture,
+                    local_position: None,
+                });
+            }
+            self.applied = Some(cursor);
+            self.pending = None;
+            return RecordOutcome::Recorded { advanced: false };
+        };
         // ① 先看历史末尾是否有一条“还没有宿主条目”的参数手势 —— 这一笔就是它的。
         if self
             .steps
@@ -160,18 +218,19 @@ impl ParamHistory {
                 self.steps.pop_back();
             }
             last.host_entry = Some(cursor.entry);
-            last.host_state = Some(cursor.state);
+            last.host_anchor = Some(anchor);
             last.snapshot = post;
             if !label.is_empty() {
                 last.label = label.to_owned();
             }
+            let gesture = last.gesture;
             self.steps.push_back(last);
             self.applied = Some(cursor);
-            self.last_target = Some(Some(cursor.entry));
+            self.last_target = Some(Some(gesture));
             self.pending = None;
-            return RecordOutcome::Annotated;
+            let advanced = previous_host_entry.is_none_or(|previous| cursor.entry > previous);
+            return RecordOutcome::Annotated { advanced };
         }
-        let previous_host_entry = self.steps.iter().rev().find_map(|s| s.host_entry);
         // ② 宿主把新条目写进被撤销掉的位置：丢掉它之后的旧记录。
         while self
             .steps
@@ -180,17 +239,29 @@ impl ParamHistory {
         {
             self.steps.pop_back();
         }
-        // ③ 同索引（宿主没推进）⇒ 原位更新，不弹历史。
+        // ③ 同索引（宿主没推进）：**只有 anchor 相等才算同一条**。索引只是座位 ——
+        // 座位上换了一个 anchor 就是另一个条目，旧快照必须丢掉。
+        let mut same_seat = None;
+        let mut stale_seat = false;
         if let Some(last) = self.steps.back_mut() {
             if last.host_entry == Some(cursor.entry) {
-                last.snapshot = post;
-                last.host_state = Some(cursor.state);
-                last.label = label.to_owned();
-                self.applied = Some(cursor);
-                self.last_target = Some(Some(cursor.entry));
-                self.pending = None;
-                return RecordOutcome::Recorded { advanced: false };
+                if last.host_anchor == Some(anchor) {
+                    last.snapshot = post.clone();
+                    last.label = label.to_owned();
+                    same_seat = Some(last.gesture);
+                } else {
+                    stale_seat = true;
+                }
             }
+        }
+        if let Some(gesture) = same_seat {
+            self.applied = Some(cursor);
+            self.last_target = Some(Some(gesture));
+            self.pending = None;
+            return RecordOutcome::Recorded { advanced: false };
+        }
+        if stale_seat {
+            self.steps.pop_back();
         }
         if self.host_entry_count() == 0 {
             self.baseline = self.pre_block.take();
@@ -198,12 +269,13 @@ impl ParamHistory {
             self.pre_block = None;
         }
         self.next_gesture = self.next_gesture.saturating_add(1);
+        let gesture = self.next_gesture;
         self.steps.push_back(ParamStep {
             snapshot: post,
             label: label.to_owned(),
             host_entry: Some(cursor.entry),
-            host_state: Some(cursor.state),
-            gesture: self.next_gesture,
+            host_anchor: Some(anchor),
+            gesture,
             local_position: None,
         });
         while self.steps.len() > PARAM_HISTORY_CAPACITY {
@@ -212,7 +284,7 @@ impl ParamHistory {
             }
         }
         self.applied = Some(cursor);
-        self.last_target = Some(Some(cursor.entry));
+        self.last_target = Some(Some(gesture));
         self.pending = None;
         let advanced = previous_host_entry.is_none_or(|previous| cursor.entry > previous);
         RecordOutcome::Recorded { advanced }
@@ -282,7 +354,7 @@ impl ParamHistory {
             snapshot: post,
             label,
             host_entry: None,
-            host_state: None,
+            host_anchor: None,
             gesture,
             local_position: None,
         });
@@ -318,7 +390,7 @@ impl ParamHistory {
             snapshot: post,
             label: open.label,
             host_entry: None,
-            host_state: None,
+            host_anchor: None,
             gesture: open.id,
             local_position: open.local_position,
         });
@@ -380,6 +452,10 @@ impl ParamHistory {
     }
 
     /// 观察一次宿主游标读数。
+    ///
+    /// 【判据只有一条】索引只是座位，anchor 才是条目身份。这里做两件剪枝：
+    /// 1. `num_entries` 之外的 step 已经不在宿主的栈上（回退后被新编辑截断）；
+    /// 2. 同一个座位上 anchor 不等 ⇒ 那一格已经换了条目，它及其后的 redo 分支一起丢。
     pub(crate) fn observe(&mut self, cursor: CursorReading) {
         if self.applied == Some(cursor) {
             return;
@@ -388,15 +464,24 @@ impl ParamHistory {
             self.applied = Some(cursor);
             return;
         }
+        // 1) 宿主栈回退后又被新编辑截断：索引 >= num_entries 的 step 已不在栈上。
+        while self.steps.back().is_some_and(|step| {
+            step.host_entry
+                .is_some_and(|entry| entry >= cursor.num_entries)
+        }) {
+            self.steps.pop_back();
+        }
+        // 2) 索引只是座位：同座位上的 step 只有 anchor 相等才能证明还是它。
         if let Some(position) = self
             .steps
             .iter()
             .position(|step| step.host_entry == Some(cursor.entry))
         {
-            if self.steps[position].host_state != Some(cursor.state) {
-                // 同索引但状态标识不同：那一条已被宿主的新编辑顶掉，它之后的
-                // redo 分支也随宿主栈一起截断。只删这一条会把旧分支留在历史里，
-                // 下一次重做可能把一份已被丢弃的曲线装回去。
+            if self.steps[position].host_anchor.is_none()
+                || self.steps[position].host_anchor != cursor.anchor
+            {
+                // 同索引但 anchor 不同：那一条已被宿主的新编辑顶掉，它之后的
+                // redo 分支也随宿主栈一起截断。
                 self.steps.truncate(position);
             }
         }
@@ -408,7 +493,7 @@ impl ParamHistory {
         let Some(cursor) = self.pending.take() else {
             return (None, false);
         };
-        match self.resolve(cursor.entry) {
+        match self.resolve(&cursor) {
             Some((snapshot, label, target)) => {
                 if self.last_target == Some(target) {
                     self.applied = Some(cursor);
@@ -432,18 +517,25 @@ impl ParamHistory {
         }
     }
 
-    fn resolve(&self, entry: i32) -> Option<(Arc<EditState>, String, Option<i32>)> {
-        if let Some(found) = self
-            .steps
-            .iter()
-            .rev()
-            .find(|candidate| candidate.host_entry.is_some_and(|known| known <= entry))
-        {
-            return Some((
-                found.snapshot.clone(),
-                found.label.clone(),
-                Some(found.host_entry.unwrap_or(entry)),
-            ));
+    /// 把游标读数解析成它对应的快照。
+    ///
+    /// 【唯一身份】anchor 命中才算；**绝不用 `host_entry <= entry` 兜底**（那正是
+    /// “撤销后宿主编辑复用索引→旧曲线复活”的根因）。anchor 读不到 / 不匹配 → 回到
+    /// baseline（fail closed），最多一次撤销不动，绝不把旧快照装回去。
+    fn resolve(&self, cursor: &CursorReading) -> Option<(Arc<EditState>, String, Option<u64>)> {
+        if let Some(anchor) = cursor.anchor {
+            if let Some(found) = self.steps.iter().rev().find(|candidate| {
+                candidate.host_anchor == Some(anchor)
+                    && candidate
+                        .host_entry
+                        .is_some_and(|known| known <= cursor.entry)
+            }) {
+                return Some((
+                    found.snapshot.clone(),
+                    found.label.clone(),
+                    Some(found.gesture),
+                ));
+            }
         }
         self.baseline
             .clone()
@@ -500,8 +592,9 @@ mod tests {
     fn cursor(entry: i32) -> CursorReading {
         CursorReading {
             entry,
-            // 状态标识取一个与索引无关的值，模拟宿主的"逐条目唯一"。
-            state: entry * 7 + 1,
+            num_entries: 1000,
+            // anchor 取一个与索引无关的值，模拟每次手势写下的新 token。
+            anchor: Some(entry as u64 * 7 + 1),
         }
     }
 
@@ -518,7 +611,7 @@ mod tests {
         let (first, unresolved) = journal.take_pending();
         let first = first.expect("游标 3 必须解析到第 3 条");
         assert!(!unresolved);
-        assert_eq!(first.target, Some(3));
+        assert_eq!(first.target, Some(2), "entry 3 对应第二笔手势（gesture 2）");
         assert_eq!(first.snapshot.revision, 3);
         journal.note_applied(&first);
         // 同一位置再看一次：不重复应用。
@@ -534,7 +627,7 @@ mod tests {
         // 重做回到 4：目标又变了，必须应用。
         journal.observe(cursor(4));
         let (third, _) = journal.take_pending();
-        assert_eq!(third.expect("重做必须应用").target, Some(4));
+        assert_eq!(third.expect("重做必须应用").target, Some(3));
     }
 
     /// 超出容量之后仍然能撤销最近 100 步，而且不会错乱。
@@ -552,7 +645,7 @@ mod tests {
         let (apply, unresolved) = journal.take_pending();
         let apply = apply.expect("最旧保留的一条必须还能撤销");
         assert!(!unresolved);
-        assert_eq!(apply.target, Some(oldest));
+        assert_eq!(apply.target, Some(oldest as u64));
         assert_eq!(apply.snapshot.revision, oldest as u64);
         // 再往前一步 ⇒ 基线（= 被丢掉那一条的快照），而不是"没有答案"。
         journal.observe(cursor(oldest - 1));
@@ -575,7 +668,8 @@ mod tests {
         let _ = journal.record(cursor(2), snapshot(2), "param_curve");
         let replaced = CursorReading {
             entry: 2,
-            state: 999,
+            num_entries: 1000,
+            anchor: Some(999),
         };
         journal.observe(replaced);
         let (apply, unresolved) = journal.take_pending();
@@ -596,13 +690,14 @@ mod tests {
         assert_eq!(history.len(), 3);
         history.observe(CursorReading {
             entry: 3,
-            state: 999,
+            num_entries: 1000,
+            anchor: Some(999),
         });
         let (apply, unresolved) = history.take_pending();
         assert!(!unresolved);
-        let apply = apply.expect("entry 3 was replaced, so we fall back to entry 2");
-        assert_eq!(apply.target, Some(2));
-        assert_eq!(apply.snapshot.revision, 2);
+        let apply = apply.expect("entry 3 was replaced, so we must fail closed to the baseline");
+        assert_eq!(apply.target, None);
+        assert_eq!(apply.snapshot.revision, 0);
         history.note_applied(&apply);
         assert_eq!(
             history.len(),
@@ -666,7 +761,7 @@ mod tests {
         // 结束之后宿主块关：record 标注同一笔，不新增。
         assert_eq!(
             history.record(cursor(2), snapshot(3), "param_curve"),
-            RecordOutcome::Annotated
+            RecordOutcome::Annotated { advanced: true }
         );
         assert_eq!(history.len(), 1);
         assert_eq!(history.steps[0].host_entry, Some(2));
@@ -695,7 +790,7 @@ mod tests {
         assert_eq!(history.steps[0].snapshot.revision, 2);
         assert_eq!(
             history.record(cursor(2), snapshot(2), "param_curve"),
-            RecordOutcome::Annotated
+            RecordOutcome::Annotated { advanced: true }
         );
         assert_eq!(history.steps[0].host_entry, Some(2));
     }
@@ -708,7 +803,7 @@ mod tests {
         history.note_write(snapshot(1));
         assert_eq!(
             history.record(cursor(4), snapshot(1), "param_curve"),
-            RecordOutcome::Annotated
+            RecordOutcome::Annotated { advanced: true }
         );
         assert_eq!(history.len(), 1);
         assert_eq!(history.steps[0].host_entry, Some(4));
@@ -725,14 +820,14 @@ mod tests {
         history.end_gesture();
         assert_eq!(
             history.record(cursor(2), snapshot(1), "param_curve"),
-            RecordOutcome::Annotated
+            RecordOutcome::Annotated { advanced: true }
         );
         history.begin_gesture("param_curve", snapshot(1), None, false);
         history.note_write(snapshot(2));
         history.end_gesture();
         assert_eq!(
             history.record(cursor(3), snapshot(2), "param_curve"),
-            RecordOutcome::Annotated
+            RecordOutcome::Annotated { advanced: true }
         );
         assert_eq!(history.len(), 2);
         assert_eq!(history.steps[0].host_entry, Some(2));
@@ -766,8 +861,16 @@ mod tests {
         let _ = history.record(cursor(2), snapshot(2), "param_curve");
         let _ = history.record(cursor(3), snapshot(3), "param_curve");
         let _ = history.record(cursor(4), snapshot(4), "param_curve");
-        // 撤销到 2 之后在宿主里做一次新编辑：新条目占用索引 3。
-        let outcome = history.record(cursor(3), snapshot(30), "param_curve");
+        // 撤销到 2 之后在宿主里做一次新编辑：新条目占用索引 3，并带来一个新 anchor。
+        let outcome = history.record(
+            CursorReading {
+                entry: 3,
+                num_entries: 1000,
+                anchor: Some(999),
+            },
+            snapshot(30),
+            "param_curve",
+        );
         assert_eq!(outcome, RecordOutcome::Recorded { advanced: false });
         assert_eq!(history.len(), 2);
         assert_eq!(history.steps[1].host_entry, Some(3));
@@ -819,7 +922,7 @@ mod tests {
             history.end_gesture();
             assert_eq!(
                 history.record(cursor(entry), snapshot(entry as u64), "param_curve"),
-                RecordOutcome::Annotated
+                RecordOutcome::Annotated { advanced: true }
             );
         }
         assert_eq!(history.len(), 3);
@@ -827,18 +930,124 @@ mod tests {
         history.observe(cursor(2));
         let (apply, _) = history.take_pending();
         let apply = apply.expect("undo to entry 2");
-        assert_eq!(apply.target, Some(2));
+        assert_eq!(apply.target, Some(1), "entry 2 对应第一笔手势（gesture 1）");
         history.note_applied(&apply);
         history.begin_gesture("param_curve", snapshot(2), None, false);
         history.note_write(snapshot(30));
         history.end_gesture();
         assert_eq!(
-            history.record(cursor(3), snapshot(30), "param_curve"),
-            RecordOutcome::Annotated
+            history.record(
+                CursorReading {
+                    entry: 3,
+                    num_entries: 1000,
+                    anchor: Some(900),
+                },
+                snapshot(30),
+                "param_curve"
+            ),
+            RecordOutcome::Annotated { advanced: false }
         );
         assert_eq!(history.len(), 2, "旧 entry 3/4 属于被截断的 redo 分支");
         assert_eq!(history.steps[0].host_entry, Some(2));
         assert_eq!(history.steps[1].host_entry, Some(3));
         assert_eq!(history.steps[1].snapshot.revision, 30);
+    }
+    /// 同一个 anchor 在撤销之后再次出现（重做）必须照常应用同一步。
+    #[test]
+    fn a_redo_with_the_same_anchor_applies_the_same_step_again() {
+        let mut history = ParamHistory::default();
+        history.note_block_open(snapshot(0));
+        let _ = history.record(cursor(2), snapshot(2), "param_curve");
+        let _ = history.record(cursor(3), snapshot(3), "param_curve");
+        history.observe(cursor(2));
+        let (first, _) = history.take_pending();
+        let first = first.expect("undo");
+        assert_eq!(first.target, Some(1));
+        history.note_applied(&first);
+        history.observe(cursor(3));
+        let (redo, _) = history.take_pending();
+        let redo = redo.expect("redo with the same anchor must apply");
+        assert_eq!(redo.target, Some(2));
+        assert_eq!(redo.snapshot.revision, 3);
+    }
+
+    /// num_entries 之外的 step 已经不在宿主栈上（回退后被新编辑截断），必须剪掉。
+    #[test]
+    fn a_cursor_beyond_num_entries_drops_steps_that_left_the_stack() {
+        let mut history = ParamHistory::default();
+        history.note_block_open(snapshot(0));
+        for entry in 2..=4 {
+            let _ = history.record(cursor(entry), snapshot(entry as u64), "param_curve");
+        }
+        history.observe(CursorReading {
+            entry: 2,
+            num_entries: 3,
+            anchor: Some(2 * 7 + 1),
+        });
+        assert_eq!(
+            history.len(),
+            1,
+            "entries 3 and 4 are no longer on the stack"
+        );
+        let (apply, _) = history.take_pending();
+        assert_eq!(
+            apply.expect("entry 2 is still on the stack").target,
+            Some(1)
+        );
+    }
+
+    /// anchor 读不到 ⇒ fail closed：落到基线，绝不把同索引的旧 step 当当前状态。
+    #[test]
+    fn a_missing_anchor_fails_closed_to_the_baseline() {
+        let mut history = ParamHistory::default();
+        history.note_block_open(snapshot(0));
+        let _ = history.record(cursor(2), snapshot(2), "param_curve");
+        history.observe(CursorReading {
+            entry: 2,
+            num_entries: 1000,
+            anchor: None,
+        });
+        let (apply, unresolved) = history.take_pending();
+        assert!(!unresolved);
+        let apply = apply.expect("anchor missing must fall back to the baseline");
+        assert_eq!(apply.target, None);
+        assert_eq!(apply.snapshot.revision, 0);
+    }
+
+    /// 更高的 entry 不等于"更早的 step 就是现在"：旧实现的 host_entry <= entry 已删除。
+    #[test]
+    fn an_unknown_anchor_does_not_resolve_by_entry_index() {
+        let mut history = ParamHistory::default();
+        history.note_block_open(snapshot(0));
+        let _ = history.record(cursor(2), snapshot(2), "param_curve");
+        history.observe(CursorReading {
+            entry: 7,
+            num_entries: 1000,
+            anchor: Some(999),
+        });
+        let (apply, _) = history.take_pending();
+        let apply = apply.expect("baseline is still a valid answer");
+        assert_eq!(apply.target, None, "must not resurrect the step at entry 2");
+        assert_eq!(apply.snapshot.revision, 0);
+    }
+
+    /// anchor 缺失的块不得被记成宿主条目（否则数字索引会再被当身份用）。
+    #[test]
+    fn a_record_without_an_anchor_never_mints_a_host_entry() {
+        let mut history = ParamHistory::default();
+        history.note_block_open(snapshot(0));
+        let outcome = history.record(
+            CursorReading {
+                entry: 5,
+                num_entries: 1000,
+                anchor: None,
+            },
+            snapshot(1),
+            "param_curve",
+        );
+        assert!(!outcome.advanced());
+        assert_eq!(history.len(), 1);
+        assert_eq!(history.steps[0].host_entry, None);
+        assert_eq!(history.steps[0].host_anchor, None);
     }
 }

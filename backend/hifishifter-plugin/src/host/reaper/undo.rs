@@ -168,7 +168,7 @@ impl HostUndo {
     ) -> Option<(
         Arc<crate::state_channel::EditState>,
         String,
-        Option<(i32, i32)>,
+        Option<super::write::UndoReading>,
     )> {
         let mut queue = self.pending_journal.lock_or_recover();
         let front = queue.front_mut()?;
@@ -1029,7 +1029,7 @@ mod gesture_label_tests {
         );
         let after = host.undo_cursor(&|| true).expect("mock undo cursor");
         assert!(
-            after.0 > before.0,
+            after.entry > before.entry,
             "the host cursor must advance once per gesture: {before:?} -> {after:?}"
         );
         assert_eq!(host.project_history(&|| true).unwrap()["undoDepth"], 2);

@@ -38,12 +38,30 @@ pub(super) struct HistoryApi {
     pub current: UndoAction,
     pub count: UndoAction,
     pub entry: UndoEntry,
-    /// `Undo_GetCurState`：宿主自己的"撤销状态"计数。
-    ///
-    /// 【为什么可选】它不是判定"这次是不是回放"的必需项 —— `current` 已经能回答。
-    /// 但它能区分"宿主又交了一遍同一份"与"宿主真的动过撤销栈"（后者会推进它），
-    /// 而这两种形状在 `setState` 里长得一样。缺它时退化成只比 `current`。
-    pub state: Option<UndoAction>,
+}
+
+/// 一次宿主撤销读数：索引 + 栈深度 + 当前项目状态的 anchor。
+///
+/// 【为什么需要 anchor】REAPER 7.85 没有可用的逐条目状态读数；索引会在撤销后的
+/// 新编辑里被**复用**（撤销到 k 再编辑，新条目占 k+1）。索引只是座位，真正的
+/// 条目身份是参数手势在同一 undo block 里写下的 `P_EXT:HiFiShifterUndoAnchor`
+/// 值 —— 它跟着项目状态一起被 undo/redo 恢复，同一个座位上的新旧条目 token 不同。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UndoReading {
+    /// `Undo_GetCurEntry` 的读数。
+    pub entry: i32,
+    /// `Undo_GetNumEntries` 的读数（含初始状态）。
+    pub num_entries: i32,
+    /// 当前项目状态的 anchor token；`None` = 读不到（旧工程 / 写失败）。
+    pub anchor: Option<u64>,
+}
+
+/// 把 anchor 的 64 位 token 格式化成日志里可读的 `hfs2:<16 hex>`。
+pub(crate) fn anchor_label(anchor: Option<u64>) -> String {
+    match anchor {
+        Some(token) => format!("hfs2:{token:016x}"),
+        None => "none".to_owned(),
+    }
 }
 
 pub(super) struct WriteApi {
@@ -268,7 +286,7 @@ enum UndoBlockCloseReading {
     /// 块还没关（排队中）。
     Pending,
     /// 块已关；内层是关块后读到的游标（`None` = 宿主没有撤销 API / 不在宿主线程）。
-    Closed(Option<(i32, i32)>),
+    Closed(Option<UndoReading>),
 }
 
 impl UndoBlockClose {
@@ -278,19 +296,19 @@ impl UndoBlockClose {
         })
     }
 
-    pub(crate) fn closed(cursor: Option<(i32, i32)>) -> Arc<Self> {
+    pub(crate) fn closed(cursor: Option<UndoReading>) -> Arc<Self> {
         Arc::new(Self {
             state: std::sync::Mutex::new(UndoBlockCloseReading::Closed(cursor)),
         })
     }
 
-    fn mark(&self, cursor: Option<(i32, i32)>) {
+    fn mark(&self, cursor: Option<UndoReading>) {
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) =
             UndoBlockCloseReading::Closed(cursor);
     }
 
     /// `None` = 还没关；`Some(cursor)` = 已关。
-    pub(crate) fn reading(&self) -> Option<Option<(i32, i32)>> {
+    pub(crate) fn reading(&self) -> Option<Option<UndoReading>> {
         match *self.state.lock().unwrap_or_else(|e| e.into_inner()) {
             UndoBlockCloseReading::Pending => None,
             UndoBlockCloseReading::Closed(cursor) => Some(cursor),
@@ -431,41 +449,145 @@ pub(super) struct UndoAnchorApi {
     pub text: super::folder::TrackText,
 }
 
+/// 锚点 P_EXT 的键名（读写共用的唯一定义）。
+const UNDO_ANCHOR_KEY: &std::ffi::CStr = c"P_EXT:HiFiShifterUndoAnchor";
+/// 锚点 token 的文本前缀。旧版本写下的纯十进制计数字符串没有前缀，一律不认。
+const UNDO_ANCHOR_PREFIX: &str = "hfs2:";
+
+/// SplitMix64 的雪崩段：把种子混成分布均匀的 64 位值。
+fn mix_anchor_bits(mut value: u64) -> u64 {
+    value ^= value >> 30;
+    value = value.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value ^= value >> 27;
+    value = value.wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
+}
+
+/// 从（纳秒时间、pid、进程内计数器）派生一个 64 位 anchor token。
+///
+/// 【为什么不能用从 1 开始的计数器】anchor 会随工程文件跨会话保存；重启之后
+/// 从 1 重新计数会与旧工程里的 anchor 撞号 —— 旧 step 会被新 step 的 token 认领。
+/// 时间 + pid 提供跨进程的唯一性，进程内计数器防止同一纳秒/同一时刻的重复。
+fn anchor_from_entropy(time_nanos: u128, pid: u32, counter: u64) -> u64 {
+    let low = time_nanos as u64;
+    let high = (time_nanos >> 64) as u64;
+    let seed = low
+        ^ high.rotate_left(17)
+        ^ ((pid as u64) << 32)
+        ^ counter.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    mix_anchor_bits(seed)
+}
+
+fn next_undo_anchor() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    anchor_from_entropy(
+        nanos,
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed),
+    )
+}
+
+fn format_undo_anchor(token: u64) -> String {
+    format!("{UNDO_ANCHOR_PREFIX}{token:016x}")
+}
+
+fn parse_undo_anchor(text: &str) -> Option<u64> {
+    let hex = text.strip_prefix(UNDO_ANCHOR_PREFIX)?;
+    if hex.len() != 16 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok()
+}
+
 impl NativeHost {
-    /// 在第一条轨道上写一个单调的 `P_EXT:HiFiShifterUndoAnchor` 字符串。
+    /// 在第一条轨道上写一个随机的 `P_EXT:HiFiShifterUndoAnchor` token。
     ///
     /// 【为什么是它】REAPER 的 Undo 条目判据是 project state 变化（1.4 实测：空
     /// block、MarkProjectDirty、Undo_OnStateChange 都不建档；写 P_EXT 字符串会）。
-    /// 只写一个计数，不承载状态 —— 参数快照仍由插件的 ParamHistory 拥有。
-    pub(crate) fn set_undo_anchor(&self, project: *mut c_void) -> bool {
+    /// 这个 token 不只是“让宿主看见这一笔”：它随 undo/redo 一起恢复，是同一个
+    /// 索引座位上区分新旧条目的**唯一身份**（见 [`UndoReading`]）。
+    ///
+    /// 【返回】成功写出时返回 token 本身；写失败 / 不在宿主线程返回 `None`。
+    pub(crate) fn set_undo_anchor(&self, project: *mut c_void) -> Option<u64> {
         if !self.on_host_thread() {
-            return false;
+            return None;
         }
-        let Some(api) = &self.undo_anchor else {
-            return false;
-        };
+        let api = self.undo_anchor.as_ref()?;
         let count = unsafe { (api.count)(project) };
         if count <= 0 {
-            return false;
+            return None;
         }
         let track = unsafe { (api.get)(project, 0) };
         if track.is_null() {
-            return false;
+            return None;
         }
-        static NEXT_ANCHOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let token = NEXT_ANCHOR
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-            .to_string();
-        let mut buffer = token.into_bytes();
+        let token = next_undo_anchor();
+        let mut buffer = format_undo_anchor(token).into_bytes();
         buffer.push(0);
-        unsafe {
+        let written = unsafe {
             (api.text)(
                 track,
-                c"P_EXT:HiFiShifterUndoAnchor".as_ptr(),
+                UNDO_ANCHOR_KEY.as_ptr(),
                 buffer.as_mut_ptr() as *mut c_char,
                 true,
             )
+        };
+        written.then_some(token)
+    }
+
+    /// 读回当前项目状态里的 anchor token。
+    ///
+    /// 【逐轨扫描，不是只看第一条轨】用户可以插入/删除顶部轨道，第一条轨会变；
+    /// 锚点写在哪条轨上不重要，重要的是**当前项目状态**里有没有一个合法 token。
+    /// 扫描到第一个能解析成 `hfs2:<16hex>` 的值就返回；旧格式（纯十进制）忽略。
+    pub(crate) fn read_undo_anchor(
+        &self,
+        project: *mut c_void,
+        gate: &impl Fn() -> bool,
+    ) -> Option<u64> {
+        if !self.on_host_thread() {
+            return None;
         }
+        let api = self.undo_anchor.as_ref()?;
+        let count = unsafe { (api.count)(project) };
+        if count <= 0 {
+            return None;
+        }
+        let mut buffer = [0u8; 64];
+        for index in 0..count {
+            let track = unsafe { (api.get)(project, index) };
+            if track.is_null() {
+                continue;
+            }
+            buffer.fill(0);
+            let found = checked(gate, || unsafe {
+                (api.text)(
+                    track,
+                    UNDO_ANCHOR_KEY.as_ptr(),
+                    buffer.as_mut_ptr() as *mut c_char,
+                    false,
+                )
+            })
+            .unwrap_or(false);
+            if !found {
+                continue;
+            }
+            let end = buffer
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(buffer.len());
+            if let Ok(text) = std::str::from_utf8(&buffer[..end]) {
+                if let Some(token) = parse_undo_anchor(text) {
+                    return Some(token);
+                }
+            }
+        }
+        None
     }
 
     /// 可选写能力与只读几何独立；缺setter时GUI保持只读，不调用未查到的函数。
@@ -585,7 +707,7 @@ impl NativeHost {
         project: usize,
         label: Option<&str>,
         anchor: bool,
-    ) -> Option<(i32, i32)> {
+    ) -> Option<UndoReading> {
         let Some(api) = &self.geometry else {
             return None;
         };
@@ -612,7 +734,7 @@ impl NativeHost {
         // 第三个问题此前从未被回答过：两次会话只证明了"我们那条 `scope=document` 分支
         // 没跑"，而"没跑"既可能是判据写错（能修），也可能是宿主根本不打算存（只能改
         // 方案）。这个读数必须在任何行为改动之前就存在（见 `ParamHistory` 的 A/B 分支）。
-        let cursor_before = self.undo_cursor_gated(&|| true);
+        let cursor_before = self.undo_reading_gated(&|| true, true);
         // 【清零放在关块之前】关块前后各读一次游标、清一次计数，`getState` 的回调就
         // 全部落在"这一次关块"里。
         let _ = take_undo_get_state();
@@ -633,7 +755,7 @@ impl NativeHost {
             // 一个私有 P_EXT 字符串是唯一最小的、可逆的 state change（用 1.4 的
             // ReaScript 探针验证过：n 1→2→3，undo 恢复旧值）。它只存一个单调计数，
             // **不承载任何曲线数据**。
-            if anchor && !self.set_undo_anchor(project) {
+            if anchor && self.set_undo_anchor(project).is_none() {
                 hifishifter_kernel::log_limiter::emit_limited_key(
                     log::Level::Warn,
                     "undo.anchor.failed",
@@ -647,9 +769,13 @@ impl NativeHost {
             // 而那时的载荷必须是文档级完整快照（见 `ExtensionOwner::encode_state`）。
             unsafe { (write.end)(project, name.as_ptr(), -1) };
             let get_state = take_undo_get_state();
-            let cursor_after = self.undo_cursor_gated(&|| true);
+            let cursor_after = self.undo_reading_gated(&|| true, true);
             log::info!(
-                "[undo] host entry {cursor_before:?} -> {cursor_after:?} label={:?} get_state={get_state}",
+                "[undo] host entry {:?} -> {:?} anchor={} num={} label={:?} get_state={get_state}",
+                cursor_before.map(|reading| reading.entry),
+                cursor_after.map(|reading| reading.entry),
+                anchor_label(cursor_after.and_then(|reading| reading.anchor)),
+                cursor_after.map_or(-1, |reading| reading.num_entries),
                 label.unwrap_or_default()
             );
             cursor_after
@@ -659,9 +785,9 @@ impl NativeHost {
         //
         // 【复用上面那次读数】少一次 `Undo_GetCurEntry`：关块路径每次都要为 105 条链路
         // 之外的这一处再进一次宿主 API，而答案刚刚已经拿到了。
-        if let Some((index, _)) = cursor_after {
-            if index >= 0 {
-                self.note_undo_entry_time(index);
+        if let Some(reading) = cursor_after {
+            if reading.entry >= 0 {
+                self.note_undo_entry_time(reading.entry);
             }
         }
         cursor_after
@@ -678,52 +804,60 @@ impl NativeHost {
     ///
     /// 【第一次观察一律算"没后退"】没有上一次读数就没有方向；把它当后退会让每一个
     /// 工程打开时的第一份载荷都被判成回放。
-    /// 读一次宿主撤销游标：`(条目索引, 条目状态标识)`。
     ///
-    /// 【为什么两个都要】索引回答"撤销栈停在哪"，状态标识回答"那一条还是不是原来那一条"
+    /// 【读数】`entry` 回答"撤销栈停在哪"，`anchor` 回答"那一条还是不是原来那一条"
     /// —— 宿主的栈在回退点截断，新条目会占用旧索引。只看索引会把新条目当成我们的旧
     /// 条目，于是把一段已经被撤销的曲线"复活"（见 `render::param_history`）。
     ///
-    /// 【为什么只允许宿主线程】两个都是宿主 API。不在宿主线程时返回 `None`，调用方
+    /// 【为什么只允许宿主线程】这些都是宿主 API。不在宿主线程时返回 `None`，调用方
     /// 下一拍再来 —— 这条路径绝不投递等待（那是 250 ms 的预算）。
-    pub(crate) fn undo_cursor(&self, authorized: &impl Fn() -> bool) -> Option<(i32, i32)> {
-        self.undo_cursor_gated(authorized)
+    pub(crate) fn undo_cursor(&self, authorized: &impl Fn() -> bool) -> Option<UndoReading> {
+        self.undo_reading_gated(authorized, false)
     }
 
-    /// 读一次宿主撤销游标，授权判据由调用方给。
+    /// 读一次宿主撤销读数；`fresh = true` 时跳过缓存、强制重读 anchor。
     ///
     /// 【为什么 gate 是参数】正常路径传调用方的授权闭包；关块前后的那条诊断传
     /// `&|| true` —— 那时工程句柄刚被 `validate` 过，而读数只用于一行日志。宁可拿到
     /// 一个可能过期的数字，也不要因为"授权刚好被我们自己的重入撤掉"而让"宿主有没有
     /// 为这一块新增条目"这个决定性读数缺席（`[host] take skipped … revoked by reentry`
     /// 就是这样让一次完整枚举作废的）。
-    fn undo_cursor_gated(&self, gate: &impl Fn() -> bool) -> Option<(i32, i32)> {
+    ///
+    /// 【缓存】53 个实例每次心跳各读一次；每次都逐轨扫 P_EXT 会让主机调用白白变多。
+    /// entry 与 num_entries 都没变就沿用缓存；关块那一次用 `fresh` 并把新读数写回。
+    fn undo_reading_gated(&self, gate: &impl Fn() -> bool, fresh: bool) -> Option<UndoReading> {
         if !self.on_host_thread() {
             return None;
         }
         let history = self.history.as_ref()?;
         let project = self.project(gate).ok()?;
         let entry = checked(gate, || unsafe { (history.current)(project) }).ok()?;
-        let state = history
-            .state
-            .and_then(|read| checked(gate, || unsafe { read(project) }).ok())
-            .unwrap_or(entry);
-        Some((entry, state))
+        let num_entries = checked(gate, || unsafe { (history.count)(project) }).ok()?;
+        if !fresh {
+            if let Some(cached) = *self.undo_reading_cache.lock_or_recover() {
+                if cached.entry == entry && cached.num_entries == num_entries {
+                    return Some(cached);
+                }
+            }
+        }
+        let anchor = self.read_undo_anchor(project, gate);
+        let reading = UndoReading {
+            entry,
+            num_entries,
+            anchor,
+        };
+        *self.undo_reading_cache.lock_or_recover() = Some(reading);
+        Some(reading)
     }
+
     pub(crate) fn undo_cursor_moved_back(&self, authorized: &impl Fn() -> bool) -> Option<bool> {
         if !self.on_host_thread() {
             return None;
         }
-        let history = self.history.as_ref()?;
-        let project = self.project(authorized).ok()?;
-        let entry = checked(authorized, || unsafe { (history.current)(project) }).ok()?;
-        let state = history
-            .state
-            .and_then(|read| checked(authorized, || unsafe { read(project) }).ok())
-            .unwrap_or(entry);
+        let reading = self.undo_cursor(authorized)?;
         let mut cursor = self.undo_cursor.lock_or_recover();
-        let moved_back = cursor.is_some_and(|(previous, _)| entry < previous);
-        *cursor = Some((entry, state));
+        let moved_back = cursor.is_some_and(|previous| reading.entry < previous.entry);
+        *cursor = Some(reading);
         Some(moved_back)
     }
     /// 记下一个由本插件创建的 Undo 条目的墙钟时间（Unix 毫秒）。
@@ -2039,6 +2173,54 @@ mod label_tests {
         assert!(
             long.to_str().unwrap().len() <= "HiFiShifter: ".len() + 40,
             "标签必须有长度上限"
+        );
+    }
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::{anchor_from_entropy, format_undo_anchor, next_undo_anchor, parse_undo_anchor};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn the_anchor_text_round_trips_and_rejects_legacy_decimal() {
+        let token = 0x0123_4567_89ab_cdefu64;
+        assert_eq!(format_undo_anchor(token), "hfs2:0123456789abcdef");
+        assert_eq!(parse_undo_anchor("hfs2:0123456789abcdef"), Some(token));
+        assert_eq!(
+            parse_undo_anchor("12"),
+            None,
+            "legacy decimal tokens are not identities"
+        );
+        assert_eq!(parse_undo_anchor("hfs2:1234"), None);
+        assert_eq!(parse_undo_anchor("hfs2:0123456789ABCDEF"), None);
+        assert_eq!(parse_undo_anchor(""), None);
+    }
+
+    #[test]
+    fn generated_anchors_do_not_repeat_across_restarts_or_within_a_process() {
+        let mut seen = BTreeSet::new();
+        for counter in 0..10_000u64 {
+            assert!(seen.insert(anchor_from_entropy(
+                1_700_000_000_000_000_000,
+                4242,
+                counter
+            )));
+        }
+        // 重启（时间或 pid 变化）必须给出不同的 token 流。
+        assert_ne!(
+            anchor_from_entropy(1_700_000_000_000_000_000, 4242, 0),
+            anchor_from_entropy(1_700_000_000_000_000_001, 4242, 0)
+        );
+        assert_ne!(
+            anchor_from_entropy(1_700_000_000_000_000_000, 4242, 0),
+            anchor_from_entropy(1_700_000_000_000_000_000, 4243, 0)
+        );
+        let live: BTreeSet<u64> = (0..1_000).map(|_| next_undo_anchor()).collect();
+        assert_eq!(
+            live.len(),
+            1_000,
+            "the live generator must be collision-free"
         );
     }
 }
