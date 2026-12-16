@@ -50,11 +50,153 @@ pub(crate) fn live_owners() -> Vec<Arc<ExtensionOwner>> {
     owners
 }
 
+/// 组内领导者的下标：取最小秩，同秩取**先到者**。
+///
+/// 【为什么单独抽出来】"谁做领导者"是整个心跳收敛的唯一判据，而它必须能被
+/// 逐值断言 —— 否则下一次改动只会在 53 实例的真机上才暴露。
+pub(crate) fn choose_leader(ranks: &[u8]) -> usize {
+    let mut best = 0usize;
+    for (index, rank) in ranks.iter().enumerate().skip(1) {
+        if *rank < ranks[best] {
+            best = index;
+        }
+    }
+    best
+}
+
+/// 心跳车道：每个文档一个**领导者**，其余实例只做自己的旁通采样。
+///
+/// 【为什么必须有这一层】REAPER 为每个 playback region 各建一个实例（参考工程
+/// 52 个 playback + 1 个编辑器 = 53 个），而"视图定时器刚从长间隔恢复"的判据是
+/// **每实例**的。53 个实例被 round-robin 轮询时，每个实例两次访问之间约 510 ms，
+/// 恰好越过 500 ms 的恢复阈值 ⇒ 每次访问都判"前台恢复"⇒ 每次清掉**文档级**的
+/// 采样时刻并完整枚举一遍宿主工程。这不是"用户切了 100 次前台"，而是把 53 个
+/// 实例的轮询节拍当成了 53 次恢复。
+///
+/// 领导者的选择顺序（前者优先）：
+///   1. `view_attached` —— 宿主真的为它建了 `IPlugView`（REAPER 的编辑器实例、
+///      Cubase 的单实例）；
+///   2. `is_non_playback` —— 没有视图时的退路（后台加载的工程）；
+///   3. 组内第一个。
+///
+/// 返回 `(leaders, followers)`：两者都是"本拍该被访问的实例"，只是车道不同。
+pub(crate) fn live_document_leaders() -> (Vec<Arc<ExtensionOwner>>, Vec<Arc<ExtensionOwner>>) {
+    let owners = live_owners();
+    // 组键：有文档时按文档指针分组；没有文档（Capture / 未绑定）时每个实例自成一队。
+    // 用 (tag, ptr) 而不是裸指针，避免"文档指针恰好等于某个 owner 指针"这种理论碰撞。
+    let mut groups: Vec<((u8, usize), Vec<usize>)> = Vec::new();
+    for (index, owner) in owners.iter().enumerate() {
+        let key = match owner.editor_document() {
+            Ok(document) => (1u8, Arc::as_ptr(&document) as usize),
+            Err(_) => (0u8, Arc::as_ptr(owner) as usize),
+        };
+        match groups.iter_mut().find(|(known, _)| *known == key) {
+            Some((_, members)) => members.push(index),
+            None => groups.push((key, vec![index])),
+        }
+    }
+    let mut leader_of = vec![false; owners.len()];
+    for (_, members) in &groups {
+        let rank = |index: usize| -> u8 {
+            let owner = &owners[index];
+            if owner.view_attached() {
+                0
+            } else if owner.is_non_playback() {
+                1
+            } else {
+                2
+            }
+        };
+        let ranks: Vec<u8> = members.iter().copied().map(rank).collect();
+        let offset = choose_leader(&ranks);
+        leader_of[members[offset]] = true;
+    }
+    let mut leaders = Vec::new();
+    let mut followers = Vec::new();
+    for (index, owner) in owners.into_iter().enumerate() {
+        if leader_of[index] {
+            leaders.push(owner);
+        } else {
+            followers.push(owner);
+        }
+    }
+    (leaders, followers)
+}
+
 /// 仍在存活的全部链路；顺带回收已销毁的 `Weak`（表因此不会无限增长）。
 pub(crate) fn live_links() -> Vec<Arc<EditorLink>> {
     let mut all = links().lock().unwrap_or_else(|e| e.into_inner());
     all.retain(|link| link.strong_count() > 0);
     all.iter().filter_map(Weak::upgrade).collect()
+}
+
+/// **属于这一份文档**的全部链路。
+///
+/// 【为什么不能直接全用 `live_links()`】`setDirty` 是**组件级**声明：宿主收到它就把
+/// 整个工程标脏。多工程窗口下给另一份工程的实例标脏，用户会在一个自己没碰过的工程
+/// 上看到"保存修改？"。而冲刷（[`flush_all_dirty`]）没有这个问题 —— 它只冲刷
+/// **已经**被标记的链路，而那些标记本来就来自各自的文档。
+pub(crate) fn links_of_document(id: crate::render::ownership::DocumentId) -> Vec<Arc<EditorLink>> {
+    live_links()
+        .into_iter()
+        .filter(|link| {
+            link.owner().is_ok_and(|owner| {
+                owner
+                    .editor_document()
+                    .is_ok_and(|document| document.id == id)
+            })
+        })
+        .collect()
+}
+
+/// 把这份文档的每一条链路都标脏；返回标记了几条。
+///
+/// 【为什么按文档而不是按视图】`setDirty` 落在**哪一条**链路上并不重要（宿主按工程
+/// 记账），重要的是它必须落在**我们冲刷得到的**那一条上。旧实现按 `view.route` 标脏，
+/// 而冲刷走 `live_links()` —— 两份名单只在"视图恰好登记过"时才重合，那条耦合正是
+/// 症状二的成因 A。现在标记与冲刷取自同一张表，重合是结构性的。
+pub(crate) fn mark_document_dirty(id: crate::render::ownership::DocumentId) -> usize {
+    let links = links_of_document(id);
+    for link in &links {
+        link.mark_dirty();
+    }
+    links.len()
+}
+
+/// 冲刷**全部**脏链路；返回 `(真的调用了 setDirty 的条数, 遍历到的条数)`。
+///
+/// 【只允许在宿主线程调用】`IComponentHandler2::setDirty` 是宿主 UI 线程上的回调。
+///
+/// 【为什么是"全部"而不是"本文档的"】冲刷幂等（`dirty.swap(false)`），代价是一次
+/// 原子读 + 可能的一次 vtbl 调用，而它只在**关块**时发生（每个手势一次）。按文档
+/// 过滤要多付一次 owner 解析，却只省下几次空转 —— 而且会让"标记了却没冲"重新变成
+/// 可能（标记名单与冲刷名单又分成两份）。
+///
+/// 【现在只有测试在用】生产路径改成"文档声明一条 + 心跳逐条冲刷"（见
+/// [`mark_leader_dirty`]）：关块那一刻不再是冲刷点，所以不需要一个"冲刷全部"的入口。
+#[cfg(test)]
+pub(crate) fn flush_all_dirty() -> (usize, usize) {
+    let links = live_links();
+    let flushed = links.iter().filter(|link| link.flush_dirty()).count();
+    (flushed, links.len())
+}
+
+/// 把这份文档的**一条**链路标脏 —— 工程脏标记的唯一声明点。
+///
+/// 【为什么只需要一条】`IComponentHandler2::setDirty` 的语义是"这个组件变了"，而宿主
+/// 按**工程**记账：落在哪一条链路上并不重要。旧实现给全部 105 条链路各发一次
+/// （`force_all_dirty`），一次手势就是 105 次 COM 调用 —— 而它们换不回任何东西
+/// （`[undo] snapshot scope=document` 现场 0 条）。
+///
+/// 【为什么挑第一条】它只需要"一条活着的、已登记心跳的链路"。挑最便宜的那条即可；
+/// 挑选本身不该引入一次 owner 解析，所以不按"视图是否挂上"过滤。
+pub(crate) fn mark_leader_dirty(id: crate::render::ownership::DocumentId) -> usize {
+    let links = links_of_document(id);
+    let Some(link) = links.first() else {
+        return 0;
+    };
+    link.mark_dirty();
+    1
 }
 
 pub struct RouteLease {
@@ -141,6 +283,16 @@ struct Binding {
     origin: Option<RouteOrigin>,
     /// 兜底失败的原因；只写一次（`ui_tick` 每 20 ms 跑一次）。
     failure: Option<String>,
+    /// 这条链路**曾经**绑定成功过（`clear()` 不清它）。
+    ///
+    /// 【为什么必须记住】"还没连上"与"连上之后断开了"在旧实现里是同一句话
+    /// （"FX editor not connected to its processor yet"），而前端对它们的处置**相反**：
+    /// 前者是启动窗口里的正常中间态，必须继续等；后者意味着这一轮会话已经结束
+    /// （处理器被销毁 / 宿主换了组件），再问一万次也一样。现场
+    /// （REAPER 7.8.5，2026-12-01 01:41:12）会话最后一条日志正是这句 —— 关闭之后
+    /// 还在轮询。有了这一位，断开之后的同一个问题答的是
+    /// `FX processor closed`（终态码 2），前端据此停止轮询。
+    ever_bound: bool,
 }
 const IID_COMPONENT_HANDLER2: [u32; 4] = [0xF040B4B3, 0xA36045EC, 0xABCDC045, 0xB4D5A2CC];
 #[repr(C)]
@@ -153,6 +305,13 @@ pub struct EditorLink {
     binding: Mutex<Binding>,
     handler2: Mutex<usize>,
     dirty: std::sync::atomic::AtomicBool,
+    /// 已经为这条链路记过一次"setDirty 成功"的证据。
+    ///
+    /// 【为什么需要】`flush_dirty` 挂在 20 ms 的宿主节拍上：工程一脏，它会连续调用
+    /// 几十次 `setDirty`。每次成功都写一行 Info 等于把日志变成节拍器（现场"每秒
+    /// 50 行 `setDirty result=0`"）。而"这条链路到底能不能标脏工程"仍然是必须能
+    /// 回答的问题 —— 所以每次视图只留**第一行**成功证据，失败则按限流报警。
+    dirty_logged: std::sync::atomic::AtomicBool,
     /// 直连链路自己持有的租约；VST3 由组件侧持有（`vst3.rs` 的 `route`）。
     ///
     /// 【为什么必须由链路持有】`RouteLease::new` 只把令牌登记进进程表，条目是 `Weak`；
@@ -222,10 +381,26 @@ impl EditorLink {
             let mut current = self.handler2.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *current, next)
         };
-        crate::log_line(&format!(
-            "[undo] IComponentHandler2 available={}",
-            next != 0
-        ));
+        // 【只在变化时记一行】REAPER 有 53 个实例，每个实例在宿主设置 handler 时
+        // 都会走这里；稳态下把同一句 `available=false` 重复 53 遍不回答任何问题，
+        // 而它**变化**的那一刻（宿主换掉 handler / 撤销引用）才是需要被看见的事实。
+        //
+        // 【为什么 available=false 是 WARN】没有 `IComponentHandler2` 就没有 `setDirty`，
+        // 而它缺席的唯一表现是"用户改了工程、关窗口时宿主不提示保存" —— 那是数据丢失
+        // 风险，不是一条普通读数。反过来 available=true 是常态，留 Info。
+        if old != next {
+            if next == 0 {
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "undo.component-handler-missing",
+                    format_args!(
+                        "[undo] IComponentHandler2 available=false; the host will not be told when the project is dirty"
+                    ),
+                );
+            } else {
+                crate::log_line("[undo] IComponentHandler2 available=true");
+            }
+        }
         release_handler(old);
         Ok(())
     }
@@ -233,20 +408,45 @@ impl EditorLink {
     pub(crate) fn mark_dirty(&self) {
         self.dirty.store(true, Ordering::Release);
     }
-    pub(crate) fn flush_dirty(&self) {
+    /// 冲刷这条链路的脏标记；**返回是否真的调用了宿主的 `setDirty`**。
+    ///
+    /// 【为什么返回值不是 `()`】关块路径要回答"这个撤销点里到底有没有我们的状态"。
+    /// 一个只说"我调过这个函数"的读数没有用 —— 得区分"本来就不脏"与"真的告诉了宿主"。
+    pub(crate) fn flush_dirty(&self) -> bool {
         if !self.dirty.swap(false, Ordering::AcqRel) {
-            return;
+            return false;
         }
+        self.declare_dirty()
+    }
+
+    /// **无条件**再声明一次"本组件状态变了"（`setDirty(1)`）。
+    ///
+    /// 【为什么需要"无条件"】`setDirty` 是一次**事件**，不是一个电平：宿主收到它就把
+    /// 工程标脏、并在下一次保存/撤销点重取组件状态。而 20 ms 心跳会在手势进行中把它
+    /// 冲掉几十次 —— 等到块真的要关（`Undo_EndBlock2`）时，`dirty` 早已是 false，
+    /// 于是那个撤销点里**没有我们的状态**。现场 16 次
+    /// `block closed: nothing to flush` 就是这个形状。
+    pub(crate) fn declare_dirty(&self) -> bool {
         let pointer = *self.handler2.lock().unwrap_or_else(|e| e.into_inner());
         if pointer == 0 {
-            return;
+            return false;
         }
         let pointer = pointer as *mut c_void;
         let vtbl = unsafe { &*(*(pointer as *const *const Handler2Vtbl)) };
         let result = unsafe { (vtbl.set_dirty)(pointer, 1) };
-        crate::log_line(&format!(
-            "[undo] IComponentHandler2::setDirty result={result}"
-        ));
+        // 【成功只留第一行】见 `dirty_logged` 的说明：这条路径在工程变脏期间每 20 ms
+        // 走一次，逐次记账等于把日志变成节拍器。失败必须留下证据，而且要限流 ——
+        // 一次失败的 `setDirty` 意味着"用户改完工程、关窗口时宿主不会提示保存"。
+        if result != K_RESULT_OK {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "undo.set-dirty",
+                format_args!("[undo] IComponentHandler2::setDirty failed: result={result}"),
+            );
+        } else if !self.dirty_logged.swap(true, Ordering::AcqRel) {
+            crate::log_line("[undo] IComponentHandler2::setDirty ok (first flush for this view)");
+        }
+        true
     }
     /// PID与令牌都匹配真实本地组件才绑定；宿主代理传递消息但不能替代归属证据。
     pub fn bind(&self, pid: i64, token: &str) -> Result<(), String> {
@@ -269,6 +469,7 @@ impl EditorLink {
         binding.token = Some(token.to_owned());
         binding.origin = Some(RouteOrigin::HostHandshake);
         binding.failure = None;
+        binding.ever_bound = true;
         Ok(())
     }
     pub fn clear(&self) {
@@ -279,13 +480,17 @@ impl EditorLink {
     }
     /// 每次请求重新验证租约，杜绝组件已销毁但editor旧weak仍可升级的情况。
     pub fn owner(&self) -> Result<Arc<ExtensionOwner>, String> {
-        let token = self
-            .binding
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .token
-            .clone()
-            .ok_or("FX editor not connected to its processor yet")?;
+        let token = {
+            let binding = self.binding.lock().unwrap_or_else(|e| e.into_inner());
+            match binding.token.clone() {
+                Some(token) => token,
+                // 绑过又没了 ⇒ 处理器已经断开：这是终态，不是"还没连上"。
+                None if binding.ever_bound => {
+                    return Err(crate::editor::errors::FX_PROCESSOR_CLOSED.error())
+                }
+                None => return Err("FX editor not connected to its processor yet".into()),
+            }
+        };
         routes()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -300,10 +505,13 @@ impl EditorLink {
         document: &Arc<crate::render::document::DocumentSession>,
     ) -> Result<u64, String> {
         let binding = self.binding.lock().unwrap_or_else(|e| e.into_inner());
-        let token = binding
-            .token
-            .as_ref()
-            .ok_or("FX editor not connected to its processor yet")?;
+        let token = binding.token.as_ref().ok_or_else(|| {
+            if binding.ever_bound {
+                crate::editor::errors::FX_PROCESSOR_CLOSED.error()
+            } else {
+                "FX editor not connected to its processor yet".to_owned()
+            }
+        })?;
         let owner = routes()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -340,6 +548,7 @@ impl EditorLink {
             binding.token = Some(lease.token().to_owned());
             binding.origin = Some(RouteOrigin::Direct);
             binding.failure = None;
+            binding.ever_bound = true;
         }
         *link.lease.lock().unwrap_or_else(|e| e.into_inner()) = Some(lease);
         // 【为什么直连链路也要登记心跳】`live_links()` 是"宿主主线程上要做的收尾工作"
@@ -367,6 +576,8 @@ impl EditorLink {
             (Some(_), Some(RouteOrigin::SoleOwnerFallback)) => RouteState::Fallback,
             (Some(_), _) => RouteState::Bound,
             (None, _) if binding.failure.is_some() => RouteState::Unbound,
+            // 绑过又没了：处理器已经断开。它不是"还在等握手"，界面不该再转圈。
+            (None, _) if binding.ever_bound => RouteState::Unbound,
             (None, _) => RouteState::WaitingHost,
         }
     }
@@ -398,6 +609,7 @@ impl EditorLink {
         binding.token = Some(token.to_owned());
         binding.origin = Some(RouteOrigin::SoleOwnerFallback);
         binding.failure = None;
+        binding.ever_bound = true;
     }
 }
 
@@ -531,6 +743,47 @@ mod tests {
         assert!(second.owner().is_err());
         assert!(Arc::ptr_eq(&first.owner().unwrap(), &a));
     }
+    /// **不变量：绑过又断开的链路报终态，而不是"还没连上"。**
+    ///
+    /// 【为什么钉死】这两句话在前端是**相反**的处置：
+    /// - "FX editor not connected to its processor yet" = 启动窗口里的正常中间态，继续等；
+    /// - "FX processor closed" = 终态（协议码 2），前端据此**永久停止轮询**。
+    ///
+    /// 现场（REAPER 7.8.5，2026-12-01 01:41:12）会话最后一条日志正是前一句 —— 组件
+    /// 已经销毁，而界面还在每 400 ms 问一次。把两者混为一谈，就是那个"终态错误被答
+    /// 19,056 次"的缺陷换一种形状回来。
+    #[test]
+    fn a_link_that_was_bound_reports_the_processor_closed_after_a_disconnect() {
+        let owner = Arc::new(ExtensionOwner::default());
+        let link = EditorLink::for_owner(&owner).unwrap();
+        assert_eq!(link.route_state(), RouteState::Bound);
+        // 断开：宿主销毁了处理器 / 换了组件。
+        link.clear();
+        assert!(!link.is_bound());
+        assert_eq!(
+            link.route_state(),
+            RouteState::Unbound,
+            "绑过又断开不是\"还在等握手\""
+        );
+        let error = link.owner().err().expect("断开之后必须失败");
+        assert_eq!(
+            error,
+            crate::editor::errors::FX_PROCESSOR_CLOSED.error(),
+            "断开之后必须答终态，前端才会停止轮询"
+        );
+        assert_eq!(crate::editor::errors::classify_error(&error), "terminal");
+    }
+
+    /// 从未绑定过的链路仍然答"还没连上"（可重试）。
+    #[test]
+    fn a_link_that_never_bound_stays_transient() {
+        let link = EditorLink::default();
+        assert_eq!(link.route_state(), RouteState::WaitingHost);
+        let error = link.owner().err().expect("从未绑定也必须失败");
+        assert_eq!(error, "FX editor not connected to its processor yet");
+        assert_eq!(crate::editor::errors::classify_error(&error), "transient");
+    }
+
     /// **不变量：CLAP 的直连链路必须进心跳表。**
     ///
     /// 【为什么钉死】`live_links()` 是宿主主线程收尾工作（私有状态通知、宿主 Undo 收口、
@@ -648,9 +901,174 @@ mod tests {
         set_dirty: fake_dirty,
     };
 
+    /// 脏标记的用例必须串行：`live_links()` / `flush_all_dirty()` 是**进程级**表，
+    /// 并行跑时一个用例的冲刷会把另一个用例刚标记的链路冲干净（实测表现是
+    /// "排空队列的路径也不得声明脏"偶发失败，且计数恰好是 1）。
+    fn serialize_dirty() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// **关块时不再给整个工程发 `setDirty`**（本轮的收敛点）。
+    ///
+    /// 【旧行为】`Undo_EndBlock2` 之前对 `live_links()` 里的**每一条**链路各发一次
+    /// `setDirty`：现场读数 `re-declared dirty on 105/105 link(s)`、`flushed=42/105`。
+    /// 它想买的是"宿主在关块那一刻把我们的组件状态写进撤销点"，而实测买到的是
+    /// **0 次** `getState`（`[undo] snapshot scope=document` 一条都没有、
+    /// `[ara] graph: … archive=1/0`）。105 次 COM 调用换不到任何数据。
+    ///
+    /// 【新行为】关块只做两件事：留一份权威快照（曲线由插件自己保管）、调
+    /// `Undo_EndBlock2`。工程脏标记改由 `DocumentSession::note_project_dirty()` 在
+    /// **发布之后**声明一次，由 20 ms 心跳冲刷 —— 与关块无关。
+    ///
+    /// 【为什么这条用例必须存在】少发 `setDirty` 是本轮唯一"删掉一次宿主调用"的改动；
+    /// 它一旦被悄悄加回去，105 次 COM 调用会跟着回来，而症状（撤销点里没有曲线）
+    /// 一点都不会变好。
+    #[test]
+    fn closing_a_block_no_longer_declares_dirty_for_the_whole_project() {
+        let _serial = serialize_dirty();
+        let fixture = crate::host::reaper::MockHost::new();
+        fixture.enable_writer();
+        let host = std::sync::Arc::new(fixture.client());
+        let undo = crate::host::undo::HostUndo::default();
+        let handler = Box::new(FakeHandler {
+            vtbl: &FAKE_HANDLER_VTBL,
+            refs: AtomicU32::new(1),
+            dirty: AtomicU32::new(0),
+        });
+        let pointer = (&*handler as *const FakeHandler) as *mut c_void;
+        let link = std::sync::Arc::new(EditorLink::default());
+        link.register_heartbeat();
+        // SAFETY: pointer 指向本测试构造的 FakeHandler，本次调用期间存活。
+        unsafe { link.set_component_handler(pointer) }.unwrap();
+
+        undo.begin_group("view", false);
+        undo.begin_request("view", 1, true, false, false, &host, &|| true)
+            .unwrap();
+        link.mark_dirty();
+        undo.finish_request("view", 1);
+        undo.end_group("view");
+        assert!(
+            fixture.calls().contains(&"undo-end".to_string()),
+            "块必须真的关过，否则这条断言什么也没证明"
+        );
+        assert_eq!(
+            handler.dirty.load(Ordering::Acquire),
+            0,
+            "关块路径不得再声明脏：那是每笔手势 41–105 次 COM 调用，且换不回任何数据"
+        );
+        // 【脏标记仍然会落地】它只是换了位置：由心跳（生产里是 20 ms 的 `host_tick`）
+        // 冲刷。这里显式冲一次，证明"标记 → 冲刷"这条链本身没被删掉。
+        let (flushed, _) = flush_all_dirty();
+        assert!(flushed >= 1, "标记过的链路必须能被心跳冲刷掉");
+        assert_eq!(handler.dirty.load(Ordering::Acquire), 1);
+        // SAFETY: null 是显式清除路径。
+        let _ = unsafe { link.set_component_handler(std::ptr::null_mut()) };
+    }
+
+    /// **回归：非宿主线程关块时，块由宿主线程排空队列那一刻关掉。**
+    ///
+    /// 【为什么必须单独钉住】`Undo_EndBlock2` 只能在宿主线程调用，而块实际上是在
+    /// **回执线程**上关的（最后一笔请求回来时）。`HostUndoBlock::drop` 会把结束请求
+    /// 排进队列 —— 如果只有 `close_block` 的宿主线程分支能关块，这条路径上的块就永远
+    /// 开着，宿主的下一次撤销会把之后所有编辑并成一步。
+    #[test]
+    fn closing_a_block_off_the_host_thread_closes_it_when_the_queue_drains() {
+        let _serial = serialize_dirty();
+        let fixture = crate::host::reaper::MockHost::new();
+        fixture.enable_writer();
+        let host = std::sync::Arc::new(fixture.client());
+        let undo = std::sync::Arc::new(crate::host::undo::HostUndo::default());
+        let handler = Box::new(FakeHandler {
+            vtbl: &FAKE_HANDLER_VTBL,
+            refs: AtomicU32::new(1),
+            dirty: AtomicU32::new(0),
+        });
+        let pointer = (&*handler as *const FakeHandler) as *mut c_void;
+        let link = std::sync::Arc::new(EditorLink::default());
+        link.register_heartbeat();
+        // SAFETY: pointer 指向本测试构造的 FakeHandler，本次调用期间存活。
+        unsafe { link.set_component_handler(pointer) }.unwrap();
+
+        undo.begin_group("view", false);
+        undo.begin_request("view", 1, true, false, false, &host, &|| true)
+            .unwrap();
+        link.mark_dirty();
+        // 在**别的线程**上关块：`Undo_EndBlock2` 只能在宿主线程调用，于是块进队列。
+        let worker = undo.clone();
+        std::thread::spawn(move || {
+            worker.finish_request("view", 1);
+            worker.end_group("view");
+        })
+        .join()
+        .unwrap();
+        assert!(
+            !fixture.calls().contains(&"undo-end".to_string()),
+            "非宿主线程上不得就地关块"
+        );
+
+        host.drain_undo_ends();
+        assert!(
+            fixture.calls().contains(&"undo-end".to_string()),
+            "队列必须真的被排空，否则这条断言什么也没证明"
+        );
+        assert_eq!(
+            handler.dirty.load(Ordering::Acquire),
+            0,
+            "排空队列的路径也不得声明脏（与就地关块同一条纪律）"
+        );
+        // SAFETY: null 是显式清除路径。
+        let _ = unsafe { link.set_component_handler(std::ptr::null_mut()) };
+    }
+
+    /// **回归：冲刷覆盖**每一条**脏链路，而不是"恰好那条"。**
+    ///
+    /// 【为什么】标记与冲刷曾经是两份名单（`view.route` 与 `live_links()`）。只要它们
+    /// 还能分叉，"标记了却没人冲"就会以偶发撤销失效的形式回来。
+    #[test]
+    fn flushing_every_dirty_link_covers_all_of_them() {
+        let _serial = serialize_dirty();
+        let handler_a = Box::new(FakeHandler {
+            vtbl: &FAKE_HANDLER_VTBL,
+            refs: AtomicU32::new(1),
+            dirty: AtomicU32::new(0),
+        });
+        let handler_b = Box::new(FakeHandler {
+            vtbl: &FAKE_HANDLER_VTBL,
+            refs: AtomicU32::new(1),
+            dirty: AtomicU32::new(0),
+        });
+        let link_a = std::sync::Arc::new(EditorLink::default());
+        let link_b = std::sync::Arc::new(EditorLink::default());
+        link_a.register_heartbeat();
+        link_b.register_heartbeat();
+        // SAFETY: 两个指针分别指向本测试构造的 FakeHandler，调用期间存活。
+        unsafe {
+            link_a
+                .set_component_handler((&*handler_a as *const FakeHandler) as *mut c_void)
+                .unwrap();
+            link_b
+                .set_component_handler((&*handler_b as *const FakeHandler) as *mut c_void)
+                .unwrap();
+        }
+        link_a.mark_dirty();
+        link_b.mark_dirty();
+        let (flushed, links) = flush_all_dirty();
+        assert!(links >= 2, "表里至少该有本用例登记的两条链路：{links}");
+        assert!(flushed >= 2, "两条脏链路都必须被冲刷：{flushed}/{links}");
+        assert_eq!(handler_a.dirty.load(Ordering::Acquire), 1);
+        assert_eq!(handler_b.dirty.load(Ordering::Acquire), 1);
+        // 幂等：再冲一次什么都不该发生。
+        assert!(!link_a.flush_dirty() && !link_b.flush_dirty());
+        // SAFETY: null 是显式清除路径。
+        let _ = unsafe { link_a.set_component_handler(std::ptr::null_mut()) };
+        let _ = unsafe { link_b.set_component_handler(std::ptr::null_mut()) };
+    }
+
     /// handler查询/引用/dirty调用必须都发生在显式UI flush阶段，清理不泄漏宿主引用。
     #[test]
     fn component_handler_dirty_bridge_retains_and_flushes_on_ui_boundary() {
+        let _serial = serialize_dirty();
         let handler = Box::new(FakeHandler {
             vtbl: &FAKE_HANDLER_VTBL,
             refs: AtomicU32::new(1),
@@ -671,5 +1089,34 @@ mod tests {
         assert!(handler.refs.load(Ordering::Acquire) >= 1);
         drop(link);
         drop(handler);
+    }
+}
+
+#[cfg(test)]
+mod heartbeat_leader_tests {
+    use super::choose_leader;
+
+    /// 有视图的实例永远优先 —— 它是唯一能真正驱动文档级心跳的那一个。
+    #[test]
+    fn the_view_attached_owner_wins_over_playback_owners() {
+        // 53 个实例：1 个有视图（秩 0），52 个 playback（秩 2）。
+        let mut ranks = vec![2u8; 53];
+        ranks[37] = 0;
+        assert_eq!(choose_leader(&ranks), 37);
+    }
+
+    /// 没有视图时退到"非播放"角色（后台加载的工程）。
+    #[test]
+    fn without_a_view_the_non_playback_role_is_the_fallback() {
+        let ranks = [2u8, 1, 2, 2];
+        assert_eq!(choose_leader(&ranks), 1);
+    }
+
+    /// 同秩取先到者：组内顺序必须稳定，否则每一拍都会换一个领导者。
+    #[test]
+    fn ties_are_broken_by_the_first_member() {
+        let ranks = [2u8, 2, 2];
+        assert_eq!(choose_leader(&ranks), 0);
+        assert_eq!(choose_leader(&[0u8]), 0);
     }
 }

@@ -5,6 +5,12 @@
 //! 方法自 `session.rs` 的巨型 `impl` 块机械搬家而来 —— 会话语义不动。
 
 use super::*;
+
+/// 显示波形缓存要连续缺席几轮**完整枚举**才算删除。
+///
+/// 【为什么是 3】一次结构编辑（粘贴 / 删除 / 分割）会让清单在 1–2 轮里不完整；3 轮
+/// 给了重连一个明确的窗口，也让"真的删掉了"在 ~60 ms 内被回收。
+pub(super) const WAVEFORM_MISS_ROUNDS: u8 = 3;
 impl EditorSession {
     pub(in crate::editor) fn ui_clip_id(&self, native: &str) -> String {
         format!("{}{native}", self.namespace)
@@ -12,7 +18,10 @@ impl EditorSession {
 
     pub(in crate::editor) fn param_block_view_payload(&self, root: &str) -> Result<Value, String> {
         // 【锁序】先取时间线快照并释放，再读文档编辑集；绝不在持时间线锁时取 edits。
-        let timeline = self.timeline.lock_or_recover().clone();
+        let timeline = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone();
         if !timeline.tracks.iter().any(|track| track.id == root) {
             return Err("unknown root parameter line".into());
         }
@@ -20,7 +29,7 @@ impl EditorSession {
         let edits = if let Some(document) = self.document() {
             document
                 .edits
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
                 .param_block_edits
                 .get(native)
                 .cloned()
@@ -55,24 +64,64 @@ impl EditorSession {
     ///
     /// 【调用点】凡是"时间线内容可能变了"的发布点。多调一次只是重建一份几百字节的
     /// 索引；漏调一次的表现是"关闭间隙算错位 / 改名说不是 active take"。
-    pub(super) fn publish_ui_clips(&self, timeline: &hifishifter_kernel::state::TimelineState) {
+    pub(super) fn publish_ui_index(&self, timeline: &hifishifter_kernel::state::TimelineState) {
         let clips = timeline
             .clips
             .iter()
-            .map(|clip| UiClip {
-                id: clip.id.clone(),
-                track_id: clip.track_id.clone(),
-                start_sec: clip.start_sec,
-                length_sec: clip.length_sec,
-                active_take_id: clip.active_take_id.clone(),
+            .map(|clip| {
+                let midi = clip.active_take().midi_take.as_ref();
+                UiClip {
+                    id: clip.id.clone(),
+                    track_id: clip.track_id.clone(),
+                    start_sec: clip.start_sec,
+                    length_sec: clip.length_sec,
+                    active_take_id: clip.active_take_id.clone(),
+                    midi_pitch_source: midi.map(|data| data.pitch_source).unwrap_or_default(),
+                    midi_preview: midi.map(|data| data.preview),
+                }
             })
             .collect::<Vec<_>>();
-        *self.ui_clips.lock_or_recover() = Arc::new(clips);
+        let index = UiIndex {
+            clips,
+            selected_track_id: timeline.selected_track_id.clone(),
+            bpm: timeline.bpm,
+        };
+        *self.ui_index.lock_or_recover() = Arc::new(index);
     }
 
-    /// GUI 线程可读的片段索引快照（**不会等待投影**）。
-    pub(crate) fn ui_clips(&self) -> Arc<Vec<UiClip>> {
-        self.ui_clips.lock_or_recover().clone()
+    /// GUI 线程可读的整份索引快照（**不会等待投影**）。
+    pub(crate) fn ui_index(&self) -> Arc<UiIndex> {
+        self.ui_index.lock_or_recover().clone()
+    }
+
+    /// 发布宿主轨道快照：**清单投影之后**调用（无文档时为空表）。
+    ///
+    /// 【为什么单独发布、不塞进 `publish_ui_index`】后者的调用频率是"派生数据变了"，
+    /// 而这份快照的输入是 `document.ui_tracks` —— 它只在清单被重新投影时变。塞进
+    /// 高频路径会每轮克隆一次整份清单（含 items / takes），而读者一次也用不上。
+    ///
+    /// 【为什么重新按 `track.id` 建键】`ui_tracks` 的主键是**宿主 GUID**，而所有调用方
+    /// 手上拿的是编辑器轨道 id（`host-track-{guid}`，见 `UiTrack::id`）。照抄那张表等于
+    /// 让每次查找都落空 —— 而落空的表现是"目标轨不在宿主清单里"，不是编译错误。
+    pub(in crate::editor) fn publish_host_tracks(&self) {
+        let tracks = match self.document() {
+            Some(document) => document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks)
+                .values()
+                .map(|track| (track.id.clone(), track.clone()))
+                .collect(),
+            None => Default::default(),
+        };
+        *self.host_tracks.lock_or_recover() = Arc::new(tracks);
+    }
+
+    /// 宿主清单里的一条轨道（克隆返回；`None` = 这条轨不在本实例的清单里）。
+    ///
+    /// 【为什么按 id 查而不是给整张表】调用方只要"这条轨的写目标 / 排序"，而表本身
+    /// 属于会话；给引用等于把锁活多久交给调用方（与 `with_workspace` 同一理由）。
+    pub(crate) fn host_track(&self, id: &str) -> Option<crate::host::UiTrack> {
+        self.host_tracks.lock_or_recover().get(id).cloned()
     }
 
     /// 把文档合成出来的显示数组装进本会话的时间线（**只读**，不提交任何编辑）。
@@ -84,7 +133,9 @@ impl EditorSession {
             return;
         };
         {
-            let mut timeline = self.timeline.lock_or_recover();
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             self.install_document_params(&mut timeline, view.params.as_ref());
         }
         // 【票据必须一起前进】这份视图就是"编辑器此刻读到的"那一份；不同步
@@ -113,7 +164,9 @@ impl EditorSession {
     pub(super) fn publish_timeline_derived(&self) {
         let (clip_count, mut fingerprint) = {
             use std::hash::{Hash, Hasher};
-            let timeline = self.timeline.lock_or_recover();
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let mut audio = std::collections::hash_map::DefaultHasher::new();
             // 【为什么用渲染指纹而不是 GUI 指纹】这一份指纹的唯一读者是"要不要重渲染"，
             // 而渲染输入是曲线本身，不含分析键。键的 presence 位与键字符串此前都进了
@@ -131,7 +184,7 @@ impl EditorSession {
                 root.hash(&mut audio);
                 params.pitch_assembly_partial.hash(&mut audio);
             }
-            self.publish_ui_clips(&timeline);
+            self.publish_ui_index(&timeline);
             (timeline.clips.len(), audio.finish())
         };
         self.clip_count.store(clip_count as u64, Ordering::Release);
@@ -182,7 +235,9 @@ impl EditorSession {
         // 这一轮淡变发布的读数（在时间线作用域里算，出了作用域再写日志）。
         let mut fade_readout: Option<FadeReadout> = None;
         {
-            let mut timeline = self.timeline.lock_or_recover();
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             self.retain_display_waveforms(&mut timeline, false);
             document.present_host_inventory(&mut timeline, &self.namespace);
             document.present_private_groups(&mut timeline, &self.namespace);
@@ -210,8 +265,10 @@ impl EditorSession {
                 fade_readout = Some(Self::fade_readout(&timeline, &projection));
             }
             self.publish_duration(timeline.project_sec);
-            self.publish_ui_clips(&timeline);
+            self.publish_ui_index(&timeline);
         }
+        // 清单刚被重写过 ⇒ 立刻发布轨道快照（宿主线程读它，不读 `ui_tracks`）。
+        self.publish_host_tracks();
         // 【读数必须在释放时间线之后写】`emit_limited_key` 自己有一把锁，而这里已经
         // 踩过一次「在时间线作用域里再取一把锁」的亏（见 `sync` 的模块文档）。
         if let Some(readout) = fade_readout {
@@ -219,27 +276,42 @@ impl EditorSession {
         }
         // 宿主清单已经换成这一轮几何：先做一次参数几何事务，再读派生视图。
         // 失败时不推进版本，下一轮重试同一 delta。
-        if let Err(error) = document.reconcile_parameter_geometry() {
-            // 【为什么必须限流】这条路径由 20 ms 的视图定时器驱动，而"工作区轨道身份
-            // 还没长成"会连续成立几百毫秒到几秒。逐轮 `warn!` 在一份现场日志里留下过
-            // 3493 行同一条消息 —— 它把真正有用的那几行淹掉了，而它要表达的信息只是
-            // "还在等，还没好"。改成按 key 限流之后，同一个窗口内只出现一条，并在下一条
-            // 真的写出去时带上"期间被压掉了多少条"的计数（见 `emit_limited_key`）。
-            hifishifter_kernel::log_limiter::emit_limited_key(
-                log::Level::Warn,
-                "ara.geometry.deferred",
-                format_args!("[ara] parameter geometry deferred: {error}"),
-            );
-            return;
-        }
+        let geometry_report = match document.reconcile_parameter_geometry() {
+            Ok(report) => report,
+            Err(error) => {
+                // 【为什么必须限流】这条路径由 20 ms 的视图定时器驱动，而"工作区轨道身份
+                // 还没长成"会连续成立几百毫秒到几秒。逐轮 `warn!` 在一份现场日志里留下过
+                // 3493 行同一条消息 —— 它把真正有用的那几行淹掉了，而它要表达的信息只是
+                // "还在等，还没好"。改成按 key 限流之后，同一个窗口内只出现一条，并在下一条
+                // 真的写出去时带上"期间被压掉了多少条"的计数（见 `emit_limited_key`）。
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "ara.geometry.deferred",
+                    format_args!("[ara] parameter geometry deferred: {error}"),
+                );
+                return;
+            }
+        };
+        // 【几何变了 ⇒ 原线立刻重组装】见 `pitch_ledger`：布局键是"这份曲线属于哪一份
+        // 摆放"的唯一答案，而布局刚刚变了。
+        //
+        // 【为什么必须在这里，而不是等 GUI 取参数】重组装此前只由 `get_param_frames`
+        // （前端 20 ms 轮询）驱动。参数面板没打开时，移动/拉伸**不会**更新原线 ——
+        // 用户看到的是"线不动"，而渲染用的参考 F0 也是旧的。几何事务是"布局变了"
+        // 这个事实的**唯一**产出点，所以组装必须挂在它后面。
+        self.reassemble_pitch_after_geometry(&geometry_report.touched_roots);
         // 【版本号必须在 adopt **成功之后**才推进】否则一次失败的 adopt 会把
         // `ui_geometry_version` 推到最新，之后每轮都早退 —— 会话永久停在旧数组上，
         // 用户看到的就是"切屏回来参数线回退"。
         // 清单与完整加载都会重建 Takes，必须用同一个恢复入口。
         {
-            let edits = document.edits.lock_or_recover();
-            let mut timeline = self.timeline.lock_or_recover();
-            self.restore_take_syllables(&edits, &mut timeline);
+            let edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            self.restore_plugin_clip_state(&edits, &mut timeline);
         }
         let mut adopted = !adopt_view;
         // 【take 事实也是几何】清单改写了 clip 的方向 / Loop / 窗口 ⇒ 图集几何变了 ⇒
@@ -267,7 +339,9 @@ impl EditorSession {
                     // 报的"参数线不跟随"）；而"分割"因为推进了 edit/scope、走了
                     // 整份重载，看起来又是对的 —— 两条路径在这里分叉。
                     let roots = {
-                        let mut timeline = self.timeline.lock_or_recover();
+                        let mut timeline = self
+                            .timeline
+                            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
                         // 视图里的参数**就是**这一轮的完整显示（基线 + 编辑），
                         // 因此整份装上即可 —— 但必须映射 id 空间（见 `install_document_params`）。
                         self.install_document_params(&mut timeline, view.params.as_ref());
@@ -293,15 +367,71 @@ impl EditorSession {
             self.ui_presentation_version
                 .store(presentation, Ordering::Release);
         }
+        // 【几何变了就必须重发参考曲线】这条增量路径此前**从不**调用
+        // `emit_clip_pitch_data_if_changed`：只有整份重载（`ensure_loaded`）会发。
+        // 于是移动（源窗口不变）看起来正常，而拉伸 / 裁剪 / 分割（源窗口变了）之后
+        // 旧曲线被前端判 stale，补取又只认"完全没有曲线"，参考线就永久消失。
+        //
+        // 位置必须在 `reconcile_parameter_geometry` / `install_document_params` 之后：
+        // 曲线要从**新几何**的 clip 上构建。
+        self.emit_clip_pitch_data_if_changed();
         self.notify_timeline();
     }
 
     /// mute只撤销播放分配，不撤销已经生成的显示波形；take更换/真实删除不沿旧缓存猜。
+    ///
+    /// 【两条纪律】
+    /// 1. **缺席不是删除**：只在"本轮枚举完整"且"连续 [`WAVEFORM_MISS_ROUNDS`] 轮
+    ///    缺席"时才淘汰。`ui_tracks` 会不完整（授权抖动 / folder 后代读失败 / region
+    ///    尚未重发），把一次缺席当删除会让"静音一个 item 再解除"永久丢掉波形。
+    /// 2. **恢复有两个来源**：缓存，以及 `edit_sources` 里那份 PCM 的身份。缓存被
+    ///    淘汰、或会话重建后缓存为空，都还能从"本实例手里有这条源的采样"这一事实
+    ///    恢复出波形，而不是停在"等待 REAPER 提供音频"的占位里。
     pub(super) fn retain_display_waveforms(&self, timeline: &mut TimelineState, restore: bool) {
         let Some(document) = self.document() else {
             return;
         };
-        let tracks = document.ui_tracks.lock_or_recover();
+        // 【先算 PCM 索引，再取 ui_tracks】锁序与 `present_host_inventory` 一致：
+        // `region_items`/`edit_sources` 在前，`ui_tracks` 在后。反过来就是死锁窗口。
+        let pcm_by_item: std::collections::HashMap<
+            String,
+            crate::editor::media_identity::PcmFacts,
+        > = {
+            // 两层：本轮 region → source 的边，以及**只增不减**的历史事实
+            // （media_facts，与 present_host_inventory 用的是同一份）。
+            let mut facts: std::collections::HashMap<
+                String,
+                crate::editor::media_identity::PcmFacts,
+            > = document
+                .media_facts
+                .lock_or_recover()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let pairs = document.item_source_pairs();
+            let sources = document.edit_sources.lock_or_recover();
+            pairs
+                .into_iter()
+                .filter_map(|(item, source)| {
+                    let pcm = sources.get(&source)?;
+                    Some((
+                        item,
+                        crate::editor::media_identity::PcmFacts {
+                            source_id: source,
+                            sample_rate: pcm.sample_rate,
+                            channels: pcm.planes.len().max(1) as u16,
+                            frames: pcm.planes.first().map(Vec::len).unwrap_or(0),
+                            has_pcm: true,
+                        },
+                    ))
+                })
+                .for_each(|(item, entry)| {
+                    facts.insert(item, entry);
+                });
+            facts
+        };
+        let complete = document.inventory_is_complete();
+        let tracks = document.ui_tracks_snapshot();
         let mut cache = self.display_waveforms.lock_or_recover();
         let actual = tracks
             .values()
@@ -313,41 +443,178 @@ impl EditorSession {
                 )
             })
             .collect::<HashMap<_, _>>();
-        cache.retain(|id, (take, _)| actual.get(id) == Some(take));
+        let before = cache.len();
+        let mut evicted = 0usize;
+        // 【"这一轮没看见"永远不是删除证据】见 `retain_display_waveforms` 的文档：
+        // `ui_tracks` 会在授权抖动 / folder 后代读失败 / region 尚未重发时整份变空，
+        // 而 `complete` 那时仍然可能是 true（它回答的是"枚举方认为覆盖了全部对象"，
+        // 不是"这份清单非空"）。现场 `kept=0 evicted=52 complete=true` 就是这么来的：
+        // 一次静音把所有波形清空，解除静音时只剩占位。
+        //
+        // 真正的删除判据只有一条：**这条 clip 已经不在时间线上了**。
+        let live_ids = timeline
+            .clips
+            .iter()
+            .map(|clip| clip.id.clone())
+            .collect::<std::collections::HashSet<_>>();
+        cache.retain(|id, entry| match actual.get(id) {
+            // 这一轮在清单里、take 也没换 ⇒ 清零缺席计数。
+            Some(take) if *take == entry.0 => {
+                entry.2 = 0;
+                true
+            }
+            // take 换了 ⇒ 旧波形是**另一条** take 的，立即丢（宁可占位，也不显示错图）。
+            Some(_) => {
+                evicted += 1;
+                false
+            }
+            None => {
+                if !complete {
+                    // 【不完整的枚举不是删除证据】整轮跳过淘汰，也不累计。
+                    entry.2 = 0;
+                    return true;
+                }
+                if live_ids.contains(id) {
+                    // 【清单缺席、但 clip 还在】静音 / 授权抖动 / 枚举抖动。
+                    // 保留缓存并清零计数 —— 下一轮它很可能又出现在清单里。
+                    entry.2 = 0;
+                    return true;
+                }
+                entry.2 = entry.2.saturating_add(1);
+                if entry.2 >= WAVEFORM_MISS_ROUNDS {
+                    evicted += 1;
+                    false
+                } else {
+                    true
+                }
+            }
+        });
+        let mut restored_from_pcm = 0usize;
         for clip in &mut timeline.clips {
-            let Some(take) = actual.get(&clip.id) else {
+            if !restore {
+                // 采集：这一轮**在清单里**且**有源**的 clip 才是缓存候选。
+                if let (Some(take), true) = (actual.get(&clip.id), clip.source_path.is_some()) {
+                    cache.insert(clip.id.clone(), (take.clone(), clip.clone(), 0));
+                }
                 continue;
-            };
-            if !restore && clip.source_path.is_some() {
-                cache.insert(clip.id.clone(), (take.clone(), clip.clone()));
             }
             // 【T-C3：任何"这一轮丢了源"的 clip 都复用上一份显示波形，不再只限 mute】
             //
             // 【为什么】占位（"等待宿主提供音频"）与"波形稍旧"是两个量级完全不同的
             // 体验：前者让用户以为片段坏了，后者只是一次短暂的内容过期。缓存键含
             // take GUID（见上面的 `retain`），所以换了 take 绝不会复用旧波形。
-            // 物化出来的文件是**内容哈希**命名的，旧路径指向的是上一版内容，不会错位。
-            if restore && clip.source_path.is_none() {
-                if let Some((_, old)) = cache.get(&clip.id) {
-                    clip.source_path = old.source_path.clone();
-                    clip.duration_sec = old.duration_sec;
-                    clip.duration_frames = old.duration_frames;
-                    clip.source_sample_rate = old.source_sample_rate;
-                    clip.source_channels = old.source_channels;
-                    clip.waveform_preview = old.waveform_preview.clone();
-                    for current in &mut clip.takes {
-                        current.source_path = old.source_path.clone();
-                        current.duration_sec = old.duration_sec;
-                        current.duration_frames = old.duration_frames;
-                        current.source_sample_rate = old.source_sample_rate;
-                        current.source_channels = old.source_channels;
-                        current.waveform_preview = old.waveform_preview.clone();
-                    }
-                }
+            // 【恢复的判据是"这条 clip 现在没有波形"，不是"它没有源"】
+            //
+            // 旧判据 `source_path.is_none()` 假设"有源 ⇒ 有波形"，而波形只能来自
+            // `media_facts`。解除静音时 `present_host_inventory` 会把 `source_path` 写
+            // 回来（授权还在），于是这条 clip 被跳过 —— 而缓存已经被上一轮淘汰，
+            // 结果就是"片段有源、没有波形"，界面停在"等待 REAPER 提供音频"的占位上。
+            if !clip.waveform_preview.as_ref().is_none_or(|p| p.is_empty()) {
+                continue;
             }
+            if let Some((_, old, _)) = cache.get(&clip.id) {
+                // 【有源就不覆盖】缓存里的路径可能比清单旧（换 take / 物化路径变了）。
+                // 只补**缺**的那一格。
+                if clip.source_path.is_none() {
+                    clip.source_path = old.source_path.clone();
+                }
+                clip.duration_sec = old.duration_sec;
+                clip.duration_frames = old.duration_frames;
+                clip.source_sample_rate = old.source_sample_rate;
+                clip.source_channels = old.source_channels;
+                clip.waveform_preview = old.waveform_preview.clone();
+                for current in &mut clip.takes {
+                    if current.source_path.is_none() {
+                        current.source_path = old.source_path.clone();
+                    }
+                    current.duration_sec = old.duration_sec;
+                    current.duration_frames = old.duration_frames;
+                    current.source_sample_rate = old.source_sample_rate;
+                    current.source_channels = old.source_channels;
+                    current.waveform_preview = old.waveform_preview.clone();
+                }
+                continue;
+            }
+            // 【第二来源：本实例手里的 PCM 身份】缓存淘汰 / 会话重建之后仍然成立，
+            // 因为它来自 `region → audio_source → edit_sources`，是文档级事实。
+            let Some(guid) = clip
+                .id
+                .strip_prefix(&format!("{}ara-item-", self.namespace))
+            else {
+                continue;
+            };
+            let Some(facts) = pcm_by_item.get(guid) else {
+                continue;
+            };
+            // 【有源就不覆盖】`facts.source_id` 是 ARA 的 persistent id，不是文件路径。
+            // 它只在"这条 clip 完全没有源"时才是唯一可用的身份（渲染侧认它）。
+            if clip.source_path.is_none() {
+                clip.source_path = Some(facts.source_id.clone());
+            }
+            clip.source_sample_rate = Some(facts.sample_rate);
+            clip.source_channels = Some(facts.channels);
+            clip.duration_frames = Some(facts.frames as u64);
+            clip.duration_sec = Some(if facts.sample_rate == 0 {
+                0.0
+            } else {
+                facts.frames as f64 / f64::from(facts.sample_rate)
+            });
+            for current in &mut clip.takes {
+                facts.apply(current);
+            }
+            restored_from_pcm += 1;
         }
+        // 【为什么要把"谁没有波形"打出来】这一行此前只回答"缓存里还剩几条"，
+        // 而用户报的是"这个片段没有波形"。两个数字之间差的就是**名单**：
+        // 有 52 条 clip、缓存 30 条，到底是哪 22 条空着，只能靠这一格说。
+        // 最多 8 条 —— 再多就没人读了，而前 8 条已经足够指认"是整轨还是零星"。
+        let missing = timeline
+            .clips
+            .iter()
+            .filter(|clip| clip.waveform_preview.as_ref().is_none_or(|p| p.is_empty()))
+            .map(|clip| {
+                clip.id
+                    .strip_prefix(&self.namespace)
+                    .unwrap_or(&clip.id)
+                    .to_owned()
+            })
+            .take(8)
+            .collect::<Vec<_>>();
+        let missing_total = timeline
+            .clips
+            .iter()
+            .filter(|clip| clip.waveform_preview.as_ref().is_none_or(|p| p.is_empty()))
+            .count();
+        //
+        // 【为什么是边沿触发】同一轮发布里这个函数会被调用两次（载荷一条、渲染一条），
+        // 于是同一份读数写成两行 —— 现场读数噪声直接翻倍。按结论去重之后，只有"缓存
+        // 真的变了"才写，而"变了"正是要回答的那件事。
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Debug,
+            "hfs.waveform-cache",
+            (
+                before,
+                cache.len(),
+                evicted,
+                restored_from_pcm,
+                complete,
+                missing_total,
+                timeline.clips.len(),
+            ),
+            || {
+                format!(
+                    "[hfs] waveform cache: kept={} evicted={} restored_from_pcm={} complete={} missing={}/{} [{}]",
+                    cache.len(),
+                    evicted,
+                    restored_from_pcm,
+                    complete,
+                    missing_total,
+                    timeline.clips.len(),
+                    missing.join(",")
+                )
+            },
+        );
     }
-
     /// 本会话的宿主时钟：ARA 形态是文档的，Capture 形态是 owner 自己的。
     ///
     /// 【为什么必须有这一条】`transport()` 与 `playback_state()` 此前只读**文档**时钟，
@@ -424,6 +691,15 @@ impl EditorSession {
         }
     }
 
+    /// 「参数曲线需要重取吗」的当前版本（时间线载荷携带它，见字段说明）。
+    ///
+    /// 【为什么它住在会话上】两个写者都在会话里：曲线写入（`mark_dirty`）与基线
+    /// 真的换了（`note_analysis_baseline_published`）。放在文档上会让"这条轨现在
+    /// 该画哪份原线"变成跨两个对象的一致性问题，而它本来就是会话的呈现事实。
+    pub(crate) fn params_revision(&self) -> u64 {
+        self.params_revision.load(Ordering::Acquire)
+    }
+
     /// 复用原GUI已订阅的刷新事件；共享选轨/曲线变化让所有视图重取同一个权威payload。
     ///
     /// 【内容没变就不通知】判据是 [`Self::published_fingerprint`]：只要用户能看出
@@ -432,6 +708,16 @@ impl EditorSession {
     pub(in crate::editor) fn mark_metadata_dirty(&self) {
         // 见 `timeline_revision` 的字段说明：它是"编辑 ∪ 发布"的并集。
         self.timeline_revision.fetch_add(1, Ordering::AcqRel);
+        // 【标脏走文档级名单】见 `DocumentSession::mark_host_dirty`：它遍历的正是
+        // `flush_all_dirty()` 冲刷的那张表。旧实现按 `view.route` 标脏，而冲刷走
+        // `live_links()` —— 两份名单只在"视图恰好登记过"时才重合，于是标记可能落在
+        // 一个永远没人冲刷的对象上（症状二的成因 A）。
+        if let Some(document) = self.document() {
+            document.mark_host_dirty();
+        }
+        // 【视图那条链路仍然单独标一次】`mark_host_dirty` 只认得出"owner → 文档"这条
+        // 关系；绑定还没建立（前端刚连上、还没 `bind`）时它认不出这条链路，而那一笔
+        // 编辑确实发生了。多标一次是幂等的。
         let views = self.views.lock_or_recover();
         for view in views.values() {
             if let Some((link, _)) = &view.route {
@@ -491,10 +777,48 @@ impl EditorSession {
             .read()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
-        match cached {
-            Some(state) => (*state).clone(),
-            None => Self::busy_apply_state(),
+        let Some(mut state) = cached.map(|state| (*state).clone()) else {
+            return Self::busy_apply_state();
+        };
+        // 【渲染那五个读数**必须现算**】缓存里的它们只反映"上一次命令收尾那一刻"：
+        // 一轮渲染在两条命令之间开始并结束时，缓存从头到尾都是 `false`；反过来，
+        // 缓存若停在"正在渲染"，它会把一轮早已结束的作业一直报下去。
+        //
+        // 轮询方（4 Hz）问的正是"**现在**在不在渲染"，所以这五个量每次都要重读。
+        // 它们是原子量 / 叶子锁上的几个数，代价与一次 `Arc` 克隆同级 —— 而其余
+        // 字段（`param_health` 的整份权威快照、`edit_health`、`audible_state`）
+        // 仍然只由 actor 在命令收尾算，ABBA 的那条理由没有被破坏。
+        let readout = self.render_readout();
+        // 【`audible_state` 必须与 `render_audible_stale` 一起现算】它是四档字符串，
+        // 而其中两档由渲染读数决定（见 `state()`）：只覆盖 `render_audible_stale` 而
+        // 留着缓存里的 `audible_state`，同一份载荷会自相矛盾 —— 左侧状态片读前者、
+        // 右侧读后者，两句话说的不是同一件事。剩下两档（`awaiting-analysis` /
+        // `current`）只需要缓存里那个 `analysis_pending`。
+        let cached_analysis_pending = state
+            .get("analysis_pending")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let audible_state = if !readout.serviceable {
+            "preparing"
+        } else if readout.audible_stale() {
+            "stale"
+        } else if cached_analysis_pending {
+            "awaiting-analysis"
+        } else {
+            "current"
+        };
+        if let Some(object) = state.as_object_mut() {
+            object.insert("rendering_active".into(), json!(readout.visible));
+            object.insert("render_progress".into(), json!(readout.progress));
+            object.insert("render_pass".into(), json!(readout.ticket));
+            object.insert("render_stage".into(), json!(readout.stage));
+            object.insert(
+                "render_audible_stale".into(),
+                json!(readout.audible_stale()),
+            );
+            object.insert("audible_state".into(), json!(audible_state));
         }
+        state
     }
 
     /// "状态还没算出来"的同形载荷。

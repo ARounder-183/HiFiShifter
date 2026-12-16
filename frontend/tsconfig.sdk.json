@@ -26,6 +26,14 @@
 
         /* 只产出声明 */
         "noEmit": false,
+        /*
+         * 【为什么加增量】`npm run typecheck` 的第二段是
+         * `tsc -p tsconfig.sdk.json --noEmit`，它此前没有构建信息，于是**每次**
+         * 都把 SDK 的依赖闭包重查一遍（实测 6.7 s，且不随改动减少）。这份构建
+         * 信息让它退化成"没有变化就跳过"。
+         */
+        "incremental": true,
+        "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.sdk.tsbuildinfo",
         "declaration": true,
         "emitDeclarationOnly": true,
         "declarationMap": true,

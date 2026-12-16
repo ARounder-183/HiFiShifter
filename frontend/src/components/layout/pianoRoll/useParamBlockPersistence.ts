@@ -30,6 +30,7 @@ import {
 } from "./paramBlockCommitError";
 import { validateParamBlockEditSet } from "./paramBlockValidate";
 import { uploadFullResCurveSegments } from "./selectionEditData";
+import { withParamUndoGroup } from "./withParamUndoGroup";
 import type {
     ParamBlockCurvePatch,
     ParamBlockWritePlan,
@@ -480,7 +481,7 @@ export function useParamBlockPersistence(args: {
      * 顺序：确认已有基线 → 占位 pending → 排进该根的队列 → 槽内准备并写入 →
      * 落地 / 分类上报 → 释放占位。
      */
-    const commitPlan = useCallback(
+    const commitPlanInner = useCallback(
         (plan: ParamBlockWritePlan): Promise<ParamBlockSnapshot | undefined> => {
             const root = plan.rootTrackId ?? latest.current.rootTrackId;
             if (root === null) return Promise.resolve(undefined);
@@ -552,6 +553,30 @@ export function useParamBlockPersistence(args: {
             return start();
         },
         [publishWriteError, refreshAuthority, runPlan, writeState],
+    );
+
+    /**
+     * 【一次块命令 = 一个宿主撤销块】
+     *
+     * 编组 / 拆组 / 创建 / 删除 / 还原删除 / 音高归一化 / 按播放头分割 / 拖块 /
+     * 拖边缘 —— 这些命令**每一条**都经这里落地（`persist` / `commit` 都只转调
+     * 它），所以分组放在这里等价于"一个用户动作一个撤销块"，不必在每个命令里
+     * 各写一遍。
+     *
+     * 【为什么不在 `runParamBlockMenuOp` / 各命令回调里开组】那张表是**同步**
+     * 的 op → 回调映射，而 `persistParamBlockEdits` 是 `void persist(...)` 的
+     * fire-and-forget：在那里开组会在写入发起之前就收掉，撤销点照样散落。
+     * 只有在这里（`await` 到写入回执为止）组才盖得住真正的 IPC。
+     *
+     * 【嵌套是安全的】后端的组是**深度计数**（`host/reaper/undo.rs` 的
+     * `begin_group` / `end_group`，按视图计数）：内层先收只把深度减一，块要等
+     * 最外层收组且所有在途写入回执之后才关。因此手势组里再执行一条块命令不会
+     * 提前关块。
+     */
+    const commitPlan = useCallback(
+        (plan: ParamBlockWritePlan) =>
+            withParamUndoGroup("param_block", () => commitPlanInner(plan)),
+        [commitPlanInner],
     );
 
     /**

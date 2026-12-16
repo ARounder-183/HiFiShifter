@@ -55,7 +55,8 @@ describe("拉伸提交链的门禁", () => {
         }
         expect(holdIndexes).toHaveLength(2);
         for (const holdAt of holdIndexes) {
-            const persistAt = CODE.indexOf("setClipsStateBulkRemote", holdAt);
+            // 落库派发收口在 commitBulkAtGestureEnd（其同步派发 setClipsStateBulkRemote）。
+            const persistAt = CODE.indexOf("commitBulkAtGestureEnd(", holdAt);
             expect(persistAt).toBeGreaterThan(holdAt);
             // 同一段收尾块内（不允许隔了很远的另一个调用点来"凑数"）。
             expect(persistAt - holdAt).toBeLessThan(400);

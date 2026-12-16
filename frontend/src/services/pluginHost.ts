@@ -93,6 +93,18 @@ export type PluginBootstrap = {
          * 读点、写点、排序三个 API 缺一即整束不可用（与方向读取同一降级纪律）。
          */
         takePitchBridge: boolean;
+        /**
+         * VocalShifter 文件型剪贴板的三态能力：
+         * - full：参数线与工程（建轨 + 导入媒体）都支持；
+         * - params-only：只能把参数线写进插件自己的曲线；
+         * - none：本平台没有 VocalShifter。
+         */
+        vsClipboard?: "full" | "params-only" | "none";
+        midiRead?: boolean;
+        midiCreate?: boolean;
+        midiWrite?: boolean;
+        midiBake?: boolean;
+        midiSplitTracks?: boolean;
     };
     /**
      * Capture 通路的**观察位**（`hostKind === "capture"` 时才有值，否则 `null`）。

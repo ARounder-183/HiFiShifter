@@ -13,7 +13,7 @@ HiFiShifter is a graphical vocal editing and synthesis tool. It supports multi-t
 - **Track editing**: a DAW-like multi-track timeline with clip cropping, stretching, slip editing, fades and crossfades, grouping, take management, silence detection, ripple editing, tempo mapping (BPM / time signature / scale), metronome, recording and more.
 - **Parameter editing**: adjust parameter lines such as pitch, volume, dynamics, pan, formant, breath and tension per track group with a piano-roll style parameter editor; supports draw / line / vibrato tools, multi-range editing and vibrato preset management, and child tracks can stack `Cents offset` / `Degree offset` / `Formant offset` to build harmonies.
 - **Three vocoder algorithms**: nsf-hifigan (PC-NSF-HiFiGAN), World and VsLib — see [Algorithms](#algorithms).
-- **Interoperability**: import REAPER (`.rpp`) and VocalShifter (`.vshp` / `.vsp`) projects, with two-way read/write of the REAPER and VocalShifter clipboards; MIDI can be imported as pitch reference clips / pitch parameters / tempo maps, and audio clips and pitch lines can be exported to MIDI.
+- **Interoperability**: import REAPER (`.rpp`) and VocalShifter (`.vshp` / `.vsp`) projects, with two-way read/write of the REAPER and VocalShifter clipboards; MIDI can be imported as pitch reference clips / MIDI clips / pitch parameters / tempo maps, MIDI clips can be edited directly in the built-in MIDI note editor and copied to other DAWs as a Standard MIDI File, and audio clips and pitch lines can be exported to MIDI.
 - **Import & export**: import common audio / video formats (the audio track is extracted from videos automatically); export the project and stems as `wav` / `mp3` / `flac`.
 - **VST3 ARA plug-in and CLAP plug-in**: besides the standalone app, the installer packages for all three platforms include VST3 and CLAP plug-ins. The VST3 plug-in opens the same editing interface directly inside REAPER through ARA: the host handles clip geometry, BPM and fade audio, HiFiShifter handles parameter curves, and edits are applied back to the host automatically. The CLAP plug-in is the insert-effect form of the same editor (no ARA binding with REAPER). See the [plug-in chapter](USERMANUAL_en.md#8-vst3-ara-plug-in-and-clap-plug-in-reaper) of the user manual for details.
 - **Miscellaneous**: built-in file browser and quick search, notepad, auto backup, multi-language UI (简体中文 / 繁體中文 / English / 日本語 / 한국어), light and dark themes, inference device selection and benchmarking.
@@ -74,33 +74,38 @@ For detailed operations on the track and parameter panels (fade editing, snap se
 
 > All shortcuts can be customized in-app under `Options → Keyboard Shortcuts...`; the table below lists the defaults. On macOS, `Ctrl` corresponds to `⌘` and `Alt` to `⌥`. The macOS Delete key is `⌫`; default Delete / Backspace shortcuts use `⌫` (`Fn+Delete` is forward delete).
 
-| Action | Shortcut / Mouse |
-| :----------------------------------- | :----------------------------------------------------------- |
-| Play / Pause (does not return to the start point) | `Space` |
-| Play / Stop (returns to the start point) | `Enter` |
-| Toggle metronome | `K` |
-| Pan the view | Middle mouse button drag |
-| Scroll the timeline | Mouse wheel (free two-axis scrolling) |
-| Scroll horizontally / vertically | `Shift` / `Alt` + mouse wheel |
-| Zoom track height | `Ctrl` + mouse wheel |
-| Undo / Redo | `Ctrl + Z` / `Ctrl + Shift + Z` (or `Ctrl + Y`) |
-| Cut / Copy / Paste | `Ctrl + X` / `Ctrl + C` / `Ctrl + V` |
-| Delete selected clips | `Delete` |
-| Split clip (at playhead) | `S` |
-| Group / Ungroup | `G` / `U` |
-| Cycle takes | `T` (`Shift + T` for the previous one) |
-| Marquee multi-select | Hold the right mouse button and drag on empty timeline |
-| Copy-drag | Hold `Ctrl` while dragging a clip |
-| Stretch clip / Slip editing | Hold `Alt` and drag the clip's edge / body |
-| Temporarily toggle snap | Hold `Shift` while dragging |
-| New project / Open project | `Ctrl + N` / `Ctrl + Shift + O` |
-| Import media / Export audio | `Ctrl + O` / `Ctrl + E` |
-| Save / Save as | `Ctrl + S` / `Ctrl + Shift + S` |
-| New track / Record | `Ctrl + T` / `Ctrl + R` |
-| Mode toggle (select ↔ draw-type tools) | `Tab` |
-| Quick search | `Ctrl + F` |
-| Shift the whole param line up / down | `=` / `-` (`[` / `]` for the selected range), `Shift` for large steps, `Ctrl` for fine steps |
-| Multi-range selection in the param editor | Hold `Ctrl` and drag to add a range; click an existing range to remove it |
+| Action                                            | Shortcut / Mouse                                                                                                                                                                |
+| :------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Play / Pause (does not return to the start point) | `Space`                                                                                                                                                                         |
+| Play / Stop (returns to the start point)          | `Enter`                                                                                                                                                                         |
+| Toggle metronome                                  | `K`                                                                                                                                                                             |
+| Pan the view                                      | Middle mouse button drag                                                                                                                                                        |
+| Scroll the timeline                               | Mouse wheel (free two-axis scrolling)                                                                                                                                           |
+| Scroll horizontally / vertically                  | `Shift` / `Alt` + mouse wheel                                                                                                                                                   |
+| Zoom track height                                 | `Ctrl` + mouse wheel                                                                                                                                                            |
+| Undo / Redo                                       | `Ctrl + Z` / `Ctrl + Shift + Z` (or `Ctrl + Y`)                                                                                                                                 |
+| Cut / Copy / Paste                                | `Ctrl + X` / `Ctrl + C` / `Ctrl + V`                                                                                                                                            |
+| Delete selected clips                             | `Delete`                                                                                                                                                                        |
+| Split clip (at playhead)                          | `S`                                                                                                                                                                             |
+| Group / Ungroup                                   | `G` / `U`                                                                                                                                                                       |
+| Cycle takes                                       | `T` (`Shift + T` for the previous one)                                                                                                                                          |
+| Marquee multi-select                              | Hold the right mouse button and drag on empty timeline                                                                                                                          |
+| Copy-drag                                         | Hold `Ctrl` while dragging a clip                                                                                                                                               |
+| Stretch clip / Slip editing                       | Hold `Alt` and drag the clip's edge / body                                                                                                                                      |
+| Temporarily toggle snap                           | Hold `Shift` while dragging                                                                                                                                                     |
+| New project / Open project                        | `Ctrl + N` / `Ctrl + Shift + O`                                                                                                                                                 |
+| Import media / Export audio                       | `Ctrl + O` / `Ctrl + E`                                                                                                                                                         |
+| Save / Save as                                    | `Ctrl + S` / `Ctrl + Shift + S`                                                                                                                                                 |
+| New track / Record                                | `Ctrl + T` / `Ctrl + R`                                                                                                                                                         |
+| Mode toggle (select ↔ draw-type tools)            | `F6`                                                                                                                                                                           |
+| Quick search                                      | `Ctrl + F`                                                                                                                                                                      |
+| Shift the whole param line up / down              | `=` / `-` (`[` / `]` for the selected range), `Shift` for large steps, `Ctrl` for fine steps                                                                                    |
+| Multi-range selection in the param editor         | Hold `Ctrl` and drag to add a range; click an existing range to remove it                                                                                                       |
+| Open the MIDI note editor                         | Double-click a MIDI clip (or `Edit MIDI` in its context menu)                                                                                                                   |
+| MIDI notes: draw / delete / select                | Left-drag empty space to draw; double-click a note or `Alt` + left-drag to delete; click to select, `Ctrl`-click to toggle, `Shift`-click for a range, right-drag for a marquee |
+| MIDI notes: move / copy / ignore snap             | Left-drag a note to move; `Ctrl`-drag copies; `Shift`-drag ignores snap                                                                                                         |
+| MIDI snap toggle                                  | The magnet button in the toolbar (left click toggles, right click picks the division); it is **independent** of the timeline snap                                               |
+| Toggle auto-scroll                                | `F` (the same state as the auto-scroll button on the main toolbar)                                                                                                              |
 
 For the complete list of shortcuts and modifier keys, see the [user manual](USERMANUAL_en.md#3-track-view) or the in-app shortcut settings.
 
@@ -252,13 +257,13 @@ $env:TAURI_UI_MODE='build'; cargo tauri dev
 
 HiFiShifter automatically enables GPU-accelerated inference on supported platforms. You can choose between Auto / CPU / GPU from the **Inference Device** menu in the menu bar, and compare per-device latency using **Run Benchmark...**.
 
-| Platform                        | GPU Technology                        | Description                                                               |
-| ------------------------------- | ------------------------------------- | ------------------------------------------------------------------------- |
-| Windows x86_64 / ARM64          | DirectML (DirectX 12)                 | Proven, stable GPU path; supports NVIDIA / AMD / Intel Arc                |
-| macOS ARM64 (Apple Silicon)     | CoreML + WebGPU (Dawn/Metal)          | CoreML leverages the Apple Neural Engine; WebGPU as a supplementary GPU backend |
-| macOS x86_64 (Intel)            | —                                     | CPU only (uses the ort-tract alternative backend)                         |
-| Linux x86_64                    | WebGPU (Dawn/Vulkan)                  | Dawn accesses the GPU through the Vulkan API; falls back to CPU if no GPU is present |
-| Linux ARM64                     | —                                     | CPU only (no prebuilt WebGPU ONNX Runtime binary for this target)        |
+| Platform                    | GPU Technology               | Description                                                                          |
+| --------------------------- | ---------------------------- | ------------------------------------------------------------------------------------ |
+| Windows x86_64 / ARM64      | DirectML (DirectX 12)        | Proven, stable GPU path; supports NVIDIA / AMD / Intel Arc                           |
+| macOS ARM64 (Apple Silicon) | CoreML + WebGPU (Dawn/Metal) | CoreML leverages the Apple Neural Engine; WebGPU as a supplementary GPU backend      |
+| macOS x86_64 (Intel)        | —                            | CPU only (uses the ort-tract alternative backend)                                    |
+| Linux x86_64                | WebGPU (Dawn/Vulkan)         | Dawn accesses the GPU through the Vulkan API; falls back to CPU if no GPU is present |
+| Linux ARM64                 | —                            | CPU only (no prebuilt WebGPU ONNX Runtime binary for this target)                    |
 
 > **Note**: WebGPU is not enabled on Windows. Its Dawn/D3D12 backend can cause native crashes on some GPU/driver combinations. DirectML is the mature, stable GPU path for Windows.
 
@@ -281,7 +286,7 @@ The app automatically writes its run log to the platform-standard log directory 
 
 - Inside the app, use **Help → Open Log Folder** to jump straight to the logs, or **Help → Export Diagnostics** to generate a diagnostics package (system info + all logs + inference-device benchmark results) to attach to an issue.
 - Logs rotate automatically by size: 8 MiB per file, with up to 3 historical copies kept (`hifishifter.1.log` ~ `hifishifter.3.log`).
-  - Frequently repeating errors / warnings are throttled automatically: a given log site emits at most one message per 10-second window, and suppressed messages are summarized in a `[throttled]` line before the next one.
+    - Frequently repeating errors / warnings are throttled automatically: a given log site emits at most one message per 10-second window, and suppressed messages are summarized in a `[throttled]` line before the next one.
 - Frontend and backend errors are written to the same log file, so a single file tells the whole story.
 
 Advanced options:
@@ -298,12 +303,12 @@ Advanced options:
 
 Besides the logs, the user data lives here (the standalone app and the plug-in share the same directories):
 
-| Purpose | Windows | macOS | Linux |
-| --- | --- | --- | --- |
-| Settings | `%APPDATA%\HiFiShifter` | `~/Library/Application Support/HiFiShifter` | `$XDG_CONFIG_HOME/HiFiShifter` (default `~/.config/HiFiShifter`) |
-| Caches (waveform / render) | `%LOCALAPPDATA%\HiFiShifter\cache` | `~/Library/Caches/HiFiShifter` | `$XDG_CACHE_HOME/HiFiShifter` (default `~/.cache/HiFiShifter`) |
-| Imported media of unsaved sessions | `%LOCALAPPDATA%\HiFiShifter\unsaved\<session>` | `~/Library/Application Support/HiFiShifter/unsaved/<session>` | `$XDG_DATA_HOME/HiFiShifter/unsaved/<session>` |
-| Shared model library (Windows only, written by the installer) | `%PROGRAMDATA%\HiFiShifter\models\<version>` | — | — |
+| Purpose                                                       | Windows                                        | macOS                                                         | Linux                                                            |
+| ------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Settings                                                      | `%APPDATA%\HiFiShifter`                        | `~/Library/Application Support/HiFiShifter`                   | `$XDG_CONFIG_HOME/HiFiShifter` (default `~/.config/HiFiShifter`) |
+| Caches (waveform / render)                                    | `%LOCALAPPDATA%\HiFiShifter\cache`             | `~/Library/Caches/HiFiShifter`                                | `$XDG_CACHE_HOME/HiFiShifter` (default `~/.cache/HiFiShifter`)   |
+| Imported media of unsaved sessions                            | `%LOCALAPPDATA%\HiFiShifter\unsaved\<session>` | `~/Library/Application Support/HiFiShifter/unsaved/<session>` | `$XDG_DATA_HOME/HiFiShifter/unsaved/<session>`                   |
+| Shared model library (Windows only, written by the installer) | `%PROGRAMDATA%\HiFiShifter\models\<version>`   | —                                                             | —                                                                |
 
 - Imported media of a saved project lives in a `<project name>_media` folder next to the project file; copy the project together with that folder.
 - When upgrading from an older version, the first launch moves the old `com.arounder.hifishifter` directories to the new locations. If both the old and the new directory exist, they are **not merged** (both are left untouched) and a note is written to the log.

@@ -346,6 +346,9 @@ export const moveClipsRemote = createAsyncThunk(
                 clipId: string;
                 startSec: number;
                 trackId?: string;
+                /** 自动交叉淡化目标值（与几何同一次命令落盘）。 */
+                autoFadeInSec?: number;
+                autoFadeOutSec?: number;
             }>;
             moveLinkedParams?: boolean;
         },
@@ -367,7 +370,20 @@ export const moveClipsRemote = createAsyncThunk(
  * 直到有人真的走这条路径才在运行期发现。派生类型让"改名"永远是一处改动。
  */
 type SetClipStatePayload = Parameters<typeof webApi.setClipState>[0];
-type SetClipsStateBulkPayload = Parameters<typeof webApi.setClipsStateBulk>[0];
+export type SetClipsStateBulkPayload = Parameters<typeof webApi.setClipsStateBulk>[0] & {
+    /**
+     * 这次调用是**手势提交**（而不是逐帧预览）。
+     *
+     * 【为什么它必须存在】批量 clip 补丁的回包是**手势提交的权威快照**，但旧实现
+     * 与逐帧预览共用同一条闸门：提交发出时交互锁还没释放，回包于是被"手势进行中"
+     * 推迟；等 `endKernelGestureInteraction` 在 `.finally` 里释放锁时，那份载荷
+     * 才被落地 —— 而它并不总是全量时间线。一次形状不符就是一次永久卡死。
+     *
+     * 标了它之后，回包**当场落地**（`force: true` 只跳过手势闸门，版本仲裁照旧），
+     * "提交回包被推迟 → 再落地"这条路径在提交上根本不会被走到。
+     */
+    settlesGesture?: boolean;
+};
 
 export const setClipStateRemote = createAsyncThunk(
     "session/setClipStateRemote",

@@ -21,6 +21,8 @@ import {
 import { timeToFrame } from "../utils";
 import { getCaptureBandsAt } from "../../../../features/capture/captureRange";
 import { resolvePanelRenderViewport } from "../kernel/viewportSource";
+import { publishRenderViewport } from "./renderViewport";
+import { resolvePianoRollSurfaceFrame } from "../../../../features/midiEditor/projection/surfaceFrame";
 import { resolvePlayheadRgba } from "./panelHelpers";
 import type { ModelDeps } from "./modelDeps";
 import { resolveParamBlockFrameView } from "../paramBlockFrame";
@@ -121,11 +123,46 @@ export function drawPianoRollFrame(deps: DrawFrameDeps): void {
         refPxPerSec: pxPerSecRef.current,
         refScrollLeftPx: scrollLeftRef.current,
     });
+    const dpr = window.devicePixelRatio || 1;
     const drawAxis = createTimelineAxis({
         pxPerSec: viewport.pxPerSec,
         scrollLeftPx: viewport.scrollLeftPx,
         viewportWidthPx: viewSizeRef.current.w,
-        dpr: window.devicePixelRatio || 1,
+        dpr,
+    });
+    // ── 渲染视口的唯一发布点 ───────────────────────────────────────────
+    //
+    // 【为什么在这里】本函数就是「这一帧画什么」的完整定义：viewport 是主画布、
+    // 波形、网格与轴列即将使用的那一份投影，pitchView / paramViews 是曲线与
+    // 命中测试即将使用的那一份值域。把它们原样发布出去，其他图层（MIDI 背景层、
+    // 读数）读到的就是**同一份**，相对位移在结构上恒为 0。
+    //
+    // 【为什么必须在绘制之前】订阅者会同步重绘自己的 canvas；先发布再画，两张
+    // canvas 才落在同一帧。反过来则是「主画布新、背景层旧」，滚动时表现为漂移。
+    //
+    // 【为什么取 editParam 对应的那一个值域】主画布绘制时用的就是它
+    // （见下方 pitchView / paramViews 入参），发布另一份等于制造第二真相。
+    const valueView =
+        editParam === "pitch"
+            ? pitchViewRef.current
+            : (paramViewsRef.current[editParam] ?? pitchViewRef.current);
+    const surfaceFrame = resolvePianoRollSurfaceFrame({
+        axis: drawAxis,
+        pitchAxis: { mode: "absolute", valueCenter: valueView.center, valueSpan: valueView.span },
+        widthPx: viewSizeRef.current.w,
+        heightPx: viewSizeRef.current.h,
+        dpr,
+    });
+    publishRenderViewport({
+        param: editParam,
+        pxPerSec: viewport.pxPerSec,
+        scrollLeftPx: viewport.scrollLeftPx,
+        widthPx: viewSizeRef.current.w,
+        heightPx: viewSizeRef.current.h,
+        valueCenter: valueView.center,
+        valueSpan: valueView.span,
+        dpr,
+        surfaceFrame,
     });
     // 曲线图层（阶段 3）：每帧重建描述符列表。
     //
@@ -271,7 +308,7 @@ export function drawPianoRollFrame(deps: DrawFrameDeps): void {
         viewSizeRef.current.h,
         viewport.pxPerSec,
         viewport.scrollLeftPx,
-        window.devicePixelRatio || 1,
+        dpr,
         editParam,
         themeMode,
         fontFamily,

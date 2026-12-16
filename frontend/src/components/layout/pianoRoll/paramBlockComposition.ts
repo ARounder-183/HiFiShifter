@@ -25,6 +25,7 @@ import {
 } from "./paramBlockProjection";
 import { flattenGroupChildren, groupCommonValue, groupLeafMembers } from "./paramBlockTypes";
 import { narrowBaseCoverToMembers } from "./paramBlockBaseCover";
+import { paramBlockStructureToken } from "./paramBlockStructureToken";
 import { compareClipRenderOrder } from "../timeline/trackOverlap";
 import type {
     BaseCover,
@@ -63,6 +64,21 @@ interface Candidate {
     readonly seq: number;
     readonly zOrder: number;
     readonly baseCover?: BaseCover;
+}
+
+/**
+ * 稳定 id 比较器：**唯一的** id 排序口径。
+ *
+ * 【为什么不是 `a.id.localeCompare(b.id)`】排序比较器在 4000 个候选块上被调用
+ * 约 5 万次，而 `String.prototype.localeCompare` 每次都走一遍默认排序规则
+ * （实测 4.7 ms / 次排序，占单次合成的 13 %）。`Intl.Collator` 实例复用后是
+ * 2.9 ms，**排序结果逐项相同** —— 换成一个"更快的排序"（序号比较）会在大小写
+ * 混排的 id 上改变顺序，而那个顺序决定重叠块谁被裁剪，属于不可见的语义漂移。
+ */
+const idCollator = new Intl.Collator();
+
+function compareId(a: string, b: string): number {
+    return idCollator.compare(a, b);
 }
 
 function hash(text: string): string {
@@ -533,13 +549,68 @@ function coverIntervalsForBase(
     return intervals;
 }
 
+/**
+ * 「已占用区间」集合：**有序、互不重叠、已合并**。
+ *
+ * 【为什么必须维持这三条不变量 —— 这是一个真实的卡死点】
+ * `composeParamBlockView` 的主循环是「按优先级依次摆放候选块，每个块减掉已经
+ * 占用的区间」。原先 `occupied` 是一个**无序、可重叠、只增不减**的数组，`subtract`
+ * 每次都从头扫一遍，于是复杂度是 O(候选块²)，并且每次内层循环都分配数组。
+ *
+ * 一条 115 s、4000 枚音符的 MIDI Take 会生成约 4000 个 auto 块 ⇒ 约 800 万次内层
+ * 迭代 + 上百万次分配。实测（Chromium CPU profile）：单帧主线程 **1.25 s**，其中
+ * `subtract` 自耗时占 23 %、GC 另占 4 %。而 Slip 是**每帧**走一遍 —— 这就是
+ * 「按住 Alt 拖 MIDI Take 会把窗口拖到无响应」的直接原因。
+ *
+ * 维持不变量之后，`subtract` 用二分找到第一个可能相交的区间，再顺序走完与之相交
+ * 的那几个（实际通常 0~2 个）：O(log n + 相交数)。
+ */
+type Coverage = Array<[number, number]>;
+
+/** 二分：第一个「终点 > start」的区间下标（前面的都不可能相交）。 */
+function firstOverlapping(coverage: readonly [number, number][], start: number): number {
+    let lo = 0;
+    let hi = coverage.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (coverage[mid]![1] <= start) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+/** 把一个区间并入有序集合（合并所有相交 / 相邻的邻居）。 */
+function insertCoverage(coverage: Coverage, start: number, end: number): void {
+    if (!(end > start)) return;
+    const from = firstOverlapping(coverage, start);
+    let mergedStart = start;
+    let mergedEnd = end;
+    let to = from;
+    for (let index = from; index < coverage.length; index += 1) {
+        const [a, b] = coverage[index]!;
+        if (a > mergedEnd) break;
+        if (a < mergedStart) mergedStart = a;
+        if (b > mergedEnd) mergedEnd = b;
+        to = index + 1;
+    }
+    if (to > from) coverage.splice(from, to - from, [mergedStart, mergedEnd]);
+    else coverage.splice(from, 0, [mergedStart, mergedEnd]);
+}
+
+/**
+ * 从 `[start, end)` 里减掉 `occupied`（必须满足上面的三条不变量）。
+ *
+ * 语义与旧实现逐条一致：返回仍被覆盖的那些子区间，升序。
+ */
 function subtract(
     start: number,
     end: number,
     occupied: readonly [number, number][],
 ): Array<[number, number]> {
-    let pieces: Array<[number, number]> = [[start, end]];
-    for (const [a, b] of occupied) {
+    const pieces: Array<[number, number]> = [[start, end]];
+    for (let index = firstOverlapping(occupied, start); index < occupied.length; index += 1) {
+        const [a, b] = occupied[index]!;
+        if (a >= end) break;
         const next: Array<[number, number]> = [];
         for (const [s, e] of pieces) {
             if (b <= s || a >= e) {
@@ -549,10 +620,29 @@ function subtract(
             if (s < a) next.push([s, a]);
             if (e > b) next.push([b, e]);
         }
-        pieces = next;
+        pieces.length = 0;
+        pieces.push(...next);
         if (pieces.length === 0) break;
     }
     return pieces;
+}
+
+/** 把任意区间列表规约成上面的不变量形态（排序 + 一次线性合并）。 */
+function toCoverage(intervals: readonly [number, number][]): Coverage {
+    const sorted = intervals
+        .filter(([start, end]) => end > start)
+        .map(([start, end]) => [start, end] as [number, number])
+        .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const coverage: Coverage = [];
+    for (const [start, end] of sorted) {
+        const last = coverage[coverage.length - 1];
+        if (last !== undefined && start <= last[1]) {
+            if (end > last[1]) last[1] = end;
+            continue;
+        }
+        coverage.push([start, end]);
+    }
+    return coverage;
 }
 
 function basePieceCandidate(
@@ -638,6 +728,21 @@ function trimMember(
     };
 }
 
+/**
+ * 源域列表的序列化记忆：**按数组引用**缓存。
+ *
+ * 【为什么必须有】`clipLayoutKey` 是"这一帧的几何有没有变"的唯一判据，因此每次
+ * 合成都要跑一遍。而它把整张音符表拼成一个字符串：一条 115 s / 4000 枚音符的
+ * MIDI Take 是约 120 KB 的文本、4000 次 `toFixed` 与 4000 次字符串拼接 ——
+ * **每次合成两次**（clip 与 take 各一份），Slip 期间每帧再乘上渲染次数。
+ *
+ * 上游把音符数组**按引用复用**（内容哈希不变时 `midiTakeNoteData` 就是上一份
+ * 数组，见 `helpersTimeline`），所以按引用记忆在 Slip 期间命中率接近 100 %；
+ * 而引用变了必然要重算 —— 这正是"内容代次"的语义，不是一条捷径。
+ */
+const spanListKeyMemo = new WeakMap<readonly unknown[], string>();
+const noteListKeyMemo = new WeakMap<readonly unknown[], string>();
+
 function spanListKey(
     spans:
         | readonly {
@@ -648,7 +753,10 @@ function spanListKey(
           }[]
         | undefined,
 ): string {
-    return (spans ?? [])
+    if (spans === undefined) return "";
+    const cached = spanListKeyMemo.get(spans);
+    if (cached !== undefined) return cached;
+    const key = spans
         .map(
             (span) =>
                 span.startSec.toFixed(6) +
@@ -660,6 +768,8 @@ function spanListKey(
                 (span.eventId ?? ""),
         )
         .join(";");
+    spanListKeyMemo.set(spans, key);
+    return key;
 }
 
 function noteListKey(
@@ -671,9 +781,14 @@ function noteListKey(
           }[]
         | undefined,
 ): string {
-    return (notes ?? [])
+    if (notes === undefined) return "";
+    const cached = noteListKeyMemo.get(notes);
+    if (cached !== undefined) return cached;
+    const key = notes
         .map((note) => note.startSec.toFixed(6) + "-" + note.endSec.toFixed(6) + ":" + note.note)
         .join(";");
+    noteListKeyMemo.set(notes, key);
+    return key;
 }
 
 function takeLayoutKey(take: NonNullable<ParamBlockSourceClip["takes"]>[number]): string {
@@ -727,6 +842,33 @@ function clipLayoutKey(clip: ParamBlockSourceClip): string {
     ].join(":");
 }
 
+/**
+ * 已合成视图的**输入键 → 视图**记忆。
+ *
+ * 【为什么可以记忆】`composeParamBlockView` 是纯函数，而它的全部输入都被
+ * `layoutKey`（clip 几何 + 帧周期 + 根轨道）、`edits.revision` 与
+ * `paramBlockStructureToken` 覆盖 —— 这三者合起来就是 `ParamBlockEpoch` 判定
+ * "几何有没有变"所用的同一组量。键相同 ⇒ 输出逐值相同，因此复用一份视图是
+ * 恒等变换，不是缓存策略。
+ *
+ * 【为什么需要】同一个 dispatch 会让面板渲染多次（React 严格模式在开发期还会
+ * 把 `useMemo` 工厂跑两遍），而每次渲染都重新合成 4000 个块是纯粹的重复劳动：
+ * 实测一次合成 34 ms，一帧里发生 4 次。
+ *
+ * 【容量为什么是 2】视图不是小对象：4000 个块各带一枚成员，一份视图约 8 万个小
+ * 对象。容量 8 会在一个长会话里多留七份**谁都不会再读**的几何（约 10 MB 量级）。
+ * 而这个记忆要解决的场景只有一个 —— 同一份输入在同一次渲染里被求值两次 ——
+ * 一份就够；留两份是为了不让"渲染路径 ↔ 编辑路径"的交替把命中率打成零。
+ * 命中失败只会多算一次，不会算错。
+ */
+const COMPOSE_MEMO_CAPACITY = 2;
+const composeMemo = new Map<string, ParamBlockView>();
+
+/** 仅测试用：清空合成记忆（用例之间必须归零）。 */
+export function resetComposeParamBlockViewMemoForTests(): void {
+    composeMemo.clear();
+}
+
 export function composeParamBlockView(
     rootTrackId: string,
     clips: readonly ParamBlockSourceClip[],
@@ -737,10 +879,29 @@ export function composeParamBlockView(
     // 参数块层级必须与时间轴视觉顺序一致：后开始的 Clip 在上层。只允许
     // 复用 compareClipRenderOrder，禁止在这里另写一份 start/id 排序。
     const orderedClips = [...clips].sort(compareClipRenderOrder);
+    const layoutKey = `layout:${hash(`${rootTrackId}|${fp}|${orderedClips.map(clipLayoutKey).join("|")}`)}`;
+    const memoKey = `${layoutKey}|${edits.revision}|${paramBlockStructureToken(edits)}`;
+    const memoized = composeMemo.get(memoKey);
+    if (memoized !== undefined) return memoized;
     const candidates: Candidate[] = [];
+    /*
+     * 【没有用户块时基块原样进入】这是**最常见**的输入（一条 MIDI Take、没有手工
+     * 覆盖），而旧写法对每个基块都要跑一遍「遍历全部用户块 → 收集覆盖 → 排序合并
+     * → 求差」：4000 个基块就是 4000 次空数组分配加 4000 次求差。结果恒等于
+     * 「基块自己」，所以这条快路径逐值等价，只是不再分配。
+     */
+    const hasUserBlocks = edits.blocks.length > 0;
     for (const base of baseCandidates(orderedClips, fp)) {
+        if (!hasUserBlocks) {
+            candidates.push(base);
+            continue;
+        }
         const covers = coverIntervalsForBase(base, orderedClips, edits, fp);
-        for (const [start, end] of subtract(base.start, base.end, covers)) {
+        if (covers.length === 0) {
+            candidates.push(base);
+            continue;
+        }
+        for (const [start, end] of subtract(base.start, base.end, toCoverage(covers))) {
             if (end <= start) continue;
             if (start === base.start && end === base.end) {
                 candidates.push(base);
@@ -762,13 +923,36 @@ export function composeParamBlockView(
             b.priority - a.priority ||
             b.seq - a.seq ||
             b.zOrder - a.zOrder ||
-            a.id.localeCompare(b.id),
+            compareId(a.id, b.id),
     );
-    const occupied: Array<[number, number]> = [];
+    /*
+     * `occupied` 必须维持「有序、互不重叠、已合并」三条不变量 ——
+     * 否则这里就是 O(候选块²)（见 `Coverage` 的说明）。
+     */
+    const occupied: Coverage = [];
     const accepted: Candidate[] = [];
     for (const candidate of candidates) {
         const pieces = subtract(candidate.start, candidate.end, occupied);
-        occupied.push([candidate.start, candidate.end]);
+        insertCoverage(occupied, candidate.start, candidate.end);
+        /*
+         * 【未被裁剪的候选块**原样**进入】绝大多数块不与任何更高优先级的块重叠，
+         * 于是 `pieces` 恒为 `[[start, end]]`。旧写法在这种情况下仍然要造一份
+         * `{ ...candidate }`、把成员数组 `map` + `filter` 一遍 —— 4000 个块就是
+         * 12000 次分配，全部是恒等变换。这些分配是 Slip 期间 GC 的主要来源。
+         *
+         * 快路径的三条判据缺一不可：区间未变、只有一个片段、且**每个成员都非退化**
+         * （`filter` 会丢掉 `endFrameExclusive <= startFrame` 的成员 —— 只有成员
+         * 本来就退化时才会发生，那时必须走通用路径才能保住旧行为）。
+         */
+        if (
+            pieces.length === 1 &&
+            pieces[0]![0] === candidate.start &&
+            pieces[0]![1] === candidate.end &&
+            candidate.members.every((member) => member.endFrameExclusive > member.startFrame)
+        ) {
+            accepted.push(candidate);
+            continue;
+        }
         pieces.forEach(([start, end], index) => {
             if (end <= start) return;
             const trimmed = start !== candidate.start || end !== candidate.end || pieces.length > 1;
@@ -798,7 +982,7 @@ export function composeParamBlockView(
             });
         });
     }
-    accepted.sort((a, b) => a.start - b.start || a.end - b.end || a.id.localeCompare(b.id));
+    accepted.sort((a, b) => a.start - b.start || a.end - b.end || compareId(a.id, b.id));
     const blocks: ProjectedParamBlock[] = accepted.map((candidate, index) => {
         let transitionFrames: number | undefined;
         const next = accepted[index + 1];
@@ -841,11 +1025,11 @@ export function composeParamBlockView(
             ...(candidate.baseCover === undefined ? {} : { baseCover: candidate.baseCover }),
         };
     });
-    return {
+    const view: ParamBlockView = {
         schemaVersion: 1,
         rootTrackId,
         editRevision: edits.revision,
-        layoutKey: `layout:${hash(`${rootTrackId}|${fp}|${orderedClips.map(clipLayoutKey).join("|")}`)}`,
+        layoutKey,
         framePeriodMs: fp,
         blocks,
         orphanCount,
@@ -871,4 +1055,7 @@ export function composeParamBlockView(
             );
         }),
     };
+    if (composeMemo.size >= COMPOSE_MEMO_CAPACITY) composeMemo.clear();
+    composeMemo.set(memoKey, view);
+    return view;
 }

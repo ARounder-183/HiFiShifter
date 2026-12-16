@@ -195,10 +195,18 @@ pub fn prune_unsaved_sessions(local_root: &Path, max_age: Duration) -> (u64, u64
         bytes += directory_size(&path);
         match std::fs::remove_dir_all(&path) {
             Ok(()) => removed += 1,
-            Err(error) => log::warn!(
-                "[media] could not remove expired unsaved session {}: {error}",
-                path.display()
-            ),
+            // 【逐目录的失败必须限流】一次清理会走过整个未保存会话目录：权限或占用
+            // 问题会让每一条都失败，逐条 WARN 就是一次清理刷出几十行。
+            Err(error) => {
+                crate::log_limiter::emit_limited_key(
+                    log::Level::Warn,
+                    "media.expired-session-remove-failed",
+                    format_args!(
+                        "[media] could not remove expired unsaved session {}: {error}",
+                        path.display()
+                    ),
+                );
+            }
         }
     }
     (removed, bytes)

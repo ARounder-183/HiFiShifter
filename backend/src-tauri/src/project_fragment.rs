@@ -830,6 +830,7 @@ mod tests {
     fn clip(name: &str, track_id: &str, start_sec: f64, length_sec: f64) -> Clip {
         Clip {
             content_id: None,
+            content_identity: None,
             loop_period_sec: None,
             id: format!("clip_{name}"),
             takes: vec![],
@@ -879,6 +880,7 @@ mod tests {
             formant_morph: None,
             midi_note_data: None,
             midi_fill_gaps: false,
+            midi_take: None,
         }
     }
 

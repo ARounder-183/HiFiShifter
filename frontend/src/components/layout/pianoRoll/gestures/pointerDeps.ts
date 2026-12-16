@@ -21,7 +21,7 @@ import type { TimelineAxis } from "../../renderKernel/timelineAxis";
 import type { FrameSpan, ParamSelection } from "../paramSelection";
 import type { ParamCurveCommitAuthority } from "../paramBlockCommitPolicy";
 import type { PanAxisDirections } from "../paramPan";
-import type { MultiRangeEditPiece } from "../selectionEditData";
+import type { MultiRangeEditPiece, FullResWriteSegment } from "../selectionEditData";
 import type { EdgeScrollDriver } from "../kernel/edgeScrollDriver";
 import type {
     ParamMorphOverlay,
@@ -121,7 +121,6 @@ export type PointerDeps = {
     /** 值轴边缘滚动的落点：写入新的值域中心（"coalesced"：不额外重绘）。 */
     applyValueScrollCenter: (center: number) => void;
     applyMorphOverlayPreview: (overlays: ParamMorphOverlay[]) => void;
-    applyPostStrokeSmoothing: (points: StrokePoint[], mode: StrokeMode) => Promise<void>;
     applyVibratoChoice: (choice: VibratoChoice, clientX?: number, clientY?: number) => boolean;
     applyVibratoDragAdjustment: (input: {
         target: VibratoAdjustTarget;
@@ -148,12 +147,15 @@ export type PointerDeps = {
     buildMorphDense: (
         overlay: ParamMorphOverlay,
         stride: number,
+        baselineAt?: (frame: number) => number,
     ) => { startFrame: number; endFrame: number; dense: number[] };
     buildUploadSegments: (
         param: ParamName,
         pieces: readonly MultiRangeEditPiece[],
         sentinelAt?: (frame: number) => boolean | undefined,
-    ) => Array<{ startFrame: number; values: number[] }>;
+        sourceAt?: (frame: number) => number,
+        editedAt?: (frame: number) => boolean | undefined,
+    ) => FullResWriteSegment[];
     buildVibratoDense: (
         startFrame: number,
         startValue: number,
@@ -208,6 +210,7 @@ export type PointerDeps = {
     }) => Promise<{
         sourceAt: (frame: number) => number;
         sentinelAt: (frame: number) => boolean | undefined;
+        editedAt: (frame: number) => boolean | undefined;
         authority: ParamCurveCommitAuthority;
     }>;
     findStretchSelectionEdge: (
@@ -311,7 +314,7 @@ export type PointerDeps = {
     paramViewsRef: MutableRefObject<Record<string, ValueViewport>>;
     pitchEnabled: boolean;
     pitchSnapToleranceCents: number | undefined;
-    pitchSnapUnit: "semitone" | "scale" | undefined;
+    pitchSnapUnit: "semitone" | "scale" | "midi_note" | undefined;
     pitchViewRef: MutableRefObject<ValueViewport>;
     playheadZoomEnabled: boolean | undefined;
     pointerFrame: (clientX: number) => number;

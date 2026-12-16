@@ -4,7 +4,7 @@
 // 「分割/撤销的回包会不会被别的动作挤掉」。因此断言必须落在**可观察的状态**上
 // （`clips[i].startSec` / `timelineRevision`），而不是某个内部标志位。
 import { describe, expect, it } from "vitest";
-import reducer, { beginGesture, endGesture } from "./sessionSlice";
+import reducer, { abortGesture, beginGesture, endGesture } from "./sessionSlice";
 import { applyTimelineState } from "./sessionSlice/helpersTimeline";
 import { initialState } from "./sessionSlice/initialState";
 import type { SessionState } from "./sessionSlice/types";
@@ -168,5 +168,95 @@ describe("手势会话：推迟而不是丢弃", () => {
         expect(next._gestureDepth).toBe(0);
         expect(next._deferredSnapshot).toBeNull();
         expect(next.clips[0].startSec).toBe(0);
+    });
+});
+
+/**
+ * 载荷形状契约：**任意**形状都不得让 reduce 抛异常，且缺字段一律"不动"。
+ *
+ * 【为什么这一组是本次事故的直接回归】现场栈是
+ * `mapTimelineTracks(undefined).map` ← `applyTimelineTracksOnly` ← `applyTimelineState`
+ * ← `flushDeferredSnapshot` ← `endInteraction`。异常抛在 Immer 的 `produce` 内部，
+ * 于是 `_gestureDepth -= 1` 也一起被回滚 —— 会话永久停在 1，之后所有快照被无限
+ * 推迟，时间轴再也不更新。用户看到的是"整个程序死了"。
+ */
+describe("载荷形状：缺字段不抛、不乱铺", () => {
+    it("★ 只有 clips 的载荷：不抛、轨道保留、片段更新", () => {
+        const state = apply(freshState(), 0, 1);
+        const tracksBefore = state.tracks;
+        const next = { ...state };
+        expect(() =>
+            applyTimelineState(next, { clips: payload(5, 2).clips, revision: 2 }, {}),
+        ).not.toThrow();
+        expect(next.tracks).toBe(tracksBefore);
+        expect(next.clips[0].startSec).toBe(5);
+    });
+
+    it("★ 只有 tracks 的载荷：不抛、片段保留、轨道更新", () => {
+        const state = apply(freshState(), 3, 1);
+        const next = { ...state };
+        expect(() =>
+            applyTimelineState(next, { tracks: [], selected_track_id: null, revision: 2 }, {}),
+        ).not.toThrow();
+        expect(next.tracks).toHaveLength(0);
+        expect(next.clips[0].startSec).toBe(3);
+        expect(next.selectedTrackId).toBeNull();
+    });
+
+    it("★ 空对象载荷：什么都不动，也不抛", () => {
+        const state = apply(freshState(), 3, 1);
+        const next = { ...state };
+        expect(() => applyTimelineState(next, {}, {})).not.toThrow();
+        expect(next.clips[0].startSec).toBe(3);
+        expect(next.tracks).toHaveLength(1);
+        expect(next.timelineRevision).toBe(1);
+    });
+
+    it("★ 坏形状载荷：整份丢弃（不半铺），版本号也不推进", () => {
+        const state = apply(freshState(), 3, 1);
+        const next = { ...state };
+        expect(() =>
+            applyTimelineState(next, { tracks: "nope", clips: [], revision: 9 }, {}),
+        ).not.toThrow();
+        expect(next.clips[0].startSec).toBe(3);
+        expect(next.tracks).toHaveLength(1);
+        expect(next.timelineRevision).toBe(1);
+    });
+
+    it("★ 坏载荷被推迟后落地：深度仍然归零（会话自愈）", () => {
+        let state = apply(freshState(), 0, 1);
+        state = dispatch(state, beginGesture({ kind: "clip-move" }));
+        state = apply(state, 5, 2); // 被推迟
+        // 把推迟项换成一个**坏形状**载荷：旧实现会在这里把会话卡死。
+        state = { ...state, _deferredSnapshot: { revision: 2, payload: { tracks: 1 } } };
+        expect(() => {
+            state = dispatch(state, endGesture());
+        }).not.toThrow();
+        expect(state._gestureDepth).toBe(0);
+        expect(state._deferredSnapshot).toBeNull();
+        // 之后的快照必须能正常落地（旧实现此时会永远走"推迟"分支）。
+        state = apply(state, 7, 3);
+        expect(state.clips[0].startSec).toBe(7);
+    });
+
+    it("★ 会话卡在深度 1 时，超时看门狗在下一份载荷到达时收尾", () => {
+        let state = apply(freshState(), 0, 1);
+        state = dispatch(state, beginGesture({ kind: "clip-move" }));
+        // 模拟"reducer 抛异常导致深度没减回来"：手工把开启时刻推到 31 秒前。
+        state = { ...state, _gestureOpenedAtMs: Date.now() - 31_000 };
+        state = apply(state, 5, 2);
+        expect(state._gestureDepth).toBe(0);
+        expect(state.clips[0].startSec).toBe(5); // 载荷真的落地了
+    });
+
+    it("★ 显式中止：深度归零、推迟项丢弃", () => {
+        let state = apply(freshState(), 0, 1);
+        state = dispatch(state, beginGesture({ kind: "clip-move" }));
+        state = apply(state, 5, 2);
+        state = dispatch(state, abortGesture({ reason: "test" }));
+        expect(state._gestureDepth).toBe(0);
+        expect(state._deferredSnapshot).toBeNull();
+        expect(state._gestureAbortReason).toBe("test");
+        expect(state.clips[0].startSec).toBe(0); // 中止 = 这次手势不算数
     });
 });

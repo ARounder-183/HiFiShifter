@@ -258,8 +258,12 @@ impl GraphLedger {
         }
         let (access_on, access_off) = self.enable_access();
         let (begin, end, restore, store, notify) = self.sessions();
+        // 【为什么这里不带 "[ara] " 前缀】"格式身份"只有一个登记点（各外壳的
+        // `log_tag`）：调用方已经写成 `log::info!("[ara] {} …", summary)`，摘要里
+        // 再来一份就得到 `[ara] [ara] graph: …` —— 按行 grep 的计数从此不准，而
+        // 计数正是这一行存在的意义。摘要只描述自己那一段。
         let mut line = format!(
-            "[ara] graph: {stages} gates({gates}) access={access_on}/{access_off} \
+            "graph: {stages} gates({gates}) access={access_on}/{access_off} \
              edit={begin}/{end} archive={restore}/{store} notify={notify} bound={}",
             self.bound()
         );

@@ -6,7 +6,10 @@ import { frontendLog } from "../../../services/frontendLog";
 import { paramWindowScope } from "./paramWindowKey";
 import { clampParamWriteValue } from "./paramRanges";
 import { createLiveEditOverride, liveEditCaughtUp, projectLiveEdit } from "./strokeBuffer";
-import type { LiveEditOverride, StrokeBuffer } from "./strokeBuffer";
+import type { LiveEditOverride, ParamCommitTicket, StrokeBuffer } from "./strokeBuffer";
+import { paramViewContainsCommittedSegments } from "./paramBlocks";
+import type { ParamAuthoritySnapshot, ParamAuthorityWatermark } from "./paramBlockTransaction";
+import { readDenseRange, runStrokePostProcessors } from "./strokePostProcess";
 import type { ParamName, ParamViewSegment, StrokeMode, StrokePoint } from "./types";
 import type { GainAudition } from "../../../features/session/gainAudition";
 
@@ -135,6 +138,23 @@ export function useLiveParamEditing(args: {
 
     bumpRefreshToken: () => void;
     invalidate: () => void;
+    /**
+     * 权威水位 / 快照的只读入口。
+     *
+     * 【为什么必须由调用方注入】提交凭据要记录"提交时已发出的最大取数序号"和
+     * "提交那一刻的曲线代次"，这两个数住在 `usePianoRollData`。缺省值只服务不关心
+     * 释放判据的单元测试；生产调用（`usePianoRollFrameAssembly`）必须传真实实现。
+     */
+    getAuthorityWatermark?: () => ParamAuthorityWatermark;
+    getAuthoritySnapshot?: () => ParamAuthoritySnapshot;
+    /**
+     * 绘制工具的平滑度（0..100）。0 = 不跑后处理，与「没有这条链」逐值相同。
+     *
+     * 【为什么强度进提交层而不是留在交互层】后处理已经是提交的一个阶段
+     *（见 `strokePostProcess.ts` 的头注）：预览与提交共用同一份结果，
+     * 因此强度必须在提交能读到的地方，而不是在调用方跑一遍再补一次写。
+     */
+    drawSmoothnessPercent?: number;
     /** 音量自动化笔画的瞬时试听（可选；测试/纯编辑路径不传）。 */
     audition?: GainAudition;
 }) {
@@ -145,6 +165,9 @@ export function useLiveParamEditing(args: {
         paramView,
         bumpRefreshToken,
         invalidate,
+        getAuthorityWatermark,
+        getAuthoritySnapshot,
+        drawSmoothnessPercent = 0,
         audition,
     } = args;
 
@@ -218,27 +241,44 @@ export function useLiveParamEditing(args: {
      * `LiveEditOverride.committed`）。提交成功路径用它替代 `clearLiveEditOverride`，
      * 以消除"松手闪回旧波形"。
      */
-    const markLiveEditCommitted = useCallback(() => {
-        const cur = liveEditOverrideRef.current;
-        if (cur === null) return;
-        cur.committed = true;
-        // 已不是拖动中：区间回滚的记账随之作废。
-        liveEditWrittenRangeRef.current = null;
-    }, []);
+    const markLiveEditCommitted = useCallback(
+        (ticket?: ParamCommitTicket) => {
+            const cur = liveEditOverrideRef.current;
+            if (cur === null) return;
+            cur.committed = true;
+            /*
+             * 【没有 ticket 的路径也要 fail-closed】块 / 选区提交在 `onParamCommitSucceeded`
+             * 处拿不到 set_param_frames 的逐段回包；这里用**当前**水位与代次补一张
+             * 保守凭据，并仍然要求快照出现在提交之后（requestSeq 严格更大）且内容逐值
+             * 相同。没有凭据的"已提交"状态绝不能直接撤下。
+             */
+            cur.commitTicket = ticket ?? {
+                gestureId: cur.version,
+                curveRevisionAtCommit: getAuthoritySnapshot?.().curveRevision ?? 0,
+                requestSeqAtCommit: getAuthorityWatermark?.().issuedRequestSeq ?? 0,
+                committedRanges: cur.buffer.segments(MAX_FRAMES_PER_WRITE),
+            };
+            // 已不是拖动中：区间回滚的记账随之作废。
+            liveEditWrittenRangeRef.current = null;
+        },
+        [getAuthoritySnapshot, getAuthorityWatermark],
+    );
 
-    /** 快照刷新到位后撤下"已提交"的覆盖层（拖动中的覆盖层不受影响）。 */
-    const clearCommittedLiveEditOverride = useCallback(() => {
-        const cur = liveEditOverrideRef.current;
-        if (cur !== null && cur.committed === true) clearLiveEditOverride();
-    }, [clearLiveEditOverride]);
-
+    /*
+     * 【这里原本有一个 `clearCommittedLiveEditOverride()`】它"无条件撤下已提交的
+     * 覆盖层"，但没有任何调用方 —— 也就是说它从来没有被验证过。真正的撤下判据
+     * 必须是**内容**（`clearCommittedLiveEditOverrideIfCaughtUp`）：无条件撤下会在
+     * 快照还没追上时就把占位拿掉，波形于是先退回旧值再跳到新值。
+     *
+     * 删掉而不是留着：一个没人用的导出会让下一个人以为"撤下"有两种合法语义。
+     */
     /**
      * 参数窗口真正带上提交值后才撤 live 覆盖。
      *
      * 响度快照和曲线快照是两路独立 IPC；不能因为响度先回来就把曲线覆盖撤掉。
      */
     const clearCommittedLiveEditOverrideIfCaughtUp = useCallback(
-        (pv: ParamViewSegment): boolean => {
+        (pv: ParamViewSegment, authoritySnapshot?: ParamAuthoritySnapshot): boolean => {
             const cur = liveEditOverrideRef.current;
             if (cur === null || cur.committed !== true) return false;
             if (cur.scope !== paramWindowScope(pv.key)) {
@@ -246,7 +286,27 @@ export function useLiveParamEditing(args: {
                 clearLiveEditOverride();
                 return true;
             }
-            if (!liveEditCaughtUp(cur, pv)) return false;
+            const ticket = cur.commitTicket;
+            if (ticket === undefined || authoritySnapshot === undefined) return false;
+            /*
+             * 【三条全过才能撤】① 快照必须是提交之后发出的请求的结果；
+             * ② 曲线代次不早于写入回包；③ 提交段的每一段在当前取样网格上至少有
+             * 一个采样点且逐值相等。缺一条就等 —— 尤其是 stride=3 的短段在窗口里
+             * 可能一个采样点都没有，旧实现会把它当成"已证明"。
+             */
+            if (!(authoritySnapshot.requestSeq > ticket.requestSeqAtCommit)) return false;
+            if (!(authoritySnapshot.curveRevision >= ticket.curveRevisionAtCommit)) {
+                return false;
+            }
+            if (
+                !paramViewContainsCommittedSegments({
+                    paramView: pv,
+                    segments: ticket.committedRanges,
+                })
+            ) {
+                return false;
+            }
+            if (!liveEditCaughtUp(cur, pv, ticket)) return false;
             clearLiveEditOverride();
             return true;
         },
@@ -447,6 +507,8 @@ export function useLiveParamEditing(args: {
             const pv = paramView;
             const scope = pv === null ? null : paramWindowScope(pv.key);
             const live = liveEditOverrideRef.current;
+            // 【必须在任何写入/刷新之前取】只有序号更大的请求才可能是提交之后发出的。
+            const authorityRequestSeqAtCommit = getAuthorityWatermark?.().issuedRequestSeq ?? 0;
 
             // 提交是 fire-and-forget 调用（调用方不 await），任何 IPC 失败都必须
             // 在此兜底：否则 unhandledrejection，且 live 预览层会冻结在半提交状态。
@@ -463,16 +525,27 @@ export function useLiveParamEditing(args: {
                         }
                     }
                     invalidate();
-                    await paramsApi.restoreParamFrames(
+                    const restoreResult = await paramsApi.restoreParamFrames(
                         trackId,
                         editParam,
                         minF,
                         maxF - minF + 1,
                         true,
                     );
+                    if (!restoreResult?.ok) {
+                        throw new Error("restore_param_frames rejected the stroke");
+                    }
                     // 提交成功：保留覆盖层，等快照带上还原后的值再撤下
                     //（见 markLiveEditCommitted）。失败路径由下方 catch 清掉。
-                    markLiveEditCommitted();
+                    const current = liveEditOverrideRef.current;
+                    if (current !== null) {
+                        markLiveEditCommitted({
+                            gestureId: current.version,
+                            curveRevisionAtCommit: getAuthoritySnapshot?.().curveRevision ?? 0,
+                            requestSeqAtCommit: authorityRequestSeqAtCommit,
+                            committedRanges: current.buffer.segments(MAX_FRAMES_PER_WRITE),
+                        });
+                    }
                     bumpRefreshToken();
                     return;
                 }
@@ -488,10 +561,62 @@ export function useLiveParamEditing(args: {
                     replayStrokePoints(replayed, uniq, clampLiveValue);
                     source = replayed;
                 }
+                /*
+                 * ── 后处理（平滑）：**在取段之前**跑，并把结果写回缓冲 ──
+                 *
+                 * 【为什么必须在这里】缓冲就是用户看到的那条曲线。后处理写回缓冲之后，
+                 * 松手那一帧的画面与即将提交的值**逐值相同**（I-P1），于是占位覆盖层
+                 * 能立刻被 `liveEditCaughtUp` 判定为追平并撤下 —— 而不是像旧实现那样
+                 * 留在屏幕上"平滑前"的毛边线，等下一次刷新才消失。
+                 *
+                 * 【为什么不需要读回】旧实现要 `getParamFrames` 读一次才能知道"现在是多少"。
+                 * 缓冲已经知道：它就是这一笔写进去的全部帧。零次读回（I-P2）。
+                 *
+                 * 【为什么整段一起跑】高斯平滑需要整段上下文。先分段再平滑，各段边界会
+                 * 各自 trend 延拓，接缝处出现台阶。
+                 *
+                 * 【撤销】写回只改内存缓冲，真正落库的是下面**同一次**提交 —— 宿主
+                 * 撤销组由外层 `commitStroke` 打开（见 `usePianoRollFrameAssembly`），
+                 * 这里不能再开第二个（多开一层会把一次笔画拆成两个撤销点）。
+                 */
+                if (mode === "draw") {
+                    const range = readDenseRange(source, minF, maxF);
+                    if (range !== null) {
+                        const processed = runStrokePostProcessors(range.dense, {
+                            param: editParam,
+                            framePeriodMs:
+                                Number(paramViewRef.current?.framePeriodMs) ||
+                                Number(pv?.framePeriodMs) ||
+                                5,
+                            minFrame: minF,
+                            maxFrame: maxF,
+                            strength: drawSmoothnessPercent,
+                            clamp: clampLiveValue,
+                        });
+                        if (processed !== null) {
+                            /*
+                             * 只写回**原本被覆盖**的帧：`defined` 掩码保证不给没画过的帧
+                             * 发明值（步长 > 1 的窗口里缓冲本来就有洞）。
+                             */
+                            source.write(
+                                minF,
+                                processed.map((value, index) =>
+                                    range.defined[index] === true ? value : undefined,
+                                ),
+                                { clamp: clampLiveValue },
+                            );
+                            // 缓冲原地更新 ⇒ 必须显式通知画布（签名靠版本号）。
+                            if (live !== null && live.buffer === source) touchLiveEdit(live);
+                            invalidate();
+                        }
+                    }
+                }
                 // 分段提交之前先取快照：段间有 await，期间用户可能已经开始下一笔，
                 // 那时缓冲会继续增长，不该被算进这一笔。
                 const segments = source.segments(MAX_FRAMES_PER_WRITE);
                 const sourceVersion = source.version;
+                // 最后一段回包里的 `authority_revision` 是本次提交写入后的曲线代次。
+                let committedCurveRevision = getAuthoritySnapshot?.().curveRevision ?? 0;
                 if (segments.length === 0) {
                     bumpRefreshToken();
                     return;
@@ -501,7 +626,7 @@ export function useLiveParamEditing(args: {
                     // 这一笔完整覆盖该段的每一帧：present 全 true。显式位图让后端
                     // 不需要从显示数组差分猜测用户改了什么。
                     const present = new Array<boolean>(segment.values.length).fill(true);
-                    await paramsApi.setParamFrames(
+                    const writeResult = await paramsApi.setParamFrames(
                         trackId,
                         editParam,
                         segment.startFrame,
@@ -511,6 +636,14 @@ export function useLiveParamEditing(args: {
                         index === 0,
                         present,
                     );
+                    // 【必须检查 ok】后端拒绝写入时 invoke 本身不会抛（它是业务回包）。
+                    // 不检查就会继续 markLiveEditCommitted：屏幕保留一笔从未落库的
+                    // 曲线，等下一次刷新才"凭空消失"。
+                    if (!writeResult?.ok) {
+                        throw new Error("set_param_frames rejected the stroke");
+                    }
+                    const revision = Number(writeResult.authority_revision);
+                    if (Number.isFinite(revision)) committedCurveRevision = revision;
                 }
                 // 同上：不立刻撤下覆盖层，避免波形先退回旧快照再跳到新快照。
                 // 只有缓冲没被下一笔动过，才把它标记为"已提交" —— 否则会把正在画的
@@ -521,7 +654,15 @@ export function useLiveParamEditing(args: {
                     current.buffer === source &&
                     current.buffer.version === sourceVersion
                 ) {
-                    markLiveEditCommitted();
+                    markLiveEditCommitted({
+                        gestureId: current.version,
+                        curveRevisionAtCommit: committedCurveRevision,
+                        requestSeqAtCommit: authorityRequestSeqAtCommit,
+                        committedRanges: segments.map((segment) => ({
+                            startFrame: segment.startFrame,
+                            values: segment.values.slice(),
+                        })),
+                    });
                 }
                 invalidate();
                 bumpRefreshToken();
@@ -544,11 +685,14 @@ export function useLiveParamEditing(args: {
             pitchEnabled,
             paramView,
             clampLiveValue,
+            drawSmoothnessPercent,
             invalidate,
             bumpRefreshToken,
             clearLiveEditOverride,
             markLiveEditCommitted,
             touchLiveEdit,
+            getAuthoritySnapshot,
+            getAuthorityWatermark,
         ],
     );
 
@@ -576,7 +720,6 @@ export function useLiveParamEditing(args: {
         applyDenseToLiveEdit,
         resetLiveEditPreview,
         clearLiveEditOverride,
-        clearCommittedLiveEditOverride,
         clearCommittedLiveEditOverrideIfCaughtUp,
         markLiveEditCommitted,
         commitStroke,

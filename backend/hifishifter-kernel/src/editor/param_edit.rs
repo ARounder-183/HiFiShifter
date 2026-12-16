@@ -736,19 +736,17 @@ pub fn runs_for_anchor(curve: &EditCurve, anchor: Option<u32>) -> impl Iterator<
 
 /// 这个值是否表达“用户显式编辑”。
 ///
-/// orig 只用于 pitch：未编辑的 pitch_edit 是 pitch_orig 的逐帧副本，数值相等
-/// 不等于用户意图。pad 是曲线无数据时的填充值。
-pub fn is_edited_value(key: &str, value: f32, orig: Option<f32>, pad: Option<f32>) -> bool {
+/// `pitch_edit` 的 0 哨兵表示「回到原线」，**任何 > 0 的值都是显式目标** —— 即使
+/// 它恰好等于分析出的原线（VocalShifter 导入的 target 就可能如此）。不能用
+/// `value ≈ orig` 判等值：那是 dense 格式时代的遗留，会把合法的 target == orig 判成
+/// 没编辑。`orig` 参数保留给其它参数/调用方的既有形状，pitch 分支不再读它。
+/// pad 是曲线无数据时的填充值。
+pub fn is_edited_value(key: &str, value: f32, _orig: Option<f32>, pad: Option<f32>) -> bool {
     if !value.is_finite() {
         return false;
     }
     match key {
-        "pitch_edit" => {
-            if value <= 0.0 {
-                return false;
-            }
-            orig.is_none_or(|orig| !(orig.is_finite() && orig > 0.0) || (value - orig).abs() > 1e-3)
-        }
+        "pitch_edit" => value > 0.0,
         "tension_edit" => value.abs() > 1e-6,
         "extra:dyn" => value >= 0.0,
         _ => {
@@ -824,14 +822,7 @@ pub fn extract_edit_curves(params: &TrackParamsState) -> EditCurveSet {
             "pitch_edit",
             frame_ms,
             &mut curves,
-            |frame, value| {
-                is_edited_value(
-                    "pitch_edit",
-                    value,
-                    params.pitch_orig.get(frame).copied(),
-                    None,
-                )
-            },
+            |_, value| is_edited_value("pitch_edit", value, None, None),
         );
     }
     scan_curve(
@@ -955,27 +946,33 @@ mod tests {
     }
 
     #[test]
-    fn extracts_only_pitch_frames_that_differ_from_original() {
+    fn extracts_every_nonzero_pitch_frame_as_an_explicit_edit() {
         let mut p = params(5.0);
         p.pitch_orig = vec![60.0, 61.0, 62.0, 0.0];
         p.pitch_edit = vec![60.0, 63.0, 62.0, 64.0];
         p.pitch_edit_user_modified = true;
         let edits = extract_edit_curves(&p);
         let pitch = edits.get("pitch_edit").unwrap();
-        assert_eq!(pitch.runs.len(), 2);
-        assert_eq!(pitch.runs[0].first_frame, 1);
-        assert_eq!(pitch.runs[0].values, vec![63.0]);
-        assert_eq!(pitch.runs[1].first_frame, 3);
-        assert_eq!(pitch.runs[1].values, vec![64.0]);
+        assert_eq!(pitch.runs.len(), 1, "all four frames are explicit targets");
+        assert_eq!(pitch.runs[0].first_frame, 0);
+        assert_eq!(pitch.runs[0].values, vec![60.0, 63.0, 62.0, 64.0]);
     }
 
     #[test]
-    fn pitch_edit_equal_to_orig_is_not_an_edit_even_when_flag_is_set() {
+    fn pitch_edit_equal_to_orig_is_still_an_edit() {
         let mut p = params(5.0);
         p.pitch_orig = vec![60.0; 4];
         p.pitch_edit = vec![60.0; 4];
         p.pitch_edit_user_modified = true;
-        assert!(extract_edit_curves(&p).is_empty());
+        let edits = extract_edit_curves(&p);
+        assert!(
+            !edits.is_empty(),
+            "a target that equals the analysis baseline is still an explicit target"
+        );
+        assert_eq!(
+            edits.get("pitch_edit").unwrap().runs[0].values,
+            vec![60.0; 4]
+        );
     }
 
     #[test]

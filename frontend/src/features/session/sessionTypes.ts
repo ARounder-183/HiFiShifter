@@ -6,6 +6,8 @@
  */
 export type DrawToolMode = "draw" | "line" | "vibrato";
 
+import type { MidiPitchReferenceInfo, MidiPitchSourceState } from "../midiEditor/pitchSource";
+
 /** 选择工具族的子模式：参数线范围选择 / 参数块选择。 */
 export type SelectToolMode = "range" | "block";
 
@@ -27,7 +29,7 @@ export type ToolMode = "select" | DrawToolMode;
 export const DRAW_TOOL_MODES = ["draw", "line", "vibrato"] as const;
 export const SELECT_TOOL_MODES = ["range", "block"] as const;
 export const TOOL_MODES = ["select", ...DRAW_TOOL_MODES] as const;
-export type PitchSnapUnit = "semitone" | "scale";
+export type PitchSnapUnit = "semitone" | "scale" | "midi_note";
 export type ScaleHighlightMode = "always" | "off";
 export type DragDirection = "free" | "x-only" | "y-only";
 export type DrawDragDirection = "free" | "x-only";
@@ -193,8 +195,12 @@ export interface TimelineSnapSettings {
     forceSelectionsToMultiples: boolean;
     /** 强制选区倍数网格。 */
     selectionMultiple: GridSize;
-    /** Arrange 视图与 MIDI/参数编辑器共用同一网格划分。 */
-    syncArrangeAndMidiGrid: boolean;
+    /** 双击 MIDI Clip 主体是否打开 MIDI 编辑器。 */
+    doubleClickMidiClipOpensEditor: boolean;
+    /** 参数编辑器是否绘制只读 MIDI 音符层。 */
+    showMidiNotesInParamEditor: boolean;
+    /** MIDI 音高吸附范围。 */
+    midiPitchSnapScope: "clip" | "root" | "reference";
 }
 
 export interface TrackInfo {
@@ -267,6 +273,20 @@ export interface ClipTakeInfo {
     sourceChannels?: number;
     midiNoteData?: MidiNoteEvent[];
     midiFillGaps?: boolean;
+    midiTakeNoteData?: MidiNoteEvent[];
+    midiTakeNoteCount?: number;
+    midiTakeLengthSec?: number;
+    midiContentKind?: "midi_take" | "pitch_reference";
+    /** 音高来源的**派生规则**（与内容种类正交）。`null` = 不是来源。 */
+    midiPitchSource?: MidiPitchSourceState | null;
+    /** 「取自 MIDI 片段」的出处；`null` = 音高线来自本 take 自己的音符。 */
+    midiPitchReference?: MidiPitchReferenceInfo | null;
+    midiPreviewEnabled?: boolean;
+    midiPreviewGainDb?: number;
+    /** MIDI 内容哈希（lite 载荷也携带；编辑器判断缓存是否失效用）。 */
+    midiTakeContentHash?: string;
+    /** MIDI 内容的源文件路径（仅文件导入的片段有值；供「按轨道拆分」重读）。 */
+    midiSourcePath?: string;
     /** 源域音节区间；显示时再按裁切 / 速率 / 倒放 / Loop 投影。 */
     syllableSpansSec?: Array<{
         startSec: number;
@@ -384,6 +404,20 @@ export interface ClipInfo {
     midiNoteCount?: number;
     midiNoteData?: MidiNoteEvent[];
     midiFillGaps?: boolean;
+    midiTakeNoteData?: MidiNoteEvent[];
+    midiTakeNoteCount?: number;
+    midiTakeLengthSec?: number;
+    midiContentKind?: "midi_take" | "pitch_reference";
+    /** 音高来源的**派生规则**（与内容种类正交）。`null` = 不是来源。 */
+    midiPitchSource?: MidiPitchSourceState | null;
+    /** 「取自 MIDI 片段」的出处；`null` = 音高线来自本 take 自己的音符。 */
+    midiPitchReference?: MidiPitchReferenceInfo | null;
+    midiPreviewEnabled?: boolean;
+    midiPreviewGainDb?: number;
+    /** MIDI 内容哈希（lite 载荷也携带；编辑器判断缓存是否失效用）。 */
+    midiTakeContentHash?: string;
+    /** MIDI 内容的源文件路径（仅文件导入的片段有值；供「按轨道拆分」重读）。 */
+    midiSourcePath?: string;
     /** 当前 Take 的源域音节区间（主投影字段的镜像）。 */
     syllableSpansSec?: Array<{
         startSec: number;
@@ -540,6 +574,8 @@ export interface MidiNoteEvent {
     note: number;
     velocity: number;
     channel: number;
+    muted?: boolean;
+    releaseVelocity?: number;
 }
 
 export interface LinkedParamCurves {

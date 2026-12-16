@@ -10,7 +10,7 @@
  * 选择按钮仍然高亮，不会出现“选择、绘制两个按钮同时熄灭”的空档。
  */
 import { Box } from "@radix-ui/themes";
-import { CheckIcon, CursorArrowIcon } from "@radix-ui/react-icons";
+import { CheckIcon } from "@radix-ui/react-icons";
 import {
     formatKeybindingList,
     isNoneBindingList,
@@ -21,6 +21,7 @@ import {
 } from "../../../../features/session/thunks/toolModeThunks";
 import { AppAnchoredMenu } from "../../../../ui";
 import type { PianoRollPanelModel } from "./usePianoRollPanelModel";
+import { TOOL_ICONS } from "./toolIcons";
 import { ToolFamilyButton } from "./ToolFamilyButton";
 
 type Props = {
@@ -29,7 +30,6 @@ type Props = {
         | "blockSelectionKb"
         | "currentSelectToolIcon"
         | "dispatch"
-        | "paramBlockToolIcon"
         | "s"
         | "selectToolButtonTitle"
         | "selectToolKb"
@@ -46,7 +46,6 @@ export function SelectToolMenu({ m }: Props) {
         blockSelectionKb,
         currentSelectToolIcon,
         dispatch,
-        paramBlockToolIcon,
         s,
         selectToolButtonTitle,
         selectToolKb,
@@ -78,13 +77,14 @@ export function SelectToolMenu({ m }: Props) {
                     {
                         mode: "range" as const,
                         label: tf("select_tool_range"),
-                        icon: <CursorArrowIcon />,
+                        // 菜单项与按钮共用同一枚图标：两边各写一份就会分叉。
+                        icon: TOOL_ICONS.selectCursor(),
                         shortcut: selectToolKb,
                     },
                     {
                         mode: "block" as const,
                         label: tf("select_tool_block"),
-                        icon: paramBlockToolIcon,
+                        icon: TOOL_ICONS.selectBlock(),
                         shortcut: blockSelectionKb,
                     },
                 ].map((item) => {

@@ -34,6 +34,8 @@ import {
 import { RULER_BASE_HEIGHT_PX, timeRulerHeightPx } from "./rulerHeight.ts";
 import type { TimelineTick } from "./runtime/buildTimelineTicks.js";
 import {
+    BAR_LINE_PHYSICAL_PX,
+    HAIRLINE_PHYSICAL_PX,
     readDevicePixelRatio,
     verticalHairlineGeometry,
     wholeDevicePxLength,
@@ -102,9 +104,13 @@ const TimeRulerMarks = React.memo(function TimeRulerMarks({
                 // 刻度的小数部分变化 —— 系统缩放率 > 1 时表现为**同一排竖线粗细不一**。
                 // 内核的网格线不会这样：它按设备像素绘制。这里采用同一份吸附，两层
                 // 因此逐设备像素对齐。
+                //
+                // 【第二个参数是物理像素】弱线 1、小节线 2 —— 与 `BackgroundGrid`
+                // 的 `stroke-width: 1/dpr` / `2/dpr` 是同一张表（见方案 §3.3.2）。
+                // 此前该函数把入参又乘了一次 dpr，标尺因此在 125%/150% 下比网格粗。
                 const { left, width: lineWidth } = verticalHairlineGeometry(
                     tick.contentPx,
-                    tick.isBarStart ? 2 : 1,
+                    tick.isBarStart ? BAR_LINE_PHYSICAL_PX : HAIRLINE_PHYSICAL_PX,
                     dpr,
                 );
                 // 版式完全由生成器决定（见 `TimelineTick.labelMaxWidth`）：
@@ -215,11 +221,14 @@ const TimeRulerPlayhead = React.memo(function TimeRulerPlayhead({
         <>
             <div
                 ref={lineRef}
+                /* 门禁选择器：MIDI 标尺与时间轴标尺共用同一对元素。 */
+                data-hs-playhead
                 className="absolute top-0 bottom-0 bg-qt-playhead z-20 pointer-events-none"
                 style={lineStyle}
             />
             <div
                 ref={headRef}
+                data-hs-playhead-head
                 className="absolute top-0 z-30 pointer-events-none"
                 style={{
                     ...(positionFromProps === false ? null : { left: playheadLeft }),
@@ -775,6 +784,7 @@ const TimeRulerInner: React.FC<{
     return (
         <Box
             ref={attachRulerRoot}
+            data-hs-time-ruler
             className="bg-qt-window border-b border-qt-border relative overflow-hidden shrink-0 select-none"
             style={{ height: rulerHeight }}
             onMouseDown={(e) => {

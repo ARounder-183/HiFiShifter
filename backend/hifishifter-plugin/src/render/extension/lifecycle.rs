@@ -14,6 +14,13 @@
 
 use super::*;
 
+/// 离线 pass 首块最多等多久（毫秒）。见 [`ExtensionOwner::await_offline_first_block`]。
+///
+/// 【为什么是 5 s 而不是 15 s】15 s 是整轮离线准备的预算（`OFFLINE_PREPARE_TIMEOUT`），
+/// 而这里等的是"第一个块之前"。实测离线准备在一次正常导出里 0.2–1.5 s 收敛；
+/// 5 s 已经覆盖了一个数量级的余量，再长就只会在不收敛的会话里白等。
+const OFFLINE_FIRST_BLOCK_BUDGET: std::time::Duration = std::time::Duration::from_millis(5_000);
+
 impl ExtensionOwner {
     /// 宿主声明工程采样率（并可选声明离线意图）：两种格式唯一的 setup 序列。
     ///
@@ -112,17 +119,83 @@ impl ExtensionOwner {
         }
     }
 
+    /// 离线 pass 的**首块**：等快照就绪，别把静音烘进产物。
+    ///
+    /// 【为什么这条等待可以存在】它只发生在**离线渲染线程**上（`process_mode == 2`
+    /// / CLAP 的 render 模式）。那条线程不是实时线程、也不泵宿主的消息队列 ——
+    /// 与"宿主回调上不许等"（`host::in_host_call`）是两件不同的事。
+    ///
+    /// 【为什么必须等】`setup_processing` 只**排**一次离线准备就返回（它跑在宿主 UI
+    /// 线程上，等满 15 s 就是一次 `AppHangB1`，见 `prepare_offline_now`）。宿主随后
+    /// 立刻开始渲染，而它的渲染线程比实时快一到两个数量级 —— 第一个块经常落在
+    /// "快照还没发布"的窗口里。此前那一块写零，整份导出从此是静音：现场
+    /// （REAPER 7.8.5，2026-12-01 01:40:39）`Offline preparation failed after
+    /// setupProcessing … offline output will be silent until preparation succeeds`
+    /// 后面紧跟的就是一份全零产物。
+    ///
+    /// 【为什么只等一次】等过一次之后仍不就绪，说明这一轮本来就不收敛（没有文档、
+    /// 宿主模型没到、区域分配还在变）。继续等只会把导出拖死；让后续块照常走
+    /// `RenderOutcome::NotReady` 并留下读数，比无限期挂着诚实。
+    pub(crate) fn await_offline_first_block(&self) {
+        if self.offline_first_block_waited.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if !self.renders_playback() || self.snapshots.iter().all(|snapshot| snapshot.is_ready()) {
+            return;
+        }
+        // 【为什么还要这一道】音频线程在极端情况下也可能是宿主同步调进来的（某些宿主
+        // 会在 UI 线程上驱动一次离线预卷）。那种线程上睡满预算是又一次消息泵冻结。
+        // 同 `prepare_offline_blocking`：视图节拍与 ARA 模型回调都是宿主主线程，
+        // 但它们不在任何 `HostCallGuard` 里 —— 判据必须是「任何宿主线程」。
+        if crate::host::on_host_thread() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let deadline = started + OFFLINE_FIRST_BLOCK_BUDGET;
+        while std::time::Instant::now() < deadline {
+            if self.snapshots.iter().all(|snapshot| snapshot.is_ready()) {
+                log::info!(
+                    "[capture] offline first block: snapshots ready after {} ms (waited on the render thread)",
+                    started.elapsed().as_millis()
+                );
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        log::warn!(
+            "[capture] offline first block: snapshots still not ready after {} ms; the rest of this pass renders NotReady",
+            started.elapsed().as_millis()
+        );
+    }
+
     /// 组件进入激活状态（VST3 `setActive(true)` / CLAP `activate`）。
     pub fn component_activated(&self) {
+        /*
+         * 【构建身份：每次激活都要能回答，但只在**它变化时**打一行】日志头只在进程
+         * 启动写一次，而宿主可以在同一进程里卸载/重载插件、也可以在一次会话里多次
+         * setActive；用户报"我装了新包但还是旧行为"时需要一条与这次激活同时刻的证据。
+         * 现场 366 行 `[build] loaded …` 内容逐字相同（一次 53 实例的工程里每个实例各
+         * 一条），它描述的是构建而不是事件。边沿触发同时满足两件事：第一次激活一定
+         * 有一行，而版本真的变了（换包、热重载）也一定会再出现一行。
+         */
+        let version = hifishifter_kernel::build_info::display_version(env!("CARGO_PKG_VERSION"));
+        let dirty = hifishifter_kernel::build_info::dirty();
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Info,
+            "build.loaded",
+            (version.clone(), dirty),
+            || format!("[build] loaded {version} (dirty={dirty})"),
+        );
         self.note_component_activated();
         // 【预览跨失活保留 cursor】重新激活时若有一个挂起的预览，恢复它；否则清掉
         // 上一轮的几何（同一 raw 的第一块会被判成 Resting，输出继续读上一张 take）。
         if !self.resume_processing_preview() {
             self.reset_transport_session("component_activated");
         }
-        // 后台/前台切换后宿主可能已重建几何或恢复源访问；主动枚举一次，
-        // 不等下一次 UI tick 的节流窗口。
-        self.resume_resync();
+        // 【WP-6：只登记，不在宿主回调里做全量枚举】后台/前台切换后宿主可能已重建
+        // 几何或恢复源访问；但批量粘贴时 108 个实例会各来一次 `setActive`，每次同步
+        // 枚举整棵轨道树就是 O(N²)。登记一次文档级重同步，由结构闸的下一拍合并成一次。
+        self.note_instance_activated();
     }
 
     /// 组件离开激活状态（VST3 `setActive(false)` / CLAP `deactivate`）。
@@ -135,6 +208,9 @@ impl ExtensionOwner {
     /// `offline_declared` = 宿主在这一阶段声明过离线模式。VST3 的声明点是
     /// `setupProcessing` 的 process_mode，CLAP 是 `clap.render.set`。
     pub fn processing_started(self: &Arc<Self>, offline_declared: bool) {
+        // 每一次处理 pass 都是一次新的机会：离线首块的等待预算按 pass 重置。
+        self.offline_first_block_waited
+            .store(false, Ordering::Release);
         // 恢复挂起的预览：cursor 与 pass 原样接上。
         if self.resume_processing_preview() {
             return;
@@ -237,13 +313,15 @@ mod tests {
     fn an_offline_setup_hands_the_work_to_a_worker_instead_of_waiting() {
         let model = crate::ara::model::ModelHandle::new();
         let document = model.session();
-        *document.timeline.lock_or_recover() = Some(
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(
             serde_json::from_value(serde_json::json!({
                 "tracks": [], "clips": [], "bpm": 120, "project_sec": 0
             }))
             .unwrap(),
         );
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
         let owner = Arc::new(ExtensionOwner::default());
         owner
             .bind_to_document(

@@ -10,6 +10,10 @@ use super::*;
 fn bind_take_host(
     owner: &Arc<crate::render::extension::ExtensionOwner>,
 ) -> &'static crate::host::reaper::MockHost {
+    // 【先初始化设置仓库，再让用例改进程级开关】仓库首次读取会按磁盘默认值
+    // `apply_to_process`；如果它发生在用例把开关置真之后，就会把真值覆盖回默认。
+    // 这个夹具保证"加载"先于"改值"，用例本身只测自动写入链路。
+    let _ = crate::settings_store::settings();
     let host = crate::host::reaper::MockHost::new();
     host.enable_item_state(&host.single_take_chunk());
     host.set_value("D_POSITION", 0.);
@@ -27,7 +31,9 @@ fn bind_take_host(
 
 /// 把夹具的片段改成一个可分辨的时间窗（0 s 起、40 ms 长），返回 (clip, root)。
 fn eight_frame_clip(editor: &EditorSession) -> (String, String) {
-    let mut timeline = editor.timeline.lock_or_recover();
+    let mut timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     let clip_id = timeline.clips[0].id.clone();
     let track_id = timeline.clips[0].track_id.clone();
     let clip = timeline
@@ -51,7 +57,9 @@ fn eight_frame_clip(editor: &EditorSession) -> (String, String) {
 /// 【每轮都要重新喂】权威写入结束时会 `install_document_params`，按文档视图**整条**
 /// 替换该根轨道的参数 entry —— 夹具的 view 里没有原线，注入的那段会被覆盖掉。
 fn feed_original_pitch(editor: &EditorSession, root: &str, semitones: f32) {
-    let mut timeline = editor.timeline.lock_or_recover();
+    let mut timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
     let frames = (timeline.project_sec.max(0.0) * 1000.0 / timeline.frame_period_ms().max(0.1))
         .ceil() as usize;
     let params = timeline.params_by_root_track.get_mut(root).unwrap();
@@ -210,6 +218,25 @@ fn a_drag_inside_one_quiet_window_writes_once() {
     hifishifter_kernel::config::set_reaper_auto_take_pitch_write(false);
     drop(model);
     editor.close();
+}
+
+/// **一片必须小到"写完之后 actor 还能立刻干别的"。**
+///
+/// 【为什么把它钉成断言】`AUTO_PITCH_WRITE_BATCH` 曾经是 64：52 条片段在一次心跳里
+/// 全部写完，每条都要 `UpdateItem` + `UpdateArrange`（同步回调 53 个 ARA 实例），
+/// actor 被占住 4.3 s，渲染命令一条都进不来。这个数字只增不减地往回改一次，
+/// 用户就会再看到一次"打开自动写入之后插件自己卡住"。
+#[test]
+#[allow(clippy::assertions_on_constants)]
+fn the_auto_write_slice_stays_small_enough_to_keep_the_actor_responsive() {
+    assert!(
+        AUTO_PITCH_WRITE_BATCH <= 8,
+        "单轮条数必须足够小：每多一条就多一轮宿主回调，而 actor 在此期间不能服务渲染"
+    );
+    assert!(
+        AUTO_PITCH_WRITE_SLICE_GAP >= Duration::from_millis(20),
+        "两片之间必须留出让路间隔，否则 8 条一片只是把同一次阻塞切成 8 段"
+    );
 }
 
 /// **非音高参数不武装自动写入。**

@@ -20,10 +20,14 @@ fn update_window_title(window: &Window, name: &str, dirty: bool) {
 
 /// 弹出文件选择对话框，选择 .vshp / .vsp 文件。
 pub(super) fn open_vocalshifter_dialog(app: &tauri::AppHandle) -> serde_json::Value {
-    let picked = crate::platform::dialog::FileDialog::new()
-        .add_filter("VocalShifter Project", &["vshp", "vsp"])
-        .set_import_target(crate::platform::paths::ImportTarget::Document)
-        .pick_file(app);
+    let picked = {
+        // 等用户选文件不算主线程被占：把这段从慢命令计时里扣掉（见 ExternalWaitScope）。
+        let _wait = crate::diagnostics::main_thread_beat::ExternalWaitScope::enter();
+        crate::platform::dialog::FileDialog::new()
+            .add_filter("VocalShifter Project", &["vshp", "vsp"])
+            .set_import_target(crate::platform::paths::ImportTarget::Document)
+            .pick_file(app)
+    };
 
     match picked {
         None => serde_json::json!({"ok": true, "canceled": true}),
@@ -134,7 +138,7 @@ pub(super) fn import_vocalshifter_project(
         let midi_root_tracks: Vec<String> = tl
             .clips
             .iter()
-            .filter(|c| c.midi_note_data.is_some())
+            .filter(|c| c.has_pitch_source())
             .filter_map(|c| tl.resolve_root_track_id(&c.track_id))
             .collect::<std::collections::HashSet<_>>()
             .into_iter()

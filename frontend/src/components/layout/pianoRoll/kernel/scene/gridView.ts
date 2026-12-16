@@ -130,6 +130,14 @@ export function resolveLiveGridView(args: LiveGridViewArgs): LiveGridView {
 /** 网格几何签名的入参（与 `PianoRollGridSpec` 的几何相关字段一一对应）。 */
 export interface GridGeometrySignatureArgs {
     readonly kind: string;
+    /**
+     * pan 纵轴方向。
+     *
+     * 必须入签名：方向翻转只改变 `valueToY` 的映射（刻度 / 横线 / 曲线一起镜像），
+     * 而 `view.center/span`、值域边界都不变 —— 不入签名就会出现"方向已翻转、
+     * 网格仍停在旧镜像"。面板在切换方向的同步点里明确要求重建网格。
+     */
+    readonly axisDirection?: string | undefined;
     readonly view: LiveGridView;
     readonly absMin: number;
     readonly absMax: number;
@@ -191,6 +199,7 @@ export interface GridGeometrySignatureArgs {
 export function gridGeometrySignature(args: GridGeometrySignatureArgs): string {
     return [
         args.kind,
+        args.axisDirection ?? "",
         args.view.center,
         args.view.span,
         args.absMin,
@@ -229,6 +238,14 @@ export interface KeyboardGeometrySignatureArgs {
     readonly axisUnit?: string | undefined;
     /** pan 纵轴方向；方向变化会重建刻度文字。 */
     readonly axisDirection?: string | undefined;
+    /**
+     * 轴文字字体族。
+     *
+     * 必须入签名：字形图集按字体族构建，签名不变则文字四边形不会重建 ——
+     * 外观设置里换字体后，键名 / 刻度文字会一直停在旧字体，直到滚动或缩放
+     * 偶然触发一次重建。
+     */
+    readonly fontFamily?: string | undefined;
     readonly view: LiveGridView;
     readonly absMin: number;
     readonly absMax: number;
@@ -281,6 +298,7 @@ export function keyboardGeometrySignature(args: KeyboardGeometrySignatureArgs): 
             // 展示单位（倍率 / dB）：只改标签文本，几何不变，因此必须显式入签名。
             args.axisUnit ?? "",
             args.axisDirection ?? "",
+            args.fontFamily ?? "",
             args.view.center,
             args.view.span,
             args.absMin,
@@ -292,6 +310,7 @@ export function keyboardGeometrySignature(args: KeyboardGeometrySignatureArgs): 
     }
     return [
         "pitch",
+        args.fontFamily ?? "",
         args.view.center,
         args.view.span,
         args.absMin,

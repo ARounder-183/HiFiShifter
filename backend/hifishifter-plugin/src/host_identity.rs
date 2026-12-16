@@ -280,7 +280,19 @@ pub fn host_application_name() -> Option<String> {
 pub fn resolve_and_record(evidence: &[Evidence]) -> HostIdentity {
     let identity = resolve_identity(evidence);
     note_identity(&identity);
-    crate::log_line(&identity.describe());
+    /*
+     * 【身份是**进程级事实**，不是每个实例的事件】宿主为每个 playback region 建一个
+     * 实例，于是这一行在 53 实例的工程里出现 53 次（现场 315 行），内容逐字相同。
+     * 边沿触发保留它真正的语义：识别结果**变了**才重新出现（Cubase 的"先 unknown、
+     * 后拿到名字"正需要这一条），而同一份结果只写一次。
+     */
+    let described = identity.describe();
+    hifishifter_kernel::log_limiter::emit_on_change(
+        log::Level::Info,
+        "host.identity",
+        described.as_str(),
+        || format!("[{}] {described}", crate::log_tag()),
+    );
     if identity.display != "unknown" {
         // 日志按宿主分文件：拿到名字的这一刻把日志切过去
         //（此前攒下的行会一起补写进去，见 `diagnostics::note_host_application`）。

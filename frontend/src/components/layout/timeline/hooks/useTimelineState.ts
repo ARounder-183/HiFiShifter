@@ -9,7 +9,6 @@
  * - secFromClientX / trackIdFromClientY / rowTopForTrackId 坐标转换
  * - snapSec / isEditableTarget 工具函数
  * - setPlayheadFromClientX 播放头拖拽落点
- * - altPressed (stretch modifier) 键盘监听
  * - bars / contentWidth/Height 派生计算
  * - Mipmap 预加载
  */
@@ -20,13 +19,16 @@ import { store, type RootState } from "../../../../app/store";
 import { timelineViewportBus } from "../../../../utils/timelineViewportBus";
 import { timelineViewportSync } from "../../../../utils/timelineViewportSync";
 import { readUiValue } from "../../../../services/uiStorage";
-import { IS_MAC, isPrimaryModifierDown } from "../../../../utils/platform";
 
 import { createTickAxis } from "../runtime/tickAxis.js";
 import { rulerLayerTranslatePx } from "../../renderKernel/timelineAxis.js";
 import { readDevicePixelRatio } from "../../../../utils/devicePixelLine";
 import { waveformMipmapStore } from "../../../../utils/waveformMipmapStore";
-import { fileBrowserApi } from "../../../../services/api/fileBrowser";
+import {
+    probeDropPreviewDuration,
+    readDropPreviewDuration,
+    type DropPreviewDurationKind,
+} from "../../../../features/timeline/dropPreviewDuration";
 import { seekPlayhead, setPlayheadSec } from "../../../../features/session/sessionSlice";
 import { selectKeybinding } from "../../../../features/keybindings/keybindingsSlice";
 import type { Keybinding } from "../../../../features/keybindings/types";
@@ -167,7 +169,6 @@ export interface TimelineStateResult {
     // DOM refs
     scrollRef: React.MutableRefObject<HTMLDivElement | null>;
     trackListScrollRef: React.MutableRefObject<HTMLDivElement | null>;
-    trackGridOverlayLayerRef: React.MutableRefObject<HTMLDivElement | null>;
     rulerContentRef: React.MutableRefObject<HTMLDivElement | null>;
     rulerPlayheadLineRef: React.MutableRefObject<HTMLDivElement | null>;
     rulerPlayheadHeadRef: React.MutableRefObject<HTMLDivElement | null>;
@@ -187,7 +188,6 @@ export interface TimelineStateResult {
     viewportWidth: number;
     rowHeight: number;
     setRowHeight: React.Dispatch<React.SetStateAction<number>>;
-    altPressed: boolean;
     trackVolumeUi: Record<string, number>;
     setTrackVolumeUi: React.Dispatch<React.SetStateAction<Record<string, number>>>;
     sameSourceConfirmOpen: boolean;
@@ -258,8 +258,6 @@ export interface TimelineStateResult {
         } | null>
     >;
     dropExtraRows: number;
-    clipDropNewTrack: boolean;
-    setClipDropNewTrack: React.Dispatch<React.SetStateAction<boolean>>;
     pendingDropDurationPathRef: React.MutableRefObject<string | null>;
 
     // Functions
@@ -412,8 +410,6 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
     // ── DOM refs ──────────────────────────────────────────────
     const scrollRef = useRef<HTMLDivElement | null>(null);
     const trackListScrollRef = useRef<HTMLDivElement | null>(null);
-    // Sticky 网格层的命令式重绘句柄：滚动事件内同步刷新（与画布/波形同帧）。
-    const trackGridOverlayLayerRef = useRef<HTMLDivElement | null>(null);
     const rulerContentRef = useRef<HTMLDivElement | null>(null);
     const rulerPlayheadLineRef = useRef<HTMLDivElement | null>(null);
     const rulerPlayheadHeadRef = useRef<HTMLDivElement | null>(null);
@@ -889,10 +885,6 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
         startSec: number;
         durationSec: number;
     } | null>(null);
-    const [clipDropNewTrack, setClipDropNewTrack] = useState(false);
-
-    // ── altPressed (stretch modifier key) ────────────────────
-    const [altPressed, setAltPressed] = useState(false);
 
     // ── Keybindings ──────────────────────────────────────────
     const stretchKb = useAppSelector((state) => selectKeybinding(state, "modifier.clipStretch"));
@@ -929,46 +921,18 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
     const paramFineAdjustKb = useAppSelector((state) =>
         selectKeybinding(state, "modifier.paramFineAdjust"),
     );
+    /**
+     * 拉伸修饰键的 ref 镜像。
+     *
+     * 内核裁切手势在 **pointerdown 那一刻**读取它（`isModifierActive(stretchKbRef.current, …)`），
+     * 而 keybinding 可能在两次手势之间被用户改掉；ref 保证回调链不因配置变化而重建。
+     * （此前这里还挂着一对 `altPressed` 键盘监听，只为给光标形状用；内核改为从
+     * 指针事件现读修饰键后已无消费者，已删除 —— 它们曾让每次按修饰键都重渲整个面板。）
+     */
     const stretchKbRef = useRef<Keybinding>(stretchKb);
     useEffect(() => {
         stretchKbRef.current = stretchKb;
     }, [stretchKb]);
-
-    // ── altPressed key listeners ─────────────────────────────
-    useEffect(() => {
-        function isStretchModifier(e: KeyboardEvent): boolean {
-            const kb = stretchKbRef.current;
-            if (kb.ctrl && (e.key === (IS_MAC ? "Meta" : "Control") || isPrimaryModifierDown(e)))
-                return true;
-            if (kb.alt && (e.key === "Alt" || e.altKey)) return true;
-            if (kb.shift && (e.key === "Shift" || e.shiftKey)) return true;
-            return false;
-        }
-        function checkStretchState(e: KeyboardEvent): boolean {
-            const kb = stretchKbRef.current;
-            if (kb.ctrl) return isPrimaryModifierDown(e);
-            if (kb.alt) return e.altKey;
-            if (kb.shift) return e.shiftKey;
-            return false;
-        }
-        function onKeyDown(e: KeyboardEvent) {
-            if (isStretchModifier(e)) setAltPressed(true);
-        }
-        function onKeyUp(e: KeyboardEvent) {
-            if (!checkStretchState(e)) setAltPressed(false);
-        }
-        function onBlur() {
-            setAltPressed(false);
-        }
-        window.addEventListener("keydown", onKeyDown, true);
-        window.addEventListener("keyup", onKeyUp, true);
-        window.addEventListener("blur", onBlur);
-        return () => {
-            window.removeEventListener("keydown", onKeyDown, true);
-            window.removeEventListener("keyup", onKeyUp, true);
-            window.removeEventListener("blur", onBlur);
-        };
-    }, []);
 
     // ── dynamicProjectSec / contentWidth / contentHeight ─────
     //
@@ -987,8 +951,7 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
         [dynamicProjectSec, pxPerSec],
     );
 
-    const dropExtraRows =
-        (dropPreview && !dropPreview.trackId ? 1 : 0) + (clipDropNewTrack ? 1 : 0);
+    const dropExtraRows = dropPreview && !dropPreview.trackId ? 1 : 0;
     const contentHeight = (s.tracks.length + dropExtraRows) * rowHeight + TRACK_ADD_ROW_HEIGHT;
 
     // ── 统一刻度源（标尺刻度 + 背景网格线）────────────────────────
@@ -1134,22 +1097,33 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
     }
 
     // ── Drop preview helpers ─────────────────────────────────
-    function ensureDropPreviewDuration(path: string) {
-        if (!path || pendingDropDurationPathRef.current === path) return;
+    /**
+     * 探测伪影宽度（音频走媒体探针，MIDI 走摘要命令），探到之后改预览对象。
+     *
+     * 【为什么 MIDI 也要探】伪影宽度此前对 MIDI 是一个字面量 2 秒：拖入一段 8 秒的
+     * 素材，用户看到两秒、松手变八秒 —— 而拖放的全部意义就是"先看看它有多长"。
+     */
+    function ensureDropPreviewDuration(
+        path: string,
+        kind: DropPreviewDurationKind = "importAudio",
+    ) {
+        if (!path) return;
+        const known = readDropPreviewDuration(path);
+        if (known !== undefined) {
+            setDropPreview((prev) =>
+                prev && prev.path === path && prev.durationSec !== known
+                    ? { ...prev, durationSec: known }
+                    : prev,
+            );
+            return;
+        }
+        if (pendingDropDurationPathRef.current === path) return;
         pendingDropDurationPathRef.current = path;
-        void fileBrowserApi
-            .getAudioFileInfo(path)
-            .then((info) => {
-                setDropPreview((prev) => {
-                    if (!prev || prev.path !== path) return prev;
-                    return {
-                        ...prev,
-                        durationSec: Math.max(
-                            0,
-                            Number(info?.durationSec ?? prev.durationSec) || 0,
-                        ),
-                    };
-                });
+        void probeDropPreviewDuration(path, kind)
+            .then((duration) => {
+                setDropPreview((prev) =>
+                    prev && prev.path === path ? { ...prev, durationSec: duration } : prev,
+                );
             })
             .catch(() => undefined)
             .finally(() => {
@@ -1302,7 +1276,6 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
 
         scrollRef,
         trackListScrollRef,
-        trackGridOverlayLayerRef,
         rulerContentRef,
         rulerPlayheadLineRef,
         rulerPlayheadHeadRef,
@@ -1337,7 +1310,6 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
         syncScrollLeftFrame,
         rowHeight,
         setRowHeight,
-        altPressed,
         trackVolumeUi,
         setTrackVolumeUi,
         sameSourceConfirmOpen,
@@ -1372,8 +1344,6 @@ export function useTimelineState(args: UseTimelineStateArgs = {}): TimelineState
         dropPreview,
         setDropPreview,
         dropExtraRows,
-        clipDropNewTrack,
-        setClipDropNewTrack,
         pendingDropDurationPathRef,
 
         syncScrollLeft,

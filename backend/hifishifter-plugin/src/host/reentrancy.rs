@@ -22,6 +22,9 @@
 
 use super::stall_watch::{mark, StallTicket};
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 thread_local! {
@@ -32,11 +35,208 @@ thread_local! {
 /// 一次宿主调用超过这么久就记一行 —— 宿主的 UI 线程被占住 2 s，用户已经在感觉"卡"。
 const HOST_CALL_WARN: Duration = Duration::from_millis(2000);
 
-/// 一次 ARA 回调超过这么久就记一行。
+/// 一次 ARA 回调超过这么久就值得留一行（Debug）：**我们吃掉了大半个音频块**。
 ///
-/// 【为什么比宿主调用更严】ARA 回调是宿主**直接**进入我们的代码（不经过命令队列），
-/// 它占住的正是宿主主线程；1 s 已经足够让 Windows 把窗口画成"未响应"。
-const ARA_CALLBACK_WARN: Duration = Duration::from_millis(1000);
+/// 【为什么阈值是 8 ms，而不是原来的 1000 ms】旧阈值只能抓到"已经挂起"，抓不到
+/// "正在被我们拖慢"。现场 52 对 `beginEditing`/`endEditing` 每对约 55 ms，累计
+/// 3.2 s —— 而 1 s 的阈值让这 3.2 s 里**一行都没有**。宿主一次音频块是 512 帧 @48 kHz
+/// = 10.7 ms；8 ms 是"这一轮我们占了大半块"的量级，也是本条读数第一次能当**性能
+/// 基线**用（而不只是事故证据）的地方。
+const ARA_CALLBACK_NOTE: Duration = Duration::from_millis(8);
+
+/// 越过这一档升到 Info：宿主已经开始掉消息 / 掉帧，用户能感觉到。
+const ARA_CALLBACK_SLOW: Duration = Duration::from_millis(50);
+
+/// 越过这一档升到 Warn：Windows 有把窗口画成"未响应"的风险。
+const ARA_CALLBACK_STALL: Duration = Duration::from_millis(250);
+
+/// 同一类回调的 Debug 读数之间至少隔这么久（自节流）。
+///
+/// 【为什么不能用 `emit_limited_key` 的 10 s 窗口】那个窗口回答的是"这一类回调**一直**
+/// 很慢吗"；本条要回答的是"**每一次**回调花了多少"。现场 52 对回调落在 3.2 s 里，
+/// 10 s 窗口只会留下 1 行 —— 而那正是前几轮看不见扇出的原因之一。100 ms 保住
+/// "每一对都看得见"（5 对/秒），稳态下每类每秒最多 10 行。
+const ARA_CALLBACK_NOTE_GAP: Duration = Duration::from_millis(100);
+
+/// 每类回调上一次输出 Debug 读数的时间。
+///
+/// 【为什么是一张表而不是一个原子量】"哪一类回调慢"才是要回答的问题；共用一个时间戳
+/// 会让 `end_editing` 把 `create_playback_region` 的读数挤掉。
+static CALLBACK_NOTE_AT: OnceLock<Mutex<HashMap<&'static str, Instant>>> = OnceLock::new();
+
+/// 当前正在执行的宿主回调栈（由 `AraCallbackGuard` 的进出维护）。
+///
+/// 【为什么需要它】`host marshal timeout` 只写了等待线程名，没写宿主线程当时在跑
+/// 什么；没有这一格，timeout 无法归因到某个 ARA 回调 / 某次 beginEditing。
+static CALLBACK_STACK: OnceLock<Mutex<Vec<(&'static str, Instant)>>> = OnceLock::new();
+
+/// 最近一次完成的宿主回调（名，耗时毫秒）。
+static LAST_CALLBACK: OnceLock<Mutex<Option<(&'static str, u64)>>> = OnceLock::new();
+
+fn callback_stack() -> &'static Mutex<Vec<(&'static str, Instant)>> {
+    CALLBACK_STACK.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn last_callback_state() -> &'static Mutex<Option<(&'static str, u64)>> {
+    LAST_CALLBACK.get_or_init(|| Mutex::new(None))
+}
+
+fn mark_callback_entered(name: &'static str) {
+    callback_stack()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push((name, Instant::now()));
+}
+
+fn mark_callback_finished(name: &'static str, elapsed: Duration) {
+    {
+        let mut stack = callback_stack()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(position) = stack.iter().rposition(|(entry, _)| *entry == name) {
+            stack.remove(position);
+        }
+    }
+    let elapsed_ms = elapsed.as_millis().min(u64::MAX as u128) as u64;
+    *last_callback_state()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some((name, elapsed_ms));
+}
+
+/// 当前宿主回调名与已持续毫秒（供 `host marshal timeout` 归因）。
+pub(crate) fn current_callback() -> Option<(&'static str, u64)> {
+    let stack = callback_stack()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    stack
+        .last()
+        .map(|(name, started)| (*name, started.elapsed().as_millis() as u64))
+}
+
+/// 最近一次完成的宿主回调（名，耗时毫秒）。
+pub(crate) fn last_completed_callback() -> Option<(&'static str, u64)> {
+    *last_callback_state()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+/// 每类 ARA 回调的**累计**耗时汇总窗口。
+///
+/// 【为什么必须有】旧读数只对超过 8/50/250 ms 的**单次**回调打一行；现场批量创建
+/// 54 个实例时，每个实例 30+ 个 0.1–2 ms 的回调没有任何一次过阈值，累计却是秒级。
+/// 这份账本把 count / total / max 按回调名累进固定桶，每 5 s 输出一行
+/// `[ara] callback total name=… n=… total_ms=… max_ms=…`。
+const CALLBACK_TOTAL_WINDOW: Duration = Duration::from_secs(5);
+
+/// 固定回调桶的名字表（16 个）。未知名字落到最后一格 `other`。
+const CALLBACK_BUCKET_NAMES: [&str; 16] = [
+    "begin_editing",
+    "end_editing",
+    "create_playback_region",
+    "update_playback_region",
+    "destroy_playback_region",
+    "setActive",
+    "getState",
+    "setState",
+    "count_playback_regions",
+    "begin_editing_skips",
+    "end_editing_skips",
+    "audio_source_samples_access",
+    "audio_source_read",
+    "audio_modification",
+    "other",
+    "unknown",
+];
+
+struct CallbackBucket {
+    count: AtomicU64,
+    total_ns: AtomicU64,
+    max_ns: AtomicU64,
+}
+
+impl CallbackBucket {
+    const fn new() -> Self {
+        Self {
+            count: AtomicU64::new(0),
+            total_ns: AtomicU64::new(0),
+            max_ns: AtomicU64::new(0),
+        }
+    }
+}
+
+static CALLBACK_BUCKETS: [CallbackBucket; 16] = [
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+    CallbackBucket::new(),
+];
+static CALLBACK_TOTAL_CLOCK: OnceLock<Instant> = OnceLock::new();
+static CALLBACK_TOTAL_LAST_FLUSH_MS: AtomicU64 = AtomicU64::new(0);
+
+fn callback_bucket_index(name: &str) -> usize {
+    CALLBACK_BUCKET_NAMES
+        .iter()
+        .position(|known| *known == name)
+        .unwrap_or(14)
+}
+
+/// 记一次 ARA 回调的耗时（累加账本；不依赖单次阈值）。
+pub(crate) fn note_callback_total(name: &'static str, elapsed: Duration) {
+    let index = callback_bucket_index(name);
+    let ns = elapsed.as_nanos().min(u64::MAX as u128) as u64;
+    let bucket = &CALLBACK_BUCKETS[index];
+    bucket.count.fetch_add(1, Ordering::Relaxed);
+    bucket.total_ns.fetch_add(ns, Ordering::Relaxed);
+    let mut current = bucket.max_ns.load(Ordering::Relaxed);
+    while ns > current {
+        match bucket
+            .max_ns
+            .compare_exchange_weak(current, ns, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => break,
+            Err(observed) => current = observed,
+        }
+    }
+    let clock = CALLBACK_TOTAL_CLOCK.get_or_init(Instant::now);
+    let now_ms = clock.elapsed().as_millis() as u64;
+    let previous = CALLBACK_TOTAL_LAST_FLUSH_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(previous) < CALLBACK_TOTAL_WINDOW.as_millis() as u64 {
+        return;
+    }
+    if CALLBACK_TOTAL_LAST_FLUSH_MS
+        .compare_exchange(previous, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    for (i, bucket) in CALLBACK_BUCKETS.iter().enumerate() {
+        let count = bucket.count.swap(0, Ordering::AcqRel);
+        if count == 0 {
+            continue;
+        }
+        let total = bucket.total_ns.swap(0, Ordering::AcqRel);
+        let max = bucket.max_ns.swap(0, Ordering::AcqRel);
+        log::info!(
+            "[ara] callback total name={} n={count} total_ms={:.1} max_ms={:.1} thread={:?}",
+            CALLBACK_BUCKET_NAMES[i],
+            total as f64 / 1_000_000.0,
+            max as f64 / 1_000_000.0,
+            std::thread::current().id()
+        );
+    }
+}
 
 /// 看门狗开关（环境变量 `HFS_HOST_WATCHDOG=0` 关闭）。
 ///
@@ -120,6 +320,19 @@ pub(crate) fn in_host_call() -> bool {
     HOST_CALL_DEPTH.with(Cell::get) > 0
 }
 
+/// 本线程是不是**任何**意义上的宿主线程（宿主调用里，或带宿主线程角色）。
+///
+/// 【为什么不是把 `in_host_call` 直接放宽成这个】两者回答的问题不同，且已有读者依赖
+/// 精确的那个：`kick_peaks`（`host::reaper::media`）用 `in_host_call()` 判断「现在是
+/// 不是另一次宿主调用内部」，而视图节拍线程**正是**它想拒绝的那种场合 —— 但 ARA 模型
+/// 回调不是。把它们并成一个函数会让「导入后建峰值」在节拍线程上被静默跳过。
+///
+/// 【谁该用这个】所有**会等待**的入口：它们要的是「这条线程上不许等」，而不是
+/// 「我们正处在一次宿主调用里」。
+pub(crate) fn on_host_thread() -> bool {
+    in_host_call() || crate::host::thread_mark::host_thread_role().is_some()
+}
+
 /// 一次 ARA 回调的 RAII 守卫（与 HostCallGuard 同一形状，独立阈值与限流键）。
 ///
 /// 【为什么与宿主调用分开】两者的成因不同：宿主调用慢 = 宿主 API 慢；ARA 回调慢 =
@@ -134,6 +347,7 @@ pub(crate) struct AraCallbackGuard {
 
 impl AraCallbackGuard {
     pub(crate) fn enter(name: &'static str) -> Self {
+        mark_callback_entered(name);
         Self {
             name,
             started: Instant::now(),
@@ -151,19 +365,65 @@ impl AraCallbackGuard {
 impl Drop for AraCallbackGuard {
     fn drop(&mut self) {
         let elapsed = self.started.elapsed();
-        if elapsed < ARA_CALLBACK_WARN || !watchdog_enabled() {
+        mark_callback_finished(self.name, elapsed);
+        // 【累计账本永远记】单次阈值看不见"很多次小回调"；见 CALLBACK_TOTAL_WINDOW。
+        note_callback_total(self.name, elapsed);
+        if !watchdog_enabled() {
             return;
         }
+        if elapsed < ARA_CALLBACK_NOTE {
+            return;
+        }
+        // 【三档而不是一档】见三个常量的说明：8 ms 是"我们吃了半个音频块"，50 ms 是
+        // 宿主开始掉消息，250 ms 是窗口会被画成"未响应"。分级之后同一行读数既能当
+        // 性能基线（Debug）也能当事故证据（Warn），不必为了看基线把 Warn 阈值降下来
+        // —— 那样等于用一个必然刷屏的键换来一条再也读不清的日志。
+        let (level, tier) = if elapsed >= ARA_CALLBACK_STALL {
+            (log::Level::Warn, "stall")
+        } else if elapsed >= ARA_CALLBACK_SLOW {
+            (log::Level::Info, "slow")
+        } else {
+            // 【只有这一档自节流】50 ms 以上是事故，每一次都要留下；8~50 ms 是基线，
+            // 每 100 ms 一行已经足够看出"这一轮有多慢"。
+            if !callback_note_due(self.name) {
+                return;
+            }
+            (log::Level::Debug, "note")
+        };
+        // 【键里带档位】三档回答三个不同的问题；共用一个键时"从 slow 掉回 note"会把
+        // 前一条读数挤掉，于是日志里只剩最不严重的那一档。
+        let key = match tier {
+            "stall" => "ara.callback.stall",
+            "slow" => "ara.callback.slow",
+            _ => "ara.callback.note",
+        };
         hifishifter_kernel::log_limiter::emit_limited_key(
-            log::Level::Warn,
-            "ara.callback.exceeded",
+            level,
+            key,
             format_args!(
-                "[ara] callback {} took {}ms on thread {:?}; the host cannot pump while it runs",
+                "[ara] callback {} took {}ms on thread {:?} (tier={tier}); the host cannot pump while it runs",
                 self.name,
                 elapsed.as_millis(),
                 std::thread::current().id()
             ),
         );
+    }
+}
+
+/// 这一类回调的 Debug 读数现在到点了吗（顺手把它记成"刚报过"）。
+///
+/// 【为什么判定与记账是同一个函数】两者分开时，"到点了"与"记下了"之间任何一条早退
+/// 都会让时间戳不动 —— 于是这一类回调**每一轮**都重新到点，节流形同虚设。
+fn callback_note_due(name: &'static str) -> bool {
+    let table = CALLBACK_NOTE_AT.get_or_init(|| Mutex::new(HashMap::new()));
+    let now = Instant::now();
+    let mut table = table.lock().unwrap_or_else(|error| error.into_inner());
+    match table.get(name) {
+        Some(last) if now.duration_since(*last) < ARA_CALLBACK_NOTE_GAP => false,
+        _ => {
+            table.insert(name, now);
+            true
+        }
     }
 }
 

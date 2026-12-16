@@ -65,11 +65,16 @@ export function ParamBlockAnalysisStatus(props: { readonly enabled: boolean }) {
     const shown = localProgress?.active ? localProgress : progress;
     if (!props.enabled || shown === null || !shown.active) return null;
 
-    const detail = shown.clipName ? ` "${shown.clipName}"` : "";
+    const detail = shown.clipName ? ' "' + shown.clipName + '"' : "";
+    const counts =
+        shown.totalClips && shown.totalClips > 0
+            ? " (" + (shown.completedClips ?? 0) + "/" + shown.totalClips + ")"
+            : "";
     return (
         <AppStatusChip tone="accent">
             {t("status_analyzing_blocks")}
-            {detail} {Math.round(shown.progress * 100)}%
+            {detail}
+            {counts} {Math.round(shown.progress * 100)}%
         </AppStatusChip>
     );
 }

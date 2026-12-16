@@ -60,6 +60,16 @@ pub fn restore_game_param_blocks(
     )
 }
 
+/// 取消在飞的音节分析（层关闭 / 切换根轨时由前端调用）。
+///
+/// 【为什么 Tauri 也要有】前端 `timeline.ts` 在每个宿主都发 `cancel_clip_syllable_analysis`；
+/// 插件侧一直有，独立 APP 没有 ⇒ `Command cancel_clip_syllable_analysis not found`。
+#[tauri::command(rename_all = "camelCase")]
+pub fn cancel_clip_syllable_analysis() -> serde_json::Value {
+    hifishifter_kernel::pitch_analysis::cancel_syllable_analysis();
+    serde_json::json!({"ok": true})
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub fn get_clip_syllable_spans(
     state: State<'_, AppState>,
@@ -75,11 +85,23 @@ pub fn get_clip_syllable_spans(
 #[tauri::command(rename_all = "camelCase")]
 pub async fn analyze_clip_syllables(
     app: tauri::AppHandle,
-    clip_id: String,
-) -> Result<syllable::ClipSyllableAnalysisPayload, String> {
+    clip_id: Option<String>,
+    clip_ids: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let batched = clip_ids.is_some();
+    let ids = clip_ids.unwrap_or_else(|| clip_id.into_iter().collect());
+    if ids.is_empty() || ids.len() > 512 {
+        return Err("clipId or clipIds (1..=512) required".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let state: State<'_, AppState> = app.state();
-        syllable::analyze_clip_syllables(state, clip_id)
+        if batched {
+            let results = syllable::analyze_clip_syllables_batch(state, ids)?;
+            Ok(serde_json::json!({"results": results}))
+        } else {
+            let reply = syllable::analyze_clip_syllables(state, ids.into_iter().next().unwrap())?;
+            serde_json::to_value(reply).map_err(|error| error.to_string())
+        }
     })
     .await
     .map_err(|e| format!("syllable analysis worker failed: {e}"))?

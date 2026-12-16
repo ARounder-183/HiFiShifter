@@ -63,8 +63,40 @@ export interface TimelineClipTake {
         note: number;
         velocity: number;
         channel?: number;
+        muted?: boolean;
+        release_velocity?: number;
     }>;
     midi_fill_gaps?: boolean;
+    midi_content_kind?: "midi_take" | "pitch_reference";
+    /**
+     * 音高来源的**派生规则**（与内容种类正交，见 features/midiEditor/pitchSource）。
+     *
+     * `null` / 缺省 = 不是来源。旧后端与旧插件回布尔，读的时候一并归一化。
+     */
+    midi_pitch_source?:
+        { channels?: number; flatten?: "highest" | "lowest"; fill_gaps?: boolean } | boolean | null;
+    /** 「取自 MIDI 片段」的出处（缺省 = 音高线来自本 take 自己的音符）。 */
+    midi_pitch_reference?: {
+        clip_id: string;
+        take_id?: string;
+        source_name?: string;
+    } | null;
+    midi_take_note_count?: number;
+    midi_take_length_sec?: number;
+    midi_take_note_data?: Array<{
+        start_sec: number;
+        end_sec: number;
+        note: number;
+        velocity: number;
+        channel?: number;
+        muted?: boolean;
+        release_velocity?: number;
+    }>;
+    midi_preview_enabled?: boolean;
+    midi_monitor_gain_db?: number;
+    midi_take_content_hash?: string;
+    /** MIDI 内容的源文件路径（仅文件导入的 Take 有值；供「按轨道拆分」重读）。 */
+    midi_source_path?: string;
     /** 源域音节区间 [start_sec, end_sec]；缺省表示尚未分析。 */
     syllable_spans_sec?: Array<[number, number]>;
     /** 与 syllable_spans_sec 平行的源音符（MIDI）；null 表示该段无音高。 */
@@ -164,12 +196,44 @@ export interface TimelineClip {
         strength: number;
     };
     midi_note_count?: number;
+    midi_content_kind?: "midi_take" | "pitch_reference";
+    /**
+     * 音高来源的**派生规则**（与内容种类正交，见 features/midiEditor/pitchSource）。
+     *
+     * `null` / 缺省 = 不是来源。旧后端与旧插件回布尔，读的时候一并归一化。
+     */
+    midi_pitch_source?:
+        { channels?: number; flatten?: "highest" | "lowest"; fill_gaps?: boolean } | boolean | null;
+    /** 「取自 MIDI 片段」的出处（缺省 = 音高线来自本 take 自己的音符）。 */
+    midi_pitch_reference?: {
+        clip_id: string;
+        take_id?: string;
+        source_name?: string;
+    } | null;
+    midi_take_note_count?: number;
+    midi_take_length_sec?: number;
+    midi_take_note_data?: Array<{
+        start_sec: number;
+        end_sec: number;
+        note: number;
+        velocity: number;
+        channel?: number;
+        muted?: boolean;
+        release_velocity?: number;
+    }>;
+    midi_preview_enabled?: boolean;
+    midi_monitor_gain_db?: number;
+    midi_take_content_hash?: string;
+    /** MIDI 内容的源文件路径（仅文件导入的 Take 有值；供「按轨道拆分」重读）。 */
+    midi_source_path?: string;
     midi_note_data?: Array<{
         start_sec: number;
         end_sec: number;
         note: number;
         velocity: number;
         channel?: number;
+        muted?: boolean;
+        release_velocity?: number;
     }>;
     midi_fill_gaps?: boolean;
     /** 源域音节区间 [start_sec, end_sec]；缺省表示尚未分析。 */
@@ -239,8 +303,26 @@ export interface ProjectMeta {
  */
 export type HostAudioState =
     | "ready"
+    /**
+     * 本代次的实例还在陆续创建：宿主正在把这条轨的 region 交给我们。
+     *
+     * 【为什么要与 `awaiting_regions` / `awaiting_binding` 分开】加载窗口里界面该写的是
+     * "正在接入 k/n"，而不是一句无限期的"等待宿主音频"。三者的事实各不相同：这一态是
+     * **宿主还在建实例**（REAPER 按 playback region 建，参考工程 52 个），
+     * `awaiting_regions` 是实例到齐了但一条 region 都没给，`awaiting_binding` 是 region
+     * 到了而我们还没解出绑定。
+     */
+    | "connecting"
     | "awaiting_regions"
     | "folder_parent_without_regions"
+    /**
+     * 宿主**分配了** region，但还没有一条解出绑定 —— 我们这边还没算完。
+     *
+     * 【为什么必须与 `unmatched_regions` 分开】症状相同（片段没有内容），处置却相反：
+     * 这一态是**暂缓**（下一次几何求解会补上），那一态是**对不上**（求解跑过、覆盖了
+     * 当前全部分配，一条也没成）。
+     */
+    | "awaiting_binding"
     /**
      * 宿主**分配了** region，但没有一条能绑到唯一宿主 item。
      *
@@ -274,12 +356,38 @@ export interface HostAudioPayload {
     /** 尚未被任何已分配 region 认领的片段数（"还在等音频"的片段数）。 */
     waiting_clips: number;
     /**
+     * 距这份读数上一次**写下**的毫秒数。
+     *
+     * 【为什么必须进载荷】"读数停摆"与"读数说在等"在界面上完全同形：前者是插件没在跑，
+     * 后者是宿主还没给。没有这个数，一份几十分钟前的读数会被当成当前事实一直显示下去。
+     * 缺省 = 旧后端不带该字段（视为不陈旧）。
+     */
+    age_ms?: number;
+    /**
+     * 接入进度（只对 `connecting` 有意义）。
+     *
+     * 【为什么带三个数】`connecting` 只说"在接入"，它不回答"接到哪了"。`created` 是
+     * 已创建的实例数，`assigned` 是宿主已分配的 region 数，`bound` 是已解出绑定的条数。
+     */
+    progress?: {
+        created: number;
+        assigned: number;
+        bound: number;
+    };
+    /**
      * 宿主给了、但插件**无法映射**而被跳过的 playback region 数（MIDI / 零长度 item…）。
      *
      * 缺省 = 旧后端不带该字段（视为 0）。>0 时 `HostAudioNotice` 给一条提示，
      * 否则这些片段在插件里**静默消失**，用户以为内容丢了。
      */
     skipped_clips?: number;
+    /**
+     * 落在自己素材之外、因此**只出静音**的片段数（I9 的降级）。
+     *
+     * 【为什么必须报】这些片段**是显示的**（有名字、有几何、能拖），只是没有内容 ——
+     * 与"渲染失败"在界面上完全同形。缺省 = 旧后端不带该字段（视为 0）。
+     */
+    degenerate_clips?: number;
     /**
      * 真故障档（`region_rejected` / `source_read_failed`）的真因；其余档不带。
      *
@@ -342,6 +450,13 @@ export interface TimelineState {
      * 缺省 = 本次跳转与记事本无关，前端必须保留当前记事本（不得清空）。
      */
     notes_markdown?: string;
+    /**
+     * 本次 `clips` 的**作用域**：只描述这些 id，其余片段保持原值。
+     *
+     * 缺省 = 全量（整份替换）。有值时前端必须按 id 合并 —— 否则一次「改两条
+     * 片段」的回包会把工程里其余片段全删掉。
+     */
+    scope_clip_ids?: string[];
 }
 
 /** Tempo Map 变化点（后端 camelCase 载荷，与 `TempoPointPayload` 对应）。 */
@@ -602,6 +717,15 @@ export interface ParamFramesPayload {
     reference_kind: ParamReferenceKind;
 
     analysis_pending?: boolean;
+    /**
+     * 原线三态（仅 pitch 携带）。
+     *
+     * 【为什么需要它】`analysis_pending` 只回答"重组装还在跑吗"，而"手上这条
+     * 属于哪份布局"是另一个结论：`stale` = 来自上一份布局（照常画、降透明度、
+     * 后端也照常渲染）、`absent` = 这条根真的还没有原线（画空）。旧后端缺省，
+     * 前端按 `ready` 处理。
+     */
+    orig_state?: "absent" | "stale" | "ready";
     analysis_progress?: number;
 
     pitch_edit_user_modified?: boolean;
@@ -646,6 +770,10 @@ export interface SyllableAnalysisProgressPayload {
     stage: string;
     algorithm: string;
     message?: string | null;
+    /** 批量分析时已完成的 Clip 数。 */
+    completedClips?: number;
+    /** 批量分析时请求的 Clip 总数。 */
+    totalClips?: number;
 }
 
 export interface OnnxStatusResult {

@@ -17,7 +17,6 @@ import type { CSSProperties } from "react";
 import {
     type DockLayout,
     type DockNode,
-    type DockRect,
     type DockSplitDir,
     type DockSplitNode,
     type DockTabsetNode,
@@ -852,39 +851,4 @@ export function moveTabWithin(
     index: number,
 ): DockNode {
     return addFormToTabset(tree, tabsetId, formId, index);
-}
-
-/**
- * 计算 Zone 的矩形分割结果。
- *
- * 纯几何，供渲染与落点判定共用 —— 渲染层不该自己再算一遍，否则"看到的落点"
- * 与"实际落点"会漂移。
- */
-export function splitRect(
-    rect: DockRect,
-    node: Pick<DockSplitNode, "dir" | "ratio" | "fixed">,
-    splitterPx: number,
-): [DockRect, DockRect] {
-    const horizontal = node.dir === "row";
-    const available = Math.max(0, (horizontal ? rect.w : rect.h) - splitterPx);
-
-    let aSize: number;
-    if (node.fixed === null) {
-        aSize = available * clampRatio(node.ratio);
-    } else {
-        const px = Math.min(available, Math.max(0, node.fixed.px));
-        aSize = node.fixed.side === "a" ? px : available - px;
-    }
-    const bSize = Math.max(0, available - aSize);
-
-    if (horizontal) {
-        return [
-            { x: rect.x, y: rect.y, w: aSize, h: rect.h },
-            { x: rect.x + aSize + splitterPx, y: rect.y, w: bSize, h: rect.h },
-        ];
-    }
-    return [
-        { x: rect.x, y: rect.y, w: rect.w, h: aSize },
-        { x: rect.x, y: rect.y + aSize + splitterPx, w: rect.w, h: bSize },
-    ];
 }

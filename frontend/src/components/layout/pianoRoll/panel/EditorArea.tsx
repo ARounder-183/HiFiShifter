@@ -14,9 +14,10 @@ import { timeRulerHeightPx } from "../../timeline/rulerHeight";
 import { TempoMapCornerButton } from "../../timeline/TempoMapCornerButton";
 import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../constants";
 import { PianoRollWaveformSurface } from "../PianoRollWaveformSurface";
+import { MidiNotePreviewCanvas } from "../MidiNotePreviewCanvas";
 import { PianoRollSnapGuideLayer } from "./PianoRollSnapGuideLayer";
 import { pianoRollViewportBus } from "../pianoRollViewportBus";
-import { pointerOverlayStyle } from "../../pointerOverlayStyle";
+import { READOUT_OVERLAY_CLASS, readoutTransform } from "../../shared/readoutOverlay";
 import { VibratoPresetGlyph } from "../../vibrato/VibratoPresetGlyph";
 import { findVibratoPreset } from "../../../../features/vibrato/vibratoPresetList";
 import {
@@ -33,6 +34,9 @@ import {
 } from "../../../../features/touch/useViewportGestures";
 import { surfaceProfile, subscribeSurfaceProfile } from "../../../../services/surfaceProfileStore";
 import type { PianoRollPanelModel } from "./usePianoRollPanelModel";
+import { useAppDispatch } from "../../../../app/hooks";
+import { hydrateMidiTakeNotes } from "../../../../features/session/sessionSlice";
+import { useMidiTakeNoteHydration } from "./useMidiTakeNoteHydration";
 
 /** 本文件用到的模型字段（AST 扫描得出）；`Pick<>` 保证它不会悄悄变宽。 */
 type Props = {
@@ -79,6 +83,7 @@ type Props = {
         | "pxPerBeat"
         | "pxPerSec"
         | "resolvedVibratoPresets"
+        | "rootTrackId"
         | "rulerContentRef"
         | "s"
         | "scrollLeft"
@@ -153,6 +158,24 @@ export function EditorArea({ m }: Props) {
         waveformColors,
     } = m;
 
+    /*
+     * 音符补水：lite 载荷里 `midi_take_note_data` 是空的，参数编辑器要画音符
+     * 就必须自己补一次。放在这里（而不是只靠时间轴那个 effect）是因为独立窗口里
+     * 时间轴可能根本没挂载 —— 那时背景层会一条 MIDI 都画不出来。
+     */
+    const dispatch = useAppDispatch();
+    const hydrateMidiNotes = React.useCallback(
+        (payload: {
+            clipId: string;
+            contentHash: string;
+            notes: Parameters<typeof hydrateMidiTakeNotes>[0]["notes"];
+        }) => {
+            dispatch(hydrateMidiTakeNotes(payload));
+        },
+        [dispatch],
+    );
+    useMidiTakeNoteHydration({ clips: s.clips, hydrate: hydrateMidiNotes });
+
     // ── 触摸视口手势（双指捏合 + 平移）──────────────────────────────
     //
     // 【单指不在这里】参数编辑器的单指有十几种语义（画线 / 框选 / 拉伸 / 颤音
@@ -212,6 +235,7 @@ export function EditorArea({ m }: Props) {
                 </Box>
                 <div
                     ref={axisWrapRef}
+                    data-hs-param-axis
                     className="bg-qt-window border-r border-qt-border relative"
                     // 支持切换展示单位的参数（音量 / 动态）整列可点：光标给
                     // pointer 作为"这里可点"的提示，否则该交互完全不可发现。
@@ -262,11 +286,12 @@ export function EditorArea({ m }: Props) {
                               };
                               return (
                                   <div
-                                      className="absolute z-20 pointer-events-none bg-qt-panel border border-qt-border rounded px-2 py-1 text-qt-xs leading-none text-qt-text"
+                                      data-hs-param-readout="axis"
+                                      className={`absolute z-20 ${READOUT_OVERLAY_CLASS}`}
                                       style={{
                                           // 位移走合成层 transform：`left/top` 上的小数坐标会让
-                                          // 文字逐帧重栅格化而抖动（见 `pointerOverlayStyle`）。
-                                          ...pointerOverlayStyle(axisValuePreview, rect),
+                                          // 文字逐帧重栅格化而抖动（见 `shared/readoutOverlay`）。
+                                          ...readoutTransform(axisValuePreview, rect),
                                           whiteSpace: "nowrap",
                                       }}
                                   >
@@ -416,6 +441,26 @@ export function EditorArea({ m }: Props) {
                                     amplitudeMap={pianoRollAmplitudeMap}
                                 />
 
+                                <MidiNotePreviewCanvas
+                                    clips={s.clips}
+                                    tracks={s.tracks}
+                                    enabled={
+                                        s.timelineSnap.showMidiNotesInParamEditor &&
+                                        editParam === "pitch"
+                                    }
+                                    focusedClipId={s.selectedClipId ?? null}
+                                    /*
+                                     * N-01：预览跟随可见通道过滤（默认），或按用户
+                                     * 选择保留全貌。掩码只有一个来源，关掉开关就是
+                                     * "全部可见"，不是另算一份。
+                                     */
+                                    visibleChannels={
+                                        s.midiEditor.previewFollowsChannelFilter
+                                            ? s.midiEditor.visibleChannels
+                                            : 0xffff
+                                    }
+                                />
+
                                 {/* GL 静态层（阶段 2）：网格等静态图层。
                                     层级说明：它是**最底层**——DOM 顺序在 Canvas2D
                                     主画布之前，且不设 z-index（Canvas2D 主画布用
@@ -439,6 +484,7 @@ export function EditorArea({ m }: Props) {
                                 <canvas
                                     ref={canvasRef}
                                     data-piano-roll-canvas
+                                    data-hs-param-canvas
                                     className="absolute inset-0"
                                     style={{
                                         cursor: canvasCursor,
@@ -515,13 +561,14 @@ export function EditorArea({ m }: Props) {
                                         const depthUnitKey = depthUnitLabelKey(editParam);
                                         return (
                                             <div
-                                                className="absolute z-20 pointer-events-none bg-qt-panel border border-qt-border rounded px-2 py-1 text-qt-xs leading-none text-qt-text"
+                                                data-hs-param-readout="pointer"
+                                                className={`absolute z-20 ${READOUT_OVERLAY_CLASS}`}
                                                 style={{
                                                     // 位移走合成层 transform：`clientX/Y` 在 HiDPI 屏上
                                                     // 带小数，直接当 `left/top` 会让气泡里的文字每帧换一个
                                                     // 次像素相位、被反复重栅格化 —— 看起来就是"文字在抖"
-                                                    // （见 `pointerOverlayStyle`）。
-                                                    ...pointerOverlayStyle(anchor, rect),
+                                                    // （见 `shared/readoutOverlay`）。
+                                                    ...readoutTransform(anchor, rect),
                                                     whiteSpace: "nowrap",
                                                 }}
                                             >

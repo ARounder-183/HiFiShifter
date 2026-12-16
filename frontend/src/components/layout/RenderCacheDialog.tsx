@@ -269,21 +269,21 @@ export function RenderCacheDialog({ open, onOpenChange }: RenderCacheDialogProps
                 <Separator size="4" />
 
                 {/* ── 开关 ─────────────────────────────────────────────── */}
-                <Flex align="center" gap="2">
+                <Flex align="center" gap="2" wrap="wrap">
                     <Checkbox
                         checked={draft.enabled}
                         onCheckedChange={(v) => patch({ enabled: Boolean(v) })}
                     />
                     <span className="hs-type-label">{tf("render_cache_enable")}</span>
                 </Flex>
-                <Flex align="center" gap="2">
+                <Flex align="center" gap="2" wrap="wrap">
                     <Checkbox
                         checked={draft.showHitStats}
                         onCheckedChange={(v) => patch({ showHitStats: Boolean(v) })}
                     />
                     <span className="hs-type-label">{tf("render_cache_show_hit_stats")}</span>
                 </Flex>
-                <Flex align="center" gap="2">
+                <Flex align="center" gap="2" wrap="wrap">
                     <Checkbox
                         checked={draft.exportReuseEnabled}
                         onCheckedChange={(v) => patch({ exportReuseEnabled: Boolean(v) })}
@@ -425,7 +425,7 @@ export function RenderCacheDialog({ open, onOpenChange }: RenderCacheDialogProps
                 {/* 自定义目录：只在选了"自定义目录"时出现，因此单独一行（占满宽度，
                     路径输入框本来就需要 200px 以上）。 */}
                 {draft.location === "custom" ? (
-                    <Flex align="center" gap="2">
+                    <Flex align="center" gap="2" wrap="wrap">
                         <span className="hs-type-label shrink-0">
                             {tf("render_cache_location_custom")}
                         </span>
@@ -436,7 +436,7 @@ export function RenderCacheDialog({ open, onOpenChange }: RenderCacheDialogProps
                             onChange={(event: ChangeEvent<HTMLInputElement>) =>
                                 patch({ customDir: event.target.value })
                             }
-                            style={{ flex: 1, minWidth: 200 }}
+                            style={{ flex: 1, minWidth: 0 }}
                         />
                         {/*
                           浏览按钮：这个字段要的是**绝对路径**，让用户手敲或从别处复制
@@ -450,7 +450,7 @@ export function RenderCacheDialog({ open, onOpenChange }: RenderCacheDialogProps
                     </Flex>
                 ) : null}
 
-                <Flex align="center" gap="2">
+                <Flex align="center" gap="2" wrap="wrap">
                     <Checkbox
                         checked={draft.verifyChecksum}
                         onCheckedChange={(v) => patch({ verifyChecksum: Boolean(v) })}

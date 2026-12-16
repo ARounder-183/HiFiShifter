@@ -17,11 +17,12 @@
 //! `source_files.rs`（源文件完整性）。行为测试在兄弟 `*_tests.rs`。
 
 use crate::midi_import::MidiNoteEvent;
+use crate::midi_take::MidiTakeData;
 use crate::models::{PitchRange, TimelineTrack};
 use crate::project::CustomScale;
 use crate::time_stretch::UserStretchAlgorithm;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 pub(super) fn default_frame_period_ms() -> f64 {
@@ -65,6 +66,16 @@ fn is_false(value: &bool) -> bool {
 /// 最大结束时间 —— 使其循环逻辑与普通媒体 Clip **完全一致**：Loop 回绕
 /// 整个音符内容（而非窗口跨度），窗口之外的部分为静音/无音高。
 pub fn clip_source_media_duration_sec(clip: &Clip) -> Option<f64> {
+    // 纯 MIDI Clip 没有音频元数据；MIDI 内容的 length_sec 是权威回绕周期，
+    // 不能让陈旧的 duration_sec/duration_frames（来自旧 take/宿主 item 长度）抢先。
+    if clip.source_path.is_none() {
+        if let Some(data) = clip.midi_take.as_ref() {
+            let length = data.effective_length_sec();
+            if length.is_finite() && length > 0.0 {
+                return Some(length);
+            }
+        }
+    }
     if let (Some(frames), Some(sample_rate)) = (clip.duration_frames, clip.source_sample_rate) {
         if sample_rate > 0 && frames > 0 {
             return Some(frames as f64 / sample_rate as f64);
@@ -72,6 +83,12 @@ pub fn clip_source_media_duration_sec(clip: &Clip) -> Option<f64> {
     }
     if let Some(duration) = clip.duration_sec.filter(|d| d.is_finite() && *d > 0.0) {
         return Some(duration);
+    }
+    if let Some(data) = clip.midi_take.as_ref() {
+        let length = data.effective_length_sec();
+        if length.is_finite() && length > 0.0 {
+            return Some(length);
+        }
     }
     if let Some(notes) = clip.midi_note_data.as_ref() {
         let max_end = notes.iter().map(|n| n.end_sec).fold(0.0f64, f64::max);
@@ -356,6 +373,46 @@ pub struct LoopNotePlacement {
     pub cycle_frames: usize,
 }
 
+impl LoopNotePlacement {
+    /// 片段内**全部**出现位置（相对片段起点的帧区间，左闭右开，已裁到
+    /// `[0, total_frames)`）。
+    ///
+    /// 【为什么第一段可能从 0 开始，而不是从 `first_start_frame` 开始】判据是
+    /// **源位置落在音符内部就发声** —— 与试听（`midi_preview::note_age` 的
+    /// "年龄 ∈ [0, 长度)"）同一把尺子。于是当 `first + len` 越过一个周期时，
+    /// **上一圈**那次出现仍有尾音压在片段起点之后，它必须被写出来。
+    ///
+    /// 漏掉它的症状极其具体：把片段左缘向右修剪一点点，恰好落在"刚被越过"的
+    /// 那一段里的音符会**整块从预览 / 渲染 / 导出里消失**，而试听照常在响。
+    /// 只补 `k = -1` 这一圈就够：更早的圈次都结束在它之前。
+    ///
+    /// 【为什么是迭代器】四个调用点（音高回退曲线、实时引擎、MIDI 导出、分析
+    /// 调度）都要"平铺 + 逐帧取最大"，而它们此前各写了一份平铺循环 —— 于是
+    /// 这条判据要改四次，漏一次就是一条表面与声音不一致。收口到这里之后，
+    /// "怎么平铺"只剩一个实现。
+    pub fn write_ranges(&self, total_frames: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let cycle = (self.cycle_frames as i64).max(1);
+        let first = self.first_start_frame as i64;
+        let len = self.len_frames as i64;
+        let total = total_frames as i64;
+        // 上一圈那次出现压在片段起点之后的长度（> 0 才需要补）。
+        let lead = (first + len - cycle).max(0);
+        let from = if lead > 0 { -1 } else { 0 };
+        // 起点已经越过片段末端之后不会再有任何可见区间。
+        let to = if total <= 0 { 0 } else { total / cycle + 1 };
+        (from..=to).filter_map(move |k| {
+            let raw_start = k * cycle + first;
+            let raw_end = raw_start + len;
+            if raw_end <= 0 || raw_start >= total {
+                return None;
+            }
+            let start = raw_start.max(0) as usize;
+            let end = raw_end.min(total) as usize;
+            (end > start).then_some((start, end))
+        })
+    }
+}
+
 /// `place_note_occurrence_in_loop` 的原始参数核心：供无法直接持有 `&Clip`
 /// 的调用方（如 `build_fallback_pitch_from_midi`）复用同一套锚点数学。
 /// 返回 `(首个出现的起始帧, 单次出现长度帧, 重复周期帧)`。
@@ -392,10 +449,26 @@ pub fn place_note_occurrence_frames(
         // 正放锚点取**原始** source_start（可为负），与音频回绕保持一致。
         (note_start_sec - fwd_anchor_sec).rem_euclid(cycle_src_sec)
     };
+    /*
+     * 【为什么退化周期返回 None 而不是 `max(1)`】周期小到不足一帧时，`max(1)` 会
+     * 把它变成一个**看起来完全合法**的 1 帧周期，于是下游的
+     * `while cycle_offset < total_frames` 会转 `total_frames` 轮 —— 一条 115 秒的
+     * 片段（23 042 帧）乘以音符数就是天文数字，而日志里一个异常都没有。
+     *
+     * 返回 None 让调用方走非循环路径：**少画几枚音符**是可见且可解释的退化，
+     * 而"卡死 23 秒"不是。
+     */
+    let cycle_frames = to_frames(cycle_src_sec);
+    if cycle_frames == 0 {
+        debug_eprintln!(
+            "[loop] degenerate cycle {cycle_src_sec:.9}s (< 1 frame at {fp:.2}ms) — refusing to tile"
+        );
+        return None;
+    }
     Some(LoopNotePlacement {
         first_start_frame: to_frames(u0),
         len_frames: to_frames(len_sec),
-        cycle_frames: to_frames(cycle_src_sec).max(1),
+        cycle_frames,
     })
 }
 
@@ -753,6 +826,115 @@ impl SynthPipelineKind {
     }
 }
 
+/// 把 `HashMap` 按**键排序**写成 JSON 对象。
+///
+/// 【为什么必须排序】`TrackParamsState` 的**编码字节**是一等公民：插件用
+/// `restore_digest`（`EditState::encode` 的哈希）回答"这份载荷与在线状态是否相同"，
+/// 而这个问题决定一次宿主撤销回放要不要覆盖在线权威。`HashMap` 的迭代顺序由每个
+/// 实例各自的随机种子决定，同一份内容可以排出两串不同的字节 —— 那样一来
+/// "相同的载荷"时而相等、时而不等，一次**回退**就会被判成一次**前进**。
+/// 排序之后，同一份内容永远得到同一串字节，摘要才配当判据。
+///
+/// 【为什么不换成 `BTreeMap`】这些表的键集只有几个（声码器静态参数 / 自动化曲线），
+/// 类型在渲染链路里被大量 `&HashMap` 签名引用；换类型是一次纯粹的波及面扩大，
+/// 而"写出字节要确定"只需要改编码这一处。
+fn serialize_sorted_map<S, V>(map: &HashMap<String, V>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+    V: Serialize,
+{
+    use serde::ser::SerializeMap as _;
+    let mut state = serializer.serialize_map(Some(map.len()))?;
+    let mut keys = map.keys().collect::<Vec<_>>();
+    keys.sort_unstable();
+    for key in keys {
+        state.serialize_entry(key, &map[key])?;
+    }
+    state.end()
+}
+
+fn deserialize_sorted_map<'de, D, V>(deserializer: D) -> Result<HashMap<String, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    HashMap::<String, V>::deserialize(deserializer)
+}
+
+/// `extra_params` 的确定性编码（见 `serialize_sorted_map`）。
+pub(crate) mod sorted_f64_map {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(
+        map: &HashMap<String, f64>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serialize_sorted_map(map, serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<HashMap<String, f64>, D::Error> {
+        deserialize_sorted_map(deserializer)
+    }
+}
+
+/// `extra_curves` 的确定性编码（见 `serialize_sorted_map`）。
+pub(crate) mod sorted_curve_map {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(
+        map: &HashMap<String, Vec<f32>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serialize_sorted_map(map, serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<HashMap<String, Vec<f32>>, D::Error> {
+        deserialize_sorted_map(deserializer)
+    }
+}
+
+/// 原线（`pitch_orig`）的状态。
+///
+/// 【三态是**推导**的，不是存储的】见 `crate::editor::pitch_ledger`：状态只由
+/// (曲线, 内容键, 布局键, 当前布局) 四个输入决定。它曾经是一个字段
+/// （`TrackParamsState` 上曾经有一个三态字段），而那个字段没有任何一个生产者负责维护 ——
+/// 显示合成每轮把它重置成 `Absent`，于是前端一条虚线都画不出来。
+///
+/// `Absent` 才允许让渲染门禁等，`Stale` 必须照常绘制、照常渲染（带降级标记），
+/// 只是下一轮组装会替换它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OriginalPitchState {
+    /// 这条根真的还没有任何原线数据（从未组装成功过）。
+    #[default]
+    Absent,
+    /// 曲线与当前布局一致。
+    Ready,
+    /// 曲线描述的是**上一份**布局：可以画、可以渲染，但必须被下一轮组装替换。
+    Stale {
+        /// 进入 Stale 的时刻（进程内单调毫秒，仅诊断用）。
+        since_ms: u64,
+    },
+}
+
+impl OriginalPitchState {
+    pub fn is_stale(self) -> bool {
+        matches!(self, Self::Stale { .. })
+    }
+}
+
+/// 进程内单调毫秒（只用于"等了多久"这类读数，不参与任何判定）。
+pub fn monotonic_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TrackParamsState {
     #[serde(
@@ -785,6 +967,31 @@ pub struct TrackParamsState {
     #[serde(skip)]
     pub pitch_layout_key: Option<String>,
 
+    /// 写 `pitch_orig_key` 的那一方，当时的**投影指纹**
+    /// （`pitch_analysis::projection_fingerprint`：只哈希参与组装的 clip 身份）。
+    ///
+    /// 【为什么要记它】"文档算出的键与本投影算出的键不同"有两种成因，处置相反：
+    ///   * **投影分叉**（两份时间线的 clip 集合不同，例如一条 region 暂时挂不上
+    ///     item）—— 这一轮的键本来就不可比，丢键只会把"还没对齐"记成"要重组装"，
+    ///     而重组装永远等不到输入，界面把原线画成"未组装"的半透明状态；
+    ///   * **真实几何变化**（用户移动了 clip）—— 键必须变，丢键是对的。
+    /// 指纹是唯一能分开两者的读数：集合相同 ⇒ 指纹相同。
+    #[serde(skip)]
+    pub pitch_projection_fingerprint: Option<u64>,
+
+    /// 原线"等待重新组装"的起点（进程内单调毫秒，`None` = 不等）。
+    ///
+    /// 【为什么要有界】`pitch_orig_key` 被丢弃之后，界面把原线画成"未组装"的半透明
+    /// 状态 —— 那是对的，前提是这次等待会结束。而它等的输入正是"组装跑完一轮"，
+    /// 一旦组装因为别的原因（region 挂不上 item、清单不完整）迟迟不收敛，等待就变成
+    /// 永久：用户看到"移动 clip 之后原线再也不更新"，而日志里只有一条被限流的
+    /// `key-mismatch`。
+    ///
+    /// 有界之后，超预算的那一侧选择**显示一份旧原线**（保留旧键），因为"线是旧的"
+    /// 远比"线整条变灰"更接近用户的事实。
+    #[serde(skip)]
+    pub pitch_orig_pending_since_ms: Option<u64>,
+
     /// 由 Reaper 导入产生的待应用音高偏移（半音）。
     /// 当 pitch_orig 分析完成后，pitch_edit = pitch_orig + 此偏移。
     #[serde(skip)]
@@ -793,7 +1000,11 @@ pub struct TrackParamsState {
     /// 自动化曲线（key = ParamDescriptor::id）。
     /// 多数曲线是声码器专属的；`volume` / `pan` / `dyn` 是所有算法共通的
     /// 混音级参数，切换算法时保留同一条曲线。缺失 key = 使用参数默认值。
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(
+        default,
+        with = "sorted_curve_map",
+        skip_serializing_if = "HashMap::is_empty"
+    )]
     pub extra_curves: HashMap<String, Vec<f32>>,
 
     /// 原声电平基线（DYN 的 `*DYN`）：逐帧原声电平，**绝对倍率**
@@ -834,9 +1045,27 @@ pub struct TrackParamsState {
     pub pitch_assembly_partial: bool,
 
     /// 声码器专属静态参数（key = ParamDescriptor::id，值为枚举整数转 f64）。
-    /// 例："synth_mode" = 1.0（SYNTHMODE_MF）。
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    /// 例："synth_mode" = 1.0（SYNTHMODE_MF）、"breath_enabled" = 1.0（气声分离开关）。
+    ///
+    /// 【它是"轨道设置"，不是"曲线视图"】这些值不参与帧网格、不随 clip 几何变化，
+    /// 与 `compose_enabled` / `pitch_analysis_algo` 同类。显示合成（`RootBaseline`）
+    /// 必须把它们**原样搬运**到输出数组上，否则每一次合成都会把它们抹掉 ——
+    /// 那正是"气声 / 张力 / 怒音完全无效"的根因（`gate_hifigan_effect_curves`
+    /// 读不到 `breath_enabled`，于是把三条曲线一起剥离）。
+    #[serde(
+        default,
+        with = "sorted_f64_map",
+        skip_serializing_if = "HashMap::is_empty"
+    )]
     pub extra_params: HashMap<String, f64>,
+
+    /// 客户端**显式删除**的静态参数键。
+    ///
+    /// 【为什么需要第三态】提交侧的合并语义是"送来的键覆盖、没提到的键保留"，
+    /// 它挡住了"只提交一部分根 / 一部分键就把别的设置抹掉"，代价是"删掉一个键"
+    /// 失去了表达方式。这一份补上那一态：只有删除时才非空，正常提交不占一个字节。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub extra_params_removed: BTreeSet<String>,
 
     /// 参数块的唯一用户编辑权威：Take 源域声明式块。
     ///
@@ -920,13 +1149,22 @@ impl Default for ClipFormantMorph {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MoveClipPayload {
     pub clip_id: String,
     pub start_sec: f64,
     #[serde(default)]
     pub track_id: Option<String>,
+    /// 自动交叉淡化的目标值（与几何**同一次命令**落盘）。
+    ///
+    /// 此前自动淡化写回是几何提交之后的第二条命令（checkpoint:false）：它靠
+    /// 「下一个打点会把快照一起拍下来」的隐式约定进撤销栈，时序一变就漏。
+    /// 把目标值并进 move 的载荷之后，几何与 auto fade 是同一个 checkpoint。
+    #[serde(default)]
+    pub auto_fade_in_sec: Option<f64>,
+    #[serde(default)]
+    pub auto_fade_out_sec: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1026,6 +1264,69 @@ pub struct ClipTakeEnvelopeSet {
     pub curves: BTreeMap<String, Vec<f32>>,
 }
 
+/// 一段媒体内容的**唯一身份**。
+///
+/// 【为什么是值对象，而不是"从 Clip 上现读三个字段"】内容键此前由三处各自从
+/// `Clip` 上现读 `source_path` / `content_id` / `source_file_fingerprint` 拼出来。
+/// 而那三个字段是**视图相关**的：同一份素材在两条路径上会被改写成不同的东西 ——
+///   * 编辑器/分析视图：`source_path` 是物化出来的分析副本路径
+///     （`…/sources/source-{blake3}.wav`），`source_file_fingerprint` 是内容代次；
+///   * 渲染视图：`source_path` 是 **ARA 源的 persistentID**（不是文件路径），
+///     指纹为 `None`。
+/// 于是同一个内容在两条路径上算出两个缓存键，而缓存只有一个槽位：分析把结果写在
+/// 键 A 下，渲染拿着键 B 去读 —— **写成功、读不到**。现场表现是每条 Clip 每一轮
+/// 都报 `no usable source F0 (f0=0)`，用户听到的是"参数线画好了，声音没变"。
+///
+/// 修法不是"把三个字段对齐"，而是**让键只能从一份身份算出来**：本类型只在
+/// "发布内容"的那几处构造（ARA 装配、Capture 发布、文件导入），随后作为
+/// `Clip` 的普通字段随克隆一起流动。任何视图都能读它，任何视图都改不动它 ——
+/// 第二个键在结构上不再可能存在。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ClipContentIdentity {
+    /// 稳定内容标识：`ara://{source persistentID}` / `capture://{take}` /
+    /// `file://{路径}`。**跨会话稳定**，且与"这一轮拿不拿得到 PCM"无关。
+    token: String,
+}
+
+impl ClipContentIdentity {
+    /// ARA 音频源。`source_id` 是 `AudioSource.persistentID`（**不是**文件路径）。
+    pub fn for_ara_source(source_id: &str) -> Self {
+        Self {
+            token: format!("ara://{source_id}"),
+        }
+    }
+
+    /// Capture 的 take。
+    pub fn for_capture(take_id: &str) -> Self {
+        Self {
+            token: format!("capture://{take_id}"),
+        }
+    }
+
+    /// 真实文件（App / 外部拖入 / 导入）。
+    pub fn for_file(path: &str) -> Self {
+        Self {
+            token: format!("file://{path}"),
+        }
+    }
+
+    /// 发布方已经给出稳定令牌时的构造点（`Clip::content_id` 的既有约定）。
+    pub fn from_published_token(token: &str) -> Self {
+        Self {
+            token: token.to_owned(),
+        }
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// 这条身份的路径部分（`file://` 才有；其余返回 `None`）。
+    pub fn file_path(&self) -> Option<&str> {
+        self.token.strip_prefix("file://")
+    }
+}
+
 /// Clip 的内容层：对齐 REAPER Take / VEGAS Take。
 ///
 /// 磁盘工程中这是媒体相关字段的唯一权威来源；`Clip` 上的同名字段是
@@ -1074,6 +1375,14 @@ pub struct ClipTake {
     /// `source_path` + 文件元数据 —— 行为与改动前一致。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_id: Option<String>,
+
+    /// 内容身份（权威值；见 [`ClipContentIdentity`]）。
+    ///
+    /// 【为什么与 `content_id` 并存而不是替换它】`content_id` 是既有工程格式的一部分，
+    /// 也是 Capture 指纹表的键；本字段是它的**结构化超集**（令牌 + 代次）。两者由同一批
+    /// 发布点一起写，`content_id` 只是"令牌的字符串形式"。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_identity: Option<ClipContentIdentity>,
 
     /// 波形预览与音高范围缓存（保存前由 `prepare_timeline_for_project_save` 清空）。
     #[serde(default)]
@@ -1128,6 +1437,13 @@ pub struct ClipTake {
     #[serde(default, skip_serializing_if = "is_false")]
     pub midi_fill_gaps: bool,
 
+    /// MIDI 内容的**权威**。None = 音频 Take（或旧音高参考镜像）。
+    ///
+    /// 不能与 `midi_note_data` 同时作为权威：旧字段只是本字段 role=PitchReference
+    /// 时的兼容镜像。所有写入必须走 `set_midi_take` / `set_pitch_reference_notes`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_take: Option<MidiTakeData>,
+
     /// 源域音节边界估计（可选附加字段；旧工程缺省为空）。
     ///
     /// 这是**可重算缓存**：源文件或算法版本变化时可整体重算。但它与纯显示缓存
@@ -1151,6 +1467,182 @@ pub struct ClipTake {
     pub envelopes: Option<ClipTakeEnvelopeSet>,
 }
 
+/// 一条 Clip / Take 的 MIDI **内容种类**。
+///
+/// 【为什么不是“角色”】角色是互斥的：一条 take 要么是内容、要么是参考。而
+/// “这条贝斯既是我要编辑的 MIDI，也是人声音高线的来源”是最常见的需求。
+/// 音高来源因此搬到 `MidiTakeData::pitch_source` 上，成为一个**可选派生**；
+/// 这里只剩“有没有 MIDI 内容”这一件事。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MidiContentKind {
+    /// 有权威 MIDI 内容（可编辑、可试听、可导出）。
+    MidiTake,
+    /// 只有旧版本的 `midi_note_data` 镜像（迁移前的纯音高参考块）。
+    PitchReference,
+}
+
+impl ClipTake {
+    /// 该 Take 是否**作为音高来源**覆盖原声（I20 的唯一判据）。
+    ///
+    /// 旧数据（只有 `midi_note_data`、没有 `midi_take`）按旧语义视为音高来源；
+    /// 新 MIDI Take 只有在 `pitch_source.is_some()` 时才覆盖原声。
+    pub fn has_pitch_source(&self) -> bool {
+        match self.midi_take.as_ref() {
+            Some(data) => data.has_pitch_source(),
+            None => self.midi_note_data.is_some(),
+        }
+    }
+
+    /// 这条 Take 有没有权威 MIDI 内容（与“是不是来源”正交）。
+    pub fn is_midi_take(&self) -> bool {
+        self.midi_take.is_some()
+    }
+
+    pub fn midi_content_kind(&self) -> Option<MidiContentKind> {
+        self.midi_take
+            .as_ref()
+            .map(|_| MidiContentKind::MidiTake)
+            .or_else(|| {
+                self.midi_note_data
+                    .as_ref()
+                    .map(|_| MidiContentKind::PitchReference)
+            })
+    }
+
+    pub fn midi_content(&self) -> Option<&MidiTakeData> {
+        self.midi_take.as_ref()
+    }
+
+    /// 音高来源的派生行：只对“作为来源”的 Take 返回，且已经按选项压平。
+    pub fn pitch_source_notes(&self) -> Option<Vec<MidiNoteEvent>> {
+        if let Some(data) = self.midi_take.as_ref() {
+            return data.pitch_source_notes();
+        }
+        self.midi_note_data.clone()
+    }
+
+    /// 时间轴/钢琴卷帘显示用的音符：角色无关，保留复调。
+    pub fn midi_display_notes(&self) -> Option<&[MidiNoteEvent]> {
+        self.midi_take
+            .as_ref()
+            .map(|data| data.notes.as_slice())
+            .or(self.midi_note_data.as_deref())
+    }
+
+    pub fn midi_content_length_sec(&self) -> Option<f64> {
+        self.midi_take
+            .as_ref()
+            .map(MidiTakeData::effective_length_sec)
+            .filter(|length| length.is_finite() && *length > 1e-9)
+            .or_else(|| {
+                self.midi_note_data.as_ref().and_then(|notes| {
+                    let end = notes.iter().map(|n| n.end_sec).fold(0.0f64, f64::max);
+                    (end.is_finite() && end > 0.0).then_some(end)
+                })
+            })
+    }
+
+    /// 把权威 MIDI 内容与旧镜像整理到唯一自洽的状态。
+    ///
+    /// - `midi_take` 缺失、旧镜像存在 ⇒ 迁移为 `role=PitchReference`；
+    /// - `role=PitchReference` ⇒ 写回旧镜像（旧的音高组装路径仍可读）；
+    /// - `role=MidiTake` ⇒ 旧镜像必须清空，旧版本因此看不到“错误的音高覆盖”。
+    pub fn normalize_midi_take(&mut self) {
+        if let Some(mut data) = self.midi_take.take() {
+            data.normalize();
+            if data.content_hash.is_empty() {
+                data.refresh_hash();
+            }
+            self.midi_take = Some(data);
+        } else if let Some(notes) = self.midi_note_data.clone() {
+            self.midi_take = Some(MidiTakeData::from_legacy_notes(
+                notes,
+                self.midi_fill_gaps,
+                self.name.clone(),
+            ));
+        }
+        self.sync_legacy_midi_mirror();
+    }
+
+    /// 写兼容镜像。只允许本函数与 `set_midi_take` 改这两个字段。
+    pub fn sync_legacy_midi_mirror(&mut self) {
+        match self.midi_take.as_ref() {
+            Some(data) if data.has_pitch_source() => {
+                self.midi_note_data = data.legacy_mirror_notes();
+                self.midi_fill_gaps = data.pitch_source.options.fill_gaps;
+            }
+            Some(_) => {
+                self.midi_note_data = None;
+                self.midi_fill_gaps = false;
+            }
+            None => {}
+        }
+    }
+
+    pub fn set_midi_take(&mut self, mut data: MidiTakeData) {
+        data.normalize();
+        data.refresh_hash();
+        let content_length = data.effective_length_sec();
+        /*
+         * 【为什么要在覆盖之前取旧内容长度】source_end_sec 有两种身份：
+         *
+         * 1. **派生投影** —— 它等于旧 take 的内容长度（新建 / 导入 / 改内容长度时由本
+         *    函数写入）。
+         * 2. **显式窗口** —— Slip / 倒放 / Loop 把锚点写进去之后，它不再等于内容长度。
+         *
+         * 只有第 1 种才应该在内容长度变化时跟着走。判据是「旧 source_end 是否恰好
+         * 等于旧内容长度」：显式写窗口的路径一定会让它偏离内容长度，所以这个等式
+         * 成立就说明它只是内容长度的一个投影。
+         *
+         * 【不修会怎样】用户把内容长度从 4 秒改成 8 秒，source_end_sec 仍停在 4 秒；
+         * Loop 的 clip_playback_window_sec / resolveMidiClipWindow 继续读旧窗口，
+         * 于是「内容长度显示 8 秒、实际还在 4 秒里循环」，画布上的音符与听到的声音错位。
+         */
+        let previous_length = self
+            .midi_take
+            .as_ref()
+            .map(MidiTakeData::effective_length_sec);
+        let source_end_was_derived = previous_length
+            .map(|length| (self.source_end_sec - length).abs() <= 1e-9)
+            .unwrap_or(false);
+        self.midi_take = Some(data);
+        // 纯 MIDI Take 的 duration_sec 是内容长度投影，不是音频文件时长。
+        // 它与 midi_take.length_sec 同源，供 Loop 周期与前端内容时长读取；
+        // 有源媒体的音高参考/转换路径保留原音频元数据。
+        if self.source_path.is_none() && content_length.is_finite() && content_length > 0.0 {
+            self.duration_sec = Some(content_length);
+            self.duration_frames = None;
+            self.source_sample_rate = None;
+            /*
+             * 纯 MIDI Take 的源域终点默认就是内容长度：旧数据/空窗口若留着
+             * 0 或旧 item 长度，倒放 Loop 的锚点会把整段相位折错。
+             *
+             * 【但只在**窗口为空**时补】Slip / 倒放 / Loop 的锚点是编辑命令
+             * 显式写进去的。无条件覆盖会把它们抹平 —— 症状只在「滑完再改一个
+             * 音符」时出现：窗口整体跳回内容长度，而用户以为自己只是改了个音高。
+             * 同一份「源窗口只有一个写入口」的纪律见 `slipWindow.derivesSourceEnd`。
+             */
+            if source_end_was_derived
+                || !self.source_end_sec.is_finite()
+                || self.source_end_sec.abs() <= 1e-9
+            {
+                self.source_end_sec = content_length;
+            }
+        }
+        self.sync_legacy_midi_mirror();
+    }
+
+    pub fn clear_midi_take(&mut self) {
+        self.midi_take = None;
+        self.midi_note_data = None;
+        self.midi_fill_gaps = false;
+    }
+
+    pub fn set_pitch_reference_notes(&mut self, notes: Vec<MidiNoteEvent>, fill_gaps: bool) {
+        let data = MidiTakeData::from_legacy_notes(notes, fill_gaps, self.name.clone());
+        self.set_midi_take(data);
+    }
+}
 impl ClipTake {
     /// 从 Clip 的 active-take 内存投影生成一个 Take。
     ///
@@ -1184,6 +1676,7 @@ impl ClipTake {
             duration_frames: clip.duration_frames,
             source_sample_rate: clip.source_sample_rate,
             content_id: clip.content_id.clone(),
+            content_identity: clip.content_identity.clone(),
             source_file_fingerprint: clip.source_file_fingerprint,
             source_file_mtime: clip.source_file_mtime,
             source_file_size: clip.source_file_size,
@@ -1201,6 +1694,7 @@ impl ClipTake {
             channel_decision: None,
             midi_note_data: clip.midi_note_data.clone(),
             midi_fill_gaps: clip.midi_fill_gaps,
+            midi_take: clip.midi_take.clone(),
             syllable_analysis: None,
             game_block_baseline: None,
             stretch_markers: Vec::new(),
@@ -1228,6 +1722,11 @@ impl ClipTake {
         // 【内容身份跟着 take 走】分析缓存的键读的是 clip 上的这一项（见
         // `Clip::content_id`）；不投影的话它永远停在 None，键又退回私有路径。
         clip.content_id = self.content_id.clone();
+        // 【take 没有身份时不得把已知身份抹掉】老工程的 take 里没有这一项，
+        // 而扁平投影上可能已经由 `synthesize_content_identity` 补齐过一份 ——
+        // 无条件覆盖会让内容键在"装载一次"之后又变回 `None`（= 不再分析）。
+        let from_take = self.content_identity.clone();
+        clip.content_identity = from_take.or_else(|| clip.content_identity.take());
         clip.waveform_preview = self.waveform_preview.clone();
         clip.pitch_range = self.pitch_range.clone();
         clip.source_start_sec = self.source_start_sec;
@@ -1239,11 +1738,21 @@ impl ClipTake {
         clip.source_channels = self.source_channels;
         clip.midi_note_data = self.midi_note_data.clone();
         clip.midi_fill_gaps = self.midi_fill_gaps;
+        clip.midi_take = self.midi_take.clone();
     }
 }
 
 /// Take 自身媒体内容的总时长；Loop 回绕周期优先使用该值。
 pub(super) fn clip_take_media_duration_sec(take: &ClipTake) -> Option<f64> {
+    // 纯 MIDI Take 的内容长度是权威；duration_sec/duration_frames 可能来自旧音频 take。
+    if take.source_path.is_none() {
+        if let Some(data) = take.midi_take.as_ref() {
+            let length = data.effective_length_sec();
+            if length.is_finite() && length > 0.0 {
+                return Some(length);
+            }
+        }
+    }
     if let (Some(frames), Some(sample_rate)) = (take.duration_frames, take.source_sample_rate) {
         if sample_rate > 0 && frames > 0 {
             return Some(frames as f64 / sample_rate as f64);
@@ -1534,6 +2043,12 @@ pub struct Clip {
     /// 退回私有路径 —— 那正是本轮要消灭的行为。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_id: Option<String>,
+    /// 内容身份（active take 投影；权威值保存在对应 `ClipTake`）。
+    ///
+    /// 【为什么它必须参与序列化】与 `content_id` 同一条理由：会话侧的时间线是**经 JSON
+    /// 重建**的，`skip_serializing` 的字段会在重建时丢掉，键又退回私有路径。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_identity: Option<ClipContentIdentity>,
     /// 波形预览（active take 投影，保存前清空）。
     #[serde(default, skip_serializing)]
     pub waveform_preview: Option<Vec<f32>>,
@@ -1556,6 +2071,15 @@ pub struct Clip {
     /// 合成一个数之后无论导出到哪一层都会与用户的另一层设置对不上。
     #[serde(default = "default_gain")]
     pub clip_gain: f32,
+    /// 片段级静音：**该片段不贡献任何输出**。
+    ///
+    /// 它不是一个“音频静音开关”，而是内容级门禁，按角色解释：
+    /// - 音频 Clip：不参与播放/导出；
+    /// - 音高参考块：不覆盖原始音高线（旧版语义原样保留）；
+    /// - 普通 MIDI Take：不产生试听声音。
+    ///
+    /// 因此不需要迁移旧工程的静音含义，也不需要第二个 muted 属性；角色已经
+    /// 是“输出是什么”的唯一判据。
     #[serde(default)]
     pub muted: bool,
     #[serde(alias = "trim_start_sec", default, skip_serializing)]
@@ -1659,9 +2183,13 @@ pub struct Clip {
     #[serde(default, skip_serializing)]
     pub midi_note_data: Option<Vec<MidiNoteEvent>>,
 
-    /// 是否在 pitch_orig 组装时填补 MIDI 音符之间的空隙。
+    /// 是否在 pitch_orig 组装时填补 MIDI 音符之间的空隙（旧镜像）。
     #[serde(default, skip_serializing)]
     pub midi_fill_gaps: bool,
+
+    /// MIDI Take 的 active-take 投影（不落盘；权威在 `ClipTake.midi_take`）。
+    #[serde(default, skip_serializing)]
+    pub midi_take: Option<MidiTakeData>,
 
     /// 循环**回绕周期**（源域秒）；`None` = 按媒体总时长（历史行为）。
     ///
@@ -1719,6 +2247,184 @@ pub fn split_transition_curve_spec(curve: &str) -> Option<(f64, f64, f64)> {
 }
 
 impl Clip {
+    fn active_take_mut(&mut self) -> Option<&mut ClipTake> {
+        if self.takes.is_empty() {
+            self.sync_take_from_flat();
+        }
+        let index = self
+            .active_take_index()
+            .min(self.takes.len().saturating_sub(1));
+        self.takes.get_mut(index)
+    }
+
+    fn active_take_ref(&self) -> Option<&ClipTake> {
+        self.takes.get(self.active_take_index())
+    }
+
+    /// 内容身份的**唯一写入口**：同时写扁平投影与 active take。
+    ///
+    /// 【为什么必须有这一个方法】身份是"同一事实只有一份"的那一份：只写扁平投影
+    /// 会在下一次 `sync_take_from_flat()` 被 take 的空值盖回去，只写 take 会让
+    /// 读扁平投影的消费者（内容键、渲染键、摘要）看到旧值。两条路径都必须经过这里。
+    pub fn set_content_identity(&mut self, identity: ClipContentIdentity) {
+        self.content_identity = Some(identity.clone());
+        let index = self
+            .active_take_index()
+            .min(self.takes.len().saturating_sub(1));
+        if let Some(take) = self.takes.get_mut(index) {
+            take.content_identity = Some(identity);
+        }
+    }
+
+    /// 这条 clip 的**内容身份**：发布方写的优先；没有时按它的媒体引用兜底合成。
+    ///
+    /// 【为什么兜底必须存在】"没有身份"在本轮之后意味着"不分析、不渲染音高"。
+    /// 让一条老工程 / 外部拖入的片段因为少一个字段就永久失去参数线，比兜底更糟。
+    /// 兜底同时也是一条**读数**：它一旦真的被用到，就说明某个发布点漏了 —— 见下面
+    /// 那条限流 DEBUG。
+    ///
+    /// 【为什么兜底不等于"在键里现读"】兜底在装载边界（[Self::normalize_takes]）已经
+    /// 把结果**写进字段**，此后再走这里就是直接读字段。只有"从没经过装载边界"的
+    /// 调用方才会走到合成分支，而那条路径上不存在第二份视图。
+    pub fn resolved_content_identity(&self) -> Option<ClipContentIdentity> {
+        if let Some(identity) = self.content_identity.as_ref() {
+            return Some(identity.clone());
+        }
+        let derived = self.synthesize_content_identity();
+        if derived.is_some() {
+            crate::log_limiter::emit_limited_key(
+                log::Level::Debug,
+                &format!("pitch.identity.derived.{}", self.id),
+                format_args!(
+                    "[pitch] clip {} carries no published content identity; deriving one from its                      media reference (a publish point is missing)",
+                    self.id
+                ),
+            );
+        }
+        derived
+    }
+
+    /// 内容身份的**兜底合成**：发布方没给时按"这条 clip 引用的内容"合成一次。
+    ///
+    /// 【为什么允许兜底，却禁止在键里现读】兜底只在**装载边界**（[Self::normalize_takes]）
+    /// 跑一次，结果写进 clip 本身，此后所有视图读到的都是同一份值。而"在键里现读"
+    /// 是每个视图各自读一次**自己那一份**字段（渲染视图的 `source_path` 是 ARA 源的
+    /// persistentID，编辑器视图是物化分析副本的路径）—— 那才是"同一个内容两个键"的来源。
+    fn synthesize_content_identity(&self) -> Option<ClipContentIdentity> {
+        if let Some(content_id) = self.content_id.as_deref().filter(|id| !id.is_empty()) {
+            return Some(ClipContentIdentity::from_published_token(content_id));
+        }
+        let path = self
+            .source_path
+            .as_deref()
+            .filter(|path| !path.is_empty())?;
+        Some(ClipContentIdentity::for_file(path))
+    }
+
+    pub fn has_pitch_source(&self) -> bool {
+        self.active_take_ref()
+            .is_some_and(ClipTake::has_pitch_source)
+            || (self.midi_note_data.is_some() && !self.is_midi_take())
+    }
+
+    pub fn is_midi_take(&self) -> bool {
+        self.active_take_ref().is_some_and(ClipTake::is_midi_take)
+    }
+
+    pub fn midi_content_kind(&self) -> Option<MidiContentKind> {
+        self.active_take_ref()
+            .and_then(ClipTake::midi_content_kind)
+            .or_else(|| {
+                self.midi_note_data
+                    .as_ref()
+                    .map(|_| MidiContentKind::PitchReference)
+            })
+    }
+
+    pub fn pitch_source_notes(&self) -> Option<Vec<MidiNoteEvent>> {
+        self.active_take_ref()
+            .and_then(ClipTake::pitch_source_notes)
+            .or_else(|| self.midi_note_data.clone())
+    }
+
+    pub fn midi_display_notes(&self) -> Option<&[MidiNoteEvent]> {
+        self.active_take_ref()
+            .and_then(ClipTake::midi_display_notes)
+            .or(self.midi_note_data.as_deref())
+    }
+
+    pub fn midi_content_length_sec(&self) -> Option<f64> {
+        self.active_take_ref()
+            .and_then(ClipTake::midi_content_length_sec)
+            .or_else(|| {
+                self.midi_note_data.as_ref().and_then(|notes| {
+                    let end = notes.iter().map(|note| note.end_sec).fold(0.0f64, f64::max);
+                    (end.is_finite() && end > 0.0).then_some(end)
+                })
+            })
+    }
+
+    /// 权威 MIDI 内容的唯一写入口（**Clip 层**）。写完整投影与兼容镜像，避免三处状态漂移。
+    ///
+    /// 【它与 `ClipTake::set_midi_take` 的分工（D-15）】权威数据住在 Take 上，
+    /// 因此**全部语义**（规范化、内容哈希、纯 MIDI Take 的 `duration_sec` 投影、
+    /// 以及"只在窗口为空时补 `source_end_sec`"这条纪律）都在
+    /// `ClipTake::set_midi_take` 里，本函数只做三件事：确保有 Take、委派、把结果
+    /// 投影回 Clip。
+    ///
+    /// 两个同名函数曾经各自演化过一次：窗口纪律只加在 Take 那份上，于是从 Clip
+    /// 入口写进来的内容会把 Slip 写下的锚点抹平。把分工写在这里，是因为**名字
+    /// 相同而语义不同**的函数在 review 里看不出来 —— 只有注释能。
+    pub fn set_midi_take(&mut self, data: MidiTakeData) {
+        if self.takes.is_empty() {
+            self.sync_take_from_flat();
+        }
+        let take_id = self
+            .active_take_id
+            .clone()
+            .or_else(|| self.takes.first().map(|take| take.id.clone()));
+        if let Some(take_id) = take_id {
+            if let Some(take) = self.takes.iter_mut().find(|take| take.id == take_id) {
+                take.set_midi_take(data);
+                let take = take.clone();
+                take.apply_to_clip(self);
+            }
+        }
+    }
+
+    pub fn set_pitch_reference_notes(&mut self, notes: Vec<MidiNoteEvent>, fill_gaps: bool) {
+        if self.takes.is_empty() {
+            self.sync_take_from_flat();
+        }
+        let take_id = self
+            .active_take_id
+            .clone()
+            .or_else(|| self.takes.first().map(|take| take.id.clone()));
+        if let Some(take_id) = take_id {
+            if let Some(take) = self.takes.iter_mut().find(|take| take.id == take_id) {
+                take.set_pitch_reference_notes(notes, fill_gaps);
+                let take = take.clone();
+                take.apply_to_clip(self);
+            }
+        }
+    }
+
+    pub fn clear_midi_take(&mut self) {
+        if let Some(take) = self.active_take_mut() {
+            take.clear_midi_take();
+            let take = take.clone();
+            take.apply_to_clip(self);
+        }
+    }
+
+    pub fn sync_legacy_midi_mirror(&mut self) {
+        for take in &mut self.takes {
+            take.sync_legacy_midi_mirror();
+        }
+        if let Some(take) = self.takes.get(self.active_take_index()).cloned() {
+            take.apply_to_clip(self);
+        }
+    }
     /// 该片段当前**可听**的线性增益（item × take）。
     ///
     /// 【为什么要一个入口】两层增益相乘这件事若散落在渲染、混音、导出、波形各处，
@@ -1847,11 +2553,84 @@ impl Clip {
         self.takes.iter().find(|t| t.id == take_id)
     }
 
+    /// 修复**塌陷**的源窗口（跨度 ≤ 1e-9，或任一端非有限）。
+    ///
+    /// 【为什么只修塌陷，不按派生公式重写】非 Loop 正放的 `source_end_sec` 确实
+    /// 等于 `source_start + length × rate`，但 **Loop 与倒放的 `source_end_sec` 是
+    /// 独立锚点** —— 它与派生值不相等是合法且必要的（"带 SECTION 的循环 take"
+    /// 与"倒放前导静音"都靠这个差值表达）。无条件重写会把锚点语义整条抹掉，
+    /// 而那正是上一轮 `set_midi_take` 踩过的坑。
+    ///
+    /// 塌陷则是**没有任何合法解释**的状态：跨度是所有 Loop / 回绕 / 平铺数学的
+    /// 周期来源，归零之后一条 115 秒的片段会被放大 23 042 倍。
+    ///
+    /// @returns 是否改动（调用方据此打一行日志并重新同步 Take 投影）。
+    pub fn normalize_source_window(&mut self) -> bool {
+        /// 比一帧（5 ms）还小三个数量级的周期没有任何可显示的解释。
+        ///
+        /// 【为什么它必须被清掉，而不是留着】`loop_period_sec` 是所有回绕 /
+        /// 平铺数学的周期来源，而消费端按「每个源片段 ceil(跨度 / 周期) 块」展开。
+        /// 1e-7 s 的周期配一条 257 s 的片段就是每音符 2.5e6 块 —— 实测（前端
+        /// `paramBlockComposition.degenerateLoop.test.ts`）200 音符就把 JS 堆撑到
+        /// 4 GB 并 OOM，用户看到的是"按住 Alt 拖一下 MIDI Take，整个窗口死掉"。
+        /// 清成 `None` 让推导链回落到内容时长 / 窗口跨度，两者都必然 > 一帧。
+        const LOOP_PERIOD_MIN_SEC: f64 = 1e-6;
+        let mut changed = false;
+        if let Some(period) = self.loop_period_sec {
+            if !period.is_finite() || period <= LOOP_PERIOD_MIN_SEC {
+                self.loop_period_sec = None;
+                changed = true;
+            }
+        }
+        let start = self.source_start_sec;
+        let end = self.source_end_sec;
+        let finite = start.is_finite() && end.is_finite();
+        /*
+         * 两种没有合法解释的状态：
+         * - **塌陷**：跨度 ≤ 1e-9（周期归零，一条 115 s 的片段被放大 23 042 倍）；
+         * - **内翻**：Loop 窗口 `end < start`。Loop 的 `[start, end)` 就是存储的
+         *   回绕窗口本身，倒过来之后跨度是负数，回绕数学整体反向。现场记录里
+         *   确有这种片段（`window=[-54.855,-170.066) span=-115.211 loop=true`），
+         *   而旧守卫只看 `|end - start|`，内翻的绝对值是正的，于是被当成健康。
+         *
+         * 倒放**不在此列**：倒放的 `source_start = source_end − 跨度`，恒有
+         * `start < end`，不存在内翻写法。
+         */
+        let inside_out = finite && self.loop_enabled && end < start - 1e-9;
+        if finite && !inside_out && (end - start).abs() > 1e-9 {
+            return changed;
+        }
+        let rate = if self.playback_rate.is_finite() && self.playback_rate > 1e-6 {
+            self.playback_rate as f64
+        } else {
+            1.0
+        };
+        // 与前端 `clipSourceWindow.MIN_SPAN_SEC` 同一口径：零长度片段也要有正跨度。
+        let consumed = (self.length_sec.max(0.0) * rate).max(1e-6);
+        let repaired_start = if start.is_finite() { start } else { 0.0 };
+        let repaired_end = if self.loop_enabled {
+            // Loop：优先用一个完整回绕周期（与音频/曲线读的是同一个 D）。
+            match clip_source_media_duration_sec(self) {
+                Some(duration) if duration.is_finite() && duration > 1e-9 => {
+                    repaired_start + duration
+                }
+                _ => repaired_start + consumed,
+            }
+        } else {
+            repaired_start + consumed
+        };
+        self.source_start_sec = repaired_start;
+        self.source_end_sec = repaired_end;
+        changed = true;
+        changed
+    }
+
     /// 把 active-take 内存投影写回 `takes` 中的对应条目；takes 为空时
     /// 由投影生成一个 Take。用于旧工程反序列化与运行时字段修改后的同步。
     pub fn sync_take_from_flat(&mut self) {
         let mut projection = ClipTake::from_clip(self);
         if self.takes.is_empty() {
+            projection.normalize_midi_take();
             self.active_take_id = Some(projection.id.clone());
             self.takes.push(projection);
             return;
@@ -1882,6 +2661,18 @@ impl Clip {
         if projection.content_id.is_none() {
             projection.content_id = existing.content_id;
         }
+        // 【身份同一条纪律】投影里没有身份时继承既有权威 —— 否则每一次
+        // `sync_clip_takes_from_flat()` 都会把发布方给的身份抹成 None，
+        // 内容键随即退回"现读路径"，两个视图又算出两个键。
+        if projection.content_identity.is_none() {
+            projection.content_identity = existing.content_identity;
+        }
+        // MIDI 内容不在扁平投影里时就继承既有权威（见 `ClipTake::midi_take`）。
+        // 否则每次 audio 字段 sync 都会把刚导入的 MIDI 擦掉。
+        if projection.midi_take.is_none() {
+            projection.midi_take = existing.midi_take;
+        }
+        projection.normalize_midi_take();
         self.active_take_id = Some(existing.id);
         self.takes[idx] = projection;
     }
@@ -1889,10 +2680,20 @@ impl Clip {
     /// 统一规范化：旧工程（无 takes）由投影生成单 Take；新工程（有 takes）
     /// 把 active take 物化到投影。任何加载/合并/构造边界都应调用。
     pub fn normalize_takes(&mut self) {
+        // 【兜底身份必须补在投影之前】`ClipTake::from_clip` 会把它搬进 take，
+        // 之后所有视图读到的都是这一份 —— 见 `synthesize_content_identity`。
+        if self.content_identity.is_none() {
+            if let Some(identity) = self.synthesize_content_identity() {
+                // 【两个投影一起写】只写扁平投影会让 take 永远停在 `None`，而
+                // `inherit_media` / 工程保存读的是 take —— 一次装配继承就会把身份丢掉。
+                self.set_content_identity(identity);
+            }
+        }
         // 声道模式原始值先规范化（越界 → Normal），再物化投影。
         for take in &mut self.takes {
             take.channel_mode =
                 crate::channel_mode::TakeChannelMode::normalize_raw(take.channel_mode);
+            take.normalize_midi_take();
         }
         if self.takes.is_empty() {
             self.sync_take_from_flat();
@@ -2300,6 +3101,18 @@ fn timeline_fingerprint_impl(timeline: &TimelineState, key_presence: bool) -> u6
         h.maybe(clip.group_id.as_deref());
         h.maybe(clip.source_path.as_deref());
         h.maybe(clip.active_take_id.as_deref());
+        h.maybe(clip.midi_content_kind().map(|kind| match kind {
+            MidiContentKind::MidiTake => "midi_take",
+            MidiContentKind::PitchReference => "pitch_reference",
+        }));
+        h.flag(clip.has_pitch_source());
+        h.u64(clip.midi_display_notes().map_or(0, |notes| notes.len()) as u64);
+        h.f64(clip.midi_content_length_sec().unwrap_or(f64::NAN));
+        h.flag(
+            clip.midi_take
+                .as_ref()
+                .is_some_and(|data| data.preview.enabled),
+        );
         h.u64(clip.takes.len() as u64);
         for take in &clip.takes {
             h.text(&take.id);
@@ -2429,7 +3242,24 @@ pub enum HistoryOp {
     /// 参数块的合并 / 解合并。
     ParamBlockEdit,
     ImportMidi,
+    /// 早期的"编辑 MIDI 数据"。
+    ///
+    /// 【为什么保留】历史记录里**已经存在**这类步骤（老工程文件里就写着
+    /// `edit_midi`）。删掉变体等于让老工程读不出来 —— 撤销列表是持久化的，
+    /// 不是内存状态。新代码不再产生它。
     EditMidi,
+    /// 画 / 删 / 拖音符。
+    EditMidiNotes,
+    /// 改力度。
+    EditMidiVelocity,
+    /// 改表情（CC）曲线。
+    EditMidiExpression,
+    /// 变换：移调 / 连奏 / 人性化 / 时值伸缩 / 和弦印章。
+    EditMidiTransform,
+    /// 量化。
+    EditMidiQuantize,
+    /// 人声音高线来源的开关。
+    EditMidiPitchSource,
     /// REAPER take 音高包络 → HiFiShifter 参数线（一次性迁移）。
     HostPitchImport,
     /// HiFiShifter 参数线 → REAPER take 音高包络（一次性迁移）。
@@ -2496,6 +3326,12 @@ impl HistoryOp {
             HistoryOp::ParamBlockEdit => "param_block_edit",
             HistoryOp::ImportMidi => "import_midi",
             HistoryOp::EditMidi => "edit_midi",
+            HistoryOp::EditMidiNotes => "edit_midi_notes",
+            HistoryOp::EditMidiVelocity => "edit_midi_velocity",
+            HistoryOp::EditMidiExpression => "edit_midi_expression",
+            HistoryOp::EditMidiTransform => "edit_midi_transform",
+            HistoryOp::EditMidiQuantize => "edit_midi_quantize",
+            HistoryOp::EditMidiPitchSource => "edit_midi_pitch_source",
             HistoryOp::HostPitchImport => "host_pitch_import",
             HistoryOp::HostPitchExport => "host_pitch_export",
             HistoryOp::ImportVocalShifter => "import_vocalshifter",
@@ -2982,6 +3818,7 @@ pub fn close_track_gaps_moves_from(
                 clip_id: id,
                 start_sec: target,
                 track_id: None,
+                ..Default::default()
             });
             prev_delta = target - start_sec;
         } else {
@@ -2991,4 +3828,116 @@ pub fn close_track_gaps_moves_from(
         prev_end = end;
     }
     moves
+}
+
+#[cfg(test)]
+mod midi_take_window_tests {
+    use super::*;
+    use crate::midi_import::MidiNoteEvent;
+
+    fn note(start_sec: f64, end_sec: f64) -> MidiNoteEvent {
+        MidiNoteEvent {
+            start_sec,
+            end_sec,
+            note: 60.0,
+            velocity: 100,
+            channel: 0,
+            muted: false,
+            release_velocity: 0,
+        }
+    }
+
+    fn take_with_window(start: f64, end: f64) -> ClipTake {
+        let clip: Clip = serde_json::from_value(serde_json::json!({
+            "id": "clip",
+            "track_id": "track",
+            "name": "clip",
+            "start_sec": 0.0,
+            "length_sec": 4.0,
+            "source_start_sec": 0.0,
+            "source_end_sec": 0.0,
+        }))
+        .expect("最小 clip fixture 必须能反序列化");
+        let mut take = ClipTake::from_clip(&clip);
+        // 窗口在反序列化之后直接写：JSON 表达不了 NaN，而「非有限窗口」正是
+        // 本组用例要覆盖的一种输入。
+        take.source_start_sec = start;
+        take.source_end_sec = end;
+        take.source_path = None;
+        take.source_start_sec = start;
+        take.source_end_sec = end;
+        take
+    }
+
+    /// **`set_midi_take` 不得覆盖调用方显式设置的源窗口**（I-S6）。
+    ///
+    /// 【为什么这条测试值得存在】Slip 写进去的锚点（含倒放 / Loop 的相位）
+    /// 只在「下一次改一个音符」时才暴露：`set_midi_take` 会把 `source_end_sec`
+    /// 无条件改写成内容长度，于是整条片段的窗口跳回去，而用户以为自己只是改了个
+    /// 音高。症状不崩、不报错，只是「窗口自己动了」。
+    #[test]
+    fn set_midi_take_does_not_overwrite_an_explicit_window() {
+        let mut take = take_with_window(-2.0, 115.2);
+        take.set_midi_take(MidiTakeData::new_midi_take(
+            vec![note(0.0, 4.0)],
+            4.0,
+            "take".to_string(),
+        ));
+        assert!((take.source_start_sec + 2.0).abs() < 1e-9, "起点不得被改写");
+        assert!((take.source_end_sec - 115.2).abs() < 1e-9, "终点不得被改写");
+    }
+
+    /// 内容长度变化时，**派生出来的**窗口跟着走（否则 Loop 还在旧周期里）。
+    ///
+    /// 【为什么这条与上一条不矛盾】上一条守的是「显式写过的窗口」；这一条守的是
+    /// 「只是内容长度投影的窗口」。两者的判据是「旧 source_end 是否恰好等于旧内容长度」。
+    #[test]
+    fn set_midi_take_moves_a_derived_window_with_the_length() {
+        let mut take = take_with_window(0.0, 0.0);
+        take.set_midi_take(MidiTakeData::new_midi_take(
+            vec![note(0.0, 4.0)],
+            4.0,
+            "take".to_string(),
+        ));
+        assert!((take.source_end_sec - 4.0).abs() < 1e-9);
+
+        take.set_midi_take(MidiTakeData::new_midi_take(
+            vec![note(0.0, 8.0)],
+            8.0,
+            "take".to_string(),
+        ));
+        assert!(
+            (take.source_end_sec - 8.0).abs() < 1e-9,
+            "派生的窗口必须跟着内容长度走，否则 Loop 周期还停在 4 秒"
+        );
+    }
+
+    /// 窗口**为空**时仍然补默认值：旧工程 / 新建 take 的起点必须能自洽。
+    #[test]
+    fn set_midi_take_fills_an_empty_window() {
+        let mut take = take_with_window(0.0, 0.0);
+        take.set_midi_take(MidiTakeData::new_midi_take(
+            vec![note(0.0, 4.0)],
+            4.0,
+            "take".to_string(),
+        ));
+        assert!(
+            (take.source_end_sec - 4.0).abs() < 1e-9,
+            "空窗口必须被补成内容长度"
+        );
+        assert!(take.duration_sec.is_some());
+    }
+
+    /// 非有限的窗口同样视为「没有窗口」，必须补默认值而不是把 NaN 留在状态里。
+    #[test]
+    fn set_midi_take_repairs_a_non_finite_window() {
+        let mut take = take_with_window(0.0, f64::NAN);
+        take.set_midi_take(MidiTakeData::new_midi_take(
+            vec![note(0.0, 4.0)],
+            4.0,
+            "take".to_string(),
+        ));
+        assert!(take.source_end_sec.is_finite());
+        assert!((take.source_end_sec - 4.0).abs() < 1e-9);
+    }
 }

@@ -481,5 +481,8 @@ fn clip_starts_line_has_a_stable_shape() {
     let doc = load(CLEAN_FIXTURE);
     let timeline = ara_document_to_timeline(&doc).expect("mapping must succeed");
 
-    assert_eq!(clip_starts_line(&timeline), "ara: clipStartsSec=[0.000000]");
+    assert_eq!(
+        clip_starts_line(&timeline),
+        "ara: clipStartsSec=[0.000000] n=1"
+    );
 }

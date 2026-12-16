@@ -1,7 +1,7 @@
 //! 工程编辑权限是同一活ARA文档renderer区域并集，音频输出仍按各renderer原分配隔离。
 use crate::render::document::{DocumentSession, ImportClaims};
 use crate::render::ownership::region_owners;
-use crate::sync::MutexExt;
+use crate::sync::{MutexExt, DOCUMENT_TRANSACTION};
 use hifishifter_kernel::state::TimelineState;
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
@@ -23,10 +23,6 @@ pub(crate) const PENDING_MEDIA_TIMEOUT: std::time::Duration = std::time::Duratio
 /// `takes[].gain`。宿主已经在这个 item 上施加过 `D_VOL`，插件再乘一次就是
 /// 把同一个旋钮乘两遍；而把 item 写进 take 投影会让下一次 `sync_take_from_flat`
 /// 把 take 层覆盖成 item 值，用户的 take 音量静默消失。
-fn display_item_gain(clip: &mut hifishifter_kernel::state::Clip, gain: f64) {
-    clip.clip_gain = hifishifter_kernel::gain::clamp_gain(gain as f32);
-}
-
 /// 把宿主的**两层增益**各自投影到自己那一层。
 ///
 /// 【为什么 `clip_gain` 必须在这里写】它才是前端读的那一栏
@@ -152,28 +148,41 @@ pub(crate) fn derive_split_media(
     }
 }
 
-/// 覆盖的属性（`channel_mode`、`reversed`、take 名、源窗口、倍率）改了之后这里会早退，
-/// 界面停在旧值 —— 用户报的"改了声道模式，闪一下又变回去"就是它（乐观更新先亮，下一份
-/// 权威 payload 又发旧值）。枚举永远补不完，所以现在**每次都重建**，并把宿主不报告的
-/// 插件自有字段（MIDI 音符、声道判定档案、包络、拉伸标记）从旧 take **合并**过来。
+/// 一次清单重建要用的**授权媒体**事实。
+///
+/// 【为什么收成一个结构体】这四个值回答的是同一个问题 —— "这条 item 的采样在哪、
+/// 算不算已授权" —— 且只在重建 take 列表时一起使用。分成四个位置参数会让调用点出现
+/// 一串 `Option<&_>`，读者无法判断哪个是哪个（其中两个还都是 `Option<&str>`）。
+struct HostTakeMedia<'a> {
+    /// ARA 授权那一刻 active take 的 GUID。
+    authorized_take: Option<&'a str>,
+    /// ARA 授权那一刻 active take 的**源文件路径**（`authorized_sources`）。
+    /// 只在 GUID 对不上时作为回退身份（见 `granted`）。
+    authorized_source: Option<&'a str>,
+    /// 分割出来的右半段：父段已被授权的媒体身份（见 `present_host_inventory`）。
+    /// 右半段没有自己的 region，所以 `authorized_take` 是 `None`；但它的源与父段是
+    /// 同一个文件、父段已授权 ⇒ 可以借用。这是**显示**的补位，不是新的授权。
+    inherited_media: Option<&'a hifishifter_kernel::state::ClipTake>,
+    /// 本实例**手里有 PCM** 的那份身份（活着的 region 指向它，且它在 `edit_sources` 里）。
+    ///
+    /// 【为什么这一环比"保留上一轮"更强】它每一轮都能**重新求值**：clip 被整份重建
+    /// （`ara-region-*` 升级成 `ara-item-*`）时"上一轮"已经不存在了，而 region → source →
+    /// PCM 这条链仍然在。这正是"重开工程后全部 Clip 都在等音频"的那条断链。
+    pcm_media: Option<&'a crate::editor::media_identity::PcmFacts>,
+}
+
+/// 重建一条 clip 的 take 列表（**每次**都重建，不做增量比对）。
+///
+/// 覆盖的属性（`channel_mode`、`reversed`、take 名、源窗口、倍率）改了之后增量比对会
+/// 早退，界面停在旧值 —— 用户报的"改了声道模式，闪一下又变回去"就是它（乐观更新先亮，
+/// 下一份权威 payload 又发旧值）。枚举永远补不完，所以现在**每次都重建**，并把宿主不
+/// 报告的插件自有字段（MIDI 音符、声道判定档案、包络、拉伸标记）从旧 take **合并**过来。
 fn sync_host_takes(
     clip: &mut hifishifter_kernel::state::Clip,
     item: &crate::host::UiItem,
     prefix: &impl Fn(&str) -> String,
-    authorized_take: Option<&str>,
-    // ARA 授权那一刻 active take 的**源文件路径**（`authorized_sources`）。
-    // 只在 GUID 对不上时作为回退身份（见下面的 `granted`）。
-    authorized_source: Option<&str>,
-    // 分割出来的右半段：父段已被授权的媒体身份（见 `present_host_inventory`）。
-    // 右半段没有自己的 region，所以 `authorized_take` 是 `None`；但它的源与父段是
-    // 同一个文件、父段已授权 ⇒ 可以借用。这是**显示**的补位，不是新的授权。
-    inherited_media: Option<&hifishifter_kernel::state::ClipTake>,
-    // 本实例**手里有 PCM** 的那份身份（活着的 region 指向它，且它在 `edit_sources` 里）。
-    //
-    // 【为什么这一环比"保留上一轮"更强】它每一轮都能**重新求值**：clip 被整份重建
-    // （`ara-region-*` 升级成 `ara-item-*`）时"上一轮"已经不存在了，而 region → source →
-    // PCM 这条链仍然在。这正是"重开工程后全部 Clip 都在等音频"的那条断链。
-    pcm_media: Option<&crate::editor::media_identity::PcmFacts>,
+    media: HostTakeMedia<'_>,
+    track_has_instrument: bool,
 ) {
     let expected: Vec<String> = item
         .takes
@@ -196,7 +205,8 @@ fn sync_host_takes(
     // 授权媒体只挂到 GUID 与记录相等的那一个 take 上：用户在 REAPER 里换了 active take
     // 而 ARA 尚未重新认领时，GUID 对不上 ⇒ 一个都不挂（宁可显示占位，也不把上一个 take
     // 的采样挂到新 take 上）。
-    let granted = authorized_take
+    let granted = media
+        .authorized_take
         .and_then(|guid| {
             item.takes
                 .iter()
@@ -207,7 +217,7 @@ fn sync_host_takes(
         // 文件名相同即证明"同一份已授权 PCM"，可以安全地把授权媒体挂上去 —— 否则明明
         // 有音频的片段会显示占位。路径为空（读不到）时不回退，保持"宁可不挂"。
         .or_else(|| {
-            let wanted = authorized_source.filter(|name| !name.is_empty())?;
+            let wanted = media.authorized_source.filter(|name| !name.is_empty())?;
             item.takes
                 .iter()
                 .position(|take| take.geometry.source_file_name.as_deref() == Some(wanted))
@@ -232,7 +242,8 @@ fn sync_host_takes(
                 "name": take.name,
                 "source_start_sec": g.source_start_sec,
                 "source_end_sec": g.source_start_sec + g.duration_sec * g.playback_rate,
-                "playback_rate": g.playback_rate,
+                // 倍率由 `host::facts` 的唯一投影写入（见那里的说明）：这里再写一次，
+                // 等于让两个写者各自维护同一份宿主事实。
                 "channel_mode": g.channel_mode,
                 // 宿主报告的方向；读不到时 `take_reversed` 已落成 false（按正放）。
                 "reversed": take.reversed,
@@ -244,6 +255,28 @@ fn sync_host_takes(
                 "channel_decision": old.and_then(|take| take.channel_decision),
                 "midi_note_data": old.and_then(|take| take.midi_note_data.clone()),
                 "midi_fill_gaps": old.is_some_and(|take| take.midi_fill_gaps),
+                // 宿主 MIDI 快照优先。
+                //
+                // 【`or_else` 现在只覆盖一种情况：这一轮**没有**宿主快照】三种来源分别是
+                // ① 宿主读到了（哪怕 0 个音符）⇒ 用宿主那份；② 这条 take 不是 MIDI
+                // （换成音频 take / 宿主没有 MIDI 扩展）⇒ 保留插件上一轮内容；
+                // ③ 宿主说是 MIDI 但**读失败** ⇒ 也保留上一轮，但 `degraded` 会变化，
+                // 因此清单会重新发布、界面能显示"宿主 MIDI 读取失败"。
+                //
+                // 【为什么"空"不会走到这里】`read_midi_take` 对空 take 返回
+                // `Ok(Some(空快照))` —— 空是一个值。旧实现把它压成 `None`，于是这里用
+                // 上一轮内容补位，用户删光音符后画布永远停在删除前。
+                "midi_take": take
+                    .midi
+                    .as_ref()
+                    .map(|snapshot| {
+                        let mut data = snapshot.data.clone();
+                        // 【宿主乐器检测】有 VSTi 时默认关闭 HFS 试听，避免叠音。
+                        // 用户显式设置由 EditState.midi_previews 覆盖（它 apply 在后）。
+                        data.preview.enabled = !track_has_instrument;
+                        data
+                    })
+                    .or_else(|| old.and_then(|take| take.midi_take.clone())),
                 "syllable_analysis": old.and_then(|take| take.syllable_analysis.clone()),
                 "stretch_markers": old.map(|take| take.stretch_markers.clone()).unwrap_or_default(),
                 "envelopes": old.and_then(|take| take.envelopes.clone()),
@@ -255,17 +288,34 @@ fn sync_host_takes(
     ) else {
         return;
     };
+    /*
+     * 【跨序列化边界必须重算规范哈希】
+     *
+     * `MidiTakeData::content_hash` 标了 `skip_serializing`（它是进程内缓存键，
+     * 不该落盘、也不该跨边界传），而上面这一跳正是**一次 JSON 往返** —— 哈希必被清空。
+     * 不重算的后果不是"少一个诊断字段"：`TimelineClipTake::midi_take_content_hash`
+     * 会永远是 `None`，前端据此判"内容没变"，于是**任何等音符数的修改都进不来**
+     * （删 4 个再加 4 个、改音高、改力度…）。
+     *
+     * 这与 `Take::set_midi_take` 里那句 `refresh_hash()` 是同一条纪律：谁把内容搬过
+     * 边界，谁负责重算。
+     */
+    for take in &mut rebuilt {
+        if let Some(data) = take.midi_take.as_mut() {
+            data.refresh_hash();
+        }
+    }
     // 把媒体身份搬到该搬的那个 take 上。只搬**媒体身份**字段：源窗口 / 倍率 / 名字 /
     // 声道模式都是宿主几何，由上面的清单提供。
     //
     // 【搬到哪一个】判据收敛在 `media_identity::choose_link`（单一入口，可单测）：
     // - 宿主这一次的观察与 item 对得上（`granted`）→ 挂到 GUID 相等的那一个 take；
-    // - 分割出来的右半段（`inherited_media`）→ 挂到自己的 active take；
-    // - **本实例手里有 PCM**（`pcm_media`）→ 挂到 active take；
+    // - 分割出来的右半段（`media.inherited_media`）→ 挂到自己的 active take；
+    // - **本实例手里有 PCM**（`media.pcm_media`）→ 挂到 active take；
     // - 前三环都缺席 → 保留上一轮已有的身份；
     // - 宿主换了 take → 一个都不挂（宁可占位，也不挂错的采样）。
     let host_switched_take =
-        granted.is_none() && (authorized_take.is_some() || authorized_source.is_some());
+        granted.is_none() && (media.authorized_take.is_some() || media.authorized_source.is_some());
     // 授权媒体的来源取现有 active take（`normalize_takes` 保证它与扁平投影一致）；
     // 无 take 的扁平 clip 退回投影本身。
     let owned_media = || {
@@ -276,17 +326,18 @@ fn sync_host_takes(
         }
     };
     let active_index = || item.takes.iter().position(|take| take.active);
-    let inherited =
-        inherited_media.and_then(|media| active_index().map(|index| (index, media.clone())));
+    let inherited = media
+        .inherited_media
+        .and_then(|media| active_index().map(|index| (index, media.clone())));
     // 【T-C1】"知道它是哪个源"与"这一轮有采样"分开：前者永远成立，后者看 has_pcm。
-    let pcm = pcm_media.and_then(|facts| {
+    let pcm = media.pcm_media.and_then(|facts| {
         active_index().map(|index| {
             let mut media = owned_media();
             facts.apply(&mut media);
             (index, media)
         })
     });
-    let has_pcm = pcm_media.is_some_and(|facts| facts.has_pcm);
+    let has_pcm = media.pcm_media.is_some_and(|facts| facts.has_pcm);
     // 【T22：**没有记录**不等于**没有授权**】
     //
     // `authorized_takes` / `authorized_sources` 是"某一刻观察到的授权事实"，
@@ -401,7 +452,7 @@ impl PresentedIds {
 /// （加过命名空间前缀）的唯一差别就是前缀；这个换算散落成几处各写各的字符串拼接时，
 /// 它已经害过两次（`claimed_id` 用无前缀 id 去比带前缀的时间线 ⇒ 每轮新建一条副本
 /// clip）。装配产物的克隆与占位构造都必须走这里。
-fn present_document_clip(
+pub(crate) fn present_document_clip(
     mut clip: hifishifter_kernel::state::Clip,
     id: &str,
     prefix: &impl Fn(&str) -> String,
@@ -471,7 +522,7 @@ fn adopt_assembled_media(
     true
 }
 
-fn materialise_presented_clip(
+pub(crate) fn materialise_presented_clip(
     item: &crate::host::UiItem,
     id: &str,
     track_id: &str,
@@ -488,6 +539,26 @@ fn materialise_presented_clip(
 pub(crate) struct WorkspaceScope {
     pub regions: BTreeSet<u64>,
 }
+/// 该 clip 是否带插件私有的 MIDI 内容（MIDI Take / 音高参考）。
+///
+/// 【为什么按 role 判而不是按"有没有音频源"】MIDI item 在宿主里**永远**没有可授权的
+/// 音频源（ARA 只为音频 region 授权 PCM），所以"缺 source_path"对它不是"在途"，
+/// 而是它的正常形状。此前它与音频占位共用同一条 pending 分支，界面上每个 MIDI item
+/// 都挂着「正在等待宿主完成音频分配」—— 而宿主根本不会给它音频。
+fn clip_has_midi_content(clip: &serde_json::Value) -> bool {
+    fn role(value: &serde_json::Value) -> bool {
+        value
+            .get("midi_role")
+            .and_then(|role| role.as_str())
+            .is_some_and(|role| !role.is_empty())
+    }
+    role(clip)
+        || clip
+            .get("takes")
+            .and_then(|takes| takes.as_array())
+            .is_some_and(|takes| takes.iter().any(role))
+}
+
 /// 这一轮**宿主几何确实说得出来**的呈现字段。
 ///
 /// 【为什么是一张字段表，而不是一整条 clip】它是本轮的第二个核心类型：一个
@@ -582,7 +653,7 @@ impl DocumentSession {
         &self,
         namespace: &str,
     ) -> std::collections::BTreeMap<String, String> {
-        self.ui_tracks_guard()
+        self.ui_tracks_snapshot()
             .values()
             .map(|track| (track.guid.clone(), format!("{namespace}{}", track.id)))
             .collect()
@@ -591,7 +662,9 @@ impl DocumentSession {
     pub(crate) fn present_private_groups(&self, timeline: &mut TimelineState, namespace: &str) {
         // 锁序固定为 edits → host_owned（见 `host_folder_children` 的说明）：
         // `project_private_group_view` 等路径在持 edits 时读 host_owned，反向获取会死锁。
-        let edits = self.edits.lock_or_recover();
+        let edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         let host_owned = self.host_folder_children.lock_or_recover().clone();
         edits
             .groups
@@ -599,7 +672,7 @@ impl DocumentSession {
     }
     /// 显示参数根可包含无播放区域的空父轨；不创建任何clip或未经授权的源。
     fn add_group_view_tracks(&self, timeline: &mut TimelineState) {
-        for host in self.ui_tracks_guard().values() {
+        for host in self.ui_tracks_snapshot().values() {
             if !timeline.tracks.iter().any(|track| track.id == host.id) {
                 // 【为什么不用 unwrap】这条路径跑在**宿主 UI 线程**的清单刷新里，一次
                 // panic 会带走整个 DAW 会话（与同文件 `present_host_inventory` 的注释
@@ -650,10 +723,14 @@ impl DocumentSession {
         selected: Option<String>,
         groups: Option<&super::private_groups::TrackGroups>,
     ) -> Result<(TimelineState, TimelineState), String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         let mut flat = self.workspace_timeline_locked()?;
         flat.selected_clip_id = selected;
-        let edits = self.edits.lock_or_recover();
+        let edits = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         // 锁序 edits → host_owned（见 `present_private_groups` 的说明）。
         let host_owned = self.host_folder_children.lock_or_recover().clone();
         edits.apply(&mut flat);
@@ -689,7 +766,7 @@ impl DocumentSession {
     ///
     /// 【只用于显示】这条边不改变 PCM 授权：真正读采样仍走
     /// `edit_sources` / `source_states`（见 `present_host_inventory` 的说明）。
-    fn item_source_pairs(&self) -> Vec<(String, String)> {
+    pub(crate) fn item_source_pairs(&self) -> Vec<(String, String)> {
         // 【锁序】两张装配表只 clone 一次就释放，不与 `regions` / `region_items`
         // 同时持有 —— 不给锁序图加新边（`regions → region_items → …` 是既有顺序）。
         let (spans, rows) = {
@@ -722,7 +799,7 @@ impl DocumentSession {
         // 映射侧作为回退/补充：它同时覆盖 ARA-only 宿主（没有 item 清单、没有 spans）。
         {
             let regions = self.regions.lock_or_recover();
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             for (key, item) in items.iter() {
                 let Some(region) = regions.get(key) else {
                     continue;
@@ -768,18 +845,21 @@ impl DocumentSession {
         // 的一支，而不是错误。用仓库的 `try_lock_or_recover` 而不是裸 `try_lock`：
         // 毒化过的锁也要能读到（见 `hifishifter_plugin_core::sync` 的模块文档）。
         let assembled: std::collections::HashMap<String, hifishifter_kernel::state::Clip> =
-            crate::sync::try_lock_or_recover(&self.timeline)
-                .and_then(|slot| {
-                    slot.as_ref().map(|timeline| {
-                        timeline
-                            .clips
-                            .iter()
-                            .filter(|clip| clip.id.starts_with("ara-item-"))
-                            .map(|clip| (clip.id.clone(), clip.clone()))
-                            .collect::<std::collections::HashMap<_, _>>()
-                    })
+            crate::sync::try_lock_or_recover_ranked(
+                &self.timeline,
+                crate::sync::LockRank::Timeline,
+            )
+            .and_then(|slot| {
+                slot.as_ref().map(|timeline| {
+                    timeline
+                        .clips
+                        .iter()
+                        .filter(|clip| clip.id.starts_with("ara-item-"))
+                        .map(|clip| (clip.id.clone(), clip.clone()))
+                        .collect::<std::collections::HashMap<_, _>>()
                 })
-                .unwrap_or_default();
+            })
+            .unwrap_or_default();
         // 【媒体总时长索引整段删除】它此前只为"占位 clip 的源窗口解算"服务，而那段
         // 解算已经搬进 `hifishifter_kernel::editor::assembly::clip_for_item`（装配器
         // 在装配前会按 region 侧补齐每个 item 的媒体总时长，见
@@ -788,12 +868,16 @@ impl DocumentSession {
         // 都必须用 `try_lock` 或干脆不取。
         // 委托 fade 的样式（宿主把边界包络交给 HFS 渲染时，shape/dir 由插件状态决定）。
         // 一次取出，避免在 track/item 双层循环里反复取锁。
-        let delegated_fades = self.edits.lock_or_recover().fades.clone();
+        let delegated_fades = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .fades
+            .clone();
         // 哪些 item 的边界包络被委托给 HFS（按 item GUID 收集，判据与
         // `project_ui_fades_locked` 相同）。
         let delegated_items: std::collections::BTreeSet<String> = {
             let regions = self.regions.lock_or_recover();
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             items
                 .iter()
                 .filter(|(key, _)| {
@@ -810,7 +894,7 @@ impl DocumentSession {
         // 一个 item 只有一个 active take，多个 region 认领同一 item 时记录的都是同一个
         // GUID，所以这里按 item 取一个即可（见 `DocumentSession::authorized_takes`）。
         let authorized_takes: std::collections::HashMap<String, String> = {
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             let takes = self.authorized_takes.lock_or_recover();
             items
                 .iter()
@@ -820,7 +904,7 @@ impl DocumentSession {
         // item GUID → 授权那一刻 active take 的源文件路径（回退身份，见
         // `DocumentSession::authorized_sources`）。只在 take GUID 对不上时使用。
         let authorized_sources: std::collections::HashMap<String, String> = {
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             let sources = self.authorized_sources.lock_or_recover();
             items
                 .iter()
@@ -896,7 +980,7 @@ impl DocumentSession {
             let ids = self.clip_ids.lock_or_recover();
             (PresentedIds::build(&prefix, &ids), ids.clone())
         };
-        let tracks = self.ui_tracks_guard();
+        let tracks = self.ui_tracks_snapshot();
         if tracks.is_empty() {
             // 【为什么在这里整体返回，而不是只跳过两条 retain】`present` / `owned` 两个集合
             // 都由**这份**宿主清单派生，所以清单一空，下面两条 `retain` 的条件就都恒不成立
@@ -906,6 +990,9 @@ impl DocumentSession {
             // 这件事的**唯一**落点 —— 改动可见性语义时要先看这里。
             return;
         }
+        // 【唯一投影】本函数只负责「这条 clip 是哪个 item」与淡变委托样式；
+        // 几何 / 倍率 / 方向 / 循环 / 声道 / 静音 / 增益全部由 HostFacts 写。
+        let host_facts = crate::host::facts::HostFacts::from_tracks(tracks.values());
         // 分割出来的右半段：宿主还没为它分配 region，所以 `authorized_takes` 里没有它。
         // 但分割**不改变音频源**，父段已被授权 —— 于是把父段的授权媒体身份借给右半段，
         // 让它立刻有波形，而不是停在"等待 REAPER 提供音频"的占位里。
@@ -1035,13 +1122,26 @@ impl DocumentSession {
             host: &crate::host::UiTrack,
         ) -> Option<String> {
             for item in &host.items {
-                let Some((key, _)) = items
+                // 【第一条线索：region → item 的映射边】音频 item 一定有活 region，
+                // 这条边也就是它唯一的模型身份来源。
+                let clip_id = items
                     .iter()
                     .find(|(_, guid)| **guid == item.geometry.item_id)
-                else {
-                    continue;
-                };
-                let Some(clip_id) = presented.get(*key) else {
+                    .and_then(|(key, _)| presented.get(*key).map(str::to_owned))
+                    // 【第二条线索：item GUID 本身】MIDI item **没有 ARA region**，
+                    // 于是上面那条边永远不存在。而 clip 的 id 恒为 ara-item-{guid}
+                    // （见装配器），按后缀就能认出"这条 clip 就是那个 item"。少了这条，
+                    // 每个 MIDI item 的宿主轨都会解析失败 ⇒ 新建一条同 id 的轨，
+                    // 装配补出来的占位轨则留在原地变成一条空轨。
+                    .or_else(|| {
+                        let wanted = item.geometry.item_id.as_str();
+                        timeline
+                            .clips
+                            .iter()
+                            .find(|clip| host_item_guid(&clip.id) == Some(wanted))
+                            .map(|clip| clip.id.clone())
+                    });
+                let Some(clip_id) = clip_id else {
                     continue;
                 };
                 if let Some(clip) = timeline.clips.iter().find(|clip| clip.id == clip_id) {
@@ -1054,7 +1154,7 @@ impl DocumentSession {
         // 那条模型轨"的宿主轨先占位，第二遍才给其余轨道挑落点。两次现算会读到两份
         // 不同的 `region_items` 快照，于是"占位"与"落地"可能指向不同答案。
         let resolved_by_host: std::collections::HashMap<String, Option<String>> = {
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             tracks
                 .values()
                 .map(|host| {
@@ -1162,7 +1262,13 @@ impl DocumentSession {
                         timeline.tracks.push(track);
                     }
                     Err(error) => {
-                        log::warn!("[ara] skipping host track {track_id}: {error}");
+                        // 【逐轨道的失败必须限流】一张解析不了的轨道会让整轮清单刷新
+                        // 反复报同一条；限流之后"有几条轨道被跳过"仍然可见。
+                        hifishifter_kernel::log_limiter::emit_limited_key(
+                            log::Level::Warn,
+                            "ara.host-track-skipped",
+                            format_args!("[ara] skipping host track {track_id}: {error}"),
+                        );
                         continue;
                     }
                 }
@@ -1210,7 +1316,12 @@ impl DocumentSession {
                     {
                         Some(clip) => timeline.clips.push(clip),
                         None => {
-                            log::warn!("[ara] skipping host item {id}: cannot build a clip");
+                            // 【逐 item 的失败必须限流】见上面同类的说明。
+                            hifishifter_kernel::log_limiter::emit_limited_key(
+                                log::Level::Warn,
+                                "ara.host-item-skipped",
+                                format_args!("[ara] skipping host item {id}: cannot build a clip"),
+                            );
                             present.remove(&id);
                             continue;
                         }
@@ -1230,7 +1341,9 @@ impl DocumentSession {
                     assembled.get(&format!("ara-item-{}", g.item_id)),
                     &prefix,
                 ) {
-                    log::debug!(
+                    // 【逐 item 的细节只留 trace】这是"占位 → 有源"的一次补全，
+                    // 每一轮清单刷新都会为每个 item 各来一次。
+                    log::trace!(
                         "[ara] adopted assembled media for item {} source={}",
                         g.item_id,
                         clip.source_path.as_deref().unwrap_or("-")
@@ -1240,10 +1353,13 @@ impl DocumentSession {
                     clip,
                     item,
                     &prefix,
-                    authorized_takes.get(&g.item_id).map(String::as_str),
-                    authorized_sources.get(&g.item_id).map(String::as_str),
-                    inherited_media.get(&g.item_id),
-                    media_by_item.get(&g.item_id),
+                    HostTakeMedia {
+                        authorized_take: authorized_takes.get(&g.item_id).map(String::as_str),
+                        authorized_source: authorized_sources.get(&g.item_id).map(String::as_str),
+                        inherited_media: inherited_media.get(&g.item_id),
+                        pcm_media: media_by_item.get(&g.item_id),
+                    },
+                    host.has_instrument,
                 );
                 // 【只增不减】把这一轮学到的身份记进事实表（没有 PCM 时 has_pcm=false）。
                 if let Some(id) = clip.source_path.clone() {
@@ -1258,7 +1374,6 @@ impl DocumentSession {
                         },
                     ));
                 }
-                display_item_gain(clip, g.item_gain);
                 clip.track_id = track_id.clone();
                 // 【为什么空名不覆盖】宿主 take 名可能为空（`GetTakeName` 返回空串）。
                 // 用空串盖掉 ARA 映射带来的名字（region / source 名）会让片段在画布与
@@ -1266,15 +1381,6 @@ impl DocumentSession {
                 if !item.name.trim().is_empty() {
                     clip.name = item.name.clone();
                 }
-                clip.muted = g.muted;
-                clip.start_sec = g.start_sec;
-                clip.length_sec = g.duration_sec;
-                clip.group_id = if g.group_id == 0 {
-                    None
-                } else {
-                    Some(format!("host-group-{}", g.group_id))
-                };
-                clip.snap_offset_sec = g.snap_offset_sec;
                 clip.fade_in_sec = g.fade_in_sec;
                 clip.fade_out_sec = g.fade_out_sec;
                 clip.auto_fade_in_sec = g.auto_fade_in_sec;
@@ -1302,6 +1408,12 @@ impl DocumentSession {
                     clip.fade_in_dir = style.in_dir;
                     clip.fade_out_dir = style.out_dir;
                 }
+                // 【唯一投影】位置 / 长度 / 倍率 / 方向 / 循环 / 声道 / 静音 / 增益。
+                //
+                // 【为什么必须在这里写倍率】这条 clip 的 `playback_rate` 是原线布局键的成员：
+                // 漏写它，「拉伸一个 item」在插件内部就不存在（布局键不变 ⇒ 原线不重组装
+                // ⇒ 渲染 F0 映射停在旧倍率）。
+                host_facts.project(clip, &g.item_id, crate::host::facts::ProjectScope::Editor);
                 timeline.project_sec = timeline.project_sec.max(g.start_sec + g.duration_sec);
             }
         }
@@ -1386,11 +1498,70 @@ impl DocumentSession {
             let lineage = self.split_media_from.lock_or_recover().clone();
             derive_split_media(&mut *timeline, &lineage, &prefix);
         }
+        /*
+         * 【一个宿主轨只对应一条 HFS 轨】
+         *
+         * 旧条件 `!known.any(...) || owned.contains(...)` 会把"**既不是**宿主轨、
+         * 又没有任何 clip"的轨道留下 —— 而 `ara-sequence-*`（region 侧的轨道身份）
+         * 恰好就是这个形状：宿主清单给出的是 `host-track-{guid}`，region 侧给的是
+         * `ara-sequence-{key}`，两者是同一个宿主实体的两个名字。
+         *
+         * 现场（2026-12-01 01:40）因此多出一条空轨：
+         * `[ara] presenting 2 track(s), 1 of them without any clip:
+         * ["hfs-ui-43632-1-ara-sequence-317438816"]`，随后 `selected_track_id` 取
+         * `tracks.first()` 正好选中它 —— 前端的参数/波形请求全部打向一条没有 PCM 的
+         * 空轨，`missing host PCM` 被进一步放大。
+         *
+         * 判据只有两条：
+         * 1. 宿主清单里有的轨（哪怕是空 folder 父轨）一律保留；
+         * 2. 其余轨只有"确实有 clip"才保留；`ara-sequence-*` 且无 clip = 别名，删掉。
+         *    私有分组根不叫这个名字，因此不受影响。
+         */
+        let tracks_with_clips: std::collections::BTreeSet<String> = timeline
+            .clips
+            .iter()
+            .map(|clip| clip.track_id.clone())
+            .collect();
+        // 【本轮清单的身份集合（含空轨）】`owned` 只有"这一轮真的有 item"的轨，
+        // 而空 folder 父轨也在清单里 —— 判"还报不报"必须用这一份。
+        let current: std::collections::BTreeSet<String> =
+            tracks.values().map(|host| prefix(&host.id)).collect();
         {
             let known = self.ui_known_tracks.lock_or_recover();
+            let mut dropped_aliases: Vec<String> = Vec::new();
             timeline.tracks.retain(|track| {
-                !known.iter().any(|id| prefix(id) == track.id) || owned.contains(&track.id)
+                // 【上一轮报过 ⇒ 只按"这一轮还报不报"判】`known` 在这里读到的仍是
+                // **上一轮**的清单（下面才推进），所以这条分支就是"它刚离开清单"
+                // 那一刻。旧实现无条件 `return true`，于是"离开清单的轨道"永远
+                // 留一条空行，而 `known` 又已经推进 —— 它再也不会被剔掉。
+                // 有 clip 的轨道仍然留住：剔除一条还挂着片段的轨只会让片段失去宿主。
+                if known.iter().any(|id| prefix(id) == track.id) {
+                    return current.contains(&track.id) || tracks_with_clips.contains(&track.id);
+                }
+                if owned.contains(&track.id) || tracks_with_clips.contains(&track.id) {
+                    return true;
+                }
+                if track.id.contains("-ara-sequence-") || track.id.starts_with("ara-sequence-") {
+                    dropped_aliases.push(track.id.clone());
+                    return false;
+                }
+                true
             });
+            if !dropped_aliases.is_empty() {
+                // 【为什么不再过限流器】限流器只放行 Warn / Error：一条挂在它下面的
+                // `Info` 在默认级别下**永远不会打印**，而这条消息正是"轨道为什么少了
+                // 一条"的唯一解释 —— 诊断写着、现场却查不到，是比不写更坏的一种。
+                //
+                // 这里也不需要限流：`!is_empty()` 本身就是自然闸门，而别名轨一旦被剔除
+                // 就不会在同一份时间线里重新长出来（见下面 `known` 的推进），因此它只在
+                // 真正发生剔除的那一轮出现。
+                log::info!(
+                    "[ara] dropped {} empty region-sequence alias track(s) (one host track \
+                     must yield exactly one workspace track): {:?}",
+                    dropped_aliases.len(),
+                    dropped_aliases
+                );
+            }
         }
         // 【为什么在这里把 `known` 推进到本轮清单，而不是只做并集】`known` 的语义是
         // "宿主清单里的轨道"，用来剔除**宿主已不再报告**的轨道。只做并集的话，一条曾经
@@ -1428,26 +1599,39 @@ impl DocumentSession {
             }
         }
         timeline.tracks.sort_by_key(|track| track.order);
-        if timeline.selected_track_id.is_none() {
-            timeline.selected_track_id = timeline.tracks.first().map(|track| track.id.clone());
+        /*
+         * 【默认选中轨必须有 clip】空轨（别名、folder 父轨）不得成为当前轨：前端按
+         * `selected_track_id` 取参数帧与波形，选中一条没有内容的轨等于让整块面板
+         * 报"读不到数据"。保留用户已经选中的轨（只要它有 clip），否则退到第一条
+         * 有 clip 的轨，再否则才退到第一条。
+         */
+        let selected_has_clips = timeline
+            .selected_track_id
+            .as_ref()
+            .is_some_and(|id| tracks_with_clips.contains(id));
+        if !selected_has_clips {
+            timeline.selected_track_id = timeline
+                .tracks
+                .iter()
+                .find(|track| tracks_with_clips.contains(&track.id))
+                .or_else(|| timeline.tracks.first())
+                .map(|track| track.id.clone());
         }
         // 【为什么导入的转正要挂在这一步之后】清单刚把 item 变成一条可见的占位 clip，
         // 这是"用户现在能看见它了"的第一个时刻。待定导入如果只在 ARA 发布时对账，
         // 那么"宿主建了 item、但还没建 region"这一段就永远没有转正的观测点。
         //
-        // 【为什么必须就地组快照、并且显式放锁】对账要问"这条 item 在不在清单里"，
-        // 而答案正是上面这份 `tracks`。把 guard 带进对账 ⇒ 同一个线程第二次取
-        // `ui_tracks` ⇒ `std::sync::Mutex` 自锁 ⇒ 宿主整机未响应（导入成功之后必现）。
-        // 于是这里先把清单折成一份**数据**，放掉 guard，再交给对账器。
+        // 【快照值，不是 guard】对账要问"这条 item 在不在清单里"，而答案正是上面这份
+        // `tracks`。现在 `tracks` 是 Arc 快照、`region_items` 也走 snapshot，
+        // 对账再读两张表时不会（也不可能）重入同一把锁。
         let claims = ImportClaims {
             present_items: tracks
                 .values()
                 .flat_map(|track| track.items.iter().map(|item| item.geometry.item_id.clone()))
                 .collect(),
             clip_ids,
-            region_items: self.region_items.lock_or_recover().clone(),
+            region_items: (*self.region_items_snapshot()).clone(),
         };
-        drop(tracks);
         self.publish_pending_imports(&claims);
     }
     /// 组件保存/恢复仅操作其实际assigned clips的item GUID，防止另一个轨道的形状串入。
@@ -1473,7 +1657,9 @@ impl DocumentSession {
     }
     /// 创建item返回的GUID只用于等待它自己的真实ARA区域，不用文件名/位置匹配新clip。
     pub(crate) fn clip_for_host_item(&self, item: &str) -> Option<String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         if !self.is_alive() {
             return None;
         }
@@ -1493,7 +1679,7 @@ impl DocumentSession {
         if let Some(id) = self.clip_for_host_item(item) {
             return Some(id);
         }
-        self.ui_tracks_guard()
+        self.ui_tracks_snapshot()
             .values()
             .any(|track| {
                 track
@@ -1514,7 +1700,7 @@ impl DocumentSession {
         let Some(clips) = payload["clips"].as_array_mut() else {
             return;
         };
-        for track in self.ui_tracks_guard().values() {
+        for track in self.ui_tracks_snapshot().values() {
             for item in &track.items {
                 if let Some(clip) = clips.iter_mut().find(|clip| {
                     clip["id"] == format!("{namespace}ara-item-{}", item.geometry.item_id)
@@ -1571,12 +1757,17 @@ impl DocumentSession {
     }
     /// 无宿主getter的短事务装饰；调用者不得仍持编辑timeline锁。
     pub(crate) fn decorate_host_fades(&self, payload: &mut serde_json::Value, namespace: &str) {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         if self.is_alive() {
             self.decorate_host_fades_locked(
                 payload,
                 namespace,
-                &self.edits.lock_or_recover().fades,
+                &self
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .fades,
             );
             self.decorate_host_media_locked(payload, namespace);
         }
@@ -1597,17 +1788,13 @@ impl DocumentSession {
         namespace: &str,
     ) {
         // 被某个 region 认领的 item；不在集合里的还没拿到 ARA 音频。
-        let claimed: std::collections::BTreeSet<String> = self
-            .region_items
-            .lock_or_recover()
-            .values()
-            .cloned()
-            .collect();
+        let claimed: std::collections::BTreeSet<String> =
+            self.region_items_snapshot().values().cloned().collect();
         // item GUID → ARA 授权那一刻的 active take GUID。用来把"换了 active take 而
         // ARA 尚未重新认领"（`take_switched`）与"从未被认领"分开 —— 两者的处理方式
         // 完全不同，不能都压成一句"正在等待"。
         let authorized_by_item: std::collections::HashMap<String, String> = {
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             let takes = self.authorized_takes.lock_or_recover();
             items
                 .iter()
@@ -1650,7 +1837,7 @@ impl DocumentSession {
         let Some(clips) = payload["clips"].as_array_mut() else {
             return;
         };
-        for track in self.ui_tracks_guard().values() {
+        for track in self.ui_tracks_snapshot().values() {
             for item in &track.items {
                 let item_id = item.geometry.item_id.clone();
                 let Some(clip) = clips
@@ -1669,17 +1856,34 @@ impl DocumentSession {
                 // 【为什么没有"倒放"这一态】倒放现在由本插件渲染
                 // （`ReversePolicy::Materialize` + 内核装配期翻转），不再是"交给宿主
                 // 处理"。它和正放一样走 `ready` —— 方向不再是用户需要处置的状态。
-                let (state, reason, waiting) = if has_source {
+                let (state, reason, waiting) = if clip_has_midi_content(clip) {
+                    // MIDI item：没有音频可等，也没有"在途"这回事。
+                    //
+                    // 【为什么不是 `ready`】`ready` 的含义是"这条片段的**音频**已经
+                    // 就绪，可以取 PCM 了"。MIDI item 在宿主里永远没有 PCM（ARA 只为
+                    // 音频 region 授权样本），把它报成 `ready` 会让"逐 clip 取波形"
+                    // 的那条路径去要一份不存在的源，日志里则是 `media ready=8` 掩盖了
+                    // "其中 7 条根本没有音频"。`midi_ready` 是同一件事实的**准确**名字：
+                    // 内容已就绪（音符可画、可试听），但音频通路不适用。
+                    ("midi_ready", None, false)
+                } else if has_source {
                     ("ready", None, false)
-                } else if source_by_item
-                    .get(&item_id)
-                    .is_some_and(|source| failed_sources.contains(source))
+                } else if claimed.contains(&item_id)
+                    && source_by_item
+                        .get(&item_id)
+                        .is_some_and(|source| failed_sources.contains(source))
                 {
                     // 源已授权、读取却失败：这不是"在途"，立刻报真因，不启动计时。
+                    //
+                    // 【为什么要求 `claimed`】"这条的源读不出来"只有在**这条有源身份**时才
+                    // 是一句真话。没有被任何 region 认领的 item 根本没有源，而
+                    // `source_by_item` / `source_states` 里记的是**同一个源上别的 item** 的
+                    // 事实 —— 拿它给这一条定性，就是把别人的故障贴到它头上。
                     ("unavailable", Some("source_read_failed"), false)
-                } else if source_by_item
-                    .get(&item_id)
-                    .is_some_and(|source| revoked_sources.contains(source))
+                } else if claimed.contains(&item_id)
+                    && source_by_item
+                        .get(&item_id)
+                        .is_some_and(|source| revoked_sources.contains(source))
                 {
                     // 【T8："暂时被收回"必须与"还在分配 region"分开】两者的处置**相反**：
                     // 这一条要做的是"等一个 tick，插件自己会重读"，后者要做的是"去宿主里
@@ -1689,6 +1893,22 @@ impl DocumentSession {
                     ("unavailable", Some("source_revoked"), false)
                 } else if folder_parent && !claimed.contains(&item_id) {
                     ("unavailable", Some("folder_parent"), false)
+                } else if !claimed.contains(&item_id) {
+                    // 【"没有 region 认领它"要排在 folder 父轨之后、take 切换之前】
+                    // 排在 folder 父轨之后：那一态更具体（"这个实例永远拿不到组内音频"是
+                    // 用法问题，处置是改轨道布局），而 unclaimed 只说"这一轮没有 region"。
+                    // 排在 take 切换之前：换 take 是**已认领**的 item 才可能有的形状。
+                    //
+                    // 【现场为什么被报错】REAPER 52 item 里两条越界 region 的 item 被报成
+                    // `unavailable/source_revoked`，而真相是"没有 region 认领它" —— 两者
+                    // 的处置方向完全相反（一个要等一个 tick，一个要去宿主里做一次编辑）。
+                    // 现在原因码说了实话；同时上面两条源状态分支都要求 `claimed`，所以
+                    // 别人的故障再也不可能贴到这一条身上。
+                    //
+                    // 状态仍是 `pending`（它确实在等），只是原因码精确了。
+                    let since = *pending_since.entry(item_id.clone()).or_insert(now);
+                    clip["wait_seconds"] = serde_json::json!(now.duration_since(since).as_secs());
+                    ("pending", Some("unclaimed"), true)
                 } else if authorized_by_item.get(&item_id).is_some_and(|authorized| {
                     // 【为什么这一条**保留**终态】它是**可证明**的事实，不是计时器的产物：
                     // 我们手里同时有"授权那一刻的 take GUID"与"宿主现在报的 take GUID"，
@@ -1777,6 +1997,12 @@ impl DocumentSession {
                     let has_source = clip["source_path"]
                         .as_str()
                         .is_some_and(|path| !path.is_empty());
+                    if clip_has_midi_content(clip) {
+                        // 与上面第一趟同一契约：MIDI 内容永远不是"等宿主音频"。
+                        clip["host_media"] = serde_json::json!("midi_ready");
+                        pending_since.remove(&id);
+                        continue;
+                    }
                     if has_source {
                         clip["host_media"] = serde_json::json!("ready");
                         // 拿到音频 ⇒ settled：清掉计时，否则下次掉回"在途"会立刻超期。
@@ -1829,8 +2055,8 @@ impl DocumentSession {
         // 【为什么是计数而不是逐条】用户报障时"所有 clip 都在等"与"两条在等"是两种
         // 完全不同的形状；计数能直接分开它们，而逐条会把日志刷成一份清单。
         {
-            let (mut ready, mut pending, mut unavailable, mut unknown) =
-                (0usize, 0usize, 0usize, 0usize);
+            let (mut ready, mut midi_ready, mut pending, mut unavailable, mut unknown) =
+                (0usize, 0usize, 0usize, 0usize, 0usize);
             let mut total = 0usize;
             // 【T-S2-7：把"哪一条"也打出来】只给计数时，"一个 item 两条 clip"与
             // "一条 clip 没源"在日志里完全同形。这里给**呈现 id**（去掉命名空间前缀）
@@ -1843,6 +2069,12 @@ impl DocumentSession {
                     match state {
                         "ready" => {
                             ready += 1;
+                            continue;
+                        }
+                        // MIDI 就绪单独一列：它与音频就绪在"要不要取 PCM"上结论相反，
+                        // 混进 ready 会让"8 条 clip 全就绪"看起来像 8 条都有波形。
+                        "midi_ready" => {
+                            midi_ready += 1;
                             continue;
                         }
                         "pending" => pending += 1,
@@ -1862,13 +2094,17 @@ impl DocumentSession {
                     };
                     notable.push(format!("{id}={state}/{reason}/{source}"));
                 }
-                if notable.len() < total.saturating_sub(ready) {
-                    notable.push(format!("+{}", total.saturating_sub(ready) - notable.len()));
+                let settled = ready + midi_ready;
+                if notable.len() < total.saturating_sub(settled) {
+                    notable.push(format!(
+                        "+{}",
+                        total.saturating_sub(settled) - notable.len()
+                    ));
                 }
             }
             let line = format!(
-                "[hfs] media ready={ready} pending={pending} unavailable={unavailable} \
-unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
+                "[hfs] media ready={ready} midi={midi_ready} pending={pending} \
+unavailable={unavailable} unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
                 self.media_facts.lock_or_recover().len(),
                 self.presentation_dupes.load(Ordering::Acquire),
                 notable.join(", ")
@@ -1916,7 +2152,11 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
         let missing: Vec<&str> = timeline
             .clips
             .iter()
-            .filter(|clip| !clip.muted && clip.source_path.is_none())
+            // 【MIDI 内容永远不算在途】MIDI item 没有音频源可等；把它计进来会让
+            // 左下角的"进行中"永不停转（`EditorSession::state` 的 `inventory_pending`）。
+            .filter(|clip| {
+                !clip.muted && clip.source_path.is_none() && clip.midi_content_kind().is_none()
+            })
             .map(|clip| clip.id.as_str())
             .collect();
         if missing.is_empty() {
@@ -1933,7 +2173,7 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
         let failed_items: std::collections::HashSet<String> = {
             // 【锁序】`regions` 先于 `region_items`（见 `document.rs` 的声明）。
             let regions = self.regions.lock_or_recover();
-            let items = self.region_items.lock_or_recover();
+            let items = self.region_items_snapshot();
             let failures = self.source_failures.lock_or_recover();
             items
                 .iter()
@@ -1990,95 +2230,96 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
                         .is_ok_and(|bound| bound.id == self.id)
             })
             .cloned();
-        let Some(owner) = owner else {
-            // renderer 存在但都不属于本会话的文档：报一个**终态、可行动**的读数，
-            // 而不是沿用另一份文档的 `Ready`。
-            //
-            // 【T10：不再要求 `is_non_playback()`】这里要表达的事实是"有 renderer，
-            // 但都不服务于这份文档"，与它承担哪个角色无关。旧判据只看非 playback
-            // 实例，于是"所有 owner 都是 playback 且都绑在别的文档上"会落到下面那条
-            // 完全沉默的 `return` —— 屏幕上什么都不更新，用户看到的是"没有报错、
-            // 但片段一直等着"。把角色从判据里去掉，这两种形状得到同一个可行动读数。
-            let bound_elsewhere = owners.iter().any(|owner| {
-                owner
-                    .editor_document()
-                    .is_ok_and(|bound| bound.id != self.id)
-            });
-            if bound_elsewhere {
-                let waiting = payload["clips"].as_array().map_or(0, |clips| {
-                    clips
-                        .iter()
-                        .filter(|clip| {
-                            clip.get("source_path")
-                                .and_then(|value| value.as_str())
-                                .is_none_or(str::is_empty)
-                        })
-                        .count()
-                });
-                payload["host_audio"] = serde_json::json!({
-                    "state": "not_bound",
-                    "waiting_clips": waiting,
-                    "skipped_clips": self.skipped_regions.lock_or_recover().len(),
-                    "reason": "bound-to-other-document",
-                });
-                payload["ara_binding"] = serde_json::json!({
-                    "bound": false,
-                    "bound_once": self.ever_had_renderer(),
-                    "renderers": owners.len(),
-                    "reason": "bound-to-other-document",
-                    "documents": owners
-                        .iter()
-                        .filter_map(|owner| owner.bound_document_id())
-                        .collect::<Vec<_>>(),
-                });
-                return;
-            }
-            // 有 renderer 但没有非 playback 实例：GUI 挂在别的角色上，沿用旧行为
-            // （不写读数），不能误报成"未绑定"。
-            if !owners.is_empty() {
-                return;
-            }
-            // 【为什么没有 owner 也要写读数】此前这里直接 return，前端沿用上一次
-            // 已知值 —— bind 失败/文档缺失时界面永远停在"等待宿主音频"。现在把
-            // "根本没有 renderer" 报成 `not_bound`（终态、可行动），并带上诊断
-            // 读数回答"到底绑没绑上"。
-            let waiting = payload["clips"].as_array().map_or(0, |clips| {
-                clips
-                    .iter()
-                    .filter(|clip| {
-                        clip.get("source_path")
+        // 【读数只有一个来源】宿主音频读数是**文档级、每拍写下**的那一份（见
+        // `DocumentSession::publish_host_audio`）。它不再挂在某个实例上，于是"编辑器
+        // 实例这一次有没有当过枚举的写者"不再是读数能不能更新的前提 —— 那正是界面
+        // 永远停在"等待宿主音频"的机理。
+        let reading = self.host_audio_reading();
+        let waiting = payload["clips"].as_array().map_or(0, |clips| {
+            clips
+                .iter()
+                .filter(|clip| {
+                    // MIDI 内容不算"在等音频"（理由见 `clip_has_midi_content`）。
+                    !clip_has_midi_content(clip)
+                        && clip
+                            .get("source_path")
                             .and_then(|value| value.as_str())
                             .is_none_or(str::is_empty)
-                    })
-                    .count()
-            });
-            if !self.ever_had_renderer() && waiting == 0 {
-                return;
-            }
+                })
+                .count()
+        });
+        // 【T10】renderer 存在但都不属于本会话的文档：报一个**终态、可行动**的读数，
+        // 而不是沿用另一份文档的 `Ready`。
+        //
+        // 【为什么不再要求 `is_non_playback()`】这里要表达的事实是"有 renderer，
+        // 但都不服务于这份文档"，与它承担哪个角色无关。旧判据只看非 playback 实例，
+        // 于是"所有 owner 都是 playback 且都绑在别的文档上"会落到下面那条完全沉默的
+        // `return` —— 屏幕上什么都不更新，用户看到的是"没有报错、但片段一直等着"。
+        let bound_elsewhere = owners.iter().any(|owner| {
+            owner
+                .editor_document()
+                .is_ok_and(|bound| bound.id != self.id)
+        });
+        if bound_elsewhere {
             payload["host_audio"] = serde_json::json!({
                 "state": "not_bound",
                 "waiting_clips": waiting,
                 "skipped_clips": self.skipped_regions.lock_or_recover().len(),
-                "reason": "no-renderer",
+                "reason": "bound-to-other-document",
             });
             payload["ara_binding"] = serde_json::json!({
                 "bound": false,
                 "bound_once": self.ever_had_renderer(),
                 "renderers": owners.len(),
-                "reason": "no-renderer",
+                "reason": "bound-to-other-document",
+                "documents": owners
+                    .iter()
+                    .filter_map(|owner| owner.bound_document_id())
+                    .collect::<Vec<_>>(),
             });
             return;
+        }
+        // 【唯一保持沉默的情形】确实没有 renderer、从来没绑过、而且没有任何片段在等：
+        // 那是一份空工程，报什么都多余。其余两种"没有 owner"的情形都必须说话 ——
+        // 此前它们都是沉默的 `return`，前端于是沿用上一次的值，"停在等待"可以永久维持。
+        if owner.is_none() && owners.is_empty() && !self.ever_had_renderer() && waiting == 0 {
+            return;
+        }
+        payload["ara_binding"] = match owner.as_ref() {
+            Some(owner) => serde_json::json!({
+                "bound": owner.is_ara_bound(),
+                "bound_once": owner.was_bound_before(),
+                "document_alive": owner.editor_document().is_ok(),
+                "native_host": owner.native_host().is_some(),
+                "bound_document_id": owner.bound_document_id(),
+                "closed": owner.is_closed(),
+                "renderers": owners.len(),
+            }),
+            // 【有 renderer、但没有一个服务于这份文档】这一态此前是完全沉默的
+            // `return`（注释写的是"GUI 挂在别的角色上"）：界面上什么都不更新，用户
+            // 看到的是"没有报错、但片段一直等着"。现在如实报出，并把**本文档自己**的
+            // 读数一起带上 —— 它不是另一份文档的读数，所以不会冒充。
+            None => serde_json::json!({
+                "bound": false,
+                "bound_once": self.ever_had_renderer(),
+                "renderers": owners.len(),
+                "reason": "no-editor-instance",
+                "documents": owners
+                    .iter()
+                    .filter_map(|owner| owner.bound_document_id())
+                    .collect::<Vec<_>>(),
+            }),
         };
-        let status = owner.host_audio_status();
-        payload["ara_binding"] = serde_json::json!({
-            "bound": owner.is_ara_bound(),
-            "bound_once": owner.was_bound_before(),
-            "document_alive": owner.editor_document().is_ok(),
-            "native_host": owner.native_host().is_some(),
-            "bound_document_id": owner.bound_document_id(),
-            "closed": owner.is_closed(),
-            "renderers": owners.len(),
-        });
+        if owner.is_none() {
+            payload["host_audio"] = serde_json::json!({
+                "state": "not_bound",
+                "waiting_clips": waiting,
+                "skipped_clips": self.skipped_regions.lock_or_recover().len(),
+                "reason": if owners.is_empty() { "no-renderer" } else { "no-editor-instance" },
+            });
+            return;
+        }
+        let status = reading.status;
         // 【为什么恢复读数要在这里写】恢复由**哪个实例**完成取决于宿主把载荷发给了谁；
         // 用户要回答"参数到底读回来没有"，所以看文档上全部 renderer，而不只是手里
         // 这一个。pending 不是失败：`pending_reason` 说明在等什么。
@@ -2125,7 +2366,9 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
         let mut state = status.state;
         let mut waiting = status.waiting_items;
         if state == crate::render::extension::HostAudioState::Ready {
-            let timeline = self.timeline.lock_or_recover();
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let in_flight = timeline
                 .as_ref()
                 .map_or(0, |timeline| self.media_in_flight_items(timeline));
@@ -2190,7 +2433,18 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
         // 被跳过的 playback region 数量随宿主读数一起给：只 log 会让 MIDI / 零长度 item
         // 在插件里静默消失（见 `DocumentSession::skipped_regions`）。放在 `host_audio`
         // 里是为了复用前端已有的读数通道，不必新增一条状态链。
-        let skipped = self.skipped_regions.lock_or_recover().len();
+        //
+        // 【"跳过"≠"没显示"】有一条宿主清单时，装配器**为每个 item 产出一条 clip**
+        // （I-2），于是被跳过的 region 所属的 item 仍然看得见（最差是一条静音/零长
+        // 片段）—— 把它算进"未显示"就是在说一句假话。现场（REAPER 52 item）那条
+        // 横幅正是这样说的：它报"2 个片段未能映射、没有显示"，而那 2 条**是显示的**。
+        // 现在只在**没有宿主清单**（ARA-only 后端）时才把跳过算作"未显示"：那种宿主上
+        // 一条被跳过的 region 确实没有任何替代物。
+        let skipped = if self.ui_tracks_snapshot().is_empty() {
+            self.skipped_regions.lock_or_recover().len()
+        } else {
+            0
+        };
         let reason = match state {
             crate::render::extension::HostAudioState::RegionRejected => rejection_reason,
             crate::render::extension::HostAudioState::RestoreUnresolved => restore_reason,
@@ -2198,21 +2452,44 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
         };
         // 【T-C6】把"是哪一环断了"的计数一起给界面：用户截图就能指认，不必再要日志。
         let debug = serde_json::json!({
+            // 【模型脏了多久】"参数线改完不动"的直因是模型没重新收口；把它变成可读的
+            // 数字之后，用户截图就能指认"模型停在 4 秒前"，不必再要日志。
+            "model_dirty_ms": self.model_dirty_elapsed().map(|elapsed| elapsed.as_millis()),
             "regions": self.regions.lock_or_recover().len(),
-            "items": self.region_items.lock_or_recover().len(),
+            "items": self.region_items_snapshot().len(),
             "authorized": self.authorized_takes.lock_or_recover().len(),
             "pcm": self.edit_sources.lock_or_recover().len(),
             "facts": self.media_facts.lock_or_recover().len(),
             "renderers": self.renderer_owners().len(),
         });
+        // 【退化片段：在、但静音】I9 之后越界的 region 不再消失，它产出一条源窗口为空的
+        // clip —— 用户看到一条"有名字、没声音"的片段。没有这个读数时，那件事与
+        // "渲染失败"在界面上完全同形。语言无关地报数量，文案由前端 catalog 本地化。
+        let degenerate = self
+            .region_rows
+            .lock_or_recover()
+            .iter()
+            .filter(|row| row.degenerate)
+            .count();
         payload["host_audio"] = serde_json::json!({
             "state": state.as_str(),
             "waiting_clips": waiting,
             "skipped_clips": skipped,
+            "degenerate_clips": degenerate,
             "debug": debug,
             // 只在真故障档带上真因：`awaiting_regions` 是正常的中间态，
             // 给它挂一个 null 只会让前端多一条要处理的分支。
             "reason": reason,
+            // 【读数停摆必须可见】距上一次写下的毫秒数。前端在它超过 2 s 时把横幅从
+            // "等待中"改成"读数已 N 秒未更新" —— 那是插件自己没在跑，与"宿主还没给"
+            // 是两件完全不同的事，而此前两者在界面上完全同形。
+            "age_ms": reading.age_ms(),
+            // 【加载窗口的进度】`connecting` 只说"在接入"，`progress` 才回答"接到哪了"。
+            "progress": {
+                "created": reading.facts.instances,
+                "assigned": reading.facts.assigned,
+                "bound": reading.facts.bound,
+            },
         });
     }
     /// 普通手动/自动fade和吸附偏移投影到原GUI，内核继续消费未烘焙fade的ARA时间线。
@@ -2406,7 +2683,9 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
         // 内核再取一次镜像 = 又变正放/偏移（用户报障：分割含倒放 Take 的 Item 后偏移）。
         // ARA 的源时长在映射阶段就存在，用它就能在认领前正确复原。
         let (media_by_item, media_by_source) = {
-            let mapped = self.timeline.lock_or_recover();
+            let mapped = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             mapped
                 .as_ref()
                 .map(media_duration_indexes)
@@ -2418,7 +2697,7 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
         // （见 `document.rs` 的层级声明），而本函数随后要取 `timeline`。持着
         // `region_items` 去取 `timeline` 是反向的，构成真实死锁窗口。
         let region_items: std::collections::HashMap<u64, String> =
-            self.region_items.lock_or_recover().clone();
+            (*self.region_items_snapshot()).clone();
         // 这条 clip 的**宿主 item GUID**：两种 id 形态都能解析（见 `present_identity`）。
         //
         // 【为什么不再只认 `ara-item-` 形态】升级窗口里的 clip 还叫 `ara-region-{key}`，
@@ -2434,8 +2713,7 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
         // 扁平投影描述的就是 active take，`normalize_takes` 之后 clip 的字段来自它。
         // 源窗口 `(start, span)` 只服务倒放的**镜像坐标复原**（见下）。
         let facts: std::collections::HashMap<String, HostItemFacts> = self
-            .ui_tracks
-            .lock_or_recover()
+            .ui_tracks_snapshot()
             .values()
             .flat_map(|track| &track.items)
             .map(|item| {
@@ -2458,12 +2736,15 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
                     HostItemFacts {
                         reversed,
                         loop_source: geometry.loop_source,
-                        channel_mode: geometry.channel_mode,
                         host,
                     },
                 )
             })
             .collect();
+        // 【唯一投影】方向 / 循环源 / 声道模式 / 倍率与位置一样由 `host::facts` 写；
+        // 本函数只补它拿不到的那一半：倒放的镜像坐标复原（需要媒体总时长）。
+        let host_facts =
+            crate::host::facts::HostFacts::from_tracks(self.ui_tracks_snapshot().values());
         for clip in &mut timeline.clips {
             // 【为什么按后缀取键】编辑器时间线的 id 带 GUI namespace 前缀，
             // `strip_prefix("ara-item-")` 在它上面恒为 `None` ⇒ 整条投影静默空转
@@ -2474,9 +2755,7 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
             let Some(item_facts) = facts.get(&guid) else {
                 continue;
             };
-            clip.reversed = item_facts.reversed;
-            clip.loop_enabled = item_facts.loop_source;
-            clip.channel_mode = item_facts.channel_mode;
+            host_facts.project(clip, &guid, crate::host::facts::ProjectScope::Render);
             // 【倒放的镜像坐标复原】ARA 报的 region 时间是**已镜像坐标**（真机实测）：
             // 倒放 take 的 `D_STARTOFFS` 是
             // `源长 − 正向起点 − 跨度`，而内核的倒放消费窗口
@@ -2562,13 +2841,6 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
                     ),
                 );
             }
-            // 同上：让 **active take** 也带上同一份事实。`normalize_takes()` 之后 clip 的
-            // 扁平字段来自 active take，只在 clip 上写会被下一次物化覆盖。
-            for take in active_takes_of(clip) {
-                take.reversed = item_facts.reversed;
-                take.loop_enabled = item_facts.loop_source;
-                take.channel_mode = item_facts.channel_mode;
-            }
         }
     }
 
@@ -2586,41 +2858,24 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
     ///
     /// 返回被改动的 clip 条数。
     pub(crate) fn project_host_item_geometry_locked(&self, timeline: &mut TimelineState) -> usize {
-        let items: std::collections::HashMap<String, (f64, f64)> = self
-            .ui_tracks
-            .lock_or_recover()
-            .values()
-            .flat_map(|track| &track.items)
-            .map(|item| {
-                (
-                    item.geometry.item_id.clone(),
-                    (item.geometry.start_sec, item.geometry.duration_sec),
-                )
-            })
-            .collect();
-        if items.is_empty() {
+        // 【只有一个投影】见 `host::facts`：位置 / 长度 / 倍率 / 方向 / 循环 / 声道 /
+        // 静音 / 增益由同一个函数写。此前这里只写 (start, length)，倍率永远停在
+        // ARA 映射那一刻的值 —— 而倍率是原线布局键与渲染 F0 映射的成员。
+        let facts = crate::host::facts::HostFacts::from_tracks(self.ui_tracks_snapshot().values());
+        if facts.is_empty() {
             return 0;
         }
         let mut changed = 0_usize;
         for clip in &mut timeline.clips {
-            let Some(guid) = host_item_guid(&clip.id) else {
+            // 【必须拿走一份拥有所有权的 GUID】`host_item_guid` 借的是 `clip.id`，
+            // 而下一句要可变借用整个 clip。
+            let Some(guid) = host_item_guid(&clip.id).map(str::to_owned) else {
                 continue;
             };
-            let Some((start, length)) = items.get(guid).copied() else {
-                continue;
-            };
-            if !(start.is_finite() && length.is_finite() && length > 0.0) {
-                continue;
+            let report = facts.project(clip, &guid, crate::host::facts::ProjectScope::Render);
+            if report.changed {
+                changed += 1;
             }
-            // 宿主几何的浮点抖动不该每轮都算一次"变化"（那会让渲染永久失效）。
-            if crate::host::geometry::host_value_compatible(clip.start_sec, start)
-                && crate::host::geometry::host_value_compatible(clip.length_sec, length)
-            {
-                continue;
-            }
-            clip.start_sec = start;
-            clip.length_sec = length;
-            changed += 1;
         }
         changed
     }
@@ -2633,7 +2888,7 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
                     continue;
                 };
                 if let Some(clip) = timeline.clips.iter_mut().find(|clip| &clip.id == id) {
-                    clip.muted = bound.geometry.muted;
+                    crate::host::facts::write_mute(clip, bound.geometry.muted);
                 }
             }
         }
@@ -2712,18 +2967,26 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
     /// 全部 clip / take / 参数整份克隆一遍，只为拷十二个浮点数，而且那份克隆的淡变值
     /// 在装配重跑之后还是 0。
     pub(crate) fn ui_fade_projection(&self) -> Result<FadeProjection, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         if !self.is_alive() {
             return Err(crate::editor::errors::DOCUMENT_CLOSED.error());
         }
-        let fades = self.edits.lock_or_recover().fades.clone();
+        let fades = self
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .fades
+            .clone();
         Ok(self.project_ui_fades_locked(&fades))
     }
     /// 非实时短事务读取完整授权scope；零分配只能返回零区域，不能等同全文档。
     // 非实时诊断入口，保留供授权范围核对。
     #[cfg(test)]
     pub(crate) fn workspace_scope(&self) -> Result<WorkspaceScope, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         self.workspace_scope_locked()
     }
     /// 调用方已持transaction；真实model-ref所有权再次校验，拒绝跨文档或已销毁区域。
@@ -2749,12 +3012,23 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
             regions.extend(scope.keys);
         }
         if derived {
-            // 这是**正常**的兜底（REAPER 的 `[editor, view]` 形态下常常没有渲染器分配），
-            // 属于解释性跟踪信息：由日志级别控制，不套限流。
-            log::debug!(
-                "[ara] no renderer assignment this round; the workspace scope was derived \
-                 from the document's region sequences ({} region(s))",
-                regions.len()
+            // 这是**正常**的兜底（REAPER 的 `[editor, view]` 形态下常常没有渲染器分配）。
+            // 【为什么必须限流】它挂在工作区刷新路径上：真机 52 个实例时每秒近千次，
+            // 单这一句就能在十几秒内把 8 MiB 的轮转额度冲掉 —— 那不是"跟踪信息"，
+            // 而是把真正的事故信号挤出去的噪声。键是常量，稳态下每 10 秒最多一行。
+            // 【文案在**确认要输出之后**才构造】这条路径每秒被调近千次，限流只抑制输出、
+            // 不抑制参数构造；`emit_limited_lazy` 把"要不要写"与"写什么"分开，被抑制的
+            // 那一千次连一个 `Arguments` 都不产生。
+            let region_count = regions.len();
+            hifishifter_kernel::log_limiter::emit_limited_lazy(
+                log::Level::Debug,
+                "ara.workspace.document-derived",
+                || {
+                    format!(
+                        "[ara] no renderer assignment this round; the workspace scope was derived \
+                         from the document's region sequences ({region_count} region(s))"
+                    )
+                },
             );
         }
         if !regions.is_empty() {
@@ -2793,7 +3067,9 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
     }
     /// 原GUI的多轨快照只扩展查看/编辑范围，不更改任何播放renderer的混音归属。
     pub fn workspace_timeline(&self) -> Result<TimelineState, String> {
-        let _transaction = self.transaction.lock_or_recover();
+        let _transaction = self
+            .transaction
+            .lock_or_recover_named(DOCUMENT_TRANSACTION, crate::sync::LockRank::Transaction);
         self.workspace_timeline_locked()
     }
     pub(crate) fn workspace_timeline_locked(&self) -> Result<TimelineState, String> {
@@ -2829,10 +3105,14 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
         }
         let mut timeline = self
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .clone()
             .ok_or("host timeline unavailable")?;
-        timeline.clips.retain(|clip| clips.contains(&clip.id));
+        // MIDI item 没有 ARA region，但仍必须出现在工作区时间线里；它是
+        // 宿主 item 图的合法成员，不是第二套 clip。
+        timeline.clips.retain(|clip| {
+            clips.contains(&clip.id) || clip.takes.iter().any(|take| take.midi_take.is_some())
+        });
         // 【一个 id 只允许一条 clip —— 渲染侧同样要归并】
         //
         // 两个 region 认领同一个 item 时，`clip_ids` 把两个 key 都映到**同一个** id，
@@ -2892,7 +3172,7 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
             .iter()
             .map(|clip| clip.track_id.clone())
             .collect::<BTreeSet<_>>();
-        for track in self.ui_tracks_guard().values() {
+        for track in self.ui_tracks_snapshot().values() {
             if timeline.tracks.iter().any(|t| t.id == track.id) {
                 tracks.insert(track.id.clone());
             }
@@ -2902,11 +3182,21 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
             let mut current = id;
             let mut visited = BTreeSet::new();
             while visited.insert(current.clone()) {
-                let track = timeline
-                    .tracks
-                    .iter()
-                    .find(|track| track.id == current)
-                    .ok_or("workspace track identity missing")?;
+                // 【为什么这里不再用 ? 传播】"轨道身份缺失"曾经是一个**致命**错误：
+                // 只要有一条 clip 指向的轨不在表里，整份工作区时间线就打不开 —— 而
+                // 那是 MIDI item 的常态（它们没有 ARA region，轨道行只能由装配器补位）。
+                // 装配器现在保证"每条 clip 都有轨"，这里退化成**逐条**防御：真的缺了
+                // 就停在这一层，并在下面把指向空轨的 clip 滤掉，其余轨道照常呈现。
+                let Some(track) = timeline.tracks.iter().find(|track| track.id == current) else {
+                    hifishifter_kernel::log_limiter::emit_limited_key(
+                        log::Level::Warn,
+                        "ara.workspace.track-identity-missing",
+                        format_args!(
+                            "[ara] workspace clip references a track that does not exist: {current}"
+                        ),
+                    );
+                    break;
+                };
                 let Some(parent) = &track.parent_id else {
                     break;
                 };
@@ -2942,6 +3232,23 @@ unknown={unknown} clips={total} facts={} dupes={} notready=[{}]",
                     "[ara] dropping {} track(s) with no clip and no host entry: {}",
                     dropped.len(),
                     dropped.join(",")
+                ),
+            );
+        }
+        // 【clip 与轨必须同时成立】上面的父链求解已经确定了"存在的轨"集合；任何
+        // 指向不存在轨道的 clip 都只能是一条**无主**残留（装配器已保证新产物不会
+        // 出现这种形状），留着它会让画布上的片段既选不中也拖不动。
+        let before_clips = timeline.clips.len();
+        timeline
+            .clips
+            .retain(|clip| tracks.contains(&clip.track_id));
+        if timeline.clips.len() != before_clips {
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "ara.workspace.orphan-clip",
+                format_args!(
+                    "[ara] dropped {} workspace clip(s) whose track does not exist",
+                    before_clips - timeline.clips.len()
                 ),
             );
         }
@@ -3118,7 +3425,6 @@ fn media_duration_indexes(
 struct HostItemFacts {
     reversed: bool,
     loop_source: bool,
-    channel_mode: i32,
     /// active take 的读数；缺 active take 时为 `None`（此时无法解算窗口）。
     host: Option<HostTakeFacts>,
 }
@@ -3278,9 +3584,9 @@ mod tests {
         assert_eq!(payload["takes"][0]["gain"], serde_json::json!(0.25));
     }
 
-    /// **回归：`display_item_gain` 只写 item 层，绝不写 take 投影。**
+    /// **回归：item 增益只写 item 层，绝不写 take 投影。**
     #[test]
-    fn display_item_gain_writes_only_the_item_layer() {
+    fn item_gain_writes_only_the_item_layer() {
         let mut clip: hifishifter_kernel::state::Clip = serde_json::from_value(serde_json::json!({
             "id": "c1",
             "track_id": "t1",
@@ -3293,7 +3599,7 @@ mod tests {
         }))
         .unwrap();
         clip.normalize_takes();
-        display_item_gain(&mut clip, 1.7);
+        crate::host::facts::write_item_gain(&mut clip, 1.7);
         assert!((clip.clip_gain - 1.7).abs() < 1e-6);
         assert!(
             (clip.gain - 0.5).abs() < 1e-6,
@@ -3385,6 +3691,130 @@ mod tests {
         );
     }
 
+    /// **MIDI 片段的媒体状态是 `midi_ready`，不是 `ready`。**
+    ///
+    /// 【为什么这条是回归】两条都"就绪"，但在"要不要取 PCM"上结论**相反**：
+    /// `ready` 的读者会去要一份波形，而 MIDI item 在宿主里没有可授权的音频源。
+    /// 现场（REAPER 7.8.5，2026-12-01 01:40:39）`media ready=8` 里 7 条是 MIDI，
+    /// 日志读起来像"8 条 clip 都有音频"，而实际上只有 1 条有。
+    #[test]
+    fn midi_clips_report_midi_ready_not_audio_ready() {
+        let document = DocumentSession::new(40_003);
+        let mut payload = serde_json::json!({
+            "clips": [
+                {"id": "ara-region-7", "track_id": "t", "start_sec": 0.0, "length_sec": 1.0,
+                 "midi_role": "midi_take"},
+                {"id": "ara-region-8", "track_id": "t", "start_sec": 1.0, "length_sec": 1.0,
+                 "source_path": "C:/a.wav"},
+            ],
+        });
+        document.decorate_host_media_locked(&mut payload, "");
+        assert_eq!(
+            payload["clips"][0]["host_media"], "midi_ready",
+            "MIDI 内容没有音频通路；报 ready 会让调用方去要一份不存在的 PCM"
+        );
+        assert_eq!(payload["clips"][1]["host_media"], "ready");
+        // 等待计时与原因码都不该出现在 MIDI 片段上。
+        assert!(payload["clips"][0].get("host_media_reason").is_none());
+        assert!(payload["clips"][0].get("wait_seconds").is_none());
+        document.close();
+    }
+
+    /// **MIDI item 没有 ARA region，但它必须照常出现在工作区里。**
+    ///
+    /// 【为什么这条是回归】MIDI item 的 clip 只能带宿主清单给的轨道 id
+    /// （`host-track-{guid}`），而工作区时间线的轨道行来自 region 侧
+    /// （`ara-sequence-*`）。旧实现在父链求解里用 `ok_or("workspace track identity
+    /// missing")?` 直接失败 ⇒ **一个 MIDI item 就能让整份工作区时间线打不开**，
+    /// 用户看到的是报错 + 所有 Clip 停在占位。
+    #[test]
+    fn a_midi_item_without_any_region_does_not_break_the_workspace_timeline() {
+        let document = DocumentSession::new(40_004);
+        *document.timeline.lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(
+            serde_json::from_value(serde_json::json!({
+                "tracks":[{"id":"host-track-{midi}","name":"MIDI","order":0}],
+                "clips":[{
+                    "id":"ara-item-{midi}", "track_id":"host-track-{midi}", "name":"MIDI",
+                    "start_sec":0.0, "length_sec":2.0,
+                    "takes":[{"id":"t","midi_take":{"role":"midi_take","notes":[],"length_sec":2.0}}]
+                }],
+                "bpm":120,"project_sec":2.0
+            }))
+            .unwrap(),
+        );
+        let timeline = document
+            .workspace_timeline_locked()
+            .expect("MIDI item 不得让工作区时间线整体失败");
+        assert_eq!(timeline.clips.len(), 1, "MIDI clip 必须仍然可见");
+        assert!(
+            timeline
+                .tracks
+                .iter()
+                .any(|track| track.id == "host-track-{midi}"),
+            "它的轨道必须被呈现出来（否则片段没有落脚处）"
+        );
+    }
+
+    /// **MIDI 内容不是"在等宿主音频"。**
+    ///
+    /// 【为什么这条是回归】MIDI item 在宿主里永远没有可授权的音频源，所以
+    /// 「缺 source_path」是它的正常形状；旧实现让它走音频占位的 pending 分支，
+    /// 界面上每个 MIDI item 都挂着「正在等待宿主完成音频分配」。
+    #[test]
+    fn a_midi_clip_is_ready_instead_of_waiting_for_host_audio() {
+        let document = DocumentSession::new(40_005);
+        let mut payload = serde_json::json!({
+            "clips": [{
+                "id": "ara-item-{midi}", "track_id": "t",
+                "start_sec": 0.0, "length_sec": 2.0,
+                "midi_role": "midi_take", "midi_take_note_count": 0
+            }],
+        });
+        document.decorate_host_media_locked(&mut payload, "");
+        // 【为什么是 midi_ready 而不是 ready】两者都不是占位，但 `ready` 的读者会去
+        // 要一份波形，而 MIDI item 在宿主里没有可授权的音频源（见
+        // `midi_clips_report_midi_ready_not_audio_ready`）。
+        assert_eq!(
+            payload["clips"][0]["host_media"], "midi_ready",
+            "MIDI 内容没有音频可等，不得被标成占位，也不得冒充音频就绪"
+        );
+        assert!(payload["clips"][0].get("wait_seconds").is_none());
+    }
+
+    /// **判据是 `midi_role`，不是音符数。**
+    ///
+    /// 【为什么必须单独钉一条】"0 个音符 ⇒ 空 ⇒ 不是 MIDI"是最容易写出来的错误
+    /// 推断：用户删光音符之后那条 take **仍然**是 MIDI take（宿主 `TakeIsMidi`
+    /// 为真，见 `host/reaper/midi.rs` 的读回校验），只是内容为空。把判据换成
+    /// `midi_take_note_count > 0` 会让"删除全部音符"重新落进音频占位分支 ——
+    /// 正是 `test.3` 的症状（重开工程显示「正在等待宿主完成音频分配」）。
+    ///
+    /// 两条断言合起来才有判据作用：有 role ⇒ `midi_ready`，没有 role ⇒ 仍是
+    /// 音频占位（哪怕同样写着 0 个音符）。
+    #[test]
+    fn the_midi_role_decides_not_the_note_count() {
+        let document = DocumentSession::new(40_006);
+        let mut with_role = serde_json::json!({
+            "clips": [{ "id": "ara-item-{midi}", "track_id": "t",
+                "start_sec": 0.0, "length_sec": 2.0,
+                "midi_role": "midi_take", "midi_take_note_count": 0 }],
+        });
+        document.decorate_host_media_locked(&mut with_role, "");
+        assert_eq!(with_role["clips"][0]["host_media"], "midi_ready");
+
+        let document = DocumentSession::new(40_007);
+        let mut without_role = serde_json::json!({
+            "clips": [{ "id": "ara-item-{other}", "track_id": "t",
+                "start_sec": 0.0, "length_sec": 2.0,
+                "midi_take_note_count": 0 }],
+        });
+        document.decorate_host_media_locked(&mut without_role, "");
+        assert_eq!(
+            without_role["clips"][0]["host_media"], "pending",
+            "没有 MIDI role 的 item 仍是音频占位 —— 音符数不是判据"
+        );
+    }
+
     /// **不变量：一个宿主 item 只呈现一条 clip —— 身份升级窗口内也一样。**
     ///
     /// 【为什么这条是回归】宿主里移动 / 分割 / Slip 之后，时间轴上会同时出现
@@ -3424,10 +3854,12 @@ mod tests {
         item.geometry.duration_sec = 1.0;
         item.geometry.item_id = "{ITEM-1}".into();
         track.items = vec![item];
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         document.present_host_inventory(&mut timeline, "");
         assert_eq!(
             timeline.clips.len(),
@@ -3468,18 +3900,22 @@ mod tests {
             .clip_ids
             .lock_or_recover()
             .insert(key, region_id.clone());
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(key, item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(key, item_id.clone());
         document
             .regions
             .lock_or_recover()
             .insert(key, crate::ara::AraPlaybackRegion::default());
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
         let mut timeline: TimelineState = serde_json::from_value(serde_json::json!({
             "tracks":[{"id":"track","name":"t","order":0}],
             "clips":[
@@ -3537,7 +3973,10 @@ mod tests {
         track_b.name = "轨道 2".into();
         track_b.items = vec![item_b.clone()];
         {
-            let mut tracks = document.ui_tracks.lock_or_recover();
+            let mut guard = document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks);
+            let tracks = Arc::make_mut(&mut *guard);
             tracks.insert(track_a.guid.clone(), track_a);
             tracks.insert(track_b.guid.clone(), track_b);
         }
@@ -3550,14 +3989,18 @@ mod tests {
             .clip_ids
             .lock_or_recover()
             .insert(22, format!("ara-item-{}", item_b.geometry.item_id));
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(11, item_a.clone());
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(22, item_b.geometry.item_id.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(11, item_a.clone());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(22, item_b.geometry.item_id.clone());
 
         let mut timeline: TimelineState = serde_json::from_value(serde_json::json!({
             "tracks":[{"id":"ara-sequence-a","name":"轨道 1","order":0}],
@@ -3616,7 +4059,7 @@ mod tests {
     ) {
         let model = ModelHandle::new();
         let document = model.session();
-        *document.timeline.lock_or_recover()=Some(serde_json::from_value(serde_json::json!({
+        *document.timeline.lock_or_recover_ranked(crate::sync::LockRank::Timeline)=Some(serde_json::from_value(serde_json::json!({
             "tracks":[{"id":"a","name":"same-name","order":0},{"id":"b","name":"same-name","order":1}],"bpm":120,"project_sec":1,
             "clips":[{"id":"ca","name":"A","track_id":"a","start_sec":0,"length_sec":0.5,"takes":[{"id":"ta","source_path":"shared-source"}]},
                 {"id":"cb","name":"B","track_id":"b","start_sec":0,"length_sec":0.5,"takes":[{"id":"tb","source_path":"shared-source"}]}]
@@ -3652,7 +4095,7 @@ mod tests {
             owners.push(owner);
             interfaces.push(raw);
         }
-        document.ready.store(true, Ordering::Release);
+        document.model_settled.store(true, Ordering::Release);
         (model, owners, identities, interfaces)
     }
     /// 同名/同源不能被合成一条轨，多个renderer也不能把同一个区域重复显示。
@@ -3747,7 +4190,10 @@ mod tests {
         let mut timeline = TimelineState::default();
         timeline.tracks.clear();
         {
-            let mut tracks = document.ui_tracks.lock_or_recover();
+            let mut guard = document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks);
+            let tracks = Arc::make_mut(&mut *guard);
             tracks.insert(staying.guid.clone(), staying.clone());
             tracks.insert(leaving.guid.clone(), leaving.clone());
         }
@@ -3762,7 +4208,12 @@ mod tests {
             .any(|track| track.id == "host-leaving"));
 
         // 一条轨道离开清单（例如被拖出 folder），另一条还在 —— 清单非空，本轮照常呈现。
-        document.ui_tracks.lock_or_recover().remove(&leaving.guid);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .remove(&leaving.guid);
         document.present_host_inventory(&mut timeline, "");
         assert!(
             !timeline
@@ -3820,10 +4271,12 @@ mod tests {
         track.id = "host-only-track".into();
         let item_id = track.items[0].geometry.item_id.clone();
         let clip_id = format!("ara-item-{item_id}");
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
 
         // 第一轮：item 在清单里 ⇒ clip 出现，并被记为"见过"。
         let mut timeline = TimelineState::default();
@@ -3834,7 +4287,13 @@ mod tests {
         );
 
         // 第二轮：宿主不再报告它 ⇒ 已经"见过"，立即撤下。
-        for track in document.ui_tracks.lock_or_recover().values_mut() {
+        for track in Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .values_mut()
+        {
             track.items.clear();
         }
         document.present_host_inventory(&mut timeline, "");
@@ -4084,10 +4543,12 @@ mod tests {
 
         // 源读取失败 ⇒ 终态，即便还没超期也不计入。
         document.pending_since.lock_or_recover().clear();
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(7, "{G}".into());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(7, "{G}".into());
         document.regions.lock_or_recover().insert(
             7,
             crate::ara::AraPlaybackRegion {
@@ -4148,10 +4609,12 @@ mod tests {
         let api = Arc::new(host.client());
         let track = api.ui_track(&|| true).expect("host inventory");
         let guid = track.items[0].geometry.item_id.clone();
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(track.guid.clone(), track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
 
         // 文档时间线：一条 ARA clip。媒体总长来自 ARA 源（映射阶段就有，与授权无关）。
         let mut mapped: TimelineState = serde_json::from_value(serde_json::json!({
@@ -4165,7 +4628,9 @@ mod tests {
         for clip in &mut mapped.clips {
             clip.normalize_takes();
         }
-        *document.timeline.lock_or_recover() = Some(mapped);
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(mapped);
 
         // 编辑器时间线：id 带 GUI namespace 前缀 —— 与 `rewrite_ids(to_ui=true)` 同形。
         let namespace = "hfs-ui-1-1-";
@@ -4278,28 +4743,35 @@ mod tests {
             document.item_source_pairs().is_empty(),
             "夹具必须先是一个没有任何映射的文档"
         );
-        document.region_rows.lock_or_recover().push(RegionRow {
-            key: 0x77,
-            clip_id: "ara-item-{SPAN}".into(),
-            track_id: "track".into(),
-            start_sec: 0.0,
-            duration_sec: 1.0,
-            source_start_sec: 0.0,
-            source_end_sec: 1.0,
-            playback_rate: 1.0,
-            name: "span".into(),
-            source_id: "ara://span-source".into(),
-            modification_id: "mod".into(),
-            source_sample_rate: 48_000.0,
-            source_duration_sec: 1.0,
-            source_channels: 2,
-        });
+        // 【用唯一写入口】装配输入只能通过 `replace_region_rows` 家族写入（静态门禁
+        // 钉住"没有第二个写者"）。这条用例要的是"表里有行、但没有登记变化"这个形状，
+        // 所以走测试专用的那一个。
+        document.install_region_rows_unmarked(
+            vec![RegionRow {
+                key: 0x77,
+                clip_id: "ara-item-{SPAN}".into(),
+                track_id: "track".into(),
+                start_sec: 0.0,
+                duration_sec: 1.0,
+                source_start_sec: 0.0,
+                source_end_sec: 1.0,
+                playback_rate: 1.0,
+                name: "span".into(),
+                source_id: "ara://span-source".into(),
+                modification_id: "mod".into(),
+                source_sample_rate: 48_000.0,
+                source_duration_sec: 1.0,
+                source_channels: 2,
+                degenerate: false,
+            }],
+            vec![],
+        );
         document
             .assembly_spans
             .lock_or_recover()
             .insert("ara-item-{SPAN}".into(), vec![0]);
         // region_items 故意保持为空：这正是粘贴后那几百毫秒的形状。
-        assert!(document.region_items.lock_or_recover().is_empty());
+        assert!(document.region_items_snapshot().is_empty());
         assert_eq!(
             document.item_source_pairs(),
             vec![("{SPAN}".to_owned(), "ara://span-source".to_owned())],
@@ -4317,10 +4789,12 @@ mod tests {
         let mut region = AraPlaybackRegion::default();
         region.audio_source_persistent_id = "ara://mapped".into();
         document.regions.lock_or_recover().insert(key, region);
-        document
-            .region_items
-            .lock_or_recover()
-            .insert(key, "{MAPPED}".into());
+        Arc::make_mut(
+            &mut *document
+                .region_items
+                .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+        )
+        .insert(key, "{MAPPED}".into());
         assert_eq!(
             document.item_source_pairs(),
             vec![("{MAPPED}".to_owned(), "ara://mapped".to_owned())],
@@ -4352,7 +4826,12 @@ mod tests {
         item.geometry.item_id = "{PASTE-1}".into();
         track.items = vec![item.clone()];
         let guid = track.guid.clone();
-        document.ui_tracks.lock_or_recover().insert(guid, track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(guid, track);
 
         // ① 第一轮：装配还没有这条 clip ⇒ 只能画无源占位。
         let mut editor = TimelineState::default();
@@ -4376,7 +4855,9 @@ mod tests {
         assembled.normalize_takes();
         let mut host_timeline = TimelineState::default();
         host_timeline.clips.push(assembled);
-        *document.timeline.lock_or_recover() = Some(host_timeline);
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) = Some(host_timeline);
 
         // ③ 下一轮清单刷新必须把它升级成有源 clip。
         document.present_host_inventory(&mut editor, "");
@@ -4464,7 +4945,11 @@ mod tests {
         // ① 清单里还没有这条 item ⇒ 不转正（也不是失败，只是"还没轮到"）。
         assert!(
             document
-                .resolve_pending_imports(&document.import_claims())
+                .resolve_pending_imports(
+                    &document
+                        .import_claims()
+                        .expect("the inventory is free in this test")
+                )
                 .is_empty(),
             "清单里没有它的时候不许凭空造一条 clip"
         );
@@ -4480,8 +4965,17 @@ mod tests {
         item.geometry.item_id = "{IMPORT-1}".into();
         track.items = vec![item];
         let guid = track.guid.clone();
-        document.ui_tracks.lock_or_recover().insert(guid, track);
-        let resolved = document.resolve_pending_imports(&document.import_claims());
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(guid, track);
+        let resolved = document.resolve_pending_imports(
+            &document
+                .import_claims()
+                .expect("the inventory is free in this test"),
+        );
         assert_eq!(resolved.len(), 1, "下一轮发布必须把它转正");
         assert_eq!(resolved[0].item, "{IMPORT-1}");
         assert_eq!(resolved[0].clip_id, "ara-item-{IMPORT-1}");
@@ -4517,16 +5011,29 @@ mod tests {
         item.geometry.item_id = "{IMPORT-2}".into();
         track.items = vec![item];
         let guid = track.guid.clone();
-        document.ui_tracks.lock_or_recover().insert(guid, track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(guid, track);
         assert_eq!(
             document
-                .resolve_pending_imports(&document.import_claims())
+                .resolve_pending_imports(
+                    &document
+                        .import_claims()
+                        .expect("the inventory is free in this test")
+                )
                 .len(),
             1
         );
         assert!(
             document
-                .resolve_pending_imports(&document.import_claims())
+                .resolve_pending_imports(
+                    &document
+                        .import_claims()
+                        .expect("the inventory is free in this test")
+                )
                 .is_empty(),
             "同一条导入不许被转正两次"
         );
@@ -4562,7 +5069,11 @@ mod tests {
         );
         assert!(
             !document
-                .resolve_pending_imports(&document.import_claims())
+                .resolve_pending_imports(
+                    &document
+                        .import_claims()
+                        .expect("the inventory is free in this test")
+                )
                 .iter()
                 .any(|done| done.item == "{IMPORT-3}"),
             "没有 region 也没有清单条目时，账本不许把它转正"
@@ -4587,7 +5098,9 @@ mod tests {
             rounds: 0,
             stall_reported: false,
         });
-        let claims = document.import_claims();
+        let claims = document
+            .import_claims()
+            .expect("the inventory is free in this test");
         // 同一线程先把账本拿在手上 —— 这正是曾经把宿主卡死的形状。
         let held = document.pending_imports.lock_or_recover();
         document.publish_pending_imports(&claims);
@@ -4624,10 +5137,12 @@ mod tests {
         other.id = "other".into();
         other.items[0].geometry.item_id = "{SOMETHING-ELSE}".into();
         let other_guid = other.guid.clone();
-        document
-            .ui_tracks
-            .lock_or_recover()
-            .insert(other_guid, other);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(other_guid, other);
 
         document.begin_pending_import(crate::render::document::PendingImport {
             item: "{IMPORT-LATE}".into(),
@@ -4651,7 +5166,12 @@ mod tests {
         item.geometry.item_id = "{IMPORT-LATE}".into();
         track.items = vec![item];
         let guid = track.guid.clone();
-        document.ui_tracks.lock_or_recover().insert(guid, track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(guid, track);
         document.present_host_inventory(&mut timeline, "");
         assert!(
             !document.pending_import_for_source("C:/audio/late.wav"),
@@ -4675,10 +5195,12 @@ mod tests {
     /// 的读数，不是原因。
     ///
     /// 【为什么这条用例必须走 `present_host_inventory`】缺陷不在对账逻辑里，而在**组合**里：
-    /// `present_host_inventory` 从 `ui_tracks.lock_or_recover()` 那一行起整段持有 guard，
+    /// `present_host_inventory` 曾从 `ui_tracks.lock_or_recover()` 那一行起整段持有 guard，
     /// 并在函数末尾调对账；对账为了回答"这条 item 在不在清单里"**再取一次** `ui_tracks`。
-    /// `std::sync::Mutex` 不可重入 ⇒ 同一线程自锁。单独调 `resolve_pending_imports` 的
-    /// 用例永远看不到它 —— 这正是上一轮四条待定导入用例全绿、现场却必挂的原因。
+    /// `std::sync::Mutex` 不可重入 ⇒ 同一线程自锁。现在两张表都是 Arc 快照
+    /// （见 `DocumentSession` 的字段说明），这条用例钉住"整段持有 guard"不会回来。
+    /// 单独调 `resolve_pending_imports` 的用例永远看不到旧缺陷 —— 这正是上一轮四条待定
+    /// 导入用例全绿、现场却必挂的原因。
     ///
     /// 【为什么要一个线程加超时】自锁的表现是"永不返回"，直接调用的失败形态是整个测试
     /// 进程挂死 —— 那在 CI 上只会变成一次超时，看不出是哪一条。这里把"没有返回"本身
@@ -4697,7 +5219,12 @@ mod tests {
         item.geometry.item_id = "{IMPORT-LOCK}".into();
         track.items = vec![item];
         let guid = track.guid.clone();
-        document.ui_tracks.lock_or_recover().insert(guid, track);
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(guid, track);
         document.begin_pending_import(crate::render::document::PendingImport {
             item: "{IMPORT-LOCK}".into(),
             source_path: "C:/audio/lock.wav".into(),
@@ -4852,5 +5379,234 @@ mod tests {
         };
         apply_fade_projection(&mut timeline, &projection, "ui-");
         assert_eq!(timeline.clips[0].fade_in_sec, 0.25);
+    }
+
+    /// **WP-5 回归：旧的 `region_items → ui_tracks` 反向取锁不再阻塞。**
+    ///
+    /// 现场的三锁环里，`publish_host_audio` 先持 `region_items` 再等 `ui_tracks`，
+    /// 而 `present_host_inventory` 正持着 `ui_tracks` 等 `region_items`。现在两张表
+    /// 都是 Arc 快照：读者只在 clone 的那一刻取锁，不跨表持有。这里让一个线程持着
+    /// `ui_tracks` 再取 `region_items`，同时让发布线程跑完 —— 旧实现会在后者等
+    /// `ui_tracks` 时把两边一起锁死。
+    #[test]
+    fn publish_host_audio_does_not_block_region_items() {
+        use std::sync::mpsc;
+        let document = Arc::new(DocumentSession::new(40_105));
+        let (holding, holding_rx) = mpsc::channel();
+        let (proceed, proceed_rx) = mpsc::channel();
+        let (holder_done, holder_done_rx) = mpsc::channel();
+        let holder = {
+            let document = Arc::clone(&document);
+            std::thread::spawn(move || {
+                let tracks = document
+                    .ui_tracks
+                    .lock_or_recover_ranked(crate::sync::LockRank::UiTracks);
+                let _ = holding.send(());
+                let _ = proceed_rx.recv_timeout(std::time::Duration::from_secs(5));
+                // 旧 publish_host_audio 会持 region_items 等 ui_tracks；若它仍那样，
+                // 这一句将永远拿不到 region_items。
+                let _items = document
+                    .region_items
+                    .lock_or_recover_ranked(crate::sync::LockRank::RegionItems);
+                drop(tracks);
+                let _ = holder_done.send(());
+            })
+        };
+        assert!(holding_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .is_ok());
+        let (published, published_rx) = mpsc::channel();
+        let publisher = {
+            let document = Arc::clone(&document);
+            std::thread::spawn(move || {
+                let _ = document.publish_host_audio(None);
+                let _ = published.send(());
+            })
+        };
+        // 给发布线程时间走到第二张表；旧实现在这里会卡在 ui_tracks 上。
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let _ = proceed.send(());
+        assert!(
+            published_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_ok(),
+            "publish_host_audio 没有返回：它仍持着 region_items 等 ui_tracks"
+        );
+        assert!(
+            holder_done_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_ok(),
+            "持 ui_tracks 的线程拿不到 region_items：快照仍在跨表持锁"
+        );
+        // 失败时这里会挂死；成功后线程都已结束。
+        if !holder.is_finished() || !publisher.is_finished() {
+            return;
+        }
+        let _ = holder.join();
+        let _ = publisher.join();
+    }
+
+    /// **WP-5 回归：三线程重现 00:36:38 的三角，旧实现挂死、新实现有界完成。**
+    ///
+    /// T1 持 `transaction` 走 `workspace_timeline_locked`（transaction → timeline →
+    /// region_items），T2 走 `publish_host_audio`（快照），T3 走
+    /// `present_host_inventory`（旧实现持 ui_tracks → 再取 region_items）。
+    #[test]
+    fn three_thread_lock_order_no_cycle() {
+        use std::sync::mpsc;
+        let document = Arc::new(DocumentSession::new(40_106));
+        let host = crate::host::MockHost::new();
+        host.enable_media();
+        host.clear_markers();
+        host.inventory_enabled.set(true);
+        let api = Arc::new(host.client());
+        let mut track = api.ui_track(&|| true).unwrap();
+        track.id = "track".into();
+        Arc::make_mut(
+            &mut *document
+                .ui_tracks
+                .lock_or_recover_ranked(crate::sync::LockRank::UiTracks),
+        )
+        .insert(track.guid.clone(), track);
+        *document
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline) =
+            Some(TimelineState::default());
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        let (done, done_rx) = mpsc::channel();
+        const ROUNDS: usize = 40;
+        let mut threads = Vec::new();
+        {
+            let document = Arc::clone(&document);
+            let barrier = Arc::clone(&barrier);
+            let done = done.clone();
+            threads.push(std::thread::spawn(move || {
+                for _ in 0..ROUNDS {
+                    barrier.wait();
+                    let _transaction = document.transaction.lock_or_recover_named(
+                        crate::sync::DOCUMENT_TRANSACTION,
+                        crate::sync::LockRank::Transaction,
+                    );
+                    let _ = document.workspace_timeline_locked();
+                }
+                let _ = done.send(());
+            }));
+        }
+        {
+            let document = Arc::clone(&document);
+            let barrier = Arc::clone(&barrier);
+            let done = done.clone();
+            threads.push(std::thread::spawn(move || {
+                for _ in 0..ROUNDS {
+                    barrier.wait();
+                    let _ = document.publish_host_audio(None);
+                }
+                let _ = done.send(());
+            }));
+        }
+        {
+            let document = Arc::clone(&document);
+            let barrier = Arc::clone(&barrier);
+            let done = done.clone();
+            threads.push(std::thread::spawn(move || {
+                for _ in 0..ROUNDS {
+                    barrier.wait();
+                    let mut timeline = TimelineState::default();
+                    document.present_host_inventory(&mut timeline, "");
+                }
+                let _ = done.send(());
+            }));
+        }
+        for worker in 0..3 {
+            assert!(
+                done_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .is_ok(),
+                "worker {worker} 没有在有界时间内完成：三线程锁环仍然存在"
+            );
+        }
+        for thread in threads {
+            let _ = thread.join();
+        }
+    }
+}
+/// 把非 ARA 工作区里的 MIDI item 投影成编辑器时间线。
+///
+/// ARA 的 present_host_inventory 以 region 为身份来源，而普通插入没有 region；
+/// 把 MIDI-only 轨道塞进那条函数会让音频可见性规则跟着变。这里只做一件事：
+/// 把工作区里的 target 变成可编辑的 MIDI 片段。
+pub(crate) fn present_host_midi(
+    timeline: &mut hifishifter_kernel::state::TimelineState,
+    workspace: &crate::host::midi_workspace::HostMidiWorkspace,
+    namespace: &str,
+) {
+    let prefix = |id: &str| format!("{namespace}{id}");
+    for host_track in workspace.tracks() {
+        let targets: Vec<_> = workspace
+            .targets()
+            .filter(|target| target.track_guid == host_track.guid)
+            .collect();
+        if targets.is_empty() {
+            continue;
+        }
+        let track_id = prefix(&format!("host-track-{}", host_track.guid));
+        if !timeline.tracks.iter().any(|track| track.id == track_id) {
+            if let Ok(mut track) =
+                serde_json::from_value::<hifishifter_kernel::state::Track>(serde_json::json!({
+                    "id": track_id,
+                    "name": host_track.name,
+                    "order": host_track.order,
+                    "compose_enabled": false,
+                }))
+            {
+                track.parent_id = host_track
+                    .parent_guid
+                    .as_ref()
+                    .map(|guid| prefix(&format!("host-track-{guid}")));
+                timeline.tracks.push(track);
+            }
+        }
+        for target in targets {
+            let clip_id = prefix(&target.clip_id);
+            if !timeline.clips.iter().any(|clip| clip.id == clip_id) {
+                let Some(mut clip) =
+                    materialise_presented_clip(&target.item, &clip_id, &track_id, &prefix)
+                else {
+                    continue;
+                };
+                clip.track_id = track_id.clone();
+                clip.name = if !target.item_name.trim().is_empty() {
+                    target.item_name.clone()
+                } else {
+                    target.take_name.clone()
+                };
+                if let Some(data) = target.data() {
+                    clip.set_midi_take(data.clone());
+                }
+                timeline.clips.push(clip);
+            }
+            let Some(clip) = timeline.clips.iter_mut().find(|clip| clip.id == clip_id) else {
+                continue;
+            };
+            clip.track_id = track_id.clone();
+            clip.start_sec = target.start_sec;
+            clip.length_sec = target.length_sec;
+            clip.playback_rate = target.playback_rate as f32;
+            clip.reversed = target.reversed;
+            clip.loop_enabled = target.item.geometry.loop_source;
+            clip.muted = target.item.geometry.muted;
+            clip.source_path = None;
+            if !target.item_name.trim().is_empty() {
+                clip.name = target.item_name.clone();
+            } else if !target.take_name.trim().is_empty() {
+                clip.name = target.take_name.clone();
+            }
+            if let Some(data) = target.data() {
+                clip.set_midi_take(data.clone());
+            }
+            timeline.project_sec = timeline
+                .project_sec
+                .max(target.start_sec + target.length_sec);
+        }
     }
 }

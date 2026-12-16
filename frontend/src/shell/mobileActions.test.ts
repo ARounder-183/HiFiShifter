@@ -20,6 +20,8 @@ const EXPECTED_ABSENT = new Set<string>([
     "edit.pasteVocalShifter",
     // 宿主相关：移动端没有 DAW。
     "host.handKeyboardToHost",
+    // 自动滚屏：移动端工具栏 sheet 里已有按钮（见 MOBILE_UNAVAILABLE）。
+    "view.toggleAutoScroll",
     // 快速搜索弹窗内部的导航键。
     // 抽屉自己就是搜索面板：再摆一个「打开快速搜索」等于让用户从一个搜索框
     // 跳到另一个搜索框。

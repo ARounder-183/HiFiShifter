@@ -740,7 +740,7 @@ impl ProcessingPass {
         // 尾巴要用它：离线块同样有"最后一块的宿主位置"。
         self.last_raw.store(raw_start, Ordering::Release);
         if new_pass {
-            log::info!(
+            log::debug!(
                 "[capture] pass begin run={} kind=offline raw={} local={} frames={} same_run={}",
                 self.run_id(),
                 raw_start,
@@ -981,7 +981,7 @@ impl ProcessingPass {
         );
         // 【取证】每个 pass 的第一块一行：run 序号、判据结论、宿主位置与本地起点。
         // 现场判据是"hash 按 pass 周期性重复且 local 每 pass 从 0 开始"（见计划 §5.3.3）。
-        log::info!(
+        log::debug!(
             "[capture] pass begin run={} pass={} gap_ms={} kind=frozen raw={} local={} frames={} silent={} same_run={}",
             self.run_id(),
             self.run_passes.load(Ordering::Acquire),

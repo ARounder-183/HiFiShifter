@@ -1,14 +1,15 @@
 /*
  * 布局树的递归渲染。
  *
- * 【为什么尺寸用 flex 而不是算好的像素】`splitRect` 已经能算出精确矩形（落点
- * 判定用它），但渲染若也按像素写死，窗口每次缩放都要重算整棵树并触发全量
- * 重渲染。改用 flex：比例侧 `flex-grow: ratio / flex-basis: 0`，固定侧
- * `flex: 0 0 <px>` —— 与 `splitRect` 的分配规则等价（剩余空间按 grow 分配），
- * 却由浏览器在合成阶段完成，窗口缩放零 React 成本。
+ * 【为什么尺寸用 flex 而不是算好的像素】渲染若按像素写死，窗口每次缩放都要重算
+ * 整棵树并触发全量重渲染。改用 flex：比例侧 `flex-grow: ratio / flex-basis: 0`，
+ * 固定侧 `flex: 0 0 <px>` —— 剩余空间按 grow 分配，由浏览器在合成阶段完成，
+ * 窗口缩放零 React 成本。
  *
- * 两处必须保持一致：`splitRect` 用于落点判定与浮动夹紧，flex 用于渲染。
- * 它们的等价关系是"available * ratio"与"flex-basis:0 按 grow 分 available"。
+ * 【为什么没有第二份「纯几何」的矩形计算】曾经有 `splitRect` / `formRectInRoot`：
+ * 它们唯一的用途是「打开 MIDI 编辑器时，在重渲染之前量出面板有多高」。那个判断
+ * 已经删掉（见 `openMidiEditor` 的「为什么只有三步」），于是两套并行的尺寸规则
+ * 只剩下一套 —— 渲染就是布局的唯一事实。
  */
 
 import { useCallback, useRef } from "react";

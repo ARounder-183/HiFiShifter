@@ -29,6 +29,17 @@ function flushFrames(): void {
     for (const callback of pending) callback();
 }
 
+/*
+ * 真帧调度器的引用。
+ *
+ * 【为什么必须自己记】`vi.restoreAllMocks()` 只还原 **spy / mock**，而这里是裸赋值。
+ * 这个文件把 rAF 换成一个**永不执行**的队列（用例自己 `flushFrames()`），文件结束时
+ * 不放回去，同一个 worker 里后面所有依赖真 rAF 的用例都会永远等不到帧 ——
+ * `paramBlockDrag` 就是这么红的（它按 250ms 上限等一帧，等不到就断言失败）。
+ */
+const realRequestAnimationFrame = globalThis.requestAnimationFrame;
+const realCancelAnimationFrame = globalThis.cancelAnimationFrame;
+
 beforeEach(() => {
     frames.length = 0;
     globalThis.requestAnimationFrame = ((callback: () => void) => {
@@ -41,6 +52,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    globalThis.requestAnimationFrame = realRequestAnimationFrame;
+    globalThis.cancelAnimationFrame = realCancelAnimationFrame;
     vi.restoreAllMocks();
 });
 
@@ -60,7 +73,6 @@ function makeDeps(overrides: Partial<Record<string, unknown>> = {}) {
     const vibratoStateRef = { current: null };
     const onEdgeScrolledRef = { current: null as ((clientX: number) => void) | null };
     const commitStroke = vi.fn(async (_points: unknown, _mode: string) => {});
-    const applyPostStrokeSmoothing = vi.fn(async (_points: unknown, _mode: string) => {});
     const applyDenseToLiveEdit = vi.fn();
     const requestWaveformRepaint = vi.fn();
     const invalidate = vi.fn();
@@ -73,7 +85,6 @@ function makeDeps(overrides: Partial<Record<string, unknown>> = {}) {
     const edgeScroll = { track: vi.fn(), stop: vi.fn() };
     const deps = {
         applyDenseToLiveEdit,
-        applyPostStrokeSmoothing,
         clearActivePointerGestureEnd,
         commitStroke,
         createFineAdjustedPointerState: vi.fn(() => ({})),
@@ -117,7 +128,6 @@ function makeDeps(overrides: Partial<Record<string, unknown>> = {}) {
         strokeRef,
         liveEditActiveRef,
         commitStroke,
-        applyPostStrokeSmoothing,
         applyDenseToLiveEdit,
         requestWaveformRepaint,
         invalidate,
@@ -197,8 +207,9 @@ test("一次拖拽会逐点累积并只提交一次", async () => {
     expect(h.commitStroke).toHaveBeenCalledTimes(1);
     const committed = h.commitStroke.mock.calls[0][0] as Array<{ frame: number }>;
     expect(committed.map((point) => point.frame)).toEqual([280, 300, 320]);
-    expect(h.applyPostStrokeSmoothing).toHaveBeenCalledTimes(1);
-    // 松手后引用必须清空，否则下一次按下会带着上一笔的轨迹。
+    // 平滑不再是一个独立步骤：它已经是提交的一个阶段（见 `strokePostProcess.ts`），
+    // 因此松手只留下**一次** `commitStroke`，没有第二次读回 / 写入。
+    expect(h.commitStroke).toHaveBeenCalledTimes(1); // 松手后引用必须清空，否则下一次按下会带着上一笔的轨迹。
     expect(h.strokeRef.current).toBeNull();
 });
 
@@ -300,4 +311,50 @@ test("音高类参数的手势开始与结束会通知外部（吸附提示用�
     await Promise.resolve();
 
     expect(h.onPitchSnapGestureActiveChange).toHaveBeenCalledWith(false);
+});
+
+/*
+ * ── N-14：提交失败不得变成 unhandledrejection ────────────────────────────────
+ *
+ * `pointerup` 里的提交是 fire-and-forget 的 IIFE。没有 `.catch` 时，任何一次抛错
+ * 都会变成一条 unhandledrejection：控制台里一行红字，而用户看到的是"画完没反应"——
+ * 两件事对不上，排查的人只能靠猜。`commitStroke` 内部对 IPC 失败已自兜底，但
+ * "它自己也可能抛"（例如超长笔画被拒收之后的边界分支）这一层没人管。
+ */
+test("commitStroke 抛错时不会产生 unhandledrejection", async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown): void => {
+        rejections.push(reason);
+    };
+    /*
+     * 通过 `globalThis` 取 Node 的 `process`：本工程的 tsconfig 只带 DOM 类型，
+     * 直接写 `process` 会让 `tsc -b` 报 "Cannot find name 'process'"（构建门禁会挂）。
+     */
+    const nodeProcess = (
+        globalThis as unknown as {
+            process: {
+                on(event: "unhandledRejection", listener: (reason: unknown) => void): void;
+                off(event: "unhandledRejection", listener: (reason: unknown) => void): void;
+            };
+        }
+    ).process;
+    nodeProcess.on("unhandledRejection", onRejection);
+    try {
+        const h = makeDeps({
+            commitStroke: vi.fn(async () => {
+                throw new Error("boom");
+            }),
+        });
+        press(h.deps);
+        move(150, 110);
+        move(160, 120);
+        flushFrames();
+        up();
+        // 让 IIFE 的 catch 与 Node 的 unhandledRejection 判定各跑一轮。
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(rejections).toEqual([]);
+    } finally {
+        nodeProcess.off("unhandledRejection", onRejection);
+    }
 });

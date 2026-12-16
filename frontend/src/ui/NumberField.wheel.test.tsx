@@ -191,6 +191,50 @@ test("清空后按 Enter：回退显示，不提交 0", async () => {
     expect(el.value).toBe("4096");
 });
 
+/*
+ * 滚轮归属判据（wheelPolicy）的回归：同一个 AppNumberField 在可滚动容器里
+ * 未聚焦时不得吃滚轮 —— 事件必须继续冒泡给容器（defaultPrevented === false）。
+ * 聚焦之后才轮到数值步进。
+ */
+test("可滚动祖先里：未聚焦滚轮不改值也不 preventDefault；聚焦后改值", async () => {
+    const onCommit = vi.fn();
+    let scroller: HTMLDivElement | null = null;
+    await render(
+        <div
+            ref={(el) => {
+                if (!el) return;
+                el.style.overflowY = "auto";
+                Object.defineProperty(el, "scrollHeight", { configurable: true, value: 300 });
+                Object.defineProperty(el, "clientHeight", { configurable: true, value: 100 });
+                scroller = el;
+            }}
+        >
+            <AppNumberField value={4096} unit="integer" min={0} onCommit={onCommit} />
+        </div>,
+    );
+    expect(scroller).toBeTruthy();
+    const el = input(container);
+
+    const first = new WheelEvent("wheel", { deltaY: -100, bubbles: true, cancelable: true });
+    await act(async () => {
+        el.parentElement!.dispatchEvent(first);
+    });
+    await nextFrame();
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(first.defaultPrevented, "未聚焦时不得 preventDefault：容器还要滚").toBe(false);
+
+    await act(async () => {
+        el.focus();
+    });
+    const second = new WheelEvent("wheel", { deltaY: -100, bubbles: true, cancelable: true });
+    await act(async () => {
+        el.parentElement!.dispatchEvent(second);
+    });
+    await nextFrame();
+    expect(onCommit.mock.calls.at(-1)?.[0]).toBe(4097);
+    expect(second.defaultPrevented).toBe(true);
+});
+
 test("清空后失焦：回退显示，不提交 min（不被静默改成下界）", async () => {
     const onCommit = vi.fn();
     await render(<AppNumberField value={4096} unit="integer" min={100} onCommit={onCommit} />);

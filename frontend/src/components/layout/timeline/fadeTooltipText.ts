@@ -39,6 +39,7 @@ import type { FadeLengthFormatContext } from "./timeFormat";
 import { FadeShapeIcon } from "./FadeShapeIcon";
 import { HS_TOOLTIP_CONTENT_EVENT } from "../../../components/AppTooltip";
 import { SHAPE_LABEL_KEYS } from "./reaperFade";
+import { withDeltaText } from "../shared/deltaText";
 
 export type { FadeLengthFormatContext };
 
@@ -81,11 +82,6 @@ function formatDirDelta(delta: number | null | undefined): string | null {
     const rounded = Math.round(delta * 100) / 100;
     if (rounded === 0) return null;
     return `${rounded > 0 ? "+" : ""}${rounded.toFixed(2)}`;
-}
-
-/** `值[ [±增量]]`：增量缺席时只给值（悬停态）。 */
-function withDelta(value: string, delta: string | null): string {
-    return delta === null ? value : `${value} [${delta}]`;
 }
 
 /** 信息行内联图标的统一尺寸（与上下文菜单图标一致）。 */
@@ -212,7 +208,7 @@ function lengthLine(
     formatCtx: FadeLengthFormatContext,
     delta: FadeInfoDelta | undefined,
 ): string {
-    return withDelta(
+    return withDeltaText(
         formatDurationText(Math.max(0, lengthSec), formatCtx),
         formatSignedDurationTextOrNull(delta?.lengthSec, formatCtx),
     );
@@ -221,7 +217,7 @@ function lengthLine(
 /** 曲率行的值部分：`{±0.00}[ [±增量]]`。 */
 function dirLine(dir: number, delta: FadeInfoDelta | undefined): string {
     const safe = Number.isFinite(dir) ? dir : 0;
-    return withDelta(`${safe >= 0 ? "+" : ""}${safe.toFixed(2)}`, formatDirDelta(delta?.dir));
+    return withDeltaText(`${safe >= 0 ? "+" : ""}${safe.toFixed(2)}`, formatDirDelta(delta?.dir));
 }
 
 /**

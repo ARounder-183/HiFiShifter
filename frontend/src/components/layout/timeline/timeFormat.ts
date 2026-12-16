@@ -8,6 +8,7 @@
  * - clock        时:分:秒.毫秒
  */
 import type { TimeUnit, TimeUnitChoice } from "../../../features/session/sessionTypes.ts";
+import { growStepUntilSpacing } from "../../../utils/loopBudget.ts";
 import { gridStepBeats } from "./grid.ts";
 import type { TempoMap, BarBeat } from "../../../utils/tempoMap.ts";
 import {
@@ -637,9 +638,13 @@ export function selectRulerStep(args: {
     // 每 2 个小节、每 4 个小节、每 8 个小节……以此类推，可持续无限放大。
     // 始终以“每小节拍数”为基础倍增，保证标签始终与小节均匀对齐。
     const bpb = normalizeBeatsPerBar(beatsPerBar);
-    let step = bpb;
-    while (step * pxPerBeat < spacing - 1e-9) {
-        step *= 2;
-    }
-    return step;
+    // 【为什么不再裸写 while】`pxPerBeat <= 0` 或 `NaN` 时，`step * pxPerBeat` 永远
+    // 达不到 `spacing`，而 `step` 只会继续翻倍 —— 那是主线程上的死循环，且它就在
+    // **渲染路径**里（见 `utils/loopBudget` 的模块文档）。
+    return growStepUntilSpacing({
+        step: bpb,
+        unit: pxPerBeat,
+        target: spacing - 1e-9,
+        label: "timeFormat.selectRulerStep",
+    });
 }

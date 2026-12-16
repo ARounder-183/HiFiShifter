@@ -254,9 +254,15 @@ describe("插件占用的按键集合", () => {
         const strokes = collectOwnedStrokes(DEFAULT_KEYBINDINGS, PLUGIN_NO_TRANSPORT);
         const codes = strokes.map((item) => item.code);
         // 播放 / 停止 / 节拍器 / 工具键都在里面。
-        for (const code of ["Space", "Enter", "Tab", "F6", "F7", "F8", "F9", "F10"]) {
+        for (const code of ["Space", "Enter", "F6", "F7", "F8", "F9", "F10"]) {
             expect(codes, code).toContain(code);
         }
+        /*
+         * 【为什么 Tab 不在这张表里】工具族切换曾绑在 Tab 上，于是"按 Tab 移动焦点"
+         * 在这块面板里永远做不到 —— window 捕获先把它吃掉了。它已改绑 F6，插件不再
+         * 占用 Tab。这条**反向**断言把那个修复钉住：谁把它绑回 Tab，这里就会红。
+         */
+        expect(codes, "Tab").not.toContain("Tab");
         // 字母键不在可让表里，因此不进集合（它们本来也不可能被让出去）。
         expect(codes).not.toContain("KeyS");
         // 稳定顺序：同一输入两次必须逐项相同（日志与测试都依赖它）。
@@ -264,14 +270,19 @@ describe("插件占用的按键集合", () => {
     });
 
     test("用户改键之后集合跟着变", () => {
+        /*
+         * 【为什么用 F3 而不是 F2】F2 自 2026-12-09 起是 MIDI 编辑器的「音符属性」
+         * 默认键位 —— 拿它当夹具，默认表里本来就有 F2，改键后的集合与默认表相同，
+         * 这条用例就会在"产品其实工作正常"时变红。F3 仍然空闲，才量得到"改键传导"。
+         */
         const keybindings: KeybindingMap = {
             ...DEFAULT_KEYBINDINGS,
-            "playback.toggle": [{ key: "f2" }],
+            "playback.toggle": [{ key: "f3" }],
         };
         const codes = collectOwnedStrokes(keybindings, PLUGIN_NO_TRANSPORT).map(
             (item) => item.code,
         );
-        expect(codes).toContain("F2");
+        expect(codes).toContain("F3");
         // Space 仍被占用 —— 快速搜索的试听键也是它。这正是"按物理键记账"的意义：
         // 集合回答的是"插件占用了哪些键"，不是"哪个动作用了它"。
         expect(codes).toContain("Space");

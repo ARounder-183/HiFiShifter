@@ -8,11 +8,20 @@ use std::ffi::{c_char, c_void};
 pub(super) mod item_chunk;
 pub(crate) use item_chunk::RewrittenItem;
 mod write;
-pub(crate) use write::{HostClipTarget, HostUndoBlock};
+pub(crate) use write::{anchor_label, HostClipTarget, HostUndoBlock};
+/// "宿主正在 `Undo_EndBlock2` 里"与"它来取过几次状态"（诊断，见 `write.rs`）。
+///
+/// 【为什么要在这里再导出一次】`getState` 落在 `render::extension::session` 上，
+/// 而那个模块不是 `reaper` 的子模块 —— 没有这条再导出，判据只能写在宿主适配层里，
+/// 而它恰好是唯一**看不到**回调的地方。
+pub(crate) use write::{note_undo_get_state, undo_block_is_closing};
 mod media;
+mod midi;
+mod midi_time;
 pub(crate) use media::HostTrackTarget;
+pub(crate) use midi::{MidiReadPath, MidiTakeSnapshot};
 mod ui_inventory;
-pub(crate) use ui_inventory::{inventory_content_matches, UiItem, UiTrack};
+pub(crate) use ui_inventory::{inventory_content_matches, UiItem, UiTake, UiTrack};
 mod folder;
 /// FX 旁通 / 离线读数（宿主是否仍在读我们的输出）。
 mod fx_state;
@@ -186,6 +195,8 @@ pub(crate) struct NativeHost {
     history: Option<write::HistoryApi>,
     media: Option<media::MediaApi>,
     extended_media: Option<media::ExtendedMedia>,
+    /// REAPER 原生 MIDI 读写束。缺省时 MIDI 入口整体不可用（ARA-only 语义）。
+    midi: Option<midi::MidiApi>,
     validate: Option<Validate>,
     fade_axes_v2: Option<bool>,
     /// 宿主原始版本串（`GetAppVersion`，如 `"7.81/x64"`）；读不出来时为 `None`。
@@ -226,12 +237,30 @@ pub(crate) struct NativeHost {
     /// 记录新条目时先丢掉所有索引大于它的旧记录，于是"用户回退后再编辑"造成的重编号
     /// 不会留下错位的时间。宿主的自有条目（不是本插件创建的）没有时间，读作 `null`。
     undo_entry_times: std::sync::Mutex<std::collections::BTreeMap<i32, u64>>,
+    /// 写 undo 锚点的宿主入口（可选：缺它时退化为“无宿主条目”，并记 Warn）。
+    undo_anchor: Option<write::UndoAnchorApi>,
     /// 需要在宿主线程结束、但 `Drop` 发生在别的线程上的 Undo 块（项目指针）。
     ///
     /// 【为什么是队列】见 `HostUndoBlock::drop`：就地阻塞投递会在"Drop 跑在宿主
     /// 线程正等的那把锁上"时自锁。队列由 [`NativeHost::drain_undo_ends`] 在宿主
     /// 线程上排空。
-    undo_ends: std::sync::Mutex<Vec<usize>>,
+    undo_ends: std::sync::Mutex<
+        Vec<(
+            usize,
+            Option<String>,
+            bool,
+            std::sync::Arc<write::UndoBlockClose>,
+        )>,
+    >,
+    /// 上一次观察到的宿主撤销读数（`undo_cursor_moved_back` 的"上一次"）。
+    ///
+    /// 【为什么需要记住"上一次"】`setState` 到达时，"宿主在回放撤销栈"与"宿主把刚才
+    /// 那份又交了一遍"是同一个形状：两者都不进编辑会话、都不经过插件自己的撤销按钮。
+    /// 唯一可证的差别是**游标方向** —— 回放让它变小，重复交付让它不动。判据必须拿
+    /// 两次读数相比，所以这一次读数必须留下。
+    undo_cursor: std::sync::Mutex<Option<write::UndoReading>>,
+    /// 参数历史读数缓存：entry / num_entries 不变时不重复逐轨读 anchor。
+    undo_reading_cache: std::sync::Mutex<Option<write::UndoReading>>,
     /// 本实例**持有**一个节拍引用（只有它为真时才在析构里减计数）。
     host_timer_held: std::sync::atomic::AtomicBool,
     /// 节拍此刻是否挂着（不论是谁挂的）。`refresh_host_transport_tick` 读它决定要不要自愈。
@@ -415,11 +444,30 @@ impl NativeHost {
             // 导出与宿主无关：两条后端都只读授权 PCM 再写用户选定的文件。
             export_audio: true,
             export_data: true,
+            midi_read: self.can_read_midi(),
+            // midi_create 仍然不能在 take FX 下做：它要凭空建 item。
+            midi_create: self.can_create_midi() && !take_fx,
+            /*
+             * 【为什么 midi_write 不再排除 take FX】MIDI 写回的目标是**绑定的 take**，
+             * 而 take FX 的 parent(2) 就是那条 take —— 正常路径。此前把 take FX 关掉，
+             * 等于把 REAPER 里最常见的 ARA 插入位置整个标成只读：用户在 take FX
+             * 上装插件，MIDI 片段一律不可编辑。
+             */
+            midi_write: self.can_write_midi(),
+            midi_bake: self.can_create_midi() && self.can_write_midi() && !take_fx,
+            // split 还要 source_path 非空；那一条是**内容事实**，命令层在运行时判。
+            midi_split_tracks: self.can_create_midi() && self.can_write_midi() && !take_fx,
             // 【为什么恒为 false】REAPER 走的是原生扩展 + ARA，素材由 ARA 逐个 region
             // 授权。Capture 是"宿主不给片段几何时"的替代通路，两者不会同时成立；
             // 声明 true 会让前端在 REAPER 上也露出录制入口，而它录进来的东西
             // 会和 ARA 已经提供的 region 打架。
             capture: false,
+            // 【为什么只报 params-only】解析器已经下沉到 hifishifter-clipboard，
+            // 参数线粘贴在插件里完整可用；而"粘贴整个 VS 工程"要建轨 + 建 item +
+            // 导入媒体，这条通路在插件侧尚未实现。报 full 会让用户点下去得到一个
+            // 必然失败的工程入口 —— 能力位必须说真话。
+            vs_clipboard:
+                hifishifter_kernel::editor::host::VsClipboardCapability::plugin_platform_default(),
         }
     }
 }
@@ -667,6 +715,42 @@ impl NativeHost {
                 at,
                 direction: take_direction,
             });
+        // MIDI 读能力的最小束：缺任一必需函数就整体为 None，前端据此置灰，
+        // 而不是在用户点击后才撞一条半途失败。
+        let midi = match (
+            lookup!(c"TakeIsMIDI", midi::TakeIsMidi),
+            lookup!(c"MIDI_CountEvts", midi::MidiCountEvts),
+            lookup!(c"MIDI_GetNote", midi::MidiGetNote),
+            lookup!(c"MIDI_GetAllEvts", midi::MidiGetAllEvts),
+            lookup!(c"MIDI_GetProjTimeFromPPQPos", midi::MidiProjTimeFromPpq),
+            lookup!(c"GetActiveTake", midi::ActiveTake),
+        ) {
+            (
+                Some(take_is_midi),
+                Some(count),
+                Some(get_note),
+                Some(get_all),
+                Some(proj_time),
+                active_take,
+            ) => Some(midi::MidiApi {
+                active_take,
+                take_is_midi,
+                count,
+                get_note,
+                get_all,
+                set_all: lookup!(c"MIDI_SetAllEvts", midi::MidiSetAllEvts),
+                hash: lookup!(c"MIDI_GetHash", midi::MidiGetHash),
+                proj_time_from_ppq: proj_time,
+                ppq_from_proj_time: lookup!(
+                    c"MIDI_GetPPQPosFromProjTime",
+                    midi::MidiPpqFromProjTime
+                ),
+                sort: lookup!(c"MIDI_Sort", midi::MidiSort),
+                create_item: lookup!(c"CreateNewMIDIItemInProj", midi::CreateMidiItem),
+                track_fx_instrument: lookup!(c"TrackFX_GetInstrument", midi::TrackFxInstrument),
+            }),
+            _ => None,
+        };
         let tracks = match (
             lookup!(c"InsertTrackInProject", media::InsertTrack),
             lookup!(c"CountTracks", media::CountTracks),
@@ -888,6 +972,10 @@ impl NativeHost {
             }
             _ => None,
         };
+        let undo_anchor = lookup!(c"CountTracks", folder::CountTracks)
+            .zip(lookup!(c"GetTrack", folder::GetTrack))
+            .zip(lookup!(c"GetSetMediaTrackInfo_String", folder::TrackText))
+            .map(|((count, get), text)| write::UndoAnchorApi { count, get, text });
         // FX 旁通读数：**每条链**各自四件，缺一不可（缺了就整体降级为 Unknown）。
         //
         // 【为什么 take 侧独立可选】`TakeFX_*` 是后来才进宿主的一族。缺它时 take 链上
@@ -960,6 +1048,7 @@ impl NativeHost {
             history,
             media,
             extended_media,
+            midi,
             validate,
             fade_axes_v2,
             app_version,
@@ -971,7 +1060,10 @@ impl NativeHost {
             bypass_note: std::sync::Mutex::new(String::new()),
             item_track,
             undo_entry_times: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            undo_anchor,
             undo_ends: std::sync::Mutex::new(Vec::new()),
+            undo_cursor: std::sync::Mutex::new(None),
+            undo_reading_cache: std::sync::Mutex::new(None),
             kicked_peaks: std::sync::Mutex::new(std::collections::VecDeque::new()),
             auto_fade_intent: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             action_ids: std::sync::Mutex::new(std::collections::BTreeMap::new()),
@@ -1033,6 +1125,17 @@ impl NativeHost {
         self.auto_fade_intent
             .lock_or_recover()
             .insert(item_id.to_owned(), (auto_in, auto_out));
+    }
+
+    /// 宿主撤销 / 重做 / 回放之后：本会话记住的 auto fade **目标**全部失效。
+    ///
+    /// 【为什么必须清】`model_auto_fades` 只要 map 里有这条 item 就返回缓存值、
+    /// 完全不看宿主读数。宿主 undo 会恢复 `D_FADE*LEN_AUTO`，但没人清缓存 ⇒
+    /// 模型仍用最后一次写下的值（常常是 0）⇒ 有效淡入退回手动值（用户看到
+    /// 「撤销后回退到第 1 步的淡入长度」）。清掉之后回读走「冷加载」分支，
+    /// 用宿主当前值播种 —— 那才是宿主撤销后的权威。
+    pub(crate) fn forget_auto_fade_intents(&self) {
+        self.auto_fade_intent.lock_or_recover().clear();
     }
     /// 这条 item 的峰值是不是已经被踢过了（见 `kicked_peaks`）。
     pub(super) fn peaks_kicked(&self, item_guid: &str) -> bool {
@@ -1096,14 +1199,26 @@ impl NativeHost {
                     // failed: host thread did not pick ...`），但它真正描述的是**宿主没在
                     // 泵**：那条线程正卡在某处（可能正是我们自己）。一行带 `pending` 与
                     // `kind` 的读数让"谁在等谁"当场可读，而不是等下一次现场复盘。
+                    static MARSHAL_TIMEOUTS: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    let total =
+                        MARSHAL_TIMEOUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let callback = crate::host::reentrancy::current_callback();
+                    let last_callback = crate::host::reentrancy::last_completed_callback();
                     hifishifter_kernel::log_limiter::emit_limited_key(
                         log::Level::Warn,
                         "host.marshal.timeout",
                         format_args!(
-                            "[host] marshal timeout kind={} waited_ms={} pending={}",
+                            "[host] marshal timeout kind={} waited_ms={} pending={} pending_kinds={} host_callback={} age_ms={} last_callback={} last_ms={} total={}",
                             std::thread::current().name().unwrap_or("unnamed"),
                             crate::host::marshal::host_thread_timeout().as_millis(),
-                            crate::host::marshal::pending()
+                            crate::host::marshal::pending(),
+                            crate::host::marshal::pending_summary(),
+                            callback.map(|value| value.0).unwrap_or("none"),
+                            callback.map(|value| value.1).unwrap_or(0),
+                            last_callback.map(|value| value.0).unwrap_or("none"),
+                            last_callback.map(|value| value.1).unwrap_or(0),
+                            total
                         ),
                     );
                 }
@@ -1371,6 +1486,147 @@ impl NativeHost {
         }
         std::str::from_utf8(&buffer[..end]).ok().map(str::to_owned)
     }
+    /// MIDI take 的**宽松几何**。
+    ///
+    /// # 为什么需要一条独立路径
+    ///
+    /// 音频 take 的严格判据（\`D_PLAYRATE\` 非零、几何全有限、\`SECTION\`/PPQ 边界一致…）
+    /// 对 MIDI take 并不成立：它没有音频源，空 take 的 \`D_LENGTH\` 可以是 0，部分宿主
+    /// 版本还会把 \`D_PLAYRATE\` 报成 0。旧实现让这些字段走 \`?\`，于是**一个 MIDI
+    /// item 的一个字段**就能让整条轨（甚至整个 owner）从清单里消失 —— 用户看到的是
+    /// "同轨的音频 item 也不见了"。
+    ///
+    /// 这里只读 MIDI item 真正拥有的字段，其余按中性值填充。读不出来就退回中性值，
+    /// **不返回 Err**：可读性差的字段不该把 item 变成不存在。
+    fn geometry_for_midi_take(
+        &self,
+        take: *mut c_void,
+        authorized: &impl Fn() -> bool,
+    ) -> Result<super::geometry::HostClipGeometry, String> {
+        use super::geometry::HostClipGeometry;
+        // 调用方（`geometry_for_take`）已经在宿主线程上；这里只做断言式守卫。
+        if std::thread::current().id() != self.thread {
+            return Err("REAPER geometry queried outside its model/UI thread".into());
+        }
+        let api = self
+            .geometry
+            .as_ref()
+            .ok_or("REAPER geometry API unavailable")?;
+        let project = self.project(authorized)?;
+        let valid = |object, kind: &std::ffi::CStr| -> Result<(), String> {
+            if checked(authorized, || unsafe {
+                (api.validate)(project, object, kind.as_ptr())
+            })? {
+                Ok(())
+            } else {
+                Err("invalid REAPER project/type ownership".into())
+            }
+        };
+        valid(project, c"ReaProject*")?;
+        if take.is_null() {
+            return Err("REAPER direct parent take unavailable".into());
+        }
+        valid(take, c"MediaItem_Take*")?;
+        let item = checked(authorized, || unsafe { (api.item)(take) })?;
+        if item.is_null() {
+            return Err("REAPER take parent item unavailable".into());
+        }
+        valid(item, c"MediaItem*")?;
+        let guid = |object, getter: Guid| -> Result<String, String> {
+            let mut bytes = [0u8; 64];
+            if !checked(authorized, || unsafe {
+                getter(object, c"GUID".as_ptr(), bytes.as_mut_ptr().cast(), false)
+            })? {
+                return Err("REAPER GUID unavailable".into());
+            }
+            if bytes[38] != 0 || bytes[0] != b'{' || bytes[37] != b'}' {
+                return Err("invalid REAPER GUID".into());
+            }
+            Ok(String::from_utf8_lossy(&bytes[..38]).into_owned())
+        };
+        let item_id = guid(item, api.item_guid)?;
+        let take_id = guid(take, api.take_guid)?;
+        // 读一个字段；非有限 / 读失败都退回中性值（MIDI 路径的纪律）。
+        let item_kind = c"MediaItem*";
+        let take_kind = c"MediaItem_Take*";
+        let soft = |object: *mut c_void,
+                    kind: &std::ffi::CStr,
+                    getter: Value,
+                    name: &std::ffi::CStr,
+                    fallback: f64|
+         -> f64 {
+            if !checked(authorized, || unsafe {
+                (api.validate)(project, object, kind.as_ptr())
+            })
+            .unwrap_or(false)
+            {
+                return fallback;
+            }
+            match checked(authorized, || unsafe { getter(object, name.as_ptr()) }) {
+                Ok(value) if value.is_finite() => value,
+                _ => fallback,
+            }
+        };
+        let iv = |name: &std::ffi::CStr, fallback: f64| {
+            soft(item, item_kind, api.item_value, name, fallback)
+        };
+        let tv = |name: &std::ffi::CStr, fallback: f64| {
+            soft(take, take_kind, api.take_value, name, fallback)
+        };
+        let start_sec = iv(c"D_POSITION", 0.0);
+        // 空 MIDI take 的 D_LENGTH 可以是 0：保留最小 1ms 而不是判错。
+        let duration_sec = iv(c"D_LENGTH", 0.001).max(0.001);
+        let source_start_sec = tv(c"D_STARTOFFS", 0.0);
+        let play_rate_signed = tv(c"D_PLAYRATE", 1.0);
+        let play_rate_signed = if play_rate_signed == 0.0 || !play_rate_signed.is_finite() {
+            1.0
+        } else {
+            play_rate_signed
+        };
+        Ok(HostClipGeometry {
+            item_id,
+            take_id,
+            start_sec,
+            source_start_sec,
+            duration_sec,
+            snap_offset_sec: iv(c"D_SNAPOFFSET", 0.0),
+            playback_rate: play_rate_signed.abs(),
+            play_rate_signed,
+            reversed: play_rate_signed < 0.0,
+            section: None,
+            preserve_pitch: false,
+            channel_mode: 0,
+            group_id: iv(c"I_GROUPID", 0.0) as i32,
+            take_pitch: tv(c"D_PITCH", 0.0),
+            item_timebase: 0,
+            auto_stretch: false,
+            muted: iv(c"B_MUTE", 0.0) != 0.0,
+            loop_source: iv(c"B_LOOPSRC", 0.0) != 0.0,
+            item_gain: 1.0,
+            take_gain: 1.0,
+            markers: Vec::new(),
+            fade_in_sec: 0.0,
+            fade_out_sec: 0.0,
+            fade_in_shape: 0.0,
+            fade_out_shape: 0.0,
+            fade_in_dir: 0.0,
+            fade_out_dir: 0.0,
+            fade_in_dir_new: 0.0,
+            fade_out_dir_new: 0.0,
+            fade_in_dir2_new: 0.0,
+            fade_out_dir2_new: 0.0,
+            fade_axes_v2: self.fade_axes_v2,
+            auto_fade_in_sec: 0.0,
+            auto_fade_out_sec: 0.0,
+            auto_fade_in_sec_host: 0.0,
+            auto_fade_out_sec_host: 0.0,
+            // 【MIDI item 没有源文件】这是正常形态，不是"读失败"。
+            source_file_name: None,
+            // MIDI 的"源长度"就是 take 自己的长度。
+            source_length_sec: Some(duration_sec),
+        })
+    }
+
     /// UI显示清单中的take必须由真实parent轨道枚举取得，不能由JS传地址。
     fn geometry_for_take(
         &self,
@@ -1405,6 +1661,17 @@ impl NativeHost {
             return Err("REAPER direct parent take unavailable".into());
         }
         valid(take, c"MediaItem_Take*")?;
+        /*
+         * 【MIDI take 走宽松路径】音频 take 的严格判据（D_PLAYRATE 非零、非有限几何、
+         * SECTION/PPQ 边界…）对 MIDI take 不成立：它没有音频源，空 take 的 D_LENGTH
+         * 可以是 0，某些宿主版本还会把 D_PLAYRATE 报成 0。旧实现让这些字段走 `?`，
+         * 于是**一个 MIDI item 的一个字段**能让整条轨、甚至整个 owner 从清单里消失。
+         */
+        if self.midi.as_ref().is_some_and(|midi| {
+            checked(&authorized, || unsafe { (midi.take_is_midi)(take) }).unwrap_or(false)
+        }) {
+            return self.geometry_for_midi_take(take, &authorized);
+        }
         let item = checked(&authorized, || unsafe { (api.item)(take) })?;
         if item.is_null() {
             return Err("REAPER take parent item unavailable".into());

@@ -28,20 +28,72 @@ export function resolveParamBlockPanelValues(args: {
     /** Parameter default; the last display-only fallback for unvalued blocks. */
     readonly currentParamDefaultValue?: number | null;
 }): ParamBlock[] {
+    /*
+     * 【为什么按「最近邻」还要分桶 —— 这是第二个 O(块数²) 的卡死点】
+     *
+     * 原实现对**每一个**块都线性扫一遍全部块找同源最近邻。一条 115 s、4000 枚
+     * 音符的 MIDI Take 会生成约 4000 个 auto 块 ⇒ 1600 万次距离计算 + 上百万次
+     * 临时对象分配，而它**每帧**都跑一次（Slip 期间逐帧）。Chromium CPU profile
+     * 里它加上 `nearestValue` 自耗时占 26 %。
+     *
+     * 判据窗口只有 2 秒，因此按 2 秒分桶后每个块只需看相邻三个桶：O(块数)。
+     * 距离相同时仍取**下标更小**者 —— 与旧实现的遍历顺序一致，行为逐值不变。
+     */
+    const NEAREST_WINDOW_SEC = 2;
+    /*
+     * 【索引与求值都必须**惰性**】最近邻是兜底链的**倒数第二级**：只有前面五级
+     * （手动值 / 采样 / 上一份 / 预览均值 / 音符本身）**全部**缺失时才会被读到。
+     * 而从 MIDI Take 铺出来的基块几乎总有 `sourceNote` —— 也就是说这份索引与
+     * 这趟扫描对绝大多数块是**纯浪费**。
+     *
+     * 实测（4000 块、Chromium CPU profile）：`nearestValue` 自耗时 7 %、整条
+     * `resolveParamBlockPanelValues` 11 %，而它们的结果一枚都没被用上。惰性化
+     * 之后这两项在"有采样值"与"有音符"的常见输入上归零，行为逐值不变。
+     */
+    let neighborIndex: Map<number, number[]> | null = null;
+    const bucketIndex = (): Map<number, number[]> => {
+        if (neighborIndex !== null) return neighborIndex;
+        const built = new Map<number, number[]>();
+        for (let index = 0; index < args.blocks.length; index += 1) {
+            const block = args.blocks[index]!;
+            const center = (block.startSec + block.endSec) / 2;
+            if (!Number.isFinite(center)) continue;
+            const key = Math.floor(center / NEAREST_WINDOW_SEC);
+            const bucket = built.get(key);
+            if (bucket === undefined) built.set(key, [index]);
+            else bucket.push(index);
+        }
+        neighborIndex = built;
+        return built;
+    };
     const nearestValue = (index: number): number | null => {
+        const buckets = bucketIndex();
         const block = args.blocks[index];
+        if (block === undefined) return null;
         const center = (block.startSec + block.endSec) / 2;
-        let best: { distance: number; value: number } | null = null;
-        for (let other = 0; other < args.blocks.length; other += 1) {
-            if (other === index) continue;
-            const candidate = args.blocks[other];
-            if (candidate.sourceKey !== block.sourceKey || candidate.sourceKey === undefined)
-                continue;
-            const value = candidate.averageValue;
-            if (value === null || !Number.isFinite(value)) continue;
-            const distance = Math.abs((candidate.startSec + candidate.endSec) / 2 - center);
-            if (distance > 2) continue;
-            if (best === null || distance < best.distance) best = { distance, value };
+        if (!Number.isFinite(center)) return null;
+        let best: { distance: number; value: number; index: number } | null = null;
+        const key = Math.floor(center / NEAREST_WINDOW_SEC);
+        for (let bucketKey = key - 1; bucketKey <= key + 1; bucketKey += 1) {
+            const bucket = buckets.get(bucketKey);
+            if (bucket === undefined) continue;
+            for (const other of bucket) {
+                if (other === index) continue;
+                const candidate = args.blocks[other]!;
+                if (candidate.sourceKey !== block.sourceKey || candidate.sourceKey === undefined)
+                    continue;
+                const value = candidate.averageValue;
+                if (value === null || !Number.isFinite(value)) continue;
+                const distance = Math.abs((candidate.startSec + candidate.endSec) / 2 - center);
+                if (distance > NEAREST_WINDOW_SEC) continue;
+                if (
+                    best === null ||
+                    distance < best.distance ||
+                    (distance === best.distance && other < best.index)
+                ) {
+                    best = { distance, value, index: other };
+                }
+            }
         }
         return best?.value ?? null;
     };
@@ -70,27 +122,34 @@ export function resolveParamBlockPanelValues(args: {
         // last known value instead of hiding the block during a refresh.
         const previous =
             cached !== undefined && Number.isFinite(cached.value) ? cached.value : null;
-        const previewAverage =
-            pv === null && args.param === "pitch" && Number.isFinite(block.averageValue)
-                ? block.averageValue
-                : null;
+        /*
+         * 只读一次：写成「条件里读一遍、分支里再读一遍」会让这一条兜底成为整条
+         * 取值链上唯一读了两次的字段，而它是每块每帧都会走到的位置。
+         */
+        const previewAverageRaw = pv === null && args.param === "pitch" ? block.averageValue : null;
+        const previewAverage = Number.isFinite(previewAverageRaw) ? previewAverageRaw : null;
         const sourceNote =
             args.param === "pitch" && block.members.length === 1 && block.sourceNote != null
                 ? block.sourceNote
                 : null;
-        const neighbor = nearestValue(index);
         const defaultValue =
             typeof args.currentParamDefaultValue === "number" &&
             Number.isFinite(args.currentParamDefaultValue)
                 ? args.currentParamDefaultValue
                 : null;
+        /*
+         * 兜底链的求值顺序**就是**优先级：`??` 短路求值，因此 `nearestValue`
+         * 只在前面五级全空时才被调用。把它写成链上的一级而不是先算好一个变量，
+         * 是这条惰性唯一的实现方式 —— 提前求值会让"结果没被用到"的那部分
+         * 代价重新出现，而那正是这里要消除的东西。
+         */
         const derived =
             manualValue ??
             sampled ??
             previous ??
             previewAverage ??
             sourceNote ??
-            neighbor ??
+            nearestValue(index) ??
             defaultValue;
         const usedFallback =
             manualValue === null &&

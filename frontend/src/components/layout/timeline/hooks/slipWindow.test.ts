@@ -202,3 +202,20 @@ describe("computeSlipWindow（方向约定 + 三条分支）", () => {
         }
     });
 });
+describe("computeSlipWindow · 护栏（I-09）", () => {
+    it("NaN / Infinity 的平移量返回 null（调用方跳过该帧）", () => {
+        expect(computeSlipWindow(clip(), Number.NaN)).toBeNull();
+        expect(computeSlipWindow(clip(), Number.POSITIVE_INFINITY)).toBeNull();
+        expect(computeSlipWindow(clip(), Number.NEGATIVE_INFINITY)).toBeNull();
+    });
+
+    it("超大平移量被夹到内核同一上限（±1e6），而不是留下天文数字", () => {
+        // 夹具的 sourceStartSec 是 0，因此夹住后的位移就是夹取边界本身。
+        const next = computeSlipWindow(clip(), 1e9);
+        expect(next).not.toBeNull();
+        expect(Number.isFinite(next!.sourceStartSec)).toBe(true);
+        expect(Number.isFinite(next!.sourceEndSec)).toBe(true);
+        // 与内核 source_start_sec 的 clamp 边界一致：前端不该送出内核会改写掉的值。
+        expect(Math.abs(next!.sourceStartSec)).toBeLessThanOrEqual(1_000_000 + 1e-9);
+    });
+});

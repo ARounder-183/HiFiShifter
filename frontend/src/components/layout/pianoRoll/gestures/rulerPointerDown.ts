@@ -86,7 +86,7 @@ export function handleRulerPointerDown(deps: Deps, e: ReactMouseEvent<HTMLDivEle
         if (unregisterAbort !== null) unregisterAbort();
         window.removeEventListener("mousemove", onMove, true);
         window.removeEventListener("mouseup", onEnd, true);
-        window.removeEventListener("mouseleave", onEnd, true);
+        window.removeEventListener("mouseleave", onLeave, true);
         if (rafId != null) {
             cancelAnimationFrame(rafId);
             rafId = null;
@@ -98,10 +98,21 @@ export function handleRulerPointerDown(deps: Deps, e: ReactMouseEvent<HTMLDivEle
     };
 
     const onEnd = (ev: MouseEvent) => finish(true, ev.clientX);
+    /**
+     * 只认「指针离开**标尺本身**」的 mouseleave。
+     *
+     * `mouseleave` 不冒泡，但捕获阶段的 window 监听器会收到**任意子元素**的
+     * 离开事件（刻度文字 / 播放头等）。把它们当成松手，拖动刚离开起手标签就
+     * 结束，播放头停在半路。
+     */
+    const onLeave = (ev: MouseEvent) => {
+        if (ev.target !== ruler) return;
+        onEnd(ev);
+    };
     // 失焦时不提交最后一次 seek：指针已经不在窗口里，坐标不可信；但必须摘监听。
     unregisterAbort = registerDragAbort(() => finish(false, 0));
 
     window.addEventListener("mousemove", onMove, true);
     window.addEventListener("mouseup", onEnd, true);
-    window.addEventListener("mouseleave", onEnd, true);
+    window.addEventListener("mouseleave", onLeave, true);
 }

@@ -583,6 +583,24 @@ export function fitPreviewRangeCents(peakCents: number): number {
     return PREVIEW_RANGE_LADDER[PREVIEW_RANGE_LADDER.length - 1];
 }
 
+/**
+ * 预览画布高度（px）：随视口高度收缩，但分两档。
+ *
+ * 【为什么要有矮档】旧公式是 `clamp(72px, 18dvh, 120px)`：400 高的视口里
+ * 400 × 0.18 = 72，正好卡在**下限**上 —— 越矮越不缩，反而锁死在 72。矮视口
+ * （< 560）把下限降到 44、比例降到 0.12：400 → 48、380 → 46、500 → 60，把省下
+ * 的 24~26px 还给编辑区；560 以上与旧公式完全一致（700 → 120）。
+ *
+ * 画布高度是 JS 数值（绘图要按它算纵轴标尺），不能直接写 CSS clamp —— 因此
+ * 用 window.innerHeight 按同一比例算（见 VibratoPreviewPane 的 resize 监听）。
+ */
+export function previewCanvasHeight(viewportHeight: number, cap?: number): number {
+    const short = viewportHeight < 560;
+    const floor = short ? 44 : 72;
+    const ratio = short ? 0.12 : 0.18;
+    return Math.min(cap ?? 120, Math.max(floor, Math.min(120, Math.round(viewportHeight * ratio))));
+}
+
 /** 缩略图专用采样数：64 点足够表达形状，path 缓存也便宜。 */
 export const GLYPH_FRAME_COUNT = 64;
 

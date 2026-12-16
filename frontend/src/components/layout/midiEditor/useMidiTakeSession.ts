@@ -1,0 +1,696 @@
+/**
+ * MIDI take 的**会话层**：读、写、乐观事务、错误与提示。
+ *
+ * # 一次提交只有一个终态来源：宿主读回
+ *
+ * 插件在写完之后立刻回读，回包里带 `data` + `contentHash`（见 `client.rs` 的
+ * `edit_midi_take`）；独立 App 同样回读快照。前端因此拿到的永远是"宿主认可的事实"，
+ * 哈希不可能漂移。
+ *
+ * # 三层状态与三份序号
+ *
+ * | 东西 | 回答什么 |
+ * |---|---|
+ * | `pending` | 已发出、还没被确认的那一笔（乐观层） |
+ * | `writeSeq` | 这个回包还该不该被采纳（撤销 / 换绑定会推进它） |
+ * | `writeEcho` | 读回来的这一份是不是**我们自己**刚写的（否则会被判成冲突） |
+ * | `inFlight` / `deferredRefresh` | 读与写不许重叠（重叠就是纯竞态） |
+ *
+ * # 顺序就是这条的全部意义
+ *
+ * `beginCommit` 是**同步**的：先立 pending，再发 IPC。旧实现在发 IPC 之前就把 draft
+ * 清掉，于是松手那一帧画布按旧快照重画 —— 用户看到音符先回到原位，等 ack 回来再
+ * 跳到新位置。
+ *
+ * # 冲突策略
+ *
+ * 真冲突（用户在 REAPER 里同时改了）先**静默重基**一次：把这笔 ops 应用到新内容上
+ * 再提交；重基失败才丢弃，并只给一条 2.4s 的 notice（不再有常驻错误片）。
+ */
+
+import React from "react";
+
+import { applyMidiEditPayload } from "../../../features/session/sessionSlice";
+import { paramsApi, type MidiTakeInit } from "../../../services/api/params";
+import { hostMode } from "../../../services/hostCapabilities";
+import { frontendLog } from "../../../services/frontendLog";
+import { notifyPanel } from "../../../utils/appNoticeBus";
+import {
+    normalizeMidiTakeSnapshot,
+    toBackendNote,
+    type MidiEditOp,
+    type MidiNote,
+    type MidiPreviewSettings,
+    type MidiTakeSnapshot,
+} from "../../../features/midiEditor/types";
+import { classifyMidiFailure, describeMidiFailure } from "../../../features/midiEditor/failure";
+import { applyMidiOpsLocally } from "./midiEditorState";
+import { createWriteSequence, deriveStep, type MidiPendingEdit } from "./midiEditorTransaction";
+import type { MidiNoteHandle } from "./midiNoteIdentity";
+import { midiSessionBindingKey, writeMidiSession } from "./midiEditorSessionCache";
+import { classifyMidiWriteFailure, midiWriteFailureMessage } from "./writeFailure";
+import { useMidiTakeReads } from "./useMidiTakeReads";
+import type {
+    MidiCommitOptions,
+    MidiCommitToken,
+    MidiCreatedTake,
+    MidiSessionPhase,
+    MidiTakeSession,
+    MidiTakeSessionArgs,
+} from "./midiTakeSessionTypes";
+
+export type {
+    MidiCommitOptions,
+    MidiCommitToken,
+    MidiCreatedTake,
+    MidiDraftCreation,
+    MidiSessionPhase,
+    MidiTakeSession,
+    MidiTakeSessionArgs,
+} from "./midiTakeSessionTypes";
+
+/**
+ * 草稿第一笔写入里的控制器内容。
+ *
+ * `set_expression` 的语义是**整表替换**，因此最后一个就是整份事件表；其余 op 不
+ * 携带事件，空表即"这条 take 没有控制器内容"。
+ */
+function draftExpressionOf(ops: readonly MidiEditOp[]): Record<string, unknown>[] {
+    let expression: Record<string, unknown>[] = [];
+    for (const op of ops) if (op.type === "set_expression") expression = op.expression;
+    return expression;
+}
+
+export function useMidiTakeSession(args: MidiTakeSessionArgs): MidiTakeSession {
+    const {
+        applySelection,
+        bindingKey,
+        centerOnPitch,
+        clearTransient,
+        clipId,
+        commitConfirmed,
+        bindCreated,
+        captureViewport,
+        dispatch,
+        isMidiTarget,
+        notesRef,
+        pendingRef,
+        selectionIntentionalRef,
+        selectionRef,
+        readDraftCreation,
+        readDisplayExpression,
+        setPendingEdit,
+        setHold,
+        setHoldExpression,
+        readHold,
+        isDraftTarget,
+        t,
+        takeId,
+    } = args;
+
+    /** 服务端最后一次确认的快照。 */
+    const [snapshot, setSnapshot] = React.useState<MidiTakeSnapshot | null>(null);
+    /** 会话阶段：只体现在工具条状态片，绝不遮挡画布。 */
+    const [phase, setPhase] = React.useState<MidiSessionPhase>("idle");
+    /**
+     * 试听设置的**乐观草稿**。
+     *
+     * 【为什么需要】试听开关与通道掩码的写入是异步的（一次 IPC + 一次快照回读）。
+     * 连续点击两个通道时，第二次点击读到的还是**上一份快照**里的掩码 ——
+     * 于是第二次的补集覆盖掉第一次的结果，用户看到"点了没反应"。
+     */
+    const [previewDraft, setPreviewDraft] = React.useState<MidiPreviewSettings | null>(null);
+    const [busy, setBusy] = React.useState(false);
+
+    const snapshotRef = React.useRef<MidiTakeSnapshot | null>(null);
+    const requestSeqRef = React.useRef(0);
+    /**
+     * 当前绑定键的同步镜像。
+     *
+     * 【为什么需要】`refreshTake` / `flushCommit` 是可能在旧 render 的闭包里
+     * 收尾的异步函数；绑定切走后，它们捕获的 `bindingKey` 已经过期。只比较
+     * 请求序号不够 —— 空绑定分支在旧实现里根本不推进序号，于是旧 clip 的
+     * 响应会把音符写进新绑定。
+     */
+    const bindingKeyRef = React.useRef(bindingKey);
+    bindingKeyRef.current = bindingKey;
+    /** 指向最新一次 render 的 `refreshTake`，供旧闭包在写收尾时触发正确的重读。 */
+    const refreshTakeRef = React.useRef<
+        ((options?: { silent?: boolean; centerOnFirstOpen?: boolean }) => Promise<void>) | null
+    >(null);
+    /**
+     * 写请求序号：**只有最新一次写**可以改 confirmed。
+     *
+     * 【为什么读的序号不够】旧实现给读加了序号，写却没有：用户在 IPC 在途时按
+     * Ctrl+Z，撤销把 confirmed 换成旧内容，随后写回包用 `applySnapshot(current + result)`
+     * 把新内容盖回去 —— 用户看到"撤销了，音符又回来了"。
+     */
+    const writeSeqRef = React.useRef(createWriteSequence());
+    /**
+     * **写回声哈希表**：我们自己刚写出去的内容哈希。
+     *
+     * 【为什么必须有】写成功之后，宿主读回的哈希**必然**不等于这笔编辑的
+     * `baseHash`。若重读只比较 baseHash，就会把我们自己的写判成"别处修改"，
+     * 弹出"片段已被其他窗口修改" —— 用户报告的"画到片段外一定报错"。
+     */
+    const writeEchoRef = React.useRef<Set<string>>(new Set());
+    /** 是否有一次写请求在途（期间的重读必须延后，避免写读重叠）。 */
+    const inFlightRef = React.useRef(false);
+    const deferredRefreshRef = React.useRef(false);
+
+    const rememberEcho = React.useCallback((hash: string | null | undefined) => {
+        if (!hash) return;
+        const set = writeEchoRef.current;
+        set.add(hash);
+        if (set.size > 8) {
+            const oldest = set.values().next().value;
+            if (oldest != null) set.delete(oldest);
+        }
+    }, []);
+
+    /**
+     * 写一条错误（**已本地化**的文案 + 可选原文）。
+     *
+     * 【为什么原文单独存】它要出现在 tooltip 与日志里（排查时唯一的线索），但绝不能
+     * 直接当文案上屏 —— 那是 `BackendInvokeError: Backend invoke failed: ...` 的来源。
+     */
+    const showError = React.useCallback((text: string, detail = "") => {
+        /*
+         * 错误只写进**应用底部状态栏**：面板里没有状态条（见
+         * `utils/appNoticeBus`）。`holdMs: 0` = 不自动消失 —— 一条失败不该在
+         * 用户还没读完时自己消失；下一次成功动作会覆盖它。
+         */
+        notifyPanel(text, { tone: "danger", holdMs: 0, detail });
+    }, []);
+
+    /**
+     * 分类一次后端失败并上屏。
+     *
+     * 【为什么必须走这里】直接把 cause 转成字符串会把它原样渲染给用户。
+     * 未知失败一律显示通用文案，原文进日志（`frontendLog` 是全仓唯一日志出口）。
+     */
+    const reportFailure = React.useCallback(
+        (cause: unknown) => {
+            const failure = classifyMidiFailure(cause);
+            const raw = describeMidiFailure(cause);
+            if (raw) frontendLog("warn", "[midi] " + raw);
+            showError(t(failure.messageKey), raw);
+        },
+        [showError, t],
+    );
+
+    /**
+     * 状态栏上的**一句话**。
+     *
+     * # 只给两种情况
+     *
+     * 1. **冲突**：内容已在别处改动、已重新载入（`midi_notice_resynced`）；
+     * 2. **拒绝**：用户要求的动作没有发生（例如没有音符可导出）。
+     *
+     * # 为什么成功动作不说话
+     *
+     * 复制、粘贴、删除、导入、打开监听、隐藏通道 —— 这些动作的结果用户**看得见**
+     * （音符变了、片段出现了、按钮实心了）。把"你刚按了 Ctrl+C"写进状态栏，是把
+     * 一个需要读一句话才能决定下一步的位置，用成了操作回执。项目其余面板都不这么
+     * 做，MIDI 编辑器此前是唯一的例外。
+     */
+    const showNotice = React.useCallback((text: string) => {
+        notifyPanel(text, { holdMs: 4000 });
+    }, []);
+
+    /**
+     * 重读快照（open / silent refresh 共用）。
+     *
+     * 【为什么不比较 hash】宿主 undo 之后 MIDI take 的 content hash 可能还是旧值 /
+     * 尚未刷新；此时"hash 没变 ⇒ 不用读"会让画布永远停在撤销前的音符上。
+     * 调用方按**原因**决定要不要读（historyRevision / 宿主事件 / 显式重载），
+     * 这里只负责读一次、并丢弃过期响应。
+     */
+
+    const { applySnapshot, refreshTake, refreshTimeline } = useMidiTakeReads({
+        applySelection,
+        bindingKey,
+        bindingKeyRef,
+        centerOnPitch,
+        clearTransient,
+        clipId,
+        commitConfirmed,
+        deferredRefreshRef,
+        dispatch,
+        inFlightRef,
+        isMidiTarget,
+        pendingRef,
+        readHold,
+        refreshTakeRef,
+        reportFailure,
+        requestSeqRef,
+        selectionIntentionalRef,
+        selectionRef,
+        setBusy,
+        setPendingEdit,
+        setPhase,
+        setPreviewDraft,
+        setSnapshot,
+        showError,
+        showNotice,
+        snapshotRef,
+        t,
+        takeId,
+        writeEchoRef,
+        writeSeqRef,
+    });
+
+    /**
+     * 建立一笔 pending（**同步**，不 await）。
+     *
+     * 【顺序就是这条的全部意义】调用方必须在**同一个 tick** 里：
+     * `beginCommit` → 清 draft → 重绘 → 发 IPC。旧实现是"清 draft → 重绘 → 发 IPC"，
+     * 中间那次重绘画的是 confirmed（旧位置）——用户看到音符先闪回原位。
+     */
+    const beginCommit = React.useCallback(
+        (
+            ops: MidiEditOp[],
+            keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+            options?: MidiCommitOptions,
+        ): MidiCommitToken | null => {
+            const current = snapshotRef.current;
+            if (!current || ops.length === 0) return null;
+            const before = pendingRef.current?.after ?? notesRef.current;
+            const after = applyMidiOpsLocally(before, ops);
+            if (!after) return null;
+            /*
+             * 【片段长度**不**自动增长】`length_sec` 是编辑边界，不是"内容长度"。
+             * 旧实现在这里补一条 `set_length` 把片段撑到最大结束时间 —— 于是
+             * "画到片段外"永远不截断，片段还会越画越长。长度只由三个显式动作改变：
+             * 标尺上的片段末端手柄、菜单里的「收口到内容」、时间轴上拖片段右缘。
+             */
+            const edit: MidiPendingEdit = {
+                before,
+                after,
+                ops,
+                keepKeys: keepKeys ?? new Set<MidiNoteHandle>(),
+                baseHash: current.contentHash,
+                /*
+                 * 控制器事件的乐观层：调用方给了就用它的（手势草稿是唯一知道
+                 * "改完之后是什么"的人）；没给就沿用当前显示的那一份 —— 音符类
+                 * 编辑不碰事件表，沿用才是对的。
+                 */
+                afterExpression: options?.afterExpression ?? readDisplayExpression(),
+                // 标签跟着这笔编辑走：冲突重基会重建 pending，那时调用参数已不在作用域。
+                step: options?.step,
+            };
+            setPendingEdit(edit);
+            // 【顺序承重】pending 已经写进 ref 并同步重绘；调用方现在才可以清
+            // draft。旧实现先清 draft 再 repaint，第一帧画的是 confirmed 旧位置。
+            options?.onStaged?.();
+            setBusy(true);
+            showError("");
+            return { snapshot: current, edit, writeSeq: writeSeqRef.current.begin() };
+        },
+        [notesRef, pendingRef, readDisplayExpression, setPendingEdit, showError],
+    );
+
+    /**
+     * 发出 IPC 并按序号采纳回包。
+     *
+     * 真冲突先静默重基一次；重基失败才丢弃并给 notice（见文件头注）。
+     */
+    const flushCommit = React.useCallback(
+        async (token: MidiCommitToken, attempt = 0): Promise<boolean> => {
+            const { snapshot: current, edit } = token;
+            inFlightRef.current = true;
+            try {
+                const result = await paramsApi.editMidiTake(current.clipId, takeId || null, {
+                    expectedHash: current.contentHash,
+                    ops: edit.ops,
+                    // 撤销列表按它命名这一步（见后端 `history_op_for`）。
+                    step: deriveStep(edit.ops, edit.step),
+                });
+                // 【过期回包整体丢弃】撤销 / 重做 / 换绑定都会推进 writeSeq。
+                if (!writeSeqRef.current.isCurrent(token.writeSeq)) return false;
+                if (result && result.ok === false) {
+                    const failureText = String(result.error ?? "");
+                    const fresh = result.snapshot
+                        ? normalizeMidiTakeSnapshot(result.snapshot)
+                        : null;
+                    const failure = classifyMidiWriteFailure(failureText, fresh != null);
+                    /*
+                     * 【不可重试的失败必须可见】旧实现在这里只做"丢弃 + 静默重读"：
+                     * 于是内容长度写不进去（补丁键名对不上）这件事，用户点了确定
+                     * 之后什么都不会发生。现在按分类分流：fatal 一定上屏。
+                     */
+                    if (failure === "fatal") {
+                        setPendingEdit(null);
+                        showError(midiWriteFailureMessage(failureText, t), failureText);
+                        if (fresh) applySnapshot(fresh, { keepKeys: new Set<MidiNoteHandle>() });
+                        else await refreshTake({ silent: true });
+                        refreshTimeline();
+                        return false;
+                    }
+                    if (!fresh) {
+                        setPendingEdit(null);
+                        await refreshTake({ silent: true });
+                        return false;
+                    }
+                    /*
+                     * 【静默重基】把用户这笔编辑重新应用到宿主刚读回的内容上。
+                     * 只有下标越界 / 音符已不存在时才会失败 —— 那时才丢弃。
+                     */
+                    const rebased =
+                        attempt < 1 ? applyMidiOpsLocally(fresh.data.notes, edit.ops) : null;
+                    if (rebased) {
+                        const retry: MidiPendingEdit = {
+                            before: fresh.data.notes,
+                            after: rebased,
+                            ops: edit.ops,
+                            keepKeys: edit.keepKeys,
+                            baseHash: fresh.contentHash,
+                            // 重基之后仍然是同一步操作，标签必须跟着走。
+                            step: edit.step,
+                        };
+                        applySnapshot(fresh, { keepSelection: true });
+                        setPendingEdit(retry);
+                        return flushCommit(
+                            {
+                                snapshot: fresh,
+                                edit: retry,
+                                writeSeq: writeSeqRef.current.begin(),
+                            },
+                            attempt + 1,
+                        );
+                    }
+                    setPendingEdit(null);
+                    applySnapshot(fresh, { keepKeys: new Set<MidiNoteHandle>() });
+                    showNotice(t("midi_notice_resynced"));
+                    refreshTimeline();
+                    return false;
+                }
+                if (result?.snapshot) {
+                    const normalized = normalizeMidiTakeSnapshot(result.snapshot);
+                    rememberEcho(normalized.contentHash);
+                    applySnapshot(normalized, { keepKeys: edit.keepKeys });
+                } else if (result?.data) {
+                    const normalized = normalizeMidiTakeSnapshot({
+                        ...current,
+                        data: result.data,
+                        contentHash: result.contentHash ?? current.contentHash,
+                        expressionRoundTrip:
+                            result.expressionRoundTrip ?? current.expressionRoundTrip,
+                    });
+                    rememberEcho(normalized.contentHash);
+                    applySnapshot(normalized, { keepKeys: edit.keepKeys });
+                } else {
+                    /*
+                     * 回包没有内容（旧后端 / 异常路径）：**不要在这里直接 await
+                     * refreshTake** —— 那会在写仍"在途"时重读。标记延后，由
+                     * finally 在写结束之后执行。
+                     */
+                    deferredRefreshRef.current = true;
+                }
+                /*
+                 * 【一次写回最多一次时间线状态变更】（I118）
+                 *
+                 * 回包自带**作用域**载荷（只描述被写的这一条片段）时就地应用它：
+                 * 其余片段按 id 合并保持引用，因此没有"整条时间线重建"。
+                 * 只有回包没有载荷（插件 / 旧后端）时才退回节流刷新 —— 那是一次
+                 * 全量 IPC，不该出现在正常路径上。
+                 */
+                if (result?.payload) dispatch(applyMidiEditPayload(result.payload));
+                else refreshTimeline();
+                return true;
+            } catch (cause) {
+                if (!writeSeqRef.current.isCurrent(token.writeSeq)) return false;
+                setPendingEdit(null);
+                reportFailure(cause);
+                deferredRefreshRef.current = true;
+                return false;
+            } finally {
+                inFlightRef.current = false;
+                if (writeSeqRef.current.isCurrent(token.writeSeq)) setBusy(false);
+                if (deferredRefreshRef.current) {
+                    deferredRefreshRef.current = false;
+                    // 用最新闭包：绑定可能在写期间已经切走，旧闭包会把旧快照
+                    // 写回新绑定。
+                    void refreshTakeRef.current?.({ silent: true });
+                }
+            }
+        },
+        [
+            applySnapshot,
+            dispatch,
+            refreshTake,
+            refreshTimeline,
+            rememberEcho,
+            reportFailure,
+            setPendingEdit,
+            showError,
+            showNotice,
+            t,
+            takeId,
+        ],
+    );
+
+    /**
+     * 草稿的**物化**：把"空编辑器里的第一笔写入"变成一条真实的 take。
+     *
+     * # 一次命令，一条撤销
+     *
+     * 内容通过 `init` 跟着创建命令一起落库 —— 于是"建片段"与"写第一笔内容"是
+     * **同一次**状态变更，只经过一个 `checkpoint_timeline`。用户按一次 Ctrl+Z 就
+     * 回到"没有这条片段"，操作记录里也只有一条「新建片段」。
+     *
+     * # 零重载
+     *
+     * 回包自带 `clipId` / `takeId` / `snapshot` / 作用域 `payload`，因此这里
+     * 不拉全量时间线、不轮询 `getMidiTake`、不按"名字 + 起点"去时间线里猜片段。
+     *
+     * 【插件模式为什么仍要读一次】宿主的 item 是在命令返回**之后**才进入编辑器时间线
+     * 的（`refresh_ui_inventory` 是异步的），因此那条通路拿不到快照，只能按回包里的
+     * `imported_clip_id` 精确读一次。那是"打开一条刚建出来的 take"的一次读，
+     * 不是"整份时间线重载"。
+     */
+    const materialize = React.useCallback(
+        async (
+            notes: readonly MidiNote[],
+            expression: readonly Record<string, unknown>[],
+        ): Promise<MidiCreatedTake | null> => {
+            const creation = readDraftCreation();
+            if (!creation) return null;
+            const init: MidiTakeInit = {
+                notes: notes.map(toBackendNote),
+                expression: [...expression],
+            };
+            try {
+                if (hostMode() === "plugin") {
+                    const created = await paramsApi.createMidiItem({
+                        trackId: creation.trackId,
+                        startSec: creation.startSec,
+                        lengthSec: creation.lengthSec,
+                        name: creation.name,
+                        pitchSource: false,
+                        init,
+                    });
+                    /*
+                     * 【绝不按名字猜】宿主回包不带 id 就是失败。按"名字 + 起点"去时间线里
+                     * 找会绑到同名的旧片段上，把用户的编辑写进别人的内容。
+                     */
+                    if (created?.ok === false || !created.imported_clip_id) return null;
+                    const read = await paramsApi.getMidiTake(created.imported_clip_id, null);
+                    if (!read.ok || !read.snapshot) return null;
+                    const snapshot = normalizeMidiTakeSnapshot(read.snapshot);
+                    return {
+                        clipId: snapshot.clipId,
+                        takeId: snapshot.takeId,
+                        snapshot,
+                        payload: null,
+                    };
+                }
+                const created = await paramsApi.createMidiClip({
+                    trackId: creation.trackId,
+                    startSec: creation.startSec,
+                    lengthSec: creation.lengthSec,
+                    name: creation.name,
+                    pitchSource: false,
+                    init,
+                });
+                if (!created.ok || !created.clipId || !created.snapshot) return null;
+                const snapshot = normalizeMidiTakeSnapshot(created.snapshot);
+                return {
+                    clipId: created.clipId,
+                    takeId: created.takeId ?? snapshot.takeId,
+                    snapshot,
+                    payload: created.payload ?? null,
+                };
+            } catch {
+                // 建不出来就**不提交**：草稿留在画布上，用户可以再试。
+                return null;
+            }
+        },
+        [readDraftCreation],
+    );
+
+    /**
+     * 采纳刚建出来的 take：快照 / 缓存 / 视口 / 绑定 / 时间线，一次到位。
+     *
+     * 【顺序承重】先 `applySnapshot`（把 `confirmed` 换成新内容），再由调用方撤交接层。
+     * 反过来会有一帧 draft / hold / pending 全空、`confirmed` 还是旧值 —— 画布闪一下空。
+     */
+    const adoptCreated = React.useCallback(
+        (created: MidiCreatedTake, keepKeys?: ReadonlySet<MidiNoteHandle> | null) => {
+            const key = midiSessionBindingKey(created.clipId, created.takeId);
+            /*
+             * 时间线先走一步：`bindCreated` 之后面板会立刻按新 clipId 去找片段，
+             * 而片段此刻还没进会话 —— 那会被绑定校验判成"片段不存在"并把绑定清掉。
+             */
+            if (created.payload != null) dispatch(applyMidiEditPayload(created.payload));
+            applySnapshot(created.snapshot, { keepKeys: keepKeys ?? null, sessionKey: key });
+            /*
+             * 视口种在**这条 take 自己的键**上：绑定切换时缓存命中 ⇒ 不会走
+             * "首次打开 ⇒ 中置音高"，滚动与缩放一格都不动（物化不是"打开"）。
+             */
+            const viewport = captureViewport();
+            if (viewport) writeMidiSession(key, { viewport });
+            bindCreated({ clipId: created.clipId, takeId: created.takeId });
+            setPhase("ready");
+        },
+        [applySnapshot, bindCreated, captureViewport, dispatch],
+    );
+
+    /**
+     * 草稿态的**写入**（串行链上的一环）。
+     *
+     * 两种情形：
+     * 1. 还没有 take ⇒ 物化（内容随创建一起落库），然后采纳；
+     * 2. 并发链上的后续任务 ⇒ 此刻 take 已经就位，走普通写路径。
+     *
+     * 【为什么不在这里管交接层】交接层由 `commitOps` 在**同步**的第一段叠加：
+     * 用户画出的每一枚音符必须立刻可见，哪怕它的写入还排在别人后面。这里的职责
+     * 只有"把它写进去"。
+     */
+    const draftWrite = React.useCallback(
+        async (
+            ops: MidiEditOp[],
+            keepKeys: ReadonlySet<MidiNoteHandle> | null | undefined,
+            after: readonly MidiNote[],
+            options?: MidiCommitOptions,
+        ): Promise<boolean> => {
+            if (snapshotRef.current) {
+                /*
+                 * 链上排到这一环时 take 已经就位 —— 走普通写路径。`options` 必须
+                 * 透传：草稿态下量化/力度这类显式种类会在这里第一次真正落库。
+                 */
+                const token = beginCommit(ops, keepKeys, options);
+                if (!token) return false;
+                return flushCommit(token);
+            }
+            const created = await materialize(after, draftExpressionOf(ops));
+            if (!created) return false;
+            adoptCreated(created, keepKeys);
+            return true;
+        },
+        [adoptCreated, beginCommit, flushCommit, materialize],
+    );
+
+    /**
+     * 草稿态的提交链与在途计数。
+     *
+     * 【为什么必须串行】两次快速绘制在第一条 take 落地之前都会走到 `commitOps`：
+     * 第一个任务创建 take（带第一笔内容），第二个必须**等**它落地，再用普通写路径
+     * 提交自己的 ops。并行执行会让第二个任务也去创建一次 —— 两条撤销、两个片段，
+     * 而用户只画了两枚音符。
+     *
+     * 【为什么还要计数】交接层由**所有**在途任务共享。只有最后一个任务结束时才能
+     * 释放它 —— 第一个任务先完成就把 `hold` 清掉，会让还排在队里的那枚音符消失。
+     */
+    const draftChainRef = React.useRef<Promise<boolean>>(Promise.resolve(true));
+    const draftInFlightRef = React.useRef(0);
+
+    /**
+     * 一次手势的提交：**唯一**的音符写入出口。
+     *
+     * 【为什么草稿分支不调 `beginCommit` / `flushCommit`】那两次调用属于"已经有
+     * 一条 take"的路径：它们要拿 `contentHash` 做 CAS、要按序号采纳回包。草稿态
+     * 没有快照，走那条路只会得到 `null`（用户画的第一枚音符凭空消失）。草稿态
+     * 只有 `materialize` 一条路。
+     */
+    const commitOps = React.useCallback(
+        async (
+            ops: MidiEditOp[],
+            keepKeys?: ReadonlySet<MidiNoteHandle> | null,
+            options?: MidiCommitOptions,
+        ) => {
+            if (!isDraftTarget()) {
+                const token = beginCommit(ops, keepKeys, options);
+                if (!token) return false;
+                return flushCommit(token);
+            }
+            /*
+             * 交接层在**同步**的第一段就叠加（`setHold` 在第一个 await 之前），
+             * 因此从 pointerup 到回包之间的每一帧画布都有内容。失败时画布要退回
+             * confirmed，而不是继续显示没写进去的东西。
+             */
+            const before = readHold() ?? notesRef.current;
+            const after = applyMidiOpsLocally(before, ops);
+            if (!after) return false;
+            draftInFlightRef.current += 1;
+            setHold(after);
+            /*
+             * 事件表的交接层同理：物化期间 confirmed 是空的新 take，而用户刚画的
+             * 那条 CC 必须还在屏幕上。没有这一行，CC 点会先消失几百毫秒。
+             */
+            setHoldExpression(options?.afterExpression ?? readDisplayExpression());
+            // 两层都立好之后才允许清 draft（见 MidiCommitOptions.onStaged）。
+            options?.onStaged?.();
+            const next = draftChainRef.current.then(() =>
+                draftWrite(ops, keepKeys, after, options),
+            );
+            // 链上任何一环失败都不能卡死后续：吞掉拒绝，只让这一环返回 false。
+            draftChainRef.current = next.catch(() => false);
+            try {
+                return await next;
+            } finally {
+                draftInFlightRef.current -= 1;
+                if (draftInFlightRef.current <= 0) {
+                    draftInFlightRef.current = 0;
+                    setHold(null);
+                    setHoldExpression(null);
+                }
+            }
+        },
+        [
+            beginCommit,
+            draftWrite,
+            flushCommit,
+            isDraftTarget,
+            notesRef,
+            readDisplayExpression,
+            readHold,
+            setHold,
+            setHoldExpression,
+        ],
+    );
+
+    const invalidateWrites = React.useCallback(() => {
+        writeSeqRef.current.invalidate();
+    }, []);
+
+    return {
+        snapshot,
+        snapshotRef,
+        phase,
+        loading: phase === "opening" && snapshot == null,
+        previewDraft,
+        setPreviewDraft,
+        busy,
+        showError,
+        reportFailure,
+        showNotice,
+        applySnapshot,
+        refreshTake,
+        beginCommit,
+        flushCommit,
+        commitOps,
+        refreshTimeline,
+        invalidateWrites,
+    };
+}

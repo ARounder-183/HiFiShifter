@@ -1,97 +1,106 @@
 import { describe, expect, it, vi } from "vitest";
 import { createSyllableAnalysisQueue } from "./syllableAnalysisQueue";
 
-function deferred() {
-    let resolve!: (value: boolean) => void;
-    const promise = new Promise<boolean>((done) => {
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => {
         resolve = done;
     });
     return { promise, resolve };
 }
 
-describe("automatic block analysis backpressure", () => {
-    it("submits a large clip batch one at a time and never fills the native slow lane", async () => {
-        const clips = Array.from({ length: 100 }, (_, id) => ({
+describe("automatic block analysis batching", () => {
+    it("issues one command for a batch of 52 clips", async () => {
+        const clips = Array.from({ length: 52 }, (_, id) => ({
             id: String(id),
-            name: `clip ${id}`,
+            name: "clip " + id,
         }));
-        const gates = clips.map(() => deferred());
-        const analyze = vi.fn((clip: (typeof clips)[number]) => gates[Number(clip.id)].promise);
-        const running = createSyllableAnalysisQueue().runBatch({
+        const analyze = vi.fn(async (batch: readonly (typeof clips)[number][]) =>
+            batch.map((clip) => ({ clipId: clip.id, analyzed: true })),
+        );
+        const onStart = vi.fn();
+        const results = await createSyllableAnalysisQueue().runBatch({
             clips,
             analyze,
             shouldStart: () => true,
-            onStart: () => {},
+            onStart,
             onSkipped: () => {},
         });
-        await Promise.resolve();
-        expect(analyze).toHaveBeenCalledTimes(1);
-        for (let id = 0; id < clips.length; id += 1) {
-            expect(analyze).toHaveBeenCalledTimes(id + 1);
-            gates[id].resolve(true);
-            await Promise.resolve();
-        }
-        expect(await running).toEqual(clips.map((clip) => ({ clipId: clip.id, analyzed: true })));
+        expect(analyze).toHaveBeenCalledOnce();
+        expect(analyze.mock.calls[0][0]).toHaveLength(52);
+        expect(onStart).toHaveBeenCalledOnce();
+        expect(results).toHaveLength(52);
+        expect(results.every((result) => result.analyzed)).toBe(true);
     });
 
     it("shares the in-flight limit across batches created by different renders", async () => {
         const queue = createSyllableAnalysisQueue();
-        const gate = deferred();
+        const gate = deferred<readonly { clipId: string; analyzed: boolean }[]>();
         const first = vi.fn(() => gate.promise);
-        const second = vi.fn(async () => true);
+        const second = vi.fn(async () => [{ clipId: "b", analyzed: true }]);
         const common = { shouldStart: () => true, onStart: () => {}, onSkipped: () => {} };
         const a = queue.runBatch({ ...common, clips: [{ id: "a", name: "a" }], analyze: first });
         const b = queue.runBatch({ ...common, clips: [{ id: "b", name: "b" }], analyze: second });
         await Promise.resolve();
         expect(first).toHaveBeenCalledOnce();
         expect(second).not.toHaveBeenCalled();
-        gate.resolve(true);
+        gate.resolve([{ clipId: "a", analyzed: true }]);
         await Promise.all([a, b]);
         expect(second).toHaveBeenCalledOnce();
     });
 
-    it("finishes the submitted clip but skips queued clips after switching scope", async () => {
-        const gate = deferred();
-        let active = true;
-        const analyze = vi.fn(() => gate.promise);
+    it("skips the whole batch when the scope already changed", async () => {
+        const analyze = vi.fn(async () => []);
         const onSkipped = vi.fn();
-        const running = createSyllableAnalysisQueue().runBatch({
+        const results = await createSyllableAnalysisQueue().runBatch({
             clips: [
                 { id: "a", name: "a" },
                 { id: "b", name: "b" },
             ],
             analyze,
-            shouldStart: () => active,
+            shouldStart: () => false,
             onStart: () => {},
             onSkipped,
         });
-        await Promise.resolve();
-        active = false;
-        gate.resolve(true);
-        expect(await running).toEqual([{ clipId: "a", analyzed: true }]);
-        expect(analyze).toHaveBeenCalledOnce();
-        expect(onSkipped).toHaveBeenCalledWith({ id: "b", name: "b" });
+        expect(results).toEqual([]);
+        expect(analyze).not.toHaveBeenCalled();
+        expect(onSkipped).toHaveBeenCalledTimes(2);
     });
 
-    it("keeps processing the rest of the batch after one analysis fails", async () => {
-        const analyze = vi
-            .fn()
-            .mockRejectedValueOnce(new Error("unavailable"))
-            .mockResolvedValue(true);
-        expect(
-            await createSyllableAnalysisQueue().runBatch({
-                clips: [
-                    { id: "a", name: "a" },
-                    { id: "b", name: "b" },
-                ],
-                analyze,
-                shouldStart: () => true,
-                onStart: () => {},
-                onSkipped: () => {},
-            }),
-        ).toEqual([
+    it("reports every clip as unanalyzed when the batch command fails", async () => {
+        const analyze = vi.fn(async () => {
+            throw new Error("unavailable");
+        });
+        const results = await createSyllableAnalysisQueue().runBatch({
+            clips: [
+                { id: "a", name: "a" },
+                { id: "b", name: "b" },
+            ],
+            analyze,
+            shouldStart: () => true,
+            onStart: () => {},
+            onSkipped: () => {},
+        });
+        expect(results).toEqual([
             { clipId: "a", analyzed: false },
-            { clipId: "b", analyzed: true },
+            { clipId: "b", analyzed: false },
+        ]);
+    });
+
+    it("fills a missing result entry with an unanalyzed terminal state", async () => {
+        const results = await createSyllableAnalysisQueue().runBatch({
+            clips: [
+                { id: "a", name: "a" },
+                { id: "b", name: "b" },
+            ],
+            analyze: async () => [{ clipId: "a", analyzed: true }],
+            shouldStart: () => true,
+            onStart: () => {},
+            onSkipped: () => {},
+        });
+        expect(results).toEqual([
+            { clipId: "a", analyzed: true },
+            { clipId: "b", analyzed: false },
         ]);
     });
 });

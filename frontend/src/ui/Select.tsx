@@ -14,12 +14,14 @@
  * 换项两件事，因此二者不可能不一致。
  */
 import { Select } from "@radix-ui/themes";
-import type { ReactNode } from "react";
+import React, { type ReactNode } from "react";
 
 import { cx } from "./cx";
 import { radixSizeFor, useDensity, type AppDensity } from "./density";
 import { useNonPassiveWheel } from "../utils/useNonPassiveWheel";
+import { wheelPolicyAllows, type WheelPolicy } from "../utils/wheelPolicy";
 import { useFrameCommitter, useWheelStepAccumulator } from "./useFrameCommit";
+import { pushMenuDismissLayer } from "./menuDismissStack";
 
 export interface AppSelectItem {
     value: string;
@@ -54,6 +56,17 @@ export interface AppSelectProps {
     minWidth?: number;
     ariaLabel?: string;
     className?: string;
+    /**
+     * 滚轮换项的策略。默认 `"auto"`（见 `utils/wheelPolicy.ts`）：
+     *   - 没有可纵向滚动的祖先 ⇒ 允许（等价于今天的 always）；
+     *   - 有 ⇒ 只在触发器拥有焦点时才换项，否则事件原样冒泡给滚动容器。
+     *
+     * 【`"never"` 是给「聚焦也不该换」的】轨道头算法下拉嵌在可滚动的轨道列表里、
+     * 又紧贴列表边缘：即便用户刚点过它（拥有焦点），滚轮也应当滚列表，而不是悄悄
+     * 改掉算法。此时监听器仍在，但第一行就返回 —— 不 preventDefault，事件照常
+     * 冒泡到滚动容器。
+     */
+    wheelSelection?: WheelPolicy;
 }
 
 function isSeparator(entry: AppSelectEntry): entry is { separator: true } {
@@ -80,6 +93,7 @@ export function AppSelect({
     minWidth,
     ariaLabel,
     className,
+    wheelSelection = "auto",
 }: AppSelectProps) {
     const size = radixSizeFor(useDensity(density));
     /*
@@ -97,7 +111,30 @@ export function AppSelect({
     const committer = useFrameCommitter(onValueChange);
     const accumulator = useWheelStepAccumulator<string>();
 
+    /*
+     * 【下拉也是一层模态表面】
+     *
+     * 打开中的下拉有自己的浮层与键盘归属，它和菜单一样"盖住了面板"。但 Radix 的
+     * `Select` 不在 `menuDismissStack` 里，于是 `isMenuDismissOpen()` 在下拉打开
+     * 期间恒为 false —— 背景的悬停高亮、读数气泡、tooltip 全部继续响应：用户把指针
+     * 从下拉上划过画布，下面那枚音符一边亮一边报读数。
+     *
+     * 这里只登记"有一层在上面"这一个事实（`element` 传 null：点外面由 Radix 自己
+     * 关）。所有"弹层打开时应当安静"的判据（`useMidiReadout` / `useMidiEditorHover`
+     * / 参数编辑器轴列 / `AppTooltip`）因此一次修好，不必各自再补一遍守卫。
+     */
+    const [open, setOpen] = React.useState(false);
+    React.useEffect(() => {
+        if (!open) return;
+        return pushMenuDismissLayer(null, () => setOpen(false));
+    }, [open]);
+
     const setWheelTarget = useNonPassiveWheel<HTMLButtonElement>((event) => {
+        // 【判据必须最先判】这一步发生在任何 preventDefault 之前：滚轮事件要原样
+        // 冒泡给外层滚动容器（轨道列表），否则"列表滚不动"就会替代"算法被误改"。
+        // `auto` 在可滚动祖先里只在触发器拥有焦点时才放行（见 wheelPolicy）。
+        const trigger = event.currentTarget;
+        if (!(trigger instanceof Element) || !wheelPolicyAllows(trigger, wheelSelection)) return;
         if (disabled) return;
         if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
         if (optionValues.length <= 1) return;
@@ -117,6 +154,8 @@ export function AppSelect({
 
     return (
         <Select.Root
+            open={open}
+            onOpenChange={setOpen}
             value={value}
             /*
              * 手动选择（点菜单项）不经过滚轮，直接提交；无需节流。
@@ -152,6 +191,13 @@ export function AppSelect({
                  */
                 className={cx(fullWidth && "w-full", className)}
                 style={minWidth === undefined ? undefined : { minWidth }}
+                /*
+                 * 【点击必须真的拿得到焦点】Radix 打开下拉时会在 pointerdown 上
+                 * preventDefault —— 浏览器因此不会给触发器焦点。而 `auto` 策略只在
+                 * 控件拥有焦点时才接管滚轮：点击后拿不到焦点，滚轮就永远被容器拿走，
+                 * 等于把「聚焦后滚轮换项」这条路径整个废掉。这里显式把焦点给它。
+                 */
+                onPointerDown={(event) => event.currentTarget.focus({ preventScroll: true })}
             />
             <Select.Content>
                 {options.map((entry, index) =>

@@ -87,31 +87,35 @@ pub fn add_track(
 /// 新建轨道的 id —— 前端要把每个媒体文件导到对应的子轨道上，而 `add_track` 系列
 /// 向来不回传 id（前端只能靠"前后 id 集合求差"反推，那在批量场景里是 O(N²)）。
 #[tauri::command(rename_all = "camelCase")]
-pub fn add_track_tree(
-    state: State<'_, AppState>,
+pub async fn add_track_tree(
+    app: tauri::AppHandle,
     nodes: Vec<crate::state::TrackTreeNode>,
     insert_index: Option<usize>,
 ) -> serde_json::Value {
-    {
-        // 【panic 守卫】同步命令在 WebView IPC 线程内联执行：panic 越过
-        // Win32 消息循环的 FFI 边界 = abort 整个 App。拦成明确的失败值。
-        common::guard_command(
-            "add_track_tree",
-            serde_json::json!({ "ok": false, "error": "panic in command: add_track_tree" }),
-            || {
-                let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
-                state.checkpoint_timeline(&tl, crate::state::HistoryOp::AddTrack);
-                let created_track_ids = tl.add_track_tree(&nodes, insert_index);
-                state.audio_engine.update_timeline(tl.clone());
-                let mut payload = state.timeline_payload(&tl);
-                payload.project = Some(state.project_meta_payload());
-                serde_json::json!({
-                    "timeline": payload,
-                    "createdTrackIds": created_track_ids,
-                })
-            },
-        )
-    }
+    /*
+     * 【为什么是 async + spawn_blocking】这条命令要锁时间线、整份克隆给音频引擎、
+     * 再构建一份**全量**载荷（每条 clip 的完整 MIDI 音符数组都在里面）。目录导入
+     * 一次建几十条轨道时，这些工作全部落在那条同时跑窗口消息泵的 IPC 线程上。
+     *
+     * 任务边界同时把 panic 收成 JoinError（等价于原来的 guard_command 语义）。
+     */
+    tauri::async_runtime::spawn_blocking(move || {
+        let state: State<'_, AppState> = app.state();
+        let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        state.checkpoint_timeline(&tl, crate::state::HistoryOp::AddTrack);
+        let created_track_ids = tl.add_track_tree(&nodes, insert_index);
+        state.audio_engine.update_timeline(tl.clone());
+        let mut payload = state.timeline_payload(&tl);
+        payload.project = Some(state.project_meta_payload());
+        serde_json::json!({
+            "timeline": payload,
+            "createdTrackIds": created_track_ids,
+        })
+    })
+    .await
+    .unwrap_or_else(|error| {
+        serde_json::json!({ "ok": false, "error": format!("add_track_tree task failed: {error}") })
+    })
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -482,21 +486,32 @@ pub fn set_clip_state(
 }
 
 #[tauri::command(rename_all = "camelCase")]
-pub fn set_clips_state_bulk(
-    state: State<'_, AppState>,
+pub async fn set_clips_state_bulk(
+    app: tauri::AppHandle,
     updates: Vec<crate::state::BulkClipStatePatch>,
     checkpoint: Option<bool>,
     preview_gesture_id: Option<String>,
 ) -> crate::models::TimelineStatePayload {
-    {
-        // 【panic 守卫】同步命令在 WebView IPC 线程内联执行：panic 越过
-        // Win32 消息循环的 FFI 边界 = abort 整个 App。拦成明确的失败值。
-        common::guard_command(
-            "set_clips_state_bulk",
-            common::timeline_error_payload("panic in command: set_clips_state_bulk"),
-            || timeline::set_clips_state_bulk(state, updates, checkpoint, preview_gesture_id),
-        )
-    }
+    /*
+     * 【为什么是 async + spawn_blocking】这是 **Slip 的提交路径**：锁时间线、应用
+     * N 条 patch、整份克隆给音频引擎、再构建作用域载荷。115 秒 MIDI Take 的那次
+     * 崩溃里，第二次提交之后日志一行都没有了 —— 因为执行它的正是那条要写日志的
+     * 线程（同步命令在 WebView IPC 线程内联执行，而那条线程就是窗口消息泵）。
+     *
+     * 挪到阻塞线程池之后，主线程只做 marshal。任务边界同时把 panic 收成
+     * JoinError（等价于原来的 guard_command 语义）。
+     *
+     * 【顺序语义不变】前端逐个 await；写入仍由时间线互斥锁串行化，乱序回包由
+     * 载荷的 `revision` 仲裁（见 `applyTimelineState`）。
+     */
+    tauri::async_runtime::spawn_blocking(move || {
+        let state: State<'_, AppState> = app.state();
+        timeline::set_clips_state_bulk(&state, updates, checkpoint, preview_gesture_id)
+    })
+    .await
+    .unwrap_or_else(|error| {
+        common::timeline_error_payload(&format!("set_clips_state_bulk task failed: {error}"))
+    })
 }
 
 #[tauri::command(rename_all = "camelCase")]

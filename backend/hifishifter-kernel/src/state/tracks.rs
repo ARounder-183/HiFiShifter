@@ -8,6 +8,63 @@
 use super::model::*;
 use std::collections::HashMap;
 
+/// 一条轨道的**有效输出状态**（含父链音量、静音与 solo 的最终结果）。
+///
+/// 这是“轨道推子/静音/solo 如何作用于声音”的唯一语义。App 播放快照、离线
+/// 混音与 MIDI 试听都必须从同一份结果取值 —— 三处各写一份父子链与 solo
+/// 优先规则，迟早会出现“推子一样、试听却不一样响”的相位差。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrackOutputGain {
+    /// 沿父链逐节点钳制后相乘的线性增益。
+    pub gain: f32,
+    /// 父链静音与 solo 规则合并后的最终静音。
+    pub muted: bool,
+    /// 当前工程存在 solo 时，该轨道是否属于被 solo 的分支。
+    pub solo_ok: bool,
+}
+
+/// 计算全部轨道的有效输出状态。
+///
+/// 规则与音频引擎历史实现逐字一致：
+/// - 增益沿 parent 链相乘（folder 推子天然串联）；
+/// - 任一祖先静音即静音；
+/// - 存在任何 solo 时，只有被 solo 的分支可听；且 solo 覆盖自身/祖先的 mute。
+pub fn compute_track_output_gains(tracks: &[Track]) -> HashMap<String, TrackOutputGain> {
+    let by_id: HashMap<&str, &Track> = tracks.iter().map(|t| (t.id.as_str(), t)).collect();
+    let any_solo = tracks.iter().any(|t| t.solo);
+    let mut out = HashMap::with_capacity(tracks.len());
+
+    for track in tracks {
+        let mut gain = 1.0f32;
+        let mut muted = false;
+        let mut soloed = false;
+        let mut cursor = Some(track.id.as_str());
+        let mut safety = 0usize;
+        while let Some(id) = cursor {
+            let Some(node) = by_id.get(id) else {
+                break;
+            };
+            gain *= crate::gain::clamp_gain(node.volume);
+            muted |= node.muted;
+            soloed |= node.solo;
+            cursor = node.parent_id.as_deref();
+            safety += 1;
+            if safety > 2048 {
+                break;
+            }
+        }
+        out.insert(
+            track.id.clone(),
+            TrackOutputGain {
+                gain,
+                muted: if any_solo && soloed { false } else { muted },
+                solo_ok: !any_solo || soloed,
+            },
+        );
+    }
+    out
+}
+
 impl TimelineState {
     pub(super) fn root_track_kind(&self, root_track_id: &str) -> SynthPipelineKind {
         self.tracks

@@ -83,6 +83,7 @@ fn app_move_recomposes_unedited_frames_from_the_new_pitch_orig() {
             clip_id,
             start_sec: 1.0,
             track_id: None,
+            ..Default::default()
         }],
         true,
     );

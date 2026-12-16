@@ -112,14 +112,19 @@ export function registerClipState(builder: ActionReducerMapBuilder<SessionState>
         })
 
         .addCase(setClipsStateBulkRemote.fulfilled, (state, action) => {
-            // 同上：多选批量拖拽也是逐帧回包，必须走会话闸门（不传 force）。
+            // 逐帧回包走会话闸门（不传 force）；**手势提交**的回包必须当场落地，
+            // 否则它会先被"手势进行中"推迟、再在锁释放时以另一种形状落地。
             const payload = action.payload as {
                 ok?: boolean;
             } & TimelineState;
             if (!payload.ok) {
                 return;
             }
-            applyTimelineState(state, payload, { requestId: action.meta.requestId });
+            const settlesGesture = action.meta.arg?.settlesGesture === true;
+            applyTimelineState(state, payload, {
+                force: settlesGesture,
+                requestId: action.meta.requestId,
+            });
         })
 
         .addCase(setClipsStateBulkRemote.pending, (state, action) => {

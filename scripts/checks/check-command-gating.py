@@ -55,6 +55,153 @@ PLUGIN_CAPTURE = ROOT / "backend" / "hifishifter-plugin" / "src" / "capture" / "
 # is the page's first sentence, plugin_heap its self-reported memory info).
 PLUGIN_PROTOCOL = ROOT / "backend" / "hifishifter-plugin" / "src" / "editor" / "gui" / "protocol.rs"
 
+# Commands that exist on only one of the two backends.
+#
+# [Why an explicit list] The frontend calls the same method name from both the
+# standalone app and the ARA plugin. Before this list, the gate checked only
+# "method is in app ∪ plugin": one side could be missing and still pass -- that
+# is exactly how `history_step` / `history_seek` went missing in the app.
+# New drift is now a failure: every method name that is present on only one side
+# must be deliberately recorded here (and the list is checked both ways, so a
+# stale entry cannot silently keep an old hole open).
+APP_ONLY_COMMANDS = frozenset({
+    "add_clip",
+    "add_clip_take_from_media",
+    "add_track",
+    "add_track_tree",
+    "analyze_clip_silence",
+    "attach_midi_pitch_source",
+    "cancel_background_render",
+    "check_source_files_changed",
+    "clear_gain_preview",
+    "clear_render_cache",
+    "close_track_gaps",
+    "close_window",
+    "collect_folder_media",
+    "convert_clips_to_pitch_reference",
+    "copy_timeline_tracks",
+    "create_clips_bulk",
+    "create_directory",
+    "create_midi_clip",
+    "cycle_clip_takes",
+    "delete_paths",
+    "duplicate_clip_take",
+    "duplicate_track",
+    "explode_clip_takes",
+    "get_audio_file_info",
+    "get_auto_backup_settings",
+    "get_media_audio_streams",
+    "get_onnx_diagnostic",
+    "get_recording_apps",
+    "get_recording_devices",
+    "get_recording_settings",
+    "get_recording_state",
+    "get_render_cache_stats",
+    "get_root_mix_waveform_peaks_segment",
+    "glue_clips",
+    "has_reaper_clipboard",
+    "host_link_list",
+    "host_link_open",
+    "host_link_refresh",
+    "host_link_submit",
+    "import_audio_bytes",
+    "import_media_files_as_takes",
+    "import_midi_as_clip",
+    "import_midi_as_take",
+    "import_project",
+    "import_project_dialog",
+    "import_reaper_project",
+    "import_vocalshifter_project",
+    "list_directory",
+    "load_default_model",
+    "load_model",
+    "mark_frontend_ready",
+    "move_clip",
+    "move_clips",
+    "new_project",
+    "open_audio_dialog_for_source",
+    "open_project",
+    "open_project_dialog",
+    "open_reaper_dialog",
+    "open_render_cache_dir",
+    "open_vocalshifter_dialog",
+    "pack_clips_into_takes",
+    "paste_reaper_clipboard",
+    "pick_files_bytes",
+    "pick_output_path",
+    "pick_project_save_path",
+    "process_audio",
+    "read_audio_preview",
+    "record_param_selection_step",
+    "remove_clip_silence",
+    "remove_clip_take",
+    "remove_track",
+    "rename_clip_take",
+    "rename_path",
+    "replace_clip_source",
+    "replace_midi_clip_data",
+    "replace_midi_take",
+    "reveal_export_paths",
+    "reveal_paths_in_file_manager",
+    "run_timed_auto_backup",
+    "save_auto_backup_settings",
+    "save_output_to_location",
+    "save_project",
+    "save_project_as",
+    "save_project_to_path",
+    "save_recording_settings",
+    "save_separated",
+    "scan_and_convert_fake_stereo",
+    "search_files_recursive",
+    "search_source_file_replacements",
+    "select_track",
+    "set_clip_active_take",
+    "set_clip_state",
+    "set_clips_state_bulk",
+    "set_gain_preview",
+    "set_metronome",
+    "set_pitch_shift",
+    "set_project_length",
+    "set_project_save_undo_history",
+    "set_system_bars",
+    "start_background_render",
+    "start_recording",
+    "stat_paths",
+    "stop_recording",
+    "synthesize",
+    "toggle_group_disabled",
+})
+
+PLUGIN_ONLY_COMMANDS = frozenset({
+    "capture_cancel",
+    "capture_clear",
+    "capture_delete_take",
+    "capture_set_options",
+    "capture_start",
+    "capture_status",
+    "capture_stop",
+    "create_host_track",
+    "create_midi_item",
+    "emit_ui_event",
+    "export_host_take_pitch",
+    "host_key_focus",
+    "host_key_owned_set",
+    "host_key_relay",
+    "host_link_export",
+    "host_link_status",
+    "import_host_take_pitch",
+    "import_midi_as_host_take",
+    "import_native_audio_file",
+    "open_host_midi_editor",
+    "plugin_get_apply_state",
+    "plugin_health",
+    "plugin_heap",
+    "plugin_ready",
+    "plugin_refresh",
+    "plugin_ui_ready",
+    "replace_midi_host_take",
+})
+
 
 def read(path: pathlib.Path) -> str:
     if not path.is_file():
@@ -131,6 +278,32 @@ def main() -> int:
             "\nEither wire the command into the plugin/app, or stop invoking it. "
             "A control that only rejects at runtime is worse than a disabled one."
         )
+        return 1
+
+    # Per-surface coverage: a method that only one backend answers is a silent
+    # dead control on the other host. Every such method must be listed above.
+    app_only = sorted((methods & app) - plugin)
+    plugin_only = sorted((methods & plugin) - app)
+    unexplained = sorted(set(app_only) - APP_ONLY_COMMANDS) + sorted(
+        set(plugin_only) - PLUGIN_ONLY_COMMANDS
+    )
+    stale = sorted(APP_ONLY_COMMANDS - set(app_only)) + sorted(
+        PLUGIN_ONLY_COMMANDS - set(plugin_only)
+    )
+    if unexplained:
+        print("\ncommands present on only one backend, not in the explicit allowlist:")
+        for name in unexplained:
+            print(f"  - {name}")
+        print(
+            "\nAdd the missing backend command, or record why it is one-sided in "
+            "APP_ONLY_COMMANDS / PLUGIN_ONLY_COMMANDS."
+        )
+        return 1
+    if stale:
+        print("\nallowlist entries that no longer describe a one-sided command:")
+        for name in stale:
+            print(f"  - {name}")
+        print("\nRemove stale entries from APP_ONLY_COMMANDS / PLUGIN_ONLY_COMMANDS.")
         return 1
     # "Copy path / copy link" does not need transient user activation; the
     # WebView clipboard loses its gesture after a menu action goes through a

@@ -81,6 +81,7 @@ import {
 import { SCALE_KEYS, SCALE_LABELS, type ScaleLike } from "../../../utils/musicalScales";
 import { applySelectWheelChange } from "../../../utils/selectWheel";
 import { useNonPassiveWheel } from "../../../utils/useNonPassiveWheel";
+import { wheelPolicyAllows } from "../../../utils/wheelPolicy";
 import { createFrameCommitter } from "../../../utils/commitOncePerFrame";
 import {
     formatKeybindingList,
@@ -643,6 +644,9 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
      * 并触发浏览器干预告警。
      */
     const attachBpmWheel = useNonPassiveWheel<HTMLElement>((e) => {
+        // 【归属判据】工具栏没有可滚动祖先 ⇒ auto 放行（行为不变）；判据在此是为了
+        // 与其余取值控件同一口径，容器将来可滚时不再吃掉滚轮。
+        if (!wheelPolicyAllows(e.currentTarget as Element, "auto")) return;
         // 【必须调用】换成非被动原生监听的意义正是让这两句生效：滚轮调值不得同时
         // 滚动祖先容器（ActionBar 自己是 overflow-x-auto），也不得被其它滚轮逻辑
         // 顺带处理。曾经在改写监听方式时把它们一起删掉，结果滚轮既改 BPM 又滚动
@@ -709,6 +713,7 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
     }
 
     const attachBeatsWheel = useNonPassiveWheel<HTMLElement>((e) => {
+        if (!wheelPolicyAllows(e.currentTarget as Element, "auto")) return;
         e.preventDefault();
         e.stopPropagation();
         if (!Number.isFinite(e.deltaY) || e.deltaY === 0) return;

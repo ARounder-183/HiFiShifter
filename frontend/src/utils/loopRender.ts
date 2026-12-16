@@ -13,7 +13,7 @@
  *   - 回绕节点在 clip 局部时间 t = k·周期（k = 1, 2, …）处绘制
  *     "倒三角"标记；恰好在 clip 起点 / 终点的回绕点不绘制。
  *
- * 周期解析逻辑见 `timeline/runtime/midiPitchCurve.ts` 的
+ * 周期解析逻辑见 `features/midiEditor/pitchCurve.ts` 的
  * `resolveLoopCycleDescriptor`（原在 `MidiPitchTrackCanvas` 中，该组件随内核
  * 改造成为孤儿后已删除，数学搬进前者）——有源媒体 → D；无源媒体 → 窗口跨度，
  * 与音频波形画布的推导保持一致。
@@ -24,6 +24,10 @@
  * `midiPitchCurve.ts`，那一份已随该分支的组件一并删除。
  */
 
+import { resolveClipConsumption } from "../features/timeline/clipConsumption";
+import { loopMarkerRows } from "../components/layout/timeline/loopMarkerGeometry.ts";
+import { floorMod } from "./floorMod";
+
 /**
  * floor_mod（欧几里得模）：结果始终落在 [0, n)。
  *
@@ -32,8 +36,7 @@
  * 实际播放错位。
  */
 export function modEuclid(a: number, n: number): number {
-    if (!(n > 0)) return a;
-    return ((a % n) + n) % n;
+    return floorMod(a, n);
 }
 
 /**
@@ -81,21 +84,101 @@ export function resolvePlaybackWindowSec(clip: {
     lengthSec: number;
     sourceEndSec: number;
 }): { winStartSec: number; winEndSec: number } {
-    const rate =
-        Number.isFinite(clip.playbackRate) && clip.playbackRate > 1e-6 ? clip.playbackRate : 1;
-    const span = Math.max(0, Number(clip.lengthSec) || 0) * rate;
-    if (clip.loopEnabled) {
-        return {
-            winStartSec: Number(clip.sourceStartSec) || 0,
-            winEndSec: Number(clip.sourceEndSec) || 0,
-        };
-    }
-    if (clip.reversed) {
-        const end = Number(clip.sourceEndSec) || 0;
-        return { winStartSec: end - span, winEndSec: end };
-    }
-    const start = Number(clip.sourceStartSec) || 0;
-    return { winStartSec: start, winEndSec: start + span };
+    const consumption = resolveClipConsumption({
+        startSec: 0,
+        lengthSec: clip.lengthSec,
+        sourceStartSec: clip.sourceStartSec,
+        sourceEndSec: clip.sourceEndSec,
+        playbackRate: clip.playbackRate,
+        reversed: clip.reversed,
+        loopEnabled: clip.loopEnabled,
+    });
+    /*
+     * Loop 的**存储**窗口是锚点相位，不参与"消费区间"的推导 —— 与
+     * clip_playback_window_sec 一样原样返回。其余模式的一遍跨度就是消费窗口。
+     */
+    return clip.loopEnabled
+        ? {
+              winStartSec: consumption.storedWindowStartSec,
+              winEndSec: consumption.storedWindowEndSec,
+          }
+        : { winStartSec: consumption.passStartSec, winEndSec: consumption.passEndSec };
+}
+
+/**
+ * Loop（循环源）回绕描述 —— 与后端 clip_loop_cycle_span_sec /
+ * place_note_occurrence_frames 的锚点数学逐帧一致。
+ */
+export interface LoopCycleDescriptor {
+    /** 回绕周期 D（源域秒）：音频 clip = 整个媒体文件时长；纯 MIDI clip = 窗口跨度。 */
+    cycleSec: number;
+    /** 正放锚点（原始 sourceStartSec，可为负，floor_mod 环绕）。 */
+    fwdAnchorSec: number;
+    /**
+     * 倒放锚点末端：周期来自媒体时长时 clamp 到 D；周期退化为窗口跨度时
+     * 保持原始 sourceEndSec（与后端 place_note_occurrence_in_loop 一致 ——
+     * 否则 slip 窗口 [2,7] 的跨度 clamp 会把倒放相位错误平移 ss=2s）。
+     */
+    revAnchorEndSec: number;
+    /**
+     * 周期是否来自真实媒体时长：
+     * - true：坐标是**文件域**，首个回绕点在 headDur = 进入段耗尽处；
+     * - false（纯 MIDI 窗口跨度）：坐标是**窗口相对域**，入口即窗口起点，
+     *   首个回绕点在一个完整窗口周期之后。
+     */
+    cycleFromMedia: boolean;
+}
+
+/**
+ * 解析 Loop 回绕描述。
+ *
+ * 关键语义：所有可发声内容（带源媒体的 clip、以及纯音高参考块）的实际
+ * 声音/音高按**整个内容** floor_mod 回绕（与 WaveformTrackCanvas / 后端
+ * 引擎一致），音高曲线与回绕标记必须使用同一周期，否则相位错位；
+ * contentDurationSec 为 null（连音符内容都无法确定）时退化为窗口跨度。
+ *
+ * @param args.loopEnabled 是否开启循环源。
+ * @param args.contentDurationSec 内容时长（秒）：`resolveClipContentDurationSec`
+ *        的结果；null = 退化。
+ * @param args.sourceStartSec 存储的源起点（可为负）。
+ * @param args.sourceEndSec 存储的源终点（可为负 / 超界）。
+ * @returns 回绕描述；未开启循环或周期非正时为 null（调用方走非循环路径）。
+ */
+export function resolveLoopCycleDescriptor(args: {
+    loopEnabled: boolean;
+    /** 内容时长（秒）：resolveClipContentDurationSec 的结果；null = 退化。 */
+    contentDurationSec: number | null;
+    sourceStartSec: number;
+    sourceEndSec: number;
+}): LoopCycleDescriptor | null {
+    if (!args.loopEnabled) return null;
+    /*
+     * 周期与锚点只有一份实现（`features/timeline/clipConsumption`）。这里不推导，
+     * 只把"这一份 take 怎么被消费"的结论翻译成曲线要的形状 —— 曲线、波形、卷帘
+     * 与引擎因此不可能各说一个周期。
+     */
+    const consumption = resolveClipConsumption({
+        startSec: 0,
+        lengthSec: 0,
+        sourceStartSec: args.sourceStartSec,
+        sourceEndSec: args.sourceEndSec,
+        playbackRate: 1,
+        reversed: false,
+        loopEnabled: true,
+        loopPeriodSec: null,
+        contentLengthSec: args.contentDurationSec,
+    });
+    if (!(consumption.cycleSec > 1e-9)) return null;
+    return {
+        cycleSec: consumption.cycleSec,
+        fwdAnchorSec: consumption.forwardAnchorSec,
+        // 与后端 place_note_occurrence_in_loop / trim_and_resample_midi 同约定：
+        // 倒放锚点只 clamp 到媒体时长上界、**不做 max(0)** —— 负 source_end
+        // （slip/左延伸可达）由消费端的 modEuclid（floor_mod）统一环绕；
+        // 此处若钳到 0 会让曲线/标记与音频出现恒定相位差。
+        revAnchorEndSec: consumption.reverseAnchorSec,
+        cycleFromMedia: consumption.cycleFromContent,
+    };
 }
 
 /**
@@ -132,6 +215,8 @@ export function resolveLoopMediaDurationSec(args: {
 export function resolveClipContentDurationSec(clip: {
     sourcePath?: string | null;
     midiNoteData?: ReadonlyArray<{ endSec: number }> | null;
+    midiTakeNoteData?: ReadonlyArray<{ endSec: number }> | null;
+    midiTakeLengthSec?: number | null;
     durationFrames?: number | null;
     sourceSampleRate?: number | null;
     durationSec?: number | null;
@@ -145,16 +230,23 @@ export function resolveClipContentDurationSec(clip: {
         return d > 1e-9 ? d : null;
     }
     // 无源媒体（纯 MIDI / 音高参考块）：与后端 clip_source_media_duration_sec
-    // 保持**同一取值链** —— durationFrames/sourceSampleRate 优先，durationSec
-    // 次之，最后才是音符内容最大结束时间。取值链不一致会让前端曲线/标记的
-    // 回绕周期与引擎音频/音符放置（emit / assemble / fallback）错相。
+    // 保持**同一取值链**。MIDI 内容长度是权威回绕周期；旧 durationSec 可能是
+    // 宿主 item 长度，不能抢先。之后才退回音频元数据/音符最大结束时间。
+    if (!clip.sourcePath) {
+        if (
+            Number.isFinite(Number(clip.midiTakeLengthSec)) &&
+            Number(clip.midiTakeLengthSec) > 1e-9
+        ) {
+            return Number(clip.midiTakeLengthSec);
+        }
+    }
     const metadataDur = resolveLoopMediaDurationSec({
         durationFrames: clip.durationFrames,
         sourceSampleRate: clip.sourceSampleRate,
         durationSec: clip.durationSec,
     });
     if (metadataDur > 1e-9) return metadataDur;
-    const notes = clip.midiNoteData;
+    const notes = clip.midiTakeNoteData ?? clip.midiNoteData;
     if (notes && notes.length > 0) {
         let maxEnd = 0;
         for (const n of notes) {
@@ -174,7 +266,7 @@ export function resolveClipContentDurationSec(clip: {
  * 波形区顶部），x 单位为 CSS 像素。
  *
  * 当前唯一调用方是细节层 `timeline/runtime/timelineCanvasRenderer.ts`
- * （配合 `timeline/runtime/midiPitchCurve.ts` 求出的标记位置）：它已把画布
+ * （配合 `features/midiEditor/pitchCurve.ts` 求出的标记位置）：它已把画布
  * 平移到内容绝对坐标，并把原点再平移到 clip body 左上角后调用本函数。
  *
  * @param ctx          Canvas 2D 上下文
@@ -189,18 +281,21 @@ export function drawLoopMarkers(
     color: string,
 ): void {
     if (markers.length === 0) return;
-    const size = Math.min(7, Math.max(4.5, displayH * 0.16));
-    const halfWidth = size * 0.62;
+    /*
+     * 与 WebGL 波形面**同一份**扫描线几何（`loopMarkerRows`）：Canvas 把每行
+     * 填成 1 个设备像素高的矩形。此前这里画的是路径三角形，两条斜边在低 DPR
+     * 下有抗锯齿，而波形面是设备行实心扫描 —— 同一条 Clip 上音频 lane 与 MIDI
+     * lane 的三角看起来像两种标记。行几何共享之后，尺寸、半宽、贴边裁剪与
+     * 行高只有一处定义。
+     */
+    const dpr =
+        typeof window !== "undefined" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
     ctx.save();
     ctx.fillStyle = color;
     for (const x of markers) {
-        // 三角形顶边贴着波形区顶部，尖端向下指向波形中心方向。
-        ctx.beginPath();
-        ctx.moveTo(x - halfWidth, 0.5);
-        ctx.lineTo(x + halfWidth, 0.5);
-        ctx.lineTo(x, size);
-        ctx.closePath();
-        ctx.fill();
+        for (const row of loopMarkerRows({ xPx: x, topPx: 0, heightPx: displayH, dpr })) {
+            ctx.fillRect(row.x0, row.y - 0.5 / dpr, row.x1 - row.x0, 1 / dpr);
+        }
     }
     ctx.restore();
 }

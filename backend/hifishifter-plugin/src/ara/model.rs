@@ -29,6 +29,68 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+/// 同一窗口内的连续 `endEditing` 只发布一次（第一笔立即，其余合并）。
+///
+/// 【为什么需要它】REAPER 的批量粘贴 / 删除会对**每个** Item 发一次
+/// `beginEditing` … `endEditing`。每次收口都是一次不可抢占的全量重映射：重建
+/// 时间线、遍历 53 个实例、完整枚举宿主清单、两次装配（实测单次 17 ms）。52 条
+/// 粘贴 = 52 × 17 ms 的宿主主线程占用，期间宿主画不出窗口。
+///
+/// 【为什么第一笔必须立即】合并只能作用于"紧随其后"的收口：第一笔发布之后
+/// `ready` 才为真，UI 才不会在批量操作开始时闪一下"未就绪"。
+const MODEL_REMAP_SETTLE: std::time::Duration = std::time::Duration::from_millis(16);
+/// 被合并的收口最迟多久必须补发。
+///
+/// 【为什么是 33 ms】`notifyModelUpdates` 在 REAPER 上是 5.4 Hz（约 186 ms），
+/// 靠它兜底太慢；而宿主主线程一帧是 16 ms。33 ms ≈ 两帧，用户不可感，又足以
+/// 把一次批量操作的 N 次收口压成 2 次。
+const MODEL_REMAP_DEADLINE: std::time::Duration = std::time::Duration::from_millis(33);
+/// 一次合并最多持续多久（防止连续不断的收口把发布无限推迟）。
+const MODEL_REMAP_MAX_DEFER: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// 一次收口的**分段计时**（见 `remap_and_log`）。
+///
+/// 【为什么需要它】现场唯一的症状是"宿主卡了 2.2 s"，而日志只说得出总耗时 ——
+/// 于是"是映射贵、装配贵、还是等锁贵"全靠通读代码反推。这个类型把一次收口切成
+/// 若干段，每段独立计时，只在超预算时打一行。
+///
+/// 【为什么是 `lap` 而不是 `Drop`】分段是**显式**的：两个 `lap` 之间的代码就是那一段。
+/// 用作用域守卫会让"哪一段"取决于变量生命周期，读起来比读代码还难。
+struct RemapStage {
+    started: std::time::Instant,
+}
+
+impl RemapStage {
+    fn new() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// 结算上一段并开始下一段。
+    fn lap(&mut self, stage: &'static str) {
+        let elapsed = self.started.elapsed();
+        self.started = std::time::Instant::now();
+        note_remap_stage(stage, elapsed);
+    }
+}
+
+/// 一段收口超过这么久就留一行读数（宿主主线程一帧是 16 ms）。
+const REMAP_STAGE_BUDGET_MS: u128 = 16;
+
+/// 记一段收口的耗时；**只在超预算时**打一行。
+fn note_remap_stage(stage: &'static str, elapsed: std::time::Duration) {
+    let ms = elapsed.as_millis();
+    if ms < REMAP_STAGE_BUDGET_MS {
+        return;
+    }
+    hifishifter_kernel::log_limiter::emit_limited_key(
+        log::Level::Warn,
+        "ara.remap.stage",
+        format_args!("[remap] stage={stage} elapsed_ms={ms}"),
+    );
+}
+
 /// 句柄的可用作键的形式。
 ///
 /// `RawHandle` 自带 `Copy + Eq + Hash`（字段私有但不影响做键），所以直接用它。
@@ -102,6 +164,13 @@ pub struct ModelHandle {
     source_reads: HashMap<usize, crate::render::source_reads::SourceRead>,
     retired_source_reads: Vec<(usize, crate::render::source_reads::SourceRead)>,
     head_tail: Option<Arc<ara2_bridge::plugin::RealtimeHeadTailAdapter>>,
+    /// head/tail 快照有未发布的 region 增删（WP-6）。
+    ///
+    /// 【为什么不在 region 回调里直接装】`publish_head_tail` 要遍历整张 region 表并
+    /// 分配一份新快照；批量粘贴 54 个 item 就是 54 次 `create_playback_region`，
+    /// 在宿主回调里逐个重建是 O(N²)。这里只置位，由收口（`endEditing` / `notifyModelUpdates`
+    /// 的 flush）合并成一次安装。
+    pending_head_tail: bool,
     /// 正在累积的 ARA 文档。
     document: AraDocument,
     /// 映射好的时间线（`end_editing` 之后可用）。
@@ -117,6 +186,14 @@ pub struct ModelHandle {
     /// 不会发布，region→item 认领与参数恢复都停在半路。`notifyModelUpdates` 是
     /// SDK 保证宿主在空闲时会周期性调用的入口；靠这个标记只在真有变化时重算。
     model_dirty: bool,
+    /// 上一次真正执行 `remap_and_log` 的时刻（合并窗口的基准）。
+    last_remap_at: Option<std::time::Instant>,
+    /// 有一次收口被合并掉了，必须在 `remap_deadline` 之后补一次。
+    deferred_remap: bool,
+    /// 合并窗口的起点（第一笔被合并的收口的时刻）。
+    deferred_since: Option<std::time::Instant>,
+    /// 被合并的那次收口最迟什么时候必须补上。
+    remap_deadline: Option<std::time::Instant>,
     /// region sequence 句柄 → 我们数组里的下标。
     sequence_index_by_handle: HashMap<HandleKey, usize>,
     /// source 句柄 → 数组下标。
@@ -124,7 +201,12 @@ pub struct ModelHandle {
     /// modification 句柄 → 数组下标。
     modification_index_by_handle: HashMap<HandleKey, usize>,
     /// 逐源的宿主内容版本（下标与 `document.audio_sources` 对齐）。
-    content_versions: Vec<u64>,
+    /// 每个 ARA 源的**内容代次**，按 persistentID 索引。
+    ///
+    /// 【为什么按 id 而不是按槽位下标】代次是**内容**的属性，不是"第几个源"的属性。
+    /// 按槽位存会在源被销毁/重排时把代次搬给别人，而按 id 存则与
+    /// `ClipContentIdentity` 的令牌天然对齐 —— 键的两半来自同一把钥匙。
+    content_versions: std::collections::BTreeMap<String, u64>,
     /// 已销毁的区间槽位；保留编号，避免其余宿主对象的状态下标变化。
     destroyed_regions: HashSet<usize>,
     /// region sequence 的 ModelRef 指针 → 下标（按首次出现顺序分配）。
@@ -151,7 +233,38 @@ pub struct ModelHandle {
     /// `document_controller(|| ...)` 闭包每建一份模型就跑一次，正好在那里把句柄取回来。
     /// 缺席时降级为空账本：图账本是纯观测，拿不到也必须让插件继续工作。
     ledger: std::sync::Arc<ara2_bridge::plugin::GraphLedger>,
+    /// 上一次已输出的图读数（T8）。
+    ///
+    /// 【为什么要在变化时才打】宿主每次收口都会走到这里，而图读数在空闲时逐字不变；
+    /// 逐次打只会让"region 数从 3 变成 2"这种真正的事件淹没在同一条字符串里。
+    last_graph_summary: std::sync::Mutex<Option<String>>,
+    /// 一次"发布轮"的预算读数（WP-4；见 [`ModelHandle::note_publish_round`]）。
+    publish_budget: PublishBudget,
 }
+
+/// 一轮 ARA 收口（= 一次"发布"）的耗时统计。
+///
+/// 【为什么要有它】`end_editing` 是宿主主线程上唯一一段"我们占住它做全量工作"的
+/// 地方，而它此前的可观测性只有一行 STALL（2.4 秒才报）。有了每轮的耗时读数，
+/// "这一轮贵不贵、贵到多少、有多少轮被合并窗口吃掉"变成日志里的一行事实，
+/// 而不是只能靠现场复盘。
+#[derive(Default)]
+struct PublishBudget {
+    /// 已经跑过多少轮收口。
+    rounds: u64,
+    /// 其中被合并窗口吃掉的轮次（没有真的重算）。
+    merged: u64,
+    /// 其中"补上之前被合并的那一次"的轮次。
+    deferred: u64,
+    /// 其中超预算的轮次。
+    budget_hit: u64,
+}
+
+/// 一次 ARA 收口的预算（毫秒）。
+///
+/// 【为什么是 16 ms】它是一帧的量级：超过它，用户在下一次重绘之前就已经能感觉到
+/// 卡顿。低于它的轮次不需要任何解释，超过才需要在日志里点名。
+const HOST_CALLBACK_BUDGET_MS: u64 = 16;
 
 /// 一次重算所消费的模型输入（每条活 region 一行）。
 ///
@@ -262,20 +375,27 @@ impl Default for ModelHandle {
                     })
                 })
             },
+            pending_head_tail: false,
             document: AraDocument::default(),
             timeline: None,
             generation: None,
             editing: false,
             model_dirty: false,
+            last_remap_at: None,
+            deferred_remap: false,
+            deferred_since: None,
+            remap_deadline: None,
             sequence_index_by_handle: HashMap::new(),
             source_index_by_handle: HashMap::new(),
             modification_index_by_handle: HashMap::new(),
-            content_versions: Vec::new(),
+            content_versions: std::collections::BTreeMap::new(),
             destroyed_regions: HashSet::new(),
             sequence_index_by_model_ref: HashMap::new(),
             lineage_frame: Vec::new(),
             remap_stamp: None,
             ledger: std::sync::Arc::new(ara2_bridge::plugin::GraphLedger::default()),
+            last_graph_summary: std::sync::Mutex::new(None),
+            publish_budget: PublishBudget::default(),
         }
     }
 }
@@ -302,6 +422,18 @@ impl ModelHandle {
             .map(|(_, key)| ara2_bridge::core::HeadTailEntry::new(*key, 0., 0.))
             .collect::<Result<Vec<_>, _>>()?;
         head_tail.install(entries)
+    }
+
+    /// 把挂起的 head/tail 快照合并成一次安装（WP-6）。
+    fn flush_pending_head_tail(&mut self) -> bool {
+        if !self.pending_head_tail {
+            return false;
+        }
+        self.pending_head_tail = false;
+        if let Err(error) = self.publish_head_tail() {
+            log::error!("head/tail snapshot failed: {error}");
+        }
+        true
     }
     /// 借出本模型的文档生命周期，供工厂身份通知及 renderer 绑定使用。
     pub fn session(&self) -> Arc<DocumentSession> {
@@ -373,7 +505,7 @@ impl ModelHandle {
 
     /// 当前帧的活 region 几何快照（"分割后子段借父段媒体"的输入）。
     fn region_frames(&self) -> Vec<RegionFrame> {
-        let items = self.session.region_items.lock_or_recover();
+        let items = self.session.region_items_snapshot();
         self.document
             .playback_regions
             .iter()
@@ -569,6 +701,44 @@ impl ModelHandle {
         }
     }
 
+    /// 只同步**一个槽位**的会话派生表（`regions` / `clip_ids`）。
+    ///
+    /// 【为什么必须能按槽位做】调用它的是三个 ARA region 回调，它们跑在宿主主线程
+    /// 上，而一次粘贴就是 52 次 `create`。全量重建在 104 条 region 上是"清空整表 +
+    /// 逐条深拷贝"：52 次回调 = 5 400 次 region 克隆 + 52 次整表清空，全部发生在
+    /// 宿主泵消息的那条线程上 —— 那正是"粘贴一批 item 之后宿主卡住"的直接来源。
+    ///
+    /// 【为什么它必须与全量版本逐项等价】两条路径写的是同一张表。全量版本仍然是
+    /// 收口与结构变化时的唯一权威；这里只是把"改了一个槽位"的那一次做成增量。
+    /// 等价性由 `a_slot_sync_matches_a_full_rebuild` 对拍。
+    fn sync_session_derived_slot(&mut self, slot: usize) {
+        let live = !self.destroyed_regions.contains(&slot);
+        let key = self.region_keys.get(slot).copied();
+        let region = self.document.playback_regions.get(slot).cloned();
+        if let Some(key) = key {
+            let mut regions = self.session.regions.lock_or_recover();
+            if live {
+                if let Some(region) = region {
+                    regions.insert(key, region);
+                }
+            } else {
+                regions.remove(&key);
+            }
+            drop(regions);
+            let mut clip_ids = self.session.clip_ids.lock_or_recover();
+            if live {
+                // 与全量版本同一纪律：只补**缺席**的 key，绝不覆盖已发布的形态
+                //（`ara-item-{guid}` 由 `remap_and_log` 写，回退成 `ara-region-` 会让
+                // 清单侧的重贴标签永远匹配不到）。
+                clip_ids
+                    .entry(key)
+                    .or_insert_with(|| format!("ara-region-{key}"));
+            } else {
+                clip_ids.remove(&key);
+            }
+        }
+    }
+
     /// 把当前文档映射成时间线并记一行摘要。
     ///
     /// 【为什么在 `end_editing` 调】ARA 约定：一次编辑的所有图变更都在
@@ -578,7 +748,7 @@ impl ModelHandle {
     /// 【为什么排序】宿主交付同一份模型的顺序不保证一致；排序后"同一份模型"才有
     /// 同一个指纹，否则去重会因顺序抖动而失效。
     fn remap_fingerprint(&self) -> Vec<RemapInput> {
-        let items = self.session.region_items.lock_or_recover();
+        let items = self.session.region_items_snapshot();
         let mut rows = self
             .document
             .playback_regions
@@ -629,11 +799,65 @@ impl ModelHandle {
         self.session.note_model_dirty();
     }
 
+    /// 现在执行一次收口，并清空合并状态。
+    fn publish_remap_now(&mut self, now: std::time::Instant) {
+        self.remap_and_log();
+        // region 增删的 head/tail 快照在收口时一次性安装，不在每个宿主回调里重建。
+        self.flush_pending_head_tail();
+        self.last_remap_at = Some(now);
+        self.deferred_remap = false;
+        self.deferred_since = None;
+        self.remap_deadline = None;
+    }
+
+    /// 这一次收口能不能合并进上一笔（不改变"要不要重算"的判据）。
+    ///
+    /// 【为什么不合并"真正的变化"】`remap_is_redundant` 已经按模型指纹跳过了
+    /// 重复重算；这里合并的是**收口本身**：一批 Item 改动会在 16 ms 内送来 N 次
+    /// `endEditing`，而每一次都会让 53 个实例重读一遍清单。合并的是这份"读"，
+    /// 不是"要不要读"—— 指纹一变，第一笔就已经发布了。
+    fn defer_remap_if_recent(&mut self, now: std::time::Instant) -> bool {
+        let recent = self
+            .last_remap_at
+            .is_some_and(|at| now.duration_since(at) < MODEL_REMAP_SETTLE);
+        if !recent {
+            return false;
+        }
+        let since = *self.deferred_since.get_or_insert(now);
+        // 【有上限的尾随】每一笔都把截止时间往后推，但整体不超过 `MODEL_REMAP_MAX_DEFER`：
+        // 否则一条持续不断的编辑流会让发布永远等下去。
+        if now.duration_since(since) >= MODEL_REMAP_MAX_DEFER {
+            return false;
+        }
+        let deadline = (now + MODEL_REMAP_DEADLINE).min(since + MODEL_REMAP_MAX_DEFER);
+        self.deferred_remap = true;
+        self.remap_deadline = Some(deadline);
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            log::Level::Debug,
+            "ara.remap.coalesced",
+            format_args!(
+                "[ara] endEditing coalesced into the current remap window; publishing within {} ms",
+                MODEL_REMAP_DEADLINE.as_millis()
+            ),
+        );
+        true
+    }
+
     fn remap_and_log(&mut self) {
         let _startup_span = crate::startup::Span::new("ara.remap", self.session.id, 0);
+        // 【阶段计时】现场唯一的问题是"宿主卡了 2.2 s"，而日志只说得出"总耗时"。
+        // 这一行把它拆成"哪一段贵"：映射 / 装配 / 几何 / 发布各占多少。只在超预算时
+        // 打一行 —— 正常轮次（十几毫秒）不需要解释。
+        let mut stage = RemapStage::new();
+        // 【这一轮收口花了多久、吃掉了几个回调】见 `DocumentSession::model_rounds`。
+        // 放在**所有早退之前**："模型没变"的那条分支同样是一轮文档级收口（它会跑
+        // `prepare_renderers` 的逐实例扇出），漏掉它等于把现场最贵的那条路排除在读数之外。
+        let round_started = std::time::Instant::now();
+        let round = self.session.bump_model_round();
         // 先更新 session 的派生表：它们必须**立刻**反映新图，否则渲染/工作区路径
         // 在收口前就读到旧的 region 集合（见 `sync_session_derived_tables`）。
         self.sync_session_derived_tables();
+        stage.lap("derived-tables");
         // 【为什么孤儿回收排在这里】它在**文档级**、且每次 `end_editing` 都跑一次 ——
         // 这两点缺一不可：逐 renderer 的范围会把别的轨道的权威误删（见
         // `reclaim_orphans` 的说明），而放在下面那道去重闸门之后会让"同一份模型连着
@@ -674,13 +898,52 @@ impl ModelHandle {
                  the published timeline is kept without a re-map",
                 self.remap_stamp.as_ref().map_or(0, Vec::len)
             );
+            // 【这一轮读了、但什么都没改】读数必须留下：`rounds` 单调增长而 `changed=false`
+            // 正是"52 对回调跑了 52 轮文档级收口"的形状。
+            self.log_model_round(round, round_started, false);
             // 准备队列仍要保证在跑：宿主可能刚在这一轮授予了 PCM 访问，而那不是模型变化。
             self.session.prepare_renderers();
             return;
         }
         let fingerprint = self.remap_fingerprint();
         let session = self.session.clone();
-        let transaction = session.transaction.lock_or_recover();
+        // 【宿主线程上不阻塞】见 `host_query_transaction`：`document.transaction` 的持有者
+        // 是编辑器 actor，而 actor 在持锁期间会向 WebView 投递、并可能等待宿主线程。
+        // 宿主线程在这里 `lock()` 就是一条 ABBA —— 现场形状是"进程安静地冻住、日志里
+        // 一个字都没有"（慢锁探针只在**取到锁之后**才记账）。
+        //
+        // 拿不到就整轮跳过：`model_dirty` 保持为真，下一次回调（`flush_pending_model_updates`
+        // 或下一个 `endEditing`）会重跑同一份模型。
+        let Some(transaction) = session.host_query_transaction() else {
+            // 【WP-9：跳过之后必须**自己**安排下一次尝试】
+            //
+            // 只把 `model_dirty` 留着，等于把重试交给「宿主下一次回调」—— 而工程静止时
+            // 那个回调可能永远不来。现场形状正是「参数线改完不动，动一下 item 才更新」。
+            //
+            // `deferred_remap` + `remap_deadline` 是模型自己的重试闸（见
+            // `flush_pending_model_updates`）：16 ms 之后的一次 flush 会重新走这条路，
+            // 而那时编辑器 actor 手里的文档事务通常已经放开。再补一个
+            // `forced_model_flush`，让「模型脏了」这件事进入插件侧的超时通道 ——
+            // 它由视图节拍检查（`request_settle_if_overdue`），不依赖宿主回调。
+            self.deferred_remap = true;
+            self.remap_deadline = Some(std::time::Instant::now() + MODEL_REMAP_DEADLINE);
+            self.session
+                .forced_model_flush
+                .store(true, std::sync::atomic::Ordering::Release);
+            static REMAP_RETRIES: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let total = REMAP_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            hifishifter_kernel::log_limiter::emit_limited_key(
+                log::Level::Warn,
+                "lock.skipped.remap",
+                format_args!(
+                    "[lock] skipped document.transaction for the model remap on the host thread; \
+                     a retry is scheduled in {} ms (total={total})",
+                    MODEL_REMAP_DEADLINE.as_millis()
+                ),
+            );
+            return;
+        };
         let mut document = self.document.clone();
         document.playback_regions = document
             .playback_regions
@@ -721,6 +984,11 @@ impl ModelHandle {
                 .map(|slot| !self.destroyed_sequences.contains(&slot))
                 .collect(),
         };
+        stage.lap("model-copy");
+        // 【这一轮有没有真的产出】`Ok` 分支末尾置真；`Err` 分支保持假 —— 映射失败
+        // 也是一轮收口，但它的 `changed` 必须说"没有新东西"，否则读数会把一次失败
+        // 写成一次发布。
+        let mut published = false;
         match crate::ara::mapping::ara_document_to_rows(&document, Some(&identities)) {
             Ok(mapped) => {
                 let crate::ara::mapping::MappingRows {
@@ -729,20 +997,21 @@ impl ModelHandle {
                     clip_regions,
                     skipped,
                 } = mapped;
+                // 【内容代次在这里落库】见 `RegionRow::content_generation`：它是内容键里
+                // "这份素材的内容换没换"的那一半。映射层看不到 `content_versions`（那是
+                // 模型侧的事实），所以由模型在**装配输入落库之前**补上 —— 装配是编辑器
+                // 视图与渲染视图的共同祖先，在这里写一次，两条路径读到的就是同一个值。
                 let _ = &clip_regions;
                 // 【装配输入在这里落库】两条输入表各自只写自己那一份：ARA 侧写 region 表，
                 // 清单侧写 `ui_tracks`。**clip 不在这里产生** —— 它只在
                 // `DocumentSession::rebuild_timeline_locked` 里产生。这是"一个循环延伸的
                 // item 不会被画成 N 条片段"的结构性保证（见 `editor::assembly` 的模块文档）。
-                *self.session.region_rows.lock_or_recover() = region_rows.clone();
-                *self.session.region_tracks.lock_or_recover() = region_tracks.clone();
-                // 【装配输入 A 的代次】与 `ui_tracks_stamp` 一起回答"这一轮读到的两份
-                // 输入，与上一次装配尝试相比动过吗"。装配器据此把 `unbound` 分成两种：
-                // "两份输入还没对齐，再等等"与"这就是结论"（见
-                // `DocumentSession::rebuild_timeline_locked`）。
+                // 【写入口只有一个】它同时推进代次并登记"装配输入变了"——三件事必须
+                // 同进同出，否则"region 表变了、清单没变"这一形状不会触发重装（见
+                // `DocumentSession::replace_region_rows`）。
                 self.session
-                    .region_rows_stamp
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    .replace_region_rows(region_rows.clone(), region_tracks.clone());
+                stage.lap("map");
                 // 从这里起，这份时间线归装配器管（见 `DocumentSession::ara_model_seen`）。
                 self.session
                     .ara_model_seen
@@ -781,7 +1050,7 @@ impl ModelHandle {
                 // 宿主轨道才播种插件默认值，保证开箱即用。
                 //
                 // 【锁序】此处持有 `transaction`（见上方），而文档声明的顺序是
-                // `transaction → timeline → edits → host facts`，先取 `edits` 合法。
+                // `transaction → edits → timeline → host facts`，先取 `edits` 合法。
                 // 【默认合成开关与 clip 身份都不在这里写了】
                 //
                 // 轨道默认值（`compose_enabled` / 分析算法）随装配一起播种 —— 见
@@ -821,24 +1090,47 @@ impl ModelHandle {
                 if let Err(error) = self.session.rebuild_timeline_locked() {
                     log::error!("[ara] timeline assembly failed before the inventory: {error}");
                 }
+                stage.lap("assemble-regions");
                 drop(transaction);
                 for owner in self.session.renderer_owners() {
                     owner.refresh_host_state_for_model();
                 }
-                for owner in self.session.renderer_owners() {
-                    owner.refresh_ui_inventory();
-                }
-                let transaction = session.transaction.lock_or_recover();
+                stage.lap("refresh-owners");
+                // 【只登记，不枚举】这一段跑在**宿主主线程**（ARA 模型线程）上，而一次
+                // 完整枚举是 `owner × item` 次宿主调用：104 个 item × 53 个 owner = 5512
+                // 次几何克隆。此前这里**同步**枚举一次（而且还先算了个"挑哪个 owner 来
+                // 驱动"的排序），于是每一次 `endEditing` 都把宿主线程占满 —— 批量粘贴
+                // 52 个 item 时就是 52 次全工程扫描，用户看到的是"宿主卡住好久"。
+                //
+                // 【为什么可以只登记】下面那次装配因此只看到 region 形态（"没有 item
+                // ⇒ 每条 region 一条 clip"），它只活到清单落地的那一刻 —— 枚举收口时
+                // `refresh_ui_inventory_inner` 末尾的 `flush_pending_assembly` 会用 item
+                // 形态重装一次。代价是界面晚一拍（20~120 ms），而这正是
+                // `should_defer_assembly` 早就定下的取舍：宁可晚一帧，也不要占住宿主。
+                //
+                // 【为什么只登记一次】`note_structure_change` 是**文档级**的一次原子写，
+                // 真正的收口由文档闸在下一拍做一次（single-flight）。这里此前逐 owner
+                // 登记，53 个实例就是 53 次同样的原子写 —— 不放大工作量，但也没有任何
+                // 意义。收口的执行者由心跳的"文档领导者"担任，与登记者无关。
+                self.session
+                    .note_structure_change(crate::render::document::StructureChange::EditSession);
+                stage.lap("structure-note");
+                let Some(transaction) = session.host_query_transaction() else {
+                    // 清单已经落地、模型仍脏 —— 下一次回调会重跑这一整段。
+                    return;
+                };
+                stage.lap("wait-transaction");
                 // 清单回来了 ⇒ 装配输入 B 变了 ⇒ 再装配一次。**这是 clip 变成 item 形态的
                 // 那一刻**：一个循环延伸的 item 在这里从"N 条每节一条的 region clip"
                 // 收敛成"一条整段的 item clip"。
                 if let Err(error) = self.session.rebuild_timeline_locked() {
                     log::error!("[ara] timeline assembly failed after the inventory: {error}");
                 }
+                stage.lap("assemble-items");
                 let timeline = self
                     .session
                     .timeline
-                    .lock_or_recover()
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
                     .clone()
                     .unwrap_or_default();
                 // 记下"授权这一刻"的 active take GUID。
@@ -850,9 +1142,9 @@ impl ModelHandle {
                 // take 时这条记录保持旧值，于是新 take 不会被挂上旧采样 —— 直到 ARA 模型
                 // 重新认领（那时 region 的 source 也换了，这里跟着更新）。
                 {
-                    let items = self.session.region_items.lock_or_recover().clone();
+                    let items = self.session.region_items_snapshot();
                     let take_by_item = {
-                        let tracks = self.session.ui_tracks.lock_or_recover();
+                        let tracks = self.session.ui_tracks_snapshot();
                         tracks
                             .values()
                             .flat_map(|track| &track.items)
@@ -865,7 +1157,7 @@ impl ModelHandle {
                     // 文件路径是"换成同一文件的另一个 take"时的回退身份（见
                     // `DocumentSession::authorized_sources`）。
                     let source_by_item = {
-                        let tracks = self.session.ui_tracks.lock_or_recover();
+                        let tracks = self.session.ui_tracks_snapshot();
                         tracks
                             .values()
                             .flat_map(|track| &track.items)
@@ -926,7 +1218,10 @@ impl ModelHandle {
                     }
                 }
                 {
-                    let mut edits = self.session.edits.lock_or_recover();
+                    let mut edits = self
+                        .session
+                        .edits
+                        .lock_or_recover_ranked(crate::sync::LockRank::Edits);
                     if !edits.needs_rebind {
                         // 【唯一几何事务入口】锁定状态只在事务开始时读一次；关闭时
                         // 这里只更新几何日志，权威哈希不变。分割/裁剪不产生 Move，
@@ -959,15 +1254,42 @@ impl ModelHandle {
                 // 【媒体派生必须在参数投影之前】`derive_split_media` 的消费方在清单刷新
                 // 里读这张表；曲线不再需要它（见 `register_split_media` 的说明）。
                 self.register_split_media();
-                if let Err(error) = self.session.edits.lock_or_recover().reconcile(&bindings) {
+                stage.lap("geometry");
+                if let Err(error) = self
+                    .session
+                    .edits
+                    .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+                    .reconcile(&bindings)
+                {
                     log::error!("[ara] edit identity unresolved: {error}");
                 }
                 log::info!("{}", crate::ara::summary_line(&document, &timeline));
-                log::info!("{}", crate::ara::clip_starts_line(&timeline));
+                // 【按"结论变没变"去重】这一行是每次收口都跑的全量读数：稳态下它一个
+                // 字节都不变，而一次移动/分割/粘贴会让它立刻变 —— 那正是需要留下的
+                // 那一行。见 `clip_starts_line` 的说明（它只打前 8 项）。
+                {
+                    let starts = crate::ara::clip_starts_line(&timeline);
+                    hifishifter_kernel::log_limiter::emit_on_change(
+                        log::Level::Info,
+                        "ara.clip-starts",
+                        starts.as_str(),
+                        || starts.clone(),
+                    );
+                }
                 // 【T8：每次收口把图读数打一遍】这是宿主交付模型之后唯一稳定的时间点；
                 // 它给出"五个 create 各发生几次、被拒几次"，因而能回答
                 // "region 是宿主没发、还是我们拒了"。
-                log::info!("[ara] {}", self.ledger.summary());
+                {
+                    let summary = self.ledger.summary();
+                    let mut last = self
+                        .last_graph_summary
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if last.as_deref() != Some(summary.as_str()) {
+                        log::info!("[ara] {summary}");
+                        *last = Some(summary);
+                    }
+                }
                 self.log_published_revisions(&timeline);
                 self.log_identity_readings(&timeline);
                 // 【`clip_ids` 与已发布时间线由装配器一次写成】它们的唯一写者是
@@ -979,7 +1301,11 @@ impl ModelHandle {
                 self.model_dirty = false;
                 self.session.note_model_clean();
                 self.publish_readiness();
+                stage.lap("publish");
+                // 【必须在放锁之后】读数是格式化 + 一次全局表操作，不能出现在写者临界区里
+                // （`document.transaction` 的目标是 P99 ≤ 5 ms，见 §3.1）。
                 drop(transaction);
+                published = true;
             }
             Err(err) => {
                 // 映射失败必须显式记录：它是"DAW 里看到的时间线不对"这类问题的唯一线索。
@@ -994,7 +1320,10 @@ impl ModelHandle {
                 // 下一次 `end_editing` 会自然重试；`refresh_host` 的版本比较也会再触发。
                 log::error!("[ara] mapping failed: {err:?}");
                 if self.timeline.is_none() {
-                    self.session.ready.store(false, Ordering::Release);
+                    // 【唯一的第三个写者】首次映射就失败 ⇒ 手里连一份可用时间线都没有。
+                    // 走具名入口，`model_settled` 的写者因此仍然可枚举（见
+                    // `DocumentSession::mark_model_unsettled`）。
+                    self.session.mark_model_unsettled();
                     return;
                 }
                 log::warn!(
@@ -1007,6 +1336,12 @@ impl ModelHandle {
                 drop(transaction);
             }
         }
+        if published {
+            self.log_model_round(round, round_started, true);
+            // 【一次真正收口 ⇒ 这一代的轮次计数归零】下一轮从 `rounds=1` 重新开始，
+            // 于是"一次编辑事务跑了 1 轮"与"一次编辑事务跑了 52 轮"在日志里一眼可分。
+            self.session.reset_model_rounds();
+        }
         self.session.prepare_renderers();
         // 【导入转正挂在"发布完成"之后】这一轮 ARA 图已经写进装配输入、清单也已经
         // 刷新（见上面的 `refresh_ui_inventory`），于是"宿主到底认领了哪些 item"此刻
@@ -1015,8 +1350,94 @@ impl ModelHandle {
         // 【为什么先取快照再对账】对账的输入是**数据**（见 `ImportClaims`）：它自己
         // 不取任何表锁，所以"在某个持锁作用域里调它"不可能变成自锁。这里没有持锁，
         // 直接向文档要一份快照即可。
-        let claims = self.session.import_claims();
-        self.session.publish_pending_imports(&claims);
+        // 【拿不到就跳过这一轮】`ui_tracks` 可能正被 `present_host_inventory` 整段持有，
+        // 而这里是**宿主线程** —— 阻塞取就是一条 ABBA（见 `import_claims`）。
+        // 导入转正本来就是"下一拍会再来"的路径。
+        match self.session.import_claims() {
+            Some(claims) => self.session.publish_pending_imports(&claims),
+            None => {
+                hifishifter_kernel::log_limiter::emit_limited_key(
+                    log::Level::Debug,
+                    "ara.import-claims.deferred",
+                    format_args!(
+                        "[ara] import claims deferred: the inventory is held by another thread"
+                    ),
+                );
+            }
+        }
+    }
+
+    /// 一行回答"这一轮收口吃掉了几个回调、跑了多久、有没有产出"。
+    ///
+    /// 【为什么三个数放在一行】它们单独出现时都能被误读：`callbacks` 大是"宿主在猛发
+    /// 回调"（正常），`rounds` 大是"我们在猛收口"（缺陷），`changed=false` 是"白跑了
+    /// 一轮"（缺陷）。合在一行之后，`rounds=52 callbacks=1 changed=false` 与
+    /// `rounds=1 callbacks=52 changed=true` 的区别一眼可见 —— 前者是今天，后者是目标。
+    ///
+    /// 【为什么边沿触发】稳态下这三个数一个都不变；变的那一刻才是需要留下的那一行。
+    fn log_model_round(&self, round: u64, started: std::time::Instant, changed: bool) {
+        let callbacks = self.session.take_model_callbacks();
+        let revision = self
+            .session
+            .revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Debug,
+            "ara.model.round",
+            (revision, round, changed),
+            || {
+                format!(
+                    "[ara] model round gen={revision} rounds={round} callbacks={callbacks} \
+                     elapsed_ms={} changed={changed}",
+                    started.elapsed().as_millis()
+                )
+            },
+        );
+    }
+
+    /// 记一轮收口的耗时；**只在超预算时**留一行读数。
+    ///
+    /// 【为什么按超预算去重】宿主一次编辑会送来成百上千个 `end_editing`；逐轮打一行
+    /// INFO 就是把日志变成噪声（现场 8 MB 轮转件被这类行写满过）。正常轮次不需要任何
+    /// 解释；只有超了才需要知道"这一轮贵到多少、累计几次"。
+    ///
+    /// 【为什么读数标签是 `[pub]`】它回答的是"这一轮发布花了多久"——与方案里给
+    /// publisher 线程定的那组读数同一口径（rounds / merged / deferred / budget_hit /
+    /// elapsed_ms）。publisher 线程尚未落地时，它就是"发布轮"的预算读数；落地之后
+    /// 这两组数字可以直接并排比较。
+    fn note_publish_round(
+        &mut self,
+        elapsed: std::time::Duration,
+        merged: bool,
+        was_deferred: bool,
+    ) {
+        self.publish_budget.rounds = self.publish_budget.rounds.saturating_add(1);
+        if merged {
+            self.publish_budget.merged = self.publish_budget.merged.saturating_add(1);
+        }
+        if !merged && was_deferred {
+            self.publish_budget.deferred = self.publish_budget.deferred.saturating_add(1);
+        }
+        let ms = elapsed.as_millis() as u64;
+        if ms <= HOST_CALLBACK_BUDGET_MS {
+            return;
+        }
+        self.publish_budget.budget_hit = self.publish_budget.budget_hit.saturating_add(1);
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Warn,
+            "ara.publish.budget",
+            (self.publish_budget.budget_hit, ms / 10),
+            || {
+                format!(
+                    "[pub] rounds={} merged={} deferred={} budget_hit={} elapsed_ms={ms} \
+                     (end_editing held the host thread past its {HOST_CALLBACK_BUDGET_MS} ms budget)",
+                    self.publish_budget.rounds,
+                    self.publish_budget.merged,
+                    self.publish_budget.deferred,
+                    self.publish_budget.budget_hit,
+                )
+            },
+        );
     }
 
     /// 收口之后发一行"读者们拿的是哪一版"的读数。
@@ -1049,27 +1470,44 @@ impl ModelHandle {
             .map(|(_, key)| *key)
             .collect();
         let bound = {
-            let items = self.session.region_items.lock_or_recover();
+            let items = self.session.region_items_snapshot();
             live.iter().filter(|key| items.contains_key(key)).count()
         };
         let (authorities, derived, unbound) = {
-            let edits = self.session.edits.lock_or_recover();
+            let edits = self
+                .session
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             (
                 edits.authority.roots.len(),
                 edits.authority.run_count(),
                 edits.unbound.len(),
             )
         };
-        log::info!(
-            "[ara] identity: regions={} bound={} unmatched={} clips={} authorities={} \
-             derived={} unbound={}",
-            live.len(),
-            bound,
-            live.len().saturating_sub(bound),
-            timeline.clips.len(),
-            authorities,
-            derived,
-            unbound,
+        // 【只在读数变化时打一行】它每次收口都跑一次（拖一次就是几十次），而稳态下
+        // 这七个数一动不动。变了才是事件 —— 那正是"参数权威认不认得这些 clip"翻转的
+        // 时刻。
+        let unmatched = live.len().saturating_sub(bound);
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Info,
+            "ara.identity.readings",
+            (
+                live.len(),
+                bound,
+                unmatched,
+                timeline.clips.len(),
+                authorities,
+                derived,
+                unbound,
+            ),
+            || {
+                format!(
+                    "[ara] identity: regions={} bound={bound} unmatched={unmatched} clips={} \
+                     authorities={authorities} derived={derived} unbound={unbound}",
+                    live.len(),
+                    timeline.clips.len(),
+                )
+            },
         );
     }
 
@@ -1078,18 +1516,35 @@ impl ModelHandle {
         // `transaction` 锁。`remap_and_log` 的调用点持着同一把锁（它在
         // `drop(transaction)` 之后调用本函数，因此这里也是**无锁**状态）——
         // 直接读三个计数既等价又不引入"锁序里有隐藏依赖"的风险。
-        let edits_revision = self.session.edits.lock_or_recover().revision;
+        let edits_revision = self
+            .session
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .revision;
         let model_revision = self.session.revision.load(Ordering::Acquire);
         let scope_revision = self.session.scope_revision.load(Ordering::Acquire);
-        log::info!(
-            "[ara] endEditing published: regions={} model_rev={} edit_rev={} scope_rev={} \
-             ready={} editing={}",
-            timeline.clips.len(),
-            model_revision,
-            edits_revision,
-            scope_revision,
-            self.session.ready.load(Ordering::Acquire),
-            self.session.editing_session.load(Ordering::Acquire),
+        let ready = self.session.model_settled.load(Ordering::Acquire);
+        let editing = self.session.editing_session.load(Ordering::Acquire);
+        // 【同上：只在变化时打】它回答"收口之后世界长什么样"，而稳态下四个版本号
+        // 与两个布尔都不动。
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Info,
+            "ara.end-editing.published",
+            (
+                timeline.clips.len(),
+                model_revision,
+                edits_revision,
+                scope_revision,
+                ready,
+                editing,
+            ),
+            || {
+                format!(
+                    "[ara] endEditing published: regions={} model_rev={model_revision} edit_rev={edits_revision} \
+                     scope_rev={scope_revision} settled={ready} editing={editing}",
+                    timeline.clips.len(),
+                )
+            },
         );
     }
 }
@@ -1148,6 +1603,9 @@ impl DocumentLifecycle for ModelHandle {
     fn begin_editing(&mut self, _document: &mut Self::Document) -> Result<(), AraError> {
         let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::AraModel);
         let _callback = crate::host::AraCallbackGuard::enter("begin_editing");
+        // 【合并率的分母】见 `DocumentSession::model_callbacks`：目标读数是
+        // "一次编辑事务 52 个回调、1 轮收口"。
+        self.session.note_model_callback();
         self.service_model_thread();
         self.editing = true;
         // 【G5】把"编辑会话中"这个事实推给文档：存档载荷到达时据此判断它是
@@ -1170,6 +1628,7 @@ impl DocumentLifecycle for ModelHandle {
         // 什么"，没有"花了多久"。
         let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::AraModel);
         let _callback = crate::host::AraCallbackGuard::enter("end_editing");
+        self.session.note_model_callback();
         crate::host::mark_progress("end_editing:prune_source_reads");
         self.source_reads.retain(|_, job| !job.finished());
         self.retired_source_reads.retain(|(_, job)| !job.finished());
@@ -1177,14 +1636,43 @@ impl DocumentLifecycle for ModelHandle {
         self.editing = false;
         self.session.set_in_edit_session(false);
         self.session.note_editing_finished();
+        // 【一批内容变化在这里收敛成一次失效】`create/update/destroy_playback_region`
+        // 在本次编辑会话里可能各被调用几十次（粘贴 52 个 item 就是 52 次 create）；
+        // 它们只 `fetch_add`，真正的 `clear_renderers` 由这一句做一次。
+        //
+        // 【为什么必须在装配之前】`clear_renderers` 把 `ready` 按回 false 并推进
+        // `revision`；放在装配之后会让刚发布的这份时间线立刻被判成"未就绪"。
+        self.session.flush_content_invalidation();
         // 【停滞看门狗的阶段标记】这一句是全插件最长的一段"宿主主线程被我们占住"：
         // 全量重映射 + 装配 + 发布。它必须能在挂起现场被单独点名（见 host::stall_watch）。
         crate::host::mark_progress("end_editing:remap_and_log");
-        self.remap_and_log();
+        // 【为什么模型重映射**不**交给结构闸】它是一次**模型级**收口：`region_rows`
+        // 与 `track_bindings` 的权威在模型手里，而模型只能由 ARA 线程改写
+        // （`ModelHandle` 不是 `Send`/`Sync`，见 `forced_edit_close` 的说明）。
+        // 把它推迟到闸上就意味着"等宿主下一次回调再发布" —— 而一次**孤立**的编辑
+        // 之后宿主可能很久不再回调，时间线会停在上一版（那是比卡顿糟得多的回归）。
+        //
+        // 真正被风暴放大的是**文档级**的那部分（枚举整棵轨道树、重绑全部 region、
+        // 重建整条时间线），它现在只登记、由闸收口一次（见 `remap_and_log` 末尾的
+        // `note_structure_change`）。重映射本身是 `O(region)`，与文档规模同阶。
+        let rollup_started = std::time::Instant::now();
+        let was_deferred = self.deferred_remap;
+        let now = std::time::Instant::now();
+        let merged = self.defer_remap_if_recent(now);
+        if !merged {
+            self.publish_remap_now(now);
+        }
+        self.note_publish_round(rollup_started.elapsed(), merged, was_deferred);
         Ok(())
     }
 
     fn destroy_document(&mut self, _document: Self::Document) {
+        // 合并窗口里的待办在文档销毁后没有任何意义：下一份文档的第一笔收口
+        // 必须是**立即**发布，而不是被上一份文档的窗口推迟。
+        self.deferred_remap = false;
+        self.deferred_since = None;
+        self.remap_deadline = None;
+        self.last_remap_at = None;
         self.session.close();
         region_owners()
             .lock()
@@ -1196,12 +1684,19 @@ impl DocumentLifecycle for ModelHandle {
     fn flush_pending_model_updates(&mut self) -> bool {
         let _host_thread = crate::host::RoleGuard::enter(crate::host::HostThreadRole::AraModel);
         self.service_model_thread();
-        if !self.model_dirty {
+        // 即使模型不脏，region 增删留下的 head/tail 快照也必须在宿主下一次查询前装好。
+        self.flush_pending_head_tail();
+        let now = std::time::Instant::now();
+        let deferred_due = self.deferred_remap && self.remap_deadline.is_none_or(|at| now >= at);
+        if !self.model_dirty && !deferred_due {
+            return false;
+        }
+        if self.deferred_remap && !deferred_due {
             return false;
         }
         log::info!("[ara] flushing pending model changes without endEditing");
         crate::host::mark_progress("flush_pending_model_updates:remap_and_log");
-        self.remap_and_log();
+        self.publish_remap_now(now);
         true
     }
 
@@ -1758,7 +2253,8 @@ impl AudioSources for ModelHandle {
         source.sample_count = properties.sample_count();
         source.channel_count = properties.channel_count();
         source.duration_seconds = source.sample_count as f64 / source.sample_rate;
-        self.source_content_version_bump(*state);
+        let persistent_id = source.persistent_id.clone();
+        self.source_content_version_bump(&persistent_id);
         self.refresh_source_pcm(*state, host);
         Ok(())
     }
@@ -1901,7 +2397,13 @@ impl AudioSources for ModelHandle {
         // 而旧版本已经删了 ⇒ 编辑侧 PCM 永久消失，界面只能显示占位（用户看到的
         // "回前台后 Clip 一直等音频"）。现在只推进版本号，替换交给
         // `refresh_source_pcm` 在**读到新版本之后**做。
-        self.source_content_version_bump(*state);
+        let persistent_id = self
+            .document
+            .audio_sources
+            .get(*state)
+            .map(|source| source.persistent_id.clone())
+            .unwrap_or_default();
+        self.source_content_version_bump(&persistent_id);
         self.refresh_source_pcm(*state, host);
         Ok(())
     }
@@ -1961,7 +2463,7 @@ impl ModelHandle {
         };
         self.retired_source_reads
             .retain(|(source, job)| *source != index || !job.finished());
-        let version = self.source_content_version(index);
+        let version = self.source_content_version(&source.persistent_id);
         let id = source.persistent_id.clone();
         let readable = source.sample_access_enabled && !source.deactivated;
         if !readable {
@@ -2027,22 +2529,55 @@ impl ModelHandle {
         } else {
             self.source_reads.remove(&index);
         }
-        let current = self
+        let cached = self
             .session
             .edit_sources
             .lock_or_recover()
             .get(&id)
-            .is_some_and(|pcm| {
-                pcm.version == version
-                    && pcm.planes.len() == source.channel_count.max(1) as usize
-                    && pcm.sample_rate == source.sample_rate as u32
-                    && pcm.planes.first().map(Vec::len) == usize::try_from(source.sample_count).ok()
-            });
-        if current
-            && self.session.source_states.lock_or_recover().get(&id)
+            .cloned();
+        let current = cached.as_ref().is_some_and(|pcm| {
+            pcm.version == version
+                && pcm.planes.len() == source.channel_count.max(1) as usize
+                && pcm.sample_rate == source.sample_rate as u32
+                && pcm.planes.first().map(Vec::len) == usize::try_from(source.sample_count).ok()
+        });
+        if current {
+            if self.session.source_states.lock_or_recover().get(&id)
                 == Some(&crate::render::document::SourceState::Published)
-        {
-            return;
+            {
+                return;
+            }
+            // 【T7/WP-6：缓存 PCM 直接重新准入，不重读】宿主在每次批量编辑/撤销里
+            // 反复 enable → disable 样本访问；disable 只撤渲染权威，编辑侧副本一直
+            // 留着。重新 enable 时若这份副本仍与当前内容代次/几何一致，直接把它
+            // 放回渲染权威并置 Published —— 此前这里因为 state 是 Revoked 而走
+            // `SourceRead::start`，整份 14.6 M 采样重读 2–3 秒后又在
+            // `publish_source_read_result` 里被判定同代而丢弃。
+            if let Some(pcm) = cached {
+                self.session
+                    .sources
+                    .lock_or_recover()
+                    .insert(id.clone(), pcm);
+                self.session
+                    .source_states
+                    .lock_or_recover()
+                    .insert(id.clone(), crate::render::document::SourceState::Published);
+                self.session.source_failures.lock_or_recover().remove(&id);
+                log::info!(
+                    "[ara] source {id} re-admitted the cached PCM after re-access (no read)"
+                );
+                self.session.note_presentation_changed();
+                self.publish_readiness();
+                if self.session.model_settled.load(Ordering::Acquire) {
+                    self.session.notify_render_input_changed(
+                        crate::render::extension::RenderDirtyReason::SourcePublished,
+                    );
+                }
+                if !self.editing {
+                    self.session.prepare_renderers();
+                }
+                return;
+            }
         }
         if let Ok(frames) = usize::try_from(source.sample_count) {
             if frames
@@ -2094,7 +2629,7 @@ impl ModelHandle {
                     // 已经这么做了（`source.channel_count.max(1)`）。
                     source.channel_count.max(1) as usize,
                     source.sample_rate as u32,
-                    self.source_content_version(index),
+                    self.source_content_version(&source.persistent_id),
                 )
             });
         match result {
@@ -2178,7 +2713,11 @@ impl ModelHandle {
             .filter(|state| **state == crate::render::document::SourceState::Failed)
             .count();
         drop(states);
-        let model_published = self.session.timeline.lock_or_recover().is_some();
+        let model_published = self
+            .session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .is_some();
         // 【判据收敛到一处】判定在 `InputVerdict::decide`（纯函数、带单测）。
         // `authorized` 仍然照常上报，但**不再单独决定** verdict —— 否则"宿主不授权
         // ARA 样本"会把整个编辑器永久钉在 `awaiting_samples`，而渲染侧其实正拿着
@@ -2199,27 +2738,57 @@ impl ModelHandle {
     }
 
     /// 内容版本自增。
-    fn source_content_version_bump(&mut self, index: usize) {
-        // 【为什么单独存一个向量而不是写进 `AraAudioSource`】`AraAudioSource` 是探针期
+    fn source_content_version_bump(&mut self, persistent_id: &str) {
+        // 【为什么单独存一张表而不是写进 `AraAudioSource`】`AraAudioSource` 是探针期
         // 定下的样本形状，没有"内容版本"字段；而 `sample_count` / `sample_rate` 是映射层
         // 算时长要用的，不能借来记版本（借了就会读出错误的时长）。
-        // 版本号最终由映射层折进 `Clip.source_file_fingerprint`（渲染键的既有输入）。
-        if self.content_versions.len() <= index {
-            self.content_versions.resize(index + 1, 0);
-        }
-        self.content_versions[index] += 1;
-        log::info!(
-            "[ara] audio_source content_version #{}: {}",
-            index,
-            self.content_versions[index]
-        );
+        // 版本号最终由 `stamp_region_generations` 折进 `RegionRow::content_generation`，
+        // 也就是内容键里的"代次"那一半。
+        let entry = self
+            .content_versions
+            .entry(persistent_id.to_owned())
+            .or_insert(0);
+        *entry += 1;
+        let version = *entry;
+        log::info!("[ara] audio_source content_version {persistent_id}: {version}");
     }
 }
 
 impl ModelHandle {
     /// 某个源当前的宿主内容版本（0 = 从未变更）。
-    pub fn source_content_version(&self, index: usize) -> u64 {
-        self.content_versions.get(index).copied().unwrap_or(0)
+    pub fn source_content_version(&self, persistent_id: &str) -> u64 {
+        self.content_versions
+            .get(persistent_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// 宿主宣告某个源的内容换代（`updateAudioSourceContent` 的可编程等价物）。
+    ///
+    /// 【为什么它是唯一入口】除了宿主回调，还有两条路径必须能推进代次：存档恢复
+    /// （同一 persistentID 换了内容）与"直接替换已发布 PCM"的诊断/测试路径。让它们
+    /// 各自去改私有向量，就会出现"有的路径推了、有的没推" —— 那正是本轮要消灭的
+    /// 那类分叉。返回值回答"这个源存在吗"。
+    pub fn note_source_content_changed(&mut self, persistent_id: &str) -> bool {
+        if persistent_id.is_empty() {
+            return false;
+        }
+        self.source_content_version_bump(persistent_id);
+        let generation = self.source_content_version(persistent_id);
+        // 【代次与作废一起做】见 `pitch_clip::content_generation`：代次进注册表 ⇒ 键变；
+        // 同时把旧键逐出 ⇒ 旧结果不再占着槽位与字节预算。两件事都是"发布方知道、
+        // 别人猜不到"的事实，所以只能由发布方做。
+        for token in [
+            format!("ara://{persistent_id}"),
+            format!("file://{persistent_id}"),
+            format!("file://ara://{persistent_id}"),
+        ] {
+            hifishifter_kernel::pitch_clip::note_content_generation(&token, generation);
+            hifishifter_kernel::pitch_clip::invalidate_content_token(&token);
+        }
+        // 装配输入没变（几何没动），所以这里**不**置装配脏标记：身份是内容的事实，
+        // 不是几何的事实；让它去触发一次重装只会白白重建整张时间线。
+        true
     }
 }
 
@@ -2435,6 +3004,10 @@ impl PlaybackRegions for ModelHandle {
         sequence: &Self::RegionSequence,
         properties: PlaybackRegionProperties,
     ) -> Result<Self::PlaybackRegion, AraError> {
+        // 【为什么要量】这条回调跑在宿主主线程上，而 104 个 item 的工程里一次粘贴就是
+        // 上百次 —— 它自己慢一点，宿主就多卡一点，且日志里没有任何一行能说明是谁慢。
+        let _callback = crate::host::AraCallbackGuard::enter("create_playback_region");
+        self.session.note_instance_created();
         // 这两条边（region → modification / region → sequence）来自本地补丁的 trait 参数。
         // 上游的委托层把它们**丢掉**了，而这正是建时间线缺的那两块拼图。
         self.mark_model_dirty();
@@ -2483,7 +3056,8 @@ impl PlaybackRegions for ModelHandle {
                 has_content_based_fade_at_tail,
             },
         )?;
-        self.publish_head_tail()?;
+        // 【WP-6：O(N) 不留在宿主回调里】只登记，收口时合并成一次安装。
+        self.pending_head_tail = true;
         if let Some(sequence) = properties.region_sequence() {
             self.session
                 .sequence_regions
@@ -2492,7 +3066,10 @@ impl PlaybackRegions for ModelHandle {
                 .or_default()
                 .insert(key);
         }
-        log::info!(
+        // 【逐对象的生命周期行是 debug】一次粘贴 52 个 item 就是 52 行；它们回答的是
+        // "宿主给了我们什么"，而"给了几条、认领了几条"在 `endEditing` 的读数里已经
+        // 有一条汇总（见 `log_identity_readings`）。
+        log::debug!(
             "[ara] playback_region #{}: source={} startMod={:.6} durationMod={:.6} startPlay={:.6} durationPlay={:.6} flags=0x{:X}",
             index,
             source_persistent_id,
@@ -2502,28 +3079,24 @@ impl PlaybackRegions for ModelHandle {
             properties.duration_in_playback_time(),
             flags as u32,
         );
-        // 【为什么必须在这里失效】分割在 ARA 侧是 `destroy(父) + create(左) + create(右)`。
-        // `destroy_playback_region` 会失效，但那次失效发生在**两条新 region 还不存在**的
-        // 时刻；而渲染缓存键 `PreparedVersion` 的五个分量（model / edit / epoch / scope /
-        // keys）只要全等，`prepare_job` 就早退。此前 `create` 一条都不失效，于是：
-        //   * `revision` 停在 destroy 那一次的值（`clear_renderers` 是它唯一的推进点）；
-        //   * `scope` 只在宿主调用 `addPlaybackRegion` 时才变 —— 那一步并不保证发生，
-        //     也不保证时序在失效之后。
-        // 结果就是**声音与界面永远停在旧版本**：用户报的"分割后毫无反应"。
+        // 【为什么必须登记一次内容变化】分割在 ARA 侧是 `destroy(父) + create(左) +
+        // create(右)`。`destroy_playback_region` 也会登记，但那次登记发生在**两条新
+        // region 还不存在**的时刻；而渲染缓存键 `PreparedVersion` 的五个分量
+        // （model / edit / epoch / scope / keys）只要全等，`prepare_job` 就早退。此前
+        // `create` 一条都不失效，于是 `revision` 停在 destroy 那一次的值 —— 用户报的
+        // "分割后毫无反应"。
         //
-        // 【为什么不能只依赖 `scope`】`scope_revision` 依赖宿主真的重发
-        // `addPlaybackRegion`；Cubase 的 ARA 角色分配与 REAPER 不同（见 `extension.rs`
-        // 的角色说明），这条路径不保证。`clear_renderers()` 是唯一同时推进 `revision`
-        // 与 `render_epoch` 的原语，用它才是与 `destroy` / `update` 同口径的处置。
-        //
-        // 【顺带修好的第二条】`revision` 也是 `refresh_host_geometry` 的早退判据，而
-        // `region_items`（宿主 item GUID）的唯一写者就在它里面。此前"只新增 region"的
-        // 编辑会让新 region 永远拿不到 item GUID —— 那正是"同一个片段在界面上出现两份、
-        // 一份有波形一份空占位"的成因。
-        self.session.clear_renderers();
+        // 【为什么只登记、不当场失效】见 `DocumentSession::note_content_invalidation`：
+        // 这一段跑在宿主主线程上，而一次粘贴就是 52 次本回调。逐个 `clear_renderers()`
+        // 会让任何在途的宿主枚举必然中途作废并退避到 2 s —— 而它作废的正是"新 item
+        // 该绑到哪"那份清单，于是收敛被推后十几秒。累计的计数由 `end_editing` 收口时
+        // `swap(0)` 一次，视图定时器每拍兜底。
+        self.session.note_content_invalidation();
         // 立刻同步派生表：新建的 region 要能马上被渲染/工作区路径看到 ——
         // 此前它只在 `end_editing` 才进 `clip_ids`，那之前的每次读取都查不到身份。
-        self.sync_session_derived_tables();
+        // 【只同步这一个槽位】见 `sync_session_derived_slot`：一次粘贴 52 次回调，
+        // 全量重建是 52 次"清空整表 + 逐条深拷贝"，而每一次其实只多了一条。
+        self.sync_session_derived_slot(index);
         Ok(index)
     }
 
@@ -2545,6 +3118,7 @@ impl PlaybackRegions for ModelHandle {
         // "Conflict: host changed"。判据换成 `host_value_compatible`（与分割检测同一套，
         // 已实测对 ARA 的 double 时间类型足够），只挡"宿主重复交付同一份几何"，
         // 不挡真实编辑 —— 真实编辑的位移远大于 1e-6 的相对容差。
+        let _callback = crate::host::AraCallbackGuard::enter("update_playback_region");
         let flags = properties.transformation_flags();
         log_unknown_transformation_flags(flags);
         self.mark_model_dirty();
@@ -2571,7 +3145,8 @@ impl PlaybackRegions for ModelHandle {
                     || region.has_content_based_fade_at_tail != ((flags & 4) != 0)
             });
         if changed {
-            self.session.clear_renderers();
+            // 与 create / destroy 同一条规则：只登记，失效由收口点做一次。
+            self.session.note_content_invalidation();
         }
         if let Some(sequence) = properties.region_sequence() {
             let sequence_key = sequence.as_raw() as usize;
@@ -2588,10 +3163,14 @@ impl PlaybackRegions for ModelHandle {
                 }
             }
         }
+        // 【先把槽位拷出来】`state` 是 `&mut usize`（不实现 `Copy`），下面既要把它
+        // 交给去重键、又要写进格式化串、还要用它做增量同步；逐处解引用会让第一次
+        // 使用就把它移走。
+        let slot = *state;
         let region = self
             .document
             .playback_regions
-            .get_mut(*state)
+            .get_mut(slot)
             .ok_or(AraError::InvalidArgument("unknown playback region"))?;
         region.name = properties.name().map(str::to_owned);
         region.start_in_modification_time = properties.start_in_modification_time();
@@ -2605,21 +3184,32 @@ impl PlaybackRegions for ModelHandle {
         region.sequence_model_ref = properties
             .region_sequence()
             .map(|reference| reference.as_raw() as u64);
-        log::info!(
-            "[ara] playback_region updated #{}: startPlay={:.6}",
-            state,
-            region.start_in_playback_time
+        // 【只在播放位置真的变了时打一行】拖一个 item 会连续发很多次 update，而其中
+        // 大部分只是把同一组数字再交一遍。
+        hifishifter_kernel::log_limiter::emit_on_change(
+            log::Level::Debug,
+            "ara.playback-region.updated",
+            (slot, region.start_in_playback_time.to_bits()),
+            || {
+                format!(
+                    "[ara] playback_region updated #{slot}: startPlay={:.6}",
+                    region.start_in_playback_time
+                )
+            },
         );
         // 立刻同步派生表：收口前的渲染/投影必须读到新几何，否则宿主"移动了 item"
-        // 在插件里看起来什么都没发生。
-        self.sync_session_derived_tables();
+        // 在插件里看起来什么都没发生。只刷新这一个槽位（见 `sync_session_derived_slot`）。
+        self.sync_session_derived_slot(slot);
         Ok(())
     }
 
     /// 标记已销毁区间，编辑结束时只映射存活的区域。
     fn destroy_playback_region(&mut self, state: Self::PlaybackRegion) {
+        let _callback = crate::host::AraCallbackGuard::enter("destroy_playback_region");
         self.mark_model_dirty();
-        self.session.clear_renderers();
+        // 与 create / update 同一条规则：只登记，失效由收口点做一次（见
+        // `DocumentSession::note_content_invalidation`）。
+        self.session.note_content_invalidation();
         if let Some(key) = self.region_keys.get(state) {
             let key = *key;
             region_owners()
@@ -2633,7 +3223,13 @@ impl PlaybackRegions for ModelHandle {
             // 销毁是"这个 key 再也不会被用到"的唯一时刻（槽位还会被 `destroyed_regions`
             // 复用，见 `allocate_region_slot`）。此前它们只在**文档销毁**时清 —— 长会话里
             // 每次分割/移动/粘贴都会留下永不释放的条目，是真正的无界增长。
-            self.session.region_items.lock_or_recover().remove(&key);
+            Arc::make_mut(
+                &mut *self
+                    .session
+                    .region_items
+                    .lock_or_recover_ranked(crate::sync::LockRank::RegionItems),
+            )
+            .remove(&key);
             self.session.authorized_takes.lock_or_recover().remove(&key);
             self.session
                 .authorized_sources
@@ -2654,12 +3250,11 @@ impl PlaybackRegions for ModelHandle {
             lineage.retain(|_, parent| *parent != clip_id);
         }
         self.destroyed_regions.insert(state);
-        if let Err(error) = self.publish_head_tail() {
-            log::error!("head/tail snapshot failed: {error}");
-        }
-        log::info!("[ara] playback_region destroyed #{}", state);
+        self.pending_head_tail = true;
+        log::debug!("[ara] playback_region destroyed #{}", state);
         // 立刻同步派生表：上面的逐键清理只动了这一个 key，而 `regions` 表里它还留着。
-        self.sync_session_derived_tables();
+        // 只移除这一个槽位（见 `sync_session_derived_slot`）。
+        self.sync_session_derived_slot(state);
     }
 }
 
@@ -2735,7 +3330,9 @@ mod tests {
             },
         );
         {
-            let mut edits = document.edits.lock_or_recover();
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             edits.authority.frame_period_ms = 100.;
             // clip 是 [0, 0.5)，也就是 5 格 × 100 ms。这里**只能画 5 帧**：
             // 第 6 帧（0.5 s）是窗口终点那一格，属于下一段素材。写进去会让它跟着
@@ -2753,7 +3350,11 @@ mod tests {
                 .unwrap();
             edits.revision = edits.revision.saturating_add(1);
         }
-        assert!(!document.edits.lock_or_recover().authority.is_pristine());
+        assert!(!document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .authority
+            .is_pristine());
         // 生产路径在绑定/收口时已经用初始几何建立日志；这里是直接写权威的测试夹具，
         // 必须先完成一次 observe，后面的 Move/Stretch 才有“旧窗口”可比较。
         document.reconcile_parameter_geometry().unwrap();
@@ -2858,14 +3459,147 @@ mod tests {
         )
         .expect("合法属性必须建出 region");
 
+        // 【契约：回调只登记，收口点失效一次】见 `DocumentSession::note_content_invalidation`。
+        // 这一段跑在宿主主线程上，逐个回调做全局失效会让任何在途的宿主枚举必然中途
+        // 作废并退避 —— 一次粘贴 52 个 item 就是 52 次，用户看到的是"宿主卡住好久"。
+        assert_eq!(
+            model.session.revision.load(Ordering::Acquire),
+            before_revision,
+            "创建回调不得当场推进代次"
+        );
+        assert!(
+            model.session.flush_content_invalidation(),
+            "收口点必须真的失效一次（否则宿主几何清单不会刷新、新 region 拿不到 item GUID）"
+        );
         assert!(
             model.session.revision.load(Ordering::Acquire) > before_revision,
-            "新建 region 必须推进模型代次，否则宿主几何清单不会刷新、\
-             新 region 拿不到 item GUID"
+            "新建 region 必须推进模型代次"
         );
         assert!(
             model.session.render_epoch.load(Ordering::Acquire) > before_epoch,
             "新建 region 必须推进快照代次，否则 prepare_job 早退、声音停在旧版本"
+        );
+    }
+
+    /// **单槽位同步必须与全量重建逐项等价。**
+    ///
+    /// 【为什么要有这条对拍】三个 ARA region 回调（`create` / `update` / `destroy`）
+    /// 从全量重建改成了 [`ModelHandle::sync_session_derived_slot`]：一次粘贴 52 个 item
+    /// 就是 52 次回调，全量重建在 104 条 region 上是 52 次"清空整表 + 逐条深拷贝"，
+    /// 全部跑在宿主泵消息的那条线程上。增量是对的，但"对"必须被证明 —— 两条路径写
+    /// 同一张表，任何一处分歧（漏删已销毁槽位、把已发布的 `ara-item-{guid}` 形态回退
+    /// 成 `ara-region-`）都会让界面凭过期 id 新建一条轨（"分割后多出一条轨"）。
+    #[test]
+    fn a_slot_sync_matches_a_full_rebuild() {
+        /// 派生表的**规范形**：按 key 排序后的 `(key, 读数)`。
+        ///
+        /// 【为什么用 `Debug` 而不是逐字段比较】`AraPlaybackRegion` 全是标量与
+        /// `String` 字段（`Debug` 由派生得到），整份 `Debug` 比较与逐字段比较等价，
+        /// 而它不会在将来新增字段时悄悄漏比。
+        fn canonical(model: &ModelHandle) -> (Vec<(u64, String)>, Vec<(u64, String)>) {
+            let mut regions: Vec<(u64, String)> = model
+                .session
+                .regions
+                .lock_or_recover()
+                .iter()
+                .map(|(key, region)| (*key, format!("{region:?}")))
+                .collect();
+            regions.sort();
+            let mut clip_ids: Vec<(u64, String)> = model
+                .session
+                .clip_ids
+                .lock_or_recover()
+                .iter()
+                .map(|(key, id)| (*key, id.clone()))
+                .collect();
+            clip_ids.sort();
+            (regions, clip_ids)
+        }
+        type Tables = (
+            HashMap<u64, crate::ara::AraPlaybackRegion>,
+            HashMap<u64, String>,
+        );
+        fn tables(model: &ModelHandle) -> Tables {
+            (
+                model.session.regions.lock_or_recover().clone(),
+                model.session.clip_ids.lock_or_recover().clone(),
+            )
+        }
+        fn restore(model: &ModelHandle, saved: &Tables) {
+            *model.session.regions.lock_or_recover() = saved.0.clone();
+            *model.session.clip_ids.lock_or_recover() = saved.1.clone();
+        }
+
+        let mut model = ModelHandle::new();
+        model.document = identity_document(&["A", "B", "C", "D"]);
+        model.region_keys.extend([11, 22, 33, 44]);
+        // 槽位 1 已销毁（它的 key 不该出现在任何一张表里）；槽位 0 的身份已被
+        // `remap_and_log` 升级成 item GUID 形态 —— 增量路径必须保住那个形态。
+        model.destroyed_regions.insert(1);
+        model
+            .session
+            .clip_ids
+            .lock_or_recover()
+            .insert(11, "ara-item-{11}".to_string());
+
+        model.sync_session_derived_tables();
+        let published = canonical(&model);
+        assert!(
+            published
+                .1
+                .iter()
+                .any(|(key, id)| *key == 11 && id == "ara-item-{11}"),
+            "夹具前提：已发布的 id 形态必须留在表里",
+        );
+        assert!(
+            !published.0.iter().any(|(key, _)| *key == 22),
+            "夹具前提：已销毁槽位的 key 不该在派生表里",
+        );
+        let before = tables(&model);
+
+        // ① 存活槽位（key 33）的几何变了：只同步这一个槽位 == 全量重建。
+        model.document.playback_regions[2].start_in_playback_time = 4.25;
+        model.sync_session_derived_tables();
+        let expected_move = canonical(&model);
+        assert_ne!(
+            expected_move.0, published.0,
+            "夹具前提：几何变化必须真的改变派生表",
+        );
+        restore(&model, &before);
+        model.sync_session_derived_slot(2);
+        assert_eq!(
+            canonical(&model),
+            expected_move,
+            "存活槽位的增量同步必须与全量重建得到同一张表"
+        );
+        let after_move = tables(&model);
+
+        // ② 槽位 3（key 44）被销毁：增量必须把它从两张表里都删掉。
+        model.destroyed_regions.insert(3);
+        model.sync_session_derived_tables();
+        let expected_destroy = canonical(&model);
+        assert!(
+            !expected_destroy.0.iter().any(|(key, _)| *key == 44),
+            "夹具前提：销毁必须从 `regions` 里移除该槽位",
+        );
+        restore(&model, &after_move);
+        model.sync_session_derived_slot(3);
+        assert_eq!(
+            canonical(&model),
+            expected_destroy,
+            "销毁槽位的增量同步必须与全量重建得到同一张表"
+        );
+
+        // ③ 两条增量路径都不得把已发布的 item GUID 形态回退成 `ara-region-`。
+        assert_eq!(
+            model
+                .session
+                .clip_ids
+                .lock_or_recover()
+                .get(&11)
+                .map(String::as_str),
+            Some("ara-item-{11}"),
+            "增量同步只补缺席的 key，绝不覆盖已发布的 id 形态"
         );
     }
 
@@ -3013,7 +3747,7 @@ mod tests {
         model
             .session
             .edits
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
             .authority
             .write_range(
                 "ara-track-0",
@@ -3025,7 +3759,11 @@ mod tests {
             )
             .expect("seed the authority");
         // 模拟一次"恢复身份对不上"：`reconcile` 失败 ⇒ 标记留在 true。
-        model.session.edits.lock_or_recover().needs_rebind = true;
+        model
+            .session
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .needs_rebind = true;
 
         // 宿主做了一次真实编辑（几何变了）⇒ 收口必须跑，指纹必须推进。
         let mut state = 0_usize;
@@ -3053,7 +3791,7 @@ mod tests {
         let start = model
             .session
             .timeline
-            .lock_or_recover()
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
             .as_ref()
             .and_then(|timeline| timeline.clips.first().map(|clip| clip.start_sec))
             .expect("发布时间线必须带 clip");
@@ -3062,7 +3800,10 @@ mod tests {
             "宿主的新几何必须已经发布（否则本用例测的就不是\"投影被跳过\"）：{start}"
         );
         // 3) 投影没跑：权威仍在，但 `params` 里没有被投影出来的新曲线。
-        let edits = model.session.edits.lock_or_recover();
+        let edits = model
+            .session
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits);
         assert!(
             !edits.authority.is_pristine(),
             "权威本身必须保留（跳过投影不等于丢掉曲线）"
@@ -3070,6 +3811,44 @@ mod tests {
         assert!(
             edits.params.is_empty(),
             "投影被跳过 ⇒ params 不得被写入：这正是用户看到的\"参数线不动\""
+        );
+    }
+
+    /// **一次批量收口只发布两次，而不是 N 次（WP-35）。**
+    ///
+    /// 【为什么要钉住它】REAPER 的批量粘贴 / 删除对每个 Item 发一次
+    /// `beginEditing` … `endEditing`。每次收口都是一次不可抢占的全量重映射
+    /// （实测 17 ms），52 条就是 0.9 s 的宿主主线程占用 —— 这正是"粘贴后宿主
+    /// 卡住"的直接成分。合并窗口把"第一笔立即 + 其余 33 ms 内尾随一次"变成
+    /// 可断言的规则。
+    #[test]
+    fn a_burst_of_end_editing_collapses_into_one_trailing_publish() {
+        let mut model = ModelHandle::new();
+        let t0 = std::time::Instant::now();
+        // 第一笔：窗口是空的 ⇒ 不合并（调用方会立即发布）。
+        assert!(
+            !model.defer_remap_if_recent(t0),
+            "第一笔必须立即发布：ready 要靠它置真"
+        );
+        model.last_remap_at = Some(t0);
+        // 紧随其后的 52 笔全部合并。
+        for step in 1..=52u32 {
+            assert!(
+                model.defer_remap_if_recent(t0 + std::time::Duration::from_micros(u64::from(step))),
+                "同一窗口内的第 {step} 笔必须被合并"
+            );
+        }
+        assert!(model.deferred_remap, "合并之后必须留下尾随待办");
+        assert!(
+            model.remap_deadline.is_some(),
+            "尾随必须有明确的截止时刻，否则永远不会补发"
+        );
+        // 超过上限之后不再合并：必须真的发布（否则连续编辑会把发布无限推迟）。
+        assert!(
+            !model.defer_remap_if_recent(
+                t0 + MODEL_REMAP_MAX_DEFER + std::time::Duration::from_millis(1)
+            ),
+            "合并必须有上限"
         );
     }
 
@@ -3109,7 +3888,7 @@ mod tests {
         let published = model.session.revision.load(Ordering::Acquire);
         let prepares = owner.prepare_request_count();
         assert!(
-            model.session.ready.load(Ordering::Acquire),
+            model.session.model_settled.load(Ordering::Acquire),
             "收口必须把 ready 置真：它是 ensure_loaded 判断\"宿主是否交付了输入\"的依据"
         );
 
@@ -3125,7 +3904,7 @@ mod tests {
             "三次冗余收口也必须各自准备一次渲染输入（否则 ready 的置真路径被跳过）"
         );
         assert!(
-            model.session.ready.load(Ordering::Acquire),
+            model.session.model_settled.load(Ordering::Acquire),
             "冗余收口之后 ready 必须仍为真"
         );
         assert_eq!(
@@ -3231,13 +4010,26 @@ mod tests {
             .expect("半段必须建得出来");
         }
 
+        // 【契约：一批 mutation 收敛成一次失效】三个回调都只登记；收口点做一次。
+        // 逐条失效会让每一次 `create` 都推进 `revision`，而任何在途的宿主枚举
+        // **必然**在中途作废 —— 那正是"分割 / 粘贴之后宿主卡住"的机理。
+        assert_eq!(
+            model.session.revision.load(Ordering::Acquire),
+            after_setup,
+            "回调不得当场推进代次"
+        );
+        assert!(model.session.flush_content_invalidation());
         assert!(
-            model.session.revision.load(Ordering::Acquire) >= after_setup + 3,
-            "destroy + 两次 create 必须各失效一次渲染版本（否则宿主几何清单与快照都不刷新）"
+            model.session.revision.load(Ordering::Acquire) > after_setup,
+            "destroy + 两次 create 必须失效一次渲染版本（否则宿主几何清单与快照都不刷新）"
         );
         assert!(
             model.session.render_epoch.load(Ordering::Acquire) > epoch_after_setup,
             "同一批 mutation 也必须推进快照代次"
+        );
+        assert!(
+            !model.session.flush_content_invalidation(),
+            "同一批 mutation 只该失效一次"
         );
 
         // 3) 模型真的变了 ⇒ 这一次收口不许被去重跳过。
@@ -3325,6 +4117,8 @@ mod tests {
             PlaybackRegionProperties::for_ara2(0, 0.0, 0.5, 0.25, 0.5, sequence_ref, None, None)
                 .unwrap();
         PlaybackRegions::update_playback_region(&mut model, &mut state, moved).unwrap();
+        // 回调只登记；收口点才真的失效（见 `note_content_invalidation`）。
+        assert!(model.session.flush_content_invalidation());
         assert!(
             model.session.revision.load(Ordering::Acquire) > before_revision,
             "真实编辑必须失效渲染版本，否则声音停在旧位置"
@@ -3353,20 +4147,29 @@ mod tests {
         client.tracks.remove(0);
         let mut view = host.clone();
         view.tracks.remove(0);
-        *model.session.edits.lock_or_recover() = crate::state_channel::EditState::default()
-            .merge(&view, &client, 0)
-            .unwrap();
+        *model
+            .session
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits) =
+            crate::state_channel::EditState::default()
+                .merge(&view, &client, 0)
+                .unwrap();
         // 同live图中删A区间，但B的会话slot不压缩。
         model.destroyed_regions.insert(0);
         model.remap_and_log();
-        let bytes = model.session.edits.lock_or_recover().encode().unwrap();
+        let bytes = model
+            .session
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .encode()
+            .unwrap();
         for order in [vec!["B"], vec!["B", "A"]] {
             let mut reopened = ModelHandle::new();
             reopened.document = identity_document(&order);
             reopened
                 .session
                 .edits
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
                 .restore(&bytes)
                 .unwrap();
             reopened.remap_and_log();
@@ -3374,7 +4177,7 @@ mod tests {
             reopened
                 .session
                 .edits
-                .lock_or_recover()
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits)
                 .apply(&mut timeline);
             assert_eq!(timeline.tracks[0].name, "B");
             assert_eq!(
@@ -3391,11 +4194,15 @@ mod tests {
             timeline.clips.retain(|clip| clip.track_id == "ara-track-0");
             let pcm = std::collections::HashMap::from([(
                 reopened.document.audio_sources[0].persistent_id.clone(),
-                hifishifter_kernel::mixdown::MixdownPcm {
-                    sample_rate: 44100,
-                    channels: 1,
-                    samples: Arc::new(vec![0.2; 22050]),
-                },
+                hifishifter_kernel::mixdown::MixdownPcm::whole(
+                    44100,
+                    1,
+                    vec![0.2; 22050],
+                    hifishifter_kernel::mixdown::SourceIdentity {
+                        version: 0,
+                        stamp: 0,
+                    },
+                ),
             )]);
             let options = hifishifter_kernel::mixdown::MixdownOptions {
                 sample_rate: 44100,
@@ -3621,6 +4428,106 @@ mod tests {
                 .lock_or_recover()
                 .contains_key(&id),
             "重新激活必须重读 PCM，而不是停在无源状态"
+        );
+    }
+
+    /// **重新授权访问不得重读同一份缓存 PCM**（WP-6）。
+    ///
+    /// 宿主每次批量编辑/撤销都会 enable → disable 抖动；disable 只撤渲染权威、保留
+    /// 编辑侧副本。重新 enable 时必须把这份 Arc 直接放回渲染权威并置 Published，
+    /// 不再走 `SourceRead::start` 整份重读后再被同代判定丢弃。
+    #[test]
+    fn a_re_access_re_admits_the_cached_pcm_without_reading_again() {
+        use crate::render::document::SourceState;
+        use ara2_bridge::plugin::{HostAudioSourceRef, HostClients};
+        let mut model = ModelHandle::new();
+        model.document = identity_document(&["B"]);
+        model.document.audio_sources[0].sample_count = 4;
+        let mut fixture = crate::test_host::HostFixture::new(vec![vec![0.1, 0.2, 0.3, 0.4]]);
+        let host = fixture.instance();
+        // SAFETY: fixture 与不透明源身份保留到所有 scope 被释放。
+        let clients = unsafe { HostClients::from_raw(&host, ApiGeneration::V2Final) }.unwrap();
+        let mut identity = 0_u8;
+        let source = unsafe { HostAudioSourceRef::from_raw((&raw mut identity).cast()) }.unwrap();
+        let mut slot = 0;
+        let id = model.document.audio_sources[0].persistent_id.clone();
+        clients
+            .with_audio_source_management(source, |scope| {
+                AudioSources::enable_audio_source_samples_access(
+                    &mut model, &mut slot, true, &scope,
+                )
+            })
+            .unwrap();
+        let readers_after_first = fixture.created.load(Ordering::Acquire);
+        let cached = model.session.edit_sources.lock_or_recover()[&id].clone();
+        for cycle in 0..5 {
+            clients
+                .with_audio_source_management(source, |scope| {
+                    AudioSources::enable_audio_source_samples_access(
+                        &mut model, &mut slot, false, &scope,
+                    )
+                })
+                .unwrap();
+            assert!(model.session.sources.lock_or_recover().is_empty());
+            assert_eq!(
+                model.session.source_states.lock_or_recover().get(&id),
+                Some(&SourceState::Revoked),
+                "cycle {cycle}: disable revokes the render authority"
+            );
+            clients
+                .with_audio_source_management(source, |scope| {
+                    AudioSources::enable_audio_source_samples_access(
+                        &mut model, &mut slot, true, &scope,
+                    )
+                })
+                .unwrap();
+            assert_eq!(
+                fixture.created.load(Ordering::Acquire),
+                readers_after_first,
+                "cycle {cycle}: re-access must not create another reader"
+            );
+            let readmitted = model.session.sources.lock_or_recover()[&id].clone();
+            assert!(
+                Arc::ptr_eq(&cached, &readmitted),
+                "cycle {cycle}: must re-admit the cached PCM Arc"
+            );
+            assert_eq!(
+                model.session.source_states.lock_or_recover().get(&id),
+                Some(&SourceState::Published),
+                "cycle {cycle}: re-admitted PCM is Published again"
+            );
+        }
+    }
+
+    /// head/tail 快照不在 region 回调里逐个重建，而是在收口时合并安装（WP-6）。
+    #[test]
+    fn head_tail_snapshot_is_installed_once_at_the_settle_point() {
+        let mut model = ModelHandle::new();
+        let key = 0x51_u64;
+        model.region_keys.push(key);
+        let adapter = model.head_tail.clone().unwrap();
+        assert_eq!(adapter.retained_snapshot_count(), 1);
+        PlaybackRegions::destroy_playback_region(&mut model, 0);
+        assert!(
+            model.pending_head_tail,
+            "destroy must only mark the snapshot dirty"
+        );
+        assert_eq!(
+            adapter.retained_snapshot_count(),
+            1,
+            "the region callback must not rebuild the snapshot"
+        );
+        assert!(model.flush_pending_head_tail());
+        assert!(!model.pending_head_tail);
+        assert_eq!(
+            adapter.query(key),
+            None,
+            "the destroyed region is removed from the snapshot"
+        );
+        assert_eq!(
+            adapter.retained_snapshot_count(),
+            1,
+            "the settle point installs exactly one snapshot"
         );
     }
 
@@ -3983,7 +4890,7 @@ mod tests {
         let timeline = model.timeline().expect("归属缺失不得整份失败");
         assert_eq!(timeline.clips.len(), 2);
         assert!(
-            model.session.ready.load(Ordering::Acquire),
+            model.session.model_settled.load(Ordering::Acquire),
             "成功映射必须经 `prepare_renderers` 把 `ready` 置真"
         );
     }

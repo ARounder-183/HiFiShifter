@@ -135,6 +135,62 @@ test("【回归】隐藏原生 select 报来的空值同样被丢弃", async () 
     expect(onValueChange).not.toHaveBeenCalled();
 });
 
+test('【回归】wheelSelection="never"：不消费滚轮，事件冒泡给滚动容器', async () => {
+    const onValueChange = vi.fn();
+    await render(
+        <div data-testid="scroll-container">
+            <AppSelect
+                value="512"
+                options={OPTIONS}
+                onValueChange={onValueChange}
+                wheelSelection="never"
+            />
+        </div>,
+    );
+    const trigger = container.querySelector(".rt-SelectTrigger")!;
+    const scroller = container.querySelector("[data-testid='scroll-container']")!;
+    let bubbles = 0;
+    let prevented = true;
+    scroller.addEventListener("wheel", (event) => {
+        bubbles += 1;
+        prevented = event.defaultPrevented;
+    });
+
+    let dispatched: WheelEvent | null = null;
+    await act(async () => {
+        dispatched = new WheelEvent("wheel", {
+            deltaY: 100,
+            bubbles: true,
+            cancelable: true,
+        });
+        trigger.dispatchEvent(dispatched);
+    });
+    await nextFrame();
+
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(bubbles, "事件必须冒泡到外层滚动容器").toBe(1);
+    expect(prevented, "不得 preventDefault：否则外层容器滚不动").toBe(false);
+    expect(dispatched!.defaultPrevented).toBe(false);
+});
+
+test("默认滚轮行为仍会阻止祖先滚动（对照）", async () => {
+    const onValueChange = vi.fn();
+    await render(<AppSelect value="512" options={OPTIONS} onValueChange={onValueChange} />);
+    const trigger = container.querySelector(".rt-SelectTrigger")!;
+    let dispatched: WheelEvent | null = null;
+    await act(async () => {
+        dispatched = new WheelEvent("wheel", {
+            deltaY: 100,
+            bubbles: true,
+            cancelable: true,
+        });
+        trigger.dispatchEvent(dispatched);
+    });
+    await nextFrame();
+    expect(onValueChange.mock.calls.at(-1)?.[0]).toBe("1024");
+    expect(dispatched!.defaultPrevented, "默认行为必须接管滚轮").toBe(true);
+});
+
 test("守卫不误伤：选项内的值照常上报", async () => {
     const onValueChange = vi.fn();
     await render(<AppSelect value="4096" options={OPTIONS} onValueChange={onValueChange} />);
@@ -148,4 +204,45 @@ test("守卫不误伤：选项内的值照常上报", async () => {
 
     expect(onValueChange).toHaveBeenCalled();
     expect(onValueChange.mock.calls.at(-1)?.[0]).toBe("8192");
+});
+
+/*
+ * 滚轮归属判据（wheelPolicy）的回归：默认策略是 auto。
+ * 在可滚动祖先里，未聚焦的触发器不得吃滚轮 —— 事件原样冒泡给容器；
+ * 聚焦（点一下 / Tab 到）之后才换项。
+ */
+test("可滚动祖先里：未聚焦滚轮滚容器，聚焦后换项（默认 auto）", async () => {
+    const onValueChange = vi.fn();
+    await render(
+        <div
+            ref={(el) => {
+                if (!el) return;
+                el.style.overflowY = "auto";
+                Object.defineProperty(el, "scrollHeight", { configurable: true, value: 300 });
+                Object.defineProperty(el, "clientHeight", { configurable: true, value: 100 });
+            }}
+        >
+            <AppSelect value="512" options={OPTIONS} onValueChange={onValueChange} />
+        </div>,
+    );
+    const trigger = container.querySelector(".rt-SelectTrigger")!;
+
+    const first = new WheelEvent("wheel", { deltaY: 100, bubbles: true, cancelable: true });
+    await act(async () => {
+        trigger.dispatchEvent(first);
+    });
+    await nextFrame();
+    expect(onValueChange).not.toHaveBeenCalled();
+    expect(first.defaultPrevented, "未聚焦时不得 preventDefault：容器还要滚").toBe(false);
+
+    await act(async () => {
+        (trigger as HTMLElement).focus();
+    });
+    const second = new WheelEvent("wheel", { deltaY: 100, bubbles: true, cancelable: true });
+    await act(async () => {
+        trigger.dispatchEvent(second);
+    });
+    await nextFrame();
+    expect(onValueChange.mock.calls.at(-1)?.[0]).toBe("1024");
+    expect(second.defaultPrevented).toBe(true);
 });

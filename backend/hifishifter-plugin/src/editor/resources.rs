@@ -2,10 +2,15 @@
 use std::path::PathBuf;
 /// 模型只登记一次，不初始化推理设备，不改变用户文件或系统路径。
 pub(crate) fn initialize_models() {
+    // 【为什么是 2 而不是 4】这个上限约束的是**每条 ONNX 会话**的 intra-op 线程；
+    // 插件进程里同时还有宿主线程、准备池、音频线程。单条会话给 2 条已经能跑满
+    // DirectML 的 CPU 回退段，4 条只会和宿主抢核，并把进程线程数推高。可用
+    // `HIFISHIFTER_ORT_THREADS` 在排障时临时调大（见 `host_threads`）。
     hifishifter_kernel::vocoder_ort_session::set_host_thread_budget(
-        std::thread::available_parallelism()
-            .map(|n| (n.get() / 2).clamp(1, 4))
-            .unwrap_or(2),
+        std::env::var("HIFISHIFTER_ORT_THREADS")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<usize>().ok())
+            .map_or(2, |value| value.clamp(1, 8)),
     );
     use std::sync::atomic::{AtomicBool, Ordering};
     static REGISTERED: AtomicBool = AtomicBool::new(false);

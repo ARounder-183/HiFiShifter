@@ -13,8 +13,8 @@ import {
 import { hostFadeGainForAxes } from "../hostFadeDisplay";
 import { publishFadeRichTooltip } from "../fadeTooltipText";
 import { effectiveFadeSec } from "../kernel/interaction/fadeTargets";
+import { commitBulkAtGestureEnd } from "../../../../features/session/commitBulkAtGestureEnd";
 import {
-    setClipsStateBulkRemote,
     setClipFades,
     setClipGain,
     moveClipStart,
@@ -41,8 +41,9 @@ import { parsePlaybackRateInput } from "../runtime/timelineCanvasStyle";
 import { SNAP_HIGHLIGHT_GROUP, clearSnapHighlights } from "../../../../utils/snapHighlight";
 import { resolveKernelEditParticipants } from "../hooks/kernelEditSet";
 import {
-    applyDetachedAutoCrossfadeClears,
+    computeAutoCrossfadePatch,
     computeInitialCrossfadeSides,
+    mergeAutoFadePatch,
 } from "../hooks/autoCrossfade";
 import { computeEffectiveSnap } from "../../../../utils/timelineSnapping";
 import { dbOrFloor, formatGainDbLabel, gainToDb, resolveGainDrag } from "../../../../utils/gainDb";
@@ -120,6 +121,10 @@ export function useTimelineKernelGainCrossfade({
             modifiers: { ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
         }) => {
             if (kernelGainOriginRef.current?.clipId !== args.clipId) {
+                // 宿主不支持 item 增益写入：不开始手势。否则提交路径照样会
+                // `checkpointHistory` + 发一次远程写入 —— 画面毫无变化，却凭空
+                // 多出一步撤销。重置 / 行内编辑入口都已做同一判定。
+                if (!canEditItemGain()) return;
                 const session = sessionRef.current;
                 const participants = resolveKernelEditParticipants({
                     anchorClipId: args.clipId,
@@ -260,22 +265,29 @@ export function useTimelineKernelGainCrossfade({
                 endKernelGestureInteraction();
                 return;
             }
+            // 能力在拖动期间被收回（宿主切换）：归还预览值，不写后端。
+            if (!canEditItemGain()) {
+                audition.cancel();
+                batch(() => {
+                    for (const [clipId, gain] of origin.baseGainById) {
+                        dispatch(setClipGain({ clipId, gain }));
+                    }
+                });
+                endKernelGestureInteraction();
+                return;
+            }
             dispatch(checkpointHistory());
             // 提交值取 Redux 当前值（预览已写入钳制后的结果）——用基准 + 位移重算
             // 会绕开钳制，表现为"预览到 ±12dB 上限、落库却超出"。
             const session = sessionRef.current;
-            const persist = dispatch(
-                setClipsStateBulkRemote({
-                    updates: origin.clipIds.map((clipId) => {
-                        // 旋钮写 item 层（REAPER 的 D_VOL）；take 层由 take 面板负责。
-                        const clip = session.clips.find((item) => item.id === clipId);
-                        return { clipId, itemGain: clipItemGain(clip) };
-                    }),
-                    previewGestureId: audition.gestureId ?? undefined,
+            const persist = commitBulkAtGestureEnd(dispatch, {
+                updates: origin.clipIds.map((clipId) => {
+                    // 旋钮写 item 层（REAPER 的 D_VOL）；take 层由 take 面板负责。
+                    const clip = session.clips.find((item) => item.id === clipId);
+                    return { clipId, itemGain: clipItemGain(clip) };
                 }),
-            )
-                .unwrap()
-                .catch(() => undefined);
+                previewGestureId: audition.gestureId ?? undefined,
+            }).catch(() => undefined);
             void audition.commit(persist).finally(endKernelGestureInteraction);
         },
         [audition, dispatch, endKernelGestureInteraction, sessionRef],
@@ -1075,81 +1087,69 @@ export function useTimelineKernelGainCrossfade({
             // （`host_edit.rs` 的 `continue`）—— 于是**纯几何的握把拖拽会把两端曲率
             // 重置成预设默认值**（用户看到的"拖了一下交叉点，曲线形状自己变了"）。
             // 形状的修改只走显式路径（形状行 / Ctrl+点击循环），不搭几何提交的车。
-            const persist = dispatch(
-                setClipsStateBulkRemote({
-                    updates: [
-                        {
-                            clipId: earlier.id,
-                            startSec: earlier.startSec,
-                            lengthSec: earlier.lengthSec,
-                            sourceStartSec: earlier.sourceStartSec,
-                            sourceEndSec: earlier.sourceEndSec,
-                            fadeInSec: Number(earlier.fadeInSec) || 0,
-                            fadeOutSec: Number(earlier.fadeOutSec) || 0,
-                            autoFadeInSec: Number(earlier.autoFadeInSec) || 0,
-                            autoFadeOutSec: Number(earlier.autoFadeOutSec) || 0,
-                            fadeInDir: Number(earlier.fadeInDir) || 0,
-                            fadeOutDir: Number(earlier.fadeOutDir) || 0,
-                            // continuous 宿主：S 是曲线的一部分，随曲率一起提交（旧轴宿主
-                            // 不写 —— `validate_fade_axes` 会拒绝任何 S 字段）。
-                            ...(earlier.hostFades?.curve_mode === "continuous"
-                                ? {
-                                      fadeInS: Number(earlier.fadeInS) || 0,
-                                      fadeOutS: Number(earlier.fadeOutS) || 0,
-                                  }
-                                : {}),
-                        },
-                        {
-                            clipId: later.id,
-                            startSec: later.startSec,
-                            lengthSec: later.lengthSec,
-                            sourceStartSec: later.sourceStartSec,
-                            sourceEndSec: later.sourceEndSec,
-                            fadeInSec: Number(later.fadeInSec) || 0,
-                            fadeOutSec: Number(later.fadeOutSec) || 0,
-                            autoFadeInSec: Number(later.autoFadeInSec) || 0,
-                            autoFadeOutSec: Number(later.autoFadeOutSec) || 0,
-                            fadeInDir: Number(later.fadeInDir) || 0,
-                            fadeOutDir: Number(later.fadeOutDir) || 0,
-                            ...(later.hostFades?.curve_mode === "continuous"
-                                ? {
-                                      fadeInS: Number(later.fadeInS) || 0,
-                                      fadeOutS: Number(later.fadeOutS) || 0,
-                                  }
-                                : {}),
-                        },
-                    ],
-                }),
-            ).unwrap();
-            void (async () => {
-                try {
-                    await persist;
-                } finally {
-                    // 自动交叉淡化收尾：**无条件**清理"已脱离重叠"的自动值。
-                    //
-                    // 【为什么只清理、不重算（与旧实现逐条一致）】交叉点抓手与淡变
-                    // 长度是同一件事的两种表现：反向模式在**拖拽中**就按「新重叠 /
-                    // 原重叠」把两侧淡变缩放了（`computeCrossfadeGrip` 的 fades，auto
-                    // 侧写 auto、手动侧写手动），随整份 patch 落盘；因此收尾只需要把
-                    // "因这次拖动而不再重叠"的 auto 清零——不清会让历史 auto 值永远
-                    // 盖住应恢复的手动 fade（REAPER 导入的工程尤其明显）。
-                    //
-                    // 旧实现 `useEditDrag` 也是这个口径：`shouldApplyAutoCrossfade`
-                    // 只列 trim/stretch（不含 `crossfade_edges`），交叉点拖拽落到
-                    // `runWithOptionalAutoCrossfade` 的 else 分支 = 只做 detached clears。
-                    // 开关关闭时同样必须清（"即使开关关闭也要清"是该函数的既有契约）。
-                    const latest = sessionRef.current;
-                    await applyDetachedAutoCrossfadeClears(
-                        latest,
-                        origin.xfadeClipIds,
-                        dispatch,
-                        origin.initialCrossfadeSides,
-                        origin.editSides,
-                    );
-                }
-            })()
-                .catch(() => undefined)
-                .finally(endKernelGestureInteraction);
+            const updates = [
+                {
+                    clipId: earlier.id,
+                    startSec: earlier.startSec,
+                    lengthSec: earlier.lengthSec,
+                    sourceStartSec: earlier.sourceStartSec,
+                    sourceEndSec: earlier.sourceEndSec,
+                    fadeInSec: Number(earlier.fadeInSec) || 0,
+                    fadeOutSec: Number(earlier.fadeOutSec) || 0,
+                    autoFadeInSec: Number(earlier.autoFadeInSec) || 0,
+                    autoFadeOutSec: Number(earlier.autoFadeOutSec) || 0,
+                    fadeInDir: Number(earlier.fadeInDir) || 0,
+                    fadeOutDir: Number(earlier.fadeOutDir) || 0,
+                    // continuous 宿主：S 是曲线的一部分，随曲率一起提交（旧轴宿主
+                    // 不写 —— `validate_fade_axes` 会拒绝任何 S 字段）。
+                    ...(earlier.hostFades?.curve_mode === "continuous"
+                        ? {
+                              fadeInS: Number(earlier.fadeInS) || 0,
+                              fadeOutS: Number(earlier.fadeOutS) || 0,
+                          }
+                        : {}),
+                },
+                {
+                    clipId: later.id,
+                    startSec: later.startSec,
+                    lengthSec: later.lengthSec,
+                    sourceStartSec: later.sourceStartSec,
+                    sourceEndSec: later.sourceEndSec,
+                    fadeInSec: Number(later.fadeInSec) || 0,
+                    fadeOutSec: Number(later.fadeOutSec) || 0,
+                    autoFadeInSec: Number(later.autoFadeInSec) || 0,
+                    autoFadeOutSec: Number(later.autoFadeOutSec) || 0,
+                    fadeInDir: Number(later.fadeInDir) || 0,
+                    fadeOutDir: Number(later.fadeOutDir) || 0,
+                    ...(later.hostFades?.curve_mode === "continuous"
+                        ? {
+                              fadeInS: Number(later.fadeInS) || 0,
+                              fadeOutS: Number(later.fadeOutS) || 0,
+                          }
+                        : {}),
+                },
+            ];
+            /*
+             * 自动交叉淡化收尾：**无条件**清理"已脱离重叠"的自动值 —— 但并进**同一次**
+             * 批量提交，不再发第二条 checkpoint:false 命令。
+             *
+             * 【为什么只清理、不重算（与旧实现逐条一致）】交叉点抓手与淡变长度是同一
+             * 件事的两种表现：反向模式在**拖拽中**就按「新重叠 / 原重叠」把两侧淡变
+             * 缩放了（`computeCrossfadeGrip` 的 fades，auto 侧写 auto、手动侧写手动），
+             * 随整份 patch 落盘；因此收尾只需要把"因这次拖动而不再重叠"的 auto 清零。
+             */
+            mergeAutoFadePatch(
+                updates,
+                computeAutoCrossfadePatch(
+                    sessionRef.current,
+                    origin.xfadeClipIds,
+                    origin.initialCrossfadeSides,
+                    origin.editSides,
+                    "clear-only",
+                ),
+            );
+            const persist = commitBulkAtGestureEnd(dispatch, { updates });
+            void persist.catch(() => undefined).finally(endKernelGestureInteraction);
         },
         [dispatch, endKernelGestureInteraction, sessionRef],
     );

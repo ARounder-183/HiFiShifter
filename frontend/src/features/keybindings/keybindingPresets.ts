@@ -53,6 +53,7 @@ export const KEYBINDING_PRESETS: Record<
         "modifier.scrollVertical": [modifierBinding("alt")],
         "modifier.pianoKeysVerticalScroll": [NONE_MODIFIER_BINDING],
         "modifier.pianoKeysVerticalZoom": [modifierBinding("alt")],
+        "modifier.pianoKeysHorizontalZoom": [modifierBinding("control")],
     },
     reaper: {
         "playback.toggle": [{ key: "enter" }],
@@ -72,6 +73,7 @@ export const KEYBINDING_PRESETS: Record<
         "modifier.scrollVertical": [modifierBinding("shift")],
         "modifier.pianoKeysVerticalScroll": [NONE_MODIFIER_BINDING],
         "modifier.pianoKeysVerticalZoom": [modifierBinding("control")],
+        "modifier.pianoKeysHorizontalZoom": [modifierBinding("control")],
     },
     vegasPro: {
         "playback.toggle": [{ key: "enter" }],
@@ -87,6 +89,7 @@ export const KEYBINDING_PRESETS: Record<
         "modifier.scrollVertical": [modifierBinding("control")],
         "modifier.pianoKeysVerticalScroll": [NONE_MODIFIER_BINDING],
         "modifier.pianoKeysVerticalZoom": [modifierBinding("control")],
+        "modifier.pianoKeysHorizontalZoom": [modifierBinding("control")],
     },
     vocalShifter: {
         "playback.toggle": [{ key: "space" }],
@@ -97,6 +100,7 @@ export const KEYBINDING_PRESETS: Record<
         "modifier.scrollVertical": [modifierBinding("shift")],
         "modifier.pianoKeysVerticalScroll": [NONE_MODIFIER_BINDING],
         "modifier.pianoKeysVerticalZoom": [modifierBinding("control")],
+        "modifier.pianoKeysHorizontalZoom": [modifierBinding("control")],
     },
 };
 

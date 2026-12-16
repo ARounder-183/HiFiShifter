@@ -45,9 +45,21 @@ pub struct ParamBlockCurvePatch {
 /// 只有路径 / 指纹 / 大小 / 时长 / 采样率 / 帧周期变了才算换了源。
 pub fn source_digest(clip: &crate::state::Clip, frame_period_ms: f64) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"take_syllable_v1");
-    hasher.update(clip.source_path.as_deref().unwrap_or("").as_bytes());
-    hasher.update(&clip.source_file_fingerprint.unwrap_or(0).to_le_bytes());
+    // 【版本号为什么升到 v2】摘要的**组成**变了（从"视图相关的路径 + 文件元数据"改成
+    // "视图无关的内容身份"）。不升版本就会拿旧口径写下的摘要去比新口径算出的摘要，
+    // 结论永远是"换了源" —— 每次加载都白重算一遍音节分析。
+    hasher.update(b"take_syllable_v2_content_identity");
+    // 【身份只有一份】见 [`crate::state::ClipContentIdentity`]：音节分析是**源域**派生物，
+    // 判断它是否仍属于当前 Take 必须用与内容键同一份身份 —— 否则同一条 clip 在
+    // "有没有被物化过"两种形态下会得出两个摘要（现场：每次重载都重跑一遍 GAME）。
+    if let Some(identity) = clip.resolved_content_identity() {
+        hasher.update(identity.token().as_bytes());
+        // 【代次从注册表读】见 `pitch_clip::content_generation`：它是唯一权威。
+        hasher.update(&crate::pitch_clip::content_generation(identity.token()).to_le_bytes());
+    } else {
+        hasher.update(clip.source_path.as_deref().unwrap_or("").as_bytes());
+        hasher.update(&clip.source_file_fingerprint.unwrap_or(0).to_le_bytes());
+    }
     hasher.update(&clip.source_file_size.unwrap_or(0).to_le_bytes());
     hasher.update(&clip.source_file_mtime.unwrap_or(0).to_le_bytes());
     hasher.update(&clip.duration_frames.unwrap_or(0).to_le_bytes());

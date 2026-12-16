@@ -1,6 +1,8 @@
 import { expect, test } from "vitest";
 
 import {
+    deviceColumnLeftPx,
+    horizontalHairlineGeometry,
     snapToDevicePx,
     verticalHairlineGeometry,
     wholeDevicePxLength,
@@ -70,21 +72,25 @@ test("snapped position + whole-physical width exactly covers whole device column
  *
  * 曾经标尺的竖线用 `width: 1px` + 小数位置绘制：1px CSS 在 dpr=1.25 下等于 1.25
  * 个物理像素，且位置的小数部分使覆盖度逐条变化 —— 同一排线有的 1 个物理像素、有的
- * 2 个，肉眼就是"粗细不一"。`verticalHairlineGeometry` 把位置与宽度**成对**取整到
- * 设备像素，这里钉死"恰好覆盖整数个物理像素、且边缘落在边界上"。
+ * 2 个，肉眼就是"粗细不一"。
+ *
+ * 【契约】第二个参数是**物理像素**。此前实现把它乘了一次 dpr，于是 `(x, 1, dpr)`
+ * 在 150% 缩放下画出 2 物理像素、`(x, 2, dpr)` 画出 3 物理像素 —— 标尺永远比网格
+ * 粗一档，两层看起来像两套线。这里钉死"传入几就是几"。
  */
-test("verticalHairlineGeometry covers whole device columns at any dpr", () => {
+test("verticalHairlineGeometry covers exactly the requested physical columns", () => {
     for (const dpr of [1, 1.25, 1.5, 1.75, 2, 2.5, 3]) {
         for (const x of [0, 0.3, 12.5, 123.456, 1000.02, -17.7]) {
-            const { left, width } = verticalHairlineGeometry(x, 1, dpr);
-            const deviceSpan = Math.round((left + width) * dpr) - Math.round(left * dpr);
-            // 覆盖的物理像素数 = `wholeDevicePxLength(1, dpr)` 的取整结果
-            // （dpr=1→1、1.25→1、1.5→2、2→2、3→3），不能是"跨两列各一半"。
-            expect({ dpr, x, deviceSpan }).toEqual({
-                dpr,
-                x,
-                deviceSpan: Math.max(1, Math.round(1 * dpr)),
-            });
+            for (const physical of [1, 2, 3]) {
+                const { left, width } = verticalHairlineGeometry(x, physical, dpr);
+                const deviceSpan = Math.round((left + width) * dpr) - Math.round(left * dpr);
+                expect({ dpr, x, physical, deviceSpan }).toEqual({
+                    dpr,
+                    x,
+                    physical,
+                    deviceSpan: physical,
+                });
+            }
         }
     }
 });
@@ -110,24 +116,53 @@ test("verticalHairlineGeometry keeps the line centred within half a device pixel
     }
 });
 
-test("verticalHairlineGeometry rounds bar-line width to whole physical pixels", () => {
-    for (const dpr of [1, 1.25, 1.5, 1.75, 2, 2.5, 3]) {
-        const { left, width } = verticalHairlineGeometry(10, 2, dpr);
-        const physical = Math.round(width * dpr);
-        // 与 `wholeDevicePxLength(2, dpr)` 同一规则（四舍五入到最接近的整数物理像素）。
-        expect(physical).toBe(Math.max(1, Math.round(2 * dpr)));
-        // 宽度取整后左右边缘仍落在设备像素边界上。
-        expect(Math.abs(left * dpr - Math.round(left * dpr))).toBeLessThan(1e-9);
-        expect(Math.abs((left + width) * dpr - Math.round((left + width) * dpr))).toBeLessThan(
-            1e-9,
-        );
-    }
-});
-
 test("verticalHairlineGeometry guards bad dpr", () => {
     for (const bad of [Number.NaN, 0, -2, Number.POSITIVE_INFINITY]) {
         const { left, width } = verticalHairlineGeometry(5, 1, bad);
         expect(Number.isFinite(left)).toBe(true);
         expect(width).toBe(1);
+    }
+});
+
+/**
+ * 设备列相位：标尺竖线的左缘必须与网格弱线的设备列**完全相同**。
+ *
+ * 网格用 `deviceSnapHalf`（中心落在半格、覆盖 `floor(x·dpr)` 列），标尺用
+ * `deviceColumnLeftPx`（左缘落在列边界）。两者在任意 dpr / 任意小数位置下必须
+ * 指向同一列 —— 这就是"标尺与网格逐物理像素重合"的形式化表述。
+ */
+test("ruler hairline and grid hairline cover the same device column", () => {
+    const gridSnapHalf = (cssX: number, dpr: number) => (Math.floor(cssX * dpr) + 0.5) / dpr;
+    for (const dpr of [1, 1.25, 1.5, 1.75, 2, 2.5, 3]) {
+        for (let x = -40; x <= 1400; x += 0.37) {
+            const gridCenter = gridSnapHalf(x, dpr);
+            const rulerLeft = deviceColumnLeftPx(x, dpr, 1);
+            // 网格线的中心在列中间，标尺线的左缘在列边界 ⇒ 相差恰好半列。
+            expect(Math.abs(gridCenter - rulerLeft - 0.5 / dpr)).toBeLessThan(1e-9);
+        }
+    }
+});
+
+test("deviceColumnLeftPx is the left edge of the column containing x", () => {
+    for (const dpr of [1, 1.5, 2]) {
+        for (const physical of [1, 2, 4]) {
+            const left = deviceColumnLeftPx(37.4, dpr, physical);
+            // 左缘落在设备边界上，且线体覆盖整数列。
+            expect(Math.abs(left * dpr - Math.round(left * dpr))).toBeLessThan(1e-9);
+            expect(Math.round((left + physical / dpr) * dpr) - Math.round(left * dpr)).toBe(
+                physical,
+            );
+        }
+    }
+});
+
+test("horizontalHairlineGeometry mirrors the vertical contract", () => {
+    for (const dpr of [1, 1.25, 1.5, 2, 3]) {
+        for (const physical of [1, 2]) {
+            const { top, height } = horizontalHairlineGeometry(42.37, physical, dpr);
+            expect(Math.abs(top * dpr - Math.round(top * dpr))).toBeLessThan(1e-9);
+            expect(Math.round(height * dpr)).toBe(physical);
+            expect(Math.abs(top + height / 2 - 42.37)).toBeLessThanOrEqual(0.5 / dpr + 1e-9);
+        }
     }
 });

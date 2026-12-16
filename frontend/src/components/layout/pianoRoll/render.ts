@@ -21,6 +21,7 @@
 import { createDebugLogger } from "../../../utils/debugLog";
 import type { ParamMorphOverlay, ParamName, ParamViewSegment, ValueViewport } from "./types";
 import { paramWindowScope } from "./paramWindowKey";
+import { resolveOrigState } from "./origCurveState";
 import { projectLiveEdit } from "./strokeBuffer";
 import type { LiveEditOverride } from "./strokeBuffer";
 import type { ParamSelection } from "./paramSelection";
@@ -1119,9 +1120,12 @@ export function drawPianoRoll(args: {
                 ? projectLiveEdit(liveEditOverride, paramView)
                 : paramView.edit;
 
-        if (!skipCurves && paramView.orig.length >= 2) {
+        // 原线三态：absent 不画、stale 降透明度、ready 照常（见 resolveOrigState）。
+        const origState = resolveOrigState(paramView);
+        if (!skipCurves && paramView.orig.length >= 2 && origState !== "absent") {
             // original (dashed)
             ctx.save();
+            if (origState === "stale") ctx.globalAlpha = 0.45;
             ctx.strokeStyle = colors.origCurve;
             ctx.lineWidth = 1.8;
             ctx.setLineDash(getFixedDashPattern(6, 6));

@@ -1,56 +1,74 @@
-import { describe, expect, it } from "vitest";
+// 参数窗口身份：窗口 + **参数版本**。
+//
+// 【为什么这条合同必须单独钉住】原线（`orig`）是按当前 clip 布局组装出来的，
+// 所以"窗口逐字相同"不等于"数组还是对的"。旧键只有窗口，于是拉伸一个 item 之后
+// `paramCoversVisible` 仍为真、不取数，虚线停在旧数组上 —— 用户看到的是"必须再画
+// 一笔才恢复"（症状一）。
+import { expect, test } from "vitest";
+import {
+    paramWindowEpoch,
+    paramWindowKey,
+    paramWindowScope,
+    shouldAcceptParamPayload,
+} from "./paramRefreshPolicy";
 
-import { paramScopeParamId, paramWindowScope, parseParamWindowKey } from "./paramWindowKey";
+const window = {
+    trackId: "root",
+    param: "pitch",
+    startFrame: 0,
+    frameCount: 100,
+    stride: 1,
+} as const;
 
-/**
- * 窗口键解析。
- *
- * 【为什么只剩这些】这个模块此前装着整套"live 覆盖按窗口下标寻址 + 换窗口重锚"的逻辑，
- * 笔画改成绝对帧缓冲后只剩**作用域**这一个用途：它决定"换参数"（该丢弃笔画）与
- * "换窗口"（什么都不该发生）的区别。键的格式由 usePianoRollData 生成，解析口径必须
- * 与之一致 —— 差一个字段就会让"换参数"被当成"换窗口"，正在画的笔画留在新参数上。
- */
-describe("parseParamWindowKey", () => {
-    it("splits the key into scope, start frame and stride", () => {
-        const parsed = parseParamWindowKey("v2|track-1|volume|1200|6400|1");
-        expect(parsed.scope).toBe("v2|track-1|volume");
-        expect(parsed.startFrame).toBe(1200);
-        expect(parsed.stride).toBe(1);
-    });
-
-    it("keeps two windows of the same parameter in one scope", () => {
-        const a = parseParamWindowKey("v2|track-1|dyn|0|6400|1");
-        const b = parseParamWindowKey("v2|track-1|dyn|900|3200|2");
-        expect(a.scope).toBe(b.scope);
-        expect(a.startFrame).not.toBe(b.startFrame);
-        expect(a.stride).not.toBe(b.stride);
-    });
-
-    it("separates parameters and tracks", () => {
-        const base = parseParamWindowKey("v2|track-1|volume|0|6400|1").scope;
-        expect(parseParamWindowKey("v2|track-1|dyn|0|6400|1").scope).not.toBe(base);
-        expect(parseParamWindowKey("v2|track-2|volume|0|6400|1").scope).not.toBe(base);
-    });
-
-    it("falls back to usable defaults for a malformed key", () => {
-        const parsed = parseParamWindowKey("garbage");
-        expect(parsed.startFrame).toBe(0);
-        expect(parsed.stride).toBe(1);
-    });
+test("同一个窗口与同一个版本 ⇒ 同一个身份（不重取）", () => {
+    const a = paramWindowKey({ ...window, paramsEpoch: 7 });
+    const b = paramWindowKey({ ...window, paramsEpoch: 7 });
+    expect(a).toBe(b);
+    expect(paramWindowEpoch(a)).toBe(7);
 });
 
-describe("paramWindowScope", () => {
-    it("is the identity for keys that do not carry the v2 prefix", () => {
-        // 历史 / 手写键没有前缀：拆出来的 "a||" 会让两条不同的键撞成同一个作用域。
-        expect(paramWindowScope("garbage")).toBe("garbage");
-        expect(paramWindowScope("v2|track-1|volume|0|4|1")).toBe("v2|track-1|volume");
-    });
+test("同一个窗口、新版本 ⇒ 身份变了（必须重取）", () => {
+    const before = paramWindowKey({ ...window, paramsEpoch: 7 });
+    const after = paramWindowKey({ ...window, paramsEpoch: 8 });
+    expect(after).not.toBe(before);
+    expect(paramWindowEpoch(after)).toBe(8);
 });
 
-describe("paramScopeParamId", () => {
-    it("takes the last segment", () => {
-        expect(paramScopeParamId("v2|track-1|volume")).toBe("volume");
-        expect(paramScopeParamId("v2|track-1|dyn_edit")).toBe("dyn_edit");
-        expect(paramScopeParamId("volume")).toBe("volume");
-    });
+test("版本是键的尾字段，scope 前缀不含它", () => {
+    const key = paramWindowKey({ ...window, paramsEpoch: 12 });
+    expect(key.startsWith(paramWindowScope("root", "pitch"))).toBe(true);
+    // 另一条轨 / 另一个参数不是同一 scope。
+    expect(key.startsWith(paramWindowScope("other", "pitch"))).toBe(false);
+    expect(key.startsWith(paramWindowScope("root", "dyn"))).toBe(false);
+});
+
+test("旧格式的键读不出版本（按保守方向处理）", () => {
+    expect(paramWindowEpoch("v2|root|pitch|0|100|1")).toBe(null);
+    expect(paramWindowEpoch("")).toBe(null);
+});
+
+test("**新版本**的空回包是权威的：必须清掉旧窗口的曲线", () => {
+    // 拉伸之后：窗口一样，参数版本前进。旧数组描述的已经是旧布局。
+    const previousKey = paramWindowKey({ ...window, paramsEpoch: 7 });
+    const requestedKey = paramWindowKey({ ...window, paramsEpoch: 8 });
+    expect(
+        shouldAcceptParamPayload({
+            hasValues: false,
+            requestedKey,
+            previousKey,
+            previousHasValues: true,
+        }),
+    ).toBe(true);
+});
+
+test("同一版本的空回包仍然保留可见曲线（暂时还没算完）", () => {
+    const key = paramWindowKey({ ...window, paramsEpoch: 7 });
+    expect(
+        shouldAcceptParamPayload({
+            hasValues: false,
+            requestedKey: key,
+            previousKey: key,
+            previousHasValues: true,
+        }),
+    ).toBe(false);
 });

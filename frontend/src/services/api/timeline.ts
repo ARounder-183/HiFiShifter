@@ -166,8 +166,11 @@ export interface ClipSyllableAnalysisResult {
 
 export const timelineApi = {
     // Undo/Redo (backend-authoritative)
-    undoTimeline: () => invoke<TimelineResult>("undo_timeline"),
-    redoTimeline: () => invoke<TimelineResult>("redo_timeline"),
+    // 【一条命令，两个方向】后端不再按命令名区分"撤到哪"，只按 `delta` 走一格。
+    // 这一下该由插件撤还是宿主撤，是后端按"这一步是谁的"决定的（见
+    // `EditorClient` 的分流），前端无权也不该猜。
+    undoTimeline: () => invoke<TimelineResult>("history_step", -1),
+    redoTimeline: () => invoke<TimelineResult>("history_step", 1),
 
     // Undo grouping: all commands between begin/end share a single undo entry
     beginUndoGroup: (label?: string) =>
@@ -177,8 +180,7 @@ export const timelineApi = {
     endUndoGroup: () => invoke<{ ok: boolean }>("end_undo_group"),
 
     /** 跳到「操作记录」中的某个状态（双击条目）。 */
-    setHistoryPosition: (position: number) =>
-        invoke<TimelineResult>("set_history_position", position),
+    setHistoryPosition: (position: number) => invoke<TimelineResult>("history_seek", position),
 
     /** 撤销/重做可用性 + 操作记录：挂载时同步一次，此后由 history_state 事件驱动。 */
     getHistoryState: () => invoke<HistoryStateResult>("get_history_state"),
@@ -356,6 +358,12 @@ export const timelineApi = {
             clipId: string;
             startSec: number;
             trackId?: string;
+            /**
+             * 自动交叉淡化目标值（与几何**同一次命令**落盘）。
+             * 见 autoCrossfade.ts 的 computeAutoCrossfadePatch：一次手势一条命令。
+             */
+            autoFadeInSec?: number;
+            autoFadeOutSec?: number;
         }>;
     }) => invoke<TimelineResult>("move_clips", payload.moves),
 
@@ -447,6 +455,22 @@ export const timelineApi = {
 
     analyzeClipSyllables: (clipId: string) =>
         invoke<ClipSyllableAnalysisResult>("analyze_clip_syllables", clipId),
+
+    /**
+     * 一次 IPC 分析整批 Clip。返回顺序与输入一致；后端按源文件分组、合并
+     * 推理窗口，因此 52 条共享同一份源的 Clip 只解码/推理一次。
+     */
+    analyzeClipSyllablesBatch: async (clipIds: readonly string[]) => {
+        if (clipIds.length === 0) return [];
+        const reply = await invoke<{ results: ClipSyllableAnalysisResult[] }>(
+            "analyze_clip_syllables",
+            [...clipIds],
+        );
+        return reply.results;
+    },
+
+    /** 让在飞的音节分析在下一次检查点停下（层关闭 / 切根时调用）。 */
+    cancelClipSyllableAnalysis: () => invoke<{ ok: boolean }>("cancel_clip_syllable_analysis"),
 
     getParamBlockView: async (rootTrackId: string) => {
         const reply = await invoke<ParamBlockViewReply>("get_param_block_view", rootTrackId);

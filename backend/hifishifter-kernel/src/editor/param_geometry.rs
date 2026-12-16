@@ -308,6 +308,13 @@ pub struct TransformReport {
     pub dropped_frames: usize,
     pub unknown: usize,
     pub applied_deltas: usize,
+    /// 这一笔几何事务**碰到**的根轨（old 与 new 两侧）。
+    ///
+    /// 【为什么不从 `authority.roots` 反推】一次拉伸完全可能落在一条**从没画过线**的
+    /// 根上：那时 `authority.roots` 是空的，事务提前返回默认报告 —— 而原线仍然必须
+    /// 按新布局重组装（那正是用户报的"拉伸之后原线不动"）。报告回答"我改了什么"，
+    /// 这一格回答"谁的世界变了"，两者不能混。
+    pub touched_roots: std::collections::BTreeSet<String>,
 }
 
 impl TransformReport {
@@ -321,6 +328,13 @@ pub fn apply_geometry_transaction(
     authority: &mut ParamAuthority,
     deltas: &[GeometryDelta],
 ) -> Result<TransformReport, String> {
+    // 【在早退之前先记下"谁的世界变了"】下面三条早退都会返回一个**空**报告，
+    // 而调用方仍然必须知道哪些根需要重组装（见 `TransformReport::touched_roots`）。
+    let touched_roots = deltas
+        .iter()
+        .flat_map(|delta| [delta.old_root.clone(), delta.new_root.clone()])
+        .filter(|root| !root.is_empty())
+        .collect::<std::collections::BTreeSet<_>>();
     let active = deltas
         .iter()
         .filter(|delta| {
@@ -336,15 +350,24 @@ pub fn apply_geometry_transaction(
         .filter(|delta| matches!(delta.op, GeometryOp::Copy { .. }))
         .collect::<Vec<_>>();
     if active.is_empty() && copies.is_empty() {
-        return Ok(TransformReport::default());
+        return Ok(TransformReport {
+            touched_roots,
+            ..Default::default()
+        });
     }
     // 【没有任何编辑时，几何事务必须是纯 no-op】否则一次"移动了 clip、但这条轨还没画过线"
     // 也会把 authority.revision 推进一格 —— 那个代次是渲染守卫的一部分，于是每次宿主
     // 移动都会让在途渲染变成 superseded（"尚未应用"的另一条成因）。
     if authority.roots.is_empty() {
-        return Ok(TransformReport::default());
+        return Ok(TransformReport {
+            touched_roots,
+            ..Default::default()
+        });
     }
-    let mut report = TransformReport::default();
+    let mut report = TransformReport {
+        touched_roots,
+        ..Default::default()
+    };
     let mut kept_by_root = BTreeMap::<String, RootParamAuthority>::new();
     let mut moved_by_root = BTreeMap::<String, RootParamAuthority>::new();
     let roots = authority
@@ -646,11 +669,30 @@ fn same_content(a: &ClipGeometry, b: &ClipGeometry) -> bool {
 pub struct GeometryFrame {
     pub clips: Vec<ClipGeometry>,
     pub complete: bool,
+    /// 这一帧为什么**不完整**（只有 `complete == false` 时有意义）。
+    ///
+    /// 【为什么要有它】`[geom] … complete=false` 这一行在现场是"锁定看起来没生效"的
+    /// 第一现场，而它只说得出"不完整"，说不出"因为谁不完整"。五个已知来源的处置各不
+    /// 相同（呈现层过滤要改过滤、scope 为空要等授权、身份迁移窗口只要重试……），
+    /// 没有原因就只能通读调用链。这里是那条原因的唯一落点。
+    pub incomplete_reason: Option<&'static str>,
 }
 
 impl GeometryFrame {
     pub fn new(clips: Vec<ClipGeometry>, complete: bool) -> Self {
-        Self { clips, complete }
+        Self {
+            clips,
+            complete,
+            incomplete_reason: None,
+        }
+    }
+
+    /// 给这一帧记下"为什么不完整"。
+    pub fn with_reason(mut self, reason: &'static str) -> Self {
+        if !self.complete {
+            self.incomplete_reason = Some(reason);
+        }
+        self
     }
 
     /// 完整帧（宿主清单枚举成功时的常态）。
@@ -658,6 +700,7 @@ impl GeometryFrame {
         Self {
             clips,
             complete: true,
+            incomplete_reason: None,
         }
     }
 
@@ -666,6 +709,7 @@ impl GeometryFrame {
         Self {
             clips,
             complete: false,
+            incomplete_reason: None,
         }
     }
 }

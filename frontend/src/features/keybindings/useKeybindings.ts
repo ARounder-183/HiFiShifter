@@ -19,6 +19,7 @@ import { getActiveSurface, resolveSurfaceFromTarget } from "../uiFocus/focusSurf
 import { resolveToolScope } from "../session/toolMode";
 import { consumeHoldRepeatKeyDown } from "./holdRepeat";
 import { isShortcutSuppressed } from "../../ui/shortcutScope";
+import { midiEditorOwnsEscape } from "../../components/layout/midiEditor/midiEditorActiveRoot";
 import {
     matchesKeybinding,
     matchesAnyKeybinding,
@@ -90,7 +91,17 @@ const PERSISTENT_WIDGET_SELECTOR = [
  * 覆盖的角色是标准里明确拥有方向键的那些。本仓库自己的停靠标签条与手写菜单
  * 都在其中；Radix 的 Select / Slider / Menu 也各自渲染这些角色，因此一并受益。
  */
-const ARROW_OWNING_SELECTOR = `${POPUP_SURFACE_SELECTOR},${PERSISTENT_WIDGET_SELECTOR}`;
+/*
+ * MIDI 卷帘的**琴键列**也是"拥有方向键的容器"：它把 ↑/↓ 解释成移动试听焦点、
+ * Enter/Space 解释成发声。而全局分发器绑着 `midiEditor.nudgeUp/Down`（方向键）与
+ * `playback.toggle/stop`（空格），在 window 捕获阶段就 `preventDefault()` ——
+ * 按键到不了琴键画布，用户按 ↑ 期望移动试听焦点，实际移动了选中的音符。
+ *
+ * 【为什么写在这里而不是让琴键列自己抢】"谁拥有方向键"应当由**表面声明**回答，
+ * 这正是 `ARROW_OWNING_SELECTOR` 存在的意义。让每个控件自己 stopImmediatePropagation
+ * 会变成第二个判据，下一个加键位的人还得再想一次。
+ */
+const ARROW_OWNING_SELECTOR = `${POPUP_SURFACE_SELECTOR},${PERSISTENT_WIDGET_SELECTOR},[data-hs-midi-keys]`;
 
 /** 会被复合控件接管的按键（方向键 + 标准里同组的首尾/翻页键）。 */
 const COMPOSITE_WIDGET_KEYS = new Set([
@@ -131,6 +142,27 @@ function ownsTypeAhead(target: EventTarget | null): boolean {
     const el = target as HTMLElement | null;
     if (!el?.closest) return false;
     return el.closest(TYPEAHEAD_OWNER_SELECTOR) !== null;
+}
+
+/**
+ * 「本表面自己拥有激活键（Enter / Space）」的标记属性。
+ *
+ * 【为什么需要】MIDI 的琴键列是一个**可聚焦的画布**：Tab 进去、↑/↓ 移动试听焦点、
+ * Enter 发声。而裸 Enter / Space 全局绑的是 `playback.stop` / `playback.toggle`，
+ * 分发器挂在 window 的**捕获**阶段并 `preventDefault + stopPropagation` —— 画布上的
+ * 监听器**永远收不到**。用户按 Enter，期望听到那枚音，实际是传输停了。
+ *
+ * 这与 `ownsArrowKeys` / `ownsTypeAhead` 是同一条原则（**谁实现谁拥有**），只是覆盖的
+ * 键不同：方向键属于复合控件，可打印字符属于输入式跳转列表，**激活键**属于
+ * 那些"按下去就是激活它自己"的表面。
+ */
+const ACTIVATION_OWNER_SELECTOR = "[data-hs-owns-activation]";
+
+/** 该元素是否位于一个"自己拥有激活键"的表面内。 */
+function ownsActivationKey(target: EventTarget | null): boolean {
+    const el = target as HTMLElement | null;
+    if (!el?.closest) return false;
+    return el.closest(ACTIVATION_OWNER_SELECTOR) !== null;
 }
 
 /** 焦点是否在 type-ahead 列表/行本身（而不是面板工具条按钮等外围控件）。 */
@@ -348,8 +380,29 @@ export function useKeybindings(handler: KeybindingActionHandler): void {
              * `menubar` / `listbox`：Radix 的 Select 与 DropdownMenu 自己处理 Enter；
              * 文件列表用的是 `data-hs-typeahead`（不在其中）；快速搜索有自己的
              * keydown 分支 —— 三者都不受影响。
+             *
+             * 【Esc 也在这一条里】它是弹出表面的**关闭键**。裸 Esc 绑着
+             * `midiEditor.deselect`（以及 `quickSearch.close`），而分发器在捕获阶段
+             * 命中后会 `preventDefault()` + `stopPropagation()`：菜单/下拉的
+             * dismiss 监听挂在 `document` 冒泡层，**永远收不到那一次按键** ——
+             * 用户看到的是"Esc 关不掉菜单，却把选区清空了"。弹出表面打开时
+             * 它才是唯一在场的模态表面，关闭键必须归它。
              */
-            if (hasOpenPopupSurface() && (key === "enter" || key === "space")) return;
+            if (hasOpenPopupSurface() && (key === "enter" || key === "space" || key === "escape")) {
+                return;
+            }
+
+            /*
+             * 焦点所在的表面拥有它的**激活键**（I211）。
+             *
+             * 只让 Enter / Space 两类，而且只在焦点真的落在标记表面内时。比"每个控件
+             * 自己 stopImmediatePropagation"可靠：那会变成第二个判据，下一个加键位的
+             * 人还得再想一次。
+             */
+            if (key === "enter" || key === "space") {
+                if (ownsActivationKey(e.target) || ownsActivationKey(document.activeElement))
+                    return;
+            }
 
             /*
              * 输入式快速跳转：标记了 `data-hs-typeahead` 的列表拥有**它自己实现了的**
@@ -409,6 +462,28 @@ export function useKeybindings(handler: KeybindingActionHandler): void {
                 }
             }
 
+            /*
+             * 框选模式切换期间：这个键由框选自己的监听器消费，全局只放行、
+             * 不派发（与 `data-piano-roll-param-drag-active` 同一条）。
+             */
+            /*
+             * 约束循环器（框选模式 / 音符拖动方向）生效期间：那把键由它自己的监听器
+             * 消费，全局只放行、不派发。两个消费者共用一个标记（见 constraintCycler）。
+             */
+            if (document.body.hasAttribute("data-hs-constraint-cycler-active")) {
+                const cycleBindings = keybindingsRef.current["selection.cycleMarqueeMode"];
+                const fineAdjustKb = firstBinding(
+                    keybindingsRef.current["modifier.paramFineAdjust"],
+                );
+                if (
+                    cycleBindings &&
+                    !firstBinding(cycleBindings).modifierOnly &&
+                    matchKeybindingAllowingFineModifier(e, cycleBindings, fineAdjustKb)
+                ) {
+                    return;
+                }
+            }
+
             const domain = computeFocusDomain();
             /*
              * `S` 在参数块选择子模式里由块层自己切分“块”。全局 `clip.split`
@@ -431,6 +506,14 @@ export function useKeybindings(handler: KeybindingActionHandler): void {
                 domain,
                 toolScopeRef.current,
             );
+            /*
+             * Esc 归 MIDI 面板所有时让路（见 `midiEditorActiveRoot.claimMidiEscape`）。
+             *
+             * 面板的 Esc 有一条优先级链（手势 → 层栈 → 选区），它必须独占这一次
+             * 按键。这里**不** preventDefault、**不** stopPropagation：面板自己的
+             * window 捕获监听随后就能收到它。
+             */
+            if (matched === "midiEditor.deselect" && midiEditorOwnsEscape()) return;
             if (!matched) {
                 /*
                  * 一条绑定都没命中 ⇒ 这个键可能是**宿主的**。

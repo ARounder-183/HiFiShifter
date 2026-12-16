@@ -14,6 +14,7 @@ export type ActionId =
     | "playback.focusCursor" // 聚焦播放光标
     | "playback.seekLeft" // 播放光标左移
     | "playback.seekRight" // 播放光标右移
+    | "view.toggleAutoScroll" // 自动滚屏开关（全局）
     | "timeline.zoomIn" // 焦点时间轴横向放大
     | "timeline.zoomOut" // 焦点时间轴横向缩小
     // 编辑
@@ -38,7 +39,7 @@ export type ActionId =
     | "project.new" // 新建工程
     | "project.open" // 打开工程
     | "project.save" // 保存
-    | "project.saveAs" // 另存为（按上次格式）
+    | "project.saveAs" // 另存为（重新选择路径与格式）
     | "project.saveAsHshp" // 另存为 HiFiShifter 工程（默认无绑定）
     | "project.saveAsJson" // 另存为 JSON 工程（默认无绑定）
     | "project.saveAsZip" // 另存为归档压缩包（默认无绑定）
@@ -100,6 +101,41 @@ export type ActionId =
     | "paramBlock.restoreGame" // 还原参数块
     | "paramBlock.restoreDeleted" // 恢复删除的参数块
     | "paramBlock.normalizePitch" // 参数块音高归一化
+    // MIDI 音符编辑器（面板级：焦点在 MIDI 编辑器时才响应）
+    | "midiEditor.copy" // 复制选中音符
+    | "midiEditor.cut" // 剪切选中音符
+    | "midiEditor.paste" // 在播放头处粘贴音符
+    | "midiEditor.duplicate" // 重复选中音符
+    | "midiEditor.delete" // 删除选中音符
+    | "midiEditor.selectAll" // 全选音符
+    | "midiEditor.deselect" // 取消选择音符
+    | "midiEditor.selectPreviousNote" // 选中上一枚音符
+    | "midiEditor.selectNextNote" // 选中下一枚音符
+    | "midiEditor.quantize" // 量化对话框
+    | "midiEditor.transpose" // 移调对话框
+    | "midiEditor.legato" // 连奏对话框
+    | "midiEditor.split" // 在播放头处分割
+    | "midiEditor.join" // 合并同音高音符
+    | "midiEditor.nudgeLeft" // 左移一个网格
+    | "midiEditor.nudgeRight" // 右移一个网格
+    | "midiEditor.nudgeUp" // 升半音
+    | "midiEditor.nudgeDown" // 降半音
+    | "midiEditor.nudgeOctaveUp" // 升八度
+    | "midiEditor.nudgeOctaveDown" // 降八度
+    | "midiEditor.mute" // 静音选中音符
+    | "midiEditor.velocityUp" // 力度 +10
+    | "midiEditor.velocityDown" // 力度 −10
+    | "midiEditor.zoomIn" // 横向放大
+    | "midiEditor.zoomOut" // 横向缩小
+    | "midiEditor.zoomToFit" // 缩放至片段
+    | "midiEditor.fitPitchRange" // 适配音域（只调纵向标尺）
+    | "midiEditor.openHostEditor" // 在宿主 MIDI 编辑器中打开
+    | "midiEditor.seekByGridLeft" // 播放头按网格左移（导航，不吸附）
+    | "midiEditor.seekByGridRight" // 播放头按网格右移（导航，不吸附）
+    | "midiEditor.commandPalette" // 命令带（可搜索、可执行的命令索引）
+    | "midiEditor.noteProperties" // 音符属性（打开检查器的「音符」页）
+    // 选择
+    | "selection.cycleMarqueeMode" // 框选：普通 / 水平 / 竖直循环
     // 模式切换
     | "mode.toggle" // 模式切换（正向）
     | "mode.selectTool" // 切换到选择工具
@@ -126,6 +162,7 @@ export type ActionId =
     | "modifier.scrollbarZoom" // 悬停滚动条+滚轮 = 该轴缩放（按住）
     | "modifier.pianoKeysVerticalScroll" // 钢琴键垂直滚动（按住+滚轮）
     | "modifier.pianoKeysVerticalZoom" // 钢琴键垂直缩放（按住+滚轮）
+    | "modifier.pianoKeysHorizontalZoom" // 钢琴键横向缩放（按住+滚轮；MIDI 琴键列的前向入口）
     | "modifier.paramMorph" // 参数编辑器形变模式（按住）
     | "modifier.paramMultiSelect" // 参数编辑器多选区（按住拖动追加一段；按住点击已有段取消该段）
     | "modifier.paramRangeSelect" // 参数块范围选择（按住并点击，从锚点扩展）
@@ -137,6 +174,16 @@ export type ActionId =
     | "modifier.vibratoAmplitudeAdjust" // 颤音绘制时滚轮调振幅
     | "modifier.vibratoFrequencyAdjust" // 颤音绘制时滚轮调频率
     | "modifier.notebookFontZoom" // 记事本编辑区字号缩放（按住 + 面板内滚轮）
+    | "modifier.noteMultiSelect" // MIDI 音符：按住点击 = 切换多选
+    | "modifier.noteRangeSelect" // MIDI 音符：按住框选 = 追加到选区
+    | "modifier.noteCopyDrag" // MIDI 音符：按住拖动 = 复制拖动
+    | "modifier.noteNoSnap" // MIDI 音符：按住拖动 = 不吸附网格
+    | "modifier.noteFineAdjust" // MIDI 力度 lane：按住拖动 = 精细调整
+    | "modifier.noteValueOnly" // MIDI 控制器点：按住拖动 = 只改值，锁住时间
+    | "modifier.sourceBypass" // MIDI 音高来源：按住 = 临时按"没有来源"观察（不改状态）
+    | "modifier.transportSeek" // 滚动容器里按住 + Home/End = 移动播放头（否则滚到首尾）
+    | "modifier.noteErase" // MIDI 音符 / 控制器点：按住点击 = 擦除
+    | "modifier.noteVelocityRamp" // MIDI 力度 lane：按住拖动 = 画斜坡
     // 快速搜索
     | "quickSearch.open" // 打开快速搜索弹窗
     | "quickSearch.navigate.up" // 快速搜索：向上切换候选项
@@ -214,7 +261,17 @@ export type ModifierConflictScene =
     // 记事本面板滚轮（Ctrl/⌘ + 滚轮 = 编辑区字号缩放）
     | "wheel.notebook"
     // 全局微调：滑杆 / 数值输入框 / 轨道头等部件
-    | "global.fine";
+    | "global.fine"
+    // MIDI 音符编辑器：音符点击选择（多选切换 / 范围追加）
+    | "note.select"
+    // MIDI 音符编辑器：音符主体拖拽（移动 / 复制拖动 / 不吸附）
+    | "note.move"
+    // MIDI 音符编辑器：音符边缘拖拽（拉伸 / 不吸附）
+    | "note.edge"
+    // MIDI 音符编辑器：力度 lane 拖拽（精细调整）
+    | "note.velocity"
+    // MIDI 音符编辑器画布滚轮（横向 / 纵向缩放）
+    | "wheel.midiEditor";
 
 /** 操作元信息（用于 UI 显示） */
 export interface ActionMeta {
@@ -237,12 +294,14 @@ export interface ActionMeta {
         | "project"
         | "clip"
         | "pianoRoll"
+        | "midiEditor"
         | "paramEditor"
         | "paramBlock"
         | "quickSearch"
         | "layout"
         | "host"
         | "modClip"
+        | "modEdit"
         | "modFade"
         | "modParam"
         | "modWheel"

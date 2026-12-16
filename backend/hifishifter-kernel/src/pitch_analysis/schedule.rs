@@ -3,7 +3,7 @@
 // maybe_schedule_pitch_orig: 对外公开的调度入口。
 
 use super::analysis::build_pitch_job;
-use super::{build_root_pitch_key, PitchOrigUpdatedEvent};
+use super::PitchOrigUpdatedEvent;
 
 pub fn assemble_pitch_orig_from_cache(
     tl: &crate::state::TimelineState,
@@ -18,7 +18,7 @@ pub fn assemble_pitch_orig_from_cache(
     };
     let _bs = 60.0 / bpm;
 
-    // 收集属于 root track 的所有 clip（同时包含有音频源的 clip 和带 midi_note_data 的 MIDI clip）
+    // 收集属于 root track 的所有 clip（音频 clip + **音高参考角色**的 MIDI clip）
     // 按轨道由上至下的顺序排列：上方轨道的 clip 优先于下方轨道。
     // 先收集整个轨道组内的所有轨道（任何深度），按 tl.tracks 顺序（即 UI 从上到下）排列。
     let mut group_track_ids: Vec<&str> = Vec::new();
@@ -40,18 +40,11 @@ pub fn assemble_pitch_orig_from_cache(
     let mut track_clips: std::collections::HashMap<&str, Vec<&crate::state::Clip>> =
         std::collections::HashMap::new();
     let mut has_pitch_adjustment = false;
-    for clip in &tl.clips {
-        let clip_root = tl.resolve_root_track_id(&clip.track_id);
-        if clip_root.as_deref() != Some(root_track_id) {
-            continue;
-        }
-        if clip.muted {
-            continue;
-        }
-        if clip.source_path.is_none() && clip.midi_note_data.is_none() {
-            continue;
-        }
-        if clip.midi_note_data.is_some() {
+    // 【成员判据只有一份】见 [crate::pitch_analysis::pitch_source_projection]：这里此前
+    // 自己写了一份筛选（跳过 muted 与"无源且无音高参考"），而缓存键写的是另一份 ——
+    // 两份投影一分叉，"显示层多一条无源占位"就让键每轮翻转一次（自激渲染的根因）。
+    for clip in crate::pitch_analysis::pitch_source_projection(tl, root_track_id) {
+        if clip.has_pitch_source() {
             has_pitch_adjustment = true;
         }
         track_clips
@@ -90,8 +83,8 @@ pub fn assemble_pitch_orig_from_cache(
             crate::frame_grid::clip_frame_window(clip_start_sec, clip_len_sec, fp);
         let clip_len_frames = clip_end_frame - clip_start_frame;
 
-        // ── MIDI clip 路径：直接从 midi_note_data 生成音高帧 ──
-        if let Some(ref notes) = clip.midi_note_data {
+        // ── 音高参考路径：只接受 PitchReference 角色；MidiTake 在这里不可见 ──
+        if let Some(notes) = clip.pitch_source_notes() {
             let pr = clip.playback_rate as f64;
             let pr_valid = if pr.is_finite() && pr > 0.0 { pr } else { 1.0 };
             // 消费窗口（非 Loop 倒放锚定 se：win=[se−len·r, se]）——
@@ -114,7 +107,7 @@ pub fn assemble_pitch_orig_from_cache(
             // 收集已写入音符的帧范围（用于后续填补空隙）和音高值
             let mut note_ranges: Vec<(usize, usize, f32)> = Vec::new();
 
-            for note in notes {
+            for note in &notes {
                 // Loop（循环源）：按媒体时长 D 的锚点回绕放置音符（与音频渲染
                 // 的 floor_mod 映射逐帧一致；纯 MIDI clip 无媒体 → 周期退化为
                 // 窗口跨度）。注意不能用 start/end 与窗口比较做可见性过滤 ——
@@ -127,18 +120,9 @@ pub fn assemble_pitch_orig_from_cache(
                     fp,
                 ) {
                     let note_value = note.note;
-                    let mut cycle_offset = 0usize;
-                    while cycle_offset < clip_visible_frames {
-                        let write_start =
-                            clip_start_frame + cycle_offset + placement.first_start_frame;
-                        let write_end = (clip_start_frame
-                            + cycle_offset
-                            + placement.first_start_frame
-                            + placement.len_frames)
-                            .min(clip_start_frame + clip_visible_frames);
-                        if write_start >= write_end {
-                            break;
-                        }
+                    for (rel_start, rel_end) in placement.write_ranges(clip_visible_frames) {
+                        let write_start = clip_start_frame + rel_start;
+                        let write_end = clip_start_frame + rel_end;
                         for frame in write_start..write_end {
                             let current = out[frame];
                             if note_value > current || current <= 0.0 {
@@ -146,7 +130,6 @@ pub fn assemble_pitch_orig_from_cache(
                             }
                         }
                         note_ranges.push((write_start, write_end, note_value));
-                        cycle_offset += placement.cycle_frames;
                     }
                     continue;
                 }
@@ -227,8 +210,7 @@ pub fn assemble_pitch_orig_from_cache(
         }
 
         // ── 音频 clip 路径：从缓存获取 FCPE 分析结果 ──
-        let root = tl.resolve_root_track_id(&clip.track_id).unwrap_or_default();
-        let midi_curve = match crate::pitch_clip::get_clip_pitch_midi_global(tl, clip, &root, fp) {
+        let midi_curve = match crate::pitch_clip::get_clip_pitch_midi_global(clip, fp) {
             Some(c) => c,
             None => {
                 all_cache_hit = false;
@@ -387,31 +369,38 @@ pub fn maybe_schedule_pitch_orig(
             None => return false,
         };
 
-        // 直接 per-clip 缓存同步组装整体音高线（不再重新分析音频）
-        let (curve, all_cache_hit, has_pitch_adjustment) =
-            match assemble_pitch_orig_from_cache(&tl, root_track_id) {
-                Some(v) => v,
-                None => {
-                    // assemble_pitch_orig_from_cache 目前永远返回 Some，此分支保留作为安全兜底
-                    return true;
-                }
-            };
+        // 【组装只有一个入口】`crate::editor::pitch_ledger::assemble` 同时算三样：
+        // 曲线、内容键、布局键。旧实现分别算三遍（而布局键还在别处被重新盖过），
+        // 那正是"键是新的、曲线是旧的"这一整类缺陷的来源。
+        let Some(assembly) = crate::editor::pitch_ledger::assemble(&tl, &job.root_track_id) else {
+            // 内容缓存暂不可用：保留现状，下一轮再试。
+            return true;
+        };
+        let has_pitch_adjustment = assembly.has_pitch_adjustment;
+        let all_cache_hit = assembly.all_cache_hit;
 
-        // 将组装好的曲线写?state
+        // 将组装好的曲线写回 state
         tl.ensure_params_for_root(&job.root_track_id);
-        let current_key = build_root_pitch_key(&tl, &job.root_track_id);
+        // 【键必须还是刚才那个】组装与写入在同一把锁里完成，中间没有任何写者；
+        // 这条比较保留下来是因为 `ensure_params_for_root` 会补建 entry，而"补建"
+        // 本身就意味着这一轮之前没有可用的曲线。
+        let current_key = assembly.baseline.content_key.clone().unwrap_or_default();
         if current_key == job.key {
-            let layout_key =
-                crate::pitch_analysis::build_root_pitch_layout_key(&tl, &job.root_track_id);
             if let Some(entry) = tl.params_by_root_track.get_mut(&job.root_track_id) {
                 if all_cache_hit {
-                    // 全部命中：写入曲线、标记完成、通知前端
-                    entry.pitch_orig = curve;
-                    entry.pitch_orig_key = Some(job.key.clone());
-                    // 【全量命中 = 组装收敛】"在等"的读数必须跟着复位，否则绘制侧
-                    // 会一直按"还在分析"画半透明。
-                    entry.pitch_assembly_partial = false;
-                    entry.pitch_layout_key = Some(layout_key);
+                    // 【只有真的换了才发事件】见 `PitchOrigUpdatedEvent`：前端收到它就会
+                    // 立刻重取一次参数曲线（`forceParamFetchToken` 绕过 75 ms 去抖）。
+                    // 此前这里**无条件**置 `should_emit` —— 于是"取数 → 事件 → 取数"
+                    // 是一条闭合回路，只要这一轮走到全量命中，GUI 每读一次参数就会再触发
+                    // 一次读。曲线是 (内容键, 布局键) 的纯函数，因此键相同就一定是同一份。
+                    let changed = entry.pitch_orig_key != assembly.baseline.content_key
+                        || entry.pitch_layout_key != assembly.baseline.layout_key
+                        || entry.pitch_orig != assembly.baseline.curve
+                        // 从"部分命中"收敛成完整的一份，是用户**看得见**的变化（虚线由
+                        // 半透明转为实色），必须通知；反之它不会再产生第二条事件。
+                        || entry.pitch_assembly_partial;
+                    // 全部命中：曲线 + 两个键**一次写完**（唯一的写入口）。
+                    crate::editor::pitch_ledger::apply_assembled_pitch(entry, &assembly.baseline);
                     entry.has_pitch_adjustment_active = has_pitch_adjustment;
 
                     // 应用 Reaper 导入的待定音高偏移。
@@ -431,8 +420,10 @@ pub fn maybe_schedule_pitch_orig(
                     }
                     entry.pitch_edit_user_modified =
                         entry.pitch_edit.iter().any(|value| *value > 0.0);
-                    should_emit = true;
-                    emit_root_track_id = job.root_track_id.clone();
+                    if changed {
+                        should_emit = true;
+                        emit_root_track_id = job.root_track_id.clone();
+                    }
                     // 【全量命中 = 组装收敛】此时该根的 pitch_orig_key 已置位，
                     // 渲染键不再漂移。若后台预渲染因"输入未收敛"卫兵跳过了本根
                     // 的 clip（BG_RENDER_PITCH_PENDING 已置位），必须在这里补触发
@@ -457,7 +448,20 @@ pub fn maybe_schedule_pitch_orig(
                     // 键，曲线保持不动。绘制侧按 `pitch_assembly_partial` 决定是否
                     // 降透明度 —— 它表达"还在等"，而不是"这里是 0"。
                     entry.has_pitch_adjustment_active = has_pitch_adjustment;
-                    entry.pitch_orig_key = None;
+                    // 【不再把内容键清空】见 `OriginalPitchState`：`None` 只表示"真的
+                    // 还没有任何原线"。这里"部分命中"有两种情形，处置完全不同：
+                    //   * 已经有一份更早的完整曲线 ⇒ 保留它（画得出、渲染得出），只把
+                    //     **布局键**作废，让下一轮一定会重新组装 —— 这就是 `Stale`；
+                    //   * 从来没有组装成功过 ⇒ 键保持 `None`（`Absent`），门禁照常等。
+                    // 旧实现一律清空内容键，于是"拉长一个 item、其中一条 clip 的分析
+                    // 还没回来"会把整条根线变成"未组装"，渲染门禁跟着永久 pending。
+                    if entry.pitch_orig_key.is_some() && !entry.pitch_orig.is_empty() {
+                        // 曲线留着、只丢布局键 ⇒ 推导出来的状态是 `Stale`。
+                        crate::editor::pitch_ledger::invalidate_layout(entry);
+                    } else {
+                        // 从来没有组装成功过 ⇒ 内容键保持空 ⇒ `Absent`，门禁照常等。
+                        entry.pitch_orig_key = None;
+                    }
                     if !entry.pitch_assembly_partial {
                         entry.pitch_assembly_partial = true;
                         should_emit = true;

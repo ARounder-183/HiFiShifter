@@ -23,6 +23,7 @@
  */
 import { Box, Button, IconButton } from "@radix-ui/themes";
 
+import { MenuCaret } from "./MenuCaret";
 import { useDensity, radixSizeFor } from "./density";
 import {
     cloneElement,
@@ -280,6 +281,14 @@ export function AppIconButton({
             data-tooltip={tooltip}
             aria-label={tooltip}
             aria-pressed={active || undefined}
+            /*
+             * 【为什么把 emphasis 也写进 DOM】它不是样式钩子（颜色由 Radix 的
+             * `color` 决定），而是"这枚按钮**声明了**什么"的可读事实。有了它，
+             * "这一排里是不是有人掉回了 neutral"才能被一条渲染断言钉住 ——
+             * 而这条正是本轮报告 5 的成因：设置按钮曾经是这一排里唯一的 neutral，
+             * 用户读到的不是"另一种按钮"，而是"这枚不能用"。
+             */
+            data-emphasis={emphasis}
             className={cx("app-icon-button", className)}
             {...rest}
         >
@@ -298,22 +307,7 @@ export function AppIconButton({
                     >
                         {withIconSize(icon, size)}
                     </Box>
-                    <Box
-                        data-hs-menu-caret="1"
-                        aria-hidden="true"
-                        style={{
-                            position: "absolute",
-                            right: -1,
-                            bottom: -1,
-                            width: 6,
-                            height: 6,
-                            opacity: 0.7,
-                        }}
-                    >
-                        <svg width="6" height="6" viewBox="0 0 6 6" fill="none">
-                            <path d="M0 6L6 0V6Z" fill="currentColor" />
-                        </svg>
-                    </Box>
+                    <MenuCaret />
                 </Box>
             ) : (
                 withIconSize(icon, size)

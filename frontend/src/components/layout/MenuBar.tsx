@@ -4,6 +4,7 @@ import {
     canImportHostAudio,
     canCreateHostTracks,
     canImportAsTakes,
+    vsClipboardScope,
 } from "../../services/hostCapabilities";
 import { Flex } from "@radix-ui/themes";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -122,7 +123,13 @@ import type { AutoBackupSettings } from "../../services/api/project";
 import { AppDialog } from "../../ui/Dialog";
 import { AppChoiceList } from "../../ui/ChoiceList";
 import { togglePanelVisible } from "../../features/dock/dockApi";
-import { PANEL_APPEARANCE, PANEL_HOST_LINK } from "../dock/registerBuiltinPanels";
+import {
+    PANEL_APPEARANCE,
+    PANEL_HOST_LINK,
+    PANEL_MIDI_EDITOR,
+    PANEL_PARAM_EDITOR,
+} from "../dock/registerBuiltinPanels";
+import { openPanelById } from "../../features/dock/dockApi";
 import { openCaptureSettings } from "../../features/capture/captureSettingsBus";
 import {
     AppBusy,
@@ -142,6 +149,8 @@ interface MenuBarProps {
     onRecaptureMissingMedia: () => void;
     onExit: () => void;
     onImportMidiFromMenu: () => void;
+    /** 从 MIDI 导入**速度映射**（工程级，不建片段）。 */
+    onImportMidiTempoMapFromMenu: () => void;
     onImportProject: () => void;
     autoBackupSettings: AutoBackupSettings;
     onAutoBackupSettingsSaved: (settings: AutoBackupSettings) => void;
@@ -209,6 +218,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     onRecaptureMissingMedia,
     onExit,
     onImportMidiFromMenu,
+    onImportMidiTempoMapFromMenu,
     onImportProject,
     autoBackupSettings,
     onAutoBackupSettingsSaved,
@@ -572,6 +582,10 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         onImportMidiFromMenu();
     }, [onImportMidiFromMenu]);
 
+    const handleImportMidiTempoMap = useCallback(() => {
+        onImportMidiTempoMapFromMenu();
+    }, [onImportMidiTempoMapFromMenu]);
+
     /**
      * 导出诊断信息：先弹原生保存对话框选路径，再在后台打包并跑基准测试（较慢，
      * 约 20–60 秒）。期间用模态提示「仍在进行」并禁用菜单项，避免用户误以为点击
@@ -659,6 +673,30 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   disabled: !canImportHostAudio(),
                   onSelect: () => void handleImportAudioFromMenu(),
               },
+              /*
+               * 【MIDI 导入在插件里必须有入口】此前插件形态的文件菜单只留了「导入媒体 /
+               * 导出音频」，MIDI 导入只能从参数编辑器或文件浏览器进入 —— 而用户在
+               * 时间轴上工作时根本看不到那些入口，于是「插件里没法导入 MIDI」。它与
+               * 音频导入不是同一件事：音频导入要宿主写接口（禁用是对的），MIDI 导入的
+               * 落点可以是插件自己的音高曲线，也可能是宿主 MIDI item（REAPER 原生），
+               * 两者都与「能不能导入音频」无关，因此**不禁用**。
+               */
+              {
+                  key: "import-midi",
+                  label: t("menu_import_midi"),
+                  shortcut: shortcutLabel("project.importMidi"),
+                  onSelect: () => void handleImportMidiFromMenu(),
+              },
+              /*
+               * 速度映射是**工程级**数据，不是片段属性：它属于文件菜单，与"导入
+               * 一个片段"是两件事。旧实现把它藏在"导入为音高参考块"的一个复选框里，
+               * 于是用户以为只有音高参考块才需要速度。
+               */
+              {
+                  key: "import-midi-tempo-map",
+                  label: t("menu_import_midi_tempo_map"),
+                  onSelect: () => handleImportMidiTempoMap(),
+              },
               {
                   key: "export-audio",
                   label: t("menu_export_audio"),
@@ -709,20 +747,20 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   separatorBefore: true,
                   onSelect: () => void dispatch(saveProjectRemote()),
               },
-              // 「另存为」：按上次格式**直接**存（选路径 → 写文件），不再先弹一层应用内格式选择。
+              /*
+               * 「另存为」：每次都重新选路径，对话框列出**全部**可保存格式。
+               * 不读也不写「上次保存格式」—— 上一次存了 JSON 不该把这一次锁死在 JSON。
+               */
               {
                   key: "save-as",
                   label: t("menu_save_project_as"),
                   shortcut: shortcutLabel("project.saveAs"),
-                  onSelect: () => {
-                      void dispatch(saveProjectAsFormat(s.project.lastSaveFormat ?? "hshp"));
-                  },
+                  onSelect: () => void dispatch(saveProjectRemote({ saveAs: true })),
               },
               /*
                * 指定格式另存：格式在菜单项里一次选定，原生对话框只带该格式的单一
                * 过滤器（macOS 的 NSSavePanel 没有「文件类型」下拉框，把格式留在对话框里
-               * 等于让用户猜扩展名）。格式说明（尤其「zip 需解压后打开」）不能丢 ——
-               * 因此逐项带上 tooltip。
+               * 等于让用户猜扩展名）。子项不附带 tooltip。
                */
               {
                   key: "save-as-format",
@@ -731,7 +769,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                       key: entry.format,
                       label: tf(entry.labelKey),
                       shortcut: shortcutLabel(entry.actionId),
-                      tooltip: tf(entry.descKey),
                       onSelect: () => {
                           void dispatch(saveProjectAsFormat(entry.format));
                       },
@@ -754,6 +791,16 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                   label: t("menu_import_midi"),
                   shortcut: shortcutLabel("project.importMidi"),
                   onSelect: () => void handleImportMidiFromMenu(),
+              },
+              /*
+               * 速度映射是**工程级**数据，不是片段属性：它属于文件菜单，与"导入
+               * 一个片段"是两件事。旧实现把它藏在"导入为音高参考块"的一个复选框里，
+               * 于是用户以为只有音高参考块才需要速度。
+               */
+              {
+                  key: "import-midi-tempo-map",
+                  label: t("menu_import_midi_tempo_map"),
+                  onSelect: () => handleImportMidiTempoMap(),
               },
               // 导入外部工程（HiFiShifter / Reaper / VocalShifter）
               {
@@ -855,17 +902,26 @@ export const MenuBar: React.FC<MenuBarProps> = ({
          * 会留下一条孤立的分隔线（与下方推理设备里的写法同一约定）。
          * 快捷键绑定保持不变：隐藏菜单项 ≠ 移除功能。
          */
-        ...(IS_WINDOWS
-            ? [
-                  {
-                      key: "paste-vocalshifter",
-                      label: t("menu_paste_vocalshifter_clipboard"),
-                      shortcut: shortcutLabel("edit.pasteVocalShifter"),
-                      separatorBefore: true,
-                      onSelect: () => dispatchEditOp("pasteVocalShifter"),
-                  },
-              ]
-            : []),
+        ...(() => {
+            // 【为什么按能力位三态呈现，而不是按平台】Windows 上也有"只能粘参数线"
+            // 的宿主形态（插件没有建轨/导入媒体的原生入口）。此时工程入口必然失败，
+            // 但参数线粘贴完全可用 —— 藏掉整项是把可用的功能一起扔掉，原样保留则是
+            // 给用户一个点了才知道不行的入口。中间态用一句说清范围的文案。
+            const scope = vsClipboardScope();
+            if (!IS_WINDOWS || scope === "none") return [];
+            return [
+                {
+                    key: "paste-vocalshifter",
+                    label:
+                        scope === "params-only"
+                            ? t("menu_paste_vocalshifter_clipboard_params")
+                            : t("menu_paste_vocalshifter_clipboard"),
+                    shortcut: shortcutLabel("edit.pasteVocalShifter"),
+                    separatorBefore: true,
+                    onSelect: () => dispatchEditOp("pasteVocalShifter"),
+                },
+            ];
+        })(),
         {
             key: "select-all",
             label: tf("menu_select_all"),
@@ -956,6 +1012,23 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         // 窗口 / 布局：原顶层「布局」选项卡并入视图。窗体显隐收进「窗口」，其余布局级
         // 操作收进「布局」二级菜单 —— 两个子菜单的停靠订阅都在 DockLayoutMenu 模块内部。
         ...dockLayoutItems,
+        /*
+         * 两个编辑器**成对出现**，而且挨着（S-13）。
+         *
+         * 【为什么参数编辑器此前没有菜单入口】它靠默认布局"反正已经开着"——
+         * 用户一旦把那个标签关掉，就只能从「布局」里找。而 MIDI 编辑器有直达项，
+         * 于是同一类窗口里"一个有名字、一个没有"。
+         */
+        {
+            key: "view-param-editor",
+            label: t("menu_view_param_editor"),
+            onSelect: () => openPanelById(dispatch, store.getState, PANEL_PARAM_EDITOR),
+        },
+        {
+            key: "view-midi-editor",
+            label: t("menu_view_midi_editor"),
+            onSelect: () => openPanelById(dispatch, store.getState, PANEL_MIDI_EDITOR),
+        },
         {
             key: "view-tempo-map",
             label: withCheck(s.tempoMapVisible, tf("menu_view_tempo_map")),
@@ -1612,7 +1685,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                 <span>{t("menu_help")}</span>
             </AppMenuBarItem>
 
-            <Flex ml="auto" gap="2" align="center" className="shrink-0">
+            <Flex ml="auto" gap="2" align="center" className="shrink-0" wrap="wrap">
                 <AppMenuBarItem
                     open={openMenu === "language"}
                     onOpenChange={(open) => setOpenMenu(open ? "language" : null)}

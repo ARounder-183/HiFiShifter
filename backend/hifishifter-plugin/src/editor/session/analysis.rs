@@ -6,6 +6,52 @@
 //! 搬家而来 —— 会话语义不动。
 
 use super::*;
+
+enum BeginSyllableAnalysis {
+    /// A slow-lane request was created.
+    Request(Box<SyllableAnalysisRequest>),
+    /// The clip already has a current analysis; the value is ready to reply.
+    Current(Value),
+    /// An in-flight analysis already owns this clip and this waiter joined it.
+    Joined,
+}
+
+/// One settled flight, ready to be delivered to its waiters.
+struct SettledSyllableFlight {
+    waiters: Vec<SyllableAnalysisWaiter>,
+    superseded: Vec<SyllableAnalysisWaiter>,
+    response: Value,
+    ok: bool,
+}
+
+fn send_superseded(waiter: &SyllableAnalysisWaiter) {
+    waiter.sink.response(json!({
+        "version":1,
+        "viewId":waiter.sink.view_id,
+        "id":waiter.id,
+        "ok":false,
+        "errorKind":"terminal",
+        "errorCode":null,
+        "error":"syllable analysis was superseded by a newer request",
+    }));
+}
+
+fn stamp_response(response: &mut Value, waiter: &SyllableAnalysisWaiter) {
+    if let Some(object) = response.as_object_mut() {
+        object.insert("viewId".into(), json!(waiter.sink.view_id));
+        object.insert("id".into(), json!(waiter.id));
+    }
+}
+
+fn notify_host_changed(waiter: &SyllableAnalysisWaiter, version: u64) {
+    waiter.sink.event(json!({
+        "version":1,
+        "viewId":waiter.sink.view_id,
+        "event":"plugin_host_changed",
+        "payload":{"version":version},
+    }));
+}
+
 impl EditorSession {
     /// 音高和气声等处理器效果都依赖完成的原线；纯混音/禁用算法不受此门禁阻塞。
     ///
@@ -44,7 +90,9 @@ impl EditorSession {
     /// `requires_analysis` 会在**持时间线锁**的情况下读它。两把锁的获取顺序必须处处
     /// 一致（先时间线、后 abandoned），所以这里先算完、把时间线锁放掉再交给调用方。
     pub(super) fn pending_analysis_roots(&self) -> Vec<String> {
-        let timeline = self.timeline.lock_or_recover();
+        let timeline = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         timeline
             .params_by_root_track
             .keys()
@@ -65,7 +113,9 @@ impl EditorSession {
         // 下面那段 `if self.is_capture()` 是**死代码**，`pitch_orig_key` 永不置位，界面
         // 停在"正在分析音高"，60 秒后触发 `analysis_abandoned` 降级渲染。
         let roots = {
-            let mut timeline = self.timeline.lock_or_recover();
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             // 首次载入尚未 get_param_frames 时也必须有根状态，否则完成通知找不到接收原线的条目。
             let active_roots = timeline
                 .clips
@@ -105,22 +155,6 @@ impl EditorSession {
                 hifishifter_kernel::gain::GainScope::HostOwned,
             );
         }
-        // 布局键必须取自**这一轮组装所用的**时间线：它与文档侧的键只差命名空间前缀，
-        // 而 `build_root_pitch_layout_key` 已经把前缀剥掉（见 `clip_layout_identity`）。
-        let layout_keys = {
-            let timeline = analysis.lock_or_recover();
-            roots
-                .iter()
-                .map(|root| {
-                    (
-                        root.clone(),
-                        hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(
-                            &timeline, root,
-                        ),
-                    )
-                })
-                .collect::<std::collections::BTreeMap<_, _>>()
-        };
         let params = analysis.into_inner().unwrap().params_by_root_track;
         // 【T1 / T7：分析完成只写**基线层**】旧实现把 pitch_orig / pitch_edit 直接写进
         // 显示时间线，再走"用户提交"漏斗回写文档 —— 于是"分析完成"被捕获成一次
@@ -129,7 +163,9 @@ impl EditorSession {
         // 【采集会话没有宿主文档】显示时间线就是权威：分析结果直接落进去，
         // 绝不能走"文档基线 + 合成"（那条路径要求一份宿主时间线）。
         if self.is_capture() {
-            let mut timeline = self.timeline.lock_or_recover();
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             for root in roots {
                 let Some(next) = params.get(&root) else {
                     continue;
@@ -142,6 +178,9 @@ impl EditorSession {
                     current.pitch_edit = next.pitch_edit.clone();
                 }
                 current.pitch_orig_key = next.pitch_orig_key.clone();
+                // 【布局键必须一起搬】曲线与"它属于哪一份布局"是不可分割的一对
+                // （见 `pitch_ledger`）。只搬曲线会让这条根永久停在 `Stale`。
+                current.pitch_layout_key = next.pitch_layout_key.clone();
                 current.pitch_assembly_partial = next.pitch_assembly_partial;
                 current.dyn_orig = next.dyn_orig.clone();
                 current.dyn_orig_key = next.dyn_orig_key.clone();
@@ -149,6 +188,8 @@ impl EditorSession {
             }
             drop(timeline);
             self.publish_timeline_derived();
+            // 分析刚落地 ⇒ 这一批 clip 的曲线第一次可用了，推给前端。
+            self.emit_clip_pitch_data_if_changed();
             return;
         }
         // 【基线由"分析组装者"发布，但必须带上布局键】ARA 文档时间线里的
@@ -176,16 +217,25 @@ impl EditorSession {
                 .strip_prefix(&self.namespace)
                 .unwrap_or(root)
                 .to_owned();
-            let Some(layout) = layout_keys.get(root) else {
+            // 【布局键只能来自组装】见 `RootBaseline::from_params`：它原样搬运
+            // `params.pitch_layout_key`，而那唯一由组装器写。这里**不再**用"从当前
+            // 时间线现算一个键"去盖章 —— 那正是上一轮把"曲线是旧的"说成"就是当前
+            // 布局"的那一行（`.with_layout(layout)`）。
+            //
+            // 没有布局键 ⇒ 这一轮组装没有收敛（部分命中）⇒ 不发布。发布一份"未知
+            // 布局"的基线只会让下游把它当 `Stale`，而下一轮组装马上就会给出真的那一份。
+            if next.pitch_layout_key.is_none() && next.pitch_orig_key.is_some() {
                 continue;
-            };
+            }
             changed |= document.publish_baseline(
                 &host_root,
-                hifishifter_kernel::editor::param_authority::RootBaseline::from_params(next)
-                    .with_layout(layout.clone()),
+                hifishifter_kernel::editor::param_authority::RootBaseline::from_params(next),
             );
         }
         self.note_analysis_baseline_published(changed);
+        // 原线更新之后，参考曲线的窗口覆盖可能才刚够（`build_clip_pitch_curve` 依赖
+        // 内容缓存），所以这一步必须排在基线发布之后。
+        self.emit_clip_pitch_data_if_changed();
     }
 
     /// 基线发布收尾：**只有真的发布了新基线才刷新显示；绝不在此排渲染**。
@@ -203,6 +253,11 @@ impl EditorSession {
     pub(super) fn note_analysis_baseline_published(&self, changed: bool) {
         if changed {
             self.revision_bumps_analysis.fetch_add(1, Ordering::Relaxed);
+            // 【基线真的换了 = 参数语义变了】它包含布局变化（拉伸 / 移动 / 分割一个
+            // item），而**布局变化不推进 `generation`**（那是编辑代次，还要回答
+            // "工程脏不脏"）。少了这一行，前端就永远不会为一次纯几何变化重取参数，
+            // 原始音高线（虚线）因此停在旧数组上 —— 症状一。
+            self.params_revision.fetch_add(1, Ordering::AcqRel);
             self.refresh_display_from_document();
         }
     }
@@ -448,9 +503,25 @@ impl EditorSession {
                 }
             }
             state.deferred = deferred;
+            // 【下一片不要挤在同一拍】留出让路间隔，渲染与 GUI 命令才有机会插进来。
+            if !state.deferred.is_empty() {
+                state.due = Some(Instant::now() + AUTO_PITCH_WRITE_SLICE_GAP);
+            }
         }
         if written > 0 {
-            log::info!("[pitch] auto-wrote the take pitch envelope of {written} clip(s)");
+            // 【读数】`envelope_only` 是"只改了包络、没有重建 Item"的条数：它是
+            // WP-40 的直接证据（这些条目一次 `UpdateItem` 都没调）。
+            let envelope_only = report
+                .get("envelopeOnly")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let item_updates = report
+                .get("itemUpdates")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            log::info!(
+                "[pitch] auto-wrote the take pitch envelope of {written} clip(s) (envelope_only={envelope_only}, item_updates={item_updates})"
+            );
         }
     }
 
@@ -464,7 +535,9 @@ impl EditorSession {
         sweep: bool,
     ) -> Vec<(String, u64)> {
         let written = self.auto_pitch_write.lock_or_recover().written.clone();
-        let timeline = self.timeline.lock_or_recover();
+        let timeline = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let frame_period_ms = timeline.frame_period_ms().max(0.1);
         let policy = hifishifter_kernel::pitch_editing::take_pitch_fill_policy(frame_period_ms);
         // 轨道 id（可能是子轨）→ 根轨道：窗口是按根轨道的栅格记的。
@@ -522,13 +595,40 @@ impl EditorSession {
     /// 【为什么授权判定必须在这里做】worker 不能访问 `reverse_paths` /
     /// `display_waveforms`；它拿到的路径在离开 actor 之前就必须已经通过
     /// `check_source`。之后即使授权表变化，提交闸仍会复核 Clip/Take/源身份。
-    pub(in crate::editor) fn begin_syllable_analysis(
+    /// Freeze one batch in the caller's original order.
+    ///
+    /// 每条 Clip 各自冻结自己的 Take / 源窗口快照；顺序由槽位保证，提交仍逐条过身份闸。
+    pub(in crate::editor) fn begin_syllable_analysis_batch(
+        &self,
+        clip_ids: &[String],
+        id: u64,
+        sink: &UiSink,
+    ) -> Result<Vec<SyllableBatchSlot>, String> {
+        let mut slots = Vec::with_capacity(clip_ids.len());
+        for clip_id in clip_ids {
+            slots.push(
+                match self.begin_syllable_analysis_waiter(clip_id, id, sink, true)? {
+                    BeginSyllableAnalysis::Request(request) => SyllableBatchSlot::Request(request),
+                    BeginSyllableAnalysis::Current(value) => SyllableBatchSlot::Immediate(value),
+                    BeginSyllableAnalysis::Joined => SyllableBatchSlot::AlreadyRunning {
+                        clip_id: clip_id.clone(),
+                    },
+                },
+            );
+        }
+        Ok(slots)
+    }
+
+    fn begin_syllable_analysis_waiter(
         &self,
         clip_id: &str,
         id: u64,
         sink: &UiSink,
-    ) -> Result<Option<SyllableAnalysisRequest>, String> {
-        let timeline = self.timeline.lock_or_recover();
+        batch: bool,
+    ) -> Result<BeginSyllableAnalysis, String> {
+        let timeline = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let clip = timeline
             .clips
             .iter()
@@ -541,8 +641,8 @@ impl EditorSession {
             .clone()
             .or_else(|| clip.source_path.clone())
             .ok_or("source_not_authorized")?;
-        // 音节分析要真的读这条 PCM：**尚未授权**在这里不能当成"再等等"——
-        // worker 一旦拿到路径就会去解文件。所以只有 `Ready` 放行。
+        // 音节分析要真的读这条 PCM：尚未授权在这里不能当成"再等等"——
+        // worker 一旦拿到路径就会去解文件。所以只有 Ready 放行。
         match self.check_source(&source_path) {
             SourceCheck::Ready => {}
             SourceCheck::NotYetAuthorized => return Err("source_not_ready".into()),
@@ -574,32 +674,35 @@ impl EditorSession {
                     value["blockLayout"] = json!(view);
                 }
             }
-            sink.response(
-                json!({"version":1,"viewId":sink.view_id,"id":id,"ok":true,"value":value}),
-            );
-            return Ok(None);
+            return Ok(BeginSyllableAnalysis::Current(value));
         }
         {
             let mut flights = self.syllable_flights.lock_or_recover();
             if let Some(flight) = flights.get_mut(&key) {
-                // 同一份源、同一分析版本才允许挂到在途任务；源换了就代表旧结果
-                // 已经无意义，必须让旧提交闸失效并重新分析。
-                if flight.source_path == source_path && flight.source_digest == source_digest {
-                    if !flight
-                        .waiters
-                        .iter()
-                        .any(|waiter| waiter.id == id && waiter.sink.view_id == sink.view_id)
-                    {
-                        flight.waiters.push(SyllableAnalysisWaiter {
-                            id,
-                            sink: sink.clone(),
-                        });
-                    }
-                    return Ok(None);
+                let already_waiting = flight
+                    .waiters
+                    .iter()
+                    .any(|waiter| waiter.id == id && waiter.sink.view_id == sink.view_id);
+                if already_waiting {
+                    return Ok(BeginSyllableAnalysis::Joined);
                 }
-                // 旧快照在途时源已换：只回错误会让前端永远等不到新结果。
-                // 先移除旧在途记录（其提交会因身份对不上而作废），再为当前源
-                // 重新冻结一份请求，完成“最后一次请求获胜”。
+                // 单条请求可以挂在同源在途任务上；批量请求必须拥有自己的
+                // 提交闸 —— 否则它会收到一条“单 Clip”形状的回执，而前端
+                // 等的是整批的结果数组。
+                if !batch
+                    && flight.source_path == source_path
+                    && flight.source_digest == source_digest
+                {
+                    flight.waiters.push(SyllableAnalysisWaiter {
+                        id,
+                        sink: sink.clone(),
+                        batch,
+                    });
+                    return Ok(BeginSyllableAnalysis::Joined);
+                }
+                // 旧快照在途时源已换（或批量接管）：只回错误会让前端永远等
+                // 不到新结果。先移除旧在途记录（其提交会因身份对不上而作废），
+                // 再为当前源重新冻结一份请求，完成“最后一次请求获胜”。
                 if let Some(old) = flights.remove(&key) {
                     self.superseded_syllables
                         .lock_or_recover()
@@ -638,33 +741,11 @@ impl EditorSession {
                 waiters: vec![SyllableAnalysisWaiter {
                     id,
                     sink: sink.clone(),
+                    batch,
                 }],
             },
         );
-        Ok(Some(request))
-    }
-
-    /// 把一次慢车道分析结果送回 actor。
-    ///
-    /// 【为什么走专用 Job】它是“计算完成”而不是“用户编辑”，不能借用普通请求队列
-    /// 的票据推进；同时必须排在已经到达的编辑之后，提交时才能看到最新时间线。
-    pub(in crate::editor) fn request_syllable_commit(
-        self: &Arc<Self>,
-        request: &SyllableAnalysisRequest,
-        result: Result<Value, String>,
-    ) {
-        if self.closed.load(Ordering::Acquire) {
-            return;
-        }
-        // 队列满/会话正忙时不能把完成消息丢掉：丢掉就意味着前端那条 promise
-        // 永远等不到回执。用阻塞 send 交给 actor；actor 一定在消费（不会在
-        // worker 上等待自己），而慢车道串行保证这里只有一个提交者。
-        let _ = self.queue.send(Job::SyllableAnalysis(Box::new(
-            SyllableAnalysisCompletion {
-                request: request.clone(),
-                result,
-            },
-        )));
+        Ok(BeginSyllableAnalysis::Request(Box::new(request)))
     }
 
     /// 丢弃全部在途分析的 waiter 并回一条可诊断的终态。
@@ -683,6 +764,12 @@ impl EditorSession {
                     .drain()
                     .flat_map(|(_, waiters)| waiters),
             )
+            .collect::<Vec<_>>();
+        // 一个批量请求会在每条 Clip 的 flight 上各登记一份 waiter；终态只能回一次。
+        let mut seen = std::collections::HashSet::new();
+        let waiters = waiters
+            .into_iter()
+            .filter(|waiter| seen.insert((waiter.id, waiter.sink.view_id.clone())))
             .collect::<Vec<_>>();
         let kind = crate::editor::classify_error(error);
         let code = crate::editor::errors::terminal_error_code(error);
@@ -705,12 +792,147 @@ impl EditorSession {
     /// 必须且只能收到一条终态；被后一份快照取代的 waiter 单独回“已被取代”。
     ///
     /// 这里不进入用户曲线撤销栈：分析是可重算缓存，不是用户的编辑动作。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn commit_syllable_analysis(&self, completion: SyllableAnalysisCompletion) {
         if self.closed.load(Ordering::Acquire) {
             self.fail_pending_syllable_analyses(&crate::editor::errors::DOCUMENT_CLOSED.error());
             return;
         }
         let SyllableAnalysisCompletion { request, result } = completion;
+        let Some(settled) = self.settle_syllable_flight(&request, result, true) else {
+            return;
+        };
+        for waiter in settled.superseded {
+            send_superseded(&waiter);
+        }
+        for waiter in settled.waiters {
+            let mut response = settled.response.clone();
+            stamp_response(&mut response, &waiter);
+            waiter.sink.response(response);
+            if settled.ok {
+                notify_host_changed(&waiter, self.host_version.load(Ordering::Acquire));
+            }
+        }
+    }
+
+    /// Commit a whole batch. Every slot is settled through the same identity
+    /// gate as a single request; the block view is composed **once per root**
+    /// after all writes, and the caller gets one response with one result per
+    /// requested clip.
+    pub(super) fn commit_syllable_analysis_batch(
+        &self,
+        batch_id: u64,
+        batch_sink: &UiSink,
+        batched: bool,
+        slots: Vec<SyllableBatchSlot>,
+        mut results: std::vec::IntoIter<Result<Value, String>>,
+    ) {
+        if self.closed.load(Ordering::Acquire) {
+            self.fail_pending_syllable_analyses(&crate::editor::errors::DOCUMENT_CLOSED.error());
+            return;
+        }
+        let mut values = Vec::with_capacity(slots.len());
+        let mut roots: Vec<(String, f64)> = Vec::new();
+        // 同一批的 waiter 会挂在多条 Clip 的 flight 上；被取代的终态只能回一次。
+        let mut notified_superseded = std::collections::HashSet::new();
+        for slot in slots {
+            let request = match slot {
+                SyllableBatchSlot::Immediate(value) => {
+                    values.push(value);
+                    continue;
+                }
+                SyllableBatchSlot::AlreadyRunning { clip_id } => {
+                    values.push(json!({
+                        "clipId": clip_id,
+                        "analyzed": false,
+                        "error": "analysis_already_running",
+                    }));
+                    continue;
+                }
+                SyllableBatchSlot::Request(request) => *request,
+            };
+            let result = results
+                .next()
+                .unwrap_or_else(|| Err("analysis_missing".into()));
+            let Some(settled) = self.settle_syllable_flight(&request, result, false) else {
+                values.push(json!({
+                    "clipId": request.clip_id,
+                    "analyzed": false,
+                    "error": "syllable analysis was superseded by a newer request",
+                }));
+                continue;
+            };
+            for waiter in settled.superseded {
+                if notified_superseded.insert((waiter.id, waiter.sink.view_id.clone())) {
+                    send_superseded(&waiter);
+                }
+            }
+            for waiter in settled.waiters {
+                if waiter.batch {
+                    continue;
+                }
+                let mut response = settled.response.clone();
+                stamp_response(&mut response, &waiter);
+                waiter.sink.response(response);
+                if settled.ok {
+                    notify_host_changed(&waiter, self.host_version.load(Ordering::Acquire));
+                }
+            }
+            let value = settled.response["value"].clone();
+            if settled.ok {
+                if let Some(root) = value["rootTrackId"].as_str() {
+                    if !roots.iter().any(|(known, _)| known == root) {
+                        roots.push((root.to_owned(), request.frame_period_ms));
+                    }
+                }
+                values.push(value);
+            } else {
+                values.push(json!({
+                    "clipId": request.clip_id,
+                    "analyzed": false,
+                    "error": settled.response["error"].clone(),
+                }));
+            }
+        }
+        for (root, frame_period_ms) in roots {
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            match Self::publish_param_block_view_locked(&mut timeline, &root, frame_period_ms) {
+                Ok(view) => {
+                    drop(timeline);
+                    self.emit(
+                        "param_block_view_updated",
+                        json!({"rootTrackId":root,"view":view}),
+                    );
+                }
+                Err(error) => {
+                    log::warn!("batch syllable analysis could not publish block view: {error}");
+                }
+            }
+        }
+        let value = if batched {
+            json!({"results":values})
+        } else {
+            values.into_iter().next().unwrap_or(Value::Null)
+        };
+        batch_sink.response(json!({
+            "version":1,
+            "viewId":batch_sink.view_id,
+            "id":batch_id,
+            "ok":true,
+            "value":value,
+        }));
+    }
+
+    /// Remove the flight, commit the value, and build the response template.
+    /// Returns None when there is no active flight (the request was superseded).
+    fn settle_syllable_flight(
+        &self,
+        request: &SyllableAnalysisRequest,
+        result: Result<Value, String>,
+        publish_view: bool,
+    ) -> Option<SettledSyllableFlight> {
         let key = (request.clip_id.clone(), request.take_id.clone());
         let superseded_waiters = self
             .superseded_syllables
@@ -737,23 +959,24 @@ impl EditorSession {
                             })
                     })
                     .collect::<Vec<_>>();
-                for waiter in stale_waiters {
-                    waiter.sink.response(json!({
+                return Some(SettledSyllableFlight {
+                    waiters: Vec::new(),
+                    superseded: stale_waiters,
+                    response: json!({
                         "version":1,
-                        "viewId":waiter.sink.view_id,
-                        "id":waiter.id,
+                        "viewId":"", "id":0,
                         "ok":false,
                         "errorKind":"terminal",
                         "errorCode":null,
                         "error":"syllable analysis was superseded by a newer request",
-                    }));
-                }
-                return;
+                    }),
+                    ok: false,
+                });
             }
         };
         let outcome = match result {
             Err(error) => Err(format!("analysis_failed: {error}")),
-            Ok(value) => self.commit_syllable_value(&request, value),
+            Ok(value) => self.commit_syllable_value_with(request, value, publish_view),
         };
         let (ok, value, error) = match outcome {
             Ok(value) => (true, value, None),
@@ -764,25 +987,6 @@ impl EditorSession {
         let stale = error
             .as_deref()
             .is_some_and(|message| message.contains(STALE_SYLLABLE_ANALYSIS));
-        // 被后一份快照取代的只有“旧请求”的 waiter。当前 flight 的 waiter 才
-        // 拿得到真实结果；旧 waiter 必须收到明确的终态，且不能把旧结果当成
-        // 当前请求的成功。
-        for waiter in superseded_waiters {
-            waiter.sink.response(json!({
-                "version":1,
-                "viewId":waiter.sink.view_id,
-                "id":waiter.id,
-                "ok":false,
-                "errorKind":"terminal",
-                "errorCode":null,
-                "error":"syllable analysis was superseded by a newer request",
-            }));
-        }
-        // 在途表已在上方原子移除，再回执：前端收到 ok 后立刻刷新时，
-        // 不会撞上旧的“正在分析”表项并被误判为新的并发请求。
-        if flight.waiters.is_empty() {
-            return;
-        }
         let response = if ok {
             json!({
                 "version":1,
@@ -791,7 +995,7 @@ impl EditorSession {
                 "value":value,
             })
         } else {
-            let error = error.clone().unwrap_or_else(|| "analysis_failed".into());
+            let error = error.unwrap_or_else(|| "analysis_failed".into());
             let kind = if stale {
                 "terminal"
             } else {
@@ -806,29 +1010,33 @@ impl EditorSession {
                 "error":error,
             })
         };
-        for waiter in flight.waiters {
-            let mut response = response.clone();
-            if let Some(object) = response.as_object_mut() {
-                object.insert("viewId".into(), json!(waiter.sink.view_id));
-                object.insert("id".into(), json!(waiter.id));
-            }
-            waiter.sink.response(response);
-            if ok {
-                waiter.sink.event(json!({
-                    "version":1,
-                    "viewId":waiter.sink.view_id,
-                    "event":"plugin_host_changed",
-                    "payload":{"version":self.host_version.load(Ordering::Acquire)},
-                }));
-            }
-        }
+        Some(SettledSyllableFlight {
+            waiters: flight.waiters,
+            superseded: superseded_waiters,
+            response,
+            ok,
+        })
     }
 
     /// 校验并写入一份分析结果。任何身份变化都让结果作废，绝不覆盖新数据。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn commit_syllable_value(
         &self,
         request: &SyllableAnalysisRequest,
         value: Value,
+    ) -> Result<Value, String> {
+        self.commit_syllable_value_with(request, value, true)
+    }
+
+    /// Same commit gate, optionally deferring the (expensive) block-view
+    /// composition to the caller. Batch analysis commits every clip first and
+    /// composes each root **once** at the end; a per-clip compose would make
+    /// opening the block layer O(clips x visible blocks) again.
+    pub(super) fn commit_syllable_value_with(
+        &self,
+        request: &SyllableAnalysisRequest,
+        value: Value,
+        publish_view: bool,
     ) -> Result<Value, String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("editor session closed".into());
@@ -848,7 +1056,9 @@ impl EditorSession {
             return Err("invalid syllable analysis result".into());
         }
         let (current_source, digest) = {
-            let timeline = self.timeline.lock_or_recover();
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             let clip = timeline
                 .clips
                 .iter()
@@ -895,7 +1105,9 @@ impl EditorSession {
             source_spans_sec: spans,
             analyzed_window_sec: parsed.analyzed_window_sec,
         };
-        let mut timeline = self.timeline.lock_or_recover();
+        let mut timeline = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
         let clip = timeline
             .clips
             .iter_mut()
@@ -921,23 +1133,6 @@ impl EditorSession {
         let root = timeline
             .resolve_root_track_id(&current_clip.track_id)
             .unwrap_or_else(|| request.root_track_id.clone());
-        let edits = timeline
-            .params_by_root_track
-            .get(&root)
-            .map(|params| params.param_block_edits.clone())
-            .unwrap_or_default();
-        let view = hifishifter_kernel::param_blocks::compose_param_block_view(
-            &timeline,
-            &root,
-            &edits,
-            request.frame_period_ms,
-        )?;
-        timeline.ensure_params_for_root(&root);
-        timeline
-            .params_by_root_track
-            .get_mut(&root)
-            .unwrap()
-            .param_block_view = Some(view.clone());
         let mut reply = Self::syllable_reply(
             &request.clip_id,
             &request.take_id,
@@ -945,13 +1140,22 @@ impl EditorSession {
             request.source_window,
         )?;
         reply["rootTrackId"] = json!(root);
-        reply["blockLayout"] = json!(view);
-        // Never take `document.edits` while holding `self.timeline`: workspace
+        if publish_view {
+            let view = Self::publish_param_block_view_locked(
+                &mut timeline,
+                &root,
+                request.frame_period_ms,
+            )?;
+            reply["blockLayout"] = json!(view);
+        }
+        // Never take document.edits while holding self.timeline: workspace
         // projection uses edits -> timeline order. Keep the same lock order here
         // and update only the committed Take after releasing the timeline.
         drop(timeline);
         if let Some(document) = self.document() {
-            let mut edits = document.edits.lock_or_recover();
+            let mut edits = document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits);
             edits.take_syllables.insert(
                 crate::state_channel::TakeSyllableKey {
                     clip_id: request
@@ -975,14 +1179,42 @@ impl EditorSession {
         let mut event = reply.clone();
         event["sourcePath"] = json!(request.source_path);
         self.emit("clip_syllables_updated", event);
-        let view = reply["blockLayout"].clone();
-        if !view.is_null() {
-            self.emit(
-                "param_block_view_updated",
-                json!({"rootTrackId":root,"view":view}),
-            );
+        if publish_view {
+            let view = reply["blockLayout"].clone();
+            if !view.is_null() {
+                self.emit(
+                    "param_block_view_updated",
+                    json!({"rootTrackId":root,"view":view}),
+                );
+            }
         }
         Ok(reply)
+    }
+
+    /// Compose and store the block view for one root. The caller holds the
+    /// timeline lock; batching uses this to publish exactly one view per root
+    /// after every clip of the batch has been written.
+    pub(super) fn publish_param_block_view_locked(
+        timeline: &mut TimelineState,
+        root: &str,
+        frame_period_ms: f64,
+    ) -> Result<Value, String> {
+        let edits = timeline
+            .params_by_root_track
+            .get(root)
+            .map(|params| params.param_block_edits.clone())
+            .unwrap_or_default();
+        let view = hifishifter_kernel::param_blocks::compose_param_block_view(
+            timeline,
+            root,
+            &edits,
+            frame_period_ms,
+        )?;
+        timeline.ensure_params_for_root(root);
+        if let Some(params) = timeline.params_by_root_track.get_mut(root) {
+            params.param_block_view = Some(view.clone());
+        }
+        Ok(json!(view))
     }
 
     fn syllable_reply(
@@ -1007,14 +1239,22 @@ impl EditorSession {
     /// （`pitch_analysis::analysis::assembly_gate_open`）里，两个视图用同一份事实、
     /// 算出同一个键，因此不再需要这个会造成键漂移的绕过。
     pub(super) fn analysis_timeline(&self) -> TimelineState {
-        let mut timeline = self.timeline.lock_or_recover().clone();
-        if let Some(document) = self.document() {
-            let ids = document.clip_ids.lock_or_recover();
-            timeline.clips.retain(|clip| {
-                ids.values()
-                    .any(|id| format!("{}{id}", self.namespace) == clip.id)
-            });
-        }
+        let timeline = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone();
+        // 【不再按 `clip_ids` 过滤 —— 那条过滤正是自激渲染的一半】
+        //
+        // 旧实现只保留"被某条 region 认领"的 clip（`clip_ids` 是 region key → clip id
+        // 的表）。而 `self.timeline` 本身就是**本实例的投影**：它由装配器产出，一条
+        // item 一条 clip —— 认领不到 region 的 item 也在里面（它是一条无源占位）。
+        // 于是两份投影的 clip 数不同（现场：显示 52 / 分析 50），而 `build_root_pitch_key`
+        // 把无源占位也哈希进去 ⇒ 两份键永久不同 ⇒ 同一个 `pitch_orig_key` 槽位被两份
+        // 投影轮流写 ⇒ 每次参数取数都失配 ⇒ 每次失配都整轨重组装 + 排一轮渲染。
+        //
+        // 现在两份投影消费**同一个集合**（"哪些 clip 参与分析"由内核的
+        // `pitch_source_projection` 一处定义，无源占位在那里被排除），键因此在结构上
+        // 相等，而不是"这次刚好相等"。
         // 倒放 clip **重新纳入分析**：分析读的是**正向完整源**（缓存键含源路径 + 文件
         // 签名 + 帧周期，不含消费窗口），倒放只发生在**装配期** ——
         // `pitch_analysis/schedule.rs` 与 `pitch_editing.rs` 在把曲线写入时间线帧时
@@ -1024,35 +1264,103 @@ impl EditorSession {
         timeline
     }
 
-    /// 把「这一份 PCM 是哪一代」写进 clip 的内容指纹，并让过期原线失效。
+    /// 把"这一轮变过的参考曲线"一次推给前端。
     ///
-    /// 【为什么必须做在会话里】宿主可以在**同一路径**下换一份内容（重新授权、替换素材、
-    /// ARA 重新交付 PCM）。文件签名（长度 / mtime）可能一点没变，分析缓存因此永远命中，
-    /// 用户看到"换了素材，参数线还是旧内容"。PCM 的 `version` 是唯一能回答这件事的读数，
-    /// 而它只在这里可见。
-    fn refresh_source_fingerprints(&self, timeline: &mut TimelineState) -> bool {
-        let Some(document) = self.document() else {
-            return false;
-        };
-        let sources = document.edit_sources.lock_or_recover();
-        let mut changed = false;
-        for clip in &mut timeline.clips {
-            let Some(path) = clip.source_path.clone() else {
-                continue;
-            };
-            let Some(pcm) = sources.get(&path) else {
-                continue;
-            };
-            // 内容指纹：PCM 代次 + 长度 + 前 4096 个采样的 FNV。代次由发布方单调推进；
-            // 采样哈希兜住"代次没变但内容被就地改写"的形状。口径只有一份
-            // （`render::source::source_content_stamp`），源发布去重消费同一个。
-            let stamp = crate::render::source::source_content_stamp(pcm);
-            if clip.source_file_fingerprint != Some(stamp) {
-                clip.source_file_fingerprint = Some(stamp);
-                changed = true;
+    /// 【为什么要主动推】插件此前**从不发** `clip_pitch_data`（全仓只有 App 侧有推送），
+    /// 于是前端的参考线只能靠补取；补取的判据是"这条 clip 完全没有曲线"，一旦有了
+    /// 一条**属于旧几何**的曲线，它就再也不补 —— 移动一次，线永久消失。App 与插件在
+    /// 这件事上必须是同一份行为，判据也必须只有一份（见 `clip_pitch_data_needs_emit`）。
+    ///
+    /// 【为什么一次事件发全部】52 条 clip 一起移动是一个用户动作。逐条发 52 个事件，
+    /// 前端要重渲染 52 次，IPC 也要多跑 52 趟；一次发完既省，也让"这次移动到底改了
+    /// 什么"在日志里是一条可读的事实。
+    /// 这条 clip 的参考曲线身份 `(geometry_key, emit_seq)`：与推送**共用**一个序号空间。
+    ///
+    /// 【为什么必须共用】补取（`get_clip_pitch_data`）与推送（`clip_pitch_data` 事件）
+    /// 是同一份数据的两个通道，而前端的版本守卫只认得 `emit_seq`。补取的载荷此前
+    /// **不带**这两个字段，于是：
+    ///   * 一次晚到的补取可以无条件覆盖刚推送的新曲线（守卫对它完全失效）；
+    ///   * 覆盖时把 `geometry_key` / `emit_seq` 一起写成 `undefined`，让**下一次**比较
+    ///     也失效 —— 用户移动 / 拉伸 clip 之后参考线不更新，就是这个形状。
+    ///
+    /// 【规则】几何与内容都没变 ⇒ 直接复用上一次发出的身份（两次查表，零分配）；
+    /// 变了 ⇒ 领一个新序号并记下来。于是补取**永远**返回当前这一代，而"这一代已经
+    /// 发过"这件事也一并记在 `emitted_clip_pitch` 里 —— 下一轮推送不会重复发同一份。
+    pub(crate) fn clip_pitch_emit_identity(
+        &self,
+        clip: &hifishifter_kernel::state::Clip,
+    ) -> (u64, u64) {
+        let key = hifishifter_kernel::pitch_clip::clip_pitch_emit_key(clip);
+        let mut emitted = self.emitted_clip_pitch.lock_or_recover();
+        if let Some(entry) = emitted.get(&clip.id) {
+            if entry.key == key {
+                return (key, entry.seq);
             }
         }
-        changed
+        let seq = self.clip_pitch_emit_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        emitted.insert(
+            clip.id.clone(),
+            crate::editor::session::EmittedClipPitch {
+                key,
+                seq,
+                // 窗口由调用方在拿到曲线之后才知道；这里只是身份记录，窗口留给推送
+                // 路径覆盖（它对同一个 id 会写入完整条目）。
+                source_window: [clip.start_sec.max(0.0); 2],
+            },
+        );
+        (key, seq)
+    }
+
+    pub(super) fn emit_clip_pitch_data_if_changed(&self) -> bool {
+        let (payloads, built, unchanged, misses) = {
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            let fp = timeline.frame_period_ms();
+            let mut previous = self.emitted_clip_pitch.lock_or_recover();
+            let mut seq = self.clip_pitch_emit_seq.load(Ordering::Acquire);
+            let (payloads, next, misses) =
+                plan_clip_pitch_emit(&timeline, &previous, fp, &mut seq, |clip| {
+                    hifishifter_kernel::pitch_clip::build_clip_pitch_curve(&timeline, clip, fp)
+                });
+            self.clip_pitch_emit_seq.store(seq, Ordering::Release);
+            *previous = next;
+            // 【三个数就把"每 clip 一行"说完了】built = 这一轮真的建出曲线并要发的；
+            // unchanged = 几何与内容都没变、直接复用上次身份的；missed = 内容缓存还没好、
+            // 下一轮要再试的。逐条明细在 `build_clip_pitch_curve` 的 trace 里。
+            let built = payloads.len();
+            let unchanged = timeline.clips.len().saturating_sub(built + misses);
+            (payloads, built, unchanged, misses)
+        };
+        hifishifter_kernel::pass_summary!(
+            "pitch:emit",
+            built = built,
+            unchanged = unchanged,
+            missed = misses,
+        );
+        if payloads.is_empty() {
+            return false;
+        }
+        let count = payloads.len();
+        let value = serde_json::json!({
+            "payloads": payloads
+                .into_iter()
+                .map(|(curve, geometry_key, emit_seq)| {
+                    serde_json::json!({
+                        "clip_id": curve.clip_id,
+                        "curve_start_sec": curve.curve_start_sec,
+                        "source_window_sec": curve.source_window_sec,
+                        "midi_curve": curve.midi_curve,
+                        "frame_period_ms": curve.frame_period_ms,
+                        "geometry_key": geometry_key,
+                        "emit_seq": emit_seq,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        });
+        self.emit("clip_pitch_data", value);
+        log::debug!("[pitch:emit] pushed {count} clip curve(s) in one event");
+        true
     }
 
     /// 原分析实现可取消/join；每会话持有自己的worker，不推进全局generation。
@@ -1060,37 +1368,13 @@ impl EditorSession {
         if self.closed.load(Ordering::Acquire) || !self.loaded.lock_or_recover().initialized {
             return;
         }
-        {
-            let mut timeline = self.timeline.lock_or_recover();
-            let mut probe = timeline.clone();
-            if self.refresh_source_fingerprints(&mut probe) {
-                // 内容换代 ⇒ 这一代的原线作废。清键之后门禁会等新分析，而不是拿旧值
-                // 当"已应用"继续渲染。
-                let roots = probe
-                    .clips
-                    .iter()
-                    .filter_map(|clip| probe.resolve_root_track_id(&clip.track_id))
-                    .collect::<std::collections::BTreeSet<_>>();
-                for root in &roots {
-                    if let Some(params) = timeline.params_by_root_track.get_mut(root) {
-                        params.pitch_orig_key = None;
-                        params.dyn_orig_key = None;
-                    }
-                }
-                for (clip, fresh) in timeline.clips.iter_mut().zip(probe.clips.iter()) {
-                    clip.source_file_fingerprint = fresh.source_file_fingerprint;
-                }
-                hifishifter_kernel::log_limiter::emit_limited_key(
-                    log::Level::Warn,
-                    "ara.source.content-changed",
-                    format_args!(
-                        "[ara] the host republished {} source(s) with new content; the cached \
-                         original pitch/level is invalidated and re-analysed",
-                        roots.len()
-                    ),
-                );
-            }
-        }
+        // 【内容换代不再在这里判】见 `crate::state::ClipContentIdentity`：代次由
+        // **发布方**（ARA 模型的 `content_version`、Capture 的指纹表）写进内容身份，
+        // 随装配/装载一起发布。此前这里按 `clip.source_path` 去 `edit_sources` 里找
+        // 对应 PCM 来推代次 —— 而这条时间线的 `source_path` 已经是**物化分析副本的
+        // 文件路径**，永远查不到，于是整段逻辑从未生效；留着它只会变成"第二个代次
+        // 来源"，与发布方算出的值打架。内容变了 ⇒ 身份变了 ⇒ 内容键变了 ⇒ 缓存自然
+        // miss 并重分析，不需要第二处判据。
         let mut workers = self.analysis_workers.lock_or_recover();
         let mut pending = Vec::new();
         for worker in workers.drain(..) {
@@ -1132,7 +1416,9 @@ impl EditorSession {
             .collect::<Vec<_>>();
         let mut roots = std::collections::BTreeSet::new();
         {
-            let mut timeline = self.timeline.lock_or_recover();
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             for update in updates {
                 if let hifishifter_kernel::engine_command::EngineCommand::ClipPitchReady {
                     clip_id,
@@ -1147,7 +1433,17 @@ impl EditorSession {
             }
             for root in &roots {
                 if let Some(params) = timeline.params_by_root_track.get_mut(root) {
-                    params.pitch_orig_key = None;
+                    // 【"要重新组装"不再用内容键表达】见 `OriginalPitchState`：内容键
+                    // 只回答"手上的曲线描述的是不是这份内容"。一条 clip 的分析刚回来
+                    // 要的是**重新组装**（布局键），不是把整条根线打回"未组装"——
+                    // 后者会让渲染门禁为一次纯增量更新等待整轮分析。
+                    if params.pitch_orig_key.is_some() && !params.pitch_orig.is_empty() {
+                        // 曲线留着、只丢布局键 ⇒ 推导出来的状态是 `Stale`。
+                        hifishifter_kernel::editor::pitch_ledger::invalidate_layout(params);
+                    } else {
+                        // 从来没有组装成功过 ⇒ 内容键保持空 ⇒ `Absent`，门禁照常等。
+                        params.pitch_orig_key = None;
+                    }
                     params.dyn_orig_key = None;
                 }
             }
@@ -1158,6 +1454,20 @@ impl EditorSession {
         self.complete_cached_analysis();
         // 保存冷恢复没有本地generation，原线完成仍须重应用，不能永久沿旧源F0快照。
         true
+    }
+
+    /// 插件私有、宿主表达不到的逐片段状态：音节缓存 + MIDI 角色/试听。
+    ///
+    /// 【为什么要合成一个入口】两者都必须在**每一次**时间线重建后重新播种，而重建
+    /// 有三条路径（首次加载、音频迟到、清单几何刷新）。分开写就一定会漏一条 ——
+    /// MIDI 角色的漏点正是"把 MIDI Take 转成音高参考块，刷新后又变回 MIDI Take"。
+    pub(super) fn restore_plugin_clip_state(
+        &self,
+        edits: &crate::state_channel::EditState,
+        timeline: &mut TimelineState,
+    ) {
+        self.restore_take_syllables(edits, timeline);
+        edits.apply_midi_settings(timeline);
     }
 
     pub(super) fn restore_take_syllables(
@@ -1200,6 +1510,52 @@ impl EditorSession {
         }
     }
 
+    /// 几何事务之后按新布局**立刻**重组装原线（不等 GUI 轮询）。
+    ///
+    /// 【为什么需要它】重组装此前只由 `get_param_frames`（前端轮询）驱动。参数面板
+    /// 没打开时，移动 / 拉伸一个 item 不会更新原线 —— 用户看到"线不动"，而渲染用的
+    /// 参考 F0 也停在旧布局。几何事务是"布局变了"这个事实的唯一产出点，所以组装必须
+    /// 挂在它后面，而不是挂在"有人来读参数"后面。
+    ///
+    /// 【为什么逐根走 `refresh_analysis_baseline_for_root`】那条函数已经负责三件事：
+    /// 把宿主根映射回本会话的命名空间、调用组装器、把结果发布成文档基线。再写一份
+    /// 就是第二套语义。
+    pub(super) fn reassemble_pitch_after_geometry(
+        &self,
+        roots: &std::collections::BTreeSet<String>,
+    ) {
+        if roots.is_empty() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        for host_root in roots {
+            self.refresh_analysis_baseline_for_root(host_root, "pitch");
+        }
+        let elapsed = started.elapsed();
+        let frames = {
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            timeline.target_param_frames(timeline.frame_period_ms())
+        };
+        // 【读数口径】正常一轮是"几十微秒到几毫秒"；超过 8 ms 说明这条根很大或缓存
+        // 大面积未命中 —— 那正是下一次"移动一个 item 卡一下"要解释的东西。
+        let level = if elapsed.as_millis() >= 8 {
+            log::Level::Warn
+        } else {
+            log::Level::Debug
+        };
+        hifishifter_kernel::log_limiter::emit_limited_key(
+            level,
+            "pitch.assemble.geometry",
+            format_args!(
+                "[pitch:assemble] reason=geometry roots={} frames={frames} elapsed_ms={}",
+                roots.len(),
+                elapsed.as_millis()
+            ),
+        );
+    }
+
     /// 读参数前保证分析基线已经按当前 clip 布局重组装。
     ///
     /// 内容分析按源文件缓存；移动/分割/裁剪只改布局，因此这里只做同步拼装，
@@ -1210,7 +1566,9 @@ impl EditorSession {
         }
         let preferred = format!("{}{host_root}", self.namespace);
         let root = {
-            let timeline = self.timeline.lock_or_recover();
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
             if timeline.tracks.iter().any(|track| track.id == preferred) {
                 preferred
             } else if timeline.tracks.iter().any(|track| track.id == host_root) {
@@ -1218,6 +1576,26 @@ impl EditorSession {
             } else {
                 return;
             }
+        };
+        // 【读数口径：先记"这一根的身份"，跑完再比】三个键就是这份基线的全部身份
+        // （曲线是它们的纯函数）。取数路径每次都会走到这里，而下面那一步要**整份
+        // 克隆** `TrackParamsState`（含各条整长曲线）再交给 `publish_baseline` 做
+        // 逐帧比较 —— 稳态下那是纯白烧，且与工程长度成正比。键没变就直接返回。
+        let identity = |timeline: &hifishifter_kernel::state::TimelineState| {
+            timeline.params_by_root_track.get(&root).map(|params| {
+                (
+                    params.pitch_orig_key.clone(),
+                    params.pitch_layout_key.clone(),
+                    params.dyn_orig_key.clone(),
+                )
+            })
+        };
+        let before = {
+            identity(
+                &self
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
+            )
         };
         if param == "pitch" {
             hifishifter_kernel::pitch_analysis::maybe_schedule_pitch_orig(&self.timeline, &root);
@@ -1229,54 +1607,269 @@ impl EditorSession {
                 hifishifter_kernel::gain::GainScope::HostOwned,
             );
         }
-        // 【发布的是"分析原线 + 布局键"，不是显示数组】`params.pitch_orig` 由
-        // `maybe_schedule_pitch_orig` 从内容缓存组装（与用户编辑无关）；`pitch_edit`
-        // 不参与（`from_params` 不读它）。布局键让文档侧的 `baseline_for` 在布局
-        // 未变时直接复用、变了就重建 —— 旧实现没有这个键，于是"就绪"变成一次性状态。
-        let snapshot = {
-            let timeline = self.timeline.lock_or_recover();
-            timeline
-                .params_by_root_track
-                .get(&root)
-                .cloned()
-                .map(|params| {
-                    let layout = hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(
-                        &timeline, &root,
-                    );
-                    (params, layout)
-                })
+        let after = {
+            identity(
+                &self
+                    .timeline
+                    .lock_or_recover_ranked(crate::sync::LockRank::Timeline),
+            )
         };
-        if let (Some((params, layout)), Some(document)) = (snapshot, self.document()) {
+        let Some((pitch_key, layout_key, dyn_key)) = after.as_ref() else {
+            return;
+        };
+        // 【两个条件都成立才能跳过】时间线里的基线没变 **且** 文档里已经是这一份。
+        // 只比前一个会在冷恢复的第一帧出错：那时时间线的键早就对了，文档的基线表
+        // 还是空的 —— 跳过这一次，`baseline_is_ready` 就永远为假，界面永久停在
+        // "分析未完成"。
+        let document_in_sync = self.document().is_none_or(|document| {
+            document.baseline_identity_matches(
+                host_root,
+                pitch_key.as_deref(),
+                layout_key.as_deref(),
+                dyn_key.as_deref(),
+            )
+        });
+        if before == after && document_in_sync {
+            return;
+        }
+        // 【发布的是"分析原线 + 布局键"，不是显示数组】`params.pitch_orig` 由组装器
+        // 从内容缓存组装（与用户编辑无关）；`pitch_edit` 不参与（`from_params` 不读它）。
+        //
+        // 【布局键不再在这里盖】上一轮这里是 `.with_layout(layout)`，而 `layout` 是
+        // **从当前时间线现算**的 —— 于是"曲线是按旧布局组装的"被写成了"就是当前布局"，
+        // 文档侧的 `baseline_for` 认定它已就绪，重组装永久被短路。现在键只有一个来源：
+        // 组装器写进 `params.pitch_layout_key` 的那一个，`from_params` 原样搬运。
+        let snapshot = {
+            let timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            timeline.params_by_root_track.get(&root).cloned()
+        };
+        if let (Some(params), Some(document)) = (snapshot, self.document()) {
             if params.pitch_orig_key.is_some() || params.dyn_orig_key.is_some() {
                 document.publish_baseline(
                     host_root,
-                    hifishifter_kernel::editor::param_authority::RootBaseline::from_params(&params)
-                        .with_layout(layout),
+                    hifishifter_kernel::editor::param_authority::RootBaseline::from_params(&params),
                 );
             }
         }
     }
 
-    pub(super) fn authority_step_snapshot(
-        &self,
-    ) -> Option<hifishifter_kernel::editor::param_authority::ParamAuthority> {
-        self.document()
-            .map(|document| document.authority_snapshot())
-    }
-
     pub(super) fn note_authority_step(&self) {
-        let Some(authority) = self.authority_step_snapshot() else {
+        let Some(document) = self.document() else {
             return;
         };
-        let position = self.history.lock_or_recover().position;
-        self.authority_history
-            .lock_or_recover()
-            .insert(position, authority);
-        if let Some(document) = self.document() {
-            let blocks = document.edits.lock_or_recover().param_block_edits.clone();
-            self.block_edit_history
-                .lock_or_recover()
-                .insert(position, blocks);
+        let Some(post) = document.snapshot_edit_state() else {
+            return;
+        };
+        // 宿主模式：TimelineHistory 不参与（位置恒 0，本地快照无用）；只更新 ParamHistory。
+        let position = if self.host_history_enabled() {
+            None
+        } else {
+            Some(self.history.lock_or_recover().position)
+        };
+        let mut history = document.param_history.lock_or_recover();
+        history.note_write(post.clone());
+        if let Some(position) = position {
+            history.set_local_snapshot(position, post);
         }
+    }
+}
+/// 这一轮要推送的参考曲线：(曲线, 几何指纹, 推送序号)。
+type ClipPitchPayload = (hifishifter_kernel::pitch_clip::ClipPitchCurve, u64, u64);
+
+/// 规划一次 `clip_pitch_data` 推送。
+///
+/// 【为什么抽成纯函数】这条链上有两个互相独立、都会让参考线永久消失的判据：
+///
+///   1. **cache miss 不算发出** —— `build_clip_pitch_curve` 在内容缓存未命中时
+///      返回 `None`（分析还没跑完）。旧实现无条件把指纹记成"已发"，于是等缓存
+///      可用时这一轮被跳过，参考线永久空白（现场 54 条 clip 全部如此）。
+///   2. **只有真的构建出来才推进身份** —— 未命中时**不**写回 `next`，下一次事件
+///      会重新尝试。
+///
+/// 把它做成 `&TimelineState + &HashMap + 闭包` 的纯函数之后，两条判据都能被
+/// 逐值断言，而不必拉起一个真实的 `EditorSession`。
+fn plan_clip_pitch_emit<F>(
+    timeline: &hifishifter_kernel::state::TimelineState,
+    previous: &HashMap<String, crate::editor::session::EmittedClipPitch>,
+    frame_period_ms: f64,
+    next_seq: &mut u64,
+    mut build: F,
+) -> (
+    Vec<ClipPitchPayload>,
+    HashMap<String, crate::editor::session::EmittedClipPitch>,
+    usize,
+)
+where
+    F: FnMut(
+        &hifishifter_kernel::state::Clip,
+    ) -> Option<hifishifter_kernel::pitch_clip::ClipPitchCurve>,
+{
+    let mut payloads = Vec::new();
+    let mut next = HashMap::with_capacity(timeline.clips.len());
+    let mut misses = 0usize;
+    for clip in &timeline.clips {
+        let key = hifishifter_kernel::pitch_clip::clip_pitch_emit_key(clip);
+        if let Some(entry) = previous.get(&clip.id).copied() {
+            if entry.key == key {
+                // 几何与内容都没变 ⇒ 不发，但身份必须留着。
+                next.insert(clip.id.clone(), entry);
+                continue;
+            }
+        }
+        match build(clip) {
+            Some(curve) => {
+                let seq = {
+                    *next_seq += 1;
+                    *next_seq
+                };
+                next.insert(
+                    clip.id.clone(),
+                    crate::editor::session::EmittedClipPitch {
+                        key,
+                        seq,
+                        source_window: curve.source_window_sec,
+                    },
+                );
+                payloads.push((curve, key, seq));
+            }
+            None => {
+                // 【cache miss 不算发出】见上面的说明：不写入 `next`，下一轮再试。
+                misses += 1;
+            }
+        }
+    }
+    let _ = frame_period_ms;
+    (payloads, next, misses)
+}
+
+#[cfg(test)]
+mod clip_pitch_emit_tests {
+    use super::*;
+    use hifishifter_kernel::pitch_clip::ClipPitchCurve;
+    use hifishifter_kernel::state::{Clip, TimelineState};
+
+    fn clip(id: &str, start: f64, length: f64) -> Clip {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "track_id": "root",
+            "name": id,
+            "start_sec": start,
+            "length_sec": length,
+        }))
+        .expect("clip fixture")
+    }
+
+    fn timeline(clips: Vec<Clip>) -> TimelineState {
+        serde_json::from_value(serde_json::json!({
+            "tracks": [],
+            "clips": clips,
+            "bpm": 120.0,
+            "project_sec": 60.0,
+        }))
+        .expect("timeline fixture")
+    }
+
+    fn curve(clip: &Clip) -> ClipPitchCurve {
+        ClipPitchCurve {
+            clip_id: clip.id.clone(),
+            curve_start_sec: clip.start_sec,
+            source_window_sec: [clip.start_sec, clip.start_sec + clip.length_sec],
+            midi_curve: vec![60.0, 61.0],
+            frame_period_ms: 5.0,
+        }
+    }
+
+    /// **cache miss 不算发出**：第一轮构建不出来时，第二轮必须还能再试一次。
+    ///
+    /// 【为什么这是问题一的根因】旧实现无条件把指纹写进"已发出"表，于是分析
+    /// 完成、缓存可用之后这一轮被跳过 —— 现场 54 条 clip 全部命中 cache miss，
+    /// 参考线从此永久空白。
+    #[test]
+    fn a_cache_miss_does_not_mark_the_curve_as_sent() {
+        let timeline = timeline(vec![clip("a", 0.0, 1.0)]);
+        let mut seq = 0u64;
+        let (payloads, next, misses) =
+            plan_clip_pitch_emit(&timeline, &HashMap::new(), 5.0, &mut seq, |_| None);
+        assert!(payloads.is_empty(), "构建不出来就不得发送");
+        assert_eq!(misses, 1);
+        assert!(
+            next.is_empty(),
+            "未命中不得留下身份：留下就等于宣布已经发过"
+        );
+
+        // 第二轮：缓存可用。因为上一轮没记账，这一次必须真的发出去。
+        let (payloads, next, misses) =
+            plan_clip_pitch_emit(&timeline, &next, 5.0, &mut seq, |clip| Some(curve(clip)));
+        assert_eq!(payloads.len(), 1, "缓存可用之后必须补发");
+        assert_eq!(misses, 0);
+        assert_eq!(next.get("a").map(|entry| entry.seq), Some(1));
+    }
+
+    /// 几何没变 ⇒ 不重算、不发送，但身份必须原样保留。
+    #[test]
+    fn an_unchanged_clip_is_not_rebuilt() {
+        let timeline = timeline(vec![clip("a", 0.0, 1.0)]);
+        let mut seq = 7u64;
+        let (_, first, _) =
+            plan_clip_pitch_emit(&timeline, &HashMap::new(), 5.0, &mut seq, |clip| {
+                Some(curve(clip))
+            });
+        let mut built = 0usize;
+        let (payloads, second, _) =
+            plan_clip_pitch_emit(&timeline, &first, 5.0, &mut seq, |clip| {
+                built += 1;
+                Some(curve(clip))
+            });
+        assert_eq!(built, 0, "指纹没变就不该再构建一次曲线");
+        assert!(payloads.is_empty());
+        assert_eq!(second.get("a"), first.get("a"));
+        assert_eq!(seq, 8, "没有新载荷就不该消耗序号（首轮已经用掉 7）");
+    }
+
+    /// 52 条里只改 1 条 ⇒ 只发 1 条（不是每次全量重发）。
+    #[test]
+    fn only_the_changed_clip_is_pushed() {
+        let clips: Vec<Clip> = (0..52)
+            .map(|index| clip(&format!("c{index}"), index as f64, 1.0))
+            .collect();
+        let before = timeline(clips);
+        let mut seq = 0u64;
+        let (_, emitted, _) =
+            plan_clip_pitch_emit(&before, &HashMap::new(), 5.0, &mut seq, |clip| {
+                Some(curve(clip))
+            });
+        assert_eq!(emitted.len(), 52);
+
+        // 只有第 7 条被拉伸。
+        let mut after = before.clone();
+        after.clips[7].length_sec = 2.0;
+        let (payloads, next, _) =
+            plan_clip_pitch_emit(&after, &emitted, 5.0, &mut seq, |clip| Some(curve(clip)));
+        assert_eq!(payloads.len(), 1, "只该发变过的那一条");
+        assert_eq!(payloads[0].0.clip_id, "c7");
+        assert_eq!(next.len(), 52, "未变的 51 条身份必须保留");
+        assert_eq!(
+            next.get("c7").map(|entry| entry.source_window),
+            Some([7.0, 9.0])
+        );
+    }
+
+    /// 序号必须单调：同一轮里两条 clip 各拿一个不同的号。
+    #[test]
+    fn emit_sequence_is_monotonic_within_a_round() {
+        let timeline = timeline(vec![clip("a", 0.0, 1.0), clip("b", 2.0, 1.0)]);
+        let mut seq = 0u64;
+        let (payloads, _, _) =
+            plan_clip_pitch_emit(&timeline, &HashMap::new(), 5.0, &mut seq, |clip| {
+                Some(curve(clip))
+            });
+        assert_eq!(payloads.len(), 2);
+        assert!(
+            payloads[0].2 < payloads[1].2,
+            "同一轮的两条载荷序号必须递增"
+        );
+        assert_eq!(seq, 2);
     }
 }
