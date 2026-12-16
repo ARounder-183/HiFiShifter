@@ -306,7 +306,7 @@ pub fn get_param_frames(
         )
     };
 
-    let pitch_edit_user_modified = (param == "pitch").then_some(entry.pitch_edit_user_modified);
+    let mut pitch_edit_user_modified = (param == "pitch").then_some(entry.pitch_edit_user_modified);
 
     let pitch_edit_backend_available = if param == "pitch" {
         let algo = crate::pitch_editing::PitchEditAlgorithm::from_track_algo(&pitch_algo);
@@ -397,6 +397,9 @@ pub fn get_param_frames(
     } else {
         (entry, param_reference_value)
     };
+    if param == "pitch" {
+        pitch_edit_user_modified = Some(entry.pitch_edit_user_modified);
+    }
 
     let start = start_frame as usize;
     // frame_count 来自 UI（u32）：异常大值会让下面三个输出 Vec 按它预分配并

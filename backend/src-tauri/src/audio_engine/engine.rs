@@ -446,8 +446,21 @@ impl AudioEngine {
                         }
                     };
 
-                    let Some(app) = meter_app_handle.lock().ok().and_then(|guard| guard.clone())
-                    else {
+                    // 【为什么在这里惰性取全局句柄】引擎在 `AppState::default()` 里创建，
+                    // 早于 Tauri setup 注册进程级 `app_events` 句柄；原 `SetAppHandle`
+                    // 命令已随内核命令通道纯数据化被删除，worker 改为惰性读取全局句柄，
+                    // 但 meter 线程仍只认创建时的 `None`，导致 `track_meter` 事件永远
+                    // 不发射（音频正常、所有轨道电平恒为 -inf）。
+                    let app = {
+                        let Ok(mut guard) = meter_app_handle.lock() else {
+                            continue;
+                        };
+                        if guard.is_none() {
+                            *guard = crate::app_events::app_handle().cloned();
+                        }
+                        guard.clone()
+                    };
+                    let Some(app) = app else {
                         continue;
                     };
                     let _ = app.emit("track_meter", payload);
@@ -904,6 +917,11 @@ impl AudioEngine {
                             schedule_clip_pitch_jobs(&tl, state.tx, state.sr);
                         }
                     }
+                    EngineCommand::SchedulePitchAnalysis => {
+                        if let Some(tl) = state.last_timeline.clone() {
+                            schedule_clip_pitch_jobs(&tl, state.tx, state.sr);
+                        }
+                    }
                     EngineCommand::AudioReady { key } => {
                         contain_command_panic("AudioReady", || handle_audio_ready(&mut state, key))
                     }
@@ -975,6 +993,14 @@ impl AudioEngine {
 
     pub fn update_timeline(&self, timeline: TimelineState) {
         self.dispatch(EngineCommand::UpdateTimeline(timeline));
+    }
+
+    /// 请求 worker 为当前时间线提交缺失的逐 clip 音高分析任务。
+    ///
+    /// 仅供需要主动补调度的入口使用（MCP wait 的 trigger_analysis）；普通编辑
+    /// 已经通过 `update_timeline` 同一命令序列触发调度。
+    pub fn schedule_pitch_analysis(&self) {
+        self.dispatch(EngineCommand::SchedulePitchAnalysis);
     }
 
     /// 拖动增益的瞬时试听。轻量命令：不取时间线锁、不写 undo、不返回 payload。

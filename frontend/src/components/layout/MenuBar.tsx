@@ -99,6 +99,9 @@ import { AutoBackupDialog } from "./AutoBackupDialog";
 const RenderCacheDialog = lazy(() =>
     import("./RenderCacheDialog").then((module) => ({ default: module.RenderCacheDialog })),
 );
+const McpDialog = lazy(() =>
+    import("./McpDialog").then((module) => ({ default: module.McpDialog })),
+);
 const VibratoDialog = lazy(() =>
     import("./VibratoDialog").then((module) => ({ default: module.VibratoDialog })),
 );
@@ -131,6 +134,7 @@ import {
 } from "../dock/registerBuiltinPanels";
 import { openPanelById } from "../../features/dock/dockApi";
 import { openCaptureSettings } from "../../features/capture/captureSettingsBus";
+import { openCalibration } from "../../features/voicebank/library";
 import {
     AppBusy,
     AppConfirmDialog,
@@ -237,6 +241,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     const theme = useAppTheme();
     const keybindings = useAppSelector(selectMergedKeybindings);
     const [kbDialogOpen, setKbDialogOpen] = useState(false);
+    const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
     const [timeDisplaySettingsOpen, setTimeDisplaySettingsOpen] = useState(false);
     const [snapSettingsOpen, setSnapSettingsOpen] = useState(false);
     const [paramBlockSettingsOpen, setParamBlockSettingsOpen] = useState(false);
@@ -1146,6 +1151,15 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             label: tf("menu_appearance_settings"),
             onSelect: () => togglePanelVisible(dispatch, store.getState, PANEL_APPEARANCE),
         },
+        ...(isPluginMode()
+            ? []
+            : [
+                  {
+                      key: "voicebank-calibration",
+                      label: t("vb_calibration_menu"),
+                      onSelect: openCalibration,
+                  },
+              ]),
         /*
          * 宿主链接**只在独立 App** 里出现：插件模式下工作区由插件自己导出，
          * 「打开哪个工作区」这一步属于接收侧。
@@ -1517,6 +1531,16 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             separatorBefore: true,
             onSelect: () => setKbDialogOpen(true),
         },
+        ...(isPluginMode()
+            ? []
+            : [
+                  {
+                      key: "agent-mcp",
+                      label: t("mcp_title"),
+                      separatorBefore: true,
+                      onSelect: () => setMcpDialogOpen(true),
+                  },
+              ]),
     ];
 
     /* ── 帮助 ── */
@@ -1705,6 +1729,11 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             {kbDialogOpen ? (
                 <Suspense fallback={null}>
                     <KeybindingsDialog open onOpenChange={setKbDialogOpen} />
+                </Suspense>
+            ) : null}
+            {mcpDialogOpen ? (
+                <Suspense fallback={null}>
+                    <McpDialog open onOpenChange={setMcpDialogOpen} />
                 </Suspense>
             ) : null}
 

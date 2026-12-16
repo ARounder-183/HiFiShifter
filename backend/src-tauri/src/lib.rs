@@ -79,6 +79,24 @@ mod launch_args;
 mod link_bridge;
 #[cfg(target_os = "macos")]
 mod macos_menu;
+mod mcp;
+
+/// CLI entrypoint for `HiFiShifter --mcp-stdio [--mcp-url=<url>] [--mcp-project=<path_or_name>]`.
+pub fn run_mcp_stdio_cli(args: &[String]) -> Result<(), String> {
+    let explicit_url = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--mcp-url="))
+        .map(str::trim);
+    let project_filter = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--mcp-project="))
+        .map(str::trim);
+    let dir = hifishifter_kernel::app_paths::local_data_dir()
+        .map(|root| root.join("mcp").join("instances"));
+    let endpoint =
+        hifishifter_mcp::discovery::resolve_endpoint(dir.as_deref(), explicit_url, project_filter);
+    hifishifter_mcp::stdio::run_blocking_stdio_bridge(&endpoint)
+}
 /// 平台收敛层：形态 / 能力 / 平台门面。**全仓唯一允许出现 `cfg(target_os)` 的地方**
 /// （见模块文档与 `scripts/checks/check-platform-boundary.py`）。
 pub mod platform;
@@ -395,6 +413,7 @@ pub fn run() {
     builder
         .manage(state::AppState::default())
         .manage(link_bridge::LinkBridge::default())
+        .manage(mcp::McpControl::default())
         .plugin(tauri_plugin_opener::init())
         /*
          * 原生桥（Android：系统文件选择器 / 安全区 / 系统栏）。
@@ -716,6 +735,8 @@ pub fn run() {
                 }
             });
 
+            mcp::maybe_start_from_args(app.handle(), std::env::args());
+
             Ok(())
         })
         // 在窗口事件中监听 CloseRequested，保存窗口状态到配置目录
@@ -868,6 +889,10 @@ pub fn run() {
             commands::waveform_commands::get_waveform_mipmap_binary,
             commands::waveform_commands::preload_waveform_mipmap,
             commands::waveform_commands::batch_get_waveform_mipmap,
+            commands::voicebank_commands::voicebank_scan,
+            commands::voicebank_commands::voicebank_save,
+            commands::voicebank_commands::voicebank_audio,
+            commands::voicebank_commands::voicebank_import,
             commands::timeline_commands::import_audio_item,
             commands::timeline_commands::import_audio_bytes,
             commands::timeline_commands::add_track,
@@ -1026,11 +1051,17 @@ pub fn run() {
             commands::surface_commands::get_surface_profile,
     commands::surface_commands::set_system_bars,
     commands::surface_commands::get_surface_insets,
+            commands::get_mcp_status,
+            commands::set_mcp_enabled,
+            commands::get_mcp_view,
+            commands::acknowledge_mcp_view,
+            commands::reply_mcp_view,
         ])
         .build(context)
         .expect("error while building tauri application")
         .run(|app_handle, event| match event {
             tauri::RunEvent::Exit => {
+                app_handle.state::<mcp::McpControl>().stop();
                 // 会话尾：正常退出也要留一行，才能与"日志被截断"区分开。
                 crate::logging::write_session_footer("shutdown");
                 // 退出前把渲染缓存的待写队列（`onExit` / `manual` 模式以及在途

@@ -106,3 +106,151 @@ fn selection_moves_the_fingerprint_but_the_playhead_does_not() {
     selected.selected_clip_id = Some("ara-item-a".into());
     assert_ne!(timeline_fingerprint(&selected), base);
 }
+
+/// Build a normalized local MIDI take (not just a legacy pitch-reference mirror).
+fn midi_timeline() -> TimelineState {
+    let mut tl: TimelineState = serde_json::from_value(serde_json::json!({
+        "tracks": [{"id": "track", "name": "t", "order": 0}],
+        "clips": [{
+            "id": "clip", "track_id": "track", "name": "MIDI",
+            "start_sec": 0.0, "length_sec": 2.0,
+            "takes": [{
+                "id": "take", "name": "take-name",
+                "source_start_sec": 0.0, "source_end_sec": 2.0,
+                "midi_take": {
+                    "notes": [{
+                        "start_sec": 0.0, "end_sec": 0.5,
+                        "note": 60.0, "velocity": 100, "channel": 0
+                    }],
+                    "length_sec": 2.0, "name": "take-name"
+                }
+            }]
+        }],
+        "bpm": 120.0, "project_sec": 2.0
+    }))
+    .unwrap();
+    tl.normalize_clip_takes();
+    tl
+}
+
+fn refresh_midi_hash(tl: &mut TimelineState) {
+    tl.clips[0].takes[0]
+        .midi_take
+        .as_mut()
+        .expect("midi take")
+        .refresh_hash();
+}
+
+/// MIDI 编辑不一定改 clip 的几何或曲线。只改一个音符的力度 / 音高 / 通道，
+/// 或者只翻 pitch_source 开关，也必须让编辑指纹推进；否则 MCP 的 revision、
+/// scope CAS 与 `committed` 都会停在旧值上。
+#[test]
+fn midi_take_content_and_derived_state_move_both_fingerprints() {
+    let base = midi_timeline();
+    let base_full = timeline_fingerprint(&base);
+    let base_edit = timeline_edit_fingerprint(&base);
+    let mutations: Vec<(&str, fn(&mut TimelineState))> = vec![
+        ("note pitch", |t| {
+            t.clips[0].takes[0].midi_take.as_mut().unwrap().notes[0].note = 61.0;
+            refresh_midi_hash(t);
+        }),
+        ("note velocity", |t| {
+            t.clips[0].takes[0].midi_take.as_mut().unwrap().notes[0].velocity = 90;
+            refresh_midi_hash(t);
+        }),
+        ("note channel", |t| {
+            t.clips[0].takes[0].midi_take.as_mut().unwrap().notes[0].channel = 1;
+            refresh_midi_hash(t);
+        }),
+        ("note muted", |t| {
+            t.clips[0].takes[0].midi_take.as_mut().unwrap().notes[0].muted = true;
+            refresh_midi_hash(t);
+        }),
+        ("note time", |t| {
+            let data = t.clips[0].takes[0].midi_take.as_mut().unwrap();
+            data.notes[0].start_sec = 0.1;
+            data.notes[0].end_sec = 0.6;
+            refresh_midi_hash(t);
+        }),
+        ("midi expression", |t| {
+            let data = t.clips[0].takes[0].midi_take.as_mut().unwrap();
+            data.expression.push(
+                serde_json::from_value(serde_json::json!({
+                    "time_sec": 0.25,
+                    "kind": {
+                        "type": "control_change",
+                        "channel": 0, "controller": 64, "value": 127
+                    }
+                }))
+                .unwrap(),
+            );
+            refresh_midi_hash(t);
+        }),
+        ("take name", |t| {
+            t.clips[0].takes[0].midi_take.as_mut().unwrap().name = "renamed".into();
+        }),
+        ("pitch-source switch", |t| {
+            let data = t.clips[0].takes[0].midi_take.as_mut().unwrap();
+            data.pitch_source.enabled = !data.pitch_source.enabled;
+        }),
+        ("pitch-source options", |t| {
+            let data = t.clips[0].takes[0].midi_take.as_mut().unwrap();
+            data.pitch_source.options.channels = 0x0001;
+            data.pitch_source.options.fill_gaps = true;
+        }),
+        ("pitch-source target", |t| {
+            t.clips[0].takes[0].midi_take.as_mut().unwrap().pitch_target =
+                crate::midi_take::PitchSourceTarget::Clip {
+                    clip_id: "other-clip".into(),
+                    take_id: None,
+                };
+        }),
+        ("preview settings", |t| {
+            let data = t.clips[0].takes[0].midi_take.as_mut().unwrap();
+            data.preview.enabled = !data.preview.enabled;
+        }),
+        ("bend range", |t| {
+            t.clips[0].takes[0]
+                .midi_take
+                .as_mut()
+                .unwrap()
+                .pitch_bend_ranges[0] = 12.0;
+        }),
+        ("source path", |t| {
+            t.clips[0].takes[0].midi_take.as_mut().unwrap().source_path =
+                "C:/music/input.mid".into();
+        }),
+    ];
+    for (label, mutate) in mutations {
+        let mut changed = midi_timeline();
+        mutate(&mut changed);
+        assert_ne!(
+            timeline_fingerprint(&changed),
+            base_full,
+            "{label} must move the GUI/render fingerprint"
+        );
+        assert_ne!(
+            timeline_edit_fingerprint(&changed),
+            base_edit,
+            "{label} must move the MCP edit fingerprint"
+        );
+    }
+}
+
+/// Editing a non-active take must move the fingerprint just like editing the active one.
+#[test]
+fn an_inactive_midi_take_change_moves_the_fingerprint() {
+    let mut tl = midi_timeline();
+    let mut second = tl.clips[0].takes[0].clone();
+    second.id = "take-2".into();
+    second.name = "second".into();
+    second.midi_take.as_mut().unwrap().name = "second".into();
+    tl.clips[0].takes.push(second);
+    let before_full = timeline_fingerprint(&tl);
+    let before_edit = timeline_edit_fingerprint(&tl);
+    let data = tl.clips[0].takes[1].midi_take.as_mut().unwrap();
+    data.notes[0].velocity = 42;
+    data.refresh_hash();
+    assert_ne!(timeline_fingerprint(&tl), before_full);
+    assert_ne!(timeline_edit_fingerprint(&tl), before_edit);
+}

@@ -67,6 +67,7 @@ const MOBILE_UNAVAILABLE: Partial<Record<ActionId, SurfaceCapabilityId | null>> 
     "quickSearch.navigate.down": null,
     "quickSearch.preview": null,
     "quickSearch.confirm": null,
+    "quickSearch.confirmContinue": null,
     "quickSearch.close": null,
 };
 

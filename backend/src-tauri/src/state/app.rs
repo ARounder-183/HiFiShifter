@@ -119,9 +119,6 @@ pub struct AppState {
     /// 从而不必认识 Tauri；由 `app_events::install` 在 setup 时注入。
     pub events: OnceLock<hifishifter_kernel::events::SharedEventSink>,
 
-    // De-dup background pitch analysis jobs (keyed by rootTrackId + analysis key).
-    pub pitch_inflight: std::sync::Mutex<std::collections::HashSet<String>>,
-
     // Current pitch analysis progress (for polling from frontend)
     pub pitch_analysis_progress:
         std::sync::RwLock<Option<crate::pitch_analysis::PitchOrigAnalysisProgressEvent>>,
@@ -220,7 +217,6 @@ impl AppState {
 
             app_handle: OnceLock::new(),
             events: OnceLock::new(),
-            pitch_inflight: std::sync::Mutex::new(std::collections::HashSet::new()),
             pitch_analysis_progress: std::sync::RwLock::new(None),
 
             audio_engine,
@@ -1179,7 +1175,24 @@ impl AppState {
         target: usize,
         intent: HistoryJumpIntent,
     ) -> TimelineStatePayload {
+        self.set_history_position_guarded(target, intent, None)
+    }
+
+    /// MCP validates its revision while holding the same timeline lock used by GUI edits.
+    pub(crate) fn set_history_position_guarded(
+        &self,
+        target: usize,
+        intent: HistoryJumpIntent,
+        expected: Option<(&str, &str)>,
+    ) -> TimelineStatePayload {
         let mut tl = self.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        if expected.is_some_and(|(revision, instance)| {
+            crate::mcp::revision_for_history(self, &tl, instance) != revision
+        }) {
+            let mut payload = tl.to_payload();
+            payload.ok = false;
+            return payload;
+        }
         let mut h = self
             .timeline_history
             .lock()

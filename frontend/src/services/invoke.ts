@@ -268,6 +268,13 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[3] !== undefined ? { startSec: args[3] } : {}),
             };
 
+        case "set_mcp_enabled":
+            return { enabled: args[0] };
+        case "acknowledge_mcp_view":
+            return { revision: args[0] };
+        case "reply_mcp_view":
+            return { requestId: args[0], result: args[1] };
+
         case "add_track":
             return {
                 name: args[0],
@@ -845,6 +852,27 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 ...(args[1] !== undefined ? { maxFrames: args[1] } : {}),
             };
 
+        case "voicebank_scan":
+            return { directory: args[0] };
+        case "voicebank_save":
+            return {
+                directory: args[0],
+                phraseId: args[1],
+                document: args[2],
+                expectedLibraryRevision: args[3],
+            };
+        case "voicebank_audio":
+            return { path: args[0] };
+        case "voicebank_import":
+            return {
+                parts: args[0],
+                trackId: args[1],
+                target: args[2],
+                advance: args[3],
+                previousClipId: args[4] ?? null,
+                advanceTo: args[5] ?? null,
+            };
+
         case "search_files_recursive":
             return {
                 dirPath: args[0],
@@ -1292,6 +1320,8 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "consume_startup_project_path",
     "create_host_track",
     "get_about_info",
+    "get_mcp_status",
+    "get_mcp_view",
     "get_project_meta",
     "get_auto_backup_settings",
     "get_dml_adapters",

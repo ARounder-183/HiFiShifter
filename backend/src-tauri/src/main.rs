@@ -21,6 +21,24 @@ fn sanitize_gtk_modules_for_appimage() {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    // Packaging probes the actual Tauri mode without creating a WebView, loading
+    // models, migrating a profile or relying on the Cargo profile name.
+    if args.iter().any(|arg| arg == "--print-build-info") {
+        println!(
+            "{}",
+            serde_json::json!({
+                "product": "HiFiShifter",
+                "version": env!("CARGO_PKG_VERSION"),
+                "ui_source": if tauri::is_dev() { "dev_server" } else { "embedded" },
+                "custom_protocol": !tauri::is_dev(),
+                "debug_assertions": cfg!(debug_assertions),
+            "mcp_authentication": "none",
+            })
+        );
+        return;
+    }
+
     #[cfg(target_os = "linux")]
     sanitize_gtk_modules_for_appimage();
 
@@ -32,8 +50,6 @@ fn main() {
     // 搬不过来。这是整个启动链上唯一能保证顺序的位置。
     let layout = backend_lib::app_paths_migrate::ensure_layout_v2();
 
-    let args: Vec<String> = std::env::args().collect();
-
     // 日志初始化（stderr logger + panic hook + stderr→文件 tee）：
     // `--log-file=<path>` 指定文件，`--log-file=-` 显式关闭，
     // 缺省写入平台标准日志目录（详见 logging 模块文档）。
@@ -42,6 +58,16 @@ fn main() {
     // 迁移发生在日志初始化之前，结局必须在这里补记（否则那段时间里发生的事
     // 在日志里完全不可见 —— 迁移恰恰是"用户数据动了位置"的大事）。
     layout.log_summary("app");
+
+    // Headless stdio -> Streamable HTTP bridge for stdio-only MCP clients:
+    // `HiFiShifter --mcp-stdio [--mcp-url=http://127.0.0.1:39393/mcp] [--mcp-project=...]`
+    if args.iter().any(|a| a == "--mcp-stdio") {
+        if let Err(e) = backend_lib::run_mcp_stdio_cli(&args) {
+            log::error!("mcp-stdio bridge error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     // CLI diagnostics: `HiFiShifter --benchmark` runs the inference-device
     // benchmark and prints the JSON result, then exits.  Useful for

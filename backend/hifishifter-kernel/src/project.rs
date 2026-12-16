@@ -550,7 +550,35 @@ pub fn resolve_source_paths_on_open(
             let mut resolved_absolute: Option<String> = None;
             let mut missing_display_abs: Option<String> = None;
 
-            if let Some(sp) = source_path_raw.as_ref() {
+            // Prefer media packaged with this copy over a still-existing temporary original.
+            if let Some(rel) = source_path_relative_raw.as_deref() {
+                let local = Path::new(rel);
+                if local.components().all(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    )
+                }) {
+                    for candidate in [
+                        dir.join(local),
+                        dir.join(normalize_relative_path(rel)),
+                        dir.join(normalize_relative_path_nfd(rel)),
+                    ] {
+                        if candidate.is_file() {
+                            take.source_path_relative = candidate
+                                .strip_prefix(dir)
+                                .ok()
+                                .map(|v| v.to_string_lossy().replace('\\', "/"));
+                            resolved_absolute = Some(candidate.to_string_lossy().into_owned());
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(sp) = source_path_raw
+                .as_ref()
+                .filter(|_| resolved_absolute.is_none())
+            {
                 // 历史绝对路径的**读时**重映射：布局迁移（见 `crate::app_paths_migrate`）
                 // 把 `imported_media` 之类的素材搬走后，旧工程里的绝对路径会指向不存在的
                 // 旧根。只映射 app_paths 认识的旧根（用户自己的素材路径一个字都不动），
@@ -963,6 +991,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn collected_copy_prefers_local_media_over_existing_original() {
+        let root = std::env::temp_dir().join(format!("hfs-collected-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Media")).unwrap();
+        let local = root.join("Media").join("a.wav");
+        let old = root.join("old.wav");
+        std::fs::write(&old, b"original").unwrap();
+        std::fs::write(&local, b"copy").unwrap();
+        let mut tl = timeline();
+        let track = tl.add_track(None, None, None);
+        let id = tl.add_clip(Some(track), None, Some(0.), Some(1.), None);
+        let clip = tl.clips.iter_mut().find(|c| c.id == id).unwrap();
+        clip.takes[0].source_path = Some(old.to_string_lossy().to_string());
+        clip.takes[0].source_path_relative = Some("Media/a.wav".into());
+        let (resolved, missing) = resolve_source_paths_on_open(tl, &root.join("copy.hshp"));
+        assert!(missing.is_empty());
+        assert_eq!(
+            std::path::Path::new(
+                resolved.clips[0].takes[0]
+                    .source_path
+                    .as_deref()
+                    .expect("resolved source path")
+            ),
+            local.as_path(),
+            "source_path must point at the collected local media (Windows accepts both separators)"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn save_prepares_nfc_relative_paths() {
         let root = std::env::temp_dir().join(format!("hfs-unicode-save-{}", std::process::id()));

@@ -14,7 +14,8 @@
  */
 import { createDebugLogger } from "../../../../utils/debugLog";
 import { isHostControlledError, loadStandaloneWindowApi } from "../../../../services/hostWindow";
-import { useEffect, useRef } from "react";
+import { tauriDragPositionToClient } from "../../../../utils/tauriDragPosition";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import type { AppDispatch } from "../../../../app/store";
 import type { RootState } from "../../../../app/store";
 import {
@@ -163,6 +164,11 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
     const tauriDraggedPathRef = useRef<string | null>(null);
     const tauriLastDropPathRef = useRef<string | null>(null);
     const tauriDropHandledAtRef = useRef<number>(0);
+    const previewPositionRef = useRef<{
+        path: string;
+        trackId: string | null;
+        startSec: number;
+    } | null>(null);
 
     /**
      * 拖入伪影状态的同步镜像。
@@ -214,6 +220,18 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
         dropRowFractionFromClientY,
         dropHeaderWidthPx,
     };
+
+    const applyPreviewPosition = () => {
+        const position = previewPositionRef.current;
+        const element = dropPreviewRef.current;
+        if (!position || !element) return;
+        element.style.left = `${Math.max(0, position.startSec * pxPerSecRef.current)}px`;
+        element.style.top = `${geometryRef.current.rowTopForTrackId(position.trackId) + 8}px`;
+    };
+    // Moves remain outside React's state queue. A batched cross-track update or
+    // duration response can commit an older startSec; restore the latest pointer
+    // position after that commit, before paint, without rendering per pointermove.
+    useLayoutEffect(applyPreviewPosition);
 
     /**
      * 一次拖放的**接收者**与**落点**（I26）。
@@ -341,9 +359,7 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                     const bounds = viewport.getRect();
                     const pos = (payload?.position ?? payload?.pos ?? payload?.cursorPosition) as
                         { x?: number; y?: number } | undefined;
-                    const dpr = window.devicePixelRatio || 1;
-                    const clientX = typeof pos?.x === "number" ? pos.x / dpr : undefined;
-                    const clientY = typeof pos?.y === "number" ? pos.y / dpr : undefined;
+                    const { clientX, clientY } = tauriDragPositionToClient(pos);
                     const fallbackBeat = sessionRef.current.playheadSec ?? 0;
                     const rawDropTrackId =
                         clientY !== undefined ? (dropTrackAt ?? trackAt)(clientY) : null;
@@ -425,6 +441,7 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                          * 画着一条落点预览 —— 用户以为文件会落在那里。
                          */
                         if (outsideTimeline) {
+                            previewPositionRef.current = null;
                             writeDropPreview(null);
                             clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
                             return;
@@ -442,15 +459,19 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                         // 准入判据：只接受媒体 / 工程（含 -bak）/ 外部工程 / MIDI。
                         // 未知扩展名不再显示预览（此前它会一路穿透到音频导入分支）。
                         if (!isAcceptedDropPath(path)) {
+                            previewPositionRef.current = null;
                             writeDropPreview(null);
                             return;
                         }
                         const action = detectExternalPathAction(path);
                         if (action !== "importAudio" && action !== "importMidi") {
+                            previewPositionRef.current = null;
                             writeDropPreview(null);
                             return;
                         }
 
+                        previewPositionRef.current = { path, trackId, startSec: beat };
+                        applyPreviewPosition();
                         if (prev && dropPreviewRef.current) {
                             dropPreviewRef.current.style.left = `${Math.max(0, beat * pxPerSecRef.current)}px`;
                             dropPreviewRef.current.style.top = `${rowTopFor(trackId) + 8}px`;
@@ -481,6 +502,7 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                     }
 
                     if (type === "leave") {
+                        previewPositionRef.current = null;
                         tauriDraggedPathRef.current = null;
                         writeDropPreview(null);
                         clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
@@ -488,6 +510,10 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                     }
 
                     if (type === "drop") {
+                        // Claim the native drop before statPaths yields. DOM drop can
+                        // arrive during that await and must not import a second clip.
+                        tauriDropHandledAtRef.current = Date.now();
+                        previewPositionRef.current = null;
                         clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
                         /*
                          * 落在别人身上 ⇒ 什么都不做。这是 I26 的核心：参数编辑器的
@@ -765,11 +791,14 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                     if (moveAction !== "importAudio" && moveAction !== "importMidi") {
                         // 非媒体文件不产生 drop 预览：snapDropBeat 已发布过吸附
                         // 高亮，这里必须清除，否则悬停期间的高亮会残留。
+                        previewPositionRef.current = null;
                         writeDropPreview(null);
                         clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
                         return;
                     }
 
+                    previewPositionRef.current = { path, trackId, startSec: beat };
+                    applyPreviewPosition();
                     const prev = dropPreviewStateRef.current;
                     if (prev && dropPreviewRef.current) {
                         dropPreviewRef.current.style.left = `${Math.max(0, beat * pxPerSecRef.current)}px`;
@@ -797,6 +826,7 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
                         });
                     }
                 } else {
+                    previewPositionRef.current = null;
                     writeDropPreview(null);
                     clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
                 }
@@ -807,12 +837,14 @@ export function useTimelineDragDrop(args: UseTimelineDragDropArgs): UseTimelineD
             // 不执行任何导入。与 `drop` 各走一条直路，不靠 `canceled` 标志在
             // 同一个分支里分叉。
             if (detail.type === "cancel") {
+                previewPositionRef.current = null;
                 writeDropPreview(null);
                 clearSnapHighlights(SNAP_HIGHLIGHT_GROUP);
                 return;
             }
 
             if (detail.type === "drop") {
+                previewPositionRef.current = null;
                 writeDropPreview(null);
                 if (isOverTimeline) {
                     // 同上：落点由 `dropTargetAt` 一次算出。

@@ -181,6 +181,9 @@ pub mod hnsep_chunk;
 pub mod hnsep_dsp;
 #[cfg(feature = "onnx")]
 pub mod hnsep_resources;
+#[cfg(not(feature = "onnx"))]
+#[path = "hnsep_resources_stub.rs"]
+pub mod hnsep_resources;
 pub mod host_pcm_cache;
 pub mod rd_tension;
 pub mod world_vocoder;

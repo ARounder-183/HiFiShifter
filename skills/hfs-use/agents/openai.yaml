@@ -1,0 +1,4 @@
+interface:
+  display_name: "HiFiShifter 工程编辑与音乐制作"
+  short_description: "编辑音频与 MIDI，按谱调音、对听导出，也可制作音源库和拼字"
+  default_prompt: "请用 $hfs-use 核对当前 HiFiShifter 工程中主唱与 MIDI 旋律的音高和节奏，列出偏差及对应时间，先不修改工程。"

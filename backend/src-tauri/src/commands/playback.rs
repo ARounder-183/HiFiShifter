@@ -583,6 +583,20 @@ fn retain_clips_needing_work(clips: &mut Vec<ClipRenderInfo>) -> usize {
     );
     drop(cache);
 
+    // A metadata-only edit can mark clips pending even when their exact
+    // rendered key is still registered and resident. No worker will revisit
+    // these skipped clips, so settle their pending status here.
+    if !completed.is_empty() {
+        use crate::clip_rendering_state::{global_clip_rendering_state, ClipRenderingState};
+        let mut states = global_clip_rendering_state()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for id in &completed {
+            if states.is_pending(id) {
+                states.set_state(id, ClipRenderingState::Ready, 1.0, None);
+            }
+        }
+    }
     let before = clips.len();
     clips.retain(|info| !completed.contains(&info.clip.id));
     before - clips.len()

@@ -107,6 +107,7 @@ import * as toolModeThunks from "./features/session/thunks/toolModeThunks";
 import { useI18n } from "./i18n/I18nProvider";
 import { useClipPitchDataListener } from "./hooks/useClipPitchDataListener";
 import { useHistoryStateListener } from "./hooks/useHistoryStateListener";
+import { useMcpProjectEvents } from "./hooks/useMcpProjectEvents";
 import { useBrowserDefaultGuards } from "./hooks/useBrowserDefaultGuards";
 import { PitchAnalysisProvider } from "./contexts/PitchAnalysisContext";
 import { PitchAnalysisStatusChip } from "./components/layout/PitchAnalysisStatusChip";
@@ -179,7 +180,8 @@ const NotebookErrorBoundary = lazy(() =>
 import { ImportProjectDialog } from "./components/layout/ImportProjectDialog";
 import { AppStatusChip } from "./ui";
 import type { AppStatusTone } from "./ui/StatusChip";
-import { QuickSearchPopup } from "./components/layout/QuickSearchPopup";
+import { VoicebankQuickSearch } from "./features/voicebank/VoicebankQuickSearch";
+import { VoicebankWorkspace } from "./features/voicebank/VoicebankWorkspace";
 import { FolderImportHost } from "./components/layout/FolderImportHost";
 import { useKeybindings } from "./features/keybindings/useKeybindings";
 import { selectMergedKeybindings } from "./features/keybindings/keybindingsSlice";
@@ -685,6 +687,7 @@ function AppInner() {
     useRecordingListener();
     // 撤销/重做可用性（栈深度）镜像：菜单置灰与快捷键前置判断都读它
     useHistoryStateListener();
+    useMcpProjectEvents();
 
     // 浏览器默认行为守卫（Ctrl+F/P/G、页面缩放、右键菜单、文本选取、中键、
     // 触控板捏合）：抽到 useBrowserDefaultGuards，主窗口与独立窗口共用同一套
@@ -3510,7 +3513,11 @@ function AppInner() {
              */}
             <DockRoot />
             {/* Quick Search Popup */}
-            <QuickSearchPopup open={quickSearchOpen} onClose={() => setQuickSearchOpen(false)} />
+            <VoicebankQuickSearch
+                open={quickSearchOpen}
+                onClose={() => setQuickSearchOpen(false)}
+            />
+            {!isPluginMode() && <VoicebankWorkspace />}
             {/*
               目录导入的宿主：监听"导入文件夹"请求、扫描、必要时弹选项对话框。
               挂在最外层是因为三个入口（系统拖放 / 文件浏览器拖拽 / 右键菜单）分散在

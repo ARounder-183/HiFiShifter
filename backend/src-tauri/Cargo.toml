@@ -56,6 +56,9 @@ cc = "1.0"
 hifishifter-kernel = { path = "../hifishifter-kernel", default-features = false, features = ["soundtouch"] }
 hifishifter-host-link = { path = "../hifishifter-host-link" }
 hifishifter-clipboard = { path = "../hifishifter-clipboard" }
+hifishifter-mcp = { path = "../hifishifter-mcp" }
+tokio-util = "0.7"
+tempfile = "3"
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }

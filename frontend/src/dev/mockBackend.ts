@@ -1,3 +1,12 @@
+import type {
+    PhraseIndexEntry,
+    PhraseMarks,
+    ReviewState,
+    ScopedTag,
+    TransitionSegment,
+    VoicebankManifest,
+} from "../features/voicebank/model";
+
 /**
  * mockBackend — 纯浏览器开发模式下的后端替身（仅 dev，仅显式开启）。
  *
@@ -226,6 +235,257 @@ const mockParamBlockViews = new Map<
         edits: { schemaVersion: 2; revision: number; blocks: unknown[] };
     }
 >();
+
+// ── 音源校准 mock 数据 ─────────────────────────────────────────────
+// 这组数据专门服务 `?mock=1` 的音源校准与搜索链路。它不读写真实文件，所有
+// 标记保存在内存里，因此可以在浏览器中反复拖动、创建、保存、搜索和放置。
+const MOCK_VOICEBANK_DIRECTORY = "/mock/voicebank";
+const MOCK_VOICEBANK_SAMPLE_RATE = 22050;
+const MOCK_VOICEBANK_DURATION = 3.2;
+const MOCK_VOICEBANK_HASH = "0".repeat(64);
+const mockVoicebankDocuments = new Map<string, PhraseMarks>();
+let mockVoicebankManifest: VoicebankManifest;
+let mockVoicebankRevision = 1;
+let mockVoicebankAudioBase64: string | null = null;
+
+function cloneMock<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value)) as T;
+}
+
+const MOCK_VOICEBANK_PHRASES: Array<{
+    id: string;
+    lyric: string;
+    labels: string[];
+    tags: string[];
+    review: ReviewState;
+}> = [
+    { id: "line01", lyric: "kata", labels: ["ka", "ta"], tags: ["clear"], review: "confirmed" },
+    {
+        id: "line02",
+        lyric: "kano",
+        labels: ["ka", "no"],
+        tags: ["clear", "front"],
+        review: "confirmed",
+    },
+    {
+        id: "line03",
+        lyric: "shiro",
+        labels: ["shi", "ro"],
+        tags: ["bright", "steady"],
+        review: "auto_draft",
+    },
+    {
+        id: "line04",
+        lyric: "mizu",
+        labels: ["mi", "zu"],
+        tags: ["soft", "breathy"],
+        review: "needs_review",
+    },
+    {
+        id: "line05",
+        lyric: "aoi",
+        labels: ["a", "o", "i"],
+        tags: ["open", "long"],
+        review: "confirmed",
+    },
+    {
+        id: "line06",
+        lyric: "kaze",
+        labels: ["ka", "ze"],
+        tags: ["clear", "tail"],
+        review: "disabled",
+    },
+];
+
+function makeMockMarks(index: number): PhraseMarks {
+    const phrase = MOCK_VOICEBANK_PHRASES[index];
+    const labels = phrase.labels;
+    const phones: PhraseMarks["phones"] = [];
+    const syllables: PhraseMarks["syllables"] = [];
+    const transitions: TransitionSegment[] = [];
+    const duration = MOCK_VOICEBANK_DURATION;
+    const step = duration / labels.length;
+    let phoneIndex = 0;
+    for (let i = 0; i < labels.length; i += 1) {
+        const syllableStart = i * step;
+        const syllableEnd = (i + 1) * step;
+        const label = labels[i];
+        const hasOnset = label.length > 1 && !"aeiou".includes(label[0].toLowerCase());
+        const onsetEnd = hasOnset ? syllableStart + step * 0.28 : syllableStart;
+        const nucleusStart = onsetEnd;
+        const hasCoda = i === 0 && labels.length === 2 && phrase.lyric !== "kata";
+        const nucleusEnd = syllableEnd - (hasCoda ? step * 0.08 : 0);
+        const ids: string[] = [];
+        let onsetLabel = "";
+        if (hasOnset) {
+            const id = `p${index + 1}-${phoneIndex++}`;
+            ids.push(id);
+            onsetLabel = label[0];
+            phones.push({
+                id,
+                label: label[0],
+                role: "onset",
+                start_sec: syllableStart,
+                end_sec: onsetEnd,
+                provenance: "auto",
+            });
+        }
+        const vowel = label.at(-1) ?? label;
+        const vowelId = `p${index + 1}-${phoneIndex++}`;
+        ids.push(vowelId);
+        phones.push({
+            id: vowelId,
+            label: vowel,
+            role: "nucleus",
+            start_sec: nucleusStart,
+            end_sec: nucleusEnd,
+            provenance: "auto",
+        });
+        if (hasCoda) {
+            const codaId = `p${index + 1}-${phoneIndex++}`;
+            ids.push(codaId);
+            phones.push({
+                id: codaId,
+                label: "n",
+                role: "coda",
+                start_sec: nucleusEnd,
+                end_sec: syllableEnd,
+                provenance: "auto",
+            });
+        }
+        const syllableId = `s${index + 1}-${i}`;
+        syllables.push({
+            id: syllableId,
+            reading: label,
+            start_sec: syllableStart,
+            end_sec: syllableEnd,
+            phone_ids: ids,
+            vowel_onset_sec: nucleusStart + (nucleusEnd - nucleusStart) * 0.62,
+            stable_vowel_regions_sec: [
+                [
+                    nucleusStart + (nucleusEnd - nucleusStart) * 0.2,
+                    nucleusStart + (nucleusEnd - nucleusStart) * 0.8,
+                ],
+            ],
+            f0_median_midi: 60 + index * 2 + i * 3,
+            review_state: phrase.review,
+            provenance: "auto",
+        });
+        if (hasOnset && i > 0) {
+            const previous = syllables[i - 1];
+            const previousVowel = phones.find(
+                (phone) => previous.phone_ids.includes(phone.id) && phone.role === "nucleus",
+            );
+            if (previousVowel) {
+                transitions.push({
+                    id: `tr${index + 1}-${i}`,
+                    reading: `${previousVowel.label}${onsetLabel}`,
+                    kind: "cross_syllable_vc",
+                    from_syllable_id: previous.id,
+                    to_syllable_id: syllableId,
+                    start_sec: Math.max(previous.start_sec, onsetEnd - 0.14),
+                    boundary_sec: onsetEnd,
+                    end_sec: Math.min(syllableEnd, onsetEnd + 0.08),
+                    review_state: phrase.review,
+                    provenance: "auto",
+                });
+            }
+        }
+    }
+    const tags: ScopedTag[] = phrase.tags.map((tag, tagIndex) => ({
+        tag,
+        scope:
+            tagIndex === 0
+                ? { kind: "phrase" }
+                : { kind: "syllable", syllable_id: syllables.at(-1)!.id },
+        provenance: "auto",
+    }));
+    return {
+        schema_version: 1,
+        phrase_id: phrase.id,
+        wav_rel_path: `phrases/${phrase.id}.wav`,
+        content_sha256: MOCK_VOICEBANK_HASH,
+        sample_rate: MOCK_VOICEBANK_SAMPLE_RATE,
+        duration_sec: duration,
+        language: "ja",
+        lyric: phrase.lyric,
+        review_state: phrase.review,
+        phones,
+        syllables,
+        transitions,
+        tags,
+    };
+}
+
+function rebuildMockVoicebankManifest() {
+    const phrases: PhraseIndexEntry[] = [];
+    for (const phrase of [...mockVoicebankDocuments.values()].sort((a, b) =>
+        a.phrase_id.localeCompare(b.phrase_id),
+    )) {
+        phrases.push({
+            phrase_id: phrase.phrase_id,
+            wav_rel_path: phrase.wav_rel_path,
+            marks_rel_path: phrase.wav_rel_path.replace(/\.wav$/i, ".marks.json"),
+            content_sha256: phrase.content_sha256,
+            duration_sec: phrase.duration_sec,
+            lyric_summary: phrase.lyric ?? null,
+            review_state: phrase.review_state,
+            tags: [...new Set(phrase.tags.map((tag) => tag.tag))],
+        });
+    }
+    mockVoicebankManifest = {
+        schema_version: 1,
+        library_id: "mock-ja",
+        name: "Mock voicebank",
+        singer: "Mock",
+        default_language: "ja",
+        aligner_revision: "mock-1",
+        phrases,
+    };
+}
+
+for (let index = 0; index < MOCK_VOICEBANK_PHRASES.length; index += 1) {
+    const marks = makeMockMarks(index);
+    mockVoicebankDocuments.set(marks.phrase_id, marks);
+}
+rebuildMockVoicebankManifest();
+
+function mockVoicebankLibrary(directory: string): Record<string, unknown> {
+    return {
+        directory,
+        manifest: cloneMock(mockVoicebankManifest),
+        manifest_path: `${directory}/voicebank.json`,
+        library_revision: `mock-rev-${mockVoicebankRevision}`,
+        files: mockVoicebankManifest.phrases.map((entry) => ({
+            index: cloneMock(entry),
+            wav_path: `${directory}/${entry.wav_rel_path}`,
+            document: cloneMock(mockVoicebankDocuments.get(entry.phrase_id) ?? null),
+            error: null,
+        })),
+        errors: [],
+    };
+}
+
+function mockPcmBase64(): string {
+    if (mockVoicebankAudioBase64) return mockVoicebankAudioBase64;
+    const samples = Math.floor(MOCK_VOICEBANK_SAMPLE_RATE * 3.2);
+    const pcm = new Float32Array(samples);
+    for (let i = 0; i < samples; i += 1) {
+        const t = i / MOCK_VOICEBANK_SAMPLE_RATE;
+        const envelope = Math.min(1, t * 18) * Math.min(1, (3.2 - t) * 18);
+        pcm[i] =
+            envelope *
+            (0.34 * Math.sin(2 * Math.PI * 220 * t) +
+                0.17 * Math.sin(2 * Math.PI * 330 * t) +
+                0.08 * Math.sin(2 * Math.PI * 660 * t));
+    }
+    const bytes = new Uint8Array(pcm.buffer);
+    let binary = "";
+    for (let offset = 0; offset < bytes.length; offset += 8192)
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+    mockVoicebankAudioBase64 = btoa(binary);
+    return mockVoicebankAudioBase64;
+}
 
 function mockParamWriteKey(trackId: string, param: string): string {
     return `${trackId}\u0000${param}`;
@@ -1211,6 +1471,47 @@ function buildHandlers(): Record<string, (...args: unknown[]) => unknown> {
      */
     const timeline = buildMockTimeline();
     return {
+        // ── 音源校准 / 搜索（内存闭环）──────────────────────────────
+        // 让 `?mock=1` 可以直接打开校准器，不需要准备真实 WAV 或 marks.json。
+        pick_directory: () => ({ ok: true, path: MOCK_VOICEBANK_DIRECTORY }),
+        voicebank_scan: (...args: unknown[]) =>
+            mockVoicebankLibrary(String(args[0] || MOCK_VOICEBANK_DIRECTORY)),
+        voicebank_save: (...args: unknown[]) => {
+            const phraseId = String(args[1] ?? "");
+            const document = cloneMock((args[2] ?? {}) as PhraseMarks);
+            const expectedRevision = String(args[3] ?? "");
+            const currentRevision = `mock-rev-${mockVoicebankRevision}`;
+            if (expectedRevision && expectedRevision !== currentRevision) {
+                throw new Error("library revision conflict");
+            }
+            if (phraseId !== document.phrase_id) {
+                throw new Error("phrase id does not match document");
+            }
+            mockVoicebankDocuments.set(phraseId, cloneMock(document));
+            mockVoicebankRevision += 1;
+            rebuildMockVoicebankManifest();
+            const entry = mockVoicebankManifest.phrases.find(
+                (phrase) => phrase.phrase_id === phraseId,
+            )!;
+            return {
+                library_revision: `mock-rev-${mockVoicebankRevision}`,
+                document: cloneMock(document),
+                manifest: cloneMock(mockVoicebankManifest),
+                index_entry: cloneMock(entry),
+            };
+        },
+        voicebank_audio: () => ({
+            sampleRate: MOCK_VOICEBANK_SAMPLE_RATE,
+            channels: 1,
+            pcmBase64: mockPcmBase64(),
+        }),
+        voicebank_import: (...args: unknown[]) => {
+            const parts = Array.isArray(args[0]) ? args[0] : [];
+            const first = parts[0] as { path?: unknown } | undefined;
+            const selected = first?.path ? String(first.path).split("/").at(-1) : null;
+            if (selected) mockSelectedClipId = selected;
+            return buildMockTimeline();
+        },
         /*
          * ── MIDI Take（见上方 mockMidiNotes 的说明）─────────────────────────
          */

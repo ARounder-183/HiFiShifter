@@ -132,6 +132,12 @@ export function useTimelineFileDrop({
          */
         const customPath = dt?.getData?.("application/x-hifishifter-path") ?? "";
         if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !customPath && !tauriPath) return;
+        // Native enter has claimed this drag; its normalized coordinates and
+        // snapping are authoritative. DOM dragover must not overwrite them.
+        if (isTauri && tauriPath) {
+            e.preventDefault();
+            return;
+        }
         const info = extractLocalFilePath(dt);
         const target = dropTargetAt(e);
         // 不是我的落点（面板外 / 参数编辑器）⇒ 不认领这次拖放，预览清掉。
@@ -216,8 +222,14 @@ export function useTimelineFileDrop({
         if (!isTauri && !hasFileDrag(dt) && !hasDomFile && !customPath && !tauriPath) return;
         e.preventDefault();
 
-        if (isTauri && Date.now() - (tauriDropHandledAtRef.current || 0) < 500) {
-            setDropPreview(null);
+        if (
+            isTauri &&
+            (tauriPath ||
+                lastTauriDropPath ||
+                Date.now() - (tauriDropHandledAtRef.current || 0) < 500)
+        ) {
+            // enter may precede the native drop, and native drop may be waiting
+            // on path inspection. In either order only the native handler imports.
             return;
         }
 

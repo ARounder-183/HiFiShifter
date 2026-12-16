@@ -199,4 +199,19 @@ test("services/invoke.test.ts scripted checks", async () => {
         { message: "Invoke failed: x", detail: null },
         "log_frontend_error mapping (no detail)",
     );
+    assertEqual(
+        buildTauriArgs("voicebank_scan", ["E:/bank"]),
+        { directory: "E:/bank" },
+        "voicebank_scan mapping",
+    );
+    assertEqual(
+        buildTauriArgs("voicebank_save", ["E:/bank", "line01", { schema_version: 1 }, "lib-rev-3"]),
+        {
+            directory: "E:/bank",
+            phraseId: "line01",
+            document: { schema_version: 1 },
+            expectedLibraryRevision: "lib-rev-3",
+        },
+        "voicebank_save mapping",
+    );
 });

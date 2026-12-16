@@ -1,0 +1,1426 @@
+//! Strongly typed MCP tool contracts for HiFiShifter.
+//!
+//! Every request struct enforces `#[serde(deny_unknown_fields)]` and derives
+//! `schemars::JsonSchema` so invalid fields or types are rejected at the SDK
+//! boundary before touching live editor state.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::voicebank::{PhoneSegment, ReviewState, ScopedTag, SyllableSegment, TransitionSegment};
+
+/// The clip-level effective playback rate range used by the native App editor.
+///
+/// `TimelineState::patch_clip_state` intentionally keeps this range for manual
+/// edits too. MCP planning and execution must share it instead of accepting a
+/// wider range and then reading back a silently clamped value.
+pub const PLAYBACK_RATE_MIN: f64 = 0.1;
+pub const PLAYBACK_RATE_MAX: f64 = 10.0;
+
+/// Bounded MCP-side budgets for MIDI edits (the kernel additionally caps the
+/// persistent take at 1,000,000 notes; these are the per-request API budgets).
+pub const MIDI_MAX_OPS_PER_EDIT: usize = 64;
+pub const MIDI_MAX_NOTES_PER_EDIT: usize = 4096;
+pub const MIDI_MAX_EXPRESSION_EVENTS_PER_EDIT: usize = 4096;
+pub const MIDI_MAX_EXPRESSION_BYTES_PER_EDIT: usize = 262_144;
+pub const MIDI_MAX_NAME_BYTES: usize = 512;
+pub const MIDI_MAX_SEC: f64 = 86_400.0;
+
+/// Default target peak used by placement normalization.
+pub const NORMALIZE_DEFAULT_PEAK_DBFS: f32 = -1.0;
+/// Default target RMS used by placement normalization.
+pub const NORMALIZE_DEFAULT_RMS_DBFS: f32 = -18.0;
+/// Hard upper bound for normalization gain (same as the native clip gain limit).
+pub const NORMALIZE_MAX_GAIN: f32 = 16.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NormalizeMode {
+    /// Normalize the window's absolute sample peak (`target_dbfs`, default -1 dBFS).
+    Peak,
+    /// Normalize the window's RMS level (`target_dbfs`, default -18 dBFS).
+    Rms,
+}
+
+/// Optional loudness normalization applied when an audio window is placed.
+///
+/// The measurement always uses the exact source window being placed. A `gain`
+/// supplied by the same placement is applied after normalization, so callers can
+/// still make relative level adjustments.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NormalizeSpec {
+    #[serde(default)]
+    pub mode: Option<NormalizeMode>,
+    /// Target level in dBFS. Peak mode defaults to -1, RMS mode to -18.
+    #[serde(default)]
+    pub target_dbfs: Option<f32>,
+    /// Upper bound for the computed linear gain (default 16).
+    #[serde(default)]
+    pub max_gain: Option<f32>,
+    /// When false a quiet-normalizing calculation never attenuates (default true).
+    #[serde(default)]
+    pub allow_attenuation: Option<bool>,
+}
+
+/// Native planning mode of one syllable unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanSyllableMode {
+    /// Consonant + vowel (CV) window from the target syllable itself.
+    Cv,
+    /// Continuous previous-vowel + target syllable window from the same phrase.
+    Vcv,
+    /// VC bridge aligned to the target consonant boundary plus the CV target.
+    Cvvc,
+}
+
+/// Canonical domain error codes returned when `CallToolResult.is_error == Some(true)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum McpErrorCode {
+    RevisionConflict,
+    IdempotencyConflict,
+    InvalidArgument,
+    InvalidHierarchy,
+    TrackNotFound,
+    ClipNotFound,
+    ParamNotSupported,
+    ParamDisabled,
+    ParamBlockInvalid,
+    AnalysisPending,
+    PitchUnavailable,
+    HistoryEmpty,
+    EditorBusy,
+    ViewBusy,
+    ViewUnavailable,
+    ViewUpdateFailed,
+    SaveFailed,
+    PreviewRenderFailed,
+    WaitTimeout,
+    SerializationFailed,
+    EditorTaskFailed,
+    VoicebankSchemaInvalid,
+    MediaHashMismatch,
+    MarkReferenceInvalid,
+    ReviewRequired,
+    InsufficientPreroll,
+    NoStableRegion,
+    PlanStale,
+    PhraseNotFound,
+    CandidateNotFound,
+    IoError,
+    TakeNotFound,
+    NotAMidiTake,
+    MidiContentConflict,
+}
+
+impl McpErrorCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RevisionConflict => "REVISION_CONFLICT",
+            Self::IdempotencyConflict => "IDEMPOTENCY_CONFLICT",
+            Self::InvalidArgument => "INVALID_ARGUMENT",
+            Self::InvalidHierarchy => "INVALID_HIERARCHY",
+            Self::TrackNotFound => "TRACK_NOT_FOUND",
+            Self::ClipNotFound => "CLIP_NOT_FOUND",
+            Self::ParamNotSupported => "PARAM_NOT_SUPPORTED",
+            Self::ParamDisabled => "PARAM_DISABLED",
+            Self::ParamBlockInvalid => "PARAM_BLOCK_INVALID",
+            Self::AnalysisPending => "ANALYSIS_PENDING",
+            Self::PitchUnavailable => "PITCH_UNAVAILABLE",
+            Self::HistoryEmpty => "HISTORY_EMPTY",
+            Self::EditorBusy => "EDITOR_BUSY",
+            Self::ViewBusy => "VIEW_BUSY",
+            Self::ViewUnavailable => "VIEW_UNAVAILABLE",
+            Self::ViewUpdateFailed => "VIEW_UPDATE_FAILED",
+            Self::SaveFailed => "SAVE_FAILED",
+            Self::PreviewRenderFailed => "PREVIEW_RENDER_FAILED",
+            Self::WaitTimeout => "WAIT_TIMEOUT",
+            Self::SerializationFailed => "SERIALIZATION_FAILED",
+            Self::EditorTaskFailed => "EDITOR_TASK_FAILED",
+            Self::VoicebankSchemaInvalid => "VOICEBANK_SCHEMA_INVALID",
+            Self::MediaHashMismatch => "MEDIA_HASH_MISMATCH",
+            Self::MarkReferenceInvalid => "MARK_REFERENCE_INVALID",
+            Self::ReviewRequired => "REVIEW_REQUIRED",
+            Self::InsufficientPreroll => "INSUFFICIENT_PREROLL",
+            Self::NoStableRegion => "NO_STABLE_REGION",
+            Self::PlanStale => "PLAN_STALE",
+            Self::PhraseNotFound => "PHRASE_NOT_FOUND",
+            Self::CandidateNotFound => "CANDIDATE_NOT_FOUND",
+            Self::IoError => "IO_ERROR",
+            Self::TakeNotFound => "TAKE_NOT_FOUND",
+            Self::NotAMidiTake => "NOT_A_MIDI_TAKE",
+            Self::MidiContentConflict => "MIDI_CONTENT_CONFLICT",
+        }
+    }
+}
+
+/// All positions are absolute project seconds; source positions are seconds from the file start.
+/// Track IDs may refer to a `client_id` created earlier in the same atomic edit.
+/// Provide either `expected_revision` (whole-project CAS) or `expected_scope`
+/// (root-track scoped CAS for concurrent human-agent co-editing).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditRequest {
+    /// Opaque project-wide version returned by `hfs_get_context` / `hfs_query`.
+    #[serde(default)]
+    pub expected_revision: Option<String>,
+    /// Optional fine-grained concurrency token allowing concurrent human edits on other root tracks.
+    #[serde(default)]
+    pub expected_scope: Option<EditScope>,
+    /// Retry the identical request with the same key after a lost response.
+    pub idempotency_key: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub operations: Vec<Operation>,
+}
+
+/// Scoped optimistic concurrency token for real-time human-agent co-editing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EditScope {
+    /// Batch only creates brand-new root tracks (plus child tracks, clips, and curves under them).
+    /// Succeeds even if a human concurrently edits existing tracks, provided `tempo_revision` matches.
+    IsolatedNewTracks { tempo_revision: String },
+    /// Batch only mutates a single root track's subtree (tracks, clips, takes, curves, param blocks).
+    /// Succeeds even if a human concurrently edits other root tracks, provided `track_revision` and
+    /// `tempo_revision` both match.
+    RootTrack {
+        root_track_id: String,
+        track_revision: String,
+        tempo_revision: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Operation {
+    CreateTrack {
+        client_id: String,
+        name: String,
+        parent_id: Option<String>,
+        index: Option<usize>,
+    },
+    PatchTrack {
+        track_id: String,
+        patch: TrackPatch,
+    },
+    MoveTrack {
+        track_id: String,
+        parent_id: Option<String>,
+        index: usize,
+    },
+    DuplicateTrack {
+        track_id: String,
+    },
+    RemoveTrack {
+        track_id: String,
+    },
+    ImportClip {
+        client_id: String,
+        track_id: String,
+        path: String,
+        start_sec: f64,
+        source_start_sec: Option<f64>,
+        length_sec: Option<f64>,
+        playback_rate: Option<f32>,
+        /// Optional placement-time normalization measured over the exact source window.
+        #[serde(default)]
+        normalize: Option<NormalizeSpec>,
+    },
+    /// Import Top-K ranked vocal candidates into a single Clip's Takes in one step.
+    /// Candidate 0 becomes the active take; remaining candidates become alternative takes
+    /// that the human can cycle through in-place with `T` / `Shift+T`.
+    ImportCandidateTakes {
+        client_id: String,
+        track_id: String,
+        start_sec: f64,
+        candidates: Vec<CandidateTakeSpec>,
+    },
+    PatchClip {
+        clip_id: String,
+        patch: ClipPatch,
+    },
+    MoveClip {
+        clip_id: String,
+        track_id: Option<String>,
+        start_sec: f64,
+    },
+    SplitClip {
+        clip_id: String,
+        at_sec: f64,
+    },
+    RemoveClip {
+        clip_id: String,
+    },
+    SetActiveTake {
+        clip_id: String,
+        take_id: String,
+    },
+    RenameTake {
+        clip_id: String,
+        take_id: String,
+        name: String,
+    },
+    DuplicateTake {
+        clip_id: String,
+        take_id: String,
+    },
+    RemoveTake {
+        clip_id: String,
+        take_id: String,
+    },
+    PackTakes {
+        clip_ids: Vec<String>,
+    },
+    ExplodeTakes {
+        clip_id: String,
+    },
+    DuplicateClips {
+        clip_ids: Vec<String>,
+        delta_sec: f64,
+    },
+    GroupClips {
+        clip_ids: Vec<String>,
+        grouped: bool,
+    },
+    WriteCurve {
+        track_id: String,
+        param: String,
+        start_frame: u32,
+        values: Vec<f32>,
+    },
+    RestoreCurve {
+        track_id: String,
+        param: String,
+        start_frame: u32,
+        frame_count: u32,
+    },
+    SetStatic {
+        track_id: String,
+        param: String,
+        value: f64,
+    },
+    TransformCurve {
+        track_id: String,
+        param: String,
+        start_sec: f64,
+        end_sec: f64,
+        transform: CurveTransform,
+    },
+    SetTempo {
+        points: Vec<TempoPoint>,
+    },
+    SetProjectLength {
+        seconds: f64,
+    },
+    SetParamBlocks {
+        track_id: String,
+        layout: serde_json::Value,
+    },
+    /// Create a new MIDI take clip on an existing track.
+    CreateMidiClip {
+        client_id: String,
+        track_id: String,
+        start_sec: f64,
+        length_sec: f64,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        notes: Vec<MidiNoteSpec>,
+        #[serde(default)]
+        expression: Vec<MidiExpressionEventSpec>,
+        /// Presence enables this take as a pitch source with the given rules.
+        #[serde(default)]
+        pitch_source: Option<MidiPitchSourceOptionsSpec>,
+    },
+    /// Edit one MIDI take with an optimistic content-hash guard. All indices
+    /// refer to the same normalized note snapshot that produced the hash.
+    EditMidiTake {
+        clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        expected_content_hash: String,
+        ops: Vec<MidiEditOpSpec>,
+    },
+    /// Change the pitch-source switch/derivation rules (and optional note mask).
+    SetMidiPitchSource {
+        clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        expected_content_hash: String,
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        options: Option<MidiPitchSourceOptionsSpec>,
+        #[serde(default)]
+        keep_indices: Option<Vec<usize>>,
+    },
+    /// Quantize note starts/ends of one MIDI take (kernel `quantize_notes`).
+    QuantizeMidiTake {
+        clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        expected_content_hash: String,
+        grid_sec: f64,
+        target: MidiQuantizeTargetSpec,
+        #[serde(default)]
+        strength: Option<f64>,
+        #[serde(default)]
+        selection: Option<Vec<usize>>,
+    },
+    /// Transpose one MIDI take by chromatic semitones (kernel `transpose_notes`).
+    TransposeMidiTake {
+        clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        expected_content_hash: String,
+        semitones: i32,
+        #[serde(default)]
+        selection: Option<Vec<usize>>,
+    },
+    /// Apply legato note-length shaping to one MIDI take (kernel `legato_notes`).
+    LegatoMidiTake {
+        clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        expected_content_hash: String,
+        mode: MidiLegatoModeSpec,
+        #[serde(default)]
+        selection: Option<Vec<usize>>,
+    },
+    /// Apply a previously planned syllable arrangement atomically. The plan must
+    /// still match its library revision and the current project version.
+    ApplySyllablePlan {
+        plan_id: String,
+        library_revision: String,
+    },
+    /// Apply a project- and media-bound loose WAV plan.
+    ApplyArrangementPlan {
+        plan_id: String,
+    },
+}
+
+/// One MIDI note in a take. Times are take source-domain seconds (not project seconds).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MidiNoteSpec {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    /// MIDI note number 0..=127; fractional values are allowed.
+    pub note: f32,
+    pub velocity: u8,
+    pub channel: u8,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub release_velocity: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MidiNoteUpdateSpec {
+    pub index: usize,
+    pub note: MidiNoteSpec,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MidiExpressionEventSpec {
+    /// Take source-domain seconds.
+    pub time_sec: f64,
+    pub kind: MidiExpressionKindSpec,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MidiExpressionKindSpec {
+    ControlChange {
+        channel: u8,
+        controller: u8,
+        value: u8,
+    },
+    PitchBend {
+        channel: u8,
+        value: i16,
+    },
+    ProgramChange {
+        channel: u8,
+        program: u8,
+    },
+    ChannelAftertouch {
+        channel: u8,
+        value: u8,
+    },
+    PolyAftertouch {
+        channel: u8,
+        key: u8,
+        value: u8,
+    },
+    SysEx {
+        data: Vec<u8>,
+    },
+    Meta {
+        kind: u8,
+        data: Vec<u8>,
+    },
+    Raw {
+        data: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MidiEditOpSpec {
+    InsertNotes {
+        notes: Vec<MidiNoteSpec>,
+    },
+    RemoveNotes {
+        indices: Vec<usize>,
+    },
+    UpdateNotes {
+        updates: Vec<MidiNoteUpdateSpec>,
+    },
+    ReplaceNotes {
+        notes: Vec<MidiNoteSpec>,
+    },
+    SetExpression {
+        expression: Vec<MidiExpressionEventSpec>,
+    },
+    SetLength {
+        length_sec: f64,
+    },
+    SetName {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiFlattenModeSpec {
+    Highest,
+    Lowest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiQuantizeTargetSpec {
+    Start,
+    End,
+    Both,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MidiLegatoModeSpec {
+    NextNote,
+    NextNoteOverlap { overlap_sec: f64 },
+    FixedLength { length_sec: f64 },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MidiPitchSourceOptionsSpec {
+    /// Bit i enables channel i; 0xFFFF is all channels.
+    pub channels: u16,
+    pub flatten: MidiFlattenModeSpec,
+    pub fill_gaps: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateTakeSpec {
+    pub name: Option<String>,
+    pub path: String,
+    pub source_start_sec: Option<f64>,
+    pub length_sec: Option<f64>,
+    pub playback_rate: Option<f32>,
+    pub gain: Option<f32>,
+    /// Optional per-candidate placement-time normalization.
+    #[serde(default)]
+    pub normalize: Option<NormalizeSpec>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackPatch {
+    pub name: Option<String>,
+    pub color: Option<String>,
+    pub muted: Option<bool>,
+    pub solo: Option<bool>,
+    pub volume: Option<f32>,
+    pub compose_enabled: Option<bool>,
+    /// Use an algorithm ID returned by `hfs_get_edit_capabilities`. Omit to keep App settings.
+    pub algorithm: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClipPatch {
+    pub name: Option<String>,
+    pub start_sec: Option<f64>,
+    pub length_sec: Option<f64>,
+    pub source_start_sec: Option<f64>,
+    pub playback_rate: Option<f32>,
+    pub gain: Option<f32>,
+    pub item_gain: Option<f32>,
+    pub muted: Option<bool>,
+    pub reversed: Option<bool>,
+    pub loop_enabled: Option<bool>,
+    pub color: Option<String>,
+    pub fade_in_sec: Option<f64>,
+    pub fade_out_sec: Option<f64>,
+    pub fade_in_shape: Option<f64>,
+    pub fade_out_shape: Option<f64>,
+    pub fade_in_dir: Option<f64>,
+    pub fade_out_dir: Option<f64>,
+    pub auto_fade_in_sec: Option<f64>,
+    pub auto_fade_out_sec: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CurveTransform {
+    Set {
+        value: f32,
+    },
+    Ramp {
+        from: f32,
+        to: f32,
+    },
+    /// Smooth zero-slope cubic S-curve (`3t^2 - 2t^3`) transition for natural portamento/envelopes.
+    HermiteTransition {
+        from: f32,
+        to: f32,
+    },
+    /// Draw a compact multi-anchor contour. Segments ease smoothly by default.
+    /// The first and last points must match the operation's start and end times.
+    Contour {
+        points: Vec<CurveAnchor>,
+    },
+    Shift {
+        amount: f32,
+    },
+    /// Pitch only: shift the source contour's voiced median onto `target_midi`.
+    ShiftToNote {
+        target_midi: f32,
+    },
+    /// Pitch only: flatten reliable voiced samples; unvoiced samples remain unedited.
+    FlattenToNote {
+        target_midi: f32,
+    },
+    /// Add sinusoidal vibrato modulation with optional attack/release fade envelope onto existing contour.
+    Vibrato {
+        rate_hz: f32,
+        depth: f32,
+        phase_deg: Option<f32>,
+        attack_sec: Option<f32>,
+        release_sec: Option<f32>,
+    },
+    /// Symmetric moving-average de-jitter smoothing (`window_frames` in `1..=201`).
+    Smooth {
+        window_frames: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CurveAnchor {
+    /// Absolute project time in seconds.
+    pub time_sec: f64,
+    /// Value in the parameter's unit, such as MIDI semitones for pitch.
+    pub value: f32,
+    /// Interpolation to the next anchor. Omission selects `smooth_step`.
+    pub shape_to_next: Option<CurveSegmentShape>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CurveSegmentShape {
+    Linear,
+    SmoothStep,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TempoScaleSpec {
+    pub key: Option<String>,
+    pub name: Option<String>,
+    /// Scale pitch classes (`0..=11`).
+    pub notes: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TempoPoint {
+    pub position_sec: f64,
+    pub bpm: f64,
+    pub numerator: Option<u32>,
+    pub denominator: Option<u32>,
+    /// Musical scale override at this tempo point. When omitted (and `clear_scale != Some(true)`),
+    /// an existing scale override at the same `position_sec` is preserved.
+    #[serde(default)]
+    pub scale: Option<TempoScaleSpec>,
+    /// Set to `true` to explicitly clear an existing scale override at this tempo point.
+    #[serde(default)]
+    pub clear_scale: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryKind {
+    Timeline,
+    BeatPosition,
+    Tracks,
+    Clips,
+    Curve,
+    Static,
+    ParamBlocks,
+    Settings,
+    Playback,
+    History,
+    Render,
+    Notebook,
+    Ledger,
+    /// Voicebank phrase/pitch inspection for P1 agent workflows.
+    Phrases,
+    /// MIDI take metadata, pitch-source rules and event counts.
+    MidiTake,
+    /// One page of notes from a MIDI take.
+    MidiNotes,
+    /// One page of CC / pitch-bend / other expression events from a MIDI take.
+    MidiExpression,
+}
+
+impl QueryKind {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Timeline => "timeline",
+            Self::BeatPosition => "beat_position",
+            Self::Tracks => "tracks",
+            Self::Clips => "clips",
+            Self::Curve => "curve",
+            Self::Static => "static",
+            Self::ParamBlocks => "param_blocks",
+            Self::Settings => "settings",
+            Self::Playback => "playback",
+            Self::History => "history",
+            Self::Render => "render",
+            Self::Notebook => "notebook",
+            Self::Ledger => "ledger",
+            Self::Phrases => "phrases",
+            Self::MidiTake => "midi_take",
+            Self::MidiNotes => "midi_notes",
+            Self::MidiExpression => "midi_expression",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueryRequest {
+    pub kind: QueryKind,
+    /// Required for `curve`, `static` and `param_blocks`; may be a root or child track ID
+    /// (child virtual parameters use their own synthetic parameter ID). Canonical spelling;
+    /// for root tracks `root_track_id` is accepted as an alias when this field is omitted.
+    pub track_id: Option<String>,
+    pub clip_id: Option<String>,
+    /// `kind=midi_take|midi_notes|midi_expression`: take selector; omit to use the active take.
+    #[serde(default)]
+    pub take_id: Option<String>,
+    pub param: Option<String>,
+    pub start_frame: Option<u32>,
+    pub frame_count: Option<u32>,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub library_id: Option<String>,
+    #[serde(default)]
+    pub phrase_ids: Option<Vec<String>>,
+    /// Root track for `kind=phrases` checks (also used by `hfs_wait_ready`).
+    /// For `kind=curve`/`static`/`param_blocks` it is accepted as an alias for `track_id`
+    /// when `track_id` is omitted (root tracks only).
+    #[serde(default)]
+    pub root_track_id: Option<String>,
+    #[serde(default)]
+    pub project_start_sec: Option<f64>,
+    #[serde(default)]
+    pub project_end_sec: Option<f64>,
+    #[serde(default)]
+    pub reference_track_id: Option<String>,
+    /// `kind=clips` only: `true` opts in to the legacy inline `waveform_preview` float
+    /// array (large). Default/`false` returns local waveform file addresses instead.
+    #[serde(default)]
+    pub include_waveform: Option<bool>,
+    /// `kind=clips` only: project each clip to `id` plus these field names.
+    /// Omission preserves the legacy full clip object. Unknown fields are rejected.
+    #[serde(default)]
+    pub fields: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TargetRequest {
+    pub track_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryRequest {
+    pub expected_revision: String,
+    pub action: HistoryAction,
+}
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryAction {
+    Undo,
+    Redo,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TransportRequest {
+    pub action: TransportAction,
+    pub position_sec: Option<f64>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportAction {
+    Play,
+    Stop,
+    Seek,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaveRequest {
+    pub expected_revision: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsRequest {
+    pub change: SettingsChange,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SettingsChange {
+    Read,
+    /// Both override fields are the complete desired project override; `null` means inherit App defaults.
+    SetProjectStretch {
+        expected_revision: String,
+        algorithm_override: Option<StretchAlgorithm>,
+        hifigan_mel_stretch_override: Option<bool>,
+    },
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StretchAlgorithm {
+    Signalsmith,
+    Soundtouch,
+    Linear,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViewRequest {
+    /// Omit all fields to read the active editor view. This changes selection/view only, never audio.
+    pub selected_track_id: Option<String>,
+    pub selected_clip_id: Option<String>,
+    pub active_param: Option<String>,
+    pub reference_root_track_ids: Option<Vec<String>>,
+    pub tool_mode: Option<ViewTool>,
+    /// Optional time-range focus (`[focus_start_sec, focus_end_sec]`) to pan/zoom the GUI viewport onto a phrase.
+    #[serde(default)]
+    pub focus_start_sec: Option<f64>,
+    #[serde(default)]
+    pub focus_end_sec: Option<f64>,
+    /// When `true` alongside `focus_start_sec`, also moves the transport playhead to `focus_start_sec`.
+    #[serde(default)]
+    pub seek_playhead: Option<bool>,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewTool {
+    Select,
+    Draw,
+    Line,
+    Vibrato,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitTarget {
+    PitchAnalysis,
+    ClipRender,
+    GuiView,
+}
+
+/// Server-side readiness barrier replacing blind client sleep/polling loops.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitRequest {
+    pub targets: Vec<WaitTarget>,
+    #[serde(default)]
+    pub track_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub clip_ids: Option<Vec<String>>,
+    /// When `true` (default), proactively schedules pitch analysis on requested root tracks if missing.
+    #[serde(default)]
+    pub trigger_analysis: Option<bool>,
+    /// Bounded wait timeout in milliseconds (`0..=30000`, default `5000`).
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub library_id: Option<String>,
+    #[serde(default)]
+    pub phrase_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub root_track_id: Option<String>,
+    #[serde(default)]
+    pub project_start_sec: Option<f64>,
+    #[serde(default)]
+    pub project_end_sec: Option<f64>,
+    #[serde(default)]
+    pub reference_track_id: Option<String>,
+}
+
+/// Bounded offline mixdown & deterministic acoustic QA self-check for Agents.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewWorkspace {
+    /// Absolute local directory that receives a fresh server-named job folder
+    /// containing the WAV files and `manifest.json`.
+    pub directory: String,
+    /// Optional caller tag recorded in the manifest and job folder name.
+    #[serde(default)]
+    pub request_id: Option<String>,
+    /// Concatenate all compare groups (in request order) into `reel.wav`,
+    /// separated by 250 ms of silence.
+    #[serde(default)]
+    pub reel: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenderPreviewRequest {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    /// Optional project revision guard: refuse to render a stale snapshot.
+    #[serde(default)]
+    pub expected_revision: Option<String>,
+    /// Optional subset of tracks (root or child) to solo-isolate in an offscreen snapshot.
+    #[serde(default)]
+    pub track_ids: Option<Vec<String>>,
+    /// Output sample rate (`8000..=96000`, default `44100`).
+    #[serde(default)]
+    pub sample_rate: Option<u32>,
+    /// Whether to apply vocal synthesis / pitch curves (`true` by default; `false` renders dry arrangement).
+    #[serde(default)]
+    pub apply_pitch_edit: Option<bool>,
+    /// Optional absolute `.wav` path to save the rendered preview (local file).
+    #[serde(default)]
+    pub output_wav_path: Option<String>,
+    /// Deprecated and ignored: previews are always written to a local WAV file.
+    /// No base64/audio content block is transferred through MCP.
+    #[serde(default)]
+    pub include_audio: Option<bool>,
+    /// Optional per-request workspace output. Mutually exclusive with
+    /// `output_wav_path`; omitted uses the MCP session workspace (or its
+    /// local temporary fallback).
+    #[serde(default)]
+    pub workspace: Option<PreviewWorkspace>,
+    /// Must be `true` to replace an existing `.wav` file at `output_wav_path`.
+    #[serde(default)]
+    pub overwrite: Option<bool>,
+}
+
+/// Human-in-the-loop collaboration via the project's built-in Markdown Notebook.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotebookRequest {
+    pub action: NotebookAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NotebookAction {
+    Read,
+    /// Atomically insert or replace a fenced `<!-- hfs-agent:start:<section_id> -->` section
+    /// inside the project notebook without clobbering human notes outside that section.
+    UpsertAgentSection {
+        #[serde(default)]
+        expected_revision: Option<String>,
+        section_id: String,
+        title: String,
+        markdown_body: String,
+    },
+    RemoveAgentSection {
+        #[serde(default)]
+        expected_revision: Option<String>,
+        section_id: String,
+    },
+}
+
+/// Open and validate a v1 voicebank manifest (`voicebank.json`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoicebankOpenRequest {
+    pub manifest_path: String,
+    /// Validate only; do not retain the loaded library in the session registry.
+    #[serde(default)]
+    pub validate_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VoicebankQueryKind {
+    Phrase,
+    Syllable,
+    Vowel,
+    Onset,
+    Transition,
+    CrossSyllableVc,
+    IntraSyllableVc,
+    Vv,
+}
+
+/// Search loaded v1 voicebank phrases/syllables/transitions by pronunciation,
+/// context, pitch range, duration, tags and review state.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoicebankQueryRequest {
+    pub library_id: String,
+    #[serde(default)]
+    pub phrase_id: Option<String>,
+    #[serde(default)]
+    pub reading: Option<String>,
+    #[serde(default)]
+    pub vowel: Option<String>,
+    #[serde(default)]
+    pub kind: Option<VoicebankQueryKind>,
+    #[serde(default)]
+    pub previous: Option<String>,
+    #[serde(default)]
+    pub next: Option<String>,
+    #[serde(default)]
+    pub pitch_min_midi: Option<f32>,
+    #[serde(default)]
+    pub pitch_max_midi: Option<f32>,
+    #[serde(default)]
+    pub duration_min_sec: Option<f64>,
+    #[serde(default)]
+    pub duration_max_sec: Option<f64>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub target_pitch_midi: Option<f32>,
+    #[serde(default)]
+    pub target_duration_sec: Option<f64>,
+    #[serde(default)]
+    pub allow_unconfirmed_auto: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+/// Per-side seam/fade override. `fade_sec` and `shape` set both sides; the
+/// explicit `fade_in_*` / `fade_out_*` fields take precedence for their side.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSeamOverride {
+    #[serde(default)]
+    pub fade_sec: Option<f64>,
+    #[serde(default)]
+    pub fade_in_sec: Option<f64>,
+    #[serde(default)]
+    pub fade_out_sec: Option<f64>,
+    /// Clip fade shape (1.0 is the native linear shape).
+    #[serde(default)]
+    pub shape: Option<f64>,
+    #[serde(default)]
+    pub fade_in_shape: Option<f64>,
+    #[serde(default)]
+    pub fade_out_shape: Option<f64>,
+}
+
+/// Independent seam overrides for a planned unit.
+///
+/// `left`/`right` address the outer unit edges, role fields override every side
+/// of that part role, and apply order is: unit outer fades → left/right → role.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyllablePlanSeams {
+    #[serde(default)]
+    pub left: Option<PlanSeamOverride>,
+    #[serde(default)]
+    pub right: Option<PlanSeamOverride>,
+    #[serde(default)]
+    pub head: Option<PlanSeamOverride>,
+    #[serde(default)]
+    pub vowel: Option<PlanSeamOverride>,
+    #[serde(default)]
+    pub tail: Option<PlanSeamOverride>,
+    #[serde(default)]
+    pub transition: Option<PlanSeamOverride>,
+    /// Left-neighbour VC bridge part used by `mode = cvvc`.
+    #[serde(default)]
+    pub vc: Option<PlanSeamOverride>,
+}
+
+/// One clip chosen by the caller. All windows are half-open seconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceFragment {
+    /// Defaults to the unit candidate. Use another candidate for a cross-sample cut.
+    pub candidate_id: Option<String>,
+    pub source_window_sec: [f64; 2],
+    /// Absolute onset, or omit to follow the preceding fragment/unit.
+    pub start_sec: Option<f64>,
+    /// Signed separation from previous end: positive gap, zero abut, negative overlap.
+    pub gap_sec: Option<f64>,
+    pub playback_rate: Option<f64>,
+    pub name: Option<String>,
+    pub gain: Option<f64>,
+    pub fade_in_sec: Option<f64>,
+    pub fade_out_sec: Option<f64>,
+    pub fade_in_shape: Option<f64>,
+    pub fade_out_shape: Option<f64>,
+}
+
+/// One clip chosen by the caller. All windows are half-open seconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArrangementFragment {
+    /// Absolute path to a local WAV. Source windows use seconds within this file.
+    pub path: String,
+    pub source_window_sec: [f64; 2],
+    /// Absolute onset, or omit to follow the preceding fragment/unit.
+    pub start_sec: Option<f64>,
+    /// Signed separation from previous end: positive gap, zero abut, negative overlap.
+    pub gap_sec: Option<f64>,
+    pub playback_rate: Option<f64>,
+    pub name: Option<String>,
+    pub gain: Option<f64>,
+    pub fade_in_sec: Option<f64>,
+    pub fade_out_sec: Option<f64>,
+    pub fade_in_shape: Option<f64>,
+    pub fade_out_shape: Option<f64>,
+}
+
+/// Explicit cuts sharing normalization and optional root-track automation.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArrangementUnit {
+    pub unit_id: String,
+    pub fragments: Vec<ArrangementFragment>,
+    /// Defaults to the earliest cut. The end is inferred from the last edge.
+    pub anchor_sec: Option<f64>,
+    pub end_sec: Option<f64>,
+    pub gain: Option<f32>,
+    pub normalize: Option<NormalizeSpec>,
+    pub target_pitch_midi: Option<f32>,
+    pub pitch_contour: Option<Vec<CurveAnchor>>,
+    pub expression: Option<std::collections::BTreeMap<String, Vec<CurveAnchor>>>,
+}
+
+/// Read-only plan for loose WAVs, independent of voicebank metadata.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanArrangementRequest {
+    pub root_track_id: String,
+    pub expected_revision: Option<String>,
+    pub expected_scope: Option<EditScope>,
+    pub append_from_plan_id: Option<String>,
+    pub replace: Option<PlanReplaceRequest>,
+    pub units: Vec<ArrangementUnit>,
+}
+
+/// One target syllable/segment in a read-only arrangement plan.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyllablePlanUnit {
+    /// Explicit media cuts. No phonetic splitting, automatic fades or stretching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fragments: Option<Vec<crate::contract::VoiceFragment>>,
+    /// Per-parameter contours on this unit's root track, in absolute project seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<std::collections::BTreeMap<String, Vec<crate::contract::CurveAnchor>>>,
+
+    pub unit_id: String,
+    pub candidate_id: String,
+    /// Project-time vowel anchor (`A`).
+    /// Required for new placements; optional on `replace` where the server
+    /// reuses the geometry bound to the applied source plan.
+    #[serde(default)]
+    pub anchor_sec: Option<f64>,
+    /// Project-time release end (`E`).
+    /// Required for new placements; optional on `replace`.
+    #[serde(default)]
+    pub end_sec: Option<f64>,
+    #[serde(default)]
+    pub stable_vowel_region_sec: Option<[f64; 2]>,
+    #[serde(default)]
+    pub transition: Option<String>,
+    /// Planning mode: `cv` (default), `vcv`, or `cvvc`.
+    #[serde(default)]
+    pub mode: Option<PlanSyllableMode>,
+    /// Previous nucleus label required by `vcv` / `cvvc`.
+    #[serde(default)]
+    pub previous_vowel: Option<String>,
+    /// Canonical transition candidate ID used by `vcv` / `cvvc`; for `cvvc`
+    /// it may come from another phrase (cross-phrase VC).
+    #[serde(default)]
+    pub transition_candidate_id: Option<String>,
+    #[serde(default)]
+    pub fade_sec: Option<f64>,
+    /// Independent outer (left) fade. Overrides `fade_sec` for the left edge.
+    #[serde(default)]
+    pub fade_in_sec: Option<f64>,
+    /// Independent outer (right) fade. Overrides `fade_sec` for the right edge.
+    #[serde(default)]
+    pub fade_out_sec: Option<f64>,
+    /// Per-edge/per-role seam overrides.
+    #[serde(default)]
+    pub seams: Option<SyllablePlanSeams>,
+    /// Complete F0 control-point contour in absolute project seconds. First and
+    /// last point must match the unit main window boundaries. Mutually exclusive
+    /// with `target_pitch_midi`.
+    #[serde(default)]
+    pub pitch_contour: Option<Vec<CurveAnchor>>,
+    /// Optional placement-time normalization. In a plan it is computed once per
+    /// unit over the union of that unit's part source windows (the whole syllable,
+    /// e.g. k/a as one sound) and shared by all its parts.
+    #[serde(default)]
+    pub normalize: Option<NormalizeSpec>,
+    #[serde(default)]
+    pub gain: Option<f32>,
+    #[serde(default)]
+    pub target_pitch_midi: Option<f32>,
+}
+
+/// Replace one or more already-applied planned units while keeping their
+/// anchor/end geometry and every other clip/curve in the project.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanReplaceRequest {
+    /// Plan id that was successfully applied and whose server-side unit → part
+    /// → clip/take binding is authoritative.
+    pub source_plan_id: String,
+    /// Applied unit ids to regenerate. `units` in the same request must contain
+    /// exactly these unit ids (typically with a new `candidate_id`).
+    pub unit_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanSyllablesRequest {
+    /// Reuse the complete uncommitted prefix from a compatible plan.
+    #[serde(default)]
+    pub append_from_plan_id: Option<String>,
+    pub library_id: String,
+    pub library_revision: String,
+    pub root_track_id: String,
+    #[serde(default)]
+    pub expected_revision: Option<String>,
+    #[serde(default)]
+    pub expected_scope: Option<EditScope>,
+    /// Trial plans allow auto_draft only when explicitly enabled (default false).
+    #[serde(default)]
+    pub allow_unconfirmed_auto: Option<bool>,
+    /// Regenerate applied units by server-side binding instead of client-side
+    /// query-array indexes. Only plans applied in this MCP session are accepted.
+    #[serde(default)]
+    pub replace: Option<PlanReplaceRequest>,
+    pub units: Vec<SyllablePlanUnit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComparePreviewGroup {
+    pub group_id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub track_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub plan_id: Option<String>,
+}
+
+/// Render reference / existing / candidate versions against the same frozen
+/// snapshot and project time origin for like-for-like listening.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ComparePreviewRequest {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    /// Optional project revision guard: refuse to render a stale snapshot.
+    #[serde(default)]
+    pub expected_revision: Option<String>,
+    #[serde(default)]
+    pub padding_before_sec: Option<f64>,
+    #[serde(default)]
+    pub padding_after_sec: Option<f64>,
+    #[serde(default)]
+    pub reference_track_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub existing_track_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub groups: Vec<ComparePreviewGroup>,
+    #[serde(default)]
+    pub plan_id: Option<String>,
+    #[serde(default)]
+    pub loudness_match: Option<bool>,
+    #[serde(default)]
+    pub sample_rate: Option<u32>,
+    #[serde(default)]
+    pub include_audio: Option<bool>,
+    #[serde(default)]
+    pub output_wav_path: Option<String>,
+    /// Optional per-request workspace output (fresh job folder + manifest).
+    /// Mutually exclusive with `output_wav_path`.
+    #[serde(default)]
+    pub workspace: Option<PreviewWorkspace>,
+    #[serde(default)]
+    pub overwrite: Option<bool>,
+}
+
+/// Fixed-snapshot long audio export for P2 voicebank/arrangement delivery.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportAudioRequest {
+    /// Absolute output `.wav` path for the selected-track mix.
+    pub output_path: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    /// Explicit track set; reference/unselected tracks are never included.
+    pub track_ids: Vec<String>,
+    #[serde(default)]
+    pub split_tracks_dir: Option<String>,
+    #[serde(default)]
+    pub sample_rate: Option<u32>,
+    #[serde(default)]
+    pub apply_pitch_edit: Option<bool>,
+    #[serde(default)]
+    pub overwrite: Option<bool>,
+    /// Copy all selected media into this absolute directory (for project handoff).
+    #[serde(default)]
+    pub collect_media_dir: Option<String>,
+    /// Optional expected project revision; mismatch refuses export with old snapshot.
+    #[serde(default)]
+    pub expected_revision: Option<String>,
+    /// Optional voicebank target phrases used to report the final word.
+    #[serde(default)]
+    pub library_id: Option<String>,
+    #[serde(default)]
+    pub phrase_ids: Option<Vec<String>>,
+    /// Optional absolute `.hshp` project copy. Media referenced by the copied
+    /// project is collected (into collect_media_dir or a sibling media folder).
+    #[serde(default)]
+    pub project_copy_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoicebankReviewPatch {
+    #[serde(default)]
+    pub review_state: Option<ReviewState>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub lyric: Option<String>,
+    #[serde(default)]
+    pub phones: Option<Vec<PhoneSegment>>,
+    #[serde(default)]
+    pub syllables: Option<Vec<SyllableSegment>>,
+    #[serde(default)]
+    pub transitions: Option<Vec<TransitionSegment>>,
+    #[serde(default)]
+    pub tags: Option<Vec<ScopedTag>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoicebankAuditRequest {
+    pub object_id: String,
+    #[serde(default)]
+    pub time_window_sec: Option<[f64; 2]>,
+    #[serde(default)]
+    pub source_version: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub heard_issue: Option<String>,
+    #[serde(default)]
+    pub change: Option<String>,
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub remaining_doubt: Option<String>,
+}
+
+/// Read the review queue or atomically publish a phrase mark review patch.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoicebankReviewRequest {
+    pub library_id: String,
+    #[serde(default)]
+    pub expected_library_revision: Option<String>,
+    #[serde(default)]
+    pub phrase_id: Option<String>,
+    #[serde(default)]
+    pub patch: Option<VoicebankReviewPatch>,
+    #[serde(default)]
+    pub source: Option<serde_json::Value>,
+    #[serde(default)]
+    pub audit: Option<VoicebankAuditRequest>,
+    #[serde(default)]
+    pub pending_only: Option<bool>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub enum EditorRequest {
+    Context,
+    Workspace(WorkspaceRequest),
+    Capabilities(TargetRequest),
+    Query(QueryRequest),
+    Edit(EditRequest),
+    History(HistoryRequest),
+    Transport(TransportRequest),
+    Save(SaveRequest),
+    Settings(SettingsRequest),
+    View(ViewRequest),
+    Wait(WaitRequest),
+    RenderPreview(RenderPreviewRequest),
+    Notebook(NotebookRequest),
+    VoicebankOpen(VoicebankOpenRequest),
+    VoicebankQuery(VoicebankQueryRequest),
+    PlanSyllables(PlanSyllablesRequest),
+    PlanArrangement(PlanArrangementRequest),
+    ComparePreview(ComparePreviewRequest),
+    ExportAudio(ExportAudioRequest),
+    VoicebankReview(VoicebankReviewRequest),
+}
+
+/// Set, clear or read the per-MCP-session local workspace. All preview and
+/// waveform files are written below this directory; project edits and undo
+/// history are unaffected.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceRequest {
+    /// Absolute local directory. Omit together with `clear` to read status.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Clear the configured workspace (local previews then use the OS temp
+    /// fallback) without deleting files already written.
+    #[serde(default)]
+    pub clear: Option<bool>,
+}

@@ -1,0 +1,273 @@
+use hifishifter_mcp::{stdio::proxy_stdio_streams, EditorBackend, EditorRequest};
+use serde_json::{json, Value};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Default)]
+struct DummyBackend;
+impl EditorBackend for DummyBackend {
+    fn execute(&self, _request: EditorRequest) -> Pin<Box<dyn Future<Output = Value> + Send>> {
+        Box::pin(async { json!({"ok": true, "revision": "rev-test"}) })
+    }
+}
+
+fn find_header_end(buffer: &[u8]) -> Option<usize> {
+    buffer.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<(String, Value)> {
+    let mut buffer = Vec::new();
+    let header_end = loop {
+        if let Some(position) = find_header_end(&buffer) {
+            break position;
+        }
+        let mut chunk = [0u8; 4096];
+        let read = socket.read(&mut chunk).await.ok()?;
+        if read == 0 || buffer.len() > 1_000_000 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    };
+    let headers = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+    let content_length = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    let body_start = header_end + 4;
+    while buffer.len() < body_start + content_length {
+        let mut chunk = [0u8; 4096];
+        let read = socket.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+    let body = serde_json::from_slice(
+        &buffer[body_start..(body_start + content_length).min(buffer.len())],
+    )
+    .ok()?;
+    Some((headers, body))
+}
+
+async fn start_mock_server() -> (String, Arc<Mutex<Vec<(Option<String>, Value)>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let records: Arc<Mutex<Vec<(Option<String>, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let records_for_server = records.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let records = records_for_server.clone();
+            tokio::spawn(async move {
+                let Some((headers, body)) = read_request(&mut socket).await else {
+                    return;
+                };
+                let header_version = headers.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("mcp-protocol-version")
+                        .then(|| value.trim().to_owned())
+                });
+                let method = body
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                records.lock().unwrap().push((header_version, body.clone()));
+                if body.get("id").is_none() {
+                    let response =
+                        "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    return;
+                }
+                let result = if method == "initialize" {
+                    // Simulate a server that negotiates a newer version than
+                    // the client proposed.
+                    json!({
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "serverInfo": { "name": "probe", "version": "1" }
+                    })
+                } else if method == "tools/list" {
+                    json!({ "tools": [] })
+                } else {
+                    json!({})
+                };
+                let body = json!({
+                    "jsonrpc": "2.0",
+                    "id": body.get("id").cloned().unwrap_or(Value::Null),
+                    "result": result,
+                })
+                .to_string();
+                let session = if method == "initialize" {
+                    "Mcp-Session-Id: probe-session\r\n"
+                } else {
+                    ""
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{session}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{address}/mcp"), records)
+}
+
+fn initialize(version: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": version,
+            "capabilities": {},
+            "clientInfo": { "name": "stdio-test", "version": "1.0" }
+        }
+    })
+}
+
+fn response_values(output: &[u8]) -> Vec<Value> {
+    String::from_utf8_lossy(output)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn initialize_header_matches_body_and_later_requests_use_negotiated_version() {
+    let (endpoint, records) = start_mock_server().await;
+    let input = [
+        initialize("2025-06-18"),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "hfs_get_context",
+                "arguments": {},
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+                }
+            }
+        }),
+    ]
+    .into_iter()
+    .map(|value| value.to_string())
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let mut output = Vec::new();
+    proxy_stdio_streams(
+        &endpoint,
+        std::io::Cursor::new(input.into_bytes()),
+        &mut output,
+    )
+    .await
+    .unwrap();
+
+    let records = records.lock().unwrap();
+    assert_eq!(records.len(), 4);
+    assert_eq!(records[0].1["method"], "initialize");
+    assert_eq!(records[0].1["params"]["protocolVersion"], "2025-06-18");
+    assert_eq!(
+        records[0].0.as_deref(),
+        Some("2025-06-18"),
+        "initialize header must mirror params.protocolVersion"
+    );
+    assert_eq!(records[1].1["method"], "notifications/initialized");
+    assert_eq!(
+        records[1].0.as_deref(),
+        Some("2025-11-25"),
+        "notifications must use the server-negotiated version"
+    );
+    assert_eq!(records[2].1["method"], "tools/list");
+    assert_eq!(records[2].0.as_deref(), Some("2025-11-25"));
+    assert_eq!(records[3].1["method"], "tools/call");
+    assert_eq!(
+        records[3].0.as_deref(),
+        Some("2026-07-28"),
+        "modern per-request metadata version takes precedence"
+    );
+
+    let responses = response_values(&output);
+    assert_eq!(responses.len(), 3);
+    assert_eq!(responses[0]["result"]["protocolVersion"], "2025-11-25");
+    assert!(responses[1]["result"]["tools"].is_array());
+}
+
+#[tokio::test]
+async fn stdio_bridge_negotiates_older_protocol_version_with_real_http_server() {
+    let (listener, address) = hifishifter_mcp::server::bind_local(0).unwrap();
+    let cancel = CancellationToken::new();
+    let server_cancel = cancel.clone();
+    tokio::spawn(async move {
+        hifishifter_mcp::server::serve(listener, Arc::new(DummyBackend), server_cancel)
+            .await
+            .unwrap();
+    });
+    let endpoint = format!("http://{address}/mcp");
+    let input = [
+        initialize("2025-06-18"),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        }),
+    ]
+    .into_iter()
+    .map(|value| value.to_string())
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let mut output = Vec::new();
+    proxy_stdio_streams(
+        &endpoint,
+        std::io::Cursor::new(input.into_bytes()),
+        &mut output,
+    )
+    .await
+    .unwrap();
+    cancel.cancel();
+
+    let responses = response_values(&output);
+    assert_eq!(responses.len(), 2, "{output:?}");
+    assert!(
+        responses[0]["result"].is_object(),
+        "initialize with 2025-06-18 must not be rejected: {}",
+        responses[0]
+    );
+    assert_eq!(responses[0]["result"]["protocolVersion"], "2025-06-18");
+    assert!(
+        responses[1]["result"]["tools"].is_array(),
+        "tools/list after version negotiation failed: {}",
+        responses[1]
+    );
+}

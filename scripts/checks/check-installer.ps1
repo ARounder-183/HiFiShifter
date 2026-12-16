@@ -86,6 +86,10 @@ function Remove-GateDirectory([string]$path) {
 
 Write-Host 'Installer gate' -ForegroundColor Cyan
 
+# A successful installer extraction cannot prove that the App has an offline UI.
+# Reject binaries accidentally built without Tauri's custom-protocol feature.
+& (Join-Path $root 'scripts\checks\check-app-build.ps1') -ExecutablePath (Join-Path $stage 'app\HiFiShifter.exe')
+
 if (!$ReleaseInstallerPath) {
     $found = @(Get-ChildItem (Join-Path $root 'dist') -Filter '*-setup.exe' -ErrorAction SilentlyContinue)
     if ($found.Count -eq 0) { throw 'no installer in dist: run scripts\build\build.ps1 -Target All first' }
@@ -333,6 +337,10 @@ try {
     Assert-That 'ARP registers an uninstall entry' {
         if (!(Test-Path $arpKey)) { throw "missing registry key $arpKey" }
         (Get-ItemProperty $arpKey).DisplayVersion
+    }
+
+    Assert-That '安装后的 App 使用内置前端，不依赖 localhost 开发服务器' {
+        & (Join-Path $root 'scripts\checks\check-app-build.ps1') -ExecutablePath (Join-Path $installDir 'HiFiShifter.exe')
     }
 
     Assert-That 'file associations point at the installed main executable' {
