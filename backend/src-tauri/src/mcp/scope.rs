@@ -259,10 +259,10 @@ pub(super) fn validate_operations_fit_scope(
             | Operation::SetParamBlocks { track_id, .. } => {
                 check_track(track_id, &created_track_aliases)?;
             }
-            Operation::ApplySyllablePlan { .. } => {
+            Operation::ApplySyllablePlan { .. } | Operation::ApplyArrangementPlan { .. } => {
                 return Err(Failure::new(
                     "INVALID_ARGUMENT",
-                    "apply_syllable_plan must be expanded before scope validation",
+                    "plan operations must be expanded before scope validation",
                 ));
             }
         }

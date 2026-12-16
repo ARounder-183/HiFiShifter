@@ -34,7 +34,7 @@ HiFiShifter 的独立 App 可作为本机 MCP 服务，供 Agent 读取和编辑
 
 ## 2. 工具一览
 
-当前共 **19** 个工具。工具的完整机器 JSON Schema 快照位于 [`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)（由 `schema_snapshot` 测试强制防漂移）；按工具整理的请求字段、嵌套类型与响应说明见 [`docs/mcp-api-reference.md`](mcp-api-reference.md)。以下参数例子是 **`tools/call.arguments`**，不包含客户端 SDK 包装的 JSON-RPC 字段。
+当前共 **20** 个工具。工具的完整机器 JSON Schema 快照位于 [`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)（由 `schema_snapshot` 测试强制防漂移）；按工具整理的请求字段、嵌套类型与响应说明见 [`docs/mcp-api-reference.md`](mcp-api-reference.md)。以下参数例子是 **`tools/call.arguments`**，不包含客户端 SDK 包装的 JSON-RPC 字段。
 
 | 工具 | 用途 |
 | --- | --- |
@@ -53,6 +53,7 @@ HiFiShifter 的独立 App 可作为本机 MCP 服务，供 Agent 读取和编辑
 | `hfs_save_project` | 无对话框保存可重新打开的 `.hshp` 工程副本；拒绝覆盖已有目标 |
 | `hfs_voicebank_open` | 打开并完整校验 v1 音源库（`voicebank.json` + 逐句 WAV / `*.marks.json`），返回 `library_id`、`library_revision`、覆盖/待审统计和全部结构化问题 |
 | `hfs_voicebank_query` | 按乐句、读音、元音、类别、前后音、音区、时长、标签与审核状态查询候选，返回锚点/稳定区/F0/上下文试听窗/排序原因 |
+| `hfs_plan_arrangement` | 用绝对 WAV 路径与源窗规划切片、共享增益、淡化、音高及表情，支持追加、对听和换样 |
 | `hfs_plan_syllables` | 读取目标音节候选，生成绑定库版本与工程版本/作用域的只读拼字计划，支持原生 CV/VCV/CVVC（`mode`/`previous_vowel`/`transition_candidate_id`）、源/工程窗、重叠、淡化/接缝/音高轮廓/按音归一化细调、冲突与替代项；支持 `replace` 按已应用绑定原子换样 |
 | `hfs_compare_preview` | 在同一冻结工程快照与时间原点上离线对比参考/现有/候选组，分组写本地 WAV（新 job 目录 + `manifest.json`，可选 `reel.wav`），返回绝对路径、实际参与轨、响度匹配增益、峰值、削波与接缝检查 |
 | `hfs_export_audio` | 按显式轨道集合与目标范围导出固定快照长 WAV、可选分轨与媒体收集，报告缺失媒体、峰值、末字与快照版本 |
@@ -142,9 +143,9 @@ HiFiShifter 的独立 App 可作为本机 MCP 服务，供 Agent 读取和编辑
 
 ### 播放倍率契约与放置时归一化
 
-`import_clip`、`import_candidate_takes.candidates[]`、`patch_clip` 以及 `hfs_plan_syllables` 共用原生 `playback_rate` 范围 `[0.1, 10.0]`（见 `hfs_get_edit_capabilities.playback_rate_range`）。越界值（如 `0.075757`）返回 `INVALID_ARGUMENT`，`details` 含 `field/requested/actual:null/min/max/effective_source/range_source/reason: "playback_rate_out_of_range"`，**不会**静默钳制到 `0.1`。合法且显式写了倍率的 `hfs_edit` 在 `write_receipts[]` 中返回 `{field:"clip.playback_rate", clip_id, track_id, requested, actual, matches_request, effective_source, source_window_sec, reason}`，`actual` 是提交前从候选时间线回读的值。
+`import_clip`、`import_candidate_takes.candidates[]`、`patch_clip`、`hfs_plan_arrangement` 以及 `hfs_plan_syllables` 共用原生 `playback_rate` 范围 `[0.1, 10.0]`（见 `hfs_get_edit_capabilities.playback_rate_range`）。越界值（如 `0.075757`）返回 `INVALID_ARGUMENT`，`details` 含 `field/requested/actual:null/min/max/effective_source/range_source/reason: "playback_rate_out_of_range"`，**不会**静默钳制到 `0.1`。合法且显式写了倍率的 `hfs_edit` 在 `write_receipts[]` 中返回 `{field:"clip.playback_rate", clip_id, track_id, requested, actual, matches_request, effective_source, source_window_sec, reason}`，`actual` 是提交前从候选时间线回读的值。
 
-放置时可在 `import_clip`、`import_candidate_takes.candidates[]` 和 `hfs_plan_syllables.units[]` 传可选 `normalize`：
+放置时可在 `import_clip`、`import_candidate_takes.candidates[]`、`hfs_plan_arrangement.units[]` 和 `hfs_plan_syllables.units[]` 传可选 `normalize`：
 
 ```json
 { "normalize": { "mode": "peak", "target_dbfs": -1.0, "max_gain": 12.0 } }
@@ -441,7 +442,26 @@ AI 画旋律、气声或张力曲线时，优先用 `contour` 描述关键控制
 
 领域失败用 MCP `isError=true` 和结构化 `ok=false/code/message` 返回。工具参数不匹配由 SDK 返回协议/参数错误。不要仅凭 HTTP 200 或“听到原声”判断编辑和调音已经完成。
 
-## 8. 音源库（voicebank v1）与拼字
+## 8. 普通 WAV 编排与音源库拼字
+
+### 文件与显式切片
+
+普通单音、连续录音、其他格式的标注以及工程片段引用的原始 WAV 都可直接使用 [`hfs_plan_arrangement`](mcp-api-reference.md#514-hfs_plan_arrangement)。外部标注先换算为文件秒，详见[普通音源与 oto.ini](../skills/hfs-use/人力拼接/普通音源.md)。
+
+```json
+{
+  "root_track_id": "<root_track_id>",
+  "expected_revision": "<revision>",
+  "units": [{
+    "unit_id": "ka",
+    "fragments": [{"path": "D:/audio/ka.wav", "source_window_sec": [0.03, 0.48], "start_sec": 1.87}]
+  }]
+}
+```
+
+先将返回的 `plan_id` 交给 `hfs_compare_preview`。选定后在 `hfs_edit.operations` 传 `{"kind":"apply_arrangement_plan","plan_id":"<plan_id>"}`，核对 `arrangement_plan_units`。原生声库检索与自动拼法使用下方独立入口。
+
+### 音源库（voicebank v1）与拼字
 
 v1 发布库以 `voicebank.json` 为索引，逐句 WAV 与同名 `*.marks.json` 保存 `phones`、`syllables`、`transitions`、`tags`；`review/` 保存来源表、听审记录和可选的 TextGrid 等制作资料。完整字段和语义以需求文档、[`voicebank-marks.schema.json`](schemas/voicebank-marks.schema.json) 与 `backend/hifishifter-mcp/src/voicebank/` 为准。
 

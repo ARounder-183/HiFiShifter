@@ -396,6 +396,10 @@ pub enum Operation {
         plan_id: String,
         library_revision: String,
     },
+    /// Apply a project- and media-bound loose WAV plan.
+    ApplyArrangementPlan {
+        plan_id: String,
+    },
 }
 
 /// One MIDI note in a take. Times are take source-domain seconds (not project seconds).
@@ -1088,8 +1092,56 @@ pub struct VoiceFragment {
     pub fade_out_shape: Option<f64>,
 }
 
-/// One target syllable/segment in a read-only arrangement plan.
+/// One clip chosen by the caller. All windows are half-open seconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArrangementFragment {
+    /// Absolute path to a local WAV. Source windows use seconds within this file.
+    pub path: String,
+    pub source_window_sec: [f64; 2],
+    /// Absolute onset, or omit to follow the preceding fragment/unit.
+    pub start_sec: Option<f64>,
+    /// Signed separation from previous end: positive gap, zero abut, negative overlap.
+    pub gap_sec: Option<f64>,
+    pub playback_rate: Option<f64>,
+    pub name: Option<String>,
+    pub gain: Option<f64>,
+    pub fade_in_sec: Option<f64>,
+    pub fade_out_sec: Option<f64>,
+    pub fade_in_shape: Option<f64>,
+    pub fade_out_shape: Option<f64>,
+}
+
+/// Explicit cuts sharing normalization and optional root-track automation.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArrangementUnit {
+    pub unit_id: String,
+    pub fragments: Vec<ArrangementFragment>,
+    /// Defaults to the earliest cut. The end is inferred from the last edge.
+    pub anchor_sec: Option<f64>,
+    pub end_sec: Option<f64>,
+    pub gain: Option<f32>,
+    pub normalize: Option<NormalizeSpec>,
+    pub target_pitch_midi: Option<f32>,
+    pub pitch_contour: Option<Vec<CurveAnchor>>,
+    pub expression: Option<std::collections::BTreeMap<String, Vec<CurveAnchor>>>,
+}
+
+/// Read-only plan for loose WAVs, independent of voicebank metadata.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanArrangementRequest {
+    pub root_track_id: String,
+    pub expected_revision: Option<String>,
+    pub expected_scope: Option<EditScope>,
+    pub append_from_plan_id: Option<String>,
+    pub replace: Option<PlanReplaceRequest>,
+    pub units: Vec<ArrangementUnit>,
+}
+
+/// One target syllable/segment in a read-only arrangement plan.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SyllablePlanUnit {
     /// Explicit media cuts. No phonetic splitting, automatic fades or stretching.
@@ -1352,6 +1404,7 @@ pub enum EditorRequest {
     VoicebankOpen(VoicebankOpenRequest),
     VoicebankQuery(VoicebankQueryRequest),
     PlanSyllables(PlanSyllablesRequest),
+    PlanArrangement(PlanArrangementRequest),
     ComparePreview(ComparePreviewRequest),
     ExportAudio(ExportAudioRequest),
     VoicebankReview(VoicebankReviewRequest),

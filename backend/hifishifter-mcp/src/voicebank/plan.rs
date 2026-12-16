@@ -564,10 +564,36 @@ fn conflict(
     }
 }
 
+/// The planning layer only needs a bounded source window and its media identity.
+#[derive(Clone)]
+struct PartMedia {
+    phrase_id: String,
+    object_id: String,
+    candidate_id: String,
+    wav_rel_path: String,
+    content_sha256: String,
+    reading: String,
+    start_sec: f64,
+    end_sec: f64,
+}
+
+impl PartMedia {
+    fn from_candidate(phrase: &LoadedPhrase, c: &Candidate) -> Self {
+        Self {
+            phrase_id: c.phrase_id.clone(),
+            object_id: c.object_id.clone(),
+            candidate_id: c.candidate_id.clone(),
+            wav_rel_path: phrase.entry.wav_rel_path.clone(),
+            content_sha256: phrase.entry.content_sha256.clone(),
+            reading: c.reading.clone(),
+            start_sec: c.start_sec,
+            end_sec: c.end_sec,
+        }
+    }
+}
 fn make_window_part(
     role: PlanPartRole,
-    phrase: &LoadedPhrase,
-    candidate: &Candidate,
+    media: PartMedia,
     source_start_sec: f64,
     project_start_sec: f64,
     length_sec: f64,
@@ -578,20 +604,21 @@ fn make_window_part(
 ) -> PlanPart {
     let source_end_sec = source_start_sec + length_sec * playback_rate;
     let project_end_sec = project_start_sec + length_sec;
-    let reading = if candidate.reading.trim().is_empty() {
-        candidate.object_id.as_str()
+    let reading = if media.reading.trim().is_empty() {
+        media.object_id.as_str()
     } else {
-        candidate.reading.trim()
+        media.reading.trim()
     };
+    let name = format!("{reading} · {}", role.as_str());
     PlanPart {
         role,
         part_index: 0,
         client_id: String::new(),
-        phrase_id: candidate.phrase_id.clone(),
-        object_id: candidate.object_id.clone(),
-        candidate_id: candidate.candidate_id.clone(),
-        media_rel_path: phrase.entry.wav_rel_path.clone(),
-        content_sha256: phrase.entry.content_sha256.clone(),
+        phrase_id: media.phrase_id,
+        object_id: media.object_id,
+        candidate_id: media.candidate_id,
+        media_rel_path: media.wav_rel_path,
+        content_sha256: media.content_sha256,
         source_start_sec,
         source_end_sec,
         source_window_sec: [source_start_sec, source_end_sec],
@@ -607,7 +634,7 @@ fn make_window_part(
         fade_out_shape: 1.0,
         source_fade_in_sec: fade_in_sec * playback_rate,
         source_fade_out_sec: fade_out_sec * playback_rate,
-        name: format!("{reading} · {}", role.as_str()),
+        name,
     }
 }
 
@@ -615,8 +642,20 @@ fn compute_overlaps(parts: &[PlanPart]) -> Vec<PlanOverlap> {
     let mut overlaps = Vec::new();
     for left in 0..parts.len() {
         for right in (left + 1)..parts.len() {
-            let project_overlap = parts[left].project_end_sec - parts[right].project_start_sec;
-            let source_overlap = parts[left].source_end_sec - parts[right].source_start_sec;
+            let project_overlap = parts[left]
+                .project_end_sec
+                .min(parts[right].project_end_sec)
+                - parts[left]
+                    .project_start_sec
+                    .max(parts[right].project_start_sec);
+            let source_overlap = if parts[left].media_rel_path == parts[right].media_rel_path {
+                parts[left].source_end_sec.min(parts[right].source_end_sec)
+                    - parts[left]
+                        .source_start_sec
+                        .max(parts[right].source_start_sec)
+            } else {
+                0.
+            };
             let project_overlap = project_overlap.max(0.0);
             let source_overlap = source_overlap.max(0.0);
             if project_overlap > TIME_EPS || source_overlap > TIME_EPS {
@@ -643,8 +682,7 @@ fn plan_client_id(unit_index: usize, part_index: usize, role: PlanPartRole) -> S
 fn build_part_operations(
     unit: &PlanUnitInput,
     unit_index: usize,
-    candidate: &Candidate,
-    phrase: &LoadedPhrase,
+    path: &std::path::Path,
     track_id: &str,
     parts: &[PlanPart],
 ) -> Vec<PlanOperation> {
@@ -656,12 +694,12 @@ fn build_part_operations(
             unit_id: unit.unit_id.clone(),
             unit_index,
             candidate_index: unit_index,
-            candidate_id: candidate.candidate_id.clone(),
+            candidate_id: part.candidate_id.clone(),
             part_index,
             part_role: part.role,
             client_id: client_id.clone(),
             track_id: track_id.to_owned(),
-            path: phrase.wav_path.to_string_lossy().to_string(),
+            path: path.to_string_lossy().to_string(),
             media_rel_path: part.media_rel_path.clone(),
             content_sha256: part.content_sha256.clone(),
             start_sec: part.project_start_sec,
@@ -674,7 +712,7 @@ fn build_part_operations(
             unit_id: unit.unit_id.clone(),
             unit_index,
             candidate_index: unit_index,
-            candidate_id: candidate.candidate_id.clone(),
+            candidate_id: part.candidate_id.clone(),
             part_index,
             part_role: part.role,
             clip_id: client_id,
@@ -942,8 +980,7 @@ fn verify_media(phrase: &LoadedPhrase, cache: &mut HashMap<String, MediaState>) 
 fn check_part_constraints(
     unit: &PlanUnitInput,
     unit_index: usize,
-    candidate: &Candidate,
-    phrase: &LoadedPhrase,
+    duration_sec: f64,
     part_index: usize,
     part: &PlanPart,
     base_operation_index: usize,
@@ -1038,18 +1075,18 @@ fn check_part_constraints(
     }
     if part.source_start_sec < -TIME_EPS
         || part.source_end_sec <= part.source_start_sec
-        || part.source_end_sec > phrase.marks.duration_sec + 1e-7
+        || part.source_end_sec > duration_sec + 1e-7
     {
         conflicts.push(conflict(
             "SOURCE_OVERFLOW",
             VoicebankErrorCode::InvalidArgument,
             format!(
-                "part '{}' source window [{:.4}, {:.4}) exceeds phrase duration {:.4}s of '{}'",
+                "part '{}' source window [{:.4}, {:.4}) exceeds media duration {:.4}s of '{}'",
                 part.role.as_str(),
                 part.source_start_sec,
                 part.source_end_sec,
-                phrase.marks.duration_sec,
-                candidate.phrase_id
+                duration_sec,
+                part.phrase_id
             ),
             Some(unit),
             Some(unit_index),
@@ -1058,7 +1095,7 @@ fn check_part_constraints(
             Some(json!({
                 "source_start_sec": part.source_start_sec,
                 "source_end_sec": part.source_end_sec,
-                "duration_sec": phrase.marks.duration_sec,
+                "duration_sec": duration_sec,
             })),
         ));
     }
@@ -1308,7 +1345,7 @@ fn apply_seams(seams: &Option<SyllablePlanSeams>, parts: &mut [PlanPart]) {
 }
 
 fn apply_unit_normalization(
-    library: &LoadedLibrary,
+    sources: PlanSources,
     unit: &PlanUnitInput,
     unit_index: usize,
     unit_plan: &mut UnitPlan,
@@ -1319,7 +1356,7 @@ fn apply_unit_normalization(
     };
     let mut windows: Vec<(&std::path::Path, f64, f64)> = Vec::with_capacity(unit_plan.parts.len());
     for part in &unit_plan.parts {
-        let Some((part_phrase, _)) = library.find_phrase_by_candidate_id(&part.candidate_id) else {
+        let Some((path, _)) = sources.path_and_duration(&part.candidate_id) else {
             let message = format!(
                 "normalize: part candidate '{}' is missing from the loaded library",
                 part.candidate_id
@@ -1336,11 +1373,7 @@ fn apply_unit_normalization(
             ));
             return;
         };
-        windows.push((
-            part_phrase.wav_path.as_path(),
-            part.source_start_sec,
-            part.source_end_sec,
-        ));
+        windows.push((path, part.source_start_sec, part.source_end_sec));
     }
     match crate::normalize::normalize_windows(&windows, spec, "normalize") {
         Ok(outcome) => {
@@ -2278,7 +2311,7 @@ fn resolve_and_validate_mode_transition<'a>(
 }
 
 fn plan_unit(
-    library: &LoadedLibrary,
+    sources: PlanSources,
     input: &PlanSyllablesInput,
     unit: &PlanUnitInput,
     unit_index: usize,
@@ -2427,118 +2460,125 @@ fn plan_unit(
     validate_mode_fields(unit, unit_index, &mut conflicts);
     unit_plan.gain = gain;
 
-    let Some((phrase, candidate)) = library.find_phrase_by_candidate_id(&unit.candidate_id) else {
-        conflicts.push(conflict(
-            "CANDIDATE_NOT_FOUND",
-            VoicebankErrorCode::CandidateNotFound,
-            format!(
-                "candidate '{}' not found in library '{}'",
-                unit.candidate_id, input.library_id
-            ),
-            Some(unit),
-            Some(unit_index),
-            None,
-            "candidate_id",
-            None,
-        ));
-        unit_plan.conflicts = conflicts.clone();
-        unit_plan.alternatives = alternatives;
-        unit_plan.notes = notes;
-        global_conflicts.extend(conflicts);
-        return unit_plan;
-    };
-    unit_plan = base_unit_fields(unit, unit_index, Some(&candidate));
-    unit_plan.gain = gain;
-
-    media_hashes.insert(
-        phrase.entry.phrase_id.clone(),
-        phrase.entry.content_sha256.clone(),
-    );
-    if candidate.content_sha256 != phrase.entry.content_sha256 {
-        conflicts.push(conflict(
-            "MEDIA_HASH_MISMATCH",
-            VoicebankErrorCode::MediaHashMismatch,
-            format!(
-                "candidate media hash does not match phrase '{}'",
-                phrase.entry.phrase_id
-            ),
-            Some(unit),
-            Some(unit_index),
-            None,
-            "content_sha256",
-            Some(json!({
-                "candidate_content_sha256": candidate.content_sha256,
-                "phrase_content_sha256": phrase.entry.content_sha256,
-            })),
-        ));
-    } else if verify_media(phrase, media_cache) == MediaState::Mismatch {
-        conflicts.push(conflict(
-            "MEDIA_HASH_MISMATCH",
-            VoicebankErrorCode::MediaHashMismatch,
-            format!(
-                "media file '{}' SHA-256 no longer matches content_sha256 '{}'",
-                phrase.entry.wav_rel_path, phrase.entry.content_sha256
-            ),
-            Some(unit),
-            Some(unit_index),
-            None,
-            "content_sha256",
-            Some(json!({
-                "wav_rel_path": phrase.entry.wav_rel_path,
-                "expected_content_sha256": phrase.entry.content_sha256,
-            })),
-        ));
-    }
-
     let allow_auto = unit.allow_unconfirmed_auto.unwrap_or(true);
-    match candidate.effective_review_state {
-        ReviewState::Confirmed => {}
-        ReviewState::AutoDraft => {
-            if !allow_auto {
-                conflicts.push(conflict(
-                    "REVIEW_REQUIRED",
-                    VoicebankErrorCode::ReviewRequired,
-                    format!(
-                        "candidate '{}' is auto_draft and allow_unconfirmed_auto is false",
-                        candidate.candidate_id
-                    ),
-                    Some(unit),
-                    Some(unit_index),
-                    None,
-                    "candidate_id",
-                    Some(json!({ "effective_review_state": "auto_draft" })),
-                ));
-            } else {
-                notes.push("candidate is auto_draft; allowed as an explicit trial plan".into());
-            }
+    let bank_unit = if let PlanSources::Bank(library) = sources {
+        let Some((phrase, candidate)) = library.find_phrase_by_candidate_id(&unit.candidate_id)
+        else {
+            conflicts.push(conflict(
+                "CANDIDATE_NOT_FOUND",
+                VoicebankErrorCode::CandidateNotFound,
+                format!(
+                    "candidate '{}' not found in library '{}'",
+                    unit.candidate_id, input.library_id
+                ),
+                Some(unit),
+                Some(unit_index),
+                None,
+                "candidate_id",
+                None,
+            ));
+            unit_plan.conflicts = conflicts.clone();
+            unit_plan.alternatives = alternatives;
+            unit_plan.notes = notes;
+            global_conflicts.extend(conflicts);
+            return unit_plan;
+        };
+        unit_plan = base_unit_fields(unit, unit_index, Some(&candidate));
+        unit_plan.gain = gain;
+
+        media_hashes.insert(
+            phrase.entry.phrase_id.clone(),
+            phrase.entry.content_sha256.clone(),
+        );
+        if candidate.content_sha256 != phrase.entry.content_sha256 {
+            conflicts.push(conflict(
+                "MEDIA_HASH_MISMATCH",
+                VoicebankErrorCode::MediaHashMismatch,
+                format!(
+                    "candidate media hash does not match phrase '{}'",
+                    phrase.entry.phrase_id
+                ),
+                Some(unit),
+                Some(unit_index),
+                None,
+                "content_sha256",
+                Some(json!({
+                    "candidate_content_sha256": candidate.content_sha256,
+                    "phrase_content_sha256": phrase.entry.content_sha256,
+                })),
+            ));
+        } else if verify_media(phrase, media_cache) == MediaState::Mismatch {
+            conflicts.push(conflict(
+                "MEDIA_HASH_MISMATCH",
+                VoicebankErrorCode::MediaHashMismatch,
+                format!(
+                    "media file '{}' SHA-256 no longer matches content_sha256 '{}'",
+                    phrase.entry.wav_rel_path, phrase.entry.content_sha256
+                ),
+                Some(unit),
+                Some(unit_index),
+                None,
+                "content_sha256",
+                Some(json!({
+                    "wav_rel_path": phrase.entry.wav_rel_path,
+                    "expected_content_sha256": phrase.entry.content_sha256,
+                })),
+            ));
         }
-        ReviewState::NeedsReview => conflicts.push(conflict(
-            "REVIEW_REQUIRED",
-            VoicebankErrorCode::ReviewRequired,
-            format!(
-                "candidate '{}' is needs_review and excluded from arrangement plans",
-                candidate.candidate_id
-            ),
-            Some(unit),
-            Some(unit_index),
-            None,
-            "candidate_id",
-            Some(json!({ "effective_review_state": "needs_review" })),
-        )),
-        ReviewState::Disabled => conflicts.push(conflict(
-            "REVIEW_REQUIRED",
-            VoicebankErrorCode::ReviewRequired,
-            format!(
-                "candidate '{}' is disabled and excluded from arrangement plans",
-                candidate.candidate_id
-            ),
-            Some(unit),
-            Some(unit_index),
-            None,
-            "candidate_id",
-            Some(json!({ "effective_review_state": "disabled" })),
-        )),
-    }
+
+        match candidate.effective_review_state {
+            ReviewState::Confirmed => {}
+            ReviewState::AutoDraft => {
+                if !allow_auto {
+                    conflicts.push(conflict(
+                        "REVIEW_REQUIRED",
+                        VoicebankErrorCode::ReviewRequired,
+                        format!(
+                            "candidate '{}' is auto_draft and allow_unconfirmed_auto is false",
+                            candidate.candidate_id
+                        ),
+                        Some(unit),
+                        Some(unit_index),
+                        None,
+                        "candidate_id",
+                        Some(json!({ "effective_review_state": "auto_draft" })),
+                    ));
+                } else {
+                    notes.push("candidate is auto_draft; allowed as an explicit trial plan".into());
+                }
+            }
+            ReviewState::NeedsReview => conflicts.push(conflict(
+                "REVIEW_REQUIRED",
+                VoicebankErrorCode::ReviewRequired,
+                format!(
+                    "candidate '{}' is needs_review and excluded from arrangement plans",
+                    candidate.candidate_id
+                ),
+                Some(unit),
+                Some(unit_index),
+                None,
+                "candidate_id",
+                Some(json!({ "effective_review_state": "needs_review" })),
+            )),
+            ReviewState::Disabled => conflicts.push(conflict(
+                "REVIEW_REQUIRED",
+                VoicebankErrorCode::ReviewRequired,
+                format!(
+                    "candidate '{}' is disabled and excluded from arrangement plans",
+                    candidate.candidate_id
+                ),
+                Some(unit),
+                Some(unit_index),
+                None,
+                "candidate_id",
+                Some(json!({ "effective_review_state": "disabled" })),
+            )),
+        }
+
+        Some((library, phrase, candidate))
+    } else {
+        None
+    };
 
     if let Some(fragments) = &unit.fragments {
         // Caller selects every cut. No inferred split, phoneme or fade.
@@ -2572,39 +2612,51 @@ fn plan_unit(
             for (idx, f) in fragments.iter().enumerate() {
                 let id = f.candidate_id.as_deref().unwrap_or(&unit.candidate_id);
                 let field = format!("fragments[{idx}]");
-                let Some((ph, c)) = library.find_phrase_by_candidate_id(id) else {
-                    conflicts.push(bad(&field, "unknown fragment candidate"));
-                    continue;
+                let media = match sources {
+                    PlanSources::Files(files) => {
+                        let Some(file) = files.get(id) else {
+                            conflicts.push(bad(&field, "unknown WAV source"));
+                            continue;
+                        };
+                        file.clone()
+                    }
+                    PlanSources::Bank(library) => {
+                        let Some((ph, c)) = library.find_phrase_by_candidate_id(id) else {
+                            conflicts.push(bad(&field, "unknown fragment candidate"));
+                            continue;
+                        };
+                        if !matches!(c.effective_review_state, ReviewState::Confirmed)
+                            && !(allow_auto && c.effective_review_state == ReviewState::AutoDraft)
+                        {
+                            conflicts.push(conflict(
+                                "REVIEW_REQUIRED",
+                                VoicebankErrorCode::ReviewRequired,
+                                "fragment candidate not approved",
+                                Some(unit),
+                                Some(unit_index),
+                                None,
+                                field,
+                                None,
+                            ));
+                            continue;
+                        }
+                        if verify_media(ph, media_cache) == MediaState::Mismatch {
+                            conflicts.push(conflict(
+                                "MEDIA_HASH_MISMATCH",
+                                VoicebankErrorCode::MediaHashMismatch,
+                                "fragment media changed",
+                                Some(unit),
+                                Some(unit_index),
+                                None,
+                                field,
+                                None,
+                            ));
+                            continue;
+                        }
+                        media_hashes.insert(c.phrase_id.clone(), c.content_sha256.clone());
+                        PartMedia::from_candidate(ph, &c)
+                    }
                 };
-                if !matches!(c.effective_review_state, ReviewState::Confirmed)
-                    && !(allow_auto && c.effective_review_state == ReviewState::AutoDraft)
-                {
-                    conflicts.push(conflict(
-                        "REVIEW_REQUIRED",
-                        VoicebankErrorCode::ReviewRequired,
-                        "fragment candidate not approved",
-                        Some(unit),
-                        Some(unit_index),
-                        None,
-                        field,
-                        None,
-                    ));
-                    continue;
-                }
-                if verify_media(ph, media_cache) == MediaState::Mismatch {
-                    conflicts.push(conflict(
-                        "MEDIA_HASH_MISMATCH",
-                        VoicebankErrorCode::MediaHashMismatch,
-                        "fragment media changed",
-                        Some(unit),
-                        Some(unit_index),
-                        None,
-                        field,
-                        None,
-                    ));
-                    continue;
-                }
-                media_hashes.insert(c.phrase_id.clone(), c.content_sha256.clone());
                 let [l, r] = f.source_window_sec;
                 let rate = f.playback_rate.unwrap_or(1.);
                 let mult = f.gain.unwrap_or(1.);
@@ -2613,8 +2665,11 @@ fn plan_unit(
                     f.fade_in_shape.unwrap_or(1.),
                     f.fade_out_shape.unwrap_or(1.),
                 );
-                if l < c.start_sec - 1e-7
-                    || r > c.end_sec + 1e-7
+                if !l.is_finite()
+                    || !r.is_finite()
+                    || !rate.is_finite()
+                    || l < media.start_sec - 1e-7
+                    || r > media.end_sec + 1e-7
                     || r <= l
                     || rate <= 0.
                     || [mult, fi, fo, si, so]
@@ -2632,10 +2687,10 @@ fn plan_unit(
                         .map_or(unit.anchor_sec, |p| p.project_end_sec)
                         + f.gap_sec.unwrap_or(0.)
                 });
+                let name = f.name.clone().unwrap_or_else(|| media.reading.clone());
                 let mut p = make_window_part(
                     PlanPartRole::Whole,
-                    ph,
-                    &c,
+                    media,
                     l,
                     start,
                     (r - l) / rate,
@@ -2644,7 +2699,7 @@ fn plan_unit(
                     fi,
                     fo,
                 );
-                p.name = f.name.clone().unwrap_or_else(|| c.reading.clone());
+                p.name = name;
                 p.fade_in_shape = si;
                 p.fade_out_shape = so;
                 unit_plan.parts.push(p);
@@ -2661,21 +2716,20 @@ fn plan_unit(
                 }
                 if conflicts.is_empty() {
                     apply_unit_normalization(
-                        library,
+                        sources,
                         unit,
                         unit_index,
                         &mut unit_plan,
                         &mut conflicts,
                     );
                     for (idx, part) in unit_plan.parts.iter().enumerate() {
-                        if let Some((ph, c)) =
-                            library.find_phrase_by_candidate_id(&part.candidate_id)
+                        if let Some((path, duration)) =
+                            sources.path_and_duration(&part.candidate_id)
                         {
                             conflicts.extend(check_part_constraints(
                                 unit,
                                 unit_index,
-                                &c,
-                                ph,
+                                duration,
                                 idx,
                                 part,
                                 base_operation_index,
@@ -2683,8 +2737,7 @@ fn plan_unit(
                             local_operations.extend(build_part_operations(
                                 unit,
                                 unit_index,
-                                &c,
-                                ph,
+                                path,
                                 &input.root_track_id,
                                 std::slice::from_ref(part),
                             ));
@@ -2707,7 +2760,7 @@ fn plan_unit(
                 }
             }
         }
-    } else {
+    } else if let Some((library, phrase, candidate)) = bank_unit {
         match candidate.kind {
             CandidateKind::Phrase => {
                 conflicts.push(conflict(
@@ -2823,7 +2876,7 @@ fn plan_unit(
                     unit_id: unit.unit_id.clone(),
                     unit_index,
                     candidate_index: unit_index,
-                    candidate_id: candidate.candidate_id.clone(),
+                    candidate_id: unit_plan.candidate_id.clone(),
                     track_id: input.root_track_id.clone(),
                     param: "pitch".into(),
                     start_sec: main_start,
@@ -3094,8 +3147,7 @@ fn plan_syllable_geometry(
         let vc_fade_in = outer_in.min(boundary_left / 2.0);
         Some(make_window_part(
             PlanPartRole::Vc,
-            info.phrase,
-            &info.candidate,
+            PartMedia::from_candidate(info.phrase, &info.candidate),
             transition_start,
             vc_start.expect("computed cvvc vc start"),
             boundary_left + incoming_value,
@@ -3120,8 +3172,7 @@ fn plan_syllable_geometry(
         };
         planned_parts = Some(vec![make_window_part(
             PlanPartRole::Whole,
-            phrase,
-            candidate,
+            PartMedia::from_candidate(phrase, candidate),
             source_start,
             project_start,
             source_end - source_start,
@@ -3253,8 +3304,7 @@ fn plan_syllable_geometry(
                     };
                     let head = make_window_part(
                         PlanPartRole::Head,
-                        phrase,
-                        candidate,
+                        PartMedia::from_candidate(phrase, candidate),
                         source_start,
                         project_start,
                         left - source_start + fade,
@@ -3265,8 +3315,7 @@ fn plan_syllable_geometry(
                     );
                     let vowel = make_window_part(
                         PlanPartRole::Vowel,
-                        phrase,
-                        candidate,
+                        PartMedia::from_candidate(phrase, candidate),
                         left,
                         join,
                         body,
@@ -3277,8 +3326,7 @@ fn plan_syllable_geometry(
                     );
                     let tail = make_window_part(
                         PlanPartRole::Tail,
-                        phrase,
-                        candidate,
+                        PartMedia::from_candidate(phrase, candidate),
                         right - fade,
                         join + body - fade,
                         source_end - right + fade,
@@ -3425,8 +3473,7 @@ fn plan_syllable_geometry(
                 let project_start = anchor - (boundary - transition_candidate.start_sec);
                 let part = make_window_part(
                     PlanPartRole::Transition,
-                    other_phrase,
-                    &transition_candidate,
+                    PartMedia::from_candidate(other_phrase, &transition_candidate),
                     transition_candidate.start_sec,
                     project_start,
                     transition_candidate.end_sec - transition_candidate.start_sec,
@@ -3458,20 +3505,25 @@ fn plan_syllable_geometry(
 
     finalize_parts(unit_index, &mut unit_plan.parts);
     apply_seams(&fade_settings.seams, &mut unit_plan.parts);
-    apply_unit_normalization(library, unit, unit_index, unit_plan, conflicts);
+    apply_unit_normalization(
+        PlanSources::Bank(library),
+        unit,
+        unit_index,
+        unit_plan,
+        conflicts,
+    );
 
     // Validate constraints after final fades and normalization so seam
     // overrides and the normalized gain are what gets checked/emitted.
     for (part_index, part) in unit_plan.parts.iter().enumerate() {
         if is_neighbour_role(part.role) {
-            if let Some((transition_phrase, transition_candidate)) =
+            if let Some((transition_phrase, _)) =
                 library.find_phrase_by_candidate_id(&part.candidate_id)
             {
                 let part_conflicts = check_part_constraints(
                     unit,
                     unit_index,
-                    &transition_candidate,
-                    transition_phrase,
+                    transition_phrase.marks.duration_sec,
                     part_index,
                     part,
                     base_operation_index,
@@ -3483,8 +3535,7 @@ fn plan_syllable_geometry(
         let part_conflicts = check_part_constraints(
             unit,
             unit_index,
-            candidate,
-            phrase,
+            phrase.marks.duration_sec,
             part_index,
             part,
             base_operation_index,
@@ -3509,8 +3560,7 @@ fn plan_syllable_geometry(
     local_operations.extend(build_part_operations(
         unit,
         unit_index,
-        candidate,
-        phrase,
+        &phrase.wav_path,
         &input.root_track_id,
         &unit_plan.parts,
     ));
@@ -3683,8 +3733,7 @@ fn plan_transition_geometry(
     let (whole_fade_in, whole_fade_out) = fade_settings.whole_fades();
     let part = make_window_part(
         PlanPartRole::Whole,
-        phrase,
-        candidate,
+        PartMedia::from_candidate(phrase, candidate),
         source_start,
         project_start,
         length,
@@ -3710,12 +3759,17 @@ fn plan_transition_geometry(
     });
     finalize_parts(unit_index, &mut unit_plan.parts);
     apply_seams(&fade_settings.seams, &mut unit_plan.parts);
-    apply_unit_normalization(library, unit, unit_index, unit_plan, conflicts);
+    apply_unit_normalization(
+        PlanSources::Bank(library),
+        unit,
+        unit_index,
+        unit_plan,
+        conflicts,
+    );
     let part_conflicts = check_part_constraints(
         unit,
         unit_index,
-        candidate,
-        phrase,
+        phrase.marks.duration_sec,
         0,
         &unit_plan.parts[0],
         base_operation_index,
@@ -3730,8 +3784,7 @@ fn plan_transition_geometry(
     local_operations.extend(build_part_operations(
         unit,
         unit_index,
-        candidate,
-        phrase,
+        &phrase.wav_path,
         &input.root_track_id,
         &unit_plan.parts,
     ));
@@ -3910,6 +3963,134 @@ fn validate_replace_input(input: &PlanSyllablesInput, conflicts: &mut Vec<PlanCo
 /// Build a read-only arrangement plan. All unit anomalies are collected in
 /// `conflicts` (and mirrored on each unit); `ok` is true only when there are none.
 pub fn plan_syllables(library: &LoadedLibrary, input: &PlanSyllablesInput) -> PlanSyllablesOutput {
+    plan_units(PlanSources::Bank(library), input)
+}
+
+/// Build an explicit plan without constructing a manifest or assigning review states.
+/// Fragment source keys in this internal representation are absolute file paths.
+/// The public contract accepts paths only through ArrangementFragment.
+pub fn plan_arrangement(input: &PlanSyllablesInput) -> Result<PlanSyllablesOutput, VoicebankError> {
+    let invalid = |msg: &str| VoicebankError::new(VoicebankErrorCode::InvalidArgument, msg);
+    if input.units.is_empty() || input.units.len() > 128 {
+        return Err(invalid("provide 1..128 arrangement units"));
+    }
+    let mut files = BTreeMap::new();
+    let mut cost = 0;
+    for (i, unit) in input.units.iter().enumerate() {
+        let cuts = unit.fragments.as_deref().unwrap_or_default();
+        if cuts.is_empty() || cuts.len() > 128 {
+            return Err(invalid("each unit needs 1..128 fragments"));
+        }
+        cost += 2 * cuts.len()
+            + usize::from(unit.target_pitch_midi.is_some() || unit.pitch_contour.is_some())
+            + unit.expression.as_ref().map_or(0, BTreeMap::len);
+        if cost > 256 {
+            return Err(invalid("arrangement exceeds the 256 operation edit budget"));
+        }
+        for (j, cut) in cuts.iter().enumerate() {
+            let [left, right] = cut.source_window_sec;
+            let rate = cut.playback_rate.unwrap_or(1.);
+            if !(MIN_PLAYBACK_RATE..=MAX_PLAYBACK_RATE).contains(&rate)
+                || !left.is_finite()
+                || !right.is_finite()
+                || left < 0.0
+                || right <= left
+                || cut.start_sec.is_some_and(|v| !v.is_finite() || v < 0.)
+                || cut
+                    .gap_sec
+                    .is_some_and(|v| !v.is_finite() || cut.start_sec.is_some())
+            {
+                return Err(invalid(&format!(
+                    "invalid source window, rate or placement at units[{i}].fragments[{j}]"
+                )));
+            }
+
+            if j == 0
+                && cut.start_sec.is_none()
+                && !unit.anchor_sec.is_finite()
+                && (i == 0 || cut.gap_sec.is_none())
+            {
+                return Err(invalid("provide start_sec or unit anchor_sec for the first cut, or gap_sec after a previous unit"));
+            }
+            let id = cut
+                .candidate_id
+                .as_ref()
+                .ok_or_else(|| invalid("missing WAV path"))?;
+            if files.contains_key(id) {
+                continue;
+            }
+            let path = std::path::Path::new(id);
+            if !path.is_absolute() || !path.is_file() {
+                return Err(invalid("path must be an existing absolute WAV file"));
+            }
+            let info = super::validate::read_wav_info(path)
+                .map_err(|e| invalid(&format!("cannot read WAV {id}: {e}")))?;
+            let hash = sha256_file(path).map_err(|e| {
+                VoicebankError::new(
+                    VoicebankErrorCode::IoError,
+                    format!("cannot hash {id}: {e}"),
+                )
+            })?;
+            files.insert(
+                id.clone(),
+                PartMedia {
+                    phrase_id: String::new(),
+                    object_id: String::new(),
+                    candidate_id: id.clone(),
+                    wav_rel_path: id.clone(),
+                    content_sha256: hash,
+                    reading: path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    start_sec: 0.,
+                    end_sec: info.duration_sec,
+                },
+            );
+        }
+    }
+    let output = plan_units(PlanSources::Files(&files), input);
+    if output.operations.len() > 256 {
+        return Err(invalid("arrangement exceeds the 256 operation edit budget"));
+    }
+    Ok(output)
+}
+
+/// Recheck every distinct source including secondary cuts, even when only previewing.
+pub fn verify_arrangement_media(plan: &PlanSyllablesOutput) -> Result<(), VoicebankError> {
+    for (path, expected) in &plan.media_hashes {
+        let actual = sha256_file(std::path::Path::new(path)).ok();
+        if actual.as_ref() != Some(expected) {
+            return Err(media_mismatch_error(
+                "WAV changed or no longer available",
+                json!({"path":path,"expected":expected,"actual":actual}),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum PlanSources<'a> {
+    Bank(&'a LoadedLibrary),
+    Files(&'a BTreeMap<String, PartMedia>),
+}
+
+impl<'a> PlanSources<'a> {
+    fn path_and_duration(self, id: &str) -> Option<(&'a std::path::Path, f64)> {
+        match self {
+            Self::Bank(lib) => lib
+                .find_phrase_by_candidate_id(id)
+                .map(|(ph, _)| (ph.wav_path.as_path(), ph.marks.duration_sec)),
+            Self::Files(files) => files
+                .get(id)
+                .map(|file| (std::path::Path::new(&file.wav_rel_path), file.end_sec)),
+        }
+    }
+}
+
+fn plan_units(sources: PlanSources, input: &PlanSyllablesInput) -> PlanSyllablesOutput {
     // Resolve omitted edges once; stored plans carry the same absolute geometry on replay.
     let mut resolved_input = input.clone();
     let mut previous = None;
@@ -3948,38 +4129,40 @@ pub fn plan_syllables(library: &LoadedLibrary, input: &PlanSyllablesInput) -> Pl
     }
     let input = &resolved_input;
     let mut global_conflicts: Vec<PlanConflict> = Vec::new();
-    if input.library_id != library.manifest.library_id {
-        global_conflicts.push(conflict(
-            "PLAN_LIBRARY_ID_MISMATCH",
-            VoicebankErrorCode::PlanStale,
-            format!(
-                "plan requests library_id '{}' but loaded library is '{}'",
-                input.library_id, library.manifest.library_id
-            ),
-            None,
-            None,
-            None,
-            "library_id",
-            None,
-        ));
-    }
-    if input.library_revision != library.library_revision {
-        global_conflicts.push(conflict(
-            "PLAN_LIBRARY_REVISION_MISMATCH",
-            VoicebankErrorCode::PlanStale,
-            format!(
-                "plan requests library_revision '{}' but loaded library revision is '{}'",
-                input.library_revision, library.library_revision
-            ),
-            None,
-            None,
-            None,
-            "library_revision",
-            Some(json!({
-                "expected_library_revision": input.library_revision,
-                "current_library_revision": library.library_revision,
-            })),
-        ));
+    if let PlanSources::Bank(library) = sources {
+        if input.library_id != library.manifest.library_id {
+            global_conflicts.push(conflict(
+                "PLAN_LIBRARY_ID_MISMATCH",
+                VoicebankErrorCode::PlanStale,
+                format!(
+                    "plan requests library_id '{}' but loaded library is '{}'",
+                    input.library_id, library.manifest.library_id
+                ),
+                None,
+                None,
+                None,
+                "library_id",
+                None,
+            ));
+        }
+        if input.library_revision != library.library_revision {
+            global_conflicts.push(conflict(
+                "PLAN_LIBRARY_REVISION_MISMATCH",
+                VoicebankErrorCode::PlanStale,
+                format!(
+                    "plan requests library_revision '{}' but loaded library revision is '{}'",
+                    input.library_revision, library.library_revision
+                ),
+                None,
+                None,
+                None,
+                "library_revision",
+                Some(json!({
+                    "expected_library_revision": input.library_revision,
+                    "current_library_revision": library.library_revision,
+                })),
+            ));
+        }
     }
     if input.root_track_id.trim().is_empty() {
         global_conflicts.push(conflict(
@@ -4040,21 +4223,23 @@ pub fn plan_syllables(library: &LoadedLibrary, input: &PlanSyllablesInput) -> Pl
             .collect();
         let operation_start = operations.len();
         let base_operation_index = operation_start + removals.len();
-        let resolved = library
-            .find_phrase_by_candidate_id(&unit.candidate_id)
-            .map(|(_, candidate)| candidate);
-        resolved_meta.push((
-            unit.candidate_id.clone(),
-            resolved
-                .as_ref()
-                .map(|candidate| candidate.candidate_id.clone())
-                .unwrap_or_default(),
-            resolved
-                .as_ref()
-                .map(|candidate| candidate.content_sha256.clone()),
-        ));
+        if let PlanSources::Bank(library) = sources {
+            let resolved = library
+                .find_phrase_by_candidate_id(&unit.candidate_id)
+                .map(|(_, candidate)| candidate);
+            resolved_meta.push((
+                unit.candidate_id.clone(),
+                resolved
+                    .as_ref()
+                    .map(|candidate| candidate.candidate_id.clone())
+                    .unwrap_or_default(),
+                resolved
+                    .as_ref()
+                    .map(|candidate| candidate.content_sha256.clone()),
+            ));
+        }
         let mut unit_plan = plan_unit(
-            library,
+            sources,
             input,
             unit,
             unit_index,
@@ -4072,7 +4257,18 @@ pub fn plan_syllables(library: &LoadedLibrary, input: &PlanSyllablesInput) -> Pl
         }
         units_out.push(unit_plan);
     }
-    let plan_id = plan_id_material(input, &resolved_meta);
+    let plan_id = match sources {
+        PlanSources::Bank(_) => plan_id_material(input, &resolved_meta),
+        PlanSources::Files(files) => {
+            media_hashes.extend(
+                files
+                    .iter()
+                    .map(|(path, f)| (path.clone(), f.content_sha256.clone())),
+            );
+            let bytes = serde_json::to_vec(&(input, &media_hashes)).unwrap_or_default();
+            format!("plan-wav-{}", super::validate::sha256_bytes(&bytes))
+        }
+    };
     let ok = global_conflicts.is_empty() && units_out.iter().all(|unit| unit.ok);
     PlanSyllablesOutput {
         plan_id,

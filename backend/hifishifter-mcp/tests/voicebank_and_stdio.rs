@@ -259,7 +259,7 @@ async fn stdio_bridge_proxies_handshake_and_all_tools_over_loopback_http() {
         .collect();
     assert_eq!(responses.len(), 3);
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 20);
     for expected in [
         "hfs_get_context",
         "hfs_set_workspace",
@@ -277,6 +277,7 @@ async fn stdio_bridge_proxies_handshake_and_all_tools_over_loopback_http() {
         "hfs_voicebank_open",
         "hfs_voicebank_query",
         "hfs_plan_syllables",
+        "hfs_plan_arrangement",
         "hfs_compare_preview",
         "hfs_voicebank_review",
         "hfs_export_audio",
@@ -297,6 +298,7 @@ async fn stdio_bridge_proxies_handshake_and_all_tools_over_loopback_http() {
     assert!(schemas["tools"]["hfs_notebook"].is_object());
     assert!(schemas["tools"]["hfs_voicebank_open"].is_object());
     assert!(schemas["tools"]["hfs_voicebank_query"].is_object());
+    assert!(schemas["tools"]["hfs_plan_arrangement"].is_object());
     assert!(schemas["tools"]["hfs_plan_syllables"].is_object());
     assert!(schemas["tools"]["hfs_compare_preview"].is_object());
     assert!(schemas["tools"]["hfs_voicebank_review"].is_object());

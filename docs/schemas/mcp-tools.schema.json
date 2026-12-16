@@ -2325,6 +2325,24 @@
                 "library_revision"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Apply a project- and media-bound loose WAV plan.",
+              "properties": {
+                "kind": {
+                  "const": "apply_arrangement_plan",
+                  "type": "string"
+                },
+                "plan_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "plan_id"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -2831,6 +2849,397 @@
         "action"
       ],
       "title": "NotebookRequest",
+      "type": "object"
+    },
+    "hfs_plan_arrangement": {
+      "$defs": {
+        "ArrangementFragment": {
+          "additionalProperties": false,
+          "description": "One clip chosen by the caller. All windows are half-open seconds.",
+          "properties": {
+            "fade_in_sec": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fade_in_shape": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fade_out_sec": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "fade_out_shape": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "gain": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "gap_sec": {
+              "description": "Signed separation from previous end: positive gap, zero abut, negative overlap.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "Absolute path to a local WAV. Source windows use seconds within this file.",
+              "type": "string"
+            },
+            "playback_rate": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "source_window_sec": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "start_sec": {
+              "description": "Absolute onset, or omit to follow the preceding fragment/unit.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "path",
+            "source_window_sec"
+          ],
+          "type": "object"
+        },
+        "ArrangementUnit": {
+          "additionalProperties": false,
+          "description": "Explicit cuts sharing normalization and optional root-track automation.",
+          "properties": {
+            "anchor_sec": {
+              "description": "Defaults to the earliest cut. The end is inferred from the last edge.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "end_sec": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "expression": {
+              "additionalProperties": {
+                "items": {
+                  "$ref": "#/$defs/CurveAnchor"
+                },
+                "type": "array"
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "fragments": {
+              "items": {
+                "$ref": "#/$defs/ArrangementFragment"
+              },
+              "type": "array"
+            },
+            "gain": {
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "normalize": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NormalizeSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pitch_contour": {
+              "items": {
+                "$ref": "#/$defs/CurveAnchor"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "target_pitch_midi": {
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "unit_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "unit_id",
+            "fragments"
+          ],
+          "type": "object"
+        },
+        "CurveAnchor": {
+          "additionalProperties": false,
+          "properties": {
+            "shape_to_next": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CurveSegmentShape"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Interpolation to the next anchor. Omission selects `smooth_step`."
+            },
+            "time_sec": {
+              "description": "Absolute project time in seconds.",
+              "format": "double",
+              "type": "number"
+            },
+            "value": {
+              "description": "Value in the parameter's unit, such as MIDI semitones for pitch.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "time_sec",
+            "value"
+          ],
+          "type": "object"
+        },
+        "CurveSegmentShape": {
+          "enum": [
+            "linear",
+            "smooth_step"
+          ],
+          "type": "string"
+        },
+        "EditScope": {
+          "description": "Scoped optimistic concurrency token for real-time human-agent co-editing.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Batch only creates brand-new root tracks (plus child tracks, clips, and curves under them).\nSucceeds even if a human concurrently edits existing tracks, provided `tempo_revision` matches.",
+              "properties": {
+                "mode": {
+                  "const": "isolated_new_tracks",
+                  "type": "string"
+                },
+                "tempo_revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "tempo_revision"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Batch only mutates a single root track's subtree (tracks, clips, takes, curves, param blocks).\nSucceeds even if a human concurrently edits other root tracks, provided `track_revision` and\n`tempo_revision` both match.",
+              "properties": {
+                "mode": {
+                  "const": "root_track",
+                  "type": "string"
+                },
+                "root_track_id": {
+                  "type": "string"
+                },
+                "tempo_revision": {
+                  "type": "string"
+                },
+                "track_revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "root_track_id",
+                "track_revision",
+                "tempo_revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "NormalizeMode": {
+          "oneOf": [
+            {
+              "const": "peak",
+              "description": "Normalize the window's absolute sample peak (`target_dbfs`, default -1 dBFS).",
+              "type": "string"
+            },
+            {
+              "const": "rms",
+              "description": "Normalize the window's RMS level (`target_dbfs`, default -18 dBFS).",
+              "type": "string"
+            }
+          ]
+        },
+        "NormalizeSpec": {
+          "additionalProperties": false,
+          "description": "Optional loudness normalization applied when an audio window is placed.\n\nThe measurement always uses the exact source window being placed. A `gain`\nsupplied by the same placement is applied after normalization, so callers can\nstill make relative level adjustments.",
+          "properties": {
+            "allow_attenuation": {
+              "default": null,
+              "description": "When false a quiet-normalizing calculation never attenuates (default true).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "max_gain": {
+              "default": null,
+              "description": "Upper bound for the computed linear gain (default 16).",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NormalizeMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "target_dbfs": {
+              "default": null,
+              "description": "Target level in dBFS. Peak mode defaults to -1, RMS mode to -18.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "PlanReplaceRequest": {
+          "additionalProperties": false,
+          "description": "Replace one or more already-applied planned units while keeping their\nanchor/end geometry and every other clip/curve in the project.",
+          "properties": {
+            "source_plan_id": {
+              "description": "Plan id that was successfully applied and whose server-side unit → part\n→ clip/take binding is authoritative.",
+              "type": "string"
+            },
+            "unit_ids": {
+              "description": "Applied unit ids to regenerate. `units` in the same request must contain\nexactly these unit ids (typically with a new `candidate_id`).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "source_plan_id",
+            "unit_ids"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Read-only plan for loose WAVs, independent of voicebank metadata.",
+      "properties": {
+        "append_from_plan_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expected_scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EditScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanReplaceRequest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "root_track_id": {
+          "type": "string"
+        },
+        "units": {
+          "items": {
+            "$ref": "#/$defs/ArrangementUnit"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "root_track_id",
+        "units"
+      ],
+      "title": "PlanArrangementRequest",
       "type": "object"
     },
     "hfs_plan_syllables": {

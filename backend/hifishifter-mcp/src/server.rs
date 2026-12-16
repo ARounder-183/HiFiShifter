@@ -69,7 +69,7 @@ impl EditorServer {
         self.call(EditorRequest::Query(request)).await
     }
     #[tool(
-        description = "Atomically edit the currently visible project. Supports tracks/hierarchy/settings, audio placement/crop/stretch/fades/takes, every available parameter curve and static value, multi-anchor smooth contours, pitch flatten/shift/vibrato, scale-preserving tempo and parameter blocks. Also supports MIDI takes: create_midi_clip, edit_midi_take (insert/remove/update/replace notes, set_expression, set_length, set_name), set_midi_pitch_source, quantize_midi_take, transpose_midi_take, legato_midi_take. MIDI edits require expected_content_hash from hfs_query(kind=midi_take|midi_notes|midi_expression) in addition to the outer expected_revision or expected_scope; MIDI times are take source-domain seconds. Enable breath_enabled before editing breath_gain or hifigan_tension. Accepts expected_revision or expected_scope plus idempotency_key; one batch is one undo step."
+        description = "Atomically edit the currently visible project. Supports tracks/hierarchy/settings, audio placement/crop/stretch/fades/takes, every available parameter curve and static value, multi-anchor smooth contours, pitch flatten/shift/vibrato, scale-preserving tempo and parameter blocks. Apply a loose WAV plan with apply_arrangement_plan or a voicebank plan with apply_syllable_plan. Also supports MIDI takes: create_midi_clip, edit_midi_take (insert/remove/update/replace notes, set_expression, set_length, set_name), set_midi_pitch_source, quantize_midi_take, transpose_midi_take, legato_midi_take. MIDI edits require expected_content_hash from hfs_query(kind=midi_take|midi_notes|midi_expression) in addition to the outer expected_revision or expected_scope; MIDI times are take source-domain seconds. Enable breath_enabled before editing breath_gain or hifigan_tension. Accepts expected_revision or expected_scope plus idempotency_key; one batch is one undo step."
     )]
     async fn hfs_edit(&self, Parameters(request): Parameters<EditRequest>) -> CallToolResult {
         self.call(EditorRequest::Edit(request)).await
@@ -157,6 +157,15 @@ impl EditorServer {
         Parameters(request): Parameters<VoicebankQueryRequest>,
     ) -> CallToolResult {
         self.call(EditorRequest::VoicebankQuery(request)).await
+    }
+    #[tool(
+        description = "Plan explicit local WAV cuts without a voicebank. Supply units with fragments (absolute path, source_window_sec, project start_sec or signed gap_sec, playback_rate and fades). Supports shared normalization, pitch, expression, append and replace. Preview plan_id with hfs_compare_preview and commit with hfs_edit apply_arrangement_plan."
+    )]
+    async fn hfs_plan_arrangement(
+        &self,
+        Parameters(request): Parameters<PlanArrangementRequest>,
+    ) -> CallToolResult {
+        self.call(EditorRequest::PlanArrangement(request)).await
     }
     #[tool(
         description = "Plan explicit voicebank fragments (caller-chosen windows, cross-sample cuts, signed gaps, expression) or automatic syllables. Append to an unapplied prefix with append_from_plan_id. Returns a plan_id, source/project windows, overlaps, fades, gains, rates, candidate operations, conflicts and alternatives. Plans are bound to library_revision and the project version."
@@ -300,6 +309,7 @@ pub fn export_contract_schemas() -> serde_json::Value {
             "hfs_notebook": schemars::schema_for!(NotebookRequest),
             "hfs_voicebank_open": schemars::schema_for!(VoicebankOpenRequest),
             "hfs_voicebank_query": schemars::schema_for!(VoicebankQueryRequest),
+            "hfs_plan_arrangement": schemars::schema_for!(PlanArrangementRequest),
             "hfs_plan_syllables": schemars::schema_for!(PlanSyllablesRequest),
             "hfs_compare_preview": schemars::schema_for!(ComparePreviewRequest),
             "hfs_export_audio": schemars::schema_for!(ExportAudioRequest),
@@ -312,7 +322,7 @@ pub fn export_contract_schemas() -> serde_json::Value {
 impl ServerHandler for EditorServer {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::default();
-        info.instructions = Some("Control the open, visible HiFiShifter project and v1 voicebanks. Start with hfs_get_context and hfs_get_edit_capabilities. Read revision (or scope_revisions for root-track concurrent co-editing), then send an atomic hfs_edit with explicit IDs and idempotency_key. For voicebank work use hfs_voicebank_open, hfs_voicebank_query, hfs_plan_syllables, hfs_compare_preview and ApplySyllablePlan in hfs_edit; review marks with hfs_voicebank_review and deliver long audio with hfs_export_audio. MIDI takes are available through hfs_query(kind=midi_take|midi_notes|midi_expression) and hfs_edit operations create_midi_clip/edit_midi_take/set_midi_pitch_source/quantize_midi_take/transpose_midi_take/legato_midi_take; MIDI note/expression times are take source-domain seconds and edit_midi_take requires expected_content_hash from the read. Use hfs_wait_ready instead of sleep-polling for pitch analysis or synthesis renders, and hfs_notebook to post review checklists for the human. Preview listening is local-file-only: call hfs_set_workspace to choose a per-session absolute output directory (or pass a request workspace), then hfs_render_preview for acoustic QA & one WAV or hfs_compare_preview for ordered per-group WAVs, manifest.json and optional reel.wav with 250 ms gaps; both return absolute local paths plus bytes/sha256/frames and never inline base64 or audio content blocks (include_audio is deprecated and ignored). Project-placement positions are project seconds; source offsets are file seconds.".into());
+        info.instructions = Some("Control the open, visible HiFiShifter project and v1 voicebanks. Start with hfs_get_context and hfs_get_edit_capabilities. Read revision (or scope_revisions for root-track concurrent co-editing), then send an atomic hfs_edit with explicit IDs and idempotency_key. For loose WAV cuts use hfs_plan_arrangement, hfs_compare_preview and apply_arrangement_plan without opening a library. For voicebank work use hfs_voicebank_open, hfs_voicebank_query, hfs_plan_syllables, hfs_compare_preview and ApplySyllablePlan in hfs_edit; review marks with hfs_voicebank_review and deliver long audio with hfs_export_audio. MIDI takes are available through hfs_query(kind=midi_take|midi_notes|midi_expression) and hfs_edit operations create_midi_clip/edit_midi_take/set_midi_pitch_source/quantize_midi_take/transpose_midi_take/legato_midi_take; MIDI note/expression times are take source-domain seconds and edit_midi_take requires expected_content_hash from the read. Use hfs_wait_ready instead of sleep-polling for pitch analysis or synthesis renders, and hfs_notebook to post review checklists for the human. Preview listening is local-file-only: call hfs_set_workspace to choose a per-session absolute output directory (or pass a request workspace), then hfs_render_preview for acoustic QA & one WAV or hfs_compare_preview for ordered per-group WAVs, manifest.json and optional reel.wav with 250 ms gaps; both return absolute local paths plus bytes/sha256/frames and never inline base64 or audio content blocks (include_audio is deprecated and ignored). Project-placement positions are project seconds; source offsets are file seconds.".into());
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.server_info.name = "HiFiShifter".into();
         info.server_info.version = env!("CARGO_PKG_VERSION").into();

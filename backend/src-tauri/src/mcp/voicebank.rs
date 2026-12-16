@@ -7,7 +7,7 @@
 
 use super::{
     draft::{self, Failure},
-    editor::{current_revision, stamp},
+    editor::stamp,
     host::McpRuntimeHost,
     preview, scope,
 };
@@ -31,11 +31,10 @@ pub(super) struct LibraryHandle {
     pub library_revision: String,
 }
 
-/// A plan created by `hfs_plan_syllables`, bound to the library and project
-/// versions it was computed against.
+/// Both plan kinds bind a project snapshot. Only bank plans have a manifest.
 #[derive(Debug, Clone)]
 pub(super) struct StoredPlan {
-    pub manifest_path: PathBuf,
+    pub manifest_path: Option<PathBuf>,
     pub scope: Option<EditScope>,
     pub output: PlanSyllablesOutput,
 }
@@ -50,7 +49,7 @@ pub(super) struct AppliedUnit {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct AppliedPlan {
-    pub library_id: String,
+    pub library_id: Option<String>,
     pub root_track_id: String,
     pub units: HashMap<String, AppliedUnit>,
 }
@@ -589,6 +588,83 @@ pub(super) fn execute_plan(
     host: &dyn McpRuntimeHost,
     request: PlanSyllablesRequest,
 ) -> Result<Value, Failure> {
+    execute_plan_inner(host, request, PlanKind::Bank)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PlanKind {
+    Bank,
+    Arrangement,
+}
+
+pub(super) fn execute_arrangement(
+    host: &dyn McpRuntimeHost,
+    request: hifishifter_mcp::PlanArrangementRequest,
+) -> Result<Value, Failure> {
+    use hifishifter_mcp::{SyllablePlanUnit, VoiceFragment};
+    // Only this adapter maps file paths to explicit cut keys. Bank requests
+    // always resolve their keys through the opened library and its audit rules.
+    let units = request
+        .units
+        .into_iter()
+        .map(|unit| SyllablePlanUnit {
+            unit_id: unit.unit_id,
+            fragments: Some(
+                unit.fragments
+                    .into_iter()
+                    .map(|cut| VoiceFragment {
+                        candidate_id: Some(cut.path),
+                        source_window_sec: cut.source_window_sec,
+                        start_sec: cut.start_sec,
+                        gap_sec: cut.gap_sec,
+                        playback_rate: cut.playback_rate,
+                        name: cut.name,
+                        gain: cut.gain,
+                        fade_in_sec: cut.fade_in_sec,
+                        fade_out_sec: cut.fade_out_sec,
+                        fade_in_shape: cut.fade_in_shape,
+                        fade_out_shape: cut.fade_out_shape,
+                    })
+                    .collect(),
+            ),
+            anchor_sec: unit.anchor_sec,
+            end_sec: unit.end_sec,
+            normalize: unit.normalize,
+            gain: unit.gain,
+            expression: unit.expression,
+            pitch_contour: unit.pitch_contour,
+            target_pitch_midi: unit.target_pitch_midi,
+            ..Default::default()
+        })
+        .collect();
+    execute_plan_inner(
+        host,
+        PlanSyllablesRequest {
+            root_track_id: request.root_track_id,
+            expected_revision: request.expected_revision,
+            expected_scope: request.expected_scope,
+            replace: request.replace,
+            append_from_plan_id: request.append_from_plan_id,
+            units,
+            library_id: String::new(),
+            library_revision: String::new(),
+            allow_unconfirmed_auto: None,
+        },
+        PlanKind::Arrangement,
+    )
+}
+
+fn execute_plan_inner(
+    host: &dyn McpRuntimeHost,
+    request: PlanSyllablesRequest,
+    kind: PlanKind,
+) -> Result<Value, Failure> {
+    if request.units.is_empty() {
+        return Err(Failure::new(
+            "INVALID_ARGUMENT",
+            "at least one unit is required",
+        ));
+    }
     let state = host.state();
     let control = host.control();
     let instance = &control.instance_id;
@@ -627,8 +703,14 @@ pub(super) fn execute_plan(
             ),
         ));
     }
-    let library_id = request.library_id.clone();
-    let (handle, library) = load_fresh(host, &library_id)?;
+    let library_id = (kind == PlanKind::Bank).then_some(request.library_id.clone());
+    let bank = library_id
+        .as_deref()
+        .map(|id| load_fresh(host, id))
+        .transpose()?;
+    let manifest_path = bank
+        .as_ref()
+        .map(|(handle, _)| handle.manifest_path.clone());
     let allow_auto = request.allow_unconfirmed_auto.unwrap_or(false);
     let mut input = PlanSyllablesInput {
         library_id: request.library_id.clone(),
@@ -651,7 +733,7 @@ pub(super) fn execute_plan(
         if registry.applied.contains_key(prefix_id)
             || prefix.output.replace.is_some()
             || request.replace.is_some()
-            || prefix.manifest_path != handle.manifest_path
+            || prefix.manifest_path != manifest_path
             || prefix.output.library_revision != input.library_revision
             || prefix.output.root_track_id != input.root_track_id
             || prefix.output.expected_revision != input.expected_revision
@@ -659,7 +741,12 @@ pub(super) fn execute_plan(
         {
             return Err(Failure::new("PLAN_STALE","append requires an unapplied prefix on the same library, root and project revision"));
         }
-        input.units = prefix.output.input_units.clone();
+        let prefix = prefix.output.clone();
+        drop(registry);
+        if kind == PlanKind::Arrangement {
+            verify_arrangement_media(&prefix).map_err(failure)?;
+        }
+        input.units = prefix.input_units;
     }
     if let Some(replace_req) = &request.replace {
         if replace_req.unit_ids.is_empty() {
@@ -686,12 +773,10 @@ pub(super) fn execute_plan(
             .with_details(json!({
                 "source_plan_id": replace_req.source_plan_id,
                 "reason": "source_plan_not_applied",
-                "hint": "apply the plan first (hfs_edit apply_syllable_plan) or plan fresh units without replace",
+                "hint": "apply the plan first with hfs_edit or plan fresh units without replace",
             }))
         })?;
-        if applied.library_id != request.library_id
-            || applied.root_track_id != request.root_track_id
-        {
+        if applied.library_id != library_id || applied.root_track_id != request.root_track_id {
             return Err(Failure::new(
                 McpErrorCode::PlanStale.as_str(),
                 "replace source plan belongs to a different library or root track",
@@ -742,7 +827,12 @@ pub(super) fn execute_plan(
             let missing_clips: Vec<String> = applied_unit
                 .clip_ids
                 .iter()
-                .filter(|clip_id| !snapshot.clips.iter().any(|clip| &clip.id == *clip_id))
+                .filter(|clip_id| {
+                    !snapshot
+                        .clips
+                        .iter()
+                        .any(|clip| &clip.id == *clip_id && clip.track_id == request.root_track_id)
+                })
                 .cloned()
                 .collect();
             if !missing_clips.is_empty() {
@@ -870,12 +960,16 @@ pub(super) fn execute_plan(
     for unit in &mut input.units {
         unit.allow_unconfirmed_auto = Some(allow_auto);
     }
-    ensure_auto_draft_audits(
-        &library,
-        &handle.manifest_path,
-        input.units.iter().flat_map(audit_targets),
-    )?;
-    let output = plan_syllables(&library, &input);
+    let output = if let Some((handle, library)) = bank {
+        ensure_auto_draft_audits(
+            &library,
+            &handle.manifest_path,
+            input.units.iter().flat_map(audit_targets),
+        )?;
+        plan_syllables(&library, &input)
+    } else {
+        plan_arrangement(&input).map_err(failure)?
+    };
     if !output.ok {
         let error = output.to_error().unwrap_or_else(|| {
             VoicebankError::new(
@@ -891,9 +985,21 @@ pub(super) fn execute_plan(
             .unwrap_or_default();
         details.insert(
             "plan".into(),
-            serde_json::to_value(&output).unwrap_or(Value::Null),
+            if kind == PlanKind::Arrangement {
+                arrangement_response(&output)
+            } else {
+                serde_json::to_value(&output).unwrap_or(Value::Null)
+            },
         );
         return Err(failure.with_details(Value::Object(details)));
+    }
+    if kind == PlanKind::Arrangement {
+        // Validate kernel bounds, parameter gates and expanded operations on a disposable draft.
+        draft::apply(
+            snapshot.clone(),
+            &output.edit_operations(),
+            state.ui_settings_snapshot().lock_param_lines,
+        )?;
     }
     if let Some(scope_req) = &request.expected_scope {
         let operations = output.edit_operations();
@@ -907,11 +1013,14 @@ pub(super) fn execute_plan(
         registry.plans.insert(
             output.plan_id.clone(),
             StoredPlan {
-                manifest_path: handle.manifest_path,
+                manifest_path,
                 scope: request.expected_scope.clone(),
                 output: output.clone(),
             },
         );
+    }
+    if kind == PlanKind::Arrangement {
+        return Ok(arrangement_response(&output));
     }
     let mut value = serde_json::to_value(&output).map_err(|error| {
         Failure::new(
@@ -927,6 +1036,32 @@ pub(super) fn execute_plan(
     Ok(value)
 }
 
+/// Keep library-only fields (candidate and review state in particular) off the file API.
+fn arrangement_response(plan: &PlanSyllablesOutput) -> Value {
+    let units = plan.units.iter().map(|unit| {
+        let parts = unit.parts.iter().map(|part| {
+            json!({
+                "part_index": part.part_index, "client_id": part.client_id, "name": part.name,
+                "path": part.media_rel_path, "content_sha256": part.content_sha256,
+                "source_window_sec": part.source_window_sec, "project_window_sec": part.project_window_sec,
+                "playback_rate": part.playback_rate, "gain": part.gain,
+                "fade_in_sec": part.fade_in_sec, "fade_out_sec": part.fade_out_sec,
+                "fade_in_shape": part.fade_in_shape, "fade_out_shape": part.fade_out_shape
+            })
+        }).collect::<Vec<_>>();
+        json!({
+            "unit_id": unit.unit_id, "anchor_sec": unit.anchor_sec, "end_sec": unit.end_sec,
+            "parts": parts, "normalization": unit.normalization, "overlaps": unit.overlaps,
+            "replaced_clip_ids": unit.replaced_clip_ids
+        })
+    }).collect::<Vec<_>>();
+    json!({
+        "ok": plan.ok, "plan_ok": plan.ok, "plan_id": plan.plan_id, "root_track_id": plan.root_track_id,
+        "expected_revision": plan.expected_revision, "expected_scope": plan.expected_scope,
+        "units": units, "operations": plan.edit_operations(), "conflicts": plan.conflicts
+    })
+}
+
 fn verify_plan_scope(
     host: &dyn McpRuntimeHost,
     snapshot: &TimelineState,
@@ -939,6 +1074,43 @@ fn verify_plan_scope(
     let live = scope::compute_scope_revisions(host.state(), snapshot, &control.instance_id);
     scope::check_scope_matches(&live, scope_req)?;
     Ok(Some(serde_json::to_value(scope_req).unwrap_or(Value::Null)))
+}
+
+fn verify_stored_plan(
+    host: &dyn McpRuntimeHost,
+    snapshot: &TimelineState,
+    plan: &StoredPlan,
+) -> Result<(), Failure> {
+    let scope_value = verify_plan_scope(host, snapshot, plan)?;
+    let revision = stamp(host.state(), snapshot, &host.control().instance_id);
+    if let Some(path) = &plan.manifest_path {
+        let library = load_library(path).map_err(failure)?;
+        ensure_auto_draft_audits(
+            &library,
+            path,
+            plan.output.input_units.iter().flat_map(audit_targets),
+        )?;
+        revalidate_plan_for_apply(
+            &library,
+            &plan.output,
+            Some(&revision),
+            scope_value.as_ref(),
+        )
+        .map_err(failure)
+    } else {
+        if plan
+            .output
+            .expected_revision
+            .as_ref()
+            .is_some_and(|r| r != &revision)
+        {
+            return Err(Failure::new(
+                "PLAN_STALE",
+                "project changed since arrangement planning",
+            ));
+        }
+        verify_arrangement_media(&plan.output).map_err(failure)
+    }
 }
 
 /// Apply a stored plan to a cloned timeline for compare-preview/apply paths.
@@ -958,24 +1130,10 @@ pub(super) fn timeline_for_plan(
     .ok_or_else(|| {
         Failure::new(
             McpErrorCode::PlanStale.as_str(),
-            format!("voicebank plan '{plan_id}' was not found in this session"),
+            format!("plan '{plan_id}' was not found in this session"),
         )
     })?;
-    let library = load_library(&plan.manifest_path).map_err(failure)?;
-    ensure_auto_draft_audits(
-        &library,
-        &plan.manifest_path,
-        plan.output.input_units.iter().flat_map(audit_targets),
-    )?;
-    let scope_value = verify_plan_scope(host, snapshot, &plan)?;
-    let revision = current_revision(host.state(), &host.control().instance_id);
-    revalidate_plan_for_apply(
-        &library,
-        &plan.output,
-        Some(&revision),
-        scope_value.as_ref(),
-    )
-    .map_err(failure)?;
+    verify_stored_plan(host, snapshot, &plan)?;
     let operations = plan.output.edit_operations();
     let applied = draft::apply(
         snapshot.clone(),
@@ -998,13 +1156,13 @@ pub(super) fn execute_compare_preview(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let revision = current_revision(state, &control.instance_id);
+    let revision = stamp(state, &snapshot, &control.instance_id);
     preview::execute_compare_preview_with_plan(state, control, &revision, request, |plan_id| {
         timeline_for_plan(host, &snapshot, plan_id).map(|(timeline, _, _)| timeline)
     })
 }
 
-/// Binding returned by `hfs_edit` for ApplySyllablePlan operations.
+/// Per-part binding returned by either plan operation.
 #[derive(Debug, Clone)]
 pub(super) struct PlanApplyPart {
     pub role: PlanPartRole,
@@ -1024,7 +1182,7 @@ pub(super) struct PlanApplyPart {
 #[derive(Debug, Clone)]
 pub(super) struct PlanApplyBinding {
     pub plan_id: String,
-    pub library_id: String,
+    pub library_id: Option<String>,
     pub root_track_id: String,
     pub replace_source_plan_id: Option<String>,
     pub unit_id: String,
@@ -1036,8 +1194,7 @@ pub(super) struct PlanApplyBinding {
     pub overlaps: Vec<PlanOverlap>,
 }
 
-/// Expand `ApplySyllablePlan` operations before scope validation and draft
-/// execution. The plan is revalidated against the current library/project.
+/// Revalidate and expand plans before scope checking and draft execution.
 pub(super) fn expand_edit_operations(
     host: &dyn McpRuntimeHost,
     snapshot: &TimelineState,
@@ -1045,14 +1202,11 @@ pub(super) fn expand_edit_operations(
 ) -> Result<(Vec<Operation>, Vec<PlanApplyBinding>), Failure> {
     let mut out = Vec::with_capacity(operations.len());
     let mut bindings = Vec::new();
-    let state = host.state();
     let control = host.control();
     for operation in operations {
         match operation {
-            Operation::ApplySyllablePlan {
-                plan_id,
-                library_revision,
-            } => {
+            Operation::ApplySyllablePlan { plan_id, .. }
+            | Operation::ApplyArrangementPlan { plan_id } => {
                 let plan = {
                     let registry = control
                         .voicebank
@@ -1063,33 +1217,25 @@ pub(super) fn expand_edit_operations(
                 .ok_or_else(|| {
                     Failure::new(
                         McpErrorCode::PlanStale.as_str(),
-                        format!("voicebank plan '{plan_id}' was not found in this session"),
+                        format!("plan '{plan_id}' was not found in this session"),
                     )
                 })?;
-                if &plan.output.library_revision != library_revision {
-                    return Err(Failure::new(
-                        McpErrorCode::PlanStale.as_str(),
-                        format!(
-                            "plan library_revision '{}' does not match request library_revision '{}'",
-                            plan.output.library_revision, library_revision
-                        ),
-                    ));
+                match (operation, &plan.manifest_path) {
+                    (
+                        Operation::ApplySyllablePlan {
+                            library_revision, ..
+                        },
+                        Some(_),
+                    ) if library_revision == &plan.output.library_revision => {}
+                    (Operation::ApplyArrangementPlan { .. }, None) => {}
+                    _ => {
+                        return Err(Failure::new(
+                            "PLAN_STALE",
+                            "plan kind or library revision does not match",
+                        ))
+                    }
                 }
-                let library = load_library(&plan.manifest_path).map_err(failure)?;
-                ensure_auto_draft_audits(
-                    &library,
-                    &plan.manifest_path,
-                    plan.output.input_units.iter().flat_map(audit_targets),
-                )?;
-                let scope_value = verify_plan_scope(host, snapshot, &plan)?;
-                let revision = stamp(state, snapshot, &control.instance_id);
-                revalidate_plan_for_apply(
-                    &library,
-                    &plan.output,
-                    Some(&revision),
-                    scope_value.as_ref(),
-                )
-                .map_err(failure)?;
+                verify_stored_plan(host, snapshot, &plan)?;
                 let plan_operations = plan.output.edit_operations();
                 let replace_source_plan_id = plan
                     .output
@@ -1126,7 +1272,10 @@ pub(super) fn expand_edit_operations(
                         });
                     bindings.push(PlanApplyBinding {
                         plan_id: plan.output.plan_id.clone(),
-                        library_id: plan.output.library_id.clone(),
+                        library_id: plan
+                            .manifest_path
+                            .as_ref()
+                            .map(|_| plan.output.library_id.clone()),
                         root_track_id: plan.output.root_track_id.clone(),
                         replace_source_plan_id: replace_source_plan_id.clone(),
                         unit_id: unit.unit_id.clone(),

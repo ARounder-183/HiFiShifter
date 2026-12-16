@@ -3,8 +3,8 @@
 //! syllable arrangement planning.
 //!
 //! This module intentionally has no GUI, Tauri or audio-device dependencies.
-//! Filesystem access is limited to a voicebank root (manifest directory) and
-//! every relative asset path is validated to stay inside that root.
+//! Library assets are confined to the manifest root. Explicit arrangement plans
+//! accept caller-supplied absolute WAV paths separately from library candidates.
 
 mod issue;
 mod library;

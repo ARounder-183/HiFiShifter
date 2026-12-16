@@ -1520,3 +1520,256 @@ fn midi_mcp_create_query_edit_pitch_source_and_conflict_are_atomic() {
     assert_eq!(missing["ok"], false, "{missing}");
     assert_eq!(missing["code"], "INVALID_ARGUMENT", "{missing}");
 }
+
+#[test]
+fn loose_wav_plan_preview_apply_replace_and_media_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("か.wav");
+    let b = dir.path().join("あ.wav");
+    write_sine_wav(&a, 220., 1.);
+    write_sine_wav(&b, 330., 1.);
+    let host = HeadlessMcpHost::default();
+    let track = host
+        .app_state
+        .timeline
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .tracks[0]
+        .id
+        .clone();
+    let context = || execute_with_host(&host, EditorRequest::Context);
+    let revision = context()["revision"].clone();
+    let plan = |body: Value| {
+        execute_with_host(
+            &host,
+            EditorRequest::PlanArrangement(serde_json::from_value(body).unwrap()),
+        )
+    };
+    let compare = |id: &Value| {
+        execute_with_host(
+            &host,
+            EditorRequest::ComparePreview(
+                serde_json::from_value(json!({
+                    "start_sec":0.9,"end_sec":1.8,"workspace":{"directory":dir.path()},
+                    "groups":[{"group_id":"candidate","track_ids":[track],"plan_id":id}]
+                }))
+                .unwrap(),
+            ),
+        )
+    };
+    let apply = |id: &Value, rev: &Value, key: &str| {
+        execute_with_host(
+            &host,
+            EditorRequest::Edit(
+                serde_json::from_value(json!({
+                    "expected_revision":rev,"idempotency_key":key,
+                    "operations":[{"kind":"apply_arrangement_plan","plan_id":id}]
+                }))
+                .unwrap(),
+            ),
+        )
+    };
+    let request = json!({"root_track_id":track,"expected_revision":revision,
+        "units":[{"unit_id":"ka","normalize":{"mode":"peak","target_dbfs":-3.0},
+          "fragments":[{"path":a,"source_window_sec":[0.0,0.2],"start_sec":1.0,"fade_out_sec":0.01},
+            {"path":b,"source_window_sec":[0.1,0.4],"gap_sec":-0.01,"playback_rate":0.5,"fade_in_sec":0.01}]}]});
+    for bad in [
+        json!({"path":"relative.wav","source_window_sec":[0,0.2],"start_sec":1.0}),
+        json!({"path":a,"source_window_sec":[0,1.2],"start_sec":1.0}),
+        json!({"path":a,"source_window_sec":[0,0.2],"start_sec":1.0,"gap_sec":0.0}),
+        json!({"path":a,"source_window_sec":[0,0.2],"start_sec":1.0,"playback_rate":0.01}),
+    ] {
+        let mut invalid = request.clone();
+        invalid["units"][0]["fragments"][0] = bad;
+        let failed = plan(invalid);
+        assert_eq!(failed["ok"], false, "{failed}");
+    }
+    let p = plan(request.clone());
+    assert_eq!(p["ok"], true, "{p}");
+    assert!(p.get("library_id").is_none());
+    let id = &p["plan_id"];
+    let u = &p["units"][0];
+    assert_eq!(u["normalization"]["scope"], "unit_parts_union");
+    assert_eq!(u["parts"][0]["gain"], u["parts"][1]["gain"]);
+    assert!(u["parts"][0]["gain"].as_f64().unwrap() > 1.);
+    assert!((u["end_sec"].as_f64().unwrap() - 1.79).abs() < 1e-6);
+    assert_eq!(u["parts"][1]["path"], json!(b));
+    assert_eq!(u["overlaps"][0]["source_overlap_sec"], 0.0);
+    let appended = plan(
+        json!({"root_track_id":track,"expected_revision":revision,"append_from_plan_id":id,
+        "units":[{"unit_id":"a","fragments":[{"path":a,"source_window_sec":[0.1,0.3],"gap_sec":0.1}]}]}),
+    );
+    assert_eq!(appended["ok"], true, "{appended}");
+    assert!((appended["units"][1]["anchor_sec"].as_f64().unwrap() - 1.89).abs() < 1e-6);
+    let preview = compare(id);
+    let wrong_kind = execute_with_host(
+        &host,
+        EditorRequest::Edit(
+            serde_json::from_value(json!({
+                "expected_revision":revision, "idempotency_key":"wrong-kind",
+                "operations":[{"kind":"apply_syllable_plan","library_revision":"","plan_id":id}]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(wrong_kind["code"], "PLAN_STALE");
+    let scope = &context()["scope_revisions"];
+    let mut scoped = request.clone();
+    scoped["expected_revision"] = Value::Null;
+    scoped["expected_scope"] = json!({"mode":"root_track","root_track_id":track,
+        "track_revision":scope["track_revisions"][&track],"tempo_revision":scope["tempo_revision"]});
+    let scoped_plan = plan(scoped);
+    assert_eq!(scoped_plan["ok"], true, "{scoped_plan}");
+    assert_ne!(scoped_plan["plan_id"], *id);
+    assert_eq!(preview["ok"], true, "{preview}");
+    let wav = preview["groups"][0]["path"].as_str().unwrap();
+    assert!(hound::WavReader::open(wav)
+        .unwrap()
+        .samples::<f32>()
+        .any(|v| v.unwrap().abs() > 0.01));
+    assert_eq!(context()["revision"], revision);
+    write_sine_wav(&b, 440., 1.);
+    assert_eq!(compare(id)["code"], "MEDIA_HASH_MISMATCH");
+    assert_eq!(
+        apply(id, &revision, "changed")["code"],
+        "MEDIA_HASH_MISMATCH"
+    );
+    assert_eq!(context()["revision"], revision);
+    let fresh = plan(request);
+    let new_id = &fresh["plan_id"];
+    assert_ne!(new_id, id);
+    let result = apply(new_id, &revision, "one");
+    assert_eq!(result["committed"], true, "{result}");
+    let clips = &result["arrangement_plan_units"][0]["clip_ids"];
+    assert_eq!(clips.as_array().unwrap().len(), 2);
+    assert_eq!(result["syllable_plan_units"], json!([]));
+    let parts = &result["arrangement_plan_units"][0]["parts"];
+    assert_eq!(parts[1]["playback_rate"], 0.5);
+    assert_eq!(parts[0]["gain"], parts[1]["gain"]);
+    assert_eq!(parts[0]["fade_out_sec"], 0.01);
+    assert!(parts[1]["take_id"].is_string());
+    assert_eq!(apply(new_id, &revision, "one")["replayed"], true);
+    let rev = &result["revision"];
+    assert_eq!(apply(new_id, rev, "stale")["code"], "PLAN_STALE");
+    let replacement = plan(json!({"root_track_id":track,"expected_revision":rev,
+        "replace":{"source_plan_id":new_id,"unit_ids":["ka"]},
+        "units":[{"unit_id":"ka","fragments":[{"path":a,"source_window_sec":[0.0,0.79]}]}]}));
+    assert_eq!(replacement["ok"], true, "{replacement}");
+    assert_eq!(replacement["units"][0]["replaced_clip_ids"], *clips);
+    let replaced = apply(&replacement["plan_id"], rev, "two");
+    assert_eq!(replaced["committed"], true, "{replaced}");
+    let timeline = host
+        .app_state
+        .timeline
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert_eq!(timeline.clips.len(), 1);
+    assert_eq!(
+        replaced["arrangement_plan_units"][0]["clip_ids"][0],
+        timeline.clips[0].id
+    );
+}
+
+#[test]
+fn arrangement_automation_and_partial_replacement_preserve_other_units() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("continuous.wav");
+    write_sine_wav(&wav, 440., 1.);
+    let host = HeadlessMcpHost::default();
+    let root = {
+        let mut tl = host
+            .app_state
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        tl.project_sec = 4.;
+        tl.tracks[0].compose_enabled = true;
+        tl.tracks[0].id.clone()
+    };
+    let context = execute_with_host(&host, EditorRequest::Context);
+    let revision = &context["revision"];
+    let plan = |request: Value| {
+        execute_with_host(
+            &host,
+            EditorRequest::PlanArrangement(serde_json::from_value(request).unwrap()),
+        )
+    };
+    let apply = |id: &Value, rev: &Value, key: &str| {
+        execute_with_host(
+            &host,
+            EditorRequest::Edit(
+                serde_json::from_value(json!({"expected_revision":rev, "idempotency_key":key,
+        "operations":[{"kind":"apply_arrangement_plan","plan_id":id}]}))
+                .unwrap(),
+            ),
+        )
+    };
+    let req = json!({
+        "root_track_id":root,"expected_revision":revision,
+        "units":[
+          {"unit_id":"left","fragments":[{"path":wav,"source_window_sec":[0.0,0.4],"start_sec":0.2}],
+           "pitch_contour":[{"time_sec":0.2,"value":69.0},{"time_sec":0.6,"value":69.5}],
+           "expression":{"volume":[{"time_sec":0.2,"value":0.9},{"time_sec":0.6,"value":1.0}]}},
+          {"unit_id":"right","fragments":[{"path":wav,"source_window_sec":[0.6,1.0],"gap_sec":0.05}]}
+        ]
+    });
+    let mut invalid = req.clone();
+    invalid["units"][0]["target_pitch_midi"] = json!(67.);
+    assert_eq!(plan(invalid)["code"], "INVALID_ARGUMENT");
+    // No FCPE in --no-default-features. Seed only the source analysis for the
+    // fixture; projection, curve writes, edits and replacement use the real kernel.
+    let source: hifishifter_kernel::state::Clip = serde_json::from_value(json!({
+        "id":"source","track_id":root,"name":"source","start_sec":0.0,"length_sec":1.0,
+        "source_path":wav
+    }))
+    .unwrap();
+    use hifishifter_kernel::pitch_clip::{
+        clip_pitch_cache_key, store_clip_pitch_cache, CachedClipPitch,
+    };
+    store_clip_pitch_cache(CachedClipPitch {
+        key: clip_pitch_cache_key(&source, 5.).unwrap(),
+        midi: vec![69.; 200],
+        level: vec![0.25; 200],
+    });
+    let p = plan(req);
+    assert_eq!(p["ok"], true, "{p}");
+    let params: Vec<_> = p["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|op| op["param"].as_str())
+        .collect();
+    assert_eq!(params, vec!["volume", "pitch"]);
+    let applied = apply(&p["plan_id"], revision, "apply-two");
+    assert_eq!(applied["committed"], true, "{applied}");
+    let query_pitch =
+        || {
+            execute_with_host(&host,EditorRequest::Query(serde_json::from_value(json!({
+        "kind":"curve","track_id":root,"param":"pitch","start_frame":50,"frame_count":40
+    })).unwrap()))
+        };
+    let pitch = query_pitch();
+    assert_eq!(pitch["data"]["edited"][20], true, "{pitch}");
+    assert!(pitch["data"]["edit"][20].as_f64().unwrap() > 69.);
+    let left = &applied["arrangement_plan_units"][0]["clip_ids"][0];
+    let right = &applied["arrangement_plan_units"][1]["clip_ids"][0];
+    let mut replace = json!({"root_track_id":root,"expected_revision":applied["revision"],
+       "replace":{"source_plan_id":p["plan_id"],"unit_ids":["right"]},
+       "units":[{"unit_id":"right","fragments":[{"path":wav,"source_window_sec":[0.2,0.6]}]}]});
+    let replacement = plan(replace.clone());
+    assert_eq!(replacement["ok"], true, "{replacement}");
+    let new = apply(&replacement["plan_id"], &applied["revision"], "swap-right");
+    assert_eq!(new["committed"], true, "{new}");
+    assert_eq!(query_pitch()["data"]["edit"], pitch["data"]["edit"]);
+    replace["expected_revision"] = new["revision"].clone();
+    replace["units"][0]["end_sec"] = json!(1.9);
+    assert_eq!(plan(replace)["code"], "INVALID_ARGUMENT");
+    let tl = host
+        .app_state
+        .timeline
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert_eq!(tl.clips.len(), 2);
+    assert!(tl.clips.iter().any(|c| left == &c.id));
+    assert!(!tl.clips.iter().any(|c| right == &c.id));
+}

@@ -1306,9 +1306,9 @@ pub(super) fn apply(
                     .map_err(|error| invalid(format!("legato_midi_take rejected: {error}")))?;
                 tl.sync_clip_takes_from_flat();
             }
-            Operation::ApplySyllablePlan { .. } => {
+            Operation::ApplySyllablePlan { .. } | Operation::ApplyArrangementPlan { .. } => {
                 return Err(invalid(
-                    "apply_syllable_plan must be expanded by the App MCP adapter before execution",
+                    "plan operations must be expanded by the App MCP adapter before execution",
                 ));
             }
         }

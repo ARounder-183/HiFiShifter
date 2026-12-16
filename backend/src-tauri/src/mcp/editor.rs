@@ -623,7 +623,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     "parameters": descriptors,
                 }));
             }
-            Ok(json!({
+            let mut capabilities = json!({
                 "ok": true,
                 "revision": stamp(state, &tl, instance),
                 "scope_revisions": scopes.to_json(),
@@ -641,7 +641,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                 "playback_rate_range": {
                     "min": PLAYBACK_RATE_MIN,
                     "max": PLAYBACK_RATE_MAX,
-                    "source": "kernel TimelineState::patch_clip_state; shared by manual edits, hfs_edit and hfs_plan_syllables"
+                    "source": "kernel TimelineState::patch_clip_state; shared by manual edits, hfs_edit and both plan tools"
                 },
                 "workspace": workspace::status(control),
                 "preview_contracts": {
@@ -657,11 +657,11 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     "notes": "hfs_render_preview and hfs_compare_preview always write local WAV files. include_audio is accepted only for backward compatibility and ignored; audio_base64/audio content blocks are never returned. workspace and output_wav_path are mutually exclusive. A workspace job gets a fresh server-named directory with manifest.json; reel=true concatenates compare groups in request order with 250 ms silence."
                 },
                 "normalize_contract": {
-                    "fields": ["import_clip.normalize", "import_candidate_takes.candidates[].normalize", "hfs_plan_syllables.units[].normalize"],
+                    "fields": ["import_clip.normalize", "import_candidate_takes.candidates[].normalize", "hfs_plan_syllables.units[].normalize", "hfs_plan_arrangement.units[].normalize"],
                     "mode": ["peak", "rms"],
                     "defaults": { "mode": "peak", "target_dbfs_peak": -1.0, "target_dbfs_rms": -18.0, "max_gain": 16.0, "allow_attenuation": true },
                     "example": { "normalize": { "mode": "peak", "target_dbfs": -1.0, "max_gain": 12.0 } },
-                    "notes": "ImportClip/CandidateTakes measure the exact placed source window. A planned unit measures the union of that unit's part source windows once (for example the whole k/a syllable, not k and a separately) and shares that single gain across all parts. Explicit placement gain is multiplied after normalization. Receipts are returned in hfs_edit.normalization_receipts or hfs_plan_syllables.units[].normalization (scope=unit_parts_union, source_windows)."
+                    "notes": "ImportClip/CandidateTakes measure the exact placed source window. A planned unit measures the union of that unit's part source windows once (for example the whole k/a syllable, not k and a separately) and shares that single gain across all parts. Explicit placement gain is multiplied after normalization. Receipts are returned in hfs_edit.normalization_receipts or plan units[].normalization (scope=unit_parts_union, source_windows)."
                 },
                 "midi_contract": {
                     "time_domain": "take_source_seconds",
@@ -715,7 +715,16 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                 "time_unit": "project_seconds",
                 "curve_frame_period_ms": tl.frame_period_ms(),
                 "settings": settings(state),
-            }))
+            });
+            capabilities["arrangement_contract"] = json!({
+                "tool":"hfs_plan_arrangement","apply":"apply_arrangement_plan","receipt":"arrangement_plan_units",
+                "source":"absolute local WAV path and source_window_sec per fragment, no library required",
+                "timing":"start_sec in project seconds or signed gap_sec relative to previous end; duration = source span / playback_rate",
+                "preview":"hfs_compare_preview groups[].plan_id",
+                "replace":"same root, applied source_plan_id, same unit_ids and anchor/end",
+                "limits":{"operations":256,"fragments_per_unit":128}
+            });
+            Ok(capabilities)
         }
         EditorRequest::Query(q) => {
             let snapshot = state
@@ -1487,6 +1496,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
         EditorRequest::Notebook(request) => execute_notebook(host, request),
         EditorRequest::VoicebankOpen(request) => voicebank::execute_open(host, request),
         EditorRequest::VoicebankQuery(request) => voicebank::execute_query(host, request),
+        EditorRequest::PlanArrangement(request) => voicebank::execute_arrangement(host, request),
         EditorRequest::PlanSyllables(request) => voicebank::execute_plan(host, request),
         EditorRequest::ComparePreview(request) => voicebank::execute_compare_preview(host, request),
         EditorRequest::ExportAudio(request) => export::execute_export(host, request),
@@ -1566,7 +1576,7 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
     let write_receipts = playback_rate_receipts(&candidate, &created, &expanded_operations);
     let midi_receipts =
         super::midi::receipts(&snapshot, &candidate, &created, &expanded_operations);
-    let syllable_plan_units = voicebank::apply_bindings(&candidate, &created, &plan_bindings);
+    let applied_units = voicebank::apply_bindings(&candidate, &created, &plan_bindings);
     let created_tracks: Vec<String> = candidate
         .tracks
         .iter()
@@ -1695,7 +1705,19 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
         }
     }
     if committed {
-        voicebank::record_applied(host, &plan_bindings, &syllable_plan_units);
+        voicebank::record_applied(host, &plan_bindings, &applied_units);
+    }
+    let mut arrangement_plan_units = Vec::new();
+    let mut bank_units = Vec::new();
+    for (mut unit, binding) in applied_units.into_iter().zip(&plan_bindings) {
+        if binding.library_id.is_some() {
+            bank_units.push(unit);
+        } else {
+            if let Some(obj) = unit.as_object_mut() {
+                obj.remove("candidate_id");
+            }
+            arrangement_plan_units.push(unit);
+        }
     }
     let result = json!({
         "ok": true,
@@ -1705,7 +1727,8 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
         "created_ids": created,
         "created_track_ids": created_tracks,
         "created_clip_ids": created_clips,
-        "syllable_plan_units": syllable_plan_units,
+        "syllable_plan_units": bank_units,
+        "arrangement_plan_units": arrangement_plan_units,
         "write_receipts": write_receipts,
         "midi_receipts": midi_receipts,
         "normalization_receipts": normalization_receipts,
