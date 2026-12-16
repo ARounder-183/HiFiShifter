@@ -309,8 +309,16 @@ pub(crate) struct EditorClient {
     /// **完全不可见**：出站只有一个 `bool`（投没投出去），投了多大没人知道。用户报的
     /// Out of Memory 之所以只能靠猜，一半原因就在这里。
     outbound_bytes: u64,
+    /// 出站字节按 `OutboundKind` 分槽：reply / state / bulk。
+    ///
+    /// 【为什么要有】`outbound bytes=33 MB` 只说"大"，不说"哪一类大" —— 于是它只能
+    /// 被猜成"参数窗口重发"，不能证明。`Reply` 是 get_param_frames 那种整窗回包，
+    /// `State` 是合并后的提示事件，`Bulk` 是其余通知；三者数量级差两个数量级。
+    outbound_by_kind: [u64; 3],
     /// 上一次汇报时的累计值（用来"只在变化时打一行"）。
     outbound_reported: u64,
+    /// 上一次汇报时各类别的累计值（同上，按槽）。
+    outbound_reported_by_kind: [u64; 3],
     /// 上一次汇报的时刻（汇报窗口见 [`OUTBOUND_REPORT_EVERY`]）。
     outbound_at: std::time::Instant,
 }
@@ -635,7 +643,9 @@ impl EditorClient {
             last_transport_position: f64::NAN,
             transport_pinned_since: None,
             outbound_bytes: 0,
+            outbound_by_kind: [0; 3],
             outbound_reported: 0,
+            outbound_reported_by_kind: [0; 3],
             outbound_at: std::time::Instant::now(),
         }))
     }
@@ -717,7 +727,9 @@ impl EditorClient {
         self.reported_not_ready = false;
         self.pending.clear();
         self.outbound_bytes = 0;
+        self.outbound_by_kind = [0; 3];
         self.outbound_reported = 0;
+        self.outbound_reported_by_kind = [0; 3];
         self.outbound_at = std::time::Instant::now();
         self.opened_at = std::time::Instant::now();
         // 端口由平台在重建时重新挂上；先摘掉，免得关闭过程中的迟到回调往旧端口写。
@@ -809,6 +821,8 @@ impl EditorClient {
         if port.post_message(text) {
             self.post_failures = 0;
             self.outbound_bytes = self.outbound_bytes.saturating_add(text.len() as u64);
+            self.outbound_by_kind[kind.slot()] =
+                self.outbound_by_kind[kind.slot()].saturating_add(text.len() as u64);
             // 【为什么大消息要单独一行】它是唯一能在"渲染进程被一条消息打死"这类
             // 事故里指出**是哪一条**的读数。
             if text.len() >= BIG_MESSAGE_BYTES {
@@ -1188,6 +1202,11 @@ fn report_outbound(state: &Rc<RefCell<EditorClient>>) {
     }
     let delta = state.outbound_bytes - state.outbound_reported;
     state.outbound_reported = state.outbound_bytes;
+    let mut kind_deltas = [0_u64; 3];
+    for slot in 0..3 {
+        kind_deltas[slot] = state.outbound_by_kind[slot] - state.outbound_reported_by_kind[slot];
+        state.outbound_reported_by_kind[slot] = state.outbound_by_kind[slot];
+    }
     state.outbound_at = std::time::Instant::now();
     let per_sec = delta as f64 / elapsed.as_secs_f64().max(0.001);
     drop(state);
@@ -1195,10 +1214,13 @@ fn report_outbound(state: &Rc<RefCell<EditorClient>>) {
         log::Level::Warn,
         "gui_outbound",
         format_args!(
-            "[gui] outbound bytes={} over {:.1}s ({:.0} B/s)",
+            "[gui] outbound bytes={} over {:.1}s ({:.0} B/s) reply={} state={} bulk={}",
             delta,
             elapsed.as_secs_f64(),
-            per_sec
+            per_sec,
+            kind_deltas[0],
+            kind_deltas[1],
+            kind_deltas[2]
         ),
     );
 }
