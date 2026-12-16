@@ -1,4 +1,4 @@
-"""Legacy helper for old MCP instances only. Excluded from the hfs-voicebank workflow.
+"""Legacy helper for old MCP instances only. Excluded from the hfs-use workflow.
 
 Use hfs_plan_syllables and hfs_edit.apply_syllable_plan on current instances.
 This helper reads a v1 voicebank and prints operations for one syllable.
