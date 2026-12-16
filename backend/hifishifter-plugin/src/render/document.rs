@@ -6040,14 +6040,18 @@ impl DocumentSession {
         } else {
             host.frame_period_ms()
         };
+        let compose_started = std::time::Instant::now();
         let view = self.compose_param_view_with(&host, &edits, &root);
+        let compose_ms = compose_started.elapsed().as_millis();
         let target = host.target_param_frames(fp);
         let count = (frame_count as usize)
             .max(1)
             .min(target.saturating_add(1 << 20));
         let step = stride.unwrap_or(1).max(1) as usize;
         let key = hifishifter_kernel::editor::param_authority::canonical_param_key(param);
-        let mask = view.edited_mask(param);
+        // 【借位图，不克隆】`edited_mask` 会为每一次读克隆一份 count 长度的位图并
+        // resize；读路径每次缩放 / 滚动都走这里，借切片就能省掉这份分配。
+        let mask = view.edited.get(&key).map(Vec::as_slice);
         let default = Self::authority_param_default(&host, &root, param);
         let mut orig = Vec::with_capacity(count);
         let mut edit = Vec::with_capacity(count);
@@ -6096,7 +6100,11 @@ impl DocumentSession {
             };
             orig.push(o);
             edit.push(e);
-            edited.push(mask.get(idx).copied().unwrap_or(false));
+            edited.push(
+                mask.and_then(|mask| mask.get(idx))
+                    .copied()
+                    .unwrap_or(false),
+            );
         }
         let edit_sentinel = if param == "dyn" && with_sentinel.unwrap_or(false) {
             Some(edited.iter().map(|flag| !*flag).collect::<Vec<bool>>())
@@ -6193,17 +6201,36 @@ impl DocumentSession {
                 line!(),
                 format_args!(
                     "[param] slow read root={root} param={param} frames={count} stride={step} \
-                     elapsed_ms={elapsed_ms}"
+                     elapsed_ms={elapsed_ms} compose_ms={compose_ms}"
                 ),
             );
         }
-        hifishifter_kernel::log_limiter::emit_limited_key(
+        // 【边沿触发】同窗口、同代次的 view 反复读不该每 1.5 s 写一行 —— 这条读数
+        // 由 GUI 的每次缩放 / 滚动 / 刷新驱动，值没变就没有新信息。状态（窗口 +
+        // 三个代次 + 三态位）变了才写；重复调用直接在这里被哈希挡掉。
+        hifishifter_kernel::log_limiter::emit_on_change(
             log::Level::Debug,
             "param.view.applied",
-            format_args!(
-                "[param] view applied root={root} param={param} stride={step} frames={count}                  authority_revision={}",
-                payload.authority_revision
+            (
+                root.as_str(),
+                param,
+                step,
+                count,
+                payload.authority_revision,
+                payload.baseline_revision,
+                payload.geometry_revision,
+                payload.analysis_pending,
+                payload.pitch_edit_user_modified,
             ),
+            || {
+                format!(
+                    "[param] view applied root={root} param={param} stride={step} frames={count} \
+                     authority_revision={} baseline_revision={} geometry_revision={}",
+                    payload.authority_revision,
+                    payload.baseline_revision,
+                    payload.geometry_revision
+                )
+            },
         );
         Ok(payload)
     }
