@@ -1987,4 +1987,63 @@ mod stride_contract_tests {
         );
         assert!(!payload.truncated);
     }
+    /// VocalShifter 导入后的目标线：第一次 `get_param_frames` 不得把它清零。
+    ///
+    /// 【回归】导入把 `pitch_orig = pitch_edit.clone()`；读路径的 dense 归一化曾在
+    /// 第一次读取时把整条线写 0，`pitch_edit_user_modified` 随即变 false。
+    #[test]
+    fn an_imported_pitch_target_survives_the_first_param_read() {
+        let host = host();
+        let target: Vec<f32> = (0..40).map(|i| 60.0 + (i % 5) as f32).collect();
+        {
+            let mut tl = host.timeline.lock().unwrap();
+            let entry = tl.params_by_root_track.get_mut("track").unwrap();
+            entry.pitch_orig.clear();
+            entry.pitch_edit = target.clone();
+            entry.pitch_edit_user_modified = true;
+            entry.pitch_orig_key = None;
+            entry.pitch_layout_key = None;
+        }
+        let payload = get_param_frames(
+            &host,
+            "track".to_string(),
+            "pitch".to_string(),
+            0,
+            40,
+            None,
+            Some(false),
+            Some(false),
+        );
+        assert!(payload.ok);
+        assert_eq!(
+            payload.edit, target,
+            "the first read must return the imported target, not zeros"
+        );
+        assert_eq!(payload.pitch_edit_user_modified, Some(true));
+        {
+            let tl = host.timeline.lock().unwrap();
+            let entry = &tl.params_by_root_track["track"];
+            assert_eq!(entry.pitch_edit[..40], target[..]);
+            assert!(entry.pitch_edit_user_modified);
+        }
+        // 模拟分析把原线写进来（和 target 不同）：目标仍是目标。
+        {
+            let mut tl = host.timeline.lock().unwrap();
+            let entry = tl.params_by_root_track.get_mut("track").unwrap();
+            entry.pitch_orig = vec![55.0; 40];
+            entry.pitch_orig_key = Some("analysis".into());
+        }
+        let after = get_param_frames(
+            &host,
+            "track".to_string(),
+            "pitch".to_string(),
+            0,
+            40,
+            None,
+            Some(false),
+            Some(false),
+        );
+        assert_eq!(after.edit, target);
+        assert_eq!(after.pitch_edit_user_modified, Some(true));
+    }
 }

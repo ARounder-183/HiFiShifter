@@ -715,20 +715,10 @@ impl TimelineState {
         }
 
         // 与 restore_param_frames 一致：恢复后重算用户编辑标记。
+        // 【不能拿 e 与 orig 的差当判据】target == orig 也是合法的显式目标（导入
+        // 的目标恰好等于分析原线）；0 才是「回到原线」的哨兵。
         if pitch_user_modified {
-            let len = entry.pitch_orig.len().min(entry.pitch_edit.len());
-            let mut modified = false;
-            for i in 0..len {
-                let o = entry.pitch_orig[i];
-                let e = entry.pitch_edit[i];
-                if (e.is_finite() && e > 0.0)
-                    && (!(o.is_finite() && o > 0.0) || (e - o).abs() > 1e-3)
-                {
-                    modified = true;
-                    break;
-                }
-            }
-            entry.pitch_edit_user_modified = modified;
+            entry.pitch_edit_user_modified = entry.pitch_edit.iter().any(|value| *value > 0.0);
         }
 
         // 与 apply_linked_params_to_root_range 一致：写入了用户 pitch 数据时，
@@ -855,17 +845,10 @@ impl TimelineState {
         resize_exact(&mut entry.tension_orig, target, 0.0);
         resize_curve(&mut entry.tension_edit, target, 0.0);
 
-        // 一次性把旧格式的“pitch_edit = pitch_orig 全量副本”规整为稀疏 0 哨兵。
-        // 0 = 没有用户目标，读取/渲染回退到 pitch_orig；非零才是显式编辑。
-        let len = entry.pitch_orig.len().min(entry.pitch_edit.len());
-        for i in 0..len {
-            let e = entry.pitch_edit[i];
-            let o = entry.pitch_orig[i];
-            if !e.is_finite() || e <= 0.0 || (o.is_finite() && o > 0.0 && (e - o).abs() <= 1e-3) {
-                entry.pitch_edit[i] = 0.0;
-            }
-        }
-        entry.pitch_edit_user_modified = entry.pitch_edit.iter().any(|value| *value > 0.0);
+        // 【读路径不得改值】旧格式的「pitch_edit = pitch_orig 全量副本」迁移已经
+        // 搬到加载边界（`TimelineState::migrate_legacy_dense_pitch_edit`）。这里
+        // 只允许增长数组，绝不按值做归一化 —— VocalShifter 导入恰好把两条写成
+        // 同一份曲线，第一次 get_param_frames 曾因此把整条 pitch_edit 清零。
     }
 
     fn migrate_legacy_common_curves_in_entry(entry: &mut TrackParamsState) {
@@ -908,6 +891,47 @@ impl TimelineState {
                 curves.remove("dyn_orig");
             }
         }
+    }
+
+    /// 旧格式一次性迁移：把「`pitch_edit` 是 `pitch_orig` 的全量副本」整条清成 0 哨兵。
+    ///
+    /// 【为什么在加载边界而不是读路径】读路径每次 `get_param_frames` 都会跑，按值
+    /// 逐帧归一化会把 VocalShifter 导入的目标线（`pitch_edit == pitch_orig`）当场
+    /// 清零（2026-12-16 现场）。迁移只在工程加载时跑一次。
+    ///
+    /// 【判据是整条曲线的形状，不是 project_file_version】v7 跨了 dense→sparse 两种
+    /// 语义。只有“长度与 orig 相同、所有 orig>0 的帧逐帧相等、其余帧全 0”这一种
+    /// 形状才是旧副本；sparse 的目标线（中间有 0 洞）不会被误伤 —— 哪怕 target 的
+    /// 某个值恰好等于 orig。
+    pub fn migrate_legacy_dense_pitch_edit(&mut self) -> usize {
+        let mut cleared = 0usize;
+        for entry in self.params_by_root_track.values_mut() {
+            let len = entry.pitch_orig.len();
+            if len == 0 || entry.pitch_edit.len() != len {
+                continue;
+            }
+            let mut dense_copy = true;
+            for i in 0..len {
+                let orig = entry.pitch_orig[i];
+                let edit = entry.pitch_edit[i];
+                if orig.is_finite() && orig > 0.0 {
+                    if !edit.is_finite() || (edit - orig).abs() > 1e-3 {
+                        dense_copy = false;
+                        break;
+                    }
+                } else if edit != 0.0 {
+                    dense_copy = false;
+                    break;
+                }
+            }
+            if !dense_copy {
+                continue;
+            }
+            entry.pitch_edit.fill(0.0);
+            entry.pitch_edit_user_modified = false;
+            cleared += 1;
+        }
+        cleared
     }
 
     /// 旧工程迁移：曲线非默认却未开「气声分离」时，自动置位开关。

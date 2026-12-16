@@ -258,6 +258,15 @@ fn apply_load_migrations(mut pf: ProjectFile) -> ProjectFile {
         }
     }
     pf.timeline.migrate_legacy_common_param_curves();
+    // 旧 dense 格式（pitch_edit 是 pitch_orig 的整条副本）只在这里归零一次；
+    // 读路径 `ensure_params_for_root` 不再按值归一化（那会把 VocalShifter 导入
+    // 的合法目标线清零）。
+    let cleared_dense = pf.timeline.migrate_legacy_dense_pitch_edit();
+    if cleared_dense > 0 {
+        log::info!(
+            "[migrate] cleared {cleared_dense} legacy dense pitch_edit curve(s) to the 0 sentinel"
+        );
+    }
     pf.timeline.migrate_legacy_breath_separation(pf.version);
     pf.timeline.restore_derived_clip_fields();
     /*
@@ -1332,5 +1341,72 @@ mod load_migration_tests {
         assert!((clip.takes[0].gain - 1.0).abs() < 1e-6);
         assert!((clip.gain - 1.0).abs() < 1e-6);
         assert_eq!(clip.takes[0].source_path.as_deref(), Some("C:/audio/a.wav"));
+    }
+    /// 旧 dense 副本的归零只发生在加载边界，且判据是整条曲线的形状。
+    #[test]
+    fn legacy_dense_pitch_edit_is_cleared_once_at_load() {
+        let timeline = serde_json::from_value(serde_json::json!({
+            "tracks": [], "clips": [], "bpm": 120.0, "project_sec": 1.0
+        }))
+        .unwrap();
+        let mut pf = ProjectFile::new(
+            "dense".to_string(),
+            timeline,
+            default_base_scale(),
+            4,
+            4,
+            "1/4".to_string(),
+        );
+        let dense: Vec<f32> = (0..8).map(|i| 55.0 + i as f32).collect();
+        pf.timeline.params_by_root_track.insert(
+            "track".into(),
+            crate::state::TrackParamsState {
+                frame_period_ms: 5.0,
+                pitch_orig: dense.clone(),
+                pitch_edit: dense.clone(),
+                pitch_edit_user_modified: true,
+                ..Default::default()
+            },
+        );
+        let bytes = serde_json::to_vec(&pf).unwrap();
+        let loaded = load_project_file(&bytes).unwrap();
+        let entry = &loaded.timeline.params_by_root_track["track"];
+        assert!(
+            entry.pitch_edit.iter().all(|value| *value == 0.0),
+            "a whole-curve copy of pitch_orig is the legacy dense format"
+        );
+        assert!(!entry.pitch_edit_user_modified);
+
+        // 稀疏目标（中间有 0 洞）即使某个帧等于原线也不得被清掉。
+        let timeline = serde_json::from_value(serde_json::json!({
+            "tracks": [], "clips": [], "bpm": 120.0, "project_sec": 1.0
+        }))
+        .unwrap();
+        let mut sparse = ProjectFile::new(
+            "sparse".to_string(),
+            timeline,
+            default_base_scale(),
+            4,
+            4,
+            "1/4".to_string(),
+        );
+        let orig = vec![60.0f32; 8];
+        let mut edit = orig.clone();
+        edit[4] = 0.0;
+        sparse.timeline.params_by_root_track.insert(
+            "track".into(),
+            crate::state::TrackParamsState {
+                frame_period_ms: 5.0,
+                pitch_orig: orig,
+                pitch_edit: edit.clone(),
+                pitch_edit_user_modified: true,
+                ..Default::default()
+            },
+        );
+        let bytes = serde_json::to_vec(&sparse).unwrap();
+        let loaded = load_project_file(&bytes).unwrap();
+        let entry = &loaded.timeline.params_by_root_track["track"];
+        assert_eq!(entry.pitch_edit, edit);
+        assert!(entry.pitch_edit_user_modified);
     }
 }

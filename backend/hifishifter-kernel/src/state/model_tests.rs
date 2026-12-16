@@ -4711,3 +4711,147 @@ fn place_note_occurrence_still_tiles_a_representable_cycle() {
         .expect("a representable cycle still tiles");
     assert_eq!(placement.cycle_frames, 10);
 }
+
+/// **读路径不得按值归一化**：VocalShifter 形状的导入（pitch_edit 是目标、
+/// pitch_orig 初始为空）在第一次 ensure_params_for_root 之后目标必须原样保留。
+#[test]
+fn a_dense_pitch_target_survives_ensure_params_for_root() {
+    let mut timeline = TimelineState::default();
+    let target: Vec<f32> = (0..40).map(|i| 60.0 + (i % 5) as f32).collect();
+    timeline.params_by_root_track.insert(
+        "root".into(),
+        TrackParamsState {
+            frame_period_ms: 5.0,
+            pitch_edit: target.clone(),
+            pitch_edit_user_modified: true,
+            ..Default::default()
+        },
+    );
+    timeline.ensure_params_for_root("root");
+    {
+        let entry = &timeline.params_by_root_track["root"];
+        assert_eq!(
+            entry.pitch_edit[..40],
+            target[..],
+            "the first read must not zero an imported pitch target"
+        );
+        assert!(entry.pitch_edit_user_modified);
+    }
+    let first_edit = timeline.params_by_root_track["root"].pitch_edit.clone();
+    let first_orig = timeline.params_by_root_track["root"].pitch_orig.clone();
+    timeline.ensure_params_for_root("root");
+    let entry = &timeline.params_by_root_track["root"];
+    assert_eq!(
+        entry.pitch_edit, first_edit,
+        "a second read must change nothing"
+    );
+    assert_eq!(
+        entry.pitch_orig, first_orig,
+        "a second read must change nothing"
+    );
+}
+
+/// **target == orig 是合法目标**：读路径不得把“和原线相等”当没编辑。
+#[test]
+fn ensure_params_for_root_never_normalises_a_target_equal_to_the_original() {
+    let mut timeline = TimelineState::default();
+    let curve: Vec<f32> = (0..40).map(|i| 60.0 + i as f32 * 0.01).collect();
+    timeline.params_by_root_track.insert(
+        "root".into(),
+        TrackParamsState {
+            frame_period_ms: 5.0,
+            pitch_orig: curve.clone(),
+            pitch_edit: curve.clone(),
+            pitch_edit_user_modified: true,
+            ..Default::default()
+        },
+    );
+    timeline.ensure_params_for_root("root");
+    timeline.ensure_params_for_root("root");
+    let entry = &timeline.params_by_root_track["root"];
+    assert_eq!(entry.pitch_edit[..40], curve[..]);
+    assert!(
+        entry.pitch_edit_user_modified,
+        "an explicit target equal to the analysis baseline is still an edit"
+    );
+}
+
+/// 加载迁移：旧 dense 副本整条清零；sparse 的目标（中间有 0 洞）即使个别帧等于
+/// 原线也必须原样保留。
+#[test]
+fn legacy_dense_pitch_edit_normalises_only_the_whole_curve_copy_shape() {
+    let mut timeline = TimelineState::default();
+    let dense: Vec<f32> = (0..8).map(|i| 55.0 + i as f32).collect();
+    timeline.params_by_root_track.insert(
+        "dense".into(),
+        TrackParamsState {
+            frame_period_ms: 5.0,
+            pitch_orig: dense.clone(),
+            pitch_edit: dense.clone(),
+            pitch_edit_user_modified: true,
+            ..Default::default()
+        },
+    );
+    let sparse_orig = vec![60.0f32; 8];
+    let mut sparse_edit = sparse_orig.clone();
+    sparse_edit[4] = 0.0;
+    timeline.params_by_root_track.insert(
+        "sparse".into(),
+        TrackParamsState {
+            frame_period_ms: 5.0,
+            pitch_orig: sparse_orig.clone(),
+            pitch_edit: sparse_edit.clone(),
+            pitch_edit_user_modified: true,
+            ..Default::default()
+        },
+    );
+    let cleared = timeline.migrate_legacy_dense_pitch_edit();
+    assert_eq!(cleared, 1);
+    let dense_entry = &timeline.params_by_root_track["dense"];
+    assert!(dense_entry.pitch_edit.iter().all(|value| *value == 0.0));
+    assert!(!dense_entry.pitch_edit_user_modified);
+    assert_eq!(
+        timeline.params_by_root_track["sparse"].pitch_edit,
+        sparse_edit
+    );
+    assert!(timeline.params_by_root_track["sparse"].pitch_edit_user_modified);
+}
+
+/// 拉伸后重算 user-modified 不能用 `|edit - orig|`：target 恰好等于原线时
+/// 仍然是显式目标（旧实现会在此处把标记清成 false）。
+#[test]
+fn stretch_keeps_a_target_equal_to_the_original() {
+    let mut tl = TimelineState::default();
+    let track_id = tl.tracks[0].id.clone();
+    tl.add_clip(
+        Some(track_id.clone()),
+        Some("StretchEqual".into()),
+        Some(1.0),
+        Some(2.0),
+        Some("C:/audio/a.wav".into()),
+    );
+    let root_track_id = tl.resolve_root_track_id(&track_id).unwrap();
+    tl.ensure_params_for_root(&root_track_id);
+    {
+        let entry = tl.params_by_root_track.get_mut(&root_track_id).unwrap();
+        let len = entry.pitch_edit.len();
+        entry.pitch_orig = vec![60.0f32; len];
+        entry.pitch_edit = vec![60.0f32; len];
+        entry.pitch_edit_user_modified = true;
+    }
+    tl.stretch_linked_params_in_root_range(
+        &root_track_id,
+        &[StretchLinkedRangeSec {
+            old_start_sec: 1.0,
+            old_length_sec: 2.0,
+            new_start_sec: 0.0,
+            new_length_sec: 1.0,
+        }],
+    );
+    let entry = tl.params_by_root_track.get(&root_track_id).unwrap();
+    assert!(
+        entry.pitch_edit_user_modified,
+        "target == orig must stay an explicit target after a stretch"
+    );
+    assert!((entry.pitch_edit[0] - 60.0).abs() < 1e-4);
+}

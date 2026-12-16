@@ -2150,7 +2150,9 @@ fn resolve_path(raw_path: &str, base_dir: Option<&Path>) -> String {
     }
     if let Some(dir) = base_dir {
         let resolved = dir.join(p);
-        return resolved.to_string_lossy().to_string();
+        return crate::import_paths::normalize_import_path(&resolved)
+            .to_string_lossy()
+            .to_string();
     }
     raw_path.to_string()
 }

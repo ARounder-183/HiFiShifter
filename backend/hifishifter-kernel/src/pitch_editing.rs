@@ -887,6 +887,23 @@ mod tests {
         // 所以它同样不会再等 —— 两边是同一个判据，不是两份。
     }
 
+    /// 导入的目标线即使逐帧等于原线，也必须触发处理器渲染。
+    #[test]
+    fn an_imported_pitch_target_equal_to_the_original_still_needs_a_render() {
+        let (mut timeline, root) = timeline_with_curve(true, false);
+        let clip = timeline.clips[0].clone();
+        {
+            let entry = timeline.params_by_root_track.get_mut(&root).unwrap();
+            entry.pitch_orig = vec![60.0; 64];
+            entry.pitch_edit = vec![60.0; 64];
+            entry.pitch_edit_user_modified = true;
+        }
+        assert!(
+            does_clip_need_processor_render(&timeline, &clip, 0.0),
+            "an explicit target equal to the analysis baseline must still render"
+        );
+    }
+
     fn make_clip() -> Clip {
         Clip {
             loop_period_sec: None,
