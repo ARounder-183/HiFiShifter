@@ -9,6 +9,8 @@ mod notebook;
 mod preview;
 mod scope;
 mod voicebank;
+mod waveform;
+mod workspace;
 
 use hifishifter_mcp::{
     discovery::{self, InstanceRecord},
@@ -48,6 +50,7 @@ pub(crate) struct McpControl {
     pub(super) audit: Mutex<std::collections::VecDeque<AuditEntry>>,
     pub(super) next_audit_seq: AtomicU64,
     pub(super) view_revision: Mutex<Option<String>>,
+    pub(super) workspace: Mutex<Option<PathBuf>>,
     view_requests: Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<Value>>>,
     pub(in crate::mcp) voicebank: Mutex<voicebank::VoicebankRegistry>,
 }
@@ -61,6 +64,7 @@ impl Default for McpControl {
             audit: Mutex::new(Default::default()),
             next_audit_seq: AtomicU64::new(0),
             view_revision: Mutex::new(None),
+            workspace: Mutex::new(None),
             view_requests: Mutex::new(Default::default()),
             voicebank: Mutex::new(Default::default()),
         }

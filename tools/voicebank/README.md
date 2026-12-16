@@ -130,17 +130,13 @@ bank/
 
 随后对 session 目录运行 `prepare` 会自动读取 `transcripts.json` / `lyrics.json` 与 `review/sources.json`，沿用 `lineXX` 句 ID 和原录音采样范围，把原录音副本一起带入发布库的 `review/source/`。`prepare` 会跳过 `review/` 下的 WAV，因此不会把原录音误认成句子。
 
-## 单音与标记选样（plan_syllable.py）
+## 单音与标记选样
 
-旧式单音 WAV（如 `ka.wav`）按一个单音节原句处理，输出同样的 `PhraseMarks v1`。`tools/voicebank/plan_syllable.py` 是技能 `hfs-voicebank/scripts/plan_syllable.py` 的同步副本（技能目录里的版本为上游规范），可把 v1 库里的一个已标音节转成待核对的 `hfs_edit` 操作 JSON（不写文件、不联网）：
+旧式单音 WAV（如 `ka.wav`）按一个单音节原句处理，输出同样的 `PhraseMarks v1`。制库与拼接分别见 `hfs-voicebank` 的 `音源制作/流程.md` 和 `人力拼接/流程.md`。
 
-```sh
-python tools/voicebank/plan_syllable.py bank/voicebank.json \
-  --phrase line01 --syllable s1 --track lead --prefix line01_ka \
-  --anchor 2.0 --end 2.62 --fade 0.012 --allow-draft
-```
+拼接通过 [App MCP](../../docs/mcp-api-reference.md) 完成。用 `hfs_plan_syllables` 规划或换样，按单元设置 `normalize`，试听 `hfs_compare_preview` / `hfs_render_preview` 输出的本地 WAV，再用 `hfs_edit` 的 `apply_syllable_plan` 提交选定计划。
 
-默认只接受 `confirmed` 标记；需要试用已听审草稿时显式加 `--allow-draft`。脚本只输出 `operations` 数组，由 Agent 核对源窗、接缝、别名后再提交；完整 CV 原速裁尾、跨样拼接和多音节连读仍需人工规划。制库与选样的详细听审步骤见技能 `hfs-voicebank`（`SKILL.md`、`references/prepare.md`、`references/marks.md`、`references/arrange.md`）。
+`tools/voicebank/plan_syllable.py` 仅供旧 MCP 实例兼容，已退出 Skill 主流程，不再作为拼接规范。
 
 ## 桌面应用 / MCP
 

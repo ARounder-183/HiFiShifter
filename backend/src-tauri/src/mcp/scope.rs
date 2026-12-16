@@ -77,7 +77,7 @@ pub(super) fn compute_scope_revisions(
                 .params_by_root_track
                 .insert(root.id.clone(), params.clone());
         }
-        let fp = hifishifter_kernel::state::timeline_fingerprint(&sub_tl);
+        let fp = hifishifter_kernel::state::timeline_edit_fingerprint(&sub_tl);
         let mut hasher = blake3::Hasher::new();
         hasher.update(instance.as_bytes());
         hasher.update(root.id.as_bytes());

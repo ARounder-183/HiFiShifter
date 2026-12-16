@@ -6,18 +6,30 @@ use super::issue::{VoicebankError, VoicebankErrorCode};
 use super::library::{make_candidate_id, Candidate, LibraryQuery, LoadedLibrary, LoadedPhrase};
 use super::types::*;
 use super::validate::{sha256_file, TIME_EPS};
+use crate::contract::{
+    CurveAnchor, NormalizeSpec, PlanSeamOverride, PlanSyllableMode, SyllablePlanSeams,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const DEFAULT_PLAN_FADE_SEC: f64 = 0.012;
-pub const MIN_PLAYBACK_RATE: f64 = 0.05;
-pub const MAX_PLAYBACK_RATE: f64 = 20.0;
+/// Kept as exported aliases for voicebank callers; the authoritative values
+/// live in the MCP edit contract so plan validation and hfs_edit share them.
+pub const MIN_PLAYBACK_RATE: f64 = crate::contract::PLAYBACK_RATE_MIN;
+pub const MAX_PLAYBACK_RATE: f64 = crate::contract::PLAYBACK_RATE_MAX;
 pub const MIN_SEGMENT_LENGTH_SEC: f64 = 0.001;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanUnitInput {
+    /// Explicit media cuts. No phonetic splitting, automatic fades or stretching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fragments: Option<Vec<crate::contract::VoiceFragment>>,
+    /// Per-parameter contours on this unit's root track, in absolute project seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<std::collections::BTreeMap<String, Vec<crate::contract::CurveAnchor>>>,
+
     pub unit_id: String,
     pub candidate_id: String,
     /// Project-time vowel anchor (`A`) (or transition boundary anchor).
@@ -28,8 +40,32 @@ pub struct PlanUnitInput {
     pub stable_vowel_region_sec: Option<[f64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<String>,
+    /// Planning mode: cv (default), vcv, or cvvc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<PlanSyllableMode>,
+    /// Previous nucleus label required by vcv / cvvc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_vowel: Option<String>,
+    /// Canonical transition candidate ID used by vcv / cvvc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_candidate_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fade_sec: Option<f64>,
+    /// Independent outer (left) fade. Overrides `fade_sec` for the left edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_in_sec: Option<f64>,
+    /// Independent outer (right) fade. Overrides `fade_sec` for the right edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_out_sec: Option<f64>,
+    /// Per-edge and per-role seam/fade overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seams: Option<SyllablePlanSeams>,
+    /// Complete F0 control-point contour in absolute project seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_contour: Option<Vec<CurveAnchor>>,
+    /// Optional placement-time normalization computed once over the full phrase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalize: Option<NormalizeSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gain: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,6 +74,27 @@ pub struct PlanUnitInput {
     /// always rejected. Set `Some(false)` to require confirmed candidates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_unconfirmed_auto: Option<bool>,
+}
+
+/// Old clip ids bound to one planned unit that must be removed before its
+/// regenerated parts are imported.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanReplaceClips {
+    pub unit_id: String,
+    pub clip_ids: Vec<String>,
+}
+
+/// Server-enriched replacement request used by the planning core. The public
+/// MCP request only carries `source_plan_id` and `unit_ids`; the app layer
+/// resolves the applied plan's unit -> part -> clip binding into `old_clips`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanReplaceInput {
+    pub source_plan_id: String,
+    pub unit_ids: Vec<String>,
+    #[serde(default)]
+    pub old_clips: Vec<PlanReplaceClips>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +107,8 @@ pub struct PlanSyllablesInput {
     pub expected_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_scope: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<PlanReplaceInput>,
     pub units: Vec<PlanUnitInput>,
 }
 
@@ -61,6 +120,7 @@ pub enum PlanPartRole {
     Vowel,
     Tail,
     Transition,
+    Vc,
 }
 
 impl PlanPartRole {
@@ -71,6 +131,7 @@ impl PlanPartRole {
             Self::Vowel => "vowel",
             Self::Tail => "tail",
             Self::Transition => "transition",
+            Self::Vc => "vc",
         }
     }
 }
@@ -78,6 +139,10 @@ impl PlanPartRole {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanPart {
     pub role: PlanPartRole,
+    #[serde(default)]
+    pub part_index: usize,
+    #[serde(default)]
+    pub client_id: String,
     pub phrase_id: String,
     pub object_id: String,
     pub candidate_id: String,
@@ -94,9 +159,17 @@ pub struct PlanPart {
     pub gain: f64,
     pub fade_in_sec: f64,
     pub fade_out_sec: f64,
+    #[serde(default = "default_fade_shape")]
+    pub fade_in_shape: f64,
+    #[serde(default = "default_fade_shape")]
+    pub fade_out_shape: f64,
     pub source_fade_in_sec: f64,
     pub source_fade_out_sec: f64,
     pub name: String,
+}
+
+fn default_fade_shape() -> f64 {
+    1.0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -161,6 +234,10 @@ pub struct PlanClipPatch {
     pub name: String,
     pub fade_in_sec: f64,
     pub fade_out_sec: f64,
+    #[serde(default = "default_fade_shape")]
+    pub fade_in_shape: f64,
+    #[serde(default = "default_fade_shape")]
+    pub fade_out_shape: f64,
     pub auto_fade_in_sec: f64,
     pub auto_fade_out_sec: f64,
     pub gain: f32,
@@ -210,6 +287,24 @@ pub enum PlanOperation {
         target_pitch_midi: f32,
         transform: String,
     },
+    /// Complete pitch contour drawn as one `Contour` curve transform.
+    TransformContour {
+        unit_id: String,
+        unit_index: usize,
+        candidate_index: usize,
+        candidate_id: String,
+        track_id: String,
+        param: String,
+        start_sec: f64,
+        end_sec: f64,
+        points: Vec<CurveAnchor>,
+    },
+    /// Remove an already-applied clip bound to a unit being replaced.
+    RemoveClip {
+        unit_id: String,
+        unit_index: usize,
+        clip_id: String,
+    },
 }
 
 impl PlanOperation {
@@ -234,6 +329,7 @@ impl PlanOperation {
                 source_start_sec: Some(*source_start_sec),
                 length_sec: Some(*length_sec),
                 playback_rate: Some(*playback_rate as f32),
+                normalize: None,
             },
             PlanOperation::PatchClip { clip_id, patch, .. } => Operation::PatchClip {
                 clip_id: clip_id.clone(),
@@ -241,6 +337,8 @@ impl PlanOperation {
                     name: Some(patch.name.clone()),
                     fade_in_sec: Some(patch.fade_in_sec),
                     fade_out_sec: Some(patch.fade_out_sec),
+                    fade_in_shape: Some(patch.fade_in_shape),
+                    fade_out_shape: Some(patch.fade_out_shape),
                     auto_fade_in_sec: Some(patch.auto_fade_in_sec),
                     auto_fade_out_sec: Some(patch.auto_fade_out_sec),
                     gain: Some(patch.gain),
@@ -263,8 +361,51 @@ impl PlanOperation {
                     target_midi: *target_pitch_midi,
                 },
             },
+            PlanOperation::TransformContour {
+                track_id,
+                param,
+                start_sec,
+                end_sec,
+                points,
+                ..
+            } => Operation::TransformCurve {
+                track_id: track_id.clone(),
+                param: param.clone(),
+                start_sec: *start_sec,
+                end_sec: *end_sec,
+                transform: CurveTransform::Contour {
+                    points: points.clone(),
+                },
+            },
+            PlanOperation::RemoveClip { clip_id, .. } => Operation::RemoveClip {
+                clip_id: clip_id.clone(),
+            },
         }
     }
+}
+
+fn default_plan_mode() -> PlanSyllableMode {
+    PlanSyllableMode::Cv
+}
+
+/// Handoff geometry between the previous vowel / VC bridge and the target
+/// syllable for CV, VCV, and CVVC placements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanHandoff {
+    pub mode: PlanSyllableMode,
+    pub vowel_anchor_sec: f64,
+    pub target_start_sec: f64,
+    pub target_end_sec: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundary_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_window_sec: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_vowel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_candidate_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -289,6 +430,27 @@ pub struct UnitPlan {
     pub duration_sec: f64,
     pub source_f0_median_midi: Option<f32>,
     pub target_pitch_midi: Option<f32>,
+    /// Echo of the validated complete pitch contour used for this unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_contour: Option<Vec<CurveAnchor>>,
+    /// Requested placement-time normalization specification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalize: Option<NormalizeSpec>,
+    /// Normalization receipt (measured values, resolved target and applied gain).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalization: Option<Value>,
+    /// Already-applied clip ids removed before this unit's regenerated parts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaced_clip_ids: Vec<String>,
+    /// Effective planning mode (cv when omitted).
+    #[serde(default = "default_plan_mode")]
+    pub mode: PlanSyllableMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_vowel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_candidate_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<PlanHandoff>,
     pub gain: f64,
     pub parts: Vec<PlanPart>,
     pub overlaps: Vec<PlanOverlap>,
@@ -308,6 +470,8 @@ pub struct PlanSyllablesOutput {
     pub root_track_id: String,
     pub expected_revision: Option<String>,
     pub expected_scope: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<PlanReplaceInput>,
     pub input_units: Vec<PlanUnitInput>,
     pub units: Vec<UnitPlan>,
     pub operations: Vec<PlanOperation>,
@@ -356,6 +520,7 @@ impl PlanSyllablesOutput {
             root_track_id: self.root_track_id.clone(),
             expected_revision: self.expected_revision.clone(),
             expected_scope: self.expected_scope.clone(),
+            replace: self.replace.clone(),
             units: self.input_units.clone(),
         }
     }
@@ -420,6 +585,8 @@ fn make_window_part(
     };
     PlanPart {
         role,
+        part_index: 0,
+        client_id: String::new(),
         phrase_id: candidate.phrase_id.clone(),
         object_id: candidate.object_id.clone(),
         candidate_id: candidate.candidate_id.clone(),
@@ -436,6 +603,8 @@ fn make_window_part(
         gain,
         fade_in_sec,
         fade_out_sec,
+        fade_in_shape: 1.0,
+        fade_out_shape: 1.0,
         source_fade_in_sec: fade_in_sec * playback_rate,
         source_fade_out_sec: fade_out_sec * playback_rate,
         name: format!("{reading} · {}", role.as_str()),
@@ -480,8 +649,9 @@ fn build_part_operations(
     parts: &[PlanPart],
 ) -> Vec<PlanOperation> {
     let mut operations = Vec::new();
-    for (part_index, part) in parts.iter().enumerate() {
-        let client_id = plan_client_id(unit_index, part_index, part.role);
+    for part in parts {
+        let part_index = part.part_index;
+        let client_id = part.client_id.clone();
         operations.push(PlanOperation::ImportClip {
             unit_id: unit.unit_id.clone(),
             unit_index,
@@ -513,6 +683,8 @@ fn build_part_operations(
                 name: part.name.clone(),
                 fade_in_sec: part.fade_in_sec,
                 fade_out_sec: part.fade_out_sec,
+                fade_in_shape: part.fade_in_shape,
+                fade_out_shape: part.fade_out_shape,
                 auto_fade_in_sec: 0.0,
                 auto_fade_out_sec: 0.0,
                 gain: part.gain as f32,
@@ -937,6 +1109,14 @@ fn base_unit_fields(
         duration_sec: 0.0,
         source_f0_median_midi: candidate.and_then(|candidate| candidate.f0_median_midi),
         target_pitch_midi: unit.target_pitch_midi.filter(|value| value.is_finite()),
+        pitch_contour: None,
+        normalize: unit.normalize.clone(),
+        normalization: None,
+        replaced_clip_ids: Vec::new(),
+        mode: unit.mode.unwrap_or(PlanSyllableMode::Cv),
+        previous_vowel: unit.previous_vowel.clone(),
+        transition_candidate_id: unit.transition_candidate_id.clone(),
+        handoff: None,
         gain: unit
             .gain
             .filter(|value| value.is_finite() && *value >= 0.0)
@@ -950,6 +1130,1151 @@ fn base_unit_fields(
         notes: Vec::new(),
         ok: false,
     }
+}
+
+/// Resolved fade inputs for one unit after validation/sanitization.
+#[derive(Debug, Clone)]
+struct FadeSettings {
+    /// Internal head/vowel/tail overlap fade (default 0.012s, clamped by the
+    /// stable body/region in the three-part split).
+    default_fade_sec: f64,
+    /// Validated explicit `unit.fade_sec` (used as whole-clip edge fade).
+    raw_fade_sec: Option<f64>,
+    fade_in_sec: Option<f64>,
+    fade_out_sec: Option<f64>,
+    seams: Option<SyllablePlanSeams>,
+}
+
+impl FadeSettings {
+    fn whole_fades(&self) -> (f64, f64) {
+        (
+            self.fade_in_sec.or(self.raw_fade_sec).unwrap_or(0.0),
+            self.fade_out_sec.or(self.raw_fade_sec).unwrap_or(0.0),
+        )
+    }
+}
+
+fn sanitize_seam_value(
+    unit: &PlanUnitInput,
+    unit_index: usize,
+    field_path: String,
+    value: Option<f64>,
+    conflicts: &mut Vec<PlanConflict>,
+) -> Option<f64> {
+    match value {
+        Some(value) if !value.is_finite() || value < 0.0 => {
+            conflicts.push(conflict(
+                "INVALID_FADE",
+                VoicebankErrorCode::InvalidArgument,
+                format!("{field_path} {value} must be finite and >= 0"),
+                Some(unit),
+                Some(unit_index),
+                None,
+                field_path,
+                None,
+            ));
+            None
+        }
+        other => other,
+    }
+}
+
+fn sanitize_seam_override(
+    unit: &PlanUnitInput,
+    unit_index: usize,
+    role: &str,
+    source: &PlanSeamOverride,
+    conflicts: &mut Vec<PlanConflict>,
+) -> PlanSeamOverride {
+    let base = format!("unit[{unit_index}].seams.{role}");
+    let sanitize_fade = |field: &str, value: Option<f64>, conflicts: &mut Vec<PlanConflict>| {
+        sanitize_seam_value(
+            unit,
+            unit_index,
+            format!("{base}.{field}"),
+            value,
+            conflicts,
+        )
+    };
+    PlanSeamOverride {
+        fade_sec: sanitize_fade("fade_sec", source.fade_sec, conflicts),
+        fade_in_sec: sanitize_fade("fade_in_sec", source.fade_in_sec, conflicts),
+        fade_out_sec: sanitize_fade("fade_out_sec", source.fade_out_sec, conflicts),
+        shape: sanitize_fade("shape", source.shape, conflicts),
+        fade_in_shape: sanitize_fade("fade_in_shape", source.fade_in_shape, conflicts),
+        fade_out_shape: sanitize_fade("fade_out_shape", source.fade_out_shape, conflicts),
+    }
+}
+
+fn sanitize_seams(
+    unit: &PlanUnitInput,
+    unit_index: usize,
+    seams: &Option<SyllablePlanSeams>,
+    conflicts: &mut Vec<PlanConflict>,
+) -> Option<SyllablePlanSeams> {
+    let seams = seams.as_ref()?;
+    Some(SyllablePlanSeams {
+        left: seams
+            .left
+            .as_ref()
+            .map(|source| sanitize_seam_override(unit, unit_index, "left", source, conflicts)),
+        right: seams
+            .right
+            .as_ref()
+            .map(|source| sanitize_seam_override(unit, unit_index, "right", source, conflicts)),
+        head: seams
+            .head
+            .as_ref()
+            .map(|source| sanitize_seam_override(unit, unit_index, "head", source, conflicts)),
+        vowel: seams
+            .vowel
+            .as_ref()
+            .map(|source| sanitize_seam_override(unit, unit_index, "vowel", source, conflicts)),
+        tail: seams
+            .tail
+            .as_ref()
+            .map(|source| sanitize_seam_override(unit, unit_index, "tail", source, conflicts)),
+        transition: seams.transition.as_ref().map(|source| {
+            sanitize_seam_override(unit, unit_index, "transition", source, conflicts)
+        }),
+        vc: seams
+            .vc
+            .as_ref()
+            .map(|source| sanitize_seam_override(unit, unit_index, "vc", source, conflicts)),
+    })
+}
+
+fn is_neighbour_role(role: PlanPartRole) -> bool {
+    matches!(role, PlanPartRole::Transition | PlanPartRole::Vc)
+}
+
+fn finalize_parts(unit_index: usize, parts: &mut [PlanPart]) {
+    for (part_index, part) in parts.iter_mut().enumerate() {
+        part.part_index = part_index;
+        part.client_id = plan_client_id(unit_index, part_index, part.role);
+    }
+}
+
+fn apply_seams(seams: &Option<SyllablePlanSeams>, parts: &mut [PlanPart]) {
+    let Some(seams) = seams else {
+        return;
+    };
+    let first_main = parts.iter().position(|part| !is_neighbour_role(part.role));
+    let last_main = parts.iter().rposition(|part| !is_neighbour_role(part.role));
+    if let (Some(index), Some(source)) = (first_main, seams.left.as_ref()) {
+        if let Some(fade) = source.fade_in_sec.or(source.fade_sec) {
+            parts[index].fade_in_sec = fade;
+        }
+        if let Some(shape) = source.fade_in_shape.or(source.shape) {
+            parts[index].fade_in_shape = shape;
+        }
+    }
+    if let (Some(index), Some(source)) = (last_main, seams.right.as_ref()) {
+        if let Some(fade) = source.fade_out_sec.or(source.fade_sec) {
+            parts[index].fade_out_sec = fade;
+        }
+        if let Some(shape) = source.fade_out_shape.or(source.shape) {
+            parts[index].fade_out_shape = shape;
+        }
+    }
+    let role_overrides = [
+        (PlanPartRole::Head, seams.head.as_ref()),
+        (PlanPartRole::Vowel, seams.vowel.as_ref()),
+        (PlanPartRole::Tail, seams.tail.as_ref()),
+        (PlanPartRole::Transition, seams.transition.as_ref()),
+        (PlanPartRole::Vc, seams.vc.as_ref()),
+    ];
+    for (role, source) in role_overrides {
+        let Some(source) = source else { continue };
+        for part in parts.iter_mut().filter(|part| part.role == role) {
+            if let Some(fade) = source.fade_in_sec.or(source.fade_sec) {
+                part.fade_in_sec = fade;
+            }
+            if let Some(fade) = source.fade_out_sec.or(source.fade_sec) {
+                part.fade_out_sec = fade;
+            }
+            if let Some(shape) = source.fade_in_shape.or(source.shape) {
+                part.fade_in_shape = shape;
+            }
+            if let Some(shape) = source.fade_out_shape.or(source.shape) {
+                part.fade_out_shape = shape;
+            }
+        }
+    }
+    for part in parts {
+        part.source_fade_in_sec = part.fade_in_sec * part.playback_rate;
+        part.source_fade_out_sec = part.fade_out_sec * part.playback_rate;
+    }
+}
+
+fn apply_unit_normalization(
+    library: &LoadedLibrary,
+    unit: &PlanUnitInput,
+    unit_index: usize,
+    unit_plan: &mut UnitPlan,
+    conflicts: &mut Vec<PlanConflict>,
+) {
+    let Some(spec) = &unit.normalize else {
+        return;
+    };
+    let mut windows: Vec<(&std::path::Path, f64, f64)> = Vec::with_capacity(unit_plan.parts.len());
+    for part in &unit_plan.parts {
+        let Some((part_phrase, _)) = library.find_phrase_by_candidate_id(&part.candidate_id) else {
+            let message = format!(
+                "normalize: part candidate '{}' is missing from the loaded library",
+                part.candidate_id
+            );
+            conflicts.push(conflict(
+                "NORMALIZATION_FAILED",
+                VoicebankErrorCode::InvalidArgument,
+                format!("normalization failed: {message}"),
+                Some(unit),
+                Some(unit_index),
+                None,
+                "normalize",
+                Some(json!({ "error": message })),
+            ));
+            return;
+        };
+        windows.push((
+            part_phrase.wav_path.as_path(),
+            part.source_start_sec,
+            part.source_end_sec,
+        ));
+    }
+    match crate::normalize::normalize_windows(&windows, spec, "normalize") {
+        Ok(outcome) => {
+            let normalization_gain = f64::from(outcome.gain);
+            let unit_gain = unit_plan.gain;
+            for part in &mut unit_plan.parts {
+                part.gain *= normalization_gain;
+            }
+            let mut details = outcome.details;
+            if let Some(object) = details.as_object_mut() {
+                object.insert("scope".into(), json!("unit_parts_union"));
+                object.insert("unit_gain".into(), json!(unit_gain));
+                object.insert(
+                    "applied_normalization_gain".into(),
+                    json!(normalization_gain),
+                );
+            }
+            unit_plan.normalization = Some(details);
+        }
+        Err(message) => conflicts.push(conflict(
+            "NORMALIZATION_FAILED",
+            VoicebankErrorCode::InvalidArgument,
+            format!("normalization failed: {message}"),
+            Some(unit),
+            Some(unit_index),
+            None,
+            "normalize",
+            Some(json!({ "error": message })),
+        )),
+    }
+}
+
+fn main_pitch_window(parts: &[PlanPart]) -> Option<(f64, f64)> {
+    let mut main_start = f64::INFINITY;
+    let mut main_end = f64::NEG_INFINITY;
+    for part in parts.iter().filter(|part| !is_neighbour_role(part.role)) {
+        if part.project_start_sec.is_finite() {
+            main_start = main_start.min(part.project_start_sec);
+        }
+        if part.project_end_sec.is_finite() {
+            main_end = main_end.max(part.project_end_sec);
+        }
+    }
+    (main_start.is_finite() && main_end.is_finite() && main_end > main_start)
+        .then_some((main_start, main_end))
+}
+
+const MAX_PITCH_CONTOUR_POINTS: usize = 512;
+const PITCH_CONTOUR_TIME_TOLERANCE_SEC: f64 = 1e-3;
+
+fn validate_pitch_contour(
+    unit: &PlanUnitInput,
+    unit_index: usize,
+    main_window_sec: Option<(f64, f64)>,
+    points: &[CurveAnchor],
+) -> Vec<PlanConflict> {
+    let mut conflicts = Vec::new();
+    if points.len() < 2 || points.len() > MAX_PITCH_CONTOUR_POINTS {
+        conflicts.push(conflict(
+            "PITCH_CONTOUR_INVALID",
+            VoicebankErrorCode::InvalidArgument,
+            format!(
+                "pitch_contour must contain between 2 and {MAX_PITCH_CONTOUR_POINTS} points; got {}",
+                points.len()
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            "pitch_contour",
+            Some(json!({ "point_count": points.len() })),
+        ));
+        return conflicts;
+    }
+    let mut previous_time: Option<f64> = None;
+    for (point_index, point) in points.iter().enumerate() {
+        if !point.time_sec.is_finite() {
+            conflicts.push(conflict(
+                "PITCH_CONTOUR_INVALID",
+                VoicebankErrorCode::InvalidArgument,
+                format!("pitch_contour[{point_index}].time_sec must be finite"),
+                Some(unit),
+                Some(unit_index),
+                None,
+                format!("pitch_contour[{point_index}].time_sec"),
+                None,
+            ));
+        } else {
+            if let Some(previous) = previous_time {
+                if point.time_sec <= previous {
+                    conflicts.push(conflict(
+                        "PITCH_CONTOUR_INVALID",
+                        VoicebankErrorCode::InvalidArgument,
+                        format!(
+                            "pitch_contour[{point_index}].time_sec {} must be strictly greater than previous point time {previous}",
+                            point.time_sec
+                        ),
+                        Some(unit),
+                        Some(unit_index),
+                        None,
+                        format!("pitch_contour[{point_index}].time_sec"),
+                        Some(json!({
+                            "previous_time_sec": previous,
+                            "time_sec": point.time_sec,
+                        })),
+                    ));
+                }
+            }
+            previous_time = Some(point.time_sec);
+        }
+        if !point.value.is_finite() || !(0.0..=127.0).contains(&point.value) {
+            conflicts.push(conflict(
+                "PITCH_CONTOUR_INVALID",
+                VoicebankErrorCode::InvalidArgument,
+                format!(
+                    "pitch_contour[{point_index}].value {} must be finite and within 0..=127",
+                    point.value
+                ),
+                Some(unit),
+                Some(unit_index),
+                None,
+                format!("pitch_contour[{point_index}].value"),
+                Some(json!({ "value": point.value })),
+            ));
+        }
+    }
+    if let Some((main_start, main_end)) = main_window_sec {
+        let first = &points[0];
+        if first.time_sec.is_finite()
+            && (first.time_sec - main_start).abs() > PITCH_CONTOUR_TIME_TOLERANCE_SEC
+        {
+            conflicts.push(conflict(
+                "PITCH_CONTOUR_RANGE_MISMATCH",
+                VoicebankErrorCode::InvalidArgument,
+                format!(
+                    "pitch_contour[0].time_sec {} must match main unit window start {main_start:.6} within {PITCH_CONTOUR_TIME_TOLERANCE_SEC}",
+                    first.time_sec
+                ),
+                Some(unit),
+                Some(unit_index),
+                None,
+                "pitch_contour[0].time_sec",
+                Some(json!({
+                    "expected_sec": main_start,
+                    "actual_sec": first.time_sec,
+                })),
+            ));
+        }
+        let last_index = points.len() - 1;
+        let last = &points[last_index];
+        if last.time_sec.is_finite()
+            && (last.time_sec - main_end).abs() > PITCH_CONTOUR_TIME_TOLERANCE_SEC
+        {
+            conflicts.push(conflict(
+                "PITCH_CONTOUR_RANGE_MISMATCH",
+                VoicebankErrorCode::InvalidArgument,
+                format!(
+                    "pitch_contour[{last_index}].time_sec {} must match main unit window end {main_end:.6} within {PITCH_CONTOUR_TIME_TOLERANCE_SEC}",
+                    last.time_sec
+                ),
+                Some(unit),
+                Some(unit_index),
+                None,
+                format!("pitch_contour[{last_index}].time_sec"),
+                Some(json!({
+                    "expected_sec": main_end,
+                    "actual_sec": last.time_sec,
+                })),
+            ));
+        }
+    }
+    conflicts
+}
+
+fn plan_mode_name(mode: PlanSyllableMode) -> &'static str {
+    match mode {
+        PlanSyllableMode::Cv => "cv",
+        PlanSyllableMode::Vcv => "vcv",
+        PlanSyllableMode::Cvvc => "cvvc",
+    }
+}
+
+fn normalized_phone_label(value: &str) -> String {
+    value.trim().to_ascii_lowercase()
+}
+
+/// Validate mode/field combinations that do not depend on the resolved
+/// candidate. CV is the default; VCV/CVVC require explicit mode selection.
+fn validate_mode_fields(
+    unit: &PlanUnitInput,
+    unit_index: usize,
+    conflicts: &mut Vec<PlanConflict>,
+) {
+    match unit.mode {
+        Some(PlanSyllableMode::Cv) => {
+            for (field, present) in [
+                ("previous_vowel", unit.previous_vowel.is_some()),
+                (
+                    "transition_candidate_id",
+                    unit.transition_candidate_id.is_some(),
+                ),
+                ("transition", unit.transition.is_some()),
+            ] {
+                if present {
+                    conflicts.push(conflict(
+                        "MODE_CONFLICTS",
+                        VoicebankErrorCode::InvalidArgument,
+                        format!(
+                            "mode 'cv' cannot be combined with {field}; omit {field} or select mode 'vcv'/'cvvc'"
+                        ),
+                        Some(unit),
+                        Some(unit_index),
+                        None,
+                        field,
+                        None,
+                    ));
+                }
+            }
+        }
+        None => {
+            for field in [
+                ("previous_vowel", unit.previous_vowel.is_some()),
+                (
+                    "transition_candidate_id",
+                    unit.transition_candidate_id.is_some(),
+                ),
+            ] {
+                if field.1 {
+                    conflicts.push(conflict(
+                        "MODE_REQUIRED",
+                        VoicebankErrorCode::InvalidArgument,
+                        format!(
+                            "{} requires an explicit mode; set mode=\"vcv\" or mode=\"cvvc\"",
+                            field.0
+                        ),
+                        Some(unit),
+                        Some(unit_index),
+                        None,
+                        field.0,
+                        None,
+                    ));
+                }
+            }
+        }
+        Some(PlanSyllableMode::Vcv) | Some(PlanSyllableMode::Cvvc) => {}
+    }
+}
+
+fn check_transition_candidate_review(
+    unit: &PlanUnitInput,
+    unit_index: usize,
+    candidate: &Candidate,
+    field_path: &str,
+    allow_auto: bool,
+    conflicts: &mut Vec<PlanConflict>,
+    notes: &mut Vec<String>,
+) {
+    match candidate.effective_review_state {
+        ReviewState::Confirmed => {}
+        ReviewState::AutoDraft => {
+            if !allow_auto {
+                conflicts.push(conflict(
+                    "REVIEW_REQUIRED",
+                    VoicebankErrorCode::ReviewRequired,
+                    format!(
+                        "transition candidate '{}' is auto_draft and allow_unconfirmed_auto is false",
+                        candidate.candidate_id
+                    ),
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    field_path,
+                    Some(json!({ "effective_review_state": "auto_draft" })),
+                ));
+            } else {
+                notes.push(format!(
+                    "transition candidate '{}' is auto_draft; allowed as an explicit trial plan",
+                    candidate.candidate_id
+                ));
+            }
+        }
+        ReviewState::NeedsReview => conflicts.push(conflict(
+            "REVIEW_REQUIRED",
+            VoicebankErrorCode::ReviewRequired,
+            format!(
+                "transition candidate '{}' is needs_review and excluded from arrangement plans",
+                candidate.candidate_id
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            Some(json!({ "effective_review_state": "needs_review" })),
+        )),
+        ReviewState::Disabled => conflicts.push(conflict(
+            "REVIEW_REQUIRED",
+            VoicebankErrorCode::ReviewRequired,
+            format!(
+                "transition candidate '{}' is disabled and excluded from arrangement plans",
+                candidate.candidate_id
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            Some(json!({ "effective_review_state": "disabled" })),
+        )),
+    }
+}
+
+fn resolve_mode_transition<'a>(
+    library: &'a LoadedLibrary,
+    target_candidate: &Candidate,
+    unit: &PlanUnitInput,
+) -> Result<(&'a LoadedPhrase, Candidate, &'static str), (&'static str, String, &'static str)> {
+    let (selector, field_path) = if let Some(value) = unit
+        .transition_candidate_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        (value, "transition_candidate_id")
+    } else if let Some(value) = unit
+        .transition
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        (value, "transition")
+    } else {
+        return Err((
+            "TRANSITION_NOT_FOUND",
+            "mode vcv/cvvc requires transition_candidate_id (or a legacy transition selector within the target phrase)".into(),
+            "transition_candidate_id",
+        ));
+    };
+    if let Some((phrase, transition_candidate)) = library.find_phrase_by_candidate_id(selector) {
+        if transition_candidate.kind != CandidateKind::Transition {
+            return Err((
+                "INVALID_TRANSITION_CANDIDATE",
+                format!(
+                    "candidate '{}' is not a transition candidate",
+                    transition_candidate.candidate_id
+                ),
+                field_path,
+            ));
+        }
+        return Ok((phrase, transition_candidate, field_path));
+    }
+    match resolve_transition_selector(library, target_candidate, selector) {
+        Ok(candidate) => {
+            let Some(phrase) = library.phrase(&candidate.phrase_id) else {
+                return Err((
+                    "TRANSITION_NOT_FOUND",
+                    format!(
+                        "transition phrase '{}' could not be loaded",
+                        candidate.phrase_id
+                    ),
+                    field_path,
+                ));
+            };
+            Ok((phrase, candidate, field_path))
+        }
+        Err(message) => Err(("TRANSITION_NOT_FOUND", message, field_path)),
+    }
+}
+
+struct ModeTransitionInfo<'a> {
+    phrase: &'a LoadedPhrase,
+    candidate: Candidate,
+    field_path: &'static str,
+    boundary_sec: f64,
+    right_sec: f64,
+    target_onset_end_sec: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_and_validate_mode_transition<'a>(
+    library: &'a LoadedLibrary,
+    target_phrase: &LoadedPhrase,
+    target_candidate: &Candidate,
+    mode: PlanSyllableMode,
+    unit: &PlanUnitInput,
+    unit_index: usize,
+    allow_auto: bool,
+    conflicts: &mut Vec<PlanConflict>,
+    notes: &mut Vec<String>,
+    media_cache: &mut HashMap<String, MediaState>,
+    media_hashes: &mut BTreeMap<String, String>,
+) -> Option<ModeTransitionInfo<'a>> {
+    let (transition_phrase, transition_candidate, field_path) =
+        match resolve_mode_transition(library, target_candidate, unit) {
+            Ok(resolved) => resolved,
+            Err((code, message, field_path)) => {
+                conflicts.push(conflict(
+                    code,
+                    VoicebankErrorCode::MarkReferenceInvalid,
+                    message,
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    field_path,
+                    None,
+                ));
+                return None;
+            }
+        };
+    media_hashes.insert(
+        transition_phrase.entry.phrase_id.clone(),
+        transition_phrase.entry.content_sha256.clone(),
+    );
+    if transition_candidate.content_sha256 != transition_phrase.entry.content_sha256 {
+        conflicts.push(conflict(
+            "MEDIA_HASH_MISMATCH",
+            VoicebankErrorCode::MediaHashMismatch,
+            format!(
+                "transition candidate media hash does not match phrase '{}'",
+                transition_phrase.entry.phrase_id
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            Some(json!({
+                "candidate_content_sha256": transition_candidate.content_sha256,
+                "phrase_content_sha256": transition_phrase.entry.content_sha256,
+            })),
+        ));
+    } else if verify_media(transition_phrase, media_cache) == MediaState::Mismatch {
+        conflicts.push(conflict(
+            "MEDIA_HASH_MISMATCH",
+            VoicebankErrorCode::MediaHashMismatch,
+            format!(
+                "transition media file '{}' SHA-256 no longer matches content_sha256 '{}'",
+                transition_phrase.entry.wav_rel_path, transition_phrase.entry.content_sha256
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            Some(json!({
+                "wav_rel_path": transition_phrase.entry.wav_rel_path,
+                "expected_content_sha256": transition_phrase.entry.content_sha256,
+            })),
+        ));
+    }
+    check_transition_candidate_review(
+        unit,
+        unit_index,
+        &transition_candidate,
+        field_path,
+        allow_auto,
+        conflicts,
+        notes,
+    );
+    if transition_candidate.kind != CandidateKind::Transition {
+        conflicts.push(conflict(
+            "INVALID_TRANSITION_CANDIDATE",
+            VoicebankErrorCode::MarkReferenceInvalid,
+            format!(
+                "candidate '{}' is not a transition candidate",
+                transition_candidate.candidate_id
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            None,
+        ));
+        return None;
+    }
+    if transition_candidate.transition_kind != Some(TransitionKind::CrossSyllableVc) {
+        conflicts.push(conflict(
+            "TRANSITION_KIND_MISMATCH",
+            VoicebankErrorCode::MarkReferenceInvalid,
+            format!(
+                "mode {} requires a cross_syllable_vc transition; candidate '{}' has kind {:?}",
+                plan_mode_name(mode),
+                transition_candidate.candidate_id,
+                transition_candidate
+                    .transition_kind
+                    .map(|kind| kind.as_str())
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            Some(json!({
+                "transition_kind": transition_candidate.transition_kind.map(|kind| kind.as_str()),
+            })),
+        ));
+        return None;
+    }
+    let Some(boundary) = transition_candidate
+        .boundary_sec
+        .filter(|value| value.is_finite())
+    else {
+        conflicts.push(conflict(
+            "TRANSITION_BOUNDARY_INVALID",
+            VoicebankErrorCode::MarkReferenceInvalid,
+            format!(
+                "transition candidate '{}' has no finite boundary_sec",
+                transition_candidate.candidate_id
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            None,
+        ));
+        return None;
+    };
+
+    let same_phrase = transition_phrase.entry.phrase_id == target_phrase.entry.phrase_id;
+    if mode == PlanSyllableMode::Vcv && !same_phrase {
+        conflicts.push(conflict(
+            "TRANSITION_PHRASE_MISMATCH",
+            VoicebankErrorCode::MarkReferenceInvalid,
+            format!(
+                "mode vcv requires a transition from the target phrase '{}'; candidate '{}' belongs to '{}'",
+                target_phrase.entry.phrase_id,
+                transition_candidate.candidate_id,
+                transition_phrase.entry.phrase_id
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            Some(json!({
+                "target_phrase_id": target_phrase.entry.phrase_id,
+                "transition_phrase_id": transition_phrase.entry.phrase_id,
+            })),
+        ));
+        return None;
+    }
+    let syllables = &transition_phrase.marks.syllables;
+    let from_index = syllables.iter().position(|syllable| {
+        syllable.id.as_str()
+            == transition_candidate
+                .from_syllable_id
+                .as_deref()
+                .unwrap_or("")
+    });
+    let to_id = transition_candidate.to_syllable_id.as_deref();
+    let to_index = to_id.and_then(|id| syllables.iter().position(|syllable| syllable.id == id));
+    let adjacent = matches!((from_index, to_index), (Some(from), Some(to)) if to == from + 1);
+    if !adjacent {
+        conflicts.push(conflict(
+            "TRANSITION_NOT_ADJACENT",
+            VoicebankErrorCode::MarkReferenceInvalid,
+            format!(
+                "transition candidate '{}' must link adjacent syllables in phrase '{}' (from '{}', to {:?})",
+                transition_candidate.candidate_id,
+                transition_phrase.entry.phrase_id,
+                transition_candidate
+                    .from_syllable_id
+                    .as_deref()
+                    .unwrap_or(""),
+                transition_candidate.to_syllable_id
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            Some(json!({
+                "from_syllable_id": transition_candidate.from_syllable_id,
+                "to_syllable_id": transition_candidate.to_syllable_id,
+            })),
+        ));
+        return None;
+    }
+    if (mode == PlanSyllableMode::Vcv || same_phrase)
+        && to_id != Some(target_candidate.object_id.as_str())
+    {
+        conflicts.push(conflict(
+            "TRANSITION_NOT_ADJACENT",
+            VoicebankErrorCode::MarkReferenceInvalid,
+            format!(
+                "transition candidate '{}' leads to syllable '{}' rather than target syllable '{}'",
+                transition_candidate.candidate_id,
+                transition_candidate
+                    .to_syllable_id
+                    .as_deref()
+                    .unwrap_or("<none>"),
+                target_candidate.object_id
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            Some(json!({
+                "expected_to_syllable_id": target_candidate.object_id,
+                "actual_to_syllable_id": transition_candidate.to_syllable_id,
+            })),
+        ));
+        return None;
+    }
+
+    let Some(previous_vowel_raw) = unit
+        .previous_vowel
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        conflicts.push(conflict(
+            "PREVIOUS_VOWEL_REQUIRED",
+            VoicebankErrorCode::InvalidArgument,
+            format!(
+                "mode {} requires a non-empty previous_vowel",
+                plan_mode_name(mode)
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            "previous_vowel",
+            None,
+        ));
+        return None;
+    };
+    let Some(previous_syllable) = transition_phrase.marks.syllables.iter().find(|syllable| {
+        syllable.id.as_str()
+            == transition_candidate
+                .from_syllable_id
+                .as_deref()
+                .unwrap_or("")
+    }) else {
+        conflicts.push(conflict(
+            "PREVIOUS_VOWEL_MISMATCH",
+            VoicebankErrorCode::MarkReferenceInvalid,
+            format!(
+                "previous syllable '{}' is missing from transition phrase '{}'",
+                transition_candidate
+                    .from_syllable_id
+                    .as_deref()
+                    .unwrap_or(""),
+                transition_phrase.entry.phrase_id
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            "previous_vowel",
+            None,
+        ));
+        return None;
+    };
+    let previous_requested = normalized_phone_label(previous_vowel_raw);
+    let previous_syllable_phones: Vec<&PhoneSegment> = previous_syllable
+        .phone_ids
+        .iter()
+        .filter_map(|phone_id| {
+            transition_phrase
+                .marks
+                .phones
+                .iter()
+                .find(|phone| phone.id == *phone_id)
+        })
+        .collect();
+    let previous_nuclei: Vec<&PhoneSegment> = previous_syllable_phones
+        .into_iter()
+        .filter(|phone| phone.role == PhoneRole::Nucleus)
+        .collect();
+    let available_nuclei: Vec<&str> = previous_nuclei
+        .iter()
+        .map(|phone| phone.label.as_str())
+        .collect();
+    let matching_nuclei: Vec<&PhoneSegment> = previous_nuclei
+        .iter()
+        .copied()
+        .filter(|phone| normalized_phone_label(&phone.label) == previous_requested)
+        .collect();
+    if matching_nuclei.is_empty() {
+        conflicts.push(conflict(
+            "PREVIOUS_VOWEL_MISMATCH",
+            VoicebankErrorCode::InvalidArgument,
+            format!(
+                "previous_vowel '{}' does not match a nucleus phone of previous syllable '{}' ({:?})",
+                previous_vowel_raw, previous_syllable.id, available_nuclei
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            "previous_vowel",
+            Some(json!({
+                "requested": previous_vowel_raw,
+                "available_nuclei": available_nuclei,
+            })),
+        ));
+        return None;
+    }
+    let Some(previous_nucleus) = matching_nuclei.iter().copied().find(|phone| {
+        phone.start_sec.is_finite()
+            && phone.end_sec.is_finite()
+            && phone.start_sec <= transition_candidate.start_sec + TIME_EPS
+            && transition_candidate.start_sec < phone.end_sec
+    }) else {
+        conflicts.push(conflict(
+            "PREVIOUS_VOWEL_MISMATCH",
+            VoicebankErrorCode::InvalidArgument,
+            format!(
+                "transition start {:.6}s is not inside previous nucleus '{}' of '{}'",
+                transition_candidate.start_sec, previous_vowel_raw, previous_syllable.id
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            "previous_vowel",
+            Some(json!({
+                "transition_start_sec": transition_candidate.start_sec,
+                "previous_nucleus_windows_sec": matching_nuclei.iter().map(|phone| [phone.start_sec, phone.end_sec]).collect::<Vec<_>>(),
+            })),
+        ));
+        return None;
+    };
+
+    let tolerance = 1.0 / f64::from(transition_phrase.marks.sample_rate.max(1));
+    let consonant = transition_candidate
+        .phones
+        .iter()
+        .find(|phone| {
+            phone.role == PhoneRole::Onset
+                && phone.start_sec >= previous_nucleus.end_sec - tolerance
+        })
+        .or_else(|| {
+            transition_candidate
+                .phones
+                .iter()
+                .find(|phone| phone.role == PhoneRole::Onset)
+        })
+        .map(|phone| (phone.label.clone(), phone.start_sec, phone.end_sec))
+        .or_else(|| {
+            transition_phrase
+                .marks
+                .phones
+                .iter()
+                .find(|phone| {
+                    phone.role == PhoneRole::Onset
+                        && phone.start_sec >= previous_nucleus.end_sec - tolerance
+                })
+                .map(|phone| (phone.label.clone(), phone.start_sec, phone.end_sec))
+        });
+    let Some((consonant_label, consonant_start, consonant_end)) = consonant else {
+        conflicts.push(conflict(
+            "TRANSITION_ONSET_MISMATCH",
+            VoicebankErrorCode::MarkReferenceInvalid,
+            format!(
+                "transition candidate '{}' has no onset consonant after previous vowel '{}'",
+                transition_candidate.candidate_id, previous_vowel_raw
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            None,
+        ));
+        return None;
+    };
+    if (boundary - consonant_start).abs() > tolerance
+        || (boundary - previous_nucleus.end_sec).abs() > tolerance
+        || boundary < transition_candidate.start_sec - tolerance
+        || boundary > transition_candidate.end_sec + tolerance
+    {
+        conflicts.push(conflict(
+            "TRANSITION_BOUNDARY_INVALID",
+            VoicebankErrorCode::MarkReferenceInvalid,
+            format!(
+                "transition boundary {:.6}s must align with consonant '{}' start {:.6}s and previous vowel end {:.6}s within {:.6}s",
+                boundary, consonant_label, consonant_start, previous_nucleus.end_sec, tolerance
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            Some(json!({
+                "boundary_sec": boundary,
+                "consonant_label": consonant_label,
+                "consonant_start_sec": consonant_start,
+                "previous_vowel_end_sec": previous_nucleus.end_sec,
+                "tolerance_sec": tolerance,
+            })),
+        ));
+        return None;
+    }
+    let right = transition_candidate.end_sec.min(consonant_end);
+    if !right.is_finite() || right <= boundary {
+        conflicts.push(conflict(
+            "TRANSITION_BOUNDARY_INVALID",
+            VoicebankErrorCode::MarkReferenceInvalid,
+            format!(
+                "transition candidate '{}' has no usable consonant span after boundary {:.6}s (right {:.6}s)",
+                transition_candidate.candidate_id, boundary, right
+            ),
+            Some(unit),
+            Some(unit_index),
+            None,
+            field_path,
+            Some(json!({
+                "boundary_sec": boundary,
+                "right_sec": right,
+                "transition_end_sec": transition_candidate.end_sec,
+                "consonant_end_sec": consonant_end,
+            })),
+        ));
+        return None;
+    }
+
+    let target_onset_end_sec = match mode {
+        PlanSyllableMode::Vcv => {
+            let Some(first) = target_candidate.phones.first() else {
+                conflicts.push(conflict(
+                    "TRANSITION_ONSET_MISMATCH",
+                    VoicebankErrorCode::MarkReferenceInvalid,
+                    format!(
+                        "target candidate '{}' has no phones to match transition consonant '{}'",
+                        target_candidate.candidate_id, consonant_label
+                    ),
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    field_path,
+                    None,
+                ));
+                return None;
+            };
+            if first.role != PhoneRole::Onset
+                || normalized_phone_label(&first.label) != normalized_phone_label(&consonant_label)
+            {
+                conflicts.push(conflict(
+                    "TRANSITION_ONSET_MISMATCH",
+                    VoicebankErrorCode::MarkReferenceInvalid,
+                    format!(
+                        "target candidate '{}' first phone is '{}' ({:?}) but transition consonant is '{}'",
+                        target_candidate.candidate_id,
+                        first.label,
+                        first.role,
+                        consonant_label
+                    ),
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    field_path,
+                    Some(json!({
+                        "transition_consonant": consonant_label,
+                        "target_onset": first.label,
+                    })),
+                ));
+                return None;
+            }
+            if !first.end_sec.is_finite() || first.end_sec <= first.start_sec {
+                conflicts.push(conflict(
+                    "TRANSITION_ONSET_MISMATCH",
+                    VoicebankErrorCode::MarkReferenceInvalid,
+                    format!(
+                        "target onset phone '{}' has an invalid window [{}, {})",
+                        first.label, first.start_sec, first.end_sec
+                    ),
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    field_path,
+                    None,
+                ));
+                return None;
+            }
+            first.end_sec
+        }
+        PlanSyllableMode::Cvvc => {
+            let Some(target_onset) = target_candidate
+                .phones
+                .iter()
+                .find(|phone| phone.role == PhoneRole::Onset)
+            else {
+                conflicts.push(conflict(
+                    "NO_TARGET_ONSET",
+                    VoicebankErrorCode::InvalidArgument,
+                    format!(
+                        "mode cvvc requires target candidate '{}' to have an onset phone",
+                        target_candidate.candidate_id
+                    ),
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    "candidate_id",
+                    None,
+                ));
+                return None;
+            };
+            if normalized_phone_label(&target_onset.label)
+                != normalized_phone_label(&consonant_label)
+            {
+                conflicts.push(conflict(
+                    "TRANSITION_ONSET_MISMATCH",
+                    VoicebankErrorCode::MarkReferenceInvalid,
+                    format!(
+                        "target candidate '{}' onset is '{}' but transition consonant is '{}'",
+                        target_candidate.candidate_id, target_onset.label, consonant_label
+                    ),
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    field_path,
+                    Some(json!({
+                        "transition_consonant": consonant_label,
+                        "target_onset": target_onset.label,
+                    })),
+                ));
+                return None;
+            }
+            if !target_onset.end_sec.is_finite() || target_onset.end_sec <= target_onset.start_sec {
+                conflicts.push(conflict(
+                    "TRANSITION_ONSET_MISMATCH",
+                    VoicebankErrorCode::MarkReferenceInvalid,
+                    format!(
+                        "target onset phone '{}' has an invalid window [{}, {})",
+                        target_onset.label, target_onset.start_sec, target_onset.end_sec
+                    ),
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    field_path,
+                    None,
+                ));
+                return None;
+            }
+            target_onset.end_sec
+        }
+        PlanSyllableMode::Cv => return None,
+    };
+    Some(ModeTransitionInfo {
+        phrase: transition_phrase,
+        candidate: transition_candidate,
+        field_path,
+        boundary_sec: boundary,
+        right_sec: right,
+        target_onset_end_sec,
+    })
 }
 
 fn plan_unit(
@@ -1008,6 +2333,7 @@ fn plan_unit(
         ));
     }
     let mut fade_sec = unit.fade_sec.unwrap_or(DEFAULT_PLAN_FADE_SEC);
+    let mut raw_fade_sec = unit.fade_sec;
     if !fade_sec.is_finite() || fade_sec <= 0.0 {
         conflicts.push(conflict(
             "INVALID_FADE",
@@ -1020,7 +2346,37 @@ fn plan_unit(
             None,
         ));
         fade_sec = DEFAULT_PLAN_FADE_SEC;
+        raw_fade_sec = None;
     }
+    let mut sanitize_unit_fade = |field: &str, value: Option<f64>| -> Option<f64> {
+        match value {
+            Some(value) if !value.is_finite() || value < 0.0 => {
+                conflicts.push(conflict(
+                    "INVALID_FADE",
+                    VoicebankErrorCode::InvalidArgument,
+                    format!("{field} {value} must be finite and >= 0"),
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    field,
+                    None,
+                ));
+                None
+            }
+            other => other,
+        }
+    };
+    let fade_in_sec = sanitize_unit_fade("fade_in_sec", unit.fade_in_sec);
+    let fade_out_sec = sanitize_unit_fade("fade_out_sec", unit.fade_out_sec);
+    drop(sanitize_unit_fade);
+    let seams = sanitize_seams(unit, unit_index, &unit.seams, &mut conflicts);
+    let fade_settings = FadeSettings {
+        default_fade_sec: fade_sec,
+        raw_fade_sec,
+        fade_in_sec,
+        fade_out_sec,
+        seams,
+    };
     let gain = match unit.gain {
         Some(value) if !value.is_finite() || value < 0.0 => {
             conflicts.push(conflict(
@@ -1052,6 +2408,23 @@ fn plan_unit(
             ));
         }
     }
+    if unit.pitch_contour.is_some()
+        && unit
+            .target_pitch_midi
+            .is_some_and(|target| target.is_finite())
+    {
+        conflicts.push(conflict(
+            "CONFLICTING_PITCH_TARGETS",
+            VoicebankErrorCode::InvalidArgument,
+            "pitch_contour and target_pitch_midi are mutually exclusive",
+            Some(unit),
+            Some(unit_index),
+            None,
+            "pitch_contour",
+            None,
+        ));
+    }
+    validate_mode_fields(unit, unit_index, &mut conflicts);
     unit_plan.gain = gain;
 
     let Some((phrase, candidate)) = library.find_phrase_by_candidate_id(&unit.candidate_id) else {
@@ -1167,9 +2540,177 @@ fn plan_unit(
         )),
     }
 
-    match candidate.kind {
-        CandidateKind::Phrase => {
-            conflicts.push(conflict(
+    if let Some(fragments) = &unit.fragments {
+        // Caller selects every cut. No inferred split, phoneme or fade.
+        let bad = |field: &str, msg: &str| {
+            conflict(
+                "INVALID_FRAGMENT",
+                VoicebankErrorCode::InvalidArgument,
+                msg,
+                Some(unit),
+                Some(unit_index),
+                None,
+                field,
+                None,
+            )
+        };
+        if fragments.is_empty()
+            || fragments.len() > 128
+            || unit.mode.is_some()
+            || unit.transition.is_some()
+            || unit.stable_vowel_region_sec.is_some()
+            || unit.seams.is_some()
+            || unit.fade_sec.is_some()
+            || unit.fade_in_sec.is_some()
+            || unit.fade_out_sec.is_some()
+        {
+            conflicts.push(bad(
+                "fragments",
+                "supply 1..128 explicit cuts; omit automatic geometry and put fades on the cuts",
+            ));
+        } else {
+            for (idx, f) in fragments.iter().enumerate() {
+                let id = f.candidate_id.as_deref().unwrap_or(&unit.candidate_id);
+                let field = format!("fragments[{idx}]");
+                let Some((ph, c)) = library.find_phrase_by_candidate_id(id) else {
+                    conflicts.push(bad(&field, "unknown fragment candidate"));
+                    continue;
+                };
+                if !matches!(c.effective_review_state, ReviewState::Confirmed)
+                    && !(allow_auto && c.effective_review_state == ReviewState::AutoDraft)
+                {
+                    conflicts.push(conflict(
+                        "REVIEW_REQUIRED",
+                        VoicebankErrorCode::ReviewRequired,
+                        "fragment candidate not approved",
+                        Some(unit),
+                        Some(unit_index),
+                        None,
+                        field,
+                        None,
+                    ));
+                    continue;
+                }
+                if verify_media(ph, media_cache) == MediaState::Mismatch {
+                    conflicts.push(conflict(
+                        "MEDIA_HASH_MISMATCH",
+                        VoicebankErrorCode::MediaHashMismatch,
+                        "fragment media changed",
+                        Some(unit),
+                        Some(unit_index),
+                        None,
+                        field,
+                        None,
+                    ));
+                    continue;
+                }
+                media_hashes.insert(c.phrase_id.clone(), c.content_sha256.clone());
+                let [l, r] = f.source_window_sec;
+                let rate = f.playback_rate.unwrap_or(1.);
+                let mult = f.gain.unwrap_or(1.);
+                let (fi, fo) = (f.fade_in_sec.unwrap_or(0.), f.fade_out_sec.unwrap_or(0.));
+                let (si, so) = (
+                    f.fade_in_shape.unwrap_or(1.),
+                    f.fade_out_shape.unwrap_or(1.),
+                );
+                if l < c.start_sec - 1e-7
+                    || r > c.end_sec + 1e-7
+                    || r <= l
+                    || rate <= 0.
+                    || [mult, fi, fo, si, so]
+                        .iter()
+                        .any(|v| !v.is_finite() || *v < 0.)
+                    || (f.start_sec.is_some() && f.gap_sec.is_some())
+                {
+                    conflicts.push(bad(&field,"check source bounds, rate, gain, fades and mutually exclusive start_sec/gap_sec"));
+                    continue;
+                }
+                let start = f.start_sec.unwrap_or_else(|| {
+                    unit_plan
+                        .parts
+                        .last()
+                        .map_or(unit.anchor_sec, |p| p.project_end_sec)
+                        + f.gap_sec.unwrap_or(0.)
+                });
+                let mut p = make_window_part(
+                    PlanPartRole::Whole,
+                    ph,
+                    &c,
+                    l,
+                    start,
+                    (r - l) / rate,
+                    rate,
+                    gain * mult,
+                    fi,
+                    fo,
+                );
+                p.name = f.name.clone().unwrap_or_else(|| c.reading.clone());
+                p.fade_in_shape = si;
+                p.fade_out_shape = so;
+                unit_plan.parts.push(p);
+            }
+            finalize_parts(unit_index, &mut unit_plan.parts);
+            if let Some((start, end)) = main_pitch_window(&unit_plan.parts) {
+                unit_plan.project_start_sec = start;
+                unit_plan.duration_sec = end - start;
+                if (end - unit.end_sec).abs() > 1e-5 || start > unit.anchor_sec + 1e-5 {
+                    conflicts.push(bad(
+                        "end_sec",
+                        "anchor must lie within fragment span and end must equal the last edge",
+                    ));
+                }
+                if conflicts.is_empty() {
+                    apply_unit_normalization(
+                        library,
+                        unit,
+                        unit_index,
+                        &mut unit_plan,
+                        &mut conflicts,
+                    );
+                    for (idx, part) in unit_plan.parts.iter().enumerate() {
+                        if let Some((ph, c)) =
+                            library.find_phrase_by_candidate_id(&part.candidate_id)
+                        {
+                            conflicts.extend(check_part_constraints(
+                                unit,
+                                unit_index,
+                                &c,
+                                ph,
+                                idx,
+                                part,
+                                base_operation_index,
+                            ));
+                            local_operations.extend(build_part_operations(
+                                unit,
+                                unit_index,
+                                &c,
+                                ph,
+                                &input.root_track_id,
+                                std::slice::from_ref(part),
+                            ));
+                        }
+                    }
+                    if let Some(target_pitch_midi) = unit.target_pitch_midi {
+                        local_operations.push(PlanOperation::TransformCurve {
+                            unit_id: unit.unit_id.clone(),
+                            unit_index,
+                            candidate_index: unit_index,
+                            candidate_id: unit.candidate_id.clone(),
+                            track_id: input.root_track_id.clone(),
+                            param: "pitch".into(),
+                            start_sec: start,
+                            end_sec: end,
+                            target_pitch_midi,
+                            transform: "shift_to_note".into(),
+                        });
+                    }
+                }
+            }
+        }
+    } else {
+        match candidate.kind {
+            CandidateKind::Phrase => {
+                conflicts.push(conflict(
                 "UNSUPPORTED_CANDIDATE_KIND",
                 VoicebankErrorCode::InvalidArgument,
                 "phrase-level candidates cannot be planned as a syllable unit; select a syllable or transition candidate",
@@ -1179,42 +2720,120 @@ fn plan_unit(
                 "candidate_id",
                 None,
             ));
+            }
+            CandidateKind::Syllable => {
+                plan_syllable_geometry(
+                    library,
+                    input,
+                    unit,
+                    unit_index,
+                    base_operation_index,
+                    &phrase,
+                    &candidate,
+                    &fade_settings,
+                    gain,
+                    &mut unit_plan,
+                    &mut conflicts,
+                    &mut alternatives,
+                    &mut notes,
+                    &mut local_operations,
+                    media_cache,
+                    media_hashes,
+                );
+            }
+            CandidateKind::Transition => {
+                if unit.mode.unwrap_or(PlanSyllableMode::Cv) != PlanSyllableMode::Cv {
+                    conflicts.push(conflict(
+                    "MODE_REQUIRES_SYLLABLE",
+                    VoicebankErrorCode::InvalidArgument,
+                    format!(
+                        "mode '{}' requires a syllable candidate; transition candidates are planned as CV",
+                        plan_mode_name(unit.mode.unwrap_or(PlanSyllableMode::Cv))
+                    ),
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    "mode",
+                    None,
+                ));
+                }
+                plan_transition_geometry(
+                    library,
+                    input,
+                    unit,
+                    unit_index,
+                    base_operation_index,
+                    &phrase,
+                    &candidate,
+                    &fade_settings,
+                    gain,
+                    &mut unit_plan,
+                    &mut conflicts,
+                    &mut alternatives,
+                    &mut notes,
+                    &mut local_operations,
+                );
+            }
         }
-        CandidateKind::Syllable => {
-            plan_syllable_geometry(
-                library,
-                input,
-                unit,
+    }
+    if let Some(curves) = &unit.expression {
+        for (param, points) in curves {
+            if param == "pitch"
+                || param.trim().is_empty()
+                || !(2..=512).contains(&points.len())
+                || points.windows(2).any(|p| p[0].time_sec >= p[1].time_sec)
+                || points.iter().any(|p| {
+                    !p.value.is_finite()
+                        || !p.time_sec.is_finite()
+                        || p.time_sec < unit_plan.project_start_sec - 1e-6
+                        || p.time_sec > unit_plan.project_end_sec + 1e-6
+                })
+            {
+                conflicts.push(conflict(
+                    "INVALID_EXPRESSION",
+                    VoicebankErrorCode::InvalidArgument,
+                    "use 2..512 increasing points within the unit and pitch_contour for pitch",
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    "expression",
+                    None,
+                ));
+                continue;
+            }
+            local_operations.push(PlanOperation::TransformContour {
+                unit_id: unit.unit_id.clone(),
                 unit_index,
-                base_operation_index,
-                &phrase,
-                &candidate,
-                fade_sec,
-                gain,
-                &mut unit_plan,
-                &mut conflicts,
-                &mut alternatives,
-                &mut notes,
-                &mut local_operations,
-                media_cache,
-                media_hashes,
-            );
+                candidate_index: unit_index,
+                candidate_id: unit.candidate_id.clone(),
+                track_id: input.root_track_id.clone(),
+                param: param.clone(),
+                start_sec: points[0].time_sec,
+                end_sec: points[points.len() - 1].time_sec,
+                points: points.clone(),
+            });
         }
-        CandidateKind::Transition => {
-            plan_transition_geometry(
-                input,
-                unit,
-                unit_index,
-                base_operation_index,
-                &phrase,
-                &candidate,
-                gain,
-                &mut unit_plan,
-                &mut conflicts,
-                &mut alternatives,
-                &mut notes,
-                &mut local_operations,
-            );
+    }
+    if let Some(points) = &unit.pitch_contour {
+        let main_window_sec = main_pitch_window(&unit_plan.parts);
+        let contour_conflicts = validate_pitch_contour(unit, unit_index, main_window_sec, points);
+        if contour_conflicts.is_empty() {
+            if let Some((main_start, main_end)) = main_window_sec {
+                local_operations.push(PlanOperation::TransformContour {
+                    unit_id: unit.unit_id.clone(),
+                    unit_index,
+                    candidate_index: unit_index,
+                    candidate_id: candidate.candidate_id.clone(),
+                    track_id: input.root_track_id.clone(),
+                    param: "pitch".into(),
+                    start_sec: main_start,
+                    end_sec: main_end,
+                    points: points.clone(),
+                });
+                unit_plan.pitch_contour = Some(points.clone());
+            }
+        } else {
+            conflicts.extend(contour_conflicts);
         }
     }
 
@@ -1242,7 +2861,7 @@ fn plan_syllable_geometry(
     base_operation_index: usize,
     phrase: &LoadedPhrase,
     candidate: &Candidate,
-    fade_sec: f64,
+    fade_settings: &FadeSettings,
     gain: f64,
     unit_plan: &mut UnitPlan,
     conflicts: &mut Vec<PlanConflict>,
@@ -1292,11 +2911,41 @@ fn plan_syllable_geometry(
         ));
         return;
     }
-    let source_start = candidate.start_sec;
-    let source_end = candidate.end_sec;
+    let mode = unit.mode.unwrap_or(PlanSyllableMode::Cv);
+    let mode_transition = if matches!(mode, PlanSyllableMode::Vcv | PlanSyllableMode::Cvvc) {
+        match resolve_and_validate_mode_transition(
+            library,
+            phrase,
+            candidate,
+            mode,
+            unit,
+            unit_index,
+            allow_auto,
+            conflicts,
+            notes,
+            media_cache,
+            media_hashes,
+        ) {
+            Some(info) => Some(info),
+            None => return,
+        }
+    } else {
+        None
+    };
     let anchor = unit.anchor_sec;
     let end = unit.end_sec;
-    let project_start = anchor - (vowel_onset - source_start);
+    let source_end = candidate.end_sec;
+    let target_project_start = anchor - (vowel_onset - candidate.start_sec);
+    let mut source_start = candidate.start_sec;
+    let mut project_start = target_project_start;
+    if mode == PlanSyllableMode::Vcv {
+        let info = mode_transition
+            .as_ref()
+            .expect("validated vcv transition info");
+        source_start = info.candidate.start_sec;
+        project_start = anchor - (vowel_onset - source_start);
+    }
+    let target_start_sec = project_start + (candidate.start_sec - source_start);
     if project_start < -TIME_EPS {
         let deficit = -project_start;
         alternatives.push(PlanAlternative {
@@ -1327,12 +2976,148 @@ fn plan_syllable_geometry(
         ));
     }
     let delta = (end - anchor) - (source_end - vowel_onset);
+    let mut outer_in = 0.0;
+    let mut outer_out = 0.0;
+    let mut incoming: Option<f64> = None;
+    let mut vc_start: Option<f64> = None;
+    if matches!(mode, PlanSyllableMode::Vcv | PlanSyllableMode::Cvvc) {
+        if mode == PlanSyllableMode::Cvvc {
+            let info = mode_transition
+                .as_ref()
+                .expect("validated cvvc transition info");
+            let boundary = info.boundary_sec;
+            let transition_start = info.candidate.start_sec;
+            let boundary_left = boundary - transition_start;
+            if !boundary_left.is_finite() || boundary_left <= 0.0 {
+                conflicts.push(conflict(
+                    "TRANSITION_BOUNDARY_INVALID",
+                    VoicebankErrorCode::MarkReferenceInvalid,
+                    format!(
+                        "transition boundary {:.6}s must be after transition start {:.6}s",
+                        boundary, transition_start
+                    ),
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    info.field_path,
+                    None,
+                ));
+                return;
+            }
+            let target_onset_duration = info.target_onset_end_sec - candidate.start_sec;
+            let incoming_value = fade_settings
+                .default_fade_sec
+                .min(info.right_sec - boundary)
+                .min(target_onset_duration / 2.0)
+                .min((anchor - candidate.start_sec) / 2.0);
+            if !incoming_value.is_finite() || incoming_value < 0.001 {
+                conflicts.push(conflict(
+                    "INSUFFICIENT_VC_OVERLAP",
+                    VoicebankErrorCode::InvalidArgument,
+                    format!(
+                        "vc overlap {incoming_value:.6}s is below the 0.001s minimum; consonant span, fade_sec or target window is too short"
+                    ),
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    info.field_path,
+                    Some(json!({
+                        "incoming_sec": incoming_value,
+                        "boundary_sec": boundary,
+                        "right_sec": info.right_sec,
+                        "target_onset_end_sec": info.target_onset_end_sec,
+                        "target_start_sec": candidate.start_sec,
+                        "anchor_sec": anchor,
+                        "fade_sec": fade_settings.default_fade_sec,
+                    })),
+                ));
+                return;
+            }
+            let vc_start_value = target_project_start - boundary_left;
+            if vc_start_value < 0.0 {
+                let deficit = -vc_start_value;
+                conflicts.push(conflict(
+                    "INSUFFICIENT_PREROLL",
+                    VoicebankErrorCode::InsufficientPreroll,
+                    format!(
+                        "vc bridge starts at project {:.4}s before project time 0 (deficit {:.4}s); move target right or trim the transition",
+                        vc_start_value, deficit
+                    ),
+                    Some(unit),
+                    Some(unit_index),
+                    None,
+                    "anchor_sec",
+                    Some(json!({
+                        "vc_start_sec": vc_start_value,
+                        "min_anchor_shift_sec": deficit,
+                    })),
+                ));
+                alternatives.push(PlanAlternative {
+                    code: "MOVE_TARGET_RIGHT".into(),
+                    description: format!(
+                        "move target right by {:.4}s so the VC bridge starts at project 0 (anchor {:.4}s, end {:.4}s)",
+                        deficit,
+                        anchor + deficit,
+                        end + deficit
+                    ),
+                    candidate_id: Some(candidate.candidate_id.clone()),
+                    anchor_sec: Some(anchor + deficit),
+                    end_sec: Some(end + deficit),
+                    stable_region_sec: unit.stable_vowel_region_sec,
+                    playback_rate: None,
+                    source_window_sec: None,
+                    project_window_sec: None,
+                    feasible: true,
+                    reason: Some("shift the unit right to fit the VC bridge pre-roll".into()),
+                });
+                return;
+            }
+            incoming = Some(incoming_value);
+            vc_start = Some(vc_start_value);
+        }
+        let total = end - vc_start.unwrap_or(project_start);
+        outer_in = fade_settings
+            .fade_in_sec
+            .unwrap_or_else(|| 0.006_f64.min(total / 8.0));
+        outer_out = fade_settings
+            .fade_out_sec
+            .unwrap_or_else(|| 0.018_f64.min(total / 6.0));
+    }
+    let vc_part: Option<PlanPart> = if mode == PlanSyllableMode::Cvvc {
+        let info = mode_transition
+            .as_ref()
+            .expect("validated cvvc transition info");
+        let boundary = info.boundary_sec;
+        let transition_start = info.candidate.start_sec;
+        let boundary_left = boundary - transition_start;
+        let incoming_value = incoming.expect("computed cvvc incoming overlap");
+        let vc_fade_in = outer_in.min(boundary_left / 2.0);
+        Some(make_window_part(
+            PlanPartRole::Vc,
+            info.phrase,
+            &info.candidate,
+            transition_start,
+            vc_start.expect("computed cvvc vc start"),
+            boundary_left + incoming_value,
+            1.0,
+            gain,
+            vc_fade_in,
+            incoming_value,
+        ))
+    } else {
+        None
+    };
     let mut used_region: Option<[f64; 2]> = None;
     let mut planned_parts: Option<Vec<PlanPart>> = None;
     if delta.abs() < 1e-9 {
         notes.push(
             "target duration matches natural syllable; keeping original speed whole clip".into(),
         );
+        let (whole_fade_in, whole_fade_out) = match mode {
+            PlanSyllableMode::Cv => fade_settings.whole_fades(),
+            PlanSyllableMode::Vcv => (outer_in, outer_out),
+            PlanSyllableMode::Cvvc => (incoming.unwrap_or(0.0), outer_out),
+        };
         planned_parts = Some(vec![make_window_part(
             PlanPartRole::Whole,
             phrase,
@@ -1342,8 +3127,8 @@ fn plan_syllable_geometry(
             source_end - source_start,
             1.0,
             gain,
-            0.0,
-            0.0,
+            whole_fade_in,
+            whole_fade_out,
         )]);
     } else {
         let feasible = feasible_regions(candidate, vowel_onset);
@@ -1424,11 +3209,14 @@ fn plan_syllable_geometry(
                 ));
             } else {
                 let join = anchor + (left - vowel_onset);
-                let fade = fade_sec.min(body / 4.0).min((right - left) / 4.0);
-                if fade + TIME_EPS < fade_sec {
+                let fade = fade_settings
+                    .default_fade_sec
+                    .min(body / 4.0)
+                    .min((right - left) / 4.0);
+                if fade + TIME_EPS < fade_settings.default_fade_sec {
                     notes.push(format!(
                         "fade clamped from {:.4}s to {:.4}s by stable body/region length",
-                        fade_sec, fade
+                        fade_settings.default_fade_sec, fade
                     ));
                 }
                 let rate = (right - left) / body;
@@ -1454,6 +3242,15 @@ fn plan_syllable_geometry(
                         })),
                     ));
                 } else {
+                    let head_fade_in = match mode {
+                        PlanSyllableMode::Cv => fade_settings.fade_in_sec.unwrap_or(0.0),
+                        PlanSyllableMode::Vcv => outer_in,
+                        PlanSyllableMode::Cvvc => incoming.unwrap_or(0.0),
+                    };
+                    let tail_fade_out = match mode {
+                        PlanSyllableMode::Cv => fade_settings.fade_out_sec.unwrap_or(0.0),
+                        PlanSyllableMode::Vcv | PlanSyllableMode::Cvvc => outer_out,
+                    };
                     let head = make_window_part(
                         PlanPartRole::Head,
                         phrase,
@@ -1463,7 +3260,7 @@ fn plan_syllable_geometry(
                         left - source_start + fade,
                         1.0,
                         gain,
-                        0.0,
+                        head_fade_in,
                         fade,
                     );
                     let vowel = make_window_part(
@@ -1488,14 +3285,14 @@ fn plan_syllable_geometry(
                         1.0,
                         gain,
                         fade,
-                        0.0,
+                        tail_fade_out,
                     );
                     planned_parts = Some(vec![head, vowel, tail]);
                 }
             }
         }
     }
-    let Some(parts) = planned_parts else {
+    let Some(mut parts) = planned_parts else {
         add_syllable_alternatives(
             library,
             candidate,
@@ -1508,13 +3305,70 @@ fn plan_syllable_geometry(
         );
         return;
     };
-    unit_plan.project_start_sec = finite_or_zero(project_start);
+    if let Some(vc_part) = vc_part {
+        parts.insert(0, vc_part);
+    }
+    let unit_start = if mode == PlanSyllableMode::Cvvc {
+        vc_start.unwrap_or(project_start)
+    } else {
+        project_start
+    };
+    unit_plan.project_start_sec = finite_or_zero(unit_start);
     unit_plan.project_end_sec = finite_or_zero(end);
-    unit_plan.duration_sec = finite_or_zero(end - project_start);
+    unit_plan.duration_sec = finite_or_zero(end - unit_start);
     unit_plan.parts = parts;
+    let handoff = match mode {
+        PlanSyllableMode::Cv => PlanHandoff {
+            mode: PlanSyllableMode::Cv,
+            vowel_anchor_sec: anchor,
+            target_start_sec,
+            target_end_sec: end,
+            boundary_sec: None,
+            previous_window_sec: None,
+            previous_vowel: None,
+            transition_candidate_id: None,
+            fallback_reason: None,
+        },
+        PlanSyllableMode::Vcv => {
+            let info = mode_transition
+                .as_ref()
+                .expect("validated vcv transition info");
+            let boundary_project = project_start + (info.boundary_sec - source_start);
+            PlanHandoff {
+                mode: PlanSyllableMode::Vcv,
+                vowel_anchor_sec: anchor,
+                target_start_sec,
+                target_end_sec: end,
+                boundary_sec: Some(boundary_project),
+                previous_window_sec: Some([project_start, boundary_project]),
+                previous_vowel: unit.previous_vowel.clone(),
+                transition_candidate_id: Some(info.candidate.candidate_id.clone()),
+                fallback_reason: None,
+            }
+        }
+        PlanSyllableMode::Cvvc => {
+            let info = mode_transition
+                .as_ref()
+                .expect("validated cvvc transition info");
+            let vc_start_value = vc_start.expect("computed cvvc vc start");
+            let incoming_value = incoming.expect("computed cvvc incoming overlap");
+            PlanHandoff {
+                mode: PlanSyllableMode::Cvvc,
+                vowel_anchor_sec: anchor,
+                target_start_sec,
+                target_end_sec: end,
+                boundary_sec: Some(target_start_sec),
+                previous_window_sec: Some([vc_start_value, target_start_sec + incoming_value]),
+                previous_vowel: unit.previous_vowel.clone(),
+                transition_candidate_id: Some(info.candidate.candidate_id.clone()),
+                fallback_reason: None,
+            }
+        }
+    };
+    unit_plan.handoff = Some(handoff);
 
     // Optional natural transition attached to a syllable unit.
-    if let Some(selector) = &unit.transition {
+    if let Some(selector) = unit.transition.as_ref().filter(|_| unit.mode.is_none()) {
         match resolve_transition_selector(library, candidate, selector) {
             Ok(transition_candidate) => {
                 let Some(other_phrase) = library.phrase(&transition_candidate.phrase_id) else {
@@ -1569,7 +3423,6 @@ fn plan_syllable_geometry(
                     ));
                 }
                 let project_start = anchor - (boundary - transition_candidate.start_sec);
-                let part_index = unit_plan.parts.len();
                 let part = make_window_part(
                     PlanPartRole::Transition,
                     other_phrase,
@@ -1582,18 +3435,6 @@ fn plan_syllable_geometry(
                     0.0,
                     0.0,
                 );
-                let part_conflicts = check_part_constraints(
-                    unit,
-                    unit_index,
-                    &transition_candidate,
-                    other_phrase,
-                    part_index,
-                    &part,
-                    base_operation_index,
-                );
-                if !part_conflicts.is_empty() {
-                    conflicts.extend(part_conflicts);
-                }
                 unit_plan.parts.push(part);
                 notes.push(format!(
                     "natural transition '{}' added at original speed aligned to vowel anchor by boundary_sec",
@@ -1615,11 +3456,28 @@ fn plan_syllable_geometry(
         }
     }
 
-    // Validate constraints for all main parts (except transition which was
-    // validated above against its own base index; re-checking is harmless if
-    // we keep operation indexes consistent).
+    finalize_parts(unit_index, &mut unit_plan.parts);
+    apply_seams(&fade_settings.seams, &mut unit_plan.parts);
+    apply_unit_normalization(library, unit, unit_index, unit_plan, conflicts);
+
+    // Validate constraints after final fades and normalization so seam
+    // overrides and the normalized gain are what gets checked/emitted.
     for (part_index, part) in unit_plan.parts.iter().enumerate() {
-        if part.role == PlanPartRole::Transition {
+        if is_neighbour_role(part.role) {
+            if let Some((transition_phrase, transition_candidate)) =
+                library.find_phrase_by_candidate_id(&part.candidate_id)
+            {
+                let part_conflicts = check_part_constraints(
+                    unit,
+                    unit_index,
+                    &transition_candidate,
+                    transition_phrase,
+                    part_index,
+                    part,
+                    base_operation_index,
+                );
+                conflicts.extend(part_conflicts);
+            }
             continue;
         }
         let part_conflicts = check_part_constraints(
@@ -1657,19 +3515,7 @@ fn plan_syllable_geometry(
         &unit_plan.parts,
     ));
     if let Some(target_pitch) = unit.target_pitch_midi.filter(|value| value.is_finite()) {
-        let main_start = unit_plan
-            .parts
-            .iter()
-            .filter(|part| part.role != PlanPartRole::Transition)
-            .map(|part| part.project_start_sec)
-            .fold(f64::INFINITY, f64::min);
-        let main_end = unit_plan
-            .parts
-            .iter()
-            .filter(|part| part.role != PlanPartRole::Transition)
-            .map(|part| part.project_end_sec)
-            .fold(f64::NEG_INFINITY, f64::max);
-        if main_start.is_finite() && main_end.is_finite() && main_end > main_start {
+        if let Some((main_start, main_end)) = main_pitch_window(&unit_plan.parts) {
             local_operations.push(PlanOperation::TransformCurve {
                 unit_id: unit.unit_id.clone(),
                 unit_index,
@@ -1736,12 +3582,14 @@ fn add_syllable_alternatives(
 
 #[allow(clippy::too_many_arguments)]
 fn plan_transition_geometry(
+    library: &LoadedLibrary,
     input: &PlanSyllablesInput,
     unit: &PlanUnitInput,
     unit_index: usize,
     base_operation_index: usize,
     phrase: &LoadedPhrase,
     candidate: &Candidate,
+    fade_settings: &FadeSettings,
     gain: f64,
     unit_plan: &mut UnitPlan,
     conflicts: &mut Vec<PlanConflict>,
@@ -1832,6 +3680,7 @@ fn plan_transition_geometry(
         return;
     }
     let length = required_source_end - source_start;
+    let (whole_fade_in, whole_fade_out) = fade_settings.whole_fades();
     let part = make_window_part(
         PlanPartRole::Whole,
         phrase,
@@ -1841,26 +3690,40 @@ fn plan_transition_geometry(
         length,
         1.0,
         gain,
-        0.0,
-        0.0,
+        whole_fade_in,
+        whole_fade_out,
     );
+    unit_plan.project_start_sec = finite_or_zero(project_start);
+    unit_plan.project_end_sec = finite_or_zero(end);
+    unit_plan.duration_sec = finite_or_zero(end - project_start);
+    unit_plan.parts = vec![part];
+    unit_plan.handoff = Some(PlanHandoff {
+        mode: PlanSyllableMode::Cv,
+        vowel_anchor_sec: anchor,
+        target_start_sec: project_start,
+        target_end_sec: end,
+        boundary_sec: None,
+        previous_window_sec: None,
+        previous_vowel: None,
+        transition_candidate_id: None,
+        fallback_reason: None,
+    });
+    finalize_parts(unit_index, &mut unit_plan.parts);
+    apply_seams(&fade_settings.seams, &mut unit_plan.parts);
+    apply_unit_normalization(library, unit, unit_index, unit_plan, conflicts);
     let part_conflicts = check_part_constraints(
         unit,
         unit_index,
         candidate,
         phrase,
         0,
-        &part,
+        &unit_plan.parts[0],
         base_operation_index,
     );
     if !part_conflicts.is_empty() {
         conflicts.extend(part_conflicts);
         return;
     }
-    unit_plan.project_start_sec = finite_or_zero(project_start);
-    unit_plan.project_end_sec = finite_or_zero(end);
-    unit_plan.duration_sec = finite_or_zero(end - project_start);
-    unit_plan.parts = vec![part];
     notes.push(
         "transition candidate planned at original speed with boundary aligned to anchor_sec".into(),
     );
@@ -1886,10 +3749,13 @@ fn plan_id_material(
         root_track_id: &'a str,
         expected_revision: &'a Option<String>,
         expected_scope: &'a Option<Value>,
+        replace: Option<&'a PlanReplaceInput>,
         units: Vec<MaterialUnit<'a>>,
     }
     #[derive(Serialize)]
     struct MaterialUnit<'a> {
+        fragments: &'a Option<Vec<crate::contract::VoiceFragment>>,
+        expression: &'a Option<BTreeMap<String, Vec<CurveAnchor>>>,
         unit_id: &'a str,
         requested_candidate_id: &'a str,
         resolved_candidate_id: Option<&'a str>,
@@ -1898,7 +3764,15 @@ fn plan_id_material(
         end_sec: f64,
         stable_vowel_region_sec: Option<[f64; 2]>,
         transition: Option<&'a str>,
+        mode: Option<PlanSyllableMode>,
+        previous_vowel: Option<&'a str>,
+        transition_candidate_id: Option<&'a str>,
         fade_sec: Option<f64>,
+        fade_in_sec: Option<f64>,
+        fade_out_sec: Option<f64>,
+        seams: Option<&'a SyllablePlanSeams>,
+        pitch_contour: Option<&'a Vec<CurveAnchor>>,
+        normalize: Option<&'a NormalizeSpec>,
         gain: Option<f32>,
         target_pitch_midi: Option<f32>,
         allow_unconfirmed_auto: Option<bool>,
@@ -1918,6 +3792,8 @@ fn plan_id_material(
                 })
                 .unwrap_or((None, None));
             MaterialUnit {
+                fragments: &unit.fragments,
+                expression: &unit.expression,
                 unit_id: &unit.unit_id,
                 requested_candidate_id: &unit.candidate_id,
                 resolved_candidate_id: resolved_id,
@@ -1926,7 +3802,15 @@ fn plan_id_material(
                 end_sec: unit.end_sec,
                 stable_vowel_region_sec: unit.stable_vowel_region_sec,
                 transition: unit.transition.as_deref(),
+                mode: unit.mode,
+                previous_vowel: unit.previous_vowel.as_deref(),
+                transition_candidate_id: unit.transition_candidate_id.as_deref(),
                 fade_sec: unit.fade_sec,
+                fade_in_sec: unit.fade_in_sec,
+                fade_out_sec: unit.fade_out_sec,
+                seams: unit.seams.as_ref(),
+                pitch_contour: unit.pitch_contour.as_ref(),
+                normalize: unit.normalize.as_ref(),
                 gain: unit.gain,
                 target_pitch_midi: unit.target_pitch_midi,
                 allow_unconfirmed_auto: unit.allow_unconfirmed_auto,
@@ -1940,6 +3824,7 @@ fn plan_id_material(
         root_track_id: &input.root_track_id,
         expected_revision: &input.expected_revision,
         expected_scope: &input.expected_scope,
+        replace: input.replace.as_ref(),
         units,
     };
     let serialized = serde_json::to_vec(&material).unwrap_or_default();
@@ -1949,9 +3834,119 @@ fn plan_id_material(
     format!("plan-vb1-{}", super::validate::sha256_bytes(&bytes))
 }
 
+fn validate_replace_input(input: &PlanSyllablesInput, conflicts: &mut Vec<PlanConflict>) -> bool {
+    let Some(replace) = &input.replace else {
+        return true;
+    };
+    let conflict_count_before = conflicts.len();
+    if replace.unit_ids.is_empty() {
+        conflicts.push(conflict(
+            "REPLACE_UNIT_MISMATCH",
+            VoicebankErrorCode::InvalidArgument,
+            "replace.unit_ids must contain at least one unit_id",
+            None,
+            None,
+            None,
+            "replace.unit_ids",
+            Some(json!({ "unit_ids": replace.unit_ids })),
+        ));
+    }
+    let mut seen_replace_ids = HashSet::new();
+    for unit_id in &replace.unit_ids {
+        if !seen_replace_ids.insert(unit_id.as_str()) {
+            conflicts.push(conflict(
+                "REPLACE_UNIT_MISMATCH",
+                VoicebankErrorCode::InvalidArgument,
+                format!("replace.unit_ids contains duplicate unit_id '{unit_id}'"),
+                None,
+                None,
+                None,
+                "replace.unit_ids",
+                Some(json!({ "duplicate_unit_id": unit_id })),
+            ));
+        }
+    }
+    let input_unit_ids: HashSet<&str> = input
+        .units
+        .iter()
+        .map(|unit| unit.unit_id.as_str())
+        .collect();
+    for unit_id in &replace.unit_ids {
+        if !input_unit_ids.contains(unit_id.as_str()) {
+            conflicts.push(conflict(
+                "REPLACE_UNIT_MISMATCH",
+                VoicebankErrorCode::InvalidArgument,
+                format!(
+                    "replace.unit_ids references unit_id '{unit_id}' that is not present in units"
+                ),
+                None,
+                None,
+                None,
+                "replace.unit_ids",
+                Some(json!({ "unknown_unit_id": unit_id })),
+            ));
+        }
+    }
+    for unit in &input.units {
+        if !seen_replace_ids.contains(unit.unit_id.as_str()) {
+            conflicts.push(conflict(
+                "REPLACE_UNIT_MISMATCH",
+                VoicebankErrorCode::InvalidArgument,
+                format!(
+                    "replace.unit_ids must include every planned unit_id; missing '{}'",
+                    unit.unit_id
+                ),
+                Some(unit),
+                None,
+                None,
+                "replace.unit_ids",
+                Some(json!({ "missing_unit_id": unit.unit_id })),
+            ));
+        }
+    }
+    conflicts.len() == conflict_count_before
+}
+
 /// Build a read-only arrangement plan. All unit anomalies are collected in
 /// `conflicts` (and mirrored on each unit); `ok` is true only when there are none.
 pub fn plan_syllables(library: &LoadedLibrary, input: &PlanSyllablesInput) -> PlanSyllablesOutput {
+    // Resolve omitted edges once; stored plans carry the same absolute geometry on replay.
+    let mut resolved_input = input.clone();
+    let mut previous = None;
+    for unit in &mut resolved_input.units {
+        if let Some(fragments) = &mut unit.fragments {
+            let mut end = f64::NEG_INFINITY;
+            let mut first = f64::INFINITY;
+            for (i, f) in fragments.iter_mut().enumerate() {
+                if i == 0 && f.start_sec.is_none() && f.gap_sec.is_some() {
+                    if let Some(prev) = previous {
+                        f.start_sec = Some(prev + f.gap_sec.take().unwrap_or(0.));
+                    } else {
+                        f.start_sec = Some(f64::NAN);
+                    }
+                }
+                let start = f.start_sec.unwrap_or(if i == 0 {
+                    unit.anchor_sec
+                } else {
+                    previous.unwrap_or(f64::NAN) + f.gap_sec.unwrap_or(0.)
+                });
+                let stop = start
+                    + (f.source_window_sec[1] - f.source_window_sec[0])
+                        / f.playback_rate.unwrap_or(1.);
+                first = first.min(start);
+                end = end.max(stop);
+                previous = Some(stop);
+            }
+            if unit.anchor_sec.is_nan() {
+                unit.anchor_sec = first;
+            }
+            if unit.end_sec.is_nan() {
+                unit.end_sec = end;
+            }
+        }
+        previous = Some(unit.end_sec);
+    }
+    let input = &resolved_input;
     let mut global_conflicts: Vec<PlanConflict> = Vec::new();
     if input.library_id != library.manifest.library_id {
         global_conflicts.push(conflict(
@@ -1998,6 +3993,7 @@ pub fn plan_syllables(library: &LoadedLibrary, input: &PlanSyllablesInput) -> Pl
             None,
         ));
     }
+    let replace_removals_enabled = validate_replace_input(input, &mut global_conflicts);
 
     let mut units_out = Vec::new();
     let mut operations: Vec<PlanOperation> = Vec::new();
@@ -2018,7 +4014,32 @@ pub fn plan_syllables(library: &LoadedLibrary, input: &PlanSyllablesInput) -> Pl
                 None,
             ));
         }
-        let base_operation_index = operations.len();
+        let remove_clip_ids: Vec<String> = if replace_removals_enabled {
+            input
+                .replace
+                .as_ref()
+                .map(|replace| {
+                    replace
+                        .old_clips
+                        .iter()
+                        .filter(|entry| entry.unit_id == unit.unit_id)
+                        .flat_map(|entry| entry.clip_ids.iter().cloned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let removals: Vec<PlanOperation> = remove_clip_ids
+            .iter()
+            .map(|clip_id| PlanOperation::RemoveClip {
+                unit_id: unit.unit_id.clone(),
+                unit_index,
+                clip_id: clip_id.clone(),
+            })
+            .collect();
+        let operation_start = operations.len();
+        let base_operation_index = operation_start + removals.len();
         let resolved = library
             .find_phrase_by_candidate_id(&unit.candidate_id)
             .map(|(_, candidate)| candidate);
@@ -2032,7 +4053,7 @@ pub fn plan_syllables(library: &LoadedLibrary, input: &PlanSyllablesInput) -> Pl
                 .as_ref()
                 .map(|candidate| candidate.content_sha256.clone()),
         ));
-        let unit_plan = plan_unit(
+        let mut unit_plan = plan_unit(
             library,
             input,
             unit,
@@ -2043,6 +4064,12 @@ pub fn plan_syllables(library: &LoadedLibrary, input: &PlanSyllablesInput) -> Pl
             &mut operations,
             &mut media_hashes,
         );
+        if unit_plan.ok {
+            let local_operations = operations.split_off(operation_start);
+            unit_plan.replaced_clip_ids = remove_clip_ids;
+            operations.extend(removals);
+            operations.extend(local_operations);
+        }
         units_out.push(unit_plan);
     }
     let plan_id = plan_id_material(input, &resolved_meta);
@@ -2055,6 +4082,7 @@ pub fn plan_syllables(library: &LoadedLibrary, input: &PlanSyllablesInput) -> Pl
         root_track_id: input.root_track_id.clone(),
         expected_revision: input.expected_revision.clone(),
         expected_scope: input.expected_scope.clone(),
+        replace: input.replace.clone(),
         input_units: input.units.clone(),
         units: units_out,
         operations,
@@ -2298,6 +4326,7 @@ pub fn revalidate_plan_for_apply(
         || recomputed.root_track_id != plan.root_track_id
         || recomputed.expected_revision != plan.expected_revision
         || recomputed.expected_scope != plan.expected_scope
+        || recomputed.replace != plan.replace
     {
         return Err(stale_error(
             "plan binding metadata differs from recomputation",
@@ -2319,13 +4348,23 @@ pub fn revalidate_plan_for_apply(
 impl From<&crate::contract::SyllablePlanUnit> for PlanUnitInput {
     fn from(unit: &crate::contract::SyllablePlanUnit) -> Self {
         Self {
+            fragments: unit.fragments.clone(),
+            expression: unit.expression.clone(),
             unit_id: unit.unit_id.clone(),
             candidate_id: unit.candidate_id.clone(),
-            anchor_sec: unit.anchor_sec,
-            end_sec: unit.end_sec,
+            anchor_sec: unit.anchor_sec.unwrap_or(f64::NAN),
+            end_sec: unit.end_sec.unwrap_or(f64::NAN),
             stable_vowel_region_sec: unit.stable_vowel_region_sec,
             transition: unit.transition.clone(),
+            mode: unit.mode,
+            previous_vowel: unit.previous_vowel.clone(),
+            transition_candidate_id: unit.transition_candidate_id.clone(),
             fade_sec: unit.fade_sec,
+            fade_in_sec: unit.fade_in_sec,
+            fade_out_sec: unit.fade_out_sec,
+            seams: unit.seams.clone(),
+            pitch_contour: unit.pitch_contour.clone(),
+            normalize: unit.normalize.clone(),
             gain: unit.gain,
             target_pitch_midi: unit.target_pitch_midi,
             allow_unconfirmed_auto: None,
@@ -2344,6 +4383,11 @@ impl From<&crate::contract::PlanSyllablesRequest> for PlanSyllablesInput {
                 .expected_scope
                 .as_ref()
                 .and_then(|scope| serde_json::to_value(scope).ok()),
+            replace: request.replace.as_ref().map(|replace| PlanReplaceInput {
+                source_plan_id: replace.source_plan_id.clone(),
+                unit_ids: replace.unit_ids.clone(),
+                old_clips: Vec::new(),
+            }),
             units: request.units.iter().map(PlanUnitInput::from).collect(),
         }
     }

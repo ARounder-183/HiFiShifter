@@ -3,7 +3,9 @@ use hifishifter_kernel::{
     editor::{params, ParamHost},
     state::*,
 };
-use hifishifter_mcp::{CurveAnchor, CurveSegmentShape, CurveTransform, Operation};
+use hifishifter_mcp::{
+    CurveAnchor, CurveSegmentShape, CurveTransform, Operation, PLAYBACK_RATE_MAX, PLAYBACK_RATE_MIN,
+};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::Path, sync::Mutex};
 
@@ -45,6 +47,61 @@ pub(super) fn finite(value: f64, min: f64, max: f64, field: &str) -> Result<()> 
             "{field} must be finite and in [{min}, {max}]"
         )))
     }
+}
+
+fn validate_playback_rate(value: f64, field: &str) -> Result<f32> {
+    if value.is_finite() && value >= PLAYBACK_RATE_MIN && value <= PLAYBACK_RATE_MAX {
+        return Ok(value as f32);
+    }
+    let requested = if value.is_finite() {
+        json!(value)
+    } else {
+        Value::Null
+    };
+    Err(Failure::new(
+        "INVALID_ARGUMENT",
+        format!(
+            "{field} must be finite and in [{PLAYBACK_RATE_MIN}, {PLAYBACK_RATE_MAX}] \
+             (the native clip playback_rate range); requested {value}; no value was written"
+        ),
+    )
+    .with_details(json!({
+        "field": field,
+        "requested": requested,
+        "actual": null,
+        "min": PLAYBACK_RATE_MIN,
+        "max": PLAYBACK_RATE_MAX,
+        "effective_source": "kernel TimelineState::patch_clip_state / clip.playback_rate",
+        "range_source": "hifishifter_mcp::contract::PLAYBACK_RATE_MIN..PLAYBACK_RATE_MAX",
+        "reason": "playback_rate_out_of_range",
+        "suggestion": "choose a rate within the native range or select another source window/candidate"
+    })))
+}
+
+/// One requested-vs-readback record for an explicit playback_rate write.
+pub(super) fn rate_receipt(
+    requested: f32,
+    clip: Option<&Clip>,
+    clip_id: &str,
+    track_id: &str,
+) -> Value {
+    let actual = clip.map(|clip| clip.playback_rate);
+    let matches = actual.is_some_and(|actual| {
+        actual.is_finite()
+            && requested.is_finite()
+            && (actual - requested).abs() <= requested.abs().max(1.0) * 2e-6
+    });
+    json!({
+        "field": "clip.playback_rate",
+        "clip_id": clip_id,
+        "track_id": clip.map(|clip| clip.track_id.clone()).unwrap_or_else(|| track_id.to_owned()),
+        "requested": requested,
+        "actual": actual,
+        "matches_request": matches,
+        "effective_source": "readback from timeline clip after applying the edit batch",
+        "source_window_sec": clip.map(|clip| [clip.source_start_sec, clip.source_end_sec]),
+        "reason": if matches { "readback_match" } else { "kernel_clamped_or_missing" },
+    })
 }
 
 pub(super) struct Draft {
@@ -206,7 +263,7 @@ pub(super) fn apply(
     timeline: TimelineState,
     operations: &[Operation],
     move_linked: bool,
-) -> Result<(TimelineState, Value)> {
+) -> Result<(TimelineState, Value, Vec<Value>)> {
     if operations.is_empty() || operations.len() > 256 {
         return Err(invalid("operations must contain 1..256 entries"));
     }
@@ -227,6 +284,7 @@ pub(super) fn apply(
     }
     let draft = Draft::new(timeline);
     let mut ids = HashMap::new();
+    let mut normalization_receipts: Vec<Value> = Vec::new();
     for operation in operations {
         match operation {
             Operation::CreateTrack {
@@ -320,6 +378,7 @@ pub(super) fn apply(
                 source_start_sec,
                 length_sec,
                 playback_rate,
+                normalize,
             } => {
                 finite(*start_sec, 0.0, 86400.0, "start_sec")?;
                 let path = Path::new(path);
@@ -330,13 +389,28 @@ pub(super) fn apply(
                     .ok_or_else(|| invalid("audio file cannot be decoded"))?;
                 let source = source_start_sec.unwrap_or(0.0);
                 finite(source, 0.0, info.duration_sec, "source_start_sec")?;
-                let rate = playback_rate.unwrap_or(1.0);
-                finite(rate as f64, 0.05, 20.0, "playback_rate")?;
+                let rate = match playback_rate {
+                    Some(rate) => validate_playback_rate(*rate as f64, "playback_rate")?,
+                    None => 1.0_f32,
+                };
                 let length = length_sec.unwrap_or((info.duration_sec - source) / rate as f64);
                 finite(length, 0.000001, 86400.0, "length_sec")?;
                 if source + length * rate as f64 > info.duration_sec + 1e-6 {
                     return Err(invalid("source window exceeds file duration"));
                 }
+                let normalization = match normalize {
+                    Some(spec) => Some(
+                        hifishifter_mcp::normalize::normalize_window(
+                            path,
+                            source,
+                            source + length * rate as f64,
+                            spec,
+                            "normalize",
+                        )
+                        .map_err(invalid)?,
+                    ),
+                    None => None,
+                };
                 let mut tl = lock(&draft);
                 let target = resolve(&ids, track_id);
                 track(&tl, &target)?;
@@ -353,10 +427,20 @@ pub(super) fn apply(
                         length_sec: Some(length),
                         source_start_sec: Some(source),
                         playback_rate: Some(rate),
+                        item_gain: normalization.as_ref().map(|outcome| outcome.gain),
                         loop_enabled: Some(false),
                         ..Default::default()
                     },
                 );
+                if let Some(outcome) = normalization {
+                    normalization_receipts.push(json!({
+                        "client_id": client_id,
+                        "clip_id": id,
+                        "candidate_index": null,
+                        "applied_gain": outcome.gain,
+                        "details": outcome.details,
+                    }));
+                }
                 alias(&mut ids, client_id, id)?;
             }
             Operation::ImportCandidateTakes {
@@ -381,8 +465,12 @@ pub(super) fn apply(
                         .ok_or_else(|| invalid("candidate audio file cannot be decoded"))?;
                     let source = cand.source_start_sec.unwrap_or(0.0);
                     finite(source, 0.0, info.duration_sec, "source_start_sec")?;
-                    let rate = cand.playback_rate.unwrap_or(1.0);
-                    finite(rate as f64, 0.05, 20.0, "playback_rate")?;
+                    let rate = match cand.playback_rate {
+                        Some(rate) => {
+                            validate_playback_rate(rate as f64, "candidate.playback_rate")?
+                        }
+                        None => 1.0_f32,
+                    };
                     let length = cand
                         .length_sec
                         .unwrap_or((info.duration_sec - source) / rate as f64);
@@ -398,21 +486,58 @@ pub(super) fn apply(
                             "candidate gain",
                         )?;
                     }
+                    let normalization = match &cand.normalize {
+                        Some(spec) => Some(
+                            hifishifter_mcp::normalize::normalize_window(
+                                path,
+                                source,
+                                source + length * rate as f64,
+                                spec,
+                                &format!("candidates.normalize"),
+                            )
+                            .map_err(invalid)?,
+                        ),
+                        None => None,
+                    };
+                    let combined_gain = match (&normalization, cand.gain) {
+                        (Some(outcome), Some(gain)) => {
+                            let combined = f64::from(outcome.gain) * f64::from(gain);
+                            if !combined.is_finite()
+                                || combined > f64::from(hifishifter_kernel::gain::GAIN_MAX)
+                            {
+                                return Err(invalid(
+                                    "candidate gain multiplied by normalization gain exceeds the native gain range",
+                                ));
+                            }
+                            Some(combined as f32)
+                        }
+                        (Some(outcome), None) => Some(outcome.gain),
+                        (None, gain) => gain,
+                    };
                     prepared.push((
                         path.to_string_lossy().into_owned(),
                         cand.name.clone(),
                         source,
                         length,
                         rate,
-                        cand.gain,
+                        combined_gain,
+                        normalization.map(|outcome| {
+                            json!({
+                                "applied_gain": outcome.gain,
+                                "requested_gain": cand.gain,
+                                "details": outcome.details,
+                            })
+                        }),
                     ));
                 }
+                let mut prepared_normalizations: Vec<Option<Value>> = Vec::new();
                 let mut tl = lock(&draft);
                 let target = resolve(&ids, track_id);
                 track(&tl, &target)?;
                 let mut staged_ids = Vec::with_capacity(prepared.len());
                 let mut custom_names = Vec::with_capacity(prepared.len());
-                for (path_str, custom_name, source, length, rate, gain) in prepared {
+                for (path_str, custom_name, source, length, rate, gain, normalization) in prepared {
+                    prepared_normalizations.push(normalization);
                     let cid = tl.add_clip(
                         Some(target.clone()),
                         custom_name.clone(),
@@ -458,6 +583,27 @@ pub(super) fn apply(
                     }
                     packed_id
                 };
+                for (candidate_index, normalization) in
+                    prepared_normalizations.into_iter().enumerate()
+                {
+                    if let Some(value) = normalization {
+                        let take_id = tl
+                            .clips
+                            .iter()
+                            .find(|clip| clip.id == final_id)
+                            .and_then(|clip| clip.takes.get(candidate_index))
+                            .map(|take| take.id.clone());
+                        normalization_receipts.push(json!({
+                            "client_id": client_id,
+                            "clip_id": final_id,
+                            "take_id": take_id,
+                            "candidate_index": candidate_index,
+                            "applied_gain": value["applied_gain"],
+                            "requested_gain": value["requested_gain"],
+                            "details": value["details"],
+                        }));
+                    }
+                }
                 alias(&mut ids, client_id, final_id)?;
             }
             Operation::PatchClip { clip_id, patch } => {
@@ -480,7 +626,7 @@ pub(super) fn apply(
                     finite(v, 0.000001, 86400.0, "length_sec")?;
                 }
                 if let Some(v) = patch.playback_rate {
-                    finite(v as f64, 0.05, 20.0, "playback_rate")?;
+                    validate_playback_rate(v as f64, "playback_rate")?;
                 }
                 for v in [patch.gain, patch.item_gain].into_iter().flatten() {
                     finite(
@@ -848,7 +994,7 @@ pub(super) fn apply(
         .timeline
         .into_inner()
         .unwrap_or_else(|e| e.into_inner());
-    Ok((result, json!(ids)))
+    Ok((result, json!(ids), normalization_receipts))
 }
 
 fn curve_bounds(draft: &Draft, start: u32, count: usize) -> Result<()> {
@@ -878,6 +1024,20 @@ fn transform_curve(
         return Err(invalid("end_sec must exceed start_sec"));
     }
     let descriptor = parameter(&lock(draft), id, param, true)?;
+    if param == "pitch" {
+        let mut detached = lock(draft);
+        let root = detached
+            .resolve_root_track_id(id)
+            .ok_or_else(|| invalid("unknown pitch track"))?;
+        if detached.clips.iter().any(|c| {
+            c.source_path.is_some()
+                && c.start_sec < end
+                && c.start_sec + c.length_sec > start
+                && detached.resolve_root_track_id(&c.track_id).as_deref() == Some(root.as_str())
+        }) {
+            hifishifter_kernel::pitch_clip::prepare_draft_pitch(&mut detached, &root);
+        }
+    }
     let fp = lock(draft).frame_period_ms();
     let first = (start * 1000.0 / fp).ceil() as u32;
     let last = (end * 1000.0 / fp).ceil() as u32;
@@ -953,7 +1113,7 @@ fn transform_curve(
         }
         let mut previous = start - frame_sec;
         for point in points {
-            finite(point.time_sec, start, end, "contour time_sec")?;
+            finite(point.time_sec, start - 1e-9, end + 1e-9, "contour time_sec")?;
             if point.time_sec <= previous {
                 return Err(invalid("contour points must be strictly time-ordered"));
             }

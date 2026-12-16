@@ -2688,3 +2688,60 @@ mod tests {
         assert!(!entry.pitch_assembly_partial);
     }
 }
+
+/// Warm the content cache on an isolated draft, without live timeline locks.
+pub fn prepare_draft_pitch(tl: &mut TimelineState, root: &str) -> bool {
+    let fp = tl.frame_period_ms();
+    let key = crate::pitch_analysis::build_root_pitch_key(tl, root);
+    if tl
+        .params_by_root_track
+        .get(root)
+        .is_some_and(|p| p.pitch_orig_key.as_ref() == Some(&key))
+    {
+        return true;
+    }
+    let generation = current_pitch_generation();
+    for clip in get_clips_for_root(tl, root) {
+        let Some(ck) = build_clip_pitch_key(tl, clip, root, fp) else {
+            continue;
+        };
+        if global_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&ck.key)
+            .is_some_and(|v| !v.midi.is_empty())
+        {
+            continue;
+        }
+        let Some(a) = analyze_clip_pitch_and_level_cancellable(tl, clip, root, fp, &|| {
+            current_pitch_generation() != generation
+        }) else {
+            continue;
+        };
+        if generation != current_pitch_generation() {
+            return false;
+        }
+        if !a.midi.is_empty() {
+            store_clip_pitch_cache(CachedClipPitch {
+                key: ck.key,
+                midi: a.midi,
+                level: a.level,
+            });
+        }
+    }
+    let Some((pitch, true, adjusted)) =
+        crate::pitch_analysis::schedule::assemble_pitch_orig_from_cache(tl, root)
+    else {
+        return false;
+    };
+    let layout = crate::pitch_analysis::build_root_pitch_layout_key(tl, root);
+    tl.ensure_params_for_root(root);
+    if let Some(p) = tl.params_by_root_track.get_mut(root) {
+        p.pitch_orig = pitch;
+        p.pitch_orig_key = Some(key);
+        p.pitch_layout_key = Some(layout);
+        p.pitch_assembly_partial = false;
+        p.has_pitch_adjustment_active = adjusted;
+    }
+    true
+}

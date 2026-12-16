@@ -40,10 +40,28 @@ pub(super) struct StoredPlan {
     pub output: PlanSyllablesOutput,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct AppliedUnit {
+    /// Resolved input used by the latest applied plan for this unit.
+    pub input: PlanUnitInput,
+    /// Clips currently owned by the unit (oldest first).
+    pub clip_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct AppliedPlan {
+    pub library_id: String,
+    pub root_track_id: String,
+    pub units: HashMap<String, AppliedUnit>,
+}
+
 #[derive(Default)]
 pub(super) struct VoicebankRegistry {
     pub libraries: HashMap<String, LibraryHandle>,
     pub plans: HashMap<String, StoredPlan>,
+    /// Server-side bindings recorded only after a plan was successfully applied.
+    /// `replace` reads these; clients never have to guess from query indexes.
+    pub applied: HashMap<String, AppliedPlan>,
 }
 
 impl VoicebankRegistry {
@@ -121,6 +139,18 @@ fn update_library_revision(host: &dyn McpRuntimeHost, library_id: &str, revision
     }
 }
 
+fn audit_targets(unit: &PlanUnitInput) -> impl Iterator<Item = (&str, bool)> {
+    std::iter::once(&unit.candidate_id)
+        .chain(unit.transition_candidate_id.iter())
+        .chain(
+            unit.fragments
+                .iter()
+                .flatten()
+                .filter_map(|f| f.candidate_id.as_ref()),
+        )
+        .map(move |id| (id.as_str(), unit.allow_unconfirmed_auto.unwrap_or(false)))
+}
+
 /// Auto-draft trials are allowed only against the current library revision with
 /// a matching model/listening audit record covering the candidate window.
 fn ensure_auto_draft_audits<'a>(
@@ -142,11 +172,41 @@ fn ensure_auto_draft_audits<'a>(
             continue;
         }
         let covered = audit.iter().any(|record| {
-            record.phrase_id == candidate.phrase_id
-                && record.object_id == candidate.object_id
-                && record.source_version.as_deref() == Some(library.library_revision.as_str())
-                && record.time_window_sec.is_none_or(|window| {
-                    window[0] <= candidate.start_sec + 1e-6 && window[1] >= candidate.end_sec - 1e-6
+            if record.phrase_id != candidate.phrase_id {
+                return false;
+            }
+            let current =
+                record.source_version.as_deref() == Some(library.library_revision.as_str());
+            let covers = record.time_window_sec.is_some_and(|w| {
+                w[0] <= candidate.start_sec + 1e-6 && w[1] >= candidate.end_sec - 1e-6
+            });
+            if record.object_id == candidate.object_id && candidate.kind != CandidateKind::Phrase {
+                return current
+                    && (covers || record.time_window_sec.is_none())
+                    && !matches!(
+                        record.result.as_deref(),
+                        Some("failed" | "rejected" | "needs_review")
+                    );
+            }
+            if record.object_id != candidate.phrase_id
+                || !covers
+                || record.result.as_deref() != Some("passed")
+                || !matches!(
+                    record.method.as_deref(),
+                    Some("model_listening" | "listening")
+                )
+            {
+                return false;
+            }
+            if record.source_version.is_some() {
+                return current;
+            }
+            // Legacy phrase reviews bind the actual pair of media + marks, not just a phrase id.
+            record.wav_sha256.as_ref() == Some(&candidate.content_sha256)
+                && library.phrase(&candidate.phrase_id).is_some_and(|p| {
+                    record.marks_sha256.as_ref().is_some_and(|digest| {
+                        sha256_file(&p.marks_path).is_ok_and(|v| v == *digest)
+                    })
                 })
         });
         if !covered {
@@ -521,6 +581,10 @@ pub(super) fn execute_review(
 
 /// Build a read-only plan, validate project CAS + scope, and retain the
 /// resulting plan for `apply_syllable_plan` / `compare_preview`.
+fn contract_unit_to_plan_input(unit: &hifishifter_mcp::SyllablePlanUnit) -> PlanUnitInput {
+    unit.into()
+}
+
 pub(super) fn execute_plan(
     host: &dyn McpRuntimeHost,
     request: PlanSyllablesRequest,
@@ -566,19 +630,250 @@ pub(super) fn execute_plan(
     let library_id = request.library_id.clone();
     let (handle, library) = load_fresh(host, &library_id)?;
     let allow_auto = request.allow_unconfirmed_auto.unwrap_or(false);
-    let mut input: PlanSyllablesInput = (&request).into();
+    let mut input = PlanSyllablesInput {
+        library_id: request.library_id.clone(),
+        library_revision: request.library_revision.clone(),
+        root_track_id: request.root_track_id.clone(),
+        expected_revision: request.expected_revision.clone(),
+        expected_scope: request
+            .expected_scope
+            .as_ref()
+            .and_then(|scope| serde_json::to_value(scope).ok()),
+        units: Vec::new(),
+        replace: None,
+    };
+    if let Some(prefix_id) = &request.append_from_plan_id {
+        let registry = control.voicebank.lock().unwrap_or_else(|e| e.into_inner());
+        let prefix = registry
+            .plans
+            .get(prefix_id)
+            .ok_or_else(|| Failure::new("PLAN_STALE", "prefix plan unavailable"))?;
+        if registry.applied.contains_key(prefix_id)
+            || prefix.output.replace.is_some()
+            || request.replace.is_some()
+            || prefix.manifest_path != handle.manifest_path
+            || prefix.output.library_revision != input.library_revision
+            || prefix.output.root_track_id != input.root_track_id
+            || prefix.output.expected_revision != input.expected_revision
+            || prefix.output.expected_scope != input.expected_scope
+        {
+            return Err(Failure::new("PLAN_STALE","append requires an unapplied prefix on the same library, root and project revision"));
+        }
+        input.units = prefix.output.input_units.clone();
+    }
+    if let Some(replace_req) = &request.replace {
+        if replace_req.unit_ids.is_empty() {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "replace.unit_ids must be non-empty",
+            ));
+        }
+        let applied = {
+            let registry = control
+                .voicebank
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            registry.applied.get(&replace_req.source_plan_id).cloned()
+        }
+        .ok_or_else(|| {
+            Failure::new(
+                McpErrorCode::PlanStale.as_str(),
+                format!(
+                    "replace source plan '{}' has not been applied in this MCP session",
+                    replace_req.source_plan_id
+                ),
+            )
+            .with_details(json!({
+                "source_plan_id": replace_req.source_plan_id,
+                "reason": "source_plan_not_applied",
+                "hint": "apply the plan first (hfs_edit apply_syllable_plan) or plan fresh units without replace",
+            }))
+        })?;
+        if applied.library_id != request.library_id
+            || applied.root_track_id != request.root_track_id
+        {
+            return Err(Failure::new(
+                McpErrorCode::PlanStale.as_str(),
+                "replace source plan belongs to a different library or root track",
+            )
+            .with_details(json!({
+                "source_plan_id": replace_req.source_plan_id,
+                "source_library_id": applied.library_id,
+                "source_root_track_id": applied.root_track_id,
+                "requested_library_id": request.library_id,
+                "requested_root_track_id": request.root_track_id,
+            })));
+        }
+        let requested_ids: std::collections::HashSet<&str> =
+            replace_req.unit_ids.iter().map(String::as_str).collect();
+        let mut seen_requested = std::collections::HashSet::new();
+        if requested_ids.len() != replace_req.unit_ids.len()
+            || request.units.len() != replace_req.unit_ids.len()
+            || request.units.iter().any(|unit| {
+                !requested_ids.contains(unit.unit_id.as_str())
+                    || !seen_requested.insert(unit.unit_id.as_str())
+            })
+        {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "replace.unit_ids must list each replaced unit exactly once, and units must contain exactly those unit_ids",
+            )
+            .with_details(json!({
+                "replace_unit_ids": replace_req.unit_ids,
+                "units_unit_ids": request.units.iter().map(|unit| unit.unit_id.clone()).collect::<Vec<_>>(),
+            })));
+        }
+        let mut old_clips = Vec::new();
+        for unit in &request.units {
+            let applied_unit = applied.units.get(&unit.unit_id).ok_or_else(|| {
+                Failure::new(
+                    McpErrorCode::PlanStale.as_str(),
+                    format!(
+                        "unit '{}' has no applied binding in source plan '{}'",
+                        unit.unit_id, replace_req.source_plan_id
+                    ),
+                )
+                .with_details(json!({
+                    "source_plan_id": replace_req.source_plan_id,
+                    "unit_id": unit.unit_id,
+                    "applied_unit_ids": applied.units.keys().cloned().collect::<Vec<_>>(),
+                }))
+            })?;
+            let missing_clips: Vec<String> = applied_unit
+                .clip_ids
+                .iter()
+                .filter(|clip_id| !snapshot.clips.iter().any(|clip| &clip.id == *clip_id))
+                .cloned()
+                .collect();
+            if !missing_clips.is_empty() {
+                return Err(Failure::new(
+                    McpErrorCode::PlanStale.as_str(),
+                    format!(
+                        "applied clips for unit '{}' are no longer in the timeline; plan fresh units instead of replacing stale bindings",
+                        unit.unit_id
+                    ),
+                )
+                .with_details(json!({
+                    "source_plan_id": replace_req.source_plan_id,
+                    "unit_id": unit.unit_id,
+                    "missing_clip_ids": missing_clips,
+                    "reason": "applied_binding_stale",
+                })));
+            }
+            let mut resolved = applied_unit.input.clone();
+            if let Some(anchor) = unit.anchor_sec {
+                if (anchor - resolved.anchor_sec).abs() > 1e-4 {
+                    return Err(Failure::new(
+                        McpErrorCode::InvalidArgument.as_str(),
+                        format!(
+                            "anchor_sec is locked during replace for unit '{}'; omit it or pass the applied value {}",
+                            unit.unit_id, resolved.anchor_sec
+                        ),
+                    )
+                    .with_details(json!({
+                        "field": "anchor_sec", "unit_id": unit.unit_id,
+                        "applied": resolved.anchor_sec, "requested": anchor,
+                        "reason": "anchor_locked_on_replace",
+                    })));
+                }
+            }
+            if let Some(end) = unit.end_sec {
+                if (end - resolved.end_sec).abs() > 1e-4 {
+                    return Err(Failure::new(
+                        McpErrorCode::InvalidArgument.as_str(),
+                        format!(
+                            "end_sec is locked during replace for unit '{}'; omit it or pass the applied value {}",
+                            unit.unit_id, resolved.end_sec
+                        ),
+                    )
+                    .with_details(json!({
+                        "field": "end_sec", "unit_id": unit.unit_id,
+                        "applied": resolved.end_sec, "requested": end,
+                        "reason": "end_locked_on_replace",
+                    })));
+                }
+            }
+            if resolved.candidate_id != unit.candidate_id {
+                resolved.stable_vowel_region_sec = None;
+            }
+            resolved.candidate_id = unit.candidate_id.clone();
+            resolved.fragments = unit.fragments.clone();
+            if unit.expression.is_some() {
+                resolved.expression = unit.expression.clone();
+            }
+            if unit.pitch_contour.is_some() {
+                resolved.target_pitch_midi = None;
+            }
+            if unit.target_pitch_midi.is_some() {
+                resolved.pitch_contour = None;
+            }
+            resolved.stable_vowel_region_sec = unit
+                .stable_vowel_region_sec
+                .or(resolved.stable_vowel_region_sec);
+            if let Some(value) = &unit.transition {
+                resolved.transition = Some(value.clone());
+            }
+            if let Some(mode) = unit.mode {
+                resolved.mode = Some(mode);
+                if mode == hifishifter_mcp::PlanSyllableMode::Cv {
+                    resolved.previous_vowel = None;
+                    resolved.transition_candidate_id = None;
+                    resolved.transition = None;
+                }
+            }
+            if let Some(value) = &unit.previous_vowel {
+                resolved.previous_vowel = Some(value.clone());
+            }
+            if let Some(value) = &unit.transition_candidate_id {
+                resolved.transition_candidate_id = Some(value.clone());
+            }
+            if let Some(value) = unit.fade_sec {
+                resolved.fade_sec = Some(value);
+            }
+            if let Some(value) = unit.fade_in_sec {
+                resolved.fade_in_sec = Some(value);
+            }
+            if let Some(value) = unit.fade_out_sec {
+                resolved.fade_out_sec = Some(value);
+            }
+            if let Some(value) = &unit.seams {
+                resolved.seams = Some(value.clone());
+            }
+            if let Some(value) = &unit.pitch_contour {
+                resolved.pitch_contour = Some(value.clone());
+            }
+            if let Some(value) = &unit.normalize {
+                resolved.normalize = Some(value.clone());
+            }
+            if let Some(value) = unit.gain {
+                resolved.gain = Some(value);
+            }
+            if let Some(value) = unit.target_pitch_midi {
+                resolved.target_pitch_midi = Some(value);
+            }
+            old_clips.push(PlanReplaceClips {
+                unit_id: unit.unit_id.clone(),
+                clip_ids: applied_unit.clip_ids.clone(),
+            });
+            input.units.push(resolved);
+        }
+        input.replace = Some(PlanReplaceInput {
+            source_plan_id: replace_req.source_plan_id.clone(),
+            unit_ids: replace_req.unit_ids.clone(),
+            old_clips,
+        });
+    } else {
+        input
+            .units
+            .extend(request.units.iter().map(contract_unit_to_plan_input));
+    }
     for unit in &mut input.units {
         unit.allow_unconfirmed_auto = Some(allow_auto);
     }
     ensure_auto_draft_audits(
         &library,
         &handle.manifest_path,
-        input.units.iter().map(|unit| {
-            (
-                unit.candidate_id.as_str(),
-                unit.allow_unconfirmed_auto.unwrap_or(false),
-            )
-        }),
+        input.units.iter().flat_map(audit_targets),
     )?;
     let output = plan_syllables(&library, &input);
     if !output.ok {
@@ -670,12 +965,7 @@ pub(super) fn timeline_for_plan(
     ensure_auto_draft_audits(
         &library,
         &plan.manifest_path,
-        plan.output.input_units.iter().map(|unit| {
-            (
-                unit.candidate_id.as_str(),
-                unit.allow_unconfirmed_auto.unwrap_or(false),
-            )
-        }),
+        plan.output.input_units.iter().flat_map(audit_targets),
     )?;
     let scope_value = verify_plan_scope(host, snapshot, &plan)?;
     let revision = current_revision(host.state(), &host.control().instance_id);
@@ -709,17 +999,40 @@ pub(super) fn execute_compare_preview(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let revision = current_revision(state, &control.instance_id);
-    preview::execute_compare_preview_with_plan(state, &revision, request, |plan_id| {
+    preview::execute_compare_preview_with_plan(state, control, &revision, request, |plan_id| {
         timeline_for_plan(host, &snapshot, plan_id).map(|(timeline, _, _)| timeline)
     })
 }
 
 /// Binding returned by `hfs_edit` for ApplySyllablePlan operations.
 #[derive(Debug, Clone)]
+pub(super) struct PlanApplyPart {
+    pub role: PlanPartRole,
+    pub part_index: usize,
+    pub client_id: String,
+    pub source_window_sec: [f64; 2],
+    pub project_window_sec: [f64; 2],
+    pub playback_rate: f64,
+    pub gain: f64,
+    pub fade_in_sec: f64,
+    pub fade_out_sec: f64,
+    pub fade_in_shape: f64,
+    pub fade_out_shape: f64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct PlanApplyBinding {
     pub plan_id: String,
+    pub library_id: String,
+    pub root_track_id: String,
+    pub replace_source_plan_id: Option<String>,
     pub unit_id: String,
-    pub client_ids: Vec<String>,
+    pub input: PlanUnitInput,
+    pub candidate_id: String,
+    pub anchor_sec: f64,
+    pub end_sec: f64,
+    pub parts: Vec<PlanApplyPart>,
     pub overlaps: Vec<PlanOverlap>,
 }
 
@@ -766,12 +1079,7 @@ pub(super) fn expand_edit_operations(
                 ensure_auto_draft_audits(
                     &library,
                     &plan.manifest_path,
-                    plan.output.input_units.iter().map(|unit| {
-                        (
-                            unit.candidate_id.as_str(),
-                            unit.allow_unconfirmed_auto.unwrap_or(false),
-                        )
-                    }),
+                    plan.output.input_units.iter().flat_map(audit_targets),
                 )?;
                 let scope_value = verify_plan_scope(host, snapshot, &plan)?;
                 let revision = stamp(state, snapshot, &control.instance_id);
@@ -783,23 +1091,67 @@ pub(super) fn expand_edit_operations(
                 )
                 .map_err(failure)?;
                 let plan_operations = plan.output.edit_operations();
-                let mut per_unit: HashMap<String, Vec<String>> = HashMap::new();
-                for plan_op in &plan.output.operations {
-                    if let PlanOperation::ImportClip {
-                        unit_id, client_id, ..
-                    } = plan_op
-                    {
-                        per_unit
-                            .entry(unit_id.clone())
-                            .or_default()
-                            .push(client_id.clone());
-                    }
-                }
-                for unit in &plan.output.units {
+                let replace_source_plan_id = plan
+                    .output
+                    .replace
+                    .as_ref()
+                    .map(|replace| replace.source_plan_id.clone());
+                for (unit_index, unit) in plan.output.units.iter().enumerate() {
+                    let input = plan
+                        .output
+                        .input_units
+                        .get(unit_index)
+                        .cloned()
+                        .unwrap_or_else(|| PlanUnitInput {
+                            fragments: None,
+                            expression: None,
+                            unit_id: unit.unit_id.clone(),
+                            candidate_id: unit.requested_candidate_id.clone(),
+                            anchor_sec: unit.anchor_sec,
+                            end_sec: unit.end_sec,
+                            stable_vowel_region_sec: None,
+                            transition: None,
+                            mode: Some(unit.mode),
+                            previous_vowel: unit.previous_vowel.clone(),
+                            transition_candidate_id: unit.transition_candidate_id.clone(),
+                            fade_sec: None,
+                            fade_in_sec: None,
+                            fade_out_sec: None,
+                            seams: None,
+                            pitch_contour: None,
+                            normalize: None,
+                            gain: None,
+                            target_pitch_midi: unit.target_pitch_midi,
+                            allow_unconfirmed_auto: None,
+                        });
                     bindings.push(PlanApplyBinding {
                         plan_id: plan.output.plan_id.clone(),
+                        library_id: plan.output.library_id.clone(),
+                        root_track_id: plan.output.root_track_id.clone(),
+                        replace_source_plan_id: replace_source_plan_id.clone(),
                         unit_id: unit.unit_id.clone(),
-                        client_ids: per_unit.remove(&unit.unit_id).unwrap_or_default(),
+                        input,
+                        candidate_id: unit.candidate_id.clone(),
+                        anchor_sec: unit.anchor_sec,
+                        end_sec: unit.end_sec,
+                        parts: unit
+                            .parts
+                            .iter()
+                            .map(|part| PlanApplyPart {
+                                role: part.role,
+                                part_index: part.part_index,
+                                client_id: part.client_id.clone(),
+                                source_window_sec: part.source_window_sec,
+                                project_window_sec: part.project_window_sec,
+                                playback_rate: part.playback_rate,
+                                gain: part.gain,
+                                fade_in_sec: part.fade_in_sec,
+                                fade_out_sec: part.fade_out_sec,
+                                fade_in_shape: part.fade_in_shape,
+                                fade_out_shape: part.fade_out_shape,
+                                name: part.name.clone(),
+                            })
+                            .collect(),
                         overlaps: unit.overlaps.clone(),
                     });
                 }
@@ -820,37 +1172,110 @@ pub(super) fn apply_bindings(
     bindings
         .iter()
         .map(|binding| {
-            let clip_ids: Vec<String> = binding
-                .client_ids
+            let mut clip_ids: Vec<String> = Vec::new();
+            let mut parts_out: Vec<Value> = Vec::new();
+            for part in &binding.parts {
+                let clip_id = created_ids
+                    .get(&part.client_id)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let clip = clip_id.as_ref().and_then(|clip_id| {
+                    timeline.clips.iter().find(|clip| clip.id == *clip_id)
+                });
+                if let Some(clip_id) = &clip_id {
+                    clip_ids.push(clip_id.clone());
+                }
+                let source_window = clip
+                    .map(|clip| {
+                        let (start, end) = hifishifter_kernel::state::clip_playback_window_sec(clip);
+                        [start, end]
+                    })
+                    .unwrap_or(part.source_window_sec);
+                let project_window = clip
+                    .map(|clip| [clip.start_sec, clip.start_sec + clip.length_sec])
+                    .unwrap_or(part.project_window_sec);
+                parts_out.push(json!({
+                    "role": part.role.as_str(),
+                    "part_index": part.part_index,
+                    "client_id": part.client_id,
+                    "clip_id": clip_id,
+                    "take_id": clip.and_then(|clip| clip.active_take_id.clone()),
+                    "source_start_sec": source_window[0],
+                    "source_end_sec": source_window[1],
+                    "source_window_sec": source_window,
+                    "project_start_sec": project_window[0],
+                    "project_end_sec": project_window[1],
+                    "project_window_sec": project_window,
+                    "length_sec": clip.map(|clip| clip.length_sec).unwrap_or(project_window[1] - project_window[0]),
+                    "playback_rate": clip.map(|clip| f64::from(clip.playback_rate)).unwrap_or(part.playback_rate),
+                    "gain": clip.map(|clip| f64::from(clip.gain)).unwrap_or(part.gain),
+                    "fade_in_sec": clip.map(|clip| clip.fade_in_sec).unwrap_or(part.fade_in_sec),
+                    "fade_out_sec": clip.map(|clip| clip.fade_out_sec).unwrap_or(part.fade_out_sec),
+                    "fade_in_shape": clip.map(|clip| clip.fade_in_shape).unwrap_or(part.fade_in_shape),
+                    "fade_out_shape": clip.map(|clip| clip.fade_out_shape).unwrap_or(part.fade_out_shape),
+                    "name": part.name,
+                }));
+            }
+            let take_ids: Vec<String> = parts_out
                 .iter()
-                .filter_map(|client_id| {
-                    created_ids
-                        .get(client_id)
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .collect();
-            let take_ids: Vec<String> = clip_ids
-                .iter()
-                .filter_map(|clip_id| {
-                    timeline
-                        .clips
-                        .iter()
-                        .find(|clip| clip.id == *clip_id)
-                        .and_then(|clip| clip.active_take_id.clone())
-                })
+                .filter_map(|part| part["take_id"].as_str().map(str::to_owned))
                 .collect();
             let overlaps = serde_json::to_value(&binding.overlaps).unwrap_or(Value::Null);
             json!({
                 "plan_id": binding.plan_id,
                 "unit_id": binding.unit_id,
+                "candidate_id": binding.candidate_id,
+                "anchor_sec": binding.anchor_sec,
+                "end_sec": binding.end_sec,
                 "clip_ids": clip_ids,
                 "take_ids": take_ids,
+                "parts": parts_out,
                 "overlaps": overlaps.clone(),
                 "seams": overlaps,
             })
         })
         .collect()
+}
+
+/// Persist applied unit → part → clip/take bindings after a successful commit.
+pub(super) fn record_applied(
+    host: &dyn McpRuntimeHost,
+    bindings: &[PlanApplyBinding],
+    units: &[Value],
+) {
+    if bindings.is_empty() {
+        return;
+    }
+    let control = host.control();
+    let mut registry = control
+        .voicebank
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    for (binding, value) in bindings.iter().zip(units) {
+        let clip_ids: Vec<String> = value["clip_ids"]
+            .as_array()
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let applied_unit = AppliedUnit {
+            input: binding.input.clone(),
+            clip_ids,
+        };
+        let mut targets = vec![binding.plan_id.clone()];
+        if let Some(source) = &binding.replace_source_plan_id {
+            targets.push(source.clone());
+        }
+        for plan_id in targets {
+            let plan = registry.applied.entry(plan_id).or_default();
+            plan.library_id = binding.library_id.clone();
+            plan.root_track_id = binding.root_track_id.clone();
+            plan.units
+                .insert(binding.unit_id.clone(), applied_unit.clone());
+        }
+    }
 }
 
 /// Used by P1 phrase query/wait; the library and project binding are handled
@@ -860,4 +1285,41 @@ pub(super) fn library_for_query(
     library_id: &str,
 ) -> Result<(LibraryHandle, LoadedLibrary), Failure> {
     load_fresh(host, library_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contract_unit_conversion_preserves_native_planning_mode_fields() {
+        let unit = hifishifter_mcp::SyllablePlanUnit {
+            fragments: None,
+            expression: None,
+            unit_id: "u1".into(),
+            candidate_id: "line01::syllable::s2".into(),
+            anchor_sec: Some(2.0),
+            end_sec: Some(2.39),
+            stable_vowel_region_sec: None,
+            transition: None,
+            mode: Some(hifishifter_mcp::PlanSyllableMode::Vcv),
+            previous_vowel: Some("a".into()),
+            transition_candidate_id: Some("line01::transition::tr1".into()),
+            fade_sec: None,
+            fade_in_sec: None,
+            fade_out_sec: None,
+            seams: None,
+            pitch_contour: None,
+            normalize: None,
+            gain: None,
+            target_pitch_midi: None,
+        };
+        let input = contract_unit_to_plan_input(&unit);
+        assert_eq!(input.mode, Some(hifishifter_mcp::PlanSyllableMode::Vcv));
+        assert_eq!(input.previous_vowel.as_deref(), Some("a"));
+        assert_eq!(
+            input.transition_candidate_id.as_deref(),
+            Some("line01::transition::tr1")
+        );
+    }
 }

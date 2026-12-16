@@ -2,26 +2,40 @@
 //!
 //! Enables multimodal and verification Agents to render a <= 30s time window (optionally
 //! isolating specific tracks without mutating the live project), inspect objective audio
-//! metrics (peak/RMS dBFS, clipping, dropouts, clip-boundary clicks), and optionally write
-//! an atomic `.wav` file for listening.
+//! metrics (peak/RMS dBFS, clipping, dropouts, clip-boundary clicks), and listen to the
+//! result from local `.wav` files. Preview output is always written atomically to local
+//! WAV files with a manifest; no base64/inline audio is ever returned.
 
-use super::draft::{self, Failure};
+use super::{
+    draft::{self, Failure},
+    workspace::{self, PreviewJob},
+    McpControl,
+};
 use crate::state::AppState;
-use base64::Engine as _;
 use hifishifter_kernel::state::TimelineState;
 use hifishifter_mcp::{ComparePreviewRequest, RenderPreviewRequest};
 use serde_json::{json, Value};
-use std::{collections::HashSet, fs, io::BufWriter, path::Path, sync::Arc, time::Instant};
+use std::{
+    collections::HashSet,
+    fs,
+    io::BufWriter,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
 
 pub(super) const MAX_PREVIEW_DURATION_SEC: f64 = 30.0;
-pub(super) const MAX_INLINE_AUDIO_BYTES: f64 = 2_500_000.0;
+pub(super) const REEL_GAP_MS: u64 = 250;
+pub(super) const PREVIEW_MANIFEST_SCHEMA: &str = "hfs-preview-manifest-v1";
 
 pub(super) fn execute_render_preview(
     state: &AppState,
+    control: &McpControl,
     revision: &str,
     request: RenderPreviewRequest,
 ) -> Result<Value, Failure> {
     let started = Instant::now();
+    check_expected_revision(request.expected_revision.as_deref(), revision)?;
     draft::finite(request.start_sec, 0.0, 86400.0, "start_sec")?;
     draft::finite(request.end_sec, 0.0, 86400.0, "end_sec")?;
     let span = request.end_sec - request.start_sec;
@@ -40,32 +54,25 @@ pub(super) fn execute_render_preview(
             "sample_rate must be in 8000..=96000",
         ));
     }
-    let include_audio = request.include_audio.unwrap_or(false);
-    if include_audio && span * f64::from(sample_rate) * 2.0 * 4.0 > MAX_INLINE_AUDIO_BYTES {
+    if request.workspace.is_some() && request.output_wav_path.is_some() {
         return Err(Failure::new(
             "INVALID_ARGUMENT",
-            "inline audio exceeds 2.5 MB; shorten the preview window or lower sample_rate",
+            "workspace and output_wav_path are mutually exclusive",
         ));
     }
-    if let Some(out) = &request.output_wav_path {
-        let p = Path::new(out);
-        if !p.is_absolute()
-            || p.extension()
-                .and_then(|s| s.to_str())
-                .is_none_or(|ext| !ext.eq_ignore_ascii_case("wav"))
-        {
-            return Err(Failure::new(
-                "INVALID_ARGUMENT",
-                "output_wav_path must be an absolute .wav path",
-            ));
-        }
-        if p.exists() && request.overwrite != Some(true) {
-            return Err(Failure::new(
-                "SAVE_FAILED",
-                "output_wav_path already exists; pass overwrite=true or choose a new path",
-            ));
-        }
+    let mut warnings: Vec<&'static str> = Vec::new();
+    if request.include_audio == Some(true) {
+        warnings.push("include_audio_ignored_local_files_only");
     }
+    let explicit_output = request
+        .output_wav_path
+        .as_deref()
+        .map(validate_output_wav_path)
+        .transpose()?;
+    if let Some(path) = &explicit_output {
+        ensure_output_available(path, request.overwrite)?;
+    }
+    let apply_pitch_edit = request.apply_pitch_edit.unwrap_or(true);
 
     let mut preview_tl = state
         .timeline
@@ -136,7 +143,7 @@ pub(super) fn execute_render_preview(
         start_sec: request.start_sec,
         end_sec: Some(request.end_sec),
         stretch: crate::time_stretch::resolved_external_stretch_algorithm(),
-        apply_pitch_edit: request.apply_pitch_edit.unwrap_or(true),
+        apply_pitch_edit,
         output: crate::encode::OutputSpec::wav_32f(),
         quality_preset: crate::mixdown::QualityPreset::Realtime,
         cancel_flag: None,
@@ -157,43 +164,76 @@ pub(super) fn execute_render_preview(
         &boundary_times,
     );
 
-    let mut written_bytes: Option<u64> = None;
-    let mut audio_base64: Option<String> = None;
-    if let Some(out_str) = &request.output_wav_path {
-        let out_path = Path::new(out_str);
-        let parent = out_path
-            .parent()
-            .ok_or_else(|| Failure::new("SAVE_FAILED", "missing parent directory"))?;
-        std::fs::create_dir_all(parent).map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
-        let temp = tempfile::NamedTempFile::new_in(parent)
-            .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
-        write_preview_wav(&temp, &interleaved, out_rate, out_channels)?;
-        temp.as_file()
-            .sync_all()
-            .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
-        if request.overwrite == Some(true) {
-            temp.persist(out_path)
-                .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
-        } else {
-            temp.persist_noclobber(out_path)
-                .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
+    let (reused, stored) = cache_stats.snapshot();
+    let mut job: Option<PreviewJob> = if explicit_output.is_none() {
+        Some(workspace::prepare_job(control, request.workspace.as_ref())?)
+    } else {
+        None
+    };
+    let target_path = match (&explicit_output, job.as_ref()) {
+        (Some(path), _) => path.clone(),
+        (None, Some(job)) => job.job_dir.join("preview.wav"),
+        (None, None) => {
+            return Err(Failure::new(
+                "SAVE_FAILED",
+                "preview output location is unavailable",
+            ));
         }
-        written_bytes = std::fs::metadata(out_path).ok().map(|m| m.len());
-        if include_audio {
-            let bytes =
-                fs::read(out_path).map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
-            audio_base64 = Some(encode_inline_audio(bytes)?);
-        }
-    } else if include_audio {
-        let temp = tempfile::NamedTempFile::new()
-            .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
-        write_preview_wav(&temp, &interleaved, out_rate, out_channels)?;
-        let bytes =
-            fs::read(temp.path()).map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
-        audio_base64 = Some(encode_inline_audio(bytes)?);
+    };
+    let overwrite = explicit_output.is_some() && request.overwrite == Some(true);
+    let written = write_wav_atomic(
+        &target_path,
+        &interleaved,
+        out_rate,
+        out_channels,
+        overwrite,
+    )?;
+
+    let mut workspace_value = Value::Null;
+    let mut manifest_path_value: Option<String> = None;
+    if let Some(job) = job.as_mut() {
+        let manifest = json!({
+            "schema": PREVIEW_MANIFEST_SCHEMA,
+            "version": 1,
+            "kind": "render_preview",
+            "revision": revision,
+            "instance_id": control.instance_id,
+            "request_id": job.request_id.clone(),
+            "created_at_unix_ms": now_unix_ms(),
+            "window": {
+                "start_sec": request.start_sec,
+                "end_sec": request.end_sec,
+                "duration_sec": duration_sec,
+                "sample_rate": out_rate,
+                "channels": out_channels,
+            },
+            "start_sec": request.start_sec,
+            "end_sec": request.end_sec,
+            "sample_rate": out_rate,
+            "channels": out_channels,
+            "apply_pitch_edit": apply_pitch_edit,
+            "local_file": true,
+            "files": [{
+                "path": workspace::path_string(&written.path),
+                "bytes": written.bytes,
+                "sha256": written.sha256.as_str(),
+                "frames": written.frames,
+                "sample_rate": out_rate,
+                "channels": out_channels,
+                "group_id": Value::Null,
+            }],
+        });
+        workspace::write_json_atomic(&job.job_dir, &job.manifest_path, &manifest)?;
+        job.commit();
+        workspace_value = json!({
+            "directory": job.directory.clone(),
+            "job_dir": workspace::path_string(&job.job_dir),
+            "manifest_path": workspace::path_string(&job.manifest_path),
+            "request_id": job.request_id.clone(),
+        });
+        manifest_path_value = Some(workspace::path_string(&job.manifest_path));
     }
 
-    let (reused, stored) = cache_stats.snapshot();
     Ok(json!({
         "ok": true,
         "revision": revision,
@@ -203,10 +243,16 @@ pub(super) fn execute_render_preview(
         "render_elapsed_ms": started.elapsed().as_secs_f64() * 1000.0,
         "sample_rate": out_rate,
         "channels": out_channels,
-        "apply_pitch_edit": request.apply_pitch_edit.unwrap_or(true),
-        "output_wav_path": request.output_wav_path,
-        "bytes_written": written_bytes,
-        "audio_base64": audio_base64,
+        "apply_pitch_edit": apply_pitch_edit,
+        "output_wav_path": workspace::path_string(&written.path),
+        "bytes_written": written.bytes,
+        "sha256": written.sha256,
+        "frames": written.frames,
+        "sample_format": "wav_float32",
+        "local_file": true,
+        "manifest_path": manifest_path_value,
+        "workspace": workspace_value,
+        "warnings": warnings,
         "cache_stats": { "reused_clips": reused, "stored_clips": stored },
         "metrics": metrics,
     }))
@@ -236,14 +282,186 @@ pub(super) fn write_preview_wav(
         .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))
 }
 
-pub(super) fn encode_inline_audio(bytes: Vec<u8>) -> Result<String, Failure> {
-    if bytes.len() as f64 > MAX_INLINE_AUDIO_BYTES {
+fn check_expected_revision(expected: Option<&str>, revision: &str) -> Result<(), Failure> {
+    if let Some(expected) = expected {
+        if expected != revision {
+            return Err(Failure::new(
+                "REVISION_CONFLICT",
+                format!(
+                    "expected_revision '{expected}' does not match current revision '{revision}'"
+                ),
+            )
+            .with_details(json!({
+                "expected_revision": expected,
+                "current_revision": revision,
+            })));
+        }
+    }
+    Ok(())
+}
+
+fn validate_output_wav_path(raw: &str) -> Result<PathBuf, Failure> {
+    let path = Path::new(raw);
+    let is_wav = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"));
+    if raw.trim().is_empty() || !path.is_absolute() || !is_wav || path.file_name().is_none() {
         return Err(Failure::new(
             "INVALID_ARGUMENT",
-            "rendered inline audio exceeds 2.5 MB; shorten the preview window or lower sample_rate",
+            "output_wav_path must be an absolute .wav path",
         ));
     }
-    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    Ok(path.to_path_buf())
+}
+
+fn ensure_output_available(path: &Path, overwrite: Option<bool>) -> Result<(), Failure> {
+    if path.exists() && overwrite != Some(true) {
+        return Err(Failure::new(
+            "SAVE_FAILED",
+            "output_wav_path already exists; pass overwrite=true or choose a new path",
+        ));
+    }
+    Ok(())
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+struct WrittenWav {
+    path: PathBuf,
+    bytes: u64,
+    sha256: String,
+    frames: u64,
+}
+
+/// Write one float32 WAV through a same-directory temp file, fsync, then publish.
+fn write_wav_atomic(
+    target: &Path,
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u16,
+    overwrite: bool,
+) -> Result<WrittenWav, Failure> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| Failure::new("SAVE_FAILED", "missing parent directory"))?;
+    fs::create_dir_all(parent).map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
+    let temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
+    write_preview_wav(&temp, samples, sample_rate, channels)?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
+    if overwrite {
+        temp.persist(target)
+            .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
+    } else {
+        temp.persist_noclobber(target)
+            .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
+    }
+    let bytes = fs::metadata(target)
+        .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?
+        .len();
+    let sha256 = hifishifter_mcp::voicebank::sha256_file(target)
+        .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
+    let channel_count = usize::from(channels.max(1));
+    let frames = (samples.len() / channel_count) as u64;
+    Ok(WrittenWav {
+        path: target.to_path_buf(),
+        bytes,
+        sha256,
+        frames,
+    })
+}
+
+/// Remove only files created by a failed request (never rewritten user files).
+struct CreatedFilesGuard {
+    paths: Vec<PathBuf>,
+    keep: bool,
+}
+
+impl CreatedFilesGuard {
+    fn new() -> Self {
+        Self {
+            paths: Vec::new(),
+            keep: false,
+        }
+    }
+
+    fn commit(&mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for CreatedFilesGuard {
+    fn drop(&mut self) {
+        if !self.keep {
+            for path in &self.paths {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Concatenated compare reel: groups in request order, 250 ms of silence between them.
+pub(super) struct ReelAssembly {
+    pub samples: Vec<f32>,
+    pub start_frames: Vec<u64>,
+    pub gap_frames: u64,
+    pub total_frames: u64,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+fn reel_gap_frames(sample_rate: u32) -> u64 {
+    (f64::from(sample_rate) * REEL_GAP_MS as f64 / 1000.0)
+        .round()
+        .max(0.0) as u64
+}
+
+pub(super) fn assemble_reel(groups: &[&[f32]], sample_rate: u32, channels: u16) -> ReelAssembly {
+    let channels = channels.max(1);
+    let gap_frames = reel_gap_frames(sample_rate);
+    let gap_samples = (gap_frames as usize).saturating_mul(usize::from(channels));
+    let mut samples = Vec::new();
+    let mut start_frames = Vec::with_capacity(groups.len());
+    let mut cursor = 0u64;
+    for (index, group) in groups.iter().enumerate() {
+        start_frames.push(cursor);
+        samples.extend_from_slice(group);
+        let group_frames = (group.len() / usize::from(channels)) as u64;
+        cursor += group_frames;
+        if index + 1 < groups.len() {
+            samples.resize(samples.len() + gap_samples, 0.0f32);
+            cursor += gap_frames;
+        }
+    }
+    ReelAssembly {
+        samples,
+        start_frames,
+        gap_frames,
+        total_frames: cursor,
+        sample_rate,
+        channels,
+    }
+}
+
+struct PreparedCompareGroup {
+    group_id: String,
+    label: Option<String>,
+    plan_id: Option<String>,
+    participating: Vec<String>,
+    window: RenderedPreviewWindow,
+    raw_metrics: Value,
+    match_gain: f64,
+    match_gain_db: f64,
+    matched_peak: f64,
+    matched_clipped: usize,
 }
 
 pub(super) fn collect_window_boundaries(
@@ -511,6 +729,7 @@ pub(super) fn isolate_preview_tracks(
 /// a cloned timeline without touching the live project.
 pub(super) fn execute_compare_preview_with_plan<F>(
     state: &AppState,
+    control: &McpControl,
     revision: &str,
     request: ComparePreviewRequest,
     mut apply_plan: F,
@@ -518,6 +737,7 @@ pub(super) fn execute_compare_preview_with_plan<F>(
 where
     F: FnMut(&str) -> Result<TimelineState, Failure>,
 {
+    check_expected_revision(request.expected_revision.as_deref(), revision)?;
     draft::finite(request.start_sec, 0.0, 86400.0, "start_sec")?;
     draft::finite(request.end_sec, 0.0, 86400.0, "end_sec")?;
     let padding_before = request.padding_before_sec.unwrap_or(0.0);
@@ -551,19 +771,15 @@ where
             "sample_rate must be in 8000..=96000",
         ));
     }
-    let include_audio = request.include_audio.unwrap_or(false);
-    if include_audio
-        && span
-            * f64::from(sample_rate)
-            * 2.0
-            * 4.0
-            * f64::from((request.groups.len().max(1)) as u32)
-            > MAX_INLINE_AUDIO_BYTES
-    {
+    if request.workspace.is_some() && request.output_wav_path.is_some() {
         return Err(Failure::new(
             "INVALID_ARGUMENT",
-            "inline compare audio exceeds 2.5 MB; shorten the window or reduce groups",
+            "workspace and output_wav_path are mutually exclusive",
         ));
+    }
+    let mut warnings: Vec<&'static str> = Vec::new();
+    if request.include_audio == Some(true) {
+        warnings.push("include_audio_ignored_local_files_only");
     }
 
     let base_tl = state
@@ -613,6 +829,73 @@ where
         }
     }
 
+    let mut seen_group_ids = HashSet::new();
+    for (group_id, ..) in &specs {
+        if group_id.trim().is_empty() {
+            return Err(Failure::new(
+                "INVALID_ARGUMENT",
+                "group_id must be non-empty",
+            ));
+        }
+        if !seen_group_ids.insert(group_id.clone()) {
+            return Err(Failure::new(
+                "INVALID_ARGUMENT",
+                format!("duplicate group_id '{group_id}'"),
+            ));
+        }
+    }
+
+    let overwrite = request.overwrite == Some(true);
+    let explicit_output = request
+        .output_wav_path
+        .as_deref()
+        .map(validate_output_wav_path)
+        .transpose()?;
+    let mut explicit_targets: Option<Vec<PathBuf>> = None;
+    if let Some(base_path) = &explicit_output {
+        let targets = if specs.len() == 1 {
+            vec![base_path.clone()]
+        } else {
+            let parent = base_path
+                .parent()
+                .ok_or_else(|| Failure::new("SAVE_FAILED", "missing parent directory"))?;
+            let stem = base_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| {
+                    Failure::new(
+                        "INVALID_ARGUMENT",
+                        "output_wav_path must have a .wav file name",
+                    )
+                })?;
+            let mut targets = Vec::with_capacity(specs.len());
+            for (group_id, ..) in &specs {
+                let safe = workspace::sanitize_component(
+                    group_id,
+                    "group",
+                    workspace::MAX_COMPONENT_CHARS,
+                );
+                targets.push(parent.join(format!("{stem}__{safe}.wav")));
+            }
+            targets
+        };
+        let mut seen_targets = HashSet::new();
+        for target in &targets {
+            let key = workspace::path_string(target).to_lowercase();
+            if !seen_targets.insert(key) {
+                return Err(Failure::new(
+                    "INVALID_ARGUMENT",
+                    format!(
+                        "group IDs map to the same output file '{}'",
+                        target.display()
+                    ),
+                ));
+            }
+            ensure_output_available(target, request.overwrite)?;
+        }
+        explicit_targets = Some(targets);
+    }
+
     let mut rendered = Vec::new();
     for (group_id, label, track_ids, plan_id) in specs {
         let mut group_tl = match &plan_id {
@@ -651,7 +934,7 @@ where
         })
         .unwrap_or(0.0);
     let loudness_match = request.loudness_match.unwrap_or(false);
-    let mut groups = Vec::new();
+    let mut prepared: Vec<PreparedCompareGroup> = Vec::with_capacity(rendered.len());
     for (group_id, label, plan_id, participating, mut window) in rendered {
         let raw_metrics = window.metrics.clone();
         let raw_rms = raw_metrics
@@ -682,48 +965,425 @@ where
                 matched_clipped += 1;
             }
         }
-        let mut audio_base64 = None;
-        if include_audio {
-            let temp = tempfile::NamedTempFile::new()
-                .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
-            write_preview_wav(
-                &temp,
-                &window.interleaved,
-                window.sample_rate,
-                window.channels,
-            )?;
-            let bytes =
-                fs::read(temp.path()).map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
-            audio_base64 = Some(encode_inline_audio(bytes)?);
-        }
-        groups.push(json!({
-            "group_id": group_id,
-            "label": label,
-            "plan_id": plan_id,
-            "track_ids": participating,
-            "duration_sec": window.duration_sec,
-            "sample_rate": window.sample_rate,
-            "channels": window.channels,
-            "raw_metrics": raw_metrics,
-            "loudness_match": {
-                "target_rms": target_rms,
-                "match_gain_linear": match_gain,
-                "match_gain_db": match_gain_db,
-                "matched_peak_linear": matched_peak,
-                "matched_clipped_samples": matched_clipped,
-            },
-            "audio_base64": audio_base64,
-        }));
+        prepared.push(PreparedCompareGroup {
+            group_id,
+            label,
+            plan_id,
+            participating,
+            window,
+            raw_metrics,
+            match_gain,
+            match_gain_db,
+            matched_peak,
+            matched_clipped,
+        });
     }
+
+    let mut job: Option<PreviewJob> = if explicit_targets.is_none() {
+        Some(workspace::prepare_job(control, request.workspace.as_ref())?)
+    } else {
+        None
+    };
+    let targets: Vec<PathBuf> = match (&explicit_targets, job.as_ref()) {
+        (Some(targets), _) => targets.clone(),
+        (None, Some(job)) => (0..prepared.len())
+            .map(|index| job.job_dir.join(format!("{:02}.wav", index + 1)))
+            .collect(),
+        (None, None) => {
+            return Err(Failure::new(
+                "SAVE_FAILED",
+                "preview output location is unavailable",
+            ));
+        }
+    };
+    let channels = prepared
+        .first()
+        .map(|group| group.window.channels)
+        .unwrap_or(2);
+    let actual_sample_rate = prepared
+        .first()
+        .map(|group| group.window.sample_rate)
+        .unwrap_or(sample_rate);
+    if job.as_ref().is_some_and(|job| job.reel) {
+        if prepared.iter().any(|group| {
+            group.window.sample_rate != actual_sample_rate || group.window.channels != channels
+        }) {
+            return Err(Failure::new(
+                "PREVIEW_RENDER_FAILED",
+                "compare groups rendered with different sample rates or channels; cannot build reel",
+            ));
+        }
+    }
+    let reel = if job.as_ref().is_some_and(|job| job.reel) {
+        let slices: Vec<&[f32]> = prepared
+            .iter()
+            .map(|group| group.window.interleaved.as_slice())
+            .collect();
+        Some(assemble_reel(&slices, actual_sample_rate, channels))
+    } else {
+        None
+    };
+
+    let mut explicit_cleanup = CreatedFilesGuard::new();
+    let mut groups = Vec::with_capacity(prepared.len());
+    let mut manifest_files = Vec::with_capacity(prepared.len());
+    for (index, group) in prepared.iter().enumerate() {
+        let target = &targets[index];
+        let existed_before = target.exists();
+        let written = write_wav_atomic(
+            target,
+            &group.window.interleaved,
+            group.window.sample_rate,
+            group.window.channels,
+            overwrite && explicit_targets.is_some(),
+        )?;
+        if explicit_targets.is_some() && !existed_before {
+            explicit_cleanup.paths.push(target.clone());
+        }
+        let reel_start_frame = reel
+            .as_ref()
+            .and_then(|assembly| assembly.start_frames.get(index).copied());
+        let loudness_match_value = json!({
+            "target_rms": target_rms,
+            "match_gain_linear": group.match_gain,
+            "match_gain_db": group.match_gain_db,
+            "matched_peak_linear": group.matched_peak,
+            "matched_clipped_samples": group.matched_clipped,
+        });
+        let group_value = json!({
+            "group_id": &group.group_id,
+            "label": &group.label,
+            "plan_id": &group.plan_id,
+            "track_ids": &group.participating,
+            "duration_sec": group.window.duration_sec,
+            "sample_rate": group.window.sample_rate,
+            "channels": group.window.channels,
+            "frames": written.frames,
+            "raw_metrics": &group.raw_metrics,
+            "loudness_match": loudness_match_value,
+            "path": workspace::path_string(&written.path),
+            "bytes": written.bytes,
+            "sha256": written.sha256,
+            "reel_start_frame": reel_start_frame,
+        });
+        manifest_files.push(group_value.clone());
+        groups.push(group_value);
+    }
+
+    let mut reel_written: Option<WrittenWav> = None;
+    if let (Some(job), Some(assembly)) = (job.as_ref(), reel.as_ref()) {
+        reel_written = Some(write_wav_atomic(
+            &job.job_dir.join("reel.wav"),
+            &assembly.samples,
+            assembly.sample_rate,
+            assembly.channels,
+            false,
+        )?);
+    }
+
+    let mut job_dir_value: Option<String> = None;
+    let mut manifest_path_value: Option<String> = None;
+    let mut request_id_value: Option<String> = None;
+    if let Some(job) = job.as_mut() {
+        let reel_value = match (&reel, &reel_written) {
+            (Some(assembly), Some(written)) => json!({
+                "path": workspace::path_string(&written.path),
+                "bytes": written.bytes,
+                "sha256": written.sha256.as_str(),
+                "frames": assembly.total_frames,
+                "sample_rate": assembly.sample_rate,
+                "channels": assembly.channels,
+                "gap_ms": REEL_GAP_MS,
+                "gap_frames": assembly.gap_frames,
+            }),
+            _ => Value::Null,
+        };
+        let manifest = json!({
+            "schema": PREVIEW_MANIFEST_SCHEMA,
+            "version": 1,
+            "kind": "compare_preview",
+            "revision": revision,
+            "instance_id": control.instance_id,
+            "request_id": job.request_id.clone(),
+            "created_at_unix_ms": now_unix_ms(),
+            "window": {
+                "start_sec": start_sec,
+                "end_sec": end_sec,
+                "requested_start_sec": request.start_sec,
+                "requested_end_sec": request.end_sec,
+                "padding_before_sec": padding_before,
+                "padding_after_sec": padding_after,
+                "duration_sec": end_sec - start_sec,
+            },
+            "start_sec": request.start_sec,
+            "end_sec": request.end_sec,
+            "padded_start_sec": start_sec,
+            "padded_end_sec": end_sec,
+            "sample_rate": actual_sample_rate,
+            "channels": channels,
+            "apply_pitch_edit": true,
+            "loudness_match": loudness_match,
+            "local_file": true,
+            "reel_gap_ms": REEL_GAP_MS,
+            "reel": reel_value,
+            "files": &manifest_files,
+        });
+        workspace::write_json_atomic(&job.job_dir, &job.manifest_path, &manifest)?;
+        job.commit();
+        request_id_value = job.request_id.clone();
+        job_dir_value = Some(workspace::path_string(&job.job_dir));
+        manifest_path_value = Some(workspace::path_string(&job.manifest_path));
+    }
+    explicit_cleanup.commit();
+
+    let reel_path = reel_written
+        .as_ref()
+        .map(|written| workspace::path_string(&written.path));
+    let reel_frames = reel.as_ref().map(|assembly| assembly.total_frames);
     Ok(json!({
         "ok": true,
         "revision": revision,
+        "request_id": request_id_value,
+        "manifest_path": manifest_path_value,
+        "job_dir": job_dir_value,
         "start_sec": request.start_sec,
         "end_sec": request.end_sec,
         "padded_start_sec": start_sec,
         "padded_end_sec": end_sec,
         "sample_rate": sample_rate,
         "loudness_match": loudness_match,
+        "local_file": true,
+        "reel_path": reel_path,
+        "reel_frames": reel_frames,
+        "reel_gap_ms": REEL_GAP_MS,
+        "warnings": warnings,
         "groups": groups,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expected_revision_guard_reports_conflict() {
+        assert!(check_expected_revision(None, "rev-1").is_ok());
+        assert!(check_expected_revision(Some("rev-1"), "rev-1").is_ok());
+        let failure = check_expected_revision(Some("rev-0"), "rev-1").unwrap_err();
+        assert_eq!(failure.code, "REVISION_CONFLICT");
+        let details = failure.details.unwrap();
+        assert_eq!(details["expected_revision"], "rev-0");
+        assert_eq!(details["current_revision"], "rev-1");
+    }
+
+    #[test]
+    fn wav_writer_records_bytes_digest_frames_and_never_clobbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preview.wav");
+        let samples = [0.0f32, 0.25, -0.5, 0.75];
+        let first = write_wav_atomic(&path, &samples, 48_000, 2, false).unwrap();
+        assert_eq!(first.path, path);
+        assert_eq!(first.frames, 2);
+        assert_eq!(first.bytes, fs::metadata(&path).unwrap().len());
+        assert_eq!(first.sha256.len(), 64);
+        assert_eq!(
+            first.sha256,
+            hifishifter_mcp::voicebank::sha256_file(&path).unwrap()
+        );
+        let original = fs::read(&path).unwrap();
+        let refused = match write_wav_atomic(&path, &[1.0, 1.0], 48_000, 2, false) {
+            Ok(_) => panic!("must refuse an existing file without overwrite"),
+            Err(error) => error,
+        };
+        assert_eq!(refused.code, "SAVE_FAILED");
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let replaced = write_wav_atomic(&path, &[0.5, 0.5], 44_100, 2, true).unwrap();
+        assert_eq!(replaced.frames, 1);
+        assert!(replaced.bytes > 0);
+    }
+
+    #[test]
+    fn reel_concatenates_in_order_with_250ms_silence_and_offsets() {
+        let group_a = [0.1f32; 8]; // 4 stereo frames
+        let group_b = [0.2f32; 6]; // 3 stereo frames
+        let reel = assemble_reel(&[&group_a[..], &group_b[..]], 1_000, 2);
+        assert_eq!(reel.gap_frames, 250);
+        assert_eq!(reel.start_frames, vec![0, 254]);
+        assert_eq!(reel.total_frames, 257);
+        assert_eq!(reel.samples.len(), 257 * 2);
+        assert_eq!(&reel.samples[..8], &group_a[..]);
+        assert!(reel.samples[8..8 + 250 * 2]
+            .iter()
+            .all(|sample| *sample == 0.0));
+        let b_start = (4 + 250) * 2;
+        assert_eq!(&reel.samples[b_start..b_start + 6], &group_b[..]);
+        assert_eq!(reel.samples.len(), b_start + 6);
+
+        let single = assemble_reel(&[&group_a[..]], 1_000, 2);
+        assert_eq!(single.start_frames, vec![0]);
+        assert_eq!(single.total_frames, 4);
+        assert_eq!(single.samples.len(), 8);
+    }
+
+    #[test]
+    fn render_preview_writes_local_wav_and_never_returns_audio_base64() {
+        let state = AppState::default();
+        let control = McpControl::default();
+        let dir = tempfile::tempdir().unwrap();
+        let request: RenderPreviewRequest = serde_json::from_value(json!({
+            "start_sec": 0.0,
+            "end_sec": 0.1,
+            "sample_rate": 8000,
+            "apply_pitch_edit": false,
+            "include_audio": true,
+            "workspace": {
+                "directory": dir.path().to_string_lossy(),
+                "request_id": "render 测试"
+            }
+        }))
+        .unwrap();
+        let rendered = execute_render_preview(&state, &control, "rev-render", request).unwrap();
+        assert_eq!(rendered["ok"], true);
+        assert!(rendered.get("audio_base64").is_none());
+        assert_eq!(rendered["local_file"], true);
+        assert_eq!(rendered["sample_format"], "wav_float32");
+        assert_eq!(
+            rendered["warnings"],
+            json!(["include_audio_ignored_local_files_only"])
+        );
+        let wav_path = rendered["output_wav_path"].as_str().unwrap();
+        let bytes = fs::read(wav_path).unwrap();
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert_eq!(rendered["bytes_written"], json!(bytes.len() as u64));
+        assert_eq!(
+            rendered["sha256"],
+            json!(hifishifter_mcp::voicebank::sha256_bytes(&bytes))
+        );
+        assert!(rendered["frames"].as_u64().unwrap() > 0);
+        assert_eq!(rendered["workspace"]["request_id"], "render 测试");
+        let manifest_path = rendered["workspace"]["manifest_path"].as_str().unwrap();
+        let manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+        assert_eq!(manifest["schema"], "hfs-preview-manifest-v1");
+        assert_eq!(manifest["version"], 1);
+        assert_eq!(manifest["revision"], "rev-render");
+        assert_eq!(manifest["sample_rate"], 8000);
+        assert_eq!(manifest["channels"], 2);
+        assert_eq!(manifest["files"][0]["path"], wav_path);
+        assert_eq!(manifest["files"][0]["bytes"], rendered["bytes_written"]);
+        assert_eq!(manifest["files"][0]["sha256"], rendered["sha256"]);
+        assert_eq!(manifest["files"][0]["frames"], rendered["frames"]);
+        assert_eq!(manifest["files"][0]["group_id"], Value::Null);
+        assert!(manifest.get("audio_base64").is_none());
+
+        let conflict: RenderPreviewRequest = serde_json::from_value(json!({
+            "start_sec": 0.0,
+            "end_sec": 0.1,
+            "output_wav_path": dir.path().join("single.wav").to_string_lossy(),
+            "workspace": { "directory": dir.path().to_string_lossy() }
+        }))
+        .unwrap();
+        let failure = execute_render_preview(&state, &control, "rev-render", conflict).unwrap_err();
+        assert_eq!(failure.code, "INVALID_ARGUMENT");
+    }
+
+    #[test]
+    fn compare_preview_writes_ordered_groups_manifest_and_reel() {
+        let state = AppState::default();
+        let control = McpControl::default();
+        let dir = tempfile::tempdir().unwrap();
+        let request: ComparePreviewRequest = serde_json::from_value(json!({
+            "start_sec": 0.0,
+            "end_sec": 0.1,
+            "sample_rate": 8000,
+            "include_audio": true,
+            "loudness_match": false,
+            "workspace": {
+                "directory": dir.path().to_string_lossy(),
+                "request_id": "round 01",
+                "reel": true
+            },
+            "groups": [
+                { "group_id": "reference", "label": "原唱" },
+                { "group_id": "C1" },
+                { "group_id": "C2" }
+            ]
+        }))
+        .unwrap();
+        let compared = execute_compare_preview_with_plan(
+            &state,
+            &control,
+            "rev-compare",
+            request,
+            |_plan_id: &str| -> Result<TimelineState, Failure> {
+                Err(Failure::new("PLAN_STALE", "no plans in this test"))
+            },
+        )
+        .unwrap();
+        assert_eq!(compared["ok"], true);
+        assert!(compared.get("audio_base64").is_none());
+        assert_eq!(compared["local_file"], true);
+        assert_eq!(compared["reel_gap_ms"], 250);
+        assert_eq!(
+            compared["warnings"],
+            json!(["include_audio_ignored_local_files_only"])
+        );
+        assert_eq!(compared["request_id"], "round 01");
+        let groups = compared["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 3);
+        let ids: Vec<&str> = groups
+            .iter()
+            .map(|group| group["group_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["reference", "C1", "C2"]);
+        for group in groups {
+            assert!(group.get("audio_base64").is_none());
+            assert_eq!(group["frames"], 800);
+            assert_eq!(group["sample_rate"], 8000);
+            assert_eq!(group["channels"], 2);
+            assert_eq!(
+                group["bytes"],
+                json!(fs::read(group["path"].as_str().unwrap()).unwrap().len() as u64)
+            );
+            assert!(group["sha256"].as_str().unwrap().len() == 64);
+        }
+        assert_eq!(groups[0]["reel_start_frame"], 0);
+        assert_eq!(groups[1]["reel_start_frame"], 2_800);
+        assert_eq!(groups[2]["reel_start_frame"], 5_600);
+        assert_eq!(compared["reel_frames"], 6_400);
+        let job_dir = compared["job_dir"].as_str().unwrap();
+        assert_eq!(
+            groups[0]["path"],
+            json!(workspace::path_string(&Path::new(job_dir).join("01.wav")))
+        );
+        let reel_path = compared["reel_path"].as_str().unwrap();
+        let expected_reel = workspace::path_string(&Path::new(job_dir).join("reel.wav"));
+        assert_eq!(reel_path, expected_reel.as_str());
+        let reel_reader = hound::WavReader::open(reel_path).unwrap();
+        assert_eq!(reel_reader.spec().sample_rate, 8000);
+        assert_eq!(reel_reader.spec().channels, 2);
+        assert_eq!(reel_reader.spec().sample_format, hound::SampleFormat::Float);
+        assert_eq!(reel_reader.into_samples::<f32>().count() as u64, 6_400 * 2);
+
+        let manifest_path = compared["manifest_path"].as_str().unwrap();
+        let manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+        assert_eq!(manifest["schema"], "hfs-preview-manifest-v1");
+        assert_eq!(manifest["kind"], "compare_preview");
+        assert_eq!(manifest["revision"], "rev-compare");
+        assert_eq!(manifest["request_id"], "round 01");
+        assert_eq!(manifest["files"].as_array().unwrap().len(), 3);
+        for (index, group) in groups.iter().enumerate() {
+            assert_eq!(manifest["files"][index]["group_id"], group["group_id"]);
+            assert_eq!(manifest["files"][index]["path"], group["path"]);
+            assert_eq!(manifest["files"][index]["sha256"], group["sha256"]);
+            assert_eq!(
+                manifest["files"][index]["reel_start_frame"],
+                group["reel_start_frame"]
+            );
+        }
+        assert_eq!(manifest["reel"]["path"], reel_path);
+        assert_eq!(manifest["reel"]["frames"], 6_400);
+        assert_eq!(manifest["reel"]["gap_ms"], 250);
+        assert_eq!(manifest["reel"]["gap_frames"], 2_000);
+        assert!(manifest.get("audio_base64").is_none());
+    }
 }

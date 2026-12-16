@@ -2211,14 +2211,22 @@ pub struct TimelineState {
 /// 随每次播放/重载闪（REAPER 23:40:34 实测：起播一拍之内两轮整段 mixdown，
 /// max_abs 逐位相同）。曲线内容变化仍然推进 —— 真重算不会被漏。
 pub fn timeline_render_fingerprint(timeline: &TimelineState) -> u64 {
-    timeline_fingerprint_impl(timeline, false)
+    timeline_fingerprint_impl(timeline, false, false)
 }
 
 pub fn timeline_fingerprint(timeline: &TimelineState) -> u64 {
-    timeline_fingerprint_impl(timeline, true)
+    timeline_fingerprint_impl(timeline, true, false)
 }
 
-fn timeline_fingerprint_impl(timeline: &TimelineState, key_presence: bool) -> u64 {
+/// User-authored timeline content, independent of asynchronous baseline analysis.
+pub fn timeline_edit_fingerprint(timeline: &TimelineState) -> u64 {
+    timeline_fingerprint_impl(timeline, false, true)
+}
+fn timeline_fingerprint_impl(
+    timeline: &TimelineState,
+    key_presence: bool,
+    edits_only: bool,
+) -> u64 {
     struct Hasher(u64);
     impl Hasher {
         fn bytes(&mut self, bytes: &[u8]) {
@@ -2317,8 +2325,10 @@ fn timeline_fingerprint_impl(timeline: &TimelineState, key_presence: bool) -> u6
     // 唯一信号就是 `plugin_host_changed`。把它排除在外，用户点一下片段界面就会停在
     // 旧选区上。`playhead_sec` 则**不进**：它由 `get_playback_state` 单独送，且每帧
     // 都在变。
-    h.maybe(timeline.selected_track_id.as_deref());
-    h.maybe(timeline.selected_clip_id.as_deref());
+    if !edits_only {
+        h.maybe(timeline.selected_track_id.as_deref());
+        h.maybe(timeline.selected_clip_id.as_deref());
+    }
     h.f64(timeline.bpm);
     h.f64(timeline.project_sec);
     h.u64(timeline.project_scale_notes.len() as u64);
@@ -2332,25 +2342,49 @@ fn timeline_fingerprint_impl(timeline: &TimelineState, key_presence: bool) -> u6
         h.u64(u64::from(point.denominator.unwrap_or(0)));
         h.u64(u64::from(point.scale.is_some()));
     }
-    h.u64(timeline.params_by_root_track.len() as u64);
+    if !edits_only {
+        h.u64(timeline.params_by_root_track.len() as u64);
+    }
     for (root, params) in &timeline.params_by_root_track {
-        h.text(root);
-        h.f64(params.frame_period_ms);
-        h.flag(params.pitch_edit_user_modified);
-        h.curve(&params.pitch_edit);
-        // 【原线必须进指纹】`pitch_orig` / `dyn_orig` 是用户在参数编辑器里真正
-        // 看到的那条线，而 `plugin_host_changed` 是"分析算完了、界面该重取"的唯一
-        // 通用信号。以前只哈希 `pitch_edit`：分析把 `pitch_orig` 从全 0 填成真值后
-        // 指纹纹丝不动 ⇒ 前端永远不重取 ⇒ 用户看到一片空白，直到他自己画一笔
-        // （那次写入改了 `pitch_edit` 才顺带触发一次重取）。这正是"捕获完毕后没有
-        // 立即展示原始音高线、必须手动画线才开始分析"的成因之一。
-        h.curve(&params.pitch_orig);
-        h.curve(&params.dyn_orig);
-        // 【键的 presence 只进"GUI 看得到"的那份指纹】参数线透明度跟着它走（见
-        // `timeline_render_fingerprint` 的说明）；渲染输入不含键，渲染指纹跳过。
-        if key_presence {
-            h.flag(params.pitch_orig_key.is_some());
-            h.flag(params.dyn_orig_key.is_some());
+        if edits_only {
+            let active = params
+                .pitch_edit
+                .iter()
+                .rposition(|v| *v != 0.)
+                .map_or(0, |i| i + 1);
+            if active == 0
+                && params.extra_params.is_empty()
+                && params.extra_curves.is_empty()
+                && params.tension_edit.iter().all(|v| *v == 0.)
+            {
+                continue;
+            }
+            h.text(root);
+            h.curve(&params.pitch_edit[..active]);
+            let sorted: std::collections::BTreeMap<_, _> = params.extra_params.iter().collect();
+            for (key, value) in sorted {
+                h.text(key);
+                h.f64(*value);
+            }
+        } else {
+            h.text(root);
+            h.f64(params.frame_period_ms);
+            h.flag(params.pitch_edit_user_modified);
+            h.curve(&params.pitch_edit);
+            // 【原线必须进指纹】`pitch_orig` / `dyn_orig` 是用户在参数编辑器里真正
+            // 看到的那条线，而 `plugin_host_changed` 是"分析算完了、界面该重取"的唯一
+            // 通用信号。以前只哈希 `pitch_edit`：分析把 `pitch_orig` 从全 0 填成真值后
+            // 指纹纹丝不动 ⇒ 前端永远不重取 ⇒ 用户看到一片空白，直到他自己画一笔
+            // （那次写入改了 `pitch_edit` 才顺带触发一次重取）。这正是"捕获完毕后没有
+            // 立即展示原始音高线、必须手动画线才开始分析"的成因之一。
+            h.curve(&params.pitch_orig);
+            h.curve(&params.dyn_orig);
+            // 【键的 presence 只进"GUI 看得到"的那份指纹】参数线透明度跟着它走（见
+            // `timeline_render_fingerprint` 的说明）；渲染输入不含键，渲染指纹跳过。
+            if key_presence {
+                h.flag(params.pitch_orig_key.is_some());
+                h.flag(params.dyn_orig_key.is_some());
+            }
         }
         h.curve(&params.tension_edit);
         let mut keys: Vec<&String> = params.extra_curves.keys().collect();

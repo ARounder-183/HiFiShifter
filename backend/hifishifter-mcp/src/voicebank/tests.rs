@@ -1,4 +1,8 @@
 use super::*;
+use crate::contract::{
+    CurveAnchor, CurveSegmentShape, NormalizeMode, NormalizeSpec, PlanSeamOverride,
+    PlanSyllableMode, SyllablePlanSeams,
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
@@ -1193,6 +1197,8 @@ fn review_permissions_merge_review_queue_and_atomic_publish() {
             "end_sample": 44100,
         })),
         audit: vec![ReviewAuditRecord {
+            wav_sha256: None,
+            marks_sha256: None,
             phrase_id: "line01".into(),
             object_id: "s1".into(),
             time_window_sec: Some([0.05, 0.48]),
@@ -1612,13 +1618,23 @@ fn auto_draft_merge_preserves_human_items_and_reports_migration() {
 
 fn plan_unit(candidate_id: &str, anchor_sec: f64, end_sec: f64) -> PlanUnitInput {
     PlanUnitInput {
+        fragments: None,
+        expression: None,
         unit_id: "u1".into(),
         candidate_id: candidate_id.into(),
         anchor_sec,
         end_sec,
         stable_vowel_region_sec: None,
         transition: None,
+        mode: None,
+        previous_vowel: None,
+        transition_candidate_id: None,
         fade_sec: Some(0.012),
+        fade_in_sec: None,
+        fade_out_sec: None,
+        seams: None,
+        pitch_contour: None,
+        normalize: None,
         gain: None,
         target_pitch_midi: None,
         allow_unconfirmed_auto: None,
@@ -1637,6 +1653,7 @@ fn plan_input(library: &LoadedLibrary, units: Vec<PlanUnitInput>) -> PlanSyllabl
             "track_revision": "track-rev-1",
             "tempo_revision": "tempo-1"
         })),
+        replace: None,
         units,
     }
 }
@@ -2133,6 +2150,33 @@ fn plan_matches_documented_three_part_example_and_revalidates() {
 }
 
 #[test]
+fn plan_rejects_the_raw157_stretch_before_it_can_be_silently_clamped() {
+    let dir = TempDir::new("plan_rate_contract");
+    let (manifest_path, _hash, _manifest, _marks) = create_bank(dir.path());
+    let library = load_library(&manifest_path).unwrap();
+    let s1_id = make_candidate_id("line01", CandidateKind::Syllable, "s1");
+    // 0.26s stable region / 3.432s body ~= 0.075757. The old planner accepted
+    // this (0.05..20), then the native clip state silently clamped it to 0.1.
+    let output = plan_syllables(
+        &library,
+        &plan_input(&library, vec![plan_unit(&s1_id, 2.0, 5.532)]),
+    );
+    assert!(!output.ok);
+    let conflict = output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "PLAYBACK_RATE_OUT_OF_RANGE")
+        .expect("raw157 stretch must be a plan conflict");
+    let details = conflict.details.as_ref().expect("rate conflict details");
+    let rate = details["playback_rate"].as_f64().unwrap();
+    assert!((rate - 0.075757).abs() < 0.0002, "{rate}");
+    assert_eq!(MIN_PLAYBACK_RATE, crate::contract::PLAYBACK_RATE_MIN);
+    assert_eq!(MAX_PLAYBACK_RATE, crate::contract::PLAYBACK_RATE_MAX);
+    assert_eq!(MIN_PLAYBACK_RATE, 0.1);
+    assert_eq!(MAX_PLAYBACK_RATE, 10.0);
+}
+
+#[test]
 fn multi_phrase_no_lyric_queries_tie_break_and_revision_changes() {
     let dir = TempDir::new("multi");
     let (manifest_path, manifest, marks_map) = create_two_phrase_bank(dir.path());
@@ -2238,4 +2282,1391 @@ fn multi_phrase_no_lyric_queries_tie_break_and_revision_changes() {
     let phrase_view = updated_library.phrase_view("line01").unwrap();
     assert_eq!(phrase_view.review_state, ReviewState::NeedsReview);
     assert!(phrase_view.lyric.is_none());
+}
+
+#[test]
+fn plan_applies_fine_fades_seams_pitch_contour_and_edits() {
+    let dir = TempDir::new("plan_fine");
+    let (manifest_path, _hash, _manifest, _marks) = create_bank(dir.path());
+    let library = load_library(&manifest_path).unwrap();
+    let s1_id = make_candidate_id("line01", CandidateKind::Syllable, "s1");
+    let mut unit = plan_unit(&s1_id, 2.0, 2.62);
+    unit.fade_in_sec = Some(0.02);
+    unit.fade_out_sec = Some(0.03);
+    unit.transition = Some("at".into());
+    unit.seams = Some(SyllablePlanSeams {
+        left: Some(PlanSeamOverride {
+            fade_in_sec: Some(0.025),
+            shape: Some(2.0),
+            fade_in_shape: Some(1.5),
+            ..Default::default()
+        }),
+        right: Some(PlanSeamOverride {
+            fade_out_sec: Some(0.018),
+            shape: Some(2.5),
+            fade_out_shape: Some(0.5),
+            ..Default::default()
+        }),
+        vowel: Some(PlanSeamOverride {
+            fade_sec: Some(0.02),
+            fade_in_shape: Some(3.0),
+            ..Default::default()
+        }),
+        transition: Some(PlanSeamOverride {
+            fade_sec: Some(0.005),
+            shape: Some(1.2),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let contour = vec![
+        CurveAnchor {
+            time_sec: 1.93,
+            value: 60.0,
+            shape_to_next: Some(CurveSegmentShape::Linear),
+        },
+        CurveAnchor {
+            time_sec: 2.20,
+            value: 62.0,
+            shape_to_next: Some(CurveSegmentShape::SmoothStep),
+        },
+        CurveAnchor {
+            time_sec: 2.62,
+            value: 64.0,
+            shape_to_next: None,
+        },
+    ];
+    unit.pitch_contour = Some(contour.clone());
+    let roundtrip: PlanUnitInput =
+        serde_json::from_value(serde_json::to_value(&unit).unwrap()).unwrap();
+    assert_eq!(roundtrip, unit);
+
+    let input = plan_input(&library, vec![unit]);
+    let output = plan_syllables(&library, &input);
+    assert!(output.ok, "conflicts: {:?}", output.conflicts);
+    let unit_plan = &output.units[0];
+    assert_eq!(unit_plan.parts.len(), 4);
+
+    let head = &unit_plan.parts[0];
+    assert_eq!(head.role, PlanPartRole::Head);
+    assert_eq!(head.part_index, 0);
+    assert_eq!(head.client_id, "vb_u0_0_head");
+    approx(head.fade_in_sec, 0.025);
+    approx(head.fade_out_sec, 0.012);
+    approx(head.fade_in_shape, 1.5);
+    approx(head.fade_out_shape, 1.0);
+    approx(head.source_fade_in_sec, 0.025);
+    approx(head.source_fade_out_sec, 0.012);
+
+    let vowel = &unit_plan.parts[1];
+    assert_eq!(vowel.role, PlanPartRole::Vowel);
+    assert_eq!(vowel.part_index, 1);
+    assert_eq!(vowel.client_id, "vb_u0_1_vowel");
+    approx(vowel.fade_in_sec, 0.02);
+    approx(vowel.fade_out_sec, 0.02);
+    approx(vowel.fade_in_shape, 3.0);
+    approx(vowel.fade_out_shape, 1.0);
+    approx(vowel.source_fade_in_sec, 0.01);
+    approx(vowel.source_fade_out_sec, 0.01);
+
+    let tail = &unit_plan.parts[2];
+    assert_eq!(tail.role, PlanPartRole::Tail);
+    assert_eq!(tail.part_index, 2);
+    assert_eq!(tail.client_id, "vb_u0_2_tail");
+    approx(tail.fade_in_sec, 0.012);
+    approx(tail.fade_out_sec, 0.018);
+    approx(tail.fade_in_shape, 1.0);
+    approx(tail.fade_out_shape, 0.5);
+
+    let transition = &unit_plan.parts[3];
+    assert_eq!(transition.role, PlanPartRole::Transition);
+    assert_eq!(transition.part_index, 3);
+    assert_eq!(transition.client_id, "vb_u0_3_transition");
+    approx(transition.fade_in_sec, 0.005);
+    approx(transition.fade_out_sec, 0.005);
+    approx(transition.fade_in_shape, 1.2);
+    approx(transition.fade_out_shape, 1.2);
+
+    let head_vowel = unit_plan
+        .overlaps
+        .iter()
+        .find(|overlap| overlap.left_part_index == 0 && overlap.right_part_index == 1)
+        .unwrap();
+    approx(head_vowel.fade_out_sec, 0.012);
+    approx(head_vowel.fade_in_sec, 0.02);
+    let vowel_tail = unit_plan
+        .overlaps
+        .iter()
+        .find(|overlap| overlap.left_part_index == 1 && overlap.right_part_index == 2)
+        .unwrap();
+    approx(vowel_tail.fade_out_sec, 0.02);
+    approx(vowel_tail.fade_in_sec, 0.012);
+
+    // 4 parts * (ImportClip + PatchClip) + 1 TransformContour.
+    assert_eq!(output.operations.len(), 9);
+    assert_eq!(unit_plan.operation_indices, (0..9).collect::<Vec<usize>>());
+    match &output.operations[1] {
+        PlanOperation::PatchClip {
+            clip_id,
+            patch,
+            part_index,
+            part_role,
+            ..
+        } => {
+            assert_eq!(clip_id, "vb_u0_0_head");
+            assert_eq!(*part_index, 0);
+            assert_eq!(*part_role, PlanPartRole::Head);
+            approx(patch.fade_in_sec, 0.025);
+            approx(patch.fade_out_sec, 0.012);
+            approx(patch.fade_in_shape, 1.5);
+            approx(patch.fade_out_shape, 1.0);
+            approx(f64::from(patch.gain), 1.0);
+        }
+        other => panic!("unexpected patch op {other:?}"),
+    }
+    match output.operations[1].to_edit_operation() {
+        crate::contract::Operation::PatchClip { clip_id, patch } => {
+            assert_eq!(clip_id, "vb_u0_0_head");
+            assert_eq!(patch.fade_in_sec, Some(0.025));
+            assert_eq!(patch.fade_out_sec, Some(0.012));
+            assert_eq!(patch.fade_in_shape, Some(1.5));
+            assert_eq!(patch.fade_out_shape, Some(1.0));
+        }
+        other => panic!("unexpected edit op {other:?}"),
+    }
+    match output.operations[0].to_edit_operation() {
+        crate::contract::Operation::ImportClip { normalize, .. } => {
+            assert!(normalize.is_none());
+        }
+        other => panic!("unexpected import edit op {other:?}"),
+    }
+
+    match &output.operations[8] {
+        PlanOperation::TransformContour {
+            unit_id,
+            unit_index,
+            candidate_index,
+            candidate_id,
+            track_id,
+            param,
+            start_sec,
+            end_sec,
+            points,
+        } => {
+            assert_eq!(unit_id, "u1");
+            assert_eq!(*unit_index, 0);
+            assert_eq!(*candidate_index, 0);
+            assert_eq!(candidate_id, &s1_id);
+            assert_eq!(track_id, "lead");
+            assert_eq!(param, "pitch");
+            approx(*start_sec, 1.93);
+            approx(*end_sec, 2.62);
+            assert_eq!(points, &contour);
+        }
+        other => panic!("unexpected contour op {other:?}"),
+    }
+    assert_eq!(unit_plan.pitch_contour.as_ref(), Some(&contour));
+    match output.operations[8].to_edit_operation() {
+        crate::contract::Operation::TransformCurve {
+            track_id,
+            param,
+            start_sec,
+            end_sec,
+            transform,
+        } => {
+            assert_eq!(track_id, "lead");
+            assert_eq!(param, "pitch");
+            approx(start_sec, 1.93);
+            approx(end_sec, 2.62);
+            match transform {
+                crate::contract::CurveTransform::Contour { points } => {
+                    assert_eq!(points, contour);
+                }
+                other => panic!("unexpected contour transform {other:?}"),
+            }
+        }
+        other => panic!("unexpected contour edit op {other:?}"),
+    }
+
+    let scope = input.expected_scope.clone().unwrap();
+    revalidate_plan_for_apply(&library, &output, Some("proj-rev-1"), Some(&scope)).unwrap();
+    let recomputed = recompute_plan(&library, &output);
+    assert_eq!(recomputed.plan_id, output.plan_id);
+    assert_eq!(recomputed.operations, output.operations);
+
+    // Whole clips use independent explicit outer fades (or fall back to
+    // unit.fade_sec) instead of the internal three-part overlap default.
+    let whole = plan_syllables(
+        &library,
+        &plan_input(&library, vec![plan_unit(&s1_id, 2.0, 2.36)]),
+    );
+    assert!(whole.ok, "{:?}", whole.conflicts);
+    approx(whole.units[0].parts[0].fade_in_sec, 0.012);
+    approx(whole.units[0].parts[0].fade_out_sec, 0.012);
+    let mut whole_outer = plan_unit(&s1_id, 2.0, 2.36);
+    whole_outer.fade_sec = None;
+    whole_outer.fade_in_sec = Some(0.004);
+    whole_outer.fade_out_sec = Some(0.006);
+    let whole_outer_plan = plan_syllables(&library, &plan_input(&library, vec![whole_outer]));
+    assert!(whole_outer_plan.ok, "{:?}", whole_outer_plan.conflicts);
+    approx(whole_outer_plan.units[0].parts[0].fade_in_sec, 0.004);
+    approx(whole_outer_plan.units[0].parts[0].fade_out_sec, 0.006);
+}
+
+#[test]
+fn plan_rejects_invalid_pitch_contours_and_conflicting_targets() {
+    let dir = TempDir::new("plan_contour_invalid");
+    let (manifest_path, _hash, _manifest, _marks) = create_bank(dir.path());
+    let library = load_library(&manifest_path).unwrap();
+    let s1_id = make_candidate_id("line01", CandidateKind::Syllable, "s1");
+
+    // Boundaries must match the main unit window [1.93, 2.62] within 1e-3.
+    let mut boundary = plan_unit(&s1_id, 2.0, 2.62);
+    boundary.pitch_contour = Some(vec![
+        CurveAnchor {
+            time_sec: 1.94,
+            value: 60.0,
+            shape_to_next: None,
+        },
+        CurveAnchor {
+            time_sec: 2.63,
+            value: 64.0,
+            shape_to_next: None,
+        },
+    ]);
+    let output = plan_syllables(&library, &plan_input(&library, vec![boundary]));
+    assert!(!output.ok);
+    let range_conflicts: Vec<&PlanConflict> = output
+        .conflicts
+        .iter()
+        .filter(|conflict| conflict.code == "PITCH_CONTOUR_RANGE_MISMATCH")
+        .collect();
+    assert_eq!(range_conflicts.len(), 2, "{:?}", output.conflicts);
+    assert!(range_conflicts
+        .iter()
+        .any(|conflict| conflict.field_path == "pitch_contour[0].time_sec"));
+    assert!(range_conflicts
+        .iter()
+        .any(|conflict| conflict.field_path == "pitch_contour[1].time_sec"));
+    assert!(range_conflicts
+        .iter()
+        .all(|conflict| conflict.category == VoicebankErrorCode::InvalidArgument));
+    assert!(output.operations.is_empty());
+
+    // Strictly increasing times.
+    let mut non_increasing = plan_unit(&s1_id, 2.0, 2.62);
+    non_increasing.pitch_contour = Some(vec![
+        CurveAnchor {
+            time_sec: 1.93,
+            value: 60.0,
+            shape_to_next: None,
+        },
+        CurveAnchor {
+            time_sec: 1.93,
+            value: 61.0,
+            shape_to_next: None,
+        },
+        CurveAnchor {
+            time_sec: 2.62,
+            value: 64.0,
+            shape_to_next: None,
+        },
+    ]);
+    let output = plan_syllables(&library, &plan_input(&library, vec![non_increasing]));
+    assert!(!output.ok);
+    let conflict = output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "PITCH_CONTOUR_INVALID")
+        .unwrap();
+    assert_eq!(conflict.field_path, "pitch_contour[1].time_sec");
+
+    // Value range 0..=127 and finite.
+    let mut bad_value = plan_unit(&s1_id, 2.0, 2.62);
+    bad_value.pitch_contour = Some(vec![
+        CurveAnchor {
+            time_sec: 1.93,
+            value: 60.0,
+            shape_to_next: None,
+        },
+        CurveAnchor {
+            time_sec: 2.62,
+            value: 128.0,
+            shape_to_next: None,
+        },
+    ]);
+    let output = plan_syllables(&library, &plan_input(&library, vec![bad_value]));
+    assert!(!output.ok);
+    let conflict = output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "PITCH_CONTOUR_INVALID")
+        .unwrap();
+    assert_eq!(conflict.field_path, "pitch_contour[1].value");
+
+    // At least two points and at most 512 points.
+    let mut one_point = plan_unit(&s1_id, 2.0, 2.62);
+    one_point.pitch_contour = Some(vec![CurveAnchor {
+        time_sec: 1.93,
+        value: 60.0,
+        shape_to_next: None,
+    }]);
+    let output = plan_syllables(&library, &plan_input(&library, vec![one_point]));
+    assert!(!output.ok);
+    assert!(output
+        .conflicts
+        .iter()
+        .any(|conflict| conflict.code == "PITCH_CONTOUR_INVALID"
+            && conflict.field_path == "pitch_contour"));
+
+    let mut too_many = plan_unit(&s1_id, 2.0, 2.62);
+    let step = (2.62_f64 - 1.93_f64) / 512.0;
+    too_many.pitch_contour = Some(
+        (0..=512)
+            .map(|index| CurveAnchor {
+                time_sec: 1.93 + step * index as f64,
+                value: 60.0,
+                shape_to_next: None,
+            })
+            .collect(),
+    );
+    let output = plan_syllables(&library, &plan_input(&library, vec![too_many]));
+    assert!(!output.ok);
+    let conflict = output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "PITCH_CONTOUR_INVALID")
+        .unwrap();
+    assert_eq!(conflict.field_path, "pitch_contour");
+    assert_eq!(
+        conflict.details.as_ref().unwrap()["point_count"].as_u64(),
+        Some(513)
+    );
+
+    // Mutually exclusive with target_pitch_midi.
+    let mut conflicting = plan_unit(&s1_id, 2.0, 2.62);
+    conflicting.target_pitch_midi = Some(60.0);
+    conflicting.pitch_contour = Some(vec![
+        CurveAnchor {
+            time_sec: 1.93,
+            value: 60.0,
+            shape_to_next: Some(CurveSegmentShape::Linear),
+        },
+        CurveAnchor {
+            time_sec: 2.62,
+            value: 64.0,
+            shape_to_next: None,
+        },
+    ]);
+    let output = plan_syllables(&library, &plan_input(&library, vec![conflicting]));
+    assert!(!output.ok);
+    let conflict = output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "CONFLICTING_PITCH_TARGETS")
+        .expect("conflicting pitch targets must be reported");
+    assert_eq!(conflict.category, VoicebankErrorCode::InvalidArgument);
+    assert_eq!(conflict.field_path, "pitch_contour");
+    assert!(output
+        .conflicts
+        .iter()
+        .all(|conflict| conflict.code != "INVALID_TARGET_PITCH"));
+    assert!(output.operations.is_empty());
+}
+
+#[test]
+fn plan_normalization_scales_unit_parts_and_changes_plan_id() {
+    let dir = TempDir::new("plan_normalize");
+    let (manifest_path, _hash, _manifest, _marks) = create_bank(dir.path());
+    let library = load_library(&manifest_path).unwrap();
+    let s1_id = make_candidate_id("line01", CandidateKind::Syllable, "s1");
+    let plain = plan_unit(&s1_id, 2.0, 2.62);
+    let plain_output = plan_syllables(&library, &plan_input(&library, vec![plain.clone()]));
+    assert!(plain_output.ok, "{:?}", plain_output.conflicts);
+    assert!(plain_output.units[0].normalization.is_none());
+
+    let mut normalized = plain.clone();
+    normalized.gain = Some(0.5);
+    normalized.normalize = Some(NormalizeSpec {
+        mode: Some(NormalizeMode::Rms),
+        ..Default::default()
+    });
+    let input = plan_input(&library, vec![normalized]);
+    let output = plan_syllables(&library, &input);
+    assert!(output.ok, "conflicts: {:?}", output.conflicts);
+    let unit = &output.units[0];
+    assert_ne!(output.plan_id, plain_output.plan_id);
+    let normalization = unit.normalization.as_ref().expect("normalization details");
+    assert_eq!(normalization["reason"], "normalized");
+    assert_eq!(normalization["mode"], "rms");
+    assert_eq!(normalization["field"], "normalize");
+    assert_eq!(normalization["scope"], "unit_parts_union");
+    assert_eq!(normalization["unit_gain"].as_f64(), Some(0.5));
+    approx(
+        normalization["source_window_sec"][0].as_f64().unwrap(),
+        0.05,
+    );
+    approx(
+        normalization["source_window_sec"][1].as_f64().unwrap(),
+        0.48,
+    );
+    let source_windows = normalization["source_windows"].as_array().unwrap();
+    assert_eq!(source_windows.len(), 1);
+    approx(source_windows[0]["start_sec"].as_f64().unwrap(), 0.05);
+    approx(source_windows[0]["end_sec"].as_f64().unwrap(), 0.48);
+    let measured_gain = normalization["gain"].as_f64().unwrap();
+    let applied_gain = normalization["applied_normalization_gain"]
+        .as_f64()
+        .unwrap();
+    assert!(measured_gain > 1.0, "gain {measured_gain}");
+    assert!((measured_gain - applied_gain).abs() < 1e-5);
+    assert_eq!(unit.parts.len(), 3);
+    for part in &unit.parts {
+        assert!((part.gain - 0.5 * applied_gain).abs() < 1e-9);
+        assert!(part.gain > 0.5);
+    }
+    let serialized = serde_json::to_value(&output).unwrap();
+    assert_eq!(
+        serialized["units"][0]["normalization"]["reason"],
+        "normalized"
+    );
+    let serialized_gain = serialized["units"][0]["parts"][0]["gain"].as_f64().unwrap();
+    assert!((serialized_gain - 0.5 * applied_gain).abs() < 1e-9);
+    match &output.operations[1] {
+        PlanOperation::PatchClip { patch, .. } => {
+            assert!((f64::from(patch.gain) - 0.5 * applied_gain).abs() < 1e-5);
+        }
+        other => panic!("unexpected patch op {other:?}"),
+    }
+
+    let recomputed = recompute_plan(&library, &output);
+    assert_eq!(recomputed.plan_id, output.plan_id);
+    assert_eq!(recomputed.units[0].normalization, unit.normalization);
+    let scope = input.expected_scope.clone().unwrap();
+    revalidate_plan_for_apply(&library, &output, Some("proj-rev-1"), Some(&scope)).unwrap();
+
+    // Default peak normalization is clamped by the native max gain (16x).
+    let mut peak = plain.clone();
+    peak.normalize = Some(NormalizeSpec::default());
+    let peak_output = plan_syllables(&library, &plan_input(&library, vec![peak]));
+    assert!(peak_output.ok, "{:?}", peak_output.conflicts);
+    let peak_details = peak_output.units[0]
+        .normalization
+        .as_ref()
+        .expect("peak normalization details");
+    assert_eq!(peak_details["reason"], "max_gain_clamped");
+    assert_eq!(peak_details["gain"].as_f64().unwrap(), 16.0);
+    for part in &peak_output.units[0].parts {
+        approx(part.gain, 16.0);
+    }
+    assert_ne!(peak_output.plan_id, plain_output.plan_id);
+
+    // A zero placed gain stays exactly zero even when normalization is requested.
+    let mut zero = plain.clone();
+    zero.gain = Some(0.0);
+    zero.normalize = Some(NormalizeSpec {
+        mode: Some(NormalizeMode::Rms),
+        ..Default::default()
+    });
+    let zero_output = plan_syllables(&library, &plan_input(&library, vec![zero]));
+    assert!(zero_output.ok, "{:?}", zero_output.conflicts);
+    assert!(zero_output.units[0].normalization.is_some());
+    for part in &zero_output.units[0].parts {
+        approx(part.gain, 0.0);
+    }
+
+    // Invalid normalization specs surface as NORMALIZATION_FAILED.
+    let mut invalid = plain.clone();
+    invalid.normalize = Some(NormalizeSpec {
+        target_dbfs: Some(12.0),
+        ..Default::default()
+    });
+    let invalid_output = plan_syllables(&library, &plan_input(&library, vec![invalid]));
+    assert!(!invalid_output.ok);
+    let conflict = invalid_output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "NORMALIZATION_FAILED")
+        .expect("invalid normalization must fail the plan");
+    assert_eq!(conflict.category, VoicebankErrorCode::InvalidArgument);
+    assert_eq!(conflict.field_path, "normalize");
+    assert!(conflict.details.is_some());
+    assert!(invalid_output.units[0].normalization.is_none());
+    assert!(invalid_output.operations.is_empty());
+}
+
+#[test]
+fn plan_replace_removes_old_clips_before_imports_and_revalidates() {
+    let dir = TempDir::new("plan_replace");
+    let (manifest_path, _hash, _manifest, _marks) = create_bank(dir.path());
+    let library = load_library(&manifest_path).unwrap();
+    let s1_id = make_candidate_id("line01", CandidateKind::Syllable, "s1");
+    let s2_id = make_candidate_id("line01", CandidateKind::Syllable, "s2");
+    let mut first = plan_unit(&s1_id, 2.0, 2.62);
+    first.unit_id = "u1".into();
+    let mut second = plan_unit(&s2_id, 3.0, 3.39);
+    second.unit_id = "u2".into();
+    let base_output = plan_syllables(
+        &library,
+        &plan_input(&library, vec![first.clone(), second.clone()]),
+    );
+    assert!(base_output.ok, "{:?}", base_output.conflicts);
+    assert_eq!(base_output.operations.len(), 8);
+
+    let mut input = plan_input(&library, vec![first, second]);
+    input.replace = Some(PlanReplaceInput {
+        source_plan_id: base_output.plan_id.clone(),
+        unit_ids: vec!["u1".into(), "u2".into()],
+        old_clips: vec![PlanReplaceClips {
+            unit_id: "u1".into(),
+            clip_ids: vec!["old_head".into(), "old_vowel".into(), "old_tail".into()],
+        }],
+    });
+    let output = plan_syllables(&library, &input);
+    assert!(output.ok, "conflicts: {:?}", output.conflicts);
+    assert_eq!(output.operations.len(), 11);
+    for (index, expected) in ["old_head", "old_vowel", "old_tail"].iter().enumerate() {
+        match &output.operations[index] {
+            PlanOperation::RemoveClip {
+                unit_id,
+                unit_index,
+                clip_id,
+            } => {
+                assert_eq!(unit_id, "u1");
+                assert_eq!(*unit_index, 0);
+                assert_eq!(clip_id, expected);
+            }
+            other => panic!("expected RemoveClip at {index}, got {other:?}"),
+        }
+    }
+    match output.operations[0].to_edit_operation() {
+        crate::contract::Operation::RemoveClip { clip_id } => {
+            assert_eq!(clip_id, "old_head");
+        }
+        other => panic!("unexpected remove edit op {other:?}"),
+    }
+    match &output.operations[3] {
+        PlanOperation::ImportClip {
+            client_id, unit_id, ..
+        } => {
+            assert_eq!(unit_id, "u1");
+            assert_eq!(client_id, "vb_u0_0_head");
+        }
+        other => panic!("expected first import after removes, got {other:?}"),
+    }
+    match &output.operations[4] {
+        PlanOperation::PatchClip { clip_id, .. } => {
+            assert_eq!(clip_id, "vb_u0_0_head");
+        }
+        other => panic!("expected first patch after import, got {other:?}"),
+    }
+    assert_eq!(
+        output.units[0].replaced_clip_ids,
+        vec!["old_head", "old_vowel", "old_tail"]
+    );
+    assert_eq!(output.units[0].operation_indices, vec![3, 4, 5, 6, 7, 8]);
+    assert!(output.units[1].replaced_clip_ids.is_empty());
+    assert_eq!(output.units[1].operation_indices, vec![9, 10]);
+    assert_eq!(output.replace, input.replace);
+    assert_ne!(output.plan_id, base_output.plan_id);
+    assert_eq!(output.plan_id, plan_syllables(&library, &input).plan_id);
+
+    let serialized = serde_json::to_value(&output).unwrap();
+    assert_eq!(
+        serialized["replace"]["source_plan_id"],
+        json!(base_output.plan_id)
+    );
+    assert_eq!(serialized["units"][0]["replaced_clip_ids"][0], "old_head");
+
+    let recomputed = recompute_plan(&library, &output);
+    assert_eq!(recomputed.plan_id, output.plan_id);
+    assert_eq!(recomputed.operations, output.operations);
+    assert_eq!(recomputed.replace, output.replace);
+    let scope = input.expected_scope.clone().unwrap();
+    revalidate_plan_for_apply(&library, &output, Some("proj-rev-1"), Some(&scope)).unwrap();
+
+    let mut tampered = output.clone();
+    tampered.replace.as_mut().unwrap().old_clips[0].clip_ids[0] = "different".into();
+    assert_eq!(
+        revalidate_plan_for_apply(&library, &tampered, Some("proj-rev-1"), Some(&scope))
+            .unwrap_err()
+            .code,
+        VoicebankErrorCode::PlanStale
+    );
+}
+
+#[test]
+fn plan_replace_rejects_unit_id_mismatch_without_removals() {
+    let dir = TempDir::new("plan_replace_invalid");
+    let (manifest_path, _hash, _manifest, _marks) = create_bank(dir.path());
+    let library = load_library(&manifest_path).unwrap();
+    let s1_id = make_candidate_id("line01", CandidateKind::Syllable, "s1");
+    let s2_id = make_candidate_id("line01", CandidateKind::Syllable, "s2");
+    let mut first = plan_unit(&s1_id, 2.0, 2.62);
+    first.unit_id = "u1".into();
+    let mut second = plan_unit(&s2_id, 3.0, 3.39);
+    second.unit_id = "u2".into();
+    let cases: Vec<Vec<String>> = vec![
+        Vec::new(),
+        vec!["u1".into()],
+        vec!["u1".into(), "u2".into(), "ghost".into()],
+        vec!["u1".into(), "u1".into(), "u2".into()],
+    ];
+    for unit_ids in cases {
+        let mut input = plan_input(&library, vec![first.clone(), second.clone()]);
+        input.replace = Some(PlanReplaceInput {
+            source_plan_id: "plan-vb1-source".into(),
+            unit_ids: unit_ids.clone(),
+            old_clips: vec![PlanReplaceClips {
+                unit_id: "u1".into(),
+                clip_ids: vec!["old_head".into()],
+            }],
+        });
+        let output = plan_syllables(&library, &input);
+        assert!(!output.ok, "case {unit_ids:?}");
+        let conflict = output
+            .conflicts
+            .iter()
+            .find(|conflict| {
+                conflict.code == "REPLACE_UNIT_MISMATCH"
+                    && conflict.field_path == "replace.unit_ids"
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing REPLACE_UNIT_MISMATCH for {unit_ids:?}: {:?}",
+                    output.conflicts
+                )
+            });
+        assert_eq!(conflict.category, VoicebankErrorCode::InvalidArgument);
+        assert_eq!(
+            output
+                .operations
+                .iter()
+                .filter(|operation| matches!(operation, PlanOperation::RemoveClip { .. }))
+                .count(),
+            0,
+            "invalid replace must not emit removals for {unit_ids:?}"
+        );
+    }
+}
+
+#[test]
+fn plan_rejects_invalid_fade_values_and_overlong_explicit_outer_fades() {
+    let dir = TempDir::new("plan_fade_invalid");
+    let (manifest_path, _hash, _manifest, _marks) = create_bank(dir.path());
+    let library = load_library(&manifest_path).unwrap();
+    let s1_id = make_candidate_id("line01", CandidateKind::Syllable, "s1");
+    let mut invalid = plan_unit(&s1_id, 2.0, 2.62);
+    invalid.fade_in_sec = Some(-0.01);
+    invalid.seams = Some(SyllablePlanSeams {
+        head: Some(PlanSeamOverride {
+            fade_in_sec: Some(-0.1),
+            fade_in_shape: Some(-1.0),
+            ..Default::default()
+        }),
+        vowel: Some(PlanSeamOverride {
+            fade_out_sec: Some(f64::NAN),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let output = plan_syllables(&library, &plan_input(&library, vec![invalid]));
+    assert!(!output.ok);
+    let invalid_fades: Vec<&PlanConflict> = output
+        .conflicts
+        .iter()
+        .filter(|conflict| conflict.code == "INVALID_FADE")
+        .collect();
+    for expected_path in [
+        "fade_in_sec",
+        "unit[0].seams.head.fade_in_sec",
+        "unit[0].seams.head.fade_in_shape",
+        "unit[0].seams.vowel.fade_out_sec",
+    ] {
+        assert!(
+            invalid_fades
+                .iter()
+                .any(|conflict| conflict.field_path == expected_path),
+            "missing INVALID_FADE path {expected_path}: {:?}",
+            output.conflicts
+        );
+    }
+    assert!(output.operations.is_empty());
+
+    // Explicit outer fades are not silently clamped to the part length.
+    let mut overlong = plan_unit(&s1_id, 2.0, 2.62);
+    overlong.fade_in_sec = Some(0.2);
+    let output = plan_syllables(&library, &plan_input(&library, vec![overlong]));
+    assert!(!output.ok);
+    let conflict = output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "SEGMENT_TOO_SHORT")
+        .expect("overlong explicit outer fade must be rejected");
+    assert_eq!(conflict.field_path, "unit[0].parts[0].length_sec");
+    approx(output.units[0].parts[0].fade_in_sec, 0.2);
+}
+
+#[test]
+fn plan_supports_cv_vcv_cvvc_handoff_geometry() {
+    let dir = TempDir::new("plan_modes");
+    let (manifest_path, _hash, _manifest, _marks) = create_bank(dir.path());
+    let library = load_library(&manifest_path).unwrap();
+    let s2_id = make_candidate_id("line01", CandidateKind::Syllable, "s2");
+    let tr1_id = make_candidate_id("line01", CandidateKind::Transition, "tr1");
+    assert_eq!(s2_id, "line01::syllable::s2");
+    assert_eq!(tr1_id, "line01::transition::tr1");
+    let scope = plan_input(&library, vec![]).expected_scope.unwrap();
+
+    // CV: existing target-syllable-only window.
+    let cv_unit = plan_unit(&s2_id, 2.0, 2.39);
+    let cv_output = plan_syllables(&library, &plan_input(&library, vec![cv_unit.clone()]));
+    assert!(cv_output.ok, "{:?}", cv_output.conflicts);
+    let cv_plan = &cv_output.units[0];
+    assert_eq!(cv_plan.mode, PlanSyllableMode::Cv);
+    assert_eq!(cv_plan.parts.len(), 1);
+    let cv_part = &cv_plan.parts[0];
+    assert_eq!(cv_part.role, PlanPartRole::Whole);
+    approx(cv_part.source_start_sec, 0.48);
+    approx(cv_part.source_end_sec, 0.95);
+    approx(cv_part.project_start_sec, 1.92);
+    approx(cv_part.project_end_sec, 2.39);
+    let cv_handoff = cv_plan.handoff.as_ref().expect("cv handoff");
+    assert_eq!(cv_handoff.mode, PlanSyllableMode::Cv);
+    approx(cv_handoff.vowel_anchor_sec, 2.0);
+    approx(cv_handoff.target_start_sec, 1.92);
+    approx(cv_handoff.target_end_sec, 2.39);
+    assert_eq!(cv_handoff.boundary_sec, None);
+    assert_eq!(cv_handoff.previous_window_sec, None);
+    assert_eq!(cv_handoff.previous_vowel, None);
+    assert_eq!(cv_handoff.transition_candidate_id, None);
+    assert_eq!(cv_handoff.fallback_reason, None);
+    assert_eq!(cv_output.operations.len(), 2);
+
+    // VCV whole: previous vowel + target is one continuous window.
+    let mut vcv_unit = cv_unit.clone();
+    vcv_unit.mode = Some(PlanSyllableMode::Vcv);
+    vcv_unit.previous_vowel = Some("a".into());
+    vcv_unit.transition_candidate_id = Some(tr1_id.clone());
+    let vcv_output = plan_syllables(&library, &plan_input(&library, vec![vcv_unit.clone()]));
+    assert!(vcv_output.ok, "{:?}", vcv_output.conflicts);
+    let vcv_plan = &vcv_output.units[0];
+    assert_eq!(vcv_plan.mode, PlanSyllableMode::Vcv);
+    assert_eq!(vcv_plan.previous_vowel.as_deref(), Some("a"));
+    assert_eq!(
+        vcv_plan.transition_candidate_id.as_deref(),
+        Some(tr1_id.as_str())
+    );
+    assert_eq!(vcv_plan.parts.len(), 1);
+    let vcv_part = &vcv_plan.parts[0];
+    assert_eq!(vcv_part.role, PlanPartRole::Whole);
+    approx(vcv_part.source_start_sec, 0.39);
+    approx(vcv_part.source_end_sec, 0.95);
+    approx(vcv_part.project_start_sec, 1.83);
+    approx(vcv_part.project_end_sec, 2.39);
+    approx(vcv_plan.project_start_sec, 1.83);
+    approx(vcv_plan.project_end_sec, 2.39);
+    approx(vcv_plan.duration_sec, 0.56);
+    approx(vcv_part.fade_in_sec, 0.006);
+    approx(vcv_part.fade_out_sec, 0.018);
+    let vcv_handoff = vcv_plan.handoff.as_ref().expect("vcv handoff");
+    assert_eq!(vcv_handoff.mode, PlanSyllableMode::Vcv);
+    approx(vcv_handoff.vowel_anchor_sec, 2.0);
+    approx(vcv_handoff.target_start_sec, 1.92);
+    approx(vcv_handoff.target_end_sec, 2.39);
+    approx(vcv_handoff.boundary_sec.unwrap(), 1.92);
+    let vcv_prev = vcv_handoff.previous_window_sec.unwrap();
+    approx(vcv_prev[0], 1.83);
+    approx(vcv_prev[1], 1.92);
+    assert_eq!(vcv_handoff.previous_vowel.as_deref(), Some("a"));
+    assert_eq!(
+        vcv_handoff.transition_candidate_id.as_deref(),
+        Some(tr1_id.as_str())
+    );
+    assert_eq!(vcv_handoff.fallback_reason, None);
+    assert_eq!(vcv_output.operations.len(), 2);
+    assert_ne!(vcv_output.plan_id, cv_output.plan_id);
+    revalidate_plan_for_apply(&library, &vcv_output, Some("proj-rev-1"), Some(&scope)).unwrap();
+    let vcv_recomputed = recompute_plan(&library, &vcv_output);
+    assert_eq!(vcv_recomputed.plan_id, vcv_output.plan_id);
+    assert_eq!(vcv_recomputed.operations, vcv_output.operations);
+    assert_eq!(vcv_recomputed.units[0].handoff, vcv_plan.handoff);
+
+    // VCV accepts the legacy transition selector as a same-phrase fallback.
+    let mut vcv_legacy = cv_unit.clone();
+    vcv_legacy.mode = Some(PlanSyllableMode::Vcv);
+    vcv_legacy.previous_vowel = Some("a".into());
+    vcv_legacy.transition = Some("at".into());
+    let vcv_legacy_output = plan_syllables(&library, &plan_input(&library, vec![vcv_legacy]));
+    assert!(vcv_legacy_output.ok, "{:?}", vcv_legacy_output.conflicts);
+    assert_eq!(
+        vcv_legacy_output.units[0]
+            .handoff
+            .as_ref()
+            .unwrap()
+            .transition_candidate_id
+            .as_deref(),
+        Some(tr1_id.as_str())
+    );
+    assert_eq!(vcv_legacy_output.units[0].parts.len(), 1);
+
+    // CVVC whole: VC bridge first, then the whole target with incoming fade.
+    let mut cvvc_unit = cv_unit.clone();
+    cvvc_unit.mode = Some(PlanSyllableMode::Cvvc);
+    cvvc_unit.previous_vowel = Some("a".into());
+    cvvc_unit.transition_candidate_id = Some(tr1_id.clone());
+    let cvvc_output = plan_syllables(&library, &plan_input(&library, vec![cvvc_unit]));
+    assert!(cvvc_output.ok, "{:?}", cvvc_output.conflicts);
+    let cvvc_plan = &cvvc_output.units[0];
+    assert_eq!(cvvc_plan.mode, PlanSyllableMode::Cvvc);
+    assert_eq!(cvvc_plan.parts.len(), 2);
+    let vc_part = &cvvc_plan.parts[0];
+    assert_eq!(vc_part.role, PlanPartRole::Vc);
+    assert_eq!(vc_part.part_index, 0);
+    assert_eq!(vc_part.client_id, "vb_u0_0_vc");
+    assert_eq!(vc_part.candidate_id, tr1_id);
+    assert_eq!(vc_part.phrase_id, "line01");
+    approx(vc_part.source_start_sec, 0.39);
+    approx(vc_part.source_end_sec, 0.492);
+    approx(vc_part.length_sec, 0.102);
+    approx(vc_part.project_start_sec, 1.83);
+    approx(vc_part.project_end_sec, 1.932);
+    approx(vc_part.playback_rate, 1.0);
+    approx(vc_part.gain, 1.0);
+    approx(vc_part.fade_in_sec, 0.006);
+    approx(vc_part.fade_out_sec, 0.012);
+    approx(vc_part.fade_in_shape, 1.0);
+    let target_part = &cvvc_plan.parts[1];
+    assert_eq!(target_part.role, PlanPartRole::Whole);
+    assert_eq!(target_part.part_index, 1);
+    assert_eq!(target_part.client_id, "vb_u0_1_whole");
+    assert_eq!(target_part.candidate_id, s2_id);
+    approx(target_part.source_start_sec, 0.48);
+    approx(target_part.source_end_sec, 0.95);
+    approx(target_part.project_start_sec, 1.92);
+    approx(target_part.project_end_sec, 2.39);
+    approx(target_part.fade_in_sec, 0.012);
+    approx(target_part.fade_out_sec, 0.018);
+    approx(cvvc_plan.project_start_sec, 1.83);
+    approx(cvvc_plan.project_end_sec, 2.39);
+    approx(cvvc_plan.duration_sec, 0.56);
+    let overlap = cvvc_plan
+        .overlaps
+        .iter()
+        .find(|overlap| overlap.left_part_index == 0 && overlap.right_part_index == 1)
+        .expect("vc/target overlap");
+    approx(overlap.project_overlap_sec, 0.012);
+    approx(overlap.source_overlap_sec, 0.012);
+    approx(overlap.fade_out_sec, 0.012);
+    approx(overlap.fade_in_sec, 0.012);
+    let cvvc_handoff = cvvc_plan.handoff.as_ref().expect("cvvc handoff");
+    assert_eq!(cvvc_handoff.mode, PlanSyllableMode::Cvvc);
+    approx(cvvc_handoff.vowel_anchor_sec, 2.0);
+    approx(cvvc_handoff.target_start_sec, 1.92);
+    approx(cvvc_handoff.target_end_sec, 2.39);
+    approx(cvvc_handoff.boundary_sec.unwrap(), 1.92);
+    let cvvc_prev = cvvc_handoff.previous_window_sec.unwrap();
+    approx(cvvc_prev[0], 1.83);
+    approx(cvvc_prev[1], 1.932);
+    assert_eq!(cvvc_handoff.previous_vowel.as_deref(), Some("a"));
+    assert_eq!(
+        cvvc_handoff.transition_candidate_id.as_deref(),
+        Some(tr1_id.as_str())
+    );
+    assert_eq!(cvvc_handoff.fallback_reason, None);
+    assert_eq!(cvvc_plan.pitch_contour, None);
+
+    // VC operations precede target operations and carry the Vc role.
+    assert_eq!(cvvc_output.operations.len(), 4);
+    assert_eq!(cvvc_plan.operation_indices, vec![0, 1, 2, 3]);
+    match &cvvc_output.operations[0] {
+        PlanOperation::ImportClip {
+            part_index,
+            part_role,
+            client_id,
+            start_sec,
+            source_start_sec,
+            length_sec,
+            playback_rate,
+            ..
+        } => {
+            assert_eq!(*part_index, 0);
+            assert_eq!(*part_role, PlanPartRole::Vc);
+            assert_eq!(client_id, "vb_u0_0_vc");
+            approx(*start_sec, 1.83);
+            approx(*source_start_sec, 0.39);
+            approx(*length_sec, 0.102);
+            approx(*playback_rate, 1.0);
+        }
+        other => panic!("expected vc import first, got {other:?}"),
+    }
+    match &cvvc_output.operations[1] {
+        PlanOperation::PatchClip {
+            clip_id,
+            part_role,
+            patch,
+            ..
+        } => {
+            assert_eq!(clip_id, "vb_u0_0_vc");
+            assert_eq!(*part_role, PlanPartRole::Vc);
+            approx(patch.fade_in_sec, 0.006);
+            approx(patch.fade_out_sec, 0.012);
+        }
+        other => panic!("expected vc patch second, got {other:?}"),
+    }
+    match &cvvc_output.operations[2] {
+        PlanOperation::ImportClip {
+            part_index,
+            part_role,
+            client_id,
+            start_sec,
+            source_start_sec,
+            length_sec,
+            ..
+        } => {
+            assert_eq!(*part_index, 1);
+            assert_eq!(*part_role, PlanPartRole::Whole);
+            assert_eq!(client_id, "vb_u0_1_whole");
+            approx(*start_sec, 1.92);
+            approx(*source_start_sec, 0.48);
+            approx(*length_sec, 0.47);
+        }
+        other => panic!("expected target import third, got {other:?}"),
+    }
+    match cvvc_output.operations[1].to_edit_operation() {
+        crate::contract::Operation::PatchClip { clip_id, patch } => {
+            assert_eq!(clip_id, "vb_u0_0_vc");
+            assert_eq!(patch.fade_in_sec, Some(0.006));
+            assert_eq!(patch.fade_out_sec, Some(0.012));
+        }
+        other => panic!("unexpected vc edit op {other:?}"),
+    }
+    assert_eq!(
+        serde_json::to_value(&cvvc_plan.parts[0]).unwrap()["role"],
+        "vc"
+    );
+    assert_eq!(serde_json::to_value(cvvc_plan).unwrap()["mode"], "cvvc");
+    assert_ne!(cvvc_output.plan_id, cv_output.plan_id);
+    assert_ne!(cvvc_output.plan_id, vcv_output.plan_id);
+    revalidate_plan_for_apply(&library, &cvvc_output, Some("proj-rev-1"), Some(&scope)).unwrap();
+    let cvvc_recomputed = recompute_plan(&library, &cvvc_output);
+    assert_eq!(cvvc_recomputed.plan_id, cvvc_output.plan_id);
+    assert_eq!(cvvc_recomputed.operations, cvvc_output.operations);
+
+    // VCV split: previous-vowel head uses the default outer fade; tail uses outer out.
+    let mut vcv_split = plan_unit(&s2_id, 2.0, 2.69);
+    vcv_split.mode = Some(PlanSyllableMode::Vcv);
+    vcv_split.previous_vowel = Some("a".into());
+    vcv_split.transition_candidate_id = Some(tr1_id.clone());
+    let vcv_split_output = plan_syllables(&library, &plan_input(&library, vec![vcv_split]));
+    assert!(vcv_split_output.ok, "{:?}", vcv_split_output.conflicts);
+    let vcv_split_plan = &vcv_split_output.units[0];
+    assert_eq!(vcv_split_plan.parts.len(), 3);
+    let head = &vcv_split_plan.parts[0];
+    assert_eq!(head.role, PlanPartRole::Head);
+    approx(head.source_start_sec, 0.39);
+    approx(head.length_sec, 0.222);
+    approx(head.fade_in_sec, 0.006);
+    approx(head.fade_out_sec, 0.012);
+    approx(head.project_start_sec, 1.83);
+    approx(vcv_split_plan.parts[1].fade_in_sec, 0.012);
+    approx(vcv_split_plan.parts[1].fade_out_sec, 0.012);
+    let vcv_tail = &vcv_split_plan.parts[2];
+    assert_eq!(vcv_tail.role, PlanPartRole::Tail);
+    approx(vcv_tail.fade_in_sec, 0.012);
+    approx(vcv_tail.fade_out_sec, 0.018);
+    approx(vcv_split_plan.project_start_sec, 1.83);
+    approx(vcv_split_plan.project_end_sec, 2.69);
+    let split_handoff = vcv_split_plan.handoff.as_ref().unwrap();
+    approx(split_handoff.target_start_sec, 1.92);
+    approx(split_handoff.target_end_sec, 2.69);
+    approx(split_handoff.boundary_sec.unwrap(), 1.92);
+
+    // CVVC split: target head uses incoming fade, tail uses outer out; VC first.
+    let mut cvvc_split = plan_unit(&s2_id, 2.0, 2.69);
+    cvvc_split.mode = Some(PlanSyllableMode::Cvvc);
+    cvvc_split.previous_vowel = Some("a".into());
+    cvvc_split.transition_candidate_id = Some(tr1_id.clone());
+    let cvvc_split_output = plan_syllables(&library, &plan_input(&library, vec![cvvc_split]));
+    assert!(cvvc_split_output.ok, "{:?}", cvvc_split_output.conflicts);
+    let cvvc_split_plan = &cvvc_split_output.units[0];
+    assert_eq!(cvvc_split_plan.parts.len(), 4);
+    let roles: Vec<PlanPartRole> = cvvc_split_plan.parts.iter().map(|p| p.role).collect();
+    assert_eq!(
+        roles,
+        vec![
+            PlanPartRole::Vc,
+            PlanPartRole::Head,
+            PlanPartRole::Vowel,
+            PlanPartRole::Tail
+        ]
+    );
+    approx(cvvc_split_plan.parts[0].fade_in_sec, 0.006);
+    approx(cvvc_split_plan.parts[0].fade_out_sec, 0.012);
+    let cvvc_head = &cvvc_split_plan.parts[1];
+    approx(cvvc_head.source_start_sec, 0.48);
+    approx(cvvc_head.length_sec, 0.132);
+    approx(cvvc_head.fade_in_sec, 0.012);
+    approx(cvvc_head.fade_out_sec, 0.012);
+    approx(cvvc_split_plan.parts[2].fade_in_sec, 0.012);
+    approx(cvvc_split_plan.parts[2].fade_out_sec, 0.012);
+    let cvvc_tail = &cvvc_split_plan.parts[3];
+    approx(cvvc_tail.fade_in_sec, 0.012);
+    approx(cvvc_tail.fade_out_sec, 0.018);
+    approx(cvvc_split_plan.project_start_sec, 1.83);
+    approx(cvvc_split_plan.project_end_sec, 2.69);
+    let cvvc_split_handoff = cvvc_split_plan.handoff.as_ref().unwrap();
+    approx(cvvc_split_handoff.target_start_sec, 1.92);
+    approx(cvvc_split_handoff.target_end_sec, 2.69);
+    let split_prev = cvvc_split_handoff.previous_window_sec.unwrap();
+    approx(split_prev[0], 1.83);
+    approx(split_prev[1], 1.932);
+
+    // Explicit outer fades override Skill defaults: fade_in affects VC start,
+    // fade_out affects the target tail, while target head fade stays incoming.
+    let mut explicit = plan_unit(&s2_id, 2.0, 2.69);
+    explicit.mode = Some(PlanSyllableMode::Cvvc);
+    explicit.previous_vowel = Some("a".into());
+    explicit.transition_candidate_id = Some(tr1_id);
+    explicit.fade_in_sec = Some(0.004);
+    explicit.fade_out_sec = Some(0.03);
+    let explicit_output = plan_syllables(&library, &plan_input(&library, vec![explicit]));
+    assert!(explicit_output.ok, "{:?}", explicit_output.conflicts);
+    let explicit_plan = &explicit_output.units[0];
+    assert_eq!(explicit_plan.parts.len(), 4);
+    approx(explicit_plan.parts[0].fade_in_sec, 0.004);
+    approx(explicit_plan.parts[0].fade_out_sec, 0.012);
+    approx(explicit_plan.parts[1].fade_in_sec, 0.012);
+    approx(explicit_plan.parts[3].fade_out_sec, 0.03);
+}
+
+#[test]
+fn plan_cvvc_accepts_cross_phrase_vc_and_normalizes_unit_union() {
+    let dir = TempDir::new("plan_cross_phrase_vc");
+    let (manifest_path, _manifest, _marks_map) = create_two_phrase_bank(dir.path());
+    let library = load_library(&manifest_path).unwrap();
+    let target_id = make_candidate_id("line01", CandidateKind::Syllable, "s2");
+    let transition_id = make_candidate_id("line02", CandidateKind::Transition, "tr1");
+    assert_eq!(transition_id, "line02::transition::tr1");
+    let mut unit = plan_unit(&target_id, 2.0, 2.39);
+    unit.mode = Some(PlanSyllableMode::Cvvc);
+    unit.previous_vowel = Some("a".into());
+    unit.transition_candidate_id = Some(transition_id.clone());
+    let output = plan_syllables(&library, &plan_input(&library, vec![unit.clone()]));
+    assert!(output.ok, "{:?}", output.conflicts);
+    let plan = &output.units[0];
+    assert_eq!(plan.parts.len(), 2);
+    assert_eq!(plan.parts[0].role, PlanPartRole::Vc);
+    assert_eq!(plan.parts[0].candidate_id, transition_id);
+    assert_eq!(plan.parts[0].phrase_id, "line02");
+    assert_eq!(plan.parts[0].media_rel_path, "phrases/line02.wav");
+    assert_eq!(plan.parts[1].candidate_id, target_id);
+    assert_eq!(plan.parts[1].phrase_id, "line01");
+    assert_eq!(plan.parts[1].media_rel_path, "phrases/line01.wav");
+    approx(plan.parts[0].source_start_sec, 0.39);
+    approx(plan.parts[0].source_end_sec, 0.492);
+    approx(plan.parts[1].source_start_sec, 0.48);
+    approx(plan.parts[1].source_end_sec, 0.95);
+    assert!(output.media_hashes.contains_key("line01"));
+    assert!(output.media_hashes.contains_key("line02"));
+    match &output.operations[0] {
+        PlanOperation::ImportClip {
+            media_rel_path,
+            part_role,
+            ..
+        } => {
+            assert_eq!(media_rel_path, "phrases/line02.wav");
+            assert_eq!(*part_role, PlanPartRole::Vc);
+        }
+        other => panic!("expected cross-phrase vc import first, got {other:?}"),
+    }
+    match &output.operations[2] {
+        PlanOperation::ImportClip {
+            media_rel_path,
+            part_role,
+            ..
+        } => {
+            assert_eq!(media_rel_path, "phrases/line01.wav");
+            assert_eq!(*part_role, PlanPartRole::Whole);
+        }
+        other => panic!("expected target import third, got {other:?}"),
+    }
+    let handoff = plan.handoff.as_ref().unwrap();
+    assert_eq!(handoff.mode, PlanSyllableMode::Cvvc);
+    assert_eq!(
+        handoff.transition_candidate_id.as_deref(),
+        Some(transition_id.as_str())
+    );
+    let scope = plan_input(&library, vec![]).expected_scope.unwrap();
+    revalidate_plan_for_apply(&library, &output, Some("proj-rev-1"), Some(&scope)).unwrap();
+
+    // Unit-scope normalization spans both phrase files and shares one gain.
+    let mut normalized = unit;
+    normalized.gain = Some(0.5);
+    normalized.normalize = Some(NormalizeSpec {
+        mode: Some(NormalizeMode::Rms),
+        ..Default::default()
+    });
+    let normalized_output = plan_syllables(&library, &plan_input(&library, vec![normalized]));
+    assert!(normalized_output.ok, "{:?}", normalized_output.conflicts);
+    let normalized_plan = &normalized_output.units[0];
+    let normalization = normalized_plan
+        .normalization
+        .as_ref()
+        .expect("unit union normalization details");
+    assert_eq!(normalization["scope"], "unit_parts_union");
+    assert_eq!(normalization["reason"], "normalized");
+    assert_eq!(normalization["unit_gain"].as_f64(), Some(0.5));
+    assert!(
+        normalization["source_window_sec"].is_null(),
+        "cross-phrase windows must not collapse into one source_window_sec"
+    );
+    let windows = normalization["source_windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 2, "{normalization}");
+    let mut spans: Vec<(f64, f64)> = windows
+        .iter()
+        .map(|window| {
+            (
+                window["start_sec"].as_f64().unwrap(),
+                window["end_sec"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    spans.sort_by(|left, right| left.0.total_cmp(&right.0));
+    assert!((spans[0].0 - 0.39).abs() < 1e-9 && (spans[0].1 - 0.492).abs() < 1e-9);
+    assert!((spans[1].0 - 0.48).abs() < 1e-9 && (spans[1].1 - 0.95).abs() < 1e-9);
+    let applied = normalization["applied_normalization_gain"]
+        .as_f64()
+        .unwrap();
+    assert!(applied > 1.0);
+    assert_eq!(normalized_plan.parts.len(), 2);
+    for part in &normalized_plan.parts {
+        assert!((part.gain - 0.5 * applied).abs() < 1e-9, "{part:?}");
+    }
+    let normalized_again = recompute_plan(&library, &normalized_output);
+    assert_eq!(normalized_again.plan_id, normalized_output.plan_id);
+    assert_eq!(
+        normalized_again.units[0].normalization,
+        normalized_plan.normalization
+    );
+    revalidate_plan_for_apply(
+        &library,
+        &normalized_output,
+        Some("proj-rev-1"),
+        Some(&scope),
+    )
+    .unwrap();
+
+    // VCV must stay within one phrase; cross-phrase CVVC id is rejected.
+    let mut vcv_cross = plan_unit(&target_id, 2.0, 2.39);
+    vcv_cross.mode = Some(PlanSyllableMode::Vcv);
+    vcv_cross.previous_vowel = Some("a".into());
+    vcv_cross.transition_candidate_id = Some(transition_id);
+    let vcv_cross_output = plan_syllables(&library, &plan_input(&library, vec![vcv_cross]));
+    assert!(!vcv_cross_output.ok);
+    let conflict = vcv_cross_output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "TRANSITION_PHRASE_MISMATCH")
+        .expect("cross-phrase vcv must be rejected");
+    assert_eq!(conflict.field_path, "transition_candidate_id");
+}
+
+#[test]
+fn plan_rejects_invalid_mode_combinations_and_transition_geometry() {
+    let dir = TempDir::new("plan_modes_invalid");
+    let (manifest_path, _hash, _manifest, _marks) = create_bank(dir.path());
+    let library = load_library(&manifest_path).unwrap();
+    let s1_id = make_candidate_id("line01", CandidateKind::Syllable, "s1");
+    let s2_id = make_candidate_id("line01", CandidateKind::Syllable, "s2");
+    let tr1_id = make_candidate_id("line01", CandidateKind::Transition, "tr1");
+
+    // mode=cv cannot carry any previous-vowel/transition fields.
+    let mut cv_conflict = plan_unit(&s2_id, 2.0, 2.39);
+    cv_conflict.mode = Some(PlanSyllableMode::Cv);
+    cv_conflict.previous_vowel = Some("a".into());
+    cv_conflict.transition_candidate_id = Some(tr1_id.clone());
+    cv_conflict.transition = Some("at".into());
+    let output = plan_syllables(&library, &plan_input(&library, vec![cv_conflict]));
+    assert!(!output.ok);
+    for expected_path in ["previous_vowel", "transition_candidate_id", "transition"] {
+        assert!(
+            output.conflicts.iter().any(|conflict| {
+                conflict.code == "MODE_CONFLICTS"
+                    && conflict.category == VoicebankErrorCode::InvalidArgument
+                    && conflict.field_path == expected_path
+            }),
+            "missing MODE_CONFLICTS {expected_path}: {:?}",
+            output.conflicts
+        );
+    }
+    assert!(output.operations.is_empty());
+
+    // Ambiguous mode-less previous-vowel/transition fields require a mode.
+    let mut required = plan_unit(&s2_id, 2.0, 2.39);
+    required.previous_vowel = Some("a".into());
+    required.transition_candidate_id = Some(tr1_id.clone());
+    let output = plan_syllables(&library, &plan_input(&library, vec![required]));
+    assert!(!output.ok);
+    for expected_path in ["previous_vowel", "transition_candidate_id"] {
+        let conflict = output
+            .conflicts
+            .iter()
+            .find(|conflict| {
+                conflict.code == "MODE_REQUIRED" && conflict.field_path == expected_path
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing MODE_REQUIRED {expected_path}: {:?}",
+                    output.conflicts
+                )
+            });
+        assert_eq!(conflict.category, VoicebankErrorCode::InvalidArgument);
+        assert!(conflict.message.contains("mode"));
+    }
+
+    // VCV requires a non-empty previous_vowel.
+    let mut missing_vowel = plan_unit(&s2_id, 2.0, 2.39);
+    missing_vowel.mode = Some(PlanSyllableMode::Vcv);
+    missing_vowel.transition_candidate_id = Some(tr1_id.clone());
+    let output = plan_syllables(&library, &plan_input(&library, vec![missing_vowel]));
+    assert!(!output.ok);
+    let conflict = output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "PREVIOUS_VOWEL_REQUIRED")
+        .expect("missing previous vowel");
+    assert_eq!(conflict.field_path, "previous_vowel");
+
+    // Mismatched previous vowel label.
+    let mut mismatch = plan_unit(&s2_id, 2.0, 2.39);
+    mismatch.mode = Some(PlanSyllableMode::Vcv);
+    mismatch.previous_vowel = Some("i".into());
+    mismatch.transition_candidate_id = Some(tr1_id.clone());
+    let output = plan_syllables(&library, &plan_input(&library, vec![mismatch]));
+    assert!(!output.ok);
+    let conflict = output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "PREVIOUS_VOWEL_MISMATCH")
+        .expect("previous vowel label mismatch");
+    assert_eq!(conflict.field_path, "previous_vowel");
+
+    // VCV non-adjacent: tr1 leads from s1 to s2, not to target s1.
+    let mut non_adjacent = plan_unit(&s1_id, 2.0, 2.36);
+    non_adjacent.mode = Some(PlanSyllableMode::Vcv);
+    non_adjacent.previous_vowel = Some("a".into());
+    non_adjacent.transition_candidate_id = Some(tr1_id.clone());
+    let output = plan_syllables(&library, &plan_input(&library, vec![non_adjacent]));
+    assert!(!output.ok);
+    let conflict = output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "TRANSITION_NOT_ADJACENT")
+        .expect("non-adjacent transition must be rejected");
+    assert_eq!(conflict.field_path, "transition_candidate_id");
+
+    // Selecting a syllable candidate as the transition source is invalid.
+    let mut wrong_kind = plan_unit(&s2_id, 2.0, 2.39);
+    wrong_kind.mode = Some(PlanSyllableMode::Vcv);
+    wrong_kind.previous_vowel = Some("a".into());
+    wrong_kind.transition_candidate_id = Some(s1_id.clone());
+    let output = plan_syllables(&library, &plan_input(&library, vec![wrong_kind]));
+    assert!(!output.ok);
+    let conflict = output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "INVALID_TRANSITION_CANDIDATE")
+        .expect("non-transition candidate must be rejected");
+    assert_eq!(conflict.field_path, "transition_candidate_id");
+    assert_eq!(conflict.category, VoicebankErrorCode::MarkReferenceInvalid);
+
+    // Transition review state uses the transition_candidate_id field path.
+    let mut strict = plan_unit(&s2_id, 2.0, 2.39);
+    strict.mode = Some(PlanSyllableMode::Vcv);
+    strict.previous_vowel = Some("a".into());
+    strict.transition_candidate_id = Some(tr1_id.clone());
+    strict.allow_unconfirmed_auto = Some(false);
+    let output = plan_syllables(&library, &plan_input(&library, vec![strict]));
+    assert!(!output.ok);
+    assert!(
+        output.conflicts.iter().any(|conflict| {
+            conflict.code == "REVIEW_REQUIRED"
+                && conflict.category == VoicebankErrorCode::ReviewRequired
+                && conflict.field_path == "transition_candidate_id"
+        }),
+        "{:?}",
+        output.conflicts
+    );
+
+    // CVVC requires at least 1ms of overlap between the VC bridge and target.
+    let mut tight_overlap = plan_unit(&s2_id, 0.481, 0.871);
+    tight_overlap.mode = Some(PlanSyllableMode::Cvvc);
+    tight_overlap.previous_vowel = Some("a".into());
+    tight_overlap.transition_candidate_id = Some(tr1_id.clone());
+    let output = plan_syllables(&library, &plan_input(&library, vec![tight_overlap]));
+    assert!(!output.ok);
+    let conflict = output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "INSUFFICIENT_VC_OVERLAP")
+        .expect("tiny overlap must be rejected");
+    assert_eq!(conflict.field_path, "transition_candidate_id");
+    assert_eq!(conflict.category, VoicebankErrorCode::InvalidArgument);
+
+    // Boundary not aligned to previous-vowel end / consonant start.
+    let bad_dir = TempDir::new("plan_modes_bad_boundary");
+    let (_, _hash2, manifest2, mut marks2) = create_bank(bad_dir.path());
+    marks2.transitions[0].boundary_sec = 0.49;
+    let bad_manifest_path = write_manifest_and_marks(bad_dir.path(), &manifest2, &marks2);
+    let bad_library = load_library(&bad_manifest_path).unwrap();
+    let mut bad_boundary = plan_unit(&s2_id, 2.0, 2.39);
+    bad_boundary.mode = Some(PlanSyllableMode::Vcv);
+    bad_boundary.previous_vowel = Some("a".into());
+    bad_boundary.transition_candidate_id = Some(tr1_id);
+    let output = plan_syllables(&bad_library, &plan_input(&bad_library, vec![bad_boundary]));
+    assert!(!output.ok);
+    let conflict = output
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.code == "TRANSITION_BOUNDARY_INVALID")
+        .expect("misaligned boundary must be rejected");
+    assert_eq!(conflict.field_path, "transition_candidate_id");
+    assert_eq!(conflict.category, VoicebankErrorCode::MarkReferenceInvalid);
+}
+
+#[test]
+fn explicit_fragments_preserve_cross_sample_windows_gaps_gain_and_expression() {
+    let dir = TempDir::new("explicit_fragments");
+    let (manifest, _, _) = create_two_phrase_bank(dir.path());
+    let lib = load_library(&manifest).unwrap();
+    let unit:crate::SyllablePlanUnit=serde_json::from_value(json!({
+    "unit_id":"ka","candidate_id":"line01::syllable::s1",
+    "fragments":[{"source_window_sec":[0.05,0.15],"start_sec":1.0},
+    {"candidate_id":"line02::syllable::s1","source_window_sec":[0.16,0.36],"gap_sec":-0.01,"playback_rate":0.5,"fade_in_sec":0.01}],
+    "normalize":{"mode":"peak"},
+    "expression":{"volume":[{"time_sec":1.0,"value":0.8},{"time_sec":1.48,"value":1.0}]}
+ })).unwrap();
+    let mut unit = PlanUnitInput::from(&unit);
+    unit.allow_unconfirmed_auto = Some(true);
+    let mut next = unit.clone();
+    next.unit_id = "next".into();
+    next.expression = None;
+    let frag = &mut next.fragments.as_mut().unwrap()[0];
+    frag.start_sec = None;
+    frag.gap_sec = Some(0.035);
+    let plan = plan_syllables(&lib, &plan_input(&lib, vec![unit.clone(), next]));
+    assert!(plan.ok, "{:?}", plan.conflicts);
+    let parts = &plan.units[0].parts;
+    assert_eq!(parts.len(), 2);
+    approx(parts[1].project_start_sec, 1.09);
+    approx(plan.units[1].project_start_sec, 1.525);
+    assert_eq!(parts[1].phrase_id, "line02");
+    approx(parts[0].gain, parts[1].gain);
+    assert!(
+        matches!(&plan.operations[4],PlanOperation::TransformContour{param,..} if param=="volume")
+    );
+    assert_eq!(recompute_plan(&lib, &plan).plan_id, plan.plan_id);
+    unit.fragments.as_mut().unwrap()[0].source_window_sec = [0.0, 0.15];
+    assert!(!plan_syllables(&lib, &plan_input(&lib, vec![unit])).ok);
 }
