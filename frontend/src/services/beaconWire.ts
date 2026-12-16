@@ -34,6 +34,12 @@ export const HANG_STAGES = [
     "timeline.ticks",
     "timeline.render",
     "pianoroll.render",
+    // 【为什么把 pianoroll.render 拆开】它 25–81 ms 的读数只能回答"整帧慢"，
+    // 不能回答"是面板 Canvas2D、GL 还是 DOM 同步"。三段子阶段与它并存（外层
+    // 仍然计时），下一次 ui.stage.slow 就直接指到其中一段。
+    "pianoroll.render.panel",
+    "pianoroll.render.gl",
+    "pianoroll.render.dom",
 ] as const;
 
 export type StageName = (typeof HANG_STAGES)[number];

@@ -2321,7 +2321,7 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
         // 【即使本帧只画叠加层也要跑】`onFrame` 负责刷新本帧的图层描述符与
         // DOM/Canvas2D 侧内容；叠加层要用到 `data().overlay`，跳过它会让播放头
         // 读到上一帧的描述符。它本身不做曲线几何重建（那是 `drawGlCurves` 的事）。
-        onFrame?.(currentAxis());
+        withStage("pianoroll.render.panel", () => onFrame?.(currentAxis()));
 
         // 【本帧只需叠加层？】`invalidatePlayhead()` 置位、`draw()` 读取后立即复位。
         // 播放头前进不改变曲线几何（几何是视口坐标，视口没动），因此这些图层可以
@@ -2345,7 +2345,7 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
                 lastGridSignature = signature;
                 rebuildGlGeometry(spec);
             }
-            drawGlScene();
+            withStage("pianoroll.render.gl", () => drawGlScene());
         }
 
         // 键盘 / 数值轴 GL 层：与网格共用同一份 spec，但几何与画布独立。
@@ -2399,7 +2399,7 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             ensureBlockViewport();
             // 正确层序：块是曲线下的实心底色，曲线最后覆盖上缘。
             drawGlParamBlocks();
-            drawGlCurves();
+            withStage("pianoroll.render.gl", () => drawGlCurves());
         }
 
         // 动态叠加层（选区块 + 播放头）：每帧重建 + 绘制，但它清的是**空画布**，
@@ -2409,8 +2409,10 @@ export function createPianoRollKernelHost(args: PianoRollKernelHostArgs): PianoR
             drawGlOverlay();
         }
 
-        updateScrollbars(view);
-        syncDom(view);
+        withStage("pianoroll.render.dom", () => {
+            updateScrollbars(view);
+            syncDom(view);
+        });
 
         // 逐帧回报：把真值交给面板去广播共享视口。无条件调用（不做步长判定）——
         // 广播侧自己带变化判定（≥0.5px 才写），而漏报会让时间轴停在旧位置上。
