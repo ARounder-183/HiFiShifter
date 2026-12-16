@@ -65,6 +65,7 @@ PLUGIN_PROTOCOL = ROOT / "backend" / "hifishifter-plugin" / "src" / "editor" / "
 # must be deliberately recorded here (and the list is checked both ways, so a
 # stale entry cannot silently keep an old hole open).
 APP_ONLY_COMMANDS = frozenset({
+    "acknowledge_mcp_view",
     "add_clip",
     "add_clip_take_from_media",
     "add_track",
@@ -91,6 +92,8 @@ APP_ONLY_COMMANDS = frozenset({
     "get_audio_file_info",
     "get_auto_backup_settings",
     "get_media_audio_streams",
+    "get_mcp_status",
+    "get_mcp_view",
     "get_onnx_diagnostic",
     "get_recording_apps",
     "get_recording_devices",
@@ -133,6 +136,7 @@ APP_ONLY_COMMANDS = frozenset({
     "process_audio",
     "read_audio_preview",
     "record_param_selection_step",
+    "reply_mcp_view",
     "remove_clip_silence",
     "remove_clip_take",
     "remove_track",
@@ -159,6 +163,7 @@ APP_ONLY_COMMANDS = frozenset({
     "set_clip_state",
     "set_clips_state_bulk",
     "set_gain_preview",
+    "set_mcp_enabled",
     "set_metronome",
     "set_pitch_shift",
     "set_project_length",
@@ -170,6 +175,10 @@ APP_ONLY_COMMANDS = frozenset({
     "stop_recording",
     "synthesize",
     "toggle_group_disabled",
+    "voicebank_audio",
+    "voicebank_import",
+    "voicebank_save",
+    "voicebank_scan",
 })
 
 PLUGIN_ONLY_COMMANDS = frozenset({

@@ -40,9 +40,9 @@ HiFiShifter 的独立 App 可作为本机 MCP 服务，供 Agent 读取和编辑
 | --- | --- |
 | `hfs_get_context` | 当前工程全局 `revision`、按根轨分片的 `scope_revisions`、有效设置、模型状态、GUI 同步状态、会话 `workspace` 状态与 `preview_transport: "local_wav_files_only"`、发现目录 |
 | `hfs_set_workspace` | 设置/清除/读取当前 MCP 会话的本机输出工作区（试听 WAV 与波形文件）；仅内存绑定，不改工程、撤销栈或播放状态 |
-| `hfs_get_edit_capabilities` | 轨道属性、有效调音算法、根轨参数及其单位/范围/门禁（含主音高、子轨虚拟参数与 `track_scope_revision`），以及 `playback_rate_range`、`preview_contracts`、`normalize_contract`、`plan_contracts`、`query_contracts`、`wait_contracts` 契约 |
-| `hfs_query` | 分页读取 `timeline`/`tracks`/`clips`、`curve`/`static`/`param_blocks`、`settings`、`playback`、`render`、`history`、`notebook` 与 `ledger`（MCP 批次审计流）；`clips` 默认返回本地波形文件引用而非内联数组 |
-| `hfs_edit` | 原子批量修改轨道、素材、多候选 Take（`import_candidate_takes`）、曲线（含 `hermite_transition`/`vibrato`/`smooth`）、保留音阶的 Tempo Map 和参数块；支持全局 `expected_revision` 或根轨级 `expected_scope`、放置时 `normalize` 与倍率回执 |
+| `hfs_get_edit_capabilities` | 轨道属性、有效调音算法、根轨参数及其单位/范围/门禁（含主音高、子轨虚拟参数与 `track_scope_revision`），以及 `playback_rate_range`、`preview_contracts`、`normalize_contract`、`midi_contract`、`plan_contracts`、`query_contracts`、`wait_contracts` 契约 |
+| `hfs_query` | 分页读取 `timeline`/`tracks`/`clips`、`curve`/`static`/`param_blocks`、`settings`、`playback`、`render`、`history`、`notebook`、`ledger`，以及 MIDI Take 的 `midi_take` / `midi_notes` / `midi_expression`；`clips` 默认返回本地波形文件引用而不内联波形或 MIDI 音符数组 |
+| `hfs_edit` | 原子批量修改轨道、素材、多候选 Take（`import_candidate_takes`）、曲线（含 `hermite_transition`/`vibrato`/`smooth`）、保留音阶的 Tempo Map、参数块与 MIDI Take（新建/改音符/CC/量化/移调/连奏/音高来源）；支持全局 `expected_revision` 或根轨级 `expected_scope`、放置时 `normalize` 与倍率回执 |
 | `hfs_wait_ready` | 服务端就绪等待栅栏：按需触发并等待 `pitch_analysis`、`clip_render`、`gui_view` 就绪或超时返回，替代客户端盲目轮询 |
 | `hfs_render_preview` | 离线混音并把单个本地 float32 WAV 写到会话/请求工作区或 `output_wav_path`，返回声学指标、绝对路径、字节数、SHA-256 与 `manifest_path`；不返回内联音频或 base64 |
 | `hfs_notebook` | 读取工程记事本，或无损插入/更新/移除带 `<!-- hfs-agent:start:<id> -->` 围栏的 Agent 审校章节（绝不覆盖人工笔记） |
@@ -179,6 +179,86 @@ Agent 可以在一批操作中导入同源的两段 clip，分别设置源窗/�
 相邻音符属于同一连续乐句时，可以先缩短前一个元音，使后一个辅音有清晰的进入空间；保留的重叠只用于交叉淡化。若中间存在休止或乐句边界，不要用滑音或淡化跨过休止。
 
 当前 MCP 提供这些可组合编辑原语，不替外部 CLI 自动检测稳定元音、选择同音版本或解析 UST。
+
+### MIDI Take
+
+MIDI clip 是本地 Take 的内容（`midi_take`），不是音频源：可以用 MCP 创建、读取和编辑，但它不参与 `hfs_render_preview` / `hfs_export_audio` 的音频合成（试听合成只在 App GUI 的监听路径里）。
+
+先读 `hfs_query(kind="midi_take", clip_id="...")`（可带 `take_id`；省略 = active take）：返回 `content_hash`、`note_count`、`expression_count`、`length_sec`、`pitch_source`、`pitch_target`、`expression_round_trip` 等元数据。`midi_notes` / `midi_expression` 各自按 `offset` / `limit`（默认 100，最大 500）分页；每条 `notes[].index` / `events[].index` 都是按内核规范化排序后的**整份快照全局下标**（不是页内下标）。`kind=clips` 现在会剥掉 `midi_note_data` / `midi_take_note_data`，请用这两个分页查询读音符/CC。
+
+创建一个 MIDI Clip（与同一批里其他操作一样只占一个 undo 步）：
+
+```json
+{
+  "expected_revision": "<revision>",
+  "idempotency_key": "create-midi-1",
+  "operations": [{
+    "kind": "create_midi_clip",
+    "client_id": "lead-midi",
+    "track_id": "<track_id>",
+    "start_sec": 0.0,
+    "length_sec": 4.0,
+    "name": "Lead",
+    "notes": [
+      {"start_sec": 0.0, "end_sec": 0.5, "note": 60.0, "velocity": 100, "channel": 0}
+    ],
+    "expression": [
+      {"time_sec": 0.25, "kind": {"type": "control_change", "channel": 0, "controller": 64, "value": 127}}
+    ],
+    "pitch_source": {"channels": 65535, "flatten": "highest", "fill_gaps": false}
+  }]
+}
+```
+
+`pitch_source` 出现即启用并采用给定规则；省略则是普通 MIDI 内容（试听默认开）。`client_id` 映射到 `created_ids`；响应的 `midi_receipts[]` 给出每个 MIDI 操作后的 `clip_id`/`take_id`/`content_hash`/`note_count`/`expression_count`/`length_sec`/`pitch_source`。
+
+编辑一个 Take（`expected_content_hash` 必须来自上面的查询）：
+
+```json
+{
+  "kind": "edit_midi_take",
+  "clip_id": "<clip_id>",
+  "take_id": "<optional_take_id>",
+  "expected_content_hash": "<content_hash>",
+  "ops": [
+    {"kind": "insert_notes", "notes": [{"start_sec": 1.0, "end_sec": 1.5, "note": 62.0, "velocity": 100, "channel": 0}]},
+    {"kind": "update_notes", "updates": [{"index": 0, "note": {"start_sec": 0.0, "end_sec": 0.4, "note": 61.0, "velocity": 110, "channel": 0}}]},
+    {"kind": "remove_notes", "indices": [2]},
+    {"kind": "set_expression", "expression": []},
+    {"kind": "set_length", "length_sec": 4.0},
+    {"kind": "set_name", "name": "Lead"}
+  ]
+}
+```
+
+- `ops.kind` 支持 `insert_notes` / `remove_notes` / `update_notes` / `replace_notes` / `set_expression` / `set_length` / `set_name`；`update_notes` 是**整条音符替换**，`replace_notes` 与其它音符增删改互斥。`set_expression` 是整表替换（先读 `midi_expression`）。
+- **时间域**：音符、表情、`length_sec` 全是 Take **源域秒**，不是工程秒；`clip.start_sec` 是放置位置，`clip.length_sec` 是片段矩形。改片段宽度用 `patch_clip`；改内容长度不会移动片段。
+- 下标相对 `expected_content_hash` 对应同一份规范化快照；过期哈希返回 `MIDI_CONTENT_CONFLICT`（`details.current_content_hash`）且整批不写。缺 Clip/Take、非 MIDI Take 分别是 `CLIP_NOT_FOUND` / `TAKE_NOT_FOUND` / `NOT_A_MIDI_TAKE`。
+
+音高来源规则（只改开关/规则、不碰音符；关掉仍保留 options）：
+
+```json
+{
+  "kind": "set_midi_pitch_source",
+  "clip_id": "<clip_id>",
+  "expected_content_hash": "<content_hash>",
+  "enabled": true,
+  "options": {"channels": 1, "flatten": "lowest", "fill_gaps": true},
+  "keep_indices": [0, 2]
+}
+```
+
+`channels` 的 bit i 对应 channel i（`0xFFFF` = 全部）；`keep_indices` 会把不在列表里的音符改为静音（因此改变 `content_hash`），越界整笔拒绝。只改 `enabled`/`options` 时内容哈希可不变，但项目 `revision` 与 `committed` 仍会推进（fingerprint 覆盖 MIDI 状态，不只看内容哈希）。
+
+量化 / 移调 / 连奏是独立的原子操作，同样带 `expected_content_hash`，可选 `selection`（按同一快照全局下标；省略 = 全部）：
+
+```json
+{"kind": "quantize_midi_take", "clip_id": "...", "expected_content_hash": "...", "grid_sec": 0.125, "target": "both", "strength": 0.8, "selection": [0, 2]}
+{"kind": "transpose_midi_take", "clip_id": "...", "expected_content_hash": "...", "semitones": 2}
+{"kind": "legato_midi_take", "clip_id": "...", "expected_content_hash": "...", "mode": {"type": "fixed_length", "length_sec": 0.2}}
+```
+
+预算：每个 `edit_midi_take.ops` 1..64 条；每个 `hfs_edit` 批次合计 MIDI 音符写入最多 4096 条、表情事件 4096 条且序列化字节最多 262144；查询页上限 500。越界整批 `INVALID_ARGUMENT`（`details.reason="midi_budget_exceeded"`）。当前 MCP **不**提供 `.mid` 文件导入/导出、宿主 MIDI item 读写和试听合成——这些仍在 App GUI/宿主插件中。
 
 ## 5. 参数曲线、调音与参数块
 

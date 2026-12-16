@@ -4,7 +4,9 @@ use hifishifter_kernel::{
     state::*,
 };
 use hifishifter_mcp::{
-    CurveAnchor, CurveSegmentShape, CurveTransform, Operation, PLAYBACK_RATE_MAX, PLAYBACK_RATE_MIN,
+    CurveAnchor, CurveSegmentShape, CurveTransform, MidiEditOpSpec, Operation,
+    MIDI_MAX_EXPRESSION_BYTES_PER_EDIT, MIDI_MAX_NAME_BYTES, MIDI_MAX_OPS_PER_EDIT,
+    PLAYBACK_RATE_MAX, PLAYBACK_RATE_MIN,
 };
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::Path, sync::Mutex};
@@ -281,6 +283,63 @@ pub(super) fn apply(
         .sum();
     if total > 200_000 {
         return Err(invalid("curve write budget exceeded (200000 samples)"));
+    }
+    let mut midi_notes = 0usize;
+    let mut midi_expression_events = 0usize;
+    let mut midi_expression_bytes = 0usize;
+    for operation in operations {
+        match operation {
+            Operation::CreateMidiClip {
+                notes, expression, ..
+            } => {
+                midi_notes = midi_notes.saturating_add(notes.len());
+                midi_expression_events = midi_expression_events.saturating_add(expression.len());
+                midi_expression_bytes = midi_expression_bytes
+                    .saturating_add(serde_json::to_vec(expression).map_or(usize::MAX, |v| v.len()));
+            }
+            Operation::EditMidiTake { ops, .. } => {
+                if ops.is_empty() || ops.len() > MIDI_MAX_OPS_PER_EDIT {
+                    return Err(invalid(format!(
+                        "edit_midi_take ops must contain 1..{MIDI_MAX_OPS_PER_EDIT} entries"
+                    )));
+                }
+                for op in ops {
+                    match op {
+                        MidiEditOpSpec::InsertNotes { notes }
+                        | MidiEditOpSpec::ReplaceNotes { notes } => {
+                            midi_notes = midi_notes.saturating_add(notes.len());
+                        }
+                        MidiEditOpSpec::UpdateNotes { updates } => {
+                            midi_notes = midi_notes.saturating_add(updates.len());
+                        }
+                        MidiEditOpSpec::RemoveNotes { indices } => {
+                            midi_notes = midi_notes.saturating_add(indices.len());
+                        }
+                        MidiEditOpSpec::SetExpression { expression } => {
+                            midi_expression_events =
+                                midi_expression_events.saturating_add(expression.len());
+                            midi_expression_bytes = midi_expression_bytes.saturating_add(
+                                serde_json::to_vec(expression).map_or(usize::MAX, |v| v.len()),
+                            );
+                        }
+                        MidiEditOpSpec::SetLength { .. } | MidiEditOpSpec::SetName { .. } => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    super::midi::check_note_and_expression_budget(midi_notes, midi_expression_events)?;
+    if midi_expression_bytes > MIDI_MAX_EXPRESSION_BYTES_PER_EDIT {
+        return Err(invalid(format!(
+            "MIDI expression write budget exceeded ({midi_expression_bytes} bytes > {MIDI_MAX_EXPRESSION_BYTES_PER_EDIT})"
+        ))
+        .with_details(json!({
+            "reason": "midi_budget_exceeded",
+            "scope": "expression_bytes",
+            "requested": midi_expression_bytes,
+            "limit": MIDI_MAX_EXPRESSION_BYTES_PER_EDIT,
+        })));
     }
     let draft = Draft::new(timeline);
     let mut ids = HashMap::new();
@@ -983,6 +1042,269 @@ pub(super) fn apply(
                 next.revision = entry.param_block_edits.revision.saturating_add(1);
                 entry.param_block_edits = next;
                 entry.param_block_view = None;
+            }
+            Operation::CreateMidiClip {
+                client_id,
+                track_id,
+                start_sec,
+                length_sec,
+                name,
+                notes,
+                expression,
+                pitch_source,
+            } => {
+                finite(*start_sec, 0.0, 86400.0, "start_sec")?;
+                finite(*length_sec, 0.01, 86400.0, "length_sec")?;
+                let track_id = resolve(&ids, track_id);
+                let mut tl = lock(&draft);
+                track(&tl, &track_id)?;
+                let resolved_name = name.clone().unwrap_or_else(|| "MIDI".to_string());
+                if resolved_name.len() > MIDI_MAX_NAME_BYTES {
+                    return Err(
+                        invalid("create_midi_clip name exceeds 512 bytes").with_details(json!({
+                            "field": "name",
+                            "bytes": resolved_name.len(),
+                            "max_bytes": MIDI_MAX_NAME_BYTES,
+                        })),
+                    );
+                }
+                let notes = notes
+                    .iter()
+                    .map(super::midi::note_from_spec)
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let expression = expression
+                    .iter()
+                    .map(super::midi::expression_from_spec)
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let pitch_options = pitch_source.as_ref().map(super::midi::options_from_spec);
+                let previous_selected_clip = tl.selected_clip_id.clone();
+                let clip_id = tl
+                    .create_midi_clip(
+                        Some(track_id),
+                        *start_sec,
+                        *length_sec,
+                        resolved_name,
+                        pitch_options,
+                        Some(MidiTakeInit { notes, expression }),
+                    )
+                    .map_err(|error| invalid(format!("create_midi_clip rejected: {error}")))?;
+                // Creating a clip is an edit of the project, not of the user's GUI selection.
+                tl.selected_clip_id = previous_selected_clip;
+                tl.sync_clip_takes_from_flat();
+                alias(&mut ids, client_id, clip_id)?;
+            }
+            Operation::EditMidiTake {
+                clip_id,
+                take_id,
+                expected_content_hash,
+                ops,
+            } => {
+                if expected_content_hash.trim().is_empty() || expected_content_hash.len() > 256 {
+                    return Err(invalid(
+                        "edit_midi_take.expected_content_hash must be the non-empty content_hash \
+                         returned by hfs_query(kind=midi_take|midi_notes|midi_expression)",
+                    ));
+                }
+                let clip_id = resolve(&ids, clip_id);
+                let mut tl = lock(&draft);
+                super::midi::select_midi_take(&tl, &clip_id, take_id.as_deref())?;
+                let snapshot = tl
+                    .midi_take_snapshot(&clip_id, take_id.as_deref())
+                    .map_err(|error| invalid(format!("MIDI take snapshot failed: {error}")))?;
+                if snapshot.content_hash != *expected_content_hash {
+                    return Err(Failure::new(
+                        "MIDI_CONTENT_CONFLICT",
+                        "the MIDI take content changed since the hash was read; re-read it and retry",
+                    )
+                    .with_details(json!({
+                        "clip_id": clip_id,
+                        "take_id": snapshot.take_id,
+                        "expected_content_hash": expected_content_hash,
+                        "current_content_hash": snapshot.content_hash,
+                    })));
+                }
+                let patch = super::midi::edit_patch_from_spec(expected_content_hash.clone(), ops)?;
+                tl.edit_midi_take(&clip_id, take_id.as_deref(), patch)
+                    .map_err(|error| invalid(format!("edit_midi_take rejected: {error}")))?;
+                tl.sync_clip_takes_from_flat();
+            }
+            Operation::SetMidiPitchSource {
+                clip_id,
+                take_id,
+                expected_content_hash,
+                enabled,
+                options,
+                keep_indices,
+            } => {
+                if expected_content_hash.trim().is_empty() || expected_content_hash.len() > 256 {
+                    return Err(invalid(
+                        "set_midi_pitch_source.expected_content_hash must be the non-empty \
+                         content_hash returned by hfs_query(kind=midi_take)",
+                    ));
+                }
+                if enabled.is_none() && options.is_none() && keep_indices.is_none() {
+                    return Err(invalid(
+                        "set_midi_pitch_source needs at least one of enabled, options, keep_indices",
+                    ));
+                }
+                let clip_id = resolve(&ids, clip_id);
+                let mut tl = lock(&draft);
+                super::midi::select_midi_take(&tl, &clip_id, take_id.as_deref())?;
+                let snapshot = tl
+                    .midi_take_snapshot(&clip_id, take_id.as_deref())
+                    .map_err(|error| invalid(format!("MIDI take snapshot failed: {error}")))?;
+                if snapshot.content_hash != *expected_content_hash {
+                    return Err(Failure::new(
+                        "MIDI_CONTENT_CONFLICT",
+                        "the MIDI take content changed since the hash was read; re-read it and retry",
+                    )
+                    .with_details(json!({
+                        "clip_id": clip_id,
+                        "take_id": snapshot.take_id,
+                        "expected_content_hash": expected_content_hash,
+                        "current_content_hash": snapshot.content_hash,
+                    })));
+                }
+                let update = PitchSourceUpdate {
+                    enabled: *enabled,
+                    options: options.as_ref().map(super::midi::options_from_spec),
+                    keep_indices: keep_indices.clone(),
+                    expected_content_hash: Some(expected_content_hash.clone()),
+                };
+                tl.set_midi_pitch_source(&clip_id, take_id.as_deref(), update)
+                    .map_err(|error| invalid(format!("set_midi_pitch_source rejected: {error}")))?;
+                tl.sync_clip_takes_from_flat();
+            }
+            Operation::QuantizeMidiTake {
+                clip_id,
+                take_id,
+                expected_content_hash,
+                grid_sec,
+                target,
+                strength,
+                selection,
+            } => {
+                if !grid_sec.is_finite() || *grid_sec <= 1e-9 {
+                    return Err(invalid(
+                        "quantize_midi_take.grid_sec must be finite and > 0",
+                    ));
+                }
+                let strength = strength.unwrap_or(1.0);
+                if !strength.is_finite() || !(0.0..=1.0).contains(&strength) {
+                    return Err(invalid(
+                        "quantize_midi_take.strength must be finite and in [0, 1]",
+                    ));
+                }
+                let clip_id = resolve(&ids, clip_id);
+                let mut tl = lock(&draft);
+                let snapshot = super::midi::snapshot_with_hash(
+                    &tl,
+                    &clip_id,
+                    take_id.as_deref(),
+                    expected_content_hash,
+                )?;
+                let target = match target {
+                    hifishifter_mcp::MidiQuantizeTargetSpec::Start => {
+                        hifishifter_kernel::midi_edit::QuantizeTarget::Start
+                    }
+                    hifishifter_mcp::MidiQuantizeTargetSpec::End => {
+                        hifishifter_kernel::midi_edit::QuantizeTarget::End
+                    }
+                    hifishifter_mcp::MidiQuantizeTargetSpec::Both => {
+                        hifishifter_kernel::midi_edit::QuantizeTarget::Both
+                    }
+                };
+                let notes = hifishifter_kernel::midi_edit::quantize_notes(
+                    &snapshot.data,
+                    *grid_sec,
+                    target,
+                    strength,
+                    selection.as_deref(),
+                )
+                .map_err(|error| invalid(format!("quantize_midi_take rejected: {error}")))?;
+                let patch = hifishifter_kernel::midi_edit::MidiEditPatch {
+                    expected_hash: expected_content_hash.clone(),
+                    ops: vec![hifishifter_kernel::midi_edit::MidiEditOp::ReplaceNotes { notes }],
+                    step: Some(hifishifter_kernel::midi_edit::MidiEditStep::Quantize),
+                };
+                tl.edit_midi_take(&clip_id, take_id.as_deref(), patch)
+                    .map_err(|error| invalid(format!("quantize_midi_take rejected: {error}")))?;
+                tl.sync_clip_takes_from_flat();
+            }
+            Operation::TransposeMidiTake {
+                clip_id,
+                take_id,
+                expected_content_hash,
+                semitones,
+                selection,
+            } => {
+                let clip_id = resolve(&ids, clip_id);
+                let mut tl = lock(&draft);
+                let snapshot = super::midi::snapshot_with_hash(
+                    &tl,
+                    &clip_id,
+                    take_id.as_deref(),
+                    expected_content_hash,
+                )?;
+                let notes = hifishifter_kernel::midi_edit::transpose_notes(
+                    &snapshot.data,
+                    *semitones,
+                    selection.as_deref(),
+                )
+                .map_err(|error| invalid(format!("transpose_midi_take rejected: {error}")))?;
+                let patch = hifishifter_kernel::midi_edit::MidiEditPatch {
+                    expected_hash: expected_content_hash.clone(),
+                    ops: vec![hifishifter_kernel::midi_edit::MidiEditOp::ReplaceNotes { notes }],
+                    step: Some(hifishifter_kernel::midi_edit::MidiEditStep::Transform),
+                };
+                tl.edit_midi_take(&clip_id, take_id.as_deref(), patch)
+                    .map_err(|error| invalid(format!("transpose_midi_take rejected: {error}")))?;
+                tl.sync_clip_takes_from_flat();
+            }
+            Operation::LegatoMidiTake {
+                clip_id,
+                take_id,
+                expected_content_hash,
+                mode,
+                selection,
+            } => {
+                let clip_id = resolve(&ids, clip_id);
+                let mut tl = lock(&draft);
+                let snapshot = super::midi::snapshot_with_hash(
+                    &tl,
+                    &clip_id,
+                    take_id.as_deref(),
+                    expected_content_hash,
+                )?;
+                let mode = match mode {
+                    hifishifter_mcp::MidiLegatoModeSpec::NextNote => {
+                        hifishifter_kernel::midi_edit::LegatoMode::NextNote
+                    }
+                    hifishifter_mcp::MidiLegatoModeSpec::NextNoteOverlap { overlap_sec } => {
+                        hifishifter_kernel::midi_edit::LegatoMode::NextNoteOverlap {
+                            overlap_sec: *overlap_sec,
+                        }
+                    }
+                    hifishifter_mcp::MidiLegatoModeSpec::FixedLength { length_sec } => {
+                        hifishifter_kernel::midi_edit::LegatoMode::FixedLength {
+                            length_sec: *length_sec,
+                        }
+                    }
+                };
+                let notes = hifishifter_kernel::midi_edit::legato_notes(
+                    &snapshot.data,
+                    mode,
+                    selection.as_deref(),
+                )
+                .map_err(|error| invalid(format!("legato_midi_take rejected: {error}")))?;
+                let patch = hifishifter_kernel::midi_edit::MidiEditPatch {
+                    expected_hash: expected_content_hash.clone(),
+                    ops: vec![hifishifter_kernel::midi_edit::MidiEditOp::ReplaceNotes { notes }],
+                    step: Some(hifishifter_kernel::midi_edit::MidiEditStep::Transform),
+                };
+                tl.edit_midi_take(&clip_id, take_id.as_deref(), patch)
+                    .map_err(|error| invalid(format!("legato_midi_take rejected: {error}")))?;
+                tl.sync_clip_takes_from_flat();
             }
             Operation::ApplySyllablePlan { .. } => {
                 return Err(invalid(

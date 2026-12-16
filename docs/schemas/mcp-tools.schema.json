@@ -33,7 +33,10 @@
       "PLAN_STALE",
       "PHRASE_NOT_FOUND",
       "CANDIDATE_NOT_FOUND",
-      "IO_ERROR"
+      "IO_ERROR",
+      "TAKE_NOT_FOUND",
+      "NOT_A_MIDI_TAKE",
+      "MIDI_CONTENT_CONFLICT"
     ],
     "title": "McpErrorCode",
     "type": "string"
@@ -727,6 +730,546 @@
               "type": "object"
             }
           ]
+        },
+        "MidiEditOpSpec": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "insert_notes",
+                  "type": "string"
+                },
+                "notes": {
+                  "items": {
+                    "$ref": "#/$defs/MidiNoteSpec"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "notes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "indices": {
+                  "items": {
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "remove_notes",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "indices"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "update_notes",
+                  "type": "string"
+                },
+                "updates": {
+                  "items": {
+                    "$ref": "#/$defs/MidiNoteUpdateSpec"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "updates"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "replace_notes",
+                  "type": "string"
+                },
+                "notes": {
+                  "items": {
+                    "$ref": "#/$defs/MidiNoteSpec"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "notes"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "expression": {
+                  "items": {
+                    "$ref": "#/$defs/MidiExpressionEventSpec"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "set_expression",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "expression"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "set_length",
+                  "type": "string"
+                },
+                "length_sec": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "length_sec"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "set_name",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "name"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "MidiExpressionEventSpec": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/MidiExpressionKindSpec"
+            },
+            "time_sec": {
+              "description": "Take source-domain seconds.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "time_sec",
+            "kind"
+          ],
+          "type": "object"
+        },
+        "MidiExpressionKindSpec": {
+          "oneOf": [
+            {
+              "properties": {
+                "channel": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "controller": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "control_change",
+                  "type": "string"
+                },
+                "value": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "type",
+                "channel",
+                "controller",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "channel": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "pitch_bend",
+                  "type": "string"
+                },
+                "value": {
+                  "format": "int16",
+                  "maximum": 32767,
+                  "minimum": -32768,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "type",
+                "channel",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "channel": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "program": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "program_change",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "channel",
+                "program"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "channel": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "channel_aftertouch",
+                  "type": "string"
+                },
+                "value": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "type",
+                "channel",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "channel": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "key": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "poly_aftertouch",
+                  "type": "string"
+                },
+                "value": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "type",
+                "channel",
+                "key",
+                "value"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "data": {
+                  "items": {
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "sys_ex",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "data": {
+                  "items": {
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "meta",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "kind",
+                "data"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "data": {
+                  "items": {
+                    "format": "uint8",
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "raw",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "MidiFlattenModeSpec": {
+          "enum": [
+            "highest",
+            "lowest"
+          ],
+          "type": "string"
+        },
+        "MidiLegatoModeSpec": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "const": "next_note",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "overlap_sec": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "type": {
+                  "const": "next_note_overlap",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "overlap_sec"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "length_sec": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "type": {
+                  "const": "fixed_length",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "length_sec"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "MidiNoteSpec": {
+          "additionalProperties": false,
+          "description": "One MIDI note in a take. Times are take source-domain seconds (not project seconds).",
+          "properties": {
+            "channel": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "end_sec": {
+              "format": "double",
+              "type": "number"
+            },
+            "muted": {
+              "default": false,
+              "type": "boolean"
+            },
+            "note": {
+              "description": "MIDI note number 0..=127; fractional values are allowed.",
+              "format": "float",
+              "type": "number"
+            },
+            "release_velocity": {
+              "default": 0,
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "start_sec": {
+              "format": "double",
+              "type": "number"
+            },
+            "velocity": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "start_sec",
+            "end_sec",
+            "note",
+            "velocity",
+            "channel"
+          ],
+          "type": "object"
+        },
+        "MidiNoteUpdateSpec": {
+          "additionalProperties": false,
+          "properties": {
+            "index": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "note": {
+              "$ref": "#/$defs/MidiNoteSpec"
+            }
+          },
+          "required": [
+            "index",
+            "note"
+          ],
+          "type": "object"
+        },
+        "MidiPitchSourceOptionsSpec": {
+          "additionalProperties": false,
+          "properties": {
+            "channels": {
+              "description": "Bit i enables channel i; 0xFFFF is all channels.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "fill_gaps": {
+              "type": "boolean"
+            },
+            "flatten": {
+              "$ref": "#/$defs/MidiFlattenModeSpec"
+            }
+          },
+          "required": [
+            "channels",
+            "flatten",
+            "fill_gaps"
+          ],
+          "type": "object"
+        },
+        "MidiQuantizeTargetSpec": {
+          "enum": [
+            "start",
+            "end",
+            "both"
+          ],
+          "type": "string"
         },
         "NormalizeMode": {
           "oneOf": [
@@ -1449,6 +1992,315 @@
                 "kind",
                 "track_id",
                 "layout"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Create a new MIDI take clip on an existing track.",
+              "properties": {
+                "client_id": {
+                  "type": "string"
+                },
+                "expression": {
+                  "default": [],
+                  "items": {
+                    "$ref": "#/$defs/MidiExpressionEventSpec"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "create_midi_clip",
+                  "type": "string"
+                },
+                "length_sec": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "name": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "notes": {
+                  "default": [],
+                  "items": {
+                    "$ref": "#/$defs/MidiNoteSpec"
+                  },
+                  "type": "array"
+                },
+                "pitch_source": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MidiPitchSourceOptionsSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Presence enables this take as a pitch source with the given rules."
+                },
+                "start_sec": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "track_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "client_id",
+                "track_id",
+                "start_sec",
+                "length_sec"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Edit one MIDI take with an optimistic content-hash guard. All indices\nrefer to the same normalized note snapshot that produced the hash.",
+              "properties": {
+                "clip_id": {
+                  "type": "string"
+                },
+                "expected_content_hash": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "edit_midi_take",
+                  "type": "string"
+                },
+                "ops": {
+                  "items": {
+                    "$ref": "#/$defs/MidiEditOpSpec"
+                  },
+                  "type": "array"
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "expected_content_hash",
+                "ops"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Change the pitch-source switch/derivation rules (and optional note mask).",
+              "properties": {
+                "clip_id": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "expected_content_hash": {
+                  "type": "string"
+                },
+                "keep_indices": {
+                  "default": null,
+                  "items": {
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "const": "set_midi_pitch_source",
+                  "type": "string"
+                },
+                "options": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MidiPitchSourceOptionsSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "expected_content_hash"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Quantize note starts/ends of one MIDI take (kernel `quantize_notes`).",
+              "properties": {
+                "clip_id": {
+                  "type": "string"
+                },
+                "expected_content_hash": {
+                  "type": "string"
+                },
+                "grid_sec": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "quantize_midi_take",
+                  "type": "string"
+                },
+                "selection": {
+                  "default": null,
+                  "items": {
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "strength": {
+                  "default": null,
+                  "format": "double",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "target": {
+                  "$ref": "#/$defs/MidiQuantizeTargetSpec"
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "expected_content_hash",
+                "grid_sec",
+                "target"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Transpose one MIDI take by chromatic semitones (kernel `transpose_notes`).",
+              "properties": {
+                "clip_id": {
+                  "type": "string"
+                },
+                "expected_content_hash": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "transpose_midi_take",
+                  "type": "string"
+                },
+                "selection": {
+                  "default": null,
+                  "items": {
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "semitones": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "expected_content_hash",
+                "semitones"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Apply legato note-length shaping to one MIDI take (kernel `legato_notes`).",
+              "properties": {
+                "clip_id": {
+                  "type": "string"
+                },
+                "expected_content_hash": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "legato_midi_take",
+                  "type": "string"
+                },
+                "mode": {
+                  "$ref": "#/$defs/MidiLegatoModeSpec"
+                },
+                "selection": {
+                  "default": null,
+                  "items": {
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "expected_content_hash",
+                "mode"
               ],
               "type": "object"
             },
@@ -2685,6 +3537,21 @@
               "const": "phrases",
               "description": "Voicebank phrase/pitch inspection for P1 agent workflows.",
               "type": "string"
+            },
+            {
+              "const": "midi_take",
+              "description": "MIDI take metadata, pitch-source rules and event counts.",
+              "type": "string"
+            },
+            {
+              "const": "midi_notes",
+              "description": "One page of notes from a MIDI take.",
+              "type": "string"
+            },
+            {
+              "const": "midi_expression",
+              "description": "One page of CC / pitch-bend / other expression events from a MIDI take.",
+              "type": "string"
             }
           ]
         }
@@ -2803,6 +3670,14 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "take_id": {
+          "default": null,
+          "description": "`kind=midi_take|midi_notes|midi_expression`: take selector; omit to use the active take.",
+          "type": [
+            "string",
             "null"
           ]
         },

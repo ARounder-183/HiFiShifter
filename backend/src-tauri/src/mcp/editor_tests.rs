@@ -1181,3 +1181,342 @@ fn beat_query_and_edit_revision_ignore_analysis_only() {
     tl.params_by_root_track.get_mut(&id).unwrap().pitch_edit = vec![66.; 50];
     assert_ne!(fp(&tl), before);
 }
+
+#[test]
+fn midi_mcp_create_query_edit_pitch_source_and_conflict_are_atomic() {
+    let host = HeadlessMcpHost::default();
+    let (track_id, revision) = {
+        let mut tl = host
+            .app_state
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        tl.project_sec = 10.0;
+        let track_id = tl.tracks[0].id.clone();
+        (track_id, {
+            drop(tl);
+            let context = execute_with_host(&host, EditorRequest::Context);
+            context["revision"].as_str().unwrap().to_owned()
+        })
+    };
+
+    let create: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "midi-create-1",
+        "operations": [{
+            "kind": "create_midi_clip",
+            "client_id": "lead-midi",
+            "track_id": track_id,
+            "start_sec": 0.5,
+            "length_sec": 2.0,
+            "name": "Lead MIDI",
+            "notes": [
+                {"start_sec": 0.0, "end_sec": 0.5, "note": 60.0, "velocity": 100, "channel": 0},
+                {"start_sec": 0.6, "end_sec": 1.0, "note": 64.0, "velocity": 80, "channel": 1}
+            ],
+            "expression": [
+                {"time_sec": 0.25, "kind": {"type": "control_change", "channel": 0, "controller": 64, "value": 127}}
+            ]
+        }]
+    }))
+    .unwrap();
+    let created = execute_with_host(&host, EditorRequest::Edit(create));
+    assert_eq!(created["ok"], true, "{created}");
+    assert_eq!(created["committed"], true, "{created}");
+    let clip_id = created["created_ids"]["lead-midi"]
+        .as_str()
+        .expect("created clip alias")
+        .to_owned();
+    assert_eq!(created["midi_receipts"][0]["kind"], "create_midi_clip");
+    assert_eq!(created["midi_receipts"][0]["note_count"], 2);
+    assert_eq!(created["midi_receipts"][0]["expression_count"], 1);
+    assert_eq!(created["midi_receipts"][0]["content_changed"], true);
+    let revision = created["revision"].as_str().unwrap().to_owned();
+
+    let query = |value: Value| -> Value {
+        let request: QueryRequest = serde_json::from_value(value).unwrap();
+        execute_with_host(&host, EditorRequest::Query(request))
+    };
+    let take = query(json!({"kind": "midi_take", "clip_id": clip_id}));
+    assert_eq!(take["ok"], true, "{take}");
+    assert_eq!(take["data"]["note_count"], 2);
+    assert_eq!(take["data"]["expression_count"], 1);
+    assert_eq!(take["data"]["name"], "Lead MIDI");
+    assert_eq!(take["data"]["pitch_source"]["enabled"], false);
+    let content_hash = take["data"]["content_hash"]
+        .as_str()
+        .expect("midi content hash")
+        .to_owned();
+    assert_eq!(content_hash.len(), 64);
+
+    let page = query(json!({
+        "kind": "midi_notes", "clip_id": clip_id, "offset": 1, "limit": 1
+    }));
+    assert_eq!(page["data"]["total"], 2);
+    assert_eq!(page["data"]["returned"], 1);
+    assert_eq!(page["data"]["has_more"], false);
+    assert_eq!(page["data"]["notes"][0]["index"], 1);
+    assert_eq!(page["data"]["notes"][0]["note"], 64.0);
+    assert_eq!(page["data"]["notes"][0]["channel"], 1);
+    let expression = query(json!({"kind": "midi_expression", "clip_id": clip_id}));
+    assert_eq!(expression["data"]["total"], 1);
+    assert_eq!(expression["data"]["events"][0]["index"], 0);
+    assert_eq!(
+        expression["data"]["events"][0]["kind"]["type"],
+        "control_change"
+    );
+
+    let edit: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "midi-edit-1",
+        "operations": [{
+            "kind": "edit_midi_take",
+            "clip_id": clip_id,
+            "expected_content_hash": content_hash,
+            "ops": [
+                {
+                    "kind": "insert_notes",
+                    "notes": [{"start_sec": 1.2, "end_sec": 1.4, "note": 67.0, "velocity": 90, "channel": 0}]
+                },
+                {
+                    "kind": "update_notes",
+                    "updates": [{
+                        "index": 0,
+                        "note": {"start_sec": 0.0, "end_sec": 0.4, "note": 61.0, "velocity": 110, "channel": 0}
+                    }]
+                }
+            ]
+        }]
+    }))
+    .unwrap();
+    let edited = execute_with_host(&host, EditorRequest::Edit(edit));
+    assert_eq!(edited["ok"], true, "{edited}");
+    assert_eq!(edited["committed"], true, "{edited}");
+    assert_eq!(edited["midi_receipts"][0]["note_count"], 3);
+    assert_eq!(edited["midi_receipts"][0]["content_changed"], true);
+    let revision = edited["revision"].as_str().unwrap().to_owned();
+    let after_edit = query(json!({"kind": "midi_notes", "clip_id": clip_id, "limit": 100}));
+    assert_eq!(after_edit["data"]["notes"][0]["note"], 61.0);
+    assert_eq!(after_edit["data"]["notes"][0]["velocity"], 110);
+    let next_hash = after_edit["data"]["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(next_hash, content_hash);
+
+    let before_stale = hifishifter_kernel::state::timeline_fingerprint(
+        &host
+            .app_state
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+    );
+    let stale: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "midi-stale-1",
+        "operations": [{
+            "kind": "edit_midi_take",
+            "clip_id": clip_id,
+            "expected_content_hash": content_hash,
+            "ops": [{"kind": "insert_notes", "notes": [{"start_sec": 2.0, "end_sec": 2.1, "note": 70.0, "velocity": 100, "channel": 0}]}]
+        }]
+    }))
+    .unwrap();
+    let failed = execute_with_host(&host, EditorRequest::Edit(stale));
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert_eq!(failed["code"], "MIDI_CONTENT_CONFLICT", "{failed}");
+    assert_eq!(
+        hifishifter_kernel::state::timeline_fingerprint(
+            &host
+                .app_state
+                .timeline
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        ),
+        before_stale,
+        "a stale content hash must not mutate the timeline"
+    );
+
+    let source: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "midi-pitch-source-1",
+        "operations": [{
+            "kind": "set_midi_pitch_source",
+            "clip_id": clip_id,
+            "expected_content_hash": next_hash,
+            "enabled": true,
+            "options": {"channels": 1, "flatten": "lowest", "fill_gaps": true}
+        }]
+    }))
+    .unwrap();
+    let sourced = execute_with_host(&host, EditorRequest::Edit(source));
+    assert_eq!(sourced["ok"], true, "{sourced}");
+    assert_eq!(sourced["committed"], true, "{sourced}");
+    let revision = sourced["revision"].as_str().unwrap().to_owned();
+    assert_eq!(sourced["midi_receipts"][0]["kind"], "set_midi_pitch_source");
+    assert_eq!(sourced["midi_receipts"][0]["content_hash"], next_hash);
+    let sourced_take = query(json!({"kind": "midi_take", "clip_id": clip_id}));
+    assert_eq!(sourced_take["data"]["pitch_source"]["enabled"], true);
+    assert_eq!(
+        sourced_take["data"]["pitch_source"]["options"]["channels"],
+        1
+    );
+    assert_eq!(
+        sourced_take["data"]["pitch_source"]["options"]["flatten"],
+        "lowest"
+    );
+    assert_eq!(
+        sourced_take["data"]["pitch_source"]["options"]["fill_gaps"],
+        true
+    );
+
+    let keep: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "midi-pitch-source-2",
+        "operations": [{
+            "kind": "set_midi_pitch_source",
+            "clip_id": clip_id,
+            "expected_content_hash": next_hash,
+            "keep_indices": [2]
+        }]
+    }))
+    .unwrap();
+    let kept = execute_with_host(&host, EditorRequest::Edit(keep));
+    assert_eq!(kept["ok"], true, "{kept}");
+    let revision = kept["revision"].as_str().unwrap().to_owned();
+    let kept_notes = query(json!({"kind": "midi_notes", "clip_id": clip_id}));
+    assert_eq!(kept_notes["data"]["notes"][0]["muted"], true);
+    assert_eq!(kept_notes["data"]["notes"][2]["muted"], false);
+    assert_ne!(kept_notes["data"]["content_hash"], next_hash);
+
+    // Clip listings are summaries only; note/CC arrays live behind the paged queries.
+    let clips = query(json!({
+        "kind": "clips",
+        "clip_id": clip_id,
+        "fields": ["midi_take_note_count", "midi_take_content_hash", "midi_pitch_source", "midi_content_kind"]
+    }));
+    assert_eq!(clips["data"][0]["id"], clip_id);
+    assert_eq!(clips["data"][0]["midi_take_note_count"], 3);
+    assert_eq!(clips["data"][0]["midi_content_kind"], "midi_take");
+    assert!(clips["data"][0].get("midi_take_note_data").is_none());
+    assert!(clips["data"][0].get("midi_note_data").is_none());
+    assert_eq!(clips["data"][0]["midi_pitch_source"]["enabled"], true);
+
+    let hash_before_quantize = kept_notes["data"]["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let quantize: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "midi-quantize-1",
+        "operations": [{
+            "kind": "quantize_midi_take",
+            "clip_id": clip_id,
+            "expected_content_hash": hash_before_quantize,
+            "grid_sec": 0.5,
+            "target": "start",
+            "strength": 1.0
+        }]
+    }))
+    .unwrap();
+    let quantized = execute_with_host(&host, EditorRequest::Edit(quantize));
+    assert_eq!(quantized["ok"], true, "{quantized}");
+    assert_eq!(quantized["committed"], true, "{quantized}");
+    assert_eq!(quantized["midi_receipts"][0]["kind"], "quantize_midi_take");
+    let revision = quantized["revision"].as_str().unwrap().to_owned();
+    let after_quantize = query(json!({"kind": "midi_notes", "clip_id": clip_id}));
+    assert_eq!(after_quantize["data"]["notes"][1]["start_sec"], 0.5);
+    assert_eq!(after_quantize["data"]["notes"][2]["start_sec"], 1.0);
+    let hash_after_quantize = after_quantize["data"]["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let transpose: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "midi-transpose-1",
+        "operations": [{
+            "kind": "transpose_midi_take",
+            "clip_id": clip_id,
+            "expected_content_hash": hash_after_quantize,
+            "semitones": 1,
+            "selection": [0]
+        }]
+    }))
+    .unwrap();
+    let transposed = execute_with_host(&host, EditorRequest::Edit(transpose));
+    assert_eq!(transposed["ok"], true, "{transposed}");
+    let revision = transposed["revision"].as_str().unwrap().to_owned();
+    let after_transpose = query(json!({"kind": "midi_notes", "clip_id": clip_id}));
+    assert_eq!(after_transpose["data"]["notes"][0]["note"], 62.0);
+    assert_eq!(after_transpose["data"]["notes"][1]["note"], 64.0);
+    let hash_after_transpose = after_transpose["data"]["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let legato: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "midi-legato-1",
+        "operations": [{
+            "kind": "legato_midi_take",
+            "clip_id": clip_id,
+            "expected_content_hash": hash_after_transpose,
+            "mode": {"type": "fixed_length", "length_sec": 0.2}
+        }]
+    }))
+    .unwrap();
+    let legato = execute_with_host(&host, EditorRequest::Edit(legato));
+    assert_eq!(legato["ok"], true, "{legato}");
+    let after_legato = query(json!({"kind": "midi_notes", "clip_id": clip_id}));
+    for note in after_legato["data"]["notes"].as_array().unwrap() {
+        let start = note["start_sec"].as_f64().unwrap();
+        let end = note["end_sec"].as_f64().unwrap();
+        assert!((end - start - 0.2).abs() < 1e-6, "{note}");
+    }
+
+    // Invalid field values are rejected before anything is committed.
+    let revision = legato["revision"].as_str().unwrap().to_owned();
+    let bad_hash = after_legato["data"]["content_hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before_bad = hifishifter_kernel::state::timeline_fingerprint(
+        &host
+            .app_state
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+    );
+    let bad: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "midi-bad-velocity-1",
+        "operations": [{
+            "kind": "edit_midi_take",
+            "clip_id": clip_id,
+            "expected_content_hash": bad_hash,
+            "ops": [{"kind": "insert_notes", "notes": [{
+                "start_sec": 0.0, "end_sec": 0.1, "note": 60.0, "velocity": 200, "channel": 0
+            }]}]
+        }]
+    }))
+    .unwrap();
+    let rejected = execute_with_host(&host, EditorRequest::Edit(bad));
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    assert_eq!(rejected["code"], "INVALID_ARGUMENT", "{rejected}");
+    assert_eq!(
+        hifishifter_kernel::state::timeline_fingerprint(
+            &host
+                .app_state
+                .timeline
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        ),
+        before_bad
+    );
+
+    let missing_clip: QueryRequest = serde_json::from_value(json!({"kind": "midi_notes"})).unwrap();
+    let missing = execute_with_host(&host, EditorRequest::Query(missing_clip));
+    assert_eq!(missing["ok"], false, "{missing}");
+    assert_eq!(missing["code"], "INVALID_ARGUMENT", "{missing}");
+}

@@ -17,6 +17,15 @@ use crate::voicebank::{PhoneSegment, ReviewState, ScopedTag, SyllableSegment, Tr
 pub const PLAYBACK_RATE_MIN: f64 = 0.1;
 pub const PLAYBACK_RATE_MAX: f64 = 10.0;
 
+/// Bounded MCP-side budgets for MIDI edits (the kernel additionally caps the
+/// persistent take at 1,000,000 notes; these are the per-request API budgets).
+pub const MIDI_MAX_OPS_PER_EDIT: usize = 64;
+pub const MIDI_MAX_NOTES_PER_EDIT: usize = 4096;
+pub const MIDI_MAX_EXPRESSION_EVENTS_PER_EDIT: usize = 4096;
+pub const MIDI_MAX_EXPRESSION_BYTES_PER_EDIT: usize = 262_144;
+pub const MIDI_MAX_NAME_BYTES: usize = 512;
+pub const MIDI_MAX_SEC: f64 = 86_400.0;
+
 /// Default target peak used by placement normalization.
 pub const NORMALIZE_DEFAULT_PEAK_DBFS: f32 = -1.0;
 /// Default target RMS used by placement normalization.
@@ -101,6 +110,9 @@ pub enum McpErrorCode {
     PhraseNotFound,
     CandidateNotFound,
     IoError,
+    TakeNotFound,
+    NotAMidiTake,
+    MidiContentConflict,
 }
 
 impl McpErrorCode {
@@ -137,6 +149,9 @@ impl McpErrorCode {
             Self::PhraseNotFound => "PHRASE_NOT_FOUND",
             Self::CandidateNotFound => "CANDIDATE_NOT_FOUND",
             Self::IoError => "IO_ERROR",
+            Self::TakeNotFound => "TAKE_NOT_FOUND",
+            Self::NotAMidiTake => "NOT_A_MIDI_TAKE",
+            Self::MidiContentConflict => "MIDI_CONTENT_CONFLICT",
         }
     }
 }
@@ -304,12 +319,209 @@ pub enum Operation {
         track_id: String,
         layout: serde_json::Value,
     },
+    /// Create a new MIDI take clip on an existing track.
+    CreateMidiClip {
+        client_id: String,
+        track_id: String,
+        start_sec: f64,
+        length_sec: f64,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        notes: Vec<MidiNoteSpec>,
+        #[serde(default)]
+        expression: Vec<MidiExpressionEventSpec>,
+        /// Presence enables this take as a pitch source with the given rules.
+        #[serde(default)]
+        pitch_source: Option<MidiPitchSourceOptionsSpec>,
+    },
+    /// Edit one MIDI take with an optimistic content-hash guard. All indices
+    /// refer to the same normalized note snapshot that produced the hash.
+    EditMidiTake {
+        clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        expected_content_hash: String,
+        ops: Vec<MidiEditOpSpec>,
+    },
+    /// Change the pitch-source switch/derivation rules (and optional note mask).
+    SetMidiPitchSource {
+        clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        expected_content_hash: String,
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        options: Option<MidiPitchSourceOptionsSpec>,
+        #[serde(default)]
+        keep_indices: Option<Vec<usize>>,
+    },
+    /// Quantize note starts/ends of one MIDI take (kernel `quantize_notes`).
+    QuantizeMidiTake {
+        clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        expected_content_hash: String,
+        grid_sec: f64,
+        target: MidiQuantizeTargetSpec,
+        #[serde(default)]
+        strength: Option<f64>,
+        #[serde(default)]
+        selection: Option<Vec<usize>>,
+    },
+    /// Transpose one MIDI take by chromatic semitones (kernel `transpose_notes`).
+    TransposeMidiTake {
+        clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        expected_content_hash: String,
+        semitones: i32,
+        #[serde(default)]
+        selection: Option<Vec<usize>>,
+    },
+    /// Apply legato note-length shaping to one MIDI take (kernel `legato_notes`).
+    LegatoMidiTake {
+        clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        expected_content_hash: String,
+        mode: MidiLegatoModeSpec,
+        #[serde(default)]
+        selection: Option<Vec<usize>>,
+    },
     /// Apply a previously planned syllable arrangement atomically. The plan must
     /// still match its library revision and the current project version.
     ApplySyllablePlan {
         plan_id: String,
         library_revision: String,
     },
+}
+
+/// One MIDI note in a take. Times are take source-domain seconds (not project seconds).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MidiNoteSpec {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    /// MIDI note number 0..=127; fractional values are allowed.
+    pub note: f32,
+    pub velocity: u8,
+    pub channel: u8,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub release_velocity: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MidiNoteUpdateSpec {
+    pub index: usize,
+    pub note: MidiNoteSpec,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MidiExpressionEventSpec {
+    /// Take source-domain seconds.
+    pub time_sec: f64,
+    pub kind: MidiExpressionKindSpec,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MidiExpressionKindSpec {
+    ControlChange {
+        channel: u8,
+        controller: u8,
+        value: u8,
+    },
+    PitchBend {
+        channel: u8,
+        value: i16,
+    },
+    ProgramChange {
+        channel: u8,
+        program: u8,
+    },
+    ChannelAftertouch {
+        channel: u8,
+        value: u8,
+    },
+    PolyAftertouch {
+        channel: u8,
+        key: u8,
+        value: u8,
+    },
+    SysEx {
+        data: Vec<u8>,
+    },
+    Meta {
+        kind: u8,
+        data: Vec<u8>,
+    },
+    Raw {
+        data: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MidiEditOpSpec {
+    InsertNotes {
+        notes: Vec<MidiNoteSpec>,
+    },
+    RemoveNotes {
+        indices: Vec<usize>,
+    },
+    UpdateNotes {
+        updates: Vec<MidiNoteUpdateSpec>,
+    },
+    ReplaceNotes {
+        notes: Vec<MidiNoteSpec>,
+    },
+    SetExpression {
+        expression: Vec<MidiExpressionEventSpec>,
+    },
+    SetLength {
+        length_sec: f64,
+    },
+    SetName {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiFlattenModeSpec {
+    Highest,
+    Lowest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiQuantizeTargetSpec {
+    Start,
+    End,
+    Both,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MidiLegatoModeSpec {
+    NextNote,
+    NextNoteOverlap { overlap_sec: f64 },
+    FixedLength { length_sec: f64 },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MidiPitchSourceOptionsSpec {
+    /// Bit i enables channel i; 0xFFFF is all channels.
+    pub channels: u16,
+    pub flatten: MidiFlattenModeSpec,
+    pub fill_gaps: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -469,6 +681,12 @@ pub enum QueryKind {
     Ledger,
     /// Voicebank phrase/pitch inspection for P1 agent workflows.
     Phrases,
+    /// MIDI take metadata, pitch-source rules and event counts.
+    MidiTake,
+    /// One page of notes from a MIDI take.
+    MidiNotes,
+    /// One page of CC / pitch-bend / other expression events from a MIDI take.
+    MidiExpression,
 }
 
 impl QueryKind {
@@ -488,6 +706,9 @@ impl QueryKind {
             Self::Notebook => "notebook",
             Self::Ledger => "ledger",
             Self::Phrases => "phrases",
+            Self::MidiTake => "midi_take",
+            Self::MidiNotes => "midi_notes",
+            Self::MidiExpression => "midi_expression",
         }
     }
 }
@@ -501,6 +722,9 @@ pub struct QueryRequest {
     /// for root tracks `root_track_id` is accepted as an alias when this field is omitted.
     pub track_id: Option<String>,
     pub clip_id: Option<String>,
+    /// `kind=midi_take|midi_notes|midi_expression`: take selector; omit to use the active take.
+    #[serde(default)]
+    pub take_id: Option<String>,
     pub param: Option<String>,
     pub start_frame: Option<u32>,
     pub frame_count: Option<u32>,

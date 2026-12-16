@@ -93,6 +93,12 @@ pub fn run_benchmark() -> Result<BenchmarkResults, String> {
     Err("ONNX feature not compiled".to_string())
 }
 
+/// Benchmark smoke run used by the mobile diagnostics summary; mirrors the
+/// ONNX build's interface so the app compiles with `--no-default-features`.
+pub fn run_benchmark_smoke(_frames: usize, _runs: usize) -> Result<u128, String> {
+    Err("ONNX feature not compiled".to_string())
+}
+
 // ─── 分块推理 stub（与 nsf_hifigan_onnx.rs 接口保持一致）──────────────────────
 // 注：df4e17b4 已从真实现删除无调用方的 `infer_pitch_edit_chunked`
 // （被 infer_pitch_edit_chunked_optimized / _mel_stretch 取代），stub 同步移除，
