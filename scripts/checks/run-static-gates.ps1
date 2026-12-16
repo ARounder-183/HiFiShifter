@@ -315,4 +315,14 @@ Invoke-Gate 'Parameter preview release gate' { python scripts/checks/check-param
 Invoke-Gate 'Render outcome gate' { python scripts/checks/check-render-outcome.py }
 Invoke-Gate 'Gesture settle gate' { python scripts/checks/check-gesture-settle.py }
 
+# The host undo identity is the P_EXT anchor written inside a parameter gesture's undo
+# block, not the cursor index. REAPER reuses indices after undo + new edit; a state
+# field that is really the index makes ParamHistory resolve() resurrect an old snapshot.
+Invoke-Gate 'Undo anchor identity gate' { python scripts/checks/check-undo-anchor-identity.py }
+
+# pitch_edit is the user's target, not a derived copy of pitch_orig. A read-path
+# compare-and-zero turned VocalShifter imports into empty curves on the first
+# get_param_frames call; the load-boundary migration is the only place that may clear.
+Invoke-Gate 'Pitch edit identity gate' { python scripts/checks/check-pitch-edit-identity.py }
+
 Write-Host 'All static gates passed.' -ForegroundColor Green
