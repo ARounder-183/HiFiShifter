@@ -115,6 +115,14 @@ export function MidiNotePreviewCanvas({
          */
         if (rect.width < 8 || rect.height < 8) return;
         /*
+         * 主画布还没发布第一帧时，`surfaceFrame` 还是模块初始化的 1×1 占位
+         * （`renderViewport.ts` 的 EMPTY_INPUT）。此时面板已经拿到布局尺寸，
+         * 按设备像素比一比必然"不匹配"——2026-12-16 11:43:45 那条
+         * rectWidth 824 × frameWidth 1 的 WARN 就是它，不是协商失败。
+         * 等主画布发布后再判（同一渲染循环的下一帧）。
+         */
+        if (frame.widthPx <= 1 && frame.heightPx <= 1) return;
+        /*
          * 运行期不变量：画布 CSS 尺寸必须等于发布尺寸。
          *
          * 【为什么按**设备像素**比，而不是按 CSS 像素比】布局给出的是小数：

@@ -11,7 +11,7 @@
  */
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MidiNotePreviewCanvas } from "./MidiNotePreviewCanvas";
 import { MIDI_PREVIEW_ALPHA } from "../../../features/midiEditor/midiPreviewAlpha";
@@ -25,6 +25,7 @@ import type { ClipInfo, TrackInfo } from "../../../features/session/sessionTypes
 import { AppThemeProvider } from "../../../theme/AppThemeProvider";
 import { createTimelineAxis } from "../renderKernel/timelineAxis";
 import { resolvePianoRollSurfaceFrame } from "../../../features/midiEditor/projection/surfaceFrame";
+import * as frontendLogModule from "../../../services/frontendLog";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -248,6 +249,18 @@ describe("MidiNotePreviewCanvas", () => {
         expect(recording.strokes.length).toBeGreaterThan(0);
         expect(recording.strokes[0]!.dash).toEqual([4, 3]);
         expect(recording.strokes[0]!.lineWidth).toBe(2);
+    });
+
+    it("主画布尚未发布时（1×1 占位 surfaceFrame）不记 canvas-size-mismatch", async () => {
+        const warn = vi.spyOn(frontendLogModule, "frontendLog").mockImplementation(() => undefined);
+        recording.fills.length = 0;
+        await render({ clips: [clip()], enabled: true });
+        const mismatches = warn.mock.calls.filter(
+            (call) => call[1] === "midi.preview.canvas-size-mismatch",
+        );
+        expect(mismatches).toHaveLength(0);
+        expect(recording.fills).toHaveLength(0);
+        warn.mockRestore();
     });
 
     it("渲染视口发布后直接重绘（不依赖 React 重渲染）", async () => {
