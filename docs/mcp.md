@@ -2,7 +2,7 @@
 
 HiFiShifter 的独立 App 可作为本机 MCP 服务，供 Agent 读取和编辑**当前可视工程**。轨道、素材、音高和其他参数都写入 App 当前状态，人可以继续试听、修改、撤销和保存。
 
-本页描述当前 App MCP 的工具、参数规则和失败处理。
+本页描述当前 App MCP 的工具、参数规则和失败处理。实际操作工程可从 [hfs-use](../skills/hfs-use/SKILL.md) 选择流程。
 
 ## 1. 启用与连接
 
@@ -41,7 +41,7 @@ HiFiShifter 的独立 App 可作为本机 MCP 服务，供 Agent 读取和编辑
 | `hfs_get_context` | 当前工程全局 `revision`、按根轨分片的 `scope_revisions`、有效设置、模型状态、GUI 同步状态、会话 `workspace` 状态与 `preview_transport: "local_wav_files_only"`、发现目录 |
 | `hfs_set_workspace` | 设置/清除/读取当前 MCP 会话的本机输出工作区（试听 WAV 与波形文件）；仅内存绑定，不改工程、撤销栈或播放状态 |
 | `hfs_get_edit_capabilities` | 轨道属性、有效调音算法、根轨参数及其单位/范围/门禁（含主音高、子轨虚拟参数与 `track_scope_revision`），以及 `playback_rate_range`、`preview_contracts`、`normalize_contract`、`midi_contract`、`plan_contracts`、`query_contracts`、`wait_contracts` 契约 |
-| `hfs_query` | 分页读取 `timeline`/`tracks`/`clips`、`curve`/`static`/`param_blocks`、`settings`、`playback`、`render`、`history`、`notebook`、`ledger`，以及 MIDI Take 的 `midi_take` / `midi_notes` / `midi_expression`；`clips` 默认返回本地波形文件引用而不内联波形或 MIDI 音符数组 |
+| `hfs_query` | 用 `beat_position` 核对拍位和时值，分页读取 `timeline`/`tracks`/`clips`、`curve`/`static`/`param_blocks`、`settings`、`playback`、`render`、`history`、`notebook`、`ledger`，以及 MIDI Take 的 `midi_take` / `midi_notes` / `midi_expression`；`clips` 默认返回本地波形文件引用而不内联波形或 MIDI 音符数组 |
 | `hfs_edit` | 原子批量修改轨道、素材、多候选 Take（`import_candidate_takes`）、曲线（含 `hermite_transition`/`vibrato`/`smooth`）、保留音阶的 Tempo Map、参数块与 MIDI Take（新建/改音符/CC/量化/移调/连奏/音高来源）；支持全局 `expected_revision` 或根轨级 `expected_scope`、放置时 `normalize` 与倍率回执 |
 | `hfs_wait_ready` | 服务端就绪等待栅栏：按需触发并等待 `pitch_analysis`、`clip_render`、`gui_view` 就绪或超时返回，替代客户端盲目轮询 |
 | `hfs_render_preview` | 离线混音并把单个本地 float32 WAV 写到会话/请求工作区或 `output_wav_path`，返回声学指标、绝对路径、字节数、SHA-256 与 `manifest_path`；不返回内联音频或 base64 |
@@ -223,8 +223,6 @@ MIDI clip 是本地 Take 的内容（`midi_take`），不是音频源：可以�
   "ops": [
     {"kind": "insert_notes", "notes": [{"start_sec": 1.0, "end_sec": 1.5, "note": 62.0, "velocity": 100, "channel": 0}]},
     {"kind": "update_notes", "updates": [{"index": 0, "note": {"start_sec": 0.0, "end_sec": 0.4, "note": 61.0, "velocity": 110, "channel": 0}}]},
-    {"kind": "remove_notes", "indices": [2]},
-    {"kind": "set_expression", "expression": []},
     {"kind": "set_length", "length_sec": 4.0},
     {"kind": "set_name", "name": "Lead"}
   ]
@@ -235,7 +233,7 @@ MIDI clip 是本地 Take 的内容（`midi_take`），不是音频源：可以�
 - **时间域**：音符、表情、`length_sec` 全是 Take **源域秒**，不是工程秒；`clip.start_sec` 是放置位置，`clip.length_sec` 是片段矩形。改片段宽度用 `patch_clip`；改内容长度不会移动片段。
 - 下标相对 `expected_content_hash` 对应同一份规范化快照；过期哈希返回 `MIDI_CONTENT_CONFLICT`（`details.current_content_hash`）且整批不写。缺 Clip/Take、非 MIDI Take 分别是 `CLIP_NOT_FOUND` / `TAKE_NOT_FOUND` / `NOT_A_MIDI_TAKE`。
 
-音高来源规则（只改开关/规则、不碰音符；关掉仍保留 options）：
+下例只调整音高来源的开关与规则，保留音符的静音状态。关闭来源时可单独传 `enabled: false` 保留规则。
 
 ```json
 {
@@ -243,17 +241,16 @@ MIDI clip 是本地 Take 的内容（`midi_take`），不是音频源：可以�
   "clip_id": "<clip_id>",
   "expected_content_hash": "<content_hash>",
   "enabled": true,
-  "options": {"channels": 1, "flatten": "lowest", "fill_gaps": true},
-  "keep_indices": [0, 2]
+  "options": {"channels": 1, "flatten": "lowest", "fill_gaps": true}
 }
 ```
 
-`channels` 的 bit i 对应 channel i（`0xFFFF` = 全部）；`keep_indices` 会把不在列表里的音符改为静音（因此改变 `content_hash`），越界整笔拒绝。只改 `enabled`/`options` 时内容哈希可不变，但项目 `revision` 与 `committed` 仍会推进（fingerprint 覆盖 MIDI 状态，不只看内容哈希）。
+`channels` 的 bit i 对应 channel i（`0xFFFF` = 全部）；可选的 `keep_indices` 会重写整份音符的静音状态，列表内取消静音，列表外静音，状态改变时 `content_hash` 随之变化。下标越界整笔拒绝。只改 `enabled`/`options` 时内容哈希可不变，但项目 `revision` 与 `committed` 仍会推进（fingerprint 覆盖 MIDI 状态，不只看内容哈希）。
 
-量化 / 移调 / 连奏是独立的原子操作，同样带 `expected_content_hash`，可选 `selection`（按同一快照全局下标；省略 = 全部）：
+量化 / 移调 / 连奏是独立的原子操作，每次取最新的 `expected_content_hash` 和全局下标。`selection` 省略时处理全部音符。下面是三种可单独放入 `operations` 的示例，量化网格从 Take 源零点起算。
 
-```json
-{"kind": "quantize_midi_take", "clip_id": "...", "expected_content_hash": "...", "grid_sec": 0.125, "target": "both", "strength": 0.8, "selection": [0, 2]}
+```jsonl
+{"kind": "quantize_midi_take", "clip_id": "...", "expected_content_hash": "...", "grid_sec": 0.125, "target": "both", "strength": 0.8, "selection": [0, 1]}
 {"kind": "transpose_midi_take", "clip_id": "...", "expected_content_hash": "...", "semitones": 2}
 {"kind": "legato_midi_take", "clip_id": "...", "expected_content_hash": "...", "mode": {"type": "fixed_length", "length_sec": 0.2}}
 ```

@@ -1,6 +1,6 @@
 # HiFiShifter MCP 接口参考（当前实现合集）
 
-> 快照日期：2026-12-15
+> 快照日期：2026-12-16
 > 当前工具数：**19**
 > 机器可读 Schema：[`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)
 > 使用流程与设计说明：[`docs/mcp.md`](mcp.md)
@@ -66,9 +66,9 @@
 | --- | --- | --- | --- |
 | 1 | `hfs_get_context` | 工程 | 当前 revision、根轨 scope revision、GUI 同步状态、设置、模型状态、会话 `workspace` 与 `preview_transport` |
 | 2 | `hfs_set_workspace` | 工程 | 设置/清除/读取会话本地输出工作区（预览与波形） |
-| 3 | `hfs_get_edit_capabilities` | 工程 | 轨道、算法、参数 ID/单位/范围/门禁能力，以及倍率、试听、归一化、计划与查询/等待契约 |
-| 4 | `hfs_query` | 查询 | 查询 timeline/tracks/clips（默认本地波形文件）、曲线、参数块、设置、播放、渲染、历史、记事本、审计与 voicebank 乐句状态 |
-| 5 | `hfs_edit` | 编辑 | 原子批量编辑轨道、clip、Take、放置归一化、曲线、Tempo Map、参数块和 `apply_syllable_plan` |
+| 3 | `hfs_get_edit_capabilities` | 工程 | 轨道、算法、参数 ID/单位/范围/门禁能力，以及倍率、试听、归一化、MIDI、计划与查询/等待契约 |
+| 4 | `hfs_query` | 查询 | 查询 timeline/tracks/clips（默认本地波形文件）、MIDI Take 元数据、音符与表情、曲线、参数块、设置、播放、渲染、历史、记事本、审计与 voicebank 乐句状态 |
+| 5 | `hfs_edit` | 编辑 | 原子批量编辑轨道、clip、Take、MIDI 音符与表情、音高来源、放置归一化、曲线、Tempo Map、参数块和 `apply_syllable_plan` |
 | 6 | `hfs_history` | 编辑 | 通过 App 撤销栈执行 undo/redo |
 | 7 | `hfs_transport` | 播放 | 播放、停止、定位当前工程 |
 | 8 | `hfs_editor_view` | 视图 | 读取/操作 GUI 选择、活动参数、参考轨、工具模式与视口聚焦 |
@@ -138,7 +138,7 @@
 | `apply_syllable_plan` | `plan_id`, `library_revision` | 提交已生成的拼字计划，仍受工程 CAS 保护 |
 | `create_midi_clip` | `client_id`, `track_id`, `start_sec`, `length_sec` | 新建 MIDI Take Clip；可选 `name`、`notes[]`、`expression[]`、`pitch_source`（出现即启用）。`client_id` 进 `created_ids` |
 | `edit_midi_take` | `clip_id`, `expected_content_hash`, `ops` | 编辑一个 MIDI Take；`take_id` 省略=active。`ops` 支持 `insert_notes`/`remove_notes`/`update_notes`/`replace_notes`/`set_expression`/`set_length`/`set_name` |
-| `set_midi_pitch_source` | `clip_id`, `expected_content_hash` | 改 `enabled` / `options{channels,flatten,fill_gaps}` / `keep_indices` 至少一项；不传的字段保持 |
+| `set_midi_pitch_source` | `clip_id`, `expected_content_hash` | 至少给出 `enabled`、完整的 `options{channels,flatten,fill_gaps}` 或 `keep_indices` 之一。`keep_indices` 会取消列表内音符的静音，并静音其余音符 |
 | `quantize_midi_take` | `clip_id`, `expected_content_hash`, `grid_sec`, `target` | `grid_sec>0`、`target=start|end|both`、可选 `strength`（0..1，默认 1）与 `selection[]` |
 | `transpose_midi_take` | `clip_id`, `expected_content_hash`, `semitones` | 半音移调，可选 `selection[]`（全局音符下标） |
 | `legato_midi_take` | `clip_id`, `expected_content_hash`, `mode` | `mode={type:"next_note"}` / `{type:"next_note_overlap",overlap_sec}` / `{type:"fixed_length",length_sec}`；可选 `selection[]` |
@@ -153,7 +153,7 @@
 `client_id` 是同批操作可引用的别名；响应 `created_ids` 返回别名到真实 ID 的映射。
 
 `MidiNoteSpec`：`start_sec`、`end_sec`（Take 源域秒；`0 <= start < end <= 86400`）、`note`（0..127，可为小数）、`velocity`（0..127）、`channel`（0..15）、可选 `muted`、`release_velocity`（0..127）。`update_notes[]` 的 `note` 是完整替换，不是增量 patch（字段名 `index` + `note`）。
-`MidiExpressionEventSpec`：`time_sec` + `kind`（`{type:"control_change",channel,controller,value}`、`pitch_bend`、`program_change`、`channel_aftertouch`、`poly_aftertouch`、`sysex{data}`、`meta{kind,data}`、`raw{data}`）。内核会拒绝/丢弃非法通道、控制器或数值，MCP 在适配层先行校验，不静默丢弃。
+`MidiExpressionEventSpec`：`time_sec` + `kind`（`{type:"control_change",channel,controller,value}`、`pitch_bend`、`program_change`、`channel_aftertouch`、`poly_aftertouch`、`sys_ex{data}`、`meta{kind,data}`、`raw{data}`）。内核会拒绝/丢弃非法通道、控制器或数值，MCP 在适配层先行校验，不静默丢弃。
 MIDI 编辑预算：单个 `edit_midi_take.ops` 1..64 条；每个 `hfs_edit` 批次合计写入音符 ≤4096、表情事件 ≤4096 且其 JSON 序列化字节 ≤262144。`expected_content_hash` 必填且必须匹配当前 Take 内容（`content_hash` 从 MIDI 查询结果读取）；不符返回 `MIDI_CONTENT_CONFLICT`。`set_midi_pitch_source`/量化的 `keep_indices`/`selection` 都与查询返回的全局 `index` 同一规范化快照；越界整笔 `INVALID_ARGUMENT`。
 
 ### 4.3 `CurveTransform`
@@ -174,7 +174,7 @@ MIDI 编辑预算：单个 `edit_midi_take.ops` 1..64 条；每个 `hfs_edit` �
 
 ### 4.4 查询/视图/播放枚举
 
-- `QueryKind`：`timeline`、`tracks`、`clips`、`curve`、`static`、`param_blocks`、`settings`、`playback`、`history`、`render`、`notebook`、`ledger`、`phrases`。
+- `QueryKind`：`timeline`、`beat_position`、`tracks`、`clips`、`curve`、`static`、`param_blocks`、`settings`、`playback`、`history`、`render`、`notebook`、`ledger`、`phrases`、`midi_take`、`midi_notes`、`midi_expression`。
 - `WaitTarget`：`pitch_analysis`、`clip_render`、`gui_view`。
 - `ViewTool`：`select`、`draw`、`line`、`vibrato`。
 - `HistoryAction`：`undo`、`redo`。
@@ -246,8 +246,9 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 - `workspace`：当前会话输出工作区状态。
 - `preview_contracts`：`transport: "local_wav_files_only"`、`no_inline_audio: true`、`request_fields`（`workspace`/`output_wav_path`/`expected_revision`/`overwrite`）、`workspace_example`、`response_fields`、`notes`（`workspace` 与 `output_wav_path` 互斥；job 目录与 `manifest.json`；`reel=true` 以 250 ms 静音串接 compare 组）。
 - `normalize_contract`：允许字段（`import_clip.normalize`、`import_candidate_takes.candidates[].normalize`、`hfs_plan_syllables.units[].normalize`）、`mode`、默认值（peak -1 dBFS、rms -18 dBFS、`max_gain` 16、`allow_attenuation` true）、示例与测量/回执说明；说明计划单元测量该 unit 所有 part 源窗的并集一次（共享同一增益），回执为 `scope:"unit_parts_union"`、`source_windows`、`source_window_sec`。
+- `midi_contract` 给出 Take 时间坐标、查询与编辑类型、内容哈希、音符下标、变换、音高来源、预算和请求示例。
 - `plan_contracts`：细调字段（`fade_sec`/`fade_in_sec`/`fade_out_sec`/`seams`/`pitch_contour`/`normalize`）、`modes`（`field:"mode"`、`values:["cv","vcv","cvvc"]`、`default:"cv"`、`related_fields:["previous_vowel","transition_candidate_id","transition"]` 及语义说明）、`seams` 字段（含 `vc`）与覆写字段、`pitch_contour` 要求、`parts` 字段说明（`transition`/`vc` 邻接角色不进入目标主音高窗）与 `replace` 请求说明。
-- `query_contracts`：`curve`/`static`/`param_blocks`/`phrases`/`clips_projection` 的必填字段、别名（`root_track_id` → `track_id`）、示例与 `curve.always_present_response_fields`（`orig`、`edit`、`edited`、`analysis_pending`、`compose_enabled`、`empty_reason`）。
+- `query_contracts`：`beat_position`/`curve`/`static`/`param_blocks`/`phrases`/`clips_projection`/`midi_take`/`midi_notes`/`midi_expression` 的必填字段、别名（`root_track_id` → `track_id`）、示例与 `curve.always_present_response_fields`（`orig`、`edit`、`edited`、`analysis_pending`、`compose_enabled`、`empty_reason`）。
 - `wait_contracts`：各等待目标的必填字段、示例与说明（`pitch_analysis` 用 `root_track_id`/`track_ids`，乐句用 `library_id`+`phrase_ids`+`root_track_id`；不接受 `expected_revision`）。
 
 ```json
@@ -271,14 +272,15 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 | `phrase_ids` | string[] | 否 | `kind=phrases` 的乐句 ID 集合；省略为全部 |
 | `root_track_id` | string | 否 | `kind=phrases` 的 F0/Compose 检查根轨；`kind=curve/static/param_blocks` 在省略 `track_id` 时作为根轨别名接受（两者都给时 `track_id` 优先） |
 | `reference_track_id` | string | 否 | `kind=phrases` 的可选对照根轨 |
-| `project_start_sec` | number | 否 | `kind=phrases` 工程窗口起点 |
-| `project_end_sec` | number | 否 | `kind=phrases` 工程窗口终点 |
+| `project_start_sec` | number | 否 | `phrases` 或 `beat_position` 的工程窗口起点 |
+| `project_end_sec` | number | 否 | `phrases` 或 `beat_position` 的工程窗口终点 |
 | `include_waveform` | boolean | 否 | 仅 `kind=clips`：`true` 才返回旧的内联 `waveform_preview` 浮点数组；省略/false（默认）返回本地波形文件引用 |
 | `fields` | string[] | 否 | 仅 `kind=clips`：1..128 个字段名投影；始终保留 `id`，未知字段返回 `INVALID_ARGUMENT`（`details.unknown_fields`/`details.available_fields`） |
 
 返回外层：`ok`、`revision`、`offset`、`limit`、`data`；`kind=clips` 另有顶层 `meta`：`waveform_preview_storage`（`local_file` | `inline`）、`include_waveform`、`waveform_dir`、`notes`。
 
 - `timeline` / `tracks`：分页对象数据。
+- `beat_position` 依据工程速度图返回 `start` 和 `end` 的小节、拍位、拍内小数、BPM 和拍号，以及区间的 `quarter_notes`、`whole_notes`。小节和拍从 1 开始，`fraction` 从 0 开始。默认起点为播放头位置，默认终点等于起点。
 - `clips`：默认不内联波形数组。有缓存波形的 clip 返回 `waveform_preview: null`，并附 `waveform_preview_file`（本地 SVG 绝对路径）、`waveform_preview_url`（`file://`）、`waveform_preview_json_file`、`waveform_preview_json_url`、`waveform_preview_summary {points, max_abs, mean_abs, rms}`；文件写在会话工作区 `waveforms/`（临时目录回退）并按 clip 内容哈希命名。传 `include_waveform: true` 才返回旧的内联浮点数组（`meta.waveform_preview_storage="inline"`）。`fields` 投影在生成波形文件之后应用，可用字段包括上述 `waveform_preview_*` 名称（完整列表见 `details.available_fields`），未请求的键不返回、指定但缺失的键为 `null`。
 - `curve`：`track_id` 为规范字段，省略时 `root_track_id` 可作为根轨别名（`track_id_alias_used` 标识）；响应始终含 `orig`、`edit`、`edited` 三个数组，`edited` 是逐帧显式编辑布尔掩码（Compose 关闭时仍存在但为空数组 `[]`）、`analysis_pending`、`compose_enabled`、`empty_reason`（如 `compose_disabled`、`empty_curve_range`、`pitch_analysis_pending`）、`target_track_id`、`track_id_alias_used`，以及 `root_track_id`、`param`、`frame_period_ms`、`start_frame`、`analysis_progress`、`pitch_edit_user_modified`、`pitch_edit_backend_available` 等。缺 `track_id`/`root_track_id` 或 `param` 返回 `INVALID_ARGUMENT`，`details` 含 `missing_fields`、`target_root_track_id`、`example`。
 - `settings` / `playback` / `history` / `render` / `notebook` / `ledger`：对应状态快照。
