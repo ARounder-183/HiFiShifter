@@ -88,7 +88,7 @@ bank/
 
 每项支持可选 `role`（`onset/nucleus/coda/silence/breath`）和 `confidence`（0–1，未知则省略）；时间单位为该句 WAV 内的秒。外部对齐同样保存为 `provenance: auto`、`review_state: auto_draft`，并在 `audit.jsonl` 标明 `external_forced_alignment`。
 
-推荐流程（技能 `hfs-voicebank` 的 `references/prepare.md`）：
+推荐流程（技能 `hfs-use` 的 `references/prepare.md`）：
 
 1. 用 MakeDiffSinger 的 `prepare_mono.py` / `plan_slices.py` / `replay_slices.py` 做声道检查与切句；本工具的 `split` 可作为轻量替代，或保留其切片计划。
 2. 用 `transcribe_clips.py`、`match_lyrics.py` 等得到逐句假设，人工核对后用 `--transcripts` / `--lyrics` 录入。
@@ -132,7 +132,7 @@ bank/
 
 ## 单音与标记选样
 
-旧式单音 WAV（如 `ka.wav`）按一个单音节原句处理，输出同样的 `PhraseMarks v1`。制库与拼接分别见 `hfs-voicebank` 的 `音源制作/流程.md` 和 `人力拼接/流程.md`。
+旧式单音 WAV（如 `ka.wav`）按一个单音节原句处理，输出同样的 `PhraseMarks v1`。制库与拼接分别见 `hfs-use` 的 `音源制作/流程.md` 和 `人力拼接/流程.md`。
 
 拼接通过 [App MCP](../../docs/mcp-api-reference.md) 完成。用 `hfs_plan_syllables` 规划或换样，按单元设置 `normalize`，试听 `hfs_compare_preview` / `hfs_render_preview` 输出的本地 WAV，再用 `hfs_edit` 的 `apply_syllable_plan` 提交选定计划。
 

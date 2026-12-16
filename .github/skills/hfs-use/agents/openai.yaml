@@ -1,4 +1,4 @@
 interface:
   display_name: "HiFiShifter 音源制作与人力拼字"
   short_description: "从纯净人声直接制库，逐句听审并在 HiFiShifter 中选样拼字"
-  default_prompt: "请用 $hfs-voicebank 把这条纯净人声做成可检索的音源，逐句听原声并复核标记。"
+  default_prompt: "请用 $hfs-use 把这条纯净人声做成可检索的音源，逐句听原声并复核标记。"

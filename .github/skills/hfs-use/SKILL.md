@@ -1,5 +1,5 @@
 ---
-name: hfs-voicebank
+name: hfs-use
 description: HiFiShifter 音源制作与人力拼接。将纯净人声（歌词可选）经 MakeDiffSinger 标注及逐句模型听审制成音源，或通过 App MCP 选样、按 CV、VCV、CVVC 拼字、调音和对听。
 ---
 
