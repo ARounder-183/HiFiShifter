@@ -453,6 +453,8 @@ pub(super) struct UndoAnchorApi {
 const UNDO_ANCHOR_KEY: &std::ffi::CStr = c"P_EXT:HiFiShifterUndoAnchor";
 /// 锚点 token 的文本前缀。旧版本写下的纯十进制计数字符串没有前缀，一律不认。
 const UNDO_ANCHOR_PREFIX: &str = "hfs2:";
+/// 读 P_EXT 文本的缓冲区上限（与 folder 读轨道文本的预算同量级）。
+const UNDO_ANCHOR_TEXT_BUDGET: usize = 8192;
 
 /// SplitMix64 的雪崩段：把种子混成分布均匀的 64 位值。
 fn mix_anchor_bits(mut value: u64) -> u64 {
@@ -558,7 +560,7 @@ impl NativeHost {
         if count <= 0 {
             return None;
         }
-        let mut buffer = [0u8; 64];
+        let mut buffer = vec![0_u8; UNDO_ANCHOR_TEXT_BUDGET];
         for index in 0..count {
             let track = unsafe { (api.get)(project, index) };
             if track.is_null() {
