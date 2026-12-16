@@ -32,6 +32,7 @@ where
 
     let mut lines = tokio::io::BufReader::new(reader).lines();
     let mut session_id: Option<String> = None;
+    let mut negotiated_protocol_version: Option<String> = None;
 
     while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
         let trimmed = line.trim();
@@ -57,13 +58,43 @@ where
             }
         };
         let is_notification = payload.get("id").is_none();
-        match post_json_rpc(&host, parsed.path(), trimmed, session_id.as_deref()).await {
+        let method = payload.get("method").and_then(serde_json::Value::as_str);
+        let request_protocol_version =
+            protocol_version_for_request(&payload, negotiated_protocol_version.as_deref());
+        match post_json_rpc(
+            &host,
+            parsed.path(),
+            trimmed,
+            session_id.as_deref(),
+            request_protocol_version.as_deref(),
+        )
+        .await
+        {
             Ok((new_session, response_body)) => {
                 if let Some(sid) = new_session {
                     session_id = Some(sid);
                 }
                 if !is_notification && !response_body.trim().is_empty() {
                     let compact = extract_json_rpc_line(&response_body);
+                    if method == Some("initialize") {
+                        // Use the version actually negotiated by the server for
+                        // all following requests (including notifications).
+                        if let Ok(value) =
+                            serde_json::from_str::<serde_json::Value>(compact.as_str())
+                        {
+                            if value
+                                .get("result")
+                                .is_some_and(serde_json::Value::is_object)
+                            {
+                                negotiated_protocol_version = value
+                                    .pointer("/result/protocolVersion")
+                                    .and_then(serde_json::Value::as_str)
+                                    .filter(|version| !version.trim().is_empty())
+                                    .map(str::to_owned)
+                                    .or(request_protocol_version.clone());
+                            }
+                        }
+                    }
                     if !compact.is_empty() {
                         writer
                             .write_all(compact.as_bytes())
@@ -97,6 +128,43 @@ where
         }
     }
     Ok(())
+}
+
+/// Decide the `MCP-Protocol-Version` header for one forwarded JSON-RPC message.
+///
+/// `initialize` must mirror `params.protocolVersion` from the body (never a
+/// hard-coded default), because the server rejects a mismatch before it can
+/// negotiate. Later requests use the version returned by the initialize result.
+/// Modern stateless requests carry their version in
+/// `params._meta["io.modelcontextprotocol/protocolVersion"]`.
+fn protocol_version_for_request(
+    payload: &serde_json::Value,
+    negotiated: Option<&str>,
+) -> Option<String> {
+    let method = payload
+        .get("method")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let params = payload.get("params");
+    if method == "initialize" {
+        if let Some(version) = params
+            .and_then(|params| params.get("protocolVersion"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|version| !version.trim().is_empty())
+        {
+            return Some(version.to_owned());
+        }
+    } else if let Some(version) = params
+        .and_then(|params| params.get("_meta"))
+        .and_then(|meta| meta.get("io.modelcontextprotocol/protocolVersion"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|version| !version.trim().is_empty())
+    {
+        return Some(version.to_owned());
+    }
+    negotiated
+        .filter(|version| !version.trim().is_empty())
+        .map(str::to_owned)
 }
 
 /// Blocking entrypoint suitable for `HiFiShifter --mcp-stdio` CLI invocation.
@@ -136,6 +204,7 @@ async fn post_json_rpc(
     path: &str,
     body: &str,
     session_id: Option<&str>,
+    protocol_version: Option<&str>,
 ) -> Result<(Option<String>, String), String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt as _};
 
@@ -145,9 +214,15 @@ async fn post_json_rpc(
     let (mut rd, mut wr) = stream.into_split();
 
     let mut req = format!(
-        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2025-11-25\r\nConnection: close\r\nContent-Length: {}\r\n",
-        body.len()
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n"
     );
+    if let Some(version) = protocol_version {
+        req.push_str(&format!("MCP-Protocol-Version: {version}\r\n"));
+    }
+    req.push_str(&format!(
+        "Connection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    ));
     if let Some(sid) = session_id {
         req.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
     }
