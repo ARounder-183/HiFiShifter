@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppDispatch, useAppSelector } from "../../app/hooks";
 import { undoRemote } from "../../features/session/sessionSlice";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -76,16 +76,45 @@ export function McpDialog({
     const canUndoAgentStep = Boolean(historyPosition > 0 && currentHistoryStep?.source === "agent");
     const [status, setStatus] = useState<McpStatus | null>(null);
     const [guide, setGuide] = useState<McpGuideInfo | null>(null);
-    const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState("");
     const [testResult, setTestResult] = useState("");
     const [tab, setTab] = useState<ClientTab>("http");
     const [preset, setPreset] = useState<ClientPreset>("cursor");
     const [copied, setCopied] = useState("");
 
+    const statusRef = useRef<McpStatus | null>(null);
+    const mutationChain = useRef<Promise<void>>(Promise.resolve());
+    const enabledPendingRef = useRef(false);
+    const testPendingRef = useRef(false);
+
     const applyStatus = useCallback((next: McpStatus) => {
+        statusRef.current = next;
         setStatus(next);
         if (!next.ok) setMessage(next.message ?? "MCP service failed");
+    }, []);
+
+    /**
+     * 把会改写 MCP 状态的命令串成一条队列。
+     *
+     * 【为什么必须串行】每个设置命令提交的是**完整设置快照**（例如
+     * set_mcp_preferences 同时带上 token、开机启动和端口）。若两次点击并发，
+     * 后一个请求携带的是点击时的旧 status，会把前一次刚保存的字段覆盖回去。
+     * 入队后每个任务在执行时才读取 statusRef 里的最新值，因此连续改多个
+     * 选项不会互相覆盖。
+     *
+     * 【为什么不再用全局 busy 禁用控件】每个选项都 setBusy(true) 会把它自己
+     * （正持有焦点的开关/输入框）立刻 disabled；Chromium 随即把焦点移回
+     * body，Radix Dialog 的 FocusScope 又会把焦点送到第一个可聚焦控件 ——
+     * 对话框正文随之滚回顶部。用户看到的就是「改一个选项整个窗口刷新一次」。
+     * 设置类操作应当就地完成，不能靠禁用整个对话框来防重入。
+     */
+    const enqueueMutation = useCallback((task: () => Promise<void>) => {
+        const run = mutationChain.current.then(task, task);
+        mutationChain.current = run.then(
+            () => undefined,
+            () => undefined,
+        );
+        return run;
     }, []);
 
     useEffect(() => {
@@ -117,7 +146,11 @@ export function McpDialog({
             .catch(() => undefined);
         void listen<McpActivity>("mcp_activity_changed", (event) => {
             if (disposed) return;
-            setStatus((current) => (current ? { ...current, activity: event.payload } : current));
+            const current = statusRef.current;
+            if (!current) return;
+            const next = { ...current, activity: event.payload };
+            statusRef.current = next;
+            setStatus(next);
         })
             .then((stop) => {
                 if (disposed) stop();
@@ -134,98 +167,102 @@ export function McpDialog({
     const permissions = status?.permissions;
     const activity = status?.activity;
 
-    async function toggleEnabled() {
-        setBusy(true);
-        setMessage("");
-        setTestResult("");
-        setCopied("");
-        try {
-            const next = await mcpApi.setEnabled(!status?.enabled);
-            applyStatus(next);
-        } catch (error) {
-            setMessage(String(error));
-        } finally {
-            setBusy(false);
-        }
+    function toggleEnabled() {
+        if (enabledPendingRef.current) return;
+        enabledPendingRef.current = true;
+        void enqueueMutation(async () => {
+            const current = statusRef.current;
+            if (!current) return;
+            setMessage("");
+            setTestResult("");
+            setCopied("");
+            try {
+                const next = await mcpApi.setEnabled(!current.enabled);
+                applyStatus(next);
+            } catch (error) {
+                setMessage(String(error));
+            }
+        }).finally(() => {
+            enabledPendingRef.current = false;
+        });
     }
 
-    async function patchPreferences(patch: {
+    function patchPreferences(patch: {
         tokenEnabled?: boolean;
         startOnLaunch?: boolean;
         preferredPort?: number | null;
     }) {
-        if (!status) return;
-        const previous = {
-            enabled: status.enabled,
-            token_enabled: status.token_enabled ?? false,
-            start_on_launch: status.start_on_launch ?? false,
-            preferred_port: status.preferred_port ?? null,
-        };
-        setBusy(true);
-        setMessage("");
-        try {
-            const next = await mcpApi.setPreferences(
-                patch.tokenEnabled ?? previous.token_enabled,
-                patch.startOnLaunch ?? previous.start_on_launch,
-                patch.preferredPort !== undefined ? patch.preferredPort : previous.preferred_port,
-            );
-            applyStatus(next);
-            if (
-                previous.enabled &&
-                next.enabled &&
-                (next.token_enabled ?? false) !== previous.token_enabled
-            ) {
-                setMessage(t("mcp_token_restarted"));
-            } else {
-                setMessage(t("mcp_preferences_saved"));
+        void enqueueMutation(async () => {
+            const current = statusRef.current;
+            if (!current) return;
+            const previousTokenEnabled = current.token_enabled ?? false;
+            const tokenEnabled = patch.tokenEnabled ?? previousTokenEnabled;
+            const startOnLaunch = patch.startOnLaunch ?? current.start_on_launch ?? false;
+            const preferredPort =
+                patch.preferredPort !== undefined
+                    ? patch.preferredPort
+                    : (current.preferred_port ?? null);
+            try {
+                const next = await mcpApi.setPreferences(
+                    tokenEnabled,
+                    startOnLaunch,
+                    preferredPort,
+                );
+                applyStatus(next);
+                if (
+                    current.enabled &&
+                    next.enabled &&
+                    (next.token_enabled ?? false) !== previousTokenEnabled
+                ) {
+                    setMessage(t("mcp_token_restarted"));
+                } else {
+                    setMessage(t("mcp_preferences_saved"));
+                }
+            } catch (error) {
+                setMessage(tVars("mcp_preferences_failed", { message: String(error) }));
             }
-        } catch (error) {
-            setMessage(tVars("mcp_preferences_failed", { message: String(error) }));
-        } finally {
-            setBusy(false);
-        }
+        });
     }
 
-    async function patchPermissions(patch: {
+    function patchPermissions(patch: {
         editProject?: boolean;
         controlUi?: boolean;
         allowOverwrite?: boolean;
         fileRoots?: string[];
     }) {
-        if (!permissions) return;
-        setBusy(true);
-        setMessage("");
-        try {
-            const next = await mcpApi.setPermissions({
-                editProject: patch.editProject ?? permissions.edit_project,
-                controlUi: patch.controlUi ?? permissions.control_ui,
-                allowOverwrite: patch.allowOverwrite ?? permissions.allow_overwrite,
-                fileRoots: patch.fileRoots ?? permissions.file_roots,
-            });
-            applyStatus(next);
-            if (next.ok) setMessage(t("mcp_permission_saved"));
-        } catch (error) {
-            setMessage(tVars("mcp_permissions_failed", { message: String(error) }));
-        } finally {
-            setBusy(false);
-        }
+        void enqueueMutation(async () => {
+            const currentPermissions = statusRef.current?.permissions;
+            if (!currentPermissions) return;
+            try {
+                const next = await mcpApi.setPermissions({
+                    editProject: patch.editProject ?? currentPermissions.edit_project,
+                    controlUi: patch.controlUi ?? currentPermissions.control_ui,
+                    allowOverwrite: patch.allowOverwrite ?? currentPermissions.allow_overwrite,
+                    fileRoots: patch.fileRoots ?? currentPermissions.file_roots,
+                });
+                applyStatus(next);
+                if (next.ok) setMessage(t("mcp_permission_saved"));
+            } catch (error) {
+                setMessage(tVars("mcp_permissions_failed", { message: String(error) }));
+            }
+        });
     }
 
     async function addFolder() {
         try {
             const picked = await mcpApi.pickDirectory();
             if (!picked.ok || !picked.path) return;
-            if (permissions?.file_roots.includes(picked.path)) return;
-            await patchPermissions({
-                fileRoots: [...(permissions?.file_roots ?? []), picked.path],
-            });
+            const roots = statusRef.current?.permissions?.file_roots ?? [];
+            if (roots.includes(picked.path)) return;
+            patchPermissions({ fileRoots: [...roots, picked.path] });
         } catch (error) {
             setMessage(String(error));
         }
     }
 
     async function testConnection() {
-        setBusy(true);
+        if (testPendingRef.current) return;
+        testPendingRef.current = true;
         setTestResult("");
         try {
             const result = await mcpApi.testConnection();
@@ -239,7 +276,7 @@ export function McpDialog({
         } catch (error) {
             setTestResult(tVars("mcp_test_failed", { message: String(error) }));
         } finally {
-            setBusy(false);
+            testPendingRef.current = false;
         }
     }
 
@@ -313,7 +350,7 @@ export function McpDialog({
                         label={t("mcp_preference_token")}
                         hint={t("mcp_preference_token_hint")}
                         checked={status?.token_enabled ?? false}
-                        disabled={busy || !status}
+                        disabled={!status}
                         onCheckedChange={(checked) =>
                             void patchPreferences({ tokenEnabled: checked })
                         }
@@ -323,7 +360,7 @@ export function McpDialog({
                         label={t("mcp_preference_start_on_launch")}
                         hint={t("mcp_preference_start_on_launch_hint")}
                         checked={status?.start_on_launch ?? false}
-                        disabled={busy || !status}
+                        disabled={!status}
                         onCheckedChange={(checked) =>
                             void patchPreferences({ startOnLaunch: checked })
                         }
@@ -337,7 +374,7 @@ export function McpDialog({
                             width={140}
                             suffix="port"
                             ariaLabel={t("mcp_preference_port")}
-                            disabled={busy || !status}
+                            disabled={!status}
                             onCommit={(value) =>
                                 void patchPreferences({
                                     preferredPort: value === 0 ? null : value,
@@ -346,11 +383,11 @@ export function McpDialog({
                         />
                     </AppField>
                     <div className="flex flex-wrap gap-2">
-                        <AppButton disabled={busy || !status} onClick={() => void toggleEnabled()}>
+                        <AppButton disabled={!status} onClick={() => void toggleEnabled()}>
                             {status?.enabled ? t("mcp_stop_service") : t("mcp_enable")}
                         </AppButton>
                         <AppButton
-                            disabled={!status?.enabled || busy}
+                            disabled={!status?.enabled}
                             onClick={() => void testConnection()}
                         >
                             {t("mcp_test_connection")}
@@ -374,7 +411,6 @@ export function McpDialog({
                             label={t("mcp_permission_edit")}
                             hint={t("mcp_permission_edit_hint")}
                             checked={permissions.edit_project}
-                            disabled={busy}
                             onCheckedChange={(checked) =>
                                 void patchPermissions({ editProject: checked })
                             }
@@ -384,7 +420,6 @@ export function McpDialog({
                             label={t("mcp_permission_ui")}
                             hint={t("mcp_permission_ui_hint")}
                             checked={permissions.control_ui}
-                            disabled={busy}
                             onCheckedChange={(checked) =>
                                 void patchPermissions({ controlUi: checked })
                             }
@@ -394,7 +429,6 @@ export function McpDialog({
                             label={t("mcp_permission_overwrite")}
                             hint={t("mcp_permission_overwrite_hint")}
                             checked={permissions.allow_overwrite}
-                            disabled={busy}
                             onCheckedChange={(checked) =>
                                 void patchPermissions({ allowOverwrite: checked })
                             }
@@ -415,7 +449,6 @@ export function McpDialog({
                                                 {root}
                                             </span>
                                             <AppButton
-                                                disabled={busy}
                                                 onClick={() =>
                                                     void patchPermissions({
                                                         fileRoots: permissions.file_roots.filter(
@@ -431,7 +464,7 @@ export function McpDialog({
                                 </ul>
                             )}
                             <div>
-                                <AppButton disabled={busy} onClick={() => void addFolder()}>
+                                <AppButton onClick={() => void addFolder()}>
                                     {t("mcp_allowed_folder_add")}
                                 </AppButton>
                             </div>
@@ -484,7 +517,7 @@ export function McpDialog({
                             className="w-full rounded bg-qt-base p-2 font-mono text-xs select-text"
                         />
                         <div className="flex flex-wrap gap-2">
-                            <AppButton disabled={busy} onClick={() => void copyText(configText)}>
+                            <AppButton onClick={() => void copyText(configText)}>
                                 {tab === "http" ? t("mcp_copy_http") : t("mcp_copy_stdio")}
                             </AppButton>
                             {copied ? (
@@ -511,10 +544,7 @@ export function McpDialog({
                             className="w-full rounded bg-qt-base p-2 text-xs select-text"
                         />
                         <div>
-                            <AppButton
-                                disabled={busy}
-                                onClick={() => void copyText(t("mcp_example_prompt"))}
-                            >
+                            <AppButton onClick={() => void copyText(t("mcp_example_prompt"))}>
                                 {t("mcp_copy_config")}
                             </AppButton>
                         </div>
@@ -526,7 +556,7 @@ export function McpDialog({
                         <h3 className="hs-type-label font-medium">{t("mcp_recent_operations")}</h3>
                         <div>
                             <AppButton
-                                disabled={busy || !canUndoAgentStep}
+                                disabled={!canUndoAgentStep}
                                 onClick={() => void dispatch(undoRemote())}
                             >
                                 {t("mcp_undo_last_agent_step")}
