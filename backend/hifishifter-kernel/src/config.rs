@@ -666,7 +666,7 @@ impl MidiEditorSettings {
 ///
 /// 这些值只由 App 的设置窗口写入；MCP 工具无法修改它们。
 /// 默认关闭访问令牌、默认不随 App 启动开启、权限保持只读。
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct McpSettings {
     /// 是否要求 HTTP 请求携带本次启用生成的 Bearer token。默认关闭。
@@ -675,9 +675,28 @@ pub struct McpSettings {
     /// 是否在 App 启动时自动启用 MCP。默认关闭。
     #[serde(default)]
     pub start_on_launch: bool,
+    /// Preferred local loopback port. Omitted in old configs => 39393;
+    /// explicit null => OS-assigned ephemeral port.
+    #[serde(default = "default_mcp_preferred_port")]
+    pub preferred_port: Option<u16>,
     /// 与现有 McpControl 权限开关同义的持久化副本。
     #[serde(default)]
     pub permissions: McpPermissionSettings,
+}
+
+fn default_mcp_preferred_port() -> Option<u16> {
+    Some(39393)
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            token_enabled: false,
+            start_on_launch: false,
+            preferred_port: default_mcp_preferred_port(),
+            permissions: McpPermissionSettings::default(),
+        }
+    }
 }
 
 /// MCP 的持久化权限开关。字段名与 App 内权限状态一致。

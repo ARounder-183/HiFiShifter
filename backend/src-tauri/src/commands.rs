@@ -92,14 +92,14 @@ mod pitch_progress;
 pub(crate) mod playback;
 mod processor_caps;
 pub(crate) mod project;
-mod project_import;
+pub(crate) mod project_import;
 pub(crate) mod project_save_commands;
 mod reaper;
 mod reaper_clipboard;
 mod recording;
 pub(crate) mod render_cancel;
 pub(crate) mod render_summary;
-mod silence;
+pub(crate) mod silence;
 mod synth;
 mod timeline;
 mod timeline_clipboard;
@@ -183,9 +183,10 @@ pub fn set_mcp_preferences(
     app: tauri::AppHandle,
     token_enabled: bool,
     start_on_launch: bool,
+    preferred_port: Option<u16>,
 ) -> serde_json::Value {
     common::guard_json_command("set_mcp_preferences", || {
-        crate::mcp::update_preferences(&app, token_enabled, start_on_launch)
+        crate::mcp::update_preferences(&app, token_enabled, start_on_launch, preferred_port)
     })
 }
 

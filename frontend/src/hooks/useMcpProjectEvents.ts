@@ -16,6 +16,23 @@ import { mcpApi } from "../services/api/mcp";
 import { isPluginMode } from "../services/hostCapabilities";
 import { listen } from "../services/hostEvents";
 
+/** Wait one animation frame, but never hang in a hidden window or test env. */
+function nextFrame(): Promise<void> {
+    return new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+        };
+        const timer = setTimeout(finish, 200);
+        requestAnimationFrame(() => {
+            clearTimeout(timer);
+            finish();
+        });
+    });
+}
+
 /** MCP edits use the ordinary backend timeline reducer and parameter refresh path. */
 export function useMcpProjectEvents(): void {
     const dispatch = useAppDispatch();
@@ -51,7 +68,7 @@ export function useMcpProjectEvents(): void {
                     }
                     dispatch(fetchTimeline.fulfilled(view.timeline, "mcp-refresh", undefined));
                     dispatch(bumpParamsEpoch());
-                    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+                    await nextFrame();
                     if (!disposed) await mcpApi.acknowledgeView(view.revision);
                 }
             } catch {
@@ -105,20 +122,6 @@ export function useMcpProjectEvents(): void {
                 seek_playhead?: boolean;
             };
         };
-        const nextFrame = () =>
-            new Promise<void>((resolve) => {
-                let settled = false;
-                const finish = () => {
-                    if (settled) return;
-                    settled = true;
-                    resolve();
-                };
-                const timer = setTimeout(finish, 200);
-                requestAnimationFrame(() => {
-                    clearTimeout(timer);
-                    finish();
-                });
-            });
         void listen<ViewCommand>("mcp_view_request", (event) => {
             viewChain = viewChain
                 .then(async () => {

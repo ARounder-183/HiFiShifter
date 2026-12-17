@@ -18,6 +18,9 @@ export const enUS = {
     mcp_preference_start_on_launch: "Start MCP when HiFiShifter starts",
     mcp_preference_start_on_launch_hint:
         "Uses the saved permissions and port preference (39393 first).",
+    mcp_preference_port: "Preferred MCP port",
+    mcp_preference_port_hint:
+        "Default 39393. Use 0 for an OS-assigned port. If the port is busy, the App falls back to an automatic port.",
     mcp_preferences_saved: "MCP preferences saved",
     mcp_preferences_failed: "Could not update MCP preferences: {message}",
     mcp_token_restarted:

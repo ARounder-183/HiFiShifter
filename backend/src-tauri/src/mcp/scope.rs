@@ -329,6 +329,42 @@ pub(super) fn validate_operations_fit_scope(
             | Operation::SetParamBlocks { track_id, .. } => {
                 check_track(track_id, &created_track_aliases)?;
             }
+            Operation::GlueClips { clip_ids } | Operation::RemoveClipSilence { clip_ids, .. } => {
+                for cid in clip_ids {
+                    check_clip(cid, &created_clip_aliases)?;
+                }
+            }
+            Operation::CloseTrackGaps { track_id, .. } => {
+                check_track(track_id, &created_track_aliases)?;
+            }
+            Operation::ReplaceClipSource { clip_ids, .. } => {
+                for cid in clip_ids {
+                    check_clip(cid, &created_clip_aliases)?;
+                }
+            }
+            Operation::SetClipTakeReversed { clip_id, .. }
+            | Operation::SetClipTakeChannelMode { clip_id, .. } => {
+                check_clip(clip_id, &created_clip_aliases)?;
+            }
+            Operation::ScanFakeStereo { clip_ids, .. } => match clip_ids {
+                Some(ids) => {
+                    for cid in ids {
+                        check_clip(cid, &created_clip_aliases)?;
+                    }
+                }
+                None => {
+                    return Err(Failure::new(
+                            "INVALID_ARGUMENT",
+                            "a project-wide fake-stereo scan requires expected_revision, not expected_scope",
+                        ));
+                }
+            },
+            Operation::SplitMidiClipTracks { .. } => {
+                return Err(Failure::new(
+                    "INVALID_ARGUMENT",
+                    "split_midi_clip_tracks may create new root tracks; use expected_revision",
+                ));
+            }
             Operation::ApplySyllablePlan { .. } | Operation::ApplyArrangementPlan { .. } => {
                 return Err(Failure::new(
                     "INVALID_ARGUMENT",

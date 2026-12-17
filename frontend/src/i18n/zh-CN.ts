@@ -16,6 +16,9 @@ export const zhCN = {
         "默认关闭。关闭时本机任何进程都可连接，仅建议在可信环境使用；开启后每次启用都会生成新 token。",
     mcp_preference_start_on_launch: "启动 HiFiShifter 时自动启用 MCP",
     mcp_preference_start_on_launch_hint: "使用已保存的权限和端口设置（优先 39393）。",
+    mcp_preference_port: "MCP 首选端口",
+    mcp_preference_port_hint:
+        "默认 39393；填 0 使用系统自动分配。端口被占用时 App 会自动回退到可用端口。",
     mcp_preferences_saved: "MCP 首选项已保存",
     mcp_preferences_failed: "MCP 首选项更新失败：{message}",
     mcp_token_restarted: "令牌设置已更改，MCP 服务已重启；请重新复制连接配置。",

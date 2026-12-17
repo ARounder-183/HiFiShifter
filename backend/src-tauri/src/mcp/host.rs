@@ -6,7 +6,7 @@
 
 use super::{draft::Failure, McpControl};
 use crate::state::AppState;
-use hifishifter_mcp::{TransportAction, TransportRequest, ViewRequest};
+use hifishifter_mcp::{ProjectAction, TransportAction, TransportRequest, ViewRequest};
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
 
@@ -33,6 +33,14 @@ pub(super) trait McpRuntimeHost: Sync {
     fn request_view(&self, request: ViewRequest) -> Value;
     fn transport(&self, request: &TransportRequest) -> Value;
     fn playback_state(&self) -> Result<Value, Failure>;
+    /// Execute an active-project lifecycle action. The default implementation
+    /// is for lightweight test hosts; the App host overrides it.
+    fn project_action(&self, _action: &ProjectAction) -> Result<Value, Failure> {
+        Err(Failure::new(
+            "INVALID_ARGUMENT",
+            "project lifecycle actions are unavailable in this host",
+        ))
+    }
 }
 
 pub(super) struct TauriRuntimeHost<'a> {
@@ -126,6 +134,256 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
         ))
         .map_err(|e| Failure::new("SERIALIZATION_FAILED", e.to_string()))
     }
+
+    fn project_action(&self, action: &ProjectAction) -> Result<Value, Failure> {
+        let window = self
+            .app
+            .get_webview_window("main")
+            .map(|webview| webview.as_ref().window())
+            .ok_or_else(|| {
+                Failure::new(
+                    "MCP_UNAVAILABLE",
+                    "the main HiFiShifter window is unavailable",
+                )
+            })?;
+        let dirty = {
+            let state = self.app.state::<crate::state::AppState>();
+            let project = state.project.lock().unwrap_or_else(|e| e.into_inner());
+            project.dirty
+        };
+        let require_clean = |discard: Option<bool>| -> Result<(), Failure> {
+            if dirty && discard != Some(true) {
+                return Err(Failure::new(
+                    hifishifter_mcp::McpErrorCode::ProjectDirty.as_str(),
+                    "the active project has unsaved changes; pass discard_unsaved=true only after explicit user confirmation",
+                )
+                .with_details(json!({
+                    "reason": "unsaved_changes",
+                    "next_action": "Save the active project first, or ask the user before retrying with discard_unsaved=true."
+                })));
+            }
+            Ok(())
+        };
+        match action {
+            ProjectAction::Status => {
+                let state = self.app.state::<crate::state::AppState>();
+                Ok(json!({
+                    "ok": true,
+                    "action": "status",
+                    "project": state.project_meta_payload(),
+                    "revision": super::editor::current_revision(
+                        &state,
+                        &self.control().instance_id,
+                    ),
+                }))
+            }
+            ProjectAction::New { discard_unsaved } => {
+                require_clean(*discard_unsaved)?;
+                let state = self.app.state::<crate::state::AppState>();
+                let payload = crate::commands::project::new_project(state, window);
+                let revision = super::editor::current_revision(
+                    &self.app.state::<crate::state::AppState>(),
+                    &self.control().instance_id,
+                );
+                self.notify_project_changed(&revision);
+                Ok(json!({
+                    "ok": true,
+                    "action": "new",
+                    "revision": revision,
+                    "project": self.app.state::<crate::state::AppState>().project_meta_payload(),
+                    "timeline_ok": payload.ok,
+                }))
+            }
+            ProjectAction::Open {
+                path,
+                force,
+                discard_unsaved,
+            } => {
+                require_clean(*discard_unsaved)?;
+                let state = self.app.state::<crate::state::AppState>();
+                let control = self.control();
+                let allowed =
+                    super::path_safety::ensure_allowed_read(&state, control, path, "project path")?;
+                let payload = crate::commands::project::open_project(
+                    self.app.state::<crate::state::AppState>(),
+                    window,
+                    super::path_safety::path_string(&allowed),
+                    *force,
+                );
+                if let Some(error) = payload.error {
+                    return Err(Failure::new(
+                        hifishifter_mcp::McpErrorCode::IoError.as_str(),
+                        format!("open project failed: {error}"),
+                    ));
+                }
+                if payload.project_version_too_new == Some(true) {
+                    return Err(Failure::new(
+                        hifishifter_mcp::McpErrorCode::RevisionConflict.as_str(),
+                        "project file is newer than this App; open it in the App or retry with force=true after explicit user confirmation",
+                    )
+                    .with_details(json!({
+                        "project_file_version": payload.project_file_version,
+                        "current_project_file_version": payload.current_project_file_version,
+                        "next_action": "Ask the user to confirm opening a newer project version, then retry with force=true."
+                    })));
+                }
+                let revision = super::editor::current_revision(
+                    &self.app.state::<crate::state::AppState>(),
+                    &self.control().instance_id,
+                );
+                self.notify_project_changed(&revision);
+                Ok(json!({
+                    "ok": true,
+                    "action": "open",
+                    "revision": revision,
+                    "path": super::path_safety::path_string(&allowed),
+                    "project": self.app.state::<crate::state::AppState>().project_meta_payload(),
+                    "missing_files": payload.timeline.missing_files,
+                }))
+            }
+            ProjectAction::Save => {
+                let state = self.app.state::<crate::state::AppState>();
+                let has_path = state
+                    .project
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .path
+                    .is_some();
+                if !has_path {
+                    return Err(Failure::new(
+                        hifishifter_mcp::McpErrorCode::InvalidArgument.as_str(),
+                        "the active project has no path yet; use save_as with an explicit authorized path",
+                    )
+                    .with_details(json!({
+                        "reason": "no_active_project_path",
+                        "next_action": "Call hfs_project with action=save_as and an absolute .hshp path inside an authorized folder."
+                    })));
+                }
+                let result = crate::commands::project::save_project(
+                    self.app,
+                    self.app.state::<crate::state::AppState>(),
+                    window,
+                    None,
+                );
+                if result.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Err(project_value_failure("save project", &result));
+                }
+                let revision = super::editor::current_revision(
+                    &self.app.state::<crate::state::AppState>(),
+                    &self.control().instance_id,
+                );
+                self.notify_project_changed(&revision);
+                Ok(json!({
+                    "ok": true,
+                    "action": "save",
+                    "revision": revision,
+                    "path": result.get("path").cloned().unwrap_or(Value::Null),
+                    "project": self.app.state::<crate::state::AppState>().project_meta_payload(),
+                }))
+            }
+            ProjectAction::SaveAs { path, overwrite } => {
+                let overwrite = overwrite.unwrap_or(false);
+                let state = self.app.state::<crate::state::AppState>();
+                let control = self.control();
+                let allowed = super::path_safety::ensure_allowed_output(
+                    &state,
+                    control,
+                    path,
+                    "project path",
+                    overwrite,
+                )?;
+                let result = crate::commands::project::save_project_to_path(
+                    self.app.state::<crate::state::AppState>(),
+                    window,
+                    super::path_safety::path_string(&allowed),
+                    None,
+                    Some(overwrite),
+                    None,
+                );
+                if result.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Err(project_value_failure("save project as", &result));
+                }
+                let revision = super::editor::current_revision(
+                    &self.app.state::<crate::state::AppState>(),
+                    &self.control().instance_id,
+                );
+                self.notify_project_changed(&revision);
+                Ok(json!({
+                    "ok": true,
+                    "action": "save_as",
+                    "revision": revision,
+                    "path": super::path_safety::path_string(&allowed),
+                    "project": self.app.state::<crate::state::AppState>().project_meta_payload(),
+                }))
+            }
+            ProjectAction::Import {
+                path,
+                place_at_playhead,
+                import_tempo_map,
+            } => {
+                let state = self.app.state::<crate::state::AppState>();
+                let control = self.control();
+                let allowed =
+                    super::path_safety::ensure_allowed_read(&state, control, path, "project path")?;
+                let result = crate::commands::project_import::import_project(
+                    self.app.state::<crate::state::AppState>(),
+                    window,
+                    super::path_safety::path_string(&allowed),
+                    *place_at_playhead,
+                    *import_tempo_map,
+                    hifishifter_kernel::state::HistorySource::Agent,
+                    Some("MCP project import".to_owned()),
+                );
+                if result.get("ok").and_then(Value::as_bool) != Some(true) {
+                    return Err(project_value_failure("import project", &result));
+                }
+                let revision = super::editor::current_revision(
+                    &self.app.state::<crate::state::AppState>(),
+                    &self.control().instance_id,
+                );
+                self.notify_project_changed(&revision);
+                Ok(json!({
+                    "ok": true,
+                    "action": "import",
+                    "revision": revision,
+                    "path": super::path_safety::path_string(&allowed),
+                    "imported_track_count": result.get("importedTrackCount").cloned().unwrap_or(Value::Null),
+                    "imported_clip_count": result.get("importedClipCount").cloned().unwrap_or(Value::Null),
+                    "project": self.app.state::<crate::state::AppState>().project_meta_payload(),
+                }))
+            }
+            ProjectAction::Close { discard_unsaved } => {
+                require_clean(*discard_unsaved)?;
+                let state = self.app.state::<crate::state::AppState>();
+                let payload = crate::commands::project::new_project(state, window);
+                let revision = super::editor::current_revision(
+                    &self.app.state::<crate::state::AppState>(),
+                    &self.control().instance_id,
+                );
+                self.notify_project_changed(&revision);
+                Ok(json!({
+                    "ok": true,
+                    "action": "close",
+                    "revision": revision,
+                    "project": self.app.state::<crate::state::AppState>().project_meta_payload(),
+                    "timeline_ok": payload.ok,
+                }))
+            }
+        }
+    }
+}
+
+fn project_value_failure(operation: &str, value: &Value) -> Failure {
+    let message = value
+        .get("error")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("message").and_then(Value::as_str))
+        .unwrap_or("project operation failed");
+    Failure::new(
+        hifishifter_mcp::McpErrorCode::SaveFailed.as_str(),
+        format!("{operation} failed: {message}"),
+    )
+    .with_details(value.clone())
 }
 
 #[cfg(test)]

@@ -31,4 +31,6 @@ description: 使用 HiFiShifter 独立版 App MCP 查询和编辑工程、处理
 - `hfs_history` 默认只撤销/重做 `source: "agent"` 的步骤。返回 `HUMAN_EDIT_WOULD_BE_UNDONE` 时先向用户展示 `details.source`/`detail_label`/`at_ms`，得到明确确认后才可传 `allow_human_undo: true`。人类在 App 中撤销不受此限制。
 - 输出只能写到已授权文件夹或 App 私有根；覆盖已有文件需用户开启“允许覆盖已有文件”并在调用中传 `overwrite: true`。永远不要覆盖当前工程或源媒体。
 - 工作区、已打开库、`plan_id` 与已应用绑定只属于当前 MCP 会话（空闲 TTL 30 分钟）。遇到 `SESSION_EXPIRED` 或 `PLAN_STALE` 时重新 `hfs_get_context`、重新打开库并重新规划。幂等 ledger 按 30 分钟 TTL 保留且不跨重启。
-- 资源上限（导出/对比 PCM 512 MiB、compare 16 组、ID 数组 256 项、MIDI 文件与写入预算）超限时返回 `MCP_RESOURCE_LIMIT`；按 `details` 缩小请求，不要拆成绕过预算的并发请求。
+- 资源上限（WAV 导出超 512 MiB 自动流式；MP3/FLAC 与对比 PCM 512 MiB、compare 16 组、ID 数组 256 项、MIDI 文件与写入预算）超限时返回 `MCP_RESOURCE_LIMIT`；按 `details` 缩小请求，不要拆成绕过预算的并发请求。
+- 并发有硬上限（32 HTTP 会话、64 同时请求、64 活动调用/每会话 16、同时 1 个渲染/导出），超限返回 `MCP_BUSY`。遇到时等待现有调用结束，不要重试风暴。
+- 需要保存/切换当前活动工程用 `hfs_project`（`save`/`save_as` 等，需 `edit_project`）；`hfs_save_project` 只是 snapshot copy。未保存工程被 `new`/`open`/`close` 丢弃前会返回 `PROJECT_DIRTY`，必须用户确认后才能传 `discard_unsaved: true`。

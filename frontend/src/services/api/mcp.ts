@@ -39,6 +39,7 @@ export interface McpStatus {
     enabled: boolean;
     token_enabled?: boolean;
     start_on_launch?: boolean;
+    preferred_port?: number | null;
     port?: number;
     endpoint?: string;
     instance_id?: string;
@@ -74,6 +75,12 @@ export interface McpConnectionTest {
     latency_ms?: number;
     code?: string;
     message?: string;
+    protocol_version?: string;
+    server_name?: string;
+    server_version?: string;
+    auth_required?: boolean;
+    session_id_present?: boolean;
+    session_closed?: boolean;
 }
 
 export const mcpApi = {
@@ -87,8 +94,8 @@ export const mcpApi = {
             permissions.allowOverwrite,
             permissions.fileRoots,
         ),
-    setPreferences: (tokenEnabled: boolean, startOnLaunch: boolean) =>
-        invoke<McpStatus>("set_mcp_preferences", tokenEnabled, startOnLaunch),
+    setPreferences: (tokenEnabled: boolean, startOnLaunch: boolean, preferredPort: number | null) =>
+        invoke<McpStatus>("set_mcp_preferences", tokenEnabled, startOnLaunch, preferredPort),
     testConnection: () => invoke<McpConnectionTest>("test_mcp_connection"),
     guideInfo: () => invoke<McpGuideInfo>("get_mcp_guide_info"),
     pickDirectory: () =>

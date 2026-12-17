@@ -2762,3 +2762,130 @@ async fn wait_ready_awaits_async_timer_without_blocking_worker() {
     );
     assert!(started.elapsed() >= std::time::Duration::from_millis(55));
 }
+
+#[test]
+fn export_audio_supports_mp3_flac_and_rejects_format_quality_mismatches() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav_in = dir.path().join("export-source.wav");
+    write_sine_wav(&wav_in, 440.0, 0.4);
+
+    let host = HeadlessMcpHost::default();
+    grant_permissions(&host, &[dir.path()]);
+    let context = execute_with_host(&host, EditorRequest::Context);
+    let revision = context["revision"].as_str().unwrap().to_string();
+    let edit: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "export-format-import",
+        "operations": [{
+            "kind": "import_clip",
+            "client_id": "tone",
+            "track_id": "track_main",
+            "path": wav_in.to_string_lossy(),
+            "start_sec": 0.0,
+            "length_sec": 0.4
+        }]
+    }))
+    .unwrap();
+    assert_eq!(
+        execute_with_host(&host, EditorRequest::Edit(edit))["ok"],
+        true
+    );
+
+    let mp3_path = dir.path().join("out.mp3");
+    let mp3: ExportAudioRequest = serde_json::from_value(json!({
+        "output_path": mp3_path.to_string_lossy(),
+        "track_ids": ["track_main"],
+        "start_sec": 0.0,
+        "end_sec": 0.4,
+        "sample_rate": 44100,
+        "apply_pitch_edit": false,
+        "format": "mp3",
+        "quality": {"mp3_bitrate": {"mode": "cbr", "bitrate_kbps": 128}}
+    }))
+    .unwrap();
+    let mp3_result = execute_with_host(&host, EditorRequest::ExportAudio(mp3));
+    assert_eq!(mp3_result["ok"], true, "{mp3_result}");
+    assert!(mp3_path.is_file());
+    assert!(std::fs::metadata(&mp3_path).unwrap().len() > 1000);
+
+    let flac_path = dir.path().join("out.flac");
+    let flac: ExportAudioRequest = serde_json::from_value(json!({
+        "output_path": flac_path.to_string_lossy(),
+        "track_ids": ["track_main"],
+        "start_sec": 0.0,
+        "end_sec": 0.4,
+        "sample_rate": 44100,
+        "apply_pitch_edit": false,
+        "format": "flac",
+        "quality": {"bit_depth": "i24", "flac_compression_level": 4}
+    }))
+    .unwrap();
+    let flac_result = execute_with_host(&host, EditorRequest::ExportAudio(flac));
+    assert_eq!(flac_result["ok"], true, "{flac_result}");
+    assert_eq!(&std::fs::read(&flac_path).unwrap()[..4], b"fLaC");
+
+    let mismatch_path = dir.path().join("mismatch.wav");
+    let mismatch: ExportAudioRequest = serde_json::from_value(json!({
+        "output_path": mismatch_path.to_string_lossy(),
+        "track_ids": ["track_main"],
+        "start_sec": 0.0,
+        "end_sec": 0.4,
+        "sample_rate": 44100,
+        "format": "mp3"
+    }))
+    .unwrap();
+    let rejected = execute_with_host(&host, EditorRequest::ExportAudio(mismatch));
+    assert_eq!(rejected["code"], "INVALID_ARGUMENT", "{rejected}");
+    assert!(!mismatch_path.exists());
+
+    let wrong_quality: ExportAudioRequest = serde_json::from_value(json!({
+        "output_path": dir.path().join("wrong-quality.wav").to_string_lossy(),
+        "track_ids": ["track_main"],
+        "start_sec": 0.0,
+        "end_sec": 0.4,
+        "sample_rate": 44100,
+        "quality": {"mp3_bitrate": {"mode": "cbr", "bitrate_kbps": 128}}
+    }))
+    .unwrap();
+    let wrong_quality_result = execute_with_host(&host, EditorRequest::ExportAudio(wrong_quality));
+    assert_eq!(
+        wrong_quality_result["code"], "INVALID_ARGUMENT",
+        "{wrong_quality_result}"
+    );
+
+    let bad_mp3_rate: ExportAudioRequest = serde_json::from_value(json!({
+        "output_path": dir.path().join("bad-rate.mp3").to_string_lossy(),
+        "track_ids": ["track_main"],
+        "start_sec": 0.0,
+        "end_sec": 0.4,
+        "sample_rate": 96000,
+        "format": "mp3"
+    }))
+    .unwrap();
+    let bad_mp3_rate_result = execute_with_host(&host, EditorRequest::ExportAudio(bad_mp3_rate));
+    assert_eq!(
+        bad_mp3_rate_result["code"], "INVALID_ARGUMENT",
+        "{bad_mp3_rate_result}"
+    );
+    assert_eq!(
+        bad_mp3_rate_result["details"]["reason"],
+        "mp3_unsupported_sample_rate"
+    );
+}
+
+#[test]
+fn hfs_project_status_is_read_only_and_mutations_require_edit_permission() {
+    let host = HeadlessMcpHost::default();
+    let status: ProjectRequest =
+        serde_json::from_value(json!({"action": {"kind": "status"}})).unwrap();
+    let read = execute_with_host(&host, EditorRequest::Project(status));
+    assert_eq!(read["ok"], true, "{read}");
+    assert_eq!(read["action"], "status");
+    assert!(read["revision"].is_string());
+
+    let new_project: ProjectRequest =
+        serde_json::from_value(json!({"action": {"kind": "new"}})).unwrap();
+    let denied = execute_with_host(&host, EditorRequest::Project(new_project));
+    assert_eq!(denied["code"], "MCP_READ_ONLY", "{denied}");
+    assert_eq!(denied["details"]["permission"], "edit_project");
+}

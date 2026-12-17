@@ -1,7 +1,7 @@
 # HiFiShifter MCP 接口参考（当前实现合集）
 
 > 快照日期：2026-12-17
-> 当前工具数：**22**
+> 当前工具数：**23**
 > 机器可读 Schema：[`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)
 > 使用流程与设计说明：[`docs/mcp.md`](mcp.md)
 
@@ -11,7 +11,7 @@
 
 ## 1. 连接与调用
 
-- 在独立 App 中打开 **选项 → Agent MCP** 启用服务，默认地址为 `http://127.0.0.1:39393/mcp`（被占用时自动改用空闲回环端口）；启动参数可使用 `--enable-mcp`、`--mcp-port=<端口|auto>`。权限、允许目录、访问令牌开关与“启动时自动启用 MCP”保存于 `app_config.json` 的 `ui.mcp`。
+- 在独立 App 中打开 **选项 → Agent MCP** 启用服务，默认首选地址为 `http://127.0.0.1:39393/mcp`（可在对话框中改为 `1..65535` 的首选端口，`0` 表示自动选择；首选端口被占用时自动改用空闲回环端口）；启动参数可使用 `--enable-mcp`、`--mcp-port=<端口|auto>`。权限、允许目录、访问令牌开关、首选端口与“启动时自动启用 MCP”保存于 `app_config.json` 的 `ui.mcp`。
 - **认证（可选，默认关闭）**：用户可在 **选项 → Agent MCP** 打开“启用访问令牌”。开启后每次启用生成新的 256-bit 随机 token，所有 HTTP 请求必须带 `Authorization: Bearer <token>`；缺失/错误返回 `401` 与 `WWW-Authenticate: Bearer`。关闭时无需 token。Host/Origin 校验始终保留（错误 Host 或任何带 `Origin` 的请求返回结构化 `403` / `MCP_FORBIDDEN`）。token 不进入 URL、日志、审计或 `hfs_get_context`。
 - App 在用户私有数据目录 `mcp/instances/<instance_id>.json` 写入受保护的实例租约（PID、endpoint、项目规范路径、更新时间、TTL、握手标识与开启访问令牌时的 token），每 15 秒心跳；过期/PID 不存活/握手指纹不匹配的记录不会被选中。`--mcp-project` 未命中时直接报错，不回退到其他实例。
 - 也可通过标准输入输出桥接：`HiFiShifter --mcp-stdio`（可选 `--mcp-project=<工程名或路径>`、`--mcp-url=<url>` 或 `--mcp-token-file=<path>`）。桥接从受保护记录读取 token（若有）并自动注入 `Authorization`；支持并发请求、超时与 `notifications/cancelled` 转发，404/410 后重新初始化。
@@ -54,13 +54,14 @@
 - 所有工具调用（含失败与权限拒绝）记录到用户数据目录的 `mcp/calls.jsonl`（8 MB 轮转）；编辑写入 `mcp/audit.jsonl`（8 MB 轮转）。记录不含参数全文、notebook 内容、token 或音频。
 - `hfs_history` 默认只能 undo/redo `source=agent` 的步骤；跨人类/导入步骤返回 `HUMAN_EDIT_WOULD_BE_UNDONE`，需显式 `allow_human_undo: true`（先向用户确认）。
 - 时间线编辑后可用 `hfs_wait_ready` 代替客户端 sleep 轮询，用 `hfs_render_preview` 做离线声学检查。
+- 并发硬上限：每 App 32 个 HTTP MCP 会话、64 个同时 HTTP 请求；最多 64 个活动工具调用、每会话 16 个，同时最多 1 个渲染/导出调用。超限立即返回结构化 `MCP_BUSY`（HTTP 层 429，`details.retryable:true`），不排队。空闲 15 分钟的会话会在新会话到来时清理，`DELETE /mcp` 立即释放配额。
 
 ### 2.3 坐标、路径与限制
 
 - 工程位置一律使用**工程绝对秒**；源窗口使用**原文件秒**；参数帧使用 `frame_period_ms`（当前 5 ms）定位。
 - `import_clip` 的源窗口不能超出文件；音频路径必须是绝对路径。
 - 单批 `hfs_edit.operations` 通常限制 1..256 条；参数读窗口最多 20,000 帧；曲线写/恢复编辑预算 200,000 个样本。
-- **资源预算**：`hfs_export_audio` 导出 PCM ≤ 512 MiB（`MAX_EXPORT_PCM_BYTES`）；`hfs_compare_preview.groups` ≤ 16 组且总 PCM ≤ 512 MiB；单窗含留白 ≤ 30 秒；ID 数组（`track_ids`/`phrase_ids`/`note_indices` 等）≤ 256 项。超限返回 `MCP_RESOURCE_LIMIT`（`details.requested_frames`/`requested_bytes`/`limit_bytes` 等）。
+- **资源预算**：`hfs_export_audio` 的 WAV 导出超过 512 MiB PCM 时自动分块流式渲染（最终 WAV 不受 512 MiB 限制）；MP3/FLAC 与 `hfs_compare_preview.groups` 仍受 512 MiB PCM 预算；compare ≤ 16 组；单窗含留白 ≤ 30 秒；ID 数组（`track_ids`/`phrase_ids`/`note_indices` 等）≤ 256 项。超限返回 `MCP_RESOURCE_LIMIT`（`details.requested_frames`/`requested_bytes`/`limit_bytes` 等）。
 - **MIDI 预算**：`.mid` 文件 ≤ 64 MiB、≤ 256 轨、每文件 ≤ 200000 音符和 ≤ 1000000 表情事件；单个 `edit_midi_take.ops` 1..64 条；每个 `hfs_edit` 批次音符写入 ≤ 4096、表情事件 ≤ 4096、序列化字节 ≤ 262144；导入/替换也受写入预算限制。超限 `MCP_RESOURCE_LIMIT`，`details.reason="midi_budget_exceeded"` 并带 `scope/requested/limit`。
 - MCP 不提供任意 shell、任意 Tauri 调用、源文件删除或整工程 JSON 覆盖能力。
 - `hfs_voicebank_*` 的已打开库与计划只保留在当前 MCP 会话内（会话空闲 TTL 30 分钟）；库文件是持久化权威。
@@ -90,11 +91,12 @@
 | 15 | `hfs_voicebank_query` | 音源库 | 按读音/元音/上下文/类别/音区/时长/标签/审核状态查询候选 |
 | 16 | `hfs_plan_syllables` | 音源库 | 生成绑定库版本与工程作用域的只读拼字计划；支持细调、归一化与 `replace` |
 | 17 | `hfs_compare_preview` | 试听 | 同快照、同时间原点对比参考/现有/候选组，分组写本地 WAV/清单与可选 reel |
-| 18 | `hfs_export_audio` | 导出 | 固定快照长 WAV、分轨、媒体收集与工程副本 |
+| 18 | `hfs_export_audio` | 导出 | 固定快照 WAV/MP3/FLAC（WAV 大文件流式）、分轨、媒体收集与工程副本 |
 | 19 | `hfs_voicebank_review` | 音源库 | 读取待审队列/单句标记，或发布审核补丁与 audit/source（Agent audit 固定为 `agent_self_report`） |
 | 20 | [`hfs_plan_arrangement`](#514-hfs_plan_arrangement) | 工程 | 用本机 WAV 和源窗生成可试听、可替换的只读编排计划 |
 | 21 | [`hfs_get_guide`](#515-hfs_get_guide) | 指南 | 读取内嵌工作流指南（7 个 topic），返回 Markdown、版本与资源 URI |
 | 22 | [`hfs_export_midi`](#516-hfs_export_midi) | 导出 | 把 MIDI Take 或选中的全局音符下标导出为 `.mid`/`.midi`（原子写入授权目录） |
+| 23 | [`hfs_project`](#517-hfs_project) | 工程 | 活动工程生命周期：status/new/open/save/save_as/import/close；写动作需 `edit_project`，dirty 保护返回 `PROJECT_DIRTY` |
 
 ---
 
@@ -117,7 +119,7 @@
 }
 ```
 
-### 4.2 `hfs_edit.operations` 操作类型（39 种）
+### 4.2 `hfs_edit.operations` 操作类型（47 种）
 
 | `kind` | 必填/关键字段 | 说明 |
 | --- | --- | --- |
@@ -160,6 +162,14 @@
 | `set_midi_preview` | `clip_id`, `enabled` | 仅改监听设置；可选 `take_id`、`gain_db`（-60..12）、`timbre`（`triangle`/`saw`/`soft_sine`）、`polyphony`（1..64）、`channels`（通道掩码）。不影响渲染/导出音频 |
 | `attach_midi_pitch_source` | `clip_id`（目标音频 Clip）, `source_clip_id` | 把来源 MIDI Take 的音符写入目标 Take 并设为音高来源；可选 `take_id`（源 Take）、`options{channels,flatten,fill_gaps}`。同时设置 `pitch_target` 并关闭目标试听 |
 | `bake_midi_pitch_source` | `source_clip_id`, `expected_content_hash` | 把已启用的音高来源烘焙成新 Clip；可选 `take_id`、`target`（`same_track`/`new_track_above`/`new_track_below`，默认 `new_track_below`）、`name`。新建轨道需 `expected_revision`；回执 `created_clip_ids`/`created_track_ids` 给出真实 ID |
+| `glue_clips` | `clip_ids`（2..256，必须去重且同轨） | 用 GUI 同款混音胶合为一条新 Clip；跨轨/重复 ID 返回 `INVALID_ARGUMENT` |
+| `close_track_gaps` | `track_id`, `from_sec` | 按 App 的移动联动设置闭合该轨从 `from_sec` 起的空隙 |
+| `replace_clip_source` | `clip_ids`, `new_source_path` | 替换所选 Clip 的源媒体；路径必须已授权；可选 `replace_same_source` 同时替换引用旧源的同源 Clip |
+| `set_clip_take_reversed` | `clip_id`, `take_id`, `reversed` | 单独翻转某条 Take 的播放方向；active Take 会同步内存投影 |
+| `set_clip_take_channel_mode` | `clip_id`, `take_id`, `channel_mode` | 0 正常 / 1 交换 / 2 单声道混合 / 3 仅左 / 4 仅右；写入用户声道决定封印 |
+| `remove_clip_silence` | `clip_ids`, 可选 `options` | 复用 GUI 静音检测；`options` 字段同 GUI（`method`: rms/peak/note_blocks、`threshold_db`、`adaptive`、`min_silence_ms`、`min_sound_ms`、`padding_ms`、`cut_fade_ms`、`action`: close/keep/split、`delete_silent_clips`、`sync_all_takes`），省略项沿用 App 上次参数；回执 `operation_receipts[]` 给出报告 |
+| `scan_fake_stereo` | 可选 `clip_ids`, `dry_run` | 复用 GUI 假立体声扫描；**默认 `dry_run: true` 只报告**，`false` 才把命中的 Take 折叠为 mono mix；`clip_ids` 省略表示全工程（必须 `expected_revision`，不能用 `expected_scope`） |
+| `split_midi_clip_tracks` | `clip_id`, 可选 `track_indices[]` | 从原始 `.mid` 的源轨道重建 Clip（首个留在原轨，其余新建根轨）；必须 `expected_revision`；空 `track_indices` 表示全部 |
 
 `TrackPatch` 字段：`name`、`color`、`muted`、`solo`、`volume`、`compose_enabled`、`algorithm`。  
 `ClipPatch` 字段：`name`、`start_sec`、`length_sec`、`source_start_sec`、`playback_rate`、`gain`、`item_gain`、`muted`、`reversed`、`loop_enabled`、`color`、`fade_in_sec`、`fade_out_sec`、`auto_fade_in_sec`、`auto_fade_out_sec`、`fade_in_shape`、`fade_out_shape`、`fade_in_dir`、`fade_out_dir`。  
@@ -426,8 +436,9 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 | `output_wav_path` | string | 否 | 显式绝对 `.wav` 输出路径（与 `workspace` 互斥）；`manifest_path` 此时为 `null` |
 | `workspace` | `PreviewWorkspace` | 否 | `{directory（绝对目录，必填）, request_id?, reel?}`；本次在目录下新建服务端命名的 `job-<request_id|uuid>` 目录，原子写 `preview.wav` 与 `manifest.json`；与 `output_wav_path` 互斥。`reel` 仅 `hfs_compare_preview` 使用 |
 | `overwrite` | boolean | 否 | 覆盖已有 WAV 时必须为 true |
+| `include_midi_monitor` | boolean | 否 | 默认 false；true 时把 App 同款 MIDI 监听合成叠加进本离线预览（只影响预览文件，不修改工程或 `hfs_export_audio`） |
 
-返回：`ok`、`revision`、`start_sec`、`end_sec`、`duration_sec`、`render_elapsed_ms`、`sample_rate`、`channels`、`apply_pitch_edit`、`output_wav_path`（始终是实际写入的本地绝对路径）、`bytes_written`、`sha256`、`frames`、`sample_format: "wav_float32"`、`local_file: true`、`manifest_path`（字符串；仅显式 `output_wav_path` 时为 `null`）、`workspace`（`{directory, job_dir, manifest_path, request_id}` 或 `null`）、`warnings`、`cache_stats`、`metrics`。`metrics` 含峰值、RMS、削波、静音断洞和边界接缝检查等声学指标。不返回 `audio_base64` 或 MCP 音频内容块，已无内联 2.5 MB 上限。省略 `workspace` 与 `output_wav_path` 时写到会话工作区 `previews/` 下的新 job 目录（未配置工作区时为 App 私有根 `mcp/workspace` 回退）；默认拒绝覆盖已有文件。
+返回：`ok`、`revision`、`start_sec`、`end_sec`、`duration_sec`、`render_elapsed_ms`、`sample_rate`、`channels`、`apply_pitch_edit`、`include_midi_monitor`、`midi_monitor_clip_ids`、`output_wav_path`（始终是实际写入的本地绝对路径）、`bytes_written`、`sha256`、`frames`、`sample_format: "wav_float32"`、`local_file: true`、`manifest_path`（字符串；仅显式 `output_wav_path` 时为 `null`）、`workspace`（`{directory, job_dir, manifest_path, request_id}` 或 `null`）、`warnings`、`cache_stats`、`metrics`。`metrics` 含峰值、RMS、削波、静音断洞和边界接缝检查等声学指标。不返回 `audio_base64` 或 MCP 音频内容块，已无内联 2.5 MB 上限。省略 `workspace` 与 `output_wav_path` 时写到会话工作区 `previews/` 下的新 job 目录（未配置工作区时为 App 私有根 `mcp/workspace` 回退）；默认拒绝覆盖已有文件。
 
 预算：含留白的预览窗最多 30 秒；`hfs_compare_preview.groups` 最多 16 组、总 PCM ≤ 512 MiB（`MCP_RESOURCE_LIMIT`）。输出路径必须在已授权根内（`MCP_PATH_NOT_ALLOWED`）；已有目标返回 `MCP_OVERWRITE_DENIED`，除非 `overwrite:true` 且用户已开 `allow_overwrite`。
 
@@ -438,7 +449,7 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 | `expected_revision` | string | 是 | 当前工程 revision |
 | `path` | string | 是 | 绝对 `.hshp` 路径，目标已存在时拒绝覆盖 |
 
-返回：`ok`、`path`、`saved_revision`、`current_revision`、`mode: "snapshot_copy"`、`includes_undo_history: false`、`active_project_path`、`active_project_dirty`、`next_action`。不切换当前工程路径、不清除 dirty、不复制媒体。`path` 必须在已授权根内；目标已存在拒绝覆盖（`MCP_OVERWRITE_DENIED`）。
+返回：`ok`、`path`、`saved_revision`、`current_revision`、`mode: "snapshot_copy"`、`includes_undo_history: false`、`active_project_path`、`active_project_dirty`、`next_action`。不切换当前工程路径、不清除 dirty、不复制媒体。`path` 必须在已授权根内；目标已存在拒绝覆盖（`MCP_OVERWRITE_DENIED`）。**这不是当前活动工程的保存/另存**：真正的 `save`/`save_as` 用 5.17 的 `hfs_project`。
 
 ### 5.12 `hfs_settings`
 
@@ -513,6 +524,22 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 | `expected_revision` | string | 否 | 提供时只导出该 revision 的快照，不符返回 `REVISION_CONFLICT` |
 
 返回：`ok`、`snapshot_revision`、`clip_id`、`take_id`、`output_path`、`bytes_written`、`sha256`、`note_count`、`expression_count`、`start_sec`、`end_sec`、`selected_note_indices`。不修改工程、撤销栈或 dirty 状态。文件以原子方式发布；失败不会破坏已有目标。
+
+### 5.17 `hfs_project`
+
+`action` 联合类型（按 `kind` 区分）：
+
+| `kind` | 字段 | 说明 |
+| --- | --- | --- |
+| `status` | — | 读取当前工程元数据与 revision；只读 |
+| `new` | 可选 `discard_unsaved` | 新建空白活动工程；dirty 且未传 `discard_unsaved: true` 返回 `PROJECT_DIRTY` |
+| `open` | `path`；可选 `force`、`discard_unsaved` | 打开授权根内工程；更旧版本保护同 `discard_unsaved`；比当前 App 新的工程返回 `REVISION_CONFLICT`，用户确认后才可 `force:true` |
+| `save` | — | 保存到当前活动工程已有路径；无路径返回 `INVALID_ARGUMENT` 并提示用 `save_as` |
+| `save_as` | `path`；可选 `overwrite` | 保存并切换活动工程；路径必须已授权；覆盖已有文件还需 `allow_overwrite` 且 `overwrite:true` |
+| `import` | `path`；可选 `place_at_playhead`、`import_tempo_map` | 把另一份工程以一步可撤销的 Agent 来源操作导入当前时间线，不替换当前工程 |
+| `close` | 可选 `discard_unsaved` | 以空白工程关闭当前工程；dirty 保护同 `new` |
+
+写动作（除 `status`）需要 `edit_project`；返回 `ok`、`action`、`revision`、`project` 等。`hfs_project.save/save_as` 与 `hfs_save_project` 的 `snapshot_copy` 语义不同。
 
 
 ## 6. Voicebank 工具（P0/P1/P2）
@@ -637,11 +664,11 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `output_path` | string | 是 | 绝对 `.wav` 输出路径 |
+| `output_path` | string | 是 | 绝对 `.wav`/`.mp3`/`.flac` 输出路径（扩展名必须与 `format` 一致） |
 | `start_sec` | number | 是 | 目标起点 |
 | `end_sec` | number | 是 | 目标终点 |
 | `track_ids` | string[] | 是 | 显式参与轨道集合；参考/未选轨道不参与 |
-| `split_tracks_dir` | string | 否 | 导出每轨 WAV 的绝对目录 |
+| `split_tracks_dir` | string | 否 | 导出每轨同格式文件的绝对目录 |
 | `sample_rate` | integer | 否 | 输出采样率 |
 | `apply_pitch_edit` | boolean | 否 | 默认 true |
 | `overwrite` | boolean | 否 | 覆盖已有输出 |
@@ -650,10 +677,14 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 | `library_id` | string | 否 | 可选用 voicebank 报告末字 |
 | `phrase_ids` | string[] | 否 | 可选用 voicebank 报告末字 |
 | `project_copy_path` | string | 否 | 绝对 `.hshp` 工程副本路径；副本媒体指向收集目录（未给 `collect_media_dir` 时使用 `<工程名>_media/`） |
+| `format` | string | 否 | `wav`/`mp3`/`flac`；省略时从扩展名推断；与扩展名不一致返回 `INVALID_ARGUMENT` |
+| `quality` | object | 否 | `{bit_depth?}`（WAV `i16`/`i24`/`f32`，FLAC `i16`/`i24`，MP3 不支持）、`dither?`（`none`/`tpdf`）、`channel_mode?`（`stereo`/`mono`）、`mp3_bitrate?`（`{mode:"cbr",bitrate_kbps}` 或 `{mode:"vbr",quality_index}`）、`flac_compression_level?`（0..8）；与格式不匹配的字段返回 `INVALID_ARGUMENT` |
 
-返回 `ok`、`snapshot_revision`、`start_sec`、`end_sec`、`sample_rate`、`duration_sec`、`output_path`、`participating_tracks`、`split_files[]`、`missing_media[]`、`collected_media[]`、`peak_linear`、`peak_dbfs`、`clipped_samples`、`sample_frames_exported`、`last_word`、`last_clip`、`apply_pitch_edit`、`project_copy`。
+返回 `ok`、`snapshot_revision`、`start_sec`、`end_sec`、`sample_rate`、`duration_sec`、`output_path`、`format`、`quality`、`participating_tracks`、`split_files[]`、`missing_media[]`、`collected_media[]`、`peak_linear`、`peak_dbfs`、`clipped_samples`、`sample_frames_exported`、`last_word`、`last_clip`、`apply_pitch_edit`、`project_copy`。
 
-预算：导出 PCM ≤ 512 MiB（`MAX_EXPORT_PCM_BYTES`）；`track_ids`/`phrase_ids` 等 ID 数组 ≤ 256 项并去重；超限返回 `MCP_RESOURCE_LIMIT`。`output_path`、`split_tracks_dir`、`collect_media_dir`、`project_copy_path` 都必须在已授权根内；覆盖已有文件需 `overwrite:true` 且用户已开 `allow_overwrite`，当前工程/源媒体永不可覆盖。
+MP3 采样率仅支持 8000/11025/12000/16000/22050/24000/32000/44100/48000 Hz；其他值返回 `INVALID_ARGUMENT`（`details.reason="mp3_unsupported_sample_rate"`）。
+
+预算：WAV 导出超过 512 MiB PCM 时自动分块流式渲染（最终 WAV 不受该限制）；MP3/FLAC 导出仍受 512 MiB 预算；`track_ids`/`phrase_ids` 等 ID 数组 ≤ 256 项并去重；超限返回 `MCP_RESOURCE_LIMIT`。`output_path`、`split_tracks_dir`、`collect_media_dir`、`project_copy_path` 都必须在已授权根内；覆盖已有文件需 `overwrite:true` 且用户已开 `allow_overwrite`，当前工程/源媒体永不可覆盖。
 
 ### 6.6 `hfs_voicebank_review`
 
@@ -692,6 +723,7 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 - MIDI：`TAKE_NOT_FOUND`、`NOT_A_MIDI_TAKE`、`MIDI_CONTENT_CONFLICT`（MIDI 哈希过期/并发修改；`details.current_content_hash`）
 - 认证/权限/路径/资源：`MCP_UNAUTHORIZED`（HTTP 401，仅在开启访问令牌时缺少或错误 token）、`MCP_FORBIDDEN`（HTTP 403，Host/Origin）、`MCP_READ_ONLY`、`MCP_UI_CONTROL_DISABLED`、`MCP_PATH_NOT_ALLOWED`、`MCP_OVERWRITE_DENIED`、`MCP_RESOURCE_LIMIT`、`MCP_BUSY`、`MCP_CANCELLED`
 - 会话/历史保护：`SESSION_EXPIRED`（会话空闲 TTL 30 分钟）、`HUMAN_EDIT_WOULD_BE_UNDONE`（跨人类/导入步骤，需 `allow_human_undo:true`）
+- 工程生命周期：`PROJECT_DIRTY`（`hfs_project` 的 new/open/close 会丢弃未保存工程，需先保存或显式 `discard_unsaved:true`）
 - Voicebank：`VOICEBANK_SCHEMA_INVALID`、`MEDIA_HASH_MISMATCH`、`MARK_REFERENCE_INVALID`、`REVIEW_REQUIRED`、`INSUFFICIENT_PREROLL`、`NO_STABLE_REGION`、`PLAN_STALE`、`PHRASE_NOT_FOUND`、`CANDIDATE_NOT_FOUND`、`IO_ERROR`
 
 补充：`playback_rate` 越界（`details.reason="playback_rate_out_of_range"`）、`normalize` 规格/测量无效、`hfs_query` 缺必填字段或未知投影字段、`workspace` 与 `output_wav_path` 同时给出等均返回 `INVALID_ARGUMENT`；`hfs_plan_syllables` 的细调校验码（`PITCH_CONTOUR_INVALID` 等）位于 `details.conflicts[].code`，顶层仍是 `INVALID_ARGUMENT`。`PLAN_STALE` 语义不变，另用于 `replace` 源计划未在本会话成功应用或绑定 clip 已被删除的情况。

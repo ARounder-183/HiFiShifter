@@ -28,6 +28,30 @@ use std::{
 };
 use tauri::Manager;
 
+fn app_preferences(state: &AppState, control: &McpControl) -> Value {
+    let ui = state.ui_settings_snapshot();
+    json!({
+        "mcp": {
+            "token_enabled": control.token_enabled(),
+            "start_on_launch": control.start_on_launch(),
+            "preferred_port": control.preferred_port(),
+            "permissions": control.permissions_value(),
+        },
+        "ui": {
+            "auto_crossfade": ui.auto_crossfade,
+            "split_transition_enabled": ui.split_transition_enabled,
+            "split_transition_mode": ui.split_transition_mode,
+            "split_transition_duration_sec": ui.split_transition_duration_sec,
+            "split_transition_duration_percent": ui.split_transition_duration_percent,
+            "split_transition_curve": ui.split_transition_curve,
+            "lock_param_lines": ui.lock_param_lines,
+            "save_undo_history_by_default": ui.save_undo_history_by_default,
+            "ripple_enabled": ui.ripple_enabled,
+            "ripple_mode": ui.ripple_mode,
+        }
+    })
+}
+
 fn settings(state: &AppState) -> Value {
     let runtime = hifishifter_kernel::time_stretch::current_runtime_stretch_settings();
     json!({
@@ -744,6 +768,7 @@ fn permission_gate(control: &McpControl, request: &EditorRequest) -> Result<(), 
         EditorRequest::VoicebankReview(request) => {
             request.patch.is_some() || request.audit.is_some()
         }
+        EditorRequest::Project(request) => !matches!(request.action, ProjectAction::Status),
         _ => false,
     };
     if requires_edit && !permissions.edit_project {
@@ -842,6 +867,7 @@ async fn run(
                 "gui_revision": seen,
                 "view_sync_pending": seen.as_ref() != Some(&revision),
                 "settings": settings(state),
+                "app_preferences": app_preferences(state, control),
                 "frame_period_ms": 5.0,
                 "algorithm_status": crate::commands::onnx_status_commands::get_onnx_status(),
                 "discovery_dir": super::discovery_dir().map(|p| p.to_string_lossy().into_owned()),
@@ -1805,6 +1831,7 @@ async fn run(
                 "ok": true,
                 "revision": current_revision(state, instance),
                 "data": settings(state),
+                "app_preferences": app_preferences(state, control),
                 "undoable": false
             }))
         }
@@ -1916,6 +1943,19 @@ async fn run(
             }))
         }
         EditorRequest::VoicebankReview(request) => voicebank::execute_review(host, request),
+        EditorRequest::Project(request) => match request.action {
+            ProjectAction::Status => {
+                let state = host.state();
+                let control = host.control();
+                Ok(json!({
+                    "ok": true,
+                    "action": "status",
+                    "project": state.project_meta_payload(),
+                    "revision": current_revision(state, &control.instance_id),
+                }))
+            }
+            action => host.project_action(&action),
+        },
     }
 }
 
@@ -1991,6 +2031,17 @@ fn execute_edit(
                 let allowed = path_safety::ensure_allowed_read(state, control, path, "path")?;
                 *path = path_safety::path_string(&allowed);
             }
+            Operation::ReplaceClipSource {
+                new_source_path, ..
+            } => {
+                let allowed = path_safety::ensure_allowed_read(
+                    state,
+                    control,
+                    new_source_path,
+                    "new_source_path",
+                )?;
+                *new_source_path = path_safety::path_string(&allowed);
+            }
             _ => {}
         }
     }
@@ -1998,10 +2049,11 @@ fn execute_edit(
         scope::validate_operations_fit_scope(&snapshot, expected_scope, &expanded_operations)?;
     }
 
-    let (candidate, created, normalization_receipts) = draft::apply(
+    let (candidate, created, normalization_receipts, operation_receipts) = draft::apply(
         snapshot.clone(),
         &expanded_operations,
         state.ui_settings_snapshot().lock_param_lines,
+        state,
     )?;
     let write_receipts = playback_rate_receipts(&candidate, &created, &expanded_operations);
     let midi_receipts =
@@ -2187,6 +2239,7 @@ fn execute_edit(
         "write_receipts": write_receipts,
         "midi_receipts": midi_receipts,
         "normalization_receipts": normalization_receipts,
+        "operation_receipts": operation_receipts,
         "view_sync_pending": committed,
         "render_state": "check_app_status",
         "replayed": false,

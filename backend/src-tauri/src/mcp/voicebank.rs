@@ -1000,6 +1000,7 @@ fn execute_plan_inner(
             snapshot.clone(),
             &output.edit_operations(),
             state.ui_settings_snapshot().lock_param_lines,
+            state,
         )?;
     }
     if let Some(scope_req) = &request.expected_scope {
@@ -1140,6 +1141,7 @@ pub(super) fn timeline_for_plan(
         snapshot.clone(),
         &operations,
         host.state().ui_settings_snapshot().lock_param_lines,
+        host.state(),
     )?
     .0;
     Ok((applied, plan, operations))

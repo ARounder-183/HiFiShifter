@@ -134,6 +134,7 @@ pub enum McpErrorCode {
     McpResourceLimit,
     SessionExpired,
     HumanEditWouldBeUndone,
+    ProjectDirty,
 }
 
 impl McpErrorCode {
@@ -184,6 +185,7 @@ impl McpErrorCode {
             Self::McpResourceLimit => "MCP_RESOURCE_LIMIT",
             Self::SessionExpired => "SESSION_EXPIRED",
             Self::HumanEditWouldBeUndone => "HUMAN_EDIT_WOULD_BE_UNDONE",
+            Self::ProjectDirty => "PROJECT_DIRTY",
         }
     }
 }
@@ -500,6 +502,57 @@ pub enum Operation {
         #[serde(default)]
         name: Option<String>,
     },
+    /// Glue two or more clips on one track into one baked clip.
+    GlueClips {
+        clip_ids: Vec<String>,
+    },
+    /// Close gaps on one track at/after from_sec using the App's move-linked setting.
+    CloseTrackGaps {
+        track_id: String,
+        from_sec: f64,
+    },
+    /// Replace the source media path of selected clips.
+    ReplaceClipSource {
+        clip_ids: Vec<String>,
+        new_source_path: String,
+        #[serde(default)]
+        replace_same_source: Option<bool>,
+    },
+    /// Flip one Take's playback direction without touching other Takes.
+    SetClipTakeReversed {
+        clip_id: String,
+        take_id: String,
+        reversed: bool,
+    },
+    /// Set one Take's channel conditioning: 0 normal, 1 swap, 2 mono mix,
+    /// 3 mono left, 4 mono right.
+    SetClipTakeChannelMode {
+        clip_id: String,
+        take_id: String,
+        channel_mode: i32,
+    },
+    /// Detect and remove silence from selected clips with the same detector as the GUI.
+    RemoveClipSilence {
+        clip_ids: Vec<String>,
+        #[serde(default)]
+        options: SilenceRemovalOptionsSpec,
+    },
+    /// Scan selected/all clips for fake stereo with the same detector as the GUI.
+    /// dry_run=true only reports; otherwise matching Takes are folded to mono mix.
+    ScanFakeStereo {
+        #[serde(default)]
+        clip_ids: Option<Vec<String>>,
+        #[serde(default)]
+        dry_run: Option<bool>,
+    },
+    /// Split a merged MIDI Take back into its source-file tracks. The first
+    /// selected track keeps the original clip's track; additional tracks become
+    /// new root tracks.
+    SplitMidiClipTracks {
+        clip_id: String,
+        #[serde(default)]
+        track_indices: Vec<usize>,
+    },
     /// Apply a previously planned syllable arrangement atomically. The plan must
     /// still match its library revision and the current project version.
     ApplySyllablePlan {
@@ -510,6 +563,34 @@ pub enum Operation {
     ApplyArrangementPlan {
         plan_id: String,
     },
+}
+
+/// Optional silence-removal settings. Omitted fields use the App's detector defaults.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SilenceRemovalOptionsSpec {
+    /// "rms" (default) | "peak" | "note_blocks".
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub threshold_db: Option<f64>,
+    #[serde(default)]
+    pub adaptive: Option<bool>,
+    #[serde(default)]
+    pub min_silence_ms: Option<f64>,
+    #[serde(default)]
+    pub min_sound_ms: Option<f64>,
+    #[serde(default)]
+    pub padding_ms: Option<f64>,
+    #[serde(default)]
+    pub cut_fade_ms: Option<f64>,
+    /// "close" (default) | "keep" | "split".
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub delete_silent_clips: Option<bool>,
+    #[serde(default)]
+    pub sync_all_takes: Option<bool>,
 }
 
 /// One MIDI note in a take. Times are take source-domain seconds (not project seconds).
@@ -1087,6 +1168,10 @@ pub struct RenderPreviewRequest {
     /// Must be `true` to replace an existing `.wav` file at `output_wav_path`.
     #[serde(default)]
     pub overwrite: Option<bool>,
+    /// Include the same lightweight MIDI monitor synth used by App audition in
+    /// this offline preview. Default false; it never changes the project or export.
+    #[serde(default)]
+    pub include_midi_monitor: Option<bool>,
 }
 
 /// Human-in-the-loop collaboration via the project's built-in Markdown Notebook.
@@ -1473,6 +1558,78 @@ pub struct ExportAudioRequest {
     /// project is collected (into collect_media_dir or a sibling media folder).
     #[serde(default)]
     pub project_copy_path: Option<String>,
+    /// Output format. When omitted it is inferred from `output_path` extension
+    /// (`.wav`, `.mp3`, `.flac`). The extension and this field must agree.
+    #[serde(default)]
+    pub format: Option<AudioExportFormat>,
+    /// Optional encoding quality settings mirroring the App's export dialog.
+    #[serde(default)]
+    pub quality: Option<AudioExportQuality>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioExportFormat {
+    Wav,
+    Mp3,
+    Flac,
+}
+
+impl AudioExportFormat {
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Wav => "wav",
+            Self::Mp3 => "mp3",
+            Self::Flac => "flac",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioExportBitDepth {
+    I16,
+    I24,
+    F32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioExportDither {
+    None,
+    Tpdf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioExportChannelMode {
+    Stereo,
+    Mono,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Mp3BitrateModeSpec {
+    Cbr { bitrate_kbps: u32 },
+    Vbr { quality_index: u8 },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AudioExportQuality {
+    /// WAV 16/24/32-bit float; FLAC 16/24-bit; MP3 ignores it.
+    #[serde(default)]
+    pub bit_depth: Option<AudioExportBitDepth>,
+    /// Integer outputs only; F32 ignores dither.
+    #[serde(default)]
+    pub dither: Option<AudioExportDither>,
+    #[serde(default)]
+    pub channel_mode: Option<AudioExportChannelMode>,
+    #[serde(default)]
+    pub mp3_bitrate: Option<Mp3BitrateModeSpec>,
+    /// FLAC compression level 0..=8 (kernel default 5).
+    #[serde(default)]
+    pub flac_compression_level: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -1561,6 +1718,7 @@ pub enum EditorRequest {
     VoicebankReview(VoicebankReviewRequest),
     Guide(GuideRequest),
     ExportMidi(ExportMidiRequest),
+    Project(ProjectRequest),
 }
 
 impl EditorRequest {
@@ -1588,12 +1746,17 @@ impl EditorRequest {
             Self::VoicebankReview(_) => "hfs_voicebank_review",
             Self::Guide(_) => "hfs_get_guide",
             Self::ExportMidi(_) => "hfs_export_midi",
+            Self::Project(_) => "hfs_project",
         }
     }
 
     pub const fn activity_phase(&self) -> &'static str {
         match self {
-            Self::Edit(_) | Self::History(_) | Self::Notebook(_) | Self::Settings(_) => "editing",
+            Self::Edit(_)
+            | Self::History(_)
+            | Self::Notebook(_)
+            | Self::Settings(_)
+            | Self::Project(_) => "editing",
             Self::RenderPreview(_)
             | Self::ComparePreview(_)
             | Self::ExportAudio(_)
@@ -1640,6 +1803,57 @@ pub struct ExportMidiRequest {
     pub overwrite: Option<bool>,
     #[serde(default)]
     pub expected_revision: Option<String>,
+}
+
+/// Project lifecycle request. Unlike `hfs_save_project` (a non-destructive
+/// snapshot copy), these actions operate on the active App project.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRequest {
+    pub action: ProjectAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProjectAction {
+    /// Read current project path/name/dirty state and revision.
+    Status,
+    /// Replace the active project with a new blank project.
+    New {
+        #[serde(default)]
+        discard_unsaved: Option<bool>,
+    },
+    /// Open a .hshp/.hsp/.json project by absolute path inside an authorized file root.
+    Open {
+        path: String,
+        #[serde(default)]
+        force: Option<bool>,
+        #[serde(default)]
+        discard_unsaved: Option<bool>,
+    },
+    /// Save the active project to its current path. Fails when it has no path.
+    Save,
+    /// Save the active project to an explicit path and make it the active project
+    /// (a real Save As, unlike hfs_save_project snapshot_copy).
+    SaveAs {
+        path: String,
+        #[serde(default)]
+        overwrite: Option<bool>,
+    },
+    /// Import another HiFiShifter project into the active timeline as an undoable edit.
+    Import {
+        path: String,
+        #[serde(default)]
+        place_at_playhead: Option<bool>,
+        #[serde(default)]
+        import_tempo_map: Option<bool>,
+    },
+    /// Close the active project by replacing it with a blank project. Requires
+    /// discard_unsaved=true when the active project is dirty.
+    Close {
+        #[serde(default)]
+        discard_unsaved: Option<bool>,
+    },
 }
 
 /// Set, clear or read the per-MCP-session local workspace. All preview and

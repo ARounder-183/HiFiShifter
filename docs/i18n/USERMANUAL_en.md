@@ -1082,7 +1082,7 @@ The standalone HiFiShifter app can act as a local MCP server so MCP-capable agen
 ### Enable and connect
 
 1. Open the project you want to work on, then **Options → Agent MCP**.
-2. Click **Enable MCP**. The service uses a random free port on `127.0.0.1` (default 39393). Access tokens are off by default; enable **Require an access token** in the same dialog to generate a fresh token on every enable.
+2. Click **Enable MCP**. The service listens on `127.0.0.1` at the preferred port (default 39393; set 1–65535, or 0 for an automatic free port, in the same dialog); if occupied it falls back to a free loopback port. Access tokens are off by default; enable **Require an access token** in the same dialog to generate a fresh token on every enable.
 3. In step 2 choose your client (Cursor / Claude Desktop / Codex, …) or copy the configuration directly:
    - **Streamable HTTP**: with access tokens enabled, fill in both `url` and `headers.Authorization: Bearer ...`; otherwise only `url` is needed. If your client cannot send custom headers, use stdio instead.
    - **stdio bridge**: set `command` to the HiFiShifter executable and the arguments to `--mcp-stdio`. The bridge does not open another window; it finds the active instance and injects the token when enabled.

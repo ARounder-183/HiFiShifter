@@ -1,6 +1,14 @@
 use super::*;
 use hifishifter_mcp::{EditRequest, NormalizeSpec, TrackPatch};
 
+fn apply_test(
+    timeline: TimelineState,
+    operations: &[Operation],
+    move_linked: bool,
+) -> Result<(TimelineState, Value, Vec<Value>, Vec<Value>)> {
+    apply(timeline, operations, move_linked, &AppState::default())
+}
+
 fn project() -> TimelineState {
     let mut tl = TimelineState::default();
     tl.tracks.clear();
@@ -31,7 +39,7 @@ fn batch_failure_does_not_leak_earlier_track_or_curve_edits() {
         },
     ];
     assert_eq!(
-        apply(tl.clone(), &operations, true).unwrap_err().code,
+        apply_test(tl.clone(), &operations, true).unwrap_err().code,
         "TRACK_NOT_FOUND"
     );
     assert_eq!(serde_json::to_value(&tl).unwrap(), before);
@@ -46,7 +54,7 @@ fn aliases_and_parameter_units_are_resolved_in_one_transaction() {
         {"kind":"write_curve","track_id":"lead","param":"volume","start_frame":0,"values":[0.5,0.8]},
         {"kind":"create_track","client_id":"child","name":"Harmony","parent_id":"lead"},
     ]})).unwrap();
-    let (tl, ids, _) = apply(tl, &request.operations, true).unwrap();
+    let (tl, ids, _, _) = apply_test(tl, &request.operations, true).unwrap();
     let lead = ids["lead"].as_str().unwrap();
     let child = ids["child"].as_str().unwrap();
     assert_eq!(
@@ -84,7 +92,7 @@ fn rejects_unknown_parameters_invalid_values_and_disabled_processing() {
         start_frame: 0,
         values: vec![f32::NAN],
     }];
-    assert!(apply(tl.clone(), &bad, true).is_err());
+    assert!(apply_test(tl.clone(), &bad, true).is_err());
     let enabled = [
         Operation::SetStatic {
             track_id: id.clone(),
@@ -98,7 +106,7 @@ fn rejects_unknown_parameters_invalid_values_and_disabled_processing() {
             values: vec![10.0],
         },
     ];
-    let result = apply(tl, &enabled, true);
+    let result = apply_test(tl, &enabled, true);
     assert!(result.is_ok(), "{:?}", result.err());
 }
 
@@ -107,7 +115,7 @@ fn cycle_is_rejected_and_input_timeline_remains_intact() {
     let mut tl = project();
     let parent = tl.tracks[0].id.clone();
     let child = tl.add_track(Some("Child".into()), Some(parent.clone()), None);
-    assert!(apply(
+    assert!(apply_test(
         tl,
         &[Operation::MoveTrack {
             track_id: parent,
@@ -154,7 +162,7 @@ fn imports_and_splits_real_audio_with_source_coordinates_and_persisted_takes() {
             at_sec: 2.1,
         },
     ];
-    let (tl, _, _) = apply(tl, &operations, true).unwrap();
+    let (tl, _, _, _) = apply_test(tl, &operations, true).unwrap();
     assert_eq!(tl.clips.len(), 2);
     let mut clips = tl.clips.clone();
     clips.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
@@ -176,7 +184,7 @@ fn rejects_gain_that_the_native_editor_would_silently_clamp() {
         },
     }];
     assert_eq!(
-        apply(tl, &operations, true).unwrap_err().code,
+        apply_test(tl, &operations, true).unwrap_err().code,
         "INVALID_ARGUMENT"
     );
 }
@@ -217,7 +225,7 @@ fn playback_rate_contract_matches_kernel_and_rejects_silent_clamping() {
 
     // The historical raw157 sample was accepted by MCP's old 0.05..20 check and
     // then silently changed to 0.1 by TimelineState::patch_clip_state.
-    let err = apply(tl.clone(), &[make_import(0.075757)], true).unwrap_err();
+    let err = apply_test(tl.clone(), &[make_import(0.075757)], true).unwrap_err();
     assert_eq!(err.code, "INVALID_ARGUMENT");
     let details = err
         .details
@@ -236,7 +244,7 @@ fn playback_rate_contract_matches_kernel_and_rejects_silent_clamping() {
         .is_some_and(|value| value.contains("clip.playback_rate")));
 
     for rate in [0.1_f32, 10.0_f32] {
-        let (out, ids, _) = apply(tl.clone(), &[make_import(rate)], true).unwrap();
+        let (out, ids, _, _) = apply_test(tl.clone(), &[make_import(rate)], true).unwrap();
         let clip_id = ids["rate_test"].as_str().unwrap();
         let clip = out.clips.iter().find(|clip| clip.id == clip_id).unwrap();
         assert!(
@@ -279,7 +287,7 @@ fn placement_normalization_sets_one_gain_and_reports_the_measurement() {
             ..Default::default()
         }),
     };
-    let (out, ids, receipts) = apply(tl, &[operation], true).unwrap();
+    let (out, ids, receipts, _) = apply_test(tl, &[operation], true).unwrap();
     let clip_id = ids["normalized"].as_str().unwrap();
     let clip = out.clips.iter().find(|clip| clip.id == clip_id).unwrap();
     let expected = 10f64.powf(-10.0 / 20.0) / (1000.0 / 32767.0);
@@ -319,7 +327,7 @@ fn set_tempo_preserves_existing_scale_unless_overridden_or_cleared() {
         }
     ]))
     .unwrap();
-    let (tl_kept, _, _) = apply(tl, &keep_ops, true).unwrap();
+    let (tl_kept, _, _, _) = apply_test(tl, &keep_ops, true).unwrap();
     let tp0 = &tl_kept.tempo_map.as_ref().unwrap()[0];
     assert_eq!(tp0.bpm, 148.0);
     assert_eq!(tp0.scale.as_ref().unwrap().key.as_deref(), Some("Eb"));
@@ -345,7 +353,7 @@ fn set_tempo_preserves_existing_scale_unless_overridden_or_cleared() {
         }
     ]))
     .unwrap();
-    let (tl_updated, _, _) = apply(tl_kept, &set_ops, true).unwrap();
+    let (tl_updated, _, _, _) = apply_test(tl_kept, &set_ops, true).unwrap();
     let pts = tl_updated.tempo_map.as_ref().unwrap();
     assert_eq!(
         pts[0].scale.as_ref().unwrap().notes.as_deref(),
@@ -417,7 +425,7 @@ fn imports_top_k_candidate_takes_and_applies_musical_curve_transforms() {
     ]))
     .unwrap();
 
-    let (tl_after, ids, _) = apply(tl, &ops, true).unwrap();
+    let (tl_after, ids, _, _) = apply_test(tl, &ops, true).unwrap();
     assert_eq!(tl_after.clips.len(), 1);
     let clip_id = ids["ka_slot"].as_str().unwrap();
     let packed = tl_after.clips.iter().find(|c| c.id == clip_id).unwrap();
@@ -491,7 +499,7 @@ fn contour_transform_draws_smooth_and_linear_curve_segments() {
     ]))
     .unwrap();
 
-    let (updated, _, _) = apply(tl, &operations, true).unwrap();
+    let (updated, _, _, _) = apply_test(tl, &operations, true).unwrap();
     let volume = &updated.params_by_root_track[&track].extra_curves["volume"];
     assert!((volume[115] - 0.5).abs() < 0.02);
     assert!((volume[130] - 0.8).abs() < 0.02);
@@ -499,4 +507,294 @@ fn contour_transform_draws_smooth_and_linear_curve_segments() {
     let params = &updated.params_by_root_track[&track];
     assert!((params.extra_curves["breath_gain"][130] - 0.8).abs() < 0.02);
     assert!((params.extra_curves["hifigan_tension"][130] - 30.0).abs() < 0.02);
+}
+
+#[test]
+fn take_geometry_source_and_glue_operations_validate_and_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let replacement = dir.path().join("replacement.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 8000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&replacement, spec).unwrap();
+    for i in 0..4000 {
+        writer
+            .write_sample(((i as f64 * 0.13).sin() * 1000.0) as i16)
+            .unwrap();
+    }
+    writer.finalize().unwrap();
+
+    let mut tl = project();
+    let track = tl.tracks[0].id.clone();
+    let a = tl.add_clip(
+        Some(track.clone()),
+        Some("A".into()),
+        Some(0.0),
+        Some(0.5),
+        None,
+    );
+    let b = tl.add_clip(
+        Some(track.clone()),
+        Some("B".into()),
+        Some(1.0),
+        Some(0.5),
+        None,
+    );
+    for clip_id in [&a, &b] {
+        tl.clips
+            .iter_mut()
+            .find(|clip| &clip.id == clip_id)
+            .unwrap()
+            .sync_take_from_flat();
+    }
+    let a_take = tl.clips.iter().find(|clip| clip.id == a).unwrap().takes[0]
+        .id
+        .clone();
+    let b_take = tl.clips.iter().find(|clip| clip.id == b).unwrap().takes[0]
+        .id
+        .clone();
+
+    let (closed, _, _, _) = apply_test(
+        tl.clone(),
+        &[Operation::CloseTrackGaps {
+            track_id: track.clone(),
+            from_sec: 0.0,
+        }],
+        true,
+    )
+    .unwrap();
+    let moved_b = closed.clips.iter().find(|clip| clip.id == b).unwrap();
+    assert!(
+        (moved_b.start_sec - 0.5).abs() < 1e-6,
+        "{}",
+        moved_b.start_sec
+    );
+
+    let (takes, _, _, receipts) = apply_test(
+        closed,
+        &[
+            Operation::SetClipTakeReversed {
+                clip_id: a.clone(),
+                take_id: a_take.clone(),
+                reversed: true,
+            },
+            Operation::SetClipTakeChannelMode {
+                clip_id: b.clone(),
+                take_id: b_take.clone(),
+                channel_mode: 2,
+            },
+        ],
+        true,
+    )
+    .unwrap();
+    assert!(receipts.is_empty());
+    let a_clip = takes.clips.iter().find(|clip| clip.id == a).unwrap();
+    assert!(a_clip.reversed);
+    assert!(
+        a_clip
+            .takes
+            .iter()
+            .find(|take| take.id == a_take)
+            .unwrap()
+            .reversed
+    );
+    let b_clip = takes.clips.iter().find(|clip| clip.id == b).unwrap();
+    assert_eq!(b_clip.channel_mode, 2);
+    assert_eq!(
+        b_clip
+            .takes
+            .iter()
+            .find(|take| take.id == b_take)
+            .unwrap()
+            .channel_mode,
+        2
+    );
+
+    let (replaced, _, _, _) = apply_test(
+        takes,
+        &[Operation::ReplaceClipSource {
+            clip_ids: vec![a.clone()],
+            new_source_path: replacement.to_string_lossy().to_string(),
+            replace_same_source: None,
+        }],
+        true,
+    )
+    .unwrap();
+    let a_replaced = replaced.clips.iter().find(|clip| clip.id == a).unwrap();
+    assert_eq!(
+        a_replaced.source_path.as_deref(),
+        Some(replacement.to_string_lossy().as_ref())
+    );
+
+    let mut cross = replaced.clone();
+    let other_track = cross.add_track(Some("Other".into()), None, None);
+    let c = cross.add_clip(
+        Some(other_track),
+        Some("C".into()),
+        Some(0.0),
+        Some(0.2),
+        None,
+    );
+    let error = apply_test(
+        cross,
+        &[Operation::GlueClips {
+            clip_ids: vec![a.clone(), c],
+        }],
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "INVALID_ARGUMENT");
+}
+
+#[test]
+fn fake_stereo_scan_defaults_to_dry_run_and_only_applies_when_requested() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("fake-stereo.wav");
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 44_100,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
+    for i in 0..44_100 {
+        let value = (i as f32 * 0.01).sin() * 0.4;
+        writer.write_sample(value).unwrap();
+        writer.write_sample(value).unwrap();
+    }
+    writer.finalize().unwrap();
+
+    let mut tl = project();
+    let track = tl.tracks[0].id.clone();
+    let clip_id = tl.add_clip(
+        Some(track),
+        Some("fake".into()),
+        Some(0.0),
+        Some(1.0),
+        Some(wav.to_string_lossy().to_string()),
+    );
+    {
+        let clip = tl.clips.iter_mut().find(|clip| clip.id == clip_id).unwrap();
+        clip.sync_take_from_flat();
+        clip.takes[0].channel_mode = 0;
+        clip.takes[0].channel_decision = None;
+        hifishifter_kernel::state::TimelineState::populate_clip_file_metadata(clip);
+    }
+
+    let (dry, _, _, receipts) = apply_test(
+        tl.clone(),
+        &[Operation::ScanFakeStereo {
+            clip_ids: Some(vec![clip_id.clone()]),
+            dry_run: None,
+        }],
+        true,
+    )
+    .unwrap();
+    assert_eq!(receipts[0]["kind"], "scan_fake_stereo");
+    assert_eq!(receipts[0]["dry_run"], true);
+    assert_eq!(
+        dry.clips
+            .iter()
+            .find(|clip| clip.id == clip_id)
+            .unwrap()
+            .takes[0]
+            .channel_mode,
+        0
+    );
+
+    let (applied, _, _, receipts) = apply_test(
+        tl,
+        &[Operation::ScanFakeStereo {
+            clip_ids: Some(vec![clip_id.clone()]),
+            dry_run: Some(false),
+        }],
+        true,
+    )
+    .unwrap();
+    assert_eq!(receipts[0]["dry_run"], false);
+    assert_eq!(
+        applied
+            .clips
+            .iter()
+            .find(|clip| clip.id == clip_id)
+            .unwrap()
+            .takes[0]
+            .channel_mode,
+        2
+    );
+}
+
+fn push_vlq(out: &mut Vec<u8>, mut value: u32) {
+    let mut bytes = [0u8; 4];
+    let mut len = 0usize;
+    bytes[len] = (value & 0x7F) as u8;
+    len += 1;
+    value >>= 7;
+    while value > 0 {
+        bytes[len] = ((value & 0x7F) as u8) | 0x80;
+        len += 1;
+        value >>= 7;
+    }
+    for byte in bytes[..len].iter().rev() {
+        out.push(*byte);
+    }
+}
+
+fn raw_midi_track(note: u8) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&[0x00, 0x90, note, 0x64]);
+    push_vlq(&mut data, 480);
+    data.extend_from_slice(&[0x80, note, 0x00]);
+    data.extend_from_slice(&[0x00, 0xFF, 0x2F, 0x00]);
+    let mut track = Vec::new();
+    track.extend_from_slice(b"MTrk");
+    track.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    track.extend_from_slice(&data);
+    track
+}
+
+#[test]
+fn split_midi_clip_tracks_rebuilds_selected_source_tracks_as_root_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let midi = dir.path().join("two-tracks.mid");
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"MThd");
+    bytes.extend_from_slice(&6u32.to_be_bytes());
+    bytes.extend_from_slice(&[0, 1, 0, 2, 0x01, 0xE0]);
+    bytes.extend_from_slice(&raw_midi_track(60));
+    bytes.extend_from_slice(&raw_midi_track(62));
+    std::fs::write(&midi, bytes).unwrap();
+
+    let mut tl = project();
+    let track = tl.tracks[0].id.clone();
+    let clip_id = tl
+        .create_midi_clip(Some(track), 0.0, 1.0, "Merged".into(), None, None)
+        .unwrap();
+    {
+        let clip = tl.clips.iter_mut().find(|clip| clip.id == clip_id).unwrap();
+        clip.midi_take.as_mut().unwrap().source_path = midi.to_string_lossy().to_string();
+    }
+    let tracks_before = tl.tracks.len();
+
+    let (out, _, _, _) = apply_test(
+        tl,
+        &[Operation::SplitMidiClipTracks {
+            clip_id: clip_id.clone(),
+            track_indices: Vec::new(),
+        }],
+        true,
+    )
+    .unwrap();
+
+    assert!(out.clips.iter().all(|clip| clip.id != clip_id));
+    let split: Vec<_> = out.clips.iter().collect();
+    assert_eq!(split.len(), 2);
+    assert_eq!(out.tracks.len(), tracks_before + 1);
+    assert!(split.iter().all(|clip| clip.midi_take.is_some()));
+    assert!(split
+        .iter()
+        .all(|clip| !clip.midi_take.as_ref().unwrap().notes.is_empty()));
 }

@@ -4,6 +4,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -25,6 +26,7 @@ impl EditorBackend for Backend {
 
 struct TestServer {
     url: String,
+    port: u16,
     backend: Arc<Backend>,
     stop: CancellationToken,
     token: Option<String>,
@@ -54,6 +56,7 @@ impl TestServer {
         });
         Self {
             url,
+            port: address.port(),
             backend,
             stop,
             token,
@@ -245,7 +248,7 @@ async fn real_mcp_handshake_lists_typed_tools_and_returns_structured_domain_erro
     )
     .await;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 22, "{listed}");
+    assert_eq!(tools.len(), 23, "{listed}");
     let edit = tools.iter().find(|t| t["name"] == "hfs_edit").unwrap();
     assert!(edit["inputSchema"]
         .to_string()
@@ -383,5 +386,67 @@ async fn discovery_steers_auto_negotiating_clients_to_the_session_protocol() {
         .expect("supportedVersions");
     assert!(versions.iter().any(|v| v == "2025-11-25"), "{value}");
     assert!(!versions.iter().any(|v| v == "2026-07-28"), "{value}");
+    server.stop.cancel();
+}
+
+async fn blocking_probe(port: u16, token: Option<String>) -> Value {
+    tokio::task::spawn_blocking(move || {
+        hifishifter_mcp::server::probe_local_initialize(
+            port,
+            token.as_deref(),
+            Duration::from_secs(3),
+        )
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn connection_probe_initializes_and_closes_its_session() {
+    let server = TestServer::start().await;
+    let token = server.token.clone().unwrap();
+    for attempt in 0..40 {
+        let result = blocking_probe(server.port, Some(token.clone())).await;
+        assert_eq!(result["ok"], true, "attempt {attempt}: {result}");
+        assert_eq!(result["server_name"], "HiFiShifter");
+        assert_eq!(result["session_id_present"], true);
+        assert_eq!(
+            result["session_closed"], true,
+            "attempt {attempt}: {result}"
+        );
+    }
+    server.stop.cancel();
+}
+
+#[tokio::test]
+async fn connection_probe_reports_auth_and_foreign_server_failures() {
+    let server = TestServer::start().await;
+    let denied = blocking_probe(server.port, Some("not-the-token".to_owned())).await;
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert_eq!(denied["code"], "MCP_UNAUTHORIZED");
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let body = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","serverInfo":{"name":"Not-HiFiShifter","version":"1"}}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let foreign = blocking_probe(address.port(), None).await;
+    assert_eq!(foreign["ok"], false, "{foreign}");
+    assert_eq!(foreign["code"], "MCP_CONNECT_FAILED");
+    assert!(foreign["message"]
+        .as_str()
+        .unwrap()
+        .contains("did not identify itself as HiFiShifter"));
     server.stop.cancel();
 }

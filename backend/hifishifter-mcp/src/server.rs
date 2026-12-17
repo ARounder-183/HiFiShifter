@@ -1,7 +1,13 @@
 use std::{
+    collections::HashMap,
     future::Future,
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
+    io::{Read, Write},
+    net::{IpAddr, SocketAddr, TcpStream},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -11,8 +17,10 @@ use axum::{
     middleware::{self, Next},
     response::Response,
 };
+use futures::Stream;
 use rmcp::transport::streamable_http_server::{
-    session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+    session::{local::LocalSessionManager, ServerSseMessage, SessionId, SessionManager},
+    StreamableHttpServerConfig, StreamableHttpService,
 };
 use rmcp::{
     handler::server::{common::schema_for_input, router::tool::ToolRouter},
@@ -243,6 +251,20 @@ impl EditorServer {
     ) -> CallToolResult {
         match parse_tool_args::<SaveRequest>("hfs_save_project", args) {
             Ok(request) => self.call(cancel, EditorRequest::Save(request)).await,
+            Err(result) => result,
+        }
+    }
+
+    #[tool(
+        description = "Manage the active project lifecycle: status, new, open, save, save_as, import, close. Mutating actions require edit_project and authorized paths; unsaved projects are protected unless discard_unsaved=true after explicit user confirmation. Unlike hfs_save_project snapshot_copy, save/save_as operate on the active project.",
+        title = "Manage active project",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false),
+        input_schema = schema_of::<ProjectRequest>(),
+        output_schema = output_schema()
+    )]
+    async fn hfs_project(&self, cancel: CancellationToken, args: JsonObject) -> CallToolResult {
+        match parse_tool_args::<ProjectRequest>("hfs_project", args) {
+            Ok(request) => self.call(cancel, EditorRequest::Project(request)).await,
             Err(result) => result,
         }
     }
@@ -551,7 +573,8 @@ pub fn export_contract_schemas() -> serde_json::Value {
             "hfs_export_audio": schemars::schema_for!(ExportAudioRequest),
             "hfs_voicebank_review": schemars::schema_for!(VoicebankReviewRequest),
             "hfs_get_guide": schemars::schema_for!(GuideRequest),
-            "hfs_export_midi": schemars::schema_for!(ExportMidiRequest)
+            "hfs_export_midi": schemars::schema_for!(ExportMidiRequest),
+            "hfs_project": schemars::schema_for!(ProjectRequest)
         }
     })
 }
@@ -652,6 +675,169 @@ impl ServerHandler for EditorServer {
     }
 }
 
+/// Hard upper bound on simultaneous MCP HTTP sessions for one App instance.
+pub const MAX_HTTP_SESSIONS: usize = 32;
+/// Hard upper bound on simultaneously executing HTTP requests (including SSE streams).
+pub const MAX_HTTP_CONCURRENT_REQUESTS: usize = 64;
+/// Idle sessions are evicted before a new initialize can be rejected. rmcp's
+/// session workers exit after five minutes of inactivity, but its in-memory
+/// manager keeps the dead handle until a DELETE arrives; this grace period
+/// keeps the hard session cap from becoming permanent quota exhaustion.
+const HTTP_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// Wrapper around rmcp's in-memory session manager that enforces a hard cap.
+///
+/// Without this an anonymous loopback client could create unbounded session
+/// workers (each with its own queues and cloned server state). The limit is a
+/// hard limit: excess initialize requests fail immediately instead of queueing.
+struct LimitedSessionManager {
+    inner: LocalSessionManager,
+    active: AtomicUsize,
+    max: usize,
+    last_seen: std::sync::Mutex<HashMap<SessionId, Instant>>,
+}
+
+impl LimitedSessionManager {
+    fn new(max: usize) -> Self {
+        Self {
+            inner: LocalSessionManager::default(),
+            active: AtomicUsize::new(0),
+            max,
+            last_seen: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn touch(&self, id: &SessionId) {
+        self.last_seen
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id.clone(), Instant::now());
+    }
+
+    async fn evict_idle_sessions(&self) {
+        let now = Instant::now();
+        let stale: Vec<SessionId> = self
+            .last_seen
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .filter(|(_, seen)| now.saturating_duration_since(**seen) >= HTTP_SESSION_IDLE_TIMEOUT)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale {
+            let _ = self.close_session(&id).await;
+        }
+    }
+
+    fn io_error(error: impl std::fmt::Display) -> std::io::Error {
+        std::io::Error::other(error.to_string())
+    }
+}
+
+impl SessionManager for LimitedSessionManager {
+    type Error = std::io::Error;
+    type Transport = <LocalSessionManager as SessionManager>::Transport;
+
+    async fn create_session(&self) -> Result<(SessionId, Self::Transport), Self::Error> {
+        self.evict_idle_sessions().await;
+        let next = self.active.fetch_add(1, Ordering::AcqRel) + 1;
+        if next > self.max {
+            self.active.fetch_sub(1, Ordering::AcqRel);
+            return Err(std::io::Error::other(format!(
+                "MCP session limit reached ({})",
+                self.max
+            )));
+        }
+        match self.inner.create_session().await {
+            Ok((id, transport)) => {
+                self.touch(&id);
+                Ok((id, transport))
+            }
+            Err(error) => {
+                self.active.fetch_sub(1, Ordering::AcqRel);
+                Err(Self::io_error(error))
+            }
+        }
+    }
+
+    async fn initialize_session(
+        &self,
+        id: &SessionId,
+        message: rmcp::model::ClientJsonRpcMessage,
+    ) -> Result<rmcp::model::ServerJsonRpcMessage, Self::Error> {
+        self.touch(id);
+        self.inner
+            .initialize_session(id, message)
+            .await
+            .map_err(Self::io_error)
+    }
+
+    async fn has_session(&self, id: &SessionId) -> Result<bool, Self::Error> {
+        self.touch(id);
+        self.inner.has_session(id).await.map_err(Self::io_error)
+    }
+
+    async fn close_session(&self, id: &SessionId) -> Result<(), Self::Error> {
+        let existed = self.inner.has_session(id).await.unwrap_or(false);
+        self.inner.close_session(id).await.map_err(Self::io_error)?;
+        self.last_seen
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id);
+        if existed {
+            self.active.fetch_sub(1, Ordering::AcqRel);
+        }
+        Ok(())
+    }
+
+    async fn create_stream(
+        &self,
+        id: &SessionId,
+        message: rmcp::model::ClientJsonRpcMessage,
+    ) -> Result<impl Stream<Item = ServerSseMessage> + Send + 'static, Self::Error> {
+        self.touch(id);
+        self.inner
+            .create_stream(id, message)
+            .await
+            .map_err(Self::io_error)
+    }
+
+    async fn accept_message(
+        &self,
+        id: &SessionId,
+        message: rmcp::model::ClientJsonRpcMessage,
+    ) -> Result<(), Self::Error> {
+        self.touch(id);
+        self.inner
+            .accept_message(id, message)
+            .await
+            .map_err(Self::io_error)
+    }
+
+    async fn create_standalone_stream(
+        &self,
+        id: &SessionId,
+    ) -> Result<impl Stream<Item = ServerSseMessage> + Send + 'static, Self::Error> {
+        self.touch(id);
+        self.inner
+            .create_standalone_stream(id)
+            .await
+            .map_err(Self::io_error)
+    }
+
+    async fn resume(
+        &self,
+        id: &SessionId,
+        last_event_id: String,
+    ) -> Result<impl Stream<Item = ServerSseMessage> + Send + 'static, Self::Error> {
+        self.touch(id);
+        self.inner
+            .resume(id, last_event_id)
+            .await
+            .map_err(Self::io_error)
+    }
+}
+
 #[derive(Clone)]
 pub struct ServerAuth {
     token: Arc<str>,
@@ -702,6 +888,7 @@ impl ServerAuth {
 struct LocalEndpoint {
     authority: String,
     auth: ServerAuth,
+    request_permits: Arc<tokio::sync::Semaphore>,
 }
 
 fn json_http_response(
@@ -788,7 +975,20 @@ async fn validate_local_request(
             true,
         ));
     }
-    Ok(next.run(request).await)
+    let permit = match endpoint.request_permits.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            return Err(json_http_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                McpErrorCode::McpBusy.as_str(),
+                "MCP request concurrency limit reached; retry after an active request completes",
+                false,
+            ));
+        }
+    };
+    let response = next.run(request).await;
+    drop(permit);
+    Ok(response)
 }
 
 /// Listener is allocated by the App so enabling can synchronously report its real port.
@@ -810,7 +1010,7 @@ pub async fn serve(
             let session_id = uuid::Uuid::new_v4().to_string();
             Ok(EditorServer::new(factory_backend.clone(), session_id))
         },
-        LocalSessionManager::default().into(),
+        Arc::new(LimitedSessionManager::new(MAX_HTTP_SESSIONS)),
         StreamableHttpServerConfig::default()
             .with_legacy_session_mode(true)
             .with_json_response(true)
@@ -824,6 +1024,9 @@ pub async fn serve(
                 LocalEndpoint {
                     authority: address.to_string(),
                     auth,
+                    request_permits: Arc::new(tokio::sync::Semaphore::new(
+                        MAX_HTTP_CONCURRENT_REQUESTS,
+                    )),
                 },
                 validate_local_request,
             ));
@@ -831,6 +1034,363 @@ pub async fn serve(
         .with_graceful_shutdown(cancel.cancelled_owned())
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Result of a real MCP initialize handshake against the local loopback server.
+///
+/// This is intentionally implemented in the protocol crate so the App's
+/// "Test connection" button exercises the exact HTTP path a client uses:
+/// Host header, optional Authorization header, JSON-RPC initialize and
+/// response validation. A bare TCP connect is not sufficient because any
+/// unrelated process could occupy the port.
+pub fn probe_local_initialize(
+    port: u16,
+    token: Option<&str>,
+    timeout: Duration,
+) -> serde_json::Value {
+    let started = Instant::now();
+    let timeout = timeout.max(Duration::from_millis(100));
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {
+                "name": "HiFiShifter MCP connection test",
+                "version": env!("CARGO_PKG_VERSION")
+            }
+        }
+    })
+    .to_string();
+    let mut request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(token) = token.filter(|token| !token.is_empty()) {
+        request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(&body);
+
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = match TcpStream::connect_timeout(&address, timeout) {
+        Ok(stream) => stream,
+        Err(error) => {
+            return serde_json::json!({
+                "ok": false,
+                "code": "MCP_CONNECT_FAILED",
+                "port": port,
+                "latency_ms": started.elapsed().as_millis() as u64,
+                "message": error.to_string()
+            });
+        }
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    if let Err(error) = stream.write_all(request.as_bytes()) {
+        return serde_json::json!({
+            "ok": false,
+            "code": "MCP_CONNECT_FAILED",
+            "port": port,
+            "latency_ms": started.elapsed().as_millis() as u64,
+            "message": format!("failed to send MCP initialize: {error}")
+        });
+    }
+    let response = match read_http_response(&mut stream) {
+        Ok(response) => response,
+        Err(message) => {
+            return serde_json::json!({
+                "ok": false,
+                "code": "MCP_CONNECT_FAILED",
+                "port": port,
+                "latency_ms": started.elapsed().as_millis() as u64,
+                "message": message
+            });
+        }
+    };
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let status = response.status;
+    if status == 401 {
+        return serde_json::json!({
+            "ok": false,
+            "code": "MCP_UNAUTHORIZED",
+            "http_status": status,
+            "port": port,
+            "latency_ms": latency_ms,
+            "message": "The MCP server rejected the connection test token. Re-copy the connection configuration."
+        });
+    }
+    if status == 403 {
+        return serde_json::json!({
+            "ok": false,
+            "code": "MCP_FORBIDDEN",
+            "http_status": status,
+            "port": port,
+            "latency_ms": latency_ms,
+            "message": "The MCP server rejected the loopback Host/Origin policy."
+        });
+    }
+    if status != 200 {
+        return serde_json::json!({
+            "ok": false,
+            "code": "MCP_CONNECT_FAILED",
+            "http_status": status,
+            "port": port,
+            "latency_ms": latency_ms,
+            "message": format!("MCP initialize returned HTTP {status}")
+        });
+    }
+    let parsed: serde_json::Value = match parse_probe_response_body(&response.body) {
+        Ok(value) => value,
+        Err(error) => {
+            return serde_json::json!({
+                "ok": false,
+                "code": "MCP_CONNECT_FAILED",
+                "port": port,
+                "latency_ms": latency_ms,
+                "message": format!("MCP initialize returned invalid JSON: {error}")
+            });
+        }
+    };
+    let server_name = parsed
+        .pointer("/result/serverInfo/name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if server_name != "HiFiShifter" {
+        return serde_json::json!({
+            "ok": false,
+            "code": "MCP_CONNECT_FAILED",
+            "port": port,
+            "latency_ms": latency_ms,
+            "message": "The port answered but did not identify itself as HiFiShifter MCP"
+        });
+    }
+    // A successful initialize allocates an rmcp session. Close it immediately:
+    // leaving test connections behind would consume the 32-session quota after
+    // a few clicks on "Test connection".
+    let session_closed = match response.session_id.as_deref() {
+        Some(session_id) => close_probe_session(port, token, session_id, timeout),
+        None => false,
+    };
+    serde_json::json!({
+        "ok": true,
+        "port": port,
+        "latency_ms": latency_ms,
+        "auth_required": token.is_some_and(|token| !token.is_empty()),
+        "protocol_version": parsed.pointer("/result/protocolVersion").cloned().unwrap_or(serde_json::Value::Null),
+        "server_name": server_name,
+        "server_version": parsed.pointer("/result/serverInfo/version").cloned().unwrap_or(serde_json::Value::Null),
+        "session_id_present": response.session_id.is_some(),
+        "session_closed": session_closed
+    })
+}
+
+/// Best-effort `DELETE /mcp` for the session created by the connection test.
+/// Returns true only when the server answered with a 2xx status.
+fn close_probe_session(
+    port: u16,
+    token: Option<&str>,
+    session_id: &str,
+    timeout: Duration,
+) -> bool {
+    if session_id.is_empty() || session_id.chars().any(|ch| ch == '\r' || ch == '\n') {
+        return false;
+    }
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, timeout) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(timeout.min(Duration::from_millis(1500))));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let mut request = format!(
+        "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nMcp-Session-Id: {session_id}\r\nConnection: close\r\nContent-Length: 0\r\n"
+    );
+    if let Some(token) = token.filter(|token| !token.is_empty()) {
+        request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    request.push_str("\r\n");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buffer = [0u8; 256];
+    match stream.read(&mut buffer) {
+        Ok(read) if read > 0 => {
+            let line_end = buffer[..read]
+                .windows(2)
+                .position(|window| window == b"\r\n")
+                .unwrap_or(read);
+            let status_line = String::from_utf8_lossy(&buffer[..line_end]);
+            status_line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|value| value.parse::<u16>().ok())
+                .is_some_and(|status| (200..300).contains(&status))
+        }
+        _ => false,
+    }
+}
+
+fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>, String> {
+    let mut decoded = Vec::new();
+    let mut position = 0usize;
+    loop {
+        let line_end = raw[position..]
+            .windows(2)
+            .position(|window| window == b"\r\n")
+            .map(|offset| position + offset)
+            .ok_or_else(|| "MCP initialize chunked body has no size line".to_owned())?;
+        let size_line = String::from_utf8_lossy(&raw[position..line_end]);
+        let size_text = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_text, 16)
+            .map_err(|_| "MCP initialize chunked body has an invalid chunk size".to_owned())?;
+        position = line_end + 2;
+        if size == 0 {
+            return Ok(decoded);
+        }
+        let chunk_end = position
+            .checked_add(size)
+            .ok_or_else(|| "MCP initialize chunked body size overflow".to_owned())?;
+        if chunk_end + 2 > raw.len() {
+            return Err("MCP initialize chunked body ended before its declared size".to_owned());
+        }
+        decoded.extend_from_slice(&raw[position..chunk_end]);
+        if &raw[chunk_end..chunk_end + 2] != b"\r\n" {
+            return Err("MCP initialize chunked body has a missing chunk terminator".to_owned());
+        }
+        position = chunk_end + 2;
+    }
+}
+
+fn parse_probe_response_body(body: &[u8]) -> Result<serde_json::Value, String> {
+    let direct_error = match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    // Streamable HTTP initialize can be answered as an SSE stream even when
+    // the server prefers JSON responses (legacy session mode). Select the
+    // JSON-RPC message carried by the event stream's data lines.
+    let text = String::from_utf8_lossy(body);
+    let mut data = String::new();
+    let mut events = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("data:") {
+            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(rest);
+        } else if line.is_empty() && !data.is_empty() {
+            events.push(std::mem::take(&mut data));
+        }
+    }
+    if !data.is_empty() {
+        events.push(data);
+    }
+    for event in events {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&event) {
+            if value.get("result").is_some() || value.get("error").is_some() {
+                return Ok(value);
+            }
+        }
+    }
+    Err(direct_error.to_string())
+}
+
+struct ProbeHttpResponse {
+    status: u16,
+    body: Vec<u8>,
+    session_id: Option<String>,
+}
+
+fn read_http_response(stream: &mut TcpStream) -> Result<ProbeHttpResponse, String> {
+    let mut raw = Vec::new();
+    let mut buffer = [0u8; 8192];
+    let mut header_end = None;
+    while header_end.is_none() {
+        let read = stream
+            .read(&mut buffer)
+            .map_err(|error| format!("failed to read MCP initialize response: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buffer[..read]);
+        header_end = raw.windows(4).position(|window| window == b"\r\n\r\n");
+        if raw.len() > 1024 * 1024 {
+            return Err("MCP initialize response headers exceeded 1 MiB".to_owned());
+        }
+    }
+    let Some(header_end) = header_end else {
+        return Err("MCP initialize returned an incomplete HTTP response".to_owned());
+    };
+    let header_text = String::from_utf8_lossy(&raw[..header_end]).to_string();
+    let mut lines = header_text.split("\r\n");
+    let status_line = lines.next().unwrap_or_default();
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| "MCP initialize returned a malformed status line".to_owned())?;
+    let mut content_length = None;
+    let mut chunked = false;
+    let mut session_id = None;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse::<usize>().ok();
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                chunked = value.to_ascii_lowercase().contains("chunked");
+            } else if name.eq_ignore_ascii_case("mcp-session-id") {
+                let value = value.trim();
+                if !value.is_empty() {
+                    session_id = Some(value.to_owned());
+                }
+            }
+        }
+    }
+    let body_start = header_end + 4;
+    let mut body = raw[body_start..].to_vec();
+    eprintln!(
+        "DEBUG PROBE raw_headers={:?} body_initial={:?} chunked={} cl={:?}",
+        header_text,
+        String::from_utf8_lossy(&body),
+        chunked,
+        content_length
+    );
+    if chunked {
+        let mut rest = Vec::new();
+        stream
+            .read_to_end(&mut rest)
+            .map_err(|error| format!("failed to read chunked MCP initialize body: {error}"))?;
+        body.extend_from_slice(&rest);
+        body = decode_chunked_body(&body)?;
+    } else if let Some(expected) = content_length {
+        if body.len() < expected {
+            while body.len() < expected {
+                let read = stream
+                    .read(&mut buffer)
+                    .map_err(|error| format!("failed to read MCP initialize body: {error}"))?;
+                if read == 0 {
+                    break;
+                }
+                body.extend_from_slice(&buffer[..read]);
+            }
+        }
+        body.truncate(expected);
+    } else {
+        let mut rest = Vec::new();
+        stream
+            .read_to_end(&mut rest)
+            .map_err(|error| format!("failed to read MCP initialize body: {error}"))?;
+        body.extend_from_slice(&rest);
+    }
+    Ok(ProbeHttpResponse {
+        status,
+        body,
+        session_id,
+    })
 }
 
 pub const LOCAL_PORT: u16 = 39393;
@@ -903,6 +1463,16 @@ mod tests {
         assert!(versions.iter().all(ProtocolVersion::has_initialize));
         assert!(!versions.contains(&ProtocolVersion::V_2026_07_28));
         assert!(ProtocolVersion::KNOWN_VERSIONS.contains(&ProtocolVersion::V_2026_07_28));
+    }
+
+    #[tokio::test]
+    async fn limited_session_manager_enforces_the_cap_and_close_frees_a_slot() {
+        let manager = LimitedSessionManager::new(1);
+        let (id, _transport) = manager.create_session().await.unwrap();
+        assert!(manager.create_session().await.is_err());
+        manager.close_session(&id).await.unwrap();
+        let (replacement, _transport) = manager.create_session().await.unwrap();
+        manager.close_session(&replacement).await.unwrap();
     }
 
     #[test]

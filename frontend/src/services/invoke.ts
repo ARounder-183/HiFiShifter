@@ -278,7 +278,7 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 fileRoots: args[3],
             };
         case "set_mcp_preferences":
-            return { tokenEnabled: args[0], startOnLaunch: args[1] };
+            return { tokenEnabled: args[0], startOnLaunch: args[1], preferredPort: args[2] };
         case "acknowledge_mcp_view":
             return { revision: args[0] };
         case "reply_mcp_view":

@@ -7,7 +7,11 @@ use super::{
     midi, path_safety, preview, voicebank,
 };
 use hifishifter_kernel::state::TimelineState;
-use hifishifter_mcp::{ExportAudioRequest, ExportMidiRequest, McpErrorCode, MAX_ID_ARRAY_ITEMS};
+use hifishifter_mcp::{
+    AudioExportBitDepth, AudioExportChannelMode, AudioExportDither, AudioExportFormat,
+    AudioExportQuality, ExportAudioRequest, ExportMidiRequest, McpErrorCode, Mp3BitrateModeSpec,
+    MAX_EXPORT_PCM_BYTES, MAX_ID_ARRAY_ITEMS,
+};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -91,60 +95,138 @@ fn copy_media_paths(
     Ok(copied)
 }
 
-fn validate_output_path(raw: &str, overwrite: bool) -> Result<PathBuf, Failure> {
-    let path = Path::new(raw);
-    if !path.is_absolute()
-        || path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_none_or(|ext| !ext.eq_ignore_ascii_case("wav"))
-    {
-        return Err(Failure::new(
-            McpErrorCode::InvalidArgument.as_str(),
-            "output_path must be an absolute .wav path",
-        ));
+fn format_from_extension(path: &Path) -> Option<AudioExportFormat> {
+    let ext = path.extension().and_then(|ext| ext.to_str())?;
+    match ext.to_ascii_lowercase().as_str() {
+        "wav" => Some(AudioExportFormat::Wav),
+        "mp3" => Some(AudioExportFormat::Mp3),
+        "flac" => Some(AudioExportFormat::Flac),
+        _ => None,
     }
-    let _ = overwrite;
-    Ok(path.to_path_buf())
 }
 
-fn wav_peak_summary(path: &Path) -> Result<(f64, u64, u64), String> {
-    let mut reader = hound::WavReader::open(path).map_err(|error| error.to_string())?;
-    let spec = reader.spec();
-    let mut peak = 0.0f64;
-    let mut clipped = 0u64;
-    let mut samples = 0u64;
-    if spec.sample_format == hound::SampleFormat::Float {
-        for sample in reader.samples::<f32>() {
-            let value = sample.map_err(|error| error.to_string())? as f64;
-            samples += 1;
-            let abs = value.abs();
-            if abs > peak {
-                peak = abs;
-            }
-            if abs > 1.0 {
-                clipped += 1;
-            }
+fn validate_output_path(
+    raw: &str,
+    requested_format: Option<AudioExportFormat>,
+) -> Result<(PathBuf, AudioExportFormat), Failure> {
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err(Failure::new(
+            McpErrorCode::InvalidArgument.as_str(),
+            "output_path must be an absolute .wav, .mp3 or .flac path",
+        ));
+    }
+    let inferred = format_from_extension(path).ok_or_else(|| {
+        Failure::new(
+            McpErrorCode::InvalidArgument.as_str(),
+            "output_path must end in .wav, .mp3 or .flac",
+        )
+    })?;
+    if let Some(requested) = requested_format {
+        if requested != inferred {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "output_path extension and format disagree",
+            )
+            .with_details(json!({
+                "path": raw,
+                "format": requested,
+                "extension": inferred,
+                "next_action": "Use a matching extension or omit format so it is inferred from the path."
+            })));
         }
-    } else {
-        let scale = if spec.bits_per_sample == 0 {
-            1.0
-        } else {
-            (1u64 << (spec.bits_per_sample - 1)) as f64
-        };
-        for sample in reader.samples::<i32>() {
-            let value = sample.map_err(|error| error.to_string())? as f64 / scale;
-            samples += 1;
-            let abs = value.abs();
-            if abs > peak {
-                peak = abs;
+    }
+    Ok((path.to_path_buf(), inferred))
+}
+
+fn build_output_spec(
+    format: AudioExportFormat,
+    quality: Option<&AudioExportQuality>,
+) -> Result<crate::encode::OutputSpec, Failure> {
+    let mut spec = crate::encode::OutputSpec::default();
+    spec.format = match format {
+        AudioExportFormat::Wav => crate::encode::OutputFormat::Wav,
+        AudioExportFormat::Mp3 => crate::encode::OutputFormat::Mp3,
+        AudioExportFormat::Flac => crate::encode::OutputFormat::Flac,
+    };
+    let Some(quality) = quality else {
+        return Ok(spec);
+    };
+    if let Some(depth) = quality.bit_depth {
+        match (format, depth) {
+            (AudioExportFormat::Wav, AudioExportBitDepth::I16) => {
+                spec.wav.bit_depth = crate::encode::WavBitDepth::I16
             }
-            if abs > 1.0 {
-                clipped += 1;
+            (AudioExportFormat::Wav, AudioExportBitDepth::I24) => {
+                spec.wav.bit_depth = crate::encode::WavBitDepth::I24
+            }
+            (AudioExportFormat::Wav, AudioExportBitDepth::F32) => {
+                spec.wav.bit_depth = crate::encode::WavBitDepth::F32
+            }
+            (AudioExportFormat::Flac, AudioExportBitDepth::I16) => {
+                spec.flac.bit_depth = crate::encode::FlacBitDepth::I16
+            }
+            (AudioExportFormat::Flac, AudioExportBitDepth::I24) => {
+                spec.flac.bit_depth = crate::encode::FlacBitDepth::I24
+            }
+            (AudioExportFormat::Flac, AudioExportBitDepth::F32) => {
+                return Err(Failure::new(
+                    McpErrorCode::InvalidArgument.as_str(),
+                    "FLAC export supports i16 or i24 bit depth, not f32",
+                ))
+            }
+            (AudioExportFormat::Mp3, _) => {
+                return Err(Failure::new(
+                    McpErrorCode::InvalidArgument.as_str(),
+                    "bit_depth is not applicable to MP3 export",
+                ))
             }
         }
     }
-    Ok((peak, clipped, samples))
+    if let Some(dither) = quality.dither {
+        spec.dither = match dither {
+            AudioExportDither::None => crate::encode::DitherMode::None,
+            AudioExportDither::Tpdf => crate::encode::DitherMode::Tpdf,
+        };
+    }
+    if let Some(channel_mode) = quality.channel_mode {
+        spec.channel_mode = match channel_mode {
+            AudioExportChannelMode::Stereo => crate::encode::ChannelMode::Stereo,
+            AudioExportChannelMode::Mono => crate::encode::ChannelMode::Mono,
+        };
+    }
+    if let Some(mp3) = &quality.mp3_bitrate {
+        if format != AudioExportFormat::Mp3 {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "mp3_bitrate is only valid for MP3 export",
+            ));
+        }
+        spec.mp3.mode = match mp3 {
+            Mp3BitrateModeSpec::Cbr { bitrate_kbps } => crate::encode::Mp3BitrateMode::Cbr {
+                bitrate_kbps: *bitrate_kbps,
+            },
+            Mp3BitrateModeSpec::Vbr { quality_index } => crate::encode::Mp3BitrateMode::Vbr {
+                quality_index: *quality_index,
+            },
+        };
+    }
+    if let Some(level) = quality.flac_compression_level {
+        if format != AudioExportFormat::Flac {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "flac_compression_level is only valid for FLAC export",
+            ));
+        }
+        if level > 8 {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "flac_compression_level must be in 0..=8",
+            ));
+        }
+        spec.flac.compression_level = level;
+    }
+    Ok(spec)
 }
 
 fn missing_media(timeline: &TimelineState) -> Vec<String> {
@@ -173,7 +255,11 @@ struct RenderedWav {
     samples: u64,
 }
 
-fn render_wav_atomic(
+fn wav_should_stream(format: AudioExportFormat, requested_bytes: u64) -> bool {
+    format == AudioExportFormat::Wav && requested_bytes > MAX_EXPORT_PCM_BYTES
+}
+
+fn render_audio_atomic(
     state: &crate::state::AppState,
     control: &super::McpControl,
     timeline: &TimelineState,
@@ -183,6 +269,8 @@ fn render_wav_atomic(
     sample_rate: u32,
     apply_pitch_edit: bool,
     overwrite: bool,
+    format: AudioExportFormat,
+    quality: Option<&AudioExportQuality>,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<RenderedWav, Failure> {
     let raw = path_safety::path_string(output);
@@ -194,12 +282,30 @@ fn render_wav_atomic(
             "export cancelled before render",
         ));
     }
+    if format == AudioExportFormat::Wav {
+        let (_, requested_bytes) =
+            preview::pcm_budget_bytes(start_sec, end_sec, sample_rate, "export_audio")?;
+        if wav_should_stream(format, requested_bytes) {
+            return render_wav_streaming_target(
+                state,
+                &target,
+                timeline,
+                start_sec,
+                end_sec,
+                sample_rate,
+                apply_pitch_edit,
+                overwrite,
+                quality,
+                cancel,
+            );
+        }
+    }
     let parent = target
         .parent()
         .ok_or_else(|| Failure::new("SAVE_FAILED", "missing parent directory"))?;
     let temp = tempfile::Builder::new()
         .prefix(".hfs-export-")
-        .suffix(".wav")
+        .suffix(&format!(".{}", format.extension()))
         .tempfile_in(parent)
         .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
     let temp_path = temp.into_temp_path();
@@ -211,25 +317,28 @@ fn render_wav_atomic(
         end_sec: Some(end_sec),
         stretch: crate::time_stretch::resolved_external_stretch_algorithm(),
         apply_pitch_edit,
-        output: crate::encode::OutputSpec::wav_32f(),
+        output: build_output_spec(format, quality)?,
         quality_preset: crate::mixdown::QualityPreset::Export,
         cancel_flag: cancel.cloned(),
         progress: None,
         gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
         cache_stats: None,
     };
-    if let Err(error) = crate::mixdown::render_mixdown_to_file(timeline, &temp_path, opts) {
-        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+    let mix_result = match crate::mixdown::render_mixdown_to_file(timeline, &temp_path, opts) {
+        Ok(result) => result,
+        Err(error) => {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(Failure::new(
+                    "MCP_CANCELLED",
+                    "export cancelled during render",
+                ));
+            }
             return Err(Failure::new(
-                "MCP_CANCELLED",
-                "export cancelled during render",
+                McpErrorCode::SaveFailed.as_str(),
+                format!("long audio export failed: {error}"),
             ));
         }
-        return Err(Failure::new(
-            McpErrorCode::SaveFailed.as_str(),
-            format!("long audio export failed: {error}"),
-        ));
-    }
+    };
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -238,8 +347,9 @@ fn render_wav_atomic(
     file.sync_all()
         .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
     let (bytes, sha256) = path_safety::file_length_and_sha(&mut file)?;
-    let (peak, clipped, samples) =
-        wav_peak_summary(&temp_path).map_err(|error| Failure::new("SAVE_FAILED", error))?;
+    let peak = mix_result.peak_linear as f64;
+    let clipped = mix_result.clipped_samples;
+    let samples = mix_result.sample_frames;
     if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return Err(Failure::new(
             "MCP_CANCELLED",
@@ -346,6 +456,164 @@ fn write_project_copy(
     Ok(())
 }
 
+fn render_wav_streaming_target(
+    state: &crate::state::AppState,
+    target: &Path,
+    timeline: &TimelineState,
+    start_sec: f64,
+    end_sec: f64,
+    sample_rate: u32,
+    apply_pitch_edit: bool,
+    overwrite: bool,
+    quality: Option<&AudioExportQuality>,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<RenderedWav, Failure> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| Failure::new("SAVE_FAILED", "missing parent directory"))?;
+    let total_frames =
+        preview::pcm_budget_bytes(start_sec, end_sec, sample_rate, "export_audio")?.0;
+    let final_spec = build_output_spec(AudioExportFormat::Wav, quality)?;
+    let channels = if final_spec.channel_mode == crate::encode::ChannelMode::Mono {
+        1u16
+    } else {
+        2u16
+    };
+    let mut chunk_spec = build_output_spec(AudioExportFormat::Wav, None)?;
+    chunk_spec.channel_mode = final_spec.channel_mode;
+    // Keep each chunk's float PCM comfortably below the ordinary 512 MiB
+    // budget; the final file can then be arbitrarily long.
+    let max_chunk_bytes = 64u64 * 1024 * 1024;
+    let chunk_frames = (max_chunk_bytes / (channels as u64 * 4)).max(sample_rate as u64);
+
+    let temp = tempfile::Builder::new()
+        .prefix(".hfs-export-")
+        .suffix(".wav")
+        .tempfile_in(parent)
+        .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+    let temp_path = temp.into_temp_path();
+    let _ = fs::remove_file(&temp_path);
+    let mut encoder = crate::encode::create_encoder(
+        &temp_path,
+        &final_spec,
+        channels,
+        sample_rate,
+        cancel.cloned(),
+    )
+    .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+
+    let mut peak = 0.0f32;
+    let mut clipped = 0u64;
+    let mut position = 0u64;
+    while position < total_frames {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err(Failure::new(
+                "MCP_CANCELLED",
+                "export cancelled during streaming render",
+            ));
+        }
+        let end_frame = (position + chunk_frames).min(total_frames);
+        let chunk_start_sec = start_sec + position as f64 / sample_rate as f64;
+        let chunk_end_sec = start_sec + end_frame as f64 / sample_rate as f64;
+        let chunk_temp = tempfile::Builder::new()
+            .prefix(".hfs-export-chunk-")
+            .suffix(".wav")
+            .tempfile_in(parent)
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        let chunk_path = chunk_temp.into_temp_path();
+        let _ = fs::remove_file(&chunk_path);
+        let opts = crate::mixdown::MixdownOptions {
+            sample_rate,
+            start_sec: chunk_start_sec,
+            end_sec: Some(chunk_end_sec),
+            stretch: crate::time_stretch::resolved_external_stretch_algorithm(),
+            apply_pitch_edit,
+            output: chunk_spec.clone(),
+            quality_preset: crate::mixdown::QualityPreset::Export,
+            cancel_flag: cancel.cloned(),
+            progress: None,
+            gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
+            cache_stats: None,
+        };
+        let chunk_result = crate::mixdown::render_mixdown_to_file(timeline, &chunk_path, opts)
+            .map_err(|error| {
+                if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                    Failure::new("MCP_CANCELLED", "export cancelled during streaming render")
+                } else {
+                    Failure::new(
+                        McpErrorCode::SaveFailed.as_str(),
+                        format!("long audio export chunk failed: {error}"),
+                    )
+                }
+            })?;
+        if chunk_result.sample_rate != sample_rate || chunk_result.channels != channels {
+            return Err(Failure::new(
+                McpErrorCode::SaveFailed.as_str(),
+                "streaming chunk sample rate/channel layout changed unexpectedly",
+            ));
+        }
+        let mut reader = hound::WavReader::open(&chunk_path)
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        let mut buffer: Vec<f32> = Vec::with_capacity(8192 * channels as usize);
+        for sample in reader.samples::<f32>() {
+            let value = sample.map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+            let value = if value.is_finite() { value } else { 0.0 };
+            let abs = value.abs();
+            if abs > peak {
+                peak = abs;
+            }
+            if abs > 1.0 {
+                clipped += 1;
+            }
+            buffer.push(value);
+            if buffer.len() >= 8192 * channels as usize {
+                encoder
+                    .push(&buffer)
+                    .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+                buffer.clear();
+            }
+        }
+        if !buffer.is_empty() {
+            encoder
+                .push(&buffer)
+                .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        }
+        position = end_frame;
+    }
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(Failure::new(
+            "MCP_CANCELLED",
+            "export cancelled before publish",
+        ));
+    }
+    encoder
+        .finish()
+        .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&temp_path)
+        .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+    file.sync_all()
+        .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+    let (bytes, sha256) = path_safety::file_length_and_sha(&mut file)?;
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(Failure::new(
+            "MCP_CANCELLED",
+            "export cancelled before publish",
+        ));
+    }
+    path_safety::publish_temp_path(state, target, temp_path, overwrite)?;
+    Ok(RenderedWav {
+        path: target.to_path_buf(),
+        bytes,
+        sha256,
+        peak: peak as f64,
+        clipped,
+        samples: total_frames,
+    })
+}
+
 pub(super) fn execute_export(
     host: &dyn McpRuntimeHost,
     request: ExportAudioRequest,
@@ -412,12 +680,38 @@ pub(super) fn execute_export(
             "sample_rate must be in 8000..=96000",
         ));
     }
-    preview::ensure_pcm_budget(
+    let overwrite = request.overwrite == Some(true);
+    let (output_raw, export_format) = validate_output_path(&request.output_path, request.format)?;
+    if export_format == AudioExportFormat::Mp3
+        && !hifishifter_kernel::encode::MP3_SAMPLE_RATES.contains(&sample_rate)
+    {
+        return Err(Failure::new(
+            McpErrorCode::InvalidArgument.as_str(),
+            format!(
+                "MP3 export does not support {sample_rate} Hz; use one of {:?}",
+                hifishifter_kernel::encode::MP3_SAMPLE_RATES
+            ),
+        )
+        .with_details(json!({
+            "reason": "mp3_unsupported_sample_rate",
+            "sample_rate": sample_rate,
+            "supported_sample_rates": hifishifter_kernel::encode::MP3_SAMPLE_RATES
+        })));
+    }
+    let (_, requested_pcm_bytes) = preview::pcm_budget_bytes(
         request.start_sec,
         request.end_sec,
         sample_rate,
         "export_audio",
     )?;
+    if export_format != AudioExportFormat::Wav || requested_pcm_bytes <= MAX_EXPORT_PCM_BYTES {
+        preview::ensure_pcm_budget(
+            request.start_sec,
+            request.end_sec,
+            sample_rate,
+            "export_audio",
+        )?;
+    }
     let state = host.state();
     let control = host.control();
     let instance = &control.instance_id;
@@ -437,8 +731,6 @@ pub(super) fn execute_export(
             "export cancelled before snapshot setup",
         ));
     }
-    let overwrite = request.overwrite == Some(true);
-    let output_raw = validate_output_path(&request.output_path, overwrite)?;
     let output = path_safety::ensure_allowed_output(
         state,
         control,
@@ -516,7 +808,7 @@ pub(super) fn execute_export(
         project_media_dir = Some(media_dir);
     }
 
-    let rendered = render_wav_atomic(
+    let rendered = render_audio_atomic(
         state,
         control,
         &selected,
@@ -526,6 +818,8 @@ pub(super) fn execute_export(
         sample_rate,
         apply_pitch_edit,
         overwrite,
+        export_format,
+        request.quality.as_ref(),
         cancel,
     )?;
     let mut split_files = Vec::new();
@@ -561,8 +855,8 @@ pub(super) fn execute_export(
                 .chars()
                 .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
                 .collect();
-            let path = dir.join(format!("{index:02}_{safe}.wav"));
-            let rendered = render_wav_atomic(
+            let path = dir.join(format!("{index:02}_{safe}.{}", export_format.extension()));
+            let rendered = render_audio_atomic(
                 state,
                 control,
                 &one,
@@ -572,6 +866,8 @@ pub(super) fn execute_export(
                 sample_rate,
                 apply_pitch_edit,
                 overwrite,
+                export_format,
+                request.quality.as_ref(),
                 cancel,
             )?;
             split_files.push(json!({
@@ -628,6 +924,8 @@ pub(super) fn execute_export(
         "start_sec": request.start_sec,
         "end_sec": request.end_sec,
         "sample_rate": sample_rate,
+        "format": export_format,
+        "quality": request.quality,
         "duration_sec": request.end_sec - request.start_sec,
         "output_path": path_safety::path_string(&rendered.path),
         "bytes_written": rendered.bytes,
@@ -779,4 +1077,103 @@ pub(super) fn execute_export_midi(
         "end_sec": if end.is_finite() { Some(end) } else { None },
         "selected_note_indices": request.note_indices,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_format_must_match_the_output_extension() {
+        let directory = std::env::temp_dir();
+        let wav = directory.join("mcp-export-contract.wav");
+        let (_, format) =
+            validate_output_path(&wav.to_string_lossy(), Some(AudioExportFormat::Wav)).unwrap();
+        assert_eq!(format, AudioExportFormat::Wav);
+        assert_eq!(
+            validate_output_path(&wav.to_string_lossy(), Some(AudioExportFormat::Mp3))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            validate_output_path(
+                &directory.join("mcp-export-contract.ogg").to_string_lossy(),
+                None
+            )
+            .unwrap_err()
+            .code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            validate_output_path("relative.wav", None).unwrap_err().code,
+            "INVALID_ARGUMENT"
+        );
+    }
+
+    #[test]
+    fn export_quality_fields_are_validated_against_the_selected_format() {
+        let quality = AudioExportQuality {
+            mp3_bitrate: Some(Mp3BitrateModeSpec::Cbr { bitrate_kbps: 128 }),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_output_spec(AudioExportFormat::Wav, Some(&quality))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        assert!(build_output_spec(AudioExportFormat::Mp3, Some(&quality)).is_ok());
+
+        let flac_quality = AudioExportQuality {
+            bit_depth: Some(AudioExportBitDepth::F32),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_output_spec(AudioExportFormat::Flac, Some(&flac_quality))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            build_output_spec(
+                AudioExportFormat::Flac,
+                Some(&AudioExportQuality {
+                    flac_compression_level: Some(9),
+                    ..Default::default()
+                })
+            )
+            .unwrap_err()
+            .code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            build_output_spec(
+                AudioExportFormat::Mp3,
+                Some(&AudioExportQuality {
+                    bit_depth: Some(AudioExportBitDepth::I16),
+                    ..Default::default()
+                })
+            )
+            .unwrap_err()
+            .code,
+            "INVALID_ARGUMENT"
+        );
+    }
+
+    #[test]
+    fn wav_streaming_decision_uses_the_pcm_budget_and_format() {
+        assert!(!wav_should_stream(
+            AudioExportFormat::Wav,
+            MAX_EXPORT_PCM_BYTES
+        ));
+        assert!(wav_should_stream(
+            AudioExportFormat::Wav,
+            MAX_EXPORT_PCM_BYTES + 1
+        ));
+        assert!(!wav_should_stream(
+            AudioExportFormat::Mp3,
+            MAX_EXPORT_PCM_BYTES + 1
+        ));
+    }
 }

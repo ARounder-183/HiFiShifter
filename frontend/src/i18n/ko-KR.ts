@@ -17,6 +17,9 @@ export const koKR = {
         "기본값은 꺼짐입니다. 꺼져 있으면 이 컴퓨터의 모든 프로세스가 연결할 수 있으므로 신뢰할 수 있는 환경에서만 사용하세요. 켜면 MCP를 활성화할 때마다 새 token이 생성됩니다.",
     mcp_preference_start_on_launch: "HiFiShifter 시작 시 MCP 자동 활성화",
     mcp_preference_start_on_launch_hint: "저장된 권한과 포트 설정을 사용합니다(39393 우선).",
+    mcp_preference_port: "MCP 우선 포트",
+    mcp_preference_port_hint:
+        "기본 39393. 0은 OS 자동 할당입니다. 사용 중이면 자동으로 빈 포트로 대체합니다.",
     mcp_preferences_saved: "MCP 기본 설정이 저장되었습니다",
     mcp_preferences_failed: "MCP 기본 설정을 업데이트하지 못했습니다: {message}",
     mcp_token_restarted:

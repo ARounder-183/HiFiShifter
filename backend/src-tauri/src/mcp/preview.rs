@@ -173,9 +173,46 @@ pub(super) fn execute_render_preview(
         cache_stats: Some(cache_stats.clone()),
     };
 
-    let (out_rate, out_channels, duration_sec, interleaved) =
+    let (out_rate, out_channels, duration_sec, mut interleaved) =
         crate::mixdown::render_mixdown_interleaved(&preview_tl, opts)
             .map_err(|e| Failure::new("PREVIEW_RENDER_FAILED", e))?;
+
+    let mut midi_monitor_included = false;
+    let mut midi_monitor_clip_ids: Vec<String> = Vec::new();
+    if request.include_midi_monitor == Some(true) {
+        let schedule =
+            hifishifter_kernel::midi_preview::MidiPreviewSchedule::from_timeline(&preview_tl);
+        if !schedule.is_empty() {
+            let frames = interleaved.len() / out_channels.max(1) as usize;
+            let mut scratch = vec![0.0f32; frames.saturating_mul(2)];
+            let start_frame = (request.start_sec.max(0.0) * out_rate as f64).round() as u64;
+            let end_frame = start_frame.saturating_add(frames as u64);
+            hifishifter_kernel::midi_preview::mix_into_interleaved(
+                &mut scratch,
+                &schedule,
+                start_frame,
+                end_frame,
+                out_rate,
+            );
+            if out_channels == 2 {
+                for (target, sample) in interleaved.iter_mut().zip(scratch) {
+                    *target += sample;
+                }
+            } else if out_channels == 1 {
+                for (index, target) in interleaved.iter_mut().enumerate() {
+                    let left = scratch.get(index * 2).copied().unwrap_or(0.0);
+                    let right = scratch.get(index * 2 + 1).copied().unwrap_or(0.0);
+                    *target += (left + right) * 0.5;
+                }
+            }
+            midi_monitor_included = true;
+            midi_monitor_clip_ids = schedule
+                .clips
+                .iter()
+                .map(|clip| clip.clip_id.clone())
+                .collect();
+        }
+    }
 
     let metrics = compute_acoustic_metrics(
         &interleaved,
@@ -237,6 +274,8 @@ pub(super) fn execute_render_preview(
             "sample_rate": out_rate,
             "channels": out_channels,
             "apply_pitch_edit": apply_pitch_edit,
+            "include_midi_monitor": midi_monitor_included,
+            "midi_monitor_clip_ids": midi_monitor_clip_ids,
             "local_file": true,
             "files": [{
                 "path": workspace::path_string(&written.path),
@@ -269,6 +308,8 @@ pub(super) fn execute_render_preview(
         "sample_rate": out_rate,
         "channels": out_channels,
         "apply_pitch_edit": apply_pitch_edit,
+        "include_midi_monitor": midi_monitor_included,
+        "midi_monitor_clip_ids": midi_monitor_clip_ids,
         "output_wav_path": workspace::path_string(&written.path),
         "bytes_written": written.bytes,
         "sha256": written.sha256,
@@ -325,7 +366,7 @@ fn check_expected_revision(expected: Option<&str>, revision: &str) -> Result<(),
     Ok(())
 }
 
-pub(super) fn ensure_pcm_budget(
+pub(super) fn pcm_budget_bytes(
     start_sec: f64,
     end_sec: f64,
     sample_rate: u32,
@@ -343,6 +384,16 @@ pub(super) fn ensure_pcm_budget(
     let requested_bytes = frames
         .saturating_mul(2)
         .saturating_mul(std::mem::size_of::<f32>() as u64);
+    Ok((frames, requested_bytes))
+}
+
+pub(super) fn ensure_pcm_budget(
+    start_sec: f64,
+    end_sec: f64,
+    sample_rate: u32,
+    context: &str,
+) -> Result<(u64, u64), Failure> {
+    let (frames, requested_bytes) = pcm_budget_bytes(start_sec, end_sec, sample_rate, context)?;
     if requested_bytes > MAX_EXPORT_PCM_BYTES {
         return Err(Failure::new(
             "MCP_RESOURCE_LIMIT",

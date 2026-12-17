@@ -17,6 +17,9 @@ export const zhTW = {
         "預設關閉。關閉時本機任何程序都可連線，僅建議在可信環境使用；開啟後每次啟用都會產生新 token。",
     mcp_preference_start_on_launch: "啟動 HiFiShifter 時自動啟用 MCP",
     mcp_preference_start_on_launch_hint: "使用已儲存的權限與連接埠設定（優先 39393）。",
+    mcp_preference_port: "MCP 優先連接埠",
+    mcp_preference_port_hint:
+        "預設 39393；填 0 使用系統自動分配。連接埠被佔用時 App 會自動回退到可用連接埠。",
     mcp_preferences_saved: "MCP 偏好設定已儲存",
     mcp_preferences_failed: "MCP 偏好設定更新失敗：{message}",
     mcp_token_restarted: "權杖設定已變更，MCP 服務已重新啟動；請重新複製連線設定。",

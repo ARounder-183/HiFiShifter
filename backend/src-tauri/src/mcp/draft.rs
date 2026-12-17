@@ -1,4 +1,5 @@
 //! Validate on an isolated timeline, then commit with compare-and-swap under the live timeline lock.
+use crate::state::AppState;
 use hifishifter_kernel::{
     editor::{params, ParamHost},
     state::*,
@@ -265,7 +266,8 @@ pub(super) fn apply(
     timeline: TimelineState,
     operations: &[Operation],
     move_linked: bool,
-) -> Result<(TimelineState, Value, Vec<Value>)> {
+    state: &AppState,
+) -> Result<(TimelineState, Value, Vec<Value>, Vec<Value>)> {
     if operations.is_empty() || operations.len() > 256 {
         return Err(invalid("operations must contain 1..256 entries"));
     }
@@ -346,6 +348,7 @@ pub(super) fn apply(
     let draft = Draft::new(timeline);
     let mut ids = HashMap::new();
     let mut normalization_receipts: Vec<Value> = Vec::new();
+    let mut operation_receipts: Vec<Value> = Vec::new();
     for operation in operations {
         match operation {
             Operation::CreateTrack {
@@ -1540,6 +1543,405 @@ pub(super) fn apply(
                     })?;
                 tl.sync_clip_takes_from_flat();
             }
+            Operation::GlueClips { clip_ids } => {
+                if clip_ids.len() < 2 || clip_ids.len() > 256 {
+                    return Err(invalid("glue_clips clip_ids must contain 2..256 entries"));
+                }
+                let resolved_ids: Vec<String> =
+                    clip_ids.iter().map(|id| resolve(&ids, id)).collect();
+                let mut unique = std::collections::HashSet::new();
+                if resolved_ids.iter().any(|id| !unique.insert(id.clone())) {
+                    return Err(invalid("glue_clips clip_ids must be distinct"));
+                }
+                let mut tl = lock(&draft);
+                let mut glue_track: Option<String> = None;
+                for id in &resolved_ids {
+                    clip(&tl, id)?;
+                    let found_track = tl
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == *id)
+                        .map(|clip| clip.track_id.clone())
+                        .unwrap_or_default();
+                    if let Some(expected) = &glue_track {
+                        if &found_track != expected {
+                            return Err(invalid(
+                                "glue_clips requires all clips to be on the same track",
+                            ));
+                        }
+                    } else {
+                        glue_track = Some(found_track);
+                    }
+                }
+                tl.glue_clips(&resolved_ids);
+            }
+            Operation::CloseTrackGaps { track_id, from_sec } => {
+                let track_id = resolve(&ids, track_id);
+                finite(*from_sec, 0.0, 86400.0, "from_sec")?;
+                let mut tl = lock(&draft);
+                track(&tl, &track_id)?;
+                let moves = tl.close_track_gaps_moves(&track_id, *from_sec);
+                if !moves.is_empty() {
+                    tl.move_clips(&moves, move_linked);
+                }
+            }
+            Operation::ReplaceClipSource {
+                clip_ids,
+                new_source_path,
+                replace_same_source,
+            } => {
+                if clip_ids.is_empty() || clip_ids.len() > 256 {
+                    return Err(invalid(
+                        "replace_clip_source clip_ids must contain 1..256 entries",
+                    ));
+                }
+                let resolved_ids: Vec<String> =
+                    clip_ids.iter().map(|id| resolve(&ids, id)).collect();
+                let mut tl = lock(&draft);
+                for id in &resolved_ids {
+                    clip(&tl, id)?;
+                }
+                tl.replace_clip_sources(
+                    &resolved_ids,
+                    new_source_path,
+                    replace_same_source.unwrap_or(false),
+                );
+            }
+            Operation::SetClipTakeReversed {
+                clip_id,
+                take_id,
+                reversed,
+            } => {
+                let clip_id = resolve(&ids, clip_id);
+                let mut tl = lock(&draft);
+                clip(&tl, &clip_id)?;
+                let Some(clip_ref) = tl.clips.iter().find(|clip| clip.id == clip_id) else {
+                    return Err(Failure::new("CLIP_NOT_FOUND", clip_id));
+                };
+                if clip_ref.take(take_id).is_none() {
+                    return Err(Failure::new("TAKE_NOT_FOUND", take_id.clone()));
+                }
+                tl.set_clip_take_reversed(&clip_id, take_id, *reversed)
+                    .map_err(|error| {
+                        invalid(format!("set_clip_take_reversed rejected: {error}"))
+                    })?;
+            }
+            Operation::SetClipTakeChannelMode {
+                clip_id,
+                take_id,
+                channel_mode,
+            } => {
+                if !(0..=4).contains(channel_mode) {
+                    return Err(invalid(
+                        "channel_mode must be 0 (normal), 1 (swap), 2 (mono mix), 3 (mono left) or 4 (mono right)",
+                    ));
+                }
+                let clip_id = resolve(&ids, clip_id);
+                let mut tl = lock(&draft);
+                clip(&tl, &clip_id)?;
+                let Some(clip_ref) = tl.clips.iter().find(|clip| clip.id == clip_id) else {
+                    return Err(Failure::new("CLIP_NOT_FOUND", clip_id));
+                };
+                if clip_ref.take(take_id).is_none() {
+                    return Err(Failure::new("TAKE_NOT_FOUND", take_id.clone()));
+                }
+                tl.set_clip_take_channel_mode(&clip_id, take_id, *channel_mode)
+                    .map_err(|error| {
+                        invalid(format!("set_clip_take_channel_mode rejected: {error}"))
+                    })?;
+            }
+            Operation::RemoveClipSilence { clip_ids, options } => {
+                if clip_ids.is_empty() || clip_ids.len() > 256 {
+                    return Err(invalid(
+                        "remove_clip_silence clip_ids must contain 1..256 entries",
+                    ));
+                }
+                let resolved_ids: Vec<String> =
+                    clip_ids.iter().map(|id| resolve(&ids, id)).collect();
+                let snapshot = lock(&draft).clone();
+                for id in &resolved_ids {
+                    if !snapshot.clips.iter().any(|clip| clip.id == *id) {
+                        return Err(Failure::new("CLIP_NOT_FOUND", id.clone()));
+                    }
+                }
+                let defaults = state.ui_settings_snapshot().silence_detect_options.clone();
+                let payload = crate::models::SilenceDetectOptionsPayload {
+                    method: options.method.clone().unwrap_or(defaults.method),
+                    threshold_db: options.threshold_db.unwrap_or(defaults.threshold_db),
+                    adaptive: options.adaptive.unwrap_or(defaults.adaptive),
+                    min_silence_ms: options.min_silence_ms.unwrap_or(defaults.min_silence_ms),
+                    min_sound_ms: options.min_sound_ms.unwrap_or(defaults.min_sound_ms),
+                    padding_ms: options.padding_ms.unwrap_or(defaults.padding_ms),
+                    cut_fade_ms: options.cut_fade_ms.unwrap_or(defaults.cut_fade_ms),
+                    action: options.action.clone().unwrap_or(defaults.action),
+                    delete_silent_clips: options
+                        .delete_silent_clips
+                        .unwrap_or(defaults.delete_silent_clips),
+                    sync_all_takes: options.sync_all_takes.unwrap_or(defaults.sync_all_takes),
+                };
+                if !matches!(payload.method.as_str(), "rms" | "peak" | "note_blocks") {
+                    return Err(invalid(
+                        "remove_clip_silence method must be rms, peak or note_blocks",
+                    ));
+                }
+                if !matches!(payload.action.as_str(), "close" | "keep" | "split") {
+                    return Err(invalid(
+                        "remove_clip_silence action must be close, keep or split",
+                    ));
+                }
+                if !(0.0..=2000.0).contains(&payload.min_silence_ms)
+                    || !(0.0..=500.0).contains(&payload.min_sound_ms)
+                    || !(0.0..=200.0).contains(&payload.padding_ms)
+                    || !(0.0..=100.0).contains(&payload.cut_fade_ms)
+                {
+                    return Err(invalid(
+                        "remove_clip_silence timing options are outside the supported range",
+                    ));
+                }
+                let reports = crate::commands::silence::analyze_clips_for_timeline(
+                    &snapshot,
+                    &resolved_ids,
+                    &payload,
+                );
+                operation_receipts.push(json!({
+                    "kind": "remove_clip_silence",
+                    "clip_ids": resolved_ids,
+                    "reports": reports,
+                }));
+                let per_clip: Vec<(String, Vec<(f64, f64)>)> = reports
+                    .iter()
+                    .filter(|report| report.ok && !report.regions.is_empty())
+                    .map(|report| {
+                        (
+                            report.clip_id.clone(),
+                            report
+                                .regions
+                                .iter()
+                                .map(|region| (region.start_sec, region.end_sec))
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                if per_clip.is_empty() {
+                    continue;
+                }
+                let action = match payload.action.as_str() {
+                    "keep" => crate::state::SilenceRemovalAction::Keep,
+                    "split" => crate::state::SilenceRemovalAction::Split,
+                    _ => crate::state::SilenceRemovalAction::Close,
+                };
+                let mut tl = lock(&draft);
+                tl.apply_silence_removal(
+                    &per_clip,
+                    action,
+                    payload.delete_silent_clips,
+                    payload.cut_fade_ms.max(0.0) / 1000.0,
+                    move_linked,
+                );
+            }
+            Operation::ScanFakeStereo { clip_ids, dry_run } => {
+                let is_dry_run = dry_run.unwrap_or(true);
+                let snapshot = lock(&draft).clone();
+                let policy = crate::config::channel_import_policy().for_explicit_scan();
+                let filter: Option<std::collections::HashSet<String>> =
+                    clip_ids.as_ref().map(|ids| ids.iter().cloned().collect());
+                let selection = crate::commands::channel_scan::collect_targets(
+                    &snapshot,
+                    filter.as_ref(),
+                    &policy,
+                    true,
+                    false,
+                );
+                let scanned = selection.targets.len();
+                let planned = crate::commands::channel_scan::plan(selection.targets, &policy, true);
+                let entries: Vec<Value> = planned
+                    .iter()
+                    .map(|item| {
+                        let will_change_mode = snapshot
+                            .clips
+                            .iter()
+                            .find(|clip| clip.id == item.target.clip_id)
+                            .map(|clip| {
+                                if clip.takes.is_empty() {
+                                    let take = crate::state::ClipTake::from_clip(clip);
+                                    crate::channel_policy::resolution_changes_mode(
+                                        &take,
+                                        item.resolution,
+                                    )
+                                } else {
+                                    clip.takes
+                                        .iter()
+                                        .find(|take| take.id == item.target.take_id)
+                                        .map(|take| {
+                                            crate::channel_policy::resolution_changes_mode(
+                                                take,
+                                                item.resolution,
+                                            )
+                                        })
+                                        .unwrap_or(false)
+                                }
+                            })
+                            .unwrap_or(false);
+                        json!({
+                            "clip_id": item.target.clip_id,
+                            "take_id": item.target.take_id,
+                            "name": item.target.name,
+                            "outcome": item.outcome.as_str(),
+                            "will_change_mode": will_change_mode,
+                        })
+                    })
+                    .collect();
+                let applied = if is_dry_run {
+                    Vec::new()
+                } else {
+                    let mut tl = lock(&draft);
+                    let mut applied = Vec::new();
+                    for item in &planned {
+                        let Some(clip) = tl
+                            .clips
+                            .iter_mut()
+                            .find(|clip| clip.id == item.target.clip_id)
+                        else {
+                            continue;
+                        };
+                        if clip.takes.is_empty() {
+                            clip.sync_take_from_flat();
+                        }
+                        let is_active =
+                            clip.active_take_id.as_deref() == Some(item.target.take_id.as_str());
+                        let Some(take) = clip
+                            .takes
+                            .iter_mut()
+                            .find(|take| take.id == item.target.take_id)
+                        else {
+                            continue;
+                        };
+                        let result = crate::channel_policy::apply_resolution(take, item.resolution);
+                        if result.mode_changed {
+                            applied.push(json!({
+                                "clip_id": item.target.clip_id,
+                                "take_id": item.target.take_id,
+                                "channel_mode": item.resolution.mode,
+                            }));
+                        }
+                        if is_active {
+                            let materialized = clip
+                                .takes
+                                .iter()
+                                .find(|take| take.id == item.target.take_id)
+                                .cloned();
+                            if let Some(take) = materialized {
+                                take.apply_to_clip(clip);
+                            }
+                        }
+                    }
+                    applied
+                };
+                operation_receipts.push(json!({
+                    "kind": "scan_fake_stereo",
+                    "scanned": scanned,
+                    "dry_run": is_dry_run,
+                    "entries": entries,
+                    "applied": applied,
+                }));
+            }
+            Operation::SplitMidiClipTracks {
+                clip_id,
+                track_indices,
+            } => {
+                let clip_id = resolve(&ids, clip_id);
+                let (source_path, start_sec, track_id, clip_name, pitch_source, project_bpm) = {
+                    let tl = lock(&draft);
+                    let Some(clip) = tl.clips.iter().find(|clip| clip.id == clip_id) else {
+                        return Err(Failure::new("CLIP_NOT_FOUND", clip_id));
+                    };
+                    let Some(take) = clip.midi_take.as_ref() else {
+                        return Err(Failure::new("NOT_A_MIDI_TAKE", "clip has no MIDI take"));
+                    };
+                    if take.source_path.trim().is_empty() {
+                        return Err(invalid(
+                            "split_midi_clip_tracks requires the original .mid source_path",
+                        ));
+                    }
+                    (
+                        take.source_path.clone(),
+                        clip.start_sec,
+                        clip.track_id.clone(),
+                        clip.name.clone(),
+                        take.pitch_source,
+                        tl.bpm,
+                    )
+                };
+                let parsed = hifishifter_kernel::midi_import::parse_midi_file(
+                    Path::new(&source_path),
+                    Some(project_bpm),
+                )
+                .map_err(|error| invalid(format!("MIDI parse failed: {error}")))?;
+                let indices: Vec<usize> = if track_indices.is_empty() {
+                    (0..parsed.track_data.len()).collect()
+                } else {
+                    track_indices
+                        .iter()
+                        .copied()
+                        .filter(|index| *index < parsed.track_data.len())
+                        .collect()
+                };
+                if indices.is_empty() {
+                    return Err(invalid("no MIDI source tracks selected"));
+                }
+                let mut tl = lock(&draft);
+                let mut created_clip_ids = Vec::new();
+                let mut current_track_id = Some(track_id);
+                for (position, index) in indices.iter().enumerate() {
+                    let mut data = parsed.track_data[*index].clone();
+                    if data.notes.is_empty() {
+                        continue;
+                    }
+                    data.pitch_source = pitch_source;
+                    data.preview.enabled = !pitch_source.enabled;
+                    let track_label = if data.name.trim().is_empty() {
+                        clip_name.clone()
+                    } else {
+                        format!("{} - {}", clip_name, data.name)
+                    };
+                    if position > 0 {
+                        current_track_id =
+                            Some(tl.add_track(Some(track_label.clone()), None, None));
+                    }
+                    let length = data.effective_length_sec().max(0.1);
+                    let new_clip_id = tl.add_clip(
+                        current_track_id.clone(),
+                        Some(track_label),
+                        Some(start_sec),
+                        Some(length),
+                        None,
+                    );
+                    if let Some(new_clip) = tl.clips.iter_mut().find(|clip| clip.id == new_clip_id)
+                    {
+                        new_clip.pitch_range = Some(hifishifter_kernel::models::PitchRange {
+                            min: data.notes.iter().fold(127.0f32, |m, note| m.min(note.note)),
+                            max: data.notes.iter().fold(0.0f32, |m, note| m.max(note.note)),
+                        });
+                        new_clip.color = if pitch_source.enabled {
+                            "cyan".to_owned()
+                        } else {
+                            "blue".to_owned()
+                        };
+                        new_clip.source_path = None;
+                        new_clip.source_path_relative = None;
+                        new_clip.set_midi_take(data);
+                    }
+                    created_clip_ids.push(new_clip_id);
+                }
+                if created_clip_ids.is_empty() {
+                    return Err(invalid("no notes found in selected MIDI tracks"));
+                }
+                tl.clips.retain(|clip| clip.id != clip_id);
+                if tl.selected_clip_id.as_deref() == Some(clip_id.as_str()) {
+                    tl.selected_clip_id = created_clip_ids.first().cloned();
+                }
+                tl.sync_clip_takes_from_flat();
+            }
             Operation::ApplySyllablePlan { .. } | Operation::ApplyArrangementPlan { .. } => {
                 return Err(invalid(
                     "plan operations must be expanded by the App MCP adapter before execution",
@@ -1551,7 +1953,12 @@ pub(super) fn apply(
         .timeline
         .into_inner()
         .unwrap_or_else(|e| e.into_inner());
-    Ok((result, json!(ids), normalization_receipts))
+    Ok((
+        result,
+        json!(ids),
+        normalization_receipts,
+        operation_receipts,
+    ))
 }
 
 fn curve_bounds(draft: &Draft, start: u32, count: usize) -> Result<()> {

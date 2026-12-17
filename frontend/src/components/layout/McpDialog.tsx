@@ -11,7 +11,14 @@ import {
 } from "../../services/api/mcp";
 import { fileBrowserApi } from "../../services/api/fileBrowser";
 import { listen } from "../../services/hostEvents";
-import { AppButton, AppDialog, AppStatusChip, AppSwitchRow } from "../../ui";
+import {
+    AppButton,
+    AppDialog,
+    AppField,
+    AppNumberField,
+    AppStatusChip,
+    AppSwitchRow,
+} from "../../ui";
 
 type ClientTab = "http" | "stdio";
 type ClientPreset = "cursor" | "claude" | "codex";
@@ -142,12 +149,17 @@ export function McpDialog({
         }
     }
 
-    async function patchPreferences(patch: { tokenEnabled?: boolean; startOnLaunch?: boolean }) {
+    async function patchPreferences(patch: {
+        tokenEnabled?: boolean;
+        startOnLaunch?: boolean;
+        preferredPort?: number | null;
+    }) {
         if (!status) return;
         const previous = {
             enabled: status.enabled,
             token_enabled: status.token_enabled ?? false,
             start_on_launch: status.start_on_launch ?? false,
+            preferred_port: status.preferred_port ?? null,
         };
         setBusy(true);
         setMessage("");
@@ -155,6 +167,7 @@ export function McpDialog({
             const next = await mcpApi.setPreferences(
                 patch.tokenEnabled ?? previous.token_enabled,
                 patch.startOnLaunch ?? previous.start_on_launch,
+                patch.preferredPort !== undefined ? patch.preferredPort : previous.preferred_port,
             );
             applyStatus(next);
             if (
@@ -315,6 +328,23 @@ export function McpDialog({
                             void patchPreferences({ startOnLaunch: checked })
                         }
                     />
+                    <AppField label={t("mcp_preference_port")} hint={t("mcp_preference_port_hint")}>
+                        <AppNumberField
+                            value={status?.preferred_port ?? 0}
+                            unit="integer"
+                            min={0}
+                            max={65535}
+                            width={140}
+                            suffix="port"
+                            ariaLabel={t("mcp_preference_port")}
+                            disabled={busy || !status}
+                            onCommit={(value) =>
+                                void patchPreferences({
+                                    preferredPort: value === 0 ? null : value,
+                                })
+                            }
+                        />
+                    </AppField>
                     <div className="flex flex-wrap gap-2">
                         <AppButton disabled={busy || !status} onClick={() => void toggleEnabled()}>
                             {status?.enabled ? t("mcp_stop_service") : t("mcp_enable")}

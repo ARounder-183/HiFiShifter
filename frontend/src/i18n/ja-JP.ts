@@ -17,6 +17,9 @@ export const jaJP = {
         "既定では無効です。無効の場合、同じマシン上の任意のプロセスが接続できます。信頼できる環境でのみ使用してください。有効にすると、MCP を有効化するたびに新しい token が生成されます。",
     mcp_preference_start_on_launch: "HiFiShifter の起動時に MCP を自動で有効にする",
     mcp_preference_start_on_launch_hint: "保存された権限とポート設定を使用します（39393 を優先）。",
+    mcp_preference_port: "MCP の優先ポート",
+    mcp_preference_port_hint:
+        "既定 39393。0 で OS 自動割り当て。使用中の場合は自動的に空きポートへフォールバックします。",
     mcp_preferences_saved: "MCP 設定を保存しました",
     mcp_preferences_failed: "MCP 設定の更新に失敗しました：{message}",
     mcp_token_restarted:

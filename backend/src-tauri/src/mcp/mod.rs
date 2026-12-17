@@ -41,6 +41,12 @@ const AUDIT_RECENT_LIMIT: usize = 512;
 const AUDIT_FILE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const DISCOVERY_HEARTBEAT: Duration = Duration::from_secs(15);
 const DISCOVERY_LEASE_TTL_MS: u64 = 45_000;
+/// Hard upper bounds for in-flight MCP tool calls. These are deliberately
+/// enforced before any handler runs so a client cannot pin unbounded blocking
+/// workers or trigger concurrent long renders.
+const MAX_ACTIVE_CALLS: usize = 64;
+const MAX_ACTIVE_CALLS_PER_SESSION: usize = 16;
+const MAX_CONCURRENT_RENDERING_CALLS: usize = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct AuditEntry {
@@ -155,6 +161,7 @@ pub(crate) struct McpControl {
     permissions: Mutex<McpPermissions>,
     token_enabled: AtomicBool,
     start_on_launch: AtomicBool,
+    preferred_port: Mutex<Option<u16>>,
     activity: Mutex<ActivityState>,
     next_call_id: AtomicU64,
     next_generation: AtomicU64,
@@ -181,6 +188,7 @@ impl Default for McpControl {
             permissions: Mutex::new(McpPermissions::default()),
             token_enabled: AtomicBool::new(false),
             start_on_launch: AtomicBool::new(false),
+            preferred_port: Mutex::new(Some(hifishifter_mcp::server::LOCAL_PORT)),
             activity: Mutex::new(Default::default()),
             next_call_id: AtomicU64::new(0),
             next_generation: AtomicU64::new(0),
@@ -377,6 +385,20 @@ impl McpControl {
         self.start_on_launch.store(enabled, Ordering::Relaxed);
     }
 
+    pub(crate) fn preferred_port(&self) -> Option<u16> {
+        *self
+            .preferred_port
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn set_preferred_port(&self, port: Option<u16>) {
+        *self
+            .preferred_port
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = port;
+    }
+
     pub(crate) fn connected_sessions(&self) -> usize {
         self.open_sessions
             .lock()
@@ -384,17 +406,68 @@ impl McpControl {
             .len()
     }
 
-    pub(crate) fn begin_call(
+    pub(crate) fn try_begin_call(
         &self,
         session_id: &str,
         tool: &str,
         phase: &str,
         label: Option<String>,
         cancel: Arc<AtomicBool>,
-    ) -> u64 {
+    ) -> Result<u64, Value> {
         self.session(session_id);
-        let id = self.next_call_id.fetch_add(1, Ordering::Relaxed) + 1;
         let mut activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        if activity.active.len() >= MAX_ACTIVE_CALLS {
+            return Err(json!({
+                "ok": false,
+                "code": hifishifter_mcp::McpErrorCode::McpBusy.as_str(),
+                "message": format!("MCP tool call limit reached ({MAX_ACTIVE_CALLS} active calls)"),
+                "details": {
+                    "reason": "active_call_limit",
+                    "limit": MAX_ACTIVE_CALLS,
+                    "retryable": true
+                }
+            }));
+        }
+        let session_calls = activity
+            .active
+            .values()
+            .filter(|call| call.session_id == session_id)
+            .count();
+        if session_calls >= MAX_ACTIVE_CALLS_PER_SESSION {
+            return Err(json!({
+                "ok": false,
+                "code": hifishifter_mcp::McpErrorCode::McpBusy.as_str(),
+                "message": format!(
+                    "MCP session call limit reached ({MAX_ACTIVE_CALLS_PER_SESSION} active calls)"
+                ),
+                "details": {
+                    "reason": "session_active_call_limit",
+                    "limit": MAX_ACTIVE_CALLS_PER_SESSION,
+                    "session_id": session_id,
+                    "retryable": true
+                }
+            }));
+        }
+        if phase == "rendering" {
+            let rendering = activity
+                .active
+                .values()
+                .filter(|call| call.phase == "rendering")
+                .count();
+            if rendering >= MAX_CONCURRENT_RENDERING_CALLS {
+                return Err(json!({
+                    "ok": false,
+                    "code": hifishifter_mcp::McpErrorCode::McpBusy.as_str(),
+                    "message": "Another MCP render/export is already running; wait for it to finish",
+                    "details": {
+                        "reason": "render_concurrency_limit",
+                        "limit": MAX_CONCURRENT_RENDERING_CALLS,
+                        "retryable": true
+                    }
+                }));
+            }
+        }
+        let id = self.next_call_id.fetch_add(1, Ordering::Relaxed) + 1;
         activity.active.insert(
             id,
             ActiveCall {
@@ -406,7 +479,7 @@ impl McpControl {
                 cancel,
             },
         );
-        id
+        Ok(id)
     }
 
     pub(crate) fn finish_call(
@@ -637,6 +710,7 @@ impl McpControl {
         let permissions = self.permissions_value();
         let token_enabled = self.token_enabled();
         let start_on_launch = self.start_on_launch();
+        let preferred_port = self.preferred_port();
         match guard.as_ref() {
             None => json!({
                 "ok": true,
@@ -645,6 +719,7 @@ impl McpControl {
                 "auth_required": token_enabled,
                 "token_enabled": token_enabled,
                 "start_on_launch": start_on_launch,
+                "preferred_port": preferred_port,
                 "permissions": permissions,
                 "activity": activity,
                 "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
@@ -668,6 +743,7 @@ impl McpControl {
                     "auth_required": r.auth_required,
                     "token_enabled": token_enabled,
                     "start_on_launch": start_on_launch,
+                    "preferred_port": preferred_port,
                     "permissions": permissions,
                     "activity": activity,
                     "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
@@ -700,6 +776,7 @@ fn settings_from_control(control: &McpControl) -> crate::config::McpSettings {
     crate::config::McpSettings {
         token_enabled: control.token_enabled(),
         start_on_launch: control.start_on_launch(),
+        preferred_port: control.preferred_port(),
         permissions: crate::config::McpPermissionSettings {
             edit_project: permissions.edit_project,
             control_ui: permissions.control_ui,
@@ -745,6 +822,7 @@ pub(crate) fn initialize_from_preferences(app: &tauri::AppHandle) {
     let control = app.state::<McpControl>();
     control.set_token_enabled(settings.token_enabled);
     control.set_start_on_launch(settings.start_on_launch);
+    control.set_preferred_port(settings.preferred_port);
     let mut roots = Vec::new();
     for raw in &settings.permissions.file_roots {
         match path_safety::canonical_candidate(raw) {
@@ -769,10 +847,11 @@ pub(crate) fn initialize_from_preferences(app: &tauri::AppHandle) {
 }
 
 pub(crate) fn set_enabled(app: &tauri::AppHandle, enabled: bool) -> Value {
-    // Prefer the documented stable port so a client's saved URL survives a
-    // normal restart. `set_enabled_with_port` falls back to an ephemeral
-    // loopback port when 39393 is occupied (for example a second App window).
-    set_enabled_with_port(app, enabled, Some(hifishifter_mcp::server::LOCAL_PORT))
+    // Prefer the user's configured port (default 39393) so a client's saved URL
+    // survives a normal restart. `set_enabled_with_port` falls back to an
+    // ephemeral loopback port when the preferred port is occupied.
+    let port = app.state::<McpControl>().preferred_port();
+    set_enabled_with_port(app, enabled, port)
 }
 
 pub(crate) fn set_enabled_with_port(
@@ -884,8 +963,9 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
+    let control = app.state::<McpControl>();
     let mut enable = false;
-    let mut port: Option<u16> = Some(hifishifter_mcp::server::LOCAL_PORT);
+    let mut port: Option<u16> = control.preferred_port();
     for raw in args {
         let s = raw.as_ref().trim();
         if s == "--enable-mcp" {
@@ -899,7 +979,7 @@ where
             }
         }
     }
-    let start_on_launch = app.state::<McpControl>().start_on_launch();
+    let start_on_launch = control.start_on_launch();
     if enable || start_on_launch {
         let status = set_enabled_with_port(app, true, port);
         if status.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -964,13 +1044,19 @@ impl EditorBackend for AppBackend {
                 watch_cancel.cancelled().await;
                 flag_for_watch.store(true, Ordering::SeqCst);
             });
-            let call_id = control.begin_call(
+            let call_id = match control.try_begin_call(
                 &session_id,
                 &tool,
                 &phase,
                 label.clone(),
                 cancel_flag.clone(),
-            );
+            ) {
+                Ok(call_id) => call_id,
+                Err(error) => {
+                    watcher.abort();
+                    return error;
+                }
+            };
             let _ = app.emit("mcp_activity_changed", control.activity_snapshot());
 
             let is_wait = matches!(request, EditorRequest::Wait(_));
@@ -1112,22 +1198,25 @@ pub(crate) fn update_preferences(
     app: &tauri::AppHandle,
     token_enabled: bool,
     start_on_launch: bool,
+    preferred_port: Option<u16>,
 ) -> Value {
     let control = app.state::<McpControl>();
     let previous_token_enabled = control.token_enabled();
+    let previous_port = control.preferred_port();
     control.set_token_enabled(token_enabled);
     control.set_start_on_launch(start_on_launch);
+    control.set_preferred_port(preferred_port);
     persist_control_settings(app, &control);
-    if previous_token_enabled != token_enabled {
+    if previous_token_enabled != token_enabled || previous_port != preferred_port {
         let running_port = {
             let guard = control.running.lock().unwrap_or_else(|e| e.into_inner());
             guard.as_ref().map(|running| running.port)
         };
-        if let Some(port) = running_port {
+        if running_port.is_some() {
             control.stop();
-            let next = set_enabled_with_port(app, true, Some(port));
+            let next = set_enabled_with_port(app, true, preferred_port);
             if next.get("ok").and_then(Value::as_bool) != Some(true) {
-                log::warn!("MCP restart after token preference change failed: {next}");
+                log::warn!("MCP restart after preference change failed: {next}");
             }
             return next;
         }
@@ -1136,13 +1225,18 @@ pub(crate) fn update_preferences(
     control.status()
 }
 
-/// Cheap loopback probe for the dialog's "test connection" button.
+/// Real MCP initialize handshake for the dialog's "Test connection" button.
+/// This validates HTTP routing, Host policy, optional bearer auth and the MCP
+/// protocol response instead of merely opening a TCP socket.
 pub(crate) fn test_connection(app: &tauri::AppHandle) -> Value {
     let control = app.state::<McpControl>();
-    let port = {
+    let (port, token) = {
         let guard = control.running.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
-            Some(running) => running.port,
+            Some(running) => (
+                running.port,
+                running.auth_required.then(|| running.auth_token.clone()),
+            ),
             None => {
                 return json!({
                     "ok": false,
@@ -1152,21 +1246,11 @@ pub(crate) fn test_connection(app: &tauri::AppHandle) -> Value {
             }
         }
     };
-    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let started = Instant::now();
-    match std::net::TcpStream::connect_timeout(&address, Duration::from_millis(800)) {
-        Ok(_) => json!({
-            "ok": true,
-            "port": port,
-            "latency_ms": started.elapsed().as_millis() as u64
-        }),
-        Err(error) => json!({
-            "ok": false,
-            "code": "MCP_CONNECT_FAILED",
-            "port": port,
-            "message": error.to_string()
-        }),
-    }
+    hifishifter_mcp::server::probe_local_initialize(
+        port,
+        token.as_deref(),
+        Duration::from_millis(1500),
+    )
 }
 
 /// Paths for the embedded guide and docs so the dialog can open them locally.
@@ -1291,6 +1375,7 @@ mod tests {
         let settings = crate::config::McpSettings {
             token_enabled: true,
             start_on_launch: true,
+            preferred_port: Some(40123),
             permissions: crate::config::McpPermissionSettings {
                 edit_project: true,
                 control_ui: false,
@@ -1315,13 +1400,15 @@ mod tests {
     #[test]
     fn finish_call_persists_a_rotating_call_audit_line() {
         let control = McpControl::default();
-        let call_id = control.begin_call(
-            "audit-test-session",
-            "hfs_test_audit",
-            "connected",
-            Some("audit label".into()),
-            Arc::new(AtomicBool::new(false)),
-        );
+        let call_id = control
+            .try_begin_call(
+                "audit-test-session",
+                "hfs_test_audit",
+                "connected",
+                Some("audit label".into()),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
         let record = control
             .finish_call(
                 call_id,

@@ -70,12 +70,13 @@
 2. **导入**：`import_midi_take` 必填 `client_id`、`path`、`track_id`、`start_sec` 与 **`as_pitch_source`（显式布尔）**。`false` 只导入数据并开启监听；`true` 直接作为音高来源并关闭监听。可选 `track_indices`、`merge_tracks`（默认 true 合并成一条 Take；`false` 时多轨拆成多个 Clip，可能新建根轨，不能用 `root_track` scope）、`note_bpm_mode`（`midi` 默认保留文件速度图 / `project` / `specified` 配 `specified_bpm`）、`close_leading_gap`、`name`。成功看 `created_ids[client_id]`、`created_clip_ids` 与 `midi_receipts[]`；一次导入是一个撤销步。
 3. **替换**：`replace_midi_take` 带 `clip_id`、`expected_content_hash`、`path`（可选 `take_id` 与导入选项），用新文件替换内容并保留原 `pitch_source` / `preview` 设置。哈希过期返回 `MIDI_CONTENT_CONFLICT`，不改任何内容；成功后用新哈希。
 4. **导出**：独立工具 `hfs_export_midi`，传 `clip_id`、`output_path`，可选 `take_id`、`note_indices`（`midi_notes` 的全局下标）、`expected_revision`、`overwrite`。返回 `bytes_written`/`sha256`/`note_count`/`start_sec`/`end_sec`/`snapshot_revision`。导出不修改工程或撤销栈；已有文件默认 `MCP_OVERWRITE_DENIED`。
-5. **监听与音高来源**：`set_midi_preview` 只改试听开关、增益、音色（`triangle`/`saw`/`soft_sine`）、复音数和通道掩码，不参与渲染/导出。`attach_midi_pitch_source` 把来源 MIDI Take 的音符写入目标音频 Clip 的 active Take、设置 `pitch_target` 并关闭试听；`bake_midi_pitch_source` 需要来源 `expected_content_hash` 与 `target`（`same_track` 可用 root_track scope；`new_track_above`/`new_track_below` 用 `expected_revision`），回执含真实 `created_clip_ids`/`created_track_ids`。挂接或烘焙前先用 `midi_take` 确认来源 `pitch_source.enabled`。
+5. **按源文件重新分轨**：`split_midi_clip_tracks` 传 `clip_id` 和可选 `track_indices`（省略=全部）；原 Clip 被同源轨道重建的新 Clip 替换，首条留在原轨、其余新建根轨，必须用 `expected_revision`。源路径来自 Take 的 `source_path`，因此仅对从文件导入的 MIDI 有效。
+6. **监听与音高来源**：`set_midi_preview` 只改试听开关、增益、音色（`triangle`/`saw`/`soft_sine`）、复音数和通道掩码，不参与渲染/导出。`attach_midi_pitch_source` 把来源 MIDI Take 的音符写入目标音频 Clip 的 active Take、设置 `pitch_target` 并关闭试听；`bake_midi_pitch_source` 需要来源 `expected_content_hash` 与 `target`（`same_track` 可用 root_track scope；`new_track_above`/`new_track_below` 用 `expected_revision`），回执含真实 `created_clip_ids`/`created_track_ids`。挂接或烘焙前先用 `midi_take` 确认来源 `pitch_source.enabled`。
 
 预算：`.mid` 文件 ≤64 MiB、≤256 轨、每文件 ≤200000 音符与 ≤1000000 表情事件；导入/替换还受每批写入预算（4096 音符、4096 表情事件、262144 字节）限制。超限返回 `MCP_RESOURCE_LIMIT`（`details.reason="midi_budget_exceeded"`），在写入前拒绝。
 
 ## 什么时候转到其他流程
 
 - 照谱修音频时，按工程秒对应有声段，走[工程编辑](工程编辑.md)。`set_midi_pitch_source` 控制本 Take 自己的来源状态；要把另一条 MIDI Clip 的音符挂到音频 Clip 用 `attach_midi_pitch_source`，要生成独立片段用 `bake_midi_pitch_source`。拼字时把主旋律交给[对拍与扒谱](对拍与扒谱.md)，另核歌词和发音边界。
-- 当前仍未提供 MIDI 剪贴板、宿主 MIDI item 操作或按源文件重新分轨（`split_midi_clip_tracks`）的等价入口；这些继续在 App GUI/宿主插件中使用。
-- `hfs_render_preview`、`hfs_compare_preview` 和 `hfs_export_audio` 不合成 MIDI 监听声。纯 MIDI 结果用数据回读验证，听音使用 App 监听。已有音频的调音成品按[试听与交付](试听与交付.md)检查。
+- 当前仍未提供 MIDI 剪贴板或宿主 MIDI item 操作；这些继续在 App GUI/宿主插件中使用。按源文件分轨已可用 `split_midi_clip_tracks`。
+- `hfs_compare_preview` 和 `hfs_export_audio` 不合成 MIDI 监听声；`hfs_render_preview` 可显式传 `include_midi_monitor: true` 把 App 同款监听合成叠加到本地预览（默认关闭，不影响工程与导出，响应有 `include_midi_monitor` / `midi_monitor_clip_ids`）。纯 MIDI 结果先用数据回读验证，听音可用该预览或 App 监听。已有音频的调音成品按[试听与交付](试听与交付.md)检查。
