@@ -220,6 +220,24 @@ def build_plan(files: list[str]) -> list[list[str]]:
         else:
             cmds.append(["npm", "--prefix", "frontend", "run", "test"])
 
+    # Opt-in runtime accessibility gates. They need a running GUI / Vite dev server,
+    # so they stay off unless the developer explicitly provides one.
+    if os.environ.get("HFS_ACCEPTANCE_URL"):
+        cmds.append(["node", "frontend/tests/acceptance/accessibility-ax.spec.mjs"])
+    if os.name == "nt" and (
+        os.environ.get("HFS_UIA_SMOKE_EXE") or os.environ.get("HFS_UIA_SMOKE_PID")
+    ):
+        uia = ["pwsh", "-NoProfile", "-File", "scripts/checks/uia-smoke.ps1"]
+        if os.environ.get("HFS_UIA_SMOKE_EXE"):
+            uia += ["-Exe", os.environ["HFS_UIA_SMOKE_EXE"]]
+            if os.environ.get("HFS_UIA_SMOKE_PROJECT"):
+                uia += ["-ProjectPath", os.environ["HFS_UIA_SMOKE_PROJECT"]]
+        else:
+            uia += ["-ProcessId", os.environ["HFS_UIA_SMOKE_PID"]]
+        if os.environ.get("HFS_UIA_SMOKE_REQUIRE_TREEITEM") == "1":
+            uia += ["-RequireTreeItem"]
+        cmds.append(uia)
+
     return cmds
 
 

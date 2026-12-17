@@ -3245,4 +3245,22 @@ export const enUS = {
     a11y_timeline_clip_unnamed: "Clip {index}",
     a11y_time_signature_numerator: "Time signature numerator",
     a11y_time_signature_denominator: "Time signature denominator",
+    menu_accessibility_help: "Keyboard & screen reader",
+    a11y_help_description:
+        "Keyboard shortcuts and screen-reader behaviour for the canvas editing surfaces.",
+    a11y_help_nav_title: "Timeline and MIDI notes",
+    a11y_help_nav_body:
+        "Tab enters the semantic list once. Arrow keys move focus without changing the selection. Enter selects; Space toggles; Shift+Space extends the range. Home and End jump to the first or last item.",
+    a11y_help_actions_title: "Editing",
+    a11y_help_actions_body:
+        "F2 opens inline rename or note properties. Delete removes the focused item. {modifier}+C, {modifier}+X and {modifier}+V use the same clipboard as the menus. Shift+F10 or the Menu key opens the same context menu as right-click.",
+    a11y_help_param_title: "Parameter values",
+    a11y_help_param_body:
+        "The parameter list exposes one option per curve instead of every 5 ms frame. Pick a parameter, then edit the exact value at the playhead in the value field; it uses the same undo group as dragging.",
+    a11y_help_announce_title: "Announcements",
+    a11y_help_announce_body:
+        "Save, undo, redo and Agent edits are announced through one live region. Playhead time is readable on demand and is never announced continuously.",
+    a11y_help_limits_title: "Known limits",
+    a11y_help_limits_body:
+        "Canvas rendering is visual only; the semantic layer above it is the accessible interface. In a DAW plug-in, Tab can still leave the editor for the host window because focus belongs to the host.",
 } as const;

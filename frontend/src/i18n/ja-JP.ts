@@ -3251,4 +3251,21 @@ export const jaJP = {
     a11y_timeline_clip_unnamed: "クリップ {index}",
     a11y_time_signature_numerator: "拍子（分子）",
     a11y_time_signature_denominator: "拍子（分母）",
+    menu_accessibility_help: "キーボードとスクリーンリーダー",
+    a11y_help_description: "キャンバス編集面のキーボードショートカットとスクリーンリーダーの動作。",
+    a11y_help_nav_title: "タイムラインと MIDI ノート",
+    a11y_help_nav_body:
+        "Tab でセマンティックリストに一度入ります。矢印キーは選択を変えずにフォーカスを移動します。Enter で選択、Space で選択の切り替え、Shift+Space で範囲選択。Home / End で先頭・末尾へ移動します。",
+    a11y_help_actions_title: "編集",
+    a11y_help_actions_body:
+        "F2 でインラインの名前変更またはノートのプロパティを開きます。Delete でフォーカス項目を削除します。{modifier}+C、{modifier}+X、{modifier}+V はメニューと同じクリップボードを使います。Shift+F10 またはメニューキーで右クリックと同じコンテキストメニューを開きます。",
+    a11y_help_param_title: "パラメータ値",
+    a11y_help_param_body:
+        "パラメータリストは 5ms フレームごとではなく、曲線ごとに 1 つのオプションを公開します。パラメータを選び、再生ヘッド位置の正確な値を数値欄で編集します。ドラッグと同じアンドゥグループを使います。",
+    a11y_help_announce_title: "通知",
+    a11y_help_announce_body:
+        "保存、元に戻す、やり直し、Agent の変更は 1 つの live region で通知されます。再生ヘッドの時刻は必要時に読み取れ、連続して通知されません。",
+    a11y_help_limits_title: "既知の制限",
+    a11y_help_limits_body:
+        "canvas は視覚表示専用で、その上のセマンティックレイヤーがアクセシブルなインターフェースです。DAW プラグインではフォーカスがホストに属するため、Tab でホストウィンドウへ移動することがあります。",
 } as const;

@@ -1661,6 +1661,9 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
     // 并把它放在「内容坐标 + 窗口平移」的画布上——滚动在窗口余量内**只更新画布
     // 位置、不重绘**，与 GL 层共用同一套「滚动零重绘」策略。
     const detailCanvas = document.createElement("canvas");
+    // Purely visual detail layer (clip labels, fades, badges). Hide it from the
+    // accessibility tree; the TimelineA11yLayer above carries the semantics.
+    detailCanvas.setAttribute("aria-hidden", "true");
     detailCanvas.style.position = "absolute";
     detailCanvas.style.left = "0px";
     detailCanvas.style.top = "0px";

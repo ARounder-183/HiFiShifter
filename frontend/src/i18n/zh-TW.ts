@@ -3131,4 +3131,21 @@ export const zhTW = {
     a11y_timeline_clip_unnamed: "片段 {index}",
     a11y_time_signature_numerator: "拍號（分子）",
     a11y_time_signature_denominator: "拍號（分母）",
+    menu_accessibility_help: "鍵盤與讀屏",
+    a11y_help_description: "畫布編輯面的鍵盤快速鍵與讀屏行為。",
+    a11y_help_nav_title: "時間軸與 MIDI 音符",
+    a11y_help_nav_body:
+        "按 Tab 可進入一次語意列表。方向鍵移動焦點但不改變選擇。Enter 選取；空格切換選擇；Shift+空格擴展範圍。Home / End 跳到首尾項。",
+    a11y_help_actions_title: "編輯",
+    a11y_help_actions_body:
+        "F2 開啟行內重新命名或音符屬性。Delete 刪除焦點項。{modifier}+C、{modifier}+X、{modifier}+V 使用與選單相同的剪貼簿。Shift+F10 或選單鍵開啟與右鍵相同的內容選單。",
+    a11y_help_param_title: "參數數值",
+    a11y_help_param_body:
+        "參數列表每個參數只暴露一個選項，不會逐 5ms 影格展開。先選擇參數，再在數值欄中編輯播放頭處的精確數值；它與拖曳共用同一個復原群組。",
+    a11y_help_announce_title: "播報",
+    a11y_help_announce_body:
+        "儲存、復原、重做與 Agent 修改都透過同一個 live region 播報。播放頭時間可依需求讀取，不會連續播報。",
+    a11y_help_limits_title: "已知限制",
+    a11y_help_limits_body:
+        "canvas 只負責視覺呈現；其上的語意層才是可存取介面。在 DAW 外掛中，Tab 仍可能離開編輯器進入宿主視窗，因為焦點屬於宿主。",
 } as const;

@@ -114,6 +114,7 @@ const BenchmarkDialog = lazy(() =>
     import("./BenchmarkDialog").then((module) => ({ default: module.BenchmarkDialog })),
 );
 import { AboutDialog } from "./AboutDialog";
+import { AccessibilityHelpDialog } from "./AccessibilityHelpDialog";
 import { useLogVerbosityMenu } from "./useLogVerbosityMenu";
 import { isMobileForm } from "../../services/hostDetect";
 
@@ -254,6 +255,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     // 避免用户以为点击没生效而反复触发。
     const [diagnosticsExporting, setDiagnosticsExporting] = useState(false);
     const [aboutDialogOpen, setAboutDialogOpen] = useState(false);
+    const [accessibilityHelpOpen, setAccessibilityHelpOpen] = useState(false);
     // 纯通知对话框（取代此前的 window.alert）：错误报告用标题 + 正文两段。
     const [notice, setNotice] = useState<{
         title: React.ReactNode;
@@ -1620,9 +1622,14 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             onSelect: () => void handleExportDiagnostics(),
         },
         {
+            key: "accessibility-help",
+            label: tf("menu_accessibility_help"),
+            separatorBefore: true,
+            onSelect: () => setAccessibilityHelpOpen(true),
+        },
+        {
             key: "about",
             label: t("menu_about"),
-            separatorBefore: true,
             onSelect: () => setAboutDialogOpen(true),
         },
     ];
@@ -1849,6 +1856,10 @@ export const MenuBar: React.FC<MenuBarProps> = ({
 
             {/* 关于对话框：简介 + 版本 + Commit（可点击跳转源码快照）+ 仓库链接 */}
             <AboutDialog open={aboutDialogOpen} onOpenChange={setAboutDialogOpen} />
+            <AccessibilityHelpDialog
+                open={accessibilityHelpOpen}
+                onOpenChange={setAccessibilityHelpOpen}
+            />
 
             {/* 错误报告：取代此前的 window.alert（原生弹窗在 Tauri 里不可主题化、
                 按钮不可本地化）。标题与正文分开，便于放系统错误原文。 */}

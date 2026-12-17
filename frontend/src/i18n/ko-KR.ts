@@ -3214,4 +3214,21 @@ export const koKR = {
     a11y_timeline_clip_unnamed: "클립 {index}",
     a11y_time_signature_numerator: "박자표(분자)",
     a11y_time_signature_denominator: "박자표(분모)",
+    menu_accessibility_help: "키보드 및 화면 읽기",
+    a11y_help_description: "캔버스 편집 영역의 키보드 단축키와 스크린 리더 동작.",
+    a11y_help_nav_title: "타임라인 및 MIDI 노트",
+    a11y_help_nav_body:
+        "Tab으로 시맨틱 목록에 한 번 진입합니다. 화살표 키는 선택을 바꾸지 않고 포커스를 이동합니다. Enter는 선택, Space는 선택 전환, Shift+Space는 범위 선택입니다. Home/End는 첫 항목과 마지막 항목으로 이동합니다.",
+    a11y_help_actions_title: "편집",
+    a11y_help_actions_body:
+        "F2는 인라인 이름 변경 또는 노트 속성을 엽니다. Delete는 포커스 항목을 삭제합니다. {modifier}+C, {modifier}+X, {modifier}+V는 메뉴와 같은 클립보드를 사용합니다. Shift+F10 또는 메뉴 키는 마우스 오른쪽 버튼과 같은 컨텍스트 메뉴를 엽니다.",
+    a11y_help_param_title: "파라미터 값",
+    a11y_help_param_body:
+        "파라미터 목록은 5ms 프레임마다가 아니라 곡선당 하나의 옵션을 제공합니다. 파라미터를 고른 뒤 값 필드에서 재생 헤드 위치의 정확한 값을 편집합니다. 드래그와 같은 실행 취소 그룹을 사용합니다.",
+    a11y_help_announce_title: "알림",
+    a11y_help_announce_body:
+        "저장, 실행 취소, 다시 실행, Agent 변경은 하나의 live region으로 알립니다. 재생 헤드 시간은 필요할 때 읽을 수 있으며 연속으로 알리지 않습니다.",
+    a11y_help_limits_title: "알려진 제한",
+    a11y_help_limits_body:
+        "canvas는 시각적 표현만 담당하며, 그 위의 시맨틱 레이어가 접근 가능한 인터페이스입니다. DAW 플러그인에서는 포커스가 호스트에 속하므로 Tab으로 호스트 창으로 이동할 수 있습니다.",
 } as const;
