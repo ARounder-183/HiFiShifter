@@ -20,14 +20,14 @@ description: 使用 HiFiShifter 独立版 App MCP 查询和编辑工程、处理
 
 ## 操作工程时
 
-1. 连接用户指定的独立 App 实例。未直连时可用 App 的 Agent MCP 设置中显示的本机 Streamable HTTP 地址（带复制的 Bearer token）或 `HiFiShifter --mcp-stdio`。插件没有这条写入通道。初始化后按 `tools/list` 和当前实例能力选择操作，缺少能力时说明可做到哪一步。
+1. 连接用户指定的独立 App 实例。未直连时可用 App 的 Agent MCP 设置中显示的本机 Streamable HTTP 地址（若开启访问令牌则带复制的 Bearer token）或 `HiFiShifter --mcp-stdio`。插件没有这条写入通道。初始化后按 `tools/list` 和当前实例能力选择操作，缺少能力时说明可做到哪一步。
 2. 用 `hfs_get_context` 核对工程路径与 `revision`，用 `hfs_get_edit_capabilities` 查目标轨、算法、参数及相关契约。按需用 `hfs_query` 读 `timeline`、`tracks`、`clips`，按 ID 区分同名对象。查询任务到此按需继续读取，不附带编辑或保存。
 3. `hfs_edit` 每批一个撤销步。带唯一 `idempotency_key`，跨根轨、速度图或工程级改动用 `expected_revision`，单根轨也可用 `expected_scope`。批内先创建的 `client_id` 用返回的 `created_ids` 解析。响应丢失时原请求原键重试。版本冲突先重读、保留并发修改，再用新键提交重算结果。
 4. 核对 `ok`、`committed`、新版本和相关回执，再查实际目标。报告改动范围、输出路径和未验证项。听感结论须来自实际听到的音频，不能听时交付可复听文件或注明仅做数据核验。
 
 ## 权限、撤销与安全
 
-- 连接配置必须带 App 复制的 Bearer token（或用 `HiFiShifter --mcp-stdio` 桥接自动注入）。默认只读：先读 `hfs_get_context.permissions`。遇到 `MCP_READ_ONLY`、`MCP_UI_CONTROL_DISABLED`、`MCP_PATH_NOT_ALLOWED`、`MCP_OVERWRITE_DENIED` 时按 `details.next_action` 请用户在 **选项 → Agent MCP** 打开对应权限或添加允许文件夹，不要尝试绕过。
+- 若 App 开启了访问令牌，连接配置必须带 App 复制的 Bearer token（或用 `HiFiShifter --mcp-stdio` 桥接自动注入）。默认只读：先读 `hfs_get_context.permissions`。遇到 `MCP_READ_ONLY`、`MCP_UI_CONTROL_DISABLED`、`MCP_PATH_NOT_ALLOWED`、`MCP_OVERWRITE_DENIED` 时按 `details.next_action` 请用户在 **选项 → Agent MCP** 打开对应权限或添加允许文件夹，不要尝试绕过。
 - `hfs_history` 默认只撤销/重做 `source: "agent"` 的步骤。返回 `HUMAN_EDIT_WOULD_BE_UNDONE` 时先向用户展示 `details.source`/`detail_label`/`at_ms`，得到明确确认后才可传 `allow_human_undo: true`。人类在 App 中撤销不受此限制。
 - 输出只能写到已授权文件夹或 App 私有根；覆盖已有文件需用户开启“允许覆盖已有文件”并在调用中传 `overwrite: true`。永远不要覆盖当前工程或源媒体。
 - 工作区、已打开库、`plan_id` 与已应用绑定只属于当前 MCP 会话（空闲 TTL 30 分钟）。遇到 `SESSION_EXPIRED` 或 `PLAN_STALE` 时重新 `hfs_get_context`、重新打开库并重新规划。幂等 ledger 按 30 分钟 TTL 保留且不跨重启。

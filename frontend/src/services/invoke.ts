@@ -277,6 +277,8 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
                 allowOverwrite: args[2],
                 fileRoots: args[3],
             };
+        case "set_mcp_preferences":
+            return { tokenEnabled: args[0], startOnLaunch: args[1] };
         case "acknowledge_mcp_view":
             return { revision: args[0] };
         case "reply_mcp_view":

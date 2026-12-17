@@ -755,6 +755,7 @@ pub fn run() {
                 }
             });
 
+            mcp::initialize_from_preferences(app.handle());
             mcp::maybe_start_from_args(app.handle(), std::env::args());
 
             Ok(())
@@ -1074,6 +1075,7 @@ pub fn run() {
             commands::get_mcp_status,
             commands::set_mcp_enabled,
             commands::set_mcp_permissions,
+            commands::set_mcp_preferences,
             commands::test_mcp_connection,
             commands::get_mcp_guide_info,
             commands::get_mcp_view,

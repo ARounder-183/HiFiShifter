@@ -178,6 +178,17 @@ pub fn set_mcp_permissions(
     })
 }
 
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_mcp_preferences(
+    app: tauri::AppHandle,
+    token_enabled: bool,
+    start_on_launch: bool,
+) -> serde_json::Value {
+    common::guard_json_command("set_mcp_preferences", || {
+        crate::mcp::update_preferences(&app, token_enabled, start_on_launch)
+    })
+}
+
 #[tauri::command]
 pub async fn get_mcp_view(app: tauri::AppHandle) -> serde_json::Value {
     tauri::async_runtime::spawn_blocking(move || crate::mcp::refresh_view(&app))

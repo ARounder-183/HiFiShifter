@@ -12,6 +12,16 @@ export const enUS = {
     mcp_step_prompt: "3 · Send this prompt to your Agent",
     mcp_readonly_hint:
         "Read-only by default. Agents cannot change the project until you enable the permissions below.",
+    mcp_preference_token: "Require an access token",
+    mcp_preference_token_hint:
+        "Off by default. When off, any local process can connect; use only on a trusted machine. When on, a new token is generated each time MCP is enabled.",
+    mcp_preference_start_on_launch: "Start MCP when HiFiShifter starts",
+    mcp_preference_start_on_launch_hint:
+        "Uses the saved permissions and port preference (39393 first).",
+    mcp_preferences_saved: "MCP preferences saved",
+    mcp_preferences_failed: "Could not update MCP preferences: {message}",
+    mcp_token_restarted:
+        "Token setting changed; the MCP service restarted. Copy the connection configuration again.",
     mcp_status_running: "Service running on port {port}",
     mcp_status_stopped: "Service stopped",
     mcp_status_connected: "{count} client connected|{count} clients connected",

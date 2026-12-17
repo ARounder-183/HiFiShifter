@@ -17,7 +17,7 @@ HiFiShifter 是一个图形化人声编辑与合成工具。它支持多轨道�
 - **导入导出**：常见音频 / 视频格式导入（视频自动提取音轨），工程与分轨导出为 `wav` / `mp3` / `flac`。
 - **VST3 / ARA 与 CLAP 插件**：三个平台的分发包都包含插件，可在 REAPER 中直接打开同一套编辑界面：宿主负责片段几何、BPM 与淡变声音，HiFiShifter 负责参数曲线，编辑自动应用回宿主。插件随各平台的安装包统一构建，不再单独提供插件构建产物。详见[使用手册](docs/i18n/USERMANUAL.md#八vst3--ara-插件reaper)的插件章节。
 - **其他**：内置文件浏览器与快速搜索、记事本、自动备份、多语言界面（简体中文 / 繁體中文 / English / 日本語 / 한국어）、深浅色主题、推理设备选择与基准测试。
-- **Agent MCP**：独立 App 可作为本机 MCP 服务，让 Agent 在显式授权下查看和编辑工程、处理 MIDI、离线试听并导出；默认只读，带 token 认证与可见的撤销记录。见[普通用户快速开始](#agent-mcp本机-agent-连接)。
+- **Agent MCP**：独立 App 可作为本机 MCP 服务，让 Agent 在显式授权下查看和编辑工程、处理 MIDI、离线试听并导出；默认只读，访问令牌默认关闭但可自行开启，并有可见的撤销记录。见[普通用户快速开始](#agent-mcp本机-agent-连接)。
 
 ## 安装
 
@@ -112,12 +112,12 @@ HiFiShifter 大致分为上部的轨道面板和下部的参数面板：轨道�
 
 ## Agent MCP（本机 Agent 连接）
 
-HiFiShifter 独立 App 可以作为本机 MCP 服务，让支持 MCP 的 Agent 查看工程、编辑轨道与 MIDI、离线试听并导出。默认只读，连接和写入权限都由你显式开启。
+HiFiShifter 独立 App 可以作为本机 MCP 服务，让支持 MCP 的 Agent 查看工程、编辑轨道与 MIDI、离线试听并导出。默认只读，连接和写入权限都由你显式开启；访问令牌默认关闭，可在设置中开启。
 
-1. 打开 **选项 → Agent MCP**，点击“启用 MCP”。服务只监听本机回环地址，并使用随机访问 token。
-2. 在向导里选择客户端（Cursor / Claude Desktop / Codex 等）并复制配置：Streamable HTTP 配置包含 `Authorization: Bearer ...` 请求头；只支持 stdio 的客户端使用 `HiFiShifter --mcp-stdio` 桥接配置（自动带上 token）。
-3. 默认只能读取。需要修改工程时打开“允许 Agent 修改当前工程”；需要控制选区/播放时打开“允许 Agent 控制选区与播放”。用“允许访问的文件夹”授权预览、导出和 `.mid` 文件的读写目录。已有文件默认拒绝覆盖。
-4. 点击“测试连接”，把示例提示词发给 Agent。主界面状态条会显示 Agent 已连接、正在编辑或渲染；每次 Agent 修改都会出现在撤销历史并标为“Agent：…”，可以用“撤销 Agent 最近一步”撤回。关闭 MCP 或退出 App 后连接立即失效；每次重新启用会换新 token，请重新复制配置。
+1. 打开 **选项 → Agent MCP**，点击“启用 MCP”。服务只监听本机回环地址。访问令牌默认关闭，可在同一窗口打开“启用访问令牌”。
+2. 在向导里选择客户端（Cursor / Claude Desktop / Codex 等）并复制配置：开启访问令牌时 Streamable HTTP 配置包含 `Authorization: Bearer ...` 请求头，未开启时只有 `url`；只支持 stdio 的客户端使用 `HiFiShifter --mcp-stdio` 桥接配置（开启令牌时自动带上 token）。
+3. 默认只能读取。需要修改工程时打开“允许 Agent 修改当前工程”；需要控制选区/播放时打开“允许 Agent 控制选区与播放”。用“允许访问的文件夹”授权预览、导出和 `.mid` 文件的读写目录。已有文件默认拒绝覆盖。权限、允许目录、访问令牌开关与“启动 HiFiShifter 时自动启用 MCP”都会保存到首选项。
+4. 点击“测试连接”，把示例提示词发给 Agent。主界面状态条会显示 Agent 已连接、正在编辑或渲染；每次 Agent 修改都会出现在撤销历史并标为“Agent：…”，可以用“撤销 Agent 最近一步”撤回。关闭 MCP 或退出 App 后连接立即失效；开启访问令牌时，每次重新启用会换新 token，请重新复制配置。
 5. 需要了解完整工具、权限与安全边界时，让 Agent 调用 `hfs_get_guide(topic="start")`，或阅读 [MCP 使用说明](docs/mcp.md) 与 [API 参考](docs/mcp-api-reference.md)。
 
 ## 开发

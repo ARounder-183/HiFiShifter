@@ -12,6 +12,15 @@ export const koKR = {
     mcp_step_prompt: "3 · 이 프롬프트를 에이전트에게 보내기",
     mcp_readonly_hint:
         "기본은 읽기 전용입니다. 아래 권한을 켜야 에이전트가 프로젝트를 수정할 수 있습니다.",
+    mcp_preference_token: "액세스 토큰 사용",
+    mcp_preference_token_hint:
+        "기본값은 꺼짐입니다. 꺼져 있으면 이 컴퓨터의 모든 프로세스가 연결할 수 있으므로 신뢰할 수 있는 환경에서만 사용하세요. 켜면 MCP를 활성화할 때마다 새 token이 생성됩니다.",
+    mcp_preference_start_on_launch: "HiFiShifter 시작 시 MCP 자동 활성화",
+    mcp_preference_start_on_launch_hint: "저장된 권한과 포트 설정을 사용합니다(39393 우선).",
+    mcp_preferences_saved: "MCP 기본 설정이 저장되었습니다",
+    mcp_preferences_failed: "MCP 기본 설정을 업데이트하지 못했습니다: {message}",
+    mcp_token_restarted:
+        "토큰 설정이 변경되어 MCP 서비스가 다시 시작되었습니다. 연결 설정을 다시 복사하세요.",
     mcp_status_running: "서비스 실행 중 (포트 {port})",
     mcp_status_stopped: "서비스 중지됨",
     mcp_status_connected: "클라이언트 {count}개 연결됨",

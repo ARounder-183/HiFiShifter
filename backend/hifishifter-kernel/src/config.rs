@@ -662,6 +662,38 @@ impl MidiEditorSettings {
     }
 }
 
+/// Agent MCP 的持久化首选项（写入 app_config.json 的 `ui.mcp`）。
+///
+/// 这些值只由 App 的设置窗口写入；MCP 工具无法修改它们。
+/// 默认关闭访问令牌、默认不随 App 启动开启、权限保持只读。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSettings {
+    /// 是否要求 HTTP 请求携带本次启用生成的 Bearer token。默认关闭。
+    #[serde(default)]
+    pub token_enabled: bool,
+    /// 是否在 App 启动时自动启用 MCP。默认关闭。
+    #[serde(default)]
+    pub start_on_launch: bool,
+    /// 与现有 McpControl 权限开关同义的持久化副本。
+    #[serde(default)]
+    pub permissions: McpPermissionSettings,
+}
+
+/// MCP 的持久化权限开关。字段名与 App 内权限状态一致。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpPermissionSettings {
+    #[serde(default)]
+    pub edit_project: bool,
+    #[serde(default)]
+    pub control_ui: bool,
+    #[serde(default)]
+    pub allow_overwrite: bool,
+    #[serde(default)]
+    pub file_roots: Vec<String>,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSettings {
@@ -1101,6 +1133,13 @@ pub struct UiSettings {
     /// 读），是只读的宿主权威，持久化只会造出第二个写入者。
     #[serde(default)]
     pub plugin_musical_context: PluginMusicalContext,
+    /// Agent MCP 的持久化用户首选项（令牌认证、启动时启用、权限与授权目录）。
+    ///
+    /// 必须作为 UiSettings 的字段，否则 `save_ui_settings` 的读-改-写会把
+    /// 整块首选项静默丢掉（与 `search` / `file_browser` 同一条约束）。
+    #[serde(default)]
+    pub mcp: McpSettings,
+
     /// 指针设备（触控板 / 数位板 / 触控笔 / 触摸）的输入偏好。
     ///
     /// 与 `notebook` / `dock` 同理：**后端只做透传存储**，字段语义、取值范围与
@@ -2203,6 +2242,7 @@ impl Default for UiSettings {
             dock_plugin: serde_json::Value::Null,
             dock_mobile: serde_json::Value::Null,
             plugin_musical_context: PluginMusicalContext::default(),
+            mcp: McpSettings::default(),
             pen_input: serde_json::Value::Null,
         }
     }
@@ -3489,6 +3529,41 @@ mod tests {
         assert!(!tmp.exists(), "临时文件应已被改名消耗掉");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_preferences_default_off_and_round_trip() {
+        let ui = UiSettings::default();
+        assert!(!ui.mcp.token_enabled);
+        assert!(!ui.mcp.start_on_launch);
+        assert!(!ui.mcp.permissions.edit_project);
+        assert!(!ui.mcp.permissions.control_ui);
+        assert!(!ui.mcp.permissions.allow_overwrite);
+        assert!(ui.mcp.permissions.file_roots.is_empty());
+
+        let parsed: UiSettings = serde_json::from_value(serde_json::json!({
+            "mcp": {
+                "tokenEnabled": true,
+                "startOnLaunch": true,
+                "permissions": {
+                    "editProject": true,
+                    "controlUi": true,
+                    "allowOverwrite": true,
+                    "fileRoots": ["C:\\audio"]
+                }
+            }
+        }))
+        .expect("MCP preferences must deserialize");
+        assert!(parsed.mcp.token_enabled);
+        assert!(parsed.mcp.start_on_launch);
+        assert!(parsed.mcp.permissions.edit_project);
+        assert_eq!(parsed.mcp.permissions.file_roots, vec!["C:\\audio"]);
+        let encoded = serde_json::to_value(&parsed).expect("serialize");
+        assert_eq!(encoded["mcp"]["tokenEnabled"], serde_json::json!(true));
+        assert_eq!(
+            encoded["mcp"]["permissions"]["controlUi"],
+            serde_json::json!(true)
+        );
     }
 }
 

@@ -12,6 +12,15 @@ export const jaJP = {
     mcp_step_prompt: "3 · このプロンプトをエージェントに送る",
     mcp_readonly_hint:
         "既定は読み取り専用です。下の権限を有効にするまでエージェントはプロジェクトを変更できません。",
+    mcp_preference_token: "アクセストークンを有効にする",
+    mcp_preference_token_hint:
+        "既定では無効です。無効の場合、同じマシン上の任意のプロセスが接続できます。信頼できる環境でのみ使用してください。有効にすると、MCP を有効化するたびに新しい token が生成されます。",
+    mcp_preference_start_on_launch: "HiFiShifter の起動時に MCP を自動で有効にする",
+    mcp_preference_start_on_launch_hint: "保存された権限とポート設定を使用します（39393 を優先）。",
+    mcp_preferences_saved: "MCP 設定を保存しました",
+    mcp_preferences_failed: "MCP 設定の更新に失敗しました：{message}",
+    mcp_token_restarted:
+        "トークン設定が変更されたため MCP サービスを再起動しました。接続設定をコピーし直してください。",
     mcp_status_running: "サービス実行中（ポート {port}）",
     mcp_status_stopped: "サービス停止",
     mcp_status_connected: "{count} 件のクライアントが接続中",

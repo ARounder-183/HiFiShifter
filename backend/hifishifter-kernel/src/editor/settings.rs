@@ -21,6 +21,8 @@ pub const DEEP_MERGE_KEYS: &[&str] = &[
     "pluginMusicalContext",
     "search",
     "penInput",
+    // Agent MCP 的持久化首选项也是嵌套对象；用户只改其中一个开关时不得抹掉其余字段。
+    "mcp",
 ];
 
 /// 保留原app的一层深合并语义；不触碰设备、文件路径或进程全局模型配置。

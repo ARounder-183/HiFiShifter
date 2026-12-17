@@ -166,6 +166,7 @@ APP_ONLY_COMMANDS = frozenset({
     "set_gain_preview",
     "set_mcp_enabled",
     "set_mcp_permissions",
+    "set_mcp_preferences",
     "set_metronome",
     "set_pitch_shift",
     "set_project_length",

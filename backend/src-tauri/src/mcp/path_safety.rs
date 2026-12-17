@@ -468,6 +468,33 @@ pub(super) fn ensure_allowed_output(
     Ok(candidate)
 }
 
+/// Validate a directory explicitly chosen by the user in the App settings dialog.
+///
+/// Selecting a folder is the user action that grants access, so this deliberately
+/// does not require the path to already sit inside an authorized root. All other
+/// checks (absolute path, traversal, symlink/reparse, ADS/device names, directory
+/// creation) stay identical to `ensure_allowed_directory`.
+pub(super) fn authorize_user_directory(raw: &str) -> Result<PathBuf, Failure> {
+    let candidate = canonical_candidate(raw)?;
+    fs::create_dir_all(&candidate).map_err(|error| {
+        Failure::new(
+            McpErrorCode::IoError.as_str(),
+            format!(
+                "cannot create directory '{}': {error}",
+                path_string(&candidate)
+            ),
+        )
+    })?;
+    reject_symlink_metadata(&candidate)?;
+    if !candidate.is_dir() {
+        return Err(Failure::new(
+            McpErrorCode::InvalidArgument.as_str(),
+            "allowed folder must be a directory",
+        ));
+    }
+    Ok(candidate)
+}
+
 pub(super) fn ensure_allowed_directory(
     control: &McpControl,
     raw: &str,

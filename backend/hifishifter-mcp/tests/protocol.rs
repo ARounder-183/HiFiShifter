@@ -27,17 +27,24 @@ struct TestServer {
     url: String,
     backend: Arc<Backend>,
     stop: CancellationToken,
-    token: String,
+    token: Option<String>,
 }
 
 impl TestServer {
     async fn start() -> Self {
+        Self::start_with_auth(hifishifter_mcp::server::ServerAuth::generate()).await
+    }
+
+    async fn start_without_auth() -> Self {
+        Self::start_with_auth(hifishifter_mcp::server::ServerAuth::disabled()).await
+    }
+
+    async fn start_with_auth(auth: hifishifter_mcp::server::ServerAuth) -> Self {
         let (listener, address) = hifishifter_mcp::server::bind_local(0).unwrap();
         let url = format!("http://{address}/mcp");
         let backend = Arc::new(Backend::default());
         let stop = CancellationToken::new();
-        let auth = hifishifter_mcp::server::ServerAuth::generate();
-        let token = auth.token().to_owned();
+        let token = auth.is_required().then(|| auth.token().to_owned());
         let backend2 = backend.clone();
         let stop2 = stop.clone();
         tokio::spawn(async move {
@@ -54,7 +61,7 @@ impl TestServer {
     }
 
     fn bearer(&self) -> String {
-        format!("Bearer {}", self.token)
+        format!("Bearer {}", self.token.as_deref().unwrap_or(""))
     }
 
     async fn post_authorized(&self, body: Value, session: Option<&str>) -> reqwest::Response {
@@ -63,6 +70,18 @@ impl TestServer {
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", "2025-11-25")
             .header("Authorization", self.bearer())
+            .json(&body);
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        request.send().await.unwrap()
+    }
+
+    async fn post_unauthenticated(&self, body: Value, session: Option<&str>) -> reqwest::Response {
+        let mut request = reqwest::Client::new()
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-11-25")
             .json(&body);
         if let Some(session) = session {
             request = request.header("Mcp-Session-Id", session);
@@ -141,6 +160,56 @@ async fn local_endpoint_requires_bearer_token_and_rejects_foreign_origins() {
     let body: Value = browser.json().await.unwrap();
     assert_eq!(body["code"], "MCP_FORBIDDEN", "{body}");
     assert_eq!(*server.backend.calls.lock().unwrap(), 0);
+    server.stop.cancel();
+}
+
+#[tokio::test]
+async fn optional_token_mode_allows_requests_without_authorization_but_keeps_host_origin_guards() {
+    let server = TestServer::start_without_auth().await;
+    let response = server
+        .post_unauthenticated(
+            rpc(
+                "initialize",
+                json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"no-token-client","version":"1"}}),
+            ),
+            None,
+        )
+        .await;
+    assert!(response.status().is_success(), "{}", response.status());
+    let session = response
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let init = decode(response).await;
+    assert!(init["result"].is_object(), "{init}");
+
+    let response = server
+        .post_unauthenticated(
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            session.as_deref(),
+        )
+        .await;
+    assert!(response.status().is_success());
+    let listed = decode(
+        server
+            .post_unauthenticated(rpc("tools/list", json!({})), session.as_deref())
+            .await,
+    )
+    .await;
+    assert!(listed["result"]["tools"].is_array(), "{listed}");
+
+    // Optional token mode must never weaken the browser/DNS-rebinding guards.
+    let browser = reqwest::Client::new()
+        .post(&server.url)
+        .header("Origin", "https://example.com")
+        .json(&rpc("tools/list", json!({})))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(browser.status(), 403);
+    let body: Value = browser.json().await.unwrap();
+    assert_eq!(body["code"], "MCP_FORBIDDEN", "{body}");
     server.stop.cancel();
 }
 

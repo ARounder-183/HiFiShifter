@@ -138,6 +138,7 @@ struct Running {
     port: u16,
     cancel: CancellationToken,
     auth_token: String,
+    auth_required: bool,
     generation: u64,
 }
 
@@ -152,6 +153,8 @@ pub(crate) struct McpControl {
     sessions: Mutex<HashMap<String, Arc<McpSession>>>,
     open_sessions: Mutex<HashSet<String>>,
     permissions: Mutex<McpPermissions>,
+    token_enabled: AtomicBool,
+    start_on_launch: AtomicBool,
     activity: Mutex<ActivityState>,
     next_call_id: AtomicU64,
     next_generation: AtomicU64,
@@ -176,6 +179,8 @@ impl Default for McpControl {
             sessions: Mutex::new(sessions),
             open_sessions: Mutex::new(Default::default()),
             permissions: Mutex::new(McpPermissions::default()),
+            token_enabled: AtomicBool::new(false),
+            start_on_launch: AtomicBool::new(false),
             activity: Mutex::new(Default::default()),
             next_call_id: AtomicU64::new(0),
             next_generation: AtomicU64::new(0),
@@ -231,7 +236,15 @@ pub(super) fn sync_discovery_record(
         let Some(r) = guard.as_ref() else {
             return Ok(());
         };
-        (r.endpoint.clone(), r.port, r.auth_token.clone())
+        (
+            r.endpoint.clone(),
+            r.port,
+            if r.auth_required {
+                Some(r.auth_token.clone())
+            } else {
+                None
+            },
+        )
     };
     let (project_name, project_path) = {
         let p = state.project.lock().unwrap_or_else(|e| e.into_inner());
@@ -251,7 +264,7 @@ pub(super) fn sync_discovery_record(
         project_name,
         project_path,
         updated_at_unix_ms: discovery::now_unix_ms(),
-        auth_token: Some(auth_token),
+        auth_token,
         handshake: "hifishifter-mcp-v1".to_owned(),
         lease_ttl_ms: DISCOVERY_LEASE_TTL_MS,
     };
@@ -346,6 +359,22 @@ impl McpControl {
 
     pub(crate) fn set_permissions(&self, permissions: McpPermissions) {
         *self.permissions.lock().unwrap_or_else(|e| e.into_inner()) = permissions;
+    }
+
+    pub(crate) fn token_enabled(&self) -> bool {
+        self.token_enabled.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_token_enabled(&self, enabled: bool) {
+        self.token_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn start_on_launch(&self) -> bool {
+        self.start_on_launch.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_start_on_launch(&self, enabled: bool) {
+        self.start_on_launch.store(enabled, Ordering::Relaxed);
     }
 
     pub(crate) fn connected_sessions(&self) -> usize {
@@ -606,18 +635,27 @@ impl McpControl {
         let guard = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let activity = self.activity_snapshot();
         let permissions = self.permissions_value();
+        let token_enabled = self.token_enabled();
+        let start_on_launch = self.start_on_launch();
         match guard.as_ref() {
             None => json!({
                 "ok": true,
                 "enabled": false,
                 "instance_id": self.instance_id,
-                "auth_required": true,
+                "auth_required": token_enabled,
+                "token_enabled": token_enabled,
+                "start_on_launch": start_on_launch,
                 "permissions": permissions,
                 "activity": activity,
                 "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
             }),
             Some(r) => {
-                let auth_header = format!("Bearer {}", r.auth_token);
+                let mut server_config = json!({ "url": r.endpoint });
+                if r.auth_required {
+                    server_config["headers"] = json!({
+                        "Authorization": format!("Bearer {}", r.auth_token)
+                    });
+                }
                 let executable = std::env::current_exe()
                     .map(|path| path.to_string_lossy().to_string())
                     .unwrap_or_else(|_| "HiFiShifter".to_string());
@@ -627,17 +665,16 @@ impl McpControl {
                     "instance_id": self.instance_id,
                     "port": r.port,
                     "endpoint": r.endpoint,
-                    "auth_required": true,
+                    "auth_required": r.auth_required,
+                    "token_enabled": token_enabled,
+                    "start_on_launch": start_on_launch,
                     "permissions": permissions,
                     "activity": activity,
                     "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
                     "recent_operations": self.recent_operations(),
                     "client_config": {
                         "mcpServers": {
-                            "HiFiShifter": {
-                                "url": r.endpoint,
-                                "headers": { "Authorization": auth_header }
-                            }
+                            "HiFiShifter": server_config
                         }
                     },
                     "client_config_stdio": {
@@ -656,6 +693,79 @@ impl McpControl {
 
 fn emit_status(app: &tauri::AppHandle, control: &McpControl) {
     let _ = app.emit("mcp_status_changed", control.status());
+}
+
+fn settings_from_control(control: &McpControl) -> crate::config::McpSettings {
+    let permissions = control.permissions_snapshot();
+    crate::config::McpSettings {
+        token_enabled: control.token_enabled(),
+        start_on_launch: control.start_on_launch(),
+        permissions: crate::config::McpPermissionSettings {
+            edit_project: permissions.edit_project,
+            control_ui: permissions.control_ui,
+            allow_overwrite: permissions.allow_overwrite,
+            file_roots: permissions
+                .file_roots
+                .iter()
+                .map(|root| path_safety::path_string(root))
+                .collect(),
+        },
+    }
+}
+
+fn write_mcp_settings(dir: &std::path::Path, mcp: &crate::config::McpSettings) {
+    hifishifter_kernel::config::update_ui_settings_with(dir, |mut ui| {
+        ui.mcp = mcp.clone();
+        ui
+    });
+}
+
+fn persist_control_settings(app: &tauri::AppHandle, control: &McpControl) {
+    let state = app.state::<crate::state::AppState>();
+    let Some(dir) = state.config_dir.get() else {
+        log::warn!(
+            "MCP preferences changed but the config directory is unavailable; they will not persist"
+        );
+        return;
+    };
+    write_mcp_settings(dir, &settings_from_control(control));
+}
+
+/// Load MCP preferences from app_config.json at startup.
+///
+/// Missing/deleted authorized roots are dropped from the live snapshot instead
+/// of failing the whole startup; they stay in the config for the user to see
+/// and remove when the drive is reconnected.
+pub(crate) fn initialize_from_preferences(app: &tauri::AppHandle) {
+    let state = app.state::<crate::state::AppState>();
+    let Some(dir) = state.config_dir.get() else {
+        return;
+    };
+    let settings = hifishifter_kernel::config::load_ui_settings(dir).mcp;
+    let control = app.state::<McpControl>();
+    control.set_token_enabled(settings.token_enabled);
+    control.set_start_on_launch(settings.start_on_launch);
+    let mut roots = Vec::new();
+    for raw in &settings.permissions.file_roots {
+        match path_safety::canonical_candidate(raw) {
+            Ok(root) if root.is_dir() => {
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+            Ok(_) => log::warn!("MCP allowed folder does not exist, ignoring at startup: {raw}"),
+            Err(failure) => log::warn!(
+                "MCP allowed folder is no longer valid, ignoring at startup: {raw} ({})",
+                failure.value()
+            ),
+        }
+    }
+    control.set_permissions(McpPermissions {
+        edit_project: settings.permissions.edit_project,
+        control_ui: settings.permissions.control_ui,
+        allow_overwrite: settings.permissions.allow_overwrite,
+        file_roots: roots,
+    });
 }
 
 pub(crate) fn set_enabled(app: &tauri::AppHandle, enabled: bool) -> Value {
@@ -709,7 +819,12 @@ pub(crate) fn set_enabled_with_port(
     };
     let actual_port = address.port();
     let endpoint = format!("http://{address}/mcp");
-    let auth = ServerAuth::generate();
+    let auth_required = control.token_enabled();
+    let auth = if auth_required {
+        ServerAuth::generate()
+    } else {
+        ServerAuth::disabled()
+    };
     let auth_token = auth.token().to_owned();
     let cancel = CancellationToken::new();
     let generation = control.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
@@ -718,6 +833,7 @@ pub(crate) fn set_enabled_with_port(
         port: actual_port,
         cancel: cancel.clone(),
         auth_token: auth_token.clone(),
+        auth_required,
         generation,
     });
     drop(guard);
@@ -783,15 +899,17 @@ where
             }
         }
     }
-    if enable {
+    let start_on_launch = app.state::<McpControl>().start_on_launch();
+    if enable || start_on_launch {
         let status = set_enabled_with_port(app, true, port);
         if status.get("ok").and_then(Value::as_bool) == Some(true) {
             log::info!(
-                "MCP enabled via CLI at {}",
+                "MCP enabled at startup ({}) at {}",
+                if enable { "CLI" } else { "preference" },
                 status["endpoint"].as_str().unwrap_or_default()
             );
         } else {
-            log::warn!("MCP CLI startup failed: {status}");
+            log::warn!("MCP startup failed: {status}");
         }
     }
 }
@@ -964,7 +1082,10 @@ pub(crate) fn update_permissions(
     let control = app.state::<McpControl>();
     let mut roots = Vec::new();
     for raw in file_roots {
-        match path_safety::ensure_allowed_directory(&control, &raw, "allowed folder") {
+        // This command is only callable from the App settings dialog: picking a
+        // folder is the user's authorization act, so it must not require the
+        // folder to already be inside an authorized root.
+        match path_safety::authorize_user_directory(&raw) {
             Ok(root) => {
                 if !roots.contains(&root) {
                     roots.push(root);
@@ -979,6 +1100,38 @@ pub(crate) fn update_permissions(
         allow_overwrite,
         file_roots: roots,
     });
+    persist_control_settings(app, &control);
+    emit_status(app, &control);
+    control.status()
+}
+
+/// Persist the two non-permission MCP preferences. When the token requirement
+/// changes while the server is running, restart it on the same port so the
+/// change takes effect immediately. The UI tells the user to re-copy config.
+pub(crate) fn update_preferences(
+    app: &tauri::AppHandle,
+    token_enabled: bool,
+    start_on_launch: bool,
+) -> Value {
+    let control = app.state::<McpControl>();
+    let previous_token_enabled = control.token_enabled();
+    control.set_token_enabled(token_enabled);
+    control.set_start_on_launch(start_on_launch);
+    persist_control_settings(app, &control);
+    if previous_token_enabled != token_enabled {
+        let running_port = {
+            let guard = control.running.lock().unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().map(|running| running.port)
+        };
+        if let Some(port) = running_port {
+            control.stop();
+            let next = set_enabled_with_port(app, true, Some(port));
+            if next.get("ok").and_then(Value::as_bool) != Some(true) {
+                log::warn!("MCP restart after token preference change failed: {next}");
+            }
+            return next;
+        }
+    }
     emit_status(app, &control);
     control.status()
 }
@@ -1123,6 +1276,41 @@ pub(crate) fn reply_view(app: &tauri::AppHandle, request_id: String, result: Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_status_reports_token_off_and_manual_start() {
+        let status = McpControl::default().status();
+        assert_eq!(status["token_enabled"], false);
+        assert_eq!(status["auth_required"], false);
+        assert_eq!(status["start_on_launch"], false);
+    }
+
+    #[test]
+    fn mcp_preferences_round_trip_through_app_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = crate::config::McpSettings {
+            token_enabled: true,
+            start_on_launch: true,
+            permissions: crate::config::McpPermissionSettings {
+                edit_project: true,
+                control_ui: false,
+                allow_overwrite: true,
+                file_roots: vec!["C:\\audio".to_string()],
+            },
+        };
+        write_mcp_settings(dir.path(), &settings);
+        let loaded = hifishifter_kernel::config::load_ui_settings(dir.path()).mcp;
+        assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn user_selected_folder_can_be_added_outside_existing_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = dir.path().join("new-authorized-root");
+        let resolved = path_safety::authorize_user_directory(child.to_str().unwrap()).unwrap();
+        assert!(resolved.is_dir());
+        assert_eq!(resolved, std::fs::canonicalize(&child).unwrap());
+    }
 
     #[test]
     fn finish_call_persists_a_rotating_call_audit_line() {

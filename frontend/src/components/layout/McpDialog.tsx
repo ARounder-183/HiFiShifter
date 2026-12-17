@@ -142,6 +142,37 @@ export function McpDialog({
         }
     }
 
+    async function patchPreferences(patch: { tokenEnabled?: boolean; startOnLaunch?: boolean }) {
+        if (!status) return;
+        const previous = {
+            enabled: status.enabled,
+            token_enabled: status.token_enabled ?? false,
+            start_on_launch: status.start_on_launch ?? false,
+        };
+        setBusy(true);
+        setMessage("");
+        try {
+            const next = await mcpApi.setPreferences(
+                patch.tokenEnabled ?? previous.token_enabled,
+                patch.startOnLaunch ?? previous.start_on_launch,
+            );
+            applyStatus(next);
+            if (
+                previous.enabled &&
+                next.enabled &&
+                (next.token_enabled ?? false) !== previous.token_enabled
+            ) {
+                setMessage(t("mcp_token_restarted"));
+            } else {
+                setMessage(t("mcp_preferences_saved"));
+            }
+        } catch (error) {
+            setMessage(tVars("mcp_preferences_failed", { message: String(error) }));
+        } finally {
+            setBusy(false);
+        }
+    }
+
     async function patchPermissions(patch: {
         editProject?: boolean;
         controlUi?: boolean;
@@ -264,6 +295,26 @@ export function McpDialog({
                     <span className="hs-type-body text-qt-text-muted">
                         {t("mcp_readonly_hint")}
                     </span>
+                    <AppSwitchRow
+                        control="switch"
+                        label={t("mcp_preference_token")}
+                        hint={t("mcp_preference_token_hint")}
+                        checked={status?.token_enabled ?? false}
+                        disabled={busy || !status}
+                        onCheckedChange={(checked) =>
+                            void patchPreferences({ tokenEnabled: checked })
+                        }
+                    />
+                    <AppSwitchRow
+                        control="switch"
+                        label={t("mcp_preference_start_on_launch")}
+                        hint={t("mcp_preference_start_on_launch_hint")}
+                        checked={status?.start_on_launch ?? false}
+                        disabled={busy || !status}
+                        onCheckedChange={(checked) =>
+                            void patchPreferences({ startOnLaunch: checked })
+                        }
+                    />
                     <div className="flex flex-wrap gap-2">
                         <AppButton disabled={busy || !status} onClick={() => void toggleEnabled()}>
                             {status?.enabled ? t("mcp_stop_service") : t("mcp_enable")}

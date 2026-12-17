@@ -655,12 +655,14 @@ impl ServerHandler for EditorServer {
 #[derive(Clone)]
 pub struct ServerAuth {
     token: Arc<str>,
+    required: bool,
 }
 
 impl ServerAuth {
     pub fn new(token: impl Into<String>) -> Self {
         Self {
             token: token.into().into(),
+            required: true,
         }
     }
 
@@ -676,8 +678,23 @@ impl ServerAuth {
         Self::new(token)
     }
 
+    /// Disable bearer authentication for this server instance.
+    ///
+    /// The App's optional-token preference uses this. Host/Origin checks stay
+    /// active; only the Authorization requirement is removed.
+    pub fn disabled() -> Self {
+        Self {
+            token: Arc::from(""),
+            required: false,
+        }
+    }
+
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    pub fn is_required(&self) -> bool {
+        self.required
     }
 }
 
@@ -763,7 +780,7 @@ async fn validate_local_request(
             false,
         ));
     }
-    if !authorized(&request, endpoint.auth.token()) {
+    if endpoint.auth.is_required() && !authorized(&request, endpoint.auth.token()) {
         return Err(json_http_response(
             StatusCode::UNAUTHORIZED,
             McpErrorCode::McpUnauthorized.as_str(),
@@ -895,6 +912,10 @@ mod tests {
         assert!(!constant_time_eq(b"abc", b"ab"));
         let auth = ServerAuth::new("secret-token");
         assert_eq!(auth.token(), "secret-token");
+        assert!(auth.is_required());
         assert_eq!(ServerAuth::generate().token().len(), 64);
+        let disabled = ServerAuth::disabled();
+        assert!(!disabled.is_required());
+        assert_eq!(disabled.token(), "");
     }
 }

@@ -11,10 +11,10 @@
 
 ## 1. 连接与调用
 
-- 在独立 App 中打开 **选项 → Agent MCP** 启用服务，默认地址为 `http://127.0.0.1:39393/mcp`（被占用时自动改用空闲回环端口）；启动参数可使用 `--enable-mcp`、`--mcp-port=<端口|auto>`。
-- **认证**：每次启用生成新的 256-bit 随机 token。所有 HTTP 请求必须带 `Authorization: Bearer <token>`；缺失/错误返回 `401` 与 `WWW-Authenticate: Bearer`。Host/Origin 校验仍保留（错误 Host 或任何带 `Origin` 的请求返回结构化 `403` / `MCP_FORBIDDEN`）。token 不进入 URL、日志、审计或 `hfs_get_context`。
-- App 在用户私有数据目录 `mcp/instances/<instance_id>.json` 写入受保护的实例租约（PID、endpoint、项目规范路径、更新时间、TTL、握手标识与 token），每 15 秒心跳；过期/PID 不存活/握手指纹不匹配的记录不会被选中。`--mcp-project` 未命中时直接报错，不回退到其他实例。
-- 也可通过标准输入输出桥接：`HiFiShifter --mcp-stdio`（可选 `--mcp-project=<工程名或路径>`、`--mcp-url=<url>` 或 `--mcp-token-file=<path>`）。桥接从受保护记录读取 token 并自动注入 `Authorization`；支持并发请求、超时与 `notifications/cancelled` 转发，404/410 后重新初始化。
+- 在独立 App 中打开 **选项 → Agent MCP** 启用服务，默认地址为 `http://127.0.0.1:39393/mcp`（被占用时自动改用空闲回环端口）；启动参数可使用 `--enable-mcp`、`--mcp-port=<端口|auto>`。权限、允许目录、访问令牌开关与“启动时自动启用 MCP”保存于 `app_config.json` 的 `ui.mcp`。
+- **认证（可选，默认关闭）**：用户可在 **选项 → Agent MCP** 打开“启用访问令牌”。开启后每次启用生成新的 256-bit 随机 token，所有 HTTP 请求必须带 `Authorization: Bearer <token>`；缺失/错误返回 `401` 与 `WWW-Authenticate: Bearer`。关闭时无需 token。Host/Origin 校验始终保留（错误 Host 或任何带 `Origin` 的请求返回结构化 `403` / `MCP_FORBIDDEN`）。token 不进入 URL、日志、审计或 `hfs_get_context`。
+- App 在用户私有数据目录 `mcp/instances/<instance_id>.json` 写入受保护的实例租约（PID、endpoint、项目规范路径、更新时间、TTL、握手标识与开启访问令牌时的 token），每 15 秒心跳；过期/PID 不存活/握手指纹不匹配的记录不会被选中。`--mcp-project` 未命中时直接报错，不回退到其他实例。
+- 也可通过标准输入输出桥接：`HiFiShifter --mcp-stdio`（可选 `--mcp-project=<工程名或路径>`、`--mcp-url=<url>` 或 `--mcp-token-file=<path>`）。桥接从受保护记录读取 token（若有）并自动注入 `Authorization`；支持并发请求、超时与 `notifications/cancelled` 转发，404/410 后重新初始化。
 - **权限**：默认只读。`edit_project`（`hfs_edit`/`hfs_history`/notebook/settings/voicebank review 写入）、`control_ui`（`hfs_editor_view` 写字段、`hfs_transport`）、`allow_overwrite` 与 `file_roots`（允许访问的文件夹）分别在“选项 → Agent MCP”中开启。未开启对应权限返回 `MCP_READ_ONLY` / `MCP_UI_CONTROL_DISABLED` / `MCP_OVERWRITE_DENIED` / `MCP_PATH_NOT_ALLOWED`，且无副作用。
 - 所有文件路径必须是绝对路径，并落在用户授权文件夹或 App 私有输出根内；拒绝 `..`、symlink/reparse、Windows ADS、保留设备名。输出使用同目录临时文件 + 原子发布；`overwrite=true` 还需 `allow_overwrite`，且永远不能覆盖当前工程或源媒体。
 - 客户端通过 MCP 初始化/版本协商后调用 `tools/list` 和 `tools/call`；本文表格中的字段是 `tools/call.arguments`。
@@ -41,7 +41,7 @@
 ```
 
 - 工具参数反序列化/字段不匹配也返回 MCP `isError=true` 的结构化 `INVALID_ARGUMENT`：`details.field_errors[]` 含 `path`/`message`，并带 `hint`、`retryable:false`、`next_action`。不要只凭 HTTP 200 判断成功。
-- HTTP 401（缺少/错误 token）与 403（Host/Origin）也返回结构化 JSON 错误体；`WWW-Authenticate: Bearer` 仅在 401 上。
+- HTTP 401（仅在开启访问令牌时，缺少/错误 token）与 403（Host/Origin）也返回结构化 JSON 错误体；`WWW-Authenticate: Bearer` 仅在 401 上。
 - 失败不产生部分提交的项目编辑；语音库发布失败会清理/恢复临时文件。
 
 ### 2.2 并发与幂等
@@ -690,7 +690,7 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 - 历史/编辑器/视图：`HISTORY_EMPTY`、`EDITOR_BUSY`、`VIEW_BUSY`、`VIEW_UNAVAILABLE`、`VIEW_UPDATE_FAILED`
 - 保存/预览/等待：`SAVE_FAILED`、`PREVIEW_RENDER_FAILED`、`WAIT_TIMEOUT`、`SERIALIZATION_FAILED`、`EDITOR_TASK_FAILED`
 - MIDI：`TAKE_NOT_FOUND`、`NOT_A_MIDI_TAKE`、`MIDI_CONTENT_CONFLICT`（MIDI 哈希过期/并发修改；`details.current_content_hash`）
-- 认证/权限/路径/资源：`MCP_UNAUTHORIZED`（HTTP 401，缺少或错误 token）、`MCP_FORBIDDEN`（HTTP 403，Host/Origin）、`MCP_READ_ONLY`、`MCP_UI_CONTROL_DISABLED`、`MCP_PATH_NOT_ALLOWED`、`MCP_OVERWRITE_DENIED`、`MCP_RESOURCE_LIMIT`、`MCP_BUSY`、`MCP_CANCELLED`
+- 认证/权限/路径/资源：`MCP_UNAUTHORIZED`（HTTP 401，仅在开启访问令牌时缺少或错误 token）、`MCP_FORBIDDEN`（HTTP 403，Host/Origin）、`MCP_READ_ONLY`、`MCP_UI_CONTROL_DISABLED`、`MCP_PATH_NOT_ALLOWED`、`MCP_OVERWRITE_DENIED`、`MCP_RESOURCE_LIMIT`、`MCP_BUSY`、`MCP_CANCELLED`
 - 会话/历史保护：`SESSION_EXPIRED`（会话空闲 TTL 30 分钟）、`HUMAN_EDIT_WOULD_BE_UNDONE`（跨人类/导入步骤，需 `allow_human_undo:true`）
 - Voicebank：`VOICEBANK_SCHEMA_INVALID`、`MEDIA_HASH_MISMATCH`、`MARK_REFERENCE_INVALID`、`REVIEW_REQUIRED`、`INSUFFICIENT_PREROLL`、`NO_STABLE_REGION`、`PLAN_STALE`、`PHRASE_NOT_FOUND`、`CANDIDATE_NOT_FOUND`、`IO_ERROR`
 

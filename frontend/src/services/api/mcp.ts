@@ -37,6 +37,8 @@ export interface McpActivity {
 export interface McpStatus {
     ok: boolean;
     enabled: boolean;
+    token_enabled?: boolean;
+    start_on_launch?: boolean;
     port?: number;
     endpoint?: string;
     instance_id?: string;
@@ -85,6 +87,8 @@ export const mcpApi = {
             permissions.allowOverwrite,
             permissions.fileRoots,
         ),
+    setPreferences: (tokenEnabled: boolean, startOnLaunch: boolean) =>
+        invoke<McpStatus>("set_mcp_preferences", tokenEnabled, startOnLaunch),
     testConnection: () => invoke<McpConnectionTest>("test_mcp_connection"),
     guideInfo: () => invoke<McpGuideInfo>("get_mcp_guide_info"),
     pickDirectory: () =>

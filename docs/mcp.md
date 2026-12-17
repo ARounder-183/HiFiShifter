@@ -7,12 +7,12 @@ HiFiShifter 的独立 App 可作为本机 MCP 服务，供 Agent 读取和编辑
 ## 1. 启用与连接
 
 1. 启动独立 App，打开需要编辑的工程。
-2. 打开 **选项 → Agent MCP**，点击“启用 MCP”。服务只监听 `127.0.0.1`，并生成新的本机访问 token。
-3. 在第二步选择客户端并复制连接配置：Streamable HTTP 配置带 `Authorization: Bearer <token>` 请求头；仅支持 stdio 的客户端使用 `HiFiShifter --mcp-stdio` 桥接配置。客户端不能自定义请求头时请用 stdio。
+2. 打开 **选项 → Agent MCP**，点击“启用 MCP”。服务只监听 `127.0.0.1`。访问令牌默认关闭，可在同一窗口打开“启用访问令牌”；开启后每次启用会生成新的本机访问 token。
+3. 在第二步选择客户端并复制连接配置：开启访问令牌时，Streamable HTTP 配置带 `Authorization: Bearer <token>` 请求头；未开启时只有 `url`。仅支持 stdio 的客户端使用 `HiFiShifter --mcp-stdio` 桥接配置。客户端不能自定义请求头时请用 stdio。
 4. 可选：打开“允许 Agent 修改当前工程”“允许 Agent 控制选区与播放”“允许覆盖已有文件”，并用“允许访问的文件夹”添加输出/读取目录。**默认只读**，不能修改工程、控制播放或写入用户目录。
 5. 点击“测试连接”，然后把第三步的示例提示词发给 Agent。Agent 会先调用 `hfs_get_guide(topic="start")` 和 `hfs_get_context`。
 
-Streamable HTTP 配置示意（实际 URL/token 以 App 显示为准；token 不进入 URL、不写日志，也不在 `hfs_get_context` 中返回）：
+Streamable HTTP 配置示意（实际 URL/token 以 App 显示为准；token 不进入 URL、不写日志，也不在 `hfs_get_context` 中返回。未开启访问令牌时没有 `headers` 字段）：
 
 ```json
 {
@@ -39,9 +39,10 @@ stdio 配置示意（`command` 填 App 可执行文件的实际路径）：
 ```
 
 - 默认关闭；菜单启用和启动参数 `--enable-mcp` 都先尝试 `127.0.0.1:39393/mcp`，端口被占用时自动改用空闲回环端口（`--mcp-port=<端口|auto>` 可显式指定）。实际地址以状态或复制的配置为准。
-- 每次启用生成新的 256-bit 随机 token。所有 HTTP 请求必须带 `Authorization: Bearer <token>`；缺失或错误返回 `401` 与 `WWW-Authenticate: Bearer`。保留 Host/Origin 校验：错误的 Host 或任何携带浏览器 `Origin` 的请求返回结构化 `403`（`MCP_FORBIDDEN`）。token 不进入 URL、日志、审计或 `hfs_get_context`。
-- 每次启用 MCP 时，App 会在本机用户私有数据目录 `mcp/instances/<instance_id>.json` 原子写入实例租约（含 PID、端口、endpoint、项目规范路径、更新时间、租约 TTL 与握手标识；token 仅在受保护的租约文件内），并每 15 秒心跳；停止或退出时清理。过期、PID 不存活或握手指纹不匹配的记录不会被选中。
-- **内置 `stdio` 桥接模式**：针对仅支持 `stdio` 的客户端，可直接配置命令 `HiFiShifter --mcp-stdio`（可选 `--mcp-project=<工程名或路径>`、`--mcp-url=<url>` 或 `--mcp-token-file=<path>`），进程不会拉起第二个 GUI，而是自动寻址本机活跃实例并注入 `Authorization`。`--mcp-project` 未命中时直接报错，不会回退到其他工程。stdio 桥支持并发请求、超时与 `notifications/cancelled` 转发；App 重启后的 404/410 会触发重新初始化。
+- **访问令牌默认关闭**，由用户在设置中自主选择“启用访问令牌”。开启后，每次启用生成新的 256-bit 随机 token，所有 HTTP 请求必须带 `Authorization: Bearer <token>`；缺失或错误返回 `401` 与 `WWW-Authenticate: Bearer`。关闭时任何本机进程都可连接，请只在可信环境使用。无论开关如何，Host/Origin 校验都保留：错误的 Host 或任何携带浏览器 `Origin` 的请求返回结构化 `403`（`MCP_FORBIDDEN`）。token 不进入 URL、日志、审计或 `hfs_get_context`。
+- 每次启用 MCP 时，App 会在本机用户私有数据目录 `mcp/instances/<instance_id>.json` 原子写入实例租约（含 PID、端口、endpoint、项目规范路径、更新时间、租约 TTL 与握手标识；仅在开启访问令牌时写入 token），并每 15 秒心跳；停止或退出时清理。过期、PID 不存活或握手指纹不匹配的记录不会被选中。
+- **内置 `stdio` 桥接模式**：针对仅支持 `stdio` 的客户端，可直接配置命令 `HiFiShifter --mcp-stdio`（可选 `--mcp-project=<工程名或路径>`、`--mcp-url=<url>` 或 `--mcp-token-file=<path>`），进程不会拉起第二个 GUI，而是自动寻址本机活跃实例；开启访问令牌时会自动注入 `Authorization`。`--mcp-project` 未命中时直接报错，不会回退到其他工程。stdio 桥支持并发请求、超时与 `notifications/cancelled` 转发；App 重启后的 404/410 会触发重新初始化。
+- 权限开关、允许目录、访问令牌开关与“启动 HiFiShifter 时自动启用 MCP”会保存到用户配置 `app_config.json` 的 `ui.mcp`，重启后继续生效。开启自动启动后，每次启动 App 都会按已保存的权限和端口偏好（优先 39393）启用 MCP。
 - 使用官方 Rust SDK `rmcp`。协议实现覆盖 `2025-11-25` 初始化式调用和 `2026-07-28` 每请求元数据调用；`server/discover` 只广告到 `2025-11-25`，让自动协商客户端保留 HiFiShifter 所需的工作区、声库和计划会话状态（显式 2026 请求仍可作无状态单次调用）。
 - MCP 入口当前在独立 App 中启用；VST3/ARA/CLAP 不直接启用独立工程写入通道。
 
@@ -521,7 +522,7 @@ AI 画旋律、气声或张力曲线时，优先用 `contour` 描述关键控制
 - `MCP_BUSY`、`MCP_CANCELLED`：服务忙或请求被取消（客户端取消/停止 MCP）；确认是否已提交后再决定是否用同 key 重放。
 - `SESSION_EXPIRED`：会话空闲超过 TTL（30 分钟）已过期；重新调用 `hfs_get_context` 并重新打开库、重新规划。
 - `HUMAN_EDIT_WOULD_BE_UNDONE`：Agent 的 undo/redo 会跨过人类或导入步骤；先向用户确认，再传 `allow_human_undo: true`。
-- `MCP_UNAUTHORIZED`、`MCP_FORBIDDEN`：HTTP 401（缺少/错误 token，带 `WWW-Authenticate: Bearer`）或 403（Host/Origin 等）。这两类 HTTP 响应也有结构化 JSON 错误体。
+- `MCP_UNAUTHORIZED`、`MCP_FORBIDDEN`：HTTP 401（仅在开启访问令牌时，缺少/错误 token，带 `WWW-Authenticate: Bearer`）或 403（Host/Origin 等）。这两类 HTTP 响应也有结构化 JSON 错误体。
 
 领域失败用 MCP `isError=true` 和结构化 `ok=false/code/message/details` 返回；工具参数反序列化失败也是同一信封（`INVALID_ARGUMENT`，`details.field_errors[]`、`hint`、`retryable:false`）。HTTP 401/403 同样返回结构化 JSON。不要仅凭 HTTP 200 或“听到原声”判断编辑和调音已经完成。
 

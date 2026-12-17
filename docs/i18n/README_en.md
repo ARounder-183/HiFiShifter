@@ -17,7 +17,7 @@ HiFiShifter is a graphical vocal editing and synthesis tool. It supports multi-t
 - **Import & export**: import common audio / video formats (the audio track is extracted from videos automatically); export the project and stems as `wav` / `mp3` / `flac`.
 - **VST3 ARA plug-in and CLAP plug-in**: besides the standalone app, the installer packages for all three platforms include VST3 and CLAP plug-ins. The VST3 plug-in opens the same editing interface directly inside REAPER through ARA: the host handles clip geometry, BPM and fade audio, HiFiShifter handles parameter curves, and edits are applied back to the host automatically. The CLAP plug-in is the insert-effect form of the same editor (no ARA binding with REAPER). See the [plug-in chapter](USERMANUAL_en.md#8-vst3-ara-plug-in-and-clap-plug-in-reaper) of the user manual for details.
 - **Miscellaneous**: built-in file browser and quick search, notepad, auto backup, multi-language UI (简体中文 / 繁體中文 / English / 日本語 / 한국어), light and dark themes, inference device selection and benchmarking.
-- **Agent MCP**: the standalone app can act as a local MCP server so an agent can inspect and edit the project, work with MIDI, audition offline and export under explicit permission; read-only by default, token-authenticated and with visible undo history. See the [quick start](#agent-mcp-local-agent-access).
+- **Agent MCP**: the standalone app can act as a local MCP server so an agent can inspect and edit the project, work with MIDI, audition offline and export under explicit permission; read-only by default, with an optional access token (off by default) and visible undo history. See the [quick start](#agent-mcp-local-agent-access).
 
 ## Installation
 
@@ -114,10 +114,10 @@ For the complete list of shortcuts and modifier keys, see the [user manual](USER
 
 The standalone HiFiShifter app can act as a local MCP server, letting MCP-capable agents inspect the project, edit tracks and MIDI, audition offline and export. It is read-only by default; you explicitly grant connection and write permissions.
 
-1. Open **Options → Agent MCP** and click **Enable MCP**. The service listens only on loopback and uses a random access token.
-2. Pick a client (Cursor, Claude Desktop, Codex, …) in the wizard and copy its config: the Streamable HTTP config includes an `Authorization: Bearer ...` header; clients that only support stdio use the `HiFiShifter --mcp-stdio` bridge config (the bridge injects the token automatically).
+1. Open **Options → Agent MCP** and click **Enable MCP**. The service listens only on loopback. Access tokens are off by default; enable **Require an access token** in the same dialog to use one.
+2. Pick a client (Cursor, Claude Desktop, Codex, …) in the wizard and copy its config: with access tokens enabled the Streamable HTTP config includes an `Authorization: Bearer ...` header (otherwise only `url`); clients that only support stdio use the `HiFiShifter --mcp-stdio` bridge config (the bridge injects the token when enabled).
 3. Read access is always on. Turn on **Allow the agent to modify the current project** to edit, and **Allow the agent to control selection and playback** for UI control. Use **Allowed folders** to authorize preview, export and `.mid` read/write directories. Existing files are never overwritten by default.
-4. Click **Test connection** and send the example prompt. The main status chip shows when an agent is connected, editing or rendering. Every agent change appears in undo history labelled “Agent: …”, and **Undo last agent step** reverts it. Closing MCP or quitting the app invalidates the connection; re-enabling rotates the token, so copy the config again.
+4. Click **Test connection** and send the example prompt. The main status chip shows when an agent is connected, editing or rendering. Every agent change appears in undo history labelled “Agent: …”, and **Undo last agent step** reverts it. Closing MCP or quitting the app invalidates the connection; with access tokens enabled, re-enabling rotates the token, so copy the config again. Permissions, allowed folders, the token switch and **Start MCP when HiFiShifter starts** are saved in preferences.
 5. For the full tool list, permissions and safety boundaries, ask the agent to call `hfs_get_guide(topic="start")` or read the [MCP guide](../../docs/mcp.md) and [API reference](../../docs/mcp-api-reference.md).
 
 ## Development
