@@ -102,6 +102,9 @@ const RenderCacheDialog = lazy(() =>
 const McpDialog = lazy(() =>
     import("./McpDialog").then((module) => ({ default: module.McpDialog })),
 );
+const PluginMcpDialog = lazy(() =>
+    import("./PluginMcpDialog").then((module) => ({ default: module.PluginMcpDialog })),
+);
 const VibratoDialog = lazy(() =>
     import("./VibratoDialog").then((module) => ({ default: module.VibratoDialog })),
 );
@@ -1540,16 +1543,12 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             separatorBefore: true,
             onSelect: () => setKbDialogOpen(true),
         },
-        ...(isPluginMode()
-            ? []
-            : [
-                  {
-                      key: "agent-mcp",
-                      label: t("mcp_title"),
-                      separatorBefore: true,
-                      onSelect: () => setMcpDialogOpen(true),
-                  },
-              ]),
+        {
+            key: "agent-mcp",
+            label: isPluginMode() ? tf("plugin_mcp_title") : t("mcp_title"),
+            separatorBefore: true,
+            onSelect: () => setMcpDialogOpen(true),
+        },
     ];
 
     /* ── 帮助 ── */
@@ -1749,7 +1748,11 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             ) : null}
             {mcpDialogOpen ? (
                 <Suspense fallback={null}>
-                    <McpDialog open onOpenChange={setMcpDialogOpen} />
+                    {isPluginMode() ? (
+                        <PluginMcpDialog open onOpenChange={setMcpDialogOpen} />
+                    ) : (
+                        <McpDialog open onOpenChange={setMcpDialogOpen} />
+                    )}
                 </Suspense>
             ) : null}
 

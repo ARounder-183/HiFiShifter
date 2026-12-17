@@ -85,6 +85,7 @@ pub mod editor;
 pub mod fade;
 #[allow(missing_docs)]
 pub mod host_identity;
+pub mod mcp;
 pub use hifishifter_plugin_core::plugin_log_name;
 pub mod render;
 pub mod runtime;

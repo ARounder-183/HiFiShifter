@@ -2224,6 +2224,7 @@ dependencies = [
  "axum",
  "futures",
  "getrandom 0.4.3",
+ "hifishifter-mcp-contract",
  "hound",
  "libc",
  "reqwest",
@@ -2237,6 +2238,18 @@ dependencies = [
  "tokio-util",
  "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hifishifter-mcp-contract"
+version = "0.1.0"
+dependencies = [
+ "hound",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio-util",
 ]
 
 [[package]]
@@ -2258,6 +2271,8 @@ dependencies = [
  "hifishifter-clipboard",
  "hifishifter-host-link",
  "hifishifter-kernel",
+ "hifishifter-mcp",
+ "hifishifter-mcp-contract",
  "hifishifter-plugin-core",
  "javascriptcore-rs",
  "libc",
@@ -2268,6 +2283,8 @@ dependencies = [
  "objc2-web-kit",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-util",
  "trash",
  "webkit2gtk",
  "webview2-com",

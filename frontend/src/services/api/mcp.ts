@@ -108,3 +108,42 @@ export const mcpApi = {
     replyView: (requestId: string, result: unknown) =>
         invoke<{ ok: boolean }>("reply_mcp_view", requestId, result),
 };
+
+/** Document target exposed by the plug-in MCP Hub (one per live editor document). */
+export interface PluginMcpTarget {
+    target_id: string;
+    name: string;
+    kind: string;
+    host_kind: string;
+    view_attached: boolean;
+    permissions: {
+        edit_document: boolean;
+        control_ui: boolean;
+        allow_overwrite: boolean;
+        file_roots: string[];
+    };
+    revision: string;
+}
+
+/** Status snapshot returned by the plug-in MCP Hub commands. */
+export interface PluginMcpStatus {
+    ok: boolean;
+    surface: "plugin";
+    enabled: boolean;
+    port?: number | null;
+    endpoint?: string | null;
+    token?: string | null;
+    token_required?: boolean;
+    targets: PluginMcpTarget[];
+    guide_version?: string;
+    pid?: number;
+    current_target_id?: string;
+    message?: string;
+    code?: string;
+}
+
+export const pluginMcpApi = {
+    status: () => invoke<PluginMcpStatus>("plugin_mcp_status"),
+    enable: () => invoke<PluginMcpStatus>("plugin_mcp_enable"),
+    disable: () => invoke<PluginMcpStatus>("plugin_mcp_disable"),
+};

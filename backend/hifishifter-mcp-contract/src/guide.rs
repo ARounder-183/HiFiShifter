@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-pub const GUIDE_VERSION: &str = "2026-12-17.3";
+pub const GUIDE_VERSION: &str = "2026-12-18.1";
 pub const RESOURCE_REFERENCE_MCP: &str = "hifishifter://reference/mcp";
 pub const RESOURCE_REFERENCE_API: &str = "hifishifter://reference/mcp-api";
 pub const GUIDE_RESOURCE_PREFIX: &str = "hifishifter://guide/";
@@ -168,5 +168,50 @@ pub fn prompt_messages(name: &str) -> Option<(&'static str, String)> {
                 .to_string(),
         )),
         _ => None,
+    }
+}
+
+/// Markdown guide for the plug-in MCP surface. The App start guide describes
+/// App-only workflows and is not accurate inside a DAW host process.
+pub const PLUGIN_START_MARKDOWN: &str = r#"# HiFiShifter plug-in MCP quick start
+
+You are connected to the HiFiShifter plug-in MCP Hub inside the DAW host process.
+The Hub serves HiFiShifter documents, not a standalone App project.
+
+1. Call `hfs_list_targets`. Each live HiFiShifter document with an existing editor
+   session is a target (`target_id` is opaque; it is only valid in this host
+   process and changes when the document is reopened).
+2. If exactly one target exists, the first target-scoped call binds it and reports
+   `selected_by: "sole"`. If more than one exists, calls return
+   `MCP_TARGET_REQUIRED` with candidates; call `hfs_use_target(target_id=...)` to
+   bind this MCP session. Pass `target_id: null` to unbind. The binding is per MCP
+   session and never changes another session or the document.
+3. Call `hfs_get_context`. Read `revision`, `permissions`, `host_kind`,
+   `host_capabilities` and `tool_availability`. There is no implicit "current
+   document": never guess the most recently active document.
+4. Read data with `hfs_query`. Supported kinds in v1: timeline, tracks, clips,
+   playback, settings, history, render, notebook, curve, static, midi_take.
+5. The user grants document permissions in the plug-in Agent MCP dialog. The
+   default is read-only. A closed document returns `MCP_TARGET_GONE`; the binding
+   is cleared and never falls back to another document.
+6. Tools that exist only in the standalone App return
+   `MCP_UNSUPPORTED_IN_PLUGIN`. Host capability gaps return
+   `MCP_HOST_CAPABILITY_UNAVAILABLE`. Do not assume the App tool set is available.
+7. This v1 plug-in surface is read-only: `hfs_edit`, rendering, export, history
+   writes and project lifecycle are not exposed. Use the DAW for project save and
+   undo. Editing is a planned later phase and is listed as unsupported in
+   `tool_availability`.
+
+Scope tokens: the plug-in has no per-root-track scope revisions in v1;
+`scope_revisions` is null and `scope_cas` is false. Whole-document `revision` is
+the only freshness token.
+"#;
+
+/// Guide document for `hfs_get_guide(topic="start")` on the plug-in surface.
+pub fn plugin_start_document() -> GuideDoc {
+    GuideDoc {
+        topic: "start",
+        title: "HiFiShifter plug-in MCP quick start",
+        markdown: PLUGIN_START_MARKDOWN,
     }
 }

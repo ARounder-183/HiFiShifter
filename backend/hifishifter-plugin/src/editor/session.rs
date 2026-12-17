@@ -262,6 +262,29 @@ impl UiSink {
         }
     }
 }
+/// Reply handle for an external (non-view) request submitted through
+/// [`EditorSession::submit_external`]. Dropping it marks the sink closed so a
+/// late reply is discarded instead of blocking a disconnected caller.
+pub struct ExternalReply {
+    receiver: mpsc::Receiver<Value>,
+    closed: Arc<AtomicBool>,
+}
+
+impl ExternalReply {
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<Value, mpsc::RecvTimeoutError> {
+        self.receiver.recv_timeout(timeout)
+    }
+    pub fn try_recv(&self) -> Result<Value, mpsc::TryRecvError> {
+        self.receiver.try_recv()
+    }
+}
+
+impl Drop for ExternalReply {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+    }
+}
+
 pub struct UiRequest {
     pub id: u64,
     pub command: String,

@@ -3148,4 +3148,24 @@ export const zhTW = {
     a11y_help_limits_title: "已知限制",
     a11y_help_limits_body:
         "canvas 只負責視覺呈現；其上的語意層才是可存取介面。在 DAW 外掛中，Tab 仍可能離開編輯器進入宿主視窗，因為焦點屬於宿主。",
+    plugin_mcp_title: "Agent MCP（外掛）",
+    plugin_mcp_description:
+        "本 DAW 宿主程序共用一個本機 MCP Hub。預設關閉；每次啟用都會產生新的存取權杖，停用或關閉宿主即停止。",
+    plugin_mcp_enable: "啟用外掛 MCP",
+    plugin_mcp_disable: "停止外掛 MCP",
+    plugin_mcp_running: "執行中，連接埠 {port}",
+    plugin_mcp_stopped: "已停止",
+    plugin_mcp_endpoint: "端點",
+    plugin_mcp_token: "存取權杖",
+    plugin_mcp_copy_config: "複製連線設定",
+    plugin_mcp_copied: "已複製設定",
+    plugin_mcp_targets: "文件目標",
+    plugin_mcp_no_targets: "還沒有已開啟編輯器的 HiFiShifter 文件。",
+    plugin_mcp_this_document: "本文件",
+    plugin_mcp_readonly_note:
+        "v1 外掛介面為唯讀。hfs_get_context.tool_availability 列出支援的工具；僅獨立 App 可用的工具會回傳 MCP_UNSUPPORTED_IN_PLUGIN。",
+    plugin_mcp_token_note: "存取權杖只在本對話框顯示，不會出現在 MCP 工具回應裡。",
+    plugin_mcp_targets_note:
+        "每個已開啟編輯器的 HiFiShifter 文件對應一個目標。存在多個目標時，Agent 必須呼叫 hfs_use_target 選擇。",
+    plugin_mcp_error: "外掛 MCP 請求失敗",
 } as const;

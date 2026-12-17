@@ -135,6 +135,11 @@ pub enum McpErrorCode {
     SessionExpired,
     HumanEditWouldBeUndone,
     ProjectDirty,
+    McpTargetRequired,
+    McpTargetGone,
+    McpUnsupportedInPlugin,
+    McpHostCapabilityUnavailable,
+    McpTargetLocked,
 }
 
 impl McpErrorCode {
@@ -186,6 +191,11 @@ impl McpErrorCode {
             Self::SessionExpired => "SESSION_EXPIRED",
             Self::HumanEditWouldBeUndone => "HUMAN_EDIT_WOULD_BE_UNDONE",
             Self::ProjectDirty => "PROJECT_DIRTY",
+            Self::McpTargetRequired => "MCP_TARGET_REQUIRED",
+            Self::McpTargetGone => "MCP_TARGET_GONE",
+            Self::McpUnsupportedInPlugin => "MCP_UNSUPPORTED_IN_PLUGIN",
+            Self::McpHostCapabilityUnavailable => "MCP_HOST_CAPABILITY_UNAVAILABLE",
+            Self::McpTargetLocked => "MCP_TARGET_LOCKED",
         }
     }
 }
@@ -1694,6 +1704,35 @@ pub struct VoicebankReviewRequest {
     pub offset: Option<usize>,
 }
 
+/// Which host surface this MCP server serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpSurface {
+    /// The standalone HiFiShifter desktop App.
+    App,
+    /// The in-process Hub of a DAW plug-in host (one Hub per host process).
+    Plugin,
+}
+
+/// List the document targets visible to this MCP server.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListTargetsRequest {
+    /// Include targets that cannot currently be bound (closed or not editable).
+    #[serde(default)]
+    pub include_unavailable: Option<bool>,
+}
+
+/// Bind this MCP session to one document target, or unbind with `target_id: null`.
+/// The binding is per MCP session: it never changes another session or a document.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UseTargetRequest {
+    /// A target_id returned by hfs_list_targets. Omit or pass null to unbind.
+    #[serde(default)]
+    pub target_id: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum EditorRequest {
     Context,
@@ -1719,6 +1758,8 @@ pub enum EditorRequest {
     Guide(GuideRequest),
     ExportMidi(ExportMidiRequest),
     Project(ProjectRequest),
+    ListTargets(ListTargetsRequest),
+    UseTarget(UseTargetRequest),
 }
 
 impl EditorRequest {
@@ -1747,6 +1788,8 @@ impl EditorRequest {
             Self::Guide(_) => "hfs_get_guide",
             Self::ExportMidi(_) => "hfs_export_midi",
             Self::Project(_) => "hfs_project",
+            Self::ListTargets(_) => "hfs_list_targets",
+            Self::UseTarget(_) => "hfs_use_target",
         }
     }
 

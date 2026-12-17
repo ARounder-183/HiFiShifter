@@ -2025,6 +2025,25 @@ pub(super) fn dispatch(
             ));
         }
         "plugin_get_apply_state" => return Ok(session.state()),
+        // 插件 MCP Hub：进程级单例、默认关闭、每次启用生成新 token；权限按文档授权。
+        "plugin_mcp_status" => {
+            let mut status = crate::mcp::hub::status();
+            if let Some(document) = session.document() {
+                status["current_target_id"] =
+                    json!(crate::mcp::targets::target_id_for(document.id));
+            }
+            return Ok(status);
+        }
+        "plugin_mcp_enable" => return crate::mcp::hub::enable(),
+        "plugin_mcp_disable" => return Ok(crate::mcp::hub::disable()),
+        "plugin_mcp_set_permissions" => {
+            let document_id = session
+                .document()
+                .map(|document| document.id)
+                .ok_or("plugin MCP permissions require an ARA document")?;
+            let patch: crate::mcp::PermissionsPatch = args(input["permissions"].clone())?;
+            return crate::mcp::hub::set_permissions(document_id, patch);
+        }
         // 宿主链接：导出工作区供独立 App 编辑，并回报当前状态。
         //
         // 【为什么导出是异步的】它要写音频（可能上百 MB）。命令分发与 actor 循环是

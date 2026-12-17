@@ -855,6 +855,14 @@ async fn run(
             Ok(json!({
                 "ok": true,
                 "instance_id": instance,
+                "surface": "app",
+                "target": {
+                    "target_id": "app",
+                    "name": "HiFiShifter App — current project",
+                    "kind": "app-project",
+                    "view_attached": true,
+                    "is_bound": true
+                },
                 "session_id": session.id,
                 "session": control.session_meta(&session),
                 "permissions": control.permissions_value(),
@@ -1955,6 +1963,55 @@ async fn run(
                 }))
             }
             action => host.project_action(&action),
+        },
+        EditorRequest::ListTargets(_) => {
+            let permissions = control.permissions_value();
+            let revision = current_revision(state, instance);
+            Ok(json!({
+                "ok": true,
+                "surface": "app",
+                "targets": [{
+                    "target_id": "app",
+                    "name": "HiFiShifter App — current project",
+                    "kind": "app-project",
+                    "surface": "app",
+                    "view_attached": true,
+                    "is_bound": true,
+                    "permissions": permissions,
+                    "revision": revision,
+                    "capabilities_summary": {
+                        "edit": permissions["edit_project"],
+                        "control_ui": permissions["control_ui"],
+                        "files": permissions["file_roots"]
+                    }
+                }],
+                "selected_by": "sole",
+                "note": "The standalone App serves exactly one target. hfs_use_target accepts only target_id=\"app\" or null."
+            }))
+        }
+        EditorRequest::UseTarget(request) => match request.target_id.as_deref() {
+            None => Ok(json!({
+                "ok": true,
+                "surface": "app",
+                "bound_target": null,
+                "note": "The App has exactly one target; the next context call may select it automatically."
+            })),
+            Some("app") => Ok(json!({
+                "ok": true,
+                "surface": "app",
+                "bound_target": "app",
+                "note": "The App serves exactly one target."
+            })),
+            Some(other) => Err(Failure::new(
+                McpErrorCode::McpTargetGone.as_str(),
+                format!("unknown or closed App target: {other}"),
+            )
+            .with_details(json!({
+                "requested_target_id": other,
+                "available_target_ids": ["app"],
+                "retryable": false,
+                "next_action": "Call hfs_list_targets and pass a target_id from the list."
+            }))),
         },
     }
 }

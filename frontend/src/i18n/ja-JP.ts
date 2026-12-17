@@ -3268,4 +3268,25 @@ export const jaJP = {
     a11y_help_limits_title: "既知の制限",
     a11y_help_limits_body:
         "canvas は視覚表示専用で、その上のセマンティックレイヤーがアクセシブルなインターフェースです。DAW プラグインではフォーカスがホストに属するため、Tab でホストウィンドウへ移動することがあります。",
+    plugin_mcp_title: "Agent MCP（プラグイン）",
+    plugin_mcp_description:
+        "この DAW ホストプロセスで 1 つのローカル MCP Hub を共有します。既定は無効です。有効にするたびに新しいベアラートークンを生成し、無効化またはホスト終了で停止します。",
+    plugin_mcp_enable: "プラグイン MCP を有効化",
+    plugin_mcp_disable: "プラグイン MCP を停止",
+    plugin_mcp_running: "実行中（ポート {port}）",
+    plugin_mcp_stopped: "停止中",
+    plugin_mcp_endpoint: "エンドポイント",
+    plugin_mcp_token: "ベアラートークン",
+    plugin_mcp_copy_config: "接続設定をコピー",
+    plugin_mcp_copied: "設定をコピーしました",
+    plugin_mcp_targets: "ドキュメントターゲット",
+    plugin_mcp_no_targets: "エディターを開いた HiFiShifter ドキュメントはまだありません。",
+    plugin_mcp_this_document: "このドキュメント",
+    plugin_mcp_readonly_note:
+        "この v1 プラグインサーフェスは読み取り専用です。hfs_get_context.tool_availability が対応ツールを示し、App 専用ツールは MCP_UNSUPPORTED_IN_PLUGIN を返します。",
+    plugin_mcp_token_note:
+        "トークンはこのダイアログにのみ表示され、MCP ツールの応答には含まれません。",
+    plugin_mcp_targets_note:
+        "エディターを開いた HiFiShifter ドキュメントごとに 1 つのターゲットがあります。複数ある場合、Agent は hfs_use_target で選択する必要があります。",
+    plugin_mcp_error: "プラグイン MCP リクエストに失敗しました",
 } as const;

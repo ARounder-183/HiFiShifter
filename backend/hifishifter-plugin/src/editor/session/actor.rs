@@ -184,7 +184,7 @@ impl EditorSession {
     }
 
     /// 活着的 ARA 文档；Capture 形态恒为 `None`。
-    pub(in crate::editor) fn document(&self) -> Option<Arc<DocumentSession>> {
+    pub(crate) fn document(&self) -> Option<Arc<DocumentSession>> {
         match &self.backing {
             SessionBacking::Ara(document) => document.upgrade(),
             SessionBacking::Capture(_) => None,
@@ -205,6 +205,80 @@ impl EditorSession {
     /// 而那套读数问的是"编辑应用了没有"，与"渲染读的东西变没变"是两件事。
     pub(crate) fn timeline_revision(&self) -> u64 {
         self.timeline_revision.load(Ordering::Acquire)
+    }
+
+    /// Opaque revision for the MCP plug-in surface. It is derived from the
+    /// same atomics the editor uses for edit/host/parameter freshness; any
+    /// change that could invalidate an Agent read advances it.
+    pub fn mcp_revision(&self) -> String {
+        let document_id = self.document().map(|document| document.id).unwrap_or(0);
+        format!(
+            "plugin:{}:{}:{}:{}:{}:{}:{}:{}",
+            std::process::id(),
+            document_id,
+            self.generation.load(Ordering::Acquire),
+            self.applied.load(Ordering::Acquire),
+            self.host_version.load(Ordering::Acquire),
+            self.timeline_revision(),
+            self.params_revision.load(Ordering::Acquire),
+            self.ui_geometry_version.load(Ordering::Acquire),
+        )
+    }
+
+    /// Submit an in-process non-view request (the plug-in MCP Hub).
+    ///
+    /// The request goes through the same bounded FIFO or slow lane and the same
+    /// `commands::dispatch` implementation as a UI request. It does not require
+    /// a `view_id` or `EditorLink`, and it is never inserted into `views`.
+    pub fn submit_external(&self, command: &str, args: Value) -> Result<ExternalReply, String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(crate::editor::errors::FX_PROCESSOR_CLOSED.error());
+        }
+        if self
+            .document()
+            .as_ref()
+            .is_some_and(|document| !document.is_alive())
+        {
+            return Err(crate::editor::errors::DOCUMENT_CLOSED.error());
+        }
+        static NEXT_EXTERNAL_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_EXTERNAL_ID.fetch_add(1, Ordering::Relaxed);
+        let (reply, receiver) = mpsc::channel();
+        let (events, _events_rx) = mpsc::sync_channel(1);
+        let closed = Arc::new(AtomicBool::new(false));
+        let sink = UiSink {
+            view_id: format!("mcp-external-{id}"),
+            reply,
+            events,
+            closed: closed.clone(),
+        };
+        let request = UiRequest {
+            id,
+            command: command.to_owned(),
+            args,
+            sink,
+            link: None,
+        };
+        if crate::editor::commands::is_slow(command) {
+            let command = request.command.clone();
+            let args = request.args.clone();
+            let sink = request.sink.clone();
+            crate::editor::slow_lane::submit(crate::editor::slow_lane::SlowTask::reply(
+                request.id,
+                request.command,
+                sink,
+                Box::new(move || {
+                    crate::editor::commands::dispatch_slow(&command, &args).unwrap_or_else(|| {
+                        Err("command is not dispatchable on the slow lane".into())
+                    })
+                }),
+            ))?;
+        } else {
+            self.queue
+                .try_send(Job::Request(request, None))
+                .map_err(|error| format!("editor queue unavailable: {error}"))?;
+        }
+        Ok(ExternalReply { receiver, closed })
     }
 
     /// 【B4】把"渲染版本是被谁推进的"打成一行（非音频线程，20 ms 定时器驱动）。

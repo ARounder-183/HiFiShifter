@@ -3231,4 +3231,24 @@ export const koKR = {
     a11y_help_limits_title: "알려진 제한",
     a11y_help_limits_body:
         "canvas는 시각적 표현만 담당하며, 그 위의 시맨틱 레이어가 접근 가능한 인터페이스입니다. DAW 플러그인에서는 포커스가 호스트에 속하므로 Tab으로 호스트 창으로 이동할 수 있습니다.",
+    plugin_mcp_title: "Agent MCP(플러그인)",
+    plugin_mcp_description:
+        "이 DAW 호스트 프로세스는 로컬 MCP Hub 하나를 공유합니다. 기본값은 꺼짐이며, 활성화할 때마다 새 베어러 토큰을 생성하고 비활성화하거나 호스트를 닫으면 중지됩니다.",
+    plugin_mcp_enable: "플러그인 MCP 활성화",
+    plugin_mcp_disable: "플러그인 MCP 중지",
+    plugin_mcp_running: "실행 중(포트 {port})",
+    plugin_mcp_stopped: "중지됨",
+    plugin_mcp_endpoint: "엔드포인트",
+    plugin_mcp_token: "베어러 토큰",
+    plugin_mcp_copy_config: "연결 구성 복사",
+    plugin_mcp_copied: "구성 복사됨",
+    plugin_mcp_targets: "문서 대상",
+    plugin_mcp_no_targets: "편집기를 연 HiFiShifter 문서가 아직 없습니다.",
+    plugin_mcp_this_document: "이 문서",
+    plugin_mcp_readonly_note:
+        "v1 플러그인 표면은 읽기 전용입니다. hfs_get_context.tool_availability가 지원 도구를 나열하며 App 전용 도구는 MCP_UNSUPPORTED_IN_PLUGIN을 반환합니다.",
+    plugin_mcp_token_note: "토큰은 이 대화 상자에만 표시되며 MCP 도구 응답에는 포함되지 않습니다.",
+    plugin_mcp_targets_note:
+        "편집기를 연 HiFiShifter 문서마다 대상이 하나씩 있습니다. 대상이 여러 개이면 Agent가 hfs_use_target으로 선택해야 합니다.",
+    plugin_mcp_error: "플러그인 MCP 요청 실패",
 } as const;

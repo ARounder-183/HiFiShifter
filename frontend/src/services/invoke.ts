@@ -270,6 +270,8 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
 
         case "set_mcp_enabled":
             return { enabled: args[0] };
+        case "plugin_mcp_set_permissions":
+            return { permissions: args[0] };
         case "set_mcp_permissions":
             return {
                 editProject: args[0],
@@ -1305,6 +1307,9 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "mark_frontend_ready",
     "plugin_get_apply_state",
     "plugin_health",
+    "plugin_mcp_status",
+    "plugin_mcp_enable",
+    "plugin_mcp_disable",
     // 插件形态页面首句话（仅走 PluginHost 桥，见 App.tsx 的 plugin_ready effect；
     // 后端 protocol::PAGE_READY）。同样无参。
     "plugin_ready",

@@ -99,6 +99,7 @@ def build_plan(files: list[str]) -> list[list[str]]:
 
     crate_map = {
         "backend/hifishifter-mcp/": "hifishifter-mcp",
+        "backend/hifishifter-mcp-contract/": "hifishifter-mcp-contract",
         "backend/hifishifter-kernel/": "hifishifter-kernel",
         "backend/hifishifter-plugin/": "hifishifter-plugin",
         "backend/hifishifter-plugin-core/": "hifishifter-plugin-core",

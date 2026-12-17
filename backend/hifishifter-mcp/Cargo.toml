@@ -6,6 +6,7 @@ publish = false
 description = "HiFiShifter MCP transport and typed editor contract (no GUI/audio dependencies)"
 
 [dependencies]
+hifishifter-mcp-contract = { path = "../hifishifter-mcp-contract" }
 axum = "0.8.9"
 futures = "0.3"
 hound = "3"

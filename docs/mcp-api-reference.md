@@ -97,6 +97,20 @@
 | 21 | [`hfs_get_guide`](#515-hfs_get_guide) | 指南 | 读取内嵌工作流指南（7 个 topic），返回 Markdown、版本与资源 URI |
 | 22 | [`hfs_export_midi`](#516-hfs_export_midi) | 导出 | 把 MIDI Take 或选中的全局音符下标导出为 `.mid`/`.midi`（原子写入授权目录） |
 | 23 | [`hfs_project`](#517-hfs_project) | 工程 | 活动工程生命周期：status/new/open/save/save_as/import/close；写动作需 `edit_project`，dirty 保护返回 `PROJECT_DIRTY` |
+| 24 | `hfs_list_targets` | 目标 | 列出可服务的文档目标（`target_id`、`kind`、`host_kind`、`view_attached`、`permissions`、`revision`）；App 一个，插件每个有编辑会话的文档一个 |
+| 25 | `hfs_use_target` | 目标 | 将本 MCP 会话绑定到 `target_id`（`null` 解绑）；只影响本会话；目标消失返回 `MCP_TARGET_GONE`，绝不自动改绑 |
+
+### 3.1 插件版 MCP surface（v1 只读）
+
+插件（VST3/ARA/CLAP）在 DAW 宿主进程内运行**一个进程级 MCP Hub**。启用入口是插件菜单 **选项 → Agent MCP（插件）**；默认关闭，token 必填且每次启用轮换，只监听 `127.0.0.1` 的临时端口，禁用或宿主退出即停止；不读写 App 的 `ui.mcp`。
+
+- `hfs_get_context` 返回 `surface: "plugin"`、`target`、`selected_by: "bound" | "sole"`、`revision`（整文档、不透明字符串）、`scope_revisions: null`、`scope_cas: false`、`permissions`、`host_kind`、`host_capabilities`、`state` 与 `tool_availability`。
+- 目标选择：未绑定时若只有一个目标会自动绑定并报告 `selected_by: "sole"`；多于一个返回 `MCP_TARGET_REQUIRED`，`details.candidates` 是 `hfs_list_targets` 的子集。已绑定目标关闭后返回 `MCP_TARGET_GONE` 并清除绑定，**不会**自动改绑。
+- 权限按文档授予、默认只读，只存在于宿主进程内存中；`hfs_get_context.permissions` 永不包含 token。
+- 插件 v1 支持：`hfs_get_context`、`hfs_list_targets`、`hfs_use_target`、`hfs_get_edit_capabilities`（精简摘要）、`hfs_get_guide`、`hfs_wait_ready`（`pitch_analysis` / `clip_render`），以及 `hfs_query` 的 `timeline`、`tracks`、`clips`、`playback`、`settings`、`history`、`render`、`notebook`、`curve`、`static`、`midi_take`。
+- 其他工具（`hfs_edit`、渲染/导出、历史写入、工程生命周期、voicebank 等）在插件里返回 `MCP_UNSUPPORTED_IN_PLUGIN`；宿主能力不足返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`。以 `hfs_get_context.tool_availability` 为准。
+- 新增错误码：`MCP_TARGET_REQUIRED`、`MCP_TARGET_GONE`、`MCP_UNSUPPORTED_IN_PLUGIN`、`MCP_HOST_CAPABILITY_UNAVAILABLE`、`MCP_TARGET_LOCKED`。
+- `hfs_get_guide(topic="start")` 在插件 surface 返回插件专用快速指南（target 选择、权限、只读范围）；`initialize.instructions` 也按 surface 生成。
 
 ---
 

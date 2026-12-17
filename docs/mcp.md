@@ -44,14 +44,16 @@ stdio 配置示意（`command` 填 App 可执行文件的实际路径）：
 - **内置 `stdio` 桥接模式**：针对仅支持 `stdio` 的客户端，可直接配置命令 `HiFiShifter --mcp-stdio`（可选 `--mcp-project=<工程名或路径>`、`--mcp-url=<url>` 或 `--mcp-token-file=<path>`），进程不会拉起第二个 GUI，而是自动寻址本机活跃实例；开启访问令牌时会自动注入 `Authorization`。`--mcp-project` 未命中时直接报错，不会回退到其他工程。stdio 桥支持并发请求、超时与 `notifications/cancelled` 转发；App 重启后的 404/410 会触发重新初始化。
 - 权限开关、允许目录、访问令牌开关、首选端口与“启动 HiFiShifter 时自动启用 MCP”会保存到用户配置 `app_config.json` 的 `ui.mcp`，重启后继续生效。开启自动启动后，每次启动 App 都会按已保存的权限和首选端口启用 MCP。
 - 使用官方 Rust SDK `rmcp`。协议实现覆盖 `2025-11-25` 初始化式调用和 `2026-07-28` 每请求元数据调用；`server/discover` 只广告到 `2025-11-25`，让自动协商客户端保留 HiFiShifter 所需的工作区、声库和计划会话状态（显式 2026 请求仍可作无状态单次调用）。
-- MCP 入口当前在独立 App 中启用；VST3/ARA/CLAP 不直接启用独立工程写入通道。
+- **插件版 MCP（VST3/ARA/CLAP，v1 只读）**：插件在 DAW 宿主进程内运行一个进程级 MCP Hub（不是每个插件实例一个）。在插件菜单 **选项 → Agent MCP（插件）** 中显式启用；默认关闭，每次启用生成新的 256-bit token（始终要求），只监听 `127.0.0.1` 的临时端口，禁用或宿主退出即停止，不写入 App 的 `ui.mcp` 设置。一个 DAW 进程内有多个 HiFiShifter 文档时，用 `hfs_list_targets` 列出、`hfs_use_target` 按 MCP 会话绑定一个文档目标；绝不猜“最近活跃”实例。目标未绑定时若只有一个 target 才自动绑定（`selected_by: "sole"`），多个则返回 `MCP_TARGET_REQUIRED`。文档关闭后返回 `MCP_TARGET_GONE` 且不自动改绑其他文档。权限按文档授予、默认只读；v1 插件接口只读：`hfs_edit`/渲染/导出/历史写入/工程生命周期等返回 `MCP_UNSUPPORTED_IN_PLUGIN`，宿主能力不足返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`。`hfs_get_context` 在插件里带 `surface: "plugin"`、`target`、`host_capabilities`、`tool_availability`，`scope_revisions` 为 `null`。独立 App 的 MCP 功能不受影响，两者不共享 token 或权限。
 
 ## 2. 工具一览
 
-当前共 **23** 个工具。工具的完整机器 JSON Schema 快照位于 [`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)（由 `schema_snapshot` 测试强制防漂移）；按工具整理的请求字段、嵌套类型与响应说明见 [`docs/mcp-api-reference.md`](mcp-api-reference.md)。以下参数例子是 **`tools/call.arguments`**，不包含客户端 SDK 包装的 JSON-RPC 字段。
+当前共 **25** 个工具（App 与插件共用同一份工具契约；插件 v1 的可用性子集见上文与 `hfs_get_context.tool_availability`）。工具的完整机器 JSON Schema 快照位于 [`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)（由 `schema_snapshot` 测试强制防漂移）；按工具整理的请求字段、嵌套类型与响应说明见 [`docs/mcp-api-reference.md`](mcp-api-reference.md)。以下参数例子是 **`tools/call.arguments`**，不包含客户端 SDK 包装的 JSON-RPC 字段。
 
 | 工具 | 用途 |
 | --- | --- |
+| `hfs_list_targets` | 列出当前 MCP 服务可服务的文档目标（App 仅一个；插件每个有编辑会话的文档一个），含 `target_id`、`kind`、`host_kind`、`view_attached`、`permissions`、`revision`；不猜活跃目标 |
+| `hfs_use_target` | 将**本 MCP 会话**绑定到 `hfs_list_targets` 返回的某个 `target_id`（`null` 解绑）；不改其他会话或文档；目标已关闭返回 `MCP_TARGET_GONE` |
 | `hfs_get_context` | 当前工程全局 `revision`、按根轨分片的 `scope_revisions`、有效设置与 `app_preferences`、模型状态、GUI 同步状态、会话 `workspace`、权限、活动摘要、`session_id`/会话过期信息、`guide_version`/`guide_root`、`preview_transport: "local_wav_files_only"`、发现目录 |
 | `hfs_set_workspace` | 设置/清除/读取当前 MCP 会话的本机输出工作区（试听 WAV 与波形文件）；目录必须位于已授权文件夹或 App 私有输出根内；仅内存绑定，不改工程、撤销栈或播放状态 |
 | `hfs_get_edit_capabilities` | 轨道属性、有效调音算法、根轨参数及其单位/范围/门禁（含主音高、子轨虚拟参数与 `track_scope_revision`），以及 `playback_rate_range`、`preview_contracts`、`normalize_contract`、`midi_contract`、`plan_contracts`、`query_contracts`、`wait_contracts` 契约；`summary: true` 返回精简摘要 |

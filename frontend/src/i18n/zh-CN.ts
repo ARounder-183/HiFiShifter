@@ -3144,4 +3144,24 @@ export const zhCN = {
     a11y_help_limits_title: "已知限制",
     a11y_help_limits_body:
         "canvas 只负责视觉呈现；其上的语义层才是可访问界面。在 DAW 插件中，Tab 仍可能离开编辑器进入宿主窗口，因为焦点属于宿主。",
+    plugin_mcp_title: "Agent MCP（插件）",
+    plugin_mcp_description:
+        "本 DAW 宿主进程共用一个本地 MCP Hub。默认关闭；每次启用都会生成新的访问令牌，禁用或关闭宿主即停止。",
+    plugin_mcp_enable: "启用插件 MCP",
+    plugin_mcp_disable: "停止插件 MCP",
+    plugin_mcp_running: "运行中，端口 {port}",
+    plugin_mcp_stopped: "已停止",
+    plugin_mcp_endpoint: "端点",
+    plugin_mcp_token: "访问令牌",
+    plugin_mcp_copy_config: "复制连接配置",
+    plugin_mcp_copied: "已复制配置",
+    plugin_mcp_targets: "文档目标",
+    plugin_mcp_no_targets: "还没有已打开编辑器的 HiFiShifter 文档。",
+    plugin_mcp_this_document: "本文档",
+    plugin_mcp_readonly_note:
+        "v1 插件接口为只读。hfs_get_context.tool_availability 列出支持的工具；仅独立 App 可用的工具会返回 MCP_UNSUPPORTED_IN_PLUGIN。",
+    plugin_mcp_token_note: "访问令牌只在本对话框显示，不会出现在 MCP 工具响应里。",
+    plugin_mcp_targets_note:
+        "每个已打开编辑器的 HiFiShifter 文档对应一个目标。存在多个目标时，Agent 必须调用 hfs_use_target 选择。",
+    plugin_mcp_error: "插件 MCP 请求失败",
 } as const;

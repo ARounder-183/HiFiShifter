@@ -48,7 +48,12 @@
       "MCP_RESOURCE_LIMIT",
       "SESSION_EXPIRED",
       "HUMAN_EDIT_WOULD_BE_UNDONE",
-      "PROJECT_DIRTY"
+      "PROJECT_DIRTY",
+      "MCP_TARGET_REQUIRED",
+      "MCP_TARGET_GONE",
+      "MCP_UNSUPPORTED_IN_PLUGIN",
+      "MCP_HOST_CAPABILITY_UNAVAILABLE",
+      "MCP_TARGET_LOCKED"
     ],
     "title": "McpErrorCode",
     "type": "string"
@@ -3692,6 +3697,23 @@
       "title": "HistoryRequest",
       "type": "object"
     },
+    "hfs_list_targets": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "List the document targets visible to this MCP server.",
+      "properties": {
+        "include_unavailable": {
+          "default": null,
+          "description": "Include targets that cannot currently be bound (closed or not editable).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "ListTargetsRequest",
+      "type": "object"
+    },
     "hfs_notebook": {
       "$defs": {
         "NotebookAction": {
@@ -5509,6 +5531,23 @@
         "action"
       ],
       "title": "TransportRequest",
+      "type": "object"
+    },
+    "hfs_use_target": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Bind this MCP session to one document target, or unbind with `target_id: null`.\nThe binding is per MCP session: it never changes another session or a document.",
+      "properties": {
+        "target_id": {
+          "default": null,
+          "description": "A target_id returned by hfs_list_targets. Omit or pass null to unbind.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "UseTargetRequest",
       "type": "object"
     },
     "hfs_voicebank_open": {

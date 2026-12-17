@@ -3263,4 +3263,25 @@ export const enUS = {
     a11y_help_limits_title: "Known limits",
     a11y_help_limits_body:
         "Canvas rendering is visual only; the semantic layer above it is the accessible interface. In a DAW plug-in, Tab can still leave the editor for the host window because focus belongs to the host.",
+    plugin_mcp_title: "Agent MCP (plug-in)",
+    plugin_mcp_description:
+        "One local MCP Hub for this DAW host process. Off by default. Each enable starts a fresh bearer token; the Hub stops when you disable it or close the host.",
+    plugin_mcp_enable: "Enable plug-in MCP",
+    plugin_mcp_disable: "Stop plug-in MCP",
+    plugin_mcp_running: "Running on port {port}",
+    plugin_mcp_stopped: "Stopped",
+    plugin_mcp_endpoint: "Endpoint",
+    plugin_mcp_token: "Bearer token",
+    plugin_mcp_copy_config: "Copy connection configuration",
+    plugin_mcp_copied: "Configuration copied",
+    plugin_mcp_targets: "Document targets",
+    plugin_mcp_no_targets: "No live HiFiShifter document has an editor session yet.",
+    plugin_mcp_this_document: "This document",
+    plugin_mcp_readonly_note:
+        "This v1 plug-in surface is read-only. hfs_get_context.tool_availability lists the tools it supports; App-only tools return MCP_UNSUPPORTED_IN_PLUGIN.",
+    plugin_mcp_token_note:
+        "The token is shown only in this dialog and never in MCP tool responses.",
+    plugin_mcp_targets_note:
+        "One target per HiFiShifter document with an editor session. An Agent must call hfs_use_target when more than one exists.",
+    plugin_mcp_error: "Plug-in MCP request failed",
 } as const;
