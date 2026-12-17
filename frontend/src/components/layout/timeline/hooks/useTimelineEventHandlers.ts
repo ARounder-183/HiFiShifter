@@ -529,6 +529,35 @@ export function useTimelineEventHandlers(args: UseTimelineEventHandlersArgs): vo
         return () => window.removeEventListener("hifi:focusCursor", handler);
     }, [getPlayheadSec, pxPerSec, sessionRef, syncScrollLeft, viewport]);
 
+    // ── hifi:revealTimelineSec（无障碍树焦点进入可见区，不改变缩放）──────
+    useEffect(() => {
+        function onReveal(e: Event) {
+            const startSec = (e as CustomEvent<{ startSec?: number }>).detail?.startSec;
+            if (startSec === undefined || !Number.isFinite(startSec)) return;
+            const pps = pxPerSecRef.current;
+            if (!(pps > 0)) return;
+            const kernelMode = viewport.isKernel();
+            const scroller = kernelMode ? null : scrollRef.current;
+            if (!kernelMode && !scroller) return;
+            const viewportWidth = Math.max(
+                1,
+                kernelMode ? viewport.getViewportWidth() : scroller!.clientWidth,
+            );
+            const current = kernelMode ? viewport.getScrollLeft() : scroller!.scrollLeft;
+            const targetLeft = Math.max(0, startSec * pps);
+            const margin = Math.min(96, viewportWidth / 4);
+            let next = current;
+            if (targetLeft < current + margin) next = Math.max(0, targetLeft - margin);
+            else if (targetLeft > current + viewportWidth - margin) {
+                next = Math.max(0, targetLeft - viewportWidth + margin);
+            }
+            if (Math.abs(next - current) > 0.5) syncScrollLeft(viewport.setScrollLeft(next));
+        }
+        window.addEventListener("hifi:revealTimelineSec", onReveal as EventListener);
+        return () =>
+            window.removeEventListener("hifi:revealTimelineSec", onReveal as EventListener);
+    }, [pxPerSecRef, scrollRef, syncScrollLeft, viewport]);
+
     // ── hifi:focusTimelineRange（MCP hfs_editor_view 区间聚焦）──────────────
     useEffect(() => {
         function onFocusRange(e: Event) {

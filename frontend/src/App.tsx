@@ -108,6 +108,7 @@ import { useI18n } from "./i18n/I18nProvider";
 import { useClipPitchDataListener } from "./hooks/useClipPitchDataListener";
 import { useHistoryStateListener } from "./hooks/useHistoryStateListener";
 import { useMcpProjectEvents } from "./hooks/useMcpProjectEvents";
+import { announce, announceError } from "./a11y/announcer";
 import { useBrowserDefaultGuards } from "./hooks/useBrowserDefaultGuards";
 import { PitchAnalysisProvider } from "./contexts/PitchAnalysisContext";
 import { PitchAnalysisStatusChip } from "./components/layout/PitchAnalysisStatusChip";
@@ -473,6 +474,22 @@ function AppInner() {
 
     const status = useAppSelector((state) => state.session.status);
     const error = useAppSelector((state) => state.session.error);
+    // Discrete status updates are the existing user-visible outcome channel; mirror
+    // them once into the single polite live region. The initial value is not news.
+    const lastAnnouncedStatusRef = useRef<string | null>(null);
+    useEffect(() => {
+        if (lastAnnouncedStatusRef.current === null) {
+            lastAnnouncedStatusRef.current = status;
+            return;
+        }
+        if (status && status !== lastAnnouncedStatusRef.current) {
+            lastAnnouncedStatusRef.current = status;
+            announce(status);
+        }
+    }, [status]);
+    useEffect(() => {
+        if (error) announceError(tVars("a11y_announce_assertive", {}) + ": " + error);
+    }, [error, tVars]);
 
     const runtimeIsPlaying = useAppSelector((state) => state.session.runtime.isPlaying);
     const hostAuthoritative = useAppSelector((state) => state.session.runtime.hostAuthoritative);
@@ -482,6 +499,12 @@ function AppInner() {
     const projectDirty = useAppSelector((state) => state.session.project.dirty);
     // 移动外壳的顶栏标题：工程名。空名按 "Untitled" 显示（与窗口标题同一口径）。
     const projectName = useAppSelector((state) => state.session.project.name || "Untitled");
+    // Window/document names are part of the accessibility contract: screen readers
+    // announce the document title when focus enters a window. Keep it in sync with
+    // both the App and plugin editor (the plugin WebView shares this bundle).
+    useEffect(() => {
+        document.title = `HiFiShifter — ${projectName}${projectDirty ? " *" : ""}`;
+    }, [projectName, projectDirty]);
     // 撤销/重做可用性。移动端没有菜单栏，按钮的置灰状态是**唯一**的可用性提示 ——
     // 桌面还能靠菜单项灰掉来表达，移动端只能靠这两枚按钮。
     const historyUndoDepth = useAppSelector((state) => state.session.historyUndoDepth);
@@ -2248,7 +2271,7 @@ function AppInner() {
                         // 由后端按事实判断（当前位置是不是一次参数手势）。此前键盘在钢琴
                         // 卷帘下发 `undo_parameter_edit`、其余发 `undo_timeline`，于是同一个
                         // "撤销"在不同入口做不同的事 —— 而按钮那条路根本撤不动参数线。
-                        void dispatch(undoRemote());
+                        void dispatch(undoRemote()).then(() => announce(t("a11y_undo_done")));
                         return hasUndoableStep;
                     };
                     if (fire() && allowHoldRepeat) {
@@ -2263,7 +2286,7 @@ function AppInner() {
                     // 空栈时同样静默失败；长按 Ctrl+Y = 连续重做（同上）。
                     const fire = () => {
                         const hasRedoableStep = store.getState().session.historyRedoDepth > 0;
-                        void dispatch(redoRemote());
+                        void dispatch(redoRemote()).then(() => announce(t("a11y_redo_done")));
                         return hasRedoableStep;
                     };
                     if (fire() && allowHoldRepeat) {

@@ -43,6 +43,7 @@ import { CLIP_BODY_PADDING_Y, CLIP_HEADER_HEIGHT } from "../constants";
 import { KernelClipInlineEditor } from "./KernelClipInlineEditor";
 import { createTimelineAxis, type TimelineAxis } from "../../renderKernel/timelineAxis";
 import { TimelineWaveformSurface } from "../TimelineWaveformSurface";
+import { TimelineA11yLayer } from "../a11y/TimelineA11yLayer";
 import {
     createTimelineKernelHost,
     type TimelineKernelData,
@@ -986,7 +987,6 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
     return (
         <div
             ref={containerRef}
-            tabIndex={0}
             data-hs-timeline-kernel="1"
             data-hs-timeline-track-area
             /* `data-timeline-scroller`：旧实现挂在原生滚动容器上，被
@@ -1002,7 +1002,12 @@ export const TimelineKernelView: React.FC<TimelineKernelViewProps> = (props) => 
             onDrop={onDrop}
             onDragLeave={onDragLeave}
         >
-            <canvas ref={canvasRef} className="pointer-events-none absolute inset-0" />
+            <canvas
+                ref={canvasRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+            />
+            <TimelineA11yLayer />
             {/* 波形层：独立 WebGL2 画布，由内核视口源驱动（滚动帧只更新 uniform）。
                 位于 clip 块面之上、细节层之下（细节层由宿主创建，z-index 2）。
                 【音高线不在此层】Pitch Reference / MIDI 块的原始音高折线与环回

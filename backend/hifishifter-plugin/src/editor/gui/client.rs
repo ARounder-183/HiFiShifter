@@ -762,6 +762,9 @@ impl EditorClient {
             return;
         }
         self.ready = true;
+        if let Some(port) = self.port.as_ref() {
+            port.set_title("HiFiShifter ARA");
+        }
         if let Ok(owner) = self.link.owner() {
             owner.startup_stage(crate::startup::Stage::Bridge);
         }

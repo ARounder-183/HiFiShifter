@@ -1648,6 +1648,8 @@ export const MenuBar: React.FC<MenuBarProps> = ({
 
     return (
         <Flex
+            role="navigation"
+            aria-label={t("a11y_app_menu")}
             align="center"
             /* 【为什么也换行】菜单栏此前是 flex-nowrap + overflow-x-auto，与主工具栏
                同一形态：窄窗口下出现横向滚动条，而 ui/Toolbar 已经把「滚动条吃高度、

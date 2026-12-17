@@ -37,6 +37,7 @@ import type { PianoRollPanelModel } from "./usePianoRollPanelModel";
 import { useAppDispatch } from "../../../../app/hooks";
 import { hydrateMidiTakeNotes } from "../../../../features/session/sessionSlice";
 import { useMidiTakeNoteHydration } from "./useMidiTakeNoteHydration";
+import { ParamA11yLayer } from "../a11y/ParamA11yLayer";
 
 /** 本文件用到的模型字段（AST 扫描得出）；`Pick<>` 保证它不会悄悄变宽。 */
 type Props = {
@@ -76,6 +77,7 @@ type Props = {
         | "onScrollerScroll"
         | "onCanvasDoubleClick"
         | "onCanvasPointerMoveForBlocks"
+        | "orderedProcessorParams"
         | "paddedContentWidth"
         | "paramValuePreview"
         | "pianoRollAmplitudeMap"
@@ -136,6 +138,7 @@ export function EditorArea({ m }: Props) {
         onScrollerScroll,
         onCanvasDoubleClick,
         onCanvasPointerMoveForBlocks,
+        orderedProcessorParams,
         paddedContentWidth,
         paramValuePreview,
         pianoRollAmplitudeMap,
@@ -143,6 +146,7 @@ export function EditorArea({ m }: Props) {
         pxPerBeat,
         pxPerSec,
         resolvedVibratoPresets,
+        rootTrackId,
         rulerContentRef,
         s,
         scrollLeft,
@@ -217,6 +221,13 @@ export function EditorArea({ m }: Props) {
 
     return (
         <Flex className="flex-1 overflow-hidden relative">
+            <ParamA11yLayer
+                params={orderedProcessorParams}
+                editParam={editParam}
+                rootTrackId={rootTrackId}
+                playheadSec={s.playheadSec}
+                formatValue={formatParamValuePreview}
+            />
             {/* Left axis + corner */}
             <Flex direction="column" className="shrink-0">
                 <Box
@@ -257,7 +268,7 @@ export function EditorArea({ m }: Props) {
                         className="absolute inset-0 pointer-events-none"
                         aria-hidden
                     />
-                    <canvas ref={axisCanvasRef} className="absolute inset-0" />
+                    <canvas ref={axisCanvasRef} aria-hidden="true" className="absolute inset-0" />
 
                     {/* 纵轴展示单位角标（仅音量 / 动态）：显示当前读数单位，同时
                         是"点击可切换"的可见提示（整列光标为 pointer）。
@@ -378,6 +389,8 @@ export function EditorArea({ m }: Props) {
                         // 底部预留 8px（bottom-2）：给自绘水平滚动条独占一行。滚动
                         // 条若叠加在内容上，会挡住贴底的参数线；让 scroller 在水平
                         // 条上方收边，二者互不重叠（竖直条同步缩短，见下方轨道）。
+                        role="region"
+                        aria-label={t("a11y_param_editor")}
                         className="absolute left-0 right-0 top-0 bg-qt-graph-bg overflow-x-scroll overflow-y-scroll hide-scrollbar outline-hidden focus:outline-hidden focus-visible:outline-hidden"
                         // 底部预留一行给自绘水平滚动条（见 PARAM_EDITOR_BOTTOM_BAR_PX）
                         style={{ bottom: PARAM_EDITOR_BOTTOM_BAR_PX }}
@@ -482,6 +495,7 @@ export function EditorArea({ m }: Props) {
                                     截图逐像素比对曲线，而 canvas 本身没有可锚定的属性；
                                     页面里有多个同尺寸 canvas，按尺寸猜会命中错误的那一个。 */}
                                 <canvas
+                                    aria-hidden="true"
                                     ref={canvasRef}
                                     data-piano-roll-canvas
                                     data-hs-param-canvas

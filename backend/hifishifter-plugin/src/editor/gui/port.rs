@@ -68,6 +68,9 @@ pub(crate) trait EditorPort {
     /// 属于 Policy；端口只回答"这一条现在能不能发"。
     fn post_message(&self, text: &str) -> bool;
 
+    /// Update the native window title without moving threads. Default: unsupported.
+    fn set_title(&self, _title: &str) {}
+
     /// 平台级错误提示：Windows 画一个 `STATIC` 子窗口，其它平台写日志并让页面显示一条横幅。
     ///
     /// 【为什么是端口职责】"怎么让用户看见一句错误"完全是平台的（Windows 用子窗口、

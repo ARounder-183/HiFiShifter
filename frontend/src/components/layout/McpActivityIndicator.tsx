@@ -7,6 +7,7 @@ import { mcpApi } from "../../services/api/mcp";
 import { listen } from "../../services/hostEvents";
 import { isPluginMode } from "../../services/hostCapabilities";
 import { AppStatusChip, type AppStatusTone } from "../../ui";
+import { announce } from "../../a11y/announcer";
 
 interface AgentEditEvent {
     label?: string | null;
@@ -88,11 +89,11 @@ export function McpActivityIndicator() {
         void listen<AgentEditEvent>("mcp_agent_edit_applied", (event) => {
             if (disposed) return;
             const label = event.payload?.label?.trim();
-            setToast(
-                label
-                    ? tVars("mcp_agent_edit_toast", { label })
-                    : t("mcp_agent_edit_toast_untitled"),
-            );
+            const message = label
+                ? tVars("mcp_agent_edit_toast", { label })
+                : t("mcp_agent_edit_toast_untitled");
+            setToast(message);
+            announce(message);
             if (toastTimer.current) clearTimeout(toastTimer.current);
             toastTimer.current = setTimeout(() => setToast(""), 8000);
         })
@@ -146,10 +147,7 @@ export function McpActivityIndicator() {
                 </AppStatusChip>
             </button>
             {toast ? (
-                <div
-                    role="status"
-                    className="pointer-events-auto fixed bottom-10 right-3 z-50 flex items-center gap-2 rounded border border-qt-border bg-qt-window px-2 py-1 text-qt-xs text-qt-text shadow"
-                >
+                <div className="pointer-events-auto fixed bottom-10 right-3 z-50 flex items-center gap-2 rounded border border-qt-border bg-qt-window px-2 py-1 text-qt-xs text-qt-text shadow">
                     <span>{toast}</span>
                     <button
                         type="button"

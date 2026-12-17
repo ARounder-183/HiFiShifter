@@ -1601,6 +1601,12 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                             data-track-color-picker
                                                         >
                                                             <button
+                                                                type="button"
+                                                                aria-label={`${t("a11y_track_color")}: ${track.name || track.id}`}
+                                                                aria-haspopup="dialog"
+                                                                aria-expanded={
+                                                                    colorPickerTrackId === track.id
+                                                                }
                                                                 className="w-3.5 h-3.5 rounded-full border border-white/20 hover:scale-125 transition-transform cursor-pointer"
                                                                 style={{
                                                                     backgroundColor:
