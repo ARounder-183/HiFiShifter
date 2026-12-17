@@ -659,9 +659,10 @@ fn emit_status(app: &tauri::AppHandle, control: &McpControl) {
 }
 
 pub(crate) fn set_enabled(app: &tauri::AppHandle, enabled: bool) -> Value {
-    // UI enables with automatic port selection: if 39393 is occupied, a free
-    // loopback port is chosen and the actual endpoint is copied to clients.
-    set_enabled_with_port(app, enabled, None)
+    // Prefer the documented stable port so a client's saved URL survives a
+    // normal restart. `set_enabled_with_port` falls back to an ephemeral
+    // loopback port when 39393 is occupied (for example a second App window).
+    set_enabled_with_port(app, enabled, Some(hifishifter_mcp::server::LOCAL_PORT))
 }
 
 pub(crate) fn set_enabled_with_port(

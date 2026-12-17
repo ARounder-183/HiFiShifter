@@ -8,6 +8,8 @@ const fake = vi.hoisted(() => ({
     subscribers: new Set<() => void>(),
     session: {
         _interactionLockCount: 0,
+        timelineRevision: 1,
+        project: { path: null as string | null, name: "Untitled" },
         selectedTrackId: "vocal",
         selectedClipId: null,
         editParam: "pitch",
@@ -85,6 +87,9 @@ beforeEach(() => {
     fake.handlers.clear();
     fake.subscribers.clear();
     fake.session._interactionLockCount = 0;
+    fake.session.timelineRevision = 1;
+    fake.session.project.path = null;
+    fake.session.project.name = "Untitled";
     fake.view.mockResolvedValue({
         ok: true,
         revision: "r1",
@@ -119,6 +124,39 @@ test("backend edits update the visible timeline and parameter epoch before ackno
     unmount();
     expect(fake.handlers.size).toBe(0);
     expect(fake.subscribers.size).toBe(0);
+});
+
+test("project load changes trigger a fresh view acknowledgement", async () => {
+    const { unmount } = renderHook(() => useMcpProjectEvents());
+    await waitFor(() => expect(fake.acknowledge).toHaveBeenCalledWith("r1"));
+    fake.view.mockResolvedValue({
+        ok: true,
+        revision: "r2",
+        timeline: { ok: true, tracks: [], clips: [] },
+    });
+    fake.session.project.path = "C:\\work\\loaded.hshp";
+    fake.session.project.name = "loaded";
+    await act(async () => {
+        fake.subscribers.forEach((callback) => callback());
+    });
+    await waitFor(() => expect(fake.acknowledge).toHaveBeenLastCalledWith("r2"));
+    unmount();
+});
+
+test("background timeline refreshes trigger a fresh view acknowledgement", async () => {
+    const { unmount } = renderHook(() => useMcpProjectEvents());
+    await waitFor(() => expect(fake.acknowledge).toHaveBeenCalledWith("r1"));
+    fake.view.mockResolvedValue({
+        ok: true,
+        revision: "r2",
+        timeline: { ok: true, tracks: [], clips: [] },
+    });
+    fake.session.timelineRevision = 2;
+    await act(async () => {
+        fake.subscribers.forEach((callback) => callback());
+    });
+    await waitFor(() => expect(fake.acknowledge).toHaveBeenLastCalledWith("r2"));
+    unmount();
 });
 
 test("MCP refresh waits for a human gesture and does not overwrite its preview", async () => {

@@ -11,7 +11,7 @@
 
 ## 1. 连接与调用
 
-- 在独立 App 中打开 **选项 → Agent MCP** 启用服务，默认地址为 `http://127.0.0.1:39393/mcp`；启动参数可使用 `--enable-mcp`、`--mcp-port=<端口|auto>`。
+- 在独立 App 中打开 **选项 → Agent MCP** 启用服务，默认地址为 `http://127.0.0.1:39393/mcp`（被占用时自动改用空闲回环端口）；启动参数可使用 `--enable-mcp`、`--mcp-port=<端口|auto>`。
 - **认证**：每次启用生成新的 256-bit 随机 token。所有 HTTP 请求必须带 `Authorization: Bearer <token>`；缺失/错误返回 `401` 与 `WWW-Authenticate: Bearer`。Host/Origin 校验仍保留（错误 Host 或任何带 `Origin` 的请求返回结构化 `403` / `MCP_FORBIDDEN`）。token 不进入 URL、日志、审计或 `hfs_get_context`。
 - App 在用户私有数据目录 `mcp/instances/<instance_id>.json` 写入受保护的实例租约（PID、endpoint、项目规范路径、更新时间、TTL、握手标识与 token），每 15 秒心跳；过期/PID 不存活/握手指纹不匹配的记录不会被选中。`--mcp-project` 未命中时直接报错，不回退到其他实例。
 - 也可通过标准输入输出桥接：`HiFiShifter --mcp-stdio`（可选 `--mcp-project=<工程名或路径>`、`--mcp-url=<url>` 或 `--mcp-token-file=<path>`）。桥接从受保护记录读取 token 并自动注入 `Authorization`；支持并发请求、超时与 `notifications/cancelled` 转发，404/410 后重新初始化。
@@ -19,7 +19,7 @@
 - 所有文件路径必须是绝对路径，并落在用户授权文件夹或 App 私有输出根内；拒绝 `..`、symlink/reparse、Windows ADS、保留设备名。输出使用同目录临时文件 + 原子发布；`overwrite=true` 还需 `allow_overwrite`，且永远不能覆盖当前工程或源媒体。
 - 客户端通过 MCP 初始化/版本协商后调用 `tools/list` 和 `tools/call`；本文表格中的字段是 `tools/call.arguments`。
 - 工具带 `title`、标准 `annotations` 与通用 `outputSchema`；`resources/list` 提供 `hifishifter://guide/{topic}`、`hifishifter://reference/mcp`、`hifishifter://reference/mcp-api`；`prompts/list` 提供 `inspect-project-readonly`、`fix-vocal-midi`、`tail-fade-and-audition`。`hfs_get_guide(topic)` 返回与资源同源的 Markdown，无需仓库。
-- 当前协议回归覆盖 `2025-11-25` 初始化式调用与 `2026-07-28` 每请求元数据调用。VST3/ARA/CLAP 不启用独立 App 的 MCP 写入通道。
+- 当前协议回归覆盖 `2025-11-25` 初始化式调用与 `2026-07-28` 每请求元数据调用；`server/discover` 只广告到 `2025-11-25`，避免自动协商客户端落入无会话的 2026 模式而丢失会话级状态。VST3/ARA/CLAP 不启用独立 App 的 MCP 写入通道。
 
 ---
 

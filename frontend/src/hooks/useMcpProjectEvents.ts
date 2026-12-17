@@ -26,6 +26,13 @@ export function useMcpProjectEvents(): void {
         let dirty = false;
         let running = false;
         let unlisten: (() => void) | undefined;
+        const projectSignature = () => {
+            const project = store.getState().session.project;
+            return `${project?.path ?? ""}\u0000${project?.name ?? ""}`;
+        };
+        let observedProject = projectSignature();
+        const timelineRevision = () => store.getState().session.timelineRevision;
+        let observedTimelineRevision = timelineRevision();
         let unlistenView: (() => void) | undefined;
         let viewChain = Promise.resolve();
         async function refresh() {
@@ -54,6 +61,20 @@ export function useMcpProjectEvents(): void {
             }
         }
         const unsubscribeStore = store.subscribe(() => {
+            // Project load/reload and background timeline refreshes (for example
+            // the channel scan folding takes) change the authoritative timeline
+            // without an MCP edit event. Re-acknowledge so hfs_wait_ready(gui_view)
+            // does not stay pending after a user opens a different project.
+            const nextProject = projectSignature();
+            const nextTimelineRevision = timelineRevision();
+            if (
+                nextProject !== observedProject ||
+                nextTimelineRevision !== observedTimelineRevision
+            ) {
+                observedProject = nextProject;
+                observedTimelineRevision = nextTimelineRevision;
+                dirty = true;
+            }
             if (
                 dirty &&
                 !running &&

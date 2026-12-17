@@ -286,3 +286,33 @@ async fn modern_stateless_client_can_call_the_visible_project_without_initializa
     assert_eq!(*server.backend.calls.lock().unwrap(), 1);
     server.stop.cancel();
 }
+
+#[tokio::test]
+async fn discovery_steers_auto_negotiating_clients_to_the_session_protocol() {
+    let server = TestServer::start().await;
+    let body = rpc(
+        "server/discover",
+        json!({"_meta":{
+            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientInfo":{"name":"auto-agent","version":"1"},
+            "io.modelcontextprotocol/clientCapabilities":{}
+        }}),
+    );
+    let response = reqwest::Client::new()
+        .post(&server.url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "server/discover")
+        .header("Authorization", server.bearer())
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let value = decode(response).await;
+    let versions = value["result"]["supportedVersions"]
+        .as_array()
+        .expect("supportedVersions");
+    assert!(versions.iter().any(|v| v == "2025-11-25"), "{value}");
+    assert!(!versions.iter().any(|v| v == "2026-07-28"), "{value}");
+    server.stop.cancel();
+}

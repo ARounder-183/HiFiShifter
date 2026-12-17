@@ -17,7 +17,7 @@ use rmcp::transport::streamable_http_server::{
 use rmcp::{
     handler::server::{common::schema_for_input, router::tool::ToolRouter},
     model::*,
-    service::{RequestContext, RoleServer},
+    service::{MaybeSendFuture, RequestContext, RoleServer},
     tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler,
 };
 use schemars::JsonSchema;
@@ -556,6 +556,14 @@ pub fn export_contract_schemas() -> serde_json::Value {
     })
 }
 
+/// Protocol versions that keep an MCP transport session alive. HiFiShifter stores
+/// workspaces, opened voicebanks and plans per session, so auto-negotiating
+/// clients must not be steered into the session-less 2026-07-28 revision.
+/// Direct 2026 requests remain accepted for stateless one-shot use.
+fn discovery_protocol_versions() -> &'static [ProtocolVersion] {
+    ProtocolVersion::known_up_to(&ProtocolVersion::V_2025_11_25)
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for EditorServer {
     fn get_info(&self) -> ServerConfig {
@@ -572,6 +580,16 @@ impl ServerHandler for EditorServer {
         info.server_info.name = "HiFiShifter".into();
         info.server_info.version = env!("CARGO_PKG_VERSION").into();
         info
+    }
+
+    fn discover(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<DiscoverResult, McpError>> + MaybeSendFuture + '_ {
+        std::future::ready(Ok(DiscoverResult::from_server_info(
+            discovery_protocol_versions().to_vec(),
+            self.get_info(),
+        )))
     }
 
     fn list_resources(
@@ -859,6 +877,15 @@ mod tests {
             result.structured_content.as_ref().unwrap()["code"],
             "REVISION_CONFLICT"
         );
+    }
+
+    #[test]
+    fn discovery_advertises_only_session_capable_protocol_versions() {
+        let versions = discovery_protocol_versions();
+        assert_eq!(versions.last(), Some(&ProtocolVersion::V_2025_11_25));
+        assert!(versions.iter().all(ProtocolVersion::has_initialize));
+        assert!(!versions.contains(&ProtocolVersion::V_2026_07_28));
+        assert!(ProtocolVersion::KNOWN_VERSIONS.contains(&ProtocolVersion::V_2026_07_28));
     }
 
     #[test]
