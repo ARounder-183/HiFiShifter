@@ -7039,7 +7039,9 @@ impl DocumentSession {
         }
         // 【交错视图随文档关闭一并释放】它是「整份源」量级的副本；留着等 `Arc` 计数
         // 归零会把几百 MB 的显式额度扣在进程预算上，而这份文档已经不渲染了。
-        self.interleaved.prune(&HashSet::new());
+        // Marking the cache closed also prevents a render that already passed its
+        // cancellation check from inserting a fresh window after this clear.
+        self.interleaved.close();
         // 不持transaction join：actor可能正在收尾短事务；先停止全部编辑/分析再清宿主图。
         self.host_undo.close();
         // 【撤销日志随文档一起丢弃】它的每一条都持有一份文档级编辑权威；留着等

@@ -111,6 +111,7 @@ pub(crate) struct UndoRequestGuard<'a> {
 }
 
 impl<'a> UndoRequestGuard<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin(
         undo: &'a HostUndo,
         view: &str,
@@ -179,9 +180,7 @@ impl HostUndo {
             let snapshot = self
                 .document()
                 .and_then(|document| document.snapshot_edit_state());
-            let Some(snapshot) = snapshot else {
-                return None;
-            };
+            let snapshot = snapshot?;
             front.snapshot = Some(snapshot);
         }
         let entry = queue.pop_front()?;
@@ -320,6 +319,7 @@ impl HostUndo {
         self.finish_if_idle(false);
     }
     /// 新检查点先收尾上次非分组操作；分块尾笔checkpoint=false留在同一150ms批次中。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_request(
         &self,
         view: &str,

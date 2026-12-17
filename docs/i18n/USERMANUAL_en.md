@@ -1074,3 +1074,40 @@ Advanced options (not needed for regular use):
 - Environment variable `HIFISHIFTER_GDK_BACKEND=x11|wayland`: overrides the `x11` the AppImage forces by default.
 - Environment variable `HIFISHIFTER_SAFE_GL=1`: disables the WebKit compositor and forces software rendering (emergency switch for broken GPU drivers).
 - Run `HiFiShifter --benchmark` in a terminal: run the inference-device benchmark and print the results as JSON.
+
+## 10. Agent MCP (local agent connection)
+
+The standalone HiFiShifter app can act as a local MCP server so MCP-capable agents can inspect and edit the current project, work with MIDI, audition offline and export. It is read-only by default: you explicitly grant editing and directory permissions. It listens only on loopback and always requires a token.
+
+### Enable and connect
+
+1. Open the project you want to work on, then **Options → Agent MCP**.
+2. Click **Enable MCP**. The service uses a random free port on `127.0.0.1` (default 39393) and generates a fresh access token on every enable.
+3. In step 2 choose your client (Cursor / Claude Desktop / Codex, …) or copy the configuration directly:
+   - **Streamable HTTP**: fill in both `url` and `headers.Authorization: Bearer ...`. If your client cannot send custom headers, use stdio instead.
+   - **stdio bridge**: set `command` to the HiFiShifter executable and the arguments to `--mcp-stdio`. The bridge does not open another window; it finds the active instance and injects the token.
+4. Click **Test connection**, then send the example prompt from step 3 to the agent.
+
+### Permissions and allowed folders
+
+- Read-only by default: the agent can inspect the project, query capabilities, create previews and read authorized folders, but cannot modify the project, control selection/playback or overwrite files.
+- **Allow the agent to modify the current project**: enables `hfs_edit`, undo/redo, notebook writes and voicebank review writes. By default the agent cannot undo human steps; it must ask you first.
+- **Allow the agent to control selection and playback**: changes selection, active parameter, tool, time window and playhead.
+- **Allow overwriting existing files**: off by default. Even when on, the active project file and source media referenced by the project are never overwritten.
+- **Allowed folders**: previews, exports, project copies, `.mid` reads/writes and voicebank files may only live here or in the App-private MCP output directory. With no folder added, only the private directory is available.
+- Permission changes apply immediately; the agent cannot grant itself more permissions.
+
+### Activity, undo and stopping
+
+- The main status chip shows MCP enabled, agent connected, editing/rendering/waiting; click it to open MCP settings.
+- After each agent edit a toast offers undo. Undo history labels these steps “Agent: …” and **Undo last agent step** reverts them; human steps are unaffected.
+- **Stop MCP service** or quitting the app invalidates the old token and connections immediately. Re-enabling rotates the token, so copy the configuration again. Agent previews, exports, project copies and saved files stay on disk.
+- MCP cannot run arbitrary shell/Tauri commands, delete source files or replace the whole project JSON.
+
+### FAQ
+
+- **Client gets 401**: the token was rotated after re-enabling; copy the configuration from the app again. Do not put the token in a URL or share it.
+- **Read-only or permission denied**: enable the corresponding permission under **Options → Agent MCP** and follow the error's `next_action`.
+- **Project or instance not found**: make sure the MCP service of that project window is still enabled; use `--mcp-project=<project name or path>` to select it precisely — a miss never connects to another instance.
+- **Preview/export fails**: add the destination folder under Allowed folders, or use an authorized/private output directory. Existing files require “Allow overwriting existing files” plus an explicit overwrite flag in the request.
+- **Agent cannot find the guide**: ask it to call `hfs_get_guide(topic="start")`, or open “Open MCP docs” in the dialog. Guides and scripts ship with the installer.

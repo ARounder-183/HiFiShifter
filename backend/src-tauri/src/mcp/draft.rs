@@ -52,7 +52,7 @@ pub(super) fn finite(value: f64, min: f64, max: f64, field: &str) -> Result<()> 
 }
 
 fn validate_playback_rate(value: f64, field: &str) -> Result<f32> {
-    if value.is_finite() && value >= PLAYBACK_RATE_MIN && value <= PLAYBACK_RATE_MAX {
+    if value.is_finite() && (PLAYBACK_RATE_MIN..=PLAYBACK_RATE_MAX).contains(&value) {
         return Ok(value as f32);
     }
     let requested = if value.is_finite() {
@@ -331,7 +331,9 @@ pub(super) fn apply(
     }
     super::midi::check_note_and_expression_budget(midi_notes, midi_expression_events)?;
     if midi_expression_bytes > MIDI_MAX_EXPRESSION_BYTES_PER_EDIT {
-        return Err(invalid(format!(
+        return Err(Failure::new(
+            hifishifter_mcp::McpErrorCode::McpResourceLimit.as_str(),
+            format!(
             "MIDI expression write budget exceeded ({midi_expression_bytes} bytes > {MIDI_MAX_EXPRESSION_BYTES_PER_EDIT})"
         ))
         .with_details(json!({
@@ -552,7 +554,7 @@ pub(super) fn apply(
                                 source,
                                 source + length * rate as f64,
                                 spec,
-                                &format!("candidates.normalize"),
+                                "candidates.normalize",
                             )
                             .map_err(invalid)?,
                         ),
@@ -1304,6 +1306,238 @@ pub(super) fn apply(
                 };
                 tl.edit_midi_take(&clip_id, take_id.as_deref(), patch)
                     .map_err(|error| invalid(format!("legato_midi_take rejected: {error}")))?;
+                tl.sync_clip_takes_from_flat();
+            }
+            Operation::ImportMidiTake {
+                client_id,
+                path,
+                track_id,
+                start_sec,
+                track_indices,
+                merge_tracks,
+                note_bpm_mode,
+                specified_bpm,
+                close_leading_gap,
+                as_pitch_source,
+                name,
+            } => {
+                finite(*start_sec, 0.0, 86400.0, "start_sec")?;
+                let target_track = resolve(&ids, track_id);
+                let mut tl = lock(&draft);
+                track(&tl, &target_track)?;
+                let parsed = super::midi::parse_midi_for_mcp(Path::new(path), tl.bpm)?;
+                let takes = super::midi::prepare_imported_takes(
+                    &parsed,
+                    track_indices,
+                    merge_tracks.unwrap_or(true),
+                    *note_bpm_mode,
+                    *specified_bpm,
+                    tl.bpm,
+                    close_leading_gap.unwrap_or(*as_pitch_source),
+                    *as_pitch_source,
+                    name.as_deref(),
+                    path,
+                )?;
+                let mut first_clip_id = None;
+                let mut current_track = target_track;
+                for (position, data) in takes.into_iter().enumerate() {
+                    if position > 0 {
+                        current_track = tl.add_track(Some(data.name.clone()), None, None);
+                    }
+                    let length = data.effective_length_sec().max(0.1);
+                    let clip_id = tl.add_clip(
+                        Some(current_track.clone()),
+                        Some(data.name.clone()),
+                        Some(*start_sec),
+                        Some(length),
+                        None,
+                    );
+                    if let Some(clip) = tl.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                        clip.set_midi_take(data.clone());
+                        clip.pitch_range = Some(crate::models::PitchRange {
+                            min: data.notes.iter().fold(127.0f32, |m, note| m.min(note.note)),
+                            max: data.notes.iter().fold(0.0f32, |m, note| m.max(note.note)),
+                        });
+                        clip.color = if data.pitch_source.enabled {
+                            "cyan".to_string()
+                        } else {
+                            "blue".to_string()
+                        };
+                        clip.source_path = None;
+                        clip.source_path_relative = None;
+                    }
+                    if first_clip_id.is_none() {
+                        first_clip_id = Some(clip_id);
+                    }
+                }
+                let first_clip_id =
+                    first_clip_id.ok_or_else(|| invalid("no MIDI tracks imported"))?;
+                alias(&mut ids, client_id, first_clip_id)?;
+                tl.sync_clip_takes_from_flat();
+            }
+            Operation::ReplaceMidiTake {
+                clip_id,
+                take_id,
+                expected_content_hash,
+                path,
+                track_indices,
+                merge_tracks,
+                note_bpm_mode,
+                specified_bpm,
+                close_leading_gap,
+                name,
+            } => {
+                let clip_id = resolve(&ids, clip_id);
+                let mut tl = lock(&draft);
+                let snapshot = super::midi::snapshot_with_hash(
+                    &tl,
+                    &clip_id,
+                    take_id.as_deref(),
+                    expected_content_hash,
+                )?;
+                let parsed = super::midi::parse_midi_for_mcp(Path::new(path), tl.bpm)?;
+                let takes = super::midi::prepare_imported_takes(
+                    &parsed,
+                    track_indices,
+                    merge_tracks.unwrap_or(true),
+                    *note_bpm_mode,
+                    *specified_bpm,
+                    tl.bpm,
+                    close_leading_gap.unwrap_or(false),
+                    false,
+                    name.as_deref(),
+                    path,
+                )?;
+                let mut replacement = takes
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| invalid("selected MIDI tracks contain no notes"))?;
+                replacement.pitch_source = snapshot.data.pitch_source;
+                replacement.preview = snapshot.data.preview;
+                if name.is_none() {
+                    replacement.name = snapshot.data.name.clone();
+                }
+                let length = replacement.effective_length_sec().max(0.1);
+                if let Some(clip) = tl.clips.iter_mut().find(|clip| clip.id == clip_id) {
+                    clip.set_midi_take(replacement.clone());
+                    clip.length_sec = length;
+                    clip.source_start_sec = 0.0;
+                    clip.source_end_sec = length;
+                    clip.playback_rate = 1.0;
+                    clip.clip_playback_rate = 1.0;
+                    clip.reversed = false;
+                    clip.pitch_range = Some(crate::models::PitchRange {
+                        min: replacement
+                            .notes
+                            .iter()
+                            .fold(127.0f32, |m, note| m.min(note.note)),
+                        max: replacement
+                            .notes
+                            .iter()
+                            .fold(0.0f32, |m, note| m.max(note.note)),
+                    });
+                } else {
+                    return Err(invalid("replace_midi_take clip disappeared"));
+                }
+                tl.sync_clip_takes_from_flat();
+            }
+            Operation::SetMidiPreview {
+                clip_id,
+                take_id,
+                enabled,
+                gain_db,
+                timbre,
+                polyphony,
+                channels,
+            } => {
+                let clip_id = resolve(&ids, clip_id);
+                let mut tl = lock(&draft);
+                super::midi::select_midi_take(&tl, &clip_id, take_id.as_deref())?;
+                let patch = hifishifter_kernel::midi_take::MidiPreviewPatch {
+                    enabled: Some(*enabled),
+                    gain_db: gain_db.filter(|gain| gain.is_finite()),
+                    timbre: timbre.map(|value| match value {
+                        hifishifter_mcp::MidiPreviewTimbreSpec::Triangle => {
+                            hifishifter_kernel::midi_take::MidiPreviewTimbre::Triangle
+                        }
+                        hifishifter_mcp::MidiPreviewTimbreSpec::Saw => {
+                            hifishifter_kernel::midi_take::MidiPreviewTimbre::Saw
+                        }
+                        hifishifter_mcp::MidiPreviewTimbreSpec::SoftSine => {
+                            hifishifter_kernel::midi_take::MidiPreviewTimbre::SoftSine
+                        }
+                    }),
+                    polyphony: polyphony.map(|value| value.clamp(1, 64)),
+                    channels: *channels,
+                };
+                tl.set_midi_preview_patch(&clip_id, take_id.as_deref(), patch)
+                    .map_err(|error| invalid(format!("set_midi_preview rejected: {error}")))?;
+                tl.sync_clip_takes_from_flat();
+            }
+            Operation::AttachMidiPitchSource {
+                clip_id,
+                source_clip_id,
+                take_id,
+                options,
+            } => {
+                let clip_id = resolve(&ids, clip_id);
+                let source_clip_id = resolve(&ids, source_clip_id);
+                let mut tl = lock(&draft);
+                let request = AttachPitchSourceRequest {
+                    clip_id,
+                    source_clip_id,
+                    take_id: take_id.clone(),
+                    options: options.as_ref().map(super::midi::options_from_spec),
+                };
+                tl.validate_attach_midi_pitch_source(&request)
+                    .map_err(|error| {
+                        invalid(format!("attach_midi_pitch_source rejected: {error}"))
+                    })?;
+                tl.attach_midi_pitch_source(
+                    &request.clip_id,
+                    &request.source_clip_id,
+                    request.take_id.as_deref(),
+                    request.options.unwrap_or_default(),
+                )
+                .map_err(|error| invalid(format!("attach_midi_pitch_source rejected: {error}")))?;
+                tl.sync_clip_takes_from_flat();
+            }
+            Operation::BakeMidiPitchSource {
+                source_clip_id,
+                take_id,
+                expected_content_hash,
+                target,
+                name,
+            } => {
+                let source_clip_id = resolve(&ids, source_clip_id);
+                let mut tl = lock(&draft);
+                let target =
+                    match target.unwrap_or(hifishifter_mcp::MidiBakeTargetSpec::NewTrackBelow) {
+                        hifishifter_mcp::MidiBakeTargetSpec::SameTrack => {
+                            hifishifter_kernel::state::BakeTarget::SameTrack
+                        }
+                        hifishifter_mcp::MidiBakeTargetSpec::NewTrackAbove => {
+                            hifishifter_kernel::state::BakeTarget::NewTrackAbove
+                        }
+                        hifishifter_mcp::MidiBakeTargetSpec::NewTrackBelow => {
+                            hifishifter_kernel::state::BakeTarget::NewTrackBelow
+                        }
+                    };
+                let request = BakePitchSourceRequest {
+                    source_clip_id,
+                    take_id: take_id.clone(),
+                    target,
+                    name: name.clone(),
+                    expected_content_hash: expected_content_hash.clone(),
+                };
+                tl.validate_bake_midi_pitch_source(&request)
+                    .map_err(|error| {
+                        invalid(format!("bake_midi_pitch_source rejected: {error}"))
+                    })?;
+                tl.bake_midi_pitch_source(&request, name.as_deref().unwrap_or("Pitch Source"))
+                    .map_err(|error| {
+                        invalid(format!("bake_midi_pitch_source rejected: {error}"))
+                    })?;
                 tl.sync_clip_takes_from_flat();
             }
             Operation::ApplySyllablePlan { .. } | Operation::ApplyArrangementPlan { .. } => {

@@ -15,11 +15,13 @@ use hifishifter_kernel::{
 };
 use hifishifter_mcp::{
     McpErrorCode, MidiEditOpSpec, MidiExpressionEventSpec, MidiExpressionKindSpec,
-    MidiFlattenModeSpec, MidiNoteSpec, MidiNoteUpdateSpec, MidiPitchSourceOptionsSpec,
-    MIDI_MAX_EXPRESSION_EVENTS_PER_EDIT, MIDI_MAX_NAME_BYTES, MIDI_MAX_NOTES_PER_EDIT,
-    MIDI_MAX_SEC,
+    MidiFlattenModeSpec, MidiNoteBpmModeSpec, MidiNoteSpec, MidiNoteUpdateSpec,
+    MidiPitchSourceOptionsSpec, MAX_MIDI_EXPRESSION_PER_FILE, MAX_MIDI_FILE_BYTES,
+    MAX_MIDI_NOTES_PER_FILE, MAX_MIDI_TRACKS, MIDI_MAX_EXPRESSION_EVENTS_PER_EDIT,
+    MIDI_MAX_NAME_BYTES, MIDI_MAX_NOTES_PER_EDIT, MIDI_MAX_SEC,
 };
 use serde_json::{json, Value};
+use std::{fs, path::Path};
 
 fn invalid(message: impl Into<String>) -> Failure {
     Failure::new(McpErrorCode::InvalidArgument.as_str(), message)
@@ -507,12 +509,255 @@ pub(super) fn options_from_spec(spec: &MidiPitchSourceOptionsSpec) -> PitchSourc
     }
 }
 
+/// Parse a local .mid file with explicit MCP budgets. The parser itself has
+/// conservative limits; these checks also map over-budget files to the stable
+/// resource code before any project mutation.
+pub(super) fn parse_midi_for_mcp(
+    path: &Path,
+    project_bpm: f64,
+) -> Result<hifishifter_kernel::midi_import::MidiParseResult, Failure> {
+    let metadata = fs::metadata(path).map_err(|error| {
+        Failure::new(
+            McpErrorCode::IoError.as_str(),
+            format!("cannot read MIDI file '{}': {error}", path.display()),
+        )
+    })?;
+    if metadata.len() > MAX_MIDI_FILE_BYTES {
+        return Err(Failure::new(
+            McpErrorCode::McpResourceLimit.as_str(),
+            format!(
+                "MIDI file is {} bytes; the MCP limit is {MAX_MIDI_FILE_BYTES} bytes",
+                metadata.len()
+            ),
+        )
+        .with_details(json!({
+            "reason": "midi_budget_exceeded",
+            "scope": "file_bytes",
+            "requested": metadata.len(),
+            "limit": MAX_MIDI_FILE_BYTES
+        })));
+    }
+    let parsed = hifishifter_kernel::midi_import::parse_midi_file(path, Some(project_bpm))
+        .map_err(|error| {
+            // The kernel parser returns stable sentinel strings for its budget
+            // refusals; compare exactly instead of substring classification.
+            let budget = matches!(
+                error.as_str(),
+                "midi_too_large"
+                    | "midi_track_budget_exceeded"
+                    | "midi_event_budget_exceeded"
+                    | "midi_note_budget_exceeded"
+            );
+            let code = if budget {
+                McpErrorCode::McpResourceLimit.as_str()
+            } else {
+                McpErrorCode::InvalidArgument.as_str()
+            };
+            Failure::new(code, format!("cannot parse MIDI file: {error}")).with_details(json!({
+                "reason": if budget { "midi_budget_exceeded" } else { "invalid_midi_file" }
+            }))
+        })?;
+    if parsed.tracks.len() > MAX_MIDI_TRACKS {
+        return Err(Failure::new(
+            McpErrorCode::McpResourceLimit.as_str(),
+            format!("MIDI track count exceeds {MAX_MIDI_TRACKS}"),
+        )
+        .with_details(json!({
+            "reason": "midi_budget_exceeded",
+            "scope": "tracks",
+            "requested": parsed.tracks.len(),
+            "limit": MAX_MIDI_TRACKS
+        })));
+    }
+    let note_count: usize = parsed.track_data.iter().map(|data| data.notes.len()).sum();
+    if note_count > MAX_MIDI_NOTES_PER_FILE {
+        return Err(Failure::new(
+            McpErrorCode::McpResourceLimit.as_str(),
+            format!("MIDI note count {note_count} exceeds {MAX_MIDI_NOTES_PER_FILE}"),
+        )
+        .with_details(json!({
+            "reason": "midi_budget_exceeded",
+            "scope": "notes",
+            "requested": note_count,
+            "limit": MAX_MIDI_NOTES_PER_FILE
+        })));
+    }
+    let expression_count: usize = parsed
+        .track_data
+        .iter()
+        .map(|data| data.expression.len())
+        .sum();
+    if expression_count > MAX_MIDI_EXPRESSION_PER_FILE {
+        return Err(Failure::new(
+            McpErrorCode::McpResourceLimit.as_str(),
+            format!(
+                "MIDI expression event count {expression_count} exceeds {MAX_MIDI_EXPRESSION_PER_FILE}"
+            ),
+        )
+        .with_details(json!({
+            "reason": "midi_budget_exceeded",
+            "scope": "expression_events",
+            "requested": expression_count,
+            "limit": MAX_MIDI_EXPRESSION_PER_FILE
+        })));
+    }
+    Ok(parsed)
+}
+
+/// Turn a parsed .mid into MidiTakeData values using the same time scaling and
+/// merge semantics as the GUI importer. `merge` follows the caller's explicit
+/// option; when false only the first non-empty selected track is used.
+pub(super) fn prepare_imported_takes(
+    parsed: &hifishifter_kernel::midi_import::MidiParseResult,
+    track_indices: &[usize],
+    merge: bool,
+    note_bpm_mode: Option<MidiNoteBpmModeSpec>,
+    specified_bpm: Option<f64>,
+    project_bpm: f64,
+    close_leading_gap: bool,
+    as_pitch_source: bool,
+    name: Option<&str>,
+    source_path: &str,
+) -> Result<Vec<MidiTakeData>, Failure> {
+    let indices: Vec<usize> = if track_indices.is_empty() {
+        (0..parsed.track_data.len()).collect()
+    } else {
+        let mut out = Vec::new();
+        for index in track_indices {
+            if *index >= parsed.track_data.len() {
+                return Err(Failure::new(
+                    McpErrorCode::InvalidArgument.as_str(),
+                    format!(
+                        "track_indices contains {index}, but the file has {} tracks",
+                        parsed.track_data.len()
+                    ),
+                ));
+            }
+            if !out.contains(index) {
+                out.push(*index);
+            }
+        }
+        out
+    };
+    if indices.is_empty() {
+        return Err(Failure::new(
+            McpErrorCode::InvalidArgument.as_str(),
+            "no MIDI tracks selected",
+        ));
+    }
+    let target_bpm = match note_bpm_mode.unwrap_or(MidiNoteBpmModeSpec::Midi) {
+        MidiNoteBpmModeSpec::Midi => None,
+        MidiNoteBpmModeSpec::Project => Some(project_bpm),
+        MidiNoteBpmModeSpec::Specified => specified_bpm.filter(|bpm| bpm.is_finite() && *bpm > 0.0),
+    };
+    if matches!(note_bpm_mode, Some(MidiNoteBpmModeSpec::Specified)) && target_bpm.is_none() {
+        return Err(Failure::new(
+            McpErrorCode::InvalidArgument.as_str(),
+            "note_bpm_mode=specified requires a finite specified_bpm > 0",
+        ));
+    }
+    let scale: Option<f64> = target_bpm.and_then(|target| {
+        let factor = parsed.initial_bpm / target;
+        (factor.is_finite() && factor > 0.0).then_some(factor)
+    });
+    let mut selected: Vec<MidiTakeData> = indices
+        .iter()
+        .filter_map(|index| parsed.track_data.get(*index).cloned())
+        .filter(|data| !data.notes.is_empty() || data.length_sec > 0.0)
+        .collect();
+    if selected.is_empty() {
+        return Err(Failure::new(
+            McpErrorCode::InvalidArgument.as_str(),
+            "selected MIDI tracks contain no notes",
+        ));
+    }
+    if let Some(factor) = scale {
+        for data in &mut selected {
+            data.scale_time(factor);
+        }
+    }
+    let stem = Path::new(source_path)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("MIDI")
+        .to_string();
+    if merge {
+        let mut merged = MidiTakeData::default();
+        for data in &selected {
+            merged.merge_from(data, 0.0);
+        }
+        if merged.notes.is_empty() {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "selected MIDI tracks contain no notes",
+            ));
+        }
+        if close_leading_gap {
+            merged.trim_leading_silence();
+        }
+        merged.name = name.map(str::to_owned).unwrap_or(stem);
+        merged.source_path = source_path.to_owned();
+        merged.pitch_source = if as_pitch_source {
+            hifishifter_kernel::midi_take::PitchSourceState::enabled_with(
+                PitchSourceOptions::default(),
+            )
+        } else {
+            Default::default()
+        };
+        merged.preview.enabled = !as_pitch_source;
+        merged.refresh_hash();
+        selected = vec![merged];
+    } else {
+        let mut out = Vec::with_capacity(selected.len());
+        for (position, mut data) in selected.into_iter().enumerate() {
+            if close_leading_gap {
+                data.trim_leading_silence();
+            }
+            data.source_path = source_path.to_owned();
+            data.pitch_source = if as_pitch_source {
+                hifishifter_kernel::midi_take::PitchSourceState::enabled_with(
+                    PitchSourceOptions::default(),
+                )
+            } else {
+                Default::default()
+            };
+            data.preview.enabled = !as_pitch_source;
+            if let Some(name) = name {
+                data.name = if position == 0 {
+                    name.to_owned()
+                } else if data.name.trim().is_empty() {
+                    format!("{name} {}", position + 1)
+                } else {
+                    format!("{name} - {}", data.name)
+                };
+            } else if data.name.trim().is_empty() {
+                data.name = if position == 0 {
+                    stem.clone()
+                } else {
+                    format!("{stem} {}", position + 1)
+                };
+            }
+            data.refresh_hash();
+            out.push(data);
+        }
+        selected = out;
+    }
+    // Import/replace write the same take content into a draft; enforce the
+    // per-edit write budget before any project mutation. Parsing a large .mid
+    // for a read-only summary is still allowed up to MAX_MIDI_NOTES_PER_FILE.
+    let imported_notes: usize = selected.iter().map(|data| data.notes.len()).sum();
+    let imported_events: usize = selected.iter().map(|data| data.expression.len()).sum();
+    check_note_and_expression_budget(imported_notes, imported_events)?;
+    Ok(selected)
+}
+
 /// Validate the note-only budget before touching the candidate timeline.
 pub(super) fn check_note_and_expression_budget(notes: usize, events: usize) -> Result<(), Failure> {
     if notes > MIDI_MAX_NOTES_PER_EDIT {
-        return Err(invalid(format!(
-            "MIDI note write budget exceeded ({notes} > {MIDI_MAX_NOTES_PER_EDIT})"
-        ))
+        return Err(Failure::new(
+            McpErrorCode::McpResourceLimit.as_str(),
+            format!("MIDI note write budget exceeded ({notes} > {MIDI_MAX_NOTES_PER_EDIT})"),
+        )
         .with_details(json!({
             "reason": "midi_budget_exceeded",
             "scope": "notes",
@@ -521,7 +766,7 @@ pub(super) fn check_note_and_expression_budget(notes: usize, events: usize) -> R
         })));
     }
     if events > MIDI_MAX_EXPRESSION_EVENTS_PER_EDIT {
-        return Err(invalid(format!(
+        return Err(Failure::new(McpErrorCode::McpResourceLimit.as_str(), format!(
             "MIDI expression write budget exceeded ({events} > {MIDI_MAX_EXPRESSION_EVENTS_PER_EDIT})"
         ))
         .with_details(json!({
@@ -568,6 +813,7 @@ fn receipt_state(timeline: &TimelineState, clip_id: &str, take_id: Option<&str>)
         "length_sec": data.length_sec,
         "pitch_source": data.pitch_source,
         "pitch_source_note_count": data.pitch_source_notes().map(|notes| notes.len()),
+        "preview": data.preview,
     })
 }
 
@@ -580,6 +826,18 @@ pub(super) fn receipts(
 ) -> Vec<Value> {
     use hifishifter_mcp::Operation;
     let mut receipts = Vec::new();
+    let new_clip_ids: Vec<String> = after
+        .clips
+        .iter()
+        .filter(|clip| !before.clips.iter().any(|old| old.id == clip.id))
+        .map(|clip| clip.id.clone())
+        .collect();
+    let new_track_ids: Vec<String> = after
+        .tracks
+        .iter()
+        .filter(|track| !before.tracks.iter().any(|old| old.id == track.id))
+        .map(|track| track.id.clone())
+        .collect();
     for (operation_index, operation) in operations.iter().enumerate() {
         let (kind, client_id, clip_id, take_id) = match operation {
             Operation::CreateMidiClip { client_id, .. } => {
@@ -618,13 +876,43 @@ pub(super) fn receipts(
             Operation::LegatoMidiTake {
                 clip_id, take_id, ..
             } => ("legato_midi_take", None, clip_id.clone(), take_id.clone()),
+            Operation::ImportMidiTake { client_id, .. } => {
+                let Some(clip_id) = created.get(client_id).and_then(Value::as_str) else {
+                    continue;
+                };
+                (
+                    "import_midi_take",
+                    Some(client_id.clone()),
+                    clip_id.to_owned(),
+                    None,
+                )
+            }
+            Operation::ReplaceMidiTake {
+                clip_id, take_id, ..
+            } => ("replace_midi_take", None, clip_id.clone(), take_id.clone()),
+            Operation::SetMidiPreview {
+                clip_id, take_id, ..
+            } => ("set_midi_preview", None, clip_id.clone(), take_id.clone()),
+            Operation::AttachMidiPitchSource { clip_id, .. } => {
+                ("attach_midi_pitch_source", None, clip_id.clone(), None)
+            }
+            Operation::BakeMidiPitchSource { .. } => {
+                let Some(clip_id) = new_clip_ids.first() else {
+                    continue;
+                };
+                ("bake_midi_pitch_source", None, clip_id.clone(), None)
+            }
             _ => continue,
         };
-        let resolved_clip_id = created
-            .get(&clip_id)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or(clip_id);
+        let resolved_clip_id = if client_id.is_some() {
+            created
+                .get(&clip_id)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or(clip_id)
+        } else {
+            clip_id
+        };
         let before_state = receipt_state(before, &resolved_clip_id, take_id.as_deref());
         let after_state = receipt_state(after, &resolved_clip_id, take_id.as_deref());
         let previous_hash = before_state
@@ -640,7 +928,7 @@ pub(super) fn receipts(
         } else {
             previous_hash != after_hash
         };
-        receipts.push(json!({
+        let mut receipt = json!({
             "operation_index": operation_index,
             "kind": kind,
             "client_id": client_id,
@@ -654,8 +942,20 @@ pub(super) fn receipts(
             "length_sec": after_state.get("length_sec").cloned().unwrap_or(Value::Null),
             "pitch_source": after_state.get("pitch_source").cloned().unwrap_or(Value::Null),
             "pitch_source_note_count": after_state.get("pitch_source_note_count").cloned().unwrap_or(Value::Null),
+            "preview": after_state.get("preview").cloned().unwrap_or(Value::Null),
             "content_changed": content_changed,
-        }));
+        });
+        match operation {
+            Operation::ImportMidiTake { .. } => {
+                receipt["created_clip_ids"] = json!(new_clip_ids);
+            }
+            Operation::BakeMidiPitchSource { .. } => {
+                receipt["created_clip_ids"] = json!(new_clip_ids);
+                receipt["created_track_ids"] = json!(new_track_ids);
+            }
+            _ => {}
+        }
+        receipts.push(receipt);
     }
     receipts
 }

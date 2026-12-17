@@ -1,4 +1,4 @@
-//! App-owned MCP lifecycle, discovery lease registration, and GUI view bridge.
+//! App-owned MCP lifecycle, discovery lease registration, session state and GUI view bridge.
 //! Disabled by default unless `--enable-mcp` is passed; never loads a second project.
 
 mod draft;
@@ -7,6 +7,7 @@ mod export;
 mod host;
 mod midi;
 mod notebook;
+mod path_safety;
 mod preview;
 mod scope;
 mod voicebank;
@@ -15,16 +16,31 @@ mod workspace;
 
 use hifishifter_mcp::{
     discovery::{self, InstanceRecord},
+    server::ServerAuth,
     EditorBackend, EditorRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
-    sync::{atomic::AtomicU64, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager};
 use tokio_util::sync::CancellationToken;
+
+pub(crate) const DEFAULT_SESSION_ID: &str = "default";
+pub(crate) const SESSION_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
+pub(crate) const LEDGER_TTL: Duration = Duration::from_secs(30 * 60);
+const ACTIVITY_RECENT_LIMIT: usize = 64;
+const AUDIT_RECENT_LIMIT: usize = 512;
+const AUDIT_FILE_MAX_BYTES: u64 = 8 * 1024 * 1024;
+const DISCOVERY_HEARTBEAT: Duration = Duration::from_secs(15);
+const DISCOVERY_LEASE_TTL_MS: u64 = 45_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct AuditEntry {
@@ -36,28 +52,119 @@ pub(crate) struct AuditEntry {
     pub revision: String,
     pub created_track_ids: Vec<String>,
     pub created_clip_ids: Vec<String>,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub kind_summary: Vec<String>,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub output_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct McpPermissions {
+    #[serde(default)]
+    pub edit_project: bool,
+    #[serde(default)]
+    pub control_ui: bool,
+    #[serde(default)]
+    pub allow_overwrite: bool,
+    #[serde(default)]
+    pub file_roots: Vec<PathBuf>,
+}
+
+pub(crate) struct McpSession {
+    pub id: String,
+    pub created_at: Instant,
+    pub last_activity: Mutex<Instant>,
+    pub workspace: Mutex<Option<PathBuf>>,
+    pub(in crate::mcp) voicebank: Mutex<voicebank::VoicebankRegistry>,
+}
+
+impl McpSession {
+    fn new(id: String) -> Self {
+        let now = Instant::now();
+        Self {
+            id,
+            created_at: now,
+            last_activity: Mutex::new(now),
+            workspace: Mutex::new(None),
+            voicebank: Mutex::new(voicebank::VoicebankRegistry::default()),
+        }
+    }
+
+    fn touch(&self) {
+        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
+    fn idle_for(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(*self.last_activity.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct LedgerRecord {
+    pub key: String,
+    pub request_hash: String,
+    pub value: Value,
+    pub session_id: String,
+    pub created_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveCall {
+    session_id: String,
+    tool: String,
+    phase: String,
+    label: Option<String>,
+    started: Instant,
+    cancel: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct ActivityState {
+    active: HashMap<u64, ActiveCall>,
+    last: Option<Value>,
+    recent: VecDeque<Value>,
 }
 
 struct Running {
     endpoint: String,
     port: u16,
     cancel: CancellationToken,
+    auth_token: String,
+    generation: u64,
 }
 
 pub(crate) struct McpControl {
     running: Mutex<Option<Running>>,
     pub instance_id: String,
-    pub(super) ledger: Mutex<std::collections::VecDeque<(String, String, Value)>>,
-    pub(super) audit: Mutex<std::collections::VecDeque<AuditEntry>>,
+    pub(super) ledger: Mutex<VecDeque<LedgerRecord>>,
+    pub(super) audit: Mutex<VecDeque<AuditEntry>>,
     pub(super) next_audit_seq: AtomicU64,
     pub(super) view_revision: Mutex<Option<String>>,
-    pub(super) workspace: Mutex<Option<PathBuf>>,
-    view_requests: Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<Value>>>,
-    pub(in crate::mcp) voicebank: Mutex<voicebank::VoicebankRegistry>,
+    view_requests: Mutex<HashMap<String, std::sync::mpsc::Sender<Value>>>,
+    sessions: Mutex<HashMap<String, Arc<McpSession>>>,
+    open_sessions: Mutex<HashSet<String>>,
+    permissions: Mutex<McpPermissions>,
+    activity: Mutex<ActivityState>,
+    next_call_id: AtomicU64,
+    next_generation: AtomicU64,
+    audit_file_lock: Mutex<()>,
 }
 
 impl Default for McpControl {
     fn default() -> Self {
+        let mut sessions = HashMap::new();
+        sessions.insert(
+            DEFAULT_SESSION_ID.to_owned(),
+            Arc::new(McpSession::new(DEFAULT_SESSION_ID.to_owned())),
+        );
         Self {
             running: Mutex::new(None),
             instance_id: uuid::Uuid::new_v4().to_string(),
@@ -65,9 +172,14 @@ impl Default for McpControl {
             audit: Mutex::new(Default::default()),
             next_audit_seq: AtomicU64::new(0),
             view_revision: Mutex::new(None),
-            workspace: Mutex::new(None),
             view_requests: Mutex::new(Default::default()),
-            voicebank: Mutex::new(Default::default()),
+            sessions: Mutex::new(sessions),
+            open_sessions: Mutex::new(Default::default()),
+            permissions: Mutex::new(McpPermissions::default()),
+            activity: Mutex::new(Default::default()),
+            next_call_id: AtomicU64::new(0),
+            next_generation: AtomicU64::new(0),
+            audit_file_lock: Mutex::new(()),
         }
     }
 }
@@ -76,21 +188,61 @@ pub(super) fn discovery_dir() -> Option<PathBuf> {
     hifishifter_kernel::app_paths::local_data_dir().map(|root| root.join("mcp").join("instances"))
 }
 
-pub(super) fn sync_discovery_record(state: &crate::state::AppState, control: &McpControl) {
+/// Locate the bundled skill scripts/documentation root. Packaged builds get the
+/// Tauri resource directory; a source checkout can still use the repository path.
+pub(super) fn guide_root(app: &tauri::AppHandle) -> Option<String> {
+    let bundled = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|root| root.join("skills").join("hfs-use"));
+    if let Some(path) = bundled.filter(|path| path.is_dir()) {
+        return Some(path.to_string_lossy().to_string());
+    }
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("skills")
+        .join("hfs-use");
+    source
+        .is_dir()
+        .then(|| source.to_string_lossy().to_string())
+}
+
+fn permissions_json(permissions: &McpPermissions) -> Value {
+    json!({
+        "edit_project": permissions.edit_project,
+        "control_ui": permissions.control_ui,
+        "allow_overwrite": permissions.allow_overwrite,
+        "file_roots": permissions.file_roots.iter().map(|root| path_safety::path_string(root)).collect::<Vec<_>>(),
+        "private_root": path_safety::path_string(&path_safety::private_root()),
+    })
+}
+
+pub(super) fn sync_discovery_record(
+    state: &crate::state::AppState,
+    control: &McpControl,
+) -> Result<(), String> {
     let Some(dir) = discovery_dir() else {
-        return;
+        return Err("app local data directory unavailable".into());
     };
-    let (endpoint, port) = {
+    let (endpoint, port, auth_token) = {
         let guard = control.running.lock().unwrap_or_else(|e| e.into_inner());
         let Some(r) = guard.as_ref() else {
-            return;
+            return Ok(());
         };
-        (r.endpoint.clone(), r.port)
+        (r.endpoint.clone(), r.port, r.auth_token.clone())
     };
     let (project_name, project_path) = {
         let p = state.project.lock().unwrap_or_else(|e| e.into_inner());
         (p.name.clone(), p.path.clone())
     };
+    let project_path = project_path.map(|path| {
+        std::fs::canonicalize(&path)
+            .unwrap_or_else(|_| PathBuf::from(path))
+            .to_string_lossy()
+            .to_string()
+    });
     let record = InstanceRecord {
         instance_id: control.instance_id.clone(),
         pid: std::process::id(),
@@ -99,55 +251,417 @@ pub(super) fn sync_discovery_record(state: &crate::state::AppState, control: &Mc
         project_name,
         project_path,
         updated_at_unix_ms: discovery::now_unix_ms(),
+        auth_token: Some(auth_token),
+        handshake: "hifishifter-mcp-v1".to_owned(),
+        lease_ttl_ms: DISCOVERY_LEASE_TTL_MS,
     };
-    let _ = discovery::write_instance_record(&dir, &record);
+    discovery::write_instance_record(&dir, &record).map(|_| ())
 }
 
 impl McpControl {
+    pub(crate) fn session(&self, session_id: &str) -> Arc<McpSession> {
+        let id = if session_id.trim().is_empty() {
+            DEFAULT_SESSION_ID
+        } else {
+            session_id
+        };
+        let now = Instant::now();
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.retain(|key, session| {
+            key == DEFAULT_SESSION_ID || key == id || session.idle_for(now) <= SESSION_IDLE_TTL
+        });
+        if let Some(session) = sessions.get(id) {
+            session.touch();
+            return session.clone();
+        }
+        let session = Arc::new(McpSession::new(id.to_owned()));
+        sessions.insert(id.to_owned(), session.clone());
+        session
+    }
+
+    #[cfg(test)]
+    pub(crate) fn default_session(&self) -> Arc<McpSession> {
+        self.session(DEFAULT_SESSION_ID)
+    }
+
+    pub(crate) fn session_opened(&self, session_id: &str) {
+        let _ = self.session(session_id);
+        self.open_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_owned());
+    }
+
+    pub(crate) fn session_closed(&self, session_id: &str) {
+        self.open_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+        if session_id != DEFAULT_SESSION_ID {
+            self.sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(session_id);
+        }
+    }
+
+    fn reset_sessions(&self) {
+        self.open_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.clear();
+        sessions.insert(
+            DEFAULT_SESSION_ID.to_owned(),
+            Arc::new(McpSession::new(DEFAULT_SESSION_ID.to_owned())),
+        );
+    }
+
+    pub(crate) fn session_meta(&self, session: &McpSession) -> Value {
+        let elapsed = session
+            .last_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed();
+        let expires_in_sec = SESSION_IDLE_TTL.saturating_sub(elapsed).as_secs();
+        json!({
+            "session_id": session.id,
+            "session_age_sec": session.created_at.elapsed().as_secs(),
+            "session_expires_in_sec": expires_in_sec,
+            "session_ttl_sec": SESSION_IDLE_TTL.as_secs(),
+        })
+    }
+
+    pub(crate) fn permissions_snapshot(&self) -> McpPermissions {
+        self.permissions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn permissions_value(&self) -> Value {
+        permissions_json(&self.permissions_snapshot())
+    }
+
+    pub(crate) fn set_permissions(&self, permissions: McpPermissions) {
+        *self.permissions.lock().unwrap_or_else(|e| e.into_inner()) = permissions;
+    }
+
+    pub(crate) fn connected_sessions(&self) -> usize {
+        self.open_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
+    pub(crate) fn begin_call(
+        &self,
+        session_id: &str,
+        tool: &str,
+        phase: &str,
+        label: Option<String>,
+        cancel: Arc<AtomicBool>,
+    ) -> u64 {
+        self.session(session_id);
+        let id = self.next_call_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        activity.active.insert(
+            id,
+            ActiveCall {
+                session_id: session_id.to_owned(),
+                tool: tool.to_owned(),
+                phase: phase.to_owned(),
+                label,
+                started: Instant::now(),
+                cancel,
+            },
+        );
+        id
+    }
+
+    pub(crate) fn finish_call(
+        &self,
+        call_id: u64,
+        ok: bool,
+        code: Option<String>,
+        duration_ms: Option<u64>,
+        revision: Option<String>,
+        output_paths: Vec<String>,
+    ) -> Option<Value> {
+        let mut activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        let active = activity.active.remove(&call_id)?;
+        let duration_ms =
+            duration_ms.unwrap_or_else(|| active.started.elapsed().as_millis() as u64);
+        let record = json!({
+            "tool": active.tool,
+            "label": active.label,
+            "session_id": active.session_id,
+            "phase": active.phase,
+            "at_ms": hifishifter_mcp::discovery::now_unix_ms(),
+            "duration_ms": duration_ms,
+            "ok": ok,
+            "code": code,
+            "revision": revision,
+            "output_paths": output_paths,
+        });
+        activity.last = Some(record.clone());
+        activity.recent.push_front(record.clone());
+        while activity.recent.len() > ACTIVITY_RECENT_LIMIT {
+            activity.recent.pop_back();
+        }
+        drop(activity);
+        // Persist every tool call (reads, writes, failures and permission
+        // denials) with session/tool/result metadata. The in-memory ring above
+        // feeds the UI; this rotating JSONL is the durable audit trail.
+        self.append_call_audit_file(&record);
+        Some(record)
+    }
+
+    /// Append one activity/audit record to the rotating `calls.jsonl` file.
+    /// Never includes tool arguments, notebook text, audio or tokens.
+    fn append_call_audit_file(&self, record: &Value) {
+        let Some(root) = hifishifter_kernel::app_paths::local_data_dir() else {
+            return;
+        };
+        let dir = root.join("mcp");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let _guard = self
+            .audit_file_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let path = dir.join("calls.jsonl");
+        if std::fs::metadata(&path)
+            .map(|meta| meta.len() > AUDIT_FILE_MAX_BYTES)
+            .unwrap_or(false)
+        {
+            let rotated = dir.join("calls.1.jsonl");
+            let _ = std::fs::remove_file(&rotated);
+            let _ = std::fs::rename(&path, &rotated);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            use std::io::Write;
+            if let Ok(line) = serde_json::to_string(record) {
+                let _ = writeln!(file, "{line}");
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+
+    pub(crate) fn cancel_active_calls(&self) {
+        let activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        for call in activity.active.values() {
+            call.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn activity_fields(&self) -> (usize, String, Value) {
+        let activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        let active_calls = activity.active.len();
+        let mut editing = 0usize;
+        let mut rendering = 0usize;
+        let mut waiting = 0usize;
+        for call in activity.active.values() {
+            match call.phase.as_str() {
+                "rendering" => rendering += 1,
+                "waiting" => waiting += 1,
+                _ => editing += 1,
+            }
+        }
+        let connected = self.connected_sessions();
+        let phase = if rendering > 0 {
+            "rendering"
+        } else if waiting > 0 {
+            "waiting"
+        } else if editing > 0 {
+            "editing"
+        } else if connected > 0 {
+            "connected"
+        } else {
+            "idle"
+        };
+        let last = activity.last.clone().unwrap_or(Value::Null);
+        (active_calls, phase.to_owned(), last)
+    }
+
+    pub(crate) fn activity_snapshot(&self) -> Value {
+        let (active_calls, phase, last) = self.activity_fields();
+        let mode = if self.permissions_snapshot().edit_project {
+            "edit"
+        } else {
+            "read_only"
+        };
+        json!({
+            "mode": mode,
+            "connected_sessions": self.connected_sessions(),
+            "active_calls": active_calls,
+            "phase": phase,
+            "last": last,
+        })
+    }
+
+    pub(crate) fn recent_operations(&self) -> Vec<Value> {
+        let activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        activity.recent.iter().take(10).cloned().collect()
+    }
+
+    pub(super) fn record_audit(&self, entry: AuditEntry) {
+        {
+            let mut audit = self.audit.lock().unwrap_or_else(|e| e.into_inner());
+            audit.push_back(entry.clone());
+            while audit.len() > AUDIT_RECENT_LIMIT {
+                audit.pop_front();
+            }
+        }
+        self.append_audit_file(&entry);
+    }
+
+    fn append_audit_file(&self, entry: &AuditEntry) {
+        let Some(root) = hifishifter_kernel::app_paths::local_data_dir() else {
+            return;
+        };
+        let dir = root.join("mcp");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let _guard = self
+            .audit_file_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let path = dir.join("audit.jsonl");
+        if std::fs::metadata(&path)
+            .map(|meta| meta.len() > AUDIT_FILE_MAX_BYTES)
+            .unwrap_or(false)
+        {
+            let rotated = dir.join("audit.1.jsonl");
+            let _ = std::fs::remove_file(&rotated);
+            let _ = std::fs::rename(&path, &rotated);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            use std::io::Write;
+            if let Ok(line) = serde_json::to_string(entry) {
+                let _ = writeln!(file, "{line}");
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+
     pub(crate) fn stop(&self) {
-        if let Some(r) = self
+        let running = self
             .running
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+            .take();
+        if let Some(r) = running {
             r.cancel.cancel();
         }
-        if let Some(dir) = discovery_dir() {
-            discovery::remove_instance_record(&dir, &self.instance_id);
-        }
+        self.cancel_active_calls();
         self.view_requests
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.reset_sessions();
+        if let Some(dir) = discovery_dir() {
+            discovery::remove_instance_record(&dir, &self.instance_id);
+        }
+    }
+
+    fn stop_if_generation(&self, generation: u64) -> bool {
+        let mut guard = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|r| r.generation == generation) {
+            if let Some(r) = guard.take() {
+                r.cancel.cancel();
+            }
+            drop(guard);
+            self.cancel_active_calls();
+            self.reset_sessions();
+            if let Some(dir) = discovery_dir() {
+                discovery::remove_instance_record(&dir, &self.instance_id);
+            }
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn status(&self) -> Value {
         let guard = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let activity = self.activity_snapshot();
+        let permissions = self.permissions_value();
         match guard.as_ref() {
             None => json!({
                 "ok": true,
                 "enabled": false,
                 "instance_id": self.instance_id,
+                "auth_required": true,
+                "permissions": permissions,
+                "activity": activity,
+                "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
             }),
-            Some(r) => json!({
-                "ok": true,
-                "enabled": true,
-                "instance_id": self.instance_id,
-                "port": r.port,
-                "endpoint": r.endpoint,
-                "client_config": {
-                    "mcpServers": {
-                        "HiFiShifter": { "url": r.endpoint }
+            Some(r) => {
+                let auth_header = format!("Bearer {}", r.auth_token);
+                let executable = std::env::current_exe()
+                    .map(|path| path.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| "HiFiShifter".to_string());
+                json!({
+                    "ok": true,
+                    "enabled": true,
+                    "instance_id": self.instance_id,
+                    "port": r.port,
+                    "endpoint": r.endpoint,
+                    "auth_required": true,
+                    "permissions": permissions,
+                    "activity": activity,
+                    "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
+                    "recent_operations": self.recent_operations(),
+                    "client_config": {
+                        "mcpServers": {
+                            "HiFiShifter": {
+                                "url": r.endpoint,
+                                "headers": { "Authorization": auth_header }
+                            }
+                        }
+                    },
+                    "client_config_stdio": {
+                        "mcpServers": {
+                            "HiFiShifter": {
+                                "command": executable,
+                                "args": ["--mcp-stdio"]
+                            }
+                        }
                     }
-                }
-            }),
+                })
+            }
         }
     }
 }
 
+fn emit_status(app: &tauri::AppHandle, control: &McpControl) {
+    let _ = app.emit("mcp_status_changed", control.status());
+}
+
 pub(crate) fn set_enabled(app: &tauri::AppHandle, enabled: bool) -> Value {
-    set_enabled_with_port(app, enabled, Some(hifishifter_mcp::server::LOCAL_PORT))
+    // UI enables with automatic port selection: if 39393 is occupied, a free
+    // loopback port is chosen and the actual endpoint is copied to clients.
+    set_enabled_with_port(app, enabled, None)
 }
 
 pub(crate) fn set_enabled_with_port(
@@ -158,6 +672,7 @@ pub(crate) fn set_enabled_with_port(
     let control = app.state::<McpControl>();
     if !enabled {
         control.stop();
+        emit_status(app, &control);
         return control.status();
     }
     let mut guard = control.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -165,39 +680,84 @@ pub(crate) fn set_enabled_with_port(
         drop(guard);
         return control.status();
     }
-    let bind_port = requested_port.unwrap_or(0);
-    let (listener, address) = match hifishifter_mcp::server::bind_local(bind_port) {
-        Ok(v) => v,
-        Err(e) => {
+    let (listener, address) = match hifishifter_mcp::server::bind_local(requested_port.unwrap_or(0))
+    {
+        Ok(value) => value,
+        Err(first_error) if requested_port.unwrap_or(0) != 0 => {
+            match hifishifter_mcp::server::bind_local(0) {
+                Ok(value) => value,
+                Err(_) => {
+                    return json!({
+                        "ok": false,
+                        "code": "MCP_BIND_FAILED",
+                        "message": format!(
+                            "Cannot bind 127.0.0.1:{}: {first_error}; automatic port selection also failed",
+                            requested_port.unwrap_or(0)
+                        )
+                    });
+                }
+            }
+        }
+        Err(error) => {
             return json!({
                 "ok": false,
                 "code": "MCP_BIND_FAILED",
-                "message": format!("Cannot bind 127.0.0.1:{bind_port}: {e}")
+                "message": format!("Cannot bind 127.0.0.1:{}: {error}", requested_port.unwrap_or(0))
             });
         }
     };
     let actual_port = address.port();
     let endpoint = format!("http://{address}/mcp");
+    let auth = ServerAuth::generate();
+    let auth_token = auth.token().to_owned();
     let cancel = CancellationToken::new();
+    let generation = control.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
     *guard = Some(Running {
         endpoint,
         port: actual_port,
         cancel: cancel.clone(),
+        auth_token: auth_token.clone(),
+        generation,
     });
     drop(guard);
-    sync_discovery_record(&app.state::<crate::state::AppState>(), &control);
+    if let Err(error) = sync_discovery_record(&app.state::<crate::state::AppState>(), &control) {
+        log::warn!("MCP discovery lease write failed: {error}");
+    }
     let handle = app.clone();
+    let server_cancel = cancel.clone();
     tauri::async_runtime::spawn(async move {
         let backend = Arc::new(AppBackend(handle.clone()));
-        if let Err(error) = hifishifter_mcp::server::serve(listener, backend, cancel).await {
+        if let Err(error) =
+            hifishifter_mcp::server::serve(listener, backend, auth, server_cancel).await
+        {
             log::error!("MCP server stopped: {error}");
-            handle.state::<McpControl>().stop();
-            let _ = handle.emit(
-                "mcp_status_changed",
-                json!({ "enabled": false, "code": "MCP_SERVER_FAILED" }),
-            );
+            let control = handle.state::<McpControl>();
+            if control.stop_if_generation(generation) {
+                emit_status(&handle, &control);
+                let _ = handle.emit(
+                    "mcp_status_changed",
+                    json!({ "enabled": false, "code": "MCP_SERVER_FAILED", "message": error }),
+                );
+            }
         }
     });
+    let heartbeat_handle = app.clone();
+    let heartbeat_cancel = cancel.child_token();
+    tauri::async_runtime::spawn(async move {
+        let mut ticker = tokio::time::interval(DISCOVERY_HEARTBEAT);
+        loop {
+            tokio::select! {
+                _ = heartbeat_cancel.cancelled() => break,
+                _ = ticker.tick() => {
+                    let control = heartbeat_handle.state::<McpControl>();
+                    if let Err(error) = sync_discovery_record(&heartbeat_handle.state::<crate::state::AppState>(), &control) {
+                        log::warn!("MCP discovery heartbeat failed: {error}");
+                    }
+                }
+            }
+        }
+    });
+    emit_status(app, &control);
     control.status()
 }
 
@@ -216,7 +776,7 @@ where
         } else if let Some(val) = s.strip_prefix("--mcp-port=") {
             enable = true;
             if val.eq_ignore_ascii_case("auto") || val == "0" {
-                port = Some(0);
+                port = None;
             } else if let Ok(parsed) = val.parse::<u16>() {
                 port = Some(parsed);
             }
@@ -235,25 +795,250 @@ where
     }
 }
 
+fn result_output_paths(value: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    for key in [
+        "output_wav_path",
+        "output_path",
+        "path",
+        "manifest_path",
+        "reel_path",
+    ] {
+        if let Some(path) = value.get(key).and_then(Value::as_str) {
+            if !path.is_empty() && !paths.iter().any(|existing| existing == path) {
+                paths.push(path.to_owned());
+            }
+        }
+    }
+    if let Some(path) = value.pointer("/project_copy/path").and_then(Value::as_str) {
+        paths.push(path.to_owned());
+    }
+    paths
+}
+
 struct AppBackend(tauri::AppHandle);
 impl EditorBackend for AppBackend {
     fn execute(
         &self,
         request: EditorRequest,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>> {
+        self.execute_for_session(DEFAULT_SESSION_ID, CancellationToken::new(), request)
+    }
+
+    fn execute_for_session(
+        &self,
+        session_id: &str,
+        cancel: CancellationToken,
+        request: EditorRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>> {
         let app = self.0.clone();
+        let session_id = session_id.to_owned();
         Box::pin(async move {
-            match tauri::async_runtime::spawn_blocking(move || editor::execute(&app, request)).await
-            {
+            let tool = request.tool_name().to_owned();
+            let phase = request.activity_phase().to_owned();
+            let label = request.label().map(str::to_owned);
+            let control = app.state::<McpControl>();
+            let cancel_flag = Arc::new(AtomicBool::new(cancel.is_cancelled()));
+            let flag_for_watch = cancel_flag.clone();
+            let watch_cancel = cancel.clone();
+            let watcher = tauri::async_runtime::spawn(async move {
+                watch_cancel.cancelled().await;
+                flag_for_watch.store(true, Ordering::SeqCst);
+            });
+            let call_id = control.begin_call(
+                &session_id,
+                &tool,
+                &phase,
+                label.clone(),
+                cancel_flag.clone(),
+            );
+            let _ = app.emit("mcp_activity_changed", control.activity_snapshot());
+
+            let is_wait = matches!(request, EditorRequest::Wait(_));
+            let app_for_task = app.clone();
+            let session_for_task = session_id.clone();
+            let flag_for_task = cancel_flag.clone();
+            let joined = if is_wait {
+                // hfs_wait_ready awaits a Tokio timer; never park a blocking worker.
+                tauri::async_runtime::spawn(async move {
+                    editor::execute_session_async(
+                        &app_for_task,
+                        &session_for_task,
+                        flag_for_task,
+                        request,
+                    )
+                    .await
+                })
+                .await
+            } else {
+                tauri::async_runtime::spawn_blocking(move || {
+                    editor::execute_session(
+                        &app_for_task,
+                        &session_for_task,
+                        flag_for_task,
+                        request,
+                    )
+                })
+                .await
+            };
+            watcher.abort();
+
+            let outcome = match joined {
                 Ok(value) => value,
                 Err(error) => json!({
                     "ok": false,
                     "code": hifishifter_mcp::McpErrorCode::EditorTaskFailed.as_str(),
                     "message": error.to_string()
                 }),
+            };
+            let ok = outcome.get("ok").and_then(Value::as_bool) != Some(false);
+            let code = outcome
+                .get("code")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let revision = outcome
+                .get("revision")
+                .or_else(|| outcome.get("snapshot_revision"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let duration_ms = outcome.get("duration_ms").and_then(Value::as_u64);
+            let output_paths = result_output_paths(&outcome);
+            let record = control.finish_call(
+                call_id,
+                ok,
+                code.clone(),
+                duration_ms,
+                revision,
+                output_paths,
+            );
+            let _ = app.emit("mcp_activity_changed", control.activity_snapshot());
+            if !ok {
+                log::warn!(
+                    "MCP tool {} failed: {}",
+                    tool,
+                    code.as_deref().unwrap_or("UNKNOWN")
+                );
             }
+            if tool == "hfs_edit"
+                && ok
+                && outcome.get("committed").and_then(Value::as_bool) == Some(true)
+            {
+                let _ = app.emit(
+                    "mcp_agent_edit_applied",
+                    json!({
+                        "label": label,
+                        "revision": record.as_ref().and_then(|r| r.get("revision")).cloned().unwrap_or(Value::Null),
+                        "session_id": session_id,
+                    }),
+                );
+            }
+            outcome
         })
     }
+
+    fn session_opened(&self, session_id: &str) {
+        self.0.state::<McpControl>().session_opened(session_id);
+        let _ = self.0.emit(
+            "mcp_activity_changed",
+            self.0.state::<McpControl>().activity_snapshot(),
+        );
+    }
+
+    fn session_closed(&self, session_id: &str) {
+        self.0.state::<McpControl>().session_closed(session_id);
+        let _ = self.0.emit(
+            "mcp_activity_changed",
+            self.0.state::<McpControl>().activity_snapshot(),
+        );
+    }
+}
+
+pub(crate) fn update_permissions(
+    app: &tauri::AppHandle,
+    edit_project: bool,
+    control_ui: bool,
+    allow_overwrite: bool,
+    file_roots: Vec<String>,
+) -> Value {
+    let control = app.state::<McpControl>();
+    let mut roots = Vec::new();
+    for raw in file_roots {
+        match path_safety::ensure_allowed_directory(&control, &raw, "allowed folder") {
+            Ok(root) => {
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+            Err(failure) => return failure.value(),
+        }
+    }
+    control.set_permissions(McpPermissions {
+        edit_project,
+        control_ui,
+        allow_overwrite,
+        file_roots: roots,
+    });
+    emit_status(app, &control);
+    control.status()
+}
+
+/// Cheap loopback probe for the dialog's "test connection" button.
+pub(crate) fn test_connection(app: &tauri::AppHandle) -> Value {
+    let control = app.state::<McpControl>();
+    let port = {
+        let guard = control.running.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some(running) => running.port,
+            None => {
+                return json!({
+                    "ok": false,
+                    "code": "MCP_DISABLED",
+                    "message": "MCP is not enabled"
+                })
+            }
+        }
+    };
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let started = Instant::now();
+    match std::net::TcpStream::connect_timeout(&address, Duration::from_millis(800)) {
+        Ok(_) => json!({
+            "ok": true,
+            "port": port,
+            "latency_ms": started.elapsed().as_millis() as u64
+        }),
+        Err(error) => json!({
+            "ok": false,
+            "code": "MCP_CONNECT_FAILED",
+            "port": port,
+            "message": error.to_string()
+        }),
+    }
+}
+
+/// Paths for the embedded guide and docs so the dialog can open them locally.
+pub(crate) fn guide_info(app: &tauri::AppHandle) -> Value {
+    let resource_dir = app.path().resource_dir().ok();
+    let repo_docs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("docs");
+    let locate = |name: &str| -> Option<PathBuf> {
+        if let Some(dir) = &resource_dir {
+            let candidate = dir.join("docs").join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        let candidate = repo_docs.join(name);
+        candidate.is_file().then_some(candidate)
+    };
+    json!({
+        "ok": true,
+        "guide_root": guide_root(app),
+        "doc_path": locate("mcp.md").map(|p| path_safety::path_string(&p)),
+        "api_reference_path": locate("mcp-api-reference.md").map(|p| path_safety::path_string(&p)),
+        "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
+    })
 }
 
 pub(crate) fn refresh_view(app: &tauri::AppHandle) -> Value {
@@ -279,7 +1064,7 @@ pub(crate) fn revision_for_history(
     editor::revision_for_history(state, tl, instance)
 }
 
-pub(super) fn request_view(app: &tauri::AppHandle, request: hifishifter_mcp::ViewRequest) -> Value {
+pub(crate) fn request_view(app: &tauri::AppHandle, request: hifishifter_mcp::ViewRequest) -> Value {
     let control = app.state::<McpControl>();
     let id = uuid::Uuid::new_v4().to_string();
     let (send, receive) = std::sync::mpsc::channel();
@@ -332,4 +1117,55 @@ pub(crate) fn reply_view(app: &tauri::AppHandle, request_id: String, result: Val
         .unwrap_or_else(|e| e.into_inner())
         .remove(&request_id);
     json!({ "ok": pending.is_some_and(|send| send.send(result).is_ok()) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finish_call_persists_a_rotating_call_audit_line() {
+        let control = McpControl::default();
+        let call_id = control.begin_call(
+            "audit-test-session",
+            "hfs_test_audit",
+            "connected",
+            Some("audit label".into()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let record = control
+            .finish_call(
+                call_id,
+                false,
+                Some("MCP_READ_ONLY".into()),
+                Some(7),
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        assert_eq!(record["tool"], "hfs_test_audit");
+        assert_eq!(record["code"], "MCP_READ_ONLY");
+        assert_eq!(record["ok"], false);
+        assert_eq!(record["duration_ms"], 7);
+        assert!(control
+            .recent_operations()
+            .iter()
+            .any(|entry| entry["tool"] == "hfs_test_audit"));
+
+        let path = hifishifter_kernel::app_paths::local_data_dir()
+            .unwrap()
+            .join("mcp")
+            .join("calls.jsonl");
+        let contents = std::fs::read_to_string(&path).unwrap();
+        let found = contents
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|entry| {
+                entry["tool"] == "hfs_test_audit"
+                    && entry["session_id"] == "audit-test-session"
+                    && entry["code"] == "MCP_READ_ONLY"
+                    && entry["duration_ms"] == 7
+            });
+        assert!(found, "durable call audit must record failures and denials");
+    }
 }

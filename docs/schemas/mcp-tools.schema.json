@@ -36,7 +36,18 @@
       "IO_ERROR",
       "TAKE_NOT_FOUND",
       "NOT_A_MIDI_TAKE",
-      "MIDI_CONTENT_CONFLICT"
+      "MIDI_CONTENT_CONFLICT",
+      "MCP_CANCELLED",
+      "MCP_BUSY",
+      "MCP_UNAUTHORIZED",
+      "MCP_FORBIDDEN",
+      "MCP_READ_ONLY",
+      "MCP_UI_CONTROL_DISABLED",
+      "MCP_PATH_NOT_ALLOWED",
+      "MCP_OVERWRITE_DENIED",
+      "MCP_RESOURCE_LIMIT",
+      "SESSION_EXPIRED",
+      "HUMAN_EDIT_WOULD_BE_UNDONE"
     ],
     "title": "McpErrorCode",
     "type": "string"
@@ -731,6 +742,14 @@
             }
           ]
         },
+        "MidiBakeTargetSpec": {
+          "enum": [
+            "same_track",
+            "new_track_above",
+            "new_track_below"
+          ],
+          "type": "string"
+        },
         "MidiEditOpSpec": {
           "oneOf": [
             {
@@ -1171,6 +1190,25 @@
             }
           ]
         },
+        "MidiNoteBpmModeSpec": {
+          "oneOf": [
+            {
+              "const": "midi",
+              "description": "Keep the file's own tempo map (no scaling).",
+              "type": "string"
+            },
+            {
+              "const": "project",
+              "description": "Scale note/event times from the file's initial BPM to the project BPM.",
+              "type": "string"
+            },
+            {
+              "const": "specified",
+              "description": "Scale note/event times to an explicit BPM.",
+              "type": "string"
+            }
+          ]
+        },
         "MidiNoteSpec": {
           "additionalProperties": false,
           "description": "One MIDI note in a take. Times are take source-domain seconds (not project seconds).",
@@ -1262,6 +1300,14 @@
             "fill_gaps"
           ],
           "type": "object"
+        },
+        "MidiPreviewTimbreSpec": {
+          "enum": [
+            "triangle",
+            "saw",
+            "soft_sine"
+          ],
+          "type": "string"
         },
         "MidiQuantizeTargetSpec": {
           "enum": [
@@ -2306,6 +2352,328 @@
             },
             {
               "additionalProperties": false,
+              "description": "Import a Standard MIDI File as one or more real MIDI takes. All options map\nto the GUI importer; note times are normalized to take source-domain seconds.",
+              "properties": {
+                "as_pitch_source": {
+                  "description": "Must be explicit: true marks the imported take as a pitch source; false\nimports data only. The GUI's implicit default is deliberately not used.",
+                  "type": "boolean"
+                },
+                "client_id": {
+                  "type": "string"
+                },
+                "close_leading_gap": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "const": "import_midi_take",
+                  "type": "string"
+                },
+                "merge_tracks": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "note_bpm_mode": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MidiNoteBpmModeSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "path": {
+                  "type": "string"
+                },
+                "specified_bpm": {
+                  "default": null,
+                  "format": "double",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "start_sec": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "track_id": {
+                  "type": "string"
+                },
+                "track_indices": {
+                  "default": [],
+                  "items": {
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "client_id",
+                "path",
+                "track_id",
+                "start_sec",
+                "as_pitch_source"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Replace an existing MIDI take's content from a .mid file using a content-hash CAS.",
+              "properties": {
+                "clip_id": {
+                  "type": "string"
+                },
+                "close_leading_gap": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "expected_content_hash": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "replace_midi_take",
+                  "type": "string"
+                },
+                "merge_tracks": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "note_bpm_mode": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MidiNoteBpmModeSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "path": {
+                  "type": "string"
+                },
+                "specified_bpm": {
+                  "default": null,
+                  "format": "double",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "track_indices": {
+                  "default": [],
+                  "items": {
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "expected_content_hash",
+                "path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Change MIDI audition monitoring only; never changes rendered audio.",
+              "properties": {
+                "channels": {
+                  "default": null,
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "clip_id": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "gain_db": {
+                  "default": null,
+                  "format": "float",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "const": "set_midi_preview",
+                  "type": "string"
+                },
+                "polyphony": {
+                  "default": null,
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "timbre": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MidiPreviewTimbreSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "enabled"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Attach a source MIDI take as the target clip's pitch source in one undo step.",
+              "properties": {
+                "clip_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "attach_midi_pitch_source",
+                  "type": "string"
+                },
+                "options": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MidiPitchSourceOptionsSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "source_clip_id": {
+                  "type": "string"
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "source_clip_id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Bake a pitch source into a new clip (optionally on a new track).",
+              "properties": {
+                "expected_content_hash": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "bake_midi_pitch_source",
+                  "type": "string"
+                },
+                "name": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "source_clip_id": {
+                  "type": "string"
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "target": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MidiBakeTargetSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                }
+              },
+              "required": [
+                "kind",
+                "source_clip_id",
+                "expected_content_hash"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
               "description": "Apply a previously planned syllable arrangement atomically. The plan must\nstill match its library revision and the current project version.",
               "properties": {
                 "kind": {
@@ -2719,10 +3087,72 @@
       "title": "ExportAudioRequest",
       "type": "object"
     },
+    "hfs_export_midi": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Export one MIDI take (or selected notes) as a Standard MIDI File.",
+      "properties": {
+        "clip_id": {
+          "type": "string"
+        },
+        "expected_revision": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note_indices": {
+          "default": null,
+          "description": "Global note indices (same indexing as hfs_query(kind=midi_notes)). Omit for all.",
+          "items": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "output_path": {
+          "description": "Absolute .mid/.midi output path inside an authorized file root.",
+          "type": "string"
+        },
+        "overwrite": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "take_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "clip_id",
+        "output_path"
+      ],
+      "title": "ExportMidiRequest",
+      "type": "object"
+    },
     "hfs_get_edit_capabilities": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "summary": {
+          "default": null,
+          "description": "Return a compact first-look summary (track count, algorithms, parameter names)\ninstead of the full contract payload. Omitted = full payload for compatibility.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "track_id": {
           "type": [
             "string",
@@ -2731,6 +3161,30 @@
         }
       },
       "title": "TargetRequest",
+      "type": "object"
+    },
+    "hfs_get_guide": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Read embedded workflow guidance without requiring access to the source repository.",
+      "properties": {
+        "format": {
+          "default": null,
+          "description": "Optional output format; only \"markdown\" (the default) is supported.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "topic": {
+          "description": "One of: start, project-edit, midi, beat-transcription, audition-delivery,\nvoicebank, voicebank-production.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "title": "GuideRequest",
       "type": "object"
     },
     "hfs_history": {
@@ -2748,6 +3202,14 @@
       "properties": {
         "action": {
           "$ref": "#/$defs/HistoryAction"
+        },
+        "allow_human_undo": {
+          "default": null,
+          "description": "Agent undo/redo is limited to Agent-created steps by default. Set true only\nafter the user has explicitly confirmed undoing human/import history.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "expected_revision": {
           "type": "string"
@@ -3961,6 +4423,11 @@
               "const": "midi_expression",
               "description": "One page of CC / pitch-bend / other expression events from a MIDI take.",
               "type": "string"
+            },
+            {
+              "const": "midi_file",
+              "description": "Read-only summary of a Standard MIDI File (tracks, notes, time range, tempo map).",
+              "type": "string"
             }
           ]
         }
@@ -4028,6 +4495,14 @@
           ]
         },
         "param": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "description": "`kind=midi_file`: absolute path to a local .mid / .midi file.",
           "type": [
             "string",
             "null"

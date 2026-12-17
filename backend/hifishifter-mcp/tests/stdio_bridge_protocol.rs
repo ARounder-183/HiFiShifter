@@ -1,4 +1,7 @@
-use hifishifter_mcp::{stdio::proxy_stdio_streams, EditorBackend, EditorRequest};
+use hifishifter_mcp::{
+    stdio::{proxy_stdio_streams, proxy_stdio_streams_with_auth},
+    EditorBackend, EditorRequest,
+};
 use serde_json::{json, Value};
 use std::{
     future::Future,
@@ -7,6 +10,8 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
+
+type Records = Arc<Mutex<Vec<(Option<String>, Value)>>>;
 
 #[derive(Default)]
 struct DummyBackend;
@@ -59,10 +64,10 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<(String, Val
     Some((headers, body))
 }
 
-async fn start_mock_server() -> (String, Arc<Mutex<Vec<(Option<String>, Value)>>>) {
+async fn start_mock_server() -> (String, Records) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let records: Arc<Mutex<Vec<(Option<String>, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let records: Records = Arc::new(Mutex::new(Vec::new()));
     let records_for_server = records.clone();
     tokio::spawn(async move {
         loop {
@@ -223,8 +228,9 @@ async fn stdio_bridge_negotiates_older_protocol_version_with_real_http_server() 
     let (listener, address) = hifishifter_mcp::server::bind_local(0).unwrap();
     let cancel = CancellationToken::new();
     let server_cancel = cancel.clone();
+    let auth = hifishifter_mcp::server::ServerAuth::new("stdio-test-token");
     tokio::spawn(async move {
-        hifishifter_mcp::server::serve(listener, Arc::new(DummyBackend), server_cancel)
+        hifishifter_mcp::server::serve(listener, Arc::new(DummyBackend), auth, server_cancel)
             .await
             .unwrap();
     });
@@ -248,8 +254,9 @@ async fn stdio_bridge_negotiates_older_protocol_version_with_real_http_server() 
     .join("\n")
         + "\n";
     let mut output = Vec::new();
-    proxy_stdio_streams(
+    proxy_stdio_streams_with_auth(
         &endpoint,
+        Some("stdio-test-token"),
         std::io::Cursor::new(input.into_bytes()),
         &mut output,
     )

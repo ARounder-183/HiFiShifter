@@ -17,6 +17,7 @@ HiFiShifter 是一個圖形化人聲編輯與合成工具。它支援多軌道�
 - **匯入匯出**：常見音訊 / 視訊格式匯入（視訊檔自動提取音訊軌），專案與分軌匯出為 `wav` / `mp3` / `flac`。
 - **VST3 ARA 外掛與 CLAP 外掛**：除獨立 App 外，三個平台的安裝包都包含 VST3 與 CLAP 外掛。VST3 外掛可透過 ARA 在 REAPER 中直接開啟同一套編輯介面：宿主負責片段幾何、BPM 與漸變聲音，HiFiShifter 負責參數曲線，編輯自動套用回宿主。CLAP 外掛是同一套編輯器的插入效果器形態（不與 REAPER 建立 ARA 綁定）。詳見使用手冊的 [外掛](USERMANUAL_zh-TW.md#八vst3-ara-外掛與-clap-外掛reaper)章節。
 - **其他**：內建檔案瀏覽器與快速搜尋、記事本、自動備份、多語言介面（简体中文 / 繁體中文 / English / 日本語 / 한국어）、深淺色主題、推理裝置選擇與基準測試。
+- **Agent MCP**：獨立 App 可作為本機 MCP 服務，讓 Agent 在明確授權下查看與編輯工程、處理 MIDI、離線試聽並匯出；預設唯讀，具 token 認證與可見的復原記錄。見[一般使用者快速開始](#agent-mcp本機-agent-連線)。
 
 ## 安裝
 
@@ -105,6 +106,16 @@ HiFiShifter 大致分為上部的軌道面板和下部的參數面板：軌道�
 | 自動捲動開關                  | `F`（與主工具列的自動捲動按鈕同一個狀態） |
 
 完整快捷鍵與修飾鍵清單見[使用手冊](USERMANUAL_zh-TW.md#三軌道介面)或應用內快捷鍵設定。
+
+## Agent MCP（本機 Agent 連線）
+
+HiFiShifter 獨立 App 可作為本機 MCP 服務，讓支援 MCP 的 Agent 查看工程、編輯軌道與 MIDI、離線試聽並匯出。預設唯讀，連線與寫入權限都由你明確開啟。
+
+1. 開啟 **選項 → Agent MCP**，點擊「啟用 MCP」。服務只監聽本機迴環位址，並使用隨機存取 token。
+2. 在精靈中選擇用戶端（Cursor / Claude Desktop / Codex 等）並複製設定：Streamable HTTP 設定包含 `Authorization: Bearer ...` 要求標頭；只支援 stdio 的用戶端請使用 `HiFiShifter --mcp-stdio` 橋接設定（自動帶上 token）。
+3. 預設只能讀取。需要修改工程時開啟「允許 Agent 修改目前工程」；需要控制選區／播放時開啟「允許 Agent 控制選區與播放」。用「允許存取的資料夾」授權預覽、匯出與 `.mid` 檔案的讀寫目錄。既有檔案預設拒絕覆寫。
+4. 點擊「測試連線」，把範例提示詞傳給 Agent。主介面狀態列會顯示 Agent 已連線、正在編輯或渲染；每次 Agent 修改都會出現在復原歷史並標為「Agent：…」，可用「復原 Agent 最近一步」撤回。關閉 MCP 或結束 App 後連線立即失效；每次重新啟用會換新 token，請重新複製設定。
+5. 需要了解完整工具、權限與安全邊界時，讓 Agent 呼叫 `hfs_get_guide(topic="start")`，或閱讀 [MCP 使用說明](../../docs/mcp.md) 與 [API 參考](../../docs/mcp-api-reference.md)。
 
 ## 開發
 

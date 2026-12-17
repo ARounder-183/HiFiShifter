@@ -156,6 +156,29 @@ pub fn set_mcp_enabled(app: tauri::AppHandle, enabled: bool) -> serde_json::Valu
 }
 
 #[tauri::command]
+pub fn test_mcp_connection(app: tauri::AppHandle) -> serde_json::Value {
+    common::guard_json_command("test_mcp_connection", || crate::mcp::test_connection(&app))
+}
+
+#[tauri::command]
+pub fn get_mcp_guide_info(app: tauri::AppHandle) -> serde_json::Value {
+    common::guard_json_command("get_mcp_guide_info", || crate::mcp::guide_info(&app))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_mcp_permissions(
+    app: tauri::AppHandle,
+    edit_project: bool,
+    control_ui: bool,
+    allow_overwrite: bool,
+    file_roots: Vec<String>,
+) -> serde_json::Value {
+    common::guard_json_command("set_mcp_permissions", || {
+        crate::mcp::update_permissions(&app, edit_project, control_ui, allow_overwrite, file_roots)
+    })
+}
+
+#[tauri::command]
 pub async fn get_mcp_view(app: tauri::AppHandle) -> serde_json::Value {
     tauri::async_runtime::spawn_blocking(move || crate::mcp::refresh_view(&app))
         .await

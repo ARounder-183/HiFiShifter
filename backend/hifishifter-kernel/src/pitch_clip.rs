@@ -2345,6 +2345,64 @@ pub fn get_clips_for_root<'a>(tl: &'a TimelineState, root_track_id: &str) -> Vec
     out
 }
 
+/// Warm the content cache on an isolated draft, without live timeline locks.
+///
+/// The MCP query path works on a cloned draft: this is the synchronous
+/// cache-to-root step that lets a following `get_param_frames` see the
+/// published `pitch_orig` without waiting for the engine worker.
+pub fn prepare_draft_pitch(tl: &mut TimelineState, root: &str) -> bool {
+    let fp = tl.frame_period_ms();
+    let key = crate::pitch_analysis::build_root_pitch_key(tl, root);
+    let layout = crate::pitch_analysis::build_root_pitch_layout_key(tl, root);
+    if tl.params_by_root_track.get(root).is_some_and(|p| {
+        p.pitch_orig_key.as_deref() == Some(key.as_str())
+            && p.pitch_layout_key.as_deref() == Some(layout.as_str())
+    }) {
+        return true;
+    }
+    let generation = current_pitch_generation();
+    for clip in crate::pitch_analysis::pitch_source_projection(tl, root) {
+        let Some(ck) = clip_pitch_cache_key(clip, fp) else {
+            continue;
+        };
+        if global_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&ck)
+            .is_some_and(|v| !v.midi.is_empty())
+        {
+            continue;
+        }
+        let Some(a) = analyze_clip_pitch_and_level_cancellable(clip, fp, &|| {
+            current_pitch_generation() != generation
+        }) else {
+            continue;
+        };
+        if generation != current_pitch_generation() {
+            return false;
+        }
+        if !a.midi.is_empty() {
+            store_clip_pitch_cache(CachedClipPitch {
+                key: ck,
+                midi: a.midi,
+                level: a.level,
+            });
+        }
+    }
+    let Some(assembly) = crate::editor::pitch_ledger::assemble(tl, root) else {
+        return false;
+    };
+    if !assembly.all_cache_hit {
+        return false;
+    }
+    tl.ensure_params_for_root(root);
+    if let Some(p) = tl.params_by_root_track.get_mut(root) {
+        crate::editor::pitch_ledger::apply_assembled_pitch(p, &assembly.baseline);
+        p.has_pitch_adjustment_active = assembly.has_pitch_adjustment;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -3026,62 +3084,4 @@ mod tests {
         let mono = vec![0.1_f32; 44_101];
         assert_eq!(compute_frame_levels(&mono, 44_100, 5.0).len(), 201);
     }
-}
-
-/// Warm the content cache on an isolated draft, without live timeline locks.
-///
-/// The MCP query path works on a cloned draft: this is the synchronous
-/// cache-to-root step that lets a following `get_param_frames` see the
-/// published `pitch_orig` without waiting for the engine worker.
-pub fn prepare_draft_pitch(tl: &mut TimelineState, root: &str) -> bool {
-    let fp = tl.frame_period_ms();
-    let key = crate::pitch_analysis::build_root_pitch_key(tl, root);
-    let layout = crate::pitch_analysis::build_root_pitch_layout_key(tl, root);
-    if tl.params_by_root_track.get(root).is_some_and(|p| {
-        p.pitch_orig_key.as_deref() == Some(key.as_str())
-            && p.pitch_layout_key.as_deref() == Some(layout.as_str())
-    }) {
-        return true;
-    }
-    let generation = current_pitch_generation();
-    for clip in crate::pitch_analysis::pitch_source_projection(tl, root) {
-        let Some(ck) = clip_pitch_cache_key(clip, fp) else {
-            continue;
-        };
-        if global_cache()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&ck)
-            .is_some_and(|v| !v.midi.is_empty())
-        {
-            continue;
-        }
-        let Some(a) = analyze_clip_pitch_and_level_cancellable(clip, fp, &|| {
-            current_pitch_generation() != generation
-        }) else {
-            continue;
-        };
-        if generation != current_pitch_generation() {
-            return false;
-        }
-        if !a.midi.is_empty() {
-            store_clip_pitch_cache(CachedClipPitch {
-                key: ck,
-                midi: a.midi,
-                level: a.level,
-            });
-        }
-    }
-    let Some(assembly) = crate::editor::pitch_ledger::assemble(tl, root) else {
-        return false;
-    };
-    if !assembly.all_cache_hit {
-        return false;
-    }
-    tl.ensure_params_for_root(root);
-    if let Some(p) = tl.params_by_root_track.get_mut(root) {
-        crate::editor::pitch_ledger::apply_assembled_pitch(p, &assembly.baseline);
-        p.has_pitch_adjustment_active = assembly.has_pitch_adjustment;
-    }
-    true
 }

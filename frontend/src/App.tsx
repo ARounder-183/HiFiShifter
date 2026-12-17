@@ -114,6 +114,7 @@ import { PitchAnalysisStatusChip } from "./components/layout/PitchAnalysisStatus
 import { ParamDataLoadingChip } from "./components/layout/ParamDataLoadingChip";
 import { AppPanelNoticeChip } from "./components/layout/AppPanelNoticeChip";
 import { AppStatusProgressChips } from "./components/layout/AppStatusProgressChips";
+import { McpActivityIndicator } from "./components/layout/McpActivityIndicator";
 import { ParamBlockAnalysisStatus } from "./components/layout/pianoRoll/panel/ParamBlockAnalysisStatus";
 import { ParamBlockFeedbackChip } from "./components/layout/pianoRoll/panel/ParamBlockFeedbackChip";
 import { PlayheadTimeReadoutSlot } from "./components/layout/transport/PlayheadTimeReadoutSlot";
@@ -3309,6 +3310,7 @@ function AppInner() {
                 <ParamBlockFeedbackChip />
                 <ParamDataLoadingChip />
                 <AppStatusProgressChips />
+                <McpActivityIndicator />
                 <span
                     className="hs-type-label truncate"
                     style={{
@@ -3350,6 +3352,7 @@ function AppInner() {
         >
             {noticeText ? <AppStatusChip tone={noticeTone}>{noticeText}</AppStatusChip> : null}
             <AppPanelNoticeChip />
+            <McpActivityIndicator />
             <span className="truncate text-qt-text-muted">{errorText}</span>
         </div>
     );

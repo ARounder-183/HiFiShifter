@@ -1024,7 +1024,11 @@ fn review_permissions_merge_review_queue_and_atomic_publish() {
     assert!(publish_confirm.changed);
     assert_eq!(publish_confirm.previous_library_revision, initial_revision);
     assert_ne!(publish_confirm.library_revision, initial_revision);
-    assert_eq!(publish_confirm.written_files.len(), 2);
+    assert_eq!(publish_confirm.written_files.len(), 3);
+    assert_eq!(
+        publish_confirm.audit[0].origin.as_deref(),
+        Some(AUDIT_ORIGIN_PRODUCER_UI)
+    );
     let reloaded = load_library(&manifest_path).unwrap();
     assert_eq!(reloaded.library_revision, publish_confirm.library_revision);
     let selectable = reloaded
@@ -1133,6 +1137,7 @@ fn review_permissions_merge_review_queue_and_atomic_publish() {
 
     // Revision conflict leaves files untouched and creates no temp files.
     let before_conflict = fs::read(&manifest_path).unwrap();
+    let before_audit = fs::read(dir.path().join("review/audit.jsonl")).ok();
     let err = publish_review_update(
         &manifest_path,
         &ReviewPublishRequest::new(
@@ -1149,7 +1154,10 @@ fn review_permissions_merge_review_queue_and_atomic_publish() {
         after_disable.library_revision
     );
     assert_eq!(fs::read(&manifest_path).unwrap(), before_conflict);
-    assert!(!dir.path().join("review").exists());
+    assert_eq!(
+        fs::read(dir.path().join("review/audit.jsonl")).ok(),
+        before_audit
+    );
 
     // Agent update requires an audit record.
     let err = publish_review_update(
@@ -1197,6 +1205,7 @@ fn review_permissions_merge_review_queue_and_atomic_publish() {
             "end_sample": 44100,
         })),
         audit: vec![ReviewAuditRecord {
+            origin: None,
             wav_sha256: None,
             marks_sha256: None,
             phrase_id: "line01".into(),
@@ -1238,15 +1247,18 @@ fn review_permissions_merge_review_queue_and_atomic_publish() {
         .written_files
         .contains(&"voicebank.json".to_owned()));
     let audit = read_review_audit(&manifest_path).unwrap();
-    assert_eq!(audit.len(), 1);
-    assert_eq!(audit[0].actor, Some(ReviewActor::Agent));
+    // Earlier Producer saves also recorded trusted audits; the newest record is
+    // the Agent's self-report.
+    let last = audit.last().expect("agent audit record");
+    assert_eq!(last.actor, Some(ReviewActor::Agent));
+    assert_eq!(last.origin.as_deref(), Some(AUDIT_ORIGIN_AGENT_SELF_REPORT));
     assert_eq!(
-        audit[0].source_version.as_deref(),
+        last.source_version.as_deref(),
         Some(after_disable.library_revision.as_str())
     );
-    assert_eq!(audit[0].method.as_deref(), Some("agent_listen_review"));
-    assert_eq!(audit[0].change.as_deref(), Some("no mark changes"));
-    assert!(audit[0].recorded_at_unix_ms.is_some());
+    assert_eq!(last.method.as_deref(), Some("agent_listen_review"));
+    assert_eq!(last.change.as_deref(), Some("no mark changes"));
+    assert!(last.recorded_at_unix_ms.is_some());
     let sources = read_review_sources(&manifest_path).unwrap();
     assert_eq!(sources.len(), 1);
     assert_eq!(sources[0]["phrase_id"], "line01");
@@ -1328,6 +1340,10 @@ fn agent_publish_on_auto_draft_writes_audit_source_and_new_revision() {
     let audit = read_review_audit(&manifest_path).unwrap();
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].actor, Some(ReviewActor::Agent));
+    assert_eq!(
+        audit[0].origin.as_deref(),
+        Some(AUDIT_ORIGIN_AGENT_SELF_REPORT)
+    );
     assert_eq!(
         audit[0].source_version.as_deref(),
         Some(initial_revision.as_str())
@@ -3669,4 +3685,60 @@ fn explicit_fragments_preserve_cross_sample_windows_gaps_gain_and_expression() {
     assert_eq!(recompute_plan(&lib, &plan).plan_id, plan.plan_id);
     unit.fragments.as_mut().unwrap()[0].source_window_sec = [0.0, 0.15];
     assert!(!plan_syllables(&lib, &plan_input(&lib, vec![unit])).ok);
+}
+
+#[test]
+fn producer_review_records_trusted_audit_bound_to_revision_and_marks() {
+    let dir = TempDir::new("producer_audit_origin");
+    let (manifest_path, hash, _manifest, marks) = create_bank(dir.path());
+    let initial = load_library(&manifest_path)
+        .unwrap()
+        .library_revision
+        .clone();
+    let outcome = publish_review_update(
+        &manifest_path,
+        &ReviewPublishRequest {
+            expected_library_revision: initial.clone(),
+            phrase_id: "line01".into(),
+            actor: ReviewActor::Producer,
+            patch: MarksPatch {
+                lyric: Some("producer reviewed".into()),
+                ..Default::default()
+            },
+            source: None,
+            audit: Vec::new(),
+        },
+    )
+    .unwrap();
+    let audit = read_review_audit(&manifest_path).unwrap();
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].origin.as_deref(), Some(AUDIT_ORIGIN_PRODUCER_UI));
+    assert_eq!(audit[0].actor, Some(ReviewActor::Producer));
+    assert_eq!(audit[0].method.as_deref(), Some("listening"));
+    assert_eq!(audit[0].result.as_deref(), Some("passed"));
+    assert_eq!(audit[0].object_id, "line01");
+    assert_eq!(audit[0].time_window_sec, Some([0.0, marks.duration_sec]));
+    assert_eq!(audit[0].wav_sha256.as_deref(), Some(hash.as_str()));
+    assert_eq!(
+        audit[0].source_version.as_deref(),
+        Some(outcome.library_revision.as_str())
+    );
+    let marks_bytes = fs::read(dir.path().join("phrases/line01.marks.json")).unwrap();
+    assert_eq!(
+        audit[0].marks_sha256.as_deref(),
+        Some(sha256_bytes(&marks_bytes).as_str())
+    );
+
+    // Any later marks change produces a new library revision, so the old
+    // trusted audit no longer matches the current revision.
+    let mut changed = marks.clone();
+    changed.lyric = Some("changed again".into());
+    let changed_manifest = load_library(&manifest_path).unwrap().manifest.clone();
+    let changed_path = write_manifest_and_marks(dir.path(), &changed_manifest, &changed);
+    let changed_library = load_library(&changed_path).unwrap();
+    assert_ne!(changed_library.library_revision, initial);
+    assert_ne!(
+        audit[0].source_version.as_deref(),
+        Some(changed_library.library_revision.as_str())
+    );
 }

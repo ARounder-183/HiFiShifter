@@ -1,19 +1,96 @@
 import { invoke } from "../invoke";
 import type { TimelineResult } from "../../types/api";
 
+/** Permission switches exposed by the App MCP dialog. Defaults are read-only. */
+export interface McpPermissions {
+    edit_project: boolean;
+    control_ui: boolean;
+    allow_overwrite: boolean;
+    file_roots: string[];
+    private_root?: string;
+}
+
+export interface McpActivityRecord {
+    tool: string;
+    label?: string | null;
+    session_id?: string;
+    phase?: string;
+    at_ms?: number;
+    duration_ms?: number;
+    ok?: boolean;
+    code?: string | null;
+    revision?: string | null;
+    output_paths?: string[];
+}
+
+export type McpActivityPhase =
+    "idle" | "connected" | "editing" | "rendering" | "waiting" | "stopping";
+
+export interface McpActivity {
+    mode: "read_only" | "edit";
+    connected_sessions: number;
+    active_calls: number;
+    phase: McpActivityPhase;
+    last: McpActivityRecord | null;
+}
+
 export interface McpStatus {
     ok: boolean;
     enabled: boolean;
     port?: number;
     endpoint?: string;
     instance_id?: string;
+    auth_required?: boolean;
+    permissions?: McpPermissions;
+    activity?: McpActivity;
+    recent_operations?: McpActivityRecord[];
     client_config?: Record<string, unknown>;
+    client_config_stdio?: Record<string, unknown>;
+    guide_version?: string;
+    code?: string;
+    message?: string;
+}
+
+export interface McpPermissionsInput {
+    editProject: boolean;
+    controlUi: boolean;
+    allowOverwrite: boolean;
+    fileRoots: string[];
+}
+
+export interface McpGuideInfo {
+    ok: boolean;
+    guide_root?: string | null;
+    doc_path?: string | null;
+    api_reference_path?: string | null;
+    guide_version?: string;
+}
+
+export interface McpConnectionTest {
+    ok: boolean;
+    port?: number;
+    latency_ms?: number;
+    code?: string;
     message?: string;
 }
 
 export const mcpApi = {
     status: () => invoke<McpStatus>("get_mcp_status"),
     setEnabled: (enabled: boolean) => invoke<McpStatus>("set_mcp_enabled", enabled),
+    setPermissions: (permissions: McpPermissionsInput) =>
+        invoke<McpStatus>(
+            "set_mcp_permissions",
+            permissions.editProject,
+            permissions.controlUi,
+            permissions.allowOverwrite,
+            permissions.fileRoots,
+        ),
+    testConnection: () => invoke<McpConnectionTest>("test_mcp_connection"),
+    guideInfo: () => invoke<McpGuideInfo>("get_mcp_guide_info"),
+    pickDirectory: () =>
+        invoke<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>(
+            "pick_directory",
+        ),
     view: () => invoke<{ ok: boolean; revision: string; timeline: TimelineResult }>("get_mcp_view"),
     acknowledgeView: (revision: string) =>
         invoke<{ ok: boolean }>("acknowledge_mcp_view", revision),

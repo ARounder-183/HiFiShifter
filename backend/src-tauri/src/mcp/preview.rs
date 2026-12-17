@@ -8,19 +8,26 @@
 
 use super::{
     draft::{self, Failure},
+    path_safety,
     workspace::{self, PreviewJob},
-    McpControl,
+    McpControl, McpSession,
 };
 use crate::state::AppState;
 use hifishifter_kernel::state::TimelineState;
-use hifishifter_mcp::{ComparePreviewRequest, RenderPreviewRequest};
+use hifishifter_mcp::{
+    ComparePreviewRequest, RenderPreviewRequest, MAX_COMPARE_GROUPS, MAX_COMPARE_TOTAL_PCM_BYTES,
+    MAX_EXPORT_PCM_BYTES,
+};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
     fs,
     io::BufWriter,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -30,10 +37,16 @@ pub(super) const PREVIEW_MANIFEST_SCHEMA: &str = "hfs-preview-manifest-v1";
 
 pub(super) fn execute_render_preview(
     state: &AppState,
+    session: &McpSession,
     control: &McpControl,
+    snapshot: &TimelineState,
     revision: &str,
     request: RenderPreviewRequest,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Value, Failure> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(Failure::new("MCP_CANCELLED", "preview cancelled"));
+    }
     let started = Instant::now();
     check_expected_revision(request.expected_revision.as_deref(), revision)?;
     draft::finite(request.start_sec, 0.0, 86400.0, "start_sec")?;
@@ -67,18 +80,26 @@ pub(super) fn execute_render_preview(
     let explicit_output = request
         .output_wav_path
         .as_deref()
-        .map(validate_output_wav_path)
+        .map(|raw| {
+            validate_output_wav_path(raw)?;
+            path_safety::ensure_allowed_output(
+                state,
+                control,
+                raw,
+                "output_wav_path",
+                request.overwrite == Some(true),
+            )
+        })
         .transpose()?;
-    if let Some(path) = &explicit_output {
-        ensure_output_available(path, request.overwrite)?;
-    }
+    ensure_pcm_budget(
+        request.start_sec,
+        request.end_sec,
+        sample_rate,
+        "render_preview",
+    )?;
     let apply_pitch_edit = request.apply_pitch_edit.unwrap_or(true);
 
-    let mut preview_tl = state
-        .timeline
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let mut preview_tl = snapshot.clone();
 
     if let Some(filter_ids) = &request.track_ids {
         if filter_ids.is_empty() {
@@ -146,7 +167,7 @@ pub(super) fn execute_render_preview(
         apply_pitch_edit,
         output: crate::encode::OutputSpec::wav_32f(),
         quality_preset: crate::mixdown::QualityPreset::Realtime,
-        cancel_flag: None,
+        cancel_flag: cancel.cloned(),
         progress: None,
         gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
         cache_stats: Some(cache_stats.clone()),
@@ -166,7 +187,11 @@ pub(super) fn execute_render_preview(
 
     let (reused, stored) = cache_stats.snapshot();
     let mut job: Option<PreviewJob> = if explicit_output.is_none() {
-        Some(workspace::prepare_job(control, request.workspace.as_ref())?)
+        Some(workspace::prepare_job(
+            control,
+            session,
+            request.workspace.as_ref(),
+        )?)
     } else {
         None
     };
@@ -300,6 +325,43 @@ fn check_expected_revision(expected: Option<&str>, revision: &str) -> Result<(),
     Ok(())
 }
 
+pub(super) fn ensure_pcm_budget(
+    start_sec: f64,
+    end_sec: f64,
+    sample_rate: u32,
+    context: &str,
+) -> Result<(u64, u64), Failure> {
+    let frames = ((end_sec - start_sec).max(0.0) * sample_rate as f64).ceil();
+    if !frames.is_finite() || frames > u64::MAX as f64 {
+        return Err(Failure::new(
+            "MCP_RESOURCE_LIMIT",
+            format!("{context}: requested frame count is not representable"),
+        )
+        .with_details(json!({ "reason": "invalid_frame_count" })));
+    }
+    let frames = frames as u64;
+    let requested_bytes = frames
+        .saturating_mul(2)
+        .saturating_mul(std::mem::size_of::<f32>() as u64);
+    if requested_bytes > MAX_EXPORT_PCM_BYTES {
+        return Err(Failure::new(
+            "MCP_RESOURCE_LIMIT",
+            format!(
+                "{context}: requested PCM {requested_bytes} bytes exceeds the {MAX_EXPORT_PCM_BYTES} byte budget"
+            ),
+        )
+        .with_details(json!({
+            "reason": "render_pcm_budget_exceeded",
+            "requested_frames": frames,
+            "requested_bytes": requested_bytes,
+            "limit_bytes": MAX_EXPORT_PCM_BYTES,
+            "sample_rate": sample_rate,
+            "next_action": "Shorten the window, lower the sample rate, or export in smaller sections."
+        })));
+    }
+    Ok((frames, requested_bytes))
+}
+
 fn validate_output_wav_path(raw: &str) -> Result<PathBuf, Failure> {
     let path = Path::new(raw);
     let is_wav = path
@@ -313,16 +375,6 @@ fn validate_output_wav_path(raw: &str) -> Result<PathBuf, Failure> {
         ));
     }
     Ok(path.to_path_buf())
-}
-
-fn ensure_output_available(path: &Path, overwrite: Option<bool>) -> Result<(), Failure> {
-    if path.exists() && overwrite != Some(true) {
-        return Err(Failure::new(
-            "SAVE_FAILED",
-            "output_wav_path already exists; pass overwrite=true or choose a new path",
-        ));
-    }
-    Ok(())
 }
 
 fn now_unix_ms() -> u64 {
@@ -357,6 +409,11 @@ fn write_wav_atomic(
     temp.as_file()
         .sync_all()
         .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
+    let mut file = temp
+        .as_file()
+        .try_clone()
+        .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
+    let (bytes, sha256) = path_safety::file_length_and_sha(&mut file)?;
     if overwrite {
         temp.persist(target)
             .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
@@ -364,11 +421,6 @@ fn write_wav_atomic(
         temp.persist_noclobber(target)
             .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
     }
-    let bytes = fs::metadata(target)
-        .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?
-        .len();
-    let sha256 = hifishifter_mcp::voicebank::sha256_file(target)
-        .map_err(|e| Failure::new("SAVE_FAILED", e.to_string()))?;
     let channel_count = usize::from(channels.max(1));
     let frames = (samples.len() / channel_count) as u64;
     Ok(WrittenWav {
@@ -409,13 +461,12 @@ impl Drop for CreatedFilesGuard {
 }
 
 /// Concatenated compare reel: groups in request order, 250 ms of silence between them.
+#[cfg(test)]
 pub(super) struct ReelAssembly {
     pub samples: Vec<f32>,
     pub start_frames: Vec<u64>,
     pub gap_frames: u64,
     pub total_frames: u64,
-    pub sample_rate: u32,
-    pub channels: u16,
 }
 
 fn reel_gap_frames(sample_rate: u32) -> u64 {
@@ -424,6 +475,7 @@ fn reel_gap_frames(sample_rate: u32) -> u64 {
         .max(0.0) as u64
 }
 
+#[cfg(test)]
 pub(super) fn assemble_reel(groups: &[&[f32]], sample_rate: u32, channels: u16) -> ReelAssembly {
     let channels = channels.max(1);
     let gap_frames = reel_gap_frames(sample_rate);
@@ -446,22 +498,7 @@ pub(super) fn assemble_reel(groups: &[&[f32]], sample_rate: u32, channels: u16) 
         start_frames,
         gap_frames,
         total_frames: cursor,
-        sample_rate,
-        channels,
     }
-}
-
-struct PreparedCompareGroup {
-    group_id: String,
-    label: Option<String>,
-    plan_id: Option<String>,
-    participating: Vec<String>,
-    window: RenderedPreviewWindow,
-    raw_metrics: Value,
-    match_gain: f64,
-    match_gain_db: f64,
-    matched_peak: f64,
-    matched_clipped: usize,
 }
 
 pub(super) fn collect_window_boundaries(
@@ -624,6 +661,7 @@ pub(super) fn render_preview_window(
     end_sec: f64,
     sample_rate: u32,
     apply_pitch_edit: bool,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<RenderedPreviewWindow, Failure> {
     let boundary_times = collect_window_boundaries(timeline, start_sec, end_sec);
     let cache_stats = Arc::new(crate::mixdown::MixdownCacheStats::default());
@@ -635,7 +673,7 @@ pub(super) fn render_preview_window(
         apply_pitch_edit,
         output: crate::encode::OutputSpec::wav_32f(),
         quality_preset: crate::mixdown::QualityPreset::Realtime,
-        cancel_flag: None,
+        cancel_flag: cancel.cloned(),
         progress: None,
         gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
         cache_stats: Some(cache_stats),
@@ -727,11 +765,125 @@ pub(super) fn isolate_preview_tracks(
 /// Render reference/existing/candidate groups against one frozen project
 /// snapshot. `apply_plan` lets the caller project a stored syllable plan onto
 /// a cloned timeline without touching the live project.
+struct StreamingReelWriter {
+    temp: tempfile::NamedTempFile,
+    writer: Option<hound::WavWriter<BufWriter<fs::File>>>,
+    sample_rate: u32,
+    channels: u16,
+    gap_frames: u64,
+    total_frames: u64,
+    groups_written: usize,
+    start_frames: Vec<u64>,
+}
+
+impl StreamingReelWriter {
+    fn new(job_dir: &Path, sample_rate: u32, channels: u16) -> Result<Self, Failure> {
+        let temp = tempfile::NamedTempFile::new_in(job_dir)
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        let file = temp
+            .as_file()
+            .try_clone()
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        let spec = hound::WavSpec {
+            channels,
+            sample_rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let writer = hound::WavWriter::new(BufWriter::new(file), spec)
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        Ok(Self {
+            temp,
+            writer: Some(writer),
+            sample_rate,
+            channels: channels.max(1),
+            gap_frames: reel_gap_frames(sample_rate),
+            total_frames: 0,
+            groups_written: 0,
+            start_frames: Vec::new(),
+        })
+    }
+
+    fn push_group(
+        &mut self,
+        samples: &[f32],
+        sample_rate: u32,
+        channels: u16,
+    ) -> Result<u64, Failure> {
+        if sample_rate != self.sample_rate || channels != self.channels {
+            return Err(Failure::new(
+                "PREVIEW_RENDER_FAILED",
+                "compare groups rendered with different sample rates or channels; cannot build reel",
+            ));
+        }
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or_else(|| Failure::new("SAVE_FAILED", "reel writer already finished"))?;
+        if self.groups_written > 0 {
+            let zeros = self.gap_frames.saturating_mul(u64::from(self.channels));
+            for _ in 0..zeros {
+                writer
+                    .write_sample(0.0f32)
+                    .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+            }
+            self.total_frames = self.total_frames.saturating_add(self.gap_frames);
+        }
+        let start = self.total_frames;
+        self.start_frames.push(start);
+        let frames = (samples.len() / usize::from(self.channels)) as u64;
+        for &sample in samples {
+            writer
+                .write_sample(if sample.is_finite() { sample } else { 0.0 })
+                .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        }
+        self.total_frames = self.total_frames.saturating_add(frames);
+        self.groups_written += 1;
+        Ok(start)
+    }
+
+    fn finish(mut self, target: &Path) -> Result<WrittenWav, Failure> {
+        let writer = self
+            .writer
+            .take()
+            .ok_or_else(|| Failure::new("SAVE_FAILED", "reel writer missing"))?;
+        writer
+            .finalize()
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        self.temp
+            .as_file()
+            .sync_all()
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        let mut file = self
+            .temp
+            .as_file()
+            .try_clone()
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        let (bytes, sha256) = path_safety::file_length_and_sha(&mut file)?;
+        let frames = self.total_frames;
+        self.temp
+            .persist(target)
+            .map_err(|error| Failure::new("SAVE_FAILED", error.error.to_string()))?;
+        Ok(WrittenWav {
+            path: target.to_path_buf(),
+            bytes,
+            sha256,
+            frames,
+        })
+    }
+}
+
+/// Render reference/existing/candidate groups against one frozen project
+/// snapshot. PCM for each group is written and released before the next group
+/// is rendered; the optional reel is streamed directly to disk.
 pub(super) fn execute_compare_preview_with_plan<F>(
     state: &AppState,
+    session: &McpSession,
     control: &McpControl,
+    snapshot: &TimelineState,
     revision: &str,
     request: ComparePreviewRequest,
+    cancel: Option<&Arc<AtomicBool>>,
     mut apply_plan: F,
 ) -> Result<Value, Failure>
 where
@@ -746,7 +898,7 @@ where
         (padding_before, "padding_before_sec"),
         (padding_after, "padding_after_sec"),
     ] {
-        if !value.is_finite() || value < 0.0 || value > 30.0 {
+        if !value.is_finite() || !(0.0..=30.0).contains(&value) {
             return Err(Failure::new(
                 "INVALID_ARGUMENT",
                 format!("{name} must be finite and in [0, 30]"),
@@ -782,11 +934,7 @@ where
         warnings.push("include_audio_ignored_local_files_only");
     }
 
-    let base_tl = state
-        .timeline
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let base_tl = snapshot.clone();
     let mut specs: Vec<(String, Option<String>, Option<Vec<String>>, Option<String>)> = Vec::new();
     for group in &request.groups {
         specs.push((
@@ -828,6 +976,38 @@ where
             ));
         }
     }
+    if specs.len() > MAX_COMPARE_GROUPS {
+        return Err(Failure::new(
+            "MCP_RESOURCE_LIMIT",
+            format!(
+                "compare groups count {} exceeds the {MAX_COMPARE_GROUPS} group budget",
+                specs.len()
+            ),
+        )
+        .with_details(json!({
+            "reason": "compare_group_budget_exceeded",
+            "requested_groups": specs.len(),
+            "limit_groups": MAX_COMPARE_GROUPS
+        })));
+    }
+    let (frames, group_bytes) =
+        ensure_pcm_budget(start_sec, end_sec, sample_rate, "compare_preview")?;
+    let requested_total = group_bytes.saturating_mul(specs.len() as u64);
+    if requested_total > MAX_COMPARE_TOTAL_PCM_BYTES {
+        return Err(Failure::new(
+            "MCP_RESOURCE_LIMIT",
+            format!(
+                "compare preview total PCM {requested_total} bytes exceeds the {MAX_COMPARE_TOTAL_PCM_BYTES} byte budget"
+            ),
+        )
+        .with_details(json!({
+            "reason": "compare_total_pcm_budget_exceeded",
+            "requested_groups": specs.len(),
+            "requested_frames_per_group": frames,
+            "requested_bytes": requested_total,
+            "limit_bytes": MAX_COMPARE_TOTAL_PCM_BYTES
+        })));
+    }
 
     let mut seen_group_ids = HashSet::new();
     for (group_id, ..) in &specs {
@@ -849,7 +1029,10 @@ where
     let explicit_output = request
         .output_wav_path
         .as_deref()
-        .map(validate_output_wav_path)
+        .map(|raw| {
+            validate_output_wav_path(raw)?;
+            path_safety::ensure_allowed_output(state, control, raw, "output_wav_path", overwrite)
+        })
         .transpose()?;
     let mut explicit_targets: Option<Vec<PathBuf>> = None;
     if let Some(base_path) = &explicit_output {
@@ -891,18 +1074,51 @@ where
                     ),
                 ));
             }
-            ensure_output_available(target, request.overwrite)?;
+            path_safety::ensure_allowed_output(
+                state,
+                control,
+                &path_safety::path_string(target),
+                "output_wav_path",
+                overwrite,
+            )?;
         }
         explicit_targets = Some(targets);
     }
 
-    let mut rendered = Vec::new();
-    for (group_id, label, track_ids, plan_id) in specs {
-        let mut group_tl = match &plan_id {
+    let mut job: Option<PreviewJob> = if explicit_targets.is_none() {
+        Some(workspace::prepare_job(
+            control,
+            session,
+            request.workspace.as_ref(),
+        )?)
+    } else {
+        None
+    };
+    let targets: Vec<PathBuf> = match (&explicit_targets, job.as_ref()) {
+        (Some(targets), _) => targets.clone(),
+        (None, Some(job)) => (0..specs.len())
+            .map(|index| job.job_dir.join(format!("{:02}.wav", index + 1)))
+            .collect(),
+        (None, None) => {
+            return Err(Failure::new(
+                "SAVE_FAILED",
+                "preview output location is unavailable",
+            ));
+        }
+    };
+    let reel_requested = job.as_ref().is_some_and(|job| job.reel);
+
+    let mut render_spec = |spec: &(String, Option<String>, Option<Vec<String>>, Option<String>)|
+     -> Result<(Vec<String>, RenderedPreviewWindow), Failure> {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err(Failure::new("MCP_CANCELLED", "compare preview cancelled"));
+        }
+        let (_group_id, _label, track_ids, plan_id) = spec;
+        let mut group_tl = match plan_id {
             Some(plan_id) => apply_plan(plan_id)?,
             None => base_tl.clone(),
         };
-        let participating = match &track_ids {
+        let participating = match track_ids {
             Some(ids) => isolate_preview_tracks(&mut group_tl, ids)?,
             None => {
                 let mut ids: Vec<String> = group_tl
@@ -915,27 +1131,56 @@ where
                 ids
             }
         };
-        let window = render_preview_window(&group_tl, start_sec, end_sec, sample_rate, true)?;
-        rendered.push((group_id, label, plan_id, participating, window));
-    }
+        let window = render_preview_window(&group_tl, start_sec, end_sec, sample_rate, true, cancel)?;
+        Ok((participating, window))
+    };
 
-    // Loudness matching targets the first reference group's RMS; without an
-    // explicit reference, the first non-silent group sets the target.
-    let target_rms = rendered
+    // The loudness target comes from the first explicit "reference" group, or
+    // otherwise the first group. Render it once, then stream every group to
+    // disk and drop its PCM before rendering the next.
+    let reference_index = specs
         .iter()
-        .find(|(group_id, ..)| group_id == "reference")
-        .or_else(|| rendered.first())
-        .map(|(_, _, _, _, window)| {
-            let m = &window.metrics;
-            m.get("rms_dbfs")
-                .and_then(Value::as_f64)
-                .map(|db| 10f64.powf(db / 20.0))
-                .unwrap_or(0.0)
-        })
+        .position(|(group_id, ..)| group_id == "reference")
+        .unwrap_or(0);
+    let (reference_participating, reference_window) = render_spec(&specs[reference_index])?;
+    let target_rms = reference_window
+        .metrics
+        .get("rms_dbfs")
+        .and_then(Value::as_f64)
+        .map(|db| 10f64.powf(db / 20.0))
         .unwrap_or(0.0);
+    let channels = reference_window.channels;
+    let actual_sample_rate = reference_window.sample_rate;
     let loudness_match = request.loudness_match.unwrap_or(false);
-    let mut prepared: Vec<PreparedCompareGroup> = Vec::with_capacity(rendered.len());
-    for (group_id, label, plan_id, participating, mut window) in rendered {
+    let mut reel_writer = if reel_requested {
+        Some(StreamingReelWriter::new(
+            &job.as_ref().expect("reel job").job_dir,
+            actual_sample_rate,
+            channels,
+        )?)
+    } else {
+        None
+    };
+
+    let mut explicit_cleanup = CreatedFilesGuard::new();
+    let mut groups = Vec::with_capacity(specs.len());
+    let mut manifest_files = Vec::with_capacity(specs.len());
+    let mut reference_window = Some(reference_window);
+    let mut reference_participating = Some(reference_participating);
+    for (index, spec) in specs.iter().enumerate() {
+        let (mut participating, mut window) = if index == reference_index {
+            (
+                reference_participating.take().unwrap_or_default(),
+                reference_window
+                    .take()
+                    .expect("reference window renders once"),
+            )
+        } else {
+            render_spec(spec)?
+        };
+        if participating.is_empty() {
+            participating.sort();
+        }
         let raw_metrics = window.metrics.clone();
         let raw_rms = raw_metrics
             .get("rms_dbfs")
@@ -965,101 +1210,41 @@ where
                 matched_clipped += 1;
             }
         }
-        prepared.push(PreparedCompareGroup {
-            group_id,
-            label,
-            plan_id,
-            participating,
-            window,
-            raw_metrics,
-            match_gain,
-            match_gain_db,
-            matched_peak,
-            matched_clipped,
-        });
-    }
 
-    let mut job: Option<PreviewJob> = if explicit_targets.is_none() {
-        Some(workspace::prepare_job(control, request.workspace.as_ref())?)
-    } else {
-        None
-    };
-    let targets: Vec<PathBuf> = match (&explicit_targets, job.as_ref()) {
-        (Some(targets), _) => targets.clone(),
-        (None, Some(job)) => (0..prepared.len())
-            .map(|index| job.job_dir.join(format!("{:02}.wav", index + 1)))
-            .collect(),
-        (None, None) => {
-            return Err(Failure::new(
-                "SAVE_FAILED",
-                "preview output location is unavailable",
-            ));
-        }
-    };
-    let channels = prepared
-        .first()
-        .map(|group| group.window.channels)
-        .unwrap_or(2);
-    let actual_sample_rate = prepared
-        .first()
-        .map(|group| group.window.sample_rate)
-        .unwrap_or(sample_rate);
-    if job.as_ref().is_some_and(|job| job.reel) {
-        if prepared.iter().any(|group| {
-            group.window.sample_rate != actual_sample_rate || group.window.channels != channels
-        }) {
-            return Err(Failure::new(
-                "PREVIEW_RENDER_FAILED",
-                "compare groups rendered with different sample rates or channels; cannot build reel",
-            ));
-        }
-    }
-    let reel = if job.as_ref().is_some_and(|job| job.reel) {
-        let slices: Vec<&[f32]> = prepared
-            .iter()
-            .map(|group| group.window.interleaved.as_slice())
-            .collect();
-        Some(assemble_reel(&slices, actual_sample_rate, channels))
-    } else {
-        None
-    };
-
-    let mut explicit_cleanup = CreatedFilesGuard::new();
-    let mut groups = Vec::with_capacity(prepared.len());
-    let mut manifest_files = Vec::with_capacity(prepared.len());
-    for (index, group) in prepared.iter().enumerate() {
         let target = &targets[index];
         let existed_before = target.exists();
         let written = write_wav_atomic(
             target,
-            &group.window.interleaved,
-            group.window.sample_rate,
-            group.window.channels,
+            &window.interleaved,
+            window.sample_rate,
+            window.channels,
             overwrite && explicit_targets.is_some(),
         )?;
         if explicit_targets.is_some() && !existed_before {
             explicit_cleanup.paths.push(target.clone());
         }
-        let reel_start_frame = reel
-            .as_ref()
-            .and_then(|assembly| assembly.start_frames.get(index).copied());
+        let reel_start_frame = if let Some(writer) = reel_writer.as_mut() {
+            Some(writer.push_group(&window.interleaved, window.sample_rate, window.channels)?)
+        } else {
+            None
+        };
         let loudness_match_value = json!({
             "target_rms": target_rms,
-            "match_gain_linear": group.match_gain,
-            "match_gain_db": group.match_gain_db,
-            "matched_peak_linear": group.matched_peak,
-            "matched_clipped_samples": group.matched_clipped,
+            "match_gain_linear": match_gain,
+            "match_gain_db": match_gain_db,
+            "matched_peak_linear": matched_peak,
+            "matched_clipped_samples": matched_clipped,
         });
         let group_value = json!({
-            "group_id": &group.group_id,
-            "label": &group.label,
-            "plan_id": &group.plan_id,
-            "track_ids": &group.participating,
-            "duration_sec": group.window.duration_sec,
-            "sample_rate": group.window.sample_rate,
-            "channels": group.window.channels,
+            "group_id": &spec.0,
+            "label": &spec.1,
+            "plan_id": &spec.3,
+            "track_ids": &participating,
+            "duration_sec": window.duration_sec,
+            "sample_rate": window.sample_rate,
+            "channels": window.channels,
             "frames": written.frames,
-            "raw_metrics": &group.raw_metrics,
+            "raw_metrics": &raw_metrics,
             "loudness_match": loudness_match_value,
             "path": workspace::path_string(&written.path),
             "bytes": written.bytes,
@@ -1068,35 +1253,33 @@ where
         });
         manifest_files.push(group_value.clone());
         groups.push(group_value);
+        // window (and its PCM Vec) is dropped here before the next render.
     }
 
-    let mut reel_written: Option<WrittenWav> = None;
-    if let (Some(job), Some(assembly)) = (job.as_ref(), reel.as_ref()) {
-        reel_written = Some(write_wav_atomic(
-            &job.job_dir.join("reel.wav"),
-            &assembly.samples,
-            assembly.sample_rate,
-            assembly.channels,
-            false,
-        )?);
-    }
+    let reel_written: Option<WrittenWav> =
+        if let (Some(job), Some(writer)) = (job.as_ref(), reel_writer.take()) {
+            Some(writer.finish(&job.job_dir.join("reel.wav"))?)
+        } else {
+            None
+        };
+    let reel_frames = reel_written.as_ref().map(|written| written.frames);
 
     let mut job_dir_value: Option<String> = None;
     let mut manifest_path_value: Option<String> = None;
     let mut request_id_value: Option<String> = None;
     if let Some(job) = job.as_mut() {
-        let reel_value = match (&reel, &reel_written) {
-            (Some(assembly), Some(written)) => json!({
+        let reel_value = match &reel_written {
+            Some(written) => json!({
                 "path": workspace::path_string(&written.path),
                 "bytes": written.bytes,
-                "sha256": written.sha256.as_str(),
-                "frames": assembly.total_frames,
-                "sample_rate": assembly.sample_rate,
-                "channels": assembly.channels,
+                "sha256": written.sha256,
+                "frames": written.frames,
+                "sample_rate": actual_sample_rate,
+                "channels": channels,
                 "gap_ms": REEL_GAP_MS,
-                "gap_frames": assembly.gap_frames,
+                "gap_frames": reel_gap_frames(actual_sample_rate),
             }),
-            _ => Value::Null,
+            None => Value::Null,
         };
         let manifest = json!({
             "schema": PREVIEW_MANIFEST_SCHEMA,
@@ -1139,7 +1322,6 @@ where
     let reel_path = reel_written
         .as_ref()
         .map(|written| workspace::path_string(&written.path));
-    let reel_frames = reel.as_ref().map(|assembly| assembly.total_frames);
     Ok(json!({
         "ok": true,
         "revision": revision,
@@ -1164,6 +1346,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn allow_dir(control: &McpControl, dir: &Path) {
+        let canonical = fs::canonicalize(dir).unwrap();
+        control.set_permissions(crate::mcp::McpPermissions {
+            file_roots: vec![canonical],
+            ..Default::default()
+        });
+    }
 
     #[test]
     fn expected_revision_guard_reports_conflict() {
@@ -1229,7 +1419,11 @@ mod tests {
     fn render_preview_writes_local_wav_and_never_returns_audio_base64() {
         let state = AppState::default();
         let control = McpControl::default();
+        let session = control.default_session();
         let dir = tempfile::tempdir().unwrap();
+        allow_dir(&control, dir.path());
+        let (snapshot, _revision) =
+            crate::mcp::editor::snapshot_and_stamp(&state, &control.instance_id);
         let request: RenderPreviewRequest = serde_json::from_value(json!({
             "start_sec": 0.0,
             "end_sec": 0.1,
@@ -1242,7 +1436,16 @@ mod tests {
             }
         }))
         .unwrap();
-        let rendered = execute_render_preview(&state, &control, "rev-render", request).unwrap();
+        let rendered = execute_render_preview(
+            &state,
+            &session,
+            &control,
+            &snapshot,
+            "rev-render",
+            request,
+            None,
+        )
+        .unwrap();
         assert_eq!(rendered["ok"], true);
         assert!(rendered.get("audio_base64").is_none());
         assert_eq!(rendered["local_file"], true);
@@ -1282,7 +1485,16 @@ mod tests {
             "workspace": { "directory": dir.path().to_string_lossy() }
         }))
         .unwrap();
-        let failure = execute_render_preview(&state, &control, "rev-render", conflict).unwrap_err();
+        let failure = execute_render_preview(
+            &state,
+            &session,
+            &control,
+            &snapshot,
+            "rev-render",
+            conflict,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(failure.code, "INVALID_ARGUMENT");
     }
 
@@ -1290,7 +1502,11 @@ mod tests {
     fn compare_preview_writes_ordered_groups_manifest_and_reel() {
         let state = AppState::default();
         let control = McpControl::default();
+        let session = control.default_session();
         let dir = tempfile::tempdir().unwrap();
+        allow_dir(&control, dir.path());
+        let (snapshot, _revision) =
+            crate::mcp::editor::snapshot_and_stamp(&state, &control.instance_id);
         let request: ComparePreviewRequest = serde_json::from_value(json!({
             "start_sec": 0.0,
             "end_sec": 0.1,
@@ -1311,9 +1527,12 @@ mod tests {
         .unwrap();
         let compared = execute_compare_preview_with_plan(
             &state,
+            &session,
             &control,
+            &snapshot,
             "rev-compare",
             request,
+            None,
             |_plan_id: &str| -> Result<TimelineState, Failure> {
                 Err(Failure::new("PLAN_STALE", "no plans in this test"))
             },

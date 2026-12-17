@@ -8,7 +8,7 @@ use super::library::{
     LoadedLibrary,
 };
 use super::types::*;
-use super::validate::{check_relative_path, is_linklike};
+use super::validate::{check_relative_path, is_linklike, sha256_bytes};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -796,8 +796,20 @@ pub struct SourceRecord {
     pub source_file: Option<String>,
 }
 
+/// Origin of an audit record. MCP callers can only ever write
+/// `agent_self_report` records; only the App/Producer UI path writes
+/// `producer_ui` records, which are the sole records that satisfy
+/// `allow_unconfirmed_auto` quality gates.
+pub const AUDIT_ORIGIN_AGENT_SELF_REPORT: &str = "agent_self_report";
+pub const AUDIT_ORIGIN_PRODUCER_UI: &str = "producer_ui";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReviewAuditRecord {
+    /// Provenance marker written by the publishing host; callers cannot forge
+    /// it because `publish_review_update` always overrides this field from the
+    /// actor identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wav_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -827,6 +839,7 @@ pub struct ReviewAuditRecord {
 impl ReviewAuditRecord {
     pub fn new(phrase_id: impl Into<String>, object_id: impl Into<String>) -> Self {
         Self {
+            origin: None,
             wav_sha256: None,
             marks_sha256: None,
             phrase_id: phrase_id.into(),
@@ -1534,6 +1547,13 @@ pub fn publish_review_update(
         )
     };
     for record in &mut audit_records {
+        // The publishing host owns the origin marker: MCP callers can only
+        // produce `agent_self_report` records, while the App UI Producer path
+        // produces trusted `producer_ui` records. Callers cannot forge either.
+        record.origin = Some(match request.actor {
+            ReviewActor::Agent => AUDIT_ORIGIN_AGENT_SELF_REPORT.to_owned(),
+            ReviewActor::Producer => AUDIT_ORIGIN_PRODUCER_UI.to_owned(),
+        });
         if record.phrase_id.trim().is_empty() {
             record.phrase_id = request.phrase_id.clone();
         }
@@ -1600,6 +1620,38 @@ pub fn publish_review_update(
     }
     let new_revision = compute_library_revision(&new_manifest, &marks_by_phrase);
 
+    // A Producer save originates from the App UI. It is the trusted human
+    // listening/review action: record a phrase-level audit bound to the
+    // resulting library revision (plus media and marks hashes) so
+    // `allow_unconfirmed_auto` can accept this exact revision's auto_draft
+    // candidates. Agent records (above) are tagged `agent_self_report` and
+    // never satisfy that gate.
+    if request.actor == ReviewActor::Producer
+        && audit_records.is_empty()
+        && matches!(
+            next_marks.review_state,
+            ReviewState::AutoDraft | ReviewState::Confirmed
+        )
+    {
+        let next_marks_bytes = serialize_pretty_json(&next_marks)?;
+        audit_records.push(ReviewAuditRecord {
+            origin: Some(AUDIT_ORIGIN_PRODUCER_UI.to_owned()),
+            wav_sha256: Some(phrase.entry.content_sha256.clone()),
+            marks_sha256: Some(sha256_bytes(&next_marks_bytes)),
+            phrase_id: request.phrase_id.clone(),
+            object_id: request.phrase_id.clone(),
+            time_window_sec: Some([0.0, phrase.marks.duration_sec]),
+            source_version: Some(new_revision.clone()),
+            method: Some("listening".to_owned()),
+            heard_issue: None,
+            change: Some(change_summary.clone()),
+            result: Some("passed".to_owned()),
+            remaining_doubt: None,
+            actor: Some(ReviewActor::Producer),
+            recorded_at_unix_ms: Some(unix_ms_now()),
+        });
+    }
+
     let mut updates: Vec<LibraryFileUpdate> = Vec::new();
     let marks_changed = outcome.changed;
     if marks_changed || entry_state_changed {
@@ -1633,10 +1685,8 @@ pub fn publish_review_update(
     }
 
     if !audit_records.is_empty() {
-        let mut bytes = match read_safe_optional(&library.root, "review/audit.jsonl")? {
-            Some(existing) => existing,
-            None => Vec::new(),
-        };
+        let mut bytes =
+            read_safe_optional(&library.root, "review/audit.jsonl")?.unwrap_or_default();
         if !bytes.is_empty() && !bytes.ends_with(b"\n") {
             bytes.push(b'\n');
         }
@@ -2049,6 +2099,7 @@ impl PhraseMarks {
 
 /// Minimal legacy single-note migration: build a one-syllable draft phrase
 /// (marked `needs_review`) for a producer to calibrate.
+#[allow(clippy::too_many_arguments)]
 pub fn draft_legacy_single_note_marks(
     phrase_id: &str,
     wav_rel_path: &str,
@@ -2135,6 +2186,7 @@ impl ReviewAuditRecord {
     /// filling the phrase id supplied by the enclosing review request.
     pub fn from_contract(phrase_id: &str, audit: &crate::contract::VoicebankAuditRequest) -> Self {
         Self {
+            origin: None,
             phrase_id: phrase_id.to_owned(),
             object_id: audit.object_id.clone(),
             wav_sha256: None,

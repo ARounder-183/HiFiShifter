@@ -37,6 +37,7 @@ dependencies = [
  "rusty_mp3",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "symphonia",
  "symphonia-adapter-fdk-aac",
  "symphonia-adapter-libopus",
@@ -44,6 +45,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-opener",
  "tempfile",
+ "tokio",
  "tokio-util",
  "trash",
  "unicode-normalization",
@@ -2220,15 +2222,21 @@ name = "hifishifter-mcp"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures",
+ "getrandom 0.4.3",
  "hound",
+ "libc",
  "reqwest",
  "rmcp",
  "schemars 1.2.2",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "sha2 0.10.9",
  "tokio",
  "tokio-util",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

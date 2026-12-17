@@ -206,7 +206,7 @@ impl EditorSession {
         if changed {
             self.revision_bumps_publish.fetch_add(1, Ordering::Relaxed);
             self.timeline_revision.fetch_add(1, Ordering::AcqRel);
-            self.render_requested.store(true, Ordering::Release);
+            self.request_render();
         }
         self.notify_timeline();
     }

@@ -13,6 +13,15 @@ use tauri::{Emitter, Manager};
 pub(super) trait McpRuntimeHost: Sync {
     fn state(&self) -> &AppState;
     fn control(&self) -> &McpControl;
+    fn session_id(&self) -> &str {
+        super::DEFAULT_SESSION_ID
+    }
+    fn guide_root(&self) -> Option<String> {
+        None
+    }
+    fn session(&self) -> std::sync::Arc<super::McpSession> {
+        self.control().session(self.session_id())
+    }
     fn notify_project_changed(&self, revision: &str);
     fn notify_notebook_changed(&self, revision: &str);
     fn schedule_pitch_analysis(&self, root_track_id: &str);
@@ -26,35 +35,52 @@ pub(super) trait McpRuntimeHost: Sync {
     fn playback_state(&self) -> Result<Value, Failure>;
 }
 
-pub(super) struct TauriRuntimeHost<'a>(pub &'a tauri::AppHandle);
+pub(super) struct TauriRuntimeHost<'a> {
+    pub app: &'a tauri::AppHandle,
+    pub session_id: &'a str,
+}
+
+impl<'a> TauriRuntimeHost<'a> {
+    pub(super) fn new(app: &'a tauri::AppHandle, session_id: &'a str) -> Self {
+        Self { app, session_id }
+    }
+}
 
 impl McpRuntimeHost for TauriRuntimeHost<'_> {
     fn state(&self) -> &AppState {
-        self.0.state::<AppState>().inner()
+        self.app.state::<AppState>().inner()
     }
 
     fn control(&self) -> &McpControl {
-        self.0.state::<McpControl>().inner()
+        self.app.state::<McpControl>().inner()
+    }
+
+    fn session_id(&self) -> &str {
+        self.session_id
+    }
+
+    fn guide_root(&self) -> Option<String> {
+        super::guide_root(self.app)
     }
 
     fn notify_project_changed(&self, revision: &str) {
         let _ = self
-            .0
+            .app
             .emit("mcp_project_changed", json!({ "revision": revision }));
-        crate::commands::playback::request_background_render(self.0);
-        super::sync_discovery_record(self.state(), self.control());
+        crate::commands::playback::request_background_render(self.app);
+        let _ = super::sync_discovery_record(self.state(), self.control());
     }
 
     fn notify_notebook_changed(&self, revision: &str) {
-        let _ = self.0.emit(
+        let _ = self.app.emit(
             "mcp_project_changed",
             json!({ "revision": revision, "notebook": true }),
         );
-        super::sync_discovery_record(self.state(), self.control());
+        let _ = super::sync_discovery_record(self.state(), self.control());
     }
 
     fn ensure_render(&self) {
-        crate::commands::playback::ensure_render_pass_running(self.0);
+        crate::commands::playback::ensure_render_pass_running(self.app);
     }
     fn schedule_pitch_analysis(&self, root_track_id: &str) {
         crate::pitch_analysis::maybe_schedule_pitch_orig(&self.state().timeline, root_track_id);
@@ -65,7 +91,7 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
     }
 
     fn request_view(&self, request: ViewRequest) -> Value {
-        super::request_view(self.0, request)
+        super::request_view(self.app, request)
     }
 
     fn transport(&self, request: &TransportRequest) -> Value {
@@ -73,7 +99,7 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
             TransportAction::Play => {
                 if let Some(position) = request.position_sec {
                     let seeked = crate::commands::core_commands::set_transport(
-                        self.0.state(),
+                        self.app.state(),
                         Some(position),
                         None,
                     );
@@ -81,11 +107,13 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
                         return seeked;
                     }
                 }
-                crate::commands::playback_commands::play_original(self.0.state())
+                crate::commands::playback_commands::play_original(self.app.state())
             }
-            TransportAction::Stop => crate::commands::playback_commands::stop_audio(self.0.state()),
+            TransportAction::Stop => {
+                crate::commands::playback_commands::stop_audio(self.app.state())
+            }
             TransportAction::Seek => crate::commands::core_commands::set_transport(
-                self.0.state(),
+                self.app.state(),
                 request.position_sec,
                 None,
             ),
@@ -94,7 +122,7 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
 
     fn playback_state(&self) -> Result<Value, Failure> {
         serde_json::to_value(crate::commands::playback_commands::get_playback_state(
-            self.0.state(),
+            self.app.state(),
         ))
         .map_err(|e| Failure::new("SERIALIZATION_FAILED", e.to_string()))
     }
@@ -104,6 +132,7 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
 pub(super) struct HeadlessMcpHost {
     pub app_state: AppState,
     pub mcp_control: McpControl,
+    pub session_id: String,
     pub notifications: std::sync::Mutex<Vec<String>>,
     pub scheduled_roots: std::sync::Mutex<Vec<String>>,
     pub clip_pitch_schedule_requests: std::sync::atomic::AtomicUsize,
@@ -116,6 +145,7 @@ impl Default for HeadlessMcpHost {
         Self {
             app_state: AppState::default(),
             mcp_control: McpControl::default(),
+            session_id: super::DEFAULT_SESSION_ID.to_owned(),
             notifications: std::sync::Mutex::new(Vec::new()),
             scheduled_roots: std::sync::Mutex::new(Vec::new()),
             clip_pitch_schedule_requests: std::sync::atomic::AtomicUsize::new(0),
@@ -141,6 +171,10 @@ impl McpRuntimeHost for HeadlessMcpHost {
 
     fn control(&self) -> &McpControl {
         &self.mcp_control
+    }
+
+    fn session_id(&self) -> &str {
+        &self.session_id
     }
 
     fn notify_project_changed(&self, revision: &str) {

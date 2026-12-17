@@ -8,7 +8,7 @@ use super::{
     draft::{self, Draft, Failure},
     export,
     host::{McpRuntimeHost, TauriRuntimeHost},
-    notebook, preview, scope, voicebank, waveform, workspace, AuditEntry, McpControl,
+    notebook, path_safety, preview, scope, voicebank, waveform, workspace, AuditEntry, McpControl,
 };
 use crate::state::AppState;
 use hifishifter_kernel::{
@@ -19,9 +19,11 @@ use hifishifter_mcp::*;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    io::Write,
     path::Path,
-    sync::atomic::Ordering,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use tauri::Manager;
@@ -51,6 +53,16 @@ pub(super) fn stamp(state: &AppState, tl: &TimelineState, instance: &str) -> Str
 pub(super) fn current_revision(state: &AppState, instance: &str) -> String {
     let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
     stamp(state, &tl, instance)
+}
+
+/// Clone the timeline and compute its revision under the same lock. Every
+/// preview/compare/export flow that claims to render a snapshot must use this
+/// one source; no later step may re-read the live timeline.
+pub(super) fn snapshot_and_stamp(state: &AppState, instance: &str) -> (TimelineState, String) {
+    let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+    let snapshot = tl.clone();
+    let revision = stamp(state, &tl, instance);
+    (snapshot, revision)
 }
 
 fn conflict() -> Failure {
@@ -232,15 +244,39 @@ fn query_contract_failure(
             "phrase_ids": ["line01"],
             "root_track_id": track_placeholder
         }),
+        QueryKind::MidiTake | QueryKind::MidiNotes | QueryKind::MidiExpression => json!({
+            "kind": kind,
+            "clip_id": "<clip_id from hfs_query(kind=clips)>",
+            "offset": 0,
+            "limit": 100
+        }),
+        QueryKind::MidiFile => json!({
+            "kind": "midi_file",
+            "path": "<absolute .mid path inside an authorized file root>"
+        }),
         _ => json!({ "kind": kind }),
     };
-    let message = format!(
-        "kind={kind} is missing required field(s): {}; pass track_id (or root_track_id as an alias for a root track); target root track: {}",
-        missing.join(", "),
-        target_root
-            .as_deref()
-            .unwrap_or("<not provided / not resolvable>")
-    );
+    let message = match q.kind {
+        QueryKind::MidiTake | QueryKind::MidiNotes | QueryKind::MidiExpression => format!(
+            "kind={kind} is missing required field(s): {}; pass clip_id from hfs_query(kind=clips), optional take_id, and optional offset/limit",
+            missing.join(", ")
+        ),
+        QueryKind::MidiFile => format!(
+            "kind=midi_file is missing required field(s): {}; pass path to an absolute .mid/.midi file inside an authorized file root",
+            missing.join(", ")
+        ),
+        QueryKind::Phrases => format!(
+            "kind=phrases is missing required field(s): {}; pass library_id from hfs_voicebank_open, optional phrase_ids and root_track_id",
+            missing.join(", ")
+        ),
+        _ => format!(
+            "kind={kind} is missing required field(s): {}; pass track_id (or root_track_id as an alias for a root track); target root track: {}",
+            missing.join(", "),
+            target_root
+                .as_deref()
+                .unwrap_or("<not provided / not resolvable>")
+        ),
+    };
     Failure::new("INVALID_ARGUMENT", message).with_details(json!({
         "kind": kind,
         "missing_fields": missing,
@@ -249,12 +285,41 @@ fn query_contract_failure(
         "provided_track_id": q.track_id,
         "example": example,
         "note": note,
+        "retryable": false,
+        "next_action": "Copy details.example, replace the placeholders, and call hfs_query again.",
     }))
 }
 
 /// Validate optional `kind`-specific fields at the MCP boundary, returning
 /// actionable details instead of a bare "track_id required" message.
+fn check_id_array_budget(field: &str, ids: &[String]) -> Result<(), Failure> {
+    if ids.len() > MAX_ID_ARRAY_ITEMS {
+        return Err(Failure::new(
+            McpErrorCode::McpResourceLimit.as_str(),
+            format!(
+                "{field} count {} exceeds the {MAX_ID_ARRAY_ITEMS} item budget",
+                ids.len()
+            ),
+        )
+        .with_details(json!({
+            "reason": "id_array_budget_exceeded",
+            "field": field,
+            "requested": ids.len(),
+            "limit": MAX_ID_ARRAY_ITEMS
+        })));
+    }
+    Ok(())
+}
+
+fn dedupe_preserving_order(ids: &mut Vec<String>) {
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(id.clone()));
+}
+
 fn validate_query_request(snapshot: &TimelineState, q: &QueryRequest) -> Result<(), Failure> {
+    if let Some(ids) = &q.phrase_ids {
+        check_id_array_budget("phrase_ids", ids)?;
+    }
     if q.fields.is_some() && !matches!(&q.kind, QueryKind::Clips) {
         return Err(Failure::new(
             "INVALID_ARGUMENT",
@@ -362,6 +427,17 @@ fn validate_query_request(snapshot: &TimelineState, q: &QueryRequest) -> Result<
                 ));
             }
         }
+        QueryKind::MidiFile => {
+            if q.path.as_deref().is_none_or(|path| path.trim().is_empty()) {
+                return Err(query_contract_failure(
+                    snapshot,
+                    q,
+                    &["path"],
+                    None,
+                    "hfs_query(kind=midi_file) requires an absolute path to a local .mid/.midi file inside a user-authorized file root. It returns a summary only; import it with hfs_edit import_midi_take.",
+                ));
+            }
+        }
         QueryKind::Clips => {
             if let Some(fields) = &q.fields {
                 if fields.is_empty() || fields.len() > 128 {
@@ -377,11 +453,7 @@ fn validate_query_request(snapshot: &TimelineState, q: &QueryRequest) -> Result<
                 }
                 let unknown: Vec<&str> = fields
                     .iter()
-                    .filter(|field| {
-                        !CLIP_PROJECTION_FIELDS
-                            .iter()
-                            .any(|available| *available == field.as_str())
-                    })
+                    .filter(|field| !CLIP_PROJECTION_FIELDS.contains(&field.as_str()))
                     .map(String::as_str)
                     .collect();
                 if !unknown.is_empty() {
@@ -408,6 +480,56 @@ fn validate_query_request(snapshot: &TimelineState, q: &QueryRequest) -> Result<
         _ => {}
     }
     Ok(())
+}
+
+/// Runtime MIDI contract returned by hfs_get_edit_capabilities. Kept as a
+/// separate value so the outer capabilities json! macro stays within the
+/// default macro recursion limit.
+fn midi_contract_documentation() -> Value {
+    json!({
+
+                    "time_domain": "take_source_seconds",
+                    "notes": "Note/expression times are seconds inside the take source content, not project seconds. clip.start_sec is placement; clip.length_sec is the item rectangle. set_length changes MIDI content length (loop period), not clip.length_sec — use patch_clip to resize the clip. MIDI is data only: audition monitoring is not part of hfs_render_preview / export.",
+                    "query_kinds": ["midi_take", "midi_notes", "midi_expression", "midi_file"],
+                    "query_fields": {"clip_id": "required", "take_id": "optional; omit for active take", "offset": "page offset", "limit": "page size, default 100, max 500"},
+                    "midi_file_query": {"kind": "midi_file", "path": "required absolute .mid/.midi path inside a user-authorized file root", "returns": "file size, track summaries, note count, duration, tempo/time-signature/key counts and a bounded tempo preview; note arrays are never inlined"},
+                    "content_hash_cas": "Read data.content_hash from midi_take / midi_notes / midi_expression. edit_midi_take and set_midi_pitch_source require expected_content_hash; a stale value returns MIDI_CONTENT_CONFLICT without mutation.",
+                    "edit_operations": ["create_midi_clip", "edit_midi_take", "set_midi_pitch_source", "quantize_midi_take", "transpose_midi_take", "legato_midi_take", "import_midi_take", "replace_midi_take", "set_midi_preview", "attach_midi_pitch_source", "bake_midi_pitch_source"],
+                    "edit_midi_take_op_kinds": ["insert_notes", "remove_notes", "update_notes", "replace_notes", "set_expression", "set_length", "set_name"],
+                    "transform_ops": {"quantize_midi_take": "grid_sec, target=start|end|both, strength=0..1 (default 1), optional selection indices", "transpose_midi_take": "semitones (integer chromatic steps), optional selection", "legato_midi_take": "mode={type:next_note|next_note_overlap(with overlap_sec)|fixed_length(with length_sec)}, optional selection"},
+                    "indices": "remove_notes/update_notes indices refer to the same normalized note snapshot that produced expected_content_hash. index is the global index shown by hfs_query(kind=midi_notes), not the page offset. update_notes replaces the complete note; replace_notes is mutually exclusive with insert/remove/update notes. New notes are normalized and sorted after each patch.",
+                    "defaults": {"clip_name": "MIDI", "pitch_source_enabled_by_create": "presence of pitch_source", "take_id_omitted": "active take"},
+                    "file_workflow": {
+                        "import": "import_midi_take: client_id, path, track_id, start_sec and the REQUIRED explicit as_pitch_source boolean (false = data only); optional track_indices, merge_tracks (default true), note_bpm_mode (midi|project|specified), specified_bpm, close_leading_gap, name. Returns created_clip_ids and a midi_receipt per operation. Files must live in an authorized file root.",
+                        "replace": "replace_midi_take: clip_id, optional take_id, expected_content_hash and path; optional track_indices, merge_tracks, note_bpm_mode, specified_bpm, close_leading_gap, name. Keeps the target take's pitch_source and preview settings; a stale hash returns MIDI_CONTENT_CONFLICT and writes nothing.",
+                        "export": "hfs_export_midi: clip_id, optional take_id, note_indices (global note indices), expected_revision, output_path (.mid/.midi inside an authorized file root), overwrite. Writes atomically and returns bytes_written, sha256, note_count, start_sec, end_sec, snapshot_revision; never edits the project or undo history."
+                    },
+                    "preview_and_pitch_source": {
+                        "set_midi_preview": "clip_id, enabled, optional take_id, gain_db, timbre (triangle|saw|soft_sine), polyphony, channels; affects GUI audition only, never rendered WAV output",
+                        "attach_midi_pitch_source": "clip_id (target audio clip), source_clip_id (MIDI take with pitch_source.enabled), optional take_id, options {channels, flatten, fill_gaps}; one undo step",
+                        "bake_midi_pitch_source": "source_clip_id, optional take_id, expected_content_hash, target (same_track|new_track_above|new_track_below), name; creates a new clip/track and returns created_clip_ids/created_track_ids in its receipt"
+                    },
+                    "budgets": {
+                        "ops_per_edit_midi_take": MIDI_MAX_OPS_PER_EDIT,
+                        "notes_per_hfs_edit_batch": MIDI_MAX_NOTES_PER_EDIT,
+                        "expression_events_per_hfs_edit_batch": MIDI_MAX_EXPRESSION_EVENTS_PER_EDIT,
+                        "expression_json_bytes_per_hfs_edit_batch": MIDI_MAX_EXPRESSION_BYTES_PER_EDIT,
+                        "notes_per_midi_file": MAX_MIDI_NOTES_PER_FILE,
+                        "expression_events_per_midi_file": MAX_MIDI_EXPRESSION_PER_FILE,
+                        "tracks_per_midi_file": MAX_MIDI_TRACKS,
+                        "midi_file_bytes": MAX_MIDI_FILE_BYTES,
+                        "query_limit_default": 100,
+                        "query_limit_max": 500
+                    },
+                    "pitch_source": {
+                        "enabled": "optional bool; toggling keeps options and notes",
+                        "options": {"channels": "u16 bit mask; bit i = channel i; 0xFFFF = all", "flatten": "highest|lowest", "fill_gaps": "bool"},
+                        "keep_indices": "optional normalized note index list; notes not listed are muted (content_hash changes); out-of-range rejects"
+                    },
+                    "clips_query": "hfs_query(kind=clips) strips inline midi_note_data and midi_take_note_data; use midi_notes / midi_expression for paged note- or event-level reads.",
+                    "example_create": {"kind": "create_midi_clip", "client_id": "lead-midi", "track_id": "<track_id>", "start_sec": 0.0, "length_sec": 4.0, "name": "Lead", "notes": [{"start_sec": 0.0, "end_sec": 0.5, "note": 60.0, "velocity": 100, "channel": 0}]},
+                    "example_edit": {"kind": "edit_midi_take", "clip_id": "<clip_id>", "expected_content_hash": "<content_hash>", "ops": [{"kind": "insert_notes", "notes": [{"start_sec": 1.0, "end_sec": 1.5, "note": 62.0, "velocity": 100, "channel": 0}]}]}
+    })
 }
 
 fn query_contracts_documentation() -> Value {
@@ -478,6 +600,11 @@ fn query_contracts_documentation() -> Value {
             "optional_fields": ["take_id", "offset", "limit"],
             "example": {"kind": "midi_expression", "clip_id": "<clip_id>", "offset": 0, "limit": 100},
             "notes": "Paged CC / pitch-bend / program-change / aftertouch / SysEx / meta / raw expression events. Use the returned content_hash before a whole-table set_expression edit."
+        },
+        "midi_file": {
+            "required_fields": ["path"],
+            "example": {"kind": "midi_file", "path": "<absolute .mid/.midi path inside an authorized file root>"},
+            "notes": "Read-only Standard MIDI File summary: file size, track summaries with per-track note counts/min/max note/length, total note count, duration, tempo/time-signature/key counts and a bounded tempo preview. It never inlines note arrays. The path must resolve inside a user-authorized MCP file root (or the App-private MCP root); outside paths return MCP_PATH_NOT_ALLOWED. File, track, note and expression-event budgets return MCP_RESOURCE_LIMIT with details.reason=midi_budget_exceeded. Import the file with hfs_edit import_midi_take."
         }
     })
 }
@@ -517,21 +644,174 @@ pub(super) fn view_snapshot(app: &tauri::AppHandle) -> Value {
     json!({ "ok": true, "revision": revision, "timeline": timeline })
 }
 
-pub(super) fn execute(app: &tauri::AppHandle, request: EditorRequest) -> Value {
-    execute_with_host(&TauriRuntimeHost(app), request)
+#[cfg(test)]
+pub(super) fn execute_with_host(host: &dyn McpRuntimeHost, request: EditorRequest) -> Value {
+    execute_with_host_cancel(host, None, request)
 }
 
-pub(super) fn execute_with_host(host: &dyn McpRuntimeHost, request: EditorRequest) -> Value {
-    match run(host, request) {
+pub(super) fn execute_session(
+    app: &tauri::AppHandle,
+    session_id: &str,
+    cancel: Arc<AtomicBool>,
+    request: EditorRequest,
+) -> Value {
+    let host = TauriRuntimeHost::new(app, session_id);
+    execute_with_host_cancel(&host, Some(cancel), request)
+}
+
+pub(super) fn execute_with_host_cancel(
+    host: &dyn McpRuntimeHost,
+    cancel: Option<Arc<AtomicBool>>,
+    request: EditorRequest,
+) -> Value {
+    match block_on(run(host, cancel.as_ref(), request)) {
         Ok(value) => value,
         Err(error) => error.value(),
     }
 }
 
-fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failure> {
+/// Async entry used by the App backend for `hfs_wait_ready`, whose polling
+/// loop awaits a Tokio timer instead of parking a blocking worker thread.
+pub(super) async fn execute_session_async(
+    app: &tauri::AppHandle,
+    session_id: &str,
+    cancel: Arc<AtomicBool>,
+    request: EditorRequest,
+) -> Value {
+    let host = TauriRuntimeHost::new(app, session_id);
+    match run(&host, Some(&cancel), request).await {
+        Ok(value) => value,
+        Err(error) => error.value(),
+    }
+}
+
+/// Minimal single-future executor for the synchronous API surface (tests and
+/// non-wait spawn_blocking callers). Production wait requests use the async
+/// entry above and a real Tokio timer.
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    use std::task::{Context as TaskContext, Poll, Wake, Waker};
+    struct ThreadWaker(std::thread::Thread);
+    impl Wake for ThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+    let mut context = TaskContext::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(output) => return output,
+            Poll::Pending => std::thread::park(),
+        }
+    }
+}
+
+/// Sleep helper for the wait barrier. Inside a Tokio runtime this is a true
+/// async timer; the synchronous test/legacy path falls back to a thread sleep.
+async fn wait_sleep(ms: u64) {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    } else {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
+fn view_request_is_write(view: &ViewRequest) -> bool {
+    view.selected_track_id.is_some()
+        || view.selected_clip_id.is_some()
+        || view.active_param.is_some()
+        || view.reference_root_track_ids.is_some()
+        || view.tool_mode.is_some()
+        || view.focus_start_sec.is_some()
+        || view.focus_end_sec.is_some()
+        || view.seek_playhead.is_some()
+}
+
+/// Enforce the user's explicit MCP permission switches before any handler can
+/// validate inputs, mutate state, or write files. Read-only requests are always
+/// allowed; edits require `edit_project`, while selection/transport changes
+/// require `control_ui`.
+fn permission_gate(control: &McpControl, request: &EditorRequest) -> Result<(), Failure> {
+    let permissions = control.permissions_snapshot();
+    let requires_edit = match request {
+        EditorRequest::Edit(_) | EditorRequest::History(_) => true,
+        EditorRequest::Notebook(request) => !matches!(request.action, NotebookAction::Read),
+        EditorRequest::Settings(request) => !matches!(request.change, SettingsChange::Read),
+        EditorRequest::VoicebankReview(request) => {
+            request.patch.is_some() || request.audit.is_some()
+        }
+        _ => false,
+    };
+    if requires_edit && !permissions.edit_project {
+        return Err(Failure::new(
+            McpErrorCode::McpReadOnly.as_str(),
+            format!(
+                "{} is blocked because the MCP connection is read-only; enable 'Allow editing the project' in Options > Agent MCP",
+                request.tool_name()
+            ),
+        )
+        .with_details(json!({
+            "permission": "edit_project",
+            "tool": request.tool_name(),
+            "read_only": true,
+            "retryable": false,
+            "current_permissions": control.permissions_value(),
+            "next_action": "Ask the user to enable 'Allow editing the project' under Options > Agent MCP, then retry with a fresh revision."
+        })));
+    }
+    let requires_ui = match request {
+        EditorRequest::Transport(_) => true,
+        EditorRequest::View(view) => view_request_is_write(view),
+        _ => false,
+    };
+    if requires_ui && !permissions.control_ui {
+        return Err(Failure::new(
+            McpErrorCode::McpUiControlDisabled.as_str(),
+            format!(
+                "{} is blocked because UI control is disabled; enable 'Allow controlling playback/selection' in Options > Agent MCP",
+                request.tool_name()
+            ),
+        )
+        .with_details(json!({
+            "permission": "control_ui",
+            "tool": request.tool_name(),
+            "retryable": false,
+            "current_permissions": control.permissions_value(),
+            "next_action": "Ask the user to enable 'Allow controlling playback/selection' under Options > Agent MCP, then retry."
+        })));
+    }
+    Ok(())
+}
+
+fn cancelled() -> Failure {
+    Failure::new(
+        McpErrorCode::McpCancelled.as_str(),
+        "the MCP request was cancelled before it could commit",
+    )
+}
+
+fn check_cancelled(cancel: Option<&Arc<AtomicBool>>) -> Result<(), Failure> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        Err(cancelled())
+    } else {
+        Ok(())
+    }
+}
+
+async fn run(
+    host: &dyn McpRuntimeHost,
+    cancel: Option<&Arc<AtomicBool>>,
+    request: EditorRequest,
+) -> Result<Value, Failure> {
     let state = host.state();
     let control = host.control();
+    let session = control.session(host.session_id());
     let instance = &control.instance_id;
+    permission_gate(control, &request)?;
 
     match request {
         EditorRequest::Context => {
@@ -550,6 +830,13 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
             Ok(json!({
                 "ok": true,
                 "instance_id": instance,
+                "session_id": session.id,
+                "session": control.session_meta(&session),
+                "permissions": control.permissions_value(),
+                "activity": control.activity_snapshot(),
+                "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
+                "guide_root": host.guide_root(),
+                "guide_topics": hifishifter_mcp::guide::GUIDE_TOPICS,
                 "revision": revision,
                 "scope_revisions": scopes.to_json(),
                 "gui_revision": seen,
@@ -558,7 +845,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                 "frame_period_ms": 5.0,
                 "algorithm_status": crate::commands::onnx_status_commands::get_onnx_status(),
                 "discovery_dir": super::discovery_dir().map(|p| p.to_string_lossy().into_owned()),
-                "workspace": workspace::status(control),
+                "workspace": workspace::status(control, &session),
                 "preview_transport": "local_wav_files_only",
                 "next_actions": [
                     "hfs_get_edit_capabilities",
@@ -570,7 +857,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                 ]
             }))
         }
-        EditorRequest::Workspace(request) => workspace::execute(control, &request),
+        EditorRequest::Workspace(request) => workspace::execute(control, &session, &request),
         EditorRequest::Capabilities(target) => {
             let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
             let scopes = scope::compute_scope_revisions(state, &tl, instance);
@@ -623,6 +910,33 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     "parameters": descriptors,
                 }));
             }
+            if target.summary == Some(true) {
+                let summary_tracks: Vec<Value> = entries
+                    .iter()
+                    .map(|entry| {
+                        let track = entry.get("track");
+                        json!({
+                            "id": track.and_then(|t| t.get("id")).cloned().unwrap_or(Value::Null),
+                            "name": track.and_then(|t| t.get("name")).cloned().unwrap_or(Value::Null),
+                            "parent_id": track.and_then(|t| t.get("parent_id")).cloned().unwrap_or(Value::Null),
+                            "root_track_id": entry.get("root_track_id").cloned().unwrap_or(Value::Null),
+                            "effective_algorithm": entry.get("effective_algorithm").cloned().unwrap_or(Value::Null),
+                            "parameter_count": entry.get("parameters").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+                        })
+                    })
+                    .collect();
+                return Ok(json!({
+                    "ok": true,
+                    "summary": true,
+                    "revision": stamp(state, &tl, instance),
+                    "scope_revisions": scopes.to_json(),
+                    "tracks": summary_tracks,
+                    "algorithms": ["nsf_hifigan_onnx", "world_dll", "vslib", "none"],
+                    "workspace": workspace::status(control, &session),
+                    "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
+                    "full_contracts": "Call hfs_get_edit_capabilities without summary=true for parameter descriptors, MIDI contracts, plan contracts, preview/query/wait contracts.",
+                }));
+            }
             let mut capabilities = json!({
                 "ok": true,
                 "revision": stamp(state, &tl, instance),
@@ -643,7 +957,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     "max": PLAYBACK_RATE_MAX,
                     "source": "kernel TimelineState::patch_clip_state; shared by manual edits, hfs_edit and both plan tools"
                 },
-                "workspace": workspace::status(control),
+                "workspace": workspace::status(control, &session),
                 "preview_contracts": {
                     "transport": "local_wav_files_only",
                     "no_inline_audio": true,
@@ -663,34 +977,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     "example": { "normalize": { "mode": "peak", "target_dbfs": -1.0, "max_gain": 12.0 } },
                     "notes": "ImportClip/CandidateTakes measure the exact placed source window. A planned unit measures the union of that unit's part source windows once (for example the whole k/a syllable, not k and a separately) and shares that single gain across all parts. Explicit placement gain is multiplied after normalization. Receipts are returned in hfs_edit.normalization_receipts or plan units[].normalization (scope=unit_parts_union, source_windows)."
                 },
-                "midi_contract": {
-                    "time_domain": "take_source_seconds",
-                    "notes": "Note/expression times are seconds inside the take source content, not project seconds. clip.start_sec is placement; clip.length_sec is the item rectangle. set_length changes MIDI content length (loop period), not clip.length_sec — use patch_clip to resize the clip. MIDI is data only: audition monitoring is not part of hfs_render_preview / export.",
-                    "query_kinds": ["midi_take", "midi_notes", "midi_expression"],
-                    "query_fields": {"clip_id": "required", "take_id": "optional; omit for active take", "offset": "page offset", "limit": "page size, default 100, max 500"},
-                    "content_hash_cas": "Read data.content_hash from midi_take / midi_notes / midi_expression. edit_midi_take and set_midi_pitch_source require expected_content_hash; a stale value returns MIDI_CONTENT_CONFLICT without mutation.",
-                    "edit_operations": ["create_midi_clip", "edit_midi_take", "set_midi_pitch_source", "quantize_midi_take", "transpose_midi_take", "legato_midi_take"],
-                    "edit_midi_take_op_kinds": ["insert_notes", "remove_notes", "update_notes", "replace_notes", "set_expression", "set_length", "set_name"],
-                    "transform_ops": {"quantize_midi_take": "grid_sec, target=start|end|both, strength=0..1 (default 1), optional selection indices", "transpose_midi_take": "semitones (integer chromatic steps), optional selection", "legato_midi_take": "mode={type:next_note|next_note_overlap(with overlap_sec)|fixed_length(with length_sec)}, optional selection"},
-                    "indices": "remove_notes/update_notes indices refer to the same normalized note snapshot that produced expected_content_hash. index is the global index shown by hfs_query(kind=midi_notes), not the page offset. update_notes replaces the complete note; replace_notes is mutually exclusive with insert/remove/update notes. New notes are normalized and sorted after each patch.",
-                    "defaults": {"clip_name": "MIDI", "pitch_source_enabled_by_create": "presence of pitch_source", "take_id_omitted": "active take"},
-                    "budgets": {
-                        "ops_per_edit_midi_take": MIDI_MAX_OPS_PER_EDIT,
-                        "notes_per_hfs_edit_batch": MIDI_MAX_NOTES_PER_EDIT,
-                        "expression_events_per_hfs_edit_batch": MIDI_MAX_EXPRESSION_EVENTS_PER_EDIT,
-                        "expression_json_bytes_per_hfs_edit_batch": MIDI_MAX_EXPRESSION_BYTES_PER_EDIT,
-                        "query_limit_default": 100,
-                        "query_limit_max": 500
-                    },
-                    "pitch_source": {
-                        "enabled": "optional bool; toggling keeps options and notes",
-                        "options": {"channels": "u16 bit mask; bit i = channel i; 0xFFFF = all", "flatten": "highest|lowest", "fill_gaps": "bool"},
-                        "keep_indices": "optional normalized note index list; notes not listed are muted (content_hash changes); out-of-range rejects"
-                    },
-                    "clips_query": "hfs_query(kind=clips) strips inline midi_note_data and midi_take_note_data; use midi_notes / midi_expression for paged note- or event-level reads.",
-                    "example_create": {"kind": "create_midi_clip", "client_id": "lead-midi", "track_id": "<track_id>", "start_sec": 0.0, "length_sec": 4.0, "name": "Lead", "notes": [{"start_sec": 0.0, "end_sec": 0.5, "note": 60.0, "velocity": 100, "channel": 0}]},
-                    "example_edit": {"kind": "edit_midi_take", "clip_id": "<clip_id>", "expected_content_hash": "<content_hash>", "ops": [{"kind": "insert_notes", "notes": [{"start_sec": 1.0, "end_sec": 1.5, "note": 62.0, "velocity": 100, "channel": 0}]}]}
-                },
+                "midi_contract": midi_contract_documentation(),
                 "plan_contracts": {
                     "fine_tuning_fields": ["fade_sec", "fade_in_sec", "fade_out_sec", "seams", "pitch_contour", "normalize","fragments","expression"],
                     "fragments":"Explicit cuts from one or more candidates. Specify source_window_sec and either start_sec or signed gap_sec from preceding end. No inferred fades or splits. Use expression for writable parameter curves and append_from_plan_id for an unapplied prefix.",
@@ -793,7 +1080,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     let waveform_dir = if include_waveform {
                         None
                     } else {
-                        Some(workspace::waveform_dir(control)?)
+                        Some(workspace::waveform_dir(control, &session)?)
                     };
                     if !include_waveform {
                         for clip in &mut values {
@@ -813,7 +1100,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                                 .and_then(|clip| clip.waveform_preview.as_ref());
                             if let (Some(dir), Some(preview)) = (waveform_dir.as_deref(), preview) {
                                 let artifact =
-                                    waveform::write_waveform_artifact(&dir, &clip_id, preview)
+                                    waveform::write_waveform_artifact(dir, &clip_id, preview)
                                         .map_err(|error| {
                                             Failure::new(McpErrorCode::SaveFailed.as_str(), error)
                                         })?;
@@ -892,6 +1179,40 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                         offset,
                         limit,
                     )?
+                }
+                QueryKind::MidiFile => {
+                    let raw = q.path.as_deref().unwrap_or_default();
+                    let path = path_safety::ensure_allowed_read(state, control, raw, "path")?;
+                    let parsed = super::midi::parse_midi_for_mcp(&path, snapshot.bpm)?;
+                    let file_size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+                    let end_sec = parsed
+                        .tracks
+                        .iter()
+                        .map(|track| track.length_sec)
+                        .fold(0.0f64, f64::max);
+                    let tempo_events: Vec<Value> = parsed
+                        .tempo_events
+                        .iter()
+                        .take(256)
+                        .map(|(tick, us_per_quarter)| json!({"tick": tick, "microseconds_per_quarter": us_per_quarter}))
+                        .collect();
+                    json!({
+                        "path": path_safety::path_string(&path),
+                        "file_size_bytes": file_size,
+                        "track_count": parsed.tracks.len(),
+                        "note_count": parsed.track_data.iter().map(|track| track.notes.len()).sum::<usize>(),
+                        "initial_bpm": parsed.initial_bpm,
+                        "has_tempo": parsed.has_tempo,
+                        "duration_sec": end_sec,
+                        "ticks_per_beat": parsed.ticks_per_beat,
+                        "is_smpte": parsed.is_smpte,
+                        "tempo_event_count": parsed.tempo_events.len(),
+                        "time_signature_event_count": parsed.time_signature_events.len(),
+                        "key_signature_event_count": parsed.key_signature_events.len(),
+                        "tempo_events_preview": tempo_events,
+                        "tracks": parsed.tracks,
+                        "notes_omitted": "Use hfs_edit import_midi_take to import, then hfs_query(kind=midi_notes) for paged notes."
+                    })
                 }
                 QueryKind::Curve => {
                     let id = q
@@ -1042,17 +1363,35 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                     })
                 }
                 QueryKind::Ledger => {
-                    let audit = control.audit.lock().unwrap_or_else(|e| e.into_inner());
-                    let items: Vec<_> = audit
-                        .iter()
-                        .rev()
-                        .skip(offset)
-                        .take(limit)
-                        .cloned()
-                        .collect();
+                    let (items, total_retained) = {
+                        let audit = control.audit.lock().unwrap_or_else(|e| e.into_inner());
+                        let items: Vec<_> = audit
+                            .iter()
+                            .rev()
+                            .skip(offset)
+                            .take(limit)
+                            .cloned()
+                            .collect();
+                        (items, audit.len())
+                    };
+                    let idempotency_ledger: Vec<Value> = {
+                        let ledger = control.ledger.lock().unwrap_or_else(|e| e.into_inner());
+                        ledger
+                            .iter()
+                            .rev()
+                            .map(|entry| {
+                                json!({
+                                    "idempotency_key": entry.key,
+                                    "session_id": entry.session_id,
+                                    "age_sec": entry.created_at.elapsed().as_secs(),
+                                })
+                            })
+                            .collect()
+                    };
                     json!({
-                        "total_retained": audit.len(),
+                        "total_retained": total_retained,
                         "entries": items,
+                        "idempotency_ledger": idempotency_ledger,
                     })
                 }
                 QueryKind::Phrases => {
@@ -1063,7 +1402,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                         )
                     })?;
                     let (handle, library) = voicebank::library_for_query(host, library_id)?;
-                    let phrase_ids: Vec<String> = match &q.phrase_ids {
+                    let mut phrase_ids: Vec<String> = match &q.phrase_ids {
                         Some(ids) => ids.clone(),
                         None => library
                             .manifest
@@ -1072,6 +1411,7 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                             .map(|entry| entry.phrase_id.clone())
                             .collect(),
                     };
+                    dedupe_preserving_order(&mut phrase_ids);
                     let window = match (q.project_start_sec, q.project_end_sec) {
                         (Some(start), Some(end)) if end > start => Some((start, end)),
                         (Some(_), Some(_)) => {
@@ -1291,20 +1631,26 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
             }
             Ok(response)
         }
-        EditorRequest::Edit(request) => execute_edit(host, request),
+        EditorRequest::Edit(request) => execute_edit(host, request, cancel),
         EditorRequest::History(request) => {
-            let (target, intent) = {
+            let allow_human_undo = request.allow_human_undo.unwrap_or(false);
+            let (target, intent, step) = {
                 let history = state
                     .timeline_history
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 match request.action {
-                    HistoryAction::Undo => (
-                        history.position.checked_sub(1).ok_or_else(|| {
+                    HistoryAction::Undo => {
+                        let target = history.position.checked_sub(1).ok_or_else(|| {
                             Failure::new(McpErrorCode::HistoryEmpty.as_str(), "nothing to undo")
-                        })?,
-                        hifishifter_kernel::state::HistoryJumpIntent::Undo,
-                    ),
+                        })?;
+                        let step = history.records.get(history.position).cloned();
+                        (
+                            target,
+                            hifishifter_kernel::state::HistoryJumpIntent::Undo,
+                            step,
+                        )
+                    }
                     HistoryAction::Redo => {
                         let target = history.position + 1;
                         if target >= history.records.len() {
@@ -1313,10 +1659,32 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
                                 "nothing to redo",
                             ));
                         }
-                        (target, hifishifter_kernel::state::HistoryJumpIntent::Redo)
+                        let step = history.records.get(target).cloned();
+                        (
+                            target,
+                            hifishifter_kernel::state::HistoryJumpIntent::Redo,
+                            step,
+                        )
                     }
                 }
             };
+            let step_source = step
+                .as_ref()
+                .map(|record| record.source)
+                .unwrap_or(hifishifter_kernel::state::HistorySource::Human);
+            if step_source != hifishifter_kernel::state::HistorySource::Agent && !allow_human_undo {
+                return Err(Failure::new(
+                    McpErrorCode::HumanEditWouldBeUndone.as_str(),
+                    "this history step was created by a human or import, not by an Agent; ask the user and pass allow_human_undo=true only after explicit confirmation",
+                )
+                .with_details(json!({
+                    "source": step_source.as_str(),
+                    "detail_label": step.as_ref().and_then(|record| record.detail_label.clone()),
+                    "at_ms": step.as_ref().map(|record| record.at_ms),
+                    "allow_human_undo": false,
+                    "next_action": "Show this step to the user; retry with allow_human_undo=true only if they explicitly approve."
+                })));
+            }
             let payload = state.set_history_position_guarded(
                 target,
                 intent,
@@ -1330,6 +1698,11 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
             Ok(json!({
                 "ok": payload.ok,
                 "revision": rev,
+                "undone_step": {
+                    "source": step_source.as_str(),
+                    "detail_label": step.as_ref().and_then(|record| record.detail_label.clone()),
+                    "at_ms": step.as_ref().map(|record| record.at_ms),
+                },
                 "history": state.history_state_json()
             }))
         }
@@ -1340,7 +1713,8 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
             Ok(host.transport(&request))
         }
         EditorRequest::Save(request) => {
-            if current_revision(state, instance) != request.expected_revision {
+            let (_, snapshot_revision) = snapshot_and_stamp(state, instance);
+            if snapshot_revision != request.expected_revision {
                 return Err(conflict());
             }
             let path = Path::new(&request.path);
@@ -1363,25 +1737,28 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
             let bytes =
                 hifishifter_kernel::project::serialize_project_file_for_path(&snapshot, path)
                     .map_err(|e| Failure::new(McpErrorCode::SaveFailed.as_str(), e))?;
-            let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| {
-                Failure::new(
-                    McpErrorCode::SaveFailed.as_str(),
-                    "missing parent directory",
-                )
-            })?)
-            .map_err(|e| Failure::new(McpErrorCode::SaveFailed.as_str(), e.to_string()))?;
-            file.write_all(&bytes)
-                .and_then(|_| file.as_file().sync_all())
-                .map_err(|e| Failure::new(McpErrorCode::SaveFailed.as_str(), e.to_string()))?;
-            file.persist_noclobber(path)
-                .map_err(|e| Failure::new(McpErrorCode::SaveFailed.as_str(), e.to_string()))?;
+            let (written_path, _, _) = path_safety::write_bytes_atomic(
+                state,
+                control,
+                &request.path,
+                "project copy path",
+                &bytes,
+                false,
+            )?;
+            let (active_project_path, active_project_dirty) = {
+                let project = state.project.lock().unwrap_or_else(|e| e.into_inner());
+                (project.path.clone(), project.dirty)
+            };
             Ok(json!({
                 "ok": true,
-                "path": request.path,
+                "path": path_safety::path_string(&written_path),
                 "saved_revision": request.expected_revision,
                 "current_revision": current_revision(state, instance),
                 "mode": "snapshot_copy",
-                "includes_undo_history": false
+                "includes_undo_history": false,
+                "active_project_path": active_project_path,
+                "active_project_dirty": active_project_dirty,
+                "next_action": "A project copy was saved. The active project path and dirty state did not change; open the copy or use the App's Save action to save the active project."
             }))
         }
         EditorRequest::Settings(request) => {
@@ -1488,26 +1865,70 @@ fn run(host: &dyn McpRuntimeHost, request: EditorRequest) -> Result<Value, Failu
             }
             Ok(host.request_view(request))
         }
-        EditorRequest::Wait(request) => execute_wait(host, request),
+        EditorRequest::Wait(request) => execute_wait(host, request, cancel).await,
         EditorRequest::RenderPreview(request) => {
-            let rev = current_revision(state, instance);
-            preview::execute_render_preview(state, control, &rev, request)
+            let (snapshot, rev) = snapshot_and_stamp(state, instance);
+            preview::execute_render_preview(
+                state, &session, control, &snapshot, &rev, request, cancel,
+            )
         }
         EditorRequest::Notebook(request) => execute_notebook(host, request),
         EditorRequest::VoicebankOpen(request) => voicebank::execute_open(host, request),
         EditorRequest::VoicebankQuery(request) => voicebank::execute_query(host, request),
         EditorRequest::PlanArrangement(request) => voicebank::execute_arrangement(host, request),
         EditorRequest::PlanSyllables(request) => voicebank::execute_plan(host, request),
-        EditorRequest::ComparePreview(request) => voicebank::execute_compare_preview(host, request),
-        EditorRequest::ExportAudio(request) => export::execute_export(host, request),
+        EditorRequest::ComparePreview(request) => {
+            voicebank::execute_compare_preview(host, request, cancel)
+        }
+        EditorRequest::ExportAudio(request) => export::execute_export(host, request, cancel),
+        EditorRequest::ExportMidi(request) => export::execute_export_midi(host, request, cancel),
+        EditorRequest::Guide(request) => {
+            if let Some(format) = request.format.as_deref() {
+                if !format.eq_ignore_ascii_case("markdown") && !format.eq_ignore_ascii_case("md") {
+                    return Err(Failure::new(
+                        McpErrorCode::InvalidArgument.as_str(),
+                        "hfs_get_guide supports format=markdown only",
+                    )
+                    .with_details(json!({ "supported_formats": ["markdown"] })));
+                }
+            }
+            let doc = hifishifter_mcp::guide::guide_document(&request.topic).ok_or_else(|| {
+                Failure::new(
+                    McpErrorCode::InvalidArgument.as_str(),
+                    format!("unknown guide topic '{}'", request.topic),
+                )
+                .with_details(json!({
+                    "topic": request.topic,
+                    "available_topics": hifishifter_mcp::guide::GUIDE_TOPICS,
+                    "next_action": "Call hfs_get_guide with one of details.available_topics"
+                }))
+            })?;
+            Ok(json!({
+                "ok": true,
+                "topic": doc.topic,
+                "title": doc.title,
+                "format": "markdown",
+                "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
+                "guide_root": host.guide_root(),
+                "resource_uri": format!("hifishifter://guide/{}", doc.topic),
+                "markdown": doc.markdown,
+                "script_note": "Relative script paths in the guide resolve below guide_root when the App resources are installed."
+            }))
+        }
         EditorRequest::VoicebankReview(request) => voicebank::execute_review(host, request),
     }
 }
 
-fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value, Failure> {
+fn execute_edit(
+    host: &dyn McpRuntimeHost,
+    request: EditRequest,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<Value, Failure> {
     let state = host.state();
     let control = host.control();
     let instance = &control.instance_id;
+    let session_id = host.session_id().to_owned();
+    check_cancelled(cancel)?;
 
     if request.idempotency_key.is_empty() || request.idempotency_key.len() > 128 {
         return Err(Failure::new(
@@ -1531,17 +1952,19 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
 
     // Serializes MCP retries; human edits are protected independently by timeline CAS / scoped CAS.
     let mut ledger = control.ledger.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, previous, value)) = ledger
+    let now = Instant::now();
+    ledger.retain(|entry| now.duration_since(entry.created_at) <= super::LEDGER_TTL);
+    if let Some(previous_entry) = ledger
         .iter()
-        .find(|(key, _, _)| *key == request.idempotency_key)
+        .find(|entry| entry.key == request.idempotency_key)
     {
-        if *previous != hash {
+        if previous_entry.request_hash != hash {
             return Err(Failure::new(
                 McpErrorCode::IdempotencyConflict.as_str(),
                 "key was already used with a different request",
             ));
         }
-        let mut result = value.clone();
+        let mut result = previous_entry.value.clone();
         result["replayed"] = json!(true);
         return Ok(result);
     }
@@ -1560,14 +1983,21 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
         tl.clone()
     };
 
-    let (expanded_operations, plan_bindings) =
+    let (mut expanded_operations, plan_bindings) =
         voicebank::expand_edit_operations(host, &snapshot, &request.operations)?;
+    for operation in &mut expanded_operations {
+        match operation {
+            Operation::ImportMidiTake { path, .. } | Operation::ReplaceMidiTake { path, .. } => {
+                let allowed = path_safety::ensure_allowed_read(state, control, path, "path")?;
+                *path = path_safety::path_string(&allowed);
+            }
+            _ => {}
+        }
+    }
     if let Some(expected_scope) = &request.expected_scope {
         scope::validate_operations_fit_scope(&snapshot, expected_scope, &expanded_operations)?;
     }
 
-    let old_tracks: HashSet<String> = snapshot.tracks.iter().map(|t| t.id.clone()).collect();
-    let old_clips: HashSet<String> = snapshot.clips.iter().map(|c| c.id.clone()).collect();
     let (candidate, created, normalization_receipts) = draft::apply(
         snapshot.clone(),
         &expanded_operations,
@@ -1577,19 +2007,12 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
     let midi_receipts =
         super::midi::receipts(&snapshot, &candidate, &created, &expanded_operations);
     let applied_units = voicebank::apply_bindings(&candidate, &created, &plan_bindings);
-    let created_tracks: Vec<String> = candidate
-        .tracks
-        .iter()
-        .filter(|t| !old_tracks.contains(&t.id))
-        .map(|t| t.id.clone())
-        .collect();
-    let created_clips: Vec<String> = candidate
-        .clips
-        .iter()
-        .filter(|c| !old_clips.contains(&c.id))
-        .map(|c| c.id.clone())
-        .collect();
-
+    // R13: created ids must reflect what the commit actually put in the live
+    // timeline. A scoped splice can drop candidate-only objects (e.g. items
+    // outside the scope subtree), so they are recomputed from the committed
+    // diff below instead of from the pre-splice candidate.
+    let created_tracks: Vec<String>;
+    let created_clips: Vec<String>;
     let roots: Vec<String>;
     let committed;
     {
@@ -1628,15 +2051,36 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
             next_live = full;
         }
 
+        let before_track_ids: HashSet<String> = tl.tracks.iter().map(|t| t.id.clone()).collect();
+        let before_clip_ids: HashSet<String> = tl.clips.iter().map(|c| c.id.clone()).collect();
+        created_tracks = next_live
+            .tracks
+            .iter()
+            .filter(|t| !before_track_ids.contains(&t.id))
+            .map(|t| t.id.clone())
+            .collect();
+        created_clips = next_live
+            .clips
+            .iter()
+            .filter(|c| !before_clip_ids.contains(&c.id))
+            .map(|c| c.id.clone())
+            .collect();
+
         committed = hifishifter_kernel::state::timeline_fingerprint(&next_live) != before_fp;
         if committed {
+            check_cancelled(cancel)?;
             if state.suppress_checkpoints.load(Ordering::Acquire) {
                 return Err(Failure::new(
                     McpErrorCode::EditorBusy.as_str(),
                     "A GUI undo group is active; finish the current gesture before retrying",
                 ));
             }
-            state.checkpoint_timeline(&tl, HistoryOp::Batch);
+            state.checkpoint_timeline_with_source(
+                &tl,
+                HistoryOp::Batch,
+                hifishifter_kernel::state::HistorySource::Agent,
+                request.label.clone(),
+            );
             *tl = next_live;
             {
                 let mut rendering =
@@ -1685,12 +2129,20 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
             host.schedule_pitch_analysis(&root);
         }
         host.notify_project_changed(&new_rev);
-        let mut audit = control.audit.lock().unwrap_or_else(|e| e.into_inner());
         let seq = control
             .next_audit_seq
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1);
-        audit.push_back(AuditEntry {
+        let kind_summary = request
+            .operations
+            .iter()
+            .filter_map(|operation| {
+                serde_json::to_value(operation)
+                    .ok()
+                    .and_then(|value| value.get("kind").and_then(Value::as_str).map(str::to_owned))
+            })
+            .collect::<Vec<_>>();
+        control.record_audit(AuditEntry {
             sequence: seq,
             timestamp_unix_ms: hifishifter_mcp::discovery::now_unix_ms(),
             idempotency_key: request.idempotency_key.clone(),
@@ -1699,10 +2151,13 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
             revision: new_rev.clone(),
             created_track_ids: created_tracks.clone(),
             created_clip_ids: created_clips.clone(),
+            session_id: session_id.clone(),
+            tool: "hfs_edit".to_owned(),
+            kind_summary,
+            code: None,
+            duration_ms: 0,
+            output_paths: Vec::new(),
         });
-        while audit.len() > 128 {
-            audit.pop_front();
-        }
     }
     if committed {
         voicebank::record_applied(host, &plan_bindings, &applied_units);
@@ -1736,10 +2191,13 @@ fn execute_edit(host: &dyn McpRuntimeHost, request: EditRequest) -> Result<Value
         "render_state": "check_app_status",
         "replayed": false,
     });
-    ledger.push_back((request.idempotency_key, hash, result.clone()));
-    while ledger.len() > 128 {
-        ledger.pop_front();
-    }
+    ledger.push_back(super::LedgerRecord {
+        key: request.idempotency_key,
+        request_hash: hash,
+        value: result.clone(),
+        session_id,
+        created_at: Instant::now(),
+    });
     Ok(result)
 }
 
@@ -1887,7 +2345,24 @@ fn beat_position(tl: &hifishifter_kernel::state::TimelineState, t: f64) -> (Valu
     )
 }
 
-fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value, Failure> {
+async fn execute_wait(
+    host: &dyn McpRuntimeHost,
+    mut request: WaitRequest,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<Value, Failure> {
+    check_cancelled(cancel)?;
+    if let Some(ids) = request.track_ids.as_mut() {
+        check_id_array_budget("track_ids", ids)?;
+        dedupe_preserving_order(ids);
+    }
+    if let Some(ids) = request.clip_ids.as_mut() {
+        check_id_array_budget("clip_ids", ids)?;
+        dedupe_preserving_order(ids);
+    }
+    if let Some(ids) = request.phrase_ids.as_mut() {
+        check_id_array_budget("phrase_ids", ids)?;
+        dedupe_preserving_order(ids);
+    }
     if request.targets.is_empty() {
         return Err(Failure::new(
             McpErrorCode::InvalidArgument.as_str(),
@@ -2143,7 +2618,6 @@ fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value
                 .parent()
                 .map(std::path::Path::to_path_buf)
                 .unwrap_or_default();
-            let auto_bg = state.ui_settings_snapshot().auto_background_render;
             let manager = hifishifter_kernel::clip_rendering_state::global_clip_rendering_state()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -2296,9 +2770,7 @@ fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value
                     "pending_reasons": pending_reasons,
                 }));
             }
-            if any_pending && auto_bg {
-                all_ready = false;
-            } else if any_pending && !auto_bg {
+            if any_pending {
                 all_ready = false;
             }
             // Terminal failure settles the wait immediately, matching ClipRender.
@@ -2350,16 +2822,19 @@ fn execute_wait(host: &dyn McpRuntimeHost, request: WaitRequest) -> Result<Value
                 == Some(true)
             || Instant::now() >= deadline
         {
+            let timed_out = !all_ready && !render_aborted;
             return Ok(json!({
                 "ok": true,
                 "ready": all_ready && !render_aborted,
-                "timed_out": !all_ready && !render_aborted,
+                "timed_out": timed_out,
+                "timeout_code": if timed_out { Some("WAIT_TIMEOUT") } else { None },
                 "elapsed_ms": started.elapsed().as_millis() as u64,
                 "revision": rev,
                 "status": status,
             }));
         }
-        std::thread::sleep(Duration::from_millis(20));
+        check_cancelled(cancel)?;
+        wait_sleep(20).await;
     }
 }
 

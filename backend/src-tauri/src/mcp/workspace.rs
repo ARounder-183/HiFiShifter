@@ -1,10 +1,11 @@
 //! Per-session local output workspace and fresh preview job directories.
 //!
 //! Preview listening output is always a local `.wav` file below a caller-chosen
-//! absolute directory, or below the session workspace (`hfs_set_workspace`) /
-//! OS-temp fallback. Workspace state never touches the project or undo history.
+//! directory inside a user-authorized root, or below the session workspace
+//! (`hfs_set_workspace`) / the App-private fallback. Workspace state never
+//! touches the project or undo history.
 
-use super::{draft::Failure, McpControl};
+use super::{draft::Failure, path_safety, McpControl, McpSession};
 use hifishifter_mcp::{PreviewWorkspace, WorkspaceRequest};
 use serde_json::{json, Value};
 use std::{
@@ -13,11 +14,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const DEFAULT_ROOT_DIR_NAME: &str = "HiFiShifter-MCP";
 pub(super) const MAX_COMPONENT_CHARS: usize = 48;
 
-fn configured(control: &McpControl) -> Option<PathBuf> {
-    control
+fn configured(session: &McpSession) -> Option<PathBuf> {
+    session
         .workspace
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -25,17 +25,23 @@ fn configured(control: &McpControl) -> Option<PathBuf> {
 }
 
 pub(super) fn path_string(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    path_safety::path_string(path)
 }
 
-/// Session workspace directory, or the OS temp fallback when none is configured.
-pub(super) fn effective_root(control: &McpControl) -> PathBuf {
-    configured(control).unwrap_or_else(|| std::env::temp_dir().join(DEFAULT_ROOT_DIR_NAME))
+/// Session workspace directory, or the App-private per-user fallback.
+pub(super) fn effective_root(
+    _control: &McpControl,
+    session: &McpSession,
+) -> Result<PathBuf, Failure> {
+    match configured(session) {
+        Some(path) => Ok(path),
+        None => path_safety::ensure_private_root(),
+    }
 }
 
 /// Session preview directory (created lazily).
-pub(super) fn preview_dir(control: &McpControl) -> Result<PathBuf, Failure> {
-    let dir = effective_root(control).join("previews");
+pub(super) fn preview_dir(control: &McpControl, session: &McpSession) -> Result<PathBuf, Failure> {
+    let dir = effective_root(control, session)?.join("previews");
     fs::create_dir_all(&dir).map_err(|e| {
         Failure::new(
             "SAVE_FAILED",
@@ -46,8 +52,8 @@ pub(super) fn preview_dir(control: &McpControl) -> Result<PathBuf, Failure> {
 }
 
 /// Session waveform directory (created lazily).
-pub(super) fn waveform_dir(control: &McpControl) -> Result<PathBuf, Failure> {
-    let dir = effective_root(control).join("waveforms");
+pub(super) fn waveform_dir(control: &McpControl, session: &McpSession) -> Result<PathBuf, Failure> {
+    let dir = effective_root(control, session)?.join("waveforms");
     fs::create_dir_all(&dir).map_err(|e| {
         Failure::new(
             "SAVE_FAILED",
@@ -58,11 +64,9 @@ pub(super) fn waveform_dir(control: &McpControl) -> Result<PathBuf, Failure> {
 }
 
 /// Workspace status shared by `hfs_set_workspace` and `hfs_get_context`.
-pub(super) fn status(control: &McpControl) -> Value {
-    let configured = configured(control);
-    let root = configured
-        .clone()
-        .unwrap_or_else(|| std::env::temp_dir().join(DEFAULT_ROOT_DIR_NAME));
+pub(super) fn status(control: &McpControl, session: &McpSession) -> Value {
+    let configured = configured(session);
+    let root = effective_root(control, session).unwrap_or_else(|_| path_safety::private_root());
     let preview = root.join("previews");
     let waveform = root.join("waveforms");
     json!({
@@ -79,9 +83,13 @@ pub(super) fn status(control: &McpControl) -> Value {
 
 /// Set, clear or read the per-MCP-session local workspace.
 ///
-/// Setting canonicalizes an existing/new absolute directory. Clearing only
-/// drops the session binding and never deletes files already written.
-pub(super) fn execute(control: &McpControl, request: &WorkspaceRequest) -> Result<Value, Failure> {
+/// The path must be inside a user-authorized MCP root. Clearing only drops the
+/// session binding and never deletes files already written.
+pub(super) fn execute(
+    control: &McpControl,
+    session: &McpSession,
+    request: &WorkspaceRequest,
+) -> Result<Value, Failure> {
     if request.clear == Some(true) && request.path.is_some() {
         return Err(Failure::new(
             "INVALID_ARGUMENT",
@@ -89,58 +97,24 @@ pub(super) fn execute(control: &McpControl, request: &WorkspaceRequest) -> Resul
         ));
     }
     if let Some(raw) = &request.path {
-        let path = Path::new(raw);
-        if raw.trim().is_empty() || !path.is_absolute() {
-            return Err(Failure::new(
-                "INVALID_ARGUMENT",
-                "workspace path must be an absolute local directory",
-            ));
-        }
-        fs::create_dir_all(path).map_err(|e| {
-            Failure::new(
-                "SAVE_FAILED",
-                format!("cannot create workspace directory '{raw}': {e}"),
-            )
-        })?;
-        let canonical = fs::canonicalize(path).map_err(|e| {
-            Failure::new(
-                "SAVE_FAILED",
-                format!("cannot resolve workspace directory '{raw}': {e}"),
-            )
-        })?;
-        if !canonical.is_dir() {
-            return Err(Failure::new(
-                "INVALID_ARGUMENT",
-                "workspace path must be a directory",
-            ));
-        }
-        *control.workspace.lock().unwrap_or_else(|e| e.into_inner()) = Some(canonical);
+        let canonical = path_safety::ensure_allowed_directory(control, raw, "workspace")?;
+        *session.workspace.lock().unwrap_or_else(|e| e.into_inner()) = Some(canonical);
     } else if request.clear == Some(true) {
-        *control.workspace.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *session.workspace.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
-    Ok(status(control))
+    Ok(status(control, session))
 }
 
 /// Sanitize untrusted caller text into a single path component.
-///
-/// Unicode (including Chinese), spaces and ordinary punctuation are kept;
-/// path separators and Windows-reserved characters are replaced with `_`.
-/// The result is trimmed, length-bounded, never `.`/`..`, and never a Windows
-/// device name.
 pub(super) fn sanitize_component(input: &str, fallback: &str, max_chars: usize) -> String {
     let max_chars = max_chars.max(1);
     let mut out = String::new();
-    let mut count = 0usize;
-    for ch in input.chars() {
-        if count >= max_chars {
-            break;
-        }
+    for ch in input.chars().take(max_chars) {
         let safe =
             !ch.is_control() && !matches!(ch, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*');
         out.push(if safe { ch } else { '_' });
-        count += 1;
     }
-    let trimmed = out.trim().trim_end_matches(|c: char| c == '.' || c == ' ');
+    let trimmed = out.trim().trim_end_matches(['.', ' ']);
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         return fallback.to_string();
     }
@@ -176,7 +150,6 @@ pub(super) struct PreviewJob {
 }
 
 impl PreviewJob {
-    /// Keep the job directory after the response is complete.
     pub(super) fn commit(&mut self) {
         self.keep = true;
     }
@@ -223,36 +196,18 @@ fn create_job_dir(base: &Path, request_id: Option<&str>) -> Result<PathBuf, Fail
 }
 
 /// Create a fresh job directory for a preview request.
-///
-/// With a request-level workspace, `workspace.directory` must be an absolute
-/// directory (created if missing). Without one, the session workspace's
-/// `previews` directory is used (OS-temp fallback when unconfigured).
 pub(super) fn prepare_job(
     control: &McpControl,
+    session: &McpSession,
     workspace: Option<&PreviewWorkspace>,
 ) -> Result<PreviewJob, Failure> {
     let (base, request_id, reel) = match workspace {
         Some(workspace) => {
-            let raw = workspace.directory.as_str();
-            let path = Path::new(raw);
-            if raw.trim().is_empty() || !path.is_absolute() {
-                return Err(Failure::new(
-                    "INVALID_ARGUMENT",
-                    "workspace.directory must be an absolute local directory",
-                ));
-            }
-            fs::create_dir_all(path).map_err(|e| {
-                Failure::new(
-                    "SAVE_FAILED",
-                    format!("cannot create workspace directory '{raw}': {e}"),
-                )
-            })?;
-            let canonical = fs::canonicalize(path).map_err(|e| {
-                Failure::new(
-                    "SAVE_FAILED",
-                    format!("cannot resolve workspace directory '{raw}': {e}"),
-                )
-            })?;
+            let canonical = path_safety::ensure_allowed_directory(
+                control,
+                &workspace.directory,
+                "workspace.directory",
+            )?;
             let request_id = workspace
                 .request_id
                 .as_ref()
@@ -261,7 +216,7 @@ pub(super) fn prepare_job(
             (canonical, request_id, workspace.reel.unwrap_or(false))
         }
         None => {
-            let dir = preview_dir(control)?;
+            let dir = preview_dir(control, session)?;
             let canonical = fs::canonicalize(&dir).map_err(|e| {
                 Failure::new(
                     "SAVE_FAILED",
@@ -311,16 +266,25 @@ mod tests {
         }
     }
 
+    fn allow_dir(control: &McpControl, dir: &Path) {
+        let canonical = fs::canonicalize(dir).unwrap();
+        control.set_permissions(crate::mcp::McpPermissions {
+            file_roots: vec![canonical],
+            ..Default::default()
+        });
+    }
+
     #[test]
-    fn workspace_defaults_to_temp_fallback_and_reports_local_only() {
+    fn workspace_defaults_to_private_root_and_reports_local_only() {
         let control = McpControl::default();
-        let value = status(&control);
+        let session = control.default_session();
+        let value = status(&control, &session);
         assert_eq!(value["ok"], true);
         assert_eq!(value["configured"], false);
         assert_eq!(value["path"], Value::Null);
         assert_eq!(value["undoable"], false);
         assert_eq!(value["local_file_only"], true);
-        let expected = std::env::temp_dir().join("HiFiShifter-MCP");
+        let expected = path_safety::private_root();
         assert_eq!(value["effective_root"], json!(path_string(&expected)));
         assert_eq!(
             value["preview_dir"],
@@ -335,10 +299,12 @@ mod tests {
     #[test]
     fn workspace_set_and_clear_validate_paths_and_keep_files() {
         let control = McpControl::default();
+        let session = control.default_session();
         let dir = tempfile::tempdir().unwrap();
+        allow_dir(&control, dir.path());
         let target = dir.path().join("工作 区");
 
-        let result = execute(&control, &set_request(&target)).unwrap();
+        let result = execute(&control, &session, &set_request(&target)).unwrap();
         let canonical = fs::canonicalize(&target).unwrap();
         assert_eq!(result["ok"], true);
         assert_eq!(result["configured"], true);
@@ -348,10 +314,10 @@ mod tests {
         assert_eq!(result["local_file_only"], true);
         assert!(target.is_dir());
 
-        let preview = preview_dir(&control).unwrap();
+        let preview = preview_dir(&control, &session).unwrap();
         assert!(preview.is_dir());
         assert_eq!(preview, canonical.join("previews"));
-        let waveform = waveform_dir(&control).unwrap();
+        let waveform = waveform_dir(&control, &session).unwrap();
         assert!(waveform.is_dir());
         assert_eq!(waveform, canonical.join("waveforms"));
 
@@ -359,6 +325,7 @@ mod tests {
         fs::write(&marker, b"keep").unwrap();
         let cleared = execute(
             &control,
+            &session,
             &WorkspaceRequest {
                 path: None,
                 clear: Some(true),
@@ -374,16 +341,19 @@ mod tests {
 
         let relative = execute(
             &control,
+            &session,
             &WorkspaceRequest {
                 path: Some("relative/dir".into()),
                 clear: None,
             },
         )
         .unwrap_err();
-        assert_eq!(relative.code, "INVALID_ARGUMENT");
+        assert_eq!(relative.code, "MCP_PATH_NOT_ALLOWED");
+        assert_eq!(relative.details.unwrap()["reason"], "relative_path");
 
         let conflict = execute(
             &control,
+            &session,
             &WorkspaceRequest {
                 path: Some(target.to_string_lossy().into_owned()),
                 clear: Some(true),
@@ -396,8 +366,10 @@ mod tests {
     #[test]
     fn workspace_sanitization_and_job_directories_stay_contained() {
         let control = McpControl::default();
+        let session = control.default_session();
         let dir = tempfile::tempdir().unwrap();
-        execute(&control, &set_request(dir.path())).unwrap();
+        allow_dir(&control, dir.path());
+        execute(&control, &session, &set_request(dir.path())).unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
 
         let evil = sanitize_component("..\\..\\逃逸/组 1", "fallback", MAX_COMPONENT_CHARS);
@@ -425,8 +397,8 @@ mod tests {
             request_id: Some("../line 07".into()),
             reel: Some(true),
         };
-        let first = prepare_job(&control, Some(&workspace)).unwrap();
-        let second = prepare_job(&control, Some(&workspace)).unwrap();
+        let first = prepare_job(&control, &session, Some(&workspace)).unwrap();
+        let second = prepare_job(&control, &session, Some(&workspace)).unwrap();
         assert!(first.job_dir.is_dir());
         assert_eq!(first.job_dir.parent(), Some(root.as_path()));
         assert_ne!(first.job_dir, second.job_dir);
@@ -453,7 +425,7 @@ mod tests {
         assert!(!second_path.exists());
         assert!(root.is_dir());
 
-        let default_job = prepare_job(&control, None).unwrap();
+        let default_job = prepare_job(&control, &session, None).unwrap();
         let previews = root.join("previews");
         assert_eq!(default_job.directory, path_string(&previews));
         assert_eq!(default_job.job_dir.parent(), Some(previews.as_path()));
@@ -470,7 +442,8 @@ mod tests {
             request_id: None,
             reel: None,
         };
-        let error = prepare_job(&control, Some(&relative)).unwrap_err();
-        assert_eq!(error.code, "INVALID_ARGUMENT");
+        let error = prepare_job(&control, &session, Some(&relative)).unwrap_err();
+        assert_eq!(error.code, "MCP_PATH_NOT_ALLOWED");
+        assert_eq!(error.details.unwrap()["reason"], "relative_path");
     }
 }

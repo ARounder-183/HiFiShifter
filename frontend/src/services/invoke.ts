@@ -270,6 +270,13 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
 
         case "set_mcp_enabled":
             return { enabled: args[0] };
+        case "set_mcp_permissions":
+            return {
+                editProject: args[0],
+                controlUi: args[1],
+                allowOverwrite: args[2],
+                fileRoots: args[3],
+            };
         case "acknowledge_mcp_view":
             return { revision: args[0] };
         case "reply_mcp_view":
@@ -1322,6 +1329,8 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "get_about_info",
     "get_mcp_status",
     "get_mcp_view",
+    "test_mcp_connection",
+    "get_mcp_guide_info",
     "get_project_meta",
     "get_auto_backup_settings",
     "get_dml_adapters",

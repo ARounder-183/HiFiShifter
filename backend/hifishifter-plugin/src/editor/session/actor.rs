@@ -139,6 +139,9 @@ impl EditorSession {
             render_error_code: Mutex::new(None),
             render_error_detail: Mutex::new(None),
             render_requested: AtomicBool::new(false),
+            render_request_seq: AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            render_starts: AtomicU64::new(0),
             rearm_requests: AtomicU64::new(0),
             bypass_gate_logged: AtomicU8::new(0),
             playhead_gaps: Mutex::new(PlayheadGaps::default()),
@@ -469,6 +472,10 @@ impl EditorSession {
             .map(|session| session.submitted.load(Ordering::Acquire))
             .unwrap_or(0);
         let mut retry = RetryState::new(retry_submitted);
+        // The request sequence acknowledged by the render currently in flight
+        // (or most recently completed). Kept by the actor so a request that
+        // arrives mid-render is not mistaken for the one already being served.
+        let mut acked_request_seq = 0_u64;
         loop {
             if let Some(session) = weak.upgrade() {
                 if session.closed.load(Ordering::Acquire) {
@@ -529,7 +536,7 @@ impl EditorSession {
                     if owner.take_render_wanted()
                         && !session.render_requested.load(Ordering::Acquire)
                     {
-                        session.render_requested.store(true, Ordering::Release);
+                        session.request_render();
                         deadline = Some(Instant::now());
                     }
                     // 【为什么这里没有"窗口补排"】窗口渲染（`RenderInput.window`）是
@@ -606,7 +613,15 @@ impl EditorSession {
                         match result {
                             Ok(ApplyOutcome::Published) => {
                                 session.applied.store(generation, Ordering::Release);
-                                session.render_requested.store(false, Ordering::Release);
+                                // A newer request may have arrived while this render
+                                // was running. Only acknowledge the request we served;
+                                // leaving `render_requested` set makes the actor schedule
+                                // one follow-up render for the newer request.
+                                if session.render_request_seq.load(Ordering::Acquire)
+                                    == acked_request_seq
+                                {
+                                    session.render_requested.store(false, Ordering::Release);
+                                }
                                 session.clear_render_error();
                                 retry.rearm();
                             }
@@ -623,7 +638,11 @@ impl EditorSession {
                                  * 音频是**正确**的。
                                  */
                                 session.applied.store(generation, Ordering::Release);
-                                session.render_requested.store(false, Ordering::Release);
+                                if session.render_request_seq.load(Ordering::Acquire)
+                                    == acked_request_seq
+                                {
+                                    session.render_requested.store(false, Ordering::Release);
+                                }
                                 session.clear_render_error();
                                 retry.rearm();
                             }
@@ -667,8 +686,15 @@ impl EditorSession {
                 // 「自动写入 Take 音高」的服务点：音高编辑的落点在上面那条命令分支里，
                 // 此刻时间线是稳定的（见该方法的说明）。
                 session.service_auto_pitch_write();
+                let newer_request =
+                    session.render_request_seq.load(Ordering::Acquire) != acked_request_seq;
                 if deadline.is_none()
-                    && session.render_requested.load(Ordering::Acquire)
+                    && (session.render_requested.load(Ordering::Acquire) || newer_request)
+                    // A render already in flight owns the current request. While it
+                    // runs, only a newer sequenced request deserves a deadline;
+                    // otherwise the polling deadline outlives the render and starts
+                    // an unrequested duplicate render after completion.
+                    && (newer_request || session.render_task.lock_or_recover().is_none())
                     // 【为什么终态错误才停自动渲染】此前只要 `error` 非空就停 —— 而
                     // `Conflict: workspace scope or curves changed` 这类"宿主状态在我们
                     // 脚下变了一次"的**暂时**冲突也会被写成 error ⇒ 自动渲染永久停摆，
@@ -700,11 +726,14 @@ impl EditorSession {
                         deadline = Some(Instant::now() + Duration::from_millis(1));
                     } else {
                         deadline = None;
+                        let request_seq = session.render_request_seq.load(Ordering::Acquire);
                         if let Err(error) = session.start_render(ticket) {
                             session.emit("playback_rendering_state",json!({"active":false,"progress":None::<f64>,"target":"background"}));
                             let RenderAction::Retry(delay) = retry.classify(&session, error);
                             deadline = Some(Instant::now() + delay);
                             session.emit_state();
+                        } else {
+                            acked_request_seq = request_seq;
                         }
                     }
                 }
@@ -1049,7 +1078,14 @@ impl EditorSession {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let host_pending = states.iter().any(|state| state.0);
+        // Host preparation is not the only host-side wait: `clear_renderers`
+        // takes the model out of settled state until the host re-delivers it.
+        // An already-published snapshot is stale during that window, so the
+        // apply state must stay pending instead of reporting it as current.
+        let host_pending = states.iter().any(|state| state.0)
+            || self
+                .document()
+                .is_some_and(|document| !document.model_settled.load(Ordering::Acquire));
         let host_error = states.into_iter().find_map(|state| state.1);
         let analysis_pending = self.requires_analysis(
             &self

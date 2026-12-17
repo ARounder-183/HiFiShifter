@@ -23,20 +23,54 @@ impl EditorBackend for Backend {
     }
 }
 
-async fn server() -> (String, Arc<Backend>, CancellationToken) {
-    let (listener, address) = hifishifter_mcp::server::bind_local(0).unwrap();
-    let url = format!("http://{address}/mcp");
-    let backend = Arc::new(Backend::default());
-    let stop = CancellationToken::new();
-    let backend2 = backend.clone();
-    let stop2 = stop.clone();
-    tokio::spawn(async move {
-        hifishifter_mcp::server::serve(listener, backend2, stop2)
-            .await
-            .unwrap();
-    });
-    (url, backend, stop)
+struct TestServer {
+    url: String,
+    backend: Arc<Backend>,
+    stop: CancellationToken,
+    token: String,
 }
+
+impl TestServer {
+    async fn start() -> Self {
+        let (listener, address) = hifishifter_mcp::server::bind_local(0).unwrap();
+        let url = format!("http://{address}/mcp");
+        let backend = Arc::new(Backend::default());
+        let stop = CancellationToken::new();
+        let auth = hifishifter_mcp::server::ServerAuth::generate();
+        let token = auth.token().to_owned();
+        let backend2 = backend.clone();
+        let stop2 = stop.clone();
+        tokio::spawn(async move {
+            hifishifter_mcp::server::serve(listener, backend2, auth, stop2)
+                .await
+                .unwrap();
+        });
+        Self {
+            url,
+            backend,
+            stop,
+            token,
+        }
+    }
+
+    fn bearer(&self) -> String {
+        format!("Bearer {}", self.token)
+    }
+
+    async fn post_authorized(&self, body: Value, session: Option<&str>) -> reqwest::Response {
+        let mut request = reqwest::Client::new()
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-11-25")
+            .header("Authorization", self.bearer())
+            .json(&body);
+        if let Some(session) = session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        request.send().await.unwrap()
+    }
+}
+
 fn rpc(method: &str, params: Value) -> Value {
     json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
 }
@@ -47,17 +81,7 @@ fn occupied_configured_port_is_reported_instead_of_silently_using_a_random_port(
     assert!(hifishifter_mcp::server::bind_local(address.port()).is_err());
     assert_eq!(hifishifter_mcp::server::LOCAL_PORT, 39393);
 }
-async fn request(url: &str, body: Value, session: Option<&str>) -> reqwest::Response {
-    let mut request = reqwest::Client::new()
-        .post(url)
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", "2025-11-25")
-        .json(&body);
-    if let Some(session) = session {
-        request = request.header("Mcp-Session-Id", session);
-    }
-    request.send().await.unwrap()
-}
+
 async fn decode(response: reqwest::Response) -> Value {
     let status = response.status();
     let text = response.text().await.unwrap();
@@ -77,24 +101,61 @@ async fn decode(response: reqwest::Response) -> Value {
 }
 
 #[tokio::test]
-async fn local_endpoint_needs_no_authentication_and_rejects_foreign_origins() {
-    let (url, backend, stop) = server().await;
+async fn local_endpoint_requires_bearer_token_and_rejects_foreign_origins() {
+    let server = TestServer::start().await;
+    // No token → 401 with WWW-Authenticate; never reaches the editor.
+    let missing = reqwest::Client::new()
+        .post(&server.url)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&rpc("tools/list", json!({})))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 401);
+    assert_eq!(missing.headers().get("www-authenticate").unwrap(), "Bearer");
+    let body: Value = missing.json().await.unwrap();
+    assert_eq!(body["code"], "MCP_UNAUTHORIZED", "{body}");
+    assert_eq!(*server.backend.calls.lock().unwrap(), 0);
+
+    // Wrong token → 401 as well.
+    let wrong = reqwest::Client::new()
+        .post(&server.url)
+        .header("Authorization", "Bearer not-the-token")
+        .header("Accept", "application/json, text/event-stream")
+        .json(&rpc("tools/list", json!({})))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), 401);
+
+    // A valid token does not bypass the Origin ban.
     let browser = reqwest::Client::new()
-        .post(&url)
+        .post(&server.url)
+        .header("Authorization", server.bearer())
         .header("Origin", "https://example.com")
         .json(&rpc("tools/list", json!({})))
         .send()
         .await
         .unwrap();
     assert_eq!(browser.status(), 403);
-    assert_eq!(*backend.calls.lock().unwrap(), 0);
-    stop.cancel();
+    let body: Value = browser.json().await.unwrap();
+    assert_eq!(body["code"], "MCP_FORBIDDEN", "{body}");
+    assert_eq!(*server.backend.calls.lock().unwrap(), 0);
+    server.stop.cancel();
 }
 
 #[tokio::test]
 async fn real_mcp_handshake_lists_typed_tools_and_returns_structured_domain_errors() {
-    let (url, backend, stop) = server().await;
-    let response=request(&url,rpc("initialize",json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test-agent","version":"1"}})),None).await;
+    let server = TestServer::start().await;
+    let response = server
+        .post_authorized(
+            rpc(
+                "initialize",
+                json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test-agent","version":"1"}}),
+            ),
+            None,
+        )
+        .await;
     assert!(response.status().is_success(), "{}", response.status());
     let session = response
         .headers()
@@ -104,45 +165,68 @@ async fn real_mcp_handshake_lists_typed_tools_and_returns_structured_domain_erro
     let init = decode(response).await;
     assert!(init["result"].is_object(), "{init}");
     let initialized = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
-    let response = request(&url, initialized, session.as_deref()).await;
+    let response = server
+        .post_authorized(initialized, session.as_deref())
+        .await;
     assert!(response.status().is_success());
-    let listed =
-        decode(request(&url, rpc("tools/list", json!({})), session.as_deref()).await).await;
+    let listed = decode(
+        server
+            .post_authorized(rpc("tools/list", json!({})), session.as_deref())
+            .await,
+    )
+    .await;
     let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 22, "{listed}");
     let edit = tools.iter().find(|t| t["name"] == "hfs_edit").unwrap();
     assert!(edit["inputSchema"]
         .to_string()
         .contains("expected_revision"));
     assert!(edit["inputSchema"].to_string().contains("set_static"));
+    assert!(edit.get("title").is_some(), "tools carry a title: {edit}");
+    assert!(
+        edit["annotations"].is_object(),
+        "tools carry annotations: {edit}"
+    );
     let context = decode(
-        request(
-            &url,
-            rpc(
-                "tools/call",
-                json!({"name":"hfs_get_context","arguments":{}}),
-            ),
-            session.as_deref(),
-        )
-        .await,
+        server
+            .post_authorized(
+                rpc(
+                    "tools/call",
+                    json!({"name":"hfs_get_context","arguments":{}}),
+                ),
+                session.as_deref(),
+            )
+            .await,
     )
     .await;
     assert_eq!(
         context["result"]["structuredContent"]["revision"],
         "visible-project-7"
     );
-    let error=decode(request(&url,rpc("tools/call",json!({"name":"hfs_history","arguments":{"expected_revision":"old","action":"undo"}})),session.as_deref()).await).await;
+    let error = decode(
+        server
+            .post_authorized(
+                rpc(
+                    "tools/call",
+                    json!({"name":"hfs_history","arguments":{"expected_revision":"old","action":"undo"}}),
+                ),
+                session.as_deref(),
+            )
+            .await,
+    )
+    .await;
     assert_eq!(error["result"]["isError"], true);
     assert_eq!(
         error["result"]["structuredContent"]["code"],
         "REVISION_CONFLICT"
     );
-    assert_eq!(*backend.calls.lock().unwrap(), 2);
-    stop.cancel();
+    assert_eq!(*server.backend.calls.lock().unwrap(), 2);
+    server.stop.cancel();
 }
 
 #[tokio::test]
 async fn invalid_tool_arguments_never_reach_the_editor() {
-    let (url, backend, stop) = server().await;
+    let server = TestServer::start().await;
     // Modern stateless calls carry their own metadata. Legacy initialize is tested above.
     let body = rpc(
         "tools/call",
@@ -153,11 +237,12 @@ async fn invalid_tool_arguments_never_reach_the_editor() {
         }}),
     );
     let response = reqwest::Client::new()
-        .post(&url)
+        .post(&server.url)
         .header("Accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", "2026-07-28")
         .header("Mcp-Method", "tools/call")
         .header("Mcp-Name", "hfs_edit")
+        .header("Authorization", server.bearer())
         .json(&body)
         .send()
         .await
@@ -167,13 +252,13 @@ async fn invalid_tool_arguments_never_reach_the_editor() {
         value["error"].is_object() || value["result"]["isError"] == true,
         "{value}"
     );
-    assert_eq!(*backend.calls.lock().unwrap(), 0);
-    stop.cancel();
+    assert_eq!(*server.backend.calls.lock().unwrap(), 0);
+    server.stop.cancel();
 }
 
 #[tokio::test]
 async fn modern_stateless_client_can_call_the_visible_project_without_initialization() {
-    let (url, backend, stop) = server().await;
+    let server = TestServer::start().await;
     let body = rpc(
         "tools/call",
         json!({"name":"hfs_get_context","arguments":{},"_meta":{
@@ -183,11 +268,12 @@ async fn modern_stateless_client_can_call_the_visible_project_without_initializa
         }}),
     );
     let response = reqwest::Client::new()
-        .post(&url)
+        .post(&server.url)
         .header("Accept", "application/json, text/event-stream")
         .header("MCP-Protocol-Version", "2026-07-28")
         .header("Mcp-Method", "tools/call")
         .header("Mcp-Name", "hfs_get_context")
+        .header("Authorization", server.bearer())
         .json(&body)
         .send()
         .await
@@ -197,6 +283,6 @@ async fn modern_stateless_client_can_call_the_visible_project_without_initializa
         value["result"]["structuredContent"]["revision"], "visible-project-7",
         "{value}"
     );
-    assert_eq!(*backend.calls.lock().unwrap(), 1);
-    stop.cancel();
+    assert_eq!(*server.backend.calls.lock().unwrap(), 1);
+    server.stop.cancel();
 }

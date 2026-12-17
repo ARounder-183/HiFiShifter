@@ -1,142 +1,89 @@
-//! Lightweight newline-delimited `stdio` -> Streamable HTTP loopback proxy.
+//! Newline-delimited `stdio` -> Streamable HTTP loopback proxy with concurrent
+//! request routing, cancellation forwarding, bounded frames and bearer auth.
 //!
 //! Enables stdio-only MCP clients to connect via `HiFiShifter --mcp-stdio`
-//! without adding duplicate state or opening a second copy of the project.
+//! without adding duplicate state or opening a second copy of the project. The
+//! bridge reads the bearer token from the protected discovery lease, never from
+//! a URL query parameter.
 
-use std::io::{BufRead, Write};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
 
-/// Forward newline-delimited JSON-RPC messages from `reader` to `endpoint` over
-/// loopback HTTP and write JSON responses to `writer`.
-pub async fn proxy_stdio_streams<R, W>(
-    endpoint: &str,
-    reader: R,
-    mut writer: W,
-) -> Result<(), String>
-where
-    R: tokio::io::AsyncRead + Unpin,
-    W: tokio::io::AsyncWrite + Unpin,
-{
-    let parsed =
-        axum::http::Uri::try_from(endpoint).map_err(|e| format!("invalid endpoint: {e}"))?;
-    let host = parsed
-        .authority()
-        .map(|a| a.as_str().to_string())
-        .ok_or_else(|| "endpoint missing host:port authority".to_string())?;
-    if !host.starts_with("127.0.0.1:")
-        && !host.starts_with("[::1]:")
-        && !host.starts_with("localhost:")
-    {
-        return Err("MCP stdio bridge only connects to loopback endpoints".into());
-    }
+use futures::stream::{FuturesUnordered, StreamExt};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 
-    let mut lines = tokio::io::BufReader::new(reader).lines();
-    let mut session_id: Option<String> = None;
-    let mut negotiated_protocol_version: Option<String> = None;
+use crate::discovery::validate_endpoint_url;
 
-    while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let payload: serde_json::Value = match serde_json::from_str(trimmed) {
-            Ok(val) => val,
-            Err(err) => {
-                let err_resp = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": null,
-                    "error": { "code": -32700, "message": format!("Parse error: {err}") }
-                });
-                let mut out = serde_json::to_string(&err_resp).unwrap_or_default();
-                out.push('\n');
-                writer
-                    .write_all(out.as_bytes())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                writer.flush().await.map_err(|e| e.to_string())?;
-                continue;
-            }
-        };
-        let is_notification = payload.get("id").is_none();
-        let method = payload.get("method").and_then(serde_json::Value::as_str);
-        let request_protocol_version =
-            protocol_version_for_request(&payload, negotiated_protocol_version.as_deref());
-        match post_json_rpc(
-            &host,
-            parsed.path(),
-            trimmed,
-            session_id.as_deref(),
-            request_protocol_version.as_deref(),
-        )
-        .await
-        {
-            Ok((new_session, response_body)) => {
-                if let Some(sid) = new_session {
-                    session_id = Some(sid);
-                }
-                if !is_notification && !response_body.trim().is_empty() {
-                    let compact = extract_json_rpc_line(&response_body);
-                    if method == Some("initialize") {
-                        // Use the version actually negotiated by the server for
-                        // all following requests (including notifications).
-                        if let Ok(value) =
-                            serde_json::from_str::<serde_json::Value>(compact.as_str())
-                        {
-                            if value
-                                .get("result")
-                                .is_some_and(serde_json::Value::is_object)
-                            {
-                                negotiated_protocol_version = value
-                                    .pointer("/result/protocolVersion")
-                                    .and_then(serde_json::Value::as_str)
-                                    .filter(|version| !version.trim().is_empty())
-                                    .map(str::to_owned)
-                                    .or(request_protocol_version.clone());
-                            }
-                        }
-                    }
-                    if !compact.is_empty() {
-                        writer
-                            .write_all(compact.as_bytes())
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        writer.write_all(b"\n").await.map_err(|e| e.to_string())?;
-                        writer.flush().await.map_err(|e| e.to_string())?;
-                    }
-                }
-            }
-            Err(err) => {
-                if !is_notification {
-                    let id = payload
-                        .get("id")
-                        .cloned()
-                        .unwrap_or(serde_json::Value::Null);
-                    let err_resp = serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": -32000, "message": format!("HiFiShifter MCP unreachable at {endpoint}: {err}") }
-                    });
-                    let mut out = serde_json::to_string(&err_resp).unwrap_or_default();
-                    out.push('\n');
-                    writer
-                        .write_all(out.as_bytes())
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    writer.flush().await.map_err(|e| e.to_string())?;
-                }
-            }
-        }
-    }
-    Ok(())
+pub const MAX_STDIO_LINE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+
+#[derive(Debug, Default)]
+struct SessionState {
+    session_id: Option<String>,
+    negotiated_protocol: Option<String>,
+    initialize_params: Option<serde_json::Value>,
 }
 
-/// Decide the `MCP-Protocol-Version` header for one forwarded JSON-RPC message.
-///
-/// `initialize` must mirror `params.protocolVersion` from the body (never a
-/// hard-coded default), because the server rejects a mismatch before it can
-/// negotiate. Later requests use the version returned by the initialize result.
-/// Modern stateless requests carry their version in
-/// `params._meta["io.modelcontextprotocol/protocolVersion"]`.
+#[derive(Debug)]
+struct HttpResult {
+    session_id: Option<String>,
+    body: String,
+}
+
+#[derive(Debug)]
+enum PostError {
+    Http { status: u16, body: String },
+    Timeout,
+    TooLarge,
+    Protocol(String),
+    Io(String),
+}
+
+impl PostError {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::Http { status: 401, .. } => "MCP_UNAUTHORIZED",
+            Self::Http {
+                status: 404 | 410, ..
+            } => "SESSION_EXPIRED",
+            Self::Http { status: 403, .. } => "MCP_FORBIDDEN",
+            Self::Timeout => "MCP_TIMEOUT",
+            Self::TooLarge => "MCP_RESPONSE_TOO_LARGE",
+            _ => "MCP_UNREACHABLE",
+        }
+    }
+
+    fn message(&self, endpoint: &str) -> String {
+        match self {
+            Self::Http { status, body } => {
+                format!("HiFiShifter MCP returned HTTP {status} at {endpoint}: {body}")
+            }
+            Self::Timeout => format!("HiFiShifter MCP request timed out at {endpoint}"),
+            Self::TooLarge => format!(
+                "HiFiShifter MCP response exceeded the {MAX_RESPONSE_BYTES} byte stdio limit"
+            ),
+            Self::Protocol(message) => format!("HiFiShifter MCP protocol error: {message}"),
+            Self::Io(message) => format!("HiFiShifter MCP unreachable at {endpoint}: {message}"),
+        }
+    }
+
+    fn retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Http {
+                status: 404 | 410 | 429 | 500..=599,
+                ..
+            } | Self::Timeout
+                | Self::Io(_)
+        )
+    }
+}
+
 fn protocol_version_for_request(
     payload: &serde_json::Value,
     negotiated: Option<&str>,
@@ -167,55 +114,104 @@ fn protocol_version_for_request(
         .map(str::to_owned)
 }
 
-/// Blocking entrypoint suitable for `HiFiShifter --mcp-stdio` CLI invocation.
-pub fn run_blocking_stdio_bridge(endpoint: &str) -> Result<(), String> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
+async fn read_line_limited<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max: usize,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut out = Vec::new();
+    loop {
+        let (found_newline, consumed) = {
+            let buf = reader.fill_buf().await?;
+            if buf.is_empty() {
+                return if out.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(out))
+                };
+            }
+            let newline = buf.iter().position(|byte| *byte == b'\n');
+            let take = newline.map(|index| index + 1).unwrap_or(buf.len());
+            if out.len().saturating_add(take) > max {
+                reader.consume(take);
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("stdio line exceeds {max} bytes"),
+                ));
+            }
+            out.extend_from_slice(&buf[..take]);
+            (newline.is_some(), take)
+        };
+        reader.consume(consumed);
+        if found_newline {
+            return Ok(Some(out));
+        }
+    }
+}
+
+async fn write_json_line<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    value: &serde_json::Value,
+) -> Result<(), String> {
+    let mut line = serde_json::to_string(value).unwrap_or_else(|_| "{}".into());
+    line.push('\n');
+    writer
+        .write_all(line.as_bytes())
+        .await
         .map_err(|e| e.to_string())?;
-    rt.block_on(async {
-        let stdin = tokio::io::stdin();
-        let stdout = tokio::io::stdout();
-        proxy_stdio_streams(endpoint, stdin, stdout).await
+    writer.flush().await.map_err(|e| e.to_string())
+}
+
+fn error_response(
+    id: serde_json::Value,
+    code: i64,
+    message: String,
+    data: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message, "data": data }
     })
 }
 
-fn extract_json_rpc_line(raw: &str) -> String {
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
-        return serde_json::to_string(&v).unwrap_or_default();
-    }
-    for line in raw.lines() {
-        if let Some(data) = line.strip_prefix("data:") {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(data.trim()) {
-                if v.get("result").is_some() || v.get("error").is_some() {
-                    return serde_json::to_string(&v).unwrap_or_default();
-                }
-            }
-        }
-    }
-    String::new()
+fn parse_error_line(line: &str) -> serde_json::Value {
+    error_response(
+        serde_json::Value::Null,
+        -32700,
+        format!("Parse error: {line}"),
+        serde_json::json!({ "retryable": false }),
+    )
 }
 
-/// Minimal dependency-free HTTP/1.1 loopback POST so `hifishifter-mcp` does not
-/// pull an HTTP client library into production builds.
+fn response_protocol_version(body: &str) -> Option<String> {
+    let compact = extract_json_rpc_line(body);
+    let value: serde_json::Value = serde_json::from_str(&compact).ok()?;
+    value
+        .pointer("/result/protocolVersion")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+}
+
 async fn post_json_rpc(
     authority: &str,
     path: &str,
     body: &str,
+    auth_token: Option<&str>,
     session_id: Option<&str>,
     protocol_version: Option<&str>,
-) -> Result<(Option<String>, String), String> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt as _};
-
-    let stream = tokio::net::TcpStream::connect(authority)
+) -> Result<HttpResult, PostError> {
+    let stream = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(authority))
         .await
-        .map_err(|e| e.to_string())?;
-    let (mut rd, mut wr) = stream.into_split();
+        .map_err(|_| PostError::Timeout)?
+        .map_err(|error| PostError::Io(error.to_string()))?;
+    let (rd, mut wr) = stream.into_split();
 
     let mut req = format!(
         "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n"
     );
+    if let Some(token) = auth_token.filter(|token| !token.trim().is_empty()) {
+        req.push_str(&format!("Authorization: Bearer {}\r\n", token.trim()));
+    }
     if let Some(version) = protocol_version {
         req.push_str(&format!("MCP-Protocol-Version: {version}\r\n"));
     }
@@ -227,55 +223,410 @@ async fn post_json_rpc(
         req.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
     }
     req.push_str("\r\n");
-    wr.write_all(req.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    wr.write_all(body.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    wr.flush().await.map_err(|e| e.to_string())?;
 
-    let mut buf = Vec::new();
-    rd.read_to_end(&mut buf).await.map_err(|e| e.to_string())?;
+    let write_and_read = async {
+        wr.write_all(req.as_bytes())
+            .await
+            .map_err(|error| PostError::Io(error.to_string()))?;
+        wr.write_all(body.as_bytes())
+            .await
+            .map_err(|error| PostError::Io(error.to_string()))?;
+        wr.flush()
+            .await
+            .map_err(|error| PostError::Io(error.to_string()))?;
+
+        let mut limited = rd.take((MAX_RESPONSE_BYTES + 1) as u64);
+        let mut buf = Vec::new();
+        limited
+            .read_to_end(&mut buf)
+            .await
+            .map_err(|error| PostError::Io(error.to_string()))?;
+        if buf.len() > MAX_RESPONSE_BYTES {
+            return Err(PostError::TooLarge);
+        }
+        Ok::<Vec<u8>, PostError>(buf)
+    };
+    let buf = tokio::time::timeout(REQUEST_TIMEOUT, write_and_read)
+        .await
+        .map_err(|_| PostError::Timeout)??;
     let text = String::from_utf8_lossy(&buf);
     let (headers_raw, rest) = text
         .split_once("\r\n\r\n")
-        .ok_or_else(|| "malformed HTTP response".to_string())?;
-
-    let mut lines = headers_raw.lines();
-    let status_line = lines.next().unwrap_or_default();
-    let status_code: u16 = status_line
+        .ok_or_else(|| PostError::Protocol("malformed HTTP response".into()))?;
+    let mut header_lines = headers_raw.lines();
+    let status_line = header_lines.next().unwrap_or_default();
+    let status: u16 = status_line
         .split_whitespace()
         .nth(1)
-        .and_then(|s| s.parse().ok())
+        .and_then(|value| value.parse().ok())
         .unwrap_or(500);
-
     let mut returned_session = None;
     let mut chunked = false;
-    for header in lines {
-        if let Some((k, v)) = header.split_once(':') {
-            if k.eq_ignore_ascii_case("mcp-session-id") {
-                returned_session = Some(v.trim().to_string());
-            } else if k.eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
+    for header in header_lines {
+        if let Some((key, value)) = header.split_once(':') {
+            if key.eq_ignore_ascii_case("mcp-session-id") {
+                returned_session = Some(value.trim().to_string());
+            } else if key.eq_ignore_ascii_case("transfer-encoding")
+                && value.to_ascii_lowercase().contains("chunked")
             {
                 chunked = true;
             }
         }
     }
-
     let decoded_body = if chunked {
         decode_chunked(rest)
     } else {
         rest.to_string()
     };
-
-    if status_code >= 400 {
-        return Err(format!("HTTP {status_code}: {decoded_body}"));
+    if status >= 400 {
+        return Err(PostError::Http {
+            status,
+            body: decoded_body,
+        });
     }
-    let _ = <std::io::Cursor<&[u8]> as BufRead>::lines;
-    let _ = <Vec<u8> as Write>::flush;
-    Ok((returned_session, decoded_body))
+    Ok(HttpResult {
+        session_id: returned_session,
+        body: decoded_body,
+    })
+}
+
+async fn initialize_session(
+    authority: &str,
+    path: &str,
+    auth_token: Option<&str>,
+    params: &serde_json::Value,
+    state: &mut SessionState,
+) -> Result<(), PostError> {
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "__hfs_stdio_reinitialize__",
+        "method": "initialize",
+        "params": params.clone(),
+    });
+    let text = body.to_string();
+    let protocol = params
+        .get("protocolVersion")
+        .and_then(serde_json::Value::as_str);
+    let result = post_json_rpc(authority, path, &text, auth_token, None, protocol).await?;
+    if let Some(sid) = result.session_id.clone() {
+        state.session_id = Some(sid);
+    }
+    if let Some(version) = response_protocol_version(&result.body) {
+        state.negotiated_protocol = Some(version);
+    }
+    state.initialize_params = Some(params.clone());
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn process_request_line(
+    endpoint: &str,
+    authority: &str,
+    path: &str,
+    auth_token: Option<&str>,
+    raw_line: String,
+    payload: serde_json::Value,
+    session_gate: Arc<tokio::sync::Mutex<()>>,
+    state: Arc<tokio::sync::Mutex<SessionState>>,
+) -> Option<String> {
+    let is_notification = payload.get("id").is_none();
+    let method = payload
+        .get("method")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let id = payload
+        .get("id")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+
+    if method.as_deref() == Some("initialize") {
+        // Hold the gate for the whole initialize round trip: later requests
+        // wait only until this handshake completes, then run concurrently.
+        let _guard = session_gate.lock().await;
+        let mut state_guard = state.lock().await;
+        let protocol = protocol_version_for_request(&payload, None);
+        match post_json_rpc(
+            authority,
+            path,
+            &raw_line,
+            auth_token,
+            None,
+            protocol.as_deref(),
+        )
+        .await
+        {
+            Ok(result) => {
+                if let Some(sid) = result.session_id.clone() {
+                    state_guard.session_id = Some(sid);
+                }
+                if let Some(version) = response_protocol_version(&result.body) {
+                    state_guard.negotiated_protocol = Some(version);
+                }
+                state_guard.initialize_params = payload.get("params").cloned();
+                if is_notification {
+                    None
+                } else {
+                    let compact = extract_json_rpc_line(&result.body);
+                    (!compact.is_empty()).then_some(compact)
+                }
+            }
+            Err(error) => {
+                drop(state_guard);
+                if is_notification {
+                    None
+                } else {
+                    Some(
+                        error_response(
+                            id,
+                            -32000,
+                            error.message(endpoint),
+                            serde_json::json!({
+                                "code": error.code(),
+                                "retryable": error.retryable(),
+                            }),
+                        )
+                        .to_string(),
+                    )
+                }
+            }
+        }
+    } else {
+        let (session_id, protocol, initialize_params) = {
+            let _guard = session_gate.lock().await;
+            let state_guard = state.lock().await;
+            (
+                state_guard.session_id.clone(),
+                protocol_version_for_request(&payload, state_guard.negotiated_protocol.as_deref()),
+                state_guard.initialize_params.clone(),
+            )
+            // guard and state_guard drop here, before the long HTTP request
+        };
+        let result = post_json_rpc(
+            authority,
+            path,
+            &raw_line,
+            auth_token,
+            session_id.as_deref(),
+            protocol.as_deref(),
+        )
+        .await;
+        let result = match result {
+            Err(PostError::Http {
+                status: 404 | 410, ..
+            }) if method.as_deref() != Some("initialize") => {
+                if let Some(params) = initialize_params {
+                    let _guard = session_gate.lock().await;
+                    let mut state_guard = state.lock().await;
+                    state_guard.session_id = None;
+                    if initialize_session(authority, path, auth_token, &params, &mut state_guard)
+                        .await
+                        .is_ok()
+                    {
+                        let new_sid = state_guard.session_id.clone();
+                        let new_protocol = protocol_version_for_request(
+                            &payload,
+                            state_guard.negotiated_protocol.as_deref(),
+                        );
+                        drop(state_guard);
+                        post_json_rpc(
+                            authority,
+                            path,
+                            &raw_line,
+                            auth_token,
+                            new_sid.as_deref(),
+                            new_protocol.as_deref(),
+                        )
+                        .await
+                    } else {
+                        post_json_rpc(
+                            authority,
+                            path,
+                            &raw_line,
+                            auth_token,
+                            None,
+                            protocol.as_deref(),
+                        )
+                        .await
+                    }
+                } else {
+                    post_json_rpc(
+                        authority,
+                        path,
+                        &raw_line,
+                        auth_token,
+                        None,
+                        protocol.as_deref(),
+                    )
+                    .await
+                }
+            }
+            other => other,
+        };
+        match result {
+            Ok(response) => {
+                if is_notification {
+                    None
+                } else {
+                    let compact = extract_json_rpc_line(&response.body);
+                    (!compact.is_empty()).then_some(compact)
+                }
+            }
+            Err(error) => {
+                if is_notification {
+                    None
+                } else {
+                    Some(
+                        error_response(
+                            id,
+                            -32000,
+                            error.message(endpoint),
+                            serde_json::json!({
+                                "code": error.code(),
+                                "retryable": error.retryable(),
+                            }),
+                        )
+                        .to_string(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Forward newline-delimited JSON-RPC messages from `reader` to `endpoint` over
+/// loopback HTTP and write JSON responses to `writer`. Requests run concurrently;
+/// a slow request never blocks later reads or notifications/cancelled.
+pub async fn proxy_stdio_streams_with_auth<R, W>(
+    endpoint: &str,
+    auth_token: Option<&str>,
+    reader: R,
+    mut writer: W,
+) -> Result<(), String>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let normalized = validate_endpoint_url(endpoint)?;
+    let uri = axum::http::Uri::try_from(normalized.as_str())
+        .map_err(|error| format!("invalid endpoint: {error}"))?;
+    let authority = uri
+        .authority()
+        .map(|authority| authority.as_str().to_string())
+        .ok_or_else(|| "endpoint missing host:port authority".to_string())?;
+    let path = uri.path().to_string();
+    let session_gate = Arc::new(tokio::sync::Mutex::new(()));
+    let state = Arc::new(tokio::sync::Mutex::new(SessionState::default()));
+    let mut lines = BufReader::new(reader);
+    let mut in_flight = FuturesUnordered::new();
+    let mut eof = false;
+
+    loop {
+        if eof && in_flight.is_empty() {
+            break;
+        }
+        tokio::select! {
+            line = read_line_limited(&mut lines, MAX_STDIO_LINE_BYTES), if !eof => {
+                match line {
+                    Ok(Some(bytes)) => {
+                        let line = String::from_utf8_lossy(&bytes);
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let payload: serde_json::Value = match serde_json::from_str(trimmed) {
+                            Ok(value) => value,
+                            Err(error) => {
+                                let response = parse_error_line(&error.to_string());
+                                write_json_line(&mut writer, &response).await?;
+                                continue;
+                            }
+                        };
+                        let owned_endpoint = endpoint.to_string();
+                        let owned_authority = authority.clone();
+                        let owned_path = path.clone();
+                        let owned_token = auth_token.map(str::to_owned);
+                        let gate = session_gate.clone();
+                        let shared_state = state.clone();
+                        let raw = trimmed.to_string();
+                        in_flight.push(async move {
+                            process_request_line(
+                                &owned_endpoint,
+                                &owned_authority,
+                                &owned_path,
+                                owned_token.as_deref(),
+                                raw,
+                                payload,
+                                gate,
+                                shared_state,
+                            )
+                            .await
+                        });
+                    }
+                    Ok(None) => {
+                        eof = true;
+                    }
+                    Err(error) => {
+                        // The stream framing is lost after an overlong line.
+                        let response = error_response(
+                            serde_json::Value::Null,
+                            -32000,
+                            format!("stdio bridge rejected input: {error}"),
+                            serde_json::json!({ "code": "MCP_LINE_TOO_LARGE", "retryable": false }),
+                        );
+                        write_json_line(&mut writer, &response).await?;
+                        eof = true;
+                    }
+                }
+            }
+            Some(response) = in_flight.next(), if !in_flight.is_empty() => {
+                if let Some(line) = response {
+                    writer.write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
+                    writer.write_all(b"\n").await.map_err(|e| e.to_string())?;
+                    writer.flush().await.map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Backwards-compatible no-auth entrypoint for tests and unauthenticated mock servers.
+pub async fn proxy_stdio_streams<R, W>(endpoint: &str, reader: R, writer: W) -> Result<(), String>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    proxy_stdio_streams_with_auth(endpoint, None, reader, writer).await
+}
+
+/// Blocking entrypoint suitable for `HiFiShifter --mcp-stdio` CLI invocation.
+pub fn run_blocking_stdio_bridge(endpoint: &str, auth_token: Option<&str>) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|error| error.to_string())?;
+    rt.block_on(async {
+        let stdin = tokio::io::stdin();
+        let stdout = tokio::io::stdout();
+        proxy_stdio_streams_with_auth(endpoint, auth_token, stdin, stdout).await
+    })
+}
+
+fn extract_json_rpc_line(raw: &str) -> String {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.trim()) {
+        return serde_json::to_string(&value).unwrap_or_default();
+    }
+    for line in raw.lines() {
+        if let Some(data) = line.strip_prefix("data:") {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(data.trim()) {
+                if value.get("result").is_some() || value.get("error").is_some() {
+                    return serde_json::to_string(&value).unwrap_or_default();
+                }
+            }
+        }
+    }
+    String::new()
 }
 
 fn decode_chunked(input: &str) -> String {
@@ -283,10 +634,10 @@ fn decode_chunked(input: &str) -> String {
     let mut pos = 0usize;
     let mut out = Vec::new();
     while pos < bytes.len() {
-        let Some(rel_end) = input[pos..].find("\r\n") else {
+        let Some(relative_end) = input[pos..].find("\r\n") else {
             break;
         };
-        let size_hex = input[pos..pos + rel_end]
+        let size_hex = input[pos..pos + relative_end]
             .split(';')
             .next()
             .unwrap_or("")
@@ -294,7 +645,7 @@ fn decode_chunked(input: &str) -> String {
         let Ok(size) = usize::from_str_radix(size_hex, 16) else {
             break;
         };
-        pos += rel_end + 2;
+        pos += relative_end + 2;
         if size == 0 || pos + size > bytes.len() {
             break;
         }

@@ -606,6 +606,10 @@ export interface HistoryRecordSummary {
      * 缺省按 `"local"` 处理（独立 App / 旧后端）。
      */
     backend?: "local" | "host";
+    /** 操作来源：`"human"`（默认）/ `"agent"`（MCP）/ `"import"`。 */
+    source?: "human" | "agent" | "import";
+    /** Agent 批次的简短标签（来自 `hfs_edit.label`），仅用于展示。 */
+    detailLabel?: string | null;
 }
 
 /**

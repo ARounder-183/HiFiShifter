@@ -472,6 +472,13 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         return () => window.removeEventListener("hifi:openEditDialog", handler);
     }, []);
 
+    // 状态栏的 MCP 徽标点击 → 打开 Agent MCP 设置（同一份对话框宿主）。
+    useEffect(() => {
+        const open = () => setMcpDialogOpen(true);
+        window.addEventListener("hifi:openMcpDialog", open);
+        return () => window.removeEventListener("hifi:openMcpDialog", open);
+    }, []);
+
     /**
      * 获取某个操作的快捷键显示文本（未绑定 / 无绑定时返回空字符串，不显示）。
      *

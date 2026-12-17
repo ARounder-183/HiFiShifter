@@ -106,7 +106,7 @@ impl EditorSession {
                 self.refresh_display_from_document();
                 self.mark_dirty();
             }
-            self.render_requested.store(true, Ordering::Release);
+            self.request_render();
             self.notify_timeline();
         }
         self.note_authority_step();
@@ -311,7 +311,7 @@ impl EditorSession {
                 );
                 self.refresh_display_from_document();
                 if curve_changed {
-                    self.render_requested.store(true, Ordering::Release);
+                    self.request_render();
                 } else {
                     self.mark_metadata_dirty();
                 }

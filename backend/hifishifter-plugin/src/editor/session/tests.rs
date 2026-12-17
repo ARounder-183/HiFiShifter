@@ -4715,6 +4715,67 @@ fn two_long_tracks_update_atomically_with_old_ready_audio_inside_pcm_budget() {
     }
     assert_eq!(budget.used(), baseline);
 }
+/// 一次编辑只应安装一轮自动渲染。旧逻辑在渲染在途时按 `render_requested`
+/// 反复延后 deadline，完成后这个无主 deadline 又会启动一轮没有请求的重复渲染。
+#[test]
+fn one_edit_starts_exactly_one_automatic_render() {
+    let (model, owner, _identity) = fixture();
+    let editor = owner.editor_session().unwrap();
+    wait_for_source_files(&editor);
+    let settle_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if !editor.state()["pending"].as_bool().unwrap()
+            && editor.render_task.lock_or_recover().is_none()
+        {
+            break;
+        }
+        assert!(Instant::now() < settle_deadline, "{:?}", editor.state());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let track_id = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .tracks[0]
+        .id
+        .clone();
+    let (reply, rx) = mpsc::channel();
+    let (events, _) = mpsc::sync_channel(128);
+    let sink = UiSink {
+        view_id: "one-render-per-edit".into(),
+        reply,
+        events,
+        closed: Arc::new(AtomicBool::new(false)),
+    };
+    let starts_before = editor.render_starts.load(Ordering::Acquire);
+    call(
+        &editor,
+        &sink,
+        &rx,
+        1,
+        "set_track_state",
+        json!({"trackId": track_id, "volume": 0.5}),
+    );
+    let generation = editor.generation.load(Ordering::Acquire);
+    let applied_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if editor.applied.load(Ordering::Acquire) == generation
+            && !editor.state()["pending"].as_bool().unwrap()
+        {
+            break;
+        }
+        assert!(Instant::now() < applied_deadline, "{:?}", editor.state());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // 旧 deadline 约 50 ms 后就会点火；等足并直接数任务安装次数，
+    // 免得重复渲染在 `rendering` 可见阈值之前以 `pending=false` 藏身。
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        editor.render_starts.load(Ordering::Acquire) - starts_before,
+        1,
+        "一次编辑必须只安装一轮自动渲染"
+    );
+    model.session().close();
+}
 /// 等待分析文件 mtime 稳定：后台分析线程可能仍在写同一文件，抢在写入前采样
 /// 会把"复用分析文件"误判成"重写分析文件"。
 fn wait_for_stable_mtime(

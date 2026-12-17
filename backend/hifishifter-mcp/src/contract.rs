@@ -17,6 +17,16 @@ use crate::voicebank::{PhoneSegment, ReviewState, ScopedTag, SyllableSegment, Tr
 pub const PLAYBACK_RATE_MIN: f64 = 0.1;
 pub const PLAYBACK_RATE_MAX: f64 = 10.0;
 
+/// Default safety budgets for request-driven offline rendering and list inputs.
+pub const MAX_EXPORT_PCM_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_COMPARE_GROUPS: usize = 16;
+pub const MAX_COMPARE_TOTAL_PCM_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_ID_ARRAY_ITEMS: usize = 256;
+pub const MAX_MIDI_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_MIDI_TRACKS: usize = 256;
+pub const MAX_MIDI_NOTES_PER_FILE: usize = 200_000;
+pub const MAX_MIDI_EXPRESSION_PER_FILE: usize = 1_000_000;
+
 /// Bounded MCP-side budgets for MIDI edits (the kernel additionally caps the
 /// persistent take at 1,000,000 notes; these are the per-request API budgets).
 pub const MIDI_MAX_OPS_PER_EDIT: usize = 64;
@@ -113,6 +123,17 @@ pub enum McpErrorCode {
     TakeNotFound,
     NotAMidiTake,
     MidiContentConflict,
+    McpCancelled,
+    McpBusy,
+    McpUnauthorized,
+    McpForbidden,
+    McpReadOnly,
+    McpUiControlDisabled,
+    McpPathNotAllowed,
+    McpOverwriteDenied,
+    McpResourceLimit,
+    SessionExpired,
+    HumanEditWouldBeUndone,
 }
 
 impl McpErrorCode {
@@ -152,6 +173,17 @@ impl McpErrorCode {
             Self::TakeNotFound => "TAKE_NOT_FOUND",
             Self::NotAMidiTake => "NOT_A_MIDI_TAKE",
             Self::MidiContentConflict => "MIDI_CONTENT_CONFLICT",
+            Self::McpCancelled => "MCP_CANCELLED",
+            Self::McpBusy => "MCP_BUSY",
+            Self::McpUnauthorized => "MCP_UNAUTHORIZED",
+            Self::McpForbidden => "MCP_FORBIDDEN",
+            Self::McpReadOnly => "MCP_READ_ONLY",
+            Self::McpUiControlDisabled => "MCP_UI_CONTROL_DISABLED",
+            Self::McpPathNotAllowed => "MCP_PATH_NOT_ALLOWED",
+            Self::McpOverwriteDenied => "MCP_OVERWRITE_DENIED",
+            Self::McpResourceLimit => "MCP_RESOURCE_LIMIT",
+            Self::SessionExpired => "SESSION_EXPIRED",
+            Self::HumanEditWouldBeUndone => "HUMAN_EDIT_WOULD_BE_UNDONE",
         }
     }
 }
@@ -390,6 +422,84 @@ pub enum Operation {
         #[serde(default)]
         selection: Option<Vec<usize>>,
     },
+    /// Import a Standard MIDI File as one or more real MIDI takes. All options map
+    /// to the GUI importer; note times are normalized to take source-domain seconds.
+    ImportMidiTake {
+        client_id: String,
+        path: String,
+        track_id: String,
+        start_sec: f64,
+        #[serde(default)]
+        track_indices: Vec<usize>,
+        #[serde(default)]
+        merge_tracks: Option<bool>,
+        #[serde(default)]
+        note_bpm_mode: Option<MidiNoteBpmModeSpec>,
+        #[serde(default)]
+        specified_bpm: Option<f64>,
+        #[serde(default)]
+        close_leading_gap: Option<bool>,
+        /// Must be explicit: true marks the imported take as a pitch source; false
+        /// imports data only. The GUI's implicit default is deliberately not used.
+        as_pitch_source: bool,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Replace an existing MIDI take's content from a .mid file using a content-hash CAS.
+    ReplaceMidiTake {
+        clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        expected_content_hash: String,
+        path: String,
+        #[serde(default)]
+        track_indices: Vec<usize>,
+        #[serde(default)]
+        merge_tracks: Option<bool>,
+        #[serde(default)]
+        note_bpm_mode: Option<MidiNoteBpmModeSpec>,
+        #[serde(default)]
+        specified_bpm: Option<f64>,
+        #[serde(default)]
+        close_leading_gap: Option<bool>,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Change MIDI audition monitoring only; never changes rendered audio.
+    SetMidiPreview {
+        clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        enabled: bool,
+        #[serde(default)]
+        gain_db: Option<f32>,
+        #[serde(default)]
+        timbre: Option<MidiPreviewTimbreSpec>,
+        #[serde(default)]
+        polyphony: Option<u16>,
+        #[serde(default)]
+        channels: Option<u16>,
+    },
+    /// Attach a source MIDI take as the target clip's pitch source in one undo step.
+    AttachMidiPitchSource {
+        clip_id: String,
+        source_clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        #[serde(default)]
+        options: Option<MidiPitchSourceOptionsSpec>,
+    },
+    /// Bake a pitch source into a new clip (optionally on a new track).
+    BakeMidiPitchSource {
+        source_clip_id: String,
+        #[serde(default)]
+        take_id: Option<String>,
+        expected_content_hash: String,
+        #[serde(default)]
+        target: Option<MidiBakeTargetSpec>,
+        #[serde(default)]
+        name: Option<String>,
+    },
     /// Apply a previously planned syllable arrangement atomically. The plan must
     /// still match its library revision and the current project version.
     ApplySyllablePlan {
@@ -517,6 +627,33 @@ pub enum MidiLegatoModeSpec {
     NextNote,
     NextNoteOverlap { overlap_sec: f64 },
     FixedLength { length_sec: f64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiNoteBpmModeSpec {
+    /// Keep the file's own tempo map (no scaling).
+    Midi,
+    /// Scale note/event times from the file's initial BPM to the project BPM.
+    Project,
+    /// Scale note/event times to an explicit BPM.
+    Specified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiPreviewTimbreSpec {
+    Triangle,
+    Saw,
+    SoftSine,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiBakeTargetSpec {
+    SameTrack,
+    NewTrackAbove,
+    NewTrackBelow,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
@@ -691,6 +828,8 @@ pub enum QueryKind {
     MidiNotes,
     /// One page of CC / pitch-bend / other expression events from a MIDI take.
     MidiExpression,
+    /// Read-only summary of a Standard MIDI File (tracks, notes, time range, tempo map).
+    MidiFile,
 }
 
 impl QueryKind {
@@ -713,6 +852,7 @@ impl QueryKind {
             Self::MidiTake => "midi_take",
             Self::MidiNotes => "midi_notes",
             Self::MidiExpression => "midi_expression",
+            Self::MidiFile => "midi_file",
         }
     }
 }
@@ -729,6 +869,9 @@ pub struct QueryRequest {
     /// `kind=midi_take|midi_notes|midi_expression`: take selector; omit to use the active take.
     #[serde(default)]
     pub take_id: Option<String>,
+    /// `kind=midi_file`: absolute path to a local .mid / .midi file.
+    #[serde(default)]
+    pub path: Option<String>,
     pub param: Option<String>,
     pub start_frame: Option<u32>,
     pub frame_count: Option<u32>,
@@ -763,6 +906,10 @@ pub struct QueryRequest {
 #[serde(deny_unknown_fields)]
 pub struct TargetRequest {
     pub track_id: Option<String>,
+    /// Return a compact first-look summary (track count, algorithms, parameter names)
+    /// instead of the full contract payload. Omitted = full payload for compatibility.
+    #[serde(default)]
+    pub summary: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -770,6 +917,10 @@ pub struct TargetRequest {
 pub struct HistoryRequest {
     pub expected_revision: String,
     pub action: HistoryAction,
+    /// Agent undo/redo is limited to Agent-created steps by default. Set true only
+    /// after the user has explicitly confirmed undoing human/import history.
+    #[serde(default)]
+    pub allow_human_undo: Option<bool>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1408,6 +1559,87 @@ pub enum EditorRequest {
     ComparePreview(ComparePreviewRequest),
     ExportAudio(ExportAudioRequest),
     VoicebankReview(VoicebankReviewRequest),
+    Guide(GuideRequest),
+    ExportMidi(ExportMidiRequest),
+}
+
+impl EditorRequest {
+    pub const fn tool_name(&self) -> &'static str {
+        match self {
+            Self::Context => "hfs_get_context",
+            Self::Workspace(_) => "hfs_set_workspace",
+            Self::Capabilities(_) => "hfs_get_edit_capabilities",
+            Self::Query(_) => "hfs_query",
+            Self::Edit(_) => "hfs_edit",
+            Self::History(_) => "hfs_history",
+            Self::Transport(_) => "hfs_transport",
+            Self::Save(_) => "hfs_save_project",
+            Self::Settings(_) => "hfs_settings",
+            Self::View(_) => "hfs_editor_view",
+            Self::Wait(_) => "hfs_wait_ready",
+            Self::RenderPreview(_) => "hfs_render_preview",
+            Self::Notebook(_) => "hfs_notebook",
+            Self::VoicebankOpen(_) => "hfs_voicebank_open",
+            Self::VoicebankQuery(_) => "hfs_voicebank_query",
+            Self::PlanSyllables(_) => "hfs_plan_syllables",
+            Self::PlanArrangement(_) => "hfs_plan_arrangement",
+            Self::ComparePreview(_) => "hfs_compare_preview",
+            Self::ExportAudio(_) => "hfs_export_audio",
+            Self::VoicebankReview(_) => "hfs_voicebank_review",
+            Self::Guide(_) => "hfs_get_guide",
+            Self::ExportMidi(_) => "hfs_export_midi",
+        }
+    }
+
+    pub const fn activity_phase(&self) -> &'static str {
+        match self {
+            Self::Edit(_) | Self::History(_) | Self::Notebook(_) | Self::Settings(_) => "editing",
+            Self::RenderPreview(_)
+            | Self::ComparePreview(_)
+            | Self::ExportAudio(_)
+            | Self::ExportMidi(_) => "rendering",
+            Self::Wait(_) => "waiting",
+            Self::View(_) | Self::Transport(_) => "controlling",
+            _ => "connected",
+        }
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            Self::Edit(request) => request.label.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// Read embedded workflow guidance without requiring access to the source repository.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GuideRequest {
+    /// One of: start, project-edit, midi, beat-transcription, audition-delivery,
+    /// voicebank, voicebank-production.
+    pub topic: String,
+    /// Optional output format; only "markdown" (the default) is supported.
+    #[serde(default)]
+    pub format: Option<String>,
+}
+
+/// Export one MIDI take (or selected notes) as a Standard MIDI File.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportMidiRequest {
+    pub clip_id: String,
+    #[serde(default)]
+    pub take_id: Option<String>,
+    /// Global note indices (same indexing as hfs_query(kind=midi_notes)). Omit for all.
+    #[serde(default)]
+    pub note_indices: Option<Vec<usize>>,
+    /// Absolute .mid/.midi output path inside an authorized file root.
+    pub output_path: String,
+    #[serde(default)]
+    pub overwrite: Option<bool>,
+    #[serde(default)]
+    pub expected_revision: Option<String>,
 }
 
 /// Set, clear or read the per-MCP-session local workspace. All preview and
