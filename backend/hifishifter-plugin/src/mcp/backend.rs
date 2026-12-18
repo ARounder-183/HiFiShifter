@@ -162,7 +162,9 @@ fn tool_availability() -> Value {
         })),
         "hfs_save_project": unsupported("the plug-in has no .hshp project; save the DAW project instead"),
         "hfs_project": unsupported("project lifecycle belongs to the DAW host"),
-        "hfs_set_workspace": unsupported("per-session file workspaces are not exposed in this version"),
+        "hfs_set_workspace": supported(json!({
+            "note": "Per-MCP-session local output workspace inside an authorized file root or the plug-in private output directory. Files only; never edits the document."
+        })),
         "hfs_settings": supported(json!({
             "permission_for_writes": "edit_document",
             "writes": ["set_project_stretch"]
@@ -171,7 +173,11 @@ fn tool_availability() -> Value {
             "permission_for_writes": "control_ui",
             "requires_view_attached": true
         })),
-        "hfs_render_preview": unsupported("offline preview rendering is not exposed in this version"),
+        "hfs_render_preview": supported(json!({
+            "max_duration_sec": 30,
+            "permission_for_files": ["file_roots", "allow_overwrite"],
+            "note": "Bounded <=30 s WAV preview of this document's mapped timeline, written locally to an authorized path or a workspace job directory. One render at a time; cancellable."
+        })),
         "hfs_notebook": supported(json!({
             "permission_for_writes": "edit_document"
         })),
@@ -180,9 +186,16 @@ fn tool_availability() -> Value {
         "hfs_plan_syllables": unsupported("voicebank planning is an App-only workflow"),
         "hfs_plan_arrangement": unsupported("arrangement planning is an App-only workflow"),
         "hfs_compare_preview": unsupported("preview compare is an App-only workflow"),
-        "hfs_export_audio": unsupported("audio export is not exposed in this version"),
+        "hfs_export_audio": supported(json!({
+            "permission_for_files": ["file_roots", "allow_overwrite"],
+            "formats": ["wav", "mp3", "flac"],
+            "note": "Exports this document's mapped timeline (explicit track_ids) to an authorized local path. Split-track export, media collection, project copy and voicebank fields are rejected as MCP_UNSUPPORTED_IN_PLUGIN."
+        })),
         "hfs_voicebank_review": unsupported("voicebank review is an App-only workflow"),
-        "hfs_export_midi": unsupported("MIDI export is not exposed in this version")
+        "hfs_export_midi": supported(json!({
+            "permission_for_files": ["file_roots", "allow_overwrite"],
+            "note": "Exports one MIDI take (optionally selected note_indices) to an authorized .mid/.midi path."
+        }))
     })
 }
 
@@ -269,7 +282,10 @@ fn use_target_value(shared: &Shared, session_id: &str, request: UseTargetRequest
 
 /// Resolve the session's target. Unbound sessions auto-bind only when there is
 /// exactly one target; more than one returns MCP_TARGET_REQUIRED with candidates.
-fn resolve_target(shared: &Shared, session_id: &str) -> Result<(Target, &'static str), Value> {
+pub(crate) fn resolve_target(
+    shared: &Shared,
+    session_id: &str,
+) -> Result<(Target, &'static str), Value> {
     let targets = targets::list();
     if let Some(bound) = shared.binding(session_id) {
         if let Some(target) = targets.iter().find(|target| target.target_id == bound) {
@@ -325,7 +341,7 @@ fn unwrap_command_response(response: Value) -> Result<Value, String> {
 }
 
 /// Run one plugin command through the external request path and wait for its reply.
-fn call_command(
+pub(crate) fn call_command(
     session: &crate::editor::session::EditorSession,
     command: &str,
     args: Value,
@@ -389,6 +405,18 @@ async fn handle(
         EditorRequest::Notebook(request) => notebook_value(shared, session_id, request).await,
         EditorRequest::Transport(request) => transport_value(shared, session_id, request).await,
         EditorRequest::View(request) => view_value(shared, session_id, request).await,
+        EditorRequest::Workspace(request) => {
+            super::render::workspace_value(shared, session_id, request)
+        }
+        EditorRequest::RenderPreview(request) => {
+            super::render::render_preview_value(shared, session_id, cancel, request).await
+        }
+        EditorRequest::ExportAudio(request) => {
+            super::render::export_audio_value(shared, session_id, cancel, request).await
+        }
+        EditorRequest::ExportMidi(request) => {
+            super::render::export_midi_value(shared, session_id, request).await
+        }
         other => unavailable_tool(
             other.tool_name(),
             "this tool is not part of the plug-in v1 surface",
@@ -425,6 +453,7 @@ async fn context_value(shared: &Arc<Shared>, session_id: &str) -> Value {
         "guide_version": guide::GUIDE_VERSION,
         "guide_topics": plugin_guide_topics(),
         "tool_availability": tool_availability(),
+        "workspace": super::render::workspace_status(shared, session_id),
         "scope_note": "The plug-in surface has no per-root-track scope revisions in v1; expected_scope is unsupported. Use whole-document expected_revision for writes.",
         "next_actions": ["hfs_get_guide", "hfs_query", "hfs_get_edit_capabilities"]
     })

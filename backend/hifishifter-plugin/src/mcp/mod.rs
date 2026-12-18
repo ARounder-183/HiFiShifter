@@ -8,9 +8,13 @@
 
 pub mod backend;
 pub mod hub;
+pub mod path_policy;
+pub mod render;
 pub mod targets;
 
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -109,6 +113,10 @@ pub(crate) struct Shared {
     ledger: Mutex<EditLedger>,
     /// In-flight editor-view requests waiting for the attached WebView to reply.
     view_requests: Mutex<HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
+    /// Per-MCP-session local output workspace (never persisted, never deletes files).
+    workspaces: Mutex<HashMap<String, PathBuf>>,
+    /// Process-wide preview/export slot: concurrency = 1 across the host process.
+    pub(crate) render_busy: AtomicBool,
 }
 
 impl Shared {
@@ -141,6 +149,34 @@ impl Shared {
 
     pub fn clear_session(&self, session_id: &str) {
         self.lock_sessions().remove(session_id);
+        self.workspaces
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(session_id);
+    }
+
+    /// The per-MCP-session local output workspace, if one was configured.
+    pub fn workspace(&self, session_id: &str) -> Option<PathBuf> {
+        self.workspaces
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(session_id)
+            .cloned()
+    }
+
+    pub fn set_workspace(&self, session_id: &str, path: Option<PathBuf>) {
+        let mut workspaces = self
+            .workspaces
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match path {
+            Some(path) => {
+                workspaces.insert(session_id.to_owned(), path);
+            }
+            None => {
+                workspaces.remove(session_id);
+            }
+        }
     }
 
     pub fn permissions(&self, target_id: &str) -> TargetPermissions {
@@ -191,6 +227,15 @@ impl Shared {
     pub fn reset(&self) {
         self.lock_sessions().clear();
         self.lock_permissions().clear();
+        self.workspaces
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        // render_busy is owned by the live RenderPermit: clearing it here while
+        // a cancelled render is still winding down would let a re-enabled Hub
+        // start a second render, and the old permit's Drop would then clear the
+        // flag under the new render (breaking process-wide concurrency = 1).
+        // Each permit clears the flag itself when its task ends.
         self.lock_ledger().entries.clear();
         self.view_requests
             .lock()

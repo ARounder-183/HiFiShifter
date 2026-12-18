@@ -359,6 +359,9 @@ struct MixRequest<'a> {
     sample_rate: u32,
     cancel: &'a Arc<AtomicBool>,
     progress: Option<hifishifter_kernel::mixdown::ProgressCallback>,
+    /// MCP export/preview may request a dry arrangement (`false`). Playback and
+    /// the UI export always apply pitch edits.
+    apply_pitch_edit: bool,
 }
 
 /// 一次导出请求：范围 + 编码目标。
@@ -370,6 +373,7 @@ pub(crate) struct ExportRequest<'a> {
     pub sample_rate: u32,
     pub cancel: Arc<AtomicBool>,
     pub progress: Option<hifishifter_kernel::mixdown::ProgressCallback>,
+    pub apply_pitch_edit: bool,
 }
 
 impl RenderInput {
@@ -716,6 +720,7 @@ impl RenderInput {
             sample_rate,
             cancel: &cancel,
             progress: progress.clone(),
+            apply_pitch_edit: true,
         })?;
         debug_assert_eq!(samples.len(), frames * 2);
         let mut snapshot = PlaybackSnapshot {
@@ -829,6 +834,7 @@ impl RenderInput {
             sample_rate,
             cancel,
             progress,
+            apply_pitch_edit,
         } = request;
         let frames = ((end - start) * sample_rate as f64).round() as usize;
         let run = |view: &TimelineState, lo: f64, hi: f64| {
@@ -837,7 +843,7 @@ impl RenderInput {
                 start_sec: lo,
                 end_sec: Some(hi),
                 stretch: hifishifter_kernel::time_stretch::resolved_external_stretch_algorithm(),
-                apply_pitch_edit: true,
+                apply_pitch_edit,
                 output: hifishifter_kernel::encode::OutputSpec::wav_32f(),
                 quality_preset: QualityPreset::Export,
                 cancel_flag: Some(cancel.clone()),
@@ -985,6 +991,7 @@ impl RenderInput {
             sample_rate,
             cancel,
             progress,
+            apply_pitch_edit,
         } = request;
         let Some(timeline) = &self.timeline else {
             return Err("export requires a mapped host timeline".into());
@@ -1004,6 +1011,7 @@ impl RenderInput {
             sample_rate,
             cancel: &cancel,
             progress,
+            apply_pitch_edit,
         })?;
         let mut encoder = hifishifter_kernel::encode::create_encoder(
             output_path,
@@ -1018,6 +1026,35 @@ impl RenderInput {
             encoder.push(chunk).map_err(|error| error.to_string())?;
         }
         encoder.finish().map_err(|error| error.to_string())
+    }
+
+    /// Render one bounded window to interleaved stereo samples on a worker
+    /// thread (plug-in MCP preview / export). Unlike [`Self::render_with_progress`]
+    /// this never returns a PlaybackSnapshot; it is the same mixdown math as
+    /// `export_range_to_file` without the encoder.
+    pub(crate) fn render_window_interleaved(
+        &self,
+        start_sec: f64,
+        end_sec: f64,
+        sample_rate: u32,
+        apply_pitch_edit: bool,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<(u16, Vec<f32>), String> {
+        let Some(timeline) = &self.timeline else {
+            return Err("render requires a mapped host timeline".into());
+        };
+        let sources = self.interleaved_sources(timeline, (start_sec, end_sec))?;
+        let samples = self.mix_interleaved(MixRequest {
+            timeline,
+            sources: &sources,
+            start_sec,
+            end_sec,
+            sample_rate,
+            cancel: &cancel,
+            progress: None,
+            apply_pitch_edit,
+        })?;
+        Ok((2, samples))
     }
 }
 
@@ -2145,6 +2182,7 @@ mod tests {
                 sample_rate: 44_100,
                 cancel: &cancel,
                 progress: None,
+                apply_pitch_edit: true,
             })
             .unwrap();
         assert!(
@@ -2165,6 +2203,7 @@ mod tests {
                 sample_rate: 44_100,
                 cancel,
                 progress: None,
+                apply_pitch_edit: true,
             })
             .unwrap();
         assert!(summary.bytes_written > 0, "必须真的写出数据");

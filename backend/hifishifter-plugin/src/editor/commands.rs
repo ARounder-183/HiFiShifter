@@ -637,6 +637,101 @@ mod lane_tests {
     }
 }
 
+/// Build one MIDI take's Standard MIDI File bytes for the plug-in MCP export
+/// surface. Runs on the actor thread; the MCP handler validates the output path
+/// and publishes the returned bytes atomically.
+fn mcp_build_midi_export(session: &EditorSession, input: &Value) -> Result<Value, String> {
+    use hifishifter_mcp_edit::draft::Failure;
+    let clip_id = input["clipId"]
+        .as_str()
+        .ok_or("clipId is required")?
+        .to_owned();
+    let take_id = input["takeId"].as_str();
+    let revision = session.mcp_revision();
+    let timeline = session
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
+    let (clip, take, data) =
+        match hifishifter_mcp_edit::midi::select_midi_take(&timeline, &clip_id, take_id) {
+            Ok(value) => value,
+            Err(error) => return Ok(error.value()),
+        };
+    let note_indices: Option<Vec<usize>> = match &input["noteIndices"] {
+        Value::Null => None,
+        value => Some(
+            serde_json::from_value::<Vec<usize>>(value.clone())
+                .map_err(|_| "noteIndices must be an array of non-negative integers".to_string())?,
+        ),
+    };
+    let mut export_data = data.clone();
+    if let Some(indices) = note_indices {
+        if indices.is_empty() {
+            return Ok(Failure::new(
+                "INVALID_ARGUMENT",
+                "note_indices must not be empty when provided",
+            )
+            .value());
+        }
+        if indices.len() > hifishifter_mcp_contract::MAX_ID_ARRAY_ITEMS {
+            return Ok(
+                Failure::new("MCP_RESOURCE_LIMIT", "note_indices exceeds the item budget").value(),
+            );
+        }
+        let mut picked = Vec::new();
+        for index in indices {
+            if index >= data.notes.len() {
+                return Ok(Failure::new(
+                    "INVALID_ARGUMENT",
+                    format!("note index {index} is out of range (len {})", data.notes.len()),
+                )
+                .with_details(json!({
+                    "index": index,
+                    "note_count": data.notes.len(),
+                    "next_action": "Read hfs_query(kind=midi_notes) and use its global index values."
+                }))
+                .value());
+            }
+            if !picked.contains(&index) {
+                picked.push(index);
+            }
+        }
+        picked.sort_unstable();
+        export_data.notes = picked
+            .iter()
+            .filter_map(|index| data.notes.get(*index).cloned())
+            .collect();
+        export_data.refresh_hash();
+    }
+    let bytes =
+        match hifishifter_kernel::midi_export::build_midi_take_bytes(&export_data, timeline.bpm) {
+            Ok(bytes) => bytes,
+            Err(error) => return Ok(Failure::new("SAVE_FAILED", error).value()),
+        };
+    let start = export_data
+        .notes
+        .iter()
+        .map(|note| note.start_sec)
+        .fold(f64::INFINITY, f64::min);
+    let end = export_data
+        .notes
+        .iter()
+        .map(|note| note.end_sec)
+        .fold(f64::NEG_INFINITY, f64::max);
+    use base64::Engine as _;
+    Ok(json!({
+        "ok": true,
+        "revision": revision,
+        "clip_id": clip.id,
+        "take_id": take.id,
+        "bytes_base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+        "note_count": export_data.notes.len(),
+        "expression_count": export_data.expression.len(),
+        "start_sec": if start.is_finite() { Some(start) } else { None },
+        "end_sec": if end.is_finite() { Some(end) } else { None },
+    }))
+}
+
 #[cfg(test)]
 mod export_request_tests {
     use super::*;
@@ -877,6 +972,7 @@ fn export_audio_to_file(
         sample_rate,
         cancel,
         progress: None,
+        apply_pitch_edit: true,
     });
     *EXPORT_CANCEL
         .lock()
@@ -3771,6 +3867,10 @@ pub(super) fn dispatch(
         // 【为什么这是"功能不全"里最大的一项】独立 App 一直能导出处理结果，
         // ARA 版此前**完全没有**这条路径 —— 用户在 Cubase 里做完处理却拿不出文件。
         "export_audio_advanced" => export_audio_to_file(session, &args(input)?),
+        // Plug-in MCP render/export: freeze a snapshot on the actor thread and
+        // build MIDI bytes here; the Hub renders/publishes off-thread.
+        "mcp_capture_render_snapshot" => crate::mcp::render::capture_snapshot(session),
+        "mcp_build_midi_export" => mcp_build_midi_export(session, &input),
         // 冲突预检：只解析目标路径，不渲染。前端据此弹出"是否覆盖"。
         "preview_export_audio_plan" => preview_export_audio_plan(&args(input)?),
         "cancel_export_audio" => {

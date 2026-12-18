@@ -29,6 +29,7 @@ mod analysis;
 mod host;
 mod import;
 pub(crate) mod mcp_edit;
+pub(crate) mod mcp_render;
 mod params;
 mod publish;
 mod render;

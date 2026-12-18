@@ -34,6 +34,8 @@ hifishifter-kernel = { path = "../hifishifter-kernel", default-features = false,
 hifishifter-host-link = { path = "../hifishifter-host-link" }
 hifishifter-clipboard = { path = "../hifishifter-clipboard" }
 blake3 = "1"
+# Receipt hashes for MCP-exported files (same crate/version as the App MCP path).
+sha2 = "0.10"
 arc-swap = "1.7"
 # ARA2 的桥。共享层只需要两块：
 #   * `plugin` —— `PluginModel` 那套语义 trait（文档模型 / 角色位）；
@@ -140,6 +142,8 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"
 [dev-dependencies]
 # 测试二进制在进入 main 前关闭 ONNX 异步预热（见 src/lib.rs 的 test_prewarm_guard）。
 ctor = "1.0.13"
+# 插件 MCP 路径策略 / 输出原子写测试的临时目录。
+tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
 # 一次性模型资源诊断使用系统进程峰值；产品构建不引入此测试专用API。
