@@ -3616,6 +3616,13 @@
       "title": "ExportMidiRequest",
       "type": "object"
     },
+    "hfs_get_context": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "No-argument request for `hfs_get_context`. It exists so the machine-readable\nschema bundle can describe the tool like every other one.",
+      "title": "ContextRequest",
+      "type": "object"
+    },
     "hfs_get_edit_capabilities": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3652,7 +3659,7 @@
           ]
         },
         "topic": {
-          "description": "One of: start, project-edit, midi, beat-transcription, audition-delivery,\nvoicebank, voicebank-production.",
+          "description": "One of: start, project-edit, midi, beat-transcription, audition-delivery,\nvoicebank, voicebank-production, computer-use.",
           "type": "string"
         }
       },

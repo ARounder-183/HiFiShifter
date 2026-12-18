@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-pub const GUIDE_VERSION: &str = "2026-12-19.1";
+pub const GUIDE_VERSION: &str = "2026-12-19.2";
 pub const RESOURCE_REFERENCE_MCP: &str = "hifishifter://reference/mcp";
 pub const RESOURCE_REFERENCE_API: &str = "hifishifter://reference/mcp-api";
 pub const GUIDE_RESOURCE_PREFIX: &str = "hifishifter://guide/";
@@ -16,6 +16,15 @@ pub struct GuideDoc {
     pub topic: &'static str,
     pub title: &'static str,
     pub markdown: &'static str,
+}
+
+/// One row of the single guide registry: topic, title and the embedded document.
+/// Adding a guide is one entry here plus the Markdown file; the topic list,
+/// titles, resources and error hints all read from this table.
+struct GuideSpec {
+    topic: &'static str,
+    title: &'static str,
+    markdown: fn() -> &'static str,
 }
 
 fn embedded_start() -> &'static str {
@@ -39,6 +48,9 @@ fn embedded_voicebank() -> &'static str {
 fn embedded_voicebank_production() -> &'static str {
     include_str!("../../../skills/hfs-use/音源制作/流程.md")
 }
+fn embedded_computer_use() -> &'static str {
+    include_str!("../../../skills/hfs-use/computer-use.md")
+}
 fn embedded_mcp_reference() -> &'static str {
     include_str!("../../../docs/mcp.md")
 }
@@ -46,49 +58,60 @@ fn embedded_api_reference() -> &'static str {
     include_str!("../../../docs/mcp-api-reference.md")
 }
 
-pub const GUIDE_TOPICS: &[&str] = &[
-    "start",
-    "project-edit",
-    "midi",
-    "beat-transcription",
-    "audition-delivery",
-    "voicebank",
-    "voicebank-production",
+const GUIDES: &[GuideSpec] = &[
+    GuideSpec {
+        topic: "start",
+        title: "HiFiShifter MCP quick start",
+        markdown: embedded_start,
+    },
+    GuideSpec {
+        topic: "project-edit",
+        title: "Project editing",
+        markdown: embedded_project_edit,
+    },
+    GuideSpec {
+        topic: "midi",
+        title: "MIDI workflow",
+        markdown: embedded_midi,
+    },
+    GuideSpec {
+        topic: "beat-transcription",
+        title: "Beat transcription",
+        markdown: embedded_beat,
+    },
+    GuideSpec {
+        topic: "audition-delivery",
+        title: "Audition and delivery",
+        markdown: embedded_audition,
+    },
+    GuideSpec {
+        topic: "voicebank",
+        title: "Voicebank assembly",
+        markdown: embedded_voicebank,
+    },
+    GuideSpec {
+        topic: "voicebank-production",
+        title: "Voicebank production",
+        markdown: embedded_voicebank_production,
+    },
+    GuideSpec {
+        topic: "computer-use",
+        title: "Computer Use and accessibility",
+        markdown: embedded_computer_use,
+    },
 ];
 
-pub const GUIDE_TITLES: &[(&str, &str)] = &[
-    ("start", "HiFiShifter MCP quick start"),
-    ("project-edit", "Project editing"),
-    ("midi", "MIDI workflow"),
-    ("beat-transcription", "Beat transcription"),
-    ("audition-delivery", "Audition and delivery"),
-    ("voicebank", "Voicebank assembly"),
-    ("voicebank-production", "Voicebank production"),
-];
+/// Every guide topic in registry order. This is the only list MCP surfaces and
+/// error hints expose.
+pub fn guide_topics() -> Vec<&'static str> {
+    GUIDES.iter().map(|guide| guide.topic).collect()
+}
 
 pub fn guide_document(topic: &str) -> Option<GuideDoc> {
-    let title = GUIDE_TITLES
-        .iter()
-        .find(|(name, _)| *name == topic)
-        .map(|(_, title)| *title)?;
-    let markdown = match topic {
-        "start" => embedded_start(),
-        "project-edit" => embedded_project_edit(),
-        "midi" => embedded_midi(),
-        "beat-transcription" => embedded_beat(),
-        "audition-delivery" => embedded_audition(),
-        "voicebank" => embedded_voicebank(),
-        "voicebank-production" => embedded_voicebank_production(),
-        _ => return None,
-    };
-    Some(GuideDoc {
-        topic: GUIDE_TITLES
-            .iter()
-            .find(|(name, _)| *name == topic)
-            .map(|(name, _)| *name)
-            .unwrap_or("start"),
-        title,
-        markdown,
+    GUIDES.iter().find(|guide| guide.topic == topic).map(|guide| GuideDoc {
+        topic: guide.topic,
+        title: guide.title,
+        markdown: (guide.markdown)(),
     })
 }
 
@@ -104,11 +127,11 @@ pub fn reference_document(uri: &str) -> Option<(&'static str, &'static str)> {
 
 pub fn resources() -> Vec<Value> {
     let mut out = Vec::new();
-    for (topic, title) in GUIDE_TITLES {
+    for guide in GUIDES {
         out.push(json!({
-            "uri": format!("{GUIDE_RESOURCE_PREFIX}{topic}"),
-            "name": format!("guide-{topic}"),
-            "title": *title,
+            "uri": format!("{GUIDE_RESOURCE_PREFIX}{}", guide.topic),
+            "name": format!("guide-{}", guide.topic),
+            "title": guide.title,
             "description": "Embedded HiFiShifter workflow guide (Markdown, no repository checkout required).",
             "mimeType": "text/markdown"
         }));
@@ -177,7 +200,8 @@ pub const PLUGIN_START_MARKDOWN: &str = r#"# HiFiShifter plug-in MCP quick start
 
 You are connected to the HiFiShifter plug-in MCP Hub inside the DAW host process.
 The Hub serves HiFiShifter editing sessions — ARA documents and Capture sessions — not a
-standalone App project.
+standalone App project. For UI automation through the accessibility tree, read
+`hfs_get_guide(topic="computer-use")` first.
 
 1. Call `hfs_list_targets`. Each live HiFiShifter editing session is a target:
    an ARA document (`kind: "ara-document"`) or a Capture session
@@ -262,5 +286,37 @@ pub fn plugin_start_document() -> GuideDoc {
         topic: "start",
         title: "HiFiShifter plug-in MCP quick start",
         markdown: PLUGIN_START_MARKDOWN,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guide_registry_is_the_single_source_for_topics_and_documents() {
+        let topics = guide_topics();
+        assert!(topics.contains(&"computer-use"));
+        assert_eq!(topics.len(), GUIDES.len());
+        for topic in &topics {
+            let document = guide_document(topic).expect("registry topic must resolve");
+            assert_eq!(document.topic, *topic);
+            assert!(!document.title.is_empty());
+            assert!(!document.markdown.is_empty());
+        }
+        assert!(guide_document("not-a-topic").is_none());
+    }
+
+    #[test]
+    fn computer_use_guide_is_discoverable_as_a_resource() {
+        let resource = resources()
+            .into_iter()
+            .find(|resource| resource["uri"] == "hifishifter://guide/computer-use")
+            .expect("computer-use resource");
+        assert_eq!(resource["title"], "Computer Use and accessibility");
+        assert!(guide_document("computer-use")
+            .expect("computer-use document")
+            .markdown
+            .contains("accessibility tree"));
     }
 }

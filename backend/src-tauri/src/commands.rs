@@ -168,10 +168,10 @@ pub fn get_mcp_guide_info(app: tauri::AppHandle) -> serde_json::Value {
 #[tauri::command(rename_all = "camelCase")]
 pub fn set_mcp_permissions(
     app: tauri::AppHandle,
-    edit_project: bool,
-    control_ui: bool,
-    allow_overwrite: bool,
-    file_roots: Vec<String>,
+    edit_project: Option<bool>,
+    control_ui: Option<bool>,
+    allow_overwrite: Option<bool>,
+    file_roots: Option<Vec<String>>,
 ) -> serde_json::Value {
     common::guard_json_command("set_mcp_permissions", || {
         crate::mcp::update_permissions(&app, edit_project, control_ui, allow_overwrite, file_roots)
@@ -181,8 +181,8 @@ pub fn set_mcp_permissions(
 #[tauri::command(rename_all = "camelCase")]
 pub fn set_mcp_preferences(
     app: tauri::AppHandle,
-    token_enabled: bool,
-    start_on_launch: bool,
+    token_enabled: Option<bool>,
+    start_on_launch: Option<bool>,
     preferred_port: Option<u16>,
 ) -> serde_json::Value {
     common::guard_json_command("set_mcp_preferences", || {

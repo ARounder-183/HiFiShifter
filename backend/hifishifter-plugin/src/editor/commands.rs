@@ -2151,7 +2151,7 @@ pub(super) fn dispatch(
             return Ok(crate::mcp::hub::status_for_session(Some(session)));
         }
         "plugin_mcp_test_connection" => {
-            return Ok(crate::mcp::hub::start_connection_test());
+            return Ok(crate::mcp::hub::test_connection());
         }
         "plugin_mcp_guide_info" => {
             return Ok(crate::mcp::hub::guide_info());

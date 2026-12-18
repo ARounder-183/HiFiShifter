@@ -523,7 +523,7 @@ impl EditorServer {
     }
 
     #[tool(
-        description = "Read embedded HiFiShifter workflow guides without a repository checkout. Topics: start, project-edit, midi, beat-transcription, audition-delivery, voicebank, voicebank-production. Returns Markdown plus guide version and resource URIs.",
+        description = "Read embedded HiFiShifter workflow guides without a repository checkout. Topics: start, project-edit, midi, beat-transcription, audition-delivery, voicebank, voicebank-production, computer-use. Returns Markdown plus guide version and resource URIs.",
         title = "Read embedded workflow guide",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false),
         input_schema = schema_of::<GuideRequest>(),
@@ -585,6 +585,7 @@ pub fn export_contract_schemas() -> serde_json::Value {
         "version": env!("CARGO_PKG_VERSION"),
         "error_codes": schemars::schema_for!(McpErrorCode),
         "tools": {
+            "hfs_get_context": schemars::schema_for!(ContextRequest),
             "hfs_get_edit_capabilities": schemars::schema_for!(TargetRequest),
             "hfs_set_workspace": schemars::schema_for!(WorkspaceRequest),
             "hfs_query": schemars::schema_for!(QueryRequest),

@@ -5,7 +5,7 @@
 //! plugin MCP Hub) share one definition without linking this HTTP stack.
 
 pub use hifishifter_mcp_contract::*;
-pub use hifishifter_mcp_contract::{contract, guide, normalize};
+pub use hifishifter_mcp_contract::{activity, agent_view, contract, guide, normalize};
 
 pub mod discovery;
 pub mod server;

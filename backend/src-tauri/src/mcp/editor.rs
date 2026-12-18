@@ -869,7 +869,7 @@ async fn run(
                 "activity": control.activity_snapshot(),
                 "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
                 "guide_root": host.guide_root(),
-                "guide_topics": hifishifter_mcp::guide::GUIDE_TOPICS,
+                "guide_topics": hifishifter_mcp::guide::guide_topics(),
                 "revision": revision,
                 "scope_revisions": scopes.to_json(),
                 "gui_revision": seen,
@@ -1934,7 +1934,7 @@ async fn run(
                 )
                 .with_details(json!({
                     "topic": request.topic,
-                    "available_topics": hifishifter_mcp::guide::GUIDE_TOPICS,
+                    "available_topics": hifishifter_mcp::guide::guide_topics(),
                     "next_action": "Call hfs_get_guide with one of details.available_topics"
                 }))
             })?;

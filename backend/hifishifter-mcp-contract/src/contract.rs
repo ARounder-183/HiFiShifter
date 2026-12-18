@@ -1818,12 +1818,18 @@ impl EditorRequest {
     }
 }
 
+/// No-argument request for `hfs_get_context`. It exists so the machine-readable
+/// schema bundle can describe the tool like every other one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContextRequest {}
+
 /// Read embedded workflow guidance without requiring access to the source repository.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuideRequest {
     /// One of: start, project-edit, midi, beat-transcription, audition-delivery,
-    /// voicebank, voicebank-production.
+    /// voicebank, voicebank-production, computer-use.
     pub topic: String,
     /// Optional output format; only "markdown" (the default) is supported.
     #[serde(default)]

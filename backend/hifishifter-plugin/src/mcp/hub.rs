@@ -217,21 +217,35 @@ pub(crate) fn broadcast_event(event: &str, payload: &Value) {
 
 /// Re-publish the dialog status to every live editor view, tailored per
 /// session so `current_target_id` / `is_current` match the receiving editor.
+///
+/// Build the base snapshot once; the previous implementation rebuilt the full
+/// target list and all target status rows for every recipient (O(n²)).
 pub(crate) fn broadcast_status() {
+    let base = status();
     for target in targets::list() {
-        let value = status_for_session(Some(&target.session));
+        let value = decorate_status_with_current(base.clone(), target.session.mcp_target_id());
         target
             .session
             .emit_mcp_hub_event("mcp_status_changed", value);
     }
 }
 
+fn decorate_status_with_current(mut status: Value, current: Option<String>) -> Value {
+    if let Some(current) = current {
+        status["current_target_id"] = json!(current);
+        if let Some(targets) = status.get_mut("targets").and_then(Value::as_array_mut) {
+            for target in targets {
+                target["is_current"] = json!(
+                    target.get("target_id").and_then(Value::as_str) == Some(current.as_str())
+                );
+            }
+        }
+    }
+    status
+}
+
 pub(crate) fn activity_snapshot() -> Value {
-    let live = targets::list();
-    let edit_mode = live
-        .iter()
-        .any(|target| shared().permissions(&target.target_id).edit_document);
-    shared().activity_snapshot(edit_mode)
+    shared().activity_snapshot()
 }
 
 pub(crate) fn notify_activity_changed() {
@@ -482,30 +496,22 @@ fn common_install_candidates() -> Vec<PathBuf> {
 }
 
 fn client_config_http(endpoint: &str, token: &str) -> Value {
-    json!({
-        "mcpServers": {
-            "HiFiShifter-Plugin": {
-                "type": "streamable-http",
-                "url": endpoint,
-                "headers": {
-                    "Authorization": format!("Bearer {token}")
-                }
-            }
-        }
-    })
+    hifishifter_mcp::agent_view::http_client_config(
+        "HiFiShifter-Plugin",
+        endpoint,
+        Some(token),
+        true,
+    )
 }
 
 fn client_config_stdio() -> (Option<Value>, Option<String>) {
     match resolve_app_executable() {
         Some(path) => (
-            Some(json!({
-                "mcpServers": {
-                    "HiFiShifter-Plugin": {
-                        "command": path.to_string_lossy(),
-                        "args": ["--mcp-stdio", "--mcp-plugin"]
-                    }
-                }
-            })),
+            Some(hifishifter_mcp::agent_view::stdio_client_config(
+                "HiFiShifter-Plugin",
+                &path.to_string_lossy(),
+                &["--mcp-stdio", "--mcp-plugin"],
+            )),
             None,
         ),
         None => (
@@ -525,13 +531,8 @@ pub fn status() -> Value {
     let live = targets::list();
     let live_ids: HashSet<String> = live.iter().map(|t| t.target_id.clone()).collect();
     shared().retain_permissions(&live_ids);
-    let edit_mode = live
-        .iter()
-        .any(|target| shared().permissions(&target.target_id).edit_document);
-    let activity = shared().activity_snapshot(edit_mode);
+    let activity = shared().activity_snapshot();
     let recent = shared().recent_operations();
-    let connection_test = shared().connection_test();
-    let connection_test_running = shared().connection_test_running();
     let app_executable = resolve_app_executable();
     let targets: Vec<Value> = live
         .iter()
@@ -548,7 +549,6 @@ pub fn status() -> Value {
                 "enabled": true,
                 "port": running.port,
                 "endpoint": endpoint,
-                "token": running.token,
                 "token_required": true,
                 "targets": targets,
                 "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
@@ -556,8 +556,6 @@ pub fn status() -> Value {
                 "host": host,
                 "activity": activity,
                 "recent_operations": recent,
-                "connection_test": connection_test,
-                "connection_test_running": connection_test_running,
                 "client_config": client_config_http(&endpoint, &running.token),
                 "client_config_stdio": stdio,
                 "stdio_config_hint": stdio_hint,
@@ -571,7 +569,6 @@ pub fn status() -> Value {
             "enabled": false,
             "port": Value::Null,
             "endpoint": Value::Null,
-            "token": Value::Null,
             "token_required": true,
             "targets": targets,
             "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
@@ -579,8 +576,6 @@ pub fn status() -> Value {
             "host": host,
             "activity": activity,
             "recent_operations": recent,
-            "connection_test": connection_test,
-            "connection_test_running": connection_test_running,
             "client_config": Value::Null,
             "client_config_stdio": Value::Null,
             "stdio_config_hint": Value::Null,
@@ -592,19 +587,8 @@ pub fn status() -> Value {
 /// dialog marks the right `is_current` row and the permissions section never
 /// disappears right after `plugin_mcp_enable`.
 pub fn status_for_session(session: Option<&crate::editor::session::EditorSession>) -> Value {
-    let mut status = status();
     let current = session.and_then(|session| session.mcp_target_id());
-    if let Some(current) = current {
-        status["current_target_id"] = json!(current);
-        if let Some(targets) = status.get_mut("targets").and_then(Value::as_array_mut) {
-            for target in targets {
-                target["is_current"] = json!(
-                    target.get("target_id").and_then(Value::as_str) == Some(current.as_str())
-                );
-            }
-        }
-    }
-    status
+    decorate_status_with_current(status(), current)
 }
 
 /// Quick-start guide and the optional on-disk bundle for the plug-in MCP dialog.
@@ -623,21 +607,27 @@ pub fn guide_info() -> Value {
         .as_ref()
         .map(|dir| dir.join("skills").join("hfs-use"))
         .filter(|path| path.is_dir());
-    json!({
-        "ok": true,
-        "surface": "plugin",
-        "source": if doc_path.is_some() { "resource" } else { "embedded" },
-        "resource_dir": resource_dir
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned()),
-        "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
-        "resource_uri": "hifishifter://guide/start",
-        "topics": hifishifter_mcp::guide::GUIDE_TOPICS.to_vec(),
-        "markdown": doc.markdown,
-        "doc_path": doc_path.map(|path| path.to_string_lossy().into_owned()),
-        "guide_root": guide_root.map(|path| path.to_string_lossy().into_owned()),
-        "note": "The plug-in surface may not support every tool mentioned in general workflow guides; check hfs_get_context.tool_availability."
-    })
+    let source = if doc_path.is_some() {
+        hifishifter_mcp::agent_view::GuideSource::Resource
+    } else {
+        hifishifter_mcp::agent_view::GuideSource::Embedded
+    };
+    let mut info = hifishifter_mcp::agent_view::GuideInfo::new("plugin", source);
+    info.resource_dir = resource_dir
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned());
+    info.guide_root = guide_root.map(|path| path.to_string_lossy().into_owned());
+    info.doc_path = doc_path.map(|path| path.to_string_lossy().into_owned());
+    info.markdown = Some(doc.markdown.to_owned());
+    info.topics = hifishifter_mcp::guide::guide_topics()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    info.note = Some(
+        "The plug-in surface may not support every tool mentioned in general workflow guides; check hfs_get_context.tool_availability."
+            .to_owned(),
+    );
+    info.to_value()
 }
 
 /// Open the bundled local MCP guide with the OS default application.
@@ -686,9 +676,10 @@ pub fn set_permissions_for_target(
     }))
 }
 
-/// Kick off a background MCP initialize probe against this Hub and store the
-/// result in `status().connection_test`. Returns immediately.
-pub fn start_connection_test() -> Value {
+/// Run a real MCP initialize probe against this Hub and return its result.
+/// This is the same probe and timeout the App's test button uses, so the two
+/// surfaces report one connection-test shape.
+pub fn test_connection() -> Value {
     let (port, token) = {
         let guard = lock_hub();
         match guard.as_ref() {
@@ -702,30 +693,24 @@ pub fn start_connection_test() -> Value {
             }
         }
     };
-    if !shared().begin_connection_test() {
-        return json!({"ok": true, "started": false});
-    }
-    shared().set_connection_test(None);
-    broadcast_status();
-    let shared_state = shared().clone();
-    let spawned = std::thread::Builder::new()
-        .name("hfs-mcp-probe".into())
-        .spawn(move || {
-            let result = server::probe_local_initialize(port, Some(&token), Duration::from_secs(5));
-            shared_state.set_connection_test(Some(result));
-            shared_state.end_connection_test();
-            broadcast_status();
-        });
-    if spawned.is_err() {
-        shared().end_connection_test();
-        return json!({"ok": false, "message": "could not start the connection test thread"});
-    }
-    json!({"ok": true, "started": true})
+    server::probe_local_initialize(port, Some(&token), Duration::from_millis(1500))
 }
 
 /// Complete one pending editor-view request from the WebView bridge.
 pub fn reply_view(request_id: &str, result: Value) -> Value {
     shared().reply_view(request_id, result)
+}
+
+/// The bearer token is no longer a top-level status field: it is only in the
+/// copy-ready client configuration.
+#[cfg(test)]
+fn status_token(status: &Value) -> String {
+    status["client_config"]["mcpServers"]["HiFiShifter-Plugin"]["headers"]["Authorization"]
+        .as_str()
+        .expect("authorization header")
+        .strip_prefix("Bearer ")
+        .expect("bearer prefix")
+        .to_owned()
 }
 
 #[cfg(test)]
@@ -737,7 +722,8 @@ mod tests {
     fn enable_disable_rotates_token_and_clears_state() {
         let first = enable().expect("enable hub");
         assert_eq!(first["enabled"], true);
-        let token1 = first["token"].as_str().expect("token").to_owned();
+        assert!(first.get("token").is_none(), "status must not expose the token");
+        let token1 = status_token(&first);
         assert_eq!(token1.len(), 64);
         assert!(first["endpoint"]
             .as_str()
@@ -759,7 +745,7 @@ mod tests {
             TargetPermissions::default()
         );
         let second = enable().expect("re-enable hub");
-        let token2 = second["token"].as_str().expect("token").to_owned();
+        let token2 = status_token(&second);
         assert_ne!(token1, token2);
         assert_eq!(second["token_required"], true);
         disable();
@@ -771,6 +757,9 @@ mod tests {
         let status = enable().expect("enable hub");
         assert!(status["activity"].is_object(), "{status}");
         assert!(status["activity"]["connected_sessions"].is_u64());
+        assert!(status["activity"].get("mode").is_none());
+        assert!(status.get("token").is_none());
+        assert!(status.get("connection_test").is_none());
         assert!(status["recent_operations"].is_array());
         assert!(status["client_config"]["mcpServers"].is_object());
         assert!(status["host"].is_string());
@@ -930,7 +919,7 @@ fn a_new_capture_target_is_refreshed_into_the_lease_immediately() {
 fn hub_accepts_a_real_mcp_initialize_with_its_token_and_rejects_missing_token() {
     let status = enable().expect("enable hub");
     let port = status["port"].as_u64().expect("port") as u16;
-    let token = status["token"].as_str().expect("token").to_owned();
+    let token = status_token(&status);
     let ok = hifishifter_mcp::server::probe_local_initialize(
         port,
         Some(&token),
@@ -969,7 +958,7 @@ fn enable_publishes_a_plugin_host_lease_and_disable_removes_it() {
         record.endpoint,
         status["endpoint"].as_str().expect("endpoint")
     );
-    assert_eq!(record.auth_token.as_deref(), status["token"].as_str());
+    assert_eq!(record.auth_token.as_deref(), Some(status_token(&status).as_str()));
     assert_eq!(record.handshake, "hifishifter-mcp-v1");
     assert_eq!(record.lease_ttl_ms, DISCOVERY_LEASE_TTL_MS);
     assert_eq!(record.documents.len(), targets::list().len());

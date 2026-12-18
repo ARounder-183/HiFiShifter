@@ -71,24 +71,6 @@ impl Drop for HostUndoGuard {
     }
 }
 
-fn result_output_paths(value: &Value) -> Vec<String> {
-    let mut paths = Vec::new();
-    for key in [
-        "output_wav_path",
-        "output_path",
-        "path",
-        "manifest_path",
-        "reel_path",
-    ] {
-        if let Some(path) = value.get(key).and_then(Value::as_str) {
-            if !path.is_empty() && !paths.iter().any(|existing| existing == path) {
-                paths.push(path.to_owned());
-            }
-        }
-    }
-    paths
-}
-
 impl EditorBackend for PluginBackend {
     fn surface(&self) -> McpSurface {
         McpSurface::Plugin
@@ -110,7 +92,10 @@ impl EditorBackend for PluginBackend {
             let tool = request.tool_name().to_owned();
             let phase = request.activity_phase().to_owned();
             let label = request.label().map(str::to_owned);
-            let call_id = shared.begin_call(&session_id, &tool, &phase, label.clone());
+            let call_id = match shared.try_begin_call(&session_id, &tool, &phase, label.clone()) {
+                Ok(call_id) => call_id,
+                Err(error) => return error,
+            };
             super::hub::notify_activity_changed();
             let outcome = handle(&shared, &session_id, cancel, request).await;
             let ok = outcome.get("ok").and_then(Value::as_bool) != Some(false);
@@ -123,7 +108,7 @@ impl EditorBackend for PluginBackend {
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             let duration_ms = outcome.get("duration_ms").and_then(Value::as_u64);
-            let output_paths = result_output_paths(&outcome);
+            let output_paths = hifishifter_mcp::activity::result_output_paths(&outcome);
             shared.finish_call(call_id, ok, code, duration_ms, revision, output_paths);
             super::hub::notify_activity_changed();
             if ok
@@ -469,18 +454,6 @@ fn command_error_value(tool: &str, error: String) -> Value {
     )
 }
 
-fn plugin_guide_topics() -> Vec<&'static str> {
-    vec![
-        "start",
-        "project-edit",
-        "midi",
-        "beat-transcription",
-        "audition-delivery",
-        "voicebank",
-        "voicebank-production",
-    ]
-}
-
 async fn handle(
     shared: &Arc<Shared>,
     session_id: &str,
@@ -566,7 +539,7 @@ async fn context_value(shared: &Arc<Shared>, session_id: &str) -> Value {
         "history_backend": bootstrap.get("historyBackend").cloned().unwrap_or(json!("local")),
         "state": state,
         "guide_version": guide::GUIDE_VERSION,
-        "guide_topics": plugin_guide_topics(),
+        "guide_topics": guide::guide_topics(),
         "tool_availability": tool_availability(kind, transport_control, history_backend == "local"),
         "target_kind": kind.as_str(),
         "workspace": super::render::workspace_status(shared, session_id),
@@ -596,7 +569,7 @@ fn guide_value(shared: &Shared, session_id: &str, request: GuideRequest) -> Valu
             format!("unknown guide topic '{}'", request.topic),
             json!({
                 "topic": request.topic,
-                "available_topics": plugin_guide_topics(),
+                "available_topics": guide::guide_topics(),
                 "next_action": "Call hfs_get_guide with one of details.available_topics"
             }),
         );

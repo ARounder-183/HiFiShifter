@@ -4,6 +4,8 @@
 //! App, the plugin Hub and the stdio proxy all share these types and the
 //! `EditorBackend` trait without pulling the transport stack into plugin code.
 
+pub mod activity;
+pub mod agent_view;
 pub mod contract;
 pub mod guide;
 pub mod normalize;

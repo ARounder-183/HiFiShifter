@@ -30,23 +30,18 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use hifishifter_mcp::agent_view::GuideSource;
+use hifishifter_mcp::activity::{ActivityLimits, ActivityTracker};
 use tauri::{Emitter, Manager};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const DEFAULT_SESSION_ID: &str = "default";
 pub(crate) const SESSION_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 pub(crate) const LEDGER_TTL: Duration = Duration::from_secs(30 * 60);
-const ACTIVITY_RECENT_LIMIT: usize = 64;
 const AUDIT_RECENT_LIMIT: usize = 512;
 const AUDIT_FILE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const DISCOVERY_HEARTBEAT: Duration = Duration::from_secs(15);
 const DISCOVERY_LEASE_TTL_MS: u64 = 45_000;
-/// Hard upper bounds for in-flight MCP tool calls. These are deliberately
-/// enforced before any handler runs so a client cannot pin unbounded blocking
-/// workers or trigger concurrent long renders.
-const MAX_ACTIVE_CALLS: usize = 64;
-const MAX_ACTIVE_CALLS_PER_SESSION: usize = 16;
-const MAX_CONCURRENT_RENDERING_CALLS: usize = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct AuditEntry {
@@ -122,23 +117,6 @@ pub(super) struct LedgerRecord {
     pub created_at: Instant,
 }
 
-#[derive(Debug, Clone)]
-struct ActiveCall {
-    session_id: String,
-    tool: String,
-    phase: String,
-    label: Option<String>,
-    started: Instant,
-    cancel: Arc<AtomicBool>,
-}
-
-#[derive(Default)]
-struct ActivityState {
-    active: HashMap<u64, ActiveCall>,
-    last: Option<Value>,
-    recent: VecDeque<Value>,
-}
-
 struct Running {
     endpoint: String,
     port: u16,
@@ -162,8 +140,7 @@ pub(crate) struct McpControl {
     token_enabled: AtomicBool,
     start_on_launch: AtomicBool,
     preferred_port: Mutex<Option<u16>>,
-    activity: Mutex<ActivityState>,
-    next_call_id: AtomicU64,
+    activity: Mutex<ActivityTracker>,
     next_generation: AtomicU64,
     audit_file_lock: Mutex<()>,
 }
@@ -190,7 +167,6 @@ impl Default for McpControl {
             start_on_launch: AtomicBool::new(false),
             preferred_port: Mutex::new(Some(hifishifter_mcp::server::LOCAL_PORT)),
             activity: Mutex::new(Default::default()),
-            next_call_id: AtomicU64::new(0),
             next_generation: AtomicU64::new(0),
             audit_file_lock: Mutex::new(()),
         }
@@ -199,24 +175,6 @@ impl Default for McpControl {
 
 pub(super) fn discovery_dir() -> Option<PathBuf> {
     hifishifter_kernel::app_paths::local_data_dir().map(|root| root.join("mcp").join("instances"))
-}
-
-/// Where the user-facing MCP documentation bundle was found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GuideSource {
-    Resource,
-    Repo,
-    Missing,
-}
-
-impl GuideSource {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Resource => "resource",
-            Self::Repo => "repo",
-            Self::Missing => "missing",
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -527,70 +485,16 @@ impl McpControl {
     ) -> Result<u64, Value> {
         self.session(session_id);
         let mut activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
-        if activity.active.len() >= MAX_ACTIVE_CALLS {
-            return Err(json!({
-                "ok": false,
-                "code": hifishifter_mcp::McpErrorCode::McpBusy.as_str(),
-                "message": format!("MCP tool call limit reached ({MAX_ACTIVE_CALLS} active calls)"),
-                "details": {
-                    "reason": "active_call_limit",
-                    "limit": MAX_ACTIVE_CALLS,
-                    "retryable": true
-                }
-            }));
-        }
-        let session_calls = activity
-            .active
-            .values()
-            .filter(|call| call.session_id == session_id)
-            .count();
-        if session_calls >= MAX_ACTIVE_CALLS_PER_SESSION {
-            return Err(json!({
-                "ok": false,
-                "code": hifishifter_mcp::McpErrorCode::McpBusy.as_str(),
-                "message": format!(
-                    "MCP session call limit reached ({MAX_ACTIVE_CALLS_PER_SESSION} active calls)"
-                ),
-                "details": {
-                    "reason": "session_active_call_limit",
-                    "limit": MAX_ACTIVE_CALLS_PER_SESSION,
-                    "session_id": session_id,
-                    "retryable": true
-                }
-            }));
-        }
-        if phase == "rendering" {
-            let rendering = activity
-                .active
-                .values()
-                .filter(|call| call.phase == "rendering")
-                .count();
-            if rendering >= MAX_CONCURRENT_RENDERING_CALLS {
-                return Err(json!({
-                    "ok": false,
-                    "code": hifishifter_mcp::McpErrorCode::McpBusy.as_str(),
-                    "message": "Another MCP render/export is already running; wait for it to finish",
-                    "details": {
-                        "reason": "render_concurrency_limit",
-                        "limit": MAX_CONCURRENT_RENDERING_CALLS,
-                        "retryable": true
-                    }
-                }));
-            }
-        }
-        let id = self.next_call_id.fetch_add(1, Ordering::Relaxed) + 1;
-        activity.active.insert(
-            id,
-            ActiveCall {
-                session_id: session_id.to_owned(),
-                tool: tool.to_owned(),
-                phase: phase.to_owned(),
+        activity
+            .try_begin_call(
+                session_id,
+                tool,
+                phase,
                 label,
-                started: Instant::now(),
-                cancel,
-            },
-        );
-        Ok(id)
+                Some(cancel),
+                &ActivityLimits::default(),
+            )
+            .map_err(|limit| limit.to_json())
     }
 
     pub(crate) fn finish_call(
@@ -603,26 +507,8 @@ impl McpControl {
         output_paths: Vec<String>,
     ) -> Option<Value> {
         let mut activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
-        let active = activity.active.remove(&call_id)?;
-        let duration_ms =
-            duration_ms.unwrap_or_else(|| active.started.elapsed().as_millis() as u64);
-        let record = json!({
-            "tool": active.tool,
-            "label": active.label,
-            "session_id": active.session_id,
-            "phase": active.phase,
-            "at_ms": hifishifter_mcp::discovery::now_unix_ms(),
-            "duration_ms": duration_ms,
-            "ok": ok,
-            "code": code,
-            "revision": revision,
-            "output_paths": output_paths,
-        });
-        activity.last = Some(record.clone());
-        activity.recent.push_front(record.clone());
-        while activity.recent.len() > ACTIVITY_RECENT_LIMIT {
-            activity.recent.pop_back();
-        }
+        let record = activity.finish_call(call_id, ok, code, duration_ms, revision, output_paths)?;
+        let record = record.to_value();
         drop(activity);
         // Persist every tool call (reads, writes, failures and permission
         // denials) with session/tool/result metadata. The in-memory ring above
@@ -673,59 +559,17 @@ impl McpControl {
 
     pub(crate) fn cancel_active_calls(&self) {
         let activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
-        for call in activity.active.values() {
-            call.cancel.store(true, Ordering::SeqCst);
-        }
-    }
-
-    fn activity_fields(&self) -> (usize, String, Value) {
-        let activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
-        let active_calls = activity.active.len();
-        let mut editing = 0usize;
-        let mut rendering = 0usize;
-        let mut waiting = 0usize;
-        for call in activity.active.values() {
-            match call.phase.as_str() {
-                "rendering" => rendering += 1,
-                "waiting" => waiting += 1,
-                _ => editing += 1,
-            }
-        }
-        let connected = self.connected_sessions();
-        let phase = if rendering > 0 {
-            "rendering"
-        } else if waiting > 0 {
-            "waiting"
-        } else if editing > 0 {
-            "editing"
-        } else if connected > 0 {
-            "connected"
-        } else {
-            "idle"
-        };
-        let last = activity.last.clone().unwrap_or(Value::Null);
-        (active_calls, phase.to_owned(), last)
+        activity.cancel_active_calls();
     }
 
     pub(crate) fn activity_snapshot(&self) -> Value {
-        let (active_calls, phase, last) = self.activity_fields();
-        let mode = if self.permissions_snapshot().edit_project {
-            "edit"
-        } else {
-            "read_only"
-        };
-        json!({
-            "mode": mode,
-            "connected_sessions": self.connected_sessions(),
-            "active_calls": active_calls,
-            "phase": phase,
-            "last": last,
-        })
+        let activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+        activity.activity_snapshot(self.connected_sessions())
     }
 
     pub(crate) fn recent_operations(&self) -> Vec<Value> {
         let activity = self.activity.lock().unwrap_or_else(|e| e.into_inner());
-        activity.recent.iter().take(10).cloned().collect()
+        activity.recent_operations(hifishifter_mcp::activity::ACTIVITY_RETURN_LIMIT)
     }
 
     pub(super) fn record_audit(&self, entry: AuditEntry) {
@@ -836,15 +680,20 @@ impl McpControl {
                 "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
             }),
             Some(r) => {
-                let mut server_config = json!({ "url": r.endpoint });
-                if r.auth_required {
-                    server_config["headers"] = json!({
-                        "Authorization": format!("Bearer {}", r.auth_token)
-                    });
-                }
                 let executable = std::env::current_exe()
                     .map(|path| path.to_string_lossy().to_string())
                     .unwrap_or_else(|_| "HiFiShifter".to_string());
+                let client_config = hifishifter_mcp::agent_view::http_client_config(
+                    "HiFiShifter",
+                    &r.endpoint,
+                    r.auth_required.then_some(r.auth_token.as_str()),
+                    false,
+                );
+                let client_config_stdio = hifishifter_mcp::agent_view::stdio_client_config(
+                    "HiFiShifter",
+                    &executable,
+                    &["--mcp-stdio"],
+                );
                 json!({
                     "ok": true,
                     "enabled": true,
@@ -859,19 +708,8 @@ impl McpControl {
                     "activity": activity,
                     "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
                     "recent_operations": self.recent_operations(),
-                    "client_config": {
-                        "mcpServers": {
-                            "HiFiShifter": server_config
-                        }
-                    },
-                    "client_config_stdio": {
-                        "mcpServers": {
-                            "HiFiShifter": {
-                                "command": executable,
-                                "args": ["--mcp-stdio"]
-                            }
-                        }
-                    }
+                    "client_config": client_config,
+                    "client_config_stdio": client_config_stdio
                 })
             }
         }
@@ -1105,27 +943,6 @@ where
     }
 }
 
-fn result_output_paths(value: &Value) -> Vec<String> {
-    let mut paths = Vec::new();
-    for key in [
-        "output_wav_path",
-        "output_path",
-        "path",
-        "manifest_path",
-        "reel_path",
-    ] {
-        if let Some(path) = value.get(key).and_then(Value::as_str) {
-            if !path.is_empty() && !paths.iter().any(|existing| existing == path) {
-                paths.push(path.to_owned());
-            }
-        }
-    }
-    if let Some(path) = value.pointer("/project_copy/path").and_then(Value::as_str) {
-        paths.push(path.to_owned());
-    }
-    paths
-}
-
 struct AppBackend(tauri::AppHandle);
 impl EditorBackend for AppBackend {
     fn execute(
@@ -1218,7 +1035,7 @@ impl EditorBackend for AppBackend {
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             let duration_ms = outcome.get("duration_ms").and_then(Value::as_u64);
-            let output_paths = result_output_paths(&outcome);
+            let output_paths = hifishifter_mcp::activity::result_output_paths(&outcome);
             let record = control.finish_call(
                 call_id,
                 ok,
@@ -1269,34 +1086,42 @@ impl EditorBackend for AppBackend {
     }
 }
 
+/// Apply a permission patch. Omitted fields keep their current value so two
+/// rapid switches in the dialog can never overwrite each other with a stale
+/// full snapshot.
 pub(crate) fn update_permissions(
     app: &tauri::AppHandle,
-    edit_project: bool,
-    control_ui: bool,
-    allow_overwrite: bool,
-    file_roots: Vec<String>,
+    edit_project: Option<bool>,
+    control_ui: Option<bool>,
+    allow_overwrite: Option<bool>,
+    file_roots: Option<Vec<String>>,
 ) -> Value {
     let control = app.state::<McpControl>();
-    let mut roots = Vec::new();
-    for raw in file_roots {
-        // This command is only callable from the App settings dialog: picking a
-        // folder is the user's authorization act, so it must not require the
-        // folder to already be inside an authorized root.
-        match path_safety::authorize_user_directory(&raw) {
-            Ok(root) => {
-                if !roots.contains(&root) {
-                    roots.push(root);
+    let current = control.permissions_snapshot();
+    let mut next = McpPermissions {
+        edit_project: edit_project.unwrap_or(current.edit_project),
+        control_ui: control_ui.unwrap_or(current.control_ui),
+        allow_overwrite: allow_overwrite.unwrap_or(current.allow_overwrite),
+        file_roots: current.file_roots,
+    };
+    if let Some(raw_roots) = file_roots {
+        let mut roots = Vec::new();
+        for raw in raw_roots {
+            // This command is only callable from the App settings dialog: picking a
+            // folder is the user's authorization act, so it must not require the
+            // folder to already be inside an authorized root.
+            match path_safety::authorize_user_directory(&raw) {
+                Ok(root) => {
+                    if !roots.contains(&root) {
+                        roots.push(root);
+                    }
                 }
+                Err(failure) => return failure.value(),
             }
-            Err(failure) => return failure.value(),
         }
+        next.file_roots = roots;
     }
-    control.set_permissions(McpPermissions {
-        edit_project,
-        control_ui,
-        allow_overwrite,
-        file_roots: roots,
-    });
+    control.set_permissions(next);
     persist_control_settings(app, &control);
     emit_status(app, &control);
     control.status()
@@ -1305,27 +1130,36 @@ pub(crate) fn update_permissions(
 /// Persist the two non-permission MCP preferences. When the token requirement
 /// changes while the server is running, restart it on the same port so the
 /// change takes effect immediately. The UI tells the user to re-copy config.
+/// Apply a preference patch. Omitted fields keep their current value.
+/// `preferred_port = Some(0)` clears the preference (automatic port).
 pub(crate) fn update_preferences(
     app: &tauri::AppHandle,
-    token_enabled: bool,
-    start_on_launch: bool,
+    token_enabled: Option<bool>,
+    start_on_launch: Option<bool>,
     preferred_port: Option<u16>,
 ) -> Value {
     let control = app.state::<McpControl>();
     let previous_token_enabled = control.token_enabled();
     let previous_port = control.preferred_port();
-    control.set_token_enabled(token_enabled);
-    control.set_start_on_launch(start_on_launch);
-    control.set_preferred_port(preferred_port);
+    let next_token_enabled = token_enabled.unwrap_or(previous_token_enabled);
+    let next_start_on_launch = start_on_launch.unwrap_or_else(|| control.start_on_launch());
+    let next_port = match preferred_port {
+        Some(0) => None,
+        Some(port) => Some(port),
+        None => previous_port,
+    };
+    control.set_token_enabled(next_token_enabled);
+    control.set_start_on_launch(next_start_on_launch);
+    control.set_preferred_port(next_port);
     persist_control_settings(app, &control);
-    if previous_token_enabled != token_enabled || previous_port != preferred_port {
+    if previous_token_enabled != next_token_enabled || previous_port != next_port {
         let running_port = {
             let guard = control.running.lock().unwrap_or_else(|e| e.into_inner());
             guard.as_ref().map(|running| running.port)
         };
         if running_port.is_some() {
             control.stop();
-            let next = set_enabled_with_port(app, true, preferred_port);
+            let next = set_enabled_with_port(app, true, next_port);
             if next.get("ok").and_then(Value::as_bool) != Some(true) {
                 log::warn!("MCP restart after preference change failed: {next}");
             }
@@ -1367,15 +1201,16 @@ pub(crate) fn test_connection(app: &tauri::AppHandle) -> Value {
 /// Paths for the embedded guide and docs so the dialog can open them locally.
 pub(crate) fn guide_info(app: &tauri::AppHandle) -> Value {
     let paths = app_guide_paths(app);
-    json!({
-        "ok": true,
-        "source": paths.source.as_str(),
-        "resource_dir": paths.resource_dir.as_ref().map(|p| path_safety::path_string(p)),
-        "guide_root": paths.guide_root.as_ref().map(|p| path_safety::path_string(p)),
-        "doc_path": paths.doc_path.as_ref().map(|p| path_safety::path_string(p)),
-        "api_reference_path": paths.api_reference_path.as_ref().map(|p| path_safety::path_string(p)),
-        "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
-    })
+    let mut info = hifishifter_mcp::agent_view::GuideInfo::new("app", paths.source);
+    info.resource_dir = paths.resource_dir.as_ref().map(|p| path_safety::path_string(p));
+    info.guide_root = paths.guide_root.as_ref().map(|p| path_safety::path_string(p));
+    info.doc_path = paths.doc_path.as_ref().map(|p| path_safety::path_string(p));
+    info.api_reference_path = paths.api_reference_path.as_ref().map(|p| path_safety::path_string(p));
+    info.topics = hifishifter_mcp::guide::guide_topics()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    info.to_value()
 }
 
 pub(crate) fn refresh_view(app: &tauri::AppHandle) -> Value {
