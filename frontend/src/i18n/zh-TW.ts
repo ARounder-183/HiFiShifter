@@ -3163,7 +3163,23 @@ export const zhTW = {
     plugin_mcp_no_targets: "還沒有已開啟編輯器的 HiFiShifter 文件。",
     plugin_mcp_this_document: "本文件",
     plugin_mcp_readonly_note:
-        "v1 外掛介面為唯讀。hfs_get_context.tool_availability 列出支援的工具；僅獨立 App 可用的工具會回傳 MCP_UNSUPPORTED_IN_PLUGIN。",
+        "本文件預設唯讀。在下方開啟文件編輯後，hfs_edit 可修改曲線、靜態參數與軌道混音狀態；hfs_get_context.tool_availability 列出支援的工具。",
+    plugin_mcp_permissions: "文件權限",
+    plugin_mcp_permission_edit: "允許 Agent 修改本文件",
+    plugin_mcp_permission_edit_hint:
+        "hfs_edit 可修改參數曲線、靜態參數與軌道混音狀態；每次寫入都必須提供 expected_revision。",
+    plugin_mcp_permission_ui: "允許 Agent 控制選取與播放",
+    plugin_mcp_permission_ui_hint:
+        "本文件的檢視與宿主播放控制可用時，允許 hfs_editor_view 與 hfs_transport。",
+    plugin_mcp_permission_overwrite: "允許覆寫現有檔案",
+    plugin_mcp_permission_overwrite_hint:
+        "在授權資料夾中寫入預覽或匯出檔案時，除 overwrite=true 外還需開啟此權限。",
+    plugin_mcp_allowed_folders: "允許存取的資料夾",
+    plugin_mcp_allowed_folders_empty: "本文件尚未授權額外資料夾。",
+    plugin_mcp_allowed_folder_add: "新增資料夾...",
+    plugin_mcp_allowed_folder_remove: "移除",
+    plugin_mcp_permission_saved: "文件權限已儲存。",
+    plugin_mcp_permissions_failed: "無法更新權限：{message}",
     plugin_mcp_token_note: "存取權杖只在本對話框顯示，不會出現在 MCP 工具回應裡。",
     plugin_mcp_targets_note:
         "每個已開啟編輯器的 HiFiShifter 文件對應一個目標。存在多個目標時，Agent 必須呼叫 hfs_use_target 選擇。",

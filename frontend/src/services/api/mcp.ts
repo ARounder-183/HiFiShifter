@@ -142,8 +142,20 @@ export interface PluginMcpStatus {
     code?: string;
 }
 
+/** Partial document permission update accepted by the plug-in MCP dialog. */
+export interface PluginMcpPermissionsPatch {
+    edit_document?: boolean;
+    control_ui?: boolean;
+    allow_overwrite?: boolean;
+    file_roots?: string[];
+}
+
 export const pluginMcpApi = {
     status: () => invoke<PluginMcpStatus>("plugin_mcp_status"),
     enable: () => invoke<PluginMcpStatus>("plugin_mcp_enable"),
     disable: () => invoke<PluginMcpStatus>("plugin_mcp_disable"),
+    setPermissions: (permissions: PluginMcpPermissionsPatch) =>
+        invoke<{ ok: boolean; target_id?: string }>("plugin_mcp_set_permissions", permissions),
+    pickDirectory: () =>
+        invoke<{ ok: boolean; canceled?: boolean; path?: string }>("pick_directory"),
 };

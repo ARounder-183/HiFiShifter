@@ -29,6 +29,7 @@ pub(super) fn mutates_audio(command: &str) -> bool {
             | "move_track"
             | "history_step"
             | "history_seek"
+            | "plugin_mcp_edit"
     )
 }
 
@@ -2043,6 +2044,11 @@ pub(super) fn dispatch(
                 .ok_or("plugin MCP permissions require an ARA document")?;
             let patch: crate::mcp::PermissionsPatch = args(input["permissions"].clone())?;
             return crate::mcp::hub::set_permissions(document_id, patch);
+        }
+        // 插件 MCP 的 hfs_edit：在 actor 线程上整批校验并提交（见 session/mcp_edit.rs）。
+        "plugin_mcp_edit" => {
+            let request: hifishifter_mcp::contract::EditRequest = args(input)?;
+            return Ok(session.apply_mcp_edit(request));
         }
         // 宿主链接：导出工作区供独立 App 编辑，并回报当前状态。
         //

@@ -3283,7 +3283,23 @@ export const jaJP = {
     plugin_mcp_no_targets: "エディターを開いた HiFiShifter ドキュメントはまだありません。",
     plugin_mcp_this_document: "このドキュメント",
     plugin_mcp_readonly_note:
-        "この v1 プラグインサーフェスは読み取り専用です。hfs_get_context.tool_availability が対応ツールを示し、App 専用ツールは MCP_UNSUPPORTED_IN_PLUGIN を返します。",
+        "このドキュメントは既定で読み取り専用です。下でドキュメント編集を有効にすると、hfs_edit がカーブ、静的パラメータ、トラックのミックス状態を変更できます。対応ツールは hfs_get_context.tool_availability に表示されます。",
+    plugin_mcp_permissions: "ドキュメントの権限",
+    plugin_mcp_permission_edit: "Agent にこのドキュメントの編集を許可",
+    plugin_mcp_permission_edit_hint:
+        "hfs_edit はパラメータカーブ、静的パラメータ、トラックのミックス状態を変更できます。書き込みごとに expected_revision が必要です。",
+    plugin_mcp_permission_ui: "Agent に選択と再生の操作を許可",
+    plugin_mcp_permission_ui_hint:
+        "このドキュメントのビューとホストの再生操作が利用可能な場合、hfs_editor_view と hfs_transport を許可します。",
+    plugin_mcp_permission_overwrite: "既存ファイルの上書きを許可",
+    plugin_mcp_permission_overwrite_hint:
+        "許可されたフォルダーへプレビューやエクスポートを書き込むには、overwrite=true に加えてこの権限が必要です。",
+    plugin_mcp_allowed_folders: "許可するフォルダー",
+    plugin_mcp_allowed_folders_empty: "このドキュメントに追加で許可されたフォルダーはありません。",
+    plugin_mcp_allowed_folder_add: "フォルダーを追加...",
+    plugin_mcp_allowed_folder_remove: "削除",
+    plugin_mcp_permission_saved: "ドキュメント権限を保存しました。",
+    plugin_mcp_permissions_failed: "権限を更新できませんでした：{message}",
     plugin_mcp_token_note:
         "トークンはこのダイアログにのみ表示され、MCP ツールの応答には含まれません。",
     plugin_mcp_targets_note:

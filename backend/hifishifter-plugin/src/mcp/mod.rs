@@ -10,8 +10,9 @@ pub mod backend;
 pub mod hub;
 pub mod targets;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -51,11 +52,61 @@ pub struct PermissionsPatch {
     pub file_roots: Option<Vec<String>>,
 }
 
+/// How long an `hfs_edit` idempotency record lives (same as the App's ledger).
+pub(crate) const EDIT_LEDGER_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// One accepted `hfs_edit` keyed by (session, target, idempotency_key).
+#[derive(Clone)]
+pub(crate) struct EditLedgerEntry {
+    pub session_id: String,
+    pub target_id: String,
+    pub key: String,
+    pub request_hash: String,
+    pub value: serde_json::Value,
+    pub created_at: Instant,
+}
+
+/// In-memory, per host process, never persisted across restarts.
+#[derive(Default)]
+pub(crate) struct EditLedger {
+    entries: VecDeque<EditLedgerEntry>,
+}
+
+impl EditLedger {
+    fn prune(&mut self, now: Instant) {
+        while let Some(front) = self.entries.front() {
+            if now.duration_since(front.created_at) > EDIT_LEDGER_TTL {
+                self.entries.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn lookup(&self, session_id: &str, target_id: &str, key: &str) -> Option<&EditLedgerEntry> {
+        self.entries.iter().find(|entry| {
+            entry.session_id == session_id && entry.target_id == target_id && entry.key == key
+        })
+    }
+
+    fn record(&mut self, entry: EditLedgerEntry) {
+        const MAX_ENTRIES: usize = 512;
+        while self.entries.len() >= MAX_ENTRIES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(entry);
+    }
+}
+
 /// Process-wide state shared by the HTTP backend and the enable/disable API.
 #[derive(Default)]
 pub(crate) struct Shared {
     sessions: Mutex<HashMap<String, String>>,
     permissions: Mutex<HashMap<String, TargetPermissions>>,
+    /// Serializes `hfs_edit` calls so the ledger check + actor call + record is one
+    /// critical section per host process. The actor still serializes actual writes.
+    edit_gate: tokio::sync::Mutex<()>,
+    ledger: Mutex<EditLedger>,
 }
 
 impl Shared {
@@ -105,6 +156,23 @@ impl Shared {
     pub fn reset(&self) {
         self.lock_sessions().clear();
         self.lock_permissions().clear();
+        self.lock_ledger().entries.clear();
+    }
+
+    fn lock_ledger(&self) -> std::sync::MutexGuard<'_, EditLedger> {
+        self.ledger
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Lock the idempotency ledger for a synchronous check/record.
+    pub(crate) fn ledger(&self) -> std::sync::MutexGuard<'_, EditLedger> {
+        self.lock_ledger()
+    }
+
+    /// Serialize edit execution (ledger check → actor call → record).
+    pub(crate) async fn edit_gate(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.edit_gate.lock().await
     }
 }
 

@@ -44,7 +44,7 @@ stdio 配置示意（`command` 填 App 可执行文件的实际路径）：
 - **内置 `stdio` 桥接模式**：针对仅支持 `stdio` 的客户端，可直接配置命令 `HiFiShifter --mcp-stdio`（可选 `--mcp-project=<工程名或路径>`、`--mcp-url=<url>` 或 `--mcp-token-file=<path>`），进程不会拉起第二个 GUI，而是自动寻址本机活跃实例；开启访问令牌时会自动注入 `Authorization`。`--mcp-project` 未命中时直接报错，不会回退到其他工程。stdio 桥支持并发请求、超时与 `notifications/cancelled` 转发；App 重启后的 404/410 会触发重新初始化。
 - 权限开关、允许目录、访问令牌开关、首选端口与“启动 HiFiShifter 时自动启用 MCP”会保存到用户配置 `app_config.json` 的 `ui.mcp`，重启后继续生效。开启自动启动后，每次启动 App 都会按已保存的权限和首选端口启用 MCP。
 - 使用官方 Rust SDK `rmcp`。协议实现覆盖 `2025-11-25` 初始化式调用和 `2026-07-28` 每请求元数据调用；`server/discover` 只广告到 `2025-11-25`，让自动协商客户端保留 HiFiShifter 所需的工作区、声库和计划会话状态（显式 2026 请求仍可作无状态单次调用）。
-- **插件版 MCP（VST3/ARA/CLAP，v1 只读）**：插件在 DAW 宿主进程内运行一个进程级 MCP Hub（不是每个插件实例一个）。在插件菜单 **选项 → Agent MCP（插件）** 中显式启用；默认关闭，每次启用生成新的 256-bit token（始终要求），只监听 `127.0.0.1` 的临时端口，禁用或宿主退出即停止，不写入 App 的 `ui.mcp` 设置。一个 DAW 进程内有多个 HiFiShifter 文档时，用 `hfs_list_targets` 列出、`hfs_use_target` 按 MCP 会话绑定一个文档目标；绝不猜“最近活跃”实例。目标未绑定时若只有一个 target 才自动绑定（`selected_by: "sole"`），多个则返回 `MCP_TARGET_REQUIRED`。文档关闭后返回 `MCP_TARGET_GONE` 且不自动改绑其他文档。权限按文档授予、默认只读；v1 插件接口只读：`hfs_edit`/渲染/导出/历史写入/工程生命周期等返回 `MCP_UNSUPPORTED_IN_PLUGIN`，宿主能力不足返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`。`hfs_get_context` 在插件里带 `surface: "plugin"`、`target`、`host_capabilities`、`tool_availability`，`scope_revisions` 为 `null`。独立 App 的 MCP 功能不受影响，两者不共享 token 或权限。
+- **插件版 MCP（VST3/ARA/CLAP，v1 受控编辑）**：插件在 DAW 宿主进程内运行一个进程级 MCP Hub（不是每个插件实例一个）。在插件菜单 **选项 → Agent MCP（插件）** 中显式启用；默认关闭，每次启用生成新的 256-bit token（始终要求），只监听 `127.0.0.1` 的临时端口，禁用或宿主退出即停止，不写入 App 的 `ui.mcp` 设置。一个 DAW 进程内有多个 HiFiShifter 文档时，用 `hfs_list_targets` 列出、`hfs_use_target` 按 MCP 会话绑定一个文档目标；绝不猜“最近活跃”实例。目标未绑定时若只有一个 target 才自动绑定（`selected_by: "sole"`），多个则返回 `MCP_TARGET_REQUIRED`。文档关闭后返回 `MCP_TARGET_GONE` 且不自动改绑其他文档。权限按文档授予、默认只读；在插件对话框里可为当前文档开启 `edit_document`（允许 `hfs_edit` 的 `write_curve`、`restore_curve`、`transform_curve`、`set_static` 与仅 mix/algo 字段的 `patch_track`）、`control_ui`、`allow_overwrite` 和 `file_roots`。插件 `hfs_edit` 必须带 `expected_revision` 与 `idempotency_key`，不支持 `expected_scope`；宿主拥有的几何、片段、MIDI、速度、工程长度等操作会整批以 `MCP_HOST_CAPABILITY_UNAVAILABLE` 拒绝，绝不半 apply。渲染/导出/历史写入/工程生命周期/voicebank 等仍返回 `MCP_UNSUPPORTED_IN_PLUGIN`。`hfs_get_context` 在插件里带 `surface: "plugin"`、`target`、`host_capabilities`、`tool_availability`，`scope_revisions` 为 `null`。独立 App 的 MCP 功能不受影响，两者不共享 token 或权限。
 
 ## 2. 工具一览
 
@@ -94,6 +94,7 @@ stdio 配置示意（`command` 填 App 可执行文件的实际路径）：
 - 所有文件路径先做绝对路径、`..`、symlink/reparse、Windows ADS 与保留设备名校验，再按规范化路径检查是否位于已授权根（或 App 私有输出根）内。被拒绝的路径返回 `MCP_PATH_NOT_ALLOWED`，`details.allowed_roots` 列出当前可写根。
 - 文件写入统一使用同目录临时文件 → 同步 → 原子发布。失败不会损坏已有目标；`overwrite=true` 还需用户开启“允许覆盖已有文件”，并且**永远不能覆盖当前活动工程或任何项目引用的源媒体**。
 - 当前会话无法把工作区设到授权根之外；要换目录，请让用户在“允许访问的文件夹”中添加。
+- 插件版权限在 **选项 → Agent MCP（插件）** 中按当前文档授予，只保存在宿主进程内存中；重新启用 Hub 或关闭文档后恢复只读。未开启 `edit_document` 时 `hfs_edit` 返回 `MCP_READ_ONLY`，`details.target_id` 指明目标；每个成功写入都以 `expected_revision` 做整文档 CAS，并用 `(session_id,target_id,idempotency_key)` 幂等 ledger 重放原结果。
 
 ### 文档、资源与提示词
 

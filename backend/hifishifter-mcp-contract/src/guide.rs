@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-pub const GUIDE_VERSION: &str = "2026-12-18.1";
+pub const GUIDE_VERSION: &str = "2026-12-18.2";
 pub const RESOURCE_REFERENCE_MCP: &str = "hifishifter://reference/mcp";
 pub const RESOURCE_REFERENCE_API: &str = "hifishifter://reference/mcp-api";
 pub const GUIDE_RESOURCE_PREFIX: &str = "hifishifter://guide/";
@@ -197,10 +197,15 @@ The Hub serves HiFiShifter documents, not a standalone App project.
 6. Tools that exist only in the standalone App return
    `MCP_UNSUPPORTED_IN_PLUGIN`. Host capability gaps return
    `MCP_HOST_CAPABILITY_UNAVAILABLE`. Do not assume the App tool set is available.
-7. This v1 plug-in surface is read-only: `hfs_edit`, rendering, export, history
-   writes and project lifecycle are not exposed. Use the DAW for project save and
-   undo. Editing is a planned later phase and is listed as unsupported in
-   `tool_availability`.
+7. With `permissions.edit_document: true`, `hfs_edit` commits curve, static
+   parameter and track mix edits (`write_curve`, `restore_curve`,
+   `transform_curve`, `set_static`, `patch_track`). Every edit needs
+   `expected_revision` (the whole-document revision from `hfs_get_context`) and a
+   unique `idempotency_key`; `expected_scope` is rejected. Host-owned operations
+   (clip/track geometry, MIDI notes, tempo, project length) fail the whole batch
+   with `MCP_HOST_CAPABILITY_UNAVAILABLE`; nothing is partially applied.
+8. Rendering, export, history writes and project lifecycle are still App-only and
+   return `MCP_UNSUPPORTED_IN_PLUGIN`. Use the DAW for project save and undo.
 
 Scope tokens: the plug-in has no per-root-track scope revisions in v1;
 `scope_revisions` is null and `scope_cas` is false. Whole-document `revision` is

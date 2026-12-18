@@ -3278,7 +3278,23 @@ export const enUS = {
     plugin_mcp_no_targets: "No live HiFiShifter document has an editor session yet.",
     plugin_mcp_this_document: "This document",
     plugin_mcp_readonly_note:
-        "This v1 plug-in surface is read-only. hfs_get_context.tool_availability lists the tools it supports; App-only tools return MCP_UNSUPPORTED_IN_PLUGIN.",
+        "This document starts read-only. Enable document editing below to let hfs_edit change curves, static parameters and track mix state; hfs_get_context.tool_availability lists supported tools.",
+    plugin_mcp_permissions: "Document permissions",
+    plugin_mcp_permission_edit: "Allow the Agent to edit this document",
+    plugin_mcp_permission_edit_hint:
+        "hfs_edit can change parameter curves, static parameters and track mix state. Every write requires expected_revision.",
+    plugin_mcp_permission_ui: "Allow the Agent to control selection and playback",
+    plugin_mcp_permission_ui_hint:
+        "hfs_editor_view and hfs_transport, when this document's view and host transport are available.",
+    plugin_mcp_permission_overwrite: "Allow overwriting existing files",
+    plugin_mcp_permission_overwrite_hint:
+        "Required in addition to overwrite=true for preview and export outputs inside allowed folders.",
+    plugin_mcp_allowed_folders: "Allowed folders",
+    plugin_mcp_allowed_folders_empty: "No extra folders are authorized for this document.",
+    plugin_mcp_allowed_folder_add: "Add folder...",
+    plugin_mcp_allowed_folder_remove: "Remove",
+    plugin_mcp_permission_saved: "Document permissions saved.",
+    plugin_mcp_permissions_failed: "Could not update permissions: {message}",
     plugin_mcp_token_note:
         "The token is shown only in this dialog and never in MCP tool responses.",
     plugin_mcp_targets_note:

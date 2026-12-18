@@ -18,6 +18,7 @@ dependencies = [
  "hifishifter-host-link",
  "hifishifter-kernel",
  "hifishifter-mcp",
+ "hifishifter-mcp-edit",
  "hound",
  "id3",
  "libc",
@@ -2253,6 +2254,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hifishifter-mcp-edit"
+version = "0.1.0"
+dependencies = [
+ "hifishifter-kernel",
+ "hifishifter-mcp-contract",
+ "hound",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "hifishifter-plugin"
 version = "0.2.0-beta"
 dependencies = [
@@ -2273,6 +2286,7 @@ dependencies = [
  "hifishifter-kernel",
  "hifishifter-mcp",
  "hifishifter-mcp-contract",
+ "hifishifter-mcp-edit",
  "hifishifter-plugin-core",
  "javascriptcore-rs",
  "libc",

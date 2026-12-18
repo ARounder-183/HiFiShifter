@@ -5605,3 +5605,227 @@ fn the_timeline_payload_carries_the_params_revision() {
         "基线换了之后载荷必须带新版本：{third}"
     );
 }
+
+fn mcp_edit_request(
+    revision: &str,
+    key: &str,
+    operations: Value,
+) -> hifishifter_mcp::contract::EditRequest {
+    serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": key,
+        "label": "mcp test",
+        "operations": operations,
+    }))
+    .expect("valid EditRequest fixture")
+}
+
+#[test]
+fn mcp_edit_commits_curves_with_revision_cas_and_undo() {
+    let (model, owners, _ids) = workspace_fixture();
+    let document = model.session();
+    let editor = owners[0].editor_session().unwrap();
+    let (reply, rx) = mpsc::channel();
+    let (events, _events) = mpsc::sync_channel(256);
+    let sink = UiSink {
+        view_id: "mcp-edit-curves".into(),
+        reply,
+        events,
+        closed: Arc::new(AtomicBool::new(false)),
+    };
+    let initial = call(&editor, &sink, &rx, 1, "get_timeline_state", json!({}));
+    let track = initial["tracks"][0]["id"].as_str().unwrap().to_owned();
+    let root = {
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        timeline.resolve_root_track_id(&track).unwrap()
+    };
+    let before = {
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        timeline
+            .params_by_root_track
+            .get(&root)
+            .and_then(|params| params.extra_curves.get("volume").cloned())
+    };
+    let revision = editor.mcp_revision();
+    let operations = json!([{
+        "kind": "write_curve",
+        "track_id": track,
+        "param": "volume",
+        "start_frame": 0,
+        "values": [0.5, 0.8]
+    }]);
+
+    let stale = editor.apply_mcp_edit(mcp_edit_request(
+        "plugin:stale",
+        "mcp-stale",
+        operations.clone(),
+    ));
+    assert_eq!(stale["ok"], false);
+    assert_eq!(stale["code"], "REVISION_CONFLICT");
+    assert_eq!(
+        editor.mcp_revision(),
+        revision,
+        "a rejected edit must not move the revision"
+    );
+
+    let applied = editor.apply_mcp_edit(mcp_edit_request(&revision, "mcp-1", operations.clone()));
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert_eq!(applied["committed"], true);
+    let after_revision = applied["revision"].as_str().unwrap().to_owned();
+    assert_ne!(after_revision, revision);
+    assert_eq!(editor.mcp_revision(), after_revision);
+    {
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        let curve = &timeline.params_by_root_track[&root].extra_curves["volume"];
+        assert_eq!(&curve[..2], &[0.5, 0.8]);
+    }
+
+    // The same old revision is now stale for the next batch.
+    let stale_again =
+        editor.apply_mcp_edit(mcp_edit_request(&revision, "mcp-2", operations.clone()));
+    assert_eq!(stale_again["code"], "REVISION_CONFLICT");
+
+    // Undo through the existing local history command restores the pre-edit curve.
+    call(&editor, &sink, &rx, 2, "history_step", json!({"delta": -1}));
+    let after_undo = {
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        timeline
+            .params_by_root_track
+            .get(&root)
+            .and_then(|params| params.extra_curves.get("volume").cloned())
+    };
+    assert_eq!(after_undo, before, "undo must restore the pre-edit curve");
+    document.close();
+}
+
+#[test]
+fn mcp_edit_rejects_host_owned_and_invalid_batches_without_partial_apply() {
+    let (model, owners, _ids) = workspace_fixture();
+    let document = model.session();
+    let editor = owners[0].editor_session().unwrap();
+    let (reply, rx) = mpsc::channel();
+    let (events, _events) = mpsc::sync_channel(256);
+    let sink = UiSink {
+        view_id: "mcp-edit-reject".into(),
+        reply,
+        events,
+        closed: Arc::new(AtomicBool::new(false)),
+    };
+    let initial = call(&editor, &sink, &rx, 1, "get_timeline_state", json!({}));
+    let track = initial["tracks"][0]["id"].as_str().unwrap().to_owned();
+    let clip = initial["clips"][0]["id"].as_str().unwrap().to_owned();
+    let revision = editor.mcp_revision();
+    let before = serde_json::to_value(
+        editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone(),
+    )
+    .unwrap();
+
+    let host_owned = editor.apply_mcp_edit(mcp_edit_request(
+        &revision,
+        "mcp-move",
+        json!([{
+            "kind": "move_clip",
+            "clip_id": clip,
+            "track_id": null,
+            "start_sec": 1.0
+        }]),
+    ));
+    assert_eq!(host_owned["ok"], false);
+    assert_eq!(host_owned["code"], "MCP_HOST_CAPABILITY_UNAVAILABLE");
+    assert_eq!(host_owned["details"]["operation"], "move_clip");
+    assert_eq!(host_owned["details"]["capability"], "host_geometry_write");
+
+    // A valid first operation plus an invalid second one must not leave a partial write.
+    let partial = editor.apply_mcp_edit(mcp_edit_request(
+        &revision,
+        "mcp-partial",
+        json!([
+            {
+                "kind": "write_curve",
+                "track_id": track,
+                "param": "volume",
+                "start_frame": 0,
+                "values": [0.5]
+            },
+            {
+                "kind": "patch_track",
+                "track_id": "no-such-track",
+                "patch": {"muted": true}
+            }
+        ]),
+    ));
+    assert_eq!(partial["ok"], false);
+    assert_eq!(partial["code"], "TRACK_NOT_FOUND");
+    assert_eq!(editor.mcp_revision(), revision);
+    let after = serde_json::to_value(
+        editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone(),
+    )
+    .unwrap();
+    assert_eq!(after, before, "a rejected batch must not partially apply");
+    document.close();
+}
+
+#[test]
+fn mcp_edit_patches_track_mix_state_and_static_parameters() {
+    let (model, owners, _ids) = workspace_fixture();
+    let document = model.session();
+    let editor = owners[0].editor_session().unwrap();
+    let (reply, rx) = mpsc::channel();
+    let (events, _events) = mpsc::sync_channel(256);
+    let sink = UiSink {
+        view_id: "mcp-edit-track".into(),
+        reply,
+        events,
+        closed: Arc::new(AtomicBool::new(false)),
+    };
+    let initial = call(&editor, &sink, &rx, 1, "get_timeline_state", json!({}));
+    let track = initial["tracks"][0]["id"].as_str().unwrap().to_owned();
+    let revision = editor.mcp_revision();
+    let applied = editor.apply_mcp_edit(mcp_edit_request(
+        &revision,
+        "mcp-track",
+        json!([
+            {
+                "kind": "patch_track",
+                "track_id": track,
+                "patch": {"muted": true, "volume": 0.5, "algorithm": "nsf_hifigan_onnx"}
+            },
+            {
+                "kind": "set_static",
+                "track_id": track,
+                "param": "breath_enabled",
+                "value": 1.0
+            }
+        ]),
+    ));
+    assert_eq!(applied["ok"], true, "{applied}");
+    let timeline = editor
+        .timeline
+        .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+        .clone();
+    let patched = timeline.tracks.iter().find(|t| t.id == track).unwrap();
+    assert!(patched.muted);
+    assert_eq!(patched.volume, 0.5);
+    let root = timeline.resolve_root_track_id(&track).unwrap();
+    assert_eq!(
+        timeline.params_by_root_track[&root]
+            .extra_params
+            .get("breath_enabled"),
+        Some(&1.0)
+    );
+    document.close();
+}

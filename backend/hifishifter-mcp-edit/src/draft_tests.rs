@@ -1,12 +1,29 @@
 use super::*;
-use hifishifter_mcp::{EditRequest, NormalizeSpec, TrackPatch};
+use hifishifter_mcp_contract::{EditRequest, NormalizeSpec, TrackPatch};
+
+struct TestSurface;
+
+impl EditSurface for TestSurface {
+    fn silence_detect_options(&self) -> Option<SilenceDetectSettings> {
+        Some(SilenceDetectSettings::default())
+    }
+
+    fn analyze_clips_silence(
+        &self,
+        _timeline: &TimelineState,
+        _clip_ids: &[String],
+        _options: &SilenceDetectOptionsPayload,
+    ) -> Option<Vec<ClipSilenceReportPayload>> {
+        Some(Vec::new())
+    }
+}
 
 fn apply_test(
     timeline: TimelineState,
     operations: &[Operation],
     move_linked: bool,
 ) -> Result<(TimelineState, Value, Vec<Value>, Vec<Value>)> {
-    apply(timeline, operations, move_linked, &AppState::default())
+    apply(timeline, operations, move_linked, &TestSurface)
 }
 
 fn project() -> TimelineState {
@@ -647,84 +664,6 @@ fn take_geometry_source_and_glue_operations_validate_and_apply() {
     )
     .unwrap_err();
     assert_eq!(error.code, "INVALID_ARGUMENT");
-}
-
-#[test]
-fn fake_stereo_scan_defaults_to_dry_run_and_only_applies_when_requested() {
-    let dir = tempfile::tempdir().unwrap();
-    let wav = dir.path().join("fake-stereo.wav");
-    let spec = hound::WavSpec {
-        channels: 2,
-        sample_rate: 44_100,
-        bits_per_sample: 32,
-        sample_format: hound::SampleFormat::Float,
-    };
-    let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
-    for i in 0..44_100 {
-        let value = (i as f32 * 0.01).sin() * 0.4;
-        writer.write_sample(value).unwrap();
-        writer.write_sample(value).unwrap();
-    }
-    writer.finalize().unwrap();
-
-    let mut tl = project();
-    let track = tl.tracks[0].id.clone();
-    let clip_id = tl.add_clip(
-        Some(track),
-        Some("fake".into()),
-        Some(0.0),
-        Some(1.0),
-        Some(wav.to_string_lossy().to_string()),
-    );
-    {
-        let clip = tl.clips.iter_mut().find(|clip| clip.id == clip_id).unwrap();
-        clip.sync_take_from_flat();
-        clip.takes[0].channel_mode = 0;
-        clip.takes[0].channel_decision = None;
-        hifishifter_kernel::state::TimelineState::populate_clip_file_metadata(clip);
-    }
-
-    let (dry, _, _, receipts) = apply_test(
-        tl.clone(),
-        &[Operation::ScanFakeStereo {
-            clip_ids: Some(vec![clip_id.clone()]),
-            dry_run: None,
-        }],
-        true,
-    )
-    .unwrap();
-    assert_eq!(receipts[0]["kind"], "scan_fake_stereo");
-    assert_eq!(receipts[0]["dry_run"], true);
-    assert_eq!(
-        dry.clips
-            .iter()
-            .find(|clip| clip.id == clip_id)
-            .unwrap()
-            .takes[0]
-            .channel_mode,
-        0
-    );
-
-    let (applied, _, _, receipts) = apply_test(
-        tl,
-        &[Operation::ScanFakeStereo {
-            clip_ids: Some(vec![clip_id.clone()]),
-            dry_run: Some(false),
-        }],
-        true,
-    )
-    .unwrap();
-    assert_eq!(receipts[0]["dry_run"], false);
-    assert_eq!(
-        applied
-            .clips
-            .iter()
-            .find(|clip| clip.id == clip_id)
-            .unwrap()
-            .takes[0]
-            .channel_mode,
-        2
-    );
 }
 
 fn push_vlq(out: &mut Vec<u8>, mut value: u32) {

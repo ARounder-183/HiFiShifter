@@ -28,6 +28,7 @@ mod actor;
 mod analysis;
 mod host;
 mod import;
+pub(crate) mod mcp_edit;
 mod params;
 mod publish;
 mod render;

@@ -100,7 +100,7 @@
 | 24 | `hfs_list_targets` | 目标 | 列出可服务的文档目标（`target_id`、`kind`、`host_kind`、`view_attached`、`permissions`、`revision`）；App 一个，插件每个有编辑会话的文档一个 |
 | 25 | `hfs_use_target` | 目标 | 将本 MCP 会话绑定到 `target_id`（`null` 解绑）；只影响本会话；目标消失返回 `MCP_TARGET_GONE`，绝不自动改绑 |
 
-### 3.1 插件版 MCP surface（v1 只读）
+### 3.1 插件版 MCP surface（v1 受控编辑）
 
 插件（VST3/ARA/CLAP）在 DAW 宿主进程内运行**一个进程级 MCP Hub**。启用入口是插件菜单 **选项 → Agent MCP（插件）**；默认关闭，token 必填且每次启用轮换，只监听 `127.0.0.1` 的临时端口，禁用或宿主退出即停止；不读写 App 的 `ui.mcp`。
 
@@ -108,9 +108,11 @@
 - 目标选择：未绑定时若只有一个目标会自动绑定并报告 `selected_by: "sole"`；多于一个返回 `MCP_TARGET_REQUIRED`，`details.candidates` 是 `hfs_list_targets` 的子集。已绑定目标关闭后返回 `MCP_TARGET_GONE` 并清除绑定，**不会**自动改绑。
 - 权限按文档授予、默认只读，只存在于宿主进程内存中；`hfs_get_context.permissions` 永不包含 token。
 - 插件 v1 支持：`hfs_get_context`、`hfs_list_targets`、`hfs_use_target`、`hfs_get_edit_capabilities`（精简摘要）、`hfs_get_guide`、`hfs_wait_ready`（`pitch_analysis` / `clip_render`），以及 `hfs_query` 的 `timeline`、`tracks`、`clips`、`playback`、`settings`、`history`、`render`、`notebook`、`curve`、`static`、`midi_take`。
-- 其他工具（`hfs_edit`、渲染/导出、历史写入、工程生命周期、voicebank 等）在插件里返回 `MCP_UNSUPPORTED_IN_PLUGIN`；宿主能力不足返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`。以 `hfs_get_context.tool_availability` 为准。
+- 授予 `edit_document` 后，`hfs_edit` 支持 `write_curve`、`restore_curve`、`transform_curve`、`set_static` 和 `patch_track`（仅 mix/algo 字段；轨道名称与颜色属于宿主）。每次写入必须带 `expected_revision`（整文档不透明字符串）与 1..128 字符的 `idempotency_key`；`expected_scope` 返回 `MCP_UNSUPPORTED_IN_PLUGIN`。同一 key 与同一请求内容重放原结果并标记 `replayed:true`，同一 key 改内容返回 `IDEMPOTENCY_CONFLICT`；幂等 ledger 按 `(session_id,target_id,key)` 隔离，TTL 30 分钟，不跨宿主重启。
+- 宿主拥有的几何/片段/轨道结构/MIDI/速度/工程长度操作，以及依赖 App-only 服务的操作，会在写入前整批以 `MCP_HOST_CAPABILITY_UNAVAILABLE` 或 `MCP_UNSUPPORTED_IN_PLUGIN` 拒绝，不会半 apply。失败恢复不推进 revision，成功后 revision 单调推进。
+- 其他工具（渲染/导出、历史写入、工程生命周期、voicebank 等）在插件里返回 `MCP_UNSUPPORTED_IN_PLUGIN`；宿主能力不足返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`。以 `hfs_get_context.tool_availability` 为准。
 - 新增错误码：`MCP_TARGET_REQUIRED`、`MCP_TARGET_GONE`、`MCP_UNSUPPORTED_IN_PLUGIN`、`MCP_HOST_CAPABILITY_UNAVAILABLE`、`MCP_TARGET_LOCKED`。
-- `hfs_get_guide(topic="start")` 在插件 surface 返回插件专用快速指南（target 选择、权限、只读范围）；`initialize.instructions` 也按 surface 生成。
+- `hfs_get_guide(topic="start")` 在插件 surface 返回插件专用快速指南（target 选择、权限、受控编辑范围）；`initialize.instructions` 也按 surface 生成。
 
 ---
 

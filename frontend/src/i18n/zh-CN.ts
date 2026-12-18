@@ -3159,7 +3159,23 @@ export const zhCN = {
     plugin_mcp_no_targets: "还没有已打开编辑器的 HiFiShifter 文档。",
     plugin_mcp_this_document: "本文档",
     plugin_mcp_readonly_note:
-        "v1 插件接口为只读。hfs_get_context.tool_availability 列出支持的工具；仅独立 App 可用的工具会返回 MCP_UNSUPPORTED_IN_PLUGIN。",
+        "本文档默认只读。在下方开启文档编辑后，hfs_edit 可修改曲线、静态参数和轨道混音状态；hfs_get_context.tool_availability 列出支持的工具。",
+    plugin_mcp_permissions: "文档权限",
+    plugin_mcp_permission_edit: "允许 Agent 修改本文档",
+    plugin_mcp_permission_edit_hint:
+        "hfs_edit 可修改参数曲线、静态参数和轨道混音状态；每次写入都必须提供 expected_revision。",
+    plugin_mcp_permission_ui: "允许 Agent 控制选区与播放",
+    plugin_mcp_permission_ui_hint:
+        "本文档的视图与宿主播放控制可用时，允许 hfs_editor_view 和 hfs_transport。",
+    plugin_mcp_permission_overwrite: "允许覆盖已有文件",
+    plugin_mcp_permission_overwrite_hint:
+        "在授权文件夹中写入预览或导出文件时，除 overwrite=true 外还需开启此权限。",
+    plugin_mcp_allowed_folders: "允许访问的文件夹",
+    plugin_mcp_allowed_folders_empty: "本文档尚未授权额外文件夹。",
+    plugin_mcp_allowed_folder_add: "添加文件夹...",
+    plugin_mcp_allowed_folder_remove: "移除",
+    plugin_mcp_permission_saved: "文档权限已保存。",
+    plugin_mcp_permissions_failed: "无法更新权限：{message}",
     plugin_mcp_token_note: "访问令牌只在本对话框显示，不会出现在 MCP 工具响应里。",
     plugin_mcp_targets_note:
         "每个已打开编辑器的 HiFiShifter 文档对应一个目标。存在多个目标时，Agent 必须调用 hfs_use_target 选择。",

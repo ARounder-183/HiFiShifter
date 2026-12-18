@@ -1,12 +1,16 @@
 /**
  * Plug-in Agent MCP dialog: enables the per-host-process Hub and shows its
- * endpoint, bearer token, document targets and read-only v1 limits.
+ * endpoint, bearer token, document targets and per-document permissions.
  */
 import { useCallback, useEffect, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { pluginMcpApi, type PluginMcpStatus } from "../../services/api/mcp";
-import { AppButton, AppDialog, AppStatusChip } from "../../ui";
+import {
+    pluginMcpApi,
+    type PluginMcpPermissionsPatch,
+    type PluginMcpStatus,
+} from "../../services/api/mcp";
+import { AppButton, AppDialog, AppStatusChip, AppSwitchRow } from "../../ui";
 
 export function PluginMcpDialog({
     open,
@@ -84,6 +88,43 @@ export function PluginMcpDialog({
         }
     };
 
+    const currentTarget =
+        status?.targets.find((target) => target.target_id === status.current_target_id) ?? null;
+
+    const patchPermissions = async (patch: PluginMcpPermissionsPatch) => {
+        const permissions = currentTarget?.permissions;
+        if (!permissions) return;
+        try {
+            const next = await pluginMcpApi.setPermissions({
+                edit_document: patch.edit_document ?? permissions.edit_document,
+                control_ui: patch.control_ui ?? permissions.control_ui,
+                allow_overwrite: patch.allow_overwrite ?? permissions.allow_overwrite,
+                file_roots: patch.file_roots ?? permissions.file_roots,
+            });
+            if (!next.ok) {
+                setMessage(tf("plugin_mcp_error"));
+                return;
+            }
+            apply(await pluginMcpApi.status());
+            setMessage(tf("plugin_mcp_permission_saved"));
+        } catch (error) {
+            setMessage(tVars("plugin_mcp_permissions_failed", { message: String(error) }));
+        }
+    };
+
+    const addFolder = async () => {
+        if (!currentTarget) return;
+        try {
+            const picked = await pluginMcpApi.pickDirectory();
+            if (!picked.ok || !picked.path) return;
+            const roots = currentTarget.permissions.file_roots;
+            if (roots.includes(picked.path)) return;
+            await patchPermissions({ file_roots: [...roots, picked.path] });
+        } catch (error) {
+            setMessage(String(error));
+        }
+    };
+
     return (
         <AppDialog
             open={open}
@@ -137,6 +178,77 @@ export function PluginMcpDialog({
                     )}
                     <span className="hs-type-caption">{tf("plugin_mcp_targets_note")}</span>
                 </div>
+                {status?.enabled && currentTarget ? (
+                    <section className="flex flex-col gap-1.5">
+                        <h3 className="hs-type-label font-medium">
+                            {tf("plugin_mcp_permissions")}
+                        </h3>
+                        <AppSwitchRow
+                            control="switch"
+                            label={tf("plugin_mcp_permission_edit")}
+                            hint={tf("plugin_mcp_permission_edit_hint")}
+                            checked={currentTarget.permissions.edit_document}
+                            onCheckedChange={(checked) =>
+                                void patchPermissions({ edit_document: checked })
+                            }
+                        />
+                        <AppSwitchRow
+                            control="switch"
+                            label={tf("plugin_mcp_permission_ui")}
+                            hint={tf("plugin_mcp_permission_ui_hint")}
+                            checked={currentTarget.permissions.control_ui}
+                            onCheckedChange={(checked) =>
+                                void patchPermissions({ control_ui: checked })
+                            }
+                        />
+                        <AppSwitchRow
+                            control="switch"
+                            label={tf("plugin_mcp_permission_overwrite")}
+                            hint={tf("plugin_mcp_permission_overwrite_hint")}
+                            checked={currentTarget.permissions.allow_overwrite}
+                            onCheckedChange={(checked) =>
+                                void patchPermissions({ allow_overwrite: checked })
+                            }
+                        />
+                        <div className="flex flex-col gap-1">
+                            <span className="hs-type-label font-medium">
+                                {tf("plugin_mcp_allowed_folders")}
+                            </span>
+                            {currentTarget.permissions.file_roots.length === 0 ? (
+                                <span className="hs-type-caption">
+                                    {tf("plugin_mcp_allowed_folders_empty")}
+                                </span>
+                            ) : (
+                                <ul className="flex flex-col gap-1">
+                                    {currentTarget.permissions.file_roots.map((root) => (
+                                        <li key={root} className="flex items-center gap-2">
+                                            <span className="hs-type-caption min-w-0 flex-1 truncate">
+                                                {root}
+                                            </span>
+                                            <AppButton
+                                                onClick={() =>
+                                                    void patchPermissions({
+                                                        file_roots:
+                                                            currentTarget.permissions.file_roots.filter(
+                                                                (entry) => entry !== root,
+                                                            ),
+                                                    })
+                                                }
+                                            >
+                                                {tf("plugin_mcp_allowed_folder_remove")}
+                                            </AppButton>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                            <div>
+                                <AppButton onClick={() => void addFolder()}>
+                                    {tf("plugin_mcp_allowed_folder_add")}
+                                </AppButton>
+                            </div>
+                        </div>
+                    </section>
+                ) : null}
                 <span className="hs-type-caption">{tf("plugin_mcp_readonly_note")}</span>
                 {message ? <span className="hs-type-caption">{message}</span> : null}
             </div>

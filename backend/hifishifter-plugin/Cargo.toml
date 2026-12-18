@@ -12,6 +12,8 @@ hifishifter-plugin-core = { path = "../hifishifter-plugin-core" }
 # Transport-free MCP contract and the in-process Hub server (one per DAW host process).
 hifishifter-mcp-contract = { path = "../hifishifter-mcp-contract" }
 hifishifter-mcp = { path = "../hifishifter-mcp" }
+# Shared hfs_edit planner (kernel-only) used by the plug-in write path.
+hifishifter-mcp-edit = { path = "../hifishifter-mcp-edit" }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "net"] }
 tokio-util = "0.7"
 # ARA 文档模型（源/区间/序列 → 时间线）。与格式无关，CLAP 侧复用同一份。

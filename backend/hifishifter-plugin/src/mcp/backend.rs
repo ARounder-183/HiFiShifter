@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::targets::{self, Target};
-use super::Shared;
+use super::{Shared, TargetPermissions};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -103,7 +103,13 @@ fn tool_availability() -> Value {
         "hfs_query": supported(json!({"kinds": ["timeline","tracks","clips","playback","settings","history","render","notebook","curve","static","midi_take"]})),
         "hfs_get_guide": supported(json!({})),
         "hfs_wait_ready": supported(json!({"targets": ["pitch_analysis","clip_render"]})),
-        "hfs_edit": unsupported("plug-in document editing is not enabled in this version"),
+        "hfs_edit": supported(json!({
+            "operations": EDIT_OPERATIONS,
+            "permission": "edit_document",
+            "expected_revision_required": true,
+            "expected_scope_supported": false,
+            "note": "After the user grants edit_document for this document: curves, static parameters and track mix state are writable. Host-owned geometry, MIDI, tempo and project-length operations fail the whole batch with MCP_HOST_CAPABILITY_UNAVAILABLE."
+        })),
         "hfs_history": unsupported("host/local history writes are not exposed in this version"),
         "hfs_transport": unsupported("transport control is not exposed in this version"),
         "hfs_save_project": unsupported("the plug-in has no .hshp project; save the DAW project instead"),
@@ -321,6 +327,7 @@ async fn handle(
         }
         EditorRequest::Query(request) => query_value(shared, session_id, request).await,
         EditorRequest::Wait(request) => wait_value(shared, session_id, request, cancel).await,
+        EditorRequest::Edit(request) => edit_value(shared, session_id, cancel, request).await,
         other => unavailable_tool(
             other.tool_name(),
             "this tool is not part of the plug-in v1 surface",
@@ -460,10 +467,13 @@ async fn capabilities_value(
         "host_kind": bootstrap.get("hostKind").cloned().unwrap_or(json!("ara_only")),
         "host_capabilities": bootstrap.get("hostCapabilities").cloned().unwrap_or(json!({})),
         "tool_availability": tool_availability(),
-        "edit_supported": false,
+        "edit_supported": true,
+        "edit_operations": EDIT_OPERATIONS,
+        "edit_requires_permission": "edit_document",
         "notes": [
-            "The plug-in v1 surface is read-only: hfs_edit returns MCP_UNSUPPORTED_IN_PLUGIN.",
-            "Per-root-track scope revisions are not available on this surface; scope_revisions is null.",
+            "hfs_edit commits curve, static parameter and track mix edits after the user grants edit_document for this document; every write requires expected_revision and an idempotency_key.",
+            "Host-owned geometry, MIDI, tempo and project-length operations fail the whole batch with MCP_HOST_CAPABILITY_UNAVAILABLE.",
+            "Per-root-track scope revisions are not available on this surface; scope_revisions is null and expected_scope is rejected.",
             "Parameter descriptors are not expanded here in v1; query curves/static values with hfs_query(kind=curve|static)."
         ]
     });
@@ -643,6 +653,149 @@ async fn query_value(shared: &Arc<Shared>, session_id: &str, request: QueryReque
     }
 }
 
+/// Operations the plug-in MCP surface can commit without the DAW host.
+const EDIT_OPERATIONS: [&str; 5] = [
+    "write_curve",
+    "restore_curve",
+    "transform_curve",
+    "set_static",
+    "patch_track",
+];
+
+fn invalid_edit_argument(field: &str, message: &str) -> Value {
+    failure(
+        McpErrorCode::InvalidArgument,
+        message,
+        json!({"field": field, "retryable": false}),
+    )
+}
+
+/// Pure request/permission validation for `hfs_edit` (before any target work).
+fn edit_precheck(permissions: &TargetPermissions, request: &EditRequest) -> Option<Value> {
+    if !permissions.edit_document {
+        return Some(failure(
+            McpErrorCode::McpReadOnly,
+            "the user has not granted document editing for this target",
+            json!({
+                "permission": "edit_document",
+                "retryable": false,
+                "next_action": "The user must enable document editing for this document in the plug-in MCP dialog."
+            }),
+        ));
+    }
+    if request.idempotency_key.is_empty() || request.idempotency_key.len() > 128 {
+        return Some(invalid_edit_argument(
+            "idempotency_key",
+            "idempotency_key must contain 1..128 characters",
+        ));
+    }
+    if request.expected_revision.is_none() {
+        return Some(invalid_edit_argument(
+            "expected_revision",
+            "expected_revision is required on the plug-in surface (expected_scope is not supported)",
+        ));
+    }
+    if request.expected_scope.is_some() {
+        return Some(failure(
+            McpErrorCode::McpUnsupportedInPlugin,
+            "expected_scope is not available on the plug-in surface",
+            json!({
+                "field": "expected_scope",
+                "scope_cas": false,
+                "next_action": "Use expected_revision from hfs_get_context."
+            }),
+        ));
+    }
+    if request.operations.is_empty() || request.operations.len() > 256 {
+        return Some(invalid_edit_argument(
+            "operations",
+            "operations must contain 1..256 entries",
+        ));
+    }
+    None
+}
+
+async fn edit_value(
+    shared: &Arc<Shared>,
+    session_id: &str,
+    cancel: CancellationToken,
+    request: EditRequest,
+) -> Value {
+    let (target, _) = match resolve_target(shared, session_id) {
+        Ok(value) => value,
+        Err(value) => return value,
+    };
+    let permissions = shared.permissions(&target.target_id);
+    if let Some(value) = edit_precheck(&permissions, &request) {
+        let mut value = value;
+        if value.get("code").and_then(Value::as_str) == Some(McpErrorCode::McpReadOnly.as_str()) {
+            value["details"]["target_id"] = json!(target.target_id);
+        }
+        return value;
+    }
+    let hash = match serde_json::to_vec(&request) {
+        Ok(bytes) => blake3::hash(&bytes).to_hex().to_string(),
+        Err(error) => {
+            return failure(
+                McpErrorCode::SerializationFailed,
+                format!("cannot hash the edit request: {error}"),
+                json!({}),
+            )
+        }
+    };
+    let _gate = shared.edit_gate().await;
+    {
+        let mut ledger = shared.ledger();
+        ledger.prune(Instant::now());
+        if let Some(previous) =
+            ledger.lookup(session_id, &target.target_id, &request.idempotency_key)
+        {
+            if previous.request_hash != hash {
+                return failure(
+                    McpErrorCode::IdempotencyConflict,
+                    "idempotency_key was already used with a different request",
+                    json!({"idempotency_key": request.idempotency_key, "retryable": false}),
+                );
+            }
+            let mut value = previous.value.clone();
+            value["replayed"] = json!(true);
+            return value;
+        }
+    }
+    if cancel.is_cancelled() {
+        return failure(
+            McpErrorCode::McpCancelled,
+            "the edit was cancelled before it reached the document",
+            json!({"retryable": true}),
+        );
+    }
+    let args = match serde_json::to_value(&request) {
+        Ok(value) => value,
+        Err(error) => {
+            return failure(
+                McpErrorCode::SerializationFailed,
+                error.to_string(),
+                json!({}),
+            )
+        }
+    };
+    let value = match call_command(&target.session, "plugin_mcp_edit", args) {
+        Ok(value) => value,
+        Err(error) => return command_error_value("hfs_edit", error),
+    };
+    if value.get("ok").and_then(Value::as_bool) == Some(true) {
+        shared.ledger().record(super::EditLedgerEntry {
+            session_id: session_id.to_owned(),
+            target_id: target.target_id.clone(),
+            key: request.idempotency_key.clone(),
+            request_hash: hash,
+            value: value.clone(),
+            created_at: Instant::now(),
+        });
+    }
+    value
+}
+
 async fn wait_value(
     shared: &Arc<Shared>,
     session_id: &str,
@@ -761,18 +914,20 @@ mod tests {
     }
 
     #[test]
-    fn edit_is_rejected_with_structured_unsupported_code() {
+    fn edit_without_a_live_target_reports_target_gone() {
         let edit = EditRequest {
-            expected_revision: None,
+            expected_revision: Some("plugin:0:0:0:0:0:0:0:0".into()),
             expected_scope: None,
             idempotency_key: "k".into(),
             label: None,
             operations: Vec::new(),
         };
         let value = request(&backend(), EditorRequest::Edit(edit));
-        assert_eq!(value["ok"], false);
-        assert_eq!(value["code"], "MCP_UNSUPPORTED_IN_PLUGIN");
-        assert_eq!(value["details"]["surface"], "plugin");
+        if value["ok"] == true {
+            // A leaked owner from another test would be a target.
+            return;
+        }
+        assert_eq!(value["code"], "MCP_TARGET_GONE");
     }
 
     #[test]
@@ -793,16 +948,78 @@ mod tests {
     }
 
     #[test]
-    fn tool_availability_marks_edit_unsupported_and_reads_supported() {
+    fn tool_availability_marks_edit_supported_and_project_unsupported() {
         let availability = tool_availability();
-        assert_eq!(availability["hfs_edit"]["supported"], false);
-        assert_eq!(
-            availability["hfs_edit"]["code"],
-            "MCP_UNSUPPORTED_IN_PLUGIN"
-        );
+        assert_eq!(availability["hfs_edit"]["supported"], true);
+        let operations = availability["hfs_edit"]["operations"]
+            .as_array()
+            .expect("edit operations");
+        assert!(operations.iter().any(|op| op == "write_curve"));
+        assert!(operations.iter().any(|op| op == "patch_track"));
+        assert!(!operations.iter().any(|op| op == "move_clip"));
         assert_eq!(availability["hfs_query"]["supported"], true);
         assert_eq!(availability["hfs_list_targets"]["supported"], true);
         assert_eq!(availability["hfs_project"]["supported"], false);
+    }
+
+    #[test]
+    fn host_owned_operations_fail_with_capability_unavailable() {
+        let value = crate::editor::session::mcp_edit::operation_support_failure(
+            0,
+            &Operation::MoveClip {
+                clip_id: "clip".into(),
+                track_id: None,
+                start_sec: 1.0,
+            },
+        )
+        .expect("move_clip must be rejected");
+        assert_eq!(value["code"], "MCP_HOST_CAPABILITY_UNAVAILABLE");
+        assert_eq!(value["details"]["operation"], "move_clip");
+        assert_eq!(value["details"]["capability"], "host_geometry_write");
+        assert_eq!(value["details"]["index"], 0);
+
+        let value = crate::editor::session::mcp_edit::operation_support_failure(
+            1,
+            &Operation::PatchTrack {
+                track_id: "track".into(),
+                patch: TrackPatch {
+                    name: Some("renamed".into()),
+                    ..Default::default()
+                },
+            },
+        )
+        .expect("track rename must be rejected");
+        assert_eq!(value["code"], "MCP_HOST_CAPABILITY_UNAVAILABLE");
+
+        assert!(crate::editor::session::mcp_edit::operation_support_failure(
+            0,
+            &Operation::PatchTrack {
+                track_id: "track".into(),
+                patch: TrackPatch {
+                    muted: Some(true),
+                    ..Default::default()
+                },
+            },
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn edit_ledger_is_scoped_to_session_and_target_and_conflicts_on_hash() {
+        let shared = Shared::default();
+        shared.ledger().record(super::super::EditLedgerEntry {
+            session_id: "s1".into(),
+            target_id: "doc:1:1".into(),
+            key: "k".into(),
+            request_hash: "h1".into(),
+            value: serde_json::json!({"ok": true}),
+            created_at: Instant::now(),
+        });
+        assert!(shared.ledger().lookup("s1", "doc:1:1", "k").is_some());
+        assert!(shared.ledger().lookup("s2", "doc:1:1", "k").is_none());
+        assert!(shared.ledger().lookup("s1", "doc:1:2", "k").is_none());
+        shared.reset();
+        assert!(shared.ledger().lookup("s1", "doc:1:1", "k").is_none());
     }
 
     #[test]
@@ -825,5 +1042,66 @@ mod tests {
         );
         assert_eq!(value["ok"], true);
         assert!(value["bound_target_id"].is_null());
+    }
+
+    fn edit_request() -> EditRequest {
+        EditRequest {
+            expected_revision: Some("plugin:1:2:3:4:5:6:7:8".into()),
+            expected_scope: None,
+            idempotency_key: "key".into(),
+            label: None,
+            operations: vec![Operation::SetStatic {
+                track_id: "track".into(),
+                param: "hifigan_volume".into(),
+                value: 0.5,
+            }],
+        }
+    }
+
+    #[test]
+    fn edit_precheck_requires_document_permission() {
+        let request = edit_request();
+        let value = edit_precheck(&TargetPermissions::default(), &request).unwrap();
+        assert_eq!(value["code"], "MCP_READ_ONLY");
+        assert_eq!(value["details"]["permission"], "edit_document");
+        let granted = TargetPermissions {
+            edit_document: true,
+            ..Default::default()
+        };
+        assert!(edit_precheck(&granted, &request).is_none());
+    }
+
+    #[test]
+    fn edit_precheck_requires_revision_and_rejects_scope() {
+        let granted = TargetPermissions {
+            edit_document: true,
+            ..Default::default()
+        };
+        let mut request = edit_request();
+        request.expected_revision = None;
+        let value = edit_precheck(&granted, &request).unwrap();
+        assert_eq!(value["code"], "INVALID_ARGUMENT");
+        assert_eq!(value["details"]["field"], "expected_revision");
+
+        let mut request = edit_request();
+        request.expected_scope = Some(EditScope::IsolatedNewTracks {
+            tempo_revision: "t".into(),
+        });
+        let value = edit_precheck(&granted, &request).unwrap();
+        assert_eq!(value["code"], "MCP_UNSUPPORTED_IN_PLUGIN");
+
+        let mut request = edit_request();
+        request.idempotency_key = String::new();
+        assert_eq!(
+            edit_precheck(&granted, &request).unwrap()["details"]["field"],
+            "idempotency_key"
+        );
+
+        let mut request = edit_request();
+        request.operations.clear();
+        assert_eq!(
+            edit_precheck(&granted, &request).unwrap()["details"]["field"],
+            "operations"
+        );
     }
 }

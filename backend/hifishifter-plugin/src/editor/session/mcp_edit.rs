@@ -1,0 +1,548 @@
+//! `hfs_edit` on the plug-in MCP surface: validate the whole batch on an
+//! isolated draft, then commit through the same parameter-authority and
+//! workspace-edit paths the UI commands use.
+//!
+//! The write surface covers edits that live in HiFiShifter's own data:
+//! parameter curves, static parameters and track mix state. Geometry, MIDI
+//! notes and project tempo belong to the DAW host; those operations fail the
+//! whole batch with `MCP_HOST_CAPABILITY_UNAVAILABLE` before anything is
+//! written (never a partial apply).
+
+use super::*;
+use hifishifter_mcp::contract::{EditRequest, McpErrorCode, Operation};
+use hifishifter_mcp_edit::draft::{self, EditSurface, Failure};
+
+const MAX_OPERATIONS: usize = 256;
+
+/// Result shape used by the plug-in MCP adapter.
+fn failure(code: McpErrorCode, message: impl Into<String>, details: Value) -> Value {
+    json!({"ok": false, "code": code.as_str(), "message": message.into(), "details": details})
+}
+
+fn failure_from(error: Failure) -> Value {
+    let mut value = json!({"ok": false, "code": error.code, "message": error.message});
+    if let Some(details) = error.details {
+        value["details"] = details;
+    }
+    value
+}
+
+fn operation_kind(operation: &Operation) -> String {
+    serde_json::to_value(operation)
+        .ok()
+        .and_then(|value| value.get("kind").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn host_capability_failure(index: usize, kind: &str, capability: &str, reason: &str) -> Value {
+    failure(
+        McpErrorCode::McpHostCapabilityUnavailable,
+        format!(
+            "{kind} needs a DAW host capability that the plug-in MCP surface does not expose ({capability})"
+        ),
+        json!({
+            "operation": kind,
+            "index": index,
+            "capability": capability,
+            "reason": reason,
+            "retryable": false,
+            "next_action": "Do this in the plug-in UI, or send only operations listed as supported by hfs_get_edit_capabilities."
+        }),
+    )
+}
+
+/// `None` = the operation is part of the plug-in write surface.
+pub(crate) fn operation_support_failure(index: usize, operation: &Operation) -> Option<Value> {
+    let kind = operation_kind(operation);
+    let host = |capability: &str, reason: &str| {
+        Some(host_capability_failure(index, &kind, capability, reason))
+    };
+    match operation {
+        Operation::WriteCurve { .. }
+        | Operation::RestoreCurve { .. }
+        | Operation::TransformCurve { .. }
+        | Operation::SetStatic { .. } => None,
+        Operation::PatchTrack { patch, .. } => {
+            if patch.name.is_some() || patch.color.is_some() {
+                return host(
+                    "host_track_metadata",
+                    "track name and colour belong to the DAW host on the plug-in surface",
+                );
+            }
+            None
+        }
+        Operation::CreateTrack { .. }
+        | Operation::MoveTrack { .. }
+        | Operation::DuplicateTrack { .. }
+        | Operation::RemoveTrack { .. }
+        | Operation::ImportClip { .. }
+        | Operation::ImportCandidateTakes { .. }
+        | Operation::PatchClip { .. }
+        | Operation::MoveClip { .. }
+        | Operation::SplitClip { .. }
+        | Operation::RemoveClip { .. }
+        | Operation::SetActiveTake { .. }
+        | Operation::RenameTake { .. }
+        | Operation::DuplicateTake { .. }
+        | Operation::RemoveTake { .. }
+        | Operation::PackTakes { .. }
+        | Operation::ExplodeTakes { .. }
+        | Operation::DuplicateClips { .. }
+        | Operation::GroupClips { .. }
+        | Operation::GlueClips { .. }
+        | Operation::CloseTrackGaps { .. }
+        | Operation::ReplaceClipSource { .. }
+        | Operation::SetClipTakeReversed { .. }
+        | Operation::SetClipTakeChannelMode { .. }
+        | Operation::SplitMidiClipTracks { .. } => host(
+            "host_geometry_write",
+            "clip and track structure, geometry and take state belong to the DAW host on the plug-in surface",
+        ),
+        Operation::CreateMidiClip { .. }
+        | Operation::EditMidiTake { .. }
+        | Operation::SetMidiPitchSource { .. }
+        | Operation::QuantizeMidiTake { .. }
+        | Operation::TransposeMidiTake { .. }
+        | Operation::LegatoMidiTake { .. }
+        | Operation::ImportMidiTake { .. }
+        | Operation::ReplaceMidiTake { .. }
+        | Operation::SetMidiPreview { .. }
+        | Operation::AttachMidiPitchSource { .. }
+        | Operation::BakeMidiPitchSource { .. } => host(
+            "host_midi_write",
+            "MIDI clip and take edits are performed by the DAW host on the plug-in surface",
+        ),
+        Operation::SetTempo { .. } => host(
+            "host_tempo_write",
+            "tempo and time signature are host-authoritative inside a DAW project",
+        ),
+        Operation::SetProjectLength { .. } => host(
+            "host_project_length",
+            "the project length follows the DAW host item layout",
+        ),
+        Operation::SetParamBlocks { .. } => host(
+            "param_block_layout",
+            "parameter block layouts are not exposed on the plug-in MCP surface in this version",
+        ),
+        Operation::RemoveClipSilence { .. } | Operation::ScanFakeStereo { .. } => host(
+            "silence_analysis",
+            "the silence detector and fake-stereo scanner are App-only services",
+        ),
+        Operation::ApplySyllablePlan { .. } | Operation::ApplyArrangementPlan { .. } => Some(failure(
+            McpErrorCode::McpUnsupportedInPlugin,
+            format!("{kind} is an App-only voicebank workflow"),
+            json!({"operation": kind, "index": index, "surface": "plugin", "retryable": false}),
+        )),
+    }
+}
+
+struct CurveChange {
+    root: String,
+    param: String,
+    start: usize,
+    values: Vec<f32>,
+}
+
+fn push_curve_changes(
+    out: &mut Vec<CurveChange>,
+    root: &str,
+    param: &str,
+    old: &[f32],
+    new: &[f32],
+) {
+    let len = old.len().max(new.len());
+    let differs = |index: usize| {
+        old.get(index).map(|value| value.to_bits()) != new.get(index).map(|value| value.to_bits())
+    };
+    let mut index = 0;
+    while index < len {
+        if !differs(index) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < len && differs(index) {
+            index += 1;
+        }
+        let values: Vec<f32> = (start..index)
+            .map(|at| new.get(at).copied().unwrap_or(0.0))
+            .collect();
+        out.push(CurveChange {
+            root: root.to_owned(),
+            param: param.to_owned(),
+            start,
+            values,
+        });
+    }
+}
+
+/// Contiguous changed frame ranges per (root, parameter).
+fn curve_changes(before: &TimelineState, after: &TimelineState) -> Vec<CurveChange> {
+    let mut out = Vec::new();
+    for (root, new_params) in &after.params_by_root_track {
+        let Some(old_params) = before.params_by_root_track.get(root) else {
+            continue;
+        };
+        push_curve_changes(
+            &mut out,
+            root,
+            "pitch",
+            &old_params.pitch_edit,
+            &new_params.pitch_edit,
+        );
+        push_curve_changes(
+            &mut out,
+            root,
+            "tension",
+            &old_params.tension_edit,
+            &new_params.tension_edit,
+        );
+        let keys: std::collections::BTreeSet<&String> = old_params
+            .extra_curves
+            .keys()
+            .chain(new_params.extra_curves.keys())
+            .collect();
+        for key in keys {
+            let old = old_params
+                .extra_curves
+                .get(key)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let new = new_params
+                .extra_curves
+                .get(key)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            push_curve_changes(&mut out, root, key, old, new);
+        }
+    }
+    out
+}
+
+const TRACK_WRITABLE: [&str; 5] = [
+    "volume",
+    "muted",
+    "solo",
+    "compose_enabled",
+    "pitch_analysis_algo",
+];
+
+const PARAMS_WRITABLE: [&str; 6] = [
+    "pitch_edit",
+    "tension_edit",
+    "extra_curves",
+    "extra_params",
+    "pitch_edit_user_modified",
+    "param_block_view",
+];
+
+fn unsupported_delta(field: &str) -> Failure {
+    Failure::new(
+        McpErrorCode::McpHostCapabilityUnavailable.as_str(),
+        format!("the edit would change {field}, which is not writable on the plug-in MCP surface"),
+    )
+    .with_details(json!({
+        "field": field,
+        "retryable": false,
+        "next_action": "Use operations listed as supported by hfs_get_edit_capabilities.",
+    }))
+}
+
+fn strip_keys(value: &mut Value, keys: &[&str]) {
+    if let Some(object) = value.as_object_mut() {
+        for key in keys {
+            object.remove(*key);
+        }
+    }
+}
+
+/// Reject any draft delta outside the fields the plug-in can commit.
+///
+/// This is the last line of defence: even if a future draft operation slips
+/// through the operation allow-list, it cannot silently change host-owned
+/// geometry or tempo through the plug-in write path.
+fn validate_candidate_delta(before: &TimelineState, after: &TimelineState) -> Result<(), Failure> {
+    let before_value = serde_json::to_value(before).map_err(|error| invalid_json(error))?;
+    let after_value = serde_json::to_value(after).map_err(|error| invalid_json(error))?;
+    let mut a = before_value.clone();
+    let mut b = after_value.clone();
+    for value in [&mut a, &mut b] {
+        strip_keys(value, &["tracks", "clips", "params_by_root_track"]);
+    }
+    if a != b {
+        let key = a
+            .as_object()
+            .and_then(|object| {
+                object
+                    .keys()
+                    .find(|key| a.get(*key) != b.get(*key))
+                    .cloned()
+            })
+            .unwrap_or_else(|| "timeline".to_owned());
+        return Err(unsupported_delta(&key));
+    }
+    let before_tracks = before_value.get("tracks").and_then(Value::as_array);
+    let after_tracks = after_value.get("tracks").and_then(Value::as_array);
+    let (Some(before_tracks), Some(after_tracks)) = (before_tracks, after_tracks) else {
+        return Err(unsupported_delta("tracks"));
+    };
+    if before_tracks.len() != after_tracks.len() {
+        return Err(unsupported_delta("tracks"));
+    }
+    for (old, new) in before_tracks.iter().zip(after_tracks.iter()) {
+        let mut old = old.clone();
+        let mut new = new.clone();
+        strip_keys(&mut old, &TRACK_WRITABLE);
+        strip_keys(&mut new, &TRACK_WRITABLE);
+        if old != new {
+            return Err(unsupported_delta("tracks"));
+        }
+    }
+    if before_value.get("clips") != after_value.get("clips") {
+        return Err(unsupported_delta("clips"));
+    }
+    for (track, new_track) in after.tracks.iter().zip(before.tracks.iter()) {
+        if track.pitch_analysis_algo != new_track.pitch_analysis_algo
+            && matches!(
+                track.pitch_analysis_algo,
+                PitchAnalysisAlgo::VocalShifterVslib | PitchAnalysisAlgo::Unknown
+            )
+        {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "algorithm unavailable in plugin mode",
+            ));
+        }
+    }
+    let before_params = before_value
+        .get("params_by_root_track")
+        .and_then(Value::as_object);
+    let after_params = after_value
+        .get("params_by_root_track")
+        .and_then(Value::as_object);
+    match (before_params, after_params) {
+        (None, None) => Ok(()),
+        (Some(before_params), Some(after_params)) => {
+            let keys: std::collections::BTreeSet<&String> =
+                before_params.keys().chain(after_params.keys()).collect();
+            for key in keys {
+                let mut old = before_params.get(key).cloned().unwrap_or(Value::Null);
+                let mut new = after_params.get(key).cloned().unwrap_or(Value::Null);
+                strip_keys(&mut old, &PARAMS_WRITABLE);
+                strip_keys(&mut new, &PARAMS_WRITABLE);
+                if old != new {
+                    return Err(unsupported_delta("params_by_root_track"));
+                }
+            }
+            Ok(())
+        }
+        _ => Err(unsupported_delta("params_by_root_track")),
+    }
+}
+
+fn invalid_json(error: serde_json::Error) -> Failure {
+    Failure::new(
+        McpErrorCode::SerializationFailed.as_str(),
+        error.to_string(),
+    )
+}
+
+fn revision_conflict(current: &str) -> Value {
+    failure(
+        McpErrorCode::RevisionConflict,
+        "the document changed since the revision this request was validated against",
+        json!({
+            "current_revision": current,
+            "retryable": true,
+            "next_action": "Call hfs_get_context, re-read the state, and send the new revision."
+        }),
+    )
+}
+
+struct NoHooks;
+impl EditSurface for NoHooks {}
+
+impl EditorSession {
+    /// Execute one MCP `hfs_edit` batch on the actor thread.
+    pub(crate) fn apply_mcp_edit(&self, request: EditRequest) -> Value {
+        let current = self.mcp_revision();
+        if request.idempotency_key.is_empty() || request.idempotency_key.len() > 128 {
+            return failure(
+                McpErrorCode::InvalidArgument,
+                "idempotency_key must contain 1..128 characters",
+                json!({}),
+            );
+        }
+        if request.expected_scope.is_some() {
+            return failure(
+                McpErrorCode::McpUnsupportedInPlugin,
+                "expected_scope is not available on the plug-in surface",
+                json!({
+                    "field": "expected_scope",
+                    "scope_cas": false,
+                    "next_action": "Send expected_revision from hfs_get_context; per-root scope CAS is not offered by the plug-in."
+                }),
+            );
+        }
+        let Some(expected) = request.expected_revision.as_deref() else {
+            return failure(
+                McpErrorCode::InvalidArgument,
+                "expected_revision is required on the plug-in surface",
+                json!({
+                    "field": "expected_revision",
+                    "next_action": "Read hfs_get_context.revision and send it as expected_revision."
+                }),
+            );
+        };
+        if expected != current {
+            return revision_conflict(&current);
+        }
+        if request.operations.is_empty() || request.operations.len() > MAX_OPERATIONS {
+            return failure(
+                McpErrorCode::InvalidArgument,
+                format!("operations must contain 1..{MAX_OPERATIONS} entries"),
+                json!({}),
+            );
+        }
+        if self.document().is_none() {
+            return failure(
+                McpErrorCode::McpTargetGone,
+                "the target has no live ARA document to edit",
+                json!({"retryable": false}),
+            );
+        }
+        for (index, operation) in request.operations.iter().enumerate() {
+            if let Some(value) = operation_support_failure(index, operation) {
+                return value;
+            }
+        }
+        let snapshot = self
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone();
+        let (candidate, created, normalization_receipts, operation_receipts) =
+            match draft::apply(snapshot.clone(), &request.operations, false, &NoHooks) {
+                Ok(value) => value,
+                Err(error) => return failure_from(error),
+            };
+        if let Err(error) = validate_candidate_delta(&snapshot, &candidate) {
+            return failure_from(error);
+        }
+        if timeline_fingerprint(&snapshot) == timeline_fingerprint(&candidate) {
+            return json!({
+                "ok": true,
+                "committed": false,
+                "revision": current,
+                "surface": "plugin",
+                "scope_revisions": Value::Null,
+                "scope_cas": false,
+                "created_ids": created,
+                "operation_receipts": operation_receipts,
+                "normalization_receipts": normalization_receipts,
+                "replayed": false,
+            });
+        }
+        let label = request
+            .label
+            .clone()
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or_else(|| "mcp_edit".to_owned());
+        let document = self.document().expect("document checked above");
+        let changes = curve_changes(&snapshot, &candidate);
+        let edits_before = document
+            .edits
+            .lock_or_recover_ranked(crate::sync::LockRank::Edits)
+            .clone();
+        let param_history_before = document.param_history.lock_or_recover().clone();
+        let history_before = self.history.lock_or_recover().clone();
+
+        self.checkpoint_authority_step_as(&label);
+        for change in &changes {
+            let host_root = change
+                .root
+                .strip_prefix(&self.namespace)
+                .unwrap_or(&change.root)
+                .to_owned();
+            if let Err(error) = document.write_authority_range(
+                &host_root,
+                &change.param,
+                change.start as u32,
+                &change.values,
+                None,
+                false,
+            ) {
+                self.restore_mcp_edit_state(&edits_before, &param_history_before, &history_before);
+                return failure(
+                    McpErrorCode::EditorTaskFailed,
+                    format!("parameter write rejected: {error}"),
+                    json!({"retryable": true, "next_action": "Re-read hfs_get_context and retry."}),
+                );
+            }
+        }
+        if !changes.is_empty() {
+            self.note_authority_step();
+        }
+        if let Err(error) = self.submit_workspace_edit(&candidate) {
+            self.restore_mcp_edit_state(&edits_before, &param_history_before, &history_before);
+            let replayable = crate::editor::errors::is_replayable_edit_conflict(&error);
+            return failure(
+                if replayable {
+                    McpErrorCode::RevisionConflict
+                } else {
+                    McpErrorCode::EditorTaskFailed
+                },
+                format!("the edit was not applied: {error}"),
+                json!({
+                    "retryable": true,
+                    "current_revision": self.mcp_revision(),
+                    "next_action": "Call hfs_get_context, re-read the state and retry."
+                }),
+            );
+        }
+        {
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            *timeline = candidate;
+        }
+        self.refresh_display_from_document();
+        self.mark_dirty();
+        self.request_render();
+        self.emit_history_state();
+        self.notify_timeline();
+        let revision = self.mcp_revision();
+        json!({
+            "ok": true,
+            "committed": true,
+            "revision": revision,
+            "surface": "plugin",
+            "scope_revisions": Value::Null,
+            "scope_cas": false,
+            "created_ids": created,
+            "created_track_ids": [],
+            "created_clip_ids": [],
+            "operation_receipts": operation_receipts,
+            "normalization_receipts": normalization_receipts,
+            "write_receipts": [],
+            "midi_receipts": [],
+            "replayed": false,
+            "view_sync_pending": true,
+            "render_state": "check hfs_query(kind=render) or hfs_wait_ready",
+        })
+    }
+
+    fn restore_mcp_edit_state(
+        &self,
+        edits_before: &crate::state_channel::EditState,
+        param_history_before: &crate::render::param_history::ParamHistory,
+        history_before: &TimelineHistory,
+    ) {
+        if let Some(document) = self.document() {
+            *document
+                .edits
+                .lock_or_recover_ranked(crate::sync::LockRank::Edits) = edits_before.clone();
+            *document.param_history.lock_or_recover() = param_history_before.clone();
+        }
+        *self.history.lock_or_recover() = history_before.clone();
+    }
+}

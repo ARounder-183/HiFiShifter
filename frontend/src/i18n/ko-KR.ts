@@ -3246,7 +3246,23 @@ export const koKR = {
     plugin_mcp_no_targets: "편집기를 연 HiFiShifter 문서가 아직 없습니다.",
     plugin_mcp_this_document: "이 문서",
     plugin_mcp_readonly_note:
-        "v1 플러그인 표면은 읽기 전용입니다. hfs_get_context.tool_availability가 지원 도구를 나열하며 App 전용 도구는 MCP_UNSUPPORTED_IN_PLUGIN을 반환합니다.",
+        "이 문서는 기본적으로 읽기 전용입니다. 아래에서 문서 편집을 켜면 hfs_edit가 곡선, 정적 매개변수 및 트랙 믹스 상태를 변경할 수 있습니다. 지원 도구는 hfs_get_context.tool_availability에 나열됩니다.",
+    plugin_mcp_permissions: "문서 권한",
+    plugin_mcp_permission_edit: "Agent가 이 문서를 편집하도록 허용",
+    plugin_mcp_permission_edit_hint:
+        "hfs_edit는 매개변수 곡선, 정적 매개변수, 트랙 믹스 상태를 변경할 수 있습니다. 모든 쓰기에는 expected_revision이 필요합니다.",
+    plugin_mcp_permission_ui: "Agent가 선택 및 재생을 제어하도록 허용",
+    plugin_mcp_permission_ui_hint:
+        "이 문서의 보기와 호스트 재생 제어를 사용할 수 있을 때 hfs_editor_view와 hfs_transport를 허용합니다.",
+    plugin_mcp_permission_overwrite: "기존 파일 덮어쓰기 허용",
+    plugin_mcp_permission_overwrite_hint:
+        "허용된 폴더의 미리보기 또는 내보내기 출력에는 overwrite=true와 함께 이 권한이 필요합니다.",
+    plugin_mcp_allowed_folders: "허용된 폴더",
+    plugin_mcp_allowed_folders_empty: "이 문서에 추가로 허용된 폴더가 없습니다.",
+    plugin_mcp_allowed_folder_add: "폴더 추가...",
+    plugin_mcp_allowed_folder_remove: "제거",
+    plugin_mcp_permission_saved: "문서 권한을 저장했습니다.",
+    plugin_mcp_permissions_failed: "권한을 업데이트하지 못했습니다: {message}",
     plugin_mcp_token_note: "토큰은 이 대화 상자에만 표시되며 MCP 도구 응답에는 포함되지 않습니다.",
     plugin_mcp_targets_note:
         "편집기를 연 HiFiShifter 문서마다 대상이 하나씩 있습니다. 대상이 여러 개이면 Agent가 hfs_use_target으로 선택해야 합니다.",
