@@ -3,7 +3,8 @@
 HiFiShifter's editing surfaces are canvas kernels, so they are invisible to UI
 Automation and screen readers unless a semantic projection is mounted next to
 them. This page describes that contract, its keyboard model, and the checks that
-keep it from regressing.
+keep it from regressing. The version an Agent reads over MCP is
+`hfs_get_guide(topic="computer-use")` (source: `skills/hfs-use/computer-use.md`).
 
 ## Semantic projection layer
 

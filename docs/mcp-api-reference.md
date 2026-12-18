@@ -94,7 +94,7 @@
 | 18 | `hfs_export_audio` | 导出 | 固定快照 WAV/MP3/FLAC（WAV 大文件流式）、分轨、媒体收集与工程副本 |
 | 19 | `hfs_voicebank_review` | 音源库 | 读取待审队列/单句标记，或发布审核补丁与 audit/source（Agent audit 固定为 `agent_self_report`） |
 | 20 | [`hfs_plan_arrangement`](#514-hfs_plan_arrangement) | 工程 | 用本机 WAV 和源窗生成可试听、可替换的只读编排计划 |
-| 21 | [`hfs_get_guide`](#515-hfs_get_guide) | 指南 | 读取内嵌工作流指南（7 个 topic），返回 Markdown、版本与资源 URI |
+| 21 | [`hfs_get_guide`](#515-hfs_get_guide) | 指南 | 读取内嵌工作流指南（8 个 topic），返回 Markdown、版本与资源 URI |
 | 22 | [`hfs_export_midi`](#516-hfs_export_midi) | 导出 | 把 MIDI Take 或选中的全局音符下标导出为 `.mid`/`.midi`（原子写入授权目录） |
 | 23 | [`hfs_project`](#517-hfs_project) | 工程 | 活动工程生命周期：status/new/open/save/save_as/import/close；写动作需 `edit_project`，dirty 保护返回 `PROJECT_DIRTY` |
 | 24 | `hfs_list_targets` | 目标 | 列出可服务的文档目标（`target_id`、`name`、`kind`、`host_kind`、`view_attached`、`permissions`、`revision`、`document_id`、`capabilities_summary`、`bound_sessions`）；App 一个，插件每个 live 编辑会话一个（ARA 文档或 Capture 会话） |
@@ -102,7 +102,7 @@
 
 ### 3.1 插件版 MCP surface（v1 受控编辑）
 
-插件（VST3/ARA/CLAP）在 DAW 宿主进程内运行**一个进程级 MCP Hub**。启用入口是插件菜单 **选项 → Agent MCP（插件）**；默认关闭，token 必填且每次启用轮换，只监听 `127.0.0.1` 的临时端口，禁用或宿主退出即停止；不读写 App 的 `ui.mcp`。
+插件（VST3/ARA/CLAP）在 DAW 宿主进程内运行**一个进程级 MCP Hub**。启用入口是插件菜单 **选项 → Agent MCP**；默认关闭，token 必填且每次启用轮换，只监听 `127.0.0.1` 的临时端口，禁用或宿主退出即停止；不读写 App 的 `ui.mcp`。
 
 - `hfs_get_context` 返回 `surface: "plugin"`、`target`、`selected_by: "bound" | "sole"`、`revision`（整 target、不透明字符串）、`scope_revisions: null`、`scope_cas: false`、`permissions`、`host_kind`、`host_capabilities`、`state` 与 `tool_availability`。
 - 启用后的插件 Hub 会写入 `kind: "plugin-host"` 发现租约（与 App 共用的 `mcp/instances/` 目录，含 `documents[]` 的 target 摘要与 `host`），每 15 秒刷新、禁用时删除；target 出现（Capture 会话在 `capture_stop` 或打开编辑器后创建）或关闭时立即刷新租约。stdio 桥用 `HiFiShifter --mcp-stdio --mcp-target=<target_id>` 只解析该 Hub 的租约并注入 token；`initialize` 成功后桥接自动用 `hfs_use_target` 绑定该 MCP 会话，绑定失败则初始化报错且不会转发未绑定请求。`--mcp-plugin` 只匹配 plugin-host 租约：恰有一个 host 且它只有一个 live target 时连接并自动绑定，宿主重启后可重新解析；多 host/多 target/0 target 报错并列出 host、target_id、name、kind，绝不回退 App。未带 `--mcp-target`/`--mcp-plugin` 时只选择 App 租约，目标缺失或已关闭不回退。`--mcp-target`、`--mcp-plugin` 不能与 `--mcp-project`、`--mcp-url`、`--mcp-token-file` 同用，并需要 `Mcp-Session-Id` 有状态会话。
@@ -264,7 +264,7 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 ### 5.1 `hfs_get_context`
 
 - 请求：`{}`（无字段）。
-- 返回：`ok`、`instance_id`、`revision`、`scope_revisions`（`tempo_revision`/`track_revisions`）、`gui_revision`、`view_sync_pending`、`settings`、`frame_period_ms`、`algorithm_status`、`discovery_dir`、`next_actions`、`workspace`（同 `hfs_set_workspace` 状态）、`preview_transport: "local_wav_files_only"`、`session_id`、`session`（`session_age_sec`/`session_expires_in_sec`/`session_ttl_sec`）、`permissions`（`edit_project`/`control_ui`/`allow_overwrite`/`file_roots`/`private_root`）、`activity`（`mode`/`connected_sessions`/`active_calls`/`phase`/`last`）、`guide_version`、`guide_root`、`guide_topics`。
+- 返回：`ok`、`instance_id`、`revision`、`scope_revisions`（`tempo_revision`/`track_revisions`）、`gui_revision`、`view_sync_pending`、`settings`、`frame_period_ms`、`algorithm_status`、`discovery_dir`、`next_actions`、`workspace`（同 `hfs_set_workspace` 状态）、`preview_transport: "local_wav_files_only"`、`session_id`、`session`（`session_age_sec`/`session_expires_in_sec`/`session_ttl_sec`）、`permissions`（`edit_project`/`control_ui`/`allow_overwrite`/`file_roots`/`private_root`）、`activity`（`connected_sessions`/`active_calls`/`phase`/`last`）、`guide_version`、`guide_root`、`guide_topics`。
 
 ```json
 {}
@@ -528,7 +528,7 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `topic` | string | 是 | `start`、`project-edit`、`midi`、`beat-transcription`、`audition-delivery`、`voicebank`、`voicebank-production` |
+| `topic` | string | 是 | `start`、`project-edit`、`midi`、`beat-transcription`、`audition-delivery`、`voicebank`、`voicebank-production`、`computer-use` |
 | `format` | string | 否 | 只支持 `markdown`（也接受 `md`），默认 markdown |
 
 返回：`ok`、`topic`、`title`、`format: "markdown"`、`guide_version`、`guide_root`、`resource_uri`（`hifishifter://guide/<topic>`）、`markdown`、`script_note`。未知 topic 返回 `INVALID_ARGUMENT`（`details.available_topics`）。指南与脚本随 App 安装包分发；相对脚本路径以 `guide_root` 为根。
