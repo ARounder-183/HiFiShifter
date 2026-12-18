@@ -174,6 +174,7 @@ fn instance_discovery_registry_resolves_by_project_and_recency() {
         kind: InstanceKind::App,
         documents: Vec::new(),
         host: None,
+        app_executable: None,
     };
     let r2 = InstanceRecord {
         instance_id: "inst-2".into(),
@@ -189,6 +190,7 @@ fn instance_discovery_registry_resolves_by_project_and_recency() {
         kind: InstanceKind::App,
         documents: Vec::new(),
         host: None,
+        app_executable: None,
     };
     write_instance_record(&dir, &r1).unwrap();
     write_instance_record(&dir, &r2).unwrap();

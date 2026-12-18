@@ -17,7 +17,7 @@ use hifishifter_mcp::EditorBackend;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::targets::{self, Target};
+use super::targets::{self, Target, TargetKind};
 use super::{Shared, TargetPermissions};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -71,6 +71,24 @@ impl Drop for HostUndoGuard {
     }
 }
 
+fn result_output_paths(value: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    for key in [
+        "output_wav_path",
+        "output_path",
+        "path",
+        "manifest_path",
+        "reel_path",
+    ] {
+        if let Some(path) = value.get(key).and_then(Value::as_str) {
+            if !path.is_empty() && !paths.iter().any(|existing| existing == path) {
+                paths.push(path.to_owned());
+            }
+        }
+    }
+    paths
+}
+
 impl EditorBackend for PluginBackend {
     fn surface(&self) -> McpSurface {
         McpSurface::Plugin
@@ -88,11 +106,52 @@ impl EditorBackend for PluginBackend {
     ) -> Pin<Box<dyn Future<Output = Value> + Send>> {
         let shared = self.shared.clone();
         let session_id = session_id.to_owned();
-        Box::pin(async move { handle(&shared, &session_id, cancel, request).await })
+        Box::pin(async move {
+            let tool = request.tool_name().to_owned();
+            let phase = request.activity_phase().to_owned();
+            let label = request.label().map(str::to_owned);
+            let call_id = shared.begin_call(&session_id, &tool, &phase, label.clone());
+            super::hub::notify_activity_changed();
+            let outcome = handle(&shared, &session_id, cancel, request).await;
+            let ok = outcome.get("ok").and_then(Value::as_bool) != Some(false);
+            let code = outcome
+                .get("code")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let revision = outcome
+                .get("revision")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let duration_ms = outcome.get("duration_ms").and_then(Value::as_u64);
+            let output_paths = result_output_paths(&outcome);
+            shared.finish_call(call_id, ok, code, duration_ms, revision, output_paths);
+            super::hub::notify_activity_changed();
+            if ok
+                && tool == "hfs_edit"
+                && outcome.get("committed").and_then(Value::as_bool) == Some(true)
+            {
+                let history_backend = super::hub::history_backend_for_binding(&shared, &session_id);
+                super::hub::notify_agent_edit_applied(
+                    &label,
+                    &outcome,
+                    &session_id,
+                    history_backend,
+                );
+            }
+            outcome
+        })
+    }
+
+    fn session_opened(&self, session_id: &str) {
+        self.shared.session_opened(session_id);
+        super::hub::notify_activity_changed();
+        super::hub::broadcast_status();
     }
 
     fn session_closed(&self, session_id: &str) {
         self.shared.clear_session(session_id);
+        super::hub::notify_activity_changed();
+        super::hub::broadcast_status();
     }
 }
 
@@ -118,7 +177,45 @@ fn unavailable_tool(tool: &str, reason: &str) -> Value {
     )
 }
 
-fn tool_availability() -> Value {
+/// Operations the plug-in MCP surface can commit without the DAW host, per
+/// target kind. This list must match `operation_support_failure` exactly.
+const ARA_EDIT_OPERATIONS: [&str; 5] = [
+    "write_curve",
+    "restore_curve",
+    "transform_curve",
+    "set_static",
+    "patch_track",
+];
+
+const CAPTURE_EDIT_OPERATIONS: [&str; 7] = [
+    "write_curve",
+    "restore_curve",
+    "transform_curve",
+    "set_static",
+    "patch_track",
+    "set_tempo",
+    "set_param_blocks",
+];
+
+fn edit_operations_for(kind: TargetKind) -> &'static [&'static str] {
+    match kind {
+        TargetKind::AraDocument => &ARA_EDIT_OPERATIONS,
+        TargetKind::Capture => &CAPTURE_EDIT_OPERATIONS,
+    }
+}
+
+fn edit_note(kind: TargetKind) -> &'static str {
+    match kind {
+        TargetKind::AraDocument => {
+            "After the user grants edit_document for this target: curves, static parameters and track mix state are writable. Host-owned geometry, MIDI, tempo and project-length operations fail the whole batch with MCP_HOST_CAPABILITY_UNAVAILABLE."
+        }
+        TargetKind::Capture => {
+            "After the user grants edit_document for this Capture target: curves, static parameters, track mix/metadata, tempo and parameter-block edits are writable. Clip/track geometry, MIDI and project-length operations fail the whole batch with MCP_HOST_CAPABILITY_UNAVAILABLE."
+        }
+    }
+}
+
+fn tool_availability(kind: TargetKind, transport_control: bool, local_history: bool) -> Value {
     let supported = |extra: Value| -> Value {
         let mut object = json!({"supported": true});
         if let (Some(map), Some(extra_map)) = (object.as_object_mut(), extra.as_object()) {
@@ -144,26 +241,33 @@ fn tool_availability() -> Value {
         "hfs_get_guide": supported(json!({})),
         "hfs_wait_ready": supported(json!({"targets": ["pitch_analysis","clip_render"]})),
         "hfs_edit": supported(json!({
-            "operations": EDIT_OPERATIONS,
+            "operations": edit_operations_for(kind),
             "permission": "edit_document",
             "expected_revision_required": true,
             "expected_scope_supported": false,
-            "note": "After the user grants edit_document for this document: curves, static parameters and track mix state are writable. Host-owned geometry, MIDI, tempo and project-length operations fail the whole batch with MCP_HOST_CAPABILITY_UNAVAILABLE."
+            "note": edit_note(kind)
         })),
         "hfs_history": supported(json!({
             "permission": "edit_document",
-            "local_history_only": true,
-            "note": "Undo/redo Agent steps on local-history documents. When the DAW owns the undo stack, returns MCP_HOST_CAPABILITY_UNAVAILABLE; use the DAW's own undo."
+            "local_history_only": local_history,
+            "available": true,
+            "note": if local_history {
+                "Undo/redo Agent steps on this local-history target."
+            } else {
+                "This target's undo stack belongs to the DAW host and returns MCP_HOST_CAPABILITY_UNAVAILABLE; use the DAW's own undo."
+            }
         })),
         "hfs_transport": supported(json!({
             "permission": "control_ui",
             "requires_host_capability": "transport_control",
-            "actions": ["play", "stop", "seek"]
+            "available": transport_control,
+            "actions": ["play", "stop", "seek"],
+            "reason": if transport_control { Value::Null } else { json!("this host does not expose transport_control") }
         })),
         "hfs_save_project": unsupported("the plug-in has no .hshp project; save the DAW project instead"),
         "hfs_project": unsupported("project lifecycle belongs to the DAW host"),
         "hfs_set_workspace": supported(json!({
-            "note": "Per-MCP-session local output workspace inside an authorized file root or the plug-in private output directory. Files only; never edits the document."
+            "note": "Per-MCP-session local output workspace inside an authorized file root or the plug-in private output directory. Files only; never edits the target."
         })),
         "hfs_settings": supported(json!({
             "permission_for_writes": "edit_document",
@@ -176,7 +280,7 @@ fn tool_availability() -> Value {
         "hfs_render_preview": supported(json!({
             "max_duration_sec": 30,
             "permission_for_files": ["file_roots", "allow_overwrite"],
-            "note": "Bounded <=30 s WAV preview of this document's mapped timeline, written locally to an authorized path or a workspace job directory. One render at a time; cancellable."
+            "note": "Bounded <=30 s WAV preview of this target's mapped timeline, written locally to an authorized path or a workspace job directory. One render at a time; cancellable."
         })),
         "hfs_notebook": supported(json!({
             "permission_for_writes": "edit_document"
@@ -189,7 +293,7 @@ fn tool_availability() -> Value {
         "hfs_export_audio": supported(json!({
             "permission_for_files": ["file_roots", "allow_overwrite"],
             "formats": ["wav", "mp3", "flac"],
-            "note": "Exports this document's mapped timeline (explicit track_ids) to an authorized local path. Split-track export, media collection, project copy and voicebank fields are rejected as MCP_UNSUPPORTED_IN_PLUGIN."
+            "note": "Exports this target's mapped timeline (explicit track_ids) to an authorized local path. Split-track export, media collection, project copy and voicebank fields are rejected as MCP_UNSUPPORTED_IN_PLUGIN."
         })),
         "hfs_voicebank_review": unsupported("voicebank review is an App-only workflow"),
         "hfs_export_midi": supported(json!({
@@ -199,26 +303,27 @@ fn tool_availability() -> Value {
     })
 }
 
-fn target_kind(target: &Target) -> &'static str {
-    if target.session.is_capture() {
-        "capture"
-    } else {
-        "ara-document"
-    }
-}
-
 fn target_summary(shared: &Shared, target: &Target) -> Value {
     let bootstrap = crate::editor::bootstrap_capabilities(Some(&target.owner), "mcp");
+    let permissions = shared.permissions(&target.target_id);
     json!({
         "target_id": target.target_id,
-        "name": format!("HiFiShifter document {}", target.document_id),
-        "kind": target_kind(target),
+        "name": target.display_name(),
+        "kind": target.kind().as_str(),
         "surface": "plugin",
         "host_kind": bootstrap.get("hostKind").cloned().unwrap_or(json!("ara_only")),
         "view_attached": target.owner.view_attached(),
-        "permissions": shared.permissions(&target.target_id).to_json(),
+        "permissions": permissions.to_json(),
         "revision": target.session.mcp_revision(),
-        "document_id": target.document_id,
+        "document_id": target.document_id(),
+        "capabilities_summary": {
+            "edit": permissions.edit_document,
+            "control_ui": permissions.control_ui,
+            "files": permissions.file_roots,
+            "history_backend": bootstrap.get("historyBackend").cloned().unwrap_or(json!("local")),
+            "transport_control": bootstrap.get("transportControl").cloned().unwrap_or(json!(false)),
+        },
+        "bound_sessions": shared.bound_sessions(&target.target_id),
     })
 }
 
@@ -248,7 +353,7 @@ fn list_targets_value(shared: &Shared, session_id: &str) -> Value {
         "surface": "plugin",
         "targets": items,
         "bound_target_id": bound,
-        "note": "A target is a live HiFiShifter document with an editor session. When more than one target exists, call hfs_use_target; nothing is selected automatically."
+        "note": "A target is a live HiFiShifter editing session: an ARA document or a Capture session. When more than one target exists, call hfs_use_target; nothing is selected automatically."
     })
 }
 
@@ -269,7 +374,7 @@ fn use_target_value(shared: &Shared, session_id: &str, request: UseTargetRequest
     } else {
         failure(
             McpErrorCode::McpTargetGone,
-            "the requested target is not a live document in this host process",
+            "the requested target is not a live editing session in this host process",
             json!({
                 "requested_target_id": target_id,
                 "available_target_ids": targets.iter().map(|target| target.target_id.clone()).collect::<Vec<_>>(),
@@ -294,7 +399,7 @@ pub(crate) fn resolve_target(
         shared.clear_session(session_id);
         return Err(failure(
             McpErrorCode::McpTargetGone,
-            "the document target bound to this MCP session is no longer available",
+            "the target bound to this MCP session is no longer available",
             json!({
                 "target_id": bound,
                 "retryable": false,
@@ -305,10 +410,10 @@ pub(crate) fn resolve_target(
     match targets.len() {
         0 => Err(failure(
             McpErrorCode::McpTargetGone,
-            "no HiFiShifter document targets are currently available in this host process",
+            "no HiFiShifter editing targets (ARA document or Capture session) are currently available in this host process",
             json!({
                 "retryable": true,
-                "next_action": "Open a HiFiShifter editor for a document, then call hfs_list_targets again."
+                "next_action": "Open a HiFiShifter editor or finish a capture, then call hfs_list_targets again."
             }),
         )),
         1 => {
@@ -318,7 +423,7 @@ pub(crate) fn resolve_target(
         }
         _ => Err(failure(
             McpErrorCode::McpTargetRequired,
-            "more than one document target exists; call hfs_use_target with a target_id for this MCP session",
+            "more than one target exists; call hfs_use_target with a target_id for this MCP session",
             json!({
                 "candidates": targets.iter().map(|target| target_summary(shared, target)).collect::<Vec<_>>(),
                 "retryable": false,
@@ -431,6 +536,16 @@ async fn context_value(shared: &Arc<Shared>, session_id: &str) -> Value {
     };
     let permissions = shared.permissions(&target.target_id);
     let bootstrap = crate::editor::bootstrap_capabilities(Some(&target.owner), "mcp");
+    let kind = target.kind();
+    let transport_control = bootstrap
+        .get("transportControl")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let history_backend = bootstrap
+        .get("historyBackend")
+        .and_then(Value::as_str)
+        .unwrap_or("local")
+        .to_owned();
     let state = match call_command(&target.session, "plugin_get_apply_state", json!({})) {
         Ok(state) => state,
         Err(error) => command_error_value("plugin_get_apply_state", error),
@@ -452,7 +567,8 @@ async fn context_value(shared: &Arc<Shared>, session_id: &str) -> Value {
         "state": state,
         "guide_version": guide::GUIDE_VERSION,
         "guide_topics": plugin_guide_topics(),
-        "tool_availability": tool_availability(),
+        "tool_availability": tool_availability(kind, transport_control, history_backend == "local"),
+        "target_kind": kind.as_str(),
         "workspace": super::render::workspace_status(shared, session_id),
         "scope_note": "The plug-in surface has no per-root-track scope revisions in v1; expected_scope is unsupported. Use whole-document expected_revision for writes.",
         "next_actions": ["hfs_get_guide", "hfs_query", "hfs_get_edit_capabilities"]
@@ -546,6 +662,26 @@ async fn capabilities_value(
         );
     }
     let bootstrap = crate::editor::bootstrap_capabilities(Some(&target.owner), "mcp");
+    let kind = target.kind();
+    let transport_control = bootstrap
+        .get("transportControl")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let history_backend = bootstrap
+        .get("historyBackend")
+        .and_then(Value::as_str)
+        .unwrap_or("local")
+        .to_owned();
+    let mut notes: Vec<&str> = vec![match kind {
+        TargetKind::AraDocument => "hfs_edit commits curve, static parameter and track mix edits after the user grants edit_document for this target; every write requires expected_revision and an idempotency_key.",
+        TargetKind::Capture => "hfs_edit commits curve, static parameter, track mix/metadata, tempo and parameter-block edits after the user grants edit_document for this Capture target; every write requires expected_revision and an idempotency_key.",
+    }];
+    notes.push(match kind {
+        TargetKind::AraDocument => "Host-owned geometry, MIDI, tempo and project-length operations fail the whole batch with MCP_HOST_CAPABILITY_UNAVAILABLE.",
+        TargetKind::Capture => "Capture geometry (clips/tracks), MIDI and project-length operations fail the whole batch with MCP_HOST_CAPABILITY_UNAVAILABLE.",
+    });
+    notes.push("Per-root-track scope revisions are not available on this surface; scope_revisions is null and expected_scope is rejected.");
+    notes.push("Parameter descriptors are not expanded here in v1; query curves/static values with hfs_query(kind=curve|static).");
     let mut value = json!({
         "ok": true,
         "surface": "plugin",
@@ -556,16 +692,12 @@ async fn capabilities_value(
         "track_count": all_tracks.len(),
         "host_kind": bootstrap.get("hostKind").cloned().unwrap_or(json!("ara_only")),
         "host_capabilities": bootstrap.get("hostCapabilities").cloned().unwrap_or(json!({})),
-        "tool_availability": tool_availability(),
+        "target_kind": kind.as_str(),
+        "tool_availability": tool_availability(kind, transport_control, history_backend == "local"),
         "edit_supported": true,
-        "edit_operations": EDIT_OPERATIONS,
+        "edit_operations": edit_operations_for(kind),
         "edit_requires_permission": "edit_document",
-        "notes": [
-            "hfs_edit commits curve, static parameter and track mix edits after the user grants edit_document for this document; every write requires expected_revision and an idempotency_key.",
-            "Host-owned geometry, MIDI, tempo and project-length operations fail the whole batch with MCP_HOST_CAPABILITY_UNAVAILABLE.",
-            "Per-root-track scope revisions are not available on this surface; scope_revisions is null and expected_scope is rejected.",
-            "Parameter descriptors are not expanded here in v1; query curves/static values with hfs_query(kind=curve|static)."
-        ]
+        "notes": notes
     });
     if request.summary == Some(true) {
         if let Some(object) = value.as_object_mut() {
@@ -743,15 +875,6 @@ async fn query_value(shared: &Arc<Shared>, session_id: &str, request: QueryReque
     }
 }
 
-/// Operations the plug-in MCP surface can commit without the DAW host.
-const EDIT_OPERATIONS: [&str; 5] = [
-    "write_curve",
-    "restore_curve",
-    "transform_curve",
-    "set_static",
-    "patch_track",
-];
-
 fn invalid_edit_argument(field: &str, message: &str) -> Value {
     failure(
         McpErrorCode::InvalidArgument,
@@ -769,7 +892,7 @@ fn edit_precheck(permissions: &TargetPermissions, request: &EditRequest) -> Opti
             json!({
                 "permission": "edit_document",
                 "retryable": false,
-                "next_action": "The user must enable document editing for this document in the plug-in MCP dialog."
+                "next_action": "The user must enable document editing for this target in the plug-in MCP dialog."
             }),
         ));
     }
@@ -855,7 +978,7 @@ async fn edit_value(
     if cancel.is_cancelled() {
         return failure(
             McpErrorCode::McpCancelled,
-            "the edit was cancelled before it reached the document",
+            "the edit was cancelled before it reached the target",
             json!({"retryable": true}),
         );
     }
@@ -952,7 +1075,7 @@ async fn history_value(shared: &Arc<Shared>, session_id: &str, request: HistoryR
             McpErrorCode::McpReadOnly,
             &target.target_id,
             "the user has not granted document editing for this target",
-            "The user must enable document editing for this document in the plug-in MCP dialog.",
+            "The user must enable document editing for this target in the plug-in MCP dialog.",
         );
     }
     let args = match request_json(&request, "hfs_history") {
@@ -977,7 +1100,7 @@ async fn settings_value(shared: &Arc<Shared>, session_id: &str, request: Setting
             McpErrorCode::McpReadOnly,
             &target.target_id,
             "the user has not granted document editing for this target",
-            "The user must enable document editing for this document in the plug-in MCP dialog.",
+            "The user must enable document editing for this target in the plug-in MCP dialog.",
         );
     }
     let args = match request_json(&request, "hfs_settings") {
@@ -1002,7 +1125,7 @@ async fn notebook_value(shared: &Arc<Shared>, session_id: &str, request: Noteboo
             McpErrorCode::McpReadOnly,
             &target.target_id,
             "the user has not granted document editing for this target",
-            "The user must enable document editing for this document in the plug-in MCP dialog.",
+            "The user must enable document editing for this target in the plug-in MCP dialog.",
         );
     }
     let args = match request_json(&request, "hfs_notebook") {
@@ -1041,7 +1164,7 @@ async fn transport_value(
             McpErrorCode::McpUiControlDisabled,
             &target.target_id,
             "the user has not granted selection and playback control for this target",
-            "The user must enable selection and playback control for this document in the plug-in MCP dialog.",
+            "The user must enable selection and playback control for this target in the plug-in MCP dialog.",
         );
     }
     if let Some(position) = request.position_sec {
@@ -1057,7 +1180,7 @@ async fn transport_value(
     if bootstrap.get("transportControl").and_then(Value::as_bool) != Some(true) {
         return failure(
             McpErrorCode::McpHostCapabilityUnavailable,
-            "the DAW host does not expose ARA playback control for this document",
+            "the DAW host does not expose ARA playback control for this target",
             json!({
                 "capability": "transport_control",
                 "retryable": false,
@@ -1068,7 +1191,7 @@ async fn transport_value(
     let Some(playback) = target.owner.host_playback() else {
         return failure(
             McpErrorCode::McpHostCapabilityUnavailable,
-            "the DAW host has not granted an ARA playback request lease for this document",
+            "the DAW host has not granted an ARA playback request lease for this target",
             json!({
                 "capability": "transport_control",
                 "retryable": true,
@@ -1186,7 +1309,7 @@ async fn view_value(shared: &Arc<Shared>, session_id: &str, request: ViewRequest
             McpErrorCode::McpUiControlDisabled,
             &target.target_id,
             "the user has not granted selection and playback control for this target",
-            "The user must enable selection and playback control for this document in the plug-in MCP dialog.",
+            "The user must enable selection and playback control for this target in the plug-in MCP dialog.",
         );
     }
     for (field, value) in [
@@ -1215,11 +1338,11 @@ async fn view_value(shared: &Arc<Shared>, session_id: &str, request: ViewRequest
     if !target.owner.view_attached() {
         return failure(
             McpErrorCode::ViewUnavailable,
-            "no HiFiShifter editor view is attached to this document",
+            "no HiFiShifter editor view is attached to this target",
             json!({
                 "target_id": target.target_id,
                 "retryable": true,
-                "next_action": "Open the HiFiShifter editor window for this document, then retry hfs_editor_view."
+                "next_action": "Open the HiFiShifter editor window for this target, then retry hfs_editor_view."
             }),
         );
     }
@@ -1354,6 +1477,13 @@ async fn wait_value(
 mod tests {
     use super::*;
 
+    fn capture_owner_for_backend_test() -> Arc<crate::render::extension::ExtensionOwner> {
+        let owner = Arc::new(crate::render::extension::ExtensionOwner::default());
+        owner.set_setup_sample_rate(48_000.0);
+        owner.note_binding_window_closed_without_ara();
+        owner
+    }
+
     fn block_on<F: Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1428,8 +1558,40 @@ mod tests {
     }
 
     #[test]
+    fn capture_context_reports_capture_kind_and_target_availability() {
+        let shared = Arc::new(Shared::default());
+        let backend = PluginBackend::new(shared.clone());
+        let owner = capture_owner_for_backend_test();
+        let _lease = crate::editor::routing::RouteLease::new(&owner);
+        let session = owner.editor_session().expect("capture session");
+        let target_id = session.mcp_target_id().expect("capture target id");
+        shared.bind("test-session", Some(target_id));
+        let value = request(&backend, EditorRequest::Context);
+        assert_eq!(value["ok"], true, "{value}");
+        assert_eq!(value["target_kind"], "capture");
+        assert_eq!(value["host_kind"], "capture");
+        assert_eq!(value["history_backend"], "local");
+        assert_eq!(value["transport_control"], false);
+        assert_eq!(
+            value["tool_availability"]["hfs_transport"]["available"],
+            false
+        );
+        assert_eq!(
+            value["tool_availability"]["hfs_history"]["local_history_only"],
+            true
+        );
+        let operations = value["tool_availability"]["hfs_edit"]["operations"]
+            .as_array()
+            .expect("capture edit operations");
+        assert!(operations.iter().any(|op| op == "set_tempo"));
+        assert!(!operations.iter().any(|op| op == "move_clip"));
+        assert_eq!(value["selected_by"], "bound");
+        session.close();
+    }
+
+    #[test]
     fn tool_availability_marks_edit_supported_and_project_unsupported() {
-        let availability = tool_availability();
+        let availability = tool_availability(TargetKind::AraDocument, true, true);
         assert_eq!(availability["hfs_edit"]["supported"], true);
         let operations = availability["hfs_edit"]["operations"]
             .as_array()
@@ -1451,6 +1613,7 @@ mod tests {
                 track_id: None,
                 start_sec: 1.0,
             },
+            TargetKind::AraDocument,
         )
         .expect("move_clip must be rejected");
         assert_eq!(value["code"], "MCP_HOST_CAPABILITY_UNAVAILABLE");
@@ -1467,6 +1630,7 @@ mod tests {
                     ..Default::default()
                 },
             },
+            TargetKind::AraDocument,
         )
         .expect("track rename must be rejected");
         assert_eq!(value["code"], "MCP_HOST_CAPABILITY_UNAVAILABLE");
@@ -1480,8 +1644,61 @@ mod tests {
                     ..Default::default()
                 },
             },
+            TargetKind::AraDocument,
         )
         .is_none());
+
+        // Capture additionally allows track metadata, tempo and parameter blocks
+        // that the ARA surface must keep rejecting.
+        assert!(crate::editor::session::mcp_edit::operation_support_failure(
+            0,
+            &Operation::PatchTrack {
+                track_id: "track".into(),
+                patch: TrackPatch {
+                    name: Some("renamed".into()),
+                    ..Default::default()
+                },
+            },
+            TargetKind::Capture,
+        )
+        .is_none());
+        assert!(crate::editor::session::mcp_edit::operation_support_failure(
+            0,
+            &Operation::SetTempo { points: vec![] },
+            TargetKind::Capture,
+        )
+        .is_none());
+        assert!(crate::editor::session::mcp_edit::operation_support_failure(
+            0,
+            &Operation::SetTempo { points: vec![] },
+            TargetKind::AraDocument,
+        )
+        .is_some());
+        let geometry = crate::editor::session::mcp_edit::operation_support_failure(
+            0,
+            &Operation::MoveClip {
+                clip_id: "clip".into(),
+                track_id: None,
+                start_sec: 1.0,
+            },
+            TargetKind::Capture,
+        )
+        .expect("Capture geometry is still rejected");
+        assert_eq!(geometry["code"], "MCP_HOST_CAPABILITY_UNAVAILABLE");
+    }
+
+    #[test]
+    fn capture_tool_availability_is_local_history_and_has_no_transport() {
+        let availability = tool_availability(TargetKind::Capture, false, true);
+        assert_eq!(availability["hfs_transport"]["available"], false);
+        assert_eq!(availability["hfs_history"]["local_history_only"], true);
+        assert_eq!(availability["hfs_edit"]["expected_scope_supported"], false);
+        let operations = availability["hfs_edit"]["operations"]
+            .as_array()
+            .expect("capture edit operations");
+        assert!(operations.iter().any(|op| op == "set_tempo"));
+        assert!(operations.iter().any(|op| op == "set_param_blocks"));
+        assert!(!operations.iter().any(|op| op == "move_clip"));
     }
 
     #[test]

@@ -47,12 +47,13 @@ impl EditorSession {
         // 本函数跑在宿主 UI 线程上，而它的 ARA 调用点还持有 `DocumentSession::transaction`。
         // 清扫改由会话 actor 的空闲 tick 分片执行（见 `temp_sweep::sweep_step`）。
         crate::editor::resources::initialize_models();
+        // One monotonic counter feeds both the private id namespace and the
+        // process-local MCP session serial: the serial is never reused, so an
+        // opaque MCP revision from a closed session can never validate against
+        // a new session.
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let namespace = format!(
-            "hfs-ui-{}-{}-",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
+        let session_serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let namespace = format!("hfs-ui-{}-{}-", std::process::id(), session_serial);
         let (queue, receiver) = mpsc::sync_channel(32);
         let (analysis_sender, analysis_updates) = mpsc::channel();
         // 【为什么从设置里播种网格】网格是 HiFiShifter 自有的编辑设置（宿主没有对应
@@ -88,6 +89,7 @@ impl EditorSession {
             history: Mutex::new(Default::default()),
             project: Mutex::new(initial_project),
             loaded: Mutex::new(Default::default()),
+            session_serial,
             // 渲染用的 PCM 暂存同样搬出 `%TEMP%`：磁盘清理在会话进行中删掉这些
             // 文件会让正在进行的渲染失败。命名空间含 pid 与序号，多个宿主进程
             // 之间不会互相覆盖。
@@ -183,6 +185,31 @@ impl EditorSession {
         matches!(self.backing, SessionBacking::Capture(_))
     }
 
+    /// Process-local monotonic session identity (never reused, never persisted).
+    pub(crate) fn session_serial(&self) -> u64 {
+        self.session_serial
+    }
+
+    /// Whether this session has been closed and can no longer serve commands.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// The MCP target id of this editor session, if it can still be a target.
+    ///
+    /// ARA documents keep `doc:{pid}:{document_id}`; Capture sessions use
+    /// `capture:{pid}:{session_serial}`.
+    pub fn mcp_target_id(&self) -> Option<String> {
+        if self.is_capture() {
+            Some(crate::mcp::targets::capture_target_id_for(
+                self.session_serial,
+            ))
+        } else {
+            self.document()
+                .map(|document| crate::mcp::targets::target_id_for(document.id))
+        }
+    }
+
     /// 活着的 ARA 文档；Capture 形态恒为 `None`。
     pub(crate) fn document(&self) -> Option<Arc<DocumentSession>> {
         match &self.backing {
@@ -211,18 +238,36 @@ impl EditorSession {
     /// same atomics the editor uses for edit/host/parameter freshness; any
     /// change that could invalidate an Agent read advances it.
     pub fn mcp_revision(&self) -> String {
-        let document_id = self.document().map(|document| document.id).unwrap_or(0);
-        format!(
-            "plugin:{}:{}:{}:{}:{}:{}:{}:{}",
-            std::process::id(),
-            document_id,
-            self.generation.load(Ordering::Acquire),
-            self.applied.load(Ordering::Acquire),
-            self.host_version.load(Ordering::Acquire),
-            self.timeline_revision(),
-            self.params_revision.load(Ordering::Acquire),
-            self.ui_geometry_version.load(Ordering::Acquire),
-        )
+        // ARA keeps the historical form exactly (document id in field 2).
+        // Capture includes its non-reusable session serial, so two Capture
+        // sessions can never share a revision prefix and a revision from one
+        // cannot validate against another.
+        if self.is_capture() {
+            format!(
+                "plugin:{}:capture:{}:{}:{}:{}:{}:{}:{}",
+                std::process::id(),
+                self.session_serial,
+                self.generation.load(Ordering::Acquire),
+                self.applied.load(Ordering::Acquire),
+                self.host_version.load(Ordering::Acquire),
+                self.timeline_revision(),
+                self.params_revision.load(Ordering::Acquire),
+                self.ui_geometry_version.load(Ordering::Acquire),
+            )
+        } else {
+            let document_id = self.document().map(|document| document.id).unwrap_or(0);
+            format!(
+                "plugin:{}:{}:{}:{}:{}:{}:{}:{}",
+                std::process::id(),
+                document_id,
+                self.generation.load(Ordering::Acquire),
+                self.applied.load(Ordering::Acquire),
+                self.host_version.load(Ordering::Acquire),
+                self.timeline_revision(),
+                self.params_revision.load(Ordering::Acquire),
+                self.ui_geometry_version.load(Ordering::Acquire),
+            )
+        }
     }
 
     /// Submit an in-process non-view request (the plug-in MCP Hub).
@@ -534,6 +579,8 @@ impl EditorSession {
         // 宿主轨道快照随会话一起作废：文档关闭会先清空 `ui_tracks`，而这份快照是它的
         // 副本 —— 不清的话，关闭之后仍会有人从这里读到已经不存在的轨道。
         *self.host_tracks.lock_or_recover() = Arc::new(Default::default());
+        // The session is no longer a live target: drop it from the Hub lease.
+        crate::mcp::hub::notify_targets_changed();
     }
 
     fn run(weak: Weak<Self>, receiver: mpsc::Receiver<Job>) {

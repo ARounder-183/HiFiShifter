@@ -9,6 +9,7 @@
 //! written (never a partial apply).
 
 use super::*;
+use crate::mcp::targets::TargetKind;
 use hifishifter_mcp::contract::{
     EditRequest, HistoryAction, HistoryRequest, McpErrorCode, NotebookAction, NotebookRequest,
     Operation, SettingsChange, SettingsRequest,
@@ -54,11 +55,33 @@ fn host_capability_failure(index: usize, kind: &str, capability: &str, reason: &
     )
 }
 
-/// `None` = the operation is part of the plug-in write surface.
-pub(crate) fn operation_support_failure(index: usize, operation: &Operation) -> Option<Value> {
-    let kind = operation_kind(operation);
-    let host = |capability: &str, reason: &str| {
-        Some(host_capability_failure(index, &kind, capability, reason))
+/// `None` = the operation is part of the plug-in write surface for this target kind.
+pub(crate) fn operation_support_failure(
+    index: usize,
+    operation: &Operation,
+    kind: TargetKind,
+) -> Option<Value> {
+    let capture = matches!(kind, TargetKind::Capture);
+    let kind_name = operation_kind(operation);
+    let unsupported = |capability: &str, reason: &str| -> Option<Value> {
+        if capture {
+            Some(failure(
+                McpErrorCode::McpHostCapabilityUnavailable,
+                format!("{kind_name} is not writable on a Capture target ({capability})"),
+                json!({
+                    "operation": kind_name,
+                    "index": index,
+                    "capability": capability,
+                    "reason": reason,
+                    "retryable": false,
+                    "next_action": "Send only operations listed as supported by hfs_get_edit_capabilities."
+                }),
+            ))
+        } else {
+            Some(host_capability_failure(
+                index, &kind_name, capability, reason,
+            ))
+        }
     };
     match operation {
         Operation::WriteCurve { .. }
@@ -66,8 +89,8 @@ pub(crate) fn operation_support_failure(index: usize, operation: &Operation) -> 
         | Operation::TransformCurve { .. }
         | Operation::SetStatic { .. } => None,
         Operation::PatchTrack { patch, .. } => {
-            if patch.name.is_some() || patch.color.is_some() {
-                return host(
+            if (patch.name.is_some() || patch.color.is_some()) && !capture {
+                return unsupported(
                     "host_track_metadata",
                     "track name and colour belong to the DAW host on the plug-in surface",
                 );
@@ -97,9 +120,13 @@ pub(crate) fn operation_support_failure(index: usize, operation: &Operation) -> 
         | Operation::ReplaceClipSource { .. }
         | Operation::SetClipTakeReversed { .. }
         | Operation::SetClipTakeChannelMode { .. }
-        | Operation::SplitMidiClipTracks { .. } => host(
+        | Operation::SplitMidiClipTracks { .. } => unsupported(
             "host_geometry_write",
-            "clip and track structure, geometry and take state belong to the DAW host on the plug-in surface",
+            if capture {
+                "Capture geometry (clip and track structure, take state) is derived from the capture store and cannot be persisted"
+            } else {
+                "clip and track structure, geometry and take state belong to the DAW host on the plug-in surface"
+            },
         ),
         Operation::CreateMidiClip { .. }
         | Operation::EditMidiTake { .. }
@@ -111,31 +138,45 @@ pub(crate) fn operation_support_failure(index: usize, operation: &Operation) -> 
         | Operation::ReplaceMidiTake { .. }
         | Operation::SetMidiPreview { .. }
         | Operation::AttachMidiPitchSource { .. }
-        | Operation::BakeMidiPitchSource { .. } => host(
+        | Operation::BakeMidiPitchSource { .. } => unsupported(
             "host_midi_write",
             "MIDI clip and take edits are performed by the DAW host on the plug-in surface",
         ),
-        Operation::SetTempo { .. } => host(
-            "host_tempo_write",
-            "tempo and time signature are host-authoritative inside a DAW project",
-        ),
-        Operation::SetProjectLength { .. } => host(
+        Operation::SetTempo { .. } => {
+            if capture {
+                None
+            } else {
+                unsupported(
+                    "host_tempo_write",
+                    "tempo and time signature are host-authoritative inside a DAW project",
+                )
+            }
+        }
+        Operation::SetProjectLength { .. } => unsupported(
             "host_project_length",
             "the project length follows the DAW host item layout",
         ),
-        Operation::SetParamBlocks { .. } => host(
-            "param_block_layout",
-            "parameter block layouts are not exposed on the plug-in MCP surface in this version",
-        ),
-        Operation::RemoveClipSilence { .. } | Operation::ScanFakeStereo { .. } => host(
+        Operation::SetParamBlocks { .. } => {
+            if capture {
+                None
+            } else {
+                unsupported(
+                    "param_block_layout",
+                    "parameter block layouts are not exposed on the plug-in MCP surface in this version",
+                )
+            }
+        }
+        Operation::RemoveClipSilence { .. } | Operation::ScanFakeStereo { .. } => unsupported(
             "silence_analysis",
             "the silence detector and fake-stereo scanner are App-only services",
         ),
-        Operation::ApplySyllablePlan { .. } | Operation::ApplyArrangementPlan { .. } => Some(failure(
-            McpErrorCode::McpUnsupportedInPlugin,
-            format!("{kind} is an App-only voicebank workflow"),
-            json!({"operation": kind, "index": index, "surface": "plugin", "retryable": false}),
-        )),
+        Operation::ApplySyllablePlan { .. } | Operation::ApplyArrangementPlan { .. } => {
+            Some(failure(
+                McpErrorCode::McpUnsupportedInPlugin,
+                format!("{kind_name} is an App-only voicebank workflow"),
+                json!({"operation": kind_name, "index": index, "surface": "plugin", "retryable": false}),
+            ))
+        }
     }
 }
 
@@ -239,6 +280,32 @@ const PARAMS_WRITABLE: [&str; 6] = [
     "param_block_view",
 ];
 
+/// Capture can additionally persist track name/colour and parameter block edits
+/// (both live in CaptureTrackSettings / param_block_edits and round-trip through
+/// the component state).
+const CAPTURE_TRACK_WRITABLE: [&str; 7] = [
+    "volume",
+    "muted",
+    "solo",
+    "compose_enabled",
+    "pitch_analysis_algo",
+    "name",
+    "color",
+];
+
+const CAPTURE_PARAMS_WRITABLE: [&str; 7] = [
+    "pitch_edit",
+    "tension_edit",
+    "extra_curves",
+    "extra_params",
+    "pitch_edit_user_modified",
+    "param_block_view",
+    "param_block_edits",
+];
+
+/// Capture-only top-level fields: `set_tempo` writes bpm and the tempo map.
+const CAPTURE_TOPLEVEL_WRITABLE: [&str; 2] = ["bpm", "tempo_map"];
+
 fn unsupported_delta(field: &str) -> Failure {
     Failure::new(
         McpErrorCode::McpHostCapabilityUnavailable.as_str(),
@@ -264,13 +331,21 @@ fn strip_keys(value: &mut Value, keys: &[&str]) {
 /// This is the last line of defence: even if a future draft operation slips
 /// through the operation allow-list, it cannot silently change host-owned
 /// geometry or tempo through the plug-in write path.
-fn validate_candidate_delta(before: &TimelineState, after: &TimelineState) -> Result<(), Failure> {
+fn validate_candidate_delta(
+    before: &TimelineState,
+    after: &TimelineState,
+    kind: TargetKind,
+) -> Result<(), Failure> {
+    let capture = matches!(kind, TargetKind::Capture);
     let before_value = serde_json::to_value(before).map_err(|error| invalid_json(error))?;
     let after_value = serde_json::to_value(after).map_err(|error| invalid_json(error))?;
     let mut a = before_value.clone();
     let mut b = after_value.clone();
     for value in [&mut a, &mut b] {
         strip_keys(value, &["tracks", "clips", "params_by_root_track"]);
+        if capture {
+            strip_keys(value, &CAPTURE_TOPLEVEL_WRITABLE);
+        }
     }
     if a != b {
         let key = a
@@ -292,11 +367,16 @@ fn validate_candidate_delta(before: &TimelineState, after: &TimelineState) -> Re
     if before_tracks.len() != after_tracks.len() {
         return Err(unsupported_delta("tracks"));
     }
+    let track_writable: &[&str] = if capture {
+        &CAPTURE_TRACK_WRITABLE
+    } else {
+        &TRACK_WRITABLE
+    };
     for (old, new) in before_tracks.iter().zip(after_tracks.iter()) {
         let mut old = old.clone();
         let mut new = new.clone();
-        strip_keys(&mut old, &TRACK_WRITABLE);
-        strip_keys(&mut new, &TRACK_WRITABLE);
+        strip_keys(&mut old, track_writable);
+        strip_keys(&mut new, track_writable);
         if old != new {
             return Err(unsupported_delta("tracks"));
         }
@@ -328,11 +408,16 @@ fn validate_candidate_delta(before: &TimelineState, after: &TimelineState) -> Re
         (Some(before_params), Some(after_params)) => {
             let keys: std::collections::BTreeSet<&String> =
                 before_params.keys().chain(after_params.keys()).collect();
+            let params_writable: &[&str] = if capture {
+                &CAPTURE_PARAMS_WRITABLE
+            } else {
+                &PARAMS_WRITABLE
+            };
             for key in keys {
                 let mut old = before_params.get(key).cloned().unwrap_or(Value::Null);
                 let mut new = after_params.get(key).cloned().unwrap_or(Value::Null);
-                strip_keys(&mut old, &PARAMS_WRITABLE);
-                strip_keys(&mut new, &PARAMS_WRITABLE);
+                strip_keys(&mut old, params_writable);
+                strip_keys(&mut new, params_writable);
                 if old != new {
                     return Err(unsupported_delta("params_by_root_track"));
                 }
@@ -366,6 +451,13 @@ struct NoHooks;
 impl EditSurface for NoHooks {}
 
 impl EditorSession {
+    /// Emit an event to every attached editor view (used by the in-process MCP
+    /// Hub for `mcp_status_changed` / `mcp_activity_changed` /
+    /// `mcp_agent_edit_applied`).
+    pub(crate) fn emit_mcp_hub_event(&self, event: &str, payload: Value) {
+        self.emit(event, payload);
+    }
+
     /// Ask the attached WebView to read or update the editor view state.
     pub fn emit_mcp_view_request(&self, request_id: &str, request: Value) {
         self.emit(
@@ -425,15 +517,21 @@ impl EditorSession {
                 json!({}),
             );
         }
-        if self.document().is_none() {
+        let capture = self.is_capture();
+        if !capture && self.document().is_none() {
             return failure(
                 McpErrorCode::McpTargetGone,
                 "the target has no live ARA document to edit",
                 json!({"retryable": false}),
             );
         }
+        let target_kind = if capture {
+            TargetKind::Capture
+        } else {
+            TargetKind::AraDocument
+        };
         for (index, operation) in request.operations.iter().enumerate() {
-            if let Some(value) = operation_support_failure(index, operation) {
+            if let Some(value) = operation_support_failure(index, operation, target_kind) {
                 return value;
             }
         }
@@ -446,7 +544,7 @@ impl EditorSession {
                 Ok(value) => value,
                 Err(error) => return failure_from(error),
             };
-        if let Err(error) = validate_candidate_delta(&snapshot, &candidate) {
+        if let Err(error) = validate_candidate_delta(&snapshot, &candidate, target_kind) {
             return failure_from(error);
         }
         if timeline_fingerprint(&snapshot) == timeline_fingerprint(&candidate) {
@@ -468,6 +566,16 @@ impl EditorSession {
             .clone()
             .filter(|label| !label.trim().is_empty())
             .unwrap_or_else(|| "mcp_edit".to_owned());
+        if capture {
+            return self.commit_capture_mcp_edit(
+                &snapshot,
+                candidate,
+                &label,
+                created,
+                operation_receipts,
+                normalization_receipts,
+            );
+        }
         let document = self.document().expect("document checked above");
         let changes = curve_changes(&snapshot, &candidate);
         let edits_before = document
@@ -532,6 +640,68 @@ impl EditorSession {
         }
         self.refresh_display_from_document();
         self.mark_dirty();
+        self.request_render();
+        self.emit_history_state();
+        self.notify_timeline();
+        let revision = self.mcp_revision();
+        json!({
+            "ok": true,
+            "committed": true,
+            "revision": revision,
+            "surface": "plugin",
+            "scope_revisions": Value::Null,
+            "scope_cas": false,
+            "created_ids": created,
+            "created_track_ids": [],
+            "created_clip_ids": [],
+            "operation_receipts": operation_receipts,
+            "normalization_receipts": normalization_receipts,
+            "write_receipts": [],
+            "midi_receipts": [],
+            "replayed": false,
+            "view_sync_pending": true,
+            "render_state": "check hfs_query(kind=render) or hfs_wait_ready",
+        })
+    }
+
+    /// Commit a validated Capture edit batch to the Capture session's own
+    /// timeline and local (TimelineHistory) undo stack.
+    ///
+    /// The Capture `TimelineState` is the authority (there is no
+    /// `DocumentSession`): the candidate is installed with a single swap, the
+    /// history step is recorded with `HistorySource::Agent` and the label, and
+    /// no ARA-only path (`document.edits`, `param_history`, authority range,
+    /// `submit_workspace_edit`) is touched. Everything that can fail is
+    /// validated before this function runs, so there is no partial apply and no
+    /// post-checkpoint failure path to roll back.
+    fn commit_capture_mcp_edit(
+        &self,
+        snapshot: &TimelineState,
+        candidate: TimelineState,
+        label: &str,
+        created: Value,
+        operation_receipts: Vec<Value>,
+        normalization_receipts: Vec<Value>,
+    ) -> Value {
+        {
+            let mut history = self.history.lock_or_recover();
+            hifishifter_kernel::editor::history::checkpoint_with_source(
+                &mut history,
+                snapshot,
+                label.to_owned(),
+                hifishifter_kernel::state::HistorySource::Agent,
+                Some(label.to_owned()),
+                || None,
+            );
+        }
+        {
+            let mut timeline = self
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            *timeline = candidate;
+        }
+        self.mark_dirty();
+        self.publish_timeline_derived();
         self.request_render();
         self.emit_history_state();
         self.notify_timeline();

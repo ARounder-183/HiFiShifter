@@ -883,6 +883,11 @@ pub struct EditorSession {
     // 于是每个工程一份、初始化为出厂默认，换工程即丢。现在由进程级的
     // `crate::settings_store` 持有（与独立 App 共用同一份配置文件）。
     loaded: Mutex<Loaded>,
+    /// Process-local monotonic identity for this editor session.
+    ///
+    /// It is used only for MCP target identity / revisions and is never
+    /// persisted: closing and reopening a session always yields a new serial.
+    pub(super) session_serial: u64,
     pub(crate) namespace: String,
     pub(super) browser_roots: Mutex<Vec<PathBuf>>,
     // 剪贴板 MIDI 载荷（"Standard MIDI File"）：前端先探测一次拿到 GUID，导入命令再

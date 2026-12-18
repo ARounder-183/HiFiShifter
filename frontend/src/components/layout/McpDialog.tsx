@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAppDispatch, useAppSelector } from "../../app/hooks";
 import { undoRemote } from "../../features/session/sessionSlice";
 import { useI18n } from "../../i18n/I18nProvider";
-import type { MessageKey } from "../../i18n/messages";
 import {
     mcpApi,
     type McpActivity,
@@ -19,36 +18,12 @@ import {
     AppStatusChip,
     AppSwitchRow,
 } from "../../ui";
-
-type ClientTab = "http" | "stdio";
-type ClientPreset = "cursor" | "claude" | "codex";
-
-const CLIENT_PRESETS: {
-    id: ClientPreset;
-    label: MessageKey;
-    hint: MessageKey;
-}[] = [
-    { id: "cursor", label: "mcp_client_cursor", hint: "mcp_client_cursor_hint" },
-    { id: "claude", label: "mcp_client_claude", hint: "mcp_client_claude_hint" },
-    { id: "codex", label: "mcp_client_codex", hint: "mcp_client_codex_hint" },
-];
-
-function phaseKey(activity: McpActivity | undefined): MessageKey {
-    switch (activity?.phase) {
-        case "editing":
-            return "mcp_phase_editing";
-        case "rendering":
-            return "mcp_phase_rendering";
-        case "waiting":
-            return "mcp_phase_waiting";
-        case "stopping":
-            return "mcp_phase_stopping";
-        case "connected":
-            return "mcp_phase_connected";
-        default:
-            return "mcp_phase_idle";
-    }
-}
+import {
+    McpActivityChips,
+    McpAllowedFoldersList,
+    McpClientConfigSection,
+    McpRecentOperationsList,
+} from "./McpDialogShared";
 
 /**
  * Agent MCP 设置向导。
@@ -68,7 +43,7 @@ export function McpDialog({
     open: boolean;
     onOpenChange: (open: boolean) => void;
 }) {
-    const { t, tVars, plural } = useI18n();
+    const { t, tVars } = useI18n();
     const dispatch = useAppDispatch();
     const historyRecords = useAppSelector((state) => state.session.historyRecords);
     const historyPosition = useAppSelector((state) => state.session.historyUndoDepth);
@@ -78,10 +53,6 @@ export function McpDialog({
     const [guide, setGuide] = useState<McpGuideInfo | null>(null);
     const [message, setMessage] = useState("");
     const [testResult, setTestResult] = useState("");
-    const [tab, setTab] = useState<ClientTab>("http");
-    const [preset, setPreset] = useState<ClientPreset>("cursor");
-    const [copied, setCopied] = useState("");
-
     const statusRef = useRef<McpStatus | null>(null);
     const mutationChain = useRef<Promise<void>>(Promise.resolve());
     const enabledPendingRef = useRef(false);
@@ -175,7 +146,6 @@ export function McpDialog({
             if (!current) return;
             setMessage("");
             setTestResult("");
-            setCopied("");
             try {
                 const next = await mcpApi.setEnabled(!current.enabled);
                 applyStatus(next);
@@ -283,7 +253,7 @@ export function McpDialog({
     async function copyText(text: string) {
         try {
             await navigator.clipboard.writeText(text);
-            setCopied(t("mcp_copied"));
+            setMessage(t("mcp_copied"));
         } catch (error) {
             setMessage(tVars("mcp_copy_failed", { message: String(error) }));
         }
@@ -302,15 +272,6 @@ export function McpDialog({
         }
     }
 
-    const httpConfig = useMemo(
-        () => JSON.stringify(status?.client_config ?? {}, null, 2),
-        [status?.client_config],
-    );
-    const stdioConfig = useMemo(
-        () => JSON.stringify(status?.client_config_stdio ?? {}, null, 2),
-        [status?.client_config_stdio],
-    );
-    const configText = tab === "http" ? httpConfig : stdioConfig;
     const recent = status?.recent_operations ?? [];
 
     return (
@@ -328,16 +289,7 @@ export function McpDialog({
                             ? tVars("mcp_status_running", { port: status.port ?? 0 })
                             : t("mcp_status_stopped")}
                     </AppStatusChip>
-                    {status?.enabled ? (
-                        <AppStatusChip tone="accent">
-                            {activity?.connected_sessions
-                                ? plural("mcp_status_connected", activity.connected_sessions)
-                                : t("mcp_status_no_clients")}
-                        </AppStatusChip>
-                    ) : null}
-                    {status?.enabled && activity ? (
-                        <AppStatusChip tone="neutral">{t(phaseKey(activity))}</AppStatusChip>
-                    ) : null}
+                    <McpActivityChips enabled={status?.enabled} activity={activity} />
                 </div>
 
                 <section className="flex flex-col gap-2">
@@ -437,37 +389,20 @@ export function McpDialog({
                             <span className="hs-type-label font-medium">
                                 {t("mcp_allowed_folders")}
                             </span>
-                            {permissions.file_roots.length === 0 ? (
-                                <span className="hs-type-body text-qt-text-muted">
-                                    {t("mcp_allowed_folders_empty")}
-                                </span>
-                            ) : (
-                                <ul className="flex flex-col gap-1">
-                                    {permissions.file_roots.map((root) => (
-                                        <li key={root} className="flex items-center gap-2">
-                                            <span className="hs-type-body min-w-0 flex-1 truncate">
-                                                {root}
-                                            </span>
-                                            <AppButton
-                                                onClick={() =>
-                                                    void patchPermissions({
-                                                        fileRoots: permissions.file_roots.filter(
-                                                            (entry) => entry !== root,
-                                                        ),
-                                                    })
-                                                }
-                                            >
-                                                {t("mcp_allowed_folder_remove")}
-                                            </AppButton>
-                                        </li>
-                                    ))}
-                                </ul>
-                            )}
-                            <div>
-                                <AppButton onClick={() => void addFolder()}>
-                                    {t("mcp_allowed_folder_add")}
-                                </AppButton>
-                            </div>
+                            <McpAllowedFoldersList
+                                roots={permissions.file_roots}
+                                emptyText={t("mcp_allowed_folders_empty")}
+                                addLabel={t("mcp_allowed_folder_add")}
+                                removeLabel={t("mcp_allowed_folder_remove")}
+                                onAdd={() => void addFolder()}
+                                onRemove={(root) =>
+                                    void patchPermissions({
+                                        fileRoots: permissions.file_roots.filter(
+                                            (entry) => entry !== root,
+                                        ),
+                                    })
+                                }
+                            />
                             {permissions.private_root ? (
                                 <span className="hs-type-body text-qt-text-muted">
                                     {tVars("mcp_private_output", {
@@ -482,53 +417,13 @@ export function McpDialog({
                 {status?.enabled ? (
                     <section className="flex flex-col gap-2">
                         <h3 className="hs-type-label font-medium">{t("mcp_step_client")}</h3>
-                        <div className="flex flex-wrap gap-2">
-                            {CLIENT_PRESETS.map((option) => (
-                                <AppButton
-                                    key={option.id}
-                                    disabled={preset === option.id}
-                                    onClick={() => setPreset(option.id)}
-                                >
-                                    {t(option.label)}
-                                </AppButton>
-                            ))}
-                        </div>
-                        <span className="hs-type-body text-qt-text-muted">
-                            {t(CLIENT_PRESETS.find((option) => option.id === preset)!.hint)}
-                        </span>
-                        <div className="flex gap-2">
-                            <AppButton disabled={tab === "http"} onClick={() => setTab("http")}>
-                                {t("mcp_client_http")}
-                            </AppButton>
-                            <AppButton disabled={tab === "stdio"} onClick={() => setTab("stdio")}>
-                                {t("mcp_client_stdio")}
-                            </AppButton>
-                        </div>
-                        <span className="hs-type-body text-qt-text-muted">
-                            {tab === "http"
-                                ? t("mcp_config_http_hint")
-                                : t("mcp_config_stdio_hint")}
-                        </span>
-                        <textarea
-                            readOnly
-                            value={configText}
-                            rows={9}
-                            aria-label={t("mcp_config_label")}
-                            className="w-full rounded bg-qt-base p-2 font-mono text-xs select-text"
+                        <McpClientConfigSection
+                            clientConfig={status.client_config}
+                            clientConfigStdio={status.client_config_stdio}
+                            httpHint={t("mcp_config_http_hint")}
+                            stdioHint={t("mcp_config_stdio_hint")}
+                            note={t("mcp_token_rotate_hint")}
                         />
-                        <div className="flex flex-wrap gap-2">
-                            <AppButton onClick={() => void copyText(configText)}>
-                                {tab === "http" ? t("mcp_copy_http") : t("mcp_copy_stdio")}
-                            </AppButton>
-                            {copied ? (
-                                <span className="hs-type-body" role="status">
-                                    {copied}
-                                </span>
-                            ) : null}
-                        </div>
-                        <span className="hs-type-body text-qt-text-muted">
-                            {t("mcp_token_rotate_hint")}
-                        </span>
                     </section>
                 ) : null}
 
@@ -562,32 +457,10 @@ export function McpDialog({
                                 {t("mcp_undo_last_agent_step")}
                             </AppButton>
                         </div>
-                        {recent.length === 0 ? (
-                            <span className="hs-type-body text-qt-text-muted">
-                                {t("mcp_recent_operations_empty")}
-                            </span>
-                        ) : (
-                            <ul className="flex flex-col gap-1">
-                                {recent.slice(0, 5).map((entry, index) => (
-                                    <li
-                                        key={`${entry.at_ms ?? 0}-${index}`}
-                                        className="hs-type-body flex items-center gap-2"
-                                    >
-                                        <span className="font-mono">{entry.tool}</span>
-                                        <span className="min-w-0 flex-1 truncate">
-                                            {entry.label ?? ""}
-                                        </span>
-                                        {entry.ok === false ? (
-                                            <AppStatusChip tone="danger">
-                                                {tVars("mcp_recent_failed", {
-                                                    code: entry.code ?? "UNKNOWN",
-                                                })}
-                                            </AppStatusChip>
-                                        ) : null}
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
+                        <McpRecentOperationsList
+                            recent={recent}
+                            emptyText={t("mcp_recent_operations_empty")}
+                        />
                     </section>
                 ) : null}
 

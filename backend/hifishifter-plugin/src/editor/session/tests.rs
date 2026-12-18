@@ -5988,3 +5988,272 @@ fn mcp_edit_patches_track_mix_state_and_static_parameters() {
     );
     document.close();
 }
+
+// ── MCP: Capture targets (no DocumentSession) ───────────────────────────────
+
+/// A Capture session's MCP edits commit to its own timeline and local
+/// (TimelineHistory) undo stack — no DocumentSession is faked anywhere.
+#[test]
+fn mcp_capture_edit_commits_curve_and_undoes_agent_step() {
+    let owner = capture_owner_with_a_take();
+    let session = owner.editor_session().unwrap();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        session.ensure_loaded(true).unwrap();
+        let (track, root) = {
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            let track = timeline.tracks[0].id.clone();
+            let root = timeline.resolve_root_track_id(&track).unwrap();
+            (track, root)
+        };
+        let before = {
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            timeline
+                .params_by_root_track
+                .get(&root)
+                .and_then(|params| params.extra_curves.get("volume").cloned())
+        };
+        let revision = session.mcp_revision();
+        assert!(
+            revision.contains(":capture:"),
+            "Capture revision must include the non-reusable session serial: {revision}"
+        );
+        let applied = session.apply_mcp_edit(mcp_edit_request(
+            &revision,
+            "capture-curve",
+            json!([{
+                "kind": "write_curve",
+                "track_id": track,
+                "param": "volume",
+                "start_frame": 0,
+                "values": [0.5, 0.8]
+            }]),
+        ));
+        assert_eq!(applied["ok"], true, "{applied}");
+        assert_eq!(applied["committed"], true, "{applied}");
+        assert_ne!(applied["revision"], revision);
+        {
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            let curve = &timeline.params_by_root_track[&root].extra_curves["volume"];
+            assert_eq!(&curve[..2], &[0.5, 0.8]);
+        }
+        {
+            let history = session.history.lock_or_recover();
+            let last = history.records.last().expect("capture history record");
+            assert_eq!(last.source, hifishifter_kernel::state::HistorySource::Agent);
+            assert_eq!(last.detail_label.as_deref(), Some("mcp test"));
+        }
+        let undo: hifishifter_mcp::contract::HistoryRequest = serde_json::from_value(json!({
+            "expected_revision": session.mcp_revision(),
+            "action": "undo"
+        }))
+        .unwrap();
+        let undone = session.apply_mcp_history(undo);
+        assert_eq!(undone["ok"], true, "{undone}");
+        assert_eq!(undone["undone_step"]["source"], "agent");
+        let after_undo = {
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            timeline
+                .params_by_root_track
+                .get(&root)
+                .and_then(|params| params.extra_curves.get("volume").cloned())
+        };
+        assert_eq!(after_undo, before, "undo must restore the pre-edit curve");
+    }));
+    session.close();
+    if let Err(payload) = outcome {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+/// Capture geometry is projected from the capture store and cannot be
+/// persisted; the whole batch must be rejected before anything is written.
+#[test]
+fn mcp_capture_edit_rejects_geometry_without_partial_apply() {
+    let owner = capture_owner_with_a_take();
+    let session = owner.editor_session().unwrap();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        session.ensure_loaded(true).unwrap();
+        let (track, clip) = {
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            (timeline.tracks[0].id.clone(), timeline.clips[0].id.clone())
+        };
+        let revision = session.mcp_revision();
+        let before = serde_json::to_value(
+            session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clone(),
+        )
+        .unwrap();
+        let records_before = session.history.lock_or_recover().records.len();
+        let rejected = session.apply_mcp_edit(mcp_edit_request(
+            &revision,
+            "capture-geometry",
+            json!([
+                {
+                    "kind": "write_curve",
+                    "track_id": track,
+                    "param": "volume",
+                    "start_frame": 0,
+                    "values": [0.5]
+                },
+                {
+                    "kind": "move_clip",
+                    "clip_id": clip,
+                    "track_id": null,
+                    "start_sec": 1.0
+                }
+            ]),
+        ));
+        assert_eq!(rejected["ok"], false, "{rejected}");
+        assert_eq!(rejected["code"], "MCP_HOST_CAPABILITY_UNAVAILABLE");
+        assert_eq!(rejected["details"]["operation"], "move_clip");
+        let after = serde_json::to_value(
+            session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+                .clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            after, before,
+            "a rejected Capture batch must not partially apply"
+        );
+        assert_eq!(
+            session.history.lock_or_recover().records.len(),
+            records_before
+        );
+        assert_eq!(session.mcp_revision(), revision);
+    }));
+    session.close();
+    if let Err(payload) = outcome {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+/// Capture-only edit surface: track metadata, tempo map and parameter block
+/// edits round-trip through CaptureEdits (what the component state persists).
+#[test]
+fn mcp_capture_edit_persists_tempo_metadata_and_parameter_blocks() {
+    let owner = capture_owner_with_a_take();
+    let session = owner.editor_session().unwrap();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        session.ensure_loaded(true).unwrap();
+        let (track, root, block_revision) = {
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            let track = timeline.tracks[0].id.clone();
+            let root = timeline.resolve_root_track_id(&track).unwrap();
+            let block_revision = timeline
+                .params_by_root_track
+                .get(&root)
+                .map(|params| params.param_block_edits.revision)
+                .unwrap_or(0);
+            (track, root, block_revision)
+        };
+        let layout = {
+            let timeline = session
+                .timeline
+                .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+            let clip = &timeline.clips[0];
+            let take = clip.active_take();
+            let span = hifishifter_kernel::param_blocks::TakeSpan {
+                clip_id: clip.id.clone(),
+                take_id: take.id.clone(),
+                cycle: 0,
+                source_start_sec: 0.0,
+                source_end_sec: 0.5,
+                syllable_id: None,
+                label: hifishifter_kernel::param_blocks::BlockLabel::Manual,
+            };
+            let block = hifishifter_kernel::param_blocks::UserParamBlock {
+                id: "capture-block-1".into(),
+                geometry: hifishifter_kernel::param_blocks::BlockGeometry::Take {
+                    members: vec![span],
+                },
+                deleted: false,
+                manual: true,
+                value: None,
+                transition_out_sec: None,
+                created_seq: 1,
+                base_cover: None,
+            };
+            serde_json::to_value(hifishifter_kernel::param_blocks::ParamBlockEditSet {
+                schema_version: 2,
+                revision: block_revision,
+                blocks: vec![block],
+            })
+            .unwrap()
+        };
+        let revision = session.mcp_revision();
+        let applied = session.apply_mcp_edit(mcp_edit_request(
+            &revision,
+            "capture-extras",
+            json!([
+                {
+                    "kind": "patch_track",
+                    "track_id": track,
+                    "patch": {"name": "Capture track", "color": "#112233"}
+                },
+                {
+                    "kind": "set_tempo",
+                    "points": [{"position_sec": 0.0, "bpm": 96.0, "numerator": 4, "denominator": 4}]
+                },
+                {
+                    "kind": "set_param_blocks",
+                    "track_id": track,
+                    "layout": layout
+                }
+            ]),
+        ));
+        assert_eq!(applied["ok"], true, "{applied}");
+        assert_eq!(applied["committed"], true, "{applied}");
+        let timeline = session
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline)
+            .clone();
+        let patched = timeline
+            .tracks
+            .iter()
+            .find(|entry| entry.id == track)
+            .unwrap();
+        assert_eq!(patched.name, "Capture track");
+        assert_eq!(patched.color, "#112233");
+        assert_eq!(timeline.bpm, 96.0);
+        assert!(timeline.tempo_map.is_some());
+        assert_eq!(
+            timeline.params_by_root_track[&root]
+                .param_block_edits
+                .revision,
+            block_revision + 1
+        );
+        // The CaptureEdits payload that rides the component state carries all
+        // three user-owned changes (this is the round-trip the UI relies on).
+        let edits = crate::editor::capture_edits::capture(&timeline, &session.namespace);
+        assert_eq!(edits.tempo_map.as_ref().map(Vec::len), Some(1));
+        assert_eq!(
+            edits
+                .track_settings
+                .values()
+                .next()
+                .map(|settings| settings.name.clone()),
+            Some("Capture track".to_owned())
+        );
+        assert!(!edits.param_block_edits.is_empty());
+    }));
+    session.close();
+    if let Err(payload) = outcome {
+        std::panic::resume_unwind(payload);
+    }
+}

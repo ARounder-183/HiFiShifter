@@ -3726,9 +3726,17 @@ impl DocumentSession {
         }
         // 初始化期间文档可能被关闭：会话只弱引用文档，后续命令会自然返回
         // `DOCUMENT_CLOSED`，不需要在这里把构造失败当成终态。
-        self.editor
+        let first = self.editor.get().is_none();
+        let session = self
+            .editor
             .get_or_init(|| crate::editor::session::EditorSession::new(self))
-            .clone()
+            .clone();
+        if first {
+            // A new live target exists: refresh the Hub discovery lease now
+            // instead of waiting for the 15 s heartbeat.
+            crate::mcp::hub::notify_targets_changed();
+        }
+        session
     }
     /// 编辑器会话是否已经创建（不创建、不取事务）。
     pub(crate) fn editor_initialized(&self) -> bool {

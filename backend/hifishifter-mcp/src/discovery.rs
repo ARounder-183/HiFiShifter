@@ -88,6 +88,12 @@ pub struct InstanceRecord {
     /// Human-readable DAW host description for plug-in host records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// Absolute path of the standalone HiFiShifter executable (App leases only).
+    /// The plug-in dialog uses it to build a stdio client configuration; the
+    /// host process cannot ask current_exe() because inside a DAW that is the
+    /// DAW itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_executable: Option<String>,
 }
 
 fn default_handshake() -> String {
@@ -284,6 +290,13 @@ pub struct ResolvedEndpoint {
     pub endpoint: String,
     pub auth_token: Option<String>,
     pub instance_id: Option<String>,
+    /// Target a newly initialized MCP session should bind to (explicit
+    /// `--mcp-target` or the sole `--mcp-plugin` target).
+    pub target_id: Option<String>,
+    /// True when the endpoint was chosen by the "follow the unique plug-in
+    /// target" selector (`--mcp-plugin` without `--mcp-target`). Only that
+    /// selector may re-resolve the endpoint after a host restart.
+    pub follow_plugin_target: bool,
 }
 
 /// Validate that an explicit endpoint is plain HTTP on loopback and points at
@@ -331,6 +344,8 @@ pub fn resolve_instance(
             endpoint: validate_endpoint_url(url)?,
             auth_token: explicit_token.map(str::to_owned),
             instance_id: None,
+            target_id: None,
+            follow_plugin_target: false,
         });
     }
     if let Some(dir) = registry_dir {
@@ -354,6 +369,8 @@ pub fn resolve_instance(
                     endpoint: hit.endpoint.clone(),
                     auth_token: hit.auth_token.clone(),
                     instance_id: Some(hit.instance_id.clone()),
+                    target_id: None,
+                    follow_plugin_target: false,
                 });
             }
             let plugin_hint = if plugin_targets.is_empty() {
@@ -373,6 +390,8 @@ pub fn resolve_instance(
                 endpoint: newest.endpoint.clone(),
                 auth_token: newest.auth_token.clone(),
                 instance_id: Some(newest.instance_id.clone()),
+                target_id: None,
+                follow_plugin_target: false,
             });
         }
         if !plugin_targets.is_empty() {
@@ -389,6 +408,8 @@ pub fn resolve_instance(
         endpoint: format!("http://127.0.0.1:{}/mcp", crate::server::LOCAL_PORT),
         auth_token: None,
         instance_id: None,
+        target_id: None,
+        follow_plugin_target: false,
     })
 }
 
@@ -429,6 +450,8 @@ pub fn resolve_instance_for_target(
                 endpoint: record.endpoint.clone(),
                 auth_token: record.auth_token.clone(),
                 instance_id: Some(record.instance_id.clone()),
+                target_id: Some(target_id.to_owned()),
+                follow_plugin_target: false,
             })
         }
         0 => Err(format!(
@@ -443,6 +466,78 @@ pub fn resolve_instance_for_target(
             "plug-in MCP target '{target_id}' is listed by more than one live Hub; refusing to guess"
         )),
     }
+}
+
+/// Resolve the `--mcp-plugin` selector.
+///
+/// Only live `plugin-host` leases are considered; an App lease is never
+/// matched. With an explicit target id this is identical to
+/// `resolve_instance_for_target` (and still rejects App-only targets). Without
+/// one, exactly one live host with exactly one live target is required; any
+/// ambiguity fails closed with the candidate list instead of guessing.
+pub fn resolve_instance_for_plugin(
+    registry_dir: Option<&Path>,
+    target_id: Option<&str>,
+) -> Result<ResolvedEndpoint, String> {
+    if let Some(target_id) = target_id {
+        return resolve_instance_for_target(registry_dir, target_id);
+    }
+    let Some(dir) = registry_dir else {
+        return Err(
+            "the HiFiShifter local data directory is unavailable; cannot look up plug-in MCP targets"
+                .into(),
+        );
+    };
+    let records: Vec<InstanceRecord> = list_instance_records(dir)
+        .into_iter()
+        .filter(InstanceRecord::is_plugin_host)
+        .collect();
+    if records.is_empty() {
+        return Err(
+            "no live HiFiShifter plug-in MCP host is running; open the HiFiShifter editor or finish a capture, enable the plug-in MCP Hub, then retry (this never falls back to the App)"
+                .into(),
+        );
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    for record in &records {
+        let host = record
+            .host
+            .as_deref()
+            .filter(|host| !host.trim().is_empty())
+            .unwrap_or("Host");
+        for document in &record.documents {
+            candidates.push(format!(
+                "host={host:?} target_id={} name={:?} kind={}",
+                document.target_id, document.name, document.kind
+            ));
+        }
+    }
+    if records.len() != 1 || candidates.len() != 1 {
+        let reason = if candidates.is_empty() {
+            "the live plug-in host has no target; open a HiFiShifter editor or finish a capture"
+        } else if records.len() > 1 {
+            "more than one live plug-in host is running"
+        } else {
+            "the live plug-in host advertises more than one target"
+        };
+        return Err(format!(
+            "--mcp-plugin requires exactly one live plug-in host with exactly one live target: {reason}; refusing to guess. Candidates: {}",
+            if candidates.is_empty() {
+                "(none)".to_owned()
+            } else {
+                candidates.join("; ")
+            }
+        ));
+    }
+    let record = &records[0];
+    let document = &record.documents[0];
+    Ok(ResolvedEndpoint {
+        endpoint: record.endpoint.clone(),
+        auth_token: record.auth_token.clone(),
+        instance_id: Some(record.instance_id.clone()),
+        target_id: Some(document.target_id.clone()),
+        follow_plugin_target: true,
+    })
 }
 
 /// Backwards-compatible endpoint-only resolver used by older callers/tests.
@@ -482,6 +577,7 @@ mod tests {
             kind: InstanceKind::App,
             documents: Vec::new(),
             host: None,
+            app_executable: None,
         }
     }
 
@@ -510,6 +606,7 @@ mod tests {
                 })
                 .collect(),
             host: Some("Test Host 1.0".into()),
+            app_executable: None,
         }
     }
 
@@ -553,6 +650,73 @@ mod tests {
         let error = resolve_instance_for_target(Some(&dir), "doc:1:7").unwrap_err();
         assert!(error.contains("more than one"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plugin_selector_requires_exactly_one_host_and_one_target() {
+        let dir = temp_registry("plugin_selector");
+        write_instance_record(&dir, &app_record("app-1", 41001)).unwrap();
+
+        // No plug-in host at all: an App lease never satisfies --mcp-plugin.
+        let missing = resolve_instance_for_plugin(Some(&dir), None).unwrap_err();
+        assert!(missing.contains("plug-in"), "{missing}");
+        assert!(missing.contains("never falls back to the App"), "{missing}");
+
+        write_instance_record(&dir, &plugin_record("plugin-1", 41002, &["doc:1:7"])).unwrap();
+        let resolved = resolve_instance_for_plugin(Some(&dir), None).unwrap();
+        assert_eq!(resolved.endpoint, "http://127.0.0.1:41002/mcp");
+        assert_eq!(
+            resolved.auth_token.as_deref(),
+            Some("plugin-token-plugin-1")
+        );
+        assert_eq!(resolved.target_id.as_deref(), Some("doc:1:7"));
+        assert!(resolved.follow_plugin_target);
+
+        // Explicit target keeps the exact-target semantics (and is not a
+        // follow selector, so the bridge never silently switches targets).
+        let explicit = resolve_instance_for_plugin(Some(&dir), Some("doc:1:7")).unwrap();
+        assert_eq!(explicit.endpoint, "http://127.0.0.1:41002/mcp");
+        assert_eq!(explicit.target_id.as_deref(), Some("doc:1:7"));
+        assert!(!explicit.follow_plugin_target);
+        assert!(resolve_instance_for_plugin(Some(&dir), Some("doc:1:8")).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plugin_selector_fails_closed_on_multiple_targets_or_hosts() {
+        let dir = temp_registry("plugin_selector_ambiguous");
+        write_instance_record(
+            &dir,
+            &plugin_record("plugin-1", 41003, &["doc:1:7", "doc:1:8"]),
+        )
+        .unwrap();
+        let error = resolve_instance_for_plugin(Some(&dir), None).unwrap_err();
+        assert!(error.contains("more than one target"), "{error}");
+        assert!(error.contains("doc:1:7"), "{error}");
+        assert!(error.contains("doc:1:8"), "{error}");
+        assert!(error.contains("target_id="), "{error}");
+        assert!(error.contains("name="), "{error}");
+        assert!(error.contains("kind="), "{error}");
+        assert!(error.contains("host="), "{error}");
+
+        let dir2 = temp_registry("plugin_selector_two_hosts");
+        write_instance_record(&dir2, &plugin_record("plugin-a", 41004, &["doc:1:7"])).unwrap();
+        write_instance_record(&dir2, &plugin_record("plugin-b", 41005, &["doc:2:7"])).unwrap();
+        let error = resolve_instance_for_plugin(Some(&dir2), None).unwrap_err();
+        assert!(error.contains("more than one live plug-in host"), "{error}");
+        assert!(error.contains("doc:1:7"), "{error}");
+        assert!(error.contains("doc:2:7"), "{error}");
+
+        // A host with zero targets is also an error (not a silent fallback).
+        let dir3 = temp_registry("plugin_selector_zero_targets");
+        write_instance_record(&dir3, &plugin_record("plugin-empty", 41006, &[])).unwrap();
+        let error = resolve_instance_for_plugin(Some(&dir3), None).unwrap_err();
+        assert!(error.contains("no target"), "{error}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+        let _ = std::fs::remove_dir_all(&dir3);
     }
 
     #[test]

@@ -109,7 +109,7 @@ export const mcpApi = {
         invoke<{ ok: boolean }>("reply_mcp_view", requestId, result),
 };
 
-/** Document target exposed by the plug-in MCP Hub (one per live editor document). */
+/** Target exposed by the plug-in MCP Hub: a live ARA document or Capture session. */
 export interface PluginMcpTarget {
     target_id: string;
     name: string;
@@ -123,6 +123,28 @@ export interface PluginMcpTarget {
         file_roots: string[];
     };
     revision: string;
+    document_id?: number | null;
+    capabilities_summary?: {
+        edit: boolean;
+        control_ui: boolean;
+        files: string[];
+        history_backend: "host" | "local" | string;
+        transport_control: boolean;
+    };
+    bound_sessions?: number;
+    is_current?: boolean;
+}
+
+/** Embedded quick-start guide shown by the plug-in MCP dialog. */
+export interface PluginMcpGuideInfo {
+    ok: boolean;
+    surface?: "plugin";
+    guide_version?: string;
+    resource_uri?: string;
+    topics?: string[];
+    markdown?: string;
+    doc_path?: string | null;
+    note?: string;
 }
 
 /** Status snapshot returned by the plug-in MCP Hub commands. */
@@ -137,7 +159,16 @@ export interface PluginMcpStatus {
     targets: PluginMcpTarget[];
     guide_version?: string;
     pid?: number;
-    current_target_id?: string;
+    host?: string;
+    current_target_id?: string | null;
+    activity?: McpActivity;
+    recent_operations?: McpActivityRecord[];
+    client_config?: Record<string, unknown> | null;
+    client_config_stdio?: Record<string, unknown> | null;
+    stdio_config_hint?: string | null;
+    app_executable?: string | null;
+    connection_test?: McpConnectionTest | null;
+    connection_test_running?: boolean;
     message?: string;
     code?: string;
 }
@@ -154,8 +185,14 @@ export const pluginMcpApi = {
     status: () => invoke<PluginMcpStatus>("plugin_mcp_status"),
     enable: () => invoke<PluginMcpStatus>("plugin_mcp_enable"),
     disable: () => invoke<PluginMcpStatus>("plugin_mcp_disable"),
-    setPermissions: (permissions: PluginMcpPermissionsPatch) =>
-        invoke<{ ok: boolean; target_id?: string }>("plugin_mcp_set_permissions", permissions),
+    setPermissions: (targetId: string | null, permissions: PluginMcpPermissionsPatch) =>
+        invoke<PluginMcpStatus>("plugin_mcp_set_permissions", targetId, permissions),
+    testConnection: () =>
+        invoke<{ ok: boolean; started?: boolean; message?: string; code?: string }>(
+            "plugin_mcp_test_connection",
+        ),
+    guideInfo: () => invoke<PluginMcpGuideInfo>("plugin_mcp_guide_info"),
+    undoLastAgentStep: () => invoke<Record<string, unknown>>("plugin_mcp_undo_last_agent_step"),
     pickDirectory: () =>
         invoke<{ ok: boolean; canceled?: boolean; path?: string }>("pick_directory"),
 };

@@ -5,6 +5,7 @@
 //! dedicated background runtime; disabling cancels it and clears all session
 //! bindings and document permissions. Nothing is persisted across restarts.
 
+use std::collections::HashSet;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::backend::PluginBackend;
 use super::targets;
-use super::{PermissionsPatch, Shared, TargetPermissions};
+use super::{PermissionsPatch, Shared};
 
 /// How often a running Hub refreshes its discovery lease.
 const DISCOVERY_HEARTBEAT: Duration = Duration::from_secs(15);
@@ -73,13 +74,8 @@ fn document_records(live: &[targets::Target]) -> Vec<InstanceDocument> {
             let bootstrap = crate::editor::bootstrap_capabilities(Some(&target.owner), "mcp");
             InstanceDocument {
                 target_id: target.target_id.clone(),
-                name: format!("HiFiShifter document {}", target.document_id),
-                kind: if target.session.is_capture() {
-                    "capture"
-                } else {
-                    "ara-document"
-                }
-                .to_owned(),
+                name: target.display_name(),
+                kind: target.kind().as_str().to_owned(),
                 host_kind: bootstrap
                     .get("hostKind")
                     .and_then(Value::as_str)
@@ -92,18 +88,32 @@ fn document_records(live: &[targets::Target]) -> Vec<InstanceDocument> {
         .collect()
 }
 
+/// Human-readable DAW host description.
+///
+/// Many hosts (for example VEGAS) never report an application name through the
+/// plug-in API; fall back to the host process executable name so the lease and
+/// dialog still say *which* process owns the Hub.
 fn host_label(live: &[targets::Target]) -> String {
-    let Some(target) = live.first() else {
-        return "Host".to_owned();
-    };
-    match (
-        target.owner.host_app_name(),
-        target.owner.host_app_version(),
-    ) {
-        (Some(name), Some(version)) if !version.is_empty() => format!("{name} {version}"),
-        (Some(name), _) => name,
-        (None, _) => "Host".to_owned(),
+    if let Some(target) = live.first() {
+        match (
+            target.owner.host_app_name(),
+            target.owner.host_app_version(),
+        ) {
+            (Some(name), Some(version)) if !version.is_empty() => {
+                return format!("{name} {version}");
+            }
+            (Some(name), _) => return name,
+            _ => {}
+        }
     }
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().to_string())
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Host".to_owned())
 }
 
 fn build_instance_record(instance_id: &str, port: u16, token: &str) -> InstanceRecord {
@@ -122,6 +132,7 @@ fn build_instance_record(instance_id: &str, port: u16, token: &str) -> InstanceR
         kind: InstanceKind::PluginHost,
         documents: document_records(&live),
         host: Some(host_label(&live)),
+        app_executable: None,
     }
 }
 
@@ -148,6 +159,35 @@ fn refresh_discovery(instance_id: &str) {
     }
 }
 
+/// Immediately rewrite the discovery lease after a target appears or closes.
+///
+/// The refresh runs on a short-lived helper thread: session creation / close
+/// happens on host threads that may hold unrelated locks, and the lease write
+/// itself takes the Hub lock. 15 s heartbeat remains the fallback.
+pub(crate) fn notify_targets_changed() {
+    let instance_id = {
+        let guard = lock_hub();
+        guard.as_ref().map(|running| running.instance_id.clone())
+    };
+    let _ = std::thread::Builder::new()
+        .name("hfs-mcp-lease-now".into())
+        .spawn(move || {
+            if let Some(instance_id) = instance_id {
+                refresh_discovery(&instance_id);
+            }
+            // The target list is part of the dialog state: every open editor
+            // view must learn that a target appeared or closed, even when the
+            // Hub is currently disabled. Skip the expensive status snapshot
+            // when no view is attached (unit tests and headless hosts).
+            if targets::list()
+                .iter()
+                .any(|target| target.owner.view_attached())
+            {
+                broadcast_status();
+            }
+        });
+}
+
 fn spawn_discovery_heartbeat(instance_id: String, cancel: CancellationToken) {
     let _ = std::thread::Builder::new()
         .name("hfs-mcp-hub-lease".into())
@@ -166,6 +206,70 @@ fn spawn_discovery_heartbeat(instance_id: String, cancel: CancellationToken) {
                 }
             }
         });
+}
+
+/// Send an event to every view attached to every live target session.
+pub(crate) fn broadcast_event(event: &str, payload: &Value) {
+    for target in targets::list() {
+        target.session.emit_mcp_hub_event(event, payload.clone());
+    }
+}
+
+/// Re-publish the dialog status to every live editor view, tailored per
+/// session so `current_target_id` / `is_current` match the receiving editor.
+pub(crate) fn broadcast_status() {
+    for target in targets::list() {
+        let value = status_for_session(Some(&target.session));
+        target
+            .session
+            .emit_mcp_hub_event("mcp_status_changed", value);
+    }
+}
+
+pub(crate) fn activity_snapshot() -> Value {
+    let live = targets::list();
+    let edit_mode = live
+        .iter()
+        .any(|target| shared().permissions(&target.target_id).edit_document);
+    shared().activity_snapshot(edit_mode)
+}
+
+pub(crate) fn notify_activity_changed() {
+    let snapshot = activity_snapshot();
+    broadcast_event("mcp_activity_changed", &snapshot);
+}
+
+/// History backend ("host" or "local") of the target a session is bound to.
+pub(crate) fn history_backend_for_binding(shared: &Shared, session_id: &str) -> String {
+    let Some(target_id) = shared.binding(session_id) else {
+        return "local".to_owned();
+    };
+    let Some(target) = targets::find(&target_id) else {
+        return "local".to_owned();
+    };
+    crate::editor::bootstrap_capabilities(Some(&target.owner), "mcp")
+        .get("historyBackend")
+        .and_then(Value::as_str)
+        .unwrap_or("local")
+        .to_owned()
+}
+
+/// Broadcast the App-compatible "the Agent changed the document" event so the
+/// plugin UI can show its toast (with an Undo action only when local history
+/// makes an Agent-only undo possible).
+pub(crate) fn notify_agent_edit_applied(
+    label: &Option<String>,
+    outcome: &Value,
+    session_id: &str,
+    history_backend: String,
+) {
+    let payload = json!({
+        "label": label,
+        "revision": outcome.get("revision").cloned().unwrap_or(Value::Null),
+        "session_id": session_id,
+        "history_backend": history_backend,
+    });
+    broadcast_event("mcp_agent_edit_applied", &payload);
 }
 
 /// Start the Hub if it is not already running. Returns the UI status snapshot.
@@ -214,6 +318,7 @@ pub fn enable() -> Result<Value, String> {
     drop(guard);
     refresh_discovery(&instance_id);
     spawn_discovery_heartbeat(instance_id, heartbeat_cancel);
+    broadcast_status();
     Ok(status())
 }
 
@@ -236,42 +341,230 @@ pub fn disable() -> Value {
         shared().reset();
     }
     drop(guard);
+    broadcast_status();
     status()
+}
+
+fn target_status_json(target: &targets::Target, is_current: bool) -> Value {
+    let bootstrap = crate::editor::bootstrap_capabilities(Some(&target.owner), "mcp");
+    let permissions = shared().permissions(&target.target_id);
+    let history_backend = bootstrap
+        .get("historyBackend")
+        .cloned()
+        .unwrap_or(json!("local"));
+    let transport_control = bootstrap
+        .get("transportControl")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    json!({
+        "target_id": target.target_id,
+        "name": target.display_name(),
+        "kind": target.kind().as_str(),
+        "host_kind": bootstrap.get("hostKind").cloned().unwrap_or(json!("ara_only")),
+        "view_attached": target.owner.view_attached(),
+        "permissions": permissions.to_json(),
+        "revision": target.session.mcp_revision(),
+        "document_id": target.document_id(),
+        "capabilities_summary": {
+            "edit": permissions.edit_document,
+            "control_ui": permissions.control_ui,
+            "files": permissions.file_roots,
+            "history_backend": history_backend,
+            "transport_control": transport_control,
+        },
+        "bound_sessions": shared().bound_sessions(&target.target_id),
+        "is_current": is_current,
+    })
+}
+
+/// Resolve the standalone HiFiShifter executable for the plug-in's stdio
+/// client configuration.
+///
+/// Inside a DAW host `current_exe()` is the DAW, not HiFiShifter, so the App's
+/// own client_config_stdio recipe cannot be reused. Order: explicit
+/// `HIFISHIFTER_APP_EXE`, the App discovery lease's `app_executable`, then a
+/// PATH scan. Never fabricates a path.
+fn resolve_app_executable() -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("HIFISHIFTER_APP_EXE") {
+        let raw = raw.trim();
+        if !raw.is_empty() {
+            let path = PathBuf::from(raw);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    if let Some(dir) = discovery_dir() {
+        for record in discovery::list_instance_records(&dir) {
+            if record.is_app() {
+                if let Some(path) = record
+                    .app_executable
+                    .as_deref()
+                    .filter(|p| !p.trim().is_empty())
+                {
+                    let path = PathBuf::from(path);
+                    if path.is_file() {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["HiFiShifter.exe"]
+    } else {
+        &["HiFiShifter"]
+    };
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for directory in std::env::split_paths(&path_var) {
+            for name in names {
+                let candidate = directory.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    for candidate in common_install_candidates() {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Best-effort standard install locations (never a fabricated path: only an
+/// existing file is returned).
+fn common_install_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    #[cfg(windows)]
+    {
+        for var in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(base) = std::env::var_os(var) {
+                let base = PathBuf::from(base);
+                out.push(base.join("HiFiShifter").join("HiFiShifter.exe"));
+                if var == "LOCALAPPDATA" {
+                    out.push(
+                        base.join("Programs")
+                            .join("HiFiShifter")
+                            .join("HiFiShifter.exe"),
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        out.push(PathBuf::from(
+            "/Applications/HiFiShifter.app/Contents/MacOS/HiFiShifter",
+        ));
+        if let Some(home) = std::env::var_os("HOME") {
+            out.push(
+                PathBuf::from(home)
+                    .join("Applications")
+                    .join("HiFiShifter.app")
+                    .join("Contents")
+                    .join("MacOS")
+                    .join("HiFiShifter"),
+            );
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            out.push(PathBuf::from(home).join(".local/bin/HiFiShifter"));
+        }
+        out.push(PathBuf::from("/usr/local/bin/HiFiShifter"));
+        out.push(PathBuf::from("/usr/bin/HiFiShifter"));
+        out.push(PathBuf::from("/opt/HiFiShifter/HiFiShifter"));
+    }
+    out
+}
+
+fn client_config_http(endpoint: &str, token: &str) -> Value {
+    json!({
+        "mcpServers": {
+            "HiFiShifter-Plugin": {
+                "type": "streamable-http",
+                "url": endpoint,
+                "headers": {
+                    "Authorization": format!("Bearer {token}")
+                }
+            }
+        }
+    })
+}
+
+fn client_config_stdio() -> (Option<Value>, Option<String>) {
+    match resolve_app_executable() {
+        Some(path) => (
+            Some(json!({
+                "mcpServers": {
+                    "HiFiShifter-Plugin": {
+                        "command": path.to_string_lossy(),
+                        "args": ["--mcp-stdio", "--mcp-plugin"]
+                    }
+                }
+            })),
+            None,
+        ),
+        None => (
+            None,
+            Some(
+                "Could not locate the HiFiShifter app executable. Set HIFISHIFTER_APP_EXE to its path (or open the App once) to generate the stdio configuration; the args are --mcp-stdio --mcp-plugin."
+                    .to_owned(),
+            ),
+        ),
+    }
 }
 
 /// Status snapshot for the settings dialog. Includes the token so the local UI
 /// can copy a connection configuration; MCP tool responses never contain it.
 pub fn status() -> Value {
     let guard = lock_hub();
-    let targets: Vec<Value> = targets::list()
+    let live = targets::list();
+    let live_ids: HashSet<String> = live.iter().map(|t| t.target_id.clone()).collect();
+    shared().retain_permissions(&live_ids);
+    let edit_mode = live
         .iter()
-        .map(|target| {
-            let bootstrap = crate::editor::bootstrap_capabilities(Some(&target.owner), "mcp");
-            json!({
-                "target_id": target.target_id,
-                "name": format!("HiFiShifter document {}", target.document_id),
-                "kind": if target.session.is_capture() { "capture" } else { "ara-document" },
-                "host_kind": bootstrap.get("hostKind").cloned().unwrap_or(json!("ara_only")),
-                "view_attached": target.owner.view_attached(),
-                "permissions": shared().permissions(&target.target_id).to_json(),
-                "revision": target.session.mcp_revision(),
-            })
-        })
+        .any(|target| shared().permissions(&target.target_id).edit_document);
+    let activity = shared().activity_snapshot(edit_mode);
+    let recent = shared().recent_operations();
+    let connection_test = shared().connection_test();
+    let connection_test_running = shared().connection_test_running();
+    let app_executable = resolve_app_executable();
+    let targets: Vec<Value> = live
+        .iter()
+        .map(|target| target_status_json(target, false))
         .collect();
+    let host = host_label(&live);
     match guard.as_ref() {
-        Some(running) => json!({
-            "ok": true,
-            "surface": "plugin",
-            "enabled": true,
-            "port": running.port,
-            "endpoint": format!("http://127.0.0.1:{}/mcp", running.port),
-            "token": running.token,
-            "token_required": true,
-            "targets": targets,
-            "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
-            "pid": std::process::id(),
-            "note": "One Hub per DAW host process. The token is rotated every time the Hub is enabled. Permissions are per document and in-memory only."
-        }),
+        Some(running) => {
+            let endpoint = format!("http://127.0.0.1:{}/mcp", running.port);
+            let (stdio, stdio_hint) = client_config_stdio();
+            json!({
+                "ok": true,
+                "surface": "plugin",
+                "enabled": true,
+                "port": running.port,
+                "endpoint": endpoint,
+                "token": running.token,
+                "token_required": true,
+                "targets": targets,
+                "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
+                "pid": std::process::id(),
+                "host": host,
+                "activity": activity,
+                "recent_operations": recent,
+                "connection_test": connection_test,
+                "connection_test_running": connection_test_running,
+                "client_config": client_config_http(&endpoint, &running.token),
+                "client_config_stdio": stdio,
+                "stdio_config_hint": stdio_hint,
+                "app_executable": app_executable.as_ref().map(|path| path.to_string_lossy().to_string()),
+                "note": "One Hub per DAW host process. The token is rotated every time the Hub is enabled. Permissions are per target and in-memory only."
+            })
+        }
         None => json!({
             "ok": true,
             "surface": "plugin",
@@ -283,16 +576,64 @@ pub fn status() -> Value {
             "targets": targets,
             "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
             "pid": std::process::id(),
+            "host": host,
+            "activity": activity,
+            "recent_operations": recent,
+            "connection_test": connection_test,
+            "connection_test_running": connection_test_running,
+            "client_config": Value::Null,
+            "client_config_stdio": Value::Null,
+            "stdio_config_hint": Value::Null,
         }),
     }
 }
 
-/// Update the permissions of one live document. Only fields present in the patch
+/// Decorate the base status with the calling session's target selection so the
+/// dialog marks the right `is_current` row and the permissions section never
+/// disappears right after `plugin_mcp_enable`.
+pub fn status_for_session(session: Option<&crate::editor::session::EditorSession>) -> Value {
+    let mut status = status();
+    let current = session.and_then(|session| session.mcp_target_id());
+    if let Some(current) = current {
+        status["current_target_id"] = json!(current);
+        if let Some(targets) = status.get_mut("targets").and_then(Value::as_array_mut) {
+            for target in targets {
+                target["is_current"] = json!(
+                    target.get("target_id").and_then(Value::as_str) == Some(current.as_str())
+                );
+            }
+        }
+    }
+    status
+}
+
+/// Embedded quick-start guide for the plug-in MCP dialog ("Open MCP docs").
+///
+/// The plug-in distribution does not ship docs/mcp.md on disk, so the dialog
+/// shows the same embedded Markdown hfs_get_guide(topic="start") returns. No
+/// filesystem path is fabricated.
+pub fn guide_info() -> Value {
+    let doc = hifishifter_mcp::guide::plugin_start_document();
+    json!({
+        "ok": true,
+        "surface": "plugin",
+        "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
+        "resource_uri": "hifishifter://guide/start",
+        "topics": hifishifter_mcp::guide::GUIDE_TOPICS.to_vec(),
+        "markdown": doc.markdown,
+        "doc_path": Value::Null,
+        "note": "The plug-in surface may not support every tool mentioned in general workflow guides; check hfs_get_context.tool_availability."
+    })
+}
+
+/// Update the permissions of one live target. Only fields present in the patch
 /// change; everything starts read-only.
-pub fn set_permissions(document_id: u64, patch: PermissionsPatch) -> Result<Value, String> {
-    let target_id = targets::target_id_for(document_id);
-    let target = targets::find(&target_id)
-        .ok_or_else(|| "the current document has no live plug-in editor session".to_owned())?;
+pub fn set_permissions_for_target(
+    target_id: &str,
+    patch: PermissionsPatch,
+) -> Result<Value, String> {
+    let target = targets::find(target_id)
+        .ok_or_else(|| "the requested target has no live plug-in editor session".to_owned())?;
     let mut permissions = shared().permissions(&target.target_id);
     if let Some(value) = patch.edit_document {
         permissions.edit_document = value;
@@ -307,6 +648,7 @@ pub fn set_permissions(document_id: u64, patch: PermissionsPatch) -> Result<Valu
         permissions.file_roots = roots;
     }
     shared().set_permissions(&target.target_id, permissions.clone());
+    broadcast_status();
     Ok(json!({
         "ok": true,
         "surface": "plugin",
@@ -315,9 +657,41 @@ pub fn set_permissions(document_id: u64, patch: PermissionsPatch) -> Result<Valu
     }))
 }
 
-/// Current permissions for one live document (defaults to read-only).
-pub fn permissions_for_document(document_id: u64) -> TargetPermissions {
-    shared().permissions(&targets::target_id_for(document_id))
+/// Kick off a background MCP initialize probe against this Hub and store the
+/// result in `status().connection_test`. Returns immediately.
+pub fn start_connection_test() -> Value {
+    let (port, token) = {
+        let guard = lock_hub();
+        match guard.as_ref() {
+            Some(running) => (running.port, running.token.clone()),
+            None => {
+                return json!({
+                    "ok": false,
+                    "code": "MCP_NOT_ENABLED",
+                    "message": "enable the plug-in MCP Hub before testing the connection"
+                });
+            }
+        }
+    };
+    if !shared().begin_connection_test() {
+        return json!({"ok": true, "started": false});
+    }
+    shared().set_connection_test(None);
+    broadcast_status();
+    let shared_state = shared().clone();
+    let spawned = std::thread::Builder::new()
+        .name("hfs-mcp-probe".into())
+        .spawn(move || {
+            let result = server::probe_local_initialize(port, Some(&token), Duration::from_secs(5));
+            shared_state.set_connection_test(Some(result));
+            shared_state.end_connection_test();
+            broadcast_status();
+        });
+    if spawned.is_err() {
+        shared().end_connection_test();
+        return json!({"ok": false, "message": "could not start the connection test thread"});
+    }
+    json!({"ok": true, "started": true})
 }
 
 /// Complete one pending editor-view request from the WebView bridge.
@@ -327,6 +701,7 @@ pub fn reply_view(request_id: &str, result: Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::super::TargetPermissions;
     use super::*;
 
     #[test]
@@ -360,6 +735,162 @@ mod tests {
         assert_eq!(second["token_required"], true);
         disable();
     }
+
+    #[test]
+    fn status_exposes_activity_and_both_client_configurations() {
+        let _ = disable();
+        let status = enable().expect("enable hub");
+        assert!(status["activity"].is_object(), "{status}");
+        assert!(status["activity"]["connected_sessions"].is_u64());
+        assert!(status["recent_operations"].is_array());
+        assert!(status["client_config"]["mcpServers"].is_object());
+        assert!(status["host"].is_string());
+        assert!(status.get("stdio_config_hint").is_some());
+        disable();
+    }
+}
+
+#[cfg(test)]
+fn capture_owner_for_hub_test() -> Arc<crate::render::extension::ExtensionOwner> {
+    let owner = Arc::new(crate::render::extension::ExtensionOwner::default());
+    owner.set_setup_sample_rate(48_000.0);
+    owner.note_binding_window_closed_without_ara();
+    owner
+}
+
+#[test]
+fn guide_info_returns_embedded_start_markdown_without_a_fake_path() {
+    let info = guide_info();
+    assert_eq!(info["ok"], true);
+    assert_eq!(info["surface"], "plugin");
+    assert_eq!(info["guide_version"], hifishifter_mcp::guide::GUIDE_VERSION);
+    assert!(info["markdown"]
+        .as_str()
+        .is_some_and(|markdown| markdown.contains("hfs_list_targets")));
+    assert!(info["doc_path"].is_null());
+    assert!(info["topics"]
+        .as_array()
+        .is_some_and(|topics| !topics.is_empty()));
+}
+
+#[test]
+fn status_for_session_keeps_the_capture_current_target_and_is_current_row() {
+    let _ = disable();
+    let owner = capture_owner_for_hub_test();
+    let _lease = crate::editor::routing::RouteLease::new(&owner);
+    let session = owner.editor_session().expect("capture session");
+    let status = status_for_session(Some(&session));
+    let expected = session.mcp_target_id().expect("capture target id");
+    assert_eq!(status["current_target_id"], json!(expected));
+    let row = status["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["target_id"] == json!(expected))
+        .expect("capture target row");
+    assert_eq!(row["is_current"], true);
+    assert_eq!(row["kind"], "capture");
+    assert_eq!(row["document_id"], Value::Null);
+    assert!(row["capabilities_summary"].is_object());
+    assert!(row["bound_sessions"].is_u64());
+    session.close();
+    disable();
+}
+
+#[test]
+fn set_permissions_for_target_authorizes_only_that_target_and_drops_it_when_closed() {
+    use crate::mcp::TargetPermissions;
+    let _ = disable();
+    let owner_a = capture_owner_for_hub_test();
+    let _lease_a = crate::editor::routing::RouteLease::new(&owner_a);
+    let session_a = owner_a.editor_session().expect("capture session a");
+    let target_a = session_a.mcp_target_id().expect("capture target a");
+    let owner_b = capture_owner_for_hub_test();
+    let _lease_b = crate::editor::routing::RouteLease::new(&owner_b);
+    let session_b = owner_b.editor_session().expect("capture session b");
+    let target_b = session_b.mcp_target_id().expect("capture target b");
+    assert_eq!(
+        shared().permissions(&target_a),
+        TargetPermissions::default()
+    );
+    let updated = set_permissions_for_target(
+        &target_a,
+        PermissionsPatch {
+            edit_document: Some(true),
+            ..Default::default()
+        },
+    )
+    .expect("authorize capture target");
+    assert_eq!(updated["permissions"]["edit_document"], true);
+    assert!(shared().permissions(&target_a).edit_document);
+    assert!(!shared().permissions(&target_b).edit_document);
+    session_a.close();
+    let _ = status();
+    assert_eq!(
+        shared().permissions(&target_a),
+        TargetPermissions::default(),
+        "permissions for a closed target must not survive"
+    );
+    assert!(set_permissions_for_target("capture:0:999999", PermissionsPatch::default()).is_err());
+    session_b.close();
+    disable();
+}
+
+#[test]
+fn a_new_capture_target_is_refreshed_into_the_lease_immediately() {
+    let _ = disable();
+    let owner = capture_owner_for_hub_test();
+    let _lease = crate::editor::routing::RouteLease::new(&owner);
+    let _status = enable().expect("enable hub");
+    let Some(dir) = discovery_dir() else {
+        disable();
+        return;
+    };
+    let instance_id = {
+        let guard = lock_hub();
+        guard.as_ref().expect("running hub").instance_id.clone()
+    };
+    let lease_documents = |instance_id: &str| -> Vec<InstanceDocument> {
+        discovery::list_instance_records(&dir)
+            .into_iter()
+            .find(|record| record.instance_id == instance_id)
+            .map(|record| record.documents)
+            .unwrap_or_default()
+    };
+    assert!(lease_documents(&instance_id).is_empty());
+    let session = owner.editor_session().expect("capture session");
+    let expected = session.mcp_target_id().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    while std::time::Instant::now() < deadline
+        && !lease_documents(&instance_id)
+            .iter()
+            .any(|document| document.target_id == expected)
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let documents = lease_documents(&instance_id);
+    let document = documents
+        .iter()
+        .find(|document| document.target_id == expected)
+        .expect("capture target must be in the lease right after the session exists");
+    assert_eq!(document.kind, "capture");
+    assert!(document.name.starts_with("Capture "));
+    session.close();
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    while std::time::Instant::now() < deadline
+        && lease_documents(&instance_id)
+            .iter()
+            .any(|document| document.target_id == expected)
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !lease_documents(&instance_id)
+            .iter()
+            .any(|document| document.target_id == expected),
+        "a closed Capture session must leave the lease"
+    );
+    disable();
 }
 
 #[test]

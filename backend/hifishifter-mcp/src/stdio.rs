@@ -478,16 +478,102 @@ fn target_bind_error_response(id: serde_json::Value, error: &TargetBindError) ->
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReconnectTarget {
+    pub endpoint: String,
+    pub auth_token: Option<String>,
+    pub target_id: Option<String>,
+}
+
+/// Resolve a fresh endpoint after the live session was lost (for example, the
+/// DAW host restarted and rewrote its discovery lease). Only the `--mcp-plugin`
+/// "follow the unique target" selector supplies one; explicit `--mcp-target`
+/// never switches to another target.
+pub type ReconnectResolver =
+    std::sync::Arc<dyn Fn() -> Result<ReconnectTarget, String> + Send + Sync>;
+
+#[derive(Debug, Clone)]
+struct ConnectionInfo {
+    endpoint: String,
+    authority: String,
+    path: String,
+    auth_token: Option<String>,
+}
+
+fn connection_info(endpoint: &str, auth_token: Option<&str>) -> Result<ConnectionInfo, String> {
+    let normalized = validate_endpoint_url(endpoint)?;
+    let uri = axum::http::Uri::try_from(normalized.as_str())
+        .map_err(|error| format!("invalid endpoint: {error}"))?;
+    let authority = uri
+        .authority()
+        .map(|authority| authority.as_str().to_string())
+        .ok_or_else(|| "endpoint missing host:port authority".to_string())?;
+    let path = uri.path().to_string();
+    Ok(ConnectionInfo {
+        endpoint: normalized,
+        authority,
+        path,
+        auth_token: auth_token.map(str::to_owned),
+    })
+}
+
+fn reconnect_error_response(id: serde_json::Value, message: String) -> serde_json::Value {
+    error_response(
+        id,
+        -32000,
+        message,
+        serde_json::json!({
+            "code": "MCP_RECONNECT_FAILED",
+            "retryable": true,
+            "next_action": "Open the HiFiShifter editor for exactly one target and retry; --mcp-plugin never guesses between targets."
+        }),
+    )
+}
+
+/// Re-run initialize and the target binding on a freshly resolved endpoint.
+async fn reinitialize_and_bind(
+    connection: &ConnectionInfo,
+    session_gate: &Arc<tokio::sync::Mutex<()>>,
+    state: &Arc<tokio::sync::Mutex<SessionState>>,
+) -> Result<(), TargetBindError> {
+    let _guard = session_gate.lock().await;
+    let mut state_guard = state.lock().await;
+    let Some(params) = state_guard.initialize_params.clone() else {
+        return Err(TargetBindError {
+            code: "MCP_RECONNECT_FAILED".into(),
+            message: "no saved initialize parameters to reinitialize the MCP session".into(),
+        });
+    };
+    state_guard.session_id = None;
+    initialize_session(
+        &connection.authority,
+        &connection.path,
+        connection.auth_token.as_deref(),
+        &params,
+        &mut state_guard,
+    )
+    .await
+    .map_err(|error| TargetBindError {
+        code: error.code().to_owned(),
+        message: error.message(&connection.endpoint),
+    })?;
+    ensure_stdio_target_binding(
+        &connection.authority,
+        &connection.path,
+        connection.auth_token.as_deref(),
+        &state_guard,
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn process_request_line(
-    endpoint: &str,
-    authority: &str,
-    path: &str,
-    auth_token: Option<&str>,
+    connection: Arc<tokio::sync::RwLock<ConnectionInfo>>,
     raw_line: String,
     payload: serde_json::Value,
     session_gate: Arc<tokio::sync::Mutex<()>>,
     state: Arc<tokio::sync::Mutex<SessionState>>,
+    reconnect: Option<ReconnectResolver>,
 ) -> Option<String> {
     let is_notification = payload.get("id").is_none();
     let method = payload
@@ -504,12 +590,13 @@ async fn process_request_line(
         // wait only until this handshake completes, then run concurrently.
         let _guard = session_gate.lock().await;
         let mut state_guard = state.lock().await;
+        let conn = connection.read().await.clone();
         let protocol = protocol_version_for_request(&payload, None);
         match post_json_rpc(
-            authority,
-            path,
+            &conn.authority,
+            &conn.path,
             &raw_line,
-            auth_token,
+            conn.auth_token.as_deref(),
             None,
             protocol.as_deref(),
         )
@@ -524,8 +611,13 @@ async fn process_request_line(
                 }
                 state_guard.initialize_params = payload.get("params").cloned();
                 state_guard.target_error = None;
-                if let Err(bind_error) =
-                    ensure_stdio_target_binding(authority, path, auth_token, &state_guard).await
+                if let Err(bind_error) = ensure_stdio_target_binding(
+                    &conn.authority,
+                    &conn.path,
+                    conn.auth_token.as_deref(),
+                    &state_guard,
+                )
+                .await
                 {
                     state_guard.target_error = Some(bind_error.clone());
                     state_guard.session_id = None;
@@ -551,7 +643,7 @@ async fn process_request_line(
                         error_response(
                             id,
                             -32000,
-                            error.message(endpoint),
+                            error.message(&conn.endpoint),
                             serde_json::json!({
                                 "code": error.code(),
                                 "retryable": error.retryable(),
@@ -581,11 +673,12 @@ async fn process_request_line(
                 Some(target_bind_error_response(id, &error).to_string())
             };
         }
+        let mut conn = connection.read().await.clone();
         let result = post_json_rpc(
-            authority,
-            path,
+            &conn.authority,
+            &conn.path,
             &raw_line,
-            auth_token,
+            conn.auth_token.as_deref(),
             session_id.as_deref(),
             protocol.as_deref(),
         )
@@ -594,18 +687,97 @@ async fn process_request_line(
             Err(PostError::Http {
                 status: 404 | 410, ..
             }) if method.as_deref() != Some("initialize") => {
-                if let Some(params) = initialize_params {
+                if let Some(resolver) = reconnect.as_ref() {
+                    // --mcp-plugin without an explicit target: re-resolve the
+                    // unique live host/target after a host restart. Ambiguity is
+                    // an error (fail closed), never a guess.
+                    let next = match resolver() {
+                        Ok(next) => next,
+                        Err(error) => {
+                            return if is_notification {
+                                None
+                            } else {
+                                Some(reconnect_error_response(id, format!(
+                                    "HiFiShifter stdio bridge could not re-resolve --mcp-plugin: {error}"
+                                )).to_string())
+                            };
+                        }
+                    };
+                    let new_conn = match connection_info(&next.endpoint, next.auth_token.as_deref())
+                    {
+                        Ok(conn) => conn,
+                        Err(error) => {
+                            return if is_notification {
+                                None
+                            } else {
+                                Some(reconnect_error_response(id, format!(
+                                    "HiFiShifter stdio bridge re-resolved an invalid endpoint: {error}"
+                                )).to_string())
+                            };
+                        }
+                    };
+                    *connection.write().await = new_conn.clone();
+                    {
+                        let mut state_guard = state.lock().await;
+                        state_guard.session_id = None;
+                        state_guard.target_error = None;
+                        state_guard.target_id = next.target_id.clone();
+                    }
+                    if let Err(bind_error) =
+                        reinitialize_and_bind(&new_conn, &session_gate, &state).await
+                    {
+                        let mut state_guard = state.lock().await;
+                        state_guard.target_error = Some(bind_error.clone());
+                        state_guard.session_id = None;
+                        drop(state_guard);
+                        return if is_notification {
+                            None
+                        } else {
+                            Some(target_bind_error_response(id, &bind_error).to_string())
+                        };
+                    }
+                    let (new_sid, new_protocol) = {
+                        let state_guard = state.lock().await;
+                        (
+                            state_guard.session_id.clone(),
+                            protocol_version_for_request(
+                                &payload,
+                                state_guard.negotiated_protocol.as_deref(),
+                            ),
+                        )
+                    };
+                    conn = new_conn;
+                    post_json_rpc(
+                        &conn.authority,
+                        &conn.path,
+                        &raw_line,
+                        conn.auth_token.as_deref(),
+                        new_sid.as_deref(),
+                        new_protocol.as_deref(),
+                    )
+                    .await
+                } else if let Some(params) = initialize_params {
                     let _guard = session_gate.lock().await;
                     let mut state_guard = state.lock().await;
                     state_guard.session_id = None;
-                    if initialize_session(authority, path, auth_token, &params, &mut state_guard)
-                        .await
-                        .is_ok()
+                    if initialize_session(
+                        &conn.authority,
+                        &conn.path,
+                        conn.auth_token.as_deref(),
+                        &params,
+                        &mut state_guard,
+                    )
+                    .await
+                    .is_ok()
                     {
                         state_guard.target_error = None;
-                        if let Err(bind_error) =
-                            ensure_stdio_target_binding(authority, path, auth_token, &state_guard)
-                                .await
+                        if let Err(bind_error) = ensure_stdio_target_binding(
+                            &conn.authority,
+                            &conn.path,
+                            conn.auth_token.as_deref(),
+                            &state_guard,
+                        )
+                        .await
                         {
                             state_guard.target_error = Some(bind_error.clone());
                             state_guard.session_id = None;
@@ -623,10 +795,10 @@ async fn process_request_line(
                         );
                         drop(state_guard);
                         post_json_rpc(
-                            authority,
-                            path,
+                            &conn.authority,
+                            &conn.path,
                             &raw_line,
-                            auth_token,
+                            conn.auth_token.as_deref(),
                             new_sid.as_deref(),
                             new_protocol.as_deref(),
                         )
@@ -646,10 +818,10 @@ async fn process_request_line(
                         };
                     } else {
                         post_json_rpc(
-                            authority,
-                            path,
+                            &conn.authority,
+                            &conn.path,
                             &raw_line,
-                            auth_token,
+                            conn.auth_token.as_deref(),
                             None,
                             protocol.as_deref(),
                         )
@@ -657,10 +829,10 @@ async fn process_request_line(
                     }
                 } else {
                     post_json_rpc(
-                        authority,
-                        path,
+                        &conn.authority,
+                        &conn.path,
                         &raw_line,
-                        auth_token,
+                        conn.auth_token.as_deref(),
                         None,
                         protocol.as_deref(),
                     )
@@ -686,7 +858,7 @@ async fn process_request_line(
                         error_response(
                             id,
                             -32000,
-                            error.message(endpoint),
+                            error.message(&conn.endpoint),
                             serde_json::json!({
                                 "code": error.code(),
                                 "retryable": error.retryable(),
@@ -716,15 +888,11 @@ where
     proxy_stdio_streams_with_auth_and_target(endpoint, auth_token, None, reader, writer).await
 }
 
-/// Like [`proxy_stdio_streams_with_auth`], with an optional `--mcp-target`
-/// document target. When set, every newly initialized MCP session is bound to
-/// that target with an internal `hfs_use_target` call. A target that is gone
-/// or cannot be bound fails the initialize instead of continuing unbound (so
-/// the server can never auto-select a different document).
-pub async fn proxy_stdio_streams_with_auth_and_target<R, W>(
-    endpoint: &str,
-    auth_token: Option<&str>,
-    target_id: Option<&str>,
+/// Common read loop for the target-aware entrypoints.
+async fn proxy_with_connection<R, W>(
+    connection: ConnectionInfo,
+    target_id: Option<String>,
+    reconnect: Option<ReconnectResolver>,
     reader: R,
     mut writer: W,
 ) -> Result<(), String>
@@ -732,17 +900,10 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let normalized = validate_endpoint_url(endpoint)?;
-    let uri = axum::http::Uri::try_from(normalized.as_str())
-        .map_err(|error| format!("invalid endpoint: {error}"))?;
-    let authority = uri
-        .authority()
-        .map(|authority| authority.as_str().to_string())
-        .ok_or_else(|| "endpoint missing host:port authority".to_string())?;
-    let path = uri.path().to_string();
+    let connection = Arc::new(tokio::sync::RwLock::new(connection));
     let session_gate = Arc::new(tokio::sync::Mutex::new(()));
     let state = Arc::new(tokio::sync::Mutex::new(SessionState {
-        target_id: target_id.map(str::to_owned),
+        target_id,
         ..SessionState::default()
     }));
     let mut lines = BufReader::new(reader);
@@ -770,23 +931,19 @@ where
                                 continue;
                             }
                         };
-                        let owned_endpoint = endpoint.to_string();
-                        let owned_authority = authority.clone();
-                        let owned_path = path.clone();
-                        let owned_token = auth_token.map(str::to_owned);
+                        let connection = connection.clone();
                         let gate = session_gate.clone();
                         let shared_state = state.clone();
+                        let reconnect = reconnect.clone();
                         let raw = trimmed.to_string();
                         in_flight.push(async move {
                             process_request_line(
-                                &owned_endpoint,
-                                &owned_authority,
-                                &owned_path,
-                                owned_token.as_deref(),
+                                connection,
                                 raw,
                                 payload,
                                 gate,
                                 shared_state,
+                                reconnect,
                             )
                             .await
                         });
@@ -817,6 +974,60 @@ where
         }
     }
     Ok(())
+}
+
+/// Like [`proxy_stdio_streams_with_auth`], with an optional `--mcp-target`
+/// document target. When set, every newly initialized MCP session is bound to
+/// that target with an internal `hfs_use_target` call. A target that is gone
+/// or cannot be bound fails the initialize instead of continuing unbound (so
+/// the server can never auto-select a different document).
+pub async fn proxy_stdio_streams_with_auth_and_target<R, W>(
+    endpoint: &str,
+    auth_token: Option<&str>,
+    target_id: Option<&str>,
+    reader: R,
+    writer: W,
+) -> Result<(), String>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let connection = connection_info(endpoint, auth_token)?;
+    proxy_with_connection(
+        connection,
+        target_id.map(str::to_owned),
+        None,
+        reader,
+        writer,
+    )
+    .await
+}
+
+/// Like [`proxy_stdio_streams_with_auth_and_target`], plus a resolver that can
+/// re-discover the unique live plug-in target after the host restarted
+/// (`--mcp-plugin` without an explicit `--mcp-target`). Explicit targets pass
+/// `None` and therefore never switch to another target.
+pub async fn proxy_stdio_streams_with_auth_target_and_reconnect<R, W>(
+    endpoint: &str,
+    auth_token: Option<&str>,
+    target_id: Option<&str>,
+    reconnect: Option<ReconnectResolver>,
+    reader: R,
+    writer: W,
+) -> Result<(), String>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let connection = connection_info(endpoint, auth_token)?;
+    proxy_with_connection(
+        connection,
+        target_id.map(str::to_owned),
+        reconnect,
+        reader,
+        writer,
+    )
+    .await
 }
 
 /// Backwards-compatible no-auth entrypoint for tests and unauthenticated mock servers.
@@ -858,6 +1069,28 @@ pub fn run_blocking_stdio_bridge_with_target(
         let stdout = tokio::io::stdout();
         proxy_stdio_streams_with_auth_and_target(endpoint, auth_token, target_id, stdin, stdout)
             .await
+    })
+}
+
+/// Blocking stdio entrypoint for `HiFiShifter --mcp-stdio --mcp-plugin`.
+pub fn run_blocking_stdio_bridge_with_reconnect(
+    endpoint: &str,
+    auth_token: Option<&str>,
+    target_id: Option<&str>,
+    reconnect: Option<ReconnectResolver>,
+) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|error| error.to_string())?;
+    rt.block_on(async {
+        let stdin = tokio::io::stdin();
+        let stdout = tokio::io::stdout();
+        proxy_stdio_streams_with_auth_target_and_reconnect(
+            endpoint, auth_token, target_id, reconnect, stdin, stdout,
+        )
+        .await
     })
 }
 

@@ -278,6 +278,9 @@ pub(super) fn sync_discovery_record(
         kind: InstanceKind::App,
         documents: Vec::new(),
         host: None,
+        app_executable: std::env::current_exe()
+            .ok()
+            .map(|path| path.to_string_lossy().to_string()),
     };
     discovery::write_instance_record(&dir, &record).map(|_| ())
 }

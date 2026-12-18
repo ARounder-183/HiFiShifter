@@ -87,15 +87,31 @@ mod mcp;
 pub fn run_mcp_stdio_cli(args: &[String]) -> Result<(), String> {
     let dir = hifishifter_kernel::app_paths::local_data_dir()
         .map(|root| root.join("mcp").join("instances"));
-    let target_id = args
-        .iter()
-        .find_map(|a| a.strip_prefix("--mcp-target="))
-        .map(str::trim);
     let resolved = resolve_mcp_stdio_endpoint(args, dir.as_deref())?;
-    hifishifter_mcp::stdio::run_blocking_stdio_bridge_with_target(
+    // Only the "follow the unique plug-in target" selector may re-resolve
+    // after a host restart; an explicit --mcp-target stays pinned.
+    let reconnect: Option<hifishifter_mcp::stdio::ReconnectResolver> =
+        if resolved.follow_plugin_target {
+            let args_owned = args.to_vec();
+            let dir_owned = dir.clone();
+            Some(std::sync::Arc::new(
+                move || -> Result<hifishifter_mcp::stdio::ReconnectTarget, String> {
+                    let next = resolve_mcp_stdio_endpoint(&args_owned, dir_owned.as_deref())?;
+                    Ok(hifishifter_mcp::stdio::ReconnectTarget {
+                        endpoint: next.endpoint,
+                        auth_token: next.auth_token,
+                        target_id: next.target_id,
+                    })
+                },
+            ))
+        } else {
+            None
+        };
+    hifishifter_mcp::stdio::run_blocking_stdio_bridge_with_reconnect(
         &resolved.endpoint,
         resolved.auth_token.as_deref(),
-        target_id,
+        resolved.target_id.as_deref(),
+        reconnect,
     )
 }
 
@@ -127,6 +143,7 @@ fn resolve_mcp_stdio_endpoint(
         .iter()
         .find_map(|a| a.strip_prefix("--mcp-token-file="))
         .map(str::trim);
+    let plugin_selector = args.iter().any(|a| a == "--mcp-plugin");
     if let Some(target_id) = target_id {
         if project_filter.is_some() {
             return Err(
@@ -146,7 +163,32 @@ fn resolve_mcp_stdio_endpoint(
                     .into(),
             );
         }
-        return hifishifter_mcp::discovery::resolve_instance_for_target(registry_dir, target_id);
+        return if plugin_selector {
+            hifishifter_mcp::discovery::resolve_instance_for_plugin(registry_dir, Some(target_id))
+        } else {
+            hifishifter_mcp::discovery::resolve_instance_for_target(registry_dir, target_id)
+        };
+    }
+    if plugin_selector {
+        if project_filter.is_some() {
+            return Err(
+                "--mcp-plugin cannot be combined with --mcp-project: plug-in targets are documents, not App projects"
+                    .into(),
+            );
+        }
+        if explicit_url.is_some() {
+            return Err(
+                "--mcp-plugin cannot be combined with --mcp-url: the plug-in host lease supplies the endpoint"
+                    .into(),
+            );
+        }
+        if token_file.is_some() {
+            return Err(
+                "--mcp-plugin cannot be combined with --mcp-token-file: the plug-in host lease supplies the token"
+                    .into(),
+            );
+        }
+        return hifishifter_mcp::discovery::resolve_instance_for_plugin(registry_dir, None);
     }
     let explicit_token = match token_file {
         Some(path) => Some(
@@ -1311,6 +1353,7 @@ mod mcp_stdio_cli_tests {
                 .into_iter()
                 .collect(),
             host: (kind == InstanceKind::PluginHost).then(|| "Test Host 1.0".to_owned()),
+            app_executable: None,
         }
     }
 
@@ -1358,6 +1401,82 @@ mod mcp_stdio_cli_tests {
         assert!(error.contains("doc:1:7"), "{error}");
         assert!(error.contains("doc:1:99"), "{error}");
         assert!(error.contains("no fallback"), "{error}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_plugin_selector_follows_the_unique_plugin_target_and_never_the_app() {
+        let dir = registry("plugin_selector");
+        discovery::write_instance_record(&dir, &record("app-1", 42010, InstanceKind::App, None))
+            .unwrap();
+
+        // With no plug-in host the selector must not fall back to the App lease.
+        let error = resolve_mcp_stdio_endpoint(&args(&["--mcp-plugin"]), Some(&dir)).unwrap_err();
+        assert!(error.contains("plug-in"), "{error}");
+        assert!(error.contains("never falls back to the App"), "{error}");
+
+        discovery::write_instance_record(
+            &dir,
+            &record("plugin-1", 42011, InstanceKind::PluginHost, Some("doc:1:7")),
+        )
+        .unwrap();
+        let resolved = resolve_mcp_stdio_endpoint(&args(&["--mcp-plugin"]), Some(&dir)).unwrap();
+        assert_eq!(resolved.endpoint, "http://127.0.0.1:42011/mcp");
+        assert_eq!(resolved.auth_token.as_deref(), Some("token-plugin-1"));
+        assert_eq!(resolved.target_id.as_deref(), Some("doc:1:7"));
+        assert!(resolved.follow_plugin_target);
+
+        // --mcp-plugin + --mcp-target stays an exact, pinned selection.
+        let pinned = resolve_mcp_stdio_endpoint(
+            &args(&["--mcp-plugin", "--mcp-target=doc:1:7"]),
+            Some(&dir),
+        )
+        .unwrap();
+        assert_eq!(pinned.endpoint, "http://127.0.0.1:42011/mcp");
+        assert_eq!(pinned.target_id.as_deref(), Some("doc:1:7"));
+        assert!(!pinned.follow_plugin_target);
+
+        for extra in [
+            vec!["--mcp-plugin", "--mcp-project=Song"],
+            vec!["--mcp-plugin", "--mcp-url=http://127.0.0.1:9/mcp"],
+            vec!["--mcp-plugin", "--mcp-token-file=nope.txt"],
+        ] {
+            let error = resolve_mcp_stdio_endpoint(&args(&extra), Some(&dir)).unwrap_err();
+            assert!(error.contains("--mcp-plugin"), "{error}");
+        }
+
+        // Two targets on the same host -> fail closed with candidates.
+        discovery::write_instance_record(
+            &dir,
+            &record("plugin-1", 42011, InstanceKind::PluginHost, Some("doc:1:7")),
+        )
+        .unwrap();
+        let two = InstanceRecord {
+            documents: vec![
+                InstanceDocument {
+                    target_id: "doc:1:7".into(),
+                    name: "A".into(),
+                    kind: "ara-document".into(),
+                    host_kind: "native".into(),
+                    revision: None,
+                    view_attached: true,
+                },
+                InstanceDocument {
+                    target_id: "capture:1:9".into(),
+                    name: "Capture 9".into(),
+                    kind: "capture".into(),
+                    host_kind: "capture".into(),
+                    revision: None,
+                    view_attached: true,
+                },
+            ],
+            ..record("plugin-1", 42011, InstanceKind::PluginHost, Some("doc:1:7"))
+        };
+        discovery::write_instance_record(&dir, &two).unwrap();
+        let error = resolve_mcp_stdio_endpoint(&args(&["--mcp-plugin"]), Some(&dir)).unwrap_err();
+        assert!(error.contains("more than one target"), "{error}");
+        assert!(error.contains("capture:1:9"), "{error}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

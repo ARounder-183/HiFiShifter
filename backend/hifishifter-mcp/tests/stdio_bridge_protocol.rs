@@ -441,3 +441,115 @@ async fn mcp_target_binding_failure_fails_initialize_and_never_forwards_unbound(
         "after a failed bind the bridge must not forward unbound requests"
     );
 }
+
+/// --mcp-plugin without an explicit target may re-resolve the unique live
+/// host/target after the previous session was lost (host restart). An
+/// explicit --mcp-target never supplies a reconnect resolver.
+#[tokio::test]
+async fn mcp_plugin_reconnect_re_resolves_after_a_lost_session() {
+    use hifishifter_mcp::stdio::{
+        proxy_stdio_streams_with_auth_target_and_reconnect, ReconnectTarget,
+    };
+
+    let backend = Arc::new(TargetBindingBackend::default());
+    let (endpoint_b, cancel_b) = start_target_binding_server(backend.clone()).await;
+
+    // Flaky first server: answers initialize and the internal hfs_use_target
+    // bind, then loses the session (404) for the next call.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut tool_calls = 0usize;
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let Some((_, body)) = read_request(&mut socket).await else {
+                continue;
+            };
+            let method = body
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            if method == "initialize" {
+                let result = json!({
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "serverInfo": { "name": "probe", "version": "1" }
+                });
+                let response_body = json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: stale-session\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                    response_body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            } else if method.starts_with("notifications/") {
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+            } else if method == "tools/call" && tool_calls == 0 {
+                tool_calls += 1;
+                let result = json!({"structuredContent": {"ok": true}, "isError": false});
+                let response_body = json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                    response_body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            } else {
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+            }
+        }
+    });
+
+    let resolved_calls = Arc::new(Mutex::new(0usize));
+    let resolved_calls_for_resolver = resolved_calls.clone();
+    let endpoint_b_for_resolver = endpoint_b.clone();
+    let resolver: hifishifter_mcp::stdio::ReconnectResolver = Arc::new(move || {
+        *resolved_calls_for_resolver.lock().unwrap() += 1;
+        Ok(ReconnectTarget {
+            endpoint: endpoint_b_for_resolver.clone(),
+            auth_token: Some("stdio-target-token".into()),
+            target_id: Some("doc:1:7".into()),
+        })
+    });
+
+    let input = [
+        initialize("2025-11-25"),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        context_call(2),
+    ]
+    .into_iter()
+    .map(|value| value.to_string())
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let mut output = Vec::new();
+    proxy_stdio_streams_with_auth_target_and_reconnect(
+        &format!("http://{address}/mcp"),
+        Some("old-token"),
+        Some("doc:1:7"),
+        Some(resolver),
+        std::io::Cursor::new(input.into_bytes()),
+        &mut output,
+    )
+    .await
+    .unwrap();
+    cancel_b.cancel();
+
+    let responses = response_values(&output);
+    assert_eq!(responses.len(), 2, "{output:?}");
+    assert_eq!(
+        responses[1]["result"]["structuredContent"]["target_id"], "doc:1:7",
+        "the retried call must reach the re-resolved server and its target: {output:?}"
+    );
+    assert_eq!(*resolved_calls.lock().unwrap(), 1);
+}

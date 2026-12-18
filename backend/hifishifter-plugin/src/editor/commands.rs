@@ -30,6 +30,8 @@ pub(super) fn mutates_audio(command: &str) -> bool {
             | "history_step"
             | "history_seek"
             | "plugin_mcp_edit"
+            | "plugin_mcp_history"
+            | "plugin_mcp_undo_last_agent_step"
     )
 }
 
@@ -2122,24 +2124,45 @@ pub(super) fn dispatch(
             ));
         }
         "plugin_get_apply_state" => return Ok(session.state()),
-        // 插件 MCP Hub：进程级单例、默认关闭、每次启用生成新 token；权限按文档授权。
+        // 插件 MCP Hub：进程级单例、默认关闭、每次启用生成新 token；权限按 target 授权。
+        // 每个返回 PluginMcpStatus 的命令都走同一个 status_for_session 装饰函数，
+        // 这样 enable/disable/set_permissions 之后对话框也能立刻看到 current_target_id。
         "plugin_mcp_status" => {
-            let mut status = crate::mcp::hub::status();
-            if let Some(document) = session.document() {
-                status["current_target_id"] =
-                    json!(crate::mcp::targets::target_id_for(document.id));
-            }
-            return Ok(status);
+            return Ok(crate::mcp::hub::status_for_session(Some(session)));
         }
-        "plugin_mcp_enable" => return crate::mcp::hub::enable(),
-        "plugin_mcp_disable" => return Ok(crate::mcp::hub::disable()),
+        "plugin_mcp_enable" => {
+            crate::mcp::hub::enable()?;
+            return Ok(crate::mcp::hub::status_for_session(Some(session)));
+        }
+        "plugin_mcp_disable" => {
+            crate::mcp::hub::disable();
+            return Ok(crate::mcp::hub::status_for_session(Some(session)));
+        }
         "plugin_mcp_set_permissions" => {
-            let document_id = session
-                .document()
-                .map(|document| document.id)
-                .ok_or("plugin MCP permissions require an ARA document")?;
             let patch: crate::mcp::PermissionsPatch = args(input["permissions"].clone())?;
-            return crate::mcp::hub::set_permissions(document_id, patch);
+            let target_id = input["target_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .or_else(|| session.mcp_target_id())
+                .ok_or("plugin MCP permissions require a live target")?;
+            crate::mcp::hub::set_permissions_for_target(&target_id, patch)?;
+            return Ok(crate::mcp::hub::status_for_session(Some(session)));
+        }
+        "plugin_mcp_test_connection" => {
+            return Ok(crate::mcp::hub::start_connection_test());
+        }
+        "plugin_mcp_guide_info" => {
+            return Ok(crate::mcp::hub::guide_info());
+        }
+        "plugin_mcp_undo_last_agent_step" => {
+            let request = hifishifter_mcp::contract::HistoryRequest {
+                expected_revision: session.mcp_revision(),
+                action: hifishifter_mcp::contract::HistoryAction::Undo,
+                allow_human_undo: None,
+            };
+            return Ok(session.apply_mcp_history(request));
         }
         // 插件 MCP 的 hfs_edit：在 actor 线程上整批校验并提交（见 session/mcp_edit.rs）。
         "plugin_mcp_edit" => {
