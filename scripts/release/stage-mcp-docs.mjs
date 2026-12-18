@@ -114,7 +114,9 @@ function loadManifest(file) {
         const previous = sorted[i - 1].destination.toLowerCase();
         const current = sorted[i].destination.toLowerCase();
         if (current.startsWith(`${previous}/`)) {
-            fail(`overlapping destinations: ${sorted[i - 1].destination} and ${sorted[i].destination}`);
+            fail(
+                `overlapping destinations: ${sorted[i - 1].destination} and ${sorted[i].destination}`,
+            );
         }
     }
 
@@ -191,7 +193,9 @@ function checkBundle(root, manifest, { quiet = false } = {}) {
         try {
             candidateStat = fs.statSync(candidate);
         } catch {
-            fail(`missing staged ${item.sourceIsDirectory ? "directory" : "file"}: ${item.destination}`);
+            fail(
+                `missing staged ${item.sourceIsDirectory ? "directory" : "file"}: ${item.destination}`,
+            );
         }
         if (item.sourceIsDirectory && !candidateStat.isDirectory()) {
             fail(`staged destination is not a directory: ${item.destination}`);
@@ -232,11 +236,10 @@ function stageBundle(outDir, manifest, { quiet = false } = {}) {
 
     checkBundle(resolvedOut, manifest, { quiet: true });
     if (!quiet) {
-        const files = manifest.items
-            .flatMap((item) => {
-                const target = destinationPath(resolvedOut, item.destination);
-                return item.sourceIsDirectory ? listFiles(target) : [target];
-            });
+        const files = manifest.items.flatMap((item) => {
+            const target = destinationPath(resolvedOut, item.destination);
+            return item.sourceIsDirectory ? listFiles(target) : [target];
+        });
         const bytes = files.reduce((total, file) => total + fs.statSync(file).size, 0);
         process.stdout.write(
             `[stage-mcp-docs] staged ${files.length} file(s), ${bytes} byte(s) into ${resolvedOut}\n`,
