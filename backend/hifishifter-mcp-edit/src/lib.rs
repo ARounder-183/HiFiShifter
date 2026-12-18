@@ -12,5 +12,6 @@
 
 pub mod draft;
 pub mod midi;
+pub mod notebook;
 
 pub use draft::Failure;

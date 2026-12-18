@@ -182,6 +182,11 @@ pub fn permissions_for_document(document_id: u64) -> TargetPermissions {
     shared().permissions(&targets::target_id_for(document_id))
 }
 
+/// Complete one pending editor-view request from the WebView bridge.
+pub fn reply_view(request_id: &str, result: Value) -> Value {
+    shared().reply_view(request_id, result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

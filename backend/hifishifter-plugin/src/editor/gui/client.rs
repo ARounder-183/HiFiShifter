@@ -1595,19 +1595,7 @@ fn request_host_playback(
     endpoint: &crate::render::document::PlaybackEndpoint,
     request: crate::editor::host_threads::PlaybackRequest,
 ) -> Result<bool, String> {
-    // 票据域随端点走：取代只在同一个 ARA 文档内生效（见 PlaybackEndpoint::supersession）。
-    match crate::editor::host_threads::on_ara_model(
-        endpoint.supersession.clone(),
-        endpoint.thread,
-        endpoint.handle.clone(),
-        request,
-    ) {
-        Ok(Ok(())) => Ok(false),
-        // 宿主自己拒绝（租约撤销 / 位置非法 / 线程不对 / 被更新请求取代）：如实报错。
-        Ok(Err(reason)) => Err(reason),
-        Err(crate::editor::host_threads::ModelThreadError::Queued) => Ok(true),
-        Err(error) => Err(error.message()),
-    }
+    crate::editor::host_threads::request_host_playback(endpoint, request)
 }
 
 /// 执行让路状态机声明的副作用。

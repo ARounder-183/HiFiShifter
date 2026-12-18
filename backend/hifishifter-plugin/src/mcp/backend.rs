@@ -7,6 +7,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,45 @@ pub(crate) struct PluginBackend {
 impl PluginBackend {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
         Self { shared }
+    }
+}
+
+/// A host undo block held across one MCP edit. The anchor is added only after
+/// the edit actually committed, so rejected/no-op batches never create an empty
+/// host undo step. `finish_request` runs from Drop on every error path.
+struct HostUndoGuard {
+    document: Arc<crate::render::document::DocumentSession>,
+    id: u64,
+}
+
+impl HostUndoGuard {
+    fn begin(target: &Target, label: &str) -> Result<Option<Self>, String> {
+        let Some(document) = target.session.document() else {
+            return Ok(None);
+        };
+        let Some(host) = target.owner.project_history_host() else {
+            return Ok(None);
+        };
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        document.host_undo.set_label(&format!("Agent {label}"));
+        let alive = document.clone();
+        document
+            .host_undo
+            .begin_request("hfs-mcp", id, true, false, false, &host, &|| {
+                alive.is_alive()
+            })?;
+        Ok(Some(Self { document, id }))
+    }
+
+    fn mark_anchor(&self) {
+        self.document.host_undo.mark_active_anchor();
+    }
+}
+
+impl Drop for HostUndoGuard {
+    fn drop(&mut self) {
+        self.document.host_undo.finish_request("hfs-mcp", self.id);
     }
 }
 
@@ -110,15 +150,31 @@ fn tool_availability() -> Value {
             "expected_scope_supported": false,
             "note": "After the user grants edit_document for this document: curves, static parameters and track mix state are writable. Host-owned geometry, MIDI, tempo and project-length operations fail the whole batch with MCP_HOST_CAPABILITY_UNAVAILABLE."
         })),
-        "hfs_history": unsupported("host/local history writes are not exposed in this version"),
-        "hfs_transport": unsupported("transport control is not exposed in this version"),
+        "hfs_history": supported(json!({
+            "permission": "edit_document",
+            "local_history_only": true,
+            "note": "Undo/redo Agent steps on local-history documents. When the DAW owns the undo stack, returns MCP_HOST_CAPABILITY_UNAVAILABLE; use the DAW's own undo."
+        })),
+        "hfs_transport": supported(json!({
+            "permission": "control_ui",
+            "requires_host_capability": "transport_control",
+            "actions": ["play", "stop", "seek"]
+        })),
         "hfs_save_project": unsupported("the plug-in has no .hshp project; save the DAW project instead"),
         "hfs_project": unsupported("project lifecycle belongs to the DAW host"),
         "hfs_set_workspace": unsupported("per-session file workspaces are not exposed in this version"),
-        "hfs_settings": unsupported("settings writes are not exposed in this version"),
-        "hfs_editor_view": unsupported("editor view control is not exposed in this version"),
+        "hfs_settings": supported(json!({
+            "permission_for_writes": "edit_document",
+            "writes": ["set_project_stretch"]
+        })),
+        "hfs_editor_view": supported(json!({
+            "permission_for_writes": "control_ui",
+            "requires_view_attached": true
+        })),
         "hfs_render_preview": unsupported("offline preview rendering is not exposed in this version"),
-        "hfs_notebook": unsupported("notebook writes are not exposed in this version"),
+        "hfs_notebook": supported(json!({
+            "permission_for_writes": "edit_document"
+        })),
         "hfs_voicebank_open": unsupported("voicebank is an App-only workflow"),
         "hfs_voicebank_query": unsupported("voicebank is an App-only workflow"),
         "hfs_plan_syllables": unsupported("voicebank planning is an App-only workflow"),
@@ -328,6 +384,11 @@ async fn handle(
         EditorRequest::Query(request) => query_value(shared, session_id, request).await,
         EditorRequest::Wait(request) => wait_value(shared, session_id, request, cancel).await,
         EditorRequest::Edit(request) => edit_value(shared, session_id, cancel, request).await,
+        EditorRequest::History(request) => history_value(shared, session_id, request).await,
+        EditorRequest::Settings(request) => settings_value(shared, session_id, request).await,
+        EditorRequest::Notebook(request) => notebook_value(shared, session_id, request).await,
+        EditorRequest::Transport(request) => transport_value(shared, session_id, request).await,
+        EditorRequest::View(request) => view_value(shared, session_id, request).await,
         other => unavailable_tool(
             other.tool_name(),
             "this tool is not part of the plug-in v1 surface",
@@ -779,10 +840,36 @@ async fn edit_value(
             )
         }
     };
+    let label = request
+        .label
+        .clone()
+        .filter(|label| !label.trim().is_empty())
+        .unwrap_or_else(|| "mcp_edit".to_owned());
+    let undo_guard = match HostUndoGuard::begin(&target, &label) {
+        Ok(value) => value,
+        Err(error) => {
+            return failure(
+                McpErrorCode::EditorTaskFailed,
+                format!("cannot open a DAW undo step for this edit: {error}"),
+                json!({
+                    "retryable": true,
+                    "next_action": "Retry after the DAW finishes its current undo operation, or undo the change from the DAW history."
+                }),
+            )
+        }
+    };
     let value = match call_command(&target.session, "plugin_mcp_edit", args) {
         Ok(value) => value,
         Err(error) => return command_error_value("hfs_edit", error),
     };
+    if value.get("ok").and_then(Value::as_bool) == Some(true)
+        && value.get("committed").and_then(Value::as_bool) == Some(true)
+    {
+        if let Some(guard) = &undo_guard {
+            guard.mark_anchor();
+        }
+    }
+    drop(undo_guard);
     if value.get("ok").and_then(Value::as_bool) == Some(true) {
         shared.ledger().record(super::EditLedgerEntry {
             session_id: session_id.to_owned(),
@@ -794,6 +881,370 @@ async fn edit_value(
         });
     }
     value
+}
+
+fn permission_failure(
+    permission: &str,
+    code: McpErrorCode,
+    target_id: &str,
+    message: &str,
+    next_action: &str,
+) -> Value {
+    failure(
+        code,
+        message,
+        json!({
+            "permission": permission,
+            "target_id": target_id,
+            "retryable": false,
+            "next_action": next_action,
+        }),
+    )
+}
+
+fn request_json<T: serde::Serialize>(request: &T, tool: &str) -> Result<Value, Value> {
+    serde_json::to_value(request).map_err(|error| {
+        failure(
+            McpErrorCode::SerializationFailed,
+            format!("{tool} request could not be serialized: {error}"),
+            json!({}),
+        )
+    })
+}
+
+async fn history_value(shared: &Arc<Shared>, session_id: &str, request: HistoryRequest) -> Value {
+    let (target, _) = match resolve_target(shared, session_id) {
+        Ok(value) => value,
+        Err(value) => return value,
+    };
+    if !shared.permissions(&target.target_id).edit_document {
+        return permission_failure(
+            "edit_document",
+            McpErrorCode::McpReadOnly,
+            &target.target_id,
+            "the user has not granted document editing for this target",
+            "The user must enable document editing for this document in the plug-in MCP dialog.",
+        );
+    }
+    let args = match request_json(&request, "hfs_history") {
+        Ok(value) => value,
+        Err(value) => return value,
+    };
+    match call_command(&target.session, "plugin_mcp_history", args) {
+        Ok(value) => value,
+        Err(error) => command_error_value("hfs_history", error),
+    }
+}
+
+async fn settings_value(shared: &Arc<Shared>, session_id: &str, request: SettingsRequest) -> Value {
+    let (target, _) = match resolve_target(shared, session_id) {
+        Ok(value) => value,
+        Err(value) => return value,
+    };
+    let is_read = matches!(&request.change, SettingsChange::Read);
+    if !is_read && !shared.permissions(&target.target_id).edit_document {
+        return permission_failure(
+            "edit_document",
+            McpErrorCode::McpReadOnly,
+            &target.target_id,
+            "the user has not granted document editing for this target",
+            "The user must enable document editing for this document in the plug-in MCP dialog.",
+        );
+    }
+    let args = match request_json(&request, "hfs_settings") {
+        Ok(value) => value,
+        Err(value) => return value,
+    };
+    match call_command(&target.session, "plugin_mcp_settings", args) {
+        Ok(value) => value,
+        Err(error) => command_error_value("hfs_settings", error),
+    }
+}
+
+async fn notebook_value(shared: &Arc<Shared>, session_id: &str, request: NotebookRequest) -> Value {
+    let (target, _) = match resolve_target(shared, session_id) {
+        Ok(value) => value,
+        Err(value) => return value,
+    };
+    let is_read = matches!(&request.action, NotebookAction::Read);
+    if !is_read && !shared.permissions(&target.target_id).edit_document {
+        return permission_failure(
+            "edit_document",
+            McpErrorCode::McpReadOnly,
+            &target.target_id,
+            "the user has not granted document editing for this target",
+            "The user must enable document editing for this document in the plug-in MCP dialog.",
+        );
+    }
+    let args = match request_json(&request, "hfs_notebook") {
+        Ok(value) => value,
+        Err(value) => return value,
+    };
+    match call_command(&target.session, "plugin_mcp_notebook", args) {
+        Ok(value) => value,
+        Err(error) => command_error_value("hfs_notebook", error),
+    }
+}
+
+fn host_playback_failure(error: String) -> Value {
+    failure(
+        McpErrorCode::EditorTaskFailed,
+        format!("the DAW host rejected the playback request: {error}"),
+        json!({
+            "retryable": true,
+            "next_action": "Try the DAW transport controls; the host may have revoked or delayed the ARA playback lease."
+        }),
+    )
+}
+
+async fn transport_value(
+    shared: &Arc<Shared>,
+    session_id: &str,
+    request: TransportRequest,
+) -> Value {
+    let (target, _) = match resolve_target(shared, session_id) {
+        Ok(value) => value,
+        Err(value) => return value,
+    };
+    if !shared.permissions(&target.target_id).control_ui {
+        return permission_failure(
+            "control_ui",
+            McpErrorCode::McpUiControlDisabled,
+            &target.target_id,
+            "the user has not granted selection and playback control for this target",
+            "The user must enable selection and playback control for this document in the plug-in MCP dialog.",
+        );
+    }
+    if let Some(position) = request.position_sec {
+        if !position.is_finite() || !(0.0..=86_400.0).contains(&position) {
+            return failure(
+                McpErrorCode::InvalidArgument,
+                "position_sec must be finite and within 0..=86400",
+                json!({"field": "position_sec", "retryable": false}),
+            );
+        }
+    }
+    let bootstrap = crate::editor::bootstrap_capabilities(Some(&target.owner), "mcp");
+    if bootstrap.get("transportControl").and_then(Value::as_bool) != Some(true) {
+        return failure(
+            McpErrorCode::McpHostCapabilityUnavailable,
+            "the DAW host does not expose ARA playback control for this document",
+            json!({
+                "capability": "transport_control",
+                "retryable": false,
+                "next_action": "Use the DAW transport controls."
+            }),
+        );
+    }
+    let Some(playback) = target.owner.host_playback() else {
+        return failure(
+            McpErrorCode::McpHostCapabilityUnavailable,
+            "the DAW host has not granted an ARA playback request lease for this document",
+            json!({
+                "capability": "transport_control",
+                "retryable": true,
+                "next_action": "Use the DAW transport controls, or retry after the host publishes a playback lease."
+            }),
+        );
+    };
+    let clock = target.owner.host_clock();
+    let action = match &request.action {
+        TransportAction::Play => "play",
+        TransportAction::Stop => "stop",
+        TransportAction::Seek => "seek",
+    };
+    let queued = match request.action {
+        TransportAction::Play => {
+            if let Some(position) = request.position_sec {
+                if let Some(clock) = &clock {
+                    clock.request_seek(position);
+                }
+                if let Err(error) = crate::editor::host_threads::request_host_playback(
+                    &playback,
+                    crate::editor::host_threads::PlaybackRequest::SetPosition(position),
+                ) {
+                    return host_playback_failure(error);
+                }
+                target.owner.refresh_host_transport();
+                if let Err(error) = call_command(
+                    &target.session,
+                    "set_transport",
+                    json!({"playheadSec": position}),
+                ) {
+                    return command_error_value("hfs_transport", error);
+                }
+            }
+            match crate::editor::host_threads::request_host_playback(
+                &playback,
+                crate::editor::host_threads::PlaybackRequest::Start,
+            ) {
+                Ok(queued) => queued,
+                Err(error) => return host_playback_failure(error),
+            }
+        }
+        TransportAction::Stop => {
+            let position = clock.as_ref().map(|clock| clock.read().0).unwrap_or(0.0);
+            match crate::editor::host_threads::request_host_playback(
+                &playback,
+                crate::editor::host_threads::PlaybackRequest::StopAtPosition(position),
+            ) {
+                Ok(queued) => queued,
+                Err(error) => return host_playback_failure(error),
+            }
+        }
+        TransportAction::Seek => {
+            let Some(position) = request.position_sec else {
+                return failure(
+                    McpErrorCode::InvalidArgument,
+                    "hfs_transport(action=seek) requires position_sec",
+                    json!({"field": "position_sec", "retryable": false}),
+                );
+            };
+            if let Some(clock) = &clock {
+                clock.request_seek(position);
+            }
+            let queued = match crate::editor::host_threads::request_host_playback(
+                &playback,
+                crate::editor::host_threads::PlaybackRequest::SetPosition(position),
+            ) {
+                Ok(queued) => queued,
+                Err(error) => return host_playback_failure(error),
+            };
+            target.owner.refresh_host_transport();
+            if let Err(error) = call_command(
+                &target.session,
+                "set_transport",
+                json!({"playheadSec": position}),
+            ) {
+                return command_error_value("hfs_transport", error);
+            }
+            queued
+        }
+    };
+    let playback_state =
+        call_command(&target.session, "get_playback_state", json!({})).unwrap_or(Value::Null);
+    json!({
+        "ok": true,
+        "surface": "plugin",
+        "action": action,
+        "queued": queued,
+        "position_sec": request.position_sec,
+        "revision": target.session.mcp_revision(),
+        "playback": playback_state,
+        "note": "The DAW host executes queued ARA playback requests; poll hfs_query(kind=playback) for the settled position."
+    })
+}
+
+fn view_request_is_write(request: &ViewRequest) -> bool {
+    request.selected_track_id.is_some()
+        || request.selected_clip_id.is_some()
+        || request.active_param.is_some()
+        || request.reference_root_track_ids.is_some()
+        || request.tool_mode.is_some()
+        || request.focus_start_sec.is_some()
+        || request.focus_end_sec.is_some()
+        || request.seek_playhead.is_some()
+}
+
+async fn view_value(shared: &Arc<Shared>, session_id: &str, request: ViewRequest) -> Value {
+    let (target, _) = match resolve_target(shared, session_id) {
+        Ok(value) => value,
+        Err(value) => return value,
+    };
+    if view_request_is_write(&request) && !shared.permissions(&target.target_id).control_ui {
+        return permission_failure(
+            "control_ui",
+            McpErrorCode::McpUiControlDisabled,
+            &target.target_id,
+            "the user has not granted selection and playback control for this target",
+            "The user must enable selection and playback control for this document in the plug-in MCP dialog.",
+        );
+    }
+    for (field, value) in [
+        ("focus_start_sec", request.focus_start_sec),
+        ("focus_end_sec", request.focus_end_sec),
+    ] {
+        if let Some(value) = value {
+            if !value.is_finite() || !(0.0..=86_400.0).contains(&value) {
+                return failure(
+                    McpErrorCode::InvalidArgument,
+                    format!("{field} must be finite and within 0..=86400"),
+                    json!({"field": field, "retryable": false}),
+                );
+            }
+        }
+    }
+    if let (Some(start), Some(end)) = (request.focus_start_sec, request.focus_end_sec) {
+        if end <= start {
+            return failure(
+                McpErrorCode::InvalidArgument,
+                "focus_end_sec must exceed focus_start_sec",
+                json!({"field": "focus_end_sec", "retryable": false}),
+            );
+        }
+    }
+    if !target.owner.view_attached() {
+        return failure(
+            McpErrorCode::ViewUnavailable,
+            "no HiFiShifter editor view is attached to this document",
+            json!({
+                "target_id": target.target_id,
+                "retryable": true,
+                "next_action": "Open the HiFiShifter editor window for this document, then retry hfs_editor_view."
+            }),
+        );
+    }
+    let mut request_value = match serde_json::to_value(&request) {
+        Ok(Value::Object(mut object)) => {
+            object.retain(|_, value| !value.is_null());
+            Value::Object(object)
+        }
+        Ok(value) => value,
+        Err(error) => {
+            return failure(
+                McpErrorCode::SerializationFailed,
+                format!("hfs_editor_view request could not be serialized: {error}"),
+                json!({}),
+            )
+        }
+    };
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let request_id = format!(
+        "plugin-view-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let Some(receiver) = shared.register_view_request(request_id.clone()) else {
+        return failure(
+            McpErrorCode::ViewBusy,
+            "the editor already has the maximum number of pending view requests",
+            json!({"retryable": true}),
+        );
+    };
+    target
+        .session
+        .emit_mcp_view_request(&request_id, std::mem::take(&mut request_value));
+    let outcome = tokio::time::timeout(Duration::from_secs(5), receiver).await;
+    shared.cancel_view_request(&request_id);
+    match outcome {
+        Ok(Ok(mut value)) => {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("surface".into(), json!("plugin"));
+                object.insert("revision".into(), json!(target.session.mcp_revision()));
+            }
+            value
+        }
+        Ok(Err(_)) => failure(
+            McpErrorCode::ViewUnavailable,
+            "the editor view dropped the pending request",
+            json!({"retryable": true}),
+        ),
+        Err(_) => failure(
+            McpErrorCode::ViewUnavailable,
+            "the editor view did not acknowledge the request within 5 seconds",
+            json!({"retryable": true}),
+        ),
+    }
 }
 
 async fn wait_value(

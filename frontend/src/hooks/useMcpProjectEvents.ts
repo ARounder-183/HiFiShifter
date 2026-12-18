@@ -38,7 +38,7 @@ export function useMcpProjectEvents(): void {
     const dispatch = useAppDispatch();
     const store = useAppStore();
     useEffect(() => {
-        if (isPluginMode()) return;
+        const pluginMode = isPluginMode();
         let disposed = false;
         let dirty = false;
         let running = false;
@@ -53,6 +53,10 @@ export function useMcpProjectEvents(): void {
         let unlistenView: (() => void) | undefined;
         let viewChain = Promise.resolve();
         async function refresh() {
+            // The App-only get_mcp_view/acknowledge path refreshes a backend-owned
+            // timeline. In the plug-in the ordinary host event path already does
+            // that; only mcp_view_request replies are handled below.
+            if (pluginMode) return;
             dirty = true;
             if (running) return;
             running = true;

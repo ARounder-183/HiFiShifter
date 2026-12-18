@@ -240,6 +240,17 @@ impl HostUndo {
         state.label = Some(label.to_owned());
     }
 
+    /// Mark the currently open request block as needing a P_EXT anchor. MCP
+    /// calls begin_request before validation and only marks after a successful
+    /// commit, so a rejected edit never creates an empty host undo entry.
+    pub(crate) fn mark_active_anchor(&self) {
+        let mut state = self.state.lock_or_recover();
+        state.anchor = true;
+        if let Some(block) = state.block.as_mut() {
+            block.mark_anchor();
+        }
+    }
+
     /// 此刻是不是"正在关块"（`Undo_EndBlock2` 正在触发 `getState`）。
     pub(crate) fn is_closing_block(&self) -> bool {
         // 【两个来源缺一不可】`closing` 覆盖"我们自己正在收尾"的那几条路径；

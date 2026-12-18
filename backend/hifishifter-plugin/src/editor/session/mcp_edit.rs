@@ -9,7 +9,10 @@
 //! written (never a partial apply).
 
 use super::*;
-use hifishifter_mcp::contract::{EditRequest, McpErrorCode, Operation};
+use hifishifter_mcp::contract::{
+    EditRequest, HistoryAction, HistoryRequest, McpErrorCode, NotebookAction, NotebookRequest,
+    Operation, SettingsChange, SettingsRequest,
+};
 use hifishifter_mcp_edit::draft::{self, EditSurface, Failure};
 
 const MAX_OPERATIONS: usize = 256;
@@ -363,6 +366,14 @@ struct NoHooks;
 impl EditSurface for NoHooks {}
 
 impl EditorSession {
+    /// Ask the attached WebView to read or update the editor view state.
+    pub fn emit_mcp_view_request(&self, request_id: &str, request: Value) {
+        self.emit(
+            "mcp_view_request",
+            json!({"request_id": request_id, "request": request}),
+        );
+    }
+
     /// Execute one MCP `hfs_edit` batch on the actor thread.
     pub(crate) fn apply_mcp_edit(&self, request: EditRequest) -> Value {
         let current = self.mcp_revision();
@@ -396,6 +407,16 @@ impl EditorSession {
         };
         if expected != current {
             return revision_conflict(&current);
+        }
+        if self.gesture_open() {
+            return failure(
+                McpErrorCode::McpBusy,
+                "another undo gesture is open in this document",
+                json!({
+                    "retryable": true,
+                    "next_action": "Wait for the current edit gesture to finish, then retry with the current revision."
+                }),
+            );
         }
         if request.operations.is_empty() || request.operations.len() > MAX_OPERATIONS {
             return failure(
@@ -456,7 +477,11 @@ impl EditorSession {
         let param_history_before = document.param_history.lock_or_recover().clone();
         let history_before = self.history.lock_or_recover().clone();
 
-        self.checkpoint_authority_step_as(&label);
+        self.checkpoint_authority_step_with_source(
+            &label,
+            hifishifter_kernel::state::HistorySource::Agent,
+            Some(label.clone()),
+        );
         for change in &changes {
             let host_root = change
                 .root
@@ -529,6 +554,257 @@ impl EditorSession {
             "view_sync_pending": true,
             "render_state": "check hfs_query(kind=render) or hfs_wait_ready",
         })
+    }
+
+    /// Undo/redo on the plug-in's local history stack. When the DAW owns the
+    /// undo stack (NativeHost), the request is rejected with a capability error
+    /// rather than touching an unrelated host step.
+    pub(crate) fn apply_mcp_history(&self, request: HistoryRequest) -> Value {
+        let current = self.mcp_revision();
+        if request.expected_revision != current {
+            return revision_conflict(&current);
+        }
+        if self.host_history_enabled() {
+            return failure(
+                McpErrorCode::McpHostCapabilityUnavailable,
+                "this document's undo stack belongs to the DAW host",
+                json!({
+                    "capability": "host_history_write",
+                    "retryable": false,
+                    "next_action": "Undo or redo from the DAW's own history UI or shortcut."
+                }),
+            );
+        }
+        let undo = matches!(request.action, HistoryAction::Undo);
+        let (step, position_before) = {
+            let history = self.history.lock_or_recover();
+            let position_before = history.position;
+            let (step, exists) = if undo {
+                (
+                    history.records.get(history.position).cloned(),
+                    history.position > 0,
+                )
+            } else {
+                let target = history.position + 1;
+                (
+                    history.records.get(target).cloned(),
+                    target < history.records.len(),
+                )
+            };
+            if !exists {
+                return failure(
+                    McpErrorCode::HistoryEmpty,
+                    if undo {
+                        "nothing to undo"
+                    } else {
+                        "nothing to redo"
+                    },
+                    json!({"retryable": false}),
+                );
+            }
+            (step, position_before)
+        };
+        let source = step
+            .as_ref()
+            .map(|record| record.source)
+            .unwrap_or(hifishifter_kernel::state::HistorySource::Human);
+        if source != hifishifter_kernel::state::HistorySource::Agent
+            && !request.allow_human_undo.unwrap_or(false)
+        {
+            return failure(
+                McpErrorCode::HumanEditWouldBeUndone,
+                "this history step was created by a human or import, not by an Agent; ask the user and pass allow_human_undo=true only after explicit confirmation",
+                json!({
+                    "source": source.as_str(),
+                    "detail_label": step.as_ref().and_then(|record| record.detail_label.clone()),
+                    "at_ms": step.as_ref().map(|record| record.at_ms),
+                    "allow_human_undo": false,
+                    "next_action": "Show this step to the user; retry with allow_human_undo=true only if they explicitly approve."
+                }),
+            );
+        }
+        let delta = if undo { -1 } else { 1 };
+        if let Err(error) =
+            crate::editor::commands::dispatch(self, "history_step", json!({"delta": delta}))
+        {
+            return failure(
+                McpErrorCode::EditorTaskFailed,
+                format!("history step failed: {error}"),
+                json!({"retryable": false}),
+            );
+        }
+        if self.history.lock_or_recover().position == position_before {
+            return failure(
+                McpErrorCode::HistoryEmpty,
+                "the history step could not be applied",
+                json!({"retryable": false}),
+            );
+        }
+        json!({
+            "ok": true,
+            "surface": "plugin",
+            "revision": self.mcp_revision(),
+            "action": if undo { "undo" } else { "redo" },
+            "undone_step": {
+                "source": source.as_str(),
+                "detail_label": step.as_ref().and_then(|record| record.detail_label.clone()),
+                "at_ms": step.as_ref().map(|record| record.at_ms),
+            },
+            "history": crate::editor::commands::history_state(self),
+        })
+    }
+
+    /// Read or update the project-owned stretch settings on the actor thread.
+    pub(crate) fn apply_mcp_settings(&self, request: SettingsRequest) -> Value {
+        let current = self.mcp_revision();
+        if let SettingsChange::SetProjectStretch {
+            expected_revision,
+            algorithm_override,
+            hifigan_mel_stretch_override,
+        } = request.change
+        {
+            if expected_revision != current {
+                return revision_conflict(&current);
+            }
+            let args = json!({
+                "stretchAlgorithmOverride": algorithm_override,
+                "hifiganMelStretchOverride": hifigan_mel_stretch_override,
+            });
+            if let Err(error) =
+                crate::editor::commands::dispatch(self, "set_project_stretch_settings", args)
+            {
+                return failure(
+                    McpErrorCode::EditorTaskFailed,
+                    format!("stretch settings were not applied: {error}"),
+                    json!({"retryable": true}),
+                );
+            }
+            self.mark_metadata_dirty();
+            self.notify_timeline();
+        }
+        let meta = match crate::editor::commands::dispatch(self, "get_project_meta", json!({})) {
+            Ok(value) => value,
+            Err(error) => {
+                return failure(
+                    McpErrorCode::EditorTaskFailed,
+                    format!("project settings are unavailable: {error}"),
+                    json!({"retryable": true}),
+                )
+            }
+        };
+        let runtime = hifishifter_kernel::time_stretch::current_runtime_stretch_settings();
+        json!({
+            "ok": true,
+            "surface": "plugin",
+            "revision": self.mcp_revision(),
+            "data": {
+                "scope": "project",
+                "effective_stretch_algorithm": runtime.effective_algorithm(),
+                "effective_hifigan_mel_stretch": runtime.effective_hifigan_mel_stretch(),
+                "project": meta,
+            },
+            "undoable": false,
+            "app_preferences": Value::Null,
+        })
+    }
+
+    /// Non-destructive fenced Agent sections in the plug-in project notebook.
+    pub(crate) fn apply_mcp_notebook(&self, request: NotebookRequest) -> Value {
+        match request.action {
+            NotebookAction::Read => {
+                let markdown = self.project.lock_or_recover().notes_markdown.clone();
+                json!({
+                    "ok": true,
+                    "surface": "plugin",
+                    "revision": self.mcp_revision(),
+                    "markdown": markdown,
+                    "byte_len": markdown.len(),
+                    "agent_sections": hifishifter_mcp_edit::notebook::list_agent_sections(&markdown),
+                })
+            }
+            NotebookAction::UpsertAgentSection {
+                expected_revision,
+                section_id,
+                title,
+                markdown_body,
+            } => {
+                let current = self.mcp_revision();
+                if expected_revision
+                    .as_deref()
+                    .is_some_and(|expected| expected != current)
+                {
+                    return revision_conflict(&current);
+                }
+                let existing = self.project.lock_or_recover().notes_markdown.clone();
+                let updated = match hifishifter_mcp_edit::notebook::upsert_fenced_section(
+                    &existing,
+                    &section_id,
+                    &title,
+                    &markdown_body,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return failure_from(error),
+                };
+                if let Err(error) = crate::editor::notebook::store().set_notes(&updated) {
+                    return failure(
+                        McpErrorCode::EditorTaskFailed,
+                        format!("notebook write failed: {error}"),
+                        json!({"retryable": true}),
+                    );
+                }
+                self.project.lock_or_recover().notes_markdown = updated.clone();
+                self.mark_metadata_dirty();
+                self.notify_timeline();
+                json!({
+                    "ok": true,
+                    "surface": "plugin",
+                    "revision": self.mcp_revision(),
+                    "section_id": section_id,
+                    "byte_len": updated.len(),
+                    "agent_sections": hifishifter_mcp_edit::notebook::list_agent_sections(&updated),
+                })
+            }
+            NotebookAction::RemoveAgentSection {
+                expected_revision,
+                section_id,
+            } => {
+                let current = self.mcp_revision();
+                if expected_revision
+                    .as_deref()
+                    .is_some_and(|expected| expected != current)
+                {
+                    return revision_conflict(&current);
+                }
+                let existing = self.project.lock_or_recover().notes_markdown.clone();
+                let (updated, removed) = match hifishifter_mcp_edit::notebook::remove_fenced_section(
+                    &existing,
+                    &section_id,
+                ) {
+                    Ok(value) => value,
+                    Err(error) => return failure_from(error),
+                };
+                if removed {
+                    if let Err(error) = crate::editor::notebook::store().set_notes(&updated) {
+                        return failure(
+                            McpErrorCode::EditorTaskFailed,
+                            format!("notebook write failed: {error}"),
+                            json!({"retryable": true}),
+                        );
+                    }
+                    self.project.lock_or_recover().notes_markdown = updated.clone();
+                    self.mark_metadata_dirty();
+                    self.notify_timeline();
+                }
+                json!({
+                    "ok": true,
+                    "surface": "plugin",
+                    "removed": removed,
+                    "revision": self.mcp_revision(),
+                    "section_id": section_id,
+                    "agent_sections": hifishifter_mcp_edit::notebook::list_agent_sections(&updated),
+                })
+            }
+        }
     }
 
     fn restore_mcp_edit_state(

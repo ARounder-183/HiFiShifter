@@ -107,6 +107,8 @@ pub(crate) struct Shared {
     /// critical section per host process. The actor still serializes actual writes.
     edit_gate: tokio::sync::Mutex<()>,
     ledger: Mutex<EditLedger>,
+    /// In-flight editor-view requests waiting for the attached WebView to reply.
+    view_requests: Mutex<HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
 }
 
 impl Shared {
@@ -153,10 +155,47 @@ impl Shared {
             .insert(target_id.to_owned(), permissions);
     }
 
+    pub(crate) fn register_view_request(
+        &self,
+        id: String,
+    ) -> Option<tokio::sync::oneshot::Receiver<serde_json::Value>> {
+        let mut pending = self
+            .view_requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if pending.len() >= 8 {
+            return None;
+        }
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        pending.insert(id, sender);
+        Some(receiver)
+    }
+
+    pub(crate) fn cancel_view_request(&self, id: &str) {
+        self.view_requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id);
+    }
+
+    pub(crate) fn reply_view(&self, id: &str, value: serde_json::Value) -> serde_json::Value {
+        let sender = self
+            .view_requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id);
+        let accepted = sender.is_some_and(|sender| sender.send(value).is_ok());
+        serde_json::json!({"ok": accepted})
+    }
+
     pub fn reset(&self) {
         self.lock_sessions().clear();
         self.lock_permissions().clear();
         self.lock_ledger().entries.clear();
+        self.view_requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
     }
 
     fn lock_ledger(&self) -> std::sync::MutexGuard<'_, EditLedger> {

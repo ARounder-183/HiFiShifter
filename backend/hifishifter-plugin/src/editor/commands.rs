@@ -2050,6 +2050,23 @@ pub(super) fn dispatch(
             let request: hifishifter_mcp::contract::EditRequest = args(input)?;
             return Ok(session.apply_mcp_edit(request));
         }
+        "plugin_mcp_history" => {
+            let request: hifishifter_mcp::contract::HistoryRequest = args(input)?;
+            return Ok(session.apply_mcp_history(request));
+        }
+        "plugin_mcp_settings" => {
+            let request: hifishifter_mcp::contract::SettingsRequest = args(input)?;
+            return Ok(session.apply_mcp_settings(request));
+        }
+        "plugin_mcp_notebook" => {
+            let request: hifishifter_mcp::contract::NotebookRequest = args(input)?;
+            return Ok(session.apply_mcp_notebook(request));
+        }
+        "reply_mcp_view" => {
+            let request_id = input["requestId"].as_str().ok_or("requestId missing")?;
+            let result = input.get("result").cloned().unwrap_or(Value::Null);
+            return Ok(crate::mcp::hub::reply_view(request_id, result));
+        }
         // 宿主链接：导出工作区供独立 App 编辑，并回报当前状态。
         //
         // 【为什么导出是异步的】它要写音频（可能上百 MB）。命令分发与 actor 循环是

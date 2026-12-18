@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-pub const GUIDE_VERSION: &str = "2026-12-18.2";
+pub const GUIDE_VERSION: &str = "2026-12-18.3";
 pub const RESOURCE_REFERENCE_MCP: &str = "hifishifter://reference/mcp";
 pub const RESOURCE_REFERENCE_API: &str = "hifishifter://reference/mcp-api";
 pub const GUIDE_RESOURCE_PREFIX: &str = "hifishifter://guide/";
@@ -204,8 +204,17 @@ The Hub serves HiFiShifter documents, not a standalone App project.
    unique `idempotency_key`; `expected_scope` is rejected. Host-owned operations
    (clip/track geometry, MIDI notes, tempo, project length) fail the whole batch
    with `MCP_HOST_CAPABILITY_UNAVAILABLE`; nothing is partially applied.
-8. Rendering, export, history writes and project lifecycle are still App-only and
-   return `MCP_UNSUPPORTED_IN_PLUGIN`. Use the DAW for project save and undo.
+8. With `permissions.control_ui`, `hfs_editor_view` reads or updates the attached
+   editor view (it returns `VIEW_UNAVAILABLE` when no view is attached) and
+   `hfs_transport` plays/stops/seeks only when the host advertises
+   `transport_control`. `hfs_settings` can read settings and, with
+   `edit_document`, set the project stretch override; `hfs_notebook` can read
+   and, with `edit_document`, upsert/remove fenced Agent sections.
+9. `hfs_history` can undo/redo Agent steps on local-history documents. When the
+   DAW owns this document's undo stack, it returns
+   `MCP_HOST_CAPABILITY_UNAVAILABLE`; use the DAW's own undo then. Rendering,
+   export, project lifecycle and voicebank workflows remain App-only and return
+   `MCP_UNSUPPORTED_IN_PLUGIN`.
 
 Scope tokens: the plug-in has no per-root-track scope revisions in v1;
 `scope_revisions` is null and `scope_cas` is false. Whole-document `revision` is

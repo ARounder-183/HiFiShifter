@@ -205,6 +205,165 @@ fn parameter_history_commands_restore_grouped_curve_and_redo_without_geometry_ch
     document.close();
 }
 
+#[test]
+fn mcp_history_undoes_agent_steps_and_guards_human_steps() {
+    let (model, owners, _ids) = workspace_fixture();
+    let document = model.session();
+    let editor = owners[0].editor_session().unwrap();
+    let (reply, rx) = mpsc::channel();
+    let (events, _events) = mpsc::sync_channel(256);
+    let sink = UiSink {
+        view_id: "mcp-history".into(),
+        reply,
+        events,
+        closed: Arc::new(AtomicBool::new(false)),
+    };
+    let initial = call(&editor, &sink, &rx, 1, "get_timeline_state", json!({}));
+    let track = initial["tracks"][0]["id"].as_str().unwrap().to_owned();
+    let root = {
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        timeline.resolve_root_track_id(&track).unwrap()
+    };
+    let before_curve = {
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        timeline
+            .params_by_root_track
+            .get(&root)
+            .and_then(|params| params.extra_curves.get("volume").cloned())
+    };
+    let revision = editor.mcp_revision();
+    let applied = editor.apply_mcp_edit(mcp_edit_request(
+        &revision,
+        "mcp-agent-step",
+        json!([{
+            "kind": "write_curve",
+            "track_id": track,
+            "param": "volume",
+            "start_frame": 0,
+            "values": [0.5, 0.8]
+        }]),
+    ));
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert_eq!(
+        editor
+            .history
+            .lock_or_recover()
+            .records
+            .last()
+            .map(|record| record.source),
+        Some(hifishifter_kernel::state::HistorySource::Agent)
+    );
+    let undo: hifishifter_mcp::contract::HistoryRequest = serde_json::from_value(json!({
+        "expected_revision": editor.mcp_revision(),
+        "action": "undo"
+    }))
+    .unwrap();
+    let undone = editor.apply_mcp_history(undo);
+    assert_eq!(undone["ok"], true, "{undone}");
+    assert_eq!(undone["undone_step"]["source"], "agent");
+    let after_undo = {
+        let timeline = editor
+            .timeline
+            .lock_or_recover_ranked(crate::sync::LockRank::Timeline);
+        timeline
+            .params_by_root_track
+            .get(&root)
+            .and_then(|params| params.extra_curves.get("volume").cloned())
+    };
+    assert_eq!(
+        after_undo, before_curve,
+        "undo must restore the pre-edit curve"
+    );
+    let redo: hifishifter_mcp::contract::HistoryRequest = serde_json::from_value(json!({
+        "expected_revision": editor.mcp_revision(),
+        "action": "redo"
+    }))
+    .unwrap();
+    let redone = editor.apply_mcp_history(redo);
+    assert_eq!(redone["ok"], true, "{redone}");
+    assert_eq!(redone["action"], "redo");
+
+    let human = super::super::commands::dispatch(
+        &editor,
+        "set_param_frames",
+        json!({
+            "trackId": track,
+            "param": "volume",
+            "startFrame": 0,
+            "values": [0.2],
+            "checkpoint": true
+        }),
+    )
+    .unwrap();
+    assert_eq!(human["ok"], true, "{human}");
+    let human_revision = editor.mcp_revision();
+    let blocked: hifishifter_mcp::contract::HistoryRequest = serde_json::from_value(json!({
+        "expected_revision": human_revision,
+        "action": "undo"
+    }))
+    .unwrap();
+    let blocked = editor.apply_mcp_history(blocked);
+    assert_eq!(blocked["ok"], false);
+    assert_eq!(blocked["code"], "HUMAN_EDIT_WOULD_BE_UNDONE");
+    let allowed: hifishifter_mcp::contract::HistoryRequest = serde_json::from_value(json!({
+        "expected_revision": human_revision,
+        "action": "undo",
+        "allow_human_undo": true
+    }))
+    .unwrap();
+    let allowed = editor.apply_mcp_history(allowed);
+    assert_eq!(allowed["ok"], true, "{allowed}");
+    document.close();
+}
+
+#[test]
+fn mcp_settings_reads_and_writes_stretch_override_with_cas() {
+    use hifishifter_mcp::contract::{SettingsChange, SettingsRequest, StretchAlgorithm};
+    let (model, owners, _ids) = workspace_fixture();
+    let document = model.session();
+    let editor = owners[0].editor_session().unwrap();
+    let read = editor.apply_mcp_settings(SettingsRequest {
+        change: SettingsChange::Read,
+    });
+    assert_eq!(read["ok"], true, "{read}");
+    assert_eq!(read["data"]["scope"], "project");
+    let revision = read["revision"].as_str().unwrap().to_owned();
+    let stale = editor.apply_mcp_settings(SettingsRequest {
+        change: SettingsChange::SetProjectStretch {
+            expected_revision: "stale".into(),
+            algorithm_override: Some(StretchAlgorithm::Linear),
+            hifigan_mel_stretch_override: Some(false),
+        },
+    });
+    assert_eq!(stale["code"], "REVISION_CONFLICT");
+    let changed = editor.apply_mcp_settings(SettingsRequest {
+        change: SettingsChange::SetProjectStretch {
+            expected_revision: revision.clone(),
+            algorithm_override: Some(StretchAlgorithm::Linear),
+            hifigan_mel_stretch_override: Some(false),
+        },
+    });
+    assert_eq!(changed["ok"], true, "{changed}");
+    assert_eq!(changed["data"]["effective_stretch_algorithm"], "linear");
+    assert_eq!(changed["data"]["effective_hifigan_mel_stretch"], false);
+    assert_ne!(changed["revision"].as_str().unwrap(), revision);
+    // Restore the process-global runtime override for other tests.
+    let restored_revision = changed["revision"].as_str().unwrap().to_owned();
+    let restored = editor.apply_mcp_settings(SettingsRequest {
+        change: SettingsChange::SetProjectStretch {
+            expected_revision: restored_revision,
+            algorithm_override: None,
+            hifigan_mel_stretch_override: None,
+        },
+    });
+    assert_eq!(restored["ok"], true, "{restored}");
+    document.close();
+}
+
 struct ReleaseDsp(Option<mpsc::Sender<()>>);
 impl Drop for ReleaseDsp {
     fn drop(&mut self) {

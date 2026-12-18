@@ -110,7 +110,9 @@
 - 插件 v1 支持：`hfs_get_context`、`hfs_list_targets`、`hfs_use_target`、`hfs_get_edit_capabilities`（精简摘要）、`hfs_get_guide`、`hfs_wait_ready`（`pitch_analysis` / `clip_render`），以及 `hfs_query` 的 `timeline`、`tracks`、`clips`、`playback`、`settings`、`history`、`render`、`notebook`、`curve`、`static`、`midi_take`。
 - 授予 `edit_document` 后，`hfs_edit` 支持 `write_curve`、`restore_curve`、`transform_curve`、`set_static` 和 `patch_track`（仅 mix/algo 字段；轨道名称与颜色属于宿主）。每次写入必须带 `expected_revision`（整文档不透明字符串）与 1..128 字符的 `idempotency_key`；`expected_scope` 返回 `MCP_UNSUPPORTED_IN_PLUGIN`。同一 key 与同一请求内容重放原结果并标记 `replayed:true`，同一 key 改内容返回 `IDEMPOTENCY_CONFLICT`；幂等 ledger 按 `(session_id,target_id,key)` 隔离，TTL 30 分钟，不跨宿主重启。
 - 宿主拥有的几何/片段/轨道结构/MIDI/速度/工程长度操作，以及依赖 App-only 服务的操作，会在写入前整批以 `MCP_HOST_CAPABILITY_UNAVAILABLE` 或 `MCP_UNSUPPORTED_IN_PLUGIN` 拒绝，不会半 apply。失败恢复不推进 revision，成功后 revision 单调推进。
-- 其他工具（渲染/导出、历史写入、工程生命周期、voicebank 等）在插件里返回 `MCP_UNSUPPORTED_IN_PLUGIN`；宿主能力不足返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`。以 `hfs_get_context.tool_availability` 为准。
+- `hfs_editor_view` 只在目标有已附着编辑器视图时可用（否则 `VIEW_UNAVAILABLE`）；读字段不需要写权限，写字段需要 `control_ui`。`hfs_transport` 同样需要 `control_ui`，且宿主必须 advertise `transportControl`（否则 `MCP_HOST_CAPABILITY_UNAVAILABLE`）；支持 `play`、`stop`、`seek`，排队请求通过 `hfs_query(kind=playback)` 回读落点。
+- `hfs_settings` 支持读取有效/项目拉伸设置；`set_project_stretch` 需要 `edit_document` 和 `expected_revision`。`hfs_notebook` 支持读取和带 `edit_document` 的 fenced Agent section upsert/remove（保留人工笔记）；`hfs_history` 在本地历史文档上支持带来源保护的 undo/redo，默认只撤销/重做 `source: agent` 步骤；DAW 拥有撤销栈时返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`，请使用宿主自己的撤销。
+- 其他工具（渲染/导出、工程生命周期、voicebank 等）在插件里返回 `MCP_UNSUPPORTED_IN_PLUGIN`；宿主能力不足返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`。以 `hfs_get_context.tool_availability` 为准。
 - 新增错误码：`MCP_TARGET_REQUIRED`、`MCP_TARGET_GONE`、`MCP_UNSUPPORTED_IN_PLUGIN`、`MCP_HOST_CAPABILITY_UNAVAILABLE`、`MCP_TARGET_LOCKED`。
 - `hfs_get_guide(topic="start")` 在插件 surface 返回插件专用快速指南（target 选择、权限、受控编辑范围）；`initialize.instructions` 也按 surface 生成。
 

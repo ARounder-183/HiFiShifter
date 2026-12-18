@@ -137,7 +137,6 @@ APP_ONLY_COMMANDS = frozenset({
     "process_audio",
     "read_audio_preview",
     "record_param_selection_step",
-    "reply_mcp_view",
     "remove_clip_silence",
     "remove_clip_take",
     "remove_track",
