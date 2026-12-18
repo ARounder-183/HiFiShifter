@@ -272,15 +272,31 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             return { enabled: args[0] };
         case "plugin_mcp_set_permissions":
             return { target_id: args[0], permissions: args[1] };
-        case "set_mcp_permissions":
+        case "set_mcp_permissions": {
+            const patch = (args[0] ?? {}) as Record<string, unknown>;
             return {
-                editProject: args[0],
-                controlUi: args[1],
-                allowOverwrite: args[2],
-                fileRoots: args[3],
+                ...(patch.editProject !== undefined ? { editProject: patch.editProject } : {}),
+                ...(patch.controlUi !== undefined ? { controlUi: patch.controlUi } : {}),
+                ...(patch.allowOverwrite !== undefined
+                    ? { allowOverwrite: patch.allowOverwrite }
+                    : {}),
+                ...(patch.fileRoots !== undefined ? { fileRoots: patch.fileRoots } : {}),
             };
-        case "set_mcp_preferences":
-            return { tokenEnabled: args[0], startOnLaunch: args[1], preferredPort: args[2] };
+        }
+        case "set_mcp_preferences": {
+            const patch = (args[0] ?? {}) as Record<string, unknown>;
+            return {
+                ...(patch.tokenEnabled !== undefined ? { tokenEnabled: patch.tokenEnabled } : {}),
+                ...(patch.startOnLaunch !== undefined
+                    ? { startOnLaunch: patch.startOnLaunch }
+                    : {}),
+                // 0 is the Tauri command's sentinel for "clear the preference"
+                // (a JSON null would be indistinguishable from an omitted field).
+                ...(patch.preferredPort !== undefined
+                    ? { preferredPort: patch.preferredPort === null ? 0 : patch.preferredPort }
+                    : {}),
+            };
+        }
         case "acknowledge_mcp_view":
             return { revision: args[0] };
         case "reply_mcp_view":

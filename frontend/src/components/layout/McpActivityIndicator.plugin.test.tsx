@@ -11,12 +11,13 @@ import { enUS } from "../../i18n/en-US";
 import sessionReducer from "../../features/session/sessionSlice";
 import keybindingsReducer from "../../features/keybindings/keybindingsSlice";
 
-const handlers: Record<string, (event: { payload: unknown }) => void> = {};
+const handlers = vi.hoisted(() => ({}) as Record<string, (event: { payload: unknown }) => void>);
 
 vi.mock("../../services/api/mcp", () => ({
-    mcpApi: { status: vi.fn() },
+    mcpApi: { status: vi.fn(), guideInfo: vi.fn() },
     pluginMcpApi: {
         status: vi.fn(),
+        guideInfo: vi.fn(),
         undoLastAgentStep: vi.fn(async () => ({ ok: true })),
     },
 }));
@@ -37,6 +38,7 @@ class ResizeObserverStub {
 
 let container: HTMLDivElement;
 let root: Root;
+let storeModule: typeof import("../../features/agentAccess/agentAccessStore");
 
 beforeEach(async () => {
     for (const key of Object.keys(handlers)) delete handlers[key];
@@ -47,13 +49,19 @@ beforeEach(async () => {
         enabled: true,
         targets: [],
         activity: {
-            mode: "read_only",
             connected_sessions: 0,
             active_calls: 0,
             phase: "idle",
             last: null,
         },
     });
+    vi.mocked(pluginMcpApi.guideInfo).mockResolvedValue({
+        ok: true,
+        source: "embedded",
+        markdown: "# guide",
+    });
+    storeModule = await import("../../features/agentAccess/agentAccessStore");
+    storeModule.resetAgentAccessStoreForTests();
     localStorage.setItem("hifishifter.locale", "en-US");
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -62,6 +70,7 @@ beforeEach(async () => {
 
 afterEach(() => {
     act(() => root.unmount());
+    storeModule.resetAgentAccessStoreForTests();
     container.remove();
     document.body.innerHTML = "";
     localStorage.removeItem("hifishifter.locale");
@@ -82,7 +91,7 @@ async function renderIndicator() {
         );
     });
     await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await new Promise((resolve) => setTimeout(resolve, 20));
     });
 }
 
@@ -92,14 +101,16 @@ describe("McpActivityIndicator (plug-in mode)", () => {
         expect(document.body.textContent).toContain(enUS.mcp_activity_enabled);
     });
 
-    it("hides the undo action when the host owns the undo stack", async () => {
+    it("does not promise undo when the host owns the undo stack", async () => {
         await renderIndicator();
         await act(async () => {
             handlers["mcp_agent_edit_applied"]?.({
                 payload: { label: "shift", history_backend: "host" },
             });
         });
-        expect(document.body.textContent).toContain(enUS.plugin_mcp_undo_in_daw);
+        expect(document.body.textContent).toContain(
+            enUS.agent_access_edit_toast_host.replace("{label}", "shift"),
+        );
         const undoButton = Array.from(document.body.querySelectorAll("button")).find(
             (button) => button.textContent?.trim() === enUS.menu_undo,
         );

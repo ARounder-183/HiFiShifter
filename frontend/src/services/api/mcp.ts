@@ -10,6 +10,22 @@ export interface McpPermissions {
     private_root?: string;
 }
 
+/** Partial App permission update; omitted fields keep their current value. */
+export interface McpPermissionsPatch {
+    editProject?: boolean;
+    controlUi?: boolean;
+    allowOverwrite?: boolean;
+    fileRoots?: string[];
+}
+
+/** Partial App preference update; omitted fields keep their current value. */
+export interface McpPreferencesPatch {
+    tokenEnabled?: boolean;
+    startOnLaunch?: boolean;
+    /** `null` clears the preference and returns to the OS-assigned port. */
+    preferredPort?: number | null;
+}
+
 export interface McpActivityRecord {
     tool: string;
     label?: string | null;
@@ -27,7 +43,6 @@ export type McpActivityPhase =
     "idle" | "connected" | "editing" | "rendering" | "waiting" | "stopping";
 
 export interface McpActivity {
-    mode: "read_only" | "edit";
     connected_sessions: number;
     active_calls: number;
     phase: McpActivityPhase;
@@ -54,21 +69,21 @@ export interface McpStatus {
     message?: string;
 }
 
-export interface McpPermissionsInput {
-    editProject: boolean;
-    controlUi: boolean;
-    allowOverwrite: boolean;
-    fileRoots: string[];
-}
+export type McpGuideSource = "resource" | "embedded" | "repo" | "missing";
 
 export interface McpGuideInfo {
     ok: boolean;
-    source?: "resource" | "repo" | "missing";
+    surface?: string;
+    source?: McpGuideSource;
     resource_dir?: string | null;
     guide_root?: string | null;
     doc_path?: string | null;
     api_reference_path?: string | null;
+    markdown?: string | null;
+    topics?: string[];
     guide_version?: string;
+    resource_uri?: string;
+    note?: string | null;
 }
 
 export interface McpConnectionTest {
@@ -88,16 +103,8 @@ export interface McpConnectionTest {
 export const mcpApi = {
     status: () => invoke<McpStatus>("get_mcp_status"),
     setEnabled: (enabled: boolean) => invoke<McpStatus>("set_mcp_enabled", enabled),
-    setPermissions: (permissions: McpPermissionsInput) =>
-        invoke<McpStatus>(
-            "set_mcp_permissions",
-            permissions.editProject,
-            permissions.controlUi,
-            permissions.allowOverwrite,
-            permissions.fileRoots,
-        ),
-    setPreferences: (tokenEnabled: boolean, startOnLaunch: boolean, preferredPort: number | null) =>
-        invoke<McpStatus>("set_mcp_preferences", tokenEnabled, startOnLaunch, preferredPort),
+    setPermissions: (patch: McpPermissionsPatch) => invoke<McpStatus>("set_mcp_permissions", patch),
+    setPreferences: (patch: McpPreferencesPatch) => invoke<McpStatus>("set_mcp_preferences", patch),
     testConnection: () => invoke<McpConnectionTest>("test_mcp_connection"),
     guideInfo: () => invoke<McpGuideInfo>("get_mcp_guide_info"),
     pickDirectory: () =>
@@ -137,21 +144,6 @@ export interface PluginMcpTarget {
     is_current?: boolean;
 }
 
-/** Embedded quick-start guide shown by the plug-in MCP dialog. */
-export interface PluginMcpGuideInfo {
-    ok: boolean;
-    surface?: "plugin";
-    source?: "resource" | "embedded";
-    resource_dir?: string | null;
-    guide_root?: string | null;
-    guide_version?: string;
-    resource_uri?: string;
-    topics?: string[];
-    markdown?: string;
-    doc_path?: string | null;
-    note?: string;
-}
-
 /** Status snapshot returned by the plug-in MCP Hub commands. */
 export interface PluginMcpStatus {
     ok: boolean;
@@ -159,7 +151,6 @@ export interface PluginMcpStatus {
     enabled: boolean;
     port?: number | null;
     endpoint?: string | null;
-    token?: string | null;
     token_required?: boolean;
     targets: PluginMcpTarget[];
     guide_version?: string;
@@ -172,8 +163,6 @@ export interface PluginMcpStatus {
     client_config_stdio?: Record<string, unknown> | null;
     stdio_config_hint?: string | null;
     app_executable?: string | null;
-    connection_test?: McpConnectionTest | null;
-    connection_test_running?: boolean;
     message?: string;
     code?: string;
 }
@@ -192,11 +181,8 @@ export const pluginMcpApi = {
     disable: () => invoke<PluginMcpStatus>("plugin_mcp_disable"),
     setPermissions: (targetId: string | null, permissions: PluginMcpPermissionsPatch) =>
         invoke<PluginMcpStatus>("plugin_mcp_set_permissions", targetId, permissions),
-    testConnection: () =>
-        invoke<{ ok: boolean; started?: boolean; message?: string; code?: string }>(
-            "plugin_mcp_test_connection",
-        ),
-    guideInfo: () => invoke<PluginMcpGuideInfo>("plugin_mcp_guide_info"),
+    testConnection: () => invoke<McpConnectionTest>("plugin_mcp_test_connection"),
+    guideInfo: () => invoke<McpGuideInfo>("plugin_mcp_guide_info"),
     openDocs: () => invoke<{ ok: boolean; doc_path?: string }>("plugin_mcp_open_docs"),
     undoLastAgentStep: () => invoke<Record<string, unknown>>("plugin_mcp_undo_last_agent_step"),
     pickDirectory: () =>

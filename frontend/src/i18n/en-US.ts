@@ -1,85 +1,142 @@
 export const enUS = {
-    mcp_title: "Agent MCP",
-    mcp_description:
-        "Let an Agent inspect this project over a local connection. Read-only by default: turn on editing and UI control explicitly. The connection stays on this computer and stops when MCP is disabled or the App exits.",
-    mcp_enable: "Enable MCP",
-    mcp_stop_service: "Stop MCP",
-    mcp_copy_config: "Copy connection configuration",
-    mcp_copied: "Configuration copied",
-    mcp_config_label: "MCP client configuration",
-    mcp_step_enable: "1 · Open the connection",
-    mcp_step_client: "2 · Connect your client",
-    mcp_step_prompt: "3 · Send this prompt to your Agent",
-    mcp_readonly_hint:
-        "Read-only by default. Agents cannot change the project until you enable the permissions below.",
-    mcp_preference_token: "Require an access token",
-    mcp_preference_token_hint:
-        "Off by default. When off, any local process can connect; use only on a trusted machine. When on, a new token is generated each time MCP is enabled.",
-    mcp_preference_start_on_launch: "Start MCP when HiFiShifter starts",
-    mcp_preference_start_on_launch_hint:
-        "Uses the saved permissions and port preference (39393 first).",
-    mcp_preference_port: "Preferred MCP port",
-    mcp_preference_port_hint:
-        "Default 39393. Use 0 for an OS-assigned port. If the port is busy, the App falls back to an automatic port.",
-    mcp_preferences_saved: "MCP preferences saved",
-    mcp_preferences_failed: "Could not update MCP preferences: {message}",
-    mcp_token_restarted:
-        "Token setting changed; the MCP service restarted. Copy the connection configuration again.",
-    mcp_status_running: "Service running on port {port}",
-    mcp_status_stopped: "Service stopped",
-    mcp_status_connected: "{count} client connected|{count} clients connected",
-    mcp_status_no_clients: "Waiting for a client",
-    mcp_phase_idle: "Idle",
-    mcp_phase_connected: "Client connected",
-    mcp_phase_editing: "Agent editing",
-    mcp_phase_rendering: "Agent rendering",
-    mcp_phase_waiting: "Agent waiting",
-    mcp_phase_stopping: "Stopping",
-    mcp_permissions_label: "Permissions",
-    mcp_permission_edit: "Allow the Agent to edit this project",
-    mcp_permission_edit_hint: "hfs_edit, hfs_history, notebook and voicebank review writes.",
-    mcp_permission_ui: "Allow the Agent to control selection and playback",
-    mcp_permission_ui_hint: "hfs_editor_view and hfs_transport.",
-    mcp_permission_overwrite: "Allow overwriting existing files",
-    mcp_permission_overwrite_hint:
-        "Only inside allowed folders. The current project and its source media are never overwritten.",
-    mcp_allowed_folders: "Allowed folders",
-    mcp_allowed_folders_empty:
-        "No extra folders. Previews and exports use only the App's private output folder.",
-    mcp_allowed_folder_add: "Add folder...",
-    mcp_allowed_folder_remove: "Remove",
-    mcp_private_output: "Private output folder: {path}",
-    mcp_client_cursor: "Cursor",
-    mcp_client_cursor_hint:
+    agent_access_title: "Agent MCP",
+    agent_access_description:
+        "Connects on this computer only. Turning it off disconnects the Agent immediately.",
+    agent_access_enable: "Allow the Agent to connect",
+    agent_access_status_off: "Off",
+    agent_access_status_waiting: "Waiting for a connection",
+    agent_access_status_connected: "Agent connected",
+    agent_access_status_editing: "Agent editing...",
+    agent_access_status_rendering: "Agent rendering...",
+    agent_access_status_tool_waiting: "Agent waiting...",
+    agent_access_status_stopping: "Stopping...",
+    agent_access_state_readonly: "read-only",
+    agent_access_state_edit: "can edit",
+    agent_access_status_line: "{status} · {state}",
+    agent_access_target: "Connection target",
+    agent_access_current_project: "Current project",
+    agent_access_target_empty: "No editable object is open right now.",
+    agent_access_permission_edit: "Allow the Agent to edit the project",
+    agent_access_permission_edit_hint: "Edit pitch, volume, clips and MIDI.",
+    agent_access_more_permissions: "More permissions...",
+    agent_access_permission_control: "Allow the Agent to control playback and selection",
+    agent_access_permission_control_hint: "Move the selection, switch tools and play.",
+    agent_access_permission_overwrite: "Allow the Agent to overwrite existing files",
+    agent_access_permission_overwrite_hint:
+        "Only inside allowed folders. The current project and source media are never overwritten.",
+    agent_access_allowed_folders: "Allowed folders",
+    agent_access_allowed_folders_empty: "No folders yet.",
+    agent_access_allowed_folder_add: "Add folder...",
+    agent_access_allowed_folder_remove: "Remove",
+    agent_access_private_output: "Private output folder: {path}",
+    agent_access_permission_scope: "Applies to: {target}",
+    agent_access_permission_scope_project: "Applies to the current project",
+    agent_access_copy_config: "Copy connection configuration",
+    agent_access_copied: "Connection configuration copied",
+    agent_access_copy_failed: "Copy failed: {message}",
+    agent_access_open_docs: "Open MCP docs",
+    agent_access_docs_missing: "Docs are not available in this build.",
+    agent_access_close_guide: "Close guide",
+    agent_access_guide_preview: "Guide preview",
+    agent_access_recent_edits: "Recent changes",
+    agent_access_undo: "Undo",
+    agent_access_undo_last: "Undo the last Agent step",
+    agent_access_advanced: "Advanced settings",
+    agent_access_loading: "Reading status...",
+    agent_access_error: "MCP request failed: {message}",
+    agent_access_error_generic: "MCP request failed",
+    agent_access_permission_saved: "Permissions updated",
+    agent_access_permissions_failed: "Could not update permissions: {message}",
+    agent_access_preferences_saved: "Settings saved",
+    agent_access_preferences_failed: "Could not update settings: {message}",
+    agent_access_token_restarted:
+        "Security setting changed; the service restarted. Copy the connection configuration again.",
+    agent_access_status_unknown: "Unknown status",
+    agent_access_connection_title: "Connection",
+    agent_access_test_connection: "Test connection",
+    agent_access_test_ok: "Connection OK ({ms} ms)",
+    agent_access_test_failed: "Connection failed: {message}",
+    agent_access_connection_mode: "Connection type",
+    agent_access_mode_http: "Streamable HTTP",
+    agent_access_mode_stdio: "stdio bridge",
+    agent_access_client: "Client",
+    agent_access_client_generic: "Generic / not sure",
+    agent_access_client_cursor: "Cursor",
+    agent_access_client_claude: "Claude Desktop",
+    agent_access_client_codex: "Codex",
+    agent_access_client_generic_hint:
+        "Paste the configuration below into your client's MCP settings.",
+    agent_access_client_cursor_hint:
         "Cursor: Settings > Tools & Integrations > MCP > Add custom MCP. Paste the Streamable HTTP config, or use the stdio bridge if your client cannot send headers.",
-    mcp_client_claude: "Claude Desktop",
-    mcp_client_claude_hint:
+    agent_access_client_claude_hint:
         "Claude Desktop: Settings > Connectors > Add custom connector. Use the Streamable HTTP config, or merge the stdio entry into claude_desktop_config.json.",
-    mcp_client_codex: "Codex",
-    mcp_client_codex_hint:
+    agent_access_client_codex_hint:
         "Codex: add the stdio bridge with codex mcp add, or configure the Streamable HTTP endpoint with a bearer token header in ~/.codex/config.toml.",
-    mcp_client_http: "Streamable HTTP",
-    mcp_client_stdio: "stdio bridge",
-    mcp_copy_http: "Copy HTTP config",
-    mcp_copy_stdio: "Copy stdio config",
-    mcp_config_http_hint:
+    agent_access_config_http_hint:
         "Use this when your client supports HTTP MCP servers with custom headers.",
-    mcp_config_stdio_hint:
+    agent_access_config_stdio_hint:
         "Recommended for clients that only support stdio commands. The bridge reads the token automatically.",
-    mcp_token_rotate_hint:
+    agent_access_config_label: "MCP client configuration",
+    agent_access_copy_http: "Copy HTTP config",
+    agent_access_copy_stdio: "Copy stdio config",
+    agent_access_stdio_missing:
+        "Could not locate the HiFiShifter app executable. Set HIFISHIFTER_APP_EXE to its path (or open the App once) to generate the stdio configuration; its args are --mcp-stdio --mcp-plugin.",
+    agent_access_token_rotate_hint:
         "The token rotates each time MCP is re-enabled. Re-copy the configuration after restarting the service.",
-    mcp_test_connection: "Test connection",
-    mcp_test_ok: "Connection OK ({ms} ms)",
-    mcp_test_failed: "Connection failed: {message}",
-    mcp_open_docs: "Open MCP docs",
-    mcp_docs_missing: "Docs are not available in this build.",
-    mcp_example_prompt_label: "Example prompt",
-    mcp_example_prompt:
+    agent_access_security_title: "Security",
+    agent_access_token: "Require an access token",
+    agent_access_token_hint:
+        "Off by default. When off, any local process can connect; use only on a trusted machine. When on, a new token is generated each time MCP is enabled.",
+    agent_access_token_always_on:
+        "The access token is always on and rotates every time the Hub is enabled.",
+    agent_access_token_plugin_note:
+        "The token is shown only through the connection configuration and never in MCP tool responses.",
+    agent_access_token_rotate_plugin:
+        "The token is rotated every time you enable the Hub, so an HTTP configuration is valid only for this enable. Prefer the stdio configuration for a lasting setup.",
+    agent_access_startup_title: "Startup",
+    agent_access_start_on_launch: "Start MCP when HiFiShifter starts",
+    agent_access_start_on_launch_hint:
+        "Uses the saved permissions and port preference (39393 first).",
+    agent_access_port: "Preferred MCP port",
+    agent_access_port_hint:
+        "Default 39393. Use 0 for an OS-assigned port. If the port is busy, the App falls back to an automatic port.",
+    agent_access_port_suffix: "port",
+    agent_access_diagnostics_title: "Diagnostics",
+    agent_access_guide_version: "Guide version: {version}",
+    agent_access_doc_path: "Docs path: {path}",
+    agent_access_guide_root: "Guide folder: {path}",
+    agent_access_target_id: "Object ID: {id}",
+    agent_access_copy_target_id: "Copy object ID",
+    agent_access_target_id_copied: "Object ID copied",
+    agent_access_revision: "Revision: {revision}",
+    agent_access_view_attached: "Editor view attached",
+    agent_access_view_detached: "No editor view",
+    agent_access_history_local: "Local history",
+    agent_access_history_host: "Host history",
+    agent_access_bound_sessions: "{count} MCP sessions bound",
+    agent_access_host_kind: "Host kind: {kind}",
+    agent_access_host: "Host: {host}",
+    agent_access_pid: "Process: {pid}",
+    agent_access_target_kind_capture: "Capture session",
+    agent_access_target_kind_ara: "ARA document",
+    agent_access_target_kind_project: "Project",
+    agent_access_target_details: "Object details",
+    agent_access_example_prompt_label: "Example prompt",
+    agent_access_example_prompt:
         'First call hfs_get_guide with topic "start", then hfs_get_context to read the open project. Tell me what you can do before changing anything.',
-    mcp_recent_operations: "Recent Agent operations",
-    mcp_recent_operations_empty: "No Agent operations yet.",
-    mcp_undo_last_agent_step: "Undo the last Agent step",
-    mcp_recent_failed: "failed ({code})",
+    agent_access_example_prompt_plugin:
+        'Call hfs_get_guide with topic "start", then hfs_list_targets and hfs_get_context. Tell me which target you see and what you can change before editing anything.',
+    agent_access_copy_prompt: "Copy prompt",
+    agent_access_prompt_copied: "Prompt copied",
+    agent_access_undo_in_daw:
+        "This host owns the undo stack. Undo the Agent step from the DAW's own history.",
+    agent_access_edit_toast_host:
+        "Agent changed the project: {label}. Undo it from the DAW's undo history.",
+    agent_access_edit_toast_host_untitled:
+        "Agent changed the project. Undo it from the DAW's undo history.",
+    agent_access_undo_failed: "Could not undo: {message}",
+    agent_access_config_unavailable: "No connection configuration is available yet.",
+    agent_access_no_target_details: "No object details to show.",
     mcp_agent_edit_toast: "Agent changed the project: {label} (undo available)",
     mcp_agent_edit_toast_untitled: "Agent changed the project (undo available)",
     mcp_activity_enabled: "MCP on",
@@ -90,9 +147,6 @@ export const enUS = {
     mcp_activity_error: "MCP service error",
     mcp_activity_tooltip: "Open Agent MCP settings",
     mcp_activity_aria: "Agent MCP status",
-    mcp_permission_saved: "Permissions updated",
-    mcp_permissions_failed: "Could not update permissions: {message}",
-    mcp_copy_failed: "Copy failed: {message}",
     undo_history_agent_label: "Agent: {label}",
     undo_history_agent_untitled: "Agent edit",
     menu_file: "File",
@@ -160,7 +214,6 @@ export const enUS = {
     recording_tooltip_stop: "Stop Recording",
     recording_tooltip_cancel_countdown: "Cancel Recording Countdown",
     recording_context_settings: "Recording Settings...",
-
     kb_recording_toggle: "Start / Stop Recording",
     recording_error_save_settings: "Failed to save recording settings.",
     recording_error_load_devices: "Failed to enumerate audio devices.",
@@ -425,12 +478,10 @@ export const enUS = {
     lang_zh_tw: "繁體中文",
     lang_ja: "日本語",
     lang_ko: "한국어",
-
     common_theme: "Theme",
     theme_auto: "Auto",
     theme_dark: "Dark",
     theme_light: "Light",
-
     action_play_out: "Play Out",
     action_pause: "Pause",
     action_stop: "Stop",
@@ -439,7 +490,6 @@ export const enUS = {
     common_dialog_action_failed: "Action failed",
     common_loading: "Loading...",
     common_rendering: "Rendering...",
-
     panel_editor: "Parameter Editor",
     panel_unavailable: "Panel unavailable",
     panel_render_failed: "Panel failed to render",
@@ -746,13 +796,10 @@ export const enUS = {
     time_signature: "Time Sig.",
     common_grid: "Grid",
     add_clip: "+ Add Audio Clip",
-
     common_tracks: "Tracks",
-
     track_add: "Add Track",
     track_add_host: "Add Host Track",
     track_remove_selected: "Remove Selected Track",
-
     param_editor_short: "Param Editor",
     param_toolbar_more: "More parameters",
     pitch_requires_compose: "Enable Compose (C) on the root track to generate pitch curve",
@@ -790,7 +837,6 @@ export const enUS = {
     param_btn_tension: "TEN",
     param_btn_growl: "GRL",
     param_btn_breathiness: "BNS",
-
     status_ready: "Ready",
     status_failed: "Failed",
     status_import_audio_failed: "Import audio failed",
@@ -896,12 +942,10 @@ export const enUS = {
     unsaved_changes_switch_desc: "Save before switching projects?",
     unsaved_changes_exit_desc: "Save before closing the application?",
     unsaved_changes_discard: "Don't Save",
-
     status_error_prefix: "Error",
     clipboard_error_empty: "Nothing to paste from the clipboard.",
     import_audio_failed: "Import media failed",
     status_project_version_confirmation: "Project version confirmation required",
-
     menu_open_log_folder: "Open Log Folder",
     menu_export_diagnostics: "Export Diagnostics...",
     export_diagnostics_dialog_title: "Export Diagnostics",
@@ -1085,7 +1129,6 @@ export const enUS = {
     status_analyzing_blocks: "Analyzing note blocks",
     status_analyzing_waveform: "Analyzing waveform",
     status_stretching: "Stretching",
-
     fb_title: "File Browser",
     fb_file_list: "File list",
     fb_search_placeholder: "Search files...",
@@ -1103,7 +1146,6 @@ export const enUS = {
     fb_error_load_directory: "Failed to load directory",
     fb_error_search_failed: "Search failed",
     fb_error_unknown: "Unknown error",
-
     ctx_selected_n: "{n} selected",
     ctx_delete_all: "Delete All",
     ctx_unmute_all: "Unmute All",
@@ -1169,7 +1211,6 @@ export const enUS = {
     recapture_missing_media_title: "Recapture Missing Media",
     recapture_missing_media_desc:
         "The following media files are missing or their contents have changed. You can ignore each item, reload modified files from their original paths, or replace missing files with other files.",
-
     recapture_missing_media_reload: "Reload",
     recapture_missing_media_replace: "Replace",
     recapture_missing_media_reload_all: "Reload All",
@@ -1212,7 +1253,6 @@ export const enUS = {
     project_version_too_new_desc:
         "This project file was created with a newer version (v{fileVersion}) than this app (v{currentVersion}). It may be incompatible. Do you want to continue and try to load it anyway?",
     project_version_too_new_continue: "Continue Loading",
-
     status_save_version_confirmation: "Save version confirmation required",
     save_version_conflict_title: "Overwrite Existing Project File?",
     save_version_conflict_desc_lower:
@@ -1237,7 +1277,6 @@ export const enUS = {
     fade_type_label: "Type",
     fade_info_side_type_label: "{side} {type}",
     common_length: "Length",
-
     gain_value_tooltip: "Gain: {gain}",
     gain_value_tooltip_drag: "Gain: {gain} ({delta})",
     gain_host_controlled: "Host controls this gain",
@@ -1253,7 +1292,6 @@ export const enUS = {
     color_yellow: "Yellow",
     color_red: "Red",
     color_gray: "Gray",
-
     progress_est_remaining: "Est. {time} remaining",
     progress_cancel: "Cancel",
     algo_label: "Algo",
@@ -1976,7 +2014,6 @@ export const enUS = {
     appearance_radius_large: "Large",
     appearance_radius_full: "Full",
     appearance_font: "Font",
-
     appearance_font_system: "System",
     appearance_font_detect: "Detect System Fonts",
     appearance_font_detecting: "Detecting...",
@@ -1999,7 +2036,6 @@ export const enUS = {
         "No saved themes yet. Import one, or apply modified colors to save the current look.",
     appearance_theme_name: "Theme Name",
     appearance_custom_theme: "Custom Theme",
-
     appearance_modified_count: "{count} color modified|{count} colors modified",
     appearance_color_window: "Window Background",
     appearance_color_base: "Base Color",
@@ -2051,7 +2087,6 @@ export const enUS = {
     menu_gpu_auto_select: "Auto-select",
     menu_run_benchmark: "Run Benchmark...",
     menu_background_prerender: "Background Pre-render",
-
     options_auto_reload_modified_media: "Automatically reload modified media files",
     options_loop_new_clips: "Enable loop for new clips",
 
@@ -2184,7 +2219,6 @@ export const enUS = {
     vibrato_preset_straight: "Straight",
     vibrato_preset_straight_desc:
         "No vibrato at all; it draws the straight line the Line Tool produces.",
-
     vibrato_shape_sine: "Sine",
     vibrato_shape_triangle: "Triangle",
     vibrato_shape_saw_up: "Saw up",
@@ -2192,7 +2226,6 @@ export const enUS = {
     vibrato_shape_square: "Square",
     vibrato_shape_trapezoid: "Trapezoid",
     vibrato_shape_trill: "Trill steps",
-
     vibrato_section_wave: "Waveform",
     vibrato_section_rate: "Rate",
     vibrato_section_depth: "Depth",
@@ -2235,7 +2268,6 @@ export const enUS = {
     vibrato_preview: "Preview",
     vibrato_preview_fit: "Fit",
     vibrato_cycles_estimate: "About {count} cycles",
-
     vibrato_manager_title: "Vibrato Presets",
     vibrato_audition_play: "Audition",
     vibrato_io_export: "Export",
@@ -2246,7 +2278,6 @@ export const enUS = {
     vibrato_io_newer_version: "This file was written by a newer version of the app.",
     vibrato_io_read_failed: "Could not read the preset file.",
     vibrato_io_empty: "The file contains no presets.",
-
     vibrato_audition_stop: "Stop audition",
     menu_vibrato_presets: "Vibrato Preset Manager...",
     vibrato_manager_new: "New",
@@ -2269,7 +2300,6 @@ export const enUS = {
     vibrato_manager_move_up: "Move up",
     vibrato_manager_move_down: "Move down",
     vibrato_manager_open: "Manage presets...",
-
     vibrato_apply_preview: "Applied to selection",
     vibrato_preview_tabs: "Preview content",
     vibrato_preview_tab_preset: "Preset waveform",
@@ -2282,10 +2312,8 @@ export const enUS = {
     vibrato_extract_failed: "No clear vibrato found in the selection.",
     vibrato_from_selection: "From selection",
     vibrato_cycle_drawn: "Hand-drawn",
-
     vibrato_toolbar_label: "Vibrato preset",
     vibrato_adjusted: "edited",
-
     vibrato_unit_percent: "%",
     vibrato_unit_degree: "degree",
     vibrato_unit_hz: "Hz",
@@ -2628,7 +2656,6 @@ export const enUS = {
     //
     // 正文用 \n 分段：welcome / conclusion 的每行渲染成一个段落，readme 的每行渲染成
     // 一条列表项。这样译文不需要写 HTML，也就不会有人把标签写错。
-
     installer_macos_welcome_title: "Welcome to HiFiShifter",
     installer_macos_welcome_body:
         "This installer puts the HiFiShifter app, its VST3 and CLAP plug-ins, and the shared model library on this Mac.\nQuit HiFiShifter and every DAW that has loaded the plug-ins before you continue.\nThe model library is installed once and shared by the app and all plug-ins. It is required: the app has no separate model download.\nThe NSF-HiFiGAN weights are CC BY-NC-SA 4.0, non-commercial use only; see LICENSE.",
@@ -2795,7 +2822,6 @@ export const enUS = {
     vb_add_stable_region: "Add stable region",
     vb_remove_stable_region: "Remove stable region",
     vb_fill_silence: "Fill silence gaps",
-
     panel_midi_editor: "MIDI Editor",
     midi_editor_source_empty: "No MIDI clip to edit",
     midi_editor_target: "Target",
@@ -3235,86 +3261,4 @@ export const enUS = {
     a11y_timeline_clip_unnamed: "Clip {index}",
     a11y_time_signature_numerator: "Time signature numerator",
     a11y_time_signature_denominator: "Time signature denominator",
-    menu_accessibility_help: "Keyboard & screen reader",
-    a11y_help_description:
-        "Keyboard shortcuts and screen-reader behaviour for the canvas editing surfaces.",
-    a11y_help_nav_title: "Timeline and MIDI notes",
-    a11y_help_nav_body:
-        "Tab enters the semantic list once. Arrow keys move focus without changing the selection. Enter selects; Space toggles; Shift+Space extends the range. Home and End jump to the first or last item.",
-    a11y_help_actions_title: "Editing",
-    a11y_help_actions_body:
-        "F2 opens inline rename or note properties. Delete removes the focused item. {modifier}+C, {modifier}+X and {modifier}+V use the same clipboard as the menus. Shift+F10 or the Menu key opens the same context menu as right-click.",
-    a11y_help_param_title: "Parameter values",
-    a11y_help_param_body:
-        "The parameter list exposes one option per curve instead of every 5 ms frame. Pick a parameter, then edit the exact value at the playhead in the value field; it uses the same undo group as dragging.",
-    a11y_help_announce_title: "Announcements",
-    a11y_help_announce_body:
-        "Save, undo, redo and Agent edits are announced through one live region. Playhead time is readable on demand and is never announced continuously.",
-    a11y_help_limits_title: "Known limits",
-    a11y_help_limits_body:
-        "Canvas rendering is visual only; the semantic layer above it is the accessible interface. In a DAW plug-in, Tab can still leave the editor for the host window because focus belongs to the host.",
-    plugin_mcp_title: "Agent MCP (plug-in)",
-    plugin_mcp_description:
-        "One local MCP Hub for this DAW host process. Off by default. Each enable starts a fresh bearer token; the Hub stops when you disable it or close the host.",
-    plugin_mcp_enable: "Enable plug-in MCP",
-    plugin_mcp_disable: "Stop plug-in MCP",
-    plugin_mcp_running: "Running on port {port}",
-    plugin_mcp_stopped: "Stopped",
-    plugin_mcp_endpoint: "Endpoint",
-    plugin_mcp_token: "Bearer token",
-    plugin_mcp_targets: "Targets",
-    plugin_mcp_no_targets:
-        "No live HiFiShifter editing session (ARA document or Capture session) yet.",
-    plugin_mcp_this_document: "This document",
-    plugin_mcp_readonly_note:
-        "Each target starts read-only. Enable target editing below to let hfs_edit change curves, static parameters and track mix state (a Capture target can also change track name/colour, tempo and parameter blocks); hfs_get_context.tool_availability lists supported tools.",
-    plugin_mcp_permissions: "Target permissions",
-    plugin_mcp_permission_edit: "Allow the Agent to edit this target",
-    plugin_mcp_permission_edit_hint:
-        "hfs_edit can change parameter curves, static parameters and track mix state, and on a Capture target track name/colour, tempo and parameter blocks. Every write requires expected_revision.",
-    plugin_mcp_permission_ui: "Allow the Agent to control selection and playback",
-    plugin_mcp_permission_ui_hint:
-        "hfs_editor_view and hfs_transport, when this target's view and host transport are available.",
-    plugin_mcp_permission_overwrite: "Allow overwriting existing files",
-    plugin_mcp_permission_overwrite_hint:
-        "Required in addition to overwrite=true for preview and export outputs inside allowed folders.",
-    plugin_mcp_allowed_folders: "Allowed folders",
-    plugin_mcp_allowed_folders_empty: "No extra folders are authorized for this target.",
-    plugin_mcp_allowed_folder_add: "Add folder...",
-    plugin_mcp_allowed_folder_remove: "Remove",
-    plugin_mcp_permission_saved: "Target permissions saved.",
-    plugin_mcp_permissions_failed: "Could not update permissions: {message}",
-    plugin_mcp_token_note:
-        "The token is shown only in this dialog and never in MCP tool responses.",
-    plugin_mcp_targets_note:
-        "A target is a live HiFiShifter editing session: an ARA document or a Capture session. An Agent must call hfs_use_target when more than one exists.",
-    plugin_mcp_guide_version: "Guide version: {version}",
-    plugin_mcp_copy_prompt: "Copy prompt",
-    plugin_mcp_prompt_copied: "Prompt copied",
-    plugin_mcp_on: "on",
-    plugin_mcp_off: "off",
-    plugin_mcp_target_permissions_summary: "edit {edit} · UI {ui} · files {files}",
-    plugin_mcp_history_local: "local history",
-    plugin_mcp_history_host: "host history",
-    plugin_mcp_step_enable: "1 · Open the connection",
-    plugin_mcp_step_client: "2 · Connect your client",
-    plugin_mcp_step_target: "3 · Targets and permissions",
-    plugin_mcp_step_prompt: "4 · Send this prompt to your Agent",
-    plugin_mcp_step_recent: "5 · Recent Agent operations",
-    plugin_mcp_token_rotate_http:
-        "The token is rotated every time you enable the Hub, so an HTTP configuration is valid only for this enable. Prefer the stdio configuration for a lasting setup.",
-    plugin_mcp_stdio_missing:
-        "Could not locate the HiFiShifter app executable. Set HIFISHIFTER_APP_EXE to its path (or open the App once) to generate the stdio configuration; its args are --mcp-stdio --mcp-plugin.",
-    plugin_mcp_example_prompt:
-        'Call hfs_get_guide with topic "start", then hfs_list_targets and hfs_get_context. Tell me which target you see and what you can change before editing anything.',
-    plugin_mcp_copy_target_id: "Copy target id",
-    plugin_mcp_target_id_copied: "Target id copied",
-    plugin_mcp_bound_sessions: "{count} MCP session bound|{count} MCP sessions bound",
-    plugin_mcp_undo_in_daw:
-        "This host owns the undo stack. Undo the Agent step from the DAW's own history.",
-    plugin_mcp_kind_capture: "Capture",
-    plugin_mcp_kind_ara_document: "ARA document",
-    plugin_mcp_target_view_attached: "editor view attached",
-    plugin_mcp_target_view_detached: "no editor view",
-    plugin_mcp_error: "Plug-in MCP request failed",
 } as const;

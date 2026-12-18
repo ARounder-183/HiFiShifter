@@ -216,13 +216,18 @@ test("services/invoke.test.ts scripted checks", async () => {
     );
 
     assertEqual(
-        buildTauriArgs("set_mcp_preferences", [true, false, 0]),
-        { tokenEnabled: true, startOnLaunch: false, preferredPort: 0 },
-        "set_mcp_preferences preferred port mapping",
+        buildTauriArgs("set_mcp_preferences", [{ tokenEnabled: true, preferredPort: null }]),
+        { tokenEnabled: true, preferredPort: 0 },
+        "set_mcp_preferences patch mapping (null port clears with the 0 sentinel)",
     );
     assertEqual(
-        buildTauriArgs("set_mcp_preferences", [false, true, null]),
-        { tokenEnabled: false, startOnLaunch: true, preferredPort: null },
-        "set_mcp_preferences automatic port mapping",
+        buildTauriArgs("set_mcp_preferences", [{ startOnLaunch: true }]),
+        { startOnLaunch: true },
+        "set_mcp_preferences patch mapping (omitted fields stay omitted)",
+    );
+    assertEqual(
+        buildTauriArgs("set_mcp_permissions", [{ editProject: true }]),
+        { editProject: true },
+        "set_mcp_permissions patch mapping",
     );
 });

@@ -1,84 +1,139 @@
 export const jaJP = {
-    mcp_title: "Agent MCP",
-    mcp_description:
-        "エージェントがローカル接続で現在のプロジェクトを確認できるようにします。既定では読み取り専用で、編集と UI 制御は明示的に有効化します。接続はこのコンピューター内に限定され、MCP を無効化するかアプリを終了すると切断されます。",
-    mcp_enable: "MCP を有効化",
-    mcp_stop_service: "MCP を停止",
-    mcp_copy_config: "接続設定をコピー",
-    mcp_copied: "設定をコピーしました",
-    mcp_config_label: "MCP クライアント設定",
-    mcp_step_enable: "1 · 接続を開く",
-    mcp_step_client: "2 · クライアントを接続",
-    mcp_step_prompt: "3 · このプロンプトをエージェントに送る",
-    mcp_readonly_hint:
-        "既定は読み取り専用です。下の権限を有効にするまでエージェントはプロジェクトを変更できません。",
-    mcp_preference_token: "アクセストークンを有効にする",
-    mcp_preference_token_hint:
-        "既定では無効です。無効の場合、同じマシン上の任意のプロセスが接続できます。信頼できる環境でのみ使用してください。有効にすると、MCP を有効化するたびに新しい token が生成されます。",
-    mcp_preference_start_on_launch: "HiFiShifter の起動時に MCP を自動で有効にする",
-    mcp_preference_start_on_launch_hint: "保存された権限とポート設定を使用します（39393 を優先）。",
-    mcp_preference_port: "MCP の優先ポート",
-    mcp_preference_port_hint:
-        "既定 39393。0 で OS 自動割り当て。使用中の場合は自動的に空きポートへフォールバックします。",
-    mcp_preferences_saved: "MCP 設定を保存しました",
-    mcp_preferences_failed: "MCP 設定の更新に失敗しました：{message}",
-    mcp_token_restarted:
-        "トークン設定が変更されたため MCP サービスを再起動しました。接続設定をコピーし直してください。",
-    mcp_status_running: "サービス実行中（ポート {port}）",
-    mcp_status_stopped: "サービス停止",
-    mcp_status_connected: "{count} 件のクライアントが接続中",
-    mcp_status_no_clients: "クライアントの接続を待機中",
-    mcp_phase_idle: "待機中",
-    mcp_phase_connected: "クライアント接続済み",
-    mcp_phase_editing: "エージェントが編集中",
-    mcp_phase_rendering: "エージェントがレンダリング中",
-    mcp_phase_waiting: "エージェントが待機中",
-    mcp_phase_stopping: "停止中",
-    mcp_permissions_label: "権限",
-    mcp_permission_edit: "エージェントによるプロジェクト編集を許可",
-    mcp_permission_edit_hint: "hfs_edit、hfs_history、ノート、voicebank レビュー書き込み。",
-    mcp_permission_ui: "エージェントによる選択と再生の制御を許可",
-    mcp_permission_ui_hint: "hfs_editor_view と hfs_transport。",
-    mcp_permission_overwrite: "既存ファイルの上書きを許可",
-    mcp_permission_overwrite_hint:
-        "許可フォルダー内のみ。現在のプロジェクトとソースメディアは上書きされません。",
-    mcp_allowed_folders: "許可フォルダー",
-    mcp_allowed_folders_empty:
-        "追加のフォルダーはありません。プレビューと書き出しはアプリ専用の出力フォルダーのみ使用します。",
-    mcp_allowed_folder_add: "フォルダーを追加...",
-    mcp_allowed_folder_remove: "削除",
-    mcp_private_output: "専用出力フォルダー：{path}",
-    mcp_client_cursor: "Cursor",
-    mcp_client_cursor_hint:
-        "Cursor：設定 > Tools & Integrations > MCP > Add custom MCP に Streamable HTTP 設定を貼り付けます。カスタムヘッダー非対応の場合は stdio ブリッジを使用してください。",
-    mcp_client_claude: "Claude Desktop",
-    mcp_client_claude_hint:
-        "Claude Desktop：設定 > Connectors > Add custom connector で Streamable HTTP 設定を使用するか、claude_desktop_config.json に stdio の項目を追加してください。",
-    mcp_client_codex: "Codex",
-    mcp_client_codex_hint:
-        "Codex：codex mcp add で stdio ブリッジを ~/.codex/config.toml に追加するか、Bearer ヘッダー付きの Streamable HTTP エンドポイントを設定してください。",
-    mcp_client_http: "Streamable HTTP",
-    mcp_client_stdio: "stdio ブリッジ",
-    mcp_copy_http: "HTTP 設定をコピー",
-    mcp_copy_stdio: "stdio 設定をコピー",
-    mcp_config_http_hint:
-        "カスタムヘッダー付きの HTTP MCP サーバーに対応するクライアント向けです。",
-    mcp_config_stdio_hint:
-        "stdio コマンドのみ対応するクライアントにおすすめです。ブリッジがトークンを自動で付与します。",
-    mcp_token_rotate_hint:
-        "MCP を再度有効化するたびにトークンは変わります。再起動後は設定をコピーし直してください。",
-    mcp_test_connection: "接続テスト",
-    mcp_test_ok: "接続正常（{ms} ms）",
-    mcp_test_failed: "接続失敗：{message}",
-    mcp_open_docs: "MCP ドキュメントを開く",
-    mcp_docs_missing: "このビルドにはドキュメントがありません。",
-    mcp_example_prompt_label: "サンプルプロンプト",
-    mcp_example_prompt:
-        'まず hfs_get_guide（topic は "start"）を呼び、次に hfs_get_context で現在のプロジェクトを確認してください。何かを変更する前に、できることを教えてください。',
-    mcp_recent_operations: "最近のエージェント操作",
-    mcp_recent_operations_empty: "エージェント操作はまだありません。",
-    mcp_undo_last_agent_step: "エージェントの直前の操作を元に戻す",
-    mcp_recent_failed: "失敗（{code}）",
+    agent_access_title: "Agent MCP",
+    agent_access_description:
+        "このコンピューター内だけで接続します。オフにすると Agent は即座に切断されます。",
+    agent_access_enable: "Agent の接続を許可",
+    agent_access_status_off: "オフ",
+    agent_access_status_waiting: "接続待ち",
+    agent_access_status_connected: "Agent 接続済み",
+    agent_access_status_editing: "Agent が編集中...",
+    agent_access_status_rendering: "Agent がレンダリング中...",
+    agent_access_status_tool_waiting: "Agent が待機中...",
+    agent_access_status_stopping: "停止中...",
+    agent_access_state_readonly: "読み取り専用",
+    agent_access_state_edit: "編集可",
+    agent_access_status_line: "{status} · {state}",
+    agent_access_target: "接続先",
+    agent_access_current_project: "現在のプロジェクト",
+    agent_access_target_empty: "編集中のオブジェクトはありません。",
+    agent_access_permission_edit: "Agent にプロジェクトの編集を許可",
+    agent_access_permission_edit_hint: "音高・音量・クリップ・MIDI を変更します。",
+    agent_access_more_permissions: "その他の権限...",
+    agent_access_permission_control: "Agent に再生と選択の制御を許可",
+    agent_access_permission_control_hint: "選択範囲の移動、ツール切替、再生を行えます。",
+    agent_access_permission_overwrite: "Agent に既存ファイルの上書きを許可",
+    agent_access_permission_overwrite_hint:
+        "許可されたフォルダー内のみ。現在のプロジェクトと元メディアは上書きされません。",
+    agent_access_allowed_folders: "アクセスを許可するフォルダー",
+    agent_access_allowed_folders_empty: "フォルダーはまだありません。",
+    agent_access_allowed_folder_add: "フォルダーを追加...",
+    agent_access_allowed_folder_remove: "削除",
+    agent_access_private_output: "プライベート出力フォルダー：{path}",
+    agent_access_permission_scope: "対象：{target}",
+    agent_access_permission_scope_project: "現在のプロジェクトが対象",
+    agent_access_copy_config: "接続設定をコピー",
+    agent_access_copied: "接続設定をコピーしました",
+    agent_access_copy_failed: "コピーに失敗しました：{message}",
+    agent_access_open_docs: "MCP ドキュメントを開く",
+    agent_access_docs_missing: "このビルドにはドキュメントが含まれていません。",
+    agent_access_close_guide: "ガイドを閉じる",
+    agent_access_guide_preview: "ガイドのプレビュー",
+    agent_access_recent_edits: "最近の変更",
+    agent_access_undo: "元に戻す",
+    agent_access_undo_last: "Agent の直前の操作を元に戻す",
+    agent_access_advanced: "詳細設定",
+    agent_access_loading: "状態を読み取り中...",
+    agent_access_error: "MCP リクエストに失敗しました：{message}",
+    agent_access_error_generic: "MCP リクエストに失敗しました",
+    agent_access_permission_saved: "権限を更新しました",
+    agent_access_permissions_failed: "権限を更新できませんでした：{message}",
+    agent_access_preferences_saved: "設定を保存しました",
+    agent_access_preferences_failed: "設定を更新できませんでした：{message}",
+    agent_access_token_restarted:
+        "セキュリティ設定が変更されたため、サービスを再起動しました。接続設定をコピーし直してください。",
+    agent_access_status_unknown: "状態不明",
+    agent_access_connection_title: "接続",
+    agent_access_test_connection: "接続テスト",
+    agent_access_test_ok: "接続は正常です（{ms} ms）",
+    agent_access_test_failed: "接続に失敗しました：{message}",
+    agent_access_connection_mode: "接続方式",
+    agent_access_mode_http: "Streamable HTTP",
+    agent_access_mode_stdio: "stdio ブリッジ",
+    agent_access_client: "クライアント",
+    agent_access_client_generic: "汎用 / わからない",
+    agent_access_client_cursor: "Cursor",
+    agent_access_client_claude: "Claude Desktop",
+    agent_access_client_codex: "Codex",
+    agent_access_client_generic_hint: "下の設定をクライアントの MCP 設定に貼り付けてください。",
+    agent_access_client_cursor_hint:
+        "Cursor：設定 > Tools & Integrations > MCP > Add custom MCP で Streamable HTTP 設定を貼り付けます。カスタムヘッダー非対応のクライアントは stdio ブリッジを使ってください。",
+    agent_access_client_claude_hint:
+        "Claude Desktop：設定 > Connectors > Add custom connector で Streamable HTTP 設定を使うか、claude_desktop_config.json に stdio エントリを追記します。",
+    agent_access_client_codex_hint:
+        "Codex：codex mcp add で stdio ブリッジを ~/.codex/config.toml に追加するか、Bearer ヘッダー付きの Streamable HTTP エンドポイントを設定します。",
+    agent_access_config_http_hint:
+        "カスタムヘッダーに対応した HTTP MCP サーバーを使うクライアント向けです。",
+    agent_access_config_stdio_hint:
+        "stdio コマンドのみ対応のクライアントに推奨。ブリッジが token を自動で付与します。",
+    agent_access_config_label: "MCP クライアント設定",
+    agent_access_copy_http: "HTTP 設定をコピー",
+    agent_access_copy_stdio: "stdio 設定をコピー",
+    agent_access_stdio_missing:
+        "HiFiShifter の実行ファイルが見つかりません。HIFISHIFTER_APP_EXE にパスを設定する（または App を一度開く）と stdio 設定を生成できます。引数は --mcp-stdio --mcp-plugin です。",
+    agent_access_token_rotate_hint:
+        "MCP を再有効化するたびに token が変わるため、サービス再起動後は設定をコピーし直してください。",
+    agent_access_security_title: "セキュリティ",
+    agent_access_token: "アクセストークンを有効にする",
+    agent_access_token_hint:
+        "既定はオフです。オフの場合、同じマシンの任意のプロセスが接続できます。信頼できる環境でのみ使用してください。オンにすると有効化ごとに新しい token を生成します。",
+    agent_access_token_always_on: "アクセストークンは常に有効で、有効化するたびに切り替わります。",
+    agent_access_token_plugin_note:
+        "アクセストークンは接続設定を通じてのみ提供され、MCP ツールの応答には含まれません。",
+    agent_access_token_rotate_plugin:
+        "Hub を有効化するたびにトークンが切り替わるため、HTTP 設定は今回の有効化でのみ有効です。継続利用には stdio 設定を使ってください。",
+    agent_access_startup_title: "起動",
+    agent_access_start_on_launch: "HiFiShifter の起動時に MCP を自動で有効にする",
+    agent_access_start_on_launch_hint: "保存された権限とポート設定を使用します（39393 を優先）。",
+    agent_access_port: "MCP の優先ポート",
+    agent_access_port_hint:
+        "既定は 39393。0 で OS が自動割り当てします。ポートが使用中の場合は App が自動で空きポートに切り替えます。",
+    agent_access_port_suffix: "ポート",
+    agent_access_diagnostics_title: "診断",
+    agent_access_guide_version: "ガイド版：{version}",
+    agent_access_doc_path: "ドキュメントパス：{path}",
+    agent_access_guide_root: "ガイドフォルダー：{path}",
+    agent_access_target_id: "オブジェクト ID：{id}",
+    agent_access_copy_target_id: "オブジェクト ID をコピー",
+    agent_access_target_id_copied: "オブジェクト ID をコピーしました",
+    agent_access_revision: "リビジョン：{revision}",
+    agent_access_view_attached: "エディタービュー接続済み",
+    agent_access_view_detached: "エディタービューなし",
+    agent_access_history_local: "ローカル履歴",
+    agent_access_history_host: "ホスト履歴",
+    agent_access_bound_sessions: "{count} 個の MCP セッションがバインド済み",
+    agent_access_host_kind: "ホスト種別：{kind}",
+    agent_access_host: "ホスト：{host}",
+    agent_access_pid: "プロセス：{pid}",
+    agent_access_target_kind_capture: "Capture セッション",
+    agent_access_target_kind_ara: "ARA ドキュメント",
+    agent_access_target_kind_project: "プロジェクト",
+    agent_access_target_details: "オブジェクトの詳細",
+    agent_access_example_prompt_label: "例のプロンプト",
+    agent_access_example_prompt:
+        'まず hfs_get_guide（topic は "start"）を呼び、次に hfs_get_context で現在のプロジェクトを確認してください。変更する前に、何ができるか教えてください。',
+    agent_access_example_prompt_plugin:
+        'まず hfs_get_guide（topic="start"）を呼び、次に hfs_list_targets と hfs_get_context を呼んでください。見えている対象と、編集前に何ができるか教えてください。',
+    agent_access_copy_prompt: "プロンプトをコピー",
+    agent_access_prompt_copied: "プロンプトをコピーしました",
+    agent_access_undo_in_daw:
+        "このホストが元に戻す履歴を管理しています。DAW の履歴から Agent の操作を元に戻してください。",
+    agent_access_edit_toast_host:
+        "Agent がプロジェクトを変更しました：{label}。DAW の履歴から元に戻してください。",
+    agent_access_edit_toast_host_untitled:
+        "Agent がプロジェクトを変更しました。DAW の履歴から元に戻してください。",
+    agent_access_undo_failed: "元に戻せませんでした：{message}",
+    agent_access_config_unavailable: "コピーできる接続設定がまだありません。",
+    agent_access_no_target_details: "表示するオブジェクトの詳細はありません。",
     mcp_agent_edit_toast: "エージェントがプロジェクトを変更しました：{label}（元に戻せます）",
     mcp_agent_edit_toast_untitled: "エージェントがプロジェクトを変更しました（元に戻せます）",
     mcp_activity_enabled: "MCP 有効",
@@ -89,9 +144,6 @@ export const jaJP = {
     mcp_activity_error: "MCP サービスエラー",
     mcp_activity_tooltip: "Agent MCP 設定を開く",
     mcp_activity_aria: "Agent MCP の状態",
-    mcp_permission_saved: "権限を更新しました",
-    mcp_permissions_failed: "権限を更新できません：{message}",
-    mcp_copy_failed: "コピーに失敗しました：{message}",
     undo_history_agent_label: "Agent：{label}",
     undo_history_agent_untitled: "Agent の編集",
     menu_file: "ファイル",
@@ -279,12 +331,10 @@ export const jaJP = {
     lang_zh_tw: "繁體中文",
     lang_ja: "日本語",
     lang_ko: "한국어",
-
     common_theme: "テーマ",
     theme_auto: "自動",
     theme_dark: "ダーク",
     theme_light: "ライト",
-
     action_play_out: "合成音を再生",
     action_pause: "一時停止",
     action_stop: "停止",
@@ -293,7 +343,6 @@ export const jaJP = {
     common_dialog_action_failed: "操作に失敗しました",
     common_loading: "読み込み中...",
     common_rendering: "レンダリング中...",
-
     panel_editor: "パラメータエディタ",
     panel_unavailable: "パネルを利用できません",
     panel_render_failed: "パネルの描画に失敗しました",
@@ -602,13 +651,10 @@ export const jaJP = {
     time_signature: "拍子記号",
     common_grid: "グリッド",
     add_clip: "+ クリップを追加",
-
     common_tracks: "トラック",
-
     track_add: "トラックを追加",
     track_add_host: "ホストトラックを追加",
     track_remove_selected: "選択トラックを削除",
-
     param_editor_short: "パラメータ",
     param_toolbar_more: "その他のパラメータ",
     pitch_requires_compose:
@@ -649,7 +695,6 @@ export const jaJP = {
     param_btn_tension: "TEN",
     param_btn_growl: "GRL",
     param_btn_breathiness: "BNS",
-
     status_ready: "準備完了",
     status_failed: "失敗",
     status_import_audio_failed: "オーディオの読み込みに失敗しました",
@@ -756,12 +801,10 @@ export const jaJP = {
     unsaved_changes_switch_desc: "切り替え前に保存しますか？",
     unsaved_changes_exit_desc: "終了前に保存しますか？",
     unsaved_changes_discard: "保存しない",
-
     status_error_prefix: "エラー",
     clipboard_error_empty: "クリップボードに貼り付けられる内容がありません",
     import_audio_failed: "メディアのインポートに失敗しました",
     status_project_version_confirmation: "プロジェクトファイルのバージョン確認",
-
     menu_open_log_folder: "ログフォルダーを開く",
     menu_export_diagnostics: "診断情報をエクスポート...",
     export_diagnostics_dialog_title: "診断情報をエクスポート",
@@ -945,7 +988,6 @@ export const jaJP = {
     status_analyzing_blocks: "ノートブロックを分析中",
     status_analyzing_waveform: "波形を分析中",
     status_stretching: "タイムストレッチ中",
-
     fb_title: "ファイルブラウザ",
     fb_file_list: "ファイル一覧",
     fb_search_placeholder: "ファイルを検索...",
@@ -963,7 +1005,6 @@ export const jaJP = {
     fb_error_load_directory: "ディレクトリを読み込めませんでした",
     fb_error_search_failed: "検索に失敗しました",
     fb_error_unknown: "不明なエラー",
-
     ctx_selected_n: "{n} 件選択中",
     ctx_delete_all: "すべて削除",
     ctx_unmute_all: "すべてのミュートを解除",
@@ -1072,7 +1113,6 @@ export const jaJP = {
     project_version_too_new_desc:
         "このプロジェクトファイルは、このアプリ（v{currentVersion}）より新しいバージョン（v{fileVersion}）で作成されています。互換性がない可能性があります。それでも読み込みを続行しますか？",
     project_version_too_new_continue: "続行して読み込む",
-
     status_save_version_confirmation: "保存バージョンの確認",
     save_version_conflict_title: "既存のプロジェクトファイルを上書きしますか？",
     save_version_conflict_desc_lower:
@@ -1097,7 +1137,6 @@ export const jaJP = {
     fade_type_label: "タイプ",
     fade_info_side_type_label: "{side}{type}",
     common_length: "長さ",
-
     gain_value_tooltip: "ゲイン：{gain}",
     gain_value_tooltip_drag: "ゲイン：{gain}（{delta}）",
     gain_host_controlled: "このゲインはホストが管理します",
@@ -1113,7 +1152,6 @@ export const jaJP = {
     color_yellow: "イエロー",
     color_red: "レッド",
     color_gray: "グレー",
-
     progress_est_remaining: "残り約 {time}",
     progress_cancel: "キャンセル",
     algo_label: "アルゴリズム",
@@ -1844,7 +1882,6 @@ export const jaJP = {
     appearance_radius_large: "大",
     appearance_radius_full: "フル",
     appearance_font: "フォント",
-
     appearance_font_system: "システム",
     appearance_font_detect: "システムフォントを検出",
     appearance_font_detecting: "検出中...",
@@ -1868,7 +1905,6 @@ export const jaJP = {
         "保存済みテーマはまだありません。インポートするか、色を変更して「適用」すると現在の外観が保存されます。",
     appearance_theme_name: "テーマ名",
     appearance_custom_theme: "カスタムテーマ",
-
     appearance_modified_count: "{count} 色を変更済み",
     appearance_color_window: "ウィンドウ背景",
     appearance_color_base: "ベースカラー",
@@ -1920,7 +1956,6 @@ export const jaJP = {
     menu_gpu_auto_select: "自動選択",
     menu_run_benchmark: "ベンチマークを実行...",
     menu_background_prerender: "バックグラウンド事前レンダリング",
-
     options_auto_reload_modified_media: "変更されたメディアファイルを自動で再読み込み",
     options_loop_new_clips: "新しいクリップのループを有効にする",
 
@@ -1994,7 +2029,6 @@ export const jaJP = {
     status_fake_stereo_scan_no_takes: "疑似ステレオ：{count} 件のクリップにテイクがありません",
     status_fake_stereo_scan_nothing: "疑似ステレオ：判定対象がありません",
     status_take_channel_mode_rejected: "テイクのチャンネルモード変更が拒否されました",
-
     benchmark_title: "推論デバイスベンチマーク",
     benchmark_desc:
         "約12秒の音声を各利用可能なデバイスのボコーダーで推論し、中央値のレイテンシを報告します。結果を参考に最速の推論デバイスを選択してください。（実行前に再生を停止し、実行中は無音になります。）",
@@ -2043,7 +2077,6 @@ export const jaJP = {
     recording_tooltip_stop: "録音を停止",
     recording_tooltip_cancel_countdown: "録音カウントダウンをキャンセル",
     recording_context_settings: "録音設定...",
-
     kb_recording_toggle: "録音の開始/停止",
     recording_error_save_settings: "録音設定の保存に失敗しました。",
     recording_error_load_devices: "オーディオデバイスの列挙に失敗しました。",
@@ -2193,7 +2226,6 @@ export const jaJP = {
     vibrato_preset_synth_desc: "高速なノコギリ波。あえて機械的に。",
     vibrato_preset_straight: "直線",
     vibrato_preset_straight_desc: "ビブラートをかけず、直線ツールが引く直線そのもの。",
-
     vibrato_shape_sine: "サイン",
     vibrato_shape_triangle: "三角",
     vibrato_shape_saw_up: "上昇ノコギリ",
@@ -2201,7 +2233,6 @@ export const jaJP = {
     vibrato_shape_square: "矩形",
     vibrato_shape_trapezoid: "台形",
     vibrato_shape_trill: "トリル段差",
-
     vibrato_section_wave: "波形",
     vibrato_section_rate: "速度",
     vibrato_section_depth: "深さ",
@@ -2245,7 +2276,6 @@ export const jaJP = {
     vibrato_preview: "プレビュー",
     vibrato_preview_fit: "フィット",
     vibrato_cycles_estimate: "約 {count} 周期",
-
     vibrato_manager_title: "ビブラートプリセット",
     vibrato_audition_play: "試聴",
     vibrato_io_export: "エクスポート",
@@ -2257,7 +2287,6 @@ export const jaJP = {
     vibrato_io_newer_version: "このファイルは新しいバージョンのアプリで書き出されました。",
     vibrato_io_read_failed: "プリセットファイルを読み込めませんでした。",
     vibrato_io_empty: "ファイルにプリセットがありません。",
-
     vibrato_audition_stop: "試聴を停止",
     menu_vibrato_presets: "ビブラートプリセット管理...",
     vibrato_manager_new: "新規",
@@ -2281,7 +2310,6 @@ export const jaJP = {
     vibrato_manager_move_up: "上へ",
     vibrato_manager_move_down: "下へ",
     vibrato_manager_open: "プリセットを管理...",
-
     vibrato_apply_preview: "選択範囲に適用",
     vibrato_preview_tabs: "プレビュー内容",
     vibrato_preview_tab_preset: "プリセット波形",
@@ -2294,10 +2322,8 @@ export const jaJP = {
     vibrato_extract_failed: "選択範囲に明確なビブラートが見つかりません。",
     vibrato_from_selection: "選択範囲から",
     vibrato_cycle_drawn: "手描き",
-
     vibrato_toolbar_label: "ビブラートプリセット",
     vibrato_adjusted: "編集中",
-
     vibrato_unit_percent: "%",
     vibrato_unit_degree: "音級",
     vibrato_unit_hz: "Hz",
@@ -2634,7 +2660,6 @@ export const jaJP = {
     //
     // 正文用 \n 分段：welcome / conclusion 的每行渲染成一个段落，readme 的每行渲染成
     // 一条列表项。这样译文不需要写 HTML，也就不会有人把标签写错。
-
     installer_macos_welcome_title: "HiFiShifter のインストールへようこそ",
     installer_macos_welcome_body:
         "このインストーラは HiFiShifter 本体、VST3・CLAP プラグイン、共有モデルライブラリをこの Mac に導入します。\n続行する前に HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してください。\nモデルライブラリは 1 か所だけに導入し、本体とすべてのプラグインで共有します。省略できません。本体側にモデルの個別ダウンロードはありません。\nNSF-HiFiGAN の重みは CC BY-NC-SA 4.0 で非商用のみ。詳細は LICENSE を参照してください。",
@@ -2800,7 +2825,6 @@ export const jaJP = {
     vb_add_stable_region: "安定区間を追加",
     vb_remove_stable_region: "安定区間を削除",
     vb_fill_silence: "無音区間を補完",
-
     panel_midi_editor: "MIDI エディター",
     midi_editor_source_empty: "編集できる MIDI クリップがありません",
     midi_editor_target: "ターゲット",
@@ -3241,86 +3265,4 @@ export const jaJP = {
     a11y_timeline_clip_unnamed: "クリップ {index}",
     a11y_time_signature_numerator: "拍子（分子）",
     a11y_time_signature_denominator: "拍子（分母）",
-    menu_accessibility_help: "キーボードとスクリーンリーダー",
-    a11y_help_description: "キャンバス編集面のキーボードショートカットとスクリーンリーダーの動作。",
-    a11y_help_nav_title: "タイムラインと MIDI ノート",
-    a11y_help_nav_body:
-        "Tab でセマンティックリストに一度入ります。矢印キーは選択を変えずにフォーカスを移動します。Enter で選択、Space で選択の切り替え、Shift+Space で範囲選択。Home / End で先頭・末尾へ移動します。",
-    a11y_help_actions_title: "編集",
-    a11y_help_actions_body:
-        "F2 でインラインの名前変更またはノートのプロパティを開きます。Delete でフォーカス項目を削除します。{modifier}+C、{modifier}+X、{modifier}+V はメニューと同じクリップボードを使います。Shift+F10 またはメニューキーで右クリックと同じコンテキストメニューを開きます。",
-    a11y_help_param_title: "パラメータ値",
-    a11y_help_param_body:
-        "パラメータリストは 5ms フレームごとではなく、曲線ごとに 1 つのオプションを公開します。パラメータを選び、再生ヘッド位置の正確な値を数値欄で編集します。ドラッグと同じアンドゥグループを使います。",
-    a11y_help_announce_title: "通知",
-    a11y_help_announce_body:
-        "保存、元に戻す、やり直し、Agent の変更は 1 つの live region で通知されます。再生ヘッドの時刻は必要時に読み取れ、連続して通知されません。",
-    a11y_help_limits_title: "既知の制限",
-    a11y_help_limits_body:
-        "canvas は視覚表示専用で、その上のセマンティックレイヤーがアクセシブルなインターフェースです。DAW プラグインではフォーカスがホストに属するため、Tab でホストウィンドウへ移動することがあります。",
-    plugin_mcp_title: "Agent MCP（プラグイン）",
-    plugin_mcp_description:
-        "この DAW ホストプロセスで 1 つのローカル MCP Hub を共有します。既定は無効です。有効にするたびに新しいベアラートークンを生成し、無効化またはホスト終了で停止します。",
-    plugin_mcp_enable: "プラグイン MCP を有効化",
-    plugin_mcp_disable: "プラグイン MCP を停止",
-    plugin_mcp_running: "実行中（ポート {port}）",
-    plugin_mcp_stopped: "停止中",
-    plugin_mcp_endpoint: "エンドポイント",
-    plugin_mcp_token: "ベアラートークン",
-    plugin_mcp_targets: "ターゲット",
-    plugin_mcp_no_targets:
-        "アクティブな HiFiShifter 編集セッション（ARA ドキュメントまたは Capture セッション）がまだありません。",
-    plugin_mcp_this_document: "このドキュメント",
-    plugin_mcp_readonly_note:
-        "各ターゲットは既定で読み取り専用です。下でターゲット編集を有効にすると、hfs_edit がカーブ、静的パラメータ、トラックのミックス状態を（Capture ターゲットではトラック名/色、テンポ、パラメータブロックも）変更できます。対応ツールは hfs_get_context.tool_availability に表示されます。",
-    plugin_mcp_permissions: "ターゲットの権限",
-    plugin_mcp_permission_edit: "Agent にこのターゲットの編集を許可",
-    plugin_mcp_permission_edit_hint:
-        "hfs_edit はパラメータカーブ、静的パラメータ、トラックのミックス状態を変更できます。Capture ターゲットではトラック名/色、テンポ、パラメータブロックも変更できます。書き込みごとに expected_revision が必要です。",
-    plugin_mcp_permission_ui: "Agent に選択と再生の操作を許可",
-    plugin_mcp_permission_ui_hint:
-        "このターゲットのビューとホストの再生操作が利用可能な場合、hfs_editor_view と hfs_transport を許可します。",
-    plugin_mcp_permission_overwrite: "既存ファイルの上書きを許可",
-    plugin_mcp_permission_overwrite_hint:
-        "許可されたフォルダーへプレビューやエクスポートを書き込むには、overwrite=true に加えてこの権限が必要です。",
-    plugin_mcp_allowed_folders: "許可するフォルダー",
-    plugin_mcp_allowed_folders_empty: "このターゲットに追加で許可されたフォルダーはありません。",
-    plugin_mcp_allowed_folder_add: "フォルダーを追加...",
-    plugin_mcp_allowed_folder_remove: "削除",
-    plugin_mcp_permission_saved: "ターゲット権限を保存しました。",
-    plugin_mcp_permissions_failed: "権限を更新できませんでした：{message}",
-    plugin_mcp_token_note:
-        "トークンはこのダイアログにのみ表示され、MCP ツールの応答には含まれません。",
-    plugin_mcp_targets_note:
-        "ターゲットはアクティブな HiFiShifter 編集セッション（ARA ドキュメントまたは Capture セッション）です。複数ある場合、Agent は hfs_use_target で選択する必要があります。",
-    plugin_mcp_guide_version: "ガイドバージョン：{version}",
-    plugin_mcp_copy_prompt: "プロンプトをコピー",
-    plugin_mcp_prompt_copied: "プロンプトをコピーしました",
-    plugin_mcp_on: "オン",
-    plugin_mcp_off: "オフ",
-    plugin_mcp_target_permissions_summary: "編集 {edit} · UI {ui} · フォルダー {files}",
-    plugin_mcp_history_local: "ローカル履歴",
-    plugin_mcp_history_host: "ホスト履歴",
-    plugin_mcp_step_enable: "1 · 接続を開く",
-    plugin_mcp_step_client: "2 · クライアントを接続",
-    plugin_mcp_step_target: "3 · ターゲットと権限",
-    plugin_mcp_step_prompt: "4 · このプロンプトを Agent に送る",
-    plugin_mcp_step_recent: "5 · 最近の Agent 操作",
-    plugin_mcp_token_rotate_http:
-        "Hub を有効にするたびにトークンが更新されるため、HTTP 設定はこの有効化の間のみ有効です。長く使う場合や stdio 設定を使ってください。",
-    plugin_mcp_stdio_missing:
-        "HiFiShifter の実行ファイルが見つかりません。HIFISHIFTER_APP_EXE にそのパスを設定する（または App を一度開く）と stdio 設定を生成できます。引数は --mcp-stdio --mcp-plugin です。",
-    plugin_mcp_example_prompt:
-        'まず hfs_get_guide（topic="start"）を呼び、続けて hfs_list_targets と hfs_get_context を呼んでください。見えるターゲットと、編集する前にできることを教えてください。',
-    plugin_mcp_copy_target_id: "ターゲット ID をコピー",
-    plugin_mcp_target_id_copied: "ターゲット ID をコピーしました",
-    plugin_mcp_bound_sessions:
-        "{count} 個の MCP セッションがバインド済み|{count} 個の MCP セッションがバインド済み",
-    plugin_mcp_undo_in_daw:
-        "このホストがアンドゥスタックを管理しています。Agent のステップは DAW の履歴から元に戻してください。",
-    plugin_mcp_kind_capture: "Capture セッション",
-    plugin_mcp_kind_ara_document: "ARA ドキュメント",
-    plugin_mcp_target_view_attached: "エディタービューあり",
-    plugin_mcp_target_view_detached: "エディタービューなし",
-    plugin_mcp_error: "プラグイン MCP リクエストに失敗しました",
 } as const;

@@ -1,83 +1,139 @@
 export const koKR = {
-    mcp_title: "Agent MCP",
-    mcp_description:
-        "에이전트가 로컬 연결로 현재 프로젝트를 확인하도록 허용합니다. 기본은 읽기 전용이며 편집과 UI 제어는 직접 켜야 합니다. 연결은 이 컴퓨터 내로 제한되며 MCP를 끄거나 앱을 종료하면 끊어집니다.",
-    mcp_enable: "MCP 사용",
-    mcp_stop_service: "MCP 서비스 중지",
-    mcp_copy_config: "연결 설정 복사",
-    mcp_copied: "설정 복사됨",
-    mcp_config_label: "MCP 클라이언트 설정",
-    mcp_step_enable: "1 · 연결 열기",
-    mcp_step_client: "2 · 클라이언트 연결",
-    mcp_step_prompt: "3 · 이 프롬프트를 에이전트에게 보내기",
-    mcp_readonly_hint:
-        "기본은 읽기 전용입니다. 아래 권한을 켜야 에이전트가 프로젝트를 수정할 수 있습니다.",
-    mcp_preference_token: "액세스 토큰 사용",
-    mcp_preference_token_hint:
-        "기본값은 꺼짐입니다. 꺼져 있으면 이 컴퓨터의 모든 프로세스가 연결할 수 있으므로 신뢰할 수 있는 환경에서만 사용하세요. 켜면 MCP를 활성화할 때마다 새 token이 생성됩니다.",
-    mcp_preference_start_on_launch: "HiFiShifter 시작 시 MCP 자동 활성화",
-    mcp_preference_start_on_launch_hint: "저장된 권한과 포트 설정을 사용합니다(39393 우선).",
-    mcp_preference_port: "MCP 우선 포트",
-    mcp_preference_port_hint:
-        "기본 39393. 0은 OS 자동 할당입니다. 사용 중이면 자동으로 빈 포트로 대체합니다.",
-    mcp_preferences_saved: "MCP 기본 설정이 저장되었습니다",
-    mcp_preferences_failed: "MCP 기본 설정을 업데이트하지 못했습니다: {message}",
-    mcp_token_restarted:
-        "토큰 설정이 변경되어 MCP 서비스가 다시 시작되었습니다. 연결 설정을 다시 복사하세요.",
-    mcp_status_running: "서비스 실행 중 (포트 {port})",
-    mcp_status_stopped: "서비스 중지됨",
-    mcp_status_connected: "클라이언트 {count}개 연결됨",
-    mcp_status_no_clients: "클라이언트 연결 대기 중",
-    mcp_phase_idle: "유휴",
-    mcp_phase_connected: "클라이언트 연결됨",
-    mcp_phase_editing: "에이전트 편집 중",
-    mcp_phase_rendering: "에이전트 렌더링 중",
-    mcp_phase_waiting: "에이전트 대기 중",
-    mcp_phase_stopping: "중지 중",
-    mcp_permissions_label: "권한",
-    mcp_permission_edit: "에이전트의 프로젝트 편집 허용",
-    mcp_permission_edit_hint: "hfs_edit, hfs_history, 노트북, voicebank 검토 쓰기.",
-    mcp_permission_ui: "에이전트의 선택 및 재생 제어 허용",
-    mcp_permission_ui_hint: "hfs_editor_view, hfs_transport.",
-    mcp_permission_overwrite: "기존 파일 덮어쓰기 허용",
-    mcp_permission_overwrite_hint:
-        "허용된 폴더 안에서만. 현재 프로젝트와 원본 미디어는 절대 덮어쓰지 않습니다.",
-    mcp_allowed_folders: "허용된 폴더",
-    mcp_allowed_folders_empty:
-        "추가 폴더가 없습니다. 미리보기와 내보내기는 앱 전용 출력 폴더만 사용합니다.",
-    mcp_allowed_folder_add: "폴더 추가...",
-    mcp_allowed_folder_remove: "제거",
-    mcp_private_output: "전용 출력 폴더: {path}",
-    mcp_client_cursor: "Cursor",
-    mcp_client_cursor_hint:
-        "Cursor: 설정 > Tools & Integrations > MCP > Add custom MCP에서 Streamable HTTP 설정을 붙여 넣으세요. 사용자 지정 헤더를 지원하지 않으면 stdio 브리지를 사용하세요.",
-    mcp_client_claude: "Claude Desktop",
-    mcp_client_claude_hint:
-        "Claude Desktop: 설정 > Connectors > Add custom connector에서 Streamable HTTP 설정을 사용하거나 claude_desktop_config.json에 stdio 항목을 추가하세요.",
-    mcp_client_codex: "Codex",
-    mcp_client_codex_hint:
-        "Codex: codex mcp add로 stdio 브리지를 ~/.codex/config.toml에 추가하거나 Bearer 헤더가 포함된 Streamable HTTP 엔드포인트를 설정하세요.",
-    mcp_client_http: "Streamable HTTP",
-    mcp_client_stdio: "stdio 브리지",
-    mcp_copy_http: "HTTP 설정 복사",
-    mcp_copy_stdio: "stdio 설정 복사",
-    mcp_config_http_hint: "사용자 지정 헤더를 지원하는 HTTP MCP 서버 클라이언트에 사용하세요.",
-    mcp_config_stdio_hint:
-        "stdio 명령만 지원하는 클라이언트에 권장합니다. 브리지가 토큰을 자동으로 붙입니다.",
-    mcp_token_rotate_hint:
-        "MCP를 다시 켤 때마다 토큰이 바뀝니다. 서비스를 다시 시작한 뒤 설정을 다시 복사하세요.",
-    mcp_test_connection: "연결 테스트",
-    mcp_test_ok: "연결 정상 ({ms} ms)",
-    mcp_test_failed: "연결 실패: {message}",
-    mcp_open_docs: "MCP 문서 열기",
-    mcp_docs_missing: "이 빌드에는 문서가 없습니다.",
-    mcp_example_prompt_label: "예제 프롬프트",
-    mcp_example_prompt:
-        '먼저 hfs_get_guide(topic: "start")를 호출하고, 다음으로 hfs_get_context로 현재 프로젝트를 확인하세요. 무엇을 바꾸기 전에 할 수 있는 일을 알려주세요.',
-    mcp_recent_operations: "최근 에이전트 작업",
-    mcp_recent_operations_empty: "아직 에이전트 작업이 없습니다.",
-    mcp_undo_last_agent_step: "에이전트의 마지막 작업 실행 취소",
-    mcp_recent_failed: "실패 ({code})",
+    agent_access_title: "Agent MCP",
+    agent_access_description: "이 컴퓨터에서만 연결합니다. 끄면 Agent가 즉시 연결 해제됩니다.",
+    agent_access_enable: "Agent 연결 허용",
+    agent_access_status_off: "꺼짐",
+    agent_access_status_waiting: "연결 대기 중",
+    agent_access_status_connected: "Agent 연결됨",
+    agent_access_status_editing: "Agent가 편집 중...",
+    agent_access_status_rendering: "Agent가 렌더링 중...",
+    agent_access_status_tool_waiting: "Agent가 대기 중...",
+    agent_access_status_stopping: "중지 중...",
+    agent_access_state_readonly: "읽기 전용",
+    agent_access_state_edit: "편집 가능",
+    agent_access_status_line: "{status} · {state}",
+    agent_access_target: "연결 대상",
+    agent_access_current_project: "현재 프로젝트",
+    agent_access_target_empty: "지금 편집 중인 객체가 없습니다.",
+    agent_access_permission_edit: "Agent에게 프로젝트 편집 허용",
+    agent_access_permission_edit_hint: "피치, 볼륨, 클립, MIDI를 편집합니다.",
+    agent_access_more_permissions: "추가 권한...",
+    agent_access_permission_control: "Agent에게 재생 및 선택 제어 허용",
+    agent_access_permission_control_hint: "선택 범위 이동, 도구 전환, 재생을 수행합니다.",
+    agent_access_permission_overwrite: "Agent에게 기존 파일 덮어쓰기 허용",
+    agent_access_permission_overwrite_hint:
+        "허용된 폴더 안에서만. 현재 프로젝트와 원본 미디어는 덮어쓰지 않습니다.",
+    agent_access_allowed_folders: "허용된 폴더",
+    agent_access_allowed_folders_empty: "아직 폴더가 없습니다.",
+    agent_access_allowed_folder_add: "폴더 추가...",
+    agent_access_allowed_folder_remove: "제거",
+    agent_access_private_output: "비공개 출력 폴더: {path}",
+    agent_access_permission_scope: "적용 대상: {target}",
+    agent_access_permission_scope_project: "현재 프로젝트에 적용",
+    agent_access_copy_config: "연결 구성 복사",
+    agent_access_copied: "연결 구성을 복사했습니다",
+    agent_access_copy_failed: "복사 실패: {message}",
+    agent_access_open_docs: "MCP 문서 열기",
+    agent_access_docs_missing: "이 빌드에는 문서가 없습니다.",
+    agent_access_close_guide: "가이드 닫기",
+    agent_access_guide_preview: "가이드 미리보기",
+    agent_access_recent_edits: "최근 변경",
+    agent_access_undo: "실행 취소",
+    agent_access_undo_last: "Agent의 마지막 단계 실행 취소",
+    agent_access_advanced: "고급 설정",
+    agent_access_loading: "상태 읽는 중...",
+    agent_access_error: "MCP 요청 실패: {message}",
+    agent_access_error_generic: "MCP 요청 실패",
+    agent_access_permission_saved: "권한이 업데이트되었습니다",
+    agent_access_permissions_failed: "권한을 업데이트하지 못했습니다: {message}",
+    agent_access_preferences_saved: "설정이 저장되었습니다",
+    agent_access_preferences_failed: "설정을 업데이트하지 못했습니다: {message}",
+    agent_access_token_restarted:
+        "보안 설정이 변경되어 서비스를 다시 시작했습니다. 연결 구성을 다시 복사하세요.",
+    agent_access_status_unknown: "상태 알 수 없음",
+    agent_access_connection_title: "연결",
+    agent_access_test_connection: "연결 테스트",
+    agent_access_test_ok: "연결 정상 ({ms} ms)",
+    agent_access_test_failed: "연결 실패: {message}",
+    agent_access_connection_mode: "연결 방식",
+    agent_access_mode_http: "Streamable HTTP",
+    agent_access_mode_stdio: "stdio 브리지",
+    agent_access_client: "클라이언트",
+    agent_access_client_generic: "일반 / 모르겠음",
+    agent_access_client_cursor: "Cursor",
+    agent_access_client_claude: "Claude Desktop",
+    agent_access_client_codex: "Codex",
+    agent_access_client_generic_hint: "아래 구성을 클라이언트의 MCP 설정에 붙여 넣으세요.",
+    agent_access_client_cursor_hint:
+        "Cursor: 설정 > Tools & Integrations > MCP > Add custom MCP에서 Streamable HTTP 구성을 붙여 넣습니다. 사용자 정의 헤더를 지원하지 않는 클라이언트는 stdio 브리지를 사용하세요.",
+    agent_access_client_claude_hint:
+        "Claude Desktop: 설정 > Connectors > Add custom connector에서 Streamable HTTP 구성을 사용하거나 claude_desktop_config.json에 stdio 항목을 추가하세요.",
+    agent_access_client_codex_hint:
+        "Codex: codex mcp add로 stdio 브리지를 ~/.codex/config.toml에 추가하거나, Bearer 헤더가 있는 Streamable HTTP 엔드포인트를 설정하세요.",
+    agent_access_config_http_hint:
+        "사용자 정의 헤더를 지원하는 HTTP MCP 서버를 쓰는 클라이언트에 적합합니다.",
+    agent_access_config_stdio_hint:
+        "stdio 명령만 지원하는 클라이언트에 권장합니다. 브리지가 token을 자동으로 넣습니다.",
+    agent_access_config_label: "MCP 클라이언트 구성",
+    agent_access_copy_http: "HTTP 구성 복사",
+    agent_access_copy_stdio: "stdio 구성 복사",
+    agent_access_stdio_missing:
+        "HiFiShifter 실행 파일을 찾을 수 없습니다. HIFISHIFTER_APP_EXE를 경로로 설정하거나 App을 한 번 열면 stdio 구성을 만들 수 있습니다. 인자는 --mcp-stdio --mcp-plugin입니다.",
+    agent_access_token_rotate_hint:
+        "MCP를 다시 활성화할 때마다 token이 바뀌므로 서비스를 재시작한 뒤 구성을 다시 복사하세요.",
+    agent_access_security_title: "보안",
+    agent_access_token: "액세스 토큰 사용",
+    agent_access_token_hint:
+        "기본값은 꺼짐입니다. 꺼져 있으면 같은 컴퓨터의 모든 프로세스가 연결할 수 있으니 신뢰할 수 있는 환경에서만 사용하세요. 켜면 활성화할 때마다 새 token이 생성됩니다.",
+    agent_access_token_always_on:
+        "액세스 토큰은 항상 켜져 있으며 Hub를 활성화할 때마다 교체됩니다.",
+    agent_access_token_plugin_note:
+        "액세스 토큰은 연결 구성을 통해서만 제공되며 MCP 도구 응답에는 나타나지 않습니다.",
+    agent_access_token_rotate_plugin:
+        "Hub를 활성화할 때마다 토큰이 교체되므로 HTTP 구성은 이번 활성화에서만 유효합니다. 오래 쓰려면 stdio 구성을 사용하세요.",
+    agent_access_startup_title: "시작",
+    agent_access_start_on_launch: "HiFiShifter 시작 시 MCP 자동 활성화",
+    agent_access_start_on_launch_hint: "저장된 권한과 포트 설정을 사용합니다(39393 우선).",
+    agent_access_port: "MCP 기본 포트",
+    agent_access_port_hint:
+        "기본 39393. 0은 OS가 자동으로 할당합니다. 포트가 사용 중이면 App이 자동으로 빈 포트로 전환합니다.",
+    agent_access_port_suffix: "포트",
+    agent_access_diagnostics_title: "진단",
+    agent_access_guide_version: "가이드 버전: {version}",
+    agent_access_doc_path: "문서 경로: {path}",
+    agent_access_guide_root: "가이드 폴더: {path}",
+    agent_access_target_id: "객체 ID: {id}",
+    agent_access_copy_target_id: "객체 ID 복사",
+    agent_access_target_id_copied: "객체 ID를 복사했습니다",
+    agent_access_revision: "리비전: {revision}",
+    agent_access_view_attached: "편집기 뷰 연결됨",
+    agent_access_view_detached: "편집기 뷰 없음",
+    agent_access_history_local: "로컬 기록",
+    agent_access_history_host: "호스트 기록",
+    agent_access_bound_sessions: "MCP 세션 {count}개 바인딩됨",
+    agent_access_host_kind: "호스트 종류: {kind}",
+    agent_access_host: "호스트: {host}",
+    agent_access_pid: "프로세스: {pid}",
+    agent_access_target_kind_capture: "Capture 세션",
+    agent_access_target_kind_ara: "ARA 문서",
+    agent_access_target_kind_project: "프로젝트",
+    agent_access_target_details: "객체 세부 정보",
+    agent_access_example_prompt_label: "예시 프롬프트",
+    agent_access_example_prompt:
+        '먼저 hfs_get_guide(topic="start")를 호출하고, 그다음 hfs_get_context로 열린 프로젝트를 확인하세요. 변경하기 전에 무엇을 할 수 있는지 알려 주세요.',
+    agent_access_example_prompt_plugin:
+        '먼저 hfs_get_guide(topic="start")를 호출하고, 그다음 hfs_list_targets와 hfs_get_context를 호출하세요. 보이는 대상과 편집 전에 무엇을 할 수 있는지 알려 주세요.',
+    agent_access_copy_prompt: "프롬프트 복사",
+    agent_access_prompt_copied: "프롬프트를 복사했습니다",
+    agent_access_undo_in_daw:
+        "이 호스트가 실행 취소 스택을 소유합니다. DAW의 기록에서 Agent 단계를 실행 취소하세요.",
+    agent_access_edit_toast_host:
+        "Agent가 프로젝트를 변경했습니다: {label}. DAW의 실행 취소 기록에서 되돌리세요.",
+    agent_access_edit_toast_host_untitled:
+        "Agent가 프로젝트를 변경했습니다. DAW의 실행 취소 기록에서 되돌리세요.",
+    agent_access_undo_failed: "실행 취소하지 못했습니다: {message}",
+    agent_access_config_unavailable: "아직 복사할 수 있는 연결 구성이 없습니다.",
+    agent_access_no_target_details: "표시할 객체 세부 정보가 없습니다.",
     mcp_agent_edit_toast: "에이전트가 프로젝트를 수정했습니다: {label} (실행 취소 가능)",
     mcp_agent_edit_toast_untitled: "에이전트가 프로젝트를 수정했습니다 (실행 취소 가능)",
     mcp_activity_enabled: "MCP 켜짐",
@@ -88,9 +144,6 @@ export const koKR = {
     mcp_activity_error: "MCP 서비스 오류",
     mcp_activity_tooltip: "Agent MCP 설정 열기",
     mcp_activity_aria: "Agent MCP 상태",
-    mcp_permission_saved: "권한이 업데이트되었습니다",
-    mcp_permissions_failed: "권한을 업데이트하지 못했습니다: {message}",
-    mcp_copy_failed: "복사 실패: {message}",
     undo_history_agent_label: "Agent: {label}",
     undo_history_agent_untitled: "Agent 편집",
     menu_file: "파일",
@@ -346,12 +399,10 @@ export const koKR = {
     lang_zh_tw: "繁體中文",
     lang_ja: "日本語",
     lang_ko: "한국어",
-
     common_theme: "테마",
     theme_auto: "자동",
     theme_dark: "다크",
     theme_light: "라이트",
-
     action_play_out: "합성음 재생",
     action_pause: "일시 정지",
     action_stop: "정지",
@@ -360,7 +411,6 @@ export const koKR = {
     common_dialog_action_failed: "작업 실패",
     common_loading: "로딩 중...",
     common_rendering: "렌더링 중...",
-
     panel_editor: "파라미터 편집기",
     panel_unavailable: "패널을 사용할 수 없음",
     panel_render_failed: "패널을 렌더링하지 못했습니다",
@@ -667,13 +717,10 @@ export const koKR = {
     time_signature: "박자표",
     common_grid: "그리드",
     add_clip: "+ 클립 추가",
-
     common_tracks: "트랙",
-
     track_add: "트랙 추가",
     track_add_host: "호스트 트랙 추가",
     track_remove_selected: "선택한 트랙 삭제",
-
     param_editor_short: "파라미터",
     param_toolbar_more: "추가 매개변수",
     pitch_requires_compose: "루트 트랙에서 Compose(C)를 활성화하여 피치 커브를 생성하세요",
@@ -711,7 +758,6 @@ export const koKR = {
     param_btn_tension: "TEN",
     param_btn_growl: "GRL",
     param_btn_breathiness: "BNS",
-
     status_ready: "준비됨",
     status_failed: "실패",
     status_import_audio_failed: "오디오 가져오기 실패",
@@ -817,12 +863,10 @@ export const koKR = {
     unsaved_changes_switch_desc: "전환하기 전에 저장하시겠습니까?",
     unsaved_changes_exit_desc: "종료하기 전에 저장하시겠습니까?",
     unsaved_changes_discard: "저장 안 함",
-
     status_error_prefix: "오류",
     clipboard_error_empty: "클립보드에 붙여넣을 내용이 없습니다",
     import_audio_failed: "미디어 가져오기에 실패했습니다",
     status_project_version_confirmation: "프로젝트 파일 버전 확인",
-
     menu_open_log_folder: "로그 폴더 열기",
     menu_export_diagnostics: "진단 정보 내보내기...",
     export_diagnostics_dialog_title: "진단 정보 내보내기",
@@ -1001,13 +1045,11 @@ export const koKR = {
     secondary_overlay_tooltip_hidden: "보조 파라미터 오버레이: 숨김\n클릭하여 표시",
     breath_tooltip_on: "하모닉 분리: 켜짐\n클릭하여 끄기",
     breath_tooltip_off: "하모닉 분리: 꺼짐\n클릭하여 켜기",
-
     common_solo: "솔로",
     status_analyzing_pitch: "피치 분석 중",
     status_analyzing_blocks: "노트 블록 분석 중",
     status_analyzing_waveform: "파형 분석 중",
     status_stretching: "타임 스트레치 중",
-
     fb_title: "파일 브라우저",
     fb_file_list: "파일 목록",
     fb_search_placeholder: "파일 검색...",
@@ -1025,7 +1067,6 @@ export const koKR = {
     fb_error_load_directory: "디렉터리를 불러오지 못했습니다",
     fb_error_search_failed: "검색에 실패했습니다",
     fb_error_unknown: "알 수 없는 오류",
-
     ctx_selected_n: "{n}개 선택됨",
     ctx_delete_all: "모두 삭제",
     ctx_unmute_all: "모두 음소거 해제",
@@ -1133,7 +1174,6 @@ export const koKR = {
     project_version_too_new_desc:
         "이 프로젝트 파일은 현재 프로그램(v{currentVersion})보다 최신 버전(v{fileVersion})으로 만들어졌습니다. 호환되지 않을 수 있습니다. 그래도 계속해서 로드를 시도하시겠습니까?",
     project_version_too_new_continue: "계속 로드",
-
     status_save_version_confirmation: "저장 버전 확인",
     save_version_conflict_title: "기존 프로젝트 파일을 덮어쓰시겠습니까?",
     save_version_conflict_desc_lower:
@@ -1158,7 +1198,6 @@ export const koKR = {
     fade_type_label: "타입",
     fade_info_side_type_label: "{side} {type}",
     common_length: "길이",
-
     gain_value_tooltip: "게인: {gain}",
     gain_value_tooltip_drag: "게인: {gain} ({delta})",
     gain_host_controlled: "이 게인은 호스트가 제어합니다",
@@ -1174,7 +1213,6 @@ export const koKR = {
     color_yellow: "노랑",
     color_red: "빨강",
     color_gray: "회색",
-
     progress_est_remaining: "약 {time} 남음",
     progress_cancel: "취소",
     algo_label: "알고리즘",
@@ -1897,7 +1935,6 @@ export const koKR = {
     menu_gpu_auto_select: "자동 선택",
     menu_run_benchmark: "벤치마크 실행...",
     menu_background_prerender: "백그라운드 사전 렌더링",
-
     options_auto_reload_modified_media: "수정된 미디어 파일 자동 다시 로드",
     options_loop_new_clips: "새 클립에 루프 사용",
 
@@ -1971,7 +2008,6 @@ export const koKR = {
     status_fake_stereo_scan_no_takes: "가짜 스테레오: {count}개 클립에 테이크가 없습니다",
     status_fake_stereo_scan_nothing: "가짜 스테레오: 판정할 대상이 없습니다",
     status_take_channel_mode_rejected: "테이크 채널 모드 변경이 거부되었습니다",
-
     benchmark_title: "추론 장치 벤치마크",
     benchmark_desc:
         "약 12초의 오디오를 각 사용 가능한 장치의 보코더로 추론하여 중간 지연 시간을 보고합니다. 결과로 가장 빠른 추론 장치를 선택하세요.（실행 전에 재생을 멈추고 실행 중에는 무음이 됩니다.）",
@@ -2019,7 +2055,6 @@ export const koKR = {
     recording_tooltip_stop: "녹음 중지",
     recording_tooltip_cancel_countdown: "녹음 카운트다운 취소",
     recording_context_settings: "녹음 설정...",
-
     kb_recording_toggle: "녹음 시작/중지",
     recording_error_save_settings: "녹음 설정 저장에 실패했습니다.",
     recording_error_load_devices: "오디오 장치를 열거하지 못했습니다.",
@@ -2167,7 +2202,6 @@ export const koKR = {
     vibrato_preset_synth_desc: "고속 톱니파. 일부러 기계적으로.",
     vibrato_preset_straight: "직선",
     vibrato_preset_straight_desc: "비브라토 없이, 직선 도구가 그리는 곧은 선.",
-
     vibrato_shape_sine: "사인",
     vibrato_shape_triangle: "삼각",
     vibrato_shape_saw_up: "상승 톱니",
@@ -2175,7 +2209,6 @@ export const koKR = {
     vibrato_shape_square: "사각",
     vibrato_shape_trapezoid: "사다리꼴",
     vibrato_shape_trill: "트릴 계단",
-
     vibrato_section_wave: "파형",
     vibrato_section_rate: "속도",
     vibrato_section_depth: "깊이",
@@ -2219,7 +2252,6 @@ export const koKR = {
     vibrato_preview: "미리보기",
     vibrato_preview_fit: "맞춤",
     vibrato_cycles_estimate: "약 {count} 주기",
-
     vibrato_manager_title: "비브라토 프리셋",
     vibrato_audition_play: "들어보기",
     vibrato_io_export: "내보내기",
@@ -2230,7 +2262,6 @@ export const koKR = {
     vibrato_io_newer_version: "이 파일은 더 새 버전의 앱에서 작성되었습니다.",
     vibrato_io_read_failed: "프리셋 파일을 읽을 수 없습니다.",
     vibrato_io_empty: "파일에 프리셋이 없습니다.",
-
     vibrato_audition_stop: "들어보기 중지",
     menu_vibrato_presets: "비브라토 프리셋 관리...",
     vibrato_manager_new: "새로 만들기",
@@ -2253,7 +2284,6 @@ export const koKR = {
     vibrato_manager_move_up: "위로",
     vibrato_manager_move_down: "아래로",
     vibrato_manager_open: "프리셋 관리...",
-
     vibrato_apply_preview: "선택 범위에 적용",
     vibrato_preview_tabs: "미리보기 내용",
     vibrato_preview_tab_preset: "프리셋 파형",
@@ -2266,10 +2296,8 @@ export const koKR = {
     vibrato_extract_failed: "선택 범위에서 뚜렷한 비브라토를 찾지 못했습니다.",
     vibrato_from_selection: "선택 범위에서",
     vibrato_cycle_drawn: "직접 그린",
-
     vibrato_toolbar_label: "비브라토 프리셋",
     vibrato_adjusted: "편집됨",
-
     vibrato_unit_percent: "%",
     vibrato_unit_degree: "음계",
     vibrato_unit_hz: "Hz",
@@ -2600,7 +2628,6 @@ export const koKR = {
     //
     // 正文用 \n 分段：welcome / conclusion 的每行渲染成一个段落，readme 的每行渲染成
     // 一条列表项。这样译文不需要写 HTML，也就不会有人把标签写错。
-
     installer_macos_welcome_title: "HiFiShifter 설치를 시작합니다",
     installer_macos_welcome_body:
         "이 설치 프로그램은 HiFiShifter 앱, VST3·CLAP 플러그인, 공유 모델 라이브러리를 이 Mac에 설치합니다.\n계속하기 전에 HiFiShifter와 플러그인을 불러온 모든 DAW를 종료하세요.\n모델 라이브러리는 한 번만 설치되어 앱과 모든 플러그인이 함께 사용합니다. 건너뛸 수 없습니다. 앱 안에 모델을 따로 내려받는 기능은 없습니다.\nNSF-HiFiGAN 가중치는 CC BY-NC-SA 4.0으로 비상업적 용도로만 사용할 수 있습니다. 자세한 내용은 LICENSE를 참조하세요.",
@@ -2765,7 +2792,6 @@ export const koKR = {
     vb_add_stable_region: "안정 구간 추가",
     vb_remove_stable_region: "안정 구간 제거",
     vb_fill_silence: "무음 구간 채우기",
-
     panel_midi_editor: "MIDI 편집기",
     midi_editor_source_empty: "편집할 MIDI 클립이 없습니다",
     midi_editor_target: "대상",
@@ -3204,84 +3230,4 @@ export const koKR = {
     a11y_timeline_clip_unnamed: "클립 {index}",
     a11y_time_signature_numerator: "박자표(분자)",
     a11y_time_signature_denominator: "박자표(분모)",
-    menu_accessibility_help: "키보드 및 화면 읽기",
-    a11y_help_description: "캔버스 편집 영역의 키보드 단축키와 스크린 리더 동작.",
-    a11y_help_nav_title: "타임라인 및 MIDI 노트",
-    a11y_help_nav_body:
-        "Tab으로 시맨틱 목록에 한 번 진입합니다. 화살표 키는 선택을 바꾸지 않고 포커스를 이동합니다. Enter는 선택, Space는 선택 전환, Shift+Space는 범위 선택입니다. Home/End는 첫 항목과 마지막 항목으로 이동합니다.",
-    a11y_help_actions_title: "편집",
-    a11y_help_actions_body:
-        "F2는 인라인 이름 변경 또는 노트 속성을 엽니다. Delete는 포커스 항목을 삭제합니다. {modifier}+C, {modifier}+X, {modifier}+V는 메뉴와 같은 클립보드를 사용합니다. Shift+F10 또는 메뉴 키는 마우스 오른쪽 버튼과 같은 컨텍스트 메뉴를 엽니다.",
-    a11y_help_param_title: "파라미터 값",
-    a11y_help_param_body:
-        "파라미터 목록은 5ms 프레임마다가 아니라 곡선당 하나의 옵션을 제공합니다. 파라미터를 고른 뒤 값 필드에서 재생 헤드 위치의 정확한 값을 편집합니다. 드래그와 같은 실행 취소 그룹을 사용합니다.",
-    a11y_help_announce_title: "알림",
-    a11y_help_announce_body:
-        "저장, 실행 취소, 다시 실행, Agent 변경은 하나의 live region으로 알립니다. 재생 헤드 시간은 필요할 때 읽을 수 있으며 연속으로 알리지 않습니다.",
-    a11y_help_limits_title: "알려진 제한",
-    a11y_help_limits_body:
-        "canvas는 시각적 표현만 담당하며, 그 위의 시맨틱 레이어가 접근 가능한 인터페이스입니다. DAW 플러그인에서는 포커스가 호스트에 속하므로 Tab으로 호스트 창으로 이동할 수 있습니다.",
-    plugin_mcp_title: "Agent MCP(플러그인)",
-    plugin_mcp_description:
-        "이 DAW 호스트 프로세스는 로컬 MCP Hub 하나를 공유합니다. 기본값은 꺼짐이며, 활성화할 때마다 새 베어러 토큰을 생성하고 비활성화하거나 호스트를 닫으면 중지됩니다.",
-    plugin_mcp_enable: "플러그인 MCP 활성화",
-    plugin_mcp_disable: "플러그인 MCP 중지",
-    plugin_mcp_running: "실행 중(포트 {port})",
-    plugin_mcp_stopped: "중지됨",
-    plugin_mcp_endpoint: "엔드포인트",
-    plugin_mcp_token: "베어러 토큰",
-    plugin_mcp_targets: "대상",
-    plugin_mcp_no_targets:
-        "활성 HiFiShifter 편집 세션(ARA 문서 또는 Capture 세션)이 아직 없습니다.",
-    plugin_mcp_this_document: "이 문서",
-    plugin_mcp_readonly_note:
-        "각 대상은 기본적으로 읽기 전용입니다. 아래에서 대상 편집을 켜면 hfs_edit가 곡선, 정적 매개변수, 트랙 믹스 상태를 변경할 수 있으며 Capture 대상에서는 트랙 이름/색, 템포, 매개변수 블록도 변경할 수 있습니다. 지원 도구는 hfs_get_context.tool_availability에 나열됩니다.",
-    plugin_mcp_permissions: "대상 권한",
-    plugin_mcp_permission_edit: "Agent가 이 대상을 편집하도록 허용",
-    plugin_mcp_permission_edit_hint:
-        "hfs_edit는 매개변수 곡선, 정적 매개변수, 트랙 믹스 상태를 변경할 수 있으며 Capture 대상에서는 트랙 이름/색, 템포, 매개변수 블록도 변경할 수 있습니다. 모든 쓰기에는 expected_revision이 필요합니다.",
-    plugin_mcp_permission_ui: "Agent가 선택 및 재생을 제어하도록 허용",
-    plugin_mcp_permission_ui_hint:
-        "이 대상의 보기와 호스트 재생 제어를 사용할 수 있을 때 hfs_editor_view와 hfs_transport를 허용합니다.",
-    plugin_mcp_permission_overwrite: "기존 파일 덮어쓰기 허용",
-    plugin_mcp_permission_overwrite_hint:
-        "허용된 폴더의 미리보기 또는 내보내기 출력에는 overwrite=true와 함께 이 권한이 필요합니다.",
-    plugin_mcp_allowed_folders: "허용된 폴더",
-    plugin_mcp_allowed_folders_empty: "이 대상에 추가로 허용된 폴더가 없습니다.",
-    plugin_mcp_allowed_folder_add: "폴더 추가...",
-    plugin_mcp_allowed_folder_remove: "제거",
-    plugin_mcp_permission_saved: "대상 권한을 저장했습니다.",
-    plugin_mcp_permissions_failed: "권한을 업데이트하지 못했습니다: {message}",
-    plugin_mcp_token_note: "토큰은 이 대화 상자에만 표시되며 MCP 도구 응답에는 포함되지 않습니다.",
-    plugin_mcp_targets_note:
-        "대상은 활성 HiFiShifter 편집 세션(ARA 문서 또는 Capture 세션)입니다. 대상이 여러 개이면 Agent가 hfs_use_target으로 선택해야 합니다.",
-    plugin_mcp_guide_version: "가이드 버전: {version}",
-    plugin_mcp_copy_prompt: "프롬프트 복사",
-    plugin_mcp_prompt_copied: "프롬프트 복사됨",
-    plugin_mcp_on: "켜짐",
-    plugin_mcp_off: "꺼짐",
-    plugin_mcp_target_permissions_summary: "편집 {edit} · UI {ui} · 폴더 {files}",
-    plugin_mcp_history_local: "로컬 기록",
-    plugin_mcp_history_host: "호스트 기록",
-    plugin_mcp_step_enable: "1 · 연결 열기",
-    plugin_mcp_step_client: "2 · 클라이언트 연결",
-    plugin_mcp_step_target: "3 · 대상과 권한",
-    plugin_mcp_step_prompt: "4 · 이 프롬프트를 Agent에게 보내기",
-    plugin_mcp_step_recent: "5 · 최근 Agent 작업",
-    plugin_mcp_token_rotate_http:
-        "Hub를 활성화할 때마다 토큰이 바뀌므로 HTTP 구성은 이번 활성화에서만 유효합니다. 오래 쓰려면 stdio 구성을 사용하세요.",
-    plugin_mcp_stdio_missing:
-        "HiFiShifter 실행 파일을 찾지 못했습니다. HIFISHIFTER_APP_EXE를 그 경로로 설정하거나 App을 한 번 열면 stdio 구성을 만들 수 있습니다. 인수는 --mcp-stdio --mcp-plugin입니다.",
-    plugin_mcp_example_prompt:
-        '먼저 hfs_get_guide(topic="start")를 호출한 다음 hfs_list_targets와 hfs_get_context를 호출하세요. 보이는 대상과 편집하기 전에 무엇을 할 수 있는지 알려 주세요.',
-    plugin_mcp_copy_target_id: "대상 ID 복사",
-    plugin_mcp_target_id_copied: "대상 ID 복사됨",
-    plugin_mcp_bound_sessions: "{count}개 MCP 세션 바인딩됨|{count}개 MCP 세션 바인딩됨",
-    plugin_mcp_undo_in_daw:
-        "이 호스트가 실행 취소 스택을 관리합니다. Agent 단계는 DAW의 자체 기록에서 실행 취소하세요.",
-    plugin_mcp_kind_capture: "Capture 세션",
-    plugin_mcp_kind_ara_document: "ARA 문서",
-    plugin_mcp_target_view_attached: "편집기 보기 연결됨",
-    plugin_mcp_target_view_detached: "편집기 보기 없음",
-    plugin_mcp_error: "플러그인 MCP 요청 실패",
 } as const;

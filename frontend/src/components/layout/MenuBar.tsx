@@ -99,11 +99,8 @@ import { AutoBackupDialog } from "./AutoBackupDialog";
 const RenderCacheDialog = lazy(() =>
     import("./RenderCacheDialog").then((module) => ({ default: module.RenderCacheDialog })),
 );
-const McpDialog = lazy(() =>
-    import("./McpDialog").then((module) => ({ default: module.McpDialog })),
-);
-const PluginMcpDialog = lazy(() =>
-    import("./PluginMcpDialog").then((module) => ({ default: module.PluginMcpDialog })),
+const AgentAccessDialog = lazy(() =>
+    import("./AgentAccessDialog").then((module) => ({ default: module.AgentAccessDialog })),
 );
 const VibratoDialog = lazy(() =>
     import("./VibratoDialog").then((module) => ({ default: module.VibratoDialog })),
@@ -117,7 +114,6 @@ const BenchmarkDialog = lazy(() =>
     import("./BenchmarkDialog").then((module) => ({ default: module.BenchmarkDialog })),
 );
 import { AboutDialog } from "./AboutDialog";
-import { AccessibilityHelpDialog } from "./AccessibilityHelpDialog";
 import { useLogVerbosityMenu } from "./useLogVerbosityMenu";
 import { isMobileForm } from "../../services/hostDetect";
 
@@ -258,7 +254,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     // 避免用户以为点击没生效而反复触发。
     const [diagnosticsExporting, setDiagnosticsExporting] = useState(false);
     const [aboutDialogOpen, setAboutDialogOpen] = useState(false);
-    const [accessibilityHelpOpen, setAccessibilityHelpOpen] = useState(false);
     // 纯通知对话框（取代此前的 window.alert）：错误报告用标题 + 正文两段。
     const [notice, setNotice] = useState<{
         title: React.ReactNode;
@@ -1545,7 +1540,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         },
         {
             key: "agent-mcp",
-            label: isPluginMode() ? tf("plugin_mcp_title") : t("mcp_title"),
+            label: t("agent_access_title"),
             separatorBefore: true,
             onSelect: () => setMcpDialogOpen(true),
         },
@@ -1619,12 +1614,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             // 详见 editor/plugin_diagnostics.rs。
             disabled: diagnosticsExporting,
             onSelect: () => void handleExportDiagnostics(),
-        },
-        {
-            key: "accessibility-help",
-            label: tf("menu_accessibility_help"),
-            separatorBefore: true,
-            onSelect: () => setAccessibilityHelpOpen(true),
         },
         {
             key: "about",
@@ -1748,11 +1737,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             ) : null}
             {mcpDialogOpen ? (
                 <Suspense fallback={null}>
-                    {isPluginMode() ? (
-                        <PluginMcpDialog open onOpenChange={setMcpDialogOpen} />
-                    ) : (
-                        <McpDialog open onOpenChange={setMcpDialogOpen} />
-                    )}
+                    <AgentAccessDialog open onOpenChange={setMcpDialogOpen} />
                 </Suspense>
             ) : null}
 
@@ -1859,10 +1844,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
 
             {/* 关于对话框：简介 + 版本 + Commit（可点击跳转源码快照）+ 仓库链接 */}
             <AboutDialog open={aboutDialogOpen} onOpenChange={setAboutDialogOpen} />
-            <AccessibilityHelpDialog
-                open={accessibilityHelpOpen}
-                onOpenChange={setAccessibilityHelpOpen}
-            />
 
             {/* 错误报告：取代此前的 window.alert（原生弹窗在 Tauri 里不可主题化、
                 按钮不可本地化）。标题与正文分开，便于放系统错误原文。 */}

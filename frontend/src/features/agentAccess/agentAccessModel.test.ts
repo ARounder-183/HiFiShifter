@@ -1,0 +1,183 @@
+import { describe, expect, it } from "vitest";
+
+import type { McpStatus, PluginMcpStatus } from "../../services/api/mcp";
+import {
+    mergeAgentAccessSelection,
+    selectedAgentAccessTarget,
+    toAgentAccessView,
+} from "./agentAccessModel";
+
+function appStatus(overrides: Partial<McpStatus> = {}): McpStatus {
+    return {
+        ok: true,
+        enabled: true,
+        token_enabled: true,
+        start_on_launch: false,
+        preferred_port: 39393,
+        port: 39393,
+        endpoint: "http://127.0.0.1:39393/mcp",
+        auth_required: true,
+        permissions: {
+            edit_project: true,
+            control_ui: false,
+            allow_overwrite: true,
+            file_roots: ["D:/audio"],
+            private_root: "D:/private",
+        },
+        activity: {
+            connected_sessions: 1,
+            active_calls: 0,
+            phase: "connected",
+            last: null,
+        },
+        recent_operations: [
+            { tool: "hfs_edit", label: "shift curve", ok: true, at_ms: 10 },
+            { tool: "hfs_get_context", label: "read", ok: true, at_ms: 20 },
+            { tool: "hfs_edit", label: "bad edit", ok: false, at_ms: 30 },
+        ],
+        guide_version: "2026-12-19.2",
+        client_config: { mcpServers: {} },
+        client_config_stdio: { mcpServers: {} },
+        ...overrides,
+    };
+}
+
+function pluginStatus(overrides: Partial<PluginMcpStatus> = {}): PluginMcpStatus {
+    return {
+        ok: true,
+        surface: "plugin",
+        enabled: true,
+        port: 51234,
+        endpoint: "http://127.0.0.1:51234/mcp",
+        token_required: true,
+        targets: [
+            {
+                target_id: "capture:1:7",
+                name: "Capture 7",
+                kind: "capture",
+                host_kind: "capture",
+                view_attached: true,
+                permissions: {
+                    edit_document: true,
+                    control_ui: false,
+                    allow_overwrite: false,
+                    file_roots: ["D:/out"],
+                },
+                revision: "rev-1",
+                capabilities_summary: {
+                    edit: true,
+                    control_ui: false,
+                    files: ["D:/out"],
+                    history_backend: "local",
+                    transport_control: false,
+                },
+                bound_sessions: 2,
+                is_current: true,
+            },
+            {
+                target_id: "doc:1:3",
+                name: "Song",
+                kind: "ara-document",
+                host_kind: "native",
+                view_attached: false,
+                permissions: {
+                    edit_document: false,
+                    control_ui: false,
+                    allow_overwrite: false,
+                    file_roots: [],
+                },
+                revision: "rev-2",
+                capabilities_summary: {
+                    edit: false,
+                    control_ui: false,
+                    files: [],
+                    history_backend: "host",
+                    transport_control: true,
+                },
+                bound_sessions: 0,
+                is_current: false,
+            },
+        ],
+        current_target_id: "capture:1:7",
+        activity: {
+            connected_sessions: 1,
+            active_calls: 0,
+            phase: "connected",
+            last: null,
+        },
+        recent_operations: [],
+        client_config: null,
+        client_config_stdio: null,
+        ...overrides,
+    };
+}
+
+describe("toAgentAccessView", () => {
+    it("normalizes the App status into one target with unified permission names", () => {
+        const view = toAgentAccessView("app", appStatus(), {
+            ok: true,
+            source: "resource",
+            doc_path: "C:/docs/mcp.md",
+            guide_version: "2026-12-19.2",
+        });
+        expect(view.surface).toBe("app");
+        expect(view.targets).toHaveLength(1);
+        expect(view.targets[0].id).toBe("app");
+        expect(view.targets[0].kind).toBe("project");
+        expect(view.targets[0].permissions).toEqual({
+            edit: true,
+            controlUi: false,
+            overwrite: true,
+            fileRoots: ["D:/audio"],
+            privateRoot: "D:/private",
+        });
+        expect(view.capabilities).toEqual({
+            startupPreferences: true,
+            portPreference: true,
+            tokenPreference: true,
+            multipleTargets: false,
+        });
+        expect(view.docs.available).toBe(true);
+        expect(view.docs.source).toBe("resource");
+        expect(view.connection.tokenEnabled).toBe(true);
+    });
+
+    it("normalizes plug-in targets and keeps the current target selected", () => {
+        const view = toAgentAccessView("plugin", pluginStatus(), null);
+        expect(view.surface).toBe("plugin");
+        expect(view.targets.map((target) => target.id)).toEqual(["capture:1:7", "doc:1:3"]);
+        expect(view.selectedTargetId).toBe("capture:1:7");
+        expect(view.targets[0].permissions.edit).toBe(true);
+        expect(view.targets[0].historyBackend).toBe("local");
+        expect(view.targets[1].historyBackend).toBe("host");
+        expect(view.targets[1].kind).toBe("ara-document");
+        expect(view.capabilities.multipleTargets).toBe(true);
+        expect(view.capabilities.startupPreferences).toBe(false);
+        expect(view.connection.tokenEnabled).toBe(true);
+        expect(view.docs.source).toBe("embedded");
+        expect(view.docs.available).toBe(true);
+    });
+
+    it("keeps only successful hfs_edit records for the recent-changes list", () => {
+        const view = toAgentAccessView("app", appStatus(), null);
+        expect(view.recentEdits).toHaveLength(1);
+        expect(view.recentEdits[0].label).toBe("shift curve");
+        expect(view.recentEdits[0].tool).toBe("hfs_edit");
+    });
+
+    it("reports missing docs only when no path, markdown or bundle source exists", () => {
+        const view = toAgentAccessView("app", appStatus(), { ok: true, source: "missing" });
+        expect(view.docs.available).toBe(false);
+        expect(view.docs.source).toBe("missing");
+    });
+
+    it("keeps a valid selection and falls back to the current target", () => {
+        const view = toAgentAccessView("plugin", pluginStatus(), null);
+        expect(selectedAgentAccessTarget(view)?.id).toBe("capture:1:7");
+        const switched = mergeAgentAccessSelection(view, "doc:1:3");
+        expect(switched.selectedTargetId).toBe("doc:1:3");
+        expect(switched.targets.find((target) => target.id === "doc:1:3")?.selected).toBe(true);
+        const stale = mergeAgentAccessSelection(view, "missing:target");
+        expect(stale.selectedTargetId).toBe("capture:1:7");
+    });
+});
