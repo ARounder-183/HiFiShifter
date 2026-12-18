@@ -36,6 +36,17 @@ Require at least one treeitem inside the timeline tree (needs a project with cli
 .PARAMETER Output
 Write the JSON report to this path.
 
+.PARAMETER WaitSeconds
+How long to keep polling for the WebView page and its semantic Tree after the
+window appears (default 30). A debug build backed by Vite needs a few seconds
+to hydrate; a one-shot read right after window creation sees the pre-hydration
+WebView2 error page and is not a valid accessibility result.
+
+.PARAMETER AllowUnnamedClass
+Control class names that are WebView2 internals (not product controls) and are
+reported separately instead of counted as unnamed focusable failures. Defaults
+to EmbeddedBrowserTabRootView, the WebView2 tab root that is always focusable.
+
 .PARAMETER ReportOnly
 Always exit 0, even when a check fails.
 #>
@@ -47,6 +58,8 @@ param(
     [int]$MaxUnnamedFocusable = 0,
     [switch]$RequireTreeItem,
     [string]$Output,
+    [int]$WaitSeconds = 30,
+    [string[]]$AllowUnnamedClass = @('EmbeddedBrowserTabRootView'),
     [switch]$ReportOnly
 )
 
@@ -164,31 +177,47 @@ try {
         }
         $launched.Refresh()
         if ($launched.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Timed out waiting for the app window' }
-        Start-Sleep -Seconds 3
     }
 
-    if ($WindowHandle) {
-        $rootElement = $AE::FromHandle([IntPtr]$WindowHandle)
-        try { $windowTitles.Add([string]$rootElement.Current.Name) } catch { }
-        Walk-Tree $rootElement
-    } else {
-        $root = $AE::RootElement
-        $condition = New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, [int]$ProcessId)
-        $windows = $root.FindAll($TS::Children, $condition)
-        if ($windows.Count -eq 0) { throw "No top-level UIA windows found for process $ProcessId" }
-        foreach ($window in $windows) {
-            try { $windowTitles.Add([string]$window.Current.Name) } catch { }
-            Walk-Tree $window
+    # Poll instead of one fixed sleep: in a debug build the Vite page hydrates
+    # after the window already exists. Reading too early sees WebView2's
+    # "connection refused" error page, which is not a product accessibility
+    # result. Keep reading until the timeline semantic Tree appears.
+    $deadline = (Get-Date).AddSeconds([Math]::Max($WaitSeconds, 1))
+    do {
+        $script:nodes.Clear()
+        $windowTitles.Clear()
+        if ($WindowHandle) {
+            $rootElement = $AE::FromHandle([IntPtr]$WindowHandle)
+            try { $windowTitles.Add([string]$rootElement.Current.Name) } catch { }
+            Walk-Tree $rootElement
+        } else {
+            $root = $AE::RootElement
+            $condition = New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, [int]$ProcessId)
+            $windows = $root.FindAll($TS::Children, $condition)
+            if ($windows.Count -eq 0) {
+                if ((Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500; continue }
+                throw "No top-level UIA windows found for process $ProcessId"
+            }
+            foreach ($window in $windows) {
+                try { $windowTitles.Add([string]$window.Current.Name) } catch { }
+                Walk-Tree $window
+            }
         }
-    }
+        $readyTrees = @($script:nodes | Where-Object { $_.ControlType -eq 'ControlType.Tree' }).Count
+        if ($readyTrees -gt 0 -or (Get-Date) -ge $deadline) { break }
+        Start-Sleep -Milliseconds 500
+    } while ($true)
 
     $nodes = $script:nodes.ToArray()
     $documents = @($nodes | Where-Object { $_.ControlType -eq 'ControlType.Document' })
     $trees = @($nodes | Where-Object { $_.ControlType -eq 'ControlType.Tree' })
     $treeItems = @($nodes | Where-Object { $_.ControlType -eq 'ControlType.TreeItem' })
-    $unnamed = @($nodes | Where-Object {
+    $unnamedAll = @($nodes | Where-Object {
         $_.IsKeyboardFocusable -and -not $_.IsOffscreen -and [string]::IsNullOrWhiteSpace($_.Name)
     })
+    $unnamed = @($unnamedAll | Where-Object { $AllowUnnamedClass -notcontains $_.ClassName })
+    $unnamedAllowed = @($unnamedAll | Where-Object { $AllowUnnamedClass -contains $_.ClassName })
     $initializing = @($nodes | Where-Object { $_.Name -match 'initializing' })
     $initializingTitles = @($windowTitles | Where-Object { $_ -match 'initializing' })
 
@@ -214,6 +243,10 @@ try {
         TreeNames = @($trees | ForEach-Object { $_.Name })
         UnnamedFocusableCount = $unnamed.Count
         UnnamedFocusable = @($unnamed | Select-Object -First 50 | ForEach-Object {
+            [ordered]@{ ControlType = $_.ControlType; ClassName = $_.ClassName; AutomationId = $_.AutomationId }
+        })
+        UnnamedFocusableAllowedCount = $unnamedAllowed.Count
+        UnnamedFocusableAllowed = @($unnamedAllowed | Select-Object -First 50 | ForEach-Object {
             [ordered]@{ ControlType = $_.ControlType; ClassName = $_.ClassName; AutomationId = $_.AutomationId }
         })
         HasInitializingName = ($initializing.Count -gt 0 -or $initializingTitles.Count -gt 0)

@@ -104,6 +104,11 @@ is not stuck on `initializing`. It is opt-in because it needs a running GUI:
 pwsh scripts/checks/uia-smoke.ps1 -ProcessId <pid> -Output uia-report.json
 ```
 
+The script polls for up to 30 seconds for the timeline semantic Tree (a debug
+build's Vite page hydrates after the window appears) and reports WebView2's own
+`EmbeddedBrowserTabRootView` separately as an allow-listed internal instead of
+counting it as an unnamed product control.
+
 See [`docs/accessibility-manual-test.md`](accessibility-manual-test.md) for the
 manual screen-reader acceptance script (NVDA / VoiceOver / Orca).
 
