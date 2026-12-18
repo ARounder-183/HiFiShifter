@@ -15,7 +15,6 @@ const DEFAULT_VISIBLE_KEYS = [
     "agent_access_title",
     "agent_access_description",
     "agent_access_enable",
-    "agent_access_status_off",
     "agent_access_status_waiting",
     "agent_access_status_connected",
     "agent_access_status_editing",
@@ -26,7 +25,6 @@ const DEFAULT_VISIBLE_KEYS = [
     "agent_access_state_edit",
     "agent_access_status_line",
     "agent_access_target",
-    "agent_access_current_project",
     "agent_access_target_empty",
     "agent_access_permission_edit",
     "agent_access_permission_edit_hint",
@@ -59,13 +57,11 @@ const DEFAULT_VISIBLE_KEYS = [
     "agent_access_preferences_saved",
     "agent_access_preferences_failed",
     "agent_access_token_restarted",
-    "agent_access_status_unknown",
     "agent_access_undo_in_daw",
     "agent_access_edit_toast_host",
     "agent_access_edit_toast_host_untitled",
     "agent_access_undo_failed",
     "agent_access_config_unavailable",
-    "agent_access_no_target_details",
 ] as const;
 
 const JARGON = [
