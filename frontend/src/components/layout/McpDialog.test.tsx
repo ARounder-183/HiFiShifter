@@ -152,6 +152,23 @@ describe("McpDialog option updates", () => {
         await vi.waitFor(() => expect(tokenSwitch.getAttribute("aria-checked")).toBe("true"));
     });
 
+    it("shows an explicit diagnostic when the installed docs bundle is missing", async () => {
+        const { mcpApi } = await import("../../services/api/mcp");
+        vi.mocked(mcpApi.guideInfo).mockResolvedValue({
+            ok: true,
+            source: "missing",
+            doc_path: null,
+            resource_dir: "C:\\HiFiShifter",
+        });
+        await renderDialog();
+
+        expect(document.body.textContent).toContain(enUS.mcp_docs_missing);
+        const button = Array.from(document.body.querySelectorAll("button")).find(
+            (element) => element.textContent?.trim() === enUS.mcp_open_docs,
+        );
+        expect(button?.disabled).toBe(true);
+    });
+
     it("serializes rapid preference changes so the latest values survive", async () => {
         const first = deferred();
         const second = deferred();

@@ -148,6 +148,16 @@ function Copy-AppRuntimeDlls([string]$Destination) {
     }
 }
 
+# [Why the docs bundle is staged from the manifest instead of hand-copied] Windows x86_64 builds
+# the App with `tauri build --no-bundle` and assembles the installer/portable payload itself, so
+# Tauri's bundle.resources staging does not reach the final artifacts. The same manifest + helper
+# used by the Unix packagers is the only list; the helper also asserts every required file exists
+# after copying, turning a missing doc into a build failure rather than a silent partial package.
+function Write-McpDocs([string]$Destination) {
+    node (Join-Path $root 'scripts\release\stage-mcp-docs.mjs') --out $Destination
+    Assert-Ok 'MCP docs bundle staging'
+}
+
 # Model weights are not in the repo (see scripts/setup/fetch-models.py): fetch if missing, and a
 # run over existing files is just a directory scan. CI caches the extracted result in
 # actions/cache keyed by the manifest hash, so this usually does nothing here.
@@ -320,6 +330,7 @@ if ($Target -eq 'All' -or $Target -eq 'Plugin') {
     # copy in the bundle would charge the user's disk a second time for the same weights. For
     # manual-copy installs, use the portable zip instead.
     Copy-Item "$modelsSource\models.json" "$resources\models"
+    Write-McpDocs $resources
 
     # Native loader: the host loads this thin DLL, which in turn pulls up the adjacent Rust engine by absolute path.
     $objDir = Join-Path ([IO.Path]::GetTempPath()) ("hfs-loader-" + [Guid]::NewGuid().ToString('N'))
@@ -361,6 +372,7 @@ if ($Target -eq 'All' -or $Target -eq 'Plugin' -or $Target -eq 'Clap') {
         Where-Object { $_.Name -ne 'sdk' } |
         Copy-Item -Destination (Join-Path $clapRes 'frontend') -Recurse
     Copy-Item (Join-Path $modelsSource 'models.json') (Join-Path $clapRes 'models')
+    Write-McpDocs $clapRes
     # [Why SoundTouchDLL.dll also goes into the CLAP resource directory] All three formats now
     # compile the same kernel: SoundTouch switched from `#[link]` to runtime libloading, whose
     # candidate paths include next to the module and the sibling `<stem>-resources`. VST3 puts
@@ -399,6 +411,7 @@ function Write-AppPayload {
     Copy-AppRuntimeDlls $app
     New-Item -ItemType Directory -Force "$app\models" | Out-Null
     Copy-Item "$modelsSource\models.json" "$app\models"
+    Write-McpDocs $app
     Write-Host "App payload: $app" -ForegroundColor Green
 }
 
@@ -573,7 +586,7 @@ if ($Target -eq 'All') {
 }
 
 if ($Target -eq 'Installer') {
-    foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh') {
+    foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'app\docs\mcp.md', 'app\skills\hfs-use\SKILL.md') {
         if (!(Test-Path (Join-Path $stage $required))) {
             throw "dist\_stage\installer is missing ${required}: run .\scripts\build\build.ps1 -Target All first"
         }
@@ -668,9 +681,14 @@ Copy-Item "$built\HiFiShifter.exe" $portable
 Copy-AppRuntimeDlls $portable
 Copy-Item $modelsSource "$portable\models" -Recurse
 Copy-Item $licenses $portable -Recurse
+Write-McpDocs $portable
 
 $portableZip = Join-Path $dist "HiFiShifter-v$version-portable-win-$arch.zip"
 Remove-Item $portableZip -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path $portable -DestinationPath $portableZip -CompressionLevel Optimal
+# [Why the zip itself is checked] The source tree can be complete while Compress-Archive drops
+# an entry or a later cleanup removes it. Read the archive back before calling the build done.
+& $python.Exe @($python.Prefix) (Join-Path $root 'scripts\checks\check-mcp-docs-bundle.py') --zip $portableZip
+Assert-Ok 'portable zip MCP docs bundle'
 Remove-Item $portable -Recurse -Force
 Write-Host "Portable zip: $portableZip" -ForegroundColor Green

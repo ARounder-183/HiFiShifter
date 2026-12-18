@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -201,25 +201,130 @@ pub(super) fn discovery_dir() -> Option<PathBuf> {
     hifishifter_kernel::app_paths::local_data_dir().map(|root| root.join("mcp").join("instances"))
 }
 
-/// Locate the bundled skill scripts/documentation root. Packaged builds get the
-/// Tauri resource directory; a source checkout can still use the repository path.
-pub(super) fn guide_root(app: &tauri::AppHandle) -> Option<String> {
-    let bundled = app
-        .path()
-        .resource_dir()
-        .ok()
-        .map(|root| root.join("skills").join("hfs-use"));
-    if let Some(path) = bundled.filter(|path| path.is_dir()) {
-        return Some(path.to_string_lossy().to_string());
+/// Where the user-facing MCP documentation bundle was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuideSource {
+    Resource,
+    Repo,
+    Missing,
+}
+
+impl GuideSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Resource => "resource",
+            Self::Repo => "repo",
+            Self::Missing => "missing",
+        }
     }
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+#[derive(Debug, Clone)]
+struct GuidePaths {
+    source: GuideSource,
+    resource_dir: Option<PathBuf>,
+    guide_root: Option<PathBuf>,
+    doc_path: Option<PathBuf>,
+    api_reference_path: Option<PathBuf>,
+}
+
+/// A source checkout may fall back to the repository docs, but only in debug builds or
+/// when an operator explicitly opts in. Release packages must be judged by their own
+/// resource directory: a compile-time `CARGO_MANIFEST_DIR` path on the build machine is
+/// not part of the shipped product and used to mask missing packaging.
+fn repo_docs_fallback_allowed_with(debug_build: bool, env_value: Option<&str>) -> bool {
+    debug_build || env_value == Some("1")
+}
+
+fn repo_docs_fallback_allowed() -> bool {
+    let env_value = std::env::var_os("HIFISHIFTER_ALLOW_REPO_DOCS")
+        .map(|value| value.to_string_lossy().into_owned());
+    repo_docs_fallback_allowed_with(cfg!(debug_assertions), env_value.as_deref())
+}
+
+/// Pure path resolver behind `guide_root` and `guide_info`.
+///
+/// `resource_dir` is Tauri's `app.path().resource_dir()`; `repo_root` is the source
+/// checkout root used only when `allow_repo` is true. Keeping the decision pure lets tests
+/// cover resource-only, repo-fallback and missing layouts without constructing an AppHandle.
+fn resolve_guide_paths(
+    resource_dir: Option<&Path>,
+    repo_root: Option<&Path>,
+    allow_repo: bool,
+) -> GuidePaths {
+    let resource_doc = resource_dir.map(|root| root.join("docs").join("mcp.md"));
+    let resource_api = resource_dir.map(|root| root.join("docs").join("mcp-api-reference.md"));
+    let resource_guide = resource_dir.map(|root| root.join("skills").join("hfs-use"));
+    let repo_doc = repo_root.map(|root| root.join("docs").join("mcp.md"));
+    let repo_api = repo_root.map(|root| root.join("docs").join("mcp-api-reference.md"));
+    let repo_guide = repo_root.map(|root| root.join("skills").join("hfs-use"));
+
+    let pick_file = |resource: Option<&PathBuf>, repo: Option<&PathBuf>| -> Option<PathBuf> {
+        if let Some(path) = resource.filter(|path| path.is_file()) {
+            return Some(path.clone());
+        }
+        if allow_repo {
+            if let Some(path) = repo.filter(|path| path.is_file()) {
+                return Some(path.clone());
+            }
+        }
+        None
+    };
+    let pick_dir = |resource: Option<&PathBuf>, repo: Option<&PathBuf>| -> Option<PathBuf> {
+        if let Some(path) = resource.filter(|path| path.is_dir()) {
+            return Some(path.clone());
+        }
+        if allow_repo {
+            if let Some(path) = repo.filter(|path| path.is_dir()) {
+                return Some(path.clone());
+            }
+        }
+        None
+    };
+
+    let resource_complete = resource_doc.as_ref().is_some_and(|path| path.is_file())
+        && resource_api.as_ref().is_some_and(|path| path.is_file())
+        && resource_guide.as_ref().is_some_and(|path| path.is_dir());
+    let repo_complete = allow_repo
+        && repo_doc.as_ref().is_some_and(|path| path.is_file())
+        && repo_api.as_ref().is_some_and(|path| path.is_file())
+        && repo_guide.as_ref().is_some_and(|path| path.is_dir());
+    let source = if resource_complete {
+        GuideSource::Resource
+    } else if repo_complete {
+        GuideSource::Repo
+    } else {
+        GuideSource::Missing
+    };
+
+    GuidePaths {
+        source,
+        resource_dir: resource_dir.map(Path::to_path_buf),
+        guide_root: pick_dir(resource_guide.as_ref(), repo_guide.as_ref()),
+        doc_path: pick_file(resource_doc.as_ref(), repo_doc.as_ref()),
+        api_reference_path: pick_file(resource_api.as_ref(), repo_api.as_ref()),
+    }
+}
+
+fn app_guide_paths(app: &tauri::AppHandle) -> GuidePaths {
+    let resource_dir = app.path().resource_dir().ok();
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join("..")
-        .join("skills")
-        .join("hfs-use");
-    source
-        .is_dir()
-        .then(|| source.to_string_lossy().to_string())
+        .join("..");
+    resolve_guide_paths(
+        resource_dir.as_deref(),
+        Some(&repo_root),
+        repo_docs_fallback_allowed(),
+    )
+}
+
+/// Locate the bundled skill scripts/documentation root. Packaged builds use Tauri's
+/// resource directory; only debug builds (or an explicit opt-in) may see the source tree.
+pub(super) fn guide_root(app: &tauri::AppHandle) -> Option<String> {
+    app_guide_paths(app)
+        .guide_root
+        .as_ref()
+        .map(|path| path_safety::path_string(path))
 }
 
 fn permissions_json(permissions: &McpPermissions) -> Value {
@@ -1261,26 +1366,14 @@ pub(crate) fn test_connection(app: &tauri::AppHandle) -> Value {
 
 /// Paths for the embedded guide and docs so the dialog can open them locally.
 pub(crate) fn guide_info(app: &tauri::AppHandle) -> Value {
-    let resource_dir = app.path().resource_dir().ok();
-    let repo_docs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("docs");
-    let locate = |name: &str| -> Option<PathBuf> {
-        if let Some(dir) = &resource_dir {
-            let candidate = dir.join("docs").join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        let candidate = repo_docs.join(name);
-        candidate.is_file().then_some(candidate)
-    };
+    let paths = app_guide_paths(app);
     json!({
         "ok": true,
-        "guide_root": guide_root(app),
-        "doc_path": locate("mcp.md").map(|p| path_safety::path_string(&p)),
-        "api_reference_path": locate("mcp-api-reference.md").map(|p| path_safety::path_string(&p)),
+        "source": paths.source.as_str(),
+        "resource_dir": paths.resource_dir.as_ref().map(|p| path_safety::path_string(p)),
+        "guide_root": paths.guide_root.as_ref().map(|p| path_safety::path_string(p)),
+        "doc_path": paths.doc_path.as_ref().map(|p| path_safety::path_string(p)),
+        "api_reference_path": paths.api_reference_path.as_ref().map(|p| path_safety::path_string(p)),
         "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
     })
 }
@@ -1449,5 +1542,71 @@ mod tests {
                     && entry["duration_ms"] == 7
             });
         assert!(found, "durable call audit must record failures and denials");
+    }
+
+    fn write_doc(path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, b"doc").unwrap();
+    }
+
+    fn make_guide_tree(root: &Path) {
+        write_doc(&root.join("docs").join("mcp.md"));
+        write_doc(&root.join("docs").join("mcp-api-reference.md"));
+        write_doc(&root.join("skills").join("hfs-use").join("SKILL.md"));
+    }
+
+    #[test]
+    fn guide_paths_prefer_the_resource_bundle_over_a_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let resource = dir.path().join("resources");
+        let repo = dir.path().join("repo");
+        make_guide_tree(&resource);
+        make_guide_tree(&repo);
+        let paths = resolve_guide_paths(Some(&resource), Some(&repo), true);
+        let expected_doc = resource.join("docs").join("mcp.md");
+        let expected_guide = resource.join("skills").join("hfs-use");
+        assert_eq!(paths.source, GuideSource::Resource);
+        assert_eq!(paths.doc_path.as_deref(), Some(expected_doc.as_path()));
+        assert_eq!(paths.guide_root.as_deref(), Some(expected_guide.as_path()));
+        assert_eq!(paths.resource_dir.as_deref(), Some(resource.as_path()));
+    }
+
+    #[test]
+    fn guide_paths_do_not_fall_back_to_the_repo_without_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let resource = dir.path().join("empty-resources");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&resource).unwrap();
+        make_guide_tree(&repo);
+        let blocked = resolve_guide_paths(Some(&resource), Some(&repo), false);
+        assert_eq!(blocked.source, GuideSource::Missing);
+        assert!(blocked.doc_path.is_none());
+        assert!(blocked.guide_root.is_none());
+        assert_eq!(blocked.resource_dir.as_deref(), Some(resource.as_path()));
+
+        let allowed = resolve_guide_paths(Some(&resource), Some(&repo), true);
+        let expected_doc = repo.join("docs").join("mcp.md");
+        assert_eq!(allowed.source, GuideSource::Repo);
+        assert_eq!(allowed.doc_path.as_deref(), Some(expected_doc.as_path()));
+    }
+
+    #[test]
+    fn guide_paths_report_missing_when_no_bundle_exists() {
+        let paths = resolve_guide_paths(None, None, false);
+        assert_eq!(paths.source, GuideSource::Missing);
+        assert!(paths.resource_dir.is_none());
+        assert!(paths.doc_path.is_none());
+        assert!(paths.api_reference_path.is_none());
+        assert!(paths.guide_root.is_none());
+    }
+
+    #[test]
+    fn repo_docs_fallback_requires_debug_or_explicit_opt_in() {
+        assert!(repo_docs_fallback_allowed_with(true, None));
+        assert!(!repo_docs_fallback_allowed_with(false, None));
+        assert!(repo_docs_fallback_allowed_with(false, Some("1")));
+        assert!(!repo_docs_fallback_allowed_with(false, Some("0")));
     }
 }

@@ -2156,6 +2156,9 @@ pub(super) fn dispatch(
         "plugin_mcp_guide_info" => {
             return Ok(crate::mcp::hub::guide_info());
         }
+        "plugin_mcp_open_docs" => {
+            return crate::mcp::hub::open_docs();
+        }
         "plugin_mcp_undo_last_agent_step" => {
             let request = hifishifter_mcp::contract::HistoryRequest {
                 expected_revision: session.mcp_revision(),

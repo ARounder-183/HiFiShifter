@@ -323,6 +323,16 @@ jobs:
           ./scripts/build/build.ps1 -Target All -SkipFrontend -SkipVerify
           if ($LASTEXITCODE -ne 0) { throw 'build.ps1 failed.' }
 
+      - name: Assert Windows portable MCP docs
+        if: runner.os == 'Windows' && matrix.cargo_target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist -Filter '*portable*.zip' |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (!$zip) { throw 'no portable zip under dist' }
+          python scripts/checks/check-mcp-docs-bundle.py --zip $zip.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'portable zip MCP docs check failed' }
+
       # ── Windows arm64: App-only ─────────────────────────────────────────
       #
       # The plugin's native loader and vslib are both x86_64; there is no VST3 payload to
@@ -340,6 +350,54 @@ jobs:
           # tauri CLI's own flags; everything after it is handed to cargo. A per-architecture
           # config file has to land on the tauri side of that boundary.
           args: ${{ matrix.tauri_extra }} ${{ matrix.cargo_extra }}
+
+      - name: Assert Windows arm64 installer MCP docs
+        if: runner.os == 'Windows' && matrix.cargo_target != 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidates = @(
+            "backend/target/${{ matrix.cargo_target }}/dist/bundle/nsis",
+            'backend/target/dist/bundle/nsis'
+          )
+          $setup = $null
+          foreach ($dir in $candidates) {
+            if (Test-Path -LiteralPath $dir) {
+              $setup = Get-ChildItem -LiteralPath $dir -Filter '*-setup.exe' |
+                Sort-Object LastWriteTime -Descending | Select-Object -First 1
+              if ($setup) { break }
+            }
+          }
+          if (!$setup) { throw "no NSIS installer under $($candidates -join ', ')" }
+          $installDir = Join-Path $env:RUNNER_TEMP ('hfs-arm64-install-' + [Guid]::NewGuid().ToString('N'))
+          $proc = Start-Process -FilePath $setup.FullName -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "arm64 installer exit code $($proc.ExitCode)" }
+          $actual = @(
+            $installDir,
+            (Join-Path $env:LOCALAPPDATA 'HiFiShifter'),
+            (Join-Path $env:ProgramFiles 'HiFiShifter')
+          ) | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'docs\mcp.md') } | Select-Object -First 1
+          if (!$actual) { throw 'arm64 installer did not write docs\mcp.md to any expected install root' }
+          try {
+            foreach ($rel in @(
+              'docs\mcp.md',
+              'docs\mcp-api-reference.md',
+              'docs\schemas\mcp-tools.schema.json',
+              'docs\schemas\voicebank-marks.schema.json',
+              'skills\hfs-use\SKILL.md',
+              'skills\hfs-use\音源制作\prepare_voicebank.py'
+            )) {
+              $path = Join-Path $actual $rel
+              if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "installed arm64 App is missing $rel" }
+            }
+            'installed arm64 App carries docs, schemas and skill scripts'
+          } finally {
+            $uninstaller = Join-Path $actual 'uninstall.exe'
+            if (Test-Path -LiteralPath $uninstaller) {
+              Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait | Out-Null
+            }
+            Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Build and bundle (macOS)
         if: runner.os == 'macOS'
@@ -707,6 +765,12 @@ jobs:
           for path in \
               "$WORK/app/usr/bin/hifishifter" \
               "$WORK/app/usr/lib/HiFiShifter/models/models.json" \
+              "$WORK/app/usr/lib/HiFiShifter/docs/mcp.md" \
+              "$WORK/app/usr/lib/HiFiShifter/docs/mcp-api-reference.md" \
+              "$WORK/app/usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json" \
+              "$WORK/app/usr/lib/HiFiShifter/docs/schemas/voicebank-marks.schema.json" \
+              "$WORK/app/usr/lib/HiFiShifter/skills/hfs-use/SKILL.md" \
+              "$WORK/app/usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py" \
               "$WORK/app/usr/share/applications/hifishifter.desktop" \
               "$WORK/app/usr/share/mime/packages/hifishifter.xml" \
               "$WORK/models/usr/share/HiFiShifter/models" \
@@ -759,6 +823,10 @@ jobs:
               "$PKG_DIR"/hifishifter-vst3_*.deb "$PKG_DIR"/hifishifter-clap_*.deb
           for path in \
               /usr/bin/hifishifter \
+              /usr/lib/HiFiShifter/docs/mcp.md \
+              /usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json \
+              /usr/lib/HiFiShifter/skills/hfs-use/SKILL.md \
+              /usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py \
               /usr/share/applications/hifishifter.desktop \
               /usr/share/mime/packages/hifishifter.xml \
               /usr/lib/vst3/HiFiShifter.vst3 \
@@ -812,6 +880,10 @@ jobs:
           docker run --rm -v "$PKG_DIR:/packages:ro" fedora:41 bash -euxo pipefail -c '
             dnf install -y --setopt=install_weak_deps=False /packages/*.rpm
             test -x /usr/bin/hifishifter
+            test -f /usr/lib/HiFiShifter/docs/mcp.md
+            test -f /usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json
+            test -f /usr/lib/HiFiShifter/skills/hfs-use/SKILL.md
+            test -f "/usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py"
             test -f /usr/share/applications/hifishifter.desktop
             test -d /usr/lib/vst3/HiFiShifter.vst3
             test -x /usr/lib/clap/HiFiShifter.clap
@@ -965,6 +1037,12 @@ jobs:
           # survives deleting the download.
           for path in \
               "Applications/HiFiShifter.app/Contents/MacOS/HiFiShifter" \
+              "Applications/HiFiShifter.app/Contents/Resources/docs/mcp.md" \
+              "Applications/HiFiShifter.app/Contents/Resources/docs/mcp-api-reference.md" \
+              "Applications/HiFiShifter.app/Contents/Resources/docs/schemas/mcp-tools.schema.json" \
+              "Applications/HiFiShifter.app/Contents/Resources/docs/schemas/voicebank-marks.schema.json" \
+              "Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/SKILL.md" \
+              "Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/音源制作/prepare_voicebank.py" \
               "Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3/Contents/MacOS/HiFiShifter" \
               "Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap/Contents/MacOS/HiFiShifter" \
               "Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg" \
@@ -991,6 +1069,10 @@ jobs:
           sudo installer -allowUntrusted -pkg "$PKG" -target / -verbose
           for path in \
               "/Applications/HiFiShifter.app" \
+              "/Applications/HiFiShifter.app/Contents/Resources/docs/mcp.md" \
+              "/Applications/HiFiShifter.app/Contents/Resources/docs/schemas/mcp-tools.schema.json" \
+              "/Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/SKILL.md" \
+              "/Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/音源制作/prepare_voicebank.py" \
               "/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3" \
               "/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap" \
               "/Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg" \

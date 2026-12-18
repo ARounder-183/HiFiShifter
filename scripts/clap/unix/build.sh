@@ -186,6 +186,7 @@ stage_bundle() {
 
     hfs_stage_frontend "$RESOURCES" "$FRONTEND_DIST"
     hfs_stage_models "$RESOURCES" "$MODELS_SRC"
+    hfs_stage_mcp_docs "$RESOURCES" "$REPO_ROOT"
 
     if [ "$HFS_OS" = "macos" ]; then
         hfs_write_info_plist "$BUNDLE_DIR/Contents/Info.plist" "$API_NAME" "$BUNDLE_ID" "$PRODUCT_VERSION" "!hfc"

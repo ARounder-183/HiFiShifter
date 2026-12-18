@@ -1,5 +1,8 @@
 //! 插件内原GUI宿主；原生视图不启动独立app，也不接管宿主消息循环。
 mod browser_files;
+// The MCP dialog's "Open MCP docs" uses the same OS-default-app helper as the file browser;
+// browser_files owns the Windows/non-Windows split, so re-export rather than duplicate it.
+pub(crate) use browser_files::open_with_default_app as open_path_with_default_app;
 pub(crate) mod commands;
 pub(crate) mod errors;
 mod events;

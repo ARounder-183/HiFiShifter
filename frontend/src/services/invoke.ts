@@ -1313,6 +1313,7 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "plugin_mcp_test_connection",
     "plugin_mcp_undo_last_agent_step",
     "plugin_mcp_guide_info",
+    "plugin_mcp_open_docs",
     // 插件形态页面首句话（仅走 PluginHost 桥，见 App.tsx 的 plugin_ready effect；
     // 后端 protocol::PAGE_READY）。同样无参。
     "plugin_ready",

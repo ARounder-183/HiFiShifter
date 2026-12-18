@@ -34,6 +34,7 @@
 #
 #   app/hifishifter               the executable        -> /usr/bin/hifishifter
 #   app/lib/*.so                  its private libraries-> /usr/lib/HiFiShifter/
+#   app/docs, app/skills          MCP docs + skill files-> /usr/lib/HiFiShifter/
 #   models/<manifest version>/    the whole model store-> /usr/share/HiFiShifter/models/<version>/
 #   vst3/HiFiShifter.vst3/        the VST3 bundle      -> /usr/lib/vst3/HiFiShifter.vst3/
 #   clap/HiFiShifter.clap         the CLAP module      -> /usr/lib/clap/HiFiShifter.clap
@@ -343,6 +344,10 @@ contents_app() {
         emit_file "$lib" "/usr/lib/HiFiShifter/$(basename "$lib")" 0755
     done
     emit_file "$STAGE/models/models.json" /usr/lib/HiFiShifter/models/models.json 0644
+    # MCP docs, schemas and skill scripts live under the same resource root the App resolves at
+    # runtime (/usr/lib/HiFiShifter). Keep them beside models.json, not under /usr/share.
+    emit_tree "$STAGE/app/docs" /usr/lib/HiFiShifter/docs 0644
+    emit_tree "$STAGE/app/skills" /usr/lib/HiFiShifter/skills 0644
     emit_file "$ASSETS_DIR/hifishifter.desktop" /usr/share/applications/hifishifter.desktop 0644
     emit_file "$ASSETS_DIR/hifishifter.xml" /usr/share/mime/packages/hifishifter.xml 0644
     for icon in 32x32 128x128 256x256; do

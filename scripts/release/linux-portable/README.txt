@@ -32,6 +32,14 @@ Requirements
 WebKitGTK 4.1 must be provided by the system (Arch/CachyOS, Ubuntu 24.04+, Fedora 39+,
 Debian 13+, openSUSE Tumbleweed). Ubuntu 22.04 only ships webkit2gtk-4.0 and is not supported.
 
+MCP docs and skill scripts
+--------------------------
+
+The complete MCP docs bundle (docs/mcp.md, docs/mcp-api-reference.md, docs/schemas and
+skills/hfs-use) is inside HiFiShifter.AppImage; there is no second top-level copy in this
+bundle. Run the App and use Options -> Agent MCP -> Open MCP docs, or read the files from
+the AppImage's usr/lib/HiFiShifter resource root after extraction.
+
 Prefer the native packages?
 ---------------------------
 

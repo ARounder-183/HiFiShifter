@@ -356,6 +356,7 @@ stage_bundle() {
 
     hfs_stage_frontend "$BUNDLE_DIR/Contents/Resources" "$FRONTEND_DIST"
     hfs_stage_models "$BUNDLE_DIR/Contents/Resources" "$MODELS_SRC"
+    hfs_stage_mcp_docs "$BUNDLE_DIR/Contents/Resources" "$REPO_ROOT"
 
     if [ "$HFS_OS" = "macos" ]; then
         hfs_write_info_plist "$BUNDLE_DIR/Contents/Info.plist" "$API_NAME" "com.hifishifter.vst3" "$PRODUCT_VERSION" "!hif"

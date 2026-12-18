@@ -63,6 +63,8 @@ export interface McpPermissionsInput {
 
 export interface McpGuideInfo {
     ok: boolean;
+    source?: "resource" | "repo" | "missing";
+    resource_dir?: string | null;
     guide_root?: string | null;
     doc_path?: string | null;
     api_reference_path?: string | null;
@@ -139,6 +141,9 @@ export interface PluginMcpTarget {
 export interface PluginMcpGuideInfo {
     ok: boolean;
     surface?: "plugin";
+    source?: "resource" | "embedded";
+    resource_dir?: string | null;
+    guide_root?: string | null;
     guide_version?: string;
     resource_uri?: string;
     topics?: string[];
@@ -192,6 +197,7 @@ export const pluginMcpApi = {
             "plugin_mcp_test_connection",
         ),
     guideInfo: () => invoke<PluginMcpGuideInfo>("plugin_mcp_guide_info"),
+    openDocs: () => invoke<{ ok: boolean; doc_path?: string }>("plugin_mcp_open_docs"),
     undoLastAgentStep: () => invoke<Record<string, unknown>>("plugin_mcp_undo_last_agent_step"),
     pickDirectory: () =>
         invoke<{ ok: boolean; canceled?: boolean; path?: string }>("pick_directory"),

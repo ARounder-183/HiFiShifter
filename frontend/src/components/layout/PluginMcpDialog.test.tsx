@@ -16,6 +16,7 @@ vi.mock("../../services/api/mcp", () => ({
         setPermissions: vi.fn(),
         testConnection: vi.fn(),
         guideInfo: vi.fn(),
+        openDocs: vi.fn(),
         undoLastAgentStep: vi.fn(),
         pickDirectory: vi.fn(),
     },
@@ -220,6 +221,26 @@ describe("PluginMcpDialog", () => {
             buttonByText(enUS.mcp_open_docs).click();
         });
         expect(document.body.textContent).toContain("Call hfs_list_targets first.");
+    });
+
+    it("opens the bundled local guide when the plug-in resource has docs", async () => {
+        const { pluginMcpApi } = await import("../../services/api/mcp");
+        vi.mocked(pluginMcpApi.guideInfo).mockResolvedValue({
+            ok: true,
+            source: "resource",
+            guide_version: "2026-12-19.1",
+            markdown: "# Plugin guide",
+            doc_path: "C:\\HiFiShifter\\docs\\mcp.md",
+        });
+        vi.mocked(pluginMcpApi.openDocs).mockResolvedValue({
+            ok: true,
+            doc_path: "C:\\HiFiShifter\\docs\\mcp.md",
+        });
+        await renderDialog();
+        await act(async () => {
+            buttonByText(enUS.mcp_open_docs).click();
+        });
+        expect(vi.mocked(pluginMcpApi.openDocs)).toHaveBeenCalledTimes(1);
     });
     it("shows an honest stdio placeholder when the app executable is unknown", async () => {
         const { pluginMcpApi } = await import("../../services/api/mcp");

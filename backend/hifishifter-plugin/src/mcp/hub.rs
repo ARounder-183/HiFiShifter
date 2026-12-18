@@ -607,23 +607,52 @@ pub fn status_for_session(session: Option<&crate::editor::session::EditorSession
     status
 }
 
-/// Embedded quick-start guide for the plug-in MCP dialog ("Open MCP docs").
+/// Quick-start guide and the optional on-disk bundle for the plug-in MCP dialog.
 ///
-/// The plug-in distribution does not ship docs/mcp.md on disk, so the dialog
-/// shows the same embedded Markdown hfs_get_guide(topic="start") returns. No
-/// filesystem path is fabricated.
+/// The plug-in always has the embedded Markdown hfs_get_guide(topic="start") returns.
+/// Since the same docs bundle is now staged into the plug-in resource root, the dialog can
+/// also open the local `docs/mcp.md` when present. `source` says which one the paths describe.
 pub fn guide_info() -> Value {
     let doc = hifishifter_mcp::guide::plugin_start_document();
+    let resource_dir = hifishifter_plugin_core::resource_root::resources_dir().ok();
+    let doc_path = resource_dir
+        .as_ref()
+        .map(|dir| dir.join("docs").join("mcp.md"))
+        .filter(|path| path.is_file());
+    let guide_root = resource_dir
+        .as_ref()
+        .map(|dir| dir.join("skills").join("hfs-use"))
+        .filter(|path| path.is_dir());
     json!({
         "ok": true,
         "surface": "plugin",
+        "source": if doc_path.is_some() { "resource" } else { "embedded" },
+        "resource_dir": resource_dir
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
         "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
         "resource_uri": "hifishifter://guide/start",
         "topics": hifishifter_mcp::guide::GUIDE_TOPICS.to_vec(),
         "markdown": doc.markdown,
-        "doc_path": Value::Null,
+        "doc_path": doc_path.map(|path| path.to_string_lossy().into_owned()),
+        "guide_root": guide_root.map(|path| path.to_string_lossy().into_owned()),
         "note": "The plug-in surface may not support every tool mentioned in general workflow guides; check hfs_get_context.tool_availability."
     })
+}
+
+/// Open the bundled local MCP guide with the OS default application.
+pub fn open_docs() -> Result<Value, String> {
+    let resource_dir = hifishifter_plugin_core::resource_root::resources_dir()
+        .map_err(|error| format!("MCP docs are not bundled with this plug-in: {error}"))?;
+    let doc = resource_dir.join("docs").join("mcp.md");
+    if !doc.is_file() {
+        return Err("MCP docs are not bundled with this plug-in".to_owned());
+    }
+    crate::editor::open_path_with_default_app(&doc)?;
+    Ok(json!({
+        "ok": true,
+        "doc_path": doc.to_string_lossy().into_owned(),
+    }))
 }
 
 /// Update the permissions of one live target. Only fields present in the patch
@@ -768,6 +797,10 @@ fn guide_info_returns_embedded_start_markdown_without_a_fake_path() {
         .as_str()
         .is_some_and(|markdown| markdown.contains("hfs_list_targets")));
     assert!(info["doc_path"].is_null());
+    assert!(matches!(
+        info["source"].as_str(),
+        Some("embedded" | "resource")
+    ));
     assert!(info["topics"]
         .as_array()
         .is_some_and(|topics| !topics.is_empty()));

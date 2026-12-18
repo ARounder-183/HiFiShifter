@@ -1,7 +1,7 @@
 # HiFiShifter MCP 接口参考（当前实现合集）
 
 > 快照日期：2026-12-17
-> 当前工具数：**23**
+> 当前工具数：**25**
 > 机器可读 Schema：[`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)
 > 使用流程与设计说明：[`docs/mcp.md`](mcp.md)
 

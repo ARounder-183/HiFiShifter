@@ -436,6 +436,8 @@ sign_macos_pkg() {
 #   icons/, LICENSE, licenses/
 stage_linux_payload() {
     local stage="$1" app_dir="$2" lib icon
+    local docs_src="$app_dir/usr/lib/HiFiShifter/docs"
+    local skills_src="$app_dir/usr/lib/HiFiShifter/skills"
     rm -rf "$stage"
     mkdir -p "$stage/app/lib" "$stage/models" "$stage/icons"
 
@@ -460,6 +462,16 @@ stage_linux_payload() {
     command -v patchelf >/dev/null 2>&1 || die "patchelf missing (needed to point the binary at /usr/lib/HiFiShifter)"
     patchelf --set-rpath '$ORIGIN/../lib:$ORIGIN/../lib/HiFiShifter' "$stage/app/hifishifter" \
         || die "patchelf failed on $stage/app/hifishifter"
+
+    # [Why the AppDir is the source] It is the tree Tauri staged with bundle.resources and the
+    # same tree the AppImage smoke test ran against. If docs/skills are absent here the AppImage
+    # itself has no user-facing docs, so fail instead of producing a package that looks complete.
+    [ -f "$app_dir/usr/lib/HiFiShifter/docs/mcp.md" ] || die "AppDir is missing MCP docs: $docs_src/mcp.md"
+    [ -d "$skills_src/hfs-use" ] || die "AppDir is missing MCP skill scripts: $skills_src/hfs-use"
+    cp -R "$docs_src" "$stage/app/docs"
+    cp -R "$skills_src" "$stage/app/skills"
+    node "$REPO_ROOT/scripts/release/stage-mcp-docs.mjs" --check "$stage/app" \
+        || die "staged MCP docs bundle is incomplete"
 
     cp -R "$MODELS_SRC/." "$stage/models/"
     [ -f "$stage/models/models.json" ] || die "models.json missing from the model store"
@@ -725,6 +737,10 @@ package_macos_unified() {
     cp -R "$APP_BUNDLE" "$app_root/Applications/"
     app="$app_root/Applications/HiFiShifter.app"
     hfs_strip_models_to_manifest "$app/Contents/Resources/models"
+    # The macOS App is built by Tauri's bundler, so bundle.resources should have staged these.
+    # Verify the copied bundle before signing: a signature must not hide a missing docs bundle.
+    node "$REPO_ROOT/scripts/release/stage-mcp-docs.mjs" --check "$app/Contents/Resources" \
+        || die "macOS App bundle is missing the MCP docs/skills bundle"
     hfs_sign_bundle "$app" "$app/Contents/MacOS/HiFiShifter"
 
     # Licences and the uninstaller ride with the App component: it cannot be deselected, so

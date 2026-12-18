@@ -115,7 +115,7 @@ HiFiShifter 獨立 App 可作為本機 MCP 服務，讓支援 MCP 的 Agent 查�
 2. 在精靈中選擇用戶端（Cursor / Claude Desktop / Codex 等）並複製設定：開啟存取權杖時，Streamable HTTP 設定包含 `Authorization: Bearer ...` 要求標頭（未開啟時只有 `url`）；只支援 stdio 的用戶端請使用 `HiFiShifter --mcp-stdio` 橋接設定（開啟時自動帶上 token）。
 3. 預設只能讀取。需要修改工程時開啟「允許 Agent 修改目前工程」；需要控制選區／播放時開啟「允許 Agent 控制選區與播放」。用「允許存取的資料夾」授權預覽、匯出與 `.mid` 檔案的讀寫目錄。既有檔案預設拒絕覆寫。
 4. 點擊「測試連線」，把範例提示詞傳給 Agent。主介面狀態列會顯示 Agent 已連線、正在編輯或渲染；每次 Agent 修改都會出現在復原歷史並標為「Agent：…」，可用「復原 Agent 最近一步」撤回。關閉 MCP 或結束 App 後連線立即失效；若開啟存取權杖，每次重新啟用會換新 token，請重新複製設定。權限、允許目錄、存取權杖開關與「啟動 HiFiShifter 時自動啟用 MCP」會儲存到偏好設定。
-5. 需要了解完整工具、權限與安全邊界時，讓 Agent 呼叫 `hfs_get_guide(topic="start")`，或閱讀 [MCP 使用說明](../../docs/mcp.md) 與 [API 參考](../../docs/mcp-api-reference.md)。
+5. 需要了解完整工具、權限與安全邊界時，讓 Agent 呼叫 `hfs_get_guide(topic="start")`，或閱讀 [MCP 使用說明](../../docs/mcp.md) 與 [API 參考](../../docs/mcp-api-reference.md)。安裝程式同樣攜帶本機副本與 `skills/hfs-use` 腳本，安裝後可在 **選項 → Agent MCP** 點擊「開啟 MCP 文件」。
 
 ## 開發
 

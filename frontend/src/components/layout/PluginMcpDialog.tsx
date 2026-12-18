@@ -195,6 +195,18 @@ export function PluginMcpDialog({
         }
     };
 
+    const openDocs = async () => {
+        if (guide?.doc_path) {
+            try {
+                await pluginMcpApi.openDocs();
+                return;
+            } catch (error) {
+                setMessage(String(error));
+            }
+        }
+        setShowGuide((value) => !value);
+    };
+
     const undoLastAgentStep = async () => {
         try {
             const result = await pluginMcpApi.undoLastAgentStep();
@@ -264,9 +276,9 @@ export function PluginMcpDialog({
                             {t("mcp_test_connection")}
                         </AppButton>
                         <AppButton
-                            disabled={!guide?.markdown}
-                            aria-expanded={showGuide}
-                            onClick={() => setShowGuide((value) => !value)}
+                            disabled={!guide?.markdown && !guide?.doc_path}
+                            aria-expanded={guide?.doc_path ? undefined : showGuide}
+                            onClick={() => void openDocs()}
                         >
                             {showGuide ? t("close") : t("mcp_open_docs")}
                         </AppButton>

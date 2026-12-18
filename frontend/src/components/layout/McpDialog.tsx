@@ -348,6 +348,11 @@ export function McpDialog({
                             {t("mcp_open_docs")}
                         </AppButton>
                     </div>
+                    {guide && !guide.doc_path ? (
+                        <span className="hs-type-body text-qt-text-muted" role="status">
+                            {t("mcp_docs_missing")}
+                        </span>
+                    ) : null}
                     {testResult ? (
                         <span className="hs-type-body" role="status">
                             {testResult}

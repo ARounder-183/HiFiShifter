@@ -48,6 +48,8 @@ Get-ChildItem -LiteralPath (Join-Path $root "frontend\dist") |
     Where-Object { $_.Name -ne 'sdk' } |
     Copy-Item -Destination $frontend -Recurse -Force
 Copy-Item (Join-Path $root "backend\src-tauri\resources\models\models.json") $models -Force
+node (Join-Path $root "scripts\release\stage-mcp-docs.mjs") --out $resources
+if ($LASTEXITCODE -ne 0) { throw "failed to stage the MCP docs bundle" }
 # The WebView2 profile is runtime state and must never travel with the resources
 # (same criterion as scripts/build/build.ps1).
 Remove-Item -LiteralPath (Join-Path $resources "webview") -Recurse -Force -ErrorAction SilentlyContinue
