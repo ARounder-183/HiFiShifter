@@ -15,7 +15,7 @@ mod waveform;
 mod workspace;
 
 use hifishifter_mcp::{
-    discovery::{self, InstanceRecord},
+    discovery::{self, InstanceKind, InstanceRecord},
     server::ServerAuth,
     EditorBackend, EditorRequest,
 };
@@ -275,6 +275,9 @@ pub(super) fn sync_discovery_record(
         auth_token,
         handshake: "hifishifter-mcp-v1".to_owned(),
         lease_ttl_ms: DISCOVERY_LEASE_TTL_MS,
+        kind: InstanceKind::App,
+        documents: Vec::new(),
+        host: None,
     };
     discovery::write_instance_record(&dir, &record).map(|_| ())
 }

@@ -81,8 +81,33 @@ mod link_bridge;
 mod macos_menu;
 mod mcp;
 
-/// CLI entrypoint for `HiFiShifter --mcp-stdio [--mcp-url=<url>] [--mcp-project=<path_or_name>] [--mcp-token-file=<path>]`.
+/// CLI entrypoint for
+/// `HiFiShifter --mcp-stdio [--mcp-url=<url>] [--mcp-project=<path_or_name>] [--mcp-token-file=<path>]`
+/// and `HiFiShifter --mcp-stdio --mcp-target=<target_id>` for a live plug-in document.
 pub fn run_mcp_stdio_cli(args: &[String]) -> Result<(), String> {
+    let dir = hifishifter_kernel::app_paths::local_data_dir()
+        .map(|root| root.join("mcp").join("instances"));
+    let target_id = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--mcp-target="))
+        .map(str::trim);
+    let resolved = resolve_mcp_stdio_endpoint(args, dir.as_deref())?;
+    hifishifter_mcp::stdio::run_blocking_stdio_bridge_with_target(
+        &resolved.endpoint,
+        resolved.auth_token.as_deref(),
+        target_id,
+    )
+}
+
+/// Resolve the stdio bridge endpoint from the command-line flags.
+///
+/// Without `--mcp-target` this only considers standalone App leases (the old
+/// behaviour) and never a plug-in host Hub. `--mcp-target` only considers
+/// plug-in host documents and never falls back to an App or another target.
+fn resolve_mcp_stdio_endpoint(
+    args: &[String],
+    registry_dir: Option<&std::path::Path>,
+) -> Result<hifishifter_mcp::discovery::ResolvedEndpoint, String> {
     let explicit_url = args
         .iter()
         .find_map(|a| a.strip_prefix("--mcp-url="))
@@ -91,10 +116,38 @@ pub fn run_mcp_stdio_cli(args: &[String]) -> Result<(), String> {
         .iter()
         .find_map(|a| a.strip_prefix("--mcp-project="))
         .map(str::trim);
+    let target_id = match args.iter().find_map(|a| a.strip_prefix("--mcp-target=")) {
+        Some(value) if value.trim().is_empty() => {
+            return Err("--mcp-target requires a non-empty target_id".into())
+        }
+        Some(value) => Some(value.trim()),
+        None => None,
+    };
     let token_file = args
         .iter()
         .find_map(|a| a.strip_prefix("--mcp-token-file="))
         .map(str::trim);
+    if let Some(target_id) = target_id {
+        if project_filter.is_some() {
+            return Err(
+                "--mcp-target cannot be combined with --mcp-project: plug-in targets are documents, not App projects"
+                    .into(),
+            );
+        }
+        if explicit_url.is_some() {
+            return Err(
+                "--mcp-target cannot be combined with --mcp-url: the target lease supplies the endpoint"
+                    .into(),
+            );
+        }
+        if token_file.is_some() {
+            return Err(
+                "--mcp-target cannot be combined with --mcp-token-file: the target lease supplies the token"
+                    .into(),
+            );
+        }
+        return hifishifter_mcp::discovery::resolve_instance_for_target(registry_dir, target_id);
+    }
     let explicit_token = match token_file {
         Some(path) => Some(
             std::fs::read_to_string(path)
@@ -104,17 +157,11 @@ pub fn run_mcp_stdio_cli(args: &[String]) -> Result<(), String> {
         ),
         None => None,
     };
-    let dir = hifishifter_kernel::app_paths::local_data_dir()
-        .map(|root| root.join("mcp").join("instances"));
-    let resolved = hifishifter_mcp::discovery::resolve_instance(
-        dir.as_deref(),
+    hifishifter_mcp::discovery::resolve_instance(
+        registry_dir,
         explicit_url,
         explicit_token.as_deref(),
         project_filter,
-    )?;
-    hifishifter_mcp::stdio::run_blocking_stdio_bridge(
-        &resolved.endpoint,
-        resolved.auth_token.as_deref(),
     )
 }
 /// 平台收敛层：形态 / 能力 / 平台门面。**全仓唯一允许出现 `cfg(target_os)` 的地方**
@@ -1218,5 +1265,114 @@ mod path_layout_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod mcp_stdio_cli_tests {
+    use super::*;
+    use hifishifter_mcp::discovery::{self, InstanceDocument, InstanceKind, InstanceRecord};
+
+    fn registry(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("hfs_mcp_stdio_cli_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create registry");
+        dir
+    }
+
+    fn record(
+        instance_id: &str,
+        port: u16,
+        kind: InstanceKind,
+        target_id: Option<&str>,
+    ) -> InstanceRecord {
+        InstanceRecord {
+            instance_id: instance_id.into(),
+            pid: std::process::id(),
+            endpoint: format!("http://127.0.0.1:{port}/mcp"),
+            port,
+            project_name: "Song".into(),
+            project_path: None,
+            updated_at_unix_ms: discovery::now_unix_ms(),
+            auth_token: Some(format!("token-{instance_id}")),
+            handshake: "hifishifter-mcp-v1".into(),
+            lease_ttl_ms: 45_000,
+            kind,
+            documents: target_id
+                .map(|target_id| InstanceDocument {
+                    target_id: target_id.into(),
+                    name: "HiFiShifter document 7".into(),
+                    kind: "ara-document".into(),
+                    host_kind: "native".into(),
+                    revision: Some("r1".into()),
+                    view_attached: true,
+                })
+                .into_iter()
+                .collect(),
+            host: (kind == InstanceKind::PluginHost).then(|| "Test Host 1.0".to_owned()),
+        }
+    }
+
+    fn args(extra: &[&str]) -> Vec<String> {
+        std::iter::once("HiFiShifter".to_owned())
+            .chain(std::iter::once("--mcp-stdio".to_owned()))
+            .chain(extra.iter().map(|value| (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn mcp_target_requires_its_own_flags_and_never_falls_back_to_app() {
+        let dir = registry("target");
+        discovery::write_instance_record(&dir, &record("app-1", 42001, InstanceKind::App, None))
+            .unwrap();
+        discovery::write_instance_record(
+            &dir,
+            &record("plugin-1", 42002, InstanceKind::PluginHost, Some("doc:1:7")),
+        )
+        .unwrap();
+
+        // No target: the legacy App surface only.
+        let resolved = resolve_mcp_stdio_endpoint(&args(&[]), Some(&dir)).unwrap();
+        assert_eq!(resolved.endpoint, "http://127.0.0.1:42001/mcp");
+
+        // Explicit target: the plug-in host document and its lease token.
+        let resolved =
+            resolve_mcp_stdio_endpoint(&args(&["--mcp-target=doc:1:7"]), Some(&dir)).unwrap();
+        assert_eq!(resolved.endpoint, "http://127.0.0.1:42002/mcp");
+        assert_eq!(resolved.auth_token.as_deref(), Some("token-plugin-1"));
+
+        for extra in [
+            vec!["--mcp-target=doc:1:7", "--mcp-project=Song"],
+            vec!["--mcp-target=doc:1:7", "--mcp-url=http://127.0.0.1:9/mcp"],
+            vec!["--mcp-target=doc:1:7", "--mcp-token-file=nope.txt"],
+            vec!["--mcp-target="],
+        ] {
+            let error = resolve_mcp_stdio_endpoint(&args(&extra), Some(&dir)).unwrap_err();
+            assert!(error.contains("--mcp-target"), "{error}");
+        }
+
+        // A missing target lists what exists but never falls back.
+        let error =
+            resolve_mcp_stdio_endpoint(&args(&["--mcp-target=doc:1:99"]), Some(&dir)).unwrap_err();
+        assert!(error.contains("doc:1:7"), "{error}");
+        assert!(error.contains("doc:1:99"), "{error}");
+        assert!(error.contains("no fallback"), "{error}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_stdio_without_target_only_selects_app_leases() {
+        let dir = registry("app_only");
+        discovery::write_instance_record(
+            &dir,
+            &record("plugin-1", 42003, InstanceKind::PluginHost, Some("doc:1:8")),
+        )
+        .unwrap();
+        let error = resolve_mcp_stdio_endpoint(&args(&[]), Some(&dir)).unwrap_err();
+        assert!(error.contains("--mcp-target"), "{error}");
+        assert!(error.contains("doc:1:8"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

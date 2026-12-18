@@ -278,3 +278,166 @@ async fn stdio_bridge_negotiates_older_protocol_version_with_real_http_server() 
         responses[1]
     );
 }
+
+/// Minimal stand-in for the plug-in Hub's per-session target binding.
+#[derive(Default)]
+struct TargetBindingBackend {
+    bindings: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    use_target_calls: Arc<Mutex<usize>>,
+    context_calls: Arc<Mutex<usize>>,
+}
+
+impl EditorBackend for TargetBindingBackend {
+    fn execute(&self, request: EditorRequest) -> Pin<Box<dyn Future<Output = Value> + Send>> {
+        self.execute_for_session("", CancellationToken::new(), request)
+    }
+
+    fn execute_for_session(
+        &self,
+        session_id: &str,
+        _cancel: CancellationToken,
+        request: EditorRequest,
+    ) -> Pin<Box<dyn Future<Output = Value> + Send>> {
+        let session_id = session_id.to_owned();
+        let bindings = self.bindings.clone();
+        let use_target_calls = self.use_target_calls.clone();
+        let context_calls = self.context_calls.clone();
+        Box::pin(async move {
+            match request {
+                EditorRequest::UseTarget(request) => {
+                    *use_target_calls.lock().unwrap() += 1;
+                    match request.target_id {
+                        Some(target_id) if target_id == "doc:1:7" => {
+                            bindings
+                                .lock()
+                                .unwrap()
+                                .insert(session_id, target_id.clone());
+                            json!({"ok": true, "bound_target_id": target_id})
+                        }
+                        other => json!({
+                            "ok": false,
+                            "code": "MCP_TARGET_GONE",
+                            "message": "target is gone",
+                            "details": {
+                                "available_target_ids": ["doc:1:7"],
+                                "requested_target_id": other
+                            }
+                        }),
+                    }
+                }
+                EditorRequest::Context => {
+                    *context_calls.lock().unwrap() += 1;
+                    match bindings.lock().unwrap().get(&session_id) {
+                        Some(target_id) => json!({"ok": true, "target_id": target_id}),
+                        None => json!({
+                            "ok": false,
+                            "code": "MCP_TARGET_REQUIRED",
+                            "message": "no target bound"
+                        }),
+                    }
+                }
+                _ => json!({"ok": true}),
+            }
+        })
+    }
+}
+
+async fn start_target_binding_server(
+    backend: Arc<TargetBindingBackend>,
+) -> (String, CancellationToken) {
+    let (listener, address) = hifishifter_mcp::server::bind_local(0).unwrap();
+    let cancel = CancellationToken::new();
+    let server_cancel = cancel.clone();
+    let auth = hifishifter_mcp::server::ServerAuth::new("stdio-target-token");
+    tokio::spawn(async move {
+        hifishifter_mcp::server::serve(listener, backend, auth, server_cancel)
+            .await
+            .unwrap();
+    });
+    (format!("http://{address}/mcp"), cancel)
+}
+
+fn context_call(id: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": "hfs_get_context", "arguments": {} }
+    })
+}
+
+#[tokio::test]
+async fn mcp_target_binds_the_stdio_session_before_forwarding_later_calls() {
+    let backend = Arc::new(TargetBindingBackend::default());
+    let (endpoint, cancel) = start_target_binding_server(backend.clone()).await;
+    let input = [
+        initialize("2025-11-25"),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        context_call(2),
+    ]
+    .into_iter()
+    .map(|value| value.to_string())
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let mut output = Vec::new();
+    hifishifter_mcp::stdio::proxy_stdio_streams_with_auth_and_target(
+        &endpoint,
+        Some("stdio-target-token"),
+        Some("doc:1:7"),
+        std::io::Cursor::new(input.into_bytes()),
+        &mut output,
+    )
+    .await
+    .unwrap();
+    cancel.cancel();
+
+    let responses = response_values(&output);
+    assert_eq!(responses.len(), 2, "{output:?}");
+    assert_eq!(responses[0]["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(
+        responses[1]["result"]["structuredContent"]["target_id"], "doc:1:7",
+        "hfs_get_context must see the target bound by --mcp-target: {output:?}"
+    );
+    assert_eq!(*backend.use_target_calls.lock().unwrap(), 1);
+    assert_eq!(*backend.context_calls.lock().unwrap(), 1);
+    assert_eq!(backend.bindings.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn mcp_target_binding_failure_fails_initialize_and_never_forwards_unbound() {
+    let backend = Arc::new(TargetBindingBackend::default());
+    let (endpoint, cancel) = start_target_binding_server(backend.clone()).await;
+    let input = [
+        initialize("2025-11-25"),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        context_call(2),
+    ]
+    .into_iter()
+    .map(|value| value.to_string())
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let mut output = Vec::new();
+    hifishifter_mcp::stdio::proxy_stdio_streams_with_auth_and_target(
+        &endpoint,
+        Some("stdio-target-token"),
+        Some("doc:1:999"),
+        std::io::Cursor::new(input.into_bytes()),
+        &mut output,
+    )
+    .await
+    .unwrap();
+    cancel.cancel();
+
+    let responses = response_values(&output);
+    assert_eq!(responses.len(), 2, "{output:?}");
+    assert_eq!(responses[0]["error"]["data"]["code"], "MCP_TARGET_GONE");
+    assert_eq!(responses[1]["error"]["data"]["code"], "MCP_TARGET_GONE");
+    assert_eq!(*backend.use_target_calls.lock().unwrap(), 1);
+    assert_eq!(
+        *backend.context_calls.lock().unwrap(),
+        0,
+        "after a failed bind the bridge must not forward unbound requests"
+    );
+}

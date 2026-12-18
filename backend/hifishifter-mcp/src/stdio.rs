@@ -4,7 +4,10 @@
 //! Enables stdio-only MCP clients to connect via `HiFiShifter --mcp-stdio`
 //! without adding duplicate state or opening a second copy of the project. The
 //! bridge reads the bearer token from the protected discovery lease, never from
-//! a URL query parameter.
+//! a URL query parameter. With `--mcp-target=<target_id>` it also binds every
+//! newly initialized MCP session to that plug-in document with an internal
+//! `hfs_use_target` call (a failed bind fails initialize and poisons the bridge
+//! session rather than ever forwarding an unbound request).
 
 use std::io;
 use std::sync::Arc;
@@ -27,6 +30,19 @@ struct SessionState {
     session_id: Option<String>,
     negotiated_protocol: Option<String>,
     initialize_params: Option<serde_json::Value>,
+    /// Document target requested by --mcp-target. When set, every newly
+    /// initialized MCP session is bound to it with an internal hfs_use_target.
+    target_id: Option<String>,
+    /// A failed target binding poisons the session: requests return this error
+    /// instead of continuing unbound (which could auto-bind a different
+    /// document when only one target remains).
+    target_error: Option<TargetBindError>,
+}
+
+#[derive(Debug, Clone)]
+struct TargetBindError {
+    code: String,
+    message: String,
 }
 
 #[derive(Debug)]
@@ -318,6 +334,150 @@ async fn initialize_session(
     Ok(())
 }
 
+/// Internal tools/call that binds this MCP session to the document named by
+/// --mcp-target. The response is consumed by the bridge, not written to stdio.
+async fn bind_stdio_target(
+    authority: &str,
+    path: &str,
+    auth_token: Option<&str>,
+    session_id: &str,
+    protocol_version: Option<&str>,
+    target_id: &str,
+) -> Result<(), TargetBindError> {
+    let request = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": "__hfs_stdio_bind_target__",
+        "method": "tools/call",
+        "params": {
+            "name": "hfs_use_target",
+            "arguments": { "target_id": target_id }
+        }
+    });
+    let text = request.to_string();
+    let result = post_json_rpc(
+        authority,
+        path,
+        &text,
+        auth_token,
+        Some(session_id),
+        protocol_version,
+    )
+    .await
+    .map_err(|error| TargetBindError {
+        code: error.code().to_owned(),
+        message: format!(
+            "binding --mcp-target '{target_id}' failed: {}",
+            error.message(authority)
+        ),
+    })?;
+    let compact = extract_json_rpc_line(&result.body);
+    let value: serde_json::Value =
+        serde_json::from_str(&compact).map_err(|error| TargetBindError {
+            code: "MCP_TARGET_BIND_FAILED".into(),
+            message: format!("hfs_use_target returned an unreadable response: {error}"),
+        })?;
+    if let Some(error) = value.get("error") {
+        return Err(TargetBindError {
+            code: "MCP_TARGET_BIND_FAILED".into(),
+            message: error
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("hfs_use_target returned a JSON-RPC error")
+                .to_owned(),
+        });
+    }
+    let structured = value.pointer("/result/structuredContent");
+    let ok = structured
+        .and_then(|value| value.get("ok"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if ok
+        && value
+            .pointer("/result/isError")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
+    {
+        return Ok(());
+    }
+    let mut message = structured
+        .and_then(|value| value.get("message"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("hfs_use_target did not bind this stdio session")
+        .to_owned();
+    if let Some(available) = structured
+        .and_then(|value| value.get("details"))
+        .and_then(|details| details.get("available_target_ids"))
+        .and_then(serde_json::Value::as_array)
+    {
+        let ids: Vec<&str> = available
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        message.push_str(&format!(
+            " (available target_ids: {})",
+            if ids.is_empty() {
+                "(none)".to_owned()
+            } else {
+                ids.join(", ")
+            }
+        ));
+    }
+    Err(TargetBindError {
+        code: structured
+            .and_then(|value| value.get("code"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("MCP_TARGET_BIND_FAILED")
+            .to_owned(),
+        message,
+    })
+}
+
+/// Bind the freshly initialized session to the --mcp-target document. No-op
+/// when the bridge was not started with --mcp-target.
+async fn ensure_stdio_target_binding(
+    authority: &str,
+    path: &str,
+    auth_token: Option<&str>,
+    state: &SessionState,
+) -> Result<(), TargetBindError> {
+    let Some(target_id) = state.target_id.as_deref() else {
+        return Ok(());
+    };
+    let Some(session_id) = state.session_id.as_deref() else {
+        return Err(TargetBindError {
+            code: "MCP_TARGET_BIND_FAILED".into(),
+            message: format!(
+                "--mcp-target '{target_id}' requires a stateful MCP session, but the server returned no Mcp-Session-Id"
+            ),
+        });
+    };
+    bind_stdio_target(
+        authority,
+        path,
+        auth_token,
+        session_id,
+        state.negotiated_protocol.as_deref(),
+        target_id,
+    )
+    .await
+}
+
+fn target_bind_error_response(id: serde_json::Value, error: &TargetBindError) -> serde_json::Value {
+    error_response(
+        id,
+        -32000,
+        format!(
+            "HiFiShifter stdio bridge could not bind the requested --mcp-target: {}",
+            error.message
+        ),
+        serde_json::json!({
+            "code": error.code,
+            "retryable": false,
+            "next_action": "Call hfs_list_targets in another connection, then restart the stdio bridge with a live --mcp-target. It never falls back to another document."
+        }),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn process_request_line(
     endpoint: &str,
@@ -363,7 +523,19 @@ async fn process_request_line(
                     state_guard.negotiated_protocol = Some(version);
                 }
                 state_guard.initialize_params = payload.get("params").cloned();
-                if is_notification {
+                state_guard.target_error = None;
+                if let Err(bind_error) =
+                    ensure_stdio_target_binding(authority, path, auth_token, &state_guard).await
+                {
+                    state_guard.target_error = Some(bind_error.clone());
+                    state_guard.session_id = None;
+                    drop(state_guard);
+                    if is_notification {
+                        None
+                    } else {
+                        Some(target_bind_error_response(id, &bind_error).to_string())
+                    }
+                } else if is_notification {
                     None
                 } else {
                     let compact = extract_json_rpc_line(&result.body);
@@ -391,16 +563,24 @@ async fn process_request_line(
             }
         }
     } else {
-        let (session_id, protocol, initialize_params) = {
+        let (session_id, protocol, initialize_params, target_error) = {
             let _guard = session_gate.lock().await;
             let state_guard = state.lock().await;
             (
                 state_guard.session_id.clone(),
                 protocol_version_for_request(&payload, state_guard.negotiated_protocol.as_deref()),
                 state_guard.initialize_params.clone(),
+                state_guard.target_error.clone(),
             )
             // guard and state_guard drop here, before the long HTTP request
         };
+        if let Some(error) = target_error {
+            return if is_notification {
+                None
+            } else {
+                Some(target_bind_error_response(id, &error).to_string())
+            };
+        }
         let result = post_json_rpc(
             authority,
             path,
@@ -422,6 +602,20 @@ async fn process_request_line(
                         .await
                         .is_ok()
                     {
+                        state_guard.target_error = None;
+                        if let Err(bind_error) =
+                            ensure_stdio_target_binding(authority, path, auth_token, &state_guard)
+                                .await
+                        {
+                            state_guard.target_error = Some(bind_error.clone());
+                            state_guard.session_id = None;
+                            drop(state_guard);
+                            return if is_notification {
+                                None
+                            } else {
+                                Some(target_bind_error_response(id, &bind_error).to_string())
+                            };
+                        }
                         let new_sid = state_guard.session_id.clone();
                         let new_protocol = protocol_version_for_request(
                             &payload,
@@ -437,6 +631,19 @@ async fn process_request_line(
                             new_protocol.as_deref(),
                         )
                         .await
+                    } else if state_guard.target_id.is_some() {
+                        let bind_error = TargetBindError {
+                            code: "MCP_TARGET_BIND_FAILED".into(),
+                            message: "could not reinitialize the MCP session for --mcp-target"
+                                .into(),
+                        };
+                        state_guard.target_error = Some(bind_error.clone());
+                        drop(state_guard);
+                        return if is_notification {
+                            None
+                        } else {
+                            Some(target_bind_error_response(id, &bind_error).to_string())
+                        };
                     } else {
                         post_json_rpc(
                             authority,
@@ -500,6 +707,25 @@ pub async fn proxy_stdio_streams_with_auth<R, W>(
     endpoint: &str,
     auth_token: Option<&str>,
     reader: R,
+    writer: W,
+) -> Result<(), String>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    proxy_stdio_streams_with_auth_and_target(endpoint, auth_token, None, reader, writer).await
+}
+
+/// Like [`proxy_stdio_streams_with_auth`], with an optional `--mcp-target`
+/// document target. When set, every newly initialized MCP session is bound to
+/// that target with an internal `hfs_use_target` call. A target that is gone
+/// or cannot be bound fails the initialize instead of continuing unbound (so
+/// the server can never auto-select a different document).
+pub async fn proxy_stdio_streams_with_auth_and_target<R, W>(
+    endpoint: &str,
+    auth_token: Option<&str>,
+    target_id: Option<&str>,
+    reader: R,
     mut writer: W,
 ) -> Result<(), String>
 where
@@ -515,7 +741,10 @@ where
         .ok_or_else(|| "endpoint missing host:port authority".to_string())?;
     let path = uri.path().to_string();
     let session_gate = Arc::new(tokio::sync::Mutex::new(()));
-    let state = Arc::new(tokio::sync::Mutex::new(SessionState::default()));
+    let state = Arc::new(tokio::sync::Mutex::new(SessionState {
+        target_id: target_id.map(str::to_owned),
+        ..SessionState::default()
+    }));
     let mut lines = BufReader::new(reader);
     let mut in_flight = FuturesUnordered::new();
     let mut eof = false;
@@ -610,6 +839,25 @@ pub fn run_blocking_stdio_bridge(endpoint: &str, auth_token: Option<&str>) -> Re
         let stdin = tokio::io::stdin();
         let stdout = tokio::io::stdout();
         proxy_stdio_streams_with_auth(endpoint, auth_token, stdin, stdout).await
+    })
+}
+
+/// Blocking stdio entrypoint for `HiFiShifter --mcp-stdio --mcp-target=<id>`.
+pub fn run_blocking_stdio_bridge_with_target(
+    endpoint: &str,
+    auth_token: Option<&str>,
+    target_id: Option<&str>,
+) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|error| error.to_string())?;
+    rt.block_on(async {
+        let stdin = tokio::io::stdin();
+        let stdout = tokio::io::stdout();
+        proxy_stdio_streams_with_auth_and_target(endpoint, auth_token, target_id, stdin, stdout)
+            .await
     })
 }
 

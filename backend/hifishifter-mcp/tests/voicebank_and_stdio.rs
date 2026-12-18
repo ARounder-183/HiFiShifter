@@ -1,7 +1,7 @@
 use hifishifter_mcp::{
     discovery::{
         list_instance_records, remove_instance_record, resolve_endpoint, write_instance_record,
-        InstanceRecord,
+        InstanceKind, InstanceRecord,
     },
     server,
     stdio::proxy_stdio_streams_with_auth,
@@ -171,6 +171,9 @@ fn instance_discovery_registry_resolves_by_project_and_recency() {
         auth_token: Some("token-a".into()),
         handshake: "hifishifter-mcp-v1".into(),
         lease_ttl_ms: 60_000,
+        kind: InstanceKind::App,
+        documents: Vec::new(),
+        host: None,
     };
     let r2 = InstanceRecord {
         instance_id: "inst-2".into(),
@@ -183,6 +186,9 @@ fn instance_discovery_registry_resolves_by_project_and_recency() {
         auth_token: Some("token-b".into()),
         handshake: "hifishifter-mcp-v1".into(),
         lease_ttl_ms: 60_000,
+        kind: InstanceKind::App,
+        documents: Vec::new(),
+        host: None,
     };
     write_instance_record(&dir, &r1).unwrap();
     write_instance_record(&dir, &r2).unwrap();

@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-pub const GUIDE_VERSION: &str = "2026-12-18.3";
+pub const GUIDE_VERSION: &str = "2026-12-18.4";
 pub const RESOURCE_REFERENCE_MCP: &str = "hifishifter://reference/mcp";
 pub const RESOURCE_REFERENCE_API: &str = "hifishifter://reference/mcp-api";
 pub const GUIDE_RESOURCE_PREFIX: &str = "hifishifter://guide/";
@@ -212,9 +212,28 @@ The Hub serves HiFiShifter documents, not a standalone App project.
    and, with `edit_document`, upsert/remove fenced Agent sections.
 9. `hfs_history` can undo/redo Agent steps on local-history documents. When the
    DAW owns this document's undo stack, it returns
-   `MCP_HOST_CAPABILITY_UNAVAILABLE`; use the DAW's own undo then. Rendering,
-   export, project lifecycle and voicebank workflows remain App-only and return
-   `MCP_UNSUPPORTED_IN_PLUGIN`.
+   `MCP_HOST_CAPABILITY_UNAVAILABLE`; use the DAW's own undo then.
+10. `hfs_render_preview` (bounded to 30 s WAV), `hfs_export_audio`
+    (`wav`/`mp3`/`flac`) and `hfs_export_midi` (`.mid`/`.midi`) work on this
+    document's mapped timeline, not on the whole DAW project. `hfs_export_audio`
+    requires explicit `track_ids` and rejects `split_tracks_dir`,
+    `collect_media_dir`, `project_copy_path` and voicebank fields with
+    `MCP_UNSUPPORTED_IN_PLUGIN`. Outputs must be inside an authorized
+    `file_roots` folder or the plug-in's private output workspace
+    (`hfs_set_workspace`); overwriting also needs `allow_overwrite: true` plus
+    `overwrite: true`. Preview/export is process-wide concurrency 1, honours
+    MCP request cancellation, and never overwrites source media.
+11. Project lifecycle, voicebank, planning and compare workflows remain App-only
+    and return `MCP_UNSUPPORTED_IN_PLUGIN`.
+
+stdio clients: `HiFiShifter --mcp-stdio --mcp-target=<target_id>` connects to the
+Hub that owns that live document target and injects its lease token. After
+initialize the bridge binds that MCP session to the target with
+`hfs_use_target`; a missing or closed target fails initialization and the bridge
+never forwards an unbound session (it never falls back to another document or
+the App). This needs a stateful session (a returned Mcp-Session-Id). Without
+`--mcp-target`, the bridge selects standalone App leases only. `--mcp-target`
+cannot be combined with `--mcp-project`, `--mcp-url` or `--mcp-token-file`.
 
 Scope tokens: the plug-in has no per-root-track scope revisions in v1;
 `scope_revisions` is null and `scope_cas` is false. Whole-document `revision` is

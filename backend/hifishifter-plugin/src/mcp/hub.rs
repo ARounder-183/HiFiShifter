@@ -6,8 +6,12 @@
 //! bindings and document permissions. Nothing is persisted across restarts.
 
 use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use hifishifter_mcp::discovery::{self, InstanceDocument, InstanceKind, InstanceRecord};
 use hifishifter_mcp::server::{self, ServerAuth};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
@@ -16,11 +20,18 @@ use super::backend::PluginBackend;
 use super::targets;
 use super::{PermissionsPatch, Shared, TargetPermissions};
 
+/// How often a running Hub refreshes its discovery lease.
+const DISCOVERY_HEARTBEAT: Duration = Duration::from_secs(15);
+/// A lease older than this is ignored by hifishifter_mcp::discovery.
+const DISCOVERY_LEASE_TTL_MS: u64 = 45_000;
+
 struct RunningHub {
     port: u16,
     token: String,
     cancel: CancellationToken,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// File-name stem of this Hub's discovery lease; unique per enable().
+    instance_id: String,
 }
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
@@ -36,6 +47,125 @@ fn hub() -> &'static Mutex<Option<RunningHub>> {
 
 fn lock_hub() -> std::sync::MutexGuard<'static, Option<RunningHub>> {
     hub().lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// The same per-user registry directory the App writes its leases to.
+fn discovery_dir() -> Option<PathBuf> {
+    hifishifter_kernel::app_paths::local_data_dir().map(|root| root.join("mcp").join("instances"))
+}
+
+fn next_instance_id() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "plugin-{}-{nanos:x}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn document_records(live: &[targets::Target]) -> Vec<InstanceDocument> {
+    live.iter()
+        .map(|target| {
+            let bootstrap = crate::editor::bootstrap_capabilities(Some(&target.owner), "mcp");
+            InstanceDocument {
+                target_id: target.target_id.clone(),
+                name: format!("HiFiShifter document {}", target.document_id),
+                kind: if target.session.is_capture() {
+                    "capture"
+                } else {
+                    "ara-document"
+                }
+                .to_owned(),
+                host_kind: bootstrap
+                    .get("hostKind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ara_only")
+                    .to_owned(),
+                revision: Some(target.session.mcp_revision()),
+                view_attached: target.owner.view_attached(),
+            }
+        })
+        .collect()
+}
+
+fn host_label(live: &[targets::Target]) -> String {
+    let Some(target) = live.first() else {
+        return "Host".to_owned();
+    };
+    match (
+        target.owner.host_app_name(),
+        target.owner.host_app_version(),
+    ) {
+        (Some(name), Some(version)) if !version.is_empty() => format!("{name} {version}"),
+        (Some(name), _) => name,
+        (None, _) => "Host".to_owned(),
+    }
+}
+
+fn build_instance_record(instance_id: &str, port: u16, token: &str) -> InstanceRecord {
+    let live = targets::list();
+    InstanceRecord {
+        instance_id: instance_id.to_owned(),
+        pid: std::process::id(),
+        endpoint: format!("http://127.0.0.1:{port}/mcp"),
+        port,
+        project_name: "HiFiShifter plug-in host".to_owned(),
+        project_path: None,
+        updated_at_unix_ms: discovery::now_unix_ms(),
+        auth_token: Some(token.to_owned()),
+        handshake: "hifishifter-mcp-v1".to_owned(),
+        lease_ttl_ms: DISCOVERY_LEASE_TTL_MS,
+        kind: InstanceKind::PluginHost,
+        documents: document_records(&live),
+        host: Some(host_label(&live)),
+    }
+}
+
+/// Rewrite this Hub's lease if (and only if) it is still the current Hub.
+///
+/// The check and the write share the HUB lock with disable(), so a heartbeat
+/// that raced with disabling can never re-create a removed lease.
+fn refresh_discovery(instance_id: &str) {
+    let Some(dir) = discovery_dir() else {
+        return;
+    };
+    let guard = lock_hub();
+    let Some(running) = guard
+        .as_ref()
+        .filter(|running| running.instance_id == instance_id)
+    else {
+        return;
+    };
+    let record = build_instance_record(instance_id, running.port, &running.token);
+    if let Err(error) = discovery::write_instance_record(&dir, &record) {
+        crate::log_line(&format!(
+            "[mcp] plug-in discovery lease could not be written: {error}"
+        ));
+    }
+}
+
+fn spawn_discovery_heartbeat(instance_id: String, cancel: CancellationToken) {
+    let _ = std::thread::Builder::new()
+        .name("hfs-mcp-hub-lease".into())
+        .spawn(move || {
+            const STEP: Duration = Duration::from_millis(250);
+            let mut elapsed = Duration::ZERO;
+            while !cancel.is_cancelled() {
+                std::thread::sleep(STEP);
+                if cancel.is_cancelled() {
+                    break;
+                }
+                elapsed += STEP;
+                if elapsed >= DISCOVERY_HEARTBEAT {
+                    elapsed = Duration::ZERO;
+                    refresh_discovery(&instance_id);
+                }
+            }
+        });
 }
 
 /// Start the Hub if it is not already running. Returns the UI status snapshot.
@@ -72,13 +202,18 @@ pub fn enable() -> Result<Value, String> {
             });
         })
         .map_err(|error| format!("cannot spawn the plug-in MCP thread: {error}"))?;
+    let instance_id = next_instance_id();
+    let heartbeat_cancel = cancel.clone();
     *guard = Some(RunningHub {
         port,
         token,
         cancel,
         thread: Some(thread),
+        instance_id: instance_id.clone(),
     });
     drop(guard);
+    refresh_discovery(&instance_id);
+    spawn_discovery_heartbeat(instance_id, heartbeat_cancel);
     Ok(status())
 }
 
@@ -88,6 +223,9 @@ pub fn disable() -> Value {
     let mut guard = lock_hub();
     if let Some(mut running) = guard.take() {
         running.cancel.cancel();
+        if let Some(dir) = discovery_dir() {
+            discovery::remove_instance_record(&dir, &running.instance_id);
+        }
         if let Some(thread) = running.thread.take() {
             let _ = std::thread::Builder::new()
                 .name("hfs-mcp-hub-join".into())
@@ -242,4 +380,43 @@ fn hub_accepts_a_real_mcp_initialize_with_its_token_and_rejects_missing_token() 
     );
     assert_eq!(denied["ok"], false, "{denied}");
     disable();
+}
+
+#[test]
+fn enable_publishes_a_plugin_host_lease_and_disable_removes_it() {
+    let _ = disable();
+    let status = enable().expect("enable hub");
+    let Some(dir) = discovery_dir() else {
+        disable();
+        return;
+    };
+    let instance_id = {
+        let guard = lock_hub();
+        guard.as_ref().expect("running hub").instance_id.clone()
+    };
+    let records = discovery::list_instance_records(&dir);
+    let record = records
+        .iter()
+        .find(|record| record.instance_id == instance_id)
+        .expect("plugin-host discovery lease");
+    assert_eq!(record.kind, InstanceKind::PluginHost);
+    assert_eq!(record.port, status["port"].as_u64().expect("port") as u16);
+    assert_eq!(
+        record.endpoint,
+        status["endpoint"].as_str().expect("endpoint")
+    );
+    assert_eq!(record.auth_token.as_deref(), status["token"].as_str());
+    assert_eq!(record.handshake, "hifishifter-mcp-v1");
+    assert_eq!(record.lease_ttl_ms, DISCOVERY_LEASE_TTL_MS);
+    assert_eq!(record.documents.len(), targets::list().len());
+    let expected_host = host_label(&targets::list());
+    assert_eq!(record.host.as_deref(), Some(expected_host.as_str()));
+    assert!(!record
+        .endpoint
+        .contains(record.auth_token.as_deref().unwrap_or("")));
+
+    disable();
+    assert!(discovery::list_instance_records(&dir)
+        .iter()
+        .all(|record| record.instance_id != instance_id));
 }
