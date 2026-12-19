@@ -1,12 +1,12 @@
 /**
  * Surface-neutral view model for the Agent MCP dialog and activity indicator.
  *
- * The App and the plug-in emit different status JSON (`edit_project` vs
- * `edit_document`, one implicit project vs a target list, HTTP-first vs
- * stdio-first). Components must not learn either shape: they consume this
- * normalized view only.
+ * The App and the plug-in emit different status JSON. Components consume this
+ * normalized view only; capabilities and token state always come from the
+ * backend status instead of being guessed from the surface.
  */
 import type {
+    AgentAccessStatusCapabilities,
     McpActivity,
     McpActivityRecord,
     McpGuideInfo,
@@ -27,7 +27,6 @@ export interface AgentAccessPermissions {
     controlUi: boolean;
     overwrite: boolean;
     fileRoots: string[];
-    privateRoot: string | null;
 }
 
 export interface AgentAccessTarget {
@@ -37,12 +36,6 @@ export interface AgentAccessTarget {
     selected: boolean;
     permissions: AgentAccessPermissions;
     historyBackend: AgentAccessHistoryBackend;
-    revision: string | null;
-    hostKind: string | null;
-    viewAttached: boolean;
-    boundSessions: number;
-    isCurrent: boolean;
-    documentId: number | null;
 }
 
 /** A successful `hfs_edit` shown under “Recent changes”. */
@@ -50,20 +43,13 @@ export interface AgentAccessRecord {
     id: string;
     tool: string;
     label: string | null;
-    ok: boolean;
-    code: string | null;
-    atMs: number;
 }
 
 export interface AgentAccessDocs {
     available: boolean;
     source: AgentAccessDocSource;
     docPath: string | null;
-    guideRoot: string | null;
-    resourceDir: string | null;
-    guideVersion: string | null;
     markdown: string | null;
-    topics: string[];
 }
 
 export interface AgentAccessCapabilities {
@@ -82,13 +68,6 @@ export interface AgentAccessConnection {
     preferredPort: number | null;
     clientConfig: Record<string, unknown> | null;
     clientConfigStdio: Record<string, unknown> | null;
-    stdioConfigHint: string | null;
-    appExecutable: string | null;
-}
-
-export interface AgentAccessDiagnostics {
-    host: string | null;
-    pid: number | null;
 }
 
 export interface AgentAccessView {
@@ -103,7 +82,6 @@ export interface AgentAccessView {
     docs: AgentAccessDocs;
     capabilities: AgentAccessCapabilities;
     connection: AgentAccessConnection;
-    diagnostics: AgentAccessDiagnostics;
 }
 
 /** Patch shape the store speaks; mapped to each backend's field names. */
@@ -131,21 +109,16 @@ function toRecentEdits(records: McpActivityRecord[] | undefined): AgentAccessRec
             id: `${record.at_ms ?? 0}-${index}`,
             tool: record.tool,
             label: record.label ?? null,
-            ok: true,
-            code: record.code ?? null,
-            atMs: record.at_ms ?? 0,
         }));
 }
 
 function toDocs(
     surface: AgentAccessSurface,
-    statusGuideVersion: string | undefined,
     guide: McpGuideInfo | null | undefined,
 ): AgentAccessDocs {
     const source = guide?.source ?? (surface === "plugin" ? "embedded" : "missing");
     const docPath = guide?.doc_path ?? null;
     const markdown = guide?.markdown ?? null;
-    const guideVersion = guide?.guide_version ?? statusGuideVersion ?? null;
     return {
         available: Boolean(
             docPath ||
@@ -156,11 +129,18 @@ function toDocs(
         ),
         source,
         docPath,
-        guideRoot: guide?.guide_root ?? null,
-        resourceDir: guide?.resource_dir ?? null,
-        guideVersion,
         markdown,
-        topics: guide?.topics ?? [],
+    };
+}
+
+function toCapabilities(
+    capabilities: AgentAccessStatusCapabilities | undefined,
+): AgentAccessCapabilities {
+    return {
+        startupPreferences: capabilities?.startup_preferences ?? false,
+        portPreference: capabilities?.port_preference ?? false,
+        tokenPreference: capabilities?.token_preference ?? false,
+        multipleTargets: capabilities?.multiple_targets ?? false,
     };
 }
 
@@ -176,15 +156,8 @@ function appView(status: McpStatus, guide: McpGuideInfo | null | undefined): Age
             controlUi: permissions?.control_ui ?? false,
             overwrite: permissions?.allow_overwrite ?? false,
             fileRoots: permissions?.file_roots ?? [],
-            privateRoot: permissions?.private_root ?? null,
         },
         historyBackend: "local",
-        revision: null,
-        hostKind: "app",
-        viewAttached: true,
-        boundSessions: 0,
-        isCurrent: true,
-        documentId: null,
     };
     return {
         surface: "app",
@@ -195,13 +168,8 @@ function appView(status: McpStatus, guide: McpGuideInfo | null | undefined): Age
         selectedTargetId: "app",
         currentTargetId: "app",
         recentEdits: toRecentEdits(status.recent_operations),
-        docs: toDocs("app", status.guide_version, guide),
-        capabilities: {
-            startupPreferences: true,
-            portPreference: true,
-            tokenPreference: true,
-            multipleTargets: false,
-        },
+        docs: toDocs("app", guide),
+        capabilities: toCapabilities(status.capabilities),
         connection: {
             port: status.port ?? null,
             endpoint: status.endpoint ?? null,
@@ -211,10 +179,7 @@ function appView(status: McpStatus, guide: McpGuideInfo | null | undefined): Age
             preferredPort: status.preferred_port ?? null,
             clientConfig: status.client_config ?? null,
             clientConfigStdio: status.client_config_stdio ?? null,
-            stdioConfigHint: null,
-            appExecutable: null,
         },
-        diagnostics: { host: null, pid: null },
     };
 }
 
@@ -236,15 +201,8 @@ function pluginTarget(target: PluginMcpTarget, currentTargetId: string | null): 
             controlUi: target.permissions.control_ui,
             overwrite: target.permissions.allow_overwrite,
             fileRoots: target.permissions.file_roots,
-            privateRoot: null,
         },
         historyBackend: summary?.history_backend === "host" ? "host" : "local",
-        revision: target.revision ?? null,
-        hostKind: target.host_kind ?? null,
-        viewAttached: Boolean(target.view_attached),
-        boundSessions: target.bound_sessions ?? 0,
-        isCurrent: Boolean(target.is_current),
-        documentId: target.document_id ?? null,
     };
 }
 
@@ -263,26 +221,18 @@ function pluginView(
         selectedTargetId: currentTargetId ?? targets[0]?.id ?? null,
         currentTargetId,
         recentEdits: toRecentEdits(status.recent_operations),
-        docs: toDocs("plugin", status.guide_version, guide),
-        capabilities: {
-            startupPreferences: false,
-            portPreference: false,
-            tokenPreference: false,
-            multipleTargets: true,
-        },
+        docs: toDocs("plugin", guide),
+        capabilities: toCapabilities(status.capabilities),
         connection: {
             port: status.port ?? null,
             endpoint: status.endpoint ?? null,
-            tokenEnabled: true,
-            tokenRequired: status.token_required ?? true,
+            tokenEnabled: status.token_enabled ?? false,
+            tokenRequired: status.auth_required ?? false,
             startOnLaunch: false,
             preferredPort: null,
             clientConfig: status.client_config ?? null,
             clientConfigStdio: status.client_config_stdio ?? null,
-            stdioConfigHint: status.stdio_config_hint ?? null,
-            appExecutable: status.app_executable ?? null,
         },
-        diagnostics: { host: status.host ?? null, pid: status.pid ?? null },
     };
 }
 
@@ -329,4 +279,23 @@ export function mergeAgentAccessSelection(
             selected: target.id === chosen,
         })),
     };
+}
+
+/** Render any thrown value as a useful message instead of `[object Object]`. */
+export function errorText(error: unknown): string {
+    if (error instanceof Error) return error.message;
+    if (typeof error === "string") return error;
+    if (error && typeof error === "object") {
+        const message = (error as { message?: unknown }).message;
+        if (typeof message === "string" && message.trim()) return message;
+        const code = (error as { code?: unknown }).code;
+        if (typeof code === "string" && code.trim()) return code;
+        try {
+            const serialized = JSON.stringify(error);
+            if (serialized && serialized !== "{}") return serialized;
+        } catch {
+            // Fall through to String().
+        }
+    }
+    return String(error);
 }

@@ -664,7 +664,7 @@ impl MidiEditorSettings {
 
 /// Agent MCP 的持久化首选项（写入 app_config.json 的 `ui.mcp`）。
 ///
-/// 这些值只由 App 的设置窗口写入；MCP 工具无法修改它们。
+/// App 设置窗口写自己的字段，插件写 `plugin_token_enabled`；MCP 工具无法修改它们。
 /// 默认关闭访问令牌、默认不随 App 启动开启、权限保持只读。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -672,6 +672,9 @@ pub struct McpSettings {
     /// 是否要求 HTTP 请求携带本次启用生成的 Bearer token。默认关闭。
     #[serde(default)]
     pub token_enabled: bool,
+    /// 插件 Hub 的访问令牌偏好（独立于 App 的 token_enabled，默认关闭）。
+    #[serde(default)]
+    pub plugin_token_enabled: bool,
     /// 是否在 App 启动时自动启用 MCP。默认关闭。
     #[serde(default)]
     pub start_on_launch: bool,
@@ -692,6 +695,7 @@ impl Default for McpSettings {
     fn default() -> Self {
         Self {
             token_enabled: false,
+            plugin_token_enabled: false,
             start_on_launch: false,
             preferred_port: default_mcp_preferred_port(),
             permissions: McpPermissionSettings::default(),
@@ -3554,6 +3558,7 @@ mod tests {
     fn mcp_preferences_default_off_and_round_trip() {
         let ui = UiSettings::default();
         assert!(!ui.mcp.token_enabled);
+        assert!(!ui.mcp.plugin_token_enabled);
         assert!(!ui.mcp.start_on_launch);
         assert!(!ui.mcp.permissions.edit_project);
         assert!(!ui.mcp.permissions.control_ui);
@@ -3563,6 +3568,7 @@ mod tests {
         let parsed: UiSettings = serde_json::from_value(serde_json::json!({
             "mcp": {
                 "tokenEnabled": true,
+                "pluginTokenEnabled": true,
                 "startOnLaunch": true,
                 "permissions": {
                     "editProject": true,
@@ -3574,11 +3580,13 @@ mod tests {
         }))
         .expect("MCP preferences must deserialize");
         assert!(parsed.mcp.token_enabled);
+        assert!(parsed.mcp.plugin_token_enabled);
         assert!(parsed.mcp.start_on_launch);
         assert!(parsed.mcp.permissions.edit_project);
         assert_eq!(parsed.mcp.permissions.file_roots, vec!["C:\\audio"]);
         let encoded = serde_json::to_value(&parsed).expect("serialize");
         assert_eq!(encoded["mcp"]["tokenEnabled"], serde_json::json!(true));
+        assert_eq!(encoded["mcp"]["pluginTokenEnabled"], serde_json::json!(true));
         assert_eq!(
             encoded["mcp"]["permissions"]["controlUi"],
             serde_json::json!(true)

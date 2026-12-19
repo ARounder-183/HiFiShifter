@@ -98,6 +98,7 @@ def build_plan(files: list[str]) -> list[list[str]]:
     frontend_tests: list[str] = []
 
     crate_map = {
+        "backend/hfs-mcp-bridge/": "hfs-mcp-bridge",
         "backend/hifishifter-mcp/": "hifishifter-mcp",
         "backend/hifishifter-mcp-contract/": "hifishifter-mcp-contract",
         "backend/hifishifter-kernel/": "hifishifter-kernel",

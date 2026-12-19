@@ -212,6 +212,7 @@ PLUGIN_ONLY_COMMANDS = frozenset({
     "plugin_mcp_guide_info",
     "plugin_mcp_open_docs",
     "plugin_mcp_set_permissions",
+    "plugin_mcp_set_preferences",
     "plugin_mcp_status",
     "plugin_mcp_test_connection",
     "plugin_mcp_undo_last_agent_step",

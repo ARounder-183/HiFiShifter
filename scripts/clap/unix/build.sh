@@ -120,7 +120,7 @@ stage_build() {
     # Exit code captured separately, color forcibly off, failures located by error line:
     # see hfs_report_build_failure in lib.sh and the matching comments in vst3/unix/build.sh.
     local status=0
-    local -a cargo_args=(--manifest-path "$BACKEND_DIR/Cargo.toml" -p hifishifter-clap
+    local -a cargo_args=(--manifest-path "$BACKEND_DIR/Cargo.toml" -p hifishifter-clap -p hfs-mcp-bridge
                          --profile "$PROFILE" --locked)
     # macOS ships bash 3.2, where "${arr[@]}" on an empty array aborts under set -u; appending
     # only when a triple was asked for keeps the array non-empty in the native case.
@@ -174,15 +174,19 @@ stage_bundle() {
 
     rm -rf "$OUT_DIR/clap"
     if [ "$HFS_OS" = "linux" ]; then
-        mkdir -p "$BUNDLE_DIR" "$RESOURCES/frontend" "$RESOURCES/models"
+        mkdir -p "$BUNDLE_DIR" "$RESOURCES/frontend" "$RESOURCES/models" "$RESOURCES/bin"
         cp -f "$lib" "$MODULE"
         hfs_stage_runtime_deps "$TARGET_DIR/$PROFILE_DIR" "$BUNDLE_DIR"
     else
         mkdir -p "$BUNDLE_DIR/Contents/MacOS" "$BUNDLE_DIR/Contents/Frameworks" \
-                 "$RESOURCES/frontend" "$RESOURCES/models"
+                 "$RESOURCES/frontend" "$RESOURCES/models" "$RESOURCES/bin"
         cp -f "$lib" "$MODULE"
         hfs_stage_runtime_deps "$TARGET_DIR/$PROFILE_DIR" "$BUNDLE_DIR/Contents/Frameworks"
     fi
+    local bridge="$TARGET_DIR/$PROFILE_DIR/hfs-mcp-bridge"
+    [ -f "$bridge" ] || die "stdio bridge missing: $bridge"
+    cp -f "$bridge" "$RESOURCES/bin/hfs-mcp-bridge"
+    chmod 755 "$RESOURCES/bin/hfs-mcp-bridge"
 
     hfs_stage_frontend "$RESOURCES" "$FRONTEND_DIST"
     hfs_stage_models "$RESOURCES" "$MODELS_SRC"

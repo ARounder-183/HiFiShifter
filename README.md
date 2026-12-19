@@ -115,9 +115,9 @@ HiFiShifter 大致分为上部的轨道面板和下部的参数面板：轨道�
 HiFiShifter 独立 App 可以作为本机 MCP 服务，让支持 MCP 的 Agent 查看工程、编辑轨道与 MIDI、离线试听并导出。默认只读，连接和写入权限都由你显式开启；访问令牌默认关闭，可在设置中开启。
 
 1. 打开 **选项 → Agent MCP**，打开“允许 Agent 连接”。服务只监听本机回环地址。首选端口（默认 39393，设为 0 表示自动选择）、访问令牌（默认关闭）与“启动 HiFiShifter 时自动启用 MCP”都在展开后的“高级设置”里。
-2. 点击“复制连接配置”：开启访问令牌时 Streamable HTTP 配置包含 `Authorization: Bearer ...` 请求头，未开启时只有 `url`。只支持 stdio 的客户端可在高级设置的“连接方式”里切换为 stdio 桥接配置（`HiFiShifter --mcp-stdio`，开启令牌时自动带上 token）。
+2. 点击“复制连接配置”：开启访问令牌时 Streamable HTTP 配置包含 `Authorization: Bearer ...` 请求头，未开启时只有 `url`。只支持 stdio 的客户端可在高级设置里点击“复制 stdio 配置”（App 使用 `HiFiShifter --mcp-stdio`；插件使用随包携带的 `hfs-mcp-bridge --mcp-plugin`，开启令牌时自动带上 token）。
 3. 默认只读。打开“允许 Agent 修改工程”授权编辑；“更多权限…”里可再开启“允许 Agent 控制播放和选择”“允许 Agent 覆盖已有文件”，并用“允许访问的文件夹”授权预览、导出和 `.mid` 文件的读写目录。
-4. 在高级设置里点击“测试连接”，把示例提示词发给 Agent。主界面状态条会显示 Agent 已连接、正在编辑或渲染；每次 Agent 修改都会出现在撤销历史并标为“Agent：…”，可以用“撤销”撤回。关闭“允许 Agent 连接”或退出 App 后连接立即失效；开启访问令牌时，每次重新启用会换新 token，请重新复制配置。
+4. 在高级设置里点击“测试连接”。主界面状态条会显示 Agent 已连接、正在编辑或渲染；每次 Agent 修改都会出现在撤销历史并标为“Agent：…”，可以用“撤销”撤回。关闭“允许 Agent 连接”或退出 App 后连接立即失效；开启访问令牌时，每次重新启用会换新 token，请重新复制配置。
 5. 需要了解完整工具、权限与安全边界时，让 Agent 调用 `hfs_get_guide(topic="start")`，或阅读 [MCP 使用说明](docs/mcp.md) 与 [API 参考](docs/mcp-api-reference.md)。安装包同样携带本地副本与 `skills/hfs-use` 脚本，安装后可在 **选项 → Agent MCP** 中点击“打开 MCP 文档”。
 
 ## 开发

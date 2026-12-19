@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { McpStatus, PluginMcpStatus } from "../../services/api/mcp";
 import {
+    errorText,
     mergeAgentAccessSelection,
     selectedAgentAccessTarget,
     toAgentAccessView,
@@ -17,6 +18,12 @@ function appStatus(overrides: Partial<McpStatus> = {}): McpStatus {
         port: 39393,
         endpoint: "http://127.0.0.1:39393/mcp",
         auth_required: true,
+        capabilities: {
+            token_preference: true,
+            startup_preferences: true,
+            port_preference: true,
+            multiple_targets: false,
+        },
         permissions: {
             edit_project: true,
             control_ui: false,
@@ -49,7 +56,14 @@ function pluginStatus(overrides: Partial<PluginMcpStatus> = {}): PluginMcpStatus
         enabled: true,
         port: 51234,
         endpoint: "http://127.0.0.1:51234/mcp",
-        token_required: true,
+        token_enabled: true,
+        auth_required: true,
+        capabilities: {
+            token_preference: true,
+            startup_preferences: false,
+            port_preference: false,
+            multiple_targets: true,
+        },
         targets: [
             {
                 target_id: "capture:1:7",
@@ -118,7 +132,6 @@ describe("toAgentAccessView", () => {
             ok: true,
             source: "resource",
             doc_path: "C:/docs/mcp.md",
-            guide_version: "2026-12-19.2",
         });
         expect(view.surface).toBe("app");
         expect(view.targets).toHaveLength(1);
@@ -129,7 +142,6 @@ describe("toAgentAccessView", () => {
             controlUi: false,
             overwrite: true,
             fileRoots: ["D:/audio"],
-            privateRoot: "D:/private",
         });
         expect(view.capabilities).toEqual({
             startupPreferences: true,
@@ -139,7 +151,9 @@ describe("toAgentAccessView", () => {
         });
         expect(view.docs.available).toBe(true);
         expect(view.docs.source).toBe("resource");
+        expect(view.docs.docPath).toBe("C:/docs/mcp.md");
         expect(view.connection.tokenEnabled).toBe(true);
+        expect(view.connection.tokenRequired).toBe(true);
     });
 
     it("normalizes plug-in targets and keeps the current target selected", () => {
@@ -154,8 +168,34 @@ describe("toAgentAccessView", () => {
         expect(view.capabilities.multipleTargets).toBe(true);
         expect(view.capabilities.startupPreferences).toBe(false);
         expect(view.connection.tokenEnabled).toBe(true);
+        expect(view.connection.tokenRequired).toBe(true);
         expect(view.docs.source).toBe("embedded");
         expect(view.docs.available).toBe(true);
+    });
+
+    it("copies capabilities from the backend instead of inferring them from the surface", () => {
+        const view = toAgentAccessView(
+            "plugin",
+            pluginStatus({
+                token_enabled: false,
+                auth_required: false,
+                capabilities: {
+                    token_preference: false,
+                    startup_preferences: true,
+                    port_preference: true,
+                    multiple_targets: false,
+                },
+            }),
+            null,
+        );
+        expect(view.connection.tokenEnabled).toBe(false);
+        expect(view.connection.tokenRequired).toBe(false);
+        expect(view.capabilities).toEqual({
+            startupPreferences: true,
+            portPreference: true,
+            tokenPreference: false,
+            multipleTargets: false,
+        });
     });
 
     it("keeps only successful hfs_edit records for the recent-changes list", () => {
@@ -179,5 +219,11 @@ describe("toAgentAccessView", () => {
         expect(switched.targets.find((target) => target.id === "doc:1:3")?.selected).toBe(true);
         const stale = mergeAgentAccessSelection(view, "missing:target");
         expect(stale.selectedTargetId).toBe("capture:1:7");
+    });
+
+    it("formats thrown objects without [object Object]", () => {
+        expect(errorText({ code: "MCP_BIND_FAILED", message: "port busy" })).toBe("port busy");
+        expect(errorText({ code: "MCP_BIND_FAILED" })).toBe("MCP_BIND_FAILED");
+        expect(errorText(new Error("boom"))).toBe("boom");
     });
 });

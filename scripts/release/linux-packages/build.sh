@@ -336,6 +336,21 @@ emit_tree() {
     done <<< "$(find "$src" -type f -print | LC_ALL=C sort)"
 }
 
+# Like emit_tree, but the bundled stdio bridge is an executable (0755).
+emit_plugin_tree() {
+    local src="$1" dst="$2" file rel mode
+    [ -d "$src" ] || die "missing $src"
+    while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        rel="${file#"$src"/}"
+        mode=0644
+        case "$rel" in
+            bin/hfs-mcp-bridge|*/bin/hfs-mcp-bridge) mode=0755 ;;
+        esac
+        emit_file "$file" "$dst/$rel" "$mode"
+    done <<< "$(find "$src" -type f -print | LC_ALL=C sort)"
+}
+
 contents_app() {
     local lib icon
     emit_file "$STAGE/app/hifishifter" /usr/bin/hifishifter 0755
@@ -365,13 +380,13 @@ contents_models() {
 }
 
 contents_vst3() {
-    emit_tree "$STAGE/vst3/HiFiShifter.vst3" /usr/lib/vst3/HiFiShifter.vst3 0644
+    emit_plugin_tree "$STAGE/vst3/HiFiShifter.vst3" /usr/lib/vst3/HiFiShifter.vst3
     emit_file "$STAGE/LICENSE" /usr/share/licenses/hifishifter-vst3/LICENSE 0644
 }
 
 contents_clap() {
     emit_file "$STAGE/clap/HiFiShifter.clap" /usr/lib/clap/HiFiShifter.clap 0755
-    emit_tree "$STAGE/clap/HiFiShifter-resources" /usr/lib/clap/HiFiShifter-resources 0644
+    emit_plugin_tree "$STAGE/clap/HiFiShifter-resources" /usr/lib/clap/HiFiShifter-resources
     emit_file "$STAGE/LICENSE" /usr/share/licenses/hifishifter-clap/LICENSE 0644
 }
 

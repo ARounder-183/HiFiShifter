@@ -2138,6 +2138,13 @@ pub(super) fn dispatch(
             crate::mcp::hub::disable();
             return Ok(crate::mcp::hub::status_for_session(Some(session)));
         }
+        "plugin_mcp_set_preferences" => {
+            let patch: crate::mcp::PreferencesPatch = args(input)?;
+            if let Some(enabled) = patch.token_enabled {
+                crate::mcp::hub::set_token_enabled(enabled)?;
+            }
+            return Ok(crate::mcp::hub::status_for_session(Some(session)));
+        }
         "plugin_mcp_set_permissions" => {
             let patch: crate::mcp::PermissionsPatch = args(input["permissions"].clone())?;
             let target_id = input["target_id"]

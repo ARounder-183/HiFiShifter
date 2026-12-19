@@ -89,9 +89,8 @@ pub struct InstanceRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     /// Absolute path of the standalone HiFiShifter executable (App leases only).
-    /// The plug-in dialog uses it to build a stdio client configuration; the
-    /// host process cannot ask current_exe() because inside a DAW that is the
-    /// DAW itself.
+    /// Retained for compatibility with older leases; the plug-in now ships and
+    /// resolves its own `hfs-mcp-bridge` instead of depending on this path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_executable: Option<String>,
 }

@@ -1,9 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { useAppDispatch } from "../../app/hooks";
-import { undoRemote } from "../../features/session/sessionSlice";
-import { refreshAgentAccess, useAgentAccess } from "../../features/agentAccess/agentAccessStore";
+import { undoLastAgentEdit, useAgentAccess } from "../../features/agentAccess/agentAccessStore";
 import { useI18n } from "../../i18n/I18nProvider";
-import { pluginMcpApi } from "../../services/api/mcp";
 import { AppStatusChip, type AppStatusTone } from "../../ui";
 import { announce, announceError } from "../../a11y/announcer";
 
@@ -15,7 +12,6 @@ import { announce, announceError } from "../../a11y/announcer";
  */
 export function McpActivityIndicator() {
     const { t, tVars } = useI18n();
-    const dispatch = useAppDispatch();
     const { view, error, lastAgentEdit, lastAgentEditId } = useAgentAccess();
     const [toast, setToast] = useState("");
     const [toastUndoable, setToastUndoable] = useState(true);
@@ -79,9 +75,7 @@ export function McpActivityIndicator() {
                 className="shrink-0 cursor-pointer"
                 onClick={() => window.dispatchEvent(new CustomEvent("hifi:openMcpDialog"))}
             >
-                <AppStatusChip tone={tone} live="polite">
-                    {label}
-                </AppStatusChip>
+                <AppStatusChip tone={tone}>{label}</AppStatusChip>
             </button>
             {toast ? (
                 <div className="pointer-events-auto fixed bottom-10 right-3 z-50 flex items-center gap-2 rounded border border-qt-border bg-qt-window px-2 py-1 text-qt-xs text-qt-text shadow">
@@ -92,20 +86,17 @@ export function McpActivityIndicator() {
                             className="font-medium underline"
                             onClick={() => {
                                 setToast("");
-                                if (view.surface === "plugin") {
-                                    void pluginMcpApi
-                                        .undoLastAgentStep()
-                                        .then(() => refreshAgentAccess())
-                                        .catch((caught: unknown) =>
-                                            announceError(
-                                                tVars("agent_access_undo_failed", {
-                                                    message: String(caught),
-                                                }),
-                                            ),
+                                void undoLastAgentEdit().then((result) => {
+                                    if (!result.ok) {
+                                        announceError(
+                                            tVars("agent_access_undo_failed", {
+                                                message:
+                                                    result.message ??
+                                                    t("agent_access_error_generic"),
+                                            }),
                                         );
-                                } else {
-                                    void dispatch(undoRemote());
-                                }
+                                    }
+                                });
                             }}
                         >
                             {t("menu_undo")}

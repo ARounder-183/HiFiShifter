@@ -893,15 +893,20 @@ impl ServerAuth {
     }
 
     /// Generate a fresh 256-bit bearer token (hex encoded).
-    pub fn generate() -> Self {
+    ///
+    /// Randomness failure is returned to the caller instead of panicking: the
+    /// plug-in Hub calls this inside a DAW host process, where a panic would
+    /// take down the user's whole session.
+    pub fn generate() -> Result<Self, String> {
         let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).expect("OS random source unavailable for MCP token");
+        getrandom::fill(&mut bytes)
+            .map_err(|error| format!("OS random source unavailable for MCP token: {error}"))?;
         let mut token = String::with_capacity(64);
         for byte in bytes {
             use std::fmt::Write as _;
             let _ = write!(&mut token, "{byte:02x}");
         }
-        Self::new(token)
+        Ok(Self::new(token))
     }
 
     /// Disable bearer authentication for this server instance.
@@ -1523,7 +1528,7 @@ mod tests {
         let auth = ServerAuth::new("secret-token");
         assert_eq!(auth.token(), "secret-token");
         assert!(auth.is_required());
-        assert_eq!(ServerAuth::generate().token().len(), 64);
+        assert_eq!(ServerAuth::generate().expect("token").token().len(), 64);
         let disabled = ServerAuth::disabled();
         assert!(!disabled.is_required());
         assert_eq!(disabled.token(), "");

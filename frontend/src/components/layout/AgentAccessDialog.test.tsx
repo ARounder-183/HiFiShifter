@@ -28,6 +28,7 @@ vi.mock("../../services/api/mcp", () => ({
         status: vi.fn(),
         enable: vi.fn(),
         disable: vi.fn(),
+        setPreferences: vi.fn(),
         setPermissions: vi.fn(),
         testConnection: vi.fn(),
         guideInfo: vi.fn(),
@@ -59,6 +60,12 @@ function makeStatus(overrides: Partial<McpStatus> = {}): McpStatus {
         port: 39393,
         endpoint: "http://127.0.0.1:39393/mcp",
         auth_required: false,
+        capabilities: {
+            token_preference: true,
+            startup_preferences: true,
+            port_preference: true,
+            multiple_targets: false,
+        },
         permissions: {
             edit_project: false,
             control_ui: false,
@@ -86,7 +93,14 @@ function makePluginStatus(overrides: Partial<PluginMcpStatus> = {}): PluginMcpSt
         enabled: true,
         port: 51234,
         endpoint: "http://127.0.0.1:51234/mcp",
-        token_required: true,
+        token_enabled: false,
+        auth_required: false,
+        capabilities: {
+            token_preference: true,
+            startup_preferences: false,
+            port_preference: false,
+            multiple_targets: true,
+        },
         targets: [
             {
                 target_id: "capture:1:7",
@@ -221,7 +235,7 @@ describe("AgentAccessDialog (App)", () => {
         expect(text).toContain(enUS.agent_access_advanced);
         expect(text).not.toContain(enUS.agent_access_token);
         expect(text).not.toContain(enUS.agent_access_port);
-        expect(text).not.toContain(enUS.agent_access_connection_title);
+        expect(text).not.toContain(enUS.agent_access_test_connection);
 
         await act(async () => {
             buttonByText(enUS.agent_access_advanced).click();
@@ -229,7 +243,14 @@ describe("AgentAccessDialog (App)", () => {
         const opened = document.body.textContent ?? "";
         expect(opened).toContain(enUS.agent_access_token);
         expect(opened).toContain(enUS.agent_access_port);
-        expect(opened).toContain(enUS.agent_access_connection_title);
+        expect(opened).toContain(enUS.agent_access_test_connection);
+        expect(opened).toContain(enUS.agent_access_copy_http);
+        expect(opened).toContain(enUS.agent_access_copy_stdio);
+        expect(document.body.querySelector("select")).toBeNull();
+        expect(document.body.querySelector("textarea")).toBeNull();
+        expect(opened).not.toContain("Connection type");
+        expect(opened).not.toContain("Diagnostics");
+        expect(opened).not.toContain("Example prompt");
     });
 
     it("shows an explicit diagnostic when the installed docs bundle is missing", async () => {
@@ -337,12 +358,12 @@ describe("AgentAccessDialog (plug-in)", () => {
         vi.mocked(pluginMcpApi.status).mockResolvedValue(makePluginStatus({ enabled: false }));
         vi.mocked(pluginMcpApi.enable).mockResolvedValue(makePluginStatus());
         await renderDialog();
-        expect(document.body.textContent).not.toContain(enUS.agent_access_permission_edit);
+        expect(document.body.textContent).not.toContain(enUS.agent_access_permission_edit_document);
         await act(async () => {
             switchByLabel(enUS.agent_access_enable).click();
         });
         await vi.waitFor(() =>
-            expect(document.body.textContent).toContain(enUS.agent_access_permission_edit),
+            expect(document.body.textContent).toContain(enUS.agent_access_permission_edit_document),
         );
     });
 
@@ -376,7 +397,7 @@ describe("AgentAccessDialog (plug-in)", () => {
             native!.value = "doc:1:3";
             native!.dispatchEvent(new Event("change", { bubbles: true }));
         });
-        const editSwitch = switchByLabel(enUS.agent_access_permission_edit);
+        const editSwitch = switchByLabel(enUS.agent_access_permission_edit_document);
         await act(async () => {
             editSwitch.click();
         });
@@ -393,31 +414,84 @@ describe("AgentAccessDialog (plug-in)", () => {
         expect(document.body.querySelector("select")).toBeNull();
     });
 
-    it("shows the embedded guide and its version", async () => {
+    it("copies the HTTP config by default and the stdio config only from advanced settings", async () => {
+        const { pluginMcpApi } = await import("../../services/api/mcp");
+        const writeText = vi.fn(async () => undefined);
+        Object.defineProperty(navigator, "clipboard", {
+            value: { writeText },
+            configurable: true,
+        });
+        const http = {
+            mcpServers: { "HiFiShifter-Plugin": { url: "http://127.0.0.1:51234/mcp" } },
+        };
+        const stdio = {
+            mcpServers: {
+                "HiFiShifter-Plugin": {
+                    command: "C:/plug/bin/hfs-mcp-bridge",
+                    args: ["--mcp-plugin"],
+                },
+            },
+        };
+        vi.mocked(pluginMcpApi.status).mockResolvedValue(
+            makePluginStatus({ client_config: http, client_config_stdio: stdio }),
+        );
         await renderDialog();
+        await act(async () => {
+            buttonByText(enUS.agent_access_copy_config).click();
+        });
+        expect(writeText).toHaveBeenLastCalledWith(JSON.stringify(http, null, 2));
         await act(async () => {
             buttonByText(enUS.agent_access_advanced).click();
         });
-        expect(document.body.textContent).toContain(
-            enUS.agent_access_guide_version.replace("{version}", "2026-12-19.2"),
-        );
+        await act(async () => {
+            buttonByText(enUS.agent_access_copy_stdio).click();
+        });
+        expect(writeText).toHaveBeenLastCalledWith(JSON.stringify(stdio, null, 2));
+    });
+
+    it("shows the embedded guide when no local doc path exists", async () => {
+        await renderDialog();
         await act(async () => {
             buttonByText(enUS.agent_access_open_docs).click();
         });
         expect(document.body.textContent).toContain("Call hfs_list_targets first.");
     });
 
-    it("shows an honest stdio placeholder when the app executable is unknown", async () => {
-        const { pluginMcpApi } = await import("../../services/api/mcp");
-        vi.mocked(pluginMcpApi.status).mockResolvedValue(
-            makePluginStatus({ client_config_stdio: null, stdio_config_hint: "hint" }),
+    it("offers the token switch in advanced settings and sends the plug-in preference", async () => {
+        const { pluginMcpApi, mcpApi } = await import("../../services/api/mcp");
+        vi.mocked(pluginMcpApi.setPreferences).mockResolvedValue(
+            makePluginStatus({ token_enabled: true, auth_required: true }),
         );
         await renderDialog();
         await act(async () => {
             buttonByText(enUS.agent_access_advanced).click();
         });
-        expect(document.body.textContent).toContain(enUS.agent_access_stdio_missing);
-        expect(document.body.textContent).toContain("<path to HiFiShifter>");
+        expect(document.body.querySelector("select")).toBeNull();
+        expect(document.body.querySelector("textarea")).toBeNull();
+        const tokenSwitch = switchByLabel(enUS.agent_access_token);
+        expect(tokenSwitch.getAttribute("aria-checked")).toBe("false");
+        await act(async () => {
+            tokenSwitch.click();
+        });
+        await vi.waitFor(() =>
+            expect(vi.mocked(pluginMcpApi.setPreferences)).toHaveBeenCalledWith({
+                token_enabled: true,
+            }),
+        );
+        expect(vi.mocked(mcpApi.setPreferences)).not.toHaveBeenCalled();
+    });
+
+    it("disables the stdio copy button when the bundle has no bridge", async () => {
+        const { pluginMcpApi } = await import("../../services/api/mcp");
+        vi.mocked(pluginMcpApi.status).mockResolvedValue(
+            makePluginStatus({ client_config_stdio: null }),
+        );
+        await renderDialog();
+        await act(async () => {
+            buttonByText(enUS.agent_access_advanced).click();
+        });
+        expect(buttonByText(enUS.agent_access_copy_stdio).disabled).toBe(true);
+        expect(document.body.textContent).not.toContain("<path to HiFiShifter>");
     });
 
     it("explains DAW-owned undo for host-history targets", async () => {

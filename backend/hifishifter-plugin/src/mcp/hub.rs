@@ -1,9 +1,10 @@
 //! Process-wide lifecycle for the plug-in MCP Hub.
 //!
 //! One HTTP server serves the whole DAW host process. Enabling is explicit,
-//! generates a fresh 256-bit bearer token, binds 127.0.0.1:0 and starts a
-//! dedicated background runtime; disabling cancels it and clears all session
-//! bindings and document permissions. Nothing is persisted across restarts.
+//! optionally generates a fresh 256-bit bearer token, binds 127.0.0.1:0 and
+//! starts a dedicated background runtime; disabling cancels it and clears all
+//! session bindings and document permissions. Only the token preference is
+//! persisted (in the shared ui.mcp settings); permissions are session-scoped.
 
 use std::collections::HashSet;
 use std::net::TcpListener;
@@ -28,7 +29,8 @@ const DISCOVERY_LEASE_TTL_MS: u64 = 45_000;
 
 struct RunningHub {
     port: u16,
-    token: String,
+    /// `None` when the user turned the optional access token off.
+    token: Option<String>,
     cancel: CancellationToken,
     thread: Option<std::thread::JoinHandle<()>>,
     /// File-name stem of this Hub's discovery lease; unique per enable().
@@ -116,7 +118,7 @@ fn host_label(live: &[targets::Target]) -> String {
         .unwrap_or_else(|| "Host".to_owned())
 }
 
-fn build_instance_record(instance_id: &str, port: u16, token: &str) -> InstanceRecord {
+fn build_instance_record(instance_id: &str, port: u16, token: Option<&str>) -> InstanceRecord {
     let live = targets::list();
     InstanceRecord {
         instance_id: instance_id.to_owned(),
@@ -126,7 +128,7 @@ fn build_instance_record(instance_id: &str, port: u16, token: &str) -> InstanceR
         project_name: "HiFiShifter plug-in host".to_owned(),
         project_path: None,
         updated_at_unix_ms: discovery::now_unix_ms(),
-        auth_token: Some(token.to_owned()),
+        auth_token: token.map(str::to_owned),
         handshake: "hifishifter-mcp-v1".to_owned(),
         lease_ttl_ms: DISCOVERY_LEASE_TTL_MS,
         kind: InstanceKind::PluginHost,
@@ -151,7 +153,7 @@ fn refresh_discovery(instance_id: &str) {
     else {
         return;
     };
-    let record = build_instance_record(instance_id, running.port, &running.token);
+    let record = build_instance_record(instance_id, running.port, running.token.as_deref());
     if let Err(error) = discovery::write_instance_record(&dir, &record) {
         crate::log_line(&format!(
             "[mcp] plug-in discovery lease could not be written: {error}"
@@ -299,8 +301,12 @@ pub fn enable() -> Result<Value, String> {
         .local_addr()
         .map_err(|error| format!("cannot read the plug-in MCP listener address: {error}"))?
         .port();
-    let auth = ServerAuth::generate();
-    let token = auth.token().to_owned();
+    let auth = if token_enabled() {
+        ServerAuth::generate().map_err(|error| format!("MCP_TOKEN_FAILED: {error}"))?
+    } else {
+        ServerAuth::disabled()
+    };
+    let token = auth.is_required().then(|| auth.token().to_owned());
     let cancel = CancellationToken::new();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -370,162 +376,93 @@ fn target_status_json(target: &targets::Target, is_current: bool) -> Value {
         .get("transportControl")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    json!({
-        "target_id": target.target_id,
-        "name": target.display_name(),
-        "kind": target.kind().as_str(),
-        "host_kind": bootstrap.get("hostKind").cloned().unwrap_or(json!("ara_only")),
-        "view_attached": target.owner.view_attached(),
-        "permissions": permissions.to_json(),
-        "revision": target.session.mcp_revision(),
-        "document_id": target.document_id(),
-        "capabilities_summary": {
-            "edit": permissions.edit_document,
-            "control_ui": permissions.control_ui,
-            "files": permissions.file_roots,
-            "history_backend": history_backend,
-            "transport_control": transport_control,
-        },
-        "bound_sessions": shared().bound_sessions(&target.target_id),
-        "is_current": is_current,
+    let summary = hifishifter_mcp::agent_view::AgentAccessTargetSummary {
+        target_id: target.target_id.clone(),
+        name: target.display_name(),
+        kind: target.kind().as_str().to_owned(),
+        host_kind: bootstrap
+            .get("hostKind")
+            .and_then(Value::as_str)
+            .unwrap_or("ara_only")
+            .to_owned(),
+        view_attached: target.owner.view_attached(),
+        revision: Some(target.session.mcp_revision()),
+        document_id: target.document_id(),
+    };
+    let mut value = serde_json::to_value(summary).unwrap_or_else(|_| json!({}));
+    if let Some(object) = value.as_object_mut() {
+        object.insert("permissions".into(), permissions.to_json());
+        object.insert(
+            "capabilities_summary".into(),
+            json!({
+                "edit": permissions.edit_document,
+                "control_ui": permissions.control_ui,
+                "files": permissions.file_roots,
+                "history_backend": history_backend,
+                "transport_control": transport_control,
+            }),
+        );
+        object.insert(
+            "bound_sessions".into(),
+            json!(shared().bound_sessions(&target.target_id)),
+        );
+        object.insert("is_current".into(), json!(is_current));
+    }
+    value
+}
+/// Absolute path of the bridge binary shipped inside this plug-in's own
+/// resource root. The plug-in must not depend on a separately installed App.
+fn bridge_path_in(resource_dir: &std::path::Path) -> PathBuf {
+    resource_dir.join("bin").join(if cfg!(windows) {
+        "hfs-mcp-bridge.exe"
+    } else {
+        "hfs-mcp-bridge"
     })
 }
 
-/// Resolve the standalone HiFiShifter executable for the plug-in's stdio
-/// client configuration.
-///
-/// Inside a DAW host `current_exe()` is the DAW, not HiFiShifter, so the App's
-/// own client_config_stdio recipe cannot be reused. Order: explicit
-/// `HIFISHIFTER_APP_EXE`, the App discovery lease's `app_executable`, then a
-/// PATH scan. Never fabricates a path.
-fn resolve_app_executable() -> Option<PathBuf> {
-    if let Ok(raw) = std::env::var("HIFISHIFTER_APP_EXE") {
-        let raw = raw.trim();
-        if !raw.is_empty() {
-            let path = PathBuf::from(raw);
-            if path.is_file() {
-                return Some(path);
-            }
-        }
-    }
-    if let Some(dir) = discovery_dir() {
-        for record in discovery::list_instance_records(&dir) {
-            if record.is_app() {
-                if let Some(path) = record
-                    .app_executable
-                    .as_deref()
-                    .filter(|p| !p.trim().is_empty())
-                {
-                    let path = PathBuf::from(path);
-                    if path.is_file() {
-                        return Some(path);
-                    }
-                }
-            }
-        }
-    }
-    let names: &[&str] = if cfg!(windows) {
-        &["HiFiShifter.exe"]
-    } else {
-        &["HiFiShifter"]
-    };
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for directory in std::env::split_paths(&path_var) {
-            for name in names {
-                let candidate = directory.join(name);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-    for candidate in common_install_candidates() {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+fn client_config_http(endpoint: &str, token: Option<&str>) -> Value {
+    hifishifter_mcp::agent_view::http_client_config("HiFiShifter-Plugin", endpoint, token, true)
 }
 
-/// Best-effort standard install locations (never a fabricated path: only an
-/// existing file is returned).
-fn common_install_candidates() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    #[cfg(windows)]
-    {
-        for var in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(base) = std::env::var_os(var) {
-                let base = PathBuf::from(base);
-                out.push(base.join("HiFiShifter").join("HiFiShifter.exe"));
-                if var == "LOCALAPPDATA" {
-                    out.push(
-                        base.join("Programs")
-                            .join("HiFiShifter")
-                            .join("HiFiShifter.exe"),
-                    );
-                }
-            }
-        }
+/// Copy-ready stdio configuration for the bridge bundled with this plug-in.
+/// Returns `None` when the bundle has no bridge (the dialog disables the
+/// button instead of inventing a path to another product).
+fn client_config_stdio() -> Option<Value> {
+    let resource_dir = hifishifter_plugin_core::resource_root::resources_dir().ok()?;
+    let bridge = bridge_path_in(&resource_dir);
+    if !bridge.is_file() {
+        return None;
     }
-    #[cfg(target_os = "macos")]
-    {
-        out.push(PathBuf::from(
-            "/Applications/HiFiShifter.app/Contents/MacOS/HiFiShifter",
-        ));
-        if let Some(home) = std::env::var_os("HOME") {
-            out.push(
-                PathBuf::from(home)
-                    .join("Applications")
-                    .join("HiFiShifter.app")
-                    .join("Contents")
-                    .join("MacOS")
-                    .join("HiFiShifter"),
-            );
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Some(home) = std::env::var_os("HOME") {
-            out.push(PathBuf::from(home).join(".local/bin/HiFiShifter"));
-        }
-        out.push(PathBuf::from("/usr/local/bin/HiFiShifter"));
-        out.push(PathBuf::from("/usr/bin/HiFiShifter"));
-        out.push(PathBuf::from("/opt/HiFiShifter/HiFiShifter"));
-    }
-    out
-}
-
-fn client_config_http(endpoint: &str, token: &str) -> Value {
-    hifishifter_mcp::agent_view::http_client_config(
+    Some(hifishifter_mcp::agent_view::stdio_client_config(
         "HiFiShifter-Plugin",
-        endpoint,
-        Some(token),
-        true,
-    )
+        &bridge.to_string_lossy(),
+        &["--mcp-plugin"],
+    ))
 }
 
-fn client_config_stdio() -> (Option<Value>, Option<String>) {
-    match resolve_app_executable() {
-        Some(path) => (
-            Some(hifishifter_mcp::agent_view::stdio_client_config(
-                "HiFiShifter-Plugin",
-                &path.to_string_lossy(),
-                &["--mcp-stdio", "--mcp-plugin"],
-            )),
-            None,
-        ),
-        None => (
-            None,
-            Some(
-                "Could not locate the HiFiShifter app executable. Set HIFISHIFTER_APP_EXE to its path (or open the App once) to generate the stdio configuration; the args are --mcp-stdio --mcp-plugin."
-                    .to_owned(),
-            ),
-        ),
+/// Whether the user preference asks the plug-in Hub to require a bearer token.
+pub fn token_enabled() -> bool {
+    crate::settings_store::settings().mcp.plugin_token_enabled
+}
+
+/// Persist the plug-in token preference. A running Hub is restarted so the
+/// preference takes effect immediately (the token is rotated when enabled).
+pub fn set_token_enabled(enabled: bool) -> Result<Value, String> {
+    let was_running = lock_hub().is_some();
+    crate::settings_store::save_settings_patch(&json!({
+        "mcp": { "pluginTokenEnabled": enabled }
+    }))?;
+    if was_running {
+        disable();
+        enable()?;
+    } else {
+        broadcast_status();
     }
+    Ok(status())
 }
 
-/// Status snapshot for the settings dialog. Includes the token so the local UI
-/// can copy a connection configuration; MCP tool responses never contain it.
+/// Status snapshot for the settings dialog. The bearer token itself is only
+/// present in `client_config.headers`, never as a top-level field or in a lease.
 pub fn status() -> Value {
     let guard = lock_hub();
     let live = targets::list();
@@ -533,34 +470,35 @@ pub fn status() -> Value {
     shared().retain_permissions(&live_ids);
     let activity = shared().activity_snapshot();
     let recent = shared().recent_operations();
-    let app_executable = resolve_app_executable();
+    let token_enabled = token_enabled();
     let targets: Vec<Value> = live
         .iter()
         .map(|target| target_status_json(target, false))
         .collect();
     let host = host_label(&live);
+    let capabilities = hifishifter_mcp::agent_view::AgentAccessCapabilities::plugin().to_value();
     match guard.as_ref() {
         Some(running) => {
             let endpoint = format!("http://127.0.0.1:{}/mcp", running.port);
-            let (stdio, stdio_hint) = client_config_stdio();
+            let auth_required = running.token.is_some();
+            let stdio = client_config_stdio();
             json!({
                 "ok": true,
                 "surface": "plugin",
                 "enabled": true,
                 "port": running.port,
                 "endpoint": endpoint,
-                "token_required": true,
+                "token_enabled": token_enabled,
+                "auth_required": auth_required,
                 "targets": targets,
                 "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
                 "pid": std::process::id(),
                 "host": host,
                 "activity": activity,
                 "recent_operations": recent,
-                "client_config": client_config_http(&endpoint, &running.token),
+                "client_config": client_config_http(&endpoint, running.token.as_deref()),
                 "client_config_stdio": stdio,
-                "stdio_config_hint": stdio_hint,
-                "app_executable": app_executable.as_ref().map(|path| path.to_string_lossy().to_string()),
-                "note": "One Hub per DAW host process. The token is rotated every time the Hub is enabled. Permissions are per target and in-memory only."
+                "capabilities": capabilities,
             })
         }
         None => json!({
@@ -569,7 +507,8 @@ pub fn status() -> Value {
             "enabled": false,
             "port": Value::Null,
             "endpoint": Value::Null,
-            "token_required": true,
+            "token_enabled": token_enabled,
+            "auth_required": false,
             "targets": targets,
             "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
             "pid": std::process::id(),
@@ -578,7 +517,7 @@ pub fn status() -> Value {
             "recent_operations": recent,
             "client_config": Value::Null,
             "client_config_stdio": Value::Null,
-            "stdio_config_hint": Value::Null,
+            "capabilities": capabilities,
         }),
     }
 }
@@ -693,7 +632,7 @@ pub fn test_connection() -> Value {
             }
         }
     };
-    server::probe_local_initialize(port, Some(&token), Duration::from_millis(1500))
+    server::probe_local_initialize(port, token.as_deref(), Duration::from_millis(1500))
 }
 
 /// Complete one pending editor-view request from the WebView bridge.
@@ -714,12 +653,22 @@ fn status_token(status: &Value) -> String {
 }
 
 #[cfg(test)]
+fn reset_settings(token_enabled: bool) {
+    crate::settings_store::test_support::reset();
+    crate::settings_store::save_settings_patch(&json!({
+        "mcp": { "pluginTokenEnabled": token_enabled }
+    }))
+    .expect("plugin settings");
+}
+
+#[cfg(test)]
 mod tests {
     use super::super::TargetPermissions;
     use super::*;
 
     #[test]
     fn enable_disable_rotates_token_and_clears_state() {
+        reset_settings(true);
         let first = enable().expect("enable hub");
         assert_eq!(first["enabled"], true);
         assert!(first.get("token").is_none(), "status must not expose the token");
@@ -747,12 +696,85 @@ mod tests {
         let second = enable().expect("re-enable hub");
         let token2 = status_token(&second);
         assert_ne!(token1, token2);
-        assert_eq!(second["token_required"], true);
+        assert_eq!(second["token_enabled"], true);
+        assert_eq!(second["auth_required"], true);
         disable();
     }
 
     #[test]
+    fn default_token_off_allows_initialize_without_authorization_and_keeps_lease_tokenless() {
+        reset_settings(false);
+        let status = enable().expect("enable hub");
+        assert_eq!(status["token_enabled"], false);
+        assert_eq!(status["auth_required"], false);
+        assert!(status["client_config"]["mcpServers"]["HiFiShifter-Plugin"]
+            .get("headers")
+            .is_none());
+        let port = status["port"].as_u64().expect("port") as u16;
+        let ok = hifishifter_mcp::server::probe_local_initialize(
+            port,
+            None,
+            std::time::Duration::from_secs(5),
+        );
+        assert_eq!(ok["ok"], true, "{ok}");
+        if let Some(dir) = discovery_dir() {
+            let instance_id = {
+                let guard = lock_hub();
+                guard.as_ref().expect("running hub").instance_id.clone()
+            };
+            let record = discovery::list_instance_records(&dir)
+                .into_iter()
+                .find(|record| record.instance_id == instance_id)
+                .expect("plugin-host lease");
+            assert_eq!(record.auth_token, None);
+        }
+        disable();
+    }
+
+    #[test]
+    fn set_token_enabled_restarts_the_hub_and_rotates_the_token() {
+        reset_settings(false);
+        let first = enable().expect("enable hub");
+        assert_eq!(first["auth_required"], false);
+        let enabled = set_token_enabled(true).expect("enable token");
+        assert_eq!(enabled["token_enabled"], true);
+        assert_eq!(enabled["auth_required"], true);
+        let token = status_token(&enabled);
+        assert_eq!(token.len(), 64);
+        let port = enabled["port"].as_u64().expect("port") as u16;
+        let ok = hifishifter_mcp::server::probe_local_initialize(
+            port,
+            Some(&token),
+            std::time::Duration::from_secs(5),
+        );
+        assert_eq!(ok["ok"], true, "{ok}");
+        let denied = hifishifter_mcp::server::probe_local_initialize(
+            port,
+            None,
+            std::time::Duration::from_secs(5),
+        );
+        assert_eq!(denied["ok"], false, "{denied}");
+        let disabled = set_token_enabled(false).expect("disable token");
+        assert_eq!(disabled["token_enabled"], false);
+        assert_eq!(disabled["auth_required"], false);
+        disable();
+    }
+
+    #[test]
+    fn bridge_path_is_owned_by_the_plugin_resources() {
+        let path = bridge_path_in(std::path::Path::new("plugin-resources"));
+        assert!(path.ends_with(
+            std::path::Path::new("plugin-resources").join("bin").join(if cfg!(windows) {
+                "hfs-mcp-bridge.exe"
+            } else {
+                "hfs-mcp-bridge"
+            })
+        ));
+    }
+
+    #[test]
     fn status_exposes_activity_and_both_client_configurations() {
+        reset_settings(false);
         let _ = disable();
         let status = enable().expect("enable hub");
         assert!(status["activity"].is_object(), "{status}");
@@ -763,7 +785,14 @@ mod tests {
         assert!(status["recent_operations"].is_array());
         assert!(status["client_config"]["mcpServers"].is_object());
         assert!(status["host"].is_string());
-        assert!(status.get("stdio_config_hint").is_some());
+        assert_eq!(status["capabilities"]["token_preference"], true);
+        assert_eq!(status["capabilities"]["startup_preferences"], false);
+        assert_eq!(status["capabilities"]["port_preference"], false);
+        assert_eq!(status["capabilities"]["multiple_targets"], true);
+        assert!(status.get("token_required").is_none());
+        assert!(status.get("stdio_config_hint").is_none());
+        assert!(status.get("app_executable").is_none());
+        assert!(status.get("note").is_none());
         disable();
     }
 }
@@ -860,6 +889,7 @@ fn set_permissions_for_target_authorizes_only_that_target_and_drops_it_when_clos
 
 #[test]
 fn a_new_capture_target_is_refreshed_into_the_lease_immediately() {
+    reset_settings(false);
     let _ = disable();
     let owner = capture_owner_for_hub_test();
     let _lease = crate::editor::routing::RouteLease::new(&owner);
@@ -917,6 +947,7 @@ fn a_new_capture_target_is_refreshed_into_the_lease_immediately() {
 
 #[test]
 fn hub_accepts_a_real_mcp_initialize_with_its_token_and_rejects_missing_token() {
+    reset_settings(true);
     let status = enable().expect("enable hub");
     let port = status["port"].as_u64().expect("port") as u16;
     let token = status_token(&status);
@@ -937,6 +968,7 @@ fn hub_accepts_a_real_mcp_initialize_with_its_token_and_rejects_missing_token() 
 
 #[test]
 fn enable_publishes_a_plugin_host_lease_and_disable_removes_it() {
+    reset_settings(true);
     let _ = disable();
     let status = enable().expect("enable hub");
     let Some(dir) = discovery_dir() else {

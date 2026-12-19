@@ -4,15 +4,13 @@
  *
  * One subscription to the host events, one status fetch, one serial mutation
  * queue. Components read a normalized `AgentAccessView` and never call the raw
- * status APIs themselves.
+ * status APIs themselves; surface differences live in `agentAccessClient`.
  */
 import { useSyncExternalStore } from "react";
 
 import { isPluginMode } from "../../services/hostCapabilities";
 import { listen } from "../../services/hostEvents";
 import {
-    mcpApi,
-    pluginMcpApi,
     type McpActivity,
     type McpConnectionTest,
     type McpGuideInfo,
@@ -20,11 +18,16 @@ import {
     type PluginMcpStatus,
 } from "../../services/api/mcp";
 import {
+    createAppAgentAccessClient,
+    createPluginAgentAccessClient,
+    type AgentAccessClient,
+} from "./agentAccessClient";
+import {
+    errorText,
     mergeAgentAccessSelection,
     toAgentAccessView,
     type AgentAccessPermissionsPatch,
     type AgentAccessPreferencesPatch,
-    type AgentAccessSurface,
     type AgentAccessView,
 } from "./agentAccessModel";
 
@@ -60,43 +63,56 @@ let snapshot: AgentAccessSnapshot = EMPTY_SNAPSHOT;
 const listeners = new Set<() => void>();
 let generation = 0;
 let started = false;
-let surface: AgentAccessSurface = "app";
+let client: AgentAccessClient | null = null;
 let guide: McpGuideInfo | null = null;
 let stopFns: Array<() => void> = [];
 let mutationChain: Promise<unknown> = Promise.resolve();
 let inflight: Promise<void> | null = null;
+
+function getClient(): AgentAccessClient {
+    if (!client) {
+        client = isPluginMode() ? createPluginAgentAccessClient() : createAppAgentAccessClient();
+    }
+    return client;
+}
 
 function publish(next: AgentAccessSnapshot): void {
     snapshot = next;
     for (const listener of [...listeners]) listener();
 }
 
-function applyStatus(next: McpStatus | PluginMcpStatus): void {
-    const view = toAgentAccessView(surface, next, guide);
+function applyStatus(next: McpStatus | PluginMcpStatus): AgentAccessMutationResult {
+    if (next.ok === false) {
+        const message = next.message ?? next.code ?? null;
+        // A failed mutation is not a status snapshot: keep the last good view.
+        publish({ ...snapshot, loaded: true, error: message });
+        return { ok: false, message: message ?? undefined };
+    }
+    const view = toAgentAccessView(getClient().surface, next, guide);
     const merged = mergeAgentAccessSelection(view, snapshot.view?.selectedTargetId ?? null);
     publish({
         ...snapshot,
         loaded: true,
-        error: next.ok === false ? (next.message ?? next.code ?? null) : null,
+        error: null,
         view: merged,
     });
+    return { ok: true };
 }
 
 async function doLoad(): Promise<void> {
     const token = generation;
+    const activeClient = getClient();
     try {
         const [status, guideInfo] = await Promise.all([
-            surface === "plugin" ? pluginMcpApi.status() : mcpApi.status(),
-            (surface === "plugin" ? pluginMcpApi.guideInfo() : mcpApi.guideInfo()).catch(
-                () => null,
-            ),
+            activeClient.status(),
+            activeClient.guideInfo().catch(() => null),
         ]);
         if (token !== generation) return;
         guide = guideInfo;
         applyStatus(status);
     } catch (error) {
         if (token !== generation) return;
-        publish({ ...snapshot, loaded: true, error: String(error) });
+        publish({ ...snapshot, loaded: true, error: errorText(error) });
     }
 }
 
@@ -170,7 +186,7 @@ function registerListeners(token: number): void {
 function start(): void {
     if (started) return;
     started = true;
-    surface = isPluginMode() ? "plugin" : "app";
+    getClient();
     registerListeners(generation);
     void load();
 }
@@ -202,10 +218,6 @@ export function refreshAgentAccess(): Promise<void> {
     return load();
 }
 
-export function getAgentAccessSurface(): AgentAccessSurface {
-    return surface;
-}
-
 /** Select the target whose permissions the dialog edits. */
 export function selectAgentAccessTarget(targetId: string | null): void {
     if (!snapshot.view) return;
@@ -224,26 +236,12 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
     return run;
 }
 
-function resultOf(next: McpStatus | PluginMcpStatus): AgentAccessMutationResult {
-    if (next.ok === false) {
-        return { ok: false, message: next.message ?? next.code ?? undefined };
-    }
-    return { ok: true };
-}
-
 export function setAgentAccessEnabled(enabled: boolean): Promise<AgentAccessMutationResult> {
     return enqueue(async () => {
         try {
-            const next =
-                surface === "plugin"
-                    ? enabled
-                        ? await pluginMcpApi.enable()
-                        : await pluginMcpApi.disable()
-                    : await mcpApi.setEnabled(enabled);
-            applyStatus(next);
-            return resultOf(next);
+            return applyStatus(await getClient().setEnabled(enabled));
         } catch (error) {
-            return { ok: false, message: String(error) };
+            return { ok: false, message: errorText(error) };
         }
     });
 }
@@ -253,55 +251,23 @@ export function setAgentAccessPreferences(
 ): Promise<AgentAccessMutationResult> {
     return enqueue(async () => {
         try {
-            const next = await mcpApi.setPreferences(patch);
-            applyStatus(next);
-            return resultOf(next);
+            return applyStatus(await getClient().setPreferences(patch));
         } catch (error) {
-            return { ok: false, message: String(error) };
+            return { ok: false, message: errorText(error) };
         }
     });
 }
 
-async function callPermissionPatch(
-    targetId: string | null,
-    patch: AgentAccessPermissionsPatch,
-): Promise<AgentAccessMutationResult> {
-    if (surface === "plugin") {
-        const id = targetId ?? snapshot.view?.selectedTargetId ?? null;
-        if (!id) return { ok: false };
-        const next = await pluginMcpApi.setPermissions(id, {
-            ...(patch.edit !== undefined ? { edit_document: patch.edit } : {}),
-            ...(patch.controlUi !== undefined ? { control_ui: patch.controlUi } : {}),
-            ...(patch.overwrite !== undefined ? { allow_overwrite: patch.overwrite } : {}),
-            ...(patch.fileRoots !== undefined ? { file_roots: patch.fileRoots } : {}),
-        });
-        applyStatus(next);
-        return resultOf(next);
-    }
-    const next = await mcpApi.setPermissions({
-        ...(patch.edit !== undefined ? { editProject: patch.edit } : {}),
-        ...(patch.controlUi !== undefined ? { controlUi: patch.controlUi } : {}),
-        ...(patch.overwrite !== undefined ? { allowOverwrite: patch.overwrite } : {}),
-        ...(patch.fileRoots !== undefined ? { fileRoots: patch.fileRoots } : {}),
-    });
-    applyStatus(next);
-    return resultOf(next);
-}
-
-/**
- * Send a permission patch through the one serial queue. Because every patch
- * only names the fields the user just changed, a rapid second click can no
- * longer overwrite the first with a stale full snapshot.
- */
 export function setAgentAccessPermissions(
     targetId: string | null,
     patch: AgentAccessPermissionsPatch,
 ): Promise<AgentAccessMutationResult> {
     return enqueue(async () => {
         try {
-            return await callPermissionPatch(targetId, patch);
+            const id = targetId ?? snapshot.view?.selectedTargetId ?? null;
+            return applyStatus(await getClient().setPermissions(id, patch));
         } catch (error) {
-            return { ok: false, message: String(error) };
+            return { ok: false, message: errorText(error) };
         }
     });
 }
@@ -309,10 +275,7 @@ export function setAgentAccessPermissions(
 export function addAgentAccessFolder(targetId: string | null): Promise<AgentAccessMutationResult> {
     return enqueue(async () => {
         try {
-            const picked =
-                surface === "plugin"
-                    ? await pluginMcpApi.pickDirectory()
-                    : await mcpApi.pickDirectory();
+            const picked = await getClient().pickDirectory();
             if (!picked.ok || !picked.path) return { ok: true };
             const view = snapshot.view;
             if (!view) return { ok: false };
@@ -321,23 +284,43 @@ export function addAgentAccessFolder(targetId: string | null): Promise<AgentAcce
                 null;
             if (!target) return { ok: false };
             if (target.permissions.fileRoots.includes(picked.path)) return { ok: true };
-            return await callPermissionPatch(target.id, {
-                fileRoots: [...target.permissions.fileRoots, picked.path],
-            });
+            return applyStatus(
+                await getClient().setPermissions(target.id, {
+                    fileRoots: [...target.permissions.fileRoots, picked.path],
+                }),
+            );
         } catch (error) {
-            return { ok: false, message: String(error) };
+            return { ok: false, message: errorText(error) };
         }
     });
 }
 
 export function testAgentAccessConnection(): Promise<McpConnectionTest> {
-    return surface === "plugin" ? pluginMcpApi.testConnection() : mcpApi.testConnection();
+    return getClient().testConnection();
+}
+
+export async function openAgentAccessDocs(docPath: string | null): Promise<boolean> {
+    return getClient().openDocs(docPath);
+}
+
+export function undoLastAgentEdit(): Promise<AgentAccessMutationResult> {
+    return enqueue(async () => {
+        try {
+            const result = await getClient().undoLastAgentEdit();
+            if (!result.ok) return { ok: false, message: result.message };
+            await load();
+            return { ok: true };
+        } catch (error) {
+            return { ok: false, message: errorText(error) };
+        }
+    });
 }
 
 /** Test-only: drop subscriptions and state between test files/cases. */
 export function resetAgentAccessStoreForTests(): void {
     generation += 1;
     started = false;
+    client = null;
     guide = null;
     for (const stop of stopFns) stop();
     stopFns = [];

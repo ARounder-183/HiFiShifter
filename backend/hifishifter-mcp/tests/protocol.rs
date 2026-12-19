@@ -34,7 +34,10 @@ struct TestServer {
 
 impl TestServer {
     async fn start() -> Self {
-        Self::start_with_auth(hifishifter_mcp::server::ServerAuth::generate()).await
+        Self::start_with_auth(
+            hifishifter_mcp::server::ServerAuth::generate().expect("test token"),
+        )
+        .await
     }
 
     async fn start_without_auth() -> Self {

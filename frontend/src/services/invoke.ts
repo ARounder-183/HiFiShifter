@@ -272,6 +272,14 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
             return { enabled: args[0] };
         case "plugin_mcp_set_permissions":
             return { target_id: args[0], permissions: args[1] };
+        case "plugin_mcp_set_preferences": {
+            const patch = (args[0] ?? {}) as Record<string, unknown>;
+            return {
+                ...(patch.token_enabled !== undefined
+                    ? { token_enabled: patch.token_enabled }
+                    : {}),
+            };
+        }
         case "set_mcp_permissions": {
             const patch = (args[0] ?? {}) as Record<string, unknown>;
             return {

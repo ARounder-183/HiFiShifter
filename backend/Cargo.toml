@@ -19,6 +19,7 @@ members = [
     "hifishifter-capture",
     "hifishifter-host-link",
     "hifishifter-clipboard",
+    "hfs-mcp-bridge",
     "hifishifter-mcp",
     "hifishifter-mcp-contract",
     "hifishifter-mcp-edit",

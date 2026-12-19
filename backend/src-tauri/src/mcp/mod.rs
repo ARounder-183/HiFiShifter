@@ -285,14 +285,39 @@ pub(super) fn guide_root(app: &tauri::AppHandle) -> Option<String> {
         .map(|path| path_safety::path_string(path))
 }
 
+/// The executable a copied stdio configuration should invoke.
+///
+/// AppImage's `current_exe()` points into the ephemeral mount, so prefer the
+/// `APPIMAGE` path the AppImage runtime provides when it is a real file.
+fn app_executable_path() -> Option<PathBuf> {
+    if let Some(appimage) = std::env::var_os("APPIMAGE") {
+        let path = PathBuf::from(appimage);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    std::env::current_exe().ok()
+}
+
 fn permissions_json(permissions: &McpPermissions) -> Value {
-    json!({
-        "edit_project": permissions.edit_project,
-        "control_ui": permissions.control_ui,
-        "allow_overwrite": permissions.allow_overwrite,
-        "file_roots": permissions.file_roots.iter().map(|root| path_safety::path_string(root)).collect::<Vec<_>>(),
-        "private_root": path_safety::path_string(&path_safety::private_root()),
-    })
+    let summary = hifishifter_mcp::agent_view::AgentAccessPermissionSummary {
+        edit: permissions.edit_project,
+        control_ui: permissions.control_ui,
+        allow_overwrite: permissions.allow_overwrite,
+        file_roots: permissions
+            .file_roots
+            .iter()
+            .map(|root| path_safety::path_string(root))
+            .collect(),
+    };
+    let mut value = summary.to_value_with_edit_key("edit_project");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "private_root".into(),
+            json!(path_safety::path_string(&path_safety::private_root())),
+        );
+    }
+    value
 }
 
 pub(super) fn sync_discovery_record(
@@ -341,9 +366,7 @@ pub(super) fn sync_discovery_record(
         kind: InstanceKind::App,
         documents: Vec::new(),
         host: None,
-        app_executable: std::env::current_exe()
-            .ok()
-            .map(|path| path.to_string_lossy().to_string()),
+        app_executable: app_executable_path().map(|path| path.to_string_lossy().to_string()),
     };
     discovery::write_instance_record(&dir, &record).map(|_| ())
 }
@@ -671,18 +694,19 @@ impl McpControl {
                 "ok": true,
                 "enabled": false,
                 "instance_id": self.instance_id,
-                "auth_required": token_enabled,
+                "auth_required": false,
                 "token_enabled": token_enabled,
                 "start_on_launch": start_on_launch,
                 "preferred_port": preferred_port,
                 "permissions": permissions,
                 "activity": activity,
                 "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
+                "capabilities": hifishifter_mcp::agent_view::AgentAccessCapabilities::app().to_value(),
             }),
             Some(r) => {
-                let executable = std::env::current_exe()
+                let executable = app_executable_path()
                     .map(|path| path.to_string_lossy().to_string())
-                    .unwrap_or_else(|_| "HiFiShifter".to_string());
+                    .unwrap_or_else(|| "HiFiShifter".to_string());
                 let client_config = hifishifter_mcp::agent_view::http_client_config(
                     "HiFiShifter",
                     &r.endpoint,
@@ -709,7 +733,8 @@ impl McpControl {
                     "guide_version": hifishifter_mcp::guide::GUIDE_VERSION,
                     "recent_operations": self.recent_operations(),
                     "client_config": client_config,
-                    "client_config_stdio": client_config_stdio
+                    "client_config_stdio": client_config_stdio,
+                    "capabilities": hifishifter_mcp::agent_view::AgentAccessCapabilities::app().to_value()
                 })
             }
         }
@@ -724,6 +749,9 @@ fn settings_from_control(control: &McpControl) -> crate::config::McpSettings {
     let permissions = control.permissions_snapshot();
     crate::config::McpSettings {
         token_enabled: control.token_enabled(),
+        // Owned by the plug-in process. write_mcp_settings updates App fields
+        // field-by-field and never writes this value.
+        plugin_token_enabled: false,
         start_on_launch: control.start_on_launch(),
         preferred_port: control.preferred_port(),
         permissions: crate::config::McpPermissionSettings {
@@ -740,8 +768,13 @@ fn settings_from_control(control: &McpControl) -> crate::config::McpSettings {
 }
 
 fn write_mcp_settings(dir: &std::path::Path, mcp: &crate::config::McpSettings) {
+    // `plugin_token_enabled` belongs to the plug-in Hub; the App must not
+    // clobber it with its in-memory App preferences.
     hifishifter_kernel::config::update_ui_settings_with(dir, |mut ui| {
-        ui.mcp = mcp.clone();
+        ui.mcp.token_enabled = mcp.token_enabled;
+        ui.mcp.start_on_launch = mcp.start_on_launch;
+        ui.mcp.preferred_port = mcp.preferred_port;
+        ui.mcp.permissions = mcp.permissions.clone();
         ui
     });
 }
@@ -849,7 +882,16 @@ pub(crate) fn set_enabled_with_port(
     let endpoint = format!("http://{address}/mcp");
     let auth_required = control.token_enabled();
     let auth = if auth_required {
-        ServerAuth::generate()
+        match ServerAuth::generate() {
+            Ok(auth) => auth,
+            Err(error) => {
+                return json!({
+                    "ok": false,
+                    "code": "MCP_TOKEN_FAILED",
+                    "message": format!("Cannot generate an MCP access token: {error}")
+                });
+            }
+        }
     } else {
         ServerAuth::disabled()
     };
@@ -1301,6 +1343,10 @@ mod tests {
         assert_eq!(status["token_enabled"], false);
         assert_eq!(status["auth_required"], false);
         assert_eq!(status["start_on_launch"], false);
+        assert_eq!(status["capabilities"]["token_preference"], true);
+        assert_eq!(status["capabilities"]["startup_preferences"], true);
+        assert_eq!(status["capabilities"]["port_preference"], true);
+        assert_eq!(status["capabilities"]["multiple_targets"], false);
     }
 
     #[test]
@@ -1308,6 +1354,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = crate::config::McpSettings {
             token_enabled: true,
+            plugin_token_enabled: false,
             start_on_launch: true,
             preferred_port: Some(40123),
             permissions: crate::config::McpPermissionSettings {
@@ -1320,6 +1367,27 @@ mod tests {
         write_mcp_settings(dir.path(), &settings);
         let loaded = hifishifter_kernel::config::load_ui_settings(dir.path()).mcp;
         assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn app_preferences_never_overwrite_the_plugin_token_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        hifishifter_kernel::config::update_ui_settings_with(dir.path(), |mut ui| {
+            ui.mcp.plugin_token_enabled = true;
+            ui
+        });
+        let settings = crate::config::McpSettings {
+            token_enabled: false,
+            plugin_token_enabled: false,
+            start_on_launch: true,
+            preferred_port: Some(40124),
+            permissions: crate::config::McpPermissionSettings::default(),
+        };
+        write_mcp_settings(dir.path(), &settings);
+        let loaded = hifishifter_kernel::config::load_ui_settings(dir.path()).mcp;
+        assert!(loaded.plugin_token_enabled);
+        assert_eq!(loaded.token_enabled, false);
+        assert!(loaded.start_on_launch);
     }
 
     #[test]

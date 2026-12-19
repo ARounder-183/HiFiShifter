@@ -42,6 +42,14 @@ export interface McpActivityRecord {
 export type McpActivityPhase =
     "idle" | "connected" | "editing" | "rendering" | "waiting" | "stopping";
 
+/** Capabilities the backend exposes for the Agent MCP dialog. */
+export interface AgentAccessStatusCapabilities {
+    token_preference: boolean;
+    startup_preferences: boolean;
+    port_preference: boolean;
+    multiple_targets: boolean;
+}
+
 export interface McpActivity {
     connected_sessions: number;
     active_calls: number;
@@ -59,6 +67,7 @@ export interface McpStatus {
     endpoint?: string;
     instance_id?: string;
     auth_required?: boolean;
+    capabilities?: AgentAccessStatusCapabilities;
     permissions?: McpPermissions;
     activity?: McpActivity;
     recent_operations?: McpActivityRecord[];
@@ -151,7 +160,9 @@ export interface PluginMcpStatus {
     enabled: boolean;
     port?: number | null;
     endpoint?: string | null;
-    token_required?: boolean;
+    token_enabled?: boolean;
+    auth_required?: boolean;
+    capabilities?: AgentAccessStatusCapabilities;
     targets: PluginMcpTarget[];
     guide_version?: string;
     pid?: number;
@@ -161,8 +172,6 @@ export interface PluginMcpStatus {
     recent_operations?: McpActivityRecord[];
     client_config?: Record<string, unknown> | null;
     client_config_stdio?: Record<string, unknown> | null;
-    stdio_config_hint?: string | null;
-    app_executable?: string | null;
     message?: string;
     code?: string;
 }
@@ -175,10 +184,17 @@ export interface PluginMcpPermissionsPatch {
     file_roots?: string[];
 }
 
+/** Non-permission preferences accepted by the plug-in MCP dialog. */
+export interface PluginMcpPreferencesPatch {
+    token_enabled?: boolean;
+}
+
 export const pluginMcpApi = {
     status: () => invoke<PluginMcpStatus>("plugin_mcp_status"),
     enable: () => invoke<PluginMcpStatus>("plugin_mcp_enable"),
     disable: () => invoke<PluginMcpStatus>("plugin_mcp_disable"),
+    setPreferences: (patch: PluginMcpPreferencesPatch) =>
+        invoke<PluginMcpStatus>("plugin_mcp_set_preferences", patch),
     setPermissions: (targetId: string | null, permissions: PluginMcpPermissionsPatch) =>
         invoke<PluginMcpStatus>("plugin_mcp_set_permissions", targetId, permissions),
     testConnection: () => invoke<McpConnectionTest>("plugin_mcp_test_connection"),

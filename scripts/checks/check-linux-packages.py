@@ -131,6 +131,16 @@ for function, path, why in [
 
 require(
     build_sh,
+    "emit_plugin_tree",
+    "the plug-in packages no longer mark the bundled stdio bridge executable",
+)
+require(
+    build_sh,
+    "bin/hfs-mcp-bridge",
+    "the Linux plug-in packages do not mention the bundled stdio bridge",
+)
+require(
+    build_sh,
     'readonly NFPM_VERSION="v',
     "build.sh no longer pins the nfpm version",
 )

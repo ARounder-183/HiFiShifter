@@ -7,6 +7,7 @@
 pub use hifishifter_mcp_contract::*;
 pub use hifishifter_mcp_contract::{activity, agent_view, contract, guide, normalize};
 
+pub mod bridge;
 pub mod discovery;
 pub mod server;
 pub mod stdio;

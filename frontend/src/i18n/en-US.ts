@@ -1,7 +1,6 @@
 export const enUS = {
     agent_access_title: "Agent MCP",
-    agent_access_description:
-        "Connects on this computer only. Turning it off disconnects the Agent immediately.",
+    agent_access_description: "Connects on this computer only.",
     agent_access_enable: "Allow the Agent to connect",
     agent_access_status_waiting: "Waiting for a connection",
     agent_access_status_connected: "Agent connected",
@@ -15,20 +14,14 @@ export const enUS = {
     agent_access_target: "Connection target",
     agent_access_target_empty: "No editable object is open right now.",
     agent_access_permission_edit: "Allow the Agent to edit the project",
-    agent_access_permission_edit_hint: "Edit pitch, volume, clips and MIDI.",
+    agent_access_permission_edit_document: "Allow the Agent to edit this document",
     agent_access_more_permissions: "More permissions...",
     agent_access_permission_control: "Allow the Agent to control playback and selection",
-    agent_access_permission_control_hint: "Move the selection, switch tools and play.",
     agent_access_permission_overwrite: "Allow the Agent to overwrite existing files",
-    agent_access_permission_overwrite_hint:
-        "Only inside allowed folders. The current project and source media are never overwritten.",
     agent_access_allowed_folders: "Allowed folders",
     agent_access_allowed_folders_empty: "No folders yet.",
     agent_access_allowed_folder_add: "Add folder...",
     agent_access_allowed_folder_remove: "Remove",
-    agent_access_private_output: "Private output folder: {path}",
-    agent_access_permission_scope: "Applies to: {target}",
-    agent_access_permission_scope_project: "Applies to the current project",
     agent_access_copy_config: "Copy connection configuration",
     agent_access_copied: "Connection configuration copied",
     agent_access_copy_failed: "Copy failed: {message}",
@@ -47,82 +40,15 @@ export const enUS = {
     agent_access_preferences_failed: "Could not update settings: {message}",
     agent_access_token_restarted:
         "Security setting changed; the service restarted. Copy the connection configuration again.",
-    agent_access_connection_title: "Connection",
     agent_access_test_connection: "Test connection",
     agent_access_test_ok: "Connection OK ({ms} ms)",
     agent_access_test_failed: "Connection failed: {message}",
-    agent_access_connection_mode: "Connection type",
-    agent_access_mode_http: "Streamable HTTP",
-    agent_access_mode_stdio: "stdio bridge",
-    agent_access_client: "Client",
-    agent_access_client_generic: "Generic / not sure",
-    agent_access_client_cursor: "Cursor",
-    agent_access_client_claude: "Claude Desktop",
-    agent_access_client_codex: "Codex",
-    agent_access_client_generic_hint:
-        "Paste the configuration below into your client's MCP settings.",
-    agent_access_client_cursor_hint:
-        "Cursor: Settings > Tools & Integrations > MCP > Add custom MCP. Paste the Streamable HTTP config, or use the stdio bridge if your client cannot send headers.",
-    agent_access_client_claude_hint:
-        "Claude Desktop: Settings > Connectors > Add custom connector. Use the Streamable HTTP config, or merge the stdio entry into claude_desktop_config.json.",
-    agent_access_client_codex_hint:
-        "Codex: add the stdio bridge with codex mcp add, or configure the Streamable HTTP endpoint with a bearer token header in ~/.codex/config.toml.",
-    agent_access_config_http_hint:
-        "Use this when your client supports HTTP MCP servers with custom headers.",
-    agent_access_config_stdio_hint:
-        "Recommended for clients that only support stdio commands. The bridge reads the token automatically.",
-    agent_access_config_label: "MCP client configuration",
+    agent_access_token: "Require an access token",
+    agent_access_start_on_launch: "Start MCP when HiFiShifter starts",
+    agent_access_port: "Preferred MCP port",
+    agent_access_port_suffix: "port",
     agent_access_copy_http: "Copy HTTP config",
     agent_access_copy_stdio: "Copy stdio config",
-    agent_access_stdio_missing:
-        "Could not locate the HiFiShifter app executable. Set HIFISHIFTER_APP_EXE to its path (or open the App once) to generate the stdio configuration; its args are --mcp-stdio --mcp-plugin.",
-    agent_access_token_rotate_hint:
-        "The token rotates each time MCP is re-enabled. Re-copy the configuration after restarting the service.",
-    agent_access_security_title: "Security",
-    agent_access_token: "Require an access token",
-    agent_access_token_hint:
-        "Off by default. When off, any local process can connect; use only on a trusted machine. When on, a new token is generated each time MCP is enabled.",
-    agent_access_token_always_on:
-        "The access token is always on and rotates every time the Hub is enabled.",
-    agent_access_token_plugin_note:
-        "The token is shown only through the connection configuration and never in MCP tool responses.",
-    agent_access_token_rotate_plugin:
-        "The token is rotated every time you enable the Hub, so an HTTP configuration is valid only for this enable. Prefer the stdio configuration for a lasting setup.",
-    agent_access_startup_title: "Startup",
-    agent_access_start_on_launch: "Start MCP when HiFiShifter starts",
-    agent_access_start_on_launch_hint:
-        "Uses the saved permissions and port preference (39393 first).",
-    agent_access_port: "Preferred MCP port",
-    agent_access_port_hint:
-        "Default 39393. Use 0 for an OS-assigned port. If the port is busy, the App falls back to an automatic port.",
-    agent_access_port_suffix: "port",
-    agent_access_diagnostics_title: "Diagnostics",
-    agent_access_guide_version: "Guide version: {version}",
-    agent_access_doc_path: "Docs path: {path}",
-    agent_access_guide_root: "Guide folder: {path}",
-    agent_access_target_id: "Object ID: {id}",
-    agent_access_copy_target_id: "Copy object ID",
-    agent_access_target_id_copied: "Object ID copied",
-    agent_access_revision: "Revision: {revision}",
-    agent_access_view_attached: "Editor view attached",
-    agent_access_view_detached: "No editor view",
-    agent_access_history_local: "Local history",
-    agent_access_history_host: "Host history",
-    agent_access_bound_sessions: "{count} MCP sessions bound",
-    agent_access_host_kind: "Host kind: {kind}",
-    agent_access_host: "Host: {host}",
-    agent_access_pid: "Process: {pid}",
-    agent_access_target_kind_capture: "Capture session",
-    agent_access_target_kind_ara: "ARA document",
-    agent_access_target_kind_project: "Project",
-    agent_access_target_details: "Object details",
-    agent_access_example_prompt_label: "Example prompt",
-    agent_access_example_prompt:
-        'First call hfs_get_guide with topic "start", then hfs_get_context to read the open project. Tell me what you can do before changing anything.',
-    agent_access_example_prompt_plugin:
-        'Call hfs_get_guide with topic "start", then hfs_list_targets and hfs_get_context. Tell me which target you see and what you can change before editing anything.',
-    agent_access_copy_prompt: "Copy prompt",
-    agent_access_prompt_copied: "Prompt copied",
     agent_access_undo_in_daw:
         "This host owns the undo stack. Undo the Agent step from the DAW's own history.",
     agent_access_edit_toast_host:

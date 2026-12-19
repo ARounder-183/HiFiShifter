@@ -34,12 +34,13 @@ pub struct TargetPermissions {
 
 impl TargetPermissions {
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
-            "edit_document": self.edit_document,
-            "control_ui": self.control_ui,
-            "allow_overwrite": self.allow_overwrite,
-            "file_roots": self.file_roots,
-        })
+        hifishifter_mcp::agent_view::AgentAccessPermissionSummary {
+            edit: self.edit_document,
+            control_ui: self.control_ui,
+            allow_overwrite: self.allow_overwrite,
+            file_roots: self.file_roots.clone(),
+        }
+        .to_value_with_edit_key("edit_document")
     }
 }
 
@@ -55,6 +56,14 @@ pub struct PermissionsPatch {
     pub allow_overwrite: Option<bool>,
     #[serde(default)]
     pub file_roots: Option<Vec<String>>,
+}
+
+/// Non-permission preferences accepted from the plug-in settings dialog.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreferencesPatch {
+    #[serde(default)]
+    pub token_enabled: Option<bool>,
 }
 
 /// How long an `hfs_edit` idempotency record lives (same as the App's ledger).

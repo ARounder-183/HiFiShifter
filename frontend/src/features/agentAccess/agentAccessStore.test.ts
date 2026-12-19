@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { McpStatus } from "../../services/api/mcp";
+import type { McpStatus, PluginMcpStatus } from "../../services/api/mcp";
 
 const handlers = vi.hoisted(() => ({}) as Record<string, (event: { payload: unknown }) => void>);
+const mode = vi.hoisted(() => ({ plugin: false }));
 
-vi.mock("../../services/hostCapabilities", () => ({ isPluginMode: () => false }));
+vi.mock("../../services/hostCapabilities", () => ({ isPluginMode: () => mode.plugin }));
 vi.mock("../../services/hostEvents", () => ({
     listen: vi.fn(async (event: string, handler: (event: { payload: unknown }) => void) => {
         handlers[event] = handler;
@@ -25,6 +26,7 @@ vi.mock("../../services/api/mcp", () => ({
         status: vi.fn(),
         enable: vi.fn(),
         disable: vi.fn(),
+        setPreferences: vi.fn(),
         setPermissions: vi.fn(),
         testConnection: vi.fn(),
         guideInfo: vi.fn(),
@@ -44,6 +46,12 @@ function makeStatus(overrides: Partial<McpStatus> = {}): McpStatus {
         port: 39393,
         endpoint: "http://127.0.0.1:39393/mcp",
         auth_required: false,
+        capabilities: {
+            token_preference: true,
+            startup_preferences: true,
+            port_preference: true,
+            multiple_targets: false,
+        },
         permissions: {
             edit_project: false,
             control_ui: false,
@@ -64,16 +72,43 @@ function makeStatus(overrides: Partial<McpStatus> = {}): McpStatus {
     };
 }
 
+function makePluginStatus(overrides: Partial<PluginMcpStatus> = {}): PluginMcpStatus {
+    return {
+        ok: true,
+        surface: "plugin",
+        enabled: true,
+        token_enabled: false,
+        auth_required: false,
+        capabilities: {
+            token_preference: true,
+            startup_preferences: false,
+            port_preference: false,
+            multiple_targets: true,
+        },
+        targets: [],
+        activity: { connected_sessions: 1, active_calls: 0, phase: "connected", last: null },
+        recent_operations: [],
+        ...overrides,
+    };
+}
+
 let store: typeof import("./agentAccessStore");
 
 beforeEach(async () => {
-    const { mcpApi } = await import("../../services/api/mcp");
+    mode.plugin = false;
+    const { mcpApi, pluginMcpApi } = await import("../../services/api/mcp");
     vi.mocked(mcpApi.status).mockResolvedValue(makeStatus());
     vi.mocked(mcpApi.guideInfo).mockResolvedValue({
         ok: true,
         source: "resource",
         doc_path: "C:/docs/mcp.md",
         guide_version: "2026-12-19.2",
+    });
+    vi.mocked(pluginMcpApi.status).mockResolvedValue(makePluginStatus());
+    vi.mocked(pluginMcpApi.guideInfo).mockResolvedValue({
+        ok: true,
+        source: "embedded",
+        markdown: "# guide",
     });
     store = await import("./agentAccessStore");
     store.resetAgentAccessStoreForTests();
@@ -159,13 +194,44 @@ describe("agentAccessStore", () => {
         await two;
     });
 
-    it("sends preference patches through the same queue", async () => {
+    it("sends App preference patches through the same queue", async () => {
         const { mcpApi } = await import("../../services/api/mcp");
         vi.mocked(mcpApi.setPreferences).mockResolvedValue(makeStatus({ token_enabled: true }));
         await store.refreshAgentAccess();
         const result = await store.setAgentAccessPreferences({ tokenEnabled: true });
         expect(result.ok).toBe(true);
         expect(vi.mocked(mcpApi.setPreferences)).toHaveBeenCalledWith({ tokenEnabled: true });
+    });
+
+    it("sends plug-in preference patches through the plug-in API only", async () => {
+        mode.plugin = true;
+        const { mcpApi, pluginMcpApi } = await import("../../services/api/mcp");
+        vi.mocked(pluginMcpApi.setPreferences).mockResolvedValue(
+            makePluginStatus({ token_enabled: true, auth_required: true }),
+        );
+        await store.refreshAgentAccess();
+        const result = await store.setAgentAccessPreferences({ tokenEnabled: true });
+        expect(result.ok).toBe(true);
+        expect(vi.mocked(pluginMcpApi.setPreferences)).toHaveBeenCalledWith({
+            token_enabled: true,
+        });
+        expect(vi.mocked(mcpApi.setPreferences)).not.toHaveBeenCalled();
+    });
+
+    it("keeps the last good view when a mutation returns ok:false", async () => {
+        const { mcpApi } = await import("../../services/api/mcp");
+        vi.mocked(mcpApi.setEnabled).mockResolvedValue({
+            ok: false,
+            code: "MCP_BIND_FAILED",
+            message: "port busy",
+        } as unknown as McpStatus);
+        await store.refreshAgentAccess();
+        const result = await store.setAgentAccessEnabled(false);
+        expect(result).toEqual({ ok: false, message: "port busy" });
+        const snapshot = store.getAgentAccessSnapshot();
+        expect(snapshot.view?.enabled).toBe(true);
+        expect(snapshot.view?.targets[0].id).toBe("app");
+        expect(snapshot.error).toBe("port busy");
     });
 
     it("selects another target and keeps the selection across a status update", async () => {
