@@ -57,7 +57,37 @@ const DEFAULT_VISIBLE_KEYS = [
     "agent_access_edit_toast_host_untitled",
     "agent_access_undo_failed",
     "agent_access_config_unavailable",
+    "agent_access_copy_failed_plain",
+    "agent_access_connect_title",
+    "agent_access_connect_hint",
+    "agent_access_connect_name",
+    "agent_access_connect_local",
+    "agent_access_connect_command",
+    "agent_access_connect_args",
+    "agent_access_connect_local_hint",
+    "agent_access_connect_url",
+    "agent_access_connect_auth",
+    "agent_access_connect_auth_none",
+    "agent_access_connect_auth_bearer",
+    "agent_access_connect_url_hint",
+    "agent_access_connect_auth_hint",
+    "agent_access_connect_copy",
+    "agent_access_connect_copy_aria",
+    "agent_access_connect_copied",
+    "agent_access_connect_copy_token",
+    "agent_access_connect_token_copied",
+    "agent_access_connect_token_unavailable",
 ] as const;
+
+// These labels intentionally mirror the Agent's own visual MCP form (the
+// "Bearer token" authentication option). They are not implementation jargon.
+const AGENT_FORM_TOKEN_KEYS = new Set([
+    "agent_access_connect_auth_bearer",
+    "agent_access_connect_auth_hint",
+    "agent_access_connect_copy_token",
+    "agent_access_connect_token_copied",
+    "agent_access_connect_token_unavailable",
+]);
 
 const REMOVED_KEYS = [
     "agent_access_connection_title",
@@ -139,6 +169,7 @@ describe("Agent access copy", () => {
                 const value = (dictionary as Record<string, string>)[key] ?? "";
                 const lower = value.toLowerCase();
                 for (const word of JARGON) {
+                    if (word === "token" && AGENT_FORM_TOKEN_KEYS.has(key)) continue;
                     if (lower.includes(word))
                         offenders.push(`${locale}.${key} contains ${word}: ${value}`);
                 }

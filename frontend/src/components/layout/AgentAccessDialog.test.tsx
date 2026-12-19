@@ -80,7 +80,14 @@ function makeStatus(overrides: Partial<McpStatus> = {}): McpStatus {
         },
         recent_operations: [],
         client_config: { mcpServers: { HiFiShifter: { url: "http://127.0.0.1:39393/mcp" } } },
-        client_config_stdio: { mcpServers: { HiFiShifter: { command: "HiFiShifter", args: [] } } },
+        client_config_stdio: {
+            mcpServers: {
+                HiFiShifter: {
+                    command: "C:/Program Files/HiFiShifter/HiFiShifter.exe",
+                    args: ["--mcp-stdio"],
+                },
+            },
+        },
         guide_version: "2026-12-19.2",
         ...overrides,
     };
@@ -188,7 +195,7 @@ afterEach(() => {
     vi.clearAllMocks();
 });
 
-async function renderDialog() {
+async function renderDialog(onOpenChange: (open: boolean) => void = () => undefined) {
     const store = configureStore({
         reducer: { session: sessionReducer, keybindings: keybindingsReducer },
     });
@@ -196,7 +203,7 @@ async function renderDialog() {
         root.render(
             <Provider store={store}>
                 <I18nProvider>
-                    <AgentAccessDialog open onOpenChange={() => undefined} />
+                    <AgentAccessDialog open onOpenChange={onOpenChange} />
                 </I18nProvider>
             </Provider>,
         );
@@ -211,6 +218,14 @@ function buttonByText(text: string): HTMLButtonElement {
         (element) => element.textContent?.trim() === text,
     );
     if (!button) throw new Error(`button not found: ${text}`);
+    return button as HTMLButtonElement;
+}
+
+function buttonByAriaLabel(label: string): HTMLButtonElement {
+    const button = Array.from(document.body.querySelectorAll("button")).find(
+        (element) => element.getAttribute("aria-label") === label,
+    );
+    if (!button) throw new Error(`button not found: ${label}`);
     return button as HTMLButtonElement;
 }
 
@@ -251,6 +266,66 @@ describe("AgentAccessDialog (App)", () => {
         expect(opened).not.toContain("Connection type");
         expect(opened).not.toContain("Diagnostics");
         expect(opened).not.toContain("Example prompt");
+    });
+
+    it("shows the Agent-form fields and copies individual values", async () => {
+        const writeText = vi.fn(async () => undefined);
+        Object.defineProperty(navigator, "clipboard", {
+            value: { writeText },
+            configurable: true,
+        });
+        await renderDialog();
+        const text = document.body.textContent ?? "";
+        expect(text).toContain(enUS.agent_access_connect_title);
+        expect(text).toContain(enUS.agent_access_connect_command);
+        expect(text).toContain(enUS.agent_access_connect_args);
+        expect(text).toContain("C:/Program Files/HiFiShifter/HiFiShifter.exe");
+        expect(text).toContain("--mcp-stdio");
+        expect(text).toContain("http://127.0.0.1:39393/mcp");
+        expect(text).toContain(enUS.agent_access_connect_auth_none);
+        await act(async () => {
+            buttonByAriaLabel("Copy Command").click();
+        });
+        expect(writeText).toHaveBeenLastCalledWith("C:/Program Files/HiFiShifter/HiFiShifter.exe");
+    });
+
+    it("has the standard footer close button", async () => {
+        const onOpenChange = vi.fn();
+        await renderDialog(onOpenChange);
+        await act(async () => {
+            buttonByText(enUS.close).click();
+        });
+        expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it("copies the access token without displaying it", async () => {
+        const writeText = vi.fn(async () => undefined);
+        Object.defineProperty(navigator, "clipboard", {
+            value: { writeText },
+            configurable: true,
+        });
+        const { mcpApi } = await import("../../services/api/mcp");
+        vi.mocked(mcpApi.status).mockResolvedValue(
+            makeStatus({
+                token_enabled: true,
+                auth_required: true,
+                client_config: {
+                    mcpServers: {
+                        HiFiShifter: {
+                            url: "http://127.0.0.1:39393/mcp",
+                            headers: { Authorization: "Bearer super-secret-token" },
+                        },
+                    },
+                },
+            }),
+        );
+        await renderDialog();
+        expect(document.body.textContent).not.toContain("super-secret-token");
+        expect(document.body.textContent).toContain(enUS.agent_access_connect_auth_bearer);
+        await act(async () => {
+            buttonByAriaLabel(enUS.agent_access_connect_copy_token).click();
+        });
+        expect(writeText).toHaveBeenLastCalledWith("super-secret-token");
     });
 
     it("shows an explicit diagnostic when the installed docs bundle is missing", async () => {

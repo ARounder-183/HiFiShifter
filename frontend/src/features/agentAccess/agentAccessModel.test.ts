@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { McpStatus, PluginMcpStatus } from "../../services/api/mcp";
 import {
+    agentAccessAccessToken,
+    agentAccessConnectInfo,
     errorText,
     mergeAgentAccessSelection,
     selectedAgentAccessTarget,
@@ -225,5 +227,52 @@ describe("toAgentAccessView", () => {
         expect(errorText({ code: "MCP_BIND_FAILED", message: "port busy" })).toBe("port busy");
         expect(errorText({ code: "MCP_BIND_FAILED" })).toBe("MCP_BIND_FAILED");
         expect(errorText(new Error("boom"))).toBe("boom");
+    });
+});
+
+describe("agentAccessConnectInfo", () => {
+    it("maps copy-ready configs to the fields an Agent form asks for", () => {
+        const view = toAgentAccessView(
+            "app",
+            appStatus({
+                client_config: {
+                    mcpServers: {
+                        HiFiShifter: {
+                            url: "http://127.0.0.1:39393/mcp",
+                            headers: { Authorization: "Bearer secret-token" },
+                        },
+                    },
+                },
+                client_config_stdio: {
+                    mcpServers: {
+                        HiFiShifter: {
+                            command: "C:/Program Files/HiFiShifter/HiFiShifter.exe",
+                            args: ["--mcp-stdio"],
+                        },
+                    },
+                },
+            }),
+            null,
+        );
+        expect(agentAccessConnectInfo(view)).toEqual({
+            serverName: "HiFiShifter",
+            command: "C:/Program Files/HiFiShifter/HiFiShifter.exe",
+            args: "--mcp-stdio",
+            url: "http://127.0.0.1:39393/mcp",
+            authRequired: true,
+        });
+        expect(agentAccessAccessToken(view)).toBe("secret-token");
+    });
+
+    it("falls back to the surface name and reports no command without a stdio config", () => {
+        const view = toAgentAccessView("plugin", pluginStatus(), null);
+        expect(agentAccessConnectInfo(view)).toEqual({
+            serverName: "HiFiShifter-Plugin",
+            command: null,
+            args: null,
+            url: "http://127.0.0.1:51234/mcp",
+            authRequired: true,
+        });
+        expect(agentAccessAccessToken(view)).toBeNull();
     });
 });

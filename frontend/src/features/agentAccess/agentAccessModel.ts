@@ -59,6 +59,15 @@ export interface AgentAccessCapabilities {
     multipleTargets: boolean;
 }
 
+/** Values a user can type into an Agent's own visual MCP form. */
+export interface AgentAccessConnectInfo {
+    serverName: string;
+    command: string | null;
+    args: string | null;
+    url: string | null;
+    authRequired: boolean;
+}
+
 export interface AgentAccessConnection {
     port: number | null;
     endpoint: string | null;
@@ -244,6 +253,66 @@ export function toAgentAccessView(
 ): AgentAccessView {
     if (surface === "plugin") return pluginView(status as PluginMcpStatus, guide);
     return appView(status as McpStatus, guide);
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function firstMcpServer(
+    config: Record<string, unknown> | null | undefined,
+): { name: string; entry: Record<string, unknown> } | null {
+    if (!isJsonObject(config) || !isJsonObject(config.mcpServers)) return null;
+    for (const [name, entry] of Object.entries(config.mcpServers)) {
+        if (isJsonObject(entry)) return { name, entry };
+    }
+    return null;
+}
+
+/**
+ * The values behind the “fill in the Agent's MCP form” guide.
+ *
+ * The JSON client config is still the canonical copy target. These fields
+ * mirror what Agents show in their own visual forms (name, command, arguments,
+ * URL, authentication) so a non-expert does not need to edit a config file.
+ */
+export function agentAccessConnectInfo(view: AgentAccessView): AgentAccessConnectInfo {
+    const stdio = firstMcpServer(view.connection.clientConfigStdio);
+    const http = firstMcpServer(view.connection.clientConfig);
+    const command =
+        typeof stdio?.entry.command === "string" && stdio.entry.command
+            ? stdio.entry.command
+            : null;
+    const args =
+        stdio && Array.isArray(stdio.entry.args)
+            ? stdio.entry.args.filter((item): item is string => typeof item === "string").join(" ")
+            : "";
+    const url =
+        view.connection.endpoint ??
+        (typeof http?.entry.url === "string" && http.entry.url ? http.entry.url : null);
+    return {
+        serverName:
+            stdio?.name ??
+            http?.name ??
+            (view.surface === "plugin" ? "HiFiShifter-Plugin" : "HiFiShifter"),
+        command,
+        args: args || null,
+        url,
+        authRequired: view.connection.tokenRequired,
+    };
+}
+
+/** The bearer token embedded in the HTTP client config, if any. Never render it. */
+export function agentAccessAccessToken(view: AgentAccessView): string | null {
+    const http = firstMcpServer(view.connection.clientConfig);
+    const headers = http && isJsonObject(http.entry.headers) ? http.entry.headers : null;
+    if (!headers) return null;
+    for (const [name, value] of Object.entries(headers)) {
+        if (name.toLowerCase() !== "authorization" || typeof value !== "string") continue;
+        const match = /^Bearer\s+(.+)$/i.exec(value);
+        if (match) return match[1].trim();
+    }
+    return null;
 }
 
 /** The target whose permissions the dialog is editing. */

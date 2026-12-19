@@ -10,6 +10,7 @@ import { selectAgentAccessTarget } from "../../features/agentAccess/agentAccessS
 import { useI18n } from "../../i18n/I18nProvider";
 import { AppButton, AppDialog } from "../../ui";
 import { AgentAccessAdvanced } from "./agentAccess/AgentAccessAdvanced";
+import { AgentAccessConnect } from "./agentAccess/AgentAccessConnect";
 import { AgentAccessSummary } from "./agentAccess/AgentAccessSummary";
 import { useAgentAccessDialog } from "./agentAccess/useAgentAccessDialog";
 
@@ -32,6 +33,14 @@ export function AgentAccessDialog({
                 title={t("agent_access_title")}
                 description={t("agent_access_description")}
                 size="lg"
+                actions={[
+                    {
+                        id: "close",
+                        label: t("close"),
+                        intent: "primary",
+                        onClick: () => onOpenChange(false),
+                    },
+                ]}
             >
                 <span className="hs-type-body text-qt-text-muted">{t("agent_access_loading")}</span>
             </AppDialog>
@@ -45,6 +54,14 @@ export function AgentAccessDialog({
             title={t("agent_access_title")}
             description={t("agent_access_description")}
             size="lg"
+            actions={[
+                {
+                    id: "close",
+                    label: t("close"),
+                    intent: "primary",
+                    onClick: () => onOpenChange(false),
+                },
+            ]}
         >
             <div className="flex flex-col gap-3">
                 {dialog.message || dialog.error ? (
@@ -68,27 +85,20 @@ export function AgentAccessDialog({
 
                 {view.enabled ? (
                     <>
-                        <div className="flex flex-wrap gap-2">
-                            <AppButton
-                                disabled={!view.connection.clientConfig}
-                                onClick={() => void dialog.handleCopyDefaultConfig()}
-                            >
-                                {t("agent_access_copy_config")}
-                            </AppButton>
-                            <AppButton
-                                disabled={!view.docs.available}
-                                onClick={() => void dialog.handleOpenDocs()}
-                            >
-                                {t("agent_access_open_docs")}
-                            </AppButton>
-                        </div>
+                        <AgentAccessConnect
+                            view={view}
+                            onCopyField={dialog.handleCopyField}
+                            onCopyConfig={() => void dialog.handleCopyDefaultConfig()}
+                            onCopyToken={() => void dialog.handleCopyToken()}
+                            onOpenDocs={() => void dialog.handleOpenDocs()}
+                        />
                         {!view.docs.available ? (
                             <span className="hs-type-body text-qt-text-muted" role="status">
                                 {t("agent_access_docs_missing")}
                             </span>
                         ) : null}
                         {dialog.showGuide && view.docs.markdown ? (
-                            <div className="max-h-64 overflow-auto rounded border border-qt-border bg-qt-base p-2">
+                            <div className="hs-scroll-gutter max-h-64 overflow-auto rounded border border-qt-border bg-qt-base p-2">
                                 <pre className="whitespace-pre-wrap text-xs">
                                     {view.docs.markdown}
                                 </pre>

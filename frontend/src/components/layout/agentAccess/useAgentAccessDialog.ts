@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { useAppSelector } from "../../../app/hooks";
 import {
+    agentAccessAccessToken,
     errorText,
     selectedAgentAccessTarget,
     type AgentAccessPermissionsPatch,
@@ -19,7 +20,7 @@ import {
     useAgentAccess,
 } from "../../../features/agentAccess/agentAccessStore";
 import { useI18n } from "../../../i18n/I18nProvider";
-import type { MessageKey } from "../../../i18n/messages";
+import { copyTextToClipboard } from "../../../utils/copyText";
 
 export function useAgentAccessDialog(open: boolean) {
     const { t, tVars } = useI18n();
@@ -141,13 +142,26 @@ export function useAgentAccessDialog(open: boolean) {
         }
     }
 
-    async function copyText(text: string, successKey: MessageKey) {
+    async function copyText(text: string, successMessage: string) {
         try {
-            await navigator.clipboard.writeText(text);
-            setMessage(t(successKey));
+            const copied = await copyTextToClipboard(text);
+            setMessage(copied ? successMessage : t("agent_access_copy_failed_plain"));
         } catch (caught) {
             setMessage(tVars("agent_access_copy_failed", { message: errorText(caught) }));
         }
+    }
+
+    function handleCopyField(field: string, value: string) {
+        void copyText(value, tVars("agent_access_connect_copied", { field }));
+    }
+
+    function handleCopyToken() {
+        const token = view ? agentAccessAccessToken(view) : null;
+        if (!token) {
+            setMessage(t("agent_access_connect_token_unavailable"));
+            return;
+        }
+        void copyText(token, t("agent_access_connect_token_copied"));
     }
 
     async function handleCopyDefaultConfig() {
@@ -156,7 +170,7 @@ export function useAgentAccessDialog(open: boolean) {
             setMessage(t("agent_access_config_unavailable"));
             return;
         }
-        await copyText(JSON.stringify(config, null, 2), "agent_access_copied");
+        await copyText(JSON.stringify(config, null, 2), t("agent_access_copied"));
     }
 
     async function handleCopyStdioConfig() {
@@ -165,7 +179,7 @@ export function useAgentAccessDialog(open: boolean) {
             setMessage(t("agent_access_config_unavailable"));
             return;
         }
-        await copyText(JSON.stringify(config, null, 2), "agent_access_copied");
+        await copyText(JSON.stringify(config, null, 2), t("agent_access_copied"));
     }
 
     async function handleOpenDocs() {
@@ -220,6 +234,8 @@ export function useAgentAccessDialog(open: boolean) {
         handleTestConnection,
         handleCopyDefaultConfig,
         handleCopyStdioConfig,
+        handleCopyField,
+        handleCopyToken,
         handleOpenDocs,
         handleUndo,
     };

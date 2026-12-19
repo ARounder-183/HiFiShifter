@@ -1083,9 +1083,9 @@ The standalone HiFiShifter app can act as a local MCP server so MCP-capable agen
 
 1. Open the project you want to work on, then **Options → Agent MCP**.
 2. Turn on **Allow the Agent to connect**. The service listens on `127.0.0.1` at the preferred port (default 39393; expand **Advanced settings** to change it to 1–65535, or 0 for an automatic free port); if occupied it falls back to a free loopback port. Access tokens are off by default; turn on **Require an access token** under Advanced settings to generate a fresh token on every enable.
-3. Click **Copy connection configuration** for the Streamable HTTP config (with access tokens enabled it includes both `url` and `headers.Authorization: Bearer ...`; otherwise only `url`). For a stdio-only client, use **Copy stdio config** under **Advanced settings**:
+3. Use the **Connect the Agent** section to fill the Agent's visual MCP form: Name, Command, Arguments (Local command) or URL and Authentication (URL); use **Copy** beside a field to paste it directly. **Copy connection configuration** still copies the full JSON (with an access token it includes both `url` and `headers.Authorization: Bearer ...`; otherwise only `url`). For a stdio-only client, use **Copy local-command config** under **Advanced settings**:
    - **stdio bridge**: set `command` to the HiFiShifter executable and the arguments to `--mcp-stdio`. The bridge does not open another window; it finds the active instance and injects the token when enabled. The plug-in dialog copies its own bundled `hfs-mcp-bridge --mcp-plugin` instead.
-4. Under **Advanced settings** click **Test connection**.
+4. Under **Advanced settings** click **Test local service**.
 5. Permissions, allowed folders, the token switch and **Start MCP when HiFiShifter starts** are saved in preferences and survive restarts.
 
 ### Permissions and allowed folders

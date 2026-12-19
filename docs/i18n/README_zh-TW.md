@@ -112,9 +112,9 @@ HiFiShifter 大致分為上部的軌道面板和下部的參數面板：軌道�
 HiFiShifter 獨立 App 可作為本機 MCP 服務，讓支援 MCP 的 Agent 查看工程、編輯軌道與 MIDI、離線試聽並匯出。預設唯讀，連線與寫入權限都由你明確開啟。
 
 1. 開啟 **選項 → Agent MCP**，開啟「允許 Agent 連線」。服務只監聽本機迴環位址。首選埠（預設 39393，設為 0 表示自動選擇）、存取權杖（預設關閉）與「啟動 HiFiShifter 時自動啟用 MCP」都在展開後的「進階設定」裡。
-2. 點擊「複製連線設定」：開啟存取權杖時 Streamable HTTP 設定包含 `Authorization: Bearer ...` 要求標頭（未開啟時只有 `url`）。只支援 stdio 的用戶端可在進階設定點擊「複製 stdio 設定」（App 使用 `HiFiShifter --mcp-stdio`，插件使用隨包攜帶的 `hfs-mcp-bridge --mcp-plugin`，開啟時自動帶上 token）。
+2. 在「連線 Agent」區塊依 Agent 的視覺化 MCP 表單（名稱、啟動命令、參數、URL、驗證）填寫，或點擊「複製連線設定」複製完整 JSON：開啟存取權杖時 Streamable HTTP 設定包含 `Authorization: Bearer ...` 要求標頭（未開啟時只有 `url`）。只支援 stdio 的用戶端可在進階設定點擊「複製本機命令設定」（App 使用 `HiFiShifter --mcp-stdio`，插件使用隨包攜帶的 `hfs-mcp-bridge --mcp-plugin`，開啟時自動帶上 token）。
 3. 預設只讀。開啟「允許 Agent 修改工程」授權編輯；「更多權限…」可再開啟「允許 Agent 控制播放和選取」「允許 Agent 覆寫現有檔案」，並用「允許存取的資料夾」授權目錄。
-4. 在進階設定點擊「測試連線」。主介面狀態列會顯示 Agent 已連線、正在編輯或渲染；每次 Agent 修改都會出現在復原歷史並標為「Agent：…」，可用「復原」撤回。關閉「允許 Agent 連線」或結束 App 後連線立即失效；若開啟存取權杖，每次重新啟用會換新 token，請重新複製設定。
+4. 在進階設定點擊「測試本機服務」。主介面狀態列會顯示 Agent 已連線、正在編輯或渲染；每次 Agent 修改都會出現在復原歷史並標為「Agent：…」，可用「復原」撤回。關閉「允許 Agent 連線」或結束 App 後連線立即失效；若開啟存取權杖，每次重新啟用會換新 token，請重新複製設定。
 5. 需要了解完整工具、權限與安全邊界時，讓 Agent 呼叫 `hfs_get_guide(topic="start")`，或閱讀 [MCP 使用說明](../../docs/mcp.md) 與 [API 參考](../../docs/mcp-api-reference.md)。安裝程式同樣攜帶本機副本與 `skills/hfs-use` 腳本，安裝後可在 **選項 → Agent MCP** 點擊「開啟 MCP 文件」。
 
 ## 開發
