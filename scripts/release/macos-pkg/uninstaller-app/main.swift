@@ -57,7 +57,7 @@ final class UninstallerController: NSObject, NSWindowDelegate {
     private var stack: NSStackView?
     private(set) var didFail = false
 
-    init() {
+    override init() {
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 600, height: 480),
             styleMask: [.titled, .closable, .miniaturizable],
