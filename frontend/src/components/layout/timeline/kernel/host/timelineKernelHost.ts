@@ -3819,6 +3819,25 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
     }
 
     /**
+     * 语义层 / 普通控件上的按下不启动时间轴手势。
+     *
+     * UIA 的 Invoke 会给按钮派发一套完整的 pointerdown → click 序列；它冒泡到
+     * 轨道区容器后，旧代码只放行输入框，于是按钮的 pointerdown 被当成空白区
+     * 点击（改播放头、清选区），真正的 onClick 反而在错误的播放头位置执行。
+     * 这里按「是否属于语义层或交互控件」整体放行，按钮自己的动作照常发生。
+     */
+    function isControlTarget(target: EventTarget | null): boolean {
+        const element = target instanceof Element ? target : null;
+        if (element === null) return false;
+        return (
+            element.closest("[data-hs-a11y]") !== null ||
+            element.closest(
+                "button, a[href], [role='button'], [role='treeitem'], [role='option'], [role='listbox']",
+            ) !== null
+        );
+    }
+
+    /**
      * 指针按下总入口：按按钮分派到中键平移 / 左键手势。
      *
      * 特殊说明：可编辑元素（输入框等）内的按下必须放行——重命名输入框的文本
@@ -3828,7 +3847,7 @@ export function createTimelineKernelHost(args: TimelineKernelHostArgs): Timeline
         // 新的指针交互开始：上一次右键交互遗留的「吞掉下一次 contextmenu」标记
         // 必须失效，否则会误吞这一次交互真正需要的菜单。
         suppressNextContextMenu = false;
-        if (isEditableTarget(event.target)) return;
+        if (isEditableTarget(event.target) || isControlTarget(event.target)) return;
         // 数位笔 / 触摸：不启动空白区 seek、框选与 clip 拖拽手势。
         // pen 在感应高度即产生 pointermove，起笔压力与笔尖接触难以和"刻意
         // 按下"区分，误拖播放头 / 误移 clip 的代价远高于收益；时间轴编辑

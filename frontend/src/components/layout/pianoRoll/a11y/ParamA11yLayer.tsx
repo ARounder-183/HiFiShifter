@@ -4,15 +4,15 @@
  * `get_param_frames` / `set_param_frames` commands and undo grouping as the
  * canvas. No per-frame sample is ever put in the accessibility tree.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useAppDispatch } from "../../../../app/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAppDispatch, useAppSelector } from "../../../../app/hooks";
 import { checkpointHistory, setEditParam } from "../../../../features/session/sessionSlice";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { paramsApi } from "../../../../services/api/params";
 import type { ProcessorParamDescriptor } from "../../../../types/api";
 import type { ParamName } from "../types";
 import { formatSecondsCursor } from "../../timeline/timeFormat";
-import { withParamUndoGroup } from "../withParamUndoGroup";
+import { withParamUndoGroupAwaitBegin } from "../withParamUndoGroup";
 import { buildParamA11yModel, paramDescriptorFor } from "./paramA11yModel";
 
 function optionId(id: string): string {
@@ -48,28 +48,39 @@ export function ParamA11yLayer({
     const descriptor = paramDescriptorFor(params, editParam);
     // `pitch` is a first-class curve but has no processor descriptor; the panel
     // supplies its current range so the exact-value field is not disabled.
-    const automation =
-        descriptor?.kind.type === "automation_curve"
-            ? descriptor.kind
-            : range
-              ? { min_value: range.min, max_value: range.max, unit: "" }
-              : null;
+    const automation = useMemo(
+        () =>
+            descriptor?.kind.type === "automation_curve"
+                ? descriptor.kind
+                : range
+                  ? { min_value: range.min, max_value: range.max, unit: "" }
+                  : null,
+        [descriptor, range],
+    );
     const [valueText, setValueText] = useState("");
     const [loadedValue, setLoadedValue] = useState<number | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const loadedFrameRef = useRef<number | null>(null);
+    const loadedValueRef = useRef<number | null>(null);
+    const valueTextRef = useRef("");
+    const commitQueueRef = useRef<Promise<void>>(Promise.resolve());
+    const historyRevision = useAppSelector((state) => state.session.historyRevision);
+
+    valueTextRef.current = valueText;
 
     useEffect(() => {
         setValueText("");
         setLoadedValue(null);
         setError(null);
         loadedFrameRef.current = null;
+        loadedValueRef.current = null;
+        valueTextRef.current = "";
     }, [editParam, rootTrackId, range?.min, range?.max]);
 
-    const loadCurrentValue = async () => {
+    const frame = Math.max(0, Math.floor((playheadSec * 1000) / 5));
+    const loadCurrentValue = useCallback(async () => {
         if (!rootTrackId || !automation) return;
-        const frame = Math.max(0, Math.floor((playheadSec * 1000) / 5));
         setLoading(true);
         setError(null);
         try {
@@ -84,6 +95,8 @@ export function ParamA11yLayer({
                 return;
             }
             loadedFrameRef.current = frame;
+            loadedValueRef.current = value;
+            valueTextRef.current = String(value);
             setLoadedValue(value);
             setValueText(String(value));
         } catch (cause) {
@@ -91,29 +104,63 @@ export function ParamA11yLayer({
         } finally {
             setLoading(false);
         }
-    };
+    }, [rootTrackId, automation, editParam, frame]);
 
-    const commitValue = async () => {
-        if (!rootTrackId || !automation || loadedFrameRef.current === null) return;
-        const parsed = Number(valueText);
-        if (!Number.isFinite(parsed)) {
-            setValueText(loadedValue == null ? "" : String(loadedValue));
-            return;
-        }
-        const next = Math.min(automation.max_value, Math.max(automation.min_value, parsed));
-        if (loadedValue != null && Math.abs(next - loadedValue) <= 1e-9) {
-            setValueText(String(loadedValue));
-            return;
-        }
-        const frame = loadedFrameRef.current;
-        const result = await withParamUndoGroup("param_curve", () =>
-            paramsApi.setParamFrames(rootTrackId, editParam, frame, [next], true, [true]),
-        );
-        if (result?.ok) {
-            setLoadedValue(next);
-            setValueText(String(next));
-            dispatch(checkpointHistory());
-        }
+    // 撤销/重做/历史跳转会推进 historyRevision；字段此前只在首次聚焦时取数，
+    // 于是撤销后仍显示被撤销的旧数值。版本号变化时按当前播放头重新读取一次。
+    const lastHistoryRevisionRef = useRef(historyRevision);
+    useEffect(() => {
+        if (lastHistoryRevisionRef.current === historyRevision) return;
+        lastHistoryRevisionRef.current = historyRevision;
+        if (loadedValue === null) return;
+        void loadCurrentValue();
+    }, [historyRevision, loadedValue, loadCurrentValue]);
+
+    const commitValue = () => {
+        const task = async () => {
+            if (!rootTrackId || !automation || loadedFrameRef.current === null) return;
+            const text = valueTextRef.current;
+            const parsed = Number(text);
+            if (!Number.isFinite(parsed)) {
+                const resetText =
+                    loadedValueRef.current == null ? "" : String(loadedValueRef.current);
+                valueTextRef.current = resetText;
+                setValueText(resetText);
+                return;
+            }
+            const next = Math.min(automation.max_value, Math.max(automation.min_value, parsed));
+            const loaded = loadedValueRef.current;
+            if (loaded != null && Math.abs(next - loaded) <= 1e-9) {
+                valueTextRef.current = String(loaded);
+                setValueText(String(loaded));
+                return;
+            }
+            const frame = loadedFrameRef.current;
+            try {
+                const result = await withParamUndoGroupAwaitBegin("param_curve", () =>
+                    paramsApi.setParamFrames(rootTrackId, editParam, frame, [next], true, [true]),
+                );
+                if (result?.ok) {
+                    loadedValueRef.current = next;
+                    // 若用户已在这笔提交在途时改了输入框，不覆盖新草稿；
+                    // 排队中的下一笔会用新文本继续提交。
+                    if (valueTextRef.current === text) {
+                        valueTextRef.current = String(next);
+                        setValueText(String(next));
+                    }
+                    setLoadedValue(next);
+                    dispatch(checkpointHistory());
+                }
+            } catch (cause) {
+                setError(cause instanceof Error ? cause.message : String(cause));
+            }
+        };
+        // 逐笔串行提交：一次精确输入可能因焦点弹回触发第二次 onBlur。排队后
+        // 第二次读到的 loadedValueRef 已是第一笔写回的值，会走上面的等值短路，
+        // 因此同一次编辑只留下一个撤销步，也不会吞掉真正的下一笔修改。
+        const pending = commitQueueRef.current.then(task, task);
+        commitQueueRef.current = pending.catch(() => undefined);
+        return pending;
     };
 
     const activeIndex = Math.max(
@@ -150,7 +197,7 @@ export function ParamA11yLayer({
                 aria-activedescendant={activeOption ? optionId(activeOption.id) : undefined}
                 tabIndex={model.options.length > 0 ? 0 : -1}
                 onKeyDown={onListKeyDown}
-                className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:block focus:max-h-64 focus:overflow-auto hs-scroll-gutter focus:rounded focus:border focus:border-qt-highlight focus:bg-qt-window focus:p-1 focus:text-qt-xs focus:text-qt-text"
+                className="sr-only focus:not-sr-only focus:pointer-events-auto focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:block focus:max-h-64 focus:overflow-auto hs-scroll-gutter focus:rounded focus:border focus:border-qt-highlight focus:bg-qt-window focus:p-1 focus:text-qt-xs focus:text-qt-text"
             >
                 {model.options.map((option) => (
                     <div
@@ -173,7 +220,7 @@ export function ParamA11yLayer({
             <div
                 role="group"
                 aria-label={translate("a11y_param_editor")}
-                className="sr-only focus-within:not-sr-only focus-within:absolute focus-within:left-2 focus-within:top-24 focus-within:z-50 focus-within:block focus-within:rounded focus-within:border focus-within:border-qt-highlight focus-within:bg-qt-window focus-within:p-2 focus-within:text-qt-xs"
+                className="sr-only focus-within:not-sr-only focus-within:pointer-events-auto focus-within:absolute focus-within:left-2 focus-within:top-24 focus-within:z-50 focus-within:block focus-within:rounded focus-within:border focus-within:border-qt-highlight focus-within:bg-qt-window focus-within:p-2 focus-within:text-qt-xs"
             >
                 <label htmlFor="hs-a11y-param-value" className="block">
                     {tVars("a11y_param_value_label", {
@@ -188,16 +235,21 @@ export function ParamA11yLayer({
                     type="number"
                     inputMode="decimal"
                     value={valueText}
-                    disabled={!automation || loading}
+                    disabled={!automation}
+                    readOnly={loading}
+                    aria-busy={loading || undefined}
                     min={automation?.min_value}
                     max={automation?.max_value}
                     step="any"
                     aria-describedby="hs-a11y-param-value-desc"
                     aria-valuetext={loadedValue == null ? undefined : formatValue(loadedValue)}
                     onFocus={() => {
-                        if (loadedValue == null) void loadCurrentValue();
+                        if (loadedValueRef.current == null) void loadCurrentValue();
                     }}
-                    onChange={(event) => setValueText(event.target.value)}
+                    onChange={(event) => {
+                        valueTextRef.current = event.target.value;
+                        setValueText(event.target.value);
+                    }}
                     onKeyDown={(event) => {
                         if (event.key === "Enter") {
                             event.preventDefault();

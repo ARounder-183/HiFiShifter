@@ -25,7 +25,11 @@ Rules:
 
 - The layer is visually hidden until focused (`sr-only` + `focus:not-sr-only`),
   never `display:none` / `visibility:hidden` / `aria-hidden`.
-- It is `pointer-events: none`; the canvas stays the pointer surface.
+- The timeline tree is `pointer-events: none`; the canvas stays the pointer surface.
+  The exact-edit group becomes pointer-interactive while it has focus.
+- The timeline gesture kernel ignores pointerdowns whose target is a semantic
+  control or button (`data-hs-a11y`, `button`, ARIA widget). A UIA `Invoke` on an
+  exact-edit button therefore cannot be mistaken for a canvas click.
 - Large collections are windowed (`aria-setsize` / `aria-posinset` stay complete)
   around the active node instead of expanding every clip/note.
 - Parameter curves are never exposed frame-by-frame (5 ms period). There is one
@@ -52,7 +56,13 @@ their 1×1 bounds and are not drag targets.
 Track Mute/Solo/Compose buttons include the track name and `aria-pressed`. The
 parameter exact-value field receives the panel's current range, so the pitch
 curve's `hs-a11y-param-value` is enabled and localized even though pitch has no
-processor descriptor.
+processor descriptor. It reloads the value at the current playhead after
+undo/redo/history jumps (`historyRevision`). The track gain field is entered in
+dB and is derived from the linear track volume at the field boundary.
+
+A single exact-value commit is serialized and idempotent: the value field stays
+focusable while it loads (`readOnly` rather than `disabled`), and a focus echo
+that repeats the same commit does not create a second undo step.
 
 ## Keyboard map
 

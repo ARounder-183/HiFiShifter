@@ -10,7 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { Provider } from "react-redux";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import sessionReducer from "../../../../features/session/sessionSlice";
+import sessionReducer, { setTrackVolume } from "../../../../features/session/sessionSlice";
 import type { ClipInfo, TrackInfo } from "../../../../features/session/sessionTypes";
 import { I18nProvider } from "../../../../i18n/I18nProvider";
 import { AppThemeProvider } from "../../../../theme/AppThemeProvider";
@@ -267,6 +267,16 @@ describe("TimelineA11yLayer keyboard model", () => {
         });
         window.removeEventListener("hifi:timelineEditOp", listener);
         expect(ops).toEqual(["split", "delete"]);
+    });
+
+    it("shows the track gain field in dB without double-converting the linear volume", async () => {
+        const { store } = await mount();
+        const gain = document.getElementById("hs-a11y-track-gain-db") as HTMLInputElement;
+        expect(gain.value).toBe("0");
+        await act(async () => {
+            store.dispatch(setTrackVolume({ trackId: "track-1", volume: 10 ** (6 / 20) }));
+        });
+        expect(gain.value).toBe("6");
     });
 
     it("routes track name and gain fields through the track action bridge", async () => {

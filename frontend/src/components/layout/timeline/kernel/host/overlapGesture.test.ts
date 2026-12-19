@@ -284,4 +284,44 @@ describe("overlap click and control drag dispatch", () => {
         );
         expect(onDragCommit).not.toHaveBeenCalled();
     });
+
+    it("does not start a timeline gesture from a semantic or button target", () => {
+        const button = document.createElement("button");
+        container.appendChild(button);
+        const event = new PointerEvent("pointerdown", {
+            clientX: 10,
+            clientY: 10,
+            button: 0,
+            buttons: 1,
+            pointerId: 7,
+            pointerType: "mouse",
+            bubbles: true,
+            cancelable: true,
+        });
+        button.dispatchEvent(event);
+        expect(onSeekTo).not.toHaveBeenCalled();
+        expect(onSelectClip).not.toHaveBeenCalled();
+        button.remove();
+
+        const panel = document.createElement("div");
+        panel.dataset.hsA11y = "selection-editor";
+        const child = document.createElement("span");
+        panel.appendChild(child);
+        container.appendChild(panel);
+        child.dispatchEvent(
+            new PointerEvent("pointerdown", {
+                clientX: 10,
+                clientY: 10,
+                button: 0,
+                buttons: 1,
+                pointerId: 8,
+                pointerType: "mouse",
+                bubbles: true,
+                cancelable: true,
+            }),
+        );
+        expect(onSeekTo).not.toHaveBeenCalled();
+        expect(onSelectClip).not.toHaveBeenCalled();
+        panel.remove();
+    });
 });

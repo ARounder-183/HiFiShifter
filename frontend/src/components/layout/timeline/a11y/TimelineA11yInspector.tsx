@@ -25,8 +25,7 @@ function formatSeconds(value: number): string {
     return String(Number(value.toFixed(3)));
 }
 
-function formatGainDb(linear: number): string {
-    const db = dbOrFloor(linear);
+function formatGainDbField(db: number): string {
     return String(Number(db.toFixed(1)));
 }
 
@@ -217,7 +216,7 @@ export function TimelineA11yInspector() {
             data-hs-a11y="selection-editor"
             className="pointer-events-none absolute left-0 top-0 z-30 h-px w-px overflow-visible"
         >
-            <div className="sr-only focus-within:not-sr-only focus-within:absolute focus-within:left-2 focus-within:top-2 focus-within:z-50 focus-within:block focus-within:rounded focus-within:border focus-within:border-qt-highlight focus-within:bg-qt-window focus-within:p-2 focus-within:text-qt-xs focus-within:text-qt-text">
+            <div className="sr-only focus-within:not-sr-only focus-within:pointer-events-auto focus-within:absolute focus-within:left-2 focus-within:top-2 focus-within:z-50 focus-within:block focus-within:rounded focus-within:border focus-within:border-qt-highlight focus-within:bg-qt-window focus-within:p-2 focus-within:text-qt-xs focus-within:text-qt-text">
                 <p>{t("a11y_edit_field_description")}</p>
                 <NumberField
                     id="hs-a11y-playhead-sec"
@@ -335,7 +334,7 @@ export function TimelineA11yInspector() {
                             id="hs-a11y-track-gain-db"
                             label={t("a11y_track_gain_label")}
                             value={dbOrFloor(selectedTrack.volume)}
-                            format={formatGainDb}
+                            format={formatGainDbField}
                             parse={parseGainDbInput}
                             min={-150}
                             max={24.08}

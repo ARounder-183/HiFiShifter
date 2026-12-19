@@ -313,7 +313,7 @@ export function TimelineA11yLayer() {
                                 if (node.kind === "clip") selectClip(node.entityId, "only");
                                 else activateNode(node, false);
                             }}
-                            className="pointer-events-none sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:block focus:h-auto focus:w-auto focus:overflow-visible focus:rounded focus:border focus:border-qt-highlight focus:bg-qt-window focus:px-2 focus:py-1 focus:text-qt-xs focus:text-qt-text"
+                            className="pointer-events-none sr-only focus:pointer-events-auto focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:block focus:h-auto focus:w-auto focus:overflow-visible focus:rounded focus:border focus:border-qt-highlight focus:bg-qt-window focus:px-2 focus:py-1 focus:text-qt-xs focus:text-qt-text"
                         >
                             {node.name}
                             <span id={`${domId}-desc`} className="sr-only">
