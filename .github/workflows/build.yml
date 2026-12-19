@@ -975,32 +975,33 @@ jobs:
 
       # [Why the wizard is asserted at runtime and not only in a static gate] The static gate
       # reads the generator's output; only Installer can prove that the product archive is
-      # installable, that the choices page really offers what it claims, and that the
-      # uninstaller removes the same files the installer wrote. The runner is ephemeral, so
-      # installing into / and removing again is the cheapest way to find out before a user does.
+      # installable, that the choices page really offers what it claims, that the language it
+      # picks is the one the user asked for, and that the uninstaller app removes the same
+      # files the installer wrote. The runner is ephemeral, so installing into / and removing
+      # again is the cheapest way to find out before a user does.
       - name: Assert macOS pkg layout and round trip
         if: runner.os == 'macOS' && success()
         shell: bash
         run: |
           set -euo pipefail
           PKG="$(find dist -maxdepth 1 -name '*-unified.pkg' -print -quit)"
-          UNINSTALLER="$(find dist -maxdepth 1 -name '*-uninstaller.pkg' -print -quit)"
+          UNINSTALLER_ZIP="$(find dist -maxdepth 1 -name '*-uninstaller.zip' -print -quit)"
           [ -n "$PKG" ] || { echo "ERROR: no *-unified.pkg under dist/" >&2; exit 1; }
-          [ -n "$UNINSTALLER" ] || { echo "ERROR: no *-uninstaller.pkg under dist/" >&2; exit 1; }
+          [ -n "$UNINSTALLER_ZIP" ] || { echo "ERROR: no *-uninstaller.zip under dist/" >&2; exit 1; }
           echo "installer:   $PKG"
-          echo "uninstaller: $UNINSTALLER"
+          echo "uninstaller: $UNINSTALLER_ZIP"
 
           WORK="$(mktemp -d)"
           trap 'rm -rf "$WORK"' EXIT
           pkgutil --expand-full "$PKG" "$WORK/unified"
-          pkgutil --expand-full "$UNINSTALLER" "$WORK/uninstaller"
+          ditto -x -k "$UNINSTALLER_ZIP" "$WORK/uninstaller"
           echo "=== expanded product archive ==="
           find "$WORK/unified" -maxdepth 2 | sort
 
           # The wizard gate is registered in scripts/checks/run-static-gates.ps1, which is a
           # local discipline (see this file's header). Running it here too costs about a second
           # and makes the wiring rules -- package.sh builds what the Distribution references,
-          # the uninstaller removes what the app writes -- enforced by CI as well.
+          # the uninstaller app removes what the app writes -- enforced by CI as well.
           python3 scripts/checks/check-macos-pkg.py
 
           FAIL=0
@@ -1017,8 +1018,10 @@ jobs:
           python3 scripts/checks/check-macos-pkg.py --distribution "$DIST" --kind=install \
               || bad "the packaged Distribution does not offer the wizard it claims"
 
-          # Localized pages: four languages, plus the English fallback at the resource root.
-          for lang in ja ko zh-Hans zh-Hant; do
+          # Localized pages: all five languages live in .lproj. A page at the resource root
+          # would win over every .lproj copy (productbuild prefers the bare file), which is how
+          # the English page used to shadow all five translations.
+          for lang in en ja ko zh-Hans zh-Hant; do
               for page in welcome readme conclusion; do
                   if [ -n "$(find "$WORK/unified" -path "*/$lang.lproj/$page.html" -print -quit)" ]; then
                       ok "$lang/$page.html"
@@ -1032,8 +1035,38 @@ jobs:
                   bad "$lang/Localizable.strings missing (choice titles stay English)"
               fi
           done
+          ROOT_PAGES="$(find "$WORK/unified" -type f \( -name welcome.html -o -name readme.html -o -name conclusion.html -o -name Localizable.strings \) ! -path '*.lproj/*' -print)"
+          if [ -n "$ROOT_PAGES" ]; then
+              bad "a page sits at the resource root and shadows the .lproj copies: $ROOT_PAGES"
+          else
+              ok "no page sits at the resource root"
+          fi
 
-          # The payload has to carry all four choices' content, plus the uninstaller copy that
+          # [Why -AppleLanguages] The archive only proves the files exist; only Installer's own
+          # lookup proves which language it picks. -AppleLanguages sets the process's preferred
+          # languages without touching the runner, and showChoicesXML prints the localized
+          # choice titles -- the same lookup the wizard uses. A language with no .lproj falls
+          # back to en.lproj, so de must show the English title.
+          assert_choice_title() { # <AppleLanguages> <expected title>
+              local languages="$1" expected="$2" choices
+              if ! choices="$(sudo /usr/sbin/installer -showChoicesXML -pkg "$PKG" -target / \
+                  -AppleLanguages "($languages)" 2>/dev/null)"; then
+                  bad "installer could not read choices for $languages"
+                  return
+              fi
+              if printf '%s' "$choices" | grep -Fq "$expected"; then
+                  ok "installer picks $languages -> $expected"
+              else
+                  bad "installer picks $languages: no choice title '$expected'"
+              fi
+          }
+          assert_choice_title en "Standalone app"
+          assert_choice_title zh-Hans "独立 App"
+          assert_choice_title ja "スタンドアロン版"
+          assert_choice_title ko "독립 실행형 앱"
+          assert_choice_title de "Standalone app"
+
+          # The payload has to carry all four choices' content, plus the uninstaller app that
           # survives deleting the download.
           for path in \
               "Applications/HiFiShifter.app/Contents/MacOS/HiFiShifter" \
@@ -1043,9 +1076,11 @@ jobs:
               "Applications/HiFiShifter.app/Contents/Resources/docs/schemas/voicebank-marks.schema.json" \
               "Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/SKILL.md" \
               "Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/音源制作/prepare_voicebank.py" \
+              "Applications/Uninstall HiFiShifter.app/Contents/MacOS/Uninstall HiFiShifter" \
+              "Applications/Uninstall HiFiShifter.app/Contents/Resources/uninstall.sh" \
+              "Applications/Uninstall HiFiShifter.app/Contents/Info.plist" \
               "Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3/Contents/MacOS/HiFiShifter" \
               "Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap/Contents/MacOS/HiFiShifter" \
-              "Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg" \
               "Library/Application Support/HiFiShifter/LICENSE" ; do
               if [ -n "$(find "$WORK/unified" -path "*/$path" -print -quit)" ]; then
                   ok "payload $path"
@@ -1059,10 +1094,25 @@ jobs:
               bad "the shared model store has no models.json"
           fi
 
-          UDIST="$(find "$WORK/uninstaller" -name Distribution -print -quit)"
-          [ -f "$UDIST" ] || { echo "ERROR: the uninstaller is not a product archive" >&2; exit 1; }
-          python3 scripts/checks/check-macos-pkg.py --distribution "$UDIST" --kind=uninstall \
-              || bad "the packaged uninstaller is not the one this repository describes"
+          # The standalone uninstaller download is the same app the payload carries. Verify the
+          # bundle itself: both slices, the signature, the identifier and all five languages.
+          UAPP="$WORK/uninstaller/Uninstall HiFiShifter.app"
+          [ -d "$UAPP" ] || { echo "ERROR: the uninstaller download is not an Uninstall HiFiShifter.app" >&2; exit 1; }
+          for path in \
+              "$UAPP/Contents/MacOS/Uninstall HiFiShifter" \
+              "$UAPP/Contents/Resources/uninstall.sh" \
+              "$UAPP/Contents/Resources/en.lproj/Localizable.strings" \
+              "$UAPP/Contents/Resources/ja.lproj/Localizable.strings" \
+              "$UAPP/Contents/Resources/ko.lproj/Localizable.strings" \
+              "$UAPP/Contents/Resources/zh-Hans.lproj/Localizable.strings" \
+              "$UAPP/Contents/Resources/zh-Hant.lproj/Localizable.strings" ; do
+              if [ -f "$path" ]; then ok "uninstaller app $path"; else bad "uninstaller app missing: $path"; fi
+          done
+          codesign --verify --deep --strict "$UAPP" || bad "the uninstaller app does not verify"
+          UARCHS="$(lipo -archs "$UAPP/Contents/MacOS/Uninstall HiFiShifter" | tr ' ' '\n' | sort | tr '\n' ' ')"
+          if [ "$UARCHS" = "arm64 x86_64 " ]; then ok "the uninstaller app is universal"; else bad "the uninstaller app's slices: $UARCHS"; fi
+          UBID="$(plutil -extract CFBundleIdentifier raw -o - "$UAPP/Contents/Info.plist")"
+          if [ "$UBID" = "com.arounder.hifishifter.uninstaller" ]; then ok "the uninstaller app bundle id"; else bad "the uninstaller app bundle id is $UBID"; fi
 
           # ── Round trip ──────────────────────────────────────────────────
           echo "=== install ==="
@@ -1073,9 +1123,11 @@ jobs:
               "/Applications/HiFiShifter.app/Contents/Resources/docs/schemas/mcp-tools.schema.json" \
               "/Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/SKILL.md" \
               "/Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/音源制作/prepare_voicebank.py" \
+              "/Applications/Uninstall HiFiShifter.app" \
+              "/Applications/Uninstall HiFiShifter.app/Contents/MacOS/Uninstall HiFiShifter" \
+              "/Applications/Uninstall HiFiShifter.app/Contents/Resources/uninstall.sh" \
               "/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3" \
               "/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap" \
-              "/Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg" \
               "/Library/Application Support/HiFiShifter/models" ; do
               if [ -e "$path" ]; then ok "installed $path"; else bad "not installed: $path"; fi
           done
@@ -1092,6 +1144,7 @@ jobs:
               grep -i -m 10 -e relocat -e 'HiFiShifter.app' /var/log/install.log >&2 || true
           fi
           codesign --verify --deep --strict "/Applications/HiFiShifter.app" || bad "the installed app lost its signature"
+          codesign --verify --deep --strict "/Applications/Uninstall HiFiShifter.app" || bad "the installed uninstaller app lost its signature"
           # [Why --pkgs=PATTERN and not "pkgutil --pkgs | grep -q"] grep exits on the first
           # match, and with `set -o pipefail` the resulting SIGPIPE in pkgutil would turn a
           # present receipt into "no receipt".
@@ -1100,9 +1153,14 @@ jobs:
           done
 
           echo "=== uninstall ==="
-          sudo installer -allowUntrusted -pkg "$UNINSTALLER" -target / -verbose
+          if sudo bash "/Applications/Uninstall HiFiShifter.app/Contents/Resources/uninstall.sh"; then
+              ok "the uninstaller script exited 0"
+          else
+              bad "the uninstaller script exited non-zero"
+          fi
           for path in \
               "/Applications/HiFiShifter.app" \
+              "/Applications/Uninstall HiFiShifter.app" \
               "/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3" \
               "/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap" \
               "/Library/Application Support/HiFiShifter" ; do
@@ -1336,8 +1394,8 @@ jobs:
           # package.sh's naming literal is
           # `HiFiShifter_v<version>_<os>-<arch>-unified.pkg` — note the **underscore**
           # before `<os>-<arch>` (the tag is appended to the version, not hyphenated onto it).
-          # macOS also ships the uninstaller: a .pkg that only removes things is the one file a
-          # user cannot find anywhere else once the download is gone.
+          # macOS also ships the uninstaller: Uninstall HiFiShifter.app, zipped, is the one file
+          # a user cannot find anywhere else once the download is gone.
           path: |
             dist/HiFiShifter_*_${{ matrix.name }}-unified.*
             dist/HiFiShifter_*_${{ matrix.name }}-uninstaller.*

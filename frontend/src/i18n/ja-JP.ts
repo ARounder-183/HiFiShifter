@@ -2611,10 +2611,10 @@ export const jaJP = {
         "このインストーラは HiFiShifter 本体、VST3・CLAP プラグイン、共有モデルライブラリをこの Mac に導入します。\n続行する前に HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してください。\nモデルライブラリは 1 か所だけに導入し、本体とすべてのプラグインで共有します。省略できません。本体側にモデルの個別ダウンロードはありません。\nNSF-HiFiGAN の重みは CC BY-NC-SA 4.0 で非商用のみ。詳細は LICENSE を参照してください。",
     installer_macos_readme_title: "導入されるもの",
     installer_macos_readme_body:
-        "/Applications/HiFiShifter.app — スタンドアロン版エディター。\n/Library/Application Support/HiFiShifter — 共有モデルライブラリ、LICENSE、サードパーティライセンス。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 プラグイン（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP プラグイン（ARA + Capture）。\nインストール後に DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\nあとで完全に削除するには /Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg を開いてください。",
+        "/Applications/HiFiShifter.app — スタンドアロン版エディター。\n/Library/Application Support/HiFiShifter — 共有モデルライブラリ、LICENSE、サードパーティライセンス。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 プラグイン（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP プラグイン（ARA + Capture）。\nインストール後に DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\nあとで完全に削除するには /Applications の Uninstall HiFiShifter.app を開いてください。",
     installer_macos_conclusion_title: "HiFiShifter をインストールしました",
     installer_macos_conclusion_body:
-        "DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\n本体は /Applications にあります。あとで削除するには /Library/Application Support/HiFiShifter の Uninstall HiFiShifter.pkg を開いてください。",
+        "DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\n本体は /Applications にあります。あとで削除するには /Applications の Uninstall HiFiShifter.app を開いてください。",
     installer_macos_desc_vst3:
         "VST3 プラグイン（ARA + Capture）。/Library/Audio/Plug-Ins/VST3 に導入します。",
     installer_macos_desc_clap:
@@ -2626,10 +2626,22 @@ export const jaJP = {
         "この Mac にある HiFiShifter 本体、VST3・CLAP プラグイン、共有モデルライブラリ、キャッシュとログを削除します。\n続行する前に HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してください。\nプロジェクト（.hshp/.hsp）、音声ファイル、設定、ご自身で追加したモデルファイルは保持されます。",
     installer_macos_uninstall_readme_title: "削除されるもの",
     installer_macos_uninstall_readme_body:
-        "/Applications/HiFiShifter.app\n/Library/Application Support/HiFiShifter — モデルライブラリ、LICENSE、ライセンス類、アンインストーラのコピー。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter、~/Library/Logs/HiFiShifter、WebView データ、ウインドウ状態。\n旧レイアウトの残骸と、インストーラのレシート。",
+        "/Applications/HiFiShifter.app\n/Applications/Uninstall HiFiShifter.app\n/Library/Application Support/HiFiShifter — モデルライブラリ、LICENSE、ライセンス類。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter、~/Library/Logs/HiFiShifter、WebView データ、ウインドウ状態。\n旧レイアウトの残骸と、インストーラのレシート。",
     installer_macos_uninstall_conclusion_title: "HiFiShifter を削除しました",
     installer_macos_uninstall_conclusion_body:
         "DAW を再起動すると、プラグイン一覧から HiFiShifter が消えます。\n設定、プラグインノート、ご自身のモデルファイルは ~/Library/Application Support/HiFiShifter に残ります。不要ならこのフォルダーを削除してください。",
+    installer_macos_uninstaller_app_uninstall: "削除...",
+    installer_macos_uninstaller_app_cancel: "キャンセル",
+    installer_macos_uninstaller_app_quit: "終了",
+    installer_macos_uninstaller_app_progress: "HiFiShifter を削除しています...",
+    installer_macos_uninstaller_app_failed_title: "HiFiShifter を完全には削除できませんでした",
+    installer_macos_uninstaller_app_failed_body:
+        "一部のファイルを削除できませんでした。ログを開いて一覧を確認し、手動で削除してください。",
+    installer_macos_uninstaller_app_failed_log: "ログ: {path}",
+    installer_macos_uninstaller_app_not_installed:
+        "この Mac に HiFiShifter はインストールされていません。",
+    installer_macos_uninstaller_app_running:
+        "HiFiShifter が実行中です。HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してから、もう一度お試しください。",
     vb_whole_phrase: "フレーズ全体",
     vb_loading_waveform: "フレーズの波形を読み込み中...",
     vb_vowel_anchor: "{label} の母音アンカー",

@@ -1,6 +1,6 @@
 /**
- * Build the macOS pkg layout — the Distribution XML and its localized resources — from the
- * same five-language catalog the Windows NSIS installer reads.
+ * Build the macOS installer layout — the Distribution XML and its localized resources — from
+ * the same five-language catalog the Windows NSIS installer reads.
  *
  * [Why a product archive instead of a bare component package] `pkgbuild --root` produces a
  * component package, and Installer shows it as a single "Install" button: no welcome text, no
@@ -11,42 +11,55 @@
  * what turns the same payload into that wizard.
  *
  * [Why the copy is generated and not written here] Installer localizes in exactly two ways:
- * `.lproj` folders for welcome/readme/conclusion/licence, and `Localizable.strings` for
- * the choice `title`/`description` attributes (the schema calls them "localization keys").
- * Both are generated from the `installer_` entries in frontend/src/i18n/*.ts, which are
- * already guarded by `catalogIntegrity` (all keys in all five languages, no stray
- * whitespace, no U+2026). A hand-written second copy of five translations would be the one
- * place in the repo without a test, and it would drift within one release.
+ * `.lproj` folders for welcome/readme/conclusion, and `Localizable.strings` for the choice
+ * `title`/`description` attributes (the schema calls them "localization keys"). Both are
+ * generated from the `installer_` entries in frontend/src/i18n/*.ts, which are already
+ * guarded by `catalogIntegrity` (all keys in all five languages, no stray whitespace, no
+ * U+2026). A hand-written second copy of five translations would be the one place in the
+ * repo without a test, and it would drift within one release.
+ *
+ * [Why every language has a .lproj and the resource root has no pages] Installer picks a
+ * language by walking the user's preferred languages for a matching `<language>.lproj`,
+ * then falls back to `en.lproj`. A bare page at the resource root wins over every `.lproj`
+ * copy, so an English page left there silently shadows all translations (rime/squirrel #1152).
+ * English therefore gets a real `en.lproj` — the fallback for every language without a
+ * folder — and the root holds only `distribution.xml` and `license.txt` (a legal text that
+ * is not translated).
  *
  * Usage:
- *   node scripts/release/build-macos-pkg.mjs --kind=install   --out=DIR --version=0.2.0 \
+ *   node scripts/release/build-macos-pkg.mjs --kind=install --out=DIR --version=0.2.0 \
  *        --formats=vst3,clap
- *   node scripts/release/build-macos-pkg.mjs --kind=uninstall --out=DIR --version=0.2.0
+ *   node scripts/release/build-macos-pkg.mjs --kind=uninstaller-app --out=DIR --version=0.2.0
  *
- * Writes into DIR:
+ * Writes into DIR (--kind=install):
  *   distribution.xml                  the Installer wizard definition
- *   welcome.html readme.html conclusion.html   English (the fallback for every language)
- *   license.txt                       only for --kind=install (a byte copy of LICENSE)
- *   Localizable.strings               English choice titles and descriptions
- *   <lproj>/{welcome,readme,conclusion}.html, Localizable.strings
+ *   license.txt                       a byte copy of LICENSE
+ *   {en,ja,ko,zh-Hans,zh-Hant}.lproj/{welcome,readme,conclusion}.html, Localizable.strings
  *
- * The `.lproj` names are the language identifiers Installer resolves against (ja / ko /
+ * Writes into DIR (--kind=uninstaller-app): the Localizable.strings tables the
+ * Uninstall HiFiShifter.app reads through NSLocalizedString, one per `.lproj`.
+ *
+ * The `.lproj` names are the language identifiers Installer resolves against (en / ja / ko /
  * zh-Hans / zh-Hant): the script for Chinese, the ISO code for the other two. The legacy
  * spellings (zh_CN, zh_TW) are not what Installer looks for -- `productbuild` rewrites them
  * to the canonical names on the way into the archive, so writing the canonical names here
- * keeps the generated layout and the packaged one identical. English lives at the root on
- * purpose: a non-localized resource is the documented fallback for every language that has
- * no folder, so French users get English instead of an empty page.
+ * keeps the generated layout and the packaged one identical.
  */
-
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { collectInstallerStrings, repoRoot } from "./catalog.mjs";
 
-/** Catalog locale -> `.lproj` folder name (null = the unlocalized root). */
+/**
+ * Catalog locale -> `.lproj` folder name.
+ *
+ * [Why there is no `null` entry] A resource written at the root is not "the English
+ * localization": Installer looks for a `.lproj` first (the user's preferred languages, then
+ * `en.lproj`) and a bare page at the root takes precedence over every one of them. English
+ * is therefore `en.lproj` like any other language.
+ */
 const LPROJ = {
-    "en-US": null,
+    "en-US": "en",
     "zh-CN": "zh-Hans",
     "zh-TW": "zh-Hant",
     "ja-JP": "ja",
@@ -66,6 +79,33 @@ const HTML_LANG = {
 const REFERENCE = "en-US";
 
 /**
+ * Keys the Uninstall HiFiShifter.app reads through NSLocalizedString.
+ *
+ * [Why a fixed list instead of every installer_ key] The app's Resources/Localizable.strings
+ * is a lookup table, not a catalog: shipping unrelated wizard copy would make the app bundle
+ * carry strings nothing in it can show. The list is the contract between main.swift and this
+ * generator — the static gate reads the NSLocalizedString calls out of main.swift and fails
+ * if one of them is missing from any of the five tables.
+ */
+const UNINSTALLER_APP_KEYS = [
+    "installer_macos_uninstall_welcome_title",
+    "installer_macos_uninstall_welcome_body",
+    "installer_macos_uninstall_readme_title",
+    "installer_macos_uninstall_readme_body",
+    "installer_macos_uninstall_conclusion_title",
+    "installer_macos_uninstall_conclusion_body",
+    "installer_macos_uninstaller_app_uninstall",
+    "installer_macos_uninstaller_app_cancel",
+    "installer_macos_uninstaller_app_quit",
+    "installer_macos_uninstaller_app_progress",
+    "installer_macos_uninstaller_app_failed_title",
+    "installer_macos_uninstaller_app_failed_body",
+    "installer_macos_uninstaller_app_failed_log",
+    "installer_macos_uninstaller_app_not_installed",
+    "installer_macos_uninstaller_app_running",
+];
+
+/**
  * Component package identifiers.
  *
  * [Why these are not `com.hifishifter.unified`] A product archive is a set of component
@@ -78,7 +118,6 @@ const PKG_IDS = {
     models: "com.arounder.hifishifter.models",
     vst3: "com.arounder.hifishifter.vst3",
     clap: "com.arounder.hifishifter.clap",
-    uninstaller: "com.arounder.hifishifter.uninstaller",
 };
 
 /**
@@ -116,8 +155,8 @@ function parseArgs(argv) {
             options[key] = argv[index];
         }
     }
-    if (options.kind !== "install" && options.kind !== "uninstall") {
-        fail("--kind must be install or uninstall");
+    if (options.kind !== "install" && options.kind !== "uninstaller-app") {
+        fail("--kind must be install or uninstaller-app");
     }
     if (!options.out) fail("--out is required");
     if (!options.version) fail("--version is required (the numeric version in <pkg-ref>)");
@@ -182,25 +221,6 @@ function installChoices(copy, formats) {
     return choices;
 }
 
-/**
- * The uninstaller asks nothing: it removes everything HiFiShifter ever wrote, in one step.
- *
- * [Why there is no "keep the models" option here] On Windows the option exists because the
- * shared library is shared with the plug-ins of *other* installation forms and because a
- * reinstall can reuse it. On macOS there is one installation; keeping a model store with no
- * app and no plug-in left to read it is not a choice, it is a leftover.
- */
-function uninstallChoices(copy) {
-    return [
-        {
-            id: "uninstaller",
-            title: copy.installer_name,
-            description: copy.installer_macos_uninstall_welcome_title,
-            required: true,
-        },
-    ];
-}
-
 // ── XML / HTML / strings rendering ──────────────────────────────────────────
 function xmlEscape(text) {
     return String(text)
@@ -263,10 +283,10 @@ function page(lang, heading, body, list) {
     ].join("\n");
 }
 
-function stringsFile(entries) {
+function stringsFile(entries, keyComment) {
     const lines = [
         "/* Generated by scripts/release/build-macos-pkg.mjs — do not edit by hand. */",
-        "/* Keys are the English text from frontend/src/i18n/*.ts; values are this language. */",
+        "/* " + keyComment + " */",
         "",
     ];
     for (const [key, value] of entries) {
@@ -275,7 +295,7 @@ function stringsFile(entries) {
     return lines.join("\n") + "\n";
 }
 
-function distributionXml({ kind, copy, choices, version }) {
+function distributionXml({ copy, choices, version }) {
     const lines = [
         '<?xml version="1.0" encoding="utf-8"?>',
         "<!--",
@@ -296,7 +316,7 @@ function distributionXml({ kind, copy, choices, version }) {
         "    <title>" + xmlEscape(copy.installer_name) + "</title>",
         "    <organization>com.arounder</organization>",
         '    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>',
-        '    <options customize="' + (kind === "install" ? "always" : "never") + '"/>',
+        '    <options customize="always"/>',
         "    <volume-check>",
         "        <allowed-os-versions>",
         '            <os-version min="' + MIN_MACOS + '"/>',
@@ -308,11 +328,10 @@ function distributionXml({ kind, copy, choices, version }) {
         "    </must-close>",
         '    <welcome file="welcome.html"/>',
         '    <readme file="readme.html"/>',
+        '    <license file="license.txt"/>',
+        '    <conclusion file="conclusion.html"/>',
+        "    <choices-outline>",
     ];
-    if (kind === "install") {
-        lines.push('    <license file="license.txt"/>');
-    }
-    lines.push('    <conclusion file="conclusion.html"/>', "    <choices-outline>");
     for (const choice of choices) {
         lines.push('        <line choice="' + choice.id + '"/>');
     }
@@ -348,29 +367,45 @@ function distributionXml({ kind, copy, choices, version }) {
 }
 
 // ── Entry point ─────────────────────────────────────────────────────────────
+/** One Localizable.strings per .lproj for the Uninstall HiFiShifter.app. */
+function writeUninstallerAppStrings(out, catalogs) {
+    for (const { locale, catalog } of catalogs) {
+        const folder = LPROJ[locale];
+        if (folder === undefined) fail("no .lproj folder is declared for " + locale);
+        const target = join(out, folder + ".lproj");
+        mkdirSync(target, { recursive: true });
+        const entries = UNINSTALLER_APP_KEYS.map((key) => [key, catalog[key]]);
+        writeFileSync(
+            join(target, "Localizable.strings"),
+            stringsFile(entries, "Keys are NSLocalizedString keys; values are this language."),
+            "utf8",
+        );
+    }
+}
+
 async function main() {
     const options = parseArgs(process.argv.slice(2));
     const { catalogs } = await collectInstallerStrings();
 
+    if (options.kind === "uninstaller-app") {
+        mkdirSync(options.out, { recursive: true });
+        writeUninstallerAppStrings(options.out, catalogs);
+        console.log(
+            "build-macos-pkg: uninstaller-app strings written to " +
+                options.out +
+                " (" +
+                catalogs.length +
+                " languages)",
+        );
+        return;
+    }
+
     const reference = catalogs.find((entry) => entry.locale === REFERENCE);
     if (!reference) fail("the reference locale " + REFERENCE + " is missing from the catalog");
 
-    const build = options.kind === "install" ? installChoices : uninstallChoices;
-    const englishChoices = build(reference.catalog, options.formats);
-
-    const welcomeKey =
-        options.kind === "install"
-            ? "installer_macos_welcome"
-            : "installer_macos_uninstall_welcome";
-    const readmeKey =
-        options.kind === "install" ? "installer_macos_readme" : "installer_macos_uninstall_readme";
-    const conclusionKey =
-        options.kind === "install"
-            ? "installer_macos_conclusion"
-            : "installer_macos_uninstall_conclusion";
+    const englishChoices = installChoices(reference.catalog, options.formats);
 
     const distribution = distributionXml({
-        kind: options.kind,
         copy: reference.catalog,
         choices: englishChoices,
         version: options.version,
@@ -385,28 +420,43 @@ async function main() {
         if (folder === undefined) fail("no .lproj folder is declared for " + locale);
         // Installer looks for "<language>.lproj" folders; a bare "ja" directory is
         // never consulted and the page silently falls back to English.
-        const target = folder ? join(options.out, folder + ".lproj") : options.out;
+        const target = join(options.out, folder + ".lproj");
         mkdirSync(target, { recursive: true });
 
         const lang = HTML_LANG[locale];
         writeFileSync(
             join(target, "welcome.html"),
-            page(lang, catalog[welcomeKey + "_title"], catalog[welcomeKey + "_body"], false),
+            page(
+                lang,
+                catalog.installer_macos_welcome_title,
+                catalog.installer_macos_welcome_body,
+                false,
+            ),
             "utf8",
         );
         writeFileSync(
             join(target, "readme.html"),
-            page(lang, catalog[readmeKey + "_title"], catalog[readmeKey + "_body"], true),
+            page(
+                lang,
+                catalog.installer_macos_readme_title,
+                catalog.installer_macos_readme_body,
+                true,
+            ),
             "utf8",
         );
         writeFileSync(
             join(target, "conclusion.html"),
-            page(lang, catalog[conclusionKey + "_title"], catalog[conclusionKey + "_body"], false),
+            page(
+                lang,
+                catalog.installer_macos_conclusion_title,
+                catalog.installer_macos_conclusion_body,
+                false,
+            ),
             "utf8",
         );
 
         // Choice titles and descriptions are looked up by the English text as the key.
-        const choices = build(catalog, options.formats);
+        const choices = installChoices(catalog, options.formats);
         if (choices.length !== englishChoices.length) {
             fail(
                 locale +
@@ -421,19 +471,22 @@ async function main() {
             entries.push([englishChoices[index].title, choices[index].title]);
             entries.push([englishChoices[index].description, choices[index].description]);
         }
-        writeFileSync(join(target, "Localizable.strings"), stringsFile(entries), "utf8");
+        writeFileSync(
+            join(target, "Localizable.strings"),
+            stringsFile(
+                entries,
+                "Keys are the English text from frontend/src/i18n/*.ts; values are this language.",
+            ),
+            "utf8",
+        );
     }
 
-    if (options.kind === "install") {
-        // The licence page shows the repository LICENSE verbatim: a translated licence is a
-        // different legal document, and the byte copy is also what lands in the payload.
-        copyFileSync(join(repoRoot, "LICENSE"), join(options.out, "license.txt"));
-    }
+    // The licence page shows the repository LICENSE verbatim: a translated licence is a
+    // different legal document, and the byte copy is also what lands in the payload.
+    copyFileSync(join(repoRoot, "LICENSE"), join(options.out, "license.txt"));
 
     console.log(
-        "build-macos-pkg: " +
-            options.kind +
-            " layout written to " +
+        "build-macos-pkg: install layout written to " +
             options.out +
             " (" +
             catalogs.length +

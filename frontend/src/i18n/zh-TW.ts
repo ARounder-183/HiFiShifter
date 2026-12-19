@@ -2510,10 +2510,10 @@ export const zhTW = {
         "本安裝包會把 HiFiShifter 獨立 App、VST3 與 CLAP 外掛，以及共用模型庫裝到這台 Mac 上。\n繼續之前請先結束 HiFiShifter，以及所有已載入外掛的 DAW。\n模型庫只裝一份，供獨立 App 與全部外掛共用。它是必裝的：App 內沒有單獨的模型下載。\nNSF-HiFiGAN 權重採用 CC BY-NC-SA 4.0，僅限非商業使用，詳見 LICENSE。",
     installer_macos_readme_title: "會裝上哪些東西",
     installer_macos_readme_body:
-        "/Applications/HiFiShifter.app —— 獨立編輯器。\n/Library/Application Support/HiFiShifter —— 共用模型庫、LICENSE 與第三方授權。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 —— VST3 外掛（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap —— CLAP 外掛（ARA + Capture）。\n裝完請重新啟動 DAW，或在 DAW 內重新掃描外掛，它才會找到 HiFiShifter。\n日後要全部移除，請開啟 /Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg。",
+        "/Applications/HiFiShifter.app —— 獨立編輯器。\n/Library/Application Support/HiFiShifter —— 共用模型庫、LICENSE 與第三方授權。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 —— VST3 外掛（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap —— CLAP 外掛（ARA + Capture）。\n裝完請重新啟動 DAW，或在 DAW 內重新掃描外掛，它才會找到 HiFiShifter。\n日後要全部移除，請開啟 /Applications 裡的 Uninstall HiFiShifter.app。",
     installer_macos_conclusion_title: "HiFiShifter 已安裝",
     installer_macos_conclusion_body:
-        "請重新啟動 DAW，或在 DAW 內重新掃描外掛，它才會找到 HiFiShifter。\n獨立 App 在 /Applications 裡。日後解除安裝請開啟 /Library/Application Support/HiFiShifter 裡的 Uninstall HiFiShifter.pkg。",
+        "請重新啟動 DAW，或在 DAW 內重新掃描外掛，它才會找到 HiFiShifter。\n獨立 App 在 /Applications 裡。日後解除安裝請開啟 /Applications 裡的 Uninstall HiFiShifter.app。",
     installer_macos_desc_vst3: "VST3 外掛（ARA + Capture），裝入 /Library/Audio/Plug-Ins/VST3。",
     installer_macos_desc_clap: "CLAP 外掛（ARA + Capture），裝入 /Library/Audio/Plug-Ins/CLAP。",
     installer_macos_desc_models_required:
@@ -2523,10 +2523,21 @@ export const zhTW = {
         "這會移除這台 Mac 上的 HiFiShifter 本體、VST3 與 CLAP 外掛、共用模型庫，以及快取與記錄檔。\n繼續之前請先結束 HiFiShifter，以及所有已載入外掛的 DAW。\n專案檔（.hshp/.hsp）、音訊檔、你的設定，以及你自己放進去的模型檔一律保留。",
     installer_macos_uninstall_readme_title: "會被移除的內容",
     installer_macos_uninstall_readme_body:
-        "/Applications/HiFiShifter.app\n/Library/Application Support/HiFiShifter —— 模型庫、LICENSE、第三方授權與解除安裝包副本。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter、~/Library/Logs/HiFiShifter、WebView 資料與視窗狀態。\n舊版面留下的殘留，以及安裝器登記的收據。",
+        "/Applications/HiFiShifter.app\n/Applications/Uninstall HiFiShifter.app\n/Library/Application Support/HiFiShifter —— 模型庫、LICENSE 與第三方授權。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter、~/Library/Logs/HiFiShifter、WebView 資料與視窗狀態。\n舊版面留下的殘留，以及安裝器登記的收據。",
     installer_macos_uninstall_conclusion_title: "HiFiShifter 已移除",
     installer_macos_uninstall_conclusion_body:
         "請重新啟動 DAW，它才會把 HiFiShifter 從外掛清單裡移除。\n你的設定、外掛記事本與你自備的模型檔仍留在 ~/Library/Application Support/HiFiShifter；要一併清掉，刪除這個資料夾即可。",
+    installer_macos_uninstaller_app_uninstall: "解除安裝...",
+    installer_macos_uninstaller_app_cancel: "取消",
+    installer_macos_uninstaller_app_quit: "結束",
+    installer_macos_uninstaller_app_progress: "正在移除 HiFiShifter...",
+    installer_macos_uninstaller_app_failed_title: "HiFiShifter 未能完全移除",
+    installer_macos_uninstaller_app_failed_body:
+        "有些檔案無法刪除。請開啟記錄檔查看清單，然後手動刪除。",
+    installer_macos_uninstaller_app_failed_log: "記錄檔：{path}",
+    installer_macos_uninstaller_app_not_installed: "這台 Mac 上沒有安裝 HiFiShifter。",
+    installer_macos_uninstaller_app_running:
+        "HiFiShifter 正在執行。請結束 HiFiShifter 以及所有已載入外掛的 DAW，然後再試。",
     vb_whole_phrase: "整句",
     vb_loading_waveform: "正在讀取句段波形...",
     vb_vowel_anchor: "{label} 母音錨點",

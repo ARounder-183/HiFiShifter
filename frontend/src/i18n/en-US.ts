@@ -2604,10 +2604,10 @@ export const enUS = {
         "This installer puts the HiFiShifter app, its VST3 and CLAP plug-ins, and the shared model library on this Mac.\nQuit HiFiShifter and every DAW that has loaded the plug-ins before you continue.\nThe model library is installed once and shared by the app and all plug-ins. It is required: the app has no separate model download.\nThe NSF-HiFiGAN weights are CC BY-NC-SA 4.0, non-commercial use only; see LICENSE.",
     installer_macos_readme_title: "What gets installed",
     installer_macos_readme_body:
-        "/Applications/HiFiShifter.app - the standalone editor.\n/Library/Application Support/HiFiShifter - the shared model library, LICENSE and third-party licenses.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 - the VST3 plug-in (ARA + Capture).\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap - the CLAP plug-in (ARA + Capture).\nRestart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nTo remove all of it later, open /Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg.",
+        "/Applications/HiFiShifter.app - the standalone editor.\n/Library/Application Support/HiFiShifter - the shared model library, LICENSE and third-party licenses.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 - the VST3 plug-in (ARA + Capture).\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap - the CLAP plug-in (ARA + Capture).\nRestart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nTo remove all of it later, open Uninstall HiFiShifter.app in /Applications.",
     installer_macos_conclusion_title: "HiFiShifter is installed",
     installer_macos_conclusion_body:
-        "Restart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nThe app is in /Applications. To uninstall later, open Uninstall HiFiShifter.pkg in /Library/Application Support/HiFiShifter.",
+        "Restart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nThe app is in /Applications. To uninstall later, open Uninstall HiFiShifter.app in /Applications.",
     installer_macos_desc_vst3:
         "VST3 plug-in (ARA + Capture). Installed into /Library/Audio/Plug-Ins/VST3.",
     installer_macos_desc_clap:
@@ -2619,10 +2619,21 @@ export const enUS = {
         "This removes the app, the VST3 and CLAP plug-ins, the shared model library, and the caches and logs this Mac has.\nQuit HiFiShifter and every DAW that has loaded the plug-ins before you continue.\nYour projects (.hshp/.hsp), your audio files, your settings and any model files you added yourself are kept.",
     installer_macos_uninstall_readme_title: "What gets removed",
     installer_macos_uninstall_readme_body:
-        "/Applications/HiFiShifter.app\n/Library/Application Support/HiFiShifter - model library, LICENSE, licenses and the uninstaller copy.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter, ~/Library/Logs/HiFiShifter, the WebView data and the saved window state.\nLeftovers from older layouts, and the installer's receipts.",
+        "/Applications/HiFiShifter.app\n/Applications/Uninstall HiFiShifter.app\n/Library/Application Support/HiFiShifter - model library, LICENSE and third-party licenses.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter, ~/Library/Logs/HiFiShifter, the WebView data and the saved window state.\nLeftovers from older layouts, and the installer's receipts.",
     installer_macos_uninstall_conclusion_title: "HiFiShifter has been removed",
     installer_macos_uninstall_conclusion_body:
         "Restart your DAW so it drops HiFiShifter from its plug-in list.\nYour settings, plug-in notes and any model files you added yourself stay in ~/Library/Application Support/HiFiShifter; delete that folder too if you want them gone.",
+    installer_macos_uninstaller_app_uninstall: "Uninstall...",
+    installer_macos_uninstaller_app_cancel: "Cancel",
+    installer_macos_uninstaller_app_quit: "Quit",
+    installer_macos_uninstaller_app_progress: "Removing HiFiShifter...",
+    installer_macos_uninstaller_app_failed_title: "HiFiShifter could not be completely removed",
+    installer_macos_uninstaller_app_failed_body:
+        "Some files could not be removed. Open the log for the list, then remove them by hand.",
+    installer_macos_uninstaller_app_failed_log: "Log: {path}",
+    installer_macos_uninstaller_app_not_installed: "HiFiShifter is not installed on this Mac.",
+    installer_macos_uninstaller_app_running:
+        "HiFiShifter is running. Quit HiFiShifter and any DAW that has loaded the plug-ins, then try again.",
     vb_whole_phrase: "Whole phrase",
     vb_loading_waveform: "Loading phrase waveform...",
     vb_vowel_anchor: "{label} vowel anchor",
