@@ -14,11 +14,14 @@ feature-isolated verification commands:
 Usage:
     python3 scripts/checks/verify-changed.py --print-only
     python3 scripts/checks/verify-changed.py --base HEAD~1 --run
+
+On Windows use `python` (or `py -3`) in place of `python3`.
 """
 
 import argparse
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -243,6 +246,27 @@ def build_plan(files: list[str]) -> list[list[str]]:
     return cmds
 
 
+def format_command(cmd: list[str]) -> str:
+    """Render a planned command for the current platform's shell."""
+    if os.name == "nt":
+        return subprocess.list2cmdline(cmd)
+    return " ".join(shlex.quote(part) for part in cmd)
+
+
+def resolve_command(cmd: list[str], env: dict[str, str]) -> list[str]:
+    """Resolve argv[0] so Windows can launch PATH batch shims such as npm.
+
+    Windows CreateProcess only appends `.exe` while searching PATH, so
+    `subprocess.run(["npm", ...])` raises FileNotFoundError even though npm is
+    on PATH: the real entry is the `npm.cmd` batch file. `shutil.which` honours
+    PATHEXT and returns that launchable path; everything else stays untouched.
+    """
+    if os.name != "nt" or not cmd:
+        return cmd
+    exe = shutil.which(cmd[0], path=env.get("PATH"))
+    return [exe, *cmd[1:]] if exe else cmd
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Compute or run change-scoped HiFiShifter verification.")
     parser.add_argument("--base", help="Optional git revision to diff against (default: working tree + index).")
@@ -260,7 +284,7 @@ def main() -> int:
     plan = build_plan(files)
     print("\n# Planned verification commands:")
     for cmd in plan:
-        print(" ".join(shlex.quote(part) for part in cmd))
+        print(format_command(cmd))
 
     if not args.run or args.print_only:
         return 0
@@ -271,8 +295,8 @@ def main() -> int:
         env["PATH"] = cargo_bin + os.pathsep + env.get("PATH", "")
 
     for cmd in plan:
-        print(f"\n==> Running: {' '.join(shlex.quote(p) for p in cmd)}", flush=True)
-        res = subprocess.run(cmd, cwd=REPO_ROOT, env=env)
+        print(f"\n==> Running: {format_command(cmd)}", flush=True)
+        res = subprocess.run(resolve_command(cmd, env), cwd=REPO_ROOT, env=env)
         if res.returncode != 0:
             print(f"Command failed with exit code {res.returncode}", file=sys.stderr)
             return res.returncode

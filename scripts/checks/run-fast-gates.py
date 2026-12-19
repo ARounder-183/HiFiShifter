@@ -8,6 +8,8 @@ developer and coding agent MUST run this script before committing or pushing.
 Usage:
     python3 scripts/checks/run-fast-gates.py
     python3 scripts/checks/run-fast-gates.py --install-pre-push-hook
+
+On Windows use `python` (or `py -3`) in place of `python3`.
 """
 
 import argparse

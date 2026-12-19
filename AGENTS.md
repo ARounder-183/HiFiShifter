@@ -28,6 +28,9 @@ bash scripts/checks/run-frontend-gates.sh
 pwsh scripts/checks/run-rust-gates.ps1
 ```
 
+> **Python on Windows:** the commands above use `python3` (the macOS/Linux name). On Windows
+> use `python` or the `py -3` launcher instead; the gate scripts are stdlib-only Python 3.
+
 ---
 
 ## 2. Backend Workspace Map (`backend/Cargo.toml`)
