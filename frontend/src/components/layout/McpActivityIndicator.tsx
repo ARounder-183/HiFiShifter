@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { undoLastAgentEdit, useAgentAccess } from "../../features/agentAccess/agentAccessStore";
 import { useI18n } from "../../i18n/I18nProvider";
 import { AppStatusChip, type AppStatusTone } from "../../ui";
-import { announce, announceError } from "../../a11y/announcer";
+import { announce, announceError } from "../../a11y/announcerStore";
 
 /**
  * Main-window Agent MCP status chip and “the Agent changed the project” toast.

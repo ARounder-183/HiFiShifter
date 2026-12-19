@@ -92,6 +92,9 @@ beforeEach(() => {
     vi.spyOn(webApi, "selectClip").mockResolvedValue({ ok: false } as never);
     vi.spyOn(webApi, "selectTrack").mockResolvedValue({ ok: false } as never);
     vi.spyOn(webApi, "setClipActiveTake").mockResolvedValue({ ok: false } as never);
+    vi.spyOn(webApi, "moveClip").mockResolvedValue({ ok: true } as never);
+    vi.spyOn(webApi, "setClipState").mockResolvedValue({ ok: true } as never);
+    vi.spyOn(webApi, "setTransport").mockResolvedValue({ ok: true } as never);
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -139,6 +142,14 @@ async function press(target: HTMLElement, key: string, init: KeyboardEventInit =
 async function focus(target: HTMLElement) {
     await act(async () => {
         target.focus();
+    });
+}
+
+async function setInputValue(input: HTMLInputElement, value: string) {
+    await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+        setter.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
     });
 }
 
@@ -212,5 +223,84 @@ describe("TimelineA11yLayer keyboard model", () => {
         await press(first, "c", { ctrlKey: true });
         window.removeEventListener("hifi:timelineEditOp", listener);
         expect(ops).toEqual(["delete", "copy"]);
+    });
+
+    it("edits the playhead and selected clip through the exact-edit fields", async () => {
+        const { store } = await mount();
+        const playhead = document.getElementById("hs-a11y-playhead-sec") as HTMLInputElement;
+        await setInputValue(playhead, "2.5");
+        await press(playhead, "Enter");
+        expect(store.getState().session.playheadSec).toBe(2.5);
+        await act(async () => {});
+        expect(webApi.setTransport).toHaveBeenCalledWith({ playheadSec: 2.5 });
+
+        const start = document.getElementById("hs-a11y-clip-start") as HTMLInputElement;
+        await setInputValue(start, "3.25");
+        await press(start, "Enter");
+        await act(async () => {});
+        expect(webApi.moveClip).toHaveBeenCalledWith(
+            expect.objectContaining({ clipId: "clip-1", startSec: 3.25 }),
+        );
+
+        const length = document.getElementById("hs-a11y-clip-length") as HTMLInputElement;
+        await setInputValue(length, "1.5");
+        await press(length, "Enter");
+        await act(async () => {});
+        expect(webApi.setClipState).toHaveBeenCalledWith(
+            expect.objectContaining({
+                clipId: "clip-1",
+                lengthSec: 1.5,
+                sourceEndSec: 1.5,
+                checkpoint: true,
+            }),
+        );
+    });
+
+    it("routes split/delete buttons through the timeline edit bridge", async () => {
+        await mount();
+        const ops: string[] = [];
+        const listener = (event: Event) => ops.push((event as CustomEvent).detail.op);
+        window.addEventListener("hifi:timelineEditOp", listener);
+        await act(async () => {
+            document.getElementById("hs-a11y-split-selection")!.click();
+            document.getElementById("hs-a11y-delete-selection")!.click();
+        });
+        window.removeEventListener("hifi:timelineEditOp", listener);
+        expect(ops).toEqual(["split", "delete"]);
+    });
+
+    it("routes track name and gain fields through the track action bridge", async () => {
+        await mount();
+        const events: Array<{ name: string; detail: unknown }> = [];
+        const onName = (event: Event) =>
+            events.push({ name: "name", detail: (event as CustomEvent).detail });
+        const onGain = (event: Event) =>
+            events.push({ name: "gain", detail: (event as CustomEvent).detail });
+        window.addEventListener("hifi:setTrackName", onName);
+        window.addEventListener("hifi:setTrackGainDb", onGain);
+        const name = document.getElementById("hs-a11y-track-name") as HTMLInputElement;
+        await setInputValue(name, "Lead 2");
+        await press(name, "Enter");
+        const gain = document.getElementById("hs-a11y-track-gain-db") as HTMLInputElement;
+        await setInputValue(gain, "6");
+        await press(gain, "Enter");
+        window.removeEventListener("hifi:setTrackName", onName);
+        window.removeEventListener("hifi:setTrackGainDb", onGain);
+        expect(events).toEqual([
+            { name: "name", detail: { trackId: "track-1", name: "Lead 2" } },
+            { name: "gain", detail: { trackId: "track-1", db: 6 } },
+        ]);
+    });
+
+    it("opens the track inline editor with F2 from the timeline tree", async () => {
+        await mount();
+        const seen: string[] = [];
+        const onEdit = (event: Event) => seen.push((event as CustomEvent).detail.trackId);
+        window.addEventListener("hifi:beginTrackInlineEdit", onEdit);
+        const trackNode = treeItem("track", "Lead");
+        await focus(trackNode);
+        await press(trackNode, "F2");
+        window.removeEventListener("hifi:beginTrackInlineEdit", onEdit);
+        expect(seen).toEqual(["track-1"]);
     });
 });

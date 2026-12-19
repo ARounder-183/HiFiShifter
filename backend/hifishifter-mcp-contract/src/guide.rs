@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-pub const GUIDE_VERSION: &str = "2026-12-19.2";
+pub const GUIDE_VERSION: &str = "2026-12-19.3";
 pub const RESOURCE_REFERENCE_MCP: &str = "hifishifter://reference/mcp";
 pub const RESOURCE_REFERENCE_API: &str = "hifishifter://reference/mcp-api";
 pub const GUIDE_RESOURCE_PREFIX: &str = "hifishifter://guide/";

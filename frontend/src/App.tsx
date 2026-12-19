@@ -108,7 +108,7 @@ import { useI18n } from "./i18n/I18nProvider";
 import { useClipPitchDataListener } from "./hooks/useClipPitchDataListener";
 import { useHistoryStateListener } from "./hooks/useHistoryStateListener";
 import { useMcpProjectEvents } from "./hooks/useMcpProjectEvents";
-import { announce, announceError } from "./a11y/announcer";
+import { announce, announceError } from "./a11y/announcerStore";
 import { useBrowserDefaultGuards } from "./hooks/useBrowserDefaultGuards";
 import { PitchAnalysisProvider } from "./contexts/PitchAnalysisContext";
 import { PitchAnalysisStatusChip } from "./components/layout/PitchAnalysisStatusChip";

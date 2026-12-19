@@ -63,7 +63,12 @@ function canvastViolations(file: string, text: string): string[] {
 
 describe("accessibility static gates", () => {
     test("every canvas is either aria-hidden or an explicitly named semantic control", () => {
-        const violations = sources.flatMap(({ file, text }) => canvastViolations(file, text));
+        // Parsing every TypeScript file is unnecessary here: a file without a
+        // `<canvas` JSX tag cannot contribute a violation. Filtering first keeps
+        // this static gate fast enough under the full parallel test run.
+        const violations = sources
+            .filter(({ text }) => text.includes("<canvas"))
+            .flatMap(({ file, text }) => canvastViolations(file, text));
         expect(violations).toEqual([]);
     });
 
@@ -78,6 +83,10 @@ describe("accessibility static gates", () => {
         const timeline = sources.find(({ file }) => file.endsWith("TimelineKernelView.tsx"))!;
         expect(timeline.text).toContain("<TimelineA11yLayer");
         expect(timeline.text).toContain('aria-hidden="true"');
+        const timelineLayer = sources.find(({ file }) =>
+            file.replaceAll("\\", "/").endsWith("timeline/a11y/TimelineA11yLayer.tsx"),
+        )!;
+        expect(timelineLayer.text).toContain("<TimelineA11yInspector");
         const midi = sources.find(({ file }) => file.endsWith("MidiEditorArea.tsx"))!;
         expect(midi.text).toContain("<MidiA11yLayer");
         const editor = sources.find(({ file }) =>

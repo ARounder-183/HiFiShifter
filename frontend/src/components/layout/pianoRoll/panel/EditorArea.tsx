@@ -227,6 +227,7 @@ export function EditorArea({ m }: Props) {
                 rootTrackId={rootTrackId}
                 playheadSec={s.playheadSec}
                 formatValue={formatParamValuePreview}
+                range={currentParamRange}
             />
             {/* Left axis + corner */}
             <Flex direction="column" className="shrink-0">

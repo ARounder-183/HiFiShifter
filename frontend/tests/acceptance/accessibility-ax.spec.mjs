@@ -93,6 +93,39 @@ try {
         ),
         "at least one treeitem is marked selected",
     );
+    check(
+        nodes.some(
+            (node) => roleOf(node) === "group" && /Selected item editing/i.test(nameOf(node)),
+        ),
+        "exact-edit inspector group exists in the AXTree",
+    );
+    check(
+        nodes.some((node) => roleOf(node) === "spinbutton" && /Playhead time/i.test(nameOf(node))),
+        "exact playhead field is exposed as a spinbutton",
+    );
+    await page.evaluate(() => {
+        const store = window.__hfsStore;
+        const clip = store.getState().session.clips[0];
+        if (!clip) return;
+        store.dispatch({
+            type: "session/setClipSelection",
+            payload: {
+                ids: [clip.id],
+                primaryId: clip.id,
+                anchorId: clip.id,
+                intentional: true,
+            },
+        });
+    });
+    const { nodes: selectionNodes } = await waitForNode(
+        (node) => roleOf(node) === "spinbutton" && /Clip start/i.test(nameOf(node)),
+    );
+    check(
+        selectionNodes.some(
+            (node) => roleOf(node) === "spinbutton" && /Clip start/i.test(nameOf(node)),
+        ),
+        "exact clip start field is exposed when a clip is selected",
+    );
 
     const { found: toolbar } = await waitForNode((node) => roleOf(node) === "toolbar");
     check(Boolean(toolbar), "main toolbar is a named toolbar role", toolbar ? nameOf(toolbar) : "");

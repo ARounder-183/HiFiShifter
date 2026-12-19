@@ -24,6 +24,7 @@ import {
     windowTimelineA11yNodes,
     type TimelineA11yNode,
 } from "./timelineA11yModel";
+import { TimelineA11yInspector } from "./TimelineA11yInspector";
 
 const WINDOW_LIMIT = 80;
 
@@ -209,6 +210,15 @@ export function TimelineA11yLayer() {
             );
             return;
         }
+        if (event.key === "F2" && current.kind === "track") {
+            event.preventDefault();
+            window.dispatchEvent(
+                new CustomEvent("hifi:beginTrackInlineEdit", {
+                    detail: { trackId: current.entityId },
+                }),
+            );
+            return;
+        }
         if (event.key === "Delete" || event.key === "Backspace") {
             if (current.kind !== "clip") return;
             event.preventDefault();
@@ -230,84 +240,91 @@ export function TimelineA11yLayer() {
 
     if (model.nodes.length === 0) {
         return (
-            <div
-                role="tree"
-                aria-label={model.label}
-                aria-describedby="hs-a11y-timeline-help"
-                data-hs-a11y="timeline"
-                className="pointer-events-none absolute left-0 top-0 z-30 h-px w-px overflow-visible"
-            >
-                <span id="hs-a11y-timeline-help" className="sr-only">
-                    {model.help}
-                </span>
-                <div role="note" className="sr-only">
-                    {translate("a11y_timeline_empty_hint")}
+            <>
+                <div
+                    role="tree"
+                    aria-label={model.label}
+                    aria-describedby="hs-a11y-timeline-help"
+                    data-hs-a11y="timeline"
+                    className="pointer-events-none absolute left-0 top-0 z-30 h-px w-px overflow-visible"
+                >
+                    <span id="hs-a11y-timeline-help" className="sr-only">
+                        {model.help}
+                    </span>
+                    <div role="note" className="sr-only">
+                        {translate("a11y_timeline_empty_hint")}
+                    </div>
                 </div>
-            </div>
+                <TimelineA11yInspector />
+            </>
         );
     }
 
     return (
-        <div
-            ref={listRef}
-            role="tree"
-            aria-label={model.label}
-            aria-multiselectable="true"
-            aria-describedby="hs-a11y-timeline-help"
-            data-hs-a11y="timeline"
-            data-hs-a11y-focus-owner="timeline"
-            className="pointer-events-none absolute left-0 top-0 z-30 h-px w-px overflow-visible"
-            onKeyDown={onKeyDown}
-            onFocus={() => {
-                anchorClipIdRef.current = activeNode?.kind === "clip" ? activeNode.entityId : null;
-                const clip = activeNode?.kind === "clip" ? activeNode.clipId : null;
-                if (clip) {
-                    const found = clips.find((entry) => entry.id === clip);
-                    if (found) {
-                        window.dispatchEvent(
-                            new CustomEvent("hifi:revealTimelineSec", {
-                                detail: { startSec: found.startSec },
-                            }),
-                        );
+        <>
+            <div
+                ref={listRef}
+                role="tree"
+                aria-label={model.label}
+                aria-multiselectable="true"
+                aria-describedby="hs-a11y-timeline-help"
+                data-hs-a11y="timeline"
+                data-hs-a11y-focus-owner="timeline"
+                className="pointer-events-none absolute left-0 top-0 z-30 h-px w-px overflow-visible"
+                onKeyDown={onKeyDown}
+                onFocus={() => {
+                    anchorClipIdRef.current =
+                        activeNode?.kind === "clip" ? activeNode.entityId : null;
+                    const clip = activeNode?.kind === "clip" ? activeNode.clipId : null;
+                    if (clip) {
+                        const found = clips.find((entry) => entry.id === clip);
+                        if (found) {
+                            window.dispatchEvent(
+                                new CustomEvent("hifi:revealTimelineSec", {
+                                    detail: { startSec: found.startSec },
+                                }),
+                            );
+                        }
                     }
-                }
-            }}
-        >
-            <span id="hs-a11y-timeline-help" className="sr-only">
-                {model.help}
-            </span>
-            {windowed.map((node) => {
-                const domId = domIdForKey(node.key);
-                const isActive = node.key === activeNode?.key;
-                return (
-                    <div
-                        key={node.key}
-                        id={domId}
-                        role="treeitem"
-                        aria-level={node.level}
-                        aria-posinset={node.posInSet}
-                        aria-setsize={node.setSize}
-                        aria-selected={node.selected}
-                        aria-expanded={node.expanded}
-                        aria-current={node.active ? "true" : undefined}
-                        aria-describedby={`${domId}-desc`}
-                        tabIndex={isActive ? 0 : -1}
-                        data-hs-a11y-node={node.kind}
-                        onFocus={() => setActiveKey(node.key)}
-                        onClick={() => {
-                            if (node.kind === "clip") selectClip(node.entityId, "only");
-                            else activateNode(node, false);
-                        }}
-                        className="pointer-events-none sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:block focus:h-auto focus:w-auto focus:overflow-visible focus:rounded focus:border focus:border-qt-highlight focus:bg-qt-window focus:px-2 focus:py-1 focus:text-qt-xs focus:text-qt-text"
-                    >
-                        {node.name}
-                        <span id={`${domId}-desc`} className="sr-only">
-                            {" "}
-                            {node.description}
-                        </span>
-                    </div>
-                );
-            })}
-        </div>
+                }}
+            >
+                <span id="hs-a11y-timeline-help" className="sr-only">
+                    {model.help}
+                </span>
+                {windowed.map((node) => {
+                    const domId = domIdForKey(node.key);
+                    const isActive = node.key === activeNode?.key;
+                    return (
+                        <div
+                            key={node.key}
+                            id={domId}
+                            role="treeitem"
+                            aria-level={node.level}
+                            aria-posinset={node.posInSet}
+                            aria-setsize={node.setSize}
+                            aria-selected={node.selected}
+                            aria-expanded={node.expanded}
+                            aria-current={node.active ? "true" : undefined}
+                            aria-describedby={`${domId}-desc`}
+                            tabIndex={isActive ? 0 : -1}
+                            data-hs-a11y-node={node.kind}
+                            onFocus={() => setActiveKey(node.key)}
+                            onClick={() => {
+                                if (node.kind === "clip") selectClip(node.entityId, "only");
+                                else activateNode(node, false);
+                            }}
+                            className="pointer-events-none sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:block focus:h-auto focus:w-auto focus:overflow-visible focus:rounded focus:border focus:border-qt-highlight focus:bg-qt-window focus:px-2 focus:py-1 focus:text-qt-xs focus:text-qt-text"
+                        >
+                            {node.name}
+                            <span id={`${domId}-desc`} className="sr-only">
+                                {" "}
+                                {node.description}
+                            </span>
+                        </div>
+                    );
+                })}
+            </div>
+            <TimelineA11yInspector />
+        </>
     );
 }

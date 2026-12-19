@@ -37,6 +37,23 @@ Rules:
   controls keep their accessible name. `SlotText` hides its digit spans and
   exposes one complete text node.
 
+## Exact editing for Computer Use
+
+`frontend/src/components/layout/timeline/a11y/TimelineA11yInspector.tsx` mounts
+a visually hidden, keyboard-focusable **Selected item editing** group next to the
+timeline tree. It is a normal UIA surface with stable automationIds:
+`hs-a11y-playhead-sec`, `hs-a11y-clip-start`, `hs-a11y-clip-length`,
+`hs-a11y-track-name`, `hs-a11y-track-gain-db`, `hs-a11y-split-selection` and
+`hs-a11y-delete-selection`. Fields use the same thunks/actions as canvas
+gestures (no shadow state), giving a non-pixel path for seek, clip move and
+right-edge trim, track rename/gain, split and delete. Semantic tree nodes keep
+their 1×1 bounds and are not drag targets.
+
+Track Mute/Solo/Compose buttons include the track name and `aria-pressed`. The
+parameter exact-value field receives the panel's current range, so the pitch
+curve's `hs-a11y-param-value` is enabled and localized even though pitch has no
+processor descriptor.
+
 ## Keyboard map
 
 | Key | Timeline tree | MIDI listbox |
@@ -48,7 +65,7 @@ Rules:
 | Enter | select the focused item (clip: only this one) | open note properties |
 | Space | toggle multi-selection | toggle note selection |
 | Shift+Space | range selection | range selection |
-| F2 | inline rename (`hifi:beginClipInlineEdit`) | note properties |
+| F2 | inline rename (clip: `hifi:beginClipInlineEdit`; track: `hifi:beginTrackInlineEdit`) | note properties |
 | Delete / Backspace | delete through `hifi:timelineEditOp` | delete note |
 | Ctrl/⌘+C, X, V | same clipboard as the menus | same clipboard as the menus |
 | Shift+F10 / Menu | same context menu as right-click (`hifi:openClipContextMenu`) | same MIDI context menu |
@@ -63,7 +80,8 @@ reveals the focused clip through `hifi:revealTimelineSec`.
   native window / plugin window title.
 - One `A11yAnnouncer` (`frontend/src/a11y/announcer.tsx`) owns the only polite
   and assertive live regions. Save, undo/redo, Agent edits and errors call
-  `announce()` / `announceError()`; playhead time is not a live region.
+  `announce()` / `announceError()` from `frontend/src/a11y/announcerStore.ts`;
+  playhead time is not a live region.
 - Toolbar toggles are in the Tab order again (`role=toolbar`, no `tabIndex={-1}`),
   BPM/time-signature fields only commit when the normalized value actually
   changed (`numericCommitChanged`), so Tab traversal creates no history entry.

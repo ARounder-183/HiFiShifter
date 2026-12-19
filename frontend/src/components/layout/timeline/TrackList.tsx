@@ -291,6 +291,29 @@ const TrackListInner: React.FC<TrackListProps> = ({
     const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
     const [editingName, setEditingName] = useState("");
     const nameInputRef = useRef<HTMLInputElement | null>(null);
+    function beginTrackNameEdit(trackId: string) {
+        if (isPluginMode()) return;
+        const track = tracks.find((entry) => entry.id === trackId);
+        if (!track) return;
+        setEditingTrackId(trackId);
+        setEditingName(track.name);
+        setTimeout(() => {
+            nameInputRef.current?.select();
+        }, 0);
+    }
+
+    // F2 in the hidden timeline tree opens the same inline editor as a
+    // double-click on the visible track name.
+    useEffect(() => {
+        const onBegin = (event: Event) => {
+            const trackId = (event as CustomEvent<{ trackId?: string }>).detail?.trackId;
+            if (trackId) beginTrackNameEdit(trackId);
+        };
+        window.addEventListener("hifi:beginTrackInlineEdit", onBegin);
+        return () => window.removeEventListener("hifi:beginTrackInlineEdit", onBegin);
+        // beginTrackNameEdit reads the current tracks array; re-bind when it changes.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [tracks]);
 
     // 轨道右键菜单状态。
     const [trackCtxMenu, setTrackCtxMenu] = useState<{
@@ -1705,12 +1728,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                                 }
                                                                 onDoubleClick={(e) => {
                                                                     e.stopPropagation();
-                                                                    if (isPluginMode()) return;
-                                                                    setEditingTrackId(track.id);
-                                                                    setEditingName(track.name);
-                                                                    setTimeout(() => {
-                                                                        nameInputRef.current?.select();
-                                                                    }, 0);
+                                                                    beginTrackNameEdit(track.id);
                                                                 }}
                                                             >
                                                                 {track.name}
@@ -1795,7 +1813,7 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                         <button
                                                             type="button"
                                                             className="relative w-8 h-8 rounded-full border border-qt-border bg-qt-window hover:bg-qt-surface transition-colors shrink-0"
-                                                            aria-label={volumeTooltip}
+                                                            aria-label={`${track.name || track.id}: ${volumeTooltip}`}
                                                             data-track-volume-knob
                                                             data-track-id={track.id}
                                                             disabled={!volumeEditable}
@@ -1920,6 +1938,8 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                         }
                                                         color={composeEnabled ? "iris" : "gray"}
                                                         data-tooltip={t("common_compose")}
+                                                        aria-label={`${t("common_compose")}: ${track.name || track.id}`}
+                                                        aria-pressed={composeEnabled}
                                                         onPointerDown={(e) => e.stopPropagation()}
                                                         onClick={(e) => {
                                                             e.stopPropagation();
@@ -1947,6 +1967,8 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                     data-tooltip={
                                                         muted ? t("clip_unmute") : t("clip_mute")
                                                     }
+                                                    aria-label={`${t("clip_mute")}: ${track.name || track.id}`}
+                                                    aria-pressed={muted}
                                                     onPointerDown={(e) => e.stopPropagation()}
                                                     onClick={(e) => {
                                                         e.stopPropagation();
@@ -1966,6 +1988,8 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                     variant={solo ? "solid" : "surface"}
                                                     color={solo ? "amber" : "gray"}
                                                     data-tooltip={t("common_solo")}
+                                                    aria-label={`${t("common_solo")}: ${track.name || track.id}`}
+                                                    aria-pressed={solo}
                                                     onPointerDown={(e) => e.stopPropagation()}
                                                     onClick={(e) => {
                                                         e.stopPropagation();

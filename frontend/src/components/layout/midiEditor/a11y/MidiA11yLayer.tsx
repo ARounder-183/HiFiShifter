@@ -178,7 +178,7 @@ export function MidiA11yLayer({ roll }: { roll: MidiRollModel }) {
             data-hs-a11y="midi-notes"
             tabIndex={0}
             onKeyDown={onKeyDown}
-            className="pointer-events-none sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:block focus:max-h-64 focus:overflow-auto focus:rounded focus:border focus:border-qt-highlight focus:bg-qt-window focus:p-1 focus:text-qt-xs focus:text-qt-text"
+            className="pointer-events-none sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:block focus:max-h-64 focus:overflow-auto hs-scroll-gutter focus:rounded focus:border focus:border-qt-highlight focus:bg-qt-window focus:p-1 focus:text-qt-xs focus:text-qt-text"
         >
             {windowed.map((node) => (
                 <div

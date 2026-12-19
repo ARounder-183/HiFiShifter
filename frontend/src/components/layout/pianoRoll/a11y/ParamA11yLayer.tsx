@@ -25,12 +25,14 @@ export function ParamA11yLayer({
     rootTrackId,
     playheadSec,
     formatValue,
+    range,
 }: {
     params: readonly ProcessorParamDescriptor[];
     editParam: string;
     rootTrackId: string | null;
     playheadSec: number;
     formatValue: (value: number) => string;
+    range?: { min: number; max: number };
 }) {
     const dispatch = useAppDispatch();
     const { tVars } = useI18n();
@@ -44,7 +46,14 @@ export function ParamA11yLayer({
         [params, editParam, translate],
     );
     const descriptor = paramDescriptorFor(params, editParam);
-    const automation = descriptor?.kind.type === "automation_curve" ? descriptor.kind : null;
+    // `pitch` is a first-class curve but has no processor descriptor; the panel
+    // supplies its current range so the exact-value field is not disabled.
+    const automation =
+        descriptor?.kind.type === "automation_curve"
+            ? descriptor.kind
+            : range
+              ? { min_value: range.min, max_value: range.max, unit: "" }
+              : null;
     const [valueText, setValueText] = useState("");
     const [loadedValue, setLoadedValue] = useState<number | null>(null);
     const [loading, setLoading] = useState(false);
@@ -56,7 +65,7 @@ export function ParamA11yLayer({
         setLoadedValue(null);
         setError(null);
         loadedFrameRef.current = null;
-    }, [editParam, rootTrackId]);
+    }, [editParam, rootTrackId, range?.min, range?.max]);
 
     const loadCurrentValue = async () => {
         if (!rootTrackId || !automation) return;
@@ -141,7 +150,7 @@ export function ParamA11yLayer({
                 aria-activedescendant={activeOption ? optionId(activeOption.id) : undefined}
                 tabIndex={model.options.length > 0 ? 0 : -1}
                 onKeyDown={onListKeyDown}
-                className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:block focus:max-h-64 focus:overflow-auto focus:rounded focus:border focus:border-qt-highlight focus:bg-qt-window focus:p-1 focus:text-qt-xs focus:text-qt-text"
+                className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:block focus:max-h-64 focus:overflow-auto hs-scroll-gutter focus:rounded focus:border focus:border-qt-highlight focus:bg-qt-window focus:p-1 focus:text-qt-xs focus:text-qt-text"
             >
                 {model.options.map((option) => (
                     <div
@@ -168,7 +177,9 @@ export function ParamA11yLayer({
             >
                 <label htmlFor="hs-a11y-param-value" className="block">
                     {tVars("a11y_param_value_label", {
-                        param: descriptor?.display_name ?? editParam,
+                        param:
+                            descriptor?.display_name ??
+                            (editParam === "pitch" ? translate("a11y_param_pitch") : editParam),
                         time: formatSecondsCursor(playheadSec),
                     })}
                 </label>
