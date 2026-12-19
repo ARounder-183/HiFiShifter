@@ -1,17 +1,14 @@
 //! Protocol boundary. The App implements `EditorBackend`; this crate never owns a project copy.
-pub mod contract;
+//!
+//! The typed contract, guide and normalization helpers live in the transport-free
+//! `hifishifter-mcp-contract` crate so host backends (the standalone App and the
+//! plugin MCP Hub) share one definition without linking this HTTP stack.
+
+pub use hifishifter_mcp_contract::*;
+pub use hifishifter_mcp_contract::{activity, agent_view, contract, guide, normalize};
+
+pub mod bridge;
 pub mod discovery;
-pub mod normalize;
 pub mod server;
 pub mod stdio;
 pub mod voicebank;
-
-pub use contract::*;
-use std::{future::Future, pin::Pin};
-
-pub trait EditorBackend: Send + Sync + 'static {
-    fn execute(
-        &self,
-        request: EditorRequest,
-    ) -> Pin<Box<dyn Future<Output = serde_json::Value> + Send>>;
-}

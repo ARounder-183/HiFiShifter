@@ -105,6 +105,12 @@ else
 fi
 [ -f "$BUNDLE/Contents/Resources/models/models.json" ] \
     && ok "model manifest present" || bad "missing Contents/Resources/models/models.json"
+BRIDGE="$BUNDLE/Contents/Resources/bin/hfs-mcp-bridge"
+if [ -x "$BRIDGE" ]; then
+    ok "stdio bridge present and executable: ${BRIDGE#"$BUNDLE"/}"
+else
+    bad "missing executable stdio bridge: Contents/Resources/bin/hfs-mcp-bridge"
+fi
 
 # ── 2. Exported symbols ──────────────────────────────────────────────────────
 printf "\n2) Exported symbols\n"

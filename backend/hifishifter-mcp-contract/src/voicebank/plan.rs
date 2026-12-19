@@ -540,6 +540,7 @@ fn finite_or_zero(value: f64) -> f64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn conflict(
     code: &str,
     category: VoicebankErrorCode,
@@ -591,6 +592,7 @@ impl PartMedia {
         }
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn make_window_part(
     role: PlanPartRole,
     media: PartMedia,
@@ -2310,6 +2312,7 @@ fn resolve_and_validate_mode_transition<'a>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_unit(
     sources: PlanSources,
     input: &PlanSyllablesInput,
@@ -2401,7 +2404,6 @@ fn plan_unit(
     };
     let fade_in_sec = sanitize_unit_fade("fade_in_sec", unit.fade_in_sec);
     let fade_out_sec = sanitize_unit_fade("fade_out_sec", unit.fade_out_sec);
-    drop(sanitize_unit_fade);
     let seams = sanitize_seams(unit, unit_index, &unit.seams, &mut conflicts);
     let fade_settings = FadeSettings {
         default_fade_sec: fade_sec,
@@ -2781,7 +2783,7 @@ fn plan_unit(
                     unit,
                     unit_index,
                     base_operation_index,
-                    &phrase,
+                    phrase,
                     &candidate,
                     &fade_settings,
                     gain,
@@ -2816,7 +2818,7 @@ fn plan_unit(
                     unit,
                     unit_index,
                     base_operation_index,
-                    &phrase,
+                    phrase,
                     &candidate,
                     &fade_settings,
                     gain,
@@ -3272,8 +3274,8 @@ fn plan_syllable_geometry(
                 }
                 let rate = (right - left) / body;
                 if !rate.is_finite()
-                    || rate < MIN_PLAYBACK_RATE - TIME_EPS
-                    || rate > MAX_PLAYBACK_RATE + TIME_EPS
+                    || !(MIN_PLAYBACK_RATE - TIME_EPS..=MAX_PLAYBACK_RATE + TIME_EPS)
+                        .contains(&rate)
                 {
                     conflicts.push(conflict(
                         "PLAYBACK_RATE_OUT_OF_RANGE",
@@ -3592,6 +3594,7 @@ fn plan_syllable_geometry(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_syllable_alternatives(
     library: &LoadedLibrary,
     candidate: &Candidate,

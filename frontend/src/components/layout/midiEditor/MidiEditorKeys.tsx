@@ -517,6 +517,7 @@ export function MidiEditorKeys({
                  */
                 data-hs-owns-activation
                 tabIndex={0}
+                role="application"
                 className="absolute inset-0 h-full w-full"
                 style={{ width: AXIS_W, height: "100%" }}
                 aria-label={label}

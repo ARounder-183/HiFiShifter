@@ -471,7 +471,7 @@ export function PhraseAnnotationSurface({
                         ))}
                     </div>
                     <div className="vb-boundary-wave">
-                        <canvas ref={canvas} />
+                        <canvas ref={canvas} aria-hidden="true" />
                         {doc.syllables.flatMap((s) =>
                             (s.stable_vowel_regions_sec ?? []).map(([start, end], index) => (
                                 <div

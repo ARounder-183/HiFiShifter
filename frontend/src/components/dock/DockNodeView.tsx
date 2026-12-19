@@ -15,6 +15,7 @@
 import { useCallback, useRef } from "react";
 
 import { useAppDispatch, useAppSelector } from "../../app/hooks";
+import { useI18n } from "../../i18n/I18nProvider";
 import { setSplitRatioOf } from "../../features/dock/dockSlice";
 import { panelMinSize } from "../../features/dock/dockPanel";
 import { MIN_PANE_PX, applyLivePaneStyles, paneStyle } from "../../features/dock/dockTree";
@@ -30,6 +31,7 @@ export function DockNodeView({ node }: { node: DockNode }) {
 }
 
 function DockSplit({ node }: { node: DockSplitNode }) {
+    const { t } = useI18n();
     const dispatch = useAppDispatch();
     const layout = useAppSelector((state) => state.dock.layout);
     const paneARef = useRef<HTMLDivElement | null>(null);
@@ -86,6 +88,7 @@ function DockSplit({ node }: { node: DockSplitNode }) {
                 onLiveSize={applyLiveSize}
                 onCommit={onCommit}
                 onReset={onReset}
+                ariaLabel={t("a11y_resize_splitter")}
             />
             <div ref={paneBRef} className="hs-dock-pane" style={paneStyle(node, "b")}>
                 <DockNodeView node={node.b} />

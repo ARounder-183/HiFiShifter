@@ -114,6 +114,8 @@ build_sh = read(PACKAGE_DIR / "build.sh")
 for function, path, why in [
     ("contents_app", "/usr/bin/hifishifter", "the app binary must be installed on PATH"),
     ("contents_app", "/usr/lib/HiFiShifter", "the private libraries live in /usr/lib/HiFiShifter"),
+    ("contents_app", "/usr/lib/HiFiShifter/docs", "the app package must carry the MCP docs"),
+    ("contents_app", "/usr/lib/HiFiShifter/skills", "the app package must carry the MCP skill scripts"),
     ("contents_app", "/usr/share/applications/hifishifter.desktop", "the desktop entry"),
     ("contents_app", "/usr/share/mime/packages/hifishifter.xml", "the MIME definition"),
     ("contents_models", "/usr/share/HiFiShifter/models/", "the shared model store path"),
@@ -127,6 +129,16 @@ for function, path, why in [
     elif path not in body:
         report("%s() never installs %s (%s)" % (function, path, why))
 
+require(
+    build_sh,
+    "emit_plugin_tree",
+    "the plug-in packages no longer mark the bundled stdio bridge executable",
+)
+require(
+    build_sh,
+    "bin/hfs-mcp-bridge",
+    "the Linux plug-in packages do not mention the bundled stdio bridge",
+)
 require(
     build_sh,
     'readonly NFPM_VERSION="v',
@@ -251,6 +263,17 @@ for step in (
     "Run the portable installer round trip",
 ):
     require(workflow, step, "build.yml is missing the %r step" % step)
+for path in (
+    "/usr/lib/HiFiShifter/docs/mcp.md",
+    "/usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json",
+    "/usr/lib/HiFiShifter/skills/hfs-use/SKILL.md",
+    "/usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py",
+):
+    require(
+        workflow,
+        path,
+        "build.yml does not assert the packaged MCP docs path %s" % path,
+    )
 
 # -- 7. the documentation describes the packages, not the wizard -------------
 docs = [ROOT / "README.md"] + sorted((ROOT / "docs" / "i18n").glob("README_*.md"))

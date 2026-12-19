@@ -337,6 +337,17 @@ export function useTimelineKernelGainCrossfade({
         [sessionRef],
     );
 
+    // F2 from the semantic timeline reuses the same inline rename path as a
+    // double-click on the clip header (no second editing command).
+    React.useEffect(() => {
+        const onBegin = (event: Event) => {
+            const clipId = (event as CustomEvent<{ clipId?: string }>).detail?.clipId;
+            if (clipId) handleKernelRenameClipStart(clipId);
+        };
+        window.addEventListener("hifi:beginClipInlineEdit", onBegin);
+        return () => window.removeEventListener("hifi:beginClipInlineEdit", onBegin);
+    }, [handleKernelRenameClipStart]);
+
     /**
      * 内核单击增益 / 速率标签 → 进入行内编辑。
      *

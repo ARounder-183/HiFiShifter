@@ -937,6 +937,25 @@ impl MidiTakeData {
 
     /// 把另一条轨道的 MIDI 内容并入本 Take（多轨合并）。保留通道与表情。
     pub fn merge_from(&mut self, other: &MidiTakeData, time_offset_sec: f64) {
+        // Tempo map, time/key signatures, PPQ and source BPM are file-global.
+        // The first track merged into an empty take owns that metadata; later
+        // tracks must not overwrite it. Without this, a merged import silently
+        // lost its tempo map and exported with a fallback BPM.
+        if self.notes.is_empty()
+            && self.expression.is_empty()
+            && self.source_bpm <= 0.0
+            && self.ticks_per_beat == 0
+            && self.tempo_map.is_empty()
+            && self.time_signatures.is_empty()
+            && self.key_signatures.is_empty()
+        {
+            self.source_bpm = other.source_bpm;
+            self.ticks_per_beat = other.ticks_per_beat;
+            self.pitch_bend_ranges = other.pitch_bend_ranges;
+            self.tempo_map = other.tempo_map.clone();
+            self.time_signatures = other.time_signatures.clone();
+            self.key_signatures = other.key_signatures.clone();
+        }
         for note in &other.notes {
             let mut note = *note;
             note.start_sec += time_offset_sec;
@@ -1616,6 +1635,50 @@ mod tests {
         data.length_sec = f64::INFINITY;
         data.normalize();
         assert_eq!(data.length_sec, 3.0);
+    }
+    /// Multi-track merge keeps the file-global tempo metadata of the first track.
+    #[test]
+    fn merging_midi_tracks_keeps_file_global_tempo_metadata() {
+        let mut first =
+            MidiTakeData::new_midi_take(vec![note(0.0, 1.0, 60.0, 0)], 1.0, "first".into());
+        first.source_bpm = 132.0;
+        first.ticks_per_beat = 960;
+        first.tempo_map = vec![MidiTempoEvent {
+            time_sec: 0.0,
+            bpm: 132.0,
+        }];
+        first.time_signatures = vec![MidiTimeSignatureEvent {
+            time_sec: 0.0,
+            numerator: 3,
+            denominator: 4,
+        }];
+        first.key_signatures = vec![MidiKeySignatureEvent {
+            time_sec: 0.0,
+            sharps_flats: -2,
+            minor: true,
+        }];
+        first.pitch_bend_ranges = [3.0; 16];
+        let mut second =
+            MidiTakeData::new_midi_take(vec![note(0.0, 0.5, 64.0, 1)], 0.5, "second".into());
+        second.source_bpm = 99.0;
+        second.ticks_per_beat = 480;
+        second.tempo_map = vec![MidiTempoEvent {
+            time_sec: 0.0,
+            bpm: 99.0,
+        }];
+
+        let mut merged = MidiTakeData::default();
+        merged.merge_from(&first, 0.0);
+        merged.merge_from(&second, 0.0);
+        assert_eq!(merged.notes.len(), 2);
+        assert_eq!(merged.source_bpm, 132.0);
+        assert_eq!(merged.ticks_per_beat, 960);
+        assert_eq!(merged.tempo_map.len(), 1);
+        assert_eq!(merged.tempo_map[0].bpm, 132.0);
+        assert_eq!(merged.time_signatures[0].numerator, 3);
+        assert_eq!(merged.key_signatures[0].sharps_flats, -2);
+        assert!(merged.key_signatures[0].minor);
+        assert_eq!(merged.pitch_bend_ranges, [3.0; 16]);
     }
 }
 

@@ -82,6 +82,18 @@ pub fn install_app_menu(app: &tauri::App) -> tauri::Result<()> {
     {
         let menu = crate::macos_menu::build(app.handle())?;
         app.set_menu(menu)?;
+        app.on_menu_event(|_app, event| {
+            if event.id() == crate::macos_menu::UNINSTALL_MENU_ID {
+                // [为什么只 warn] 旧版本可能还没有 Uninstall HiFiShifter.app；这个菜单项是
+                // 附加入口，打开失败不该影响主窗口。
+                if let Err(error) = std::process::Command::new("/usr/bin/open")
+                    .arg("/Applications/Uninstall HiFiShifter.app")
+                    .spawn()
+                {
+                    log::warn!("[menu] could not open Uninstall HiFiShifter.app: {error}");
+                }
+            }
+        });
     }
     #[cfg(not(target_os = "macos"))]
     {

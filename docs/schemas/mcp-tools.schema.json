@@ -36,7 +36,24 @@
       "IO_ERROR",
       "TAKE_NOT_FOUND",
       "NOT_A_MIDI_TAKE",
-      "MIDI_CONTENT_CONFLICT"
+      "MIDI_CONTENT_CONFLICT",
+      "MCP_CANCELLED",
+      "MCP_BUSY",
+      "MCP_UNAUTHORIZED",
+      "MCP_FORBIDDEN",
+      "MCP_READ_ONLY",
+      "MCP_UI_CONTROL_DISABLED",
+      "MCP_PATH_NOT_ALLOWED",
+      "MCP_OVERWRITE_DENIED",
+      "MCP_RESOURCE_LIMIT",
+      "SESSION_EXPIRED",
+      "HUMAN_EDIT_WOULD_BE_UNDONE",
+      "PROJECT_DIRTY",
+      "MCP_TARGET_REQUIRED",
+      "MCP_TARGET_GONE",
+      "MCP_UNSUPPORTED_IN_PLUGIN",
+      "MCP_HOST_CAPABILITY_UNAVAILABLE",
+      "MCP_TARGET_LOCKED"
     ],
     "title": "McpErrorCode",
     "type": "string"
@@ -731,6 +748,14 @@
             }
           ]
         },
+        "MidiBakeTargetSpec": {
+          "enum": [
+            "same_track",
+            "new_track_above",
+            "new_track_below"
+          ],
+          "type": "string"
+        },
         "MidiEditOpSpec": {
           "oneOf": [
             {
@@ -1171,6 +1196,25 @@
             }
           ]
         },
+        "MidiNoteBpmModeSpec": {
+          "oneOf": [
+            {
+              "const": "midi",
+              "description": "Keep the file's own tempo map (no scaling).",
+              "type": "string"
+            },
+            {
+              "const": "project",
+              "description": "Scale note/event times from the file's initial BPM to the project BPM.",
+              "type": "string"
+            },
+            {
+              "const": "specified",
+              "description": "Scale note/event times to an explicit BPM.",
+              "type": "string"
+            }
+          ]
+        },
         "MidiNoteSpec": {
           "additionalProperties": false,
           "description": "One MIDI note in a take. Times are take source-domain seconds (not project seconds).",
@@ -1262,6 +1306,14 @@
             "fill_gaps"
           ],
           "type": "object"
+        },
+        "MidiPreviewTimbreSpec": {
+          "enum": [
+            "triangle",
+            "saw",
+            "soft_sine"
+          ],
+          "type": "string"
         },
         "MidiQuantizeTargetSpec": {
           "enum": [
@@ -2306,6 +2358,551 @@
             },
             {
               "additionalProperties": false,
+              "description": "Import a Standard MIDI File as one or more real MIDI takes. All options map\nto the GUI importer; note times are normalized to take source-domain seconds.",
+              "properties": {
+                "as_pitch_source": {
+                  "description": "Must be explicit: true marks the imported take as a pitch source; false\nimports data only. The GUI's implicit default is deliberately not used.",
+                  "type": "boolean"
+                },
+                "client_id": {
+                  "type": "string"
+                },
+                "close_leading_gap": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "const": "import_midi_take",
+                  "type": "string"
+                },
+                "merge_tracks": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "note_bpm_mode": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MidiNoteBpmModeSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "path": {
+                  "type": "string"
+                },
+                "specified_bpm": {
+                  "default": null,
+                  "format": "double",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "start_sec": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "track_id": {
+                  "type": "string"
+                },
+                "track_indices": {
+                  "default": [],
+                  "items": {
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "client_id",
+                "path",
+                "track_id",
+                "start_sec",
+                "as_pitch_source"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Replace an existing MIDI take's content from a .mid file using a content-hash CAS.",
+              "properties": {
+                "clip_id": {
+                  "type": "string"
+                },
+                "close_leading_gap": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "expected_content_hash": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "replace_midi_take",
+                  "type": "string"
+                },
+                "merge_tracks": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "note_bpm_mode": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MidiNoteBpmModeSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "path": {
+                  "type": "string"
+                },
+                "specified_bpm": {
+                  "default": null,
+                  "format": "double",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "track_indices": {
+                  "default": [],
+                  "items": {
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "expected_content_hash",
+                "path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Change MIDI audition monitoring only; never changes rendered audio.",
+              "properties": {
+                "channels": {
+                  "default": null,
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "clip_id": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "gain_db": {
+                  "default": null,
+                  "format": "float",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "const": "set_midi_preview",
+                  "type": "string"
+                },
+                "polyphony": {
+                  "default": null,
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "timbre": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MidiPreviewTimbreSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "enabled"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Attach a source MIDI take as the target clip's pitch source in one undo step.",
+              "properties": {
+                "clip_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "attach_midi_pitch_source",
+                  "type": "string"
+                },
+                "options": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MidiPitchSourceOptionsSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "source_clip_id": {
+                  "type": "string"
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "source_clip_id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Bake a pitch source into a new clip (optionally on a new track).",
+              "properties": {
+                "expected_content_hash": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "bake_midi_pitch_source",
+                  "type": "string"
+                },
+                "name": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "source_clip_id": {
+                  "type": "string"
+                },
+                "take_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "target": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/MidiBakeTargetSpec"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                }
+              },
+              "required": [
+                "kind",
+                "source_clip_id",
+                "expected_content_hash"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Glue two or more clips on one track into one baked clip.",
+              "properties": {
+                "clip_ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "glue_clips",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "clip_ids"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Close gaps on one track at/after from_sec using the App's move-linked setting.",
+              "properties": {
+                "from_sec": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "kind": {
+                  "const": "close_track_gaps",
+                  "type": "string"
+                },
+                "track_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "track_id",
+                "from_sec"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Replace the source media path of selected clips.",
+              "properties": {
+                "clip_ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "replace_clip_source",
+                  "type": "string"
+                },
+                "new_source_path": {
+                  "type": "string"
+                },
+                "replace_same_source": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "clip_ids",
+                "new_source_path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Flip one Take's playback direction without touching other Takes.",
+              "properties": {
+                "clip_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "set_clip_take_reversed",
+                  "type": "string"
+                },
+                "reversed": {
+                  "type": "boolean"
+                },
+                "take_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "take_id",
+                "reversed"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Set one Take's channel conditioning: 0 normal, 1 swap, 2 mono mix,\n3 mono left, 4 mono right.",
+              "properties": {
+                "channel_mode": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "clip_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "set_clip_take_channel_mode",
+                  "type": "string"
+                },
+                "take_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id",
+                "take_id",
+                "channel_mode"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Detect and remove silence from selected clips with the same detector as the GUI.",
+              "properties": {
+                "clip_ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "remove_clip_silence",
+                  "type": "string"
+                },
+                "options": {
+                  "$ref": "#/$defs/SilenceRemovalOptionsSpec",
+                  "default": {
+                    "action": null,
+                    "adaptive": null,
+                    "cut_fade_ms": null,
+                    "delete_silent_clips": null,
+                    "method": null,
+                    "min_silence_ms": null,
+                    "min_sound_ms": null,
+                    "padding_ms": null,
+                    "sync_all_takes": null,
+                    "threshold_db": null
+                  }
+                }
+              },
+              "required": [
+                "kind",
+                "clip_ids"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Scan selected/all clips for fake stereo with the same detector as the GUI.\ndry_run=true only reports; otherwise matching Takes are folded to mono mix.",
+              "properties": {
+                "clip_ids": {
+                  "default": null,
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "dry_run": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "const": "scan_fake_stereo",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Split a merged MIDI Take back into its source-file tracks. The first\nselected track keeps the original clip's track; additional tracks become\nnew root tracks.",
+              "properties": {
+                "clip_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "split_midi_clip_tracks",
+                  "type": "string"
+                },
+                "track_indices": {
+                  "default": [],
+                  "items": {
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "clip_id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
               "description": "Apply a previously planned syllable arrangement atomically. The plan must\nstill match its library revision and the current project version.",
               "properties": {
                 "kind": {
@@ -2345,6 +2942,90 @@
               "type": "object"
             }
           ]
+        },
+        "SilenceRemovalOptionsSpec": {
+          "additionalProperties": false,
+          "description": "Optional silence-removal settings. Omitted fields use the App's detector defaults.",
+          "properties": {
+            "action": {
+              "default": null,
+              "description": "\"close\" (default) | \"keep\" | \"split\".",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "adaptive": {
+              "default": null,
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "cut_fade_ms": {
+              "default": null,
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "delete_silent_clips": {
+              "default": null,
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "method": {
+              "default": null,
+              "description": "\"rms\" (default) | \"peak\" | \"note_blocks\".",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "min_silence_ms": {
+              "default": null,
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "min_sound_ms": {
+              "default": null,
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "padding_ms": {
+              "default": null,
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "sync_all_takes": {
+              "default": null,
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "threshold_db": {
+              "default": null,
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
         },
         "TempoPoint": {
           "additionalProperties": false,
@@ -2614,6 +3295,144 @@
       "type": "object"
     },
     "hfs_export_audio": {
+      "$defs": {
+        "AudioExportBitDepth": {
+          "enum": [
+            "i16",
+            "i24",
+            "f32"
+          ],
+          "type": "string"
+        },
+        "AudioExportChannelMode": {
+          "enum": [
+            "stereo",
+            "mono"
+          ],
+          "type": "string"
+        },
+        "AudioExportDither": {
+          "enum": [
+            "none",
+            "tpdf"
+          ],
+          "type": "string"
+        },
+        "AudioExportFormat": {
+          "enum": [
+            "wav",
+            "mp3",
+            "flac"
+          ],
+          "type": "string"
+        },
+        "AudioExportQuality": {
+          "additionalProperties": false,
+          "properties": {
+            "bit_depth": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AudioExportBitDepth"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "WAV 16/24/32-bit float; FLAC 16/24-bit; MP3 ignores it."
+            },
+            "channel_mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AudioExportChannelMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "dither": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AudioExportDither"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Integer outputs only; F32 ignores dither."
+            },
+            "flac_compression_level": {
+              "default": null,
+              "description": "FLAC compression level 0..=8 (kernel default 5).",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "mp3_bitrate": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Mp3BitrateModeSpec"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "type": "object"
+        },
+        "Mp3BitrateModeSpec": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "bitrate_kbps": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "mode": {
+                  "const": "cbr",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "mode",
+                "bitrate_kbps"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "const": "vbr",
+                  "type": "string"
+                },
+                "quality_index": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "mode",
+                "quality_index"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "description": "Fixed-snapshot long audio export for P2 voicebank/arrangement delivery.",
@@ -2644,6 +3463,18 @@
             "string",
             "null"
           ]
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioExportFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Output format. When omitted it is inferred from `output_path` extension\n(`.wav`, `.mp3`, `.flac`). The extension and this field must agree."
         },
         "library_id": {
           "default": null,
@@ -2682,6 +3513,18 @@
             "null"
           ]
         },
+        "quality": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioExportQuality"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional encoding quality settings mirroring the App's export dialog."
+        },
         "sample_rate": {
           "default": null,
           "format": "uint32",
@@ -2719,10 +3562,79 @@
       "title": "ExportAudioRequest",
       "type": "object"
     },
+    "hfs_export_midi": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Export one MIDI take (or selected notes) as a Standard MIDI File.",
+      "properties": {
+        "clip_id": {
+          "type": "string"
+        },
+        "expected_revision": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note_indices": {
+          "default": null,
+          "description": "Global note indices (same indexing as hfs_query(kind=midi_notes)). Omit for all.",
+          "items": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "output_path": {
+          "description": "Absolute .mid/.midi output path inside an authorized file root.",
+          "type": "string"
+        },
+        "overwrite": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "take_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "clip_id",
+        "output_path"
+      ],
+      "title": "ExportMidiRequest",
+      "type": "object"
+    },
+    "hfs_get_context": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "No-argument request for `hfs_get_context`. It exists so the machine-readable\nschema bundle can describe the tool like every other one.",
+      "title": "ContextRequest",
+      "type": "object"
+    },
     "hfs_get_edit_capabilities": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "summary": {
+          "default": null,
+          "description": "Return a compact first-look summary (track count, algorithms, parameter names)\ninstead of the full contract payload. Omitted = full payload for compatibility.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "track_id": {
           "type": [
             "string",
@@ -2731,6 +3643,30 @@
         }
       },
       "title": "TargetRequest",
+      "type": "object"
+    },
+    "hfs_get_guide": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Read embedded workflow guidance without requiring access to the source repository.",
+      "properties": {
+        "format": {
+          "default": null,
+          "description": "Optional output format; only \"markdown\" (the default) is supported.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "topic": {
+          "description": "One of: start, project-edit, midi, beat-transcription, audition-delivery,\nvoicebank, voicebank-production, computer-use.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "title": "GuideRequest",
       "type": "object"
     },
     "hfs_history": {
@@ -2749,6 +3685,14 @@
         "action": {
           "$ref": "#/$defs/HistoryAction"
         },
+        "allow_human_undo": {
+          "default": null,
+          "description": "Agent undo/redo is limited to Agent-created steps by default. Set true only\nafter the user has explicitly confirmed undoing human/import history.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "expected_revision": {
           "type": "string"
         }
@@ -2758,6 +3702,23 @@
         "action"
       ],
       "title": "HistoryRequest",
+      "type": "object"
+    },
+    "hfs_list_targets": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "List the document targets visible to this MCP server.",
+      "properties": {
+        "include_unavailable": {
+          "default": null,
+          "description": "Include targets that cannot currently be bound (closed or not editable).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "ListTargetsRequest",
       "type": "object"
     },
     "hfs_notebook": {
@@ -3920,6 +4881,186 @@
       "title": "PlanSyllablesRequest",
       "type": "object"
     },
+    "hfs_project": {
+      "$defs": {
+        "ProjectAction": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Read current project path/name/dirty state and revision.",
+              "properties": {
+                "kind": {
+                  "const": "status",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Replace the active project with a new blank project.",
+              "properties": {
+                "discard_unsaved": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "const": "new",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Open a .hshp/.hsp/.json project by absolute path inside an authorized file root.",
+              "properties": {
+                "discard_unsaved": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "force": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "const": "open",
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Save the active project to its current path. Fails when it has no path.",
+              "properties": {
+                "kind": {
+                  "const": "save",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Save the active project to an explicit path and make it the active project\n(a real Save As, unlike hfs_save_project snapshot_copy).",
+              "properties": {
+                "kind": {
+                  "const": "save_as",
+                  "type": "string"
+                },
+                "overwrite": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Import another HiFiShifter project into the active timeline as an undoable edit.",
+              "properties": {
+                "import_tempo_map": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "const": "import",
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "place_at_playhead": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Close the active project by replacing it with a blank project. Requires\ndiscard_unsaved=true when the active project is dirty.",
+              "properties": {
+                "discard_unsaved": {
+                  "default": null,
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "const": "close",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Project lifecycle request. Unlike `hfs_save_project` (a non-destructive\nsnapshot copy), these actions operate on the active App project.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ProjectAction"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "ProjectRequest",
+      "type": "object"
+    },
     "hfs_query": {
       "$defs": {
         "QueryKind": {
@@ -3960,6 +5101,11 @@
             {
               "const": "midi_expression",
               "description": "One page of CC / pitch-bend / other expression events from a MIDI take.",
+              "type": "string"
+            },
+            {
+              "const": "midi_file",
+              "description": "Read-only summary of a Standard MIDI File (tracks, notes, time range, tempo map).",
               "type": "string"
             }
           ]
@@ -4028,6 +5174,14 @@
           ]
         },
         "param": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "description": "`kind=midi_file`: absolute path to a local .mid / .midi file.",
           "type": [
             "string",
             "null"
@@ -4163,6 +5317,14 @@
         "include_audio": {
           "default": null,
           "description": "Deprecated and ignored: previews are always written to a local WAV file.\nNo base64/audio content block is transferred through MCP.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "include_midi_monitor": {
+          "default": null,
+          "description": "Include the same lightweight MIDI monitor synth used by App audition in\nthis offline preview. Default false; it never changes the project or export.",
           "type": [
             "boolean",
             "null"
@@ -4376,6 +5538,23 @@
         "action"
       ],
       "title": "TransportRequest",
+      "type": "object"
+    },
+    "hfs_use_target": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Bind this MCP session to one document target, or unbind with `target_id: null`.\nThe binding is per MCP session: it never changes another session or a document.",
+      "properties": {
+        "target_id": {
+          "default": null,
+          "description": "A target_id returned by hfs_list_targets. Omit or pass null to unbind.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "UseTargetRequest",
       "type": "object"
     },
     "hfs_voicebank_open": {

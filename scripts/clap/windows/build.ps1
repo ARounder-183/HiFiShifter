@@ -21,7 +21,7 @@ if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = $cargoTarget }
 # A CMake cache recorded under another generator fails the first native build script; sweep first.
 $null = Clear-StaleCmakeCaches -TargetDir $cargoTarget
 Push-Location $backendDir
-try { cargo build -p hifishifter-clap --release --locked } finally { Pop-Location }
+try { cargo build -p hifishifter-clap -p hfs-mcp-bridge --release --locked } finally { Pop-Location }
 # PowerShell does not throw on a native command's non-zero exit ($ErrorActionPreference
 # only covers cmdlets); without checking $LASTEXITCODE, a failed build lets the Copy-Item
 # below silently package the **previous build's stale hifishifter_clap.dll** as the "new"
@@ -40,14 +40,18 @@ Copy-Item $module (Join-Path $outDir "HiFiShifter.clap") -Force
 $resources = Join-Path $outDir "HiFiShifter-resources"
 $frontend = Join-Path $resources "frontend"
 $models = Join-Path $resources "models"
+$bridgeDir = Join-Path $resources "bin"
 # The same shared assets as the VST3 bundle: the host plugin and the floating editor share
 # chunks, and the SDK type declarations are not runtime payload. Copying only plugin.html
 # would 404 detached.html inside the plugin window.
-New-Item -ItemType Directory -Force -Path $frontend, $models | Out-Null
+New-Item -ItemType Directory -Force -Path $frontend, $models, $bridgeDir | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $root "frontend\dist") |
     Where-Object { $_.Name -ne 'sdk' } |
     Copy-Item -Destination $frontend -Recurse -Force
 Copy-Item (Join-Path $root "backend\src-tauri\resources\models\models.json") $models -Force
+Copy-Item (Join-Path $cargoTarget "release\hfs-mcp-bridge.exe") (Join-Path $bridgeDir "hfs-mcp-bridge.exe") -Force
+node (Join-Path $root "scripts\release\stage-mcp-docs.mjs") --out $resources
+if ($LASTEXITCODE -ne 0) { throw "failed to stage the MCP docs bundle" }
 # The WebView2 profile is runtime state and must never travel with the resources
 # (same criterion as scripts/build/build.ps1).
 Remove-Item -LiteralPath (Join-Path $resources "webview") -Recurse -Force -ErrorAction SilentlyContinue

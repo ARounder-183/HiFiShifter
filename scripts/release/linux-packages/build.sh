@@ -34,6 +34,7 @@
 #
 #   app/hifishifter               the executable        -> /usr/bin/hifishifter
 #   app/lib/*.so                  its private libraries-> /usr/lib/HiFiShifter/
+#   app/docs, app/skills          MCP docs + skill files-> /usr/lib/HiFiShifter/
 #   models/<manifest version>/    the whole model store-> /usr/share/HiFiShifter/models/<version>/
 #   vst3/HiFiShifter.vst3/        the VST3 bundle      -> /usr/lib/vst3/HiFiShifter.vst3/
 #   clap/HiFiShifter.clap         the CLAP module      -> /usr/lib/clap/HiFiShifter.clap
@@ -335,6 +336,21 @@ emit_tree() {
     done <<< "$(find "$src" -type f -print | LC_ALL=C sort)"
 }
 
+# Like emit_tree, but the bundled stdio bridge is an executable (0755).
+emit_plugin_tree() {
+    local src="$1" dst="$2" file rel mode
+    [ -d "$src" ] || die "missing $src"
+    while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        rel="${file#"$src"/}"
+        mode=0644
+        case "$rel" in
+            bin/hfs-mcp-bridge|*/bin/hfs-mcp-bridge) mode=0755 ;;
+        esac
+        emit_file "$file" "$dst/$rel" "$mode"
+    done <<< "$(find "$src" -type f -print | LC_ALL=C sort)"
+}
+
 contents_app() {
     local lib icon
     emit_file "$STAGE/app/hifishifter" /usr/bin/hifishifter 0755
@@ -343,6 +359,10 @@ contents_app() {
         emit_file "$lib" "/usr/lib/HiFiShifter/$(basename "$lib")" 0755
     done
     emit_file "$STAGE/models/models.json" /usr/lib/HiFiShifter/models/models.json 0644
+    # MCP docs, schemas and skill scripts live under the same resource root the App resolves at
+    # runtime (/usr/lib/HiFiShifter). Keep them beside models.json, not under /usr/share.
+    emit_tree "$STAGE/app/docs" /usr/lib/HiFiShifter/docs 0644
+    emit_tree "$STAGE/app/skills" /usr/lib/HiFiShifter/skills 0644
     emit_file "$ASSETS_DIR/hifishifter.desktop" /usr/share/applications/hifishifter.desktop 0644
     emit_file "$ASSETS_DIR/hifishifter.xml" /usr/share/mime/packages/hifishifter.xml 0644
     for icon in 32x32 128x128 256x256; do
@@ -360,13 +380,13 @@ contents_models() {
 }
 
 contents_vst3() {
-    emit_tree "$STAGE/vst3/HiFiShifter.vst3" /usr/lib/vst3/HiFiShifter.vst3 0644
+    emit_plugin_tree "$STAGE/vst3/HiFiShifter.vst3" /usr/lib/vst3/HiFiShifter.vst3
     emit_file "$STAGE/LICENSE" /usr/share/licenses/hifishifter-vst3/LICENSE 0644
 }
 
 contents_clap() {
     emit_file "$STAGE/clap/HiFiShifter.clap" /usr/lib/clap/HiFiShifter.clap 0755
-    emit_tree "$STAGE/clap/HiFiShifter-resources" /usr/lib/clap/HiFiShifter-resources 0644
+    emit_plugin_tree "$STAGE/clap/HiFiShifter-resources" /usr/lib/clap/HiFiShifter-resources
     emit_file "$STAGE/LICENSE" /usr/share/licenses/hifishifter-clap/LICENSE 0644
 }
 

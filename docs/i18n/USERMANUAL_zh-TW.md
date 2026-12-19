@@ -12,7 +12,7 @@ HiFiShifter 是一款圖形化人聲編輯與合成工具。它支援多軌道�
   如果你是 Windows 使用者，且不知道 `x86_64` 與 `arm64` 有什麼區別，請選擇 `x86_64` 版本。只有你清楚地了解 `arm64` 是什麼，並且你確實擁有一台 Windows ARM 裝置，則可以下載使用 `arm64` 版。
 
 - macOS 版本提供的是未經過簽名的三合一 `pkg` 安裝包，一個 `macos-universal` 包同時適用於 Intel 與 Apple Silicon。安裝精靈會列出要裝的東西：`獨立 App` 與 `模型庫` 必裝（App 內沒有單獨的模型下載），`VST3` 與 `CLAP` 可以只勾選你的 DAW 支援的那個。因為暫未簽名，安裝時需要經過一個比較複雜的步驟來允許安裝。  
-  裝完之後 `/Library/Application Support/HiFiShifter` 裡有一份解除安裝包（`Uninstall HiFiShifter.pkg`），也可以直接下載同版本的 `-uninstaller.pkg`；它會移除 App、外掛、模型庫與快取，專案檔、音訊檔、你的設定與自備模型不動。  
+  裝完之後 `/Applications/Uninstall HiFiShifter.app` 可以一鍵解除安裝（同版本的 `-uninstaller.zip` 也可以單獨下載）；它會移除 App、外掛、模型庫與快取，專案檔、音訊檔、你的設定與自備模型不動。  
   如果按兩下 pkg 安裝後提示檔案已損毀，按以下步驟操作：
     1. 終端機輸入 `xattr -cr /Applications/HiFiShifter.app`；
     2. 透過系統設定允許執行 `系統設定` -> `隱私權與安全性` -> 點選 `仍要打開`。
@@ -993,7 +993,7 @@ REAPER 按**軌道**管理 ARA 外掛：它只會把外掛所在**那一條軌�
 - 參數沒有生效，或重新開啟專案後不一致：保留專案副本和狀態列上的錯誤訊息，先不要覆寫專案，也不要反覆強制重新載入。
 - 出現記憶體不足的提示：表示這次沒有執行氣聲分離，`氣聲分離` 相關的效果不會被靜默忽略；可以改用更短的素材，或先關閉 `氣聲分離`。
 - 需要提交日誌或排查問題：外掛日誌與獨立 App 的日誌**放在同一個目錄**（外掛按格式與宿主分檔（`plugin-vst3-reaper.log` / `plugin-clap-reaper.log`），獨立 App 是 `hifishifter.log`，檔名不同，互不覆蓋、各自輪轉）。選單 `說明 → 開啟日誌資料夾` 會替你開啟這個資料夾；若宿主環境不允許，則顯示路徑供你複製。`說明 → 匯出診斷資訊...` 與 `選項 → 推理裝置基準測試` 屬於獨立 App，外掛裡不可用。
-- 解除安裝：Windows 在「程式和功能 / 已安裝的應用程式」裡解除安裝 HiFiShifter；macOS 執行 `/Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg`（或同版本的 `-uninstaller.pkg`）；Linux 用套件管理員卸載 —— `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型庫隨後 `sudo apt autoremove` 清掉）或對應的 `dnf remove`，可攜包裝的則執行 `~/.local/bin/hifishifter-uninstall`。這些卸載入口會移除本體、外掛、共享模型庫與快取（設定、專案與自備模型保留）；手動複製的版本刪除 `HiFiShifter.vst3` 資料夾即可（設定與共享模型庫會保留，見[模型檔案與共享](#模型檔案與共享)）。
+- 解除安裝：Windows 在「程式和功能 / 已安裝的應用程式」裡解除安裝 HiFiShifter；macOS 開啟 `/Applications/Uninstall HiFiShifter.app`（同版本的 `-uninstaller.zip` 裡也有）；Linux 用套件管理員卸載 —— `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型庫隨後 `sudo apt autoremove` 清掉）或對應的 `dnf remove`，可攜包裝的則執行 `~/.local/bin/hifishifter-uninstall`。這些卸載入口會移除本體、外掛、共享模型庫與快取（設定、專案與自備模型保留）；手動複製的版本刪除 `HiFiShifter.vst3` 資料夾即可（設定與共享模型庫會保留，見[模型檔案與共享](#模型檔案與共享)）。
 
 ### 從獨立 App 連線宿主
 
@@ -1049,3 +1049,40 @@ AppImage 不自帶 WebKit 與圖形堆疊，遇到起不來時請依下列順序
 - 環境變數 `HIFISHIFTER_GDK_BACKEND=x11|wayland`：覆蓋 AppImage 預設強制的 `x11`。
 - 環境變數 `HIFISHIFTER_SAFE_GL=1`：關閉 WebKit 合成器並強制軟體渲染（GPU 驅動異常時的應急開關）。
 - 在終端機執行 `HiFiShifter --benchmark`：直接執行推理裝置基準測試並以 JSON 格式輸出結果。
+
+## 十、Agent MCP（本機 Agent 連線）
+
+HiFiShifter 獨立 App 可作為本機 MCP 服務，讓支援 MCP 的 Agent 查看與編輯目前工程、處理 MIDI、離線試聽並匯出。預設唯讀，編輯與目錄權限需要你明確開啟；只監聽本機迴環位址；存取權杖預設關閉，可在設定中自行開啟。
+
+### 啟用與連線
+
+1. 開啟要處理的工程，再開啟 **選項 → Agent MCP**。
+2. 開啟 **允許 Agent 連線**。服務在 `127.0.0.1` 上監聽首選埠（預設 39393；展開**進階設定**可改為 1–65535，或設為 0 表示自動空閒埠）；首選埠被占用時自動改用空閒迴環埠。存取權杖預設關閉，在進階設定裡開啟「啟用存取權杖」；開啟後每次啟用都會產生新的存取 token。
+3. 在視窗的「連線 Agent」區塊依 Agent 的視覺化 MCP 表單填寫：名稱、啟動命令、參數（本機命令）或 URL、驗證（URL）；點欄位旁的「複製」可直接貼上。也可點**複製連線設定**複製完整 JSON（開啟存取權杖時包含 `url` 與 `headers.Authorization: Bearer ...`；未開啟時只有 `url`）。只支援 stdio 的用戶端請用**進階設定**裡的 **複製本機命令設定**。
+   - **stdio 橋接**：把 `command` 設為 HiFiShifter 執行檔，參數為 `--mcp-stdio`。橋接程序不會開啟新視窗，會自動找到目前實例，若開啟存取權杖則自動帶上 token。插件對話框會複製隨包攜帶的 `hfs-mcp-bridge --mcp-plugin`。當所連線的服務結束或外掛 target 關閉時，橋接程序會在約 30 秒寬限期後自動結束。
+4. 在**進階設定**裡點擊 **測試本機服務**。
+5. 權限、允許目錄、存取權杖開關與「啟動 HiFiShifter 時自動啟用 MCP」會儲存到偏好設定，重啟後繼續生效。
+
+### 權限與允許資料夾
+
+- 預設唯讀：Agent 可查看工程、查詢能力、產生預覽與讀取授權目錄，但不能修改工程、控制選區／播放或覆寫檔案。
+- **允許 Agent 修改目前工程**：允許 `hfs_edit`、復原／重做、記事本與音源庫審核寫入。Agent 預設不能復原人類步驟，需要代為復原時會先詢問你。
+- **允許 Agent 控制選區與播放**：允許變更選區、活動參數、工具、時間範圍與播放位置。
+- **允許覆寫既有檔案**：預設關閉。即使開啟，目前工程檔與工程參照的原始媒體也永遠不會被覆寫。
+- **允許存取的資料夾**：Agent 的預覽、匯出、工程副本、`.mid` 讀寫與音源庫檔案都只能位於這裡，或位於 App 私有的 MCP 輸出目錄。未新增資料夾時只能使用私有目錄。
+- 權限修改立即生效；Agent 不能自行擴大權限。
+
+### 活動、復原與停止
+
+- 主介面狀態列會顯示 MCP 已開啟、Agent 已連線、正在編輯／渲染／等待等狀態；點擊狀態列可開啟 MCP 設定。
+- Agent 每次提交編輯後會出現可復原提示。復原歷史會把這些步驟標為「Agent：…」，並可用「復原 Agent 最近一步」撤回；人類步驟不受影響。
+- 點擊 **停止 MCP 服務** 或關閉 App 後，連線立即失效；若開啟存取權杖，舊 token 也會失效，重新啟用會換新 token，請重新複製設定。Agent 的預覽、匯出、工程副本與已儲存檔案仍保留在磁碟上。
+- MCP 不能使用任意 shell/Tauri 命令、不能刪除原始檔案，也不能整份覆寫工程 JSON。
+
+### 常見問題
+
+- **用戶端回報 401**：存取權杖已開啟且重新啟用後 token 已輪替，請從 App 重新複製設定。不要把 token 放進 URL 或分享給他人。
+- **顯示唯讀或權限不足**：在 **選項 → Agent MCP** 開啟對應權限，並依錯誤中的 `next_action` 操作。
+- **找不到工程或實例**：確認對應工程視窗的 MCP 仍啟用；用 `--mcp-project=<工程名或路徑>` 精確指定，未命中時不會連線到其他實例。
+- **預覽或匯出失敗**：把目標資料夾加入「允許存取的資料夾」，或改到該目錄／私有輸出目錄內；既有檔案需要「允許覆寫既有檔案」並在呼叫中明確覆寫。
+- **Agent 讀不到指南**：讓 Agent 呼叫 `hfs_get_guide(topic="start")`，或開啟對話框中的「開啟 MCP 文件」。指南與腳本隨安裝程式分發。

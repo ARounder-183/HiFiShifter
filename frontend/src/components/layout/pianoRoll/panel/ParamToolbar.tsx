@@ -284,6 +284,7 @@ export function ParamToolbar({ m }: Props) {
                         // 激活时用主题强调色（旧写法不带 color，Radix 回落强调色）
                         emphasis="accent"
                         tooltip={t("lock_param_lines")}
+                        aria-pressed={s.lockParamLinesEnabled}
                         tabIndex={-1}
                         onClick={() => {
                             dispatch(toggleLockParamLines());

@@ -169,6 +169,16 @@ hfs_stage_models() {
         || hfs_die "model manifest missing: run python3 scripts/setup/fetch-models.py --write-manifest first"
 }
 
+# The plug-in MCP dialog can open the same local docs bundle the App ships. Keep it in the
+# resource root (Contents/Resources for bundles, <stem>-resources for single-file CLAP) so the
+# manifest-driven staging helper and the App installers cannot drift apart.
+# <resources-dir> <repo-root>
+hfs_stage_mcp_docs() {
+    local res="$1" root="$2"
+    command -v node >/dev/null 2>&1 || hfs_die "node is required to stage the MCP docs bundle"
+    node "$root/scripts/release/stage-mcp-docs.mjs" --out "$res" || hfs_die "failed to stage the MCP docs bundle"
+}
+
 # Compress the bundle's models directory to "manifest only" form. The unified installer
 # keeps the weights in the shared store, and the standalone app plus every plugin locate
 # that one copy via the version recorded in models.json; leaving a full copy in the bundle
@@ -237,7 +247,7 @@ hfs_sign_bundle() {
     while IFS= read -r file; do
         [ -n "$file" ] || continue
         codesign "${args[@]}" "$file" >/dev/null 2>&1 || hfs_die "failed to sign dependency: $file"
-    done < <(find "$bundle" -type f \( -name '*.dylib' -o -name '*.so' \) -print)
+    done < <(find "$bundle" -type f \( -name '*.dylib' -o -name '*.so' -o -name 'hfs-mcp-bridge' \) -print)
     codesign "${args[@]}" "$module" >/dev/null 2>&1 || hfs_die "failed to sign module: $module"
     codesign "${args[@]}" "$bundle" >/dev/null 2>&1 || hfs_die "failed to sign bundle: $bundle"
     if [ "$identity" = "-" ]; then

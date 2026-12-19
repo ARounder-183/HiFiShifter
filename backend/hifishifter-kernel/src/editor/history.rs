@@ -14,6 +14,19 @@ pub fn checkpoint(
     h: &mut TimelineHistory,
     snapshot: &TimelineState,
     label: String,
+    notes: impl FnMut() -> Option<String>,
+) -> usize {
+    checkpoint_with_source(h, snapshot, label, HistorySource::Human, None, notes)
+}
+
+/// Like `checkpoint`, but records who produced the new step and an optional
+/// display detail (for example an MCP edit label) that is not a localization key.
+pub fn checkpoint_with_source(
+    h: &mut TimelineHistory,
+    snapshot: &TimelineState,
+    label: String,
+    source: HistorySource,
+    detail_label: Option<String>,
     mut notes: impl FnMut() -> Option<String>,
 ) -> usize {
     let now = now_unix_ms();
@@ -30,6 +43,8 @@ pub fn checkpoint(
             state: Some(snapshot.clone()),
             notes_markdown: notes(),
             param_selection: None,
+            source: HistorySource::Human,
+            detail_label: None,
         });
         h.position = 0;
     } else {
@@ -63,6 +78,8 @@ pub fn checkpoint(
         state: None,
         notes_markdown: None,
         param_selection: None,
+        source,
+        detail_label,
     });
     h.position = h.records.len() - 1;
     // 上限：丢最旧的状态（当前位置随之左移）。

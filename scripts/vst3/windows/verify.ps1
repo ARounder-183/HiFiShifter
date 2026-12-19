@@ -25,6 +25,10 @@ $shim = Join-Path $module 'HiFiShifter.vst3'
 foreach ($required in $shim, "$module\HiFiShifterEngine.dll", "$module\SoundTouchDLL.dll", "$module\DirectML.dll") {
     if (!(Test-Path -LiteralPath $required)) { throw "bundle is missing $required" }
 }
+$bridge = Join-Path ([IO.Path]::GetFullPath($BundleDirectory)) 'Contents\Resources\bin\hfs-mcp-bridge.exe'
+if (!(Test-Path -LiteralPath $bridge) -or (Get-Item -LiteralPath $bridge).Length -eq 0) {
+    throw "bundle is missing the stdio bridge: $bridge"
+}
 foreach ($tool in 'dumpbin.exe', 'cl.exe') {
     if (!(Get-Command $tool -ErrorAction SilentlyContinue)) {
         throw "$tool is not on PATH: dot-source . .\scripts\env\msvc-env.ps1 first"

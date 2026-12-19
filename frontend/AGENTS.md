@@ -23,3 +23,12 @@ Read root [`../AGENTS.md`](../AGENTS.md) and [`../docs/extension-api.md`](../doc
 4. **Node Version & Verification**:
     - Requires **Node >= 22.12** (`util.styleText` for Vite 8 / Vitest 5 / ESLint 10).
     - Run `npm --prefix frontend run typecheck`, `npm --prefix frontend run lint:budget`, `npm --prefix frontend run format:check`, and `npm --prefix frontend run test` (always keep `cwd` at `frontend/` via `npm --prefix frontend`).
+
+## Accessibility
+
+- Canvas editing surfaces must be paired with a semantic projection layer from the same Redux/kernel state (see `docs/accessibility.md`). Never expose per-frame parameter samples; use one option per parameter plus an exact-value form.
+- New interactive controls need an accessible name (prefer visible-text association / `aria-label` with context) and a keyboard path. Do not remove controls from the Tab order; no `tabIndex={-1}` outside a documented roving container.
+- Semantic text must be added to all five locales. Dynamic strings use `{placeholder}` templates and `{modifier}` (rendered via `shortcut()`) rather than hard-coded `Ctrl`.
+- Only `A11yAnnouncer` owns live regions; call `announce()` / `announceError()` instead of adding `aria-live`. Never announce high-frequency values such as the playhead.
+- Decorative canvases/icons are `aria-hidden="true"`; text inputs and toggles must not lose their name when slots are split (`SlotText`).
+- Run `npm --prefix frontend run test -- src/ui/accessibilityGates.test.ts` after touching these surfaces. Do not claim accessibility is complete before a manual screen-reader pass (`docs/accessibility-manual-test.md`).

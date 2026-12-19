@@ -1,14 +1,97 @@
 export const enUS = {
-    mcp_title: "Agent MCP",
-    mcp_description:
-        "Enable agents to edit the open project. Connections are local to this computer and expire when disabled or the App closes.",
-    mcp_enable: "Enable",
-    mcp_disable: "Disable",
-    mcp_copy_config: "Copy connection configuration",
-    mcp_enabled: "Enabled for this session",
-    mcp_disabled: "Disabled",
-    mcp_copied: "Configuration copied",
-    mcp_config_label: "MCP client configuration",
+    agent_access_title: "Agent MCP",
+    agent_access_description: "Connects on this computer only.",
+    agent_access_enable: "Allow the Agent to connect",
+    agent_access_status_waiting: "Waiting for a connection",
+    agent_access_status_connected: "Agent connected",
+    agent_access_status_editing: "Agent editing...",
+    agent_access_status_rendering: "Agent rendering...",
+    agent_access_status_tool_waiting: "Agent waiting...",
+    agent_access_status_stopping: "Stopping...",
+    agent_access_state_readonly: "read-only",
+    agent_access_state_edit: "can edit",
+    agent_access_status_line: "{status} · {state}",
+    agent_access_target: "Connection target",
+    agent_access_target_empty: "No connectable object is open. Open HiFiShifter in your DAW first.",
+    agent_access_permission_edit: "Allow the Agent to edit the project",
+    agent_access_permission_edit_document: "Allow the Agent to edit this document",
+    agent_access_more_permissions: "More permissions...",
+    agent_access_permission_control: "Allow the Agent to control playback and selection",
+    agent_access_permission_overwrite: "Allow the Agent to overwrite existing files",
+    agent_access_allowed_folders: "Allowed folders",
+    agent_access_allowed_folders_empty: "No folders yet.",
+    agent_access_allowed_folder_add: "Add folder...",
+    agent_access_allowed_folder_remove: "Remove",
+    agent_access_copy_config: "Copy connection configuration",
+    agent_access_copied: "Connection configuration copied",
+    agent_access_copy_failed: "Copy failed: {message}",
+    agent_access_open_docs: "Open MCP docs",
+    agent_access_docs_missing: "Docs are not available in this build.",
+    agent_access_recent_edits: "Recent changes",
+    agent_access_undo: "Undo",
+    agent_access_undo_last: "Undo the last Agent step",
+    agent_access_advanced: "Advanced settings",
+    agent_access_loading: "Reading status...",
+    agent_access_error: "MCP request failed: {message}",
+    agent_access_error_generic: "MCP request failed",
+    agent_access_permission_saved: "Permissions updated",
+    agent_access_permissions_failed: "Could not update permissions: {message}",
+    agent_access_preferences_saved: "Settings saved",
+    agent_access_preferences_failed: "Could not update settings: {message}",
+    agent_access_token_restarted:
+        "Security setting changed; the service restarted. Update the connection details in your Agent.",
+    agent_access_test_connection: "Test local service",
+    agent_access_test_ok: "Local service OK ({ms} ms)",
+    agent_access_test_failed: "Local service test failed: {message}",
+    agent_access_token: "Require an access token",
+    agent_access_start_on_launch: "Start MCP when HiFiShifter starts",
+    agent_access_port: "Preferred MCP port",
+    agent_access_port_suffix: "port",
+    agent_access_copy_http: "Copy URL config",
+    agent_access_copy_stdio: "Copy local-command config",
+    agent_access_undo_in_daw:
+        "This host owns the undo stack. Undo the Agent step from the DAW's own history.",
+    agent_access_edit_toast_host:
+        "Agent changed the project: {label}. Undo it from the DAW's undo history.",
+    agent_access_edit_toast_host_untitled:
+        "Agent changed the project. Undo it from the DAW's undo history.",
+    agent_access_undo_failed: "Could not undo: {message}",
+    agent_access_config_unavailable: "No connection details are available yet.",
+    agent_access_connect_title: "Connect the Agent",
+    agent_access_connect_hint:
+        "Add a server in the Agent's MCP settings, choose Local command or URL, and use the fields below. Copy a field to paste it directly.",
+    agent_access_connect_name: "Name",
+    agent_access_connect_local: "Local command",
+    agent_access_connect_command: "Command",
+    agent_access_connect_args: "Arguments",
+    agent_access_connect_local_hint: "Leave environment variables and working directory empty.",
+    agent_access_connect_url: "Via URL",
+    agent_access_connect_auth: "Authentication",
+    agent_access_connect_auth_none: "None",
+    agent_access_connect_auth_bearer: "Bearer token",
+    agent_access_connect_url_hint:
+        "Choose “None” for authentication and leave request headers empty.",
+    agent_access_connect_auth_hint:
+        "Choose “Bearer token”, paste the access token, and leave request headers empty.",
+    agent_access_connect_copy: "Copy",
+    agent_access_connect_copy_aria: "Copy {field}",
+    agent_access_connect_copied: "Copied {field}",
+    agent_access_connect_copy_token: "Copy access token",
+    agent_access_connect_token_copied: "Access token copied",
+    agent_access_connect_token_unavailable: "No access token is available to copy.",
+    agent_access_copy_failed_plain: "Could not copy to the clipboard.",
+    mcp_agent_edit_toast: "Agent changed the project: {label} (undo available)",
+    mcp_agent_edit_toast_untitled: "Agent changed the project (undo available)",
+    mcp_activity_enabled: "Agent can connect",
+    mcp_activity_connected: "Agent connected",
+    mcp_activity_editing: "Agent editing...",
+    mcp_activity_rendering: "Agent rendering...",
+    mcp_activity_waiting: "Agent waiting...",
+    mcp_activity_error: "Agent connection error",
+    mcp_activity_tooltip: "Open Agent MCP settings",
+    mcp_activity_aria: "Agent MCP status",
+    undo_history_agent_label: "Agent: {label}",
+    undo_history_agent_untitled: "Agent edit",
     menu_file: "File",
     menu_edit: "Edit",
     menu_view: "View",
@@ -74,7 +157,6 @@ export const enUS = {
     recording_tooltip_stop: "Stop Recording",
     recording_tooltip_cancel_countdown: "Cancel Recording Countdown",
     recording_context_settings: "Recording Settings...",
-
     kb_recording_toggle: "Start / Stop Recording",
     recording_error_save_settings: "Failed to save recording settings.",
     recording_error_load_devices: "Failed to enumerate audio devices.",
@@ -339,12 +421,10 @@ export const enUS = {
     lang_zh_tw: "繁體中文",
     lang_ja: "日本語",
     lang_ko: "한국어",
-
     common_theme: "Theme",
     theme_auto: "Auto",
     theme_dark: "Dark",
     theme_light: "Light",
-
     action_play_out: "Play Out",
     action_pause: "Pause",
     action_stop: "Stop",
@@ -353,7 +433,6 @@ export const enUS = {
     common_dialog_action_failed: "Action failed",
     common_loading: "Loading...",
     common_rendering: "Rendering...",
-
     panel_editor: "Parameter Editor",
     panel_unavailable: "Panel unavailable",
     panel_render_failed: "Panel failed to render",
@@ -660,13 +739,10 @@ export const enUS = {
     time_signature: "Time Sig.",
     common_grid: "Grid",
     add_clip: "+ Add Audio Clip",
-
     common_tracks: "Tracks",
-
     track_add: "Add Track",
     track_add_host: "Add Host Track",
     track_remove_selected: "Remove Selected Track",
-
     param_editor_short: "Param Editor",
     param_toolbar_more: "More parameters",
     pitch_requires_compose: "Enable Compose (C) on the root track to generate pitch curve",
@@ -704,7 +780,6 @@ export const enUS = {
     param_btn_tension: "TEN",
     param_btn_growl: "GRL",
     param_btn_breathiness: "BNS",
-
     status_ready: "Ready",
     status_failed: "Failed",
     status_import_audio_failed: "Import audio failed",
@@ -810,12 +885,10 @@ export const enUS = {
     unsaved_changes_switch_desc: "Save before switching projects?",
     unsaved_changes_exit_desc: "Save before closing the application?",
     unsaved_changes_discard: "Don't Save",
-
     status_error_prefix: "Error",
     clipboard_error_empty: "Nothing to paste from the clipboard.",
     import_audio_failed: "Import media failed",
     status_project_version_confirmation: "Project version confirmation required",
-
     menu_open_log_folder: "Open Log Folder",
     menu_export_diagnostics: "Export Diagnostics...",
     export_diagnostics_dialog_title: "Export Diagnostics",
@@ -999,7 +1072,6 @@ export const enUS = {
     status_analyzing_blocks: "Analyzing note blocks",
     status_analyzing_waveform: "Analyzing waveform",
     status_stretching: "Stretching",
-
     fb_title: "File Browser",
     fb_file_list: "File list",
     fb_search_placeholder: "Search files...",
@@ -1017,7 +1089,6 @@ export const enUS = {
     fb_error_load_directory: "Failed to load directory",
     fb_error_search_failed: "Search failed",
     fb_error_unknown: "Unknown error",
-
     ctx_selected_n: "{n} selected",
     ctx_delete_all: "Delete All",
     ctx_unmute_all: "Unmute All",
@@ -1083,7 +1154,6 @@ export const enUS = {
     recapture_missing_media_title: "Recapture Missing Media",
     recapture_missing_media_desc:
         "The following media files are missing or their contents have changed. You can ignore each item, reload modified files from their original paths, or replace missing files with other files.",
-
     recapture_missing_media_reload: "Reload",
     recapture_missing_media_replace: "Replace",
     recapture_missing_media_reload_all: "Reload All",
@@ -1126,7 +1196,6 @@ export const enUS = {
     project_version_too_new_desc:
         "This project file was created with a newer version (v{fileVersion}) than this app (v{currentVersion}). It may be incompatible. Do you want to continue and try to load it anyway?",
     project_version_too_new_continue: "Continue Loading",
-
     status_save_version_confirmation: "Save version confirmation required",
     save_version_conflict_title: "Overwrite Existing Project File?",
     save_version_conflict_desc_lower:
@@ -1151,7 +1220,6 @@ export const enUS = {
     fade_type_label: "Type",
     fade_info_side_type_label: "{side} {type}",
     common_length: "Length",
-
     gain_value_tooltip: "Gain: {gain}",
     gain_value_tooltip_drag: "Gain: {gain} ({delta})",
     gain_host_controlled: "Host controls this gain",
@@ -1167,7 +1235,6 @@ export const enUS = {
     color_yellow: "Yellow",
     color_red: "Red",
     color_gray: "Gray",
-
     progress_est_remaining: "Est. {time} remaining",
     progress_cancel: "Cancel",
     algo_label: "Algo",
@@ -1890,7 +1957,6 @@ export const enUS = {
     appearance_radius_large: "Large",
     appearance_radius_full: "Full",
     appearance_font: "Font",
-
     appearance_font_system: "System",
     appearance_font_detect: "Detect System Fonts",
     appearance_font_detecting: "Detecting...",
@@ -1913,7 +1979,6 @@ export const enUS = {
         "No saved themes yet. Import one, or apply modified colors to save the current look.",
     appearance_theme_name: "Theme Name",
     appearance_custom_theme: "Custom Theme",
-
     appearance_modified_count: "{count} color modified|{count} colors modified",
     appearance_color_window: "Window Background",
     appearance_color_base: "Base Color",
@@ -1965,7 +2030,6 @@ export const enUS = {
     menu_gpu_auto_select: "Auto-select",
     menu_run_benchmark: "Run Benchmark...",
     menu_background_prerender: "Background Pre-render",
-
     options_auto_reload_modified_media: "Automatically reload modified media files",
     options_loop_new_clips: "Enable loop for new clips",
 
@@ -2098,7 +2162,6 @@ export const enUS = {
     vibrato_preset_straight: "Straight",
     vibrato_preset_straight_desc:
         "No vibrato at all; it draws the straight line the Line Tool produces.",
-
     vibrato_shape_sine: "Sine",
     vibrato_shape_triangle: "Triangle",
     vibrato_shape_saw_up: "Saw up",
@@ -2106,7 +2169,6 @@ export const enUS = {
     vibrato_shape_square: "Square",
     vibrato_shape_trapezoid: "Trapezoid",
     vibrato_shape_trill: "Trill steps",
-
     vibrato_section_wave: "Waveform",
     vibrato_section_rate: "Rate",
     vibrato_section_depth: "Depth",
@@ -2149,7 +2211,6 @@ export const enUS = {
     vibrato_preview: "Preview",
     vibrato_preview_fit: "Fit",
     vibrato_cycles_estimate: "About {count} cycles",
-
     vibrato_manager_title: "Vibrato Presets",
     vibrato_audition_play: "Audition",
     vibrato_io_export: "Export",
@@ -2160,7 +2221,6 @@ export const enUS = {
     vibrato_io_newer_version: "This file was written by a newer version of the app.",
     vibrato_io_read_failed: "Could not read the preset file.",
     vibrato_io_empty: "The file contains no presets.",
-
     vibrato_audition_stop: "Stop audition",
     menu_vibrato_presets: "Vibrato Preset Manager...",
     vibrato_manager_new: "New",
@@ -2183,7 +2243,6 @@ export const enUS = {
     vibrato_manager_move_up: "Move up",
     vibrato_manager_move_down: "Move down",
     vibrato_manager_open: "Manage presets...",
-
     vibrato_apply_preview: "Applied to selection",
     vibrato_preview_tabs: "Preview content",
     vibrato_preview_tab_preset: "Preset waveform",
@@ -2196,10 +2255,8 @@ export const enUS = {
     vibrato_extract_failed: "No clear vibrato found in the selection.",
     vibrato_from_selection: "From selection",
     vibrato_cycle_drawn: "Hand-drawn",
-
     vibrato_toolbar_label: "Vibrato preset",
     vibrato_adjusted: "edited",
-
     vibrato_unit_percent: "%",
     vibrato_unit_degree: "degree",
     vibrato_unit_hz: "Hz",
@@ -2542,16 +2599,15 @@ export const enUS = {
     //
     // 正文用 \n 分段：welcome / conclusion 的每行渲染成一个段落，readme 的每行渲染成
     // 一条列表项。这样译文不需要写 HTML，也就不会有人把标签写错。
-
     installer_macos_welcome_title: "Welcome to HiFiShifter",
     installer_macos_welcome_body:
         "This installer puts the HiFiShifter app, its VST3 and CLAP plug-ins, and the shared model library on this Mac.\nQuit HiFiShifter and every DAW that has loaded the plug-ins before you continue.\nThe model library is installed once and shared by the app and all plug-ins. It is required: the app has no separate model download.\nThe NSF-HiFiGAN weights are CC BY-NC-SA 4.0, non-commercial use only; see LICENSE.",
     installer_macos_readme_title: "What gets installed",
     installer_macos_readme_body:
-        "/Applications/HiFiShifter.app - the standalone editor.\n/Library/Application Support/HiFiShifter - the shared model library, LICENSE and third-party licenses.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 - the VST3 plug-in (ARA + Capture).\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap - the CLAP plug-in (ARA + Capture).\nRestart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nTo remove all of it later, open /Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg.",
+        "/Applications/HiFiShifter.app - the standalone editor.\n/Library/Application Support/HiFiShifter - the shared model library, LICENSE and third-party licenses.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 - the VST3 plug-in (ARA + Capture).\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap - the CLAP plug-in (ARA + Capture).\nRestart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nTo remove all of it later, open Uninstall HiFiShifter.app in /Applications.",
     installer_macos_conclusion_title: "HiFiShifter is installed",
     installer_macos_conclusion_body:
-        "Restart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nThe app is in /Applications. To uninstall later, open Uninstall HiFiShifter.pkg in /Library/Application Support/HiFiShifter.",
+        "Restart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nThe app is in /Applications. To uninstall later, open Uninstall HiFiShifter.app in /Applications.",
     installer_macos_desc_vst3:
         "VST3 plug-in (ARA + Capture). Installed into /Library/Audio/Plug-Ins/VST3.",
     installer_macos_desc_clap:
@@ -2563,10 +2619,21 @@ export const enUS = {
         "This removes the app, the VST3 and CLAP plug-ins, the shared model library, and the caches and logs this Mac has.\nQuit HiFiShifter and every DAW that has loaded the plug-ins before you continue.\nYour projects (.hshp/.hsp), your audio files, your settings and any model files you added yourself are kept.",
     installer_macos_uninstall_readme_title: "What gets removed",
     installer_macos_uninstall_readme_body:
-        "/Applications/HiFiShifter.app\n/Library/Application Support/HiFiShifter - model library, LICENSE, licenses and the uninstaller copy.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter, ~/Library/Logs/HiFiShifter, the WebView data and the saved window state.\nLeftovers from older layouts, and the installer's receipts.",
+        "/Applications/HiFiShifter.app\n/Applications/Uninstall HiFiShifter.app\n/Library/Application Support/HiFiShifter - model library, LICENSE and third-party licenses.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter, ~/Library/Logs/HiFiShifter, the WebView data and the saved window state.\nLeftovers from older layouts, and the installer's receipts.",
     installer_macos_uninstall_conclusion_title: "HiFiShifter has been removed",
     installer_macos_uninstall_conclusion_body:
         "Restart your DAW so it drops HiFiShifter from its plug-in list.\nYour settings, plug-in notes and any model files you added yourself stay in ~/Library/Application Support/HiFiShifter; delete that folder too if you want them gone.",
+    installer_macos_uninstaller_app_uninstall: "Uninstall...",
+    installer_macos_uninstaller_app_cancel: "Cancel",
+    installer_macos_uninstaller_app_quit: "Quit",
+    installer_macos_uninstaller_app_progress: "Removing HiFiShifter...",
+    installer_macos_uninstaller_app_failed_title: "HiFiShifter could not be completely removed",
+    installer_macos_uninstaller_app_failed_body:
+        "Some files could not be removed. Open the log for the list, then remove them by hand.",
+    installer_macos_uninstaller_app_failed_log: "Log: {path}",
+    installer_macos_uninstaller_app_not_installed: "HiFiShifter is not installed on this Mac.",
+    installer_macos_uninstaller_app_running:
+        "HiFiShifter is running. Quit HiFiShifter and any DAW that has loaded the plug-ins, then try again.",
     vb_whole_phrase: "Whole phrase",
     vb_loading_waveform: "Loading phrase waveform...",
     vb_vowel_anchor: "{label} vowel anchor",
@@ -2709,7 +2776,6 @@ export const enUS = {
     vb_add_stable_region: "Add stable region",
     vb_remove_stable_region: "Remove stable region",
     vb_fill_silence: "Fill silence gaps",
-
     panel_midi_editor: "MIDI Editor",
     midi_editor_source_empty: "No MIDI clip to edit",
     midi_editor_target: "Target",
@@ -3108,4 +3174,58 @@ export const enUS = {
     kb_modifier_note_velocity_ramp: "Draw a velocity ramp",
     kb_group_midi_editor: "MIDI Note Editor",
     kb_group_mod_edit: "Modifiers · Note Editing",
+    a11y_app_menu: "Application menu",
+    a11y_main_workspace: "Workspace",
+    a11y_timeline: "Timeline",
+    a11y_timeline_empty: "Timeline (empty)",
+    a11y_timeline_track: "Track {index}: {name}",
+    a11y_timeline_clip_name: "{track} · {clip} · {start}–{end}",
+    a11y_timeline_clip_description:
+        "Start {start}, length {length}, gain {gain} dB, takes {count}{state}",
+    a11y_timeline_clip_muted: ", muted",
+    a11y_timeline_take_name: "{track} · {clip} · take {take}",
+    a11y_timeline_take_description: "Take {index} of {count}{active}",
+    a11y_timeline_take_active: ", active",
+    a11y_timeline_track_description: "Track {index}: {state}",
+    a11y_timeline_state_muted: "muted",
+    a11y_timeline_state_solo: "solo",
+    a11y_timeline_state_normal: "normal",
+    a11y_timeline_help:
+        "Arrow keys move focus. Enter selects. Space toggles selection. Shift+F10 opens the context menu. F2 renames. Delete removes.",
+    a11y_midi_notes: "MIDI notes — {clip}",
+    a11y_midi_note: "{pitch} · {start} · {length} s · velocity {velocity}",
+    a11y_midi_note_description:
+        "Start {start}, duration {duration}, velocity {velocity}, channel {channel}",
+    a11y_param_editor: "Parameter editor",
+    a11y_param_list: "Parameter curves",
+    a11y_param_value_label: "Value of {param} at {time}",
+    a11y_param_value_description:
+        "Editable value at the playhead. Press Enter or leave the field to apply.",
+    a11y_param_range: "Range {min} to {max}{unit}",
+    a11y_track_color: "Track color",
+    a11y_param_more: "{param}: more actions",
+    a11y_resize_splitter: "Resize panel",
+    a11y_toolbar: "Main toolbar",
+    a11y_undo_done: "Undo applied",
+    a11y_redo_done: "Redo applied",
+    a11y_announce_assertive: "Screen reader alert",
+    a11y_timeline_empty_hint:
+        "There are no clips yet. Use the track header buttons to add audio or MIDI.",
+    a11y_timeline_track_unnamed: "Track {index}",
+    a11y_timeline_clip_unnamed: "Clip {index}",
+    a11y_selection_editor: "Selected item editing",
+    a11y_edit_field_description:
+        "Type an exact value, then press Enter or leave the field to apply.",
+    a11y_playhead_sec_label: "Playhead time (seconds)",
+    a11y_selected_clip: "Selected clip",
+    a11y_clip_start_label: "Clip start (seconds)",
+    a11y_clip_length_label: "Clip length (seconds)",
+    a11y_clip_split_action: "Split selected clips at the playhead",
+    a11y_clip_delete_action: "Delete selected clips",
+    a11y_selected_track: "Selected track",
+    a11y_track_name_label: "Track name",
+    a11y_track_gain_label: "Track gain (dB)",
+    a11y_param_pitch: "Pitch",
+    a11y_time_signature_numerator: "Time signature numerator",
+    a11y_time_signature_denominator: "Time signature denominator",
 } as const;

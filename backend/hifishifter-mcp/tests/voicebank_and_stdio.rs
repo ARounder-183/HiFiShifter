@@ -1,10 +1,10 @@
 use hifishifter_mcp::{
     discovery::{
         list_instance_records, remove_instance_record, resolve_endpoint, write_instance_record,
-        InstanceRecord,
+        InstanceKind, InstanceRecord,
     },
     server,
-    stdio::proxy_stdio_streams,
+    stdio::proxy_stdio_streams_with_auth,
     voicebank::*,
     EditorBackend, EditorRequest,
 };
@@ -158,38 +158,57 @@ fn unified_phrase_marks_validates_spans_and_protects_human_calibrations() {
 fn instance_discovery_registry_resolves_by_project_and_recency() {
     let dir = std::env::temp_dir().join(format!("hfs_mcp_disc_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let now = hifishifter_mcp::discovery::now_unix_ms();
+    let pid = std::process::id();
     let r1 = InstanceRecord {
         instance_id: "inst-1".into(),
-        pid: 101,
+        pid,
         endpoint: "http://127.0.0.1:39393/mcp".into(),
         port: 39393,
         project_name: "SongA".into(),
         project_path: Some("/music/SongA.hshp".into()),
-        updated_at_unix_ms: 1000,
+        updated_at_unix_ms: now - 1_000,
+        auth_token: Some("token-a".into()),
+        handshake: "hifishifter-mcp-v1".into(),
+        lease_ttl_ms: 60_000,
+        kind: InstanceKind::App,
+        documents: Vec::new(),
+        host: None,
+        app_executable: None,
     };
     let r2 = InstanceRecord {
         instance_id: "inst-2".into(),
-        pid: 102,
+        pid,
         endpoint: "http://127.0.0.1:40111/mcp".into(),
         port: 40111,
         project_name: "SongB".into(),
         project_path: Some("/music/SongB.hshp".into()),
-        updated_at_unix_ms: 2000,
+        updated_at_unix_ms: now,
+        auth_token: Some("token-b".into()),
+        handshake: "hifishifter-mcp-v1".into(),
+        lease_ttl_ms: 60_000,
+        kind: InstanceKind::App,
+        documents: Vec::new(),
+        host: None,
+        app_executable: None,
     };
     write_instance_record(&dir, &r1).unwrap();
     write_instance_record(&dir, &r2).unwrap();
     assert_eq!(list_instance_records(&dir).len(), 2);
     assert_eq!(
-        resolve_endpoint(Some(&dir), None, None),
+        resolve_endpoint(Some(&dir), None, None).unwrap(),
         "http://127.0.0.1:40111/mcp"
     );
     assert_eq!(
-        resolve_endpoint(Some(&dir), None, Some("SongA")),
+        resolve_endpoint(Some(&dir), None, Some("SongA")).unwrap(),
         "http://127.0.0.1:39393/mcp"
     );
+    // A project filter that matches nothing is an error — never a fallback to
+    // a different open project.
+    assert!(resolve_endpoint(Some(&dir), None, Some("SongZ")).is_err());
     remove_instance_record(&dir, "inst-2");
     assert_eq!(
-        resolve_endpoint(Some(&dir), None, None),
+        resolve_endpoint(Some(&dir), None, None).unwrap(),
         "http://127.0.0.1:39393/mcp"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -201,8 +220,9 @@ async fn stdio_bridge_proxies_handshake_and_all_tools_over_loopback_http() {
     let endpoint = format!("http://{addr}/mcp");
     let cancel = CancellationToken::new();
     let c2 = cancel.clone();
+    let auth = server::ServerAuth::new("voicebank-test-token");
     tokio::spawn(async move {
-        server::serve(listener, Arc::new(DummyBackend), c2)
+        server::serve(listener, Arc::new(DummyBackend), auth, c2)
             .await
             .unwrap();
     });
@@ -243,8 +263,9 @@ async fn stdio_bridge_proxies_handshake_and_all_tools_over_loopback_http() {
         + "\n";
 
     let mut out = Vec::new();
-    proxy_stdio_streams(
+    proxy_stdio_streams_with_auth(
         &endpoint,
+        Some("voicebank-test-token"),
         std::io::Cursor::new(input_lines.into_bytes()),
         &mut out,
     )
@@ -259,9 +280,13 @@ async fn stdio_bridge_proxies_handshake_and_all_tools_over_loopback_http() {
         .collect();
     assert_eq!(responses.len(), 3);
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 25);
     for expected in [
+        "hfs_list_targets",
+        "hfs_use_target",
         "hfs_get_context",
+        "hfs_get_guide",
+        "hfs_export_midi",
         "hfs_set_workspace",
         "hfs_get_edit_capabilities",
         "hfs_query",

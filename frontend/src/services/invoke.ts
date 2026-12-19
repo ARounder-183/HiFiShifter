@@ -270,6 +270,41 @@ export function buildTauriArgs(method: string, args: unknown[]): BuildArgsResult
 
         case "set_mcp_enabled":
             return { enabled: args[0] };
+        case "plugin_mcp_set_permissions":
+            return { target_id: args[0], permissions: args[1] };
+        case "plugin_mcp_set_preferences": {
+            const patch = (args[0] ?? {}) as Record<string, unknown>;
+            return {
+                ...(patch.token_enabled !== undefined
+                    ? { token_enabled: patch.token_enabled }
+                    : {}),
+            };
+        }
+        case "set_mcp_permissions": {
+            const patch = (args[0] ?? {}) as Record<string, unknown>;
+            return {
+                ...(patch.editProject !== undefined ? { editProject: patch.editProject } : {}),
+                ...(patch.controlUi !== undefined ? { controlUi: patch.controlUi } : {}),
+                ...(patch.allowOverwrite !== undefined
+                    ? { allowOverwrite: patch.allowOverwrite }
+                    : {}),
+                ...(patch.fileRoots !== undefined ? { fileRoots: patch.fileRoots } : {}),
+            };
+        }
+        case "set_mcp_preferences": {
+            const patch = (args[0] ?? {}) as Record<string, unknown>;
+            return {
+                ...(patch.tokenEnabled !== undefined ? { tokenEnabled: patch.tokenEnabled } : {}),
+                ...(patch.startOnLaunch !== undefined
+                    ? { startOnLaunch: patch.startOnLaunch }
+                    : {}),
+                // 0 is the Tauri command's sentinel for "clear the preference"
+                // (a JSON null would be indistinguishable from an omitted field).
+                ...(patch.preferredPort !== undefined
+                    ? { preferredPort: patch.preferredPort === null ? 0 : patch.preferredPort }
+                    : {}),
+            };
+        }
         case "acknowledge_mcp_view":
             return { revision: args[0] };
         case "reply_mcp_view":
@@ -1296,6 +1331,13 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "mark_frontend_ready",
     "plugin_get_apply_state",
     "plugin_health",
+    "plugin_mcp_status",
+    "plugin_mcp_enable",
+    "plugin_mcp_disable",
+    "plugin_mcp_test_connection",
+    "plugin_mcp_undo_last_agent_step",
+    "plugin_mcp_guide_info",
+    "plugin_mcp_open_docs",
     // 插件形态页面首句话（仅走 PluginHost 桥，见 App.tsx 的 plugin_ready effect；
     // 后端 protocol::PAGE_READY）。同样无参。
     "plugin_ready",
@@ -1322,6 +1364,8 @@ const NO_ARG_COMMANDS: ReadonlySet<string> = new Set([
     "get_about_info",
     "get_mcp_status",
     "get_mcp_view",
+    "test_mcp_connection",
+    "get_mcp_guide_info",
     "get_project_meta",
     "get_auto_backup_settings",
     "get_dml_adapters",

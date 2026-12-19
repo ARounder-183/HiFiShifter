@@ -184,6 +184,9 @@ export interface MidiRollModel {
     readonly scalePitchClassesAt: MidiEditorModelFlat["scalePitchClassesAt"];
     readonly selectedNotes: MidiEditorModelFlat["selectedNotes"];
     readonly selection: MidiEditorModelFlat["selection"];
+    readonly selectedIndexSet: MidiEditorModelFlat["selectedIndexSet"];
+    readonly applySelectionIndices: MidiEditorModelFlat["applySelectionIndices"];
+    readonly openMenuAt: MidiEditorModelFlat["openMenuAt"];
     readonly notes: MidiEditorModelFlat["notes"];
     readonly selectedCount: MidiEditorModelFlat["selectedCount"];
     readonly commitOps: MidiEditorModelFlat["commitOps"];

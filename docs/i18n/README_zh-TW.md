@@ -17,13 +17,14 @@ HiFiShifter 是一個圖形化人聲編輯與合成工具。它支援多軌道�
 - **匯入匯出**：常見音訊 / 視訊格式匯入（視訊檔自動提取音訊軌），專案與分軌匯出為 `wav` / `mp3` / `flac`。
 - **VST3 ARA 外掛與 CLAP 外掛**：除獨立 App 外，三個平台的安裝包都包含 VST3 與 CLAP 外掛。VST3 外掛可透過 ARA 在 REAPER 中直接開啟同一套編輯介面：宿主負責片段幾何、BPM 與漸變聲音，HiFiShifter 負責參數曲線，編輯自動套用回宿主。CLAP 外掛是同一套編輯器的插入效果器形態（不與 REAPER 建立 ARA 綁定）。詳見使用手冊的 [外掛](USERMANUAL_zh-TW.md#八vst3-ara-外掛與-clap-外掛reaper)章節。
 - **其他**：內建檔案瀏覽器與快速搜尋、記事本、自動備份、多語言介面（简体中文 / 繁體中文 / English / 日本語 / 한국어）、深淺色主題、推理裝置選擇與基準測試。
+- **Agent MCP**：獨立 App 可作為本機 MCP 服務，讓 Agent 在明確授權下查看與編輯工程、處理 MIDI、離線試聽並匯出；預設唯讀，存取權杖預設關閉（可在設定中開啟），並有可見的復原記錄。見[一般使用者快速開始](#agent-mcp本機-agent-連線)。
 
 ## 安裝
 
 從 [Releases](https://github.com/ARounder-183/HiFiShifter/releases) 頁面下載對應作業系統與架構的安裝包：
 
 - **Windows**：NSIS 安裝包（`installer`）或可攜版壓縮包（`portable`），提供 x86_64 與 arm64 架構。安裝包包含獨立 App、VST3/CLAP 外掛與共享模型庫。
-- **macOS**：一個 `macos-universal` 三合一 `.pkg`（Intel 與 Apple Silicon 通用）裝上 `/Applications/HiFiShifter.app`、VST3/CLAP 外掛與共享模型庫；安裝精靈裡可以只勾選需要的外掛格式，App 與模型庫必裝。裝完後 `/Library/Application Support/HiFiShifter` 裡有一份解除安裝包，同版本的 `-uninstaller.pkg` 也會一起發布，一鍵移除 App、外掛、模型庫與快取，不碰專案、音訊檔與你的設定。安裝包未簽名，首次安裝需要手動放行；若提示「檔案已損毀」，請按照[使用手冊](USERMANUAL_zh-TW.md#一安裝)中的步驟處理。
+- **macOS**：一個 `macos-universal` 三合一 `.pkg`（Intel 與 Apple Silicon 通用）裝上 `/Applications/HiFiShifter.app`、VST3/CLAP 外掛與共享模型庫；安裝精靈裡可以只勾選需要的外掛格式，App 與模型庫必裝。裝完後 `/Applications/Uninstall HiFiShifter.app` 可一鍵移除 App、外掛、模型庫與快取（同版本的 `-uninstaller.zip` 也會一起發布），不碰專案、音訊檔與你的設定。安裝包未簽名，首次安裝需要手動放行；若提示「檔案已損毀」，請按照[使用手冊](USERMANUAL_zh-TW.md#一安裝)中的步驟處理。
 - **Linux**：依發行版提供原生安裝包（x86_64 / arm64）。Debian/Ubuntu 用 `.deb`：`sudo apt install ./hifishifter*.deb`，或在檔案管理器裡雙擊以軟體中心開啟；Fedora/RHEL 用 `.rpm`：`sudo dnf install ./hifishifter*.rpm`。下載目錄裡是四個套件 —— `hifishifter`（本體與桌面項）、`hifishifter-models`（共享模型庫）、`hifishifter-vst3`、`hifishifter-clap`；一次裝齊即可，外掛裝進 `/usr/lib/vst3` 與 `/usr/lib/clap`，裝完在 DAW 裡重新掃描外掛。卸載用 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型庫隨後由 `apt autoremove` 清掉）或對應的 `dnf remove`；設定、專案與你自備的模型（`~/.local/share/HiFiShifter/models-user`）不會被刪除。發行版沒有對應的套件時，用可攜包 `-portable.tar.xz`：解壓後 `./install-user.sh` 全部裝進目前使用者（`~/.local`、`~/.vst3`、`~/.clap`，`--yes` 無人值守），`~/.local/bin/hifishifter-uninstall` 卸載；包裡的 AppImage 也可以直接執行。原生套件會宣告相依性；AppImage 與可攜包需要系統自備 `webkit2gtk-4.1`（Arch/CachyOS、Ubuntu 24.04+、Fedora 39+、Debian 13+ 等均已提供；Ubuntu 22.04 僅有 `webkit2gtk-4.0`，不支援）。
 
 **VST3 ARA 外掛與 CLAP 外掛**：三個平台都包含兩種外掛形態。在 REAPER 裡請以 VST3 外掛作為 ARA 嵌入介面使用（目前主要針對 REAPER 驗證），CLAP 外掛則可作為一般插入效果器。安裝方式、執行依賴與使用限制見使用手冊的 [外掛](USERMANUAL_zh-TW.md#八vst3-ara-外掛與-clap-外掛reaper)章節。
@@ -105,6 +106,16 @@ HiFiShifter 大致分為上部的軌道面板和下部的參數面板：軌道�
 | 自動捲動開關                  | `F`（與主工具列的自動捲動按鈕同一個狀態） |
 
 完整快捷鍵與修飾鍵清單見[使用手冊](USERMANUAL_zh-TW.md#三軌道介面)或應用內快捷鍵設定。
+
+## Agent MCP（本機 Agent 連線）
+
+HiFiShifter 獨立 App 可作為本機 MCP 服務，讓支援 MCP 的 Agent 查看工程、編輯軌道與 MIDI、離線試聽並匯出。預設唯讀，連線與寫入權限都由你明確開啟。
+
+1. 開啟 **選項 → Agent MCP**，開啟「允許 Agent 連線」。服務只監聽本機迴環位址。首選埠（預設 39393，設為 0 表示自動選擇）、存取權杖（預設關閉）與「啟動 HiFiShifter 時自動啟用 MCP」都在展開後的「進階設定」裡。
+2. 在「連線 Agent」區塊依 Agent 的視覺化 MCP 表單（名稱、啟動命令、參數、URL、驗證）填寫，或點擊「複製連線設定」複製完整 JSON：開啟存取權杖時 Streamable HTTP 設定包含 `Authorization: Bearer ...` 要求標頭（未開啟時只有 `url`）。只支援 stdio 的用戶端可在進階設定點擊「複製本機命令設定」（App 使用 `HiFiShifter --mcp-stdio`，插件使用隨包攜帶的 `hfs-mcp-bridge --mcp-plugin`，開啟時自動帶上 token）。
+3. 預設只讀。開啟「允許 Agent 修改工程」授權編輯；「更多權限…」可再開啟「允許 Agent 控制播放和選取」「允許 Agent 覆寫現有檔案」，並用「允許存取的資料夾」授權目錄。
+4. 在進階設定點擊「測試本機服務」。主介面狀態列會顯示 Agent 已連線、正在編輯或渲染；每次 Agent 修改都會出現在復原歷史並標為「Agent：…」，可用「復原」撤回。關閉「允許 Agent 連線」或結束 App 後連線立即失效；若開啟存取權杖，每次重新啟用會換新 token，請重新複製設定。
+5. 需要了解完整工具、權限與安全邊界時，讓 Agent 呼叫 `hfs_get_guide(topic="start")`，或閱讀 [MCP 使用說明](../../docs/mcp.md) 與 [API 參考](../../docs/mcp-api-reference.md)。安裝程式同樣攜帶本機副本與 `skills/hfs-use` 腳本，安裝後可在 **選項 → Agent MCP** 點擊「開啟 MCP 文件」。
 
 ## 開發
 

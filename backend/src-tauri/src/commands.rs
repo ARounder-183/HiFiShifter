@@ -92,14 +92,14 @@ mod pitch_progress;
 pub(crate) mod playback;
 mod processor_caps;
 pub(crate) mod project;
-mod project_import;
+pub(crate) mod project_import;
 pub(crate) mod project_save_commands;
 mod reaper;
 mod reaper_clipboard;
 mod recording;
 pub(crate) mod render_cancel;
 pub(crate) mod render_summary;
-mod silence;
+pub(crate) mod silence;
 mod synth;
 mod timeline;
 mod timeline_clipboard;
@@ -153,6 +153,41 @@ pub fn get_mcp_status(app: tauri::AppHandle) -> serde_json::Value {
 #[tauri::command]
 pub fn set_mcp_enabled(app: tauri::AppHandle, enabled: bool) -> serde_json::Value {
     common::guard_json_command("set_mcp_enabled", || crate::mcp::set_enabled(&app, enabled))
+}
+
+#[tauri::command]
+pub fn test_mcp_connection(app: tauri::AppHandle) -> serde_json::Value {
+    common::guard_json_command("test_mcp_connection", || crate::mcp::test_connection(&app))
+}
+
+#[tauri::command]
+pub fn get_mcp_guide_info(app: tauri::AppHandle) -> serde_json::Value {
+    common::guard_json_command("get_mcp_guide_info", || crate::mcp::guide_info(&app))
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_mcp_permissions(
+    app: tauri::AppHandle,
+    edit_project: Option<bool>,
+    control_ui: Option<bool>,
+    allow_overwrite: Option<bool>,
+    file_roots: Option<Vec<String>>,
+) -> serde_json::Value {
+    common::guard_json_command("set_mcp_permissions", || {
+        crate::mcp::update_permissions(&app, edit_project, control_ui, allow_overwrite, file_roots)
+    })
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub fn set_mcp_preferences(
+    app: tauri::AppHandle,
+    token_enabled: Option<bool>,
+    start_on_launch: Option<bool>,
+    preferred_port: Option<u16>,
+) -> serde_json::Value {
+    common::guard_json_command("set_mcp_preferences", || {
+        crate::mcp::update_preferences(&app, token_enabled, start_on_launch, preferred_port)
+    })
 }
 
 #[tauri::command]

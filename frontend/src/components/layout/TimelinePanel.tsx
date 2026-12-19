@@ -483,6 +483,22 @@ export const TimelinePanel: React.FC = () => {
         [],
     );
 
+    // Keyboard-opened clip context menu (Shift+F10 / ContextMenu key from the
+    // semantic timeline). It reuses the exact same menu state as a right-click.
+    React.useEffect(() => {
+        const onOpen = (event: Event) => {
+            const detail = (event as CustomEvent<{ clipId?: string }>).detail;
+            if (!detail?.clipId) return;
+            setContextMenu({
+                x: Math.round(window.innerWidth / 2),
+                y: Math.round(window.innerHeight / 3),
+                clipId: detail.clipId,
+            });
+        };
+        window.addEventListener("hifi:openClipContextMenu", onOpen);
+        return () => window.removeEventListener("hifi:openClipContextMenu", onOpen);
+    }, [setContextMenu]);
+
     // 角标行内编辑提交：按字段路由到速率（自动调整时长）/增益提交。
     // 传给 React.memo 化的 TrackList / TrackLane 的回调必须引用稳定，
     // 否则每次 TimelinePanel 渲染（播放头提交值、滚动、修饰键）都会击穿 memo。

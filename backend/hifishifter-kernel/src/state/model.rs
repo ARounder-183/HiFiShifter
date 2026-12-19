@@ -3466,6 +3466,27 @@ pub fn param_selection_restore_for(
     }
 }
 
+/// Who produced a history step. Agent-originated steps are the only ones MCP may
+/// undo/redo by default; human and imported steps require explicit confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistorySource {
+    #[default]
+    Human,
+    Agent,
+    Import,
+}
+
+impl HistorySource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Agent => "agent",
+            Self::Import => "import",
+        }
+    }
+}
+
 /// 「操作记录」中的一条状态。
 #[derive(Debug, Clone)]
 pub struct HistoryRecord {
@@ -3500,6 +3521,11 @@ pub struct HistoryRecord {
     /// 因此不需要任何位置推断。位置被**复用**（新检查点丢弃重做分支）时该项
     /// 必须清空 —— 旧分支的选区快照不属于新步。
     pub param_selection: Option<ParamSelectionStep>,
+    /// Who created this step. Legacy records deserialize as `Human`.
+    pub source: HistorySource,
+    /// Optional human-readable detail (for example an Agent's edit label).
+    #[allow(dead_code)]
+    pub detail_label: Option<String>,
 }
 
 /// 撤销历史：一条线性的「状态链」+ 当前位置。

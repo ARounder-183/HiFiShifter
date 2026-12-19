@@ -1,23 +1,31 @@
-//! P2 fixed-snapshot long audio export for MCP Agents.
+//! Fixed-snapshot audio export, project copy and MIDI export for MCP Agents.
 
 use super::{
     draft::Failure,
-    editor::{current_revision, stamp},
+    editor::{current_revision, snapshot_and_stamp},
     host::McpRuntimeHost,
-    preview::isolate_preview_tracks,
-    voicebank,
+    midi, path_safety, preview, voicebank,
 };
 use hifishifter_kernel::state::TimelineState;
-use hifishifter_mcp::{ExportAudioRequest, McpErrorCode};
+use hifishifter_mcp::{
+    AudioExportBitDepth, AudioExportChannelMode, AudioExportDither, AudioExportFormat,
+    AudioExportQuality, ExportAudioRequest, ExportMidiRequest, McpErrorCode, Mp3BitrateModeSpec,
+    MAX_EXPORT_PCM_BYTES, MAX_ID_ARRAY_ITEMS,
+};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
-    io::Write,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 fn copy_media_paths(
+    state: &crate::state::AppState,
+    control: &super::McpControl,
     sources: impl IntoIterator<Item = String>,
     directory: &Path,
     mapping: &mut HashMap<String, String>,
@@ -49,12 +57,34 @@ fn copy_media_paths(
             dest = directory.join(format!("{stem}_{suffix}.{ext}"));
             suffix += 1;
         }
-        fs::copy(&source_path, &dest).map_err(|error| {
+        path_safety::ensure_allowed_output(
+            state,
+            control,
+            &path_safety::path_string(&dest),
+            "collected media",
+            false,
+        )?;
+        let mut source_file = fs::File::open(&source_path).map_err(|error| {
             Failure::new(
                 McpErrorCode::IoError.as_str(),
-                format!("cannot copy media '{}': {error}", source_path.display()),
+                format!("cannot open media '{}': {error}", source_path.display()),
             )
         })?;
+        let parent = dest.parent().ok_or_else(|| {
+            Failure::new(
+                McpErrorCode::SaveFailed.as_str(),
+                "media destination has no parent",
+            )
+        })?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        std::io::copy(&mut source_file, temp.as_file_mut())
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        temp.as_file()
+            .sync_all()
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        temp.persist_noclobber(&dest)
+            .map_err(|error| Failure::new("SAVE_FAILED", error.error.to_string()))?;
         let dest_string = dest.to_string_lossy().to_string();
         mapping.insert(source.clone(), dest_string.clone());
         copied.push(json!({
@@ -65,73 +95,138 @@ fn copy_media_paths(
     Ok(copied)
 }
 
-fn validate_output_path(raw: &str, overwrite: bool) -> Result<PathBuf, Failure> {
-    let path = Path::new(raw);
-    if !path.is_absolute()
-        || path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_none_or(|ext| !ext.eq_ignore_ascii_case("wav"))
-    {
-        return Err(Failure::new(
-            McpErrorCode::InvalidArgument.as_str(),
-            "output_path must be an absolute .wav path",
-        ));
+fn format_from_extension(path: &Path) -> Option<AudioExportFormat> {
+    let ext = path.extension().and_then(|ext| ext.to_str())?;
+    match ext.to_ascii_lowercase().as_str() {
+        "wav" => Some(AudioExportFormat::Wav),
+        "mp3" => Some(AudioExportFormat::Mp3),
+        "flac" => Some(AudioExportFormat::Flac),
+        _ => None,
     }
-    if path.exists() && !overwrite {
-        return Err(Failure::new(
-            McpErrorCode::SaveFailed.as_str(),
-            "output_path already exists; pass overwrite=true or choose a new path",
-        ));
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            Failure::new(
-                McpErrorCode::IoError.as_str(),
-                format!("cannot create output directory: {error}"),
-            )
-        })?;
-    }
-    Ok(path.to_path_buf())
 }
 
-fn wav_peak_summary(path: &Path) -> Result<(f64, u64, u64), String> {
-    let mut reader = hound::WavReader::open(path).map_err(|error| error.to_string())?;
-    let spec = reader.spec();
-    let mut peak = 0.0f64;
-    let mut clipped = 0u64;
-    let mut samples = 0u64;
-    if spec.sample_format == hound::SampleFormat::Float {
-        for sample in reader.samples::<f32>() {
-            let value = sample.map_err(|error| error.to_string())? as f64;
-            samples += 1;
-            let abs = value.abs();
-            if abs > peak {
-                peak = abs;
-            }
-            if abs > 1.0 {
-                clipped += 1;
-            }
+fn validate_output_path(
+    raw: &str,
+    requested_format: Option<AudioExportFormat>,
+) -> Result<(PathBuf, AudioExportFormat), Failure> {
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err(Failure::new(
+            McpErrorCode::InvalidArgument.as_str(),
+            "output_path must be an absolute .wav, .mp3 or .flac path",
+        ));
+    }
+    let inferred = format_from_extension(path).ok_or_else(|| {
+        Failure::new(
+            McpErrorCode::InvalidArgument.as_str(),
+            "output_path must end in .wav, .mp3 or .flac",
+        )
+    })?;
+    if let Some(requested) = requested_format {
+        if requested != inferred {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "output_path extension and format disagree",
+            )
+            .with_details(json!({
+                "path": raw,
+                "format": requested,
+                "extension": inferred,
+                "next_action": "Use a matching extension or omit format so it is inferred from the path."
+            })));
         }
-    } else {
-        let scale = if spec.bits_per_sample == 0 {
-            1.0
-        } else {
-            (1u64 << (spec.bits_per_sample - 1)) as f64
-        };
-        for sample in reader.samples::<i32>() {
-            let value = sample.map_err(|error| error.to_string())? as f64 / scale;
-            samples += 1;
-            let abs = value.abs();
-            if abs > peak {
-                peak = abs;
+    }
+    Ok((path.to_path_buf(), inferred))
+}
+
+fn build_output_spec(
+    format: AudioExportFormat,
+    quality: Option<&AudioExportQuality>,
+) -> Result<crate::encode::OutputSpec, Failure> {
+    let mut spec = crate::encode::OutputSpec::default();
+    spec.format = match format {
+        AudioExportFormat::Wav => crate::encode::OutputFormat::Wav,
+        AudioExportFormat::Mp3 => crate::encode::OutputFormat::Mp3,
+        AudioExportFormat::Flac => crate::encode::OutputFormat::Flac,
+    };
+    let Some(quality) = quality else {
+        return Ok(spec);
+    };
+    if let Some(depth) = quality.bit_depth {
+        match (format, depth) {
+            (AudioExportFormat::Wav, AudioExportBitDepth::I16) => {
+                spec.wav.bit_depth = crate::encode::WavBitDepth::I16
             }
-            if abs > 1.0 {
-                clipped += 1;
+            (AudioExportFormat::Wav, AudioExportBitDepth::I24) => {
+                spec.wav.bit_depth = crate::encode::WavBitDepth::I24
+            }
+            (AudioExportFormat::Wav, AudioExportBitDepth::F32) => {
+                spec.wav.bit_depth = crate::encode::WavBitDepth::F32
+            }
+            (AudioExportFormat::Flac, AudioExportBitDepth::I16) => {
+                spec.flac.bit_depth = crate::encode::FlacBitDepth::I16
+            }
+            (AudioExportFormat::Flac, AudioExportBitDepth::I24) => {
+                spec.flac.bit_depth = crate::encode::FlacBitDepth::I24
+            }
+            (AudioExportFormat::Flac, AudioExportBitDepth::F32) => {
+                return Err(Failure::new(
+                    McpErrorCode::InvalidArgument.as_str(),
+                    "FLAC export supports i16 or i24 bit depth, not f32",
+                ))
+            }
+            (AudioExportFormat::Mp3, _) => {
+                return Err(Failure::new(
+                    McpErrorCode::InvalidArgument.as_str(),
+                    "bit_depth is not applicable to MP3 export",
+                ))
             }
         }
     }
-    Ok((peak, clipped, samples))
+    if let Some(dither) = quality.dither {
+        spec.dither = match dither {
+            AudioExportDither::None => crate::encode::DitherMode::None,
+            AudioExportDither::Tpdf => crate::encode::DitherMode::Tpdf,
+        };
+    }
+    if let Some(channel_mode) = quality.channel_mode {
+        spec.channel_mode = match channel_mode {
+            AudioExportChannelMode::Stereo => crate::encode::ChannelMode::Stereo,
+            AudioExportChannelMode::Mono => crate::encode::ChannelMode::Mono,
+        };
+    }
+    if let Some(mp3) = &quality.mp3_bitrate {
+        if format != AudioExportFormat::Mp3 {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "mp3_bitrate is only valid for MP3 export",
+            ));
+        }
+        spec.mp3.mode = match mp3 {
+            Mp3BitrateModeSpec::Cbr { bitrate_kbps } => crate::encode::Mp3BitrateMode::Cbr {
+                bitrate_kbps: *bitrate_kbps,
+            },
+            Mp3BitrateModeSpec::Vbr { quality_index } => crate::encode::Mp3BitrateMode::Vbr {
+                quality_index: *quality_index,
+            },
+        };
+    }
+    if let Some(level) = quality.flac_compression_level {
+        if format != AudioExportFormat::Flac {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "flac_compression_level is only valid for FLAC export",
+            ));
+        }
+        if level > 8 {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "flac_compression_level must be in 0..=8",
+            ));
+        }
+        spec.flac.compression_level = level;
+    }
+    Ok(spec)
 }
 
 fn missing_media(timeline: &TimelineState) -> Vec<String> {
@@ -151,34 +246,125 @@ fn missing_media(timeline: &TimelineState) -> Vec<String> {
     out.into_iter().collect()
 }
 
-fn render_wav(
+struct RenderedWav {
+    path: PathBuf,
+    bytes: u64,
+    sha256: String,
+    peak: f64,
+    clipped: u64,
+    samples: u64,
+}
+
+fn wav_should_stream(format: AudioExportFormat, requested_bytes: u64) -> bool {
+    format == AudioExportFormat::Wav && requested_bytes > MAX_EXPORT_PCM_BYTES
+}
+
+fn render_audio_atomic(
+    state: &crate::state::AppState,
+    control: &super::McpControl,
     timeline: &TimelineState,
     output: &Path,
     start_sec: f64,
     end_sec: f64,
     sample_rate: u32,
     apply_pitch_edit: bool,
-) -> Result<(), Failure> {
+    overwrite: bool,
+    format: AudioExportFormat,
+    quality: Option<&AudioExportQuality>,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<RenderedWav, Failure> {
+    let raw = path_safety::path_string(output);
+    let target =
+        path_safety::ensure_allowed_output(state, control, &raw, "output_path", overwrite)?;
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(Failure::new(
+            "MCP_CANCELLED",
+            "export cancelled before render",
+        ));
+    }
+    if format == AudioExportFormat::Wav {
+        let (_, requested_bytes) =
+            preview::pcm_budget_bytes(start_sec, end_sec, sample_rate, "export_audio")?;
+        if wav_should_stream(format, requested_bytes) {
+            return render_wav_streaming_target(
+                state,
+                &target,
+                timeline,
+                start_sec,
+                end_sec,
+                sample_rate,
+                apply_pitch_edit,
+                overwrite,
+                quality,
+                cancel,
+            );
+        }
+    }
+    let parent = target
+        .parent()
+        .ok_or_else(|| Failure::new("SAVE_FAILED", "missing parent directory"))?;
+    let temp = tempfile::Builder::new()
+        .prefix(".hfs-export-")
+        .suffix(&format!(".{}", format.extension()))
+        .tempfile_in(parent)
+        .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+    let temp_path = temp.into_temp_path();
+    let _ = fs::remove_file(&temp_path);
+
     let opts = crate::mixdown::MixdownOptions {
         sample_rate,
         start_sec,
         end_sec: Some(end_sec),
         stretch: crate::time_stretch::resolved_external_stretch_algorithm(),
         apply_pitch_edit,
-        output: crate::encode::OutputSpec::wav_32f(),
+        output: build_output_spec(format, quality)?,
         quality_preset: crate::mixdown::QualityPreset::Export,
-        cancel_flag: None,
+        cancel_flag: cancel.cloned(),
         progress: None,
         gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
         cache_stats: None,
     };
-    crate::mixdown::render_mixdown_to_file(timeline, output, opts).map_err(|error| {
-        Failure::new(
-            McpErrorCode::SaveFailed.as_str(),
-            format!("long audio export failed: {error}"),
-        )
-    })?;
-    Ok(())
+    let mix_result = match crate::mixdown::render_mixdown_to_file(timeline, &temp_path, opts) {
+        Ok(result) => result,
+        Err(error) => {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(Failure::new(
+                    "MCP_CANCELLED",
+                    "export cancelled during render",
+                ));
+            }
+            return Err(Failure::new(
+                McpErrorCode::SaveFailed.as_str(),
+                format!("long audio export failed: {error}"),
+            ));
+        }
+    };
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&temp_path)
+        .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+    file.sync_all()
+        .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+    let (bytes, sha256) = path_safety::file_length_and_sha(&mut file)?;
+    let peak = mix_result.peak_linear as f64;
+    let clipped = mix_result.clipped_samples;
+    let samples = mix_result.sample_frames;
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(Failure::new(
+            "MCP_CANCELLED",
+            "export cancelled before publish",
+        ));
+    }
+    path_safety::publish_temp_path(state, &target, temp_path, overwrite)?;
+    Ok(RenderedWav {
+        path: target,
+        bytes,
+        sha256,
+        peak,
+        clipped,
+        samples,
+    })
 }
 
 fn selected_media_sources(timeline: &TimelineState) -> Vec<String> {
@@ -213,44 +399,7 @@ fn project_media_sources(timeline: &TimelineState) -> Vec<String> {
     sources.into_iter().collect()
 }
 
-fn media_directory(raw: &str) -> Result<PathBuf, Failure> {
-    let dir = PathBuf::from(raw);
-    if !dir.is_absolute() {
-        return Err(Failure::new(
-            McpErrorCode::InvalidArgument.as_str(),
-            "collect_media_dir must be an absolute directory",
-        ));
-    }
-    fs::create_dir_all(&dir).map_err(|error| {
-        Failure::new(
-            McpErrorCode::IoError.as_str(),
-            format!("cannot create media directory: {error}"),
-        )
-    })?;
-    Ok(dir)
-}
-
-fn last_word_from_library(
-    host: &dyn McpRuntimeHost,
-    library_id: &str,
-    phrase_ids: &[String],
-) -> Option<String> {
-    let (_, library) = voicebank::library_for_query(host, library_id).ok()?;
-    for phrase_id in phrase_ids.iter().rev() {
-        let loaded = library.phrase(phrase_id)?;
-        if let Some(last) = loaded.marks.syllables.last() {
-            return Some(last.reading.clone());
-        }
-        if let Some(lyric) = &loaded.marks.lyric {
-            if let Some(last) = lyric.chars().last() {
-                return Some(last.to_string());
-            }
-        }
-    }
-    None
-}
-
-fn validate_project_copy_path(raw: &str, overwrite: bool) -> Result<PathBuf, Failure> {
+fn validate_project_copy_path(raw: &str) -> Result<PathBuf, Failure> {
     let path = PathBuf::from(raw);
     if !path.is_absolute()
         || path
@@ -263,25 +412,12 @@ fn validate_project_copy_path(raw: &str, overwrite: bool) -> Result<PathBuf, Fai
             "project_copy_path must be an absolute .hshp path",
         ));
     }
-    if path.exists() && !overwrite {
-        return Err(Failure::new(
-            McpErrorCode::SaveFailed.as_str(),
-            "project_copy_path already exists; pass overwrite=true or choose a new path",
-        ));
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            Failure::new(
-                McpErrorCode::SaveFailed.as_str(),
-                format!("cannot create project copy directory: {error}"),
-            )
-        })?;
-    }
     Ok(path)
 }
 
 fn write_project_copy(
     state: &crate::state::AppState,
+    control: &super::McpControl,
     copy_path: &Path,
     media_map: &HashMap<String, String>,
 ) -> Result<(), Failure> {
@@ -309,25 +445,179 @@ fn write_project_copy(
         hifishifter_kernel::project::prepare_timeline_for_project_save(pf.timeline, copy_path);
     let bytes = hifishifter_kernel::project::serialize_project_file_for_path(&pf, copy_path)
         .map_err(|error| Failure::new(McpErrorCode::SaveFailed.as_str(), error))?;
-    let parent = copy_path.parent().ok_or_else(|| {
-        Failure::new(
-            McpErrorCode::SaveFailed.as_str(),
-            "project copy path has no parent directory",
-        )
-    })?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|error| Failure::new(McpErrorCode::SaveFailed.as_str(), error.to_string()))?;
-    file.write_all(&bytes)
-        .and_then(|_| file.as_file().sync_all())
-        .map_err(|error| Failure::new(McpErrorCode::SaveFailed.as_str(), error.to_string()))?;
-    file.persist(copy_path)
-        .map_err(|error| Failure::new(McpErrorCode::SaveFailed.as_str(), error.to_string()))?;
+    path_safety::write_bytes_atomic(
+        state,
+        control,
+        &copy_path.to_string_lossy(),
+        "project_copy_path",
+        &bytes,
+        false,
+    )?;
     Ok(())
+}
+
+fn render_wav_streaming_target(
+    state: &crate::state::AppState,
+    target: &Path,
+    timeline: &TimelineState,
+    start_sec: f64,
+    end_sec: f64,
+    sample_rate: u32,
+    apply_pitch_edit: bool,
+    overwrite: bool,
+    quality: Option<&AudioExportQuality>,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<RenderedWav, Failure> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| Failure::new("SAVE_FAILED", "missing parent directory"))?;
+    let total_frames =
+        preview::pcm_budget_bytes(start_sec, end_sec, sample_rate, "export_audio")?.0;
+    let final_spec = build_output_spec(AudioExportFormat::Wav, quality)?;
+    let channels = if final_spec.channel_mode == crate::encode::ChannelMode::Mono {
+        1u16
+    } else {
+        2u16
+    };
+    let mut chunk_spec = build_output_spec(AudioExportFormat::Wav, None)?;
+    chunk_spec.channel_mode = final_spec.channel_mode;
+    // Keep each chunk's float PCM comfortably below the ordinary 512 MiB
+    // budget; the final file can then be arbitrarily long.
+    let max_chunk_bytes = 64u64 * 1024 * 1024;
+    let chunk_frames = (max_chunk_bytes / (channels as u64 * 4)).max(sample_rate as u64);
+
+    let temp = tempfile::Builder::new()
+        .prefix(".hfs-export-")
+        .suffix(".wav")
+        .tempfile_in(parent)
+        .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+    let temp_path = temp.into_temp_path();
+    let _ = fs::remove_file(&temp_path);
+    let mut encoder = crate::encode::create_encoder(
+        &temp_path,
+        &final_spec,
+        channels,
+        sample_rate,
+        cancel.cloned(),
+    )
+    .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+
+    let mut peak = 0.0f32;
+    let mut clipped = 0u64;
+    let mut position = 0u64;
+    while position < total_frames {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err(Failure::new(
+                "MCP_CANCELLED",
+                "export cancelled during streaming render",
+            ));
+        }
+        let end_frame = (position + chunk_frames).min(total_frames);
+        let chunk_start_sec = start_sec + position as f64 / sample_rate as f64;
+        let chunk_end_sec = start_sec + end_frame as f64 / sample_rate as f64;
+        let chunk_temp = tempfile::Builder::new()
+            .prefix(".hfs-export-chunk-")
+            .suffix(".wav")
+            .tempfile_in(parent)
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        let chunk_path = chunk_temp.into_temp_path();
+        let _ = fs::remove_file(&chunk_path);
+        let opts = crate::mixdown::MixdownOptions {
+            sample_rate,
+            start_sec: chunk_start_sec,
+            end_sec: Some(chunk_end_sec),
+            stretch: crate::time_stretch::resolved_external_stretch_algorithm(),
+            apply_pitch_edit,
+            output: chunk_spec.clone(),
+            quality_preset: crate::mixdown::QualityPreset::Export,
+            cancel_flag: cancel.cloned(),
+            progress: None,
+            gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
+            cache_stats: None,
+        };
+        let chunk_result = crate::mixdown::render_mixdown_to_file(timeline, &chunk_path, opts)
+            .map_err(|error| {
+                if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                    Failure::new("MCP_CANCELLED", "export cancelled during streaming render")
+                } else {
+                    Failure::new(
+                        McpErrorCode::SaveFailed.as_str(),
+                        format!("long audio export chunk failed: {error}"),
+                    )
+                }
+            })?;
+        if chunk_result.sample_rate != sample_rate || chunk_result.channels != channels {
+            return Err(Failure::new(
+                McpErrorCode::SaveFailed.as_str(),
+                "streaming chunk sample rate/channel layout changed unexpectedly",
+            ));
+        }
+        let mut reader = hound::WavReader::open(&chunk_path)
+            .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        let mut buffer: Vec<f32> = Vec::with_capacity(8192 * channels as usize);
+        for sample in reader.samples::<f32>() {
+            let value = sample.map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+            let value = if value.is_finite() { value } else { 0.0 };
+            let abs = value.abs();
+            if abs > peak {
+                peak = abs;
+            }
+            if abs > 1.0 {
+                clipped += 1;
+            }
+            buffer.push(value);
+            if buffer.len() >= 8192 * channels as usize {
+                encoder
+                    .push(&buffer)
+                    .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+                buffer.clear();
+            }
+        }
+        if !buffer.is_empty() {
+            encoder
+                .push(&buffer)
+                .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+        }
+        position = end_frame;
+    }
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(Failure::new(
+            "MCP_CANCELLED",
+            "export cancelled before publish",
+        ));
+    }
+    encoder
+        .finish()
+        .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&temp_path)
+        .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+    file.sync_all()
+        .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+    let (bytes, sha256) = path_safety::file_length_and_sha(&mut file)?;
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(Failure::new(
+            "MCP_CANCELLED",
+            "export cancelled before publish",
+        ));
+    }
+    path_safety::publish_temp_path(state, target, temp_path, overwrite)?;
+    Ok(RenderedWav {
+        path: target.to_path_buf(),
+        bytes,
+        sha256,
+        peak: peak as f64,
+        clipped,
+        samples: total_frames,
+    })
 }
 
 pub(super) fn execute_export(
     host: &dyn McpRuntimeHost,
     request: ExportAudioRequest,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Value, Failure> {
     if request.track_ids.is_empty() {
         return Err(Failure::new(
@@ -335,11 +625,42 @@ pub(super) fn execute_export(
             "track_ids must contain at least one explicit track",
         ));
     }
+    if request.track_ids.len() > MAX_ID_ARRAY_ITEMS {
+        return Err(Failure::new(
+            McpErrorCode::McpResourceLimit.as_str(),
+            format!(
+                "track_ids count {} exceeds the {MAX_ID_ARRAY_ITEMS} item budget",
+                request.track_ids.len()
+            ),
+        )
+        .with_details(json!({
+            "reason": "id_array_budget_exceeded",
+            "requested": request.track_ids.len(),
+            "limit": MAX_ID_ARRAY_ITEMS
+        })));
+    }
+    if request
+        .phrase_ids
+        .as_ref()
+        .is_some_and(|ids| ids.len() > MAX_ID_ARRAY_ITEMS)
+    {
+        return Err(Failure::new(
+            McpErrorCode::McpResourceLimit.as_str(),
+            "phrase_ids exceeds budget",
+        ));
+    }
+    let mut seen_tracks = HashSet::new();
+    let track_ids: Vec<String> = request
+        .track_ids
+        .iter()
+        .filter(|id| seen_tracks.insert((*id).clone()))
+        .cloned()
+        .collect();
     for (value, name) in [
         (request.start_sec, "start_sec"),
         (request.end_sec, "end_sec"),
     ] {
-        if !value.is_finite() || value < 0.0 || value > 86400.0 {
+        if !value.is_finite() || !(0.0..=86400.0).contains(&value) {
             return Err(Failure::new(
                 McpErrorCode::InvalidArgument.as_str(),
                 format!("{name} must be finite and in [0, 86400]"),
@@ -359,59 +680,99 @@ pub(super) fn execute_export(
             "sample_rate must be in 8000..=96000",
         ));
     }
+    let overwrite = request.overwrite == Some(true);
+    let (output_raw, export_format) = validate_output_path(&request.output_path, request.format)?;
+    if export_format == AudioExportFormat::Mp3
+        && !hifishifter_kernel::encode::MP3_SAMPLE_RATES.contains(&sample_rate)
+    {
+        return Err(Failure::new(
+            McpErrorCode::InvalidArgument.as_str(),
+            format!(
+                "MP3 export does not support {sample_rate} Hz; use one of {:?}",
+                hifishifter_kernel::encode::MP3_SAMPLE_RATES
+            ),
+        )
+        .with_details(json!({
+            "reason": "mp3_unsupported_sample_rate",
+            "sample_rate": sample_rate,
+            "supported_sample_rates": hifishifter_kernel::encode::MP3_SAMPLE_RATES
+        })));
+    }
+    let (_, requested_pcm_bytes) = preview::pcm_budget_bytes(
+        request.start_sec,
+        request.end_sec,
+        sample_rate,
+        "export_audio",
+    )?;
+    if export_format != AudioExportFormat::Wav || requested_pcm_bytes <= MAX_EXPORT_PCM_BYTES {
+        preview::ensure_pcm_budget(
+            request.start_sec,
+            request.end_sec,
+            sample_rate,
+            "export_audio",
+        )?;
+    }
     let state = host.state();
     let control = host.control();
     let instance = &control.instance_id;
-    let snapshot = state
-        .timeline
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let revision = current_revision(state, instance);
+    let (snapshot, revision) = snapshot_and_stamp(state, instance);
     if let Some(expected) = &request.expected_revision {
-        if stamp(state, &snapshot, instance) != *expected {
+        if revision != *expected {
             return Err(Failure::new(
                 McpErrorCode::RevisionConflict.as_str(),
                 "The project changed; fixed-snapshot export refused. Read context and retry.",
-            ));
+            )
+            .with_details(json!({ "current_revision": revision })));
         }
     }
-    let output = validate_output_path(&request.output_path, request.overwrite == Some(true))?;
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(Failure::new(
+            "MCP_CANCELLED",
+            "export cancelled before snapshot setup",
+        ));
+    }
+    let output = path_safety::ensure_allowed_output(
+        state,
+        control,
+        &output_raw.to_string_lossy(),
+        "output_path",
+        overwrite,
+    )?;
     let project_copy_path = match &request.project_copy_path {
-        Some(raw) => Some(validate_project_copy_path(
-            raw,
-            request.overwrite == Some(true),
-        )?),
+        Some(raw) => Some(validate_project_copy_path(raw)?),
         None => None,
     };
+    if let Some(copy_path) = &project_copy_path {
+        let copy = path_safety::ensure_allowed_output(
+            state,
+            control,
+            &copy_path.to_string_lossy(),
+            "project_copy_path",
+            false,
+        )?;
+        if copy != *copy_path {
+            // canonical form is used for all subsequent writes
+        }
+    }
     let apply_pitch_edit = request.apply_pitch_edit.unwrap_or(true);
     let mut selected = snapshot.clone();
-    let participating = isolate_preview_tracks(&mut selected, &request.track_ids)?;
+    let participating = preview::isolate_preview_tracks(&mut selected, &track_ids)?;
     let missing = missing_media(&selected);
     let split_dir = match &request.split_tracks_dir {
-        Some(raw) => {
-            let dir = PathBuf::from(raw);
-            if !dir.is_absolute() {
-                return Err(Failure::new(
-                    McpErrorCode::InvalidArgument.as_str(),
-                    "split_tracks_dir must be an absolute directory",
-                ));
-            }
-            fs::create_dir_all(&dir).map_err(|error| {
-                Failure::new(
-                    McpErrorCode::IoError.as_str(),
-                    format!("cannot create split directory: {error}"),
-                )
-            })?;
-            Some(dir)
-        }
+        Some(raw) => Some(path_safety::ensure_allowed_directory(
+            control,
+            raw,
+            "split_tracks_dir",
+        )?),
         None => None,
     };
     let mut media_map = HashMap::new();
     let mut collected = Vec::new();
     if let Some(raw) = &request.collect_media_dir {
-        let dir = media_directory(raw)?;
+        let dir = path_safety::ensure_allowed_directory(control, raw, "collect_media_dir")?;
         collected.extend(copy_media_paths(
+            state,
+            control,
             selected_media_sources(&selected),
             &dir,
             &mut media_map,
@@ -420,7 +781,7 @@ pub(super) fn execute_export(
     let mut project_media_dir = None;
     if let Some(copy_path) = &project_copy_path {
         let media_dir = match &request.collect_media_dir {
-            Some(raw) => media_directory(raw)?,
+            Some(raw) => path_safety::ensure_allowed_directory(control, raw, "collect_media_dir")?,
             None => {
                 let stem = copy_path
                     .file_stem()
@@ -430,50 +791,61 @@ pub(super) fn execute_export(
                     .parent()
                     .unwrap_or_else(|| Path::new("."))
                     .join(format!("{stem}_media"));
-                fs::create_dir_all(&dir).map_err(|error| {
-                    Failure::new(
-                        McpErrorCode::IoError.as_str(),
-                        format!("cannot create project media directory: {error}"),
-                    )
-                })?;
-                dir
+                path_safety::ensure_allowed_directory(
+                    control,
+                    &dir.to_string_lossy(),
+                    "project media directory",
+                )?
             }
         };
         collected.extend(copy_media_paths(
+            state,
+            control,
             project_media_sources(&snapshot),
             &media_dir,
             &mut media_map,
         )?);
         project_media_dir = Some(media_dir);
     }
-    render_wav(
+
+    let rendered = render_audio_atomic(
+        state,
+        control,
         &selected,
         &output,
         request.start_sec,
         request.end_sec,
         sample_rate,
         apply_pitch_edit,
+        overwrite,
+        export_format,
+        request.quality.as_ref(),
+        cancel,
     )?;
-    let (peak, clipped, samples) =
-        wav_peak_summary(&output).map_err(|error| Failure::new("SAVE_FAILED", error))?;
     let mut split_files = Vec::new();
     if let Some(dir) = split_dir {
-        let mut track_ids: Vec<String> = snapshot
+        let mut track_ids_for_split: Vec<String> = snapshot
             .tracks
             .iter()
             .filter(|track| {
-                request.track_ids.contains(&track.id)
+                track_ids.contains(&track.id)
                     || (track.parent_id.is_some()
                         && snapshot
                             .resolve_root_track_id(&track.id)
-                            .is_some_and(|root| request.track_ids.contains(&root)))
+                            .is_some_and(|root| track_ids.contains(&root)))
             })
             .map(|track| track.id.clone())
             .collect();
-        track_ids.sort();
-        for (index, track_id) in track_ids.iter().enumerate() {
+        track_ids_for_split.sort();
+        if track_ids_for_split.len() > MAX_ID_ARRAY_ITEMS {
+            return Err(Failure::new(
+                McpErrorCode::McpResourceLimit.as_str(),
+                "split track count exceeds budget",
+            ));
+        }
+        for (index, track_id) in track_ids_for_split.iter().enumerate() {
             let mut one = snapshot.clone();
-            isolate_preview_tracks(&mut one, std::slice::from_ref(track_id))?;
+            preview::isolate_preview_tracks(&mut one, std::slice::from_ref(track_id))?;
             for clip in &mut one.clips {
                 if clip.track_id != *track_id {
                     clip.muted = true;
@@ -483,18 +855,26 @@ pub(super) fn execute_export(
                 .chars()
                 .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
                 .collect();
-            let path = dir.join(format!("{index:02}_{safe}.wav"));
-            render_wav(
+            let path = dir.join(format!("{index:02}_{safe}.{}", export_format.extension()));
+            let rendered = render_audio_atomic(
+                state,
+                control,
                 &one,
                 &path,
                 request.start_sec,
                 request.end_sec,
                 sample_rate,
                 apply_pitch_edit,
+                overwrite,
+                export_format,
+                request.quality.as_ref(),
+                cancel,
             )?;
             split_files.push(json!({
                 "track_id": track_id,
-                "output_path": path.to_string_lossy(),
+                "output_path": path_safety::path_string(&rendered.path),
+                "bytes": rendered.bytes,
+                "sha256": rendered.sha256,
             }));
         }
     }
@@ -523,21 +903,16 @@ pub(super) fn execute_export(
         _ => None,
     };
     let project_copy = if let Some(copy_path) = &project_copy_path {
-        let live = state
-            .timeline
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if stamp(state, &live, instance) != stamp(state, &snapshot, instance) {
+        if current_revision(state, instance) != revision {
             return Err(Failure::new(
                 McpErrorCode::RevisionConflict.as_str(),
                 "project changed while exporting; project copy refused",
             ));
         }
-        write_project_copy(state, copy_path, &media_map)?;
+        write_project_copy(state, control, copy_path, &media_map)?;
         Some(json!({
-            "path": copy_path.to_string_lossy(),
-            "media_dir": project_media_dir.as_ref().map(|dir| dir.to_string_lossy().to_string()),
+            "path": path_safety::path_string(copy_path),
+            "media_dir": project_media_dir.as_ref().map(|dir| path_safety::path_string(dir)),
             "snapshot_revision": revision,
         }))
     } else {
@@ -549,19 +924,256 @@ pub(super) fn execute_export(
         "start_sec": request.start_sec,
         "end_sec": request.end_sec,
         "sample_rate": sample_rate,
+        "format": export_format,
+        "quality": request.quality,
         "duration_sec": request.end_sec - request.start_sec,
-        "output_path": output.to_string_lossy(),
+        "output_path": path_safety::path_string(&rendered.path),
+        "bytes_written": rendered.bytes,
+        "sha256": rendered.sha256,
         "participating_tracks": participating,
         "split_files": split_files,
         "missing_media": missing,
         "collected_media": collected,
-        "peak_linear": peak,
-        "peak_dbfs": if peak > 0.0 { Some(20.0 * peak.log10()) } else { None },
-        "clipped_samples": clipped,
-        "sample_frames_exported": samples,
+        "peak_linear": rendered.peak,
+        "peak_dbfs": if rendered.peak > 0.0 { Some(20.0 * rendered.peak.log10()) } else { None },
+        "clipped_samples": rendered.clipped,
+        "sample_frames_exported": rendered.samples,
         "last_word": last_word,
         "last_clip": last_clip,
         "apply_pitch_edit": apply_pitch_edit,
         "project_copy": project_copy,
     }))
+}
+
+fn last_word_from_library(
+    host: &dyn McpRuntimeHost,
+    library_id: &str,
+    phrase_ids: &[String],
+) -> Option<String> {
+    let (_, library) = voicebank::library_for_query(host, library_id).ok()?;
+    for phrase_id in phrase_ids.iter().rev() {
+        let loaded = library.phrase(phrase_id)?;
+        if let Some(last) = loaded.marks.syllables.last() {
+            return Some(last.reading.clone());
+        }
+        if let Some(lyric) = &loaded.marks.lyric {
+            if let Some(last) = lyric.chars().last() {
+                return Some(last.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn execute_export_midi(
+    host: &dyn McpRuntimeHost,
+    request: ExportMidiRequest,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<Value, Failure> {
+    let state = host.state();
+    let control = host.control();
+    let instance = &control.instance_id;
+    let (snapshot, revision) = snapshot_and_stamp(state, instance);
+    if let Some(expected) = &request.expected_revision {
+        if revision != *expected {
+            return Err(Failure::new(
+                McpErrorCode::RevisionConflict.as_str(),
+                "The project changed; export refused before reading the MIDI take.",
+            )
+            .with_details(json!({ "current_revision": revision })));
+        }
+    }
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(Failure::new("MCP_CANCELLED", "MIDI export cancelled"));
+    }
+    let (clip, take, data) =
+        midi::select_midi_take(&snapshot, &request.clip_id, request.take_id.as_deref())?;
+    let mut export_data = data.clone();
+    if let Some(indices) = &request.note_indices {
+        if indices.is_empty() {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "note_indices must not be empty when provided",
+            ));
+        }
+        if indices.len() > MAX_ID_ARRAY_ITEMS {
+            return Err(Failure::new(
+                McpErrorCode::McpResourceLimit.as_str(),
+                "note_indices exceeds the item budget",
+            ));
+        }
+        let mut picked = Vec::new();
+        for index in indices {
+            if *index >= data.notes.len() {
+                return Err(Failure::new(
+                    McpErrorCode::InvalidArgument.as_str(),
+                    format!("note index {index} is out of range (len {})", data.notes.len()),
+                )
+                .with_details(json!({
+                    "index": index,
+                    "note_count": data.notes.len(),
+                    "next_action": "Read hfs_query(kind=midi_notes) and use its global index values."
+                })));
+            }
+            if !picked.contains(index) {
+                picked.push(*index);
+            }
+        }
+        picked.sort_unstable();
+        export_data.notes = picked
+            .iter()
+            .filter_map(|index| data.notes.get(*index).cloned())
+            .collect();
+        export_data.refresh_hash();
+    }
+    let output = path_safety::ensure_allowed_output(
+        state,
+        control,
+        &request.output_path,
+        "output_path",
+        request.overwrite.unwrap_or(false),
+    )?;
+    let ext = output
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    if !ext.eq_ignore_ascii_case("mid") && !ext.eq_ignore_ascii_case("midi") {
+        return Err(Failure::new(
+            McpErrorCode::InvalidArgument.as_str(),
+            "output_path must be an absolute .mid or .midi path",
+        ));
+    }
+    let bytes = hifishifter_kernel::midi_export::build_midi_take_bytes(&export_data, snapshot.bpm)
+        .map_err(|error| Failure::new(McpErrorCode::SaveFailed.as_str(), error))?;
+    let (written, total_bytes, sha256) = path_safety::write_bytes_atomic(
+        state,
+        control,
+        &request.output_path,
+        "output_path",
+        &bytes,
+        request.overwrite.unwrap_or(false),
+    )?;
+    let start = export_data
+        .notes
+        .iter()
+        .map(|note| note.start_sec)
+        .fold(f64::INFINITY, f64::min);
+    let end = export_data
+        .notes
+        .iter()
+        .map(|note| note.end_sec)
+        .fold(f64::NEG_INFINITY, f64::max);
+    Ok(json!({
+        "ok": true,
+        "snapshot_revision": revision,
+        "clip_id": clip.id,
+        "take_id": take.id,
+        "output_path": path_safety::path_string(&written),
+        "bytes_written": total_bytes,
+        "sha256": sha256,
+        "note_count": export_data.notes.len(),
+        "expression_count": export_data.expression.len(),
+        "start_sec": if start.is_finite() { Some(start) } else { None },
+        "end_sec": if end.is_finite() { Some(end) } else { None },
+        "selected_note_indices": request.note_indices,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_format_must_match_the_output_extension() {
+        let directory = std::env::temp_dir();
+        let wav = directory.join("mcp-export-contract.wav");
+        let (_, format) =
+            validate_output_path(&wav.to_string_lossy(), Some(AudioExportFormat::Wav)).unwrap();
+        assert_eq!(format, AudioExportFormat::Wav);
+        assert_eq!(
+            validate_output_path(&wav.to_string_lossy(), Some(AudioExportFormat::Mp3))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            validate_output_path(
+                &directory.join("mcp-export-contract.ogg").to_string_lossy(),
+                None
+            )
+            .unwrap_err()
+            .code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            validate_output_path("relative.wav", None).unwrap_err().code,
+            "INVALID_ARGUMENT"
+        );
+    }
+
+    #[test]
+    fn export_quality_fields_are_validated_against_the_selected_format() {
+        let quality = AudioExportQuality {
+            mp3_bitrate: Some(Mp3BitrateModeSpec::Cbr { bitrate_kbps: 128 }),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_output_spec(AudioExportFormat::Wav, Some(&quality))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        assert!(build_output_spec(AudioExportFormat::Mp3, Some(&quality)).is_ok());
+
+        let flac_quality = AudioExportQuality {
+            bit_depth: Some(AudioExportBitDepth::F32),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_output_spec(AudioExportFormat::Flac, Some(&flac_quality))
+                .unwrap_err()
+                .code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            build_output_spec(
+                AudioExportFormat::Flac,
+                Some(&AudioExportQuality {
+                    flac_compression_level: Some(9),
+                    ..Default::default()
+                })
+            )
+            .unwrap_err()
+            .code,
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            build_output_spec(
+                AudioExportFormat::Mp3,
+                Some(&AudioExportQuality {
+                    bit_depth: Some(AudioExportBitDepth::I16),
+                    ..Default::default()
+                })
+            )
+            .unwrap_err()
+            .code,
+            "INVALID_ARGUMENT"
+        );
+    }
+
+    #[test]
+    fn wav_streaming_decision_uses_the_pcm_budget_and_format() {
+        assert!(!wav_should_stream(
+            AudioExportFormat::Wav,
+            MAX_EXPORT_PCM_BYTES
+        ));
+        assert!(wav_should_stream(
+            AudioExportFormat::Wav,
+            MAX_EXPORT_PCM_BYTES + 1
+        ));
+        assert!(!wav_should_stream(
+            AudioExportFormat::Mp3,
+            MAX_EXPORT_PCM_BYTES + 1
+        ));
+    }
 }

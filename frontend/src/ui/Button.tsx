@@ -292,26 +292,28 @@ export function AppIconButton({
             className={cx("app-icon-button", className)}
             {...rest}
         >
-            {menuCaret ? (
-                // 15×15 的相对容器：图标居中，三角贴在右下角（右/下各外扩 1px，
-                // 落在按钮自身的留白里，不改变图标本体的包围盒）。
-                <Box style={{ position: "relative", width: 15, height: 15 }}>
-                    <Box
-                        style={{
-                            position: "absolute",
-                            inset: 0,
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                        }}
-                    >
-                        {withIconSize(icon, size)}
+            <span aria-hidden="true" className="contents">
+                {menuCaret ? (
+                    // 15×15 的相对容器：图标居中，三角贴在右下角（右/下各外扩 1px，
+                    // 落在按钮自身的留白里，不改变图标本体的包围盒）。
+                    <Box style={{ position: "relative", width: 15, height: 15 }}>
+                        <Box
+                            style={{
+                                position: "absolute",
+                                inset: 0,
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                            }}
+                        >
+                            {withIconSize(icon, size)}
+                        </Box>
+                        <MenuCaret />
                     </Box>
-                    <MenuCaret />
-                </Box>
-            ) : (
-                withIconSize(icon, size)
-            )}
+                ) : (
+                    withIconSize(icon, size)
+                )}
+            </span>
         </IconButton>
     );
 }

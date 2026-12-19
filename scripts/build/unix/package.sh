@@ -38,10 +38,11 @@
 #             a product archive: welcome / readme / licence / conclusion pages, one
 #             selectable choice per plug-in format, and the payload split so that "app
 #             only" is a real answer. Installs to /Applications and /Library.
-#           dist/HiFiShifter_v<version>_<os>-<arch>-uninstaller.pkg
-#             removes every file and receipt the installer wrote, system-wide and
-#             per-user. A copy also rides in the payload, so it is still on the machine
-#             after the download is gone.
+#           dist/HiFiShifter_v<version>_<os>-<arch>-uninstaller.zip
+#             Uninstall HiFiShifter.app: removes every file and receipt the installer
+#             wrote, system-wide and per-user. A copy is installed into /Applications by
+#             the unified package, so it is still on the machine after the download is
+#             gone.
 #   Plugins dist/HiFiShifter_v<version>_<os>-<arch>-plugins.tar.gz / .pkg
 #
 # Signing and notarization: once HIFISHIFTER_CODESIGN_IDENTITY is set, macOS signs with Developer
@@ -91,7 +92,7 @@ Usage: scripts/build/unix/package.sh [options]
   --app-dir=DIR         the AppDir that AppImage was built from (default: HiFiShifter.AppDir
                         next to it); it is where the binary and its libraries come from
   --app-bundle=DIR      macOS unified: install an existing .app into the pkg too
-                        (macOS always also produces the -uninstaller.pkg artifact)
+                        (macOS always also produces the -uninstaller.zip artifact)
   -h, --help
 USAGE
 }
@@ -134,6 +135,7 @@ PACKAGES_BASE="$OUT_DIR/HiFiShifter_v${PRODUCT_VERSION}_${HFS_TAG}-packages"
 PORTABLE_BASE="$PACKAGES_BASE/HiFiShifter_v${PRODUCT_VERSION}_${HFS_TAG}-portable.tar.xz"
 UNIFIED_BASE="$OUT_DIR/HiFiShifter_v${PRODUCT_VERSION}_${HFS_TAG}-unified"
 UNINSTALLER_BASE="$OUT_DIR/HiFiShifter_v${PRODUCT_VERSION}_${HFS_TAG}-uninstaller"
+UNINSTALLER_APP="$OUT_DIR/pkg-uninstaller-app/Uninstall HiFiShifter.app"
 # CFBundleVersion and pkg versions only accept dot-separated integers; the full version
 # (including -beta) travels in the artifact name and in the bundles' custom Info.plist key.
 MACOS_NUMERIC_VERSION="$(hfs_numeric_version "$PRODUCT_VERSION")"
@@ -436,6 +438,8 @@ sign_macos_pkg() {
 #   icons/, LICENSE, licenses/
 stage_linux_payload() {
     local stage="$1" app_dir="$2" lib icon
+    local docs_src="$app_dir/usr/lib/HiFiShifter/docs"
+    local skills_src="$app_dir/usr/lib/HiFiShifter/skills"
     rm -rf "$stage"
     mkdir -p "$stage/app/lib" "$stage/models" "$stage/icons"
 
@@ -460,6 +464,16 @@ stage_linux_payload() {
     command -v patchelf >/dev/null 2>&1 || die "patchelf missing (needed to point the binary at /usr/lib/HiFiShifter)"
     patchelf --set-rpath '$ORIGIN/../lib:$ORIGIN/../lib/HiFiShifter' "$stage/app/hifishifter" \
         || die "patchelf failed on $stage/app/hifishifter"
+
+    # [Why the AppDir is the source] It is the tree Tauri staged with bundle.resources and the
+    # same tree the AppImage smoke test ran against. If docs/skills are absent here the AppImage
+    # itself has no user-facing docs, so fail instead of producing a package that looks complete.
+    [ -f "$app_dir/usr/lib/HiFiShifter/docs/mcp.md" ] || die "AppDir is missing MCP docs: $docs_src/mcp.md"
+    [ -d "$skills_src/hfs-use" ] || die "AppDir is missing MCP skill scripts: $skills_src/hfs-use"
+    cp -R "$docs_src" "$stage/app/docs"
+    cp -R "$skills_src" "$stage/app/skills"
+    node "$REPO_ROOT/scripts/release/stage-mcp-docs.mjs" --check "$stage/app" \
+        || die "staged MCP docs bundle is incomplete"
 
     cp -R "$MODELS_SRC/." "$stage/models/"
     [ -f "$stage/models/models.json" ] || die "models.json missing from the model store"
@@ -669,29 +683,64 @@ ensure_macos_pkg_node_deps() {
         || die "npm ci failed: the installer pages are generated from frontend/src/i18n"
 }
 
-# The uninstaller: a product archive whose single component package carries no payload, only
-# the removal script. Published next to the installer and copied into the installer's payload.
-package_macos_uninstaller() {
-    local work="$OUT_DIR/pkg-uninstaller"
-    step "packaging the macOS uninstaller pkg"
+# The uninstaller: a small AppKit app, because a product archive cannot say "Uninstall".
+#
+# [Why not a pkg] Installer.app owns the window title prefix, the "Standard Install" page,
+# the Install button and the Installation Type sidebar; a Distribution XML has no field for
+# any of them. An uninstaller pkg is therefore an installer that deletes things. This app
+# owns every word on screen, still calls uninstall.sh as the one and only removal engine,
+# and asks for administrator rights with the standard macOS prompt.
+#
+# [Why universal] The unified package is universal; an arm64-only helper would not start on
+# the Intel Macs that package supports. Both slices are compiled here regardless of host.
+package_macos_uninstaller_app() {
+    local work="$OUT_DIR/pkg-uninstaller-app"
+    local app="$work/Uninstall HiFiShifter.app"
+    local resources="$app/Contents/Resources"
+    local executable="$app/Contents/MacOS/Uninstall HiFiShifter"
+    local source="$REPO_ROOT/scripts/release/macos-pkg/uninstaller-app/main.swift"
+    local digest
+
+    step "packaging the macOS uninstaller app"
     require_macos_pkg_tools
     ensure_macos_pkg_node_deps
+    command -v swiftc >/dev/null 2>&1 || die "swiftc missing (Xcode command line tools required)"
+    command -v lipo >/dev/null 2>&1 || die "lipo missing (Xcode command line tools required)"
+
     rm -rf "$work"
-    mkdir -p "$work/pkgs" "$work/scripts"
-    cp -f "$REPO_ROOT/scripts/release/macos-pkg/uninstall.sh" "$work/scripts/postinstall"
-    chmod +x "$work/scripts/postinstall"
-    pkgbuild --nopayload --identifier com.arounder.hifishifter.uninstaller \
-        --version "$MACOS_NUMERIC_VERSION" --scripts "$work/scripts" \
-        "$work/pkgs/uninstaller.pkg" >/dev/null || die "pkgbuild failed (uninstaller)"
-    node "$REPO_ROOT/scripts/release/build-macos-pkg.mjs" --kind=uninstall \
-        --out="$work/resources" --version="$MACOS_NUMERIC_VERSION" \
-        || die "generating the macOS uninstaller layout failed"
-    rm -f "$UNINSTALLER_BASE.pkg"
-    productbuild --distribution "$work/resources/distribution.xml" \
-        --package-path "$work/pkgs" --resources "$work/resources" \
-        "$UNINSTALLER_BASE.pkg" >/dev/null || die "productbuild failed (uninstaller)"
-    rm -rf "$work"
-    sign_macos_pkg "$UNINSTALLER_BASE.pkg"
+    mkdir -p "$app/Contents/MacOS" "$resources"
+
+    swiftc -O -target arm64-apple-macos11.0 "$source" -o "$work/uninstaller-arm64" \
+        || die "swiftc failed for the uninstaller app (arm64)"
+    swiftc -O -target x86_64-apple-macos11.0 "$source" -o "$work/uninstaller-x86_64" \
+        || die "swiftc failed for the uninstaller app (x86_64)"
+    lipo -create "$work/uninstaller-arm64" "$work/uninstaller-x86_64" -output "$executable" \
+        || die "lipo failed for the uninstaller app"
+    chmod 755 "$executable"
+    hfs_is_universal "$executable" || die "the uninstaller app is not universal"
+
+    sed -e "s/@VERSION@/$MACOS_NUMERIC_VERSION/g" \
+        "$REPO_ROOT/scripts/release/macos-pkg/uninstaller-app/Info.plist.in" \
+        > "$app/Contents/Info.plist"
+
+    cp -f "$REPO_ROOT/scripts/release/macos-pkg/uninstall.sh" "$resources/uninstall.sh"
+    chmod 755 "$resources/uninstall.sh"
+
+    node "$REPO_ROOT/scripts/release/build-macos-pkg.mjs" --kind=uninstaller-app \
+        --out="$resources" --version="$MACOS_NUMERIC_VERSION" \
+        || die "generating the uninstaller app's Localizable.strings failed"
+
+    hfs_sign_bundle "$app" "$executable"
+    codesign --verify --deep --strict "$app" \
+        || die "the uninstaller app's signature does not verify"
+
+    rm -f "$UNINSTALLER_BASE.zip" "$UNINSTALLER_BASE.zip.sha256"
+    ditto -c -k --keepParent "$app" "$UNINSTALLER_BASE.zip" \
+        || die "zipping the uninstaller app failed"
+    digest="$(hfs_sha256 "$UNINSTALLER_BASE.zip")"
+    printf '%s  %s\n' "$digest" "$(basename "$UNINSTALLER_BASE.zip")" \
+        > "$UNINSTALLER_BASE.zip.sha256"
+    log "artifact $(du -h "$UNINSTALLER_BASE.zip" | cut -f1): $UNINSTALLER_BASE.zip"
 }
 
 # macOS unified: /Applications/HiFiShifter.app + VST3 + CLAP + one shared model store.
@@ -710,8 +759,8 @@ package_macos_unified() {
     [ -d "$APP_BUNDLE" ] || die "--app-bundle directory does not exist: $APP_BUNDLE"
     [ "$(basename "$APP_BUNDLE")" = "HiFiShifter.app" ] \
         || die "--app-bundle must be HiFiShifter.app: $APP_BUNDLE"
-    [ -f "$UNINSTALLER_BASE.pkg" ] \
-        || die "the uninstaller pkg is missing: $UNINSTALLER_BASE.pkg"
+    [ -d "$UNINSTALLER_APP" ] \
+        || die "the uninstaller app is missing: $UNINSTALLER_APP"
 
     rm -rf "$work"
     mkdir -p "$pkgs" \
@@ -725,14 +774,23 @@ package_macos_unified() {
     cp -R "$APP_BUNDLE" "$app_root/Applications/"
     app="$app_root/Applications/HiFiShifter.app"
     hfs_strip_models_to_manifest "$app/Contents/Resources/models"
+    # The macOS App is built by Tauri's bundler, so bundle.resources should have staged these.
+    # Verify the copied bundle before signing: a signature must not hide a missing docs bundle.
+    node "$REPO_ROOT/scripts/release/stage-mcp-docs.mjs" --check "$app/Contents/Resources" \
+        || die "macOS App bundle is missing the MCP docs/skills bundle"
     hfs_sign_bundle "$app" "$app/Contents/MacOS/HiFiShifter"
 
-    # Licences and the uninstaller ride with the App component: it cannot be deselected, so
-    # they are always there, and the removal script deletes them together with it.
+    # The uninstaller app rides in the same component as the App: it cannot be deselected, so
+    # it is always there, and the removal script deletes the whole component together with it.
+    cp -R "$UNINSTALLER_APP" "$app_root/Applications/"
+    hfs_sign_bundle \
+        "$app_root/Applications/Uninstall HiFiShifter.app" \
+        "$app_root/Applications/Uninstall HiFiShifter.app/Contents/MacOS/Uninstall HiFiShifter"
+
+    # Licences ride with the App component: it cannot be deselected, so they are always there.
     mkdir -p "$shared"
     cp -f "$REPO_ROOT/LICENSE" "$shared/LICENSE"
     cp -R "$REPO_ROOT/licenses" "$shared/licenses"
-    cp -f "$UNINSTALLER_BASE.pkg" "$shared/Uninstall HiFiShifter.pkg"
 
     cp -R "$MODELS_SRC/." \
         "$models_root/Library/Application Support/HiFiShifter/models/$MODEL_VERSION/"
@@ -757,7 +815,8 @@ package_macos_unified() {
     fi
 
     macos_component_pkg app "$app_root" "$pkgs/app.pkg" \
-        "Applications/HiFiShifter.app"
+        "Applications/HiFiShifter.app" \
+        "Applications/Uninstall HiFiShifter.app"
     macos_component_pkg models "$models_root" "$pkgs/models.pkg"
     if wants vst3; then
         macos_component_pkg vst3 "$vst3_root" "$pkgs/vst3.pkg" \
@@ -809,9 +868,9 @@ if [ -n "$MERGE_APP_ARCH" ]; then merge_app_arch "$MERGE_APP_ARCH"; fi
 if [ "$HFS_OS" = "linux" ]; then
     if [ -n "$APPIMAGE" ]; then package_linux_packages; else package_linux_plugins; fi
 else
-    # The uninstaller comes first: the unified package embeds a copy of it, and a
+    # The uninstaller app comes first: the unified package embeds a copy of it, and a
     # plugins-only package still needs one published next to it.
-    package_macos_uninstaller
+    package_macos_uninstaller_app
     if [ -n "$APP_BUNDLE" ]; then package_macos_unified; else package_macos_plugins; fi
 fi
 

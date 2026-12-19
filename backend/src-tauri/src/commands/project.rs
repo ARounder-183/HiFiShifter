@@ -1115,7 +1115,7 @@ fn switch_safety_invalidate_clip_caches(clip_id: &str) {
     crate::formant_cache::invalidate_formant_cache_for_clip(clip_id);
 }
 
-pub(super) fn new_project(
+pub(crate) fn new_project(
     state: State<'_, AppState>,
     window: Window,
 ) -> crate::models::TimelineStatePayload {
@@ -1190,7 +1190,7 @@ pub(super) fn open_project_dialog(app: &tauri::AppHandle) -> serde_json::Value {
     }
 }
 
-pub(super) fn open_project(
+pub(crate) fn open_project(
     state: State<'_, AppState>,
     window: Window,
     project_path: String,
@@ -1401,7 +1401,7 @@ pub(super) fn open_project(
     }
 }
 
-pub(super) fn save_project(
+pub(crate) fn save_project(
     app: &tauri::AppHandle,
     state: State<'_, AppState>,
     window: Window,
@@ -1696,7 +1696,7 @@ fn detect_save_target_version_conflict(path: &Path) -> Option<u32> {
 
 /// 保存到指定路径；若目标已存在版本不同的 HiFiShifter 工程文件，先返回
 /// 版本冲突信号而不直接覆盖，由前端弹出确认窗口（force=true 表示已确认）。
-pub(super) fn save_project_to_path(
+pub(crate) fn save_project_to_path(
     state: State<'_, AppState>,
     window: Window,
     project_path: String,

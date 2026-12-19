@@ -30,6 +30,7 @@ import {
     endParamUndoGroup,
     resetParamUndoGroupStateForTests,
     withParamUndoGroup,
+    withParamUndoGroupAwaitBegin,
 } from "./withParamUndoGroup";
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -86,6 +87,25 @@ describe("withParamUndoGroup", () => {
 
         releaseBegin();
         await pending;
+        expect(mocks.endUndoGroup).toHaveBeenCalledTimes(1);
+    });
+
+    it("awaitBegin 版本等开组回执后才执行 body（精确输入只留一个撤销步）", async () => {
+        let releaseBegin!: () => void;
+        mocks.beginUndoGroup.mockImplementation(
+            () =>
+                new Promise((resolve) => {
+                    releaseBegin = () => resolve({ ok: true });
+                }),
+        );
+        const body = vi.fn(async () => "written");
+        const pending = withParamUndoGroupAwaitBegin("param_curve", body);
+
+        await flush();
+        expect(body).not.toHaveBeenCalled();
+
+        releaseBegin();
+        await expect(pending).resolves.toBe("written");
         expect(mocks.endUndoGroup).toHaveBeenCalledTimes(1);
     });
 

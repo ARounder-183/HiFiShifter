@@ -18,6 +18,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { ProcessorParamDescriptor } from "../../../../types/api";
+import { I18nProvider } from "../../../../i18n/I18nProvider";
 import { NEVER_HIDE_TIER } from "../../shared/toolbarOverflow";
 import { ParamButtons } from "./ParamButtons";
 
@@ -76,7 +77,11 @@ afterEach(() => {
 
 function renderAt(tier: number, overrides: Partial<Model> = {}): HTMLElement {
     act(() => {
-        root.render(<ParamButtons m={model({ toolbarTier: tier, ...overrides })} />);
+        root.render(
+            <I18nProvider>
+                <ParamButtons m={model({ toolbarTier: tier, ...overrides })} />
+            </I18nProvider>,
+        );
     });
     return container;
 }

@@ -12,7 +12,7 @@ HiFiShifter 是一款图形化人声编辑与合成工具。它支持多轨道�
   如果你是 Windows 用户，且不知道 `x86_64` 与 `arm64` 有什么区别，请选择 `x86_64` 版本。只有你清楚地了解 `arm64` 是什么，并且你确实拥有一台 Windows ARM 设备，则可以下载使用 `arm64` 版。
 
 - macOS 版本提供的是未经过签名的三合一 `pkg` 安装包，一个 `macos-universal` 包同时适用于 Intel 与 Apple Silicon。安装向导会列出要装的东西：`独立 App` 与 `模型库` 必装（App 内没有单独的模型下载），`VST3` 与 `CLAP` 可以只勾选你的 DAW 支持的那个。因为暂未签名，安装时需要经过一个比较复杂的步骤来允许安装。  
-  装完之后 `/Library/Application Support/HiFiShifter` 里有一份卸载包（`Uninstall HiFiShifter.pkg`），也可以直接下载同版本的 `-uninstaller.pkg`；它会移除 App、插件、模型库与缓存，工程文件、音频文件、你的设置与自备模型不动。  
+  装完之后 `/Applications/Uninstall HiFiShifter.app` 可以一键卸载（同版本的 `-uninstaller.zip` 也可以单独下载）；它会移除 App、插件、模型库与缓存，工程文件、音频文件、你的设置与自备模型不动。  
   如果安装后提示文件已损坏，按以下步骤操作：
     1. 终端输入 `xattr -cr /Applications/HiFiShifter.app`；
     2. 通过系统设置允许运行 `系统设置` -> `隐私与安全性` -> 点击 `仍要打开`。
@@ -1039,7 +1039,7 @@ REAPER 按**轨道**管理 ARA 插件：它只会把插件所在**那一条轨�
 - 参数没有生效，或重新打开工程后不一致：保留工程副本和状态栏上的错误信息，先不要覆盖工程，也不要反复强制重新载入。
 - 出现内存不足的提示：表示这次没有执行气声分离，`气声分离` 相关的效果不会被静默忽略；可以改用更短的素材，或先关闭 `气声分离`。
 - 需要提交日志或排查问题：插件日志与独立 App 的日志**放在同一个目录**（插件按格式与宿主分文件（`plugin-vst3-reaper.log` / `plugin-clap-reaper.log`），独立 App 是 `hifishifter.log`，文件名不同，互不覆盖、各自轮转）。菜单 `帮助 → 打开日志文件夹` 会替你打开这个文件夹；若宿主环境不允许，则显示路径供你复制。`帮助 → 导出诊断信息...` 与 `选项 → 推理设备基准测试` 属于独立 App，插件里不可用。
-- 卸载：Windows 装的是安装器版本时，在「程序和功能 / 已安装的应用」里卸载 HiFiShifter；macOS 运行 `/Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg`（或同版本的 `-uninstaller.pkg`）；Linux 用包管理器卸载 —— `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型库随后 `sudo apt autoremove` 清掉）或对应的 `dnf remove`，便携包装的则运行 `~/.local/bin/hifishifter-uninstall`。这些卸载入口会移除本体、插件、共享模型库与缓存（设置、工程与自备模型保留）；手动拷贝的版本删除 `HiFiShifter.vst3` 文件夹即可。手动拷贝时设置与共享模型库会保留（见[模型文件与共享](#模型文件与共享)）。
+- 卸载：Windows 装的是安装器版本时，在「程序和功能 / 已安装的应用」里卸载 HiFiShifter；macOS 打开 `/Applications/Uninstall HiFiShifter.app`（同版本的 `-uninstaller.zip` 里也有）；Linux 用包管理器卸载 —— `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型库随后 `sudo apt autoremove` 清掉）或对应的 `dnf remove`，便携包装的则运行 `~/.local/bin/hifishifter-uninstall`。这些卸载入口会移除本体、插件、共享模型库与缓存（设置、工程与自备模型保留）；手动拷贝的版本删除 `HiFiShifter.vst3` 文件夹即可。手动拷贝时设置与共享模型库会保留（见[模型文件与共享](#模型文件与共享)）。
 
 ### 从独立 App 连接宿主
 
@@ -1095,3 +1095,40 @@ AppImage 不自带 WebKit 与图形栈，遇到起不来时按下面顺序排查
 - 环境变量 `HIFISHIFTER_GDK_BACKEND=x11|wayland`：覆盖 AppImage 默认强制的 `x11`。
 - 环境变量 `HIFISHIFTER_SAFE_GL=1`：关闭 WebKit 合成器并强制软件渲染（GPU 驱动异常时的应急开关）。
 - 在终端运行 `HiFiShifter --benchmark`：直接执行推理设备基准测试并以 JSON 格式输出结果。
+
+## 十、Agent MCP（本机 Agent 连接）
+
+HiFiShifter 独立 App 可以作为本机 MCP 服务，让支持 MCP 的 Agent 查看和编辑当前工程、处理 MIDI、离线试听并导出。它默认只读，需要你在设置里明确开启编辑和目录权限；只监听本机回环地址，访问令牌默认关闭，可在设置中自行开启。
+
+### 开启与连接
+
+1. 打开需要处理的工程，再打开 **选项 → Agent MCP**。
+2. 打开 **允许 Agent 连接**。服务在 `127.0.0.1` 上监听首选端口（默认 39393；展开**高级设置**可改为 1–65535，或设为 0 表示自动空闲端口）；首选端口被占用时自动改用空闲回环端口。访问令牌默认关闭，在高级设置里开启“启用访问令牌”；开启后每次启用都会生成新的访问 token。
+3. 在窗口的“连接 Agent”区按 Agent 的可视化 MCP 表单填写：名称、启动命令、参数（本地命令）或 URL、认证（URL）；点字段旁的“复制”可直接粘贴。也可点 **复制连接配置** 复制完整 JSON（开启访问令牌时包含 `url` 与 `headers.Authorization: Bearer ...`；未开启时只有 `url`）。只支持 stdio 的客户端请用**高级设置**里的 **复制本地命令配置**。
+   - **stdio 桥**：配置 `command` 为 HiFiShifter 可执行文件，参数 `--mcp-stdio`。桥接进程不会打开新窗口，会自动寻址当前实例；开启访问令牌时会自动携带 token。插件对话框复制的是随包携带的 `hfs-mcp-bridge --mcp-plugin`。当所连接的服务退出或插件 target 关闭时，桥进程会在约 30 秒宽限期后自动退出。
+4. 在**高级设置**里点击 **测试本机服务**。
+5. 权限、允许目录、访问令牌开关与“启动 HiFiShifter 时自动启用 MCP”会保存到首选项，重启后继续生效。
+
+### 权限与允许目录
+
+- 默认只读：Agent 可以查看工程、查询能力、生成预览和读取授权目录，但不能修改工程、控制选区/播放或覆盖文件。
+- **允许 Agent 修改当前工程**：允许 `hfs_edit`、撤销/重做、记事本与音源库审核写入。Agent 默认不能撤销人类步骤；需要它代撤销时它会先询问你。
+- **允许 Agent 控制选区与播放**：允许改变选区、活动参数、工具、时间窗与播放位置。
+- **允许覆盖已有文件**：默认关闭。即使打开，当前工程文件与项目引用的源媒体也永远不会被覆盖。
+- **允许访问的文件夹**：Agent 的预览、导出、工程副本、`.mid` 读写与音源库文件都只能位于这里，或位于 App 私有的 MCP 输出目录。未添加文件夹时只能使用私有目录。
+- 权限修改立即生效；Agent 不能自行扩大权限。
+
+### 活动、撤销与停止
+
+- 主界面状态条会显示 MCP 已开启、Agent 已连接、正在编辑/渲染/等待等状态；点击状态条可打开 MCP 设置。
+- Agent 每次提交编辑后会出现可撤销提示。撤销历史会把这些步骤标为“Agent：…”，并可用“撤销 Agent 最近一步”撤回；人类步骤不受影响。
+- 点击 **停止 MCP 服务** 或关闭 App 后，连接立即失效；开启访问令牌时，旧 token 也会失效，重新启用会换新 token，请重新复制配置。Agent 的预览、导出、工程副本和已保存文件仍保留在磁盘上。
+- MCP 不能使用任意 shell/Tauri 命令，不能删除源文件，也不能整份覆盖工程 JSON。
+
+### 常见问题
+
+- **客户端提示 401**：访问令牌已开启且重新启用后 token 已轮换，请从 App 重新复制配置。不要把 token 放进 URL 或共享给他人。
+- **提示只读或权限不足**：在 **选项 → Agent MCP** 打开对应权限；按错误里的 `next_action` 操作。
+- **提示找不到工程或实例**：确认对应工程窗口的 MCP 仍启用；用 `--mcp-project=<工程名或路径>` 精确指定，未命中时不会连接到其它实例。
+- **预览或导出失败**：把目标目录加入“允许访问的文件夹”，或改到该目录/私有输出目录内；已有文件需要“允许覆盖已有文件”并在调用里显式覆盖。
+- **Agent 读不到指南**：让 Agent 调用 `hfs_get_guide(topic="start")`，或打开对话框里的“打开 MCP 文档”。指南和脚本随安装包分发。
