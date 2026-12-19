@@ -4,6 +4,7 @@
 > 当前工具数：**25**
 > 机器可读 Schema：[`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)
 > 使用流程与设计说明：[`docs/mcp.md`](mcp.md)
+> 语言约定：本页规范正文为简体中文；工具名、字段名、错误码、枚举和 JSON 标识保持英文。
 
 本文档按**当前代码实现**汇总 MCP 服务暴露的全部工具、请求字段、通用嵌套类型、主要返回字段与错误码。`tools/list` 返回的 Schema 是运行时权威；本文档与 Schema 快照不一致时，以 `tools/list` / Schema 快照为准。
 

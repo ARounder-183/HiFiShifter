@@ -86,4 +86,5 @@ pwsh scripts/checks/run-rust-gates.ps1
 - Plugin internals: [`backend/hifishifter-plugin/AGENTS.md`](backend/hifishifter-plugin/AGENTS.md)
 - Frontend & render kernels: [`frontend/AGENTS.md`](frontend/AGENTS.md)
 - App MCP: [`docs/mcp.md`](docs/mcp.md)
+- MCP / Agent 文档治理与语言策略: [`docs/documentation-governance.md`](docs/documentation-governance.md)
 - Domain skills in `.github/skills/`: `hfs-ipc-command-wiring`, `hfs-coordinate-axes`, `hfs-plugin-ffi-safety`.

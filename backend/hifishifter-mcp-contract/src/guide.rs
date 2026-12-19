@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-pub const GUIDE_VERSION: &str = "2026-12-19.4";
+pub const GUIDE_VERSION: &str = "2026-12-19.5";
 pub const RESOURCE_REFERENCE_MCP: &str = "hifishifter://reference/mcp";
 pub const RESOURCE_REFERENCE_API: &str = "hifishifter://reference/mcp-api";
 pub const GUIDE_RESOURCE_PREFIX: &str = "hifishifter://guide/";
@@ -196,88 +196,25 @@ pub fn prompt_messages(name: &str) -> Option<(&'static str, String)> {
 
 /// Markdown guide for the plug-in MCP surface. The App start guide describes
 /// App-only workflows and is not accurate inside a DAW host process.
-pub const PLUGIN_START_MARKDOWN: &str = r#"# HiFiShifter plug-in MCP quick start
+pub const PLUGIN_START_MARKDOWN: &str = r#"# HiFiShifter 插件版 MCP 快速开始
 
-You are connected to the HiFiShifter plug-in MCP Hub inside the DAW host process.
-The Hub serves HiFiShifter editing sessions — ARA documents and Capture sessions — not a
-standalone App project. For UI automation through the accessibility tree, read
-`hfs_get_guide(topic="computer-use")` first.
+你已连接到 DAW 宿主进程内的 HiFiShifter 插件版 MCP Hub。该 Hub 服务的是 HiFiShifter 编辑会话——ARA 文档和 Capture 会话——不是独立 App 工程。若要通过无障碍树做 UI 自动化，请先读 `hfs_get_guide(topic="computer-use")`。
 
-1. Call `hfs_list_targets`. Each live HiFiShifter editing session is a target:
-   an ARA document (`kind: "ara-document"`) or a Capture session
-   (`kind: "capture"`). `target_id` is opaque; it is only valid in this host
-   process and changes when the session is reopened. A Capture target appears
-   after `capture_stop` or after that Capture instance's editor has opened;
-   `hfs_list_targets` never creates a session.
-2. If exactly one target exists, the first target-scoped call binds it and reports
-   `selected_by: "sole"`. If more than one exists, calls return
-   `MCP_TARGET_REQUIRED` with candidates; call `hfs_use_target(target_id=...)` to
-   bind this MCP session. Pass `target_id: null` to unbind. The binding is per MCP
-   session and never changes another session or target.
-3. Call `hfs_get_context`. Read `revision`, `permissions`, `host_kind`,
-   `host_capabilities` and `tool_availability`. There is no implicit "current
-   target": never guess the most recently active target. `tool_availability`
-   is computed for this target (a Capture target has no `transport_control` and
-   uses local history).
-4. Read data with `hfs_query`. Supported kinds in v1: timeline, tracks, clips,
-   playback, settings, history, render, notebook, curve, static, midi_take.
-5. The user grants target permissions in the plug-in Agent MCP dialog. The
-   default is read-only. A closed target returns `MCP_TARGET_GONE`; the binding
-   is cleared and never falls back to another target.
-6. Tools that exist only in the standalone App return
-   `MCP_UNSUPPORTED_IN_PLUGIN`. Host capability gaps return
-   `MCP_HOST_CAPABILITY_UNAVAILABLE`. Do not assume the App tool set is available.
-7. With `permissions.edit_document: true`, `hfs_edit` commits curve, static
-   parameter and track mix edits (`write_curve`, `restore_curve`,
-   `transform_curve`, `set_static`, `patch_track`). A Capture target can
-   additionally change track name/colour, the tempo map (`set_tempo`) and
-   parameter blocks (`set_param_blocks`); those persist through the Capture
-   component state. Every edit needs `expected_revision` (the whole-target
-   revision from `hfs_get_context`) and a unique `idempotency_key`;
-   `expected_scope` is rejected. Clip/track geometry, MIDI notes and project
-   length always fail the whole batch with `MCP_HOST_CAPABILITY_UNAVAILABLE`
-   (Capture geometry is projected from the capture store); nothing is partially
-   applied.
-8. With `permissions.control_ui`, `hfs_editor_view` reads or updates the attached
-   editor view (it returns `VIEW_UNAVAILABLE` when no view is attached) and
-   `hfs_transport` plays/stops/seeks only when the host advertises
-   `transport_control`. `hfs_settings` can read settings and, with
-   `edit_document`, set the project stretch override; `hfs_notebook` can read
-   and, with `edit_document`, upsert/remove fenced Agent sections.
-9. `hfs_history` can undo/redo Agent steps on local-history targets. A Capture
-   target always has local history, so Agent steps can be undone; when the DAW
-   owns this target's undo stack, it returns
-   `MCP_HOST_CAPABILITY_UNAVAILABLE`; use the DAW's own undo then.
-10. `hfs_render_preview` (bounded to 30 s WAV), `hfs_export_audio`
-    (`wav`/`mp3`/`flac`) and `hfs_export_midi` (`.mid`/`.midi`) work on this
-    target's mapped timeline, not on the whole DAW project. `hfs_export_audio`
-    requires explicit `track_ids` and rejects `split_tracks_dir`,
-    `collect_media_dir`, `project_copy_path` and voicebank fields with
-    `MCP_UNSUPPORTED_IN_PLUGIN`. Outputs must be inside an authorized
-    `file_roots` folder or the plug-in's private output workspace
-    (`hfs_set_workspace`); overwriting also needs `allow_overwrite: true` plus
-    `overwrite: true`. Preview/export is process-wide concurrency 1, honours
-    MCP request cancellation, and never overwrites source media.
-11. Project lifecycle, voicebank, planning and compare workflows remain App-only
-    and return `MCP_UNSUPPORTED_IN_PLUGIN`.
+1. 调用 `hfs_list_targets`。每个 live 的 HiFiShifter 编辑会话都是一个 target：ARA 文档（`kind: "ara-document"`）或 Capture 会话（`kind: "capture"`）。`target_id` 是不透明的，只在当前宿主进程内有效，并在会话重新打开后改变。Capture target 在 `capture_stop` 之后或该 Capture 实例的编辑器打开后出现；`hfs_list_targets` 从不创建会话。
+2. 若恰好只有一个 target，第一个按 target 限定的调用会自动绑定它，并报告 `selected_by: "sole"`。若有多个，调用会返回 `MCP_TARGET_REQUIRED` 及候选列表；调用 `hfs_use_target(target_id=...)` 绑定当前 MCP 会话。传 `target_id: null` 解绑。绑定只属于当前 MCP 会话，绝不会改变其他会话或 target。
+3. 调用 `hfs_get_context`。读取 `revision`、`permissions`、`host_kind`、`host_capabilities` 和 `tool_availability`。没有隐式的“当前 target”：绝不要猜最近活跃的 target。`tool_availability` 按该 target 计算（Capture target 没有 `transport_control`，使用本地历史）。
+4. 用 `hfs_query` 读数据。v1 支持的 kind：timeline、tracks、clips、playback、settings、history、render、notebook、curve、static、midi_take。
+5. 用户在插件版 Agent MCP 对话框中按 target 授予权限。默认只读。target 已关闭时返回 `MCP_TARGET_GONE`；绑定被清除，绝不会回退到其他 target。
+6. 仅独立 App 存在的工具返回 `MCP_UNSUPPORTED_IN_PLUGIN`。宿主能力缺口返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`。不要假设 App 的工具集可用。
+7. 当 `permissions.edit_document: true` 时，`hfs_edit` 可提交曲线、静态参数和轨道混音编辑（`write_curve`、`restore_curve`、`transform_curve`、`set_static`、`patch_track`）。Capture target 还可修改轨道名称/颜色、速度图（`set_tempo`）和参数块（`set_param_blocks`）；这些通过 Capture 组件状态持久化。每次编辑都需要 `expected_revision`（来自 `hfs_get_context` 的整个 target revision）和唯一的 `idempotency_key`；`expected_scope` 会被拒绝。片段/轨道几何、MIDI 音符和工程长度总是让整批以 `MCP_HOST_CAPABILITY_UNAVAILABLE` 失败（Capture 几何由捕获存储投影）；不会部分应用。
+8. 当 `permissions.control_ui` 时，`hfs_editor_view` 可读取或更新已附着的编辑器视图（没有附着视图时返回 `VIEW_UNAVAILABLE`）；`hfs_transport` 仅在宿主声明 `transport_control` 时播放/停止/定位。`hfs_settings` 可读设置，并在 `edit_document` 下设置工程拉伸 override；`hfs_notebook` 可读，并在 `edit_document` 下插入/更新/移除带围栏的 Agent 章节。
+9. `hfs_history` 可在本地历史 target 上撤销/重做 Agent 步骤。Capture target 始终使用本地历史，因此 Agent 步骤可以撤销；当 DAW 拥有该 target 的撤销栈时，返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`，请改用 DAW 自己的撤销。
+10. `hfs_render_preview`（最长 30 秒 WAV）、`hfs_export_audio`（`wav`/`mp3`/`flac`）和 `hfs_export_midi`（`.mid`/`.midi`）作用于该 target 映射的时间线，不是整个 DAW 工程。`hfs_export_audio` 必须显式传 `track_ids`，并以 `MCP_UNSUPPORTED_IN_PLUGIN` 拒绝 `split_tracks_dir`、`collect_media_dir`、`project_copy_path` 和 voicebank 字段。输出必须位于已授权的 `file_roots` 文件夹或插件私有输出工作区（`hfs_set_workspace`）；覆盖还需要 `allow_overwrite: true` 加 `overwrite: true`。预览/导出在进程内并发为 1，遵循 MCP 请求取消，且绝不覆盖源媒体。
+11. 工程生命周期、voicebank、计划与 compare 工作流仍为 App-only，返回 `MCP_UNSUPPORTED_IN_PLUGIN`。
 
-stdio clients: `HiFiShifter --mcp-stdio --mcp-plugin` follows the unique live
-plug-in target without hard-coding a target_id: when exactly one plug-in host has
-exactly one live target the bridge connects, injects the lease token and binds
-that MCP session with `hfs_use_target`; zero targets, several hosts or several
-targets fail closed with the candidate list (it never falls back to the App or to
-another target). After a host restart the same selector re-resolves the unique
-target. `--mcp-plugin --mcp-target=<target_id>` is an exact, pinned selection.
-`HiFiShifter --mcp-stdio --mcp-target=<target_id>` also connects to the Hub that
-owns that live target and injects its lease token; a missing or closed target
-fails initialization and the bridge never forwards an unbound session. Without
---mcp-target/--mcp-plugin, the bridge selects standalone App leases only.
-`--mcp-target` and `--mcp-plugin` cannot be combined with `--mcp-project`,
-`--mcp-url` or `--mcp-token-file`.
+stdio 客户端：`HiFiShifter --mcp-stdio --mcp-plugin` 跟随唯一的 live 插件 target，无需硬编码 target_id：当恰好一个插件 host 只有一个 live target 时，桥接会连接、注入租约 token，并用 `hfs_use_target` 绑定该 MCP 会话；零个 target、多个 host 或多个 target 时，会带候选列表失败关闭（绝不回退到 App 或其他 target）。宿主重启后，同一选择器会重新解析唯一 target。`--mcp-plugin --mcp-target=<target_id>` 是精确的固定选择。`HiFiShifter --mcp-stdio --mcp-target=<target_id>` 也会连接到拥有该 live target 的 Hub 并注入其租约 token；target 缺失或已关闭时初始化失败，桥接绝不转发未绑定的会话。未带 `--mcp-target`/`--mcp-plugin` 时，桥接只选择独立 App 租约。`--mcp-target` 和 `--mcp-plugin` 不能与 `--mcp-project`、`--mcp-url` 或 `--mcp-token-file` 同时使用。
 
-Scope tokens: the plug-in has no per-root-track scope revisions in v1;
-`scope_revisions` is null and `scope_cas` is false. Whole-target `revision` is
-the only freshness token.
+作用域令牌：插件 v1 没有按根轨的 scope revision；`scope_revisions` 为 null，`scope_cas` 为 false。整个 target 的 `revision` 是唯一的新鲜度令牌。
 "#;
 
 /// Guide document for `hfs_get_guide(topic="start")` on the plug-in surface.
@@ -317,6 +254,13 @@ mod tests {
         assert!(guide_document("computer-use")
             .expect("computer-use document")
             .markdown
-            .contains("accessibility tree"));
+            .contains("无障碍树"));
+    }
+
+    #[test]
+    fn plugin_start_guide_uses_canonical_chinese() {
+        let document = plugin_start_document();
+        assert!(document.markdown.contains("你已连接到"));
+        assert!(document.markdown.contains("无障碍树"));
     }
 }
