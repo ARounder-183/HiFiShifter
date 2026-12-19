@@ -365,6 +365,43 @@ pub fn disable() -> Value {
     status()
 }
 
+/// Stop the Hub for module unload and wait (bounded) for its network thread.
+///
+/// `disable()` detaches the join helper because it runs on the host UI thread.
+/// Module unload cannot detach: the server thread still executes code in this
+/// module. This variant removes the lease immediately and waits up to
+/// `timeout` for the server thread to finish; it returns false when the thread
+/// did not stop in time.
+pub fn shutdown_for_module_unload(timeout: Duration) -> bool {
+    let running = {
+        let mut guard = lock_hub();
+        let Some(running) = guard.take() else {
+            return true;
+        };
+        running.cancel.cancel();
+        if let Some(dir) = discovery_dir() {
+            discovery::remove_instance_record(&dir, &running.instance_id);
+        }
+        shared().reset();
+        running
+    };
+    let Some(thread) = running.thread else {
+        return true;
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if thread.is_finished() {
+            let _ = thread.join();
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            crate::log_line("[mcp] plug-in MCP Hub thread did not stop before module unload");
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn target_status_json(target: &targets::Target, is_current: bool) -> Value {
     let bootstrap = crate::editor::bootstrap_capabilities(Some(&target.owner), "mcp");
     let permissions = shared().permissions(&target.target_id);
@@ -1004,4 +1041,26 @@ fn enable_publishes_a_plugin_host_lease_and_disable_removes_it() {
     assert!(discovery::list_instance_records(&dir)
         .iter()
         .all(|record| record.instance_id != instance_id));
+}
+
+#[test]
+fn module_unload_shutdown_stops_the_hub_and_removes_its_lease() {
+    reset_settings(false);
+    let _ = disable();
+    enable().expect("enable hub");
+    let Some(dir) = discovery_dir() else {
+        disable();
+        return;
+    };
+    let instance_id = {
+        let guard = lock_hub();
+        guard.as_ref().expect("running hub").instance_id.clone()
+    };
+    assert!(discovery::record_path(&dir, &instance_id).exists());
+
+    assert!(shutdown_for_module_unload(Duration::from_secs(5)));
+    assert_eq!(status()["enabled"], false);
+    assert!(!discovery::record_path(&dir, &instance_id).exists());
+    assert!(lock_hub().is_none());
+    assert!(shutdown_for_module_unload(Duration::from_secs(5)));
 }

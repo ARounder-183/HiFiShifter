@@ -241,7 +241,7 @@ pub fn list_instance_records(registry_dir: &Path) -> Vec<InstanceRecord> {
         }
         if let Ok(bytes) = std::fs::read(&path) {
             if let Ok(rec) = serde_json::from_slice::<InstanceRecord>(&bytes) {
-                if rec.is_fresh(now) && pid_is_alive(rec.pid) {
+                if record_is_live(&rec, now) {
                     records.push(rec);
                 } else {
                     let _ = std::fs::remove_file(&path);
@@ -251,6 +251,56 @@ pub fn list_instance_records(registry_dir: &Path) -> Vec<InstanceRecord> {
     }
     records.sort_by_key(|record| std::cmp::Reverse(record.updated_at_unix_ms));
     records
+}
+
+/// True when a discovery record is fresh and its owning process still exists.
+///
+/// A clean shutdown removes the lease; a crash leaves the record behind, so
+/// the PID check and the lease TTL are both part of deciding that the server
+/// is really gone.
+pub fn record_is_live(record: &InstanceRecord, now_ms: u64) -> bool {
+    record.is_fresh(now_ms) && pid_is_alive(record.pid)
+}
+
+/// Whether some live discovery lease advertises `endpoint` and, when given, a
+/// document target `target_id`.
+///
+/// This is the stdio bridge's read-only server-liveness probe. Unlike
+/// [`list_instance_records`] it never prunes or rewrites lease files. The
+/// bridge resolves its endpoint from one of these leases, so the same lease
+/// is also the natural lifetime record of the server it proxies: the App
+/// removes its lease on stop, the plug-in Hub removes its lease on disable and
+/// rewrites `documents[]` when a target closes.
+pub fn live_lease_advertises(registry_dir: &Path, endpoint: &str, target_id: Option<&str>) -> bool {
+    let now = now_unix_ms();
+    let Ok(entries) = std::fs::read_dir(registry_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if entry.path().extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(entry.path()) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<InstanceRecord>(&bytes) else {
+            continue;
+        };
+        if record.endpoint != endpoint || !record_is_live(&record, now) {
+            continue;
+        }
+        if let Some(target_id) = target_id {
+            if !record
+                .documents
+                .iter()
+                .any(|document| document.target_id == target_id)
+            {
+                continue;
+            }
+        }
+        return true;
+    }
+    false
 }
 
 fn comparable_project_path(value: &str) -> String {

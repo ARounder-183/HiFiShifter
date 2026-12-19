@@ -10,6 +10,7 @@
 //! session rather than ever forwarding an unbound request).
 
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,12 +19,59 @@ use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
 
+use crate::discovery;
 use crate::discovery::validate_endpoint_url;
 
 pub const MAX_STDIO_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// How often a stdio bridge re-checks the discovery lease of the server it
+/// proxies.
+pub const LEASE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// How long the bridge waits after its server's lease disappeared before it
+/// exits. The grace preserves restart recovery (a restarted App or plug-in
+/// host can re-publish its lease and answer a retried request) while still
+/// bounding how long a bridge for a closed server can stay alive.
+pub const LEASE_EXIT_GRACE: Duration = Duration::from_secs(30);
+
+/// Server-liveness watchdog for the stdio bridge.
+///
+/// A stdio bridge is spawned by the MCP client, not by HiFiShifter, so its
+/// stdin can stay open for the whole client lifetime. It therefore watches
+/// the discovery lease it was resolved from: the App removes its lease on
+/// stop, the plug-in Hub removes its lease on disable, and the Hub rewrites
+/// `documents[]` when a target closes. The bridge exits once the lease (or
+/// its bound target) has been absent for the grace period.
+#[derive(Debug, Clone)]
+pub struct LeaseWatchdog {
+    registry_dir: PathBuf,
+    poll_interval: Duration,
+    exit_grace: Duration,
+}
+
+impl LeaseWatchdog {
+    pub fn new(registry_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            registry_dir: registry_dir.into(),
+            poll_interval: LEASE_POLL_INTERVAL,
+            exit_grace: LEASE_EXIT_GRACE,
+        }
+    }
+
+    /// Override the poll interval and the exit grace (used by tests and by
+    /// callers that need a tighter lifecycle bound).
+    pub fn with_timing(mut self, poll_interval: Duration, exit_grace: Duration) -> Self {
+        self.poll_interval = poll_interval.max(Duration::from_millis(1));
+        self.exit_grace = exit_grace;
+        self
+    }
+
+    fn is_alive(&self, endpoint: &str, target_id: Option<&str>) -> bool {
+        discovery::live_lease_advertises(&self.registry_dir, endpoint, target_id)
+    }
+}
 
 #[derive(Debug, Default)]
 struct SessionState {
@@ -893,6 +941,7 @@ async fn proxy_with_connection<R, W>(
     connection: ConnectionInfo,
     target_id: Option<String>,
     reconnect: Option<ReconnectResolver>,
+    lease_watch: Option<LeaseWatchdog>,
     reader: R,
     mut writer: W,
 ) -> Result<(), String>
@@ -909,6 +958,15 @@ where
     let mut lines = BufReader::new(reader);
     let mut in_flight = FuturesUnordered::new();
     let mut eof = false;
+    let mut lease_ticker = lease_watch.as_ref().map(|watch| {
+        let mut ticker = tokio::time::interval_at(
+            tokio::time::Instant::now() + watch.poll_interval,
+            watch.poll_interval,
+        );
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker
+    });
+    let mut lease_missing_since: Option<tokio::time::Instant> = None;
 
     loop {
         if eof && in_flight.is_empty() {
@@ -971,9 +1029,40 @@ where
                     writer.flush().await.map_err(|e| e.to_string())?;
                 }
             }
+            _ = next_lease_tick(&mut lease_ticker) => {
+                let Some(watch) = lease_watch.as_ref() else {
+                    continue;
+                };
+                // Read the *current* connection/target: --mcp-plugin may have
+                // re-resolved both after a host restart.
+                let endpoint = connection.read().await.endpoint.clone();
+                let bound_target = state.lock().await.target_id.clone();
+                if watch.is_alive(&endpoint, bound_target.as_deref()) {
+                    lease_missing_since = None;
+                } else {
+                    let since = *lease_missing_since.get_or_insert_with(tokio::time::Instant::now);
+                    if since.elapsed() >= watch.exit_grace {
+                        eprintln!(
+                            "HiFiShifter stdio bridge: the MCP server lease is no longer live; exiting"
+                        );
+                        break;
+                    }
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Wait for the next watchdog tick. A bridge without a watchdog never takes
+/// this select branch.
+async fn next_lease_tick(ticker: &mut Option<tokio::time::Interval>) {
+    match ticker {
+        Some(ticker) => {
+            ticker.tick().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
 }
 
 /// Like [`proxy_stdio_streams_with_auth`], with an optional `--mcp-target`
@@ -996,6 +1085,7 @@ where
     proxy_with_connection(
         connection,
         target_id.map(str::to_owned),
+        None,
         None,
         reader,
         writer,
@@ -1024,6 +1114,38 @@ where
         connection,
         target_id.map(str::to_owned),
         reconnect,
+        None,
+        reader,
+        writer,
+    )
+    .await
+}
+
+/// Full stdio bridge entrypoint with an optional discovery-lease watchdog.
+///
+/// Pass `lease_watch` whenever the endpoint was resolved from a discovery
+/// lease (the normal App and plug-in configurations). Without it the bridge
+/// can only exit on stdin EOF, because an explicit `--mcp-url` endpoint has no
+/// lease record whose disappearance could be observed.
+pub async fn proxy_stdio_streams_with_watch<R, W>(
+    endpoint: &str,
+    auth_token: Option<&str>,
+    target_id: Option<&str>,
+    reconnect: Option<ReconnectResolver>,
+    lease_watch: Option<LeaseWatchdog>,
+    reader: R,
+    writer: W,
+) -> Result<(), String>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let connection = connection_info(endpoint, auth_token)?;
+    proxy_with_connection(
+        connection,
+        target_id.map(str::to_owned),
+        reconnect,
+        lease_watch,
         reader,
         writer,
     )
@@ -1041,12 +1163,7 @@ where
 
 /// Blocking entrypoint suitable for `HiFiShifter --mcp-stdio` CLI invocation.
 pub fn run_blocking_stdio_bridge(endpoint: &str, auth_token: Option<&str>) -> Result<(), String> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .map_err(|error| error.to_string())?;
-    rt.block_on(async {
+    run_stdio_runtime(async {
         let stdin = tokio::io::stdin();
         let stdout = tokio::io::stdout();
         proxy_stdio_streams_with_auth(endpoint, auth_token, stdin, stdout).await
@@ -1059,12 +1176,7 @@ pub fn run_blocking_stdio_bridge_with_target(
     auth_token: Option<&str>,
     target_id: Option<&str>,
 ) -> Result<(), String> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .map_err(|error| error.to_string())?;
-    rt.block_on(async {
+    run_stdio_runtime(async {
         let stdin = tokio::io::stdin();
         let stdout = tokio::io::stdout();
         proxy_stdio_streams_with_auth_and_target(endpoint, auth_token, target_id, stdin, stdout)
@@ -1079,19 +1191,56 @@ pub fn run_blocking_stdio_bridge_with_reconnect(
     target_id: Option<&str>,
     reconnect: Option<ReconnectResolver>,
 ) -> Result<(), String> {
+    run_blocking_stdio_bridge_with_watch(endpoint, auth_token, target_id, reconnect, None)
+}
+
+/// Blocking stdio entrypoint with the optional discovery-lease watchdog.
+/// This is what both the App compatibility bridge and the plug-in's
+/// `hfs-mcp-bridge` binary use for lease-resolved endpoints.
+pub fn run_blocking_stdio_bridge_with_watch(
+    endpoint: &str,
+    auth_token: Option<&str>,
+    target_id: Option<&str>,
+    reconnect: Option<ReconnectResolver>,
+    lease_watch: Option<LeaseWatchdog>,
+) -> Result<(), String> {
+    run_stdio_runtime(async {
+        let stdin = tokio::io::stdin();
+        let stdout = tokio::io::stdout();
+        proxy_stdio_streams_with_watch(
+            endpoint,
+            auth_token,
+            target_id,
+            reconnect,
+            lease_watch,
+            stdin,
+            stdout,
+        )
+        .await
+    })
+}
+
+/// Run a blocking stdio bridge future on a current-thread runtime and detach
+/// the runtime afterwards.
+///
+/// `tokio::io::stdin` uses an ordinary blocking read on a separate thread that
+/// cannot be cancelled. The lease watchdog deliberately ends the bridge while
+/// stdin is still open; dropping the runtime normally would wait for that read
+/// forever and the process would never exit. These entrypoints are
+/// process-lifetime CLI bridges, so detaching the runtime is the right
+/// shutdown here.
+fn run_stdio_runtime<F>(future: F) -> Result<(), String>
+where
+    F: std::future::Future<Output = Result<(), String>>,
+{
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
         .map_err(|error| error.to_string())?;
-    rt.block_on(async {
-        let stdin = tokio::io::stdin();
-        let stdout = tokio::io::stdout();
-        proxy_stdio_streams_with_auth_target_and_reconnect(
-            endpoint, auth_token, target_id, reconnect, stdin, stdout,
-        )
-        .await
-    })
+    let result = rt.block_on(future);
+    rt.shutdown_background();
+    result
 }
 
 fn extract_json_rpc_line(raw: &str) -> String {

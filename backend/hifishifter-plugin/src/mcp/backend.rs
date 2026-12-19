@@ -1527,7 +1527,7 @@ mod tests {
         let markdown = value["markdown"].as_str().unwrap_or_default();
         assert!(markdown.contains("hfs_list_targets"), "{markdown}");
         assert!(markdown.contains("MCP_TARGET_REQUIRED"), "{markdown}");
-        assert!(markdown.contains("read-only"), "{markdown}");
+        assert!(markdown.contains("默认只读"), "{markdown}");
     }
 
     #[test]
