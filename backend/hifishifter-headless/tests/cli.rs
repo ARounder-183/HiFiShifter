@@ -796,3 +796,22 @@ fn timeout_cancels_a_long_render() {
     assert!(elapsed.as_secs_f64() < 30.0, "timeout did not stop the render: {elapsed:?}");
     assert!(!Path::new(&out_wav).exists(), "a cancelled export must not leave a partial output");
 }
+
+// ---------------------------------------------------------------- AC-21 consistency
+
+#[test]
+fn query_help_possible_values_match_describe() {
+    let fx = Fx::new();
+    let help = fx.run(&["query", "--help"]).stdout;
+    let describe = fx.run(&["describe"]).json();
+    let kinds = describe["result"]["query_kinds"].as_array().unwrap();
+    assert_eq!(kinds.len(), 18);
+    for kind in kinds {
+        let name = kind.as_str().unwrap();
+        assert!(help.contains(name), "query --help is missing query kind {name}");
+    }
+    let operations = describe["result"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 47);
+    let detail = fx.run(&["describe", "--operation", "transform_curve"]).json();
+    assert_eq!(detail["result"]["name"], "transform_curve");
+}
