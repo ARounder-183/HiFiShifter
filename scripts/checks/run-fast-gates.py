@@ -39,6 +39,8 @@ STATIC_GATES = [
     ("Headless boundary gate", "check-headless-boundary.py"),
     ("Headless distribution gate", "check-headless-distribution.py"),
     ("Headless CLI surface gate", "check-headless-cli-surface.py"),
+    ("Headless agent contract gate", "check-headless-agent-contract.py"),
+    ("Headless docs snippet gate", "check-headless-doc-snippets.py"),
 ]
 
 

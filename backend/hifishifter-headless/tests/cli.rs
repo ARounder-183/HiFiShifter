@@ -1025,6 +1025,9 @@ fn dry_run_reports_preflight_and_compose_remedy_is_executable() {
     assert_eq!(value["result"]["preflight"]["verdict"], "passed");
     assert_eq!(value["result"]["preflight"]["checked_steps"], 1);
     assert_eq!(value["result"]["preflight"]["unverified_steps"], json!([]));
+    let executed = fx.run(&["edit", &project, "--operations", &fixed_path, "--save"]);
+    assert_eq!(executed.status, 0, "{}", executed.stdout);
+    assert_eq!(executed.json()["ok"], true);
 }
 
 #[test]
