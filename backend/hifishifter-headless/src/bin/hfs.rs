@@ -27,6 +27,7 @@ use std::time::Instant;
     long_about = "HiFiShifter 无头命令行：离线编辑、渲染与批量处理 HiFiShifter 工程。\n\n\
 全局旗标对每个子命令生效。stdout 只输出一个 JSON 信封（schema hfs-headless/1），诊断信息写 stderr。\n\
 模型目录是进程级配置（--models-dir / HIFISHIFTER_MODELS_DIR）：换模型要换进程。\n\
+用户设置来自 HIFISHIFTER_CONFIG_DIR（默认 App 配置目录）；--isolated 忽略它，使用代码默认值。\n\
 运行 hfs describe 获取机器可读的能力清单；hfs guide cli 阅读完整手册。"
 )]
 struct Cli {
@@ -318,7 +319,7 @@ enum Command {
         /// 输出音频路径（.wav / .mp3 / .flac）
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
-        /// "all" 或逗号分隔的根轨 id 列表
+        /// "all"（所有有 clip 的根轨）或逗号分隔的根轨 id 列表
         #[arg(long, value_name = "LIST")]
         tracks: Option<String>,
         /// 根轨 id（可重复；与 --tracks 合并去重）

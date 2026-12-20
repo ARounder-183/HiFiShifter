@@ -515,7 +515,7 @@ fn run_job(
             session.set_overwrite_allowed(true);
         }
         session.authorize_output_paths(&request_output_paths(&request));
-        let result = session.execute(request);
+        let result = crate::session::execute_with_timeout(&session, request, config.timeout_secs);
         let ok = result.get("ok").and_then(Value::as_bool) != Some(false);
         let code = if ok {
             None

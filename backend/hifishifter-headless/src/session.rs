@@ -761,6 +761,32 @@ mod tests {
     }
 
     #[test]
+    fn settings_digest_tracks_audio_settings_only() {
+        use hifishifter_kernel::pitch_bridge::UnvoicedFill;
+        use hifishifter_kernel::time_stretch::{RuntimeStretchSettings, UserStretchAlgorithm};
+        let base = RuntimeStretchSettings::default();
+        let soundtouch = RuntimeStretchSettings {
+            default_algorithm: UserStretchAlgorithm::Soundtouch,
+            ..base
+        };
+        let policy = hifishifter_kernel::config::ChannelImportPolicy::default();
+        let digest = HeadlessSession::settings_digest_of(&base, &policy, UnvoicedFill::default());
+        assert_eq!(digest.len(), 16);
+        assert_eq!(
+            digest,
+            HeadlessSession::settings_digest_of(&base, &policy, UnvoicedFill::default())
+        );
+        assert_ne!(
+            digest,
+            HeadlessSession::settings_digest_of(&soundtouch, &policy, UnvoicedFill::default())
+        );
+        assert_ne!(
+            digest,
+            HeadlessSession::settings_digest_of(&base, &policy, UnvoicedFill::Dry)
+        );
+    }
+
+    #[test]
     fn revision_is_content_derived_and_stable() {
         let dir = tempfile::tempdir().unwrap();
         let a = HeadlessSession::new(config(dir.path()));

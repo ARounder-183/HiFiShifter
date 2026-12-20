@@ -430,6 +430,7 @@ hfs verify flatten.report.json
 - 同一套 `hifishifter-mcp-contract`：工具名、参数 Schema、错误码完全一致；`hfs_get_context.surface == "headless"`。
 - `hfs mcp` 的权限来自启动参数：默认只读；`--allow-edit` 开编辑；`--allow-overwrite` 允许覆盖；写根来自 `--workspace` / `--allow-write`，`--allow-read` 只给读权限（`--project` 只把工程目录加入只读根）。
 - `hfs_transport` / `hfs_editor_view` 在 headless 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`（`details.surface == "headless"`）。
+- `hfs_get_context.headless.temp_dir` 恒为 `null`：headless 没有会话临时目录。
 - `hfs_validate` 与 CLI `hfs validate` 同报告；`hfs_wait_ready` 在 headless 同步完成。
 
 ## 版本与兼容性
@@ -439,3 +440,13 @@ hfs verify flatten.report.json
 - `hfs describe.version`、`hfs --version` 与 MCP `server_info.version` 由 `scripts/release/version.py` 统一维护。
 - 结果里的 `settings` 摘要（`hfs describe.settings.digest`）与模型信息（`hfs describe.models`）用于复现：同输入 + 同 settings + 同模型 → 同结果。`hfs render` 与 `hfs batch` 的 `result.provenance` 带 `{settings_digest, models_version, models_source, models_status, isolated}`。
 - `--isolated` 忽略用户 UiSettings 用代码默认值（可复现 CI）；默认跟随用户设置。
+
+## 从旧版 hfs 迁移
+
+- 所有命令的输出统一为 `hfs-headless/1` 信封：读 `result` 而不是顶层字段；失败看 `ok:false` 与 `code`。
+- 退出码改为闭集 0–8（新增 2 用法、8 内部）；`VALIDATION_FAILED` / `INTERNAL_ERROR` / `BATCH_SKIPPED` / `BATCH_FAILED` 是新的 code。
+- 单次 `hfs edit` 省略 `--expected-revision` 不再报错：以打开的文件为准（`expected_revision_source: "open"`）。
+- 覆盖是 CLI 单门：`--overwrite` 或请求内 `overwrite:true` 任一即可。
+- 删除了四个从未生效的旗标：临时目录、缓存目录、keep-temp、prepare（脚本里传了会得到用法错误）。
+- 默认跟随用户 UiSettings（`ui_settings_apply` 真正下发）；`--isolated` 回到代码默认值。settings digest 参与 revision，旧 revision 字符串可能失效。
+- `hfs render --manifest` 写 `hfs-headless-outputs/1`（不再是原始 export 结果）；`hfs verify` 同时接受批处理报告与该输出清单。
