@@ -598,6 +598,10 @@ pub fn export_contract_schemas() -> serde_json::Value {
         "server": "HiFiShifter",
         "version": env!("CARGO_PKG_VERSION"),
         "error_codes": schemars::schema_for!(McpErrorCode),
+        "agent_contract": schemars::schema_for!(hifishifter_mcp_contract::AgentContract),
+        "remedy": schemars::schema_for!(hifishifter_mcp_contract::Remedy),
+        "inspect_hint": schemars::schema_for!(hifishifter_mcp_contract::InspectHint),
+        "preflight": schemars::schema_for!(hifishifter_mcp_contract::PreflightReport),
         "tools": {
             "hfs_get_context": schemars::schema_for!(ContextRequest),
             "hfs_get_edit_capabilities": schemars::schema_for!(TargetRequest),

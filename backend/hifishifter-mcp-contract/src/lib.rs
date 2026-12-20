@@ -5,12 +5,14 @@
 //! `EditorBackend` trait without pulling the transport stack into plugin code.
 
 pub mod activity;
+pub mod agent_contract;
 pub mod agent_view;
 pub mod contract;
 pub mod guide;
 pub mod normalize;
 pub mod voicebank;
 
+pub use agent_contract::*;
 pub use contract::*;
 
 use std::{future::Future, pin::Pin};

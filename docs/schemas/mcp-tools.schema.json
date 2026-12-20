@@ -1,4 +1,71 @@
 {
+  "agent_contract": {
+    "$defs": {
+      "AgentFailureContract": {
+        "additionalProperties": false,
+        "description": "Names of the fields in a failure details object that carry machine-readable\nremediation data. Field names are part of the contract, never translated.",
+        "properties": {
+          "reason_field": {
+            "type": "string"
+          },
+          "remedies_field": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason_field",
+          "remedies_field"
+        ],
+        "type": "object"
+      },
+      "AgentGuideRef": {
+        "additionalProperties": false,
+        "description": "Where an agent can read the stable operating loop before acting.",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "topic": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "topic",
+          "command"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Top-level `agent_contract` object returned by `hfs describe`.",
+    "properties": {
+      "contract_version": {
+        "type": "string"
+      },
+      "failure": {
+        "$ref": "#/$defs/AgentFailureContract"
+      },
+      "guide": {
+        "$ref": "#/$defs/AgentGuideRef"
+      },
+      "workflow": {
+        "description": "Ordered, task-neutral loop stages. The entries are names, not commands.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "contract_version",
+      "guide",
+      "workflow",
+      "failure"
+    ],
+    "title": "AgentContract",
+    "type": "object"
+  },
   "error_codes": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Canonical domain error codes returned when `CallToolResult.is_error == Some(true)`.",
@@ -66,6 +133,3053 @@
     ],
     "title": "McpErrorCode",
     "type": "string"
+  },
+  "inspect_hint": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "One read-only navigation hint shown beside an operation detail.\n\nHints answer \"where should I look?\" only. They never encode a separate\nprecondition table: the validator and dry-run remain the source of truth.",
+    "properties": {
+      "cli": {
+        "description": "Equivalent `hfs` command with placeholders for runtime values.",
+        "type": "string"
+      },
+      "tool": {
+        "description": "Shared MCP tool name, for example `hfs_get_edit_capabilities`.",
+        "type": "string"
+      },
+      "when": {
+        "description": "When the agent should use this read-only query.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "tool",
+      "cli",
+      "when"
+    ],
+    "title": "InspectHint",
+    "type": "object"
+  },
+  "preflight": {
+    "$defs": {
+      "PreflightVerdict": {
+        "description": "Three-valued outcome of a semantic preflight.",
+        "oneOf": [
+          {
+            "const": "passed",
+            "description": "Every step was checked against the same planning path as execution.",
+            "type": "string"
+          },
+          {
+            "const": "blocked",
+            "description": "At least one step is known to be blocked by the current state or request.",
+            "type": "string"
+          },
+          {
+            "const": "incomplete",
+            "description": "At least one step could not be verified; this is not a pass.",
+            "type": "string"
+          }
+        ]
+      },
+      "UnverifiedStep": {
+        "additionalProperties": false,
+        "description": "One step that semantic preflight could not prove.",
+        "properties": {
+          "job": {
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "Stable reason such as `render_not_simulated` or `unknown_variable`.",
+            "type": "string"
+          },
+          "step": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "step",
+          "reason"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "Shared shape of `hfs edit --dry-run` success and `hfs batch --check` results.",
+    "properties": {
+      "checked_steps": {
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "mode": {
+        "type": "string"
+      },
+      "unverified_steps": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/UnverifiedStep"
+        },
+        "type": "array"
+      },
+      "verdict": {
+        "$ref": "#/$defs/PreflightVerdict"
+      }
+    },
+    "required": [
+      "mode",
+      "verdict",
+      "checked_steps"
+    ],
+    "title": "PreflightReport",
+    "type": "object"
+  },
+  "remedy": {
+    "$defs": {
+      "CandidateTakeSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "gain": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "length_sec": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "normalize": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/NormalizeSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional per-candidate placement-time normalization."
+          },
+          "path": {
+            "type": "string"
+          },
+          "playback_rate": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "source_start_sec": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "ClipPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_fade_in_sec": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "auto_fade_out_sec": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fade_in_dir": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "fade_in_sec": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "fade_in_shape": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "fade_out_dir": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "fade_out_sec": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "fade_out_shape": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "gain": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "item_gain": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "length_sec": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "loop_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "muted": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "playback_rate": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "reversed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "source_start_sec": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "start_sec": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "CurveAnchor": {
+        "additionalProperties": false,
+        "properties": {
+          "shape_to_next": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CurveSegmentShape"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Interpolation to the next anchor. Omission selects `smooth_step`."
+          },
+          "time_sec": {
+            "description": "Absolute project time in seconds.",
+            "format": "double",
+            "type": "number"
+          },
+          "value": {
+            "description": "Value in the parameter's unit, such as MIDI semitones for pitch.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "time_sec",
+          "value"
+        ],
+        "type": "object"
+      },
+      "CurveSegmentShape": {
+        "enum": [
+          "linear",
+          "smooth_step"
+        ],
+        "type": "string"
+      },
+      "CurveTransform": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "const": "set",
+                "type": "string"
+              },
+              "value": {
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "mode",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "format": "float",
+                "type": "number"
+              },
+              "mode": {
+                "const": "ramp",
+                "type": "string"
+              },
+              "to": {
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "mode",
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Smooth zero-slope cubic S-curve (`3t^2 - 2t^3`) transition for natural portamento/envelopes.",
+            "properties": {
+              "from": {
+                "format": "float",
+                "type": "number"
+              },
+              "mode": {
+                "const": "hermite_transition",
+                "type": "string"
+              },
+              "to": {
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "mode",
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Draw a compact multi-anchor contour. Segments ease smoothly by default.\nThe first and last points must match the operation's start and end times.",
+            "properties": {
+              "mode": {
+                "const": "contour",
+                "type": "string"
+              },
+              "points": {
+                "items": {
+                  "$ref": "#/$defs/CurveAnchor"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "mode",
+              "points"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "format": "float",
+                "type": "number"
+              },
+              "mode": {
+                "const": "shift",
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode",
+              "amount"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Pitch only: shift the source contour's voiced median onto `target_midi`.",
+            "properties": {
+              "mode": {
+                "const": "shift_to_note",
+                "type": "string"
+              },
+              "target_midi": {
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "mode",
+              "target_midi"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Pitch only: flatten reliable voiced samples; unvoiced samples remain unedited.",
+            "properties": {
+              "mode": {
+                "const": "flatten_to_note",
+                "type": "string"
+              },
+              "target_midi": {
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "mode",
+              "target_midi"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Add sinusoidal vibrato modulation with optional attack/release fade envelope onto existing contour.",
+            "properties": {
+              "attack_sec": {
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "depth": {
+                "format": "float",
+                "type": "number"
+              },
+              "mode": {
+                "const": "vibrato",
+                "type": "string"
+              },
+              "phase_deg": {
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "rate_hz": {
+                "format": "float",
+                "type": "number"
+              },
+              "release_sec": {
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "mode",
+              "rate_hz",
+              "depth"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Symmetric moving-average de-jitter smoothing (`window_frames` in `1..=201`).",
+            "properties": {
+              "mode": {
+                "const": "smooth",
+                "type": "string"
+              },
+              "window_frames": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "mode",
+              "window_frames"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MidiBakeTargetSpec": {
+        "enum": [
+          "same_track",
+          "new_track_above",
+          "new_track_below"
+        ],
+        "type": "string"
+      },
+      "MidiEditOpSpec": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "insert_notes",
+                "type": "string"
+              },
+              "notes": {
+                "items": {
+                  "$ref": "#/$defs/MidiNoteSpec"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "notes"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "indices": {
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "remove_notes",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "indices"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "update_notes",
+                "type": "string"
+              },
+              "updates": {
+                "items": {
+                  "$ref": "#/$defs/MidiNoteUpdateSpec"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "updates"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "replace_notes",
+                "type": "string"
+              },
+              "notes": {
+                "items": {
+                  "$ref": "#/$defs/MidiNoteSpec"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "notes"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "expression": {
+                "items": {
+                  "$ref": "#/$defs/MidiExpressionEventSpec"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "set_expression",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "expression"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "set_length",
+                "type": "string"
+              },
+              "length_sec": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "length_sec"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "set_name",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MidiExpressionEventSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/MidiExpressionKindSpec"
+          },
+          "time_sec": {
+            "description": "Take source-domain seconds.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "time_sec",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "MidiExpressionKindSpec": {
+        "oneOf": [
+          {
+            "properties": {
+              "channel": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "controller": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "control_change",
+                "type": "string"
+              },
+              "value": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "type",
+              "channel",
+              "controller",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "channel": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "pitch_bend",
+                "type": "string"
+              },
+              "value": {
+                "format": "int16",
+                "maximum": 32767,
+                "minimum": -32768,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "type",
+              "channel",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "channel": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "program": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "program_change",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "channel",
+              "program"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "channel": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "channel_aftertouch",
+                "type": "string"
+              },
+              "value": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "type",
+              "channel",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "channel": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "key": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "poly_aftertouch",
+                "type": "string"
+              },
+              "value": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "type",
+              "channel",
+              "key",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "sys_ex",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "meta",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "kind",
+              "data"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "items": {
+                  "format": "uint8",
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "raw",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "data"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MidiFlattenModeSpec": {
+        "enum": [
+          "highest",
+          "lowest"
+        ],
+        "type": "string"
+      },
+      "MidiLegatoModeSpec": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "next_note",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "overlap_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": {
+                "const": "next_note_overlap",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "overlap_sec"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "length_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "type": {
+                "const": "fixed_length",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "length_sec"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MidiNoteBpmModeSpec": {
+        "oneOf": [
+          {
+            "const": "midi",
+            "description": "Keep the file's own tempo map (no scaling).",
+            "type": "string"
+          },
+          {
+            "const": "project",
+            "description": "Scale note/event times from the file's initial BPM to the project BPM.",
+            "type": "string"
+          },
+          {
+            "const": "specified",
+            "description": "Scale note/event times to an explicit BPM.",
+            "type": "string"
+          }
+        ]
+      },
+      "MidiNoteSpec": {
+        "additionalProperties": false,
+        "description": "One MIDI note in a take. Times are take source-domain seconds (not project seconds).",
+        "properties": {
+          "channel": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "end_sec": {
+            "format": "double",
+            "type": "number"
+          },
+          "muted": {
+            "default": false,
+            "type": "boolean"
+          },
+          "note": {
+            "description": "MIDI note number 0..=127; fractional values are allowed.",
+            "format": "float",
+            "type": "number"
+          },
+          "release_velocity": {
+            "default": 0,
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start_sec": {
+            "format": "double",
+            "type": "number"
+          },
+          "velocity": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start_sec",
+          "end_sec",
+          "note",
+          "velocity",
+          "channel"
+        ],
+        "type": "object"
+      },
+      "MidiNoteUpdateSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "note": {
+            "$ref": "#/$defs/MidiNoteSpec"
+          }
+        },
+        "required": [
+          "index",
+          "note"
+        ],
+        "type": "object"
+      },
+      "MidiPitchSourceOptionsSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "channels": {
+            "description": "Bit i enables channel i; 0xFFFF is all channels.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fill_gaps": {
+            "type": "boolean"
+          },
+          "flatten": {
+            "$ref": "#/$defs/MidiFlattenModeSpec"
+          }
+        },
+        "required": [
+          "channels",
+          "flatten",
+          "fill_gaps"
+        ],
+        "type": "object"
+      },
+      "MidiPreviewTimbreSpec": {
+        "enum": [
+          "triangle",
+          "saw",
+          "soft_sine"
+        ],
+        "type": "string"
+      },
+      "MidiQuantizeTargetSpec": {
+        "enum": [
+          "start",
+          "end",
+          "both"
+        ],
+        "type": "string"
+      },
+      "NormalizeMode": {
+        "oneOf": [
+          {
+            "const": "peak",
+            "description": "Normalize the window's absolute sample peak (`target_dbfs`, default -1 dBFS).",
+            "type": "string"
+          },
+          {
+            "const": "rms",
+            "description": "Normalize the window's RMS level (`target_dbfs`, default -18 dBFS).",
+            "type": "string"
+          }
+        ]
+      },
+      "NormalizeSpec": {
+        "additionalProperties": false,
+        "description": "Optional loudness normalization applied when an audio window is placed.\n\nThe measurement always uses the exact source window being placed. A `gain`\nsupplied by the same placement is applied after normalization, so callers can\nstill make relative level adjustments.",
+        "properties": {
+          "allow_attenuation": {
+            "default": null,
+            "description": "When false a quiet-normalizing calculation never attenuates (default true).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "max_gain": {
+            "default": null,
+            "description": "Upper bound for the computed linear gain (default 16).",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/NormalizeMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "target_dbfs": {
+            "default": null,
+            "description": "Target level in dBFS. Peak mode defaults to -1, RMS mode to -18.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Operation": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "index": {
+                "format": "uint",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "create_track",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "parent_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "client_id",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "patch_track",
+                "type": "string"
+              },
+              "patch": {
+                "$ref": "#/$defs/TrackPatch"
+              },
+              "track_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "track_id",
+              "patch"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "index": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "move_track",
+                "type": "string"
+              },
+              "parent_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "track_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "track_id",
+              "index"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "duplicate_track",
+                "type": "string"
+              },
+              "track_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "track_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "remove_track",
+                "type": "string"
+              },
+              "track_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "track_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "import_clip",
+                "type": "string"
+              },
+              "length_sec": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "normalize": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NormalizeSpec"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional placement-time normalization measured over the exact source window."
+              },
+              "path": {
+                "type": "string"
+              },
+              "playback_rate": {
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "source_start_sec": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "start_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "track_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "client_id",
+              "track_id",
+              "path",
+              "start_sec"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Import Top-K ranked vocal candidates into a single Clip's Takes in one step.\nCandidate 0 becomes the active take; remaining candidates become alternative takes\nthat the human can cycle through in-place with `T` / `Shift+T`.",
+            "properties": {
+              "candidates": {
+                "items": {
+                  "$ref": "#/$defs/CandidateTakeSpec"
+                },
+                "type": "array"
+              },
+              "client_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "import_candidate_takes",
+                "type": "string"
+              },
+              "start_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "track_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "client_id",
+              "track_id",
+              "start_sec",
+              "candidates"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "patch_clip",
+                "type": "string"
+              },
+              "patch": {
+                "$ref": "#/$defs/ClipPatch"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "patch"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "move_clip",
+                "type": "string"
+              },
+              "start_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "track_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "start_sec"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "at_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "split_clip",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "at_sec"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "remove_clip",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "set_active_take",
+                "type": "string"
+              },
+              "take_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "take_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "rename_take",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "take_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "take_id",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "duplicate_take",
+                "type": "string"
+              },
+              "take_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "take_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "remove_take",
+                "type": "string"
+              },
+              "take_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "take_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "clip_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "pack_takes",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_ids"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "explode_takes",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "clip_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "delta_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "const": "duplicate_clips",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_ids",
+              "delta_sec"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "clip_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "grouped": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "group_clips",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_ids",
+              "grouped"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "write_curve",
+                "type": "string"
+              },
+              "param": {
+                "type": "string"
+              },
+              "start_frame": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "track_id": {
+                "type": "string"
+              },
+              "values": {
+                "items": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "track_id",
+              "param",
+              "start_frame",
+              "values"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "frame_count": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "restore_curve",
+                "type": "string"
+              },
+              "param": {
+                "type": "string"
+              },
+              "start_frame": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "track_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "track_id",
+              "param",
+              "start_frame",
+              "frame_count"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "set_static",
+                "type": "string"
+              },
+              "param": {
+                "type": "string"
+              },
+              "track_id": {
+                "type": "string"
+              },
+              "value": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "track_id",
+              "param",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "end_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "const": "transform_curve",
+                "type": "string"
+              },
+              "param": {
+                "type": "string"
+              },
+              "start_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "track_id": {
+                "type": "string"
+              },
+              "transform": {
+                "$ref": "#/$defs/CurveTransform"
+              }
+            },
+            "required": [
+              "kind",
+              "track_id",
+              "param",
+              "start_sec",
+              "end_sec",
+              "transform"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "set_tempo",
+                "type": "string"
+              },
+              "points": {
+                "items": {
+                  "$ref": "#/$defs/TempoPoint"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "points"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "set_project_length",
+                "type": "string"
+              },
+              "seconds": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "seconds"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "set_param_blocks",
+                "type": "string"
+              },
+              "layout": true,
+              "track_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "track_id",
+              "layout"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Create a new MIDI take clip on an existing track.",
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "expression": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/MidiExpressionEventSpec"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "create_midi_clip",
+                "type": "string"
+              },
+              "length_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "name": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "notes": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/MidiNoteSpec"
+                },
+                "type": "array"
+              },
+              "pitch_source": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MidiPitchSourceOptionsSpec"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Presence enables this take as a pitch source with the given rules."
+              },
+              "start_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "track_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "client_id",
+              "track_id",
+              "start_sec",
+              "length_sec"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Edit one MIDI take with an optimistic content-hash guard. All indices\nrefer to the same normalized note snapshot that produced the hash.",
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "expected_content_hash": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "edit_midi_take",
+                "type": "string"
+              },
+              "ops": {
+                "items": {
+                  "$ref": "#/$defs/MidiEditOpSpec"
+                },
+                "type": "array"
+              },
+              "take_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "expected_content_hash",
+              "ops"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Change the pitch-source switch/derivation rules (and optional note mask).",
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "enabled": {
+                "default": null,
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "expected_content_hash": {
+                "type": "string"
+              },
+              "keep_indices": {
+                "default": null,
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "set_midi_pitch_source",
+                "type": "string"
+              },
+              "options": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MidiPitchSourceOptionsSpec"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "take_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "expected_content_hash"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Quantize note starts/ends of one MIDI take (kernel `quantize_notes`).",
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "expected_content_hash": {
+                "type": "string"
+              },
+              "grid_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "const": "quantize_midi_take",
+                "type": "string"
+              },
+              "selection": {
+                "default": null,
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "strength": {
+                "default": null,
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "take_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "target": {
+                "$ref": "#/$defs/MidiQuantizeTargetSpec"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "expected_content_hash",
+              "grid_sec",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Transpose one MIDI take by chromatic semitones (kernel `transpose_notes`).",
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "expected_content_hash": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "transpose_midi_take",
+                "type": "string"
+              },
+              "selection": {
+                "default": null,
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "semitones": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "take_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "expected_content_hash",
+              "semitones"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Apply legato note-length shaping to one MIDI take (kernel `legato_notes`).",
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "expected_content_hash": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "legato_midi_take",
+                "type": "string"
+              },
+              "mode": {
+                "$ref": "#/$defs/MidiLegatoModeSpec"
+              },
+              "selection": {
+                "default": null,
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "take_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "expected_content_hash",
+              "mode"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Import a Standard MIDI File as one or more real MIDI takes. All options map\nto the GUI importer; note times are normalized to take source-domain seconds.",
+            "properties": {
+              "as_pitch_source": {
+                "description": "Must be explicit: true marks the imported take as a pitch source; false\nimports data only. The GUI's implicit default is deliberately not used.",
+                "type": "boolean"
+              },
+              "client_id": {
+                "type": "string"
+              },
+              "close_leading_gap": {
+                "default": null,
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "import_midi_take",
+                "type": "string"
+              },
+              "merge_tracks": {
+                "default": null,
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "name": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "note_bpm_mode": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MidiNoteBpmModeSpec"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "path": {
+                "type": "string"
+              },
+              "specified_bpm": {
+                "default": null,
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "start_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "track_id": {
+                "type": "string"
+              },
+              "track_indices": {
+                "default": [],
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "client_id",
+              "path",
+              "track_id",
+              "start_sec",
+              "as_pitch_source"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Replace an existing MIDI take's content from a .mid file using a content-hash CAS.",
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "close_leading_gap": {
+                "default": null,
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "expected_content_hash": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "replace_midi_take",
+                "type": "string"
+              },
+              "merge_tracks": {
+                "default": null,
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "name": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "note_bpm_mode": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MidiNoteBpmModeSpec"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "path": {
+                "type": "string"
+              },
+              "specified_bpm": {
+                "default": null,
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "take_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "track_indices": {
+                "default": [],
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "expected_content_hash",
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Change MIDI audition monitoring only; never changes rendered audio.",
+            "properties": {
+              "channels": {
+                "default": null,
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "clip_id": {
+                "type": "string"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "gain_db": {
+                "default": null,
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "set_midi_preview",
+                "type": "string"
+              },
+              "polyphony": {
+                "default": null,
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "take_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "timbre": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MidiPreviewTimbreSpec"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "enabled"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Attach a source MIDI take as the target clip's pitch source in one undo step.",
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "attach_midi_pitch_source",
+                "type": "string"
+              },
+              "options": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MidiPitchSourceOptionsSpec"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "source_clip_id": {
+                "type": "string"
+              },
+              "take_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "source_clip_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Bake a pitch source into a new clip (optionally on a new track).",
+            "properties": {
+              "expected_content_hash": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "bake_midi_pitch_source",
+                "type": "string"
+              },
+              "name": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "source_clip_id": {
+                "type": "string"
+              },
+              "take_id": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/MidiBakeTargetSpec"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "kind",
+              "source_clip_id",
+              "expected_content_hash"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Glue two or more clips on one track into one baked clip.",
+            "properties": {
+              "clip_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "glue_clips",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_ids"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Close gaps on one track at/after from_sec using the App's move-linked setting.",
+            "properties": {
+              "from_sec": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "const": "close_track_gaps",
+                "type": "string"
+              },
+              "track_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "track_id",
+              "from_sec"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Replace the source media path of selected clips.",
+            "properties": {
+              "clip_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "replace_clip_source",
+                "type": "string"
+              },
+              "new_source_path": {
+                "type": "string"
+              },
+              "replace_same_source": {
+                "default": null,
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "clip_ids",
+              "new_source_path"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Flip one Take's playback direction without touching other Takes.",
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "set_clip_take_reversed",
+                "type": "string"
+              },
+              "reversed": {
+                "type": "boolean"
+              },
+              "take_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "take_id",
+              "reversed"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Set one Take's channel conditioning: 0 normal, 1 swap, 2 mono mix,\n3 mono left, 4 mono right.",
+            "properties": {
+              "channel_mode": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "set_clip_take_channel_mode",
+                "type": "string"
+              },
+              "take_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id",
+              "take_id",
+              "channel_mode"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Detect and remove silence from selected clips with the same detector as the GUI.",
+            "properties": {
+              "clip_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "remove_clip_silence",
+                "type": "string"
+              },
+              "options": {
+                "$ref": "#/$defs/SilenceRemovalOptionsSpec",
+                "default": {
+                  "action": null,
+                  "adaptive": null,
+                  "cut_fade_ms": null,
+                  "delete_silent_clips": null,
+                  "method": null,
+                  "min_silence_ms": null,
+                  "min_sound_ms": null,
+                  "padding_ms": null,
+                  "sync_all_takes": null,
+                  "threshold_db": null
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "clip_ids"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Scan selected/all clips for fake stereo with the same detector as the GUI.\ndry_run=true only reports; otherwise matching Takes are folded to mono mix.",
+            "properties": {
+              "clip_ids": {
+                "default": null,
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "dry_run": {
+                "default": null,
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "scan_fake_stereo",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Split a merged MIDI Take back into its source-file tracks. The first\nselected track keeps the original clip's track; additional tracks become\nnew root tracks.",
+            "properties": {
+              "clip_id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "split_midi_clip_tracks",
+                "type": "string"
+              },
+              "track_indices": {
+                "default": [],
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "clip_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Apply a previously planned syllable arrangement atomically. The plan must\nstill match its library revision and the current project version.",
+            "properties": {
+              "kind": {
+                "const": "apply_syllable_plan",
+                "type": "string"
+              },
+              "library_revision": {
+                "type": "string"
+              },
+              "plan_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "plan_id",
+              "library_revision"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Apply a project- and media-bound loose WAV plan.",
+            "properties": {
+              "kind": {
+                "const": "apply_arrangement_plan",
+                "type": "string"
+              },
+              "plan_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "plan_id"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RemedyKind": {
+        "description": "Shape of an executable remediation item.",
+        "oneOf": [
+          {
+            "const": "insert_operations_before",
+            "description": "Insert `operations` immediately before the original operation index.",
+            "type": "string"
+          },
+          {
+            "const": "fix_argument",
+            "description": "Replace an argument named by the remedy and retry.",
+            "type": "string"
+          },
+          {
+            "const": "retry",
+            "description": "Retry the same request after refreshing state.",
+            "type": "string"
+          },
+          {
+            "const": "ask_user",
+            "description": "Ask the user to decide; no automatic change is implied.",
+            "type": "string"
+          }
+        ]
+      },
+      "SilenceRemovalOptionsSpec": {
+        "additionalProperties": false,
+        "description": "Optional silence-removal settings. Omitted fields use the App's detector defaults.",
+        "properties": {
+          "action": {
+            "default": null,
+            "description": "\"close\" (default) | \"keep\" | \"split\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "adaptive": {
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "cut_fade_ms": {
+            "default": null,
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "delete_silent_clips": {
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "method": {
+            "default": null,
+            "description": "\"rms\" (default) | \"peak\" | \"note_blocks\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "min_silence_ms": {
+            "default": null,
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "min_sound_ms": {
+            "default": null,
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "padding_ms": {
+            "default": null,
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "sync_all_takes": {
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "threshold_db": {
+            "default": null,
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TempoPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "bpm": {
+            "format": "double",
+            "type": "number"
+          },
+          "clear_scale": {
+            "default": null,
+            "description": "Set to `true` to explicitly clear an existing scale override at this tempo point.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "denominator": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "numerator": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "position_sec": {
+            "format": "double",
+            "type": "number"
+          },
+          "scale": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TempoScaleSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Musical scale override at this tempo point. When omitted (and `clear_scale != Some(true)`),\nan existing scale override at the same `position_sec` is preserved."
+          }
+        },
+        "required": [
+          "position_sec",
+          "bpm"
+        ],
+        "type": "object"
+      },
+      "TempoScaleSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notes": {
+            "description": "Scale pitch classes (`0..=11`).",
+            "items": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TrackPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "algorithm": {
+            "description": "Use an algorithm ID returned by `hfs_get_edit_capabilities`. Omit to keep App settings.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "compose_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "muted": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "solo": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "volume": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "description": "A concrete, directly usable repair suggestion returned in `details.remedies[]`.",
+    "properties": {
+      "argument_path": {
+        "description": "For `fix_argument`: JSON-pointer-like location of the argument to change\n(for example `arguments.operations[0].track_id`).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "id": {
+        "description": "Stable, testable identifier such as `param.compose_disabled.enable-compose`.",
+        "type": "string"
+      },
+      "kind": {
+        "$ref": "#/$defs/RemedyKind"
+      },
+      "operation_index": {
+        "description": "Zero-based index in the original request's `operations[]` for\n`insert_operations_before`. Other kinds omit this field.",
+        "format": "uint",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "operations": {
+        "default": [],
+        "description": "Concrete operation JSON ready to be merged into the original request.",
+        "items": {
+          "$ref": "#/$defs/Operation"
+        },
+        "type": "array"
+      },
+      "requires_user_confirmation": {
+        "default": false,
+        "description": "True when adopting the remedy changes permissions, overwrites data or\notherwise needs an explicit human decision before it is applied.",
+        "type": "boolean"
+      },
+      "suggested_value": {
+        "description": "For `fix_argument`: the concrete replacement value, when known."
+      },
+      "summary": {
+        "description": "Human-readable summary; machine branches must use `kind` and `operations`.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "kind",
+      "summary"
+    ],
+    "title": "Remedy",
+    "type": "object"
   },
   "server": "HiFiShifter",
   "tools": {
