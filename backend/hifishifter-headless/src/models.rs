@@ -6,7 +6,7 @@
 //! directory from the executable location and runs the same shared-store
 //! resolution:
 //!
-//! - Windows: `<exe_dir>/models` (installer and portable zip)
+//! - Windows: `<exe_dir>/../models` (installer and portable zip put hfs in `bin\`)
 //! - macOS:   `<exe_dir>/../Resources/models` (inside HiFiShifter.app)
 //! - Linux:   `<exe_dir>/../lib/HiFiShifter/models` (deb/rpm and AppImage)
 //!
@@ -35,8 +35,6 @@ fn bundle_model_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            // Legacy layout (CLI at the install root): <exe_dir>/models.
-            candidates.push(dir.join("models"));
             // Windows installer / portable zip: <install>\bin\hfs.exe -> <install>\models.
             // (The app payload keeps models.json here; the weights live in the shared store.)
             candidates.push(dir.join("..").join("models"));

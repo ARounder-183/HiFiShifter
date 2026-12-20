@@ -338,7 +338,6 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
         "surface": "headless",
         "project_file_version": hifishifter_kernel::project::CURRENT_PROJECT_FILE_VERSION,
         "tool_schema_sha256": schema_hash,
-        "error_codes": error_codes,
         "error_code_details": error_code_details(&error_codes),
         "tools": tools,
         "operations": operations,
@@ -363,7 +362,6 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
             "applied": env.settings_applied,
         },
         "capabilities": CAPABILITIES,
-        "commands": ["describe","validate","probe","query","edit","render","preview","project new","batch","verify","tool","guide","mcp","version"],
         "command_details": command_details(),
     })
 }
@@ -388,12 +386,13 @@ mod tests {
         let hash = value["tool_schema_sha256"].as_str().unwrap();
         assert_eq!(hash.len(), 64);
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
-        let codes = value["error_codes"].as_array().unwrap();
-        assert!(codes.iter().any(|c| c == "BATCH_VARIABLE_UNRESOLVED"));
-        assert!(codes.iter().any(|c| c == "OUTPUT_EXISTS"));
-        assert!(codes.iter().any(|c| c == "VALIDATION_FAILED"));
-        assert!(codes.iter().any(|c| c == "INTERNAL_ERROR"));
-        assert!(codes.iter().any(|c| c == "BATCH_SKIPPED"));
+        let details = value["error_code_details"].as_array().unwrap();
+        let codes: Vec<&str> = details.iter().filter_map(|d| d["code"].as_str()).collect();
+        assert!(codes.contains(&"BATCH_VARIABLE_UNRESOLVED"));
+        assert!(codes.contains(&"OUTPUT_EXISTS"));
+        assert!(codes.contains(&"VALIDATION_FAILED"));
+        assert!(codes.contains(&"INTERNAL_ERROR"));
+        assert!(codes.contains(&"BATCH_SKIPPED"));
     }
 
     #[test]
@@ -448,7 +447,9 @@ mod tests {
     fn every_error_code_has_an_exit_class() {
         let value = describe_value(false, &DescribeEnv::default());
         let details = value["error_code_details"].as_array().unwrap();
-        assert_eq!(details.len(), value["error_codes"].as_array().unwrap().len());
+        let schemas = hifishifter_mcp::server::export_contract_schemas();
+        let expected = schemas["error_codes"]["enum"].as_array().unwrap().len();
+        assert_eq!(details.len(), expected);
         for detail in details {
             assert!(detail["exit_class"].is_number());
             assert!(detail["retryable"].is_boolean());

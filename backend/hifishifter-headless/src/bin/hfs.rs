@@ -269,7 +269,7 @@ enum Command {
         /// 分页大小
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
-        /// clips：内联旧式 waveform_preview 浮点数组（大）
+        /// clips：内联 waveform_preview 浮点数组（大）
         #[arg(long = "include-waveform")]
         include_waveform: bool,
         /// clips：逗号分隔的字段投影（如 id,start_sec,length_sec）

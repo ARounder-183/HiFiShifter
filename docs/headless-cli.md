@@ -141,7 +141,7 @@ hfs query <PROJECT> --request query.json
 | `--end-sec <SEC>` | 时间窗终点（与 `--start-sec` 成对） |
 | `--offset <N>` | 分页偏移 |
 | `--limit <N>` | 分页大小 |
-| `--include-waveform` | clips：内联旧式 waveform_preview 浮点数组（大） |
+| `--include-waveform` | clips：内联 waveform_preview 浮点数组（大） |
 | `--fields <FIELDS>` | clips：逗号分隔的字段投影（如 id,start_sec,length_sec） |
 
 `--start-sec` / `--end-sec` 按 kind 自动映射：
@@ -325,7 +325,7 @@ hfs --version      # clap 文本
 | 7 | unsupported | `MCP_HOST_CAPABILITY_UNAVAILABLE` |
 | 8 | internal | `INTERNAL_ERROR`、`EDITOR_TASK_FAILED`、`SERIALIZATION_FAILED` |
 
-每个错误码的 `exit_class` 与 `retryable` 可从 `hfs describe.error_code_details` 查到（`hfs describe.error_codes` 是同一份 code 列表）。脚本应看 `ok` / `code`，退出码用于粗分支。
+每个错误码的 `exit_class` 与 `retryable` 可从 `hfs describe.error_code_details` 查到。脚本应看 `ok` / `code`，退出码用于粗分支。
 
 ## 批处理
 
@@ -433,20 +433,10 @@ hfs verify flatten.report.json
 - `hfs_get_context.headless.temp_dir` 恒为 `null`：headless 没有会话临时目录。
 - `hfs_validate` 与 CLI `hfs validate` 同报告；`hfs_wait_ready` 在 headless 同步完成。
 
-## 版本与兼容性
+## 版本
 
-- `hfs-headless/1` 信封字段只增不改；破坏性变更必须递增 `protocol_version` 并写迁移说明。
+- `schema: "hfs-headless/1"` 标识 CLI 信封格式；`hfs describe.protocol_version` 是信封协议号。
 - `hfs describe.tool_schema_sha256` 是当前工具 Schema 的哈希，客户端可自检。
 - `hfs describe.version`、`hfs --version` 与 MCP `server_info.version` 由 `scripts/release/version.py` 统一维护。
 - 结果里的 `settings` 摘要（`hfs describe.settings.digest`）与模型信息（`hfs describe.models`）用于复现：同输入 + 同 settings + 同模型 → 同结果。`hfs render` 与 `hfs batch` 的 `result.provenance` 带 `{settings_digest, models_version, models_source, models_status, isolated}`。
 - `--isolated` 忽略用户 UiSettings 用代码默认值（可复现 CI）；默认跟随用户设置。
-
-## 从旧版 hfs 迁移
-
-- 所有命令的输出统一为 `hfs-headless/1` 信封：读 `result` 而不是顶层字段；失败看 `ok:false` 与 `code`。
-- 退出码改为闭集 0–8（新增 2 用法、8 内部）；`VALIDATION_FAILED` / `INTERNAL_ERROR` / `BATCH_SKIPPED` / `BATCH_FAILED` 是新的 code。
-- 单次 `hfs edit` 省略 `--expected-revision` 不再报错：以打开的文件为准（`expected_revision_source: "open"`）。
-- 覆盖是 CLI 单门：`--overwrite` 或请求内 `overwrite:true` 任一即可。
-- 删除了四个从未生效的旗标：临时目录、缓存目录、keep-temp、prepare（脚本里传了会得到用法错误）。
-- 默认跟随用户 UiSettings（`ui_settings_apply` 真正下发）；`--isolated` 回到代码默认值。settings digest 参与 revision，旧 revision 字符串可能失效。
-- `hfs render --manifest` 写 `hfs-headless-outputs/1`（不再是原始 export 结果）；`hfs verify` 同时接受批处理报告与该输出清单。

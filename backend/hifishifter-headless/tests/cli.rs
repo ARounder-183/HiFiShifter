@@ -562,7 +562,10 @@ fn describe_exposes_operations_and_discovery_fields() {
     assert!(result["command_details"].is_array());
     assert!(result["error_code_details"].is_array());
     for code in ["VALIDATION_FAILED", "INTERNAL_ERROR", "BATCH_SKIPPED", "BATCH_FAILED"] {
-        assert!(result["error_codes"].as_array().unwrap().iter().any(|c| c == code), "missing error code {code}");
+        assert!(
+            result["error_code_details"].as_array().unwrap().iter().any(|d| d["code"] == code),
+            "missing error code {code}"
+        );
     }
     assert!(result["error_code_details"].as_array().unwrap().iter().all(|d| d["exit_class"].is_number()));
 }
