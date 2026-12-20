@@ -1111,3 +1111,5 @@ The standalone HiFiShifter app can act as a local MCP server so MCP-capable agen
 - **Project or instance not found**: make sure the MCP service of that project window is still enabled; use `--mcp-project=<project name or path>` to select it precisely — a miss never connects to another instance.
 - **Preview/export fails**: add the destination folder under Allowed folders, or use an authorized/private output directory. Existing files require “Allow overwriting existing files” plus an explicit overwrite flag in the request.
 - **Agent cannot find the guide**: ask it to call `hfs_get_guide(topic="start")`, or open “Open MCP docs” in the dialog. Guides and scripts ship with the installer.
+
+Without an open app you can also use the headless command line `hfs`: see [docs/headless.md](../../docs/headless.md).

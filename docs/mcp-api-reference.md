@@ -1,7 +1,7 @@
 # HiFiShifter MCP 接口参考（当前实现合集）
 
 > 快照日期：2026-12-20
-> 当前工具数：**25**
+> 当前工具数：**26**
 > 机器可读 Schema：[`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)
 > 使用流程与设计说明：[`docs/mcp.md`](mcp.md)
 > 语言约定：本页规范正文为简体中文；工具名、字段名、错误码、枚举和 JSON 标识保持英文。
@@ -95,11 +95,12 @@
 | 18 | `hfs_export_audio` | 导出 | 固定快照 WAV/MP3/FLAC（WAV 大文件流式）、分轨、媒体收集与工程副本 |
 | 19 | `hfs_voicebank_review` | 音源库 | 读取待审队列/单句标记，或发布审核补丁与 audit/source（Agent audit 固定为 `agent_self_report`） |
 | 20 | [`hfs_plan_arrangement`](#514-hfs_plan_arrangement) | 工程 | 用本机 WAV 和源窗生成可试听、可替换的只读编排计划 |
-| 21 | [`hfs_get_guide`](#515-hfs_get_guide) | 指南 | 读取内嵌工作流指南（8 个 topic），返回 Markdown、版本与资源 URI |
+| 21 | [`hfs_get_guide`](#515-hfs_get_guide) | 指南 | 读取内嵌工作流指南（9 个 topic），返回 Markdown、版本与资源 URI |
 | 22 | [`hfs_export_midi`](#516-hfs_export_midi) | 导出 | 把 MIDI Take 或选中的全局音符下标导出为 `.mid`/`.midi`（原子写入授权目录） |
 | 23 | [`hfs_project`](#517-hfs_project) | 工程 | 活动工程生命周期：status/new/open/save/save_as/import/close；写动作需 `edit_project`，dirty 保护返回 `PROJECT_DIRTY` |
 | 24 | `hfs_list_targets` | 目标 | 列出可服务的文档目标（`target_id`、`name`、`kind`、`host_kind`、`view_attached`、`permissions`、`revision`、`document_id`、`capabilities_summary`、`bound_sessions`）；App 一个，插件每个 live 编辑会话一个（ARA 文档或 Capture 会话） |
 | 25 | `hfs_use_target` | 目标 | 将本 MCP 会话绑定到 `target_id`（`null` 解绑）；只影响本会话；目标消失返回 `MCP_TARGET_GONE`，绝不自动改绑 |
+| 26 | [`hfs_validate`](#518-hfs_validate) | 校验 | 只读校验当前工程或显式 `path` 的 `.hshp`，返回 `ok`/`summary`/`findings[]` |
 
 ### 3.1 插件版 MCP surface（v1 受控编辑）
 
@@ -119,6 +120,16 @@
 - 新增错误码：`MCP_TARGET_REQUIRED`、`MCP_TARGET_GONE`、`MCP_UNSUPPORTED_IN_PLUGIN`、`MCP_HOST_CAPABILITY_UNAVAILABLE`、`MCP_TARGET_LOCKED`。
 - 插件调用审计按宿主 PID 写入用户数据目录的 `mcp/plugin-calls-<pid>.jsonl`（8 MB 轮转，保留一份 `plugin-calls-<pid>.1.jsonl`，不与 App 的 `calls.jsonl` 共写；只记录 tool/session/结果元数据，不含参数全文、token 或音频）。
 - `hfs_get_guide(topic="start")` 在插件 surface 返回插件专用快速指南（target 选择、权限、受控编辑范围）；`initialize.instructions` 也按 surface 生成。
+
+
+### 3.2 无头模式 surface（headless）
+
+`hfs mcp --stdio` 用同一工具契约服务一个文件工程（`McpSurface::Headless`），`hfs_get_context` 返回 `surface: "headless"` 与 `target: {target_id: "headless:active", kind: "headless-project", name: "HiFiShifter headless project"}`。`scope_revisions` 为 `null`，`permissions` 来自进程启动参数（`--allow-edit` / `--allow-overwrite` / `--workspace` / `--allow-read` / `--allow-write`），默认只读。`hfs_get_context.headless` 提供 `project_path`、`session_id`、`temp_dir`、`prepare: "sync"`、`models.status`。
+
+- 工具名、参数 Schema 与错误码与 App MCP 相同（含 `hfs_validate`）。
+- `hfs_transport` / `hfs_editor_view` 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`（`details.surface == "headless"`）；`hfs_wait_ready` 的 `gui_view` 同样不可用，`pitch_analysis` 同步完成。
+- `revision` 为内容派生修订号 `hfs1:<16 位十六进制>`，跨进程稳定，可直接作为下一次 `hfs_edit` 的 `expected_revision`。
+- 完整命令行与批处理见 [`docs/headless.md`](headless.md)。
 
 ---
 
@@ -529,7 +540,7 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `topic` | string | 是 | `start`、`project-edit`、`midi`、`beat-transcription`、`audition-delivery`、`voicebank`、`voicebank-production`、`computer-use` |
+| `topic` | string | 是 | `start`、`project-edit`、`midi`、`beat-transcription`、`audition-delivery`、`voicebank`、`voicebank-production`、`computer-use`、`headless` |
 | `format` | string | 否 | 只支持 `markdown`（也接受 `md`），默认 markdown |
 
 返回：`ok`、`topic`、`title`、`format: "markdown"`、`guide_version`、`guide_root`、`resource_uri`（`hifishifter://guide/<topic>`）、`markdown`、`script_note`。未知 topic 返回 `INVALID_ARGUMENT`（`details.available_topics`）。指南与脚本随 App 安装包分发；相对脚本路径以 `guide_root` 为根。
@@ -563,6 +574,18 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 
 写动作（除 `status`）需要 `edit_project`；返回 `ok`、`action`、`revision`、`project` 等。`hfs_project.save/save_as` 与 `hfs_save_project` 的 `snapshot_copy` 语义不同。
 
+
+### 5.18 `hfs_validate`
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `path` | string | 否 | 授权根内的 `.hshp` 路径；省略时校验当前活动工程 |
+| `check_media` | boolean | 否 | 探测被引用媒体文件头（存在性与时长），默认 false |
+| `check_hashes` | boolean | 否 | 对比记录的源文件指纹与磁盘文件，默认 false |
+| `strict` | boolean | 否 | 把 warning 当 error（原始 severity 仍保留），默认 false |
+| `for_render` | boolean | 否 | 附加渲染前置条件检查，默认 false |
+
+返回：`ok`、`summary`（`tracks`/`clips`/`takes`/`duration_sec`/`missing_media`/`errors`/`warnings`）、`findings[]`（`severity`/`code`/`message`/`path`，可选 `object_id`/`details`）；传 `path` 时另有 `path`/`sha256`/`missing_files`，并回显 `for_render` 与 `for_render_ready`。findings 稳定排序（tracks → clips → takes → curves → tempo map → project），重复运行字节一致。不修改工程、撤销栈或 dirty 状态。`for_render` 且时间线无 clip 时 `ok=false`、`for_render_ready=false`。无头 CLI 的 `hfs validate` 与之同源。
 
 ## 6. Voicebank 工具（P0/P1/P2）
 
@@ -745,7 +768,8 @@ MP3 采样率仅支持 8000/11025/12000/16000/22050/24000/32000/44100/48000 Hz�
 - MIDI：`TAKE_NOT_FOUND`、`NOT_A_MIDI_TAKE`、`MIDI_CONTENT_CONFLICT`（MIDI 哈希过期/并发修改；`details.current_content_hash`）
 - 认证/权限/路径/资源：`MCP_UNAUTHORIZED`（HTTP 401，仅在开启访问令牌时缺少或错误 token）、`MCP_FORBIDDEN`（HTTP 403，Host/Origin）、`MCP_READ_ONLY`、`MCP_UI_CONTROL_DISABLED`、`MCP_PATH_NOT_ALLOWED`、`MCP_OVERWRITE_DENIED`、`MCP_RESOURCE_LIMIT`、`MCP_BUSY`、`MCP_CANCELLED`
 - 会话/历史保护：`SESSION_EXPIRED`（会话空闲 TTL 30 分钟）、`HUMAN_EDIT_WOULD_BE_UNDONE`（跨人类/导入步骤，需 `allow_human_undo:true`）
-- 工程生命周期：`PROJECT_DIRTY`（`hfs_project` 的 new/open/close 会丢弃未保存工程，需先保存或显式 `discard_unsaved:true`）
+- 工程生命周期：`PROJECT_DIRTY`（`hfs_project` 的 new/open/close 会丢弃未保存工程，需先保存或显式 `discard_unsaved:true`）、`PROJECT_INVALID`（`.hshp` 结构无效）、`PROJECT_VERSION_TOO_NEW`（工程文件版本高于当前构建，需用户确认后 `force`）
+- 无头模式：`MODEL_UNAVAILABLE`（模型目录/权重不可用）、`BATCH_VARIABLE_UNRESOLVED`（批处理占位符无法解析）、`OUTPUT_EXISTS`（默认拒绝覆盖已有输出）
 - Voicebank：`VOICEBANK_SCHEMA_INVALID`、`MEDIA_HASH_MISMATCH`、`MARK_REFERENCE_INVALID`、`REVIEW_REQUIRED`、`INSUFFICIENT_PREROLL`、`NO_STABLE_REGION`、`PLAN_STALE`、`PHRASE_NOT_FOUND`、`CANDIDATE_NOT_FOUND`、`IO_ERROR`
 
 补充：`playback_rate` 越界（`details.reason="playback_rate_out_of_range"`）、`normalize` 规格/测量无效、`hfs_query` 缺必填字段或未知投影字段、`workspace` 与 `output_wav_path` 同时给出等均返回 `INVALID_ARGUMENT`；`hfs_plan_syllables` 的细调校验码（`PITCH_CONTOUR_INVALID` 等）位于 `details.conflicts[].code`，顶层仍是 `INVALID_ARGUMENT`。`PLAN_STALE` 语义不变，另用于 `replace` 源计划未在本会话成功应用或绑定 clip 已被删除的情况。

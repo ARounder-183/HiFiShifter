@@ -1,0 +1,28 @@
+[package]
+name = "hifishifter-headless"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Headless HiFiShifter runtime and the hfs CLI"
+
+[[bin]]
+name = "hfs"
+path = "src/bin/hfs.rs"
+
+[dependencies]
+hifishifter-kernel = { path = "../hifishifter-kernel", default-features = false, features = ["soundtouch"] }
+hifishifter-mcp-contract = { path = "../hifishifter-mcp-contract" }
+hifishifter-mcp-edit = { path = "../hifishifter-mcp-edit" }
+hifishifter-editor-service = { path = "../hifishifter-editor-service" }
+hifishifter-mcp = { path = "../hifishifter-mcp" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+sha2 = "0.10"
+blake3 = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+tokio-util = "0.7"
+hound = "3"

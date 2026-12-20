@@ -10,9 +10,9 @@ use super::{
     draft::{self, Failure},
     path_safety,
     workspace::{self, PreviewJob},
-    McpControl, McpSession,
 };
-use crate::state::AppState;
+use crate::control::{McpControl, McpSession};
+use crate::host::EditorHost;
 use hifishifter_kernel::state::TimelineState;
 use hifishifter_mcp::{
     ComparePreviewRequest, RenderPreviewRequest, MAX_COMPARE_GROUPS, MAX_COMPARE_TOTAL_PCM_BYTES,
@@ -31,12 +31,12 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub(super) const MAX_PREVIEW_DURATION_SEC: f64 = 30.0;
-pub(super) const REEL_GAP_MS: u64 = 250;
-pub(super) const PREVIEW_MANIFEST_SCHEMA: &str = "hfs-preview-manifest-v1";
+pub const MAX_PREVIEW_DURATION_SEC: f64 = 30.0;
+pub const REEL_GAP_MS: u64 = 250;
+pub const PREVIEW_MANIFEST_SCHEMA: &str = "hfs-preview-manifest-v1";
 
-pub(super) fn execute_render_preview(
-    state: &AppState,
+pub fn execute_render_preview(
+    state: &dyn EditorHost,
     session: &McpSession,
     control: &McpControl,
     snapshot: &TimelineState,
@@ -324,7 +324,7 @@ pub(super) fn execute_render_preview(
     }))
 }
 
-pub(super) fn write_preview_wav(
+pub fn write_preview_wav(
     temp: &tempfile::NamedTempFile,
     samples: &[f32],
     sample_rate: u32,
@@ -366,7 +366,7 @@ fn check_expected_revision(expected: Option<&str>, revision: &str) -> Result<(),
     Ok(())
 }
 
-pub(super) fn pcm_budget_bytes(
+pub fn pcm_budget_bytes(
     start_sec: f64,
     end_sec: f64,
     sample_rate: u32,
@@ -387,7 +387,7 @@ pub(super) fn pcm_budget_bytes(
     Ok((frames, requested_bytes))
 }
 
-pub(super) fn ensure_pcm_budget(
+pub fn ensure_pcm_budget(
     start_sec: f64,
     end_sec: f64,
     sample_rate: u32,
@@ -513,7 +513,7 @@ impl Drop for CreatedFilesGuard {
 
 /// Concatenated compare reel: groups in request order, 250 ms of silence between them.
 #[cfg(test)]
-pub(super) struct ReelAssembly {
+pub struct ReelAssembly {
     pub samples: Vec<f32>,
     pub start_frames: Vec<u64>,
     pub gap_frames: u64,
@@ -527,7 +527,7 @@ fn reel_gap_frames(sample_rate: u32) -> u64 {
 }
 
 #[cfg(test)]
-pub(super) fn assemble_reel(groups: &[&[f32]], sample_rate: u32, channels: u16) -> ReelAssembly {
+pub fn assemble_reel(groups: &[&[f32]], sample_rate: u32, channels: u16) -> ReelAssembly {
     let channels = channels.max(1);
     let gap_frames = reel_gap_frames(sample_rate);
     let gap_samples = (gap_frames as usize).saturating_mul(usize::from(channels));
@@ -552,7 +552,7 @@ pub(super) fn assemble_reel(groups: &[&[f32]], sample_rate: u32, channels: u16) 
     }
 }
 
-pub(super) fn collect_window_boundaries(
+pub fn collect_window_boundaries(
     tl: &TimelineState,
     start_sec: f64,
     end_sec: f64,
@@ -581,7 +581,7 @@ fn linear_to_dbfs(v: f64) -> f64 {
     }
 }
 
-pub(super) fn compute_acoustic_metrics(
+pub fn compute_acoustic_metrics(
     interleaved: &[f32],
     sample_rate: u32,
     channels: u16,
@@ -698,7 +698,7 @@ pub(super) fn compute_acoustic_metrics(
 /// Render one bounded preview window from a caller-owned timeline snapshot.
 /// Used by `hfs_compare_preview` for each reference/existing/candidate group
 /// without mutating the live project or transport.
-pub(super) struct RenderedPreviewWindow {
+pub struct RenderedPreviewWindow {
     pub interleaved: Vec<f32>,
     pub sample_rate: u32,
     pub channels: u16,
@@ -706,7 +706,7 @@ pub(super) struct RenderedPreviewWindow {
     pub metrics: Value,
 }
 
-pub(super) fn render_preview_window(
+pub fn render_preview_window(
     timeline: &TimelineState,
     start_sec: f64,
     end_sec: f64,
@@ -750,7 +750,7 @@ pub(super) fn render_preview_window(
 
 /// Keep only the requested track set (including children of a requested root)
 /// in an offscreen preview timeline. The live project is never modified.
-pub(super) fn isolate_preview_tracks(
+pub fn isolate_preview_tracks(
     timeline: &mut TimelineState,
     filter_ids: &[String],
 ) -> Result<Vec<String>, Failure> {
@@ -927,8 +927,8 @@ impl StreamingReelWriter {
 /// Render reference/existing/candidate groups against one frozen project
 /// snapshot. PCM for each group is written and released before the next group
 /// is rendered; the optional reel is streamed directly to disk.
-pub(super) fn execute_compare_preview_with_plan<F>(
-    state: &AppState,
+pub fn execute_compare_preview_with_plan<F>(
+    state: &dyn EditorHost,
     session: &McpSession,
     control: &McpControl,
     snapshot: &TimelineState,
@@ -1400,7 +1400,7 @@ mod tests {
 
     fn allow_dir(control: &McpControl, dir: &Path) {
         let canonical = fs::canonicalize(dir).unwrap();
-        control.set_permissions(crate::mcp::McpPermissions {
+        control.set_permissions(crate::McpPermissions {
             file_roots: vec![canonical],
             ..Default::default()
         });
@@ -1468,13 +1468,13 @@ mod tests {
 
     #[test]
     fn render_preview_writes_local_wav_and_never_returns_audio_base64() {
-        let state = AppState::default();
+        let state = crate::document::DocumentRuntime::default();
         let control = McpControl::default();
         let session = control.default_session();
         let dir = tempfile::tempdir().unwrap();
         allow_dir(&control, dir.path());
         let (snapshot, _revision) =
-            crate::mcp::editor::snapshot_and_stamp(&state, &control.instance_id);
+            crate::editor::snapshot_and_stamp(&state, &control.instance_id);
         let request: RenderPreviewRequest = serde_json::from_value(json!({
             "start_sec": 0.0,
             "end_sec": 0.1,
@@ -1551,13 +1551,13 @@ mod tests {
 
     #[test]
     fn compare_preview_writes_ordered_groups_manifest_and_reel() {
-        let state = AppState::default();
+        let state = crate::document::DocumentRuntime::default();
         let control = McpControl::default();
         let session = control.default_session();
         let dir = tempfile::tempdir().unwrap();
         allow_dir(&control, dir.path());
         let (snapshot, _revision) =
-            crate::mcp::editor::snapshot_and_stamp(&state, &control.instance_id);
+            crate::editor::snapshot_and_stamp(&state, &control.instance_id);
         let request: ComparePreviewRequest = serde_json::from_value(json!({
             "start_sec": 0.0,
             "end_sec": 0.1,

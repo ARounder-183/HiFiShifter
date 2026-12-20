@@ -57,6 +57,7 @@ hifishifter-kernel = { path = "../hifishifter-kernel", default-features = false,
 hifishifter-host-link = { path = "../hifishifter-host-link" }
 hifishifter-clipboard = { path = "../hifishifter-clipboard" }
 hifishifter-mcp = { path = "../hifishifter-mcp" }
+hifishifter-editor-service = { path = "../hifishifter-editor-service" }
 hifishifter-mcp-edit = { path = "../hifishifter-mcp-edit" }
 tokio-util = "0.7"
 tokio = { version = "1", features = ["time", "sync", "macros", "rt-multi-thread"] }

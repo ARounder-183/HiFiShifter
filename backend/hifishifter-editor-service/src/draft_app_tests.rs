@@ -3,7 +3,8 @@
 //! shared `hifishifter-mcp-edit` crate.
 
 use super::*;
-use crate::state::{AppState, TimelineState};
+use crate::document::DocumentRuntime;
+use crate::state::TimelineState;
 use hifishifter_mcp::Operation;
 
 fn project() -> TimelineState {
@@ -51,7 +52,7 @@ fn fake_stereo_scan_defaults_to_dry_run_and_only_applies_when_requested() {
         hifishifter_kernel::state::TimelineState::populate_clip_file_metadata(clip);
     }
 
-    let state = AppState::default();
+    let state = DocumentRuntime::default();
     let (dry, _, _, receipts) = apply(
         tl.clone(),
         &[Operation::ScanFakeStereo {
@@ -99,7 +100,7 @@ fn fake_stereo_scan_defaults_to_dry_run_and_only_applies_when_requested() {
 
 #[test]
 fn remove_clip_silence_uses_the_app_silence_analyzer_hook() {
-    let state = AppState::default();
+    let state = DocumentRuntime::default();
     let mut tl = project();
     let track = tl.tracks[0].id.clone();
     let clip_id = tl.add_clip(

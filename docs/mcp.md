@@ -49,9 +49,17 @@ stdio 配置示意（App：`command` 填 App 可执行文件的实际路径；�
 - 使用官方 Rust SDK `rmcp`。协议实现覆盖 `2025-11-25` 初始化式调用和 `2026-07-28` 每请求元数据调用；`server/discover` 只广告到 `2025-11-25`，让自动协商客户端保留 HiFiShifter 所需的工作区、声库和计划会话状态（显式 2026 请求仍可作无状态单次调用）。
 - **插件版 MCP（VST3/ARA/CLAP，v1 受控编辑）**：插件在 DAW 宿主进程内运行一个进程级 MCP Hub（不是每个插件实例一个）。在插件菜单 **选项 → Agent MCP** 中显式启用；默认关闭，访问令牌默认关闭、可在高级设置开启（开启后每次启用生成新的 256-bit token），只监听 `127.0.0.1` 的临时端口，禁用、插件模块卸载或宿主退出即停止（模块卸载时同步停止 Hub 并删除发现租约）。令牌偏好保存在共享配置 `ui.mcp.pluginTokenEnabled`（与 App 的 `tokenEnabled` 分开）；权限与 target 仍是会话级内存状态。一个 DAW 进程内的 target 是已存在的编辑会话：**ARA 文档**（`kind: "ara-document"`，`target_id = doc:{pid}:{document_id}`）或 **Capture 会话**（`kind: "capture"`，`target_id = capture:{pid}:{session_serial}`；`hfs_list_targets` 不会创建会话，Capture 在 `capture_stop` 或打开编辑器后出现）。用 `hfs_list_targets` 列出、`hfs_use_target` 按 MCP 会话绑定一个 target；绝不猜“最近活跃”实例。目标未绑定时若只有一个 target 才自动绑定（`selected_by: "sole"`），多个则返回 `MCP_TARGET_REQUIRED`。目标关闭后返回 `MCP_TARGET_GONE` 且不自动改绑其他 target。权限按 target 授予、默认只读，在插件对话框里可为任意 live target 开启 `edit_document`（ARA：`hfs_edit` 的 `write_curve`、`restore_curve`、`transform_curve`、`set_static` 与仅 mix/algo 字段的 `patch_track`；Capture 另外允许轨道名称/颜色、`set_tempo` 与 `set_param_blocks`；以及 `hfs_settings`、`hfs_notebook`、`hfs_history` 写入）、`control_ui`（`hfs_editor_view`、`hfs_transport`）、`allow_overwrite` 和 `file_roots`。插件 `hfs_edit` 必须带 `expected_revision` 与 `idempotency_key`，不支持 `expected_scope`；宿主/捕获投影拥有的几何、片段、MIDI、工程长度等操作会整批以 `MCP_HOST_CAPABILITY_UNAVAILABLE` 拒绝，绝不半 apply（Capture 的轨道/片段几何由捕获存储投影，不能持久化）。`hfs_history` 在本地历史 target 上支持 Agent 步骤 undo/redo（Capture 恒为本地历史）；DAW 拥有撤销栈时返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`。`hfs_render_preview`（≤30 秒 WAV）、`hfs_export_audio`（`wav`/`mp3`/`flac`，必须显式 `track_ids`）和 `hfs_export_midi` 已支持，但只覆盖当前 HiFiShifter target 映射的时间线，不是整个 DAW 工程；`split_tracks_dir`、`collect_media_dir`、`project_copy_path`、voicebank 字段以 `MCP_UNSUPPORTED_IN_PLUGIN` 拒绝。输出必须位于当前 target 的 `file_roots` 或插件私有 workspace（`hfs_set_workspace`；默认在每用户本地数据目录的 `mcp-plugin-workspace` 下）；覆盖还需 `allow_overwrite: true` 且请求 `overwrite: true`，源媒体永不覆盖。预览/导出全进程并发为 1，随 MCP 请求取消而中止，不写入当前 target 或撤销栈。工程生命周期、voicebank、计划与 compare 工作流仍为 App-only，返回 `MCP_UNSUPPORTED_IN_PLUGIN`。`hfs_get_context` 在插件里带 `surface: "plugin"`、`target`、`host_capabilities`、`tool_availability`（按 target 计算）、`target_kind`，`scope_revisions` 为 `null`。插件调用审计按宿主 PID 写入用户数据目录的 `mcp/plugin-calls-<pid>.jsonl`（8 MB 轮转，保留一份 `plugin-calls-<pid>.1.jsonl`，不与 App 的 `calls.jsonl` 共写；只记录 tool/session/结果元数据，不含参数全文、token 或音频）。独立 App 的 MCP 功能不受影响，两者不共享 token 或权限。插件资源根（VST3 的 `Contents/Resources`、CLAP 的 `<stem>-resources`）同样携带 `docs/` 与 `skills/` 文档束；插件对话框的“打开 MCP 文档”优先用系统默认应用打开本地 `docs/mcp.md`，缺失时回退到内嵌快速指南。
 
-## 2. 工具一览
+## 2. 无头模式 MCP（surface: headless）
 
-当前共 **25** 个工具（App 与插件共用同一份工具契约；插件 v1 的可用性子集见上文与 `hfs_get_context.tool_availability`）。工具的完整机器 JSON Schema 快照位于 [`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)（由 `schema_snapshot` 测试强制防漂移）；按工具整理的请求字段、嵌套类型与响应说明见 [`docs/mcp-api-reference.md`](mcp-api-reference.md)。以下参数例子是 **`tools/call.arguments`**，不包含客户端 SDK 包装的 JSON-RPC 字段。
+没有打开的 App 时，`hfs mcp --stdio` 会用同一个工具契约服务一个文件工程（`surface: "headless"`）：工具名、参数 Schema、错误码与 App MCP 一致（含 `hfs_validate`），权限来自启动参数而不是 App 设置，默认只读。`hfs_get_context.surface == "headless"`，`target` 为 `headless:active`。GUI 专属的 `hfs_transport` / `hfs_editor_view` 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`；`hfs_wait_ready` 的 `pitch_analysis` 同步完成。完整命令行、批处理与 JSON 信封见 [`docs/headless.md`](headless.md)。
+
+```text
+hfs mcp --stdio --project D:/work/song.hshp --allow-edit --workspace D:/work/out
+```
+
+## 3. 工具一览
+
+当前共 **26** 个工具（App 与插件共用同一份工具契约；插件 v1 的可用性子集见上文与 `hfs_get_context.tool_availability`）。工具的完整机器 JSON Schema 快照位于 [`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)（由 `schema_snapshot` 测试强制防漂移）；按工具整理的请求字段、嵌套类型与响应说明见 [`docs/mcp-api-reference.md`](mcp-api-reference.md)。以下参数例子是 **`tools/call.arguments`**，不包含客户端 SDK 包装的 JSON-RPC 字段。
 
 | 工具 | 用途 |
 | --- | --- |
@@ -78,8 +86,9 @@ stdio 配置示意（App：`command` 填 App 可执行文件的实际路径；�
 | `hfs_compare_preview` | 在同一冻结工程快照与时间原点上离线对比参考/现有/候选组，分组写本地 WAV（新 job 目录 + `manifest.json`，可选 `reel.wav`），返回绝对路径、实际参与轨、响度匹配增益、峰值、削波与接缝检查 |
 | `hfs_export_audio` | 按显式轨道集合与目标范围导出固定快照音频：`wav`/`mp3`/`flac`（`format` 与扩展名必须一致），可选编码质量、分轨、媒体收集与工程副本；WAV 超过 512 MiB PCM 时自动流式分块导出，MP3/FLAC 仍受 512 MiB 预算；报告缺失媒体、峰值、末字与快照版本 |
 | `hfs_voicebank_review` | 读取待审队列/单句标记，或原子发布审核补丁与来源/听审记录；Agent 不可写 `confirmed`，自报听审只标为 `agent_self_report`、不能解锁自动草稿 |
-| `hfs_get_guide` | 读取内嵌的 HiFiShifter 工作流指南（`start`/`project-edit`/`midi`/`beat-transcription`/`audition-delivery`/`voicebank`/`voicebank-production`/`computer-use`），返回 Markdown、版本与资源 URI，无需仓库 |
+| `hfs_get_guide` | 读取内嵌的 HiFiShifter 工作流指南（`start`/`project-edit`/`midi`/`beat-transcription`/`audition-delivery`/`voicebank`/`voicebank-production`/`computer-use`/`headless`），返回 Markdown、版本与资源 URI，无需仓库 |
 | `hfs_export_midi` | 把一个 MIDI Take 或选中的全局音符下标导出为 `.mid`/`.midi` 文件（原子写入授权目录），返回 `snapshot_revision`/`bytes_written`/`sha256`/音符数/时间范围；不修改工程或撤销栈 |
+| `hfs_validate` | 只读校验当前工程或显式 `path` 的 `.hshp`：返回 `ok`/`summary`/`findings[]`（`check_media`/`check_hashes`/`strict`/`for_render`），不修改工程；无头 CLI 的 `hfs validate` 与之同源 |
 
 ### 权限与默认只读
 
@@ -101,7 +110,7 @@ stdio 配置示意（App：`command` 填 App 可执行文件的实际路径；�
 
 ### 文档、资源与提示词
 
-- `hfs_get_guide` 请求 `{"topic": "start", "format": "markdown"}`（`format` 可省略）。可用 topic：`start`、`project-edit`、`midi`、`beat-transcription`、`audition-delivery`、`voicebank`、`voicebank-production`、`computer-use`。`computer-use` 是 Agent 通过语义无障碍树操作界面的指南（键盘模型、精确数值编辑、播报、平台限制）；普通用户不再有独立的「键盘与读屏」菜单页。返回 `topic`、`title`、`format`、`guide_version`、`guide_root`、`resource_uri`、`markdown` 与脚本路径说明；`hfs_get_guide` 内嵌核心指南，不要求访问仓库。
+- `hfs_get_guide` 请求 `{"topic": "start", "format": "markdown"}`（`format` 可省略）。可用 topic：`start`、`project-edit`、`midi`、`beat-transcription`、`audition-delivery`、`voicebank`、`voicebank-production`、`computer-use`、`headless`。`computer-use` 是 Agent 通过语义无障碍树操作界面的指南（键盘模型、精确数值编辑、播报、平台限制）；普通用户不再有独立的「键盘与读屏」菜单页。返回 `topic`、`title`、`format`、`guide_version`、`guide_root`、`resource_uri`、`markdown` 与脚本路径说明；`hfs_get_guide` 内嵌核心指南，不要求访问仓库。
 - 安装包在资源根携带完整文档束：`docs/mcp.md`、`docs/mcp-api-reference.md`、`docs/schemas/` 与 `skills/hfs-use/`。Windows 安装器/便携包位于 exe 所在目录，macOS 位于 `HiFiShifter.app/Contents/Resources`，Linux 位于 `/usr/lib/HiFiShifter`（AppImage 内为 `$APPDIR/usr/lib/HiFiShifter`）。完整 skill 文档、脚本和机器 schema 以该本地目录为准；App 的 `hfs_get_context.guide_root` 返回实际存在的 `skills/hfs-use` 路径，Agent MCP 对话框的“打开 MCP 文档”打开本地 `docs/mcp.md`。
 - MCP resources：`hifishifter://guide/{topic}`、`hifishifter://reference/mcp`（`docs/mcp.md`）、`hifishifter://reference/mcp-api`（`docs/mcp-api-reference.md`），内容与嵌入的指南同源。
 - MCP prompts：`inspect-project-readonly`（只读检查）、`fix-vocal-midi`（按 MIDI 修人声）、`tail-fade-and-audition`（尾音淡化并试听）。
@@ -113,7 +122,7 @@ stdio 配置示意（App：`command` 填 App 可执行文件的实际路径；�
 
 当前代码的调音算法/Compose 属于轨道，合成通常按根轨生效；拉伸 override 属于工程并继承 App 默认。`hfs_settings` 会明确返回 `scope=project/app`，不能把它当作某个 clip 的独立拉伸算法。
 
-## 3. 推荐流程
+## 4. 推荐流程
 
 1. `hfs_get_context` 获取 `revision` 与 `workspace` 状态；需要稳定的本机输出位置时调用 `hfs_set_workspace` 指定绝对目录（可选）。
 2. `hfs_get_edit_capabilities` 找到目标轨道和参数、合法值范围、依赖，以及 `playback_rate_range`、`normalize_contract`、`plan_contracts`、`query_contracts` 等契约。
@@ -140,7 +149,7 @@ stdio 配置示意（App：`command` 填 App 可执行文件的实际路径；�
 
 **持久审计。** 所有工具调用（包括只读、失败、权限拒绝）都记录到用户数据目录下的 `mcp/calls.jsonl`（8 MB 轮转，保留一份 `calls.1.jsonl`）；编辑还写入 `mcp/audit.jsonl`（512 条内存环 + 8 MB 轮转）。记录包含 session_id、tool、label、操作 kind 摘要、结果码、耗时、revision 与输出路径摘要，**不包含参数全文、notebook 内容、token 或音频数据**。
 
-## 4. 轨道、素材与批处理
+## 5. 轨道、素材与批处理
 
 下面的例子创建一条轨道并开启合成，算法沿用 App 默认：
 
@@ -341,7 +350,7 @@ MIDI clip 是本地 Take 的内容（`midi_take`），不是音频源：可以�
 
 当前仍不提供宿主 MIDI item、MIDI 剪贴板、从源文件重新分轨的 `split_midi_clip_tracks` 等价操作，也不把 MIDI 监听合成进 `hfs_render_preview`/`hfs_export_audio`（MIDI 是数据，试听请用 App 监听或用 `midi_notes`/`midi_expression` 数据核验）。
 
-## 5. 参数曲线、调音与参数块
+## 6. 参数曲线、调音与参数块
 
 查询区间曲线：
 
@@ -451,7 +460,7 @@ AI 画旋律、气声或张力曲线时，优先用 `contour` 描述关键控制
 - 每个 MCP 会话在内存中保存一个本机输出目录；`{"path": "E:/work/hfs-session"}` 会创建并规范化（canonicalize）绝对目录，但必须位于已授权文件夹或 App 私有输出根内，否则返回 `MCP_PATH_NOT_ALLOWED`。`{"clear": true}` 只解除绑定、不删除已写文件，两者都省略为读取状态。返回 `ok`、`configured`、`path`（未配置为 `null`）、`effective_root`、`preview_dir`、`waveform_dir`、`undoable: false`、`local_file_only: true`。`hfs_get_context` 也带同一 `workspace` 状态。
 - 未配置时 `effective_root` 为 App 的每用户私有数据目录下的 `mcp/workspace`（`hfs_get_context.workspace.effective_root` 返回实际路径），其 `previews/` 与 `waveforms/` 为默认输出目录。会话工作区不影响工程、撤销历史或播放状态。
 
-## 6. 视图、播放、渲染与保存
+## 7. 视图、播放、渲染与保存
 
 选中轨道并切到音高面板：
 
@@ -501,7 +510,7 @@ AI 画旋律、气声或张力曲线时，优先用 `contour` 描述关键控制
 - `import` 把另一份 `.hshp` 以一步可撤销的 Agent 来源操作导入当前时间线；不会替换当前工程。
 - `hfs_project` 与 `hfs_save_project` 不同：前者操作当前活动工程，后者只写 snapshot copy。
 
-## 7. 拉伸设置与错误处理
+## 8. 拉伸设置与错误处理
 
 读取 `hfs_settings`：`{"change":{"action":"read"}}`。
 
@@ -544,7 +553,7 @@ AI 画旋律、气声或张力曲线时，优先用 `contour` 描述关键控制
 
 领域失败用 MCP `isError=true` 和结构化 `ok=false/code/message/details` 返回；工具参数反序列化失败也是同一信封（`INVALID_ARGUMENT`，`details.field_errors[]`、`hint`、`retryable:false`）。HTTP 401/403 同样返回结构化 JSON。不要仅凭 HTTP 200 或“听到原声”判断编辑和调音已经完成。
 
-## 8. 普通 WAV 编排与音源库拼字
+## 9. 普通 WAV 编排与音源库拼字
 
 ### 文件与显式切片
 
@@ -605,7 +614,7 @@ v1 发布库以 `voicebank.json` 为索引，逐句 WAV 与同名 `*.marks.json`
 
 计划保存在当前 MCP 会话内存中，绑定 `library_revision`、工程版本/作用域与媒体哈希；文件或工程变化后旧 `plan_id` 返回 `PLAN_STALE`，需要重新规划。
 
-## 9. 当前实现边界
+## 10. 当前实现边界
 
 - MCP 直接操作当前 App，不托管素材分析模型，不自动解析 UST 或替 Agent 挑选版本。
 - 不提供任意 shell、任意 Tauri 调用、任意全工程 JSON 覆盖或源文件删除能力。

@@ -25,13 +25,13 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-pub(super) struct WaveformArtifact {
+pub struct WaveformArtifact {
     pub inline: Value,
 }
 
 /// Write `<clip>_<hash8>.svg` and `<clip>_<hash8>.json` into `dir` and return
 /// the ready-to-insert JSON object describing both files.
-pub(super) fn write_waveform_artifact(
+pub fn write_waveform_artifact(
     dir: &Path,
     clip_id: &str,
     preview: &[f32],
@@ -87,7 +87,7 @@ pub(super) fn write_waveform_artifact(
 
 /// Peak/RMS statistics. Non-finite samples contribute zero and are still
 /// included in `points` (the denominator), matching the JSON `values` array.
-pub(super) fn summarize(preview: &[f32]) -> Value {
+pub fn summarize(preview: &[f32]) -> Value {
     let points = preview.len();
     if points == 0 {
         return json!({

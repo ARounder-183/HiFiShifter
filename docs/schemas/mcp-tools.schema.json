@@ -53,7 +53,12 @@
       "MCP_TARGET_GONE",
       "MCP_UNSUPPORTED_IN_PLUGIN",
       "MCP_HOST_CAPABILITY_UNAVAILABLE",
-      "MCP_TARGET_LOCKED"
+      "MCP_TARGET_LOCKED",
+      "PROJECT_INVALID",
+      "PROJECT_VERSION_TOO_NEW",
+      "MODEL_UNAVAILABLE",
+      "BATCH_VARIABLE_UNRESOLVED",
+      "OUTPUT_EXISTS"
     ],
     "title": "McpErrorCode",
     "type": "string"
@@ -5555,6 +5560,55 @@
         }
       },
       "title": "UseTargetRequest",
+      "type": "object"
+    },
+    "hfs_validate": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Request for the read-only `hfs_validate` tool (26th shared tool).\n\nValidates the active project (or an explicit path) without mutating anything.\n`path` is omitted for the current active project; App and headless both\nresolve it through their own read authorization.",
+      "properties": {
+        "check_hashes": {
+          "default": null,
+          "description": "Compare recorded source fingerprints with the files on disk.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "check_media": {
+          "default": null,
+          "description": "Probe referenced media files' headers for existence and duration.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "for_render": {
+          "default": null,
+          "description": "Add render preconditions (explicit track set, range, output format).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "description": "Explicit project path to validate. Omit to validate the active project.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "strict": {
+          "default": null,
+          "description": "Treat warnings as errors.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "title": "ValidateRequest",
       "type": "object"
     },
     "hfs_voicebank_open": {

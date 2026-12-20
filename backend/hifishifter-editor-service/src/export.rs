@@ -3,9 +3,9 @@
 use super::{
     draft::Failure,
     editor::{current_revision, snapshot_and_stamp},
-    host::McpRuntimeHost,
     midi, path_safety, preview, voicebank,
 };
+use crate::host::EditorHost;
 use hifishifter_kernel::state::TimelineState;
 use hifishifter_mcp::{
     AudioExportBitDepth, AudioExportChannelMode, AudioExportDither, AudioExportFormat,
@@ -24,7 +24,7 @@ use std::{
 };
 
 fn copy_media_paths(
-    state: &crate::state::AppState,
+    state: &dyn EditorHost,
     control: &super::McpControl,
     sources: impl IntoIterator<Item = String>,
     directory: &Path,
@@ -260,7 +260,7 @@ fn wav_should_stream(format: AudioExportFormat, requested_bytes: u64) -> bool {
 }
 
 fn render_audio_atomic(
-    state: &crate::state::AppState,
+    state: &dyn EditorHost,
     control: &super::McpControl,
     timeline: &TimelineState,
     output: &Path,
@@ -416,7 +416,7 @@ fn validate_project_copy_path(raw: &str) -> Result<PathBuf, Failure> {
 }
 
 fn write_project_copy(
-    state: &crate::state::AppState,
+    state: &dyn EditorHost,
     control: &super::McpControl,
     copy_path: &Path,
     media_map: &HashMap<String, String>,
@@ -425,7 +425,7 @@ fn write_project_copy(
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("Project");
-    let mut pf = crate::commands::project::build_project_file_snapshot(state, copy_path, name);
+    let mut pf = state.build_project_file_snapshot(copy_path, name);
     pf.save_undo_history = false;
     for clip in &mut pf.timeline.clips {
         if let Some(source) = clip.source_path.as_mut() {
@@ -457,7 +457,7 @@ fn write_project_copy(
 }
 
 fn render_wav_streaming_target(
-    state: &crate::state::AppState,
+    state: &dyn EditorHost,
     target: &Path,
     timeline: &TimelineState,
     start_sec: f64,
@@ -614,8 +614,8 @@ fn render_wav_streaming_target(
     })
 }
 
-pub(super) fn execute_export(
-    host: &dyn McpRuntimeHost,
+pub fn execute_export(
+    host: &dyn EditorHost,
     request: ExportAudioRequest,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Value, Failure> {
@@ -712,7 +712,7 @@ pub(super) fn execute_export(
             "export_audio",
         )?;
     }
-    let state = host.state();
+    let state = host;
     let control = host.control();
     let instance = &control.instance_id;
     let (snapshot, revision) = snapshot_and_stamp(state, instance);
@@ -946,7 +946,7 @@ pub(super) fn execute_export(
 }
 
 fn last_word_from_library(
-    host: &dyn McpRuntimeHost,
+    host: &dyn EditorHost,
     library_id: &str,
     phrase_ids: &[String],
 ) -> Option<String> {
@@ -965,12 +965,12 @@ fn last_word_from_library(
     None
 }
 
-pub(super) fn execute_export_midi(
-    host: &dyn McpRuntimeHost,
+pub fn execute_export_midi(
+    host: &dyn EditorHost,
     request: ExportMidiRequest,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Value, Failure> {
-    let state = host.state();
+    let state = host;
     let control = host.control();
     let instance = &control.instance_id;
     let (snapshot, revision) = snapshot_and_stamp(state, instance);

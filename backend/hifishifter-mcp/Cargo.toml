@@ -10,7 +10,7 @@ hifishifter-mcp-contract = { path = "../hifishifter-mcp-contract" }
 axum = "0.8.9"
 futures = "0.3"
 hound = "3"
-rmcp = { version = "3.9.0", features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "3.9.0", features = ["server", "transport-streamable-http-server", "transport-io"] }
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

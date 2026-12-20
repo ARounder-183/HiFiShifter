@@ -5,8 +5,9 @@
 //! the canonical path against the user-authorized roots. Outputs are written to
 //! a same-directory temporary file and only then published.
 
-use super::{draft::Failure, McpControl};
-use crate::state::AppState;
+use super::draft::Failure;
+use crate::control::McpControl;
+use crate::host::EditorHost;
 use hifishifter_mcp::McpErrorCode;
 use serde_json::json;
 use std::{
@@ -15,7 +16,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub(super) fn path_string(path: &Path) -> String {
+pub fn path_string(path: &Path) -> String {
     let text = path.to_string_lossy();
     #[cfg(windows)]
     {
@@ -177,7 +178,7 @@ fn check_raw_path_syntax(raw: &str) -> Result<(), Failure> {
 /// Resolve a path to a canonical form without following a caller-supplied
 /// symlink/reparse point. Existing ancestors are checked, then canonicalized;
 /// the non-existing suffix is appended verbatim.
-pub(super) fn canonical_candidate(raw: &str) -> Result<PathBuf, Failure> {
+pub fn canonical_candidate(raw: &str) -> Result<PathBuf, Failure> {
     check_raw_path_syntax(raw)?;
     let path = Path::new(raw);
     let mut missing = Vec::new();
@@ -241,14 +242,14 @@ pub(super) fn canonical_candidate(raw: &str) -> Result<PathBuf, Failure> {
     Ok(resolved)
 }
 
-pub(super) fn private_root() -> PathBuf {
+pub fn private_root() -> PathBuf {
     hifishifter_kernel::app_paths::local_data_dir()
         .unwrap_or_else(|| std::env::temp_dir().join("HiFiShifter-MCP-private"))
         .join("mcp")
         .join("workspace")
 }
 
-pub(super) fn ensure_private_root() -> Result<PathBuf, Failure> {
+pub fn ensure_private_root() -> Result<PathBuf, Failure> {
     let root = private_root();
     fs::create_dir_all(&root).map_err(|error| {
         Failure::new(
@@ -273,7 +274,7 @@ pub(super) fn ensure_private_root() -> Result<PathBuf, Failure> {
     })
 }
 
-pub(super) fn allowed_roots(control: &McpControl) -> Result<Vec<PathBuf>, Failure> {
+pub fn allowed_roots(control: &McpControl) -> Result<Vec<PathBuf>, Failure> {
     let mut roots = vec![ensure_private_root()?];
     for path in control.permissions_snapshot().file_roots {
         roots.push(path);
@@ -283,7 +284,7 @@ pub(super) fn allowed_roots(control: &McpControl) -> Result<Vec<PathBuf>, Failur
     Ok(roots)
 }
 
-pub(super) fn is_allowed(
+pub fn is_allowed(
     control: &McpControl,
     candidate: &Path,
 ) -> Result<Option<PathBuf>, Failure> {
@@ -295,8 +296,8 @@ pub(super) fn is_allowed(
     Ok(None)
 }
 
-pub(super) fn ensure_allowed_read(
-    _state: &AppState,
+pub fn ensure_allowed_read(
+    _state: &dyn EditorHost,
     control: &McpControl,
     raw: &str,
     label: &str,
@@ -341,20 +342,16 @@ fn path_not_allowed(control: &McpControl, candidate: &Path, label: &str) -> Fail
     }))
 }
 
-pub(super) fn protected_paths(state: &AppState) -> Vec<PathBuf> {
+pub fn protected_paths(state: &dyn EditorHost) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Some(path) = state
-        .project
-        .lock()
+    if let Some(path) = state.project().lock()
         .unwrap_or_else(|error| error.into_inner())
         .path
         .clone()
     {
         paths.push(PathBuf::from(path));
     }
-    let timeline = state
-        .timeline
-        .lock()
+    let timeline = state.timeline().lock()
         .unwrap_or_else(|error| error.into_inner());
     for clip in &timeline.clips {
         if let Some(path) = clip.source_path.as_deref() {
@@ -390,7 +387,7 @@ fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-pub(super) fn ensure_not_protected(state: &AppState, candidate: &Path) -> Result<(), Failure> {
+pub fn ensure_not_protected(state: &dyn EditorHost, candidate: &Path) -> Result<(), Failure> {
     for protected in protected_paths(state) {
         if same_path(&protected, candidate) {
             return Err(Failure::new(
@@ -409,8 +406,8 @@ pub(super) fn ensure_not_protected(state: &AppState, candidate: &Path) -> Result
     Ok(())
 }
 
-pub(super) fn ensure_allowed_output(
-    state: &AppState,
+pub fn ensure_allowed_output(
+    state: &dyn EditorHost,
     control: &McpControl,
     raw: &str,
     label: &str,
@@ -474,7 +471,7 @@ pub(super) fn ensure_allowed_output(
 /// does not require the path to already sit inside an authorized root. All other
 /// checks (absolute path, traversal, symlink/reparse, ADS/device names, directory
 /// creation) stay identical to `ensure_allowed_directory`.
-pub(super) fn authorize_user_directory(raw: &str) -> Result<PathBuf, Failure> {
+pub fn authorize_user_directory(raw: &str) -> Result<PathBuf, Failure> {
     let candidate = canonical_candidate(raw)?;
     fs::create_dir_all(&candidate).map_err(|error| {
         Failure::new(
@@ -495,7 +492,7 @@ pub(super) fn authorize_user_directory(raw: &str) -> Result<PathBuf, Failure> {
     Ok(candidate)
 }
 
-pub(super) fn ensure_allowed_directory(
+pub fn ensure_allowed_directory(
     control: &McpControl,
     raw: &str,
     label: &str,
@@ -523,11 +520,11 @@ pub(super) fn ensure_allowed_directory(
     Ok(candidate)
 }
 
-pub(super) fn sha256_bytes(bytes: &[u8]) -> String {
+pub fn sha256_bytes(bytes: &[u8]) -> String {
     hifishifter_mcp::voicebank::sha256_bytes(bytes)
 }
 
-pub(super) fn file_length_and_sha(file: &mut fs::File) -> Result<(u64, String), Failure> {
+pub fn file_length_and_sha(file: &mut fs::File) -> Result<(u64, String), Failure> {
     file.seek(SeekFrom::Start(0))
         .map_err(|error| Failure::new(McpErrorCode::IoError.as_str(), error.to_string()))?;
     let mut hasher = sha2::Sha256::new();
@@ -550,8 +547,8 @@ pub(super) fn file_length_and_sha(file: &mut fs::File) -> Result<(u64, String), 
 /// Write bytes atomically to an already-authorized target. The temporary file is
 /// in the same directory and the caller's overwrite decision is enforced at
 /// publication time (`persist_noclobber` for false).
-pub(super) fn write_bytes_atomic(
-    state: &AppState,
+pub fn write_bytes_atomic(
+    state: &dyn EditorHost,
     control: &McpControl,
     raw: &str,
     label: &str,
@@ -595,8 +592,8 @@ pub(super) fn write_bytes_atomic(
 
 /// Publish a same-directory temporary file after flushing it. Returns the
 /// already-computed length and SHA so callers never race a post-publish reread.
-pub(super) fn publish_temp_path(
-    state: &AppState,
+pub fn publish_temp_path(
+    state: &dyn EditorHost,
     target: &Path,
     temp: tempfile::TempPath,
     overwrite: bool,

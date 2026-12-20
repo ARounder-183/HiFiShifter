@@ -5,7 +5,8 @@
 //! (`hfs_set_workspace`) / the App-private fallback. Workspace state never
 //! touches the project or undo history.
 
-use super::{draft::Failure, path_safety, McpControl, McpSession};
+use super::{draft::Failure, path_safety};
+use crate::control::{McpControl, McpSession};
 use hifishifter_mcp::{PreviewWorkspace, WorkspaceRequest};
 use serde_json::{json, Value};
 use std::{
@@ -14,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) const MAX_COMPONENT_CHARS: usize = 48;
+pub const MAX_COMPONENT_CHARS: usize = 48;
 
 fn configured(session: &McpSession) -> Option<PathBuf> {
     session
@@ -24,12 +25,12 @@ fn configured(session: &McpSession) -> Option<PathBuf> {
         .clone()
 }
 
-pub(super) fn path_string(path: &Path) -> String {
+pub fn path_string(path: &Path) -> String {
     path_safety::path_string(path)
 }
 
 /// Session workspace directory, or the App-private per-user fallback.
-pub(super) fn effective_root(
+pub fn effective_root(
     _control: &McpControl,
     session: &McpSession,
 ) -> Result<PathBuf, Failure> {
@@ -40,7 +41,7 @@ pub(super) fn effective_root(
 }
 
 /// Session preview directory (created lazily).
-pub(super) fn preview_dir(control: &McpControl, session: &McpSession) -> Result<PathBuf, Failure> {
+pub fn preview_dir(control: &McpControl, session: &McpSession) -> Result<PathBuf, Failure> {
     let dir = effective_root(control, session)?.join("previews");
     fs::create_dir_all(&dir).map_err(|e| {
         Failure::new(
@@ -52,7 +53,7 @@ pub(super) fn preview_dir(control: &McpControl, session: &McpSession) -> Result<
 }
 
 /// Session waveform directory (created lazily).
-pub(super) fn waveform_dir(control: &McpControl, session: &McpSession) -> Result<PathBuf, Failure> {
+pub fn waveform_dir(control: &McpControl, session: &McpSession) -> Result<PathBuf, Failure> {
     let dir = effective_root(control, session)?.join("waveforms");
     fs::create_dir_all(&dir).map_err(|e| {
         Failure::new(
@@ -64,7 +65,7 @@ pub(super) fn waveform_dir(control: &McpControl, session: &McpSession) -> Result
 }
 
 /// Workspace status shared by `hfs_set_workspace` and `hfs_get_context`.
-pub(super) fn status(control: &McpControl, session: &McpSession) -> Value {
+pub fn status(control: &McpControl, session: &McpSession) -> Value {
     let configured = configured(session);
     let root = effective_root(control, session).unwrap_or_else(|_| path_safety::private_root());
     let preview = root.join("previews");
@@ -85,7 +86,7 @@ pub(super) fn status(control: &McpControl, session: &McpSession) -> Value {
 ///
 /// The path must be inside a user-authorized MCP root. Clearing only drops the
 /// session binding and never deletes files already written.
-pub(super) fn execute(
+pub fn execute(
     control: &McpControl,
     session: &McpSession,
     request: &WorkspaceRequest,
@@ -106,7 +107,7 @@ pub(super) fn execute(
 }
 
 /// Sanitize untrusted caller text into a single path component.
-pub(super) fn sanitize_component(input: &str, fallback: &str, max_chars: usize) -> String {
+pub fn sanitize_component(input: &str, fallback: &str, max_chars: usize) -> String {
     let max_chars = max_chars.max(1);
     let mut out = String::new();
     for ch in input.chars().take(max_chars) {
@@ -140,17 +141,17 @@ pub(super) fn sanitize_component(input: &str, fallback: &str, max_chars: usize) 
 /// fresh directory created by this request; committed jobs and user files are
 /// left untouched.
 #[derive(Debug)]
-pub(super) struct PreviewJob {
-    pub(super) directory: String,
-    pub(super) job_dir: PathBuf,
-    pub(super) manifest_path: PathBuf,
-    pub(super) request_id: Option<String>,
-    pub(super) reel: bool,
+pub struct PreviewJob {
+    pub directory: String,
+    pub job_dir: PathBuf,
+    pub manifest_path: PathBuf,
+    pub request_id: Option<String>,
+    pub reel: bool,
     keep: bool,
 }
 
 impl PreviewJob {
-    pub(super) fn commit(&mut self) {
+    pub fn commit(&mut self) {
         self.keep = true;
     }
 }
@@ -196,7 +197,7 @@ fn create_job_dir(base: &Path, request_id: Option<&str>) -> Result<PathBuf, Fail
 }
 
 /// Create a fresh job directory for a preview request.
-pub(super) fn prepare_job(
+pub fn prepare_job(
     control: &McpControl,
     session: &McpSession,
     workspace: Option<&PreviewWorkspace>,
@@ -239,7 +240,7 @@ pub(super) fn prepare_job(
 }
 
 /// Atomically write JSON into `target` (temp file in `dir`, fsync, persist).
-pub(super) fn write_json_atomic(dir: &Path, target: &Path, value: &Value) -> Result<(), Failure> {
+pub fn write_json_atomic(dir: &Path, target: &Path, value: &Value) -> Result<(), Failure> {
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| Failure::new("SERIALIZATION_FAILED", e.to_string()))?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)
@@ -268,7 +269,7 @@ mod tests {
 
     fn allow_dir(control: &McpControl, dir: &Path) {
         let canonical = fs::canonicalize(dir).unwrap();
-        control.set_permissions(crate::mcp::McpPermissions {
+        control.set_permissions(crate::McpPermissions {
             file_roots: vec![canonical],
             ..Default::default()
         });

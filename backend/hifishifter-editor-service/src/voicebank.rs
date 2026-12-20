@@ -8,9 +8,9 @@
 use super::{
     draft::{self, Failure},
     editor::{self, stamp},
-    host::McpRuntimeHost,
     path_safety, preview, scope,
 };
+use crate::host::EditorHost;
 use hifishifter_kernel::state::TimelineState;
 use hifishifter_mcp::voicebank::*;
 use hifishifter_mcp::{
@@ -27,21 +27,21 @@ use std::{
 /// A library opened in this App/MCP session. Files are re-read and re-hashed
 /// for queries/reviews; the handle pins the revision reported by `open`.
 #[derive(Debug, Clone)]
-pub(super) struct LibraryHandle {
+pub struct LibraryHandle {
     pub manifest_path: PathBuf,
     pub library_revision: String,
 }
 
 /// Both plan kinds bind a project snapshot. Only bank plans have a manifest.
 #[derive(Debug, Clone)]
-pub(super) struct StoredPlan {
+pub struct StoredPlan {
     pub manifest_path: Option<PathBuf>,
     pub scope: Option<EditScope>,
     pub output: PlanSyllablesOutput,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct AppliedUnit {
+pub struct AppliedUnit {
     /// Resolved input used by the latest applied plan for this unit.
     pub input: PlanUnitInput,
     /// Clips currently owned by the unit (oldest first).
@@ -49,14 +49,14 @@ pub(super) struct AppliedUnit {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct AppliedPlan {
+pub struct AppliedPlan {
     pub library_id: Option<String>,
     pub root_track_id: String,
     pub units: HashMap<String, AppliedUnit>,
 }
 
 #[derive(Default)]
-pub(super) struct VoicebankRegistry {
+pub struct VoicebankRegistry {
     pub libraries: HashMap<String, LibraryHandle>,
     pub plans: HashMap<String, StoredPlan>,
     /// Server-side bindings recorded only after a plan was successfully applied.
@@ -93,7 +93,7 @@ fn map_error_code(code: VoicebankErrorCode) -> &'static str {
     }
 }
 
-pub(super) fn failure(error: VoicebankError) -> Failure {
+pub fn failure(error: VoicebankError) -> Failure {
     let code = map_error_code(error.code);
     let mut details = serde_json::Map::new();
     if !error.issues.is_empty() {
@@ -119,7 +119,7 @@ pub(super) fn failure(error: VoicebankError) -> Failure {
     failure
 }
 
-fn registry_manifest_path(host: &dyn McpRuntimeHost, library_id: &str) -> Result<PathBuf, Failure> {
+fn registry_manifest_path(host: &dyn EditorHost, library_id: &str) -> Result<PathBuf, Failure> {
     let session = host.session();
     let registry = session
         .voicebank
@@ -128,7 +128,7 @@ fn registry_manifest_path(host: &dyn McpRuntimeHost, library_id: &str) -> Result
     Ok(registry.library(library_id)?.manifest_path.clone())
 }
 
-fn update_library_revision(host: &dyn McpRuntimeHost, library_id: &str, revision: &str) {
+fn update_library_revision(host: &dyn EditorHost, library_id: &str, revision: &str) {
     let session = host.session();
     let mut registry = session
         .voicebank
@@ -244,7 +244,7 @@ fn ensure_auto_draft_audits<'a>(
 }
 
 fn load_fresh(
-    host: &dyn McpRuntimeHost,
+    host: &dyn EditorHost,
     library_id: &str,
 ) -> Result<(LibraryHandle, LoadedLibrary), Failure> {
     let manifest_path = registry_manifest_path(host, library_id)?;
@@ -261,11 +261,11 @@ fn load_fresh(
 }
 
 /// Open/validate a v1 manifest and register it in this MCP session.
-pub(super) fn execute_open(
-    host: &dyn McpRuntimeHost,
+pub fn execute_open(
+    host: &dyn EditorHost,
     request: VoicebankOpenRequest,
 ) -> Result<Value, Failure> {
-    let state = host.state();
+    let state = host;
     let control = host.control();
     let manifest_path =
         path_safety::ensure_allowed_read(state, control, &request.manifest_path, "manifest_path")?;
@@ -310,8 +310,8 @@ pub(super) fn execute_open(
 }
 
 /// Query a previously opened library by phrase/reading/context/pitch/state.
-pub(super) fn execute_query(
-    host: &dyn McpRuntimeHost,
+pub fn execute_query(
+    host: &dyn EditorHost,
     request: VoicebankQueryRequest,
 ) -> Result<Value, Failure> {
     let library_id = request.library_id.clone();
@@ -509,8 +509,8 @@ fn cross_sample_recommendations(
 
 /// Read the review queue / one phrase, or atomically publish a mark patch.
 /// MCP always uses the Agent actor and may never write `confirmed` or `manual`.
-pub(super) fn execute_review(
-    host: &dyn McpRuntimeHost,
+pub fn execute_review(
+    host: &dyn EditorHost,
     request: VoicebankReviewRequest,
 ) -> Result<Value, Failure> {
     let library_id = request.library_id.clone();
@@ -584,8 +584,8 @@ fn contract_unit_to_plan_input(unit: &hifishifter_mcp::SyllablePlanUnit) -> Plan
     unit.into()
 }
 
-pub(super) fn execute_plan(
-    host: &dyn McpRuntimeHost,
+pub fn execute_plan(
+    host: &dyn EditorHost,
     request: PlanSyllablesRequest,
 ) -> Result<Value, Failure> {
     execute_plan_inner(host, request, PlanKind::Bank)
@@ -597,8 +597,8 @@ enum PlanKind {
     Arrangement,
 }
 
-pub(super) fn execute_arrangement(
-    host: &dyn McpRuntimeHost,
+pub fn execute_arrangement(
+    host: &dyn EditorHost,
     request: hifishifter_mcp::PlanArrangementRequest,
 ) -> Result<Value, Failure> {
     use hifishifter_mcp::{SyllablePlanUnit, VoiceFragment};
@@ -655,7 +655,7 @@ pub(super) fn execute_arrangement(
 }
 
 fn execute_plan_inner(
-    host: &dyn McpRuntimeHost,
+    host: &dyn EditorHost,
     request: PlanSyllablesRequest,
     kind: PlanKind,
 ) -> Result<Value, Failure> {
@@ -665,7 +665,7 @@ fn execute_plan_inner(
             "at least one unit is required",
         ));
     }
-    let state = host.state();
+    let state = host;
     let control = host.control();
     let session = host.session();
     let instance = &control.instance_id;
@@ -676,7 +676,7 @@ fn execute_plan_inner(
         ));
     }
     let snapshot = {
-        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+        let tl = state.timeline().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(expected) = &request.expected_revision {
             if stamp(state, &tl, instance) != *expected {
                 return Err(Failure::new(
@@ -999,7 +999,7 @@ fn execute_plan_inner(
         draft::apply(
             snapshot.clone(),
             &output.edit_operations(),
-            state.ui_settings_snapshot().lock_param_lines,
+            state.ui_settings().lock_param_lines,
             state,
         )?;
     }
@@ -1065,7 +1065,7 @@ fn arrangement_response(plan: &PlanSyllablesOutput) -> Value {
 }
 
 fn verify_plan_scope(
-    host: &dyn McpRuntimeHost,
+    host: &dyn EditorHost,
     snapshot: &TimelineState,
     plan: &StoredPlan,
 ) -> Result<Option<Value>, Failure> {
@@ -1073,18 +1073,18 @@ fn verify_plan_scope(
         return Ok(None);
     };
     let control = host.control();
-    let live = scope::compute_scope_revisions(host.state(), snapshot, &control.instance_id);
+    let live = scope::compute_scope_revisions(host, snapshot, &control.instance_id);
     scope::check_scope_matches(&live, scope_req)?;
     Ok(Some(serde_json::to_value(scope_req).unwrap_or(Value::Null)))
 }
 
 fn verify_stored_plan(
-    host: &dyn McpRuntimeHost,
+    host: &dyn EditorHost,
     snapshot: &TimelineState,
     plan: &StoredPlan,
 ) -> Result<(), Failure> {
     let scope_value = verify_plan_scope(host, snapshot, plan)?;
-    let revision = stamp(host.state(), snapshot, &host.control().instance_id);
+    let revision = stamp(host, snapshot, &host.control().instance_id);
     if let Some(path) = &plan.manifest_path {
         let library = load_library(path).map_err(failure)?;
         ensure_auto_draft_audits(
@@ -1116,8 +1116,8 @@ fn verify_stored_plan(
 }
 
 /// Apply a stored plan to a cloned timeline for compare-preview/apply paths.
-pub(super) fn timeline_for_plan(
-    host: &dyn McpRuntimeHost,
+pub fn timeline_for_plan(
+    host: &dyn EditorHost,
     snapshot: &TimelineState,
     plan_id: &str,
 ) -> Result<(TimelineState, StoredPlan, Vec<Operation>), Failure> {
@@ -1140,20 +1140,20 @@ pub(super) fn timeline_for_plan(
     let applied = draft::apply(
         snapshot.clone(),
         &operations,
-        host.state().ui_settings_snapshot().lock_param_lines,
-        host.state(),
+        host.ui_settings().lock_param_lines,
+        host,
     )?
     .0;
     Ok((applied, plan, operations))
 }
 
 /// Resolve a plan group for `hfs_compare_preview` against a frozen snapshot.
-pub(super) fn execute_compare_preview(
-    host: &dyn McpRuntimeHost,
+pub fn execute_compare_preview(
+    host: &dyn EditorHost,
     request: ComparePreviewRequest,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Value, Failure> {
-    let state = host.state();
+    let state = host;
     let control = host.control();
     let (snapshot, revision) = editor::snapshot_and_stamp(state, &control.instance_id);
     let session = host.session();
@@ -1171,7 +1171,7 @@ pub(super) fn execute_compare_preview(
 
 /// Per-part binding returned by either plan operation.
 #[derive(Debug, Clone)]
-pub(super) struct PlanApplyPart {
+pub struct PlanApplyPart {
     pub role: PlanPartRole,
     pub part_index: usize,
     pub client_id: String,
@@ -1187,7 +1187,7 @@ pub(super) struct PlanApplyPart {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct PlanApplyBinding {
+pub struct PlanApplyBinding {
     pub plan_id: String,
     pub library_id: Option<String>,
     pub root_track_id: String,
@@ -1202,8 +1202,8 @@ pub(super) struct PlanApplyBinding {
 }
 
 /// Revalidate and expand plans before scope checking and draft execution.
-pub(super) fn expand_edit_operations(
-    host: &dyn McpRuntimeHost,
+pub fn expand_edit_operations(
+    host: &dyn EditorHost,
     snapshot: &TimelineState,
     operations: &[Operation],
 ) -> Result<(Vec<Operation>, Vec<PlanApplyBinding>), Failure> {
@@ -1320,7 +1320,7 @@ pub(super) fn expand_edit_operations(
 }
 
 /// Build the `unit_id -> clip/take IDs` response section after draft apply.
-pub(super) fn apply_bindings(
+pub fn apply_bindings(
     timeline: &TimelineState,
     created_ids: &Value,
     bindings: &[PlanApplyBinding],
@@ -1394,8 +1394,8 @@ pub(super) fn apply_bindings(
 }
 
 /// Persist applied unit → part → clip/take bindings after a successful commit.
-pub(super) fn record_applied(
-    host: &dyn McpRuntimeHost,
+pub fn record_applied(
+    host: &dyn EditorHost,
     bindings: &[PlanApplyBinding],
     units: &[Value],
 ) {
@@ -1436,8 +1436,8 @@ pub(super) fn record_applied(
 
 /// Used by P1 phrase query/wait; the library and project binding are handled
 /// by the caller.
-pub(super) fn library_for_query(
-    host: &dyn McpRuntimeHost,
+pub fn library_for_query(
+    host: &dyn EditorHost,
     library_id: &str,
 ) -> Result<(LibraryHandle, LoadedLibrary), Failure> {
     load_fresh(host, library_id)

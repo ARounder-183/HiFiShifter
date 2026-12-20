@@ -4,12 +4,14 @@
     "items": [
         { "source": "docs/mcp.md", "destination": "docs/mcp.md" },
         { "source": "docs/mcp-api-reference.md", "destination": "docs/mcp-api-reference.md" },
+        { "source": "docs/headless.md", "destination": "docs/headless.md" },
         { "source": "docs/schemas", "destination": "docs/schemas" },
         { "source": "skills/hfs-use", "destination": "skills/hfs-use" }
     ],
     "required_files": [
         "docs/mcp.md",
         "docs/mcp-api-reference.md",
+        "docs/headless.md",
         "docs/schemas/mcp-tools.schema.json",
         "docs/schemas/voicebank-marks.schema.json",
         "skills/hfs-use/SKILL.md",

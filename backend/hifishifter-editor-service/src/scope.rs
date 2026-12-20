@@ -5,14 +5,14 @@
 //! parameter curves/blocks) independently alongside `tempo_revision`.
 
 use super::draft::Failure;
-use crate::state::AppState;
+use crate::host::EditorHost;
 use hifishifter_kernel::state::TimelineState;
 use hifishifter_mcp::{EditScope, Operation};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone)]
-pub(super) struct ScopeRevisions {
+pub struct ScopeRevisions {
     pub tempo_revision: String,
     pub track_revisions: BTreeMap<String, String>,
 }
@@ -26,7 +26,7 @@ impl ScopeRevisions {
     }
 }
 
-pub(super) fn subtree_track_ids(tl: &TimelineState, root_track_id: &str) -> HashSet<String> {
+pub fn subtree_track_ids(tl: &TimelineState, root_track_id: &str) -> HashSet<String> {
     let mut set = HashSet::new();
     for track in &tl.tracks {
         if tl.resolve_root_track_id(&track.id).as_deref() == Some(root_track_id) {
@@ -36,8 +36,8 @@ pub(super) fn subtree_track_ids(tl: &TimelineState, root_track_id: &str) -> Hash
     set
 }
 
-pub(super) fn compute_scope_revisions(
-    state: &AppState,
+pub fn compute_scope_revisions(
+    state: &dyn EditorHost,
     tl: &TimelineState,
     instance: &str,
 ) -> ScopeRevisions {
@@ -50,7 +50,7 @@ pub(super) fn compute_scope_revisions(
         "tempo_map": tl.tempo_map,
         "stretch_algo": runtime.effective_algorithm(),
         "mel_stretch": runtime.effective_hifigan_mel_stretch(),
-        "base_scale": state.project.lock().unwrap_or_else(|e| e.into_inner()).base_scale,
+        "base_scale": state.project().lock().unwrap_or_else(|e| e.into_inner()).base_scale,
     });
     let tempo_hash = blake3::hash(tempo_payload.to_string().as_bytes());
     let tempo_revision = format!("tempo:{}", &tempo_hash.to_hex()[..16]);
@@ -92,7 +92,7 @@ pub(super) fn compute_scope_revisions(
 }
 
 /// Ensure all operations in `operations` stay strictly inside `expected_scope`.
-pub(super) fn validate_operations_fit_scope(
+pub fn validate_operations_fit_scope(
     snapshot: &TimelineState,
     scope: &EditScope,
     operations: &[Operation],
@@ -376,7 +376,7 @@ pub(super) fn validate_operations_fit_scope(
     Ok(())
 }
 
-pub(super) fn check_scope_matches(
+pub fn check_scope_matches(
     live_scopes: &ScopeRevisions,
     expected: &EditScope,
 ) -> Result<(), Failure> {
@@ -413,7 +413,7 @@ pub(super) fn check_scope_matches(
 
 /// Splice only the scoped changes from `candidate` onto `live` while preserving
 /// concurrent edits made on other root tracks!
-pub(super) fn splice_scoped_candidate_into_live(
+pub fn splice_scoped_candidate_into_live(
     live: &mut TimelineState,
     base_snapshot: &TimelineState,
     candidate: TimelineState,

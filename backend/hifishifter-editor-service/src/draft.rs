@@ -5,23 +5,24 @@
 //! (silence analysis and fake-stereo scanning) and re-exports the planner API so
 //! existing `super::draft::*` call sites keep working unchanged.
 
-pub(super) use hifishifter_mcp_edit::draft::{
+pub use hifishifter_mcp_edit::draft::{
     finite, parameter, rate_receipt, Draft, EditSurface, Failure,
 };
 
-use crate::state::{AppState, TimelineState};
+use crate::host::EditorHost;
+use hifishifter_kernel::state::TimelineState;
 use hifishifter_mcp::Operation;
 use serde_json::{json, Value};
 
 struct AppEditSurface<'a> {
-    state: &'a AppState,
+    state: &'a dyn EditorHost,
 }
 
 impl EditSurface for AppEditSurface<'_> {
     fn silence_detect_options(&self) -> Option<hifishifter_kernel::config::SilenceDetectSettings> {
         Some(
             self.state
-                .ui_settings_snapshot()
+                .ui_settings()
                 .silence_detect_options
                 .clone(),
         )
@@ -33,7 +34,7 @@ impl EditSurface for AppEditSurface<'_> {
         clip_ids: &[String],
         options: &hifishifter_kernel::models::SilenceDetectOptionsPayload,
     ) -> Option<Vec<hifishifter_kernel::models::ClipSilenceReportPayload>> {
-        Some(crate::commands::silence::analyze_clips_for_timeline(
+        Some(hifishifter_kernel::silence_detect::analyze_clips_for_timeline(
             timeline, clip_ids, options,
         ))
     }
@@ -58,7 +59,7 @@ fn scan_fake_stereo(
     let policy = crate::config::channel_import_policy().for_explicit_scan();
     let filter: Option<std::collections::HashSet<String>> =
         clip_ids.map(|ids| ids.iter().cloned().collect());
-    let selection = crate::commands::channel_scan::collect_targets(
+    let selection = hifishifter_kernel::channel_scan::collect_targets(
         &snapshot,
         filter.as_ref(),
         &policy,
@@ -66,7 +67,7 @@ fn scan_fake_stereo(
         false,
     );
     let scanned = selection.targets.len();
-    let planned = crate::commands::channel_scan::plan(selection.targets, &policy, true);
+    let planned = hifishifter_kernel::channel_scan::plan(selection.targets, &policy, true);
     let entries: Vec<Value> = planned
         .iter()
         .map(|item| {
@@ -158,11 +159,11 @@ fn scan_fake_stereo(
 #[path = "draft_app_tests.rs"]
 mod tests;
 
-pub(super) fn apply(
+pub fn apply(
     timeline: TimelineState,
     operations: &[Operation],
     move_linked: bool,
-    state: &AppState,
+    state: &dyn EditorHost,
 ) -> Result<(TimelineState, Value, Vec<Value>, Vec<Value>), Failure> {
     hifishifter_mcp_edit::draft::apply(timeline, operations, move_linked, &AppEditSurface { state })
 }

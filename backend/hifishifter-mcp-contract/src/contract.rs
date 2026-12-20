@@ -140,6 +140,11 @@ pub enum McpErrorCode {
     McpUnsupportedInPlugin,
     McpHostCapabilityUnavailable,
     McpTargetLocked,
+    ProjectInvalid,
+    ProjectVersionTooNew,
+    ModelUnavailable,
+    BatchVariableUnresolved,
+    OutputExists,
 }
 
 impl McpErrorCode {
@@ -196,6 +201,11 @@ impl McpErrorCode {
             Self::McpUnsupportedInPlugin => "MCP_UNSUPPORTED_IN_PLUGIN",
             Self::McpHostCapabilityUnavailable => "MCP_HOST_CAPABILITY_UNAVAILABLE",
             Self::McpTargetLocked => "MCP_TARGET_LOCKED",
+            Self::ProjectInvalid => "PROJECT_INVALID",
+            Self::ProjectVersionTooNew => "PROJECT_VERSION_TOO_NEW",
+            Self::ModelUnavailable => "MODEL_UNAVAILABLE",
+            Self::BatchVariableUnresolved => "BATCH_VARIABLE_UNRESOLVED",
+            Self::OutputExists => "OUTPUT_EXISTS",
         }
     }
 }
@@ -1704,6 +1714,31 @@ pub struct VoicebankReviewRequest {
     pub offset: Option<usize>,
 }
 
+/// Request for the read-only `hfs_validate` tool (26th shared tool).
+///
+/// Validates the active project (or an explicit path) without mutating anything.
+/// `path` is omitted for the current active project; App and headless both
+/// resolve it through their own read authorization.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ValidateRequest {
+    /// Explicit project path to validate. Omit to validate the active project.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Probe referenced media files' headers for existence and duration.
+    #[serde(default)]
+    pub check_media: Option<bool>,
+    /// Compare recorded source fingerprints with the files on disk.
+    #[serde(default)]
+    pub check_hashes: Option<bool>,
+    /// Treat warnings as errors.
+    #[serde(default)]
+    pub strict: Option<bool>,
+    /// Add render preconditions (explicit track set, range, output format).
+    #[serde(default)]
+    pub for_render: Option<bool>,
+}
+
 /// Which host surface this MCP server serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1712,6 +1747,8 @@ pub enum McpSurface {
     App,
     /// The in-process Hub of a DAW plug-in host (one Hub per host process).
     Plugin,
+    /// A windowless `hfs` headless process serving a file project.
+    Headless,
 }
 
 /// List the document targets visible to this MCP server.
@@ -1760,6 +1797,7 @@ pub enum EditorRequest {
     Project(ProjectRequest),
     ListTargets(ListTargetsRequest),
     UseTarget(UseTargetRequest),
+    Validate(ValidateRequest),
 }
 
 impl EditorRequest {
@@ -1790,6 +1828,7 @@ impl EditorRequest {
             Self::Project(_) => "hfs_project",
             Self::ListTargets(_) => "hfs_list_targets",
             Self::UseTarget(_) => "hfs_use_target",
+            Self::Validate(_) => "hfs_validate",
         }
     }
 

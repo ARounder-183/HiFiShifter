@@ -95,8 +95,6 @@ pub fn run_mcp_stdio_cli(args: &[String]) -> Result<(), String> {
 pub mod platform;
 mod recording;
 mod search;
-#[path = "audio/silence_detect.rs"]
-mod silence_detect;
 
 // ── 内核模块：接回路径 ──────────────────────────────────────────────────────
 //
@@ -109,6 +107,7 @@ mod silence_detect;
 pub use hifishifter_kernel::fade_curves;
 pub(crate) use hifishifter_kernel::{
     audio_utils, channel_decision, channel_mode, channel_policy, clip_rendering_state, config,
+    silence_detect,
     dml_adapters, encode, formant_cache, gain, gpu_info, hnsep_chunk, hnsep_resources, media,
     midi_edit, midi_export, midi_import, midi_take, mixdown, models, note_blocks, notebook_assets,
     pitch_analysis, pitch_clip, pitch_editing, project, render_cache, render_key, renderer, seam,

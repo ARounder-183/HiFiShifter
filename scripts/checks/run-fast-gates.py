@@ -36,6 +36,7 @@ STATIC_GATES = [
     ("Rust test-skip registry gate", "check-test-skips.py"),
     ("MCP docs bundle gate", "check-mcp-docs-bundle.py"),
     ("MCP docs language policy gate", "check-mcp-docs-language.py"),
+    ("Headless boundary gate", "check-headless-boundary.py"),
 ]
 
 
