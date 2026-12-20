@@ -815,3 +815,19 @@ fn query_help_possible_values_match_describe() {
     let detail = fx.run(&["describe", "--operation", "transform_curve"]).json();
     assert_eq!(detail["result"]["name"], "transform_curve");
 }
+
+// ---------------------------------------------------------------- read-only project root
+
+#[test]
+fn project_outside_the_workspace_is_still_readable() {
+    let fx = Fx::new();
+    let other = tempfile::tempdir().unwrap();
+    let project = other.path().join("other.hshp").to_string_lossy().to_string();
+    let created = fx.run(&["project", "new", &project, "--name", "other"]);
+    assert_eq!(created.status, 0, "{}", created.stdout);
+
+    // The project directory is only a read root; query still works from a
+    // different workspace (cwd), because add_project_root grants read access.
+    let out = fx.run(&["query", &project, "--kind", "timeline"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+}

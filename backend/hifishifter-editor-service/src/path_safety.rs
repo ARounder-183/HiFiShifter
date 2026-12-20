@@ -657,6 +657,28 @@ pub fn publish_temp_path(
 mod tests {
     use super::*;
 
+    #[test]
+    fn read_only_roots_are_readable_but_not_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        let writable = dir.path().join("writable");
+        let readonly = dir.path().join("readonly");
+        std::fs::create_dir_all(&writable).unwrap();
+        std::fs::create_dir_all(&readonly).unwrap();
+        let control = McpControl::default();
+        control.set_permissions(crate::McpPermissions {
+            file_roots: vec![writable.clone()],
+            read_only_roots: vec![readonly.clone()],
+            ..Default::default()
+        });
+        let readonly_file = readonly.join("a.wav");
+        std::fs::write(&readonly_file, b"x").unwrap();
+        assert!(is_allowed_read(&control, &readonly_file).unwrap().is_some());
+        assert!(is_allowed(&control, &readonly_file).unwrap().is_none());
+        let writable_file = writable.join("b.wav");
+        std::fs::write(&writable_file, b"x").unwrap();
+        assert!(is_allowed(&control, &writable_file).unwrap().is_some());
+    }
+
     #[cfg(windows)]
     #[test]
     fn boundary_accepts_mixed_separators_on_windows() {
