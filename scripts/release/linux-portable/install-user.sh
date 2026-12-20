@@ -90,10 +90,10 @@ MODELS_SRC="$here/models/$MODEL_VERSION"
 printf 'HiFiShifter %s\n\n' "$VERSION"
 printf '  application   %s\n' "$HFS_APP_DIR"
 printf '  commands      %s/hifishifter, %s/hifishifter-uninstall\n' "$HFS_BIN_DIR" "$HFS_BIN_DIR"
-if has_component hfs; then printf '  commands      %s/hifishifter-hfs\n' "$HFS_BIN_DIR"; fi
 if has_component models; then
     printf '  model library %s/%s\n' "$HFS_MODELS_DIR" "$MODEL_VERSION"
 fi
+if has_component hfs; then printf '  commands      %s/hifishifter-hfs\n' "$HFS_BIN_DIR"; fi
 if has_component vst3; then printf '  VST3 plug-in  %s/HiFiShifter.vst3\n' "$HFS_VST3_DIR"; fi
 if has_component clap; then printf '  CLAP plug-in  %s/HiFiShifter.clap\n' "$HFS_CLAP_DIR"; fi
 if has_component menu; then printf '  menu entry    %s/hifishifter.desktop\n' "$HFS_DESKTOP_DIR"; fi

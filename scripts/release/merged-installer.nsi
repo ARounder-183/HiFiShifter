@@ -112,8 +112,8 @@ ${StrTrimNewLines}
 ; component is checked — the class of regression that is hardest to notice in the UI.
 !define SECGRP_APP 0
 !define SEC_APP 1
-!define SEC_HFS 2
-!define SEC_MODELS 3
+!define SEC_MODELS 2
+!define SEC_HFS 3
 !define SEC_SHORTCUTS 4
 !define SEC_FILEASSOC 5
 ; 6 = the first SectionGroupEnd
@@ -1445,17 +1445,6 @@ Section "$(HFS_COMPONENT_APP)"
   WriteRegDWORD ${HFS_ARP_ROOT} "${ARP_KEY}" "NoModify" 1
   WriteRegDWORD ${HFS_ARP_ROOT} "${ARP_KEY}" "NoRepair" 1
 SectionEnd
-Section "$(HFS_COMPONENT_HFS)"
-  ; [Why a separate optional section] The CLI is a console binary: users who only edit in the
-  ; GUI never run it. The section has no SectionIn, so it is checked by default and the user
-  ; can clear it. It lands in bin\ so that adding the folder to PATH does not expose
-  ; HiFiShifter.exe and the runtime DLLs. Its vslib/SoundTouch/DirectML DLLs must travel with
-  ; it: the licenses do not permit making the CLI self-contained.
-  SetOutPath "$INSTDIR\bin"
-  File /r "${HEADLESS_DIR}\*"
-  SetOutPath "$INSTDIR"
-SectionEnd
-
 Section "$(HFS_COMPONENT_MODELS)"
   SectionIn RO
 
@@ -1515,6 +1504,17 @@ Section "$(HFS_COMPONENT_MODELS)"
     DetailPrint "$(HFS_REPAIR_DONE)"
   ${EndIf}
 SectionEnd
+Section "$(HFS_COMPONENT_HFS)"
+  ; [Why a separate optional section] The CLI is a console binary: users who only edit in the
+  ; GUI never run it. The section has no SectionIn, so it is checked by default and the user
+  ; can clear it. It lands in bin\ so that adding the folder to PATH does not expose
+  ; HiFiShifter.exe and the runtime DLLs. Its vslib/SoundTouch/DirectML DLLs must travel with
+  ; it: the licenses do not permit making the CLI self-contained.
+  SetOutPath "$INSTDIR\bin"
+  File /r "${HEADLESS_DIR}\*"
+  SetOutPath "$INSTDIR"
+SectionEnd
+
 Section "$(HFS_COMPONENT_SHORTCUTS)"
   SetShellVarContext all
   CreateDirectory "$SMPROGRAMS\HiFiShifter"
@@ -1618,8 +1618,8 @@ SectionGroupEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SECGRP_APP} "$(HFS_DESC_GROUP_APP)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_APP} "$(HFS_DESC_APP)"
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS} "$(HFS_DESC_HFS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_MODELS} "$(HFS_DESC_MODELS)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS} "$(HFS_DESC_HFS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SHORTCUTS} "$(HFS_DESC_SHORTCUTS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_FILEASSOC} "$(HFS_DESC_FILE_ASSOC)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SECGRP_PLUGINS} "$(HFS_DESC_GROUP_PLUGINS)"
