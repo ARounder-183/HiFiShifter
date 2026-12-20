@@ -222,37 +222,37 @@ fn hint_from_details_and_code(details: &Value, code: &str) -> Option<String> {
             return Some(next.to_string());
         }
     }
-    hint_for(code).map(|text| crate::cli_i18n::translate(crate::cli_i18n::active_locale(), text))
+    hint_for_current_locale(code)
 }
 
 /// `hint_for` rendered in the active CLI locale.
 pub fn hint_for_current_locale(code: &str) -> Option<String> {
-    hint_for(code).map(|text| crate::cli_i18n::translate(crate::cli_i18n::active_locale(), text))
+    hint_for(code)
 }
 
 /// Static one-line recovery hint per error code. The details may still carry a
 /// more specific `next_action`, which always wins.
-pub fn hint_for(code: &str) -> Option<&'static str> {
+pub fn hint_for(code: &str) -> Option<String> {
     Some(match code {
         "REVISION_CONFLICT" => {
-            "运行 hfs query <project> --kind timeline 读取 project.revision 后重试；省略 --expected-revision 时以打开的文件为准。"
+            crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.revision_conflict")
         }
-        "IDEMPOTENCY_CONFLICT" => "换一个新的 --idempotency-key 后重试。",
-        "INVALID_ARGUMENT" => "检查 message 与 details；运行 <command> --help 查看可接受的旗标。",
-        "MCP_OVERWRITE_DENIED" => "换一个输出路径，或在 CLI 上加 --overwrite（MCP 同时需要启动参数 --allow-overwrite 与请求内 overwrite:true）。",
-        "OUTPUT_EXISTS" => "目标文件已存在；确认要替换时加 --overwrite。",
-        "MCP_PATH_NOT_ALLOWED" => "把路径放到 --workspace 内，或用 --allow-write 增加可写根。",
-        "MCP_READ_ONLY" => "hfs mcp 默认只读；加 --allow-edit 才允许修改工程。",
-        "ANALYSIS_PENDING" => "音高分析尚未完成；稍后重试，或用 hfs query --kind timeline 查看状态。",
-        "MODEL_UNAVAILABLE" => "安装模型库，或用 --models-dir / HIFISHIFTER_MODELS_DIR 指定模型目录。",
-        "MCP_CANCELLED" => "操作已取消（可能因 --timeout 到期）；可增大 --timeout 后重试。",
-        "VALIDATION_FAILED" => "查看 result.failures / findings，修正被报告的问题后重试。",
-        "PROJECT_DIRTY" => "先保存工程，或在确认放弃未保存改动后使用 discard_unsaved。",
-        "PROJECT_VERSION_TOO_NEW" => "工程文件来自更新的版本；确认后再以 force 打开。",
-        "MEDIA_MISSING" => "检查 input_audio / source_path 指向的文件是否存在。",
-        "MCP_RESOURCE_LIMIT" => "请求超过资源上限；缩小范围（帧数、音符数、导出大小）后重试。",
-        "MCP_HOST_CAPABILITY_UNAVAILABLE" => "该能力只在带 GUI 的 App MCP 里可用（headless 不支持）。",
-        "EDITOR_TASK_FAILED" | "INTERNAL_ERROR" => "内部错误；把 message 与 details 报告给维护者。",
+        "IDEMPOTENCY_CONFLICT" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.idempotency_conflict"),
+        "INVALID_ARGUMENT" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.invalid_argument"),
+        "MCP_OVERWRITE_DENIED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.overwrite_denied"),
+        "OUTPUT_EXISTS" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.output_exists"),
+        "MCP_PATH_NOT_ALLOWED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.path_not_allowed"),
+        "MCP_READ_ONLY" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.read_only"),
+        "ANALYSIS_PENDING" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.analysis_pending"),
+        "MODEL_UNAVAILABLE" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.model_unavailable"),
+        "MCP_CANCELLED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.cancelled"),
+        "VALIDATION_FAILED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.validation_failed"),
+        "PROJECT_DIRTY" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.project_dirty"),
+        "PROJECT_VERSION_TOO_NEW" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.project_version_too_new"),
+        "MEDIA_MISSING" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.media_missing"),
+        "MCP_RESOURCE_LIMIT" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.resource_limit"),
+        "MCP_HOST_CAPABILITY_UNAVAILABLE" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.host_capability_unavailable"),
+        "EDITOR_TASK_FAILED" | "INTERNAL_ERROR" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.internal"),
         _ => return None,
     })
 }

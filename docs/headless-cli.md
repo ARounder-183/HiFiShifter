@@ -76,6 +76,8 @@ hfs verify "$WORK/voice.outputs.json"
 
 界面文案跟随 `--lang`（或 `HIFISHIFTER_LANG`、已保存的 App 语言、系统语言）：`--help`、`hint`、`warnings` 与 `hfs describe` 的摘要会翻译成上述五种语言；`code`、`message` 与 JSON 字段名保持英文（机器契约）。`hfs describe.locale` 报告当前语言。
 
+CLI 文案采用稳定键值：`backend/hifishifter-headless/locales/` 下的五份目录共享同一组 `cli.*` 键；中文源文案放在 `zh-CN.json`，新增 help/提示必须添加键并同步五语，不允许在源码里直接写新的用户可见文案。
+
 | 旗标 | 含义 |
 | --- | --- |
 | `--workspace <DIR>` | 相对路径基准与默认可写根（默认：当前目录） |

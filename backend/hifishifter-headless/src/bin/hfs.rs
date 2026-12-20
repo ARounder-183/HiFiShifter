@@ -1,5 +1,11 @@
 //! hfs — the HiFiShifter headless command-line interface.
 
+// Key-based CLI i18n: source-of-truth zh-CN strings live in locales/zh-CN.json.
+// All user-facing CLI copy is referenced by stable message key; never put raw
+// user-facing Chinese in hfs.rs or the locale catalogs.
+macro_rules! t {
+    ($key:literal) => { hifishifter_headless::cli_i18n::t(hifishifter_headless::cli_i18n::Locale::ZhCn, $key) };
+}
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use hifishifter_headless::batch::{
     check_batch, output_record_from_result, run_batch, BatchInput, BatchOptions, OutputsManifest,
@@ -23,45 +29,41 @@ use std::time::Instant;
     name = "hfs",
     bin_name = "hfs",
     version,
-    about = "HiFiShifter 无头命令行（Headless CLI）",
-    long_about = "HiFiShifter 无头命令行：离线编辑、渲染与批量处理 HiFiShifter 工程。\n\n\
-全局旗标对每个子命令生效。stdout 只输出一个 JSON 信封（schema hfs-headless/1），诊断信息写 stderr。\n\
-模型目录是进程级配置（--models-dir / HIFISHIFTER_MODELS_DIR）：换模型要换进程。\n\
-用户设置来自 HIFISHIFTER_CONFIG_DIR（默认 App 配置目录）；--isolated 忽略它，使用代码默认值。\n\
-运行 hfs describe 获取机器可读的能力清单；hfs guide cli 阅读完整手册。"
+    about = t!("cli.app.about"),
+    long_about = t!("cli.app.long_about")
 )]
 struct Cli {
-    /// 相对路径基准与默认可写根（默认：当前目录）
+    /// cli.arg.workspace
     #[arg(long, global = true, value_name = "DIR")]
     workspace: Option<PathBuf>,
-    /// 额外只读根（可重复）
+    /// cli.arg.allow_read
     #[arg(long = "allow-read", global = true, value_name = "DIR")]
     allow_read: Vec<PathBuf>,
-    /// 额外可写根（可重复）
+    /// cli.arg.allow_write
     #[arg(long = "allow-write", global = true, value_name = "DIR")]
     allow_write: Vec<PathBuf>,
-    /// 允许覆盖已存在的输出（CLI 单门：--overwrite 或请求内 overwrite:true）
+    /// cli.arg.overwrite
     #[arg(long, global = true)]
     overwrite: bool,
-    /// 模型目录（进程级；也可用 HIFISHIFTER_MODELS_DIR）
+    /// cli.arg.models_dir
     #[arg(long = "models-dir", global = true, value_name = "DIR")]
     models_dir: Option<PathBuf>,
-    /// 忽略用户 UiSettings，使用代码默认值（可复现 CI）
+    /// cli.arg.isolated
     #[arg(long, global = true)]
     isolated: bool,
-    /// 格式化输出 JSON（默认单行）
+    /// cli.arg.pretty
     #[arg(long, global = true)]
     pretty: bool,
-    /// 单次请求的超时秒数（0 = 不限）
+    /// cli.arg.timeout
     #[arg(long, global = true, value_name = "SEC")]
     timeout: Option<u64>,
-    /// 界面语言（zh-CN / zh-TW / en-US / ja-JP / ko-KR；默认跟随已保存的 App 语言）
+    /// cli.arg.lang
     #[arg(long, global = true, value_enum, value_name = "LOCALE")]
     lang: Option<hifishifter_headless::cli_i18n::Locale>,
-    /// 日志级别：off / low / medium / high（同 App 的日志档位；写到 stderr）
+    /// cli.arg.log_level
     #[arg(long = "log-level", global = true, value_enum, value_name = "LEVEL", default_value = "low")]
     log_level: LogLevelArg,
-    /// 进度事件：off（默认）或 stderr（JSON Lines 写 stderr）
+    /// cli.arg.progress
     #[arg(long, global = true, value_enum, value_name = "MODE", default_value = "off")]
     progress: ProgressMode,
     #[command(subcommand)]
@@ -219,295 +221,295 @@ enum ProgressMode {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 机器可读能力清单：工具、操作、查询类型、路径、设置与错误码
-    #[command(after_help = "示例:\n  hfs describe\n  hfs describe --operation transform_curve\n  hfs describe --query-kind curve\n  hfs describe --check\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.cmd.describe.about
+    #[command(after_help = t!("cli.help.after.1"))]
     Describe {
-        /// 只显示一个 MCP 工具的输入 Schema
+        /// cli.describe.arg.tool
         #[arg(long, value_name = "NAME", conflicts_with_all = ["operation", "query_kind", "check"])]
         tool: Option<String>,
-        /// 在 tools[] 中内联完整输入 Schema（约 88 KB）
+        /// cli.describe.arg.with_schemas
         #[arg(long = "with-schemas")]
         with_schemas: bool,
-        /// 只读环境检查：workspace 是否存在/可写、模型是否就绪（不创建目录）
+        /// cli.describe.arg.check
         #[arg(long)]
         check: bool,
-        /// 按名字查看一个 hfs_edit 操作：Schema 分支、required 与示例
+        /// cli.describe.arg.operation
         #[arg(long, value_name = "NAME", conflicts_with_all = ["tool", "query_kind", "check"])]
         operation: Option<String>,
-        /// 按名字查看一个 hfs_query 查询类型：字段与示例
+        /// cli.describe.arg.query_kind
         #[arg(long = "query-kind", value_name = "KIND", conflicts_with_all = ["tool", "operation", "check"])]
         query_kind: Option<String>,
     },
-    /// 校验工程文件（结构、媒体、哈希）
-    #[command(after_help = "示例:\n  hfs validate song.hshp\n  hfs validate song.hshp --check-media --check-hashes\n  hfs validate song.hshp --for-render --strict\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.cmd.validate.about
+    #[command(after_help = t!("cli.help.after.2"))]
     Validate {
-        /// 工程文件（.hshp / .hsp / .json）
+        /// cli.validate.arg.project
         project: PathBuf,
-        /// 检查引用的媒体文件是否存在
+        /// cli.validate.arg.check_media
         #[arg(long = "check-media")]
         check_media: bool,
-        /// 检查媒体哈希是否一致
+        /// cli.validate.arg.check_hashes
         #[arg(long = "check-hashes")]
         check_hashes: bool,
-        /// 把 warning 也视为失败
+        /// cli.validate.arg.strict
         #[arg(long)]
         strict: bool,
-        /// 额外检查工程是否可渲染
+        /// cli.validate.arg.for_render
         #[arg(long = "for-render")]
         for_render: bool,
     },
-    /// 查看音频文件头或工程文件摘要
-    #[command(after_help = "示例:\n  hfs probe clip.wav\n  hfs probe song.hshp\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.cmd.probe.about
+    #[command(after_help = t!("cli.help.after.3"))]
     Probe {
-        /// 音频文件或工程文件路径
+        /// cli.probe.arg.path
         path: PathBuf,
     },
-    /// 执行一次 hfs_query（18 种查询类型）
-    #[command(after_help = "示例:\n  hfs query song.hshp --kind timeline\n  hfs query song.hshp --kind clips --fields id,start_sec,length_sec\n  hfs query song.hshp --kind curve --track-id <root_track_id> --param pitch --start-sec 0 --end-sec 5\n  hfs query song.hshp --request query.json\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.cmd.query.about
+    #[command(after_help = t!("cli.help.after.4"))]
     Query {
-        /// 工程文件路径
+        /// cli.arg.project
         project: PathBuf,
-        /// 完整 QueryRequest JSON 文件；"-" 从 stdin 读取
+        /// cli.query.arg.request
         #[arg(long, value_name = "FILE", conflicts_with_all = [
             "kind", "track_id", "root_track_id", "clip_id", "param", "take_id", "path",
             "library_id", "phrase_ids", "reference_track_id", "start_frame", "frame_count",
             "start_sec", "end_sec", "offset", "limit", "include_waveform", "fields"
         ])]
         request: Option<String>,
-        /// 查询类型（18 种；与 hfs_query.kind 相同）
+        /// cli.query.arg.kind
         #[arg(long, value_enum, value_name = "KIND")]
         kind: Option<QueryKindArg>,
-        /// 目标轨道 id（curve / static / param_blocks 必填）
+        /// cli.query.arg.track_id
         #[arg(long = "track-id", value_name = "ID")]
         track_id: Option<String>,
-        /// 根轨 id（track_id 的别名）
+        /// cli.query.arg.root_track_id
         #[arg(long = "root-track-id", value_name = "ID")]
         root_track_id: Option<String>,
-        /// 目标 clip id
+        /// cli.query.arg.clip_id
         #[arg(long = "clip-id", value_name = "ID")]
         clip_id: Option<String>,
-        /// 参数 id（如 pitch）
+        /// cli.query.arg.param
         #[arg(long, value_name = "NAME")]
         param: Option<String>,
-        /// MIDI take id（省略 = 当前 take）
+        /// cli.query.arg.take_id
         #[arg(long = "take-id", value_name = "ID")]
         take_id: Option<String>,
-        /// kind=midi_file 的 .mid/.midi 文件路径
+        /// cli.query.arg.midi_file_path
         #[arg(long, value_name = "PATH")]
         path: Option<String>,
-        /// 音源库 id（kind=phrases）
+        /// cli.query.arg.library_id
         #[arg(long = "library-id", value_name = "ID")]
         library_id: Option<String>,
-        /// 乐句 id（可重复；kind=phrases）
+        /// cli.query.arg.phrase_id
         #[arg(long = "phrase-id", value_name = "ID")]
         phrase_ids: Vec<String>,
-        /// 参考轨 id
+        /// cli.query.arg.reference_track_id
         #[arg(long = "reference-track-id", value_name = "ID")]
         reference_track_id: Option<String>,
-        /// 起始帧（5ms 帧；与 --start-sec 互斥）
+        /// cli.query.arg.start_frame
         #[arg(long = "start-frame", value_name = "N", conflicts_with_all = ["start_sec", "end_sec"])]
         start_frame: Option<u32>,
-        /// 帧数（与 --end-sec 互斥）
+        /// cli.query.arg.frame_count
         #[arg(long = "frame-count", value_name = "N", conflicts_with_all = ["start_sec", "end_sec"])]
         frame_count: Option<u32>,
-        /// 时间窗起点（工程秒；按 kind 自动映射到帧或工程秒）
+        /// cli.query.arg.start_sec
         #[arg(long = "start-sec", value_name = "SEC", conflicts_with_all = ["start_frame", "frame_count"])]
         start_sec: Option<f64>,
-        /// 时间窗终点（与 --start-sec 成对）
+        /// cli.query.arg.end_sec
         #[arg(long = "end-sec", value_name = "SEC", conflicts_with_all = ["start_frame", "frame_count"])]
         end_sec: Option<f64>,
-        /// 分页偏移
+        /// cli.query.arg.offset
         #[arg(long, value_name = "N")]
         offset: Option<usize>,
-        /// 分页大小
+        /// cli.query.arg.limit
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
-        /// clips：内联 waveform_preview 浮点数组（大）
+        /// cli.query.arg.include_waveform
         #[arg(long = "include-waveform")]
         include_waveform: bool,
-        /// clips：逗号分隔的字段投影（如 id,start_sec,length_sec）
+        /// cli.query.arg.fields
         #[arg(long, value_name = "FIELDS")]
         fields: Option<String>,
     },
-    /// 对工程应用 hfs_edit 操作（47 种操作）
-    #[command(after_help = "示例:\n  hfs edit song.hshp --operations ops.json --save\n  hfs edit song.hshp --operations ops.json --dry-run\n  hfs edit song.hshp --request edit.json --save-as song-fixed.hshp\n  echo '[{\"kind\":\"create_track\",\"client_id\":\"v\",\"name\":\"Voice\"}]' | hfs edit song.hshp --operations -\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.cmd.edit.about
+    #[command(after_help = t!("cli.help.after.5"))]
     Edit {
-        /// 工程文件路径
+        /// cli.arg.project
         project: PathBuf,
-        /// 完整 EditRequest JSON 文件；"-" 从 stdin 读取
+        /// cli.edit.arg.request
         #[arg(long, value_name = "FILE", conflicts_with = "operations")]
         request: Option<String>,
-        /// 只含 operations 数组的 JSON 文件；"-" 从 stdin 读取
+        /// cli.edit.arg.operations
         #[arg(long, value_name = "FILE", conflicts_with = "request")]
         operations: Option<PathBuf>,
-        /// 成功后保存到当前工程文件
+        /// cli.edit.arg.save
         #[arg(long, conflicts_with_all = ["save_as", "dry_run"])]
         save: bool,
-        /// 成功后另存到该路径（并成为当前工程）
+        /// cli.edit.arg.save_as
         #[arg(long = "save-as", value_name = "PATH", conflicts_with_all = ["save", "dry_run"])]
         save_as: Option<PathBuf>,
-        /// 只预检（同样校验 revision）不提交
+        /// cli.edit.arg.dry_run
         #[arg(long = "dry-run", conflicts_with_all = ["save", "save_as"])]
         dry_run: bool,
-        /// 期望的工程 revision（省略 = 以打开的文件为准）
+        /// cli.edit.arg.expected_revision
         #[arg(long = "expected-revision", value_name = "REV")]
         expected_revision: Option<String>,
-        /// 幂等键（Agent 语义；人类脚本可省略）
+        /// cli.edit.arg.idempotency_key
         #[arg(long = "idempotency-key", value_name = "KEY")]
         idempotency_key: Option<String>,
-        /// 审计标签（Agent 语义；人类脚本可省略）
+        /// cli.edit.arg.label
         #[arg(long, value_name = "TEXT")]
         label: Option<String>,
     },
-    /// 导出混音音频（hfs_export_audio）
-    #[command(after_help = "示例:\n  hfs render song.hshp --tracks all --output out.wav\n  hfs render song.hshp --track-id <root_track_id> --output out.wav --start-sec 0 --end-sec 10\n  hfs render song.hshp --request export.json --manifest out.outputs.json\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.cmd.render.about
+    #[command(after_help = t!("cli.help.after.6"))]
     Render {
-        /// 工程文件路径
+        /// cli.arg.project
         project: PathBuf,
-        /// 完整 ExportAudioRequest JSON 文件；"-" 从 stdin 读取
+        /// cli.render.arg.request
         #[arg(long, value_name = "FILE", conflicts_with_all = [
             "output", "tracks", "track_ids", "start_sec", "end_sec", "sample_rate", "format", "bit_depth"
         ])]
         request: Option<String>,
-        /// 输出音频路径（.wav / .mp3 / .flac）
+        /// cli.render.arg.output
         #[arg(long, value_name = "PATH")]
         output: Option<PathBuf>,
-        /// "all"（所有有 clip 的根轨）或逗号分隔的根轨 id 列表
+        /// cli.render.arg.tracks
         #[arg(long, value_name = "LIST")]
         tracks: Option<String>,
-        /// 根轨 id（可重复；与 --tracks 合并去重）
+        /// cli.render.arg.track_id
         #[arg(long = "track-id", value_name = "ID")]
         track_ids: Vec<String>,
-        /// 导出起点（工程秒，默认 0）
+        /// cli.render.arg.start_sec
         #[arg(long = "start-sec", value_name = "SEC")]
         start_sec: Option<f64>,
-        /// 导出终点（工程秒，默认 max(最后 clip 末尾, project_sec)）
+        /// cli.render.arg.end_sec
         #[arg(long = "end-sec", value_name = "SEC")]
         end_sec: Option<f64>,
-        /// 输出采样率
+        /// cli.render.arg.sample_rate
         #[arg(long = "sample-rate", value_name = "HZ")]
         sample_rate: Option<u32>,
-        /// 输出格式（wav / mp3 / flac；省略按扩展名推断）
+        /// cli.render.arg.format
         #[arg(long, value_enum, value_name = "FORMAT")]
         format: Option<ExportFormatArg>,
-        /// 位深（i16 / i24 / f32）
+        /// cli.render.arg.bit_depth
         #[arg(long = "bit-depth", value_enum, value_name = "DEPTH")]
         bit_depth: Option<BitDepthArg>,
-        /// 把输出清单（hfs-headless-outputs/1）写到该路径
+        /// cli.render.arg.manifest
         #[arg(long, value_name = "PATH")]
         manifest: Option<PathBuf>,
     },
-    /// 渲染一段试听 WAV（hfs_render_preview）
-    #[command(after_help = "示例:\n  hfs preview song.hshp --request preview.json\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.cmd.preview.about
+    #[command(after_help = t!("cli.help.after.7"))]
     Preview {
-        /// 工程文件路径
+        /// cli.arg.project
         project: PathBuf,
-        /// RenderPreviewRequest JSON 文件；"-" 从 stdin 读取
+        /// cli.preview.arg.request
         #[arg(long, value_name = "FILE")]
         request: String,
     },
-    /// 新建空白工程文件
-    #[command(after_help = "示例:\n  hfs project new D:/work/voice.hshp --name voice\n  hfs project new voice.hshp --bpm 120 --project-sec 60\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.cmd.project.about
+    #[command(after_help = t!("cli.help.after.8"))]
     Project {
         #[command(subcommand)]
         action: ProjectCommand,
     },
-    /// 按清单批量执行工具步骤（单进程共享模型）
-    #[command(after_help = "示例:\n  hfs batch flatten.json\n  hfs batch flatten.json --jobs 2 --fail-fast --report report.json\n  hfs batch flatten.json --check\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.cmd.batch.about
+    #[command(after_help = t!("cli.help.after.9"))]
     Batch {
-        /// 批处理清单（hfs-headless-batch/1）；"-" 从 stdin 读取
+        /// cli.batch.arg.manifest
         manifest: PathBuf,
-        /// 并行 worker 数（1..=8，默认 1）
+        /// cli.batch.arg.jobs
         #[arg(long, default_value_t = 1, value_name = "N")]
         jobs: usize,
-        /// 首个 job 失败后停止（未执行的 job 标 BATCH_SKIPPED）
+        /// cli.batch.arg.fail_fast
         #[arg(long = "fail-fast")]
         fail_fast: bool,
-        /// 把 hfs-headless-report/1 另存到该路径
+        /// cli.batch.arg.report
         #[arg(long, value_name = "PATH")]
         report: Option<PathBuf>,
-        /// 只解析、校验、检查占位符与工具参数，不执行任何 step
+        /// cli.batch.arg.check
         #[arg(long)]
         check: bool,
     },
-    /// 核对批处理报告或输出清单里的文件字节数与 sha256
-    #[command(after_help = "示例:\n  hfs verify report.json\n  hfs verify out.outputs.json --deep\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.cmd.verify.about
+    #[command(after_help = t!("cli.help.after.10"))]
     Verify {
-        /// 批处理报告（hfs-headless-report/1）或输出清单（hfs-headless-outputs/1）
+        /// cli.verify.arg.report
         report: PathBuf,
-        /// 除字节数/sha256 外核对 WAV 头与帧数
+        /// cli.verify.arg.deep
         #[arg(long)]
         deep: bool,
     },
-    /// 列出、查看或直接调用共享 MCP 工具（逃生口）
-    #[command(after_help = "示例:\n  hfs tool list\n  hfs tool schema hfs_edit\n  hfs tool call hfs_get_context --project song.hshp\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.cmd.tool.about
+    #[command(after_help = t!("cli.help.after.11"))]
     Tool {
         #[command(subcommand)]
         action: ToolCommand,
     },
-    /// 打印内嵌指南（含 cli / headless 主题）
-    #[command(after_help = "示例:\n  hfs guide\n  hfs guide cli\n  hfs guide headless\n\n输出：指南正文（Markdown，非 JSON）；无主题时逐行列出全部主题。")]
+    /// cli.cmd.guide.about
+    #[command(after_help = t!("cli.help.after.12"))]
     Guide {
-        /// 指南主题（省略 = 列出全部主题）
+        /// cli.guide.arg.topic
         topic: Option<String>,
     },
-    /// 以 stdio 或回环 HTTP 提供共享 MCP 服务
-    #[command(after_help = "示例:\n  hfs mcp --stdio --project song.hshp --allow-edit --workspace D:/work/out\n  hfs mcp --http 127.0.0.1:9000 --workspace D:/work/out\n\n输出：MCP 帧（stdio）或 HTTP 服务；不是 JSON 信封。退出码：0 成功 / 2 用法 / 8 内部（服务退出）。")]
+    /// cli.cmd.mcp.about
+    #[command(after_help = t!("cli.help.after.13"))]
     Mcp {
-        /// stdio 传输（推荐）
+        /// cli.mcp.arg.stdio
         #[arg(long, conflicts_with = "http")]
         stdio: bool,
-        /// 回环 HTTP 地址，如 127.0.0.1:9000（省略端口 = 0）
+        /// cli.mcp.arg.http
         #[arg(long, num_args = 0..=1, default_missing_value = "127.0.0.1:0", value_name = "ADDR")]
         http: Option<String>,
-        /// 启动时打开该工程（只读根）
+        /// cli.mcp.arg.project
         #[arg(long, value_name = "PATH")]
         project: Option<PathBuf>,
-        /// 允许修改工程（默认只读）
+        /// cli.mcp.arg.allow_edit
         #[arg(long = "allow-edit")]
         allow_edit: bool,
-        /// 允许覆盖已有输出
+        /// cli.mcp.arg.allow_overwrite
         #[arg(long = "allow-overwrite")]
         allow_overwrite: bool,
     },
-    /// 打印 shell 补全脚本（bash / zsh / powershell / fish）
-    #[command(after_help = "示例:\n  hfs completions bash > hfs.bash\n  hfs completions powershell | Out-File -Encoding utf8 hfs.ps1\n\n输出：shell 补全脚本（纯文本，非 JSON）。")]
+    /// cli.cmd.completions.about
+    #[command(after_help = t!("cli.help.after.14"))]
     Completions {
-        /// 目标 shell
+        /// cli.completions.arg.shell
         #[arg(value_enum, value_name = "SHELL")]
         shell: CompletionShell,
     },
     #[command(name = "__complete", hide = true)]
     Complete {
-        /// 已输入的命令行词（最后一个为当前词）
+        /// cli.complete.arg.words
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         words: Vec<String>,
     },
-    /// 以 JSON 信封打印版本
-    #[command(after_help = "示例:\n  hfs version\n  hfs --version\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.cmd.version.about
+    #[command(after_help = t!("cli.help.after.15"))]
     Version,
 }
 
 #[derive(Subcommand)]
 enum ProjectCommand {
-    /// 新建空白 .hshp 工程文件
-    #[command(after_help = "示例:\n  hfs project new D:/work/voice.hshp --name voice\n  hfs project new voice.hshp --bpm 120 --project-sec 60 --base-scale D --beats-per-bar 4\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.project_new.about
+    #[command(after_help = t!("cli.help.after.16"))]
     New {
-        /// 新工程文件路径（.hshp）
+        /// cli.project_new.arg.path
         path: PathBuf,
-        /// 工程名（默认取文件名）
+        /// cli.project_new.arg.name
         #[arg(long, value_name = "NAME")]
         name: Option<String>,
-        /// 初始 BPM
+        /// cli.project_new.arg.bpm
         #[arg(long, value_name = "BPM")]
         bpm: Option<f64>,
-        /// 工程长度（秒）
+        /// cli.project_new.arg.project_sec
         #[arg(long = "project-sec", value_name = "SEC")]
         project_sec: Option<f64>,
-        /// 基础音阶（如 C / D）
+        /// cli.project_new.arg.base_scale
         #[arg(long = "base-scale", value_name = "KEY")]
         base_scale: Option<String>,
-        /// 每小节拍数
+        /// cli.project_new.arg.beats_per_bar
         #[arg(long = "beats-per-bar", value_name = "N")]
         beats_per_bar: Option<u32>,
     },
@@ -515,24 +517,24 @@ enum ProjectCommand {
 
 #[derive(Subcommand)]
 enum ToolCommand {
-    /// 列出 26 个共享 MCP 工具
-    #[command(after_help = "示例:\n  hfs tool list\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.tool_list.about
+    #[command(after_help = t!("cli.help.after.17"))]
     List,
-    /// 打印一个共享 MCP 工具的输入 Schema
-    #[command(after_help = "示例:\n  hfs tool schema hfs_edit\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.tool_schema.about
+    #[command(after_help = t!("cli.help.after.18"))]
     Schema {
-        /// 共享 MCP 工具名（如 hfs_edit）
+        /// cli.arg.tool_name
         name: String,
     },
-    /// 直接调用一个共享 MCP 工具（逃生口）
-    #[command(after_help = "示例:\n  hfs tool call hfs_get_context --project song.hshp\n  hfs tool call hfs_query --request query.json\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
+    /// cli.tool_call.about
+    #[command(after_help = t!("cli.help.after.19"))]
     Call {
-        /// 共享 MCP 工具名（如 hfs_edit）
+        /// cli.arg.tool_name
         name: String,
-        /// 先打开该工程
+        /// cli.tool_call.arg.project
         #[arg(long, value_name = "PATH")]
         project: Option<PathBuf>,
-        /// 工具参数 JSON 文件；"-" 从 stdin 读取
+        /// cli.tool_call.arg.request
         #[arg(long, value_name = "FILE")]
         request: Option<String>,
     },
@@ -587,13 +589,20 @@ fn handle_clap_error(error: clap::Error, args: &[std::ffi::OsString]) -> ! {
         _ => {
             let command = command_name_from_argv(args);
             let message = error.to_string();
-            let first = message
-                .lines()
-                .next()
-                .unwrap_or("invalid arguments")
-                .trim_start_matches("error: ")
-                .trim()
-                .to_string();
+            let key = match error.kind() {
+                ErrorKind::UnknownArgument => "cli.error.clap.unknown_argument",
+                ErrorKind::InvalidValue | ErrorKind::ValueValidation => "cli.error.clap.invalid_value",
+                ErrorKind::MissingRequiredArgument => "cli.error.clap.missing_required",
+                _ => "cli.error.clap.generic",
+            };
+            let locale = hifishifter_headless::cli_i18n::resolve_locale(
+                hifishifter_headless::cli_i18n::locale_from_args(args),
+            );
+            let first = hifishifter_headless::cli_i18n::translate_template(
+                locale,
+                key,
+                &[("command", command.as_str())],
+            );
             let envelope = envelope::failure(
                 &command,
                 "INVALID_ARGUMENT",
@@ -1423,7 +1432,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                     let last_text = format!("{:.3}", latest);
                     let message = hifishifter_headless::cli_i18n::translate_template(
                         hifishifter_headless::cli_i18n::active_locale(),
-                        "导出范围终点为 {end}s，但最后一个 clip 在 {last}s 结束；传 --end-sec {last} 可裁掉静音尾部",
+                        "cli.warning.empty_tail",
                         &[("end", end_text.as_str()), ("last", last_text.as_str())],
                     );
                     warnings.push(Warning::new("EMPTY_TAIL", message).with_path(export.output_path.clone()));
@@ -1749,73 +1758,54 @@ fn parse_loopback_http_addr(addr: &str) -> Result<u16, String> {
 mod i18n_tests {
     use super::*;
     use clap::CommandFactory;
+    use hifishifter_headless::cli_i18n::{catalog_keys, t, Locale};
 
-    fn collect_after_help(text: &str, out: &mut Vec<String>) {
-        out.push("示例:".to_string());
-        for footer in [
-            "输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。",
-            "输出：指南正文（Markdown，非 JSON）；无主题时逐行列出全部主题。",
-            "输出：MCP 帧（stdio）或 HTTP 服务；不是 JSON 信封。退出码：0 成功 / 2 用法 / 8 内部（服务退出）。",
-            "输出：shell 补全脚本（纯文本，非 JSON）。",
-        ] {
-            if text.contains(footer) {
-                out.push(footer.to_string());
+    #[test]
+    fn every_cli_help_string_has_five_locale_translations() {
+        let keys: Vec<&'static str> = catalog_keys(Locale::ZhCn).to_vec();
+        assert!(!keys.is_empty());
+        for locale in Locale::ALL {
+            for key in &keys {
+                assert!(
+                    hifishifter_headless::cli_i18n::has_translation(locale, key),
+                    "{} is missing a translation for key {}",
+                    locale.as_str(),
+                    key
+                );
+                assert!(!t(locale, key).trim().is_empty(), "{} has empty translation for {}", locale.as_str(), key);
             }
-        }
-    }
-
-    fn collect(command: &clap::Command, out: &mut Vec<String>) {
-        if let Some(value) = command.get_about() {
-            out.push(value.to_string());
-        }
-        if let Some(value) = command.get_long_about() {
-            out.push(value.to_string());
-        }
-        if let Some(value) = command.get_after_help() {
-            collect_after_help(&value.to_string(), out);
-        }
-        for arg in command.get_arguments() {
-            if let Some(value) = arg.get_help() {
-                out.push(value.to_string());
-            }
-            if let Some(value) = arg.get_long_help() {
-                out.push(value.to_string());
-            }
-        }
-        for subcommand in command.get_subcommands() {
-            collect(subcommand, out);
         }
     }
 
     #[test]
-    fn every_cli_help_string_has_five_locale_translations() {
-        let mut strings = Vec::new();
-        collect(&Cli::command(), &mut strings);
-        assert!(!strings.is_empty());
-        for locale in hifishifter_headless::cli_i18n::Locale::ALL {
-            for source in &strings {
-                assert!(
-                    hifishifter_headless::cli_i18n::has_translation(locale, source),
-                    "{} is missing a translation for: {}",
-                    locale.as_str(),
-                    source
-                );
+    fn every_translated_after_help_template_is_keyed() {
+        let footer_keys = [
+            "cli.help.footer.json",
+            "cli.help.footer.guide",
+            "cli.help.footer.mcp",
+            "cli.help.footer.completions",
+        ];
+        let examples = t(Locale::ZhCn, "cli.help.examples_label");
+        for locale in Locale::ALL {
+            for key in footer_keys {
+                let translated = t(locale, key);
+                assert!(!translated.is_empty(), "{:?} missing {key}", locale);
+                if locale != Locale::ZhCn {
+                    assert_ne!(translated, t(Locale::ZhCn, key), "{:?} did not translate {key}", locale);
+                    assert!(!translated.contains(&t(Locale::ZhCn, "cli.help.footer.zh_marker")), "{:?} footer still Chinese: {translated}", locale);
+                }
             }
+            assert!(!examples.is_empty());
         }
     }
 
     #[test]
     fn localized_help_replaces_the_zh_cn_source() {
-        for locale in [
-            hifishifter_headless::cli_i18n::Locale::EnUs,
-            hifishifter_headless::cli_i18n::Locale::JaJp,
-            hifishifter_headless::cli_i18n::Locale::KoKr,
-            hifishifter_headless::cli_i18n::Locale::ZhTw,
-        ] {
+        for locale in [Locale::EnUs, Locale::JaJp, Locale::KoKr, Locale::ZhTw] {
             let command = hifishifter_headless::cli_i18n::localize_command(Cli::command(), locale);
             let help = command.clone().render_long_help().to_string();
-            assert!(!help.contains("示例:"), "{} still shows the Chinese example label", locale.as_str());
-            assert!(!help.contains("退出码："), "{} still shows the Chinese footer", locale.as_str());
+            assert!(!help.contains(&t(Locale::ZhCn, "cli.help.examples_label")), "{} still shows the Chinese example label", locale.as_str());
+            assert!(!help.contains(&t(Locale::ZhCn, "cli.help.footer.json")), "{} still shows the Chinese footer", locale.as_str());
         }
     }
 }

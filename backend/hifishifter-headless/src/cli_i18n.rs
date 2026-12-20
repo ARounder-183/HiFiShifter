@@ -1,10 +1,10 @@
 //! Five-locale CLI copy for `hfs` — the same closed locale set as the app
 //! (zh-CN, zh-TW, en-US, ja-JP, ko-KR).
 //!
-//! The source text in `hfs.rs` is the zh-CN copy. The other four locales live in
-//! `locales/*.json` keyed by that source text; a missing translation falls back
-//! to the source so the CLI stays usable, and the unit test in `hfs.rs` fails
-//! when a help string is not covered.
+//! All user-facing CLI copy is keyed by stable message keys such as
+//! `cli.cmd.describe.about`. The zh-CN source strings live in `locales/zh-CN.json`;
+//! the other four locales live in `locales/<locale>.json`. A missing key falls
+//! back to the zh-CN source, and the gate/tests fail when a catalog is incomplete.
 //!
 //! Machine identifiers (tool names, field names, enum values, error codes,
 //! JSON keys, CLI flags) are never translated — the same rule as the app UI.
@@ -109,17 +109,18 @@ fn u8_to_locale(value: u8) -> Option<Locale> {
     }
 }
 
-fn catalog(locale: Locale) -> Option<&'static HashMap<String, String>> {
+fn catalog(locale: Locale) -> &'static HashMap<String, String> {
+    static ZH_CN: OnceLock<HashMap<String, String>> = OnceLock::new();
     static ZH_TW: OnceLock<HashMap<String, String>> = OnceLock::new();
     static EN_US: OnceLock<HashMap<String, String>> = OnceLock::new();
     static JA_JP: OnceLock<HashMap<String, String>> = OnceLock::new();
     static KO_KR: OnceLock<HashMap<String, String>> = OnceLock::new();
     match locale {
-        Locale::ZhCn => None,
-        Locale::ZhTw => Some(ZH_TW.get_or_init(|| load_catalog(include_str!("../locales/zh-TW.json")))),
-        Locale::EnUs => Some(EN_US.get_or_init(|| load_catalog(include_str!("../locales/en-US.json")))),
-        Locale::JaJp => Some(JA_JP.get_or_init(|| load_catalog(include_str!("../locales/ja-JP.json")))),
-        Locale::KoKr => Some(KO_KR.get_or_init(|| load_catalog(include_str!("../locales/ko-KR.json")))),
+        Locale::ZhCn => ZH_CN.get_or_init(|| load_catalog(include_str!("../locales/zh-CN.json"))),
+        Locale::ZhTw => ZH_TW.get_or_init(|| load_catalog(include_str!("../locales/zh-TW.json"))),
+        Locale::EnUs => EN_US.get_or_init(|| load_catalog(include_str!("../locales/en-US.json"))),
+        Locale::JaJp => JA_JP.get_or_init(|| load_catalog(include_str!("../locales/ja-JP.json"))),
+        Locale::KoKr => KO_KR.get_or_init(|| load_catalog(include_str!("../locales/ko-KR.json"))),
     }
 }
 
@@ -127,27 +128,41 @@ fn load_catalog(text: &str) -> HashMap<String, String> {
     serde_json::from_str(text).unwrap_or_default()
 }
 
-/// Translate one zh-CN source string. Falls back to the source text.
-pub fn translate(locale: Locale, source: &str) -> String {
-    if locale == Locale::ZhCn {
-        return source.to_string();
-    }
+/// All stable message keys in the zh-CN source catalog (sorted).
+pub fn catalog_keys(locale: Locale) -> &'static [&'static str] {
+    static KEYS: [OnceLock<Vec<&'static str>>; 5] = [
+        OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new(),
+    ];
+    let index = locale_to_u8(locale) as usize;
+    KEYS[index].get_or_init(|| {
+        let mut keys: Vec<&'static str> = catalog(locale).keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        keys
+    })
+}
+
+/// Look up a stable message key. A missing key falls back to zh-CN, then to the key itself.
+pub fn t(locale: Locale, key: &str) -> String {
     catalog(locale)
-        .and_then(|map| map.get(source))
+        .get(key)
+        .or_else(|| catalog(Locale::ZhCn).get(key))
         .cloned()
-        .unwrap_or_else(|| source.to_string())
+        .unwrap_or_else(|| key.to_owned())
 }
 
-pub fn has_translation(locale: Locale, source: &str) -> bool {
-    if locale == Locale::ZhCn {
-        return true;
-    }
-    catalog(locale).is_some_and(|map| map.contains_key(source))
+/// Compile-time keyed lookup for source files: `t!("cli.arg.workspace")`.
+#[macro_export]
+macro_rules! t {
+    ($key:literal) => { $crate::cli_i18n::t($crate::cli_i18n::Locale::ZhCn, $key) };
 }
 
-/// Replace `{name}` placeholders in a translated template.
-pub fn translate_template(locale: Locale, source: &str, vars: &[(&str, &str)]) -> String {
-    let mut text = translate(locale, source);
+pub fn has_translation(locale: Locale, key: &str) -> bool {
+    catalog(locale).contains_key(key)
+}
+
+/// Translate a message key and replace `{name}` placeholders.
+pub fn translate_template(locale: Locale, key: &str, vars: &[(&str, &str)]) -> String {
+    let mut text = t(locale, key);
     for (name, value) in vars {
         text = text.replace(&format!("{{{name}}}"), value);
     }
@@ -233,6 +248,18 @@ fn windows_locale() -> Option<Locale> {
     Locale::parse(&name)
 }
 
+/// Values embedded in the clap tree are the zh-CN source text from `t!(zh-CN, key)`.
+/// A reverse index maps them back to their stable key for locale replacement.
+fn translate_value(locale: Locale, value: &str) -> String {
+    if locale == Locale::ZhCn { return value.to_owned(); }
+    static REVERSE: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let reverse = REVERSE.get_or_init(|| {
+        let source = catalog(Locale::ZhCn);
+        source.iter().map(|(key, text)| (text.clone(), key.clone())).collect()
+    });
+    reverse.get(value).map(|key| t(locale, key)).unwrap_or_else(|| value.to_owned())
+}
+
 /// Apply the catalog to a clap command tree (about / long_about / after_help /
 /// every argument's help). zh-CN is the source language and passes through.
 pub fn localize_command(command: clap::Command, locale: Locale) -> clap::Command {
@@ -244,10 +271,10 @@ pub fn localize_command(command: clap::Command, locale: Locale) -> clap::Command
 
 fn localize_one(mut command: clap::Command, locale: Locale) -> clap::Command {
     if let Some(about) = command.get_about().map(|value| value.to_string()) {
-        command = command.about(translate(locale, &about));
+        command = command.about(translate_value(locale, &about));
     }
     if let Some(about) = command.get_long_about().map(|value| value.to_string()) {
-        command = command.long_about(translate(locale, &about));
+        command = command.long_about(translate_value(locale, &about));
     }
     if let Some(help) = command.get_after_help().map(|value| value.to_string()) {
         command = command.after_help(localize_after_help(locale, &help));
@@ -255,10 +282,10 @@ fn localize_one(mut command: clap::Command, locale: Locale) -> clap::Command {
     command = command.mut_args(|arg| {
         let mut arg = arg;
         if let Some(help) = arg.get_help().map(|value| value.to_string()) {
-            arg = arg.help(translate(locale, &help));
+            arg = arg.help(translate_value(locale, &help));
         }
         if let Some(help) = arg.get_long_help().map(|value| value.to_string()) {
-            arg = arg.long_help(translate(locale, &help));
+            arg = arg.long_help(translate_value(locale, &help));
         }
         arg
     });
@@ -273,19 +300,13 @@ fn localize_one(mut command: clap::Command, locale: Locale) -> clap::Command {
 }
 
 fn localize_after_help(locale: Locale, text: &str) -> String {
-    let mut out = text.to_string();
-    for fragment in [
-        "示例:",
-        "输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。",
-        "输出：指南正文（Markdown，非 JSON）；无主题时逐行列出全部主题。",
-        "输出：MCP 帧（stdio）或 HTTP 服务；不是 JSON 信封。退出码：0 成功 / 2 用法 / 8 内部（服务退出）。",
-        "输出：shell 补全脚本（纯文本，非 JSON）。",
-    ] {
-        if out.contains(fragment) {
-            out = out.replace(fragment, &translate(locale, fragment));
-        }
-    }
-    out
+    if locale == Locale::ZhCn { return text.to_owned(); }
+    static REVERSE: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let reverse = REVERSE.get_or_init(|| {
+        let source = catalog(Locale::ZhCn);
+        source.iter().map(|(key, value)| (value.clone(), key.clone())).collect()
+    });
+    reverse.get(text).map(|key| t(locale, key)).unwrap_or_else(|| text.to_owned())
 }
 
 #[cfg(test)]
@@ -307,7 +328,7 @@ mod tests {
     fn every_catalog_has_the_same_key_set() {
         let mut keys: Option<std::collections::BTreeSet<String>> = None;
         for locale in [Locale::ZhTw, Locale::EnUs, Locale::JaJp, Locale::KoKr] {
-            let map = catalog(locale).expect("catalog");
+            let map = catalog(locale);
             let set: std::collections::BTreeSet<String> = map.keys().cloned().collect();
             if let Some(previous) = &keys {
                 assert_eq!(previous, &set, "{} key set differs", locale.as_str());

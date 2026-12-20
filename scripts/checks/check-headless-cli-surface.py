@@ -25,7 +25,7 @@ REPO_ROOT = os.path.abspath(os.path.join(CHECKS_DIR, "..", ".."))
 HFS_RS = os.path.join(REPO_ROOT, "backend", "hifishifter-headless", "src", "bin", "hfs.rs")
 DOC = os.path.join(REPO_ROOT, "docs", "headless-cli.md")
 LOCALES_DIR = os.path.join(REPO_ROOT, "backend", "hifishifter-headless", "locales")
-LOCALE_FILES = ("en-US.json", "zh-TW.json", "ja-JP.json", "ko-KR.json")
+LOCALE_FILES = ("zh-CN.json", "en-US.json", "zh-TW.json", "ja-JP.json", "ko-KR.json")
 
 CLAP_BUILTIN_FLAGS = {"--help", "--version"}
 DEAD_FLAGS = ("--temp-dir", "--cache-dir", "--keep-temp", "--prepare")
@@ -145,7 +145,7 @@ def main():
         if pattern in source:
             failures.append(f"no-op pattern '{pattern}' found in hfs.rs")
 
-    # 5) the non-zh-CN locale catalogs must be a closed, non-empty set.
+    # 5) all five locale catalogs must be a closed, non-empty set of stable keys.
     catalogs = {}
     for name in LOCALE_FILES:
         path = os.path.join(LOCALES_DIR, name)
@@ -159,6 +159,8 @@ def main():
             failures.append(f"CLI locale catalog {name} is empty")
         elif any(not str(value).strip() for value in data.values()):
             failures.append(f"CLI locale catalog {name} has empty translations")
+        elif any(not key.startswith("cli.") for key in data):
+            failures.append(f"CLI locale catalog {name} has a non-namespaced key")
     if len(catalogs) == len(LOCALE_FILES):
         first = set(catalogs[LOCALE_FILES[0]])
         for name in LOCALE_FILES[1:]:
@@ -168,6 +170,12 @@ def main():
                 failures.append(
                     f"CLI locale catalog {name} key set differs: missing={sorted(missing)[:3]} extra={sorted(extra)[:3]}"
                 )
+
+    # 6) source files must not carry raw user-facing Chinese CLI copy.
+    for path in (HFS_RS, os.path.join(REPO_ROOT, "backend", "hifishifter-headless", "src", "describe.rs"), os.path.join(REPO_ROOT, "backend", "hifishifter-headless", "src", "envelope.rs")):
+        for number, line in enumerate(read(path).splitlines(), 1):
+            if re.search(r"[\u3400-\u9fff]", line):
+                failures.append(f"{os.path.basename(path)}:{number}: raw Chinese CLI copy must move to locales/zh-CN.json")
 
     if failures:
         for failure in failures:

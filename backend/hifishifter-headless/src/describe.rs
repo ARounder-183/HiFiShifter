@@ -244,30 +244,30 @@ fn schema_example(schema: &Value, defs: &Value, depth: usize) -> Value {
 
 /// Summary/usage rows for the machine-readable command list.
 pub fn command_details() -> Vec<Value> {
-    const ROWS: &[(&str, &str, &str)] = &[
-        ("describe", "机器可读能力清单：工具、操作、查询类型、路径、设置与错误码。", "hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check]"),
-        ("validate", "校验工程文件（结构、媒体、哈希）。", "hfs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render]"),
-        ("probe", "查看音频文件头或工程文件摘要。", "hfs probe <PATH>"),
-        ("query", "执行一次 hfs_query（18 种查询类型）。", "hfs query <PROJECT> --kind KIND [options] | --request FILE"),
-        ("edit", "对工程应用 hfs_edit 操作（47 种操作）。", "hfs edit <PROJECT> --operations FILE | --request FILE [--save | --save-as PATH] [--dry-run]"),
-        ("render", "导出混音音频（hfs_export_audio）。", "hfs render <PROJECT> --tracks all --output out.wav [--start-sec S --end-sec E]"),
-        ("preview", "渲染一段试听 WAV（hfs_render_preview）。", "hfs preview <PROJECT> --request FILE"),
-        ("project new", "新建空白工程文件。", "hfs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC]"),
-        ("batch", "按清单批量执行工具步骤（单进程共享模型）。", "hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--report FILE] [--check]"),
-        ("verify", "核对批处理报告或输出清单里的文件字节数与 sha256。", "hfs verify <REPORT|OUTPUTS_MANIFEST> [--deep]"),
-        ("tool list", "列出 26 个共享 MCP 工具。", "hfs tool list"),
-        ("tool schema", "打印一个共享 MCP 工具的输入 Schema。", "hfs tool schema <NAME>"),
-        ("tool call", "直接调用一个共享 MCP 工具（逃生口）。", "hfs tool call <NAME> [--project PATH] [--request FILE]"),
-        ("guide", "打印内嵌指南（含 cli / headless 主题）。", "hfs guide [TOPIC]"),
-        ("mcp", "以 stdio 或回环 HTTP 提供共享 MCP 服务。", "hfs mcp --stdio [--project PATH] [--allow-edit] [--allow-overwrite]"),
-        ("version", "以 JSON 信封打印版本。", "hfs version"),
-    ];
     let locale = crate::cli_i18n::active_locale();
-    ROWS.iter()
+    let rows: Vec<(&str, String, &str)> = vec![
+        ("describe", crate::cli_i18n::t(locale, "cli.describe.summary.describe"), "hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check]"),
+        ("validate", crate::cli_i18n::t(locale, "cli.describe.summary.validate"), "hfs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render]"),
+        ("probe", crate::cli_i18n::t(locale, "cli.describe.summary.probe"), "hfs probe <PATH>"),
+        ("query", crate::cli_i18n::t(locale, "cli.describe.summary.query"), "hfs query <PROJECT> --kind KIND [options] | --request FILE"),
+        ("edit", crate::cli_i18n::t(locale, "cli.describe.summary.edit"), "hfs edit <PROJECT> --operations FILE | --request FILE [--save | --save-as PATH] [--dry-run]"),
+        ("render", crate::cli_i18n::t(locale, "cli.describe.summary.render"), "hfs render <PROJECT> --tracks all --output out.wav [--start-sec S --end-sec E]"),
+        ("preview", crate::cli_i18n::t(locale, "cli.describe.summary.preview"), "hfs preview <PROJECT> --request FILE"),
+        ("project new", crate::cli_i18n::t(locale, "cli.describe.summary.project_new"), "hfs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC]"),
+        ("batch", crate::cli_i18n::t(locale, "cli.describe.summary.batch"), "hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--report FILE] [--check]"),
+        ("verify", crate::cli_i18n::t(locale, "cli.describe.summary.verify"), "hfs verify <REPORT|OUTPUTS_MANIFEST> [--deep]"),
+        ("tool list", crate::cli_i18n::t(locale, "cli.describe.summary.tool_list"), "hfs tool list"),
+        ("tool schema", crate::cli_i18n::t(locale, "cli.describe.summary.tool_schema"), "hfs tool schema <NAME>"),
+        ("tool call", crate::cli_i18n::t(locale, "cli.describe.summary.tool_call"), "hfs tool call <NAME> [--project PATH] [--request FILE]"),
+        ("guide", crate::cli_i18n::t(locale, "cli.describe.summary.guide"), "hfs guide [TOPIC]"),
+        ("mcp", crate::cli_i18n::t(locale, "cli.describe.summary.mcp"), "hfs mcp --stdio [--project PATH] [--allow-edit] [--allow-overwrite]"),
+        ("version", crate::cli_i18n::t(locale, "cli.describe.summary.version"), "hfs version"),
+    ];
+    rows.iter()
         .map(|(name, summary, usage)| {
             json!({
                 "name": name,
-                "summary": crate::cli_i18n::translate(locale, summary),
+                "summary": summary.to_string(),
                 "usage": usage,
             })
         })
@@ -283,7 +283,7 @@ pub fn error_code_details(error_codes: &[String]) -> Vec<Value> {
                 "code": code,
                 "exit_class": crate::envelope::exit_code_for(Some(code.as_str())),
                 "retryable": retryable_for(code),
-                "summary": crate::envelope::hint_for_current_locale(code).unwrap_or_else(|| crate::cli_i18n::translate(crate::cli_i18n::active_locale(), "See message and details of the failure envelope.")),
+                "summary": crate::envelope::hint_for_current_locale(code).unwrap_or_else(|| crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.fallback_summary")),
             })
         })
         .collect()
