@@ -13,16 +13,10 @@ pub struct HeadlessConfig {
     pub allow_write: Vec<PathBuf>,
     /// Explicit model root (process-level; a second value requires a new process).
     pub models_dir: Option<PathBuf>,
-    /// Root for scratch projects and temporary WAVs.
-    pub temp_dir: Option<PathBuf>,
-    /// Cache directory (defaults to a session-private directory).
-    pub cache_dir: Option<PathBuf>,
     /// Ignore user UiSettings and use code defaults (deterministic CI mode).
     pub isolated: bool,
     /// Allow overwriting existing outputs when the request also asks for it.
     pub overwrite: bool,
-    /// Keep the session temp directory after exit.
-    pub keep_temp: bool,
     /// Allow edits (MCP server: default read-only).
     pub allow_edit: bool,
     /// Per-request timeout in seconds (0 = unlimited).
@@ -36,11 +30,8 @@ impl Default for HeadlessConfig {
             allow_read: Vec::new(),
             allow_write: Vec::new(),
             models_dir: None,
-            temp_dir: None,
-            cache_dir: None,
             isolated: false,
             overwrite: false,
-            keep_temp: false,
             allow_edit: true,
             timeout_secs: 0,
         }
@@ -67,15 +58,23 @@ impl HeadlessConfig {
     }
 
     /// Build the shared permission snapshot for a session.
+    ///
+    /// `file_roots` (writable) come from the workspace and `--allow-write`
+    /// only; `--allow-read` roots are reported separately as read-only so the
+    /// project directory can be read without becoming a write root.
     pub fn permissions(&self) -> hifishifter_editor_service::McpPermissions {
-        let mut roots: Vec<PathBuf> = self.read_roots();
+        let mut roots: Vec<PathBuf> = self.write_roots();
         roots.sort();
         roots.dedup();
+        let mut read_only = self.allow_read.clone();
+        read_only.sort();
+        read_only.dedup();
         hifishifter_editor_service::McpPermissions {
             edit_project: self.allow_edit,
             control_ui: false,
             allow_overwrite: self.overwrite,
             file_roots: roots,
+            read_only_roots: read_only,
         }
     }
 }

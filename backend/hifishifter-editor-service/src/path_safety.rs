@@ -300,6 +300,29 @@ pub fn is_allowed(
     Ok(None)
 }
 
+/// Roots that may be read: writable roots plus the read-only roots.
+pub fn read_allowed_roots(control: &McpControl) -> Result<Vec<PathBuf>, Failure> {
+    let mut roots = allowed_roots(control)?;
+    roots.extend(control.permissions_snapshot().read_only_roots);
+    roots.sort();
+    roots.dedup();
+    Ok(roots)
+}
+
+/// Like `is_allowed`, but also accepts read-only roots. Use for reads only;
+/// writes must go through `is_allowed` so a read-only root can never be written.
+pub fn is_allowed_read(
+    control: &McpControl,
+    candidate: &Path,
+) -> Result<Option<PathBuf>, Failure> {
+    for root in read_allowed_roots(control)? {
+        if path_boundary_contains(&root, candidate) {
+            return Ok(Some(root));
+        }
+    }
+    Ok(None)
+}
+
 pub fn ensure_allowed_read(
     _state: &dyn EditorHost,
     control: &McpControl,
@@ -307,7 +330,7 @@ pub fn ensure_allowed_read(
     label: &str,
 ) -> Result<PathBuf, Failure> {
     let candidate = canonical_candidate(raw)?;
-    if let Some(root) = is_allowed(control, &candidate)? {
+    if let Some(root) = is_allowed_read(control, &candidate)? {
         let _ = root;
         if !candidate.exists() {
             return Err(Failure::new(
@@ -327,7 +350,7 @@ pub fn ensure_allowed_read(
 }
 
 fn path_not_allowed(control: &McpControl, candidate: &Path, label: &str) -> Failure {
-    let roots: Vec<String> = allowed_roots(control)
+    let roots: Vec<String> = read_allowed_roots(control)
         .unwrap_or_default()
         .iter()
         .map(|root| path_string(root))

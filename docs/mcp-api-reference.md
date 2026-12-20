@@ -769,7 +769,7 @@ MP3 采样率仅支持 8000/11025/12000/16000/22050/24000/32000/44100/48000 Hz�
 - 认证/权限/路径/资源：`MCP_UNAUTHORIZED`（HTTP 401，仅在开启访问令牌时缺少或错误 token）、`MCP_FORBIDDEN`（HTTP 403，Host/Origin）、`MCP_READ_ONLY`、`MCP_UI_CONTROL_DISABLED`、`MCP_PATH_NOT_ALLOWED`、`MCP_OVERWRITE_DENIED`、`MCP_RESOURCE_LIMIT`、`MCP_BUSY`、`MCP_CANCELLED`
 - 会话/历史保护：`SESSION_EXPIRED`（会话空闲 TTL 30 分钟）、`HUMAN_EDIT_WOULD_BE_UNDONE`（跨人类/导入步骤，需 `allow_human_undo:true`）
 - 工程生命周期：`PROJECT_DIRTY`（`hfs_project` 的 new/open/close 会丢弃未保存工程，需先保存或显式 `discard_unsaved:true`）、`PROJECT_INVALID`（`.hshp` 结构无效）、`PROJECT_VERSION_TOO_NEW`（工程文件版本高于当前构建，需用户确认后 `force`）
-- 无头命令行：`MODEL_UNAVAILABLE`（模型目录/权重不可用）、`BATCH_VARIABLE_UNRESOLVED`（批处理占位符无法解析）、`OUTPUT_EXISTS`（默认拒绝覆盖已有输出）
+- 无头命令行：`MODEL_UNAVAILABLE`（模型目录/权重不可用）、`BATCH_VARIABLE_UNRESOLVED`（批处理占位符无法解析）、`OUTPUT_EXISTS`（默认拒绝覆盖已有输出）、`VALIDATION_FAILED`（`hfs validate` / `hfs verify` 报告失败）、`BATCH_SKIPPED`（fail-fast 未执行的 job）、`BATCH_FAILED`（批处理有 job 失败）、`INTERNAL_ERROR`（未归类的内部错误）
 - Voicebank：`VOICEBANK_SCHEMA_INVALID`、`MEDIA_HASH_MISMATCH`、`MARK_REFERENCE_INVALID`、`REVIEW_REQUIRED`、`INSUFFICIENT_PREROLL`、`NO_STABLE_REGION`、`PLAN_STALE`、`PHRASE_NOT_FOUND`、`CANDIDATE_NOT_FOUND`、`IO_ERROR`
 
 补充：`playback_rate` 越界（`details.reason="playback_rate_out_of_range"`）、`normalize` 规格/测量无效、`hfs_query` 缺必填字段或未知投影字段、`workspace` 与 `output_wav_path` 同时给出等均返回 `INVALID_ARGUMENT`；`hfs_plan_syllables` 的细调校验码（`PITCH_CONTOUR_INVALID` 等）位于 `details.conflicts[].code`，顶层仍是 `INVALID_ARGUMENT`。`PLAN_STALE` 语义不变，另用于 `replace` 源计划未在本会话成功应用或绑定 clip 已被删除的情况。

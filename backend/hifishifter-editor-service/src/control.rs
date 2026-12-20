@@ -55,6 +55,10 @@ pub struct McpPermissions {
     pub allow_overwrite: bool,
     #[serde(default)]
     pub file_roots: Vec<PathBuf>,
+    /// Roots that may be read but never written (CLI `--allow-read`, the
+    /// read-only project directory of `hfs mcp --project`).
+    #[serde(default)]
+    pub read_only_roots: Vec<PathBuf>,
 }
 
 pub struct McpSession {

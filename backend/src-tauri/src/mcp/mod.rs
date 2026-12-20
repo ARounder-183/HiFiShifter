@@ -283,6 +283,7 @@ pub(crate) fn initialize_from_preferences(app: &tauri::AppHandle) {
         control_ui: settings.permissions.control_ui,
         allow_overwrite: settings.permissions.allow_overwrite,
         file_roots: roots,
+        ..Default::default()
     });
 }
 
@@ -603,6 +604,7 @@ pub(crate) fn update_permissions(
         control_ui: control_ui.unwrap_or(current.control_ui),
         allow_overwrite: allow_overwrite.unwrap_or(current.allow_overwrite),
         file_roots: current.file_roots,
+        read_only_roots: current.read_only_roots,
     };
     if let Some(raw_roots) = file_roots {
         let mut roots = Vec::new();

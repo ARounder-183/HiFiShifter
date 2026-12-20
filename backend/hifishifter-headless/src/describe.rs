@@ -1,30 +1,62 @@
 //! `hfs describe`: machine-readable capability manifest.
+//!
+//! The operation / query-kind / curve-transform lists are derived from the
+//! exported contract schemas instead of being hand-copied, so adding a
+//! contract variant can never leave `hfs describe` silently behind.
 
 use serde_json::{json, Value};
+use std::path::PathBuf;
 
-pub const OPERATIONS: [&str; 47] = [
-    "create_track", "patch_track", "move_track", "duplicate_track", "remove_track", "import_clip",
-    "import_candidate_takes", "patch_clip", "move_clip", "split_clip", "remove_clip", "set_active_take",
-    "rename_take", "duplicate_take", "remove_take", "pack_takes", "explode_takes", "duplicate_clips",
-    "group_clips", "write_curve", "restore_curve", "set_static", "transform_curve", "set_tempo",
-    "set_project_length", "set_param_blocks", "create_midi_clip", "edit_midi_take", "set_midi_pitch_source",
-    "quantize_midi_take", "transpose_midi_take", "legato_midi_take", "import_midi_take", "replace_midi_take",
-    "set_midi_preview", "attach_midi_pitch_source", "bake_midi_pitch_source", "glue_clips",
-    "close_track_gaps", "replace_clip_source", "set_clip_take_reversed", "set_clip_take_channel_mode",
-    "remove_clip_silence", "scan_fake_stereo", "split_midi_clip_tracks", "apply_syllable_plan",
-    "apply_arrangement_plan",
-];
+pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const QUERY_KINDS: [&str; 18] = [
-    "timeline", "beat_position", "tracks", "clips", "curve", "static", "param_blocks", "settings",
-    "playback", "history", "render", "notebook", "ledger", "phrases", "midi_take", "midi_notes",
-    "midi_expression", "midi_file",
-];
+/// Environment facts that only the CLI knows (paths, settings source).
+#[derive(Debug, Clone)]
+pub struct DescribeEnv {
+    pub workspace: String,
+    pub models_dir: Option<String>,
+    pub config_dir: Option<String>,
+    pub settings_source: String,
+    pub settings_digest: String,
+    pub settings_applied: bool,
+}
 
-pub const CURVE_TRANSFORMS: [&str; 12] = [
-    "shift", "flatten_to_note", "shift_to_note", "contour", "vibrato", "tilt", "smooth", "scale",
-    "invert", "quantize", "set", "copy",
-];
+impl Default for DescribeEnv {
+    fn default() -> Self {
+        Self {
+            workspace: String::new(),
+            models_dir: None,
+            config_dir: None,
+            settings_source: "user".to_string(),
+            settings_digest: String::new(),
+            settings_applied: false,
+        }
+    }
+}
+
+impl DescribeEnv {
+    pub fn from_config(config: &crate::config::HeadlessConfig) -> Self {
+        fn absolute(path: &std::path::Path) -> String {
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(path)
+            };
+            path.to_string_lossy().to_string()
+        }
+        let models_dir = crate::models::current()
+            .and_then(|resolution| resolution.dir)
+            .or_else(|| config.models_dir.as_ref().map(|p| absolute(p)));
+        Self {
+            workspace: absolute(&config.workspace),
+            models_dir,
+            config_dir: hifishifter_kernel::app_paths::config_dir()
+                .map(|dir| dir.to_string_lossy().to_string()),
+            settings_source: if config.isolated { "isolated".to_string() } else { "user".to_string() },
+            settings_digest: crate::session::HeadlessSession::settings_digest(),
+            settings_applied: true,
+        }
+    }
+}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -34,8 +66,243 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn consts_from_one_of(schemas: &Value, tool: &str, def: &str, field: &str) -> Vec<String> {
+    let defs = &schemas["tools"][tool]["$defs"][def];
+    defs.get("oneOf")
+        .and_then(Value::as_array)
+        .map(|branches| {
+            branches
+                .iter()
+                .filter_map(|branch| {
+                    branch
+                        .get("properties")
+                        .and_then(|properties| properties.get(field))
+                        .and_then(|value| value.get("const"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Every `hfs_edit` operation kind, in contract declaration order.
+pub fn operations_from(schemas: &Value) -> Vec<String> {
+    consts_from_one_of(schemas, "hfs_edit", "Operation", "kind")
+}
+
+/// Every `hfs_query` kind, in contract declaration order.
+pub fn query_kinds_from(schemas: &Value) -> Vec<String> {
+    let defs = &schemas["tools"]["hfs_query"]["$defs"]["QueryKind"];
+    let mut out = Vec::new();
+    if let Some(branches) = defs.get("oneOf").and_then(Value::as_array) {
+        for branch in branches {
+            if let Some(values) = branch.get("enum").and_then(Value::as_array) {
+                out.extend(values.iter().filter_map(Value::as_str).map(str::to_owned));
+            } else if let Some(value) = branch.get("const").and_then(Value::as_str) {
+                out.push(value.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Every `CurveTransform` mode, in contract declaration order.
+pub fn curve_transforms_from(schemas: &Value) -> Vec<String> {
+    consts_from_one_of(schemas, "hfs_edit", "CurveTransform", "mode")
+}
+
+pub fn operations() -> Vec<String> {
+    operations_from(&hifishifter_mcp::server::export_contract_schemas())
+}
+
+pub fn query_kinds() -> Vec<String> {
+    query_kinds_from(&hifishifter_mcp::server::export_contract_schemas())
+}
+
+pub fn curve_transforms() -> Vec<String> {
+    curve_transforms_from(&hifishifter_mcp::server::export_contract_schemas())
+}
+
+/// One `hfs_edit` operation branch plus its required fields and a skeleton example.
+pub fn operation_detail(name: &str) -> Result<Value, String> {
+    let schemas = hifishifter_mcp::server::export_contract_schemas();
+    let defs = &schemas["tools"]["hfs_edit"]["$defs"];
+    let branches = defs["Operation"]["oneOf"].as_array().cloned().unwrap_or_default();
+    let branch = branches
+        .iter()
+        .find(|branch| {
+            branch
+                .get("properties")
+                .and_then(|p| p.get("kind"))
+                .and_then(|k| k.get("const"))
+                .and_then(Value::as_str)
+                == Some(name)
+        })
+        .cloned()
+        .ok_or_else(|| format!("unknown operation '{name}'"))?;
+    let required: Vec<String> = branch
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default();
+    let fields: Vec<String> = branch
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    let example = schema_example(&branch, defs, 0);
+    Ok(json!({
+        "name": name,
+        "required": required,
+        "fields": fields,
+        "schema": branch,
+        "example": example,
+    }))
+}
+
+/// One `hfs_query` kind's contract entry (from hfs_get_edit_capabilities'
+/// shared `query_contracts` data) with its example.
+pub fn query_kind_detail(kind: &str) -> Result<Value, String> {
+    let kinds = query_kinds();
+    if !kinds.iter().any(|known| known == kind) {
+        return Err(format!("unknown query kind '{kind}'"));
+    }
+    let contracts = hifishifter_editor_service::editor::query_contracts_documentation();
+    let mut detail = contracts
+        .get(kind)
+        .cloned()
+        .unwrap_or_else(|| json!({ "example": { "kind": kind } }));
+    if let Some(object) = detail.as_object_mut() {
+        object.insert("kind".into(), json!(kind));
+    }
+    Ok(detail)
+}
+
+/// Fill required fields of a schema branch with type-appropriate placeholders.
+fn schema_example(schema: &Value, defs: &Value, depth: usize) -> Value {
+    if depth > 8 {
+        return Value::Null;
+    }
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        if let Some(name) = reference.strip_prefix("#/$defs/") {
+            if let Some(target) = defs.get(name) {
+                return schema_example(target, defs, depth + 1);
+            }
+        }
+        return Value::Null;
+    }
+    if let Some(value) = schema.get("const") {
+        return value.clone();
+    }
+    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+        return values.first().cloned().unwrap_or(Value::Null);
+    }
+    if let Some(branches) = schema
+        .get("oneOf")
+        .or_else(|| schema.get("anyOf"))
+        .and_then(Value::as_array)
+    {
+        if let Some(first) = branches.first() {
+            return schema_example(first, defs, depth + 1);
+        }
+    }
+    let kind = match schema.get("type") {
+        Some(Value::String(text)) => text.as_str(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|item| *item != "null")
+            .unwrap_or("null"),
+        _ => "null",
+    };
+    match kind {
+        "object" => {
+            let mut out = serde_json::Map::new();
+            let required: Vec<&str> = schema
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+                for key in required {
+                    if let Some(property) = properties.get(key) {
+                        out.insert(key.to_string(), schema_example(property, defs, depth + 1));
+                    }
+                }
+            }
+            Value::Object(out)
+        }
+        "array" => json!([]),
+        "integer" => json!(0),
+        "number" => json!(0.0),
+        "boolean" => json!(false),
+        "string" => json!("<string>"),
+        _ => Value::Null,
+    }
+}
+
+/// Summary/usage rows for the machine-readable command list.
+pub fn command_details() -> Vec<Value> {
+    vec![
+        json!({"name": "describe", "summary": "机器可读能力清单：工具、操作、查询类型、路径、设置与错误码。", "usage": "hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check]"}),
+        json!({"name": "validate", "summary": "校验工程文件（结构、媒体、哈希）。", "usage": "hfs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render]"}),
+        json!({"name": "probe", "summary": "查看音频文件头或工程文件摘要。", "usage": "hfs probe <PATH>"}),
+        json!({"name": "query", "summary": "执行一次 hfs_query（18 种查询类型）。", "usage": "hfs query <PROJECT> --kind KIND [options] | --request FILE"}),
+        json!({"name": "edit", "summary": "对工程应用 hfs_edit 操作（47 种操作）。", "usage": "hfs edit <PROJECT> --operations FILE | --request FILE [--save | --save-as PATH] [--dry-run]"}),
+        json!({"name": "render", "summary": "导出混音音频（hfs_export_audio）。", "usage": "hfs render <PROJECT> --tracks all --output out.wav [--start-sec S --end-sec E]"}),
+        json!({"name": "preview", "summary": "渲染一段试听 WAV（hfs_render_preview）。", "usage": "hfs preview <PROJECT> --request FILE"}),
+        json!({"name": "project new", "summary": "新建空白工程文件。", "usage": "hfs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC]"}),
+        json!({"name": "batch", "summary": "按清单批量执行工具步骤（单进程共享模型）。", "usage": "hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--report FILE] [--check]"}),
+        json!({"name": "verify", "summary": "核对批处理报告或输出清单里的文件字节数与 sha256。", "usage": "hfs verify <REPORT|OUTPUTS_MANIFEST> [--deep]"}),
+        json!({"name": "tool list", "summary": "列出 26 个共享 MCP 工具。", "usage": "hfs tool list"}),
+        json!({"name": "tool schema", "summary": "打印一个共享 MCP 工具的输入 Schema。", "usage": "hfs tool schema <NAME>"}),
+        json!({"name": "tool call", "summary": "直接调用一个共享 MCP 工具（逃生口）。", "usage": "hfs tool call <NAME> [--project PATH] [--request FILE]"}),
+        json!({"name": "guide", "summary": "打印内嵌指南（含 cli / headless 主题）。", "usage": "hfs guide [TOPIC]"}),
+        json!({"name": "mcp", "summary": "以 stdio 或回环 HTTP 提供共享 MCP 服务。", "usage": "hfs mcp --stdio [--project PATH] [--allow-edit] [--allow-overwrite]"}),
+        json!({"name": "version", "summary": "以 JSON 信封打印版本。", "usage": "hfs version"}),
+    ]
+}
+
+/// One row per contract error code: exit class, retryability and a short hint.
+pub fn error_code_details(error_codes: &[String]) -> Vec<Value> {
+    error_codes
+        .iter()
+        .map(|code| {
+            json!({
+                "code": code,
+                "exit_class": crate::envelope::exit_code_for(Some(code.as_str())),
+                "retryable": retryable_for(code),
+                "summary": crate::envelope::hint_for(code).unwrap_or("See message and details of the failure envelope."),
+            })
+        })
+        .collect()
+}
+
+fn retryable_for(code: &str) -> bool {
+    matches!(
+        code,
+        "ANALYSIS_PENDING" | "EDITOR_BUSY" | "MCP_BUSY" | "WAIT_TIMEOUT" | "MCP_CANCELLED" | "PLAN_STALE"
+    )
+}
+
+pub const CAPABILITIES: &[&str] = &[
+    "timeout",
+    "expected-revision-default",
+    "operations-stdin",
+    "batch-check",
+    "describe-operation",
+    "describe-query-kind",
+    "settings-digest",
+    "verify-outputs-manifest",
+    "query-kind-aware-time-window",
+    "overwrite-single-gate",
+    "batch-typed-manifest",
+    "envelope-v1",
+];
+
 /// Build the `hfs describe` payload.
-pub fn describe_value(with_schemas: bool) -> Value {
+pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
     let schemas = hifishifter_mcp::server::export_contract_schemas();
     let canonical = serde_json::to_string(&schemas).unwrap_or_default();
     let schema_hash = sha256_hex(canonical.as_bytes());
@@ -55,31 +322,49 @@ pub fn describe_value(with_schemas: bool) -> Value {
         })
         .collect();
     tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    let error_codes = schemas
+    let error_codes: Vec<String> = schemas
         .get("error_codes")
         .and_then(|schema| schema.get("enum"))
-        .cloned()
-        .unwrap_or_else(|| json!([]));
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default();
+    let operations = operations_from(&schemas);
+    let query_kinds = query_kinds_from(&schemas);
+    let curve_transforms = curve_transforms_from(&schemas);
     json!({
         "schema": "hfs-headless/1",
-        "protocol_version": 1,
+        "protocol_version": PROTOCOL_VERSION,
         "version": env!("CARGO_PKG_VERSION"),
         "surface": "headless",
         "project_file_version": hifishifter_kernel::project::CURRENT_PROJECT_FILE_VERSION,
         "tool_schema_sha256": schema_hash,
         "error_codes": error_codes,
+        "error_code_details": error_code_details(&error_codes),
         "tools": tools,
-        "operations": OPERATIONS.as_slice(),
-        "query_kinds": QUERY_KINDS,
-        "curve_transforms": CURVE_TRANSFORMS,
+        "operations": operations,
+        "query_kinds": query_kinds,
+        "curve_transforms": curve_transforms,
         "limits": {
             "frame_period_ms": 5.0,
             "playback_rate": [0.1, 10.0],
             "max_export_pcm_bytes": hifishifter_mcp::MAX_EXPORT_PCM_BYTES,
             "max_preview_duration_sec": 30.0,
+            "timeout": { "unit": "seconds", "zero_means_unlimited": true },
         },
         "models": crate::models::status_value(),
+        "paths": {
+            "workspace": env.workspace,
+            "models_dir": env.models_dir,
+            "config_dir": env.config_dir,
+        },
+        "settings": {
+            "source": env.settings_source,
+            "digest": env.settings_digest,
+            "applied": env.settings_applied,
+        },
+        "capabilities": CAPABILITIES,
         "commands": ["describe","validate","probe","query","edit","render","preview","project new","batch","verify","tool","guide","mcp","version"],
+        "command_details": command_details(),
     })
 }
 
@@ -89,13 +374,13 @@ mod tests {
 
     #[test]
     fn describe_lists_contract_counts() {
-        let value = describe_value(false);
+        let value = describe_value(false, &DescribeEnv::default());
         assert_eq!(value["schema"], "hfs-headless/1");
         assert_eq!(value["surface"], "headless");
         assert_eq!(value["protocol_version"], 1);
         assert_eq!(value["operations"].as_array().unwrap().len(), 47);
         assert_eq!(value["query_kinds"].as_array().unwrap().len(), 18);
-        assert_eq!(value["curve_transforms"].as_array().unwrap().len(), 12);
+        assert!(!value["curve_transforms"].as_array().unwrap().is_empty());
         let tools = value["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 26);
         assert!(tools.iter().any(|tool| tool["name"] == "hfs_validate"));
@@ -106,11 +391,14 @@ mod tests {
         let codes = value["error_codes"].as_array().unwrap();
         assert!(codes.iter().any(|c| c == "BATCH_VARIABLE_UNRESOLVED"));
         assert!(codes.iter().any(|c| c == "OUTPUT_EXISTS"));
+        assert!(codes.iter().any(|c| c == "VALIDATION_FAILED"));
+        assert!(codes.iter().any(|c| c == "INTERNAL_ERROR"));
+        assert!(codes.iter().any(|c| c == "BATCH_SKIPPED"));
     }
 
     #[test]
     fn describe_with_schemas_includes_input_schema() {
-        let value = describe_value(true);
+        let value = describe_value(true, &DescribeEnv::default());
         let tools = value["tools"].as_array().unwrap();
         let edit = tools.iter().find(|tool| tool["name"] == "hfs_edit").unwrap();
         assert!(edit.get("input_schema").is_some());
@@ -119,8 +407,63 @@ mod tests {
     #[test]
     fn describe_names_are_unique() {
         use std::collections::HashSet;
-        assert_eq!(OPERATIONS.iter().copied().collect::<HashSet<_>>().len(), OPERATIONS.len());
-        assert_eq!(QUERY_KINDS.iter().copied().collect::<HashSet<_>>().len(), QUERY_KINDS.len());
-        assert_eq!(CURVE_TRANSFORMS.iter().copied().collect::<HashSet<_>>().len(), CURVE_TRANSFORMS.len());
+        for list in [operations(), query_kinds(), curve_transforms()] {
+            assert_eq!(list.iter().collect::<HashSet<_>>().len(), list.len());
+        }
+    }
+
+    #[test]
+    fn describe_lists_match_the_contract_schema() {
+        let schemas = hifishifter_mcp::server::export_contract_schemas();
+        let operations = operations_from(&schemas);
+        let kinds = query_kinds_from(&schemas);
+        assert_eq!(operations.len(), 47);
+        assert_eq!(kinds.len(), 18);
+        assert!(operations.contains(&"transform_curve".to_string()));
+        assert!(kinds.contains(&"midi_file".to_string()));
+        // The derived curve transform list is the real CurveTransform enum:
+        assert!(curve_transforms_from(&schemas).contains(&"hermite_transition".to_string()));
+    }
+
+    #[test]
+    fn operation_detail_has_schema_required_and_example() {
+        let detail = operation_detail("transform_curve").unwrap();
+        assert_eq!(detail["name"], "transform_curve");
+        assert!(detail["required"].as_array().unwrap().iter().any(|v| v == "transform"));
+        assert!(detail["schema"]["properties"]["transform"].is_object());
+        assert!(detail["example"].is_object());
+        assert!(operation_detail("nope").is_err());
+    }
+
+    #[test]
+    fn query_kind_detail_has_contract_data() {
+        let detail = query_kind_detail("curve").unwrap();
+        assert_eq!(detail["kind"], "curve");
+        assert!(detail["required_fields"].is_array());
+        assert!(detail["example"].is_object());
+        assert!(query_kind_detail("nope").is_err());
+    }
+
+    #[test]
+    fn every_error_code_has_an_exit_class() {
+        let value = describe_value(false, &DescribeEnv::default());
+        let details = value["error_code_details"].as_array().unwrap();
+        assert_eq!(details.len(), value["error_codes"].as_array().unwrap().len());
+        for detail in details {
+            assert!(detail["exit_class"].is_number());
+            assert!(detail["retryable"].is_boolean());
+            assert!(detail["summary"].is_string());
+        }
+    }
+
+    #[test]
+    fn describe_has_paths_settings_and_capabilities() {
+        let env = DescribeEnv { workspace: "D:/w".into(), settings_digest: "abc".into(), settings_applied: true, ..DescribeEnv::default() };
+        let value = describe_value(false, &env);
+        assert_eq!(value["paths"]["workspace"], "D:/w");
+        assert_eq!(value["settings"]["digest"], "abc");
+        assert_eq!(value["settings"]["applied"], true);
+        assert!(value["capabilities"].as_array().unwrap().iter().any(|c| c == "timeout"));
+        assert!(!value["command_details"].as_array().unwrap().is_empty());
     }
 }

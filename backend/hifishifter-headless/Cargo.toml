@@ -17,6 +17,8 @@ hifishifter-editor-service = { path = "../hifishifter-editor-service" }
 hifishifter-mcp = { path = "../hifishifter-mcp" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+schemars = "1.2"
+serde_path_to_error = "0.1"
 clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 uuid = { version = "1", features = ["v4"] }

@@ -58,7 +58,11 @@
       "PROJECT_VERSION_TOO_NEW",
       "MODEL_UNAVAILABLE",
       "BATCH_VARIABLE_UNRESOLVED",
-      "OUTPUT_EXISTS"
+      "OUTPUT_EXISTS",
+      "VALIDATION_FAILED",
+      "INTERNAL_ERROR",
+      "BATCH_SKIPPED",
+      "BATCH_FAILED"
     ],
     "title": "McpErrorCode",
     "type": "string"
@@ -6413,5 +6417,5 @@
       "type": "object"
     }
   },
-  "version": "0.1.0"
+  "version": "0.2.0-beta"
 }

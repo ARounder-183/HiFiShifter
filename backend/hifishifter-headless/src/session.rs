@@ -24,7 +24,7 @@ use hifishifter_mcp::{
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// One headless document session.
 pub struct HeadlessSession {
@@ -34,7 +34,6 @@ pub struct HeadlessSession {
     pub project_sha256: Mutex<Option<String>>,
     pub missing_files: Mutex<Vec<String>>,
     pub dirty: AtomicBool,
-    pub temp_dir: Option<PathBuf>,
 }
 
 impl HeadlessSession {
@@ -49,13 +48,7 @@ impl HeadlessSession {
             project_sha256: Mutex::new(None),
             missing_files: Mutex::new(Vec::new()),
             dirty: AtomicBool::new(false),
-            temp_dir: None,
         }
-    }
-
-    pub fn with_temp_dir(mut self, temp_dir: Option<PathBuf>) -> Self {
-        self.temp_dir = temp_dir;
-        self
     }
 
     /// Content-derived, cross-process-stable revision: `hfs1:<16 hex>`.
@@ -65,15 +58,44 @@ impl HeadlessSession {
     }
 
     /// Revision for an already-locked timeline snapshot (never re-locks).
+    ///
+    /// The fingerprint covers the timeline; the settings digest covers the
+    /// audio-affecting process settings (stretch algorithm, mel stretch,
+    /// channel import policy, unvoiced pitch policy) so that the same timeline
+    /// under different settings gets a different revision.
     pub fn revision_for(tl: &TimelineState) -> String {
         let fingerprint = hifishifter_kernel::state::timeline_edit_fingerprint(tl);
+        let digest = Self::settings_digest();
+        let hash = blake3::hash(format!("{fingerprint}\0{digest}").as_bytes());
+        format!("hfs1:{}", &hash.to_hex()[..16])
+    }
+
+    /// Stable digest of the audio-affecting settings (16 hex chars).
+    ///
+    /// Pure UI fields (theme, zoom, snap display) never participate. The
+    /// values come from the process-level state that `ui_settings_apply::apply`
+    /// filled from UiSettings, so it equals the App's effective settings.
+    pub fn settings_digest() -> String {
         let runtime = hifishifter_kernel::time_stretch::current_runtime_stretch_settings();
-        let settings = json!({
+        let policy = hifishifter_kernel::config::channel_import_policy();
+        let unvoiced = hifishifter_kernel::config::unvoiced_pitch_policy();
+        Self::settings_digest_of(&runtime, &policy, unvoiced)
+    }
+
+    /// Pure digest helper (exposed for tests).
+    pub fn settings_digest_of(
+        runtime: &hifishifter_kernel::time_stretch::RuntimeStretchSettings,
+        policy: &hifishifter_kernel::config::ChannelImportPolicy,
+        unvoiced: hifishifter_kernel::pitch_bridge::UnvoicedFill,
+    ) -> String {
+        let material = json!({
             "stretch": runtime.effective_algorithm(),
             "mel": runtime.effective_hifigan_mel_stretch(),
+            "channel_import_policy": serde_json::to_value(policy).unwrap_or(Value::Null),
+            "unvoiced_pitch_policy": unvoiced.as_name(),
         });
-        let digest = blake3::hash(format!("{fingerprint}\0{settings}").as_bytes());
-        format!("hfs1:{}", &digest.to_hex()[..16])
+        let digest = blake3::hash(material.to_string().as_bytes());
+        digest.to_hex()[..16].to_string()
     }
 
     pub fn current_project_path(&self) -> Option<PathBuf> {
@@ -140,6 +162,12 @@ impl HeadlessSession {
         );
         self.document.sync_project_record_from_tempo_map(&mut timeline, &mut project);
         drop(project);
+        // The project's stretch overrides live in the process-level runtime
+        // settings (the App syncs the same way when it opens a project).
+        hifishifter_kernel::time_stretch::update_project_stretch_overrides(
+            pf.synth_config.stretch_algorithm_override,
+            pf.synth_config.hifigan_mel_stretch_override,
+        );
 
         *self.document.timeline.lock().unwrap_or_else(|e| e.into_inner()) = timeline;
         *self.document.timeline_history.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -254,6 +282,7 @@ impl HeadlessSession {
             *project = ProjectState::default();
             project.name = name.clone();
         }
+        hifishifter_kernel::time_stretch::update_project_stretch_overrides(None, None);
         *self.project_path.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.project_sha256.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.dirty.store(false, Ordering::Release);
@@ -337,7 +366,52 @@ impl HeadlessSession {
 
     /// Execute one shared `EditorRequest` synchronously.
     pub fn execute(&self, request: EditorRequest) -> Value {
-        hifishifter_editor_service::editor::execute_with_host_cancel(self, None, request)
+        self.execute_with_cancel(request, None)
+    }
+
+    /// Execute one request with an optional cooperative cancellation flag.
+    pub fn execute_with_cancel(
+        &self,
+        request: EditorRequest,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Value {
+        hifishifter_editor_service::editor::execute_with_host_cancel(self, cancel, request)
+    }
+
+    /// Allow (or revoke) overwrite permission for this session's remaining requests.
+    ///
+    /// The CLI single-command model treats "the user wrote --overwrite or the
+    /// request says overwrite:true" as the authorization; this is how that
+    /// decision reaches the permission snapshot created at session construction.
+    pub fn set_overwrite_allowed(&self, allowed: bool) {
+        let mut permissions = self.document.control.permissions_snapshot();
+        if permissions.allow_overwrite != allowed {
+            permissions.allow_overwrite = allowed;
+            self.document.control.set_permissions(permissions);
+        }
+    }
+
+    /// Add the parent directories of explicit output paths to this session's
+    /// writable roots (the same rule `--output` uses via config.allow_write).
+    pub fn authorize_output_paths(&self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut permissions = self.document.control.permissions_snapshot();
+        let mut changed = false;
+        for path in paths {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    permissions.file_roots.push(parent.to_path_buf());
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            permissions.file_roots.sort();
+            permissions.file_roots.dedup();
+            self.document.control.set_permissions(permissions);
+        }
     }
 
     /// Synchronous readiness barrier (headless has no background scheduler).
@@ -351,14 +425,91 @@ impl HeadlessSession {
     }
 }
 
-fn load_ui_settings(config: &HeadlessConfig) -> UiSettings {
-    if config.isolated {
-        return UiSettings::default();
+/// Run one request with a cooperative watchdog timeout.
+///
+/// `timeout_secs == 0` means unlimited. The watchdog sets the shared
+/// cancellation flag that the editor service checks at its cancellation
+/// points; a request that never reaches one completes normally.
+pub fn execute_with_timeout(
+    session: &HeadlessSession,
+    request: EditorRequest,
+    timeout_secs: u64,
+) -> Value {
+    if timeout_secs == 0 {
+        return session.execute(request);
     }
-    match hifishifter_kernel::app_paths::config_dir() {
-        Some(dir) => hifishifter_kernel::config::load_ui_settings(&dir),
-        None => UiSettings::default(),
+    let flag = Arc::new(AtomicBool::new(false));
+    let flag_for_watchdog = flag.clone();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if rx.recv_timeout(std::time::Duration::from_secs(timeout_secs)).is_err() {
+            flag_for_watchdog.store(true, Ordering::Release);
+        }
+    });
+    let mut result = session.execute_with_cancel(request, Some(flag.clone()));
+    let _ = tx.send(());
+    let _ = watchdog.join();
+    if result.get("ok").and_then(Value::as_bool) == Some(false)
+        && result.get("code").and_then(Value::as_str) == Some("MCP_CANCELLED")
+        && flag.load(Ordering::Acquire)
+    {
+        if let Some(object) = result.as_object_mut() {
+            let details = object.entry("details").or_insert_with(|| json!({}));
+            if !details.is_object() {
+                *details = json!({});
+            }
+            if let Some(map) = details.as_object_mut() {
+                map.insert("reason".into(), json!("timeout"));
+                map.insert("timeout_secs".into(), json!(timeout_secs));
+            }
+        }
     }
+    result
+}
+
+/// Provenance summary attached to render / batch results: which settings
+/// digest and which model version produced the output.
+pub fn provenance_value(config: &HeadlessConfig) -> Value {
+    let models = crate::models::status_value();
+    json!({
+        "settings_digest": HeadlessSession::settings_digest(),
+        "models_version": models.get("version").cloned().unwrap_or(Value::Null),
+        "models_source": models.get("source").cloned().unwrap_or(Value::Null),
+        "models_status": models.get("status").cloned().unwrap_or(Value::Null),
+        "isolated": config.isolated,
+    })
+}
+
+/// Load UiSettings the same way the App does, including the normalization
+/// steps that keep hand-edited config values from leaking into the runtime.
+pub fn load_ui_settings(config: &HeadlessConfig) -> UiSettings {
+    let mut settings = if config.isolated {
+        UiSettings::default()
+    } else {
+        match hifishifter_kernel::app_paths::config_dir() {
+            Some(dir) => hifishifter_kernel::config::load_ui_settings(&dir),
+            None => UiSettings::default(),
+        }
+    };
+    settings.normalize_split_transition();
+    settings.normalize_time_display();
+    settings.render_cache = settings.render_cache.normalized();
+    settings.channel_import_policy = settings.channel_import_policy.normalized();
+    settings
+}
+
+/// Apply UiSettings to the process-level consumers once per process.
+///
+/// `hfs` calls this before any session exists: ORT sessions, the global
+/// stretch defaults, the import policies and the render cache are process-wide
+/// singletons, so this is the only place a headless process may set them.
+pub fn init_ui_settings(config: &HeadlessConfig) -> UiSettings {
+    let settings = load_ui_settings(config);
+    static APPLIED: OnceLock<()> = OnceLock::new();
+    APPLIED.get_or_init(|| {
+        hifishifter_kernel::ui_settings_apply::apply(&settings);
+    });
+    settings
 }
 
 fn effective_scale_notes(
@@ -580,7 +731,7 @@ impl EditorHost for HeadlessSession {
         Some(json!({
             "project_path": self.current_project_path().map(|p| p.to_string_lossy().to_string()),
             "session_id": self.document.session_id,
-            "temp_dir": self.temp_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
+            "temp_dir": Value::Null,
             "prepare": "sync",
             "models": crate::models::status_value(),
         }))

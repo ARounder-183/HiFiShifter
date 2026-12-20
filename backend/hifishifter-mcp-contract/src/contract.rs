@@ -145,6 +145,10 @@ pub enum McpErrorCode {
     ModelUnavailable,
     BatchVariableUnresolved,
     OutputExists,
+    ValidationFailed,
+    InternalError,
+    BatchSkipped,
+    BatchFailed,
 }
 
 impl McpErrorCode {
@@ -206,6 +210,10 @@ impl McpErrorCode {
             Self::ModelUnavailable => "MODEL_UNAVAILABLE",
             Self::BatchVariableUnresolved => "BATCH_VARIABLE_UNRESOLVED",
             Self::OutputExists => "OUTPUT_EXISTS",
+            Self::ValidationFailed => "VALIDATION_FAILED",
+            Self::InternalError => "INTERNAL_ERROR",
+            Self::BatchSkipped => "BATCH_SKIPPED",
+            Self::BatchFailed => "BATCH_FAILED",
         }
     }
 }

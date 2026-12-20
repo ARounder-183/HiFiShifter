@@ -38,6 +38,7 @@ STATIC_GATES = [
     ("MCP docs language policy gate", "check-mcp-docs-language.py"),
     ("Headless boundary gate", "check-headless-boundary.py"),
     ("Headless distribution gate", "check-headless-distribution.py"),
+    ("Headless CLI surface gate", "check-headless-cli-surface.py"),
 ]
 
 

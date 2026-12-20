@@ -1,0 +1,798 @@
+//! End-to-end CLI tests for the \`hfs\` binary.
+//!
+//! Every test runs the real binary in a fresh temp directory with an isolated
+//! HIFISHIFTER_CONFIG_DIR, so user settings never leak into assertions.
+
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_hfs");
+
+struct Fx {
+    dir: tempfile::TempDir,
+}
+
+struct Out {
+    status: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Out {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.stdout).unwrap_or_else(|error| {
+            panic!("stdout is not JSON ({error}): {:?}\nstderr: {:?}", self.stdout, self.stderr)
+        })
+    }
+}
+
+impl Fx {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("config")).unwrap();
+        Self { dir }
+    }
+
+    fn p(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn s(&self, name: &str) -> String {
+        self.p(name).to_string_lossy().to_string()
+    }
+
+    fn write(&self, name: &str, text: &str) -> String {
+        let path = self.p(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, text).unwrap();
+        path.to_string_lossy().to_string()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(BIN);
+        cmd.args(args)
+            .current_dir(self.dir.path())
+            .env("HIFISHIFTER_CONFIG_DIR", self.p("config"))
+            .stdin(Stdio::null());
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> Out {
+        self.output(self.command(args).output().unwrap())
+    }
+
+    fn run_with_stdin(&self, args: &[&str], input: &str) -> Out {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.as_mut().unwrap().write_all(input.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        self.output(output)
+    }
+
+    fn output(&self, output: Output) -> Out {
+        Out {
+            status: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        }
+    }
+}
+
+fn write_sine_wav(path: &Path, seconds: f32) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 44100,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    let total = (44100.0 * seconds) as u32;
+    for i in 0..total {
+        let t = i as f32 / 44100.0;
+        let value = (2.0 * std::f32::consts::PI * 220.0 * t).sin() * 0.2;
+        writer.write_sample((value * i16::MAX as f32) as i16).unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
+fn write_sine_wav_sr(path: &Path, seconds: f32, sample_rate: u32) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    let total = (sample_rate as f32 * seconds) as u32;
+    for i in 0..total {
+        let t = i as f32 / sample_rate as f32;
+        let value = (2.0 * std::f32::consts::PI * 220.0 * t).sin() * 0.2;
+        writer.write_sample((value * i16::MAX as f32) as i16).unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
+fn new_project(fx: &Fx, name: &str, seconds: f64) -> String {
+    let path = fx.s(&format!("{name}.hshp"));
+    let out = fx.run(&[
+        "project",
+        "new",
+        &path,
+        "--name",
+        name,
+        "--bpm",
+        "120",
+        "--project-sec",
+        &seconds.to_string(),
+    ]);
+    assert_eq!(out.status, 0, "project new failed: {}", out.stdout);
+    path
+}
+
+/// A 1-second clip on a "Voice" track, saved to disk.
+fn project_with_clip(fx: &Fx) -> String {
+    let project = new_project(fx, "song", 2.0);
+    write_sine_wav(&fx.p("tone.wav"), 1.0);
+    let ops = json!([
+        {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+        {"kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": fx.s("tone.wav"), "start_sec": 0.0}
+    ]);
+    let ops_path = fx.write("ops.json", &ops.to_string());
+    let out = fx.run(&["edit", &project, "--operations", &ops_path, "--save"]);
+    assert_eq!(out.status, 0, "edit failed: {}", out.stdout);
+    project
+}
+
+fn assert_success_envelope(value: &Value, command: &str) {
+    assert_eq!(value["schema"], "hfs-headless/1");
+    assert_eq!(value["ok"], true, "expected ok=true: {value}");
+    assert_eq!(value["command"], command);
+    assert!(value.get("result").is_some(), "success envelope needs result: {value}");
+    assert!(value["warnings"].is_array());
+    assert!(value["elapsed_ms"].is_number());
+}
+
+fn assert_failure_envelope(value: &Value, command: &str) {
+    assert_eq!(value["schema"], "hfs-headless/1");
+    assert_eq!(value["ok"], false, "expected ok=false: {value}");
+    assert_eq!(value["command"], command);
+    assert!(value["code"].is_string());
+    assert!(value["message"].is_string());
+    assert!(value["details"].is_object(), "details must always be an object: {value}");
+    assert!(value["warnings"].is_array());
+    assert!(value["elapsed_ms"].is_number());
+}
+
+// ---------------------------------------------------------------- AC-01 / help
+
+#[test]
+fn help_is_self_describing() {
+    let fx = Fx::new();
+    let top = fx.run(&["--help"]);
+    assert_eq!(top.status, 0);
+    for command in ["describe", "validate", "probe", "query", "edit", "render", "preview", "batch", "verify", "tool", "guide", "mcp", "version"] {
+        assert!(top.stdout.contains(command), "--help must list {command}");
+    }
+    for args in [
+        vec!["describe", "--help"],
+        vec!["validate", "--help"],
+        vec!["query", "--help"],
+        vec!["edit", "--help"],
+        vec!["render", "--help"],
+        vec!["batch", "--help"],
+        vec!["verify", "--help"],
+        vec!["tool", "call", "--help"],
+        vec!["project", "new", "--help"],
+        vec!["mcp", "--help"],
+    ] {
+        let out = fx.run(&args);
+        assert_eq!(out.status, 0, "help failed: {:?}", args);
+        assert!(out.stdout.contains("Usage:"), "{:?}: no Usage line", args);
+        assert!(out.stdout.contains("示例:"), "{:?}: no examples", args);
+        assert!(out.stdout.contains("退出码"), "{:?}: no exit-code footer", args);
+    }
+    let query_help = fx.run(&["query", "--help"]).stdout;
+    for kind in ["timeline", "beat_position", "midi_file"] {
+        assert!(query_help.contains(kind), "query --help must list {kind}");
+    }
+    assert!(query_help.contains("--start-sec"));
+}
+
+// ---------------------------------------------------------------- AC-02 envelope
+
+#[test]
+fn every_command_emits_one_envelope() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+
+    let version = fx.run(&["version"]);
+    assert_success_envelope(&version.json(), "version");
+
+    let describe = fx.run(&["describe"]);
+    assert_success_envelope(&describe.json(), "describe");
+
+    let validate = fx.run(&["validate", &project]);
+    assert_success_envelope(&validate.json(), "validate");
+
+    let query = fx.run(&["query", &project, "--kind", "timeline"]);
+    let value = query.json();
+    assert_success_envelope(&value, "query");
+    assert!(value["project"]["revision"].is_string());
+
+    let probe = fx.run(&["probe", &fx.s("tone.wav")]);
+    assert_success_envelope(&probe.json(), "probe");
+
+    let list = fx.run(&["tool", "list"]);
+    let value = list.json();
+    assert_success_envelope(&value, "tool list");
+    assert!(value["result"]["tools"].is_array());
+
+    let schema = fx.run(&["tool", "schema", "hfs_edit"]);
+    assert_success_envelope(&schema.json(), "tool schema");
+
+    // Failure envelope shape.
+    let missing = fx.run(&["query", &project, "--kind", "nope"]);
+    assert_eq!(missing.status, 2);
+    assert_failure_envelope(&missing.json(), "query");
+
+    // Usage error is a JSON envelope too (stdout), exit 2.
+    let usage = fx.run(&["query", "--definitely-not-a-flag"]);
+    assert_eq!(usage.status, 2);
+    let value = usage.json();
+    assert_failure_envelope(&value, "query");
+    assert_eq!(value["code"], "INVALID_ARGUMENT");
+    assert_eq!(value["details"]["kind"], "usage");
+}
+
+// ---------------------------------------------------------------- AC-05 request file
+
+#[test]
+fn missing_request_file_reports_the_path_not_a_json_parse_error() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let missing = fx.s("nope/request.json");
+    let out = fx.run(&["query", &project, "--request", &missing]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "INVALID_ARGUMENT");
+    let message = value["message"].as_str().unwrap();
+    assert!(message.contains("cannot read request file"), "{message}");
+    assert!(message.contains("nope"), "{message}");
+    assert_eq!(value["details"]["path"], missing);
+}
+
+// ---------------------------------------------------------------- AC-06 query window
+
+#[test]
+fn query_seconds_window_maps_by_kind() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+
+    let direct = fx.run(&["query", &project, "--kind", "beat_position", "--start-sec", "0", "--end-sec", "1"]);
+    assert_eq!(direct.status, 0, "{}", direct.stdout);
+    let request = fx.write("q.json", &json!({"kind": "beat_position", "project_start_sec": 0.0, "project_end_sec": 1.0}).to_string());
+    let via_request = fx.run(&["query", &project, "--request", &request]);
+    assert_eq!(via_request.status, 0, "{}", via_request.stdout);
+    assert_eq!(direct.json()["result"], via_request.json()["result"]);
+
+    // Time flags are rejected for kinds that have no window.
+    let bad = fx.run(&["query", &project, "--kind", "timeline", "--start-sec", "0", "--end-sec", "1"]);
+    assert_eq!(bad.status, 2);
+    let value = bad.json();
+    assert_eq!(value["code"], "INVALID_ARGUMENT");
+    assert!(value["details"]["accepted_kinds"].is_array());
+
+    // Frame-based kind: start/end seconds map to 5 ms frames (and a valid track id succeeds).
+    let tracks = fx.run(&["query", &project, "--kind", "tracks"]).json();
+    let track_id = tracks["result"]["data"].as_array().unwrap()[0]["id"].as_str().unwrap().to_string();
+    let curve = fx.run(&["query", &project, "--kind", "curve", "--track-id", &track_id, "--param", "pitch", "--start-sec", "0", "--end-sec", "1"]);
+    assert_eq!(curve.status, 0, "{}", curve.stdout);
+}
+
+// ---------------------------------------------------------------- AC-07 dry-run revision
+
+#[test]
+fn dry_run_checks_the_expected_revision() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let ops = fx.write("ops.json", r#"[{"kind":"create_track","client_id":"x","name":"X"}]"#);
+    let out = fx.run(&[
+        "edit",
+        &project,
+        "--operations",
+        &ops,
+        "--dry-run",
+        "--expected-revision",
+        "hfs1:0000000000000000",
+    ]);
+    assert_eq!(out.status, 4, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "REVISION_CONFLICT");
+    assert_eq!(value["details"]["dry_run"], true);
+
+    let ok = fx.run(&["edit", &project, "--operations", &ops, "--dry-run"]);
+    assert_eq!(ok.status, 0, "{}", ok.stdout);
+    assert_eq!(ok.json()["result"]["dry_run"], true);
+}
+
+// ---------------------------------------------------------------- AC-08 overwrite single gate
+
+#[test]
+fn cli_overwrite_is_a_single_gate() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let out_wav = fx.s("out.wav");
+
+    // First export creates the file.
+    let first = fx.run(&["render", &project, "--tracks", "all", "--output", &out_wav]);
+    assert_eq!(first.status, 0, "{}", first.stdout);
+
+    // No overwrite → denied.
+    let denied = fx.run(&["render", &project, "--tracks", "all", "--output", &out_wav]);
+    assert_eq!(denied.status, 4, "{}", denied.stdout);
+    assert_eq!(denied.json()["code"], "MCP_OVERWRITE_DENIED");
+
+    // Only the flag → allowed.
+    let flag_only = fx.run(&["--overwrite", "render", &project, "--tracks", "all", "--output", &out_wav]);
+    assert_eq!(flag_only.status, 0, "{}", flag_only.stdout);
+
+    // Only the request field → allowed.
+    let tracks = fx.run(&["query", &project, "--kind", "tracks"]).json();
+    let track_id = tracks["result"]["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|track| track["name"] == "Voice")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let request = fx.write(
+        "export.json",
+        &json!({
+            "output_path": out_wav,
+            "start_sec": 0.0,
+            "end_sec": 1.0,
+            "track_ids": [track_id],
+            "overwrite": true
+        })
+        .to_string(),
+    );
+    let request_only = fx.run(&["render", &project, "--request", &request]);
+    assert_eq!(request_only.status, 0, "{}", request_only.stdout);
+
+    // Both → allowed.
+    let both = fx.run(&["--overwrite", "render", &project, "--tracks", "all", "--output", &out_wav]);
+    assert_eq!(both.status, 0, "{}", both.stdout);
+}
+
+// ---------------------------------------------------------------- AC-09 verify
+
+#[test]
+fn render_manifest_verifies_and_tampering_fails() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let out_wav = fx.s("out.wav");
+    let manifest = fx.s("out.outputs.json");
+    let out = fx.run(&["render", &project, "--tracks", "all", "--output", &out_wav, "--manifest", &manifest]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert_eq!(out.json()["result"]["manifest_path"].is_string(), true);
+
+    let verified = fx.run(&["verify", &manifest]);
+    assert_eq!(verified.status, 0, "{}", verified.stdout);
+    assert_eq!(verified.json()["result"]["checked"], 1);
+
+    // Tamper the wav → verify must fail with exit 3.
+    let mut bytes = std::fs::read(&out_wav).unwrap();
+    bytes[100] ^= 0xFF;
+    std::fs::write(&out_wav, &bytes).unwrap();
+    let failed = fx.run(&["verify", &manifest]);
+    assert_eq!(failed.status, 3, "{}", failed.stdout);
+    let value = failed.json();
+    assert_eq!(value["code"], "VALIDATION_FAILED");
+    assert!(!value["result"]["failures"].as_array().unwrap().is_empty());
+
+    // A random JSON is INVALID_ARGUMENT, never a silent "checked:0 ok:true".
+    let other = fx.write("other.json", r#"{"hello": "world"}"#);
+    let other_out = fx.run(&["verify", &other]);
+    assert_eq!(other_out.status, 2, "{}", other_out.stdout);
+    assert_eq!(other_out.json()["code"], "INVALID_ARGUMENT");
+}
+
+// ---------------------------------------------------------------- AC-10 / AC-11 batch
+
+#[test]
+fn batch_fail_fast_marks_skipped_and_keeps_partial_outputs() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("tone.wav"), 1.0);
+
+    let manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "workspace": fx.s("out"),
+        "jobs": [
+            {
+                "id": "a",
+                "project": {"kind": "scratch", "name": "a"},
+                "input_audio": fx.s("tone.wav"),
+                "steps": [
+                    {"tool": "hfs_export_audio", "arguments": {"track_ids": ["missing"], "start_sec": 0, "end_sec": 1, "output_path": "a.wav"}}
+                ]
+            },
+            {
+                "id": "b",
+                "project": {"kind": "scratch", "name": "b"},
+                "input_audio": fx.s("tone.wav"),
+                "steps": []
+            }
+        ]
+    });
+    let path = fx.write("batch.json", &manifest.to_string());
+    let out = fx.run(&["batch", &path, "--fail-fast"]);
+    assert_eq!(out.status, 6, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "BATCH_FAILED");
+    let report = &value["result"];
+    assert_eq!(report["summary"]["skipped"], 1);
+    assert_eq!(report["summary"]["failed"], 1);
+    assert_eq!(report["jobs"][1]["skipped"], true);
+    assert_eq!(report["jobs"][1]["code"], "BATCH_SKIPPED");
+}
+
+#[test]
+fn batch_partial_failure_keeps_outputs_and_steps() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("tone.wav"), 1.0);
+    let manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "workspace": fx.s("out"),
+        "jobs": [{
+            "id": "a",
+            "project": {"kind": "scratch", "name": "a"},
+            "input_audio": fx.s("tone.wav"),
+            "steps": [
+                {"tool": "hfs_edit", "save_as": "edit", "arguments": {"operations": [
+                    {"kind": "create_track", "client_id": "v", "name": "V"},
+                    {"kind": "import_clip", "client_id": "c", "track_id": "v", "path": "{{input.path}}", "start_sec": 0}
+                ]}},
+                {"tool": "hfs_export_audio", "arguments": {"track_ids": "{{edit.created_track_ids}}", "start_sec": 0, "end_sec": 1, "output_path": "a.wav"}},
+                {"tool": "hfs_nope", "arguments": {}}
+            ]
+        }]
+    });
+    let path = fx.write("batch.json", &manifest.to_string());
+    let out = fx.run(&["batch", &path]);
+    assert_eq!(out.status, 6, "{}", out.stdout);
+    let report = &out.json()["result"];
+    let job = &report["jobs"][0];
+    assert_eq!(job["ok"], false);
+    assert!(job["steps"].as_array().unwrap().len() >= 2);
+    let outputs = job["outputs"].as_array().unwrap();
+    assert!(!outputs.is_empty(), "partial outputs must be reported: {job}");
+    assert!(outputs[0]["path"].as_str().unwrap().ends_with("a.wav"));
+    assert!(outputs[0]["sha256"].is_string());
+}
+
+// ---------------------------------------------------------------- AC-12 describe --check
+
+#[test]
+fn describe_check_is_read_only() {
+    let fx = Fx::new();
+    let missing = fx.s("no-such-workspace");
+    let out = fx.run(&["describe", "--check", "--workspace", &missing]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["result"]["check"]["workspace_exists"], false);
+    assert_eq!(value["result"]["check"]["ok"], false);
+    assert!(value["result"]["check"]["reasons"].as_array().unwrap().iter().any(|r| r == "workspace_missing"));
+    assert!(!Path::new(&missing).exists(), "describe --check must not create the workspace");
+}
+
+// ---------------------------------------------------------------- AC-13 settings
+
+#[test]
+fn settings_are_applied_and_the_digest_tracks_them() {
+    let fx = Fx::new();
+    // default_stretch_algorithm: soundtouch in the user config.
+    std::fs::write(
+        fx.p("config").join("app_config.json"),
+        r#"{"ui":{"defaultStretchAlgorithm":"soundtouch"}}"#,
+    )
+    .unwrap();
+    let user = fx.run(&["describe"]);
+    let value = user.json();
+    let digest = value["result"]["settings"]["digest"].as_str().unwrap().to_string();
+    assert_eq!(value["result"]["settings"]["source"], "user");
+    assert_eq!(value["result"]["settings"]["applied"], true);
+
+    // --isolated must use code defaults: a different digest.
+    let isolated = fx.run(&["--isolated", "describe"]);
+    let iso_value = isolated.json();
+    assert_eq!(iso_value["result"]["settings"]["source"], "isolated");
+    assert_ne!(iso_value["result"]["settings"]["digest"], digest);
+}
+
+// ---------------------------------------------------------------- AC-14 version
+
+#[test]
+fn version_is_the_product_version() {
+    let fx = Fx::new();
+    let out = fx.run(&["version"]);
+    let value = out.json();
+    assert_eq!(value["result"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(value["result"]["protocol_version"], 1);
+    let describe = fx.run(&["describe"]).json();
+    assert_eq!(describe["result"]["version"], env!("CARGO_PKG_VERSION"));
+}
+
+// ---------------------------------------------------------------- AC-15 / AC-16 describe
+
+#[test]
+fn describe_exposes_operations_and_discovery_fields() {
+    let fx = Fx::new();
+    let out = fx.run(&["describe", "--operation", "transform_curve"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["result"]["name"], "transform_curve");
+    assert!(value["result"]["schema"].is_object());
+    assert!(value["result"]["required"].as_array().unwrap().iter().any(|v| v == "transform"));
+    assert!(value["result"]["example"].is_object());
+
+    let unknown = fx.run(&["describe", "--operation", "nope"]);
+    assert_eq!(unknown.status, 2);
+    assert_eq!(unknown.json()["code"], "INVALID_ARGUMENT");
+
+    let kind = fx.run(&["describe", "--query-kind", "curve"]);
+    assert_eq!(kind.status, 0, "{}", kind.stdout);
+    assert_eq!(kind.json()["result"]["kind"], "curve");
+
+    let full = fx.run(&["describe"]).json();
+    let result = &full["result"];
+    assert!(result["paths"]["workspace"].is_string());
+    assert!(result["settings"]["digest"].is_string());
+    assert!(result["capabilities"].is_array());
+    assert!(result["command_details"].is_array());
+    assert!(result["error_code_details"].is_array());
+    for code in ["VALIDATION_FAILED", "INTERNAL_ERROR", "BATCH_SKIPPED", "BATCH_FAILED"] {
+        assert!(result["error_codes"].as_array().unwrap().iter().any(|c| c == code), "missing error code {code}");
+    }
+    assert!(result["error_code_details"].as_array().unwrap().iter().all(|d| d["exit_class"].is_number()));
+}
+
+// ---------------------------------------------------------------- AC-17 batch --check
+
+#[test]
+fn batch_check_validates_without_executing() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("tone.wav"), 1.0);
+    let manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [{
+            "id": "a",
+            "input_audio": fx.s("tone.wav"),
+            "steps": [{"tool": "hfs_get_context", "arguments": {}}]
+        }]
+    });
+    let path = fx.write("batch.json", &manifest.to_string());
+    let out = fx.run(&["batch", &path, "--check"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert_eq!(out.json()["result"]["check"], true);
+
+    // A typo field must name the JSON pointer.
+    let bad = json!({"schema": "hfs-headless-batch/1", "jobs": [{"id": "a", "steps": [], "workspce": "x"}]});
+    let bad_path = fx.write("bad.json", &bad.to_string());
+    let bad_out = fx.run(&["batch", &bad_path, "--check"]);
+    assert_eq!(bad_out.status, 1, "{}", bad_out.stdout);
+    let value = bad_out.json();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["result"]["errors"][0]["details"]["pointer"], "/jobs/0/workspce");
+}
+
+// ---------------------------------------------------------------- AC-18 operations stdin
+
+#[test]
+fn edit_reads_operations_from_stdin() {
+    let fx = Fx::new();
+    let project = new_project(&fx, "song", 2.0);
+    let ops = r#"[{"kind":"create_track","client_id":"v","name":"V"}]"#;
+    let out = fx.run_with_stdin(&["edit", &project, "--operations", "-", "--save"], ops);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert!(out.json()["result"]["created_track_ids"].as_array().unwrap().len() >= 1);
+}
+
+// ---------------------------------------------------------------- AC-19 request output authorization
+
+#[test]
+fn render_request_output_path_is_auto_authorized() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    // A directory far outside the workspace.
+    let far = tempfile::tempdir().unwrap();
+    let out_wav = far.path().join("far.wav").to_string_lossy().to_string();
+
+    // Find the real root track id.
+    let tracks = fx.run(&["query", &project, "--kind", "tracks"]).json();
+    let track_id = tracks["result"]["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|track| track["name"] == "Voice")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let request = fx.write(
+        "export.json",
+        &json!({
+            "output_path": out_wav,
+            "start_sec": 0.0,
+            "end_sec": 1.0,
+            "track_ids": [track_id]
+        })
+        .to_string(),
+    );
+    let out = fx.run(&["render", &project, "--request", &request]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert!(Path::new(&out_wav).exists());
+}
+
+// ---------------------------------------------------------------- AC-20 jobs determinism
+
+#[test]
+fn batch_jobs_two_matches_jobs_one() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("tone.wav"), 1.0);
+    let manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "workspace": fx.s("out"),
+        "jobs": [
+            {"id": "a", "input_audio": fx.s("tone.wav"), "steps": [{"tool": "hfs_get_context", "arguments": {}}]},
+            {"id": "b", "input_audio": fx.s("tone.wav"), "steps": [{"tool": "hfs_get_context", "arguments": {}}]}
+        ]
+    });
+    let path = fx.write("batch.json", &manifest.to_string());
+    let one = fx.run(&["batch", &path, "--jobs", "1"]);
+    let two = fx.run(&["batch", &path, "--jobs", "2"]);
+    assert_eq!(one.status, 0, "{}", one.stdout);
+    assert_eq!(two.status, 0, "{}", two.stdout);
+    let one_value = one.json();
+    let two_value = two.json();
+    let one_jobs = one_value["result"]["jobs"].as_array().unwrap();
+    let two_jobs = two_value["result"]["jobs"].as_array().unwrap();
+    let ids_one: Vec<_> = one_jobs.iter().map(|j| j["id"].as_str().unwrap()).collect();
+    let ids_two: Vec<_> = two_jobs.iter().map(|j| j["id"].as_str().unwrap()).collect();
+    assert_eq!(ids_one, ids_two);
+
+    let zero = fx.run(&["batch", &path, "--jobs", "0"]);
+    assert_eq!(zero.status, 2);
+}
+
+// ---------------------------------------------------------------- AC-22 manifest refuses project
+
+#[test]
+fn render_manifest_refuses_to_overwrite_the_project_file() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let before = std::fs::read(&project).unwrap();
+    let out_wav = fx.s("out.wav");
+    let out = fx.run(&["render", &project, "--tracks", "all", "--output", &out_wav, "--manifest", &project]);
+    assert_ne!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert!(
+        value["code"] == "MCP_OVERWRITE_DENIED" || value["code"] == "OUTPUT_EXISTS",
+        "unexpected code: {value}"
+    );
+    assert_eq!(std::fs::read(&project).unwrap(), before, "project file must be untouched");
+}
+
+// ---------------------------------------------------------------- AC-23 mcp loopback
+
+#[test]
+fn mcp_http_rejects_non_loopback_addresses() {
+    let fx = Fx::new();
+    let out = fx.run(&["mcp", "--http", "0.0.0.0:9000"]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    assert_eq!(out.json()["code"], "INVALID_ARGUMENT");
+    assert_eq!(out.json()["details"]["reason"], "non_loopback");
+}
+
+// ---------------------------------------------------------------- AC-26 guide cli
+
+#[test]
+fn guide_cli_prints_the_manual() {
+    let fx = Fx::new();
+    let out = fx.run(&["guide", "cli"]);
+    assert_eq!(out.status, 0);
+    assert!(out.stdout.contains("Headless CLI"));
+    assert!(out.stdout.contains("5 分钟"));
+    let topics = fx.run(&["guide"]);
+    assert!(topics.stdout.contains("cli"));
+}
+
+// ---------------------------------------------------------------- AC-03 exit codes
+
+#[test]
+fn exit_code_classes_have_fixtures() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+
+    let ok = fx.run(&["version"]);
+    assert_eq!(ok.status, 0);
+
+    let usage = fx.run(&["query"]);
+    assert_eq!(usage.status, 2);
+
+    // 3: verify fails on a missing file.
+    let manifest = fx.write(
+        "outputs.json",
+        &json!({"schema": "hfs-headless-outputs/1", "outputs": [{"path": fx.s("missing.wav"), "sha256": "00"}]}).to_string(),
+    );
+    let validation = fx.run(&["verify", &manifest]);
+    assert_eq!(validation.status, 3);
+
+    // 4: a stale expected revision.
+    let ops = fx.write("ops.json", r#"[{"kind":"create_track","client_id":"x","name":"X"}]"#);
+    let conflict = fx.run(&["edit", &project, "--operations", &ops, "--dry-run", "--expected-revision", "hfs1:0000000000000000"]);
+    assert_eq!(conflict.status, 4);
+
+    // 5: unknown clip.
+    let not_found = fx.run(&["query", &project, "--kind", "midi_take", "--clip-id", "nope"]);
+    assert_eq!(not_found.status, 5);
+    assert_eq!(not_found.json()["code"], "CLIP_NOT_FOUND");
+
+    // 6: batch with a failing job.
+    let batch = fx.write(
+        "batch.json",
+        &json!({"schema": "hfs-headless-batch/1", "jobs": [{"id": "a", "steps": [{"tool": "hfs_nope", "arguments": {}}]}]}).to_string(),
+    );
+    let partial = fx.run(&["batch", &batch]);
+    assert_eq!(partial.status, 6);
+
+    // 7: a capability only the GUI App MCP has.
+    let unsupported = fx.run(&["tool", "call", "hfs_editor_view"]);
+    assert_eq!(unsupported.status, 7);
+    assert_eq!(unsupported.json()["code"], "MCP_HOST_CAPABILITY_UNAVAILABLE");
+
+    // 8: no normal CLI path produces an internal error, so the class is pinned
+    // through describe's error_code_details.
+    let describe = fx.run(&["describe"]).json();
+    let details = describe["result"]["error_code_details"].as_array().unwrap();
+    let internal = details.iter().find(|detail| detail["code"] == "INTERNAL_ERROR").unwrap();
+    assert_eq!(internal["exit_class"], 8);
+}
+
+// ---------------------------------------------------------------- AC-04 timeout
+
+#[test]
+fn timeout_cancels_a_long_render() {
+    let fx = Fx::new();
+    let project = new_project(&fx, "long", 600.0);
+    write_sine_wav_sr(&fx.p("long.wav"), 600.0, 8000);
+    let ops = json!([
+        {"kind": "create_track", "client_id": "v", "name": "V"},
+        {"kind": "import_clip", "client_id": "c", "track_id": "v", "path": fx.s("long.wav"), "start_sec": 0.0}
+    ]);
+    let ops_path = fx.write("ops.json", &ops.to_string());
+    let edited = fx.run(&["edit", &project, "--operations", &ops_path, "--save"]);
+    assert_eq!(edited.status, 0, "{}", edited.stdout);
+
+    let out_wav = fx.s("long-out.wav");
+    let started = std::time::Instant::now();
+    let out = fx.run(&["--timeout", "1", "render", &project, "--tracks", "all", "--output", &out_wav]);
+    let elapsed = started.elapsed();
+    assert_eq!(out.status, 1, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "MCP_CANCELLED");
+    assert_eq!(value["details"]["reason"], "timeout");
+    assert_eq!(value["details"]["timeout_secs"], 1);
+    assert!(elapsed.as_secs_f64() < 30.0, "timeout did not stop the render: {elapsed:?}");
+    assert!(!Path::new(&out_wav).exists(), "a cancelled export must not leave a partial output");
+}

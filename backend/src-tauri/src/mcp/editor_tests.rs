@@ -14,6 +14,7 @@ fn grant_permissions(host: &HeadlessMcpHost, roots: &[&std::path::Path]) {
             control_ui: true,
             allow_overwrite: false,
             file_roots,
+            ..Default::default()
         });
 }
 
