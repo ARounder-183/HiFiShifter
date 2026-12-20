@@ -47,6 +47,11 @@ fn assert_or_write_snapshot(filename: &str, expected: &serde_json::Value) {
 #[test]
 fn mcp_tool_and_voicebank_json_schemas_match_snapshots() {
     let mcp_schemas = export_contract_schemas();
+    let tools = mcp_schemas["tools"]
+        .as_object()
+        .expect("tools map in the contract schema bundle");
+    assert_eq!(tools.len(), 25, "every MCP tool must have a schema entry");
+    assert!(tools.contains_key("hfs_get_context"));
     assert_or_write_snapshot("mcp-tools.schema.json", &mcp_schemas);
 
     let voicebank_schemas = json!({

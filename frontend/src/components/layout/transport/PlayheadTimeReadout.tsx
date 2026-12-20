@@ -85,6 +85,7 @@ export function PlayheadTimeReadout({
                 onContextMenu={onContextMenu}
             >
                 <SlotText
+                    accessibleText={null}
                     text={formatted.primaryLabel}
                     reserveText={reservePrimary}
                     className="hs-type-mono text-qt-sm font-medium tabular-nums text-qt-text"
@@ -96,6 +97,7 @@ export function PlayheadTimeReadout({
                             ·
                         </span>
                         <SlotText
+                            accessibleText={null}
                             text={formatted.secondaryLabel ?? ""}
                             reserveText={reserveSecondary ?? undefined}
                             className="hs-type-mono text-qt-sm font-normal tabular-nums text-qt-text"
@@ -129,6 +131,7 @@ export function PlayheadTimeReadout({
             >
                 <span className="flex min-w-0 items-baseline justify-end gap-1">
                     <SlotText
+                        accessibleText={null}
                         text={formatted.primaryLabel}
                         tooltip={formatted.combined}
                         selectable
@@ -150,6 +153,7 @@ export function PlayheadTimeReadout({
                             */}
                             <span className="flex min-w-0 overflow-hidden">
                                 <SlotText
+                                    accessibleText={null}
                                     text={formatted.secondaryLabel ?? ""}
                                     tooltip={formatted.combined}
                                     selectable
@@ -173,6 +177,7 @@ export function PlayheadTimeReadout({
             onContextMenu={onContextMenu}
         >
             <SlotText
+                accessibleText={null}
                 text={formatted.primaryLabel}
                 reserveText={reservePrimary}
                 tooltip={formatted.combined}
@@ -184,6 +189,7 @@ export function PlayheadTimeReadout({
                         ·
                     </span>
                     <SlotText
+                        accessibleText={null}
                         text={formatted.secondaryLabel ?? ""}
                         reserveText={reserveSecondary ?? undefined}
                         tooltip={formatted.combined}

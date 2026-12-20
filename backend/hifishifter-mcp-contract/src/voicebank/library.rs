@@ -277,7 +277,7 @@ pub(crate) fn normalize_tag(value: &str) -> String {
         .to_ascii_lowercase()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LibraryQuery {
     pub phrase_id: Option<String>,
     pub reading: Option<String>,
@@ -297,29 +297,6 @@ pub struct LibraryQuery {
     pub target_pitch_midi: Option<f32>,
     #[serde(default)]
     pub target_duration_sec: Option<f64>,
-}
-
-impl Default for LibraryQuery {
-    fn default() -> Self {
-        Self {
-            phrase_id: None,
-            reading: None,
-            vowel: None,
-            kind: None,
-            previous: None,
-            next: None,
-            pitch_min_midi: None,
-            pitch_max_midi: None,
-            duration_min_sec: None,
-            duration_max_sec: None,
-            tags: Vec::new(),
-            allow_unconfirmed_auto: false,
-            limit: None,
-            offset: 0,
-            target_pitch_midi: None,
-            target_duration_sec: None,
-        }
-    }
 }
 
 impl From<crate::contract::VoicebankQueryKind> for QueryKind {
@@ -573,7 +550,7 @@ fn review_state_sort_key(
     (kind.rank(), phrase_id.to_owned(), object_id.to_owned())
 }
 
-fn sort_refs(refs: &mut Vec<ObjectRef>) {
+fn sort_refs(refs: &mut [ObjectRef]) {
     refs.sort_by(|a, b| {
         review_state_sort_key(a.kind, &a.phrase_id, &a.object_id).cmp(&review_state_sort_key(
             b.kind,

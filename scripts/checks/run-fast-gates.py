@@ -8,6 +8,8 @@ developer and coding agent MUST run this script before committing or pushing.
 Usage:
     python3 scripts/checks/run-fast-gates.py
     python3 scripts/checks/run-fast-gates.py --install-pre-push-hook
+
+On Windows use `python` (or `py -3`) in place of `python3`.
 """
 
 import argparse
@@ -32,6 +34,8 @@ STATIC_GATES = [
     ("Source UTF-8 integrity gate", "check-utf8.py"),
     ("SoundTouch CMake generator gate", "check-soundtouch-generator.py"),
     ("Rust test-skip registry gate", "check-test-skips.py"),
+    ("MCP docs bundle gate", "check-mcp-docs-bundle.py"),
+    ("MCP docs language policy gate", "check-mcp-docs-language.py"),
 ]
 
 

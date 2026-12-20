@@ -102,6 +102,11 @@ else
     else bad "missing Contents/Resources"; fi
 fi
 [ -f "$RESOURCES/models/models.json" ] && ok "model manifest present" || bad "missing models/models.json"
+if [ -x "$RESOURCES/bin/hfs-mcp-bridge" ]; then
+    ok "stdio bridge present and executable: bin/hfs-mcp-bridge"
+else
+    bad "missing executable stdio bridge: bin/hfs-mcp-bridge"
+fi
 
 # ── 2. Exported symbols ──────────────────────────────────────────────────────
 printf "\n2) Exported symbols\n"

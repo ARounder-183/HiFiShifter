@@ -17,13 +17,14 @@ HiFiShifter 是一个图形化人声编辑与合成工具。它支持多轨道�
 - **导入导出**：常见音频 / 视频格式导入（视频自动提取音轨），工程与分轨导出为 `wav` / `mp3` / `flac`。
 - **VST3 / ARA 与 CLAP 插件**：三个平台的分发包都包含插件，可在 REAPER 中直接打开同一套编辑界面：宿主负责片段几何、BPM 与淡变声音，HiFiShifter 负责参数曲线，编辑自动应用回宿主。插件随各平台的安装包统一构建，不再单独提供插件构建产物。详见[使用手册](docs/i18n/USERMANUAL.md#八vst3--ara-插件reaper)的插件章节。
 - **其他**：内置文件浏览器与快速搜索、记事本、自动备份、多语言界面（简体中文 / 繁體中文 / English / 日本語 / 한국어）、深浅色主题、推理设备选择与基准测试。
+- **Agent MCP**：独立 App 可作为本机 MCP 服务，让 Agent 在显式授权下查看和编辑工程、处理 MIDI、离线试听并导出；默认只读，访问令牌默认关闭但可自行开启，并有可见的撤销记录。见[普通用户快速开始](#agent-mcp本机-agent-连接)。
 
 ## 安装
 
 从 [Releases](https://github.com/ARounder-183/HiFiShifter/releases) 页面下载对应操作系统与架构的安装包：
 
 - **Windows**：NSIS 安装包（`installer`）或便携版压缩包（`portable`），提供 x86_64 与 arm64 架构。安装包一次装上独立 App、VST3/CLAP 插件与全机共享模型库。
-- **macOS**：一个 `macos-universal` 三合一 `.pkg`（Intel 与 Apple Silicon 通用）装上 `/Applications/HiFiShifter.app`、VST3/CLAP 插件与共享模型库；安装向导里可以只勾选需要的插件格式，App 与模型库必装。装完后 `/Library/Application Support/HiFiShifter` 里有一份卸载包，同版本的 `-uninstaller.pkg` 也会一起发布，一键移除 App、插件、模型库与缓存，不碰工程、音频文件与你的设置。安装包未签名，首次安装需要手动放行；若提示"文件已损坏"，请按[使用手册](docs/i18n/USERMANUAL.md#一安装)中的步骤处理。
+- **macOS**：一个 `macos-universal` 三合一 `.pkg`（Intel 与 Apple Silicon 通用）装上 `/Applications/HiFiShifter.app`、VST3/CLAP 插件与共享模型库；安装向导里可以只勾选需要的插件格式，App 与模型库必装。装完后 `/Applications/Uninstall HiFiShifter.app` 可一键移除 App、插件、模型库与缓存（同版本的 `-uninstaller.zip` 也会一起发布），不碰工程、音频文件与你的设置。安装包未签名，首次安装需要手动放行；若提示"文件已损坏"，请按[使用手册](docs/i18n/USERMANUAL.md#一安装)中的步骤处理。
 - **Linux**：按发行版提供原生安装包（x86_64 / arm64）。Debian/Ubuntu 用 `.deb`：`sudo apt install ./hifishifter*.deb`，或在文件管理器里双击用软件中心打开；Fedora/RHEL 用 `.rpm`：`sudo dnf install ./hifishifter*.rpm`。下载目录里是四个包 —— `hifishifter`（本体与桌面项）、`hifishifter-models`（共享模型库）、`hifishifter-vst3`、`hifishifter-clap`；一次装齐即可，插件装进 `/usr/lib/vst3` 与 `/usr/lib/clap`，装完在 DAW 里重新扫描插件。卸载用 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型库随后由 `apt autoremove` 清掉）或对应的 `dnf remove`；设置、工程与你自备的模型（`~/.local/share/HiFiShifter/models-user`）不会被删除。发行版没有对应的包时，用便携包 `HiFiShifter_..._linux-<架构>-portable.tar.xz`：解压后 `./install-user.sh` 全部装进当前用户（`~/.local`、`~/.vst3`、`~/.clap`，`--yes` 无人值守），`~/.local/bin/hifishifter-uninstall` 卸载；包里的 AppImage 也可以直接运行。原生包会声明依赖；AppImage 与便携包需要宿主自备 `webkit2gtk-4.1`（Arch/CachyOS、Ubuntu 24.04+、Fedora 39+、Debian 13+ 等均已提供；Ubuntu 22.04 只有 `webkit2gtk-4.0`，不受支持）。
 
 **VST3 / ARA 插件**：Windows、macOS 与 Linux 的三合一安装包都已包含 VST3（ARA）与 CLAP 插件，可在 REAPER 中以嵌入界面使用（目前主要针对 REAPER 验证）。安装方式、运行依赖与使用限制见[使用手册](docs/i18n/USERMANUAL.md#八vst3--ara-插件reaper)的插件章节。
@@ -108,6 +109,16 @@ HiFiShifter 大致分为上部的轨道面板和下部的参数面板：轨道�
 | 自动滚屏开关                    | `F`（与主工具栏的自动滚屏按钮同一个状态）                                                                      |
 
 完整快捷键与修饰键列表见[使用手册](docs/i18n/USERMANUAL.md#三轨道界面)或应用内快捷键设置。
+
+## Agent MCP（本机 Agent 连接）
+
+HiFiShifter 独立 App 可以作为本机 MCP 服务，让支持 MCP 的 Agent 查看工程、编辑轨道与 MIDI、离线试听并导出。默认只读，连接和写入权限都由你显式开启；访问令牌默认关闭，可在设置中开启。
+
+1. 打开 **选项 → Agent MCP**，打开“允许 Agent 连接”。服务只监听本机回环地址。首选端口（默认 39393，设为 0 表示自动选择）、访问令牌（默认关闭）与“启动 HiFiShifter 时自动启用 MCP”都在展开后的“高级设置”里。
+2. 在“连接 Agent”区按 Agent 的可视化 MCP 表单填写：名称、启动命令、参数（本地命令）或 URL、认证（URL）；点字段旁的“复制”可直接粘贴。也可点“复制连接配置”复制完整 JSON（开启访问令牌时包含 `Authorization: Bearer ...` 请求头，未开启时只有 `url`）。只支持 stdio 的客户端可在高级设置里点击“复制本地命令配置”（App 使用 `HiFiShifter --mcp-stdio`；插件使用随包携带的 `hfs-mcp-bridge --mcp-plugin`，开启令牌时自动带上 token）。
+3. 默认只读。打开“允许 Agent 修改工程”授权编辑；“更多权限…”里可再开启“允许 Agent 控制播放和选择”“允许 Agent 覆盖已有文件”，并用“允许访问的文件夹”授权预览、导出和 `.mid` 文件的读写目录。
+4. 在高级设置里点击“测试本机服务”。主界面状态条会显示 Agent 已连接、正在编辑或渲染；每次 Agent 修改都会出现在撤销历史并标为“Agent：…”，可以用“撤销”撤回。关闭“允许 Agent 连接”或退出 App 后连接立即失效；开启访问令牌时，每次重新启用会换新 token，请重新复制配置。
+5. 需要了解完整工具、权限与安全边界时，让 Agent 调用 `hfs_get_guide(topic="start")`，或阅读 [MCP 使用说明](docs/mcp.md) 与 [API 参考](docs/mcp-api-reference.md)。安装包同样携带本地副本与 `skills/hfs-use` 脚本，安装后可在 **选项 → Agent MCP** 中点击“打开 MCP 文档”。
 
 ## 开发
 
@@ -254,7 +265,7 @@ cargo tauri build --bundles appimage -- --no-default-features --features onnx  #
 # cargo tauri build --bundles app -- --locked --no-default-features --features onnx
 # bash scripts/build/unix/package.sh --reuse-frontend \
 #   --app-bundle backend/target/release/bundle/macos/HiFiShifter.app
-# 产物两份：-unified.pkg（带组件选择的安装向导）与 -uninstaller.pkg（卸载）；
+# 产物两份：-unified.pkg（带组件选择的安装向导）与 -uninstaller.zip（Uninstall HiFiShifter.app）；
 # 安装向导的文案与 .lproj 页面由 scripts/release/build-macos-pkg.mjs 从 frontend/src/i18n 生成。
 
 # Windows：合并安装器（App + VST3 + 模型库）+ 便携 ZIP，产物全在 dist\
@@ -378,6 +389,7 @@ ONNX Runtime 二进制文件由 ort crate 在编译时通过 `download-binaries`
 
 - 扩展（Extension）API：[docs/extension-api.md](docs/extension-api.md)
 - 界面文案风格指南（i18n Style Guide）：[docs/i18n/style-guide.md](docs/i18n/style-guide.md)
+- MCP / Agent 文档治理与语言策略：[docs/documentation-governance.md](docs/documentation-governance.md)
 - 模型权重（获取与发布）：[docs/models.md](docs/models.md)
 
 ## 致谢

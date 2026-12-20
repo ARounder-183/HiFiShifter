@@ -1,0 +1,14 @@
+[package]
+name = "hfs-mcp-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Tiny stdio-to-HTTP bridge shipped with the HiFiShifter plug-ins"
+
+[[bin]]
+name = "hfs-mcp-bridge"
+path = "src/main.rs"
+
+[dependencies]
+hifishifter-mcp = { path = "../hifishifter-mcp" }
+hifishifter-plugin-core = { path = "../hifishifter-plugin-core" }

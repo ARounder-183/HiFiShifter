@@ -178,6 +178,25 @@ pub(crate) fn on_ara_model(
     })
 }
 
+/// Send one playback request to the ARA model thread and report whether it is
+/// merely queued. Shared by the GUI transport controls and the MCP Hub.
+pub(crate) fn request_host_playback(
+    endpoint: &crate::render::document::PlaybackEndpoint,
+    request: PlaybackRequest,
+) -> Result<bool, String> {
+    match on_ara_model(
+        endpoint.supersession.clone(),
+        endpoint.thread,
+        endpoint.handle.clone(),
+        request,
+    ) {
+        Ok(Ok(())) => Ok(false),
+        Ok(Err(reason)) => Err(reason),
+        Err(ModelThreadError::Queued) => Ok(true),
+        Err(error) => Err(error.message()),
+    }
+}
+
 /// 在目标线程上执行 `job`：已在该线程就地执行，否则排队并**有界**等待。
 ///
 /// 【为什么任务必须 `'static`】等不到时它要留在队列里，而调用方马上就会离开栈帧。

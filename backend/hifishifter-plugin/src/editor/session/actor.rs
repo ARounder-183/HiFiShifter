@@ -47,12 +47,13 @@ impl EditorSession {
         // 本函数跑在宿主 UI 线程上，而它的 ARA 调用点还持有 `DocumentSession::transaction`。
         // 清扫改由会话 actor 的空闲 tick 分片执行（见 `temp_sweep::sweep_step`）。
         crate::editor::resources::initialize_models();
+        // One monotonic counter feeds both the private id namespace and the
+        // process-local MCP session serial: the serial is never reused, so an
+        // opaque MCP revision from a closed session can never validate against
+        // a new session.
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let namespace = format!(
-            "hfs-ui-{}-{}-",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
+        let session_serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let namespace = format!("hfs-ui-{}-{}-", std::process::id(), session_serial);
         let (queue, receiver) = mpsc::sync_channel(32);
         let (analysis_sender, analysis_updates) = mpsc::channel();
         // 【为什么从设置里播种网格】网格是 HiFiShifter 自有的编辑设置（宿主没有对应
@@ -88,6 +89,7 @@ impl EditorSession {
             history: Mutex::new(Default::default()),
             project: Mutex::new(initial_project),
             loaded: Mutex::new(Default::default()),
+            session_serial,
             // 渲染用的 PCM 暂存同样搬出 `%TEMP%`：磁盘清理在会话进行中删掉这些
             // 文件会让正在进行的渲染失败。命名空间含 pid 与序号，多个宿主进程
             // 之间不会互相覆盖。
@@ -139,6 +141,9 @@ impl EditorSession {
             render_error_code: Mutex::new(None),
             render_error_detail: Mutex::new(None),
             render_requested: AtomicBool::new(false),
+            render_request_seq: AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            render_starts: AtomicU64::new(0),
             rearm_requests: AtomicU64::new(0),
             bypass_gate_logged: AtomicU8::new(0),
             playhead_gaps: Mutex::new(PlayheadGaps::default()),
@@ -180,8 +185,33 @@ impl EditorSession {
         matches!(self.backing, SessionBacking::Capture(_))
     }
 
+    /// Process-local monotonic session identity (never reused, never persisted).
+    pub(crate) fn session_serial(&self) -> u64 {
+        self.session_serial
+    }
+
+    /// Whether this session has been closed and can no longer serve commands.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// The MCP target id of this editor session, if it can still be a target.
+    ///
+    /// ARA documents keep `doc:{pid}:{document_id}`; Capture sessions use
+    /// `capture:{pid}:{session_serial}`.
+    pub fn mcp_target_id(&self) -> Option<String> {
+        if self.is_capture() {
+            Some(crate::mcp::targets::capture_target_id_for(
+                self.session_serial,
+            ))
+        } else {
+            self.document()
+                .map(|document| crate::mcp::targets::target_id_for(document.id))
+        }
+    }
+
     /// 活着的 ARA 文档；Capture 形态恒为 `None`。
-    pub(in crate::editor) fn document(&self) -> Option<Arc<DocumentSession>> {
+    pub(crate) fn document(&self) -> Option<Arc<DocumentSession>> {
         match &self.backing {
             SessionBacking::Ara(document) => document.upgrade(),
             SessionBacking::Capture(_) => None,
@@ -202,6 +232,98 @@ impl EditorSession {
     /// 而那套读数问的是"编辑应用了没有"，与"渲染读的东西变没变"是两件事。
     pub(crate) fn timeline_revision(&self) -> u64 {
         self.timeline_revision.load(Ordering::Acquire)
+    }
+
+    /// Opaque revision for the MCP plug-in surface. It is derived from the
+    /// same atomics the editor uses for edit/host/parameter freshness; any
+    /// change that could invalidate an Agent read advances it.
+    pub fn mcp_revision(&self) -> String {
+        // ARA keeps the historical form exactly (document id in field 2).
+        // Capture includes its non-reusable session serial, so two Capture
+        // sessions can never share a revision prefix and a revision from one
+        // cannot validate against another.
+        if self.is_capture() {
+            format!(
+                "plugin:{}:capture:{}:{}:{}:{}:{}:{}:{}",
+                std::process::id(),
+                self.session_serial,
+                self.generation.load(Ordering::Acquire),
+                self.applied.load(Ordering::Acquire),
+                self.host_version.load(Ordering::Acquire),
+                self.timeline_revision(),
+                self.params_revision.load(Ordering::Acquire),
+                self.ui_geometry_version.load(Ordering::Acquire),
+            )
+        } else {
+            let document_id = self.document().map(|document| document.id).unwrap_or(0);
+            format!(
+                "plugin:{}:{}:{}:{}:{}:{}:{}:{}",
+                std::process::id(),
+                document_id,
+                self.generation.load(Ordering::Acquire),
+                self.applied.load(Ordering::Acquire),
+                self.host_version.load(Ordering::Acquire),
+                self.timeline_revision(),
+                self.params_revision.load(Ordering::Acquire),
+                self.ui_geometry_version.load(Ordering::Acquire),
+            )
+        }
+    }
+
+    /// Submit an in-process non-view request (the plug-in MCP Hub).
+    ///
+    /// The request goes through the same bounded FIFO or slow lane and the same
+    /// `commands::dispatch` implementation as a UI request. It does not require
+    /// a `view_id` or `EditorLink`, and it is never inserted into `views`.
+    pub fn submit_external(&self, command: &str, args: Value) -> Result<ExternalReply, String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(crate::editor::errors::FX_PROCESSOR_CLOSED.error());
+        }
+        if self
+            .document()
+            .as_ref()
+            .is_some_and(|document| !document.is_alive())
+        {
+            return Err(crate::editor::errors::DOCUMENT_CLOSED.error());
+        }
+        static NEXT_EXTERNAL_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_EXTERNAL_ID.fetch_add(1, Ordering::Relaxed);
+        let (reply, receiver) = mpsc::channel();
+        let (events, _events_rx) = mpsc::sync_channel(1);
+        let closed = Arc::new(AtomicBool::new(false));
+        let sink = UiSink {
+            view_id: format!("mcp-external-{id}"),
+            reply,
+            events,
+            closed: closed.clone(),
+        };
+        let request = UiRequest {
+            id,
+            command: command.to_owned(),
+            args,
+            sink,
+            link: None,
+        };
+        if crate::editor::commands::is_slow(command) {
+            let command = request.command.clone();
+            let args = request.args.clone();
+            let sink = request.sink.clone();
+            crate::editor::slow_lane::submit(crate::editor::slow_lane::SlowTask::reply(
+                request.id,
+                request.command,
+                sink,
+                Box::new(move || {
+                    crate::editor::commands::dispatch_slow(&command, &args).unwrap_or_else(|| {
+                        Err("command is not dispatchable on the slow lane".into())
+                    })
+                }),
+            ))?;
+        } else {
+            self.queue
+                .try_send(Job::Request(request, None))
+                .map_err(|error| format!("editor queue unavailable: {error}"))?;
+        }
+        Ok(ExternalReply { receiver, closed })
     }
 
     /// 【B4】把"渲染版本是被谁推进的"打成一行（非音频线程，20 ms 定时器驱动）。
@@ -457,6 +579,8 @@ impl EditorSession {
         // 宿主轨道快照随会话一起作废：文档关闭会先清空 `ui_tracks`，而这份快照是它的
         // 副本 —— 不清的话，关闭之后仍会有人从这里读到已经不存在的轨道。
         *self.host_tracks.lock_or_recover() = Arc::new(Default::default());
+        // The session is no longer a live target: drop it from the Hub lease.
+        crate::mcp::hub::notify_targets_changed();
     }
 
     fn run(weak: Weak<Self>, receiver: mpsc::Receiver<Job>) {
@@ -469,6 +593,10 @@ impl EditorSession {
             .map(|session| session.submitted.load(Ordering::Acquire))
             .unwrap_or(0);
         let mut retry = RetryState::new(retry_submitted);
+        // The request sequence acknowledged by the render currently in flight
+        // (or most recently completed). Kept by the actor so a request that
+        // arrives mid-render is not mistaken for the one already being served.
+        let mut acked_request_seq = 0_u64;
         loop {
             if let Some(session) = weak.upgrade() {
                 if session.closed.load(Ordering::Acquire) {
@@ -529,7 +657,7 @@ impl EditorSession {
                     if owner.take_render_wanted()
                         && !session.render_requested.load(Ordering::Acquire)
                     {
-                        session.render_requested.store(true, Ordering::Release);
+                        session.request_render();
                         deadline = Some(Instant::now());
                     }
                     // 【为什么这里没有"窗口补排"】窗口渲染（`RenderInput.window`）是
@@ -606,7 +734,15 @@ impl EditorSession {
                         match result {
                             Ok(ApplyOutcome::Published) => {
                                 session.applied.store(generation, Ordering::Release);
-                                session.render_requested.store(false, Ordering::Release);
+                                // A newer request may have arrived while this render
+                                // was running. Only acknowledge the request we served;
+                                // leaving `render_requested` set makes the actor schedule
+                                // one follow-up render for the newer request.
+                                if session.render_request_seq.load(Ordering::Acquire)
+                                    == acked_request_seq
+                                {
+                                    session.render_requested.store(false, Ordering::Release);
+                                }
                                 session.clear_render_error();
                                 retry.rearm();
                             }
@@ -623,7 +759,11 @@ impl EditorSession {
                                  * 音频是**正确**的。
                                  */
                                 session.applied.store(generation, Ordering::Release);
-                                session.render_requested.store(false, Ordering::Release);
+                                if session.render_request_seq.load(Ordering::Acquire)
+                                    == acked_request_seq
+                                {
+                                    session.render_requested.store(false, Ordering::Release);
+                                }
                                 session.clear_render_error();
                                 retry.rearm();
                             }
@@ -667,8 +807,15 @@ impl EditorSession {
                 // 「自动写入 Take 音高」的服务点：音高编辑的落点在上面那条命令分支里，
                 // 此刻时间线是稳定的（见该方法的说明）。
                 session.service_auto_pitch_write();
+                let newer_request =
+                    session.render_request_seq.load(Ordering::Acquire) != acked_request_seq;
                 if deadline.is_none()
-                    && session.render_requested.load(Ordering::Acquire)
+                    && (session.render_requested.load(Ordering::Acquire) || newer_request)
+                    // A render already in flight owns the current request. While it
+                    // runs, only a newer sequenced request deserves a deadline;
+                    // otherwise the polling deadline outlives the render and starts
+                    // an unrequested duplicate render after completion.
+                    && (newer_request || session.render_task.lock_or_recover().is_none())
                     // 【为什么终态错误才停自动渲染】此前只要 `error` 非空就停 —— 而
                     // `Conflict: workspace scope or curves changed` 这类"宿主状态在我们
                     // 脚下变了一次"的**暂时**冲突也会被写成 error ⇒ 自动渲染永久停摆，
@@ -700,11 +847,14 @@ impl EditorSession {
                         deadline = Some(Instant::now() + Duration::from_millis(1));
                     } else {
                         deadline = None;
+                        let request_seq = session.render_request_seq.load(Ordering::Acquire);
                         if let Err(error) = session.start_render(ticket) {
                             session.emit("playback_rendering_state",json!({"active":false,"progress":None::<f64>,"target":"background"}));
                             let RenderAction::Retry(delay) = retry.classify(&session, error);
                             deadline = Some(Instant::now() + delay);
                             session.emit_state();
+                        } else {
+                            acked_request_seq = request_seq;
                         }
                     }
                 }
@@ -1049,7 +1199,14 @@ impl EditorSession {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let host_pending = states.iter().any(|state| state.0);
+        // Host preparation is not the only host-side wait: `clear_renderers`
+        // takes the model out of settled state until the host re-delivers it.
+        // An already-published snapshot is stale during that window, so the
+        // apply state must stay pending instead of reporting it as current.
+        let host_pending = states.iter().any(|state| state.0)
+            || self
+                .document()
+                .is_some_and(|document| !document.model_settled.load(Ordering::Acquire));
         let host_error = states.into_iter().find_map(|state| state.1);
         let analysis_pending = self.requires_analysis(
             &self

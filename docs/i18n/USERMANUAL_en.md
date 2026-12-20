@@ -12,7 +12,7 @@ Download the HiFiShifter installer corresponding to your operating system and ar
   If you are a Windows user and do not know the difference between `x86_64` and `arm64`, choose `x86_64`. Only if you clearly understand `arm64` and have a Windows ARM device, you may download the `arm64` version.
 
 - For macOS, an unsigned unified `pkg` installer is provided; one `macos-universal` package covers both Intel and Apple Silicon. The wizard lists what it will install: the standalone app and the model library are required (the app has no separate model download), while `VST3` and `CLAP` can be left out if your DAW does not use them. Since it is not signed, installation requires a few extra steps to allow the app to run.  
-  After installing, `/Library/Application Support/HiFiShifter` holds an uninstaller (`Uninstall HiFiShifter.pkg`), and the same `-uninstaller.pkg` is published with the download. It removes the app, the plug-ins, the model library and the caches in one step, and never touches your projects, your audio files, your settings or any model files you added yourself.  
+  After installing, `/Applications/Uninstall HiFiShifter.app` removes everything in one step, and the same `-uninstaller.zip` is published with the download. It removes the app, the plug-ins, the model library and the caches, and never touches your projects, your audio files, your settings or any model files you added yourself.  
   If you see a "file is damaged" error after installation, follow these steps:
     1. Run `xattr -cr /Applications/HiFiShifter.app` in Terminal;
     2. Allow the app to run via `System Settings` -> `Privacy & Security` -> click `Open Anyway`.
@@ -1018,7 +1018,7 @@ Parameter editing works exactly as in the standalone app (see the [Parameter Edi
 - Parameters did not take effect, or differ after reopening the project: keep a copy of the project and the error text shown in the status bar; do not overwrite the project or force a reload repeatedly.
 - An out-of-memory notice appears: it means the harmonic separation did not run this time, and the `Harmonic Separation`-related results are not silently dropped; use shorter material or turn `Harmonic Separation` off first.
 - To submit logs or troubleshoot: the plugin log and the standalone app's log live in the **same folder** (the plugin writes `plugin-<format>-<host>.log` (for example `plugin-vst3-reaper.log`), the app writes `hifishifter.log`; different names, so neither overwrites the other and each rotates on its own). The menu `Help → Open Log Folder` opens that folder for you; if the host environment does not allow it, the path is shown so you can copy it. `Help → Export Diagnostics...` and `Options → Inference Device Benchmark` belong to the standalone app and are not available in the plugin.
-- Uninstalling: on Windows, uninstall HiFiShifter from "Programs and Features / Installed apps"; on macOS run `/Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg` (or the `-uninstaller.pkg` published with the download); on Linux remove the packages — `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap` (the model library follows with `sudo apt autoremove`) or the matching `dnf remove`, and for a portable install run `~/.local/bin/hifishifter-uninstall`. Those entry points remove the app, the plug-ins, the shared model library and the caches, and keep your settings, projects and any model files you added yourself; if you copied the folder by hand, just delete the `HiFiShifter.vst3` folder. A hand-copied install keeps the settings and the shared model library (see [Model Files and Sharing](#model-files-and-sharing)).
+- Uninstalling: on Windows, uninstall HiFiShifter from "Programs and Features / Installed apps"; on macOS open `/Applications/Uninstall HiFiShifter.app` (the same app ships in the `-uninstaller.zip`); on Linux remove the packages — `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap` (the model library follows with `sudo apt autoremove`) or the matching `dnf remove`, and for a portable install run `~/.local/bin/hifishifter-uninstall`. Those entry points remove the app, the plug-ins, the shared model library and the caches, and keep your settings, projects and any model files you added yourself; if you copied the folder by hand, just delete the `HiFiShifter.vst3` folder. A hand-copied install keeps the settings and the shared model library (see [Model Files and Sharing](#model-files-and-sharing)).
 
 ### Connecting to the Host from the Standalone App
 
@@ -1074,3 +1074,40 @@ Advanced options (not needed for regular use):
 - Environment variable `HIFISHIFTER_GDK_BACKEND=x11|wayland`: overrides the `x11` the AppImage forces by default.
 - Environment variable `HIFISHIFTER_SAFE_GL=1`: disables the WebKit compositor and forces software rendering (emergency switch for broken GPU drivers).
 - Run `HiFiShifter --benchmark` in a terminal: run the inference-device benchmark and print the results as JSON.
+
+## 10. Agent MCP (local agent connection)
+
+The standalone HiFiShifter app can act as a local MCP server so MCP-capable agents can inspect and edit the current project, work with MIDI, audition offline and export. It is read-only by default: you explicitly grant editing and directory permissions. It listens only on loopback; access tokens are off by default and can be enabled in settings.
+
+### Enable and connect
+
+1. Open the project you want to work on, then **Options → Agent MCP**.
+2. Turn on **Allow the Agent to connect**. The service listens on `127.0.0.1` at the preferred port (default 39393; expand **Advanced settings** to change it to 1–65535, or 0 for an automatic free port); if occupied it falls back to a free loopback port. Access tokens are off by default; turn on **Require an access token** under Advanced settings to generate a fresh token on every enable.
+3. Use the **Connect the Agent** section to fill the Agent's visual MCP form: Name, Command, Arguments (Local command) or URL and Authentication (URL); use **Copy** beside a field to paste it directly. **Copy connection configuration** still copies the full JSON (with an access token it includes both `url` and `headers.Authorization: Bearer ...`; otherwise only `url`). For a stdio-only client, use **Copy local-command config** under **Advanced settings**:
+   - **stdio bridge**: set `command` to the HiFiShifter executable and the arguments to `--mcp-stdio`. The bridge does not open another window; it finds the active instance and injects the token when enabled. The plug-in dialog copies its own bundled `hfs-mcp-bridge --mcp-plugin` instead. When the connected server exits or the plug-in target closes, the bridge process exits on its own after a grace period of about 30 seconds.
+4. Under **Advanced settings** click **Test local service**.
+5. Permissions, allowed folders, the token switch and **Start MCP when HiFiShifter starts** are saved in preferences and survive restarts.
+
+### Permissions and allowed folders
+
+- Read-only by default: the agent can inspect the project, query capabilities, create previews and read authorized folders, but cannot modify the project, control selection/playback or overwrite files.
+- **Allow the agent to modify the current project**: enables `hfs_edit`, undo/redo, notebook writes and voicebank review writes. By default the agent cannot undo human steps; it must ask you first.
+- **Allow the agent to control selection and playback**: changes selection, active parameter, tool, time window and playhead.
+- **Allow overwriting existing files**: off by default. Even when on, the active project file and source media referenced by the project are never overwritten.
+- **Allowed folders**: previews, exports, project copies, `.mid` reads/writes and voicebank files may only live here or in the App-private MCP output directory. With no folder added, only the private directory is available.
+- Permission changes apply immediately; the agent cannot grant itself more permissions.
+
+### Activity, undo and stopping
+
+- The main status chip shows MCP enabled, agent connected, editing/rendering/waiting; click it to open MCP settings.
+- After each agent edit a toast offers undo. Undo history labels these steps “Agent: …” and **Undo last agent step** reverts them; human steps are unaffected.
+- **Stop MCP service** or quitting the app invalidates connections immediately. With access tokens enabled, the old token is invalid too and re-enabling rotates it, so copy the configuration again. Agent previews, exports, project copies and saved files stay on disk.
+- MCP cannot run arbitrary shell/Tauri commands, delete source files or replace the whole project JSON.
+
+### FAQ
+
+- **Client gets 401**: access tokens are enabled and the token was rotated after re-enabling; copy the configuration from the app again. Do not put the token in a URL or share it.
+- **Read-only or permission denied**: enable the corresponding permission under **Options → Agent MCP** and follow the error's `next_action`.
+- **Project or instance not found**: make sure the MCP service of that project window is still enabled; use `--mcp-project=<project name or path>` to select it precisely — a miss never connects to another instance.
+- **Preview/export fails**: add the destination folder under Allowed folders, or use an authorized/private output directory. Existing files require “Allow overwriting existing files” plus an explicit overwrite flag in the request.
+- **Agent cannot find the guide**: ask it to call `hfs_get_guide(topic="start")`, or open “Open MCP docs” in the dialog. Guides and scripts ship with the installer.

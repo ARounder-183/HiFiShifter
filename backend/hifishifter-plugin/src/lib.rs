@@ -85,6 +85,7 @@ pub mod editor;
 pub mod fade;
 #[allow(missing_docs)]
 pub mod host_identity;
+pub mod mcp;
 pub use hifishifter_plugin_core::plugin_log_name;
 pub mod render;
 pub mod runtime;
@@ -350,8 +351,14 @@ pub(crate) fn guard_ffi<R>(fallback: R, f: impl FnOnce() -> R) -> R {
 /// 【返回值为什么是"编辑器是否已全部关闭"】它是 VST3 `ExitDll` 的历史返回值，
 /// CLAP 不需要它，但两个格式必须给出同一个结论（诊断行也据此判断能否正常卸载）。
 pub fn shutdown_module() -> bool {
-    // 先收尾 GUI（它会写诊断行），等慢车道清空。
+    // 先停进程级 MCP Hub，再收尾 GUI（它会写诊断行），等慢车道清空。
     crate::guard_ffi(false, || {
+        // 插件 MCP Hub 是进程级单例，不归任何一个编辑器所有；模块卸载时
+        // 必须同步停掉它并删除发现租约，否则宿主仍在运行时 MCP 服务线程会
+        // 继续执行本模块的代码，stdio 桥也会继续指向一个已卸载的插件。
+        if !crate::mcp::hub::shutdown_for_module_unload(std::time::Duration::from_secs(2)) {
+            crate::gui_log_line("module shutdown: MCP Hub thread did not stop in time");
+        }
         let editors = editor::shutdown();
         // 【为什么是限时】慢车道任务以分钟计；等不满就放弃。模块已被
         // `editor::pin_module`（慢车道任务开始 / 编辑器附着时）钉住，

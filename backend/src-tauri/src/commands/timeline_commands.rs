@@ -354,7 +354,15 @@ pub fn move_clip(
         common::guard_command(
             "move_clip",
             common::timeline_error_payload("panic in command: move_clip"),
-            || timeline::move_clip(state, clip_id, start_sec, track_id, move_linked_params),
+            || {
+                timeline::move_clip(
+                    state.inner(),
+                    clip_id,
+                    start_sec,
+                    track_id,
+                    move_linked_params,
+                )
+            },
         )
     }
 }
@@ -371,7 +379,7 @@ pub fn move_clips(
         common::guard_command(
             "move_clips",
             common::timeline_error_payload("panic in command: move_clips"),
-            || timeline::move_clips(state, moves, move_linked_params),
+            || timeline::move_clips(state.inner(), moves, move_linked_params),
         )
     }
 }

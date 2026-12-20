@@ -542,7 +542,7 @@ impl EditorSession {
         // （`render_requested` ⇒ 状态栏的 `rendering=1` 永远为真 ⇒ 一直显示"加载中"）
         // 又让前端重取一份整图。而重载本身可能就是被那份重取推动的 —— 环闭合。
         if self.notify_timeline() {
-            self.render_requested.store(true, Ordering::Release);
+            self.request_render();
         }
         Ok(())
     }
@@ -786,7 +786,7 @@ impl EditorSession {
         // 【几何/内容一变就把曲线推出去】见 `emit_clip_pitch_data_if_changed`：
         // 前端的参考线是"推来的"，不是"补来的" —— 补取只补从来没有过的那几条。
         self.emit_clip_pitch_data_if_changed();
-        self.render_requested.store(true, Ordering::Release);
+        self.request_render();
         self.host_version.fetch_add(1, Ordering::AcqRel);
         self.emit(
             "plugin_host_changed",

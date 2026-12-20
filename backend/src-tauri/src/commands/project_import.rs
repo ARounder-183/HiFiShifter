@@ -37,12 +37,14 @@ pub(super) fn import_project_dialog(app: &tauri::AppHandle) -> serde_json::Value
 }
 
 #[allow(clippy::too_many_lines)]
-pub(super) fn import_project(
+pub(crate) fn import_project(
     state: State<'_, AppState>,
     window: Window,
     project_path: String,
     place_at_playhead: Option<bool>,
     import_tempo_map: Option<bool>,
+    source: hifishifter_kernel::state::HistorySource,
+    detail_label: Option<String>,
 ) -> serde_json::Value {
     let path = PathBuf::from(&project_path);
     let bytes = fs::read(&path).unwrap_or_default();
@@ -139,7 +141,12 @@ pub(super) fn import_project(
 
     let (merge_result, scale_signature_before, tempo_map_imported, tempo_map_skipped) = {
         let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
-        state.checkpoint_timeline(&tl, crate::state::HistoryOp::ImportProject);
+        state.checkpoint_timeline_with_source(
+            &tl,
+            crate::state::HistoryOp::ImportProject,
+            source,
+            detail_label,
+        );
 
         let scale_signature_before = tl.render_scale_signature();
         let anchor_sec = if place_at_playhead.unwrap_or(false) {

@@ -8,6 +8,8 @@ const fake = vi.hoisted(() => ({
     subscribers: new Set<() => void>(),
     session: {
         _interactionLockCount: 0,
+        timelineRevision: 1,
+        project: { path: null as string | null, name: "Untitled" },
         selectedTrackId: "vocal",
         selectedClipId: null,
         editParam: "pitch",
@@ -18,6 +20,7 @@ const fake = vi.hoisted(() => ({
     view: vi.fn(),
     acknowledge: vi.fn(),
     reply: vi.fn(),
+    pluginMode: false,
 }));
 vi.mock("../app/hooks", () => ({
     useAppDispatch: () => fake.dispatch,
@@ -30,7 +33,7 @@ const store = {
         return () => fake.subscribers.delete(callback);
     },
 };
-vi.mock("../services/hostCapabilities", () => ({ isPluginMode: () => false }));
+vi.mock("../services/hostCapabilities", () => ({ isPluginMode: () => fake.pluginMode }));
 vi.mock("../services/hostEvents", () => ({
     listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
         fake.handlers.set(name, handler);
@@ -85,6 +88,9 @@ beforeEach(() => {
     fake.handlers.clear();
     fake.subscribers.clear();
     fake.session._interactionLockCount = 0;
+    fake.session.timelineRevision = 1;
+    fake.session.project.path = null;
+    fake.session.project.name = "Untitled";
     fake.view.mockResolvedValue({
         ok: true,
         revision: "r1",
@@ -92,6 +98,7 @@ beforeEach(() => {
     });
     fake.acknowledge.mockResolvedValue({ ok: true });
     fake.reply.mockResolvedValue({ ok: true });
+    fake.pluginMode = false;
     vi.stubGlobal("requestAnimationFrame", (callback: (time: number) => void) => {
         queueMicrotask(() => callback(0));
         return 1;
@@ -119,6 +126,39 @@ test("backend edits update the visible timeline and parameter epoch before ackno
     unmount();
     expect(fake.handlers.size).toBe(0);
     expect(fake.subscribers.size).toBe(0);
+});
+
+test("project load changes trigger a fresh view acknowledgement", async () => {
+    const { unmount } = renderHook(() => useMcpProjectEvents());
+    await waitFor(() => expect(fake.acknowledge).toHaveBeenCalledWith("r1"));
+    fake.view.mockResolvedValue({
+        ok: true,
+        revision: "r2",
+        timeline: { ok: true, tracks: [], clips: [] },
+    });
+    fake.session.project.path = "C:\\work\\loaded.hshp";
+    fake.session.project.name = "loaded";
+    await act(async () => {
+        fake.subscribers.forEach((callback) => callback());
+    });
+    await waitFor(() => expect(fake.acknowledge).toHaveBeenLastCalledWith("r2"));
+    unmount();
+});
+
+test("background timeline refreshes trigger a fresh view acknowledgement", async () => {
+    const { unmount } = renderHook(() => useMcpProjectEvents());
+    await waitFor(() => expect(fake.acknowledge).toHaveBeenCalledWith("r1"));
+    fake.view.mockResolvedValue({
+        ok: true,
+        revision: "r2",
+        timeline: { ok: true, tracks: [], clips: [] },
+    });
+    fake.session.timelineRevision = 2;
+    await act(async () => {
+        fake.subscribers.forEach((callback) => callback());
+    });
+    await waitFor(() => expect(fake.acknowledge).toHaveBeenLastCalledWith("r2"));
+    unmount();
 });
 
 test("MCP refresh waits for a human gesture and does not overwrite its preview", async () => {
@@ -192,5 +232,25 @@ test("view queries return the live acknowledged GUI state and reject changes dur
     expect(focusEvents).toEqual([{ startSec: 4.0, endSec: 8.5 }]);
     expect(fake.dispatch).toHaveBeenCalledWith({ type: "playhead/set", payload: 4.0 });
     expect(fake.dispatch).toHaveBeenCalledWith({ type: "transport/seek", payload: 4.0 });
+    unmount();
+});
+
+test("plugin mode services view requests without the App view-sync API", async () => {
+    fake.pluginMode = true;
+    const { unmount } = renderHook(() => useMcpProjectEvents());
+    await waitFor(() => expect(fake.handlers.has("mcp_view_request")).toBe(true));
+    expect(fake.view).not.toHaveBeenCalled();
+    await act(async () =>
+        fake.handlers.get("mcp_view_request")?.({
+            payload: { request_id: "plugin-read", request: {} },
+        }),
+    );
+    await waitFor(() =>
+        expect(fake.reply).toHaveBeenCalledWith(
+            "plugin-read",
+            expect.objectContaining({ ok: true, selected_track_id: "vocal" }),
+        ),
+    );
+    expect(fake.acknowledge).not.toHaveBeenCalled();
     unmount();
 });

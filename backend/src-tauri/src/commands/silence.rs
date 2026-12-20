@@ -111,17 +111,14 @@ fn merge_region_lists(a: Vec<(f64, f64)>, b: Vec<(f64, f64)>) -> Vec<(f64, f64)>
     merged
 }
 
-/// 对一批 Clip 做静音分析（不持锁、不修改状态）。
-fn analyze_clips(
-    state: &State<'_, AppState>,
+/// 对给定时间线快照做静音分析（不持锁、不修改状态）。MCP 草稿与 GUI 共用此实现。
+pub(crate) fn analyze_clips_for_timeline(
+    timeline: &TimelineState,
     clip_ids: &[String],
     options: &SilenceDetectOptionsPayload,
 ) -> Vec<ClipSilenceReportPayload> {
     let opts = detect_options(options);
-    let metas = {
-        let tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
-        snapshot_clips(&tl, clip_ids, options.sync_all_takes)
-    };
+    let metas = snapshot_clips(timeline, clip_ids, options.sync_all_takes);
     let mut reports = Vec::with_capacity(clip_ids.len());
     let mut reported = HashSet::new();
     for meta in &metas {
@@ -225,6 +222,19 @@ fn analyze_clips(
         }
     }
     reports
+}
+
+fn analyze_clips(
+    state: &State<'_, AppState>,
+    clip_ids: &[String],
+    options: &SilenceDetectOptionsPayload,
+) -> Vec<ClipSilenceReportPayload> {
+    let timeline = state
+        .timeline
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    analyze_clips_for_timeline(&timeline, clip_ids, options)
 }
 
 /// 静音检测（干跑）：返回每个 Clip 的静音区间报告，不修改任何状态。

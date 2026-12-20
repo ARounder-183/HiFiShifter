@@ -17,13 +17,14 @@ HiFiShifter는 그래픽 보컬 편집 및 합성 도구입니다. 멀티트랙 
 - **가져오기 / 내보내기**: 일반적인 오디오 / 비디오 포맷 가져오기(비디오는 오디오 트랙 자동 추출), 프로젝트와 분리 트랙을 `wav` / `mp3` / `flac`으로 내보냅니다.
 - **VST3 ARA 플러그인과 CLAP 플러그인**: 독립 실행형 앱 외에도 세 플랫폼의 설치 패키지에 VST3·CLAP 플러그인이 포함됩니다. VST3 플러그인은 REAPER에서 ARA를 통해 동일한 편집 인터페이스를 바로 열 수 있습니다. 호스트가 클립 지오메트리, BPM과 페이드 오디오를 담당하고 HiFiShifter가 파라미터 곡선을 담당하며, 편집은 자동으로 호스트에 다시 적용됩니다. CLAP 플러그인은 같은 편집기의 인서트 이펙트 형태입니다(REAPER와 ARA 바인딩을 맺지 않음). 자세한 내용은 사용자 매뉴얼의 [플러그인](USERMANUAL_ko.md#8-vst3-ara-플러그인과-clap-플러그인-reaper) 장을 참고하세요.
 - **기타**: 내장 파일 브라우저와 빠른 검색, 노트, 자동 백업, 다국어 인터페이스(简体中文 / 繁體中文 / English / 日本語 / 한국어), 다크/라이트 테마, 추론 장치 선택과 벤치마크.
+- **Agent MCP**: 독립 실행형 앱이 로컬 MCP 서버로 동작하여 에이전트가 명시적 권한 아래 프로젝트를 확인·편집하고 MIDI를 다루며 오프라인으로 청취하고 내보낼 수 있습니다. 기본값은 읽기 전용이며 액세스 토큰은 기본적으로 꺼져 있고(설정에서 켤 수 있음) 보이는 실행 취소 기록을 제공합니다. [빠른 시작](#agent-mcp로컬-에이전트-연결)을 참고하세요.
 
 ## 설치
 
 [Releases](https://github.com/ARounder-183/HiFiShifter/releases) 페이지에서 운영체제와 아키텍처에 맞는 설치 패키지를 다운로드하세요:
 
 - **Windows**: NSIS 설치 관리자(`installer`) 또는 포터블 ZIP(`portable`), x86_64와 arm64 아키텍처를 제공합니다. 설치 관리자에는 독립 실행형 앱, VST3/CLAP 플러그인과 공유 모델 라이브러리가 포함됩니다.
-- **macOS**: `macos-universal` 통합 `.pkg`(Intel과 Apple Silicon 공용 단일 파일)로 `/Applications/HiFiShifter.app`, VST3/CLAP 플러그인과 공유 모델 라이브러리를 설치합니다. 마법사에서 필요한 플러그인 형식만 선택할 수 있으며 앱과 모델 라이브러리는 항상 설치됩니다. `/Library/Application Support/HiFiShifter`에 제거 프로그램이 함께 설치되고, 같은 `-uninstaller.pkg`를 다운로드 페이지에서도 받을 수 있습니다 —— 프로젝트, 오디오 파일, 설정은 건드리지 않고 앱·플러그인·모델 라이브러리·캐시를 지웁니다. 패키지가 서명되지 않아 첫 설치 시 수동으로 허용해야 합니다. "파일이 손상되었습니다"가 표시되면 [사용자 매뉴얼](USERMANUAL_ko.md#1-설치)의 절차를 따르세요.
+- **macOS**: `macos-universal` 통합 `.pkg`(Intel과 Apple Silicon 공용 단일 파일)로 `/Applications/HiFiShifter.app`, VST3/CLAP 플러그인과 공유 모델 라이브러리를 설치합니다. 마법사에서 필요한 플러그인 형식만 선택할 수 있으며 앱과 모델 라이브러리는 항상 설치됩니다. `/Applications/Uninstall HiFiShifter.app`이 앱·플러그인·모델 라이브러리·캐시를 한 번에 지우고, 같은 `-uninstaller.zip`도 다운로드 페이지에서 받을 수 있습니다 —— 프로젝트, 오디오 파일, 설정은 건드리지 않습니다. 패키지가 서명되지 않아 첫 설치 시 수동으로 허용해야 합니다. "파일이 손상되었습니다"가 표시되면 [사용자 매뉴얼](USERMANUAL_ko.md#1-설치)의 절차를 따르세요.
 - **Linux**: 배포판별 네이티브 패키지(x86_64 / arm64)입니다. Debian/Ubuntu에서는 `.deb`를 `sudo apt install ./hifishifter*.deb`(또는 파일 관리자에서 더블 클릭해 소프트웨어 센터로) 설치하고, Fedora/RHEL에서는 `.rpm`을 `sudo dnf install ./hifishifter*.rpm`으로 설치합니다. 다운로드에는 네 개의 패키지가 들어 있습니다 — `hifishifter`(앱과 데스크톱 항목), `hifishifter-models`(공유 모델 라이브러리), `hifishifter-vst3`, `hifishifter-clap`. 한 번에 모두 설치하면 됩니다. 플러그인은 `/usr/lib/vst3`와 `/usr/lib/clap`에 설치되므로 DAW에서 플러그인을 다시 스캔하세요. 제거는 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`(모델 패키지는 이어서 `apt autoremove`) 또는 해당 `dnf remove`로 합니다. 설정, 프로젝트, 직접 추가한 모델(`~/.local/share/HiFiShifter/models-user`)은 삭제되지 않습니다. 패키지가 없는 배포판에서는 `-portable.tar.xz`를 풀고 `./install-user.sh`를 실행하면 현재 사용자(`~/.local`, `~/.vst3`, `~/.clap`, `--yes`는 무인)에 설치되며 `~/.local/bin/hifishifter-uninstall`로 제거합니다. 안에 있는 AppImage는 단독으로도 실행됩니다. 네이티브 패키지는 의존성을 선언하며, AppImage와 포터블 번들은 호스트의 `webkit2gtk-4.1`이 필요합니다(Arch/CachyOS, Ubuntu 24.04+, Fedora 39+, Debian 13+ 등 제공. Ubuntu 22.04는 `webkit2gtk-4.0`만 있어 미지원).
 
 **VST3 ARA 플러그인과 CLAP 플러그인**: 세 플랫폼 모두 두 가지 형태가 있습니다. REAPER에서는 VST3 플러그인을 ARA 임베디드 인터페이스로 사용하고(현재 REAPER에서만 검증), CLAP 플러그인은 일반 인서트 이펙트로 사용할 수 있습니다. 설치 방법, 실행 종속성과 사용 제한은 사용자 매뉴얼의 [플러그인](USERMANUAL_ko.md#8-vst3-ara-플러그인과-clap-플러그인-reaper) 장을 참고하세요.
@@ -105,6 +106,16 @@ HiFiShifter는 크게 상단의 트랙 패널과 하단의 파라미터 패널�
 | 자동 스크롤 전환 | `F`(메인 도구 모음의 자동 스크롤 버튼과 같은 상태) |
 
 전체 단축키와 수정 키 목록은 [사용자 매뉴얼](USERMANUAL_ko.md#3-트랙-인터페이스) 또는 앱 내 키보드 단축키 설정을 참고하세요.
+
+## Agent MCP(로컬 에이전트 연결)
+
+HiFiShifter 독립 실행형 앱은 로컬 MCP 서버로 동작하여 MCP를 지원하는 에이전트가 프로젝트를 확인하고, 트랙과 MIDI를 편집하고, 오프라인으로 청취하고 내보낼 수 있습니다. 기본값은 읽기 전용이며 연결과 쓰기 권한은 사용자가 명시적으로 허용해야 합니다.
+
+1. **옵션 → Agent MCP**를 열고 **Agent 연결 허용**을 켭니다. 서비스는 루프백에서만 대기합니다. 우선 포트(기본 39393, 0 = 자동 빈 포트), 액세스 토큰(기본 꺼짐), "HiFiShifter 시작 시 MCP 자동 활성화"는 고급 설정에 있습니다.
+2. **Agent 연결** 영역에서 Agent의 MCP 설정 양식(이름, 시작 명령, 인수, URL, 인증)을 그대로 입력하거나 **연결 구성 복사**로 전체 JSON을 복사합니다. 액세스 토큰을 켠 경우 Streamable HTTP 설정에는 `Authorization: Bearer ...` 헤더가 포함됩니다(끈 경우 `url`만). stdio만 지원하는 클라이언트는 고급 설정의 **로컬 명령 구성 복사**를 사용합니다(App은 `HiFiShifter --mcp-stdio`, 플러그인은 번들된 `hfs-mcp-bridge --mcp-plugin`, 토큰이 켜져 있으면 자동 주입).
+3. 기본은 읽기 전용입니다. **Agent에게 프로젝트 편집 허용**을 켜면 편집할 수 있습니다. **추가 권한…**에서 선택/재생 제어, 기존 파일 덮어쓰기, 허용된 폴더를 추가합니다.
+4. 고급 설정의 **로컬 서비스 테스트**를 누릅니다. 메인 상태 표시줄에 에이전트 연결됨, 편집 중, 렌더링 중 상태가 표시됩니다. 에이전트의 모든 변경은 실행 취소 기록에 “Agent: …”로 표시되며 **실행 취소**로 되돌릴 수 있습니다. **Agent 연결 허용**을 끄거나 앱을 종료하면 연결이 즉시 무효화됩니다. 액세스 토큰을 켠 경우 다시 활성화하면 토큰이 바뀌므로 설정을 다시 복사하세요.
+5. 전체 도구 목록, 권한, 안전 경계는 에이전트에게 `hfs_get_guide(topic="start")`를 호출하게 하거나 [MCP 안내](../../docs/mcp.md)와 [API 참조](../../docs/mcp-api-reference.md)를 참고하세요. 설치 프로그램에는 로컬 사본과 `skills/hfs-use` 스크립트도 포함되며, 설치 후 **옵션 → Agent MCP**의 **MCP 문서 열기**에서 열 수 있습니다.
 
 ## 개발
 

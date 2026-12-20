@@ -68,6 +68,7 @@ import {
     isSnapGestureActive,
     subscribeSnapGesture,
 } from "../../../utils/timelineSnapping";
+import { numericCommitChanged } from "./commitGuards";
 import type { TempoMapScaleData, TempoTimeSignature } from "../../../utils/tempoMap";
 import {
     clampBpm,
@@ -687,6 +688,14 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
         }
         // 与 Tempo Map 变化点一致的 BPM 范围（10-960）。
         const clamped = clampBpm(next);
+        // Focus traversal must have zero side effects: tabbing through a field is
+        // not an edit. Compare against the effective value before any command so
+        // a no-op blur neither dirties the project nor creates an undo step.
+        const current = clampBpm(displayBpm);
+        if (!numericCommitChanged(current, clamped)) {
+            setBpmText(formatBpmValue(current));
+            return;
+        }
         applyBpmCommitRef.current(clamped);
         setBpmText(formatBpmValue(clamped));
     }
@@ -708,7 +717,7 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
         beatsCommitRef.cancel();
         wheelBeatsBaseRef.current = null;
         setBeatsText(String(clamped));
-        if (clamped !== fallback) applyBeatsCommitRef.current(clamped);
+        if (numericCommitChanged(fallback, clamped)) applyBeatsCommitRef.current(clamped);
         return clamped;
     }
 
@@ -773,6 +782,8 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
 
     return (
         <Flex
+            role="toolbar"
+            aria-label={t("a11y_toolbar")}
             align="center"
             gap="3"
             // 【为什么是 flex-wrap 而不是横向滚动】滚动条会吃掉横条的高度（26/32px 里
@@ -955,6 +966,7 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                         <span className="hs-type-muted">{t("common_bpm")}:</span>
                         <TextField.Root
                             ref={attachBpmWheel}
+                            aria-label={t("common_bpm")}
                             size="1"
                             value={bpmText}
                             data-tooltip={
@@ -1004,6 +1016,7 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                         <Flex align="center" gap="1">
                             <TextField.Root
                                 ref={attachBeatsWheel}
+                                aria-label={t("a11y_time_signature_numerator")}
                                 size="1"
                                 type="number"
                                 value={beatsText}
@@ -1071,6 +1084,7 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                                 }}
                             >
                                 <Select.Trigger
+                                    aria-label={t("a11y_time_signature_denominator")}
                                     style={{
                                         width: 48,
                                         backgroundColor: "var(--qt-base)",
@@ -1131,6 +1145,7 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                     }}
                 >
                     <Select.Trigger
+                        aria-label={t("common_grid")}
                         style={{ backgroundColor: "var(--qt-base)" }}
                         onWheel={(event) => {
                             applySelectWheelChange({
@@ -1237,6 +1252,7 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                     }}
                 >
                     <Select.Trigger
+                        aria-label={t("base_scale")}
                         style={{ backgroundColor: "var(--qt-base)" }}
                         onWheel={(event) => {
                             applySelectWheelChange({
@@ -1684,7 +1700,6 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                     icon={<UndoIcon />}
                     tooltip={`${t("menu_undo")} (${formatKeybindingList(undoShortcutKb, "")})`}
                     disabled={s.historyUndoDepth <= 0}
-                    tabIndex={-1}
                     onClick={() => {
                         void dispatch(undoRemote());
                     }}
@@ -1698,7 +1713,6 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                     icon={<RedoIcon />}
                     tooltip={`${t("menu_redo")} (${formatKeybindingList(redoShortcutKb, "")})`}
                     disabled={s.historyRedoDepth <= 0}
-                    tabIndex={-1}
                     onClick={() => {
                         void dispatch(redoRemote());
                     }}
@@ -1754,7 +1768,6 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                         // 激活时用主题强调色（旧写法不带 color，Radix 回落强调色）
                         emphasis="accent"
                         tooltip={tf("auto_crossfade")}
-                        tabIndex={-1}
                         onClick={() => {
                             dispatch(toggleAutoCrossfade());
                             void dispatch(persistUiSettings());
@@ -1792,7 +1805,6 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                         // 激活时用主题强调色（旧写法不带 color，Radix 回落强调色）
                         emphasis="accent"
                         tooltip={tf("split_transition_tooltip")}
-                        tabIndex={-1}
                         onClick={() => {
                             dispatch(toggleSplitTransition());
                             void dispatch(persistUiSettings());
@@ -1835,7 +1847,6 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                                 ? ` · ${tf("common_snap")}: ${tf("snap_toggle_inverted")}`
                                 : ""
                         }`}
-                        tabIndex={-1}
                         onClick={() => {
                             dispatch(toggleSnap());
                             void dispatch(persistUiSettings());
@@ -1901,7 +1912,6 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                         // 激活时用主题强调色（旧写法不带 color，Radix 回落强调色）
                         emphasis="accent"
                         tooltip={tf("playhead_zoom")}
-                        tabIndex={-1}
                         onClick={() => {
                             dispatch(togglePlayheadZoom());
                             void dispatch(persistUiSettings());
@@ -1965,7 +1975,6 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                         // 激活时用主题强调色（旧写法不带 color，Radix 回落强调色）
                         emphasis="accent"
                         tooltip={tf("param_editor_seek_playhead")}
-                        tabIndex={-1}
                         onClick={() => {
                             dispatch(toggleParamEditorSeekPlayhead());
                             void dispatch(persistUiSettings());
@@ -2011,7 +2020,6 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                         // 激活时用主题强调色（旧写法不带 color，Radix 回落强调色）
                         emphasis="accent"
                         tooltip={tf("param_editor_timeline_click_select_track")}
-                        tabIndex={-1}
                         onClick={() => {
                             dispatch(toggleParamEditorTimelineClickSelectTrack());
                             void dispatch(persistUiSettings());
@@ -2077,7 +2085,6 @@ export function ToolbarStrip({ variant }: ToolbarStripProps) {
                         // 激活时用主题强调色（旧写法不带 color，Radix 回落强调色）
                         emphasis="accent"
                         tooltip={tf("ignore_grouping")}
-                        tabIndex={-1}
                         onClick={() => {
                             dispatch(toggleIgnoreGrouping());
                             void dispatch(persistUiSettings());
@@ -2241,7 +2248,6 @@ function RippleButton({
                 // 与"自动滚屏"同一格式：功能名：方向名。它同时是 aria-label，
                 // 所以必须自带功能名 —— 只写方向名的话读屏用户听到的是一枚无名按钮。
                 tooltip={tf(`ripple_tooltip_${scope}`)}
-                tabIndex={-1}
                 // 右下角小三角：提示"右键还有方向可选"（与自动滚屏 / 工具族按钮同一个记号）。
                 menuCaret
                 onClick={onToggle}

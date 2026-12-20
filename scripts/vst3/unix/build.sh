@@ -297,7 +297,7 @@ stage_build() {
     # [Why the exit code is captured separately] when a signal kills cargo it never gets to
     # write an error line; the exit code is the only clue.
     local status=0
-    local -a cargo_args=(--manifest-path "$BACKEND_DIR/Cargo.toml" -p hifishifter-vst3
+    local -a cargo_args=(--manifest-path "$BACKEND_DIR/Cargo.toml" -p hifishifter-vst3 -p hfs-mcp-bridge
                          --profile "$PROFILE" --locked)
     # macOS ships bash 3.2, where "${arr[@]}" on an empty array aborts under set -u; appending
     # only when a triple was asked for keeps the array non-empty in the native case.
@@ -347,8 +347,13 @@ stage_bundle() {
 
     rm -rf "$BUNDLE_DIR"
     mkdir -p "$BUNDLE_DIR/$MODULE_SUBDIR" "$BUNDLE_DIR/$RUNTIME_LIB_SUBDIR" \
-             "$BUNDLE_DIR/Contents/Resources/models" "$BUNDLE_DIR/Contents/Resources/frontend"
+             "$BUNDLE_DIR/Contents/Resources/models" "$BUNDLE_DIR/Contents/Resources/frontend" \
+             "$BUNDLE_DIR/Contents/Resources/bin"
     cp -f "$lib" "$BUNDLE_DIR/$MODULE_SUBDIR/$MODULE_FILE"
+    local bridge="$TARGET_DIR/$PROFILE_DIR/hfs-mcp-bridge"
+    [ -f "$bridge" ] || die "stdio bridge missing: $bridge"
+    cp -f "$bridge" "$BUNDLE_DIR/Contents/Resources/bin/hfs-mcp-bridge"
+    chmod 755 "$BUNDLE_DIR/Contents/Resources/bin/hfs-mcp-bridge"
 
     hfs_stage_runtime_deps "$TARGET_DIR/$PROFILE_DIR" "$BUNDLE_DIR/$RUNTIME_LIB_SUBDIR"
 
@@ -356,6 +361,7 @@ stage_bundle() {
 
     hfs_stage_frontend "$BUNDLE_DIR/Contents/Resources" "$FRONTEND_DIST"
     hfs_stage_models "$BUNDLE_DIR/Contents/Resources" "$MODELS_SRC"
+    hfs_stage_mcp_docs "$BUNDLE_DIR/Contents/Resources" "$REPO_ROOT"
 
     if [ "$HFS_OS" = "macos" ]; then
         hfs_write_info_plist "$BUNDLE_DIR/Contents/Info.plist" "$API_NAME" "com.hifishifter.vst3" "$PRODUCT_VERSION" "!hif"

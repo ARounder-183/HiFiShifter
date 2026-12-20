@@ -61,9 +61,17 @@ impl EditorSession {
     /// 失效只影响"下一次取音频"，而取音频由宿主驱动；用户解除旁通后若不再动任何东西，
     /// 就永远不会有新音频。
     pub(crate) fn rearm_render(&self) {
-        self.render_requested.store(true, Ordering::Release);
+        self.request_render();
         self.rearm_requests.fetch_add(1, Ordering::AcqRel);
         let _ = self.queue.try_send(Job::Wake);
+    }
+
+    /// Mark that audio work is pending and advance its sequence first. The
+    /// actor compares the sequence against the request it acknowledged so a
+    /// request arriving mid-render is never cleared by that render's completion.
+    pub(super) fn request_render(&self) {
+        self.render_request_seq.fetch_add(1, Ordering::AcqRel);
+        self.render_requested.store(true, Ordering::Release);
     }
 
     /// `rearm_render` 的累计调用次数（诊断/回归读数）。
@@ -505,7 +513,7 @@ impl EditorSession {
                 || current.generation.load(Ordering::Acquire) != generation
             {
                 // 有更新的编辑在等着，本次结果已被后来者取代：让 actor 重新排一次。
-                current.render_requested.store(true, Ordering::Release);
+                current.request_render();
                 return Err("capture render superseded".into());
             }
             Ok(ApplyOutcome::Published)
@@ -564,6 +572,8 @@ impl EditorSession {
 
     /// 记下"这一轮任务开始了"（任务对象入表**之后**调用）。
     pub(super) fn note_render_started(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.render_starts.fetch_add(1, Ordering::AcqRel);
         *self.render_started.lock_or_recover() = Some(Instant::now());
         self.render_announced.store(false, Ordering::Release);
     }

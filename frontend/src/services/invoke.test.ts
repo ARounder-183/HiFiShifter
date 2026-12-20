@@ -214,4 +214,20 @@ test("services/invoke.test.ts scripted checks", async () => {
         },
         "voicebank_save mapping",
     );
+
+    assertEqual(
+        buildTauriArgs("set_mcp_preferences", [{ tokenEnabled: true, preferredPort: null }]),
+        { tokenEnabled: true, preferredPort: 0 },
+        "set_mcp_preferences patch mapping (null port clears with the 0 sentinel)",
+    );
+    assertEqual(
+        buildTauriArgs("set_mcp_preferences", [{ startOnLaunch: true }]),
+        { startOnLaunch: true },
+        "set_mcp_preferences patch mapping (omitted fields stay omitted)",
+    );
+    assertEqual(
+        buildTauriArgs("set_mcp_permissions", [{ editProject: true }]),
+        { editProject: true },
+        "set_mcp_permissions patch mapping",
+    );
 });

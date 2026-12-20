@@ -3726,9 +3726,17 @@ impl DocumentSession {
         }
         // 初始化期间文档可能被关闭：会话只弱引用文档，后续命令会自然返回
         // `DOCUMENT_CLOSED`，不需要在这里把构造失败当成终态。
-        self.editor
+        let first = self.editor.get().is_none();
+        let session = self
+            .editor
             .get_or_init(|| crate::editor::session::EditorSession::new(self))
-            .clone()
+            .clone();
+        if first {
+            // A new live target exists: refresh the Hub discovery lease now
+            // instead of waiting for the 15 s heartbeat.
+            crate::mcp::hub::notify_targets_changed();
+        }
+        session
     }
     /// 编辑器会话是否已经创建（不创建、不取事务）。
     pub(crate) fn editor_initialized(&self) -> bool {
@@ -7039,7 +7047,9 @@ impl DocumentSession {
         }
         // 【交错视图随文档关闭一并释放】它是「整份源」量级的副本；留着等 `Arc` 计数
         // 归零会把几百 MB 的显式额度扣在进程预算上，而这份文档已经不渲染了。
-        self.interleaved.prune(&HashSet::new());
+        // Marking the cache closed also prevents a render that already passed its
+        // cancellation check from inserting a fresh window after this clear.
+        self.interleaved.close();
         // 不持transaction join：actor可能正在收尾短事务；先停止全部编辑/分析再清宿主图。
         self.host_undo.close();
         // 【撤销日志随文档一起丢弃】它的每一条都持有一份文档级编辑权威；留着等

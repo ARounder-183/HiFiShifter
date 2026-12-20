@@ -9,6 +9,13 @@ description = "HiFiShifter 插件的格式无关实现层（VST3 / CLAP 外壳�
 
 [dependencies]
 hifishifter-plugin-core = { path = "../hifishifter-plugin-core" }
+# Transport-free MCP contract and the in-process Hub server (one per DAW host process).
+hifishifter-mcp-contract = { path = "../hifishifter-mcp-contract" }
+hifishifter-mcp = { path = "../hifishifter-mcp" }
+# Shared hfs_edit planner (kernel-only) used by the plug-in write path.
+hifishifter-mcp-edit = { path = "../hifishifter-mcp-edit" }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "net"] }
+tokio-util = "0.7"
 # ARA 文档模型（源/区间/序列 → 时间线）。与格式无关，CLAP 侧复用同一份。
 hifishifter-ara = { path = "../hifishifter-ara" }
 # 捕获运行时（格式无关）：VST3 与 CLAP 共用同一份判定与投影。
@@ -27,6 +34,8 @@ hifishifter-kernel = { path = "../hifishifter-kernel", default-features = false,
 hifishifter-host-link = { path = "../hifishifter-host-link" }
 hifishifter-clipboard = { path = "../hifishifter-clipboard" }
 blake3 = "1"
+# Receipt hashes for MCP-exported files (same crate/version as the App MCP path).
+sha2 = "0.10"
 arc-swap = "1.7"
 # ARA2 的桥。共享层只需要两块：
 #   * `plugin` —— `PluginModel` 那套语义 trait（文档模型 / 角色位）；
@@ -133,6 +142,8 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"
 [dev-dependencies]
 # 测试二进制在进入 main 前关闭 ONNX 异步预热（见 src/lib.rs 的 test_prewarm_guard）。
 ctor = "1.0.13"
+# 插件 MCP 路径策略 / 输出原子写测试的临时目录。
+tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
 # 一次性模型资源诊断使用系统进程峰值；产品构建不引入此测试专用API。

@@ -27,6 +27,7 @@ use crate::state_channel::EditState;
 pub(crate) const PARAM_HISTORY_CAPACITY: usize = 100;
 
 /// 一条参数历史：宿主条目 + 它**之后**的编辑权威快照。
+#[derive(Clone)]
 pub(crate) struct ParamStep {
     /// 这一笔之后的**文档级**编辑权威。
     pub snapshot: Arc<EditState>,
@@ -59,6 +60,7 @@ pub(crate) struct CursorReading {
 }
 
 /// 一次待应用的撤销目标。
+#[derive(Clone)]
 pub(crate) struct UndoApply {
     pub cursor: CursorReading,
     pub snapshot: Arc<EditState>,
@@ -93,6 +95,7 @@ impl RecordOutcome {
     }
 }
 
+#[derive(Clone)]
 struct OpenGesture {
     id: u64,
     label: String,
@@ -104,7 +107,7 @@ struct OpenGesture {
 }
 
 /// 有界的参数历史。**纯数据结构**：不碰文档、不碰宿主。
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct ParamHistory {
     steps: VecDeque<ParamStep>,
     /// 最旧记录**之前**的状态（“撤销掉第一笔”要回到的那一份）。

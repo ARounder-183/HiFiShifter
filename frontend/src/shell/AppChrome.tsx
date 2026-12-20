@@ -28,6 +28,7 @@ import {
 } from "./MobileChrome";
 import { buildModifierChips } from "./mobileActions";
 import { useI18n } from "../i18n/I18nProvider";
+import { A11yAnnouncer } from "../a11y/announcer";
 
 export interface AppChromeProps {
     /** 桌面顶栏的菜单层（菜单栏 + 宿主提示条）。移动形态不渲染。 */
@@ -174,7 +175,9 @@ export function AppChrome({
                     }}
                 />
             ) : (
-                desktopHeader
+                <header className="shrink-0" data-hs-app-header>
+                    {desktopHeader}
+                </header>
             )}
 
             {/*
@@ -228,7 +231,16 @@ export function AppChrome({
              * 抽屉盖住顶栏与底栏是刻意的（见 MobileActionDrawer 的说明），因此抽屉
              * 实际挂在下面那一层，这里只提供定位上下文给面板内的浮层。
              */}
-            <div className="relative flex min-h-0 flex-1 flex-col">{children}</div>
+            <main
+                aria-label={t("a11y_main_workspace")}
+                className="relative flex min-h-0 flex-1 flex-col"
+            >
+                <h1 className="sr-only">
+                    {mobileTitle}
+                    {mobileDirty ? " *" : ""}
+                </h1>
+                {children}
+            </main>
 
             {isMobile ? (
                 <MobileBottomBar
@@ -240,7 +252,9 @@ export function AppChrome({
                     statusBar={mobileStatusBar}
                 />
             ) : (
-                desktopFooter
+                <footer className="shrink-0" data-hs-app-footer>
+                    {desktopFooter}
+                </footer>
             )}
 
             {isMobile ? (
@@ -251,6 +265,7 @@ export function AppChrome({
                     shortcutFor={shortcutFor}
                 />
             ) : null}
+            <A11yAnnouncer />
         </div>
     );
 }

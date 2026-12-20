@@ -1,6 +1,22 @@
 use super::*;
 use crate::mcp::host::HeadlessMcpHost;
 
+/// Grant the user permissions a headless test needs. Tests that exercise the
+/// default read-only boundary call `execute_with_host` before granting.
+fn grant_permissions(host: &HeadlessMcpHost, roots: &[&std::path::Path]) {
+    let file_roots = roots
+        .iter()
+        .map(|root| std::fs::canonicalize(root).unwrap())
+        .collect();
+    host.mcp_control
+        .set_permissions(crate::mcp::McpPermissions {
+            edit_project: true,
+            control_ui: true,
+            allow_overwrite: false,
+            file_roots,
+        });
+}
+
 fn write_sine_wav(path: &std::path::Path, freq_hz: f64, duration_sec: f64) {
     let sr = 44_100u32;
     let total = ((sr as f64) * duration_sec).round() as usize;
@@ -172,6 +188,7 @@ fn wait_pitch_analysis_stays_pending_until_live_curve_is_published() {
 #[test]
 fn scoped_cas_allows_concurrent_human_and_agent_edits_on_separate_root_tracks() {
     let host = HeadlessMcpHost::default();
+    grant_permissions(&host, &[]);
     let lead_id = {
         let mut tl = host
             .app_state
@@ -293,6 +310,7 @@ fn scoped_cas_allows_concurrent_human_and_agent_edits_on_separate_root_tracks() 
 #[test]
 fn notebook_fenced_sections_preserve_human_notes_and_ledger_records_batches() {
     let host = HeadlessMcpHost::default();
+    grant_permissions(&host, &[]);
     {
         let mut p = host
             .app_state
@@ -404,6 +422,7 @@ fn voicebank_p0_plan_apply_compare_and_review_round_trip() {
     .unwrap();
 
     let host = HeadlessMcpHost::default();
+    grant_permissions(&host, &[root]);
     let lead_track = {
         let mut tl = host
             .app_state
@@ -460,7 +479,54 @@ fn voicebank_p0_plan_apply_compare_and_review_round_trip() {
     .unwrap();
     let audited = execute_with_host(&host, EditorRequest::VoicebankReview(audit_review));
     assert_eq!(audited["ok"], true, "{audited}");
+    assert_eq!(
+        audited["audit"][0]["origin"], "agent_self_report",
+        "{audited}"
+    );
     let library_revision = audited["library_revision"].as_str().unwrap().to_string();
+
+    // R3: an Agent self-reported audit is recorded but never unlocks the
+    // auto_draft quality gate, even with method/result fields that look valid.
+    let blocked_plan: PlanSyllablesRequest = serde_json::from_value(json!({
+        "library_id": "demo-ja",
+        "library_revision": library_revision,
+        "root_track_id": lead_track,
+        "expected_revision": revision,
+        "allow_unconfirmed_auto": true,
+        "units": [{
+            "unit_id": "ka",
+            "candidate_id": candidate_id,
+            "anchor_sec": 1.0,
+            "end_sec": 1.62,
+            "fade_sec": 0.012
+        }]
+    }))
+    .unwrap();
+    let blocked = execute_with_host(&host, EditorRequest::PlanSyllables(blocked_plan));
+    assert_eq!(blocked["ok"], false, "{blocked}");
+    assert_eq!(blocked["code"], "REVIEW_REQUIRED", "{blocked}");
+
+    // The App/Producer review path is the trusted listening source: a producer
+    // save writes a producer_ui audit bound to the resulting library revision.
+    let producer_patch: hifishifter_mcp::voicebank::MarksPatch =
+        serde_json::from_value(json!({ "review_state": "auto_draft" })).unwrap();
+    let producer_outcome = hifishifter_mcp::voicebank::publish_review_update(
+        &manifest_path,
+        &hifishifter_mcp::voicebank::ReviewPublishRequest {
+            expected_library_revision: library_revision.clone(),
+            phrase_id: "line01".into(),
+            actor: hifishifter_mcp::voicebank::ReviewActor::Producer,
+            patch: producer_patch,
+            source: None,
+            audit: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        producer_outcome.audit[0].origin.as_deref(),
+        Some("producer_ui")
+    );
+    let library_revision = producer_outcome.library_revision.clone();
 
     let plan: PlanSyllablesRequest = serde_json::from_value(json!({
         "library_id": "demo-ja",
@@ -723,6 +789,7 @@ fn wait_barrier_and_render_preview_deliver_closed_loop_audio_qa() {
     write_sine_wav(&wav_in, 440.0, 0.5);
 
     let host = HeadlessMcpHost::default();
+    grant_permissions(&host, &[dir.path()]);
     let ctx = execute_with_host(&host, EditorRequest::Context);
     let rev = ctx["revision"].as_str().unwrap().to_string();
     let main_track = "track_main";
@@ -827,7 +894,7 @@ fn wait_barrier_and_render_preview_deliver_closed_loop_audio_qa() {
     // Second render to existing path without overwrite=true must refuse cleanly:
     let clobber = execute_with_host(&host, EditorRequest::RenderPreview(preview_req));
     assert_eq!(clobber["ok"], false);
-    assert_eq!(clobber["code"], "SAVE_FAILED");
+    assert_eq!(clobber["code"], "MCP_OVERWRITE_DENIED");
 
     // Audit ledger captured the edit batch:
     let ledger_q: QueryRequest = serde_json::from_value(json!({ "kind": "ledger" })).unwrap();
@@ -845,6 +912,7 @@ fn edit_receipts_show_requested_actual_rate_and_reject_raw157_clamp() {
     let wav = dir.path().join("rate.wav");
     write_sine_wav(&wav, 220.0, 1.0);
     let host = HeadlessMcpHost::default();
+    grant_permissions(&host, &[]);
     let ctx = execute_with_host(&host, EditorRequest::Context);
     let rev = ctx["revision"].as_str().unwrap().to_string();
     let main_track = "track_main";
@@ -897,6 +965,7 @@ fn query_projection_and_curve_contracts_are_compatible_and_actionable() {
     let wav = dir.path().join("tone.wav");
     write_sine_wav(&wav, 330.0, 0.8);
     let host = HeadlessMcpHost::default();
+    grant_permissions(&host, &[]);
     let ctx = execute_with_host(&host, EditorRequest::Context);
     let rev = ctx["revision"].as_str().unwrap().to_string();
     let main_track = "track_main";
@@ -1076,6 +1145,7 @@ fn query_projection_and_curve_contracts_are_compatible_and_actionable() {
         &host,
         EditorRequest::Capabilities(TargetRequest {
             track_id: Some(main_track.into()),
+            summary: None,
         }),
     );
     assert_eq!(caps["ok"], true, "{caps}");
@@ -1110,6 +1180,7 @@ fn query_projection_and_curve_contracts_are_compatible_and_actionable() {
 fn workspace_setting_drives_local_preview_files_without_server_transfer() {
     let host = HeadlessMcpHost::default();
     let dir = tempfile::tempdir().unwrap();
+    grant_permissions(&host, &[dir.path()]);
     let target = dir.path().join("工作 区");
     let set: WorkspaceRequest =
         serde_json::from_value(json!({"path": target.to_string_lossy()})).unwrap();
@@ -1118,15 +1189,14 @@ fn workspace_setting_drives_local_preview_files_without_server_transfer() {
     assert_eq!(status["configured"], true);
     assert_eq!(status["local_file_only"], true);
     let canonical = std::fs::canonicalize(&target).unwrap();
-    assert_eq!(status["path"], canonical.to_string_lossy().as_ref());
+    let canonical_text = crate::mcp::path_safety::path_string(&canonical);
+    assert_eq!(status["path"], canonical_text.as_str());
+    assert!(!status["path"].as_str().unwrap().starts_with(r"\\?\"));
 
     let ctx = execute_with_host(&host, EditorRequest::Context);
     assert_eq!(ctx["preview_transport"], "local_wav_files_only");
     assert_eq!(ctx["workspace"]["configured"], true);
-    assert_eq!(
-        ctx["workspace"]["path"],
-        canonical.to_string_lossy().as_ref()
-    );
+    assert_eq!(ctx["workspace"]["path"], canonical_text.as_str());
 
     let preview: RenderPreviewRequest = serde_json::from_value(json!({
         "start_sec": 0.0,
@@ -1140,9 +1210,8 @@ fn workspace_setting_drives_local_preview_files_without_server_transfer() {
     assert_eq!(rendered["local_file"], true);
     let path = rendered["output_wav_path"].as_str().unwrap();
     assert!(
-        std::path::Path::new(path).starts_with(&canonical),
-        "{path} must stay inside {}",
-        canonical.display()
+        std::path::Path::new(path).starts_with(std::path::Path::new(&canonical_text)),
+        "{path} must stay inside {canonical_text}"
     );
     assert!(std::path::Path::new(path).is_file());
     assert!(rendered["manifest_path"]
@@ -1185,6 +1254,7 @@ fn beat_query_and_edit_revision_ignore_analysis_only() {
 #[test]
 fn midi_mcp_create_query_edit_pitch_source_and_conflict_are_atomic() {
     let host = HeadlessMcpHost::default();
+    grant_permissions(&host, &[]);
     let (track_id, revision) = {
         let mut tl = host
             .app_state
@@ -1522,6 +1592,700 @@ fn midi_mcp_create_query_edit_pitch_source_and_conflict_are_atomic() {
 }
 
 #[test]
+fn midi_file_query_import_export_replace_preview_attach_and_bake_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let seed_path = dir.path().join("seed.mid");
+    let exported_path = dir.path().join("exported.mid");
+    let selected_path = dir.path().join("selected.mid");
+    let replacement_path = dir.path().join("replacement.mid");
+    let fixture = |name: &str, first_note: f32| -> hifishifter_kernel::midi_take::MidiTakeData {
+        serde_json::from_value(json!({
+            "name": name,
+            "notes": [
+                {"start_sec": 0.0, "end_sec": 0.5, "note": first_note, "velocity": 100, "channel": 0},
+                {"start_sec": 0.6, "end_sec": 1.0, "note": first_note + 4.0, "velocity": 80, "channel": 1}
+            ],
+            "expression": [
+                {"time_sec": 0.25, "kind": {"type": "control_change", "channel": 0, "controller": 64, "value": 127}}
+            ],
+            "length_sec": 1.2,
+            "source_bpm": 120.0,
+            "ticks_per_beat": 480,
+            "tempo_map": [{"time_sec": 0.0, "bpm": 120.0}]
+        }))
+        .unwrap()
+    };
+    std::fs::write(
+        &seed_path,
+        hifishifter_kernel::midi_export::build_midi_take_bytes(&fixture("Seed", 60.0), 120.0)
+            .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &replacement_path,
+        hifishifter_kernel::midi_export::build_midi_take_bytes(
+            &fixture("Replacement", 62.0),
+            120.0,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let host = HeadlessMcpHost::default();
+    // An edit permission alone does not grant file access: the folder must be authorized.
+    host.mcp_control
+        .set_permissions(crate::mcp::McpPermissions {
+            edit_project: true,
+            ..Default::default()
+        });
+    let revision = execute_with_host(&host, EditorRequest::Context)["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let unauthorized_query: QueryRequest =
+        serde_json::from_value(json!({"kind": "midi_file", "path": seed_path})).unwrap();
+    let unauthorized = execute_with_host(&host, EditorRequest::Query(unauthorized_query));
+    assert_eq!(unauthorized["ok"], false, "{unauthorized}");
+    assert_eq!(
+        unauthorized["code"], "MCP_PATH_NOT_ALLOWED",
+        "{unauthorized}"
+    );
+    let unauthorized_import: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "midi-unauthorized-import",
+        "operations": [{
+            "kind": "import_midi_take", "client_id": "denied", "path": seed_path,
+            "track_id": "track_main", "start_sec": 0.0, "as_pitch_source": false
+        }]
+    }))
+    .unwrap();
+    let denied = execute_with_host(&host, EditorRequest::Edit(unauthorized_import));
+    assert_eq!(denied["ok"], false, "{denied}");
+    assert_eq!(denied["code"], "MCP_PATH_NOT_ALLOWED", "{denied}");
+    assert!(host
+        .app_state
+        .timeline
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clips
+        .is_empty());
+
+    grant_permissions(&host, &[dir.path()]);
+    let query = |value: Value| -> Value {
+        execute_with_host(
+            &host,
+            EditorRequest::Query(serde_json::from_value(value).unwrap()),
+        )
+    };
+    let summary = query(json!({"kind": "midi_file", "path": seed_path}));
+    assert_eq!(summary["ok"], true, "{summary}");
+    assert_eq!(summary["data"]["note_count"], 2);
+    assert_eq!(summary["data"]["track_count"], 2);
+    assert_eq!(summary["data"]["initial_bpm"], 120.0);
+    assert_eq!(summary["data"]["has_tempo"], true);
+    assert_eq!(summary["data"]["ticks_per_beat"], 480.0);
+    assert_eq!(summary["data"]["duration_sec"], 1.0);
+    assert_eq!(
+        summary["data"]["path"],
+        crate::mcp::path_safety::path_string(&std::fs::canonicalize(&seed_path).unwrap())
+    );
+    let track_index = summary["data"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|track| track["note_count"] == 2)
+        .expect("music track summary")["index"]
+        .as_u64()
+        .unwrap();
+
+    let imported = execute_with_host(
+        &host,
+        EditorRequest::Edit(
+            serde_json::from_value(json!({
+                "expected_revision": summary["revision"],
+                "idempotency_key": "midi-file-import-1",
+                "label": "MIDI file import",
+                "operations": [{
+                    "kind": "import_midi_take",
+                    "client_id": "seed-midi",
+                    "path": seed_path,
+                    "track_id": "track_main",
+                    "start_sec": 0.5,
+                    "track_indices": [track_index],
+                    "as_pitch_source": true
+                }]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(imported["ok"], true, "{imported}");
+    assert_eq!(imported["committed"], true, "{imported}");
+    let clip_id = imported["created_ids"]["seed-midi"]
+        .as_str()
+        .expect("created clip alias")
+        .to_owned();
+    assert_eq!(imported["midi_receipts"][0]["kind"], "import_midi_take");
+    assert_eq!(imported["midi_receipts"][0]["clip_id"], clip_id);
+    assert_eq!(imported["midi_receipts"][0]["note_count"], 2);
+    assert_eq!(imported["midi_receipts"][0]["expression_count"], 1);
+    assert_eq!(
+        imported["midi_receipts"][0]["pitch_source"]["enabled"],
+        true
+    );
+    assert_eq!(imported["midi_receipts"][0]["preview"]["enabled"], false);
+    assert_eq!(imported["midi_receipts"][0]["created_clip_ids"][0], clip_id);
+
+    let take = query(json!({"kind": "midi_take", "clip_id": clip_id}));
+    assert_eq!(take["ok"], true, "{take}");
+    assert_eq!(take["data"]["note_count"], 2);
+    assert_eq!(take["data"]["pitch_source"]["enabled"], true);
+    let content_hash = take["data"]["content_hash"]
+        .as_str()
+        .expect("content hash")
+        .to_owned();
+    assert_eq!(content_hash.len(), 64);
+
+    let exported = execute_with_host(
+        &host,
+        EditorRequest::ExportMidi(
+            serde_json::from_value(json!({
+                "clip_id": clip_id,
+                "output_path": exported_path,
+                "expected_revision": imported["revision"]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(exported["ok"], true, "{exported}");
+    assert_eq!(exported["snapshot_revision"], imported["revision"]);
+    assert_eq!(exported["note_count"], 2);
+    assert_eq!(exported["expression_count"], 1);
+    assert_eq!(
+        exported["bytes_written"],
+        std::fs::metadata(&exported_path).unwrap().len()
+    );
+    assert_eq!(exported["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(
+        exported["output_path"],
+        crate::mcp::path_safety::path_string(&std::fs::canonicalize(&exported_path).unwrap())
+    );
+    assert_eq!(
+        execute_with_host(&host, EditorRequest::Context)["revision"],
+        imported["revision"],
+        "exporting MIDI must not edit the project or undo history"
+    );
+    let exported_summary = query(json!({"kind": "midi_file", "path": exported_path}));
+    assert_eq!(exported_summary["ok"], true, "{exported_summary}");
+    assert_eq!(exported_summary["data"]["note_count"], 2);
+
+    // Selecting global note indices writes only the selected note.
+    let selected = execute_with_host(
+        &host,
+        EditorRequest::ExportMidi(
+            serde_json::from_value(json!({
+                "clip_id": clip_id,
+                "note_indices": [1],
+                "output_path": selected_path,
+                "expected_revision": imported["revision"]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(selected["ok"], true, "{selected}");
+    assert_eq!(selected["note_count"], 1);
+    assert_eq!(selected["selected_note_indices"], json!([1]));
+    let selected_summary = query(json!({"kind": "midi_file", "path": selected_path}));
+    assert_eq!(selected_summary["data"]["note_count"], 1);
+
+    // Existing files are never overwritten without the explicit overwrite flag.
+    let overwrite_refused = execute_with_host(
+        &host,
+        EditorRequest::ExportMidi(
+            serde_json::from_value(json!({
+                "clip_id": clip_id,
+                "output_path": exported_path,
+                "expected_revision": imported["revision"]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(overwrite_refused["ok"], false, "{overwrite_refused}");
+    assert_eq!(
+        overwrite_refused["code"], "MCP_OVERWRITE_DENIED",
+        "{overwrite_refused}"
+    );
+
+    // Export -> re-import round-trip keeps notes, velocities, channels, CC and tempo.
+    let reimported = execute_with_host(
+        &host,
+        EditorRequest::Edit(
+            serde_json::from_value(json!({
+                "expected_revision": imported["revision"],
+                "idempotency_key": "midi-file-reimport-1",
+                "operations": [{
+                    "kind": "import_midi_take",
+                    "client_id": "roundtrip",
+                    "path": exported_path,
+                    "track_id": "track_main",
+                    "start_sec": 2.0,
+                    "as_pitch_source": false
+                }]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(reimported["ok"], true, "{reimported}");
+    let roundtrip_clip_id = reimported["created_ids"]["roundtrip"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let roundtrip_take = query(json!({"kind": "midi_take", "clip_id": roundtrip_clip_id}));
+    assert_eq!(roundtrip_take["data"]["note_count"], 2);
+    assert_eq!(roundtrip_take["data"]["expression_count"], 1);
+    assert_eq!(roundtrip_take["data"]["pitch_source"]["enabled"], false);
+    assert_eq!(roundtrip_take["data"]["preview"]["enabled"], true);
+    assert_eq!(roundtrip_take["data"]["source_bpm"], 120.0);
+    assert_eq!(roundtrip_take["data"]["ticks_per_beat"], 480);
+    assert_eq!(roundtrip_take["data"]["tempo_map_count"], 1);
+    let roundtrip_notes = query(json!({
+        "kind": "midi_notes", "clip_id": roundtrip_clip_id, "limit": 10
+    }));
+    assert_eq!(roundtrip_notes["data"]["notes"][0]["note"], 60.0);
+    assert_eq!(roundtrip_notes["data"]["notes"][0]["velocity"], 100);
+    assert_eq!(roundtrip_notes["data"]["notes"][0]["channel"], 0);
+    assert_eq!(roundtrip_notes["data"]["notes"][1]["note"], 64.0);
+    assert_eq!(roundtrip_notes["data"]["notes"][1]["velocity"], 80);
+    assert_eq!(roundtrip_notes["data"]["notes"][1]["channel"], 1);
+    let roundtrip_expression = query(json!({
+        "kind": "midi_expression", "clip_id": roundtrip_clip_id
+    }));
+    assert_eq!(roundtrip_expression["data"]["total"], 1);
+    assert_eq!(
+        roundtrip_expression["data"]["events"][0]["kind"]["type"],
+        "control_change"
+    );
+    assert_eq!(
+        roundtrip_expression["data"]["events"][0]["kind"]["controller"],
+        64
+    );
+    assert_eq!(
+        roundtrip_expression["data"]["events"][0]["kind"]["value"],
+        127
+    );
+
+    // Preview settings are patch-style, affect only audition, and keep the content hash.
+    let preview_edit = execute_with_host(
+        &host,
+        EditorRequest::Edit(
+            serde_json::from_value(json!({
+                "expected_revision": reimported["revision"],
+                "idempotency_key": "midi-preview-1",
+                "operations": [{
+                    "kind": "set_midi_preview",
+                    "clip_id": clip_id,
+                    "enabled": true,
+                    "gain_db": -6.0,
+                    "timbre": "triangle",
+                    "polyphony": 8,
+                    "channels": 3
+                }]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(preview_edit["ok"], true, "{preview_edit}");
+    assert_eq!(preview_edit["midi_receipts"][0]["kind"], "set_midi_preview");
+    let preview = &preview_edit["midi_receipts"][0]["preview"];
+    assert_eq!(preview["enabled"], true);
+    assert_eq!(preview["gain_db"], -6.0);
+    assert_eq!(preview["timbre"], "triangle");
+    assert_eq!(preview["polyphony"], 8);
+    assert_eq!(preview["channels"], 3);
+    assert_eq!(
+        preview_edit["midi_receipts"][0]["content_hash"],
+        content_hash
+    );
+    assert_eq!(preview_edit["midi_receipts"][0]["content_changed"], false);
+
+    let fingerprint = || {
+        hifishifter_kernel::state::timeline_fingerprint(
+            &host
+                .app_state
+                .timeline
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    };
+    let before_replace = fingerprint();
+    let bad_hash = execute_with_host(
+        &host,
+        EditorRequest::Edit(
+            serde_json::from_value(json!({
+                "expected_revision": preview_edit["revision"],
+                "idempotency_key": "midi-replace-bad-hash",
+                "operations": [{
+                    "kind": "replace_midi_take",
+                    "clip_id": clip_id,
+                    "expected_content_hash": "0".repeat(64),
+                    "path": replacement_path
+                }]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(bad_hash["ok"], false, "{bad_hash}");
+    assert_eq!(bad_hash["code"], "MIDI_CONTENT_CONFLICT", "{bad_hash}");
+    assert_eq!(fingerprint(), before_replace);
+
+    let stale_revision = execute_with_host(
+        &host,
+        EditorRequest::Edit(
+            serde_json::from_value(json!({
+                "expected_revision": imported["revision"],
+                "idempotency_key": "midi-replace-stale-revision",
+                "operations": [{
+                    "kind": "replace_midi_take",
+                    "clip_id": clip_id,
+                    "expected_content_hash": content_hash,
+                    "path": replacement_path
+                }]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(stale_revision["ok"], false, "{stale_revision}");
+    assert_eq!(
+        stale_revision["code"], "REVISION_CONFLICT",
+        "{stale_revision}"
+    );
+    assert_eq!(fingerprint(), before_replace);
+
+    let replaced = execute_with_host(
+        &host,
+        EditorRequest::Edit(
+            serde_json::from_value(json!({
+                "expected_revision": preview_edit["revision"],
+                "idempotency_key": "midi-replace-1",
+                "operations": [{
+                    "kind": "replace_midi_take",
+                    "clip_id": clip_id,
+                    "expected_content_hash": content_hash,
+                    "path": replacement_path,
+                    "track_indices": [track_index]
+                }]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(replaced["ok"], true, "{replaced}");
+    let replace_receipt = &replaced["midi_receipts"][0];
+    assert_eq!(replace_receipt["kind"], "replace_midi_take");
+    assert_eq!(replace_receipt["note_count"], 2);
+    assert_eq!(replace_receipt["previous_content_hash"], content_hash);
+    assert_ne!(replace_receipt["content_hash"], content_hash);
+    assert_eq!(replace_receipt["pitch_source"]["enabled"], true);
+    assert_eq!(replace_receipt["preview"]["gain_db"], -6.0);
+    assert_eq!(replace_receipt["preview"]["timbre"], "triangle");
+    assert_eq!(replace_receipt["preview"]["polyphony"], 8);
+    assert_eq!(replace_receipt["preview"]["channels"], 3);
+    let replaced_take = query(json!({"kind": "midi_take", "clip_id": clip_id}));
+    assert_eq!(replaced_take["data"]["note_count"], 2);
+    let replaced_notes = query(json!({"kind": "midi_notes", "clip_id": clip_id}));
+    assert_eq!(replaced_notes["data"]["notes"][0]["note"], 62.0);
+    assert_eq!(replaced_notes["data"]["notes"][1]["note"], 66.0);
+
+    // Attach the MIDI take to an audio clip, then bake the derived pitch source.
+    let wav_path = dir.path().join("voice.wav");
+    write_sine_wav(&wav_path, 220.0, 1.0);
+    let voice_import = execute_with_host(
+        &host,
+        EditorRequest::Edit(
+            serde_json::from_value(json!({
+                "expected_revision": replaced["revision"],
+                "idempotency_key": "midi-attach-target-import",
+                "operations": [{
+                    "kind": "import_clip",
+                    "client_id": "voice",
+                    "track_id": "track_main",
+                    "path": wav_path,
+                    "start_sec": 0.0
+                }]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(voice_import["ok"], true, "{voice_import}");
+    let voice_clip_id = voice_import["created_ids"]["voice"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let attached = execute_with_host(
+        &host,
+        EditorRequest::Edit(
+            serde_json::from_value(json!({
+                "expected_revision": voice_import["revision"],
+                "idempotency_key": "midi-attach-1",
+                "operations": [{
+                    "kind": "attach_midi_pitch_source",
+                    "clip_id": voice_clip_id,
+                    "source_clip_id": clip_id,
+                    "options": {"channels": 3, "flatten": "lowest", "fill_gaps": true}
+                }]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(attached["ok"], true, "{attached}");
+    assert_eq!(
+        attached["midi_receipts"][0]["kind"],
+        "attach_midi_pitch_source"
+    );
+    let attached_take = query(json!({"kind": "midi_take", "clip_id": voice_clip_id}));
+    assert_eq!(attached_take["ok"], true, "{attached_take}");
+    assert_eq!(attached_take["data"]["note_count"], 2);
+    assert_eq!(attached_take["data"]["pitch_source"]["enabled"], true);
+    assert_eq!(
+        attached_take["data"]["pitch_source"]["options"]["channels"],
+        3
+    );
+    assert_eq!(
+        attached_take["data"]["pitch_source"]["options"]["flatten"],
+        "lowest"
+    );
+    assert_eq!(
+        attached_take["data"]["pitch_source"]["options"]["fill_gaps"],
+        true
+    );
+    assert_eq!(attached_take["data"]["pitch_target"]["kind"], "clip");
+    assert_eq!(attached_take["data"]["pitch_target"]["clip_id"], clip_id);
+    assert_eq!(attached_take["data"]["preview"]["enabled"], false);
+
+    let baked = execute_with_host(
+        &host,
+        EditorRequest::Edit(
+            serde_json::from_value(json!({
+                "expected_revision": attached["revision"],
+                "idempotency_key": "midi-bake-1",
+                "label": "Bake pitch source",
+                "operations": [{
+                    "kind": "bake_midi_pitch_source",
+                    "source_clip_id": voice_clip_id,
+                    "expected_content_hash": attached_take["data"]["content_hash"],
+                    "target": "same_track",
+                    "name": "Baked"
+                }]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(baked["ok"], true, "{baked}");
+    let bake_receipt = &baked["midi_receipts"][0];
+    assert_eq!(bake_receipt["kind"], "bake_midi_pitch_source");
+    let baked_clip_id = bake_receipt["clip_id"]
+        .as_str()
+        .expect("baked clip id")
+        .to_owned();
+    assert_eq!(bake_receipt["created_clip_ids"][0], baked_clip_id);
+    assert!(baked["created_clip_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|id| id == &json!(baked_clip_id)));
+    let baked_take = query(json!({"kind": "midi_take", "clip_id": baked_clip_id}));
+    assert_eq!(baked_take["ok"], true, "{baked_take}");
+    assert_eq!(baked_take["data"]["pitch_source"]["enabled"], true);
+    assert_eq!(baked_take["data"]["name"], "Baked");
+    assert!(baked_take["data"]["note_count"].as_u64().unwrap() > 0);
+
+    // The whole bake batch is one undo step and reports its Agent source and label.
+    let undo = execute_with_host(
+        &host,
+        EditorRequest::History(
+            serde_json::from_value(json!({
+                "expected_revision": baked["revision"],
+                "action": "undo"
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(undo["ok"], true, "{undo}");
+    assert_eq!(undo["undone_step"]["source"], "agent");
+    assert_eq!(undo["undone_step"]["detail_label"], "Bake pitch source");
+    let after_undo = query(json!({"kind": "midi_take", "clip_id": baked_clip_id}));
+    assert_eq!(after_undo["ok"], false, "{after_undo}");
+    assert_eq!(after_undo["code"], "CLIP_NOT_FOUND", "{after_undo}");
+}
+
+#[test]
+fn midi_file_budgets_and_import_write_limits_are_enforced_before_mutation() {
+    use hifishifter_kernel::midi_import::MidiNoteEvent;
+    use hifishifter_kernel::midi_take::{MidiExpressionEvent, MidiExpressionKind, MidiTakeData};
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = HeadlessMcpHost::default();
+    grant_permissions(&host, &[dir.path()]);
+    let query = |path: &std::path::Path| -> Value {
+        execute_with_host(
+            &host,
+            EditorRequest::Query(
+                serde_json::from_value(json!({"kind": "midi_file", "path": path})).unwrap(),
+            ),
+        )
+    };
+    let revision = execute_with_host(&host, EditorRequest::Context)["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let fingerprint = || {
+        hifishifter_kernel::state::timeline_fingerprint(
+            &host
+                .app_state
+                .timeline
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    };
+    let baseline = fingerprint();
+
+    let notes: Vec<MidiNoteEvent> = (0..MIDI_MAX_NOTES_PER_EDIT + 1)
+        .map(|index| MidiNoteEvent {
+            start_sec: index as f64 * 0.001,
+            end_sec: index as f64 * 0.001 + 0.0005,
+            note: 60.0,
+            velocity: 100,
+            channel: 0,
+            muted: false,
+            release_velocity: 0,
+        })
+        .collect();
+    let too_many_notes_path = dir.path().join("too_many_notes.mid");
+    let note_data = MidiTakeData::new_midi_take(notes, 10.0, "Too many notes".to_owned());
+    std::fs::write(
+        &too_many_notes_path,
+        hifishifter_kernel::midi_export::build_midi_take_bytes(&note_data, 120.0).unwrap(),
+    )
+    .unwrap();
+    let note_summary = query(&too_many_notes_path);
+    assert_eq!(note_summary["ok"], true, "{note_summary}");
+    assert_eq!(
+        note_summary["data"]["note_count"],
+        MIDI_MAX_NOTES_PER_EDIT + 1
+    );
+    let rejected_notes = execute_with_host(
+        &host,
+        EditorRequest::Edit(
+            serde_json::from_value(json!({
+                "expected_revision": revision,
+                "idempotency_key": "midi-import-too-many-notes",
+                "operations": [{
+                    "kind": "import_midi_take",
+                    "client_id": "too-many-notes",
+                    "path": too_many_notes_path,
+                    "track_id": "track_main",
+                    "start_sec": 0.0,
+                    "as_pitch_source": false
+                }]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(rejected_notes["ok"], false, "{rejected_notes}");
+    assert_eq!(
+        rejected_notes["code"], "MCP_RESOURCE_LIMIT",
+        "{rejected_notes}"
+    );
+    assert_eq!(rejected_notes["details"]["reason"], "midi_budget_exceeded");
+    assert_eq!(rejected_notes["details"]["scope"], "notes");
+    assert_eq!(rejected_notes["details"]["limit"], MIDI_MAX_NOTES_PER_EDIT);
+    assert_eq!(fingerprint(), baseline);
+
+    let too_many_events_path = dir.path().join("too_many_events.mid");
+    let mut event_data = MidiTakeData::new_midi_take(
+        vec![MidiNoteEvent {
+            start_sec: 0.0,
+            end_sec: 0.5,
+            note: 60.0,
+            velocity: 100,
+            channel: 0,
+            muted: false,
+            release_velocity: 0,
+        }],
+        1.0,
+        "Too many events".to_owned(),
+    );
+    event_data.expression = (0..MIDI_MAX_EXPRESSION_EVENTS_PER_EDIT + 1)
+        .map(|index| MidiExpressionEvent {
+            time_sec: index as f64 * 0.0001,
+            kind: MidiExpressionKind::ControlChange {
+                channel: 0,
+                controller: 11,
+                value: (index % 128) as u8,
+            },
+        })
+        .collect();
+    event_data.refresh_hash();
+    std::fs::write(
+        &too_many_events_path,
+        hifishifter_kernel::midi_export::build_midi_take_bytes(&event_data, 120.0).unwrap(),
+    )
+    .unwrap();
+    let event_summary = query(&too_many_events_path);
+    assert_eq!(event_summary["ok"], true, "{event_summary}");
+    let rejected_events = execute_with_host(
+        &host,
+        EditorRequest::Edit(
+            serde_json::from_value(json!({
+                "expected_revision": revision,
+                "idempotency_key": "midi-import-too-many-events",
+                "operations": [{
+                    "kind": "import_midi_take",
+                    "client_id": "too-many-events",
+                    "path": too_many_events_path,
+                    "track_id": "track_main",
+                    "start_sec": 0.0,
+                    "as_pitch_source": false
+                }]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(rejected_events["ok"], false, "{rejected_events}");
+    assert_eq!(
+        rejected_events["code"], "MCP_RESOURCE_LIMIT",
+        "{rejected_events}"
+    );
+    assert_eq!(rejected_events["details"]["reason"], "midi_budget_exceeded");
+    assert_eq!(rejected_events["details"]["scope"], "expression_events");
+    assert_eq!(
+        rejected_events["details"]["limit"],
+        MIDI_MAX_EXPRESSION_EVENTS_PER_EDIT
+    );
+    assert_eq!(fingerprint(), baseline);
+
+    let too_big_path = dir.path().join("too_big.mid");
+    let file = std::fs::File::create(&too_big_path).unwrap();
+    file.set_len(MAX_MIDI_FILE_BYTES + 1).unwrap();
+    drop(file);
+    let size_rejected = query(&too_big_path);
+    assert_eq!(size_rejected["ok"], false, "{size_rejected}");
+    assert_eq!(
+        size_rejected["code"], "MCP_RESOURCE_LIMIT",
+        "{size_rejected}"
+    );
+    assert_eq!(size_rejected["details"]["reason"], "midi_budget_exceeded");
+    assert_eq!(size_rejected["details"]["scope"], "file_bytes");
+    assert_eq!(size_rejected["details"]["limit"], MAX_MIDI_FILE_BYTES);
+    assert_eq!(fingerprint(), baseline);
+    assert!(host
+        .app_state
+        .timeline
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clips
+        .is_empty());
+}
+
+#[test]
 fn loose_wav_plan_preview_apply_replace_and_media_guards() {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("か.wav");
@@ -1529,6 +2293,7 @@ fn loose_wav_plan_preview_apply_replace_and_media_guards() {
     write_sine_wav(&a, 220., 1.);
     write_sine_wav(&b, 330., 1.);
     let host = HeadlessMcpHost::default();
+    grant_permissions(&host, &[dir.path()]);
     let track = host
         .app_state
         .timeline
@@ -1676,6 +2441,7 @@ fn arrangement_automation_and_partial_replacement_preserve_other_units() {
     let wav = dir.path().join("continuous.wav");
     write_sine_wav(&wav, 440., 1.);
     let host = HeadlessMcpHost::default();
+    grant_permissions(&host, &[]);
     let root = {
         let mut tl = host
             .app_state
@@ -1772,4 +2538,354 @@ fn arrangement_automation_and_partial_replacement_preserve_other_units() {
     assert_eq!(tl.clips.len(), 2);
     assert!(tl.clips.iter().any(|c| left == &c.id));
     assert!(!tl.clips.iter().any(|c| right == &c.id));
+}
+
+#[test]
+fn permission_switches_gate_edit_history_ui_and_review_before_side_effects() {
+    let host = HeadlessMcpHost::default();
+    let ctx = execute_with_host(&host, EditorRequest::Context);
+    assert_eq!(ctx["permissions"]["edit_project"], false);
+    assert_eq!(ctx["permissions"]["control_ui"], false);
+    assert_eq!(ctx["permissions"]["allow_overwrite"], false);
+    let revision = ctx["revision"].as_str().unwrap().to_string();
+    let fingerprint = || {
+        hifishifter_kernel::state::timeline_fingerprint(
+            &host
+                .app_state
+                .timeline
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    };
+    let before = fingerprint();
+
+    let edit = |key: &str| -> EditRequest {
+        serde_json::from_value(json!({
+            "expected_revision": revision,
+            "idempotency_key": key,
+            "operations": [{
+                "kind": "patch_track",
+                "track_id": "track_main",
+                "patch": { "volume": 0.42 }
+            }]
+        }))
+        .unwrap()
+    };
+    let denied = execute_with_host(&host, EditorRequest::Edit(edit("readonly-1")));
+    assert_eq!(denied["ok"], false);
+    assert_eq!(denied["code"], "MCP_READ_ONLY", "{denied}");
+    assert_eq!(denied["details"]["permission"], "edit_project");
+    assert_eq!(denied["details"]["retryable"], false);
+    assert!(denied["details"]["next_action"]
+        .as_str()
+        .is_some_and(|next| next.contains("Agent MCP")));
+    assert_eq!(
+        fingerprint(),
+        before,
+        "denied edit must not touch the timeline"
+    );
+
+    let notebook: NotebookRequest = serde_json::from_value(json!({
+        "action": {
+            "kind": "upsert_agent_section",
+            "section_id": "gate",
+            "title": "Gate",
+            "markdown_body": "blocked"
+        }
+    }))
+    .unwrap();
+    let denied_notebook = execute_with_host(&host, EditorRequest::Notebook(notebook.clone()));
+    assert_eq!(
+        denied_notebook["code"], "MCP_READ_ONLY",
+        "{denied_notebook}"
+    );
+    assert!(host
+        .app_state
+        .project
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .notes_markdown
+        .is_empty());
+
+    let history: HistoryRequest =
+        serde_json::from_value(json!({"expected_revision": revision, "action": "undo"})).unwrap();
+    assert_eq!(
+        execute_with_host(&host, EditorRequest::History(history))["code"],
+        "MCP_READ_ONLY"
+    );
+    let settings: SettingsRequest = serde_json::from_value(json!({
+        "change": {
+            "action": "set_project_stretch",
+            "expected_revision": revision,
+            "algorithm_override": null,
+            "hifigan_mel_stretch_override": null
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        execute_with_host(&host, EditorRequest::Settings(settings))["code"],
+        "MCP_READ_ONLY"
+    );
+    let review: VoicebankReviewRequest = serde_json::from_value(json!({
+        "library_id": "not-loaded",
+        "patch": { "review_state": "needs_review" }
+    }))
+    .unwrap();
+    assert_eq!(
+        execute_with_host(&host, EditorRequest::VoicebankReview(review))["code"],
+        "MCP_READ_ONLY"
+    );
+
+    // Read-only surfaces stay available while the connection is read-only.
+    let read_settings: SettingsRequest =
+        serde_json::from_value(json!({"change": {"action": "read"}})).unwrap();
+    assert_eq!(
+        execute_with_host(&host, EditorRequest::Settings(read_settings))["ok"],
+        true
+    );
+    let read_notebook: NotebookRequest =
+        serde_json::from_value(json!({"action": {"kind": "read"}})).unwrap();
+    assert_eq!(
+        execute_with_host(&host, EditorRequest::Notebook(read_notebook))["ok"],
+        true
+    );
+    let view_read: ViewRequest = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(
+        execute_with_host(&host, EditorRequest::View(view_read))["ok"],
+        true
+    );
+
+    let view_write: ViewRequest = serde_json::from_value(json!({"tool_mode": "draw"})).unwrap();
+    let denied_view = execute_with_host(&host, EditorRequest::View(view_write.clone()));
+    assert_eq!(
+        denied_view["code"], "MCP_UI_CONTROL_DISABLED",
+        "{denied_view}"
+    );
+    assert_eq!(denied_view["details"]["permission"], "control_ui");
+    assert_eq!(
+        host.last_view.lock().unwrap_or_else(|e| e.into_inner())["tool_mode"],
+        "select",
+        "a denied view write must not change the editor view"
+    );
+    let transport: TransportRequest =
+        serde_json::from_value(json!({"action": "seek", "position_sec": 1.25})).unwrap();
+    let denied_transport = execute_with_host(&host, EditorRequest::Transport(transport.clone()));
+    assert_eq!(denied_transport["code"], "MCP_UI_CONTROL_DISABLED");
+    assert_eq!(
+        host.app_state
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .playhead_sec,
+        0.0
+    );
+
+    // Enabling edit_project immediately allows writes (and still blocks UI control).
+    host.mcp_control
+        .set_permissions(crate::mcp::McpPermissions {
+            edit_project: true,
+            ..Default::default()
+        });
+    let applied = execute_with_host(&host, EditorRequest::Edit(edit("readonly-1")));
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert_eq!(applied["committed"], true, "{applied}");
+    let after_edit = fingerprint();
+    assert_ne!(after_edit, before);
+    let written = execute_with_host(&host, EditorRequest::Notebook(notebook));
+    assert_eq!(written["ok"], true, "{written}");
+    assert_eq!(
+        execute_with_host(&host, EditorRequest::View(view_write))["code"],
+        "MCP_UI_CONTROL_DISABLED"
+    );
+
+    // Revoking edit_project blocks the next write again.
+    host.mcp_control
+        .set_permissions(crate::mcp::McpPermissions::default());
+    let next_revision = applied["revision"].as_str().unwrap().to_string();
+    let second: EditRequest = serde_json::from_value(json!({
+        "expected_revision": next_revision,
+        "idempotency_key": "readonly-2",
+        "operations": [{
+            "kind": "patch_track",
+            "track_id": "track_main",
+            "patch": { "volume": 0.31 }
+        }]
+    }))
+    .unwrap();
+    let denied_again = execute_with_host(&host, EditorRequest::Edit(second));
+    assert_eq!(denied_again["code"], "MCP_READ_ONLY", "{denied_again}");
+    assert_eq!(fingerprint(), after_edit, "revoked edits must not commit");
+
+    // Enabling control_ui allows view writes and transport, without enabling edits.
+    host.mcp_control
+        .set_permissions(crate::mcp::McpPermissions {
+            control_ui: true,
+            ..Default::default()
+        });
+    let view_write: ViewRequest = serde_json::from_value(json!({"tool_mode": "draw"})).unwrap();
+    let allowed_view = execute_with_host(&host, EditorRequest::View(view_write));
+    assert_eq!(allowed_view["ok"], true, "{allowed_view}");
+    assert_eq!(allowed_view["tool_mode"], "draw");
+    let allowed_transport = execute_with_host(&host, EditorRequest::Transport(transport));
+    assert_eq!(allowed_transport["ok"], true, "{allowed_transport}");
+    assert_eq!(allowed_transport["playhead_sec"], 1.25);
+}
+
+#[tokio::test]
+async fn wait_ready_awaits_async_timer_without_blocking_worker() {
+    let host = HeadlessMcpHost::default();
+    let wait: WaitRequest = serde_json::from_value(json!({
+        "targets": ["gui_view"],
+        "timeout_ms": 60
+    }))
+    .unwrap();
+    let started = std::time::Instant::now();
+    let ticked_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let ticked_ms_for_task = ticked_ms.clone();
+    let (value, _) = tokio::join!(
+        async { run(&host, None, EditorRequest::Wait(wait)).await.unwrap() },
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            ticked_ms_for_task.store(
+                started.elapsed().as_millis() as u64,
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        }
+    );
+    assert_eq!(value["ok"], true, "{value}");
+    assert_eq!(value["timed_out"], true, "{value}");
+    assert_eq!(value["timeout_code"], "WAIT_TIMEOUT");
+    let tick_ms = ticked_ms.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        tick_ms < 45,
+        "the async tick was delayed by the wait loop ({tick_ms}ms); wait must not block the runtime"
+    );
+    assert!(started.elapsed() >= std::time::Duration::from_millis(55));
+}
+
+#[test]
+fn export_audio_supports_mp3_flac_and_rejects_format_quality_mismatches() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav_in = dir.path().join("export-source.wav");
+    write_sine_wav(&wav_in, 440.0, 0.4);
+
+    let host = HeadlessMcpHost::default();
+    grant_permissions(&host, &[dir.path()]);
+    let context = execute_with_host(&host, EditorRequest::Context);
+    let revision = context["revision"].as_str().unwrap().to_string();
+    let edit: EditRequest = serde_json::from_value(json!({
+        "expected_revision": revision,
+        "idempotency_key": "export-format-import",
+        "operations": [{
+            "kind": "import_clip",
+            "client_id": "tone",
+            "track_id": "track_main",
+            "path": wav_in.to_string_lossy(),
+            "start_sec": 0.0,
+            "length_sec": 0.4
+        }]
+    }))
+    .unwrap();
+    assert_eq!(
+        execute_with_host(&host, EditorRequest::Edit(edit))["ok"],
+        true
+    );
+
+    let mp3_path = dir.path().join("out.mp3");
+    let mp3: ExportAudioRequest = serde_json::from_value(json!({
+        "output_path": mp3_path.to_string_lossy(),
+        "track_ids": ["track_main"],
+        "start_sec": 0.0,
+        "end_sec": 0.4,
+        "sample_rate": 44100,
+        "apply_pitch_edit": false,
+        "format": "mp3",
+        "quality": {"mp3_bitrate": {"mode": "cbr", "bitrate_kbps": 128}}
+    }))
+    .unwrap();
+    let mp3_result = execute_with_host(&host, EditorRequest::ExportAudio(mp3));
+    assert_eq!(mp3_result["ok"], true, "{mp3_result}");
+    assert!(mp3_path.is_file());
+    assert!(std::fs::metadata(&mp3_path).unwrap().len() > 1000);
+
+    let flac_path = dir.path().join("out.flac");
+    let flac: ExportAudioRequest = serde_json::from_value(json!({
+        "output_path": flac_path.to_string_lossy(),
+        "track_ids": ["track_main"],
+        "start_sec": 0.0,
+        "end_sec": 0.4,
+        "sample_rate": 44100,
+        "apply_pitch_edit": false,
+        "format": "flac",
+        "quality": {"bit_depth": "i24", "flac_compression_level": 4}
+    }))
+    .unwrap();
+    let flac_result = execute_with_host(&host, EditorRequest::ExportAudio(flac));
+    assert_eq!(flac_result["ok"], true, "{flac_result}");
+    assert_eq!(&std::fs::read(&flac_path).unwrap()[..4], b"fLaC");
+
+    let mismatch_path = dir.path().join("mismatch.wav");
+    let mismatch: ExportAudioRequest = serde_json::from_value(json!({
+        "output_path": mismatch_path.to_string_lossy(),
+        "track_ids": ["track_main"],
+        "start_sec": 0.0,
+        "end_sec": 0.4,
+        "sample_rate": 44100,
+        "format": "mp3"
+    }))
+    .unwrap();
+    let rejected = execute_with_host(&host, EditorRequest::ExportAudio(mismatch));
+    assert_eq!(rejected["code"], "INVALID_ARGUMENT", "{rejected}");
+    assert!(!mismatch_path.exists());
+
+    let wrong_quality: ExportAudioRequest = serde_json::from_value(json!({
+        "output_path": dir.path().join("wrong-quality.wav").to_string_lossy(),
+        "track_ids": ["track_main"],
+        "start_sec": 0.0,
+        "end_sec": 0.4,
+        "sample_rate": 44100,
+        "quality": {"mp3_bitrate": {"mode": "cbr", "bitrate_kbps": 128}}
+    }))
+    .unwrap();
+    let wrong_quality_result = execute_with_host(&host, EditorRequest::ExportAudio(wrong_quality));
+    assert_eq!(
+        wrong_quality_result["code"], "INVALID_ARGUMENT",
+        "{wrong_quality_result}"
+    );
+
+    let bad_mp3_rate: ExportAudioRequest = serde_json::from_value(json!({
+        "output_path": dir.path().join("bad-rate.mp3").to_string_lossy(),
+        "track_ids": ["track_main"],
+        "start_sec": 0.0,
+        "end_sec": 0.4,
+        "sample_rate": 96000,
+        "format": "mp3"
+    }))
+    .unwrap();
+    let bad_mp3_rate_result = execute_with_host(&host, EditorRequest::ExportAudio(bad_mp3_rate));
+    assert_eq!(
+        bad_mp3_rate_result["code"], "INVALID_ARGUMENT",
+        "{bad_mp3_rate_result}"
+    );
+    assert_eq!(
+        bad_mp3_rate_result["details"]["reason"],
+        "mp3_unsupported_sample_rate"
+    );
+}
+
+#[test]
+fn hfs_project_status_is_read_only_and_mutations_require_edit_permission() {
+    let host = HeadlessMcpHost::default();
+    let status: ProjectRequest =
+        serde_json::from_value(json!({"action": {"kind": "status"}})).unwrap();
+    let read = execute_with_host(&host, EditorRequest::Project(status));
+    assert_eq!(read["ok"], true, "{read}");
+    assert_eq!(read["action"], "status");
+    assert!(read["revision"].is_string());
+
+    let new_project: ProjectRequest =
+        serde_json::from_value(json!({"action": {"kind": "new"}})).unwrap();
+    let denied = execute_with_host(&host, EditorRequest::Project(new_project));
+    assert_eq!(denied["code"], "MCP_READ_ONLY", "{denied}");
+    assert_eq!(denied["details"]["permission"], "edit_project");
 }

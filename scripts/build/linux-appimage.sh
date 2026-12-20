@@ -104,6 +104,19 @@ case "$HFS_APP_ARCH" in
         ;;
 esac
 
+# MCP docs, schemas and skill scripts are user-facing product files staged by bundle.resources.
+# Keep the complete manifest list here so a pruned or stale AppDir cannot silently ship without
+# them; `cmd_verify` below reports the exact missing path.
+REQUIRED_DOC_FILES=(
+    "usr/lib/HiFiShifter/docs/mcp.md"
+    "usr/lib/HiFiShifter/docs/mcp-api-reference.md"
+    "usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json"
+    "usr/lib/HiFiShifter/docs/schemas/voicebank-marks.schema.json"
+    "usr/lib/HiFiShifter/skills/hfs-use/SKILL.md"
+    "usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py"
+)
+REQUIRED_FILES+=("${REQUIRED_DOC_FILES[@]}")
+
 # Libraries the host must provide — not one may remain in the bundle (globs, applied to the top
 # level of usr/lib and usr/lib64).
 #

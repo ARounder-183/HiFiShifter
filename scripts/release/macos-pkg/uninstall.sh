@@ -2,34 +2,35 @@
 #
 # HiFiShifter macOS uninstaller.
 #
-# [Why this is a package and not a shell script in a README] macOS has no "Add or Remove
+# [Why this is an app and not a shell script in a README] macOS has no "Add or Remove
 # Programs". An app installed by a pkg is removed with pkgutil and rm by whoever knows the
-# paths — which is nobody. A product archive wrapping this one script gives the user what
-# Windows users already have: a wizard with a welcome page, a list of exactly what will be
-# removed, a conclusion, and the elevation needed to write outside /Applications. It is
-# published next to the installer and also installed into the payload directory, so the
-# person who deleted the download still has it.
+# paths — which is nobody. Uninstall HiFiShifter.app gives the user what Windows users
+# already have: a window with a list of exactly what will be removed, the elevation needed
+# to write outside /Applications, and a clear result. The app is installed by the unified
+# package (and published as -uninstaller.zip), so the person who deleted the download still
+# has it.
 #
-# [Why there are no choices] The macOS install is one installation: one app, one plug-in
-# pair, one shared model store. "Keep the weights for later" would leave gigabytes behind
-# that no app and no plug-in can read.
+# [Why the app exists at all] A pkg cannot say "Uninstall": Installer.app supplies the title
+# prefix, the Standard Install page and the Install button, and no Distribution XML field
+# changes them. This script is the one removal engine behind that app.
 #
 # [Why `set -e` is absent] Every step is "remove it if it exists". A missing path is the
 # normal case (a user who never installed CLAP), and aborting halfway would leave a machine
-# that is neither installed nor clean.
+# that is neither installed nor clean. Failures are counted instead: the script exits 1 when
+# any path survived, which is what makes the app show its failure page and log.
 #
 # [Why the receipts are forgotten] A leftover receipt makes `pkgutil --pkgs` claim a
-# package is still installed, and the next installer treats the machine as an upgrade. This
-# script's own receipt cannot be removed from here — Installer writes it after the script
-# returns — so the line below clears it on any later run instead. One invisible receipt is
-# the price of using Installer at all.
+# package is still installed, and the next installer treats the machine as an upgrade. The
+# uninstaller pkg of earlier releases also left its own receipt; forgetting it here cleans
+# up after an upgrade.
 #
-# [Why the payload directory goes last] The published uninstaller is *inside* that
-# directory; deleting it before the rest of the work is done means deleting the package
-# Installer is currently running from. Installer has already expanded it by now, but the
-# order costs nothing and removes the question.
+# [Why this app goes last] This script lives inside Uninstall HiFiShifter.app. Deleting the
+# bundle before the rest of the work is done would remove the script the running bash is
+# still reading; the order costs nothing and removes the question.
 
 set -u
+
+failures=0
 
 log() { printf '[HiFiShifter uninstall] %s\n' "$*"; }
 
@@ -39,6 +40,7 @@ remove() {
         log "removed $1"
     else
         log "could not remove $1"
+        failures=$((failures + 1))
     fi
 }
 
@@ -48,9 +50,9 @@ remove "/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3"
 remove "/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap"
 
 # ── Receipts ────────────────────────────────────────────────────────────────
-# The first five are the component packages of the current product archive; the last two are
-# the single-package installers of earlier releases, forgotten so an upgrade does not leave
-# receipts for packages that no longer exist.
+# The first four are the component packages of the current product archive; the uninstaller
+# receipt and the two single-package identifiers belong to earlier releases, forgotten so an
+# upgrade does not leave receipts for packages that no longer exist.
 for identifier in \
     com.arounder.hifishifter.app \
     com.arounder.hifishifter.models \
@@ -63,9 +65,10 @@ for identifier in \
 done
 
 # ── Per-user data ───────────────────────────────────────────────────────────
-# [Why the console user instead of $HOME] Installer runs as root, so $HOME is /var/root. The
-# files to clean belong to the person who is logged in, and /dev/console names them.
-# SUDO_USER is the CI path (`sudo installer -pkg ...`), where /dev/console belongs to root.
+# [Why the console user instead of $HOME] This script runs as root (the app uses
+# `do shell script ... with administrator privileges`), so $HOME is /var/root. The files to
+# clean belong to the person who is logged in, and /dev/console names them. SUDO_USER is the
+# CI path (`sudo bash .../uninstall.sh`), where /dev/console belongs to root.
 target_user=""
 if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
     target_user="$SUDO_USER"
@@ -108,7 +111,16 @@ else
     log "no logged-in user found; per-user caches and settings were left alone"
 fi
 
-# ── The shared payload directory (models, licences, this installer's own copy) ──
+# ── The shared payload directory (models and licences) ────────────────────────
 remove "/Library/Application Support/HiFiShifter"
+
+# ── This app itself ──────────────────────────────────────────────────────────
+# Last: the script lives inside this bundle, and bash is still reading it.
+remove "/Applications/Uninstall HiFiShifter.app"
+
+if [ "$failures" -gt 0 ]; then
+    log "$failures path(s) could not be removed"
+    exit 1
+fi
 
 exit 0

@@ -738,6 +738,24 @@ impl AppState {
         self.push_checkpoint(snapshot, op.key().to_string());
     }
 
+    /// Checkpoint with explicit provenance (used by MCP/agent edits so the UI
+    /// can show who made the step and never mistake a generic batch label).
+    pub fn checkpoint_timeline_with_source(
+        &self,
+        snapshot: &TimelineState,
+        op: HistoryOp,
+        source: hifishifter_kernel::state::HistorySource,
+        detail_label: Option<String>,
+    ) {
+        self.push_checkpoint_with_source(
+            snapshot,
+            op.key().to_string(),
+            source,
+            detail_label,
+            None,
+        );
+    }
+
     /// 当前记事本内容（`ProjectState.notes_markdown` 的读取封装）。
     fn current_notes_markdown(&self) -> Option<String> {
         Some(self.current_notes_value())
@@ -818,6 +836,23 @@ impl AppState {
         label: String,
         notes_markdown: Option<String>,
     ) {
+        self.push_checkpoint_with_source(
+            snapshot,
+            label,
+            hifishifter_kernel::state::HistorySource::Human,
+            None,
+            notes_markdown,
+        );
+    }
+
+    fn push_checkpoint_with_source(
+        &self,
+        snapshot: &TimelineState,
+        label: String,
+        source: hifishifter_kernel::state::HistorySource,
+        detail_label: Option<String>,
+        notes_markdown: Option<String>,
+    ) {
         // When suppress_checkpoints is active (inside an undo group),
         // skip pushing to the undo stack so multiple operations become
         // a single undo entry.
@@ -834,11 +869,18 @@ impl AppState {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let mut supplied_notes = notes_markdown;
-            hifishifter_kernel::editor::history::checkpoint(&mut h, snapshot, label, || {
-                supplied_notes
-                    .take()
-                    .or_else(|| self.current_notes_markdown())
-            });
+            hifishifter_kernel::editor::history::checkpoint_with_source(
+                &mut h,
+                snapshot,
+                label,
+                source,
+                detail_label,
+                || {
+                    supplied_notes
+                        .take()
+                        .or_else(|| self.current_notes_markdown())
+                },
+            );
         }
 
         self.bump_timeline_version();
@@ -949,7 +991,9 @@ impl AppState {
             h.started_at_ms
         };
         let records: Vec<serde_json::Value> = if h.records.is_empty() {
-            vec![serde_json::json!({ "label": null, "atMs": started_at_ms })]
+            vec![
+                serde_json::json!({ "label": null, "atMs": started_at_ms, "source": "human", "detailLabel": null }),
+            ]
         } else {
             h.records
                 .iter()
@@ -957,6 +1001,8 @@ impl AppState {
                     serde_json::json!({
                         "label": record.label,
                         "atMs": record.at_ms,
+                        "source": record.source.as_str(),
+                        "detailLabel": record.detail_label,
                     })
                 })
                 .collect()

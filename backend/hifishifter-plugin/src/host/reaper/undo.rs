@@ -111,6 +111,7 @@ pub(crate) struct UndoRequestGuard<'a> {
 }
 
 impl<'a> UndoRequestGuard<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin(
         undo: &'a HostUndo,
         view: &str,
@@ -179,9 +180,7 @@ impl HostUndo {
             let snapshot = self
                 .document()
                 .and_then(|document| document.snapshot_edit_state());
-            let Some(snapshot) = snapshot else {
-                return None;
-            };
+            let snapshot = snapshot?;
             front.snapshot = Some(snapshot);
         }
         let entry = queue.pop_front()?;
@@ -239,6 +238,17 @@ impl HostUndo {
     pub(crate) fn set_label(&self, label: &str) {
         let mut state = self.state.lock_or_recover();
         state.label = Some(label.to_owned());
+    }
+
+    /// Mark the currently open request block as needing a P_EXT anchor. MCP
+    /// calls begin_request before validation and only marks after a successful
+    /// commit, so a rejected edit never creates an empty host undo entry.
+    pub(crate) fn mark_active_anchor(&self) {
+        let mut state = self.state.lock_or_recover();
+        state.anchor = true;
+        if let Some(block) = state.block.as_mut() {
+            block.mark_anchor();
+        }
     }
 
     /// 此刻是不是"正在关块"（`Undo_EndBlock2` 正在触发 `getState`）。
@@ -320,6 +330,7 @@ impl HostUndo {
         self.finish_if_idle(false);
     }
     /// 新检查点先收尾上次非分组操作；分块尾笔checkpoint=false留在同一150ms批次中。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_request(
         &self,
         view: &str,

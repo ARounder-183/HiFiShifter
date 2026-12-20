@@ -139,6 +139,12 @@ Invoke-Gate 'SoundTouch generator gate' { python scripts/checks/check-soundtouch
 # declaration honest; this gate keeps them honest and referenced.
 Invoke-Gate 'Bundle resource gate' { python scripts/checks/check-tauri-resources.py }
 
+# The user-facing MCP docs bundle is a product resource, not a Tauri-only declaration: Windows
+# x86_64 and Linux .deb/.rpm reassemble the App payload by hand, and every such path used to drop
+# docs/skills/schemas silently. This gate keeps the manifest, Tauri config and every packager in
+# lockstep and checks that artifact-level assertions still exist.
+Invoke-Gate 'MCP docs bundle gate' { python scripts/checks/check-mcp-docs-bundle.py }
+
 # The same discipline for every other CMake consumer in the build: one environment, one
 # generator, and a cache recorded under another one is deleted instead of fatal. Without it,
 # "the build works on my machine" depends on whether ninja happens to be on PATH.

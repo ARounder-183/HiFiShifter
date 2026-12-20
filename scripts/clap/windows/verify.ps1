@@ -18,6 +18,10 @@ $frontend = Join-Path $resources "frontend\plugin.html"
 $manifest = Join-Path $resources "models\models.json"
 if (!(Test-Path -LiteralPath $frontend)) { throw "CLAP frontend assets missing: $frontend" }
 if (!(Test-Path -LiteralPath $manifest)) { throw "CLAP model manifest missing: $manifest" }
+$bridge = Join-Path $resources "bin\hfs-mcp-bridge.exe"
+if (!(Test-Path -LiteralPath $bridge) -or (Get-Item -LiteralPath $bridge).Length -eq 0) {
+    throw "CLAP stdio bridge missing: $bridge"
+}
 Write-Host "OK   resources: frontend + models.json next to the module"
 # WebView2's user data directory must live under %LOCALAPPDATA%\HiFiShifter\webview: the
 # module itself sits in Program Files, and once the profile appears in the resource tree the

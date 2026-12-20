@@ -1,14 +1,96 @@
 export const koKR = {
-    mcp_title: "Agent MCP",
-    mcp_description:
-        "에이전트가 현재 프로젝트를 편집하도록 허용합니다. 로컬 연결만 허용하며 서비스를 끄거나 앱을 종료하면 연결이 만료됩니다.",
-    mcp_enable: "사용",
-    mcp_disable: "중지",
-    mcp_copy_config: "연결 설정 복사",
-    mcp_enabled: "이 세션에서 사용 중",
-    mcp_disabled: "사용 안 함",
-    mcp_copied: "설정 복사됨",
-    mcp_config_label: "MCP 클라이언트 설정",
+    agent_access_title: "Agent MCP",
+    agent_access_description: "이 컴퓨터에서만 연결합니다.",
+    agent_access_enable: "Agent 연결 허용",
+    agent_access_status_waiting: "연결 대기 중",
+    agent_access_status_connected: "Agent 연결됨",
+    agent_access_status_editing: "Agent가 편집 중...",
+    agent_access_status_rendering: "Agent가 렌더링 중...",
+    agent_access_status_tool_waiting: "Agent가 대기 중...",
+    agent_access_status_stopping: "중지 중...",
+    agent_access_state_readonly: "읽기 전용",
+    agent_access_state_edit: "편집 가능",
+    agent_access_status_line: "{status} · {state}",
+    agent_access_target: "연결 대상",
+    agent_access_target_empty: "연결할 수 있는 객체가 없습니다. 먼저 DAW에서 HiFiShifter를 여세요.",
+    agent_access_permission_edit: "Agent에게 프로젝트 편집 허용",
+    agent_access_permission_edit_document: "Agent가 이 문서를 편집하도록 허용",
+    agent_access_more_permissions: "추가 권한...",
+    agent_access_permission_control: "Agent에게 재생 및 선택 제어 허용",
+    agent_access_permission_overwrite: "Agent에게 기존 파일 덮어쓰기 허용",
+    agent_access_allowed_folders: "허용된 폴더",
+    agent_access_allowed_folders_empty: "아직 폴더가 없습니다.",
+    agent_access_allowed_folder_add: "폴더 추가...",
+    agent_access_allowed_folder_remove: "제거",
+    agent_access_copy_config: "연결 구성 복사",
+    agent_access_copied: "연결 구성을 복사했습니다",
+    agent_access_copy_failed: "복사 실패: {message}",
+    agent_access_open_docs: "MCP 문서 열기",
+    agent_access_docs_missing: "이 빌드에는 문서가 없습니다.",
+    agent_access_recent_edits: "최근 변경",
+    agent_access_undo: "실행 취소",
+    agent_access_undo_last: "Agent의 마지막 단계 실행 취소",
+    agent_access_advanced: "고급 설정",
+    agent_access_loading: "상태 읽는 중...",
+    agent_access_error: "MCP 요청 실패: {message}",
+    agent_access_error_generic: "MCP 요청 실패",
+    agent_access_permission_saved: "권한이 업데이트되었습니다",
+    agent_access_permissions_failed: "권한을 업데이트하지 못했습니다: {message}",
+    agent_access_preferences_saved: "설정이 저장되었습니다",
+    agent_access_preferences_failed: "설정을 업데이트하지 못했습니다: {message}",
+    agent_access_token_restarted:
+        "액세스 토큰 설정이 변경되어 서비스를 다시 시작했습니다. Agent의 연결 정보를 업데이트하세요.",
+    agent_access_test_connection: "로컬 서비스 테스트",
+    agent_access_test_ok: "로컬 서비스 정상 ({ms} ms)",
+    agent_access_test_failed: "로컬 서비스 테스트 실패: {message}",
+    agent_access_token: "액세스 토큰 요구",
+    agent_access_start_on_launch: "HiFiShifter 시작 시 MCP 자동 활성화",
+    agent_access_port: "MCP 기본 포트",
+    agent_access_port_suffix: "포트",
+    agent_access_copy_http: "URL 구성 복사",
+    agent_access_copy_stdio: "로컬 명령 구성 복사",
+    agent_access_undo_in_daw:
+        "이 호스트가 실행 취소 스택을 소유합니다. DAW의 기록에서 Agent 단계를 실행 취소하세요.",
+    agent_access_edit_toast_host:
+        "Agent가 프로젝트를 변경했습니다: {label}. DAW의 실행 취소 기록에서 되돌리세요.",
+    agent_access_edit_toast_host_untitled:
+        "Agent가 프로젝트를 변경했습니다. DAW의 실행 취소 기록에서 되돌리세요.",
+    agent_access_undo_failed: "실행 취소하지 못했습니다: {message}",
+    agent_access_config_unavailable: "아직 복사할 수 있는 연결 정보가 없습니다.",
+    agent_access_connect_title: "Agent 연결",
+    agent_access_connect_hint:
+        "Agent의 MCP 설정에서 서버를 추가하고 「로컬 명령」 또는 「URL」을 선택한 뒤 아래 내용을 입력하세요. 「복사」를 누르면 바로 붙여넣을 수 있습니다.",
+    agent_access_connect_name: "이름",
+    agent_access_connect_local: "로컬 명령",
+    agent_access_connect_command: "시작 명령",
+    agent_access_connect_args: "인수",
+    agent_access_connect_local_hint: "환경 변수와 작업 디렉터리는 비워 두세요.",
+    agent_access_connect_url: "URL 방식",
+    agent_access_connect_auth: "인증",
+    agent_access_connect_auth_none: "없음",
+    agent_access_connect_auth_bearer: "Bearer 토큰",
+    agent_access_connect_url_hint: "인증은 「없음」, 요청 헤더는 비워 두세요.",
+    agent_access_connect_auth_hint:
+        "「Bearer 토큰」을 선택하고 액세스 토큰을 붙여넣은 뒤 요청 헤더는 비워 두세요.",
+    agent_access_connect_copy: "복사",
+    agent_access_connect_copy_aria: "{field} 복사",
+    agent_access_connect_copied: "{field}을(를) 복사했습니다",
+    agent_access_connect_copy_token: "액세스 토큰 복사",
+    agent_access_connect_token_copied: "액세스 토큰을 복사했습니다",
+    agent_access_connect_token_unavailable: "복사할 수 있는 액세스 토큰이 없습니다.",
+    agent_access_copy_failed_plain: "클립보드에 복사하지 못했습니다.",
+    mcp_agent_edit_toast: "에이전트가 프로젝트를 수정했습니다: {label} (실행 취소 가능)",
+    mcp_agent_edit_toast_untitled: "에이전트가 프로젝트를 수정했습니다 (실행 취소 가능)",
+    mcp_activity_enabled: "Agent 연결 가능",
+    mcp_activity_connected: "에이전트 연결됨",
+    mcp_activity_editing: "에이전트 편집 중...",
+    mcp_activity_rendering: "에이전트 렌더링 중...",
+    mcp_activity_waiting: "에이전트 대기 중...",
+    mcp_activity_error: "Agent 연결 오류",
+    mcp_activity_tooltip: "Agent MCP 설정 열기",
+    mcp_activity_aria: "Agent MCP 상태",
+    undo_history_agent_label: "Agent: {label}",
+    undo_history_agent_untitled: "Agent 편집",
     menu_file: "파일",
     menu_edit: "편집",
     menu_view: "보기",
@@ -262,12 +344,10 @@ export const koKR = {
     lang_zh_tw: "繁體中文",
     lang_ja: "日本語",
     lang_ko: "한국어",
-
     common_theme: "테마",
     theme_auto: "자동",
     theme_dark: "다크",
     theme_light: "라이트",
-
     action_play_out: "합성음 재생",
     action_pause: "일시 정지",
     action_stop: "정지",
@@ -276,7 +356,6 @@ export const koKR = {
     common_dialog_action_failed: "작업 실패",
     common_loading: "로딩 중...",
     common_rendering: "렌더링 중...",
-
     panel_editor: "파라미터 편집기",
     panel_unavailable: "패널을 사용할 수 없음",
     panel_render_failed: "패널을 렌더링하지 못했습니다",
@@ -583,13 +662,10 @@ export const koKR = {
     time_signature: "박자표",
     common_grid: "그리드",
     add_clip: "+ 클립 추가",
-
     common_tracks: "트랙",
-
     track_add: "트랙 추가",
     track_add_host: "호스트 트랙 추가",
     track_remove_selected: "선택한 트랙 삭제",
-
     param_editor_short: "파라미터",
     param_toolbar_more: "추가 매개변수",
     pitch_requires_compose: "루트 트랙에서 Compose(C)를 활성화하여 피치 커브를 생성하세요",
@@ -627,7 +703,6 @@ export const koKR = {
     param_btn_tension: "TEN",
     param_btn_growl: "GRL",
     param_btn_breathiness: "BNS",
-
     status_ready: "준비됨",
     status_failed: "실패",
     status_import_audio_failed: "오디오 가져오기 실패",
@@ -733,12 +808,10 @@ export const koKR = {
     unsaved_changes_switch_desc: "전환하기 전에 저장하시겠습니까?",
     unsaved_changes_exit_desc: "종료하기 전에 저장하시겠습니까?",
     unsaved_changes_discard: "저장 안 함",
-
     status_error_prefix: "오류",
     clipboard_error_empty: "클립보드에 붙여넣을 내용이 없습니다",
     import_audio_failed: "미디어 가져오기에 실패했습니다",
     status_project_version_confirmation: "프로젝트 파일 버전 확인",
-
     menu_open_log_folder: "로그 폴더 열기",
     menu_export_diagnostics: "진단 정보 내보내기...",
     export_diagnostics_dialog_title: "진단 정보 내보내기",
@@ -917,13 +990,11 @@ export const koKR = {
     secondary_overlay_tooltip_hidden: "보조 파라미터 오버레이: 숨김\n클릭하여 표시",
     breath_tooltip_on: "하모닉 분리: 켜짐\n클릭하여 끄기",
     breath_tooltip_off: "하모닉 분리: 꺼짐\n클릭하여 켜기",
-
     common_solo: "솔로",
     status_analyzing_pitch: "피치 분석 중",
     status_analyzing_blocks: "노트 블록 분석 중",
     status_analyzing_waveform: "파형 분석 중",
     status_stretching: "타임 스트레치 중",
-
     fb_title: "파일 브라우저",
     fb_file_list: "파일 목록",
     fb_search_placeholder: "파일 검색...",
@@ -941,7 +1012,6 @@ export const koKR = {
     fb_error_load_directory: "디렉터리를 불러오지 못했습니다",
     fb_error_search_failed: "검색에 실패했습니다",
     fb_error_unknown: "알 수 없는 오류",
-
     ctx_selected_n: "{n}개 선택됨",
     ctx_delete_all: "모두 삭제",
     ctx_unmute_all: "모두 음소거 해제",
@@ -1049,7 +1119,6 @@ export const koKR = {
     project_version_too_new_desc:
         "이 프로젝트 파일은 현재 프로그램(v{currentVersion})보다 최신 버전(v{fileVersion})으로 만들어졌습니다. 호환되지 않을 수 있습니다. 그래도 계속해서 로드를 시도하시겠습니까?",
     project_version_too_new_continue: "계속 로드",
-
     status_save_version_confirmation: "저장 버전 확인",
     save_version_conflict_title: "기존 프로젝트 파일을 덮어쓰시겠습니까?",
     save_version_conflict_desc_lower:
@@ -1074,10 +1143,11 @@ export const koKR = {
     fade_type_label: "타입",
     fade_info_side_type_label: "{side} {type}",
     common_length: "길이",
-
     gain_value_tooltip: "게인: {gain}",
     gain_value_tooltip_drag: "게인: {gain} ({delta})",
     gain_host_controlled: "이 게인은 호스트가 제어합니다",
+    track_mute_host_controlled: "이 음소거는 호스트가 제어합니다",
+    track_solo_host_controlled: "이 솔로는 호스트가 제어합니다",
     clip_pitch_drag_tooltip: "피치 오프셋: {delta} ct",
     track_change_color: "트랙 색상 변경",
     track_clone: "트랙 복제",
@@ -1090,7 +1160,6 @@ export const koKR = {
     color_yellow: "노랑",
     color_red: "빨강",
     color_gray: "회색",
-
     progress_est_remaining: "약 {time} 남음",
     progress_cancel: "취소",
     algo_label: "알고리즘",
@@ -1813,7 +1882,6 @@ export const koKR = {
     menu_gpu_auto_select: "자동 선택",
     menu_run_benchmark: "벤치마크 실행...",
     menu_background_prerender: "백그라운드 사전 렌더링",
-
     options_auto_reload_modified_media: "수정된 미디어 파일 자동 다시 로드",
     options_loop_new_clips: "새 클립에 루프 사용",
 
@@ -1887,7 +1955,6 @@ export const koKR = {
     status_fake_stereo_scan_no_takes: "가짜 스테레오: {count}개 클립에 테이크가 없습니다",
     status_fake_stereo_scan_nothing: "가짜 스테레오: 판정할 대상이 없습니다",
     status_take_channel_mode_rejected: "테이크 채널 모드 변경이 거부되었습니다",
-
     benchmark_title: "추론 장치 벤치마크",
     benchmark_desc:
         "약 12초의 오디오를 각 사용 가능한 장치의 보코더로 추론하여 중간 지연 시간을 보고합니다. 결과로 가장 빠른 추론 장치를 선택하세요.（실행 전에 재생을 멈추고 실행 중에는 무음이 됩니다.）",
@@ -1935,7 +2002,6 @@ export const koKR = {
     recording_tooltip_stop: "녹음 중지",
     recording_tooltip_cancel_countdown: "녹음 카운트다운 취소",
     recording_context_settings: "녹음 설정...",
-
     kb_recording_toggle: "녹음 시작/중지",
     recording_error_save_settings: "녹음 설정 저장에 실패했습니다.",
     recording_error_load_devices: "오디오 장치를 열거하지 못했습니다.",
@@ -2083,7 +2149,6 @@ export const koKR = {
     vibrato_preset_synth_desc: "고속 톱니파. 일부러 기계적으로.",
     vibrato_preset_straight: "직선",
     vibrato_preset_straight_desc: "비브라토 없이, 직선 도구가 그리는 곧은 선.",
-
     vibrato_shape_sine: "사인",
     vibrato_shape_triangle: "삼각",
     vibrato_shape_saw_up: "상승 톱니",
@@ -2091,7 +2156,6 @@ export const koKR = {
     vibrato_shape_square: "사각",
     vibrato_shape_trapezoid: "사다리꼴",
     vibrato_shape_trill: "트릴 계단",
-
     vibrato_section_wave: "파형",
     vibrato_section_rate: "속도",
     vibrato_section_depth: "깊이",
@@ -2135,7 +2199,6 @@ export const koKR = {
     vibrato_preview: "미리보기",
     vibrato_preview_fit: "맞춤",
     vibrato_cycles_estimate: "약 {count} 주기",
-
     vibrato_manager_title: "비브라토 프리셋",
     vibrato_audition_play: "들어보기",
     vibrato_io_export: "내보내기",
@@ -2146,7 +2209,6 @@ export const koKR = {
     vibrato_io_newer_version: "이 파일은 더 새 버전의 앱에서 작성되었습니다.",
     vibrato_io_read_failed: "프리셋 파일을 읽을 수 없습니다.",
     vibrato_io_empty: "파일에 프리셋이 없습니다.",
-
     vibrato_audition_stop: "들어보기 중지",
     menu_vibrato_presets: "비브라토 프리셋 관리...",
     vibrato_manager_new: "새로 만들기",
@@ -2169,7 +2231,6 @@ export const koKR = {
     vibrato_manager_move_up: "위로",
     vibrato_manager_move_down: "아래로",
     vibrato_manager_open: "프리셋 관리...",
-
     vibrato_apply_preview: "선택 범위에 적용",
     vibrato_preview_tabs: "미리보기 내용",
     vibrato_preview_tab_preset: "프리셋 파형",
@@ -2182,10 +2243,8 @@ export const koKR = {
     vibrato_extract_failed: "선택 범위에서 뚜렷한 비브라토를 찾지 못했습니다.",
     vibrato_from_selection: "선택 범위에서",
     vibrato_cycle_drawn: "직접 그린",
-
     vibrato_toolbar_label: "비브라토 프리셋",
     vibrato_adjusted: "편집됨",
-
     vibrato_unit_percent: "%",
     vibrato_unit_degree: "음계",
     vibrato_unit_hz: "Hz",
@@ -2516,16 +2575,15 @@ export const koKR = {
     //
     // 正文用 \n 分段：welcome / conclusion 的每行渲染成一个段落，readme 的每行渲染成
     // 一条列表项。这样译文不需要写 HTML，也就不会有人把标签写错。
-
     installer_macos_welcome_title: "HiFiShifter 설치를 시작합니다",
     installer_macos_welcome_body:
         "이 설치 프로그램은 HiFiShifter 앱, VST3·CLAP 플러그인, 공유 모델 라이브러리를 이 Mac에 설치합니다.\n계속하기 전에 HiFiShifter와 플러그인을 불러온 모든 DAW를 종료하세요.\n모델 라이브러리는 한 번만 설치되어 앱과 모든 플러그인이 함께 사용합니다. 건너뛸 수 없습니다. 앱 안에 모델을 따로 내려받는 기능은 없습니다.\nNSF-HiFiGAN 가중치는 CC BY-NC-SA 4.0으로 비상업적 용도로만 사용할 수 있습니다. 자세한 내용은 LICENSE를 참조하세요.",
     installer_macos_readme_title: "설치되는 항목",
     installer_macos_readme_body:
-        "/Applications/HiFiShifter.app — 독립 실행형 편집기.\n/Library/Application Support/HiFiShifter — 공유 모델 라이브러리, LICENSE, 서드파티 라이선스.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 플러그인(ARA + Capture).\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP 플러그인(ARA + Capture).\n설치 후 DAW를 다시 시작하거나 DAW에서 플러그인을 다시 검사해야 HiFiShifter를 찾습니다.\n나중에 모두 제거하려면 /Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg를 여세요.",
+        "/Applications/HiFiShifter.app — 독립 실행형 편집기.\n/Library/Application Support/HiFiShifter — 공유 모델 라이브러리, LICENSE, 서드파티 라이선스.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 플러그인(ARA + Capture).\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP 플러그인(ARA + Capture).\n설치 후 DAW를 다시 시작하거나 DAW에서 플러그인을 다시 검사해야 HiFiShifter를 찾습니다.\n나중에 모두 제거하려면 /Applications의 Uninstall HiFiShifter.app를 여세요.",
     installer_macos_conclusion_title: "HiFiShifter 설치 완료",
     installer_macos_conclusion_body:
-        "DAW를 다시 시작하거나 DAW에서 플러그인을 다시 검사해야 HiFiShifter를 찾습니다.\n앱은 /Applications에 있습니다. 나중에 제거하려면 /Library/Application Support/HiFiShifter의 Uninstall HiFiShifter.pkg를 여세요.",
+        "DAW를 다시 시작하거나 DAW에서 플러그인을 다시 검사해야 HiFiShifter를 찾습니다.\n앱은 /Applications에 있습니다. 나중에 제거하려면 /Applications의 Uninstall HiFiShifter.app를 여세요.",
     installer_macos_desc_vst3:
         "VST3 플러그인(ARA + Capture). /Library/Audio/Plug-Ins/VST3에 설치합니다.",
     installer_macos_desc_clap:
@@ -2537,10 +2595,22 @@ export const koKR = {
         "이 Mac에 있는 HiFiShifter 앱, VST3·CLAP 플러그인, 공유 모델 라이브러리, 캐시와 로그를 제거합니다.\n계속하기 전에 HiFiShifter와 플러그인을 불러온 모든 DAW를 종료하세요.\n프로젝트(.hshp/.hsp), 오디오 파일, 설정, 직접 추가한 모델 파일은 유지됩니다.",
     installer_macos_uninstall_readme_title: "제거되는 항목",
     installer_macos_uninstall_readme_body:
-        "/Applications/HiFiShifter.app\n/Library/Application Support/HiFiShifter — 모델 라이브러리, LICENSE, 라이선스, 제거 프로그램 사본.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter, ~/Library/Logs/HiFiShifter, WebView 데이터, 창 상태.\n이전 레이아웃의 잔여물과 설치 프로그램의 영수증.",
+        "/Applications/HiFiShifter.app\n/Applications/Uninstall HiFiShifter.app\n/Library/Application Support/HiFiShifter — 모델 라이브러리, LICENSE, 라이선스.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter, ~/Library/Logs/HiFiShifter, WebView 데이터, 창 상태.\n이전 레이아웃의 잔여물과 설치 프로그램의 영수증.",
     installer_macos_uninstall_conclusion_title: "HiFiShifter 제거 완료",
     installer_macos_uninstall_conclusion_body:
         "DAW를 다시 시작하면 플러그인 목록에서 HiFiShifter가 사라집니다.\n설정, 플러그인 노트, 직접 추가한 모델 파일은 ~/Library/Application Support/HiFiShifter에 남습니다. 필요 없으면 이 폴더를 삭제하세요.",
+    installer_macos_uninstaller_app_uninstall: "제거...",
+    installer_macos_uninstaller_app_cancel: "취소",
+    installer_macos_uninstaller_app_quit: "종료",
+    installer_macos_uninstaller_app_progress: "HiFiShifter를 제거하는 중...",
+    installer_macos_uninstaller_app_failed_title: "HiFiShifter를 완전히 제거하지 못했습니다",
+    installer_macos_uninstaller_app_failed_body:
+        "일부 파일을 제거하지 못했습니다. 로그를 열어 목록을 확인한 뒤 직접 삭제하세요.",
+    installer_macos_uninstaller_app_failed_log: "로그: {path}",
+    installer_macos_uninstaller_app_not_installed:
+        "이 Mac에는 HiFiShifter가 설치되어 있지 않습니다.",
+    installer_macos_uninstaller_app_running:
+        "HiFiShifter가 실행 중입니다. HiFiShifter와 플러그인을 불러온 모든 DAW를 종료한 뒤 다시 시도하세요.",
     vb_whole_phrase: "전체 구절",
     vb_loading_waveform: "구절 파형을 불러오는 중...",
     vb_vowel_anchor: "{label} 모음 기준점",
@@ -2681,7 +2751,6 @@ export const koKR = {
     vb_add_stable_region: "안정 구간 추가",
     vb_remove_stable_region: "안정 구간 제거",
     vb_fill_silence: "무음 구간 채우기",
-
     panel_midi_editor: "MIDI 편집기",
     midi_editor_source_empty: "편집할 MIDI 클립이 없습니다",
     midi_editor_target: "대상",
@@ -2904,7 +2973,7 @@ export const koKR = {
     midi_readout_note: "{pitch} · 벨로시티 {velocity} · 채널 {channel}",
     midi_readout_note_time: "{time} · 길이 {length}",
     midi_readout_muted: "음소거됨",
-    midi_keys_label: "MIDI 건반 (↑/↓ 이동, Enter 미리 듣기)",
+    midi_keys_label: "MIDI 건반",
     midi_keys_menu: "건반 메뉴",
     midi_keys_zoom_to_pitch: "이 음높이 근처로 확대",
     midi_keys_center_pitch: "이 음높이를 가운데로",
@@ -3079,4 +3148,58 @@ export const koKR = {
     kb_modifier_note_velocity_ramp: "벨로시티 램프 그리기",
     kb_group_midi_editor: "MIDI 노트 편집기",
     kb_group_mod_edit: "수정 키 · 노트 편집",
+    a11y_app_menu: "애플리케이션 메뉴",
+    a11y_main_workspace: "작업 영역",
+    a11y_timeline: "타임라인",
+    a11y_timeline_empty: "타임라인(비어 있음)",
+    a11y_timeline_track: "트랙 {index}: {name}",
+    a11y_timeline_clip_name: "{track} · {clip} · {start}–{end}",
+    a11y_timeline_clip_description:
+        "시작 {start}, 길이 {length}, 게인 {gain} dB, 테이크 {count}개{state}",
+    a11y_timeline_clip_muted: ", 음소거됨",
+    a11y_timeline_take_name: "{track} · {clip} · 테이크 {take}",
+    a11y_timeline_take_description: "테이크 {index}/{count}{active}",
+    a11y_timeline_take_active: ", 현재",
+    a11y_timeline_track_description: "트랙 {index}: {state}",
+    a11y_timeline_state_muted: "음소거",
+    a11y_timeline_state_solo: "솔로",
+    a11y_timeline_state_normal: "일반",
+    a11y_timeline_help:
+        "타임라인 의미 트리. Space로 재생/일시정지, Enter로 정지, 방향키로 탐색 또는 트랙 선택, 그 밖의 키는 앱의 단축키 설정을 따릅니다. 정확한 편집은 선택 항목 편집 필드를 사용하세요.",
+    a11y_midi_notes: "MIDI 노트 — {clip}",
+    a11y_midi_note: "{pitch} · {start} · {length}초 · 벨로시티 {velocity}",
+    a11y_midi_note_description:
+        "시작 {start}, 길이 {duration}, 벨로시티 {velocity}, 채널 {channel}",
+    a11y_param_editor: "파라미터 편집기",
+    a11y_param_list: "파라미터 곡선",
+    a11y_param_value_label: "{time}의 {param} 값",
+    a11y_param_value_description:
+        "재생 헤드의 편집 가능한 값입니다. Enter를 누르거나 필드를 벗어나면 적용됩니다.",
+    a11y_param_range: "범위 {min} ~ {max}{unit}",
+    a11y_track_color: "트랙 색상",
+    a11y_param_more: "{param}: 추가 작업",
+    a11y_resize_splitter: "패널 크기 조정",
+    a11y_toolbar: "기본 도구 모음",
+    a11y_undo_done: "실행 취소됨",
+    a11y_redo_done: "다시 실행됨",
+    a11y_announce_assertive: "스크린 리더 경고",
+    a11y_timeline_empty_hint:
+        "아직 클립이 없습니다. 트랙 헤더 버튼으로 오디오 또는 MIDI를 추가하세요.",
+    a11y_timeline_track_unnamed: "트랙 {index}",
+    a11y_timeline_clip_unnamed: "클립 {index}",
+    a11y_selection_editor: "선택 항목 편집",
+    a11y_edit_field_description:
+        "정확한 값을 입력한 뒤 Enter를 누르거나 입력란을 벗어나 적용하세요.",
+    a11y_playhead_sec_label: "재생 헤드 시간(초)",
+    a11y_selected_clip: "선택한 클립",
+    a11y_clip_start_label: "클립 시작(초)",
+    a11y_clip_length_label: "클립 길이(초)",
+    a11y_clip_split_action: "재생 헤드에서 선택한 클립 분할",
+    a11y_clip_delete_action: "선택한 클립 삭제",
+    a11y_selected_track: "선택한 트랙",
+    a11y_track_name_label: "트랙 이름",
+    a11y_track_gain_label: "트랙 게인(dB)",
+    a11y_param_pitch: "피치",
+    a11y_time_signature_numerator: "박자표(분자)",
+    a11y_time_signature_denominator: "박자표(분모)",
 } as const;

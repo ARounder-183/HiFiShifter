@@ -365,6 +365,7 @@ impl ExtensionOwner {
     pub(crate) fn capture_session(
         self: &Arc<Self>,
     ) -> Result<Arc<crate::editor::session::EditorSession>, String> {
+        let first = self.capture_session.get().is_none();
         let session = self
             .capture_session
             .get_or_init(|| crate::editor::session::EditorSession::new_capture(self))
@@ -378,6 +379,10 @@ impl ExtensionOwner {
             } else {
                 session.request_reload();
             }
+        }
+        if first {
+            // A Capture session became a live target: refresh the Hub lease now.
+            crate::mcp::hub::notify_targets_changed();
         }
         Ok(session)
     }

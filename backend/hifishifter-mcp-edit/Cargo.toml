@@ -1,0 +1,18 @@
+[package]
+name = "hifishifter-mcp-edit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Pure MCP edit planning shared by the App and the plug-in Hub (kernel only, no transport)"
+
+[dependencies]
+# Feature-free on purpose: the plug-in enables onnx/soundtouch and must never
+# get vslib through this crate (feature unification would pull it into CLAP).
+hifishifter-kernel = { path = "../hifishifter-kernel", default-features = false }
+hifishifter-mcp-contract = { path = "../hifishifter-mcp-contract" }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+hound = "3"

@@ -99,8 +99,8 @@ import { AutoBackupDialog } from "./AutoBackupDialog";
 const RenderCacheDialog = lazy(() =>
     import("./RenderCacheDialog").then((module) => ({ default: module.RenderCacheDialog })),
 );
-const McpDialog = lazy(() =>
-    import("./McpDialog").then((module) => ({ default: module.McpDialog })),
+const AgentAccessDialog = lazy(() =>
+    import("./AgentAccessDialog").then((module) => ({ default: module.AgentAccessDialog })),
 );
 const VibratoDialog = lazy(() =>
     import("./VibratoDialog").then((module) => ({ default: module.VibratoDialog })),
@@ -470,6 +470,13 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         };
         window.addEventListener("hifi:openEditDialog", handler);
         return () => window.removeEventListener("hifi:openEditDialog", handler);
+    }, []);
+
+    // 状态栏的 MCP 徽标点击 → 打开 Agent MCP 设置（同一份对话框宿主）。
+    useEffect(() => {
+        const open = () => setMcpDialogOpen(true);
+        window.addEventListener("hifi:openMcpDialog", open);
+        return () => window.removeEventListener("hifi:openMcpDialog", open);
     }, []);
 
     /**
@@ -1531,16 +1538,12 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             separatorBefore: true,
             onSelect: () => setKbDialogOpen(true),
         },
-        ...(isPluginMode()
-            ? []
-            : [
-                  {
-                      key: "agent-mcp",
-                      label: t("mcp_title"),
-                      separatorBefore: true,
-                      onSelect: () => setMcpDialogOpen(true),
-                  },
-              ]),
+        {
+            key: "agent-mcp",
+            label: t("agent_access_title"),
+            separatorBefore: true,
+            onSelect: () => setMcpDialogOpen(true),
+        },
     ];
 
     /* ── 帮助 ── */
@@ -1615,7 +1618,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         {
             key: "about",
             label: t("menu_about"),
-            separatorBefore: true,
             onSelect: () => setAboutDialogOpen(true),
         },
     ];
@@ -1641,6 +1643,8 @@ export const MenuBar: React.FC<MenuBarProps> = ({
 
     return (
         <Flex
+            role="navigation"
+            aria-label={t("a11y_app_menu")}
             align="center"
             /* 【为什么也换行】菜单栏此前是 flex-nowrap + overflow-x-auto，与主工具栏
                同一形态：窄窗口下出现横向滚动条，而 ui/Toolbar 已经把「滚动条吃高度、
@@ -1733,7 +1737,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             ) : null}
             {mcpDialogOpen ? (
                 <Suspense fallback={null}>
-                    <McpDialog open onOpenChange={setMcpDialogOpen} />
+                    <AgentAccessDialog open onOpenChange={setMcpDialogOpen} />
                 </Suspense>
             ) : null}
 

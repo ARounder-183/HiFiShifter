@@ -22,6 +22,7 @@ import type { TimelineSessionSlice } from "./useTimelineState";
 import type { TimelineKernelHost } from "../kernel/host/timelineKernelHost";
 import type { AppDispatch } from "../../../../app/store";
 import React from "react";
+import { dbToGain } from "../../../../utils/gainDb";
 
 type Deps = {
     dispatch: AppDispatch;
@@ -308,6 +309,27 @@ export function useTimelineTrackActions({
         () => (activeGroupIds === undefined ? [] : Array.from(activeGroupIds)),
         [activeGroupIds],
     );
+    // The hidden selection editor cannot reach the track-header inputs; these
+    // events reuse the same handlers so plugin-mode guards and UI overrides stay
+    // in one place.
+    React.useEffect(() => {
+        const onSetName = (event: Event) => {
+            const detail = (event as CustomEvent<{ trackId?: string; name?: string }>).detail;
+            if (!detail?.trackId || !detail.name) return;
+            handleTrackNameChange(detail.trackId, detail.name);
+        };
+        const onSetGain = (event: Event) => {
+            const detail = (event as CustomEvent<{ trackId?: string; db?: number }>).detail;
+            if (!detail?.trackId || typeof detail.db !== "number") return;
+            void handleTrackVolumeCommit(detail.trackId, dbToGain(detail.db));
+        };
+        window.addEventListener("hifi:setTrackName", onSetName);
+        window.addEventListener("hifi:setTrackGainDb", onSetGain);
+        return () => {
+            window.removeEventListener("hifi:setTrackName", onSetName);
+            window.removeEventListener("hifi:setTrackGainDb", onSetGain);
+        };
+    }, [handleTrackNameChange, handleTrackVolumeCommit]);
     return {
         clipById,
         handleSelectTrack,

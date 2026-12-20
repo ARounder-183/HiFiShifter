@@ -302,20 +302,19 @@ describe("第八轮：Take 表面 / 文本工具条 / 三向框选 / 三面板�
         expect(offenders, "这些对话框只有一个关闭按钮 —— 只读内容应当进右轨").toEqual([]);
     });
 
-    it("G-KEYS-FOCUS-KEYBOARD-ONLY：焦点带只由键盘触发", () => {
+    it("G-KEYS-NO-KEYBOARD-MODEL：琴键列不拥有按键", () => {
         /*
-         * 那条带的语义是"↑/↓ 现在停在哪一行"。它曾经挂在 `focus` 上，而 Chromium
-         * 在 mousedown 时就会给可聚焦元素发 focus —— 于是点一下琴键（只想听个音）
-         * 也会留下一条不会消失的高亮带。
+         * 琴键列曾用 \`data-hs-owns-activation\` 把 Enter / Space 从全局分发器手里
+         * 抢走（"Enter = 试听"），又用 \`data-hs-midi-keys\` 接管方向键。DAW 的
+         * Space / Enter 是播放 / 停止，方向键是微移 —— 这个例外整条删除。
          */
         const keys = stripSourceComments(midiSource("MidiEditorKeys.tsx"));
-        expect(keys, "焦点带又被 focus 事件点亮了").not.toContain('addEventListener("focus"');
-        // 指针一按下就收掉；键盘操作里才点亮。
-        expect(keys).toContain('addEventListener("pointerdown", onPointerDown)');
-        expect(keys).toContain("keyboardFocusRef.current = true");
-        expect(keys).toContain("keyboardFocusRef.current = false");
-        // "这一列有焦点"仍由 :focus-visible 的焦点环回答。
-        expect(keys).not.toContain("outline-none");
+        expect(keys).not.toContain("data-hs-owns-activation");
+        expect(keys).not.toContain('addEventListener("keydown"');
+        expect(keys).not.toContain("keyboardFocusRef");
+        // 画布仍然可 Tab 聚焦（:focus-visible 焦点环是它的视觉凭据）。
+        expect(keys).toContain("data-hs-midi-keys");
+        expect(keys).toContain("tabIndex={0}");
     });
 
     it("G-LANE-NO-SELECTION-BAND：选择不铺背景", () => {

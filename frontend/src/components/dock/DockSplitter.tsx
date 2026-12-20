@@ -34,6 +34,8 @@ export interface DockSplitterProps {
     onCommit: (next: { ratio: number; fixed: DockSplitNode["fixed"] }) => void;
     /** 双击复位：回到两侧均分。 */
     onReset: () => void;
+    /** Localized accessible name announced for the separator role. */
+    ariaLabel?: string;
 }
 
 /** 一次拖拽的目标尺寸（也是最终提交的载荷）。 */
@@ -52,6 +54,7 @@ export function DockSplitter({
     onLiveSize,
     onCommit,
     onReset,
+    ariaLabel,
 }: DockSplitterProps) {
     const [dragging, setDragging] = useState(false);
     const latestRef = useRef<SplitTarget | null>(null);
@@ -205,6 +208,7 @@ export function DockSplitter({
             data-dir={dir}
             data-dragging={dragging ? "true" : "false"}
             role="separator"
+            aria-label={ariaLabel}
             aria-orientation={dir === "row" ? "vertical" : "horizontal"}
             // 可聚焦分隔条：读屏用户与键盘用户唯一可用的尺寸调整通道。
             tabIndex={0}

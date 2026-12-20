@@ -28,6 +28,9 @@ bash scripts/checks/run-frontend-gates.sh
 pwsh scripts/checks/run-rust-gates.ps1
 ```
 
+> **Python on Windows:** the commands above use `python3` (the macOS/Linux name). On Windows
+> use `python` or the `py -3` launcher instead; the gate scripts are stdlib-only Python 3.
+
 ---
 
 ## 2. Backend Workspace Map (`backend/Cargo.toml`)
@@ -83,4 +86,5 @@ pwsh scripts/checks/run-rust-gates.ps1
 - Plugin internals: [`backend/hifishifter-plugin/AGENTS.md`](backend/hifishifter-plugin/AGENTS.md)
 - Frontend & render kernels: [`frontend/AGENTS.md`](frontend/AGENTS.md)
 - App MCP: [`docs/mcp.md`](docs/mcp.md)
+- MCP / Agent 文档治理与语言策略: [`docs/documentation-governance.md`](docs/documentation-governance.md)
 - Domain skills in `.github/skills/`: `hfs-ipc-command-wiring`, `hfs-coordinate-axes`, `hfs-plugin-ffi-safety`.

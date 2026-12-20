@@ -134,8 +134,14 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         subscribePaint,
     } = content;
     const selectionApi = parts.layers.selection;
-    const { selection, selectedNotes, readSelected, applySelectionIndices, readSelectionPreview } =
-        selectionApi;
+    const {
+        selection,
+        selectedNotes,
+        selectedIndexSet,
+        readSelected,
+        applySelectionIndices,
+        readSelectionPreview,
+    } = selectionApi;
     const {
         canvasLengthSec,
         takeLengthSec,
@@ -180,6 +186,7 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         menu,
         setMenu,
         menuEntries,
+        menuApi,
         pitchSourceMenuEntries,
         laneMenu,
         setLaneMenu,
@@ -247,6 +254,8 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         notes: visibleNotes,
         selection,
         selectedNotes,
+        selectedIndexSet,
+        applySelectionIndices,
         readSelected,
         noteCount: visibleNotes.length,
         selectedCount: selectedNotes.length,
@@ -429,6 +438,7 @@ function useMidiEditorFlatFields(parts: MidiEditorFlatParts) {
         menu,
         setMenu,
         menuEntries,
+        openMenuAt: menuApi.openMenuAt,
         pitchSourceMenuEntries,
         laneMenu,
         setLaneMenu,

@@ -49,6 +49,8 @@ pub struct Fixture {
     right_values: RefCell<Option<BTreeMap<&'static str, f64>>>,
     writer_enabled: Cell<bool>,
     take_volume: Cell<f64>,
+    /// `SetEditCurPos2` 最近一次调用的 (time, moveview, seekplay)。
+    pub edit_cursor: Cell<Option<(f64, bool, bool)>>,
     pub inventory_enabled: Cell<bool>,
     pub inventory_empty: Cell<bool>,
     /// 多 take 枚举接口（`GetMediaItemNumTakes` / `GetMediaItemTake` 等）是否注册。
@@ -166,6 +168,7 @@ impl Fixture {
             track_token: 3,
             writer_enabled: Cell::new(false),
             take_volume: Cell::new(1.),
+            edit_cursor: Cell::new(None),
             right_item_token: 4,
             right_take_token: 5,
             split_enabled: Cell::new(false),
@@ -506,6 +509,7 @@ unsafe extern "system" fn api(_: *mut c_void, name: *const c_char) -> *mut c_voi
     let p = match name {
         "GetPlayPositionEx" | "GetCursorPositionEx" => position as *const (),
         "GetPlayStateEx" => state as *const (),
+        "SetEditCurPos2" => set_edit_cur_pos2 as *const (),
         "GetAppVersion" => version as *const (),
         "ValidatePtr2" => validate as *const (),
         "GetMediaItemTake_Item" => item as *const (),
@@ -653,6 +657,17 @@ unsafe extern "C" fn state(project: *mut c_void) -> i32 {
     assert_eq!(project, f.project());
     f.record("state");
     1
+}
+unsafe extern "C" fn set_edit_cur_pos2(
+    project: *mut c_void,
+    time: f64,
+    moveview: bool,
+    seekplay: bool,
+) {
+    let f = fixture();
+    assert_eq!(project, f.project());
+    f.record("set_edit_cur_pos2");
+    f.edit_cursor.set(Some((time, moveview, seekplay)));
 }
 unsafe extern "C" fn change(project: *mut c_void) -> i32 {
     let f = fixture();
@@ -2176,6 +2191,30 @@ fn initialization_without_project_retains_interface_and_binds_only_the_later_dir
     drop(client);
     assert_eq!(f.references(), 1);
 }
+#[test]
+fn set_edit_cursor_uses_native_set_edit_cur_pos2_without_starting_playback() {
+    let f = Fixture::new();
+    let client = f.client();
+    f.reset();
+    assert!(client.set_edit_cursor(12.5, &|| f.valid.get()).unwrap());
+    assert_eq!(
+        f.edit_cursor.get(),
+        Some((12.5, false, false)),
+        "必须 moveview=false, seekplay=false：定位不启动播放"
+    );
+    assert!(f.calls().contains(&"set_edit_cur_pos2".to_string()));
+
+    // 宿主没有这个入口：报"未处理"，由调用方退回 ARA 定位。
+    f.missing.set(Some("SetEditCurPos2"));
+    let without = f.client();
+    assert!(!without.set_edit_cursor(12.5, &|| f.valid.get()).unwrap());
+
+    // 非有限值不传进宿主。
+    assert!(without
+        .set_edit_cursor(f64::NAN, &|| f.valid.get())
+        .is_err());
+}
+
 #[test]
 fn deferred_project_query_reentry_cannot_bind_or_call_the_next_api() {
     let f = Fixture::new();

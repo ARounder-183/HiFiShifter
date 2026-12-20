@@ -987,21 +987,18 @@ describe("门禁：声称与行为一致（I206 / I211）", () => {
         expect(read(join("src", "App.tsx"))).toContain('actionId.slice("midiEditor.".length)');
     });
 
-    it("G-ACTIVATION-OWNER：焦点表面拥有它的激活键（I211）", () => {
+    it("G-A11Y-KEYMAP：无障碍语义层不拥有任何按键（I211 重设计）", () => {
         const code = strip(read(join("src", "features", "keybindings", "useKeybindings.ts")));
-        // 让路分支必须在（扫描下界：它比"某处出现过一个字符串"更具体）。
-        expect(code).toContain("ACTIVATION_OWNER_SELECTOR");
-        expect(code).toContain("ownsActivationKey(");
-        expect(code).toMatch(/key === "enter" \|\| key === "space"/);
-        // 标记属性必须真的挂在琴键列上，否则那条分支永远不会命中。
-        expect(midiCode("MidiEditorKeys.tsx")).toContain("data-hs-owns-activation");
-        /*
-         * 反面对照：琴键列的 Enter / Space 分支还在（删了它，让路就没有意义 ——
-         * 焦点表面会静默地什么都不做）。
-         */
-        expect(midiCode("MidiEditorKeys.tsx")).toMatch(
-            /event\.key === "Enter" \|\| event\.key === " "/,
-        );
+        // 语义投影层必须被排除在"复合控件拥有方向键"和"弹出表面"之外。
+        expect(code).toContain("A11Y_PROJECTION_SELECTOR");
+        expect(code).toContain("el.closest(A11Y_PROJECTION_SELECTOR)");
+        expect(code).toContain("surface.closest(A11Y_PROJECTION_SELECTOR)");
+        // 旧机制（表面声明拥有激活键）不得回来：DAW 的 Space / Enter 永远是传输。
+        expect(code).not.toContain("ACTIVATION_OWNER_SELECTOR");
+        expect(code).not.toContain("data-hs-owns-activation");
+        const keys = midiCode("MidiEditorKeys.tsx");
+        expect(keys).not.toContain("data-hs-owns-activation");
+        expect(keys).not.toMatch(/event\.key === "Enter" \|\| event\.key === " "/);
     });
 
     it("G-SNAP-PLAYHEAD：吸附到播放头真的接上了", () => {

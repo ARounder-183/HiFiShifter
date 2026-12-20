@@ -61,6 +61,8 @@ export function SmoothingSlider({ m }: Props) {
             <ToolbarSlot hideAt={7} tier={toolbarTier}>
                 <input
                     ref={attachEdgeSmoothnessWheel}
+                    aria-label={tf("edge_smoothness")}
+                    aria-valuetext={`${Math.round(s.edgeSmoothnessPercent)}%`}
                     className="qt-range"
                     type="range"
                     min={0}

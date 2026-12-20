@@ -66,7 +66,18 @@ export const UndoHistoryPanel: React.FC = () => {
      *   直接摊给用户（这正是此前的报障）。
      */
     const labelOf = useCallback(
-        (record: { label: string | null; backend?: "local" | "host" }): string => {
+        (record: {
+            label: string | null;
+            backend?: "local" | "host";
+            source?: "human" | "agent" | "import";
+            detailLabel?: string | null;
+        }): string => {
+            if (record.source === "agent") {
+                const detail = record.detailLabel?.trim();
+                return detail
+                    ? tf("undo_history_agent_label").replace("{label}", detail)
+                    : tf("undo_history_agent_untitled");
+            }
             const { label } = record;
             if (record.backend === "host") return label ?? "—";
             const key = label ? `history_op_${label}` : "history_op_initial";

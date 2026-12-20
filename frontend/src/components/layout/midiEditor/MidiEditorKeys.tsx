@@ -1,8 +1,4 @@
-import {
-    clampPitchValue,
-    MIDI_PITCH_MAX,
-    MIDI_PITCH_MIN,
-} from "../../../features/midiEditor/clamps";
+import { clampPitchValue } from "../../../features/midiEditor/clamps";
 /**
  * 左列琴键（与参数编辑器**同一套几何**）。
  *
@@ -128,15 +124,6 @@ export function MidiEditorKeys({
      */
     t: (key: MessageKey) => string;
 }) {
-    /** 键盘试听的焦点音高（↑/↓ 移动、Enter 发声；见 C9）。 */
-    const focusedPitchRef = React.useRef(60);
-    /**
-     * 琴键列是否持有键盘焦点。
-     *
-     * 【为什么是 ref + 重绘】焦点是"画布上多一条带子"，不是"面板要重渲染"。
-     * 走 React state 会让整块面板在 Tab 进出时协调一次，而这条带子只需要一次重绘。
-     */
-    const keyboardFocusRef = React.useRef(false);
     const colors = React.useMemo(() => resolvePianoRollColors(isDark), [isDark]);
     /*
      * `isDark` 不在**取值**里（颜色来自 CSS 令牌），但它是"该重算"的信号：
@@ -207,19 +194,6 @@ export function MidiEditorKeys({
             }
 
             /*
-             * 键盘焦点行：Tab 进来之后，↑/↓ 移动的就是这一行。
-             *
-             * 【为什么画在音名之前】带子要压在琴键底色与音阶带之上、音名之下 ——
-             * 否则音名会被一条半透明色带蒙住（与音阶带同一条理由）。
-             */
-            if (keyboardFocusRef.current) {
-                const row = yOfPitch(view, focusedPitchRef.current);
-                ctx.fillStyle = editorColors.keyboardFocusRow;
-                const y = deviceSpan(row, Math.max(1, view.rowHeightPx), dpr);
-                ctx.fillRect(0, y.left, width, y.width);
-            }
-
-            /*
              * 音名标签：**与参数编辑器同一个生成器**（白键、黑键、C 强调色）。
              *
              * 旧实现只标 C（`LABEL_PITCHES`），而参数编辑器给每个键都写音名 —— 两个面板
@@ -245,14 +219,7 @@ export function MidiEditorKeys({
                 ctx.fillText(label.text, label.x, label.y);
             }
         },
-        [
-            colors,
-            editorColors.keyboardFocusRow,
-            editorColors.scaleRowBand,
-            fontFamily,
-            readViewport,
-            scaleNotes,
-        ],
+        [colors, editorColors.scaleRowBand, fontFamily, readViewport, scaleNotes],
     );
 
     /*
@@ -262,17 +229,11 @@ export function MidiEditorKeys({
      * 悬停都会让父组件重渲染 —— 旧实现用无依赖的 `useLayoutEffect` 重画 128 个键，
      * 于是在输入框里敲一个字也会重画整列。它真正依赖的只有：主题色、字体、音阶。
      */
-    const { canvasRef, repaint } = useCanvasLayer({
+    const { canvasRef } = useCanvasLayer({
         data: null,
         paint,
         subscribe: subscribePaint,
-        deps: [
-            colors,
-            editorColors.keyboardFocusRow,
-            editorColors.scaleRowBand,
-            fontFamily,
-            scaleNotes,
-        ],
+        deps: [colors, editorColors.scaleRowBand, fontFamily, scaleNotes],
     });
 
     /*
@@ -407,7 +368,6 @@ export function MidiEditorKeys({
         };
         const show = (event: PointerEvent) => {
             const pitch = pitchUnder(event.clientY);
-            focusedPitchRef.current = pitch;
             // 锚点是**指针**（与参数编辑器同一契约），不是琴键列右缘。
             readout.showAxis(
                 { clientX: event.clientX, clientY: event.clientY },
@@ -426,80 +386,6 @@ export function MidiEditorKeys({
         };
     }, [canvasRef, readout, readViewport]);
 
-    /*
-     * 键盘可达（C9）：琴键列此前只能用鼠标点。`↑/↓` 移动试听焦点、`Enter` 发声，
-     * 读数气泡同步显示当前音名。焦点音高单独记在 ref 里 —— 它不该触发重渲染，
-     * 也不该在鼠标移开后丢失。
-     */
-    React.useEffect(() => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const announce = () => {
-            const pitch = focusedPitchRef.current;
-            const rect = canvas.getBoundingClientRect();
-            const view: MidiViewport = {
-                ...readViewport(),
-                viewportHeightPx: Math.max(1, Math.round(rect.height)),
-            };
-            const y = rect.top + yOfPitch(view, pitch) + Math.max(1, view.rowHeightPx) / 2;
-            // 键盘路径没有真实指针：合成一个"列右缘 / 焦点行"的锚点，
-            // 让气泡落在琴键列旁边而不是凭空出现在某个鼠标位置上。
-            readout?.showAxis({ clientX: rect.right, clientY: y }, midiToLabel(pitch));
-        };
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-                // 键盘接管：这时才点亮"停在哪一行"（见 onPointerDown 的说明）。
-                keyboardFocusRef.current = true;
-                const delta = event.key === "ArrowUp" ? 1 : -1;
-                focusedPitchRef.current = Math.max(
-                    MIDI_PITCH_MIN,
-                    Math.min(MIDI_PITCH_MAX, focusedPitchRef.current + delta),
-                );
-                audition.stopAll();
-                audition.start(focusedPitchRef.current, 100, null);
-                announce();
-                event.preventDefault();
-                return;
-            }
-            if (event.key === "Enter" || event.key === " ") {
-                keyboardFocusRef.current = true;
-                audition.stopAll();
-                audition.start(focusedPitchRef.current, 100, null);
-                announce();
-                event.preventDefault();
-            }
-        };
-        const onBlur = () => {
-            keyboardFocusRef.current = false;
-            readout?.hideAxis();
-            repaint();
-        };
-        /*
-         * **焦点属于键盘，不属于鼠标。**
-         *
-         * 那条带子的语义是"↑/↓ 现在停在哪一行"。它此前挂在 `focus` 上 ——
-         * 而 Chromium 在 `mousedown` 时就会给可聚焦元素发 focus，于是**点一下
-         * 琴键**（只是想听个音）也会在 128 行里留下一条高亮带，而且它不会自己消失。
-         *
-         * 现在只有真的用键盘时才点亮：方向键 / Enter 里置 true，指针一按下就置
-         * false。"这一列有焦点"由 `:focus-visible` 的焦点环回答（鼠标点击不会
-         * 触发它），两者分工不重叠。
-         */
-        const onPointerDown = () => {
-            if (!keyboardFocusRef.current) return;
-            keyboardFocusRef.current = false;
-            repaint();
-        };
-        canvas.addEventListener("keydown", onKeyDown);
-        canvas.addEventListener("blur", onBlur);
-        canvas.addEventListener("pointerdown", onPointerDown);
-        return () => {
-            canvas.removeEventListener("keydown", onKeyDown);
-            canvas.removeEventListener("blur", onBlur);
-            canvas.removeEventListener("pointerdown", onPointerDown);
-        };
-    }, [audition, canvasRef, readout, readViewport, repaint]);
-
     return (
         <>
             {/*
@@ -510,13 +396,8 @@ export function MidiEditorKeys({
             <canvas
                 ref={setCanvas}
                 data-hs-midi-keys
-                /*
-                 * 这个画布拥有自己的激活键（Enter / Space = 发声）。
-                 * 没有这一条，全局分发器会在捕获阶段把两个键吃掉 —— 用户按 Enter
-                 * 想听那枚音，实际是传输停了（见 useKeybindings 的 I211）。
-                 */
-                data-hs-owns-activation
                 tabIndex={0}
+                role="application"
                 className="absolute inset-0 h-full w-full"
                 style={{ width: AXIS_W, height: "100%" }}
                 aria-label={label}

@@ -28,6 +28,8 @@ mod actor;
 mod analysis;
 mod host;
 mod import;
+pub(crate) mod mcp_edit;
+pub(crate) mod mcp_render;
 mod params;
 mod publish;
 mod render;
@@ -262,6 +264,29 @@ impl UiSink {
         }
     }
 }
+/// Reply handle for an external (non-view) request submitted through
+/// [`EditorSession::submit_external`]. Dropping it marks the sink closed so a
+/// late reply is discarded instead of blocking a disconnected caller.
+pub struct ExternalReply {
+    receiver: mpsc::Receiver<Value>,
+    closed: Arc<AtomicBool>,
+}
+
+impl ExternalReply {
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<Value, mpsc::RecvTimeoutError> {
+        self.receiver.recv_timeout(timeout)
+    }
+    pub fn try_recv(&self) -> Result<Value, mpsc::TryRecvError> {
+        self.receiver.try_recv()
+    }
+}
+
+impl Drop for ExternalReply {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+    }
+}
+
 pub struct UiRequest {
     pub id: u64,
     pub command: String,
@@ -858,6 +883,11 @@ pub struct EditorSession {
     // 于是每个工程一份、初始化为出厂默认，换工程即丢。现在由进程级的
     // `crate::settings_store` 持有（与独立 App 共用同一份配置文件）。
     loaded: Mutex<Loaded>,
+    /// Process-local monotonic identity for this editor session.
+    ///
+    /// It is used only for MCP target identity / revisions and is never
+    /// persisted: closing and reopening a session always yields a new serial.
+    pub(super) session_serial: u64,
     pub(crate) namespace: String,
     pub(super) browser_roots: Mutex<Vec<PathBuf>>,
     // 剪贴板 MIDI 载荷（"Standard MIDI File"）：前端先探测一次拿到 GUID，导入命令再
@@ -1052,6 +1082,15 @@ pub struct EditorSession {
     /// 上面那条错误的**全量诊断**：只进日志与 tooltip，绝不进状态栏主行。
     render_error_detail: Mutex<Option<String>>,
     render_requested: AtomicBool,
+    /// Monotonic sequence for audio render requests. A request can arrive
+    /// while a render is already in flight; the actor compares this counter
+    /// with the request it acknowledged so a completed render cannot clear
+    /// a newer request (or start an unrequested redundant render).
+    render_request_seq: AtomicU64,
+    /// Counts render tasks actually installed by the actor (tests pin that one
+    /// edit produces exactly one automatic render, not a stale follow-up).
+    #[cfg(any(test, feature = "test-support"))]
+    render_starts: AtomicU64,
     /// `rearm_render` 被调用的累计次数（诊断/回归读数；见该字段的说明）。
     ///
     /// 【为什么要有它】`render_requested` 是 actor 的**待办标志**：渲染一旦跑完就被清回
@@ -1322,7 +1361,7 @@ impl ParamHost for EditorSession {
             self.note_authority_step();
             self.refresh_display_from_document();
             self.mark_dirty();
-            self.render_requested.store(true, Ordering::Release);
+            self.request_render();
             self.publish_timeline_derived();
             // 【为什么在 refresh 之后】指纹读的是 `self.timeline` 里的派生数组，它由上一行
             // 从文档权威重新装出来 —— 提前记会给这一次编辑算到**上一笔**的曲线上。
@@ -1369,7 +1408,7 @@ impl ParamHost for EditorSession {
             self.note_authority_step();
             self.refresh_display_from_document();
             self.mark_dirty();
-            self.render_requested.store(true, Ordering::Release);
+            self.request_render();
             self.publish_timeline_derived();
             if is_pitch_curve_param(param) {
                 self.note_pitch_edit(track_id, start_frame, frame_count);
@@ -1421,7 +1460,7 @@ impl ParamHost for EditorSession {
         // Capture：没有宿主可写回 —— 参数就是权威，落在本会话的时间线上。
         // 只需要排一次重渲染（owner 的 Capture 渲染准备会读这份时间线）。
         if self.is_capture() {
-            self.render_requested.store(true, Ordering::Release);
+            self.request_render();
             return;
         }
         // 【重基 + 重放】提交闸在"宿主在我编辑期间动过"时会返回 Conflict。
@@ -1446,7 +1485,7 @@ impl ParamHost for EditorSession {
                     // 权威；它此前**从不**请求渲染。于是"编辑被采纳"与"声音更新"之间
                     // 只靠"分析刚好也变了"这条巧合连着 —— 分析已缓存时，界面显示已
                     // 应用、声音永远停在旧版本（状态快照里 `pending=false`）。
-                    self.render_requested.store(true, Ordering::Release);
+                    self.request_render();
                     break;
                 }
                 Err(error) => {

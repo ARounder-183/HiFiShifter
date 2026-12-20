@@ -14,11 +14,14 @@ feature-isolated verification commands:
 Usage:
     python3 scripts/checks/verify-changed.py --print-only
     python3 scripts/checks/verify-changed.py --base HEAD~1 --run
+
+On Windows use `python` (or `py -3`) in place of `python3`.
 """
 
 import argparse
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -98,7 +101,9 @@ def build_plan(files: list[str]) -> list[list[str]]:
     frontend_tests: list[str] = []
 
     crate_map = {
+        "backend/hfs-mcp-bridge/": "hfs-mcp-bridge",
         "backend/hifishifter-mcp/": "hifishifter-mcp",
+        "backend/hifishifter-mcp-contract/": "hifishifter-mcp-contract",
         "backend/hifishifter-kernel/": "hifishifter-kernel",
         "backend/hifishifter-plugin/": "hifishifter-plugin",
         "backend/hifishifter-plugin-core/": "hifishifter-plugin-core",
@@ -220,7 +225,46 @@ def build_plan(files: list[str]) -> list[list[str]]:
         else:
             cmds.append(["npm", "--prefix", "frontend", "run", "test"])
 
+    # Opt-in runtime accessibility gates. They need a running GUI / Vite dev server,
+    # so they stay off unless the developer explicitly provides one.
+    if os.environ.get("HFS_ACCEPTANCE_URL"):
+        cmds.append(["node", "frontend/tests/acceptance/accessibility-ax.spec.mjs"])
+    if os.name == "nt" and (
+        os.environ.get("HFS_UIA_SMOKE_EXE") or os.environ.get("HFS_UIA_SMOKE_PID")
+    ):
+        uia = ["pwsh", "-NoProfile", "-File", "scripts/checks/uia-smoke.ps1"]
+        if os.environ.get("HFS_UIA_SMOKE_EXE"):
+            uia += ["-Exe", os.environ["HFS_UIA_SMOKE_EXE"]]
+            if os.environ.get("HFS_UIA_SMOKE_PROJECT"):
+                uia += ["-ProjectPath", os.environ["HFS_UIA_SMOKE_PROJECT"]]
+        else:
+            uia += ["-ProcessId", os.environ["HFS_UIA_SMOKE_PID"]]
+        if os.environ.get("HFS_UIA_SMOKE_REQUIRE_TREEITEM") == "1":
+            uia += ["-RequireTreeItem"]
+        cmds.append(uia)
+
     return cmds
+
+
+def format_command(cmd: list[str]) -> str:
+    """Render a planned command for the current platform's shell."""
+    if os.name == "nt":
+        return subprocess.list2cmdline(cmd)
+    return " ".join(shlex.quote(part) for part in cmd)
+
+
+def resolve_command(cmd: list[str], env: dict[str, str]) -> list[str]:
+    """Resolve argv[0] so Windows can launch PATH batch shims such as npm.
+
+    Windows CreateProcess only appends `.exe` while searching PATH, so
+    `subprocess.run(["npm", ...])` raises FileNotFoundError even though npm is
+    on PATH: the real entry is the `npm.cmd` batch file. `shutil.which` honours
+    PATHEXT and returns that launchable path; everything else stays untouched.
+    """
+    if os.name != "nt" or not cmd:
+        return cmd
+    exe = shutil.which(cmd[0], path=env.get("PATH"))
+    return [exe, *cmd[1:]] if exe else cmd
 
 
 def main() -> int:
@@ -240,7 +284,7 @@ def main() -> int:
     plan = build_plan(files)
     print("\n# Planned verification commands:")
     for cmd in plan:
-        print(" ".join(shlex.quote(part) for part in cmd))
+        print(format_command(cmd))
 
     if not args.run or args.print_only:
         return 0
@@ -251,8 +295,8 @@ def main() -> int:
         env["PATH"] = cargo_bin + os.pathsep + env.get("PATH", "")
 
     for cmd in plan:
-        print(f"\n==> Running: {' '.join(shlex.quote(p) for p in cmd)}", flush=True)
-        res = subprocess.run(cmd, cwd=REPO_ROOT, env=env)
+        print(f"\n==> Running: {format_command(cmd)}", flush=True)
+        res = subprocess.run(resolve_command(cmd, env), cwd=REPO_ROOT, env=env)
         if res.returncode != 0:
             print(f"Command failed with exit code {res.returncode}", file=sys.stderr)
             return res.returncode

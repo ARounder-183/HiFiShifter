@@ -570,3 +570,53 @@ test("关闭但**仍挂载**的菜单不得屏蔽 Enter", async () => {
 
     expect(fired).toEqual(["playback.stop"]);
 });
+
+/*
+ * 无障碍语义层（`data-hs-a11y`）是画布的语义投影，不是键盘控件。
+ *
+ * 它声明 `role="tree"` / `role="listbox"` 只描述结构。此前这些角色被
+ * 分发器当成了"复合控件"与"打开着的弹出表面"：焦点在语义树里方向键不再
+ * seek / 选轨道，而常驻挂载的语义 listbox 更是让整个窗口的 Space / Enter /
+ * Escape 全部失效 —— 一个 DAW 的播放/停止键就此没了。这里把新的契约钉死。
+ */
+test("无障碍语义树不是复合控件：焦点在内时方向键仍走全局绑定", async () => {
+    await mount();
+    const layer = document.createElement("div");
+    layer.setAttribute("data-hs-a11y", "timeline");
+    layer.setAttribute("role", "tree");
+    layer.tabIndex = 0;
+    const item = document.createElement("div");
+    item.setAttribute("role", "treeitem");
+    layer.append(item);
+    document.body.append(layer);
+    mounted.push(async () => {
+        layer.remove();
+    });
+    layer.focus();
+
+    press(layer, "ArrowLeft");
+    press(layer, "ArrowDown");
+    expect(fired).toEqual(["playback.seekLeft", "track.selectDown"]);
+});
+
+test("常驻的无障碍 listbox 不会抢走 Space / Enter / Escape", async () => {
+    await mount();
+    const layer = document.createElement("div");
+    layer.setAttribute("data-hs-a11y", "midi-notes");
+    layer.setAttribute("role", "listbox");
+    layer.tabIndex = 0;
+    document.body.append(layer);
+    mounted.push(async () => {
+        layer.remove();
+    });
+    layer.focus();
+
+    press(layer, " ");
+    press(layer, "Enter");
+    expect(fired).toEqual(["playback.toggle", "playback.stop"]);
+
+    fired.length = 0;
+    setActiveSurfaceExplicit("midiEditor");
+    press(layer, "Escape");
+    expect(fired).toEqual(["midiEditor.deselect"]);
+});

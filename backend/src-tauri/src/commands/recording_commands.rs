@@ -187,6 +187,8 @@ pub async fn import_project(
             project_path,
             place_at_playhead,
             import_tempo_map,
+            hifishifter_kernel::state::HistorySource::Human,
+            None,
         )
     })
     .await

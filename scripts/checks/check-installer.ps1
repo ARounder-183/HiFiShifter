@@ -343,6 +343,22 @@ try {
         & (Join-Path $root 'scripts\checks\check-app-build.ps1') -ExecutablePath (Join-Path $installDir 'HiFiShifter.exe')
     }
 
+    Assert-That 'MCP docs, schemas and skill scripts are installed with the App' {
+        foreach ($rel in @(
+            'docs\mcp.md',
+            'docs\mcp-api-reference.md',
+            'docs\schemas\mcp-tools.schema.json',
+            'docs\schemas\voicebank-marks.schema.json',
+            'skills\hfs-use\SKILL.md',
+            'skills\hfs-use\音源制作\prepare_voicebank.py'
+        )) {
+            if (!(Test-Path -LiteralPath (Join-Path $installDir $rel) -PathType Leaf)) {
+                throw "App missing $rel"
+            }
+        }
+        'docs + schemas + skills present'
+    }
+
     Assert-That 'file associations point at the installed main executable' {
         $hshp = Get-RegDefault "$classesRoot\.hshp"
         if ($hshp -ne 'HiFiShifter.Project') { throw ".hshp default ProgID = $hshp" }

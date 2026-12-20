@@ -232,6 +232,36 @@ export function withParamUndoGroup<T>(
     return lease.queued ? lease.queued.then(execute) : execute();
 }
 
+/**
+ * 等 `begin_undo_group` 回执后再执行 body 的版本。
+ *
+ * 一次性精确输入（例如无障碍数值框的 Enter）不是连续的指针手势：begin 与
+ * `set_param_frames` 在同一个 JS 任务里连发时，App 的 IPC 派发可能让写入先于
+ * 开组到达，于是同一次编辑留下两条 param_curve 撤销点。这里显式等开组回执
+ * 后再写，保证一次提交只产生一个撤销步。指针手势仍走 {@link withParamUndoGroup}
+ * 的同步启动路径（避免给拖动增加延迟）。
+ */
+export async function withParamUndoGroupAwaitBegin<T>(
+    label: string,
+    body: () => Promise<T>,
+): Promise<T> {
+    const lease = beginParamUndoGroup(label);
+    await lease.opened;
+    let result: T;
+    try {
+        result = await body();
+    } catch (error) {
+        try {
+            await endParamUndoGroup(lease);
+        } catch {
+            // 保留 body 的原始错误（同 withParamUndoGroup 的失败语义）。
+        }
+        throw error;
+    }
+    await endParamUndoGroup(lease);
+    return result;
+}
+
 /** 仅供测试：把队列与 token 复位（避免用例之间互相污染）。 */
 export function resetParamUndoGroupStateForTests(): void {
     tail = Promise.resolve();

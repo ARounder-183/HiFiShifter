@@ -660,6 +660,7 @@ export function MidiEditorNotesCanvas({
 
     return (
         <canvas
+            aria-hidden="true"
             ref={canvasRef}
             data-hs-midi-canvas
             data-hs-midi-notes

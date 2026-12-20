@@ -762,6 +762,9 @@ impl EditorClient {
             return;
         }
         self.ready = true;
+        if let Some(port) = self.port.as_ref() {
+            port.set_title("HiFiShifter ARA");
+        }
         if let Ok(owner) = self.link.owner() {
             owner.startup_stage(crate::startup::Stage::Bridge);
         }
@@ -1592,19 +1595,7 @@ fn request_host_playback(
     endpoint: &crate::render::document::PlaybackEndpoint,
     request: crate::editor::host_threads::PlaybackRequest,
 ) -> Result<bool, String> {
-    // 票据域随端点走：取代只在同一个 ARA 文档内生效（见 PlaybackEndpoint::supersession）。
-    match crate::editor::host_threads::on_ara_model(
-        endpoint.supersession.clone(),
-        endpoint.thread,
-        endpoint.handle.clone(),
-        request,
-    ) {
-        Ok(Ok(())) => Ok(false),
-        // 宿主自己拒绝（租约撤销 / 位置非法 / 线程不对 / 被更新请求取代）：如实报错。
-        Ok(Err(reason)) => Err(reason),
-        Err(crate::editor::host_threads::ModelThreadError::Queued) => Ok(true),
-        Err(error) => Err(error.message()),
-    }
+    crate::editor::host_threads::request_host_playback(endpoint, request)
 }
 
 /// 执行让路状态机声明的副作用。
@@ -3510,12 +3501,18 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     if let Some(clock) = owner.host_clock() {
                         clock.request_seek(position);
                     }
-                    // 【为什么 seek 也要投递】同一个 model 线程守卫；这条回写此前 30 次
-                    // 调用全部失败，于是"点时间轴跳转"从来没有真正落到宿主上。
-                    let playback=owner.host_playback().ok_or("host does not provide ARA playback control")?;
-                    // 排队也接受：定位是「最终要生效」的意图，不是必须当场完成的读数。
-                    let _queued=request_host_playback(&playback,
-                        crate::editor::host_threads::PlaybackRequest::SetPosition(position))?;
+                    // 【优先 REAPER 原生 SetEditCurPos2】ARA 的 requestSetPlaybackPosition
+                    // 在停止态会把宿主的传输层拉起来（实测 17.6 → 17.967 → 18.033 …）。
+                    // 原生 API 的 seekplay=false 才是「只定位、不播放」。
+                    let native_seek = owner.seek_edit_cursor_native(position)?;
+                    if !native_seek {
+                        // 【为什么 seek 也要投递】同一个 model 线程守卫；这条回写此前 30 次
+                        // 调用全部失败，于是"点时间轴跳转"从来没有真正落到宿主上。
+                        let playback=owner.host_playback().ok_or("host does not provide ARA playback control")?;
+                        // 排队也接受：定位是「最终要生效」的意图，不是必须当场完成的读数。
+                        let _queued=request_host_playback(&playback,
+                            crate::editor::host_threads::PlaybackRequest::SetPosition(position))?;
+                    }
                     // seek回执前同步真实宿主光标，避免继续发布上次UI tick的旧位置。
                     owner.refresh_host_transport();Ok(())
                 })();

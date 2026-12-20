@@ -168,8 +168,19 @@ pub(super) fn validate_operations_fit_scope(
                 }
                 created_track_aliases.insert(client_id.clone());
             }
-            Operation::PatchTrack { track_id, .. } | Operation::DuplicateTrack { track_id } => {
+            Operation::PatchTrack { track_id, .. } => {
                 check_track(track_id, &created_track_aliases)?;
+            }
+            Operation::DuplicateTrack { track_id } => {
+                check_track(track_id, &created_track_aliases)?;
+                if let EditScope::RootTrack { root_track_id, .. } = scope {
+                    if track_id == root_track_id {
+                        return Err(Failure::new(
+                            "INVALID_ARGUMENT",
+                            "root_track scope cannot duplicate the scoped root into a new root track; use expected_revision",
+                        ));
+                    }
+                }
             }
             Operation::RemoveTrack { track_id } => {
                 if let EditScope::RootTrack { root_track_id, .. } = scope {
@@ -220,15 +231,74 @@ pub(super) fn validate_operations_fit_scope(
                 check_track(track_id, &created_track_aliases)?;
                 created_clip_aliases.insert(client_id.clone());
             }
+            Operation::ImportMidiTake {
+                client_id,
+                track_id,
+                merge_tracks,
+                ..
+            } => {
+                check_track(track_id, &created_track_aliases)?;
+                if let EditScope::RootTrack { .. } = scope {
+                    if !merge_tracks.unwrap_or(true) {
+                        return Err(Failure::new(
+                            "INVALID_ARGUMENT",
+                            "multi-track non-merged MIDI import may create sibling root tracks; use expected_revision",
+                        ));
+                    }
+                }
+                created_clip_aliases.insert(client_id.clone());
+            }
+            Operation::ReplaceMidiTake { clip_id, .. }
+            | Operation::SetMidiPreview { clip_id, .. } => {
+                check_clip(clip_id, &created_clip_aliases)?;
+            }
+            Operation::AttachMidiPitchSource {
+                clip_id,
+                source_clip_id,
+                ..
+            } => {
+                check_clip(clip_id, &created_clip_aliases)?;
+                check_clip(source_clip_id, &created_clip_aliases)?;
+            }
+            Operation::BakeMidiPitchSource {
+                source_clip_id,
+                target,
+                ..
+            } => {
+                check_clip(source_clip_id, &created_clip_aliases)?;
+                if let EditScope::RootTrack { .. } = scope {
+                    if !matches!(target, Some(hifishifter_mcp::MidiBakeTargetSpec::SameTrack)) {
+                        return Err(Failure::new(
+                            "INVALID_ARGUMENT",
+                            "baking to a new track may change root-track membership; use expected_revision",
+                        ));
+                    }
+                }
+            }
             Operation::PatchClip { clip_id, .. }
             | Operation::SplitClip { clip_id, .. }
             | Operation::RemoveClip { clip_id }
             | Operation::SetActiveTake { clip_id, .. }
             | Operation::RenameTake { clip_id, .. }
             | Operation::DuplicateTake { clip_id, .. }
-            | Operation::RemoveTake { clip_id, .. }
-            | Operation::ExplodeTakes { clip_id } => {
+            | Operation::RemoveTake { clip_id, .. } => {
                 check_clip(clip_id, &created_clip_aliases)?;
+            }
+            Operation::ExplodeTakes { clip_id } => {
+                check_clip(clip_id, &created_clip_aliases)?;
+                if let EditScope::RootTrack { root_track_id, .. } = scope {
+                    let on_root = snapshot
+                        .clips
+                        .iter()
+                        .find(|clip| clip.id == *clip_id)
+                        .is_some_and(|clip| clip.track_id == *root_track_id);
+                    if on_root {
+                        return Err(Failure::new(
+                            "INVALID_ARGUMENT",
+                            "exploding a clip on the scoped root creates new root tracks; use expected_revision",
+                        ));
+                    }
+                }
             }
             Operation::EditMidiTake { clip_id, .. }
             | Operation::SetMidiPitchSource { clip_id, .. }
@@ -258,6 +328,42 @@ pub(super) fn validate_operations_fit_scope(
             | Operation::TransformCurve { track_id, .. }
             | Operation::SetParamBlocks { track_id, .. } => {
                 check_track(track_id, &created_track_aliases)?;
+            }
+            Operation::GlueClips { clip_ids } | Operation::RemoveClipSilence { clip_ids, .. } => {
+                for cid in clip_ids {
+                    check_clip(cid, &created_clip_aliases)?;
+                }
+            }
+            Operation::CloseTrackGaps { track_id, .. } => {
+                check_track(track_id, &created_track_aliases)?;
+            }
+            Operation::ReplaceClipSource { clip_ids, .. } => {
+                for cid in clip_ids {
+                    check_clip(cid, &created_clip_aliases)?;
+                }
+            }
+            Operation::SetClipTakeReversed { clip_id, .. }
+            | Operation::SetClipTakeChannelMode { clip_id, .. } => {
+                check_clip(clip_id, &created_clip_aliases)?;
+            }
+            Operation::ScanFakeStereo { clip_ids, .. } => match clip_ids {
+                Some(ids) => {
+                    for cid in ids {
+                        check_clip(cid, &created_clip_aliases)?;
+                    }
+                }
+                None => {
+                    return Err(Failure::new(
+                            "INVALID_ARGUMENT",
+                            "a project-wide fake-stereo scan requires expected_revision, not expected_scope",
+                        ));
+                }
+            },
+            Operation::SplitMidiClipTracks { .. } => {
+                return Err(Failure::new(
+                    "INVALID_ARGUMENT",
+                    "split_midi_clip_tracks may create new root tracks; use expected_revision",
+                ));
             }
             Operation::ApplySyllablePlan { .. } | Operation::ApplyArrangementPlan { .. } => {
                 return Err(Failure::new(
@@ -368,10 +474,10 @@ pub(super) fn splice_scoped_candidate_into_live(
                 .collect();
             let pos = insert_pos.min(live.tracks.len());
             live.tracks.splice(pos..pos, replacement_tracks);
-            for (idx, track) in live.tracks.iter_mut().enumerate() {
-                track.order = idx as i32;
-            }
-            live.next_track_order = live.tracks.len() as i32;
+            // R13: only re-normalize sibling ranks. Rewriting every live track's
+            // order (or next_track_order) would change unrelated root-track
+            // revisions and cause spurious REVISION_CONFLICT for other agents.
+            live.normalize_track_vec();
 
             live.clips
                 .retain(|c| !old_live_members.contains(&c.track_id));

@@ -1,14 +1,97 @@
 export const jaJP = {
-    mcp_title: "Agent MCP",
-    mcp_description:
-        "エージェントによる現在のプロジェクトの編集を許可します。接続はこのコンピューター内に限定され、無効化またはアプリの終了で切断されます。",
-    mcp_enable: "有効化",
-    mcp_disable: "無効化",
-    mcp_copy_config: "接続設定をコピー",
-    mcp_enabled: "このセッションで有効",
-    mcp_disabled: "無効",
-    mcp_copied: "設定をコピーしました",
-    mcp_config_label: "MCP クライアント設定",
+    agent_access_title: "Agent MCP",
+    agent_access_description: "このコンピューター内でのみ接続します。",
+    agent_access_enable: "Agent の接続を許可",
+    agent_access_status_waiting: "接続待ち",
+    agent_access_status_connected: "Agent 接続済み",
+    agent_access_status_editing: "Agent が編集中...",
+    agent_access_status_rendering: "Agent がレンダリング中...",
+    agent_access_status_tool_waiting: "Agent が待機中...",
+    agent_access_status_stopping: "停止中...",
+    agent_access_state_readonly: "読み取り専用",
+    agent_access_state_edit: "編集可",
+    agent_access_status_line: "{status} · {state}",
+    agent_access_target: "接続先",
+    agent_access_target_empty:
+        "接続できるオブジェクトがありません。先に DAW で HiFiShifter を開いてください。",
+    agent_access_permission_edit: "Agent にプロジェクトの編集を許可",
+    agent_access_permission_edit_document: "Agent にこのドキュメントの編集を許可",
+    agent_access_more_permissions: "その他の権限...",
+    agent_access_permission_control: "Agent に再生と選択の制御を許可",
+    agent_access_permission_overwrite: "Agent に既存ファイルの上書きを許可",
+    agent_access_allowed_folders: "アクセスを許可するフォルダー",
+    agent_access_allowed_folders_empty: "フォルダーはまだありません。",
+    agent_access_allowed_folder_add: "フォルダーを追加...",
+    agent_access_allowed_folder_remove: "削除",
+    agent_access_copy_config: "接続設定をコピー",
+    agent_access_copied: "接続設定をコピーしました",
+    agent_access_copy_failed: "コピーに失敗しました：{message}",
+    agent_access_open_docs: "MCP ドキュメントを開く",
+    agent_access_docs_missing: "このビルドにはドキュメントが含まれていません。",
+    agent_access_recent_edits: "最近の変更",
+    agent_access_undo: "元に戻す",
+    agent_access_undo_last: "Agent の直前の操作を元に戻す",
+    agent_access_advanced: "詳細設定",
+    agent_access_loading: "状態を読み取り中...",
+    agent_access_error: "MCP リクエストに失敗しました：{message}",
+    agent_access_error_generic: "MCP リクエストに失敗しました",
+    agent_access_permission_saved: "権限を更新しました",
+    agent_access_permissions_failed: "権限を更新できませんでした：{message}",
+    agent_access_preferences_saved: "設定を保存しました",
+    agent_access_preferences_failed: "設定を更新できませんでした：{message}",
+    agent_access_token_restarted:
+        "アクセストークン設定が変更されたため、サービスを再起動しました。Agent の接続情報を更新してください。",
+    agent_access_test_connection: "ローカルサービスをテスト",
+    agent_access_test_ok: "ローカルサービスは正常です（{ms} ms）",
+    agent_access_test_failed: "ローカルサービスのテストに失敗しました：{message}",
+    agent_access_token: "アクセストークンを要求",
+    agent_access_start_on_launch: "HiFiShifter の起動時に MCP を自動で有効にする",
+    agent_access_port: "MCP の優先ポート",
+    agent_access_port_suffix: "ポート",
+    agent_access_copy_http: "URL 設定をコピー",
+    agent_access_copy_stdio: "ローカルコマンド設定をコピー",
+    agent_access_undo_in_daw:
+        "このホストが元に戻す履歴を管理しています。DAW の履歴から Agent の操作を元に戻してください。",
+    agent_access_edit_toast_host:
+        "Agent がプロジェクトを変更しました：{label}。DAW の履歴から元に戻してください。",
+    agent_access_edit_toast_host_untitled:
+        "Agent がプロジェクトを変更しました。DAW の履歴から元に戻してください。",
+    agent_access_undo_failed: "元に戻せませんでした：{message}",
+    agent_access_config_unavailable: "コピーできる接続情報がまだありません。",
+    agent_access_connect_title: "Agent に接続",
+    agent_access_connect_hint:
+        "Agent の MCP 設定でサーバーを追加し、「ローカルコマンド」または「URL」を選んで以下を入力します。「コピー」を押すとそのまま貼り付けられます。",
+    agent_access_connect_name: "名前",
+    agent_access_connect_local: "ローカルコマンド",
+    agent_access_connect_command: "起動コマンド",
+    agent_access_connect_args: "引数",
+    agent_access_connect_local_hint: "環境変数と作業ディレクトリは空欄のままで構いません。",
+    agent_access_connect_url: "URL 経由",
+    agent_access_connect_auth: "認証",
+    agent_access_connect_auth_none: "なし",
+    agent_access_connect_auth_bearer: "Bearer トークン",
+    agent_access_connect_url_hint: "認証は「なし」、リクエストヘッダーは空欄のままで構いません。",
+    agent_access_connect_auth_hint:
+        "「Bearer トークン」を選んでアクセストークンを貼り付け、リクエストヘッダーは空欄のままにします。",
+    agent_access_connect_copy: "コピー",
+    agent_access_connect_copy_aria: "{field}をコピー",
+    agent_access_connect_copied: "{field}をコピーしました",
+    agent_access_connect_copy_token: "アクセストークンをコピー",
+    agent_access_connect_token_copied: "アクセストークンをコピーしました",
+    agent_access_connect_token_unavailable: "コピーできるアクセストークンがありません。",
+    agent_access_copy_failed_plain: "クリップボードにコピーできませんでした。",
+    mcp_agent_edit_toast: "エージェントがプロジェクトを変更しました：{label}（元に戻せます）",
+    mcp_agent_edit_toast_untitled: "エージェントがプロジェクトを変更しました（元に戻せます）",
+    mcp_activity_enabled: "Agent 接続可能",
+    mcp_activity_connected: "エージェント接続済み",
+    mcp_activity_editing: "エージェントが編集中...",
+    mcp_activity_rendering: "エージェントがレンダリング中...",
+    mcp_activity_waiting: "エージェントが待機中...",
+    mcp_activity_error: "Agent 接続エラー",
+    mcp_activity_tooltip: "Agent MCP 設定を開く",
+    mcp_activity_aria: "Agent MCP の状態",
+    undo_history_agent_label: "Agent：{label}",
+    undo_history_agent_untitled: "Agent の編集",
     menu_file: "ファイル",
     menu_edit: "編集",
     menu_view: "表示",
@@ -194,12 +277,10 @@ export const jaJP = {
     lang_zh_tw: "繁體中文",
     lang_ja: "日本語",
     lang_ko: "한국어",
-
     common_theme: "テーマ",
     theme_auto: "自動",
     theme_dark: "ダーク",
     theme_light: "ライト",
-
     action_play_out: "合成音を再生",
     action_pause: "一時停止",
     action_stop: "停止",
@@ -208,7 +289,6 @@ export const jaJP = {
     common_dialog_action_failed: "操作に失敗しました",
     common_loading: "読み込み中...",
     common_rendering: "レンダリング中...",
-
     panel_editor: "パラメータエディタ",
     panel_unavailable: "パネルを利用できません",
     panel_render_failed: "パネルの描画に失敗しました",
@@ -517,13 +597,10 @@ export const jaJP = {
     time_signature: "拍子記号",
     common_grid: "グリッド",
     add_clip: "+ クリップを追加",
-
     common_tracks: "トラック",
-
     track_add: "トラックを追加",
     track_add_host: "ホストトラックを追加",
     track_remove_selected: "選択トラックを削除",
-
     param_editor_short: "パラメータ",
     param_toolbar_more: "その他のパラメータ",
     pitch_requires_compose:
@@ -564,7 +641,6 @@ export const jaJP = {
     param_btn_tension: "TEN",
     param_btn_growl: "GRL",
     param_btn_breathiness: "BNS",
-
     status_ready: "準備完了",
     status_failed: "失敗",
     status_import_audio_failed: "オーディオの読み込みに失敗しました",
@@ -671,12 +747,10 @@ export const jaJP = {
     unsaved_changes_switch_desc: "切り替え前に保存しますか？",
     unsaved_changes_exit_desc: "終了前に保存しますか？",
     unsaved_changes_discard: "保存しない",
-
     status_error_prefix: "エラー",
     clipboard_error_empty: "クリップボードに貼り付けられる内容がありません",
     import_audio_failed: "メディアのインポートに失敗しました",
     status_project_version_confirmation: "プロジェクトファイルのバージョン確認",
-
     menu_open_log_folder: "ログフォルダーを開く",
     menu_export_diagnostics: "診断情報をエクスポート...",
     export_diagnostics_dialog_title: "診断情報をエクスポート",
@@ -860,7 +934,6 @@ export const jaJP = {
     status_analyzing_blocks: "ノートブロックを分析中",
     status_analyzing_waveform: "波形を分析中",
     status_stretching: "タイムストレッチ中",
-
     fb_title: "ファイルブラウザ",
     fb_file_list: "ファイル一覧",
     fb_search_placeholder: "ファイルを検索...",
@@ -878,7 +951,6 @@ export const jaJP = {
     fb_error_load_directory: "ディレクトリを読み込めませんでした",
     fb_error_search_failed: "検索に失敗しました",
     fb_error_unknown: "不明なエラー",
-
     ctx_selected_n: "{n} 件選択中",
     ctx_delete_all: "すべて削除",
     ctx_unmute_all: "すべてのミュートを解除",
@@ -987,7 +1059,6 @@ export const jaJP = {
     project_version_too_new_desc:
         "このプロジェクトファイルは、このアプリ（v{currentVersion}）より新しいバージョン（v{fileVersion}）で作成されています。互換性がない可能性があります。それでも読み込みを続行しますか？",
     project_version_too_new_continue: "続行して読み込む",
-
     status_save_version_confirmation: "保存バージョンの確認",
     save_version_conflict_title: "既存のプロジェクトファイルを上書きしますか？",
     save_version_conflict_desc_lower:
@@ -1012,10 +1083,11 @@ export const jaJP = {
     fade_type_label: "タイプ",
     fade_info_side_type_label: "{side}{type}",
     common_length: "長さ",
-
     gain_value_tooltip: "ゲイン：{gain}",
     gain_value_tooltip_drag: "ゲイン：{gain}（{delta}）",
     gain_host_controlled: "このゲインはホストが管理します",
+    track_mute_host_controlled: "このミュートはホストが管理します",
+    track_solo_host_controlled: "このソロはホストが管理します",
     clip_pitch_drag_tooltip: "ピッチオフセット：{delta} ct",
     track_change_color: "トラックの色を変更",
     track_clone: "トラックを複製",
@@ -1028,7 +1100,6 @@ export const jaJP = {
     color_yellow: "イエロー",
     color_red: "レッド",
     color_gray: "グレー",
-
     progress_est_remaining: "残り約 {time}",
     progress_cancel: "キャンセル",
     algo_label: "アルゴリズム",
@@ -1759,7 +1830,6 @@ export const jaJP = {
     appearance_radius_large: "大",
     appearance_radius_full: "フル",
     appearance_font: "フォント",
-
     appearance_font_system: "システム",
     appearance_font_detect: "システムフォントを検出",
     appearance_font_detecting: "検出中...",
@@ -1783,7 +1853,6 @@ export const jaJP = {
         "保存済みテーマはまだありません。インポートするか、色を変更して「適用」すると現在の外観が保存されます。",
     appearance_theme_name: "テーマ名",
     appearance_custom_theme: "カスタムテーマ",
-
     appearance_modified_count: "{count} 色を変更済み",
     appearance_color_window: "ウィンドウ背景",
     appearance_color_base: "ベースカラー",
@@ -1835,7 +1904,6 @@ export const jaJP = {
     menu_gpu_auto_select: "自動選択",
     menu_run_benchmark: "ベンチマークを実行...",
     menu_background_prerender: "バックグラウンド事前レンダリング",
-
     options_auto_reload_modified_media: "変更されたメディアファイルを自動で再読み込み",
     options_loop_new_clips: "新しいクリップのループを有効にする",
 
@@ -1909,7 +1977,6 @@ export const jaJP = {
     status_fake_stereo_scan_no_takes: "疑似ステレオ：{count} 件のクリップにテイクがありません",
     status_fake_stereo_scan_nothing: "疑似ステレオ：判定対象がありません",
     status_take_channel_mode_rejected: "テイクのチャンネルモード変更が拒否されました",
-
     benchmark_title: "推論デバイスベンチマーク",
     benchmark_desc:
         "約12秒の音声を各利用可能なデバイスのボコーダーで推論し、中央値のレイテンシを報告します。結果を参考に最速の推論デバイスを選択してください。（実行前に再生を停止し、実行中は無音になります。）",
@@ -1958,7 +2025,6 @@ export const jaJP = {
     recording_tooltip_stop: "録音を停止",
     recording_tooltip_cancel_countdown: "録音カウントダウンをキャンセル",
     recording_context_settings: "録音設定...",
-
     kb_recording_toggle: "録音の開始/停止",
     recording_error_save_settings: "録音設定の保存に失敗しました。",
     recording_error_load_devices: "オーディオデバイスの列挙に失敗しました。",
@@ -2108,7 +2174,6 @@ export const jaJP = {
     vibrato_preset_synth_desc: "高速なノコギリ波。あえて機械的に。",
     vibrato_preset_straight: "直線",
     vibrato_preset_straight_desc: "ビブラートをかけず、直線ツールが引く直線そのもの。",
-
     vibrato_shape_sine: "サイン",
     vibrato_shape_triangle: "三角",
     vibrato_shape_saw_up: "上昇ノコギリ",
@@ -2116,7 +2181,6 @@ export const jaJP = {
     vibrato_shape_square: "矩形",
     vibrato_shape_trapezoid: "台形",
     vibrato_shape_trill: "トリル段差",
-
     vibrato_section_wave: "波形",
     vibrato_section_rate: "速度",
     vibrato_section_depth: "深さ",
@@ -2160,7 +2224,6 @@ export const jaJP = {
     vibrato_preview: "プレビュー",
     vibrato_preview_fit: "フィット",
     vibrato_cycles_estimate: "約 {count} 周期",
-
     vibrato_manager_title: "ビブラートプリセット",
     vibrato_audition_play: "試聴",
     vibrato_io_export: "エクスポート",
@@ -2172,7 +2235,6 @@ export const jaJP = {
     vibrato_io_newer_version: "このファイルは新しいバージョンのアプリで書き出されました。",
     vibrato_io_read_failed: "プリセットファイルを読み込めませんでした。",
     vibrato_io_empty: "ファイルにプリセットがありません。",
-
     vibrato_audition_stop: "試聴を停止",
     menu_vibrato_presets: "ビブラートプリセット管理...",
     vibrato_manager_new: "新規",
@@ -2196,7 +2258,6 @@ export const jaJP = {
     vibrato_manager_move_up: "上へ",
     vibrato_manager_move_down: "下へ",
     vibrato_manager_open: "プリセットを管理...",
-
     vibrato_apply_preview: "選択範囲に適用",
     vibrato_preview_tabs: "プレビュー内容",
     vibrato_preview_tab_preset: "プリセット波形",
@@ -2209,10 +2270,8 @@ export const jaJP = {
     vibrato_extract_failed: "選択範囲に明確なビブラートが見つかりません。",
     vibrato_from_selection: "選択範囲から",
     vibrato_cycle_drawn: "手描き",
-
     vibrato_toolbar_label: "ビブラートプリセット",
     vibrato_adjusted: "編集中",
-
     vibrato_unit_percent: "%",
     vibrato_unit_degree: "音級",
     vibrato_unit_hz: "Hz",
@@ -2549,16 +2608,15 @@ export const jaJP = {
     //
     // 正文用 \n 分段：welcome / conclusion 的每行渲染成一个段落，readme 的每行渲染成
     // 一条列表项。这样译文不需要写 HTML，也就不会有人把标签写错。
-
     installer_macos_welcome_title: "HiFiShifter のインストールへようこそ",
     installer_macos_welcome_body:
         "このインストーラは HiFiShifter 本体、VST3・CLAP プラグイン、共有モデルライブラリをこの Mac に導入します。\n続行する前に HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してください。\nモデルライブラリは 1 か所だけに導入し、本体とすべてのプラグインで共有します。省略できません。本体側にモデルの個別ダウンロードはありません。\nNSF-HiFiGAN の重みは CC BY-NC-SA 4.0 で非商用のみ。詳細は LICENSE を参照してください。",
     installer_macos_readme_title: "導入されるもの",
     installer_macos_readme_body:
-        "/Applications/HiFiShifter.app — スタンドアロン版エディター。\n/Library/Application Support/HiFiShifter — 共有モデルライブラリ、LICENSE、サードパーティライセンス。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 プラグイン（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP プラグイン（ARA + Capture）。\nインストール後に DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\nあとで完全に削除するには /Library/Application Support/HiFiShifter/Uninstall HiFiShifter.pkg を開いてください。",
+        "/Applications/HiFiShifter.app — スタンドアロン版エディター。\n/Library/Application Support/HiFiShifter — 共有モデルライブラリ、LICENSE、サードパーティライセンス。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 プラグイン（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP プラグイン（ARA + Capture）。\nインストール後に DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\nあとで完全に削除するには /Applications の Uninstall HiFiShifter.app を開いてください。",
     installer_macos_conclusion_title: "HiFiShifter をインストールしました",
     installer_macos_conclusion_body:
-        "DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\n本体は /Applications にあります。あとで削除するには /Library/Application Support/HiFiShifter の Uninstall HiFiShifter.pkg を開いてください。",
+        "DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\n本体は /Applications にあります。あとで削除するには /Applications の Uninstall HiFiShifter.app を開いてください。",
     installer_macos_desc_vst3:
         "VST3 プラグイン（ARA + Capture）。/Library/Audio/Plug-Ins/VST3 に導入します。",
     installer_macos_desc_clap:
@@ -2570,10 +2628,22 @@ export const jaJP = {
         "この Mac にある HiFiShifter 本体、VST3・CLAP プラグイン、共有モデルライブラリ、キャッシュとログを削除します。\n続行する前に HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してください。\nプロジェクト（.hshp/.hsp）、音声ファイル、設定、ご自身で追加したモデルファイルは保持されます。",
     installer_macos_uninstall_readme_title: "削除されるもの",
     installer_macos_uninstall_readme_body:
-        "/Applications/HiFiShifter.app\n/Library/Application Support/HiFiShifter — モデルライブラリ、LICENSE、ライセンス類、アンインストーラのコピー。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter、~/Library/Logs/HiFiShifter、WebView データ、ウインドウ状態。\n旧レイアウトの残骸と、インストーラのレシート。",
+        "/Applications/HiFiShifter.app\n/Applications/Uninstall HiFiShifter.app\n/Library/Application Support/HiFiShifter — モデルライブラリ、LICENSE、ライセンス類。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap\n~/Library/Caches/HiFiShifter、~/Library/Logs/HiFiShifter、WebView データ、ウインドウ状態。\n旧レイアウトの残骸と、インストーラのレシート。",
     installer_macos_uninstall_conclusion_title: "HiFiShifter を削除しました",
     installer_macos_uninstall_conclusion_body:
         "DAW を再起動すると、プラグイン一覧から HiFiShifter が消えます。\n設定、プラグインノート、ご自身のモデルファイルは ~/Library/Application Support/HiFiShifter に残ります。不要ならこのフォルダーを削除してください。",
+    installer_macos_uninstaller_app_uninstall: "削除...",
+    installer_macos_uninstaller_app_cancel: "キャンセル",
+    installer_macos_uninstaller_app_quit: "終了",
+    installer_macos_uninstaller_app_progress: "HiFiShifter を削除しています...",
+    installer_macos_uninstaller_app_failed_title: "HiFiShifter を完全には削除できませんでした",
+    installer_macos_uninstaller_app_failed_body:
+        "一部のファイルを削除できませんでした。ログを開いて一覧を確認し、手動で削除してください。",
+    installer_macos_uninstaller_app_failed_log: "ログ: {path}",
+    installer_macos_uninstaller_app_not_installed:
+        "この Mac に HiFiShifter はインストールされていません。",
+    installer_macos_uninstaller_app_running:
+        "HiFiShifter が実行中です。HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してから、もう一度お試しください。",
     vb_whole_phrase: "フレーズ全体",
     vb_loading_waveform: "フレーズの波形を読み込み中...",
     vb_vowel_anchor: "{label} の母音アンカー",
@@ -2715,7 +2785,6 @@ export const jaJP = {
     vb_add_stable_region: "安定区間を追加",
     vb_remove_stable_region: "安定区間を削除",
     vb_fill_silence: "無音区間を補完",
-
     panel_midi_editor: "MIDI エディター",
     midi_editor_source_empty: "編集できる MIDI クリップがありません",
     midi_editor_target: "ターゲット",
@@ -2940,7 +3009,7 @@ export const jaJP = {
     midi_readout_note: "{pitch} · ベロシティ {velocity} · チャンネル {channel}",
     midi_readout_note_time: "{time} · 長さ {length}",
     midi_readout_muted: "ミュート",
-    midi_keys_label: "MIDI キー（↑/↓ で移動、Enter で試聴）",
+    midi_keys_label: "MIDI キー",
     midi_keys_menu: "鍵盤メニュー",
     midi_keys_zoom_to_pitch: "この音高付近にズーム",
     midi_keys_center_pitch: "この音高を中央に",
@@ -3115,4 +3184,57 @@ export const jaJP = {
     kb_modifier_note_velocity_ramp: "ベロシティのランプを描く",
     kb_group_midi_editor: "MIDI ノートエディタ",
     kb_group_mod_edit: "修飾キー · ノート編集",
+    a11y_app_menu: "アプリケーションメニュー",
+    a11y_main_workspace: "ワークスペース",
+    a11y_timeline: "タイムライン",
+    a11y_timeline_empty: "タイムライン（空）",
+    a11y_timeline_track: "トラック {index}：{name}",
+    a11y_timeline_clip_name: "{track} · {clip} · {start}–{end}",
+    a11y_timeline_clip_description:
+        "開始 {start}、長さ {length}、ゲイン {gain} dB、テイク数 {count}{state}",
+    a11y_timeline_clip_muted: "、ミュート",
+    a11y_timeline_take_name: "{track} · {clip} · テイク {take}",
+    a11y_timeline_take_description: "テイク {index} / {count}{active}",
+    a11y_timeline_take_active: "、現在",
+    a11y_timeline_track_description: "トラック {index}：{state}",
+    a11y_timeline_state_muted: "ミュート",
+    a11y_timeline_state_solo: "ソロ",
+    a11y_timeline_state_normal: "通常",
+    a11y_timeline_help:
+        "タイムラインのセマンティックツリー。Space で再生／一時停止、Enter で停止、矢印キーでシークまたはトラック選択、その他のキーはアプリのショートカット設定に従います。正確な編集には選択項目編集フィールドを使用してください。",
+    a11y_midi_notes: "MIDI ノート — {clip}",
+    a11y_midi_note: "{pitch} · {start} · {length} 秒 · ベロシティ {velocity}",
+    a11y_midi_note_description:
+        "開始 {start}、長さ {duration}、ベロシティ {velocity}、チャンネル {channel}",
+    a11y_param_editor: "パラメーターエディター",
+    a11y_param_list: "パラメーターカーブ",
+    a11y_param_value_label: "{time} の {param} の値",
+    a11y_param_value_description:
+        "再生位置の編集可能な値。Enter を押すかフィールドを離れると適用します。",
+    a11y_param_range: "範囲 {min} から {max}{unit}",
+    a11y_track_color: "トラックの色",
+    a11y_param_more: "{param}：その他の操作",
+    a11y_resize_splitter: "パネルのサイズを変更",
+    a11y_toolbar: "メインツールバー",
+    a11y_undo_done: "元に戻しました",
+    a11y_redo_done: "やり直しました",
+    a11y_announce_assertive: "スクリーンリーダーの警告",
+    a11y_timeline_empty_hint:
+        "クリップはまだありません。トラックヘッダーのボタンからオーディオまたは MIDI を追加してください。",
+    a11y_timeline_track_unnamed: "トラック {index}",
+    a11y_timeline_clip_unnamed: "クリップ {index}",
+    a11y_selection_editor: "選択項目の編集",
+    a11y_edit_field_description: "正確な値を入力し、Enter を押すかフィールドを離れて適用します。",
+    a11y_playhead_sec_label: "再生ヘッドの時刻（秒）",
+    a11y_selected_clip: "選択中のクリップ",
+    a11y_clip_start_label: "クリップの開始（秒）",
+    a11y_clip_length_label: "クリップの長さ（秒）",
+    a11y_clip_split_action: "再生ヘッドで選択クリップを分割",
+    a11y_clip_delete_action: "選択クリップを削除",
+    a11y_selected_track: "選択中のトラック",
+    a11y_track_name_label: "トラック名",
+    a11y_track_gain_label: "トラックのゲイン（dB）",
+    a11y_param_pitch: "ピッチ",
+    a11y_time_signature_numerator: "拍子（分子）",
+    a11y_time_signature_denominator: "拍子（分母）",
 } as const;

@@ -25,7 +25,6 @@
 
 import React from "react";
 import { Flex, Box } from "@radix-ui/themes";
-
 import { BackgroundGrid, TimeRuler } from "../timeline";
 import { timeRulerHeightPx } from "../timeline/rulerHeight";
 import { AXIS_W, PARAM_EDITOR_BOTTOM_BAR_PX } from "../pianoRoll/constants";
@@ -47,7 +46,7 @@ import { MidiTakeLengthHandle } from "./MidiTakeLengthHandle";
 import { MidiPlayWindowBand } from "./MidiPlayWindowBand";
 import { MidiPlayheadDriver } from "./MidiPlayheadDriver";
 import type { MidiLanesModel, MidiRollModel } from "./midiModelTypes";
-
+import { MidiA11yLayer } from "./a11y/MidiA11yLayer";
 export function MidiEditorArea({
     roll,
     lanes,
@@ -280,6 +279,7 @@ export function MidiEditorArea({
              */
             data-hs-midi-lane-budget={laneBudgetOk ? "ok" : "over"}
         >
+            <MidiA11yLayer roll={roll} />
             {/*
              * 上半：两列。
              *
