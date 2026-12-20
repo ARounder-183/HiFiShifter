@@ -25,9 +25,10 @@ uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 sha2 = "0.10"
 blake3 = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "signal"] }
 tokio-util = "0.7"
 hound = "3"
+log = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Globalization"] }

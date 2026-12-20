@@ -890,3 +890,38 @@ fn shell_completions_are_generated_from_the_command_tree() {
     let flags = fx.run(&["__complete", "query", "--k"]);
     assert!(flags.stdout.lines().any(|line| line == "--kind"), "{}", flags.stdout);
 }
+
+// ---------------------------------------------------------------- log level and progress
+
+#[test]
+fn log_level_writes_json_lines_to_stderr_only() {
+    let fx = Fx::new();
+    let out = fx.run(&["--log-level", "info", "describe"]);
+    assert_eq!(out.status, 0);
+    assert!(serde_json::from_str::<Value>(&out.stdout).is_ok(), "stdout must stay one JSON envelope");
+    assert!(
+        out.stderr.lines().any(|line| line.contains("\"level\":\"info\"")),
+        "info log line missing: {:?}",
+        out.stderr
+    );
+
+    let quiet = fx.run(&["--log-level", "off", "describe"]);
+    assert_eq!(quiet.status, 0);
+    assert!(!quiet.stderr.contains("\"level\""), "off must silence logs: {:?}", quiet.stderr);
+}
+
+#[test]
+fn progress_events_are_json_lines_on_stderr() {
+    let fx = Fx::new();
+    let out = fx.run(&["--progress", "stderr", "describe"]);
+    assert_eq!(out.status, 0);
+    let events: Vec<Value> = out
+        .stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|value| value["event"].is_string())
+        .collect();
+    assert!(events.iter().any(|event| event["event"] == "start"), "{:?}", out.stderr);
+    assert!(events.iter().any(|event| event["event"] == "finish"), "{:?}", out.stderr);
+    assert!(serde_json::from_str::<Value>(&out.stdout).is_ok());
+}

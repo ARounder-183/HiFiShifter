@@ -87,6 +87,8 @@ hfs verify "$WORK/voice.outputs.json"
 | `--pretty` | 格式化输出 JSON（默认单行） |
 | `--timeout <SEC>` | 单次请求的超时秒数（0 = 不限） |
 | `--lang <LOCALE>` | 界面语言：`zh-CN` / `zh-TW` / `en-US` / `ja-JP` / `ko-KR`（默认：`HIFISHIFTER_LANG` → 已保存的 App 语言 → 系统语言 → `en-US`） |
+| `--log-level <LEVEL>` | 日志级别：`off` / `error` / `warn` / `info` / `debug`（默认 `warn`；JSON Lines 写 stderr） |
+| `--progress <MODE>` | 进度事件：`off`（默认）或 `stderr`（JSON Lines 写 stderr） |
 
 ### describe
 
@@ -329,6 +331,12 @@ hfs --version      # clap 文本
 | 8 | internal | `INTERNAL_ERROR`、`EDITOR_TASK_FAILED`、`SERIALIZATION_FAILED` |
 
 每个错误码的 `exit_class` 与 `retryable` 可从 `hfs describe.error_code_details` 查到。脚本应看 `ok` / `code`，退出码用于粗分支。
+
+## 日志、进度与中断
+
+- `--log-level <LEVEL>` 把 `log` 记录以 JSON Lines 写到 stderr（`{"level":"info","target":"...","message":"..."}`）；stdout 仍只有一个 JSON 信封。默认 `warn`。
+- `--progress stderr` 在 stderr 写 JSON Lines 进度事件：`{"event":"start","command":"batch"}`、`{"event":"job_start","index":0,"id":"a"}`、`{"event":"job_finish","index":0,"id":"a","ok":true}`、`{"event":"finish","command":"batch","exit_code":0,"elapsed_ms":12}`。
+- Ctrl-C 设置与 `--timeout` 相同的协作取消标志：正在执行的请求返回 `MCP_CANCELLED`、`details.reason:"signal"`，退出码 1；`hfs mcp` 收到 Ctrl-C 会优雅停止服务。
 
 ## 批处理
 

@@ -305,7 +305,12 @@ pub fn run_batch(
     let fail_fast = opts.fail_fast || opts.jobs <= 1;
     if fail_fast {
         for (index, job) in manifest.jobs.iter().enumerate() {
+            crate::cli_progress::emit("job_start", json!({ "index": index, "id": job.id }));
             let report = run_job(job, index, &config, &defaults);
+            crate::cli_progress::emit(
+                "job_finish",
+                json!({ "index": index, "id": job.id, "ok": report.ok }),
+            );
             let failed = !report.ok;
             results.lock().unwrap_or_else(|e| e.into_inner())[index] = Some(report);
             if failed && opts.fail_fast {
@@ -327,7 +332,15 @@ pub fn run_batch(
                         *guard += 1;
                         index
                     };
+                    crate::cli_progress::emit(
+                        "job_start",
+                        json!({ "index": index, "id": manifest.jobs[index].id }),
+                    );
                     let report = run_job(&manifest.jobs[index], index, &config, &defaults);
+                    crate::cli_progress::emit(
+                        "job_finish",
+                        json!({ "index": index, "id": manifest.jobs[index].id, "ok": report.ok }),
+                    );
                     results.lock().unwrap_or_else(|e| e.into_inner())[index] = Some(report);
                 });
             }

@@ -310,6 +310,10 @@ pub const CAPABILITIES: &[&str] = &[
     "batch-typed-manifest",
     "envelope-v1",
     "cli-locale",
+    "log-level",
+    "progress-events",
+    "ctrl-c-cancel",
+    "shell-completions",
 ];
 
 /// Build the `hfs describe` payload.

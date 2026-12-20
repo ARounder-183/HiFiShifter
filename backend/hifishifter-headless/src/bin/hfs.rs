@@ -58,6 +58,12 @@ struct Cli {
     /// 界面语言（zh-CN / zh-TW / en-US / ja-JP / ko-KR；默认跟随已保存的 App 语言）
     #[arg(long, global = true, value_enum, value_name = "LOCALE")]
     lang: Option<hifishifter_headless::cli_i18n::Locale>,
+    /// 日志级别：off / error / warn / info / debug（写到 stderr）
+    #[arg(long = "log-level", global = true, value_enum, value_name = "LEVEL", default_value = "warn")]
+    log_level: LogLevelArg,
+    /// 进度事件：off（默认）或 stderr（JSON Lines 写 stderr）
+    #[arg(long, global = true, value_enum, value_name = "MODE", default_value = "off")]
+    progress: ProgressMode,
     #[command(subcommand)]
     command: Command,
 }
@@ -184,6 +190,33 @@ impl CompletionShell {
             Self::Fish => "fish",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum LogLevelArg {
+    Off,
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+impl LogLevelArg {
+    fn to_filter(self) -> log::LevelFilter {
+        match self {
+            Self::Off => log::LevelFilter::Off,
+            Self::Error => log::LevelFilter::Error,
+            Self::Warn => log::LevelFilter::Warn,
+            Self::Info => log::LevelFilter::Info,
+            Self::Debug => log::LevelFilter::Debug,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ProgressMode {
+    Off,
+    Stderr,
 }
 
 #[derive(Subcommand)]
@@ -525,9 +558,22 @@ fn main() {
         Ok(cli) => cli,
         Err(error) => handle_clap_error(error, &args),
     };
+    hifishifter_headless::session::install_process_cancel();
+    hifishifter_headless::cli_progress::set_enabled(cli.progress == ProgressMode::Stderr);
+    let progress_command = command_name_from_argv(&args);
+    let progress_started = Instant::now();
+    hifishifter_headless::cli_progress::emit("start", json!({ "command": progress_command }));
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();
     let code = run_with(cli, &mut stdout, &mut stderr);
+    hifishifter_headless::cli_progress::emit(
+        "finish",
+        json!({
+            "command": progress_command,
+            "exit_code": code,
+            "elapsed_ms": progress_started.elapsed().as_millis() as u64,
+        }),
+    );
     std::process::exit(code);
 }
 
@@ -874,6 +920,8 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         pretty,
         timeout,
         lang,
+        log_level,
+        progress,
         command,
     } = cli;
     let locale = lang.unwrap_or_else(|| hifishifter_headless::cli_i18n::resolve_locale(None));
@@ -890,6 +938,9 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     config.isolated = isolated;
     config.timeout_secs = timeout_secs;
     config.allow_edit = true;
+    hifishifter_headless::cli_log::init(log_level.to_filter());
+    hifishifter_headless::cli_progress::set_enabled(progress == ProgressMode::Stderr);
+    log::info!("hfs command starting (workspace={})", config.workspace.display());
 
     // A CLI process exits immediately after one command: the ONNX session
     // prewarm threads that ui_settings_apply would start cannot be joined at
@@ -898,6 +949,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     hifishifter_kernel::vocoder_ort_session::set_async_session_prewarm(false);
     let _ = hifishifter_headless::models::init(&config);
     let _ = hifishifter_headless::session::init_ui_settings(&config);
+    log::info!("models: {}", hifishifter_headless::models::status_value());
 
     match command {
         Command::Completions { shell } => {
@@ -1632,6 +1684,12 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 Err(error) => return fail(out, pretty, "mcp", "INTERNAL_ERROR", &error.to_string(), json!({}), &started),
             };
             let cancel = tokio_util::sync::CancellationToken::new();
+            let cancel_for_signal = cancel.clone();
+            runtime.spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    cancel_for_signal.cancel();
+                }
+            });
             if stdio {
                 return match runtime.block_on(hifishifter_mcp::server::serve_stdio(backend, cancel)) {
                     Ok(()) => 0,

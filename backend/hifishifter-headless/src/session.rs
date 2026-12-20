@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// One headless document session.
 pub struct HeadlessSession {
@@ -425,25 +426,74 @@ impl HeadlessSession {
     }
 }
 
+/// Process-wide Ctrl-C flag. The flag is installed once per process; the
+/// per-request watchdog below also polls it, so Ctrl-C reaches the same
+/// cooperative cancellation points as `--timeout`.
+static PROCESS_CANCEL: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+
+/// Install the Ctrl-C listener. Returns the shared flag; idempotent.
+pub fn install_process_cancel() -> Arc<AtomicBool> {
+    PROCESS_CANCEL
+        .get_or_init(|| {
+            let flag = Arc::new(AtomicBool::new(false));
+            let flag_for_signal = flag.clone();
+            std::thread::spawn(move || {
+                let Ok(runtime) =
+                    tokio::runtime::Builder::new_current_thread().enable_all().build()
+                else {
+                    return;
+                };
+                if runtime.block_on(tokio::signal::ctrl_c()).is_ok() {
+                    flag_for_signal.store(true, Ordering::SeqCst);
+                }
+            });
+            flag
+        })
+        .clone()
+}
+
+pub fn process_cancel_flag() -> Option<Arc<AtomicBool>> {
+    PROCESS_CANCEL.get().cloned()
+}
+
 /// Run one request with a cooperative watchdog timeout.
 ///
 /// `timeout_secs == 0` means unlimited. The watchdog sets the shared
 /// cancellation flag that the editor service checks at its cancellation
-/// points; a request that never reaches one completes normally.
+/// points; a request that never reaches one completes normally. Ctrl-C sets
+/// the same flag through `install_process_cancel`.
 pub fn execute_with_timeout(
     session: &HeadlessSession,
     request: EditorRequest,
     timeout_secs: u64,
 ) -> Value {
-    if timeout_secs == 0 {
+    log::debug!("execute request (timeout_secs={timeout_secs})");
+    let process_cancel = process_cancel_flag();
+    if timeout_secs == 0 && process_cancel.is_none() {
         return session.execute(request);
     }
     let flag = Arc::new(AtomicBool::new(false));
     let flag_for_watchdog = flag.clone();
+    let process_cancel_for_watchdog = process_cancel.clone();
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {
-        if rx.recv_timeout(std::time::Duration::from_secs(timeout_secs)).is_err() {
-            flag_for_watchdog.store(true, Ordering::Release);
+        let deadline = (timeout_secs > 0)
+            .then(|| Instant::now() + Duration::from_secs(timeout_secs));
+        loop {
+            if rx.recv_timeout(Duration::from_millis(25)).is_ok() {
+                return;
+            }
+            if process_cancel_for_watchdog
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+            {
+                flag_for_watchdog.store(true, Ordering::Release);
+                return;
+            }
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                flag_for_watchdog.store(true, Ordering::Release);
+                return;
+            }
         }
     });
     let mut result = session.execute_with_cancel(request, Some(flag.clone()));
@@ -453,17 +503,29 @@ pub fn execute_with_timeout(
         && result.get("code").and_then(Value::as_str) == Some("MCP_CANCELLED")
         && flag.load(Ordering::Acquire)
     {
+        let interrupted = process_cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire));
         if let Some(object) = result.as_object_mut() {
             let details = object.entry("details").or_insert_with(|| json!({}));
             if !details.is_object() {
                 *details = json!({});
             }
             if let Some(map) = details.as_object_mut() {
-                map.insert("reason".into(), json!("timeout"));
-                map.insert("timeout_secs".into(), json!(timeout_secs));
+                map.insert(
+                    "reason".into(),
+                    json!(if interrupted { "signal" } else { "timeout" }),
+                );
+                if !interrupted {
+                    map.insert("timeout_secs".into(), json!(timeout_secs));
+                }
             }
         }
     }
+    log::debug!(
+        "request finished: ok={}",
+        result.get("ok").and_then(Value::as_bool).unwrap_or(false)
+    );
     result
 }
 
