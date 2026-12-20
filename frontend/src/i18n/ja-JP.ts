@@ -3009,7 +3009,7 @@ export const jaJP = {
     midi_readout_note: "{pitch} · ベロシティ {velocity} · チャンネル {channel}",
     midi_readout_note_time: "{time} · 長さ {length}",
     midi_readout_muted: "ミュート",
-    midi_keys_label: "MIDI キー（↑/↓ で移動、Enter で試聴）",
+    midi_keys_label: "MIDI キー",
     midi_keys_menu: "鍵盤メニュー",
     midi_keys_zoom_to_pitch: "この音高付近にズーム",
     midi_keys_center_pitch: "この音高を中央に",
@@ -3201,7 +3201,7 @@ export const jaJP = {
     a11y_timeline_state_solo: "ソロ",
     a11y_timeline_state_normal: "通常",
     a11y_timeline_help:
-        "矢印キーでフォーカス移動、Enter で選択、Space で複数選択の切り替え、Shift+F10 でコンテキストメニュー、F2 で名前を変更、Delete で削除します。",
+        "タイムラインのセマンティックツリー。Space で再生／一時停止、Enter で停止、矢印キーでシークまたはトラック選択、その他のキーはアプリのショートカット設定に従います。正確な編集には選択項目編集フィールドを使用してください。",
     a11y_midi_notes: "MIDI ノート — {clip}",
     a11y_midi_note: "{pitch} · {start} · {length} 秒 · ベロシティ {velocity}",
     a11y_midi_note_description:

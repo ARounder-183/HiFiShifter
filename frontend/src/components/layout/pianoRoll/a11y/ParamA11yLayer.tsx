@@ -1,6 +1,9 @@
 /**
  * Hidden parameter surfaces: a listbox of curve parameters and one exact-value
- * field for the playhead frame. The field is a real edit path: it uses the same
+ * field for the playhead frame. The listbox is a semantic projection, not a
+ * keyboard widget: no key handler and no `aria-activedescendant`. Space / Enter
+ * stay with the application keymap (play, stop); the listbox container is one
+ * Tab stop. The value field is a real edit path: it uses the same
  * `get_param_frames` / `set_param_frames` commands and undo grouping as the
  * canvas. No per-frame sample is ever put in the accessibility tree.
  */
@@ -163,29 +166,6 @@ export function ParamA11yLayer({
         return pending;
     };
 
-    const activeIndex = Math.max(
-        0,
-        model.options.findIndex((option) => option.id === editParam),
-    );
-    const activeOption = model.options[activeIndex];
-
-    const onListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-        if (model.options.length === 0) return;
-        let nextIndex = activeIndex;
-        if (event.key === "ArrowDown" || event.key === "ArrowRight") nextIndex += 1;
-        else if (event.key === "ArrowUp" || event.key === "ArrowLeft") nextIndex -= 1;
-        else if (event.key === "Home") nextIndex = 0;
-        else if (event.key === "End") nextIndex = model.options.length - 1;
-        else if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            if (activeOption) dispatch(setEditParam(activeOption.id as ParamName));
-            return;
-        } else return;
-        event.preventDefault();
-        const next = model.options[Math.max(0, Math.min(model.options.length - 1, nextIndex))];
-        if (next) dispatch(setEditParam(next.id as ParamName));
-    };
-
     return (
         <div
             data-hs-a11y="parameters"
@@ -194,9 +174,7 @@ export function ParamA11yLayer({
             <div
                 role="listbox"
                 aria-label={model.label}
-                aria-activedescendant={activeOption ? optionId(activeOption.id) : undefined}
                 tabIndex={model.options.length > 0 ? 0 : -1}
-                onKeyDown={onListKeyDown}
                 className="sr-only focus:not-sr-only focus:pointer-events-auto focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:block focus:max-h-64 focus:overflow-auto hs-scroll-gutter focus:rounded focus:border focus:border-qt-highlight focus:bg-qt-window focus:p-1 focus:text-qt-xs focus:text-qt-text"
             >
                 {model.options.map((option) => (

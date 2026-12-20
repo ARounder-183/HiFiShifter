@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * Keyboard contract for the hidden timeline tree: roving tab index, navigation
- * without selection, activation through existing store actions, and the
- * existing context-menu / inline-edit events.
+ * Semantic-projection contract for the hidden timeline tree: one Tab stop on
+ * the container, no key handler of its own (the application keymap owns Space,
+ * Enter and the arrows), selection through the existing store actions.
  */
 import { configureStore } from "@reduxjs/toolkit";
 import { act } from "react";
@@ -153,76 +153,48 @@ async function setInputValue(input: HTMLInputElement, value: string) {
     });
 }
 
-describe("TimelineA11yLayer keyboard model", () => {
-    it("renders one roving tab stop and reflects selection state", async () => {
-        await mount();
+describe("TimelineA11yLayer semantic projection", () => {
+    it("renders one Tab stop on the tree container and reflects selection state", async () => {
+        const { tree } = await mount();
         const items = Array.from(document.querySelectorAll<HTMLElement>('[role="treeitem"]'));
         expect(items.length).toBeGreaterThanOrEqual(4);
-        expect(items.filter((item) => item.tabIndex === 0)).toHaveLength(1);
+        expect(tree.tabIndex).toBe(0);
+        expect(items.filter((item) => item.hasAttribute("tabindex"))).toHaveLength(0);
+        expect(tree.hasAttribute("aria-activedescendant")).toBe(false);
         const selected = items.filter((item) => item.getAttribute("aria-selected") === "true");
         expect(selected.map((item) => item.dataset.hsA11yNode)).toEqual(["track", "clip"]);
-        expect(treeItem("clip", "Phrase").tabIndex).toBe(0);
+        expect(treeItem("clip", "Phrase").getAttribute("aria-selected")).toBe("true");
     });
 
-    it("moves focus with arrow keys without changing selection", async () => {
-        const { store } = await mount();
-        const first = treeItem("clip", "Phrase");
-        await focus(first);
-        await press(first, "ArrowRight");
-        const focused = document.activeElement as HTMLElement;
-        expect(focused.dataset.hsA11yNode).toBe("clip");
-        expect(focused.textContent).toContain("Second");
+    it("does not consume Enter, Space or arrow keys (the application keymap owns them)", async () => {
+        const { store, tree } = await mount();
+        await focus(tree);
+        for (const key of ["Enter", " ", "ArrowRight", "ArrowDown", "Home", "End"]) {
+            await press(tree, key);
+        }
         expect(store.getState().session.clipSelection.ids).toEqual(["clip-1"]);
-        expect(focused.tabIndex).toBe(0);
-        expect(first.tabIndex).toBe(-1);
+        expect(document.activeElement).toBe(tree);
     });
 
-    it("selects the focused clip only when Enter is pressed", async () => {
+    it("selects a clip when its semantic treeitem is clicked (UIA Invoke)", async () => {
         const { store } = await mount();
-        const first = treeItem("clip", "Phrase");
-        await focus(first);
-        await press(first, "ArrowRight");
-        await press(document.activeElement as HTMLElement, "Enter");
+        const second = treeItem("clip", "Second");
+        await act(async () => {
+            second.click();
+        });
         expect(store.getState().session.clipSelection.ids).toEqual(["clip-2"]);
         expect(store.getState().session.clipSelection.primaryId).toBe("clip-2");
         expect(treeItem("clip", "Second").getAttribute("aria-selected")).toBe("true");
     });
 
-    it("toggles multi-selection with Space", async () => {
-        const { store } = await mount();
-        const first = treeItem("clip", "Phrase");
-        await focus(first);
-        await press(first, " ");
-        expect(store.getState().session.clipSelection.ids).toEqual([]);
-    });
-
-    it("opens the existing inline edit and context-menu bridges from the focused clip", async () => {
-        await mount();
-        const seen: string[] = [];
-        const onEdit = (event: Event) => seen.push(`edit:${(event as CustomEvent).detail.clipId}`);
-        const onMenu = (event: Event) => seen.push(`menu:${(event as CustomEvent).detail.clipId}`);
-        window.addEventListener("hifi:beginClipInlineEdit", onEdit);
-        window.addEventListener("hifi:openClipContextMenu", onMenu);
-        const first = treeItem("clip", "Phrase");
-        await focus(first);
-        await press(first, "F2");
-        await press(first, "F10", { shiftKey: true });
-        window.removeEventListener("hifi:beginClipInlineEdit", onEdit);
-        window.removeEventListener("hifi:openClipContextMenu", onMenu);
-        expect(seen).toEqual(["edit:clip-1", "menu:clip-1"]);
-    });
-
-    it("dispatches delete and copy through the existing timeline edit bridge", async () => {
-        await mount();
-        const ops: string[] = [];
-        const listener = (event: Event) => ops.push((event as CustomEvent).detail.op);
-        window.addEventListener("hifi:timelineEditOp", listener);
-        const first = treeItem("clip", "Phrase");
-        await focus(first);
-        await press(first, "Delete");
-        await press(first, "c", { ctrlKey: true });
-        window.removeEventListener("hifi:timelineEditOp", listener);
-        expect(ops).toEqual(["delete", "copy"]);
+    it("reveals the selected clip when the tree container receives focus", async () => {
+        const { tree } = await mount();
+        const seen: number[] = [];
+        const listener = (event: Event) => seen.push((event as CustomEvent).detail.startSec);
+        window.addEventListener("hifi:revealTimelineSec", listener);
+        await focus(tree);
+        window.removeEventListener("hifi:revealTimelineSec", listener);
+        expect(seen).toEqual([1]);
     });
 
     it("edits the playhead and selected clip through the exact-edit fields", async () => {
@@ -301,18 +273,6 @@ describe("TimelineA11yLayer keyboard model", () => {
             { name: "name", detail: { trackId: "track-1", name: "Lead 2" } },
             { name: "gain", detail: { trackId: "track-1", db: 6 } },
         ]);
-    });
-
-    it("opens the track inline editor with F2 from the timeline tree", async () => {
-        await mount();
-        const seen: string[] = [];
-        const onEdit = (event: Event) => seen.push((event as CustomEvent).detail.trackId);
-        window.addEventListener("hifi:beginTrackInlineEdit", onEdit);
-        const trackNode = treeItem("track", "Lead");
-        await focus(trackNode);
-        await press(trackNode, "F2");
-        window.removeEventListener("hifi:beginTrackInlineEdit", onEdit);
-        expect(seen).toEqual(["track-1"]);
     });
 
     it("collapses a focus bounce after Enter into one moveClip commit", async () => {

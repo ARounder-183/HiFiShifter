@@ -2893,7 +2893,7 @@ export const zhCN = {
     midi_readout_note: "{pitch} · 力度 {velocity} · 通道 {channel}",
     midi_readout_note_time: "{time} · 时长 {length}",
     midi_readout_muted: "已静音",
-    midi_keys_label: "MIDI 琴键（↑/↓ 移动，Enter 试听）",
+    midi_keys_label: "MIDI 琴键",
     midi_keys_menu: "钢琴键菜单",
     midi_keys_zoom_to_pitch: "缩放到该音高附近",
     midi_keys_center_pitch: "居中该音高",
@@ -3081,7 +3081,7 @@ export const zhCN = {
     a11y_timeline_state_solo: "独奏",
     a11y_timeline_state_normal: "正常",
     a11y_timeline_help:
-        "方向键移动焦点，Enter 选中，空格切换多选，Shift+F10 打开上下文菜单，F2 重命名，Delete 删除。",
+        "时间线语义树。空格播放或暂停，回车停止，方向键定位或选择轨道，其余按键遵循应用的快捷键设置。精确编辑请使用所选内容编辑字段。",
     a11y_midi_notes: "MIDI 音符 — {clip}",
     a11y_midi_note: "{pitch} · {start} · {length} 秒 · 力度 {velocity}",
     a11y_midi_note_description: "起点 {start}，时长 {duration}，力度 {velocity}，通道 {channel}",

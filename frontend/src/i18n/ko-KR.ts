@@ -2973,7 +2973,7 @@ export const koKR = {
     midi_readout_note: "{pitch} · 벨로시티 {velocity} · 채널 {channel}",
     midi_readout_note_time: "{time} · 길이 {length}",
     midi_readout_muted: "음소거됨",
-    midi_keys_label: "MIDI 건반 (↑/↓ 이동, Enter 미리 듣기)",
+    midi_keys_label: "MIDI 건반",
     midi_keys_menu: "건반 메뉴",
     midi_keys_zoom_to_pitch: "이 음높이 근처로 확대",
     midi_keys_center_pitch: "이 음높이를 가운데로",
@@ -3165,7 +3165,7 @@ export const koKR = {
     a11y_timeline_state_solo: "솔로",
     a11y_timeline_state_normal: "일반",
     a11y_timeline_help:
-        "방향키로 포커스 이동, Enter로 선택, Space로 다중 선택 전환, Shift+F10으로 상황에 맞는 메뉴, F2로 이름 변경, Delete로 삭제합니다.",
+        "타임라인 의미 트리. Space로 재생/일시정지, Enter로 정지, 방향키로 탐색 또는 트랙 선택, 그 밖의 키는 앱의 단축키 설정을 따릅니다. 정확한 편집은 선택 항목 편집 필드를 사용하세요.",
     a11y_midi_notes: "MIDI 노트 — {clip}",
     a11y_midi_note: "{pitch} · {start} · {length}초 · 벨로시티 {velocity}",
     a11y_midi_note_description:

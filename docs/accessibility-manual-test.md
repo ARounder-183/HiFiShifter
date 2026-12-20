@@ -18,14 +18,19 @@ actually performed.
 1. Open a project with at least two tracks and three clips.
 2. Use headings/landmarks to reach the timeline tree. Confirm the tree name and
    that the selected clip is announced with start/end/length.
-3. Arrow through the tree: focus moves but selection does not change. Press
-   Enter to select, Space to toggle, Shift+Space for a range.
-4. Press F2 on a clip and rename it; confirm the new name is announced on return.
+3. Tab to the timeline semantic tree. Confirm its name and the selected clip.
+   Press Space and Enter: transport plays/pauses and stops — the semantic tree
+   never takes those keys. Arrow keys seek / select tracks (the normal
+   shortcuts); the tree itself does not move focus.
+4. Select a clip with UI Automation SelectionItem.Select (or the pointer), press
+   F2 and rename it; confirm the new name is announced on return.
 5. Press Shift+F10 (or the Menu key): the same context menu as right-click opens
    at the clip; run one command.
 6. Press Delete, then undo from the keyboard. Confirm the undo announcement.
-7. Open the MIDI editor. Arrow through notes, hear pitch/start/length/velocity,
-   open note properties with Enter, change velocity, and confirm the read-back.
+7. Open the MIDI editor. Read the note listbox: pitch/start/length/velocity.
+   Select a note with UI Automation or the pointer, press F2 for note
+   properties, change velocity, and confirm the read-back. Space and Enter
+   still control transport.
 8. In the parameter editor choose a parameter option, edit the value field at the
    playhead, confirm the read-back and undo group.
 9. Trigger an Agent edit over MCP and confirm it is announced once, without focus

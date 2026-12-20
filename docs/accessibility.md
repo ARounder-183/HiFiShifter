@@ -19,7 +19,7 @@ there is no second source of truth and no DOM measurement.
 
 The pure model builders (`buildTimelineA11yModel`, `buildMidiA11yModel`,
 `buildParamA11yModel`) sort, window and describe nodes; the React layers only
-render them and forward keyboard input to existing actions/events.
+render them and forward pointer / UIA activation to existing actions/events.
 
 Rules:
 
@@ -31,11 +31,16 @@ Rules:
   control or button (`data-hs-a11y`, `button`, ARIA widget). A UIA `Invoke` on an
   exact-edit button therefore cannot be mistaken for a canvas click.
 - Large collections are windowed (`aria-setsize` / `aria-posinset` stay complete)
-  around the active node instead of expanding every clip/note.
+  around the selection instead of expanding every clip/note.
+- The layers install no keyboard model of their own: no `onKeyDown`, no roving
+  `tabIndex` per node, no `aria-activedescendant`, no `data-hs-owns-activation`.
+  The application keymap stays authoritative (see "Keyboard" below). The layer
+  container is the single Tab stop and only brings focus into its editor
+  surface.
 - Parameter curves are never exposed frame-by-frame (5 ms period). There is one
   option per parameter plus a value field for the exact value at the playhead,
   which writes through `withParamUndoGroup()` / `setParamFrames()`.
-- Selection lives in Redux; keyboard activation dispatches the same
+- Selection lives in Redux; pointer / UIA activation dispatches the same
   `setClipSelection` / `selectClipRemote` / MIDI command actions as the pointer.
 - Decorative canvases and icons carry `aria-hidden="true"`; named interactive
   controls keep their accessible name. `SlotText` hides its digit spans and
@@ -64,24 +69,40 @@ A single exact-value commit is serialized and idempotent: the value field stays
 focusable while it loads (`readOnly` rather than `disabled`), and a focus echo
 that repeats the same commit does not create a second undo step.
 
-## Keyboard map
+## Keyboard: the application keymap is the only keyboard model
 
-| Key | Timeline tree | MIDI listbox |
-| --- | --- | --- |
-| Tab | enters the tree once (roving tabindex) | enters the listbox once |
-| ↑ / ↓ | previous / next node in tree order | previous / next note (time, pitch) |
-| ← / → | previous / next clip on the same track | previous / next note |
-| Home / End | first / last node | first / last note |
-| Enter | select the focused item (clip: only this one) | open note properties |
-| Space | toggle multi-selection | toggle note selection |
-| Shift+Space | range selection | range selection |
-| F2 | inline rename (clip: `hifi:beginClipInlineEdit`; track: `hifi:beginTrackInlineEdit`) | note properties |
-| Delete / Backspace | delete through `hifi:timelineEditOp` | delete note |
-| Ctrl/⌘+C, X, V | same clipboard as the menus | same clipboard as the menus |
-| Shift+F10 / Menu | same context menu as right-click (`hifi:openClipContextMenu`) | same MIDI context menu |
+Accessibility adds no keyboard bindings. Every key is resolved by the same
+registry as the rest of the application:
+`frontend/src/features/keybindings/defaultKeybindings.ts` plus the user's
+overrides in Settings → Keybindings. In particular, in every editor:
 
-Arrow keys move focus only; they never change the selection. The timeline
-reveals the focused clip through `hifi:revealTimelineSec`.
+| Key | Meaning |
+| --- | --- |
+| Space | Play / Pause (`playback.toggle`) |
+| Enter | Play / Stop (`playback.stop`) |
+| ← / → | Seek (`playback.seekLeft` / `playback.seekRight`); in the MIDI editor nudge |
+| ↑ / ↓ | Previous / next track (`track.selectUp` / `track.selectDown`); in the MIDI editor nudge |
+| Home / End | The focused editor's own binding (the registry may leave them unbound) |
+| Delete | Delete the current selection |
+| Ctrl/⌘+C, X, V | Clipboard, same as the menus |
+| F2 | Rename / note properties of the focused editor |
+| Shift+F10 / Menu | Context menu |
+
+The semantic layers are projections, not widgets. They never own a key:
+
+- no `onKeyDown` and no per-node `tabIndex`; one Tab stop on the layer container
+  puts focus inside the editor surface (`data-hs-surface`), after which the
+  dispatcher routes exactly as it does after a canvas click;
+- the dispatcher excludes `[data-hs-a11y]` from the "composite widget owns the
+  arrow keys" check and from the "open popup surface" check, so a mounted
+  `role="listbox"` semantic layer never blocks Space / Enter / Escape for the
+  whole window;
+- selection is state (`aria-selected`): use UI Automation
+  `SelectionItem.Select`, the pointer, or the existing shortcuts (Ctrl+A,
+  track select). There is no "arrow to move focus, Enter to select" model;
+- exact editing uses the real controls of the selection editor. Inside a text
+  field Enter applies the field (native text editing; `isEditableTarget`
+  exempts inputs from the global dispatcher) and Space is a character.
 
 ## Names, landmarks, live region
 

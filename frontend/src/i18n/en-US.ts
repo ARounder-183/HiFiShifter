@@ -3001,7 +3001,7 @@ export const enUS = {
     midi_readout_note: "{pitch} · velocity {velocity} · channel {channel}",
     midi_readout_note_time: "{time} · length {length}",
     midi_readout_muted: "Muted",
-    midi_keys_label: "MIDI keys (↑/↓ to move, Enter to audition)",
+    midi_keys_label: "MIDI keys",
     midi_keys_menu: "Piano key menu",
     midi_keys_zoom_to_pitch: "Zoom to this pitch",
     midi_keys_center_pitch: "Center this pitch",
@@ -3193,7 +3193,7 @@ export const enUS = {
     a11y_timeline_state_solo: "solo",
     a11y_timeline_state_normal: "normal",
     a11y_timeline_help:
-        "Arrow keys move focus. Enter selects. Space toggles selection. Shift+F10 opens the context menu. F2 renames. Delete removes.",
+        "Timeline semantic tree. Space plays or pauses, Enter stops, arrow keys seek or select tracks, and every other key follows the application shortcut settings. Use the selection editor fields for exact edits.",
     a11y_midi_notes: "MIDI notes — {clip}",
     a11y_midi_note: "{pitch} · {start} · {length} s · velocity {velocity}",
     a11y_midi_note_description:

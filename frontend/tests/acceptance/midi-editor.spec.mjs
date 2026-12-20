@@ -7512,7 +7512,7 @@ try {
             }
         }
 
-        // ── G-KEYS-ENTER：琴键列拥有自己的激活键（I211）────────────────────
+        // ── G-KEYS-TRANSPORT：琴键列不拥有 Space / Enter；全局传输照常 ────────
         const keysClipId = await createFixtureClip({
             trackId: "track-1",
             startSec: 8,
@@ -7522,7 +7522,7 @@ try {
             notes: [{ start_sec: 1, end_sec: 2, note: 60, velocity: 100, channel: 0 }],
         });
         if (!keysClipId) {
-            note("G-KEYS-ENTER 跳过：建不出夹具片段");
+            note("G-KEYS-TRANSPORT 跳过：建不出夹具片段");
         } else {
             await resetWorld(page, keysClipId);
             await settle(page, 500);
@@ -7535,7 +7535,7 @@ try {
                 keys.focus();
                 return document.activeElement === keys;
             });
-            check(focused, "G-KEYS-ENTER 琴键列拿到了键盘焦点", JSON.stringify({ focused }));
+            check(focused, "G-KEYS-TRANSPORT 琴键列拿到了键盘焦点", JSON.stringify({ focused }));
             if (focused) {
                 await page.keyboard.press("Enter");
                 await settle(page, 600);
@@ -7543,13 +7543,13 @@ try {
                     Boolean(window.__hfsStore.getState().session.runtime.isPlaying),
                 );
                 /*
-                 * 裸 Enter 全局绑的是 `playback.stop`（空闲时它**开始播放**）。焦点在
-                 * 琴键列时这个键属于那一列：它发声，不碰传输。旧实现会在捕获阶段
-                 * 把它吃掉，于是"按 Enter 想听那枚音，实际传输动了"。
+                 * 裸 Enter 全局绑的是 `playback.stop`（空闲时它**开始播放**）。
+                 * 琴键列是语义画布，不是键盘控件：它不得再声明拥有激活键。
+                 * 焦点在琴键列时 Enter 必须照常执行全局播放 / 停止。
                  */
                 check(
-                    playingAfter === playingBefore,
-                    "G-KEYS-ENTER 焦点在琴键列时按 Enter 不改变播放状态",
+                    playingAfter !== playingBefore,
+                    "G-KEYS-TRANSPORT 焦点在琴键列时按 Enter 仍执行全局播放 / 停止",
                     JSON.stringify({ playingBefore, playingAfter }),
                 );
             }

@@ -101,6 +101,26 @@ describe("accessibility static gates", () => {
         expect(toolbar.text).toContain("Focus traversal must have zero side effects");
     });
 
+    test("semantic layers do not implement a keyboard model of their own", () => {
+        const layer = (name: string) =>
+            sources.find(({ file }) => file.replaceAll("\\", "/").endsWith(name))!;
+        const timelineLayer = layer("timeline/a11y/TimelineA11yLayer.tsx");
+        const midiLayer = layer("midiEditor/a11y/MidiA11yLayer.tsx");
+        const paramLayer = layer("pianoRoll/a11y/ParamA11yLayer.tsx");
+        for (const { file, text } of [timelineLayer, midiLayer, paramLayer]) {
+            expect(text, file).not.toMatch(/aria-activedescendant\s*=/);
+            expect(text, file).not.toContain("data-hs-owns-activation");
+        }
+        expect(timelineLayer.text).not.toContain("onKeyDown");
+        expect(midiLayer.text).not.toContain("onKeyDown");
+        // The exact-value field keeps its native Enter-to-apply handler; the
+        // listbox itself must not install one.
+        expect(paramLayer.text.match(/onKeyDown=/g)?.length ?? 0).toBe(1);
+        const dispatcher = sources.find(({ file }) => file.endsWith("useKeybindings.ts"))!;
+        expect(dispatcher.text).toContain("A11Y_PROJECTION_SELECTOR");
+        expect(dispatcher.text).not.toContain("data-hs-owns-activation");
+    });
+
     test("no empty aria-label literal", () => {
         const violations = sources
             .filter(({ text }) => /aria-label\s*=\s*["']\s*["']/.test(text))

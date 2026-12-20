@@ -91,17 +91,18 @@ const PERSISTENT_WIDGET_SELECTOR = [
  * 覆盖的角色是标准里明确拥有方向键的那些。本仓库自己的停靠标签条与手写菜单
  * 都在其中；Radix 的 Select / Slider / Menu 也各自渲染这些角色，因此一并受益。
  */
-/*
- * MIDI 卷帘的**琴键列**也是"拥有方向键的容器"：它把 ↑/↓ 解释成移动试听焦点、
- * Enter/Space 解释成发声。而全局分发器绑着 `midiEditor.nudgeUp/Down`（方向键）与
- * `playback.toggle/stop`（空格），在 window 捕获阶段就 `preventDefault()` ——
- * 按键到不了琴键画布，用户按 ↑ 期望移动试听焦点，实际移动了选中的音符。
+const ARROW_OWNING_SELECTOR = `${POPUP_SURFACE_SELECTOR},${PERSISTENT_WIDGET_SELECTOR}`;
+
+/**
+ * 无障碍语义投影层（`data-hs-a11y`）。
  *
- * 【为什么写在这里而不是让琴键列自己抢】"谁拥有方向键"应当由**表面声明**回答，
- * 这正是 `ARROW_OWNING_SELECTOR` 存在的意义。让每个控件自己 stopImmediatePropagation
- * 会变成第二个判据，下一个加键位的人还得再想一次。
+ * 【它不是控件】语义层只是画布的屏幕阅读器 / UIA 投影：没有自己的键盘模型。
+ * 焦点落在语义树 / 语义列表里时，方向键、Space、Enter 都必须照常走全局快捷键
+ * （定位播放头、选择轨道、MIDI 微移、播放 / 暂停、停止）—— 所以 `ownsArrowKeys`
+ * 与 `hasOpenPopupSurface` 都要把它排除在外。`role="tree"` / `role="listbox"`
+ * 只描述结构，不表示它接管这些键。
  */
-const ARROW_OWNING_SELECTOR = `${POPUP_SURFACE_SELECTOR},${PERSISTENT_WIDGET_SELECTOR},[data-hs-midi-keys]`;
+const A11Y_PROJECTION_SELECTOR = "[data-hs-a11y]";
 
 /** 会被复合控件接管的按键（方向键 + 标准里同组的首尾/翻页键）。 */
 const COMPOSITE_WIDGET_KEYS = new Set([
@@ -118,6 +119,8 @@ const COMPOSITE_WIDGET_KEYS = new Set([
 function ownsArrowKeys(target: EventTarget | null): boolean {
     const el = target as HTMLElement | null;
     if (!el?.closest) return false;
+    // 语义投影层不是复合控件：它不拥有方向键。
+    if (el.closest(A11Y_PROJECTION_SELECTOR)) return false;
     return el.closest(ARROW_OWNING_SELECTOR) !== null;
 }
 
@@ -142,27 +145,6 @@ function ownsTypeAhead(target: EventTarget | null): boolean {
     const el = target as HTMLElement | null;
     if (!el?.closest) return false;
     return el.closest(TYPEAHEAD_OWNER_SELECTOR) !== null;
-}
-
-/**
- * 「本表面自己拥有激活键（Enter / Space）」的标记属性。
- *
- * 【为什么需要】MIDI 的琴键列是一个**可聚焦的画布**：Tab 进去、↑/↓ 移动试听焦点、
- * Enter 发声。而裸 Enter / Space 全局绑的是 `playback.stop` / `playback.toggle`，
- * 分发器挂在 window 的**捕获**阶段并 `preventDefault + stopPropagation` —— 画布上的
- * 监听器**永远收不到**。用户按 Enter，期望听到那枚音，实际是传输停了。
- *
- * 这与 `ownsArrowKeys` / `ownsTypeAhead` 是同一条原则（**谁实现谁拥有**），只是覆盖的
- * 键不同：方向键属于复合控件，可打印字符属于输入式跳转列表，**激活键**属于
- * 那些"按下去就是激活它自己"的表面。
- */
-const ACTIVATION_OWNER_SELECTOR = "[data-hs-owns-activation]";
-
-/** 该元素是否位于一个"自己拥有激活键"的表面内。 */
-function ownsActivationKey(target: EventTarget | null): boolean {
-    const el = target as HTMLElement | null;
-    if (!el?.closest) return false;
-    return el.closest(ACTIVATION_OWNER_SELECTOR) !== null;
 }
 
 /** 焦点是否在 type-ahead 列表/行本身（而不是面板工具条按钮等外围控件）。 */
@@ -242,6 +224,8 @@ function hasOpenPopupSurface(): boolean {
      */
     return Array.from(document.querySelectorAll(POPUP_SURFACE_SELECTOR)).some(
         (surface) =>
+            // 无障碍语义层不是弹出表面：它常驻挂载，不能因此全局禁用 Enter / Space / Escape。
+            surface.closest(A11Y_PROJECTION_SELECTOR) === null &&
             !(
                 surface.getAttribute("role") === "listbox" &&
                 surface.closest(TYPEAHEAD_OWNER_SELECTOR) !== null
@@ -390,18 +374,6 @@ export function useKeybindings(handler: KeybindingActionHandler): void {
              */
             if (hasOpenPopupSurface() && (key === "enter" || key === "space" || key === "escape")) {
                 return;
-            }
-
-            /*
-             * 焦点所在的表面拥有它的**激活键**（I211）。
-             *
-             * 只让 Enter / Space 两类，而且只在焦点真的落在标记表面内时。比"每个控件
-             * 自己 stopImmediatePropagation"可靠：那会变成第二个判据，下一个加键位的
-             * 人还得再想一次。
-             */
-            if (key === "enter" || key === "space") {
-                if (ownsActivationKey(e.target) || ownsActivationKey(document.activeElement))
-                    return;
             }
 
             /*

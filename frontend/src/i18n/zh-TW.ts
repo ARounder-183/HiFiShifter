@@ -2897,7 +2897,7 @@ export const zhTW = {
     midi_readout_note: "{pitch} · 力度 {velocity} · 通道 {channel}",
     midi_readout_note_time: "{time} · 時長 {length}",
     midi_readout_muted: "已靜音",
-    midi_keys_label: "MIDI 琴鍵（↑/↓ 移動，Enter 試聽）",
+    midi_keys_label: "MIDI 琴鍵",
     midi_keys_menu: "鋼琴鍵選單",
     midi_keys_zoom_to_pitch: "縮放至該音高附近",
     midi_keys_center_pitch: "置中該音高",
@@ -3085,7 +3085,7 @@ export const zhTW = {
     a11y_timeline_state_solo: "獨奏",
     a11y_timeline_state_normal: "正常",
     a11y_timeline_help:
-        "方向鍵移動焦點，Enter 選取，空白鍵切換多選，Shift+F10 開啟內容功能表，F2 重新命名，Delete 刪除。",
+        "時間軸語意樹。空白鍵播放或暫停，Enter 停止，方向鍵定位或選取軌道，其餘按鍵依應用程式快捷鍵設定。精確編輯請使用所選內容編輯欄位。",
     a11y_midi_notes: "MIDI 音符 — {clip}",
     a11y_midi_note: "{pitch} · {start} · {length} 秒 · 力度 {velocity}",
     a11y_midi_note_description: "起點 {start}，時長 {duration}，力度 {velocity}，通道 {channel}",
