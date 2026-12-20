@@ -18,6 +18,7 @@ use hifishifter_headless::request::{apply_cli_overwrite, request_output_paths};
 use hifishifter_headless::session::HeadlessSession;
 use hifishifter_headless::toolcall::editor_request_from_tool;
 use hifishifter_mcp::{EditRequest, EditorRequest, ExportAudioRequest, QueryRequest};
+use hifishifter_mcp_contract::PreflightReport;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1308,6 +1309,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                             "operation_receipts": operation,
                             "normalization_receipts": normalization,
                             "expected_revision_source": expected_revision_source,
+                            "preflight": PreflightReport::passed(1),
                         });
                         emit(out, &envelope::success("edit", Some(brief(&session)), result, elapsed_ms(&started)), pretty);
                         return 0;
@@ -1548,11 +1550,19 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                     emit(out, &envelope::success("batch", None, summary, elapsed_ms(&started)), pretty);
                     return 0;
                 }
+                let verdict = summary["preflight"]["verdict"]
+                    .as_str()
+                    .unwrap_or("blocked");
+                let message = if verdict == "incomplete" {
+                    "batch preflight incomplete: some steps could not be verified"
+                } else {
+                    "batch manifest check failed"
+                };
                 let value = envelope::failure_with_result(
                     "batch",
                     "INVALID_ARGUMENT",
-                    "batch manifest check failed",
-                    json!({ "check": true }),
+                    message,
+                    json!({ "check": true, "preflight_verdict": verdict }),
                     summary,
                     elapsed_ms(&started),
                 );

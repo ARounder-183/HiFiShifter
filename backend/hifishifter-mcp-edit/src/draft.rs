@@ -243,7 +243,7 @@ fn check_reply(reply: Value) -> Result<()> {
 
 /// Parameter availability is shared by discovery and every read/write path.
 pub fn parameter(tl: &TimelineState, track_id: &str, param: &str, writing: bool) -> Result<Value> {
-    parameter_at(tl, track_id, param, writing, None)
+    parameter_at(tl, track_id, param, writing, None, None)
 }
 
 /// Same validator with optional operation position for remedy insertion hints.
@@ -253,6 +253,7 @@ fn parameter_at(
     param: &str,
     writing: bool,
     operation_index: Option<usize>,
+    aliases: Option<&HashMap<String, String>>,
 ) -> Result<Value> {
     track(tl, track_id)?;
     let root = tl
@@ -337,8 +338,15 @@ fn parameter_at(
     descriptor["active"] = json!(disabled.is_none());
     descriptor["writable"] = json!(disabled.is_none() || descriptor["kind"] == "static");
     descriptor["disabled_reason"] = json!(disabled);
+    let remedy_target = aliases
+        .and_then(|map| {
+            map.iter()
+                .find(|(_, id)| id.as_str() == root.as_str())
+                .map(|(alias, _)| alias.clone())
+        })
+        .unwrap_or_else(|| root.clone());
     let remedies: Vec<Remedy> = disabled
-        .map(|reason| vec![disabled_parameter_remedy(reason, &root)])
+        .map(|reason| vec![disabled_parameter_remedy(reason, &remedy_target)])
         .unwrap_or_default();
     if disabled.is_some() {
         descriptor["remedies"] = json!(remedies);
@@ -1085,7 +1093,14 @@ pub fn apply(
                 values,
             } => {
                 let id = resolve(&ids, track_id);
-                let d = parameter_at(&lock(&draft), &id, param, true, Some(operation_index))?;
+                let d = parameter_at(
+                    &lock(&draft),
+                    &id,
+                    param,
+                    true,
+                    Some(operation_index),
+                    Some(&ids),
+                )?;
                 values_allowed(&d, values)?;
                 curve_bounds(&draft, *start_frame, values.len())?;
                 check_reply(params::set_param_frames_with_present(
@@ -1105,7 +1120,14 @@ pub fn apply(
                 frame_count,
             } => {
                 let id = resolve(&ids, track_id);
-                parameter_at(&lock(&draft), &id, param, false, Some(operation_index))?;
+                parameter_at(
+                    &lock(&draft),
+                    &id,
+                    param,
+                    false,
+                    Some(operation_index),
+                    Some(&ids),
+                )?;
                 curve_bounds(&draft, *start_frame, *frame_count as usize)?;
                 check_reply(params::restore_param_frames(
                     &draft,
@@ -1122,7 +1144,14 @@ pub fn apply(
                 value,
             } => {
                 let id = resolve(&ids, track_id);
-                let d = parameter_at(&lock(&draft), &id, param, true, Some(operation_index))?;
+                let d = parameter_at(
+                    &lock(&draft),
+                    &id,
+                    param,
+                    true,
+                    Some(operation_index),
+                    Some(&ids),
+                )?;
                 if d["kind"] != "static"
                     || !d["options"].as_array().is_some_and(|options| {
                         options.iter().any(|o| o[1].as_f64() == Some(*value))
@@ -1152,6 +1181,7 @@ pub fn apply(
                 *end_sec,
                 transform,
                 operation_index,
+                &ids,
             )?,
             Operation::SetTempo { points } => {
                 if points.is_empty() || points.len() > 10000 || points[0].position_sec != 0.0 {
@@ -2086,13 +2116,21 @@ fn transform_curve(
     end: f64,
     transform: &CurveTransform,
     operation_index: usize,
+    aliases: &HashMap<String, String>,
 ) -> Result<()> {
     finite(start, 0.0, 86400.0, "start_sec")?;
     finite(end, 0.0, 86400.0, "end_sec")?;
     if end <= start {
         return Err(invalid("end_sec must exceed start_sec"));
     }
-    let descriptor = parameter_at(&lock(draft), id, param, true, Some(operation_index))?;
+    let descriptor = parameter_at(
+        &lock(draft),
+        id,
+        param,
+        true,
+        Some(operation_index),
+        Some(aliases),
+    )?;
     if param == "pitch" {
         let mut detached = lock(draft);
         let root = detached

@@ -173,6 +173,26 @@ fn assert_failure_envelope(value: &Value, command: &str) {
     assert!(value["elapsed_ms"].is_number());
 }
 
+fn directory_snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.is_file() {
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                out.push((path, bytes));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, &mut out);
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 // ---------------------------------------------------------------- AC-01 / help
 
 #[test]
@@ -582,13 +602,19 @@ fn batch_check_validates_without_executing() {
         "jobs": [{
             "id": "a",
             "input_audio": fx.s("tone.wav"),
-            "steps": [{"tool": "hfs_get_context", "arguments": {}}]
+            "project": {"kind": "scratch", "name": "preflight"},
+            "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                {"kind": "create_track", "client_id": "voice", "name": "Voice"}
+            ]}}]
         }]
     });
     let path = fx.write("batch.json", &manifest.to_string());
     let out = fx.run(&["batch", &path, "--check"]);
     assert_eq!(out.status, 0, "{}", out.stdout);
-    assert_eq!(out.json()["result"]["check"], true);
+    let value = out.json();
+    assert_eq!(value["result"]["check"], true);
+    assert_eq!(value["result"]["preflight"]["verdict"], "passed");
+    assert_eq!(value["result"]["preflight"]["checked_steps"], 1);
 
     // A typo field must name the JSON pointer.
     let bad = json!({"schema": "hfs-headless-batch/1", "jobs": [{"id": "a", "steps": [], "workspce": "x"}]});
@@ -932,4 +958,198 @@ fn progress_events_are_json_lines_on_stderr() {
     assert!(events.iter().any(|event| event["event"] == "start"), "{:?}", out.stderr);
     assert!(events.iter().any(|event| event["event"] == "finish"), "{:?}", out.stderr);
     assert!(serde_json::from_str::<Value>(&out.stdout).is_ok());
+}
+
+// ---------------------------------------------------------------- agent contract preflight
+
+fn track_id_by_name(fx: &Fx, project: &str, name: &str) -> String {
+    let tracks = fx.run(&["query", project, "--kind", "tracks"]).json();
+    tracks["result"]["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|track| track["name"] == name)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn dry_run_reports_preflight_and_compose_remedy_is_executable() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let track_id = track_id_by_name(&fx, &project, "Voice");
+    let original = json!([{
+        "kind": "transform_curve",
+        "track_id": track_id,
+        "param": "formant_shift_cents",
+        "start_sec": 0.0,
+        "end_sec": 0.1,
+        "transform": {"mode": "set", "value": 0.0}
+    }]);
+    let ops = fx.write("ops.json", &original.to_string());
+    let out = fx.run(&["edit", &project, "--operations", &ops, "--dry-run"]);
+    assert_eq!(out.status, 4, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "PARAM_DISABLED", "{}", value);
+    let details = &value["details"];
+    assert_eq!(details["reason"], "compose_disabled", "{}", value);
+    let remedies = details["remedies"].as_array().expect("remedies array");
+    assert!(!remedies.is_empty());
+    let remedy = &remedies[0];
+    assert_eq!(remedy["kind"], "insert_operations_before");
+    assert_eq!(remedy["operation_index"], 0);
+    assert_eq!(remedy["requires_user_confirmation"], false);
+    let repair = remedy["operations"].as_array().unwrap();
+    assert_eq!(repair.len(), 1);
+    assert_eq!(repair[0]["kind"], "patch_track");
+    assert_eq!(repair[0]["track_id"], track_id);
+    assert_eq!(repair[0]["patch"]["compose_enabled"], true);
+
+    let mut fixed: Vec<Value> = repair.clone();
+    fixed.extend(original.as_array().unwrap().clone());
+    let fixed_path = fx.write("fixed.json", &json!(fixed).to_string());
+    let ok = fx.run(&["edit", &project, "--operations", &fixed_path, "--dry-run"]);
+    assert_eq!(ok.status, 0, "{}", ok.stdout);
+    let value = ok.json();
+    assert_eq!(value["result"]["dry_run"], true);
+    assert_eq!(value["result"]["preflight"]["mode"], "semantic_preflight");
+    assert_eq!(value["result"]["preflight"]["verdict"], "passed");
+    assert_eq!(value["result"]["preflight"]["checked_steps"], 1);
+    assert_eq!(value["result"]["preflight"]["unverified_steps"], json!([]));
+}
+
+#[test]
+fn batch_check_blocks_compose_disabled_and_passes_after_remedy() {
+    let fx = Fx::new();
+    let operations = json!([
+        {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+        {"kind": "transform_curve", "track_id": "voice", "param": "formant_shift_cents",
+         "start_sec": 0.0, "end_sec": 0.1, "transform": {"mode": "set", "value": 0.0}}
+    ]);
+    let manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [{
+            "id": "preflight",
+            "project": {"kind": "scratch", "name": "preflight"},
+            "steps": [{"tool": "hfs_edit", "arguments": {"operations": operations}}]
+        }]
+    });
+    let path = fx.write("blocked.json", &manifest.to_string());
+    let out = fx.run(&["batch", &path, "--check"]);
+    assert_eq!(out.status, 1, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["ok"], false);
+    let result = &value["result"];
+    assert_eq!(result["preflight"]["verdict"], "blocked");
+    assert_eq!(result["preflight"]["checked_steps"], 1);
+    assert_eq!(result["jobs"][0]["ok"], false);
+    assert_eq!(result["jobs"][0]["steps"][0]["ok"], false);
+    assert_eq!(result["jobs"][0]["steps"][0]["verdict"], "blocked");
+    let error = &result["errors"][0];
+    assert_eq!(error["code"], "PARAM_DISABLED", "{}", value);
+    assert_eq!(error["details"]["reason"], "compose_disabled");
+    assert_eq!(error["details"]["step"], 0);
+    let remedy = &error["details"]["remedies"][0];
+    assert_eq!(remedy["kind"], "insert_operations_before");
+    assert_eq!(remedy["operation_index"], 1);
+    let repair = remedy["operations"].as_array().unwrap();
+    assert_eq!(repair[0]["kind"], "patch_track");
+    // A scratch project generates random IDs. The remedy must use the
+    // request's client alias so it is valid again in a fresh execution.
+    assert_eq!(repair[0]["track_id"], "voice");
+    assert_eq!(repair[0]["patch"]["compose_enabled"], true);
+
+    let mut fixed_operations = operations.as_array().unwrap().clone();
+    let index = remedy["operation_index"].as_u64().unwrap() as usize;
+    fixed_operations.splice(index..index, repair.clone());
+    let fixed_manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [{
+            "id": "preflight",
+            "project": {"kind": "scratch", "name": "preflight"},
+            "steps": [{"tool": "hfs_edit", "arguments": {"operations": fixed_operations}}]
+        }]
+    });
+    let fixed_path = fx.write("fixed.json", &fixed_manifest.to_string());
+    let checked = fx.run(&["batch", &fixed_path, "--check"]);
+    assert_eq!(checked.status, 0, "{}", checked.stdout);
+    let value = checked.json();
+    assert_eq!(value["result"]["preflight"]["verdict"], "passed");
+    assert_eq!(value["result"]["preflight"]["checked_steps"], 1);
+    assert_eq!(value["result"]["jobs"][0]["steps"][0]["verdict"], "passed");
+
+    let executed = fx.run(&["batch", &fixed_path]);
+    assert_eq!(executed.status, 0, "{}", executed.stdout);
+    assert_eq!(executed.json()["result"]["ok"], true);
+}
+
+#[test]
+fn batch_check_is_incomplete_for_unverified_steps_and_has_no_side_effects() {
+    let fx = Fx::new();
+    let manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [{
+            "id": "render",
+            "project": {"kind": "scratch", "name": "preflight"},
+            "steps": [
+                {"tool": "hfs_edit", "arguments": {"operations": [
+                    {"kind": "create_track", "client_id": "voice", "name": "Voice"}
+                ]}},
+                {"tool": "hfs_render_preview", "arguments": {"start_sec": 0.0, "end_sec": 1.0}}
+            ]
+        }]
+    });
+    let path = fx.write("render.json", &manifest.to_string());
+    let before = directory_snapshot(fx.dir.path());
+    let out = fx.run(&["batch", &path, "--check"]);
+    assert_eq!(out.status, 1, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["ok"], false);
+    let result = &value["result"];
+    assert_eq!(result["preflight"]["verdict"], "incomplete");
+    assert_eq!(result["preflight"]["checked_steps"], 1);
+    assert_eq!(result["preflight"]["unverified_steps"][0]["step"], 1);
+    assert_eq!(result["preflight"]["unverified_steps"][0]["reason"], "external_side_effect_not_simulated");
+    let step = &result["jobs"][0]["steps"][1];
+    assert_eq!(step["ok"], false);
+    assert_eq!(step["verdict"], "incomplete");
+    assert_eq!(step["checked"], false);
+    assert_eq!(step["simulated"], false);
+    assert!(result["errors"].as_array().unwrap().is_empty());
+    let after = directory_snapshot(fx.dir.path());
+    assert_eq!(before, after, "--check must not create or change any file");
+}
+
+#[test]
+fn batch_check_binds_a_previous_edit_revision_to_later_steps() {
+    let fx = Fx::new();
+    let manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [{
+            "id": "sequence",
+            "project": {"kind": "scratch", "name": "preflight"},
+            "steps": [
+                {"tool": "hfs_edit", "save_as": "first", "arguments": {"operations": [
+                    {"kind": "create_track", "client_id": "voice", "name": "Voice"}
+                ]}},
+                {"tool": "hfs_edit", "arguments": {
+                    "expected_revision": "{{first.revision}}",
+                    "operations": [{"kind": "create_track", "client_id": "harmony", "name": "Harmony"}]
+                }}
+            ]
+        }]
+    });
+    let path = fx.write("sequence.json", &manifest.to_string());
+    let out = fx.run(&["batch", &path, "--check"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["result"]["preflight"]["verdict"], "passed");
+    assert_eq!(value["result"]["preflight"]["checked_steps"], 2);
+    assert_eq!(value["result"]["jobs"][0]["steps"][1]["verdict"], "passed");
+
+    let executed = fx.run(&["batch", &path]);
+    assert_eq!(executed.status, 0, "{}", executed.stdout);
+    assert_eq!(executed.json()["result"]["ok"], true);
 }
