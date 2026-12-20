@@ -3,7 +3,9 @@
 
 The universal package is the one artifact whose correctness cannot be decided by reading a
 single file: it is the product of a matrix entry, a workflow step, three shell scripts and the
-Tauri CLI's own lipo. Every one of those can be wrong in a way that still builds:
+Tauri CLI's own lipo. Both the PR and release matrices carry the one universal leg: an
+arm64-only PR cannot prove the x86_64 slice links or that the merge wiring stays intact. Every
+one of those can be wrong in a way that still builds:
 
   * `--target` placed in `cargo_extra` instead of `tauri_extra` lands on the cargo side of the
     `--` boundary; tauri never sees it, builds the host architecture and the run stays green;
@@ -87,13 +89,51 @@ def macos_legs(entries: list[dict]) -> list[dict]:
     return [entry for entry in entries if str(entry.get("name", "")).startswith("macos-")]
 
 
+def check_universal_macos_leg(label: str, legs: list[dict], findings: list[str]) -> None:
+    """Require one macOS leg in a matrix and prove it is wired as the universal build."""
+    if len(legs) != 1:
+        findings.append(
+            "build.yml: %s builds must have exactly one macOS leg (found %d: %s); one "
+            "universal leg replaces the per-architecture packages"
+            % (label, len(legs), ", ".join(str(entry.get("name")) for entry in legs) or "none")
+        )
+    for entry in legs:
+        name = str(entry.get("name", ""))
+        target = str(entry.get("cargo_target", ""))
+        tauri_extra = str(entry.get("tauri_extra", ""))
+        cargo_extra = str(entry.get("cargo_extra", ""))
+        if target != UNIVERSAL_TARGET:
+            findings.append(
+                "build.yml: %s macOS leg %r has cargo_target %r; it must be %r so that the "
+                "release directory and the cargo cache key name the real target"
+                % (label, name, target, UNIVERSAL_TARGET)
+            )
+        if "--target " + UNIVERSAL_TARGET not in tauri_extra:
+            findings.append(
+                "build.yml: %s macOS leg %r must pass --target %s through tauri_extra -- that "
+                "is the side of the '--' boundary tauri reads"
+                % (label, name, UNIVERSAL_TARGET)
+            )
+        if "--target" in cargo_extra:
+            findings.append(
+                "build.yml: %s macOS leg %r puts --target in cargo_extra; everything after "
+                "'--' goes to cargo, so tauri would build the host architecture and the run "
+                "would still be green" % (label, name)
+            )
+        if not name.endswith("-universal"):
+            findings.append(
+                "build.yml: the %s macOS leg is named %r; the artifact tag is <os>-<arch> and "
+                "the merged package is 'universal'" % (label, name)
+            )
+
+
 def main() -> int:
     workflow = read(WORKFLOW)
     lib_sh = read(LIB_SH)
     package_sh = read(PACKAGE_SH)
     findings: list[str] = []
 
-    # ── 1. One macOS leg per matrix, and the release one is the universal one ──
+    # ── 1. One macOS leg per matrix, and it is the universal one ──
     both = matrices(workflow)
     if len(both) != 2:
         findings.append(
@@ -114,53 +154,8 @@ def main() -> int:
     pr_macos = macos_legs(pr)
     release_macos = macos_legs(release)
 
-    if len(release_macos) != 1:
-        findings.append(
-            "build.yml: release builds must have exactly one macOS leg (found %d: %s) -- two legs "
-            "ship two packages and pay the Intel leg's build cost twice"
-            % (len(release_macos), ", ".join(str(e.get("name")) for e in release_macos) or "none")
-        )
-    for entry in release_macos:
-        name = str(entry.get("name", ""))
-        target = str(entry.get("cargo_target", ""))
-        tauri_extra = str(entry.get("tauri_extra", ""))
-        cargo_extra = str(entry.get("cargo_extra", ""))
-        if target != UNIVERSAL_TARGET:
-            findings.append(
-                "build.yml: macOS release leg %r has cargo_target %r; it must be %r so that the "
-                "release directory and the cargo cache key name the real target"
-                % (name, target, UNIVERSAL_TARGET)
-            )
-        if "--target " + UNIVERSAL_TARGET not in tauri_extra:
-            findings.append(
-                "build.yml: leg %r must pass --target %s through tauri_extra -- that is the side "
-                "of the '--' boundary tauri reads" % (name, UNIVERSAL_TARGET)
-            )
-        if "--target" in cargo_extra:
-            findings.append(
-                "build.yml: leg %r puts --target in cargo_extra; everything after '--' goes to "
-                "cargo, so tauri would build the host architecture and the run would still be "
-                "green" % name
-            )
-        if not name.endswith("-universal"):
-            findings.append(
-                "build.yml: the release macOS leg is named %r; the artifact tag is <os>-<arch> and "
-                "the merged package is 'universal'" % name
-            )
-
-    if len(pr_macos) != 1:
-        findings.append(
-            "build.yml: PR builds must have exactly one macOS leg (found %d)" % len(pr_macos)
-        )
-    for entry in pr_macos:
-        name = str(entry.get("name", ""))
-        if str(entry.get("cargo_target", "")) == UNIVERSAL_TARGET:
-            findings.append(
-                "build.yml: PR leg %r builds universal; a PR only has to prove that the code "
-                "compiles, and the second architecture doubles its wall clock" % name
-            )
-        if "--target" in str(entry.get("tauri_extra", "")):
-            findings.append("build.yml: PR leg %r must stay single-architecture" % name)
+    check_universal_macos_leg("PR", pr_macos, findings)
+    check_universal_macos_leg("release", release_macos, findings)
 
     # ── 2. Both targets must be installed before cargo runs ──
     targets_step = step_block(workflow, "Add both macOS targets (universal)")
@@ -263,8 +258,8 @@ def main() -> int:
             print("check-macos-universal: %s" % finding, file=sys.stderr)
         return 1
     print(
-        "check-macos-universal: one universal leg, both targets installed, the merge wired and "
-        "the arch assertion in place"
+        "check-macos-universal: PR and release each carry one universal leg, both targets "
+        "installed, the merge wired and the arch assertion in place"
     )
     return 0
 

@@ -42,10 +42,11 @@ Rust / 插件的黑盒自检与 AppImage 冒烟均已从工作流中移除。依
 
 ## 触发与矩阵
 
-- PR：`build.yml` 只跑三个平台（windows-x86_64 / macos-arm64 / linux-x86_64）；
-  linux-aarch64、macos-x86_64 与 windows-arm64 只在 tag / 手动触发时构建。
-  插件不再有独立流水线，随各平台安装包一起构建。
-- `v*` tag：`build.yml` 跑全量六平台（含每个平台的插件）。
+- PR：`build.yml` 跑三个平台（windows-x86_64 / macos-universal / linux-x86_64）；
+  macOS 是 arm64 + x86_64 的 universal 包。windows-arm64 与 linux-aarch64 只在
+  tag / 手动触发时构建。插件不再有独立流水线，随各平台安装包一起构建。
+- `v*` tag：`build.yml` 跑全量五条腿（Windows x64/arm64、macOS universal、
+  Linux x64/arm64，含每个平台的插件）。
 - tag 与版本号必须一致：`build.yml` 的 `assert-version` 用
   `backend/src-tauri/tauri.conf.json` 的 `version` 比对 tag，不一致直接停。
 - 矩阵用 `fromJSON` 直接展开，不使用 `exclude` 里的表达式（GitHub 对后者不会报错，

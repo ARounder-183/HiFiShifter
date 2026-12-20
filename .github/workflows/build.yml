@@ -6,10 +6,10 @@ name: HiFiShifter Cross-Platform Build (Windows, macOS, Linux)
 # testkit / installer loop / smoke checks are all removed); run the scripts under
 # scripts/checks/ locally as needed.
 #
-# [Triggers] PRs run three platforms (windows-x86_64 / macos-arm64 / linux-x86_64);
+# [Triggers] PRs run three platforms (windows-x86_64 / macos-universal / linux-x86_64);
 # a `v*` tag or manual dispatch runs five: those three plus windows-arm64 and
-# linux-aarch64, with the two macOS legs replaced by one `macos-universal` leg that
-# cross-compiles both architectures and ships a single .pkg.
+# linux-aarch64. Every macOS leg cross-compiles both architectures and ships one
+# universal .pkg.
 on:
   workflow_dispatch:
   pull_request:
@@ -82,11 +82,11 @@ jobs:
         # it just prevents the whole matrix from expanding. The matrix is now produced directly
         # by an expression: three platforms on PRs, five on tags and manual dispatch. The JSON
         # fields map 1:1 onto the old include (cargo_extra carried over verbatim).
-        # [Why release builds have one macOS leg] It cross-compiles both architectures on Apple
-        # Silicon and ships one universal .pkg, which removes the Intel leg's two structural
-        # costs (Homebrew compiling cmake from source, then two fat-LTO links) and the duplicate
-        # package. PRs keep the single-architecture leg: a PR only proves that the code compiles,
-        # and the universal wiring is covered by a static gate instead.
+        # [Why both PR and release builds have one macOS leg] It cross-compiles both
+        # architectures on Apple Silicon and ships one universal .pkg, which removes the Intel
+        # leg's two structural costs (Homebrew compiling cmake from source, then two fat-LTO
+        # links) and the duplicate package. PRs run the same universal leg so the x86_64 slice
+        # and the merge wiring cannot rot between releases.
         # [Why every tauri-action leg passes --config tauri.conf.ci.json] tauri.conf.json's
         # beforeBuildCommand runs the frontend build, but the frontend job already produced
         # frontend/dist and this leg unpacked it -- so the second vite run costs every leg a
@@ -100,7 +100,7 @@ jobs:
         # because the leg was named `linux-arm64` while the tarball was `linux-aarch64`.
         include: >-
           ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"name":"windows-x86_64","os":"windows-latest","cargo_target":"x86_64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"macos-arm64","os":"macos-latest","cargo_target":"aarch64-apple-darwin","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json"},{"name":"linux-x86_64","os":"ubuntu-24.04","cargo_target":"x86_64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.linux.x86_64.conf.json --config tauri.conf.ci.json"}]'
+          && '[{"name":"windows-x86_64","os":"windows-latest","cargo_target":"x86_64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"macos-universal","os":"macos-15","cargo_target":"universal-apple-darwin","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--target universal-apple-darwin --config tauri.conf.ci.json"},{"name":"linux-x86_64","os":"ubuntu-24.04","cargo_target":"x86_64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.linux.x86_64.conf.json --config tauri.conf.ci.json"}]'
           || '[{"name":"windows-x86_64","os":"windows-latest","cargo_target":"x86_64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"windows-arm64","os":"windows-11-arm","cargo_target":"aarch64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json"},{"name":"macos-universal","os":"macos-15","cargo_target":"universal-apple-darwin","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--target universal-apple-darwin --config tauri.conf.ci.json"},{"name":"linux-x86_64","os":"ubuntu-24.04","cargo_target":"x86_64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.linux.x86_64.conf.json --config tauri.conf.ci.json"},{"name":"linux-aarch64","os":"ubuntu-24.04-arm","cargo_target":"aarch64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json"}]') }}
     steps:
       - uses: actions/checkout@v6
