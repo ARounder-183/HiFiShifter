@@ -363,6 +363,8 @@ try {
         foreach ($rel in @(
             'docs\mcp.md',
             'docs\mcp-api-reference.md',
+            'docs\headless-cli.md',
+            'docs\headless-agent-protocol.md',
             'docs\schemas\mcp-tools.schema.json',
             'docs\schemas\voicebank-marks.schema.json',
             'skills\hfs-use\SKILL.md',
@@ -376,7 +378,7 @@ try {
     }
 
     Assert-That 'Headless CLI component installs into bin with its dependencies' {
-        foreach ($rel in @('bin\hfs.exe', 'bin\vslib_x64.dll', 'bin\SoundTouchDLL.dll', 'bin\DirectML.dll', 'bin\hifishifter-hfs.cmd')) {
+        foreach ($rel in @('bin\hfs.exe', 'bin\vslib_x64.dll', 'bin\SoundTouchDLL.dll', 'bin\DirectML.dll', 'bin\hifishifter-hfs.cmd', 'bin\AGENT.md', 'bin\docs\headless-cli.md', 'bin\skills\hfs-use\SKILL.md')) {
             if (!(Test-Path -LiteralPath (Join-Path $installDir $rel) -PathType Leaf)) {
                 throw "App missing $rel"
             }
@@ -564,7 +566,7 @@ try {
     Assert-That 'Headless CLI installs into a custom directory outside the app folder' {
         $custom = Invoke-InstallerProcess $testInstaller @('/S', $customCliArg)
         if ($custom.ExitCode -ne 0) { throw "custom CLI install exit code $($custom.ExitCode)" }
-        foreach ($rel in @('hfs.exe', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll', 'hifishifter-hfs.cmd')) {
+        foreach ($rel in @('hfs.exe', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll', 'hifishifter-hfs.cmd', 'AGENT.md', 'docs\headless-cli.md', 'skills\hfs-use\SKILL.md')) {
             if (!(Test-Path -LiteralPath (Join-Path $customCliDir $rel) -PathType Leaf)) {
                 throw "custom CLI directory missing $rel"
             }
@@ -624,6 +626,9 @@ try {
     }
     Assert-That 'uninstall removes custom CLI files but keeps unrelated files in that folder' {
         if (Test-Path (Join-Path $customCliDir 'hfs.exe')) { throw 'custom CLI hfs.exe still exists' }
+        foreach ($rel in @('AGENT.md', 'docs\headless-cli.md', 'skills\hfs-use\SKILL.md')) {
+            if (Test-Path -LiteralPath (Join-Path $customCliDir $rel)) { throw "custom CLI docs still exist: $rel" }
+        }
         if (!(Test-Path (Join-Path $customCliDir 'keep.txt'))) { throw 'unrelated file in the custom CLI folder was deleted' }
         'CLI files gone, unrelated file kept'
     }

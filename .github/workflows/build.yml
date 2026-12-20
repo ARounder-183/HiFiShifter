@@ -394,6 +394,9 @@ jobs:
           try {
             foreach ($rel in @(
               'bin\hfs.exe',
+              'bin\AGENT.md',
+              'bin\docs\headless-cli.md',
+              'bin\skills\hfs-use\SKILL.md',
               'docs\mcp.md',
               'docs\mcp-api-reference.md',
               'docs\schemas\mcp-tools.schema.json',

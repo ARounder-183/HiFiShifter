@@ -303,6 +303,7 @@ def check_artifact_assertions() -> None:
     installer = code_only_powershell(read(CHECK_INSTALLER))
     for needle in (
         "docs\\mcp.md",
+        "docs\\headless-agent-protocol.md",
         "docs\\schemas\\mcp-tools.schema.json",
         "skills\\hfs-use\\SKILL.md",
     ):

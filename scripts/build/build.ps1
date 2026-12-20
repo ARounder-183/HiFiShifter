@@ -1,4 +1,4 @@
-﻿# Product build: frontend → App → VST3 bundle → installer staging → merged installer / portable zip.
+# Product build: frontend → App → VST3 bundle → installer staging → merged installer / portable zip.
 #
 # There is exactly one output location: dist\. No intermediate delivery directories, no build
 # manifests, no source fingerprints — an artifact's identity is decided by the git commit it came
@@ -457,6 +457,19 @@ function Write-HeadlessStage {
     # A .cmd shim is the conventional Windows answer (npm, VS Code) and costs no bytes.
     [IO.File]::WriteAllText((Join-Path $headless 'hifishifter-hfs.cmd'),
         "@echo off`r`n`"%~dp0hfs.exe`" %*`r`n", (New-Object Text.UTF8Encoding($false)))
+    # Agent-facing docs travel with the optional CLI component. A user who installs only
+    # the CLI into a custom folder must still find the protocol and manual next to hfs.exe;
+    # the same bytes are also embedded in the binary via hfs guide agent/cli.
+    $cliDocs = Join-Path $headless 'docs'
+    $cliSkills = Join-Path $headless 'skills\hfs-use'
+    New-Item -ItemType Directory -Force $cliDocs | Out-Null
+    New-Item -ItemType Directory -Force $cliSkills | Out-Null
+    Copy-Item -LiteralPath (Join-Path $root 'docs\headless-agent-protocol.md') -Destination (Join-Path $headless 'AGENT.md')
+    Copy-Item -LiteralPath (Join-Path $root 'docs\headless-cli.md') -Destination (Join-Path $cliDocs 'headless-cli.md')
+    Copy-Item -Path (Join-Path $root 'skills\hfs-use\*') -Destination $cliSkills -Recurse -Force
+    Assert-SameBytes (Join-Path $root 'docs\headless-agent-protocol.md') (Join-Path $headless 'AGENT.md')
+    Assert-SameBytes (Join-Path $root 'docs\headless-cli.md') (Join-Path $cliDocs 'headless-cli.md')
+    Assert-SameBytes (Join-Path $root 'skills\hfs-use\SKILL.md') (Join-Path $cliSkills 'SKILL.md')
     Write-Host "Headless CLI payload: $headless" -ForegroundColor Green
 }
 
@@ -632,7 +645,7 @@ if ($Target -eq 'All') {
 }
 
 if ($Target -eq 'Installer') {
-    foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'headless\hfs.exe', 'headless\vslib_x64.dll', 'headless\SoundTouchDLL.dll', 'headless\DirectML.dll', 'headless\hifishifter-hfs.cmd', 'app\docs\mcp.md', 'app\skills\hfs-use\SKILL.md', 'vst3\Contents\Resources\bin\hfs-mcp-bridge.exe', 'HiFiShifter-resources\bin\hfs-mcp-bridge.exe') {
+foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'headless\hfs.exe', 'headless\vslib_x64.dll', 'headless\SoundTouchDLL.dll', 'headless\DirectML.dll', 'headless\hifishifter-hfs.cmd', 'headless\AGENT.md', 'headless\docs\headless-cli.md', 'headless\skills\hfs-use\SKILL.md', 'headless\skills\hfs-use\无头命令行.md', 'app\docs\mcp.md', 'app\skills\hfs-use\SKILL.md', 'vst3\Contents\Resources\bin\hfs-mcp-bridge.exe', 'HiFiShifter-resources\bin\hfs-mcp-bridge.exe') {
         if (!(Test-Path (Join-Path $stage $required))) {
             throw "dist\_stage\installer is missing ${required}: run .\scripts\build\build.ps1 -Target All first"
         }

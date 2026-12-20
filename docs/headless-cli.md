@@ -10,7 +10,7 @@ Agent 入口：先运行 `hfs guide agent`。它是与当前二进制同版本�
 
 PowerShell：
 
-```powershell
+```powershell model-required
 $work = "D:/work/voice"
 New-Item -ItemType Directory -Force $work | Out-Null
 
@@ -40,7 +40,7 @@ hfs verify "$work/voice.outputs.json"
 
 bash：
 
-```bash
+```bash model-required
 WORK="$HOME/work/voice"
 mkdir -p "$WORK"
 hfs project new "$WORK/voice.hshp" --name voice --bpm 120 --project-sec 30
@@ -101,7 +101,7 @@ CLI 文案采用稳定键值：`backend/hifishifter-headless/locales/` 下的五
 
 ### describe
 
-```text
+```text synopsis
 hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check]
 ```
 
@@ -117,7 +117,7 @@ hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schema
 
 ### capabilities
 
-```text
+```text synopsis
 hfs capabilities <PROJECT> [--track <ID>] [--summary]
 ```
 
@@ -125,7 +125,7 @@ hfs capabilities <PROJECT> [--track <ID>] [--summary]
 
 ### validate
 
-```text
+```text synopsis
 hfs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render]
 ```
 
@@ -133,7 +133,7 @@ hfs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render
 
 ### probe
 
-```text
+```text synopsis
 hfs probe <PATH>
 ```
 
@@ -141,7 +141,7 @@ hfs probe <PATH>
 
 ### query
 
-```text
+```text synopsis
 hfs query <PROJECT> --kind KIND [options]
 hfs query <PROJECT> --request query.json
 ```
@@ -178,7 +178,7 @@ hfs query <PROJECT> --request query.json
 
 ### edit
 
-```text
+```text synopsis
 hfs edit <PROJECT> --operations ops.json [--save | --save-as PATH] [--dry-run] [--expected-revision REV]
 hfs edit <PROJECT> --request edit.json
 ```
@@ -198,7 +198,7 @@ hfs edit <PROJECT> --request edit.json
 
 `--dry-run` 克隆当前时间线并调用与执行相同的 `draft::apply` 规划器，不写工程、缓存或目录，也不改变 revision。成功时结果除 `created_ids` / 各类 receipts 外，还带：
 
-```json
+```json illustrative
 { "preflight": { "mode": "semantic_preflight", "verdict": "passed", "checked_steps": 1, "unverified_steps": [] } }
 ```
 
@@ -206,13 +206,13 @@ hfs edit <PROJECT> --request edit.json
 
 `--operations` 从 stdin 读：
 
-```bash
+```bash illustrative
 cat ops.json | hfs edit song.hshp --operations - --save
 ```
 
 ### render
 
-```text
+```text synopsis
 hfs render <PROJECT> --tracks all --output out.wav [--start-sec S] [--end-sec E] [--manifest PATH]
 hfs render <PROJECT> --request export.json
 ```
@@ -234,7 +234,7 @@ hfs render <PROJECT> --request export.json
 
 ### preview
 
-```text
+```text synopsis
 hfs preview <PROJECT> --request preview.json
 ```
 
@@ -242,13 +242,13 @@ hfs preview <PROJECT> --request preview.json
 
 ### project new
 
-```text
+```text synopsis
 hfs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC] [--base-scale KEY] [--beats-per-bar N]
 ```
 
 ### batch
 
-```text
+```text synopsis
 hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--report PATH] [--check]
 ```
 
@@ -261,7 +261,7 @@ hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--report PATH] [--check]
 
 ### verify
 
-```text
+```text synopsis
 hfs verify <REPORT|OUTPUTS_MANIFEST> [--deep]
 ```
 
@@ -269,7 +269,7 @@ hfs verify <REPORT|OUTPUTS_MANIFEST> [--deep]
 
 ### tool
 
-```text
+```text synopsis
 hfs tool list
 hfs tool schema <NAME>
 hfs tool call <NAME> [--project PATH] [--request FILE]
@@ -281,7 +281,7 @@ hfs tool call <NAME> [--project PATH] [--request FILE]
 
 ### guide
 
-```text
+```text synopsis
 hfs guide [TOPIC]
 ```
 
@@ -289,7 +289,7 @@ hfs guide [TOPIC]
 
 ### mcp
 
-```text
+```text synopsis
 hfs mcp --stdio [--project PATH] [--allow-edit] [--allow-overwrite]
 hfs mcp --http 127.0.0.1:9000
 ```
@@ -302,7 +302,7 @@ hfs mcp --http 127.0.0.1:9000
 
 ### version
 
-```text
+```text synopsis
 hfs version        # JSON 信封
 hfs --version      # clap 文本
 ```
@@ -313,7 +313,7 @@ hfs --version      # clap 文本
 
 成功信封：
 
-```json
+```json illustrative
 {
   "schema": "hfs-headless/1",
   "ok": true,
@@ -327,7 +327,7 @@ hfs --version      # clap 文本
 
 失败信封：
 
-```json
+```json illustrative
 {
   "schema": "hfs-headless/1",
   "ok": false,
@@ -401,7 +401,7 @@ hfs --version      # clap 文本
 
 示例：
 
-```json
+```json fixture
 {
   "schema": "hfs-headless-batch/1",
   "workspace": "D:/work/flatten-out",
@@ -429,9 +429,8 @@ hfs --version      # clap 文本
 }
 ```
 
-```text
+```text model-required
 hfs batch flatten.json --jobs 2 --report D:/work/flatten.report.json
-hfs batch flatten.json --check
 hfs verify flatten.report.json
 ```
 
@@ -465,9 +464,19 @@ hfs verify flatten.report.json
 - macOS：`/usr/local/bin/hifishifter-hfs` 启动脚本。
 - Linux：`hifishifter-hfs` 包提供 `/usr/bin/hifishifter-hfs`（Debian/Ubuntu 的 `hfsutils` 占用了 `hfs` 这个名字）。
 
+Windows CLI 组件目录（无论默认 `bin` 还是自定义 `HeadlessDir`）随附 `AGENT.md`（通用 Agent 协议）、`docs/headless-cli.md`（本手册）与 `skills/hfs-use`（完整 skill）。卸载只清理安装器拥有的这些文件和 CLI 二进制，不递归删除用户自定义目录；协议正文也内嵌在 `hfs` 中，因此即使只拿到 `hfs.exe` 路径也能 `hfs guide agent`。
+
 脚本里跨平台请用 `hifishifter-hfs`；Windows 上两者等价。模型与 App 共用同一份（共享模型库或 App 自带 `models/`）；`--models-dir` / `HIFISHIFTER_MODELS_DIR` 可显式覆盖。`hfs describe --check` 报告当前解析到的模型目录与来源。
 
 从源码构建：`cargo build -p hifishifter-headless`（默认启用 `onnx`）。
+
+安装自检（不需要工程文件）：
+
+```text execute
+hfs version
+hfs describe --check
+hfs guide agent
+```
 
 ## Shell 补全
 
@@ -475,14 +484,14 @@ hfs verify flatten.report.json
 
 PowerShell：
 
-```powershell
+```powershell illustrative
 hfs completions powershell | Out-File -Encoding utf8 "$HOME\Documents\PowerShell\hfs-completion.ps1"
 . "$HOME\Documents\PowerShell\hfs-completion.ps1"
 ```
 
 bash：
 
-```bash
+```bash illustrative
 hfs completions bash > ~/.local/share/bash-completion/completions/hfs
 ```
 

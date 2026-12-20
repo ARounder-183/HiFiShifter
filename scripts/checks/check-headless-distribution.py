@@ -50,9 +50,15 @@ require(build_ps1, "Write-HeadlessStage", "build.ps1 has no optional headless st
 require(build_ps1, "headless\\hfs.exe", "build.ps1 does not require the staged Headless CLI payload")
 require(build_ps1, "hifishifter-hfs.cmd", "build.ps1 does not create the unambiguous command alias")
 require(build_ps1, "/DHEADLESS_DIR=", "build.ps1 does not pass HEADLESS_DIR to the installer")
+require(build_ps1, "headless-agent-protocol.md", "build.ps1 does not stage the agent protocol with the CLI")
+require(build_ps1, "headless\\AGENT.md", "build.ps1 does not require AGENT.md in the staged CLI payload")
+require(build_ps1, "docs\\headless-cli.md", "build.ps1 does not stage the manual with the CLI")
+require(build_ps1, "skills\\hfs-use\\SKILL.md", "build.ps1 does not stage the skill with the CLI")
 
 nsi = read("scripts/release/merged-installer.nsi")
 require(nsi, "HFS_COMPONENT_HFS", "merged-installer.nsi has no Headless CLI component")
+require(nsi, "AGENT.md", "merged-installer.nsi does not delete the installed agent protocol on uninstall")
+require(nsi, "docs\\headless-cli.md", "merged-installer.nsi does not delete the installed CLI manual on uninstall")
 require(nsi, "HEADLESS_DIR", "merged-installer.nsi does not consume the Headless CLI payload")
 require(nsi, "HFS_GROUP_CLI", "merged-installer.nsi has no top-level Headless CLI group")
 require(nsi, "HfsCliPage", "merged-installer.nsi has no Headless CLI directory page")
@@ -113,11 +119,15 @@ require(workflow, "usr/local/bin/hifishifter-hfs", "build.yml does not assert th
 arm64_conf = read("backend/src-tauri/tauri.conf.windows-arm64.json")
 require(arm64_conf, "hfs.exe", "tauri.conf.windows-arm64.json does not declare the hfs.exe resource")
 require(arm64_conf, "installerHooks", "tauri.conf.windows-arm64.json does not wire the Headless CLI choice hook")
+require(arm64_conf, "bin/AGENT.md", "tauri.conf.windows-arm64.json does not bundle AGENT.md with the CLI")
+require(arm64_conf, "bin/docs/headless-cli.md", "tauri.conf.windows-arm64.json does not bundle the CLI manual")
 
 arm64_hook = read("scripts/release/windows-arm64-headless-hook.nsh")
 require(arm64_hook, "NSIS_HOOK_PREINSTALL", "the arm64 headless hook does not ask before installing")
 require(arm64_hook, "NSIS_HOOK_POSTINSTALL", "the arm64 headless hook cannot remove a declined CLI")
 require(arm64_hook, "HFS_HEADLESS_PATH_HINT", "the arm64 headless hook has no PATH hint after installing the CLI")
+require(arm64_hook, "AGENT.md", "the arm64 headless hook cannot remove AGENT.md when CLI is declined")
+require(arm64_hook, "docs\\headless-cli.md", "the arm64 headless hook cannot remove the CLI manual when CLI is declined")
 
 macos_generator = read("scripts/release/build-macos-pkg.mjs")
 require(macos_generator, "installer_component_hfs", "the macOS installer does not offer the Headless CLI choice")
@@ -127,6 +137,9 @@ require(installer_strings, "HFS_GROUP_CLI", "installer_strings.nsh has no top-le
 require(installer_strings, "HFS_CLI_DIR_TEXT", "installer_strings.nsh has no Headless CLI directory page copy")
 require(installer_strings, "HFS_COMPONENT_HFS_PATH", "installer_strings.nsh has no HFS_COMPONENT_HFS_PATH label")
 require(installer_strings, "HFS_DESC_HFS_PATH", "installer_strings.nsh has no HFS_DESC_HFS_PATH description")
+
+mcp_docs = read("scripts/release/mcp-docs.json")
+require(mcp_docs, "headless-agent-protocol.md", "mcp-docs.json does not bundle the agent protocol with the App")
 
 headless_manifest = read("backend/hifishifter-headless/Cargo.toml")
 require(

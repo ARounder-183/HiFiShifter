@@ -34,8 +34,35 @@ LangString HFS_HEADLESS_PATH_HINT 1042 "헤드리스 CLI가 설치되었습니�
 
 !macro NSIS_HOOK_POSTINSTALL
   ${If} $HfsInstallHeadless != 1
-    ; The resource is copied by the template's unconditional loop; undo that when declined.
+    ; The resources are copied by the template's unconditional loop; undo exactly the files
+    ; this payload owns when declined. RMDir is non-recursive so unrelated user files survive.
     Delete "$INSTDIR\bin\hfs.exe"
+    Delete "$INSTDIR\bin\AGENT.md"
+    Delete "$INSTDIR\bin\docs\headless-cli.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\MIDI.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\SKILL.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\agents\openai.yaml"
+    Delete "$INSTDIR\bin\skills\hfs-use\computer-use.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\人力拼接\read_oto.py"
+    Delete "$INSTDIR\bin\skills\hfs-use\人力拼接\普通音源.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\人力拼接\流程.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\人力拼接\计划与换样.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\人力拼接\选样与接缝.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\对拍与扒谱.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\工程编辑.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\无头命令行.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\试听与交付.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\音源制作\check_listening.py"
+    Delete "$INSTDIR\bin\skills\hfs-use\音源制作\prepare_voicebank.py"
+    Delete "$INSTDIR\bin\skills\hfs-use\音源制作\标记.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\音源制作\流程.md"
+    Delete "$INSTDIR\bin\skills\hfs-use\音源制作\环境.md"
+    RMDir "$INSTDIR\bin\skills\hfs-use\agents"
+    RMDir "$INSTDIR\bin\skills\hfs-use\人力拼接"
+    RMDir "$INSTDIR\bin\skills\hfs-use\音源制作"
+    RMDir "$INSTDIR\bin\skills\hfs-use"
+    RMDir "$INSTDIR\bin\skills"
+    RMDir "$INSTDIR\bin\docs"
     RMDir "$INSTDIR\bin"
   ${Else}
     ${IfNot} ${Silent}

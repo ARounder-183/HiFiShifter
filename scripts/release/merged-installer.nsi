@@ -1,4 +1,4 @@
-; HiFiShifter merged installer (NSIS): standalone App + VST3/ARA plugins + shared model library.
+﻿; HiFiShifter merged installer (NSIS): standalone App + VST3/ARA plugins + shared model library.
 ;
 ; [Why a hand-written script instead of Tauri's NSIS template or installerHooks]
 ;
@@ -153,6 +153,32 @@ ${StrTrimNewLines}
   Delete "${_DIR}\vslib_x64.dll"
   Delete "${_DIR}\SoundTouchDLL.dll"
   Delete "${_DIR}\DirectML.dll"
+  Delete "${_DIR}\AGENT.md"
+  Delete "${_DIR}\docs\headless-cli.md"
+  Delete "${_DIR}\skills\hfs-use\MIDI.md"
+  Delete "${_DIR}\skills\hfs-use\SKILL.md"
+  Delete "${_DIR}\skills\hfs-use\agents\openai.yaml"
+  Delete "${_DIR}\skills\hfs-use\computer-use.md"
+  Delete "${_DIR}\skills\hfs-use\人力拼接\read_oto.py"
+  Delete "${_DIR}\skills\hfs-use\人力拼接\普通音源.md"
+  Delete "${_DIR}\skills\hfs-use\人力拼接\流程.md"
+  Delete "${_DIR}\skills\hfs-use\人力拼接\计划与换样.md"
+  Delete "${_DIR}\skills\hfs-use\人力拼接\选样与接缝.md"
+  Delete "${_DIR}\skills\hfs-use\对拍与扒谱.md"
+  Delete "${_DIR}\skills\hfs-use\工程编辑.md"
+  Delete "${_DIR}\skills\hfs-use\无头命令行.md"
+  Delete "${_DIR}\skills\hfs-use\试听与交付.md"
+  Delete "${_DIR}\skills\hfs-use\音源制作\check_listening.py"
+  Delete "${_DIR}\skills\hfs-use\音源制作\prepare_voicebank.py"
+  Delete "${_DIR}\skills\hfs-use\音源制作\标记.md"
+  Delete "${_DIR}\skills\hfs-use\音源制作\流程.md"
+  Delete "${_DIR}\skills\hfs-use\音源制作\环境.md"
+  RMDir "${_DIR}\skills\hfs-use\agents"
+  RMDir "${_DIR}\skills\hfs-use\人力拼接"
+  RMDir "${_DIR}\skills\hfs-use\音源制作"
+  RMDir "${_DIR}\skills\hfs-use"
+  RMDir "${_DIR}\skills"
+  RMDir "${_DIR}\docs"
 !macroend
 
 ; ── Local testing switch (never defined for release builds) ────────────────
