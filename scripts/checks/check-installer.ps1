@@ -21,7 +21,7 @@ param(
     [string]$ReleaseInstallerPath = '',
     # Installer size cap (MB). The old App setup 169.8 MB + VST3 setup 166.7 MB were two artifacts
     # each carrying its own weights; after the merge the weights go into the installer only once.
-    # The default-checked headless CLI adds ~68 MB (hfs.exe + DirectML.dll) to that same payload,
+    # The default-checked Headless CLI adds ~68 MB (hfs.exe + DirectML.dll) to that same payload,
     # so 320 MB keeps the "there really is only one copy of the weights" criterion meaningful.
     [int]$MaxSizeMb = 320
 )

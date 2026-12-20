@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Parser)]
-#[command(name = "hfs", version, about = "HiFiShifter headless CLI")]
+#[command(name = "hfs", version, about = "HiFiShifter Headless CLI")]
 struct Cli {
     #[arg(long, global = true)] workspace: Option<PathBuf>,
     #[arg(long = "allow-read", global = true)] allow_read: Vec<PathBuf>,
@@ -340,7 +340,7 @@ fn run(cli: Cli) -> i32 {
                 match read_json_input(&request).and_then(|v| serde_json::from_value::<hifishifter_mcp::EditRequest>(v).map_err(|e| e.to_string())) {
                     Ok(mut edit) => {
                         // Flags fill missing request fields; fields already present in
-                        // the request win (documented in docs/headless.md).
+                        // the request win (documented in docs/headless-cli.md).
                         if edit.expected_revision.is_none() && edit.expected_scope.is_none() {
                             edit.expected_revision = expected_revision.clone();
                         }

@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-pub const GUIDE_VERSION: &str = "2026-12-20.4";
+pub const GUIDE_VERSION: &str = "2026-12-20.5";
 pub const RESOURCE_REFERENCE_MCP: &str = "hifishifter://reference/mcp";
 pub const RESOURCE_REFERENCE_API: &str = "hifishifter://reference/mcp-api";
 pub const GUIDE_RESOURCE_PREFIX: &str = "hifishifter://guide/";
@@ -58,7 +58,7 @@ fn embedded_api_reference() -> &'static str {
     include_str!("../../../docs/mcp-api-reference.md")
 }
 fn embedded_headless() -> &'static str {
-    include_str!("../../../skills/hfs-use/无头模式.md")
+    include_str!("../../../skills/hfs-use/无头命令行.md")
 }
 
 const GUIDES: &[GuideSpec] = &[
@@ -104,7 +104,7 @@ const GUIDES: &[GuideSpec] = &[
     },
     GuideSpec {
         topic: "headless",
-        title: "Headless mode (hfs CLI and headless MCP)",
+        title: "Headless CLI (hfs command line and MCP)",
         markdown: embedded_headless,
     },
 ];

@@ -4,7 +4,7 @@
 //! REAPER -1 = 右、+1 = 左；HiFiShifter -1 = 左、+1 = 右。转换只能发生在
 //! 导入/导出边界；内部曲线、混音与工程文件始终保持 HiFiShifter 语义。
 //!
-//! 事实来源：REAPER 7.85 无头渲染实测，PANENV2 的 -1 只出右声道，
+//! 事实来源：REAPER 7.85 无窗口渲染实测，PANENV2 的 -1 只出右声道，
 //! +1 只出左声道。
 
 /// REAPER 声像值 → HiFiShifter 声像值。

@@ -765,7 +765,7 @@ stage_macos_headless() {
     else
         bash "$REPO_ROOT/scripts/build/headless/unix/build.sh" --profile "$PROFILE" --out "$out"
     fi
-    [ -f "$out/hfs" ] || die "headless build produced no hfs binary"
+    [ -f "$out/hfs" ] || die "Headless CLI build produced no hfs binary"
     cp -f "$out/hfs" "$app/Contents/MacOS/hfs"
     chmod 755 "$app/Contents/MacOS/hfs"
     rm -rf "$out"

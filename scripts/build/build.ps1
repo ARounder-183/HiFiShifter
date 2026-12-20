@@ -726,7 +726,7 @@ Reset-Directory $portable
 Copy-Item "$built\HiFiShifter.exe" $portable
 # Same criterion as the installer's App payload: plugin modules do not ship with the standalone App.
 Copy-AppRuntimeDlls $portable
-# The headless CLI sits in bin\ just like the installer: adding this folder to PATH
+# The Headless CLI sits in bin\ just like the installer: adding this folder to PATH
 # does not expose the GUI and all the runtime DLLs.
 New-Item -ItemType Directory -Force (Join-Path $portable 'bin') | Out-Null
 Copy-Item (Join-Path $stage 'headless\*') (Join-Path $portable 'bin')

@@ -1,6 +1,6 @@
-# HiFiShifter 无头模式（hfs）
+# HiFiShifter 无头命令行（Headless CLI / `hfs`）
 
-无头模式把 HiFiShifter 的离线内核、MCP 工具契约与编辑规划器原样搬进一个无窗口进程：`hfs` 命令行、`hfs batch` 批处理、`hfs mcp` MCP 服务共享同一套 `hifishifter-editor-service` 执行层与 `hifishifter-mcp-contract` 词表。
+无头命令行把 HiFiShifter 的离线内核、MCP 工具契约与编辑规划器原样搬进一个无窗口进程：`hfs` 命令行、`hfs batch` 批处理、`hfs mcp` MCP 服务共享同一套 `hifishifter-editor-service` 执行层与 `hifishifter-mcp-contract` 词表。
 
 ## 安装位置
 
@@ -45,7 +45,7 @@ hfs mcp      --stdio --project D:/work/song.hshp --allow-edit --workspace D:/wor
 
 ## 修订号（revision）
 
-无头模式使用**内容派生**的修订号，跨进程稳定：
+无头命令行使用**内容派生**的修订号，跨进程稳定：
 
 ```text
 hfs1:<16 位十六进制>
@@ -114,6 +114,6 @@ hfs1:<16 位十六进制>
 - CLI 单次命令是用户显式动作：输入工程目录与输出目录会加入本次会话的授权根。
 - MCP 服务默认只读，写根来自 `--workspace` / `--allow-write`。
 - 默认拒绝覆盖已有文件（`--overwrite` 或请求内 `overwrite: true` 才允许）；永不覆盖当前工程文件（除显式保存）与源媒体。
-- 无头模式不读写 App 的 `-UNDO` 伴生文件；撤销/重做仅在进程内（`hfs_history`）有效。
+- 无头命令行不读写 App 的 `-UNDO` 伴生文件；撤销/重做仅在进程内（`hfs_history`）有效。
 - `--isolated` 忽略用户 `UiSettings`，使用代码默认值（可复现 CI）。
 - 模型路径是进程级配置（`--models-dir` / `HIFISHIFTER_MODELS_DIR`）；换模型请换进程。

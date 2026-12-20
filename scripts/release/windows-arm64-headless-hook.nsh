@@ -12,8 +12,8 @@
 Var HfsInstallHeadless
 
 LangString HFS_HEADLESS_PROMPT 1033 "Install the optional HiFiShifter Headless CLI (hfs)?$\r$\n$\r$\nIt adds the hfs command for scripts and MCP automation. The app works without it."
-LangString HFS_HEADLESS_PROMPT 2052 "是否安装可选的 HiFiShifter 无头命令行（hfs）？$\r$\n$\r$\n它为脚本和 MCP 自动化提供 hfs 命令；不安装也不影响 App 使用。"
-LangString HFS_HEADLESS_PROMPT 1028 "是否安裝可選的 HiFiShifter 無頭命令列（hfs）？$\r$\n$\r$\n它為腳本和 MCP 自動化提供 hfs 命令；不安裝也不影響 App 使用。"
+LangString HFS_HEADLESS_PROMPT 2052 "是否安装可选的 HiFiShifter Headless CLI 无头命令行（hfs）？$\r$\n$\r$\n它为脚本和 MCP 自动化提供 hfs 命令；不安装也不影响 App 使用。"
+LangString HFS_HEADLESS_PROMPT 1028 "是否安裝可選的 HiFiShifter Headless CLI 無頭命令列（hfs）？$\r$\n$\r$\n它為腳本和 MCP 自動化提供 hfs 命令；不安裝也不影響 App 使用。"
 LangString HFS_HEADLESS_PROMPT 1041 "オプションの HiFiShifter ヘッドレス CLI（hfs）をインストールしますか？$\r$\n$\r$\nスクリプトと MCP 自動化用の hfs コマンドを追加します。アプリはそれなしでも動作します。"
 LangString HFS_HEADLESS_PROMPT 1042 "선택 사항인 HiFiShifter 헤드리스 CLI(hfs)를 설치하시겠습니까?$\r$\n$\r$\n스크립트 및 MCP 자동화용 hfs 명령을 추가합니다. 앱은 없어도 작동합니다."
 

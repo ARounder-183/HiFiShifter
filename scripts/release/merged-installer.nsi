@@ -99,7 +99,7 @@ ${StrTrimNewLines}
   !error "HFS_ICON is required (HiFiShifter icon.ico from the Tauri app icons)"
 !endif
 !ifndef HEADLESS_DIR
-  !error "HEADLESS_DIR is required (the optional headless CLI payload)"
+  !error "HEADLESS_DIR is required (the optional Headless CLI payload)"
 !endif
 
 ; Component indexes: the custom page functions appear **before** the Section declarations,

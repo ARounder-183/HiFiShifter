@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Headless distribution gate.
 
-The headless CLI only exists for users if every build/packaging leg actually
+The Headless CLI only exists for users if every build/packaging leg actually
 builds and ships `hfs`.  A change can leave `cargo build -p hifishifter-headless`
 green while the installers quietly stop carrying the binary.
 
@@ -47,20 +47,20 @@ def require(text, needle, message):
 build_ps1 = read("scripts/build/build.ps1")
 require(build_ps1, "hifishifter-headless", "build.ps1 does not build hifishifter-headless")
 require(build_ps1, "Write-HeadlessStage", "build.ps1 has no optional headless staging function")
-require(build_ps1, "headless\\hfs.exe", "build.ps1 does not require the staged headless payload")
+require(build_ps1, "headless\\hfs.exe", "build.ps1 does not require the staged Headless CLI payload")
 require(build_ps1, "hifishifter-hfs.cmd", "build.ps1 does not create the unambiguous command alias")
 require(build_ps1, "/DHEADLESS_DIR=", "build.ps1 does not pass HEADLESS_DIR to the installer")
 
 nsi = read("scripts/release/merged-installer.nsi")
 require(nsi, "HFS_COMPONENT_HFS", "merged-installer.nsi has no Headless CLI component")
-require(nsi, "HEADLESS_DIR", "merged-installer.nsi does not consume the headless payload")
+require(nsi, "HEADLESS_DIR", "merged-installer.nsi does not consume the Headless CLI payload")
 require(nsi, "$INSTDIR\\bin", "merged-installer.nsi does not install the CLI into bin")
 
 package_sh = read("scripts/build/unix/package.sh")
 require(
     package_sh,
     "scripts/build/headless/unix/build.sh",
-    "package.sh does not call the headless build script",
+    "package.sh does not call the Headless CLI build script",
 )
 require(package_sh, "Contents/MacOS/hfs", "package.sh is missing the macOS hfs binary")
 require(package_sh, "/usr/local/bin/hifishifter-hfs", "package.sh does not stage the macOS CLI launcher")
@@ -83,7 +83,7 @@ require(linux_packages, "hifishifter-hfs", "linux-packages does not build the hi
 
 install_user = read("scripts/release/linux-portable/install-user.sh")
 require(install_user, "hifishifter-hfs", "install-user.sh does not install ~/.local/bin/hifishifter-hfs")
-require(install_user, "has_component hfs", "install-user.sh does not make the headless CLI an optional component")
+require(install_user, "has_component hfs", "install-user.sh does not make the Headless CLI an optional component")
 
 workflow = read(".github/workflows/build.yml")
 require(workflow, "hifishifter-headless", "build.yml does not build hifishifter-headless")
@@ -94,7 +94,7 @@ require(workflow, "usr/local/bin/hifishifter-hfs", "build.yml does not assert th
 
 arm64_conf = read("backend/src-tauri/tauri.conf.windows-arm64.json")
 require(arm64_conf, "hfs.exe", "tauri.conf.windows-arm64.json does not declare the hfs.exe resource")
-require(arm64_conf, "installerHooks", "tauri.conf.windows-arm64.json does not wire the headless CLI choice hook")
+require(arm64_conf, "installerHooks", "tauri.conf.windows-arm64.json does not wire the Headless CLI choice hook")
 
 arm64_hook = read("scripts/release/windows-arm64-headless-hook.nsh")
 require(arm64_hook, "NSIS_HOOK_PREINSTALL", "the arm64 headless hook does not ask before installing")

@@ -258,7 +258,7 @@ if has_component app; then
 fi
 
 if has_component hfs; then
-    # The headless CLI is a plain binary (no AppImage launcher needed). The command name is
+    # The Headless CLI is a plain binary (no AppImage launcher needed). The command name is
     # the collision-free one: hfsutils on Debian/Ubuntu owns /usr/bin/hfs.
     install_file "$here/hifishifter-hfs" "$HFS_BIN_DIR/hifishifter-hfs" 755
 fi

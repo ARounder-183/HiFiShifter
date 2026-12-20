@@ -116,7 +116,7 @@ REQUIRED_DOC_FILES=(
     "usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py"
 )
 REQUIRED_FILES+=("${REQUIRED_DOC_FILES[@]}")
-# The headless CLI rides in usr/bin next to the App (see cmd_headless).
+# The Headless CLI rides in usr/bin next to the App (see cmd_headless).
 REQUIRED_FILES+=("usr/bin/hifishifter-hfs")
 
 # Libraries the host must provide — not one may remain in the bundle (globs, applied to the top
@@ -280,7 +280,7 @@ resolve_of() {
     printf '%s\n' "$ldd_output" | awk -v n="$soname" '$1 == n && $2 == "=>" { print $3; exit }'
 }
 
-# ── headless CLI ──────────────────────────────────────────────────────
+# ── Headless CLI ──────────────────────────────────────────────────────
 #
 # Build the `hfs` console binary for the same profile the App was built with and
 # place it in the AppDir's usr/bin. The AppImage is a read-only squashfs, so this
@@ -296,7 +296,7 @@ cmd_headless() {
         *) profile=release ;;
     esac
     bash "$REPO_ROOT/scripts/build/headless/unix/build.sh" --profile "$profile" --out "$appdir/usr/bin"
-    [ -f "$appdir/usr/bin/hfs" ] || die "headless build produced no $appdir/usr/bin/hfs"
+    [ -f "$appdir/usr/bin/hfs" ] || die "Headless CLI build produced no $appdir/usr/bin/hfs"
     # The installed command name avoids Debian's hfsutils, which owns /usr/bin/hfs.
     mv "$appdir/usr/bin/hfs" "$appdir/usr/bin/hifishifter-hfs"
     chmod 755 "$appdir/usr/bin/hifishifter-hfs"
@@ -354,7 +354,7 @@ cmd_verify() {
     fi
     if printf '%s\n' "$hfs_ldd" | grep -q 'not found'; then
         printf '%s\n' "$hfs_ldd" | grep 'not found' >&2
-        die "the headless CLI has an unresolved dependency"
+        die "the Headless CLI has an unresolved dependency"
     fi
     printf 'ok    usr/bin/hifishifter-hfs resolves its dependencies\n'
     for name in "${MUST_RESOLVE_HOST[@]}"; do
@@ -502,7 +502,7 @@ cmd_package() {
     note "prune"
     cmd_prune "$appdir"
 
-    note "headless CLI"
+    note "Headless CLI"
     cmd_headless "$release_dir" "$appdir"
 
     if [ "${HIFISHIFTER_EXTERNAL_MODELS:-0}" = "1" ]; then

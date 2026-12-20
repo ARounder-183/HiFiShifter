@@ -44,8 +44,8 @@ LangString HFS_COMPONENT_FILE_ASSOC ${LANG_KOREAN} "파일 연결(.hshp/.hsp)"
 
 ; installer_component_hfs
 LangString HFS_COMPONENT_HFS ${LANG_ENGLISH} "Headless CLI (hfs)"
-LangString HFS_COMPONENT_HFS ${LANG_SIMPCHINESE} "无头命令行（hfs）"
-LangString HFS_COMPONENT_HFS ${LANG_TRADCHINESE} "無頭命令列（hfs）"
+LangString HFS_COMPONENT_HFS ${LANG_SIMPCHINESE} "Headless CLI 无头命令行（hfs）"
+LangString HFS_COMPONENT_HFS ${LANG_TRADCHINESE} "Headless CLI 無頭命令列（hfs）"
 LangString HFS_COMPONENT_HFS ${LANG_JAPANESE} "ヘッドレス CLI（hfs）"
 LangString HFS_COMPONENT_HFS ${LANG_KOREAN} "헤드리스 CLI(hfs)"
 

@@ -29,7 +29,7 @@ hound = "3"
 
 [features]
 # The App enables ONNX by default (FCPE pitch analysis, NSF-HiFiGAN vocoder);
-# the headless CLI must not silently degrade to the stubs.  vslib is the
+# the Headless CLI must not silently degrade to the stubs.  vslib is the
 # Windows x86_64-only closed vocoder and is enabled by the Windows build
 # script to match the App build.
 default = ["onnx"]

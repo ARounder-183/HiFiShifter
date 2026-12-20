@@ -17,7 +17,7 @@ Defaults: the app in ~/.local/lib/hifishifter, the hifishifter and hifishifter-h
 ~/.local/bin, the plug-ins in ~/.vst3 and ~/.clap, and the shared weights in
 $XDG_DATA_HOME/HiFiShifter/models. Use --prefix=DIR to put the app files elsewhere, or
 --components=app,models,hfs,vst3,clap,menu,mime to install only some of them (the default is
-everything this bundle contains; leave out hfs to skip the headless command line).
+everything this bundle contains; leave out hfs to skip the Headless CLI command line).
 
 Uninstall
 ---------

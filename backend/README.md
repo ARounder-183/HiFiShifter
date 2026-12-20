@@ -31,7 +31,7 @@ python3 scripts/checks/run-fast-gates.py
 # 2. 按当前 git 改动自动路由最小测试集
 python3 scripts/checks/verify-changed.py --run
 
-# 3. 单独运行 MCP 协议与无头编辑器集成测试（零模型权重可跑）
+# 3. 单独运行 MCP 协议与无头命令行编辑器集成测试（零模型权重可跑）
 cargo test --locked --manifest-path backend/Cargo.toml -p hifishifter-mcp
 cargo test --locked --manifest-path backend/Cargo.toml -p HiFiShifter --no-default-features --lib mcp::
 

@@ -1,6 +1,6 @@
 # The optional Headless CLI package.
 #
-# [Why its own package] The user asked for the headless CLI to be an install-time choice in
+# [Why its own package] The user asked for the Headless CLI to be an install-time choice in
 # every channel. A Debian package has no checkboxes, so the optional component is a separate
 # package which hifishifter recommends (installed by default, removable independently).
 #
@@ -20,7 +20,7 @@ vendor: HiFiShifter
 homepage: ${HFS_PKG_HOMEPAGE}
 license: MIT
 description: |
-    The HiFiShifter headless command line (hifishifter-hfs): scripted editing, batch
+    The HiFiShifter Headless CLI command line (hifishifter-hfs): scripted editing, batch
     processing and MCP automation without opening the app. It shares the application's
     runtime libraries and model library; install hifishifter alongside it.
 depends:

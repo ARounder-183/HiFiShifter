@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
-# Linux native packages: deb + rpm for the app, the model library, the headless CLI and the
+# Linux native packages: deb + rpm for the app, the model library, the Headless CLI and the
 # plug-in formats.
 #
 # [Why native packages] Linux users install software from their distribution: double-click a
@@ -14,7 +14,7 @@
 #   hifishifter-models  the weights, in a shared store both the app and the plug-ins read
 #   hifishifter-vst3    the VST3 bundle
 #   hifishifter-clap    the CLAP module and its sibling HiFiShifter-resources
-#   hifishifter-hfs     the optional headless CLI (hifishifter-hfs)
+#   hifishifter-hfs     the optional Headless CLI (hifishifter-hfs)
 #
 # [Why nfpm] One declarative config per package produces both formats -- including the aarch64
 # rpm, which would otherwise need a target-architecture rpmbuild on an x86_64 runner. Nothing is
@@ -35,7 +35,7 @@
 # Stage layout (assembled by scripts/build/unix/package.sh):
 #
 #   app/hifishifter               the executable        -> /usr/bin/hifishifter
-#   app/hifishifter-hfs           the headless CLI      -> /usr/bin/hifishifter-hfs
+#   app/hifishifter-hfs           the Headless CLI      -> /usr/bin/hifishifter-hfs
 #   app/lib/*.so                  its private libraries-> /usr/lib/HiFiShifter/
 #   app/docs, app/skills          MCP docs + skill files-> /usr/lib/HiFiShifter/
 #   models/<manifest version>/    the whole model store-> /usr/share/HiFiShifter/models/<version>/

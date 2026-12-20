@@ -116,7 +116,7 @@ build_sh = read(PACKAGE_DIR / "build.sh")
 # layout; a check over the whole file would still pass after the real mapping was changed.
 for function, path, why in [
     ("contents_app", "/usr/bin/hifishifter", "the app binary must be installed on PATH"),
-    ("contents_hfs", "/usr/bin/hifishifter-hfs", "the headless CLI package must install /usr/bin/hifishifter-hfs"),
+    ("contents_hfs", "/usr/bin/hifishifter-hfs", "the Headless CLI package must install /usr/bin/hifishifter-hfs"),
     ("contents_app", "/usr/lib/HiFiShifter", "the private libraries live in /usr/lib/HiFiShifter"),
     ("contents_app", "/usr/lib/HiFiShifter/docs", "the app package must carry the MCP docs"),
     ("contents_app", "/usr/lib/HiFiShifter/skills", "the app package must carry the MCP skill scripts"),

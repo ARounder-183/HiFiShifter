@@ -122,14 +122,14 @@
 - `hfs_get_guide(topic="start")` 在插件 surface 返回插件专用快速指南（target 选择、权限、受控编辑范围）；`initialize.instructions` 也按 surface 生成。
 
 
-### 3.2 无头模式 surface（headless）
+### 3.2 无头命令行 surface（headless）
 
 `hfs mcp --stdio` 用同一工具契约服务一个文件工程（`McpSurface::Headless`），`hfs_get_context` 返回 `surface: "headless"` 与 `target: {target_id: "headless:active", kind: "headless-project", name: "HiFiShifter headless project"}`。`scope_revisions` 为 `null`，`permissions` 来自进程启动参数（`--allow-edit` / `--allow-overwrite` / `--workspace` / `--allow-read` / `--allow-write`），默认只读。`hfs_get_context.headless` 提供 `project_path`、`session_id`、`temp_dir`、`prepare: "sync"`、`models.status`。
 
 - 工具名、参数 Schema 与错误码与 App MCP 相同（含 `hfs_validate`）。
 - `hfs_transport` / `hfs_editor_view` 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`（`details.surface == "headless"`）；`hfs_wait_ready` 的 `gui_view` 同样不可用，`pitch_analysis` 同步完成。
 - `revision` 为内容派生修订号 `hfs1:<16 位十六进制>`，跨进程稳定，可直接作为下一次 `hfs_edit` 的 `expected_revision`。
-- 完整命令行与批处理见 [`docs/headless.md`](headless.md)。
+- 完整命令行与批处理见 [`docs/headless-cli.md`](headless-cli.md)。
 
 ---
 
@@ -585,7 +585,7 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 | `strict` | boolean | 否 | 把 warning 当 error（原始 severity 仍保留），默认 false |
 | `for_render` | boolean | 否 | 附加渲染前置条件检查，默认 false |
 
-返回：`ok`、`summary`（`tracks`/`clips`/`takes`/`duration_sec`/`missing_media`/`errors`/`warnings`）、`findings[]`（`severity`/`code`/`message`/`path`，可选 `object_id`/`details`）；传 `path` 时另有 `path`/`sha256`/`missing_files`，并回显 `for_render` 与 `for_render_ready`。findings 稳定排序（tracks → clips → takes → curves → tempo map → project），重复运行字节一致。不修改工程、撤销栈或 dirty 状态。`for_render` 且时间线无 clip 时 `ok=false`、`for_render_ready=false`。无头 CLI 的 `hfs validate` 与之同源。
+返回：`ok`、`summary`（`tracks`/`clips`/`takes`/`duration_sec`/`missing_media`/`errors`/`warnings`）、`findings[]`（`severity`/`code`/`message`/`path`，可选 `object_id`/`details`）；传 `path` 时另有 `path`/`sha256`/`missing_files`，并回显 `for_render` 与 `for_render_ready`。findings 稳定排序（tracks → clips → takes → curves → tempo map → project），重复运行字节一致。不修改工程、撤销栈或 dirty 状态。`for_render` 且时间线无 clip 时 `ok=false`、`for_render_ready=false`。无头命令行（Headless CLI）的 `hfs validate` 与之同源。
 
 ## 6. Voicebank 工具（P0/P1/P2）
 
@@ -769,7 +769,7 @@ MP3 采样率仅支持 8000/11025/12000/16000/22050/24000/32000/44100/48000 Hz�
 - 认证/权限/路径/资源：`MCP_UNAUTHORIZED`（HTTP 401，仅在开启访问令牌时缺少或错误 token）、`MCP_FORBIDDEN`（HTTP 403，Host/Origin）、`MCP_READ_ONLY`、`MCP_UI_CONTROL_DISABLED`、`MCP_PATH_NOT_ALLOWED`、`MCP_OVERWRITE_DENIED`、`MCP_RESOURCE_LIMIT`、`MCP_BUSY`、`MCP_CANCELLED`
 - 会话/历史保护：`SESSION_EXPIRED`（会话空闲 TTL 30 分钟）、`HUMAN_EDIT_WOULD_BE_UNDONE`（跨人类/导入步骤，需 `allow_human_undo:true`）
 - 工程生命周期：`PROJECT_DIRTY`（`hfs_project` 的 new/open/close 会丢弃未保存工程，需先保存或显式 `discard_unsaved:true`）、`PROJECT_INVALID`（`.hshp` 结构无效）、`PROJECT_VERSION_TOO_NEW`（工程文件版本高于当前构建，需用户确认后 `force`）
-- 无头模式：`MODEL_UNAVAILABLE`（模型目录/权重不可用）、`BATCH_VARIABLE_UNRESOLVED`（批处理占位符无法解析）、`OUTPUT_EXISTS`（默认拒绝覆盖已有输出）
+- 无头命令行：`MODEL_UNAVAILABLE`（模型目录/权重不可用）、`BATCH_VARIABLE_UNRESOLVED`（批处理占位符无法解析）、`OUTPUT_EXISTS`（默认拒绝覆盖已有输出）
 - Voicebank：`VOICEBANK_SCHEMA_INVALID`、`MEDIA_HASH_MISMATCH`、`MARK_REFERENCE_INVALID`、`REVIEW_REQUIRED`、`INSUFFICIENT_PREROLL`、`NO_STABLE_REGION`、`PLAN_STALE`、`PHRASE_NOT_FOUND`、`CANDIDATE_NOT_FOUND`、`IO_ERROR`
 
 补充：`playback_rate` 越界（`details.reason="playback_rate_out_of_range"`）、`normalize` 规格/测量无效、`hfs_query` 缺必填字段或未知投影字段、`workspace` 与 `output_wav_path` 同时给出等均返回 `INVALID_ARGUMENT`；`hfs_plan_syllables` 的细调校验码（`PITCH_CONTOUR_INVALID` 等）位于 `details.conflicts[].code`，顶层仍是 `INVALID_ARGUMENT`。`PLAN_STALE` 语义不变，另用于 `replace` 源计划未在本会话成功应用或绑定 clip 已被删除的情况。

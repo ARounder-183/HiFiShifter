@@ -1,4 +1,4 @@
-//! Process-level model resolution for the headless CLI.
+//! Process-level model resolution for the Headless CLI.
 //!
 //! The App resolves its model directory in `setup` via
 //! `hifishifter_kernel::model_store::resolve_and_register(&resource_dir/models)`.
