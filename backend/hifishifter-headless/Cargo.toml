@@ -29,6 +29,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"
 tokio-util = "0.7"
 hound = "3"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
+
 [features]
 # The App enables ONNX by default (FCPE pitch analysis, NSF-HiFiGAN vocoder);
 # the Headless CLI must not silently degrade to the stubs.  vslib is the

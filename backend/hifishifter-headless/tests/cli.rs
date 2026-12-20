@@ -57,6 +57,7 @@ impl Fx {
         cmd.args(args)
             .current_dir(self.dir.path())
             .env("HIFISHIFTER_CONFIG_DIR", self.p("config"))
+            .env("HIFISHIFTER_LANG", "zh-CN")
             .stdin(Stdio::null());
         cmd
     }
@@ -833,4 +834,39 @@ fn project_outside_the_workspace_is_still_readable() {
     // different workspace (cwd), because add_project_root grants read access.
     let out = fx.run(&["query", &project, "--kind", "timeline"]);
     assert_eq!(out.status, 0, "{}", out.stdout);
+}
+
+// ---------------------------------------------------------------- five-locale CLI copy
+
+#[test]
+fn cli_help_and_hints_follow_the_selected_locale() {
+    let fx = Fx::new();
+    for (locale, label) in [
+        ("zh-CN", "示例:"),
+        ("zh-TW", "範例:"),
+        ("en-US", "Examples:"),
+        ("ja-JP", "例:"),
+        ("ko-KR", "예:"),
+    ] {
+        let out = fx.run(&["--lang", locale, "query", "--help"]);
+        assert_eq!(out.status, 0, "{locale}: {}", out.stderr);
+        assert!(out.stdout.contains(label), "{locale} help has no localized example label");
+        assert!(
+            out.stdout.contains(&format!("--lang <LOCALE>")) || locale == "zh-CN",
+            "{locale} help should show the global --lang flag"
+        );
+    }
+
+    let english = fx.run(&["--lang", "en-US", "describe", "--operation", "nope"]);
+    assert_eq!(english.status, 2);
+    let value = english.json();
+    assert_eq!(value["code"], "INVALID_ARGUMENT");
+    assert!(
+        value["hint"].as_str().unwrap_or("").contains("Check message and details"),
+        "hint was not localized: {}",
+        value["hint"]
+    );
+
+    let japanese = fx.run(&["--lang", "ja-JP", "describe"]);
+    assert_eq!(japanese.json()["result"]["locale"], "ja-JP");
 }

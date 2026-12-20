@@ -222,7 +222,12 @@ fn hint_from_details_and_code(details: &Value, code: &str) -> Option<String> {
             return Some(next.to_string());
         }
     }
-    hint_for(code).map(str::to_owned)
+    hint_for(code).map(|text| crate::cli_i18n::translate(crate::cli_i18n::active_locale(), text))
+}
+
+/// `hint_for` rendered in the active CLI locale.
+pub fn hint_for_current_locale(code: &str) -> Option<String> {
+    hint_for(code).map(|text| crate::cli_i18n::translate(crate::cli_i18n::active_locale(), text))
 }
 
 /// Static one-line recovery hint per error code. The details may still carry a

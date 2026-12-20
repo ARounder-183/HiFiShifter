@@ -2,6 +2,7 @@
 
 pub mod backend;
 pub mod batch;
+pub mod cli_i18n;
 pub mod config;
 pub mod describe;
 pub mod envelope;

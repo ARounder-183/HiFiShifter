@@ -244,24 +244,34 @@ fn schema_example(schema: &Value, defs: &Value, depth: usize) -> Value {
 
 /// Summary/usage rows for the machine-readable command list.
 pub fn command_details() -> Vec<Value> {
-    vec![
-        json!({"name": "describe", "summary": "机器可读能力清单：工具、操作、查询类型、路径、设置与错误码。", "usage": "hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check]"}),
-        json!({"name": "validate", "summary": "校验工程文件（结构、媒体、哈希）。", "usage": "hfs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render]"}),
-        json!({"name": "probe", "summary": "查看音频文件头或工程文件摘要。", "usage": "hfs probe <PATH>"}),
-        json!({"name": "query", "summary": "执行一次 hfs_query（18 种查询类型）。", "usage": "hfs query <PROJECT> --kind KIND [options] | --request FILE"}),
-        json!({"name": "edit", "summary": "对工程应用 hfs_edit 操作（47 种操作）。", "usage": "hfs edit <PROJECT> --operations FILE | --request FILE [--save | --save-as PATH] [--dry-run]"}),
-        json!({"name": "render", "summary": "导出混音音频（hfs_export_audio）。", "usage": "hfs render <PROJECT> --tracks all --output out.wav [--start-sec S --end-sec E]"}),
-        json!({"name": "preview", "summary": "渲染一段试听 WAV（hfs_render_preview）。", "usage": "hfs preview <PROJECT> --request FILE"}),
-        json!({"name": "project new", "summary": "新建空白工程文件。", "usage": "hfs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC]"}),
-        json!({"name": "batch", "summary": "按清单批量执行工具步骤（单进程共享模型）。", "usage": "hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--report FILE] [--check]"}),
-        json!({"name": "verify", "summary": "核对批处理报告或输出清单里的文件字节数与 sha256。", "usage": "hfs verify <REPORT|OUTPUTS_MANIFEST> [--deep]"}),
-        json!({"name": "tool list", "summary": "列出 26 个共享 MCP 工具。", "usage": "hfs tool list"}),
-        json!({"name": "tool schema", "summary": "打印一个共享 MCP 工具的输入 Schema。", "usage": "hfs tool schema <NAME>"}),
-        json!({"name": "tool call", "summary": "直接调用一个共享 MCP 工具（逃生口）。", "usage": "hfs tool call <NAME> [--project PATH] [--request FILE]"}),
-        json!({"name": "guide", "summary": "打印内嵌指南（含 cli / headless 主题）。", "usage": "hfs guide [TOPIC]"}),
-        json!({"name": "mcp", "summary": "以 stdio 或回环 HTTP 提供共享 MCP 服务。", "usage": "hfs mcp --stdio [--project PATH] [--allow-edit] [--allow-overwrite]"}),
-        json!({"name": "version", "summary": "以 JSON 信封打印版本。", "usage": "hfs version"}),
-    ]
+    const ROWS: &[(&str, &str, &str)] = &[
+        ("describe", "机器可读能力清单：工具、操作、查询类型、路径、设置与错误码。", "hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check]"),
+        ("validate", "校验工程文件（结构、媒体、哈希）。", "hfs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render]"),
+        ("probe", "查看音频文件头或工程文件摘要。", "hfs probe <PATH>"),
+        ("query", "执行一次 hfs_query（18 种查询类型）。", "hfs query <PROJECT> --kind KIND [options] | --request FILE"),
+        ("edit", "对工程应用 hfs_edit 操作（47 种操作）。", "hfs edit <PROJECT> --operations FILE | --request FILE [--save | --save-as PATH] [--dry-run]"),
+        ("render", "导出混音音频（hfs_export_audio）。", "hfs render <PROJECT> --tracks all --output out.wav [--start-sec S --end-sec E]"),
+        ("preview", "渲染一段试听 WAV（hfs_render_preview）。", "hfs preview <PROJECT> --request FILE"),
+        ("project new", "新建空白工程文件。", "hfs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC]"),
+        ("batch", "按清单批量执行工具步骤（单进程共享模型）。", "hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--report FILE] [--check]"),
+        ("verify", "核对批处理报告或输出清单里的文件字节数与 sha256。", "hfs verify <REPORT|OUTPUTS_MANIFEST> [--deep]"),
+        ("tool list", "列出 26 个共享 MCP 工具。", "hfs tool list"),
+        ("tool schema", "打印一个共享 MCP 工具的输入 Schema。", "hfs tool schema <NAME>"),
+        ("tool call", "直接调用一个共享 MCP 工具（逃生口）。", "hfs tool call <NAME> [--project PATH] [--request FILE]"),
+        ("guide", "打印内嵌指南（含 cli / headless 主题）。", "hfs guide [TOPIC]"),
+        ("mcp", "以 stdio 或回环 HTTP 提供共享 MCP 服务。", "hfs mcp --stdio [--project PATH] [--allow-edit] [--allow-overwrite]"),
+        ("version", "以 JSON 信封打印版本。", "hfs version"),
+    ];
+    let locale = crate::cli_i18n::active_locale();
+    ROWS.iter()
+        .map(|(name, summary, usage)| {
+            json!({
+                "name": name,
+                "summary": crate::cli_i18n::translate(locale, summary),
+                "usage": usage,
+            })
+        })
+        .collect()
 }
 
 /// One row per contract error code: exit class, retryability and a short hint.
@@ -273,7 +283,7 @@ pub fn error_code_details(error_codes: &[String]) -> Vec<Value> {
                 "code": code,
                 "exit_class": crate::envelope::exit_code_for(Some(code.as_str())),
                 "retryable": retryable_for(code),
-                "summary": crate::envelope::hint_for(code).unwrap_or("See message and details of the failure envelope."),
+                "summary": crate::envelope::hint_for_current_locale(code).unwrap_or_else(|| crate::cli_i18n::translate(crate::cli_i18n::active_locale(), "See message and details of the failure envelope.")),
             })
         })
         .collect()
@@ -299,6 +309,7 @@ pub const CAPABILITIES: &[&str] = &[
     "overwrite-single-gate",
     "batch-typed-manifest",
     "envelope-v1",
+    "cli-locale",
 ];
 
 /// Build the `hfs describe` payload.
@@ -334,6 +345,7 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
     json!({
         "schema": "hfs-headless/1",
         "protocol_version": PROTOCOL_VERSION,
+        "locale": crate::cli_i18n::active_locale().as_str(),
         "version": env!("CARGO_PKG_VERSION"),
         "surface": "headless",
         "project_file_version": hifishifter_kernel::project::CURRENT_PROJECT_FILE_VERSION,

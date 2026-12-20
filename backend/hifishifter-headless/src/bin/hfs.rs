@@ -1,6 +1,6 @@
 //! hfs — the HiFiShifter headless command-line interface.
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use hifishifter_headless::batch::{
     check_batch, output_record_from_result, run_batch, BatchInput, BatchOptions, OutputsManifest,
     MAX_BATCH_JOBS, OUTPUTS_SCHEMA,
@@ -55,6 +55,9 @@ struct Cli {
     /// 单次请求的超时秒数（0 = 不限）
     #[arg(long, global = true, value_name = "SEC")]
     timeout: Option<u64>,
+    /// 界面语言（zh-CN / zh-TW / en-US / ja-JP / ko-KR；默认跟随已保存的 App 语言）
+    #[arg(long, global = true, value_enum, value_name = "LOCALE")]
+    lang: Option<hifishifter_headless::cli_i18n::Locale>,
     #[command(subcommand)]
     command: Command,
 }
@@ -474,46 +477,60 @@ enum ToolCommand {
 
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    let cli = match Cli::try_parse_from(&args) {
+    // Resolve the locale before clap builds --help, then localize the whole
+    // command tree so every help string follows --lang / HIFISHIFTER_LANG /
+    // the saved App locale / the OS locale.
+    let locale = hifishifter_headless::cli_i18n::resolve_locale(
+        hifishifter_headless::cli_i18n::locale_from_args(&args),
+    );
+    hifishifter_headless::cli_i18n::set_active_locale(locale);
+    let command = hifishifter_headless::cli_i18n::localize_command(Cli::command(), locale);
+    let matches = match command.try_get_matches_from(&args) {
+        Ok(matches) => matches,
+        Err(error) => handle_clap_error(error, &args),
+    };
+    let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
-        Err(error) => {
-            use clap::error::ErrorKind;
-            match error.kind() {
-                ErrorKind::DisplayHelp
-                | ErrorKind::DisplayVersion
-                | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-                    let _ = error.print();
-                    std::process::exit(0);
-                }
-                _ => {
-                    let command = command_name_from_argv(&args);
-                    let message = error.to_string();
-                    let first = message
-                        .lines()
-                        .next()
-                        .unwrap_or("invalid arguments")
-                        .trim_start_matches("error: ")
-                        .trim()
-                        .to_string();
-                    let envelope = envelope::failure(
-                        &command,
-                        "INVALID_ARGUMENT",
-                        &first,
-                        json!({ "kind": "usage", "usage": message }),
-                        0,
-                    );
-                    let mut stdout = std::io::stdout();
-                    emit(&mut stdout, &envelope, false);
-                    let _ = writeln!(std::io::stderr(), "{message}");
-                    std::process::exit(ExitClass::Usage.code());
-                }
-            }
-        }
+        Err(error) => handle_clap_error(error, &args),
     };
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();
     let code = run_with(cli, &mut stdout, &mut stderr);
     std::process::exit(code);
+}
+
+fn handle_clap_error(error: clap::Error, args: &[std::ffi::OsString]) -> ! {
+    use clap::error::ErrorKind;
+    match error.kind() {
+        ErrorKind::DisplayHelp
+        | ErrorKind::DisplayVersion
+        | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+            let _ = error.print();
+            std::process::exit(0);
+        }
+        _ => {
+            let command = command_name_from_argv(args);
+            let message = error.to_string();
+            let first = message
+                .lines()
+                .next()
+                .unwrap_or("invalid arguments")
+                .trim_start_matches("error: ")
+                .trim()
+                .to_string();
+            let envelope = envelope::failure(
+                &command,
+                "INVALID_ARGUMENT",
+                &first,
+                json!({ "kind": "usage", "usage": message }),
+                0,
+            );
+            let mut stdout = std::io::stdout();
+            emit(&mut stdout, &envelope, false);
+            let _ = writeln!(std::io::stderr(), "{message}");
+            std::process::exit(ExitClass::Usage.code());
+        }
+    }
 }
 
 fn command_name_from_argv(args: &[std::ffi::OsString]) -> String {
@@ -824,8 +841,11 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         isolated,
         pretty,
         timeout,
+        lang,
         command,
     } = cli;
+    let locale = lang.unwrap_or_else(|| hifishifter_headless::cli_i18n::resolve_locale(None));
+    hifishifter_headless::cli_i18n::set_active_locale(locale);
     let timeout_secs = timeout.unwrap_or(0);
     let mut config = HeadlessConfig::default();
     if let Some(workspace) = workspace {
@@ -1302,16 +1322,14 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 let tl = session.document.timeline.lock().unwrap_or_else(|e| e.into_inner());
                 let latest = hifishifter_kernel::validation::latest_clip_end_sec(&tl);
                 if export.end_sec > latest + 1e-9 {
-                    warnings.push(
-                        Warning::new(
-                            "EMPTY_TAIL",
-                            format!(
-                                "export range ends at {:.3}s but the last clip ends at {:.3}s; pass --end-sec {:.3} to trim the silent tail",
-                                export.end_sec, latest, latest
-                            ),
-                        )
-                        .with_path(export.output_path.clone()),
+                    let end_text = format!("{:.3}", export.end_sec);
+                    let last_text = format!("{:.3}", latest);
+                    let message = hifishifter_headless::cli_i18n::translate_template(
+                        hifishifter_headless::cli_i18n::active_locale(),
+                        "导出范围终点为 {end}s，但最后一个 clip 在 {last}s 结束；传 --end-sec {last} 可裁掉静音尾部",
+                        &[("end", end_text.as_str()), ("last", last_text.as_str())],
                     );
+                    warnings.push(Warning::new("EMPTY_TAIL", message).with_path(export.output_path.clone()));
                 }
             }
             let effective_overwrite = overwrite || export.overwrite.unwrap_or(false);
@@ -1621,4 +1639,79 @@ fn parse_loopback_http_addr(addr: &str) -> Result<u16, String> {
         ));
     }
     Ok(port)
+}
+
+
+#[cfg(test)]
+mod i18n_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn collect_after_help(text: &str, out: &mut Vec<String>) {
+        out.push("示例:".to_string());
+        for footer in [
+            "输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。",
+            "输出：指南正文（Markdown，非 JSON）；无主题时逐行列出全部主题。",
+            "输出：MCP 帧（stdio）或 HTTP 服务；不是 JSON 信封。退出码：0 成功 / 2 用法 / 8 内部（服务退出）。",
+        ] {
+            if text.contains(footer) {
+                out.push(footer.to_string());
+            }
+        }
+    }
+
+    fn collect(command: &clap::Command, out: &mut Vec<String>) {
+        if let Some(value) = command.get_about() {
+            out.push(value.to_string());
+        }
+        if let Some(value) = command.get_long_about() {
+            out.push(value.to_string());
+        }
+        if let Some(value) = command.get_after_help() {
+            collect_after_help(&value.to_string(), out);
+        }
+        for arg in command.get_arguments() {
+            if let Some(value) = arg.get_help() {
+                out.push(value.to_string());
+            }
+            if let Some(value) = arg.get_long_help() {
+                out.push(value.to_string());
+            }
+        }
+        for subcommand in command.get_subcommands() {
+            collect(subcommand, out);
+        }
+    }
+
+    #[test]
+    fn every_cli_help_string_has_five_locale_translations() {
+        let mut strings = Vec::new();
+        collect(&Cli::command(), &mut strings);
+        assert!(!strings.is_empty());
+        for locale in hifishifter_headless::cli_i18n::Locale::ALL {
+            for source in &strings {
+                assert!(
+                    hifishifter_headless::cli_i18n::has_translation(locale, source),
+                    "{} is missing a translation for: {}",
+                    locale.as_str(),
+                    source
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn localized_help_replaces_the_zh_cn_source() {
+        for locale in [
+            hifishifter_headless::cli_i18n::Locale::EnUs,
+            hifishifter_headless::cli_i18n::Locale::JaJp,
+            hifishifter_headless::cli_i18n::Locale::KoKr,
+            hifishifter_headless::cli_i18n::Locale::ZhTw,
+        ] {
+            let command = hifishifter_headless::cli_i18n::localize_command(Cli::command(), locale);
+            let help = command.clone().render_long_help().to_string();
+            assert!(!help.contains("示例:"), "{} still shows the Chinese example label", locale.as_str());
+            assert!(!help.contains("退出码："), "{} still shows the Chinese footer", locale.as_str());
+        }
+    }
 }

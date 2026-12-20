@@ -74,6 +74,8 @@ hfs verify "$WORK/voice.outputs.json"
 
 全局旗标对每个子命令都生效：
 
+界面文案跟随 `--lang`（或 `HIFISHIFTER_LANG`、已保存的 App 语言、系统语言）：`--help`、`hint`、`warnings` 与 `hfs describe` 的摘要会翻译成上述五种语言；`code`、`message` 与 JSON 字段名保持英文（机器契约）。`hfs describe.locale` 报告当前语言。
+
 | 旗标 | 含义 |
 | --- | --- |
 | `--workspace <DIR>` | 相对路径基准与默认可写根（默认：当前目录） |
@@ -84,6 +86,7 @@ hfs verify "$WORK/voice.outputs.json"
 | `--isolated` | 忽略用户 UiSettings，使用代码默认值（可复现 CI） |
 | `--pretty` | 格式化输出 JSON（默认单行） |
 | `--timeout <SEC>` | 单次请求的超时秒数（0 = 不限） |
+| `--lang <LOCALE>` | 界面语言：`zh-CN` / `zh-TW` / `en-US` / `ja-JP` / `ko-KR`（默认：`HIFISHIFTER_LANG` → 已保存的 App 语言 → 系统语言 → `en-US`） |
 
 ### describe
 
