@@ -1086,6 +1086,8 @@ export const jaJP = {
     gain_value_tooltip: "ゲイン：{gain}",
     gain_value_tooltip_drag: "ゲイン：{gain}（{delta}）",
     gain_host_controlled: "このゲインはホストが管理します",
+    track_mute_host_controlled: "このミュートはホストが管理します",
+    track_solo_host_controlled: "このソロはホストが管理します",
     clip_pitch_drag_tooltip: "ピッチオフセット：{delta} ct",
     track_change_color: "トラックの色を変更",
     track_clone: "トラックを複製",

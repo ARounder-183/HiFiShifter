@@ -791,7 +791,7 @@ pub(super) fn remove_clips(
 }
 
 pub(super) fn move_clip(
-    state: State<'_, AppState>,
+    state: &AppState,
     clip_id: String,
     start_sec: f64,
     track_id: Option<String>,
@@ -810,7 +810,7 @@ pub(super) fn move_clip(
 }
 
 pub(super) fn move_clips(
-    state: State<'_, AppState>,
+    state: &AppState,
     moves: Vec<crate::state::MoveClipPayload>,
     move_linked_params: Option<bool>,
 ) -> crate::models::TimelineStatePayload {
@@ -2963,5 +2963,28 @@ mod tests {
         assert!(undo.ok);
         assert_eq!(fade_in(&state), 0.0);
         assert_eq!(state.history_position(), 0);
+    }
+}
+
+#[cfg(test)]
+mod move_clip_history_tests {
+    use super::*;
+
+    #[test]
+    fn one_exact_move_clip_commit_pushes_one_undo_step() {
+        let state = AppState::default();
+        let clip_id = {
+            let mut tl = state.timeline.lock().unwrap_or_else(|e| e.into_inner());
+            tl.add_track(None, None, None);
+            let track_id = tl.tracks[0].id.clone();
+            tl.add_clip(Some(track_id), None, Some(0.0), Some(1.0), None)
+        };
+        let payload = move_clip(&state, clip_id, 0.5, None, Some(false));
+        assert!(payload.ok);
+        let (undo, _) = state.history_depths();
+        assert_eq!(
+            undo, 1,
+            "one exact clip move must push exactly one undo step"
+        );
     }
 }

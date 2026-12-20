@@ -241,6 +241,7 @@ describe("TimelineA11yLayer keyboard model", () => {
         expect(webApi.moveClip).toHaveBeenCalledWith(
             expect.objectContaining({ clipId: "clip-1", startSec: 3.25 }),
         );
+        expect(webApi.moveClip).toHaveBeenCalledTimes(1);
 
         const length = document.getElementById("hs-a11y-clip-length") as HTMLInputElement;
         await setInputValue(length, "1.5");
@@ -312,5 +313,26 @@ describe("TimelineA11yLayer keyboard model", () => {
         await press(trackNode, "F2");
         window.removeEventListener("hifi:beginTrackInlineEdit", onEdit);
         expect(seen).toEqual(["track-1"]);
+    });
+
+    it("collapses a focus bounce after Enter into one moveClip commit", async () => {
+        await mount();
+        const start = document.getElementById("hs-a11y-clip-start") as HTMLInputElement;
+        await focus(start);
+        await setInputValue(start, "3.25");
+        await press(start, "Enter");
+        await act(async () => {});
+        expect(webApi.moveClip).toHaveBeenCalledTimes(1);
+
+        // 焦点弹回：再次聚焦/失焦时，props 里的 value 还没追上这次提交的值。
+        await focus(start);
+        await act(async () => {
+            start.blur();
+        });
+        await act(async () => {});
+        expect(webApi.moveClip).toHaveBeenCalledTimes(1);
+        expect(webApi.moveClip).toHaveBeenCalledWith(
+            expect.objectContaining({ clipId: "clip-1", startSec: 3.25 }),
+        );
     });
 });

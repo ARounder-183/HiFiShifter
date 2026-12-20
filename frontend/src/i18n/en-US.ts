@@ -1223,6 +1223,8 @@ export const enUS = {
     gain_value_tooltip: "Gain: {gain}",
     gain_value_tooltip_drag: "Gain: {gain} ({delta})",
     gain_host_controlled: "Host controls this gain",
+    track_mute_host_controlled: "Host controls mute for this track",
+    track_solo_host_controlled: "Host controls solo for this track",
     clip_pitch_drag_tooltip: "Pitch offset: {delta} ct",
     track_change_color: "Change track color",
     track_clone: "Clone Track",

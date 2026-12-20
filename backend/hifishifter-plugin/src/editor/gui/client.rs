@@ -3501,12 +3501,18 @@ pub(crate) fn on_message(state: &Rc<RefCell<EditorClient>>, text: &str) {
                     if let Some(clock) = owner.host_clock() {
                         clock.request_seek(position);
                     }
-                    // 【为什么 seek 也要投递】同一个 model 线程守卫；这条回写此前 30 次
-                    // 调用全部失败，于是"点时间轴跳转"从来没有真正落到宿主上。
-                    let playback=owner.host_playback().ok_or("host does not provide ARA playback control")?;
-                    // 排队也接受：定位是「最终要生效」的意图，不是必须当场完成的读数。
-                    let _queued=request_host_playback(&playback,
-                        crate::editor::host_threads::PlaybackRequest::SetPosition(position))?;
+                    // 【优先 REAPER 原生 SetEditCurPos2】ARA 的 requestSetPlaybackPosition
+                    // 在停止态会把宿主的传输层拉起来（实测 17.6 → 17.967 → 18.033 …）。
+                    // 原生 API 的 seekplay=false 才是「只定位、不播放」。
+                    let native_seek = owner.seek_edit_cursor_native(position)?;
+                    if !native_seek {
+                        // 【为什么 seek 也要投递】同一个 model 线程守卫；这条回写此前 30 次
+                        // 调用全部失败，于是"点时间轴跳转"从来没有真正落到宿主上。
+                        let playback=owner.host_playback().ok_or("host does not provide ARA playback control")?;
+                        // 排队也接受：定位是「最终要生效」的意图，不是必须当场完成的读数。
+                        let _queued=request_host_playback(&playback,
+                            crate::editor::host_threads::PlaybackRequest::SetPosition(position))?;
+                    }
                     // seek回执前同步真实宿主光标，避免继续发布上次UI tick的旧位置。
                     owner.refresh_host_transport();Ok(())
                 })();

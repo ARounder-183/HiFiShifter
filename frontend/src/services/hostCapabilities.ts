@@ -680,12 +680,10 @@ export function capabilityForAction(action: string, surface: string | null): Cap
     // 必须先解析内容 / 选区，再按实际事件通道拒绝宿主几何操作。
     if (action === "clip.copy" || action === "clip.cut" || action === "clip.paste") return null;
     if (action.startsWith("track.")) {
-        if (
-            ["track.selectUp", "track.selectDown", "track.toggleMute", "track.toggleSolo"].includes(
-                action,
-            )
-        )
-            return null;
+        // 【toggleMute / toggleSolo 不再放行】REAPER 的轨道静音/独奏是宿主状态，
+        // 插件没有写回入口（本地翻转只是插件时间线里的假状态，宿主撤销栈里也没有
+        // 这一步）。与轨道头 M/S 按钮同一处置：宿主接管。
+        if (["track.selectUp", "track.selectDown"].includes(action)) return null;
         return "track.edit";
     }
     if (action.startsWith("clip.") && surface !== "pianoRoll") return "clip.geometry";

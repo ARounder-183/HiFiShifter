@@ -1047,6 +1047,8 @@ export const zhTW = {
     gain_value_tooltip: "增益：{gain}",
     gain_value_tooltip_drag: "增益：{gain} [{delta}]",
     gain_host_controlled: "此增益由宿主控制",
+    track_mute_host_controlled: "此靜音由宿主控制",
+    track_solo_host_controlled: "此獨奏由宿主控制",
     clip_pitch_drag_tooltip: "音高偏移：{delta} ct",
     track_change_color: "變更軌道顏色",
     track_clone: "複製軌道",

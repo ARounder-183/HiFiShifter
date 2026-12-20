@@ -75,6 +75,11 @@ impl Drop for Interface {
 }
 type Position = unsafe extern "C" fn(*mut c_void) -> f64;
 type PlayState = unsafe extern "C" fn(*mut c_void) -> i32;
+/// `void SetEditCurPos2(ReaProject* proj, double time, bool moveview, bool seekplay)`。
+///
+/// `seekplay=false` 只移动编辑光标、不启动播放 —— REAPER 的 ARA `requestSetPlaybackPosition`
+/// 在停止态会把传输层拉起来（见 `editor/gui/client.rs` 的 `set_transport` 分支）。
+type SetEditCurPos2 = unsafe extern "C" fn(*mut c_void, f64, bool, bool);
 type Validate = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_char) -> bool;
 type TakeItem = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 type Value = unsafe extern "C" fn(*mut c_void, *const c_char) -> f64;
@@ -188,6 +193,8 @@ pub(crate) struct NativeHost {
     thread: std::thread::ThreadId,
     project: std::sync::atomic::AtomicUsize,
     transport: Option<Transport>,
+    /// 原生编辑光标定位（`SetEditCurPos2`）。缺省时退回 ARA `SetPosition`。
+    seek_edit_cur: Option<SetEditCurPos2>,
     geometry: Option<GeometryApi>,
     write: Option<write::WriteApi>,
     split: Option<write::SplitApi>,
@@ -668,6 +675,7 @@ impl NativeHost {
         let position = lookup!(c"GetPlayPositionEx", Position);
         let cursor = lookup!(c"GetCursorPositionEx", Position);
         let state = lookup!(c"GetPlayStateEx", PlayState);
+        let seek_edit_cur = lookup!(c"SetEditCurPos2", SetEditCurPos2);
         let transport = position
             .zip(cursor)
             .zip(state)
@@ -1041,6 +1049,7 @@ impl NativeHost {
             thread: std::thread::current().id(),
             project: std::sync::atomic::AtomicUsize::new(project as usize),
             transport,
+            seek_edit_cur,
             geometry,
             write,
             split,
@@ -1296,6 +1305,35 @@ impl NativeHost {
         }
         valid()?;
         Ok((position, state & 1 != 0))
+    }
+
+    /// 用 REAPER 原生 `SetEditCurPos2` 把编辑光标移到 `position_sec`。
+    ///
+    /// 返回 `Ok(true)` = 已调用原生 API；`Ok(false)` = 宿主没提供这个入口，调用方
+    /// 应退回 ARA 的 `requestSetPlaybackPosition`。
+    ///
+    /// 【为什么不能只用 ARA 定位】REAPER 7.85 上 `requestSetPlaybackPosition` 会把
+    /// 停止态的传输层拉起来（实测 17.6 → 17.967 → 18.033 …）。`SetEditCurPos2` 的
+    /// `seekplay=false` 是官方 API 对「只定位、不播放」的显式语义。
+    pub(crate) fn set_edit_cursor(
+        &self,
+        position_sec: f64,
+        authorized: &(impl Fn() -> bool + ?Sized),
+    ) -> Result<bool, String> {
+        if !position_sec.is_finite() {
+            return Err("invalid REAPER edit cursor position".into());
+        }
+        if std::thread::current().id() != self.thread {
+            return self.on_host(|| self.set_edit_cursor(position_sec, authorized))?;
+        }
+        let Some(set_edit_cur_pos2) = self.seek_edit_cur else {
+            return Ok(false);
+        };
+        let project = self.project(&|| authorized())?;
+        checked(authorized, || unsafe {
+            set_edit_cur_pos2(project, position_sec, false, false)
+        })?;
+        Ok(true)
     }
 
     /// UI缓存只读变更token；负数/回绕合法，不假定单调，也不把counter当作take租约。

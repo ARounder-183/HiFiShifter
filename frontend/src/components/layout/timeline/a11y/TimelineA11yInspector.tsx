@@ -60,9 +60,17 @@ function NumberField({
     const [draft, setDraft] = useState(() => format(value));
     const focusedRef = useRef(false);
     const skipBlurCommitRef = useRef(false);
+    // 已提交、但 props 还没回响的值。
+    //
+    // 【为什么需要】一次精确输入可能因焦点弹回触发第二次 onBlur（与
+    // ParamA11yLayer 的同一问题）：第二次提交时 `value` 还是旧值，「等于当前值」
+    // 的短路不成立，于是同一次编辑发出两条命令、留下两个撤销步。提交过的值在
+    // 这里留到 props 追上（或改值）为止，重复提交同一个值直接吞掉。
+    const submittedValueRef = useRef<number | null>(null);
 
     useEffect(() => {
         if (!focusedRef.current) setDraft(format(value));
+        submittedValueRef.current = null;
     }, [format, value]);
 
     const commit = () => {
@@ -78,6 +86,14 @@ function NumberField({
             setDraft(format(value));
             return;
         }
+        if (
+            submittedValueRef.current !== null &&
+            Math.abs(next - submittedValueRef.current) < 1e-9
+        ) {
+            setDraft(format(next));
+            return;
+        }
+        submittedValueRef.current = next;
         onCommit(next);
         setDraft(format(next));
     };
@@ -188,10 +204,14 @@ export function TimelineA11yInspector() {
     );
     const trackNameFocusedRef = useRef(false);
     const trackNameSkipBlurRef = useRef(false);
+    // 与 NumberField 的 submittedValueRef 同一条防线：焦点弹回后的第二次 onBlur
+    // 在 props 还没追上时会把同一个名字再发一遍（→ 两个撤销步）。
+    const submittedTrackNameRef = useRef<string | null>(null);
     useEffect(() => {
         if (!trackNameFocusedRef.current && selectedTrack) {
             setTrackNameDraft(trackNameOf(selectedTrack));
         }
+        submittedTrackNameRef.current = null;
     }, [selectedTrack]);
 
     const commitTrackName = () => {
@@ -201,6 +221,11 @@ export function TimelineA11yInspector() {
             setTrackNameDraft(trackNameOf(selectedTrack));
             return;
         }
+        if (submittedTrackNameRef.current === next) {
+            setTrackNameDraft(next);
+            return;
+        }
+        submittedTrackNameRef.current = next;
         window.dispatchEvent(
             new CustomEvent("hifi:setTrackName", {
                 detail: { trackId: selectedTrack.id, name: next },

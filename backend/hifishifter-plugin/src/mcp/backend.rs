@@ -1184,11 +1184,19 @@ async fn transport_value(
                 if let Some(clock) = &clock {
                     clock.request_seek(position);
                 }
-                if let Err(error) = crate::editor::host_threads::request_host_playback(
-                    &playback,
-                    crate::editor::host_threads::PlaybackRequest::SetPosition(position),
-                ) {
-                    return host_playback_failure(error);
+                // 【优先原生 SetEditCurPos2】ARA 的 SetPosition 在 REAPER 停止态会起播
+                // （与 GUI 的 set_transport 同一条路，见 client.rs）。
+                match target.owner.seek_edit_cursor_native(position) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        if let Err(error) = crate::editor::host_threads::request_host_playback(
+                            &playback,
+                            crate::editor::host_threads::PlaybackRequest::SetPosition(position),
+                        ) {
+                            return host_playback_failure(error);
+                        }
+                    }
+                    Err(error) => return host_playback_failure(error),
                 }
                 target.owner.refresh_host_transport();
                 if let Err(error) = call_command(
@@ -1228,11 +1236,15 @@ async fn transport_value(
             if let Some(clock) = &clock {
                 clock.request_seek(position);
             }
-            let queued = match crate::editor::host_threads::request_host_playback(
-                &playback,
-                crate::editor::host_threads::PlaybackRequest::SetPosition(position),
-            ) {
-                Ok(queued) => queued,
+            let queued = match target.owner.seek_edit_cursor_native(position) {
+                Ok(true) => true,
+                Ok(false) => match crate::editor::host_threads::request_host_playback(
+                    &playback,
+                    crate::editor::host_threads::PlaybackRequest::SetPosition(position),
+                ) {
+                    Ok(queued) => queued,
+                    Err(error) => return host_playback_failure(error),
+                },
                 Err(error) => return host_playback_failure(error),
             };
             target.owner.refresh_host_transport();

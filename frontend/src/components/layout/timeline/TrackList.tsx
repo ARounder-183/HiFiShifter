@@ -1254,6 +1254,11 @@ const TrackListInner: React.FC<TrackListProps> = ({
                             // 与 Clip 旋钮共用同一个角度函数；负值不会被钉死在 −135°。
                             const knobDeg = gainKnobAngleDeg(volume);
                             const volumeEditable = canEditTrackVolume();
+                            // 【插件里 M/S 是宿主状态】REAPER 的轨道静音/独奏只有宿主自己的
+                            // 控件能改（插件没有写回入口）。本地翻转的只是插件时间线里的
+                            // 假状态，且宿主撤销栈里没有这一步 —— 实测撤销回不来。与增益
+                            // 同一处置：禁用并说明原因，而不是让用户对着一个点了没反应的钮。
+                            const trackStateEditable = !isPluginMode();
                             const volumeTooltip = buildVolumeTooltip(track.id, volume);
 
                             // 算法下拉的选项与取值：唯一来源（见 pitchAlgoOptions.ts）。
@@ -1965,13 +1970,19 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                     variant={muted ? "solid" : "surface"}
                                                     color={muted ? "red" : "gray"}
                                                     data-tooltip={
-                                                        muted ? t("clip_unmute") : t("clip_mute")
+                                                        trackStateEditable
+                                                            ? muted
+                                                                ? t("clip_unmute")
+                                                                : t("clip_mute")
+                                                            : t("track_mute_host_controlled")
                                                     }
                                                     aria-label={`${t("clip_mute")}: ${track.name || track.id}`}
                                                     aria-pressed={muted}
+                                                    disabled={!trackStateEditable}
                                                     onPointerDown={(e) => e.stopPropagation()}
                                                     onClick={(e) => {
                                                         e.stopPropagation();
+                                                        if (!trackStateEditable) return;
                                                         onToggleMute(track.id, !muted);
                                                     }}
                                                     style={{
@@ -1987,12 +1998,18 @@ const TrackListInner: React.FC<TrackListProps> = ({
                                                     size="1"
                                                     variant={solo ? "solid" : "surface"}
                                                     color={solo ? "amber" : "gray"}
-                                                    data-tooltip={t("common_solo")}
+                                                    data-tooltip={
+                                                        trackStateEditable
+                                                            ? t("common_solo")
+                                                            : t("track_solo_host_controlled")
+                                                    }
                                                     aria-label={`${t("common_solo")}: ${track.name || track.id}`}
                                                     aria-pressed={solo}
+                                                    disabled={!trackStateEditable}
                                                     onPointerDown={(e) => e.stopPropagation()}
                                                     onClick={(e) => {
                                                         e.stopPropagation();
+                                                        if (!trackStateEditable) return;
                                                         onToggleSolo(track.id, !solo);
                                                     }}
                                                     style={{
