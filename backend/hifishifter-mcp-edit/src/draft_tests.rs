@@ -128,6 +128,84 @@ fn rejects_unknown_parameters_invalid_values_and_disabled_processing() {
 }
 
 #[test]
+fn compose_disabled_remedy_is_executable() {
+    let mut tl = project();
+    let id = tl.tracks[0].id.clone();
+    tl.set_track_state(&id, None, None, None, Some(false), None, None, None);
+    let original = vec![Operation::WriteCurve {
+        track_id: id.clone(),
+        param: "formant_shift_cents".into(),
+        start_frame: 0,
+        values: vec![0.0],
+    }];
+    let failure = apply_test(tl.clone(), &original, true).unwrap_err();
+    assert_eq!(failure.code, "PARAM_DISABLED");
+    let details = failure.details.as_ref().expect("parameter failure details");
+    assert_eq!(details["reason"], "compose_disabled");
+    assert_eq!(details["track_id"], id);
+    let remedies = details["remedies"].as_array().expect("remedies array");
+    assert_eq!(remedies.len(), 1);
+    let remedy: hifishifter_mcp_contract::Remedy =
+        serde_json::from_value(remedies[0].clone()).expect("executable remedy");
+    assert_eq!(remedy.kind, hifishifter_mcp_contract::RemedyKind::InsertOperationsBefore);
+    assert_eq!(remedy.operation_index, Some(0));
+    assert_eq!(remedy.operations.len(), 1);
+    let patch = serde_json::to_value(&remedy.operations[0]).unwrap();
+    assert_eq!(patch["kind"], "patch_track");
+    assert_eq!(patch["track_id"], id);
+    assert_eq!(patch["patch"]["compose_enabled"], true);
+
+    let mut merged: Vec<Operation> = Vec::new();
+    for (index, operation) in original.into_iter().enumerate() {
+        if remedy.operation_index == Some(index) {
+            merged.extend(remedy.operations.clone());
+        }
+        merged.push(operation);
+    }
+    let (after, _, _, _) = apply_test(tl, &merged, true).expect("remedy makes the batch apply");
+    let descriptor = parameter(&after, &id, "formant_shift_cents", false).unwrap();
+    assert_eq!(descriptor["writable"], true);
+    assert!(descriptor.get("remedies").is_none());
+}
+
+#[test]
+fn harmonic_separation_disabled_remedy_is_executable() {
+    let tl = project();
+    let id = tl.tracks[0].id.clone();
+    let original = vec![Operation::WriteCurve {
+        track_id: id.clone(),
+        param: "hifigan_tension".into(),
+        start_frame: 0,
+        values: vec![0.0],
+    }];
+    let failure = apply_test(tl.clone(), &original, true).unwrap_err();
+    assert_eq!(failure.code, "PARAM_DISABLED");
+    let details = failure.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "harmonic_separation_disabled");
+    let remedy: hifishifter_mcp_contract::Remedy =
+        serde_json::from_value(details["remedies"][0].clone()).unwrap();
+    assert_eq!(remedy.operation_index, Some(0));
+    assert_eq!(serde_json::to_value(&remedy.operations[0]).unwrap()["kind"], "set_static");
+    let mut merged = remedy.operations.clone();
+    merged.extend(original);
+    assert!(apply_test(tl, &merged, true).is_ok());
+}
+
+#[test]
+fn parameter_capability_descriptor_carries_the_same_remedy() {
+    let mut tl = project();
+    let id = tl.tracks[0].id.clone();
+    tl.set_track_state(&id, None, None, None, Some(false), None, None, None);
+    let descriptor = parameter(&tl, &id, "formant_shift_cents", false).unwrap();
+    assert_eq!(descriptor["writable"], false);
+    assert_eq!(descriptor["disabled_reason"], "compose_disabled");
+    let remedies = descriptor["remedies"].as_array().unwrap();
+    assert_eq!(remedies[0]["kind"], "insert_operations_before");
+    assert_eq!(remedies[0]["operations"][0]["kind"], "patch_track");
+    assert_eq!(remedies[0]["operations"][0]["track_id"], id);
+}
+
+#[test]
 fn cycle_is_rejected_and_input_timeline_remains_intact() {
     let mut tl = project();
     let parent = tl.tracks[0].id.clone();

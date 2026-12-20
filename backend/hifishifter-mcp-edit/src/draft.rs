@@ -6,7 +6,7 @@ use hifishifter_kernel::{
     state::*,
 };
 use hifishifter_mcp_contract::{
-    CurveAnchor, CurveSegmentShape, CurveTransform, MidiEditOpSpec, Operation,
+    CurveAnchor, CurveSegmentShape, CurveTransform, MidiEditOpSpec, Operation, Remedy, TrackPatch,
     MIDI_MAX_EXPRESSION_BYTES_PER_EDIT, MIDI_MAX_NAME_BYTES, MIDI_MAX_OPS_PER_EDIT,
     PLAYBACK_RATE_MAX, PLAYBACK_RATE_MIN,
 };
@@ -28,15 +28,96 @@ impl Failure {
         }
     }
     pub fn with_details(mut self, details: serde_json::Value) -> Self {
-        self.details = Some(details);
+        // Keep builders composable: a later `with_reason` / `with_remedies`
+        // must not erase context that an earlier validator already attached.
+        match (&mut self.details, details) {
+            (Some(Value::Object(existing)), Value::Object(extra)) => {
+                existing.extend(extra);
+            }
+            (_, details) => self.details = Some(details),
+        }
+        self
+    }
+    /// Attach the stable, machine-readable reason for this failure.
+    pub fn with_reason(self, reason: impl Into<String>) -> Self {
+        self.with_details(json!({ "reason": reason.into() }))
+    }
+    /// Attach the complete remedy list. An empty vector is still serialized as
+    /// an explicit array so callers never have to distinguish absent from none.
+    pub fn with_remedies(self, remedies: Vec<Remedy>) -> Self {
+        self.with_details(json!({ "remedies": remedies }))
+    }
+    pub fn with_remedy(self, remedy: Remedy) -> Self {
+        self.with_remedies(vec![remedy])
+    }
+    /// Fill the original-request index into pure insertion remedies. This is
+    /// context the validator that discovered the problem cannot know.
+    pub fn with_operation_index(mut self, index: usize) -> Self {
+        if let Some(Value::Object(details)) = &mut self.details {
+            if let Some(remedies) = details.get_mut("remedies").and_then(Value::as_array_mut) {
+                for remedy in remedies {
+                    let is_insertion = remedy.get("kind").and_then(Value::as_str)
+                        == Some("insert_operations_before");
+                    if is_insertion && remedy.get("operation_index").is_none_or(Value::is_null) {
+                        remedy["operation_index"] = json!(index);
+                    }
+                }
+            }
+        }
         self
     }
     pub fn value(&self) -> Value {
         let mut value = json!({"ok":false,"code":self.code,"message":self.message});
         if let Some(details) = &self.details {
-            value["details"] = details.clone();
+            let mut details = details.clone();
+            if let Value::Object(map) = &mut details {
+                if map.get("reason").and_then(Value::as_str).is_none() {
+                    if let Some(reason) = default_failure_reason(self.code) {
+                        map.insert("reason".into(), json!(reason));
+                    }
+                }
+                if !map.contains_key("remedies") {
+                    map.insert("remedies".into(), json!(default_failure_remedies(self.code)));
+                }
+            }
+            value["details"] = details;
+        } else {
+            let mut details = json!({});
+            if let Some(reason) = default_failure_reason(self.code) {
+                details["reason"] = json!(reason);
+            }
+            details["remedies"] = json!(default_failure_remedies(self.code));
+            value["details"] = details;
         }
         value
+    }
+}
+
+/// Stable fallback reason for failure codes whose every instance is the same
+/// class of problem. Validators may always provide a more specific reason.
+fn default_failure_reason(code: &str) -> Option<&'static str> {
+    match code {
+        "MCP_PATH_NOT_ALLOWED" => Some("path_not_allowed"),
+        "MCP_OVERWRITE_DENIED" => Some("overwrite_denied"),
+        "PARAM_NOT_SUPPORTED" => Some("param_not_supported"),
+        _ => None,
+    }
+}
+
+/// Generic next step for failures raised outside the edit planner. The
+/// specific validator still attaches its own context; this only guarantees
+/// that every serialized failure carries an explicit remedy array.
+fn default_failure_remedies(code: &str) -> Vec<Remedy> {
+    match code {
+        "MCP_PATH_NOT_ALLOWED" => vec![Remedy::ask_user(
+            "path.ask-user.authorize-root",
+            "Choose an absolute path inside an authorized root, or ask the user to authorize this folder.",
+        )],
+        "MCP_OVERWRITE_DENIED" => vec![Remedy::ask_user(
+            "output.ask-user.overwrite-or-new-path",
+            "Choose a new output path, or ask the user to explicitly allow overwriting this file.",
+        )],
+        _ => Vec::new(),
     }
 }
 type Result<T> = std::result::Result<T, Failure>;
@@ -162,6 +243,17 @@ fn check_reply(reply: Value) -> Result<()> {
 
 /// Parameter availability is shared by discovery and every read/write path.
 pub fn parameter(tl: &TimelineState, track_id: &str, param: &str, writing: bool) -> Result<Value> {
+    parameter_at(tl, track_id, param, writing, None)
+}
+
+/// Same validator with optional operation position for remedy insertion hints.
+fn parameter_at(
+    tl: &TimelineState,
+    track_id: &str,
+    param: &str,
+    writing: bool,
+    operation_index: Option<usize>,
+) -> Result<Value> {
     track(tl, track_id)?;
     let root = tl
         .resolve_root_track_id(track_id)
@@ -196,7 +288,17 @@ pub fn parameter(tl: &TimelineState, track_id: &str, param: &str, writing: bool)
         let p = hifishifter_kernel::renderer::all_param_descriptors(kind)
             .into_iter()
             .find(|p| p.id == param)
-            .ok_or_else(|| Failure::new("PARAM_NOT_SUPPORTED", param))?;
+            .ok_or_else(|| {
+                Failure::new("PARAM_NOT_SUPPORTED", param)
+                    .with_details(json!({ "param": param, "track_id": track_id }))
+                    .with_reason("param_not_supported")
+                    .with_remedies(vec![Remedy::fix_argument(
+                        "param.unknown.use-capabilities",
+                        "Use a parameter id returned by hfs_get_edit_capabilities for this track.",
+                        "param",
+                        None,
+                    )])
+            })?;
         match p.kind {
             hifishifter_kernel::renderer::ParamKind::AutomationCurve {
                 unit,
@@ -235,10 +337,64 @@ pub fn parameter(tl: &TimelineState, track_id: &str, param: &str, writing: bool)
     descriptor["active"] = json!(disabled.is_none());
     descriptor["writable"] = json!(disabled.is_none() || descriptor["kind"] == "static");
     descriptor["disabled_reason"] = json!(disabled);
+    let remedies: Vec<Remedy> = disabled
+        .map(|reason| vec![disabled_parameter_remedy(reason, &root)])
+        .unwrap_or_default();
+    if disabled.is_some() {
+        descriptor["remedies"] = json!(remedies);
+    }
     if writing && disabled.is_some() && descriptor["kind"] != "static" {
-        return Err(Failure::new("PARAM_DISABLED", disabled.unwrap_or_default()));
+        let reason = disabled.unwrap_or("disabled");
+        let mut details = json!({
+            "track_id": track_id,
+            "root_track_id": root,
+            "param": param,
+            "disabled_reason": reason,
+        });
+        if let Some(index) = operation_index {
+            details["operation_index"] = json!(index);
+        }
+        let mut failure = Failure::new("PARAM_DISABLED", reason)
+            .with_details(details)
+            .with_reason(reason)
+            .with_remedies(remedies);
+        if let Some(index) = operation_index {
+            failure = failure.with_operation_index(index);
+        }
+        return Err(failure);
     }
     Ok(descriptor)
+}
+
+/// The same remedy appears in capability descriptors and write failures.
+/// It is built at the point that already knows the exact disabled switch.
+fn disabled_parameter_remedy(disabled: &str, root: &str) -> Remedy {
+    match disabled {
+        "compose_disabled" => Remedy::insert_operations_before(
+            "param.compose_disabled.enable-compose",
+            "Enable compose on the root track, then retry the same operation.",
+            vec![Operation::PatchTrack {
+                track_id: root.to_string(),
+                patch: TrackPatch {
+                    compose_enabled: Some(true),
+                    ..Default::default()
+                },
+            }],
+        ),
+        "harmonic_separation_disabled" => Remedy::insert_operations_before(
+            "param.harmonic_separation_disabled.enable-breath",
+            "Enable harmonic separation on the root track (breath_enabled), then retry the same operation.",
+            vec![Operation::SetStatic {
+                track_id: root.to_string(),
+                param: "breath_enabled".to_string(),
+                value: 1.0,
+            }],
+        ),
+        _ => Remedy::ask_user(
+            "param.disabled.ask-user",
+            "Ask the user which setting to change before retrying this parameter write.",
+        ),
+    }
 }
 
 fn values_allowed(descriptor: &Value, values: &[f32]) -> Result<()> {
@@ -390,7 +546,7 @@ pub fn apply(
     let mut ids = HashMap::new();
     let mut normalization_receipts: Vec<Value> = Vec::new();
     let mut operation_receipts: Vec<Value> = Vec::new();
-    for operation in operations {
+    for (operation_index, operation) in operations.iter().enumerate() {
         match operation {
             Operation::CreateTrack {
                 client_id,
@@ -929,7 +1085,7 @@ pub fn apply(
                 values,
             } => {
                 let id = resolve(&ids, track_id);
-                let d = parameter(&lock(&draft), &id, param, true)?;
+                let d = parameter_at(&lock(&draft), &id, param, true, Some(operation_index))?;
                 values_allowed(&d, values)?;
                 curve_bounds(&draft, *start_frame, values.len())?;
                 check_reply(params::set_param_frames_with_present(
@@ -949,7 +1105,7 @@ pub fn apply(
                 frame_count,
             } => {
                 let id = resolve(&ids, track_id);
-                parameter(&lock(&draft), &id, param, false)?;
+                parameter_at(&lock(&draft), &id, param, false, Some(operation_index))?;
                 curve_bounds(&draft, *start_frame, *frame_count as usize)?;
                 check_reply(params::restore_param_frames(
                     &draft,
@@ -966,7 +1122,7 @@ pub fn apply(
                 value,
             } => {
                 let id = resolve(&ids, track_id);
-                let d = parameter(&lock(&draft), &id, param, true)?;
+                let d = parameter_at(&lock(&draft), &id, param, true, Some(operation_index))?;
                 if d["kind"] != "static"
                     || !d["options"].as_array().is_some_and(|options| {
                         options.iter().any(|o| o[1].as_f64() == Some(*value))
@@ -995,6 +1151,7 @@ pub fn apply(
                 *start_sec,
                 *end_sec,
                 transform,
+                operation_index,
             )?,
             Operation::SetTempo { points } => {
                 if points.is_empty() || points.len() > 10000 || points[0].position_sec != 0.0 {
@@ -1928,13 +2085,14 @@ fn transform_curve(
     start: f64,
     end: f64,
     transform: &CurveTransform,
+    operation_index: usize,
 ) -> Result<()> {
     finite(start, 0.0, 86400.0, "start_sec")?;
     finite(end, 0.0, 86400.0, "end_sec")?;
     if end <= start {
         return Err(invalid("end_sec must exceed start_sec"));
     }
-    let descriptor = parameter(&lock(draft), id, param, true)?;
+    let descriptor = parameter_at(&lock(draft), id, param, true, Some(operation_index))?;
     if param == "pitch" {
         let mut detached = lock(draft);
         let root = detached
