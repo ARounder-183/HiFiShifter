@@ -34,6 +34,16 @@ Rust / 插件的黑盒自检与 AppImage 冒烟均已从工作流中移除。依
   `pwsh scripts/checks/run-rust-gates.ps1`。依赖漏洞扫描可手动运行
   `python3 scripts/checks/check-dependency-advisories.py --verbose`。
 
+## Headless CLI 冒烟
+
+发布前（或安装包装好后）对真实二进制跑：
+
+```text
+python scripts/checks/smoke-headless-cli.py --hfs <path to hfs>
+```
+
+它检查 `hfs --version`、`hfs describe --check`、`hfs project new` → `hfs edit` → `hfs validate`；模型就绪时再跑 `hfs render` 与 `hfs verify --deep`。CI 只构建，不跑这一步。
+
 ## 前端产物
 
 前端只构建一次，以 `frontend-dist` artifact 分发给同一工作流内的各平台腿。
