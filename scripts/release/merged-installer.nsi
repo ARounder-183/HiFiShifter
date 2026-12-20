@@ -44,6 +44,7 @@ Unicode true
 !include "x64.nsh"
 !include "Sections.nsh"
 !include "StrFunc.nsh"
+!include "FileFunc.nsh"
 ; The installer needs StrStr (process-name filtering) and StrTrimNewLines (to strip the
 ; trailing newline when reading a file size back).
 ; The uninstaller needs StrStr and StrRep (string functions in the uninstaller carry the un. prefix).
@@ -108,21 +109,25 @@ ${StrTrimNewLines}
 ; when the ${SEC_*} symbols NSIS auto-generates do not exist yet (tested: it reports
 ; "unknown variable/constant"), so explicit numbers are still used here. A SectionGroup also
 ; occupies an index itself, and its closing SectionGroupEnd occupies another one —
-; the measured order is 0=group, 1/2/3/4/5/6=children, 7=group end, 8=group, 9/10=children.
+; the measured order is 0=group, 1/2/3/4=children, 5=group end, 6=group, 7/8=children,
+; 9=group end, 10=group, 11/12=children, 13=group end. The three top-level groups are ordered
+; main program -> Headless CLI -> DAW plug-ins, matching the components page.
 ; [Changing declaration order requires changing these numbers in step] A missed update does
-; not fail compilation; it only makes the VST3/CLAP directory pages misjudge whether a
+; not fail compilation; it only makes the CLI/VST3/CLAP directory pages misjudge whether a
 ; component is checked — the class of regression that is hardest to notice in the UI.
 !define SECGRP_APP 0
 !define SEC_APP 1
 !define SEC_MODELS 2
-!define SEC_HFS 3
-!define SEC_HFS_PATH 4
-!define SEC_SHORTCUTS 5
-!define SEC_FILEASSOC 6
-; 7 = the first SectionGroupEnd
-!define SECGRP_PLUGINS 8
-!define SEC_VST3 9
-!define SEC_CLAP 10
+!define SEC_SHORTCUTS 3
+!define SEC_FILEASSOC 4
+; 5 = the first SectionGroupEnd
+!define SECGRP_CLI 6
+!define SEC_HFS 7
+!define SEC_HFS_PATH 8
+; 9 = the second SectionGroupEnd
+!define SECGRP_PLUGINS 10
+!define SEC_VST3 11
+!define SEC_CLAP 12
 
 
 !define VST3_SUBDIR "HiFiShifter.vst3"
@@ -138,6 +143,17 @@ ${StrTrimNewLines}
 !define UNINSTALLER "$INSTDIR\uninstall.exe"
 ; Product GUID of the WebView2 Evergreen Runtime (fixed by Microsoft, language-independent).
 !define WEBVIEW2_GUID "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+; Deletes only the files the Headless CLI payload owns (no RMDir /r: the user may point the CLI
+; at an existing shared tools folder that must keep its other files). The caller may then
+; RMDir the folder (non-recursive) to remove it only when it is empty.
+!macro HfsDeleteHeadlessPayload _DIR
+  Delete "${_DIR}\hfs.exe"
+  Delete "${_DIR}\hifishifter-hfs.cmd"
+  Delete "${_DIR}\vslib_x64.dll"
+  Delete "${_DIR}\SoundTouchDLL.dll"
+  Delete "${_DIR}\DirectML.dll"
+!macroend
 
 ; ── Local testing switch (never defined for release builds) ────────────────
 ;
@@ -327,6 +343,9 @@ FunctionEnd
 
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
+; [Why the CLI directory page comes after the app directory page] Its default is "the app
+; folder the user just chose" + \bin, so $INSTDIR must already be final when this page opens.
+Page custom HfsCliPage HfsCliPageLeave
 Page custom HfsVst3Page HfsVst3PageLeave
 Page custom HfsClapPage HfsClapPageLeave
 !define MUI_PAGE_CUSTOMFUNCTION_PRE HfsInstFilesPagePre
@@ -360,6 +379,13 @@ Var HfsVst3Dir
 Var HfsClapDialog
 Var HfsClapInput
 Var HfsClapDir
+; Headless CLI install directory: defaults to "$INSTDIR\bin" (the app directory the user chose),
+; but its own page can point it elsewhere. HfsCliDirTouched records that the user moved it off
+; that default, so walking Back through the app directory page does not silently discard it.
+Var HfsCliDialog
+Var HfsCliInput
+Var HfsCliDir
+Var HfsCliDirTouched
 ; Plugin resource directory (recorded at install time, deleted against it at uninstall): the
 ; new layout keeps it in %ProgramData%, sharing the root with the shared model library.
 Var HfsClapResDir
@@ -392,6 +418,46 @@ Var HfsHasPrevious
 Var HfsReinstallChkModels
 Var HfsReinstallChkCache
 Var HfsReinstallDialog
+
+; ── Headless CLI directory page ─────────────────────────────────────────
+; [Why the default follows $INSTDIR] The CLI's default location is the bin subfolder of the
+; app directory the user just picked on the previous page. The page opens after the directory
+; page, so $INSTDIR is final by then. HfsCliDirTouched remembers an explicit choice: walking
+; Back to the app directory and choosing another folder must not silently reset it.
+; Skipped entirely when the Headless CLI component is unchecked.
+Function HfsCliPage
+  SectionGetFlags ${SEC_HFS} $0
+  IntOp $0 $0 & ${SF_SELECTED}
+  ${If} $0 == 0
+    Abort
+  ${EndIf}
+  ${If} $HfsCliDirTouched != 1
+    StrCpy $HfsCliDir "$INSTDIR\bin"
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "$(HFS_COMPONENT_HFS)" "$(HFS_CLI_DIR_TEXT)"
+  nsDialogs::Create 1018
+  Pop $HfsCliDialog
+  ${If} $HfsCliDialog == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 24u "$(HFS_CLI_DIR_TEXT)"
+  Pop $0
+  ${NSD_CreateDirRequest} 0 26u 100% 12u "$HfsCliDir"
+  Pop $HfsCliInput
+  nsDialogs::Show
+FunctionEnd
+
+Function HfsCliPageLeave
+  ${NSD_GetText} $HfsCliInput $HfsCliDir
+  ${If} $HfsCliDir == ""
+    StrCpy $HfsCliDir "$INSTDIR\bin"
+  ${EndIf}
+  ${If} $HfsCliDir == "$INSTDIR\bin"
+    StrCpy $HfsCliDirTouched 0
+  ${Else}
+    StrCpy $HfsCliDirTouched 1
+  ${EndIf}
+FunctionEnd
 
 ; ── VST3 directory page ─────────────────────────────────────────────────
 ; [Why a separate page] The App and the plugins install into two completely different places
@@ -938,6 +1004,10 @@ Function HfsRemovePreviousInstall
   ; value: the old version kept it next to the CLAP directory, the new one in the machine-wide
   ; shared directory.
   ReadRegStr $R8 ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapResDir"
+  ; The Headless CLI may have been pointed outside the app directory by the CLI directory page;
+  ; RMDir /r of the app directory alone would leave it behind. Empty means a pre-HeadlessDir
+  ; install, which always used $HfsOldInstallDir\bin.
+  ReadRegStr $R9 ${HFS_ARP_ROOT} "${ARP_KEY}" "HeadlessDir"
 
   ; Separate ${If} checks instead of If + OrIf: LogicLib's FileExists conditions are
   ; jump-based macros that mix badly with OrIf and can generate wrong branches; an explicit
@@ -966,6 +1036,12 @@ Function HfsRemovePreviousInstall
   ${If} $R8 != ""
     RMDir /r "$R8"
   ${EndIf}
+  ${If} $R9 == ""
+    StrCpy $R9 "$HfsOldInstallDir\bin"
+  ${EndIf}
+  Call HfsRemoveOldHeadlessPath
+  !insertmacro HfsDeleteHeadlessPayload "$R9"
+  RMDir "$R9"
 
   DeleteRegKey ${HFS_ARP_ROOT} "${ARP_KEY}"
   DeleteRegKey HKLM "${LEGACY_VST3_ARP_KEY}"
@@ -1266,6 +1342,25 @@ Function .onInit
   ; Neither path **starts** the old uninstaller, so no second uninstall window can appear
   ; during the actual install.
   Call HfsDetectPreviousInstall
+  ; ── Headless CLI install directory ────────────────────────────────────
+  ; Default: the bin subfolder of the app directory the user chose. A previous install's
+  ; recorded directory (possibly custom) wins on upgrade; /HeadlessDir=<path> lets an
+  ; unattended install set it explicitly (the CLI directory page is skipped under /S).
+  ReadRegStr $HfsCliDir ${HFS_ARP_ROOT} "${ARP_KEY}" "HeadlessDir"
+  ${If} $HfsCliDir == ""
+    StrCpy $HfsCliDir "$INSTDIR\bin"
+    StrCpy $HfsCliDirTouched 0
+  ${ElseIf} $HfsCliDir == "$INSTDIR\bin"
+    StrCpy $HfsCliDirTouched 0
+  ${Else}
+    StrCpy $HfsCliDirTouched 1
+  ${EndIf}
+  ${GetOptions} $CMDLINE "/HeadlessDir=" $0
+  ${If} $0 != ""
+    StrCpy $HfsCliDir $0
+    StrCpy $HfsCliDirTouched 1
+  ${EndIf}
+  ClearErrors
   ${If} ${Silent}
     Call HfsRemovePreviousInstallIfAny
   ${EndIf}
@@ -1336,6 +1431,13 @@ Function un.onInit
     StrCpy $HfsClapResDir "${HFS_CLAP_RES_DIR}"
     SetShellVarContext current
   ${EndIf}
+  ; Headless CLI directory (recorded when the CLI component was installed). Older installs did
+  ; not write this value and always used $INSTDIR\bin; keep that fallback so uninstall still
+  ; removes the PATH entry those versions added.
+  ReadRegStr $HfsCliDir ${HFS_ARP_ROOT} "${ARP_KEY}" "HeadlessDir"
+  ${If} $HfsCliDir == ""
+    StrCpy $HfsCliDir "$INSTDIR\bin"
+  ${EndIf}
   ; [Why the model library root is also read from the uninstall entry] The shared library's
   ; location has changed across installer versions. Deleting by this version's constant alone
   ; means "uninstalled, but the models are still there" for a copy the old version wrote
@@ -1360,10 +1462,11 @@ FunctionEnd
 
 ; ═══ Components ═════════════════════════════════════════════════════════
 ;
-; [Why two groups] Previously the five entries were laid out flat, mixing the App, the shared
-; model library, shortcuts and both plugin formats so users could not tell which were the main
-; program and which were for DAWs. They are now two expandable trees by purpose: one for the
-; main program, one for DAW plugins. Group nodes also occupy a section index (see the
+; [Why three groups, in this order] Previously the entries were laid out flat, mixing the App,
+; the shared model library, shortcuts, the CLI and both plugin formats so users could not tell
+; which were the main program, which were for DAWs, and which were command-line tools. They
+; are now three expandable trees by purpose: main program -> Headless CLI -> DAW plug-ins
+; (the order the product owner asked for). Group nodes also occupy a section index (see the
 ; SECGRP_* numbering notes at the top of the file).
 ;
 ; [Putting mandatory items inside groups is safe] Verified by testing: unchecking a whole
@@ -1440,6 +1543,15 @@ Section "$(HFS_COMPONENT_APP)"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "Vst3Dir" "$HfsVst3Dir"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapDir" "$HfsClapDir"
+  ; Record the CLI directory only when the CLI is actually installed: the uninstaller must not
+  ; chase a stale value left from a previous installation.
+  SectionGetFlags ${SEC_HFS} $0
+  IntOp $0 $0 & ${SF_SELECTED}
+  ${If} $0 != 0
+    WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "HeadlessDir" "$HfsCliDir"
+  ${Else}
+    DeleteRegValue ${HFS_ARP_ROOT} "${ARP_KEY}" "HeadlessDir"
+  ${EndIf}
   ; [Why the model library root is written into the uninstall entry] The shared library's
   ; location is not a permanent constant: after the directory layout changed, the uninstaller
   ; and the next reinstall must both be able to ask "where did the previous version put its
@@ -1511,13 +1623,33 @@ Section "$(HFS_COMPONENT_MODELS)"
     DetailPrint "$(HFS_REPAIR_DONE)"
   ${EndIf}
 SectionEnd
+Section "$(HFS_COMPONENT_SHORTCUTS)"
+  SetShellVarContext all
+  CreateDirectory "$SMPROGRAMS\HiFiShifter"
+  CreateShortCut "$SMPROGRAMS\HiFiShifter\HiFiShifter.lnk" "$INSTDIR\HiFiShifter.exe"
+  CreateShortCut "$DESKTOP\HiFiShifter.lnk" "$INSTDIR\HiFiShifter.exe"
+  SetShellVarContext current
+SectionEnd
+Section "$(HFS_COMPONENT_FILE_ASSOC)"
+  DetailPrint "$(HFS_INSTALLING)"
+  Call HfsWriteFileAssociations
+SectionEnd
+SectionGroupEnd
+
+; ── Headless CLI ──────────────────────────────────────────────────────
+; [Why its own top-level group] The CLI is an independent optional product (a console binary
+; for scripts and MCP) and the three top-level groups read main program -> CLI -> plug-ins.
+; It used to sit inside the Application group, where it read as part of the app. Its own
+; directory page (HfsCliPage) defaults to $INSTDIR\bin and lets the user pick any folder.
+SectionGroup /e "$(HFS_GROUP_CLI)"
 Section "$(HFS_COMPONENT_HFS)"
   ; [Why a separate optional section] The CLI is a console binary: users who only edit in the
   ; GUI never run it. The section has no SectionIn, so it is checked by default and the user
-  ; can clear it. It lands in bin\ so that adding the folder to PATH does not expose
-  ; HiFiShifter.exe and the runtime DLLs. Its vslib/SoundTouch/DirectML DLLs must travel with
-  ; it: the licenses do not permit making the CLI self-contained.
-  SetOutPath "$INSTDIR\bin"
+  ; can clear it. By default it lands in $INSTDIR\bin so adding that folder to PATH does not
+  ; expose HiFiShifter.exe and the runtime DLLs; HfsCliPage can point it elsewhere. Its
+  ; vslib/SoundTouch/DirectML DLLs must travel with it: the licenses do not permit making the
+  ; CLI self-contained.
+  SetOutPath "$HfsCliDir"
   File /r "${HEADLESS_DIR}\*"
   SetOutPath "$INSTDIR"
 SectionEnd
@@ -1529,7 +1661,7 @@ Section "$(HFS_COMPONENT_HFS_PATH)"
   IntOp $0 $0 & ${SF_SELECTED}
   ${If} $0 != 0
     ReadRegStr $1 ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path"
-    StrCpy $2 "$INSTDIR\bin"
+    StrCpy $2 "$HfsCliDir"
     ${If} $1 == ""
       StrCpy $3 "$2"
     ${Else}
@@ -1545,18 +1677,6 @@ Section "$(HFS_COMPONENT_HFS_PATH)"
       SendMessage 0xffff 0x001a 0 "STR:Environment"
     ${EndIf}
   ${EndIf}
-SectionEnd
-
-Section "$(HFS_COMPONENT_SHORTCUTS)"
-  SetShellVarContext all
-  CreateDirectory "$SMPROGRAMS\HiFiShifter"
-  CreateShortCut "$SMPROGRAMS\HiFiShifter\HiFiShifter.lnk" "$INSTDIR\HiFiShifter.exe"
-  CreateShortCut "$DESKTOP\HiFiShifter.lnk" "$INSTDIR\HiFiShifter.exe"
-  SetShellVarContext current
-SectionEnd
-Section "$(HFS_COMPONENT_FILE_ASSOC)"
-  DetailPrint "$(HFS_INSTALLING)"
-  Call HfsWriteFileAssociations
 SectionEnd
 SectionGroupEnd
 
@@ -1651,10 +1771,11 @@ SectionGroupEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SECGRP_APP} "$(HFS_DESC_GROUP_APP)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_APP} "$(HFS_DESC_APP)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_MODELS} "$(HFS_DESC_MODELS)"
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS} "$(HFS_DESC_HFS)"
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS_PATH} "$(HFS_DESC_HFS_PATH)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SHORTCUTS} "$(HFS_DESC_SHORTCUTS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_FILEASSOC} "$(HFS_DESC_FILE_ASSOC)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SECGRP_CLI} "$(HFS_DESC_GROUP_CLI)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS} "$(HFS_DESC_HFS)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS_PATH} "$(HFS_DESC_HFS_PATH)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SECGRP_PLUGINS} "$(HFS_DESC_GROUP_PLUGINS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_VST3} "$(HFS_DESC_VST3)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CLAP} "$(HFS_DESC_CLAP)"
@@ -1702,6 +1823,10 @@ FunctionEnd
 
 Section "Uninstall"
   Call un.HfsRemoveHeadlessPath
+  ; Remove only the files the CLI payload owns from its (possibly custom) directory. Never
+  ; RMDir /r the folder: the user may have pointed it at an existing tools directory.
+  !insertmacro HfsDeleteHeadlessPayload "$HfsCliDir"
+  RMDir "$HfsCliDir"
   ; Removes only associations whose current binding points at this install; other programs'
   ; defaults stay untouched.
   Call un.HfsRemoveFileAssociations
@@ -1797,13 +1922,38 @@ Section "Uninstall"
   ${EndIf}
 SectionEnd
 
+; Installer-side counterpart of un.HfsRemoveHeadlessPath: an upgrade removes the PATH entry the
+; previous version added for its (possibly custom) CLI directory before the new one is written.
+; $R9 = the old directory. (Uninstaller functions cannot be Call'ed from the installer, so the
+; same four lines exist twice, with the un. prefix on the uninstaller side.)
+Function HfsRemoveOldHeadlessPath
+  ${If} $R9 == ""
+    Return
+  ${EndIf}
+  ReadRegStr $0 ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path"
+  ${If} $0 == ""
+    Return
+  ${EndIf}
+  ${If} $0 == $R9
+    StrCpy $1 ""
+  ${Else}
+    ${StrRep} $1 "$0" "$R9;" ""
+    ${StrRep} $1 "$1" ";$R9" ""
+  ${EndIf}
+  ${If} $1 != $0
+    WriteRegStr ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path" "$1"
+    SendMessage 0xffff 0x001a 0 "STR:Environment"
+  ${EndIf}
+FunctionEnd
+
 ; Removes the Headless CLI PATH entry added by the optional section, if present.
 Function un.HfsRemoveHeadlessPath
   ReadRegStr $0 ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path"
   ${If} $0 == ""
     Return
   ${EndIf}
-  StrCpy $1 "$INSTDIR\bin"
+  ; The CLI directory is recorded as HeadlessDir (the CLI page can point it outside $INSTDIR).
+  StrCpy $1 "$HfsCliDir"
   ${If} $0 == $1
     StrCpy $2 ""
   ${Else}

@@ -5,7 +5,7 @@
 ; scripts/checks/check-product-consistency.ps1 fails on the mismatch.
 
 ; Languages: en-US→English, zh-CN→SimpChinese, zh-TW→TradChinese, ja-JP→Japanese, ko-KR→Korean
-; Entries: 52 × 5 languages
+; Entries: 55 × 5 languages
 
 ; installer_app_dir_text
 LangString HFS_APP_DIR_TEXT ${LANG_ENGLISH} "Choose the app install folder."
@@ -20,6 +20,13 @@ LangString HFS_CLAP_DIR_TEXT ${LANG_SIMPCHINESE} "选择 DAW 扫描的 CLAP 文�
 LangString HFS_CLAP_DIR_TEXT ${LANG_TRADCHINESE} "選擇 DAW 掃描的 CLAP 資料夾。"
 LangString HFS_CLAP_DIR_TEXT ${LANG_JAPANESE} "DAW がスキャンする CLAP フォルダーを選択。"
 LangString HFS_CLAP_DIR_TEXT ${LANG_KOREAN} "DAW가 검사하는 CLAP 폴더를 선택하세요."
+
+; installer_cli_dir_text
+LangString HFS_CLI_DIR_TEXT ${LANG_ENGLISH} "Choose where the Headless CLI is installed. Defaults to the app's bin folder."
+LangString HFS_CLI_DIR_TEXT ${LANG_SIMPCHINESE} "选择 Headless CLI 的安装位置。默认是主程序安装目录下的 bin 文件夹。"
+LangString HFS_CLI_DIR_TEXT ${LANG_TRADCHINESE} "選擇 Headless CLI 的安裝位置。預設是主程式安裝目錄下的 bin 資料夾。"
+LangString HFS_CLI_DIR_TEXT ${LANG_JAPANESE} "ヘッドレス CLI のインストール先を選択します。既定はアプリのインストール フォルダー内の bin フォルダーです。"
+LangString HFS_CLI_DIR_TEXT ${LANG_KOREAN} "헤드리스 CLI를 설치할 위치를 선택하세요. 기본값은 앱 설치 폴더의 bin 하위 폴더입니다."
 
 ; installer_component_app
 LangString HFS_COMPONENT_APP ${LANG_ENGLISH} "Standalone app"
@@ -126,6 +133,13 @@ LangString HFS_DESC_GROUP_APP ${LANG_TRADCHINESE} "主程式、模型庫與可�
 LangString HFS_DESC_GROUP_APP ${LANG_JAPANESE} "本体、モデルライブラリ、任意のショートカット。"
 LangString HFS_DESC_GROUP_APP ${LANG_KOREAN} "본체, 모델 라이브러리, 선택적 바로 가기."
 
+; installer_desc_group_cli
+LangString HFS_DESC_GROUP_CLI ${LANG_ENGLISH} "Optional command-line tools for scripted editing and MCP."
+LangString HFS_DESC_GROUP_CLI ${LANG_SIMPCHINESE} "用于脚本化编辑与 MCP 的可选命令行工具。"
+LangString HFS_DESC_GROUP_CLI ${LANG_TRADCHINESE} "用於腳本化編輯與 MCP 的選用命令列工具。"
+LangString HFS_DESC_GROUP_CLI ${LANG_JAPANESE} "スクリプト編集と MCP 用のオプションのコマンドライン ツール。"
+LangString HFS_DESC_GROUP_CLI ${LANG_KOREAN} "스크립트 편집 및 MCP용 선택적 명령줄 도구입니다."
+
 ; installer_desc_group_plugins
 LangString HFS_DESC_GROUP_PLUGINS ${LANG_ENGLISH} "Plug-in formats for your DAW. Select the ones it supports."
 LangString HFS_DESC_GROUP_PLUGINS ${LANG_SIMPCHINESE} "供 DAW 加载的插件格式，按你的 DAW 支持的格式勾选。"
@@ -134,11 +148,11 @@ LangString HFS_DESC_GROUP_PLUGINS ${LANG_JAPANESE} "DAW で読み込むプラグ
 LangString HFS_DESC_GROUP_PLUGINS ${LANG_KOREAN} "DAW에서 불러올 플러그인 형식입니다. 사용하는 DAW가 지원하는 형식을 선택하세요."
 
 ; installer_desc_hfs
-LangString HFS_DESC_HFS ${LANG_ENGLISH} "Command-line mode for scripted editing and MCP. Installs hfs into the bin subfolder; add that folder to PATH to use it from any terminal."
-LangString HFS_DESC_HFS ${LANG_SIMPCHINESE} "用于脚本化编辑与 MCP 的命令行模式。把 hfs 装进 bin 子目录；将 bin 加入 PATH 后即可在任意终端使用。"
-LangString HFS_DESC_HFS ${LANG_TRADCHINESE} "用於腳本化編輯與 MCP 的命令列模式。將 hfs 安裝到 bin 子資料夾；把 bin 加入 PATH 後即可在任意終端使用。"
-LangString HFS_DESC_HFS ${LANG_JAPANESE} "スクリプトによる編集と MCP 用のコマンドラインモード。hfs を bin サブフォルダーにインストールします。PATH にそのフォルダーを追加すると、任意のターミナルから使えます。"
-LangString HFS_DESC_HFS ${LANG_KOREAN} "스크립트 편집 및 MCP용 명령줄 모드입니다. hfs를 bin 하위 폴더에 설치합니다. 해당 폴더를 PATH에 추가하면 어느 터미널에서나 사용할 수 있습니다."
+LangString HFS_DESC_HFS ${LANG_ENGLISH} "Command-line mode for scripted editing and MCP. Installs hfs into the folder you choose (default: the app's bin folder); add that folder to PATH to use it from any terminal."
+LangString HFS_DESC_HFS ${LANG_SIMPCHINESE} "用于脚本化编辑与 MCP 的命令行模式。把 hfs 装进你选择的文件夹（默认：主程序的 bin 文件夹）；将该文件夹加入 PATH 后即可在任意终端使用。"
+LangString HFS_DESC_HFS ${LANG_TRADCHINESE} "用於腳本化編輯與 MCP 的命令列模式。將 hfs 安裝到你選擇的資料夾（預設：主程式的 bin 資料夾）；把該資料夾加入 PATH 後即可在任意終端使用。"
+LangString HFS_DESC_HFS ${LANG_JAPANESE} "スクリプトによる編集と MCP 用のコマンドラインモード。hfs を選択したフォルダーにインストールします（既定：アプリの bin フォルダー）。そのフォルダーを PATH に追加すると、任意のターミナルから使えます。"
+LangString HFS_DESC_HFS ${LANG_KOREAN} "스크립트 편집 및 MCP용 명령줄 모드입니다. hfs를 선택한 폴더에 설치합니다(기본값: 앱의 bin 하위 폴더). 해당 폴더를 PATH에 추가하면 어느 터미널에서나 사용할 수 있습니다."
 
 ; installer_desc_hfs_path
 LangString HFS_DESC_HFS_PATH ${LANG_ENGLISH} "Adds the Headless CLI folder to the system PATH so hfs works from any terminal. Only applies when Headless CLI is selected."
@@ -216,6 +230,13 @@ LangString HFS_GROUP_APP ${LANG_SIMPCHINESE} "主程序"
 LangString HFS_GROUP_APP ${LANG_TRADCHINESE} "主程式"
 LangString HFS_GROUP_APP ${LANG_JAPANESE} "本体"
 LangString HFS_GROUP_APP ${LANG_KOREAN} "애플리케이션"
+
+; installer_group_cli
+LangString HFS_GROUP_CLI ${LANG_ENGLISH} "CLI"
+LangString HFS_GROUP_CLI ${LANG_SIMPCHINESE} "CLI"
+LangString HFS_GROUP_CLI ${LANG_TRADCHINESE} "CLI"
+LangString HFS_GROUP_CLI ${LANG_JAPANESE} "CLI"
+LangString HFS_GROUP_CLI ${LANG_KOREAN} "CLI"
 
 ; installer_group_plugins
 LangString HFS_GROUP_PLUGINS ${LANG_ENGLISH} "DAW plug-ins"

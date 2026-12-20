@@ -2552,9 +2552,12 @@ export const jaJP = {
         "プラグインを使用中の DAW があります。すべての DAW を閉じて再試行してください。",
     installer_err_tasklist: "DAW の終了を確認できません。閉じてから再試行してください。",
     installer_clap_dir_text: "DAW がスキャンする CLAP フォルダーを選択。",
+    installer_cli_dir_text:
+        "ヘッドレス CLI のインストール先を選択します。既定はアプリのインストール フォルダー内の bin フォルダーです。",
     installer_err_app_running: "HiFiShifter が実行中です。終了して再試行してください。",
     installer_uninstall_host_open: "アンインストール前にすべての DAW を終了してください。",
     installer_group_app: "本体",
+    installer_group_cli: "CLI",
     installer_group_plugins: "DAW プラグイン",
     installer_component_app: "スタンドアロン版",
     installer_component_vst3: "VST3",
@@ -2567,6 +2570,7 @@ export const jaJP = {
     installer_component_models_install: "モデルライブラリをインストール中...",
     installer_component_models_skip: "モデルライブラリは最新です。",
     installer_desc_group_app: "本体、モデルライブラリ、任意のショートカット。",
+    installer_desc_group_cli: "スクリプト編集と MCP 用のオプションのコマンドライン ツール。",
     installer_desc_group_plugins:
         "DAW で読み込むプラグイン形式。お使いの DAW が対応するものを選択。",
     installer_desc_app: "スタンドアロン版エディター。常にインストールされます。",
@@ -2575,7 +2579,7 @@ export const jaJP = {
     installer_desc_clap: "CLAP プラグイン（ARA + Capture）。選んだ CLAP フォルダーにインストール。",
     installer_desc_models: "本体と全プラグインで共有するモデル重み。1 か所にのみ保存。",
     installer_desc_hfs:
-        "スクリプトによる編集と MCP 用のコマンドラインモード。hfs を bin サブフォルダーにインストールします。PATH にそのフォルダーを追加すると、任意のターミナルから使えます。",
+        "スクリプトによる編集と MCP 用のコマンドラインモード。hfs を選択したフォルダーにインストールします（既定：アプリの bin フォルダー）。そのフォルダーを PATH に追加すると、任意のターミナルから使えます。",
     installer_desc_hfs_path:
         "ヘッドレス CLI のフォルダーをシステム PATH に追加し、どのターミナルからでも hfs を実行できるようにします。ヘッドレス CLI を選んだ場合のみ有効です。",
     installer_desc_shortcuts: "スタートメニュー項目とデスクトップアイコンを追加。",

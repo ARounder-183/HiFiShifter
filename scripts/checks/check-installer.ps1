@@ -236,6 +236,9 @@ $clapDir = Join-Path $testRoot 'CLAP'
 # Plugin resources do not go into the public CLAP directory (only the .clap itself lives there);
 # in test mode they land in the product's sibling directory.
 $clapResDir = Join-Path $testRoot 'CLAPResources'
+# Custom CLI directory: the Headless CLI page allows any folder, so the gate exercises a
+# directory outside the app folder (the default is $installDir\bin).
+$customCliDir = Join-Path $testRoot 'CLI-Custom'
 # The test-mode model root is set via HFS_MODEL_ROOT (user privileges do not trigger UAC
 # virtualization); release mode still uses %ProgramData%\HiFiShifter\models, written by the admin
 # installer.
@@ -369,6 +372,13 @@ try {
         }
         if (Test-Path (Join-Path $installDir 'hfs.exe')) { throw 'hfs.exe must not be installed at the install root' }
         'bin\hfs.exe + dependencies present'
+    }
+
+    Assert-That 'Headless CLI directory defaults to the app bin folder and is recorded' {
+        $recorded = Get-RegValue $arpKey 'HeadlessDir'
+        $expected = Join-Path $installDir 'bin'
+        if ($recorded -ne $expected) { throw "HeadlessDir = $recorded (expected $expected)" }
+        'HeadlessDir -> app bin'
     }
 
     Assert-That 'file associations point at the installed main executable' {
@@ -535,6 +545,28 @@ try {
         'legacy root purged'
     }
 
+    # ── Custom CLI directory (Windows-only requirement) ──────────────────
+    # The CLI page accepts any folder; the default is the app's bin. Run a silent install with
+    # /HeadlessDir=... (the page is skipped under /S) and prove the payload lands there, the old
+    # bin copy is gone, the uninstall entry records it, and uninstall removes only our files.
+    $customCliArg = '/HeadlessDir="' + $customCliDir + '"'
+    Assert-That 'Headless CLI installs into a custom directory outside the app folder' {
+        $custom = Invoke-InstallerProcess $testInstaller @('/S', $customCliArg)
+        if ($custom.ExitCode -ne 0) { throw "custom CLI install exit code $($custom.ExitCode)" }
+        foreach ($rel in @('hfs.exe', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll', 'hifishifter-hfs.cmd')) {
+            if (!(Test-Path -LiteralPath (Join-Path $customCliDir $rel) -PathType Leaf)) {
+                throw "custom CLI directory missing $rel"
+            }
+        }
+        if (Test-Path (Join-Path $installDir 'bin\hfs.exe')) { throw 'old CLI copy stayed in the app bin folder' }
+        $recorded = Get-RegValue $arpKey 'HeadlessDir'
+        if ($recorded -ne $customCliDir) { throw "HeadlessDir = $recorded (expected $customCliDir)" }
+        # An unrelated file proves uninstall removes only the files it wrote (no RMDir /r of a
+        # user-chosen folder).
+        New-Item -ItemType File -Force (Join-Path $customCliDir 'keep.txt') | Out-Null
+        'custom CLI directory populated and recorded'
+    }
+
     # The final standalone uninstall also uses fresh markers to verify "delete models, keep cache"
     # defaults. /DeleteCache=1 may have emptied the logs directory; recreate the parent directories
     # before writing markers.
@@ -578,6 +610,11 @@ try {
     Assert-That 'App directory gone after uninstall' {
         if (Test-Path $installDir) { throw "directory still exists: $installDir" }
         'gone'
+    }
+    Assert-That 'uninstall removes custom CLI files but keeps unrelated files in that folder' {
+        if (Test-Path (Join-Path $customCliDir 'hfs.exe')) { throw 'custom CLI hfs.exe still exists' }
+        if (!(Test-Path (Join-Path $customCliDir 'keep.txt'))) { throw 'unrelated file in the custom CLI folder was deleted' }
+        'CLI files gone, unrelated file kept'
     }
     Assert-That 'CLAP files gone after uninstall' {
         if (Test-Path (Join-Path $clapDir 'HiFiShifter.clap')) { throw 'HiFiShifter.clap still exists' }

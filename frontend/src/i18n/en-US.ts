@@ -2547,9 +2547,12 @@ export const enUS = {
     installer_err_host_open: "A DAW is still using the plug-in. Close all DAWs and try again.",
     installer_err_tasklist: "Could not confirm all DAWs are closed. Close them and try again.",
     installer_clap_dir_text: "Choose the CLAP folder scanned by your DAW.",
+    installer_cli_dir_text:
+        "Choose where the Headless CLI is installed. Defaults to the app's bin folder.",
     installer_err_app_running: "HiFiShifter is running. Close it and try again.",
     installer_uninstall_host_open: "Close all DAWs before uninstalling.",
     installer_group_app: "Application",
+    installer_group_cli: "CLI",
     installer_group_plugins: "DAW plug-ins",
     installer_component_app: "Standalone app",
     installer_component_vst3: "VST3",
@@ -2562,6 +2565,7 @@ export const enUS = {
     installer_component_models_install: "Installing model library...",
     installer_component_models_skip: "Model library is up to date.",
     installer_desc_group_app: "The app, the model library, and optional shortcuts.",
+    installer_desc_group_cli: "Optional command-line tools for scripted editing and MCP.",
     installer_desc_group_plugins: "Plug-in formats for your DAW. Select the ones it supports.",
     installer_desc_app: "The standalone editor. Always installed.",
     installer_desc_vst3:
@@ -2569,7 +2573,7 @@ export const enUS = {
     installer_desc_clap: "CLAP plug-in (ARA + Capture). Installed into the CLAP folder you choose.",
     installer_desc_models: "Model weights shared by the app and all plug-ins. Stored once.",
     installer_desc_hfs:
-        "Command-line mode for scripted editing and MCP. Installs hfs into the bin subfolder; add that folder to PATH to use it from any terminal.",
+        "Command-line mode for scripted editing and MCP. Installs hfs into the folder you choose (default: the app's bin folder); add that folder to PATH to use it from any terminal.",
     installer_desc_hfs_path:
         "Adds the Headless CLI folder to the system PATH so hfs works from any terminal. Only applies when Headless CLI is selected.",
     installer_desc_shortcuts: "Adds a Start menu entry and a desktop icon.",

@@ -54,10 +54,25 @@ require(build_ps1, "/DHEADLESS_DIR=", "build.ps1 does not pass HEADLESS_DIR to t
 nsi = read("scripts/release/merged-installer.nsi")
 require(nsi, "HFS_COMPONENT_HFS", "merged-installer.nsi has no Headless CLI component")
 require(nsi, "HEADLESS_DIR", "merged-installer.nsi does not consume the Headless CLI payload")
-require(nsi, "$INSTDIR\\bin", "merged-installer.nsi does not install the CLI into bin")
+require(nsi, "HFS_GROUP_CLI", "merged-installer.nsi has no top-level Headless CLI group")
+require(nsi, "HfsCliPage", "merged-installer.nsi has no Headless CLI directory page")
+require(nsi, "HfsCliDir", "merged-installer.nsi has no customizable Headless CLI directory")
+require(nsi, 'StrCpy $HfsCliDir "$INSTDIR\\bin"', "the Headless CLI directory does not default to the app's bin folder")
+require(nsi, "HeadlessDir", "merged-installer.nsi does not record the Headless CLI directory for uninstall")
+require(nsi, "HfsRemoveOldHeadlessPath", "merged-installer.nsi does not remove the old Headless CLI PATH entry on upgrade")
 require(nsi, "HFS_COMPONENT_HFS_PATH", "merged-installer.nsi has no optional Headless CLI PATH component")
 require(nsi, "HfsRemoveHeadlessPath", "merged-installer.nsi does not remove the Headless CLI PATH entry on uninstall")
 require(nsi, "HFS_PATH_KEY", "merged-installer.nsi has no PATH registry key definition")
+groups = [
+    'SectionGroup /e "$(HFS_GROUP_APP)"',
+    'SectionGroup /e "$(HFS_GROUP_CLI)"',
+    'SectionGroup /e "$(HFS_GROUP_PLUGINS)"',
+]
+group_positions = [nsi.find(group) for group in groups]
+if -1 in group_positions or group_positions != sorted(group_positions):
+    failures.append(
+        "merged-installer.nsi component groups must be ordered main program -> CLI -> plug-ins"
+    )
 
 package_sh = read("scripts/build/unix/package.sh")
 require(
@@ -108,6 +123,8 @@ macos_generator = read("scripts/release/build-macos-pkg.mjs")
 require(macos_generator, "installer_component_hfs", "the macOS installer does not offer the Headless CLI choice")
 
 installer_strings = read("scripts/release/installer/installer_strings.nsh")
+require(installer_strings, "HFS_GROUP_CLI", "installer_strings.nsh has no top-level CLI group label")
+require(installer_strings, "HFS_CLI_DIR_TEXT", "installer_strings.nsh has no Headless CLI directory page copy")
 require(installer_strings, "HFS_COMPONENT_HFS_PATH", "installer_strings.nsh has no HFS_COMPONENT_HFS_PATH label")
 require(installer_strings, "HFS_DESC_HFS_PATH", "installer_strings.nsh has no HFS_DESC_HFS_PATH description")
 
