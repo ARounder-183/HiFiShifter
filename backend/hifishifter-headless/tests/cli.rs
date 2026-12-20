@@ -1153,3 +1153,78 @@ fn batch_check_binds_a_previous_edit_revision_to_later_steps() {
     assert_eq!(executed.status, 0, "{}", executed.stdout);
     assert_eq!(executed.json()["result"]["ok"], true);
 }
+
+#[test]
+fn capabilities_command_exposes_parameter_remedies_like_the_mcp_tool() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let track_id = track_id_by_name(&fx, &project, "Voice");
+    let direct = fx.run(&["capabilities", &project, "--track", &track_id]);
+    assert_eq!(direct.status, 0, "{}", direct.stdout);
+    let direct_value = direct.json();
+    assert_success_envelope(&direct_value, "capabilities");
+    let tracks = direct_value["result"]["tracks"].as_array().unwrap();
+    assert_eq!(tracks.len(), 1);
+    let parameters = tracks[0]["parameters"].as_array().unwrap();
+    let param = parameters
+        .iter()
+        .find(|param| param["id"] == "formant_shift_cents")
+        .expect("formant_shift_cents parameter");
+    assert_eq!(param["writable"], false);
+    assert_eq!(param["disabled_reason"], "compose_disabled");
+    assert_eq!(param["remedies"][0]["kind"], "insert_operations_before");
+    assert_eq!(param["remedies"][0]["operations"][0]["kind"], "patch_track");
+
+    let request = fx.write("capabilities.json", &json!({"track_id": track_id}).to_string());
+    let via_tool = fx.run(&[
+        "tool",
+        "call",
+        "hfs_get_edit_capabilities",
+        "--project",
+        &project,
+        "--request",
+        &request,
+    ]);
+    assert_eq!(via_tool.status, 0, "{}", via_tool.stdout);
+    let via_tool_value = via_tool.json();
+    assert_eq!(
+        via_tool_value["result"]["tracks"][0]["parameters"],
+        direct_value["result"]["tracks"][0]["parameters"]
+    );
+    assert_eq!(
+        via_tool_value["result"]["tracks"][0]["effective_algorithm"],
+        direct_value["result"]["tracks"][0]["effective_algorithm"]
+    );
+
+    let summary = fx.run(&["capabilities", &project, "--summary"]);
+    assert_eq!(summary.status, 0, "{}", summary.stdout);
+    assert_eq!(summary.json()["result"]["summary"], true);
+    assert!(summary.json()["result"]["tracks"][0].get("parameters").is_none());
+}
+
+#[test]
+fn describe_operation_namespace_hint_points_at_the_tool_schema() {
+    let fx = Fx::new();
+    let out = fx.run(&["describe", "--operation", "hfs_edit"]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "INVALID_ARGUMENT");
+    assert_eq!(value["details"]["reason"], "operation_name_is_tool");
+    assert_eq!(value["details"]["tool_schema_command"], "hfs tool schema hfs_edit");
+    let hint = value["hint"].as_str().unwrap();
+    assert!(hint.contains("hfs tool schema hfs_edit"), "{hint}");
+
+    let detail = fx.run(&["describe", "--operation", "transform_curve"]);
+    assert_eq!(detail.status, 0, "{}", detail.stdout);
+    let inspect = detail.json()["result"]["inspect"].as_array().unwrap().clone();
+    assert!(inspect.iter().any(|hint| hint["cli"] == "hfs capabilities <PROJECT>"));
+    assert!(inspect.iter().any(|hint| hint["tool"] == "hfs_edit"));
+
+    let top = fx.run(&["describe"]).json();
+    assert_eq!(top["result"]["agent_contract"]["contract_version"], "hfs-agent-contract/1");
+    assert!(top["result"]["command_details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["name"] == "capabilities"));
+}

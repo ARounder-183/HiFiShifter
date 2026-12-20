@@ -6,6 +6,7 @@
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use hifishifter_mcp::{AgentContract, InspectHint};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -158,7 +159,169 @@ pub fn operation_detail(name: &str) -> Result<Value, String> {
         "fields": fields,
         "schema": branch,
         "example": example,
+        "inspect": inspect_hints_for(name),
     }))
+}
+
+/// Read-only navigation hints for one operation detail. These deliberately
+/// point at runtime queries instead of duplicating their precondition logic.
+pub fn inspect_hints_for(operation: &str) -> Vec<InspectHint> {
+    let mut hints = Vec::new();
+    let capabilities = |when: &str| InspectHint {
+        tool: "hfs_get_edit_capabilities".to_string(),
+        cli: "hfs capabilities <PROJECT>".to_string(),
+        when: when.to_string(),
+    };
+    let parameter_operation = matches!(
+        operation,
+        "write_curve" | "restore_curve" | "set_static" | "transform_curve" | "set_param_blocks"
+    );
+    if parameter_operation {
+        hints.push(capabilities(
+            "Check parameters[].writable, disabled_reason and remedies before writing a parameter.",
+        ));
+        let kind = match operation {
+            "set_static" => "static",
+            "set_param_blocks" => "param_blocks",
+            _ => "curve",
+        };
+        let cli = if kind == "param_blocks" {
+            format!("hfs query <PROJECT> --kind {kind} --track-id <TRACK_ID>")
+        } else {
+            format!("hfs query <PROJECT> --kind {kind} --track-id <TRACK_ID> --param <PARAM>")
+        };
+        hints.push(InspectHint {
+            tool: "hfs_query".to_string(),
+            cli,
+            when: format!("Read current state before writing. Field reference: hfs describe --query-kind {kind}."),
+        });
+    } else if matches!(
+        operation,
+        "create_track" | "patch_track" | "move_track" | "duplicate_track" | "remove_track"
+    ) {
+        hints.push(capabilities(
+            "Read track properties, parameter writability and effective algorithms before changing tracks.",
+        ));
+        hints.push(InspectHint {
+            tool: "hfs_query".to_string(),
+            cli: "hfs query <PROJECT> --kind tracks".to_string(),
+            when: "Read current track IDs, hierarchy, compose_enabled and algorithm before changing tracks.".to_string(),
+        });
+    } else if matches!(
+        operation,
+        "create_midi_clip"
+            | "edit_midi_take"
+            | "set_midi_pitch_source"
+            | "quantize_midi_take"
+            | "transpose_midi_take"
+            | "legato_midi_take"
+            | "import_midi_take"
+            | "replace_midi_take"
+            | "set_midi_preview"
+            | "attach_midi_pitch_source"
+            | "bake_midi_pitch_source"
+            | "split_midi_clip_tracks"
+    ) {
+        hints.push(InspectHint {
+            tool: "hfs_query".to_string(),
+            cli: "hfs query <PROJECT> --kind midi_take --clip-id <CLIP_ID>".to_string(),
+            when: "Read the MIDI take metadata and content_hash; use midi_notes or midi_expression for paged content.".to_string(),
+        });
+    } else if matches!(
+        operation,
+        "import_clip"
+            | "import_candidate_takes"
+            | "patch_clip"
+            | "move_clip"
+            | "split_clip"
+            | "remove_clip"
+            | "set_active_take"
+            | "rename_take"
+            | "duplicate_take"
+            | "remove_take"
+            | "pack_takes"
+            | "explode_takes"
+            | "duplicate_clips"
+            | "group_clips"
+            | "glue_clips"
+            | "close_track_gaps"
+            | "replace_clip_source"
+            | "set_clip_take_reversed"
+            | "set_clip_take_channel_mode"
+            | "remove_clip_silence"
+            | "scan_fake_stereo"
+    ) {
+        hints.push(InspectHint {
+            tool: "hfs_query".to_string(),
+            cli: "hfs query <PROJECT> --kind clips".to_string(),
+            when: "Read current clip IDs, track ownership, source windows and take state before changing clips or takes.".to_string(),
+        });
+    } else if matches!(operation, "set_tempo" | "set_project_length") {
+        hints.push(InspectHint {
+            tool: "hfs_query".to_string(),
+            cli: "hfs query <PROJECT> --kind timeline".to_string(),
+            when: "Read the current timeline revision, tempo map and project length before changing project-level state.".to_string(),
+        });
+    } else if matches!(operation, "apply_syllable_plan" | "apply_arrangement_plan") {
+        hints.push(capabilities(
+            "Read plan_contracts and query_contracts before applying a planned unit.",
+        ));
+    } else {
+        hints.push(capabilities(
+            "Read the shared capability contract before choosing this operation.",
+        ));
+    }
+    hints.push(InspectHint {
+        tool: "hfs_edit".to_string(),
+        cli: "hfs edit <PROJECT> --operations <FILE> --dry-run".to_string(),
+        when: "Before submitting: dry-run the complete operations batch; verdict=passed is the precondition oracle.".to_string(),
+    });
+    hints
+}
+
+/// Actionable details for an operation-name lookup that failed. A shared MCP
+/// tool name is a common namespace mistake; point it at the tool schema path.
+pub fn operation_error_details(name: &str) -> Value {
+    let schemas = hifishifter_mcp::server::export_contract_schemas();
+    if schemas["tools"].get(name).is_some() {
+        let next_action = crate::cli_i18n::translate_template(
+            crate::cli_i18n::active_locale(),
+            "cli.hint.operation_name_is_tool",
+            &[("name", name)],
+        );
+        json!({
+            "operation": name,
+            "reason": "operation_name_is_tool",
+            "known_tool": name,
+            "next_action": next_action,
+            "describe_tool_command": format!("hfs describe --tool {name}"),
+            "tool_schema_command": format!("hfs tool schema {name}"),
+        })
+    } else {
+        let next_action = crate::cli_i18n::translate_template(
+            crate::cli_i18n::active_locale(),
+            "cli.hint.unknown_operation",
+            &[("name", name)],
+        );
+        json!({
+            "operation": name,
+            "reason": "unknown_operation",
+            "next_action": next_action,
+        })
+    }
+}
+
+pub fn query_kind_error_details(kind: &str) -> Value {
+    let next_action = crate::cli_i18n::translate_template(
+        crate::cli_i18n::active_locale(),
+        "cli.hint.unknown_query_kind",
+        &[("name", kind)],
+    );
+    json!({
+        "query_kind": kind,
+        "reason": "unknown_query_kind",
+        "next_action": next_action,
+    })
 }
 
 /// One `hfs_query` kind's contract entry (from hfs_get_edit_capabilities'
@@ -247,6 +410,7 @@ pub fn command_details() -> Vec<Value> {
     let locale = crate::cli_i18n::active_locale();
     let rows: Vec<(&str, String, &str)> = vec![
         ("describe", crate::cli_i18n::t(locale, "cli.describe.summary.describe"), "hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check]"),
+        ("capabilities", crate::cli_i18n::t(locale, "cli.describe.summary.capabilities"), "hfs capabilities <PROJECT> [--track <id>] [--summary]"),
         ("validate", crate::cli_i18n::t(locale, "cli.describe.summary.validate"), "hfs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render]"),
         ("probe", crate::cli_i18n::t(locale, "cli.describe.summary.probe"), "hfs probe <PATH>"),
         ("query", crate::cli_i18n::t(locale, "cli.describe.summary.query"), "hfs query <PROJECT> --kind KIND [options] | --request FILE"),
@@ -314,6 +478,9 @@ pub const CAPABILITIES: &[&str] = &[
     "progress-events",
     "ctrl-c-cancel",
     "shell-completions",
+    "agent-contract",
+    "capabilities-command",
+    "semantic-preflight",
 ];
 
 /// Build the `hfs describe` payload.
@@ -354,6 +521,8 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
         "surface": "headless",
         "project_file_version": hifishifter_kernel::project::CURRENT_PROJECT_FILE_VERSION,
         "tool_schema_sha256": schema_hash,
+        "agent_contract": AgentContract::current(),
+        "guide_topics": hifishifter_mcp::guide::guide_topics(),
         "error_code_details": error_code_details(&error_codes),
         "tools": tools,
         "operations": operations,
@@ -482,5 +651,40 @@ mod tests {
         assert_eq!(value["settings"]["applied"], true);
         assert!(value["capabilities"].as_array().unwrap().iter().any(|c| c == "timeout"));
         assert!(!value["command_details"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn describe_exposes_agent_contract_and_operation_inspect_hints() {
+        let value = describe_value(false, &DescribeEnv::default());
+        assert_eq!(value["agent_contract"]["contract_version"], "hfs-agent-contract/1");
+        assert_eq!(value["agent_contract"]["guide"]["topic"], "agent");
+        assert_eq!(value["agent_contract"]["guide"]["command"], "hfs guide agent");
+        assert!(value["guide_topics"].is_array());
+        assert!(value["capabilities"].as_array().unwrap().iter().any(|c| c == "agent-contract"));
+        for name in operations() {
+            let detail = operation_detail(&name).unwrap();
+            let inspect = detail["inspect"].as_array().expect("inspect array");
+            assert!(!inspect.is_empty(), "{name} has no inspect hints");
+            assert!(
+                inspect.iter().any(|hint| hint["tool"] == "hfs_edit"),
+                "{name} must point back to dry-run"
+            );
+        }
+        let transform = operation_detail("transform_curve").unwrap();
+        let inspect = transform["inspect"].as_array().unwrap();
+        assert!(inspect.iter().any(|hint| hint["tool"] == "hfs_get_edit_capabilities"));
+        assert!(inspect.iter().any(|hint| hint["cli"] == "hfs capabilities <PROJECT>"));
+        assert!(inspect.iter().any(|hint| hint["tool"] == "hfs_query"));
+    }
+
+    #[test]
+    fn operation_name_lookup_redirects_shared_mcp_tool_names() {
+        let details = operation_error_details("hfs_edit");
+        assert_eq!(details["reason"], "operation_name_is_tool");
+        assert_eq!(details["known_tool"], "hfs_edit");
+        assert_eq!(details["tool_schema_command"], "hfs tool schema hfs_edit");
+        assert!(details["next_action"].as_str().unwrap().contains("hfs tool schema hfs_edit"));
+        assert_eq!(operation_error_details("not_a_thing")["reason"], "unknown_operation");
+        assert_eq!(query_kind_error_details("nope")["reason"], "unknown_query_kind");
     }
 }

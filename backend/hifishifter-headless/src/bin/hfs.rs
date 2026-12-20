@@ -12,12 +12,15 @@ use hifishifter_headless::batch::{
     MAX_BATCH_JOBS, OUTPUTS_SCHEMA,
 };
 use hifishifter_headless::config::HeadlessConfig;
-use hifishifter_headless::describe::{describe_value, operation_detail, query_kind_detail, DescribeEnv};
+use hifishifter_headless::describe::{
+    describe_value, operation_detail, operation_error_details, query_kind_detail,
+    query_kind_error_details, DescribeEnv,
+};
 use hifishifter_headless::envelope::{self, ExitClass, ProjectBrief, Warning};
 use hifishifter_headless::request::{apply_cli_overwrite, request_output_paths};
 use hifishifter_headless::session::HeadlessSession;
 use hifishifter_headless::toolcall::editor_request_from_tool;
-use hifishifter_mcp::{EditRequest, EditorRequest, ExportAudioRequest, QueryRequest};
+use hifishifter_mcp::{EditRequest, EditorRequest, ExportAudioRequest, QueryRequest, TargetRequest};
 use hifishifter_mcp_contract::PreflightReport;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -331,6 +334,17 @@ enum Command {
         /// cli.query.arg.fields
         #[arg(long, value_name = "FIELDS")]
         fields: Option<String>,
+    },
+    /// cli.cmd.capabilities.about
+    Capabilities {
+        /// cli.capabilities.arg.project
+        project: PathBuf,
+        /// cli.capabilities.arg.track
+        #[arg(long, value_name = "ID")]
+        track: Option<String>,
+        /// cli.capabilities.arg.summary
+        #[arg(long)]
+        summary: bool,
     },
     /// cli.cmd.edit.about
     #[command(after_help = t!("cli.help.after.5"))]
@@ -1001,7 +1015,15 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                         emit(out, &envelope::success("describe", None, detail, elapsed_ms(&started)), pretty);
                         0
                     }
-                    Err(message) => fail(out, pretty, "describe", "INVALID_ARGUMENT", &message, json!({ "operation": operation }), &started),
+                    Err(message) => fail(
+                        out,
+                        pretty,
+                        "describe",
+                        "INVALID_ARGUMENT",
+                        &message,
+                        operation_error_details(&operation),
+                        &started,
+                    ),
                 };
             }
             if let Some(kind) = query_kind {
@@ -1010,7 +1032,15 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                         emit(out, &envelope::success("describe", None, detail, elapsed_ms(&started)), pretty);
                         0
                     }
-                    Err(message) => fail(out, pretty, "describe", "INVALID_ARGUMENT", &message, json!({ "query_kind": kind }), &started),
+                    Err(message) => fail(
+                        out,
+                        pretty,
+                        "describe",
+                        "INVALID_ARGUMENT",
+                        &message,
+                        query_kind_error_details(&kind),
+                        &started,
+                    ),
                 };
             }
             let env = DescribeEnv::from_config(&config);
@@ -1205,6 +1235,31 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 return fail_from(out, pretty, "query", &result, &started);
             }
             emit(out, &envelope::success("query", Some(brief(&session)), result, elapsed_ms(&started)), pretty);
+            0
+        }
+        Command::Capabilities { project, track, summary } => {
+            add_project_root(&mut config, &project);
+            let session = HeadlessSession::new(config);
+            if let Err(failure) = session.open(&project, false) {
+                return fail_from(out, pretty, "capabilities", &failure.value(), &started);
+            }
+            let request = EditorRequest::Capabilities(TargetRequest {
+                track_id: track,
+                summary: if summary { Some(true) } else { None },
+            });
+            let result = hifishifter_headless::session::execute_with_timeout(
+                &session,
+                request,
+                timeout_secs,
+            );
+            if result.get("ok").and_then(Value::as_bool) == Some(false) {
+                return fail_from(out, pretty, "capabilities", &result, &started);
+            }
+            emit(
+                out,
+                &envelope::success("capabilities", Some(brief(&session)), result, elapsed_ms(&started)),
+                pretty,
+            );
             0
         }
         Command::Edit {
