@@ -126,18 +126,23 @@ def write_version(requested: str) -> int:
     # the first 4 files were already rewritten to the new version and the repo was stuck in a
     # half-upgraded state — which --check of the time could not detect as this "one extra/missing"
     # drift.
-    pending: list[tuple[str, str]] = []
+    # [Group by file] Several sources share one file (backend/Cargo.lock has one
+    # entry per own package; package-lock.json has two). Applying each source to
+    # its own pre-write snapshot and writing sequentially makes the last source
+    # win, silently reverting every other entry in the same file. Accumulate per
+    # path so every source in a file is applied to the same evolving text.
+    pending: dict[str, str] = {}
     for source, text, _matches in collect_sources(manifest):
         occurrences = int(source["occurrences"])
-        updated = re.sub(
+        base = pending.get(source["path"], text)
+        pending[source["path"]] = re.sub(
             source["pattern"],
             lambda match, v=version: match.group(1) + v + match.group(3),
-            text,
+            base,
             count=occurrences,
         )
-        pending.append((source["path"], updated))
 
-    for path, updated in pending:
+    for path, updated in pending.items():
         write_text(path, updated)
 
     print(f"Version: {current} -> {version}")

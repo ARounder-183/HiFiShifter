@@ -105,23 +105,98 @@ fn every_version_source_agrees_with_the_plugin_crate() {
     );
 }
 
-/// 版本清单必须覆盖所有“产品版本 crate”。
+/// 版本清单必须覆盖 workspace 里的每一个 crate。
 ///
 /// 【为什么需要这条】version-sources.json 是写入与校验共用的唯一清单；
 /// 新增一个 crate 却忘了把它加进清单时，--check 仍然全绿，直到用户
-/// 在“关于”里看到旧版本。这条测试把“清单是否收录”变成结构事实。
+/// 在“关于”里看到旧版本。这条测试把“清单是否收录”变成结构事实：
+/// 直接解析 backend/Cargo.toml 的 workspace members，逐个要求
+/// Cargo.toml 条目、Cargo.lock 条目都存在且版本一致。
+fn workspace_members(root: &Path) -> Vec<String> {
+    let text = read(&root.join("backend/Cargo.toml"));
+    let start = text
+        .find("members = [")
+        .expect("backend/Cargo.toml must declare workspace members");
+    let rest = &text[start + "members = [".len()..];
+    let end = rest.find(']').expect("workspace members list must close");
+    rest[..end]
+        .split(',')
+        .map(|item| item.trim().trim_matches('"').to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+fn package_name(manifest: &str) -> Option<String> {
+    let package = manifest.find("[package]")?;
+    for line in manifest[package..].lines().skip(1) {
+        let line = line.trim();
+        if line.starts_with('[') {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("name") {
+            return rest
+                .trim_start()
+                .strip_prefix('=')
+                .map(|value| value.trim().trim_matches('"').to_string());
+        }
+    }
+    None
+}
+
+fn lock_version(lock: &str, name: &str) -> Option<String> {
+    let needle = format!("name = \"{name}\"");
+    let mut offset = 0usize;
+    while let Some(pos) = lock[offset..].find(&needle) {
+        let start = offset + pos;
+        if lock[..start].trim_end().ends_with("[[package]]") {
+            for line in lock[start + needle.len()..].lines().take(3) {
+                if let Some(value) = line.trim().strip_prefix("version = ") {
+                    return Some(value.trim().trim_matches('"').to_string());
+                }
+            }
+        }
+        offset = start + needle.len();
+    }
+    None
+}
+
 #[test]
-fn version_sources_cover_the_ara_and_capture_crates() {
+fn version_sources_cover_every_workspace_member() {
     let root = repo_root();
     let manifest = read(&root.join("scripts/release/version-sources.json"));
-    for relative in [
-        "backend/hifishifter-ara/Cargo.toml",
-        "backend/hifishifter-capture/Cargo.toml",
-        "backend/hifishifter-vst3/Cargo.toml",
-    ] {
+    let lock = read(&root.join("backend/Cargo.lock"));
+    let product_version = env!("CARGO_PKG_VERSION");
+    let members = workspace_members(&root);
+    assert!(
+        members.len() >= 16,
+        "workspace member list looks truncated: {members:?}"
+    );
+    for member in &members {
+        let relative = format!("backend/{member}/Cargo.toml");
+        let text = read(&root.join(&relative));
         assert!(
             manifest.contains(&format!("\"path\": \"{relative}\"")),
             "version-sources.json 缺少 {relative}；运行 python scripts/release/version.py --write <版本> 无法同步它"
+        );
+        let version = first_version_assignment(&text)
+            .unwrap_or_else(|| panic!("{relative} 没有可读的版本号"));
+        assert_eq!(
+            version, product_version,
+            "{relative} 的版本 {version} 与产品版本 {product_version} 不一致"
+        );
+        let name = package_name(&text).unwrap_or_else(|| panic!("{relative} 没有 [package] name"));
+        assert!(
+            lock.contains(&format!("name = \"{name}\"")),
+            "backend/Cargo.lock 缺少 {name} 的 [[package]] 条目"
+        );
+        assert!(
+            manifest.contains(&format!("\"id\": \"backend/Cargo.lock ({name})\"")),
+            "version-sources.json 缺少 backend/Cargo.lock ({name}) 条目"
+        );
+        assert_eq!(
+            lock_version(&lock, &name).as_deref(),
+            Some(product_version),
+            "backend/Cargo.lock 的 {name} 版本必须等于产品版本"
         );
     }
 }
