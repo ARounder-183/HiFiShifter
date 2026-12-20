@@ -35,11 +35,14 @@ fn bundle_model_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            // Windows installer / portable zip: <exe_dir>/models.
+            // Legacy layout (CLI at the install root): <exe_dir>/models.
             candidates.push(dir.join("models"));
+            // Windows installer / portable zip: <install>\bin\hfs.exe -> <install>\models.
+            // (The app payload keeps models.json here; the weights live in the shared store.)
+            candidates.push(dir.join("..").join("models"));
             // macOS .app: Contents/MacOS/hfs -> Contents/Resources/models.
             candidates.push(dir.join("..").join("Resources").join("models"));
-            // Linux deb/rpm/AppImage: /usr/bin/hfs -> /usr/lib/HiFiShifter/models.
+            // Linux deb/rpm/AppImage: /usr/bin/hifishifter-hfs -> /usr/lib/HiFiShifter/models.
             candidates.push(
                 dir.join("..").join("lib").join("HiFiShifter").join("models"),
             );
@@ -170,6 +173,9 @@ mod tests {
         assert!(candidates
             .iter()
             .any(|p| p.ends_with(Path::new("lib/HiFiShifter/models"))));
+        assert!(candidates
+            .iter()
+            .any(|p| p.ends_with(Path::new("..").join("models"))));
     }
 
     #[test]

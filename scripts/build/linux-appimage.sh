@@ -117,7 +117,7 @@ REQUIRED_DOC_FILES=(
 )
 REQUIRED_FILES+=("${REQUIRED_DOC_FILES[@]}")
 # The headless CLI rides in usr/bin next to the App (see cmd_headless).
-REQUIRED_FILES+=("usr/bin/hfs")
+REQUIRED_FILES+=("usr/bin/hifishifter-hfs")
 
 # Libraries the host must provide — not one may remain in the bundle (globs, applied to the top
 # level of usr/lib and usr/lib64).
@@ -297,7 +297,9 @@ cmd_headless() {
     esac
     bash "$REPO_ROOT/scripts/build/headless/unix/build.sh" --profile "$profile" --out "$appdir/usr/bin"
     [ -f "$appdir/usr/bin/hfs" ] || die "headless build produced no $appdir/usr/bin/hfs"
-    chmod 755 "$appdir/usr/bin/hfs"
+    # The installed command name avoids Debian's hfsutils, which owns /usr/bin/hfs.
+    mv "$appdir/usr/bin/hfs" "$appdir/usr/bin/hifishifter-hfs"
+    chmod 755 "$appdir/usr/bin/hifishifter-hfs"
 }
 cmd_verify() {
     local appdir="$1"
@@ -346,15 +348,15 @@ cmd_verify() {
     fi
 
     local hfs_ldd
-    if ! hfs_ldd=$(LD_LIBRARY_PATH="$ld_path" ldd "$appdir/usr/bin/hfs" 2>&1); then
+    if ! hfs_ldd=$(LD_LIBRARY_PATH="$ld_path" ldd "$appdir/usr/bin/hifishifter-hfs" 2>&1); then
         printf '%s\n' "$hfs_ldd" >&2
-        die "ldd could not resolve $appdir/usr/bin/hfs"
+        die "ldd could not resolve $appdir/usr/bin/hifishifter-hfs"
     fi
     if printf '%s\n' "$hfs_ldd" | grep -q 'not found'; then
         printf '%s\n' "$hfs_ldd" | grep 'not found' >&2
         die "the headless CLI has an unresolved dependency"
     fi
-    printf 'ok    usr/bin/hfs resolves its dependencies\n'
+    printf 'ok    usr/bin/hifishifter-hfs resolves its dependencies\n'
     for name in "${MUST_RESOLVE_HOST[@]}"; do
         resolved=$(resolve_of "$ldd_output" "$name")
         if [ -z "$resolved" ]; then

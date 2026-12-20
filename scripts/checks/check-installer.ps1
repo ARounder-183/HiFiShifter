@@ -20,9 +20,10 @@ param(
     # Release installer (used for the size assertion). Defaults to the newest dist\*-setup.exe.
     [string]$ReleaseInstallerPath = '',
     # Installer size cap (MB). The old App setup 169.8 MB + VST3 setup 166.7 MB were two artifacts
-    # each carrying its own weights; after the merge the weights go into the installer only once,
-    # so 230 MB is the "there really is only one copy" criterion.
-    [int]$MaxSizeMb = 230
+    # each carrying its own weights; after the merge the weights go into the installer only once.
+    # The default-checked headless CLI adds ~68 MB (hfs.exe + DirectML.dll) to that same payload,
+    # so 320 MB keeps the "there really is only one copy of the weights" criterion meaningful.
+    [int]$MaxSizeMb = 320
 )
 
 $ErrorActionPreference = 'Stop'
@@ -103,7 +104,7 @@ Assert-That "installer size below $MaxSizeMb MB (weights installed only once)" {
 }
 
 # ── Compile the test-mode installer (same payload)
-foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh') {
+foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'headless') {
     if (!(Test-Path (Join-Path $stage $required))) { throw "dist\_stage\installer missing $required" }
 }
 
@@ -214,6 +215,7 @@ $nsisArgs = @(
     "/DMODELS_DIR=$(Join-Path $stage 'models')",
     "/DMODELS_VERSION=$($manifest.version)",
     "/DMODELS_VERIFY=$(Join-Path $stage 'models-verify.nsh')",
+    "/DHEADLESS_DIR=$(Join-Path $stage 'headless')",
     "/DHFS_LICENSE=$(Join-Path $stage 'LICENSE')",
     "/DHFS_LICENSE_PAGE=$(Join-Path $stage 'license-page.txt')",
     "/DHFS_LICENSES=$(Join-Path $stage 'licenses')",
@@ -357,6 +359,16 @@ try {
             }
         }
         'docs + schemas + skills present'
+    }
+
+    Assert-That 'Headless CLI component installs into bin with its dependencies' {
+        foreach ($rel in @('bin\hfs.exe', 'bin\vslib_x64.dll', 'bin\SoundTouchDLL.dll', 'bin\DirectML.dll', 'bin\hifishifter-hfs.cmd')) {
+            if (!(Test-Path -LiteralPath (Join-Path $installDir $rel) -PathType Leaf)) {
+                throw "App missing $rel"
+            }
+        }
+        if (Test-Path (Join-Path $installDir 'hfs.exe')) { throw 'hfs.exe must not be installed at the install root' }
+        'bin\hfs.exe + dependencies present'
     }
 
     Assert-That 'file associations point at the installed main executable' {

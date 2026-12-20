@@ -5,14 +5,15 @@ The headless CLI only exists for users if every build/packaging leg actually
 builds and ships `hfs`.  A change can leave `cargo build -p hifishifter-headless`
 green while the installers quietly stop carrying the binary.
 
-This gate pins the wiring for all distribution legs:
+This gate pins the wiring for all distribution legs, including the optional
+install shape the user-facing installers expose:
 
-  * Windows x86_64   build.ps1 -> app payload + portable zip
+  * Windows x86_64   build.ps1 -> optional headless stage -> installer bin + portable bin
   * Windows arm64    workflow step + tauri.conf.windows-arm64.json resource
-  * macOS unified    package.sh -> HiFiShifter.app/Contents/MacOS/hfs
-  * Linux AppImage   linux-appimage.sh -> usr/bin/hfs
-  * Linux deb/rpm    linux-packages contents_app -> /usr/bin/hfs
-  * Linux portable   install-user.sh -> ~/.local/bin/hfs
+  * macOS unified    package.sh -> hifishifter-hfs launcher + HiFiShifter.app/Contents/MacOS/hfs
+  * Linux AppImage   linux-appimage.sh -> usr/bin/hifishifter-hfs
+  * Linux deb/rpm    linux-packages contents_hfs -> /usr/bin/hifishifter-hfs
+  * Linux portable   install-user.sh -> ~/.local/bin/hifishifter-hfs (optional hfs component)
 
 It also pins the headless crate's default feature set: without `onnx` the
 pitch analyser and vocoder fall back to stubs and `hfs` can never flatten a
@@ -45,8 +46,15 @@ def require(text, needle, message):
 
 build_ps1 = read("scripts/build/build.ps1")
 require(build_ps1, "hifishifter-headless", "build.ps1 does not build hifishifter-headless")
-require(build_ps1, "hfs.exe", "build.ps1 does not stage hfs.exe")
-require(build_ps1, "app\\hfs.exe", "build.ps1 does not require app\\hfs.exe in the installer stage")
+require(build_ps1, "Write-HeadlessStage", "build.ps1 has no optional headless staging function")
+require(build_ps1, "headless\\hfs.exe", "build.ps1 does not require the staged headless payload")
+require(build_ps1, "hifishifter-hfs.cmd", "build.ps1 does not create the unambiguous command alias")
+require(build_ps1, "/DHEADLESS_DIR=", "build.ps1 does not pass HEADLESS_DIR to the installer")
+
+nsi = read("scripts/release/merged-installer.nsi")
+require(nsi, "HFS_COMPONENT_HFS", "merged-installer.nsi has no Headless CLI component")
+require(nsi, "HEADLESS_DIR", "merged-installer.nsi does not consume the headless payload")
+require(nsi, "$INSTDIR\\bin", "merged-installer.nsi does not install the CLI into bin")
 
 package_sh = read("scripts/build/unix/package.sh")
 require(
@@ -54,12 +62,14 @@ require(
     "scripts/build/headless/unix/build.sh",
     "package.sh does not call the headless build script",
 )
-require(package_sh, "Contents/MacOS/hfs", "package.sh does not put hfs in the macOS App bundle")
-require(package_sh, "stage/app/hfs", "package.sh does not stage hfs for the Linux payload")
-require(package_sh, '"$work/hfs"', "package.sh does not ship hfs in the Linux portable bundle")
+require(package_sh, "Contents/MacOS/hfs", "package.sh is missing the macOS hfs binary")
+require(package_sh, "/usr/local/bin/hifishifter-hfs", "package.sh does not stage the macOS CLI launcher")
+require(package_sh, "macos_component_pkg hfs", "package.sh does not build the macOS hfs component")
+require(package_sh, "stage/app/hifishifter-hfs", "package.sh does not stage hifishifter-hfs for Linux")
+require(package_sh, '"$work/hifishifter-hfs"', "package.sh does not ship hifishifter-hfs in the Linux portable bundle")
 
 linux_appimage = read("scripts/build/linux-appimage.sh")
-require(linux_appimage, "usr/bin/hfs", "linux-appimage.sh does not require usr/bin/hfs")
+require(linux_appimage, "usr/bin/hifishifter-hfs", "linux-appimage.sh does not require usr/bin/hifishifter-hfs")
 require(
     linux_appimage,
     "scripts/build/headless/unix/build.sh",
@@ -67,19 +77,31 @@ require(
 )
 
 linux_packages = read("scripts/release/linux-packages/build.sh")
-require(linux_packages, "/usr/bin/hfs", "linux-packages contents_app does not install /usr/bin/hfs")
+require(linux_packages, "contents_hfs", "linux-packages has no contents_hfs")
+require(linux_packages, "/usr/bin/hifishifter-hfs", "linux-packages contents_hfs does not install hifishifter-hfs")
+require(linux_packages, "hifishifter-hfs", "linux-packages does not build the hifishifter-hfs package")
 
 install_user = read("scripts/release/linux-portable/install-user.sh")
-require(install_user, "$HFS_BIN_DIR/hfs", "install-user.sh does not install ~/.local/bin/hfs")
+require(install_user, "hifishifter-hfs", "install-user.sh does not install ~/.local/bin/hifishifter-hfs")
+require(install_user, "has_component hfs", "install-user.sh does not make the headless CLI an optional component")
 
 workflow = read(".github/workflows/build.yml")
 require(workflow, "hifishifter-headless", "build.yml does not build hifishifter-headless")
 require(workflow, "tauri.conf.windows-arm64.json", "build.yml does not use the arm64 hfs resource config")
 require(workflow, "Contents/MacOS/hfs", "build.yml does not assert the macOS hfs payload")
-require(workflow, "/usr/bin/hfs", "build.yml does not assert the Linux /usr/bin/hfs payload")
+require(workflow, "/usr/bin/hifishifter-hfs", "build.yml does not assert the Linux hifishifter-hfs payload")
+require(workflow, "usr/local/bin/hifishifter-hfs", "build.yml does not assert the macOS hifishifter-hfs launcher")
 
 arm64_conf = read("backend/src-tauri/tauri.conf.windows-arm64.json")
 require(arm64_conf, "hfs.exe", "tauri.conf.windows-arm64.json does not declare the hfs.exe resource")
+require(arm64_conf, "installerHooks", "tauri.conf.windows-arm64.json does not wire the headless CLI choice hook")
+
+arm64_hook = read("scripts/release/windows-arm64-headless-hook.nsh")
+require(arm64_hook, "NSIS_HOOK_PREINSTALL", "the arm64 headless hook does not ask before installing")
+require(arm64_hook, "NSIS_HOOK_POSTINSTALL", "the arm64 headless hook cannot remove a declined CLI")
+
+macos_generator = read("scripts/release/build-macos-pkg.mjs")
+require(macos_generator, "installer_component_hfs", "the macOS installer does not offer the Headless CLI choice")
 
 headless_manifest = read("backend/hifishifter-headless/Cargo.toml")
 require(

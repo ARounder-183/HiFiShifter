@@ -4,11 +4,14 @@
 
 ## 安装位置
 
-`hfs` 随安装包分发，不需要单独下载：
+`hfs` 随安装包分发，不需要单独下载。各安装器都把「Headless CLI（hfs）」做成了**可选组件，默认勾选**：
 
-- Windows：`<安装目录>\hfs.exe`（与 `HiFiShifter.exe` 同目录）；便携 zip 根目录也有。
-- macOS：`HiFiShifter.app/Contents/MacOS/hfs`。
-- Linux：deb/rpm 安装到 `/usr/bin/hfs`；AppImage 内为 `usr/bin/hfs`；便携包安装到 `~/.local/bin/hfs`。
+- Windows x64：`<安装目录>\bin\hfs.exe`。安装器的 Headless CLI 组件会把 `hfs.exe` 和它需要的 `vslib_x64.dll`、`SoundTouchDLL.dll`、`DirectML.dll` 一起放进 `bin\`；便携 zip 也是 `HiFiShifter\bin\hfs.exe`。把 `<安装目录>\bin` 加入 PATH 即可在终端里用 `hfs`——这个目录里只有 CLI，不要把安装根目录加进 PATH。`bin\` 里另有 `hifishifter-hfs.cmd` 作为无歧义别名。
+- Windows arm64：App-only 安装器同样提供可选的 Headless CLI（默认勾选；Tauri 模板没有组件页，改为安装前以默认 Yes 的确认框询问），安装到 `<安装目录>\bin\hfs.exe`。
+- macOS：安装器的 Headless CLI 组件会在 `/usr/local/bin/hifishifter-hfs` 放一个启动脚本，调用 App 内的 `HiFiShifter.app/Contents/MacOS/hfs`。
+- Linux：deb/rpm 的独立 `hifishifter-hfs` 包（`hifishifter` 的推荐依赖，默认会装）提供 `/usr/bin/hifishifter-hfs`；AppImage 内为 `usr/bin/hifishifter-hfs`；便携包安装到 `~/.local/bin/hifishifter-hfs`（安装时用 `--components` 可去掉 `hfs`）。
+
+Linux 的命令名是 `hifishifter-hfs` 而不是 `hfs`：Debian/Ubuntu 的 `hfsutils` 包拥有 `/usr/bin/hfs`，同名会让包无法安装。Windows 的 `bin\hifishifter-hfs.cmd` 与 macOS 的 `hifishifter-hfs` 是与之一致的无歧义入口。
 
 模型与 App 共用同一份（共享模型库或 App 自带的 `models/`）。`--models-dir` / `HIFISHIFTER_MODELS_DIR` 可显式覆盖；
 `hfs describe --check` 会报告当前解析到的模型目录与来源。

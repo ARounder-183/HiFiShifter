@@ -9,8 +9,8 @@
 #
 # The packaging scripts call this so every distribution carries an `hfs` built
 # from the same workspace revision as the App:
-#   Linux   AppImage usr/bin/hfs, deb/rpm /usr/bin/hfs
-#   macOS   HiFiShifter.app/Contents/MacOS/hfs
+#   Linux   AppImage usr/bin/hifishifter-hfs, deb/rpm /usr/bin/hifishifter-hfs
+#   macOS   HiFiShifter.app/Contents/MacOS/hfs (plus /usr/local/bin launcher in the pkg)
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 

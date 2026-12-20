@@ -2555,6 +2555,7 @@ export const enUS = {
     installer_component_vst3: "VST3",
     installer_component_clap: "CLAP",
     installer_component_models: "Model library",
+    installer_component_hfs: "Headless CLI (hfs)",
     installer_component_shortcuts: "Shortcuts",
     installer_component_file_assoc: "File association (.hshp/.hsp)",
     installer_component_models_install: "Installing model library...",
@@ -2566,6 +2567,8 @@ export const enUS = {
         "VST3 plug-in (ARA + Capture). Installed into the VST3 folder you choose next.",
     installer_desc_clap: "CLAP plug-in (ARA + Capture). Installed into the CLAP folder you choose.",
     installer_desc_models: "Model weights shared by the app and all plug-ins. Stored once.",
+    installer_desc_hfs:
+        "Command-line mode for scripted editing and MCP. Installs hfs into the bin subfolder; add that folder to PATH to use it from any terminal.",
     installer_desc_shortcuts: "Adds a Start menu entry and a desktop icon.",
     installer_desc_file_assoc: "Open HiFiShifter project files with HiFiShifter by default.",
     installer_fileassoc_type_name: "HiFiShifter Project",
@@ -2606,7 +2609,7 @@ export const enUS = {
         "This installer puts the HiFiShifter app, its VST3 and CLAP plug-ins, and the shared model library on this Mac.\nQuit HiFiShifter and every DAW that has loaded the plug-ins before you continue.\nThe model library is installed once and shared by the app and all plug-ins. It is required: the app has no separate model download.\nThe NSF-HiFiGAN weights are CC BY-NC-SA 4.0, non-commercial use only; see LICENSE.",
     installer_macos_readme_title: "What gets installed",
     installer_macos_readme_body:
-        "/Applications/HiFiShifter.app - the standalone editor.\n/Library/Application Support/HiFiShifter - the shared model library, LICENSE and third-party licenses.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 - the VST3 plug-in (ARA + Capture).\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap - the CLAP plug-in (ARA + Capture).\nRestart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nTo remove all of it later, open Uninstall HiFiShifter.app in /Applications.",
+        "/Applications/HiFiShifter.app - the standalone editor.\n/Library/Application Support/HiFiShifter - the shared model library, LICENSE and third-party licenses.\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 - the VST3 plug-in (ARA + Capture).\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap - the CLAP plug-in (ARA + Capture).\nRestart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nTo remove all of it later, open Uninstall HiFiShifter.app in /Applications.\n/usr/local/bin/hifishifter-hfs - the headless command line (optional choice).",
     installer_macos_conclusion_title: "HiFiShifter is installed",
     installer_macos_conclusion_body:
         "Restart your DAW, or rescan plug-ins inside it, so it finds HiFiShifter.\nThe app is in /Applications. To uninstall later, open Uninstall HiFiShifter.app in /Applications.",
@@ -2616,6 +2619,8 @@ export const enUS = {
         "CLAP plug-in (ARA + Capture). Installed into /Library/Audio/Plug-Ins/CLAP.",
     installer_macos_desc_models_required:
         "Required: the app and every plug-in read this one copy, and there is no separate model download.",
+    installer_macos_desc_hfs:
+        "Headless command line (hfs) for scripted editing and MCP. Adds the hifishifter-hfs command to /usr/local/bin.",
     installer_macos_uninstall_welcome_title: "Uninstall HiFiShifter",
     installer_macos_uninstall_welcome_body:
         "This removes the app, the VST3 and CLAP plug-ins, the shared model library, and the caches and logs this Mac has.\nQuit HiFiShifter and every DAW that has loaded the plug-ins before you continue.\nYour projects (.hshp/.hsp), your audio files, your settings and any model files you added yourself are kept.",

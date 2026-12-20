@@ -228,9 +228,10 @@ if ($Target -eq 'All' -or $Target -eq 'App') {
 # ── Headless CLI (hfs) ──────────────────────────────────────────────────────
 #
 # `hfs` is a separate console binary: the App is a GUI-subsystem executable that
-# needs WebView2, while hfs must run with no window at all. It ships next to
-# HiFiShifter.exe in both the installer and the portable zip, built from the same
-# workspace and profile as the App.
+# needs WebView2, while hfs must run with no window at all. The installer offers it
+# as an optional (default-checked) component and the portable zip carries it; both
+# put it in bin\ through Write-HeadlessStage, built from the same workspace and
+# profile as the App.
 if ($Target -eq 'All' -or $Target -eq 'App') {
     $headlessBuild = @('build', '--manifest-path', 'backend\Cargo.toml', '-p', 'hifishifter-headless')
     if ($Configuration -eq 'Release') { $headlessBuild += '--release' }
@@ -428,8 +429,6 @@ function Write-AppPayload {
     $app = Join-Path $stage 'app'
     Reset-Directory $app
     Copy-Item "$built\HiFiShifter.exe" $app
-    Copy-Item "$built\hfs.exe" $app
-    Assert-SameBytes "$built\hfs.exe" (Join-Path $app 'hfs.exe')
     # Runtime DLLs and "which modules belong to the plugin payload" are decided in one place,
     # Copy-AppRuntimeDlls, shared with the portable zip (previously written in two places; adding
     # CLAP only updated one of them).
@@ -438,6 +437,27 @@ function Write-AppPayload {
     Copy-Item "$modelsSource\models.json" "$app\models"
     Write-McpDocs $app
     Write-Host "App payload: $app" -ForegroundColor Green
+}
+
+function Write-HeadlessStage {
+    # [Why the CLI gets its own staging directory] `hfs` is an optional component, so it
+    # cannot ride in the App payload (which is always installed). It goes to `bin\` because
+    # adding the install root to PATH exposes HiFiShifter.exe and every runtime DLL; a bin
+    # directory gives the user a folder that contains only the CLI. The App root keeps a copy
+    # of the same DLLs -- the license does not allow making hfs self-contained.
+    $headless = Join-Path $stage 'headless'
+    Reset-Directory $headless
+    foreach ($name in @('hfs.exe', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll')) {
+        $source = Join-Path $built $name
+        if (!(Test-Path -LiteralPath $source)) { throw "missing headless dependency: $source" }
+        Copy-Item -LiteralPath $source -Destination (Join-Path $headless $name)
+    }
+    Assert-SameBytes "$built\hfs.exe" (Join-Path $headless 'hfs.exe')
+    # An unambiguous command name for scripts when another `hfs` is earlier in PATH.
+    # A .cmd shim is the conventional Windows answer (npm, VS Code) and costs no bytes.
+    [IO.File]::WriteAllText((Join-Path $headless 'hifishifter-hfs.cmd'),
+        "@echo off`r`n`"%~dp0hfs.exe`" %*`r`n", (New-Object Text.UTF8Encoding($false)))
+    Write-Host "Headless CLI payload: $headless" -ForegroundColor Green
 }
 
 function Write-Vst3Stage {
@@ -597,6 +617,7 @@ function Get-WebView2Bootstrapper {
 }
 
 if ($Target -eq 'All' -or $Target -eq 'App') { Write-AppPayload }
+if ($Target -eq 'All' -or $Target -eq 'App') { Write-HeadlessStage }
 if ($Target -eq 'All' -or $Target -eq 'Plugin') { Write-Vst3Stage }
 if ($Target -eq 'All' -or $Target -eq 'Plugin' -or $Target -eq 'Clap') { Write-ClapStage }
 
@@ -611,7 +632,7 @@ if ($Target -eq 'All') {
 }
 
 if ($Target -eq 'Installer') {
-    foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'app\hfs.exe', 'app\docs\mcp.md', 'app\skills\hfs-use\SKILL.md', 'vst3\Contents\Resources\bin\hfs-mcp-bridge.exe', 'HiFiShifter-resources\bin\hfs-mcp-bridge.exe') {
+    foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'headless\hfs.exe', 'headless\vslib_x64.dll', 'headless\SoundTouchDLL.dll', 'headless\DirectML.dll', 'headless\hifishifter-hfs.cmd', 'app\docs\mcp.md', 'app\skills\hfs-use\SKILL.md', 'vst3\Contents\Resources\bin\hfs-mcp-bridge.exe', 'HiFiShifter-resources\bin\hfs-mcp-bridge.exe') {
         if (!(Test-Path (Join-Path $stage $required))) {
             throw "dist\_stage\installer is missing ${required}: run .\scripts\build\build.ps1 -Target All first"
         }
@@ -680,6 +701,7 @@ if ($Target -eq 'All' -or $Target -eq 'Installer') {
         "/DMODELS_DIR=$(Join-Path $stage 'models')" `
         "/DMODELS_VERSION=$modelsVersion" `
         "/DMODELS_VERIFY=$(Join-Path $stage 'models-verify.nsh')" `
+        "/DHEADLESS_DIR=$(Join-Path $stage 'headless')" `
         "/DHFS_LICENSE=$(Join-Path $stage 'LICENSE')" `
         "/DHFS_LICENSE_PAGE=$(Join-Path $stage 'license-page.txt')" `
         "/DHFS_LICENSES=$(Join-Path $stage 'licenses')" `
@@ -702,9 +724,12 @@ if ($Target -ne 'All') {
 $portable = Join-Path $dist 'HiFiShifter'
 Reset-Directory $portable
 Copy-Item "$built\HiFiShifter.exe" $portable
-Copy-Item "$built\hfs.exe" $portable
 # Same criterion as the installer's App payload: plugin modules do not ship with the standalone App.
 Copy-AppRuntimeDlls $portable
+# The headless CLI sits in bin\ just like the installer: adding this folder to PATH
+# does not expose the GUI and all the runtime DLLs.
+New-Item -ItemType Directory -Force (Join-Path $portable 'bin') | Out-Null
+Copy-Item (Join-Path $stage 'headless\*') (Join-Path $portable 'bin')
 Copy-Item $modelsSource "$portable\models" -Recurse
 Copy-Item $licenses $portable -Recurse
 Write-McpDocs $portable

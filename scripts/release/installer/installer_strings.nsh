@@ -5,7 +5,7 @@
 ; scripts/checks/check-product-consistency.ps1 fails on the mismatch.
 
 ; Languages: en-US→English, zh-CN→SimpChinese, zh-TW→TradChinese, ja-JP→Japanese, ko-KR→Korean
-; Entries: 48 × 5 languages
+; Entries: 50 × 5 languages
 
 ; installer_app_dir_text
 LangString HFS_APP_DIR_TEXT ${LANG_ENGLISH} "Choose the app install folder."
@@ -41,6 +41,13 @@ LangString HFS_COMPONENT_FILE_ASSOC ${LANG_SIMPCHINESE} "文件关联（.hshp/.h
 LangString HFS_COMPONENT_FILE_ASSOC ${LANG_TRADCHINESE} "檔案關聯（.hshp/.hsp）"
 LangString HFS_COMPONENT_FILE_ASSOC ${LANG_JAPANESE} "ファイル関連付け（.hshp/.hsp）"
 LangString HFS_COMPONENT_FILE_ASSOC ${LANG_KOREAN} "파일 연결(.hshp/.hsp)"
+
+; installer_component_hfs
+LangString HFS_COMPONENT_HFS ${LANG_ENGLISH} "Headless CLI (hfs)"
+LangString HFS_COMPONENT_HFS ${LANG_SIMPCHINESE} "无头命令行（hfs）"
+LangString HFS_COMPONENT_HFS ${LANG_TRADCHINESE} "無頭命令列（hfs）"
+LangString HFS_COMPONENT_HFS ${LANG_JAPANESE} "ヘッドレス CLI（hfs）"
+LangString HFS_COMPONENT_HFS ${LANG_KOREAN} "헤드리스 CLI(hfs)"
 
 ; installer_component_models
 LangString HFS_COMPONENT_MODELS ${LANG_ENGLISH} "Model library"
@@ -118,6 +125,13 @@ LangString HFS_DESC_GROUP_PLUGINS ${LANG_SIMPCHINESE} "供 DAW 加载的插件�
 LangString HFS_DESC_GROUP_PLUGINS ${LANG_TRADCHINESE} "供 DAW 載入的外掛格式，依你的 DAW 支援的格式勾選。"
 LangString HFS_DESC_GROUP_PLUGINS ${LANG_JAPANESE} "DAW で読み込むプラグイン形式。お使いの DAW が対応するものを選択。"
 LangString HFS_DESC_GROUP_PLUGINS ${LANG_KOREAN} "DAW에서 불러올 플러그인 형식입니다. 사용하는 DAW가 지원하는 형식을 선택하세요."
+
+; installer_desc_hfs
+LangString HFS_DESC_HFS ${LANG_ENGLISH} "Command-line mode for scripted editing and MCP. Installs hfs into the bin subfolder; add that folder to PATH to use it from any terminal."
+LangString HFS_DESC_HFS ${LANG_SIMPCHINESE} "用于脚本化编辑与 MCP 的命令行模式。把 hfs 装进 bin 子目录；将 bin 加入 PATH 后即可在任意终端使用。"
+LangString HFS_DESC_HFS ${LANG_TRADCHINESE} "用於腳本化編輯與 MCP 的命令列模式。將 hfs 安裝到 bin 子資料夾；把 bin 加入 PATH 後即可在任意終端使用。"
+LangString HFS_DESC_HFS ${LANG_JAPANESE} "スクリプトによる編集と MCP 用のコマンドラインモード。hfs を bin サブフォルダーにインストールします。PATH にそのフォルダーを追加すると、任意のターミナルから使えます。"
+LangString HFS_DESC_HFS ${LANG_KOREAN} "스크립트 편집 및 MCP용 명령줄 모드입니다. hfs를 bin 하위 폴더에 설치합니다. 해당 폴더를 PATH에 추가하면 어느 터미널에서나 사용할 수 있습니다."
 
 ; installer_desc_models
 LangString HFS_DESC_MODELS ${LANG_ENGLISH} "Model weights shared by the app and all plug-ins. Stored once."

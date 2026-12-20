@@ -1,7 +1,12 @@
 {
   "bundle": {
     "resources": {
-      "../target/dist/hfs.exe": "hfs.exe"
+      "../target/dist/hfs.exe": "bin/hfs.exe"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "../../scripts/release/windows-arm64-headless-hook.nsh"
+      }
     }
   }
 }
