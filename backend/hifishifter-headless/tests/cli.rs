@@ -896,7 +896,7 @@ fn shell_completions_are_generated_from_the_command_tree() {
 #[test]
 fn log_level_writes_json_lines_to_stderr_only() {
     let fx = Fx::new();
-    let out = fx.run(&["--log-level", "info", "describe"]);
+    let out = fx.run(&["--log-level", "medium", "describe"]);
     assert_eq!(out.status, 0);
     assert!(serde_json::from_str::<Value>(&out.stdout).is_ok(), "stdout must stay one JSON envelope");
     assert!(

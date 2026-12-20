@@ -15,6 +15,7 @@ tend to rot silently:
     --keep-temp / --prepare) do not come back.
 """
 
+import json
 import os
 import re
 import sys
@@ -23,6 +24,8 @@ CHECKS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(CHECKS_DIR, "..", ".."))
 HFS_RS = os.path.join(REPO_ROOT, "backend", "hifishifter-headless", "src", "bin", "hfs.rs")
 DOC = os.path.join(REPO_ROOT, "docs", "headless-cli.md")
+LOCALES_DIR = os.path.join(REPO_ROOT, "backend", "hifishifter-headless", "locales")
+LOCALE_FILES = ("en-US.json", "zh-TW.json", "ja-JP.json", "ko-KR.json")
 
 CLAP_BUILTIN_FLAGS = {"--help", "--version"}
 DEAD_FLAGS = ("--temp-dir", "--cache-dir", "--keep-temp", "--prepare")
@@ -142,13 +145,38 @@ def main():
         if pattern in source:
             failures.append(f"no-op pattern '{pattern}' found in hfs.rs")
 
+    # 5) the non-zh-CN locale catalogs must be a closed, non-empty set.
+    catalogs = {}
+    for name in LOCALE_FILES:
+        path = os.path.join(LOCALES_DIR, name)
+        if not os.path.isfile(path):
+            failures.append(f"missing CLI locale catalog: {name}")
+            continue
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        catalogs[name] = data
+        if not isinstance(data, dict) or not data:
+            failures.append(f"CLI locale catalog {name} is empty")
+        elif any(not str(value).strip() for value in data.values()):
+            failures.append(f"CLI locale catalog {name} has empty translations")
+    if len(catalogs) == len(LOCALE_FILES):
+        first = set(catalogs[LOCALE_FILES[0]])
+        for name in LOCALE_FILES[1:]:
+            missing = first - set(catalogs[name])
+            extra = set(catalogs[name]) - first
+            if missing or extra:
+                failures.append(
+                    f"CLI locale catalog {name} key set differs: missing={sorted(missing)[:3]} extra={sorted(extra)[:3]}"
+                )
+
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}")
         return 1
     print(
         f"headless CLI surface OK: {len(source_flags)} long flags documented, "
-        "all args have help text, all commands have doc comments"
+        "all args have help text, all commands have doc comments, "
+        f"{len(LOCALE_FILES)} locale catalogs aligned"
     )
     return 0
 

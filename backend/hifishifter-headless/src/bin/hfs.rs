@@ -58,8 +58,8 @@ struct Cli {
     /// 界面语言（zh-CN / zh-TW / en-US / ja-JP / ko-KR；默认跟随已保存的 App 语言）
     #[arg(long, global = true, value_enum, value_name = "LOCALE")]
     lang: Option<hifishifter_headless::cli_i18n::Locale>,
-    /// 日志级别：off / error / warn / info / debug（写到 stderr）
-    #[arg(long = "log-level", global = true, value_enum, value_name = "LEVEL", default_value = "warn")]
+    /// 日志级别：off / low / medium / high（同 App 的日志档位；写到 stderr）
+    #[arg(long = "log-level", global = true, value_enum, value_name = "LEVEL", default_value = "low")]
     log_level: LogLevelArg,
     /// 进度事件：off（默认）或 stderr（JSON Lines 写 stderr）
     #[arg(long, global = true, value_enum, value_name = "MODE", default_value = "off")]
@@ -195,20 +195,18 @@ impl CompletionShell {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum LogLevelArg {
     Off,
-    Error,
-    Warn,
-    Info,
-    Debug,
+    Low,
+    Medium,
+    High,
 }
 
 impl LogLevelArg {
-    fn to_filter(self) -> log::LevelFilter {
+    fn to_verbosity(self) -> hifishifter_kernel::log_policy::LogVerbosity {
         match self {
-            Self::Off => log::LevelFilter::Off,
-            Self::Error => log::LevelFilter::Error,
-            Self::Warn => log::LevelFilter::Warn,
-            Self::Info => log::LevelFilter::Info,
-            Self::Debug => log::LevelFilter::Debug,
+            Self::Off => hifishifter_kernel::log_policy::LogVerbosity::Off,
+            Self::Low => hifishifter_kernel::log_policy::LogVerbosity::Low,
+            Self::Medium => hifishifter_kernel::log_policy::LogVerbosity::Medium,
+            Self::High => hifishifter_kernel::log_policy::LogVerbosity::High,
         }
     }
 }
@@ -938,7 +936,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     config.isolated = isolated;
     config.timeout_secs = timeout_secs;
     config.allow_edit = true;
-    hifishifter_headless::cli_log::init(log_level.to_filter());
+    hifishifter_headless::cli_log::init(log_level.to_verbosity());
     hifishifter_headless::cli_progress::set_enabled(progress == ProgressMode::Stderr);
     log::info!("hfs command starting (workspace={})", config.workspace.display());
 

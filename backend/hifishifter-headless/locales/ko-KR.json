@@ -143,6 +143,6 @@
   "目标 shell": "대상 셸",
   "已输入的命令行词（最后一个为当前词）": "지금까지 입력한 명령줄 단어(마지막이 현재 단어)",
   "输出：shell 补全脚本（纯文本，非 JSON）。": "출력: 셸 완성 스크립트(일반 텍스트, JSON 아님).",
-  "日志级别：off / error / warn / info / debug（写到 stderr）": "로그 수준: off / error / warn / info / debug(stderr에 출력)",
-  "进度事件：off（默认）或 stderr（JSON Lines 写 stderr）": "진행 이벤트: off(기본값) 또는 stderr(JSON Lines를 stderr에 출력)"
+  "进度事件：off（默认）或 stderr（JSON Lines 写 stderr）": "진행 이벤트: off(기본값) 또는 stderr(JSON Lines를 stderr에 출력)",
+  "日志级别：off / low / medium / high（同 App 的日志档位；写到 stderr）": "로그 수준: off / low / medium / high(App과 같은 단계, stderr에 출력)"
 }

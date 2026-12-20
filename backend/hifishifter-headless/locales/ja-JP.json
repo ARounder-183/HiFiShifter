@@ -143,6 +143,6 @@
   "目标 shell": "対象シェル",
   "已输入的命令行词（最后一个为当前词）": "入力済みのコマンドライン語（最後が現在の語）",
   "输出：shell 补全脚本（纯文本，非 JSON）。": "出力：シェル補完スクリプト（プレーンテキスト、JSON ではない）。",
-  "日志级别：off / error / warn / info / debug（写到 stderr）": "ログレベル：off / error / warn / info / debug（stderr に出力）",
-  "进度事件：off（默认）或 stderr（JSON Lines 写 stderr）": "進捗イベント：off（既定）または stderr（JSON Lines を stderr に出力）"
+  "进度事件：off（默认）或 stderr（JSON Lines 写 stderr）": "進捗イベント：off（既定）または stderr（JSON Lines を stderr に出力）",
+  "日志级别：off / low / medium / high（同 App 的日志档位；写到 stderr）": "ログレベル：off / low / medium / high（App と同じ段階；stderr に出力）"
 }

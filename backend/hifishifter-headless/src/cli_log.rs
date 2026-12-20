@@ -1,26 +1,18 @@
 //! Minimal JSON-lines stderr logger for the one-shot CLI.
 //!
 //! stdout is reserved for the single JSON envelope, so every diagnostic goes
-//! to stderr. `--log-level` controls the threshold; the default is warn.
+//! to stderr. `--log-level` picks one of the App's four verbosity tiers
+//! (`off` / `low` / `medium` / `high`); the default is `low`.
 
-use log::{LevelFilter, Log, Metadata, Record};
+use hifishifter_kernel::log_policy::{LogVerbosity, PolicySource};
+use log::{Log, Metadata, Record};
 use std::io::Write;
 
-pub fn parse_level(text: &str) -> Option<LevelFilter> {
-    match text.trim().to_ascii_lowercase().as_str() {
-        "off" => Some(LevelFilter::Off),
-        "error" => Some(LevelFilter::Error),
-        "warn" | "warning" => Some(LevelFilter::Warn),
-        "info" => Some(LevelFilter::Info),
-        "debug" => Some(LevelFilter::Debug),
-        "trace" => Some(LevelFilter::Trace),
-        _ => None,
-    }
-}
-
-pub fn init(level: LevelFilter) {
+/// Install the stderr logger and apply the CLI's level through the project's
+/// single log-policy authority (never `log::set_max_level` directly).
+pub fn init(verbosity: LogVerbosity) {
     let _ = log::set_logger(&STDERR_LOGGER);
-    log::set_max_level(level);
+    hifishifter_kernel::log_policy::set_current(verbosity, PolicySource::Cli);
 }
 
 struct StderrLogger;
