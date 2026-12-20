@@ -1,6 +1,10 @@
 #[path = "../build-support/product_version.rs"]
 mod product_version;
 
+// 【构建脚本的输出约定】`cargo:warning=` 只留给「确实出了问题、需要人看见」的降级
+// 路径；正常进度用普通 `println!`（cargo 默认不展示，`cargo build -vv` 时才出现）。
+// 见 hifishifter-kernel/build.rs 的同一段说明。
+
 /// **目标**操作系统的编译期事实。
 ///
 /// 【为什么不能写 `cfg!(target_os = ...)`】build script 是给**宿主**编译的，所以
@@ -158,7 +162,7 @@ fn stage_ort_linux_so() {
         let dst = staging_dir.join(&name);
         if std::fs::read(&dst).ok().as_deref() == Some(src_bytes.as_slice()) {
             println!(
-                "cargo:warning=[ort] {} unchanged, skipping write",
+                "[ort] {} unchanged, skipping write",
                 dst.display()
             );
             continue;
@@ -185,7 +189,7 @@ fn stage_ort_linux_so() {
             continue;
         }
         println!(
-            "cargo:warning=[ort] staged {} to {}",
+            "[ort] staged {} to {}",
             path.display(),
             dst.display()
         );
@@ -194,7 +198,7 @@ fn stage_ort_linux_so() {
 
     if staged == 0 {
         println!(
-            "cargo:warning=[ort] no ORT shared libraries staged from {} (expected on Linux)",
+            "[ort] no ORT shared libraries staged from {} (expected on Linux)",
             target_dir.display()
         );
     }
@@ -234,7 +238,7 @@ fn main() {
         // 留在这里会让插件单独链接内核时报链接错误。
         // 内核是 app 的依赖，所以 app 的最终链接仍会带上这些库。
     } else {
-        println!("cargo:warning=[build.rs] Skipping native library builds (HIFISHIFTER_SKIP_NATIVE_BUILD=1)");
+        println!("[build.rs] Skipping native library builds (HIFISHIFTER_SKIP_NATIVE_BUILD=1)");
         // Create placeholder files so tauri_build resource validation passes
         for placeholder in &[
             "third_party/soundtouch-static/soundtouch/SoundTouchDLL.dll",
@@ -289,7 +293,24 @@ fn main() {
     // platform-specific merges (tauri.windows.conf.json, tauri.linux.conf.json),
     // and copies bundle.macOS.frameworks for darwin targets. All referenced
     // files must exist before this call.
-    tauri_build::build();
+    //
+    // [Why the env var is consumed here] tauri-cli sets the deprecated
+    // STATIC_VCRUNTIME=true on every `tauri build` (it is absent for a bare
+    // `cargo build`). tauri-build still honours it but prints a deprecation warning
+    // on every build; the supported replacement is WindowsAttributes::static_vc_runtime.
+    // Take the value over and pass it explicitly: behaviour is unchanged (static CRT),
+    // the build log is clean, and without the variable nothing changes — the config
+    // field build.windows.staticVCRuntime stays authoritative.
+    let mut tauri_attributes = tauri_build::Attributes::new();
+    if let Some(static_vc_runtime) = std::env::var_os("STATIC_VCRUNTIME") {
+        std::env::remove_var("STATIC_VCRUNTIME");
+        tauri_attributes = tauri_attributes.windows_attributes(
+            tauri_build::WindowsAttributes::new().static_vc_runtime(static_vc_runtime != "false"),
+        );
+    }
+    if let Err(error) = tauri_build::try_build(tauri_attributes) {
+        panic!("tauri-build failed: {error:#}");
+    }
 
     // ── Windows: comctl32!TaskDialogIndirect v6 manifest vs. delay-load ─────
     // The dependency tree (winit/tauri dialog) statically imports
@@ -374,7 +395,7 @@ fn build_frontend() {
     let dist_dir = frontend_dir.join("dist");
 
     if !frontend_dir.exists() {
-        println!("cargo:warning=[Frontend] frontend 目录不存在，跳过前端构建");
+        println!("[Frontend] frontend 目录不存在，跳过前端构建");
         return;
     }
 
@@ -390,18 +411,18 @@ fn build_frontend() {
     let skip_frontend = std::env::var("HIFISHIFTER_SKIP_FRONTEND_BUILD").unwrap_or_default();
     if skip_frontend == "1" {
         println!(
-            "cargo:warning=[Frontend] HIFISHIFTER_SKIP_FRONTEND_BUILD=1 -> skipping frontend build"
+            "[Frontend] HIFISHIFTER_SKIP_FRONTEND_BUILD=1 -> skipping frontend build"
         );
         return;
     }
 
     // dist 已存在则跳过，避免每次编译都重新构建前端
     if dist_dir.exists() {
-        println!("cargo:warning=[Frontend] dist 已存在，跳过构建（删除 frontend/dist 可强制重建）");
+        println!("[Frontend] dist 已存在，跳过构建（删除 frontend/dist 可强制重建）");
         return;
     }
 
-    println!("cargo:warning=[Frontend] 正在构建前端，请稍候...");
+    println!("[Frontend] 正在构建前端，请稍候...");
 
     // 【这一处刻意用宿主判据】npm 是**在构建机上跑**的，与目标平台无关：
     // 在 Windows 上交叉编译 Android 包，仍然要调用 Windows 的 `npm.cmd`。
@@ -420,7 +441,7 @@ fn build_frontend() {
 
     match status {
         Ok(s) if s.success() => {
-            println!("cargo:warning=[Frontend] 前端构建成功");
+            println!("[Frontend] 前端构建成功");
         }
         Ok(s) => {
             panic!("[Frontend] 前端构建失败，退出码: {:?}", s.code());
@@ -500,13 +521,13 @@ fn copy_directml_dll() {
             );
         } else {
             println!(
-                "cargo:warning=[ort] copied DirectML.dll ({} bytes) to {}",
+                "[ort] copied DirectML.dll ({} bytes) to {}",
                 src_bytes.len(),
                 dll_dst.display()
             );
         }
     } else {
-        println!("cargo:warning=[ort] DirectML.dll resource unchanged, skipping write");
+        println!("[ort] DirectML.dll resource unchanged, skipping write");
     }
 }
 
@@ -583,7 +604,7 @@ fn stage_ort_macos_dylibs() {
         let dst_bytes = std::fs::read(&dst).unwrap_or_default();
         if src_bytes == dst_bytes {
             println!(
-                "cargo:warning=[ort] {} unchanged, skipping write",
+                "[ort] {} unchanged, skipping write",
                 dst.display()
             );
             continue;
@@ -610,7 +631,7 @@ fn stage_ort_macos_dylibs() {
             continue;
         }
         println!(
-            "cargo:warning=[ort] staged {} to {}",
+            "[ort] staged {} to {}",
             path.display(),
             dst.display()
         );
@@ -623,12 +644,12 @@ fn stage_ort_macos_dylibs() {
 
     if staged == 0 {
         println!(
-            "cargo:warning=[ort] no ORT dylibs found in {} (expected on macOS ARM64)",
+            "[ort] no ORT dylibs found in {} (expected on macOS ARM64)",
             target_dir.display()
         );
     } else {
         println!(
-            "cargo:warning=[ort] staged {} ORT dylib(s) into {}",
+            "[ort] staged {} ORT dylib(s) into {}",
             staged,
             staging_dir.display()
         );
@@ -658,7 +679,7 @@ fn normalize_macos_dylib(path: &std::path::Path, staging_dir: &std::path::Path) 
     if let Ok(status) = id_status {
         if status.success() {
             println!(
-                "cargo:warning=[ort] set install name {} on {}",
+                "[ort] set install name {} on {}",
                 install_name,
                 path.display()
             );
@@ -711,7 +732,7 @@ fn normalize_macos_dylib(path: &std::path::Path, staging_dir: &std::path::Path) 
         if let Ok(status) = change_status {
             if status.success() {
                 println!(
-                    "cargo:warning=[ort] rewrote dependency {} -> {} in {}",
+                    "[ort] rewrote dependency {} -> {} in {}",
                     old,
                     new,
                     path.display()
@@ -1075,7 +1096,7 @@ fn generate_coreml_model_variant() {
     let src = manifest.join("resources/models/nsf_hifigan/pc_nsf_hifigan.onnx");
     let dst = manifest.join("resources/models/nsf_hifigan/pc_nsf_hifigan_coreml.onnx");
     if !src.is_file() {
-        println!("cargo:warning=[build.rs] pc_nsf_hifigan.onnx not found; skipping CoreML variant");
+        println!("[build.rs] pc_nsf_hifigan.onnx not found; skipping CoreML variant");
         return;
     }
     let patch_path = manifest.join("resources/models/nsf_hifigan/coreml_pads_patch.txt");
@@ -1097,7 +1118,7 @@ fn generate_coreml_model_variant() {
     }
     match rewrite_coreml_model(&src, &dst) {
         Ok(()) => println!(
-            "cargo:warning=[build.rs] generated CoreML model variant: {}",
+            "[build.rs] generated CoreML model variant: {}",
             dst.display()
         ),
         Err(e) => println!("cargo:warning=[build.rs] failed to generate CoreML model variant: {e}"),
@@ -1128,7 +1149,7 @@ fn allow_missing_models_in_dev_build() {
     }
     if required.iter().any(|rel| !manifest.join(rel).exists()) {
         println!(
-            "cargo:warning=[build.rs] model weights missing in profile={profile}; overriding TAURI_CONFIG bundle.resources=[] for dev/test build (release/dist still require scripts/setup/fetch-models.py)"
+            "[build.rs] model weights missing in profile={profile}; overriding TAURI_CONFIG bundle.resources=[] for dev/test build (release/dist still require scripts/setup/fetch-models.py)"
         );
         std::env::set_var("TAURI_CONFIG", r#"{"bundle":{"resources":[]}}"#);
     }

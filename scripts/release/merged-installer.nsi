@@ -516,6 +516,12 @@ Function HfsVst3PageLeave
   ${EndIf}
 FunctionEnd
 
+; [Why the whole block is guarded] HFS_HOST_GUARD exists only in the release branch: test mode
+; deliberately skips the host checks (see the HFS_TEST_MODE comment at the top). If the
+; functions were still compiled in test mode, NSIS would emit "function not referenced"
+; warnings for them—noise for a branch that is supposed to stay warning-free.
+!ifdef HFS_HOST_GUARD
+
 ; ── Host-running check (run on both install and uninstall) ─────────────
 ;
 ; [Why processes are no longer enumerated by DAW name] This project aims to work with every
@@ -596,6 +602,8 @@ Function un.HfsHostModuleProbe
     StrCpy $0 1
   ${EndIf}
 FunctionEnd
+
+!endif
 
 
 ; ── File associations: uninstall unbinds only this install ─────────────

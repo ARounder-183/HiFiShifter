@@ -225,8 +225,19 @@ $nsisArgs = @(
     "/DHFS_ICON=$(Join-Path $root 'backend\src-tauri\icons\icon.ico')",
     (Join-Path $root 'scripts\release\merged-installer.nsi')
 )
-& $makensis @nsisArgs
-if ($LASTEXITCODE) { throw "test-mode installer failed to compile (exit code $LASTEXITCODE)" }
+$nsisOutput = @(& $makensis @nsisArgs 2>&1 | ForEach-Object { "$_" })
+$nsisExit = $LASTEXITCODE
+$nsisOutput | ForEach-Object { Write-Host $_ }
+if ($nsisExit) { throw "test-mode installer failed to compile (exit code $nsisExit)" }
+# [Why warnings fail the gate] A test-mode compile used to emit "warning 6010: function not
+# referenced" for the host-guard helpers that only the release branch compiles. Warnings hide
+# the next real defect and are exactly what the gate is supposed to notice, so pin the state
+# rather than letting it silently regress.
+$nsisWarnings = @($nsisOutput | Where-Object { $_ -match '^warning\s+\d+:' })
+if ($nsisWarnings.Count -gt 0) {
+    $details = $nsisWarnings -join [Environment]::NewLine
+    throw "test-mode installer compiled with NSIS warnings:$([Environment]::NewLine)$details"
+}
 
 # Test-mode install root: InstallDir = %LOCALAPPDATA%\HiFiShifterInstallerTest\App
 $testRoot = Join-Path $env:LOCALAPPDATA 'HiFiShifterInstallerTest'

@@ -1,5 +1,8 @@
 use super::*;
 use crate::mcp::host::HeadlessMcpHost;
+use hifishifter_mcp::*;
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 
 /// Grant the user permissions a headless test needs. Tests that exercise the
 /// default read-only boundary call `execute_with_host` before granting.

@@ -23,14 +23,11 @@
 //! 后台触发点在 [`request_channel_scan`]：打开工程后跑一遍，跑完才请求后台
 //! 预渲染 —— 顺序很重要，否则先渲染出来的结果会被随后的折叠全部失效掉。
 
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tauri::{Emitter, Manager};
 
-use crate::channel_decision;
-use crate::channel_policy::{self, AppliedResolution, ChannelResolution, ChannelScanOutcome};
-use crate::config::ChannelImportPolicy;
+use crate::channel_policy::{self, AppliedResolution};
 use crate::state::AppState;
 
 /// 扫描世代号：工程切换时递增，在途的后台扫描据此丢弃结果。
@@ -60,10 +57,7 @@ fn current_generation() -> u64 {
     CHANNEL_SCAN_GENERATION.load(Ordering::Acquire)
 }
 
-pub use hifishifter_kernel::channel_scan::{
-    collect_targets, plan, take_audio_source, PlannedTarget, ScanEligibility, ScanTarget,
-    TargetSelection,
-};
+pub use hifishifter_kernel::channel_scan::{collect_targets, plan, PlannedTarget};
 
 /// 写回结果统计。
 #[derive(Default)]
@@ -330,6 +324,7 @@ fn run_scan_pass(app: &tauri::AppHandle, generation: u64) {
 mod tests {
     use super::*;
     use crate::channel_decision::ChannelDecisionRecord;
+    use crate::channel_policy::ChannelScanOutcome;
     use crate::config::ChannelImportPolicy;
     use crate::state::ClipTake;
 

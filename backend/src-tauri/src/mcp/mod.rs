@@ -6,12 +6,9 @@ mod host;
 
 mod editor;
 
-pub(crate) use hifishifter_editor_service::{
-    draft, export, midi, notebook, path_safety, preview, scope, voicebank, waveform, workspace,
-};
+pub(crate) use hifishifter_editor_service::{draft, path_safety};
 pub(crate) use hifishifter_editor_service::control::{
-    app_executable_path, discovery_dir, permissions_json, AuditEntry, LedgerRecord, McpControl,
-    McpPermissions, McpSession, Running, DEFAULT_SESSION_ID, LEDGER_TTL, SESSION_IDLE_TTL,
+    app_executable_path, discovery_dir, McpControl, McpPermissions, Running, DEFAULT_SESSION_ID,
 };
 
 const DISCOVERY_HEARTBEAT: Duration = Duration::from_secs(15);
@@ -22,19 +19,16 @@ use hifishifter_mcp::{
     server::ServerAuth,
     EditorBackend, EditorRequest,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        Arc,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use hifishifter_mcp::agent_view::GuideSource;
-use hifishifter_mcp::activity::{ActivityLimits, ActivityTracker};
 use tauri::{Emitter, Manager};
 use tokio_util::sync::CancellationToken;
 

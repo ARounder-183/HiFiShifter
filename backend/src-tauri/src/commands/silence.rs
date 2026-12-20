@@ -8,15 +8,13 @@
 // 分析在**不持有时间线锁**的情况下进行（解码是慢 IO）；命令入口先在短锁内
 // 抓取所需 Clip/Take 元数据快照，再逐 Take 解码分析。
 
-use std::collections::HashSet;
-
 use tauri::State;
 
 use crate::models::{
     ClipSilenceReportPayload, RemoveSilenceResultPayload, SilenceAnalyzeResultPayload,
-    SilenceDetectOptionsPayload, SilenceRegionPayload, TimelineStatePayload,
+    SilenceDetectOptionsPayload, TimelineStatePayload,
 };
-use crate::state::{AppState, SilenceRemovalAction, TimelineState};
+use crate::state::{AppState, SilenceRemovalAction};
 
 pub(crate) use hifishifter_kernel::silence_detect::analyze_clips_for_timeline;
 

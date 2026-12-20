@@ -25,6 +25,11 @@
 //! 诊断包里的 commit 一律为空（而键名测试照样全绿）。注入必须发生在**读取者所在的
 //! crate**，这是 `option_env!` 的语义，不是可以绕过的约定。
 
+// 【构建脚本的输出约定】`cargo:warning=` 只留给「确实出了问题、需要人看见」的降级
+// 路径。正常进度（复用缓存、cmake 成功、pin 校验通过……）用普通 `println!`：cargo
+// 默认不展示，`cargo build -vv` 时才原样出现。否则每次构建都被几十行正常路径的
+// WARNING 淹没，真正的告警反而看不见。
+
 #[path = "../build-support/git_info.rs"]
 mod git_info;
 #[path = "../build-support/product_version.rs"]
@@ -139,7 +144,7 @@ fn main() {
     let skip_native = std::env::var("HIFISHIFTER_SKIP_NATIVE_BUILD").unwrap_or_default();
     if skip_native == "1" {
         println!(
-            "cargo:warning=[kernel-native] Skipping native library builds (HIFISHIFTER_SKIP_NATIVE_BUILD=1)"
+            "[kernel-native] Skipping native library builds (HIFISHIFTER_SKIP_NATIVE_BUILD=1)"
         );
         return;
     }
@@ -246,7 +251,7 @@ fn build_vslib() {
     let target_lc = target.to_lowercase();
     if !(target_lc.contains("windows") && target_lc.contains("x86_64")) {
         println!(
-            "cargo:warning=[vslib] target '{}' not an x86_64 Windows target; skipping link/copy of vslib_x64",
+            "[vslib] target '{}' not an x86_64 Windows target; skipping link/copy of vslib_x64",
             target
         );
         return;
@@ -434,7 +439,7 @@ fn soundtouch_pinned_commit() -> String {
 fn verify_soundtouch_checkout(st_src_path: &Path) {
     let pinned = soundtouch_pinned_commit();
     if !st_src_path.join(".git").exists() {
-        println!("cargo:warning=[soundtouch] source has no .git; skipping pin and pristine checks");
+        println!("[soundtouch] source has no .git; skipping pin and pristine checks");
         return;
     }
     // safe.directory=*：检出可能由不同用户/WSL 创建（Windows 的 dubious ownership）。
@@ -458,7 +463,7 @@ fn verify_soundtouch_checkout(st_src_path: &Path) {
              pinned revision - a retagged upstream must never reach audio code silently."
         );
     }
-    println!("cargo:warning=[soundtouch] pin verified: {head}");
+    println!("[soundtouch] pin verified: {head}");
 
     let dirty = Command::new("git")
         .args([
@@ -486,7 +491,7 @@ fn verify_soundtouch_checkout(st_src_path: &Path) {
              the pinned revision."
         );
     }
-    println!("cargo:warning=[soundtouch] checkout is pristine (upstream sources unmodified)");
+    println!("[soundtouch] checkout is pristine (upstream sources unmodified)");
 }
 
 /// 本地 SDK 镜像根：`HIFISHIFTER_SDK_MIRROR`，否则仓库根的 `third_party/sdk-mirror`。
@@ -580,19 +585,19 @@ fn build_soundtouch() {
     // 3. **跳过开关**：由 main() 处理。
     if is_mobile_target() {
         println!(
-            "cargo:warning=[soundtouch] target {} is mobile; skipping SoundTouchDLL (desktop-only)",
+            "[soundtouch] target {} is mobile; skipping SoundTouchDLL (desktop-only)",
             target_os()
         );
         return;
     }
     if std::env::var_os("CARGO_FEATURE_SOUNDTOUCH").is_none() {
         println!(
-            "cargo:warning=[soundtouch] feature 'soundtouch' is off; skipping SoundTouchDLL build"
+            "[soundtouch] feature 'soundtouch' is off; skipping SoundTouchDLL build"
         );
         return;
     }
 
-    println!("cargo:warning=[kernel-native] starting build_soundtouch...");
+    println!("[kernel-native] starting build_soundtouch...");
 
     let st_src = format!("{}/soundtouch-static/soundtouch", THIRD_PARTY);
 
@@ -616,7 +621,7 @@ fn build_soundtouch() {
         if mirror_entry.join("CMakeLists.txt").exists() {
             // 本地镜像优先：离网机器靠它取源，全程不触网（见 scripts/setup/export-sdk-mirror.ps1）。
             println!(
-                "cargo:warning=[soundtouch] importing source from the local mirror: {}",
+                "[soundtouch] importing source from the local mirror: {}",
                 mirror_entry.display()
             );
             if st_src_path.exists() {
@@ -628,7 +633,7 @@ fn build_soundtouch() {
             let _ = std::fs::create_dir_all(parent);
             copy_dir_tree(&mirror_entry, st_src_path)
                 .expect("[soundtouch] failed to import source from the local mirror");
-            println!("cargo:warning=[soundtouch] SoundTouch source imported from the mirror");
+            println!("[soundtouch] SoundTouch source imported from the mirror");
             verify_soundtouch_checkout(st_src_path);
         } else if sdk_offline_requested() {
             eprintln!("\n========================================");
@@ -643,7 +648,7 @@ fn build_soundtouch() {
             eprintln!("========================================\n");
             panic!("SoundTouch source unavailable offline. See the message above.");
         } else {
-            println!("cargo:warning=[soundtouch] SoundTouch source not found, auto-cloning...");
+            println!("[soundtouch] SoundTouch source not found, auto-cloning...");
             if st_src_path.exists() {
                 let _ = std::fs::remove_dir_all(st_src_path);
             }
@@ -677,7 +682,7 @@ fn build_soundtouch() {
                 eprintln!("========================================\n");
                 panic!("SoundTouch source clone failed. See error message above for instructions.");
             }
-            println!("cargo:warning=[soundtouch] SoundTouch source cloned successfully");
+            println!("[soundtouch] SoundTouch source cloned successfully");
             verify_soundtouch_checkout(st_src_path);
         }
     } else {
@@ -694,7 +699,7 @@ fn build_soundtouch() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS")
         .unwrap_or_else(|_| target.split('-').nth(2).unwrap_or_default().to_string());
     println!(
-        "cargo:warning=[soundtouch] TARGET={} TARGET_OS={}",
+        "[soundtouch] TARGET={} TARGET_OS={}",
         target, target_os
     );
 
@@ -702,7 +707,7 @@ fn build_soundtouch() {
     let is_apple = target_os == "macos";
 
     println!(
-        "cargo:warning=[soundtouch] is_windows={} is_apple={}",
+        "[soundtouch] is_windows={} is_apple={}",
         is_windows, is_apple
     );
 
@@ -737,7 +742,7 @@ fn build_soundtouch() {
     let build_dir =
         native_build_root().join(format!("soundtouch-{}-{}", target_slug(), generator_key));
     println!(
-        "cargo:warning=[soundtouch] build_dir={}",
+        "[soundtouch] build_dir={}",
         build_dir.display()
     );
 
@@ -754,7 +759,7 @@ fn build_soundtouch() {
             std::fs::write(&shim_header, RC_SHIM_AFXRES_H)
                 .expect("[soundtouch] failed to write the RC include shim");
             println!(
-                "cargo:warning=[soundtouch] wrote RC include shim: {}",
+                "[soundtouch] wrote RC include shim: {}",
                 shim_header.display()
             );
         }
@@ -776,7 +781,7 @@ fn build_soundtouch() {
     // 判据只用一条：**没有 cache 的目录不能复用**。有 cache 的目录由 cmake 自己保证一致性。
     if !cache_path.is_file() && has_entries(&build_dir) {
         println!(
-            "cargo:warning=[soundtouch] {} is a build tree without CMakeCache.txt (an interrupted configure); wiping it",
+            "[soundtouch] {} is a build tree without CMakeCache.txt (an interrupted configure); wiping it",
             build_dir.display()
         );
         remove_tree(&build_dir);
@@ -790,7 +795,7 @@ fn build_soundtouch() {
         });
         if cached_generator.is_some_and(|value| value != generator) {
             println!(
-                "cargo:warning=[soundtouch] generator changed from {} to {}; reconfiguring",
+                "[soundtouch] generator changed from {} to {}; reconfiguring",
                 cached_generator.unwrap_or("unknown"),
                 generator
             );
@@ -811,7 +816,7 @@ fn build_soundtouch() {
         apple_arch.as_deref(),
     ) {
         println!(
-            "cargo:warning=[soundtouch] reusing {} (up to date)",
+            "[soundtouch] reusing {} (up to date)",
             build_dir.display()
         );
     } else {
@@ -844,7 +849,7 @@ fn build_soundtouch() {
                 }
             }
         }
-        println!("cargo:warning=[soundtouch] cmake build succeeded");
+        println!("[soundtouch] cmake build succeeded");
     }
 
     // Step 3: Find the built SoundTouchDLL shared library
@@ -865,7 +870,7 @@ fn build_soundtouch() {
         )
     });
     println!(
-        "cargo:warning=[soundtouch] found shared lib: {}",
+        "[soundtouch] found shared lib: {}",
         lib_src.display()
     );
 
@@ -1167,7 +1172,7 @@ fn configure_and_build_soundtouch(
     if let Some(generator) = requested_generator {
         cfg.arg("-G").arg(generator);
         println!(
-            "cargo:warning=[soundtouch] using pinned CMAKE_GENERATOR={}",
+            "[soundtouch] using pinned CMAKE_GENERATOR={}",
             generator
         );
     }
@@ -1188,7 +1193,7 @@ fn configure_and_build_soundtouch(
         }
     }
 
-    println!("cargo:warning=[soundtouch] spawning cmake configure...");
+    println!("[soundtouch] spawning cmake configure...");
     let output = cfg
         .output()
         .map_err(|error| format!("[soundtouch] failed to run cmake configure: {error}"))?;
@@ -1206,7 +1211,7 @@ fn configure_and_build_soundtouch(
             output.status.code()
         ));
     }
-    println!("cargo:warning=[soundtouch] cmake configure succeeded");
+    println!("[soundtouch] cmake configure succeeded");
 
     // Step 2: CMake build - only the DLL target we actually load.
     let mut bld = Command::new("cmake");
@@ -1214,7 +1219,7 @@ fn configure_and_build_soundtouch(
     bld.arg("--target").arg("SoundTouchDLL");
     bld.arg("--config").arg("Release");
 
-    println!("cargo:warning=[soundtouch] spawning cmake build...");
+    println!("[soundtouch] spawning cmake build...");
     let output = bld
         .output()
         .map_err(|error| format!("[soundtouch] failed to run cmake build: {error}"))?;

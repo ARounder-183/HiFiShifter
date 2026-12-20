@@ -3,7 +3,6 @@
 //! trait without Tauri.
 
 use super::draft::Failure;
-use crate::state::AppState;
 use hifishifter_editor_service::control::McpControl;
 use hifishifter_editor_service::host::{EditorHost, HistoryJumpOutcome};
 use hifishifter_kernel::config::UiSettings;
@@ -233,7 +232,6 @@ impl EditorHost for TauriRuntimeHost<'_> {
                 discard_unsaved,
             } => {
                 require_clean(*discard_unsaved)?;
-                let state = self.app.state::<crate::state::AppState>();
                 let control = self.control();
                 let allowed =
                     super::path_safety::ensure_allowed_read(self, control, path, "project path")?;
@@ -312,7 +310,6 @@ impl EditorHost for TauriRuntimeHost<'_> {
             }
             ProjectAction::SaveAs { path, overwrite } => {
                 let overwrite = overwrite.unwrap_or(false);
-                let state = self.app.state::<crate::state::AppState>();
                 let control = self.control();
                 let allowed = super::path_safety::ensure_allowed_output(self, control,
                     path,
@@ -346,7 +343,6 @@ impl EditorHost for TauriRuntimeHost<'_> {
                 place_at_playhead,
                 import_tempo_map,
             } => {
-                let state = self.app.state::<crate::state::AppState>();
                 let control = self.control();
                 let allowed =
                     super::path_safety::ensure_allowed_read(self, control, path, "project path")?;
@@ -410,7 +406,7 @@ fn project_value_failure(operation: &str, value: &Value) -> Failure {
 
 #[cfg(test)]
 pub(crate) struct HeadlessMcpHost {
-    pub app_state: AppState,
+    pub app_state: crate::state::AppState,
     pub mcp_control: McpControl,
     pub session_id: String,
     pub notifications: std::sync::Mutex<Vec<String>>,
@@ -423,7 +419,7 @@ pub(crate) struct HeadlessMcpHost {
 impl Default for HeadlessMcpHost {
     fn default() -> Self {
         Self {
-            app_state: AppState::default(),
+            app_state: crate::state::AppState::default(),
             mcp_control: McpControl::default(),
             session_id: super::DEFAULT_SESSION_ID.to_owned(),
             notifications: std::sync::Mutex::new(Vec::new()),
