@@ -89,7 +89,7 @@ MODELS_SRC="$here/models/$MODEL_VERSION"
 
 printf 'HiFiShifter %s\n\n' "$VERSION"
 printf '  application   %s\n' "$HFS_APP_DIR"
-printf '  commands      %s/hifishifter, %s/hifishifter-uninstall\n' "$HFS_BIN_DIR" "$HFS_BIN_DIR"
+printf '  commands      %s/hifishifter, %s/hifishifter-uninstall, %s/hfs\n' "$HFS_BIN_DIR" "$HFS_BIN_DIR" "$HFS_BIN_DIR"
 if has_component models; then
     printf '  model library %s/%s\n' "$HFS_MODELS_DIR" "$MODEL_VERSION"
 fi
@@ -241,6 +241,8 @@ if has_component app; then
     # happen when the user clicks it.
     hfs_write_launcher "$WORK/hifishifter" "$HFS_APP_DIR/HiFiShifter.AppImage"
     install_file "$WORK/hifishifter" "$HFS_BIN_DIR/hifishifter" 755
+    # The headless CLI is a plain binary (no AppImage launcher needed).
+    install_file "$here/hfs" "$HFS_BIN_DIR/hfs" 755
 
     # The uninstaller is installed next to the app: the download is long gone by the time the
     # user wants the product removed, and there is no "Add or remove programs" on Linux.

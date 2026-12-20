@@ -215,6 +215,7 @@ fn run_job(job: &Value, index: usize, config: &HeadlessConfig, defaults: &Value,
             }
         };
         arguments = resolved;
+        resolve_tool_paths(tool, &mut arguments, &config.workspace);
         if let Some(object) = arguments.as_object_mut() {
             if tool == "hfs_edit" {
                 if !object.contains_key("expected_revision") {
@@ -325,6 +326,36 @@ fn failure_parts(value: &Value) -> (String, String, Value) {
     (code, message, value.get("details").cloned().unwrap_or(Value::Null))
 }
 
+/// Resolve the path-like fields of one tool call against the batch workspace.
+///
+/// Tool schemas require absolute paths (`hfs_export_audio` rejects a relative
+/// `output_path`), while a manifest naturally names outputs relative to its
+/// workspace (the documented example uses `"clip-01-C4.wav"`).  The runner
+/// turns those absolute here, the same rule already applied to `input_audio`
+/// and `project.path`.
+fn resolve_tool_paths(tool: &str, arguments: &mut Value, workspace: &Path) {
+    let Some(object) = arguments.as_object_mut() else { return };
+    let keys: &[&str] = match tool {
+        "hfs_export_audio" => &[
+            "output_path",
+            "split_tracks_dir",
+            "collect_media_dir",
+            "project_copy_path",
+        ],
+        "hfs_export_midi" => &["output_path"],
+        "hfs_render_preview" => &["output_wav_path"],
+        _ => &[],
+    };
+    for key in keys {
+        if let Some(Value::String(raw)) = object.get_mut(*key) {
+            if !Path::new(raw.as_str()).is_absolute() {
+                *raw = resolve_relative(Path::new(raw.as_str()), workspace)
+                    .to_string_lossy()
+                    .into_owned();
+            }
+        }
+    }
+}
 fn resolve_relative(path: &Path, workspace: &Path) -> PathBuf {
     if path.is_absolute() { path.to_path_buf() } else { workspace.join(path) }
 }
@@ -417,6 +448,24 @@ mod tests {
         assert!(resolve_string("prefix-{{input.missing}}", &vars()).is_err());
     }
 
+    #[test]
+    fn tool_path_fields_are_resolved_against_the_workspace() {
+        let workspace = Path::new("D:/out");
+        let mut args = json!({
+            "output_path": "clip-01-C4.wav",
+            "split_tracks_dir": "split",
+            "track_ids": ["voice"]
+        });
+        resolve_tool_paths("hfs_export_audio", &mut args, workspace);
+        assert!(Path::new(args["output_path"].as_str().unwrap()).is_absolute());
+        assert!(args["output_path"].as_str().unwrap().ends_with("clip-01-C4.wav"));
+        assert!(args["split_tracks_dir"].as_str().unwrap().ends_with("split"));
+
+        let absolute_path = if cfg!(windows) { "C:\\abs\\out.wav" } else { "/abs/out.wav" };
+        let mut absolute = json!({ "output_path": absolute_path });
+        resolve_tool_paths("hfs_export_audio", &mut absolute, workspace);
+        assert_eq!(absolute["output_path"], json!(absolute_path));
+    }
     #[test]
     fn nested_values_resolve_recursively() {
         let value = json!({

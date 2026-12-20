@@ -449,6 +449,9 @@ stage_linux_payload() {
     [ -f "$app_dir/usr/bin/HiFiShifter" ] || die "missing $app_dir/usr/bin/HiFiShifter"
     cp -f "$app_dir/usr/bin/HiFiShifter" "$stage/app/hifishifter"
     chmod 755 "$stage/app/hifishifter"
+    [ -f "$app_dir/usr/bin/hfs" ] || die "missing $app_dir/usr/bin/hfs (run linux-appimage.sh package first)"
+    cp -f "$app_dir/usr/bin/hfs" "$stage/app/hfs"
+    chmod 755 "$stage/app/hfs"
     while IFS= read -r lib; do
         [ -n "$lib" ] || continue
         [ -f "$app_dir/usr/lib/HiFiShifter/$lib" ] \
@@ -516,6 +519,8 @@ make_linux_portable() {
     mkdir -p "$work/models"
     cp -f "$APPIMAGE" "$work/HiFiShifter.AppImage"
     chmod 755 "$work/HiFiShifter.AppImage"
+    cp -f "$stage/app/hfs" "$work/hfs"
+    chmod 755 "$work/hfs"
     if wants vst3; then
         cp -R "$stage/vst3/HiFiShifter.vst3" "$work/"
         components="$components,vst3"
@@ -542,7 +547,7 @@ make_linux_portable() {
     find "$work" -type d -exec chmod 755 {} +
     find "$work" -type f -exec chmod 644 {} +
     find "$work" -type f \( -name '*.clap' -o -name '*.so' \) -exec chmod 755 {} +
-    chmod 755 "$work/HiFiShifter.AppImage" "$work/install-user.sh" "$work/uninstall-user.sh"
+    chmod 755 "$work/HiFiShifter.AppImage" "$work/hfs" "$work/install-user.sh" "$work/uninstall-user.sh"
 
     rm -f "$out"
     tar -C "$work" -cJf "$out" . || die "failed to write $out"
@@ -747,6 +752,24 @@ package_macos_uninstaller_app() {
 # The pkg installs at root /, so the directory structure mirrors the real system; the App and
 # plugin bundles keep only models.json, and the weights go to
 # /Library/Application Support/HiFiShifter/models/<version>.
+# Build the universal `hfs` CLI and place it in the App bundle next to the main
+# binary.  The unified pkg is the only macOS deliverable, so the CLI must carry
+# both slices like everything else inside HiFiShifter.app.
+# <app-bundle>
+stage_macos_headless() {
+    local app="$1" out="$OUT_DIR/stage-headless"
+    rm -rf "$out"
+    mkdir -p "$out"
+    if [ "${HFS_PLATFORM_ARCH:-}" = "universal" ]; then
+        bash "$REPO_ROOT/scripts/build/headless/unix/build.sh" --profile "$PROFILE" --universal --out "$out"
+    else
+        bash "$REPO_ROOT/scripts/build/headless/unix/build.sh" --profile "$PROFILE" --out "$out"
+    fi
+    [ -f "$out/hfs" ] || die "headless build produced no hfs binary"
+    cp -f "$out/hfs" "$app/Contents/MacOS/hfs"
+    chmod 755 "$app/Contents/MacOS/hfs"
+    rm -rf "$out"
+}
 package_macos_unified() {
     local work="$OUT_DIR/pkg-unified" pkgs="$OUT_DIR/pkg-unified/pkgs"
     local app_root="$work/root-app" models_root="$work/root-models"
@@ -778,6 +801,7 @@ package_macos_unified() {
     # Verify the copied bundle before signing: a signature must not hide a missing docs bundle.
     node "$REPO_ROOT/scripts/release/stage-mcp-docs.mjs" --check "$app/Contents/Resources" \
         || die "macOS App bundle is missing the MCP docs/skills bundle"
+    stage_macos_headless "$app"
     hfs_sign_bundle "$app" "$app/Contents/MacOS/HiFiShifter"
 
     # The uninstaller app rides in the same component as the App: it cannot be deselected, so

@@ -225,6 +225,23 @@ if ($Target -eq 'All' -or $Target -eq 'App') {
     }
 }
 
+# ── Headless CLI (hfs) ──────────────────────────────────────────────────────
+#
+# `hfs` is a separate console binary: the App is a GUI-subsystem executable that
+# needs WebView2, while hfs must run with no window at all. It ships next to
+# HiFiShifter.exe in both the installer and the portable zip, built from the same
+# workspace and profile as the App.
+if ($Target -eq 'All' -or $Target -eq 'App') {
+    $headlessBuild = @('build', '--manifest-path', 'backend\Cargo.toml', '-p', 'hifishifter-headless')
+    if ($Configuration -eq 'Release') { $headlessBuild += '--release' }
+    # Windows x64 ships the same vocoder set as the App (vslib is Windows-only).
+    $headlessBuild += @('--features', 'vslib')
+    cargo @headlessBuild
+    Assert-Ok 'headless hfs build'
+    $hfsVersion = & "$built\hfs.exe" --version
+    if ($LASTEXITCODE -ne 0 -or !$hfsVersion) { throw 'hfs --version failed' }
+}
+
 # ── Plugin engine and CLAP module: one compile, two assemblies ──────────────
 #
 # [Why both shells must finish compiling in the **same** cargo call, then be assembled separately]
@@ -411,6 +428,8 @@ function Write-AppPayload {
     $app = Join-Path $stage 'app'
     Reset-Directory $app
     Copy-Item "$built\HiFiShifter.exe" $app
+    Copy-Item "$built\hfs.exe" $app
+    Assert-SameBytes "$built\hfs.exe" (Join-Path $app 'hfs.exe')
     # Runtime DLLs and "which modules belong to the plugin payload" are decided in one place,
     # Copy-AppRuntimeDlls, shared with the portable zip (previously written in two places; adding
     # CLAP only updated one of them).
@@ -592,7 +611,7 @@ if ($Target -eq 'All') {
 }
 
 if ($Target -eq 'Installer') {
-    foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'app\docs\mcp.md', 'app\skills\hfs-use\SKILL.md', 'vst3\Contents\Resources\bin\hfs-mcp-bridge.exe', 'HiFiShifter-resources\bin\hfs-mcp-bridge.exe') {
+    foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'app\hfs.exe', 'app\docs\mcp.md', 'app\skills\hfs-use\SKILL.md', 'vst3\Contents\Resources\bin\hfs-mcp-bridge.exe', 'HiFiShifter-resources\bin\hfs-mcp-bridge.exe') {
         if (!(Test-Path (Join-Path $stage $required))) {
             throw "dist\_stage\installer is missing ${required}: run .\scripts\build\build.ps1 -Target All first"
         }
@@ -683,6 +702,7 @@ if ($Target -ne 'All') {
 $portable = Join-Path $dist 'HiFiShifter'
 Reset-Directory $portable
 Copy-Item "$built\HiFiShifter.exe" $portable
+Copy-Item "$built\hfs.exe" $portable
 # Same criterion as the installer's App payload: plugin modules do not ship with the standalone App.
 Copy-AppRuntimeDlls $portable
 Copy-Item $modelsSource "$portable\models" -Recurse

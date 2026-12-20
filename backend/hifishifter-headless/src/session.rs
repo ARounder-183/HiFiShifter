@@ -536,10 +536,33 @@ impl EditorHost for HeadlessSession {
         }
     }
     fn onnx_status(&self) -> Value {
-        json!({ "available": false, "surface": "headless" })
+        json!({
+            "compiled": hifishifter_kernel::nsf_hifigan_onnx::compiled(),
+            "available": hifishifter_kernel::nsf_hifigan_onnx::is_available(),
+            "error": hifishifter_kernel::nsf_hifigan_onnx::model_load_error(),
+            "epChoice": hifishifter_kernel::nsf_hifigan_onnx::ep_choice(),
+        })
     }
     fn vslib_status(&self) -> Value {
-        json!({ "compiled": false, "available": false })
+        #[cfg(all(feature = "vslib", target_os = "windows", target_arch = "x86_64"))]
+        {
+            let version = hifishifter_kernel::vslib::probe();
+            json!({
+                "compiled": true,
+                "available": version.is_some(),
+                "version": version,
+                "error": if version.is_some() { Value::Null } else { json!("vslib: VslibGetVersion did not return a valid version") },
+            })
+        }
+        #[cfg(not(all(feature = "vslib", target_os = "windows", target_arch = "x86_64")))]
+        {
+            json!({
+                "compiled": false,
+                "available": false,
+                "version": Value::Null,
+                "error": if cfg!(feature = "vslib") { "vslib: only available on Windows x86_64" } else { "vslib: feature not enabled" },
+            })
+        }
     }
     fn build_project_file_snapshot(&self, path: &Path, name: &str) -> ProjectFile {
         EditorHost::build_project_file_snapshot(&self.document, path, name)
@@ -559,7 +582,7 @@ impl EditorHost for HeadlessSession {
             "session_id": self.document.session_id,
             "temp_dir": self.temp_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
             "prepare": "sync",
-            "models": { "status": "resolved_on_demand" },
+            "models": crate::models::status_value(),
         }))
     }
 }

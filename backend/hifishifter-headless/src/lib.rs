@@ -4,6 +4,7 @@ pub mod backend;
 pub mod batch;
 pub mod config;
 pub mod describe;
+pub mod models;
 pub mod report;
 pub mod session;
 pub mod toolcall;

@@ -33,6 +33,7 @@
 # Stage layout (assembled by scripts/build/unix/package.sh):
 #
 #   app/hifishifter               the executable        -> /usr/bin/hifishifter
+#   app/hfs                       the headless CLI      -> /usr/bin/hfs
 #   app/lib/*.so                  its private libraries-> /usr/lib/HiFiShifter/
 #   app/docs, app/skills          MCP docs + skill files-> /usr/lib/HiFiShifter/
 #   models/<manifest version>/    the whole model store-> /usr/share/HiFiShifter/models/<version>/
@@ -354,6 +355,7 @@ emit_plugin_tree() {
 contents_app() {
     local lib icon
     emit_file "$STAGE/app/hifishifter" /usr/bin/hifishifter 0755
+    emit_file "$STAGE/app/hfs" /usr/bin/hfs 0755
     for lib in "$STAGE"/app/lib/*.so; do
         [ -f "$lib" ] || continue
         emit_file "$lib" "/usr/lib/HiFiShifter/$(basename "$lib")" 0755

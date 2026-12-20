@@ -2,6 +2,19 @@
 
 无头模式把 HiFiShifter 的离线内核、MCP 工具契约与编辑规划器原样搬进一个无窗口进程：`hfs` 命令行、`hfs batch` 批处理、`hfs mcp` MCP 服务共享同一套 `hifishifter-editor-service` 执行层与 `hifishifter-mcp-contract` 词表。
 
+## 安装位置
+
+`hfs` 随安装包分发，不需要单独下载：
+
+- Windows：`<安装目录>\hfs.exe`（与 `HiFiShifter.exe` 同目录）；便携 zip 根目录也有。
+- macOS：`HiFiShifter.app/Contents/MacOS/hfs`。
+- Linux：deb/rpm 安装到 `/usr/bin/hfs`；AppImage 内为 `usr/bin/hfs`；便携包安装到 `~/.local/bin/hfs`。
+
+模型与 App 共用同一份（共享模型库或 App 自带的 `models/`）。`--models-dir` / `HIFISHIFTER_MODELS_DIR` 可显式覆盖；
+`hfs describe --check` 会报告当前解析到的模型目录与来源。
+
+从源码构建：`cargo build -p hifishifter-headless`（默认启用 `onnx`；Windows x64 安装包另带 `vslib`）。
+
 ## 入口
 
 ```text
@@ -52,8 +65,20 @@ hfs1:<16 位十六进制>
       "project": { "kind": "scratch", "name": "clip-01" },
       "input_audio": "D:/in/clip-01.wav",
       "steps": [
-        { "tool": "hfs_edit", "arguments": { "idempotency_key": "clip-01-edit", "operations": [] } },
-        { "tool": "hfs_export_audio", "arguments": { "track_ids": ["voice"], "start_sec": 0, "end_sec": "{{input.duration_sec}}", "output_path": "clip-01-C4.wav", "format": "wav" } }
+        {
+          "tool": "hfs_edit",
+          "save_as": "edit",
+          "arguments": {
+            "idempotency_key": "clip-01-edit",
+            "operations": [
+              { "kind": "create_track", "client_id": "voice", "name": "Voice" },
+              { "kind": "patch_track", "track_id": "voice", "patch": { "compose_enabled": true, "algorithm": "nsf_hifigan_onnx" } },
+              { "kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": "{{input.path}}", "start_sec": 0 },
+              { "kind": "transform_curve", "track_id": "voice", "param": "pitch", "start_sec": 0, "end_sec": "{{input.duration_sec}}", "transform": { "mode": "flatten_to_note", "target_midi": 60 } }
+            ]
+          }
+        },
+        { "tool": "hfs_export_audio", "arguments": { "track_ids": "{{edit.created_track_ids}}", "start_sec": 0, "end_sec": "{{input.duration_sec}}", "output_path": "clip-01-C4.wav", "format": "wav" } }
       ]
     }
   ]
@@ -63,6 +88,8 @@ hfs1:<16 位十六进制>
 - `jobs[].project`：`{"kind":"scratch","name":"..."}` 或 `{"kind":"open","path":"..."}`。
 - `jobs[].input_audio`：读音频头后提供 `{{input.path}}`、`{{input.duration_sec}}`、`{{input.sample_rate}}`、`{{input.channels}}`、`{{input.stem}}`。
 - `steps[].tool` 是共享的 `hfs_*` 工具名，`arguments` 与 MCP 参数对象同构；`save_as` 把结果绑定到变量供后续步骤使用（`{{变量名.字段}}`）。
+- `hfs_edit` 里的 `client_id` 只在本次请求内是别名，提交后返回 `created_ids`（`client_id` → 实际 id）与 `created_track_ids` / `created_clip_ids`；跨步骤引用要用 `save_as` 绑定的值，例如 `track_ids: "{{edit.created_track_ids}}"`。
+- `hfs_export_audio.output_path` 等路径字段可以相对 `workspace` 写，runner 会转成绝对路径。
 - 整串占位符保留 JSON 类型；字符串内插为文本；无法解析 → `BATCH_VARIABLE_UNRESOLVED`。
 - 批处理中的 `hfs_edit` 若省略 `expected_revision`，runner 用本步开始时的当前修订号补齐。
 - 默认一个 job 失败不影响其他 job；`--fail-fast` 立即停止；部分失败 exit 6。

@@ -224,6 +224,8 @@ fn run(cli: Cli) -> i32 {
     let pretty = cli.pretty;
     let started = Instant::now();
     let mut config = base_config(&cli);
+    // Resolve the model directory once per process (same shared-store rules as the App).
+    let _ = hifishifter_headless::models::init(&config);
     match cli.command {
         Command::Version => {
             println!("hfs {}", env!("CARGO_PKG_VERSION"));
@@ -240,10 +242,14 @@ fn run(cli: Cli) -> i32 {
             }
             let mut value = describe_value(with_schemas);
             if check {
+                let workspace_writable = std::fs::create_dir_all(&config.workspace).is_ok();
+                let models = hifishifter_headless::models::status_value();
+                let models_ready = models.get("status").and_then(Value::as_str) == Some("ready");
                 value["check"] = json!({
-                    "ok": true,
+                    "ok": workspace_writable && models_ready,
                     "workspace": config.workspace.to_string_lossy(),
-                    "workspace_writable": std::fs::create_dir_all(&config.workspace).is_ok(),
+                    "workspace_writable": workspace_writable,
+                    "models": models,
                 });
             }
             emit(&value, pretty)

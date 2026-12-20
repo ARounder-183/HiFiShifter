@@ -116,6 +116,8 @@ REQUIRED_DOC_FILES=(
     "usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py"
 )
 REQUIRED_FILES+=("${REQUIRED_DOC_FILES[@]}")
+# The headless CLI rides in usr/bin next to the App (see cmd_headless).
+REQUIRED_FILES+=("usr/bin/hfs")
 
 # Libraries the host must provide — not one may remain in the bundle (globs, applied to the top
 # level of usr/lib and usr/lib64).
@@ -278,6 +280,25 @@ resolve_of() {
     printf '%s\n' "$ldd_output" | awk -v n="$soname" '$1 == n && $2 == "=>" { print $3; exit }'
 }
 
+# ── headless CLI ──────────────────────────────────────────────────────
+#
+# Build the `hfs` console binary for the same profile the App was built with and
+# place it in the AppDir's usr/bin. The AppImage is a read-only squashfs, so this
+# is where the CLI lives for AppImage users; the deb/rpm payload is assembled
+# from the same AppDir by package.sh (so both stay in step).
+#
+# <release-dir> <appdir>
+cmd_headless() {
+    local release_dir="$1" appdir="$2" profile
+    case "$(basename -- "$release_dir")" in
+        dist) profile=dist ;;
+        debug) profile=dev ;;
+        *) profile=release ;;
+    esac
+    bash "$REPO_ROOT/scripts/build/headless/unix/build.sh" --profile "$profile" --out "$appdir/usr/bin"
+    [ -f "$appdir/usr/bin/hfs" ] || die "headless build produced no $appdir/usr/bin/hfs"
+    chmod 755 "$appdir/usr/bin/hfs"
+}
 cmd_verify() {
     local appdir="$1"
     require_dir "$appdir"
@@ -324,6 +345,16 @@ cmd_verify() {
         die "a dependency is neither in the bundle nor on the host"
     fi
 
+    local hfs_ldd
+    if ! hfs_ldd=$(LD_LIBRARY_PATH="$ld_path" ldd "$appdir/usr/bin/hfs" 2>&1); then
+        printf '%s\n' "$hfs_ldd" >&2
+        die "ldd could not resolve $appdir/usr/bin/hfs"
+    fi
+    if printf '%s\n' "$hfs_ldd" | grep -q 'not found'; then
+        printf '%s\n' "$hfs_ldd" | grep 'not found' >&2
+        die "the headless CLI has an unresolved dependency"
+    fi
+    printf 'ok    usr/bin/hfs resolves its dependencies\n'
     for name in "${MUST_RESOLVE_HOST[@]}"; do
         resolved=$(resolve_of "$ldd_output" "$name")
         if [ -z "$resolved" ]; then
@@ -468,6 +499,9 @@ cmd_package() {
 
     note "prune"
     cmd_prune "$appdir"
+
+    note "headless CLI"
+    cmd_headless "$release_dir" "$appdir"
 
     if [ "${HIFISHIFTER_EXTERNAL_MODELS:-0}" = "1" ]; then
         note "strip models"

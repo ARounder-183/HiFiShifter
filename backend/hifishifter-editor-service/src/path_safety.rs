@@ -35,8 +35,12 @@ fn path_boundary_contains(root: &Path, candidate: &Path) -> bool {
     let candidate_text = path_string(candidate);
     #[cfg(windows)]
     {
-        let root_lower = root_text.to_ascii_lowercase();
-        let candidate_lower = candidate_text.to_ascii_lowercase();
+        // Normalise separators: a manifest's `workspace` is usually written with
+        // forward slashes ("D:/work/out") while `fs::canonicalize` returns
+        // backslashes ("D:\\work\\out\\file.wav").  Without this the root
+        // prefix never matches and every output is MCP_PATH_NOT_ALLOWED.
+        let root_lower = root_text.replace('/', "\\").to_ascii_lowercase();
+        let candidate_lower = candidate_text.replace('/', "\\").to_ascii_lowercase();
         candidate_lower == root_lower
             || candidate_lower
                 .strip_prefix(&root_lower)
@@ -624,4 +628,18 @@ pub fn publish_temp_path(
         drop(temp);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn boundary_accepts_mixed_separators_on_windows() {
+        let root = Path::new("D:/work/out");
+        let candidate = Path::new("D:\\work\\out\\file.wav");
+        assert!(path_boundary_contains(root, candidate));
+        assert!(!path_boundary_contains(root, Path::new("D:\\work\\output\\file.wav")));
+    }
 }

@@ -113,6 +113,7 @@ build_sh = read(PACKAGE_DIR / "build.sh")
 # layout; a check over the whole file would still pass after the real mapping was changed.
 for function, path, why in [
     ("contents_app", "/usr/bin/hifishifter", "the app binary must be installed on PATH"),
+    ("contents_app", "/usr/bin/hfs", "the headless CLI must be installed on PATH"),
     ("contents_app", "/usr/lib/HiFiShifter", "the private libraries live in /usr/lib/HiFiShifter"),
     ("contents_app", "/usr/lib/HiFiShifter/docs", "the app package must carry the MCP docs"),
     ("contents_app", "/usr/lib/HiFiShifter/skills", "the app package must carry the MCP skill scripts"),
@@ -264,6 +265,7 @@ for step in (
 ):
     require(workflow, step, "build.yml is missing the %r step" % step)
 for path in (
+    "/usr/bin/hfs",
     "/usr/lib/HiFiShifter/docs/mcp.md",
     "/usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json",
     "/usr/lib/HiFiShifter/skills/hfs-use/SKILL.md",

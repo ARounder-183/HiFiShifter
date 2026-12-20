@@ -78,7 +78,7 @@ pub fn describe_value(with_schemas: bool) -> Value {
             "max_export_pcm_bytes": hifishifter_mcp::MAX_EXPORT_PCM_BYTES,
             "max_preview_duration_sec": 30.0,
         },
-        "models": { "status": "resolved_on_demand" },
+        "models": crate::models::status_value(),
         "commands": ["describe","validate","probe","query","edit","render","preview","project new","batch","verify","tool","guide","mcp","version"],
     })
 }

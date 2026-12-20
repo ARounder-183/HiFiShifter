@@ -101,7 +101,7 @@ jobs:
         include: >-
           ${{ fromJSON(github.event_name == 'pull_request'
           && '[{"name":"windows-x86_64","os":"windows-latest","cargo_target":"x86_64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"macos-universal","os":"macos-15","cargo_target":"universal-apple-darwin","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--target universal-apple-darwin --config tauri.conf.ci.json"},{"name":"linux-x86_64","os":"ubuntu-24.04","cargo_target":"x86_64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.linux.x86_64.conf.json --config tauri.conf.ci.json"}]'
-          || '[{"name":"windows-x86_64","os":"windows-latest","cargo_target":"x86_64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"windows-arm64","os":"windows-11-arm","cargo_target":"aarch64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json"},{"name":"macos-universal","os":"macos-15","cargo_target":"universal-apple-darwin","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--target universal-apple-darwin --config tauri.conf.ci.json"},{"name":"linux-x86_64","os":"ubuntu-24.04","cargo_target":"x86_64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.linux.x86_64.conf.json --config tauri.conf.ci.json"},{"name":"linux-aarch64","os":"ubuntu-24.04-arm","cargo_target":"aarch64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json"}]') }}
+          || '[{"name":"windows-x86_64","os":"windows-latest","cargo_target":"x86_64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"windows-arm64","os":"windows-11-arm","cargo_target":"aarch64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json --config tauri.conf.windows-arm64.json"},{"name":"macos-universal","os":"macos-15","cargo_target":"universal-apple-darwin","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--target universal-apple-darwin --config tauri.conf.ci.json"},{"name":"linux-x86_64","os":"ubuntu-24.04","cargo_target":"x86_64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.linux.x86_64.conf.json --config tauri.conf.ci.json"},{"name":"linux-aarch64","os":"ubuntu-24.04-arm","cargo_target":"aarch64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json"}]') }}
     steps:
       - uses: actions/checkout@v6
 
@@ -338,6 +338,19 @@ jobs:
       # The plugin's native loader and vslib are both x86_64; there is no VST3 payload to
       # install on arm64, so Tauri builds an App-only NSIS installer here (the regular path,
       # not --no-bundle).
+      # The arm64 App-only NSIS installer is built by tauri-action (not build.ps1), so
+      # its hfs.exe has to be built here and declared as a bundle resource through
+      # tauri.conf.windows-arm64.json.
+      - name: Build headless CLI (Windows arm64)
+        if: runner.os == 'Windows' && matrix.cargo_target != 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          cargo build --manifest-path backend/Cargo.toml -p hifishifter-headless --profile dist --locked
+          if ($LASTEXITCODE -ne 0) { throw 'headless hfs build failed' }
+          $hfs = 'backend/target/dist/hfs.exe'
+          if (!(Test-Path -LiteralPath $hfs)) { throw "missing $hfs after headless build" }
+          & $hfs --version
+          if ($LASTEXITCODE -ne 0) { throw 'hfs --version failed' }
       - name: Build and bundle (Windows arm64)
         if: runner.os == 'Windows' && matrix.cargo_target != 'x86_64-pc-windows-msvc'
         uses: tauri-apps/tauri-action@v0.6.2
@@ -380,6 +393,7 @@ jobs:
           if (!$actual) { throw 'arm64 installer did not write docs\mcp.md to any expected install root' }
           try {
             foreach ($rel in @(
+              'hfs.exe',
               'docs\mcp.md',
               'docs\mcp-api-reference.md',
               'docs\schemas\mcp-tools.schema.json',
@@ -764,6 +778,7 @@ jobs:
 
           for path in \
               "$WORK/app/usr/bin/hifishifter" \
+              "$WORK/app/usr/bin/hfs" \
               "$WORK/app/usr/lib/HiFiShifter/models/models.json" \
               "$WORK/app/usr/lib/HiFiShifter/docs/mcp.md" \
               "$WORK/app/usr/lib/HiFiShifter/docs/mcp-api-reference.md" \
@@ -823,6 +838,7 @@ jobs:
               "$PKG_DIR"/hifishifter-vst3_*.deb "$PKG_DIR"/hifishifter-clap_*.deb
           for path in \
               /usr/bin/hifishifter \
+              /usr/bin/hfs \
               /usr/lib/HiFiShifter/docs/mcp.md \
               /usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json \
               /usr/lib/HiFiShifter/skills/hfs-use/SKILL.md \
@@ -855,6 +871,7 @@ jobs:
           sudo apt-get purge -y hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap
           for path in \
               /usr/bin/hifishifter \
+              /usr/bin/hfs \
               /usr/share/applications/hifishifter.desktop \
               /usr/lib/vst3/HiFiShifter.vst3 \
               /usr/lib/clap/HiFiShifter.clap \
@@ -880,6 +897,7 @@ jobs:
           docker run --rm -v "$PKG_DIR:/packages:ro" fedora:41 bash -euxo pipefail -c '
             dnf install -y --setopt=install_weak_deps=False /packages/*.rpm
             test -x /usr/bin/hifishifter
+            test -x /usr/bin/hfs
             test -f /usr/lib/HiFiShifter/docs/mcp.md
             test -f /usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json
             test -f /usr/lib/HiFiShifter/skills/hfs-use/SKILL.md
@@ -897,6 +915,7 @@ jobs:
 
             dnf remove -y hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap
             test ! -e /usr/bin/hifishifter
+            test ! -e /usr/bin/hfs
             test ! -e /usr/lib/clap/HiFiShifter.clap
             test -f /root/.config/HiFiShifter/settings.json
             test -f /root/.local/share/HiFiShifter/models-user/mine.onnx
@@ -938,6 +957,7 @@ jobs:
           for path in \
               "$HOME/.local/lib/hifishifter/HiFiShifter.AppImage" \
               "$HOME/.local/bin/hifishifter" \
+              "$HOME/.local/bin/hfs" \
               "$HOME/.local/bin/hifishifter-uninstall" \
               "$HOME/.vst3/HiFiShifter.vst3" \
               "$HOME/.clap/HiFiShifter.clap" \
@@ -960,6 +980,7 @@ jobs:
           for path in \
               "$HOME/.local/lib/hifishifter" \
               "$HOME/.local/bin/hifishifter" \
+              "$HOME/.local/bin/hfs" \
               "$HOME/.vst3/HiFiShifter.vst3" \
               "$HOME/.clap/HiFiShifter.clap" \
               "$XDG_DATA_HOME/HiFiShifter/models" \
@@ -1070,6 +1091,7 @@ jobs:
           # survives deleting the download.
           for path in \
               "Applications/HiFiShifter.app/Contents/MacOS/HiFiShifter" \
+              "Applications/HiFiShifter.app/Contents/MacOS/hfs" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/mcp.md" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/mcp-api-reference.md" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/schemas/mcp-tools.schema.json" \
@@ -1119,6 +1141,7 @@ jobs:
           sudo installer -allowUntrusted -pkg "$PKG" -target / -verbose
           for path in \
               "/Applications/HiFiShifter.app" \
+              "/Applications/HiFiShifter.app/Contents/MacOS/hfs" \
               "/Applications/HiFiShifter.app/Contents/Resources/docs/mcp.md" \
               "/Applications/HiFiShifter.app/Contents/Resources/docs/schemas/mcp-tools.schema.json" \
               "/Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/SKILL.md" \

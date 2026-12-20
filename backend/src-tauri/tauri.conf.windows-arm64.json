@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../target/dist/hfs.exe": "hfs.exe"
+    }
+  }
+}
