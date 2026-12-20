@@ -1,6 +1,6 @@
 {
   "cli.app.about": "HiFiShifter Headless CLI",
-  "cli.app.long_about": "HiFiShifter Headless CLI: edit, render and batch-process HiFiShifter projects offline.\n\nGlobal flags apply to every subcommand. stdout carries only one JSON envelope (schema hfs-headless/1); diagnostics go to stderr.\nThe model directory is process-wide (--models-dir / HIFISHIFTER_MODELS_DIR): change models by starting a new process.\nUser settings come from HIFISHIFTER_CONFIG_DIR (the App config directory by default); --isolated ignores them and uses code defaults.\nRun hfs describe for the machine-readable capability listing; hfs guide cli for the full manual.",
+  "cli.app.long_about": "HiFiShifter Headless CLI: edit, render and batch-process HiFiShifter projects offline. Agents: run `hfs guide agent` first; it is the general operating protocol for this binary.\n\nGlobal flags apply to every subcommand. stdout carries only one JSON envelope (schema hfs-headless/1); diagnostics go to stderr.\nThe model directory is process-wide (--models-dir / HIFISHIFTER_MODELS_DIR): change models by starting a new process.\nUser settings come from HIFISHIFTER_CONFIG_DIR (the App config directory by default); --isolated ignores them and uses code defaults.\nRun hfs describe for the machine-readable capability listing; hfs guide cli for the full manual.",
   "cli.arg.allow_read": "Additional read-only root (repeatable)",
   "cli.arg.allow_write": "Additional writable root (repeatable)",
   "cli.arg.isolated": "Ignore user UiSettings and use code defaults (reproducible CI)",
@@ -27,7 +27,7 @@
   "cli.cmd.completions.about": "Print a shell completion script (bash / zsh / powershell / fish)",
   "cli.cmd.describe.about": "Machine-readable capability listing: tools, operations, query kinds, paths, settings and error codes",
   "cli.cmd.edit.about": "Apply hfs_edit operations to a project (47 operations)",
-  "cli.cmd.guide.about": "Print an embedded guide (including the cli / headless topics)",
+  "cli.cmd.guide.about": "Print an embedded guide (including the agent / cli / headless topics)",
   "cli.cmd.mcp.about": "Serve shared MCP over stdio or loopback HTTP",
   "cli.cmd.preview.about": "Render a preview WAV (hfs_render_preview)",
   "cli.cmd.probe.about": "Show an audio header or project file summary",

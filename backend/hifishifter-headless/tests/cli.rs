@@ -896,9 +896,16 @@ fn cli_help_and_hints_follow_the_selected_locale() {
     let value = english.json();
     assert_eq!(value["code"], "INVALID_ARGUMENT");
     assert!(
-        value["hint"].as_str().unwrap_or("").contains("Check message and details"),
+        value["hint"].as_str().unwrap_or("").contains("Unknown operation kind 'nope'"),
         "hint was not localized: {}",
         value["hint"]
+    );
+    assert!(!value["hint"].as_str().unwrap_or("").contains("未知"));
+    let japanese_hint = fx.run(&["--lang", "ja-JP", "describe", "--operation", "nope"]);
+    assert!(
+        japanese_hint.json()["hint"].as_str().unwrap_or("").contains("不明な operation kind"),
+        "{}",
+        japanese_hint.stdout
     );
 
     let japanese = fx.run(&["--lang", "ja-JP", "describe"]);
@@ -1227,4 +1234,25 @@ fn describe_operation_namespace_hint_points_at_the_tool_schema() {
         .unwrap()
         .iter()
         .any(|row| row["name"] == "capabilities"));
+}
+
+#[test]
+fn guide_agent_is_embedded_and_first_in_the_topic_list() {
+    let fx = Fx::new();
+    let help = fx.run(&["--help"]);
+    assert_eq!(help.status, 0);
+    assert!(help.stdout.contains("hfs guide agent"), "{}", help.stdout);
+
+    let guide = fx.run(&["guide", "agent"]);
+    assert_eq!(guide.status, 0, "{}", guide.stdout);
+    assert!(guide.stdout.contains("三个事实源"));
+    assert!(guide.stdout.contains("insert_operations_before"));
+    assert!(guide.stdout.contains("semantic_preflight"));
+    assert!(!guide.stdout.contains("flatten_to_note"));
+    assert!(!guide.stdout.contains("target_midi"));
+
+    let topics = fx.run(&["guide"]);
+    assert_eq!(topics.status, 0);
+    assert_eq!(topics.stdout.lines().next(), Some("agent"));
+    assert!(topics.stdout.lines().any(|topic| topic == "cli"));
 }

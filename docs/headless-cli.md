@@ -2,6 +2,8 @@
 
 无头命令行把 HiFiShifter 的离线内核、MCP 工具契约与编辑规划器原样搬进一个无窗口进程：`hfs` 命令行、`hfs batch` 批处理、`hfs mcp` MCP 服务共享同一套 `hifishifter-editor-service` 执行层与 `hifishifter-mcp-contract` 词表。本文件是人的权威手册，也可以用 `hfs guide cli` 在装有 `hfs` 的机器上阅读同一份正文。
 
+Agent 入口：先运行 `hfs guide agent`。它是与当前二进制同版本的通用操作协议（源文件：[Agent 协议](headless-agent-protocol.md)），只规定循环、字段读取与错误处理，不包含任务配方。本手册继续作为完整人类参考。
+
 ## 5 分钟：第一条脚本
 
 前提：`hfs` 已在 PATH 中（见「安装与 PATH」），有一段人声 `D:/in/voice.wav`，模型库已安装。
@@ -19,6 +21,7 @@ hfs project new "$work/voice.hshp" --name voice --bpm 120 --project-sec 30
 @'
 [
   { "kind": "create_track", "client_id": "voice", "name": "Voice" },
+  { "kind": "patch_track", "track_id": "voice", "patch": { "compose_enabled": true } },
   { "kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": "D:/in/voice.wav", "start_sec": 0 },
   { "kind": "transform_curve", "track_id": "voice", "param": "pitch", "start_sec": 0, "end_sec": 10,
     "transform": { "mode": "flatten_to_note", "target_midi": 60 } }
@@ -44,6 +47,7 @@ hfs project new "$WORK/voice.hshp" --name voice --bpm 120 --project-sec 30
 cat > "$WORK/ops.json" <<'JSON'
 [
   { "kind": "create_track", "client_id": "voice", "name": "Voice" },
+  { "kind": "patch_track", "track_id": "voice", "patch": { "compose_enabled": true } },
   { "kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": "/in/voice.wav", "start_sec": 0 }
 ]
 JSON
@@ -52,7 +56,7 @@ hfs render "$WORK/voice.hshp" --tracks all --output "$WORK/voice.wav" --manifest
 hfs verify "$WORK/voice.outputs.json"
 ```
 
-每一步的 stdout 都是一个 JSON 信封（`schema: "hfs-headless/1"`）：成功看外层 `ok`，失败看 `code` 与 `message`。把 `... | ConvertFrom-Json`（PowerShell）或 `| jq`（bash）接在后面即可。
+每一步的 stdout 都是一个 JSON 信封（`schema: "hfs-headless/1"`）：成功看外层 `ok`，失败先看 `code`、`details.reason` 与 `details.remedies[]`；`message` 与 `hint` 只作可读说明。预演（`--dry-run` / `batch --check`）以 `result.preflight.verdict` 为准。把 `... | ConvertFrom-Json`（PowerShell）或 `| jq`（bash）接在后面即可。
 
 ## 五个概念
 
@@ -69,6 +73,9 @@ hfs verify "$WORK/voice.outputs.json"
 - **client_id 只在本次请求内有效**：同一请求里可以用 `client_id` 当别名（例如 `create_track` 的 `client_id: "voice"` 之后用 `track_id: "voice"`）；提交后看 `created_ids`（`client_id` → 实际 id）。跨请求要用实际 id。
 - **覆盖是一道开关**：CLI 上 `--overwrite` 或请求里的 `overwrite: true` 任一个即可（单门）。`hfs mcp` 仍要启动参数 `--allow-overwrite` 加请求字段两道门。
 - **workspace 是相对路径基准**：`--workspace` 同时是默认可写根；`--allow-write` 追加可写根，`--allow-read` 只给读权限。CLI 上显式写出的输出路径（`--output`、`--save-as`、`--manifest`、`--report`、请求里的输出字段）自动获得写权限。
+- **operation kind 与 MCP tool 是两套名字**：`transform_curve` 这类是 `hfs_edit.operations[].kind`（用 `hfs describe --operation <KIND>` 查）；`hfs_edit` 是共享 MCP 工具名（用 `hfs tool schema <NAME>` 或 `hfs describe --tool <NAME>` 查）。把工具名交给 `--operation` 会得到 `details.reason: "operation_name_is_tool"`，并指向正确的查询命令。
+- **显式输出路径用绝对路径**：`--output`、`--save-as`、`--manifest`、`--report`、`hfs project new <PATH>` 以及请求里的输出/文件路径参数都按绝对本地路径检查；相对路径不会按 cwd 或 workspace 偷偷补全，会得到 `MCP_PATH_NOT_ALLOWED`（`details.reason` 如 `relative_path`）。`--request` / `--operations` 输入文件、`--workspace` 自身可以相对当前目录；批处理里的相对工具路径按清单的 workspace 解析（见「批处理」）。
+- **预演结果有独立判据**：`hfs edit --dry-run` 与 `hfs batch --check` 的 `result.preflight.verdict` 只有 `passed` 表示已通过当前规划器检查；`blocked` 是已知阻断，`incomplete` 是未能证明（不是通过）。失败时的稳定原因是 `details.reason`，可执行修复在 `details.remedies[]`。
 
 ## 命令参考
 
@@ -104,7 +111,17 @@ hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schema
 - `--with-schemas`：在 `tools[]` 中内联完整输入 Schema（约 88 KB）。
 - `--check`：只读环境检查，报告 `workspace_exists` / `workspace_writable` / `models` / `settings`（不创建目录）。
 
-`hfs describe` 还返回 `paths`（workspace / models_dir / config_dir）、`settings`（source / digest / applied）、`capabilities`、`command_details`、`error_code_details`（每个错误码的 `exit_class` 与 `retryable`）。
+`hfs describe` 还返回 `agent_contract`（协议版本、`hfs guide agent` 入口、循环阶段名、失败字段名）、`guide_topics`、`paths`（workspace / models_dir / config_dir）、`settings`（source / digest / applied）、`capabilities`、`command_details`、`error_code_details`（每个错误码的 `exit_class` 与 `retryable`）。`--operation` 的详情还带 `inspect[]` 只读导航提示（例如先看 `hfs capabilities` 或 `hfs query`，最后回到 `hfs edit --dry-run`）；它们不是另一份前置条件表。
+
+`hfs describe --operation hfs_edit` 会因为 `hfs_edit` 是工具名而失败：读 `details.reason` / `details.tool_schema_command`，改用 `hfs describe --tool hfs_edit` 或 `hfs tool schema hfs_edit`。
+
+### capabilities
+
+```text
+hfs capabilities <PROJECT> [--track <ID>] [--summary]
+```
+
+用 `hfs-headless/1` 信封包装与 `hfs_get_edit_capabilities` 相同的运行时结果。`--track` 只看一个根轨或子轨，`--summary` 返回精简摘要。每个参数的 `writable`、`disabled_reason`、`remedies[]` 与 `effective_algorithm` 都来自当前工程的同一份校验器；这是读取状态，不是另一套规则。
 
 ### validate
 
@@ -172,12 +189,20 @@ hfs edit <PROJECT> --request edit.json
 | `--operations <FILE>` | 只含 operations 数组的 JSON；`-` 从 stdin 读 |
 | `--save` | 成功后保存到当前工程文件 |
 | `--save-as <PATH>` | 成功后另存到该路径（并成为当前工程） |
-| `--dry-run` | 只预检（同样校验 revision）不提交 |
+| `--dry-run` | 语义预演（同样校验 revision）不提交；成功时 `result.preflight.verdict = "passed"` |
 | `--expected-revision <REV>` | 期望的工程 revision（省略 = 以打开的文件为准） |
 | `--idempotency-key <KEY>` | 幂等键（Agent 语义；人类脚本可省略） |
 | `--label <TEXT>` | 审计标签（Agent 语义；人类脚本可省略） |
 
 `--request` / `--operations` 互斥；`--save` 与 `--save-as` 互斥；`--dry-run` 与 `--save` / `--save-as` 互斥。`--dry-run` 的 revision 校验与正式提交相同：传一个过期 revision 会得到 `REVISION_CONFLICT`（退出 4）。
+
+`--dry-run` 克隆当前时间线并调用与执行相同的 `draft::apply` 规划器，不写工程、缓存或目录，也不改变 revision。成功时结果除 `created_ids` / 各类 receipts 外，还带：
+
+```json
+{ "preflight": { "mode": "semantic_preflight", "verdict": "passed", "checked_steps": 1, "unverified_steps": [] } }
+```
+
+失败信封在 `details.reason` 给出稳定原因，在 `details.remedies[]` 给出可直接并入请求的修复。例如参数被禁用时，remedy 的 `kind` 为 `insert_operations_before`，`operation_index` 是原 `operations[]` 的 0 起始下标，`operations` 是完整的 `Operation` 对象；按索引插入后重新 `--dry-run`，再决定是否执行。没有可执行修复时数组为空；`requires_user_confirmation: true` 必须先得到用户确认。
 
 `--operations` 从 stdin 读：
 
@@ -230,7 +255,7 @@ hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--report PATH] [--check]
 - `--jobs <N>`：并行 worker 数，1..=8（默认 1）。
 - `--fail-fast`：首个 job 失败后停止；未执行的 job 标 `skipped:true, code:"BATCH_SKIPPED"`。
 - `--report <PATH>`：把 `hfs-headless-report/1` 另存到该路径。
-- `--check`：只解析、校验、检查占位符与工具参数，不执行任何 step。
+ - `--check`：schema 校验 + 内存语义预演。`hfs_edit` 步骤按顺序复用真实 `draft::apply`；渲染、导出等有外部副作用的步骤不执行，只做 schema 校验并标 `incomplete`。以 `result.preflight.verdict` 为准，不以旧的 `ok` 单独判定。
 
 `<MANIFEST>` 为 `-` 时从 stdin 读。详见「批处理」一节。
 
@@ -252,13 +277,15 @@ hfs tool call <NAME> [--project PATH] [--request FILE]
 
 `hfs tool` 是 26 个共享 MCP 工具的逃生口。`hfs tool call` 的 `--request` 是工具参数 JSON（`-` 从 stdin 读），`--project` 先打开该工程（只读根）。
 
+`hfs_wait_ready` 的 `targets` 是字符串数组（`pitch_analysis` / `clip_render` / `gui_view` 中可用的值），`track_ids` / `clip_ids` 也是数组；`root_track_id` 是单个字符串，不是数组。完整字段见 `hfs tool schema hfs_wait_ready`，不要凭印象拼类型。
+
 ### guide
 
 ```text
 hfs guide [TOPIC]
 ```
 
-打印内嵌指南（Markdown）。无主题时逐行列出主题；`hfs guide cli` 打印本手册，`hfs guide headless` 打印 Agent 摘要。
+打印内嵌指南（Markdown）。无主题时逐行列出主题，`agent` 排第一；`hfs guide agent` 打印通用 Agent 协议，`hfs guide cli` 打印本手册，`hfs guide headless` 打印 Agent 摘要。
 
 ### mcp
 
@@ -354,7 +381,7 @@ hfs --version      # clap 文本
 | `jobs[].project` | `{"kind":"scratch","name":"..."}` 或 `{"kind":"open","path":"..."}` |
 | `jobs[].input_audio` | 读音频头后提供 `input.*` 变量 |
 | `jobs[].steps[].tool` | 共享 `hfs_*` 工具名 |
-| `jobs[].steps[].arguments` | 与 MCP 参数对象同构（路径可相对 workspace） |
+| `jobs[].steps[].arguments` | 与 MCP 参数对象同构；导出/渲染工具的路径字段可相对 workspace，`hfs_edit` 内的 `import_clip.path` 等操作字段仍要求绝对路径或 `{{input.path}}` 这类绝对路径变量 |
 | `jobs[].steps[].save_as` | 把结果绑定为变量供后续步骤使用 |
 
 变量：
@@ -369,6 +396,8 @@ hfs --version      # clap 文本
 | `{{job.id}}` / `{{job.index}}` | 作业 id / 序号 |
 | `{{workspace}}` | 生效的 workspace |
 | `{{<save_as>.<field>}}` | 前序步骤的结果字段（如 `{{edit.created_track_ids}}`） |
+
+整串占位符保留 JSON 类型（例如 `{{edit.created_track_ids}}` 是数组），嵌入字符串时转成文本。变量表只保存顶层字段：不支持数组下标、成员访问或表达式（`{{edit.created_track_ids.0}}` 不是合法变量）。前序步骤失败或未模拟时，依赖其结果的变量会让 `--check` 返回 `incomplete`，而不是猜一个值。
 
 示例：
 
@@ -401,12 +430,12 @@ hfs --version      # clap 文本
 ```
 
 ```text
-hfs batch flatten.json --jobs 2 --report flatten.report.json
+hfs batch flatten.json --jobs 2 --report D:/work/flatten.report.json
 hfs batch flatten.json --check
 hfs verify flatten.report.json
 ```
 
-- `hfs batch --check` 只解析与校验：清单 schema、唯一 id、`input_audio` 可读、占位符引用（`input.*` / `job.*` / `workspace` / 前序 `save_as`）、工具名与参数反序列化；不执行任何 step。失败退出 1，`result.errors[]` 列出问题。
+- `hfs batch --check` 做 schema 校验和内存语义预演：唯一 id、`input_audio` 可读、占位符、工具名与参数反序列化，然后对 `hfs_edit` 步骤按顺序调用与执行相同的 `draft::apply`。它不执行渲染/导出、不写报告、工程或目录。`result.preflight` 的三值 `verdict` 是权威判据；上面的示例含导出步骤，因此 `--check` 应为 `incomplete`，不是 `passed`。有 `blocked` 或 `incomplete` 时退出 1，`result.errors[]` / `unverified_steps[]` 列出原因。
 - 报告是 `hfs-headless-report/1`：`summary: {jobs, succeeded, failed, skipped}`；每个 job 有 `id`、`ok`、`steps[]`、`outputs[]`（失败时也有，含已产生的输出）、`elapsed_ms`；失败 job 还有 `code` / `message` / `details`。
 - 默认一个 job 失败不影响其他 job；`--fail-fast` 立即停止，未执行的 job 是 `skipped:true, code:"BATCH_SKIPPED"`（不计入 `failed`）。
 - 批处理中的 `hfs_edit` 若省略 `expected_revision`，runner 用本步开始时的当前 revision 补齐。
@@ -422,6 +451,8 @@ hfs verify flatten.report.json
 | `ANALYSIS_PENDING` | 音高分析未完成，稍后重试（`hfs query --kind timeline` 看状态）。 |
 | `MODEL_UNAVAILABLE` | 安装模型库，或用 `--models-dir` / `HIFISHIFTER_MODELS_DIR` 指定。 |
 | `INVALID_ARGUMENT` | 看 `message` / `details`；`<command> --help` 看可接受旗标。 |
+| `PARAM_DISABLED` | 读 `details.reason`（如 `compose_disabled`）与 `details.remedies[]`；按 remedy 插入后重新 `--dry-run`。 |
+| `BATCH_VARIABLE_UNRESOLVED` | 只使用 `input.*` / `job.*` / `workspace` / 前序 `save_as` 顶层字段；不要写数组下标。 |
 | `VALIDATION_FAILED` | 看 `result.failures` / `findings`，修完再试。 |
 | `MCP_CANCELLED` | 操作被取消（可能 `--timeout` 到期）；增大 `--timeout`。 |
 

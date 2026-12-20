@@ -1,6 +1,6 @@
 {
   "cli.app.about": "HiFiShifter 헤드리스 CLI(Headless CLI)",
-  "cli.app.long_about": "HiFiShifter 헤드리스 CLI: HiFiShifter 프로젝트를 오프라인으로 편집, 렌더링, 일괄 처리합니다.\n\n전역 플래그는 모든 하위 명령에 적용됩니다. stdout에는 JSON 엔벨로프 하나(schema hfs-headless/1)만, 진단은 stderr로.\n모델 디렉터리는 프로세스 단위 설정(--models-dir / HIFISHIFTER_MODELS_DIR): 모델을 바꾸려면 프로세스를 바꾸세요.\n사용자 설정은 HIFISHIFTER_CONFIG_DIR(App 설정 디렉터리 기본값)에서 옵니다. --isolated는 이를 무시하고 코드 기본값을 사용합니다.\n기계 판독 가능한 기능 목록은 hfs describe, 전체 설명서는 hfs guide cli.",
+  "cli.app.long_about": "HiFiShifter 헤드리스 CLI: HiFiShifter 프로젝트를 오프라인으로 편집, 렌더링, 일괄 처리합니다. Agent는 먼저 `hfs guide agent`를 실행하세요. 이 바이너리와 같은 버전의 범용 작업 프로토콜입니다.\n\n전역 플래그는 모든 하위 명령에 적용됩니다. stdout에는 JSON 엔벨로프 하나(schema hfs-headless/1)만, 진단은 stderr로.\n모델 디렉터리는 프로세스 단위 설정(--models-dir / HIFISHIFTER_MODELS_DIR): 모델을 바꾸려면 프로세스를 바꾸세요.\n사용자 설정은 HIFISHIFTER_CONFIG_DIR(App 설정 디렉터리 기본값)에서 옵니다. --isolated는 이를 무시하고 코드 기본값을 사용합니다.\n기계 판독 가능한 기능 목록은 hfs describe, 전체 설명서는 hfs guide cli.",
   "cli.arg.allow_read": "추가 읽기 전용 루트(반복 가능)",
   "cli.arg.allow_write": "추가 쓰기 가능 루트(반복 가능)",
   "cli.arg.isolated": "사용자 UiSettings를 무시하고 코드 기본값 사용(재현 가능한 CI)",
@@ -27,7 +27,7 @@
   "cli.cmd.completions.about": "셸 완성 스크립트 출력(bash / zsh / powershell / fish)",
   "cli.cmd.describe.about": "기계 판독 가능 기능 목록: 도구, 작업, 쿼리 종류, 경로, 설정, 오류 코드",
   "cli.cmd.edit.about": "프로젝트에 hfs_edit 작업 적용(47종)",
-  "cli.cmd.guide.about": "내장 가이드 출력(cli / headless 항목 포함)",
+  "cli.cmd.guide.about": "내장 가이드 출력(agent / cli / headless 주제 포함)",
   "cli.cmd.mcp.about": "stdio 또는 루프백 HTTP로 공유 MCP 제공",
   "cli.cmd.preview.about": "미리 듣기 WAV 렌더(hfs_render_preview)",
   "cli.cmd.probe.about": "오디오 파일 헤더 또는 프로젝트 요약 보기",

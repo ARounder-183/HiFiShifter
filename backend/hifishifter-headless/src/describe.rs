@@ -659,7 +659,9 @@ mod tests {
         assert_eq!(value["agent_contract"]["contract_version"], "hfs-agent-contract/1");
         assert_eq!(value["agent_contract"]["guide"]["topic"], "agent");
         assert_eq!(value["agent_contract"]["guide"]["command"], "hfs guide agent");
-        assert!(value["guide_topics"].is_array());
+        let topics = value["guide_topics"].as_array().expect("guide_topics array");
+        assert_eq!(topics.first().and_then(Value::as_str), Some("agent"));
+        assert!(topics.iter().any(|topic| topic == "cli"));
         assert!(value["capabilities"].as_array().unwrap().iter().any(|c| c == "agent-contract"));
         for name in operations() {
             let detail = operation_detail(&name).unwrap();

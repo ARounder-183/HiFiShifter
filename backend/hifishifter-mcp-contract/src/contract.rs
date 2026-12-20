@@ -1875,8 +1875,8 @@ pub struct ContextRequest {}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuideRequest {
-    /// One of: start, project-edit, midi, beat-transcription, audition-delivery,
-    /// voicebank, voicebank-production, computer-use.
+    /// One of: agent, start, project-edit, midi, beat-transcription, audition-delivery,
+    /// voicebank, voicebank-production, computer-use, headless, cli.
     pub topic: String,
     /// Optional output format; only "markdown" (the default) is supported.
     #[serde(default)]

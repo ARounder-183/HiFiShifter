@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-pub const GUIDE_VERSION: &str = "2026-12-20.8";
+pub const GUIDE_VERSION: &str = "2026-12-21.1";
 pub const RESOURCE_REFERENCE_MCP: &str = "hifishifter://reference/mcp";
 pub const RESOURCE_REFERENCE_API: &str = "hifishifter://reference/mcp-api";
 pub const GUIDE_RESOURCE_PREFIX: &str = "hifishifter://guide/";
@@ -29,6 +29,9 @@ struct GuideSpec {
 
 fn embedded_start() -> &'static str {
     include_str!("../../../skills/hfs-use/SKILL.md")
+}
+fn embedded_agent() -> &'static str {
+    include_str!("../../../docs/headless-agent-protocol.md")
 }
 fn embedded_project_edit() -> &'static str {
     include_str!("../../../skills/hfs-use/工程编辑.md")
@@ -65,6 +68,11 @@ fn embedded_cli_manual() -> &'static str {
 }
 
 const GUIDES: &[GuideSpec] = &[
+    GuideSpec {
+        topic: "agent",
+        title: "Headless Agent Protocol",
+        markdown: embedded_agent,
+    },
     GuideSpec {
         topic: "start",
         title: "HiFiShifter MCP quick start",
@@ -258,6 +266,23 @@ mod tests {
             assert!(!document.markdown.is_empty());
         }
         assert!(guide_document("not-a-topic").is_none());
+        assert_eq!(topics.first().copied(), Some("agent"));
+    }
+
+    #[test]
+    fn agent_guide_is_general_protocol_not_a_task_recipe() {
+        let document = guide_document("agent").expect("agent guide");
+        assert_eq!(document.title, "Headless Agent Protocol");
+        assert!(document.markdown.contains("三个事实源"));
+        assert!(document.markdown.contains("verdict"));
+        assert!(document.markdown.contains("details.remedies"));
+        assert!(document.markdown.contains("insert_operations_before"));
+        for task_recipe in ["flatten_to_note", "target_midi", "C4", "compose_enabled"] {
+            assert!(
+                !document.markdown.contains(task_recipe),
+                "agent protocol must not contain task recipe token {task_recipe}"
+            );
+        }
     }
 
     #[test]

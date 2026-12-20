@@ -1,6 +1,6 @@
 {
   "cli.app.about": "HiFiShifter ヘッドレス CLI（Headless CLI）",
-  "cli.app.long_about": "HiFiShifter ヘッドレス CLI：HiFiShifter プロジェクトのオフライン編集、レンダリング、一括処理。\n\nグローバルフラグはすべてのサブコマンドに有効です。stdout は JSON エンベロープ 1 つ（schema hfs-headless/1）のみ、診断は stderr へ。\nモデルディレクトリはプロセス単位の設定（--models-dir / HIFISHIFTER_MODELS_DIR）：モデルを変えるにはプロセスを変えます。\nユーザー設定は HIFISHIFTER_CONFIG_DIR（既定は App の設定ディレクトリ）；--isolated は無視してコード既定値を使います。\n機械可読な機能一覧は hfs describe、詳細マニュアルは hfs guide cli。",
+  "cli.app.long_about": "HiFiShifter ヘッドレス CLI：HiFiShifter プロジェクトのオフライン編集、レンダリング、一括処理。Agent は最初に `hfs guide agent` を実行してください。これは現在のバイナリと同じバージョンの汎用操作プロトコルです。\n\nグローバルフラグはすべてのサブコマンドに有効です。stdout は JSON エンベロープ 1 つ（schema hfs-headless/1）のみ、診断は stderr へ。\nモデルディレクトリはプロセス単位の設定（--models-dir / HIFISHIFTER_MODELS_DIR）：モデルを変えるにはプロセスを変えます。\nユーザー設定は HIFISHIFTER_CONFIG_DIR（既定は App の設定ディレクトリ）；--isolated は無視してコード既定値を使います。\n機械可読な機能一覧は hfs describe、詳細マニュアルは hfs guide cli。",
   "cli.arg.allow_read": "追加の読み取り専用ルート（複数指定可）",
   "cli.arg.allow_write": "追加の書き込み可能ルート（複数指定可）",
   "cli.arg.isolated": "ユーザーの UiSettings を無視してコード既定値を使用（再現可能な CI）",
@@ -27,7 +27,7 @@
   "cli.cmd.completions.about": "シェル補完スクリプトを表示（bash / zsh / powershell / fish）",
   "cli.cmd.describe.about": "機械可読な機能一覧：ツール、操作、クエリ種別、パス、設定、エラーコード",
   "cli.cmd.edit.about": "プロジェクトに hfs_edit 操作を適用（47 種）",
-  "cli.cmd.guide.about": "組み込みガイドを表示（cli / headless トピックを含む）",
+  "cli.cmd.guide.about": "内蔵ガイドを表示（agent / cli / headless トピックを含む）",
   "cli.cmd.mcp.about": "stdio またはループバック HTTP で共有 MCP を提供",
   "cli.cmd.preview.about": "試聴用 WAV をレンダリング（hfs_render_preview）",
   "cli.cmd.probe.about": "音声ファイルのヘッダーまたはプロジェクトの要約を表示",

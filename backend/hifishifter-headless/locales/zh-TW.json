@@ -1,6 +1,6 @@
 {
   "cli.app.about": "HiFiShifter 無頭命令列（Headless CLI）",
-  "cli.app.long_about": "HiFiShifter 無頭命令列：離線編輯、算繪與批次處理 HiFiShifter 專案。\n\n全域旗標對每個子命令生效。stdout 只輸出一個 JSON 信封（schema hfs-headless/1），診斷訊息寫 stderr。\n模型目錄是行程級設定（--models-dir / HIFISHIFTER_MODELS_DIR）：換模型要換行程。\n使用者設定來自 HIFISHIFTER_CONFIG_DIR（預設 App 設定目錄）；--isolated 忽略它，使用程式碼預設值。\n執行 hfs describe 取得機器可讀的能力清單；hfs guide cli 閱讀完整手冊。",
+  "cli.app.long_about": "HiFiShifter 無頭命令列：離線編輯、算繪與批次處理 HiFiShifter 專案。Agent 請先執行 `hfs guide agent`；這是與目前二進位檔同版本的通用操作協定。\n\n全域旗標對每個子命令生效。stdout 只輸出一個 JSON 信封（schema hfs-headless/1），診斷訊息寫 stderr。\n模型目錄是行程級設定（--models-dir / HIFISHIFTER_MODELS_DIR）：換模型要換行程。\n使用者設定來自 HIFISHIFTER_CONFIG_DIR（預設 App 設定目錄）；--isolated 忽略它，使用程式碼預設值。\n執行 hfs describe 取得機器可讀的能力清單；hfs guide cli 閱讀完整手冊。",
   "cli.arg.allow_read": "額外唯讀根（可重複）",
   "cli.arg.allow_write": "額外可寫根（可重複）",
   "cli.arg.isolated": "忽略使用者 UiSettings，使用程式碼預設值（可重現 CI）",
@@ -27,7 +27,7 @@
   "cli.cmd.completions.about": "列印 shell 補全腳本（bash / zsh / powershell / fish）",
   "cli.cmd.describe.about": "機器可讀能力清單：工具、操作、查詢類型、路徑、設定與錯誤碼",
   "cli.cmd.edit.about": "對專案套用 hfs_edit 操作（47 種操作）",
-  "cli.cmd.guide.about": "列印內嵌指南（含 cli / headless 主題）",
+  "cli.cmd.guide.about": "列印內嵌指南（包括 agent / cli / headless 主題）",
   "cli.cmd.mcp.about": "以 stdio 或回環 HTTP 提供共享 MCP 服務",
   "cli.cmd.preview.about": "算繪一段試聽 WAV（hfs_render_preview）",
   "cli.cmd.probe.about": "查看音訊檔頭或專案檔摘要",

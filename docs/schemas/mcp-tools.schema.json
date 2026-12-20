@@ -6782,7 +6782,7 @@
           ]
         },
         "topic": {
-          "description": "One of: start, project-edit, midi, beat-transcription, audition-delivery,\nvoicebank, voicebank-production, computer-use.",
+          "description": "One of: agent, start, project-edit, midi, beat-transcription, audition-delivery,\nvoicebank, voicebank-production, computer-use, headless, cli.",
           "type": "string"
         }
       },
