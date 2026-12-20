@@ -2469,6 +2469,7 @@ export const zhTW = {
     installer_component_clap: "CLAP",
     installer_component_models: "模型庫",
     installer_component_hfs: "Headless CLI 無頭命令列（hfs）",
+    installer_component_hfs_path: "將 hfs 加入 PATH",
     installer_component_shortcuts: "捷徑",
     installer_component_file_assoc: "檔案關聯（.hshp/.hsp）",
     installer_component_models_install: "正在安裝模型庫...",
@@ -2481,6 +2482,8 @@ export const zhTW = {
     installer_desc_models: "各形態共用的模型權重，只存一份。",
     installer_desc_hfs:
         "用於腳本化編輯與 MCP 的命令列模式。將 hfs 安裝到 bin 子資料夾；把 bin 加入 PATH 後即可在任意終端使用。",
+    installer_desc_hfs_path:
+        "把無頭命令列目錄加入系統 PATH，讓任意終端都能執行 hfs；僅在選取 Headless CLI 時生效。",
     installer_desc_shortcuts: "新增開始功能表項目與桌面圖示。",
     installer_desc_file_assoc: "將 HiFiShifter 專案檔預設以 HiFiShifter 開啟。",
     installer_fileassoc_type_name: "HiFiShifter 專案",

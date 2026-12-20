@@ -2465,6 +2465,7 @@ export const zhCN = {
     installer_component_clap: "CLAP",
     installer_component_models: "模型库",
     installer_component_hfs: "Headless CLI 无头命令行（hfs）",
+    installer_component_hfs_path: "将 hfs 加入 PATH",
     installer_component_shortcuts: "快捷方式",
     installer_component_file_assoc: "文件关联（.hshp/.hsp）",
     installer_component_models_install: "正在安装模型库...",
@@ -2477,6 +2478,8 @@ export const zhCN = {
     installer_desc_models: "各形态共用的模型权重，只存一份。",
     installer_desc_hfs:
         "用于脚本化编辑与 MCP 的命令行模式。把 hfs 装进 bin 子目录；将 bin 加入 PATH 后即可在任意终端使用。",
+    installer_desc_hfs_path:
+        "把无头命令行目录加入系统 PATH，使任意终端都能运行 hfs；仅在选中 Headless CLI 时生效。",
     installer_desc_shortcuts: "添加开始菜单项和桌面图标。",
     installer_desc_file_assoc: "将 HiFiShifter 工程文件默认用 HiFiShifter 打开。",
     installer_fileassoc_type_name: "HiFiShifter 工程",

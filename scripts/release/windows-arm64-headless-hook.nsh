@@ -17,6 +17,12 @@ LangString HFS_HEADLESS_PROMPT 1028 "是否安裝可選的 HiFiShifter Headless 
 LangString HFS_HEADLESS_PROMPT 1041 "オプションの HiFiShifter ヘッドレス CLI（hfs）をインストールしますか？$\r$\n$\r$\nスクリプトと MCP 自動化用の hfs コマンドを追加します。アプリはそれなしでも動作します。"
 LangString HFS_HEADLESS_PROMPT 1042 "선택 사항인 HiFiShifter 헤드리스 CLI(hfs)를 설치하시겠습니까?$\r$\n$\r$\n스크립트 및 MCP 자동화용 hfs 명령을 추가합니다. 앱은 없어도 작동합니다."
 
+LangString HFS_HEADLESS_PATH_HINT 1033 "The Headless CLI was installed. Add the bin subfolder of the installation folder to PATH to run hfs from any terminal."
+LangString HFS_HEADLESS_PATH_HINT 2052 "无头命令行已安装。把安装目录下的 bin 子目录加入 PATH，即可在任意终端运行 hfs。"
+LangString HFS_HEADLESS_PATH_HINT 1028 "無頭命令列已安裝。把安裝目錄下的 bin 子資料夾加入 PATH，即可在任意終端執行 hfs。"
+LangString HFS_HEADLESS_PATH_HINT 1041 "ヘッドレス CLI をインストールしました。インストールフォルダーの bin サブフォルダーを PATH に追加すると、任意のターミナルから hfs を実行できます。"
+LangString HFS_HEADLESS_PATH_HINT 1042 "헤드리스 CLI가 설치되었습니다. 설치 폴더의 bin 하위 폴더를 PATH에 추가하면 어느 터미널에서나 hfs를 실행할 수 있습니다."
+
 !macro NSIS_HOOK_PREINSTALL
   StrCpy $HfsInstallHeadless 1
   ${IfNot} ${Silent}
@@ -31,5 +37,9 @@ LangString HFS_HEADLESS_PROMPT 1042 "선택 사항인 HiFiShifter 헤드리스 C
     ; The resource is copied by the template's unconditional loop; undo that when declined.
     Delete "$INSTDIR\bin\hfs.exe"
     RMDir "$INSTDIR\bin"
+  ${Else}
+    ${IfNot} ${Silent}
+      MessageBox MB_OK|MB_ICONINFORMATION "$(HFS_HEADLESS_PATH_HINT)" /SD IDOK
+    ${EndIf}
   ${EndIf}
 !macroend

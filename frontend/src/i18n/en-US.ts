@@ -2556,6 +2556,7 @@ export const enUS = {
     installer_component_clap: "CLAP",
     installer_component_models: "Model library",
     installer_component_hfs: "Headless CLI (hfs)",
+    installer_component_hfs_path: "Add hfs to PATH",
     installer_component_shortcuts: "Shortcuts",
     installer_component_file_assoc: "File association (.hshp/.hsp)",
     installer_component_models_install: "Installing model library...",
@@ -2569,6 +2570,8 @@ export const enUS = {
     installer_desc_models: "Model weights shared by the app and all plug-ins. Stored once.",
     installer_desc_hfs:
         "Command-line mode for scripted editing and MCP. Installs hfs into the bin subfolder; add that folder to PATH to use it from any terminal.",
+    installer_desc_hfs_path:
+        "Adds the Headless CLI folder to the system PATH so hfs works from any terminal. Only applies when Headless CLI is selected.",
     installer_desc_shortcuts: "Adds a Start menu entry and a desktop icon.",
     installer_desc_file_assoc: "Open HiFiShifter project files with HiFiShifter by default.",
     installer_fileassoc_type_name: "HiFiShifter Project",

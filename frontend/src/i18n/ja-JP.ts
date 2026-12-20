@@ -2561,6 +2561,7 @@ export const jaJP = {
     installer_component_clap: "CLAP",
     installer_component_models: "モデルライブラリ",
     installer_component_hfs: "ヘッドレス CLI（hfs）",
+    installer_component_hfs_path: "hfs を PATH に追加",
     installer_component_shortcuts: "ショートカット",
     installer_component_file_assoc: "ファイル関連付け（.hshp/.hsp）",
     installer_component_models_install: "モデルライブラリをインストール中...",
@@ -2575,6 +2576,8 @@ export const jaJP = {
     installer_desc_models: "本体と全プラグインで共有するモデル重み。1 か所にのみ保存。",
     installer_desc_hfs:
         "スクリプトによる編集と MCP 用のコマンドラインモード。hfs を bin サブフォルダーにインストールします。PATH にそのフォルダーを追加すると、任意のターミナルから使えます。",
+    installer_desc_hfs_path:
+        "ヘッドレス CLI のフォルダーをシステム PATH に追加し、どのターミナルからでも hfs を実行できるようにします。ヘッドレス CLI を選んだ場合のみ有効です。",
     installer_desc_shortcuts: "スタートメニュー項目とデスクトップアイコンを追加。",
     installer_desc_file_assoc:
         "HiFiShifter のプロジェクトファイルを HiFiShifter で開くようにします。",

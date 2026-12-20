@@ -427,8 +427,8 @@ hfs verify flatten.report.json
 
 `hfs` 随安装包分发，是可选组件（默认勾选）：
 
-- Windows x64：`<安装目录>\bin\hfs.exe`（同目录有 `hifishifter-hfs.cmd` 别名）。把 `<安装目录>\bin` 加入 PATH 即可用 `hfs`。
-- Windows arm64：`<安装目录>\bin\hfs.exe`。
+- Windows x64：`<安装目录>\bin\hfs.exe`（同目录有 `hifishifter-hfs.cmd` 别名）。安装器有可选的“将 hfs 加入 PATH”组件（默认勾选）；没有勾选时手动把 `<安装目录>\bin` 加入 PATH。
+- Windows arm64：`<安装目录>\bin\hfs.exe`；安装后会提示把 `<安装目录>\bin` 加入 PATH。
 - macOS：`/usr/local/bin/hifishifter-hfs` 启动脚本。
 - Linux：`hifishifter-hfs` 包提供 `/usr/bin/hifishifter-hfs`（Debian/Ubuntu 的 `hfsutils` 占用了 `hfs` 这个名字）。
 

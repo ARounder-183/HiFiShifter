@@ -2532,6 +2532,7 @@ export const koKR = {
     installer_component_clap: "CLAP",
     installer_component_models: "모델 라이브러리",
     installer_component_hfs: "헤드리스 CLI(hfs)",
+    installer_component_hfs_path: "hfs를 PATH에 추가",
     installer_component_shortcuts: "바로 가기",
     installer_component_file_assoc: "파일 연결(.hshp/.hsp)",
     installer_component_models_install: "모델 라이브러리 설치 중...",
@@ -2546,6 +2547,8 @@ export const koKR = {
     installer_desc_models: "본체와 모든 플러그인이 공유하는 모델 가중치입니다. 한 번만 저장됩니다.",
     installer_desc_hfs:
         "스크립트 편집 및 MCP용 명령줄 모드입니다. hfs를 bin 하위 폴더에 설치합니다. 해당 폴더를 PATH에 추가하면 어느 터미널에서나 사용할 수 있습니다.",
+    installer_desc_hfs_path:
+        "헤드리스 CLI 폴더를 시스템 PATH에 추가해 어느 터미널에서나 hfs를 실행할 수 있게 합니다. 헤드리스 CLI를 선택한 경우에만 적용됩니다.",
     installer_desc_shortcuts: "시작 메뉴 항목과 바탕 화면 아이콘을 추가합니다.",
     installer_desc_file_assoc: "HiFiShifter 프로젝트 파일을 기본적으로 HiFiShifter로 엽니다.",
     installer_fileassoc_type_name: "HiFiShifter 프로젝트",

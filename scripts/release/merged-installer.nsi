@@ -46,9 +46,11 @@ Unicode true
 !include "StrFunc.nsh"
 ; The installer needs StrStr (process-name filtering) and StrTrimNewLines (to strip the
 ; trailing newline when reading a file size back).
-; The uninstaller only needs StrStr (string functions in the uninstaller carry the un. prefix).
+; The uninstaller needs StrStr and StrRep (string functions in the uninstaller carry the un. prefix).
 ${StrStr}
 ${UnStrStr}
+${StrRep}
+${UnStrRep}
 ${StrTrimNewLines}
 
 ; ── Build-time parameters (all passed by scripts/build/build.ps1 via /D) ────
@@ -106,7 +108,7 @@ ${StrTrimNewLines}
 ; when the ${SEC_*} symbols NSIS auto-generates do not exist yet (tested: it reports
 ; "unknown variable/constant"), so explicit numbers are still used here. A SectionGroup also
 ; occupies an index itself, and its closing SectionGroupEnd occupies another one —
-; the measured order is 0=group, 1/2/3/4=children, 5=group end, 6=group, 7/8=children.
+; the measured order is 0=group, 1/2/3/4/5/6=children, 7=group end, 8=group, 9/10=children.
 ; [Changing declaration order requires changing these numbers in step] A missed update does
 ; not fail compilation; it only makes the VST3/CLAP directory pages misjudge whether a
 ; component is checked — the class of regression that is hardest to notice in the UI.
@@ -114,12 +116,13 @@ ${StrTrimNewLines}
 !define SEC_APP 1
 !define SEC_MODELS 2
 !define SEC_HFS 3
-!define SEC_SHORTCUTS 4
-!define SEC_FILEASSOC 5
-; 6 = the first SectionGroupEnd
-!define SECGRP_PLUGINS 7
-!define SEC_VST3 8
-!define SEC_CLAP 9
+!define SEC_HFS_PATH 4
+!define SEC_SHORTCUTS 5
+!define SEC_FILEASSOC 6
+; 7 = the first SectionGroupEnd
+!define SECGRP_PLUGINS 8
+!define SEC_VST3 9
+!define SEC_CLAP 10
 
 
 !define VST3_SUBDIR "HiFiShifter.vst3"
@@ -154,6 +157,8 @@ ${StrTrimNewLines}
   InstallDir "$LOCALAPPDATA\HiFiShifterInstallerTest\App"
   RequestExecutionLevel user
   !define HFS_ARP_ROOT HKCU
+  !define HFS_PATH_ROOT HKCU
+  !define HFS_PATH_KEY "Environment"
   ; Test mode writes HKCU\Software\Classes, so gate checks never pollute real users' HKLM associations.
   !define HFS_CLASSES_ROOT HKCU
   !define HFS_DEFAULT_VST3_DIR "$LOCALAPPDATA\HiFiShifterInstallerTest\VST3"
@@ -176,6 +181,8 @@ ${StrTrimNewLines}
   InstallDir "$PROGRAMFILES64\HiFiShifter"
   RequestExecutionLevel admin
   !define HFS_ARP_ROOT HKLM
+  !define HFS_PATH_ROOT HKLM
+  !define HFS_PATH_KEY "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
   ; The release installer registers file associations per-machine.
   !define HFS_CLASSES_ROOT HKLM
   !define HFS_DEFAULT_VST3_DIR "$COMMONFILES64\VST3"
@@ -1514,6 +1521,31 @@ Section "$(HFS_COMPONENT_HFS)"
   File /r "${HEADLESS_DIR}\*"
   SetOutPath "$INSTDIR"
 SectionEnd
+Section "$(HFS_COMPONENT_HFS_PATH)"
+  ; [Why a separate optional section] Adding to PATH changes machine state outside the
+  ; install folder, so it is its own checkbox. It only has an effect when the Headless CLI
+  ; component is selected; the uninstaller removes exactly this entry again.
+  SectionGetFlags ${SEC_HFS} $0
+  IntOp $0 $0 & ${SF_SELECTED}
+  ${If} $0 != 0
+    ReadRegStr $1 ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path"
+    StrCpy $2 "$INSTDIR\bin"
+    ${If} $1 == ""
+      StrCpy $3 "$2"
+    ${Else}
+      ${StrStr} $4 "$1" "$2"
+      ${If} $4 == ""
+        StrCpy $3 "$1;$2"
+      ${Else}
+        StrCpy $3 "$1"
+      ${EndIf}
+    ${EndIf}
+    ${If} $3 != $1
+      WriteRegStr ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path" "$3"
+      SendMessage 0xffff 0x001a 0 "STR:Environment"
+    ${EndIf}
+  ${EndIf}
+SectionEnd
 
 Section "$(HFS_COMPONENT_SHORTCUTS)"
   SetShellVarContext all
@@ -1620,6 +1652,7 @@ SectionGroupEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_APP} "$(HFS_DESC_APP)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_MODELS} "$(HFS_DESC_MODELS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS} "$(HFS_DESC_HFS)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS_PATH} "$(HFS_DESC_HFS_PATH)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SHORTCUTS} "$(HFS_DESC_SHORTCUTS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_FILEASSOC} "$(HFS_DESC_FILE_ASSOC)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SECGRP_PLUGINS} "$(HFS_DESC_GROUP_PLUGINS)"
@@ -1668,6 +1701,7 @@ Function un.HfsUninstallOptionsLeave
 FunctionEnd
 
 Section "Uninstall"
+  Call un.HfsRemoveHeadlessPath
   ; Removes only associations whose current binding points at this install; other programs'
   ; defaults stay untouched.
   Call un.HfsRemoveFileAssociations
@@ -1762,6 +1796,25 @@ Section "Uninstall"
     DetailPrint "Kept cached data as requested."
   ${EndIf}
 SectionEnd
+
+; Removes the Headless CLI PATH entry added by the optional section, if present.
+Function un.HfsRemoveHeadlessPath
+  ReadRegStr $0 ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path"
+  ${If} $0 == ""
+    Return
+  ${EndIf}
+  StrCpy $1 "$INSTDIR\bin"
+  ${If} $0 == $1
+    StrCpy $2 ""
+  ${Else}
+    ${UnStrRep} $2 "$0" "$1;" ""
+    ${UnStrRep} $2 "$2" ";$1" ""
+  ${EndIf}
+  ${If} $2 != $0
+    WriteRegStr ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path" "$2"
+    SendMessage 0xffff 0x001a 0 "STR:Environment"
+  ${EndIf}
+FunctionEnd
 
 ; Deletes the subdirectories of %LOCALAPPDATA%\HiFiShifter that are **explicitly regenerable**.
 ; This list maps one-to-one to backend/hifishifter-kernel/src/app_paths.rs's cache_dir()/

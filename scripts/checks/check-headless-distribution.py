@@ -55,6 +55,9 @@ nsi = read("scripts/release/merged-installer.nsi")
 require(nsi, "HFS_COMPONENT_HFS", "merged-installer.nsi has no Headless CLI component")
 require(nsi, "HEADLESS_DIR", "merged-installer.nsi does not consume the Headless CLI payload")
 require(nsi, "$INSTDIR\\bin", "merged-installer.nsi does not install the CLI into bin")
+require(nsi, "HFS_COMPONENT_HFS_PATH", "merged-installer.nsi has no optional Headless CLI PATH component")
+require(nsi, "HfsRemoveHeadlessPath", "merged-installer.nsi does not remove the Headless CLI PATH entry on uninstall")
+require(nsi, "HFS_PATH_KEY", "merged-installer.nsi has no PATH registry key definition")
 
 package_sh = read("scripts/build/unix/package.sh")
 require(
@@ -99,9 +102,14 @@ require(arm64_conf, "installerHooks", "tauri.conf.windows-arm64.json does not wi
 arm64_hook = read("scripts/release/windows-arm64-headless-hook.nsh")
 require(arm64_hook, "NSIS_HOOK_PREINSTALL", "the arm64 headless hook does not ask before installing")
 require(arm64_hook, "NSIS_HOOK_POSTINSTALL", "the arm64 headless hook cannot remove a declined CLI")
+require(arm64_hook, "HFS_HEADLESS_PATH_HINT", "the arm64 headless hook has no PATH hint after installing the CLI")
 
 macos_generator = read("scripts/release/build-macos-pkg.mjs")
 require(macos_generator, "installer_component_hfs", "the macOS installer does not offer the Headless CLI choice")
+
+installer_strings = read("scripts/release/installer/installer_strings.nsh")
+require(installer_strings, "HFS_COMPONENT_HFS_PATH", "installer_strings.nsh has no HFS_COMPONENT_HFS_PATH label")
+require(installer_strings, "HFS_DESC_HFS_PATH", "installer_strings.nsh has no HFS_DESC_HFS_PATH description")
 
 headless_manifest = read("backend/hifishifter-headless/Cargo.toml")
 require(
