@@ -248,24 +248,29 @@ fn windows_locale() -> Option<Locale> {
     Locale::parse(&name)
 }
 
-/// Values embedded in the clap tree are the zh-CN source text from `t!(zh-CN, key)`.
-/// A reverse index maps them back to their stable key for locale replacement.
+/// Translate one clap-provided string. Derive doc comments hold stable message
+/// keys (`cli.*`), while `t!()` values such as `after_help` are already zh-CN
+/// source text; handle both, in every locale (zh-CN included, because the key
+/// must still be resolved to its source text).
 fn translate_value(locale: Locale, value: &str) -> String {
-    if locale == Locale::ZhCn { return value.to_owned(); }
+    let source = catalog(Locale::ZhCn);
+    if source.contains_key(value) {
+        return t(locale, value);
+    }
+    if locale == Locale::ZhCn {
+        return value.to_owned();
+    }
     static REVERSE: OnceLock<HashMap<String, String>> = OnceLock::new();
     let reverse = REVERSE.get_or_init(|| {
-        let source = catalog(Locale::ZhCn);
         source.iter().map(|(key, text)| (text.clone(), key.clone())).collect()
     });
     reverse.get(value).map(|key| t(locale, key)).unwrap_or_else(|| value.to_owned())
 }
 
 /// Apply the catalog to a clap command tree (about / long_about / after_help /
-/// every argument's help). zh-CN is the source language and passes through.
+/// every argument's help). Always runs, including zh-CN: the derive doc
+/// comments contain message keys, not text.
 pub fn localize_command(command: clap::Command, locale: Locale) -> clap::Command {
-    if locale == Locale::ZhCn {
-        return command;
-    }
     localize_one(command, locale)
 }
 
@@ -277,7 +282,7 @@ fn localize_one(mut command: clap::Command, locale: Locale) -> clap::Command {
         command = command.long_about(translate_value(locale, &about));
     }
     if let Some(help) = command.get_after_help().map(|value| value.to_string()) {
-        command = command.after_help(localize_after_help(locale, &help));
+        command = command.after_help(translate_value(locale, &help));
     }
     command = command.mut_args(|arg| {
         let mut arg = arg;
@@ -297,16 +302,6 @@ fn localize_one(mut command: clap::Command, locale: Locale) -> clap::Command {
         command = command.mut_subcommand(name, |sub| localize_one(sub, locale));
     }
     command
-}
-
-fn localize_after_help(locale: Locale, text: &str) -> String {
-    if locale == Locale::ZhCn { return text.to_owned(); }
-    static REVERSE: OnceLock<HashMap<String, String>> = OnceLock::new();
-    let reverse = REVERSE.get_or_init(|| {
-        let source = catalog(Locale::ZhCn);
-        source.iter().map(|(key, value)| (value.clone(), key.clone())).collect()
-    });
-    reverse.get(text).map(|key| t(locale, key)).unwrap_or_else(|| text.to_owned())
 }
 
 #[cfg(test)]

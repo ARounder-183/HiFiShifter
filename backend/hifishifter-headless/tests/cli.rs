@@ -855,6 +855,14 @@ fn cli_help_and_hints_follow_the_selected_locale() {
             out.stdout.contains(&format!("--lang <LOCALE>")) || locale == "zh-CN",
             "{locale} help should show the global --lang flag"
         );
+        for key in hifishifter_headless::cli_i18n::catalog_keys(hifishifter_headless::cli_i18n::Locale::ZhCn) {
+            assert!(!out.stdout.contains(key), "{locale} query help leaks message key {key}");
+        }
+        let top = fx.run(&["--lang", locale, "--help"]);
+        assert_eq!(top.status, 0, "{locale}: {}", top.stderr);
+        for key in hifishifter_headless::cli_i18n::catalog_keys(hifishifter_headless::cli_i18n::Locale::ZhCn) {
+            assert!(!top.stdout.contains(key), "{locale} top-level help leaks message key {key}");
+        }
     }
 
     let english = fx.run(&["--lang", "en-US", "describe", "--operation", "nope"]);

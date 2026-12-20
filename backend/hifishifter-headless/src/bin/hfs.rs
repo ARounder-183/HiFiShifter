@@ -1808,6 +1808,30 @@ mod i18n_tests {
             assert!(!help.contains(&t(Locale::ZhCn, "cli.help.footer.json")), "{} still shows the Chinese footer", locale.as_str());
         }
     }
+
+    #[test]
+    fn every_help_page_resolves_message_keys_in_every_locale() {
+        fn assert_no_keys(command: &clap::Command, locale: Locale, path: &str) {
+            let help = command.clone().render_long_help().to_string();
+            for key in catalog_keys(Locale::ZhCn) {
+                assert!(
+                    !help.contains(key),
+                    "{} help for {path} leaks message key {key}",
+                    locale.as_str()
+                );
+            }
+            for sub in command.get_subcommands() {
+                if sub.is_hide_set() {
+                    continue;
+                }
+                assert_no_keys(sub, locale, &format!("{path} {}", sub.get_name()));
+            }
+        }
+        for locale in Locale::ALL {
+            let command = hifishifter_headless::cli_i18n::localize_command(Cli::command(), locale);
+            assert_no_keys(&command, locale, "hfs");
+        }
+    }
 }
 
 /// Candidates for the hidden `__complete` subcommand. It walks the clap

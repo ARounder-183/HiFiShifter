@@ -177,6 +177,14 @@ def main():
             if re.search(r"[\u3400-\u9fff]", line):
                 failures.append(f"{os.path.basename(path)}:{number}: raw Chinese CLI copy must move to locales/zh-CN.json")
 
+    # 7) clap-visible doc comments are message keys and must exist in every catalog.
+    doc_keys = set(re.findall(r"^\s*///\s*(cli\.[a-z0-9_.]+)\s*$", source, re.M))
+    if doc_keys and len(catalogs) == len(LOCALE_FILES):
+        for key in sorted(doc_keys):
+            for name in LOCALE_FILES:
+                if key not in catalogs[name]:
+                    failures.append(f"hfs.rs doc comment key {key} is missing from {name}")
+
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}")
