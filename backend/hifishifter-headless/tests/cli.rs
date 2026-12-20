@@ -870,3 +870,23 @@ fn cli_help_and_hints_follow_the_selected_locale() {
     let japanese = fx.run(&["--lang", "ja-JP", "describe"]);
     assert_eq!(japanese.json()["result"]["locale"], "ja-JP");
 }
+
+// ---------------------------------------------------------------- shell completions
+
+#[test]
+fn shell_completions_are_generated_from_the_command_tree() {
+    let fx = Fx::new();
+    for shell in ["bash", "zsh", "powershell", "fish"] {
+        let out = fx.run(&["completions", shell]);
+        assert_eq!(out.status, 0, "{shell}: {}", out.stderr);
+        assert!(out.stdout.contains("__complete"), "{shell} script must call the hidden completer");
+        assert!(!out.stdout.contains("\"schema\""), "{shell} output must be a script, not an envelope");
+    }
+
+    let subcommands = fx.run(&["__complete", "que"]);
+    assert_eq!(subcommands.status, 0);
+    assert!(subcommands.stdout.lines().any(|line| line == "query"));
+
+    let flags = fx.run(&["__complete", "query", "--k"]);
+    assert!(flags.stdout.lines().any(|line| line == "--kind"), "{}", flags.stdout);
+}

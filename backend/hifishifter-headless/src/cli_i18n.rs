@@ -279,6 +279,7 @@ fn localize_after_help(locale: Locale, text: &str) -> String {
         "输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。",
         "输出：指南正文（Markdown，非 JSON）；无主题时逐行列出全部主题。",
         "输出：MCP 帧（stdio）或 HTTP 服务；不是 JSON 信封。退出码：0 成功 / 2 用法 / 8 内部（服务退出）。",
+        "输出：shell 补全脚本（纯文本，非 JSON）。",
     ] {
         if out.contains(fragment) {
             out = out.replace(fragment, &translate(locale, fragment));

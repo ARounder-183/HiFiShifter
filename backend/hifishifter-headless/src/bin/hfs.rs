@@ -167,6 +167,25 @@ impl BitDepthArg {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum CompletionShell {
+    Bash,
+    Zsh,
+    Powershell,
+    Fish,
+}
+
+impl CompletionShell {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Bash => "bash",
+            Self::Zsh => "zsh",
+            Self::Powershell => "powershell",
+            Self::Fish => "fish",
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// 机器可读能力清单：工具、操作、查询类型、路径、设置与错误码
@@ -419,6 +438,19 @@ enum Command {
         /// 允许覆盖已有输出
         #[arg(long = "allow-overwrite")]
         allow_overwrite: bool,
+    },
+    /// 打印 shell 补全脚本（bash / zsh / powershell / fish）
+    #[command(after_help = "示例:\n  hfs completions bash > hfs.bash\n  hfs completions powershell | Out-File -Encoding utf8 hfs.ps1\n\n输出：shell 补全脚本（纯文本，非 JSON）。")]
+    Completions {
+        /// 目标 shell
+        #[arg(value_enum, value_name = "SHELL")]
+        shell: CompletionShell,
+    },
+    #[command(name = "__complete", hide = true)]
+    Complete {
+        /// 已输入的命令行词（最后一个为当前词）
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        words: Vec<String>,
     },
     /// 以 JSON 信封打印版本
     #[command(after_help = "示例:\n  hfs version\n  hfs --version\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。")]
@@ -868,6 +900,21 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let _ = hifishifter_headless::session::init_ui_settings(&config);
 
     match command {
+        Command::Completions { shell } => {
+            match hifishifter_headless::cli_completion::script(shell.as_str()) {
+                Some(script) => {
+                    let _ = out.write_all(script.as_bytes());
+                    0
+                }
+                None => fail(out, pretty, "completions", "INVALID_ARGUMENT", "unknown shell", json!({ "shell": shell.as_str() }), &started),
+            }
+        }
+        Command::Complete { words } => {
+            for candidate in completion_candidates(&words) {
+                let _ = writeln!(out, "{candidate}");
+            }
+            0
+        }
         Command::Version => {
             let result = json!({
                 "version": env!("CARGO_PKG_VERSION"),
@@ -1653,6 +1700,7 @@ mod i18n_tests {
             "输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。",
             "输出：指南正文（Markdown，非 JSON）；无主题时逐行列出全部主题。",
             "输出：MCP 帧（stdio）或 HTTP 服务；不是 JSON 信封。退出码：0 成功 / 2 用法 / 8 内部（服务退出）。",
+            "输出：shell 补全脚本（纯文本，非 JSON）。",
         ] {
             if text.contains(footer) {
                 out.push(footer.to_string());
@@ -1714,4 +1762,64 @@ mod i18n_tests {
             assert!(!help.contains("退出码："), "{} still shows the Chinese footer", locale.as_str());
         }
     }
+}
+
+/// Candidates for the hidden `__complete` subcommand. It walks the clap
+/// command tree so subcommands and flags stay in sync with the CLI surface.
+fn completion_candidates(words: &[String]) -> Vec<String> {
+    let command = Cli::command();
+    let mut current = &command;
+    let mut index = 0usize;
+    while index + 1 < words.len() {
+        let word = words[index].as_str();
+        if word.starts_with('-') {
+            if let Some(long) = word.strip_prefix("--") {
+                if !long.contains('=') {
+                    if let Some(arg) = current.get_arguments().find(|arg| arg.get_long() == Some(long)) {
+                        let takes_value = arg.get_num_args().is_some_and(|range| range.takes_values());
+                        if takes_value && index + 2 < words.len() && !words[index + 1].starts_with('-') {
+                            index += 1;
+                        }
+                    }
+                }
+            }
+            index += 1;
+            continue;
+        }
+        if let Some(subcommand) = current.get_subcommands().find(|sub| sub.get_name() == word) {
+            current = subcommand;
+        }
+        index += 1;
+    }
+    let partial = words.last().map(String::as_str).unwrap_or("");
+    let mut candidates = Vec::new();
+    if partial.starts_with('-') {
+        for arg in current.get_arguments() {
+            if let Some(long) = arg.get_long() {
+                let flag = format!("--{long}");
+                if flag.starts_with(partial) {
+                    candidates.push(flag);
+                }
+            }
+            if let Some(short) = arg.get_short() {
+                let flag = format!("-{short}");
+                if flag.starts_with(partial) {
+                    candidates.push(flag);
+                }
+            }
+        }
+    } else {
+        for subcommand in current.get_subcommands() {
+            if subcommand.is_hide_set() {
+                continue;
+            }
+            let name = subcommand.get_name();
+            if name.starts_with(partial) {
+                candidates.push(name.to_string());
+            }
+        }
+    }
+    candidates.sort();
+    candidates.dedup();
+    candidates
 }

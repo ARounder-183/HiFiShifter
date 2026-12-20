@@ -428,6 +428,25 @@ hfs verify flatten.report.json
 
 从源码构建：`cargo build -p hifishifter-headless`（默认启用 `onnx`）。
 
+## Shell 补全
+
+`hfs completions <bash|zsh|powershell|fish>` 输出补全脚本（纯文本，不是 JSON 信封）。补全候选由隐藏的 `hfs __complete` 从同一棵 clap 命令树生成，因此与当前旗标始终一致。
+
+PowerShell：
+
+```powershell
+hfs completions powershell | Out-File -Encoding utf8 "$HOME\Documents\PowerShell\hfs-completion.ps1"
+. "$HOME\Documents\PowerShell\hfs-completion.ps1"
+```
+
+bash：
+
+```bash
+hfs completions bash > ~/.local/share/bash-completion/completions/hfs
+```
+
+zsh：`hfs completions zsh > ~/.zsh/_hfs` 并把 `~/.zsh` 放进 `$fpath`；fish：`hfs completions fish > ~/.config/fish/completions/hfs.fish`。
+
 ## 与 App MCP 的关系
 
 - 同一套 `hifishifter-mcp-contract`：工具名、参数 Schema、错误码完全一致；`hfs_get_context.surface == "headless"`。
