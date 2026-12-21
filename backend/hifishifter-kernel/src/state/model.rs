@@ -294,7 +294,17 @@ pub fn normalize_nonloop_source_window(clip: &mut Clip) {
     if clip.reversed {
         clip.source_start_sec = clip.source_end_sec - span;
     } else {
-        clip.source_end_sec = clip.source_start_sec + span;
+        // A take may be shorter than its container clip (candidate takes of
+        // different durations packed together, R2-07). Keep a stored window
+        // that is valid for the media; only derive when it is not.
+        let window_valid = clip_source_media_duration_sec(clip).is_some_and(|duration| {
+            clip.source_end_sec.is_finite()
+                && clip.source_end_sec >= clip.source_start_sec
+                && clip.source_end_sec <= duration + 1e-3
+        });
+        if !window_valid {
+            clip.source_end_sec = clip.source_start_sec + span;
+        }
     }
 }
 
@@ -325,7 +335,17 @@ pub fn normalize_nonloop_all_take_windows(clip: &mut Clip) {
         if take.reversed {
             take.source_start_sec = take.source_end_sec - span;
         } else {
-            take.source_end_sec = take.source_start_sec + span;
+            // A take may be shorter than its container clip (candidate takes
+            // of different durations packed together, R2-07). Keep a stored
+            // window that is valid for its media; only derive when it is not.
+            let window_valid = clip_take_media_duration_sec(take).is_some_and(|duration| {
+                take.source_end_sec.is_finite()
+                    && take.source_end_sec >= take.source_start_sec
+                    && take.source_end_sec <= duration + 1e-3
+            });
+            if !window_valid {
+                take.source_end_sec = take.source_start_sec + span;
+            }
         }
     }
 }

@@ -2296,3 +2296,89 @@ fn hfs_history_accepts_position_and_reports_typed_errors() {
     ]);
     assert_eq!(both.json()["code"], "INVALID_ARGUMENT", "{}", both.stdout);
 }
+
+// ---------------------------------------------------------------- R2-07 candidate takes
+
+#[test]
+fn candidate_takes_keep_their_own_source_windows() {
+    let fx = Fx::new();
+    let project = new_project(&fx, "candidates", 4.0);
+    let durations = [1.352_f32, 1.263, 0.719, 1.1425];
+    let mut candidates = Vec::new();
+    for (index, duration) in durations.iter().enumerate() {
+        let name = format!("cand{index}.wav");
+        let path = fx.p(&name);
+        write_sine_wav(&path, *duration);
+        candidates.push(json!({
+            "path": path.to_string_lossy(),
+            "name": format!("Take{}", index + 1),
+        }));
+    }
+    let ops = json!([
+        {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+        {
+            "kind": "import_candidate_takes",
+            "client_id": "cand",
+            "track_id": "voice",
+            "start_sec": 0.0,
+            "candidates": candidates,
+        }
+    ]);
+    let ops_path = fx.write("candidate-ops.json", &ops.to_string());
+    let edited = fx.run(&["edit", &project, "--operations", &ops_path, "--save"]);
+    assert_eq!(edited.status, 0, "{}", edited.stdout);
+
+    // Re-open: load-boundary normalization must not expand short take windows.
+    let clips = fx.run(&["query", &project, "--kind", "clips"]).json();
+    let data = clips["result"]["data"].as_array().unwrap();
+    assert_eq!(data.len(), 1);
+    let clip = &data[0];
+    let takes = clip["takes"].as_array().unwrap();
+    assert_eq!(takes.len(), 4);
+    for (index, take) in takes.iter().enumerate() {
+        let end = take["source_end_sec"].as_f64().unwrap();
+        assert!(
+            (end - durations[index] as f64).abs() < 1e-3,
+            "take {index} source_end {end} != {}",
+            durations[index]
+        );
+    }
+    let validate = fx.run(&["validate", &project, "--check-media", "--check-hashes"]);
+    assert_eq!(validate.status, 0, "{}", validate.stdout);
+
+    let clip_id = clip["id"].as_str().unwrap().to_string();
+    for take in takes {
+        let take_id = take["id"].as_str().unwrap().to_string();
+        let set_ops = fx.write(
+            "set-active.json",
+            &json!([{"kind": "set_active_take", "clip_id": clip_id, "take_id": take_id}])
+                .to_string(),
+        );
+        let out = fx.run(&["edit", &project, "--operations", &set_ops, "--save"]);
+        assert_eq!(out.status, 0, "{}", out.stdout);
+        let v = fx.run(&["validate", &project, "--check-media", "--check-hashes"]);
+        assert_eq!(v.status, 0, "{}", v.stdout);
+    }
+
+    let explode_ops = fx.write(
+        "explode.json",
+        &json!([{"kind": "explode_takes", "clip_id": clip_id}]).to_string(),
+    );
+    let exploded = fx.run(&["edit", &project, "--operations", &explode_ops, "--save"]);
+    assert_eq!(exploded.status, 0, "{}", exploded.stdout);
+    let after = fx.run(&["query", &project, "--kind", "clips"]).json();
+    let clips_after = after["result"]["data"].as_array().unwrap();
+    assert_eq!(clips_after.len(), 4);
+    let mut lengths: Vec<f64> = clips_after
+        .iter()
+        .map(|clip| clip["length_sec"].as_f64().unwrap())
+        .collect();
+    lengths.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut expected: Vec<f64> = durations.iter().map(|d| *d as f64).collect();
+    expected.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    for (got, want) in lengths.iter().zip(expected.iter()) {
+        assert!((got - want).abs() < 1e-3, "{got} != {want}");
+    }
+    let validate = fx.run(&["validate", &project, "--check-media", "--check-hashes"]);
+    assert_eq!(validate.status, 0, "{}", validate.stdout);
+}

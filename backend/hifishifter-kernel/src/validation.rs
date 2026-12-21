@@ -301,8 +301,10 @@ fn validate_clips(
                 ),
                 _ => {}
             }
-            if let Some(active) = clip.takes.iter().find(|t| Some(t.id.as_str()) == clip.active_take_id.as_deref()) {
-                validate_take_media(timeline, clip, index, active, options, findings, missing_media);
+            // R2-07: every take's media window must be valid, not just the
+            // active one — switching takes must not surface a hidden failure.
+            for take in &clip.takes {
+                validate_take_media(timeline, clip, index, take, options, findings, missing_media);
             }
         }
 
@@ -565,5 +567,67 @@ fn validate_midi_take(
         if note.end_sec > take.length_sec + 1e-6 {
             push_warning(findings, "MIDI_NOTE_BEYOND_LENGTH", "MIDI note ends beyond the take length", format!("clips[{clip_index}].midi_take.notes[{note_index}]"), Some(&clip.id));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_wav(path: &std::path::Path, seconds: f32) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for _ in 0..(44_100.0 * seconds) as u32 {
+            writer.write_sample(0i16).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    /// R2-07: an inactive take's out-of-range window must not hide behind the
+    /// active take; the finding path names the exact take.
+    #[test]
+    fn every_take_window_is_validated_not_only_the_active_one() {
+        let dir = std::env::temp_dir().join(format!("hfs-validation-takes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("one-second.wav");
+        write_wav(&wav, 1.0);
+
+        let mut tl = TimelineState::default();
+        let track = tl.tracks[0].id.clone();
+        let clip_id = tl.add_clip(
+            Some(track),
+            Some("Multi".into()),
+            Some(0.0),
+            Some(1.0),
+            Some(wav.to_string_lossy().to_string()),
+        );
+        {
+            let clip = tl.clips.iter_mut().find(|c| c.id == clip_id).unwrap();
+            let mut short = clip.active_take().clone();
+            short.id = "short-take".into();
+            short.source_start_sec = 0.0;
+            short.source_end_sec = 5.0;
+            clip.add_take(short);
+        }
+        let report = validate_timeline_with(
+            &tl,
+            &ValidationOptions {
+                check_media: true,
+                ..Default::default()
+            },
+        );
+        let finding = report
+            .findings
+            .iter()
+            .find(|f| f.code == "MEDIA_WINDOW_OUT_OF_RANGE")
+            .expect("inactive take window must be reported");
+        assert_eq!(finding.path, "clips[0].takes[1].source_path");
+        assert_eq!(finding.object_id.as_deref(), Some(clip_id.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
