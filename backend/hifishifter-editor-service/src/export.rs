@@ -1245,4 +1245,58 @@ mod tests {
         let pf = hifishifter_kernel::project::load_project_file(&bytes).unwrap();
         assert_eq!(pf.name, "Voice 交付定稿");
     }
+
+    #[test]
+    fn project_copy_records_relative_media_paths_without_verbatim_prefixes() {
+        let dir = tempfile::tempdir().unwrap();
+        let handoff = dir.path().join("handoff");
+        let media_dir = handoff.join("media");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        let media = media_dir.join("take.wav");
+        std::fs::write(&media, b"RIFF....").unwrap();
+
+        let state = crate::document::DocumentRuntime::default();
+        {
+            let mut timeline = state.timeline.lock().unwrap();
+            let track = timeline.add_track(Some("Voice".to_string()), None, None);
+            timeline.add_clip(
+                Some(track),
+                Some("take".to_string()),
+                Some(0.0),
+                Some(1.0),
+                Some(media.to_string_lossy().to_string()),
+            );
+        }
+        state.control.set_permissions(crate::McpPermissions {
+            file_roots: vec![dir.path().to_path_buf()],
+            ..Default::default()
+        });
+
+        let copy = handoff.join("copy.hshp");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        let resolved = path_safety::ensure_allowed_output(
+            &state,
+            &state.control,
+            &copy.to_string_lossy(),
+            "project_copy_path",
+            false,
+        )
+        .unwrap();
+        let mut media_map = HashMap::new();
+        media_map.insert(
+            media.to_string_lossy().to_string(),
+            path_safety::path_string(&media),
+        );
+        write_project_copy(&state, &state.control, &resolved, &media_map).unwrap();
+
+        let pf =
+            hifishifter_kernel::project::load_project_file(&std::fs::read(&copy).unwrap()).unwrap();
+        let take = &pf.timeline.clips[0].takes[0];
+        assert_eq!(take.source_path_relative.as_deref(), Some("media/take.wav"));
+        assert!(
+            !take.source_path.as_deref().unwrap_or_default().contains("\\\\?\\"),
+            "project copy leaked a verbatim path: {:?}",
+            take.source_path
+        );
+    }
 }

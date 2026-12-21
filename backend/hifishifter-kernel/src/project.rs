@@ -334,7 +334,30 @@ pub fn project_name_from_path(path: &Path) -> String {
         .to_string()
 }
 
+/// Strip a Windows verbatim prefix so a canonical path and a display path
+/// compare by the same components (`\\?\D:\a` and `D:\a` are the same path).
+fn comparable_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 fn compute_relative_source_path(source_path: &Path, project_path: &Path) -> Option<String> {
+    // The source path may be a canonical path (verbatim on Windows) while the
+    // project path is a display path (or vice versa). Normalise both sides so
+    // the common prefix is comparable.
+    let source_path = comparable_path(source_path);
+    let project_path = comparable_path(project_path);
+    let source_path = source_path.as_path();
+    let project_path = project_path.as_path();
     let project_dir = project_path.parent().unwrap_or_else(|| Path::new("."));
     let base_dir_abs = if project_dir.is_absolute() {
         project_dir.to_path_buf()
@@ -1001,6 +1024,30 @@ mod tests {
             Some("song_media/import_abcd.wav")
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Windows canonical paths carry the verbatim prefix while the project
+    /// path handed to the saver is a display path. The common prefix must
+    /// still be found so a handoff copy records `media/...` (R2-04).
+    #[cfg(windows)]
+    #[test]
+    fn relative_source_path_treats_verbatim_and_display_paths_alike() {
+        assert_eq!(
+            compute_relative_source_path(
+                Path::new(r"\\?\D:\handoff\media\take.wav"),
+                Path::new(r"D:\handoff\copy.hshp"),
+            )
+            .as_deref(),
+            Some("media/take.wav")
+        );
+        assert_eq!(
+            compute_relative_source_path(
+                Path::new(r"D:\handoff\media\take.wav"),
+                Path::new(r"\\?\D:\handoff\copy.hshp"),
+            )
+            .as_deref(),
+            Some("media/take.wav")
+        );
     }
 
     #[test]

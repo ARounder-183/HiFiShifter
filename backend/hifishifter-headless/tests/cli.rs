@@ -2128,3 +2128,78 @@ fn project_display_name_survives_edit_save_as_and_save() {
     let probed_again = fx.run(&["probe", &other]).json();
     assert_eq!(probed_again["result"]["name"], "Voice 交付定稿", "{probed_again}");
 }
+
+// ---------------------------------------------------------------- R2-04 handoff
+
+#[test]
+fn project_copy_media_is_relative_and_survives_moving_the_handoff_directory() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let tracks = fx.run(&["query", &project, "--kind", "tracks"]).json();
+    let track_id = tracks["result"]["data"].as_array().unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let handoff = fx.p("handoff");
+    let copy = handoff.join("copy.hshp");
+    let media_dir = handoff.join("media");
+    let request = json!({
+        "output_path": fx.s("out.wav"),
+        "start_sec": 0.0,
+        "end_sec": 1.0,
+        "track_ids": [track_id],
+        "apply_pitch_edit": false,
+        "project_copy_path": copy.to_string_lossy(),
+        "collect_media_dir": media_dir.to_string_lossy(),
+    });
+    let request_path = fx.write("handoff-export.json", &request.to_string());
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &request_path,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    for item in value["result"]["collected_media"].as_array().unwrap() {
+        let copied = item["copied_path"].as_str().unwrap_or_default();
+        assert!(
+            !copied.contains(r"\\?\"),
+            "collected_media leaked a verbatim prefix: {copied}"
+        );
+    }
+
+    let copy_text = copy.to_string_lossy().to_string();
+    let clips = fx.run(&["query", &copy_text, "--kind", "clips"]).json();
+    let data = clips["result"]["data"].as_array().unwrap();
+    assert!(!data.is_empty());
+    for clip in data {
+        for take in clip["takes"].as_array().unwrap() {
+            let rel = take["source_path_relative"].as_str().unwrap_or_default();
+            assert!(
+                rel.starts_with("media/"),
+                "take must carry a relative media path: {take}"
+            );
+            let source = take["source_path"].as_str().unwrap_or_default();
+            assert!(
+                !source.contains(r"\\?\"),
+                "take source_path leaked a verbatim prefix: {source}"
+            );
+        }
+    }
+
+    let moved = fx.p("handoff-moved");
+    std::fs::rename(&handoff, &moved).unwrap();
+    let moved_copy = moved.join("copy.hshp").to_string_lossy().to_string();
+    let validate = fx.run(&[
+        "validate",
+        &moved_copy,
+        "--check-media",
+        "--check-hashes",
+    ]);
+    assert_eq!(validate.status, 0, "{}", validate.stdout);
+}
