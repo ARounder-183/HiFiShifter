@@ -2095,3 +2095,36 @@ fn project_save_as_and_open_paths_stay_clean_on_windows() {
         "open leaked a Windows verbatim prefix: {opened_path}"
     );
 }
+
+// ---------------------------------------------------------------- R2-03 names
+
+#[test]
+fn project_display_name_survives_edit_save_as_and_save() {
+    let fx = Fx::new();
+    let path = fx.s("final.hshp");
+    let created = fx.run(&[
+        "project",
+        "new",
+        &path,
+        "--name",
+        "Voice 交付定稿",
+        "--bpm",
+        "120",
+        "--project-sec",
+        "2",
+    ]);
+    assert_eq!(created.status, 0, "{}", created.stdout);
+
+    let ops = json!([{"kind": "create_track", "client_id": "t", "name": "T"}]);
+    let ops_path = fx.write("name-ops.json", &ops.to_string());
+    let other = fx.s("other.hshp");
+    let edited = fx.run(&["edit", &path, "--operations", &ops_path, "--save-as", &other]);
+    assert_eq!(edited.status, 0, "{}", edited.stdout);
+    let probed = fx.run(&["probe", &other]).json();
+    assert_eq!(probed["result"]["name"], "Voice 交付定稿", "{probed}");
+
+    let saved = fx.run(&["edit", &other, "--operations", &ops_path, "--save"]);
+    assert_eq!(saved.status, 0, "{}", saved.stdout);
+    let probed_again = fx.run(&["probe", &other]).json();
+    assert_eq!(probed_again["result"]["name"], "Voice 交付定稿", "{probed_again}");
+}

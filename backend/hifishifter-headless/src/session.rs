@@ -227,12 +227,15 @@ impl HeadlessSession {
         path: &hifishifter_editor_service::path_safety::ResolvedPath,
         overwrite: bool,
     ) -> Result<Value, Failure> {
-        let name = path
-            .io()
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Untitled")
-            .to_string();
+        // Saving never renames the project: the display name is ProjectState
+        // state, not a function of the destination file name (R2-03).
+        let name = self
+            .document
+            .project
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .name
+            .clone();
         let pf = EditorHost::build_project_file_snapshot(self, path.io(), &name);
         let bytes = serialize_project_file_for_path(&pf, path.io())
             .map_err(|e| Failure::new(McpErrorCode::SaveFailed.as_str(), e))?;
@@ -272,7 +275,6 @@ impl HeadlessSession {
         {
             let mut project = self.document.project.lock().unwrap_or_else(|e| e.into_inner());
             project.path = Some(path_text.clone());
-            project.name = name;
             project.dirty = false;
         }
         *self.project_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.io().to_path_buf());
@@ -343,12 +345,16 @@ impl HeadlessSession {
             if let Some(scale) = normalized_scale { project.base_scale = scale; }
             if let Some(beats) = beats_per_bar { project.beats_per_bar = beats; }
         }
-        let file_name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Untitled")
-            .to_string();
-        let mut pf = EditorHost::build_project_file_snapshot(self, path, &file_name);
+        // The name chosen by new_project (explicit or its path-stem default) is
+        // authoritative for the first save as well (R2-03).
+        let name = self
+            .document
+            .project
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .name
+            .clone();
+        let mut pf = EditorHost::build_project_file_snapshot(self, path, &name);
         // build_project_file_snapshot derives project_sec from clip content; an
         // explicit --project-sec must survive the initial save.
         if let Some(sec) = project_sec {
@@ -368,7 +374,6 @@ impl HeadlessSession {
         {
             let mut project = self.document.project.lock().unwrap_or_else(|e| e.into_inner());
             project.path = Some(path_text.clone());
-            project.name = file_name;
             project.dirty = false;
         }
         *self.project_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_path_buf());
@@ -1120,6 +1125,39 @@ mod tests {
         assert_eq!(waited["ready"], json!(true), "{waited}");
         let cleared = reloaded.execute(query());
         assert_eq!(cleared["data"]["analysis_pending"], json!(false), "{cleared}");
+    }
+
+    #[test]
+    fn rename_survives_save_save_as_and_snapshot_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = HeadlessSession::new(config(dir.path()));
+        session.new_project(None, Some("before")).unwrap();
+        let renamed = session.execute(EditorRequest::Project(hifishifter_mcp::ProjectRequest {
+            action: hifishifter_mcp::ProjectAction::Rename {
+                name: "Voice 交付定稿".into(),
+            },
+        }));
+        assert_eq!(renamed["ok"], json!(true), "{renamed}");
+
+        let path = dir.path().join("final.hshp");
+        session.save_as(&path, false).unwrap();
+        let reloaded = HeadlessSession::new(config(dir.path()));
+        reloaded.open(&path, false).unwrap();
+        assert_eq!(
+            reloaded.document.project.lock().unwrap().name,
+            "Voice 交付定稿"
+        );
+
+        // hfs_save_project snapshot copy must keep the display name, not "copy".
+        let copy = dir.path().join("copy.hshp");
+        let saved = reloaded.execute(EditorRequest::Save(hifishifter_mcp::SaveRequest {
+            expected_revision: reloaded.revision(),
+            path: copy.to_string_lossy().to_string(),
+        }));
+        assert_eq!(saved["ok"], json!(true), "{saved}");
+        let copied = HeadlessSession::new(config(dir.path()));
+        copied.open(&copy, false).unwrap();
+        assert_eq!(copied.document.project.lock().unwrap().name, "Voice 交付定稿");
     }
 
     #[test]

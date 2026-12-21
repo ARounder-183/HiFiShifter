@@ -426,12 +426,14 @@ fn write_project_copy(
     copy_path: &path_safety::ResolvedPath,
     media_map: &HashMap<String, String>,
 ) -> Result<(), Failure> {
-    let name = copy_path
-        .io()
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("Project");
-    let mut pf = state.build_project_file_snapshot(copy_path.io(), name);
+    // Keep the project's display name; the copy's file name is not a name (R2-03).
+    let name = state
+        .project()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .name
+        .clone();
+    let mut pf = state.build_project_file_snapshot(copy_path.io(), &name);
     pf.save_undo_history = false;
     for clip in &mut pf.timeline.clips {
         if let Some(source) = clip.source_path.as_mut() {
@@ -1218,5 +1220,29 @@ mod tests {
             AudioExportFormat::Mp3,
             MAX_EXPORT_PCM_BYTES + 1
         ));
+    }
+
+    #[test]
+    fn project_copy_keeps_the_project_display_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::document::DocumentRuntime::default();
+        state.project.lock().unwrap().name = "Voice 交付定稿".to_string();
+        state.control.set_permissions(crate::McpPermissions {
+            file_roots: vec![dir.path().to_path_buf()],
+            ..Default::default()
+        });
+        let copy = dir.path().join("final.hshp");
+        let resolved = path_safety::ensure_allowed_output(
+            &state,
+            &state.control,
+            &copy.to_string_lossy(),
+            "project_copy_path",
+            false,
+        )
+        .unwrap();
+        write_project_copy(&state, &state.control, &resolved, &HashMap::new()).unwrap();
+        let bytes = std::fs::read(&copy).unwrap();
+        let pf = hifishifter_kernel::project::load_project_file(&bytes).unwrap();
+        assert_eq!(pf.name, "Voice 交付定稿");
     }
 }

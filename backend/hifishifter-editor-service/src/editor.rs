@@ -1885,12 +1885,15 @@ pub async fn run(
                     "an absolute .hshp path is required",
                 ));
             }
-            let name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("Project");
-            let mut snapshot =
-                state.build_project_file_snapshot(path, name);
+            // The display name belongs to project state, not to the target file
+            // name: a snapshot copy must not rename the project (R2-03).
+            let name = state
+                .project()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .name
+                .clone();
+            let mut snapshot = state.build_project_file_snapshot(path, &name);
             snapshot.save_undo_history = false;
             if current_revision(state, instance) != request.expected_revision {
                 return Err(conflict());
