@@ -10,7 +10,7 @@ use hifishifter_mcp_contract::{PreflightReport, PreflightVerdict, Remedy, Unveri
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -28,6 +28,15 @@ pub struct BatchOptions {
     pub jobs: usize,
     pub fail_fast: bool,
     pub report_path: Option<PathBuf>,
+}
+
+/// Knobs for `hfs batch --check` that do not change its semantic verdict.
+#[derive(Debug, Clone, Default)]
+pub struct CheckOptions {
+    /// Emit the decision summary instead of the per-job detail arrays.
+    pub summary: bool,
+    /// Cap the number of `errors[]` entries returned (default: unlimited).
+    pub max_errors: Option<usize>,
 }
 
 /// One parsed batch manifest (typed; unknown fields are rejected).
@@ -771,23 +780,25 @@ fn tool_preserves_timeline(tool: &str) -> bool {
 /// reports, model-backed analysis) are never executed here; they become
 /// `incomplete`, never `passed`. The returned summary keeps the legacy
 /// `check` / `ok` / `errors` fields and adds the authoritative `preflight`.
-pub fn check_batch(input: &BatchInput, base: &HeadlessConfig) -> (Value, i32) {
+pub fn check_batch(
+    input: &BatchInput,
+    base: &HeadlessConfig,
+    options: &CheckOptions,
+) -> (Value, i32) {
     let mut errors: Vec<Value> = Vec::new();
     let manifest = match parse_manifest(&input.text) {
         Ok(manifest) => manifest,
         Err(error) => {
-            let preflight = PreflightReport::new(PreflightVerdict::Blocked, 0, Vec::new());
-            return (
-                json!({
-                    "check": true,
-                    "manifest": input.display,
-                    "ok": false,
-                    "summary": { "jobs": 0, "errors": 1 },
-                    "jobs": [],
-                    "errors": [{ "code": error.code, "message": error.message, "details": error.details }],
-                    "preflight": preflight,
-                }),
-                1,
+            return finish_check(
+                &input.display,
+                None,
+                0,
+                0,
+                Vec::new(),
+                Vec::new(),
+                vec![json!({ "code": error.code, "message": error.message, "details": error.details })],
+                PreflightVerdict::Blocked,
+                options,
             );
         }
     };
@@ -1380,19 +1391,105 @@ pub fn check_batch(input: &BatchInput, base: &HeadlessConfig) -> (Value, i32) {
     } else {
         PreflightVerdict::Passed
     };
+    let workspace_display = workspace.to_string_lossy().to_string();
+    finish_check(
+        &input.display,
+        Some(workspace_display.as_str()),
+        manifest.jobs.len(),
+        checked_steps,
+        job_summaries,
+        unverified_steps,
+        errors,
+        verdict,
+        options,
+    )
+}
+
+/// Count a verdict field over an iterator of serialized verdict names.
+fn verdict_counts<'a>(verdicts: impl Iterator<Item = &'a str>) -> Value {
+    let (mut passed, mut blocked, mut incomplete) = (0usize, 0usize, 0usize);
+    for verdict in verdicts {
+        match verdict {
+            "passed" => passed += 1,
+            "blocked" => blocked += 1,
+            "incomplete" => incomplete += 1,
+            _ => {}
+        }
+    }
+    json!({ "passed": passed, "blocked": blocked, "incomplete": incomplete })
+}
+
+/// Build the final `hfs batch --check` result and its exit code.
+///
+/// Counts are always present so a consumer can reason about a large manifest
+/// without walking `jobs[]`. `--summary` drops the two large detail arrays
+/// (`jobs[]` and `preflight.unverified_steps[]`); `--max-errors` caps
+/// `errors[]` without changing the verdict.
+#[allow(clippy::too_many_arguments)]
+fn finish_check(
+    manifest: &str,
+    workspace: Option<&str>,
+    job_count: usize,
+    checked_steps: usize,
+    job_summaries: Vec<Value>,
+    unverified_steps: Vec<UnverifiedStep>,
+    mut errors: Vec<Value>,
+    verdict: PreflightVerdict,
+    options: &CheckOptions,
+) -> (Value, i32) {
     let ok = verdict == PreflightVerdict::Passed;
+    let total_errors = errors.len();
+    let truncated = options.max_errors.is_some_and(|max| total_errors > max);
+    if let Some(max) = options.max_errors {
+        errors.truncate(max);
+    }
+
+    let job_verdicts = verdict_counts(job_summaries.iter().filter_map(|job| job["verdict"].as_str()));
+    let step_verdicts = verdict_counts(
+        job_summaries
+            .iter()
+            .flat_map(|job| job["steps"].as_array().into_iter().flatten())
+            .filter_map(|step| step["verdict"].as_str()),
+    );
+    let mut unverified_by_reason: BTreeMap<String, usize> = BTreeMap::new();
+    for step in &unverified_steps {
+        *unverified_by_reason.entry(step.reason.clone()).or_default() += 1;
+    }
+
     let preflight = PreflightReport::new(verdict, checked_steps, unverified_steps);
-    let summary = json!({
+    let mut value = json!({
         "check": true,
-        "manifest": input.display,
-        "workspace": workspace.to_string_lossy(),
+        "manifest": manifest,
         "ok": ok,
-        "summary": { "jobs": manifest.jobs.len(), "errors": errors.len() },
-        "jobs": job_summaries,
+        "summary": {
+            "jobs": job_count,
+            "errors": total_errors,
+            "job_verdicts": job_verdicts,
+            "step_verdicts": step_verdicts,
+            "checked_steps": checked_steps,
+            "unverified_by_reason": unverified_by_reason,
+        },
         "errors": errors,
         "preflight": preflight,
     });
-    (summary, if ok { 0 } else { 1 })
+    if let Some(workspace) = workspace {
+        value["workspace"] = json!(workspace);
+    }
+    if options.summary {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("jobs");
+        }
+        if let Some(preflight) = value["preflight"].as_object_mut() {
+            preflight.remove("unverified_steps");
+        }
+    } else {
+        value["jobs"] = json!(job_summaries);
+    }
+    if truncated {
+        value["errors_truncated"] = json!(true);
+        value["errors_total"] = json!(total_errors);
+    }
+    (value, if ok { 0 } else { 1 })
 }
 
 fn placeholders_in(value: &Value) -> Vec<String> {

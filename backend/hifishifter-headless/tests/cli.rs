@@ -1137,6 +1137,109 @@ fn batch_check_is_incomplete_for_unverified_steps_and_has_no_side_effects() {
 }
 
 #[test]
+fn batch_check_summary_counts_verdicts_and_caps_errors() {
+    let fx = Fx::new();
+    let mut jobs = Vec::new();
+    for index in 0..10 {
+        jobs.push(json!({
+            "id": format!("pass-{index}"),
+            "project": {"kind": "scratch", "name": "pass"},
+            "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                {"kind": "create_track", "client_id": "voice", "name": "Voice"}
+            ]}}]
+        }));
+        jobs.push(json!({
+            "id": format!("blocked-{index}"),
+            "project": {"kind": "scratch", "name": "blocked"},
+            "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+                {"kind": "transform_curve", "track_id": "voice", "param": "formant_shift_cents",
+                 "start_sec": 0.0, "end_sec": 0.1, "transform": {"mode": "set", "value": 0.0}}
+            ]}}]
+        }));
+    }
+    let manifest = json!({"schema": "hfs-headless-batch/1", "jobs": jobs});
+    let path = fx.write("summary.json", &manifest.to_string());
+
+    let out = fx.run(&["batch", &path, "--check", "--summary"]);
+    assert_eq!(out.status, 1, "{}", out.stdout);
+    let value = out.json();
+    let result = &value["result"];
+    assert_eq!(result["summary"]["jobs"], 20);
+    assert_eq!(result["summary"]["errors"], 10);
+    assert_eq!(
+        result["summary"]["job_verdicts"],
+        json!({"passed": 10, "blocked": 10, "incomplete": 0})
+    );
+    assert_eq!(
+        result["summary"]["step_verdicts"],
+        json!({"passed": 10, "blocked": 10, "incomplete": 0})
+    );
+    assert_eq!(result["summary"]["checked_steps"], 20);
+    assert_eq!(result["summary"]["unverified_by_reason"], json!({}));
+    assert!(result.get("jobs").is_none(), "summary mode drops jobs[]: {value}");
+    assert!(result["preflight"].get("unverified_steps").is_none());
+    assert_eq!(result["errors"].as_array().unwrap().len(), 10);
+
+    let capped = fx.run(&["batch", &path, "--check", "--max-errors", "1"]);
+    assert_eq!(capped.status, 1, "{}", capped.stdout);
+    let capped_value = capped.json();
+    assert_eq!(capped_value["result"]["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(capped_value["result"]["errors_truncated"], true);
+    assert_eq!(capped_value["result"]["errors_total"], 10);
+    assert_eq!(capped_value["result"]["summary"]["errors"], 10);
+
+    let usage = fx.run(&["batch", &path, "--summary"]);
+    assert_eq!(usage.status, 2, "{}", usage.stdout);
+}
+
+#[test]
+fn batch_check_summary_of_a_thousand_jobs_stays_small() {
+    let fx = Fx::new();
+    let project = new_project(&fx, "bulk", 2.0);
+    let jobs: Vec<Value> = (0..1000)
+        .map(|index| {
+            json!({
+                "id": format!("job-{index}"),
+                "project": {"kind": "open", "path": project},
+                "steps": [
+                    {"tool": "hfs_edit", "arguments": {"operations": [
+                        {"kind": "create_track", "client_id": "voice", "name": "Voice"}
+                    ]}},
+                    {"tool": "hfs_export_audio", "arguments": {
+                        "track_ids": ["voice"], "start_sec": 0.0, "end_sec": 1.0,
+                        "output_path": format!("out-{index}.wav")
+                    }}
+                ]
+            })
+        })
+        .collect();
+    let manifest = json!({"schema": "hfs-headless-batch/1", "jobs": jobs});
+    let path = fx.write("bulk.json", &manifest.to_string());
+
+    let out = fx.run(&["batch", &path, "--check", "--summary"]);
+    assert_eq!(out.status, 1, "{}", out.stdout);
+    assert!(
+        out.stdout.len() < 8 * 1024,
+        "--check --summary for 1000 jobs is {} bytes",
+        out.stdout.len()
+    );
+    let value = out.json();
+    let result = &value["result"];
+    assert_eq!(result["summary"]["jobs"], 1000);
+    assert_eq!(result["summary"]["checked_steps"], 1000);
+    assert_eq!(result["summary"]["job_verdicts"]["incomplete"], 1000);
+    assert_eq!(
+        result["summary"]["unverified_by_reason"]["external_side_effect_not_simulated"],
+        1000
+    );
+    assert!(result.get("jobs").is_none());
+    assert!(result["preflight"].get("unverified_steps").is_none());
+    assert_eq!(result["preflight"]["verdict"], "incomplete");
+    assert_eq!(result["preflight"]["action"], "execute_and_verify");
+}
+
+#[test]
 fn batch_check_binds_a_previous_edit_revision_to_later_steps() {
     let fx = Fx::new();
     let manifest = json!({

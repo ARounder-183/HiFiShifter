@@ -8,8 +8,8 @@ macro_rules! t {
 }
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use hifishifter_headless::batch::{
-    check_batch, output_record_from_result, run_batch, BatchInput, BatchOptions, OutputsManifest,
-    MAX_BATCH_JOBS, OUTPUTS_SCHEMA,
+    check_batch, output_record_from_result, run_batch, BatchInput, BatchOptions, CheckOptions,
+    OutputsManifest, MAX_BATCH_JOBS, OUTPUTS_SCHEMA,
 };
 use hifishifter_headless::config::HeadlessConfig;
 use hifishifter_headless::describe::{
@@ -446,6 +446,12 @@ enum Command {
         /// cli.batch.arg.check
         #[arg(long)]
         check: bool,
+        /// cli.batch.arg.summary
+        #[arg(long, requires = "check")]
+        summary: bool,
+        /// cli.batch.arg.max_errors
+        #[arg(long = "max-errors", value_name = "N", requires = "check")]
+        max_errors: Option<usize>,
     },
     /// cli.cmd.verify.about
     #[command(after_help = t!("cli.help.after.10"))]
@@ -1579,7 +1585,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 }
             }
         },
-        Command::Batch { manifest, jobs, fail_fast, report, check } => {
+        Command::Batch { manifest, jobs, fail_fast, report, check, summary, max_errors } => {
             if jobs == 0 || jobs > MAX_BATCH_JOBS {
                 return fail(
                     out,
@@ -1599,7 +1605,8 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 Err(error) => return fail(out, pretty, "batch", &error.code, &error.message, error.details, &started),
             };
             if check {
-                let (summary, exit) = check_batch(&input, &config);
+                let options = CheckOptions { summary, max_errors };
+                let (summary, exit) = check_batch(&input, &config, &options);
                 let ok = summary.get("ok").and_then(Value::as_bool) == Some(true);
                 if ok {
                     emit(out, &envelope::success("batch", None, summary, elapsed_ms(&started)), pretty);
