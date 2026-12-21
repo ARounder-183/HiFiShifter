@@ -102,7 +102,7 @@ CLI 文案采用稳定键值：`backend/hifishifter-headless/locales/` 下的五
 ### describe
 
 ```text synopsis
-hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check]
+hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check] [--brief]
 ```
 
 - `--tool <NAME>`：只显示一个 MCP 工具的输入 Schema。
@@ -110,8 +110,11 @@ hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schema
 - `--query-kind <KIND>`：按名字查看一个 `hfs_query` 查询类型：字段与示例。
 - `--with-schemas`：在 `tools[]` 中内联完整输入 Schema（约 88 KB）。
 - `--check`：只读环境检查，报告 `workspace_exists` / `workspace_writable` / `models` / `settings`（不创建目录）。
+- `--brief`：只返回精简投影（`schema` / `protocol_version` / `version` / `surface` / `agent_contract` / `guide_topics` / `limits`，带 `--check` 时再加 `check`），并带 `brief:true` 与 `omitted[]`（被省去的顶层键）。与 `--tool` / `--operation` / `--query-kind` / `--with-schemas` 互斥。`hfs describe --check --brief` 小于 6 KB。
 
 `hfs describe` 还返回 `agent_contract`（协议版本、`hfs guide agent` 入口、循环阶段名、失败字段名、预演 `verdict` / `action` / `unverified_steps` 的字段路径）、`guide_topics`、`paths`（workspace / models_dir / config_dir）、`settings`（source / digest / applied）、`capabilities`、`command_details`、`error_code_details`（每个错误码的 `exit_class` 与 `retryable`）。`--operation` 的详情还带 `inspect[]` 只读导航提示（例如先看 `hfs capabilities` 或 `hfs query`，最后回到 `hfs edit --dry-run`）；它们不是另一份前置条件表。
+
+`--operation` 对曲线类操作（`write_curve` / `restore_curve` / `transform_curve` / `set_param_blocks`）顶层带 `frame_period_ms`；`write_curve` 的 `field_notes` 写明 5 ms 帧期、逐帧语义、区间外不变与 200000 帧上限，`transform_curve` 的 `field_notes` 写明 `include_unvoiced`。
 
 `hfs describe --operation hfs_edit` 会因为 `hfs_edit` 是工具名而失败：读 `details.reason` / `details.tool_schema_command`，改用 `hfs describe --tool hfs_edit` 或 `hfs tool schema hfs_edit`。
 
@@ -267,11 +270,12 @@ hfs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC] [--base-sca
 ### batch
 
 ```text synopsis
-hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--report PATH] [--check [--summary] [--max-errors N]]
+hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] [--check [--summary] [--max-errors N]]
 ```
 
-- `--jobs <N>`：并行 worker 数，1..=8（默认 1）；`--check` 同样按此并行，输出顺序与串行一致。
+- `--jobs <N>`：并行 worker 数，1..=8（默认 1）；`--check` 同样按此并行，输出顺序与串行一致。`hfs batch` 作用域内 FCPE 音高分析最多使用 4 个会话（进程默认 1 个），所以含 pitch 分析的 `--check` 也随 `--jobs` 加速。
 - `--fail-fast`：首个 job 失败（`--check` 下为首个 blocked job）后停止；未执行的 job 标 `skipped:true`（执行路径 `code:"BATCH_SKIPPED"`，`--check` 路径 `reason:"stopped_after_fail_fast"`）。
+- `--skip-blocked`：先按 `--check` 的同一语义预演全部 job；`verdict:"blocked"` 的 job 记 `skipped:true` / `code:"BATCH_SKIPPED"` / `details.reason:"blocked_by_preflight"`（`details.errors[]` 带原错误），其余 job 照常执行；`incomplete` 不跳过。`summary.skipped` 计入被跳过的 job，`ok:false`，退出 6。与 `--check` / `--fail-fast` 互斥。
 - `--report <PATH>`：把 `hfs-headless-report/1` 另存到该路径。它是裸报告（不是 CLI 信封）：顶层是 `schema` / `ok` / `summary` / `jobs[]`，读 `j.summary` 与 `j.jobs[]`，不要读 `j.result.summary`。
  - `--check`：schema 校验 + 内存语义预演。`hfs_edit` 步骤按顺序复用真实 `draft::apply`；渲染、导出等有外部副作用的步骤不执行，只做 schema 校验并标 `incomplete`。以 `result.preflight.verdict` 与 `result.preflight.action` 判定，不以旧的 `ok` 单独判定。
  - `--check --summary`：只输出决策摘要：删去 `jobs[]` 与 `preflight.unverified_steps[]`，保留 `summary` 计数（`job_verdicts` / `step_verdicts` / `checked_steps` / `unverified_by_reason` / `skipped_jobs`）、`preflight` 与 `errors`。大清单用它把 stdout 压到可截断的规模。
@@ -375,15 +379,17 @@ hfs --version      # clap 文本
 | 3 | validation | `validate` 发现 error、`verify` 校验失败、`VALIDATION_FAILED` |
 | 4 | precondition | `REVISION_CONFLICT`、`IDEMPOTENCY_CONFLICT`、`MCP_OVERWRITE_DENIED`、`OUTPUT_EXISTS`、`PROJECT_DIRTY`、`PROJECT_VERSION_TOO_NEW`、`MCP_READ_ONLY`、`MCP_PATH_NOT_ALLOWED`、`MCP_RESOURCE_LIMIT`、`MODEL_UNAVAILABLE`、`PREFLIGHT_BLOCKED`、`PREFLIGHT_INCOMPLETE` |
 | 5 | not_found | `TRACK_NOT_FOUND`、`CLIP_NOT_FOUND`、`TAKE_NOT_FOUND`、`PHRASE_NOT_FOUND`、`CANDIDATE_NOT_FOUND`、`MEDIA_MISSING` |
-| 6 | batch_partial | 批处理有 job 失败（含 fail-fast 跳过） |
+| 6 | batch_partial | 批处理有 job 失败（含 fail-fast / skip-blocked 跳过） |
 | 7 | unsupported | `MCP_HOST_CAPABILITY_UNAVAILABLE` |
 | 8 | internal | `INTERNAL_ERROR`、`EDITOR_TASK_FAILED`、`SERIALIZATION_FAILED` |
 
 每个错误码的 `exit_class` 与 `retryable` 可从 `hfs describe.error_code_details` 查到。脚本应看 `ok` / `code`，退出码用于粗分支。
 
+无参 `hfs` 是用法错误：stdout 为 `INVALID_ARGUMENT` 失败信封（`details.reason:"missing_subcommand"`），stderr 为 usage 文本，退出 2。`hfs --help` / `hfs --version` 仍退出 0。
+
 ## 日志、进度与中断
 
-- `--log-level <LEVEL>` 把 `log` 记录以 JSON Lines 写到 stderr（`{"level":"info","target":"...","message":"..."}`）；stdout 仍只有一个 JSON 信封。四档与 App 相同：`off` / `low` / `medium` / `high`，默认 `low`。
+- `--log-level <LEVEL>` 把 `log` 记录以 JSON Lines 写到 stderr（`{"level":"info","target":"...","message":"..."}`）；stdout 仍只有一个 JSON 信封。四档与 App 相同：`off` / `low` / `medium` / `high`，默认 `low`。默认 `low` 只保留故障信号；ORT / FCPE 的会话构建、设备选择、烟测等启动诊断在 `medium` 才输出（真正的构建失败与降级仍是 `warn` / `error`）。
 - `--progress stderr` 在 stderr 写 JSON Lines 进度事件：`{"event":"start","command":"batch"}`、`{"event":"job_start","index":0,"id":"a"}`、`{"event":"job_finish","index":0,"id":"a","ok":true}`、`{"event":"finish","command":"batch","exit_code":0,"elapsed_ms":12}`。
 - Ctrl-C 设置与 `--timeout` 相同的协作取消标志：正在执行的请求返回 `MCP_CANCELLED`、`details.reason:"signal"`，退出码 1；`hfs mcp` 收到 Ctrl-C 会优雅停止服务。
 
@@ -454,11 +460,11 @@ hfs batch flatten.json --jobs 2 --report D:/work/flatten.report.json
 hfs verify flatten.report.json
 ```
 
-- `hfs batch --check` 做 schema 校验和内存语义预演：唯一 id、`input_audio` 可读、占位符、工具名与参数反序列化，然后对 `hfs_edit` 步骤按顺序调用与执行相同的 `draft::apply`。它不执行渲染/导出、不写报告、工程或目录。`result.preflight.verdict` 说明证明完整度，`result.preflight.action` 是执行决定；上面的示例含导出步骤，因此 `--check` 为 `incomplete` / `execute_and_verify`，不是 `passed` / `execute`。有 `blocked` 或 `incomplete` 时退出 4（`code` 分别为 `PREFLIGHT_BLOCKED` / `PREFLIGHT_INCOMPLETE`），`result.errors[]` / `unverified_steps[]` 列出原因。
+- `hfs batch --check` 做 schema 校验和内存语义预演：唯一 id、`input_audio` 可读、占位符、工具名与参数反序列化，然后对 `hfs_edit` 步骤按顺序调用与执行相同的 `draft::apply`。它不执行渲染/导出、不写报告、工程或目录。`result.preflight.verdict` 说明证明完整度，`result.preflight.action` 是执行决定；上面的示例含导出步骤，因此 `--check` 为 `incomplete` / `execute_and_verify`，不是 `passed` / `execute`。有 `blocked` 或 `incomplete` 时退出 4（`code` 分别为 `PREFLIGHT_BLOCKED` / `PREFLIGHT_INCOMPLETE`），`result.errors[]` / `unverified_steps[]` 列出原因；两项的每个条目都同时有 `job`（序号）与 `job_id`（清单 `id`）。`checked_steps` 只统计真正进入 `draft::apply` 语义模拟的 `hfs_edit` 步骤，只读工具步骤与未模拟步骤不计。
 - `--check --summary` 的 `summary` 给出 `job_verdicts` / `step_verdicts` / `checked_steps` / `unverified_by_reason` / `skipped_jobs` 计数并删去 `jobs[]` / `preflight.unverified_steps[]`；`--max-errors N` 截断 `errors[]`（`errors_truncated` / `errors_total`）。
-- `--check --jobs N` 只改变耗时：`summary` 与逐 job 的顺序与串行一致。`--check --fail-fast` 在首个 blocked job 后停止，未执行的 job 在 `jobs[]` 中标 `skipped:true` / `reason:"stopped_after_fail_fast"`（`verdict:"incomplete"`），并计入 `summary.skipped_jobs`。
-- 报告是 `hfs-headless-report/1`：`summary: {jobs, succeeded, failed, skipped}`；每个 job 有 `id`、`ok`、`steps[]`、`outputs[]`（失败时也有，含已产生的输出）、`elapsed_ms`；失败 job 还有 `code` / `message` / `details`。
-- 默认一个 job 失败不影响其他 job；`--fail-fast` 立即停止，未执行的 job 是 `skipped:true, code:"BATCH_SKIPPED"`（不计入 `failed`）。
+- `--check --jobs N` 只改变耗时：`summary` 与逐 job 的顺序与串行一致；`hfs batch` 作用域内的 FCPE 会话池最多 4 个，pitch 分析随 `--jobs` 加速。`--check --fail-fast` 在首个 blocked job 后停止，未执行的 job 在 `jobs[]` 中标 `skipped:true` / `reason:"stopped_after_fail_fast"`（`verdict:"incomplete"`），并计入 `summary.skipped_jobs`。
+- 报告是 `hfs-headless-report/1`：`summary: {jobs, succeeded, failed, skipped}`；每个 job 有 `id`、`ok`、`steps[]`、`outputs[]`（失败时也有，含已产生的输出）、`elapsed_ms`；失败 job 还有 `code` / `message` / `details`。成功 step 的 `StepReport.operation_receipts` 复制该步结果的 `operation_receipts`（`curve_write` / `curve_transform`）：`frame_count` / `end_frame` / `range_sec` / `written_frames` / `skipped_unvoiced_frames` / `frame_period_ms`；`hfs edit --dry-run` 的 `result.operation_receipts` 是同一形状的预测。
+- 默认一个 job 失败不影响其他 job；`--fail-fast` 立即停止，未执行的 job 是 `skipped:true, code:"BATCH_SKIPPED"`（不计入 `failed`）。`--skip-blocked` 的 skipped job 用 `details.reason:"blocked_by_preflight"` 与 `details.errors[]` 区分于 fail-fast 的 `details.reason:"fail_fast"`。
 - 批处理没有 per-job skip 语法：某个 job 需要透传时，删掉该 job 的 transform 步骤即可（其余步骤照常执行）。
 - 批处理中的 `hfs_edit` 若省略 `expected_revision`，runner 用本步开始时的当前 revision 补齐。
 - `--jobs` 上限 8；`--jobs 0` 是 `INVALID_ARGUMENT`。报告与 `--check` 的输出顺序与 `--jobs` 无关，始终按清单顺序。

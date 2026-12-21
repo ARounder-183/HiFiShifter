@@ -2489,6 +2489,7 @@ fn plan_applies_fine_fades_seams_pitch_contour_and_edits() {
             start_sec,
             end_sec,
             transform,
+            ..
         } => {
             assert_eq!(track_id, "lead");
             assert_eq!(param, "pitch");

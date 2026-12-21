@@ -352,9 +352,13 @@ pub enum Operation {
         grouped: bool,
     },
     WriteCurve {
+        /// Root track id that owns the parameter curve.
         track_id: String,
+        /// Parameter id from hfs_get_edit_capabilities. Pitch values are MIDI semitones (1.0 = 100 cents).
         param: String,
+        /// 0-based frame index. One frame = frame_period_ms (5 ms); frame i covers [i, i+1) x 5 ms.
         start_frame: u32,
+        /// One value per frame. values.len() frames are written starting at start_frame. Frames outside this range are unchanged. Non-empty, at most 200000 frames.
         values: Vec<f32>,
     },
     RestoreCurve {
@@ -374,6 +378,9 @@ pub enum Operation {
         start_sec: f64,
         end_sec: f64,
         transform: CurveTransform,
+        /// For pitch: write every frame in the range, including unvoiced frames. Default false (only voiced frames are written).
+        #[serde(default)]
+        include_unvoiced: bool,
     },
     SetTempo {
         points: Vec<TempoPoint>,

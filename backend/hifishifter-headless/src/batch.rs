@@ -27,6 +27,9 @@ pub const MAX_BATCH_JOBS: usize = 8;
 pub struct BatchOptions {
     pub jobs: usize,
     pub fail_fast: bool,
+    /// Run the same semantic preflight as `--check` first and skip only the
+    /// jobs whose verdict is `blocked`; the rest still execute.
+    pub skip_blocked: bool,
     pub report_path: Option<PathBuf>,
 }
 
@@ -150,6 +153,9 @@ pub struct StepReport {
     pub revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// Write facts produced by this step, copied from the tool result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operation_receipts: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -335,13 +341,31 @@ pub fn run_batch(
     let manifest = parse_manifest(&input.text)?;
     let workspace = resolve_workspace(input, &manifest);
     let mut config = base.clone();
-    config.workspace = workspace;
+    config.workspace = workspace.clone();
     let defaults = manifest.defaults.clone().unwrap_or_default();
+    let _fcpe_pool = hifishifter_kernel::fcpe_onnx::scope_session_pool(opts.jobs.max(1).min(4));
+    let blocked_outcomes: Vec<Option<CheckJobOutcome>> = if opts.skip_blocked {
+        run_check_jobs(&manifest, &config, &workspace, opts.jobs, false)
+    } else {
+        (0..manifest.jobs.len()).map(|_| None).collect()
+    };
 
     let results: Mutex<Vec<Option<JobReport>>> = Mutex::new((0..manifest.jobs.len()).map(|_| None).collect());
     let fail_fast = opts.fail_fast || opts.jobs <= 1;
     if fail_fast {
         for (index, job) in manifest.jobs.iter().enumerate() {
+            if let Some(outcome) = blocked_outcomes[index].as_ref() {
+                if outcome.verdict == PreflightVerdict::Blocked {
+                    crate::cli_progress::emit("job_start", json!({ "index": index, "id": job.id }));
+                    let report = blocked_skipped_job(&job.id, outcome);
+                    crate::cli_progress::emit(
+                        "job_finish",
+                        json!({ "index": index, "id": job.id, "ok": report.ok }),
+                    );
+                    results.lock().unwrap_or_else(|e| e.into_inner())[index] = Some(report);
+                    continue;
+                }
+            }
             crate::cli_progress::emit("job_start", json!({ "index": index, "id": job.id }));
             let report = run_job(job, index, &config, &defaults);
             crate::cli_progress::emit(
@@ -369,6 +393,21 @@ pub fn run_batch(
                         *guard += 1;
                         index
                     };
+                    if let Some(outcome) = blocked_outcomes[index].as_ref() {
+                        if outcome.verdict == PreflightVerdict::Blocked {
+                            crate::cli_progress::emit(
+                                "job_start",
+                                json!({ "index": index, "id": manifest.jobs[index].id }),
+                            );
+                            let report = blocked_skipped_job(&manifest.jobs[index].id, outcome);
+                            crate::cli_progress::emit(
+                                "job_finish",
+                                json!({ "index": index, "id": manifest.jobs[index].id, "ok": report.ok }),
+                            );
+                            results.lock().unwrap_or_else(|e| e.into_inner())[index] = Some(report);
+                            continue;
+                        }
+                    }
                     crate::cli_progress::emit(
                         "job_start",
                         json!({ "index": index, "id": manifest.jobs[index].id }),
@@ -405,6 +444,26 @@ pub fn run_batch(
     };
     let exit = if ok { 0 } else { 6 };
     Ok((report, exit))
+}
+
+fn blocked_skipped_job(id: &str, outcome: &CheckJobOutcome) -> JobReport {
+    JobReport {
+        id: id.to_string(),
+        ok: false,
+        code: Some("BATCH_SKIPPED".to_string()),
+        message: Some(
+            "skipped because the preflight check blocked this job (--skip-blocked)".to_string(),
+        ),
+        details: Some(json!({
+            "reason": "blocked_by_preflight",
+            "verdict": "blocked",
+            "errors": outcome.errors,
+        })),
+        skipped: true,
+        steps: Vec::new(),
+        outputs: Vec::new(),
+        elapsed_ms: 0,
+    }
 }
 
 fn skipped_job(id: &str) -> JobReport {
@@ -584,12 +643,18 @@ fn run_job(
         } else {
             result.get("code").and_then(Value::as_str).map(str::to_owned)
         };
+        let operation_receipts = result
+            .get("operation_receipts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         step_reports.push(StepReport {
             index: step_index,
             tool: tool.to_string(),
             ok,
             revision: result.get("revision").and_then(Value::as_str).map(str::to_owned),
             code,
+            operation_receipts,
         });
         if !ok {
             let (code, message, mut details) = failure_parts(&result);
@@ -810,39 +875,7 @@ pub fn check_batch(
     let mut config = base.clone();
     config.workspace = workspace.clone();
     let job_count = manifest.jobs.len();
-    let worker_count = options.jobs.max(1).min(job_count.max(1));
-    let outcomes: Mutex<Vec<Option<CheckJobOutcome>>> =
-        Mutex::new((0..job_count).map(|_| None).collect());
-    if options.fail_fast || worker_count <= 1 {
-        for (job_index, job) in manifest.jobs.iter().enumerate() {
-            let outcome = check_job(job, job_index, &config, &workspace);
-            let stop = options.fail_fast && outcome.verdict == PreflightVerdict::Blocked;
-            outcomes.lock().unwrap_or_else(|error| error.into_inner())[job_index] = Some(outcome);
-            if stop {
-                break;
-            }
-        }
-    } else {
-        let next = Mutex::new(0usize);
-        std::thread::scope(|scope| {
-            for _ in 0..worker_count {
-                scope.spawn(|| loop {
-                    let index = {
-                        let mut guard = next.lock().unwrap_or_else(|error| error.into_inner());
-                        if *guard >= job_count {
-                            break;
-                        }
-                        let index = *guard;
-                        *guard += 1;
-                        index
-                    };
-                    let outcome = check_job(&manifest.jobs[index], index, &config, &workspace);
-                    outcomes.lock().unwrap_or_else(|error| error.into_inner())[index] = Some(outcome);
-                });
-            }
-        });
-    }
-    let outcomes = outcomes.into_inner().unwrap_or_else(|error| error.into_inner());
+    let outcomes = run_check_jobs(&manifest, &config, &workspace, options.jobs, options.fail_fast);
 
     let mut checked_steps = 0usize;
     let mut unverified_steps: Vec<UnverifiedStep> = Vec::new();
@@ -890,6 +923,57 @@ pub fn check_batch(
         skipped_jobs,
         options,
     )
+}
+
+/// Run the read-only preflight simulation for every job, in manifest order.
+///
+/// Shared by `hfs batch --check` and `hfs batch --skip-blocked`: both must use
+/// exactly the same semantic preflight. `fail_fast` stops after the first
+/// blocked job and leaves the remaining slots `None`.
+fn run_check_jobs(
+    manifest: &BatchManifest,
+    config: &HeadlessConfig,
+    workspace: &Path,
+    jobs: usize,
+    fail_fast: bool,
+) -> Vec<Option<CheckJobOutcome>> {
+    // The workers share the FCPE model; raise the session pool only for this
+    // scoped batch run (the App / VST default stays 1).
+    let _fcpe_pool = hifishifter_kernel::fcpe_onnx::scope_session_pool(jobs.max(1).min(4));
+    let job_count = manifest.jobs.len();
+    let worker_count = jobs.max(1).min(job_count.max(1));
+    let outcomes: Mutex<Vec<Option<CheckJobOutcome>>> =
+        Mutex::new((0..job_count).map(|_| None).collect());
+    if fail_fast || worker_count <= 1 {
+        for (job_index, job) in manifest.jobs.iter().enumerate() {
+            let outcome = check_job(job, job_index, config, workspace);
+            let stop = fail_fast && outcome.verdict == PreflightVerdict::Blocked;
+            outcomes.lock().unwrap_or_else(|error| error.into_inner())[job_index] = Some(outcome);
+            if stop {
+                break;
+            }
+        }
+    } else {
+        let next = Mutex::new(0usize);
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                scope.spawn(|| loop {
+                    let index = {
+                        let mut guard = next.lock().unwrap_or_else(|error| error.into_inner());
+                        if *guard >= job_count {
+                            break;
+                        }
+                        let index = *guard;
+                        *guard += 1;
+                        index
+                    };
+                    let outcome = check_job(&manifest.jobs[index], index, config, workspace);
+                    outcomes.lock().unwrap_or_else(|error| error.into_inner())[index] = Some(outcome);
+                });
+            }
+        });
+    }
+    outcomes.into_inner().unwrap_or_else(|error| error.into_inner())
 }
 
 struct CheckJobOutcome {
@@ -985,6 +1069,7 @@ fn check_job(
         if let Some(reason) = remaining_reason {
             unverified_steps.push(UnverifiedStep {
                 job: Some(job_index),
+                job_id: Some(job.id.clone()),
                 step: step_index,
                 reason: reason.to_string(),
             });
@@ -1070,6 +1155,7 @@ fn check_job(
             let reason = "variable_depends_on_unverified_result";
             unverified_steps.push(UnverifiedStep {
                 job: Some(job_index),
+                job_id: Some(job.id.clone()),
                 step: step_index,
                 reason: reason.to_string(),
             });
@@ -1237,6 +1323,7 @@ fn check_job(
                     let reason = "state_depends_on_unverified_step";
                     unverified_steps.push(UnverifiedStep {
                         job: Some(job_index),
+                        job_id: Some(job.id.clone()),
                         step: step_index,
                         reason: reason.to_string(),
                     });
@@ -1262,6 +1349,7 @@ fn check_job(
                     let reason = "scope_validation_not_simulated";
                     unverified_steps.push(UnverifiedStep {
                         job: Some(job_index),
+                        job_id: Some(job.id.clone()),
                         step: step_index,
                         reason: reason.to_string(),
                     });
@@ -1309,6 +1397,7 @@ fn check_job(
                 if let Some(reason) = unsimulated_reason {
                     unverified_steps.push(UnverifiedStep {
                         job: Some(job_index),
+                        job_id: Some(job.id.clone()),
                         step: step_index,
                         reason: reason.to_string(),
                     });
@@ -1445,6 +1534,7 @@ fn check_job(
                 };
                 unverified_steps.push(UnverifiedStep {
                     job: Some(job_index),
+                    job_id: Some(job.id.clone()),
                     step: step_index,
                     reason: reason.to_string(),
                 });
@@ -1468,6 +1558,13 @@ fn check_job(
                     unknown_save_as.push(name.to_string());
                 }
             }
+        }
+    }
+    // Every batch error carries both the ordinal `job` and the manifest's
+    // `job_id`; the latter is the cross-file primary key.
+    for error in &mut errors {
+        if let Some(object) = error.as_object_mut() {
+            object.insert("job_id".into(), json!(job.id));
         }
     }
     let job_verdict = if job_blocked {

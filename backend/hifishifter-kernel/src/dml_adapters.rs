@@ -133,7 +133,7 @@ fn try_enumerate_dxgi() -> Result<Vec<DmlAdapterInfo>, String> {
     // After sorting, first adapter = recommended (most VRAM = dGPU).
     // The device_id field still holds the true DXGI index for DirectML.
 
-    log::warn!(
+    log::info!(
         "dml_adapters: enumerated {} unique DXGI GPU adapters ({} total indices scanned)",
         adapters.len(),
         index

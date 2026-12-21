@@ -242,6 +242,13 @@
               "null"
             ]
           },
+          "job_id": {
+            "description": "Manifest `id` of the batch job this step belongs to. Present only in batch preflight.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reason": {
             "description": "Stable reason such as `render_not_simulated` or `unknown_variable`.",
             "type": "string"
@@ -268,6 +275,7 @@
         "description": "Derived from `verdict` by `PreflightReport::new`; never set separately."
       },
       "checked_steps": {
+        "description": "Number of `hfs_edit` steps that actually ran through the `draft::apply`\nsemantic simulation. Read-only tool steps and steps that were not\nsimulated are not counted.",
         "format": "uint",
         "minimum": 0,
         "type": "integer"
@@ -1864,17 +1872,21 @@
                 "type": "string"
               },
               "param": {
+                "description": "Parameter id from hfs_get_edit_capabilities. Pitch values are MIDI semitones (1.0 = 100 cents).",
                 "type": "string"
               },
               "start_frame": {
+                "description": "0-based frame index. One frame = frame_period_ms (5 ms); frame i covers [i, i+1) x 5 ms.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               },
               "track_id": {
+                "description": "Root track id that owns the parameter curve.",
                 "type": "string"
               },
               "values": {
+                "description": "One value per frame. values.len() frames are written starting at start_frame. Frames outside this range are unchanged. Non-empty, at most 200000 frames.",
                 "items": {
                   "format": "float",
                   "type": "number"
@@ -1956,6 +1968,11 @@
               "end_sec": {
                 "format": "double",
                 "type": "number"
+              },
+              "include_unvoiced": {
+                "default": false,
+                "description": "For pitch: write every frame in the range, including unvoiced frames. Default false (only voiced frames are written).",
+                "type": "boolean"
               },
               "kind": {
                 "const": "transform_curve",
@@ -5055,17 +5072,21 @@
                   "type": "string"
                 },
                 "param": {
+                  "description": "Parameter id from hfs_get_edit_capabilities. Pitch values are MIDI semitones (1.0 = 100 cents).",
                   "type": "string"
                 },
                 "start_frame": {
+                  "description": "0-based frame index. One frame = frame_period_ms (5 ms); frame i covers [i, i+1) x 5 ms.",
                   "format": "uint32",
                   "minimum": 0,
                   "type": "integer"
                 },
                 "track_id": {
+                  "description": "Root track id that owns the parameter curve.",
                   "type": "string"
                 },
                 "values": {
+                  "description": "One value per frame. values.len() frames are written starting at start_frame. Frames outside this range are unchanged. Non-empty, at most 200000 frames.",
                   "items": {
                     "format": "float",
                     "type": "number"
@@ -5147,6 +5168,11 @@
                 "end_sec": {
                   "format": "double",
                   "type": "number"
+                },
+                "include_unvoiced": {
+                  "default": false,
+                  "description": "For pitch: write every frame in the range, including unvoiced frames. Default false (only voiced frames are written).",
+                  "type": "boolean"
                 },
                 "kind": {
                   "const": "transform_curve",

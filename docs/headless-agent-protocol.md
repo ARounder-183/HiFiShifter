@@ -12,7 +12,7 @@
 
 ## 2. 固定循环
 
-1. **描述**：运行 `hfs describe`。需要单个 operation 或 query kind 时用对应的 `--operation` / `--query-kind` 查询。`hfs describe --operation` 只接受 operation kind；MCP 工具名走 `hfs describe --tool <NAME>` 或 `hfs tool schema <NAME>`。
+1. **描述**：运行 `hfs describe`。需要单个 operation 或 query kind 时用对应的 `--operation` / `--query-kind` 查询；输出会被截断时用 `hfs describe --check --brief`（精简投影，带环境检查）。`hfs describe --operation` 只接受 operation kind；MCP 工具名走 `hfs describe --tool <NAME>` 或 `hfs tool schema <NAME>`。
 2. **读取状态**：用 `hfs capabilities <PROJECT>` 查看每个 track 的参数 `writable`、`disabled_reason`、`remedies[]` 与算法；用 `hfs query` 读取时间线、clip、take、MIDI、曲线等当前值；需要文件头信息时用 `hfs probe`。`hfs query --kind curve` 返回 `analysis_pending: true` 时，用 `hfs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` 触发并等待分析，再查询。
 3. **预演**：把候选操作写成一个 operation 数组，运行 `hfs edit <PROJECT> --operations <FILE> --dry-run`；批处理清单运行 `hfs batch <MANIFEST> --check`。
 4. **执行**：看 `result.preflight.action`。`fix_first` 不得提交；`execute` 直接提交；`execute_and_verify` 可以提交，但 `unverified_steps` 是执行后的核对清单，逐项确认前不得报告成功。执行时保留相同的 revision/CAS、路径权限与幂等语义。
@@ -35,8 +35,8 @@
 - `mode`：固定为 `semantic_preflight`。
 - `verdict`：`passed`、`blocked` 或 `incomplete`，三者互斥。
 - `action`：由 `verdict` 推导的执行决定：`execute`、`execute_and_verify` 或 `fix_first`。
-- `checked_steps`：真正经过语义检查的步骤数。
-- `unverified_steps[]`：未能证明的步骤，每项有 `job`、`step`、`reason`。
+- `checked_steps`：真正进入 `draft::apply` 语义模拟的 `hfs_edit` 步骤数；只读工具步骤与未模拟步骤不计。
+- `unverified_steps[]`：未能证明的步骤，每项有 `job`（序号）、`job_id`（清单 `id`，单请求 dry-run 没有）、`step`、`reason`。
 
 `verdict` 回答「证明得有多完整」；`action` 回答「现在该做什么」。只有 `action` 是执行判据：
 
@@ -51,6 +51,8 @@
 批处理中的 `hfs_edit` 在内存草稿上按顺序复用执行规划器；不渲染、不导出、不写报告、不写工程、不创建目录。其它步骤只做 schema 检查并标为未模拟。`checked` 与 `simulated` 字段区分这两种情况。
 
 预演未通过的信封 `code` 是 `PREFLIGHT_BLOCKED`（`action: fix_first`）或 `PREFLIGHT_INCOMPLETE`（`action: execute_and_verify`），退出码 4；`result.preflight` 始终存在。
+
+`hfs batch --skip-blocked` 先用同一语义预演，只跳过 `verdict:"blocked"` 的 job（`skipped:true` / `code:"BATCH_SKIPPED"` / `details.reason:"blocked_by_preflight"`），`incomplete` 仍会执行。它只在明确接受部分结果时使用：`summary.skipped` 可见，`ok:false`，退出 6。
 
 ## 5. 失败与修复
 
@@ -67,6 +69,8 @@ remedy 的 `kind` 决定如何处理：
 - `fix_argument`：按 `argument_path` 修改参数；有 `suggested_value` 时使用该值，再重新预演。
 - `retry`：刷新状态或 revision 后重试同一请求；不要跳过 CAS。
 - `ask_user`：需要用户确认或用户信息时停止自动修改并向用户提问。
+
+`details.remedies[]` 按 `kind` 的固定优先级处理：`fix_argument` → `insert_operations_before` → `retry` → `ask_user`。同一优先级内取第一条。只有不存在可执行 remedy（前三种）或全部 `requires_user_confirmation: true` 时才向用户提问；`ask_user` 不是默认出口。采纳任何 remedy 后重新预演，不直接执行。
 
 `operations` 中出现的 `client_id` 别名只在本次请求内有效；批量预演生成 scratch 工程时会使用请求内别名，避免把临时 ID 写回清单。remedy 可能带 `requires_user_confirmation`；为 true 时必须先得到用户确认。不要静默应用 remedy，也不要自动扩大到未授权的路径或权限。
 

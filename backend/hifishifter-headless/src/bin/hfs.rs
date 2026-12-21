@@ -13,8 +13,8 @@ use hifishifter_headless::batch::{
 };
 use hifishifter_headless::config::HeadlessConfig;
 use hifishifter_headless::describe::{
-    describe_value, operation_detail, operation_error_details, query_kind_detail,
-    query_kind_error_details, DescribeEnv,
+    brief_describe_value, describe_value, operation_detail, operation_error_details,
+    query_kind_detail, query_kind_error_details, DescribeEnv,
 };
 use hifishifter_headless::envelope::{self, ExitClass, ProjectBrief, Warning};
 use hifishifter_headless::request::{apply_cli_overwrite, request_output_paths};
@@ -263,6 +263,9 @@ enum Command {
         /// cli.describe.arg.query_kind
         #[arg(long = "query-kind", value_name = "KIND", conflicts_with_all = ["tool", "operation", "check"])]
         query_kind: Option<String>,
+        /// cli.describe.arg.brief
+        #[arg(long, conflicts_with_all = ["operation", "tool", "query_kind", "with_schemas"])]
+        brief: bool,
     },
     /// cli.cmd.validate.about
     #[command(after_help = t!("cli.help.after.2"))]
@@ -481,6 +484,9 @@ enum Command {
         /// cli.batch.arg.fail_fast
         #[arg(long = "fail-fast")]
         fail_fast: bool,
+        /// cli.batch.arg.skip_blocked
+        #[arg(long = "skip-blocked", conflicts_with_all = ["fail_fast", "check"])]
+        skip_blocked: bool,
         /// cli.batch.arg.report
         #[arg(long, value_name = "PATH")]
         report: Option<PathBuf>,
@@ -642,11 +648,34 @@ fn main() {
 fn handle_clap_error(error: clap::Error, args: &[std::ffi::OsString]) -> ! {
     use clap::error::ErrorKind;
     match error.kind() {
-        ErrorKind::DisplayHelp
-        | ErrorKind::DisplayVersion
-        | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
             let _ = error.print();
             std::process::exit(0);
+        }
+        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+            let command = command_name_from_argv(args);
+            let locale = hifishifter_headless::cli_i18n::resolve_locale(
+                hifishifter_headless::cli_i18n::locale_from_args(args),
+            );
+            let message = hifishifter_headless::cli_i18n::t(
+                locale,
+                "cli.error.clap.missing_subcommand",
+            );
+            let envelope = envelope::failure(
+                &command,
+                "INVALID_ARGUMENT",
+                &message,
+                json!({
+                    "kind": "usage",
+                    "reason": "missing_subcommand",
+                    "next_action": "Run hfs --help to list the available commands.",
+                }),
+                0,
+            );
+            let mut stdout = std::io::stdout();
+            emit(&mut stdout, &envelope, false);
+            let _ = writeln!(std::io::stderr(), "{error}");
+            std::process::exit(ExitClass::Usage.code());
         }
         _ => {
             let command = command_name_from_argv(args);
@@ -1045,7 +1074,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             emit(out, &envelope::success("version", None, result, elapsed_ms(&started)), pretty);
             0
         }
-        Command::Describe { tool, with_schemas, check, operation, query_kind } => {
+        Command::Describe { tool, with_schemas, check, operation, query_kind, brief } => {
             if let Some(tool) = tool {
                 let schemas = hifishifter_mcp::server::export_contract_schemas();
                 let schema = schemas["tools"].get(&tool).cloned().unwrap_or(Value::Null);
@@ -1094,6 +1123,9 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             let mut value = describe_value(with_schemas, &env);
             if check {
                 value["check"] = describe_check(&config);
+            }
+            if brief {
+                value = brief_describe_value(&value);
             }
             emit(out, &envelope::success("describe", None, value, elapsed_ms(&started)), pretty);
             0
@@ -1674,7 +1706,16 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 }
             }
         },
-        Command::Batch { manifest, jobs, fail_fast, report, check, summary, max_errors } => {
+        Command::Batch {
+            manifest,
+            jobs,
+            fail_fast,
+            skip_blocked,
+            report,
+            check,
+            summary,
+            max_errors,
+        } => {
             if jobs == 0 || jobs > MAX_BATCH_JOBS {
                 return fail(
                     out,
@@ -1719,7 +1760,12 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 emit(out, &value, pretty);
                 return envelope::exit_code_for(Some(code));
             }
-            let opts = BatchOptions { jobs, fail_fast, report_path: report.clone() };
+            let opts = BatchOptions {
+                jobs,
+                fail_fast,
+                skip_blocked,
+                report_path: report.clone(),
+            };
             match run_batch(&input, &opts, &config) {
                 Err(error) => fail(out, pretty, "batch", &error.code, &error.message, error.details, &started),
                 Ok((batch_report, exit)) => {

@@ -360,6 +360,7 @@ impl PlanOperation {
                 transform: CurveTransform::ShiftToNote {
                     target_midi: *target_pitch_midi,
                 },
+                include_unvoiced: false,
             },
             PlanOperation::TransformContour {
                 track_id,
@@ -376,6 +377,7 @@ impl PlanOperation {
                 transform: CurveTransform::Contour {
                     points: points.clone(),
                 },
+                include_unvoiced: false,
             },
             PlanOperation::RemoveClip { clip_id, .. } => Operation::RemoveClip {
                 clip_id: clip_id.clone(),

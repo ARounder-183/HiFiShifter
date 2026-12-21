@@ -167,6 +167,11 @@
         "ok": {
           "type": "boolean"
         },
+        "operation_receipts": {
+          "description": "Write facts produced by this step, copied from the tool result.",
+          "items": true,
+          "type": "array"
+        },
         "revision": {
           "type": [
             "string",

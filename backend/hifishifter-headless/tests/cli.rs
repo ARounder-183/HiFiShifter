@@ -122,6 +122,21 @@ fn write_sine_wav_sr(path: &Path, seconds: f32, sample_rate: u32) {
     writer.finalize().unwrap();
 }
 
+fn write_silent_wav(path: &Path, seconds: f32) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 44100,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    let total = (44100.0 * seconds) as u32;
+    for _ in 0..total {
+        writer.write_sample(0i16).unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
 fn new_project(fx: &Fx, name: &str, seconds: f64) -> String {
     let path = fx.s(&format!("{name}.hshp"));
     let out = fx.run(&[
@@ -1634,4 +1649,337 @@ fn pitch_transform_dry_run_reports_compose_disabled_before_analysis() {
     assert_eq!(value["code"], "PARAM_DISABLED", "{}", value);
     assert_eq!(value["details"]["reason"], "compose_disabled");
     assert_eq!(value["details"]["remedies"][0]["operations"][0]["kind"], "patch_track");
+}
+
+
+#[test]
+fn bare_hfs_is_a_usage_error_with_a_failure_envelope() {
+    let fx = Fx::new();
+    let out = fx.run(&[]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    let value = out.json();
+    assert_failure_envelope(&value, "cli");
+    assert_eq!(value["code"], "INVALID_ARGUMENT");
+    assert_eq!(value["details"]["reason"], "missing_subcommand");
+    assert!(value["hint"].as_str().unwrap().contains("hfs --help"));
+    assert!(!out.stderr.is_empty());
+    let help = fx.run(&["--help"]);
+    assert_eq!(help.status, 0);
+}
+
+#[test]
+fn describe_brief_is_compact_and_keeps_the_contract_keys() {
+    let fx = Fx::new();
+    let out = fx.run(&["describe", "--check", "--brief"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert!(
+        out.stdout.len() <= 6000,
+        "describe --check --brief must stay under 6000 bytes, got {}",
+        out.stdout.len()
+    );
+    let value = out.json();
+    let result = &value["result"];
+    assert_eq!(result["brief"], true);
+    assert!(result["agent_contract"].is_object());
+    assert_eq!(result["limits"]["frame_period_ms"], 5.0);
+    assert!(result["check"].is_object());
+    for key in ["schema", "protocol_version", "version", "surface", "guide_topics"] {
+        assert!(result.get(key).is_some(), "brief must keep {key}: {value}");
+    }
+    for key in [
+        "tools",
+        "operations",
+        "query_kinds",
+        "curve_transforms",
+        "error_code_details",
+        "command_details",
+        "paths",
+        "settings",
+        "models",
+        "capabilities",
+    ] {
+        assert!(result.get(key).is_none(), "brief must omit {key}: {value}");
+    }
+    assert!(result["omitted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item == "tools"));
+    let conflict = fx.run(&["describe", "--brief", "--operation", "write_curve"]);
+    assert_eq!(conflict.status, 2);
+}
+
+#[test]
+fn describe_operation_write_curve_documents_frame_semantics() {
+    let fx = Fx::new();
+    let out = fx.run(&["describe", "--operation", "write_curve"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    let detail = &value["result"];
+    assert_eq!(detail["frame_period_ms"], 5.0);
+    assert!(detail["field_notes"]["start_frame"]
+        .as_str()
+        .unwrap()
+        .contains("5 ms"));
+    assert!(detail["field_notes"]["values"]
+        .as_str()
+        .unwrap()
+        .contains("200000"));
+    let properties = &detail["schema"]["properties"];
+    assert!(properties["start_frame"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("5 ms"));
+    assert!(properties["values"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("200000"));
+
+    let transform = fx.run(&["describe", "--operation", "transform_curve"]).json();
+    assert!(transform["result"]["field_notes"]["include_unvoiced"].is_string());
+    assert_eq!(
+        transform["result"]["schema"]["properties"]["include_unvoiced"]["default"],
+        false
+    );
+    assert_eq!(transform["result"]["frame_period_ms"], 5.0);
+}
+
+#[test]
+fn silent_pitch_transform_offers_an_executable_fix_argument_remedy() {
+    let fx = Fx::new();
+    let project = new_project(&fx, "silent", 1.0);
+    write_silent_wav(&fx.p("silence.wav"), 0.5);
+    let operations = json!([
+        {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+        {"kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": fx.s("silence.wav"), "start_sec": 0.0},
+        {"kind": "patch_track", "track_id": "voice", "patch": {"compose_enabled": true}},
+        {"kind": "transform_curve", "track_id": "voice", "param": "pitch", "start_sec": 0.0, "end_sec": 0.5,
+         "transform": {"mode": "flatten_to_note", "target_midi": 60.0}}
+    ]);
+    let path = fx.write("silent-pitch.json", &operations.to_string());
+    let blocked = fx.run(&["edit", &project, "--operations", &path, "--dry-run"]);
+    assert_eq!(blocked.status, 4, "{}", blocked.stdout);
+    let value = blocked.json();
+    assert_eq!(value["code"], "PITCH_UNAVAILABLE", "{}", value);
+    let details = &value["details"];
+    assert_eq!(details["reason"], "no_voiced_source_pitch");
+    assert_eq!(details["operation_index"], 3);
+    assert_eq!(details["argument_path"], "arguments.operations[3].include_unvoiced");
+    assert_eq!(details["suggested_value"], true);
+    let remedy = &details["remedies"][0];
+    assert_eq!(remedy["kind"], "fix_argument");
+    assert_eq!(remedy["id"], "pitch.no-voiced-source.include-unvoiced");
+    assert_eq!(remedy["requires_user_confirmation"], false);
+    assert_eq!(remedy["argument_path"], "arguments.operations[3].include_unvoiced");
+    assert_eq!(remedy["suggested_value"], true);
+    assert_eq!(details["remedies"][1]["kind"], "ask_user");
+
+    let mut fixed = operations.clone();
+    fixed[3]["include_unvoiced"] = json!(true);
+    let fixed_path = fx.write("silent-pitch-fixed.json", &fixed.to_string());
+    let passed = fx.run(&["edit", &project, "--operations", &fixed_path, "--dry-run"]);
+    assert_eq!(passed.status, 0, "{}", passed.stdout);
+    let passed_value = passed.json();
+    assert_eq!(passed_value["result"]["preflight"]["verdict"], "passed");
+    assert_eq!(passed_value["result"]["preflight"]["action"], "execute");
+    assert_eq!(passed_value["result"]["operation_receipts"][0]["kind"], "curve_transform");
+    assert_eq!(passed_value["result"]["operation_receipts"][0]["skipped_unvoiced_frames"], 0);
+    assert_eq!(
+        passed_value["result"]["operation_receipts"][0]["written_frames"],
+        passed_value["result"]["operation_receipts"][0]["frame_count"]
+    );
+}
+
+#[test]
+fn write_curve_dry_run_and_execute_receipts_match() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let track_id = track_id_by_name(&fx, &project, "Voice");
+    let operations = json!([{
+        "kind": "write_curve",
+        "track_id": track_id,
+        "param": "volume",
+        "start_frame": 10,
+        "values": [0.1, 0.2, 0.3]
+    }]);
+    let path = fx.write("write-curve.json", &operations.to_string());
+    let dry = fx.run(&["edit", &project, "--operations", &path, "--dry-run"]);
+    assert_eq!(dry.status, 0, "{}", dry.stdout);
+    let dry_value = dry.json();
+    let dry_receipt = &dry_value["result"]["operation_receipts"][0];
+    assert_eq!(dry_receipt["kind"], "curve_write");
+    assert_eq!(dry_receipt["frame_count"], 3);
+    assert_eq!(dry_receipt["end_frame"], 13);
+    assert_eq!(dry_receipt["range_sec"], json!([0.05, 0.065]));
+    assert_eq!(dry_receipt["frame_period_ms"], 5.0);
+    assert_eq!(dry_receipt["written_frames"], 3);
+
+    let executed = fx.run(&["edit", &project, "--operations", &path, "--save"]);
+    assert_eq!(executed.status, 0, "{}", executed.stdout);
+    let executed_value = executed.json();
+    assert_eq!(
+        executed_value["result"]["operation_receipts"],
+        dry_value["result"]["operation_receipts"]
+    );
+}
+
+#[test]
+fn batch_report_carries_operation_receipts() {
+    let fx = Fx::new();
+    let manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [{
+            "id": "curve",
+            "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+                {"kind": "write_curve", "track_id": "voice", "param": "volume", "start_frame": 0, "values": [0.1, 0.2]}
+            ]}}]
+        }]
+    });
+    let path = fx.write("receipts.json", &manifest.to_string());
+    let report_path = fx.s("receipts-report.json");
+    let out = fx.run(&["batch", &path, "--report", &report_path]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(&report_path).unwrap()).unwrap();
+    let receipt = &report["jobs"][0]["steps"][0]["operation_receipts"][0];
+    assert_eq!(receipt["kind"], "curve_write");
+    assert_eq!(receipt["frame_count"], 2);
+    assert_eq!(receipt["end_frame"], 2);
+}
+
+#[test]
+fn batch_check_errors_and_unverified_steps_carry_job_id() {
+    let fx = Fx::new();
+    let manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [
+            {
+                "id": "blocked-one",
+                "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                    {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+                    {"kind": "transform_curve", "track_id": "voice", "param": "formant_shift_cents",
+                     "start_sec": 0.0, "end_sec": 0.1, "transform": {"mode": "set", "value": 0.0}}
+                ]}}]
+            },
+            {
+                "id": "render-one",
+                "steps": [{"tool": "hfs_render_preview", "arguments": {"start_sec": 0.0, "end_sec": 1.0}}]
+            }
+        ]
+    });
+    let path = fx.write("job-id.json", &manifest.to_string());
+    let out = fx.run(&["batch", &path, "--check"]);
+    assert_eq!(out.status, 4, "{}", out.stdout);
+    let value = out.json();
+    let result = &value["result"];
+    let error = result["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|error| error["code"] == "PARAM_DISABLED")
+        .expect("PARAM_DISABLED error");
+    assert_eq!(error["job"], 0);
+    assert_eq!(error["job_id"], "blocked-one");
+    let unverified = result["preflight"]["unverified_steps"].as_array().unwrap();
+    assert!(!unverified.is_empty());
+    assert!(unverified.iter().all(|step| step.get("job_id").is_some()), "{unverified:?}");
+    assert!(unverified.iter().any(|step| step["job_id"] == "render-one"));
+}
+
+#[test]
+fn batch_skip_blocked_skips_only_blocked_jobs_and_keeps_the_rest() {
+    let fx = Fx::new();
+    let blocked_operations = json!([
+        {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+        {"kind": "transform_curve", "track_id": "voice", "param": "formant_shift_cents",
+         "start_sec": 0.0, "end_sec": 0.1, "transform": {"mode": "set", "value": 0.0}}
+    ]);
+    let normal_operations = json!([{"kind": "create_track", "client_id": "voice", "name": "Voice"}]);
+    let manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [
+            {"id": "blocked-a", "steps": [{"tool": "hfs_edit", "arguments": {"operations": blocked_operations}}]},
+            {"id": "normal", "steps": [{"tool": "hfs_edit", "arguments": {"operations": normal_operations}}]},
+            {"id": "blocked-b", "steps": [{"tool": "hfs_edit", "arguments": {"operations": blocked_operations}}]}
+        ]
+    });
+    let path = fx.write("skip-blocked.json", &manifest.to_string());
+    let out = fx.run(&["batch", &path, "--skip-blocked"]);
+    assert_eq!(out.status, 6, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["ok"], false);
+    let report = &value["result"];
+    assert_eq!(report["summary"]["jobs"], 3);
+    assert_eq!(report["summary"]["skipped"], 2);
+    assert_eq!(report["summary"]["succeeded"], 1);
+    assert_eq!(report["summary"]["failed"], 0);
+    let skipped: Vec<&Value> = report["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|job| job["skipped"] == true)
+        .collect();
+    assert_eq!(skipped.len(), 2);
+    for job in &skipped {
+        assert_eq!(job["code"], "BATCH_SKIPPED");
+        assert_eq!(job["details"]["reason"], "blocked_by_preflight");
+        assert_eq!(job["details"]["verdict"], "blocked");
+        assert_eq!(job["details"]["errors"][0]["job_id"], job["id"]);
+    }
+
+    let none = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [{"id": "normal", "steps": [{"tool": "hfs_edit", "arguments": {"operations": normal_operations}}]}]
+    });
+    let none_path = fx.write("skip-blocked-none.json", &none.to_string());
+    let clean = fx.run(&["batch", &none_path, "--skip-blocked"]);
+    assert_eq!(clean.status, 0, "{}", clean.stdout);
+
+    let conflict = fx.run(&["batch", &path, "--skip-blocked", "--fail-fast"]);
+    assert_eq!(conflict.status, 2, "{}", conflict.stdout);
+    let conflict_check = fx.run(&["batch", &path, "--skip-blocked", "--check"]);
+    assert_eq!(conflict_check.status, 2, "{}", conflict_check.stdout);
+}
+
+#[test]
+fn low_log_level_hides_model_startup_diagnostics() {
+    let fx = Fx::new();
+    let project = new_project(&fx, "quiet", 2.0);
+    write_sine_wav(&fx.p("tone.wav"), 1.0);
+    let operations = json!([
+        {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+        {"kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": fx.s("tone.wav"), "start_sec": 0.0},
+        {"kind": "patch_track", "track_id": "voice", "patch": {"compose_enabled": true}}
+    ]);
+    let path = fx.write("quiet-ops.json", &operations.to_string());
+    let edit = fx.run(&["edit", &project, "--operations", &path, "--save"]);
+    assert_eq!(edit.status, 0, "{}", edit.stdout);
+    let track_id = edit.json()["result"]["created_track_ids"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let waited = fx.run(&[
+        "wait-ready",
+        &project,
+        "--target",
+        "pitch-analysis",
+        "--track-id",
+        &track_id,
+        "--timeout-ms",
+        "30000",
+        "--log-level",
+        "low",
+    ]);
+    assert_eq!(waited.status, 0, "{}", waited.stdout);
+    assert!(
+        !waited.stderr.contains("\"level\":\"warn\""),
+        "low log level must not print ORT/FCPE startup warnings: {}",
+        waited.stderr
+    );
+    assert!(
+        !waited.stderr.contains("\"level\":\"error\""),
+        "low log level must not print errors on success: {}",
+        waited.stderr
+    );
 }

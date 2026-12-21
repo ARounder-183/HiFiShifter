@@ -856,7 +856,7 @@ fn every_failure_gets_a_non_empty_reason_and_a_remedy_array() {
 }
 
 #[test]
-fn pitch_transform_without_voiced_source_has_reason_context_and_ask_user_remedy() {
+fn pitch_transform_without_voiced_source_offers_fix_argument_then_ask_user() {
     let mut tl = project();
     tl.project_sec = 1.0;
     let track = tl.tracks[0].id.clone();
@@ -878,13 +878,170 @@ fn pitch_transform_without_voiced_source_has_reason_context_and_ask_user_remedy(
     assert_eq!(details["param"], "pitch");
     assert_eq!(details["start_sec"], 0.0);
     assert_eq!(details["end_sec"], 0.1);
+    assert_eq!(details["operation_index"], 0);
+    assert_eq!(details["argument_path"], "arguments.operations[0].include_unvoiced");
+    assert_eq!(details["suggested_value"], true);
     let remedies = details["remedies"].as_array().expect("remedies array");
+    assert_eq!(remedies.len(), 2);
+    assert_eq!(remedies[0]["kind"], "fix_argument");
+    assert_eq!(remedies[0]["id"], "pitch.no-voiced-source.include-unvoiced");
+    assert_eq!(remedies[0]["requires_user_confirmation"], false);
+    assert_eq!(remedies[0]["argument_path"], "arguments.operations[0].include_unvoiced");
+    assert_eq!(remedies[0]["suggested_value"], true);
+    let parsed: Remedy = serde_json::from_value(remedies[0].clone()).expect("valid remedy");
+    assert_eq!(parsed.kind.as_str(), "fix_argument");
+    assert_eq!(remedies[1]["kind"], "ask_user");
+    assert_eq!(remedies[1]["id"], "pitch.no-voiced-source.skip-or-replace");
+    assert_eq!(remedies[1]["requires_user_confirmation"], true);
+}
+
+#[test]
+fn include_unvoiced_true_lets_a_silent_pitch_transform_succeed() {
+    let mut tl = project();
+    tl.project_sec = 1.0;
+    let track = tl.tracks[0].id.clone();
+    let operations: Vec<Operation> = serde_json::from_value(json!([{
+        "kind": "transform_curve",
+        "track_id": track,
+        "param": "pitch",
+        "start_sec": 0.0,
+        "end_sec": 0.1,
+        "include_unvoiced": true,
+        "transform": { "mode": "flatten_to_note", "target_midi": 60.0 }
+    }]))
+    .unwrap();
+    let (out, _, _, receipts) = apply_test(tl, &operations, true).expect("include_unvoiced writes every frame");
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["kind"], "curve_transform");
+    assert_eq!(receipts[0]["written_frames"], 20);
+    assert_eq!(receipts[0]["skipped_unvoiced_frames"], 0);
+    let params = out.params_by_root_track.get(&track).expect("pitch params");
+    assert!(params.pitch_edit[..20].iter().all(|value| *value == 60.0));
+}
+
+#[test]
+fn include_unvoiced_only_applies_to_pitch() {
+    let tl = project();
+    let track = tl.tracks[0].id.clone();
+    let operations: Vec<Operation> = serde_json::from_value(json!([{
+        "kind": "transform_curve",
+        "track_id": track,
+        "param": "volume",
+        "start_sec": 0.0,
+        "end_sec": 0.1,
+        "include_unvoiced": true,
+        "transform": { "mode": "set", "value": 0.5 }
+    }]))
+    .unwrap();
+    let failure = apply_test(tl, &operations, true).unwrap_err();
+    assert_eq!(failure.code, "INVALID_ARGUMENT");
+    let value = failure.value();
+    assert_eq!(value["details"]["reason"], "include_unvoiced_only_applies_to_pitch");
+    assert_eq!(value["details"]["argument_path"], "arguments.operations[0].include_unvoiced");
+}
+
+#[test]
+fn shift_to_note_does_not_suggest_include_unvoiced() {
+    let mut tl = project();
+    tl.project_sec = 1.0;
+    let track = tl.tracks[0].id.clone();
+    let operations: Vec<Operation> = serde_json::from_value(json!([{
+        "kind": "transform_curve",
+        "track_id": track,
+        "param": "pitch",
+        "start_sec": 0.0,
+        "end_sec": 0.1,
+        "include_unvoiced": true,
+        "transform": { "mode": "shift_to_note", "target_midi": 60.0 }
+    }]))
+    .unwrap();
+    let failure = apply_test(tl, &operations, true).unwrap_err();
+    assert_eq!(failure.code, "PITCH_UNAVAILABLE");
+    let value = failure.value();
+    let remedies = value["details"]["remedies"].as_array().expect("remedies array");
     assert_eq!(remedies.len(), 1);
     assert_eq!(remedies[0]["kind"], "ask_user");
-    assert_eq!(remedies[0]["id"], "pitch.no-voiced-source.skip-or-replace");
-    assert_eq!(remedies[0]["requires_user_confirmation"], true);
-    let parsed: Remedy = serde_json::from_value(remedies[0].clone()).expect("valid remedy");
-    assert_eq!(parsed.kind.as_str(), "ask_user");
+    assert!(value["details"].get("argument_path").is_none());
+}
+
+#[test]
+fn transform_curve_receipt_counts_written_and_skipped_frames() {
+    let mut tl = project();
+    tl.project_sec = 1.0;
+    let track = tl.tracks[0].id.clone();
+    let key = hifishifter_kernel::pitch_analysis::build_root_pitch_key(&tl, &track);
+    let layout = hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(&tl, &track);
+    let params = tl.params_by_root_track.entry(track.clone()).or_default();
+    params.pitch_orig = vec![0.0; 200];
+    params.pitch_edit = vec![0.0; 200];
+    for value in params.pitch_orig.iter_mut().take(100) {
+        *value = 60.0;
+    }
+    for value in params.pitch_edit.iter_mut().take(100) {
+        *value = 60.0;
+    }
+    params.pitch_orig_key = Some(key);
+    params.pitch_layout_key = Some(layout);
+
+    let operations: Vec<Operation> = serde_json::from_value(json!([{
+        "kind": "transform_curve",
+        "track_id": track,
+        "param": "pitch",
+        "start_sec": 0.0,
+        "end_sec": 1.0,
+        "transform": { "mode": "flatten_to_note", "target_midi": 60.0 }
+    }]))
+    .unwrap();
+    let (_, _, _, receipts) = apply_test(tl.clone(), &operations, true).unwrap();
+    assert_eq!(receipts.len(), 1);
+    let receipt = &receipts[0];
+    assert_eq!(receipt["kind"], "curve_transform");
+    assert_eq!(receipt["transform_mode"], "flatten_to_note");
+    assert_eq!(receipt["frame_count"], 200);
+    assert_eq!(receipt["written_frames"], 100);
+    assert_eq!(receipt["skipped_unvoiced_frames"], 100);
+    assert_eq!(receipt["written_frames"].as_u64().unwrap() + receipt["skipped_unvoiced_frames"].as_u64().unwrap(), 200);
+    assert_eq!(receipt["end_frame"], 200);
+    assert_eq!(receipt["range_sec"][0], 0.0);
+    assert_eq!(receipt["range_sec"][1], 1.0);
+    assert_eq!(receipt["frame_period_ms"], 5.0);
+
+    let mut with_unvoiced = operations.clone();
+    if let Operation::TransformCurve { include_unvoiced, .. } = &mut with_unvoiced[0] {
+        *include_unvoiced = true;
+    }
+    let (_, _, _, receipts) = apply_test(tl, &with_unvoiced, true).unwrap();
+    assert_eq!(receipts[0]["written_frames"], 200);
+    assert_eq!(receipts[0]["skipped_unvoiced_frames"], 0);
+}
+
+#[test]
+fn write_curve_emits_a_curve_write_receipt() {
+    let tl = project();
+    let track = tl.tracks[0].id.clone();
+    let operations: Vec<Operation> = serde_json::from_value(json!([{
+        "kind": "write_curve",
+        "track_id": track,
+        "param": "volume",
+        "start_frame": 10,
+        "values": [0.1, 0.2, 0.3]
+    }]))
+    .unwrap();
+    let (_, _, _, receipts) = apply_test(tl, &operations, true).unwrap();
+    assert_eq!(receipts.len(), 1);
+    let receipt = &receipts[0];
+    assert_eq!(receipt["kind"], "curve_write");
+    assert_eq!(receipt["operation"], "write_curve");
+    assert_eq!(receipt["track_id"], track);
+    assert_eq!(receipt["param"], "volume");
+    assert_eq!(receipt["start_frame"], 10);
+    assert_eq!(receipt["frame_count"], 3);
+    assert_eq!(receipt["end_frame"], 13);
+    assert_eq!(receipt["range_sec"][0], 0.05);
+    assert_eq!(receipt["range_sec"][1], 0.065);
+    assert_eq!(receipt["written_frames"], 3);
+    assert_eq!(receipt["skipped_unvoiced_frames"], 0);
+    assert_eq!(receipt["frame_period_ms"], 5.0);
 }
 
 #[test]

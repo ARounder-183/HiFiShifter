@@ -375,7 +375,7 @@ MIDI clip 是本地 Take 的内容（`midi_take`），不是音频源：可以�
 | operation.kind | 语义 |
 | --- | --- |
 | `import_candidate_takes` | 一步导入 1–16 个排序候选窗口并自动打包为同一 Clip 的多条命名 Take（第 1 项为当前激活 Take，供人工按 `T`/`Shift+T` 原位盲听切换） |
-| `write_curve` | 从 `start_frame` 连续写 values，区间之外保持原状 |
+| `write_curve` | 从 `start_frame` 连续写 values，区间之外保持原状；帧期、逐帧语义、区间外不变与 200000 帧上限以 `hfs describe --operation write_curve` 的 `field_notes` 为准 |
 | `restore_curve` | 指定帧区间恢复基线，取消显式编辑 |
 | `set_static` | 设置描述符中列出的静态枚举值 |
 | `transform_curve` | 指定工程秒区间，应用 `contour` 多控制点曲线、`hermite_transition`、`ramp`、`shift`、`shift_to_note`、`flatten_to_note`、`vibrato` 或 `smooth`；`contour` 默认以平滑 S 曲线连接锚点，也可逐段指定直线 |
@@ -422,7 +422,7 @@ MIDI clip 是本地 Take 的内容（`midi_take`），不是音频源：可以�
 }
 ```
 
-`shift_to_note` 根据该区间原线的有声音高中位数移到目标音高，保留起伏；`shift` 在当前编辑线上加参数单位的 amount（pitch 的 1.0 为半音）。拉平/平移音高会保留无声帧；缺少可靠原线返回 `ANALYSIS_PENDING` 或 `PITCH_UNAVAILABLE`。`vibrato.depth` 使用参数原生单位：pitch 为 MIDI 半音（1.0 = 100 cents，范围 0–12，与 UI 的 ±1200 cents 对齐），其他参数 0–2400；`rate_hz` 为 Hz（0.1–30），`phase_deg` 为度，`attack_sec` / `release_sec` 为秒。
+`shift_to_note` 根据该区间原线的有声音高中位数移到目标音高，保留起伏；`shift` 在当前编辑线上加参数单位的 amount（pitch 的 1.0 为半音）。拉平/平移音高会保留无声帧；缺少可靠原线返回 `ANALYSIS_PENDING` 或 `PITCH_UNAVAILABLE`。`include_unvoiced: true` 可显式写入区间内全部帧（默认 false；字段说明见 `hfs describe --operation transform_curve`）。`vibrato.depth` 使用参数原生单位：pitch 为 MIDI 半音（1.0 = 100 cents，范围 0–12，与 UI 的 ±1200 cents 对齐），其他参数 0–2400；`rate_hz` 为 Hz（0.1–30），`phase_deg` 为度，`attack_sec` / `release_sec` 为秒。
 
 曲线属于根轨，不是独立 clip 效果。同根下多个 clip 的重叠会共享一份目标线；不同目标音高需要分配独立根轨，不能靠两个子轨获得两份独立主音高曲线。子轨差值参数则通过其专用 ID 操作。
 
@@ -449,7 +449,7 @@ AI 画旋律、气声或张力曲线时，优先用 `contour` 描述关键控制
 }
 ```
 
-`start_sec` / `end_sec` 要与首尾控制点时间一致。对 pitch，曲线只写入有声帧，保留无声帧；气声音量和张力按各自参数单位与范围写入。若算法能力返回 `breath_enabled` 静态参数，先在同一批编辑中以 `set_static` 设为 `1`，再绘制 `breath_gain` 或 `hifigan_tension`。`write_curve` 仍适用于需要逐帧精确值的情况。
+`start_sec` / `end_sec` 要与首尾控制点时间一致。对 pitch，曲线只写入有声帧，保留无声帧；`include_unvoiced: true` 可显式写入全部帧（默认 false）；气声音量和张力按各自参数单位与范围写入。若算法能力返回 `breath_enabled` 静态参数，先在同一批编辑中以 `set_static` 设为 `1`，再绘制 `breath_gain` 或 `hifigan_tension`。`write_curve` 仍适用于需要逐帧精确值的情况。
 
 试听只产出本地 WAV 文件：`hfs_render_preview` 与 `hfs_compare_preview` **绝不**返回 `audio_base64` 或 MCP `audio/wav` 内容块，`include_audio` 仅因兼容旧客户端而被接受并忽略；传 `true` 会在 `warnings` 中追加 `include_audio_ignored_local_files_only`。输出位置三选一：请求级 `workspace: {directory, request_id?, reel?}`（每次在目录下新建服务端命名的 `job-<request_id|uuid>` 目录，写 `preview.wav` / 分组 `01.wav`… 与 `manifest.json`，`reel: true` 时 compare 还写按请求顺序以 250 ms 静音串接的 `reel.wav`）、显式 `output_wav_path`（绝对 `.wav`，与 `workspace` 互斥；compare 单组用该路径、多组为 `<stem>__<sanitized group_id>.wav`），或两者都不传时落到会话工作区 `previews/`（未配置时为 App 私有输出根，见 `hfs_get_context.workspace.effective_root`）。所有输出必须位于用户授权根目录或 App 私有根内；相对路径、`..`、symlink/reparse、Windows ADS 与保留设备名被拒绝（`MCP_PATH_NOT_ALLOWED`）。响应给出实际绝对 `output_wav_path`/`groups[].path`、`bytes`/`bytes_written`、`sha256`、`frames`、`sample_format: "wav_float32"`、`local_file: true` 与 `manifest_path`；compare 组还有 `reel_start_frame`。已有文件默认拒绝覆盖（`MCP_OVERWRITE_DENIED`）；显式 `overwrite: true` 还需用户开启“允许覆盖已有文件”，并且永远不能覆盖当前工程或源媒体。写入使用同目录临时文件与原子发布。`expected_revision` 不匹配返回 `REVISION_CONFLICT`。旧的内联 2.5 MB 上限已移除。
 

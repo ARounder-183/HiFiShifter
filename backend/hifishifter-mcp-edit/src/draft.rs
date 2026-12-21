@@ -1108,15 +1108,34 @@ pub fn apply(
                 )?;
                 values_allowed(&d, values)?;
                 curve_bounds(&draft, *start_frame, values.len())?;
+                let frame_count = values.len();
+                let fp = lock(&draft).frame_period_ms();
                 check_reply(params::set_param_frames_with_present(
                     &draft,
-                    id,
+                    id.clone(),
                     param.clone(),
                     *start_frame,
                     values.clone(),
-                    Some(vec![true; values.len()]),
+                    Some(vec![true; frame_count]),
                     Some(false),
                 ))?;
+                let end_frame = start_frame.saturating_add(frame_count as u32);
+                operation_receipts.push(json!({
+                    "kind": "curve_write",
+                    "operation": "write_curve",
+                    "track_id": id,
+                    "param": param,
+                    "start_frame": start_frame,
+                    "frame_count": frame_count,
+                    "end_frame": end_frame,
+                    "range_sec": [
+                        f64::from(*start_frame) * fp / 1000.0,
+                        f64::from(end_frame) * fp / 1000.0,
+                    ],
+                    "written_frames": frame_count,
+                    "skipped_unvoiced_frames": 0,
+                    "frame_period_ms": fp,
+                }));
             }
             Operation::RestoreCurve {
                 track_id,
@@ -1178,16 +1197,21 @@ pub fn apply(
                 start_sec,
                 end_sec,
                 transform,
-            } => transform_curve(
-                &draft,
-                &resolve(&ids, track_id),
-                param,
-                *start_sec,
-                *end_sec,
-                transform,
-                operation_index,
-                &ids,
-            )?,
+                include_unvoiced,
+            } => {
+                let receipt = transform_curve(
+                    &draft,
+                    &resolve(&ids, track_id),
+                    param,
+                    *start_sec,
+                    *end_sec,
+                    transform,
+                    *include_unvoiced,
+                    operation_index,
+                    &ids,
+                )?;
+                operation_receipts.push(receipt);
+            }
             Operation::SetTempo { points } => {
                 if points.is_empty() || points.len() > 10000 || points[0].position_sec != 0.0 {
                     return Err(invalid("tempo points must start at second 0"));
@@ -2114,21 +2138,47 @@ fn curve_bounds(draft: &Draft, start: u32, count: usize) -> Result<()> {
     Ok(())
 }
 /// A pitch transform needs at least one voiced source frame in the window.
-/// The context fields let an agent point at the exact range and decide whether
-/// to skip it or replace its source with the user.
-fn pitch_unavailable_failure(track_id: &str, param: &str, start: f64, end: f64) -> Failure {
+///
+/// The context fields let an agent point at the exact range. When
+/// `suggest_include_unvoiced` is true the first remedy is a machine-applicable
+/// `fix_argument` that lets the same transform write every frame; `ask_user`
+/// stays as the fallback. `ShiftToNote` cannot use that escape hatch because it
+/// still needs a voiced median, so it passes `false`.
+fn pitch_unavailable_failure(
+    track_id: &str,
+    param: &str,
+    start: f64,
+    end: f64,
+    operation_index: usize,
+    suggest_include_unvoiced: bool,
+) -> Failure {
+    let argument_path = format!("arguments.operations[{operation_index}].include_unvoiced");
+    let mut details = json!({
+        "track_id": track_id,
+        "param": param,
+        "start_sec": start,
+        "end_sec": end,
+        "operation_index": operation_index,
+    });
+    let mut remedies = Vec::new();
+    if suggest_include_unvoiced {
+        details["argument_path"] = json!(argument_path);
+        details["suggested_value"] = json!(true);
+        remedies.push(Remedy::fix_argument(
+            "pitch.no-voiced-source.include-unvoiced",
+            "Allow this pitch transform to write every frame, including unvoiced frames, then re-run the preflight.",
+            argument_path,
+            Some(json!(true)),
+        ));
+    }
+    remedies.push(Remedy::ask_user(
+        "pitch.no-voiced-source.skip-or-replace",
+        "Ask the user whether to skip this range or replace its source before retrying.",
+    ));
     Failure::new("PITCH_UNAVAILABLE", "no voiced source pitch in range")
         .with_reason("no_voiced_source_pitch")
-        .with_details(json!({
-            "track_id": track_id,
-            "param": param,
-            "start_sec": start,
-            "end_sec": end,
-        }))
-        .with_remedy(Remedy::ask_user(
-            "pitch.no-voiced-source.skip-or-replace",
-            "Ask the user whether to skip this range or replace its source before retrying.",
-        ))
+        .with_details(details)
+        .with_remedies(remedies)
 }
 
 fn transform_curve(
@@ -2138,13 +2188,23 @@ fn transform_curve(
     start: f64,
     end: f64,
     transform: &CurveTransform,
+    include_unvoiced: bool,
     operation_index: usize,
     aliases: &HashMap<String, String>,
-) -> Result<()> {
+) -> Result<Value> {
     finite(start, 0.0, 86400.0, "start_sec")?;
     finite(end, 0.0, 86400.0, "end_sec")?;
     if end <= start {
         return Err(invalid("end_sec must exceed start_sec"));
+    }
+    if include_unvoiced && param != "pitch" {
+        return Err(invalid("include_unvoiced only applies to pitch")
+            .with_reason("include_unvoiced_only_applies_to_pitch")
+            .with_details(json!({
+                "argument_path": format!("arguments.operations[{operation_index}].include_unvoiced"),
+                "param": param,
+                "suggested_value": false,
+            })));
     }
     let descriptor = parameter_at(
         &lock(draft),
@@ -2260,7 +2320,7 @@ fn transform_curve(
 
     let source_edit = values.clone();
     for i in 0..values.len() {
-        if pitch && frames.orig.get(i).copied().unwrap_or(0.0) <= 0.0 {
+        if pitch && !include_unvoiced && frames.orig.get(i).copied().unwrap_or(0.0) <= 0.0 {
             values[i] = 0.0;
             present[i] = false;
             continue;
@@ -2283,7 +2343,9 @@ fn transform_curve(
                     return Err(invalid("shift_to_note requires pitch"));
                 }
                 frames.orig[i] + target_midi
-                    - median.ok_or_else(|| pitch_unavailable_failure(id, param, start, end))?
+                    - median.ok_or_else(|| {
+                        pitch_unavailable_failure(id, param, start, end, operation_index, false)
+                    })?
             }
             CurveTransform::FlattenToNote { target_midi } => {
                 if !pitch {
@@ -2319,7 +2381,7 @@ fn transform_curve(
                 let mut acc = 0.0f64;
                 let mut n = 0usize;
                 for j in lo..=hi {
-                    if pitch && frames.orig.get(j).copied().unwrap_or(0.0) <= 0.0 {
+                    if pitch && !include_unvoiced && frames.orig.get(j).copied().unwrap_or(0.0) <= 0.0 {
                         continue;
                     }
                     if source_edit[j].is_finite() {
@@ -2335,8 +2397,15 @@ fn transform_curve(
             }
         };
     }
-    if pitch && voiced.is_empty() {
-        return Err(pitch_unavailable_failure(id, param, start, end));
+    if pitch && voiced.is_empty() && !include_unvoiced {
+        return Err(pitch_unavailable_failure(
+            id,
+            param,
+            start,
+            end,
+            operation_index,
+            true,
+        ));
     }
     let checked: Vec<f32> = values
         .iter()
@@ -2344,6 +2413,8 @@ fn transform_curve(
         .filter_map(|(v, p)| p.then_some(*v))
         .collect();
     values_allowed(&descriptor, &checked)?;
+    let written_frames = present.iter().filter(|present| **present).count();
+    let skipped_unvoiced_frames = present.len() - written_frames;
     check_reply(params::set_param_frames_with_present(
         draft,
         id.into(),
@@ -2352,7 +2423,34 @@ fn transform_curve(
         values,
         Some(present),
         Some(false),
-    ))
+    ))?;
+    let transform_mode = serde_json::to_value(transform)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("mode")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let end_frame = first + count;
+    Ok(json!({
+        "kind": "curve_transform",
+        "operation": "transform_curve",
+        "transform_mode": transform_mode,
+        "track_id": id,
+        "param": param,
+        "start_frame": first,
+        "frame_count": count,
+        "end_frame": end_frame,
+        "range_sec": [
+            f64::from(first) * fp / 1000.0,
+            f64::from(end_frame) * fp / 1000.0,
+        ],
+        "written_frames": written_frames,
+        "skipped_unvoiced_frames": skipped_unvoiced_frames,
+        "frame_period_ms": fp,
+    }))
 }
 
 fn contour_value(points: &[CurveAnchor], time_sec: f64) -> f32 {

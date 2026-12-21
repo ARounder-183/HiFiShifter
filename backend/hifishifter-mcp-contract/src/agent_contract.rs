@@ -289,6 +289,9 @@ impl PreflightAction {
 pub struct UnverifiedStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<usize>,
+    /// Manifest `id` of the batch job this step belongs to. Present only in batch preflight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
     pub step: usize,
     /// Stable reason such as `render_not_simulated` or `unknown_variable`.
     pub reason: String,
@@ -302,6 +305,9 @@ pub struct PreflightReport {
     pub verdict: PreflightVerdict,
     /// Derived from `verdict` by `PreflightReport::new`; never set separately.
     pub action: PreflightAction,
+    /// Number of `hfs_edit` steps that actually ran through the `draft::apply`
+    /// semantic simulation. Read-only tool steps and steps that were not
+    /// simulated are not counted.
     pub checked_steps: usize,
     #[serde(default)]
     pub unverified_steps: Vec<UnverifiedStep>,

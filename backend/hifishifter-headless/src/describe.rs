@@ -212,6 +212,11 @@ pub fn operation_detail(name: &str) -> Result<Value, String> {
         "example": example,
         "inspect": inspect_hints_for(name),
     });
+    if matches!(name, "write_curve" | "restore_curve" | "transform_curve" | "set_param_blocks") {
+        detail["frame_period_ms"] = json!(
+            hifishifter_kernel::editor::param_authority::DEFAULT_FRAME_PERIOD_MS
+        );
+    }
     if let Some(notes) = field_notes_for(name) {
         detail["field_notes"] = notes;
     }
@@ -221,16 +226,23 @@ pub fn operation_detail(name: &str) -> Result<Value, String> {
 /// Unit notes for operation fields whose number has no self-evident unit.
 /// They mirror the schema descriptions so the two can never disagree.
 fn field_notes_for(operation: &str) -> Option<Value> {
-    if operation != "transform_curve" {
-        return None;
+    match operation {
+        "transform_curve" => Some(json!({
+            "transform.rate_hz": "Vibrato frequency in Hz (0.1..30).",
+            "transform.depth": "Vibrato modulation depth in the parameter's native unit: for pitch, MIDI semitones (1.0 = 100 cents), range 0..12; other parameters 0..2400.",
+            "transform.phase_deg": "Vibrato initial phase in degrees.",
+            "transform.attack_sec": "Vibrato attack fade-in seconds; omitted means no envelope.",
+            "transform.release_sec": "Vibrato release fade-out seconds; omitted means no envelope.",
+            "include_unvoiced": "For pitch: write every frame in the range, including unvoiced frames. Default false (only voiced frames are written).",
+        })),
+        "write_curve" => Some(json!({
+            "track_id": "Root track id that owns the parameter curve.",
+            "param": "Parameter id from hfs_get_edit_capabilities. Pitch values are MIDI semitones (1.0 = 100 cents).",
+            "start_frame": "0-based frame index. One frame = frame_period_ms (5 ms); frame i covers [i, i+1) x 5 ms.",
+            "values": "One value per frame. values.len() frames are written starting at start_frame. Frames outside this range are unchanged. Non-empty, at most 200000 frames.",
+        })),
+        _ => None,
     }
-    Some(json!({
-        "transform.rate_hz": "Vibrato frequency in Hz (0.1..30).",
-        "transform.depth": "Vibrato modulation depth in the parameter's native unit: for pitch, MIDI semitones (1.0 = 100 cents), range 0..12; other parameters 0..2400.",
-        "transform.phase_deg": "Vibrato initial phase in degrees.",
-        "transform.attack_sec": "Vibrato attack fade-in seconds; omitted means no envelope.",
-        "transform.release_sec": "Vibrato release fade-out seconds; omitted means no envelope.",
-    }))
 }
 
 /// Read-only navigation hints for one operation detail. These deliberately
@@ -619,7 +631,7 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
         "query_kinds": query_kinds,
         "curve_transforms": curve_transforms,
         "limits": {
-            "frame_period_ms": 5.0,
+            "frame_period_ms": hifishifter_kernel::editor::param_authority::DEFAULT_FRAME_PERIOD_MS,
             "playback_rate": [0.1, 10.0],
             "max_export_pcm_bytes": hifishifter_mcp::MAX_EXPORT_PCM_BYTES,
             "max_preview_duration_sec": 30.0,
@@ -639,6 +651,44 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
         "capabilities": CAPABILITIES,
         "command_details": command_details(),
     })
+}
+
+/// Top-level keys kept by `hfs describe --brief`.
+///
+/// The whitelist is explicit: a new top-level field stays out of the short
+/// view until someone decides it belongs there. `omitted` names exactly what
+/// was dropped, so the projection can never silently hide a key.
+const BRIEF_KEYS: &[&str] = &[
+    "schema",
+    "protocol_version",
+    "version",
+    "surface",
+    "agent_contract",
+    "guide_topics",
+    "limits",
+    "check",
+];
+
+/// Project a full `hfs describe` payload to its compact form.
+pub fn brief_describe_value(full: &Value) -> Value {
+    let mut out = Map::new();
+    let mut omitted: Vec<String> = Vec::new();
+    if let Some(map) = full.as_object() {
+        for key in BRIEF_KEYS {
+            if let Some(value) = map.get(*key) {
+                out.insert((*key).to_string(), value.clone());
+            }
+        }
+        for key in map.keys() {
+            if !BRIEF_KEYS.contains(&key.as_str()) {
+                omitted.push(key.clone());
+            }
+        }
+    }
+    omitted.sort();
+    out.insert("brief".to_string(), json!(true));
+    out.insert("omitted".to_string(), json!(omitted));
+    Value::Object(out)
 }
 
 #[cfg(test)]
