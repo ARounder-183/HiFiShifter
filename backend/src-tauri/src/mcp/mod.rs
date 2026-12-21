@@ -260,7 +260,8 @@ pub(crate) fn initialize_from_preferences(app: &tauri::AppHandle) {
     let mut roots = Vec::new();
     for raw in &settings.permissions.file_roots {
         match path_safety::canonical_candidate(raw) {
-            Ok(root) if root.is_dir() => {
+            Ok(root) if root.io().is_dir() => {
+                let root = root.into_io();
                 if !roots.contains(&root) {
                     roots.push(root);
                 }
@@ -608,6 +609,7 @@ pub(crate) fn update_permissions(
             // folder to already be inside an authorized root.
             match path_safety::authorize_user_directory(&raw) {
                 Ok(root) => {
+                    let root = root.into_io();
                     if !roots.contains(&root) {
                         roots.push(root);
                     }
@@ -862,8 +864,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let child = dir.path().join("new-authorized-root");
         let resolved = path_safety::authorize_user_directory(child.to_str().unwrap()).unwrap();
-        assert!(resolved.is_dir());
-        assert_eq!(resolved, std::fs::canonicalize(&child).unwrap());
+        assert!(resolved.io().is_dir());
+        assert_eq!(resolved.io(), std::fs::canonicalize(&child).unwrap().as_path());
     }
 
     #[test]

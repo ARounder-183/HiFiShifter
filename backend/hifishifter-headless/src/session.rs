@@ -153,7 +153,7 @@ impl HeadlessSession {
 
         let mut project = self.document.project.lock().unwrap_or_else(|e| e.into_inner());
         project.name = pf.name.clone();
-        project.path = Some(path.to_string_lossy().to_string());
+        project.path = Some(hifishifter_editor_service::path_safety::path_string(path));
         project.dirty = false;
         project.notes_markdown = pf.notes_markdown.clone();
         project.base_scale = pf.base_scale.clone();
@@ -192,7 +192,7 @@ impl HeadlessSession {
         Ok(json!({
             "ok": true,
             "action": "open",
-            "path": path.to_string_lossy(),
+            "path": hifishifter_editor_service::path_safety::path_string(path),
             "name": pf.name,
             "project_file_version": pf.version,
             "revision": self.revision(),
@@ -208,27 +208,38 @@ impl HeadlessSession {
                 "the active project has no path yet; use save_as with an explicit path",
             ));
         };
-        self.save_to(&path, true)
+        self.save_to(
+            &hifishifter_editor_service::path_safety::ResolvedPath::from_io(path),
+            true,
+        )
     }
 
     /// Save the active project to an explicit path (becomes the active path).
     pub fn save_as(&self, path: &Path, overwrite: bool) -> Result<Value, Failure> {
-        self.save_to(path, overwrite)
+        let resolved = hifishifter_editor_service::path_safety::canonical_candidate(
+            &hifishifter_editor_service::path_safety::path_string(path),
+        )?;
+        self.save_to(&resolved, overwrite)
     }
 
-    fn save_to(&self, path: &Path, overwrite: bool) -> Result<Value, Failure> {
+    fn save_to(
+        &self,
+        path: &hifishifter_editor_service::path_safety::ResolvedPath,
+        overwrite: bool,
+    ) -> Result<Value, Failure> {
         let name = path
+            .io()
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("Untitled")
             .to_string();
-        let pf = EditorHost::build_project_file_snapshot(self, path, &name);
-        let bytes = serialize_project_file_for_path(&pf, path)
+        let pf = EditorHost::build_project_file_snapshot(self, path.io(), &name);
+        let bytes = serialize_project_file_for_path(&pf, path.io())
             .map_err(|e| Failure::new(McpErrorCode::SaveFailed.as_str(), e))?;
-        let path_text = path.to_string_lossy().to_string();
+        let path_text = path.display().to_string();
         let same_as_current = self
             .current_project_path()
-            .map(|current| same_path(&current, path))
+            .map(|current| same_path(&current, path.io()))
             .unwrap_or(false);
 
         if same_as_current {
@@ -236,7 +247,7 @@ impl HeadlessSession {
             // file-level CAS recorded at open time.
             let expected = self.project_sha256.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(expected) = expected {
-                if let Ok(current) = std::fs::read(path) {
+                if let Ok(current) = std::fs::read(path.io()) {
                     if hifishifter_editor_service::path_safety::sha256_bytes(&current) != expected {
                         return Err(Failure::new(
                             McpErrorCode::RevisionConflict.as_str(),
@@ -246,12 +257,12 @@ impl HeadlessSession {
                     }
                 }
             }
-            write_atomic(path, &bytes)?;
+            write_atomic(path.io(), &bytes)?;
         } else {
-            hifishifter_editor_service::path_safety::write_bytes_atomic(
+            hifishifter_editor_service::path_safety::write_bytes_atomic_resolved(
                 self,
                 &self.document.control,
-                &path_text,
+                path,
                 "project path",
                 &bytes,
                 overwrite,
@@ -264,7 +275,7 @@ impl HeadlessSession {
             project.name = name;
             project.dirty = false;
         }
-        *self.project_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_path_buf());
+        *self.project_path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.io().to_path_buf());
         *self.project_sha256.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(hifishifter_editor_service::path_safety::sha256_bytes(&bytes));
         self.dirty.store(false, Ordering::Release);
@@ -345,7 +356,7 @@ impl HeadlessSession {
         }
         let bytes = serialize_project_file_for_path(&pf, path)
             .map_err(|e| Failure::new(McpErrorCode::SaveFailed.as_str(), e))?;
-        let path_text = path.to_string_lossy().to_string();
+        let path_text = hifishifter_editor_service::path_safety::path_string(path);
         hifishifter_editor_service::path_safety::write_bytes_atomic(
             self,
             &self.document.control,
@@ -783,7 +794,7 @@ impl EditorHost for HeadlessSession {
                     path,
                     "project path",
                 )?;
-                self.open(&allowed, force.unwrap_or(false))
+                self.open(allowed.io(), force.unwrap_or(false))
             }
             ProjectAction::Save => self.save(),
             ProjectAction::Rename { name } => {
@@ -819,7 +830,7 @@ impl EditorHost for HeadlessSession {
                     "project path",
                     overwrite.unwrap_or(false),
                 )?;
-                self.save_as(&allowed, overwrite.unwrap_or(false))
+                self.save_to(&allowed, overwrite.unwrap_or(false))
             }
             ProjectAction::Import { .. } => Err(Failure::new(
                 McpErrorCode::McpHostCapabilityUnavailable.as_str(),

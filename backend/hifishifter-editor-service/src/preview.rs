@@ -276,7 +276,7 @@ pub fn execute_render_preview(
         None
     };
     let target_path = match (&explicit_output, job.as_ref()) {
-        (Some(path), _) => path.clone(),
+        (Some(path), _) => path.io().to_path_buf(),
         (None, Some(job)) => job.job_dir.join("preview.wav"),
         (None, None) => {
             return Err(Failure::new(
@@ -1247,12 +1247,14 @@ where
     let mut explicit_targets: Option<Vec<PathBuf>> = None;
     if let Some(base_path) = &explicit_output {
         let targets = if specs.len() == 1 {
-            vec![base_path.clone()]
+            vec![base_path.io().to_path_buf()]
         } else {
             let parent = base_path
+                .io()
                 .parent()
                 .ok_or_else(|| Failure::new("SAVE_FAILED", "missing parent directory"))?;
             let stem = base_path
+                .io()
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .ok_or_else(|| {

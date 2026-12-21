@@ -27,7 +27,7 @@ fn copy_media_paths(
     state: &dyn EditorHost,
     control: &super::McpControl,
     sources: impl IntoIterator<Item = String>,
-    directory: &Path,
+    directory: &path_safety::ResolvedPath,
     mapping: &mut HashMap<String, String>,
 ) -> Result<Vec<Value>, Failure> {
     let mut copied = Vec::new();
@@ -43,7 +43,7 @@ fn copy_media_paths(
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("media.wav");
-        let mut dest = directory.join(file_name);
+        let mut dest = directory.io().join(file_name);
         let mut suffix = 1u32;
         while dest.exists() {
             let stem = Path::new(file_name)
@@ -54,7 +54,7 @@ fn copy_media_paths(
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .unwrap_or("wav");
-            dest = directory.join(format!("{stem}_{suffix}.{ext}"));
+            dest = directory.io().join(format!("{stem}_{suffix}.{ext}"));
             suffix += 1;
         }
         path_safety::ensure_allowed_output(
@@ -85,7 +85,7 @@ fn copy_media_paths(
             .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
         temp.persist_noclobber(&dest)
             .map_err(|error| Failure::new("SAVE_FAILED", error.error.to_string()))?;
-        let dest_string = dest.to_string_lossy().to_string();
+        let dest_string = path_safety::path_string(&dest);
         mapping.insert(source.clone(), dest_string.clone());
         copied.push(json!({
             "source_path": source,
@@ -247,7 +247,7 @@ fn missing_media(timeline: &TimelineState) -> Vec<String> {
 }
 
 struct RenderedWav {
-    path: PathBuf,
+    path: path_safety::ResolvedPath,
     bytes: u64,
     sha256: String,
     channels: u16,
@@ -303,6 +303,7 @@ fn render_audio_atomic(
         }
     }
     let parent = target
+        .io()
         .parent()
         .ok_or_else(|| Failure::new("SAVE_FAILED", "missing parent directory"))?;
     let temp = tempfile::Builder::new()
@@ -358,7 +359,7 @@ fn render_audio_atomic(
             "export cancelled before publish",
         ));
     }
-    path_safety::publish_temp_path(state, &target, temp_path, overwrite)?;
+    path_safety::publish_temp_path(state, target.io(), temp_path, overwrite)?;
     Ok(RenderedWav {
         path: target,
         bytes,
@@ -422,14 +423,15 @@ fn validate_project_copy_path(raw: &str) -> Result<PathBuf, Failure> {
 fn write_project_copy(
     state: &dyn EditorHost,
     control: &super::McpControl,
-    copy_path: &Path,
+    copy_path: &path_safety::ResolvedPath,
     media_map: &HashMap<String, String>,
 ) -> Result<(), Failure> {
     let name = copy_path
+        .io()
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("Project");
-    let mut pf = state.build_project_file_snapshot(copy_path, name);
+    let mut pf = state.build_project_file_snapshot(copy_path.io(), name);
     pf.save_undo_history = false;
     for clip in &mut pf.timeline.clips {
         if let Some(source) = clip.source_path.as_mut() {
@@ -446,13 +448,13 @@ fn write_project_copy(
         }
     }
     pf.timeline =
-        hifishifter_kernel::project::prepare_timeline_for_project_save(pf.timeline, copy_path);
-    let bytes = hifishifter_kernel::project::serialize_project_file_for_path(&pf, copy_path)
+        hifishifter_kernel::project::prepare_timeline_for_project_save(pf.timeline, copy_path.io());
+    let bytes = hifishifter_kernel::project::serialize_project_file_for_path(&pf, copy_path.io())
         .map_err(|error| Failure::new(McpErrorCode::SaveFailed.as_str(), error))?;
-    path_safety::write_bytes_atomic(
+    path_safety::write_bytes_atomic_resolved(
         state,
         control,
-        &copy_path.to_string_lossy(),
+        copy_path,
         "project_copy_path",
         &bytes,
         false,
@@ -462,7 +464,7 @@ fn write_project_copy(
 
 fn render_wav_streaming_target(
     state: &dyn EditorHost,
-    target: &Path,
+    target: &path_safety::ResolvedPath,
     timeline: &TimelineState,
     start_sec: f64,
     end_sec: f64,
@@ -473,6 +475,7 @@ fn render_wav_streaming_target(
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<RenderedWav, Failure> {
     let parent = target
+        .io()
         .parent()
         .ok_or_else(|| Failure::new("SAVE_FAILED", "missing parent directory"))?;
     let total_frames =
@@ -610,10 +613,10 @@ fn render_wav_streaming_target(
             "export cancelled before publish",
         ));
     }
-    path_safety::publish_temp_path(state, target, temp_path, overwrite)?;
+    path_safety::publish_temp_path(state, target.io(), temp_path, overwrite)?;
     pitch_edit_application.finalize();
     Ok(RenderedWav {
-        path: target.to_path_buf(),
+        path: target.clone(),
         bytes,
         sha256,
         channels,
@@ -749,21 +752,18 @@ pub fn execute_export(
         overwrite,
     )?;
     let project_copy_path = match &request.project_copy_path {
-        Some(raw) => Some(validate_project_copy_path(raw)?),
+        Some(raw) => {
+            let path = validate_project_copy_path(raw)?;
+            Some(path_safety::ensure_allowed_output(
+                state,
+                control,
+                &path.to_string_lossy(),
+                "project_copy_path",
+                false,
+            )?)
+        }
         None => None,
     };
-    if let Some(copy_path) = &project_copy_path {
-        let copy = path_safety::ensure_allowed_output(
-            state,
-            control,
-            &copy_path.to_string_lossy(),
-            "project_copy_path",
-            false,
-        )?;
-        if copy != *copy_path {
-            // canonical form is used for all subsequent writes
-        }
-    }
     let apply_pitch_edit = request.apply_pitch_edit.unwrap_or(true);
     let (effective_track_ids, excluded_tracks) =
         preview::resolve_track_selection(&snapshot, &track_ids, request.track_selection.as_ref())?;
@@ -803,10 +803,12 @@ pub fn execute_export(
             Some(raw) => path_safety::ensure_allowed_directory(control, raw, "collect_media_dir")?,
             None => {
                 let stem = copy_path
+                    .io()
                     .file_stem()
                     .and_then(|stem| stem.to_str())
                     .unwrap_or("project");
                 let dir = copy_path
+                    .io()
                     .parent()
                     .unwrap_or_else(|| Path::new("."))
                     .join(format!("{stem}_media"));
@@ -831,7 +833,7 @@ pub fn execute_export(
         state,
         control,
         &selected,
-        &output,
+        output.io(),
         request.start_sec,
         request.end_sec,
         sample_rate,
@@ -874,7 +876,7 @@ pub fn execute_export(
                 .chars()
                 .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
                 .collect();
-            let path = dir.join(format!("{index:02}_{safe}.{}", export_format.extension()));
+            let path = dir.io().join(format!("{index:02}_{safe}.{}", export_format.extension()));
             let rendered = render_audio_atomic(
                 state,
                 control,
@@ -891,7 +893,7 @@ pub fn execute_export(
             )?;
             split_files.push(json!({
                 "track_id": track_id,
-                "output_path": path_safety::path_string(&rendered.path),
+                "output_path": rendered.path.display(),
                 "bytes": rendered.bytes,
                 "sha256": rendered.sha256,
                 "format": export_format,
@@ -940,8 +942,8 @@ pub fn execute_export(
         }
         write_project_copy(state, control, copy_path, &media_map)?;
         Some(json!({
-            "path": path_safety::path_string(copy_path),
-            "media_dir": project_media_dir.as_ref().map(|dir| path_safety::path_string(dir)),
+            "path": copy_path.display(),
+            "media_dir": project_media_dir.as_ref().map(|dir| dir.display().to_string()),
             "snapshot_revision": revision,
         }))
     } else {
@@ -962,7 +964,7 @@ pub fn execute_export(
         "format": export_format,
         "quality": request.quality,
         "duration_sec": request.end_sec - request.start_sec,
-        "output_path": path_safety::path_string(&rendered.path),
+        "output_path": rendered.path.display(),
         "bytes_written": rendered.bytes,
         "sha256": rendered.sha256,
         "participating_tracks": participating,
@@ -1074,6 +1076,7 @@ pub fn execute_export_midi(
         request.overwrite.unwrap_or(false),
     )?;
     let ext = output
+        .io()
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default();
@@ -1085,10 +1088,10 @@ pub fn execute_export_midi(
     }
     let bytes = hifishifter_kernel::midi_export::build_midi_take_bytes(&export_data, snapshot.bpm)
         .map_err(|error| Failure::new(McpErrorCode::SaveFailed.as_str(), error))?;
-    let (written, total_bytes, sha256) = path_safety::write_bytes_atomic(
+    let (written, total_bytes, sha256) = path_safety::write_bytes_atomic_resolved(
         state,
         control,
-        &request.output_path,
+        &output,
         "output_path",
         &bytes,
         request.overwrite.unwrap_or(false),
@@ -1108,7 +1111,7 @@ pub fn execute_export_midi(
         "snapshot_revision": revision,
         "clip_id": clip.id,
         "take_id": take.id,
-        "output_path": path_safety::path_string(&written),
+        "output_path": written.display(),
         "bytes_written": total_bytes,
         "sha256": sha256,
         "note_count": export_data.notes.len(),

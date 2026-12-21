@@ -269,13 +269,13 @@ pub fn execute_open(
     let control = host.control();
     let manifest_path =
         path_safety::ensure_allowed_read(state, control, &request.manifest_path, "manifest_path")?;
-    if manifest_path.file_name().and_then(|name| name.to_str()) != Some("voicebank.json") {
+    if manifest_path.io().file_name().and_then(|name| name.to_str()) != Some("voicebank.json") {
         return Err(Failure::new(
             McpErrorCode::InvalidArgument.as_str(),
             "manifest_path must point to a voicebank.json file",
         ));
     }
-    let library = load_library(&manifest_path).map_err(failure)?;
+    let library = load_library(manifest_path.io()).map_err(failure)?;
     let validate_only = request.validate_only.unwrap_or(false);
     if !validate_only {
         let session = host.session();
@@ -286,7 +286,7 @@ pub fn execute_open(
         registry.libraries.insert(
             library.manifest.library_id.clone(),
             LibraryHandle {
-                manifest_path: manifest_path.clone(),
+                manifest_path: manifest_path.io().to_path_buf(),
                 library_revision: library.library_revision.clone(),
             },
         );
@@ -301,7 +301,7 @@ pub fn execute_open(
         object.insert("ok".into(), json!(true));
         object.insert(
             "manifest_path".into(),
-            json!(manifest_path.to_string_lossy()),
+            json!(manifest_path.display()),
         );
         object.insert("validate_only".into(), json!(validate_only));
         object.insert("issues".into(), json!([]));

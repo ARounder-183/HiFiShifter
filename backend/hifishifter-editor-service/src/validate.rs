@@ -79,16 +79,16 @@ pub fn execute_validate(host: &dyn EditorHost, request: &ValidateRequest) -> Res
                 raw,
                 "project path",
             )?;
-            let bytes = std::fs::read(&path).map_err(|error| {
+            let bytes = std::fs::read(path.io()).map_err(|error| {
                 Failure::new(
                     McpErrorCode::IoError.as_str(),
-                    format!("cannot read project file '{}': {error}", crate::path_safety::path_string(&path)),
+                    format!("cannot read project file '{}': {error}", path.display()),
                 )
             })?;
-            let loaded = load_project_bytes(&bytes, &path, false)?;
+            let loaded = load_project_bytes(&bytes, path.io(), false)?;
             (
                 loaded.timeline,
-                Some(crate::path_safety::path_string(&path)),
+                Some(path.display().to_string()),
                 Some(loaded.sha256),
                 loaded.missing_files,
             )

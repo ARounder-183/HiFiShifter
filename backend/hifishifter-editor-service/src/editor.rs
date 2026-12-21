@@ -919,7 +919,7 @@ pub async fn run(
                 "app_preferences": app_preferences(state, control),
                 "frame_period_ms": 5.0,
                 "algorithm_status": state.onnx_status(),
-                "discovery_dir": discovery_dir().map(|p| p.to_string_lossy().into_owned()),
+                "discovery_dir": discovery_dir().map(|p| path_safety::path_string(&p)),
                 "workspace": workspace::status(control, &session),
                 "preview_transport": "local_wav_files_only",
                 "history": history_context,
@@ -1229,7 +1229,7 @@ pub async fn run(
                     query_meta = Some(json!({
                         "waveform_preview_storage": if include_waveform { "inline" } else { "local_file" },
                         "include_waveform": include_waveform,
-                        "waveform_dir": waveform_dir.map(|dir| dir.to_string_lossy().into_owned()),
+                        "waveform_dir": waveform_dir.map(|dir| path_safety::path_string(&dir)),
                         "notes": if include_waveform { "Legacy inline waveform arrays requested." } else { "waveform_preview is null; open waveform_preview_file (SVG) or read waveform_preview_json_file." }
                     }));
                     Value::Array(values)
@@ -1261,8 +1261,8 @@ pub async fn run(
                 QueryKind::MidiFile => {
                     let raw = q.path.as_deref().unwrap_or_default();
                     let path = path_safety::ensure_allowed_read(state, control, raw, "path")?;
-                    let parsed = super::midi::parse_midi_for_mcp(&path, snapshot.bpm)?;
-                    let file_size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+                    let parsed = super::midi::parse_midi_for_mcp(path.io(), snapshot.bpm)?;
+                    let file_size = std::fs::metadata(path.io()).map(|meta| meta.len()).unwrap_or(0);
                     let end_sec = parsed
                         .tracks
                         .iter()
@@ -1307,7 +1307,7 @@ pub async fn run(
                         }
                     }
                     json!({
-                        "path": path_safety::path_string(&path),
+                        "path": path.display(),
                         "file_size_bytes": file_size,
                         "track_count": parsed.tracks.len(),
                         "note_count": parsed.track_data.iter().map(|track| track.notes.len()).sum::<usize>(),
@@ -1912,7 +1912,7 @@ pub async fn run(
             };
             Ok(json!({
                 "ok": true,
-                "path": path_safety::path_string(&written_path),
+                "path": written_path.display(),
                 "saved_revision": request.expected_revision,
                 "current_revision": current_revision(state, instance),
                 "mode": "snapshot_copy",
@@ -2214,7 +2214,7 @@ fn execute_edit(
         match operation {
             Operation::ImportMidiTake { path, .. } | Operation::ReplaceMidiTake { path, .. } => {
                 let allowed = path_safety::ensure_allowed_read(state, control, path, "path")?;
-                *path = path_safety::path_string(&allowed);
+                *path = allowed.display().to_string();
             }
             Operation::ReplaceClipSource {
                 new_source_path, ..
@@ -2225,7 +2225,7 @@ fn execute_edit(
                     new_source_path,
                     "new_source_path",
                 )?;
-                *new_source_path = path_safety::path_string(&allowed);
+                *new_source_path = allowed.display().to_string();
             }
             _ => {}
         }

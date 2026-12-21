@@ -1913,7 +1913,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                     effective_overwrite,
                 ) {
                     Ok((written, _, _)) => {
-                        result["manifest_path"] = json!(written.to_string_lossy());
+                        result["manifest_path"] = json!(written.display());
                     }
                     Err(failure) => return fail_from(out, pretty, "render", &failure.value(), &started),
                 }

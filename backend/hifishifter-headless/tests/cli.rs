@@ -2051,3 +2051,47 @@ fn low_log_level_hides_model_startup_diagnostics() {
         waited.stderr
     );
 }
+
+
+// ---------------------------------------------------------------- R2-02 paths
+
+#[test]
+fn project_save_as_and_open_paths_stay_clean_on_windows() {
+    let fx = Fx::new();
+    let project = new_project(&fx, "saveas", 2.0);
+    let target = fx.s("交付 定稿/测试 工程.hshp");
+    let save_request = fx.write(
+        "save-as.json",
+        &json!({"action": {"kind": "save_as", "path": target, "overwrite": true}}).to_string(),
+    );
+    let saved = fx.run(&[
+        "tool",
+        "call",
+        "hfs_project",
+        "--project",
+        &project,
+        "--request",
+        &save_request,
+    ]);
+    assert_eq!(saved.status, 0, "{}", saved.stdout);
+    let saved_value = saved.json();
+    let saved_path = saved_value["result"]["path"].as_str().unwrap().to_string();
+    assert!(
+        !saved_path.contains(r"\\?\"),
+        "save_as leaked a Windows verbatim prefix: {saved_path}"
+    );
+    assert!(Path::new(&saved_path).is_file(), "save_as did not write {saved_path}");
+
+    let open_request = fx.write(
+        "open.json",
+        &json!({"action": {"kind": "open", "path": target, "discard_unsaved": true}}).to_string(),
+    );
+    let opened = fx.run(&["tool", "call", "hfs_project", "--request", &open_request]);
+    assert_eq!(opened.status, 0, "{}", opened.stdout);
+    let opened_value = opened.json();
+    let opened_path = opened_value["result"]["path"].as_str().unwrap().to_string();
+    assert!(
+        !opened_path.contains(r"\\?\"),
+        "open leaked a Windows verbatim prefix: {opened_path}"
+    );
+}

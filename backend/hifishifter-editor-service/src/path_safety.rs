@@ -51,6 +51,42 @@ pub fn path_string(path: &Path) -> String {
     text.into_owned()
 }
 
+/// A path that has passed the MCP path authorization checks.
+///
+/// `io` is the canonical path used for `std::fs` calls — on Windows it carries
+/// the `\\?\` verbatim prefix. `display` is the only form allowed in JSON
+/// output, error details and audit records: it strips that prefix via
+/// [`path_string`]. Keeping both halves in one value is what stops a canonical
+/// path from being fed back through the raw-input syntax checks (which must
+/// keep rejecting a caller-supplied `\\?\`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPath {
+    io: PathBuf,
+    display: String,
+}
+
+impl ResolvedPath {
+    /// Wrap an already-canonical path (for example a stored project path).
+    pub fn from_io(io: PathBuf) -> Self {
+        let display = path_string(&io);
+        Self { io, display }
+    }
+
+    /// The canonical path, for `std::fs` calls only.
+    pub fn io(&self) -> &Path {
+        &self.io
+    }
+
+    /// The user-facing path string (never a Windows verbatim prefix).
+    pub fn display(&self) -> &str {
+        &self.display
+    }
+
+    pub fn into_io(self) -> PathBuf {
+        self.io
+    }
+}
+
 fn path_boundary_contains(root: &Path, candidate: &Path) -> bool {
     let root_text = path_string(root);
     let candidate_text = path_string(candidate);
@@ -203,7 +239,7 @@ fn check_raw_path_syntax(raw: &str) -> Result<(), Failure> {
 /// Resolve a path to a canonical form without following a caller-supplied
 /// symlink/reparse point. Existing ancestors are checked, then canonicalized;
 /// the non-existing suffix is appended verbatim.
-pub fn canonical_candidate(raw: &str) -> Result<PathBuf, Failure> {
+pub fn canonical_candidate(raw: &str) -> Result<ResolvedPath, Failure> {
     check_raw_path_syntax(raw)?;
     let path = Path::new(raw);
     let mut missing = Vec::new();
@@ -264,7 +300,7 @@ pub fn canonical_candidate(raw: &str) -> Result<PathBuf, Failure> {
     for component in missing.iter().rev() {
         resolved.push(component);
     }
-    Ok(resolved)
+    Ok(ResolvedPath::from_io(resolved))
 }
 
 pub fn private_root() -> PathBuf {
@@ -349,25 +385,25 @@ pub fn ensure_allowed_read(
     control: &McpControl,
     raw: &str,
     label: &str,
-) -> Result<PathBuf, Failure> {
+) -> Result<ResolvedPath, Failure> {
     let candidate = canonical_candidate(raw)?;
-    if let Some(root) = is_allowed_read(control, &candidate)? {
+    if let Some(root) = is_allowed_read(control, candidate.io())? {
         let _ = root;
-        if !candidate.exists() {
+        if !candidate.io().exists() {
             return Err(Failure::new(
                 McpErrorCode::IoError.as_str(),
-                format!("{label} does not exist: '{}'", path_string(&candidate)),
+                format!("{label} does not exist: '{}'", candidate.display()),
             ));
         }
-        if candidate.is_dir() {
+        if candidate.io().is_dir() {
             return Err(Failure::new(
                 McpErrorCode::InvalidArgument.as_str(),
-                format!("{label} must be a file: '{}'", path_string(&candidate)),
+                format!("{label} must be a file: '{}'", candidate.display()),
             ));
         }
         return Ok(candidate);
     }
-    Err(path_not_allowed(control, &candidate, label))
+    Err(path_not_allowed(control, candidate.io(), label))
 }
 
 fn path_not_allowed(control: &McpControl, candidate: &Path, label: &str) -> Failure {
@@ -419,6 +455,7 @@ pub fn protected_paths(state: &dyn EditorHost) -> Vec<PathBuf> {
     paths
         .into_iter()
         .filter_map(|path| canonical_candidate(&path_string(&path)).ok())
+        .map(ResolvedPath::into_io)
         .collect()
 }
 
@@ -454,21 +491,22 @@ pub fn ensure_not_protected(state: &dyn EditorHost, candidate: &Path) -> Result<
     Ok(())
 }
 
-pub fn ensure_allowed_output(
+/// Run the authorization, protection, overwrite and directory-creation checks
+/// for an already-canonical output candidate.
+fn validate_output_candidate(
     state: &dyn EditorHost,
     control: &McpControl,
-    raw: &str,
+    candidate: &ResolvedPath,
     label: &str,
     requested_overwrite: bool,
-) -> Result<PathBuf, Failure> {
-    let candidate = canonical_candidate(raw)?;
-    if is_allowed(control, &candidate)?.is_none() {
-        return Err(path_not_allowed(control, &candidate, label));
+) -> Result<(), Failure> {
+    if is_allowed(control, candidate.io())?.is_none() {
+        return Err(path_not_allowed(control, candidate.io(), label));
     }
-    ensure_not_protected(state, &candidate)?;
-    if let Ok(metadata) = fs::symlink_metadata(&candidate) {
+    ensure_not_protected(state, candidate.io())?;
+    if let Ok(metadata) = fs::symlink_metadata(candidate.io()) {
         if is_reparse_point(&metadata) {
-            return Err(path_not_allowed(control, &candidate, label));
+            return Err(path_not_allowed(control, candidate.io(), label));
         }
         if metadata.is_dir() {
             return Err(Failure::new(
@@ -482,7 +520,7 @@ pub fn ensure_allowed_output(
                 format!("{label} already exists; enable overwrite or choose a new path"),
             )
             .with_details(json!({
-                "path": path_string(&candidate),
+                "path": candidate.display(),
                 "reason": "target_exists",
                 "overwrite": false
             })));
@@ -493,12 +531,12 @@ pub fn ensure_allowed_output(
                 "overwriting existing files is disabled in Options > Agent MCP",
             )
             .with_details(json!({
-                "path": path_string(&candidate),
+                "path": candidate.display(),
                 "reason": "allow_overwrite_permission_disabled"
             })));
         }
     }
-    if let Some(parent) = candidate.parent() {
+    if let Some(parent) = candidate.io().parent() {
         fs::create_dir_all(parent).map_err(|error| {
             Failure::new(
                 McpErrorCode::IoError.as_str(),
@@ -510,6 +548,18 @@ pub fn ensure_allowed_output(
         })?;
         reject_symlink_metadata(parent)?;
     }
+    Ok(())
+}
+
+pub fn ensure_allowed_output(
+    state: &dyn EditorHost,
+    control: &McpControl,
+    raw: &str,
+    label: &str,
+    requested_overwrite: bool,
+) -> Result<ResolvedPath, Failure> {
+    let candidate = canonical_candidate(raw)?;
+    validate_output_candidate(state, control, &candidate, label, requested_overwrite)?;
     Ok(candidate)
 }
 
@@ -519,19 +569,16 @@ pub fn ensure_allowed_output(
 /// does not require the path to already sit inside an authorized root. All other
 /// checks (absolute path, traversal, symlink/reparse, ADS/device names, directory
 /// creation) stay identical to `ensure_allowed_directory`.
-pub fn authorize_user_directory(raw: &str) -> Result<PathBuf, Failure> {
+pub fn authorize_user_directory(raw: &str) -> Result<ResolvedPath, Failure> {
     let candidate = canonical_candidate(raw)?;
-    fs::create_dir_all(&candidate).map_err(|error| {
+    fs::create_dir_all(candidate.io()).map_err(|error| {
         Failure::new(
             McpErrorCode::IoError.as_str(),
-            format!(
-                "cannot create directory '{}': {error}",
-                path_string(&candidate)
-            ),
+            format!("cannot create directory '{}': {error}", candidate.display()),
         )
     })?;
-    reject_symlink_metadata(&candidate)?;
-    if !candidate.is_dir() {
+    reject_symlink_metadata(candidate.io())?;
+    if !candidate.io().is_dir() {
         return Err(Failure::new(
             McpErrorCode::InvalidArgument.as_str(),
             "allowed folder must be a directory",
@@ -544,22 +591,19 @@ pub fn ensure_allowed_directory(
     control: &McpControl,
     raw: &str,
     label: &str,
-) -> Result<PathBuf, Failure> {
+) -> Result<ResolvedPath, Failure> {
     let candidate = canonical_candidate(raw)?;
-    if is_allowed(control, &candidate)?.is_none() {
-        return Err(path_not_allowed(control, &candidate, label));
+    if is_allowed(control, candidate.io())?.is_none() {
+        return Err(path_not_allowed(control, candidate.io(), label));
     }
-    fs::create_dir_all(&candidate).map_err(|error| {
+    fs::create_dir_all(candidate.io()).map_err(|error| {
         Failure::new(
             McpErrorCode::IoError.as_str(),
-            format!(
-                "cannot create directory '{}': {error}",
-                path_string(&candidate)
-            ),
+            format!("cannot create directory '{}': {error}", candidate.display()),
         )
     })?;
-    reject_symlink_metadata(&candidate)?;
-    if !candidate.is_dir() {
+    reject_symlink_metadata(candidate.io())?;
+    if !candidate.io().is_dir() {
         return Err(Failure::new(
             McpErrorCode::InvalidArgument.as_str(),
             format!("{label} must be a directory"),
@@ -602,9 +646,27 @@ pub fn write_bytes_atomic(
     label: &str,
     bytes: &[u8],
     overwrite: bool,
-) -> Result<(PathBuf, u64, String), Failure> {
+) -> Result<(ResolvedPath, u64, String), Failure> {
     let target = ensure_allowed_output(state, control, raw, label, overwrite)?;
-    let parent = target.parent().ok_or_else(|| {
+    write_bytes_atomic_resolved(state, control, &target, label, bytes, overwrite)
+}
+
+/// Write to a path that already passed [`ensure_allowed_output`].
+///
+/// Unlike [`write_bytes_atomic`] this never re-runs `check_raw_path_syntax`
+/// on the path: the canonical `io` form on Windows carries the `\\?\` prefix and
+/// must not be treated as caller input. Authorization, protection and the
+/// overwrite contract are still re-checked before publishing.
+pub fn write_bytes_atomic_resolved(
+    state: &dyn EditorHost,
+    control: &McpControl,
+    target: &ResolvedPath,
+    label: &str,
+    bytes: &[u8],
+    overwrite: bool,
+) -> Result<(ResolvedPath, u64, String), Failure> {
+    validate_output_candidate(state, control, target, label, overwrite)?;
+    let parent = target.io().parent().ok_or_else(|| {
         Failure::new(
             McpErrorCode::SaveFailed.as_str(),
             "output path has no parent",
@@ -618,24 +680,24 @@ pub fn write_bytes_atomic(
         .sync_all()
         .map_err(|error| Failure::new(McpErrorCode::SaveFailed.as_str(), error.to_string()))?;
     let sha = sha256_bytes(bytes);
-    ensure_not_protected(state, &target)?;
+    ensure_not_protected(state, target.io())?;
     if overwrite {
-        temp.persist(&target).map_err(|error| {
+        temp.persist(target.io()).map_err(|error| {
             Failure::new(McpErrorCode::SaveFailed.as_str(), error.error.to_string())
         })?;
     } else {
-        temp.persist_noclobber(&target).map_err(|error| {
+        temp.persist_noclobber(target.io()).map_err(|error| {
             Failure::new(
                 McpErrorCode::McpOverwriteDenied.as_str(),
                 error.error.to_string(),
             )
             .with_details(
-                json!({ "path": path_string(&target), "reason": "target_appeared_before_publish" }),
+                json!({ "path": target.display(), "reason": "target_appeared_before_publish" }),
             )
         })?;
     }
     let _ = control;
-    Ok((target, bytes.len() as u64, sha))
+    Ok((target.clone(), bytes.len() as u64, sha))
 }
 
 /// Publish a same-directory temporary file after flushing it. Returns the
@@ -707,5 +769,70 @@ mod tests {
         let candidate = Path::new("D:\\work\\out\\file.wav");
         assert!(path_boundary_contains(root, candidate));
         assert!(!path_boundary_contains(root, Path::new("D:\\work\\output\\file.wav")));
+    }
+
+    fn authorized_state(root: &Path) -> (crate::document::DocumentRuntime, McpControl) {
+        let state = crate::document::DocumentRuntime::default();
+        let control = McpControl::default();
+        control.set_permissions(crate::McpPermissions {
+            allow_overwrite: true,
+            file_roots: vec![root.to_path_buf()],
+            ..Default::default()
+        });
+        (state, control)
+    }
+
+    /// A path returned by ensure_allowed_output must be writable through the
+    /// resolved entry without re-running the raw-input syntax check. On Windows
+    /// its canonical form carries the verbatim prefix and the old round-trip
+    /// rejected it as verbatim_prefix (R2-02).
+    #[test]
+    fn resolved_write_entry_accepts_an_already_authorized_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, control) = authorized_state(dir.path());
+        let raw = dir.path().join("out.txt").to_string_lossy().to_string();
+        let resolved = ensure_allowed_output(&state, &control, &raw, "output", false).unwrap();
+        assert!(!resolved.display().contains("\\\\?\\"));
+        let (written, bytes, _) = write_bytes_atomic_resolved(
+            &state,
+            &control,
+            &resolved,
+            "output",
+            b"x",
+            true,
+        )
+        .unwrap();
+        assert_eq!(written.io(), resolved.io());
+        assert_eq!(bytes, 1);
+        assert_eq!(std::fs::read(resolved.io()).unwrap(), b"x");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_paths_are_not_fed_back_through_raw_syntax_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, control) = authorized_state(dir.path());
+        let raw = dir.path().join("out.txt").to_string_lossy().to_string();
+        let resolved = ensure_allowed_output(&state, &control, &raw, "output", false).unwrap();
+        // Sanity: the canonical io path really does carry the verbatim prefix.
+        assert!(resolved.io().to_string_lossy().starts_with(r"\\?\"));
+        // Re-feeding that canonical string as if it were caller input is the bug.
+        let failure = write_bytes_atomic(
+            &state,
+            &control,
+            &resolved.io().to_string_lossy(),
+            "output",
+            b"x",
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(failure.code, "MCP_PATH_NOT_ALLOWED");
+        assert_eq!(
+            failure.details.as_ref().and_then(|d| d.get("reason")).and_then(|v| v.as_str()),
+            Some("verbatim_prefix")
+        );
+        // The resolved entry is the supported way to write the same target.
+        write_bytes_atomic_resolved(&state, &control, &resolved, "output", b"x", true).unwrap();
+        assert_eq!(std::fs::read(resolved.io()).unwrap(), b"x");
     }
 }

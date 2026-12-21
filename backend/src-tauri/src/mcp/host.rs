@@ -250,7 +250,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
                 let payload = crate::commands::project::open_project(
                     self.app.state::<crate::state::AppState>(),
                     window,
-                    super::path_safety::path_string(&allowed),
+                    allowed.display().to_string(),
                     *force,
                 );
                 if let Some(error) = payload.error {
@@ -277,7 +277,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
                     "ok": true,
                     "action": "open",
                     "revision": revision,
-                    "path": super::path_safety::path_string(&allowed),
+                    "path": allowed.display(),
                     "project": self.app.state::<crate::state::AppState>().project_meta_payload(),
                     "missing_files": payload.timeline.missing_files,
                 }))
@@ -354,7 +354,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
                 let result = crate::commands::project::save_project_to_path(
                     self.app.state::<crate::state::AppState>(),
                     window,
-                    super::path_safety::path_string(&allowed),
+                    allowed.display().to_string(),
                     None,
                     Some(overwrite),
                     None,
@@ -369,7 +369,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
                     "ok": true,
                     "action": "save_as",
                     "revision": revision,
-                    "path": super::path_safety::path_string(&allowed),
+                    "path": allowed.display(),
                     "project": self.app.state::<crate::state::AppState>().project_meta_payload(),
                 }))
             }
@@ -384,7 +384,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
                 let result = crate::commands::project_import::import_project(
                     self.app.state::<crate::state::AppState>(),
                     window,
-                    super::path_safety::path_string(&allowed),
+                    allowed.display().to_string(),
                     *place_at_playhead,
                     *import_tempo_map,
                     hifishifter_kernel::state::HistorySource::Agent,
@@ -400,7 +400,7 @@ impl EditorHost for TauriRuntimeHost<'_> {
                     "ok": true,
                     "action": "import",
                     "revision": revision,
-                    "path": super::path_safety::path_string(&allowed),
+                    "path": allowed.display(),
                     "imported_track_count": result.get("importedTrackCount").cloned().unwrap_or(Value::Null),
                     "imported_clip_count": result.get("importedClipCount").cloned().unwrap_or(Value::Null),
                     "project": self.app.state::<crate::state::AppState>().project_meta_payload(),
