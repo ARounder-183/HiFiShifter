@@ -245,6 +245,8 @@ pub fn hint_for(code: &str) -> Option<String> {
         "MCP_READ_ONLY" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.read_only"),
         "ANALYSIS_PENDING" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.analysis_pending"),
         "PITCH_UNAVAILABLE" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.pitch_unavailable"),
+        "PREFLIGHT_BLOCKED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.preflight_blocked"),
+        "PREFLIGHT_INCOMPLETE" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.preflight_incomplete"),
         "MODEL_UNAVAILABLE" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.model_unavailable"),
         "MCP_CANCELLED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.cancelled"),
         "VALIDATION_FAILED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.validation_failed"),
@@ -292,6 +294,8 @@ pub fn class_for_code(code: &str) -> ExitClass {
         | "PLAN_STALE"
         | "NOT_A_MIDI_TAKE"
         | "MIDI_CONTENT_CONFLICT"
+        | "PREFLIGHT_BLOCKED"
+        | "PREFLIGHT_INCOMPLETE"
         | "SESSION_EXPIRED"
         | "HUMAN_EDIT_WOULD_BE_UNDONE"
         | "MCP_TARGET_REQUIRED"
@@ -410,6 +414,16 @@ mod tests {
                 "{locale:?} lacks cli.error.pitch_unavailable"
             );
             assert!(!crate::cli_i18n::t(locale, "cli.error.pitch_unavailable").trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn preflight_error_hints_exist_in_every_locale() {
+        for locale in crate::cli_i18n::Locale::ALL {
+            for key in ["cli.error.preflight_blocked", "cli.error.preflight_incomplete"] {
+                assert!(crate::cli_i18n::has_translation(locale, key), "{locale:?} lacks {key}");
+                assert!(!crate::cli_i18n::t(locale, key).trim().is_empty());
+            }
         }
     }
 }

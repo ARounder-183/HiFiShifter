@@ -620,9 +620,10 @@ fn batch_check_validates_without_executing() {
     let bad = json!({"schema": "hfs-headless-batch/1", "jobs": [{"id": "a", "steps": [], "workspce": "x"}]});
     let bad_path = fx.write("bad.json", &bad.to_string());
     let bad_out = fx.run(&["batch", &bad_path, "--check"]);
-    assert_eq!(bad_out.status, 1, "{}", bad_out.stdout);
+    assert_eq!(bad_out.status, 4, "{}", bad_out.stdout);
     let value = bad_out.json();
     assert_eq!(value["ok"], false);
+    assert_eq!(value["code"], "PREFLIGHT_BLOCKED");
     assert_eq!(value["result"]["errors"][0]["details"]["pointer"], "/jobs/0/workspce");
 }
 
@@ -797,6 +798,67 @@ fn exit_code_classes_have_fixtures() {
     let details = describe["result"]["error_code_details"].as_array().unwrap();
     let internal = details.iter().find(|detail| detail["code"] == "INTERNAL_ERROR").unwrap();
     assert_eq!(internal["exit_class"], 8);
+}
+
+#[test]
+fn preflight_error_codes_and_exit_classes_agree_with_describe() {
+    let fx = Fx::new();
+    let describe = fx.run(&["describe"]).json();
+    let details = describe["result"]["error_code_details"].as_array().unwrap().clone();
+    let class_of = |code: &str| -> i64 {
+        details
+            .iter()
+            .find(|detail| detail["code"] == code)
+            .unwrap_or_else(|| panic!("describe.error_code_details lacks {code}"))["exit_class"]
+            .as_i64()
+            .unwrap()
+    };
+
+    let blocked = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [{
+            "id": "blocked",
+            "project": {"kind": "scratch", "name": "preflight"},
+            "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+                {"kind": "transform_curve", "track_id": "voice", "param": "formant_shift_cents",
+                 "start_sec": 0.0, "end_sec": 0.1, "transform": {"mode": "set", "value": 0.0}}
+            ]}}]
+        }]
+    });
+    let blocked_path = fx.write("blocked-class.json", &blocked.to_string());
+    let blocked_out = fx.run(&["batch", &blocked_path, "--check"]);
+    assert_eq!(blocked_out.json()["code"], "PREFLIGHT_BLOCKED");
+    assert_eq!(blocked_out.status as i64, class_of("PREFLIGHT_BLOCKED"));
+
+    let incomplete = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [{
+            "id": "incomplete",
+            "project": {"kind": "scratch", "name": "preflight"},
+            "steps": [{"tool": "hfs_render_preview", "arguments": {"start_sec": 0.0, "end_sec": 1.0}}]
+        }]
+    });
+    let incomplete_path = fx.write("incomplete-class.json", &incomplete.to_string());
+    let incomplete_out = fx.run(&["batch", &incomplete_path, "--check"]);
+    assert_eq!(incomplete_out.json()["code"], "PREFLIGHT_INCOMPLETE");
+    assert_eq!(incomplete_out.status as i64, class_of("PREFLIGHT_INCOMPLETE"));
+    assert_eq!(incomplete_out.status, 4);
+
+    let passed = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [{
+            "id": "passed",
+            "project": {"kind": "scratch", "name": "preflight"},
+            "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                {"kind": "create_track", "client_id": "voice", "name": "Voice"}
+            ]}}]
+        }]
+    });
+    let passed_path = fx.write("passed-class.json", &passed.to_string());
+    let passed_out = fx.run(&["batch", &passed_path, "--check"]);
+    assert_eq!(passed_out.status, 0, "{}", passed_out.stdout);
+    assert!(passed_out.json().get("code").is_none());
 }
 
 // ---------------------------------------------------------------- AC-04 timeout
@@ -1049,9 +1111,10 @@ fn batch_check_blocks_compose_disabled_and_passes_after_remedy() {
     });
     let path = fx.write("blocked.json", &manifest.to_string());
     let out = fx.run(&["batch", &path, "--check"]);
-    assert_eq!(out.status, 1, "{}", out.stdout);
+    assert_eq!(out.status, 4, "{}", out.stdout);
     let value = out.json();
     assert_eq!(value["ok"], false);
+    assert_eq!(value["code"], "PREFLIGHT_BLOCKED");
     let result = &value["result"];
     assert_eq!(result["preflight"]["verdict"], "blocked");
     assert_eq!(result["preflight"]["action"], "fix_first");
@@ -1117,9 +1180,10 @@ fn batch_check_is_incomplete_for_unverified_steps_and_has_no_side_effects() {
     let path = fx.write("render.json", &manifest.to_string());
     let before = directory_snapshot(fx.dir.path());
     let out = fx.run(&["batch", &path, "--check"]);
-    assert_eq!(out.status, 1, "{}", out.stdout);
+    assert_eq!(out.status, 4, "{}", out.stdout);
     let value = out.json();
     assert_eq!(value["ok"], false);
+    assert_eq!(value["code"], "PREFLIGHT_INCOMPLETE");
     let result = &value["result"];
     assert_eq!(result["preflight"]["verdict"], "incomplete");
     assert_eq!(result["preflight"]["action"], "execute_and_verify");
@@ -1162,8 +1226,9 @@ fn batch_check_summary_counts_verdicts_and_caps_errors() {
     let path = fx.write("summary.json", &manifest.to_string());
 
     let out = fx.run(&["batch", &path, "--check", "--summary"]);
-    assert_eq!(out.status, 1, "{}", out.stdout);
+    assert_eq!(out.status, 4, "{}", out.stdout);
     let value = out.json();
+    assert_eq!(value["code"], "PREFLIGHT_BLOCKED");
     let result = &value["result"];
     assert_eq!(result["summary"]["jobs"], 20);
     assert_eq!(result["summary"]["errors"], 10);
@@ -1182,7 +1247,7 @@ fn batch_check_summary_counts_verdicts_and_caps_errors() {
     assert_eq!(result["errors"].as_array().unwrap().len(), 10);
 
     let capped = fx.run(&["batch", &path, "--check", "--max-errors", "1"]);
-    assert_eq!(capped.status, 1, "{}", capped.stdout);
+    assert_eq!(capped.status, 4, "{}", capped.stdout);
     let capped_value = capped.json();
     assert_eq!(capped_value["result"]["errors"].as_array().unwrap().len(), 1);
     assert_eq!(capped_value["result"]["errors_truncated"], true);
@@ -1218,7 +1283,8 @@ fn batch_check_summary_of_a_thousand_jobs_stays_small() {
     let path = fx.write("bulk.json", &manifest.to_string());
 
     let out = fx.run(&["batch", &path, "--check", "--summary"]);
-    assert_eq!(out.status, 1, "{}", out.stdout);
+    assert_eq!(out.status, 4, "{}", out.stdout);
+    assert_eq!(out.json()["code"], "PREFLIGHT_INCOMPLETE");
     assert!(
         out.stdout.len() < 8 * 1024,
         "--check --summary for 1000 jobs is {} bytes",

@@ -155,7 +155,9 @@
       "VALIDATION_FAILED",
       "INTERNAL_ERROR",
       "BATCH_SKIPPED",
-      "BATCH_FAILED"
+      "BATCH_FAILED",
+      "PREFLIGHT_BLOCKED",
+      "PREFLIGHT_INCOMPLETE"
     ],
     "title": "McpErrorCode",
     "type": "string"

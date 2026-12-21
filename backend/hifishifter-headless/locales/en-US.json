@@ -74,6 +74,8 @@
   "cli.edit.arg.save_as": "On success save as this path (and make it the current project)",
   "cli.error.analysis_pending": "Pitch analysis is not finished yet; retry later or check its status with hfs query --kind timeline.",
   "cli.error.pitch_unavailable": "No voiced source pitch in this range; read details.remedies and ask the user whether to skip the range or replace its source before retrying.",
+  "cli.error.preflight_blocked": "The preflight is blocked: read result.preflight and result.errors[].details.remedies, fix them and preflight again.",
+  "cli.error.preflight_incomplete": "The preflight could not verify every step: follow result.preflight.action and verify each unverified_steps entry after executing.",
   "cli.error.cancelled": "The operation was cancelled (possibly because --timeout expired); retry with a larger --timeout.",
   "cli.error.clap.generic": "Invalid command arguments; run <command> --help for usage.",
   "cli.error.clap.invalid_value": "Invalid argument value; run <command> --help to see accepted values.",

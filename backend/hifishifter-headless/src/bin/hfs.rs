@@ -1606,12 +1606,11 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             };
             if check {
                 let options = CheckOptions { summary, max_errors };
-                let (summary, exit) = check_batch(&input, &config, &options);
-                let ok = summary.get("ok").and_then(Value::as_bool) == Some(true);
-                if ok {
+                let (summary, code) = check_batch(&input, &config, &options);
+                let Some(code) = code else {
                     emit(out, &envelope::success("batch", None, summary, elapsed_ms(&started)), pretty);
                     return 0;
-                }
+                };
                 let verdict = summary["preflight"]["verdict"]
                     .as_str()
                     .unwrap_or("blocked");
@@ -1622,14 +1621,14 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 };
                 let value = envelope::failure_with_result(
                     "batch",
-                    "INVALID_ARGUMENT",
+                    code,
                     message,
                     json!({ "check": true, "preflight_verdict": verdict }),
                     summary,
                     elapsed_ms(&started),
                 );
                 emit(out, &value, pretty);
-                return exit;
+                return envelope::exit_code_for(Some(code));
             }
             let opts = BatchOptions { jobs, fail_fast, report_path: report.clone() };
             match run_batch(&input, &opts, &config) {

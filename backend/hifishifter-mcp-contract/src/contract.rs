@@ -149,6 +149,8 @@ pub enum McpErrorCode {
     InternalError,
     BatchSkipped,
     BatchFailed,
+    PreflightBlocked,
+    PreflightIncomplete,
 }
 
 impl McpErrorCode {
@@ -214,6 +216,8 @@ impl McpErrorCode {
             Self::InternalError => "INTERNAL_ERROR",
             Self::BatchSkipped => "BATCH_SKIPPED",
             Self::BatchFailed => "BATCH_FAILED",
+            Self::PreflightBlocked => "PREFLIGHT_BLOCKED",
+            Self::PreflightIncomplete => "PREFLIGHT_INCOMPLETE",
         }
     }
 }

@@ -784,7 +784,7 @@ pub fn check_batch(
     input: &BatchInput,
     base: &HeadlessConfig,
     options: &CheckOptions,
-) -> (Value, i32) {
+) -> (Value, Option<&'static str>) {
     let mut errors: Vec<Value> = Vec::new();
     let manifest = match parse_manifest(&input.text) {
         Ok(manifest) => manifest,
@@ -1436,7 +1436,7 @@ fn finish_check(
     mut errors: Vec<Value>,
     verdict: PreflightVerdict,
     options: &CheckOptions,
-) -> (Value, i32) {
+) -> (Value, Option<&'static str>) {
     let ok = verdict == PreflightVerdict::Passed;
     let total_errors = errors.len();
     let truncated = options.max_errors.is_some_and(|max| total_errors > max);
@@ -1489,7 +1489,12 @@ fn finish_check(
         value["errors_truncated"] = json!(true);
         value["errors_total"] = json!(total_errors);
     }
-    (value, if ok { 0 } else { 1 })
+    let code = match verdict {
+        PreflightVerdict::Passed => None,
+        PreflightVerdict::Blocked => Some("PREFLIGHT_BLOCKED"),
+        PreflightVerdict::Incomplete => Some("PREFLIGHT_INCOMPLETE"),
+    };
+    (value, code)
 }
 
 fn placeholders_in(value: &Value) -> Vec<String> {

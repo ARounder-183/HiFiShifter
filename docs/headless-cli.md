@@ -355,7 +355,7 @@ hfs --version      # clap 文本
 | 1 | runtime | 未归类的运行时失败（IO、执行器错误、超时取消等） |
 | 2 | usage | clap 参数/用法错误、`INVALID_ARGUMENT` |
 | 3 | validation | `validate` 发现 error、`verify` 校验失败、`VALIDATION_FAILED` |
-| 4 | precondition | `REVISION_CONFLICT`、`IDEMPOTENCY_CONFLICT`、`MCP_OVERWRITE_DENIED`、`OUTPUT_EXISTS`、`PROJECT_DIRTY`、`PROJECT_VERSION_TOO_NEW`、`MCP_READ_ONLY`、`MCP_PATH_NOT_ALLOWED`、`MCP_RESOURCE_LIMIT`、`MODEL_UNAVAILABLE` |
+| 4 | precondition | `REVISION_CONFLICT`、`IDEMPOTENCY_CONFLICT`、`MCP_OVERWRITE_DENIED`、`OUTPUT_EXISTS`、`PROJECT_DIRTY`、`PROJECT_VERSION_TOO_NEW`、`MCP_READ_ONLY`、`MCP_PATH_NOT_ALLOWED`、`MCP_RESOURCE_LIMIT`、`MODEL_UNAVAILABLE`、`PREFLIGHT_BLOCKED`、`PREFLIGHT_INCOMPLETE` |
 | 5 | not_found | `TRACK_NOT_FOUND`、`CLIP_NOT_FOUND`、`TAKE_NOT_FOUND`、`PHRASE_NOT_FOUND`、`CANDIDATE_NOT_FOUND`、`MEDIA_MISSING` |
 | 6 | batch_partial | 批处理有 job 失败（含 fail-fast 跳过） |
 | 7 | unsupported | `MCP_HOST_CAPABILITY_UNAVAILABLE` |
@@ -436,7 +436,7 @@ hfs batch flatten.json --jobs 2 --report D:/work/flatten.report.json
 hfs verify flatten.report.json
 ```
 
-- `hfs batch --check` 做 schema 校验和内存语义预演：唯一 id、`input_audio` 可读、占位符、工具名与参数反序列化，然后对 `hfs_edit` 步骤按顺序调用与执行相同的 `draft::apply`。它不执行渲染/导出、不写报告、工程或目录。`result.preflight.verdict` 说明证明完整度，`result.preflight.action` 是执行决定；上面的示例含导出步骤，因此 `--check` 为 `incomplete` / `execute_and_verify`，不是 `passed` / `execute`。有 `blocked` 或 `incomplete` 时退出 1，`result.errors[]` / `unverified_steps[]` 列出原因。
+- `hfs batch --check` 做 schema 校验和内存语义预演：唯一 id、`input_audio` 可读、占位符、工具名与参数反序列化，然后对 `hfs_edit` 步骤按顺序调用与执行相同的 `draft::apply`。它不执行渲染/导出、不写报告、工程或目录。`result.preflight.verdict` 说明证明完整度，`result.preflight.action` 是执行决定；上面的示例含导出步骤，因此 `--check` 为 `incomplete` / `execute_and_verify`，不是 `passed` / `execute`。有 `blocked` 或 `incomplete` 时退出 4（`code` 分别为 `PREFLIGHT_BLOCKED` / `PREFLIGHT_INCOMPLETE`），`result.errors[]` / `unverified_steps[]` 列出原因。
 - `--check --summary` 的 `summary` 给出 `job_verdicts` / `step_verdicts` / `checked_steps` / `unverified_by_reason` 计数并删去 `jobs[]` / `preflight.unverified_steps[]`；`--max-errors N` 截断 `errors[]`（`errors_truncated` / `errors_total`）。
 - 报告是 `hfs-headless-report/1`：`summary: {jobs, succeeded, failed, skipped}`；每个 job 有 `id`、`ok`、`steps[]`、`outputs[]`（失败时也有，含已产生的输出）、`elapsed_ms`；失败 job 还有 `code` / `message` / `details`。
 - 默认一个 job 失败不影响其他 job；`--fail-fast` 立即停止，未执行的 job 是 `skipped:true, code:"BATCH_SKIPPED"`（不计入 `failed`）。
@@ -453,6 +453,8 @@ hfs verify flatten.report.json
 | `ANALYSIS_PENDING` | 音高分析未完成，稍后重试（`hfs query --kind timeline` 看状态）。 |
 | `MODEL_UNAVAILABLE` | 安装模型库，或用 `--models-dir` / `HIFISHIFTER_MODELS_DIR` 指定。 |
 | `INVALID_ARGUMENT` | 看 `message` / `details`；`<command> --help` 看可接受旗标。 |
+| `PREFLIGHT_BLOCKED` | 读 `result.preflight` 与 `result.errors[].details.remedies`；修复后重新 `--check`。 |
+| `PREFLIGHT_INCOMPLETE` | 读 `result.preflight.action` 与 `unverified_steps`；可执行，执行后逐项验证。 |
 | `PARAM_DISABLED` | 读 `details.reason`（如 `compose_disabled`）与 `details.remedies[]`；按 remedy 插入后重新 `--dry-run`。 |
 | `BATCH_VARIABLE_UNRESOLVED` | 只使用 `input.*` / `job.*` / `workspace` / 前序 `save_as` 顶层字段；不要写数组下标。 |
 | `VALIDATION_FAILED` | 看 `result.failures` / `findings`，修完再试。 |

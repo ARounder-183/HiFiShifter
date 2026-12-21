@@ -50,6 +50,8 @@
 
 批处理中的 `hfs_edit` 在内存草稿上按顺序复用执行规划器；不渲染、不导出、不写报告、不写工程、不创建目录。其它步骤只做 schema 检查并标为未模拟。`checked` 与 `simulated` 字段区分这两种情况。
 
+预演未通过的信封 `code` 是 `PREFLIGHT_BLOCKED`（`action: fix_first`）或 `PREFLIGHT_INCOMPLETE`（`action: execute_and_verify`），退出码 4；`result.preflight` 始终存在。
+
 ## 5. 失败与修复
 
 先读稳定字段：

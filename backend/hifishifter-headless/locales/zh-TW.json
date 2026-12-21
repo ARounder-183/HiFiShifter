@@ -74,6 +74,8 @@
   "cli.edit.arg.save_as": "成功後另存到該路徑（並成為目前專案）",
   "cli.error.analysis_pending": "音高分析尚未完成；稍後重試，或用 hfs query --kind timeline 查看狀態。",
   "cli.error.pitch_unavailable": "該範圍內沒有有聲源音高；讀取 details.remedies，依 ask_user 向使用者確認要略過或替換來源後再重試。",
+  "cli.error.preflight_blocked": "預演被阻斷：讀取 result.preflight 與 result.errors[].details.remedies；修復後重新預演。",
+  "cli.error.preflight_incomplete": "預演未能證明全部步驟：依 result.preflight.action 與 unverified_steps 執行後逐項驗證。",
   "cli.error.cancelled": "操作已取消（可能因 --timeout 到期）；可增大 --timeout 後重試。",
   "cli.error.clap.generic": "命令參數無效；執行 <command> --help 查看用法。",
   "cli.error.clap.invalid_value": "參數值無效；執行 <command> --help 查看可接受的值。",
