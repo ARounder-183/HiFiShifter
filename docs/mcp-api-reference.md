@@ -230,7 +230,7 @@ MIDI 编辑预算：单个 `edit_midi_take.ops` 1..64 条；每个 `hfs_edit` �
 | `shift` | `amount` | 在当前编辑线上加参数单位偏移 |
 | `shift_to_note` | `target_midi` | 只对 pitch：把有声音高相对平移，保留起伏 |
 | `flatten_to_note` | `target_midi` | 只对 pitch：主要把有声音高拉平，保留无声帧 |
-| `vibrato` | `rate_hz`, `depth`, 可选 `attack_sec`/`release_sec`/`phase_deg` | 叠加颤音 |
+| `vibrato` | `rate_hz`, `depth`, 可选 `attack_sec`/`release_sec`/`phase_deg` | 叠加颤音；`rate_hz` 为 Hz（0.1–30）；`depth` 为参数原生单位：pitch 是 MIDI 半音（1.0 = 100 cents，0–12），其他参数 0–2400；`phase_deg` 为度；`attack_sec`/`release_sec` 为秒 |
 | `smooth` | `window_frames`（1..=201） | 对称移动平均去抖 |
 
 `contour` 的 `points` 元素类型为 `CurveAnchor`，每项含 `time_sec`、`value` 与可选 `shape_to_next`；`shape_to_next` 的类型是 `CurveSegmentShape`（`linear`/`smooth_step`）。`set_tempo` 的 `points` 元素类型为 `TempoPoint`（`position_sec`、`bpm`，及可选 `numerator`/`denominator`/`scale`/`clear_scale），`scale` 为 `TempoScaleSpec`（`key`、`name`、`notes`）。

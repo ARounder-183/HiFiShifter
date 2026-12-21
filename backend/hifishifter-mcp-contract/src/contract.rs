@@ -858,10 +858,17 @@ pub enum CurveTransform {
     },
     /// Add sinusoidal vibrato modulation with optional attack/release fade envelope onto existing contour.
     Vibrato {
+        /// Vibrato frequency in Hz (`0.1`..=`30`).
         rate_hz: f32,
+        /// Modulation depth in the parameter's native unit. For `pitch` this is
+        /// MIDI semitones (`1.0` = 100 cents), range `0`..=`12` (±1200 cents,
+        /// matching the UI); other parameters keep `0`..=`2400`.
         depth: f32,
+        /// Initial phase in degrees.
         phase_deg: Option<f32>,
+        /// Attack fade-in in seconds; omitted means no envelope.
         attack_sec: Option<f32>,
+        /// Release fade-out in seconds; omitted means no envelope.
         release_sec: Option<f32>,
     },
     /// Symmetric moving-average de-jitter smoothing (`window_frames` in `1..=201`).

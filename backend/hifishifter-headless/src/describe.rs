@@ -204,13 +204,32 @@ pub fn operation_detail(name: &str) -> Result<Value, String> {
     if !closure.is_empty() {
         schema["$defs"] = Value::Object(closure);
     }
-    Ok(json!({
+    let mut detail = json!({
         "name": name,
         "required": required,
         "fields": fields,
         "schema": schema,
         "example": example,
         "inspect": inspect_hints_for(name),
+    });
+    if let Some(notes) = field_notes_for(name) {
+        detail["field_notes"] = notes;
+    }
+    Ok(detail)
+}
+
+/// Unit notes for operation fields whose number has no self-evident unit.
+/// They mirror the schema descriptions so the two can never disagree.
+fn field_notes_for(operation: &str) -> Option<Value> {
+    if operation != "transform_curve" {
+        return None;
+    }
+    Some(json!({
+        "transform.rate_hz": "Vibrato frequency in Hz (0.1..30).",
+        "transform.depth": "Vibrato modulation depth in the parameter's native unit: for pitch, MIDI semitones (1.0 = 100 cents), range 0..12; other parameters 0..2400.",
+        "transform.phase_deg": "Vibrato initial phase in degrees.",
+        "transform.attack_sec": "Vibrato attack fade-in seconds; omitted means no envelope.",
+        "transform.release_sec": "Vibrato release fade-out seconds; omitted means no envelope.",
     }))
 }
 
@@ -725,6 +744,20 @@ mod tests {
         assert!(defs.contains_key("CurveTransform"));
         assert!(defs.contains_key("CurveAnchor"));
         assert_eq!(defs["CurveTransform"]["oneOf"].as_array().unwrap().len(), 9);
+        let vibrato = defs["CurveTransform"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|branch| branch["properties"]["mode"]["const"] == "vibrato")
+            .expect("vibrato branch");
+        assert!(vibrato["properties"]["depth"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("semitone"));
+        assert!(detail["field_notes"]["transform.depth"]
+            .as_str()
+            .unwrap()
+            .contains("semitone"));
         // --with-schemas keeps its existing shape: tools[] still carries input_schema.
         let with = describe_value(true, &DescribeEnv::default());
         assert!(with["tools"]

@@ -674,6 +674,7 @@
             "description": "Add sinusoidal vibrato modulation with optional attack/release fade envelope onto existing contour.",
             "properties": {
               "attack_sec": {
+                "description": "Attack fade-in in seconds; omitted means no envelope.",
                 "format": "float",
                 "type": [
                   "number",
@@ -681,6 +682,7 @@
                 ]
               },
               "depth": {
+                "description": "Modulation depth in the parameter's native unit. For `pitch` this is\nMIDI semitones (`1.0` = 100 cents), range `0`..=`12` (±1200 cents,\nmatching the UI); other parameters keep `0`..=`2400`.",
                 "format": "float",
                 "type": "number"
               },
@@ -689,6 +691,7 @@
                 "type": "string"
               },
               "phase_deg": {
+                "description": "Initial phase in degrees.",
                 "format": "float",
                 "type": [
                   "number",
@@ -696,10 +699,12 @@
                 ]
               },
               "rate_hz": {
+                "description": "Vibrato frequency in Hz (`0.1`..=`30`).",
                 "format": "float",
                 "type": "number"
               },
               "release_sec": {
+                "description": "Release fade-out in seconds; omitted means no envelope.",
                 "format": "float",
                 "type": [
                   "number",
@@ -3811,6 +3816,7 @@
               "description": "Add sinusoidal vibrato modulation with optional attack/release fade envelope onto existing contour.",
               "properties": {
                 "attack_sec": {
+                  "description": "Attack fade-in in seconds; omitted means no envelope.",
                   "format": "float",
                   "type": [
                     "number",
@@ -3818,6 +3824,7 @@
                   ]
                 },
                 "depth": {
+                  "description": "Modulation depth in the parameter's native unit. For `pitch` this is\nMIDI semitones (`1.0` = 100 cents), range `0`..=`12` (±1200 cents,\nmatching the UI); other parameters keep `0`..=`2400`.",
                   "format": "float",
                   "type": "number"
                 },
@@ -3826,6 +3833,7 @@
                   "type": "string"
                 },
                 "phase_deg": {
+                  "description": "Initial phase in degrees.",
                   "format": "float",
                   "type": [
                     "number",
@@ -3833,10 +3841,12 @@
                   ]
                 },
                 "rate_hz": {
+                  "description": "Vibrato frequency in Hz (`0.1`..=`30`).",
                   "format": "float",
                   "type": "number"
                 },
                 "release_sec": {
+                  "description": "Release fade-out in seconds; omitted means no envelope.",
                   "format": "float",
                   "type": [
                     "number",

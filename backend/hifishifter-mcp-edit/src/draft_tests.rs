@@ -886,3 +886,35 @@ fn pitch_transform_without_voiced_source_has_reason_context_and_ask_user_remedy(
     let parsed: Remedy = serde_json::from_value(remedies[0].clone()).expect("valid remedy");
     assert_eq!(parsed.kind.as_str(), "ask_user");
 }
+
+#[test]
+fn vibrato_depth_is_in_native_units_and_pitch_is_capped_at_twelve_semitones() {
+    let mut tl = project();
+    tl.project_sec = 1.0;
+    let track = tl.tracks[0].id.clone();
+    let key = hifishifter_kernel::pitch_analysis::build_root_pitch_key(&tl, &track);
+    let layout = hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(&tl, &track);
+    let params = tl.params_by_root_track.entry(track.clone()).or_default();
+    params.pitch_orig = vec![60.0; 200];
+    params.pitch_edit = vec![60.0; 200];
+    params.pitch_orig_key = Some(key);
+    params.pitch_layout_key = Some(layout);
+
+    let operations = |depth: f32| -> Vec<Operation> {
+        serde_json::from_value(json!([{
+            "kind": "transform_curve",
+            "track_id": track,
+            "param": "pitch",
+            "start_sec": 0.0,
+            "end_sec": 0.5,
+            "transform": { "mode": "vibrato", "rate_hz": 5.0, "depth": depth }
+        }]))
+        .unwrap()
+    };
+
+    let failure = apply_test(tl.clone(), &operations(12.5), true).unwrap_err();
+    assert_eq!(failure.code, "INVALID_ARGUMENT");
+    assert!(failure.message.contains("depth"), "{}", failure.message);
+    let ok = apply_test(tl, &operations(12.0), true);
+    assert!(ok.is_ok(), "{:?}", ok.err().map(|failure| (failure.code, failure.message)));
+}

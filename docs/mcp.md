@@ -422,7 +422,7 @@ MIDI clip 是本地 Take 的内容（`midi_take`），不是音频源：可以�
 }
 ```
 
-`shift_to_note` 根据该区间原线的有声音高中位数移到目标音高，保留起伏；`shift` 在当前编辑线上加参数单位的 amount（pitch 的 1.0 为半音）。拉平/平移音高会保留无声帧；缺少可靠原线返回 `ANALYSIS_PENDING` 或 `PITCH_UNAVAILABLE`。
+`shift_to_note` 根据该区间原线的有声音高中位数移到目标音高，保留起伏；`shift` 在当前编辑线上加参数单位的 amount（pitch 的 1.0 为半音）。拉平/平移音高会保留无声帧；缺少可靠原线返回 `ANALYSIS_PENDING` 或 `PITCH_UNAVAILABLE`。`vibrato.depth` 使用参数原生单位：pitch 为 MIDI 半音（1.0 = 100 cents，范围 0–12，与 UI 的 ±1200 cents 对齐），其他参数 0–2400；`rate_hz` 为 Hz（0.1–30），`phase_deg` 为度，`attack_sec` / `release_sec` 为秒。
 
 曲线属于根轨，不是独立 clip 效果。同根下多个 clip 的重叠会共享一份目标线；不同目标音高需要分配独立根轨，不能靠两个子轨获得两份独立主音高曲线。子轨差值参数则通过其专用 ID 操作。
 

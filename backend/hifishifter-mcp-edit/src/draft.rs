@@ -2213,7 +2213,8 @@ fn transform_curve(
     } = transform
     {
         finite(*rate_hz as f64, 0.1, 30.0, "rate_hz")?;
-        finite(*depth as f64, 0.0, 2400.0, "depth")?;
+        let depth_max = if param == "pitch" { 12.0 } else { 2400.0 };
+        finite(*depth as f64, 0.0, depth_max, "depth")?;
         if let Some(ph) = phase_deg {
             finite(*ph as f64, -3600.0, 3600.0, "phase_deg")?;
         }
