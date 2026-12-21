@@ -1,4 +1,4 @@
-# Product build: frontend → App → VST3 bundle → installer staging → merged installer / portable zip.
+﻿# Product build: frontend → App → VST3 bundle → installer staging → merged installer / portable zip.
 #
 # There is exactly one output location: dist\. No intermediate delivery directories, no build
 # manifests, no source fingerprints — an artifact's identity is decided by the git commit it came

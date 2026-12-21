@@ -1173,14 +1173,29 @@ pub fn check_batch(input: &BatchInput, base: &HeadlessConfig) -> (Value, i32) {
                         }
                         continue;
                     }
-                    if edit.operations.iter().any(|operation| {
+                    let unsimulated_reason = if edit.operations.iter().any(|operation| {
                         matches!(
                             operation,
                             hifishifter_mcp_contract::Operation::ApplySyllablePlan { .. }
                                 | hifishifter_mcp_contract::Operation::ApplyArrangementPlan { .. }
                         )
                     }) {
-                        let reason = "plan_expansion_not_simulated";
+                        Some("plan_expansion_not_simulated")
+                    } else if edit.operations.iter().any(|operation| {
+                        matches!(
+                            operation,
+                            hifishifter_mcp_contract::Operation::ImportMidiTake { .. }
+                                | hifishifter_mcp_contract::Operation::ReplaceClipSource { .. }
+                        )
+                    }) {
+                        // The real editor applies allowed-root checks before draft::apply.
+                        // That helper creates its private root, which a read-only preflight
+                        // must not do; report this step as unverified instead of pretending.
+                        Some("path_permission_not_simulated")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = unsimulated_reason {
                         unverified_steps.push(UnverifiedStep {
                             job: Some(job_index),
                             step: step_index,

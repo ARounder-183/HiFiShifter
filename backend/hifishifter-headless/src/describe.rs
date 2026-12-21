@@ -6,7 +6,7 @@
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use hifishifter_mcp::{AgentContract, InspectHint};
+use hifishifter_mcp::{AgentContract, InspectHint, Remedy};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -296,6 +296,12 @@ pub fn operation_error_details(name: &str) -> Value {
             "next_action": next_action,
             "describe_tool_command": format!("hfs describe --tool {name}"),
             "tool_schema_command": format!("hfs tool schema {name}"),
+            "remedies": [Remedy::fix_argument(
+                "describe.operation.use-tool-schema",
+                format!("Use hfs describe --tool {name} or hfs tool schema {name} instead of --operation."),
+                "--operation",
+                None,
+            )],
         })
     } else {
         let next_action = crate::cli_i18n::translate_template(
@@ -307,6 +313,12 @@ pub fn operation_error_details(name: &str) -> Value {
             "operation": name,
             "reason": "unknown_operation",
             "next_action": next_action,
+            "remedies": [Remedy::fix_argument(
+                "describe.operation.choose-kind",
+                "Run hfs describe and use one of its operation kinds with --operation.",
+                "--operation",
+                None,
+            )],
         })
     }
 }
@@ -321,6 +333,12 @@ pub fn query_kind_error_details(kind: &str) -> Value {
         "query_kind": kind,
         "reason": "unknown_query_kind",
         "next_action": next_action,
+        "remedies": [Remedy::fix_argument(
+            "describe.query-kind.choose-kind",
+            "Run hfs describe and use one of its query kinds with --query-kind.",
+            "--query-kind",
+            None,
+        )],
     })
 }
 
@@ -686,7 +704,10 @@ mod tests {
         assert_eq!(details["known_tool"], "hfs_edit");
         assert_eq!(details["tool_schema_command"], "hfs tool schema hfs_edit");
         assert!(details["next_action"].as_str().unwrap().contains("hfs tool schema hfs_edit"));
+        assert_eq!(details["remedies"][0]["kind"], "fix_argument");
         assert_eq!(operation_error_details("not_a_thing")["reason"], "unknown_operation");
+        assert_eq!(operation_error_details("not_a_thing")["remedies"][0]["kind"], "fix_argument");
         assert_eq!(query_kind_error_details("nope")["reason"], "unknown_query_kind");
+        assert_eq!(query_kind_error_details("nope")["remedies"][0]["kind"], "fix_argument");
     }
 }

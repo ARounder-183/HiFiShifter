@@ -815,3 +815,22 @@ fn split_midi_clip_tracks_rebuilds_selected_source_tracks_as_root_tracks() {
         .iter()
         .all(|clip| !clip.midi_take.as_ref().unwrap().notes.is_empty()));
 }
+
+#[test]
+fn path_and_overwrite_failures_keep_reason_and_explicit_ask_user_remedies() {
+    let path = Failure::new("MCP_PATH_NOT_ALLOWED", "relative path")
+        .with_details(json!({ "path": "relative.wav", "reason": "relative_path" }))
+        .value();
+    assert_eq!(path["details"]["reason"], "relative_path");
+    assert_eq!(path["details"]["remedies"][0]["kind"], "ask_user");
+    assert_eq!(path["details"]["remedies"][0]["requires_user_confirmation"], true);
+
+    let overwrite = Failure::new("MCP_OVERWRITE_DENIED", "exists")
+        .with_details(json!({ "path": "out.wav", "reason": "target_exists" }))
+        .value();
+    assert_eq!(overwrite["details"]["reason"], "target_exists");
+    assert_eq!(overwrite["details"]["remedies"][0]["kind"], "ask_user");
+
+    let plain = Failure::new("INVALID_ARGUMENT", "bad").value();
+    assert_eq!(plain["details"]["remedies"], json!([]));
+}

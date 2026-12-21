@@ -1259,3 +1259,25 @@ fn guide_agent_is_embedded_and_first_in_the_topic_list() {
     assert_eq!(topics.stdout.lines().next(), Some("agent"));
     assert!(topics.stdout.lines().any(|topic| topic == "cli"));
 }
+
+#[test]
+fn pitch_transform_dry_run_reports_compose_disabled_before_analysis() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let track_id = track_id_by_name(&fx, &project, "Voice");
+    let ops = json!([{
+        "kind": "transform_curve",
+        "track_id": track_id,
+        "param": "pitch",
+        "start_sec": 0.0,
+        "end_sec": 0.1,
+        "transform": {"mode": "flatten_to_note", "target_midi": 60.0}
+    }]);
+    let path = fx.write("pitch.json", &ops.to_string());
+    let out = fx.run(&["edit", &project, "--operations", &path, "--dry-run"]);
+    assert_eq!(out.status, 4, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "PARAM_DISABLED", "{}", value);
+    assert_eq!(value["details"]["reason"], "compose_disabled");
+    assert_eq!(value["details"]["remedies"][0]["operations"][0]["kind"], "patch_track");
+}
