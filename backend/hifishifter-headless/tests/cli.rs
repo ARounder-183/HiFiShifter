@@ -244,6 +244,20 @@ fn help_is_self_describing() {
     assert!(query_help.contains("--start-sec"));
 }
 
+#[test]
+fn render_and_preview_help_documents_no_prepare_render() {
+    let fx = Fx::new();
+    for command in ["render", "preview"] {
+        let out = fx.run(&[command, "--help"]);
+        assert_eq!(out.status, 0, "{command} --help: {}", out.stderr);
+        assert!(
+            out.stdout.contains("--no-prepare-render"),
+            "{command} --help must document the one-shot auto-prepare opt-out: {}",
+            out.stdout
+        );
+    }
+}
+
 // ---------------------------------------------------------------- AC-02 envelope
 
 #[test]

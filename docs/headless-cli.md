@@ -250,6 +250,9 @@ hfs render <PROJECT> --request export.json
 | `--format <FORMAT>` | wav / mp3 / flac（省略按扩展名推断） |
 | `--bit-depth <DEPTH>` | i16 / i24 / f32 |
 | `--manifest <PATH>` | 把输出清单（`hfs-headless-outputs/1`）写到该路径 |
+| `--no-prepare-render` | 跳过导出前的同步 clip 渲染准备（严格两步：先 `wait-ready`） |
+
+`hfs render` 默认在 `apply_pitch_edit` 为 true 时先在同一进程里做一次与 `hfs wait-ready --target clip-render` 相同的同步准备：一次性 CLI 进程无法复用另一个进程的渲染缓存，否则「先 wait-ready 再 render」必然 `RENDER_NOT_READY`。传 `--no-prepare-render` 可关闭这一自动准备（需要严格分离等待与导出的调用方）。`timeout_ms` 是等待预算，不会否定已经完成的同步渲染。
 
 `--tracks all` 展开为「所有有 clip 的根轨」；`--tracks audible` 再按 muted/solo 规则筛出可听根轨（muted 根轨被排除）。`compose_enabled` 只控制合成，不等同于是否参与音频混音 —— 要在结果里核对应看 `participating_track_details[]`（`{id,name,root_id,role,compose_enabled,muted,contributes_audio}`）与 `excluded_tracks[]`；请求里可用 `track_selection: {scope:"ids"|"all"|"audible", include_muted:true}` 显式选择（`scope:"ids"` 显式选中 muted 轨时结果里会标 `muted:true`）。默认终点是 `max(最后 clip 末尾, project_sec)`；当终点超过最后 clip 的末尾时，`warnings[]` 会有一条 `EMPTY_TAIL`（提示用 `--end-sec` 截掉静音尾巴）。`--manifest` 写的是与批处理报告 `outputs[]` 同构的输出清单，可直接交给 `hfs verify`。
 
@@ -260,6 +263,13 @@ hfs preview <PROJECT> --request preview.json
 ```
 
 `--request` 是 `RenderPreviewRequest`（`--` 不是；`-` 从 stdin 读）。
+
+| 旗标 | 含义 |
+| --- | --- |
+| `--request <FILE>` | 完整 `RenderPreviewRequest` JSON；`-` 从 stdin 读 |
+| `--no-prepare-render` | 跳过预览前的同步 clip 渲染准备（严格两步：先 `wait-ready`） |
+
+与 `hfs render` 相同，`hfs preview` 在 `apply_pitch_edit` 为 true 时默认先做一次同步 clip 渲染准备；`--no-prepare-render` 关闭。
 
 ### project new
 

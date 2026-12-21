@@ -2803,7 +2803,7 @@ async fn execute_wait(
                 .iter()
                 .map(|blocker| blocker.clip_id.clone())
                 .collect();
-            let mut failed_clips: Vec<Value> = readiness
+            let failed_clips: Vec<Value> = readiness
                 .failed_clips
                 .iter()
                 .map(|blocker| {
@@ -2860,23 +2860,15 @@ async fn execute_wait(
                         render_rendered_now += report.rendered;
                         render_reused += report.reused;
                         render_elapsed_ms += report.elapsed_ms;
-                        for failure in &report.failed {
-                            // The next loop reads the terminal state; keep the
-                            // report in the status even if the loop exits now.
-                            if !failed_clips.iter().any(|item| {
-                                item.get("clip_id").and_then(Value::as_str)
-                                    == Some(failure.clip_id.as_str())
-                            }) {
-                                failed_clips.push(json!({
-                                    "clip_id": failure.clip_id,
-                                    "error": failure.error,
-                                }));
-                            }
-                        }
-                        status["clip_render"]["failed_clips"] = json!(failed_clips);
-                        if !report.failed.is_empty() {
-                            status["clip_render"]["ready"] = json!(false);
-                        }
+                        // `ensure_render` is synchronous on the headless host and
+                        // can run for tens of seconds. The readiness snapshot above
+                        // predates that work: re-enter the loop and re-project the
+                        // state the render actually produced. Deciding from the
+                        // pre-render snapshot is what turned a completed render
+                        // into `timed_out: true` once the wait budget expired
+                        // during the work. `retried` keeps this to one pass; the
+                        // wait budget never vetoes work that already finished.
+                        continue;
                     }
                     Err(failure) => return Err(failure),
                 }
@@ -3252,4 +3244,222 @@ fn build_render_status(
 
 pub fn revision_for_history(state: &dyn EditorHost, tl: &TimelineState, instance: &str) -> String {
     stamp(state, tl, instance)
+}
+
+#[cfg(test)]
+mod wait_ready_tests {
+    use super::*;
+    use crate::document::DocumentRuntime;
+    use crate::host::{EditorHost, HistoryJumpOutcome};
+    use hifishifter_kernel::clip_render::ClipRenderReport;
+    use hifishifter_kernel::config::UiSettings;
+    use hifishifter_kernel::models::ProjectMetaPayload;
+    use hifishifter_kernel::project::ProjectFile;
+    use hifishifter_kernel::state::{
+        HistoryJumpIntent, HistoryOp, HistorySource, ProjectState, TimelineHistory, TimelineState,
+    };
+    use hifishifter_mcp::{McpSurface, ProjectAction, TransportRequest, ViewRequest};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
+
+    /// A headless-like host whose `ensure_render` takes time and only then
+    /// marks the clip Ready — the shape of the real synchronous render.
+    struct SyncRenderHost {
+        document: DocumentRuntime,
+        clip_id: String,
+        ensure_render_calls: AtomicUsize,
+    }
+
+    impl SyncRenderHost {
+        fn new(clip_id: &str) -> Self {
+            Self {
+                document: DocumentRuntime::default(),
+                clip_id: clip_id.to_string(),
+                ensure_render_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl EditorHost for SyncRenderHost {
+        fn timeline(&self) -> &Mutex<TimelineState> {
+            EditorHost::timeline(&self.document)
+        }
+        fn timeline_history(&self) -> &Mutex<TimelineHistory> {
+            EditorHost::timeline_history(&self.document)
+        }
+        fn project(&self) -> &Mutex<ProjectState> {
+            EditorHost::project(&self.document)
+        }
+        fn ui_settings(&self) -> Arc<UiSettings> {
+            EditorHost::ui_settings(&self.document)
+        }
+        fn project_meta_payload(&self) -> ProjectMetaPayload {
+            EditorHost::project_meta_payload(&self.document)
+        }
+        fn timeline_version(&self) -> u64 {
+            EditorHost::timeline_version(&self.document)
+        }
+        fn param_curve_revision(&self) -> u64 {
+            EditorHost::param_curve_revision(&self.document)
+        }
+        fn bump_timeline_version(&self) -> u64 {
+            EditorHost::bump_timeline_version(&self.document)
+        }
+        fn mark_project_dirty(&self) {
+            EditorHost::mark_project_dirty(&self.document)
+        }
+        fn history_state_json(&self) -> Value {
+            EditorHost::history_state_json(&self.document)
+        }
+        fn set_history_position_guarded(
+            &self,
+            target: usize,
+            intent: HistoryJumpIntent,
+            expected: Option<(&str, &str)>,
+        ) -> HistoryJumpOutcome {
+            EditorHost::set_history_position_guarded(&self.document, target, intent, expected)
+        }
+        fn checkpoint_timeline_with_source(
+            &self,
+            snapshot: &TimelineState,
+            op: HistoryOp,
+            source: HistorySource,
+            detail_label: Option<String>,
+        ) {
+            EditorHost::checkpoint_timeline_with_source(
+                &self.document,
+                snapshot,
+                op,
+                source,
+                detail_label,
+            )
+        }
+        fn suppress_checkpoints(&self) -> bool {
+            EditorHost::suppress_checkpoints(&self.document)
+        }
+        fn sync_project_record_from_tempo_map(&self, tl: &mut TimelineState, p: &mut ProjectState) {
+            EditorHost::sync_project_record_from_tempo_map(&self.document, tl, p)
+        }
+        fn control(&self) -> &McpControl {
+            EditorHost::control(&self.document)
+        }
+        fn session_id(&self) -> &str {
+            EditorHost::session_id(&self.document)
+        }
+        fn notify_project_changed(&self, revision: &str) {
+            EditorHost::notify_project_changed(&self.document, revision)
+        }
+        fn notify_notebook_changed(&self, revision: &str) {
+            EditorHost::notify_notebook_changed(&self.document, revision)
+        }
+        fn schedule_pitch_analysis(&self, _root_track_id: &str) {}
+        fn request_clip_pitch_analysis(&self) {}
+        fn request_view(&self, request: ViewRequest) -> Value {
+            EditorHost::request_view(&self.document, request)
+        }
+        fn transport(&self, request: &TransportRequest) -> Value {
+            EditorHost::transport(&self.document, request)
+        }
+        fn playback_state(&self) -> Result<Value, Failure> {
+            EditorHost::playback_state(&self.document)
+        }
+        fn project_action(&self, action: &ProjectAction) -> Result<Value, Failure> {
+            EditorHost::project_action(&self.document, action)
+        }
+        fn onnx_status(&self) -> Value {
+            EditorHost::onnx_status(&self.document)
+        }
+        fn vslib_status(&self) -> Value {
+            EditorHost::vslib_status(&self.document)
+        }
+        fn build_project_file_snapshot(&self, path: &std::path::Path, name: &str) -> ProjectFile {
+            EditorHost::build_project_file_snapshot(&self.document, path, name)
+        }
+        fn surface(&self) -> McpSurface {
+            McpSurface::Headless
+        }
+        fn has_gui_view(&self) -> bool {
+            false
+        }
+        fn ensure_render(
+            &self,
+            _cancel: Option<&std::sync::atomic::AtomicBool>,
+        ) -> Result<ClipRenderReport, Failure> {
+            self.ensure_render_calls.fetch_add(1, Ordering::SeqCst);
+            // The real synchronous render takes far longer than the wait budget.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let mut manager = hifishifter_kernel::clip_rendering_state::global_clip_rendering_state()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            manager.set_state(
+                &self.clip_id,
+                hifishifter_kernel::clip_rendering_state::ClipRenderingState::Ready,
+                1.0,
+                None,
+            );
+            Ok(ClipRenderReport { rendered: 1, reused: 0, failed: Vec::new(), elapsed_ms: 20 })
+        }
+    }
+
+    fn render_needed_timeline(clip_id: &str) -> TimelineState {
+        serde_json::from_value(json!({
+            "bpm": 120.0,
+            "project_sec": 2.0,
+            "tracks": [{
+                "id": "root", "name": "Voice", "order": 0,
+                "compose_enabled": true,
+                "pitch_analysis_algo": "nsf_hifigan_onnx"
+            }],
+            "clips": [{
+                "id": clip_id, "track_id": "root", "name": "Clip",
+                "start_sec": 0.0, "length_sec": 1.0,
+                "source_path": "a.wav", "source_start_sec": 0.0, "source_end_sec": 1.0,
+                "takes": [{"id": "take-1", "name": "Take", "source_path": "a.wav",
+                           "source_start_sec": 0.0, "source_end_sec": 1.0}],
+                "active_take_id": "take-1"
+            }],
+            "params_by_root_track": {
+                "root": {
+                    "frame_period_ms": 5.0,
+                    "pitch_edit": vec![60.0; 64],
+                    "pitch_edit_user_modified": true
+                }
+            }
+        }))
+        .expect("render-needed timeline fixture")
+    }
+
+    /// Regression: a synchronous `ensure_render` that completes after the wait
+    /// budget expired must be reported as ready — never `timed_out: true` with
+    /// the pre-render readiness snapshot. This is the R2-01 false negative.
+    #[test]
+    fn wait_ready_reprojects_readiness_after_synchronous_render() {
+        let clip_id = format!("wait-ready-clip-{}", uuid::Uuid::new_v4());
+        {
+            let mut manager = hifishifter_kernel::clip_rendering_state::global_clip_rendering_state()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            manager.set_state(
+                &clip_id,
+                hifishifter_kernel::clip_rendering_state::ClipRenderingState::Pending,
+                0.0,
+                None,
+            );
+        }
+        let host = SyncRenderHost::new(&clip_id);
+        *host.document.timeline.lock().unwrap_or_else(|e| e.into_inner()) =
+            render_needed_timeline(&clip_id);
+        let request: WaitRequest = serde_json::from_value(json!({
+            "targets": ["clip_render"],
+            "timeout_ms": 1
+        }))
+        .unwrap();
+        let value = block_on(execute_wait(&host, request, None)).expect("wait result");
+        assert_eq!(host.ensure_render_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(value["ready"], json!(true), "{value}");
+        assert_eq!(value["timed_out"], json!(false), "{value}");
+        assert_eq!(value["status"]["clip_render"]["ready"], json!(true), "{value}");
+        assert_eq!(value["status"]["clip_render"]["pending_clips"], json!([]), "{value}");
+        assert_eq!(value["status"]["clip_render"]["rendered_now"], json!(1), "{value}");
+    }
 }

@@ -457,6 +457,9 @@ enum Command {
         /// cli.render.arg.manifest
         #[arg(long, value_name = "PATH")]
         manifest: Option<PathBuf>,
+        /// cli.render.arg.no_prepare_render
+        #[arg(long = "no-prepare-render")]
+        no_prepare_render: bool,
     },
     /// cli.cmd.preview.about
     #[command(after_help = t!("cli.help.after.7"))]
@@ -466,6 +469,9 @@ enum Command {
         /// cli.preview.arg.request
         #[arg(long, value_name = "FILE")]
         request: String,
+        /// cli.preview.arg.no_prepare_render
+        #[arg(long = "no-prepare-render")]
+        no_prepare_render: bool,
     },
     /// cli.cmd.project.about
     #[command(after_help = t!("cli.help.after.8"))]
@@ -634,6 +640,10 @@ fn main() {
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();
     let code = run_with(cli, &mut stdout, &mut stderr);
+    // A one-shot CLI has no App exit lifecycle: drain the render-cache write
+    // queue here so `manual` / `onExit` write modes survive the process (and a
+    // successful `wait-ready` is visible to the next `hfs render`).
+    flush_render_cache_on_exit();
     hifishifter_headless::cli_progress::emit(
         "finish",
         json!({
@@ -737,6 +747,48 @@ fn brief(session: &HeadlessSession) -> ProjectBrief {
         path: session.current_project_path().map(|p| hifishifter_editor_service::path_safety::path_string(&p)),
         revision: session.revision(),
     }
+}
+
+/// Flush buffered render-cache entries before the process exits.
+///
+/// `renderCache.writeMode` may be `onExit` / `manual`, which buffer rendered
+/// entries in-process. A one-shot CLI has no long-lived App lifecycle that
+/// would flush them; without this the next process misses the cache (and
+/// `manual` turns a successful `wait-ready` into a failed `render`).
+fn flush_render_cache_on_exit() {
+    match hifishifter_kernel::render_cache::flush_pending_blocking(std::time::Duration::from_secs(30)) {
+        Ok(stats) => {
+            if stats.flushed_entries > 0 {
+                log::info!(
+                    "render cache: flushed {} entries ({} bytes) before exit",
+                    stats.flushed_entries, stats.flushed_bytes
+                );
+            }
+        }
+        Err(error) => log::warn!("render cache flush before exit failed: {error}"),
+    }
+}
+
+/// Run the same synchronous preparation as `hfs wait-ready --target clip-render`
+/// inside the current process. The headless host's render state is per-process,
+/// so a one-shot `hfs render` / `hfs preview` cannot rely on another process's
+/// `wait-ready`; `timeout_ms: 0` means "one pass, no polling". The result is
+/// intentionally ignored: the export preflight still reports a structured
+/// `RENDER_NOT_READY` (or the render succeeds).
+fn prepare_clip_render(session: &HeadlessSession) -> Value {
+    session.execute(EditorRequest::Wait(WaitRequest {
+        targets: vec![WaitTarget::ClipRender],
+        track_ids: None,
+        clip_ids: None,
+        trigger_analysis: Some(true),
+        timeout_ms: Some(0),
+        library_id: None,
+        phrase_ids: None,
+        root_track_id: None,
+        project_start_sec: None,
+        project_end_sec: None,
+        reference_track_id: None,
+    }))
 }
 
 fn fail(
@@ -1732,6 +1784,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             format,
             bit_depth,
             manifest,
+            no_prepare_render,
         } => {
             add_project_root(&mut config, &project);
             if let Some(path) = &output {
@@ -1825,6 +1878,14 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 export.overwrite = Some(true);
                 session.set_overwrite_allowed(true);
             }
+            // A one-shot CLI process cannot rely on a separate `wait-ready`
+            // process: the render cache state is per-process. Prepare the same
+            // synchronous clip render `wait-ready --target clip-render` does
+            // before the export preflight runs. `--no-prepare-render` keeps the
+            // strict two-step workflow available.
+            if !no_prepare_render && export.apply_pitch_edit.unwrap_or(true) {
+                prepare_clip_render(&session);
+            }
             session.authorize_output_paths(&request_output_paths(&EditorRequest::ExportAudio(export.clone())));
             let result = hifishifter_headless::session::execute_with_timeout(
                 &session,
@@ -1864,7 +1925,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             );
             0
         }
-        Command::Preview { project, request } => {
+        Command::Preview { project, request, no_prepare_render } => {
             add_project_root(&mut config, &project);
             let session = HeadlessSession::new(config);
             if let Err(failure) = session.open(&project, false) {
@@ -1878,6 +1939,9 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 Ok(preview) => preview,
                 Err(error) => return fail(out, pretty, "preview", "INVALID_ARGUMENT", &error.to_string(), json!({}), &started),
             };
+            if !no_prepare_render && preview.apply_pitch_edit.unwrap_or(true) {
+                prepare_clip_render(&session);
+            }
             let mut request = EditorRequest::RenderPreview(preview);
             if apply_cli_overwrite(&mut request, overwrite) {
                 session.set_overwrite_allowed(true);
