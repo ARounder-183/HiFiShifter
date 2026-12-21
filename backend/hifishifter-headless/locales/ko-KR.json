@@ -15,7 +15,7 @@
   "cli.arg.tool_name": "공유 MCP 도구 이름(예: hfs_edit)",
   "cli.arg.workspace": "상대 경로 기준 및 기본 쓰기 가능 루트(기본값: 현재 디렉터리)",
   "cli.batch.arg.check": "구문 분석, 검증, 플레이스홀더와 도구 인자 검사만 하고 step은 실행하지 않음",
-  "cli.batch.arg.fail_fast": "첫 job 실패 후 중지(미실행 job은 BATCH_SKIPPED 표시)",
+  "cli.batch.arg.fail_fast": "첫 job 실패 후 중지(미실행 job은 skipped 표시)",
   "cli.batch.arg.jobs": "병렬 worker 수(1..=8, 기본값 1)",
   "cli.batch.arg.manifest": "배치 매니페스트(hfs-headless-batch/1); \"-\"이면 stdin에서 읽음",
   "cli.batch.arg.max_errors": "errors를 최대 N건까지 반환(잘린 경우 errors_truncated=true, errors_total은 전체 수)",

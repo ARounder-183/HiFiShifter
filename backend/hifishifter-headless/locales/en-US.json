@@ -15,7 +15,7 @@
   "cli.arg.tool_name": "Shared MCP tool name (e.g. hfs_edit)",
   "cli.arg.workspace": "Base for relative paths and the default writable root (default: current directory)",
   "cli.batch.arg.check": "Parse, validate, check placeholders and tool arguments only; executes no step",
-  "cli.batch.arg.fail_fast": "Stop after the first failed job (unrun jobs marked BATCH_SKIPPED)",
+  "cli.batch.arg.fail_fast": "Stop after the first failed job (unrun jobs are skipped)",
   "cli.batch.arg.jobs": "Parallel worker count (1..=8, default 1)",
   "cli.batch.arg.manifest": "Batch manifest (hfs-headless-batch/1); \"-\" reads stdin",
   "cli.batch.arg.max_errors": "Return at most N errors (sets errors_truncated=true and errors_total when truncated)",

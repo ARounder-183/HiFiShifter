@@ -1259,6 +1259,128 @@ fn batch_check_summary_counts_verdicts_and_caps_errors() {
 }
 
 #[test]
+fn batch_check_jobs_four_matches_jobs_one() {
+    let fx = Fx::new();
+    let mut jobs = Vec::new();
+    for index in 0..12 {
+        jobs.push(json!({
+            "id": format!("pass-{index}"),
+            "project": {"kind": "scratch", "name": "pass"},
+            "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                {"kind": "create_track", "client_id": "voice", "name": "Voice"}
+            ]}}]
+        }));
+    }
+    for index in 0..4 {
+        jobs.push(json!({
+            "id": format!("blocked-{index}"),
+            "project": {"kind": "scratch", "name": "blocked"},
+            "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+                {"kind": "transform_curve", "track_id": "voice", "param": "formant_shift_cents",
+                 "start_sec": 0.0, "end_sec": 0.1, "transform": {"mode": "set", "value": 0.0}}
+            ]}}]
+        }));
+    }
+    let manifest = json!({"schema": "hfs-headless-batch/1", "jobs": jobs});
+    let path = fx.write("check-jobs.json", &manifest.to_string());
+
+    let one = fx.run(&["batch", &path, "--check", "--jobs", "1"]);
+    let four = fx.run(&["batch", &path, "--check", "--jobs", "4"]);
+    assert_eq!(one.status, 4, "{}", one.stdout);
+    assert_eq!(four.status, 4, "{}", four.stdout);
+    let one_value = one.json();
+    let four_value = four.json();
+    assert_eq!(four_value["code"], "PREFLIGHT_BLOCKED");
+    assert_eq!(one_value["result"]["summary"], four_value["result"]["summary"]);
+    assert_eq!(one_value["result"]["preflight"], four_value["result"]["preflight"]);
+    assert_eq!(one_value["result"]["errors"].as_array().unwrap().len(), 4);
+    assert_eq!(four_value["result"]["errors"].as_array().unwrap().len(), 4);
+    let skeleton = |result: &Value| -> Vec<(String, String)> {
+        result["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| {
+                (
+                    job["id"].as_str().unwrap().to_string(),
+                    job["verdict"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(skeleton(&one_value["result"]), skeleton(&four_value["result"]));
+    let result = &four_value["result"];
+    assert_eq!(
+        result["summary"]["job_verdicts"],
+        json!({"passed": 12, "blocked": 4, "incomplete": 0})
+    );
+    assert_eq!(result["summary"]["skipped_jobs"], 0);
+    let ids: Vec<_> = result["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids[0], "pass-0");
+    assert_eq!(ids[12], "blocked-0");
+    assert_eq!(ids[15], "blocked-3");
+}
+
+#[test]
+fn batch_check_fail_fast_marks_skipped_jobs() {
+    let fx = Fx::new();
+    let manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [
+            {
+                "id": "blocked",
+                "project": {"kind": "scratch", "name": "blocked"},
+                "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                    {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+                    {"kind": "transform_curve", "track_id": "voice", "param": "formant_shift_cents",
+                     "start_sec": 0.0, "end_sec": 0.1, "transform": {"mode": "set", "value": 0.0}}
+                ]}}]
+            },
+            {
+                "id": "after",
+                "project": {"kind": "scratch", "name": "after"},
+                "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                    {"kind": "create_track", "client_id": "voice", "name": "Voice"}
+                ]}}]
+            }
+        ]
+    });
+    let path = fx.write("check-fail-fast.json", &manifest.to_string());
+
+    let out = fx.run(&["batch", &path, "--check", "--fail-fast"]);
+    assert_eq!(out.status, 4, "{}", out.stdout);
+    let value = out.json();
+    let result = &value["result"];
+    assert_eq!(result["summary"]["skipped_jobs"], 1);
+    assert_eq!(
+        result["summary"]["job_verdicts"],
+        json!({"passed": 0, "blocked": 1, "incomplete": 1})
+    );
+    let jobs = result["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0]["verdict"], "blocked");
+    assert_eq!(jobs[1]["skipped"], true);
+    assert_eq!(jobs[1]["reason"], "stopped_after_fail_fast");
+    assert_eq!(jobs[1]["verdict"], "incomplete");
+    assert_eq!(result["preflight"]["verdict"], "blocked");
+
+    let all = fx.run(&["batch", &path, "--check"]);
+    assert_eq!(all.status, 4, "{}", all.stdout);
+    let all_value = all.json();
+    assert_eq!(
+        all_value["result"]["summary"]["job_verdicts"],
+        json!({"passed": 1, "blocked": 1, "incomplete": 0})
+    );
+    assert_eq!(all_value["result"]["summary"]["skipped_jobs"], 0);
+}
+
+#[test]
 fn batch_check_summary_of_a_thousand_jobs_stays_small() {
     let fx = Fx::new();
     let project = new_project(&fx, "bulk", 2.0);

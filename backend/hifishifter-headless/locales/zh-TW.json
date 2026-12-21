@@ -15,7 +15,7 @@
   "cli.arg.tool_name": "共享 MCP 工具名（例如 hfs_edit）",
   "cli.arg.workspace": "相對路徑基準與預設可寫根（預設：目前目錄）",
   "cli.batch.arg.check": "只解析、驗證、檢查佔位符與工具參數，不執行任何 step",
-  "cli.batch.arg.fail_fast": "首個 job 失敗後停止（未執行的 job 標 BATCH_SKIPPED）",
+  "cli.batch.arg.fail_fast": "首個 job 失敗後停止（未執行的 job 標記 skipped）",
   "cli.batch.arg.jobs": "並行 worker 數（1..=8，預設 1）",
   "cli.batch.arg.manifest": "批次清單（hfs-headless-batch/1）；\"-\" 從 stdin 讀取",
   "cli.batch.arg.max_errors": "最多回傳 N 筆 errors（超出時 errors_truncated=true，errors_total 為總數）",

@@ -37,6 +37,10 @@ pub struct CheckOptions {
     pub summary: bool,
     /// Cap the number of `errors[]` entries returned (default: unlimited).
     pub max_errors: Option<usize>,
+    /// Worker threads for the read-only simulation (1 = serial). Changes only timing.
+    pub jobs: usize,
+    /// Stop after the first blocked job; remaining jobs are reported as skipped.
+    pub fail_fast: bool,
 }
 
 /// One parsed batch manifest (typed; unknown fields are rejected).
@@ -785,7 +789,6 @@ pub fn check_batch(
     base: &HeadlessConfig,
     options: &CheckOptions,
 ) -> (Value, Option<&'static str>) {
-    let mut errors: Vec<Value> = Vec::new();
     let manifest = match parse_manifest(&input.text) {
         Ok(manifest) => manifest,
         Err(error) => {
@@ -798,6 +801,7 @@ pub fn check_batch(
                 Vec::new(),
                 vec![json!({ "code": error.code, "message": error.message, "details": error.details })],
                 PreflightVerdict::Blocked,
+                0,
                 options,
             );
         }
@@ -805,203 +809,337 @@ pub fn check_batch(
     let workspace = resolve_workspace(input, &manifest);
     let mut config = base.clone();
     config.workspace = workspace.clone();
+    let job_count = manifest.jobs.len();
+    let worker_count = options.jobs.max(1).min(job_count.max(1));
+    let outcomes: Mutex<Vec<Option<CheckJobOutcome>>> =
+        Mutex::new((0..job_count).map(|_| None).collect());
+    if options.fail_fast || worker_count <= 1 {
+        for (job_index, job) in manifest.jobs.iter().enumerate() {
+            let outcome = check_job(job, job_index, &config, &workspace);
+            let stop = options.fail_fast && outcome.verdict == PreflightVerdict::Blocked;
+            outcomes.lock().unwrap_or_else(|error| error.into_inner())[job_index] = Some(outcome);
+            if stop {
+                break;
+            }
+        }
+    } else {
+        let next = Mutex::new(0usize);
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                scope.spawn(|| loop {
+                    let index = {
+                        let mut guard = next.lock().unwrap_or_else(|error| error.into_inner());
+                        if *guard >= job_count {
+                            break;
+                        }
+                        let index = *guard;
+                        *guard += 1;
+                        index
+                    };
+                    let outcome = check_job(&manifest.jobs[index], index, &config, &workspace);
+                    outcomes.lock().unwrap_or_else(|error| error.into_inner())[index] = Some(outcome);
+                });
+            }
+        });
+    }
+    let outcomes = outcomes.into_inner().unwrap_or_else(|error| error.into_inner());
+
     let mut checked_steps = 0usize;
     let mut unverified_steps: Vec<UnverifiedStep> = Vec::new();
     let mut job_summaries: Vec<Value> = Vec::new();
-
-    for (job_index, job) in manifest.jobs.iter().enumerate() {
-        let mut step_summaries: Vec<Value> = Vec::new();
-        let mut job_blocked = false;
-        let mut job_unverified = false;
-        let mut vars: Map<String, Value> = Map::new();
-        vars.insert("job.id".into(), json!(job.id));
-        vars.insert("job.index".into(), json!(job_index));
-        vars.insert("workspace".into(), json!(workspace.to_string_lossy()));
-        if let Some(raw) = &job.input_audio {
-            let path = resolve_relative(Path::new(raw), &workspace);
-            match hifishifter_kernel::audio_utils::try_read_audio_header_only(&path) {
-                Some(info) => {
-                    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-                    vars.insert("input.path".into(), json!(path.to_string_lossy()));
-                    vars.insert("input.duration_sec".into(), json!(info.duration_sec));
-                    vars.insert("input.sample_rate".into(), json!(info.sample_rate));
-                    vars.insert("input.channels".into(), json!(info.channels));
-                    vars.insert("input.stem".into(), json!(stem));
-                }
-                None => {
-                    errors.push(json!({
-                        "code": "MEDIA_MISSING",
-                        "message": format!("audio file not found or unreadable: {}", path.display()),
-                        "job": job_index,
-                        "details": {
-                            "path": path.to_string_lossy(),
-                            "reason": "media_missing",
-                            "remedies": [Remedy::ask_user(
-                                "media.input-audio.choose",
-                                "Check that input_audio names a readable audio file."
-                            )]
-                        }
-                    }));
-                    job_blocked = true;
-                }
+    let mut errors: Vec<Value> = Vec::new();
+    let mut skipped_jobs = 0usize;
+    for (index, outcome) in outcomes.into_iter().enumerate() {
+        match outcome {
+            Some(outcome) => {
+                checked_steps += outcome.checked_steps;
+                unverified_steps.extend(outcome.unverified_steps);
+                job_summaries.push(outcome.summary);
+                errors.extend(outcome.errors);
+            }
+            None => {
+                skipped_jobs += 1;
+                job_summaries.push(json!({
+                    "id": manifest.jobs[index].id,
+                    "ok": false,
+                    "verdict": "incomplete",
+                    "skipped": true,
+                    "reason": "stopped_after_fail_fast",
+                    "steps": [],
+                }));
             }
         }
+    }
+    let verdict = if !errors.is_empty() {
+        PreflightVerdict::Blocked
+    } else if !unverified_steps.is_empty() || skipped_jobs > 0 {
+        PreflightVerdict::Incomplete
+    } else {
+        PreflightVerdict::Passed
+    };
+    let workspace_display = workspace.to_string_lossy().to_string();
+    finish_check(
+        &input.display,
+        Some(workspace_display.as_str()),
+        job_count,
+        checked_steps,
+        job_summaries,
+        unverified_steps,
+        errors,
+        verdict,
+        skipped_jobs,
+        options,
+    )
+}
 
-        let session = HeadlessSession::new(config.clone());
-        let mut timeline: Option<hifishifter_kernel::state::TimelineState> = None;
-        if !job_blocked {
-            match prepare_job_session(&session, job, &workspace) {
-                Ok(()) => {
-                    timeline = Some(
-                        session
-                            .document
-                            .timeline
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .clone(),
-                    );
-                }
-                Err(failure) => {
-                    let value = failure.value();
-                    let (code, message, details) = failure_parts(&value);
-                    errors.push(json!({
-                        "code": code,
-                        "message": message,
-                        "details": details,
-                        "job": job_index,
-                    }));
-                    job_blocked = true;
-                }
-            }
-        }
-        let mut state_known = timeline.is_some();
-        let mut save_as_names: Vec<String> = Vec::new();
-        let mut unknown_save_as: Vec<String> = Vec::new();
-        let mut remaining_reason: Option<&'static str> =
-            if job_blocked { Some("blocked_by_earlier_step") } else { None };
+struct CheckJobOutcome {
+    summary: Value,
+    errors: Vec<Value>,
+    unverified_steps: Vec<UnverifiedStep>,
+    checked_steps: usize,
+    verdict: PreflightVerdict,
+}
 
-        for (step_index, step) in job.steps.iter().enumerate() {
-            let tool = step.tool.as_str();
-            if let Some(reason) = remaining_reason {
-                unverified_steps.push(UnverifiedStep {
-                    job: Some(job_index),
-                    step: step_index,
-                    reason: reason.to_string(),
-                });
-                step_summaries.push(preflight_step_summary(
-                    step_index,
-                    tool,
-                    PreflightVerdict::Incomplete,
-                    false,
-                    false,
-                    None,
-                    None,
-                    None,
-                    Some(reason),
-                ));
-                job_unverified = true;
-                if let Some(name) = step.save_as.as_deref() {
-                    save_as_names.push(name.to_string());
-                    unknown_save_as.push(name.to_string());
-                }
-                continue;
+/// Run the read-only preflight simulation for one batch job.
+fn check_job(
+    job: &BatchJob,
+    job_index: usize,
+    config: &HeadlessConfig,
+    workspace: &Path,
+) -> CheckJobOutcome {
+    let mut errors: Vec<Value> = Vec::new();
+    let mut unverified_steps: Vec<UnverifiedStep> = Vec::new();
+    let mut checked_steps = 0usize;
+    let mut step_summaries: Vec<Value> = Vec::new();
+    let mut job_blocked = false;
+    let mut job_unverified = false;
+    let mut vars: Map<String, Value> = Map::new();
+    vars.insert("job.id".into(), json!(job.id));
+    vars.insert("job.index".into(), json!(job_index));
+    vars.insert("workspace".into(), json!(workspace.to_string_lossy()));
+    if let Some(raw) = &job.input_audio {
+        let path = resolve_relative(Path::new(raw), &workspace);
+        match hifishifter_kernel::audio_utils::try_read_audio_header_only(&path) {
+            Some(info) => {
+                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                vars.insert("input.path".into(), json!(path.to_string_lossy()));
+                vars.insert("input.duration_sec".into(), json!(info.duration_sec));
+                vars.insert("input.sample_rate".into(), json!(info.sample_rate));
+                vars.insert("input.channels".into(), json!(info.channels));
+                vars.insert("input.stem".into(), json!(stem));
             }
-            if !crate::toolcall::tool_names().iter().any(|name| name == tool) {
-                let message = format!("unknown tool '{tool}'");
-                let details = json!({
-                    "job_index": job_index,
-                    "step": step_index,
-                    "tool": tool,
-                    "reason": "unknown_tool",
-                    "remedies": []
-                });
+            None => {
                 errors.push(json!({
-                    "code": "INVALID_ARGUMENT",
+                    "code": "MEDIA_MISSING",
+                    "message": format!("audio file not found or unreadable: {}", path.display()),
+                    "job": job_index,
+                    "details": {
+                        "path": path.to_string_lossy(),
+                        "reason": "media_missing",
+                        "remedies": [Remedy::ask_user(
+                            "media.input-audio.choose",
+                            "Check that input_audio names a readable audio file."
+                        )]
+                    }
+                }));
+                job_blocked = true;
+            }
+        }
+    }
+
+    let session = HeadlessSession::new(config.clone());
+    let mut timeline: Option<hifishifter_kernel::state::TimelineState> = None;
+    if !job_blocked {
+        match prepare_job_session(&session, job, &workspace) {
+            Ok(()) => {
+                timeline = Some(
+                    session
+                        .document
+                        .timeline
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .clone(),
+                );
+            }
+            Err(failure) => {
+                let value = failure.value();
+                let (code, message, details) = failure_parts(&value);
+                errors.push(json!({
+                    "code": code,
                     "message": message,
                     "details": details,
                     "job": job_index,
-                    "step": step_index,
                 }));
-                step_summaries.push(preflight_step_summary(
-                    step_index,
-                    tool,
-                    PreflightVerdict::Blocked,
-                    false,
-                    false,
-                    Some("INVALID_ARGUMENT"),
-                    Some(&message),
-                    Some(&details),
-                    None,
-                ));
                 job_blocked = true;
-                remaining_reason = Some("blocked_by_earlier_step");
+            }
+        }
+    }
+    let mut state_known = timeline.is_some();
+    let mut save_as_names: Vec<String> = Vec::new();
+    let mut unknown_save_as: Vec<String> = Vec::new();
+    let mut remaining_reason: Option<&'static str> =
+        if job_blocked { Some("blocked_by_earlier_step") } else { None };
+
+    for (step_index, step) in job.steps.iter().enumerate() {
+        let tool = step.tool.as_str();
+        if let Some(reason) = remaining_reason {
+            unverified_steps.push(UnverifiedStep {
+                job: Some(job_index),
+                step: step_index,
+                reason: reason.to_string(),
+            });
+            step_summaries.push(preflight_step_summary(
+                step_index,
+                tool,
+                PreflightVerdict::Incomplete,
+                false,
+                false,
+                None,
+                None,
+                None,
+                Some(reason),
+            ));
+            job_unverified = true;
+            if let Some(name) = step.save_as.as_deref() {
+                save_as_names.push(name.to_string());
+                unknown_save_as.push(name.to_string());
+            }
+            continue;
+        }
+        if !crate::toolcall::tool_names().iter().any(|name| name == tool) {
+            let message = format!("unknown tool '{tool}'");
+            let details = json!({
+                "job_index": job_index,
+                "step": step_index,
+                "tool": tool,
+                "reason": "unknown_tool",
+                "remedies": []
+            });
+            errors.push(json!({
+                "code": "INVALID_ARGUMENT",
+                "message": message,
+                "details": details,
+                "job": job_index,
+                "step": step_index,
+            }));
+            step_summaries.push(preflight_step_summary(
+                step_index,
+                tool,
+                PreflightVerdict::Blocked,
+                false,
+                false,
+                Some("INVALID_ARGUMENT"),
+                Some(&message),
+                Some(&details),
+                None,
+            ));
+            job_blocked = true;
+            remaining_reason = Some("blocked_by_earlier_step");
+            continue;
+        }
+
+        let placeholder_names = placeholders_in(&step.arguments);
+        let mut unknown_variable: Option<String> = None;
+        let mut unresolved_variable: Option<String> = None;
+        for name in &placeholder_names {
+            if vars.contains_key(name) {
                 continue;
             }
-
-            let placeholder_names = placeholders_in(&step.arguments);
-            let mut unknown_variable: Option<String> = None;
-            let mut unresolved_variable: Option<String> = None;
-            for name in &placeholder_names {
-                if vars.contains_key(name) {
-                    continue;
-                }
-                let root = name.split('.').next().unwrap_or(name.as_str());
-                if unknown_save_as.iter().any(|known| known == root) {
-                    unknown_variable = Some(name.clone());
-                    break;
-                }
-                if save_as_names.iter().any(|known| known == root) {
-                    let suffix = name
-                        .strip_prefix(root)
-                        .and_then(|rest| rest.strip_prefix('.'))
-                        .unwrap_or("");
-                    let field = suffix.split('.').next().unwrap_or("");
-                    if !suffix.contains('.') && UNSIMULATED_EDIT_RESULT_FIELDS.contains(&field) {
-                        unknown_variable = Some(name.clone());
-                    } else {
-                        unresolved_variable = Some(name.clone());
-                    }
-                    break;
-                }
-                unresolved_variable = Some(name.clone());
+            let root = name.split('.').next().unwrap_or(name.as_str());
+            if unknown_save_as.iter().any(|known| known == root) {
+                unknown_variable = Some(name.clone());
                 break;
             }
-            if unknown_variable.is_some() {
-                let reason = "variable_depends_on_unverified_result";
-                unverified_steps.push(UnverifiedStep {
-                    job: Some(job_index),
-                    step: step_index,
-                    reason: reason.to_string(),
-                });
-                step_summaries.push(preflight_step_summary(
-                    step_index,
-                    tool,
-                    PreflightVerdict::Incomplete,
-                    false,
-                    false,
-                    None,
-                    None,
-                    None,
-                    Some(reason),
-                ));
-                job_unverified = true;
-                if tool == "hfs_edit" {
-                    state_known = false;
+            if save_as_names.iter().any(|known| known == root) {
+                let suffix = name
+                    .strip_prefix(root)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .unwrap_or("");
+                let field = suffix.split('.').next().unwrap_or("");
+                if !suffix.contains('.') && UNSIMULATED_EDIT_RESULT_FIELDS.contains(&field) {
+                    unknown_variable = Some(name.clone());
+                } else {
+                    unresolved_variable = Some(name.clone());
                 }
-                if let Some(save_as) = step.save_as.as_deref() {
-                    save_as_names.push(save_as.to_string());
-                    unknown_save_as.push(save_as.to_string());
-                }
-                continue;
+                break;
             }
-            if let Some(name) = unresolved_variable {
-                let message = format!("unresolved batch variable '{{{{{name}}}}}'");
+            unresolved_variable = Some(name.clone());
+            break;
+        }
+        if unknown_variable.is_some() {
+            let reason = "variable_depends_on_unverified_result";
+            unverified_steps.push(UnverifiedStep {
+                job: Some(job_index),
+                step: step_index,
+                reason: reason.to_string(),
+            });
+            step_summaries.push(preflight_step_summary(
+                step_index,
+                tool,
+                PreflightVerdict::Incomplete,
+                false,
+                false,
+                None,
+                None,
+                None,
+                Some(reason),
+            ));
+            job_unverified = true;
+            if tool == "hfs_edit" {
+                state_known = false;
+            }
+            if let Some(save_as) = step.save_as.as_deref() {
+                save_as_names.push(save_as.to_string());
+                unknown_save_as.push(save_as.to_string());
+            }
+            continue;
+        }
+        if let Some(name) = unresolved_variable {
+            let message = format!("unresolved batch variable '{{{{{name}}}}}'");
+            let details = json!({
+                "job_index": job_index,
+                "step": step_index,
+                "tool": tool,
+                "reason": "batch_variable_unresolved",
+                "variable": name,
+                "remedies": [Remedy::fix_argument(
+                    "batch.variable.define-or-reuse",
+                    "Use input.*, job.*, workspace, or a top-level field of an earlier save_as result.",
+                    "arguments",
+                    None,
+                )]
+            });
+            errors.push(json!({
+                "code": "BATCH_VARIABLE_UNRESOLVED",
+                "message": message,
+                "details": details,
+                "job": job_index,
+                "step": step_index,
+            }));
+            step_summaries.push(preflight_step_summary(
+                step_index,
+                tool,
+                PreflightVerdict::Blocked,
+                false,
+                false,
+                Some("BATCH_VARIABLE_UNRESOLVED"),
+                Some(&message),
+                Some(&details),
+                None,
+            ));
+            job_blocked = true;
+            remaining_reason = Some("blocked_by_earlier_step");
+            continue;
+        }
+
+        let mut arguments = match resolve_variables(&step.arguments, &vars) {
+            Ok(value) => value,
+            Err(message) => {
                 let details = json!({
                     "job_index": job_index,
                     "step": step_index,
                     "tool": tool,
                     "reason": "batch_variable_unresolved",
-                    "variable": name,
                     "remedies": [Remedy::fix_argument(
                         "batch.variable.define-or-reuse",
                         "Use input.*, job.*, workspace, or a top-level field of an earlier save_as result.",
@@ -1031,318 +1169,72 @@ pub fn check_batch(
                 remaining_reason = Some("blocked_by_earlier_step");
                 continue;
             }
-
-            let mut arguments = match resolve_variables(&step.arguments, &vars) {
-                Ok(value) => value,
-                Err(message) => {
-                    let details = json!({
-                        "job_index": job_index,
-                        "step": step_index,
-                        "tool": tool,
-                        "reason": "batch_variable_unresolved",
-                        "remedies": [Remedy::fix_argument(
-                            "batch.variable.define-or-reuse",
-                            "Use input.*, job.*, workspace, or a top-level field of an earlier save_as result.",
-                            "arguments",
-                            None,
-                        )]
-                    });
-                    errors.push(json!({
-                        "code": "BATCH_VARIABLE_UNRESOLVED",
-                        "message": message,
-                        "details": details,
-                        "job": job_index,
-                        "step": step_index,
-                    }));
-                    step_summaries.push(preflight_step_summary(
-                        step_index,
-                        tool,
-                        PreflightVerdict::Blocked,
-                        false,
-                        false,
-                        Some("BATCH_VARIABLE_UNRESOLVED"),
-                        Some(&message),
-                        Some(&details),
-                        None,
-                    ));
-                    job_blocked = true;
-                    remaining_reason = Some("blocked_by_earlier_step");
-                    continue;
-                }
-            };
-            resolve_tool_paths(tool, &mut arguments, &workspace);
-            if let Some(object) = arguments.as_object_mut() {
-                if tool == "hfs_edit" {
-                    if !object.contains_key("expected_revision") {
-                        if let Some(tl) = &timeline {
-                            object.insert(
-                                "expected_revision".into(),
-                                json!(HeadlessSession::revision_for(tl)),
-                            );
-                        }
-                    }
-                    if !object.contains_key("idempotency_key") {
+        };
+        resolve_tool_paths(tool, &mut arguments, &workspace);
+        if let Some(object) = arguments.as_object_mut() {
+            if tool == "hfs_edit" {
+                if !object.contains_key("expected_revision") {
+                    if let Some(tl) = &timeline {
                         object.insert(
-                            "idempotency_key".into(),
-                            json!(uuid::Uuid::new_v4().to_string()),
+                            "expected_revision".into(),
+                            json!(HeadlessSession::revision_for(tl)),
                         );
                     }
                 }
+                if !object.contains_key("idempotency_key") {
+                    object.insert(
+                        "idempotency_key".into(),
+                        json!(uuid::Uuid::new_v4().to_string()),
+                    );
+                }
             }
-            let request = match editor_request_from_tool(tool, arguments) {
-                Ok(request) => request,
-                Err(message) => {
-                    let details = json!({
-                        "job_index": job_index,
-                        "step": step_index,
-                        "tool": tool,
-                        "reason": "invalid_tool_arguments",
-                        "remedies": []
-                    });
-                    errors.push(json!({
-                        "code": "INVALID_ARGUMENT",
-                        "message": message,
-                        "details": details,
-                        "job": job_index,
-                        "step": step_index,
-                    }));
-                    step_summaries.push(preflight_step_summary(
-                        step_index,
-                        tool,
-                        PreflightVerdict::Blocked,
-                        false,
-                        false,
-                        Some("INVALID_ARGUMENT"),
-                        Some(&message),
-                        Some(&details),
-                        None,
-                    ));
-                    job_blocked = true;
-                    remaining_reason = Some("blocked_by_earlier_step");
-                    continue;
-                }
-            };
-            let read_only = matches!(
-                &request,
-                EditorRequest::Query(_)
-                    | EditorRequest::Context
-                    | EditorRequest::Capabilities(_)
-                    | EditorRequest::Validate(_)
-                    | EditorRequest::Guide(_)
-                    | EditorRequest::ListTargets(_)
-            );
-            match request {
-                EditorRequest::Edit(edit) => {
-                    if !state_known {
-                        let reason = "state_depends_on_unverified_step";
-                        unverified_steps.push(UnverifiedStep {
-                            job: Some(job_index),
-                            step: step_index,
-                            reason: reason.to_string(),
-                        });
-                        step_summaries.push(preflight_step_summary(
-                            step_index,
-                            tool,
-                            PreflightVerdict::Incomplete,
-                            false,
-                            false,
-                            None,
-                            None,
-                            None,
-                            Some(reason),
-                        ));
-                        job_unverified = true;
-                        if let Some(name) = step.save_as.as_deref() {
-                            save_as_names.push(name.to_string());
-                            unknown_save_as.push(name.to_string());
-                        }
-                        continue;
-                    }
-                    if edit.expected_scope.is_some() {
-                        let reason = "scope_validation_not_simulated";
-                        unverified_steps.push(UnverifiedStep {
-                            job: Some(job_index),
-                            step: step_index,
-                            reason: reason.to_string(),
-                        });
-                        step_summaries.push(preflight_step_summary(
-                            step_index,
-                            tool,
-                            PreflightVerdict::Incomplete,
-                            false,
-                            false,
-                            None,
-                            None,
-                            None,
-                            Some(reason),
-                        ));
-                        job_unverified = true;
-                        state_known = false;
-                        if let Some(name) = step.save_as.as_deref() {
-                            save_as_names.push(name.to_string());
-                            unknown_save_as.push(name.to_string());
-                        }
-                        continue;
-                    }
-                    let unsimulated_reason = if edit.operations.iter().any(|operation| {
-                        matches!(
-                            operation,
-                            hifishifter_mcp_contract::Operation::ApplySyllablePlan { .. }
-                                | hifishifter_mcp_contract::Operation::ApplyArrangementPlan { .. }
-                        )
-                    }) {
-                        Some("plan_expansion_not_simulated")
-                    } else if edit.operations.iter().any(|operation| {
-                        matches!(
-                            operation,
-                            hifishifter_mcp_contract::Operation::ImportMidiTake { .. }
-                                | hifishifter_mcp_contract::Operation::ReplaceClipSource { .. }
-                        )
-                    }) {
-                        // The real editor applies allowed-root checks before draft::apply.
-                        // That helper creates its private root, which a read-only preflight
-                        // must not do; report this step as unverified instead of pretending.
-                        Some("path_permission_not_simulated")
-                    } else {
-                        None
-                    };
-                    if let Some(reason) = unsimulated_reason {
-                        unverified_steps.push(UnverifiedStep {
-                            job: Some(job_index),
-                            step: step_index,
-                            reason: reason.to_string(),
-                        });
-                        step_summaries.push(preflight_step_summary(
-                            step_index,
-                            tool,
-                            PreflightVerdict::Incomplete,
-                            false,
-                            false,
-                            None,
-                            None,
-                            None,
-                            Some(reason),
-                        ));
-                        job_unverified = true;
-                        state_known = false;
-                        if let Some(name) = step.save_as.as_deref() {
-                            save_as_names.push(name.to_string());
-                            unknown_save_as.push(name.to_string());
-                        }
-                        continue;
-                    }
-                    let Some(current_timeline) = timeline.as_ref() else {
-                        continue;
-                    };
-                    let current_revision = HeadlessSession::revision_for(current_timeline);
-                    if let Some(expected) = edit.expected_revision.as_deref() {
-                        if expected != current_revision {
-                            let message = "the simulated project changed since the revision you supplied";
-                            let details = json!({
-                                "job_index": job_index,
-                                "step": step_index,
-                                "tool": tool,
-                                "reason": "revision_conflict",
-                                "expected_revision": expected,
-                                "current_revision": current_revision,
-                                "remedies": [Remedy::ask_user(
-                                    "revision.refresh-or-omit",
-                                    "Read the current revision and retry, or omit expected_revision so the batch fills it at execution time."
-                                )]
-                            });
-                            errors.push(json!({
-                                "code": "REVISION_CONFLICT",
-                                "message": message,
-                                "details": details,
-                                "job": job_index,
-                                "step": step_index,
-                            }));
-                            step_summaries.push(preflight_step_summary(
-                                step_index,
-                                tool,
-                                PreflightVerdict::Blocked,
-                                false,
-                                false,
-                                Some("REVISION_CONFLICT"),
-                                Some(message),
-                                Some(&details),
-                                None,
-                            ));
-                            job_blocked = true;
-                            remaining_reason = Some("blocked_by_earlier_step");
-                            continue;
-                        }
-                    }
-                    checked_steps += 1;
-                    let before = current_timeline.clone();
-                    match hifishifter_editor_service::draft::apply(
-                        current_timeline.clone(),
-                        &edit.operations,
-                        session.document.ui_settings.lock_param_lines,
-                        &session,
-                    ) {
-                        Ok((candidate, created, normalization, operation)) => {
-                            let result = simulated_edit_result(
-                                &before,
-                                &candidate,
-                                created,
-                                normalization,
-                                operation,
-                            );
-                            timeline = Some(candidate);
-                            if let Some(name) = step.save_as.as_deref() {
-                                save_as_names.push(name.to_string());
-                                if let Some(object) = result.as_object() {
-                                    for (key, value) in object {
-                                        vars.insert(format!("{name}.{key}"), value.clone());
-                                    }
-                                }
-                            }
-                            step_summaries.push(preflight_step_summary(
-                                step_index,
-                                tool,
-                                PreflightVerdict::Passed,
-                                true,
-                                true,
-                                None,
-                                None,
-                                None,
-                                None,
-                            ));
-                        }
-                        Err(failure) => {
-                            let value = failure.value();
-                            let (code, message, details) = failure_parts(&value);
-                            let details = annotate_failure_details(details, job_index, step_index, tool);
-                            errors.push(json!({
-                                "code": code,
-                                "message": message,
-                                "details": details,
-                                "job": job_index,
-                                "step": step_index,
-                            }));
-                            step_summaries.push(preflight_step_summary(
-                                step_index,
-                                tool,
-                                PreflightVerdict::Blocked,
-                                true,
-                                true,
-                                Some(&code),
-                                Some(&message),
-                                Some(&details),
-                                None,
-                            ));
-                            job_blocked = true;
-                            remaining_reason = Some("blocked_by_earlier_step");
-                        }
-                    }
-                }
-                _ => {
-                    let reason = if read_only {
-                        "read_only_tool_not_simulated"
-                    } else {
-                        "external_side_effect_not_simulated"
-                    };
+        }
+        let request = match editor_request_from_tool(tool, arguments) {
+            Ok(request) => request,
+            Err(message) => {
+                let details = json!({
+                    "job_index": job_index,
+                    "step": step_index,
+                    "tool": tool,
+                    "reason": "invalid_tool_arguments",
+                    "remedies": []
+                });
+                errors.push(json!({
+                    "code": "INVALID_ARGUMENT",
+                    "message": message,
+                    "details": details,
+                    "job": job_index,
+                    "step": step_index,
+                }));
+                step_summaries.push(preflight_step_summary(
+                    step_index,
+                    tool,
+                    PreflightVerdict::Blocked,
+                    false,
+                    false,
+                    Some("INVALID_ARGUMENT"),
+                    Some(&message),
+                    Some(&details),
+                    None,
+                ));
+                job_blocked = true;
+                remaining_reason = Some("blocked_by_earlier_step");
+                continue;
+            }
+        };
+        let read_only = matches!(
+            &request,
+            EditorRequest::Query(_)
+                | EditorRequest::Context
+                | EditorRequest::Capabilities(_)
+                | EditorRequest::Validate(_)
+                | EditorRequest::Guide(_)
+                | EditorRequest::ListTargets(_)
+        );
+        match request {
+            EditorRequest::Edit(edit) => {
+                if !state_known {
+                    let reason = "state_depends_on_unverified_step";
                     unverified_steps.push(UnverifiedStep {
                         job: Some(job_index),
                         step: step_index,
@@ -1360,49 +1252,238 @@ pub fn check_batch(
                         Some(reason),
                     ));
                     job_unverified = true;
-                    if !tool_preserves_timeline(tool) {
-                        state_known = false;
-                    }
                     if let Some(name) = step.save_as.as_deref() {
                         save_as_names.push(name.to_string());
                         unknown_save_as.push(name.to_string());
                     }
+                    continue;
+                }
+                if edit.expected_scope.is_some() {
+                    let reason = "scope_validation_not_simulated";
+                    unverified_steps.push(UnverifiedStep {
+                        job: Some(job_index),
+                        step: step_index,
+                        reason: reason.to_string(),
+                    });
+                    step_summaries.push(preflight_step_summary(
+                        step_index,
+                        tool,
+                        PreflightVerdict::Incomplete,
+                        false,
+                        false,
+                        None,
+                        None,
+                        None,
+                        Some(reason),
+                    ));
+                    job_unverified = true;
+                    state_known = false;
+                    if let Some(name) = step.save_as.as_deref() {
+                        save_as_names.push(name.to_string());
+                        unknown_save_as.push(name.to_string());
+                    }
+                    continue;
+                }
+                let unsimulated_reason = if edit.operations.iter().any(|operation| {
+                    matches!(
+                        operation,
+                        hifishifter_mcp_contract::Operation::ApplySyllablePlan { .. }
+                            | hifishifter_mcp_contract::Operation::ApplyArrangementPlan { .. }
+                    )
+                }) {
+                    Some("plan_expansion_not_simulated")
+                } else if edit.operations.iter().any(|operation| {
+                    matches!(
+                        operation,
+                        hifishifter_mcp_contract::Operation::ImportMidiTake { .. }
+                            | hifishifter_mcp_contract::Operation::ReplaceClipSource { .. }
+                    )
+                }) {
+                    // The real editor applies allowed-root checks before draft::apply.
+                    // That helper creates its private root, which a read-only preflight
+                    // must not do; report this step as unverified instead of pretending.
+                    Some("path_permission_not_simulated")
+                } else {
+                    None
+                };
+                if let Some(reason) = unsimulated_reason {
+                    unverified_steps.push(UnverifiedStep {
+                        job: Some(job_index),
+                        step: step_index,
+                        reason: reason.to_string(),
+                    });
+                    step_summaries.push(preflight_step_summary(
+                        step_index,
+                        tool,
+                        PreflightVerdict::Incomplete,
+                        false,
+                        false,
+                        None,
+                        None,
+                        None,
+                        Some(reason),
+                    ));
+                    job_unverified = true;
+                    state_known = false;
+                    if let Some(name) = step.save_as.as_deref() {
+                        save_as_names.push(name.to_string());
+                        unknown_save_as.push(name.to_string());
+                    }
+                    continue;
+                }
+                let Some(current_timeline) = timeline.as_ref() else {
+                    continue;
+                };
+                let current_revision = HeadlessSession::revision_for(current_timeline);
+                if let Some(expected) = edit.expected_revision.as_deref() {
+                    if expected != current_revision {
+                        let message = "the simulated project changed since the revision you supplied";
+                        let details = json!({
+                            "job_index": job_index,
+                            "step": step_index,
+                            "tool": tool,
+                            "reason": "revision_conflict",
+                            "expected_revision": expected,
+                            "current_revision": current_revision,
+                            "remedies": [Remedy::ask_user(
+                                "revision.refresh-or-omit",
+                                "Read the current revision and retry, or omit expected_revision so the batch fills it at execution time."
+                            )]
+                        });
+                        errors.push(json!({
+                            "code": "REVISION_CONFLICT",
+                            "message": message,
+                            "details": details,
+                            "job": job_index,
+                            "step": step_index,
+                        }));
+                        step_summaries.push(preflight_step_summary(
+                            step_index,
+                            tool,
+                            PreflightVerdict::Blocked,
+                            false,
+                            false,
+                            Some("REVISION_CONFLICT"),
+                            Some(message),
+                            Some(&details),
+                            None,
+                        ));
+                        job_blocked = true;
+                        remaining_reason = Some("blocked_by_earlier_step");
+                        continue;
+                    }
+                }
+                checked_steps += 1;
+                let before = current_timeline.clone();
+                match hifishifter_editor_service::draft::apply(
+                    current_timeline.clone(),
+                    &edit.operations,
+                    session.document.ui_settings.lock_param_lines,
+                    &session,
+                ) {
+                    Ok((candidate, created, normalization, operation)) => {
+                        let result = simulated_edit_result(
+                            &before,
+                            &candidate,
+                            created,
+                            normalization,
+                            operation,
+                        );
+                        timeline = Some(candidate);
+                        if let Some(name) = step.save_as.as_deref() {
+                            save_as_names.push(name.to_string());
+                            if let Some(object) = result.as_object() {
+                                for (key, value) in object {
+                                    vars.insert(format!("{name}.{key}"), value.clone());
+                                }
+                            }
+                        }
+                        step_summaries.push(preflight_step_summary(
+                            step_index,
+                            tool,
+                            PreflightVerdict::Passed,
+                            true,
+                            true,
+                            None,
+                            None,
+                            None,
+                            None,
+                        ));
+                    }
+                    Err(failure) => {
+                        let value = failure.value();
+                        let (code, message, details) = failure_parts(&value);
+                        let details = annotate_failure_details(details, job_index, step_index, tool);
+                        errors.push(json!({
+                            "code": code,
+                            "message": message,
+                            "details": details,
+                            "job": job_index,
+                            "step": step_index,
+                        }));
+                        step_summaries.push(preflight_step_summary(
+                            step_index,
+                            tool,
+                            PreflightVerdict::Blocked,
+                            true,
+                            true,
+                            Some(&code),
+                            Some(&message),
+                            Some(&details),
+                            None,
+                        ));
+                        job_blocked = true;
+                        remaining_reason = Some("blocked_by_earlier_step");
+                    }
+                }
+            }
+            _ => {
+                let reason = if read_only {
+                    "read_only_tool_not_simulated"
+                } else {
+                    "external_side_effect_not_simulated"
+                };
+                unverified_steps.push(UnverifiedStep {
+                    job: Some(job_index),
+                    step: step_index,
+                    reason: reason.to_string(),
+                });
+                step_summaries.push(preflight_step_summary(
+                    step_index,
+                    tool,
+                    PreflightVerdict::Incomplete,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    Some(reason),
+                ));
+                job_unverified = true;
+                if !tool_preserves_timeline(tool) {
+                    state_known = false;
+                }
+                if let Some(name) = step.save_as.as_deref() {
+                    save_as_names.push(name.to_string());
+                    unknown_save_as.push(name.to_string());
                 }
             }
         }
-        let job_verdict = if job_blocked {
-            PreflightVerdict::Blocked
-        } else if job_unverified {
-            PreflightVerdict::Incomplete
-        } else {
-            PreflightVerdict::Passed
-        };
-        job_summaries.push(json!({
-            "id": job.id,
-            "ok": job_verdict == PreflightVerdict::Passed,
-            "verdict": job_verdict.as_str(),
-            "steps": step_summaries,
-        }));
     }
-    let verdict = if !errors.is_empty() {
+    let job_verdict = if job_blocked {
         PreflightVerdict::Blocked
-    } else if !unverified_steps.is_empty() {
+    } else if job_unverified {
         PreflightVerdict::Incomplete
     } else {
         PreflightVerdict::Passed
     };
-    let workspace_display = workspace.to_string_lossy().to_string();
-    finish_check(
-        &input.display,
-        Some(workspace_display.as_str()),
-        manifest.jobs.len(),
-        checked_steps,
-        job_summaries,
-        unverified_steps,
-        errors,
-        verdict,
-        options,
-    )
+    let summary = json!({
+        "id": job.id,
+        "ok": job_verdict == PreflightVerdict::Passed,
+        "verdict": job_verdict.as_str(),
+        "steps": step_summaries,
+    });
+    CheckJobOutcome { summary, errors, unverified_steps, checked_steps, verdict: job_verdict }
 }
 
 /// Count a verdict field over an iterator of serialized verdict names.
@@ -1435,6 +1516,7 @@ fn finish_check(
     unverified_steps: Vec<UnverifiedStep>,
     mut errors: Vec<Value>,
     verdict: PreflightVerdict,
+    skipped_jobs: usize,
     options: &CheckOptions,
 ) -> (Value, Option<&'static str>) {
     let ok = verdict == PreflightVerdict::Passed;
@@ -1468,6 +1550,7 @@ fn finish_check(
             "step_verdicts": step_verdicts,
             "checked_steps": checked_steps,
             "unverified_by_reason": unverified_by_reason,
+            "skipped_jobs": skipped_jobs,
         },
         "errors": errors,
         "preflight": preflight,

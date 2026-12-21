@@ -15,7 +15,7 @@
   "cli.arg.tool_name": "共有 MCP ツール名（例：hfs_edit）",
   "cli.arg.workspace": "相対パスの基準と既定の書き込み可能ルート（既定：現在のディレクトリ）",
   "cli.batch.arg.check": "解析・検証・プレースホルダーとツール引数の確認のみで、step は実行しない",
-  "cli.batch.arg.fail_fast": "最初の job 失敗で停止（未実行の job は BATCH_SKIPPED）",
+  "cli.batch.arg.fail_fast": "最初の job 失敗で停止（未実行の job は skipped 表示）",
   "cli.batch.arg.jobs": "並列 worker 数（1..=8、既定 1）",
   "cli.batch.arg.manifest": "バッチマニフェスト（hfs-headless-batch/1）；\"-\" で stdin から読み込み",
   "cli.batch.arg.max_errors": "errors を最大 N 件まで返す（切り詰めた場合は errors_truncated=true、errors_total に総数）",

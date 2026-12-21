@@ -252,11 +252,11 @@ hfs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC] [--base-sca
 hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--report PATH] [--check [--summary] [--max-errors N]]
 ```
 
-- `--jobs <N>`：并行 worker 数，1..=8（默认 1）。
-- `--fail-fast`：首个 job 失败后停止；未执行的 job 标 `skipped:true, code:"BATCH_SKIPPED"`。
+- `--jobs <N>`：并行 worker 数，1..=8（默认 1）；`--check` 同样按此并行，输出顺序与串行一致。
+- `--fail-fast`：首个 job 失败（`--check` 下为首个 blocked job）后停止；未执行的 job 标 `skipped:true`（执行路径 `code:"BATCH_SKIPPED"`，`--check` 路径 `reason:"stopped_after_fail_fast"`）。
 - `--report <PATH>`：把 `hfs-headless-report/1` 另存到该路径。
  - `--check`：schema 校验 + 内存语义预演。`hfs_edit` 步骤按顺序复用真实 `draft::apply`；渲染、导出等有外部副作用的步骤不执行，只做 schema 校验并标 `incomplete`。以 `result.preflight.verdict` 与 `result.preflight.action` 判定，不以旧的 `ok` 单独判定。
- - `--check --summary`：只输出决策摘要：删去 `jobs[]` 与 `preflight.unverified_steps[]`，保留 `summary` 计数（`job_verdicts` / `step_verdicts` / `checked_steps` / `unverified_by_reason`）、`preflight` 与 `errors`。大清单用它把 stdout 压到可截断的规模。
+ - `--check --summary`：只输出决策摘要：删去 `jobs[]` 与 `preflight.unverified_steps[]`，保留 `summary` 计数（`job_verdicts` / `step_verdicts` / `checked_steps` / `unverified_by_reason` / `skipped_jobs`）、`preflight` 与 `errors`。大清单用它把 stdout 压到可截断的规模。
  - `--max-errors <N>`：最多返回 N 条 `errors`；被截断时追加 `errors_truncated: true` 与 `errors_total`。
 
 `<MANIFEST>` 为 `-` 时从 stdin 读。详见「批处理」一节。
@@ -437,11 +437,12 @@ hfs verify flatten.report.json
 ```
 
 - `hfs batch --check` 做 schema 校验和内存语义预演：唯一 id、`input_audio` 可读、占位符、工具名与参数反序列化，然后对 `hfs_edit` 步骤按顺序调用与执行相同的 `draft::apply`。它不执行渲染/导出、不写报告、工程或目录。`result.preflight.verdict` 说明证明完整度，`result.preflight.action` 是执行决定；上面的示例含导出步骤，因此 `--check` 为 `incomplete` / `execute_and_verify`，不是 `passed` / `execute`。有 `blocked` 或 `incomplete` 时退出 4（`code` 分别为 `PREFLIGHT_BLOCKED` / `PREFLIGHT_INCOMPLETE`），`result.errors[]` / `unverified_steps[]` 列出原因。
-- `--check --summary` 的 `summary` 给出 `job_verdicts` / `step_verdicts` / `checked_steps` / `unverified_by_reason` 计数并删去 `jobs[]` / `preflight.unverified_steps[]`；`--max-errors N` 截断 `errors[]`（`errors_truncated` / `errors_total`）。
+- `--check --summary` 的 `summary` 给出 `job_verdicts` / `step_verdicts` / `checked_steps` / `unverified_by_reason` / `skipped_jobs` 计数并删去 `jobs[]` / `preflight.unverified_steps[]`；`--max-errors N` 截断 `errors[]`（`errors_truncated` / `errors_total`）。
+- `--check --jobs N` 只改变耗时：`summary` 与逐 job 的顺序与串行一致。`--check --fail-fast` 在首个 blocked job 后停止，未执行的 job 在 `jobs[]` 中标 `skipped:true` / `reason:"stopped_after_fail_fast"`（`verdict:"incomplete"`），并计入 `summary.skipped_jobs`。
 - 报告是 `hfs-headless-report/1`：`summary: {jobs, succeeded, failed, skipped}`；每个 job 有 `id`、`ok`、`steps[]`、`outputs[]`（失败时也有，含已产生的输出）、`elapsed_ms`；失败 job 还有 `code` / `message` / `details`。
 - 默认一个 job 失败不影响其他 job；`--fail-fast` 立即停止，未执行的 job 是 `skipped:true, code:"BATCH_SKIPPED"`（不计入 `failed`）。
 - 批处理中的 `hfs_edit` 若省略 `expected_revision`，runner 用本步开始时的当前 revision 补齐。
-- `--jobs` 上限 8；`--jobs 0` 是 `INVALID_ARGUMENT`。报告顺序与 `--jobs` 无关，始终按清单顺序。
+- `--jobs` 上限 8；`--jobs 0` 是 `INVALID_ARGUMENT`。报告与 `--check` 的输出顺序与 `--jobs` 无关，始终按清单顺序。
 
 ## 常见错误与修复
 

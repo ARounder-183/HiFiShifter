@@ -1605,7 +1605,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 Err(error) => return fail(out, pretty, "batch", &error.code, &error.message, error.details, &started),
             };
             if check {
-                let options = CheckOptions { summary, max_errors };
+                let options = CheckOptions { summary, max_errors, jobs, fail_fast };
                 let (summary, code) = check_batch(&input, &config, &options);
                 let Some(code) = code else {
                     emit(out, &envelope::success("batch", None, summary, elapsed_ms(&started)), pretty);
