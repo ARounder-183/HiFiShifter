@@ -12,8 +12,9 @@ use hifishifter_editor_service::McpControl;
 use hifishifter_kernel::config::UiSettings;
 use hifishifter_kernel::models::ProjectMetaPayload;
 use hifishifter_kernel::project::{
-    finalize_timeline_for_session_with_receipt, load_project_file, read_project_file_version,
-    serialize_project_file_for_path, ProjectFile, CURRENT_PROJECT_FILE_VERSION,
+    finalize_timeline_for_session_with_receipt, load_boundary_migration_receipt,
+    load_project_file_with_report, read_project_file_version, serialize_project_file_for_path,
+    ProjectFile, CURRENT_PROJECT_FILE_VERSION,
 };
 use hifishifter_kernel::state::{
     HistoryJumpIntent, HistoryOp, HistorySource, ProjectState, TimelineHistory, TimelineState,
@@ -141,11 +142,13 @@ impl HeadlessSession {
                 "next_action": "Ask the user to confirm opening a newer project version, then retry with force=true."
             })));
         }
-        let pf = load_project_file(&bytes).map_err(|error| {
+        let (pf, migration_report) = load_project_file_with_report(&bytes).map_err(|error| {
             Failure::new(McpErrorCode::ProjectInvalid.as_str(), error)
         })?;
         let (mut timeline, missing, normalization_receipt) =
             finalize_timeline_for_session_with_receipt(pf.timeline, path, pf.version);
+        let normalization_receipt =
+            load_boundary_migration_receipt(&migration_report, &normalization_receipt);
         *self
             .normalization_receipts
             .lock()

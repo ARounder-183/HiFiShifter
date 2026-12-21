@@ -2203,3 +2203,53 @@ fn project_copy_media_is_relative_and_survives_moving_the_handoff_directory() {
     ]);
     assert_eq!(validate.status, 0, "{}", validate.stdout);
 }
+
+// ---------------------------------------------------------------- R2-05 load receipt
+
+#[test]
+fn load_boundary_receipt_reports_dense_pitch_edit_cleanup() {
+    let fx = Fx::new();
+    let path = fx.s("legacy-v2.json");
+    let mut timeline = hifishifter_kernel::state::TimelineState::default();
+    for index in 0..14 {
+        let mut entry = hifishifter_kernel::state::TrackParamsState::default();
+        entry.pitch_orig = vec![1.0; 8];
+        entry.pitch_edit = vec![1.0; 8];
+        timeline
+            .params_by_root_track
+            .insert(format!("root-{index}"), entry);
+    }
+    let mut pf = hifishifter_kernel::project::ProjectFile::new(
+        "legacy".to_string(),
+        timeline,
+        "C".to_string(),
+        4,
+        4,
+        "1/4".to_string(),
+    );
+    pf.version = 2;
+    let bytes = hifishifter_kernel::project::serialize_project_file_for_path(&pf, Path::new(&path))
+        .unwrap();
+    std::fs::write(&path, bytes).unwrap();
+
+    let ops = fx.write(
+        "noop-ops.json",
+        r#"[{"kind":"create_track","client_id":"t","name":"T"}]"#,
+    );
+    let out_path = fx.s("upgraded.hshp");
+    let edited = fx.run(&["edit", &path, "--operations", &ops, "--save-as", &out_path]);
+    assert_eq!(edited.status, 0, "{}", edited.stdout);
+    let value = edited.json();
+    let receipts = value["result"]["normalization_receipts"]
+        .as_array()
+        .expect("normalization_receipts array");
+    let receipt = receipts
+        .iter()
+        .find(|receipt| receipt["kind"] == "load_boundary_migration")
+        .expect("load_boundary_migration receipt");
+    assert_eq!(receipt["reason"], "load_boundary_cleanup");
+    assert_eq!(receipt["cleared_legacy_dense_pitch_edit_curves"], 14);
+
+    let reopened = fx.run(&["probe", &out_path]).json();
+    assert_eq!(reopened["result"]["version"], 8, "{}", reopened);
+}

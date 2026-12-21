@@ -2714,9 +2714,9 @@ impl Clip {
     /// 【判据】只有"item 层仍是 1.0 且所有 take 增益彼此相同"时才提升：把 G 搬到
     /// item、把各 take 置 1，可听增益 `clip_gain × take.gain` **逐位不变**。
     /// 多 take 各自不同时无法用一个数代表整组，原样保留。
-    pub fn migrate_legacy_gain_split(&mut self) {
+    pub fn migrate_legacy_gain_split(&mut self) -> bool {
         if self.takes.is_empty() || (self.clip_gain - 1.0).abs() > f32::EPSILON {
-            return;
+            return false;
         }
         let first = self.takes[0].gain;
         if !self
@@ -2724,16 +2724,17 @@ impl Clip {
             .iter()
             .all(|take| (take.gain - first).abs() < 1e-6)
         {
-            return;
+            return false;
         }
         if (first - 1.0).abs() < 1e-6 {
-            return;
+            return false;
         }
         self.clip_gain = crate::gain::clamp_gain(first);
         for take in &mut self.takes {
             take.gain = 1.0;
         }
         self.gain = 1.0;
+        true
     }
 
     /// 活跃 take 的声道模式（takes 为空时按 Normal；不依赖投影物化）。

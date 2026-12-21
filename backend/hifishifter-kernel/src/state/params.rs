@@ -984,12 +984,12 @@ impl TimelineState {
     /// 工程一旦以 v6 保存，开关状态就完全由用户决定。
     /// **不要**改用"开关键是否存在"判断：旧工程里用户把开关关掉时该键同样
     /// 存在且为 0.0，而那恰是本迁移需要覆盖的情形。
-    pub fn migrate_legacy_breath_separation(&mut self, project_file_version: u32) {
+    pub fn migrate_legacy_breath_separation(&mut self, project_file_version: u32) -> usize {
         use crate::pitch_editing::extra_param_enabled;
 
         // v6 起开关状态由用户全权决定，不再迁移（见上方 one-shot 说明）。
         if project_file_version >= 6 {
-            return;
+            return 0;
         }
 
         /// 曲线是否偏离默认值（全区间）。非有限值不参与判定。
@@ -1051,6 +1051,7 @@ impl TimelineState {
         // 轨道级尚无参数记录的工程，`params_by_root_track` 里**没有**该 root 的条目，
         // `get_mut` 会返回 `None` 从而**静默跳过**写入 —— 而那正是本迁移要覆盖的
         // 场景之一（clip 自带曲线绕过轨道级设置）。
+        let enabled = needs_switch.len();
         for root_id in needs_switch {
             log::info!(
                 "migrate: enabling harmonic separation for root track {root_id} \
@@ -1062,6 +1063,7 @@ impl TimelineState {
                 .extra_params
                 .insert("breath_enabled".to_string(), 1.0);
         }
+        enabled
     }
 }
 
