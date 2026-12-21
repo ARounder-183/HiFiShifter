@@ -13,7 +13,7 @@
 ## 2. 固定循环
 
 1. **描述**：运行 `hfs describe`。需要单个 operation 或 query kind 时用对应的 `--operation` / `--query-kind` 查询。`hfs describe --operation` 只接受 operation kind；MCP 工具名走 `hfs describe --tool <NAME>` 或 `hfs tool schema <NAME>`。
-2. **读取状态**：用 `hfs capabilities <PROJECT>` 查看每个 track 的参数 `writable`、`disabled_reason`、`remedies[]` 与算法；用 `hfs query` 读取时间线、clip、take、MIDI、曲线等当前值；需要文件头信息时用 `hfs probe`。
+2. **读取状态**：用 `hfs capabilities <PROJECT>` 查看每个 track 的参数 `writable`、`disabled_reason`、`remedies[]` 与算法；用 `hfs query` 读取时间线、clip、take、MIDI、曲线等当前值；需要文件头信息时用 `hfs probe`。`hfs query --kind curve` 返回 `analysis_pending: true` 时，用 `hfs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` 触发并等待分析，再查询。
 3. **预演**：把候选操作写成一个 operation 数组，运行 `hfs edit <PROJECT> --operations <FILE> --dry-run`；批处理清单运行 `hfs batch <MANIFEST> --check`。
 4. **执行**：看 `result.preflight.action`。`fix_first` 不得提交；`execute` 直接提交；`execute_and_verify` 可以提交，但 `unverified_steps` 是执行后的核对清单，逐项确认前不得报告成功。执行时保留相同的 revision/CAS、路径权限与幂等语义。
 5. **验证**：执行后读取新 revision 和受影响对象；有输出时用 `hfs verify` 检查产物清单，再重新读取状态确认结果。

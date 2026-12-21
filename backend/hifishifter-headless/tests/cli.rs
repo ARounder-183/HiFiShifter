@@ -200,7 +200,7 @@ fn help_is_self_describing() {
     let fx = Fx::new();
     let top = fx.run(&["--help"]);
     assert_eq!(top.status, 0);
-    for command in ["describe", "validate", "probe", "query", "edit", "render", "preview", "batch", "verify", "tool", "guide", "mcp", "version"] {
+    for command in ["describe", "validate", "probe", "query", "edit", "render", "preview", "batch", "verify", "tool", "guide", "mcp", "wait-ready", "version"] {
         assert!(top.stdout.contains(command), "--help must list {command}");
     }
     for args in [
@@ -214,6 +214,7 @@ fn help_is_self_describing() {
         vec!["tool", "call", "--help"],
         vec!["project", "new", "--help"],
         vec!["mcp", "--help"],
+        vec!["wait-ready", "--help"],
     ] {
         let out = fx.run(&args);
         assert_eq!(out.status, 0, "help failed: {:?}", args);
@@ -1548,6 +1549,7 @@ fn guide_agent_is_embedded_and_first_in_the_topic_list() {
     assert!(guide.stdout.contains("三个事实源"));
     assert!(guide.stdout.contains("insert_operations_before"));
     assert!(guide.stdout.contains("semantic_preflight"));
+    assert!(guide.stdout.contains("hfs wait-ready"));
     assert!(!guide.stdout.contains("flatten_to_note"));
     assert!(!guide.stdout.contains("target_midi"));
 
@@ -1555,6 +1557,61 @@ fn guide_agent_is_embedded_and_first_in_the_topic_list() {
     assert_eq!(topics.status, 0);
     assert_eq!(topics.stdout.lines().next(), Some("agent"));
     assert!(topics.stdout.lines().any(|topic| topic == "cli"));
+}
+
+#[test]
+fn wait_ready_triggers_pitch_analysis_and_reports_ready() {
+    let fx = Fx::new();
+    let project = new_project(&fx, "wait", 2.0);
+    write_sine_wav(&fx.p("tone.wav"), 1.0);
+    let ops = json!([
+        {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+        {"kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": fx.s("tone.wav"), "start_sec": 0.0},
+        {"kind": "patch_track", "track_id": "voice", "patch": {"compose_enabled": true}}
+    ]);
+    let ops_path = fx.write("wait-ops.json", &ops.to_string());
+    let out = fx.run(&["edit", &project, "--operations", &ops_path, "--save"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let track_id = out.json()["result"]["created_track_ids"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let pending = fx.run(&["query", &project, "--kind", "curve", "--track-id", &track_id, "--param", "pitch"]);
+    assert_eq!(pending.status, 0, "{}", pending.stdout);
+    let pending_value = pending.json();
+    assert_eq!(pending_value["result"]["data"]["analysis_pending"], true);
+    assert_eq!(pending_value["result"]["data"]["empty_reason"], "pitch_analysis_pending");
+    assert!(
+        pending_value["result"]["hint"].as_str().unwrap().contains("hfs wait-ready"),
+        "{}",
+        pending_value["result"]["hint"]
+    );
+
+    let waited = fx.run(&[
+        "wait-ready",
+        &project,
+        "--target",
+        "pitch-analysis",
+        "--track-id",
+        &track_id,
+        "--timeout-ms",
+        "30000",
+    ]);
+    assert_eq!(waited.status, 0, "{}", waited.stdout);
+    let waited_value = waited.json();
+    assert_eq!(waited_value["command"], "wait-ready");
+    assert_eq!(waited_value["result"]["ok"], true);
+    assert_eq!(waited_value["result"]["ready"], true);
+    assert_eq!(waited_value["result"]["timed_out"], false);
+    assert_eq!(waited_value["result"]["status"]["pitch_analysis"]["ready"], true);
+    assert_eq!(
+        waited_value["result"]["status"]["pitch_analysis"]["pending_root_tracks"],
+        json!([])
+    );
+
+    let bad = fx.run(&["wait-ready", &project, "--target", "nope"]);
+    assert_eq!(bad.status, 2);
 }
 
 #[test]

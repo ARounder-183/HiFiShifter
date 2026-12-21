@@ -176,6 +176,24 @@ hfs query <PROJECT> --request query.json
 
 `--start-frame` / `--frame-count` 与 `--start-sec` / `--end-sec` 互斥；`--request` 与所有快捷字段互斥。
 
+`hfs query --kind curve` 在 `analysis_pending: true` 时于 `result.hint` 给出下一步：用 `hfs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` 触发并等待分析，再查询（`ok` 不变）。
+
+### wait-ready
+
+```text synopsis
+hfs wait-ready <PROJECT> --target TARGET [--track-id ID]... [--clip-id ID]... [--root-track-id ID] [--timeout-ms MS]
+```
+
+`hfs_wait_ready` 的一等入口。`--target` 取 `pitch-analysis` / `clip-render` / `gui-view`；headless 下 `pitch-analysis` 会同步触发并等待分析收敛。返回与 `hfs_wait_ready` 相同的 `{ok, ready, timed_out, elapsed_ms, revision, status}`。`hfs query --kind curve` 返回 `analysis_pending: true` 时，用它触发并等待分析，再查询。
+
+| 旗标 | 含义 |
+| --- | --- |
+| `--target <TARGET>` | `pitch-analysis` / `clip-render` / `gui-view`（必填） |
+| `--track-id <ID>` | 根轨或子轨 id（可重复；省略 = 所有 compose 已启用的根轨） |
+| `--clip-id <ID>` | clip id（可重复） |
+| `--root-track-id <ID>` | 根轨 id（单个字符串） |
+| `--timeout-ms <MS>` | 等待超时毫秒数（默认 5000，最大 30000） |
+
 ### edit
 
 ```text synopsis

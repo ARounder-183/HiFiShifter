@@ -20,7 +20,7 @@ use hifishifter_headless::envelope::{self, ExitClass, ProjectBrief, Warning};
 use hifishifter_headless::request::{apply_cli_overwrite, request_output_paths};
 use hifishifter_headless::session::HeadlessSession;
 use hifishifter_headless::toolcall::editor_request_from_tool;
-use hifishifter_mcp::{EditRequest, EditorRequest, ExportAudioRequest, QueryRequest, TargetRequest};
+use hifishifter_mcp::{EditRequest, EditorRequest, ExportAudioRequest, QueryRequest, TargetRequest, WaitRequest, WaitTarget};
 use hifishifter_mcp_contract::PreflightReport;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -135,6 +135,26 @@ impl QueryKindArg {
             Self::MidiNotes => "midi_notes",
             Self::MidiExpression => "midi_expression",
             Self::MidiFile => "midi_file",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum WaitTargetArg {
+    #[value(name = "pitch-analysis")]
+    PitchAnalysis,
+    #[value(name = "clip-render")]
+    ClipRender,
+    #[value(name = "gui-view")]
+    GuiView,
+}
+
+impl From<WaitTargetArg> for WaitTarget {
+    fn from(value: WaitTargetArg) -> Self {
+        match value {
+            WaitTargetArg::PitchAnalysis => WaitTarget::PitchAnalysis,
+            WaitTargetArg::ClipRender => WaitTarget::ClipRender,
+            WaitTargetArg::GuiView => WaitTarget::GuiView,
         }
     }
 }
@@ -334,6 +354,27 @@ enum Command {
         /// cli.query.arg.fields
         #[arg(long, value_name = "FIELDS")]
         fields: Option<String>,
+    },
+    /// cli.cmd.wait_ready.about
+    #[command(after_help = t!("cli.help.after.20"))]
+    WaitReady {
+        /// cli.arg.project
+        project: PathBuf,
+        /// cli.wait_ready.arg.target
+        #[arg(long, value_enum, value_name = "TARGET")]
+        target: WaitTargetArg,
+        /// cli.wait_ready.arg.track_id
+        #[arg(long = "track-id", value_name = "ID")]
+        track_id: Vec<String>,
+        /// cli.wait_ready.arg.clip_id
+        #[arg(long = "clip-id", value_name = "ID")]
+        clip_id: Vec<String>,
+        /// cli.wait_ready.arg.root_track_id
+        #[arg(long = "root-track-id", value_name = "ID")]
+        root_track_id: Option<String>,
+        /// cli.wait_ready.arg.timeout_ms
+        #[arg(long = "timeout-ms", value_name = "MS")]
+        timeout_ms: Option<u64>,
     },
     /// cli.cmd.capabilities.about
     Capabilities {
@@ -1232,7 +1273,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                     Err(error) => return fail(out, pretty, "query", "INVALID_ARGUMENT", &error.to_string(), json!({}), &started),
                 }
             };
-            let result = hifishifter_headless::session::execute_with_timeout(
+            let mut result = hifishifter_headless::session::execute_with_timeout(
                 &session,
                 EditorRequest::Query(query),
                 timeout_secs,
@@ -1240,7 +1281,55 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             if result.get("ok").and_then(Value::as_bool) == Some(false) {
                 return fail_from(out, pretty, "query", &result, &started);
             }
+            if result
+                .get("data")
+                .and_then(|data| data.get("analysis_pending"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                let hint = hifishifter_headless::cli_i18n::t(
+                    hifishifter_headless::cli_i18n::active_locale(),
+                    "cli.hint.analysis_pending_wait_ready",
+                );
+                if let Some(object) = result.as_object_mut() {
+                    object.insert("hint".into(), json!(hint));
+                }
+            }
             emit(out, &envelope::success("query", Some(brief(&session)), result, elapsed_ms(&started)), pretty);
+            0
+        }
+        Command::WaitReady { project, target, track_id, clip_id, root_track_id, timeout_ms } => {
+            add_project_root(&mut config, &project);
+            let session = HeadlessSession::new(config);
+            if let Err(failure) = session.open(&project, false) {
+                return fail_from(out, pretty, "wait-ready", &failure.value(), &started);
+            }
+            let request = WaitRequest {
+                targets: vec![target.into()],
+                track_ids: (!track_id.is_empty()).then_some(track_id),
+                clip_ids: (!clip_id.is_empty()).then_some(clip_id),
+                trigger_analysis: None,
+                timeout_ms,
+                library_id: None,
+                phrase_ids: None,
+                root_track_id,
+                project_start_sec: None,
+                project_end_sec: None,
+                reference_track_id: None,
+            };
+            let result = hifishifter_headless::session::execute_with_timeout(
+                &session,
+                EditorRequest::Wait(request),
+                timeout_secs,
+            );
+            if result.get("ok").and_then(Value::as_bool) == Some(false) {
+                return fail_from(out, pretty, "wait-ready", &result, &started);
+            }
+            emit(
+                out,
+                &envelope::success("wait-ready", Some(brief(&session)), result, elapsed_ms(&started)),
+                pretty,
+            );
             0
         }
         Command::Capabilities { project, track, summary } => {

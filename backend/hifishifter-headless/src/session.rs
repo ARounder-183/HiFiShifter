@@ -959,4 +959,72 @@ mod tests {
         assert_eq!(report["ok"], json!(false));
         assert_eq!(report["for_render_ready"], json!(false));
     }
+
+    #[test]
+    fn wait_request_clears_curve_analysis_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = HeadlessSession::new(config(dir.path()));
+        session.new_project(None, Some("wait")).unwrap();
+        let wav = dir.path().join("tone.wav");
+        {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 44100,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
+            for i in 0..44100u32 {
+                let t = i as f32 / 44100.0;
+                let value = (2.0 * std::f32::consts::PI * 220.0 * t).sin() * 0.2;
+                writer.write_sample((value * i16::MAX as f32) as i16).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+        let operations: Vec<hifishifter_mcp::Operation> = serde_json::from_value(json!([
+            {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+            {"kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": wav.to_string_lossy(), "start_sec": 0.0},
+            {"kind": "patch_track", "track_id": "voice", "patch": {"compose_enabled": true}}
+        ]))
+        .unwrap();
+        let edited = session.execute(EditorRequest::Edit(EditRequest {
+            expected_revision: Some(session.revision()),
+            expected_scope: None,
+            idempotency_key: "wait-ready-test".into(),
+            label: None,
+            operations,
+        }));
+        assert_eq!(edited["ok"], json!(true), "{edited}");
+        let track_id = edited["created_track_ids"][0].as_str().unwrap().to_string();
+
+        // A fresh process reloads the saved project: the derived analysis keys are
+        // in-memory only, so the reloaded session reports the curve as pending again.
+        let path = dir.path().join("wait.hshp");
+        session.save_as(&path, false).unwrap();
+        // A new process starts with an empty in-process pitch cache.
+        hifishifter_kernel::pitch_clip::clear_pitch_analysis_state();
+        let reloaded = HeadlessSession::new(config(dir.path()));
+        reloaded.open(&path, false).unwrap();
+
+        let query = || -> EditorRequest {
+            EditorRequest::Query(
+                serde_json::from_value(json!({"kind": "curve", "track_id": track_id, "param": "pitch"}))
+                    .unwrap(),
+            )
+        };
+        let pending = reloaded.execute(query());
+        assert_eq!(pending["data"]["analysis_pending"], json!(true), "{pending}");
+        let waited = reloaded.execute(EditorRequest::Wait(
+            serde_json::from_value(json!({
+                "targets": ["pitch_analysis"],
+                "track_ids": [track_id],
+                "timeout_ms": 30000
+            }))
+            .unwrap(),
+        ));
+        assert_eq!(waited["ok"], json!(true), "{waited}");
+        assert_eq!(waited["ready"], json!(true), "{waited}");
+        let cleared = reloaded.execute(query());
+        assert_eq!(cleared["data"]["analysis_pending"], json!(false), "{cleared}");
+    }
 }

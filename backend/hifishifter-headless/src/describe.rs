@@ -502,6 +502,7 @@ pub fn command_details() -> Vec<Value> {
         ("validate", crate::cli_i18n::t(locale, "cli.describe.summary.validate"), "hfs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render]"),
         ("probe", crate::cli_i18n::t(locale, "cli.describe.summary.probe"), "hfs probe <PATH>"),
         ("query", crate::cli_i18n::t(locale, "cli.describe.summary.query"), "hfs query <PROJECT> --kind KIND [options] | --request FILE"),
+        ("wait-ready", crate::cli_i18n::t(locale, "cli.describe.summary.wait_ready"), "hfs wait-ready <PROJECT> --target TARGET [--track-id ID]... [--clip-id ID]... [--root-track-id ID] [--timeout-ms MS]"),
         ("edit", crate::cli_i18n::t(locale, "cli.describe.summary.edit"), "hfs edit <PROJECT> --operations FILE | --request FILE [--save | --save-as PATH] [--dry-run]"),
         ("render", crate::cli_i18n::t(locale, "cli.describe.summary.render"), "hfs render <PROJECT> --tracks all --output out.wav [--start-sec S --end-sec E]"),
         ("preview", crate::cli_i18n::t(locale, "cli.describe.summary.preview"), "hfs preview <PROJECT> --request FILE"),
@@ -569,6 +570,7 @@ pub const CAPABILITIES: &[&str] = &[
     "agent-contract",
     "capabilities-command",
     "semantic-preflight",
+    "wait-ready-command",
 ];
 
 /// Build the `hfs describe` payload.

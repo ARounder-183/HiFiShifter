@@ -181,5 +181,14 @@
   "cli.validate.arg.strict": "把 warning 也视为失败",
   "cli.verify.arg.deep": "除字节数/sha256 外核对 WAV 头与帧数",
   "cli.verify.arg.report": "批处理报告（hfs-headless-report/1）或输出清单（hfs-headless-outputs/1）",
-  "cli.warning.empty_tail": "导出范围终点为 {end}s，但最后一个 clip 在 {last}s 结束；传 --end-sec {last} 可裁掉静音尾部"
+  "cli.warning.empty_tail": "导出范围终点为 {end}s，但最后一个 clip 在 {last}s 结束；传 --end-sec {last} 可裁掉静音尾部",
+  "cli.cmd.wait_ready.about": "等待音高分析或 clip 渲染就绪（hfs_wait_ready）",
+  "cli.wait_ready.arg.target": "等待目标：pitch-analysis、clip-render、gui-view",
+  "cli.wait_ready.arg.track_id": "根轨或子轨 ID（可重复；省略 = 所有 compose 已启用的根轨）",
+  "cli.wait_ready.arg.clip_id": "clip ID（可重复）",
+  "cli.wait_ready.arg.root_track_id": "根轨 ID（单个字符串，不是数组）",
+  "cli.wait_ready.arg.timeout_ms": "等待超时毫秒数（默认 5000，最大 30000）",
+  "cli.describe.summary.wait_ready": "等待音高分析或 clip 渲染就绪（hfs_wait_ready）。",
+  "cli.hint.analysis_pending_wait_ready": "analysis_pending=true：运行 `hfs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` 触发并等待分析，然后重新查询。",
+  "cli.help.after.20": "示例:\n  hfs wait-ready song.hshp --target pitch-analysis\n  hfs wait-ready song.hshp --target pitch-analysis --track-id <root_track_id> --timeout-ms 8000\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。"
 }
