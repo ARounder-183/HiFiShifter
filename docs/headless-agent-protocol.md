@@ -57,7 +57,7 @@
 先读稳定字段：
 
 - `code`：`McpErrorCode` 错误码。
-- `details.reason`：稳定、机器可读的失败原因。
+- `details.reason`：稳定、机器可读的失败原因；每个失败信封都有非空字符串。
 - `details.remedies[]`：结构化的下一步；没有可执行修复时是显式空数组。
 - `message` 与 `hint` 只作可读说明，不要用字符串匹配代替 `code` / `reason`。
 

@@ -51,6 +51,8 @@ require(describe, "AgentContract::current()", "describe.rs does not emit agent_c
 require(describe, "guide_topics", "describe.rs does not expose guide_topics")
 require(describe, "inspect_hints_for(name)", "operation details do not include inspect hints")
 require(describe, "operation_error_details", "describe.rs has no namespace error details")
+require(describe, "reachable_defs(", "describe operation details do not close over reachable $defs")
+require(describe, '"wait-ready"', "describe command_details lacks wait-ready")
 require(describe, "capabilities", "describe.rs does not advertise the capabilities command")
 
 hfs = read("backend/hifishifter-headless/src/bin/hfs.rs")
@@ -90,7 +92,7 @@ for key in ("agent_contract", "remedy", "inspect_hint", "preflight"):
 agent_schema = schema.get("agent_contract", {})
 if agent_schema.get("type") != "object":
     failures.append("agent_contract schema is not an object")
-for field in ("contract_version", "guide", "workflow", "failure"):
+for field in ("contract_version", "guide", "workflow", "failure", "preflight"):
     if field not in (agent_schema.get("properties") or {}):
         failures.append(f"agent_contract schema lacks {field}")
 remedy_schema = schema.get("remedy", {})
@@ -98,9 +100,44 @@ for field in ("id", "kind", "operation_index", "summary", "operations", "argumen
     if field not in (remedy_schema.get("properties") or {}):
         failures.append(f"remedy schema lacks {field}")
 preflight_schema = schema.get("preflight", {})
-for field in ("mode", "verdict", "checked_steps", "unverified_steps"):
+for field in ("mode", "verdict", "action", "checked_steps", "unverified_steps"):
     if field not in (preflight_schema.get("properties") or {}):
         failures.append(f"preflight schema lacks {field}")
+preflight_action = (preflight_schema.get("properties") or {}).get("action") or {}
+if preflight_action.get("$ref") != "#/$defs/PreflightAction":
+    failures.append("preflight.action must reference #/$defs/PreflightAction")
+else:
+    action_def = (preflight_schema.get("$defs") or {}).get("PreflightAction") or {}
+    action_values = {
+        branch.get("const") for branch in action_def.get("oneOf", []) if isinstance(branch, dict)
+    }
+    for value in ("execute", "execute_and_verify", "fix_first"):
+        if value not in action_values:
+            failures.append(f"PreflightAction schema lacks {value}")
+error_enum = (schema.get("error_codes") or {}).get("enum") or []
+for code in ("PREFLIGHT_BLOCKED", "PREFLIGHT_INCOMPLETE"):
+    if code not in error_enum:
+        failures.append(f"error_codes enum lacks {code}")
+
+
+def collect_refs(value, out):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "$ref" and isinstance(item, str):
+                out.append(item)
+            else:
+                collect_refs(item, out)
+    elif isinstance(value, list):
+        for item in value:
+            collect_refs(item, out)
+
+
+for tool_name, tool_schema in (schema.get("tools") or {}).items():
+    refs: list[str] = []
+    collect_refs(tool_schema, refs)
+    for ref in refs:
+        if not ref.startswith("#/$defs/") or ref.split("/")[-1] not in (tool_schema.get("$defs") or {}):
+            failures.append(f"{tool_name} has an unresolvable $ref {ref}")
 
 locales = ("zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR")
 catalogs: dict[str, dict] = {}
@@ -113,7 +150,7 @@ for locale in locales:
         continue
     catalogs[locale] = catalog
     require(catalog.get("cli.app.long_about", ""), "hfs guide agent", f"{locale} --help does not point at hfs guide agent")
-    for key in ("cli.cmd.capabilities.about", "cli.capabilities.arg.project", "cli.capabilities.arg.track", "cli.capabilities.arg.summary", "cli.describe.summary.capabilities", "cli.hint.operation_name_is_tool", "cli.hint.unknown_operation", "cli.hint.unknown_query_kind"):
+    for key in ("cli.cmd.capabilities.about", "cli.capabilities.arg.project", "cli.capabilities.arg.track", "cli.capabilities.arg.summary", "cli.describe.summary.capabilities", "cli.hint.operation_name_is_tool", "cli.hint.unknown_operation", "cli.hint.unknown_query_kind", "cli.cmd.wait_ready.about", "cli.wait_ready.arg.target", "cli.describe.summary.wait_ready", "cli.hint.analysis_pending_wait_ready"):
         if not str(catalog.get(key, "")).strip():
             failures.append(f"{locale} CLI locale lacks non-empty {key}")
 if catalogs:
