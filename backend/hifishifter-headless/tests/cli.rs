@@ -1023,6 +1023,7 @@ fn dry_run_reports_preflight_and_compose_remedy_is_executable() {
     assert_eq!(value["result"]["dry_run"], true);
     assert_eq!(value["result"]["preflight"]["mode"], "semantic_preflight");
     assert_eq!(value["result"]["preflight"]["verdict"], "passed");
+    assert_eq!(value["result"]["preflight"]["action"], "execute");
     assert_eq!(value["result"]["preflight"]["checked_steps"], 1);
     assert_eq!(value["result"]["preflight"]["unverified_steps"], json!([]));
     let executed = fx.run(&["edit", &project, "--operations", &fixed_path, "--save"]);
@@ -1053,6 +1054,7 @@ fn batch_check_blocks_compose_disabled_and_passes_after_remedy() {
     assert_eq!(value["ok"], false);
     let result = &value["result"];
     assert_eq!(result["preflight"]["verdict"], "blocked");
+    assert_eq!(result["preflight"]["action"], "fix_first");
     assert_eq!(result["preflight"]["checked_steps"], 1);
     assert_eq!(result["jobs"][0]["ok"], false);
     assert_eq!(result["jobs"][0]["steps"][0]["ok"], false);
@@ -1087,6 +1089,7 @@ fn batch_check_blocks_compose_disabled_and_passes_after_remedy() {
     assert_eq!(checked.status, 0, "{}", checked.stdout);
     let value = checked.json();
     assert_eq!(value["result"]["preflight"]["verdict"], "passed");
+    assert_eq!(value["result"]["preflight"]["action"], "execute");
     assert_eq!(value["result"]["preflight"]["checked_steps"], 1);
     assert_eq!(value["result"]["jobs"][0]["steps"][0]["verdict"], "passed");
 
@@ -1119,6 +1122,7 @@ fn batch_check_is_incomplete_for_unverified_steps_and_has_no_side_effects() {
     assert_eq!(value["ok"], false);
     let result = &value["result"];
     assert_eq!(result["preflight"]["verdict"], "incomplete");
+    assert_eq!(result["preflight"]["action"], "execute_and_verify");
     assert_eq!(result["preflight"]["checked_steps"], 1);
     assert_eq!(result["preflight"]["unverified_steps"][0]["step"], 1);
     assert_eq!(result["preflight"]["unverified_steps"][0]["reason"], "external_side_effect_not_simulated");

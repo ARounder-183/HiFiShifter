@@ -36,6 +36,16 @@ pub struct AgentFailureContract {
     pub remedies_field: String,
 }
 
+/// Names of the fields in a semantic preflight report that carry the
+/// execution decision. Field names are part of the contract, never translated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPreflightContract {
+    pub verdict_field: String,
+    pub action_field: String,
+    pub unverified_field: String,
+}
+
 /// Top-level `agent_contract` object returned by `hfs describe`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +55,8 @@ pub struct AgentContract {
     /// Ordered, task-neutral loop stages. The entries are names, not commands.
     pub workflow: Vec<String>,
     pub failure: AgentFailureContract,
+    /// Where to read the semantic preflight verdict and the action it implies.
+    pub preflight: AgentPreflightContract,
 }
 
 impl Default for AgentContract {
@@ -66,6 +78,11 @@ impl Default for AgentContract {
             failure: AgentFailureContract {
                 reason_field: "details.reason".to_string(),
                 remedies_field: "details.remedies".to_string(),
+            },
+            preflight: AgentPreflightContract {
+                verdict_field: "result.preflight.verdict".to_string(),
+                action_field: "result.preflight.action".to_string(),
+                unverified_field: "result.preflight.unverified_steps".to_string(),
             },
         }
     }
@@ -230,6 +247,42 @@ impl PreflightVerdict {
     }
 }
 
+/// What the caller should do next after reading a semantic preflight.
+///
+/// `verdict` answers "how completely was this proven"; `action` answers
+/// "what may I do now". Only `action` is an execution decision: an
+/// `incomplete` preflight may still be submitted, but every unverified step
+/// must be checked after execution before success is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PreflightAction {
+    /// `verdict: passed` — submit directly.
+    Execute,
+    /// `verdict: incomplete` — submit, then verify every `unverified_steps` entry.
+    ExecuteAndVerify,
+    /// `verdict: blocked` — do not submit; fix the errors and preflight again.
+    FixFirst,
+}
+
+impl PreflightAction {
+    /// The single source of truth for the verdict → action mapping.
+    pub const fn from_verdict(verdict: PreflightVerdict) -> Self {
+        match verdict {
+            PreflightVerdict::Passed => Self::Execute,
+            PreflightVerdict::Incomplete => Self::ExecuteAndVerify,
+            PreflightVerdict::Blocked => Self::FixFirst,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Execute => "execute",
+            Self::ExecuteAndVerify => "execute_and_verify",
+            Self::FixFirst => "fix_first",
+        }
+    }
+}
+
 /// One step that semantic preflight could not prove.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -247,12 +300,15 @@ pub struct UnverifiedStep {
 pub struct PreflightReport {
     pub mode: String,
     pub verdict: PreflightVerdict,
+    /// Derived from `verdict` by `PreflightReport::new`; never set separately.
+    pub action: PreflightAction,
     pub checked_steps: usize,
     #[serde(default)]
     pub unverified_steps: Vec<UnverifiedStep>,
 }
 
 impl PreflightReport {
+    /// The only constructor: `action` is always the pure function of `verdict`.
     pub fn new(
         verdict: PreflightVerdict,
         checked_steps: usize,
@@ -261,6 +317,7 @@ impl PreflightReport {
         Self {
             mode: SEMANTIC_PREFLIGHT_MODE.to_string(),
             verdict,
+            action: PreflightAction::from_verdict(verdict),
             checked_steps,
             unverified_steps,
         }
@@ -288,6 +345,9 @@ mod tests {
         assert!(value["workflow"].as_array().unwrap().iter().any(|v| v == "capabilities"));
         assert_eq!(value["failure"]["reason_field"], "details.reason");
         assert_eq!(value["failure"]["remedies_field"], "details.remedies");
+        assert_eq!(value["preflight"]["verdict_field"], "result.preflight.verdict");
+        assert_eq!(value["preflight"]["action_field"], "result.preflight.action");
+        assert_eq!(value["preflight"]["unverified_field"], "result.preflight.unverified_steps");
         let back: AgentContract = serde_json::from_value(value).unwrap();
         assert_eq!(back, contract);
     }
@@ -366,8 +426,25 @@ mod tests {
         let value = serde_json::to_value(&report).unwrap();
         assert_eq!(value["mode"], SEMANTIC_PREFLIGHT_MODE);
         assert_eq!(value["verdict"], "passed");
+        assert_eq!(value["action"], "execute");
         assert_eq!(value["checked_steps"], 1);
         assert_eq!(value["unverified_steps"], json!([]));
+    }
+
+    #[test]
+    fn preflight_action_is_the_pure_function_of_the_verdict() {
+        for (verdict, action, name) in [
+            (PreflightVerdict::Passed, PreflightAction::Execute, "execute"),
+            (PreflightVerdict::Incomplete, PreflightAction::ExecuteAndVerify, "execute_and_verify"),
+            (PreflightVerdict::Blocked, PreflightAction::FixFirst, "fix_first"),
+        ] {
+            assert_eq!(PreflightAction::from_verdict(verdict), action);
+            assert_eq!(action.as_str(), name);
+            assert_eq!(serde_json::to_value(action).unwrap(), json!(name));
+            let report = PreflightReport::new(verdict, 1, Vec::new());
+            assert_eq!(report.action, action);
+            assert_eq!(serde_json::to_value(&report).unwrap()["action"], json!(name));
+        }
     }
 
     #[test]

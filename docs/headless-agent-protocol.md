@@ -6,7 +6,7 @@
 
 - **字段与可用值**：`hfs describe`、`hfs describe --operation <KIND>`、`hfs describe --query-kind <KIND>` 和 `hfs tool schema <TOOL>` 是 schema 真值。
 - **当前工程状态**：`hfs capabilities`、`hfs query`、`hfs probe`、`hfs validate` 是只读入口。不要猜 track id、clip id、参数可写性或 revision。
-- **当前请求能否执行**：`hfs edit --dry-run` 或 `hfs batch --check` 是前置条件真值。它们与执行共用同一个规划器；`passed` 才是已证明。
+- **当前请求能否执行**：`hfs edit --dry-run` 或 `hfs batch --check` 是前置条件真值。它们与执行共用同一个规划器；`passed` 才是已证明，执行决定看 `result.preflight.action`。
 
 `hfs describe` 的 `agent_contract` 固定给出协议版本、`hfs guide agent` 入口、循环阶段名以及失败字段的位置。`hfs describe --operation <KIND>` 的 `inspect[]` 只是导航提示，不是第二份判定表。
 
@@ -15,7 +15,7 @@
 1. **描述**：运行 `hfs describe`。需要单个 operation 或 query kind 时用对应的 `--operation` / `--query-kind` 查询。`hfs describe --operation` 只接受 operation kind；MCP 工具名走 `hfs describe --tool <NAME>` 或 `hfs tool schema <NAME>`。
 2. **读取状态**：用 `hfs capabilities <PROJECT>` 查看每个 track 的参数 `writable`、`disabled_reason`、`remedies[]` 与算法；用 `hfs query` 读取时间线、clip、take、MIDI、曲线等当前值；需要文件头信息时用 `hfs probe`。
 3. **预演**：把候选操作写成一个 operation 数组，运行 `hfs edit <PROJECT> --operations <FILE> --dry-run`；批处理清单运行 `hfs batch <MANIFEST> --check`。
-4. **执行**：只有预演 `verdict: "passed"` 才提交。执行时保留相同的 revision/CAS、路径权限与幂等语义。
+4. **执行**：看 `result.preflight.action`。`fix_first` 不得提交；`execute` 直接提交；`execute_and_verify` 可以提交，但 `unverified_steps` 是执行后的核对清单，逐项确认前不得报告成功。执行时保留相同的 revision/CAS、路径权限与幂等语义。
 5. **验证**：执行后读取新 revision 和受影响对象；有输出时用 `hfs verify` 检查产物清单，再重新读取状态确认结果。
 
 循环适用于任何任务。不要因为任务常见就跳过读取状态或预演。
@@ -34,10 +34,19 @@
 
 - `mode`：固定为 `semantic_preflight`。
 - `verdict`：`passed`、`blocked` 或 `incomplete`，三者互斥。
+- `action`：由 `verdict` 推导的执行决定：`execute`、`execute_and_verify` 或 `fix_first`。
 - `checked_steps`：真正经过语义检查的步骤数。
 - `unverified_steps[]`：未能证明的步骤，每项有 `job`、`step`、`reason`。
 
-只有 `passed` 表示当前请求已通过执行规划器的检查。`blocked` 表示已知有步骤会被当前状态或参数拒绝。`incomplete` 表示有步骤没有做语义预演（例如渲染、导出、报告或未知变量），**不等于通过**，不能当作成功或静默忽略。
+`verdict` 回答「证明得有多完整」；`action` 回答「现在该做什么」。只有 `action` 是执行判据：
+
+| verdict | action | 可提交？ | 执行前 / 后的义务 |
+| --- | --- | --- | --- |
+| `passed` | `execute` | 是 | 无 |
+| `incomplete` | `execute_and_verify` | 是（无已知阻断） | 逐项核对 `unverified_steps`；有输出则 `hfs verify`；全部确认前不得报告成功 |
+| `blocked` | `fix_first` | 否 | 按 `errors[].details.remedies` 修复并重新预演 |
+
+`blocked` 表示已知有步骤会被当前状态或参数拒绝。`incomplete` 表示有步骤没有做语义预演（例如渲染、导出、报告或未知变量），**不等于 passed**；`action: execute_and_verify` 明确允许尝试执行并规定事后验证义务。
 
 批处理中的 `hfs_edit` 在内存草稿上按顺序复用执行规划器；不渲染、不导出、不写报告、不写工程、不创建目录。其它步骤只做 schema 检查并标为未模拟。`checked` 与 `simulated` 字段区分这两种情况。
 

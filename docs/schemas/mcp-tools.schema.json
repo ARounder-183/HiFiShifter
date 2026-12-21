@@ -34,6 +34,27 @@
           "command"
         ],
         "type": "object"
+      },
+      "AgentPreflightContract": {
+        "additionalProperties": false,
+        "description": "Names of the fields in a semantic preflight report that carry the\nexecution decision. Field names are part of the contract, never translated.",
+        "properties": {
+          "action_field": {
+            "type": "string"
+          },
+          "unverified_field": {
+            "type": "string"
+          },
+          "verdict_field": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "verdict_field",
+          "action_field",
+          "unverified_field"
+        ],
+        "type": "object"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -49,6 +70,10 @@
       "guide": {
         "$ref": "#/$defs/AgentGuideRef"
       },
+      "preflight": {
+        "$ref": "#/$defs/AgentPreflightContract",
+        "description": "Where to read the semantic preflight verdict and the action it implies."
+      },
       "workflow": {
         "description": "Ordered, task-neutral loop stages. The entries are names, not commands.",
         "items": {
@@ -61,7 +86,8 @@
       "contract_version",
       "guide",
       "workflow",
-      "failure"
+      "failure",
+      "preflight"
     ],
     "title": "AgentContract",
     "type": "object"
@@ -162,6 +188,26 @@
   },
   "preflight": {
     "$defs": {
+      "PreflightAction": {
+        "description": "What the caller should do next after reading a semantic preflight.\n\n`verdict` answers \"how completely was this proven\"; `action` answers\n\"what may I do now\". Only `action` is an execution decision: an\n`incomplete` preflight may still be submitted, but every unverified step\nmust be checked after execution before success is reported.",
+        "oneOf": [
+          {
+            "const": "execute",
+            "description": "`verdict: passed` — submit directly.",
+            "type": "string"
+          },
+          {
+            "const": "execute_and_verify",
+            "description": "`verdict: incomplete` — submit, then verify every `unverified_steps` entry.",
+            "type": "string"
+          },
+          {
+            "const": "fix_first",
+            "description": "`verdict: blocked` — do not submit; fix the errors and preflight again.",
+            "type": "string"
+          }
+        ]
+      },
       "PreflightVerdict": {
         "description": "Three-valued outcome of a semantic preflight.",
         "oneOf": [
@@ -215,6 +261,10 @@
     "additionalProperties": false,
     "description": "Shared shape of `hfs edit --dry-run` success and `hfs batch --check` results.",
     "properties": {
+      "action": {
+        "$ref": "#/$defs/PreflightAction",
+        "description": "Derived from `verdict` by `PreflightReport::new`; never set separately."
+      },
       "checked_steps": {
         "format": "uint",
         "minimum": 0,
@@ -237,6 +287,7 @@
     "required": [
       "mode",
       "verdict",
+      "action",
       "checked_steps"
     ],
     "title": "PreflightReport",
