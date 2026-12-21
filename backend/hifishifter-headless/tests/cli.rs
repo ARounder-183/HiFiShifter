@@ -1230,7 +1230,9 @@ fn describe_operation_namespace_hint_points_at_the_tool_schema() {
 
     let detail = fx.run(&["describe", "--operation", "transform_curve"]);
     assert_eq!(detail.status, 0, "{}", detail.stdout);
-    let inspect = detail.json()["result"]["inspect"].as_array().unwrap().clone();
+    let detail_json = detail.json();
+    assert!(detail_json["result"]["schema"]["$defs"]["CurveTransform"].is_object());
+    let inspect = detail_json["result"]["inspect"].as_array().unwrap().clone();
     assert!(inspect.iter().any(|hint| hint["cli"] == "hfs capabilities <PROJECT>"));
     assert!(inspect.iter().any(|hint| hint["tool"] == "hfs_edit"));
 

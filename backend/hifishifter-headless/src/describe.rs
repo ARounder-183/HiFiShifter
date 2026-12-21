@@ -4,7 +4,8 @@
 //! exported contract schemas instead of being hand-copied, so adding a
 //! contract variant can never leave `hfs describe` silently behind.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use hifishifter_mcp::{AgentContract, InspectHint, Remedy};
 
@@ -125,6 +126,51 @@ pub fn curve_transforms() -> Vec<String> {
     curve_transforms_from(&hifishifter_mcp::server::export_contract_schemas())
 }
 
+/// Collect every `#/$defs/<name>` reference reachable from one schema value.
+fn collect_def_refs(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(name) = map
+                .get("$ref")
+                .and_then(Value::as_str)
+                .and_then(|reference| reference.strip_prefix("#/$defs/"))
+            {
+                out.push(name.to_string());
+            }
+            for item in map.values() {
+                collect_def_refs(item, out);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| collect_def_refs(item, out)),
+        _ => {}
+    }
+}
+
+/// The `$defs` closure reachable from `schema`: every definition whose name is
+/// referenced directly or transitively, in stable name order. This is what
+/// makes an operation detail self-contained: every `$ref` resolves inside the
+/// same object without `--with-schemas`.
+fn reachable_defs(schema: &Value, defs: &Value) -> Map<String, Value> {
+    let mut pending = Vec::new();
+    collect_def_refs(schema, &mut pending);
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        if let Some(definition) = defs.get(&name) {
+            collect_def_refs(definition, &mut pending);
+        }
+    }
+    let mut out = Map::new();
+    for name in seen {
+        if let Some(definition) = defs.get(&name) {
+            out.insert(name, definition.clone());
+        }
+    }
+    out
+}
+
 /// One `hfs_edit` operation branch plus its required fields and a skeleton example.
 pub fn operation_detail(name: &str) -> Result<Value, String> {
     let schemas = hifishifter_mcp::server::export_contract_schemas();
@@ -153,11 +199,16 @@ pub fn operation_detail(name: &str) -> Result<Value, String> {
         .map(|map| map.keys().cloned().collect())
         .unwrap_or_default();
     let example = schema_example(&branch, defs, 0);
+    let mut schema = branch;
+    let closure = reachable_defs(&schema, defs);
+    if !closure.is_empty() {
+        schema["$defs"] = Value::Object(closure);
+    }
     Ok(json!({
         "name": name,
         "required": required,
         "fields": fields,
-        "schema": branch,
+        "schema": schema,
         "example": example,
         "inspect": inspect_hints_for(name),
     }))
@@ -635,6 +686,52 @@ mod tests {
         assert!(detail["schema"]["properties"]["transform"].is_object());
         assert!(detail["example"].is_object());
         assert!(operation_detail("nope").is_err());
+    }
+
+    fn collect_refs(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(reference) = map.get("$ref").and_then(Value::as_str) {
+                    out.push(reference.to_string());
+                }
+                map.values().for_each(|item| collect_refs(item, out));
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect_refs(item, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn every_operation_schema_resolves_its_own_refs() {
+        for name in operations() {
+            let detail = operation_detail(&name).unwrap();
+            let schema = &detail["schema"];
+            let defs = &schema["$defs"];
+            let mut refs = Vec::new();
+            collect_refs(schema, &mut refs);
+            for reference in refs {
+                let definition = reference
+                    .strip_prefix("#/$defs/")
+                    .unwrap_or_else(|| panic!("{name}: unexpected $ref {reference}"));
+                assert!(defs.get(definition).is_some(), "{name}: unresolved $ref {reference}");
+            }
+        }
+    }
+
+    #[test]
+    fn transform_curve_operation_carries_the_curve_transform_definition() {
+        let detail = operation_detail("transform_curve").unwrap();
+        let defs = detail["schema"]["$defs"].as_object().expect("$defs closure");
+        assert!(defs.contains_key("CurveTransform"));
+        assert!(defs.contains_key("CurveAnchor"));
+        assert_eq!(defs["CurveTransform"]["oneOf"].as_array().unwrap().len(), 9);
+        // --with-schemas keeps its existing shape: tools[] still carries input_schema.
+        let with = describe_value(true, &DescribeEnv::default());
+        assert!(with["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool.get("input_schema").is_some()));
     }
 
     #[test]

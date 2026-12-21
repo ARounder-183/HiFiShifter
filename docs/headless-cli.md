@@ -106,7 +106,7 @@ hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schema
 ```
 
 - `--tool <NAME>`：只显示一个 MCP 工具的输入 Schema。
-- `--operation <NAME>`：按名字查看一个 `hfs_edit` 操作：Schema 分支、`required` 与示例。
+- `--operation <NAME>`：按名字查看一个 `hfs_edit` 操作：Schema 分支、`required` 与示例。`schema` 自带该分支可达的 `$defs` 闭包，所有 `$ref` 都能在同一个对象内解析（不需要 `--with-schemas`）。
 - `--query-kind <KIND>`：按名字查看一个 `hfs_query` 查询类型：字段与示例。
 - `--with-schemas`：在 `tools[]` 中内联完整输入 Schema（约 88 KB）。
 - `--check`：只读环境检查，报告 `workspace_exists` / `workspace_writable` / `models` / `settings`（不创建目录）。
