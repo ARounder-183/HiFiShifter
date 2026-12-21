@@ -149,8 +149,15 @@ pub enum McpErrorCode {
     InternalError,
     BatchSkipped,
     BatchFailed,
+    BatchPartial,
     PreflightBlocked,
     PreflightIncomplete,
+    RenderNotReady,
+    ClipRenderNotScheduled,
+    HistoryPositionInvalid,
+    HistorySnapshotMissing,
+    UnsupportedOutputFormat,
+    UserCurveTruncated,
 }
 
 impl McpErrorCode {
@@ -216,8 +223,15 @@ impl McpErrorCode {
             Self::InternalError => "INTERNAL_ERROR",
             Self::BatchSkipped => "BATCH_SKIPPED",
             Self::BatchFailed => "BATCH_FAILED",
+            Self::BatchPartial => "BATCH_PARTIAL",
             Self::PreflightBlocked => "PREFLIGHT_BLOCKED",
             Self::PreflightIncomplete => "PREFLIGHT_INCOMPLETE",
+            Self::RenderNotReady => "RENDER_NOT_READY",
+            Self::ClipRenderNotScheduled => "CLIP_RENDER_NOT_SCHEDULED",
+            Self::HistoryPositionInvalid => "HISTORY_POSITION_INVALID",
+            Self::HistorySnapshotMissing => "HISTORY_SNAPSHOT_MISSING",
+            Self::UnsupportedOutputFormat => "UNSUPPORTED_OUTPUT_FORMAT",
+            Self::UserCurveTruncated => "USER_CURVE_TRUNCATED",
         }
     }
 }

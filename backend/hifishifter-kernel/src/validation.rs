@@ -422,10 +422,18 @@ fn validate_curves(timeline: &TimelineState, findings: &mut Vec<ValidationFindin
         ];
         for (name, orig, edit) in pairs {
             if !orig.is_empty() && !edit.is_empty() && orig.len() != edit.len() {
-                push_error(
+                // Storage-window normalization (load boundary / next write)
+                // pads the analysis baseline to the user curve; it is not a
+                // user-fixable data error. Keep a diagnostic warning instead
+                // of blocking for_render_ready.
+                push_warning(
                     findings,
-                    "CURVE_LENGTH_MISMATCH",
-                    format!("{name}_orig has {} frames but {name}_edit has {}", orig.len(), edit.len()),
+                    "CURVE_WINDOW_NORMALIZED",
+                    format!(
+                        "{name}_orig has {} frames but {name}_edit has {}; the baseline will be normalized to the user-curve storage window",
+                        orig.len(),
+                        edit.len()
+                    ),
                     format!("{path}.{name}_edit"),
                     Some(root),
                 );

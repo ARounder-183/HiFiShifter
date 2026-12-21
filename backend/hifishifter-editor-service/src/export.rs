@@ -250,9 +250,11 @@ struct RenderedWav {
     path: PathBuf,
     bytes: u64,
     sha256: String,
+    channels: u16,
     peak: f64,
     clipped: u64,
     samples: u64,
+    pitch_edit_application: crate::mixdown::PitchEditApplicationReport,
 }
 
 fn wav_should_stream(format: AudioExportFormat, requested_bytes: u64) -> bool {
@@ -361,9 +363,11 @@ fn render_audio_atomic(
         path: target,
         bytes,
         sha256,
+        channels: mix_result.channels,
         peak,
         clipped,
         samples,
+        pitch_edit_application: mix_result.pitch_edit_application,
     })
 }
 
@@ -504,6 +508,8 @@ fn render_wav_streaming_target(
 
     let mut peak = 0.0f32;
     let mut clipped = 0u64;
+    let mut pitch_edit_application =
+        crate::mixdown::PitchEditApplicationReport::new(apply_pitch_edit);
     let mut position = 0u64;
     while position < total_frames {
         if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
@@ -546,6 +552,7 @@ fn render_wav_streaming_target(
                     )
                 }
             })?;
+        pitch_edit_application.merge(&chunk_result.pitch_edit_application);
         if chunk_result.sample_rate != sample_rate || chunk_result.channels != channels {
             return Err(Failure::new(
                 McpErrorCode::SaveFailed.as_str(),
@@ -604,13 +611,16 @@ fn render_wav_streaming_target(
         ));
     }
     path_safety::publish_temp_path(state, target, temp_path, overwrite)?;
+    pitch_edit_application.finalize();
     Ok(RenderedWav {
         path: target.to_path_buf(),
         bytes,
         sha256,
+        channels,
         peak: peak as f64,
         clipped,
         samples: total_frames,
+        pitch_edit_application,
     })
 }
 
@@ -758,6 +768,12 @@ pub fn execute_export(
     let mut selected = snapshot.clone();
     let participating = preview::isolate_preview_tracks(&mut selected, &track_ids)?;
     let missing = missing_media(&selected);
+    if apply_pitch_edit {
+        crate::render_guard::require_render_ready(
+            &selected,
+            Some((request.start_sec, request.end_sec)),
+        )?;
+    }
     let split_dir = match &request.split_tracks_dir {
         Some(raw) => Some(path_safety::ensure_allowed_directory(
             control,
@@ -875,6 +891,16 @@ pub fn execute_export(
                 "output_path": path_safety::path_string(&rendered.path),
                 "bytes": rendered.bytes,
                 "sha256": rendered.sha256,
+                "format": export_format,
+                "sample_rate": sample_rate,
+                "channels": rendered.channels,
+                "frames": rendered.samples,
+                "pitch_edit_application": rendered.pitch_edit_application,
+                "warnings": crate::render_guard::output_warnings(
+                    &rendered.pitch_edit_application,
+                    rendered.peak,
+                    rendered.clipped,
+                ),
             }));
         }
     }
@@ -918,12 +944,18 @@ pub fn execute_export(
     } else {
         None
     };
+    let warnings = crate::render_guard::output_warnings(
+        &rendered.pitch_edit_application,
+        rendered.peak,
+        rendered.clipped,
+    );
     Ok(json!({
         "ok": true,
         "snapshot_revision": revision,
         "start_sec": request.start_sec,
         "end_sec": request.end_sec,
         "sample_rate": sample_rate,
+        "channels": rendered.channels,
         "format": export_format,
         "quality": request.quality,
         "duration_sec": request.end_sec - request.start_sec,
@@ -938,9 +970,12 @@ pub fn execute_export(
         "peak_dbfs": if rendered.peak > 0.0 { Some(20.0 * rendered.peak.log10()) } else { None },
         "clipped_samples": rendered.clipped,
         "sample_frames_exported": rendered.samples,
+        "frames": rendered.samples,
         "last_word": last_word,
         "last_clip": last_clip,
         "apply_pitch_edit": apply_pitch_edit,
+        "pitch_edit_application": rendered.pitch_edit_application,
+        "warnings": warnings,
         "project_copy": project_copy,
     }))
 }

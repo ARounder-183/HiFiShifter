@@ -738,6 +738,10 @@ pub fn finalize_timeline_for_session(
     // 张力/气声曲线存在但开关未开 ⇒ 自动置位开关（否则会静默失去效果，见该函数说明）。
     // 传入版本号以**只跑一次**：见该函数的 one-shot 说明。
     tl.migrate_legacy_breath_separation(project_file_version);
+    // User curve storage outlives the current project window. Normalize the
+    // analysis baseline to the same storage window in memory (lossless; the
+    // saved file is only rewritten on the next explicit save).
+    tl.normalize_curve_storage_windows();
     // 归一化轨道顺序（Vec 顺序 == 显示顺序）与 Tempo Map（排序/钳制/补 0 点）。
     tl.normalize_track_vec();
     tl.normalize_tempo_map();

@@ -886,6 +886,16 @@ pub async fn run(
                     "is_bound": true
                 })
             };
+            let history = state.history_state_json();
+            let history_context = json!({
+                "position": history.get("position").cloned().unwrap_or(Value::Null),
+                "undo_depth": history.get("undoDepth").cloned().unwrap_or(Value::Null),
+                "redo_depth": history.get("redoDepth").cloned().unwrap_or(Value::Null),
+                "can_undo_agent": history.get("canUndoAgent").cloned().unwrap_or(json!(false)),
+                "can_redo_agent": history.get("canRedoAgent").cloned().unwrap_or(json!(false)),
+                "scope": "session",
+                "session_id": session.id,
+            });
             let mut context_value = json!({
                 "ok": true,
                 "instance_id": instance,
@@ -909,6 +919,7 @@ pub async fn run(
                 "discovery_dir": discovery_dir().map(|p| p.to_string_lossy().into_owned()),
                 "workspace": workspace::status(control, &session),
                 "preview_transport": "local_wav_files_only",
+                "history": history_context,
                 "next_actions": [
                     "hfs_get_edit_capabilities",
                     "hfs_query",
@@ -1414,7 +1425,18 @@ pub async fn run(
                 }
                 QueryKind::Settings => settings(state),
                 QueryKind::Playback => host.playback_state()?,
-                QueryKind::History => state.history_state_json(),
+                QueryKind::History => {
+                    let mut history = state.history_state_json();
+                    if let Some(object) = history.as_object_mut() {
+                        object
+                            .entry("scope".to_string())
+                            .or_insert_with(|| json!("session"));
+                        object
+                            .entry("session_id".to_string())
+                            .or_insert_with(|| json!(host.session_id()));
+                    }
+                    history
+                }
                 QueryKind::Render => {
                     build_render_status(state, &snapshot, q.clip_id.as_deref(), offset, limit)
                 }
@@ -1747,18 +1769,58 @@ pub async fn run(
                     "next_action": "Show this step to the user; retry with allow_human_undo=true only if they explicitly approve."
                 })));
             }
-            let payload = state.set_history_position_guarded(
+            let outcome = state.set_history_position_guarded(
                 target,
                 intent,
                 Some((&request.expected_revision, instance)),
             );
-            if !payload.ok {
-                return Err(conflict());
-            }
-            let rev = current_revision(state, instance);
+            let rev = match outcome {
+                crate::host::HistoryJumpOutcome::Applied { revision } => {
+                    revision
+                }
+                crate::host::HistoryJumpOutcome::RevisionConflict {
+                    expected,
+                    current,
+                } => {
+                    return Err(Failure::new(
+                        McpErrorCode::RevisionConflict.as_str(),
+                        "The project changed. Read current context and retry with a new idempotency key.",
+                    )
+                    .with_details(json!({
+                        "expected_revision": expected,
+                        "current_revision": current,
+                    })));
+                }
+                crate::host::HistoryJumpOutcome::Empty => {
+                    return Err(Failure::new(
+                        McpErrorCode::HistoryEmpty.as_str(),
+                        "the history has no states to undo or redo",
+                    ));
+                }
+                crate::host::HistoryJumpOutcome::InvalidPosition => {
+                    return Err(Failure::new(
+                        McpErrorCode::HistoryPositionInvalid.as_str(),
+                        "the requested history position is out of range or is already current",
+                    )
+                    .with_details(json!({
+                        "target_position": target,
+                        "action": match request.action {
+                            HistoryAction::Undo => "undo",
+                            HistoryAction::Redo => "redo",
+                        },
+                    })));
+                }
+                crate::host::HistoryJumpOutcome::SnapshotMissing => {
+                    return Err(Failure::new(
+                        McpErrorCode::HistorySnapshotMissing.as_str(),
+                        "the requested history state has no materialized snapshot",
+                    )
+                    .with_details(json!({ "target_position": target })));
+                }
+            };
             host.notify_project_changed(&rev);
             Ok(json!({
-                "ok": payload.ok,
+                "ok": true,
                 "revision": rev,
                 "undone_step": {
                     "source": step_source.as_str(),
@@ -2254,7 +2316,24 @@ fn execute_edit(
         state.audio_engine_update_timeline(&tl);
     }
 
-    let (new_rev, new_scopes) = {
+    // Post-commit analysis is part of the same commit boundary. In headless
+    // it runs synchronously and may migrate/pad curves; the authoritative
+    // revision must therefore be computed after it, never before it.
+    let (new_rev, new_scopes) = if committed {
+        hifishifter_kernel::hnsep_onnx::clear_separation_cache();
+        for root in &roots {
+            host.schedule_pitch_analysis(root);
+        }
+        let (rev, scopes) = {
+            let tl = state.timeline().lock().unwrap_or_else(|e| e.into_inner());
+            (
+                stamp(state, &tl, instance),
+                scope::compute_scope_revisions(state, &tl, instance),
+            )
+        };
+        host.notify_project_changed(&rev);
+        (rev, scopes)
+    } else {
         let tl = state.timeline().lock().unwrap_or_else(|e| e.into_inner());
         (
             stamp(state, &tl, instance),
@@ -2262,11 +2341,6 @@ fn execute_edit(
         )
     };
     if committed {
-        hifishifter_kernel::hnsep_onnx::clear_separation_cache();
-        for root in roots {
-            host.schedule_pitch_analysis(&root);
-        }
-        host.notify_project_changed(&new_rev);
         let seq = control
             .next_audit_seq
             .fetch_add(1, Ordering::Relaxed)
@@ -2606,6 +2680,9 @@ async fn execute_wait(
     let started = Instant::now();
     let deadline = started + Duration::from_millis(timeout_ms);
     let mut retried = false;
+    let mut render_rendered_now = 0usize;
+    let mut render_reused = 0usize;
+    let mut render_elapsed_ms = 0u64;
     loop {
         let mut snapshot = state.timeline().lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2646,7 +2723,8 @@ async fn execute_wait(
         }
 
         if request.targets.contains(&WaitTarget::ClipRender) {
-            let auto_bg = state.ui_settings().auto_background_render;
+            let auto_bg = state.ui_settings().auto_background_render
+                || state.surface() == hifishifter_mcp::McpSurface::Headless;
             let allowed_tracks: Option<HashSet<String>> = request.track_ids.as_ref().map(|tids| {
                 let mut s = HashSet::new();
                 for tid in tids {
@@ -2656,78 +2734,66 @@ async fn execute_wait(
                 }
                 s
             });
-            let manager = hifishifter_kernel::clip_rendering_state::global_clip_rendering_state()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let mut blockers = Vec::new();
-            let mut pending_clips = Vec::new();
-            let mut failed_clips = Vec::new();
-            let mut ready_clips = 0usize;
-            for clip in &snapshot.clips {
-                if let Some(cids) = &request.clip_ids {
-                    if !cids.contains(&clip.id) {
-                        continue;
-                    }
-                } else if let Some(tset) = &allowed_tracks {
-                    if !tset.contains(&clip.track_id) {
-                        continue;
-                    }
-                }
-                let needed = hifishifter_kernel::pitch_editing::does_clip_need_processor_render(
-                    &snapshot,
-                    clip,
-                    clip.start_sec,
-                );
-                if !needed {
-                    ready_clips += 1;
-                    continue;
-                }
-                match manager
-                    .get_state(&clip.id)
-                    .map(|i| (&i.state, i.error.clone()))
-                {
-                    Some((
-                        hifishifter_kernel::clip_rendering_state::ClipRenderingState::Ready,
-                        _,
-                    )) => {
-                        ready_clips += 1;
-                    }
-                    Some((
-                        hifishifter_kernel::clip_rendering_state::ClipRenderingState::Failed,
-                        err,
-                    )) => {
-                        failed_clips.push(json!({ "clip_id": clip.id, "error": err }));
-                    }
-                    _ => {
-                        let reason = if !auto_bg {
-                            "background_disabled"
-                        } else {
-                            match manager.get_state(&clip.id).map(|i|i.state) {
-                            None=>"not_queued",
-                            Some(hifishifter_kernel::clip_rendering_state::ClipRenderingState::Rendering)=>"rendering",
-                            _=>"pending",
-                        }
-                        };
-                        blockers.push(json!({"clip_id":clip.id,"reason":reason}));
-                        pending_clips.push(clip.id.clone());
-                    }
-                }
-            }
-            // Terminal failure stops waiting immediately so Agents do not hang until timeout.
-            let settled = pending_clips.is_empty() || !failed_clips.is_empty() || !auto_bg;
-            if !settled {
+            let clip_filter: Option<HashSet<String>> = request
+                .clip_ids
+                .as_ref()
+                .map(|ids| ids.iter().cloned().collect());
+            let readiness = hifishifter_kernel::clip_render::render_readiness(
+                &snapshot,
+                clip_filter.as_ref(),
+                allowed_tracks.as_ref(),
+                None,
+            );
+            let pending_clips: Vec<String> = readiness
+                .pending_clips
+                .iter()
+                .map(|blocker| blocker.clip_id.clone())
+                .collect();
+            let mut failed_clips: Vec<Value> = readiness
+                .failed_clips
+                .iter()
+                .map(|blocker| {
+                    json!({
+                        "clip_id": blocker.clip_id,
+                        "error": blocker.error,
+                    })
+                })
+                .collect();
+            let blockers: Vec<Value> = readiness
+                .pending_clips
+                .iter()
+                .map(|blocker| {
+                    json!({
+                        "clip_id": blocker.clip_id,
+                        "reason": if !auto_bg { "background_disabled" } else { blocker.reason.as_str() },
+                    })
+                })
+                .collect();
+            let ready_clips = readiness.ready_clips
+                + readiness.evaluated_clips.saturating_sub(readiness.required_clips.len());
+            if !readiness.ready {
                 all_ready = false;
             }
             status["clip_render"] = json!({
-                "ready": pending_clips.is_empty() && failed_clips.is_empty(),
-                "blockers":blockers,
-                "recovery":if !failed_clips.is_empty() {"inspect_failed_clip_media_and_algorithm"} else if pending_clips.is_empty() {"none"} else if !auto_bg {"enable_background_render_or_render_preview"} else {"check_pitch_analysis_then_retry_or_render_preview"},
+                "ready": readiness.ready,
+                "blockers": blockers,
+                "recovery": if !failed_clips.is_empty() {
+                    "inspect_failed_clip_media_and_algorithm"
+                } else if pending_clips.is_empty() {
+                    "none"
+                } else if !auto_bg {
+                    "enable_background_render_or_render_preview"
+                } else {
+                    "check_pitch_analysis_then_retry_or_render_preview"
+                },
                 "ready_clips": ready_clips,
                 "pending_clips": pending_clips,
                 "failed_clips": failed_clips,
                 "auto_background_render": auto_bg,
+                "rendered_now": render_rendered_now,
+                "reused": render_reused,
+                "elapsed_ms": render_elapsed_ms,
             });
-            drop(manager);
             if !pending_clips.is_empty()
                 && auto_bg
                 && !retried
@@ -2735,10 +2801,31 @@ async fn execute_wait(
                 && failed_clips.is_empty()
             {
                 retried = true;
-                host.ensure_render();
-            }
-            if !pending_clips.is_empty() && !auto_bg {
-                all_ready = false;
+                match host.ensure_render(cancel.map(|flag| flag.as_ref())) {
+                    Ok(report) => {
+                        render_rendered_now += report.rendered;
+                        render_reused += report.reused;
+                        render_elapsed_ms += report.elapsed_ms;
+                        for failure in &report.failed {
+                            // The next loop reads the terminal state; keep the
+                            // report in the status even if the loop exits now.
+                            if !failed_clips.iter().any(|item| {
+                                item.get("clip_id").and_then(Value::as_str)
+                                    == Some(failure.clip_id.as_str())
+                            }) {
+                                failed_clips.push(json!({
+                                    "clip_id": failure.clip_id,
+                                    "error": failure.error,
+                                }));
+                            }
+                        }
+                        status["clip_render"]["failed_clips"] = json!(failed_clips);
+                        if !report.failed.is_empty() {
+                            status["clip_render"]["ready"] = json!(false);
+                        }
+                    }
+                    Err(failure) => return Err(failure),
+                }
             }
         }
 
@@ -3112,4 +3199,3 @@ fn build_render_status(
 pub fn revision_for_history(state: &dyn EditorHost, tl: &TimelineState, instance: &str) -> String {
     stamp(state, tl, instance)
 }
-

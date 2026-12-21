@@ -18,6 +18,17 @@ fn read_path_key_invalidation_enabled() -> bool {
         .is_some_and(|raw| matches!(raw.trim(), "1" | "true" | "TRUE" | "True"))
 }
 
+/// Pad/trim one `(orig, edit)` pair to the same storage window without ever
+/// shrinking user-authored frames. `edit` only grows; `orig` is a cache and is
+/// made exactly as long as the window (padding with the no-value sentinel 0).
+fn normalize_curve_pair(orig: &mut Vec<f32>, edit: &mut Vec<f32>, target: usize) {
+    if edit.len() < target {
+        edit.resize(target, 0.0);
+    }
+    let storage_target = target.max(edit.len());
+    orig.resize(storage_target, 0.0);
+}
+
 impl TimelineState {
     /// 投影变了（clip 集合 / 几何 / 源身份 / 方向 / Loop）⇒ 原线缓存作废。
     ///
@@ -744,6 +755,41 @@ impl TimelineState {
         (frames as usize).max(1)
     }
 
+    /// The storage window for user curves on one root.
+    ///
+    /// The project length is a *view* over the curve, not its storage limit.
+    /// User edits (`pitch_edit` / `tension_edit`) may outlive the current
+    /// project window; analysis baselines (`*_orig`) are then padded to the
+    /// same storage window instead of forcing the user data to shrink.
+    pub fn curve_window_frames_for_root(
+        &self,
+        root_track_id: &str,
+        frame_period_ms: f64,
+    ) -> usize {
+        let target = self.target_param_frames(frame_period_ms);
+        self.params_by_root_track
+            .get(root_track_id)
+            .map(|entry| {
+                target
+                    .max(entry.pitch_edit.len())
+                    .max(entry.tension_edit.len())
+            })
+            .unwrap_or(target)
+    }
+
+    /// Losslessly normalize all root curve pairs to their storage window.
+    /// Called at the session-load boundary and before validation copies.
+    pub fn normalize_curve_storage_windows(&mut self) {
+        let fp = self.frame_period_ms();
+        for root in self.params_by_root_track.keys().cloned().collect::<Vec<_>>() {
+            let target = self.curve_window_frames_for_root(&root, fp);
+            if let Some(entry) = self.params_by_root_track.get_mut(&root) {
+                normalize_curve_pair(&mut entry.pitch_orig, &mut entry.pitch_edit, target);
+                normalize_curve_pair(&mut entry.tension_orig, &mut entry.tension_edit, target);
+            }
+        }
+    }
+
     /// 确保某个根的参数条目存在，并把**存储**长度补齐到当前工程长度。
     ///
     /// 【这里**不**再比较缓存键 —— 读路径必须无副作用（I7）】
@@ -806,44 +852,12 @@ impl TimelineState {
             }
         }
 
-        /// 只增长、**绝不截断**。
-        ///
-        /// 【为什么必须去掉截断】数组长度是**存储**，工程时长是**几何**。让几何去裁剪
-        /// 数据，等于"把最后一个 clip 往左拖一格，整条轨的参数线就短一格" —— 而那条
-        /// 线是用户画的东西，不是可以随窗口变小的缓存。
-        ///
-        /// 【它为什么会命中"编辑 clip 就重置"】`target` 来自 `project_duration_sec()`，
-        /// 而把最后一个 clip 左移 / 裁短都会让它变小 ⇒ `pitch_edit` / `tension_edit` /
-        /// 所有 `extra_curves` 一起被截断，且**移回去也补不回来**（只补 `fill`）。
-        ///
-        /// 【渲染窗口怎么办】裁剪是**读取方**的事：合成只看它需要的那一段。存储保持
-        /// 单调，才可能让"改回去"恢复原样。
-        #[allow(clippy::ptr_arg)]
-        fn resize_curve(v: &mut Vec<f32>, target: usize, fill: f32) {
-            if v.len() < target {
-                v.extend(std::iter::repeat_n(fill, target - v.len()));
-            }
-        }
-
-        /// 分析产物的缩放：**两端都裁**，长度恒等于本轮窗口。
-        #[allow(clippy::ptr_arg)]
-        fn resize_exact(v: &mut Vec<f32>, target: usize, fill: f32) {
-            if v.len() < target {
-                v.extend(std::iter::repeat_n(fill, target - v.len()));
-            } else if v.len() > target {
-                v.truncate(target);
-            }
-        }
-
-        // 【为什么分析产物与用户曲线用两种缩放】`*_orig` 是**缓存**（分析结果），
-        // 它的长度必须等于本轮窗口 —— 分析调度与门禁都按 `pitch_orig.len() == target`
-        // 判"是否最新"，截断与补零都是正确语义。
-        //
-        // `*_edit` 是**用户数据**，只能增长（见 `resize_curve` 的说明）。
-        resize_exact(&mut entry.pitch_orig, target, 0.0);
-        resize_curve(&mut entry.pitch_edit, target, 0.0);
-        resize_exact(&mut entry.tension_orig, target, 0.0);
-        resize_curve(&mut entry.tension_edit, target, 0.0);
+        // 【存储窗口 ≠ 工程窗口】`target` 只是工程长度对应的帧数。用户曲线
+        // 可能因为历史编辑保留更长的尾部；分析基线必须跟着同一存储窗口补齐，
+        // 绝不能反过来把用户帧截短。`normalize_curve_pair` 只让 edit 增长，
+        // orig 则精确对齐存储窗口（0 = 无值哨兵）。
+        normalize_curve_pair(&mut entry.pitch_orig, &mut entry.pitch_edit, target);
+        normalize_curve_pair(&mut entry.tension_orig, &mut entry.tension_edit, target);
 
         // 【读路径不得改值】旧格式的「pitch_edit = pitch_orig 全量副本」迁移已经
         // 搬到加载边界（`TimelineState::migrate_legacy_dense_pitch_edit`）。这里
@@ -1167,5 +1181,49 @@ mod tests {
         let mut timeline = seeded();
         timeline.clips[1].muted = true;
         assert_eq!(timeline.invalidate_pitch_caches_for_projection_change(), 1);
+    }
+
+    #[test]
+    fn shortening_project_length_preserves_user_curve_storage() {
+        let mut timeline = TimelineState::default();
+        timeline.project_sec = 0.08; // 16 frames at 5 ms
+        timeline.params_by_root_track.insert(
+            "track_main".to_string(),
+            TrackParamsState {
+                frame_period_ms: 5.0,
+                pitch_orig: vec![1.0; 12],
+                pitch_edit: vec![2.0; 20],
+                tension_orig: vec![3.0; 12],
+                tension_edit: vec![4.0; 20],
+                pitch_edit_user_modified: true,
+                ..Default::default()
+            },
+        );
+        timeline.ensure_params_for_root("track_main");
+        let entry = &timeline.params_by_root_track["track_main"];
+        assert_eq!(entry.pitch_edit.len(), 20);
+        assert_eq!(entry.pitch_orig.len(), 20, "analysis baseline pads to the user window");
+        assert_eq!(&entry.pitch_orig[..12], &[1.0; 12]);
+        assert!(entry.pitch_orig[12..].iter().all(|value| *value == 0.0));
+        assert_eq!(entry.tension_edit.len(), 20);
+        assert_eq!(entry.tension_orig.len(), 20);
+
+        timeline.project_sec = 0.04; // shrink to 8 frames; user data must survive
+        timeline.ensure_params_for_root("track_main");
+        let entry = &timeline.params_by_root_track["track_main"];
+        assert_eq!(entry.pitch_edit.len(), 20);
+        assert_eq!(entry.pitch_orig.len(), 20);
+        assert_eq!(entry.tension_edit.len(), 20);
+        assert_eq!(entry.tension_orig.len(), 20);
+
+        // A raw legacy mismatch is a normalizable diagnostic, never an error.
+        let mut legacy = timeline.clone();
+        legacy.params_by_root_track.get_mut("track_main").unwrap().pitch_orig.truncate(12);
+        let report = crate::validation::validate_timeline(&legacy);
+        assert_eq!(report.summary.errors, 0);
+        assert!(report.findings.iter().any(|finding| {
+            finding.code == "CURVE_WINDOW_NORMALIZED"
+                && finding.severity == crate::validation::Severity::Warning
+        }));
     }
 }

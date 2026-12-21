@@ -17,11 +17,28 @@ use serde_json::Value;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-/// Result of a guarded history jump: the App returns a full timeline payload,
-/// the executor only needs to know whether the jump was accepted.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct HistoryJumpOutcome {
-    pub ok: bool,
+/// Result of a guarded history jump, preserving the reason a jump was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryJumpOutcome {
+    /// The jump committed; `revision` is the post-jump authoritative revision.
+    Applied { revision: String },
+    /// The caller's expected revision did not match the live timeline.
+    RevisionConflict { expected: String, current: String },
+    /// There is no history state to move from/to.
+    Empty,
+    /// The target index is out of range or is already the current position.
+    InvalidPosition,
+    /// The target record exists but has no materialized snapshot.
+    SnapshotMissing,
+}
+
+impl HistoryJumpOutcome {
+    pub fn applied_revision(&self) -> Option<&str> {
+        match self {
+            Self::Applied { revision } => Some(revision),
+            _ => None,
+        }
+    }
 }
 
 /// Which readiness barrier a host should satisfy.
@@ -82,7 +99,22 @@ pub trait EditorHost: Send + Sync {
     fn notify_notebook_changed(&self, revision: &str);
     fn schedule_pitch_analysis(&self, root_track_id: &str);
     fn request_clip_pitch_analysis(&self);
-    fn ensure_render(&self) {}
+    /// Ensure this host can make pending clip renders progress. The default is
+    /// a structured capability failure — a host that does not implement render
+    /// must never look like a host whose render is merely pending.
+    fn ensure_render(
+        &self,
+        _cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<hifishifter_kernel::clip_render::ClipRenderReport, Failure> {
+        Err(Failure::new(
+            hifishifter_mcp::McpErrorCode::McpHostCapabilityUnavailable.as_str(),
+            "this host cannot schedule clip rendering",
+        )
+        .with_details(serde_json::json!({
+            "capability": "clip_render",
+            "next_action": "Use a host that supports clip rendering (the App or the headless hfs surface)."
+        })))
+    }
     fn request_view(&self, request: ViewRequest) -> Value;
     fn transport(&self, request: &TransportRequest) -> Value;
     fn playback_state(&self) -> Result<Value, Failure>;

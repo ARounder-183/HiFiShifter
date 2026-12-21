@@ -1284,7 +1284,29 @@ pub fn apply(
             }
             Operation::SetProjectLength { seconds } => {
                 finite(*seconds, 0.01, 86400.0, "seconds")?;
-                lock(&draft).set_project_length(*seconds);
+                let mut tl = lock(&draft);
+                let user_curve_frames = |timeline: &TimelineState| {
+                    timeline
+                        .params_by_root_track
+                        .values()
+                        .map(|params| params.pitch_edit.len().max(params.tension_edit.len()))
+                        .max()
+                        .unwrap_or(0)
+                };
+                let before_frames = user_curve_frames(&tl);
+                tl.set_project_length(*seconds);
+                let after_frames = user_curve_frames(&tl);
+                drop(tl);
+                operation_receipts.push(json!({
+                    "kind": "set_project_length",
+                    "operation": "set_project_length",
+                    "requested_seconds": seconds,
+                    "curve_window": {
+                        "before_frames": before_frames,
+                        "after_frames": after_frames,
+                        "user_curve_truncated": after_frames < before_frames,
+                    },
+                }));
             }
             Operation::SetParamBlocks { track_id, layout } => {
                 let mut tl = lock(&draft);

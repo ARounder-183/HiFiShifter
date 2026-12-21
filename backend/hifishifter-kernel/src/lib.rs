@@ -165,6 +165,7 @@ pub mod midi_preview;
 pub mod midi_take;
 
 // ── 渲染与缓存 ──────────────────────────────────────────────────────────────
+pub mod clip_render;
 pub mod mixdown;
 pub mod render_cache;
 pub mod render_key;

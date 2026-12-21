@@ -73,9 +73,12 @@ pub fn execute_render_preview(
             "workspace and output_wav_path are mutually exclusive",
         ));
     }
-    let mut warnings: Vec<&'static str> = Vec::new();
+    let mut warnings: Vec<Value> = Vec::new();
     if request.include_audio == Some(true) {
-        warnings.push("include_audio_ignored_local_files_only");
+        warnings.push(crate::render_guard::warning(
+            "INCLUDE_AUDIO_IGNORED_LOCAL_FILES_ONLY",
+            json!({}),
+        ));
     }
     let explicit_output = request
         .output_wav_path
@@ -157,6 +160,13 @@ pub fn execute_render_preview(
         }
     }
 
+    if apply_pitch_edit {
+        crate::render_guard::require_render_ready(
+            &preview_tl,
+            Some((request.start_sec, request.end_sec)),
+        )?;
+    }
+
     let boundary_times = collect_window_boundaries(&preview_tl, request.start_sec, request.end_sec);
     let cache_stats = Arc::new(crate::mixdown::MixdownCacheStats::default());
     let opts = crate::mixdown::MixdownOptions {
@@ -173,9 +183,13 @@ pub fn execute_render_preview(
         cache_stats: Some(cache_stats.clone()),
     };
 
-    let (out_rate, out_channels, duration_sec, mut interleaved) =
-        crate::mixdown::render_mixdown_interleaved(&preview_tl, opts)
-            .map_err(|e| Failure::new("PREVIEW_RENDER_FAILED", e))?;
+    let mixdown = crate::mixdown::render_mixdown_interleaved_detailed(&preview_tl, opts)
+        .map_err(|e| Failure::new("PREVIEW_RENDER_FAILED", e))?;
+    let out_rate = mixdown.sample_rate;
+    let out_channels = mixdown.channels;
+    let duration_sec = mixdown.duration_sec;
+    let mut interleaved = mixdown.samples;
+    let pitch_edit_application = mixdown.pitch_edit_application;
 
     let mut midi_monitor_included = false;
     let mut midi_monitor_clip_ids: Vec<String> = Vec::new();
@@ -221,6 +235,13 @@ pub fn execute_render_preview(
         request.start_sec,
         &boundary_times,
     );
+    let mut output_warnings = crate::render_guard::output_warnings(
+        &pitch_edit_application,
+        metrics["peak_linear"].as_f64().unwrap_or(0.0),
+        metrics["clipped_samples"].as_u64().unwrap_or(0),
+    );
+    output_warnings.extend(warnings);
+    let warnings = output_warnings;
 
     let (reused, stored) = cache_stats.snapshot();
     let mut job: Option<PreviewJob> = if explicit_output.is_none() {
@@ -308,6 +329,7 @@ pub fn execute_render_preview(
         "sample_rate": out_rate,
         "channels": out_channels,
         "apply_pitch_edit": apply_pitch_edit,
+        "pitch_edit_application": pitch_edit_application,
         "include_midi_monitor": midi_monitor_included,
         "midi_monitor_clip_ids": midi_monitor_clip_ids,
         "output_wav_path": workspace::path_string(&written.path),
@@ -704,6 +726,7 @@ pub struct RenderedPreviewWindow {
     pub channels: u16,
     pub duration_sec: f64,
     pub metrics: Value,
+    pub pitch_edit_application: crate::mixdown::PitchEditApplicationReport,
 }
 
 pub fn render_preview_window(
@@ -729,9 +752,12 @@ pub fn render_preview_window(
         gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
         cache_stats: Some(cache_stats),
     };
-    let (out_rate, out_channels, duration_sec, interleaved) =
-        crate::mixdown::render_mixdown_interleaved(timeline, opts)
-            .map_err(|e| Failure::new("PREVIEW_RENDER_FAILED", e))?;
+    let mixdown = crate::mixdown::render_mixdown_interleaved_detailed(timeline, opts)
+        .map_err(|e| Failure::new("PREVIEW_RENDER_FAILED", e))?;
+    let out_rate = mixdown.sample_rate;
+    let out_channels = mixdown.channels;
+    let duration_sec = mixdown.duration_sec;
+    let interleaved = mixdown.samples;
     let metrics = compute_acoustic_metrics(
         &interleaved,
         out_rate,
@@ -745,6 +771,7 @@ pub fn render_preview_window(
         channels: out_channels,
         duration_sec,
         metrics,
+        pitch_edit_application: mixdown.pitch_edit_application,
     })
 }
 
@@ -980,9 +1007,12 @@ where
             "workspace and output_wav_path are mutually exclusive",
         ));
     }
-    let mut warnings: Vec<&'static str> = Vec::new();
+    let mut warnings: Vec<Value> = Vec::new();
     if request.include_audio == Some(true) {
-        warnings.push("include_audio_ignored_local_files_only");
+        warnings.push(crate::render_guard::warning(
+            "INCLUDE_AUDIO_IGNORED_LOCAL_FILES_ONLY",
+            json!({}),
+        ));
     }
 
     let base_tl = snapshot.clone();
@@ -1074,6 +1104,19 @@ where
                 format!("duplicate group_id '{group_id}'"),
             ));
         }
+    }
+
+    // Preflight every group before creating output files. The plan projection
+    // is read-only, so checking here cannot consume a stored plan.
+    for spec in &specs {
+        let mut group_tl = match spec.3.as_deref() {
+            Some(plan_id) => apply_plan(plan_id)?,
+            None => base_tl.clone(),
+        };
+        if let Some(ids) = spec.2.as_deref() {
+            isolate_preview_tracks(&mut group_tl, ids)?;
+        }
+        crate::render_guard::require_render_ready(&group_tl, Some((start_sec, end_sec)))?;
     }
 
     let overwrite = request.overwrite == Some(true);
@@ -1182,6 +1225,7 @@ where
                 ids
             }
         };
+        crate::render_guard::require_render_ready(&group_tl, Some((start_sec, end_sec)))?;
         let window = render_preview_window(&group_tl, start_sec, end_sec, sample_rate, true, cancel)?;
         Ok((participating, window))
     };
@@ -1286,6 +1330,20 @@ where
             "matched_peak_linear": matched_peak,
             "matched_clipped_samples": matched_clipped,
         });
+        let group_warnings = crate::render_guard::output_warnings(
+            &window.pitch_edit_application,
+            window
+                .metrics
+                .get("peak_linear")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            window
+                .metrics
+                .get("clipped_samples")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+        );
+        warnings.extend(group_warnings.clone());
         let group_value = json!({
             "group_id": &spec.0,
             "label": &spec.1,
@@ -1301,6 +1359,8 @@ where
             "bytes": written.bytes,
             "sha256": written.sha256,
             "reel_start_frame": reel_start_frame,
+            "pitch_edit_application": &window.pitch_edit_application,
+            "warnings": group_warnings,
         });
         manifest_files.push(group_value.clone());
         groups.push(group_value);
@@ -1503,7 +1563,11 @@ mod tests {
         assert_eq!(rendered["sample_format"], "wav_float32");
         assert_eq!(
             rendered["warnings"],
-            json!(["include_audio_ignored_local_files_only"])
+            json!([{
+                "code": "INCLUDE_AUDIO_IGNORED_LOCAL_FILES_ONLY",
+                "severity": "warning",
+                "details": {}
+            }])
         );
         let wav_path = rendered["output_wav_path"].as_str().unwrap();
         let bytes = fs::read(wav_path).unwrap();
@@ -1595,7 +1659,11 @@ mod tests {
         assert_eq!(compared["reel_gap_ms"], 250);
         assert_eq!(
             compared["warnings"],
-            json!(["include_audio_ignored_local_files_only"])
+            json!([{
+                "code": "INCLUDE_AUDIO_IGNORED_LOCAL_FILES_ONLY",
+                "severity": "warning",
+                "details": {}
+            }])
         );
         assert_eq!(compared["request_id"], "round 01");
         let groups = compared["groups"].as_array().unwrap();

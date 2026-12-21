@@ -70,10 +70,18 @@ impl EditorHost for TauriRuntimeHost<'_> {
         intent: HistoryJumpIntent,
         expected: Option<(&str, &str)>,
     ) -> HistoryJumpOutcome {
-        let payload = self
+        let (_payload, outcome) = self
             .app_state()
             .set_history_position_guarded(target, intent, expected);
-        HistoryJumpOutcome { ok: payload.ok }
+        match outcome {
+            HistoryJumpOutcome::Applied { .. } => HistoryJumpOutcome::Applied {
+                revision: super::editor::current_revision(
+                    self,
+                    &self.control().instance_id,
+                ),
+            },
+            other => other,
+        }
     }
     fn checkpoint_timeline_with_source(
         &self,
@@ -117,8 +125,12 @@ impl EditorHost for TauriRuntimeHost<'_> {
         );
         let _ = super::sync_discovery_record(self.app_state(), self.control());
     }
-    fn ensure_render(&self) {
+    fn ensure_render(
+        &self,
+        _cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<hifishifter_kernel::clip_render::ClipRenderReport, Failure> {
         crate::commands::playback::ensure_render_pass_running(self.app);
+        Ok(hifishifter_kernel::clip_render::ClipRenderReport::default())
     }
     fn schedule_pitch_analysis(&self, root_track_id: &str) {
         crate::pitch_analysis::maybe_schedule_pitch_orig(&self.app_state().timeline, root_track_id);
@@ -477,10 +489,18 @@ impl EditorHost for HeadlessMcpHost {
         intent: HistoryJumpIntent,
         expected: Option<(&str, &str)>,
     ) -> HistoryJumpOutcome {
-        let payload = self
+        let (_payload, outcome) = self
             .app_state
             .set_history_position_guarded(target, intent, expected);
-        HistoryJumpOutcome { ok: payload.ok }
+        match outcome {
+            HistoryJumpOutcome::Applied { .. } => HistoryJumpOutcome::Applied {
+                revision: super::editor::current_revision(
+                    self,
+                    &self.mcp_control.instance_id,
+                ),
+            },
+            other => other,
+        }
     }
     fn checkpoint_timeline_with_source(
         &self,

@@ -104,6 +104,134 @@ pub struct MixdownResult {
     pub clipped_samples: u64,
     /// Number of sample frames written (per channel).
     pub sample_frames: u64,
+    /// Truthful per-clip pitch-edit application outcome (never just the request flag).
+    pub pitch_edit_application: PitchEditApplicationReport,
+}
+
+/// One clip whose required pitch processing was not applied.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PitchEditUnprocessed {
+    pub clip_id: String,
+    pub status: String,
+    pub reason: String,
+}
+
+/// Aggregate result of applying pitch edits to a mixdown window.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PitchEditApplicationReport {
+    pub requested: bool,
+    pub applied: bool,
+    pub applied_clip_count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub applied_clip_ids: Vec<String>,
+    pub unprocessed: Vec<PitchEditUnprocessed>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub status: String,
+}
+
+impl PitchEditApplicationReport {
+    pub fn new(requested: bool) -> Self {
+        Self {
+            requested,
+            applied: false,
+            applied_clip_count: 0,
+            applied_clip_ids: Vec::new(),
+            unprocessed: Vec::new(),
+            reason: None,
+            status: if requested { "not_needed" } else { "not_requested" }.to_string(),
+        }
+    }
+
+    pub fn mark_bypassed(&mut self, project_has_edits: bool) {
+        if self.requested || !project_has_edits {
+            return;
+        }
+        self.status = "bypassed".to_string();
+        self.reason = Some("bypassed_by_request".to_string());
+    }
+
+    pub fn record(&mut self, clip_id: &str, outcome: &crate::pitch_editing::PitchEditApplication) {
+        use crate::pitch_editing::PitchEditApplication;
+        match outcome {
+            PitchEditApplication::NotNeeded => {}
+            PitchEditApplication::Applied => {
+                if !self.applied_clip_ids.iter().any(|id| id == clip_id) {
+                    self.applied_clip_ids.push(clip_id.to_string());
+                }
+                self.applied_clip_count = self.applied_clip_ids.len();
+            }
+            PitchEditApplication::Pending { reason }
+            | PitchEditApplication::Unavailable { reason } => {
+                let status = match outcome {
+                    PitchEditApplication::Pending { .. } => "pending",
+                    PitchEditApplication::Unavailable { .. } => "unavailable",
+                    _ => unreachable!(),
+                };
+                self.unprocessed.push(PitchEditUnprocessed {
+                    clip_id: clip_id.to_string(),
+                    status: status.to_string(),
+                    reason: reason.clone(),
+                });
+            }
+        }
+    }
+
+    pub fn finalize(&mut self) {
+        self.applied_clip_count = self.applied_clip_ids.len();
+        if !self.requested {
+            self.applied = false;
+            return;
+        }
+        if let Some(first) = self.unprocessed.first() {
+            self.applied = false;
+            self.status = first.status.clone();
+            self.reason = Some(first.reason.clone());
+        } else if self.applied_clip_count > 0 {
+            self.applied = true;
+            self.status = "applied".to_string();
+            self.reason = None;
+        } else {
+            self.applied = false;
+            self.status = "not_needed".to_string();
+            self.reason = Some("no_pitch_edit_needed".to_string());
+        }
+    }
+
+    /// Merge per-chunk reports (streaming WAV) without double-counting clips
+    /// that span more than one chunk.
+    pub fn merge(&mut self, other: &PitchEditApplicationReport) {
+        self.requested = self.requested || other.requested;
+        for id in &other.applied_clip_ids {
+            if !self.applied_clip_ids.iter().any(|existing| existing == id) {
+                self.applied_clip_ids.push(id.clone());
+            }
+        }
+        for item in &other.unprocessed {
+            if !self
+                .unprocessed
+                .iter()
+                .any(|existing| existing.clip_id == item.clip_id)
+            {
+                self.unprocessed.push(item.clone());
+            }
+        }
+        if other.status == "bypassed" {
+            self.status = "bypassed".to_string();
+            self.reason = other.reason.clone();
+        }
+    }
+}
+
+/// Detailed mixdown result used by file export and preview (carries the
+/// truthful pitch-edit application report alongside the rendered PCM).
+#[derive(Debug, Clone)]
+pub struct MixdownRenderOutput {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub duration_sec: f64,
+    pub samples: Vec<f32>,
+    pub pitch_edit_application: PitchEditApplicationReport,
 }
 
 fn mixdown_cancelled(opts: &MixdownOptions) -> bool {
@@ -727,8 +855,20 @@ pub fn render_mixdown_to_file(
         }
     }));
 
-    let (out_rate, out_channels, duration_sec, mix) =
-        render_mixdown_interleaved(timeline, mix_opts)?;
+    let MixdownRenderOutput {
+        sample_rate: out_rate,
+        channels: out_channels,
+        duration_sec,
+        samples: mix,
+        pitch_edit_application,
+    } = render_mixdown_internal(timeline, mix_opts, None)?;
+
+    if let Some(first) = pitch_edit_application.unprocessed.first() {
+        return Err(format!(
+            "pitch_edit_not_applied: clip_id={} status={} reason={}",
+            first.clip_id, first.status, first.reason
+        ));
+    }
 
     if mixdown_cancelled(&opts) {
         return Err("export_cancelled".to_string());
@@ -818,6 +958,7 @@ pub fn render_mixdown_to_file(
                 peak_linear,
                 clipped_samples,
                 sample_frames: mix.len() as u64 / channels.max(1) as u64,
+                pitch_edit_application,
             })
         }
         Err(e) => {
@@ -930,6 +1071,16 @@ pub fn render_mixdown_interleaved(
     timeline: &TimelineState,
     opts: MixdownOptions,
 ) -> Result<(u32, u16, f64, Vec<f32>), String> {
+    let output = render_mixdown_internal(timeline, opts, None)?;
+    Ok((output.sample_rate, output.channels, output.duration_sec, output.samples))
+}
+
+/// Detailed form of [`render_mixdown_interleaved`] carrying the truthful
+/// pitch-edit application report. Preview paths use this before writing files.
+pub fn render_mixdown_interleaved_detailed(
+    timeline: &TimelineState,
+    opts: MixdownOptions,
+) -> Result<MixdownRenderOutput, String> {
     render_mixdown_internal(timeline, opts, None)
 }
 
@@ -939,7 +1090,8 @@ pub fn render_mixdown_with_pcm(
     opts: MixdownOptions,
     sources: &HashMap<String, MixdownPcm>,
 ) -> Result<(u32, u16, f64, Vec<f32>), String> {
-    render_mixdown_internal(timeline, opts, Some(sources))
+    let output = render_mixdown_internal(timeline, opts, Some(sources))?;
+    Ok((output.sample_rate, output.channels, output.duration_sec, output.samples))
 }
 
 /// 从一段交错缓冲里按**源帧号**取窗口内的子切片。
@@ -1545,7 +1697,7 @@ fn render_mixdown_internal(
     timeline: &TimelineState,
     opts: MixdownOptions,
     sources: Option<&HashMap<String, MixdownPcm>>,
-) -> Result<(u32, u16, f64, Vec<f32>), String> {
+) -> Result<MixdownRenderOutput, String> {
     if mixdown_cancelled(&opts) {
         return Err("export_cancelled".to_string());
     }
@@ -1558,6 +1710,7 @@ fn render_mixdown_internal(
     // 整 Clip 渲染缓存的复用/回填计数（仅用于诊断日志）。
     let mut clips_cache_reused: u32 = 0;
     let mut clips_cache_stored: u32 = 0;
+    let mut pitch_edit_application = PitchEditApplicationReport::new(opts.apply_pitch_edit);
 
     let bpm = timeline.bpm;
     if !(bpm.is_finite() && bpm > 0.0) {
@@ -1582,6 +1735,24 @@ fn render_mixdown_internal(
         if !*muted && *solo_ok {
             audible_tracks.insert(tid.clone());
         }
+    }
+
+    if !opts.apply_pitch_edit {
+        let project_has_edits = timeline.clips.iter().any(|clip| {
+            if clip.muted || !audible_tracks.contains(&clip.track_id) {
+                return false;
+            }
+            let clip_start = clip.start_sec.max(0.0);
+            let clip_end = clip_start + clip.length_sec.max(0.0);
+            clip_end > start_sec
+                && clip_start < end_sec
+                && crate::pitch_editing::does_clip_need_processor_render(
+                    timeline,
+                    clip,
+                    clip_start,
+                )
+        });
+        pitch_edit_application.mark_bypassed(project_has_edits);
     }
 
     // 混音相位进度（`0..1` 的混音比例；映射到整体进度由调用方负责）。
@@ -2087,7 +2258,7 @@ fn render_mixdown_internal(
         if opts.apply_pitch_edit {
             let seg_start_sec = clip_start_sec + pre_silence_sec + loop_seg_local_start_sec;
             let mut seg = segment.into_owned();
-            let mut rendered_ok = false;
+            let rendered_ok;
             let mut used_cache = false;
 
             // 命中：直接用整条 clip 的渲染结果，跳过解码/重采样/拉伸/pitch-edit DSP。
@@ -2116,48 +2287,54 @@ fn render_mixdown_internal(
                 }
             }
 
-            if !used_cache {
-                let applied = if sources.is_some() {
-                    apply_host_pitch_edit(
-                        timeline,
-                        clip,
-                        seg_start_sec,
-                        out_rate,
-                        in_channels,
-                        host_hashes[source_path],
-                        &mut seg,
-                        opts.cancel_flag.as_deref(),
-                    )
-                } else {
-                    crate::pitch_editing::maybe_apply_pitch_edit_to_clip_segment(
-                        timeline,
-                        clip,
-                        clip_start_sec,
-                        seg_start_sec,
-                        out_rate,
-                        &mut seg,
-                    )
-                };
-                match applied {
-                    Ok(true) => rendered_ok = true,
-                    Ok(false) => rendered_ok = true,
+            let outcome = if used_cache {
+                crate::pitch_editing::PitchEditApplication::Applied
+            } else if sources.is_some() {
+                match apply_host_pitch_edit(
+                    timeline,
+                    clip,
+                    seg_start_sec,
+                    out_rate,
+                    in_channels,
+                    host_hashes[source_path],
+                    &mut seg,
+                    opts.cancel_flag.as_deref(),
+                ) {
+                    Ok(true) => crate::pitch_editing::PitchEditApplication::Applied,
+                    Ok(false) => crate::pitch_editing::PitchEditApplication::NotNeeded,
+                    Err(e) => return Err(e),
+                }
+            } else {
+                match crate::pitch_editing::maybe_apply_pitch_edit_to_clip_segment(
+                    timeline,
+                    clip,
+                    clip_start_sec,
+                    seg_start_sec,
+                    out_rate,
+                    &mut seg,
+                ) {
+                    Ok(outcome) => outcome,
                     Err(e) => {
-                        if sources.is_some() {
-                            return Err(e);
-                        }
-                        // 与既有行为一致：处理器失败不降级为"未处理的原始音频"，
-                        // 只记录并继续（该 clip 不参与回填，见下）。
-                        //
-                        // 【必须限流】这条路径逐 clip 走：一张坏素材能让每一段都失败，
-                        // 逐条 ERROR 会把"这一次合成失败了"这个真正独有的信号冲掉。
+                        // Keep the same limited log, but report the failure in
+                        // the structured application result rather than treating
+                        // raw fallback audio as rendered output.
                         crate::log_limiter::emit_limited_key(
                             log::Level::Error,
                             "mixdown.pitch-edit-failed",
                             format_args!("[pitch_edit] clip_id={} ERROR: {e}", clip.id),
                         );
+                        crate::pitch_editing::PitchEditApplication::Unavailable {
+                            reason: format!("pitch_processor_error: {e}"),
+                        }
                     }
                 }
-            }
+            };
+            pitch_edit_application.record(&clip.id, &outcome);
+            rendered_ok = matches!(
+                outcome,
+                crate::pitch_editing::PitchEditApplication::Applied
+                    | crate::pitch_editing::PitchEditApplication::NotNeeded
+            );
             segment = SegmentBuf::Owned(seg);
 
             // 【气声层混入】仅在使用缓存时做：未命中时链内已经按 breath_gain 混好，
@@ -2528,7 +2705,14 @@ fn render_mixdown_internal(
 
     mix_progress.finish();
 
-    Ok((out_rate, out_channels, duration_sec, mix))
+    pitch_edit_application.finalize();
+    Ok(MixdownRenderOutput {
+        sample_rate: out_rate,
+        channels: out_channels,
+        duration_sec,
+        samples: mix,
+        pitch_edit_application,
+    })
 }
 
 /// 把峰值折算成"整 dBFS"的计数（`0` 以上夹到 `0`，静音记 `-120`）。

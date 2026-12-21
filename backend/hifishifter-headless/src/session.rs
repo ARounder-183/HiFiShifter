@@ -40,6 +40,7 @@ pub struct HeadlessSession {
 impl HeadlessSession {
     pub fn new(config: HeadlessConfig) -> Self {
         let mut document = DocumentRuntime::default();
+        document.revision_override = Some(Arc::new(Self::revision_for));
         document.control.set_permissions(config.permissions());
         document.ui_settings = Arc::new(load_ui_settings(&config));
         Self {
@@ -686,6 +687,51 @@ impl EditorHost for HeadlessSession {
         );
     }
     fn request_clip_pitch_analysis(&self) {}
+    fn ensure_render(
+        &self,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<hifishifter_kernel::clip_render::ClipRenderReport, Failure> {
+        // The headless process has no event loop or audio worker. Converge the
+        // same pitch-analysis barrier synchronously, then run the same clip
+        // renderer the App worker uses. No synthetic "queued" state is ever
+        // reported to the caller: every pending clip becomes ready or failed.
+        let roots: Vec<String> = {
+            let tl = self.document.timeline.lock().unwrap_or_else(|e| e.into_inner());
+            let mut roots = Vec::new();
+            for clip in &tl.clips {
+                if hifishifter_kernel::pitch_editing::does_clip_need_processor_render(
+                    &tl,
+                    clip,
+                    clip.start_sec.max(0.0),
+                ) {
+                    if let Some(root) = tl.resolve_root_track_id(&clip.track_id) {
+                        if !roots.contains(&root) {
+                            roots.push(root);
+                        }
+                    }
+                }
+            }
+            roots
+        };
+        if !roots.is_empty() {
+            let _ = hifishifter_kernel::pitch_analysis::ensure_ready_for_roots(
+                &self.document.timeline,
+                &roots,
+                cancel,
+            );
+        }
+        let snapshot = self
+            .document
+            .timeline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Ok(hifishifter_kernel::clip_render::render_pending_clips(
+            &snapshot,
+            44_100,
+            cancel,
+        ))
+    }
     fn request_view(&self, _request: ViewRequest) -> Value {
         json!({
             "ok": false,
@@ -816,7 +862,7 @@ impl HeadlessSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hifishifter_mcp::{EditRequest, Operation, ValidateRequest};
+    use hifishifter_mcp::{EditRequest, HistoryAction, HistoryRequest, Operation, ValidateRequest};
 
     fn config(dir: &Path) -> HeadlessConfig {
         HeadlessConfig { workspace: dir.to_path_buf(), ..HeadlessConfig::default() }
@@ -1026,5 +1072,85 @@ mod tests {
         assert_eq!(waited["ready"], json!(true), "{waited}");
         let cleared = reloaded.execute(query());
         assert_eq!(cleared["data"]["analysis_pending"], json!(false), "{cleared}");
+    }
+
+    #[test]
+    fn edit_revision_matches_context_and_history_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = HeadlessSession::new(config(dir.path()));
+        session.new_project(None, Some("revision-contract")).unwrap();
+        let wav = dir.path().join("tone.wav");
+        {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 44_100,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
+            for i in 0..8_820u32 {
+                let value = (2.0 * std::f32::consts::PI * 220.0 * i as f32 / 44_100.0).sin() * 0.2;
+                writer.write_sample((value * i16::MAX as f32) as i16).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+        let setup_operations: Vec<Operation> = serde_json::from_value(json!([
+            {"kind": "create_track", "client_id": "t", "name": "T"},
+            {"kind": "import_clip", "client_id": "c", "track_id": "t", "path": wav.to_string_lossy(), "start_sec": 0.0},
+            {"kind": "patch_track", "track_id": "t", "patch": {"compose_enabled": true, "algorithm": "world_dll"}}
+        ]))
+        .unwrap();
+        let setup = EditorRequest::Edit(EditRequest {
+            expected_revision: Some(session.revision()),
+            expected_scope: None,
+            idempotency_key: "revision-setup".into(),
+            label: None,
+            operations: setup_operations,
+        });
+        let setup_result = session.execute(setup);
+        assert_eq!(setup_result["ok"], json!(true), "{setup_result}");
+        let track_id = setup_result["created_track_ids"][0].as_str().unwrap().to_string();
+        let context = session.execute(EditorRequest::Context);
+        assert_eq!(context["revision"], setup_result["revision"]);
+        let expected = context["revision"].as_str().unwrap().to_string();
+        let curve_operations: Vec<Operation> = serde_json::from_value(json!([{
+            "kind": "write_curve",
+            "track_id": track_id,
+            "param": "pitch",
+            "start_frame": 0,
+            "values": vec![62.0_f32; 40]
+        }]))
+        .unwrap();
+        let curve_edit = EditorRequest::Edit(EditRequest {
+            expected_revision: Some(expected),
+            expected_scope: None,
+            idempotency_key: "revision-curve".into(),
+            label: None,
+            operations: curve_operations,
+        });
+        let edited = session.execute(curve_edit);
+        assert_eq!(edited["ok"], json!(true), "{edited}");
+        let edited_revision = edited["revision"].as_str().unwrap().to_string();
+        let after_edit = session.execute(EditorRequest::Context);
+        assert_eq!(after_edit["revision"], edited["revision"], "one authoritative revision per commit");
+        assert!(after_edit["history"]["undo_depth"].as_u64().unwrap() >= 1);
+
+        let undo = EditorRequest::History(HistoryRequest {
+            expected_revision: edited_revision.clone(),
+            action: HistoryAction::Undo,
+            allow_human_undo: None,
+        });
+        let undone = session.execute(undo);
+        assert_eq!(undone["ok"], json!(true), "{undone}");
+        let undo_revision = undone["revision"].as_str().unwrap().to_string();
+        assert_eq!(session.execute(EditorRequest::Context)["revision"], undone["revision"]);
+        let redo = EditorRequest::History(HistoryRequest {
+            expected_revision: undo_revision,
+            action: HistoryAction::Redo,
+            allow_human_undo: None,
+        });
+        let redone = session.execute(redo);
+        assert_eq!(redone["ok"], json!(true), "{redone}");
+        assert_eq!(redone["revision"], json!(edited_revision));
     }
 }

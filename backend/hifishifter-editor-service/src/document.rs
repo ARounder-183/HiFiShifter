@@ -36,6 +36,10 @@ pub struct DocumentRuntime {
     pub session_id: String,
     /// Revision notifications emitted by the executor (kept for tests).
     pub notifications: Mutex<Vec<String>>,
+    /// Optional content-derived revision override (the headless `hfs1:...`
+    /// revision). Used by history CAS so the document-only host computes the
+    /// same revision as its outer `HeadlessSession`.
+    pub revision_override: Option<Arc<dyn Fn(&TimelineState) -> String + Send + Sync>>,
 }
 
 impl Default for DocumentRuntime {
@@ -51,6 +55,7 @@ impl Default for DocumentRuntime {
             control: McpControl::default(),
             session_id: crate::control::DEFAULT_SESSION_ID.to_owned(),
             notifications: Mutex::new(Vec::new()),
+            revision_override: None,
         }
     }
 }
@@ -95,6 +100,14 @@ impl DocumentRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let (undo_depth, redo_depth) = history_depths_of(&h);
+        let can_undo_agent = h.position > 0
+            && h.records
+                .get(h.position - 1)
+                .is_some_and(|record| record.source == hifishifter_kernel::state::HistorySource::Agent);
+        let can_redo_agent = h
+            .records
+            .get(h.position + 1)
+            .is_some_and(|record| record.source == hifishifter_kernel::state::HistorySource::Agent);
         let started_at_ms = if h.started_at_ms == 0 {
             now_unix_ms()
         } else {
@@ -120,6 +133,10 @@ impl DocumentRuntime {
             "position": h.position,
             "undoDepth": undo_depth,
             "redoDepth": redo_depth,
+            "canUndoAgent": can_undo_agent,
+            "canRedoAgent": can_redo_agent,
+            "scope": "session",
+            "session_id": self.session_id,
             "records": records,
         })
     }
@@ -160,18 +177,32 @@ impl DocumentRuntime {
         intent: HistoryJumpIntent,
         expected: Option<(&str, &str)>,
     ) -> HistoryJumpOutcome {
+        let instance = expected
+            .map(|(_, instance)| instance)
+            .unwrap_or(self.control.instance_id.as_str());
         let mut tl = self.timeline.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((revision, instance)) = expected {
-            if crate::editor::revision_for_history(self, &tl, instance) != revision {
-                return HistoryJumpOutcome { ok: false };
+            let current = self
+                .revision_override
+                .as_ref()
+                .map(|revision| revision(&tl))
+                .unwrap_or_else(|| crate::editor::revision_for_history(self, &tl, instance));
+            if current != revision {
+                return HistoryJumpOutcome::RevisionConflict {
+                    expected: revision.to_string(),
+                    current,
+                };
             }
         }
         let mut h = self
             .timeline_history
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if h.records.is_empty() {
+            return HistoryJumpOutcome::Empty;
+        }
         if target >= h.records.len() || target == h.position {
-            return HistoryJumpOutcome { ok: false };
+            return HistoryJumpOutcome::InvalidPosition;
         }
         let current_position = h.position;
         if let Some(current) = h.records.get_mut(current_position) {
@@ -187,7 +218,7 @@ impl DocumentRuntime {
             }
         }
         let Some(mut next_state) = h.records.get(target).and_then(|r| r.state.clone()) else {
-            return HistoryJumpOutcome { ok: false };
+            return HistoryJumpOutcome::SnapshotMissing;
         };
         carry_analysis_forward(&tl, &mut next_state, tl.frame_period_ms());
         // Keep per-root block-edit revisions monotonic across the jump.
@@ -245,7 +276,12 @@ impl DocumentRuntime {
             let mut p = self.project.lock().unwrap_or_else(|e| e.into_inner());
             self.sync_project_record_from_tempo_map(&mut tl, &mut p);
         }
-        HistoryJumpOutcome { ok: true }
+        let revision = self
+            .revision_override
+            .as_ref()
+            .map(|revision| revision(&tl))
+            .unwrap_or_else(|| crate::editor::revision_for_history(self, &tl, instance));
+        HistoryJumpOutcome::Applied { revision }
     }
 
     pub fn sync_project_record_from_tempo_map(
