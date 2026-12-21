@@ -2957,6 +2957,12 @@ pub struct TimelineState {
     #[serde(default)]
     pub selected_clip_id: Option<String>,
     pub bpm: f64,
+    /// Seconds before the first complete bar (pickup / lead-in offset). 0 = none.
+    #[serde(default)]
+    pub bar_offset_sec: f64,
+    /// Beats in the pickup before the first complete bar. 0 = none.
+    #[serde(default)]
+    pub pickup_beats: f64,
     #[serde(default)]
     pub playhead_sec: f64,
     pub project_sec: f64,
@@ -3164,6 +3170,8 @@ fn timeline_fingerprint_impl(
         h.maybe(timeline.selected_clip_id.as_deref());
     }
     h.f64(timeline.bpm);
+    h.f64(timeline.bar_offset_sec);
+    h.f64(timeline.pickup_beats);
     h.f64(timeline.project_sec);
     h.u64(timeline.project_scale_notes.len() as u64);
     h.bytes(&timeline.project_scale_notes);
@@ -3684,6 +3692,8 @@ impl Default for TimelineState {
             selected_track_id: Some(track_id),
             selected_clip_id: None,
             bpm: 120.0,
+            bar_offset_sec: 0.0,
+            pickup_beats: 0.0,
             playhead_sec: 0.0,
             project_sec: 32.0, // 64 beats @ 120 BPM = 32 sec
 

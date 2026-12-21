@@ -27,6 +27,13 @@
             "null"
           ]
         },
+        "format": {
+          "description": "Output container format: `wav`, `mp3` or `flac`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "frames": {
           "format": "uint64",
           "minimum": 0,

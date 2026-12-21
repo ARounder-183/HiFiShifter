@@ -693,9 +693,16 @@ impl AppState {
             .clone();
         ProjectMetaPayload {
             name: p.name,
-            path: p.path,
+            path: p
+                .path
+                .as_deref()
+                .map(crate::mcp::path_safety::display_path_str),
             dirty: p.dirty,
-            recent: p.recent,
+            recent: p
+                .recent
+                .iter()
+                .map(|path| crate::mcp::path_safety::display_path_str(path))
+                .collect(),
             notes_markdown: p.notes_markdown,
             base_scale: p.base_scale,
             use_custom_scale: p.use_custom_scale,
@@ -1165,13 +1172,13 @@ impl AppState {
     /// 撤销一步（跳到当前位置之前）。
     pub fn undo_timeline(&self) -> TimelineStatePayload {
         let target = self.history_position().saturating_sub(1);
-        self.set_history_position(target, HistoryJumpIntent::Undo).0
+        self.set_history_position(target, HistoryJumpIntent::Undo)
     }
 
     /// 重做一步（跳到当前位置之后）。
     pub fn redo_timeline(&self) -> TimelineStatePayload {
         let target = self.history_position().saturating_add(1);
-        self.set_history_position(target, HistoryJumpIntent::Redo).0
+        self.set_history_position(target, HistoryJumpIntent::Redo)
     }
 
     /// 登记「边缘拉伸」步骤带来的选区变化（作用于**当前所处的那一步**）。

@@ -105,6 +105,10 @@ pub struct BatchStep {
 pub struct BatchReport {
     pub schema: String,
     pub ok: bool,
+    /// Overall outcome: `ok` (all jobs succeeded), `partial` (no failures but
+    /// at least one job was skipped) or `failed` (at least one job failed).
+    #[serde(default)]
+    pub status: String,
     pub manifest: String,
     pub started_at: String,
     pub finished_at: String,
@@ -172,6 +176,9 @@ pub struct OutputRecord {
     pub sample_rate: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<u64>,
+    /// Output container format: `wav`, `mp3` or `flac`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -431,10 +438,18 @@ pub fn run_batch(
     let succeeded = job_reports.iter().filter(|job| job.ok).count();
     let skipped = job_reports.iter().filter(|job| job.skipped).count();
     let failed = job_reports.len() - succeeded - skipped;
-    let ok = failed == 0 && skipped == 0;
+    let status = if failed > 0 {
+        "failed"
+    } else if skipped > 0 {
+        "partial"
+    } else {
+        "ok"
+    };
+    let ok = status == "ok";
     let report = BatchReport {
         schema: REPORT_SCHEMA.to_string(),
         ok,
+        status: status.to_string(),
         manifest: input.display.clone(),
         started_at,
         finished_at,
@@ -710,6 +725,7 @@ pub fn output_record_from_result(result: &Value) -> Option<OutputRecord> {
             .and_then(Value::as_u64),
         sample_rate: result.get("sample_rate").and_then(Value::as_u64),
         channels: result.get("channels").and_then(Value::as_u64),
+        format: result.get("format").and_then(Value::as_str).map(str::to_owned),
         peak: result
             .get("peak_linear")
             .or_else(|| result.get("peak"))

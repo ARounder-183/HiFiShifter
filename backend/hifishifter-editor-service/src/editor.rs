@@ -52,10 +52,13 @@ fn app_preferences(state: &dyn EditorHost, control: &McpControl) -> Value {
 
 fn settings(state: &dyn EditorHost) -> Value {
     let runtime = hifishifter_kernel::time_stretch::current_runtime_stretch_settings();
+    let silence_detect = serde_json::to_value(&state.ui_settings().silence_detect_options)
+        .unwrap_or(Value::Null);
     json!({
         "scope": "project/app",
         "effective_stretch_algorithm": runtime.effective_algorithm(),
         "effective_hifigan_mel_stretch": runtime.effective_hifigan_mel_stretch(),
+        "silence_detect": silence_detect,
         "project": state.project_meta_payload()
     })
 }
@@ -1271,6 +1274,38 @@ pub async fn run(
                         .take(256)
                         .map(|(tick, us_per_quarter)| json!({"tick": tick, "microseconds_per_quarter": us_per_quarter}))
                         .collect();
+                    let track_expression: Vec<(usize, usize)> = parsed
+                        .track_data
+                        .iter()
+                        .map(|track| {
+                            let cc = track
+                                .expression
+                                .iter()
+                                .filter(|event| {
+                                    matches!(
+                                        event.kind,
+                                        hifishifter_kernel::midi_take::MidiExpressionKind::ControlChange { .. }
+                                    )
+                                })
+                                .count();
+                            (track.expression.len(), cc)
+                        })
+                        .collect();
+                    let expression_event_count: usize =
+                        track_expression.iter().map(|(total, _)| *total).sum();
+                    let control_change_count: usize =
+                        track_expression.iter().map(|(_, cc)| *cc).sum();
+                    let mut tracks_value =
+                        serde_json::to_value(&parsed.tracks).unwrap_or(Value::Null);
+                    if let Some(tracks) = tracks_value.as_array_mut() {
+                        for (index, track) in tracks.iter_mut().enumerate() {
+                            let (total, cc) = track_expression.get(index).copied().unwrap_or((0, 0));
+                            if let Some(object) = track.as_object_mut() {
+                                object.insert("expression_event_count".into(), json!(total));
+                                object.insert("control_change_count".into(), json!(cc));
+                            }
+                        }
+                    }
                     json!({
                         "path": path_safety::path_string(&path),
                         "file_size_bytes": file_size,
@@ -1284,8 +1319,10 @@ pub async fn run(
                         "tempo_event_count": parsed.tempo_events.len(),
                         "time_signature_event_count": parsed.time_signature_events.len(),
                         "key_signature_event_count": parsed.key_signature_events.len(),
+                        "expression_event_count": expression_event_count,
+                        "control_change_count": control_change_count,
                         "tempo_events_preview": tempo_events,
-                        "tracks": parsed.tracks,
+                        "tracks": tracks_value,
                         "notes_omitted": "Use hfs_edit import_midi_take to import, then hfs_query(kind=midi_notes) for paged notes."
                     })
                 }
@@ -2528,13 +2565,30 @@ fn audio_prefix_peak(path: &Path) -> Option<f64> {
 /// Count quarter notes continuously across speed changes. A meter change
 /// starts a new bar, even if the previous bar was incomplete.
 pub fn beat_position(tl: &hifishifter_kernel::state::TimelineState, t: f64) -> (Value, f64) {
-    let (mut pos, mut bpm, mut n, mut d) = (0., tl.bpm, 4u32, 4u32);
+    // Pickup / bar offset: the first complete bar starts at `bar_offset_sec`.
+    // Everything before it is the pickup (bar 1 beat 1 before the offset is
+    // clamped: a negative delta never advances the beat index).
+    let offset = if tl.bar_offset_sec.is_finite() {
+        tl.bar_offset_sec.max(0.0)
+    } else {
+        0.0
+    };
+    let mut bpm = tl.bpm;
+    let mut n = 4u32;
+    let mut d = 4u32;
+    for point in tl.tempo_map.iter().flatten().take_while(|p| p.position_sec <= offset) {
+        bpm = point.bpm;
+        n = point.numerator.unwrap_or(n);
+        d = point.denominator.unwrap_or(d);
+    }
+    let mut pos = offset;
     let (mut bar, mut quarters, mut since) = (1u64, 0.0, 0.0);
     for point in tl
         .tempo_map
         .iter()
         .flatten()
         .take_while(|p| p.position_sec <= t)
+        .filter(|p| p.position_sec > offset)
     {
         let delta = (point.position_sec - pos) * bpm / 60.;
         quarters += delta;
@@ -2548,12 +2602,12 @@ pub fn beat_position(tl: &hifishifter_kernel::state::TimelineState, t: f64) -> (
         pos = point.position_sec;
         bpm = point.bpm;
     }
-    let delta = (t - pos) * bpm / 60.;
+    let delta = (t - pos).max(0.0) * bpm / 60.;
     quarters += delta;
     let beats = (since + delta) * d as f64 / 4.;
     let index = (beats + 1e-9).floor() as u64;
     (
-        json!({"sec":t,"bar":bar+index/n as u64,"beat":1+index%n as u64,"fraction":(beats-index as f64).max(0.),"bpm":bpm,"numerator":n,"denominator":d}),
+        json!({"sec":t,"bar":bar+index/n as u64,"beat":1+index%n as u64,"fraction":(beats-index as f64).max(0.),"bpm":bpm,"numerator":n,"denominator":d,"bar_offset_sec":offset,"pickup_beats":tl.pickup_beats}),
         quarters,
     )
 }

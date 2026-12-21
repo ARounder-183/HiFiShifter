@@ -4020,16 +4020,18 @@ pub fn plan_arrangement(input: &PlanSyllablesInput) -> Result<PlanSyllablesOutpu
             let id = cut
                 .candidate_id
                 .as_ref()
-                .ok_or_else(|| invalid("missing WAV path"))?;
+                .ok_or_else(|| invalid("missing fragment path"))?;
             if files.contains_key(id) {
                 continue;
             }
             let path = std::path::Path::new(id);
             if !path.is_absolute() || !path.is_file() {
-                return Err(invalid("path must be an existing absolute WAV file"));
+                return Err(invalid(
+                    "path must be an existing absolute decodable audio file",
+                ));
             }
-            let info = super::validate::read_wav_info(path)
-                .map_err(|e| invalid(&format!("cannot read WAV {id}: {e}")))?;
+            let info = super::validate::read_audio_info(path)
+                .map_err(|e| invalid(&format!("cannot read audio {id}: {e}")))?;
             let hash = sha256_file(path).map_err(|e| {
                 VoicebankError::new(
                     VoicebankErrorCode::IoError,

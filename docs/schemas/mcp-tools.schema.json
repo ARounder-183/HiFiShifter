@@ -156,8 +156,15 @@
       "INTERNAL_ERROR",
       "BATCH_SKIPPED",
       "BATCH_FAILED",
+      "BATCH_PARTIAL",
       "PREFLIGHT_BLOCKED",
-      "PREFLIGHT_INCOMPLETE"
+      "PREFLIGHT_INCOMPLETE",
+      "RENDER_NOT_READY",
+      "CLIP_RENDER_NOT_SCHEDULED",
+      "HISTORY_POSITION_INVALID",
+      "HISTORY_SNAPSHOT_MISSING",
+      "UNSUPPORTED_OUTPUT_FORMAT",
+      "USER_CURVE_TRUNCATED"
     ],
     "title": "McpErrorCode",
     "type": "string"
@@ -1831,6 +1838,14 @@
               "kind": {
                 "const": "duplicate_clips",
                 "type": "string"
+              },
+              "target_track_id": {
+                "default": null,
+                "description": "Optional destination track for every copy (for example move a copy to\na Harmony track). Omit to keep each copy on its source track.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -2005,9 +2020,27 @@
           {
             "additionalProperties": false,
             "properties": {
+              "bar_offset_sec": {
+                "default": null,
+                "description": "Seconds before the first complete bar (pickup / lead-in offset). Default 0.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "kind": {
                 "const": "set_tempo",
                 "type": "string"
+              },
+              "pickup_beats": {
+                "default": null,
+                "description": "Beats in the pickup before the first complete bar. Default 0.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
               },
               "points": {
                 "items": {
@@ -2982,7 +3015,7 @@
       },
       "SilenceRemovalOptionsSpec": {
         "additionalProperties": false,
-        "description": "Optional silence-removal settings. Omitted fields use the App's detector defaults.",
+        "description": "Optional silence-removal settings. Omitted fields use the surface defaults:\nthe App reuses its last-used detector settings, while headless defaults to a\ndeterministic `rms` detector (never the GUI's last `note_blocks` choice).",
         "properties": {
           "action": {
             "default": null,
@@ -3016,7 +3049,7 @@
           },
           "method": {
             "default": null,
-            "description": "\"rms\" (default) | \"peak\" | \"note_blocks\".",
+            "description": "\"rms\" | \"peak\" | \"note_blocks\". Omitted = the surface default (headless: \"rms\").\n`note_blocks` requires generated note blocks and fails with `PREFLIGHT_BLOCKED`\nwhen they are missing; it never silently falls back to an audio detector.",
             "type": [
               "string",
               "null"
@@ -5031,6 +5064,14 @@
                 "kind": {
                   "const": "duplicate_clips",
                   "type": "string"
+                },
+                "target_track_id": {
+                  "default": null,
+                  "description": "Optional destination track for every copy (for example move a copy to\na Harmony track). Omit to keep each copy on its source track.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -5205,9 +5246,27 @@
             {
               "additionalProperties": false,
               "properties": {
+                "bar_offset_sec": {
+                  "default": null,
+                  "description": "Seconds before the first complete bar (pickup / lead-in offset). Default 0.",
+                  "format": "double",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
                 "kind": {
                   "const": "set_tempo",
                   "type": "string"
+                },
+                "pickup_beats": {
+                  "default": null,
+                  "description": "Beats in the pickup before the first complete bar. Default 0.",
+                  "format": "double",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
                 },
                 "points": {
                   "items": {
@@ -6157,7 +6216,7 @@
         },
         "SilenceRemovalOptionsSpec": {
           "additionalProperties": false,
-          "description": "Optional silence-removal settings. Omitted fields use the App's detector defaults.",
+          "description": "Optional silence-removal settings. Omitted fields use the surface defaults:\nthe App reuses its last-used detector settings, while headless defaults to a\ndeterministic `rms` detector (never the GUI's last `note_blocks` choice).",
           "properties": {
             "action": {
               "default": null,
@@ -6191,7 +6250,7 @@
             },
             "method": {
               "default": null,
-              "description": "\"rms\" (default) | \"peak\" | \"note_blocks\".",
+              "description": "\"rms\" | \"peak\" | \"note_blocks\". Omitted = the surface default (headless: \"rms\").\n`note_blocks` requires generated note blocks and fails with `PREFLIGHT_BLOCKED`\nwhen they are missing; it never silently falls back to an audio detector.",
               "type": [
                 "string",
                 "null"
@@ -6643,6 +6702,44 @@
               "type": "object"
             }
           ]
+        },
+        "TrackSelectionScope": {
+          "description": "Explicit track selection policy shared by export and preview requests.",
+          "oneOf": [
+            {
+              "const": "ids",
+              "description": "Use the request's explicit `track_ids` list (as before).",
+              "type": "string"
+            },
+            {
+              "const": "all",
+              "description": "Every root track that owns at least one clip.",
+              "type": "string"
+            },
+            {
+              "const": "audible",
+              "description": "Root tracks that are audible after mute/solo rules.",
+              "type": "string"
+            }
+          ]
+        },
+        "TrackSelectionSpec": {
+          "additionalProperties": false,
+          "properties": {
+            "include_muted": {
+              "default": null,
+              "description": "Include tracks that mute/solo rules would silence. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "scope": {
+              "$ref": "#/$defs/TrackSelectionScope",
+              "default": "ids"
+            }
+          },
+          "type": "object"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -6763,6 +6860,18 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "track_selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrackSelectionSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Explicit track selection policy; overrides the plain `track_ids` list\nwhen `scope` is `all` or `audible`."
         }
       },
       "required": [
@@ -7080,7 +7189,7 @@
               ]
             },
             "path": {
-              "description": "Absolute path to a local WAV. Source windows use seconds within this file.",
+              "description": "Absolute path to a local decodable audio file (WAV / FLAC / OGG / MP3).\nSource windows use seconds within this file.",
               "type": "string"
             },
             "playback_rate": {
@@ -8255,6 +8364,24 @@
                 "kind"
               ],
               "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Rename the active project (the display name stored in the project file).\nThis is the supported alternative to editing .hshp bytes by hand.",
+              "properties": {
+                "kind": {
+                  "const": "rename",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "name"
+              ],
+              "type": "object"
             }
           ]
         }
@@ -8501,6 +8628,44 @@
             "directory"
           ],
           "type": "object"
+        },
+        "TrackSelectionScope": {
+          "description": "Explicit track selection policy shared by export and preview requests.",
+          "oneOf": [
+            {
+              "const": "ids",
+              "description": "Use the request's explicit `track_ids` list (as before).",
+              "type": "string"
+            },
+            {
+              "const": "all",
+              "description": "Every root track that owns at least one clip.",
+              "type": "string"
+            },
+            {
+              "const": "audible",
+              "description": "Root tracks that are audible after mute/solo rules.",
+              "type": "string"
+            }
+          ]
+        },
+        "TrackSelectionSpec": {
+          "additionalProperties": false,
+          "properties": {
+            "include_muted": {
+              "default": null,
+              "description": "Include tracks that mute/solo rules would silence. Default false.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "scope": {
+              "$ref": "#/$defs/TrackSelectionScope",
+              "default": "ids"
+            }
+          },
+          "type": "object"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8582,6 +8747,18 @@
             "array",
             "null"
           ]
+        },
+        "track_selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrackSelectionSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Explicit track selection policy (all / audible). Overrides `track_ids`."
         },
         "workspace": {
           "anyOf": [

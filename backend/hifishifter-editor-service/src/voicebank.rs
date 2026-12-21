@@ -1057,10 +1057,33 @@ fn arrangement_response(plan: &PlanSyllablesOutput) -> Value {
             "replaced_clip_ids": unit.replaced_clip_ids
         })
     }).collect::<Vec<_>>();
+    let media: Vec<Value> = plan
+        .media_hashes
+        .keys()
+        .map(|path| {
+            let file = Path::new(path);
+            let format = file
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.to_ascii_lowercase())
+                .unwrap_or_default();
+            match hifishifter_kernel::audio_utils::try_read_audio_header_only(file) {
+                Some(info) => json!({
+                    "path": path,
+                    "format": format,
+                    "sample_rate": info.sample_rate,
+                    "channels": info.channels,
+                    "duration_sec": info.duration_sec,
+                }),
+                None => json!({ "path": path, "format": format }),
+            }
+        })
+        .collect();
     json!({
         "ok": plan.ok, "plan_ok": plan.ok, "plan_id": plan.plan_id, "root_track_id": plan.root_track_id,
         "expected_revision": plan.expected_revision, "expected_scope": plan.expected_scope,
-        "units": units, "operations": plan.edit_operations(), "conflicts": plan.conflicts
+        "units": units, "operations": plan.edit_operations(), "conflicts": plan.conflicts,
+        "media": media
     })
 }
 

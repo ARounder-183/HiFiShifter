@@ -104,7 +104,19 @@ pub fn execute_render_preview(
 
     let mut preview_tl = snapshot.clone();
 
-    if let Some(filter_ids) = &request.track_ids {
+    let (effective_track_ids, excluded_tracks) = match &request.track_selection {
+        Some(_) => {
+            let (ids, excluded) = resolve_track_selection(
+                snapshot,
+                request.track_ids.as_deref().unwrap_or_default(),
+                request.track_selection.as_ref(),
+            )?;
+            (Some(ids), excluded)
+        }
+        None => (request.track_ids.clone(), Vec::new()),
+    };
+
+    if let Some(filter_ids) = &effective_track_ids {
         if filter_ids.is_empty() {
             return Err(Failure::new(
                 "INVALID_ARGUMENT",
@@ -159,6 +171,16 @@ pub fn execute_render_preview(
             }
         }
     }
+
+    let mut participating_tracks: Vec<String> = preview_tl
+        .tracks
+        .iter()
+        .filter(|track| !track.muted)
+        .map(|track| track.id.clone())
+        .collect();
+    participating_tracks.sort();
+    let participating_track_details =
+        participating_track_details(snapshot, &participating_tracks);
 
     if apply_pitch_edit {
         crate::render_guard::require_render_ready(
@@ -341,6 +363,9 @@ pub fn execute_render_preview(
         "manifest_path": manifest_path_value,
         "workspace": workspace_value,
         "warnings": warnings,
+        "participating_tracks": participating_tracks,
+        "participating_track_details": participating_track_details,
+        "excluded_tracks": excluded_tracks,
         "cache_stats": { "reused_clips": reused, "stored_clips": stored },
         "metrics": metrics,
     }))
@@ -773,6 +798,97 @@ pub fn render_preview_window(
         metrics,
         pitch_edit_application: mixdown.pitch_edit_application,
     })
+}
+
+/// Resolve a `track_selection` policy into the concrete root track ids to
+/// isolate. Returns the ids plus the excluded tracks with a stable reason.
+pub fn resolve_track_selection(
+    timeline: &TimelineState,
+    requested: &[String],
+    selection: Option<&hifishifter_mcp::TrackSelectionSpec>,
+) -> Result<(Vec<String>, Vec<Value>), Failure> {
+    let Some(selection) = selection else {
+        return Ok((requested.to_vec(), Vec::new()));
+    };
+    let include_muted = selection.include_muted.unwrap_or(false);
+    let gains = hifishifter_kernel::state::compute_track_output_gains(&timeline.tracks);
+    let mut excluded: Vec<Value> = Vec::new();
+    if selection.scope == hifishifter_mcp::TrackSelectionScope::Ids {
+        if requested.is_empty() {
+            return Err(Failure::new(
+                "INVALID_ARGUMENT",
+                "track_selection.scope=ids requires a non-empty track_ids list",
+            ));
+        }
+        let mut ids = Vec::new();
+        for id in requested {
+            if !timeline.tracks.iter().any(|track| track.id == *id) {
+                return Err(Failure::new("TRACK_NOT_FOUND", id.clone()));
+            }
+            let gain = gains.get(id);
+            if !include_muted && gain.is_some_and(|gain| gain.muted) {
+                excluded.push(json!({ "id": id, "reason": "muted" }));
+                continue;
+            }
+            if !include_muted && gain.is_some_and(|gain| !gain.solo_ok) {
+                excluded.push(json!({ "id": id, "reason": "not_soloed" }));
+                continue;
+            }
+            ids.push(id.clone());
+        }
+        return Ok((ids, excluded));
+    }
+    let mut roots: Vec<String> = timeline
+        .tracks
+        .iter()
+        .filter(|track| track.parent_id.is_none())
+        .filter(|track| {
+            timeline.clips.iter().any(|clip| {
+                timeline.resolve_root_track_id(&clip.track_id).as_deref() == Some(track.id.as_str())
+            })
+        })
+        .map(|track| track.id.clone())
+        .collect();
+    roots.sort();
+    roots.retain(|id| {
+        let gain = gains.get(id);
+        let audible = gain.is_some_and(|gain| !gain.muted && gain.solo_ok);
+        if include_muted || audible {
+            true
+        } else {
+            excluded.push(json!({
+                "id": id,
+                "reason": if gain.is_some_and(|gain| gain.muted) { "muted" } else { "not_soloed" },
+            }));
+            false
+        }
+    });
+    Ok((roots, excluded))
+}
+
+/// Per-track participation details for render/export/preview results.
+pub fn participating_track_details(
+    timeline: &TimelineState,
+    participating: &[String],
+) -> Vec<Value> {
+    participating
+        .iter()
+        .filter_map(|id| {
+            let track = timeline.tracks.iter().find(|track| track.id == *id)?;
+            let has_audio = timeline.clips.iter().any(|clip| {
+                clip.track_id == track.id && !clip.muted && clip.length_sec > 0.0
+            });
+            Some(json!({
+                "id": track.id,
+                "name": track.name,
+                "root_id": timeline.resolve_root_track_id(&track.id),
+                "role": if track.parent_id.is_none() { "root" } else { "child" },
+                "compose_enabled": track.compose_enabled,
+                "muted": track.muted,
+                "contributes_audio": has_audio,
+            }))
+        })
+        .collect()
 }
 
 /// Keep only the requested track set (including children of a requested root)

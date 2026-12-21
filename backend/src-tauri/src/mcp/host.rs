@@ -282,6 +282,29 @@ impl EditorHost for TauriRuntimeHost<'_> {
                     "missing_files": payload.timeline.missing_files,
                 }))
             }
+            ProjectAction::Rename { name } => {
+                let name = name.trim();
+                if name.is_empty() || name.chars().count() > 200 {
+                    return Err(Failure::new(
+                        hifishifter_mcp::McpErrorCode::InvalidArgument.as_str(),
+                        "project name must contain 1..200 characters",
+                    ));
+                }
+                let state = self.app.state::<crate::state::AppState>();
+                {
+                    let mut project = state.project.lock().unwrap_or_else(|e| e.into_inner());
+                    project.name = name.to_string();
+                }
+                state.mark_project_dirty_and_retitle();
+                let revision = super::editor::current_revision(self, &self.control().instance_id);
+                self.notify_project_changed(&revision);
+                Ok(json!({
+                    "ok": true,
+                    "action": "rename",
+                    "revision": revision,
+                    "project": state.project_meta_payload(),
+                }))
+            }
             ProjectAction::Save => {
                 let state = self.app.state::<crate::state::AppState>();
                 let has_path = state

@@ -1757,6 +1757,7 @@ mod tests {
                 end_sec: 0.01,
                 expected_revision: None,
                 track_ids: None,
+                track_selection: None,
                 sample_rate: None,
                 apply_pitch_edit: Some(false),
                 output_wav_path: None,
@@ -1832,6 +1833,7 @@ mod tests {
             project_copy_path: None,
             format: Some(AudioExportFormat::Wav),
             quality: None,
+            track_selection: None,
         };
         let value = runtime().block_on(export_audio_value(
             &shared,
@@ -1871,6 +1873,7 @@ mod tests {
             project_copy_path: None,
             format: None,
             quality: None,
+            track_selection: None,
         };
         let value = runtime().block_on(export_audio_value(
             &shared,
@@ -2001,6 +2004,7 @@ mod tests {
                 end_sec: 0.01,
                 expected_revision: None,
                 track_ids: Some(vec![track_id]),
+                track_selection: None,
                 sample_rate: None,
                 apply_pitch_edit: Some(false),
                 output_wav_path: Some(

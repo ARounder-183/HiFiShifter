@@ -99,18 +99,12 @@ fn fake_stereo_scan_defaults_to_dry_run_and_only_applies_when_requested() {
 }
 
 #[test]
-fn remove_clip_silence_uses_the_app_silence_analyzer_hook() {
+fn remove_clip_silence_blocks_when_a_clip_report_fails() {
     let state = DocumentRuntime::default();
     let mut tl = project();
     let track = tl.tracks[0].id.clone();
-    let clip_id = tl.add_clip(
-        Some(track),
-        Some("empty".into()),
-        Some(0.0),
-        Some(1.0),
-        None,
-    );
-    let error = apply(
+    let clip_id = tl.add_clip(Some(track), Some("empty".into()), Some(0.0), Some(1.0), None);
+    let failure = apply(
         tl,
         &[Operation::RemoveClipSilence {
             clip_ids: vec![clip_id],
@@ -118,9 +112,70 @@ fn remove_clip_silence_uses_the_app_silence_analyzer_hook() {
         }],
         true,
         &state,
+    )
+    .unwrap_err();
+    assert_eq!(failure.code, "PREFLIGHT_BLOCKED");
+    let details = failure.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "no_audio_source");
+    assert_eq!(details["reports_ok"], 0);
+    assert_eq!(details["reports_failed"], 1);
+    assert_eq!(details["effective_options"]["method"], "rms");
+}
+
+#[test]
+fn remove_clip_silence_note_blocks_requires_generated_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("tone.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 44_100,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
+    for i in 0..44_100u32 {
+        let value = (i as f32 * 0.05).sin() * 0.3;
+        writer.write_sample((value * i16::MAX as f32) as i16).unwrap();
+    }
+    writer.finalize().unwrap();
+
+    let state = DocumentRuntime::default();
+    let mut tl = project();
+    let track = tl.tracks[0].id.clone();
+    let clip_id = tl.add_clip(
+        Some(track),
+        Some("tone".into()),
+        Some(0.0),
+        Some(1.0),
+        Some(wav.to_string_lossy().to_string()),
     );
-    // The App surface reaches the real analyzer; a clip with no audio source
-    // produces a report and no regions, so the batch succeeds with a receipt.
-    let (_, _, _, receipts) = error.unwrap();
-    assert_eq!(receipts[0]["kind"], "remove_clip_silence");
+    tl.clips
+        .iter_mut()
+        .find(|clip| clip.id == clip_id)
+        .unwrap()
+        .sync_take_from_flat();
+    let failure = apply(
+        tl,
+        &[Operation::RemoveClipSilence {
+            clip_ids: vec![clip_id],
+            options: hifishifter_mcp::SilenceRemovalOptionsSpec {
+                method: Some("note_blocks".to_string()),
+                ..Default::default()
+            },
+        }],
+        true,
+        &state,
+    )
+    .unwrap_err();
+    assert_eq!(failure.code, "PREFLIGHT_BLOCKED");
+    let details = failure.details.as_ref().unwrap();
+    assert!(details["reason"]
+        .as_str()
+        .unwrap()
+        .starts_with("note_blocks"));
+    assert!(details["remedies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|remedy| remedy["id"] == "silence.note-blocks.use-rms"));
 }

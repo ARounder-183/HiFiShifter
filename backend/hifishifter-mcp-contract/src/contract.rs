@@ -360,6 +360,10 @@ pub enum Operation {
     DuplicateClips {
         clip_ids: Vec<String>,
         delta_sec: f64,
+        /// Optional destination track for every copy (for example move a copy to
+        /// a Harmony track). Omit to keep each copy on its source track.
+        #[serde(default)]
+        target_track_id: Option<String>,
     },
     GroupClips {
         clip_ids: Vec<String>,
@@ -398,6 +402,12 @@ pub enum Operation {
     },
     SetTempo {
         points: Vec<TempoPoint>,
+        /// Seconds before the first complete bar (pickup / lead-in offset). Default 0.
+        #[serde(default)]
+        bar_offset_sec: Option<f64>,
+        /// Beats in the pickup before the first complete bar. Default 0.
+        #[serde(default)]
+        pickup_beats: Option<f64>,
     },
     SetProjectLength {
         seconds: f64,
@@ -618,11 +628,15 @@ pub enum Operation {
     },
 }
 
-/// Optional silence-removal settings. Omitted fields use the App's detector defaults.
+/// Optional silence-removal settings. Omitted fields use the surface defaults:
+/// the App reuses its last-used detector settings, while headless defaults to a
+/// deterministic `rms` detector (never the GUI's last `note_blocks` choice).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SilenceRemovalOptionsSpec {
-    /// "rms" (default) | "peak" | "note_blocks".
+    /// "rms" | "peak" | "note_blocks". Omitted = the surface default (headless: "rms").
+    /// `note_blocks` requires generated note blocks and fails with `PREFLIGHT_BLOCKED`
+    /// when they are missing; it never silently falls back to an audio detector.
     #[serde(default)]
     pub method: Option<String>,
     #[serde(default)]
@@ -1146,8 +1160,11 @@ pub enum ViewTool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitTarget {
+    #[serde(alias = "pitch-analysis")]
     PitchAnalysis,
+    #[serde(alias = "clip-render")]
     ClipRender,
+    #[serde(alias = "gui-view")]
     GuiView,
 }
 
@@ -1207,6 +1224,9 @@ pub struct RenderPreviewRequest {
     /// Optional subset of tracks (root or child) to solo-isolate in an offscreen snapshot.
     #[serde(default)]
     pub track_ids: Option<Vec<String>>,
+    /// Explicit track selection policy (all / audible). Overrides `track_ids`.
+    #[serde(default)]
+    pub track_selection: Option<TrackSelectionSpec>,
     /// Output sample rate (`8000..=96000`, default `44100`).
     #[serde(default)]
     pub sample_rate: Option<u32>,
@@ -1392,7 +1412,8 @@ pub struct VoiceFragment {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArrangementFragment {
-    /// Absolute path to a local WAV. Source windows use seconds within this file.
+    /// Absolute path to a local decodable audio file (WAV / FLAC / OGG / MP3).
+    /// Source windows use seconds within this file.
     pub path: String,
     pub source_window_sec: [f64; 2],
     /// Absolute onset, or omit to follow the preceding fragment/unit.
@@ -1585,6 +1606,29 @@ pub struct ComparePreviewRequest {
     pub overwrite: Option<bool>,
 }
 
+/// Explicit track selection policy shared by export and preview requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackSelectionScope {
+    /// Use the request's explicit `track_ids` list (as before).
+    #[default]
+    Ids,
+    /// Every root track that owns at least one clip.
+    All,
+    /// Root tracks that are audible after mute/solo rules.
+    Audible,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct TrackSelectionSpec {
+    #[serde(default)]
+    pub scope: TrackSelectionScope,
+    /// Include tracks that mute/solo rules would silence. Default false.
+    #[serde(default)]
+    pub include_muted: Option<bool>,
+}
+
 /// Fixed-snapshot long audio export for P2 voicebank/arrangement delivery.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1618,6 +1662,10 @@ pub struct ExportAudioRequest {
     /// project is collected (into collect_media_dir or a sibling media folder).
     #[serde(default)]
     pub project_copy_path: Option<String>,
+    /// Explicit track selection policy; overrides the plain `track_ids` list
+    /// when `scope` is `all` or `audible`.
+    #[serde(default)]
+    pub track_selection: Option<TrackSelectionSpec>,
     /// Output format. When omitted it is inferred from `output_path` extension
     /// (`.wav`, `.mp3`, `.flac`). The extension and this field must agree.
     #[serde(default)]
@@ -1982,6 +2030,9 @@ pub enum ProjectAction {
         #[serde(default)]
         discard_unsaved: Option<bool>,
     },
+    /// Rename the active project (the display name stored in the project file).
+    /// This is the supported alternative to editing .hshp bytes by hand.
+    Rename { name: String },
 }
 
 /// Set, clear or read the per-MCP-session local workspace. All preview and

@@ -445,6 +445,57 @@ fn render_manifest_verifies_and_tampering_fails() {
     assert_eq!(other_out.json()["code"], "INVALID_ARGUMENT");
 }
 
+#[test]
+fn verify_deep_dispatches_per_output_format() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let out_wav = fx.s("out.wav");
+    let out_mp3 = fx.s("out.mp3");
+    let manifest = fx.s("out.outputs.json");
+    let wav_run = fx.run(&["render", &project, "--tracks", "all", "--output", &out_wav, "--manifest", &manifest]);
+    assert_eq!(wav_run.status, 0, "{}", wav_run.stdout);
+    let mp3_run = fx.run(&["render", &project, "--tracks", "all", "--output", &out_mp3]);
+    assert_eq!(mp3_run.status, 0, "{}", mp3_run.stdout);
+
+    let mp3_result = &mp3_run.json()["result"];
+    let mut combined: Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    combined["outputs"].as_array_mut().unwrap().push(json!({
+        "path": out_mp3,
+        "bytes": mp3_result["bytes_written"],
+        "sha256": mp3_result["sha256"],
+        "frames": mp3_result["sample_frames_exported"],
+        "sample_rate": mp3_result["sample_rate"],
+        "channels": mp3_result["channels"],
+        "format": mp3_result["format"],
+    }));
+    std::fs::write(&manifest, combined.to_string()).unwrap();
+
+    let verified = fx.run(&["verify", &manifest, "--deep"]);
+    assert_eq!(verified.status, 0, "{}", verified.stdout);
+    assert_eq!(verified.json()["result"]["checked"], 2);
+    assert!(verified.json()["result"]["failures"].as_array().unwrap().is_empty());
+
+    // A corrupt MP3 is reported as a MP3 header problem, never as a WAV header problem.
+    let mut bytes = std::fs::read(&out_mp3).unwrap();
+    bytes.fill(0);
+    std::fs::write(&out_mp3, &bytes).unwrap();
+    let failed = fx.run(&["verify", &manifest, "--deep"]);
+    assert_eq!(failed.status, 3, "{}", failed.stdout);
+    let failures = failed.json()["result"]["failures"].clone();
+    let text = failures.to_string();
+    assert!(!text.contains("wav_header_unreadable"), "{text}");
+    assert!(text.contains("mp3_header_unreadable"), "{text}");
+
+    // Unknown formats are unsupported, not silently treated as WAV.
+    let other = fx.write("other.bin", "not audio");
+    let unknown = fx.write("unknown.json", &json!({
+        "schema": "hfs-headless-outputs/1",
+        "outputs": [{"path": other, "format": "ogg"}]
+    }).to_string());
+    let rejected = fx.run(&["verify", &unknown, "--deep"]);
+    assert_eq!(rejected.status, 3, "{}", rejected.stdout);
+    assert_eq!(rejected.json()["result"]["failures"][0]["code"], "UNSUPPORTED_OUTPUT_FORMAT");
+}
 // ---------------------------------------------------------------- AC-10 / AC-11 batch
 
 #[test]
@@ -1909,7 +1960,10 @@ fn batch_skip_blocked_skips_only_blocked_jobs_and_keeps_the_rest() {
     assert_eq!(out.status, 6, "{}", out.stdout);
     let value = out.json();
     assert_eq!(value["ok"], false);
+    assert_eq!(value["code"], "BATCH_PARTIAL");
+    assert!(value["message"].as_str().unwrap().contains("batch completed"));
     let report = &value["result"];
+    assert_eq!(report["status"], "partial");
     assert_eq!(report["summary"]["jobs"], 3);
     assert_eq!(report["summary"]["skipped"], 2);
     assert_eq!(report["summary"]["succeeded"], 1);

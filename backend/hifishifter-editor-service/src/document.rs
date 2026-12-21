@@ -78,9 +78,13 @@ impl DocumentRuntime {
         let p = self.project.lock().unwrap_or_else(|e| e.into_inner()).clone();
         ProjectMetaPayload {
             name: p.name,
-            path: p.path,
+            path: p.path.as_deref().map(crate::path_safety::display_path_str),
             dirty: p.dirty,
-            recent: p.recent,
+            recent: p
+                .recent
+                .iter()
+                .map(|path| crate::path_safety::display_path_str(path))
+                .collect(),
             notes_markdown: p.notes_markdown,
             base_scale: p.base_scale,
             use_custom_scale: p.use_custom_scale,

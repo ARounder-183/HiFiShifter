@@ -765,6 +765,9 @@ pub fn execute_export(
         }
     }
     let apply_pitch_edit = request.apply_pitch_edit.unwrap_or(true);
+    let (effective_track_ids, excluded_tracks) =
+        preview::resolve_track_selection(&snapshot, &track_ids, request.track_selection.as_ref())?;
+    let track_ids = effective_track_ids;
     let mut selected = snapshot.clone();
     let participating = preview::isolate_preview_tracks(&mut selected, &track_ids)?;
     let missing = missing_media(&selected);
@@ -963,6 +966,8 @@ pub fn execute_export(
         "bytes_written": rendered.bytes,
         "sha256": rendered.sha256,
         "participating_tracks": participating,
+        "participating_track_details": preview::participating_track_details(&snapshot, &participating),
+        "excluded_tracks": excluded_tracks,
         "split_files": split_files,
         "missing_media": missing,
         "collected_media": collected,

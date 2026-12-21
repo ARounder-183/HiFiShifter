@@ -141,11 +141,11 @@ impl QueryKindArg {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum WaitTargetArg {
-    #[value(name = "pitch-analysis")]
+    #[value(name = "pitch-analysis", alias = "pitch_analysis")]
     PitchAnalysis,
-    #[value(name = "clip-render")]
+    #[value(name = "clip-render", alias = "clip_render")]
     ClipRender,
-    #[value(name = "gui-view")]
+    #[value(name = "gui-view", alias = "gui_view")]
     GuiView,
 }
 
@@ -734,7 +734,7 @@ fn elapsed_ms(started: &Instant) -> u64 {
 
 fn brief(session: &HeadlessSession) -> ProjectBrief {
     ProjectBrief {
-        path: session.current_project_path().map(|p| p.to_string_lossy().to_string()),
+        path: session.current_project_path().map(|p| hifishifter_editor_service::path_safety::path_string(&p)),
         revision: session.revision(),
     }
 }
@@ -877,6 +877,112 @@ fn describe_check(config: &HeadlessConfig) -> Value {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeepAudioFormat {
+    Wav,
+    Flac,
+    Mp3,
+}
+
+impl DeepAudioFormat {
+    fn from_hint(format: Option<&str>, path: &str) -> Option<Self> {
+        let hint = format
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                Path::new(path)
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .map(|value| value.to_ascii_lowercase())
+            });
+        match hint.as_deref() {
+            Some("wav") => Some(Self::Wav),
+            Some("flac") => Some(Self::Flac),
+            Some("mp3") => Some(Self::Mp3),
+            _ => None,
+        }
+    }
+}
+
+struct FlacHeader {
+    sample_rate: u32,
+    channels: u32,
+    total_samples: u64,
+}
+
+/// Parse the STREAMINFO metadata block of a FLAC stream (first block).
+fn read_flac_header(bytes: &[u8]) -> Result<FlacHeader, String> {
+    if bytes.len() < 8 || &bytes[..4] != b"fLaC" {
+        return Err("missing fLaC stream marker".to_string());
+    }
+    let header = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    let block_type = (header >> 24) & 0x7F;
+    let block_len = (header & 0x00FF_FFFF) as usize;
+    if block_type != 0 {
+        return Err(format!("first metadata block is type {block_type}, expected STREAMINFO"));
+    }
+    if block_len < 34 || bytes.len() < 8 + 34 {
+        return Err("STREAMINFO block is truncated".to_string());
+    }
+    let info = &bytes[8..8 + 34];
+    let packed = u64::from_be_bytes([
+        info[10], info[11], info[12], info[13], info[14], info[15], info[16], info[17],
+    ]);
+    let sample_rate = ((packed >> 44) & 0xFF_FFF) as u32;
+    let channels = (((packed >> 41) & 0x7) as u32) + 1;
+    let total_samples = packed & 0xF_FFFF_FFFF;
+    if sample_rate == 0 {
+        return Err("STREAMINFO sample rate is zero".to_string());
+    }
+    Ok(FlacHeader { sample_rate, channels, total_samples })
+}
+
+struct Mp3Header {
+    sample_rate: u32,
+    channels: u32,
+}
+
+/// Find the first MPEG audio frame sync and decode its sample rate/channels.
+fn read_mp3_header(bytes: &[u8]) -> Result<Mp3Header, String> {
+    let mut start = 0usize;
+    if bytes.len() >= 10 && &bytes[..3] == b"ID3" {
+        let size = ((bytes[6] & 0x7F) as usize) << 21
+            | ((bytes[7] & 0x7F) as usize) << 14
+            | ((bytes[8] & 0x7F) as usize) << 7
+            | ((bytes[9] & 0x7F) as usize);
+        start = 10 + size;
+    }
+    let limit = bytes.len().saturating_sub(4);
+    for pos in start..limit {
+        if bytes[pos] != 0xFF || (bytes[pos + 1] & 0xE0) != 0xE0 {
+            continue;
+        }
+        let version = (bytes[pos + 1] >> 3) & 0x03; // 3=MPEG1, 2=MPEG2, 0=MPEG2.5, 1=reserved
+        let layer = (bytes[pos + 1] >> 1) & 0x03; // 1=Layer III, 2=Layer II, 3=Layer I
+        if version == 1 || layer == 0 {
+            continue;
+        }
+        let b2 = bytes[pos + 2];
+        let bitrate_index = (b2 >> 4) & 0x0F;
+        if bitrate_index == 0 || bitrate_index == 15 {
+            continue;
+        }
+        let rate_index = (b2 >> 2) & 0x03;
+        if rate_index == 3 {
+            continue;
+        }
+        let rates: [u32; 3] = match version {
+            3 => [44_100, 48_000, 32_000],
+            2 => [22_050, 24_000, 16_000],
+            _ => [11_025, 12_000, 8_000],
+        };
+        let sample_rate = rates[rate_index as usize];
+        let channels = if (bytes[pos + 3] >> 6) & 0x03 == 3 { 1 } else { 2 };
+        return Ok(Mp3Header { sample_rate, channels });
+    }
+    Err("no MPEG audio frame sync found".to_string())
+}
+
 fn verify_report(
     report_path: &Path,
     deep: bool,
@@ -960,34 +1066,101 @@ fn verify_report(
                     }
                 }
                 if deep {
-                    match hound::WavReader::open(path) {
-                        Ok(reader) => {
-                            let spec = reader.spec();
-                            if let Some(expected) = output.get("sample_rate").and_then(Value::as_u64) {
-                                if spec.sample_rate as u64 != expected {
-                                    failures.push(json!({"path": path, "reason": "sample_rate_mismatch"}));
+                    let format = DeepAudioFormat::from_hint(
+                        output.get("format").and_then(Value::as_str),
+                        path,
+                    );
+                    match format {
+                        Some(DeepAudioFormat::Wav) => match hound::WavReader::open(path) {
+                            Ok(reader) => {
+                                let spec = reader.spec();
+                                if let Some(expected) = output.get("sample_rate").and_then(Value::as_u64) {
+                                    if spec.sample_rate as u64 != expected {
+                                        failures.push(json!({"path": path, "reason": "sample_rate_mismatch"}));
+                                    }
+                                }
+                                if let Some(expected) = output.get("channels").and_then(Value::as_u64) {
+                                    if spec.channels as u64 != expected {
+                                        failures.push(json!({"path": path, "reason": "channels_mismatch"}));
+                                    }
+                                }
+                                if let Some(expected) = output.get("frames").and_then(Value::as_u64) {
+                                    let actual = reader.len() as u64 / spec.channels.max(1) as u64;
+                                    if actual != expected {
+                                        failures.push(json!({"path": path, "reason": "frames_mismatch", "expected": expected, "actual": actual}));
+                                    }
                                 }
                             }
-                            if let Some(expected) = output.get("channels").and_then(Value::as_u64) {
-                                if spec.channels as u64 != expected {
-                                    failures.push(json!({"path": path, "reason": "channels_mismatch"}));
+                            Err(error) => failures.push(json!({"path": path, "reason": "wav_header_unreadable", "message": error.to_string()})),
+                        },
+                        Some(DeepAudioFormat::Flac) => match read_flac_header(&bytes) {
+                            Ok(header) => {
+                                if let Some(expected) = output.get("sample_rate").and_then(Value::as_u64) {
+                                    if header.sample_rate as u64 != expected {
+                                        failures.push(json!({"path": path, "reason": "sample_rate_mismatch"}));
+                                    }
+                                }
+                                if let Some(expected) = output.get("channels").and_then(Value::as_u64) {
+                                    if header.channels as u64 != expected {
+                                        failures.push(json!({"path": path, "reason": "channels_mismatch"}));
+                                    }
+                                }
+                                if let Some(expected) = output.get("frames").and_then(Value::as_u64) {
+                                    if header.total_samples != 0 && header.total_samples != expected {
+                                        failures.push(json!({"path": path, "reason": "frames_mismatch", "expected": expected, "actual": header.total_samples}));
+                                    }
                                 }
                             }
-                            if let Some(expected) = output.get("frames").and_then(Value::as_u64) {
-                                let actual = reader.len() as u64 / spec.channels.max(1) as u64;
-                                if actual != expected {
-                                    failures.push(json!({"path": path, "reason": "frames_mismatch", "expected": expected, "actual": actual}));
+                            Err(message) => failures.push(json!({"path": path, "reason": "flac_header_unreadable", "message": message})),
+                        },
+                        Some(DeepAudioFormat::Mp3) => match read_mp3_header(&bytes) {
+                            Ok(header) => {
+                                if let Some(expected) = output.get("sample_rate").and_then(Value::as_u64) {
+                                    if header.sample_rate as u64 != expected {
+                                        failures.push(json!({"path": path, "reason": "sample_rate_mismatch"}));
+                                    }
                                 }
+                                if let Some(expected) = output.get("channels").and_then(Value::as_u64) {
+                                    if header.channels as u64 != expected {
+                                        failures.push(json!({"path": path, "reason": "channels_mismatch"}));
+                                    }
+                                }
+                                // Lossy encoder delay/padding means the decoded frame count
+                                // cannot equal the PCM input count exactly; the header is the
+                                // format-level truth and `frames` is intentionally not compared.
                             }
-                        }
-                        Err(error) => failures.push(json!({"path": path, "reason": "wav_header_unreadable", "message": error.to_string()})),
+                            Err(message) => failures.push(json!({"path": path, "reason": "mp3_header_unreadable", "message": message})),
+                        },
+                        None => failures.push(json!({
+                            "path": path,
+                            "reason": "unsupported_output_format",
+                            "code": "UNSUPPORTED_OUTPUT_FORMAT",
+                        })),
                     }
                 }
             }
             Err(error) => failures.push(json!({"path": path, "reason": "missing", "message": error.to_string()})),
         }
     }
-    let result = json!({ "checked": checked, "failures": failures });
+    let warnings: Vec<Value> = outputs
+        .iter()
+        .filter_map(|output| {
+            let clipped = output.get("clipped").and_then(Value::as_u64).unwrap_or(0);
+            if clipped == 0 {
+                return None;
+            }
+            let mut warning = json!({
+                "code": "OUTPUT_CLIPPED",
+                "path": output.get("path").cloned().unwrap_or(Value::Null),
+                "clipped_samples": clipped,
+            });
+            if let Some(peak) = output.get("peak").and_then(Value::as_f64) {
+                warning["peak_linear"] = json!(peak);
+            }
+            Some(warning)
+        })
+        .collect();
+    let result = json!({ "checked": checked, "failures": failures, "warnings": warnings });
     if failures.is_empty() {
         emit(out, &envelope::success("verify", None, result, elapsed_ms(started)), pretty);
         0
@@ -1162,10 +1335,39 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             }
         }
         Command::Probe { path } => {
+            // Read once: a project file is cheap JSON and must be recognized
+            // before the audio probe, whose symphonia decoder logs an
+            // error-level "probe reached EOF" for every non-audio input.
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return fail(
+                        out,
+                        pretty,
+                        "probe",
+                        "IO_ERROR",
+                        &format!("cannot read {}: {error}", path.display()),
+                        json!({ "path": hifishifter_editor_service::path_safety::display_path_str(&path.to_string_lossy()) }),
+                        &started,
+                    )
+                }
+            };
+            if let Ok(pf) = hifishifter_kernel::project::load_project_file(&bytes) {
+                let result = json!({
+                    "kind": "project",
+                    "path": hifishifter_editor_service::path_safety::display_path_str(&path.to_string_lossy()),
+                    "name": pf.name,
+                    "version": pf.version,
+                    "tracks": pf.timeline.tracks.len(),
+                    "clips": pf.timeline.clips.len(),
+                });
+                emit(out, &envelope::success("probe", None, result, elapsed_ms(&started)), pretty);
+                return 0;
+            }
             if let Some(info) = hifishifter_kernel::audio_utils::try_read_audio_header_only(&path) {
                 let result = json!({
                     "kind": "audio",
-                    "path": path.to_string_lossy(),
+                    "path": hifishifter_editor_service::path_safety::display_path_str(&path.to_string_lossy()),
                     "sample_rate": info.sample_rate,
                     "channels": info.channels,
                     "frames": info.total_frames,
@@ -1174,32 +1376,10 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 emit(out, &envelope::success("probe", None, result, elapsed_ms(&started)), pretty);
                 return 0;
             }
-            match std::fs::read(&path) {
-                Ok(bytes) => match hifishifter_kernel::project::load_project_file(&bytes) {
-                    Ok(pf) => {
-                        let result = json!({
-                            "kind": "project",
-                            "path": path.to_string_lossy(),
-                            "name": pf.name,
-                            "version": pf.version,
-                            "tracks": pf.timeline.tracks.len(),
-                            "clips": pf.timeline.clips.len(),
-                        });
-                        emit(out, &envelope::success("probe", None, result, elapsed_ms(&started)), pretty);
-                        0
-                    }
-                    Err(error) => fail(out, pretty, "probe", "PROJECT_INVALID", &error, json!({ "path": path.to_string_lossy() }), &started),
-                },
-                Err(error) => fail(
-                    out,
-                    pretty,
-                    "probe",
-                    "IO_ERROR",
-                    &format!("cannot read {}: {error}", path.display()),
-                    json!({ "path": path.to_string_lossy() }),
-                    &started,
-                ),
-            }
+            let error = hifishifter_kernel::project::load_project_file(&bytes)
+                .err()
+                .unwrap_or_else(|| "not a HiFiShifter project or audio file".to_string());
+            fail(out, pretty, "probe", "PROJECT_INVALID", &error, json!({ "path": hifishifter_editor_service::path_safety::display_path_str(&path.to_string_lossy()) }), &started)
         }
         Command::Query {
             project,
@@ -1519,7 +1699,21 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             }
             if let Some(path) = save_as {
                 match session.save_as(&path, overwrite) {
-                    Ok(saved) => result["saved"] = saved,
+                    Ok(saved) => {
+                        result["saved"] = saved;
+                        let receipts = session
+                            .normalization_receipts
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        if !receipts.is_empty() {
+                            if let Some(array) = result["normalization_receipts"].as_array_mut() {
+                                array.extend(receipts);
+                            } else {
+                                result["normalization_receipts"] = json!(receipts);
+                            }
+                        }
+                    }
                     Err(failure) => return fail_from(out, pretty, "edit", &failure.value(), &started),
                 }
             }
@@ -1564,13 +1758,17 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 };
                 let mut track_list: Vec<String> = track_ids.clone();
                 if let Some(tracks) = &tracks {
-                    if tracks == "all" {
+                    if tracks == "all" || tracks == "audible" {
                         let tl = session.document.timeline.lock().unwrap_or_else(|e| e.into_inner());
+                        let gains = hifishifter_kernel::state::compute_track_output_gains(&tl.tracks);
                         for track in tl.tracks.iter().filter(|t| t.parent_id.is_none()) {
                             let has_clip = tl.clips.iter().any(|clip| {
                                 tl.resolve_root_track_id(&clip.track_id).as_deref() == Some(track.id.as_str())
                             });
-                            if has_clip {
+                            let audible = gains
+                                .get(&track.id)
+                                .is_some_and(|gain| !gain.muted && gain.solo_ok);
+                            if has_clip && (tracks == "all" || audible) {
                                 track_list.push(track.id.clone());
                             }
                         }
@@ -1790,15 +1988,24 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                         0
                     } else {
                         let summary = &batch_report.summary;
-                        let message = format!(
-                            "batch failed: {} job(s) failed, {} skipped, {} succeeded",
-                            summary.failed, summary.skipped, summary.succeeded
-                        );
+                        let partial = summary.failed == 0 && summary.skipped > 0;
+                        let code = if partial { "BATCH_PARTIAL" } else { "BATCH_FAILED" };
+                        let message = if partial {
+                            format!(
+                                "batch completed: {} succeeded, {} skipped, {} failed",
+                                summary.succeeded, summary.skipped, summary.failed
+                            )
+                        } else {
+                            format!(
+                                "batch failed: {} job(s) failed, {} skipped, {} succeeded",
+                                summary.failed, summary.skipped, summary.succeeded
+                            )
+                        };
                         let value = envelope::failure_with_result(
                             "batch",
-                            "BATCH_FAILED",
+                            code,
                             &message,
-                            json!({ "summary": report_value["summary"] }),
+                            json!({ "summary": report_value["summary"], "status": report_value["status"] }),
                             report_value,
                             elapsed_ms(&started),
                         );

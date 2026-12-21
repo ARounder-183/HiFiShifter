@@ -309,7 +309,7 @@ pub fn class_for_code(code: &str) -> ExitClass {
         | "PHRASE_NOT_FOUND"
         | "CANDIDATE_NOT_FOUND"
         | "MEDIA_MISSING" => ExitClass::NotFound,
-        "BATCH_SKIPPED" | "BATCH_FAILED" => ExitClass::BatchPartial,
+        "BATCH_SKIPPED" | "BATCH_FAILED" | "BATCH_PARTIAL" => ExitClass::BatchPartial,
         "MCP_HOST_CAPABILITY_UNAVAILABLE"
         | "MCP_UNSUPPORTED_IN_PLUGIN"
         | "MCP_UI_CONTROL_DISABLED"

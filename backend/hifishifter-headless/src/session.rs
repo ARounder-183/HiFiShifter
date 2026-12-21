@@ -12,7 +12,7 @@ use hifishifter_editor_service::McpControl;
 use hifishifter_kernel::config::UiSettings;
 use hifishifter_kernel::models::ProjectMetaPayload;
 use hifishifter_kernel::project::{
-    finalize_timeline_for_session, load_project_file, read_project_file_version,
+    finalize_timeline_for_session_with_receipt, load_project_file, read_project_file_version,
     serialize_project_file_for_path, ProjectFile, CURRENT_PROJECT_FILE_VERSION,
 };
 use hifishifter_kernel::state::{
@@ -35,6 +35,8 @@ pub struct HeadlessSession {
     pub project_sha256: Mutex<Option<String>>,
     pub missing_files: Mutex<Vec<String>>,
     pub dirty: AtomicBool,
+    /// Receipts from the load-boundary normalization run that produced this session.
+    pub normalization_receipts: Mutex<Vec<Value>>,
 }
 
 impl HeadlessSession {
@@ -50,6 +52,7 @@ impl HeadlessSession {
             project_sha256: Mutex::new(None),
             missing_files: Mutex::new(Vec::new()),
             dirty: AtomicBool::new(false),
+            normalization_receipts: Mutex::new(Vec::new()),
         }
     }
 
@@ -141,7 +144,12 @@ impl HeadlessSession {
         let pf = load_project_file(&bytes).map_err(|error| {
             Failure::new(McpErrorCode::ProjectInvalid.as_str(), error)
         })?;
-        let (mut timeline, missing) = finalize_timeline_for_session(pf.timeline, path, pf.version);
+        let (mut timeline, missing, normalization_receipt) =
+            finalize_timeline_for_session_with_receipt(pf.timeline, path, pf.version);
+        *self
+            .normalization_receipts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = vec![normalization_receipt];
 
         let mut project = self.document.project.lock().unwrap_or_else(|e| e.into_inner());
         project.name = pf.name.clone();
@@ -558,6 +566,10 @@ pub fn load_ui_settings(config: &HeadlessConfig) -> UiSettings {
     settings.normalize_time_display();
     settings.render_cache = settings.render_cache.normalized();
     settings.channel_import_policy = settings.channel_import_policy.normalized();
+    // Headless has no App gesture to prepare note blocks, and the GUI's
+    // last-used method is not part of the project file. Use the deterministic
+    // RMS detector unless the operation explicitly names a method.
+    settings.silence_detect_options.method = "rms".to_string();
     settings
 }
 
@@ -774,6 +786,31 @@ impl EditorHost for HeadlessSession {
                 self.open(&allowed, force.unwrap_or(false))
             }
             ProjectAction::Save => self.save(),
+            ProjectAction::Rename { name } => {
+                let name = name.trim();
+                if name.is_empty() || name.chars().count() > 200 {
+                    return Err(Failure::new(
+                        McpErrorCode::InvalidArgument.as_str(),
+                        "project name must contain 1..200 characters",
+                    ));
+                }
+                {
+                    let mut project = self
+                        .document
+                        .project
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    project.name = name.to_string();
+                }
+                self.document.mark_project_dirty();
+                self.dirty.store(true, Ordering::Release);
+                Ok(json!({
+                    "ok": true,
+                    "action": "rename",
+                    "revision": self.revision(),
+                    "project": self.document.project_meta_payload(),
+                }))
+            }
             ProjectAction::SaveAs { path, overwrite } => {
                 let allowed = hifishifter_editor_service::path_safety::ensure_allowed_output(
                     self,
@@ -837,7 +874,7 @@ impl EditorHost for HeadlessSession {
     }
     fn headless_context(&self) -> Option<Value> {
         Some(json!({
-            "project_path": self.current_project_path().map(|p| p.to_string_lossy().to_string()),
+            "project_path": self.current_project_path().map(|p| hifishifter_editor_service::path_safety::path_string(&p)),
             "session_id": self.document.session_id,
             "temp_dir": Value::Null,
             "prepare": "sync",

@@ -112,6 +112,13 @@
             "null"
           ]
         },
+        "format": {
+          "description": "Output container format: `wav`, `mp3` or `flac`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "frames": {
           "format": "uint64",
           "minimum": 0,
@@ -213,6 +220,11 @@
       "type": "string"
     },
     "started_at": {
+      "type": "string"
+    },
+    "status": {
+      "default": "",
+      "description": "Overall outcome: `ok` (all jobs succeeded), `partial` (no failures but\nat least one job was skipped) or `failed` (at least one job failed).",
       "type": "string"
     },
     "summary": {

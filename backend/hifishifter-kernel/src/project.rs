@@ -690,6 +690,73 @@ pub fn resolve_source_paths_on_open(
 /// 音频**（典型症状：读取 `-UNDO` 后撤销，Clip 里的音频内容被清空）。
 ///
 /// 工程打开与操作记录恢复共用此函数，避免两条恢复路径各自演化而漂移。
+/// Counts describing what load-time normalization changed or preserved.
+///
+/// Saved as a receipt next to the normalized timeline so agents can tell why a
+/// reopened project reports fewer validation warnings than the file did.
+pub fn timeline_normalization_receipt(
+    before: &crate::state::TimelineState,
+    after: &crate::state::TimelineState,
+) -> serde_json::Value {
+    fn legacy_alias_count(timeline: &crate::state::TimelineState) -> usize {
+        fn count(curves: &std::collections::HashMap<String, Vec<f32>>) -> usize {
+            ["hifigan_volume", "dyn_edit", "dyn_orig"]
+                .iter()
+                .filter(|key| curves.contains_key(**key))
+                .count()
+        }
+        let mut total: usize = timeline
+            .params_by_root_track
+            .values()
+            .map(|entry| count(&entry.extra_curves))
+            .sum();
+        for clip in &timeline.clips {
+            if let Some(curves) = clip.extra_curves.as_ref() {
+                total += count(curves);
+            }
+        }
+        total
+    }
+
+    let blocks_before: usize = before
+        .params_by_root_track
+        .values()
+        .map(|entry| entry.param_block_edits.blocks.len())
+        .sum();
+    let blocks_after: usize = after
+        .params_by_root_track
+        .values()
+        .map(|entry| entry.param_block_edits.blocks.len())
+        .sum();
+    let aliases_before = legacy_alias_count(before);
+    let aliases_after = legacy_alias_count(after);
+    serde_json::json!({
+        "kind": "timeline_normalization",
+        "removed_legacy_curve_aliases": aliases_before.saturating_sub(aliases_after),
+        "retained_legacy_curve_aliases": aliases_after,
+        "removed_orphan_param_blocks": blocks_before.saturating_sub(blocks_after),
+        "retained_param_blocks": blocks_after,
+        "reason": if aliases_before > aliases_after || blocks_before > blocks_after {
+            "load_boundary_cleanup"
+        } else {
+            "already_normalized"
+        },
+    })
+}
+
+/// Variant of [`finalize_timeline_for_session`] that also returns the
+/// normalization receipt (see [`timeline_normalization_receipt`]).
+pub fn finalize_timeline_for_session_with_receipt(
+    timeline: crate::state::TimelineState,
+    project_path: &Path,
+    project_file_version: u32,
+) -> (crate::state::TimelineState, Vec<String>, serde_json::Value) {
+    let before = timeline.clone();
+    let (after, missing) = finalize_timeline_for_session(timeline, project_path, project_file_version);
+    let receipt = timeline_normalization_receipt(&before, &after);
+    (after, missing, receipt)
+}
+
 pub fn finalize_timeline_for_session(
     timeline: crate::state::TimelineState,
     project_path: &Path,

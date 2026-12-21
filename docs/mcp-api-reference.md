@@ -173,7 +173,7 @@
 | `remove_take` | `clip_id`, `take_id` | 删除 Take |
 | `pack_takes` | `clip_ids` | 把多个 Clip 合并为多 Take |
 | `explode_takes` | `clip_id` | 把 Take 展开为独立 Clip |
-| `duplicate_clips` | `clip_ids`, `delta_sec` | 批量复制并平移 |
+| `duplicate_clips` | `clip_ids`, `delta_sec`, `target_track_id?` | 批量复制并平移；`target_track_id` 把副本放到指定轨（跨轨复制） |
 | `group_clips` | `clip_ids`, `grouped` | 分组/取消分组 |
 | `write_curve` | `track_id`, `param`, `start_frame`, `values` | 按帧连续写入参数值 |
 | `restore_curve` | `track_id`, `param`, `start_frame`, `frame_count` | 恢复基线、取消显式编辑 |

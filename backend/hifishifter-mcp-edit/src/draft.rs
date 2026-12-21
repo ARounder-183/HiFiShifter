@@ -1050,6 +1050,7 @@ pub fn apply(
             Operation::DuplicateClips {
                 clip_ids,
                 delta_sec,
+                target_track_id,
             } => {
                 finite(*delta_sec, -86400.0, 86400.0, "delta_sec")?;
                 let mut tl = lock(&draft);
@@ -1068,10 +1069,24 @@ pub fn apply(
                         return Err(invalid("duplicate would start before zero"));
                     }
                 }
+                let track_mode = match target_track_id {
+                    Some(track_id) => {
+                        let target = resolve(&ids, track_id);
+                        track(&tl, &target)?;
+                        let mut mapping = HashMap::new();
+                        for id in &targets {
+                            if let Some(source) = tl.clips.iter().find(|clip| clip.id == *id) {
+                                mapping.insert(source.track_id.clone(), target.clone());
+                            }
+                        }
+                        DuplicateClipsTrackMode::ExplicitMapping { mapping }
+                    }
+                    None => DuplicateClipsTrackMode::SameTrack,
+                };
                 tl.duplicate_clips_bulk(&DuplicateClipsBulkPayload {
                     source_clip_ids: targets,
                     delta_sec: *delta_sec,
-                    track_mode: DuplicateClipsTrackMode::SameTrack,
+                    track_mode,
                     copy_linked_params: true,
                     select_created_clips: false,
                     apply_auto_crossfade: false,
@@ -1212,7 +1227,13 @@ pub fn apply(
                 )?;
                 operation_receipts.push(receipt);
             }
-            Operation::SetTempo { points } => {
+            Operation::SetTempo { points, bar_offset_sec, pickup_beats } => {
+                if let Some(offset) = bar_offset_sec {
+                    finite(*offset, 0.0, 86400.0, "bar_offset_sec")?;
+                }
+                if let Some(beats) = pickup_beats {
+                    finite(*beats, 0.0, 1024.0, "pickup_beats")?;
+                }
                 if points.is_empty() || points.len() > 10000 || points[0].position_sec != 0.0 {
                     return Err(invalid("tempo points must start at second 0"));
                 }
@@ -1281,6 +1302,12 @@ pub fn apply(
                 );
                 tl.bpm = points[0].bpm;
                 tl.normalize_tempo_map();
+                if let Some(offset) = bar_offset_sec {
+                    tl.bar_offset_sec = *offset;
+                }
+                if let Some(beats) = pickup_beats {
+                    tl.pickup_beats = *beats;
+                }
             }
             Operation::SetProjectLength { seconds } => {
                 finite(*seconds, 0.01, 86400.0, "seconds")?;
@@ -1985,11 +2012,62 @@ pub fn apply(
                 else {
                     return Err(unsupported_operation("remove_clip_silence"));
                 };
-                operation_receipts.push(json!({
-                    "kind": "remove_clip_silence",
-                    "clip_ids": resolved_ids,
-                    "reports": reports,
-                }));
+                let reports_ok = reports.iter().filter(|report| report.ok).count();
+                let reports_failed = reports.len().saturating_sub(reports_ok);
+                let effective_options = serde_json::to_value(&payload).unwrap_or(Value::Null);
+                if reports_failed > 0 {
+                    let reason = reports
+                        .iter()
+                        .find_map(|report| report.message.as_deref())
+                        .unwrap_or("silence_analysis_failed")
+                        .to_string();
+                    let note_blocks = reason.starts_with("note_blocks");
+                    let mut details = json!({
+                        "operation": "remove_clip_silence",
+                        "operation_index": operation_index,
+                        "reason": reason,
+                        "effective_options": effective_options,
+                        "reports_ok": reports_ok,
+                        "reports_failed": reports_failed,
+                        "reports": reports,
+                    });
+                    let mut remedies = Vec::new();
+                    if note_blocks {
+                        details["argument_path"] =
+                            json!(format!("arguments.operations[{operation_index}].options.method"));
+                        details["suggested_value"] = json!("rms");
+                        remedies.push(Remedy::fix_argument(
+                            "silence.note-blocks.use-rms",
+                            "Set options.method to \"rms\" (decodes the audio) and re-run the edit.",
+                            format!("arguments.operations[{operation_index}].options.method"),
+                            Some(json!("rms")),
+                        ));
+                        remedies.push(Remedy::fix_argument(
+                            "silence.note-blocks.use-peak",
+                            "Set options.method to \"peak\" (decodes the audio) and re-run the edit.",
+                            format!("arguments.operations[{operation_index}].options.method"),
+                            Some(json!("peak")),
+                        ));
+                        remedies.push(Remedy::ask_user(
+                            "silence.note-blocks.generate-in-app",
+                            "Open the project in the App and generate note blocks for the clips, then retry with method \"note_blocks\".",
+                        ));
+                    } else {
+                        remedies.push(Remedy::ask_user(
+                            "silence.analysis-failed.ask-user",
+                            "Inspect the per-clip report messages, fix the missing source or decoder issue, then retry.",
+                        ));
+                    }
+                    return Err(Failure::new(
+                        hifishifter_mcp_contract::McpErrorCode::PreflightBlocked.as_str(),
+                        format!(
+                            "remove_clip_silence blocked: {reports_failed} of {} clip report(s) failed",
+                            reports.len()
+                        ),
+                    )
+                    .with_details(details)
+                    .with_remedies(remedies));
+                }
                 let per_clip: Vec<(String, Vec<(f64, f64)>)> = reports
                     .iter()
                     .filter(|report| report.ok && !report.regions.is_empty())
@@ -2005,8 +2083,28 @@ pub fn apply(
                     })
                     .collect();
                 if per_clip.is_empty() {
+                    operation_receipts.push(json!({
+                        "kind": "remove_clip_silence",
+                        "clip_ids": resolved_ids,
+                        "effective_options": effective_options,
+                        "reports_ok": reports_ok,
+                        "reports_failed": reports_failed,
+                        "reports": reports,
+                        "committed": false,
+                        "reason": "no_silence_detected",
+                    }));
                     continue;
                 }
+                operation_receipts.push(json!({
+                    "kind": "remove_clip_silence",
+                    "clip_ids": resolved_ids,
+                    "effective_options": effective_options,
+                    "reports_ok": reports_ok,
+                    "reports_failed": reports_failed,
+                    "reports": reports,
+                    "committed": true,
+                    "applied_clip_count": per_clip.len(),
+                }));
                 let action = match payload.action.as_str() {
                     "keep" => SilenceRemovalAction::Keep,
                     "split" => SilenceRemovalAction::Split,

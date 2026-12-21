@@ -16,6 +16,27 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// Canonical, user-facing display form of a path: strips the Windows
+/// verbatim (`\\?\`) and verbatim-UNC prefixes. Every JSON output, error
+/// detail and audit record must use this instead of `to_string_lossy()`.
+pub fn display_path(path: &Path) -> String {
+    path_string(path)
+}
+
+/// String form of [`display_path`] for paths already held as strings.
+pub fn display_path_str(raw: &str) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return rest.to_string();
+        }
+    }
+    raw.to_string()
+}
+
 pub fn path_string(path: &Path) -> String {
     let text = path.to_string_lossy();
     #[cfg(windows)]

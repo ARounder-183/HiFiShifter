@@ -106,6 +106,7 @@ mod tests {
             project_copy_path: None,
             format: None,
             quality: None,
+            track_selection: None,
         })
     }
 
@@ -142,6 +143,7 @@ mod tests {
             project_copy_path: Some("D:/out/copy.hshp".into()),
             format: None,
             quality: None,
+            track_selection: None,
         });
         let paths = request_output_paths(&request);
         assert_eq!(paths.len(), 4);

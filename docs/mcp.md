@@ -176,7 +176,7 @@ hfs mcp --stdio --project D:/work/song.hshp --allow-edit --workspace D:/work/out
 
 - `import_clip`：现有绝对音频路径、轨道、工程起点、源起点、长度和播放倍率。
 - `patch_clip`：裁剪、时长、倍率、增益/Item 增益、静音、倒放、循环、颜色和淡化。
-- `move_clip`、`split_clip`、`remove_clip`、`duplicate_clips`、`group_clips`。
+- `move_clip`、`split_clip`、`remove_clip`、`duplicate_clips`（可选 `target_track_id` 跨轨复制）、`group_clips`。
 - Take 支持 `set_active_take`、`rename_take`、`duplicate_take`、`remove_take`、`pack_takes`、`explode_takes`；还可用 `set_clip_take_reversed` / `set_clip_take_channel_mode` 单独修改某条 Take。可先导入多个版本，再打包为 Take；换样后的几何/调音需按版本边界重新安排。
 - 其它 GUI 编辑：`glue_clips`（同轨至少两片，重复 ID 或跨轨会拒绝）、`close_track_gaps`、`replace_clip_source`（新路径必须已授权）、`remove_clip_silence`（复用 GUI 静音检测，省略项沿用 App 上次参数）、`scan_fake_stereo`（**默认 `dry_run: true` 只报告**，显式 `false` 才折叠）、`split_midi_clip_tracks`（会新建根轨，必须用 `expected_revision`）。
 

@@ -242,7 +242,7 @@ hfs render <PROJECT> --request export.json
 | --- | --- |
 | `--request <FILE>` | 完整 ExportAudioRequest JSON；`-` 从 stdin 读 |
 | `--output <PATH>` | 输出音频路径（.wav / .mp3 / .flac） |
-| `--tracks <LIST>` | `all` 或逗号分隔的根轨 id 列表 |
+| `--tracks <LIST>` | `all`、`audible` 或逗号分隔的根轨 id 列表 |
 | `--track-id <ID>` | 根轨 id（可重复；与 `--tracks` 合并去重） |
 | `--start-sec <SEC>` | 导出起点（默认 0） |
 | `--end-sec <SEC>` | 导出终点（默认 max(最后 clip 末尾, project_sec)） |
@@ -251,7 +251,7 @@ hfs render <PROJECT> --request export.json
 | `--bit-depth <DEPTH>` | i16 / i24 / f32 |
 | `--manifest <PATH>` | 把输出清单（`hfs-headless-outputs/1`）写到该路径 |
 
-`--tracks all` 展开为「所有有 clip 的根轨」。默认终点是 `max(最后 clip 末尾, project_sec)`；当终点超过最后 clip 的末尾时，`warnings[]` 会有一条 `EMPTY_TAIL`（提示用 `--end-sec` 截掉静音尾巴）。`--manifest` 写的是与批处理报告 `outputs[]` 同构的输出清单，可直接交给 `hfs verify`。
+`--tracks all` 展开为「所有有 clip 的根轨」；`--tracks audible` 再按 muted/solo 规则筛出可听根轨（muted 根轨被排除）。`compose_enabled` 只控制合成，不等同于是否参与音频混音 —— 要在结果里核对应看 `participating_track_details[]`（`{id,name,root_id,role,compose_enabled,muted,contributes_audio}`）与 `excluded_tracks[]`；请求里可用 `track_selection: {scope:"ids"|"all"|"audible", include_muted:true}` 显式选择（`scope:"ids"` 显式选中 muted 轨时结果里会标 `muted:true`）。默认终点是 `max(最后 clip 末尾, project_sec)`；当终点超过最后 clip 的末尾时，`warnings[]` 会有一条 `EMPTY_TAIL`（提示用 `--end-sec` 截掉静音尾巴）。`--manifest` 写的是与批处理报告 `outputs[]` 同构的输出清单，可直接交给 `hfs verify`。
 
 ### preview
 
@@ -275,7 +275,7 @@ hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] [
 
 - `--jobs <N>`：并行 worker 数，1..=8（默认 1）；`--check` 同样按此并行，输出顺序与串行一致。`hfs batch` 作用域内 FCPE 音高分析最多使用 4 个会话（进程默认 1 个），所以含 pitch 分析的 `--check` 也随 `--jobs` 加速。
 - `--fail-fast`：首个 job 失败（`--check` 下为首个 blocked job）后停止；未执行的 job 标 `skipped:true`（执行路径 `code:"BATCH_SKIPPED"`，`--check` 路径 `reason:"stopped_after_fail_fast"`）。
-- `--skip-blocked`：先按 `--check` 的同一语义预演全部 job；`verdict:"blocked"` 的 job 记 `skipped:true` / `code:"BATCH_SKIPPED"` / `details.reason:"blocked_by_preflight"`（`details.errors[]` 带原错误），其余 job 照常执行；`incomplete` 不跳过。`summary.skipped` 计入被跳过的 job，`ok:false`，退出 6。与 `--check` / `--fail-fast` 互斥。
+- `--skip-blocked`：先按 `--check` 的同一语义预演全部 job；`verdict:"blocked"` 的 job 记 `skipped:true` / `code:"BATCH_SKIPPED"` / `details.reason:"blocked_by_preflight"`（`details.errors[]` 带原错误），其余 job 照常执行；`incomplete` 不跳过。`summary.skipped` 计入被跳过的 job，`ok:false`，退出 6。与 `--check` / `--fail-fast` 互斥。`report.status` 为 `ok` / `partial` / `failed`；0 failed + ≥1 skipped 时顶层 `code` 是 `BATCH_PARTIAL`（message 以 “batch completed:” 开头），只有 `failed > 0` 才是 `BATCH_FAILED`。
 - `--report <PATH>`：把 `hfs-headless-report/1` 另存到该路径。它是裸报告（不是 CLI 信封）：顶层是 `schema` / `ok` / `summary` / `jobs[]`，读 `j.summary` 与 `j.jobs[]`，不要读 `j.result.summary`。
  - `--check`：schema 校验 + 内存语义预演。`hfs_edit` 步骤按顺序复用真实 `draft::apply`；渲染、导出等有外部副作用的步骤不执行，只做 schema 校验并标 `incomplete`。以 `result.preflight.verdict` 与 `result.preflight.action` 判定，不以旧的 `ok` 单独判定。
  - `--check --summary`：只输出决策摘要：删去 `jobs[]` 与 `preflight.unverified_steps[]`，保留 `summary` 计数（`job_verdicts` / `step_verdicts` / `checked_steps` / `unverified_by_reason` / `skipped_jobs`）、`preflight` 与 `errors`。大清单用它把 stdout 压到可截断的规模。
@@ -289,7 +289,7 @@ hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] [
 hfs verify <REPORT|OUTPUTS_MANIFEST> [--deep]
 ```
 
-接受 `hfs-headless-report/1`（批处理报告）与 `hfs-headless-outputs/1`（`hfs render --manifest` 的输出清单）两种清单。逐项核对 `bytes` / `sha256`；`--deep` 再核对 WAV 头（采样率、声道、`frames`）。有失败时 `code:"VALIDATION_FAILED"`、`result.failures[]`、退出 3。其他 JSON 报 `INVALID_ARGUMENT`。
+接受 `hfs-headless-report/1`（批处理报告）与 `hfs-headless-outputs/1`（`hfs render --manifest` 的输出清单）两种清单。逐项核对 `bytes` / `sha256`；`--deep` 按 `format`（缺失时按扩展名）分派：WAV 走 hound 头检查，FLAC 解析 STREAMINFO，MP3 解析 MPEG 帧头（不做有损 padding 的逐帧相等比较）；未知格式报 `UNSUPPORTED_OUTPUT_FORMAT`。削波输出会在 `result.warnings[]` 里给 `OUTPUT_CLIPPED`（不是失败）。有失败时 `code:"VALIDATION_FAILED"`、`result.failures[]`、退出 3。其他 JSON 报 `INVALID_ARGUMENT`。
 
 ### tool
 
