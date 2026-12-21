@@ -2253,3 +2253,46 @@ fn load_boundary_receipt_reports_dense_pitch_edit_cleanup() {
     let reopened = fx.run(&["probe", &out_path]).json();
     assert_eq!(reopened["result"]["version"], 8, "{}", reopened);
 }
+
+// ---------------------------------------------------------------- R2-06 history position
+
+#[test]
+fn hfs_history_accepts_position_and_reports_typed_errors() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let history = fx.run(&["query", &project, "--kind", "history"]).json();
+    let revision = history["result"]["revision"].as_str().unwrap().to_string();
+
+    let request = fx.write(
+        "history-position.json",
+        &json!({"expected_revision": revision, "position": 999}).to_string(),
+    );
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_history",
+        "--project",
+        &project,
+        "--request",
+        &request,
+    ]);
+    let value = out.json();
+    assert_eq!(value["code"], "HISTORY_POSITION_INVALID", "{value}");
+    assert_eq!(value["details"]["target_position"], 999);
+    assert_eq!(value["details"]["current_position"], 0);
+
+    let both = fx.write(
+        "history-both.json",
+        &json!({"expected_revision": revision, "action": "undo", "position": 0}).to_string(),
+    );
+    let both = fx.run(&[
+        "tool",
+        "call",
+        "hfs_history",
+        "--project",
+        &project,
+        "--request",
+        &both,
+    ]);
+    assert_eq!(both.json()["code"], "INVALID_ARGUMENT", "{}", both.stdout);
+}

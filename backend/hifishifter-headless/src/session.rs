@@ -1226,7 +1226,8 @@ mod tests {
 
         let undo = EditorRequest::History(HistoryRequest {
             expected_revision: edited_revision.clone(),
-            action: HistoryAction::Undo,
+            action: Some(HistoryAction::Undo),
+            position: None,
             allow_human_undo: None,
         });
         let undone = session.execute(undo);
@@ -1235,11 +1236,103 @@ mod tests {
         assert_eq!(session.execute(EditorRequest::Context)["revision"], undone["revision"]);
         let redo = EditorRequest::History(HistoryRequest {
             expected_revision: undo_revision,
-            action: HistoryAction::Redo,
+            action: Some(HistoryAction::Redo),
+            position: None,
             allow_human_undo: None,
         });
         let redone = session.execute(redo);
         assert_eq!(redone["ok"], json!(true), "{redone}");
         assert_eq!(redone["revision"], json!(edited_revision));
+    }
+
+    #[test]
+    fn history_position_jump_uses_the_query_position_and_reports_typed_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = HeadlessSession::new(config(dir.path()));
+        session.new_project(None, Some("history-position")).unwrap();
+
+        let edit = |key: &str, name: &str| -> Value {
+            let operations: Vec<Operation> = serde_json::from_value(json!([
+                {"kind": "create_track", "client_id": key, "name": name}
+            ]))
+            .unwrap();
+            session.execute(EditorRequest::Edit(EditRequest {
+                expected_revision: Some(session.revision()),
+                expected_scope: None,
+                idempotency_key: key.into(),
+                label: None,
+                operations,
+            }))
+        };
+        let first = edit("hist-1", "A");
+        assert_eq!(first["ok"], json!(true), "{first}");
+        let second = edit("hist-2", "B");
+        assert_eq!(second["ok"], json!(true), "{second}");
+        let revision = second["revision"].as_str().unwrap().to_string();
+
+        let history = session.execute(EditorRequest::Query(
+            serde_json::from_value(json!({"kind": "history"})).unwrap(),
+        ));
+        let position = history["data"]["position"].as_u64().unwrap() as usize;
+        assert_eq!(position, 2, "{history}");
+
+        let jump = |target: usize, allow_human_undo: Option<bool>| {
+            session.execute(EditorRequest::History(HistoryRequest {
+                expected_revision: revision.clone(),
+                action: None,
+                position: Some(target),
+                allow_human_undo,
+            }))
+        };
+
+        let out_of_range = jump(999, None);
+        assert_eq!(out_of_range["code"], "HISTORY_POSITION_INVALID", "{out_of_range}");
+        assert_eq!(out_of_range["details"]["target_position"], 999);
+        assert_eq!(out_of_range["details"]["current_position"], 2);
+
+        let already_current = jump(2, None);
+        assert_eq!(already_current["code"], "HISTORY_POSITION_INVALID", "{already_current}");
+        assert_eq!(already_current["details"]["reason"], "already_current");
+
+        let jumped = jump(1, None);
+        assert_eq!(jumped["ok"], json!(true), "{jumped}");
+        let jumped_revision = jumped["revision"].as_str().unwrap().to_string();
+        let after = session.execute(EditorRequest::Query(
+            serde_json::from_value(json!({"kind": "history"})).unwrap(),
+        ));
+        assert_eq!(after["data"]["position"], json!(1));
+
+        // Jumping to the initial (human) record keeps the source protection.
+        let human = session.execute(EditorRequest::History(HistoryRequest {
+            expected_revision: jumped_revision.clone(),
+            action: None,
+            position: Some(0),
+            allow_human_undo: None,
+        }));
+        assert_eq!(human["code"], "HUMAN_EDIT_WOULD_BE_UNDONE", "{human}");
+
+        let allowed = session.execute(EditorRequest::History(HistoryRequest {
+            expected_revision: jumped_revision.clone(),
+            action: None,
+            position: Some(0),
+            allow_human_undo: Some(true),
+        }));
+        assert_eq!(allowed["ok"], json!(true), "{allowed}");
+
+        // Both selectors or neither is an argument error, not a silent pick.
+        let neither = session.execute(EditorRequest::History(HistoryRequest {
+            expected_revision: jumped_revision.clone(),
+            action: None,
+            position: None,
+            allow_human_undo: None,
+        }));
+        assert_eq!(neither["code"], "INVALID_ARGUMENT", "{neither}");
+        let both = session.execute(EditorRequest::History(HistoryRequest {
+            expected_revision: jumped_revision,
+            action: Some(HistoryAction::Undo),
+            position: Some(0),
+            allow_human_undo: None,
+        }));
+        assert_eq!(both["code"], "INVALID_ARGUMENT", "{both}");
     }
 }

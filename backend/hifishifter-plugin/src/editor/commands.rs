@@ -2169,7 +2169,8 @@ pub(super) fn dispatch(
         "plugin_mcp_undo_last_agent_step" => {
             let request = hifishifter_mcp::contract::HistoryRequest {
                 expected_revision: session.mcp_revision(),
-                action: hifishifter_mcp::contract::HistoryAction::Undo,
+                action: Some(hifishifter_mcp::contract::HistoryAction::Undo),
+                position: None,
                 allow_human_undo: None,
             };
             return Ok(session.apply_mcp_history(request));

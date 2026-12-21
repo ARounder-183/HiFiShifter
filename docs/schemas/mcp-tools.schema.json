@@ -7004,7 +7004,16 @@
       "additionalProperties": false,
       "properties": {
         "action": {
-          "$ref": "#/$defs/HistoryAction"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoryAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Undo or redo one step. Provide exactly one of `action` or `position`."
         },
         "allow_human_undo": {
           "default": null,
@@ -7016,11 +7025,20 @@
         },
         "expected_revision": {
           "type": "string"
+        },
+        "position": {
+          "default": null,
+          "description": "Absolute history position from `hfs_query kind=history` (0-based state\nindex). Provide exactly one of `action` or `position`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
-        "expected_revision",
-        "action"
+        "expected_revision"
       ],
       "title": "HistoryRequest",
       "type": "object"

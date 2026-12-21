@@ -1071,7 +1071,13 @@ pub struct TargetRequest {
 #[serde(deny_unknown_fields)]
 pub struct HistoryRequest {
     pub expected_revision: String,
-    pub action: HistoryAction,
+    /// Undo or redo one step. Provide exactly one of `action` or `position`.
+    #[serde(default)]
+    pub action: Option<HistoryAction>,
+    /// Absolute history position from `hfs_query kind=history` (0-based state
+    /// index). Provide exactly one of `action` or `position`.
+    #[serde(default)]
+    pub position: Option<usize>,
     /// Agent undo/redo is limited to Agent-created steps by default. Set true only
     /// after the user has explicitly confirmed undoing human/import history.
     #[serde(default)]

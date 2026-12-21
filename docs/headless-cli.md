@@ -313,6 +313,8 @@ hfs tool call <NAME> [--project PATH] [--request FILE]
 
 `hfs_wait_ready` 的 `targets` 是字符串数组（`pitch_analysis` / `clip_render` / `gui_view` 中可用的值），`track_ids` / `clip_ids` 也是数组；`root_track_id` 是单个字符串，不是数组。完整字段见 `hfs tool schema hfs_wait_ready`，不要凭印象拼类型。
 
+`hfs_history` 的 `action`（`undo` / `redo`）与 `position`（`hfs_query --kind history` 的 `position`，0 起始状态下标）必须恰好给一个；同时给或都不给返回 `INVALID_ARGUMENT`。越界或等于当前位置返回 `HISTORY_POSITION_INVALID`（`details` 有 `target_position`、`current_position`），目标状态没有快照返回 `HISTORY_SNAPSHOT_MISSING`；跨人类/导入步骤仍需 `allow_human_undo: true`。
+
 ### guide
 
 ```text synopsis

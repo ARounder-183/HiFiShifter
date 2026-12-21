@@ -407,9 +407,12 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `action` | `undo` \| `redo` | 是 | 历史动作 |
+| `action` | `undo` \| `redo` | 否 | 历史动作；与 `position` 二选一 |
+| `position` | integer | 否 | 绝对历史位置（即 `hfs_query kind=history` 的 `position`）；与 `action` 二选一 |
 | `expected_revision` | string | 是 | 当前工程 CAS |
 | `allow_human_undo` | boolean | 否 | 默认 false。Agent 默认只能 undo/redo 来源为 `agent` 的步骤；下一步为人类或导入来源时返回 `HUMAN_EDIT_WOULD_BE_UNDONE`，只有用户明确确认后才能传 true |
+
+`action` 与 `position` 必须恰好给一个：同时给或都不给返回 `INVALID_ARGUMENT`（`details.reason: history_selector_required`）。`position` 越界或等于当前位置返回 `HISTORY_POSITION_INVALID`（`details` 带 `target_position`、`current_position`、`record_count`、`reason: out_of_range | already_current`），目标状态没有快照返回 `HISTORY_SNAPSHOT_MISSING`；`position` 跳跃同样受 `allow_human_undo` 来源保护。
 
 返回：`ok`、`revision`、`history`、`undone_step {source, detail_label, at_ms}`。无可撤销/重做项返回 `HISTORY_EMPTY`。GUI 人工撤销不受此限制。
 

@@ -286,6 +286,8 @@ pub fn class_for_code(code: &str) -> ExitClass {
         | "ANALYSIS_PENDING"
         | "PITCH_UNAVAILABLE"
         | "HISTORY_EMPTY"
+        | "HISTORY_POSITION_INVALID"
+        | "HISTORY_SNAPSHOT_MISSING"
         | "PARAM_DISABLED"
         | "MEDIA_HASH_MISMATCH"
         | "REVIEW_REQUIRED"

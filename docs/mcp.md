@@ -145,7 +145,7 @@ hfs mcp --stdio --project D:/work/song.hshp --allow-edit --workspace D:/work/out
 
 收到 `REVISION_CONFLICT` 时重新读取相关状态，重新计算操作并使用新 key；不要无条件覆盖人工编辑。GUI 正在持有撤销分组时可能返回 `EDITOR_BUSY`。
 
-**撤销来源与安全撤销。** Agent 的 `hfs_edit` 检查点带 `source: "agent"` 与可选 `label`（写入 `detail_label`），GUI 撤销历史显示“Agent：…”。`hfs_history` 默认只允许 undo/redo 来源为 `agent` 的步骤；如果下一步是人类或导入来源，返回 `HUMAN_EDIT_WOULD_BE_UNDONE`（`details` 带 `source`/`detail_label`/`at_ms`）。只有先向用户展示该步骤并获得明确确认，才可传 `allow_human_undo: true`；GUI 中的人工撤销不受此限制。
+**撤销来源与安全撤销。** Agent 的 `hfs_edit` 检查点带 `source: "agent"` 与可选 `label`（写入 `detail_label`），GUI 撤销历史显示“Agent：…”。`hfs_history` 默认只允许 undo/redo 来源为 `agent` 的步骤；如果下一步是人类或导入来源，返回 `HUMAN_EDIT_WOULD_BE_UNDONE`（`details` 带 `source`/`detail_label`/`at_ms`）。只有先向用户展示该步骤并获得明确确认，才可传 `allow_human_undo: true`；GUI 中的人工撤销不受此限制。`hfs_history` 还接受 `position`（`hfs_query kind=history` 的 `position`）做绝对历史跳转，与 `action` 二选一；越界或等于当前位置返回 `HISTORY_POSITION_INVALID`，目标状态无快照返回 `HISTORY_SNAPSHOT_MISSING`，来源保护相同。
 
 **持久审计。** 所有工具调用（包括只读、失败、权限拒绝）都记录到用户数据目录下的 `mcp/calls.jsonl`（8 MB 轮转，保留一份 `calls.1.jsonl`）；编辑还写入 `mcp/audit.jsonl`（512 条内存环 + 8 MB 轮转）。记录包含 session_id、tool、label、操作 kind 摘要、结果码、耗时、revision 与输出路径摘要，**不包含参数全文、notebook 内容、token 或音频数据**。
 

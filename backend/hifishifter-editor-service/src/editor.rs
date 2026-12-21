@@ -1757,11 +1757,23 @@ pub async fn run(
         EditorRequest::Edit(request) => execute_edit(host, request, cancel),
         EditorRequest::History(request) => {
             let allow_human_undo = request.allow_human_undo.unwrap_or(false);
-            let (target, intent, step) = {
+            // Exactly one selector: `action` (undo/redo) or `position` (jump).
+            if request.action.is_some() == request.position.is_some() {
+                return Err(Failure::new(
+                    McpErrorCode::InvalidArgument.as_str(),
+                    "hfs_history requires exactly one of action or position",
+                )
+                .with_details(json!({
+                    "reason": "history_selector_required",
+                    "action_present": request.action.is_some(),
+                    "position_present": request.position.is_some(),
+                })));
+            }
+            let (target, intent, step, action_label) = {
                 let history = state.timeline_history().lock()
                     .unwrap_or_else(|e| e.into_inner());
-                match request.action {
-                    HistoryAction::Undo => {
+                match (request.action, request.position) {
+                    (Some(HistoryAction::Undo), None) => {
                         let target = history.position.checked_sub(1).ok_or_else(|| {
                             Failure::new(McpErrorCode::HistoryEmpty.as_str(), "nothing to undo")
                         })?;
@@ -1770,9 +1782,10 @@ pub async fn run(
                             target,
                             hifishifter_kernel::state::HistoryJumpIntent::Undo,
                             step,
+                            "undo",
                         )
                     }
-                    HistoryAction::Redo => {
+                    (Some(HistoryAction::Redo), None) => {
                         let target = history.position + 1;
                         if target >= history.records.len() {
                             return Err(Failure::new(
@@ -1785,7 +1798,42 @@ pub async fn run(
                             target,
                             hifishifter_kernel::state::HistoryJumpIntent::Redo,
                             step,
+                            "redo",
                         )
+                    }
+                    (None, Some(position)) => {
+                        let current_position = history.position;
+                        let record_count = history.records.len();
+                        if position >= record_count || position == current_position {
+                            let out_of_range = position >= record_count;
+                            return Err(Failure::new(
+                                McpErrorCode::HistoryPositionInvalid.as_str(),
+                                if out_of_range {
+                                    "the requested history position is out of range"
+                                } else {
+                                    "the requested history position is already current"
+                                },
+                            )
+                            .with_details(json!({
+                                "target_position": position,
+                                "current_position": current_position,
+                                "record_count": record_count,
+                                "reason": if out_of_range { "out_of_range" } else { "already_current" },
+                            })));
+                        }
+                        let step = history.records.get(position).cloned();
+                        (
+                            position,
+                            hifishifter_kernel::state::HistoryJumpIntent::Jump,
+                            step,
+                            "jump",
+                        )
+                    }
+                    _ => {
+                        return Err(Failure::new(
+                            McpErrorCode::InvalidArgument.as_str(),
+                            "hfs_history requires exactly one of action or position",
+                        ));
                     }
                 }
             };
@@ -1841,10 +1889,7 @@ pub async fn run(
                     )
                     .with_details(json!({
                         "target_position": target,
-                        "action": match request.action {
-                            HistoryAction::Undo => "undo",
-                            HistoryAction::Redo => "redo",
-                        },
+                        "action": action_label,
                     })));
                 }
                 crate::host::HistoryJumpOutcome::SnapshotMissing => {
