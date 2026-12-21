@@ -72,9 +72,7 @@ impl Failure {
             let mut details = details.clone();
             if let Value::Object(map) = &mut details {
                 if map.get("reason").and_then(Value::as_str).is_none() {
-                    if let Some(reason) = default_failure_reason(self.code) {
-                        map.insert("reason".into(), json!(reason));
-                    }
+                    map.insert("reason".into(), json!(failure_reason(self.code)));
                 }
                 if !map.contains_key("remedies") {
                     map.insert("remedies".into(), json!(default_failure_remedies(self.code)));
@@ -83,9 +81,7 @@ impl Failure {
             value["details"] = details;
         } else {
             let mut details = json!({});
-            if let Some(reason) = default_failure_reason(self.code) {
-                details["reason"] = json!(reason);
-            }
+            details["reason"] = json!(failure_reason(self.code));
             details["remedies"] = json!(default_failure_remedies(self.code));
             value["details"] = details;
         }
@@ -102,6 +98,15 @@ fn default_failure_reason(code: &str) -> Option<&'static str> {
         "PARAM_NOT_SUPPORTED" => Some("param_not_supported"),
         _ => None,
     }
+}
+
+/// Every serialized failure carries a non-empty `details.reason`: a validator's
+/// specific reason wins, then the code-level default, then the lowercased code.
+/// A future code that forgets its own reason still produces a stable value.
+fn failure_reason(code: &str) -> String {
+    default_failure_reason(code)
+        .map(str::to_owned)
+        .unwrap_or_else(|| code.to_ascii_lowercase())
 }
 
 /// Generic next step for failures raised outside the edit planner. The
@@ -2108,6 +2113,24 @@ fn curve_bounds(draft: &Draft, start: u32, count: usize) -> Result<()> {
     }
     Ok(())
 }
+/// A pitch transform needs at least one voiced source frame in the window.
+/// The context fields let an agent point at the exact range and decide whether
+/// to skip it or replace its source with the user.
+fn pitch_unavailable_failure(track_id: &str, param: &str, start: f64, end: f64) -> Failure {
+    Failure::new("PITCH_UNAVAILABLE", "no voiced source pitch in range")
+        .with_reason("no_voiced_source_pitch")
+        .with_details(json!({
+            "track_id": track_id,
+            "param": param,
+            "start_sec": start,
+            "end_sec": end,
+        }))
+        .with_remedy(Remedy::ask_user(
+            "pitch.no-voiced-source.skip-or-replace",
+            "Ask the user whether to skip this range or replace its source before retrying.",
+        ))
+}
+
 fn transform_curve(
     draft: &Draft,
     id: &str,
@@ -2259,9 +2282,7 @@ fn transform_curve(
                     return Err(invalid("shift_to_note requires pitch"));
                 }
                 frames.orig[i] + target_midi
-                    - median.ok_or_else(|| {
-                        Failure::new("PITCH_UNAVAILABLE", "no voiced source pitch in range")
-                    })?
+                    - median.ok_or_else(|| pitch_unavailable_failure(id, param, start, end))?
             }
             CurveTransform::FlattenToNote { target_midi } => {
                 if !pitch {
@@ -2314,10 +2335,7 @@ fn transform_curve(
         };
     }
     if pitch && voiced.is_empty() {
-        return Err(Failure::new(
-            "PITCH_UNAVAILABLE",
-            "no voiced source pitch in range",
-        ));
+        return Err(pitch_unavailable_failure(id, param, start, end));
     }
     let checked: Vec<f32> = values
         .iter()

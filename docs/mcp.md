@@ -535,7 +535,7 @@ AI 画旋律、气声或张力曲线时，优先用 `contour` 描述关键控制
 - `IDEMPOTENCY_CONFLICT`：同一 key 的内容被改动，应使用新 key。
 - `INVALID_ARGUMENT`、`TRACK_NOT_FOUND`、`CLIP_NOT_FOUND`：检查 ID、范围、单位和路径；倍率越界（`playback_rate_out_of_range`）、`normalize` 规格/测量无效、查询缺必填字段等也返回它，按 `details` 修正。参数反序列化失败同样是结构化 `INVALID_ARGUMENT`，`details.field_errors[]` 带 `path`/`message`，并有 `hint`/`retryable:false`。
 - `PARAM_NOT_SUPPORTED`、`PARAM_DISABLED`：查询当前算法描述符和依赖。
-- `ANALYSIS_PENDING`、`PITCH_UNAVAILABLE`：等待分析或核对音频/模型，不能用零音高补齐。
+- `ANALYSIS_PENDING`、`PITCH_UNAVAILABLE`：等待分析或核对音频/模型，不能用零音高补齐。`PITCH_UNAVAILABLE` 的 `details.reason` 是 `no_voiced_source_pitch`，并带 `track_id` / `param` / `start_sec` / `end_sec`；有可修复时给出 `ask_user` remedy，无可修复时 `remedies: []`。
 - `EDITOR_BUSY`、`VIEW_BUSY`、`VIEW_UNAVAILABLE`：完成当前交互或恢复 App 窗口后重试。
 - `SAVE_FAILED`：检查目录/空间/已有目标，当前工程编辑仍保留。
 - `VOICEBANK_SCHEMA_INVALID`、`MEDIA_HASH_MISMATCH`、`MARK_REFERENCE_INVALID`：检查 v1 清单、WAV 字节哈希、层引用与字段路径；校验错误会一次返回全部问题。

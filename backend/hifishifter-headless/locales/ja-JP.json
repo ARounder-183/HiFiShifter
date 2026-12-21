@@ -71,6 +71,7 @@
   "cli.edit.arg.save": "成功時に現在のプロジェクトファイルへ保存",
   "cli.edit.arg.save_as": "成功時にこのパスへ別名保存（現在のプロジェクトになる）",
   "cli.error.analysis_pending": "ピッチ解析がまだ完了していません。後で再試行するか、hfs query --kind timeline で状態を確認してください。",
+  "cli.error.pitch_unavailable": "この範囲に有声のソースピッチがありません。details.remedies を読み、スキップするかソースを置き換えるかをユーザーに確認してから再試行してください。",
   "cli.error.cancelled": "操作はキャンセルされました（--timeout の期限切れの可能性）。--timeout を増やして再試行してください。",
   "cli.error.clap.generic": "コマンド引数が無効です。<command> --help で使い方を確認してください。",
   "cli.error.clap.invalid_value": "引数の値が無効です。<command> --help で使用可能な値を確認してください。",

@@ -71,6 +71,7 @@
   "cli.edit.arg.save": "성공 시 현재 프로젝트 파일에 저장",
   "cli.edit.arg.save_as": "성공 시 이 경로로 다른 이름 저장(현재 프로젝트가 됨)",
   "cli.error.analysis_pending": "피치 분석이 아직 끝나지 않았습니다. 나중에 다시 시도하거나 hfs query --kind timeline으로 상태를 확인하세요.",
+  "cli.error.pitch_unavailable": "이 범위에 유성 소스 피치가 없습니다. details.remedies를 읽고 건너뛸지 소스를 교체할지 사용자에게 확인한 뒤 다시 시도하세요.",
   "cli.error.cancelled": "작업이 취소되었습니다(--timeout 만료 가능). --timeout을 늘려 다시 시도하세요.",
   "cli.error.clap.generic": "명령 인수가 올바르지 않습니다. <command> --help를 실행해 사용법을 확인하세요.",
   "cli.error.clap.invalid_value": "인수 값이 올바르지 않습니다. <command> --help를 실행해 허용 값을 확인하세요.",

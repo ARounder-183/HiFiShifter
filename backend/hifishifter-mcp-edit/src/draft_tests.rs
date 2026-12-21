@@ -834,3 +834,55 @@ fn path_and_overwrite_failures_keep_reason_and_explicit_ask_user_remedies() {
     let plain = Failure::new("INVALID_ARGUMENT", "bad").value();
     assert_eq!(plain["details"]["remedies"], json!([]));
 }
+
+#[test]
+fn every_failure_gets_a_non_empty_reason_and_a_remedy_array() {
+    let value = Failure::new("SOMETHING_NEW", "no specific reason").value();
+    assert_eq!(value["details"]["reason"], "something_new");
+    assert_eq!(value["details"]["remedies"], json!([]));
+
+    // An explicit reason always wins over the code fallback.
+    let explicit = Failure::new("SOMETHING_NEW", "x")
+        .with_reason("explicit_reason")
+        .value();
+    assert_eq!(explicit["details"]["reason"], "explicit_reason");
+
+    // A details object supplied without a reason is completed too.
+    let with_details = Failure::new("PITCH_UNAVAILABLE", "x")
+        .with_details(json!({ "track_id": "t" }))
+        .value();
+    assert_eq!(with_details["details"]["reason"], "pitch_unavailable");
+    assert_eq!(with_details["details"]["remedies"], json!([]));
+}
+
+#[test]
+fn pitch_transform_without_voiced_source_has_reason_context_and_ask_user_remedy() {
+    let mut tl = project();
+    tl.project_sec = 1.0;
+    let track = tl.tracks[0].id.clone();
+    let operations: Vec<Operation> = serde_json::from_value(json!([{
+        "kind": "transform_curve",
+        "track_id": track,
+        "param": "pitch",
+        "start_sec": 0.0,
+        "end_sec": 0.1,
+        "transform": { "mode": "flatten_to_note", "target_midi": 60.0 }
+    }]))
+    .unwrap();
+    let failure = apply_test(tl, &operations, true).unwrap_err();
+    assert_eq!(failure.code, "PITCH_UNAVAILABLE");
+    let value = failure.value();
+    let details = &value["details"];
+    assert_eq!(details["reason"], "no_voiced_source_pitch");
+    assert_eq!(details["track_id"], track);
+    assert_eq!(details["param"], "pitch");
+    assert_eq!(details["start_sec"], 0.0);
+    assert_eq!(details["end_sec"], 0.1);
+    let remedies = details["remedies"].as_array().expect("remedies array");
+    assert_eq!(remedies.len(), 1);
+    assert_eq!(remedies[0]["kind"], "ask_user");
+    assert_eq!(remedies[0]["id"], "pitch.no-voiced-source.skip-or-replace");
+    assert_eq!(remedies[0]["requires_user_confirmation"], true);
+    let parsed: Remedy = serde_json::from_value(remedies[0].clone()).expect("valid remedy");
+    assert_eq!(parsed.kind.as_str(), "ask_user");
+}

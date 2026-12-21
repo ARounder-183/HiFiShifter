@@ -244,6 +244,7 @@ pub fn hint_for(code: &str) -> Option<String> {
         "MCP_PATH_NOT_ALLOWED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.path_not_allowed"),
         "MCP_READ_ONLY" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.read_only"),
         "ANALYSIS_PENDING" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.analysis_pending"),
+        "PITCH_UNAVAILABLE" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.pitch_unavailable"),
         "MODEL_UNAVAILABLE" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.model_unavailable"),
         "MCP_CANCELLED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.cancelled"),
         "VALIDATION_FAILED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.validation_failed"),
@@ -399,5 +400,16 @@ mod tests {
         );
         assert_eq!(value["warnings"][0]["code"], "EMPTY_TAIL");
         assert_eq!(value["warnings"][0]["path"], "a.wav");
+    }
+
+    #[test]
+    fn pitch_unavailable_hint_exists_in_every_locale() {
+        for locale in crate::cli_i18n::Locale::ALL {
+            assert!(
+                crate::cli_i18n::has_translation(locale, "cli.error.pitch_unavailable"),
+                "{locale:?} lacks cli.error.pitch_unavailable"
+            );
+            assert!(!crate::cli_i18n::t(locale, "cli.error.pitch_unavailable").trim().is_empty());
+        }
     }
 }
