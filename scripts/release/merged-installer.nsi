@@ -1370,6 +1370,26 @@ Function .onInit
   ; Neither path **starts** the old uninstaller, so no second uninstall window can appear
   ; during the actual install.
   Call HfsDetectPreviousInstall
+  ; ── Plugin install directories ────────────────────────────────────────
+  ; [Why the previous install's plugin directories are read back here] The VST3/CLAP
+  ; directory pages are prefilled from $HfsVst3Dir / $HfsClapDir, which were set to this
+  ; version's machine defaults at the top of .onInit. On an overwrite install the paths
+  ; recorded by the previous install must win: the user expects the directory pages to show
+  ; the folders they chose last time, and a silent overwrite must keep writing there too.
+  ; Only trust the recorded values when HfsDetectPreviousInstall really found the previous
+  ; install (it clears a stale ARP key otherwise); missing values keep the defaults above.
+!ifndef HFS_APP_ONLY
+  ${If} $HfsHasPrevious == 1
+    ReadRegStr $0 ${HFS_ARP_ROOT} "${ARP_KEY}" "Vst3Dir"
+    ${If} $0 != ""
+      StrCpy $HfsVst3Dir "$0"
+    ${EndIf}
+    ReadRegStr $0 ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapDir"
+    ${If} $0 != ""
+      StrCpy $HfsClapDir "$0"
+    ${EndIf}
+  ${EndIf}
+!endif
   ; ── Headless CLI install directory ────────────────────────────────────
   ; Default: the bin subfolder of the app directory the user chose. A previous install's
   ; recorded directory (possibly custom) wins on upgrade; /HeadlessDir=<path> lets an

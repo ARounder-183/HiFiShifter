@@ -250,6 +250,10 @@ $clapResDir = Join-Path $testRoot 'CLAPResources'
 # Custom CLI directory: the Headless CLI page allows any folder, so the gate exercises a
 # directory outside the app folder (the default is $installDir\bin).
 $customCliDir = Join-Path $testRoot 'CLI-Custom'
+# Custom plugin directories: an overwrite install must reuse the paths recorded in the ARP
+# entry instead of silently falling back to the machine-wide defaults.
+$customVst3Dir = Join-Path $testRoot 'VST3-Custom'
+$customClapDir = Join-Path $testRoot 'CLAP-Custom'
 # The test-mode model root is set via HFS_MODEL_ROOT (user privileges do not trigger UAC
 # virtualization); release mode still uses %ProgramData%\HiFiShifter\models, written by the admin
 # installer.
@@ -589,6 +593,37 @@ try {
         'custom CLI directory populated and recorded'
     }
 
+    # ── Overwrite install reuses the previous install's custom directories ──
+    # The App directory already follows the previous InstallLocation; the VST3/CLAP directory
+    # pages and silent overwrites must also reuse the paths the previous install recorded in
+    # the ARP entry. Otherwise an upgrade quietly falls back to the defaults, leaving the old
+    # custom plugin folders behind. Move the payload to custom folders and rewrite the ARP
+    # paths to simulate an existing install that used them, then overwrite-install without
+    # passing any path argument.
+    Assert-That 'overwrite install reuses the previous custom VST3/CLAP/CLI paths' {
+        New-Item -ItemType Directory -Force $customVst3Dir, $customClapDir | Out-Null
+        Move-Item -LiteralPath (Join-Path $vst3Dir 'HiFiShifter.vst3') -Destination (Join-Path $customVst3Dir 'HiFiShifter.vst3')
+        Move-Item -LiteralPath (Join-Path $clapDir 'HiFiShifter.clap') -Destination (Join-Path $customClapDir 'HiFiShifter.clap')
+        & reg.exe add $arpRegPath /v Vst3Dir /t REG_SZ /d $customVst3Dir /f | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'cannot record the custom Vst3Dir' }
+        & reg.exe add $arpRegPath /v ClapDir /t REG_SZ /d $customClapDir /f | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'cannot record the custom ClapDir' }
+        $reuse = Invoke-InstallerProcess $testInstaller @('/S')
+        if ($reuse.ExitCode -ne 0) { throw "overwrite install exit code $($reuse.ExitCode)" }
+        if (!(Test-Path -LiteralPath (Join-Path $customVst3Dir 'HiFiShifter.vst3\Contents\x86_64-win\HiFiShifterEngine.dll'))) {
+            throw 'VST3 was not reinstalled into the previous custom directory'
+        }
+        if (Test-Path -LiteralPath (Join-Path $vst3Dir 'HiFiShifter.vst3')) { throw 'VST3 fell back to the default directory' }
+        if (!(Test-Path -LiteralPath (Join-Path $customClapDir 'HiFiShifter.clap'))) { throw 'CLAP was not reinstalled into the previous custom directory' }
+        if (Test-Path -LiteralPath (Join-Path $clapDir 'HiFiShifter.clap')) { throw 'CLAP fell back to the default directory' }
+        if ((Get-RegValue $arpKey 'Vst3Dir') -ne $customVst3Dir) { throw 'Vst3Dir was not preserved' }
+        if ((Get-RegValue $arpKey 'ClapDir') -ne $customClapDir) { throw 'ClapDir was not preserved' }
+        if ((Get-RegValue $arpKey 'HeadlessDir') -ne $customCliDir) { throw 'HeadlessDir was not preserved' }
+        if (!(Test-Path -LiteralPath (Join-Path $customCliDir 'hifs.exe'))) { throw 'CLI was not reinstalled into the previous custom directory' }
+        if (Test-Path -LiteralPath (Join-Path $installDir 'bin\hifs.exe')) { throw 'CLI fell back to the app bin folder' }
+        'custom VST3 / CLAP / CLI directories preserved'
+    }
+
     # The final standalone uninstall also uses fresh markers to verify "delete models, keep cache"
     # defaults. /DeleteCache=1 may have emptied the logs directory; recreate the parent directories
     # before writing markers.
@@ -642,11 +677,13 @@ try {
     }
     Assert-That 'CLAP files gone after uninstall' {
         if (Test-Path (Join-Path $clapDir 'HiFiShifter.clap')) { throw 'HiFiShifter.clap still exists' }
+        if (Test-Path -LiteralPath (Join-Path $customClapDir 'HiFiShifter.clap')) { throw 'HiFiShifter.clap still exists in the custom CLAP directory' }
         if (Test-Path $clapResDir) { throw "plugin resource directory still exists: $clapResDir" }
         'module + shared resources gone'
     }
     Assert-That 'VST3 directory gone after uninstall' {
         if (Test-Path (Join-Path $vst3Dir 'HiFiShifter.vst3')) { throw 'plugin directory still exists' }
+        if (Test-Path -LiteralPath (Join-Path $customVst3Dir 'HiFiShifter.vst3')) { throw 'plugin directory still exists in the custom VST3 directory' }
         'gone'
     }
     Assert-That 'ARP key gone after uninstall' {
