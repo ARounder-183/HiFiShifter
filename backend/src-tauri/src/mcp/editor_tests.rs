@@ -856,7 +856,7 @@ fn wait_barrier_and_render_preview_deliver_closed_loop_audio_qa() {
         .as_array()
         .is_some_and(|warnings| warnings
             .iter()
-            .any(|w| w == "include_audio_ignored_local_files_only")));
+            .any(|w| w["code"] == "INCLUDE_AUDIO_IGNORED_LOCAL_FILES_ONLY")));
     let inline_preview = execute_with_host(
         &host,
         EditorRequest::RenderPreview(
@@ -1225,7 +1225,7 @@ fn workspace_setting_drives_local_preview_files_without_server_transfer() {
         .as_array()
         .is_some_and(|warnings| warnings
             .iter()
-            .any(|warning| warning == "include_audio_ignored_local_files_only")));
+            .any(|warning| warning["code"] == "INCLUDE_AUDIO_IGNORED_LOCAL_FILES_ONLY")));
 
     let clear: WorkspaceRequest = serde_json::from_value(json!({"clear": true})).unwrap();
     let cleared = execute_with_host(&host, EditorRequest::Workspace(clear));

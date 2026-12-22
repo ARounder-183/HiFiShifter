@@ -732,10 +732,17 @@ pub(crate) fn revision_for_history(
     instance: &str,
 ) -> String {
     let runtime = hifishifter_kernel::time_stretch::current_runtime_stretch_settings();
+    // [Why silence_detect is here] This settings object must match editor-service's `settings()`
+    // byte for byte: `stamp_from_parts` hashes it into the revision. When that function gained
+    // `silence_detect`, this copy did not, so every history jump compared two different
+    // revisions and reported REVISION_CONFLICT for a revision the edit had just returned.
+    let silence_detect = serde_json::to_value(&state.ui_settings_snapshot().silence_detect_options)
+        .unwrap_or(serde_json::Value::Null);
     let settings = json!({
         "scope": "project/app",
         "effective_stretch_algorithm": runtime.effective_algorithm(),
         "effective_hifigan_mel_stretch": runtime.effective_hifigan_mel_stretch(),
+        "silence_detect": silence_detect,
         "project": state.project_meta_payload()
     });
     editor::stamp_from_parts(
