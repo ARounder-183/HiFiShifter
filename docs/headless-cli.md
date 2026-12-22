@@ -395,7 +395,7 @@ hfs --version      # clap 文本
 
 每个错误码的 `exit_class` 与 `retryable` 可从 `hfs describe.error_code_details` 查到。脚本应看 `ok` / `code`，退出码用于粗分支。
 
-无参 `hfs` 是用法错误：stdout 为 `INVALID_ARGUMENT` 失败信封（`details.reason:"missing_subcommand"`），stderr 为 usage 文本，退出 2。`hfs --help` / `hfs --version` 仍退出 0。
+缺少子命令的 `hfs` 调用（包括只带全局旗标，如 `hfs --pretty` 或 `hfs --lang en-US`）是用法错误：stdout 为 `INVALID_ARGUMENT` 失败信封（`details.reason:"missing_subcommand"`），stderr 为 usage 文本，退出 2。`hfs --help` / `hfs --version` 仍退出 0。
 
 ## 日志、进度与中断
 

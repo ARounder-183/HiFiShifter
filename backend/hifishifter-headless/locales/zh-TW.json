@@ -127,6 +127,7 @@
   "cli.help.footer.json": "輸出：stdout 一個 JSON 信封（schema hfs-headless/1）。退出碼：0 成功 / 2 用法 / 3 驗證 / 4 衝突 / 5 找不到 / 6 批次處理部分失敗 / 7 不支援 / 8 內部；詳見 hfs describe。",
   "cli.help.footer.mcp": "輸出：MCP 幀（stdio）或 HTTP 服務；不是 JSON 信封。退出碼：0 成功 / 2 用法 / 8 內部（服務結束）。",
   "cli.help.footer.zh_marker": "退出码",
+  "cli.hint.missing_subcommand": "執行 hfs --help 查看可用命令。",
   "cli.hint.operation_name_is_tool": "{name} 是 MCP 工具名稱，不是 operation kind。請使用 `hfs describe --tool {name}` 或 `hfs tool schema {name}`。",
   "cli.hint.unknown_operation": "未知的 operation kind「{name}」。執行 `hfs describe` 查看可用 operation 清單。",
   "cli.hint.unknown_query_kind": "未知的 query kind「{name}」。執行 `hfs describe` 查看可用 query kind 清單。",

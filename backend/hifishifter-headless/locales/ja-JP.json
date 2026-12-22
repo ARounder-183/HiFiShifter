@@ -127,6 +127,7 @@
   "cli.help.footer.json": "出力：stdout に JSON エンベロープ 1 つ（schema hfs-headless/1）。終了コード：0 成功 / 2 使い方 / 3 検証 / 4 前提条件 / 5 見つからない / 6 バッチ一部失敗 / 7 非対応 / 8 内部；詳細は hfs describe。",
   "cli.help.footer.mcp": "出力：MCP フレーム（stdio）または HTTP サーバー；JSON エンベロープではない。終了コード：0 成功 / 2 使い方 / 8 内部（サーバー終了）。",
   "cli.help.footer.zh_marker": "退出码",
+  "cli.hint.missing_subcommand": "hfs --help で利用可能なコマンドを確認してください。",
   "cli.hint.operation_name_is_tool": "{name} は MCP ツール名であり、operation kind ではありません。`hfs describe --tool {name}` または `hfs tool schema {name}` を使用してください。",
   "cli.hint.unknown_operation": "不明な operation kind「{name}」です。`hfs describe` で利用可能な operation 一覧を確認してください。",
   "cli.hint.unknown_query_kind": "不明な query kind「{name}」です。`hfs describe` で利用可能な query kind 一覧を確認してください。",

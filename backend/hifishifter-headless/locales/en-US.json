@@ -127,6 +127,7 @@
   "cli.help.footer.json": "Output: one JSON envelope on stdout (schema hfs-headless/1). Exit codes: 0 success / 2 usage / 3 validation / 4 precondition / 5 not found / 6 batch partial / 7 unsupported / 8 internal; see hfs describe.",
   "cli.help.footer.mcp": "Output: MCP frames (stdio) or an HTTP server; not a JSON envelope. Exit codes: 0 success / 2 usage / 8 internal (server exit).",
   "cli.help.footer.zh_marker": "退出码",
+  "cli.hint.missing_subcommand": "Run hfs --help to list the available commands.",
   "cli.hint.operation_name_is_tool": "{name} is an MCP tool, not an operation kind. Use `hfs describe --tool {name}` or `hfs tool schema {name}`.",
   "cli.hint.unknown_operation": "Unknown operation kind '{name}'. Run `hfs describe` for the operation list.",
   "cli.hint.unknown_query_kind": "Unknown query kind '{name}'. Run `hfs describe` for the query kind list.",

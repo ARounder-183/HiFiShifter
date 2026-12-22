@@ -662,7 +662,11 @@ fn handle_clap_error(error: clap::Error, args: &[std::ffi::OsString]) -> ! {
             let _ = error.print();
             std::process::exit(0);
         }
-        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+        // clap only returns DisplayHelpOnMissingArgumentOrSubcommand when no
+        // user value was parsed at all; adding a global flag (e.g. --pretty or
+        // --lang) switches to MissingSubcommand. Route both through the same
+        // envelope so details.reason stays stable.
+        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand | ErrorKind::MissingSubcommand => {
             let command = command_name_from_argv(args);
             let locale = hifishifter_headless::cli_i18n::resolve_locale(
                 hifishifter_headless::cli_i18n::locale_from_args(args),
@@ -671,6 +675,8 @@ fn handle_clap_error(error: clap::Error, args: &[std::ffi::OsString]) -> ! {
                 locale,
                 "cli.error.clap.missing_subcommand",
             );
+            let next_action =
+                hifishifter_headless::cli_i18n::t(locale, "cli.hint.missing_subcommand");
             let envelope = envelope::failure(
                 &command,
                 "INVALID_ARGUMENT",
@@ -678,7 +684,7 @@ fn handle_clap_error(error: clap::Error, args: &[std::ffi::OsString]) -> ! {
                 json!({
                     "kind": "usage",
                     "reason": "missing_subcommand",
-                    "next_action": "Run hfs --help to list the available commands.",
+                    "next_action": next_action,
                 }),
                 0,
             );

@@ -1855,6 +1855,29 @@ fn bare_hfs_is_a_usage_error_with_a_failure_envelope() {
 }
 
 #[test]
+fn missing_subcommand_envelope_is_stable_with_global_flags_and_localized() {
+    let fx = Fx::new();
+    for args in [
+        vec!["--pretty"],
+        vec!["--lang", "en-US"],
+        vec!["--log-level", "off"],
+    ] {
+        let out = fx.run(&args);
+        assert_eq!(out.status, 2, "{}", out.stdout);
+        let value = out.json();
+        assert_failure_envelope(&value, "cli");
+        assert_eq!(value["code"], "INVALID_ARGUMENT");
+        assert_eq!(value["details"]["reason"], "missing_subcommand");
+        assert!(!out.stderr.is_empty());
+    }
+
+    let zh = fx.run(&["--lang", "zh-CN"]);
+    assert_eq!(zh.json()["hint"], "运行 hfs --help 查看可用命令。");
+    let en = fx.run(&["--lang", "en-US"]);
+    assert_eq!(en.json()["hint"], "Run hfs --help to list the available commands.");
+}
+
+#[test]
 fn describe_brief_is_compact_and_keeps_the_contract_keys() {
     let fx = Fx::new();
     let out = fx.run(&["describe", "--check", "--brief"]);
