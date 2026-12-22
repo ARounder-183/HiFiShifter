@@ -1,4 +1,4 @@
-# Installer closed-loop gate: install → inspect → uninstall → inspect.
+﻿# Installer closed-loop gate: install → inspect → uninstall → inspect.
 #
 # [Why CI must run a real install] Almost none of the installer's failure modes raise an error: the
 # model bundle is missing a file (the runtime just reports "inference unavailable"), a copy of the

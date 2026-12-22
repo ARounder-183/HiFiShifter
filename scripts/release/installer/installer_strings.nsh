@@ -50,18 +50,18 @@ LangString HFS_COMPONENT_FILE_ASSOC ${LANG_JAPANESE} "ファイル関連付け�
 LangString HFS_COMPONENT_FILE_ASSOC ${LANG_KOREAN} "파일 연결(.hshp/.hsp)"
 
 ; installer_component_hfs
-LangString HFS_COMPONENT_HFS ${LANG_ENGLISH} "Headless CLI (hfs)"
-LangString HFS_COMPONENT_HFS ${LANG_SIMPCHINESE} "Headless CLI 无头命令行（hfs）"
-LangString HFS_COMPONENT_HFS ${LANG_TRADCHINESE} "Headless CLI 無頭命令列（hfs）"
-LangString HFS_COMPONENT_HFS ${LANG_JAPANESE} "ヘッドレス CLI（hfs）"
-LangString HFS_COMPONENT_HFS ${LANG_KOREAN} "헤드리스 CLI(hfs)"
+LangString HFS_COMPONENT_HFS ${LANG_ENGLISH} "Headless CLI (hifs)"
+LangString HFS_COMPONENT_HFS ${LANG_SIMPCHINESE} "Headless CLI 无头命令行（hifs）"
+LangString HFS_COMPONENT_HFS ${LANG_TRADCHINESE} "Headless CLI 無頭命令列（hifs）"
+LangString HFS_COMPONENT_HFS ${LANG_JAPANESE} "ヘッドレス CLI（hifs）"
+LangString HFS_COMPONENT_HFS ${LANG_KOREAN} "헤드리스 CLI(hifs)"
 
 ; installer_component_hfs_path
-LangString HFS_COMPONENT_HFS_PATH ${LANG_ENGLISH} "Add hfs to PATH"
-LangString HFS_COMPONENT_HFS_PATH ${LANG_SIMPCHINESE} "将 hfs 加入 PATH"
-LangString HFS_COMPONENT_HFS_PATH ${LANG_TRADCHINESE} "將 hfs 加入 PATH"
-LangString HFS_COMPONENT_HFS_PATH ${LANG_JAPANESE} "hfs を PATH に追加"
-LangString HFS_COMPONENT_HFS_PATH ${LANG_KOREAN} "hfs를 PATH에 추가"
+LangString HFS_COMPONENT_HFS_PATH ${LANG_ENGLISH} "Add hifs to PATH"
+LangString HFS_COMPONENT_HFS_PATH ${LANG_SIMPCHINESE} "将 hifs 加入 PATH"
+LangString HFS_COMPONENT_HFS_PATH ${LANG_TRADCHINESE} "將 hifs 加入 PATH"
+LangString HFS_COMPONENT_HFS_PATH ${LANG_JAPANESE} "hifs を PATH に追加"
+LangString HFS_COMPONENT_HFS_PATH ${LANG_KOREAN} "hifs를 PATH에 추가"
 
 ; installer_component_models
 LangString HFS_COMPONENT_MODELS ${LANG_ENGLISH} "Model library"
@@ -148,18 +148,18 @@ LangString HFS_DESC_GROUP_PLUGINS ${LANG_JAPANESE} "DAW で読み込むプラグ
 LangString HFS_DESC_GROUP_PLUGINS ${LANG_KOREAN} "DAW에서 불러올 플러그인 형식입니다. 사용하는 DAW가 지원하는 형식을 선택하세요."
 
 ; installer_desc_hfs
-LangString HFS_DESC_HFS ${LANG_ENGLISH} "Command-line mode for scripted editing and MCP. Installs hfs into the folder you choose (default: the app's bin folder); add that folder to PATH to use it from any terminal."
-LangString HFS_DESC_HFS ${LANG_SIMPCHINESE} "用于脚本化编辑与 MCP 的命令行模式。把 hfs 装进你选择的文件夹（默认：主程序的 bin 文件夹）；将该文件夹加入 PATH 后即可在任意终端使用。"
-LangString HFS_DESC_HFS ${LANG_TRADCHINESE} "用於腳本化編輯與 MCP 的命令列模式。將 hfs 安裝到你選擇的資料夾（預設：主程式的 bin 資料夾）；把該資料夾加入 PATH 後即可在任意終端使用。"
-LangString HFS_DESC_HFS ${LANG_JAPANESE} "スクリプトによる編集と MCP 用のコマンドラインモード。hfs を選択したフォルダーにインストールします（既定：アプリの bin フォルダー）。そのフォルダーを PATH に追加すると、任意のターミナルから使えます。"
-LangString HFS_DESC_HFS ${LANG_KOREAN} "스크립트 편집 및 MCP용 명령줄 모드입니다. hfs를 선택한 폴더에 설치합니다(기본값: 앱의 bin 하위 폴더). 해당 폴더를 PATH에 추가하면 어느 터미널에서나 사용할 수 있습니다."
+LangString HFS_DESC_HFS ${LANG_ENGLISH} "Command-line mode for scripted editing and MCP. Installs hifs into the folder you choose (default: the app's bin folder); add that folder to PATH to use it from any terminal."
+LangString HFS_DESC_HFS ${LANG_SIMPCHINESE} "用于脚本化编辑与 MCP 的命令行模式。把 hifs 装进你选择的文件夹（默认：主程序的 bin 文件夹）；将该文件夹加入 PATH 后即可在任意终端使用。"
+LangString HFS_DESC_HFS ${LANG_TRADCHINESE} "用於腳本化編輯與 MCP 的命令列模式。將 hifs 安裝到你選擇的資料夾（預設：主程式的 bin 資料夾）；把該資料夾加入 PATH 後即可在任意終端使用。"
+LangString HFS_DESC_HFS ${LANG_JAPANESE} "スクリプトによる編集と MCP 用のコマンドラインモード。hifs を選択したフォルダーにインストールします（既定：アプリの bin フォルダー）。そのフォルダーを PATH に追加すると、任意のターミナルから使えます。"
+LangString HFS_DESC_HFS ${LANG_KOREAN} "스크립트 편집 및 MCP용 명령줄 모드입니다. hifs를 선택한 폴더에 설치합니다(기본값: 앱의 bin 하위 폴더). 해당 폴더를 PATH에 추가하면 어느 터미널에서나 사용할 수 있습니다."
 
 ; installer_desc_hfs_path
-LangString HFS_DESC_HFS_PATH ${LANG_ENGLISH} "Adds the Headless CLI folder to the system PATH so hfs works from any terminal. Only applies when Headless CLI is selected."
-LangString HFS_DESC_HFS_PATH ${LANG_SIMPCHINESE} "把无头命令行目录加入系统 PATH，使任意终端都能运行 hfs；仅在选中 Headless CLI 时生效。"
-LangString HFS_DESC_HFS_PATH ${LANG_TRADCHINESE} "把無頭命令列目錄加入系統 PATH，讓任意終端都能執行 hfs；僅在選取 Headless CLI 時生效。"
-LangString HFS_DESC_HFS_PATH ${LANG_JAPANESE} "ヘッドレス CLI のフォルダーをシステム PATH に追加し、どのターミナルからでも hfs を実行できるようにします。ヘッドレス CLI を選んだ場合のみ有効です。"
-LangString HFS_DESC_HFS_PATH ${LANG_KOREAN} "헤드리스 CLI 폴더를 시스템 PATH에 추가해 어느 터미널에서나 hfs를 실행할 수 있게 합니다. 헤드리스 CLI를 선택한 경우에만 적용됩니다."
+LangString HFS_DESC_HFS_PATH ${LANG_ENGLISH} "Adds the Headless CLI folder to the system PATH so hifs works from any terminal. Only applies when Headless CLI is selected."
+LangString HFS_DESC_HFS_PATH ${LANG_SIMPCHINESE} "把无头命令行目录加入系统 PATH，使任意终端都能运行 hifs；仅在选中 Headless CLI 时生效。"
+LangString HFS_DESC_HFS_PATH ${LANG_TRADCHINESE} "把無頭命令列目錄加入系統 PATH，讓任意終端都能執行 hifs；僅在選取 Headless CLI 時生效。"
+LangString HFS_DESC_HFS_PATH ${LANG_JAPANESE} "ヘッドレス CLI のフォルダーをシステム PATH に追加し、どのターミナルからでも hifs を実行できるようにします。ヘッドレス CLI を選んだ場合のみ有効です。"
+LangString HFS_DESC_HFS_PATH ${LANG_KOREAN} "헤드리스 CLI 폴더를 시스템 PATH에 추가해 어느 터미널에서나 hifs를 실행할 수 있게 합니다. 헤드리스 CLI를 선택한 경우에만 적용됩니다."
 
 ; installer_desc_models
 LangString HFS_DESC_MODELS ${LANG_ENGLISH} "Model weights shared by the app and all plug-ins. Stored once."

@@ -1087,4 +1087,4 @@ HiFiShifter 獨立 App 可作為本機 MCP 服務，讓支援 MCP 的 Agent 查�
 - **預覽或匯出失敗**：把目標資料夾加入「允許存取的資料夾」，或改到該目錄／私有輸出目錄內；既有檔案需要「允許覆寫既有檔案」並在呼叫中明確覆寫。
 - **Agent 讀不到指南**：讓 Agent 呼叫 `hfs_get_guide(topic="start")`，或開啟對話框中的「開啟 MCP 文件」。指南與腳本隨安裝程式分發。
 
-沒有開啟的 App 時，也可以使用無頭命令列（Headless CLI）`hfs`：見 [docs/headless-cli.md](../../docs/headless-cli.md)。
+沒有開啟的 App 時，也可以使用無頭命令列（Headless CLI）`hifs`：見 [docs/headless-cli.md](../../docs/headless-cli.md)。

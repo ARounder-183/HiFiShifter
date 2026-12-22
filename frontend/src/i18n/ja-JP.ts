@@ -2563,8 +2563,8 @@ export const jaJP = {
     installer_component_vst3: "VST3",
     installer_component_clap: "CLAP",
     installer_component_models: "モデルライブラリ",
-    installer_component_hfs: "ヘッドレス CLI（hfs）",
-    installer_component_hfs_path: "hfs を PATH に追加",
+    installer_component_hfs: "ヘッドレス CLI（hifs）",
+    installer_component_hfs_path: "hifs を PATH に追加",
     installer_component_shortcuts: "ショートカット",
     installer_component_file_assoc: "ファイル関連付け（.hshp/.hsp）",
     installer_component_models_install: "モデルライブラリをインストール中...",
@@ -2579,9 +2579,9 @@ export const jaJP = {
     installer_desc_clap: "CLAP プラグイン（ARA + Capture）。選んだ CLAP フォルダーにインストール。",
     installer_desc_models: "本体と全プラグインで共有するモデル重み。1 か所にのみ保存。",
     installer_desc_hfs:
-        "スクリプトによる編集と MCP 用のコマンドラインモード。hfs を選択したフォルダーにインストールします（既定：アプリの bin フォルダー）。そのフォルダーを PATH に追加すると、任意のターミナルから使えます。",
+        "スクリプトによる編集と MCP 用のコマンドラインモード。hifs を選択したフォルダーにインストールします（既定：アプリの bin フォルダー）。そのフォルダーを PATH に追加すると、任意のターミナルから使えます。",
     installer_desc_hfs_path:
-        "ヘッドレス CLI のフォルダーをシステム PATH に追加し、どのターミナルからでも hfs を実行できるようにします。ヘッドレス CLI を選んだ場合のみ有効です。",
+        "ヘッドレス CLI のフォルダーをシステム PATH に追加し、どのターミナルからでも hifs を実行できるようにします。ヘッドレス CLI を選んだ場合のみ有効です。",
     installer_desc_shortcuts: "スタートメニュー項目とデスクトップアイコンを追加。",
     installer_desc_file_assoc:
         "HiFiShifter のプロジェクトファイルを HiFiShifter で開くようにします。",
@@ -2634,7 +2634,7 @@ export const jaJP = {
     installer_macos_desc_models_required:
         "必須：本体とすべてのプラグインがこの 1 か所を読みます。モデルの個別ダウンロードはありません。",
     installer_macos_desc_hfs:
-        "スクリプトによる編集と MCP 用のヘッドレスコマンドライン（hfs）。/usr/local/bin に hifs コマンドを追加します。",
+        "スクリプトによる編集と MCP 用のヘッドレスコマンドライン（hifs）。/usr/local/bin に hifs コマンドを追加します。",
     installer_macos_uninstall_welcome_title: "HiFiShifter を削除",
     installer_macos_uninstall_welcome_body:
         "この Mac にある HiFiShifter 本体、VST3・CLAP プラグイン、共有モデルライブラリ、キャッシュとログを削除します。\n続行する前に HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してください。\nプロジェクト（.hshp/.hsp）、音声ファイル、設定、ご自身で追加したモデルファイルは保持されます。",

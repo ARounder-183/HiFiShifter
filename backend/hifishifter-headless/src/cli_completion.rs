@@ -1,6 +1,6 @@
-//! Shell-completion scripts for `hfs`.
+//! Shell-completion scripts for `hifs`.
 //!
-//! Each script delegates candidate generation to the hidden `hfs __complete`
+//! Each script delegates candidate generation to the hidden `hifs __complete`
 //! subcommand, so the completion stays in sync with the clap command tree
 //! without an extra dependency.
 
@@ -18,29 +18,29 @@ pub fn script(shell: &str) -> Option<&'static str> {
 
 const BASH: &str = r#"_hfs() {
   local IFS=$'\n'
-  COMPREPLY=( $(hfs __complete -- "${COMP_WORDS[@]:1:COMP_CWORD}" 2>/dev/null) )
+  COMPREPLY=( $(hifs __complete -- "${COMP_WORDS[@]:1:COMP_CWORD}" 2>/dev/null) )
 }
-complete -o default -F _hfs hfs
+complete -o default -F _hfs hifs
 "#;
 
-const ZSH: &str = r#"#compdef hfs
+const ZSH: &str = r#"#compdef hifs
 _hfs() {
   local -a candidates
-  candidates=("${(@f)$(hfs __complete -- "${words[@]:1}" 2>/dev/null)}")
+  candidates=("${(@f)$(hifs __complete -- "${words[@]:1}" 2>/dev/null)}")
   compadd -- "${candidates[@]}"
 }
-compdef _hfs hfs
+compdef _hfs hifs
 "#;
 
-const POWERSHELL: &str = r#"Register-ArgumentCompleter -Native -CommandName hfs -ScriptBlock {
+const POWERSHELL: &str = r#"Register-ArgumentCompleter -Native -CommandName hifs -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
     $words = @($commandAst.CommandElements | ForEach-Object { $_.Extent.Text } | Select-Object -Skip 1)
     if ($words.Count -eq 0 -or $words[-1] -ne $wordToComplete) { $words += $wordToComplete }
-    & hfs __complete -- @words 2>$null | ForEach-Object {
+    & hifs __complete -- @words 2>$null | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
     }
 }
 "#;
 
-const FISH: &str = r#"complete -c hfs -f -a '(hfs __complete -- (commandline -opc)[2..-1] (commandline -ct) 2>/dev/null)'
+const FISH: &str = r#"complete -c hifs -f -a '(hifs __complete -- (commandline -opc)[2..-1] (commandline -ct) 2>/dev/null)'
 "#;

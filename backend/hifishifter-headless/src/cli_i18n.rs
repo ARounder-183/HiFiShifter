@@ -1,4 +1,4 @@
-//! Five-locale CLI copy for `hfs` — the same closed locale set as the app
+//! Five-locale CLI copy for `hifs` — the same closed locale set as the app
 //! (zh-CN, zh-TW, en-US, ja-JP, ko-KR).
 //!
 //! All user-facing CLI copy is keyed by stable message keys such as

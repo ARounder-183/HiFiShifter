@@ -282,7 +282,7 @@ resolve_of() {
 
 # ── Headless CLI ──────────────────────────────────────────────────────
 #
-# Build the `hfs` console binary for the same profile the App was built with and
+# Build the `hifs` console binary for the same profile the App was built with and
 # place it in the AppDir's usr/bin. The AppImage is a read-only squashfs, so this
 # is where the CLI lives for AppImage users; the deb/rpm payload is assembled
 # from the same AppDir by package.sh (so both stay in step).

@@ -1,4 +1,4 @@
-//! `hfs batch`: typed manifest, variable substitution, job runner, report.
+//! `hifs batch`: typed manifest, variable substitution, job runner, report.
 
 use crate::config::HeadlessConfig;
 use crate::expression::{evaluate_var_specs, VarError, VarSpec};
@@ -34,7 +34,7 @@ pub struct BatchOptions {
     pub report_path: Option<PathBuf>,
 }
 
-/// Knobs for `hfs batch --check` that do not change its semantic verdict.
+/// Knobs for `hifs batch --check` that do not change its semantic verdict.
 #[derive(Debug, Clone, Default)]
 pub struct CheckOptions {
     /// Emit the decision summary instead of the per-job detail arrays.
@@ -539,7 +539,7 @@ pub fn variable_error_details(job_index: Option<usize>, error: &VarError) -> Val
         "expression": error.expression,
         "remedies": [Remedy::fix_argument(
             "batch.vars.use-safe-expression",
-            "Use a scalar value or a finite expression over input.*, job.*, workspace and earlier vars.*; see hfs guide scripting.",
+            "Use a scalar value or a finite expression over input.*, job.*, workspace and earlier vars.*; see hifs guide scripting.",
             error.field.clone().unwrap_or_else(|| "vars".to_string()),
             None,
         )]
@@ -742,7 +742,7 @@ fn run_job(
 }
 
 /// Map a tool result into the shared OutputRecord shape (same fields the
-/// `hfs render --manifest` outputs manifest and `hfs verify` understand).
+/// `hifs render --manifest` outputs manifest and `hifs verify` understand).
 pub fn output_record_from_result(result: &Value) -> Option<OutputRecord> {
     let path = result
         .get("output_path")
@@ -896,7 +896,7 @@ fn tool_preserves_timeline(tool: &str) -> bool {
     )
 }
 
-/// `hfs batch --check`: schema validation plus a semantic, in-memory preflight.
+/// `hifs batch --check`: schema validation plus a semantic, in-memory preflight.
 ///
 /// `hfs_edit` steps run through the same `draft::apply` planner as execution on
 /// a disposable timeline. Steps with external side effects (render, export,
@@ -981,7 +981,7 @@ pub fn check_batch(
 
 /// Run the read-only preflight simulation for every job, in manifest order.
 ///
-/// Shared by `hfs batch --check` and `hfs batch --skip-blocked`: both must use
+/// Shared by `hifs batch --check` and `hifs batch --skip-blocked`: both must use
 /// exactly the same semantic preflight. `fail_fast` stops after the first
 /// blocked job and leaves the remaining slots `None`.
 fn run_check_jobs(
@@ -1669,7 +1669,7 @@ fn verdict_counts<'a>(verdicts: impl Iterator<Item = &'a str>) -> Value {
     json!({ "passed": passed, "blocked": blocked, "incomplete": incomplete })
 }
 
-/// Build the final `hfs batch --check` result and its exit code.
+/// Build the final `hifs batch --check` result and its exit code.
 ///
 /// Counts are always present so a consumer can reason about a large manifest
 /// without walking `jobs[]`. `--summary` drops the two large detail arrays

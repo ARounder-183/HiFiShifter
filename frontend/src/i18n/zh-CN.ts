@@ -2466,8 +2466,8 @@ export const zhCN = {
     installer_component_vst3: "VST3",
     installer_component_clap: "CLAP",
     installer_component_models: "模型库",
-    installer_component_hfs: "Headless CLI 无头命令行（hfs）",
-    installer_component_hfs_path: "将 hfs 加入 PATH",
+    installer_component_hfs: "Headless CLI 无头命令行（hifs）",
+    installer_component_hfs_path: "将 hifs 加入 PATH",
     installer_component_shortcuts: "快捷方式",
     installer_component_file_assoc: "文件关联（.hshp/.hsp）",
     installer_component_models_install: "正在安装模型库...",
@@ -2480,9 +2480,9 @@ export const zhCN = {
     installer_desc_clap: "CLAP 插件（ARA + Capture），装入所选的 CLAP 文件夹。",
     installer_desc_models: "各形态共用的模型权重，只存一份。",
     installer_desc_hfs:
-        "用于脚本化编辑与 MCP 的命令行模式。把 hfs 装进你选择的文件夹（默认：主程序的 bin 文件夹）；将该文件夹加入 PATH 后即可在任意终端使用。",
+        "用于脚本化编辑与 MCP 的命令行模式。把 hifs 装进你选择的文件夹（默认：主程序的 bin 文件夹）；将该文件夹加入 PATH 后即可在任意终端使用。",
     installer_desc_hfs_path:
-        "把无头命令行目录加入系统 PATH，使任意终端都能运行 hfs；仅在选中 Headless CLI 时生效。",
+        "把无头命令行目录加入系统 PATH，使任意终端都能运行 hifs；仅在选中 Headless CLI 时生效。",
     installer_desc_shortcuts: "添加开始菜单项和桌面图标。",
     installer_desc_file_assoc: "将 HiFiShifter 工程文件默认用 HiFiShifter 打开。",
     installer_fileassoc_type_name: "HiFiShifter 工程",
@@ -2526,7 +2526,7 @@ export const zhCN = {
     installer_macos_desc_models_required:
         "必装：独立 App 与全部插件共用这一份，App 内没有单独的模型下载。",
     installer_macos_desc_hfs:
-        "用于脚本化编辑与 MCP 的 Headless CLI 无头命令行（hfs）。在 /usr/local/bin 添加 hifs 命令。",
+        "用于脚本化编辑与 MCP 的 Headless CLI 无头命令行（hifs）。在 /usr/local/bin 添加 hifs 命令。",
     installer_macos_uninstall_welcome_title: "卸载 HiFiShifter",
     installer_macos_uninstall_welcome_body:
         "这会移除这台 Mac 上的 HiFiShifter 本体、VST3 与 CLAP 插件、共享模型库，以及缓存与日志。\n继续之前请先退出 HiFiShifter，以及所有已加载插件的 DAW。\n工程文件（.hshp/.hsp）、音频文件、你的设置，以及你自己放进去的模型文件一律保留。",

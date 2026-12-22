@@ -3,7 +3,7 @@ name = "hifishifter-editor-service"
 version = "0.2.0-beta"
 edition = "2021"
 publish = false
-description = "Tauri-free MCP editor service shared by the App and the headless hfs CLI"
+description = "Tauri-free MCP editor service shared by the App and the headless hifs CLI"
 
 [dependencies]
 hifishifter-kernel = { path = "../hifishifter-kernel", default-features = false, features = ["soundtouch"] }

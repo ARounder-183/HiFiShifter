@@ -1112,4 +1112,4 @@ The standalone HiFiShifter app can act as a local MCP server so MCP-capable agen
 - **Preview/export fails**: add the destination folder under Allowed folders, or use an authorized/private output directory. Existing files require “Allow overwriting existing files” plus an explicit overwrite flag in the request.
 - **Agent cannot find the guide**: ask it to call `hfs_get_guide(topic="start")`, or open “Open MCP docs” in the dialog. Guides and scripts ship with the installer.
 
-Without an open app you can also use the Headless CLI `hfs`: see [docs/headless-cli.md](../../docs/headless-cli.md).
+Without an open app you can also use the Headless CLI `hifs`: see [docs/headless-cli.md](../../docs/headless-cli.md).

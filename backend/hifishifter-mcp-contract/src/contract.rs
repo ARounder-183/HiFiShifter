@@ -1860,7 +1860,7 @@ pub enum McpSurface {
     App,
     /// The in-process Hub of a DAW plug-in host (one Hub per host process).
     Plugin,
-    /// A windowless `hfs` headless process serving a file project.
+    /// A windowless `hifs` headless process serving a file project.
     Headless,
 }
 

@@ -589,10 +589,6 @@ FunctionEnd
 ; Result goes into $0: 1 = a host is still loading this plugin.
 Function HfsHostRunning
   StrCpy $0 0
-  StrCpy $R6 "$WINDIR\Sysnative\tasklist.exe"
-  ${IfNot} ${FileExists} "$R6"
-    StrCpy $R6 "$SYSDIR\tasklist.exe"
-  ${EndIf}
   StrCpy $R7 "HiFiShifter.vst3"
   Call HfsHostModuleProbe
   ${If} $0 == 0
@@ -605,14 +601,52 @@ Function HfsHostRunning
   ${EndIf}
 FunctionEnd
 
-; $R7 = module name, $R6 = tasklist path; on a hit, $0 is set to 1.
+; $R7 = module name; on a hit, $0 is set to 1.
+; [Why Toolhelp32 instead of tasklist /FI MODULES] On the target Windows machine the child
+; process spawned by nsExec for the tasklist module probe never returned (AppHangB1), so both
+; install and uninstall froze before showing progress. CreateToolhelp32Snapshot walks loaded
+; modules in-process with no child process and no cmd quoting layer. Result goes into $0.
 Function HfsHostModuleProbe
-  nsExec::ExecToStack /TIMEOUT=20000 '"$R6" /FI "MODULES eq $R7" /FO CSV /NH'
-  Pop $1
-  Pop $2
-  ${StrStr} $3 $2 '"'
-  ${If} $3 != ""
+  StrCpy $0 0
+  System::Call 'kernel32::CreateToolhelp32Snapshot(i 0x8, i 0) i.r5'
+  IntCmp $r5 -1 hfs_mod_probe_done
+  System::Call 'kernel32::Module32First(i $r5, @r1.i[260], @r2.i[260], @r3, @r4, @r6, @r7, @r8, @r9, @r10, @r11, @r12, @r13, @r14, @r15)'
+  ${If} ${Errors}
+    Goto hfs_mod_probe_close
+  ${EndIf}
+  hfs_mod_probe_loop:
+    StrCpy $R1 $r2
+      ; Extract the base module name (after the last backslash) using StrFunc.
+    Call HfsBaseNameOfModule
+    StrCmp $R1 $R7 hfs_mod_probe_found
+    ClearErrors
+    System::Call 'kernel32::Module32Next(i $r5, @r1.i[260], @r2.i[260], @r3, @r4, @r6, @r7, @r8, @r9, @r10, @r11, @r12, @r13, @r14, @r15)'
+    IfErrors hfs_mod_probe_close
+    Goto hfs_mod_probe_loop
+  hfs_mod_probe_found:
     StrCpy $0 1
+  hfs_mod_probe_close:
+    System::Call 'kernel32::CloseHandle(i $r5)'
+  hfs_mod_probe_done:
+FunctionEnd
+
+; StrCpy $R1 to the portion of $R1 after the last "\".
+Function HfsBaseNameOfModule
+  StrCpy $R8 ""
+  StrCpy $R9 0
+  hfs_basename_loop:
+    StrCpy $R2 $R1 1 $R9
+    StrCmp $R2 "" hfs_basename_done
+    StrCmp $R2 "\" hfs_basename_slash
+    IntOp $R9 $R9 + 1
+    Goto hfs_basename_loop
+  hfs_basename_slash:
+    IntOp $R9 $R9 + 1
+    StrCpy $R8 $R9
+    Goto hfs_basename_loop
+  hfs_basename_done:
+  ${If} $R8 != ""
+    StrCpy $R1 $R1 "" $R8
   ${EndIf}
 FunctionEnd
 
@@ -620,10 +654,6 @@ FunctionEnd
 ; separate copy is required).
 Function un.HfsHostRunning
   StrCpy $0 0
-  StrCpy $R6 "$WINDIR\Sysnative\tasklist.exe"
-  ${IfNot} ${FileExists} "$R6"
-    StrCpy $R6 "$SYSDIR\tasklist.exe"
-  ${EndIf}
   StrCpy $R7 "HiFiShifter.vst3"
   Call un.HfsHostModuleProbe
   ${If} $0 == 0
@@ -637,12 +667,45 @@ Function un.HfsHostRunning
 FunctionEnd
 
 Function un.HfsHostModuleProbe
-  nsExec::ExecToStack /TIMEOUT=20000 '"$R6" /FI "MODULES eq $R7" /FO CSV /NH'
-  Pop $1
-  Pop $2
-  ${UnStrStr} $3 $2 '"'
-  ${If} $3 != ""
+  StrCpy $0 0
+  System::Call 'kernel32::CreateToolhelp32Snapshot(i 0x8, i 0) i.r5'
+  IntCmp $r5 -1 un_hfs_mod_probe_done
+  System::Call 'kernel32::Module32First(i $r5, @r1.i[260], @r2.i[260], @r3, @r4, @r6, @r7, @r8, @r9, @r10, @r11, @r12, @r13, @r14, @r15)'
+  ${If} ${Errors}
+    Goto un_hfs_mod_probe_close
+  ${EndIf}
+  un_hfs_mod_probe_loop:
+    StrCpy $R1 $r2
+    StrCpy $R1 $R1 -1
+    Call un.HfsBaseNameOfModule
+    StrCmp $R1 $R7 un_hfs_mod_probe_found
+    ClearErrors
+    System::Call 'kernel32::Module32Next(i $r5, @r1.i[260], @r2.i[260], @r3, @r4, @r6, @r7, @r8, @r9, @r10, @r11, @r12, @r13, @r14, @r15)'
+    IfErrors un_hfs_mod_probe_close
+    Goto un_hfs_mod_probe_loop
+  un_hfs_mod_probe_found:
     StrCpy $0 1
+  un_hfs_mod_probe_close:
+    System::Call 'kernel32::CloseHandle(i $r5)'
+  un_hfs_mod_probe_done:
+FunctionEnd
+
+Function un.HfsBaseNameOfModule
+  StrCpy $R8 ""
+  StrCpy $R9 0
+  un_hfs_basename_loop:
+    StrCpy $R2 $R1 1 $R9
+    StrCmp $R2 "" un_hfs_basename_done
+    StrCmp $R2 "\" un_hfs_basename_slash
+    IntOp $R9 $R9 + 1
+    Goto un_hfs_basename_loop
+  un_hfs_basename_slash:
+    IntOp $R9 $R9 + 1
+    StrCpy $R8 $R9
+    Goto un_hfs_basename_loop
+  un_hfs_basename_done:
+  ${If} $R8 != ""
+    StrCpy $R1 $R1 "" $R8
   ${EndIf}
 FunctionEnd
 
@@ -861,10 +924,23 @@ Function HfsCheckModelFile
     StrCpy $R2 0
     Return
   ${EndIf}
-  nsExec::ExecToStack /TIMEOUT=10000 'cmd /c for %I in ("$R3") do @echo %~zI'
-  Pop $R4
-  Pop $R5
-  ${StrTrimNewLines} $R5 $R5
+  ; [Why System::Call instead of nsExec::ExecToStack cmd /c] On the target Windows machine,
+  ; the child cmd.exe spawned by nsExec never returned, so the installer hung at the very first
+  ; model-size check (AppHangB1). GetFileAttributesEx reads the exact byte count in one atomic
+  ; Win32 call with no child process and no cmd quoting layer.
+  ClearErrors
+  System::Call 'kernel32::GetFileAttributesEx(t "$R3", i 0, *i.r5, *i.r6, *i.r7, *i.r8, *i.r9, *i.r10, *i.r11, *i.r12, *i.r13, *i.r14)'
+  ${If} ${Errors}
+    StrCpy $R2 0
+    Return
+  ${EndIf}
+  ; WIN32_FILE_ATTRIBUTE_DATA: dwFileAttributes=$r5, nFileSizeHigh=$r6, nFileSizeLow=$r7.
+  ; All weights are <4 GiB, so the low DWORD is the exact byte count.
+  IntCmp $r6 0 hfs_size_low
+  StrCpy $R2 0
+  Return
+  hfs_size_low:
+  StrCpy $R5 $r7
   ${If} $R5 != "$R1"
     StrCpy $R2 0
   ${EndIf}
@@ -883,14 +959,38 @@ FunctionEnd
 ;
 ; [Policy] Keep only **the current version** and **the most recently modified other version**
 ; (normally the previous one): one extra directory is what covers the real-world "roll back
-; to the previous App version" scenario; and since version numbers are content hashes that
-; cannot be sorted, the first other version is taken from dir /o-d's modification-time
-; ordering. Every other directory is deleted with a DetailPrint.
+; to the previous App version" scenario; since version numbers are content hashes that
+; cannot be sorted, the first other directory enumerated is kept. Every other directory is
+; deleted with a DetailPrint.
+Function HfsWriteModelDirList
+  Delete "$HfsListFile"
+  FileOpen $R1 "$HfsListFile" w
+  ${If} ${Errors}
+    Return
+  ${EndIf}
+  FindFirst $R3 $R4 "$HfsModelRoot\*"
+  hfs_gc_list_loop:
+  StrCmp $R4 "" hfs_gc_list_done
+  StrCmp $R4 "." hfs_gc_list_next
+  StrCmp $R4 ".." hfs_gc_list_next
+  ${If} ${FileExists} "$HfsModelRoot\$R4\*"
+    FileWrite $R1 "$R4$\r$\n"
+  ${EndIf}
+  hfs_gc_list_next:
+  ClearErrors
+  FindNext $R3 $R4
+  IfErrors hfs_gc_list_done
+  Goto hfs_gc_list_loop
+  hfs_gc_list_done:
+  FindClose $R3
+  FileClose $R1
+FunctionEnd
+
 Function HfsModelsGc
   StrCpy $HfsListFile "$TEMP\hfs_models_gc.txt"
-  nsExec::ExecToStack /TIMEOUT=10000 'cmd /c dir /b /ad /o-d "$HfsModelRoot" > "$HfsListFile" 2>nul'
-  Pop $0
-  Pop $1
+  ; [Why FindFirst/FindNext instead of cmd dir /o-d] Same no-child-process rule as
+  ; HfsCheckModelFile: enumerate version directories in NSIS itself.
+  Call HfsWriteModelDirList
   ${IfNot} ${FileExists} "$HfsListFile"
     Return
   ${EndIf}
@@ -915,9 +1015,7 @@ Function HfsModelsGc
   ${Loop}
   FileClose $R1
 
-  nsExec::ExecToStack /TIMEOUT=10000 'cmd /c dir /b /ad /o-d "$HfsModelRoot" > "$HfsListFile" 2>nul'
-  Pop $0
-  Pop $1
+
   FileOpen $R1 "$HfsListFile" r
   ${Do}
     FileRead $R1 $R2

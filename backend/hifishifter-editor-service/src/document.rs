@@ -493,7 +493,7 @@ impl EditorHost for DocumentRuntime {
     fn build_project_file_snapshot(&self, path: &Path, name: &str) -> ProjectFile {
         // Do NOT rewrite `tl.project_sec` here: headless revisions are content-derived,
         // so a save that silently changed the timeline would make the revision returned
-        // by `hfs edit --save-as` disagree with the reopened file.
+        // by `hifs edit --save-as` disagree with the reopened file.
         let tl = self.timeline.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let p = self.project.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let base_scale = hifishifter_kernel::state::normalize_scale_key(&p.base_scale);

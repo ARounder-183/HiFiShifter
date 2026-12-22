@@ -2534,8 +2534,8 @@ export const koKR = {
     installer_component_vst3: "VST3",
     installer_component_clap: "CLAP",
     installer_component_models: "모델 라이브러리",
-    installer_component_hfs: "헤드리스 CLI(hfs)",
-    installer_component_hfs_path: "hfs를 PATH에 추가",
+    installer_component_hfs: "헤드리스 CLI(hifs)",
+    installer_component_hfs_path: "hifs를 PATH에 추가",
     installer_component_shortcuts: "바로 가기",
     installer_component_file_assoc: "파일 연결(.hshp/.hsp)",
     installer_component_models_install: "모델 라이브러리 설치 중...",
@@ -2550,9 +2550,9 @@ export const koKR = {
     installer_desc_clap: "CLAP 플러그인(ARA + Capture)입니다. 선택한 CLAP 폴더에 설치됩니다.",
     installer_desc_models: "본체와 모든 플러그인이 공유하는 모델 가중치입니다. 한 번만 저장됩니다.",
     installer_desc_hfs:
-        "스크립트 편집 및 MCP용 명령줄 모드입니다. hfs를 선택한 폴더에 설치합니다(기본값: 앱의 bin 하위 폴더). 해당 폴더를 PATH에 추가하면 어느 터미널에서나 사용할 수 있습니다.",
+        "스크립트 편집 및 MCP용 명령줄 모드입니다. hifs를 선택한 폴더에 설치합니다(기본값: 앱의 bin 하위 폴더). 해당 폴더를 PATH에 추가하면 어느 터미널에서나 사용할 수 있습니다.",
     installer_desc_hfs_path:
-        "헤드리스 CLI 폴더를 시스템 PATH에 추가해 어느 터미널에서나 hfs를 실행할 수 있게 합니다. 헤드리스 CLI를 선택한 경우에만 적용됩니다.",
+        "헤드리스 CLI 폴더를 시스템 PATH에 추가해 어느 터미널에서나 hifs를 실행할 수 있게 합니다. 헤드리스 CLI를 선택한 경우에만 적용됩니다.",
     installer_desc_shortcuts: "시작 메뉴 항목과 바탕 화면 아이콘을 추가합니다.",
     installer_desc_file_assoc: "HiFiShifter 프로젝트 파일을 기본적으로 HiFiShifter로 엽니다.",
     installer_fileassoc_type_name: "HiFiShifter 프로젝트",
@@ -2601,7 +2601,7 @@ export const koKR = {
     installer_macos_desc_models_required:
         "필수: 앱과 모든 플러그인이 이 한 곳을 읽습니다. 모델을 따로 내려받는 기능은 없습니다.",
     installer_macos_desc_hfs:
-        "스크립트 편집 및 MCP용 헤드리스 명령줄(hfs)입니다. /usr/local/bin에 hifs 명령을 추가합니다.",
+        "스크립트 편집 및 MCP용 헤드리스 명령줄(hifs)입니다. /usr/local/bin에 hifs 명령을 추가합니다.",
     installer_macos_uninstall_welcome_title: "HiFiShifter 제거",
     installer_macos_uninstall_welcome_body:
         "이 Mac에 있는 HiFiShifter 앱, VST3·CLAP 플러그인, 공유 모델 라이브러리, 캐시와 로그를 제거합니다.\n계속하기 전에 HiFiShifter와 플러그인을 불러온 모든 DAW를 종료하세요.\n프로젝트(.hshp/.hsp), 오디오 파일, 설정, 직접 추가한 모델 파일은 유지됩니다.",

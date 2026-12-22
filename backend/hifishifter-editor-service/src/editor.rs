@@ -573,7 +573,7 @@ fn midi_contract_documentation() -> Value {
 }
 
 /// The `query_contracts` block of `hfs_get_edit_capabilities`, shared with
-/// `hfs describe --query-kind` so both stay on one source of truth.
+/// `hifs describe --query-kind` so both stay on one source of truth.
 pub fn query_contracts_documentation() -> Value {
     json!({
         "beat_position":{"example":{"kind":"beat_position","project_start_sec":2.0,"project_end_sec":2.5},"notes":"1-based bar/beat and zero-based fractional beat; duration in quarter_notes and whole_notes"},

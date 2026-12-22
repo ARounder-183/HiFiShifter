@@ -43,7 +43,7 @@ require(guide, 'title: "Headless Agent Protocol"', "guide.rs agent title is not 
 agent_at = guide.find('topic: "agent"')
 start_at = guide.find('topic: "start"')
 if agent_at < 0 or start_at < 0 or agent_at > start_at:
-    failures.append("the agent guide must be registered before start (first in hfs guide)")
+    failures.append("the agent guide must be registered before start (first in hifs guide)")
 
 server = read("backend/hifishifter-mcp/src/server.rs")
 require(server, "instructions_for_surface", "server.rs has no per-surface instructions helper")
@@ -60,10 +60,10 @@ require(describe, "reachable_defs(", "describe operation details do not close ov
 require(describe, '"wait-ready"', "describe command_details lacks wait-ready")
 require(describe, "capabilities", "describe.rs does not advertise the capabilities command")
 
-hfs = read("backend/hifishifter-headless/src/bin/hfs.rs")
-require(hfs, "PreflightReport::passed(1)", "hfs edit --dry-run success has no preflight report")
-require(hfs, "Command::Capabilities", "hfs has no capabilities command handler")
-require(hfs, "operation_error_details(&operation)", "describe operation errors do not use actionable details")
+hifs = read("backend/hifishifter-headless/src/bin/hfs.rs")
+require(hifs, "PreflightReport::passed(1)", "hifs edit --dry-run success has no preflight report")
+require(hifs, "Command::Capabilities", "hifs has no capabilities command handler")
+require(hifs, "operation_error_details(&operation)", "describe operation errors do not use actionable details")
 
 batch = read("backend/hifishifter-headless/src/batch.rs")
 require(batch, "hifishifter_editor_service::draft::apply", "batch preflight does not call the real draft planner")
@@ -154,7 +154,7 @@ for locale in locales:
         failures.append(f"cannot load {locale} CLI locale: {error}")
         continue
     catalogs[locale] = catalog
-    require(catalog.get("cli.app.long_about", ""), "hifs guide agent", f"{locale} --help does not point at hfs guide agent")
+    require(catalog.get("cli.app.long_about", ""), "hifs guide agent", f"{locale} --help does not point at hifs guide agent")
     for key in ("cli.cmd.capabilities.about", "cli.capabilities.arg.project", "cli.capabilities.arg.track", "cli.capabilities.arg.summary", "cli.describe.summary.capabilities", "cli.hint.operation_name_is_tool", "cli.hint.unknown_operation", "cli.hint.unknown_query_kind", "cli.cmd.wait_ready.about", "cli.wait_ready.arg.target", "cli.describe.summary.wait_ready", "cli.hint.analysis_pending_wait_ready"):
         if not str(catalog.get(key, "")).strip():
             failures.append(f"{locale} CLI locale lacks non-empty {key}")

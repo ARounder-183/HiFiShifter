@@ -1,4 +1,4 @@
-//! End-to-end CLI tests for the \`hfs\` binary.
+//! End-to-end CLI tests for the \`hifs\` binary.
 //!
 //! Every test runs the real binary in a fresh temp directory with isolated
 //! HIFISHIFTER_CONFIG_DIR / HIFISHIFTER_LOG_DIR, so user settings and the
@@ -3088,7 +3088,7 @@ fn create_track_compose_enabled_allows_parameter_edits_without_patch() {
 }
 
 
-// ---------------------------------------------------------------- hfs process / vars / peak guard
+// ---------------------------------------------------------------- hifs process / vars / peak guard
 
 #[test]
 fn process_check_reports_resolved_vars_without_side_effects() {

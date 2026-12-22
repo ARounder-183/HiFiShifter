@@ -326,7 +326,7 @@ ONNX Runtime 二進位檔案由 ort crate 在編譯時透過 `download-binaries`
 - 擴充功能（Extension）API：[docs/extension-api.md](../../docs/extension-api.md)
 - 介面文案風格指南（i18n Style Guide）：[docs/i18n/style-guide.md](../../docs/i18n/style-guide.md)
 - 模型權重（取得與發佈）：[docs/models.md](../../docs/models.md)
-- 無頭命令列（Headless CLI，`hfs`）：[docs/headless-cli.md](../../docs/headless-cli.md)
+- 無頭命令列（Headless CLI，`hifs`）：[docs/headless-cli.md](../../docs/headless-cli.md)
 
 ## 致謝
 

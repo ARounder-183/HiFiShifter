@@ -2558,8 +2558,8 @@ export const enUS = {
     installer_component_vst3: "VST3",
     installer_component_clap: "CLAP",
     installer_component_models: "Model library",
-    installer_component_hfs: "Headless CLI (hfs)",
-    installer_component_hfs_path: "Add hfs to PATH",
+    installer_component_hfs: "Headless CLI (hifs)",
+    installer_component_hfs_path: "Add hifs to PATH",
     installer_component_shortcuts: "Shortcuts",
     installer_component_file_assoc: "File association (.hshp/.hsp)",
     installer_component_models_install: "Installing model library...",
@@ -2573,9 +2573,9 @@ export const enUS = {
     installer_desc_clap: "CLAP plug-in (ARA + Capture). Installed into the CLAP folder you choose.",
     installer_desc_models: "Model weights shared by the app and all plug-ins. Stored once.",
     installer_desc_hfs:
-        "Command-line mode for scripted editing and MCP. Installs hfs into the folder you choose (default: the app's bin folder); add that folder to PATH to use it from any terminal.",
+        "Command-line mode for scripted editing and MCP. Installs hifs into the folder you choose (default: the app's bin folder); add that folder to PATH to use it from any terminal.",
     installer_desc_hfs_path:
-        "Adds the Headless CLI folder to the system PATH so hfs works from any terminal. Only applies when Headless CLI is selected.",
+        "Adds the Headless CLI folder to the system PATH so hifs works from any terminal. Only applies when Headless CLI is selected.",
     installer_desc_shortcuts: "Adds a Start menu entry and a desktop icon.",
     installer_desc_file_assoc: "Open HiFiShifter project files with HiFiShifter by default.",
     installer_fileassoc_type_name: "HiFiShifter Project",
@@ -2627,7 +2627,7 @@ export const enUS = {
     installer_macos_desc_models_required:
         "Required: the app and every plug-in read this one copy, and there is no separate model download.",
     installer_macos_desc_hfs:
-        "Headless command line (hfs) for scripted editing and MCP. Adds the hifs command to /usr/local/bin.",
+        "Headless command line (hifs) for scripted editing and MCP. Adds the hifs command to /usr/local/bin.",
     installer_macos_uninstall_welcome_title: "Uninstall HiFiShifter",
     installer_macos_uninstall_welcome_body:
         "This removes the app, the VST3 and CLAP plug-ins, the shared model library, and the caches and logs this Mac has.\nQuit HiFiShifter and every DAW that has loaded the plug-ins before you continue.\nYour projects (.hshp/.hsp), your audio files, your settings and any model files you added yourself are kept.",

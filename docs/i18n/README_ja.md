@@ -328,7 +328,7 @@ ONNX Runtimeのバイナリは、ort crateの `download-binaries` 機能によ�
 - 拡張（Extension）API：[docs/extension-api.md](../../docs/extension-api.md)
 - i18n スタイルガイド：[docs/i18n/style-guide.md](../../docs/i18n/style-guide.md)
 - モデルの重み（取得とリリース）：[docs/models.md](../../docs/models.md)
-- ヘッドレス CLI（`hfs` コマンドライン）：[docs/headless-cli.md](../../docs/headless-cli.md)
+- ヘッドレス CLI（`hifs` コマンドライン）：[docs/headless-cli.md](../../docs/headless-cli.md)
 
 ## 謝辞
 

@@ -1,8 +1,8 @@
-//! `hfs describe`: machine-readable capability manifest.
+//! `hifs describe`: machine-readable capability manifest.
 //!
 //! The operation / query-kind / curve-transform lists are derived from the
 //! exported contract schemas instead of being hand-copied, so adding a
-//! contract variant can never leave `hfs describe` silently behind.
+//! contract variant can never leave `hifs describe` silently behind.
 
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -282,7 +282,7 @@ pub fn inspect_hints_for(operation: &str) -> Vec<InspectHint> {
         hints.push(InspectHint {
             tool: "hfs_query".to_string(),
             cli,
-            when: format!("Read current state before writing. Field reference: hfs describe --query-kind {kind}."),
+            when: format!("Read current state before writing. Field reference: hifs describe --query-kind {kind}."),
         });
     } else if matches!(
         operation,
@@ -387,7 +387,7 @@ pub fn operation_error_details(name: &str) -> Value {
             "tool_schema_command": format!("hifs tool schema {name}"),
             "remedies": [Remedy::fix_argument(
                 "describe.operation.use-tool-schema",
-                format!("Use hfs describe --tool {name} or hfs tool schema {name} instead of --operation."),
+                format!("Use hifs describe --tool {name} or hifs tool schema {name} instead of --operation."),
                 "--operation",
                 None,
             )],
@@ -404,7 +404,7 @@ pub fn operation_error_details(name: &str) -> Value {
             "next_action": next_action,
             "remedies": [Remedy::fix_argument(
                 "describe.operation.choose-kind",
-                "Run hfs describe and use one of its operation kinds with --operation.",
+                "Run hifs describe and use one of its operation kinds with --operation.",
                 "--operation",
                 None,
             )],
@@ -424,7 +424,7 @@ pub fn query_kind_error_details(kind: &str) -> Value {
         "next_action": next_action,
         "remedies": [Remedy::fix_argument(
             "describe.query-kind.choose-kind",
-            "Run hfs describe and use one of its query kinds with --query-kind.",
+            "Run hifs describe and use one of its query kinds with --query-kind.",
             "--query-kind",
             None,
         )],
@@ -596,7 +596,7 @@ pub const CAPABILITIES: &[&str] = &[
     "peak-guard",
 ];
 
-/// Build the `hfs describe` payload.
+/// Build the `hifs describe` payload.
 pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
     let schemas = hifishifter_mcp::server::export_contract_schemas();
     let canonical = serde_json::to_string(&schemas).unwrap_or_default();
@@ -681,7 +681,7 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
     })
 }
 
-/// Top-level keys kept by `hfs describe --brief`.
+/// Top-level keys kept by `hifs describe --brief`.
 ///
 /// The whitelist is explicit: a new top-level field stays out of the short
 /// view until someone decides it belongs there. `omitted` names exactly what
@@ -700,7 +700,7 @@ const BRIEF_KEYS: &[&str] = &[
     "check",
 ];
 
-/// Project a full `hfs describe` payload to its compact form.
+/// Project a full `hifs describe` payload to its compact form.
 pub fn brief_describe_value(full: &Value) -> Value {
     let mut out = Map::new();
     let mut omitted: Vec<String> = Vec::new();

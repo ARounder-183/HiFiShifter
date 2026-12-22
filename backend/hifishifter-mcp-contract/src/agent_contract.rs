@@ -2,7 +2,7 @@
 //!
 //! These types are the single source for the optional fields that make a
 //! headless failure actionable and a preflight verdict unambiguous. They are
-//! deliberately transport-agnostic so the App MCP server and the `hfs` CLI
+//! deliberately transport-agnostic so the App MCP server and the `hifs` CLI
 //! serialize the same shapes.
 
 use schemars::JsonSchema;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Operation;
 
-/// Version of the agent protocol contract carried by `hfs describe`.
+/// Version of the agent protocol contract carried by `hifs describe`.
 pub const AGENT_CONTRACT_VERSION: &str = "hfs-agent-contract/1";
 /// Name of the embedded general-purpose agent protocol guide topic.
 pub const AGENT_GUIDE_TOPIC: &str = "agent";
@@ -46,7 +46,7 @@ pub struct AgentPreflightContract {
     pub unverified_field: String,
 }
 
-/// Top-level `agent_contract` object returned by `hfs describe`.
+/// Top-level `agent_contract` object returned by `hifs describe`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentContract {
@@ -89,7 +89,7 @@ impl Default for AgentContract {
 }
 
 impl AgentContract {
-    /// Current contract value for `hfs describe` and contract tests.
+    /// Current contract value for `hifs describe` and contract tests.
     pub fn current() -> Self {
         Self::default()
     }
@@ -104,7 +104,7 @@ impl AgentContract {
 pub struct InspectHint {
     /// Shared MCP tool name, for example `hfs_get_edit_capabilities`.
     pub tool: String,
-    /// Equivalent `hfs` command with placeholders for runtime values.
+    /// Equivalent `hifs` command with placeholders for runtime values.
     pub cli: String,
     /// When the agent should use this read-only query.
     pub when: String,
@@ -297,7 +297,7 @@ pub struct UnverifiedStep {
     pub reason: String,
 }
 
-/// Shared shape of `hfs edit --dry-run` success and `hfs batch --check` results.
+/// Shared shape of `hifs edit --dry-run` success and `hifs batch --check` results.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreflightReport {
@@ -457,7 +457,7 @@ mod tests {
     fn inspect_hint_round_trips() {
         let hint = InspectHint {
             tool: "hfs_get_edit_capabilities".into(),
-            cli: "hfs capabilities <PROJECT>".into(),
+            cli: "hifs capabilities <PROJECT>".into(),
             when: "Before writing a parameter.".into(),
         };
         let value = serde_json::to_value(&hint).unwrap();

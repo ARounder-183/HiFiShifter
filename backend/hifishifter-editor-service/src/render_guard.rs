@@ -25,12 +25,12 @@ pub fn require_render_ready(
             json!([{
                 "kind": "wait_ready",
                 "summary": "Wait for clip rendering, then retry the same render.",
-                "command": "hfs wait-ready --target clip-render --timeout 30000",
+                "command": "hifs wait-ready --target clip-render --timeout 30000",
             }]),
         );
         object.insert(
             "next_action".to_string(),
-            json!("Call hfs_wait_ready with targets [\"clip_render\"] (or `hfs wait-ready --target clip-render`) and retry after ready=true."),
+            json!("Call hfs_wait_ready with targets [\"clip_render\"] (or `hifs wait-ready --target clip-render`) and retry after ready=true."),
         );
     }
     Err(Failure::new(

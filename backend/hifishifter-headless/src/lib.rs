@@ -1,4 +1,4 @@
-//! Headless HiFiShifter runtime and the `hfs` CLI.
+//! Headless HiFiShifter runtime and the `hifs` CLI.
 
 pub mod backend;
 pub mod batch;

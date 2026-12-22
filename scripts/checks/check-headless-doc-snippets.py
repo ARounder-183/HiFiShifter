@@ -5,7 +5,7 @@ Every fenced block in docs/headless-cli.md, docs/headless-agent-protocol.md
 and skills/hfs-use/无头命令行.md must carry an explicit snippet class in its
 fence info string: execute, fixture, model-required, synopsis, or illustrative.
 Nothing is skipped silently. `execute` blocks run in a fresh temporary workspace
-against the built hfs binary; model-required blocks are listed and skipped in
+against the built hifs binary; model-required blocks are listed and skipped in
 the fast gate unless --run-model is passed. Bash/PowerShell alternatives that
 do not apply to the current platform are reported as platform skips.
 """
@@ -79,9 +79,9 @@ def write_wav(path: Path, seconds: float, sample_rate: int = 44100) -> None:
         output.writeframes(frames)
 
 
-def make_environment(temp_root: Path, hfs: Path) -> dict[str, str]:
+def make_environment(temp_root: Path, hifs: Path) -> dict[str, str]:
     env = os.environ.copy()
-    env["PATH"] = str(hfs.parent) + os.pathsep + env.get("PATH", "")
+    env["PATH"] = str(hifs.parent) + os.pathsep + env.get("PATH", "")
     env["HIFISHIFTER_CONFIG_DIR"] = str(temp_root / "config")
     env["HIFISHIFTER_LOG_DIR"] = str(temp_root / "logs")
     env["HIFISHIFTER_LANG"] = "en-US"
@@ -203,7 +203,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
 
-    hfs = find_hfs()
+    hifs = find_hfs()
     counts: dict[str, int] = {name: 0 for name in sorted(CLASSES)}
     model_skipped = 0
     platform_skipped = 0
@@ -219,7 +219,7 @@ def main() -> int:
         write_wav(temp_root / "in" / "clip-01.wav", 2.0)
         (temp_root / "work" / "voice").mkdir(parents=True, exist_ok=True)
         (temp_root / "work" / "flatten-out").mkdir(parents=True, exist_ok=True)
-        env = make_environment(temp_root, hfs)
+        env = make_environment(temp_root, hifs)
 
         for doc in DOC_FILES:
             if not doc.is_file():

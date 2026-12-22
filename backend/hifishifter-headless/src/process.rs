@@ -1,7 +1,7 @@
-//! `hfs process`: a single audio file in, one edited audio file out.
+//! `hifs process`: a single audio file in, one edited audio file out.
 //!
 //! The process command is deliberately a thin compiler over the existing
-//! `hfs batch` execution path. It builds an in-memory one-job
+//! `hifs batch` execution path. It builds an in-memory one-job
 //! `hfs-headless-batch/1` manifest (scratch project, setup edit, readiness
 //! wait, user operations and export), then calls the same `run_batch` /
 //! `check_batch` functions as every other batch. There is no second renderer

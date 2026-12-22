@@ -1,4 +1,4 @@
-//! Headless `hfs validate` helpers (thin wrappers over the shared validator).
+//! Headless `hifs validate` helpers (thin wrappers over the shared validator).
 
 use crate::session::HeadlessSession;
 use hifishifter_mcp::{EditorRequest, ValidateRequest};

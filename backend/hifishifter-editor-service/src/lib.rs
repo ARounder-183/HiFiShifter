@@ -1,4 +1,4 @@
-//! Tauri-free MCP editor service shared by the App and the headless `hfs` CLI.
+//! Tauri-free MCP editor service shared by the App and the headless `hifs` CLI.
 //!
 //! Everything below `editor.rs` is the exact same `hfs_*` tool executor the App
 //! has always used; the App and the headless runtime only differ in their

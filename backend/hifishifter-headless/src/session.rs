@@ -332,7 +332,7 @@ impl HeadlessSession {
 
     /// Create a blank project at `path` with explicit initial values.
     ///
-    /// This is the `hfs project new` convenience path: unlike a plain
+    /// This is the `hifs project new` convenience path: unlike a plain
     /// `new_project(Some(path))` it can set the initial tempo, project length,
     /// base scale and beats-per-bar before the first save.
     pub fn new_project_with(
@@ -605,7 +605,7 @@ pub fn load_ui_settings(config: &HeadlessConfig) -> UiSettings {
 
 /// Apply UiSettings to the process-level consumers once per process.
 ///
-/// `hfs` calls this before any session exists: ORT sessions, the global
+/// `hifs` calls this before any session exists: ORT sessions, the global
 /// stretch defaults, the import policies and the render cache are process-wide
 /// singletons, so this is the only place a headless process may set them.
 pub fn init_ui_settings(config: &HeadlessConfig) -> UiSettings {

@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Post-build / pre-release smoke for a built `hfs` binary.
+"""Post-build / pre-release smoke for a built `hifs` binary.
 
 Checks the user-facing contract without the Rust test harness:
 
-  * `hfs --version` returns a hfs-headless/1 envelope with the product version;
-  * `hfs describe --check` reports a readable workspace (read-only);
-  * `hfs project new` -> `hfs edit` (create track + import a generated WAV) ->
-    `hfs validate` succeeds;
-  * when models are ready, `hfs render` + `hfs verify` succeed too.
+  * `hifs --version` returns a hfs-headless/1 envelope with the product version;
+  * `hifs describe --check` reports a readable workspace (read-only);
+  * `hifs project new` -> `hifs edit` (create track + import a generated WAV) ->
+    `hifs validate` succeeds;
+  * when models are ready, `hifs render` + `hifs verify` succeed too.
 
 Run after a release build (and after installing a package):
 
-    python scripts/checks/smoke-headless-cli.py --hfs <path to hfs>
+    python scripts/checks/smoke-headless-cli.py --hfs <path to hifs>
 """
 
 from __future__ import annotations
@@ -56,8 +56,8 @@ def write_sine_wav(path: Path, seconds: float = 1.0, sample_rate: int = 44100) -
 
 
 class Smoke:
-    def __init__(self, hfs: Path, workspace: Path) -> None:
-        self.hfs = hfs
+    def __init__(self, hifs: Path, workspace: Path) -> None:
+        self.hfs = hifs
         self.workspace = workspace
         self.env = dict(os.environ)
         self.env["HIFISHIFTER_CONFIG_DIR"] = str(workspace / "config")
@@ -77,21 +77,21 @@ class Smoke:
         )
         if completed.returncode != expect:
             raise AssertionError(
-                f"hfs {' '.join(args)} exited {completed.returncode}, expected {expect}\n"
+                f"hifs {' '.join(args)} exited {completed.returncode}, expected {expect}\n"
                 f"stdout: {completed.stdout}\nstderr: {completed.stderr}"
             )
         try:
             value = json.loads(completed.stdout)
         except json.JSONDecodeError as error:
-            raise AssertionError(f"hfs {' '.join(args)} stdout is not JSON: {completed.stdout!r}") from error
+            raise AssertionError(f"hifs {' '.join(args)} stdout is not JSON: {completed.stdout!r}") from error
         if value.get("schema") != "hfs-headless/1":
-            raise AssertionError(f"hfs {' '.join(args)} returned schema {value.get('schema')!r}")
+            raise AssertionError(f"hifs {' '.join(args)} returned schema {value.get('schema')!r}")
         return value, completed
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--hfs", type=Path, default=None, help="path to the hfs binary")
+    parser.add_argument("--hfs", type=Path, default=None, help="path to the hifs binary")
     parser.add_argument(
         "--require-render",
         action="store_true",
@@ -99,11 +99,11 @@ def main() -> int:
     )
     options = parser.parse_args()
 
-    hfs = options.hfs or find_default_hfs()
-    if not hfs or not hfs.is_file():
-        print("smoke-headless-cli: hfs binary not found; pass --hfs <path>", file=sys.stderr)
+    hifs = options.hfs or find_default_hfs()
+    if not hifs or not hfs.is_file():
+        print("smoke-headless-cli: hifs binary not found; pass --hfs <path>", file=sys.stderr)
         return 2
-    hfs = hfs.resolve()
+    hifs = hfs.resolve()
 
     product_version = None
     conf = REPO_ROOT / "backend" / "src-tauri" / "tauri.conf.json"
@@ -112,20 +112,20 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="hfs-smoke-") as tmp:
         workspace = Path(tmp)
-        smoke = Smoke(hfs, workspace)
+        smoke = Smoke(hifs, workspace)
 
         version, _ = smoke.run(["version"])
         if not version.get("ok"):
-            raise AssertionError(f"hfs version not ok: {version}")
+            raise AssertionError(f"hifs version not ok: {version}")
         if product_version and version["result"].get("version") != product_version:
             raise AssertionError(
-                f"hfs version is {version['result'].get('version')!r}, product is {product_version!r}"
+                f"hifs version is {version['result'].get('version')!r}, product is {product_version!r}"
             )
         clap_version = subprocess.run(
-            [str(hfs), "--version"], capture_output=True, text=True, env=smoke.env
+            [str(hifs), "--version"], capture_output=True, text=True, env=smoke.env
         )
         if clap_version.returncode != 0 or (product_version and product_version not in clap_version.stdout):
-            raise AssertionError(f"hfs --version failed: {clap_version.stdout!r} {clap_version.stderr!r}")
+            raise AssertionError(f"hifs --version failed: {clap_version.stdout!r} {clap_version.stderr!r}")
 
         describe, _ = smoke.run(["describe", "--check", "--workspace", str(workspace)])
         check = describe["result"].get("check", {})

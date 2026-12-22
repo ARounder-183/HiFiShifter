@@ -119,7 +119,7 @@ pub trait EditorHost: Send + Sync {
         )
         .with_details(serde_json::json!({
             "capability": "clip_render",
-            "next_action": "Use a host that supports clip rendering (the App or the headless hfs surface)."
+            "next_action": "Use a host that supports clip rendering (the App or the headless hifs surface)."
         })))
     }
     fn request_view(&self, request: ViewRequest) -> Value;

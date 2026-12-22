@@ -59,7 +59,7 @@
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
-    "description": "Top-level `agent_contract` object returned by `hfs describe`.",
+    "description": "Top-level `agent_contract` object returned by `hifs describe`.",
     "properties": {
       "contract_version": {
         "type": "string"
@@ -176,7 +176,7 @@
     "description": "One read-only navigation hint shown beside an operation detail.\n\nHints answer \"where should I look?\" only. They never encode a separate\nprecondition table: the validator and dry-run remain the source of truth.",
     "properties": {
       "cli": {
-        "description": "Equivalent `hfs` command with placeholders for runtime values.",
+        "description": "Equivalent `hifs` command with placeholders for runtime values.",
         "type": "string"
       },
       "tool": {
@@ -276,7 +276,7 @@
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
-    "description": "Shared shape of `hfs edit --dry-run` success and `hfs batch --check` results.",
+    "description": "Shared shape of `hifs edit --dry-run` success and `hifs batch --check` results.",
     "properties": {
       "action": {
         "$ref": "#/$defs/PreflightAction",

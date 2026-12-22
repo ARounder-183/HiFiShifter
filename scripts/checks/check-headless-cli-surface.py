@@ -8,7 +8,7 @@ tend to rot silently:
   * every #[arg(long ...)] in hfs.rs has help text (a help= attribute or a doc
     comment on the field) -- clap prints an empty line otherwise;
   * every Command variant has a doc comment (a command with no summary is
-    invisible in "hfs --help");
+    invisible in "hifs --help");
   * every --flag mentioned in docs/headless-cli.md exists in hfs.rs, and every
     long flag in hfs.rs is mentioned in the manual;
   * the dead no-op flags removed from the CLI (--temp-dir / --cache-dir /

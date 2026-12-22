@@ -1,4 +1,4 @@
-//! `EditorBackend` implementation for `hfs mcp`.
+//! `EditorBackend` implementation for `hifs mcp`.
 
 use crate::session::HeadlessSession;
 use hifishifter_mcp::{EditorBackend, EditorRequest, McpSurface};
