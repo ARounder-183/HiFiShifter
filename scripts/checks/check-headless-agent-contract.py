@@ -26,6 +26,11 @@ def require(text: str, needle: str, message: str) -> None:
         failures.append(message)
 
 
+def forbid(text: str, needle: str, message: str) -> None:
+    if needle in text:
+        failures.append(message)
+
+
 def require_file(relative: str) -> None:
     if not (ROOT / relative).is_file():
         failures.append(f"missing file {relative}")
@@ -173,12 +178,15 @@ if "docs/headless-agent-protocol.md" not in docs_manifest.get("required_files", 
 tauri = read("backend/src-tauri/tauri.conf.json")
 require(tauri, "../../docs/headless-agent-protocol.md", "tauri.conf.json does not bundle the agent protocol")
 arm64 = read("backend/src-tauri/tauri.conf.windows-arm64.json")
-require(arm64, "bin/AGENT.md", "arm64 config does not ship AGENT.md with the CLI")
-require(arm64, "bin/docs/headless-cli.md", "arm64 config does not ship the CLI manual")
+# The CLI directory is on PATH: docs there would become command names and PATH-scanning
+# agents' reading targets. The App payload (tauri.conf.json + mcp-docs.json) carries them.
+forbid(arm64, "bin/AGENT.md", "arm64 config ships AGENT.md in the PATH-visible CLI directory")
+forbid(arm64, "bin/docs/headless-cli.md", "arm64 config ships the CLI manual in the PATH-visible CLI directory")
+forbid(arm64, "bin/skills/hfs-use", "arm64 config ships the skill in the PATH-visible CLI directory")
 build_ps1 = read("scripts/build/build.ps1")
-require(build_ps1, "headless-agent-protocol.md", "build.ps1 does not copy the protocol into the CLI payload")
-require(build_ps1, "headless\\AGENT.md", "build.ps1 does not require staged AGENT.md")
-require(build_ps1, "headless\\skills\\hfs-use\\SKILL.md", "build.ps1 does not require the staged skill")
+forbid(build_ps1, "headless\\AGENT.md", "build.ps1 stages AGENT.md in the PATH-visible CLI payload")
+forbid(build_ps1, "headless\\docs\\headless-cli.md", "build.ps1 stages the CLI manual in the PATH-visible CLI payload")
+forbid(build_ps1, "headless\\skills\\hfs-use", "build.ps1 stages the skill in the PATH-visible CLI payload")
 nsi = read("scripts/release/merged-installer.nsi")
 require(nsi, "AGENT.md", "merged-installer.nsi does not clean up AGENT.md")
 require(nsi, "docs\\headless-cli.md", "merged-installer.nsi does not clean up the CLI manual")

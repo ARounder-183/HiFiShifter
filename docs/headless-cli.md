@@ -505,7 +505,7 @@ hfs verify flatten.report.json
 - macOS：`/usr/local/bin/hifishifter-hfs` 启动脚本。
 - Linux：`hifishifter-hfs` 包提供 `/usr/bin/hifishifter-hfs`（Debian/Ubuntu 的 `hfsutils` 占用了 `hfs` 这个名字）。
 
-Windows CLI 组件目录（无论默认 `bin` 还是自定义 `HeadlessDir`）随附 `AGENT.md`（通用 Agent 协议）、`docs/headless-cli.md`（本手册）与 `skills/hfs-use`（完整 skill）。卸载只清理安装器拥有的这些文件和 CLI 二进制，不递归删除用户自定义目录；协议正文也内嵌在 `hfs` 中，因此即使只拿到 `hfs.exe` 路径也能 `hfs guide agent`。
+Windows 的 CLI 组件目录（无论默认 `bin` 还是自定义 `HeadlessDir`）只放可执行文件与运行库，不放文档：该目录会被加入 PATH，`AGENT.md` 这类文件放在这里会变成命令名（普通终端输入 `AGENT.md` 会直接打开它），也会被扫描 PATH 的 Agent 读到而干扰无关任务。`docs/headless-cli.md`（本手册）、`docs/headless-agent-protocol.md`（通用 Agent 协议）与 `skills/hfs-use`（完整 skill）随 App 安装包放在资源根（Windows 为安装目录的 `docs/` 与 `skills/`，macOS 为 `HiFiShifter.app/Contents/Resources`，Linux 为 `/usr/lib/HiFiShifter`）。卸载只清理安装器拥有的 CLI 文件，不递归删除用户自定义目录；协议与手册正文也内嵌在 `hfs` 中，因此即使只拿到 `hfs.exe` 路径也能 `hfs guide agent` / `hfs guide cli`。
 
 脚本里跨平台请用 `hifishifter-hfs`；Windows 上两者等价。模型与 App 共用同一份（共享模型库或 App 自带 `models/`）；`--models-dir` / `HIFISHIFTER_MODELS_DIR` 可显式覆盖。`hfs describe --check` 报告当前解析到的模型目录与来源。
 

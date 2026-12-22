@@ -44,16 +44,23 @@ def require(text, needle, message):
         failures.append(message)
 
 
+def forbid(text, needle, message):
+    if needle in text:
+        failures.append(message)
+
+
 build_ps1 = read("scripts/build/build.ps1")
 require(build_ps1, "hifishifter-headless", "build.ps1 does not build hifishifter-headless")
 require(build_ps1, "Write-HeadlessStage", "build.ps1 has no optional headless staging function")
 require(build_ps1, "headless\\hfs.exe", "build.ps1 does not require the staged Headless CLI payload")
 require(build_ps1, "hifishifter-hfs.cmd", "build.ps1 does not create the unambiguous command alias")
 require(build_ps1, "/DHEADLESS_DIR=", "build.ps1 does not pass HEADLESS_DIR to the installer")
-require(build_ps1, "headless-agent-protocol.md", "build.ps1 does not stage the agent protocol with the CLI")
-require(build_ps1, "headless\\AGENT.md", "build.ps1 does not require AGENT.md in the staged CLI payload")
-require(build_ps1, "docs\\headless-cli.md", "build.ps1 does not stage the manual with the CLI")
-require(build_ps1, "skills\\hfs-use\\SKILL.md", "build.ps1 does not stage the skill with the CLI")
+require(build_ps1, "Write-McpDocs $app", "build.ps1 does not write the docs bundle with the App payload")
+# The CLI directory is added to PATH: docs staged there become command names and
+# PATH-scanning agents' reading targets. Docs live in the App payload only.
+forbid(build_ps1, "headless\\AGENT.md", "build.ps1 stages AGENT.md in the PATH-visible CLI payload")
+forbid(build_ps1, "headless\\docs\\headless-cli.md", "build.ps1 stages the CLI manual in the PATH-visible CLI payload")
+forbid(build_ps1, "headless\\skills\\hfs-use", "build.ps1 stages the skill in the PATH-visible CLI payload")
 
 nsi = read("scripts/release/merged-installer.nsi")
 require(nsi, "HFS_COMPONENT_HFS", "merged-installer.nsi has no Headless CLI component")
@@ -119,8 +126,9 @@ require(workflow, "usr/local/bin/hifishifter-hfs", "build.yml does not assert th
 arm64_conf = read("backend/src-tauri/tauri.conf.windows-arm64.json")
 require(arm64_conf, "hfs.exe", "tauri.conf.windows-arm64.json does not declare the hfs.exe resource")
 require(arm64_conf, "installerHooks", "tauri.conf.windows-arm64.json does not wire the Headless CLI choice hook")
-require(arm64_conf, "bin/AGENT.md", "tauri.conf.windows-arm64.json does not bundle AGENT.md with the CLI")
-require(arm64_conf, "bin/docs/headless-cli.md", "tauri.conf.windows-arm64.json does not bundle the CLI manual")
+forbid(arm64_conf, "bin/AGENT.md", "tauri.conf.windows-arm64.json puts AGENT.md in the PATH-visible CLI directory")
+forbid(arm64_conf, "bin/docs/headless-cli.md", "tauri.conf.windows-arm64.json puts the CLI manual in the PATH-visible CLI directory")
+forbid(arm64_conf, "bin/skills/hfs-use", "tauri.conf.windows-arm64.json puts the skill in the PATH-visible CLI directory")
 
 arm64_hook = read("scripts/release/windows-arm64-headless-hook.nsh")
 require(arm64_hook, "NSIS_HOOK_PREINSTALL", "the arm64 headless hook does not ask before installing")

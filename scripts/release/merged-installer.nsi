@@ -147,6 +147,9 @@ ${StrTrimNewLines}
 ; Deletes only the files the Headless CLI payload owns (no RMDir /r: the user may point the CLI
 ; at an existing shared tools folder that must keep its other files). The caller may then
 ; RMDir the folder (non-recursive) to remove it only when it is empty.
+; [Why the doc deletes stay] This directory is on PATH, so current installs ship no docs here
+; (the App payload carries docs/ and skills/ at the install root). The AGENT.md/docs/skills
+; entries below only clean up copies left by older versions.
 !macro HfsDeleteHeadlessPayload _DIR
   Delete "${_DIR}\hfs.exe"
   Delete "${_DIR}\hifishifter-hfs.cmd"

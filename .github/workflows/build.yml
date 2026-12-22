@@ -394,9 +394,6 @@ jobs:
           try {
             foreach ($rel in @(
               'bin\hfs.exe',
-              'bin\AGENT.md',
-              'bin\docs\headless-cli.md',
-              'bin\skills\hfs-use\SKILL.md',
               'docs\mcp.md',
               'docs\mcp-api-reference.md',
               'docs\schemas\mcp-tools.schema.json',
@@ -406,6 +403,9 @@ jobs:
             )) {
               $path = Join-Path $actual $rel
               if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "installed arm64 App is missing $rel" }
+            }
+            foreach ($rel in @('bin\AGENT.md', 'bin\docs\headless-cli.md', 'bin\skills\hfs-use\SKILL.md')) {
+              if (Test-Path -LiteralPath (Join-Path $actual $rel)) { throw "arm64 CLI directory is on PATH and must not ship docs: $rel" }
             }
             'installed arm64 App carries docs, schemas and skill scripts'
           } finally {

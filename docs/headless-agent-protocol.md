@@ -94,7 +94,7 @@ remedy 的 `kind` 决定如何处理：
 
 - 机器入口：`hfs describe`（顶层 `agent_contract`、`guide_topics`、`command_details`）。
 - 当前协议：`hfs guide agent`，正文与二进制同版本，不依赖安装目录中的文档。
-- 完整人类手册：`hfs guide cli`。安装目录中的 `AGENT.md`、`docs/headless-cli.md` 与 `skills/hfs-use` 是方便浏览的副本，不是唯一知识源。
+- 完整人类手册：`hfs guide cli`。随 App 安装的 `docs/headless-cli.md` 与 `skills/hfs-use` 是方便浏览的副本，不是唯一知识源（Windows 的 CLI 目录在 PATH 上，只放可执行文件，不放文档）。
 - MCP 会话的 `initialize.instructions` 也指向本协议。
 
 本协议只规定循环、字段读取与错误处理；任何具体任务的字段选择仍由 `hfs describe`、状态查询与 `--dry-run` 回答。

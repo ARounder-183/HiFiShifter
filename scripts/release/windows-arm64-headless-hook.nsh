@@ -36,6 +36,9 @@ LangString HFS_HEADLESS_PATH_HINT 1042 "헤드리스 CLI가 설치되었습니�
   ${If} $HfsInstallHeadless != 1
     ; The resources are copied by the template's unconditional loop; undo exactly the files
     ; this payload owns when declined. RMDir is non-recursive so unrelated user files survive.
+    ; [Why the doc deletes stay] Current installs ship no CLI docs in bin\ (that folder is meant
+    ; for PATH and an AGENT.md there would become a command name / a PATH-scanning agent's
+    ; reading target); these entries only clean up copies left by older versions.
     Delete "$INSTDIR\bin\hfs.exe"
     Delete "$INSTDIR\bin\AGENT.md"
     Delete "$INSTDIR\bin\docs\headless-cli.md"

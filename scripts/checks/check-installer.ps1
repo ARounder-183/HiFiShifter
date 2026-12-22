@@ -378,10 +378,15 @@ try {
     }
 
     Assert-That 'Headless CLI component installs into bin with its dependencies' {
-        foreach ($rel in @('bin\hfs.exe', 'bin\vslib_x64.dll', 'bin\SoundTouchDLL.dll', 'bin\DirectML.dll', 'bin\hifishifter-hfs.cmd', 'bin\AGENT.md', 'bin\docs\headless-cli.md', 'bin\skills\hfs-use\SKILL.md')) {
+        foreach ($rel in @('bin\hfs.exe', 'bin\vslib_x64.dll', 'bin\SoundTouchDLL.dll', 'bin\DirectML.dll', 'bin\hifishifter-hfs.cmd')) {
             if (!(Test-Path -LiteralPath (Join-Path $installDir $rel) -PathType Leaf)) {
                 throw "App missing $rel"
             }
+        }
+        # This directory is added to PATH: a doc file here becomes a command name and a
+        # PATH-scanning agent's reading target. The docs bundle is installed with the App.
+        foreach ($rel in @('bin\AGENT.md', 'bin\docs\headless-cli.md', 'bin\skills\hfs-use\SKILL.md')) {
+            if (Test-Path -LiteralPath (Join-Path $installDir $rel)) { throw "PATH-visible CLI directory must not ship docs: $rel" }
         }
         if (Test-Path (Join-Path $installDir 'hfs.exe')) { throw 'hfs.exe must not be installed at the install root' }
         'bin\hfs.exe + dependencies present'
@@ -566,10 +571,13 @@ try {
     Assert-That 'Headless CLI installs into a custom directory outside the app folder' {
         $custom = Invoke-InstallerProcess $testInstaller @('/S', $customCliArg)
         if ($custom.ExitCode -ne 0) { throw "custom CLI install exit code $($custom.ExitCode)" }
-        foreach ($rel in @('hfs.exe', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll', 'hifishifter-hfs.cmd', 'AGENT.md', 'docs\headless-cli.md', 'skills\hfs-use\SKILL.md')) {
+        foreach ($rel in @('hfs.exe', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll', 'hifishifter-hfs.cmd')) {
             if (!(Test-Path -LiteralPath (Join-Path $customCliDir $rel) -PathType Leaf)) {
                 throw "custom CLI directory missing $rel"
             }
+        }
+        foreach ($rel in @('AGENT.md', 'docs\headless-cli.md', 'skills\hfs-use\SKILL.md')) {
+            if (Test-Path -LiteralPath (Join-Path $customCliDir $rel)) { throw "custom CLI directory must not ship docs: $rel" }
         }
         if (Test-Path (Join-Path $installDir 'bin\hfs.exe')) { throw 'old CLI copy stayed in the app bin folder' }
         $recorded = Get-RegValue $arpKey 'HeadlessDir'
@@ -625,9 +633,8 @@ try {
         'gone'
     }
     Assert-That 'uninstall removes custom CLI files but keeps unrelated files in that folder' {
-        if (Test-Path (Join-Path $customCliDir 'hfs.exe')) { throw 'custom CLI hfs.exe still exists' }
-        foreach ($rel in @('AGENT.md', 'docs\headless-cli.md', 'skills\hfs-use\SKILL.md')) {
-            if (Test-Path -LiteralPath (Join-Path $customCliDir $rel)) { throw "custom CLI docs still exist: $rel" }
+        foreach ($rel in @('hfs.exe', 'hifishifter-hfs.cmd', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll')) {
+            if (Test-Path -LiteralPath (Join-Path $customCliDir $rel)) { throw "custom CLI file still exists: $rel" }
         }
         if (!(Test-Path (Join-Path $customCliDir 'keep.txt'))) { throw 'unrelated file in the custom CLI folder was deleted' }
         'CLI files gone, unrelated file kept'

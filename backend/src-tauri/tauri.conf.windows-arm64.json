@@ -1,10 +1,7 @@
 {
   "bundle": {
     "resources": {
-      "../target/dist/hfs.exe": "bin/hfs.exe",
-      "../../docs/headless-agent-protocol.md": "bin/AGENT.md",
-      "../../docs/headless-cli.md": "bin/docs/headless-cli.md",
-      "../../skills/hfs-use": "bin/skills/hfs-use/"
+      "../target/dist/hfs.exe": "bin/hfs.exe"
     },
     "windows": {
       "nsis": {
