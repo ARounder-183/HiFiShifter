@@ -29,6 +29,7 @@ fn copy_media_paths(
     sources: impl IntoIterator<Item = String>,
     directory: &path_safety::ResolvedPath,
     mapping: &mut HashMap<String, String>,
+    overwrite: bool,
 ) -> Result<Vec<Value>, Failure> {
     let mut copied = Vec::new();
     for source in sources {
@@ -43,9 +44,13 @@ fn copy_media_paths(
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("media.wav");
+        let dest_is_taken = |candidate: &Path, mapping: &HashMap<String, String>| {
+            mapping
+                .values()
+                .any(|value| value == &path_safety::path_string(candidate))
+        };
         let mut dest = directory.io().join(file_name);
-        let mut suffix = 1u32;
-        while dest.exists() {
+        if (!overwrite && dest.exists()) || dest_is_taken(&dest, mapping) {
             let stem = Path::new(file_name)
                 .file_stem()
                 .and_then(|stem| stem.to_str())
@@ -54,15 +59,21 @@ fn copy_media_paths(
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .unwrap_or("wav");
-            dest = directory.io().join(format!("{stem}_{suffix}.{ext}"));
-            suffix += 1;
+            let mut suffix = 1u32;
+            loop {
+                dest = directory.io().join(format!("{stem}_{suffix}.{ext}"));
+                if !dest_is_taken(&dest, mapping) && (overwrite || !dest.exists()) {
+                    break;
+                }
+                suffix += 1;
+            }
         }
         path_safety::ensure_allowed_output(
             state,
             control,
             &path_safety::path_string(&dest),
             "collected media",
-            false,
+            overwrite,
         )?;
         let mut source_file = fs::File::open(&source_path).map_err(|error| {
             Failure::new(
@@ -83,8 +94,13 @@ fn copy_media_paths(
         temp.as_file()
             .sync_all()
             .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
-        temp.persist_noclobber(&dest)
-            .map_err(|error| Failure::new("SAVE_FAILED", error.error.to_string()))?;
+        if overwrite {
+            temp.persist(&dest)
+                .map_err(|error| Failure::new("SAVE_FAILED", error.error.to_string()))?;
+        } else {
+            temp.persist_noclobber(&dest)
+                .map_err(|error| Failure::new("SAVE_FAILED", error.error.to_string()))?;
+        }
         let dest_string = path_safety::path_string(&dest);
         mapping.insert(source.clone(), dest_string.clone());
         copied.push(json!({
@@ -425,6 +441,7 @@ fn write_project_copy(
     control: &super::McpControl,
     copy_path: &path_safety::ResolvedPath,
     media_map: &HashMap<String, String>,
+    overwrite: bool,
 ) -> Result<(), Failure> {
     // Keep the project's display name; the copy's file name is not a name (R2-03).
     let name = state
@@ -459,7 +476,7 @@ fn write_project_copy(
         copy_path,
         "project_copy_path",
         &bytes,
-        false,
+        overwrite,
     )?;
     Ok(())
 }
@@ -755,7 +772,7 @@ pub fn execute_export(
                 control,
                 &path.to_string_lossy(),
                 "project_copy_path",
-                false,
+                overwrite,
             )?)
         }
         None => None,
@@ -791,6 +808,7 @@ pub fn execute_export(
             selected_media_sources(&selected),
             &dir,
             &mut media_map,
+            overwrite,
         )?);
     }
     let mut project_media_dir = None;
@@ -821,6 +839,7 @@ pub fn execute_export(
             project_media_sources(&snapshot),
             &media_dir,
             &mut media_map,
+            overwrite,
         )?);
         project_media_dir = Some(media_dir);
     }
@@ -936,7 +955,7 @@ pub fn execute_export(
                 "project changed while exporting; project copy refused",
             ));
         }
-        write_project_copy(state, control, copy_path, &media_map)?;
+        write_project_copy(state, control, copy_path, &media_map, overwrite)?;
         Some(json!({
             "path": copy_path.display(),
             "media_dir": project_media_dir.as_ref().map(|dir| dir.display().to_string()),
@@ -1234,7 +1253,7 @@ mod tests {
             false,
         )
         .unwrap();
-        write_project_copy(&state, &state.control, &resolved, &HashMap::new()).unwrap();
+        write_project_copy(&state, &state.control, &resolved, &HashMap::new(), false).unwrap();
         let bytes = std::fs::read(&copy).unwrap();
         let pf = hifishifter_kernel::project::load_project_file(&bytes).unwrap();
         assert_eq!(pf.name, "Voice 交付定稿");
@@ -1281,7 +1300,7 @@ mod tests {
             media.to_string_lossy().to_string(),
             path_safety::path_string(&media),
         );
-        write_project_copy(&state, &state.control, &resolved, &media_map).unwrap();
+        write_project_copy(&state, &state.control, &resolved, &media_map, false).unwrap();
 
         let pf =
             hifishifter_kernel::project::load_project_file(&std::fs::read(&copy).unwrap()).unwrap();

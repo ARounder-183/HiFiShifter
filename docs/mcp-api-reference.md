@@ -733,7 +733,7 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 
 MP3 采样率仅支持 8000/11025/12000/16000/22050/24000/32000/44100/48000 Hz；其他值返回 `INVALID_ARGUMENT`（`details.reason="mp3_unsupported_sample_rate"`）。
 
-预算：WAV 导出超过 512 MiB PCM 时自动分块流式渲染（最终 WAV 不受该限制）；MP3/FLAC 导出仍受 512 MiB 预算；`track_ids`/`phrase_ids` 等 ID 数组 ≤ 256 项并去重；超限返回 `MCP_RESOURCE_LIMIT`。`output_path`、`split_tracks_dir`、`collect_media_dir`、`project_copy_path` 都必须在已授权根内；覆盖已有文件需 `overwrite:true` 且用户已开 `allow_overwrite`，当前工程/源媒体永不可覆盖。
+预算：WAV 导出超过 512 MiB PCM 时自动分块流式渲染（最终 WAV 不受该限制）；MP3/FLAC 导出仍受 512 MiB 预算；`track_ids`/`phrase_ids` 等 ID 数组 ≤ 256 项并去重；超限返回 `MCP_RESOURCE_LIMIT`。`output_path`、`split_tracks_dir`、`collect_media_dir`、`project_copy_path` 都必须在已授权根内；覆盖已有文件需 `overwrite:true` 且用户已开 `allow_overwrite`，当前工程/源媒体永不可覆盖。`project_copy_path` 与 `collect_media_dir` 也遵循同一 `overwrite` 门：`true` 时替换同名文件，`false` 时已存在的 `project_copy_path` 在渲染前立即 `MCP_OVERWRITE_DENIED`，`collect_media_dir` 的同名文件改用 `_1` 后缀并在 `collected_media[].copied_path` 报告实际路径。
 
 ### 6.6 `hfs_voicebank_review`
 

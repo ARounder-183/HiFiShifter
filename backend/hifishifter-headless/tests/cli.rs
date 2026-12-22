@@ -2383,6 +2383,168 @@ fn candidate_takes_keep_their_own_source_windows() {
     assert_eq!(validate.status, 0, "{}", validate.stdout);
 }
 
+// ---------------------------------------------------------------- R2-09 overwrite for copies and media
+
+#[test]
+fn export_overwrite_contract_covers_project_copy_and_collected_media() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let track_id = track_id_by_name(&fx, &project, "Voice");
+    let handoff = fx.p("handoff");
+    let copy = handoff.join("copy.hshp");
+    let media_dir = handoff.join("media");
+
+    let request = json!({
+        "output_path": fx.s("out-1.wav"),
+        "start_sec": 0.0,
+        "end_sec": 1.0,
+        "track_ids": [track_id],
+        "apply_pitch_edit": false,
+        "project_copy_path": copy.to_string_lossy(),
+        "collect_media_dir": media_dir.to_string_lossy(),
+    });
+    let request_path = fx.write("handoff-1.json", &request.to_string());
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &request_path,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let first = out.json();
+    let copied_path = first["result"]["collected_media"][0]["copied_path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(copied_path.ends_with("tone.wav"), "{copied_path}");
+    assert!(copy.is_file());
+    let first_copy = std::fs::read(&copy).unwrap();
+
+    // A changed project name makes the next project copy differ.
+    let ops = fx.write(
+        "rename-track.json",
+        &json!([{"kind": "patch_track", "track_id": track_id, "patch": {"name": "Voice B"}}])
+            .to_string(),
+    );
+    let edited = fx.run(&["edit", &project, "--operations", &ops, "--save"]);
+    assert_eq!(edited.status, 0, "{}", edited.stdout);
+
+    // overwrite:false refuses the existing project copy before any audio render.
+    let blocked = json!({
+        "output_path": fx.s("blocked.wav"),
+        "start_sec": 0.0,
+        "end_sec": 1.0,
+        "track_ids": [track_id],
+        "apply_pitch_edit": false,
+        "project_copy_path": copy.to_string_lossy(),
+    });
+    let blocked_path = fx.write("handoff-blocked.json", &blocked.to_string());
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &blocked_path,
+    ]);
+    assert_eq!(out.status, 4, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "MCP_OVERWRITE_DENIED", "{value}");
+    assert_eq!(value["details"]["reason"], "target_exists");
+    assert!(!fx.p("blocked.wav").exists());
+
+    // overwrite:true replaces the project copy and the collected media in place.
+    let retry = json!({
+        "output_path": fx.s("out-2.wav"),
+        "start_sec": 0.0,
+        "end_sec": 1.0,
+        "track_ids": [track_id],
+        "apply_pitch_edit": false,
+        "overwrite": true,
+        "project_copy_path": copy.to_string_lossy(),
+        "collect_media_dir": media_dir.to_string_lossy(),
+    });
+    let retry_path = fx.write("handoff-retry.json", &retry.to_string());
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &retry_path,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let second = out.json();
+    assert_eq!(
+        second["result"]["collected_media"][0]["copied_path"],
+        copied_path
+    );
+    let second_copy = std::fs::read(&copy).unwrap();
+    assert_ne!(first_copy, second_copy, "overwrite must replace the project copy");
+    assert!(fx.p("out-2.wav").is_file());
+
+    // collect_media_dir keeps the _1 suffix rule without overwrite, and reports
+    // the path it actually used.
+    let collect_only = json!({
+        "output_path": fx.s("out-3.wav"),
+        "start_sec": 0.0,
+        "end_sec": 1.0,
+        "track_ids": [track_id],
+        "apply_pitch_edit": false,
+        "collect_media_dir": media_dir.to_string_lossy(),
+    });
+    let collect_only_path = fx.write("collect-only.json", &collect_only.to_string());
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &collect_only_path,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    let suffixed = value["result"]["collected_media"][0]["copied_path"]
+        .as_str()
+        .unwrap();
+    assert!(suffixed.ends_with("tone_1.wav"), "{suffixed}");
+    assert!(Path::new(suffixed).is_file());
+
+    // With overwrite:true the same-name media file is replaced instead.
+    let collect_overwrite = json!({
+        "output_path": fx.s("out-4.wav"),
+        "start_sec": 0.0,
+        "end_sec": 1.0,
+        "track_ids": [track_id],
+        "apply_pitch_edit": false,
+        "overwrite": true,
+        "collect_media_dir": media_dir.to_string_lossy(),
+    });
+    let collect_overwrite_path = fx.write("collect-overwrite.json", &collect_overwrite.to_string());
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &collect_overwrite_path,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    let replaced = value["result"]["collected_media"][0]["copied_path"]
+        .as_str()
+        .unwrap();
+    assert!(replaced.ends_with("tone.wav"), "{replaced}");
+    assert_eq!(replaced, copied_path);
+}
+
 // ---------------------------------------------------------------- R2-08 track_selection without track_ids
 
 #[test]
