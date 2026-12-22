@@ -1380,6 +1380,17 @@ pub fn build_diagnostic_session(
     })
 }
 
+/// Whether a DirectML choice should first attempt the strict (no CPU EP
+/// fallback) probe.
+///
+/// Only an explicit GPU request pays for the probe. In `auto` the strict probe
+/// is expected to fail on graphs that contain CPU-only nodes, and ONNX Runtime
+/// reports that expected partition failure as an error-level native line on
+/// stderr. `auto` therefore goes straight to DirectML with CPU fallback.
+fn should_probe_strict_directml(role: OrtSessionRole, choice: &str) -> bool {
+    role != OrtSessionRole::Game && choice != "auto"
+}
+
 /// 会话构建的实际实现。
 ///
 /// `bypass_disable_latch` 只由 [`build_diagnostic_session`] 置真：渲染路径必须
@@ -1429,7 +1440,14 @@ fn build_session_inner(
         // strict mode makes ORT's graph partitioner crash natively instead of
         // returning a normal unsupported-node error. Build that graph directly
         // with CPU fallback, matching HachiTune's DirectML setup.
-        if role != OrtSessionRole::Game {
+        //
+        // The strict probe is also skipped for `auto` (see
+        // `should_probe_strict_directml`): it is an experiment that is expected
+        // to fail on graphs with CPU-only nodes, and ORT prints that expected
+        // partition failure as an error-level native line on stderr. Only an
+        // explicit `directml`/`gpu` request — including the benchmark's
+        // diagnostic build — pays for that probe.
+        if should_probe_strict_directml(role, &choice) {
             match build_dml_session_inner(onnx_path, role, &choice, true, device) {
                 Ok((session, ep)) => return Ok((session, ep, device)),
                 // 【为什么不是 ERROR】这是一次**策略尝试**的结果，不是一次失败：
@@ -1441,6 +1459,10 @@ fn build_session_inner(
                     "ort_session[{role:?}]: strict DirectML unavailable, using DirectML with CPU fallback: {e}"
                 ),
             }
+        } else if choice == "auto" {
+            log::debug!(
+                "ort_session[{role:?}]: auto: DirectML with CPU fallback (strict probe skipped; set HIFISHIFTER_ORT_EP=directml to try strict)"
+            );
         }
         // 烟测超时会把该设备标记为不可用（见 disable_directml）——
         // 此时第二次尝试无需再建会话，直接走 CPU，避免第二次超时冻结。
@@ -2473,6 +2495,17 @@ pub fn diagnose_gpu() -> GpuDiagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_directml_skips_the_strict_probe() {
+        assert!(!should_probe_strict_directml(OrtSessionRole::Vocoder, "auto"));
+        assert!(!should_probe_strict_directml(OrtSessionRole::PitchDetector, "auto"));
+        assert!(!should_probe_strict_directml(OrtSessionRole::Separator, "auto"));
+        assert!(should_probe_strict_directml(OrtSessionRole::Vocoder, "directml"));
+        assert!(should_probe_strict_directml(OrtSessionRole::PitchDetector, "gpu"));
+        // GAME always builds directly with CPU fallback, regardless of choice.
+        assert!(!should_probe_strict_directml(OrtSessionRole::Game, "directml"));
+    }
 
     /// `HIFISHIFTER_ORT_EP=cpu` 必须压过运行时覆盖：UI 设置的默认值是 `auto`，
     /// 而它会在进程启动时通过 `set_runtime_ep_override` 写入。少了这条优先级，

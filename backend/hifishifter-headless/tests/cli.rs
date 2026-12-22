@@ -2884,3 +2884,83 @@ fn validate_without_active_project_is_not_an_internal_error() {
     assert_eq!(out.status, 0, "{}", out.stdout);
     assert_eq!(out.json()["result"]["ok"], json!(true));
 }
+
+#[test]
+fn directml_auto_path_does_not_emit_ort_error_lines() {
+    let fx = Fx::new();
+    let project = new_project(&fx, "dml-auto", 2.0);
+    write_sine_wav(&fx.p("tone.wav"), 1.0);
+    let ops = json!([
+        {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+        {"kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": fx.s("tone.wav"), "start_sec": 0.0},
+        {"kind": "patch_track", "track_id": "voice", "patch": {"compose_enabled": true}}
+    ]);
+    let ops_path = fx.write("dml-ops.json", &ops.to_string());
+    let edit = fx.run(&["edit", &project, "--operations", &ops_path, "--save"]);
+    assert_eq!(edit.status, 0, "{}", edit.stdout);
+    let track_id = edit.json()["result"]["created_track_ids"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let waited = fx.run(&[
+        "--log-level",
+        "high",
+        "wait-ready",
+        &project,
+        "--target",
+        "pitch-analysis",
+        "--track-id",
+        &track_id,
+        "--timeout-ms",
+        "30000",
+    ]);
+    assert_eq!(waited.status, 0, "{}", waited.stdout);
+    assert!(!waited.stderr.contains("[E:onnxruntime]"), "{}", waited.stderr);
+    assert!(
+        !waited.stderr.contains("fallback to CPU EP has been explicitly disabled"),
+        "{}",
+        waited.stderr
+    );
+
+    let transform = fx.write(
+        "dml-transform.json",
+        &json!([{
+            "kind": "transform_curve",
+            "track_id": track_id,
+            "param": "pitch",
+            "start_sec": 0.0,
+            "end_sec": 1.0,
+            "transform": {"mode": "flatten_to_note", "target_midi": 60.0}
+        }])
+        .to_string(),
+    );
+    let edited = fx.run(&["edit", &project, "--operations", &transform, "--save"]);
+    assert_eq!(edited.status, 0, "{}", edited.stdout);
+
+    let rendered = fx.run(&[
+        "--log-level",
+        "high",
+        "render",
+        &project,
+        "--tracks",
+        "all",
+        "--output",
+        &fx.s("dml-auto.wav"),
+    ]);
+    assert_eq!(rendered.status, 0, "{}", rendered.stdout);
+    assert!(!rendered.stderr.contains("[E:onnxruntime]"), "{}", rendered.stderr);
+    assert!(
+        !rendered.stderr.contains("fallback to CPU EP has been explicitly disabled"),
+        "{}",
+        rendered.stderr
+    );
+    assert!(!rendered.stderr.contains("\"level\":\"error\""), "{}", rendered.stderr);
+    if cfg!(target_os = "windows") {
+        assert!(
+            rendered.stderr.contains("strict probe skipped"),
+            "high log must keep the EP decision diagnostic: {}",
+            rendered.stderr
+        );
+    }
+}

@@ -521,6 +521,11 @@ hfs describe --check
 hfs guide agent
 ```
 
+## 环境变量
+
+- `HIFISHIFTER_ORT_EP`：ONNX Runtime 执行提供者的全局兜底，取值 `auto`（默认）/ `cpu` / `gpu` / `directml` / `webgpu` / `coreml`；`cpu` 是强制 pin，优先于 UI 设置，其余取值在 UI 的推理设备设置（默认 `auto`）未覆盖时生效。`auto` 在 Windows 用 DirectML（允许 CPU fallback），macOS Apple Silicon 先 CoreML 再 WebGPU，Linux x86_64 用 WebGPU；生效的 EP 选择为显式 `directml` / `gpu` 时（UI 设置或单模型环境变量）会先尝试 strict DirectML（禁用 CPU fallback）并记录诊断，`--log-level high` 可看到 strict 探针与 EP 选择日志。`hfs describe.environment.HIFISHIFTER_ORT_EP` 给出同一份取值。
+- 单模型覆盖：`HIFISHIFTER_HIFIGAN_ORT_EP`（声码器）、`HIFISHIFTER_FCPE_ORT_EP`（音高检测）、`HIFISHIFTER_HNSEP_ORT_EP`（谐波/噪声分离）、`HIFISHIFTER_GAME_ORT_EP`（GAME 分段）。
+
 ## Shell 补全
 
 `hfs completions <bash|zsh|powershell|fish>` 输出补全脚本（纯文本，不是 JSON 信封）。补全候选由隐藏的 `hfs __complete` 从同一棵 clap 命令树生成，因此与当前旗标始终一致。

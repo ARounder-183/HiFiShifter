@@ -638,6 +638,20 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
             "timeout": { "unit": "seconds", "zero_means_unlimited": true },
         },
         "models": crate::models::status_value(),
+        "environment": {
+            "HIFISHIFTER_ORT_EP": {
+                "summary": "ONNX Runtime execution provider for the vocoder, pitch and separation models.",
+                "values": ["auto", "cpu", "gpu", "directml", "webgpu", "coreml"],
+                "default": "auto",
+                "per_model": [
+                    "HIFISHIFTER_HIFIGAN_ORT_EP",
+                    "HIFISHIFTER_FCPE_ORT_EP",
+                    "HIFISHIFTER_HNSEP_ORT_EP",
+                    "HIFISHIFTER_GAME_ORT_EP"
+                ],
+                "notes": "Global fallback for the ONNX Runtime execution provider; cpu is a hard pin and outranks the UI setting. auto: Windows DirectML with CPU fallback, macOS Apple Silicon CoreML then WebGPU, Linux x86_64 WebGPU. An explicit directml/gpu choice (UI setting or per-model env) also tries the strict (no CPU fallback) DirectML probe first and logs its diagnostics."
+            }
+        },
         "paths": {
             "workspace": env.workspace,
             "models_dir": env.models_dir,
@@ -718,6 +732,18 @@ mod tests {
         assert!(codes.contains(&"VALIDATION_FAILED"));
         assert!(codes.contains(&"INTERNAL_ERROR"));
         assert!(codes.contains(&"BATCH_SKIPPED"));
+    }
+
+    #[test]
+    fn describe_documents_the_ort_ep_environment_variable() {
+        let value = describe_value(false, &DescribeEnv::default());
+        let ep = &value["environment"]["HIFISHIFTER_ORT_EP"];
+        assert_eq!(ep["default"], "auto");
+        let values = ep["values"].as_array().unwrap();
+        for expected in ["auto", "cpu", "gpu", "directml", "webgpu", "coreml"] {
+            assert!(values.iter().any(|item| item == expected), "{ep}");
+        }
+        assert!(ep["per_model"].as_array().unwrap().iter().any(|v| v == "HIFISHIFTER_HIFIGAN_ORT_EP"));
     }
 
     #[test]
