@@ -984,6 +984,11 @@ mod tests {
                 name: "New Track".into(),
                 parent_id: None,
                 index: None,
+                compose_enabled: None,
+                muted: None,
+                solo: None,
+                volume: None,
+                color: None,
             }],
         }));
         assert_eq!(result["ok"], json!(true), "{result}");
@@ -1042,6 +1047,11 @@ mod tests {
                 name: "New Track".into(),
                 parent_id: None,
                 index: None,
+                compose_enabled: None,
+                muted: None,
+                solo: None,
+                volume: None,
+                color: None,
             }],
         }));
         assert_eq!(result["ok"], json!(true), "{result}");

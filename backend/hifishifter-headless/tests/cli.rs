@@ -2964,3 +2964,31 @@ fn directml_auto_path_does_not_emit_ort_error_lines() {
         );
     }
 }
+
+#[test]
+fn create_track_compose_enabled_allows_parameter_edits_without_patch() {
+    let fx = Fx::new();
+    let project = new_project(&fx, "compose", 2.0);
+    write_sine_wav(&fx.p("tone.wav"), 1.0);
+    let ops = json!([
+        {"kind": "create_track", "client_id": "voice", "name": "Voice", "compose_enabled": true},
+        {"kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": fx.s("tone.wav"), "start_sec": 0.0},
+        {"kind": "transform_curve", "track_id": "voice", "param": "pitch", "start_sec": 0.0, "end_sec": 1.0,
+         "transform": {"mode": "flatten_to_note", "target_midi": 60.0}}
+    ]);
+    let path = fx.write("compose-ops.json", &ops.to_string());
+    let out = fx.run(&["edit", &project, "--operations", &path, "--dry-run"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert_eq!(out.json()["result"]["preflight"]["verdict"], "passed", "{}", out.stdout);
+
+    let applied = fx.run(&["edit", &project, "--operations", &path, "--save"]);
+    assert_eq!(applied.status, 0, "{}", applied.stdout);
+    let tracks = fx.run(&["query", &project, "--kind", "tracks"]).json();
+    let track = tracks["result"]["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|track| track["name"] == "Voice")
+        .unwrap();
+    assert_eq!(track["compose_enabled"], true, "{track}");
+}

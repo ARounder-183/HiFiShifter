@@ -46,6 +46,11 @@ fn batch_failure_does_not_leak_earlier_track_or_curve_edits() {
             name: "New".into(),
             parent_id: None,
             index: None,
+            compose_enabled: None,
+            muted: None,
+            solo: None,
+            volume: None,
+            color: None,
         },
         Operation::PatchTrack {
             track_id: "missing".into(),
@@ -1074,4 +1079,35 @@ fn vibrato_depth_is_in_native_units_and_pitch_is_capped_at_twelve_semitones() {
     assert!(failure.message.contains("depth"), "{}", failure.message);
     let ok = apply_test(tl, &operations(12.0), true);
     assert!(ok.is_ok(), "{:?}", ok.err().map(|failure| (failure.code, failure.message)));
+}
+
+#[test]
+fn create_track_applies_initial_state_and_keeps_defaults() {
+    let tl = project();
+    let request: EditRequest = serde_json::from_value(json!({
+        "expected_revision": "v1",
+        "idempotency_key": "create-track-initial",
+        "operations": [
+            {"kind": "create_track", "client_id": "lead", "name": "Lead",
+             "compose_enabled": true, "muted": true, "solo": true,
+             "volume": 0.5, "color": "#112233"},
+            {"kind": "create_track", "client_id": "plain", "name": "Plain"}
+        ]
+    }))
+    .unwrap();
+    let (tl, ids, _, _) = apply_test(tl, &request.operations, true).unwrap();
+    let lead = ids["lead"].as_str().unwrap();
+    let lead_track = tl.tracks.iter().find(|track| track.id == lead).unwrap();
+    assert!(lead_track.compose_enabled);
+    assert!(lead_track.muted);
+    assert!(lead_track.solo);
+    assert_eq!(lead_track.volume, 0.5);
+    assert_eq!(lead_track.color, "#112233");
+
+    let plain = ids["plain"].as_str().unwrap();
+    let plain_track = tl.tracks.iter().find(|track| track.id == plain).unwrap();
+    assert!(!plain_track.compose_enabled);
+    assert!(!plain_track.muted);
+    assert!(!plain_track.solo);
+    assert_eq!(plain_track.volume, 1.0);
 }

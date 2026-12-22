@@ -235,6 +235,13 @@ fn field_notes_for(operation: &str) -> Option<Value> {
             "transform.release_sec": "Vibrato release fade-out seconds; omitted means no envelope.",
             "include_unvoiced": "For pitch: write every frame in the range, including unvoiced frames. Default false (only voiced frames are written).",
         })),
+        "create_track" => Some(json!({
+            "compose_enabled": "Initial compose switch for the new track. Default false; set true to allow parameter edits without a separate patch_track.",
+            "muted": "Initial mute state. Default false.",
+            "solo": "Initial solo state. Default false.",
+            "volume": "Initial track volume gain (0..=GAIN_MAX). Default 1.0.",
+            "color": "Initial track colour (hex string). Default is the next palette colour.",
+        })),
         "write_curve" => Some(json!({
             "track_id": "Root track id that owns the parameter curve.",
             "param": "Parameter id from hfs_get_edit_capabilities. Pitch values are MIDI semitones (1.0 = 100 cents).",
@@ -744,6 +751,17 @@ mod tests {
             assert!(values.iter().any(|item| item == expected), "{ep}");
         }
         assert!(ep["per_model"].as_array().unwrap().iter().any(|v| v == "HIFISHIFTER_HIFIGAN_ORT_EP"));
+    }
+
+    #[test]
+    fn create_track_detail_documents_initial_state_fields() {
+        let detail = operation_detail("create_track").unwrap();
+        let fields = detail["fields"].as_array().unwrap();
+        for expected in ["compose_enabled", "muted", "solo", "volume", "color"] {
+            assert!(fields.iter().any(|field| field == expected), "{detail}");
+            assert!(detail["field_notes"][expected].is_string(), "{detail}");
+        }
+        assert!(detail["required"].as_array().unwrap().iter().all(|field| field != "compose_enabled"));
     }
 
     #[test]

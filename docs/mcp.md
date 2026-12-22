@@ -158,8 +158,7 @@ hfs mcp --stdio --project D:/work/song.hshp --allow-edit --workspace D:/work/out
   "expected_revision": "<hfs_get_context 返回的 revision>",
   "idempotency_key": "create-lead-001",
   "operations": [
-    { "kind": "create_track", "client_id": "lead", "name": "Lead" },
-    { "kind": "patch_track", "track_id": "lead", "patch": { "compose_enabled": true } }
+    { "kind": "create_track", "client_id": "lead", "name": "Lead", "compose_enabled": true }
   ]
 }
 ```
@@ -168,7 +167,7 @@ hfs mcp --stdio --project D:/work/song.hshp --allow-edit --workspace D:/work/out
 
 轨道操作：
 
-- `create_track`、`patch_track`、`move_track`、`duplicate_track`、`remove_track`。
+- `create_track`、`patch_track`、`move_track`、`duplicate_track`、`remove_track`。`create_track` 可选初始字段 `compose_enabled` / `muted` / `solo` / `volume` / `color`（默认 false / false / false / 1.0 / 调色板），不必先建轨再 patch。
 - patch 支持名称、颜色、静音、独奏、线性音量、Compose 和调音算法；移轨支持顺序和父轨。
 - 轨道层级不能形成环。删除轨道沿用 App 的子树/素材删除语义，只移除工程对象，不删除源文件。
 

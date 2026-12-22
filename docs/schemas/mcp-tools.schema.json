@@ -1400,6 +1400,20 @@
               "client_id": {
                 "type": "string"
               },
+              "color": {
+                "description": "Initial track colour (hex string such as `#4f8ef7`). Default palette colour.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "compose_enabled": {
+                "description": "Initial compose switch for the new track. Default false (same as PatchTrack).",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "index": {
                 "format": "uint",
                 "minimum": 0,
@@ -1412,12 +1426,34 @@
                 "const": "create_track",
                 "type": "string"
               },
+              "muted": {
+                "description": "Initial mute state for the new track. Default false.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "name": {
                 "type": "string"
               },
               "parent_id": {
                 "type": [
                   "string",
+                  "null"
+                ]
+              },
+              "solo": {
+                "description": "Initial solo state for the new track. Default false.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "volume": {
+                "description": "Initial track volume gain (0..=GAIN_MAX). Default 1.0.",
+                "format": "float",
+                "type": [
+                  "number",
                   "null"
                 ]
               }
@@ -4626,6 +4662,20 @@
                 "client_id": {
                   "type": "string"
                 },
+                "color": {
+                  "description": "Initial track colour (hex string such as `#4f8ef7`). Default palette colour.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "compose_enabled": {
+                  "description": "Initial compose switch for the new track. Default false (same as PatchTrack).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "index": {
                   "format": "uint",
                   "minimum": 0,
@@ -4638,12 +4688,34 @@
                   "const": "create_track",
                   "type": "string"
                 },
+                "muted": {
+                  "description": "Initial mute state for the new track. Default false.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "name": {
                   "type": "string"
                 },
                 "parent_id": {
                   "type": [
                     "string",
+                    "null"
+                  ]
+                },
+                "solo": {
+                  "description": "Initial solo state for the new track. Default false.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "volume": {
+                  "description": "Initial track volume gain (0..=GAIN_MAX). Default 1.0.",
+                  "format": "float",
+                  "type": [
+                    "number",
                     "null"
                   ]
                 }

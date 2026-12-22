@@ -283,6 +283,16 @@ pub enum Operation {
         name: String,
         parent_id: Option<String>,
         index: Option<usize>,
+        /// Initial compose switch for the new track. Default false (same as PatchTrack).
+        compose_enabled: Option<bool>,
+        /// Initial mute state for the new track. Default false.
+        muted: Option<bool>,
+        /// Initial solo state for the new track. Default false.
+        solo: Option<bool>,
+        /// Initial track volume gain (0..=GAIN_MAX). Default 1.0.
+        volume: Option<f32>,
+        /// Initial track colour (hex string such as `#4f8ef7`). Default palette colour.
+        color: Option<String>,
     },
     PatchTrack {
         track_id: String,

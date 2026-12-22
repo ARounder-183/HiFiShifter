@@ -156,7 +156,7 @@
 
 | `kind` | 必填/关键字段 | 说明 |
 | --- | --- | --- |
-| `create_track` | `client_id`, `name` | 新建根轨/子轨；`parent_id` 可选，`index` 可选 |
+| `create_track` | `client_id`, `name` | 新建根轨/子轨；`parent_id`、`index` 可选；可选初始字段 `compose_enabled`、`muted`、`solo`、`volume`、`color`（默认 false / false / false / 1.0 / 调色板） |
 | `patch_track` | `track_id`, `patch` | `TrackPatch`：name/color/muted/solo/volume/compose_enabled/algorithm |
 | `move_track` | `track_id`, `index` | 调整顺序/父轨 |
 | `duplicate_track` | `track_id` | 复制轨道及其子树 |

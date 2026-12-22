@@ -566,6 +566,11 @@ pub fn apply(
                 name,
                 parent_id,
                 index,
+                compose_enabled,
+                muted,
+                solo,
+                volume,
+                color,
             } => {
                 let mut tl = lock(&draft);
                 let parent = parent_id.as_ref().map(|id| resolve(&ids, id));
@@ -575,7 +580,25 @@ pub fn apply(
                 if name.is_empty() || name.len() > 512 {
                     return Err(invalid("invalid track name"));
                 }
+                if let Some(v) = volume {
+                    finite(
+                        *v as f64,
+                        0.0,
+                        hifishifter_kernel::gain::GAIN_MAX as f64,
+                        "track volume",
+                    )?;
+                }
                 let id = tl.add_track(Some(name.clone()), parent, *index);
+                tl.set_track_state(
+                    &id,
+                    *muted,
+                    *solo,
+                    *volume,
+                    *compose_enabled,
+                    None,
+                    color.clone(),
+                    None,
+                );
                 alias(&mut ids, client_id, id)?;
             }
             Operation::PatchTrack { track_id, patch } => {

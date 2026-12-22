@@ -20,8 +20,7 @@ hfs project new "$work/voice.hshp" --name voice --bpm 120 --project-sec 30
 # 2) 写一个 operations 数组：建轨、导入、拉平到 C4（MIDI 60）
 @'
 [
-  { "kind": "create_track", "client_id": "voice", "name": "Voice" },
-  { "kind": "patch_track", "track_id": "voice", "patch": { "compose_enabled": true } },
+  { "kind": "create_track", "client_id": "voice", "name": "Voice", "compose_enabled": true },
   { "kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": "D:/in/voice.wav", "start_sec": 0 },
   { "kind": "transform_curve", "track_id": "voice", "param": "pitch", "start_sec": 0, "end_sec": 10,
     "transform": { "mode": "flatten_to_note", "target_midi": 60 } }
@@ -46,8 +45,7 @@ mkdir -p "$WORK"
 hfs project new "$WORK/voice.hshp" --name voice --bpm 120 --project-sec 30
 cat > "$WORK/ops.json" <<'JSON'
 [
-  { "kind": "create_track", "client_id": "voice", "name": "Voice" },
-  { "kind": "patch_track", "track_id": "voice", "patch": { "compose_enabled": true } },
+  { "kind": "create_track", "client_id": "voice", "name": "Voice", "compose_enabled": true },
   { "kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": "/in/voice.wav", "start_sec": 0 }
 ]
 JSON
@@ -455,7 +453,7 @@ hfs --version      # clap 文本
           "save_as": "edit",
           "arguments": {
             "operations": [
-              { "kind": "create_track", "client_id": "voice", "name": "Voice" },
+              { "kind": "create_track", "client_id": "voice", "name": "Voice", "compose_enabled": true },
               { "kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": "{{input.path}}", "start_sec": 0 }
             ]
           }
