@@ -299,7 +299,7 @@ hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] [
 hfs verify <REPORT|OUTPUTS_MANIFEST> [--deep]
 ```
 
-接受 `hfs-headless-report/1`（批处理报告）与 `hfs-headless-outputs/1`（`hfs render --manifest` 的输出清单）两种清单。逐项核对 `bytes` / `sha256`；`--deep` 按 `format`（缺失时按扩展名）分派：WAV 走 hound 头检查，FLAC 解析 STREAMINFO，MP3 解析 MPEG 帧头（不做有损 padding 的逐帧相等比较）；未知格式报 `UNSUPPORTED_OUTPUT_FORMAT`。削波输出会在 `result.warnings[]` 里给 `OUTPUT_CLIPPED`（不是失败）。有失败时 `code:"VALIDATION_FAILED"`、`result.failures[]`、退出 3。其他 JSON 报 `INVALID_ARGUMENT`。
+接受 `hfs-headless-report/1`（批处理报告）与 `hfs-headless-outputs/1`（`hfs render --manifest` 的输出清单）两种清单。逐项核对 `bytes` / `sha256`；`--deep` 按 `format`（缺失时按扩展名）分派：WAV 走 hound 头检查，FLAC 解析 STREAMINFO，MP3 解析 MPEG 帧头（不做有损 padding 的逐帧相等比较）；未知格式报 `UNSUPPORTED_OUTPUT_FORMAT`。削波输出会在 `result.warnings[]` 里给 `OUTPUT_CLIPPED`（不是失败）；输出记录没有 `clipped` 字段时，`--deep` 会扫描 WAV PCM 计算 clipped/peak（`clipping_source:"pcm_scan"`），无法扫描的 FLAC/MP3 则给 `CLIPPING_UNVERIFIED`，不再把未知当 0。`result.clipping_coverage.clipped` 为 `complete` / `partial` / `not_checked`。有失败时 `code:"VALIDATION_FAILED"`、`result.failures[]`、退出 3。其他 JSON 报 `INVALID_ARGUMENT`。
 
 ### tool
 

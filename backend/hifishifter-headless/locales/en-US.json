@@ -99,6 +99,7 @@
   "cli.error.read_only": "hfs mcp is read-only by default; add --allow-edit to allow project changes.",
   "cli.error.resource_limit": "The request exceeds a resource limit; reduce the scope (frames, notes, export size) and retry.",
   "cli.error.revision_conflict": "Run hfs query <project> --kind timeline to read project.revision and retry; when --expected-revision is omitted the opened file is the baseline.",
+  "cli.error.clipping_unverified": "The output has no clipping evidence (no clipped field and no PCM scan); do not treat it as unclipped.",
   "cli.error.validation_failed": "Inspect result.failures / findings, fix the reported problems and retry.",
   "cli.guide.arg.topic": "Guide topic (omit = list all topics)",
   "cli.help.after.1": "Examples:\n  hfs describe\n  hfs describe --operation transform_curve\n  hfs describe --query-kind curve\n  hfs describe --check\n\nOutput: one JSON envelope on stdout (schema hfs-headless/1). Exit codes: 0 success / 2 usage / 3 validation / 4 precondition / 5 not found / 6 batch partial / 7 unsupported / 8 internal; see hfs describe.",

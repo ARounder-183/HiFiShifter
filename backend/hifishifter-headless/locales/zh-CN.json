@@ -99,6 +99,7 @@
   "cli.error.read_only": "hfs mcp 默认只读；加 --allow-edit 才允许修改工程。",
   "cli.error.resource_limit": "请求超过资源上限；缩小范围（帧数、音符数、导出大小）后重试。",
   "cli.error.revision_conflict": "运行 hfs query <project> --kind timeline 读取 project.revision 后重试；省略 --expected-revision 时以打开的文件为准。",
+  "cli.error.clipping_unverified": "该输出没有削波证据（缺少 clipped 字段且无法扫描 PCM），不要把它当作未削波。",
   "cli.error.validation_failed": "查看 result.failures / findings，修正被报告的问题后重试。",
   "cli.guide.arg.topic": "指南主题（省略 = 列出全部主题）",
   "cli.help.after.1": "示例:\n  hfs describe\n  hfs describe --operation transform_curve\n  hfs describe --query-kind curve\n  hfs describe --check\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。",

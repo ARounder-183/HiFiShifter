@@ -510,6 +510,128 @@ fn verify_deep_dispatches_per_output_format() {
     assert_eq!(rejected.status, 3, "{}", rejected.stdout);
     assert_eq!(rejected.json()["result"]["failures"][0]["code"], "UNSUPPORTED_OUTPUT_FORMAT");
 }
+
+// ---------------------------------------------------------------- R2-10 verify clipping coverage
+
+#[test]
+fn verify_deep_clipping_coverage_does_not_read_unknown_as_zero() {
+    let fx = Fx::new();
+    let clipped_path = fx.p("clipped.wav");
+    {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 44_100,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut writer = hound::WavWriter::create(&clipped_path, spec).unwrap();
+        for index in 0..4410 {
+            writer
+                .write_sample(if index % 2 == 0 { 1.25_f32 } else { -1.25_f32 })
+                .unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+    let clipped_bytes = std::fs::read(&clipped_path).unwrap();
+    let clipped_manifest = fx.write(
+        "clipped.outputs.json",
+        &json!({
+            "schema": "hfs-headless-outputs/1",
+            "outputs": [{
+                "path": clipped_path.to_string_lossy(),
+                "bytes": clipped_bytes.len(),
+                "sha256": hifishifter_editor_service::path_safety::sha256_bytes(&clipped_bytes),
+                "format": "wav"
+            }]
+        })
+        .to_string(),
+    );
+    let out = fx.run(&["verify", &clipped_manifest, "--deep"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    let warnings = value["result"]["warnings"].as_array().unwrap();
+    let warning = warnings
+        .iter()
+        .find(|warning| warning["code"] == "OUTPUT_CLIPPED")
+        .unwrap_or_else(|| panic!("PCM scan must surface clipping without a clipped field: {value}"));
+    assert_eq!(warning["clipped_samples"], 4410, "{value}");
+    assert_eq!(warning["clipping_source"], "pcm_scan");
+    assert!(warning["peak_linear"].as_f64().unwrap() > 1.2);
+    assert_eq!(value["result"]["clipping_coverage"]["clipped"], "complete");
+
+    // A quiet WAV without a clipped field is verified clean, not unknown.
+    write_sine_wav(&fx.p("quiet.wav"), 0.5);
+    let quiet_path = fx.p("quiet.wav");
+    let quiet_bytes = std::fs::read(&quiet_path).unwrap();
+    let quiet_manifest = fx.write(
+        "quiet.outputs.json",
+        &json!({
+            "schema": "hfs-headless-outputs/1",
+            "outputs": [{
+                "path": quiet_path.to_string_lossy(),
+                "bytes": quiet_bytes.len(),
+                "sha256": hifishifter_editor_service::path_safety::sha256_bytes(&quiet_bytes),
+                "format": "wav"
+            }]
+        })
+        .to_string(),
+    );
+    let out = fx.run(&["verify", &quiet_manifest, "--deep"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert!(value["result"]["warnings"].as_array().unwrap().is_empty(), "{value}");
+    assert_eq!(value["result"]["clipping_coverage"]["clipped"], "complete");
+
+    // A lossy output without a clipped field cannot be PCM-scanned: the gap is
+    // reported as CLIPPING_UNVERIFIED instead of silently looking clean.
+    let project = project_with_clip(&fx);
+    let out_mp3 = fx.s("out.mp3");
+    let rendered = fx.run(&["render", &project, "--tracks", "all", "--output", &out_mp3]);
+    assert_eq!(rendered.status, 0, "{}", rendered.stdout);
+    let mp3_result = rendered.json()["result"].clone();
+    let mp3_manifest = fx.write(
+        "mp3.outputs.json",
+        &json!({
+            "schema": "hfs-headless-outputs/1",
+            "outputs": [{
+                "path": out_mp3,
+                "bytes": mp3_result["bytes_written"],
+                "sha256": mp3_result["sha256"],
+                "format": "mp3"
+            }]
+        })
+        .to_string(),
+    );
+    let out = fx.run(&["verify", &mp3_manifest, "--deep"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert!(
+        value["result"]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning["code"] == "CLIPPING_UNVERIFIED"),
+        "{value}"
+    );
+    assert_eq!(value["result"]["clipping_coverage"]["clipped"], "partial");
+
+    // Without --deep the clipping state is explicitly not checked.
+    let out = fx.run(&["verify", &clipped_manifest]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert_eq!(out.json()["result"]["clipping_coverage"]["clipped"], "not_checked");
+
+    // The new warning code is registered in describe's error-code details.
+    let describe = fx.run(&["describe"]).json();
+    assert!(
+        describe["result"]["error_code_details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|detail| detail["code"] == "CLIPPING_UNVERIFIED"),
+        "describe must document CLIPPING_UNVERIFIED"
+    );
+}
+
 // ---------------------------------------------------------------- AC-10 / AC-11 batch
 
 #[test]

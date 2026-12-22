@@ -99,6 +99,7 @@
   "cli.error.read_only": "hfs mcp는 기본적으로 읽기 전용입니다. 프로젝트를 수정하려면 --allow-edit를 추가하세요.",
   "cli.error.resource_limit": "요청이 리소스 한도를 넘었습니다. 범위(프레임 수, 음표 수, 내보내기 크기)를 줄여 다시 시도하세요.",
   "cli.error.revision_conflict": "hfs query <project> --kind timeline로 project.revision을 읽은 뒤 다시 시도하세요. --expected-revision을 생략하면 연 파일이 기준입니다.",
+  "cli.error.clipping_unverified": "이 출력에는 클리핑 증거가 없습니다(clipped 필드가 없고 PCM 스캔도 불가). 클리핑 없음으로 간주하지 마세요.",
   "cli.error.validation_failed": "result.failures / findings를 확인하고 보고된 문제를 고친 뒤 다시 시도하세요.",
   "cli.guide.arg.topic": "가이드 주제(생략 = 전체 주제 나열)",
   "cli.help.after.1": "예:\n  hfs describe\n  hfs describe --operation transform_curve\n  hfs describe --query-kind curve\n  hfs describe --check\n\n출력: stdout에 JSON 엔벨로프 하나(schema hfs-headless/1). 종료 코드: 0 성공 / 2 사용법 / 3 검증 / 4 충돌 / 5 찾을 수 없음 / 6 배치 부분 실패 / 7 지원 안 됨 / 8 내부; 자세한 내용은 hfs describe.",

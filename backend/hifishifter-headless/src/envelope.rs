@@ -250,6 +250,7 @@ pub fn hint_for(code: &str) -> Option<String> {
         "MODEL_UNAVAILABLE" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.model_unavailable"),
         "MCP_CANCELLED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.cancelled"),
         "VALIDATION_FAILED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.validation_failed"),
+        "CLIPPING_UNVERIFIED" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.clipping_unverified"),
         "PROJECT_DIRTY" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.project_dirty"),
         "PROJECT_VERSION_TOO_NEW" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.project_version_too_new"),
         "MEDIA_MISSING" => crate::cli_i18n::t(crate::cli_i18n::active_locale(), "cli.error.media_missing"),
@@ -272,7 +273,7 @@ pub fn class_for_code(code: &str) -> ExitClass {
         | "BATCH_VARIABLE_UNRESOLVED"
         | "VOICEBANK_SCHEMA_INVALID"
         | "MARK_REFERENCE_INVALID" => ExitClass::Usage,
-        "VALIDATION_FAILED" | "PROJECT_INVALID" => ExitClass::Validation,
+        "VALIDATION_FAILED" | "PROJECT_INVALID" | "CLIPPING_UNVERIFIED" => ExitClass::Validation,
         "REVISION_CONFLICT"
         | "IDEMPOTENCY_CONFLICT"
         | "MCP_OVERWRITE_DENIED"

@@ -157,6 +157,7 @@ pub enum McpErrorCode {
     HistoryPositionInvalid,
     HistorySnapshotMissing,
     UnsupportedOutputFormat,
+    ClippingUnverified,
     UserCurveTruncated,
 }
 
@@ -231,6 +232,7 @@ impl McpErrorCode {
             Self::HistoryPositionInvalid => "HISTORY_POSITION_INVALID",
             Self::HistorySnapshotMissing => "HISTORY_SNAPSHOT_MISSING",
             Self::UnsupportedOutputFormat => "UNSUPPORTED_OUTPUT_FORMAT",
+            Self::ClippingUnverified => "CLIPPING_UNVERIFIED",
             Self::UserCurveTruncated => "USER_CURVE_TRUNCATED",
         }
     }

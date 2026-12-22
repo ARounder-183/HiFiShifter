@@ -1035,6 +1035,61 @@ fn read_mp3_header(bytes: &[u8]) -> Result<Mp3Header, String> {
     Err("no MPEG audio frame sync found".to_string())
 }
 
+/// Scan a WAV file's PCM to derive clipping evidence when the output record
+/// has no `clipped` field (R2-10). Returns `(clipped_samples, peak_linear)`.
+fn wav_clipping_metrics(
+    reader: &mut hound::WavReader<std::io::BufReader<std::fs::File>>,
+) -> Result<(u64, f64), String> {
+    let spec = reader.spec();
+    let mut peak = 0.0f64;
+    let mut clipped = 0u64;
+    let mut account = |value: f64, inclusive: bool| {
+        let magnitude = value.abs();
+        if magnitude > peak {
+            peak = magnitude;
+        }
+        if magnitude > 1.0 || (inclusive && magnitude == 1.0) {
+            clipped += 1;
+        }
+    };
+    match (spec.sample_format, spec.bits_per_sample) {
+        (hound::SampleFormat::Int, 16) => {
+            let scale = 1.0 / i16::MAX as f64;
+            for sample in reader.samples::<i16>() {
+                let sample = sample.map_err(|error| error.to_string())?;
+                account(sample as f64 * scale, true);
+            }
+        }
+        (hound::SampleFormat::Int, 24) => {
+            let scale = 1.0 / ((1u32 << 23) - 1) as f64;
+            for sample in reader.samples::<i32>() {
+                let sample = sample.map_err(|error| error.to_string())?;
+                account(sample as f64 * scale, true);
+            }
+        }
+        (hound::SampleFormat::Int, 32) => {
+            let scale = 1.0 / i32::MAX as f64;
+            for sample in reader.samples::<i32>() {
+                let sample = sample.map_err(|error| error.to_string())?;
+                account(sample as f64 * scale, true);
+            }
+        }
+        (hound::SampleFormat::Float, 32) => {
+            for sample in reader.samples::<f32>() {
+                let sample = sample.map_err(|error| error.to_string())?;
+                account(sample as f64, false);
+            }
+        }
+        _ => {
+            return Err(format!(
+                "unsupported WAV sample format: {:?} {} bits",
+                spec.sample_format, spec.bits_per_sample
+            ))
+        }
+    }
+    Ok((clipped, peak))
+}
+
 fn verify_report(
     report_path: &Path,
     deep: bool,
@@ -1101,7 +1156,9 @@ fn verify_report(
     };
     let mut checked = 0usize;
     let mut failures: Vec<Value> = Vec::new();
-    for output in &outputs {
+    // Per-output PCM-derived clipping evidence for `--deep` (R2-10).
+    let mut computed_clipping: Vec<Option<(u64, f64)>> = vec![None; outputs.len()];
+    for (index, output) in outputs.iter().enumerate() {
         let path = output.get("path").and_then(Value::as_str).unwrap_or("");
         checked += 1;
         match std::fs::read(path) {
@@ -1124,7 +1181,7 @@ fn verify_report(
                     );
                     match format {
                         Some(DeepAudioFormat::Wav) => match hound::WavReader::open(path) {
-                            Ok(reader) => {
+                            Ok(mut reader) => {
                                 let spec = reader.spec();
                                 if let Some(expected) = output.get("sample_rate").and_then(Value::as_u64) {
                                     if spec.sample_rate as u64 != expected {
@@ -1141,6 +1198,11 @@ fn verify_report(
                                     if actual != expected {
                                         failures.push(json!({"path": path, "reason": "frames_mismatch", "expected": expected, "actual": actual}));
                                     }
+                                }
+                                // R2-10: derive clipping evidence from the PCM itself so a
+                                // minimal manifest without `clipped` is not read as "no clipping".
+                                if let Ok((clipped, peak)) = wav_clipping_metrics(&mut reader) {
+                                    computed_clipping[index] = Some((clipped, peak));
                                 }
                             }
                             Err(error) => failures.push(json!({"path": path, "reason": "wav_header_unreadable", "message": error.to_string()})),
@@ -1194,25 +1256,55 @@ fn verify_report(
             Err(error) => failures.push(json!({"path": path, "reason": "missing", "message": error.to_string()})),
         }
     }
-    let warnings: Vec<Value> = outputs
-        .iter()
-        .filter_map(|output| {
-            let clipped = output.get("clipped").and_then(Value::as_u64).unwrap_or(0);
-            if clipped == 0 {
-                return None;
+    let mut warnings: Vec<Value> = Vec::new();
+    let mut clipping_unverified = 0usize;
+    for (index, output) in outputs.iter().enumerate() {
+        let recorded = output.get("clipped").and_then(Value::as_u64);
+        let computed = computed_clipping[index];
+        let clipped = recorded.or_else(|| computed.map(|(clipped, _)| clipped));
+        match clipped {
+            Some(0) => {}
+            Some(clipped) => {
+                let mut warning = json!({
+                    "code": "OUTPUT_CLIPPED",
+                    "path": output.get("path").cloned().unwrap_or(Value::Null),
+                    "clipped_samples": clipped,
+                });
+                if let Some(peak) = output.get("peak").and_then(Value::as_f64) {
+                    warning["peak_linear"] = json!(peak);
+                } else if let Some((_, peak)) = computed {
+                    warning["peak_linear"] = json!(peak);
+                }
+                if recorded.is_none() {
+                    warning["clipping_source"] = json!("pcm_scan");
+                }
+                warnings.push(warning);
             }
-            let mut warning = json!({
-                "code": "OUTPUT_CLIPPED",
-                "path": output.get("path").cloned().unwrap_or(Value::Null),
-                "clipped_samples": clipped,
-            });
-            if let Some(peak) = output.get("peak").and_then(Value::as_f64) {
-                warning["peak_linear"] = json!(peak);
+            None => {
+                if deep {
+                    clipping_unverified += 1;
+                    warnings.push(json!({
+                        "code": "CLIPPING_UNVERIFIED",
+                        "path": output.get("path").cloned().unwrap_or(Value::Null),
+                        "reason": "no_clipped_field_and_no_pcm_scan",
+                    }));
+                }
             }
-            Some(warning)
-        })
-        .collect();
-    let result = json!({ "checked": checked, "failures": failures, "warnings": warnings });
+        }
+    }
+    let clipping_coverage = if !deep {
+        "not_checked"
+    } else if clipping_unverified == 0 {
+        "complete"
+    } else {
+        "partial"
+    };
+    let result = json!({
+        "checked": checked,
+        "failures": failures,
+        "warnings": warnings,
+        "clipping_coverage": { "clipped": clipping_coverage },
+    });
     if failures.is_empty() {
         emit(out, &envelope::success("verify", None, result, elapsed_ms(started)), pretty);
         0

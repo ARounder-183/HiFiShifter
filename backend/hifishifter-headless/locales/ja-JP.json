@@ -99,6 +99,7 @@
   "cli.error.read_only": "hfs mcp は既定で読み取り専用です。プロジェクトを変更するには --allow-edit を追加してください。",
   "cli.error.resource_limit": "リクエストがリソース上限を超えています。範囲（フレーム数、音符数、書き出しサイズ）を小さくして再試行してください。",
   "cli.error.revision_conflict": "hfs query <project> --kind timeline で project.revision を読み取って再試行；--expected-revision を省略した場合は開いたファイルが基準です。",
+  "cli.error.clipping_unverified": "この出力にはクリップの根拠がありません（clipped フィールドがなく PCM スキャンも不可）。クリップなしと判断しないでください。",
   "cli.error.validation_failed": "result.failures / findings を確認し、報告された問題を直して再試行してください。",
   "cli.guide.arg.topic": "ガイドのトピック（省略 = 全トピックを一覧）",
   "cli.help.after.1": "例:\n  hfs describe\n  hfs describe --operation transform_curve\n  hfs describe --query-kind curve\n  hfs describe --check\n\n出力：stdout に JSON エンベロープ 1 つ（schema hfs-headless/1）。終了コード：0 成功 / 2 使い方 / 3 検証 / 4 前提条件 / 5 見つからない / 6 バッチ一部失敗 / 7 非対応 / 8 内部；詳細は hfs describe。",
