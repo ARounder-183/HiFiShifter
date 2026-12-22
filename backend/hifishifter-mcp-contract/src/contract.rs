@@ -1644,6 +1644,8 @@ pub struct ExportAudioRequest {
     pub start_sec: f64,
     pub end_sec: f64,
     /// Explicit track set; reference/unselected tracks are never included.
+    /// Optional when `track_selection` selects `all` or `audible`.
+    #[serde(default)]
     pub track_ids: Vec<String>,
     #[serde(default)]
     pub split_tracks_dir: Option<String>,

@@ -634,12 +634,6 @@ pub fn execute_export(
     request: ExportAudioRequest,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Value, Failure> {
-    if request.track_ids.is_empty() {
-        return Err(Failure::new(
-            McpErrorCode::InvalidArgument.as_str(),
-            "track_ids must contain at least one explicit track",
-        ));
-    }
     if request.track_ids.len() > MAX_ID_ARRAY_ITEMS {
         return Err(Failure::new(
             McpErrorCode::McpResourceLimit.as_str(),

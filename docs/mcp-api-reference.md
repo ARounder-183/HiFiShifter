@@ -115,7 +115,7 @@
 - 宿主拥有的几何/片段/轨道结构/MIDI/工程长度操作（Capture 的几何由捕获存储投影，同样不可写；`set_tempo` 仅在 Capture 可用），以及依赖 App-only 服务的操作，会在写入前整批以 `MCP_HOST_CAPABILITY_UNAVAILABLE` 或 `MCP_UNSUPPORTED_IN_PLUGIN` 拒绝，不会半 apply。失败恢复不推进 revision，成功后 revision 单调推进。`hfs_get_context.tool_availability` 与 `hfs_get_edit_capabilities.edit_operations` 按 target kind 计算且与 `operation_support_failure` 一致。
 - `hfs_editor_view` 只在目标有已附着编辑器视图时可用（否则 `VIEW_UNAVAILABLE`）；读字段不需要写权限，写字段需要 `control_ui`。`hfs_transport` 同样需要 `control_ui`，且宿主必须 advertise `transportControl`（否则 `MCP_HOST_CAPABILITY_UNAVAILABLE`）；支持 `play`、`stop`、`seek`，排队请求通过 `hfs_query(kind=playback)` 回读落点。
 - `hfs_settings` 支持读取有效/项目拉伸设置；`set_project_stretch` 需要 `edit_document` 和 `expected_revision`。`hfs_notebook` 支持读取和带 `edit_document` 的 fenced Agent section upsert/remove（保留人工笔记）；`hfs_history` 在本地历史 target 上支持带来源保护的 undo/redo（Capture 恒为本地历史），默认只撤销/重做 `source: agent` 步骤；DAW 拥有撤销栈时返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`，请使用宿主自己的撤销。
-- 插件支持的渲染/导出：`hfs_render_preview`（≤30 秒 WAV；`include_audio` 只产生 warning，不返回内联音频）、`hfs_export_audio`（`wav`/`mp3`/`flac`，必须显式 `track_ids`；`split_tracks_dir`、`collect_media_dir`、`project_copy_path`、`library_id`/`phrase_ids` 返回 `MCP_UNSUPPORTED_IN_PLUGIN`）和 `hfs_export_midi`（`.mid`/`.midi`，可按 `note_indices` 选择）。范围仅为当前 target 映射的时间线，不是整个 DAW 工程。`hfs_set_workspace` 设置本 MCP 会话输出目录；未配置时在插件私有输出根（每用户本地数据目录下 `mcp-plugin-workspace`）下创建 job 目录。输出必须在当前 target 的 `file_roots` 或该私有根内；`overwrite: true` 还需要 `allow_overwrite: true`，源媒体永不覆盖。预览/导出全进程并发为 1（另一个在跑时 `MCP_BUSY`），随 MCP 请求取消而中止；`expected_revision` 不匹配返回 `REVISION_CONFLICT`。
+- 插件支持的渲染/导出：`hfs_render_preview`（≤30 秒 WAV；`include_audio` 只产生 warning，不返回内联音频）、`hfs_export_audio`（`wav`/`mp3`/`flac`，必须显式 `track_ids`，`track_selection` 返回 `MCP_UNSUPPORTED_IN_PLUGIN`；`split_tracks_dir`、`collect_media_dir`、`project_copy_path`、`library_id`/`phrase_ids` 返回 `MCP_UNSUPPORTED_IN_PLUGIN`）和 `hfs_export_midi`（`.mid`/`.midi`，可按 `note_indices` 选择）。范围仅为当前 target 映射的时间线，不是整个 DAW 工程。`hfs_set_workspace` 设置本 MCP 会话输出目录；未配置时在插件私有输出根（每用户本地数据目录下 `mcp-plugin-workspace`）下创建 job 目录。输出必须在当前 target 的 `file_roots` 或该私有根内；`overwrite: true` 还需要 `allow_overwrite: true`，源媒体永不覆盖。预览/导出全进程并发为 1（另一个在跑时 `MCP_BUSY`），随 MCP 请求取消而中止；`expected_revision` 不匹配返回 `REVISION_CONFLICT`。
 - 工程生命周期（`hfs_project`、`hfs_save_project`）、voicebank、`hfs_plan_syllables`、`hfs_plan_arrangement`、`hfs_compare_preview` 等仍为 App-only，在插件里返回 `MCP_UNSUPPORTED_IN_PLUGIN`；宿主能力不足返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`。以 `hfs_get_context.tool_availability` 为准。
 - 新增错误码：`MCP_TARGET_REQUIRED`、`MCP_TARGET_GONE`、`MCP_UNSUPPORTED_IN_PLUGIN`、`MCP_HOST_CAPABILITY_UNAVAILABLE`、`MCP_TARGET_LOCKED`。
 - 插件调用审计按宿主 PID 写入用户数据目录的 `mcp/plugin-calls-<pid>.jsonl`（8 MB 轮转，保留一份 `plugin-calls-<pid>.1.jsonl`，不与 App 的 `calls.jsonl` 共写；只记录 tool/session/结果元数据，不含参数全文、token 或音频）。
@@ -715,7 +715,8 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 | `output_path` | string | 是 | 绝对 `.wav`/`.mp3`/`.flac` 输出路径（扩展名必须与 `format` 一致） |
 | `start_sec` | number | 是 | 目标起点 |
 | `end_sec` | number | 是 | 目标终点 |
-| `track_ids` | string[] | 是 | 显式参与轨道集合；参考/未选轨道不参与 |
+| `track_ids` | string[] | 否 | 显式参与轨道集合；参考/未选轨道不参与。`track_selection` 为 `all`/`audible` 时可省略；省略 `track_selection` 或 `scope:"ids"` 时必须非空 |
+| `track_selection` | object | 否 | `{scope:"ids"|"all"|"audible", include_muted?:boolean}`；`all` 为所有有 clip 的根轨，`audible` 再按 muted/solo 过滤；`scope:"ids"` 使用 `track_ids` |
 | `split_tracks_dir` | string | 否 | 导出每轨同格式文件的绝对目录 |
 | `sample_rate` | integer | 否 | 输出采样率 |
 | `apply_pitch_edit` | boolean | 否 | 默认 true |

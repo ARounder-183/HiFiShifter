@@ -928,6 +928,13 @@ pub(crate) async fn render_preview_value(
         Err(value) => return value,
     };
     let permissions = shared.permissions(&target.target_id);
+    if request.track_selection.is_some() {
+        return failure(
+            McpErrorCode::McpUnsupportedInPlugin,
+            "hfs_render_preview field 'track_selection' is not supported by the plug-in surface: explicit track selection policies are App/CLI-only; pass track_ids",
+            json!({"field": "track_selection", "reason": "explicit track selection policies are App/CLI-only; pass track_ids", "surface": "plugin", "retryable": false}),
+        );
+    }
     let current = target.session.mcp_revision();
     if let Some(expected) = request.expected_revision.as_deref() {
         if expected != current {
@@ -1246,6 +1253,12 @@ pub(crate) async fn export_audio_value(
         if present {
             return unsupported_export_field(field, reason);
         }
+    }
+    if request.track_selection.is_some() {
+        return unsupported_export_field(
+            "track_selection",
+            "explicit track selection policies are App/CLI-only; pass explicit track_ids in the plug-in",
+        );
     }
     if request.track_ids.is_empty() {
         return invalid_argument(
@@ -1884,6 +1897,84 @@ mod tests {
         assert_eq!(value["ok"], false, "{value}");
         assert_eq!(value["code"], "MCP_UNSUPPORTED_IN_PLUGIN");
         assert!(!dir.path().join("mix.wav").exists());
+        model.session().close();
+    }
+
+    #[test]
+    fn export_audio_rejects_track_selection_as_unsupported_in_plugin() {
+        let (model, owner, _identity) = crate::editor::session::tests::fixture();
+        let _lease = crate::editor::routing::RouteLease::new(&owner);
+        let editor = owner.editor_session().unwrap();
+        crate::editor::session::tests::wait_for_source_files(&editor);
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared_with_root(model.session().id, dir.path());
+        let request = ExportAudioRequest {
+            output_path: dir.path().join("mix.wav").to_string_lossy().into_owned(),
+            start_sec: 0.0,
+            end_sec: 0.01,
+            track_ids: Vec::new(),
+            split_tracks_dir: None,
+            sample_rate: None,
+            apply_pitch_edit: None,
+            overwrite: None,
+            collect_media_dir: None,
+            expected_revision: None,
+            library_id: None,
+            phrase_ids: None,
+            project_copy_path: None,
+            format: None,
+            quality: None,
+            track_selection: Some(TrackSelectionSpec {
+                scope: TrackSelectionScope::Audible,
+                include_muted: None,
+            }),
+        };
+        let value = runtime().block_on(export_audio_value(
+            &shared,
+            "mcp-export-audio-test",
+            CancellationToken::new(),
+            request,
+        ));
+        assert_eq!(value["ok"], false, "{value}");
+        assert_eq!(value["code"], "MCP_UNSUPPORTED_IN_PLUGIN");
+        assert_eq!(value["details"]["field"], "track_selection");
+        assert!(!dir.path().join("mix.wav").exists());
+        model.session().close();
+    }
+
+    #[test]
+    fn preview_render_rejects_track_selection_as_unsupported_in_plugin() {
+        let (model, owner, _identity) = crate::editor::session::tests::fixture();
+        let _lease = crate::editor::routing::RouteLease::new(&owner);
+        let editor = owner.editor_session().unwrap();
+        crate::editor::session::tests::wait_for_source_files(&editor);
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared_with_root(model.session().id, dir.path());
+        let value = runtime().block_on(render_preview_value(
+            &shared,
+            "mcp-preview-test",
+            CancellationToken::new(),
+            RenderPreviewRequest {
+                start_sec: 0.0,
+                end_sec: 0.01,
+                expected_revision: None,
+                track_ids: None,
+                track_selection: Some(TrackSelectionSpec {
+                    scope: TrackSelectionScope::Audible,
+                    include_muted: None,
+                }),
+                sample_rate: None,
+                apply_pitch_edit: Some(false),
+                output_wav_path: None,
+                include_audio: None,
+                workspace: None,
+                overwrite: None,
+                include_midi_monitor: None,
+            },
+        ));
+        assert_eq!(value["ok"], false, "{value}");
+        assert_eq!(value["code"], "MCP_UNSUPPORTED_IN_PLUGIN");
+        assert_eq!(value["details"]["field"], "track_selection");
         model.session().close();
     }
 

@@ -254,7 +254,7 @@ hfs render <PROJECT> --request export.json
 
 `hfs render` 默认在 `apply_pitch_edit` 为 true 时先在同一进程里做一次与 `hfs wait-ready --target clip-render` 相同的同步准备：一次性 CLI 进程无法复用另一个进程的渲染缓存，否则「先 wait-ready 再 render」必然 `RENDER_NOT_READY`。传 `--no-prepare-render` 可关闭这一自动准备（需要严格分离等待与导出的调用方）。`timeout_ms` 是等待预算，不会否定已经完成的同步渲染。
 
-`--tracks all` 展开为「所有有 clip 的根轨」；`--tracks audible` 再按 muted/solo 规则筛出可听根轨（muted 根轨被排除）。`compose_enabled` 只控制合成，不等同于是否参与音频混音 —— 要在结果里核对应看 `participating_track_details[]`（`{id,name,root_id,role,compose_enabled,muted,contributes_audio}`）与 `excluded_tracks[]`；请求里可用 `track_selection: {scope:"ids"|"all"|"audible", include_muted:true}` 显式选择（`scope:"ids"` 显式选中 muted 轨时结果里会标 `muted:true`）。默认终点是 `max(最后 clip 末尾, project_sec)`；当终点超过最后 clip 的末尾时，`warnings[]` 会有一条 `EMPTY_TAIL`（提示用 `--end-sec` 截掉静音尾巴）。`--manifest` 写的是与批处理报告 `outputs[]` 同构的输出清单，可直接交给 `hfs verify`。
+`--tracks all` 展开为「所有有 clip 的根轨」；`--tracks audible` 再按 muted/solo 规则筛出可听根轨（muted 根轨被排除）。`compose_enabled` 只控制合成，不等同于是否参与音频混音 —— 要在结果里核对应看 `participating_track_details[]`（`{id,name,root_id,role,compose_enabled,muted,contributes_audio}`）与 `excluded_tracks[]`；请求里可用 `track_selection: {scope:"ids"|"all"|"audible", include_muted:true}` 显式选择：`scope:"all"`/`"audible"` 时不传 `track_ids` 也能工作（`all` 为所有有 clip 的根轨，`audible` 再按 muted/solo 过滤）；只有 `scope:"ids"` 或省略 `track_selection` 时才必须给非空 `track_ids`（`scope:"ids"` 显式选中 muted 轨时结果里会标 `muted:true`）。默认终点是 `max(最后 clip 末尾, project_sec)`；当终点超过最后 clip 的末尾时，`warnings[]` 会有一条 `EMPTY_TAIL`（提示用 `--end-sec` 截掉静音尾巴）。`--manifest` 写的是与批处理报告 `outputs[]` 同构的输出清单，可直接交给 `hfs verify`。
 
 ### preview
 

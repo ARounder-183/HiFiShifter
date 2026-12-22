@@ -6855,7 +6855,8 @@
           "type": "number"
         },
         "track_ids": {
-          "description": "Explicit track set; reference/unselected tracks are never included.",
+          "default": [],
+          "description": "Explicit track set; reference/unselected tracks are never included.\nOptional when `track_selection` selects `all` or `audible`.",
           "items": {
             "type": "string"
           },
@@ -6877,8 +6878,7 @@
       "required": [
         "output_path",
         "start_sec",
-        "end_sec",
-        "track_ids"
+        "end_sec"
       ],
       "title": "ExportAudioRequest",
       "type": "object"

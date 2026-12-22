@@ -2382,3 +2382,196 @@ fn candidate_takes_keep_their_own_source_windows() {
     let validate = fx.run(&["validate", &project, "--check-media", "--check-hashes"]);
     assert_eq!(validate.status, 0, "{}", validate.stdout);
 }
+
+// ---------------------------------------------------------------- R2-08 track_selection without track_ids
+
+#[test]
+fn track_selection_all_and_audible_do_not_require_track_ids() {
+    let fx = Fx::new();
+    let project = new_project(&fx, "selection", 4.0);
+    write_sine_wav(&fx.p("tone.wav"), 1.0);
+    let ops = json!([
+        {"kind": "create_track", "client_id": "a", "name": "A"},
+        {"kind": "create_track", "client_id": "b", "name": "B"},
+        {"kind": "create_track", "client_id": "c", "name": "C"},
+        {"kind": "import_clip", "client_id": "clip-a", "track_id": "a", "path": fx.s("tone.wav"), "start_sec": 0.0},
+        {"kind": "import_clip", "client_id": "clip-b", "track_id": "b", "path": fx.s("tone.wav"), "start_sec": 0.0},
+        {"kind": "import_clip", "client_id": "clip-c", "track_id": "c", "path": fx.s("tone.wav"), "start_sec": 0.0},
+        {"kind": "patch_track", "track_id": "b", "patch": {"muted": true}}
+    ]);
+    let ops_path = fx.write("selection-ops.json", &ops.to_string());
+    let edited = fx.run(&["edit", &project, "--operations", &ops_path, "--save"]);
+    assert_eq!(edited.status, 0, "{}", edited.stdout);
+
+    let track_a = track_id_by_name(&fx, &project, "A");
+    let track_b = track_id_by_name(&fx, &project, "B");
+    let track_c = track_id_by_name(&fx, &project, "C");
+
+    let schema = fx.run(&["tool", "schema", "hfs_export_audio"]).json();
+    let required = schema["result"]["input_schema"]["required"]
+        .as_array()
+        .expect("required array");
+    assert!(
+        !required.iter().any(|value| value == "track_ids"),
+        "track_ids must no longer be required: {schema}"
+    );
+
+    let audible = fx.write(
+        "audible.json",
+        &json!({
+            "output_path": fx.s("audible.wav"),
+            "start_sec": 0.0,
+            "end_sec": 1.0,
+            "apply_pitch_edit": false,
+            "track_selection": {"scope": "audible"}
+        })
+        .to_string(),
+    );
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &audible,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    let participating: Vec<String> = value["result"]["participating_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap().to_string())
+        .collect();
+    let mut expected = vec![track_a.clone(), track_c.clone()];
+    expected.sort();
+    assert_eq!(participating, expected, "{value}");
+    assert!(
+        value["result"]["excluded_tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == track_b && item["reason"] == "muted"),
+        "{value}"
+    );
+
+    // The same audible selection through explicit ids must agree.
+    let audible_ids = fx.write(
+        "audible-ids.json",
+        &json!({
+            "output_path": fx.s("audible-ids.wav"),
+            "start_sec": 0.0,
+            "end_sec": 1.0,
+            "apply_pitch_edit": false,
+            "track_ids": [track_a, track_c],
+            "track_selection": {"scope": "audible"}
+        })
+        .to_string(),
+    );
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &audible_ids,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert_eq!(out.json()["result"]["participating_tracks"], json!(participating));
+
+    let all = fx.write(
+        "all.json",
+        &json!({
+            "output_path": fx.s("all.wav"),
+            "start_sec": 0.0,
+            "end_sec": 1.0,
+            "apply_pitch_edit": false,
+            "track_selection": {"scope": "all"}
+        })
+        .to_string(),
+    );
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &all,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let all_participating: Vec<String> = out.json()["result"]["participating_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(all_participating.len(), 3, "{all_participating:?}");
+    assert!(all_participating.contains(&track_b), "{all_participating:?}");
+
+    // Explicit ids without a selection policy still work as before.
+    let legacy = fx.write(
+        "legacy-ids.json",
+        &json!({
+            "output_path": fx.s("legacy.wav"),
+            "start_sec": 0.0,
+            "end_sec": 1.0,
+            "apply_pitch_edit": false,
+            "track_ids": [track_a]
+        })
+        .to_string(),
+    );
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &legacy,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert_eq!(out.json()["result"]["participating_tracks"], json!([track_a]));
+
+    // scope=ids (and the omitted selection) still require a non-empty track_ids.
+    for (name, request) in [
+        (
+            "empty-ids.json",
+            json!({
+                "output_path": fx.s("empty-ids.wav"),
+                "start_sec": 0.0,
+                "end_sec": 1.0,
+                "apply_pitch_edit": false,
+                "track_ids": [],
+                "track_selection": {"scope": "ids"}
+            }),
+        ),
+        (
+            "no-ids.json",
+            json!({
+                "output_path": fx.s("no-ids.wav"),
+                "start_sec": 0.0,
+                "end_sec": 1.0,
+                "apply_pitch_edit": false
+            }),
+        ),
+    ] {
+        let path = fx.write(name, &request.to_string());
+        let out = fx.run(&[
+            "tool",
+            "call",
+            "hfs_export_audio",
+            "--project",
+            &project,
+            "--request",
+            &path,
+        ]);
+        assert_eq!(out.status, 2, "{}", out.stdout);
+        let value = out.json();
+        assert_eq!(value["code"], "INVALID_ARGUMENT", "{value}");
+        let message = value["message"].as_str().unwrap_or_default();
+        assert!(message.contains("track_ids"), "{message}");
+    }
+}

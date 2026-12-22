@@ -808,6 +808,12 @@ pub fn resolve_track_selection(
     selection: Option<&hifishifter_mcp::TrackSelectionSpec>,
 ) -> Result<(Vec<String>, Vec<Value>), Failure> {
     let Some(selection) = selection else {
+        if requested.is_empty() {
+            return Err(Failure::new(
+                "INVALID_ARGUMENT",
+                "track_ids must contain at least one explicit track",
+            ));
+        }
         return Ok((requested.to_vec(), Vec::new()));
     };
     let include_muted = selection.include_muted.unwrap_or(false);
@@ -850,19 +856,24 @@ pub fn resolve_track_selection(
         .map(|track| track.id.clone())
         .collect();
     roots.sort();
-    roots.retain(|id| {
-        let gain = gains.get(id);
-        let audible = gain.is_some_and(|gain| !gain.muted && gain.solo_ok);
-        if include_muted || audible {
-            true
-        } else {
-            excluded.push(json!({
-                "id": id,
-                "reason": if gain.is_some_and(|gain| gain.muted) { "muted" } else { "not_soloed" },
-            }));
-            false
-        }
-    });
+    // `scope: "all"` is every clip-owning root track (matching the enum and
+    // the CLI `--tracks all` expansion); only `scope: "audible"` applies the
+    // mute/solo filter. `include_muted` widens `audible` to the same full set.
+    if selection.scope == hifishifter_mcp::TrackSelectionScope::Audible && !include_muted {
+        roots.retain(|id| {
+            let gain = gains.get(id);
+            let audible = gain.is_some_and(|gain| !gain.muted && gain.solo_ok);
+            if audible {
+                true
+            } else {
+                excluded.push(json!({
+                    "id": id,
+                    "reason": if gain.is_some_and(|gain| gain.muted) { "muted" } else { "not_soloed" },
+                }));
+                false
+            }
+        });
+    }
     Ok((roots, excluded))
 }
 
