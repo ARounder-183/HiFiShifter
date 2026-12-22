@@ -2859,3 +2859,28 @@ fn track_selection_all_and_audible_do_not_require_track_ids() {
         assert!(message.contains("track_ids"), "{message}");
     }
 }
+
+#[test]
+fn validate_without_active_project_is_not_an_internal_error() {
+    let fx = Fx::new();
+    let out = fx.run(&["tool", "call", "hfs_validate"]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["ok"], json!(false));
+    assert_eq!(value["code"], "INVALID_ARGUMENT", "{value}");
+    assert_eq!(value["details"]["reason"], json!("no_active_project"), "{value}");
+    assert!(value["details"]["next_action"].as_str().is_some(), "{value}");
+
+    let request = fx.write("validate.json", &json!({ "for_render": true }).to_string());
+    let out = fx.run(&["tool", "call", "hfs_validate", "--request", &request]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "INVALID_ARGUMENT", "{value}");
+    assert_eq!(value["details"]["reason"], json!("no_active_project"), "{value}");
+
+    // An explicitly opened project still validates normally.
+    let project = new_project(&fx, "validate", 2.0);
+    let out = fx.run(&["tool", "call", "hfs_validate", "--project", &project]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert_eq!(out.json()["result"]["ok"], json!(true));
+}

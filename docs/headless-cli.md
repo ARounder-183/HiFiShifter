@@ -546,7 +546,7 @@ zsh：`hfs completions zsh > ~/.zsh/_hfs` 并把 `~/.zsh` 放进 `$fpath`；fish
 - `hfs mcp` 的权限来自启动参数：默认只读；`--allow-edit` 开编辑；`--allow-overwrite` 允许覆盖；写根来自 `--workspace` / `--allow-write`，`--allow-read` 只给读权限（`--project` 只把工程目录加入只读根）。
 - `hfs_transport` / `hfs_editor_view` 在 headless 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`（`details.surface == "headless"`）。
 - `hfs_get_context.headless.temp_dir` 恒为 `null`：headless 没有会话临时目录。
-- `hfs_validate` 与 CLI `hfs validate` 同报告；`hfs_wait_ready` 在 headless 同步完成。
+- `hfs_validate` 与 CLI `hfs validate` 同报告；`hfs_wait_ready` 在 headless 同步完成。不带 `--project` 的一次性 `hfs tool call hfs_validate` 没有活动工程，返回 `INVALID_ARGUMENT`（`details.reason == "no_active_project"`），传 `--project` 或请求里的 `path` 即可校验。
 
 ## 版本
 

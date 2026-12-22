@@ -56,6 +56,13 @@ pub enum ReadyTarget {
 /// project lifecycle) that differ between the App and headless.
 pub trait EditorHost: Send + Sync {
     // ── Document state ────────────────────────────────────────────────
+    /// Whether this host currently has a project document the user can inspect.
+    ///
+    /// The App always has an active (possibly untitled) project. A headless
+    /// session only has one after a project is opened, created or saved.
+    fn has_active_project(&self) -> bool {
+        true
+    }
     fn timeline(&self) -> &Mutex<TimelineState>;
     fn timeline_history(&self) -> &Mutex<TimelineHistory>;
     fn project(&self) -> &Mutex<ProjectState>;

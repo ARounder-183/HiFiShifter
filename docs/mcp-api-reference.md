@@ -588,7 +588,7 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 | `strict` | boolean | 否 | 把 warning 当 error（原始 severity 仍保留），默认 false |
 | `for_render` | boolean | 否 | 附加渲染前置条件检查，默认 false |
 
-返回：`ok`、`summary`（`tracks`/`clips`/`takes`/`duration_sec`/`missing_media`/`errors`/`warnings`）、`findings[]`（`severity`/`code`/`message`/`path`，可选 `object_id`/`details`）；传 `path` 时另有 `path`/`sha256`/`missing_files`，并回显 `for_render` 与 `for_render_ready`。findings 稳定排序（tracks → clips → takes → curves → tempo map → project），重复运行字节一致。不修改工程、撤销栈或 dirty 状态。`for_render` 且时间线无 clip 时 `ok=false`、`for_render_ready=false`。无头命令行（Headless CLI）的 `hfs validate` 与之同源。
+返回：`ok`、`summary`（`tracks`/`clips`/`takes`/`duration_sec`/`missing_media`/`errors`/`warnings`）、`findings[]`（`severity`/`code`/`message`/`path`，可选 `object_id`/`details`）；传 `path` 时另有 `path`/`sha256`/`missing_files`，并回显 `for_render` 与 `for_render_ready`。findings 稳定排序（tracks → clips → takes → curves → tempo map → project），重复运行字节一致。不修改工程、撤销栈或 dirty 状态。`for_render` 且时间线无 clip 时 `ok=false`、`for_render_ready=false`。未传 `path` 且当前没有活动工程时返回 `INVALID_ARGUMENT`，`details.reason == "no_active_project"` 并附 `details.next_action`。无头命令行（Headless CLI）的 `hfs validate` 与之同源。
 
 ## 6. Voicebank 工具（P0/P1/P2）
 

@@ -36,6 +36,13 @@ pub struct HeadlessSession {
     pub project_sha256: Mutex<Option<String>>,
     pub missing_files: Mutex<Vec<String>>,
     pub dirty: AtomicBool,
+    /// Whether a project is active in this session.
+    ///
+    /// A fresh `HeadlessSession` has a default timeline but no project: the
+    /// one-shot CLI creates the session without opening anything. Opening,
+    /// creating or saving a project makes it active; closing it replaces it
+    /// with a blank active project (matching the App's always-open document).
+    pub active_project: AtomicBool,
     /// Receipts from the load-boundary normalization run that produced this session.
     pub normalization_receipts: Mutex<Vec<Value>>,
 }
@@ -53,6 +60,7 @@ impl HeadlessSession {
             project_sha256: Mutex::new(None),
             missing_files: Mutex::new(Vec::new()),
             dirty: AtomicBool::new(false),
+            active_project: AtomicBool::new(false),
             normalization_receipts: Mutex::new(Vec::new()),
         }
     }
@@ -190,6 +198,7 @@ impl HeadlessSession {
             Some(hifishifter_editor_service::path_safety::sha256_bytes(&bytes));
         *self.missing_files.lock().unwrap_or_else(|e| e.into_inner()) = missing.clone();
         self.dirty.store(false, Ordering::Release);
+        self.active_project.store(true, Ordering::Release);
         self.document.bump_timeline_version();
 
         Ok(json!({
@@ -284,6 +293,7 @@ impl HeadlessSession {
         *self.project_sha256.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(hifishifter_editor_service::path_safety::sha256_bytes(&bytes));
         self.dirty.store(false, Ordering::Release);
+        self.active_project.store(true, Ordering::Release);
         Ok(json!({
             "ok": true,
             "action": "save",
@@ -312,6 +322,7 @@ impl HeadlessSession {
         *self.project_path.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.project_sha256.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.dirty.store(false, Ordering::Release);
+        self.active_project.store(true, Ordering::Release);
         self.document.bump_timeline_version();
         if let Some(path) = path {
             return self.save_as(path, self.config.overwrite);
@@ -647,6 +658,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
 }
 
 impl EditorHost for HeadlessSession {
+    fn has_active_project(&self) -> bool {
+        self.active_project.load(Ordering::Acquire)
+    }
     fn timeline(&self) -> &Mutex<TimelineState> {
         &self.document.timeline
     }
@@ -1060,6 +1074,33 @@ mod tests {
         let report = hifishifter_editor_service::validate::execute_validate(&session, &request).unwrap();
         assert_eq!(report["ok"], json!(false));
         assert_eq!(report["for_render_ready"], json!(false));
+    }
+
+    #[test]
+    fn validate_without_active_project_is_a_structured_invalid_argument() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = HeadlessSession::new(config(dir.path()));
+        for for_render in [None, Some(true)] {
+            let request = ValidateRequest { for_render, ..ValidateRequest::default() };
+            let failure =
+                hifishifter_editor_service::validate::execute_validate(&session, &request)
+                    .unwrap_err();
+            assert_eq!(failure.code, "INVALID_ARGUMENT");
+            let details = failure.details.as_ref().expect("details");
+            assert_eq!(details["reason"], json!("no_active_project"), "{details}");
+            assert!(
+                details["next_action"].as_str().is_some_and(|text| !text.is_empty()),
+                "{details}"
+            );
+        }
+        // Creating a project makes the same request read the live timeline again.
+        session.new_project(None, Some("validate")).unwrap();
+        let report = hifishifter_editor_service::validate::execute_validate(
+            &session,
+            &ValidateRequest::default(),
+        )
+        .unwrap();
+        assert_eq!(report["ok"], json!(true));
     }
 
     #[test]

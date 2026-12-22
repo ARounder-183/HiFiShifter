@@ -94,6 +94,16 @@ pub fn execute_validate(host: &dyn EditorHost, request: &ValidateRequest) -> Res
             )
         }
         None => {
+            if !host.has_active_project() {
+                return Err(Failure::new(
+                    McpErrorCode::InvalidArgument.as_str(),
+                    "no active project: hfs_validate needs an open project or an explicit path",
+                )
+                .with_details(json!({
+                    "reason": "no_active_project",
+                    "next_action": "Pass path in hfs_validate, or open a project with --project / hfs_project action=open (or action=new)."
+                })));
+            }
             let timeline = host
                 .timeline()
                 .lock()
