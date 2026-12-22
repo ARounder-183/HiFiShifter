@@ -107,7 +107,7 @@ mod search;
 pub use hifishifter_kernel::fade_curves;
 pub(crate) use hifishifter_kernel::{
     audio_utils, channel_decision, channel_mode, channel_policy, clip_rendering_state, config,
-    dml_adapters, encode, formant_cache, gain, gpu_info, hnsep_chunk, hnsep_resources, media,
+    dml_adapters, encode, formant_cache, gain, gpu_info, media,
     midi_edit, midi_export, midi_import, midi_take, mixdown, models, notebook_assets,
     pitch_analysis, pitch_clip, pitch_editing, project, render_cache, render_key, renderer, seam,
     stereo_detect, synth_clip_cache, temp_manager,
