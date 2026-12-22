@@ -1,7 +1,8 @@
 //! End-to-end CLI tests for the \`hfs\` binary.
 //!
-//! Every test runs the real binary in a fresh temp directory with an isolated
-//! HIFISHIFTER_CONFIG_DIR, so user settings never leak into assertions.
+//! Every test runs the real binary in a fresh temp directory with isolated
+//! HIFISHIFTER_CONFIG_DIR / HIFISHIFTER_LOG_DIR, so user settings and the
+//! shared file log never leak into assertions.
 
 use serde_json::{json, Value};
 use std::io::Write;
@@ -12,6 +13,8 @@ const BIN: &str = env!("CARGO_BIN_EXE_hfs");
 
 struct Fx {
     dir: tempfile::TempDir,
+    /// Separate from `dir`: directory snapshots compare the whole `dir` tree.
+    logs: tempfile::TempDir,
 }
 
 struct Out {
@@ -31,8 +34,9 @@ impl Out {
 impl Fx {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let logs = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("config")).unwrap();
-        Self { dir }
+        Self { dir, logs }
     }
 
     fn p(&self, name: &str) -> PathBuf {
@@ -57,6 +61,7 @@ impl Fx {
         cmd.args(args)
             .current_dir(self.dir.path())
             .env("HIFISHIFTER_CONFIG_DIR", self.p("config"))
+            .env("HIFISHIFTER_LOG_DIR", self.logs.path())
             .env("HIFISHIFTER_LANG", "zh-CN")
             .stdin(Stdio::null());
         cmd
@@ -1214,6 +1219,71 @@ fn log_level_writes_json_lines_to_stderr_only() {
     let quiet = fx.run(&["--log-level", "off", "describe"]);
     assert_eq!(quiet.status, 0);
     assert!(!quiet.stderr.contains("\"level\""), "off must silence logs: {:?}", quiet.stderr);
+}
+
+#[test]
+fn file_log_uses_the_shared_format_banner_and_footer() {
+    let fx = Fx::new();
+    let out = fx.run(&["--log-level", "medium", "version"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let log = std::fs::read_to_string(fx.logs.path().join("hfs.log")).unwrap();
+    assert!(log.contains("==== HiFiShifter CLI v"), "{log}");
+    assert!(log.contains("log started at"), "{log}");
+    assert!(
+        log.contains("session=") && log.contains("verbosity=medium") && log.contains("source=cli"),
+        "{log}"
+    );
+    assert!(
+        log.contains("[INFO ] hifishifter_headless::cli_log: hfs v"),
+        "the CLI startup line must use the shared record format: {log}"
+    );
+    assert!(log.contains("==== HiFiShifter session "), "{log}");
+    assert!(log.contains("reason=exit"), "{log}");
+}
+
+#[test]
+fn log_level_off_creates_no_file_and_log_file_overrides_are_honoured() {
+    let fx = Fx::new();
+    let out = fx.run(&["--log-level", "off", "version"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert!(
+        std::fs::read_dir(fx.logs.path()).unwrap().next().is_none(),
+        "--log-level off must not create any log file"
+    );
+
+    let fx = Fx::new();
+    let custom = fx.s("custom-hfs.log");
+    let out = fx.run(&["--log-level", "medium", "--log-file", custom.as_str(), "version"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert!(std::fs::read_to_string(&custom).unwrap().contains("log started at"));
+    assert!(!fx.logs.path().join("hfs.log").exists());
+
+    let fx = Fx::new();
+    let out = fx.run(&["--log-level", "medium", "--log-file=-", "version"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert!(!fx.logs.path().join("hfs.log").exists());
+    assert!(!out.stderr.is_empty(), "stderr JSON Lines must stay enabled");
+}
+
+#[test]
+fn version_and_describe_report_commit_identity() {
+    let fx = Fx::new();
+    let value = fx.run(&["version"]).json();
+    let result = &value["result"];
+    assert!(result.get("commit").is_some(), "{value}");
+    assert!(result.get("commitShort").is_some(), "{value}");
+    assert!(result["dirty"].is_boolean(), "{value}");
+    if let (Some(full), Some(short)) = (result["commit"].as_str(), result["commitShort"].as_str()) {
+        assert!(full.starts_with(short), "{value}");
+    }
+    let describe = fx.run(&["describe"]).json();
+    assert_eq!(describe["result"]["commitShort"], result["commitShort"]);
+    let text = fx.run(&["--version"]);
+    assert_eq!(text.status, 0);
+    assert!(text.stdout.contains(env!("CARGO_PKG_VERSION")), "{}", text.stdout);
+    if let Some(short) = result["commitShort"].as_str() {
+        assert!(text.stdout.contains(short), "{}", text.stdout);
+    }
 }
 
 #[test]

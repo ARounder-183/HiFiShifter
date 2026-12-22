@@ -81,6 +81,7 @@ def make_environment(temp_root: Path, hfs: Path) -> dict[str, str]:
     env = os.environ.copy()
     env["PATH"] = str(hfs.parent) + os.pathsep + env.get("PATH", "")
     env["HIFISHIFTER_CONFIG_DIR"] = str(temp_root / "config")
+    env["HIFISHIFTER_LOG_DIR"] = str(temp_root / "logs")
     env["HIFISHIFTER_LANG"] = "en-US"
     env["HOME"] = str(temp_root)
     (temp_root / "config").mkdir(parents=True, exist_ok=True)

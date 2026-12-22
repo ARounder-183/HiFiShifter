@@ -270,8 +270,7 @@ pub fn load_initial(args: &[String]) -> LogPolicy {
         }
         CURRENT.store(level as u8, Ordering::SeqCst);
         // session id 只生成一次；会话头、会话尾、诊断包都读它。
-        let id = crate::logfile::short_session_id();
-        let _ = SESSION_ID.set(id);
+        let _ = session_id();
         apply_to_log_facade(level);
         record_change(level, level, "startup");
     });
@@ -349,7 +348,11 @@ pub fn override_hint() -> Option<&'static str> {
 }
 
 pub fn session_id() -> &'static str {
-    SESSION_ID.get().map(String::as_str).unwrap_or("00000000")
+    // 惰性生成：不调用 `load_initial` 的宿主（如 `hfs` CLI）也必须拿到真实会话号 ——
+    // 否则会话头/会话尾里的 session 恒为 "00000000"，多份日志无法互相对照。
+    SESSION_ID
+        .get_or_init(crate::logfile::short_session_id)
+        .as_str()
 }
 
 pub fn policy() -> LogPolicy {

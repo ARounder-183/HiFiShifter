@@ -94,7 +94,8 @@ CLI 文案采用稳定键值：`backend/hifishifter-headless/locales/` 下的五
 | `--pretty` | 格式化输出 JSON（默认单行） |
 | `--timeout <SEC>` | 单次请求的超时秒数（0 = 不限） |
 | `--lang <LOCALE>` | 界面语言：`zh-CN` / `zh-TW` / `en-US` / `ja-JP` / `ko-KR`（默认：`HIFISHIFTER_LANG` → 已保存的 App 语言 → 系统语言 → `en-US`） |
-| `--log-level <LEVEL>` | 日志级别：`off` / `low` / `medium` / `high`（同 App 的日志档位；默认 `low`；JSON Lines 写 stderr） |
+| `--log-level <LEVEL>` | 日志级别：`off` / `low` / `medium` / `high`（同 App 的日志档位；默认 `low`；JSON Lines 写 stderr，并写共享日志目录的 `hfs.log`） |
+| `--log-file <PATH>` | 日志文件路径（默认：共享日志目录的 `hfs.log`；`--log-file=-` 只写 stderr） |
 | `--progress <MODE>` | 进度事件：`off`（默认）或 `stderr`（JSON Lines 写 stderr） |
 
 ### describe
@@ -108,7 +109,7 @@ hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schema
 - `--query-kind <KIND>`：按名字查看一个 `hfs_query` 查询类型：字段与示例。
 - `--with-schemas`：在 `tools[]` 中内联完整输入 Schema（约 88 KB）。
 - `--check`：只读环境检查，报告 `workspace_exists` / `workspace_writable` / `models` / `settings`（不创建目录）。
-- `--brief`：只返回精简投影（`schema` / `protocol_version` / `version` / `surface` / `agent_contract` / `guide_topics` / `limits`，带 `--check` 时再加 `check`），并带 `brief:true` 与 `omitted[]`（被省去的顶层键）。与 `--tool` / `--operation` / `--query-kind` / `--with-schemas` 互斥。`hfs describe --check --brief` 小于 6 KB。
+- `--brief`：只返回精简投影（`schema` / `protocol_version` / `version` / `commit` / `commitShort` / `dirty` / `surface` / `agent_contract` / `guide_topics` / `limits`，带 `--check` 时再加 `check`），并带 `brief:true` 与 `omitted[]`（被省去的顶层键）。与 `--tool` / `--operation` / `--query-kind` / `--with-schemas` 互斥。`hfs describe --check --brief` 小于 6 KB。
 
 `hfs describe` 还返回 `agent_contract`（协议版本、`hfs guide agent` 入口、循环阶段名、失败字段名、预演 `verdict` / `action` / `unverified_steps` 的字段路径）、`guide_topics`、`paths`（workspace / models_dir / config_dir）、`settings`（source / digest / applied）、`capabilities`、`command_details`、`error_code_details`（每个错误码的 `exit_class` 与 `retryable`）。`--operation` 的详情还带 `inspect[]` 只读导航提示（例如先看 `hfs capabilities` 或 `hfs query`，最后回到 `hfs edit --dry-run`）；它们不是另一份前置条件表。
 
@@ -400,6 +401,7 @@ hfs --version      # clap 文本
 ## 日志、进度与中断
 
 - `--log-level <LEVEL>` 把 `log` 记录以 JSON Lines 写到 stderr（`{"level":"info","target":"...","message":"..."}`）；stdout 仍只有一个 JSON 信封。四档与 App 相同：`off` / `low` / `medium` / `high`，默认 `low`。默认 `low` 只保留故障信号；ORT / FCPE 的会话构建、设备选择、烟测等启动诊断在 `medium` 才输出（真正的构建失败与降级仍是 `warn` / `error`）。
+- 日志同时写入共享日志目录（Windows `%LOCALAPPDATA%\HiFiShifter\logs`、macOS `~/Library/Logs/HiFiShifter`、Linux `$XDG_STATE_HOME/HiFiShifter/logs`）的 `hfs.log`：与 App / 插件共用 `hifishifter_kernel::logfile` 的行格式、会话头 / 会话尾（带版本号与 Commit）和 8 MiB × 3 轮转。`--log-file <PATH>` 可改路径，`--log-file=-` 关闭文件日志，`HIFISHIFTER_LOG_DIR` 可改目录；`--log-level off` 严格不产生日志（不建目录、不开文件）。
 - `--progress stderr` 在 stderr 写 JSON Lines 进度事件：`{"event":"start","command":"batch"}`、`{"event":"job_start","index":0,"id":"a"}`、`{"event":"job_finish","index":0,"id":"a","ok":true}`、`{"event":"finish","command":"batch","exit_code":0,"elapsed_ms":12}`。
 - Ctrl-C 设置与 `--timeout` 相同的协作取消标志：正在执行的请求返回 `MCP_CANCELLED`、`details.reason:"signal"`，退出码 1；`hfs mcp` 收到 Ctrl-C 会优雅停止服务。
 
@@ -522,6 +524,7 @@ hfs guide agent
 
 - `HIFISHIFTER_ORT_EP`：ONNX Runtime 执行提供者的全局兜底，取值 `auto`（默认）/ `cpu` / `gpu` / `directml` / `webgpu` / `coreml`；`cpu` 是强制 pin，优先于 UI 设置，其余取值在 UI 的推理设备设置（默认 `auto`）未覆盖时生效。`auto` 在 Windows 用 DirectML（允许 CPU fallback），macOS Apple Silicon 先 CoreML 再 WebGPU，Linux x86_64 用 WebGPU；生效的 EP 选择为显式 `directml` / `gpu` 时（UI 设置或单模型环境变量）会先尝试 strict DirectML（禁用 CPU fallback）并记录诊断，`--log-level high` 可看到 strict 探针与 EP 选择日志。`hfs describe.environment.HIFISHIFTER_ORT_EP` 给出同一份取值。
 - 单模型覆盖：`HIFISHIFTER_HIFIGAN_ORT_EP`（声码器）、`HIFISHIFTER_FCPE_ORT_EP`（音高检测）、`HIFISHIFTER_HNSEP_ORT_EP`（谐波/噪声分离）、`HIFISHIFTER_GAME_ORT_EP`（GAME 分段）。
+- `HIFISHIFTER_LOG_DIR`：覆盖日志目录（与 App / 插件同一个环境变量）。
 
 ## Shell 补全
 
@@ -555,5 +558,6 @@ zsh：`hfs completions zsh > ~/.zsh/_hfs` 并把 `~/.zsh` 放进 `$fpath`；fish
 - `schema: "hfs-headless/1"` 标识 CLI 信封格式；`hfs describe.protocol_version` 是信封协议号。
 - `hfs describe.tool_schema_sha256` 是当前工具 Schema 的哈希，客户端可自检。
 - `hfs describe.version`、`hfs --version` 与 MCP `server_info.version` 由 `scripts/release/version.py` 统一维护。
+- `hfs version` 的 `commit` / `commitShort` / `dirty` / `repoUrl` 与 App / 插件「关于」对话框同源（`hifishifter_kernel::build_info`）；`hfs --version` 与日志会话头带短 Commit（脏工作区加 `dirty`）。`hfs describe` 顶层也带 `commit` / `commitShort` / `dirty`。非 git 构建（源码 zip）时为空 / `null`，回退纯版本号。
 - 结果里的 `settings` 摘要（`hfs describe.settings.digest`）与模型信息（`hfs describe.models`）用于复现：同输入 + 同 settings + 同模型 → 同结果。`hfs render` 与 `hfs batch` 的 `result.provenance` 带 `{settings_digest, models_version, models_source, models_status, isolated}`。
 - `--isolated` 忽略用户 UiSettings 用代码默认值（可复现 CI）；默认跟随用户设置。

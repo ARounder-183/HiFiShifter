@@ -61,6 +61,7 @@ class Smoke:
         self.workspace = workspace
         self.env = dict(os.environ)
         self.env["HIFISHIFTER_CONFIG_DIR"] = str(workspace / "config")
+        self.env["HIFISHIFTER_LOG_DIR"] = str(workspace / "logs")
         self.env.setdefault("HIFISHIFTER_LANG", "en-US")
         (workspace / "config").mkdir(parents=True, exist_ok=True)
 

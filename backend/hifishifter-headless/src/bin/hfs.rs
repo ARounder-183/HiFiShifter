@@ -67,6 +67,9 @@ struct Cli {
     /// cli.arg.log_level
     #[arg(long = "log-level", global = true, value_enum, value_name = "LEVEL", default_value = "low")]
     log_level: LogLevelArg,
+    /// cli.arg.log_file
+    #[arg(long = "log-file", global = true, value_name = "PATH", allow_hyphen_values = true)]
+    log_file: Option<String>,
     /// cli.arg.progress
     #[arg(long, global = true, value_enum, value_name = "MODE", default_value = "off")]
     progress: ProgressMode,
@@ -614,6 +617,8 @@ enum ToolCommand {
     },
 }
 
+static DISPLAY_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // Resolve the locale before clap builds --help, then localize the whole
@@ -623,8 +628,15 @@ fn main() {
         hifishifter_headless::cli_i18n::locale_from_args(&args),
     );
     hifishifter_headless::cli_i18n::set_active_locale(locale);
-    let command = hifishifter_headless::cli_i18n::localize_command(Cli::command(), locale);
-    let matches = match command.try_get_matches_from(&args) {
+    // clap's version needs a &'static str (the `string` feature is off): the
+    // display string is computed once per process and kept in a static OnceLock
+    // (--version / --help then show "version (short commit)").
+    let display_version = DISPLAY_VERSION
+        .get_or_init(|| hifishifter_kernel::build_info::display_version(env!("CARGO_PKG_VERSION")))
+        .as_str();
+    let mut command = hifishifter_headless::cli_i18n::localize_command(Cli::command(), locale)
+        .version(display_version);
+    let matches = match command.try_get_matches_from_mut(&args) {
         Ok(matches) => matches,
         Err(error) => handle_clap_error(error, &args),
     };
@@ -639,7 +651,7 @@ fn main() {
     hifishifter_headless::cli_progress::emit("start", json!({ "command": progress_command }));
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();
-    let code = run_with(cli, &mut stdout, &mut stderr);
+    let code = run_with(cli, &command, &mut stdout, &mut stderr);
     // A one-shot CLI has no App exit lifecycle: drain the render-cache write
     // queue here so `manual` / `onExit` write modes survive the process (and a
     // successful `wait-ready` is visible to the next `hfs render`).
@@ -652,6 +664,9 @@ fn main() {
             "elapsed_ms": progress_started.elapsed().as_millis() as u64,
         }),
     );
+    // A one-shot CLI has no App exit lifecycle: write the shared session footer
+    // and flush before process::exit (which skips destructors).
+    hifishifter_headless::cli_log::finish("exit");
     std::process::exit(code);
 }
 
@@ -1329,7 +1344,7 @@ fn verify_report(
     }
 }
 
-fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let started = Instant::now();
     let Cli {
         workspace,
@@ -1342,6 +1357,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         timeout,
         lang,
         log_level,
+        log_file,
         progress,
         command,
     } = cli;
@@ -1359,7 +1375,10 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     config.isolated = isolated;
     config.timeout_secs = timeout_secs;
     config.allow_edit = true;
-    hifishifter_headless::cli_log::init(log_level.to_verbosity());
+    hifishifter_headless::cli_log::init(
+        log_level.to_verbosity(),
+        hifishifter_headless::cli_log::LogFileChoice::from_arg(log_file.as_deref()),
+    );
     hifishifter_headless::cli_progress::set_enabled(progress == ProgressMode::Stderr);
     log::info!("hfs command starting (workspace={})", config.workspace.display());
 
@@ -1383,7 +1402,7 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             }
         }
         Command::Complete { words } => {
-            for candidate in completion_candidates(&words) {
+            for candidate in completion_candidates(command_tree, &words) {
                 let _ = writeln!(out, "{candidate}");
             }
             0
@@ -1393,6 +1412,10 @@ fn run_with(cli: Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol_version": 1,
                 "build": "headless",
+                "commit": hifishifter_kernel::build_info::commit_full(),
+                "commitShort": hifishifter_kernel::build_info::commit_short(),
+                "dirty": hifishifter_kernel::build_info::dirty(),
+                "repoUrl": hifishifter_kernel::build_info::repo_url(),
             });
             emit(out, &envelope::success("version", None, result, elapsed_ms(&started)), pretty);
             0
@@ -2411,9 +2434,13 @@ mod i18n_tests {
 
 /// Candidates for the hidden `__complete` subcommand. It walks the clap
 /// command tree so subcommands and flags stay in sync with the CLI surface.
-fn completion_candidates(words: &[String]) -> Vec<String> {
-    let command = Cli::command();
-    let mut current = &command;
+///
+/// [Why reuse main's command instead of calling `Cli::command()` again] The
+/// Windows main-thread stack is 1 MiB by default; a second command-tree build
+/// in debug builds overflows it (the pre-existing `__complete` flake). Reusing
+/// the localized and parsed tree also keeps flags/copy from diverging.
+fn completion_candidates(command: &clap::Command, words: &[String]) -> Vec<String> {
+    let mut current = command;
     let mut index = 0usize;
     while index + 1 < words.len() {
         let word = words[index].as_str();
