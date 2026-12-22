@@ -101,7 +101,7 @@ jobs:
         include: >-
           ${{ fromJSON(github.event_name == 'pull_request'
           && '[{"name":"windows-x86_64","os":"windows-latest","cargo_target":"x86_64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"macos-universal","os":"macos-15","cargo_target":"universal-apple-darwin","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--target universal-apple-darwin --config tauri.conf.ci.json"},{"name":"linux-x86_64","os":"ubuntu-24.04","cargo_target":"x86_64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.linux.x86_64.conf.json --config tauri.conf.ci.json"}]'
-          || '[{"name":"windows-x86_64","os":"windows-latest","cargo_target":"x86_64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"windows-arm64","os":"windows-11-arm","cargo_target":"aarch64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json --config tauri.conf.windows-arm64.json"},{"name":"macos-universal","os":"macos-15","cargo_target":"universal-apple-darwin","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--target universal-apple-darwin --config tauri.conf.ci.json"},{"name":"linux-x86_64","os":"ubuntu-24.04","cargo_target":"x86_64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.linux.x86_64.conf.json --config tauri.conf.ci.json"},{"name":"linux-aarch64","os":"ubuntu-24.04-arm","cargo_target":"aarch64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json"}]') }}
+          || '[{"name":"windows-x86_64","os":"windows-latest","cargo_target":"x86_64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"windows-arm64","os":"windows-11-arm","cargo_target":"aarch64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"macos-universal","os":"macos-15","cargo_target":"universal-apple-darwin","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--target universal-apple-darwin --config tauri.conf.ci.json"},{"name":"linux-x86_64","os":"ubuntu-24.04","cargo_target":"x86_64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.linux.x86_64.conf.json --config tauri.conf.ci.json"},{"name":"linux-aarch64","os":"ubuntu-24.04-arm","cargo_target":"aarch64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json"}]') }}
     steps:
       - uses: actions/checkout@v6
 
@@ -287,34 +287,21 @@ jobs:
       - name: Install frontend deps
         run: npm --prefix frontend ci
 
-      # ── Windows toolchain ──────────────────────────────────────────────
-      #
-      # [Why CI must import the MSVC environment explicitly] The repository's rule is
-      # "every entry point that runs cargo imports the MSVC environment first" (enforced
-      # by scripts/checks/check-native-toolchain.ps1). The x86_64 leg satisfies it through
-      # build.ps1, which dot-sources scripts/env/msvc-env.ps1 in-process. The arm64 leg
-      # uses tauri-action and has no script entry point at all, so nmake.exe was never on
-      # PATH and hifishifter-kernel's build script died inside `cmake` configure
-      # (run 45953527512). Publishing the environment to $GITHUB_ENV hands the same
-      # toolchain to that separate process.
-      - name: Import MSVC environment (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $arch = if ('${{ matrix.cargo_target }}' -like 'aarch64-*') { 'arm64' } else { 'x64' }
-          ./scripts/setup/export-msvc-env.ps1 -Arch $arch
-
       # ── Build + bundle ─────────────────────────────────────────────────
 
-      # ── Windows x86_64: the only merged installer ───────────────────────
+      # ── Windows: one merged installer for x86_64 and arm64 ──────────────
       #
       # [Why tauri-action is no longer used] Windows ships a single installer that installs
       # into two locations (App and VST3) and exclusively writes the shared model library —
       # Tauri's bundler cannot do that (see the header comment of
       # scripts/release/merged-installer.nsi). build.ps1 handles compiling, assembling, and
       # building the installer; CI merely calls it. CI builds only and runs no plugin self-check.
-      - name: Build and package (Windows x86_64)
-        if: runner.os == 'Windows' && matrix.cargo_target == 'x86_64-pc-windows-msvc'
+      # The arm64 leg runs the same script: build.ps1 detects the host architecture, builds
+      # the App and the Headless CLI without the x86_64-only vslib, skips the x86_64-only
+      # VST3/CLAP payload, and compiles the installer with HFS_APP_ONLY (the plug-in group
+      # is left out; everything else is the shared x64 logic).
+      - name: Build and package (Windows)
+        if: runner.os == 'Windows'
         env:
           HIFISHIFTER_SKIP_FRONTEND_BUILD: "1"
         run: |
@@ -324,7 +311,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'build.ps1 failed.' }
 
       - name: Assert Windows portable MCP docs
-        if: runner.os == 'Windows' && matrix.cargo_target == 'x86_64-pc-windows-msvc'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $zip = Get-ChildItem dist -Filter '*portable*.zip' |
@@ -333,55 +320,14 @@ jobs:
           python scripts/checks/check-mcp-docs-bundle.py --zip $zip.FullName
           if ($LASTEXITCODE -ne 0) { throw 'portable zip MCP docs check failed' }
 
-      # ── Windows arm64: App-only ─────────────────────────────────────────
-      #
-      # The plugin's native loader and vslib are both x86_64; there is no VST3 payload to
-      # install on arm64, so Tauri builds an App-only NSIS installer here (the regular path,
-      # not --no-bundle).
-      # The arm64 App-only NSIS installer is built by tauri-action (not build.ps1), so
-      # its hfs.exe has to be built here and declared as a bundle resource through
-      # tauri.conf.windows-arm64.json.
-      - name: Build headless CLI (Windows arm64)
-        if: runner.os == 'Windows' && matrix.cargo_target != 'x86_64-pc-windows-msvc'
-        shell: pwsh
-        run: |
-          cargo build --manifest-path backend/Cargo.toml -p hifishifter-headless --profile dist --locked
-          if ($LASTEXITCODE -ne 0) { throw 'headless hfs build failed' }
-          $hfs = 'backend/target/dist/hfs.exe'
-          if (!(Test-Path -LiteralPath $hfs)) { throw "missing $hfs after headless build" }
-          & $hfs --version
-          if ($LASTEXITCODE -ne 0) { throw 'hfs --version failed' }
-      - name: Build and bundle (Windows arm64)
-        if: runner.os == 'Windows' && matrix.cargo_target != 'x86_64-pc-windows-msvc'
-        uses: tauri-apps/tauri-action@v0.6.2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HIFISHIFTER_SKIP_FRONTEND_BUILD: "1"
-        with:
-          projectPath: backend/src-tauri
-          # [Why tauri_extra comes before cargo_extra] The first `--` in the argument list ends the
-          # tauri CLI's own flags; everything after it is handed to cargo. A per-architecture
-          # config file has to land on the tauri side of that boundary.
-          args: ${{ matrix.tauri_extra }} ${{ matrix.cargo_extra }}
-
       - name: Assert Windows arm64 installer MCP docs
         if: runner.os == 'Windows' && matrix.cargo_target != 'x86_64-pc-windows-msvc'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $candidates = @(
-            "backend/target/${{ matrix.cargo_target }}/dist/bundle/nsis",
-            'backend/target/dist/bundle/nsis'
-          )
-          $setup = $null
-          foreach ($dir in $candidates) {
-            if (Test-Path -LiteralPath $dir) {
-              $setup = Get-ChildItem -LiteralPath $dir -Filter '*-setup.exe' |
-                Sort-Object LastWriteTime -Descending | Select-Object -First 1
-              if ($setup) { break }
-            }
-          }
-          if (!$setup) { throw "no NSIS installer under $($candidates -join ', ')" }
+          $setup = Get-ChildItem dist -Filter '*windows-arm64-setup.exe' |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (!$setup) { throw 'no arm64 installer under dist' }
           $installDir = Join-Path $env:RUNNER_TEMP ('hfs-arm64-install-' + [Guid]::NewGuid().ToString('N'))
           $proc = Start-Process -FilePath $setup.FullName -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "arm64 installer exit code $($proc.ExitCode)" }
@@ -680,25 +626,6 @@ jobs:
 
       # The portable package is produced directly by build.ps1 (self-contained: the full
       # models ship with it); the YAML no longer stages directories itself.
-
-      # ── LICENSE alongside artifacts ──────────────────────────────────
-
-      # The Windows installer stages LICENSE into the NSIS dir before upload; the macOS pkg /
-      # Linux tar already embed the licenses in their packages, so no extra copy is staged.
-      - name: Stage LICENSE next to Windows installer
-        if: runner.os == 'Windows' && steps.tauri-release-dir.outputs.release-dir != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          RELEASE_DIR="${GITHUB_WORKSPACE}/${{ steps.tauri-release-dir.outputs.release-dir }}"
-          COPY_TARGET="$RELEASE_DIR/bundle/nsis"
-          if [ ! -d "$COPY_TARGET" ]; then
-            echo "WARNING: bundle dir not found, LICENSE not staged: $COPY_TARGET" >&2
-            exit 0
-          fi
-          cp -f LICENSE "$COPY_TARGET/LICENSE"
-          cp -Rf licenses "$COPY_TARGET/licenses"
-          echo "Staged $COPY_TARGET/LICENSE and $COPY_TARGET/licenses"
 
       # ── Plugin artifacts (Unix) ─────────────────────────────────────
       #
@@ -1385,30 +1312,21 @@ jobs:
 
       # ── Upload artifacts ───────────────────────────────────────────────
 
-      - name: Upload installer (Windows x86_64, merged)
-        if: runner.os == 'Windows' && matrix.cargo_target == 'x86_64-pc-windows-msvc'
+      - name: Upload installer (Windows)
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.artifact-name-win-installer.outputs.artifact-name }}
           # Only one installer is uploaded: this is the enforcement point of "Windows has
-          # exactly one deliverable form".
+          # exactly one deliverable form". arm64 uses the same merged installer with the
+          # plug-in group compiled out (HFS_APP_ONLY).
           path: |
             dist/*-setup.exe
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload installer (Windows arm64, app only)
-        if: runner.os == 'Windows' && matrix.cargo_target != 'x86_64-pc-windows-msvc'
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ steps.artifact-name-win-installer.outputs.artifact-name }}
-          path: |
-            ${{ steps.tauri-release-dir.outputs.release-dir }}/bundle/nsis/*-setup.exe
-            ${{ steps.tauri-release-dir.outputs.release-dir }}/bundle/nsis/LICENSE
-          if-no-files-found: error
-
-      - name: Upload portable (Windows x86_64)
-        if: runner.os == 'Windows' && matrix.cargo_target == 'x86_64-pc-windows-msvc'
+      - name: Upload portable (Windows)
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.artifact-name-win-portable.outputs.artifact-name }}

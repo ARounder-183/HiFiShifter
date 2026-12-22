@@ -9,7 +9,7 @@ This gate pins the wiring for all distribution legs, including the optional
 install shape the user-facing installers expose:
 
   * Windows x86_64   build.ps1 -> optional headless stage -> installer bin + portable bin
-  * Windows arm64    workflow step + tauri.conf.windows-arm64.json resource
+  * Windows arm64    same build.ps1 + merged-installer.nsi (HFS_APP_ONLY, no VST3/CLAP)
   * macOS unified    package.sh -> hifishifter-hfs launcher + HiFiShifter.app/Contents/MacOS/hfs
   * Linux AppImage   linux-appimage.sh -> usr/bin/hifishifter-hfs
   * Linux deb/rpm    linux-packages contents_hfs -> /usr/bin/hifishifter-hfs
@@ -117,25 +117,23 @@ require(install_user, "hifishifter-hfs", "install-user.sh does not install ~/.lo
 require(install_user, "has_component hfs", "install-user.sh does not make the Headless CLI an optional component")
 
 workflow = read(".github/workflows/build.yml")
-require(workflow, "hifishifter-headless", "build.yml does not build hifishifter-headless")
-require(workflow, "tauri.conf.windows-arm64.json", "build.yml does not use the arm64 hfs resource config")
+require(workflow, "Build and package (Windows)", "build.yml has no Windows build step shared by x86_64 and arm64")
+require(workflow, "build.ps1 -Target All -SkipFrontend -SkipVerify", "the Windows build step does not call build.ps1")
 require(workflow, "Contents/MacOS/hfs", "build.yml does not assert the macOS hfs payload")
 require(workflow, "/usr/bin/hifishifter-hfs", "build.yml does not assert the Linux hifishifter-hfs payload")
 require(workflow, "usr/local/bin/hifishifter-hfs", "build.yml does not assert the macOS hifishifter-hfs launcher")
+forbid(workflow, "tauri.conf.windows-arm64.json", "build.yml still routes arm64 through a Tauri-specific config")
 
-arm64_conf = read("backend/src-tauri/tauri.conf.windows-arm64.json")
-require(arm64_conf, "hfs.exe", "tauri.conf.windows-arm64.json does not declare the hfs.exe resource")
-require(arm64_conf, "installerHooks", "tauri.conf.windows-arm64.json does not wire the Headless CLI choice hook")
-forbid(arm64_conf, "bin/AGENT.md", "tauri.conf.windows-arm64.json puts AGENT.md in the PATH-visible CLI directory")
-forbid(arm64_conf, "bin/docs/headless-cli.md", "tauri.conf.windows-arm64.json puts the CLI manual in the PATH-visible CLI directory")
-forbid(arm64_conf, "bin/skills/hfs-use", "tauri.conf.windows-arm64.json puts the skill in the PATH-visible CLI directory")
-
-arm64_hook = read("scripts/release/windows-arm64-headless-hook.nsh")
-require(arm64_hook, "NSIS_HOOK_PREINSTALL", "the arm64 headless hook does not ask before installing")
-require(arm64_hook, "NSIS_HOOK_POSTINSTALL", "the arm64 headless hook cannot remove a declined CLI")
-require(arm64_hook, "HFS_HEADLESS_PATH_HINT", "the arm64 headless hook has no PATH hint after installing the CLI")
-require(arm64_hook, "AGENT.md", "the arm64 headless hook cannot remove AGENT.md when CLI is declined")
-require(arm64_hook, "docs\\headless-cli.md", "the arm64 headless hook cannot remove the CLI manual when CLI is declined")
+# Windows arm64 shares build.ps1 + merged-installer.nsi with x86_64. The only differences are
+# the missing VST3/CLAP payload (compiled out with HFS_APP_ONLY) and no vslib_x64.dll.
+if os.path.exists(os.path.join(REPO_ROOT, "backend/src-tauri/tauri.conf.windows-arm64.json")):
+    failures.append("tauri.conf.windows-arm64.json is back: arm64 must share build.ps1 + merged-installer.nsi")
+if os.path.exists(os.path.join(REPO_ROOT, "scripts/release/windows-arm64-headless-hook.nsh")):
+    failures.append("windows-arm64-headless-hook.nsh is back: arm64 must share merged-installer.nsi")
+require(nsi, "HFS_APP_ONLY", "merged-installer.nsi has no HFS_APP_ONLY switch for the arm64 installer")
+require(build_ps1, "HFS_APP_ONLY", "build.ps1 does not compile the arm64 installer with HFS_APP_ONLY")
+require(build_ps1, "$isArm64", "build.ps1 has no arm64 branch")
+require(build_ps1, "if (!$isArm64) { $headlessBuild += @('--features', 'vslib') }", "build.ps1 no longer keeps vslib off the arm64 headless build")
 
 macos_generator = read("scripts/release/build-macos-pkg.mjs")
 require(macos_generator, "installer_component_hfs", "the macOS installer does not offer the Headless CLI choice")

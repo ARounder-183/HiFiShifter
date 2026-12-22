@@ -156,28 +156,29 @@ def main() -> int:
                 "build.yml: %r lost its %r suffix" % (step_name, suffix)
             )
 
-    # ── 4. Windows must import the MSVC environment before tauri-action runs ──
-    import_step = step_block(workflow, "Import MSVC environment (Windows)")
-    if import_step is None:
-        findings.append(
-            "build.yml: step 'Import MSVC environment (Windows)' is missing -- the arm64 leg "
-            "builds through tauri-action and would find no nmake.exe"
-        )
+    # ── 4. Every Windows leg must go through build.ps1 ─────────────────────
+    # [Why] Windows arm64 used to build through tauri-action: a separate process that never
+    # imported the MSVC environment (nmake was missing) and produced a different,
+    # Tauri-templated NSIS installer. Both Windows legs now share one build.ps1 step, which
+    # dot-sources scripts/env/msvc-env.ps1 in-process and selects the arm64 toolset from
+    # HFS_MSVC_TARGET_ARCH (derived from the host architecture).
+    windows_build = step_block(workflow, "Build and package (Windows)")
+    if windows_build is None:
+        findings.append("build.yml: step 'Build and package (Windows)' is missing")
     else:
-        if "export-msvc-env.ps1" not in import_step:
-            findings.append(
-                "build.yml: 'Import MSVC environment (Windows)' must call "
-                "scripts/setup/export-msvc-env.ps1 (the only writer of $GITHUB_ENV)"
-            )
-        import_at = workflow.find("- name: Import MSVC environment (Windows)")
-        arm_at = workflow.find("- name: Build and bundle (Windows arm64)")
-        if arm_at < 0:
-            findings.append("build.yml: step 'Build and bundle (Windows arm64)' is missing")
-        elif import_at > arm_at:
-            findings.append(
-                "build.yml: the MSVC import step is declared AFTER the arm64 build step; "
-                "$GITHUB_ENV only reaches later steps"
-            )
+        if "build.ps1" not in windows_build:
+            findings.append("build.yml: 'Build and package (Windows)' must call build.ps1")
+        if "runner.os == 'Windows'" not in windows_build:
+            findings.append("build.yml: 'Build and package (Windows)' must cover every Windows leg")
+    if "Build and bundle (Windows arm64)" in workflow:
+        findings.append(
+            "build.yml: the Windows arm64 tauri-action step is back; both Windows legs must use build.ps1"
+        )
+    if "Import MSVC environment (Windows)" in workflow:
+        findings.append(
+            "build.yml: the Windows MSVC export step only serves a separate tauri-action process; "
+            "build.ps1 imports the environment itself"
+        )
 
     if findings:
         for finding in findings:
@@ -185,7 +186,7 @@ def main() -> int:
         return 1
     print(
         "check-ci-artifact-names: every leg name is its artifact tag, the universal leg presets "
-        "its tag, and Windows imports MSVC"
+        "its tag, and both Windows legs share the build.ps1 step"
     )
     return 0
 

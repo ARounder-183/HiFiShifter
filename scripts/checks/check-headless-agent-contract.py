@@ -177,12 +177,8 @@ if "docs/headless-agent-protocol.md" not in docs_manifest.get("required_files", 
 
 tauri = read("backend/src-tauri/tauri.conf.json")
 require(tauri, "../../docs/headless-agent-protocol.md", "tauri.conf.json does not bundle the agent protocol")
-arm64 = read("backend/src-tauri/tauri.conf.windows-arm64.json")
 # The CLI directory is on PATH: docs there would become command names and PATH-scanning
 # agents' reading targets. The App payload (tauri.conf.json + mcp-docs.json) carries them.
-forbid(arm64, "bin/AGENT.md", "arm64 config ships AGENT.md in the PATH-visible CLI directory")
-forbid(arm64, "bin/docs/headless-cli.md", "arm64 config ships the CLI manual in the PATH-visible CLI directory")
-forbid(arm64, "bin/skills/hfs-use", "arm64 config ships the skill in the PATH-visible CLI directory")
 build_ps1 = read("scripts/build/build.ps1")
 forbid(build_ps1, "headless\\AGENT.md", "build.ps1 stages AGENT.md in the PATH-visible CLI payload")
 forbid(build_ps1, "headless\\docs\\headless-cli.md", "build.ps1 stages the CLI manual in the PATH-visible CLI payload")
@@ -190,9 +186,6 @@ forbid(build_ps1, "headless\\skills\\hfs-use", "build.ps1 stages the skill in th
 nsi = read("scripts/release/merged-installer.nsi")
 require(nsi, "AGENT.md", "merged-installer.nsi does not clean up AGENT.md")
 require(nsi, "docs\\headless-cli.md", "merged-installer.nsi does not clean up the CLI manual")
-arm64_hook = read("scripts/release/windows-arm64-headless-hook.nsh")
-require(arm64_hook, "AGENT.md", "arm64 hook does not clean up AGENT.md when the CLI is declined")
-require(arm64_hook, "docs\\headless-cli.md", "arm64 hook does not clean up the CLI manual when the CLI is declined")
 
 if failures:
     print("headless agent contract gate FAILED:")

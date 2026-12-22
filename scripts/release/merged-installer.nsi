@@ -62,6 +62,7 @@ ${StrTrimNewLines}
 !ifndef APP_DIR
   !error "APP_DIR is required (staged standalone app payload)"
 !endif
+!ifndef HFS_APP_ONLY
 !ifndef VST3_DIR
   !error "VST3_DIR is required (contents of the assembled HiFiShifter.vst3)"
 !endif
@@ -70,6 +71,7 @@ ${StrTrimNewLines}
 !endif
 !ifndef CLAP_RES_DIR
   !error "CLAP_RES_DIR is required (staged HiFiShifter-resources: frontend + models.json)"
+!endif
 !endif
 !ifndef MODELS_DIR
   !error "MODELS_DIR is required (full model weights)"
@@ -104,6 +106,11 @@ ${StrTrimNewLines}
 !ifndef HEADLESS_DIR
   !error "HEADLESS_DIR is required (the optional Headless CLI payload)"
 !endif
+
+; [Why HFS_APP_ONLY exists] Windows arm64 has no VST3/CLAP payload (the plug-in native loader
+; and vslib are x86_64-only). It compiles this same script with the plug-in group left out;
+; the App, shared model store, shortcuts, file associations, Headless CLI and uninstall logic
+; are identical to x86_64. build.ps1 passes /DHFS_APP_ONLY=1 only for arm64.
 
 ; Component indexes: the custom page functions appear **before** the Section declarations,
 ; when the ${SEC_*} symbols NSIS auto-generates do not exist yet (tested: it reports
@@ -375,8 +382,10 @@ FunctionEnd
 ; [Why the CLI directory page comes after the app directory page] Its default is "the app
 ; folder the user just chose" + \bin, so $INSTDIR must already be final when this page opens.
 Page custom HfsCliPage HfsCliPageLeave
+!ifndef HFS_APP_ONLY
 Page custom HfsVst3Page HfsVst3PageLeave
 Page custom HfsClapPage HfsClapPageLeave
+!endif
 !define MUI_PAGE_CUSTOMFUNCTION_PRE HfsInstFilesPagePre
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -402,12 +411,14 @@ UninstPage custom un.HfsUninstallOptionsCreate un.HfsUninstallOptionsLeave
 
 Name "$(HFS_NAME)"
 
+!ifndef HFS_APP_ONLY
 Var HfsVst3Dialog
 Var HfsVst3Input
 Var HfsVst3Dir
 Var HfsClapDialog
 Var HfsClapInput
 Var HfsClapDir
+!endif
 ; Headless CLI install directory: defaults to "$INSTDIR\bin" (the app directory the user chose),
 ; but its own page can point it elsewhere. HfsCliDirTouched records that the user moved it off
 ; that default, so walking Back through the app directory page does not silently discard it.
@@ -417,7 +428,9 @@ Var HfsCliDir
 Var HfsCliDirTouched
 ; Plugin resource directory (recorded at install time, deleted against it at uninstall): the
 ; new layout keeps it in %ProgramData%, sharing the root with the shared model library.
+!ifndef HFS_APP_ONLY
 Var HfsClapResDir
+!endif
 Var HfsIsRepair
 Var HfsModelRoot
 Var HfsVerifyRoot
@@ -488,6 +501,7 @@ Function HfsCliPageLeave
   ${EndIf}
 FunctionEnd
 
+!ifndef HFS_APP_ONLY
 ; ── VST3 directory page ─────────────────────────────────────────────────
 ; [Why a separate page] The App and the plugins install into two completely different places
 ; (Program Files and Common Files\VST3). A single directory page would leave the other half
@@ -544,6 +558,7 @@ Function HfsVst3PageLeave
     StrCpy $HfsVst3Dir "${HFS_DEFAULT_VST3_DIR}"
   ${EndIf}
 FunctionEnd
+!endif
 
 ; [Why the whole block is guarded] HFS_HOST_GUARD exists only in the release branch: test mode
 ; deliberately skips the host checks (see the HFS_TEST_MODE comment at the top). If the
@@ -1032,6 +1047,7 @@ Function HfsRemovePreviousInstall
   ${EndIf}
 
   DetailPrint "$(HFS_REINSTALL_UNINSTALLING)"
+!ifndef HFS_APP_ONLY
   ; First record the plugin directories the old version registered: the user may have pointed
   ; the new version elsewhere, and deleting only the new location would leave the old plugins
   ; in place.
@@ -1041,6 +1057,7 @@ Function HfsRemovePreviousInstall
   ; value: the old version kept it next to the CLAP directory, the new one in the machine-wide
   ; shared directory.
   ReadRegStr $R8 ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapResDir"
+!endif
   ; The Headless CLI may have been pointed outside the app directory by the CLI directory page;
   ; RMDir /r of the app directory alone would leave it behind. Empty means a pre-HeadlessDir
   ; install, which always used $HfsOldInstallDir\bin.
@@ -1060,6 +1077,7 @@ Function HfsRemovePreviousInstall
     RMDir /r "$HfsOldInstallDir"
   ${EndIf}
 
+!ifndef HFS_APP_ONLY
   ; Delete only this product's own VST3 subdirectory and CLAP module + resource directory:
   ; $R5/$R6 are public plugin directories holding other vendors' plugins; wiping them whole
   ; would amount to destroying other vendors' installs.
@@ -1073,6 +1091,7 @@ Function HfsRemovePreviousInstall
   ${If} $R8 != ""
     RMDir /r "$R8"
   ${EndIf}
+!endif
   ${If} $R9 == ""
     StrCpy $R9 "$HfsOldInstallDir\bin"
   ${EndIf}
@@ -1351,12 +1370,14 @@ Function .onInit
   SetShellVarContext ${HFS_MODEL_ROOT_CONTEXT}
   StrCpy $HfsModelRoot "${HFS_MODEL_ROOT}"
   SetShellVarContext current
+!ifndef HFS_APP_ONLY
   StrCpy $HfsVst3Dir "${HFS_DEFAULT_VST3_DIR}"
   ; [Why both directories are initialized in .onInit] A custom page's Leave callback runs only
   ; when the user actually walks through that page; silent installs (/S) skip all pages.
   ; Previously only VST3 was initialized, leaving the CLAP directory an empty string, so File
   ; landed in the current directory (the VirtualStore) instead of the target directory.
   StrCpy $HfsClapDir "${HFS_DEFAULT_CLAP_DIR}"
+!endif
 
   StrCpy $HfsIsRepair 0
   ; /repair: verify and fill in only, no pages shown (files are idempotent overwrites, and the
@@ -1452,6 +1473,7 @@ Function un.onInit
   ${If} $INSTDIR == ""
     StrCpy $INSTDIR "$EXEDIR"
   ${EndIf}
+!ifndef HFS_APP_ONLY
   ReadRegStr $HfsVst3Dir ${HFS_ARP_ROOT} "${ARP_KEY}" "Vst3Dir"
   ${If} $HfsVst3Dir == ""
     StrCpy $HfsVst3Dir "${HFS_DEFAULT_VST3_DIR}"
@@ -1468,6 +1490,7 @@ Function un.onInit
     StrCpy $HfsClapResDir "${HFS_CLAP_RES_DIR}"
     SetShellVarContext current
   ${EndIf}
+!endif
   ; Headless CLI directory (recorded when the CLI component was installed). Older installs did
   ; not write this value and always used $INSTDIR\bin; keep that fallback so uninstall still
   ; removes the PATH entry those versions added.
@@ -1578,8 +1601,10 @@ Section "$(HFS_COMPONENT_APP)"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "DisplayIcon" "$INSTDIR\HiFiShifter.exe"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "Publisher" "$(HFS_PUBLISHER)"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "InstallLocation" "$INSTDIR"
+!ifndef HFS_APP_ONLY
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "Vst3Dir" "$HfsVst3Dir"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapDir" "$HfsClapDir"
+!endif
   ; Record the CLI directory only when the CLI is actually installed: the uninstaller must not
   ; chase a stale value left from a previous installation.
   SectionGetFlags ${SEC_HFS} $0
@@ -1717,6 +1742,7 @@ Section "$(HFS_COMPONENT_HFS_PATH)"
 SectionEnd
 SectionGroupEnd
 
+!ifndef HFS_APP_ONLY
 ; ── DAW plugins ──────────────────────────────────────────────────────
 SectionGroup /e "$(HFS_GROUP_PLUGINS)"
 Section "$(HFS_COMPONENT_VST3)"
@@ -1796,6 +1822,7 @@ Section "$(HFS_COMPONENT_CLAP)"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapResDir" "${HFS_CLAP_RES_DIR}"
 SectionEnd
 SectionGroupEnd
+!endif
 
 ; ── Component hover descriptions ─────────────────────────────────────
 ; [Why this block is indispensable] MUI2's components page comes with a description box, but
@@ -1813,9 +1840,11 @@ SectionGroupEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SECGRP_CLI} "$(HFS_DESC_GROUP_CLI)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS} "$(HFS_DESC_HFS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS_PATH} "$(HFS_DESC_HFS_PATH)"
+!ifndef HFS_APP_ONLY
   !insertmacro MUI_DESCRIPTION_TEXT ${SECGRP_PLUGINS} "$(HFS_DESC_GROUP_PLUGINS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_VST3} "$(HFS_DESC_VST3)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CLAP} "$(HFS_DESC_CLAP)"
+!endif
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 
@@ -1867,6 +1896,7 @@ Section "Uninstall"
   ; Removes only associations whose current binding points at this install; other programs'
   ; defaults stay untouched.
   Call un.HfsRemoveFileAssociations
+!ifndef HFS_APP_ONLY
   ; Delete only our own: $HfsVst3Dir is Common Files\VST3, which holds other vendors' plugins too.
   RMDir /r "$HfsVst3Dir\${VST3_SUBDIR}"
   Delete "$HfsClapDir\${CLAP_FILENAME}"
@@ -1876,6 +1906,7 @@ Section "Uninstall"
   ; the machine-wide shared directory (recorded in ClapResDir at install time).
   RMDir /r "$HfsClapDir\${CLAP_RESOURCES}"
   RMDir /r "$HfsClapResDir"
+!endif
   ; The App directory belongs entirely to this product (consistent with the Tauri installer's
   ; behavior).
   RMDir /r "$INSTDIR"

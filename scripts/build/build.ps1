@@ -39,6 +39,14 @@ $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 Set-Location $root
 
+# [Why the target architecture is set before the MSVC import] msvc-env.ps1 chooses the
+# vcvarsall entry point from HFS_MSVC_TARGET_ARCH (x64 keeps vcvars64.bat). Windows arm64
+# used to get that value from the workflow's export-msvc-env step because it built through
+# tauri-action. Now that arm64 runs this script too, derive it from the host.
+if (-not $env:HFS_MSVC_TARGET_ARCH) {
+    $env:HFS_MSVC_TARGET_ARCH = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+}
+
 . .\scripts\env\msvc-env.ps1
 . .\scripts\env\sdk-env.ps1
 Set-SdkEnvironment
@@ -183,6 +191,14 @@ $dist = Join-Path $root 'dist'
 $stage = Join-Path $dist '_stage\installer'
 $version = (Get-Content backend\src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+# [Why arm64 is App-only] The VST3/CLAP plug-ins' native loader and the closed vslib are
+# x86_64-only. Windows arm64 runs this same build and installer script with the plug-in
+# group compiled out (HFS_APP_ONLY); everything else (App, shared model store, file
+# associations, shortcuts, Headless CLI, uninstall) is the x64 logic.
+$isArm64 = $arch -eq 'arm64'
+if ($isArm64 -and ($Target -eq 'Plugin' -or $Target -eq 'Clap')) {
+    throw 'Windows arm64 has no VST3/CLAP plug-in payload; use -Target App or -Target All.'
+}
 # Licenses shipped with the artifacts: the root LICENSE (MIT + third-party list) and the
 # licenses\ directory (full texts and notices of each license). One list only, shared by App and
 # plugins, so the two packaging paths never keep separate copies.
@@ -216,6 +232,8 @@ if ($Target -eq 'All' -or $Target -eq 'App') {
     try {
         $tauriArgs = @('tauri', 'build', '--ci', '--no-bundle', '--config', $blank)
         if ($Configuration -eq 'Debug') { $tauriArgs += '--debug' }
+        # Windows arm64 has no vslib (x86_64-only): the same feature set the old arm64 leg used.
+        if ($isArm64) { $tauriArgs += @('--', '--no-default-features', '--features', 'onnx') }
         cargo @tauriArgs
         Assert-Ok 'App build'
     }
@@ -235,8 +253,8 @@ if ($Target -eq 'All' -or $Target -eq 'App') {
 if ($Target -eq 'All' -or $Target -eq 'App') {
     $headlessBuild = @('build', '--manifest-path', 'backend\Cargo.toml', '-p', 'hifishifter-headless')
     if ($Configuration -eq 'Release') { $headlessBuild += '--release' }
-    # Windows x64 ships the same vocoder set as the App (vslib is Windows-only).
-    $headlessBuild += @('--features', 'vslib')
+    # Windows x64 ships the same vocoder set as the App (vslib is x86_64-only).
+    if (!$isArm64) { $headlessBuild += @('--features', 'vslib') }
     cargo @headlessBuild
     Assert-Ok 'headless hfs build'
     $hfsVersion = & "$built\hfs.exe" --version
@@ -253,7 +271,7 @@ if ($Target -eq 'All' -or $Target -eq 'App') {
 # provenance tracing both break. Merged into one call, order no longer affects the result; the
 # features of `hifishifter-plugin` (rlib-only) and `hifishifter-kernel` are also resolved only
 # once, so CLAP/VST3 still compile the same kernel code.
-if ($Target -eq 'All' -or $Target -eq 'Plugin' -or $Target -eq 'Clap') {
+if (!$isArm64 -and ($Target -eq 'All' -or $Target -eq 'Plugin' -or $Target -eq 'Clap')) {
     $pluginBuild = @(
         'build', '--manifest-path', 'backend\Cargo.toml',
         '-p', 'hifishifter-vst3', '-p', 'hifishifter-clap', '-p', 'hfs-mcp-bridge'
@@ -312,7 +330,7 @@ function Install-Vst3Bundle([string]$Bundle) {
 }
 
 # ── VST3 ────────────────────────────────────────────────────────────────────
-if ($Target -eq 'All' -or $Target -eq 'Plugin') {
+if (!$isArm64 -and ($Target -eq 'All' -or $Target -eq 'Plugin')) {
     $bundle = Join-Path $dist 'HiFiShifter.vst3'
     $module = Join-Path $bundle 'Contents\x86_64-win'
     $resources = Join-Path $bundle 'Contents\Resources'
@@ -375,7 +393,7 @@ if ($Configuration -eq 'Debug') {
     return
 }
 
-if ($Target -eq 'All' -or $Target -eq 'Plugin' -or $Target -eq 'Clap') {
+if (!$isArm64 -and ($Target -eq 'All' -or $Target -eq 'Plugin' -or $Target -eq 'Clap')) {
     $clapModule = Join-Path $built 'hifishifter_clap.dll'
     if (!(Test-Path $clapModule)) { throw "Missing $clapModule" }
     Copy-Item $clapModule (Join-Path $dist 'HiFiShifter.clap') -Force
@@ -447,7 +465,11 @@ function Write-HeadlessStage {
     # of the same DLLs -- the license does not allow making hfs self-contained.
     $headless = Join-Path $stage 'headless'
     Reset-Directory $headless
-    foreach ($name in @('hfs.exe', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll')) {
+    # [Why vslib is x64-only] vslib_x64.dll is the closed x86_64 vocoder; Windows arm64 has
+    # no such DLL and the hfs build above omits the feature. Everything else travels together.
+    $headlessFiles = @('hfs.exe', 'SoundTouchDLL.dll', 'DirectML.dll')
+    if (!$isArm64) { $headlessFiles += 'vslib_x64.dll' }
+    foreach ($name in $headlessFiles) {
         $source = Join-Path $built $name
         if (!(Test-Path -LiteralPath $source)) { throw "missing headless dependency: $source" }
         Copy-Item -LiteralPath $source -Destination (Join-Path $headless $name)
@@ -624,8 +646,8 @@ function Get-WebView2Bootstrapper {
 
 if ($Target -eq 'All' -or $Target -eq 'App') { Write-AppPayload }
 if ($Target -eq 'All' -or $Target -eq 'App') { Write-HeadlessStage }
-if ($Target -eq 'All' -or $Target -eq 'Plugin') { Write-Vst3Stage }
-if ($Target -eq 'All' -or $Target -eq 'Plugin' -or $Target -eq 'Clap') { Write-ClapStage }
+if (!$isArm64 -and ($Target -eq 'All' -or $Target -eq 'Plugin')) { Write-Vst3Stage }
+if (!$isArm64 -and ($Target -eq 'All' -or $Target -eq 'Plugin' -or $Target -eq 'Clap')) { Write-ClapStage }
 
 # Models / licenses go only into the installer staging area: single-target artifacts (the App
 # executable / VST3 bundle / CLAP file) do not consume them. They used to run unconditionally for
@@ -638,9 +660,13 @@ if ($Target -eq 'All') {
 }
 
 if ($Target -eq 'Installer') {
-foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'headless\hfs.exe', 'headless\vslib_x64.dll', 'headless\SoundTouchDLL.dll', 'headless\DirectML.dll', 'headless\hifishifter-hfs.cmd', 'app\docs\mcp.md', 'app\skills\hfs-use\SKILL.md', 'vst3\Contents\Resources\bin\hfs-mcp-bridge.exe', 'HiFiShifter-resources\bin\hfs-mcp-bridge.exe') {
-        if (!(Test-Path (Join-Path $stage $required))) {
-            throw "dist\_stage\installer is missing ${required}: run .\scripts\build\build.ps1 -Target All first"
+    $requiredFiles = @('app', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'headless\hfs.exe', 'headless\SoundTouchDLL.dll', 'headless\DirectML.dll', 'headless\hifishifter-hfs.cmd', 'app\docs\mcp.md', 'app\skills\hfs-use\SKILL.md')
+    if (!$isArm64) {
+        $requiredFiles += @('vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'headless\vslib_x64.dll', 'vst3\Contents\Resources\bin\hfs-mcp-bridge.exe', 'HiFiShifter-resources\bin\hfs-mcp-bridge.exe')
+    }
+    foreach ($requiredFile in $requiredFiles) {
+        if (!(Test-Path (Join-Path $stage $requiredFile))) {
+            throw "dist\_stage\installer is missing ${requiredFile}: run .\scripts\build\build.ps1 -Target All first"
         }
     }
 }
@@ -698,24 +724,35 @@ if ($Target -eq 'All' -or $Target -eq 'Installer') {
     Remove-Item $setup -Force -ErrorAction SilentlyContinue
 
     # Every path is passed as a /D define; the script never guesses relative paths (values are
-    # quoted: paths may contain spaces).
-    & $makensis /INPUTCHARSET UTF8 `
-        "/DAPP_DIR=$(Join-Path $stage 'app')" `
-        "/DVST3_DIR=$(Join-Path $stage 'vst3')" `
-        "/DCLAP_FILE=$(Join-Path $stage 'HiFiShifter.clap')" `
-        "/DCLAP_RES_DIR=$(Join-Path $stage 'HiFiShifter-resources')" `
-        "/DMODELS_DIR=$(Join-Path $stage 'models')" `
-        "/DMODELS_VERSION=$modelsVersion" `
-        "/DMODELS_VERIFY=$(Join-Path $stage 'models-verify.nsh')" `
-        "/DHEADLESS_DIR=$(Join-Path $stage 'headless')" `
-        "/DHFS_LICENSE=$(Join-Path $stage 'LICENSE')" `
-        "/DHFS_LICENSE_PAGE=$(Join-Path $stage 'license-page.txt')" `
-        "/DHFS_LICENSES=$(Join-Path $stage 'licenses')" `
-        "/DOUTPUT_FILE=$setup" `
-        "/DAPP_VERSION=$version" `
-        "/DWEBVIEW2_BOOTSTRAPPER=$bootstrapper" `
-        "/DHFS_ICON=$(Join-Path $root 'backend\src-tauri\icons\icon.ico')" `
-        (Join-Path $PSScriptRoot '..\release\merged-installer.nsi')
+    # quoted: paths may contain spaces). Windows arm64 compiles the plug-in group out
+    # (HFS_APP_ONLY): it has no VST3/CLAP payload, so their defines are not passed.
+    $makensisArgs = @(
+        '/INPUTCHARSET', 'UTF8',
+        "/DAPP_DIR=$(Join-Path $stage 'app')",
+        "/DMODELS_DIR=$(Join-Path $stage 'models')",
+        "/DMODELS_VERSION=$modelsVersion",
+        "/DMODELS_VERIFY=$(Join-Path $stage 'models-verify.nsh')",
+        "/DHEADLESS_DIR=$(Join-Path $stage 'headless')",
+        "/DHFS_LICENSE=$(Join-Path $stage 'LICENSE')",
+        "/DHFS_LICENSE_PAGE=$(Join-Path $stage 'license-page.txt')",
+        "/DHFS_LICENSES=$(Join-Path $stage 'licenses')",
+        "/DOUTPUT_FILE=$setup",
+        "/DAPP_VERSION=$version",
+        "/DWEBVIEW2_BOOTSTRAPPER=$bootstrapper",
+        "/DHFS_ICON=$(Join-Path $root 'backend\src-tauri\icons\icon.ico')"
+    )
+    if ($isArm64) {
+        $makensisArgs += '/DHFS_APP_ONLY=1'
+    }
+    else {
+        $makensisArgs += @(
+            "/DVST3_DIR=$(Join-Path $stage 'vst3')",
+            "/DCLAP_FILE=$(Join-Path $stage 'HiFiShifter.clap')",
+            "/DCLAP_RES_DIR=$(Join-Path $stage 'HiFiShifter-resources')"
+        )
+    }
+    $makensisArgs += (Join-Path $PSScriptRoot '..\release\merged-installer.nsi')
+    & $makensis @makensisArgs
     Assert-Ok 'installer compile'
     Write-Host "Installer: $setup" -ForegroundColor Green
 }
