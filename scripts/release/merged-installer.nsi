@@ -1709,7 +1709,14 @@ Section "$(HFS_COMPONENT_HFS_PATH)"
     ${EndIf}
     ${If} $3 != $1
       WriteRegStr ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path" "$3"
-      SendMessage 0xffff 0x001a 0 "STR:Environment"
+      ; [Why /TIMEOUT] A plain SendMessage to HWND_BROADCAST blocks until every top-level window
+      ; on the machine has handled WM_SETTINGCHANGE. A single unresponsive window is enough to
+      ; freeze the installer forever right after this PATH write — the last log line is the CLI
+      ; section's SetOutPath and the VST3/CLAP sections never start. /TIMEOUT makes NSIS use
+      ; SendMessageTimeout, so an unresponsive window can delay the installer only for the
+      ; timeout and then the install continues. The broadcast is a courtesy to already-running
+      ; shells/Explorer (the registry write above is what actually installs the PATH entry).
+      SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
     ${EndIf}
   ${EndIf}
 SectionEnd
@@ -1983,7 +1990,9 @@ Function HfsRemoveOldHeadlessPath
   ${EndIf}
   ${If} $1 != $0
     WriteRegStr ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path" "$1"
-    SendMessage 0xffff 0x001a 0 "STR:Environment"
+    ; [Why /TIMEOUT] Same as the install-side PATH write: an unresponsive top-level window must
+    ; not block the uninstaller's environment-change broadcast.
+    SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
   ${EndIf}
 FunctionEnd
 
@@ -2003,7 +2012,7 @@ Function un.HfsRemoveHeadlessPath
   ${EndIf}
   ${If} $2 != $0
     WriteRegStr ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path" "$2"
-    SendMessage 0xffff 0x001a 0 "STR:Environment"
+    SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
   ${EndIf}
 FunctionEnd
 
