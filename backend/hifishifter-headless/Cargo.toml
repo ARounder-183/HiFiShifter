@@ -3,10 +3,10 @@ name = "hifishifter-headless"
 version = "0.2.0-beta"
 edition = "2021"
 publish = false
-description = "Headless HiFiShifter runtime and the hfs CLI"
+description = "Headless HiFiShifter runtime and the hifs CLI"
 
 [[bin]]
-name = "hfs"
+name = "hifs"
 path = "src/bin/hfs.rs"
 
 [dependencies]

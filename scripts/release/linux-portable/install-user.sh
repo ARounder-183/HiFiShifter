@@ -34,7 +34,7 @@ Usage: ./install-user.sh [options]
 
   --yes                 install without asking for confirmation
   --prefix=DIR          app files go to DIR (default: ~/.local/lib/hifishifter)
-  --components=LIST     any of app,models,hfs,vst3,clap,menu,mime (default: all)
+  --components=LIST     any of app,models,hifs,vst3,clap,menu,mime (default: all)
   -h, --help            show this text
 
 Everything else has a fixed, conventional location: the hifishifter command in ~/.local/bin,
@@ -56,7 +56,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$COMPONENTS" ] || COMPONENTS="$(cat "$here/components" 2>/dev/null || true)"
-[ -n "$COMPONENTS" ] || COMPONENTS="app,models,hfs,menu,mime"
+[ -n "$COMPONENTS" ] || COMPONENTS="app,models,hifs,menu,mime"
 [ -n "$APP_DIR" ] || APP_DIR="${HOME:-}/.local/lib/hifishifter"
 hfs_layout "$APP_DIR"
 
@@ -65,8 +65,8 @@ hfs_layout "$APP_DIR"
 # "unknown component" only after the user had already answered every page.
 for component in ${COMPONENTS//,/ }; do
     case "$component" in
-        app|models|hfs|vst3|clap|menu|mime) ;;
-        *) hfs_die "unknown component: $component (valid: app, models, hfs, vst3, clap, menu, mime)" ;;
+        app|models|hifs|vst3|clap|menu|mime) ;;
+        *) hfs_die "unknown component: $component (valid: app, models, hifs, vst3, clap, menu, mime)" ;;
     esac
 done
 has_component() {
@@ -93,7 +93,7 @@ printf '  commands      %s/hifishifter, %s/hifishifter-uninstall\n' "$HFS_BIN_DI
 if has_component models; then
     printf '  model library %s/%s\n' "$HFS_MODELS_DIR" "$MODEL_VERSION"
 fi
-if has_component hfs; then printf '  commands      %s/hifishifter-hfs\n' "$HFS_BIN_DIR"; fi
+if has_component hfs; then printf '  commands      %s/hifs\n' "$HFS_BIN_DIR"; fi
 if has_component vst3; then printf '  VST3 plug-in  %s/HiFiShifter.vst3\n' "$HFS_VST3_DIR"; fi
 if has_component clap; then printf '  CLAP plug-in  %s/HiFiShifter.clap\n' "$HFS_CLAP_DIR"; fi
 if has_component menu; then printf '  menu entry    %s/hifishifter.desktop\n' "$HFS_DESKTOP_DIR"; fi
@@ -260,7 +260,7 @@ fi
 if has_component hfs; then
     # The Headless CLI is a plain binary (no AppImage launcher needed). The command name is
     # the collision-free one: hfsutils on Debian/Ubuntu owns /usr/bin/hfs.
-    install_file "$here/hifishifter-hfs" "$HFS_BIN_DIR/hifishifter-hfs" 755
+    install_file "$here/hifs" "$HFS_BIN_DIR/hifs" 755
 fi
 
 if has_component models; then

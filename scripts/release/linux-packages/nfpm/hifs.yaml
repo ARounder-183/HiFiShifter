@@ -4,11 +4,11 @@
 # every channel. A Debian package has no checkboxes, so the optional component is a separate
 # package which hifishifter recommends (installed by default, removable independently).
 #
-# [Why the command is hifishifter-hfs, not hfs] Debian/Ubuntu's hfsutils owns /usr/bin/hfs.
-# Shipping the same path would make dpkg refuse to unpack this package; the longer name is the
-# usual answer (fd -> fdfind, bat -> batcat).
+# [Why the command is hifs, not hfs] Debian/Ubuntu's hfsutils owns /usr/bin/hfs.
+# Shipping the same path would make dpkg refuse to unpack this package; hifs is the
+# unambiguous HiFiShifter CLI name.
 
-name: hifishifter-hfs
+name: hifs
 arch: ${HFS_PKG_ARCH}
 platform: linux
 version: ${HFS_PKG_VERSION}
@@ -20,7 +20,7 @@ vendor: HiFiShifter
 homepage: ${HFS_PKG_HOMEPAGE}
 license: MIT
 description: |
-    The HiFiShifter Headless CLI command line (hifishifter-hfs): scripted editing, batch
+    The HiFiShifter Headless CLI command line (hifs): scripted editing, batch
     processing and MCP automation without opening the app. It shares the application's
     runtime libraries and model library; install hifishifter alongside it.
 depends:

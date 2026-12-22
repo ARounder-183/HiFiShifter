@@ -2623,7 +2623,7 @@ export const jaJP = {
         "このインストーラは HiFiShifter 本体、VST3・CLAP プラグイン、共有モデルライブラリをこの Mac に導入します。\n続行する前に HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してください。\nモデルライブラリは 1 か所だけに導入し、本体とすべてのプラグインで共有します。省略できません。本体側にモデルの個別ダウンロードはありません。\nNSF-HiFiGAN の重みは CC BY-NC-SA 4.0 で非商用のみ。詳細は LICENSE を参照してください。",
     installer_macos_readme_title: "導入されるもの",
     installer_macos_readme_body:
-        "/Applications/HiFiShifter.app — スタンドアロン版エディター。\n/Library/Application Support/HiFiShifter — 共有モデルライブラリ、LICENSE、サードパーティライセンス。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 プラグイン（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP プラグイン（ARA + Capture）。\nインストール後に DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\nあとで完全に削除するには /Applications の Uninstall HiFiShifter.app を開いてください。\n/usr/local/bin/hifishifter-hfs — ヘッドレスコマンドライン（オプション）。",
+        "/Applications/HiFiShifter.app — スタンドアロン版エディター。\n/Library/Application Support/HiFiShifter — 共有モデルライブラリ、LICENSE、サードパーティライセンス。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 プラグイン（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP プラグイン（ARA + Capture）。\nインストール後に DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\nあとで完全に削除するには /Applications の Uninstall HiFiShifter.app を開いてください。\n/usr/local/bin/hifs — ヘッドレスコマンドライン（オプション）。",
     installer_macos_conclusion_title: "HiFiShifter をインストールしました",
     installer_macos_conclusion_body:
         "DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\n本体は /Applications にあります。あとで削除するには /Applications の Uninstall HiFiShifter.app を開いてください。",
@@ -2634,7 +2634,7 @@ export const jaJP = {
     installer_macos_desc_models_required:
         "必須：本体とすべてのプラグインがこの 1 か所を読みます。モデルの個別ダウンロードはありません。",
     installer_macos_desc_hfs:
-        "スクリプトによる編集と MCP 用のヘッドレスコマンドライン（hfs）。/usr/local/bin に hifishifter-hfs コマンドを追加します。",
+        "スクリプトによる編集と MCP 用のヘッドレスコマンドライン（hfs）。/usr/local/bin に hifs コマンドを追加します。",
     installer_macos_uninstall_welcome_title: "HiFiShifter を削除",
     installer_macos_uninstall_welcome_body:
         "この Mac にある HiFiShifter 本体、VST3・CLAP プラグイン、共有モデルライブラリ、キャッシュとログを削除します。\n続行する前に HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してください。\nプロジェクト（.hshp/.hsp）、音声ファイル、設定、ご自身で追加したモデルファイルは保持されます。",

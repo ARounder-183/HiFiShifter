@@ -94,7 +94,7 @@ fn open_file(path: PathBuf) {
         Ok(writer) => {
             *WRITER.lock().unwrap_or_else(|e| e.into_inner()) = Some(writer);
             log::info!(
-                "hfs v{} ({} {}) starting; session={} verbosity={} source={} log file: {}",
+                "hifs v{} ({} {}) starting; session={} verbosity={} source={} log file: {}",
                 hifishifter_kernel::build_info::display_version(env!("CARGO_PKG_VERSION")),
                 std::env::consts::OS,
                 std::env::consts::ARCH,

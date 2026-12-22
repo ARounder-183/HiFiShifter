@@ -15,7 +15,7 @@ pub const AGENT_CONTRACT_VERSION: &str = "hfs-agent-contract/1";
 /// Name of the embedded general-purpose agent protocol guide topic.
 pub const AGENT_GUIDE_TOPIC: &str = "agent";
 /// Command that prints the embedded agent protocol guide.
-pub const AGENT_GUIDE_COMMAND: &str = "hfs guide agent";
+pub const AGENT_GUIDE_COMMAND: &str = "hifs guide agent";
 /// Mode marker used by every semantic preflight report.
 pub const SEMANTIC_PREFLIGHT_MODE: &str = "semantic_preflight";
 

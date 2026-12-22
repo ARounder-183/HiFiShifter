@@ -1,36 +1,36 @@
 # HiFiShifter Headless Agent Protocol
 
-本协议面向通过 `hfs` 可执行文件操作 HiFiShifter 工程的 Agent。它不是教程，不包含任何任务配方，也不复制操作列表、字段表或更新日志。目标是给出一个与当前二进制同版本、可查询、可预演、可修复的通用循环。
+本协议面向通过 `hifs` 可执行文件操作 HiFiShifter 工程的 Agent。它不是教程，不包含任何任务配方，也不复制操作列表、字段表或更新日志。目标是给出一个与当前二进制同版本、可查询、可预演、可修复的通用循环。
 
 ## 1. 三个事实源
 
-- **字段与可用值**：`hfs describe`、`hfs describe --operation <KIND>`、`hfs describe --query-kind <KIND>` 和 `hfs tool schema <TOOL>` 是 schema 真值。
-- **当前工程状态**：`hfs capabilities`、`hfs query`、`hfs probe`、`hfs validate` 是只读入口。不要猜 track id、clip id、参数可写性或 revision。
-- **当前请求能否执行**：`hfs edit --dry-run` 或 `hfs batch --check` 是前置条件真值。它们与执行共用同一个规划器；`passed` 才是已证明，执行决定看 `result.preflight.action`。
+- **字段与可用值**：`hifs describe`、`hifs describe --operation <KIND>`、`hifs describe --query-kind <KIND>` 和 `hifs tool schema <TOOL>` 是 schema 真值。
+- **当前工程状态**：`hifs capabilities`、`hifs query`、`hifs probe`、`hifs validate` 是只读入口。不要猜 track id、clip id、参数可写性或 revision。
+- **当前请求能否执行**：`hifs edit --dry-run` 或 `hifs batch --check` 是前置条件真值。它们与执行共用同一个规划器；`passed` 才是已证明，执行决定看 `result.preflight.action`。
 
-`hfs describe` 的 `agent_contract` 固定给出协议版本、`hfs guide agent` 入口、循环阶段名以及失败字段的位置。`hfs describe --operation <KIND>` 的 `inspect[]` 只是导航提示，不是第二份判定表。
+`hifs describe` 的 `agent_contract` 固定给出协议版本、`hifs guide agent` 入口、循环阶段名以及失败字段的位置。`hifs describe --operation <KIND>` 的 `inspect[]` 只是导航提示，不是第二份判定表。
 
 ## 2. 固定循环
 
-1. **描述**：运行 `hfs describe`。需要单个 operation 或 query kind 时用对应的 `--operation` / `--query-kind` 查询；输出会被截断时用 `hfs describe --check --brief`（精简投影，带环境检查）。`hfs describe --operation` 只接受 operation kind；MCP 工具名走 `hfs describe --tool <NAME>` 或 `hfs tool schema <NAME>`。
-2. **读取状态**：用 `hfs capabilities <PROJECT>` 查看每个 track 的参数 `writable`、`disabled_reason`、`remedies[]` 与算法；用 `hfs query` 读取时间线、clip、take、MIDI、曲线等当前值；需要文件头信息时用 `hfs probe`。`hfs query --kind curve` 返回 `analysis_pending: true` 时，用 `hfs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` 触发并等待分析，再查询。
-3. **预演**：把候选操作写成一个 operation 数组，运行 `hfs edit <PROJECT> --operations <FILE> --dry-run`；批处理清单运行 `hfs batch <MANIFEST> --check`。
+1. **描述**：运行 `hifs describe`。需要单个 operation 或 query kind 时用对应的 `--operation` / `--query-kind` 查询；输出会被截断时用 `hifs describe --check --brief`（精简投影，带环境检查）。`hifs describe --operation` 只接受 operation kind；MCP 工具名走 `hifs describe --tool <NAME>` 或 `hifs tool schema <NAME>`。
+2. **读取状态**：用 `hifs capabilities <PROJECT>` 查看每个 track 的参数 `writable`、`disabled_reason`、`remedies[]` 与算法；用 `hifs query` 读取时间线、clip、take、MIDI、曲线等当前值；需要文件头信息时用 `hifs probe`。`hifs query --kind curve` 返回 `analysis_pending: true` 时，用 `hifs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` 触发并等待分析，再查询。
+3. **预演**：把候选操作写成一个 operation 数组，运行 `hifs edit <PROJECT> --operations <FILE> --dry-run`；批处理清单运行 `hifs batch <MANIFEST> --check`。
 4. **执行**：看 `result.preflight.action`。`fix_first` 不得提交；`execute` 直接提交；`execute_and_verify` 可以提交，但 `unverified_steps` 是执行后的核对清单，逐项确认前不得报告成功。执行时保留相同的 revision/CAS、路径权限与幂等语义。
-5. **验证**：执行后读取新 revision 和受影响对象；有输出时用 `hfs verify` 检查产物清单，再重新读取状态确认结果。
+5. **验证**：执行后读取新 revision 和受影响对象；有输出时用 `hifs verify` 检查产物清单，再重新读取状态确认结果。
 
 循环适用于任何任务。不要因为任务常见就跳过读取状态或预演。
 
 ## 3. 三个命名空间
 
-- **operation kind**：`hfs_edit.operations[].kind` 的取值，例如 `patch_track`、`write_curve`。用 `hfs describe --operation <KIND>` 查。
-- **MCP tool**：`hfs_edit`、`hfs_query` 这类共享工具名。用 `hfs tool schema <NAME>` 或 `hfs describe --tool <NAME>` 查。
-- **query kind**：`hfs query --kind <KIND>` 的取值，例如 `tracks`、`clips`、`curve`。用 `hfs describe --query-kind <KIND>` 查。
+- **operation kind**：`hfs_edit.operations[].kind` 的取值，例如 `patch_track`、`write_curve`。用 `hifs describe --operation <KIND>` 查。
+- **MCP tool**：`hfs_edit`、`hfs_query` 这类共享工具名。用 `hifs tool schema <NAME>` 或 `hifs describe --tool <NAME>` 查。
+- **query kind**：`hifs query --kind <KIND>` 的取值，例如 `tracks`、`clips`、`curve`。用 `hifs describe --query-kind <KIND>` 查。
 
 这三者不可互换。操作错误若给出 `details.reason: "operation_name_is_tool"`，按返回的 `tool_schema_command` 查询，不要继续用 `--operation`。
 
 ## 4. 预演结果
 
-`hfs edit --dry-run` 成功时，`result.preflight` 与 `hfs batch --check` 的 `result.preflight` 使用同一个形状：
+`hifs edit --dry-run` 成功时，`result.preflight` 与 `hifs batch --check` 的 `result.preflight` 使用同一个形状：
 
 - `mode`：固定为 `semantic_preflight`。
 - `verdict`：`passed`、`blocked` 或 `incomplete`，三者互斥。
@@ -43,7 +43,7 @@
 | verdict | action | 可提交？ | 执行前 / 后的义务 |
 | --- | --- | --- | --- |
 | `passed` | `execute` | 是 | 无 |
-| `incomplete` | `execute_and_verify` | 是（无已知阻断） | 逐项核对 `unverified_steps`；有输出则 `hfs verify`；全部确认前不得报告成功 |
+| `incomplete` | `execute_and_verify` | 是（无已知阻断） | 逐项核对 `unverified_steps`；有输出则 `hifs verify`；全部确认前不得报告成功 |
 | `blocked` | `fix_first` | 否 | 按 `errors[].details.remedies` 修复并重新预演 |
 
 `blocked` 表示已知有步骤会被当前状态或参数拒绝。`incomplete` 表示有步骤没有做语义预演（例如渲染、导出、报告或未知变量），**不等于 passed**；`action: execute_and_verify` 明确允许尝试执行并规定事后验证义务。
@@ -52,7 +52,7 @@
 
 预演未通过的信封 `code` 是 `PREFLIGHT_BLOCKED`（`action: fix_first`）或 `PREFLIGHT_INCOMPLETE`（`action: execute_and_verify`），退出码 4；`result.preflight` 始终存在。
 
-`hfs batch --skip-blocked` 先用同一语义预演，只跳过 `verdict:"blocked"` 的 job（`skipped:true` / `code:"BATCH_SKIPPED"` / `details.reason:"blocked_by_preflight"`），`incomplete` 仍会执行。它只在明确接受部分结果时使用：`summary.skipped` 可见，`ok:false`，退出 6。
+`hifs batch --skip-blocked` 先用同一语义预演，只跳过 `verdict:"blocked"` 的 job（`skipped:true` / `code:"BATCH_SKIPPED"` / `details.reason:"blocked_by_preflight"`），`incomplete` 仍会执行。它只在明确接受部分结果时使用：`summary.skipped` 可见，`ok:false`，退出 6。
 
 ## 5. 失败与修复
 
@@ -80,9 +80,9 @@ remedy 的 `kind` 决定如何处理：
 
 整串占位符保留 JSON 类型，嵌入字符串时转成文本。变量表不做数组索引、成员访问或表达式求值：`{{edit.created_track_ids.0}}` 不是合法变量；需要数组时直接使用 `{{edit.created_track_ids}}`。未定义变量的失败应读取 `details.reason` 与 `remedies`，而不是猜测字段路径。
 
-`hfs batch --check` 对依赖未模拟结果的变量会给出 `incomplete`。只有变量来自已模拟步骤的真实结果字段时才能继续做后续 `hfs_edit` 的语义预演。
+`hifs batch --check` 对依赖未模拟结果的变量会给出 `incomplete`。只有变量来自已模拟步骤的真实结果字段时才能继续做后续 `hfs_edit` 的语义预演。
 
-`jobs[].vars` 是可选的安全数值表达式数组（`hfs process` 顶层同形）：表达式是纯数据，只读 `input.*`、`job.*`、`workspace` 与前序 `vars.*`，不能读 `save_as` 结果，也没有赋值、循环、文件或环境访问。步骤用 `{{vars.<name>}}` 引用。语法、上限与 `batch_var_*` 错误见 `hfs guide scripting`。
+`jobs[].vars` 是可选的安全数值表达式数组（`hifs process` 顶层同形）：表达式是纯数据，只读 `input.*`、`job.*`、`workspace` 与前序 `vars.*`，不能读 `save_as` 结果，也没有赋值、循环、文件或环境访问。步骤用 `{{vars.<name>}}` 引用。语法、上限与 `batch_var_*` 错误见 `hifs guide scripting`。
 
 ## 7. 权限与安全
 
@@ -94,9 +94,9 @@ remedy 的 `kind` 决定如何处理：
 
 ## 8. 入口与文档
 
-- 机器入口：`hfs describe`（顶层 `agent_contract`、`guide_topics`、`command_details`）。
-- 当前协议：`hfs guide agent`，正文与二进制同版本，不依赖安装目录中的文档。
-- 完整人类手册：`hfs guide cli`。随 App 安装的 `docs/headless-cli.md` 与 `skills/hfs-use` 是方便浏览的副本，不是唯一知识源（Windows 的 CLI 目录在 PATH 上，只放可执行文件，不放文档）。
+- 机器入口：`hifs describe`（顶层 `agent_contract`、`guide_topics`、`command_details`）。
+- 当前协议：`hifs guide agent`，正文与二进制同版本，不依赖安装目录中的文档。
+- 完整人类手册：`hifs guide cli`。随 App 安装的 `docs/headless-cli.md` 与 `skills/hfs-use` 是方便浏览的副本，不是唯一知识源（Windows 的 CLI 目录在 PATH 上，只放可执行文件，不放文档）。
 - MCP 会话的 `initialize.instructions` 也指向本协议。
 
-本协议只规定循环、字段读取与错误处理；任何具体任务的字段选择仍由 `hfs describe`、状态查询与 `--dry-run` 回答。
+本协议只规定循环、字段读取与错误处理；任何具体任务的字段选择仍由 `hifs describe`、状态查询与 `--dry-run` 回答。

@@ -14,7 +14,7 @@
 #   hifishifter-models  the weights, in a shared store both the app and the plug-ins read
 #   hifishifter-vst3    the VST3 bundle
 #   hifishifter-clap    the CLAP module and its sibling HiFiShifter-resources
-#   hifishifter-hfs     the optional Headless CLI (hifishifter-hfs)
+#   hifs                the optional Headless CLI (hifs)
 #
 # [Why nfpm] One declarative config per package produces both formats -- including the aarch64
 # rpm, which would otherwise need a target-architecture rpmbuild on an x86_64 runner. Nothing is
@@ -35,7 +35,7 @@
 # Stage layout (assembled by scripts/build/unix/package.sh):
 #
 #   app/hifishifter               the executable        -> /usr/bin/hifishifter
-#   app/hifishifter-hfs           the Headless CLI      -> /usr/bin/hifishifter-hfs
+#   app/hifs                      the Headless CLI      -> /usr/bin/hifs
 #   app/lib/*.so                  its private libraries-> /usr/lib/HiFiShifter/
 #   app/docs, app/skills          MCP docs + skill files-> /usr/lib/HiFiShifter/
 #   models/<manifest version>/    the whole model store-> /usr/share/HiFiShifter/models/<version>/
@@ -377,9 +377,9 @@ contents_app() {
 }
 
 contents_hfs() {
-    emit_file "$STAGE/app/hifishifter-hfs" /usr/bin/hifishifter-hfs 0755
-    emit_file "$STAGE/LICENSE" /usr/share/licenses/hifishifter-hfs/LICENSE 0644
-    emit_tree "$STAGE/licenses" /usr/share/licenses/hifishifter-hfs/licenses 0644
+    emit_file "$STAGE/app/hifs" /usr/bin/hifs 0755
+    emit_file "$STAGE/LICENSE" /usr/share/licenses/hifs/LICENSE 0644
+    emit_tree "$STAGE/licenses" /usr/share/licenses/hifs/licenses 0644
 }
 
 contents_models() {
@@ -490,7 +490,7 @@ if wants app;    then build_both hifishifter        contents_app;    fi
 if wants models; then build_both hifishifter-models contents_models; fi
 if wants vst3;   then build_both hifishifter-vst3   contents_vst3;   fi
 if wants clap;   then build_both hifishifter-clap   contents_clap;   fi
-if wants hfs;    then build_both hifishifter-hfs   contents_hfs;    fi
+if wants hfs;    then build_both hifs              contents_hfs;    fi
 
 step "packages written to $OUT"
 find "$OUT" -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -printf '%f\n' | LC_ALL=C sort

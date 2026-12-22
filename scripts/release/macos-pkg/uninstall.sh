@@ -46,7 +46,7 @@ remove() {
 
 # ── The installed product ───────────────────────────────────────────────────
 remove "/Applications/HiFiShifter.app"
-remove "/usr/local/bin/hifishifter-hfs"
+remove "/usr/local/bin/hifs"
 remove "/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3"
 remove "/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap"
 

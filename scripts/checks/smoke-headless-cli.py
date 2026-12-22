@@ -34,7 +34,7 @@ def find_default_hfs() -> Path | None:
     env = os.environ.get("HFS_BIN")
     if env and Path(env).is_file():
         return Path(env)
-    for name in ("hfs.exe", "hfs", "hifishifter-hfs"):
+    for name in ("hifs.exe", "hifs"):
         for sub in ("backend/target/release", "backend/target/debug"):
             candidate = REPO_ROOT / sub / name
             if candidate.is_file():

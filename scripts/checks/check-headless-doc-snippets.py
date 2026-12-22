@@ -48,8 +48,9 @@ def fail(message: str) -> None:
 
 
 def find_hfs() -> Path:
+    """Locate the CLI binary; docs use `hifs` on every platform."""
     explicit = os.environ.get("HFS_BIN")
-    names = ["hfs.exe", "hfs"] if os.name == "nt" else ["hfs", "hfs.exe"]
+    names = ["hifs.exe", "hifs"]
     candidates: list[Path] = []
     if explicit:
         candidates.append(Path(explicit))
@@ -58,11 +59,11 @@ def find_hfs() -> Path:
     for candidate in candidates:
         if candidate.is_file():
             return candidate
-    found = shutil.which("hfs")
-    if found:
-        return Path(found)
-    fail("no built hfs binary found; build hifishifter-headless or set HFS_BIN")
-    raise AssertionError("unreachable")
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return Path(found)
+    fail("no built hifs binary found; build hifishifter-headless or set HFS_BIN")
 
 
 def write_wav(path: Path, seconds: float, sample_rate: int = 44100) -> None:
@@ -241,8 +242,8 @@ def main() -> int:
                 if klass == "synopsis":
                     for raw in body.splitlines():
                         line = raw.strip()
-                        if line and not line.startswith("hfs"):
-                            fail(f"synopsis block in {doc.name} has non-hfs line: {line!r}")
+                        if line and not line.startswith("hifs"):
+                            fail(f"synopsis block in {doc.name} has non-hifs line: {line!r}")
                     continue
                 if klass == "illustrative":
                     if language == "json":

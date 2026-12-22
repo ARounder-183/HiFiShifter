@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-const BIN: &str = env!("CARGO_BIN_EXE_hfs");
+const BIN: &str = env!("CARGO_BIN_EXE_hifs");
 
 struct Fx {
     dir: tempfile::TempDir,
@@ -1235,7 +1235,7 @@ fn file_log_uses_the_shared_format_banner_and_footer() {
         "{log}"
     );
     assert!(
-        log.contains("[INFO ] hifishifter_headless::cli_log: hfs v"),
+        log.contains("[INFO ] hifishifter_headless::cli_log: hifs v"),
         "the CLI startup line must use the shared record format: {log}"
     );
     assert!(log.contains("==== HiFiShifter session "), "{log}");
@@ -1789,16 +1789,16 @@ fn describe_operation_namespace_hint_points_at_the_tool_schema() {
     let value = out.json();
     assert_eq!(value["code"], "INVALID_ARGUMENT");
     assert_eq!(value["details"]["reason"], "operation_name_is_tool");
-    assert_eq!(value["details"]["tool_schema_command"], "hfs tool schema hfs_edit");
+    assert_eq!(value["details"]["tool_schema_command"], "hifs tool schema hfs_edit");
     let hint = value["hint"].as_str().unwrap();
-    assert!(hint.contains("hfs tool schema hfs_edit"), "{hint}");
+    assert!(hint.contains("hifs tool schema hfs_edit"), "{hint}");
 
     let detail = fx.run(&["describe", "--operation", "transform_curve"]);
     assert_eq!(detail.status, 0, "{}", detail.stdout);
     let detail_json = detail.json();
     assert!(detail_json["result"]["schema"]["$defs"]["CurveTransform"].is_object());
     let inspect = detail_json["result"]["inspect"].as_array().unwrap().clone();
-    assert!(inspect.iter().any(|hint| hint["cli"] == "hfs capabilities <PROJECT>"));
+    assert!(inspect.iter().any(|hint| hint["cli"] == "hifs capabilities <PROJECT>"));
     assert!(inspect.iter().any(|hint| hint["tool"] == "hfs_edit"));
 
     let top = fx.run(&["describe"]).json();
@@ -1815,14 +1815,14 @@ fn guide_agent_is_embedded_and_first_in_the_topic_list() {
     let fx = Fx::new();
     let help = fx.run(&["--help"]);
     assert_eq!(help.status, 0);
-    assert!(help.stdout.contains("hfs guide agent"), "{}", help.stdout);
+    assert!(help.stdout.contains("hifs guide agent"), "{}", help.stdout);
 
     let guide = fx.run(&["guide", "agent"]);
     assert_eq!(guide.status, 0, "{}", guide.stdout);
     assert!(guide.stdout.contains("三个事实源"));
     assert!(guide.stdout.contains("insert_operations_before"));
     assert!(guide.stdout.contains("semantic_preflight"));
-    assert!(guide.stdout.contains("hfs wait-ready"));
+    assert!(guide.stdout.contains("hifs wait-ready"));
     assert!(!guide.stdout.contains("flatten_to_note"));
     assert!(!guide.stdout.contains("target_midi"));
 
@@ -1856,7 +1856,7 @@ fn wait_ready_triggers_pitch_analysis_and_reports_ready() {
     assert_eq!(pending_value["result"]["data"]["analysis_pending"], true);
     assert_eq!(pending_value["result"]["data"]["empty_reason"], "pitch_analysis_pending");
     assert!(
-        pending_value["result"]["hint"].as_str().unwrap().contains("hfs wait-ready"),
+        pending_value["result"]["hint"].as_str().unwrap().contains("hifs wait-ready"),
         "{}",
         pending_value["result"]["hint"]
     );
@@ -1911,7 +1911,7 @@ fn pitch_transform_dry_run_reports_compose_disabled_before_analysis() {
 
 
 #[test]
-fn bare_hfs_is_a_usage_error_with_a_failure_envelope() {
+fn bare_hifs_is_a_usage_error_with_a_failure_envelope() {
     let fx = Fx::new();
     let out = fx.run(&[]);
     assert_eq!(out.status, 2, "{}", out.stdout);
@@ -1919,7 +1919,7 @@ fn bare_hfs_is_a_usage_error_with_a_failure_envelope() {
     assert_failure_envelope(&value, "cli");
     assert_eq!(value["code"], "INVALID_ARGUMENT");
     assert_eq!(value["details"]["reason"], "missing_subcommand");
-    assert!(value["hint"].as_str().unwrap().contains("hfs --help"));
+    assert!(value["hint"].as_str().unwrap().contains("hifs --help"));
     assert!(!out.stderr.is_empty());
     let help = fx.run(&["--help"]);
     assert_eq!(help.status, 0);
@@ -1943,9 +1943,9 @@ fn missing_subcommand_envelope_is_stable_with_global_flags_and_localized() {
     }
 
     let zh = fx.run(&["--lang", "zh-CN"]);
-    assert_eq!(zh.json()["hint"], "运行 hfs --help 查看可用命令。");
+    assert_eq!(zh.json()["hint"], "运行 hifs --help 查看可用命令。");
     let en = fx.run(&["--lang", "en-US"]);
-    assert_eq!(en.json()["hint"], "Run hfs --help to list the available commands.");
+    assert_eq!(en.json()["hint"], "Run hifs --help to list the available commands.");
 }
 
 #[test]

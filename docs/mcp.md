@@ -51,10 +51,10 @@ stdio 配置示意（App：`command` 填 App 可执行文件的实际路径；�
 
 ## 2. 无头命令行 MCP（surface: headless）
 
-没有打开的 App 时，`hfs mcp --stdio` 会用同一个工具契约服务一个文件工程（`surface: "headless"`）：工具名、参数 Schema、错误码与 App MCP 一致（含 `hfs_validate`），权限来自启动参数而不是 App 设置，默认只读。`hfs_get_context.surface == "headless"`，`target` 为 `headless:active`。GUI 专属的 `hfs_transport` / `hfs_editor_view` 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`；`hfs_wait_ready` 的 `pitch_analysis` 同步完成。完整命令行、批处理与 JSON 信封见 [`docs/headless-cli.md`](headless-cli.md)。
+没有打开的 App 时，`hifs mcp --stdio` 会用同一个工具契约服务一个文件工程（`surface: "headless"`）：工具名、参数 Schema、错误码与 App MCP 一致（含 `hfs_validate`），权限来自启动参数而不是 App 设置，默认只读。`hfs_get_context.surface == "headless"`，`target` 为 `headless:active`。GUI 专属的 `hfs_transport` / `hfs_editor_view` 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`；`hfs_wait_ready` 的 `pitch_analysis` 同步完成。完整命令行、批处理与 JSON 信封见 [`docs/headless-cli.md`](headless-cli.md)。
 
 ```text
-hfs mcp --stdio --project D:/work/song.hshp --allow-edit --workspace D:/work/out
+hifs mcp --stdio --project D:/work/song.hshp --allow-edit --workspace D:/work/out
 ```
 
 ## 3. 工具一览
@@ -88,7 +88,7 @@ hfs mcp --stdio --project D:/work/song.hshp --allow-edit --workspace D:/work/out
 | `hfs_voicebank_review` | 读取待审队列/单句标记，或原子发布审核补丁与来源/听审记录；Agent 不可写 `confirmed`，自报听审只标为 `agent_self_report`、不能解锁自动草稿 |
 | `hfs_get_guide` | 读取内嵌的 HiFiShifter 工作流指南（`start`/`project-edit`/`midi`/`beat-transcription`/`audition-delivery`/`voicebank`/`voicebank-production`/`computer-use`/`headless`），返回 Markdown、版本与资源 URI，无需仓库 |
 | `hfs_export_midi` | 把一个 MIDI Take 或选中的全局音符下标导出为 `.mid`/`.midi` 文件（原子写入授权目录），返回 `snapshot_revision`/`bytes_written`/`sha256`/音符数/时间范围；不修改工程或撤销栈 |
-| `hfs_validate` | 只读校验当前工程或显式 `path` 的 `.hshp`：返回 `ok`/`summary`/`findings[]`（`check_media`/`check_hashes`/`strict`/`for_render`），不修改工程；无头命令行（Headless CLI）的 `hfs validate` 与之同源 |
+| `hfs_validate` | 只读校验当前工程或显式 `path` 的 `.hshp`：返回 `ok`/`summary`/`findings[]`（`check_media`/`check_hashes`/`strict`/`for_render`），不修改工程；无头命令行（Headless CLI）的 `hifs validate` 与之同源 |
 
 ### 权限与默认只读
 
@@ -374,7 +374,7 @@ MIDI clip 是本地 Take 的内容（`midi_take`），不是音频源：可以�
 | operation.kind | 语义 |
 | --- | --- |
 | `import_candidate_takes` | 一步导入 1–16 个排序候选窗口并自动打包为同一 Clip 的多条命名 Take（第 1 项为当前激活 Take，供人工按 `T`/`Shift+T` 原位盲听切换） |
-| `write_curve` | 从 `start_frame` 连续写 values，区间之外保持原状；帧期、逐帧语义、区间外不变与 200000 帧上限以 `hfs describe --operation write_curve` 的 `field_notes` 为准 |
+| `write_curve` | 从 `start_frame` 连续写 values，区间之外保持原状；帧期、逐帧语义、区间外不变与 200000 帧上限以 `hifs describe --operation write_curve` 的 `field_notes` 为准 |
 | `restore_curve` | 指定帧区间恢复基线，取消显式编辑 |
 | `set_static` | 设置描述符中列出的静态枚举值 |
 | `transform_curve` | 指定工程秒区间，应用 `contour` 多控制点曲线、`hermite_transition`、`ramp`、`shift`、`shift_to_note`、`flatten_to_note`、`vibrato` 或 `smooth`；`contour` 默认以平滑 S 曲线连接锚点，也可逐段指定直线 |
@@ -421,7 +421,7 @@ MIDI clip 是本地 Take 的内容（`midi_take`），不是音频源：可以�
 }
 ```
 
-`shift_to_note` 根据该区间原线的有声音高中位数移到目标音高，保留起伏；`shift` 在当前编辑线上加参数单位的 amount（pitch 的 1.0 为半音）。拉平/平移音高会保留无声帧；缺少可靠原线返回 `ANALYSIS_PENDING` 或 `PITCH_UNAVAILABLE`。`include_unvoiced: true` 可显式写入区间内全部帧（默认 false；字段说明见 `hfs describe --operation transform_curve`）。`vibrato.depth` 使用参数原生单位：pitch 为 MIDI 半音（1.0 = 100 cents，范围 0–12，与 UI 的 ±1200 cents 对齐），其他参数 0–2400；`rate_hz` 为 Hz（0.1–30），`phase_deg` 为度，`attack_sec` / `release_sec` 为秒。
+`shift_to_note` 根据该区间原线的有声音高中位数移到目标音高，保留起伏；`shift` 在当前编辑线上加参数单位的 amount（pitch 的 1.0 为半音）。拉平/平移音高会保留无声帧；缺少可靠原线返回 `ANALYSIS_PENDING` 或 `PITCH_UNAVAILABLE`。`include_unvoiced: true` 可显式写入区间内全部帧（默认 false；字段说明见 `hifs describe --operation transform_curve`）。`vibrato.depth` 使用参数原生单位：pitch 为 MIDI 半音（1.0 = 100 cents，范围 0–12，与 UI 的 ±1200 cents 对齐），其他参数 0–2400；`rate_hz` 为 Hz（0.1–30），`phase_deg` 为度，`attack_sec` / `release_sec` 为秒。
 
 曲线属于根轨，不是独立 clip 效果。同根下多个 clip 的重叠会共享一份目标线；不同目标音高需要分配独立根轨，不能靠两个子轨获得两份独立主音高曲线。子轨差值参数则通过其专用 ID 操作。
 

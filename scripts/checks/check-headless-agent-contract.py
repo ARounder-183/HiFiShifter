@@ -82,7 +82,7 @@ for recipe in ("flatten_to_note", "target_midi", "compose_enabled", "C4"):
         failures.append(f"agent protocol must not contain task-recipe token {recipe}")
 
 manual = read("docs/headless-cli.md")
-for token in ("hfs guide agent", "hfs capabilities", "preflight.verdict", "incomplete"):
+for token in ("hifs guide agent", "hifs capabilities", "preflight.verdict", "incomplete"):
     require(manual, token, f"headless manual lacks {token}")
 
 schema_path = ROOT / "docs/schemas/mcp-tools.schema.json"
@@ -154,7 +154,7 @@ for locale in locales:
         failures.append(f"cannot load {locale} CLI locale: {error}")
         continue
     catalogs[locale] = catalog
-    require(catalog.get("cli.app.long_about", ""), "hfs guide agent", f"{locale} --help does not point at hfs guide agent")
+    require(catalog.get("cli.app.long_about", ""), "hifs guide agent", f"{locale} --help does not point at hfs guide agent")
     for key in ("cli.cmd.capabilities.about", "cli.capabilities.arg.project", "cli.capabilities.arg.track", "cli.capabilities.arg.summary", "cli.describe.summary.capabilities", "cli.hint.operation_name_is_tool", "cli.hint.unknown_operation", "cli.hint.unknown_query_kind", "cli.cmd.wait_ready.about", "cli.wait_ready.arg.target", "cli.describe.summary.wait_ready", "cli.hint.analysis_pending_wait_ready"):
         if not str(catalog.get(key, "")).strip():
             failures.append(f"{locale} CLI locale lacks non-empty {key}")

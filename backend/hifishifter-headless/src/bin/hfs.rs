@@ -1,8 +1,8 @@
-//! hfs — the HiFiShifter headless command-line interface.
+//! hifs — the HiFiShifter headless command-line interface.
 
 // Key-based CLI i18n: source-of-truth zh-CN strings live in locales/zh-CN.json.
 // All user-facing CLI copy is referenced by stable message key; never put raw
-// user-facing Chinese in hfs.rs or the locale catalogs.
+// user-facing Chinese in hifs.rs or the locale catalogs.
 macro_rules! t {
     ($key:literal) => { hifishifter_headless::cli_i18n::t(hifishifter_headless::cli_i18n::Locale::ZhCn, $key) };
 }
@@ -30,8 +30,8 @@ use std::time::Instant;
 
 #[derive(Parser)]
 #[command(
-    name = "hfs",
-    bin_name = "hfs",
+    name = "hifs",
+    bin_name = "hifs",
     version,
     about = t!("cli.app.about"),
     long_about = t!("cli.app.long_about")
@@ -669,7 +669,7 @@ fn main() {
     let code = run_with(cli, &command, &mut stdout, &mut stderr);
     // A one-shot CLI has no App exit lifecycle: drain the render-cache write
     // queue here so `manual` / `onExit` write modes survive the process (and a
-    // successful `wait-ready` is visible to the next `hfs render`).
+    // successful `wait-ready` is visible to the next `hifs render`).
     flush_render_cache_on_exit();
     hifishifter_headless::cli_progress::emit(
         "finish",
@@ -805,9 +805,9 @@ fn flush_render_cache_on_exit() {
     }
 }
 
-/// Run the same synchronous preparation as `hfs wait-ready --target clip-render`
+/// Run the same synchronous preparation as `hifs wait-ready --target clip-render`
 /// inside the current process. The headless host's render state is per-process,
-/// so a one-shot `hfs render` / `hfs preview` cannot rely on another process's
+/// so a one-shot `hifs render` / `hifs preview` cannot rely on another process's
 /// `wait-ready`; `timeout_ms: 0` means "one pass, no polling". The result is
 /// intentionally ignored: the export preflight still reports a structured
 /// `RENDER_NOT_READY` (or the render succeeds).
@@ -1395,7 +1395,7 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
         hifishifter_headless::cli_log::LogFileChoice::from_arg(log_file.as_deref()),
     );
     hifishifter_headless::cli_progress::set_enabled(progress == ProgressMode::Stderr);
-    log::info!("hfs command starting (workspace={})", config.workspace.display());
+    log::info!("hifs command starting (workspace={})", config.workspace.display());
 
     // A CLI process exits immediately after one command: the ONNX session
     // prewarm threads that ui_settings_apply would start cannot be joined at
@@ -2327,7 +2327,7 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
         },
         Command::Mcp { stdio, http, project, allow_edit, allow_overwrite } => {
             if !stdio && http.is_none() {
-                return fail(out, pretty, "mcp", "INVALID_ARGUMENT", "hfs mcp requires --stdio or --http", json!({}), &started);
+                return fail(out, pretty, "mcp", "INVALID_ARGUMENT", "hifs mcp requires --stdio or --http", json!({}), &started);
             }
             config.allow_edit = allow_edit;
             config.overwrite = allow_overwrite;
@@ -2365,7 +2365,7 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             };
             match hifishifter_mcp::server::bind_local(port) {
                 Ok((listener, bound)) => {
-                    let _ = writeln!(err, "hfs mcp listening on http://{bound}/mcp");
+                    let _ = writeln!(err, "hifs mcp listening on http://{bound}/mcp");
                     match runtime.block_on(hifishifter_mcp::server::serve(
                         listener,
                         backend,
@@ -2402,7 +2402,7 @@ fn parse_loopback_http_addr(addr: &str) -> Result<u16, String> {
     let loopback = host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1";
     if !loopback {
         return Err(format!(
-            "hfs mcp --http only binds loopback addresses (127.0.0.1, ::1, localhost); got '{host}'"
+            "hifs mcp --http only binds loopback addresses (127.0.0.1, ::1, localhost); got '{host}'"
         ));
     }
     Ok(port)

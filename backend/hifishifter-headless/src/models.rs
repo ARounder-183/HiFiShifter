@@ -6,7 +6,7 @@
 //! directory from the executable location and runs the same shared-store
 //! resolution:
 //!
-//! - Windows: `<exe_dir>/../models` (installer and portable zip put hfs in `bin\`)
+//! - Windows: `<exe_dir>/../models` (installer and portable zip put hifs in `bin\`)
 //! - macOS:   `<exe_dir>/../Resources/models` (inside HiFiShifter.app)
 //! - Linux:   `<exe_dir>/../lib/HiFiShifter/models` (deb/rpm and AppImage)
 //!
@@ -30,17 +30,17 @@ pub struct ModelResolution {
 
 static RESOLUTION: OnceLock<ModelResolution> = OnceLock::new();
 
-/// Model directories to try, in order, relative to the `hfs` executable.
+/// Model directories to try, in order, relative to the `hifs` executable.
 fn bundle_model_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            // Windows installer / portable zip: <install>\bin\hfs.exe -> <install>\models.
+            // Windows installer / portable zip: <install>\bin\hifs.exe -> <install>\models.
             // (The app payload keeps models.json here; the weights live in the shared store.)
             candidates.push(dir.join("..").join("models"));
             // macOS .app: Contents/MacOS/hfs -> Contents/Resources/models.
             candidates.push(dir.join("..").join("Resources").join("models"));
-            // Linux deb/rpm/AppImage: /usr/bin/hifishifter-hfs -> /usr/lib/HiFiShifter/models.
+            // Linux deb/rpm/AppImage: /usr/bin/hifs -> /usr/lib/HiFiShifter/models.
             candidates.push(
                 dir.join("..").join("lib").join("HiFiShifter").join("models"),
             );
@@ -122,7 +122,7 @@ fn resolve(config: &HeadlessConfig) -> ModelResolution {
 
 /// Resolve and register the model directory once per process.
 ///
-/// Called by `hfs` at startup, before any command touches pitch analysis or the
+/// Called by `hifs` at startup, before any command touches pitch analysis or the
 /// vocoder.  Idempotent: the first call wins and later calls return the same
 /// snapshot.
 pub fn init(config: &HeadlessConfig) -> ModelResolution {
@@ -134,7 +134,7 @@ pub fn current() -> Option<ModelResolution> {
     RESOLUTION.get().cloned()
 }
 
-/// JSON status for `hfs describe` / `hfs_get_context.headless.models`.
+/// JSON status for `hifs describe` / `hfs_get_context.headless.models`.
 pub fn status_value() -> Value {
     match RESOLUTION.get() {
         None => json!({ "status": "unresolved" }),

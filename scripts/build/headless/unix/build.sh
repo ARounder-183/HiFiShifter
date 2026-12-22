@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
-# Build the headless `hfs` CLI for macOS / Linux.
+# Build the headless `hifs` CLI for macOS / Linux.
 #
 #     scripts/build/headless/unix/build.sh                      # host arch, release profile
 #     scripts/build/headless/unix/build.sh --profile=dist --out=DIR
 #     scripts/build/headless/unix/build.sh --universal --out=DIR  # macOS: lipo both slices
 #     scripts/build/headless/unix/build.sh --target=aarch64-apple-darwin
 #
-# The packaging scripts call this so every distribution carries an `hfs` built
+# The packaging scripts call this so every distribution carries an `hifs` built
 # from the same workspace revision as the App:
-#   Linux   AppImage usr/bin/hifishifter-hfs, deb/rpm /usr/bin/hifishifter-hfs
+#   Linux   AppImage usr/bin/hifs, deb/rpm /usr/bin/hifs
 #   macOS   HiFiShifter.app/Contents/MacOS/hfs (plus /usr/local/bin launcher in the pkg)
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -33,7 +33,7 @@ Usage: scripts/build/headless/unix/build.sh [options]
   --profile=release|dist|dev   cargo profile (default release)
   --target=TRIPLE              cross-compile for TRIPLE
   --universal                  macOS only: build arm64 + x86_64 and lipo
-  --out=DIR                    output directory for hfs (default dist/)
+  --out=DIR                    output directory for hifs (default dist/)
   -h, --help
 USAGE
 }
@@ -56,14 +56,14 @@ PROFILE_DIR="$PROFILE"
 [ "$PROFILE" = "dev" ] && PROFILE_DIR="debug"
 CARGO_TARGET_ROOT="${CARGO_TARGET_DIR:-$BACKEND_DIR/target}"
 
-# <target-or-empty>: build and print the path of the produced hfs binary.
+# <target-or-empty>: build and print the path of the produced hifs binary.
 build_one() {
     local target="$1" bin
     local -a args=(build --manifest-path "$BACKEND_DIR/Cargo.toml" -p hifishifter-headless --profile "$PROFILE" --locked)
     [ -n "$target" ] && args+=(--target "$target")
     CARGO_TERM_COLOR=never cargo "${args[@]}" 1>&2 || die "cargo build failed (profile $PROFILE, target ${target:-host})"
     bin="$CARGO_TARGET_ROOT${target:+/$target}/$PROFILE_DIR/hfs"
-    [ -f "$bin" ] || die "build succeeded but the hfs binary is missing: $bin"
+    [ -f "$bin" ] || die "build succeeded but the hifs binary is missing: $bin"
     printf '%s\n' "$bin"
 }
 

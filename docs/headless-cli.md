@@ -1,14 +1,14 @@
-# HiFiShifter 无头命令行（Headless CLI / `hfs`）
+# HiFiShifter 无头命令行（Headless CLI / `hifs`）
 
-无头命令行把 HiFiShifter 的离线内核、MCP 工具契约与编辑规划器原样搬进一个无窗口进程：`hfs` 命令行、`hfs batch` 批处理、`hfs mcp` MCP 服务共享同一套 `hifishifter-editor-service` 执行层与 `hifishifter-mcp-contract` 词表。本文件是人的权威手册，也可以用 `hfs guide cli` 在装有 `hfs` 的机器上阅读同一份正文。
+无头命令行把 HiFiShifter 的离线内核、MCP 工具契约与编辑规划器原样搬进一个无窗口进程：`hifs` 命令行、`hifs batch` 批处理、`hifs mcp` MCP 服务共享同一套 `hifishifter-editor-service` 执行层与 `hifishifter-mcp-contract` 词表。本文件是人的权威手册，也可以用 `hifs guide cli` 在装有 `hifs` 的机器上阅读同一份正文。
 
-Agent 入口：先运行 `hfs guide agent`。它是与当前二进制同版本的通用操作协议（源文件：[Agent 协议](headless-agent-protocol.md)），只规定循环、字段读取与错误处理，不包含任务配方。本手册继续作为完整人类参考。
+Agent 入口：先运行 `hifs guide agent`。它是与当前二进制同版本的通用操作协议（源文件：[Agent 协议](headless-agent-protocol.md)），只规定循环、字段读取与错误处理，不包含任务配方。本手册继续作为完整人类参考。
 
 ## 5 分钟：第一条脚本
 
-前提：`hfs` 已在 PATH 中（见「安装与 PATH」），有一段人声 `D:/in/voice.wav`，模型库已安装。
+前提：`hifs` 已在 PATH 中（见「安装与 PATH」），有一段人声 `D:/in/voice.wav`，模型库已安装。
 
-只处理一个音频文件（不需要先建工程）：用 `hfs process <INPUT> --output <OUTPUT> --recipe <FILE>` 和一份 `hfs-process/1` 配方，完整示例与包装脚本见 [脚本指南](headless-scripting.md)（`hfs guide scripting`）。
+只处理一个音频文件（不需要先建工程）：用 `hifs process <INPUT> --output <OUTPUT> --recipe <FILE>` 和一份 `hfs-process/1` 配方，完整示例与包装脚本见 [脚本指南](headless-scripting.md)（`hifs guide scripting`）。
 
 PowerShell：
 
@@ -17,7 +17,7 @@ $work = "D:/work/voice"
 New-Item -ItemType Directory -Force $work | Out-Null
 
 # 1) 新建工程
-hfs project new "$work/voice.hshp" --name voice --bpm 120 --project-sec 30
+hifs project new "$work/voice.hshp" --name voice --bpm 120 --project-sec 30
 
 # 2) 写一个 operations 数组：建轨、导入、拉平到 C4（MIDI 60）
 @'
@@ -30,13 +30,13 @@ hfs project new "$work/voice.hshp" --name voice --bpm 120 --project-sec 30
 '@ | Set-Content -Encoding utf8 "$work/ops.json"
 
 # 3) 应用并保存（省略 --expected-revision = 以打开的文件为准）
-hfs edit "$work/voice.hshp" --operations "$work/ops.json" --save
+hifs edit "$work/voice.hshp" --operations "$work/ops.json" --save
 
 # 4) 渲染并写输出清单
-hfs render "$work/voice.hshp" --tracks all --output "$work/voice.wav" --manifest "$work/voice.outputs.json"
+hifs render "$work/voice.hshp" --tracks all --output "$work/voice.wav" --manifest "$work/voice.outputs.json"
 
 # 5) 校验导出结果
-hfs verify "$work/voice.outputs.json"
+hifs verify "$work/voice.outputs.json"
 ```
 
 bash：
@@ -44,16 +44,16 @@ bash：
 ```bash model-required
 WORK="$HOME/work/voice"
 mkdir -p "$WORK"
-hfs project new "$WORK/voice.hshp" --name voice --bpm 120 --project-sec 30
+hifs project new "$WORK/voice.hshp" --name voice --bpm 120 --project-sec 30
 cat > "$WORK/ops.json" <<'JSON'
 [
   { "kind": "create_track", "client_id": "voice", "name": "Voice", "compose_enabled": true },
   { "kind": "import_clip", "client_id": "clip", "track_id": "voice", "path": "/in/voice.wav", "start_sec": 0 }
 ]
 JSON
-hfs edit "$WORK/voice.hshp" --operations "$WORK/ops.json" --save
-hfs render "$WORK/voice.hshp" --tracks all --output "$WORK/voice.wav" --manifest "$WORK/voice.outputs.json"
-hfs verify "$WORK/voice.outputs.json"
+hifs edit "$WORK/voice.hshp" --operations "$WORK/ops.json" --save
+hifs render "$WORK/voice.hshp" --tracks all --output "$WORK/voice.wav" --manifest "$WORK/voice.outputs.json"
+hifs verify "$WORK/voice.outputs.json"
 ```
 
 每一步的 stdout 都是一个 JSON 信封（`schema: "hfs-headless/1"`）：成功看外层 `ok`，失败先看 `code`、`details.reason` 与 `details.remedies[]`；`message` 与 `hint` 只作可读说明。预演（`--dry-run` / `batch --check`）的 `result.preflight.verdict` 说明证明得有多完整，`result.preflight.action` 才是执行决定。把 `... | ConvertFrom-Json`（PowerShell）或 `| jq`（bash）接在后面即可。
@@ -62,26 +62,26 @@ hfs verify "$WORK/voice.outputs.json"
 
 | 概念 | 一句话 | 例子 |
 | --- | --- | --- |
-| 工程文件 | `.hshp` 工程 | `hfs query song.hshp --kind timeline` |
-| revision | 内容派生指纹 `hfs1:<16 位十六进制>`，跨进程稳定 | `project.revision`（来自 `hfs query`） |
+| 工程文件 | `.hshp` 工程 | `hifs query song.hshp --kind timeline` |
+| revision | 内容派生指纹 `hfs1:<16 位十六进制>`，跨进程稳定 | `project.revision`（来自 `hifs query`） |
 | 操作（operation） | `hfs_edit.operations[]` 的一项 | `{"kind":"transform_curve",...}` |
 | 查询类型（query kind） | `hfs_query.kind` 的 18 个取值 | `--kind clips` |
 | 工作区（workspace） | 相对路径基准与默认可写根 | `--workspace D:/work` |
 
-- **revision 是内容指纹**：同样的时间线 + 同样的音频设置得到同一个 revision。`hfs query` 的 `project.revision` 与 `result.revision` 是同一个值。
-- **省略 `--expected-revision` 的单次 `hfs edit` 是安全的**：CLI 会把「打开时读到的 revision」作为 CAS 基准（结果里 `expected_revision_source: "open"`）。要跨进程「先读后改」时，显式传 `--expected-revision <revision>`。
+- **revision 是内容指纹**：同样的时间线 + 同样的音频设置得到同一个 revision。`hifs query` 的 `project.revision` 与 `result.revision` 是同一个值。
+- **省略 `--expected-revision` 的单次 `hifs edit` 是安全的**：CLI 会把「打开时读到的 revision」作为 CAS 基准（结果里 `expected_revision_source: "open"`）。要跨进程「先读后改」时，显式传 `--expected-revision <revision>`。
 - **client_id 只在本次请求内有效**：同一请求里可以用 `client_id` 当别名（例如 `create_track` 的 `client_id: "voice"` 之后用 `track_id: "voice"`）；提交后看 `created_ids`（`client_id` → 实际 id）。跨请求要用实际 id。
-- **覆盖是一道开关**：CLI 上 `--overwrite` 或请求里的 `overwrite: true` 任一个即可（单门）。`hfs mcp` 仍要启动参数 `--allow-overwrite` 加请求字段两道门。
+- **覆盖是一道开关**：CLI 上 `--overwrite` 或请求里的 `overwrite: true` 任一个即可（单门）。`hifs mcp` 仍要启动参数 `--allow-overwrite` 加请求字段两道门。
 - **workspace 是相对路径基准**：`--workspace` 同时是默认可写根；`--allow-write` 追加可写根，`--allow-read` 只给读权限。CLI 上显式写出的输出路径（`--output`、`--save-as`、`--manifest`、`--report`、请求里的输出字段）自动获得写权限。
-- **operation kind 与 MCP tool 是两套名字**：`transform_curve` 这类是 `hfs_edit.operations[].kind`（用 `hfs describe --operation <KIND>` 查）；`hfs_edit` 是共享 MCP 工具名（用 `hfs tool schema <NAME>` 或 `hfs describe --tool <NAME>` 查）。把工具名交给 `--operation` 会得到 `details.reason: "operation_name_is_tool"`，并指向正确的查询命令。
-- **显式输出路径用绝对路径**：`--output`、`--save-as`、`--manifest`、`--report`、`hfs project new <PATH>` 以及请求里的输出/文件路径参数都按绝对本地路径检查；相对路径不会按 cwd 或 workspace 偷偷补全，会得到 `MCP_PATH_NOT_ALLOWED`（`details.reason` 如 `relative_path`）。`--request` / `--operations` 输入文件、`--workspace` 自身可以相对当前目录；批处理里的相对工具路径按清单的 workspace 解析（见「批处理」）。
-- **预演结果有独立判据**：`hfs edit --dry-run` 与 `hfs batch --check` 的 `result.preflight.verdict` 只有 `passed` 表示已通过当前规划器检查；`blocked` 是已知阻断，`incomplete` 是未能证明（不是 passed）。执行决定看 `result.preflight.action`：`execute`（直接提交）、`execute_and_verify`（可提交，按 `unverified_steps` 执行后逐项验证）、`fix_first`（不得提交，先修 `errors[].details.remedies`）。失败时的稳定原因是 `details.reason`，可执行修复在 `details.remedies[]`。
+- **operation kind 与 MCP tool 是两套名字**：`transform_curve` 这类是 `hfs_edit.operations[].kind`（用 `hifs describe --operation <KIND>` 查）；`hfs_edit` 是共享 MCP 工具名（用 `hifs tool schema <NAME>` 或 `hifs describe --tool <NAME>` 查）。把工具名交给 `--operation` 会得到 `details.reason: "operation_name_is_tool"`，并指向正确的查询命令。
+- **显式输出路径用绝对路径**：`--output`、`--save-as`、`--manifest`、`--report`、`hifs project new <PATH>` 以及请求里的输出/文件路径参数都按绝对本地路径检查；相对路径不会按 cwd 或 workspace 偷偷补全，会得到 `MCP_PATH_NOT_ALLOWED`（`details.reason` 如 `relative_path`）。`--request` / `--operations` 输入文件、`--workspace` 自身可以相对当前目录；批处理里的相对工具路径按清单的 workspace 解析（见「批处理」）。
+- **预演结果有独立判据**：`hifs edit --dry-run` 与 `hifs batch --check` 的 `result.preflight.verdict` 只有 `passed` 表示已通过当前规划器检查；`blocked` 是已知阻断，`incomplete` 是未能证明（不是 passed）。执行决定看 `result.preflight.action`：`execute`（直接提交）、`execute_and_verify`（可提交，按 `unverified_steps` 执行后逐项验证）、`fix_first`（不得提交，先修 `errors[].details.remedies`）。失败时的稳定原因是 `details.reason`，可执行修复在 `details.remedies[]`。
 
 ## 命令参考
 
 全局旗标对每个子命令都生效：
 
-界面文案跟随 `--lang`（或 `HIFISHIFTER_LANG`、已保存的 App 语言、系统语言）：`--help`、`hint`、`warnings` 与 `hfs describe` 的摘要会翻译成上述五种语言；`code`、`message` 与 JSON 字段名保持英文（机器契约）。`hfs describe.locale` 报告当前语言。
+界面文案跟随 `--lang`（或 `HIFISHIFTER_LANG`、已保存的 App 语言、系统语言）：`--help`、`hint`、`warnings` 与 `hifs describe` 的摘要会翻译成上述五种语言；`code`、`message` 与 JSON 字段名保持英文（机器契约）。`hifs describe.locale` 报告当前语言。
 
 CLI 文案采用稳定键值：`backend/hifishifter-headless/locales/` 下的五份目录共享同一组 `cli.*` 键；中文源文案放在 `zh-CN.json`，新增 help/提示必须添加键并同步五语，不允许在源码里直接写新的用户可见文案。
 
@@ -103,7 +103,7 @@ CLI 文案采用稳定键值：`backend/hifishifter-headless/locales/` 下的五
 ### describe
 
 ```text synopsis
-hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check] [--brief]
+hifs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check] [--brief]
 ```
 
 - `--tool <NAME>`：只显示一个 MCP 工具的输入 Schema。
@@ -111,18 +111,18 @@ hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schema
 - `--query-kind <KIND>`：按名字查看一个 `hfs_query` 查询类型：字段与示例。
 - `--with-schemas`：在 `tools[]` 中内联完整输入 Schema（约 88 KB）。
 - `--check`：只读环境检查，报告 `workspace_exists` / `workspace_writable` / `models` / `settings`（不创建目录）。
-- `--brief`：只返回精简投影（`schema` / `protocol_version` / `version` / `commit` / `commitShort` / `dirty` / `surface` / `agent_contract` / `guide_topics` / `limits`，带 `--check` 时再加 `check`），并带 `brief:true` 与 `omitted[]`（被省去的顶层键）。与 `--tool` / `--operation` / `--query-kind` / `--with-schemas` 互斥。`hfs describe --check --brief` 小于 6 KB。
+- `--brief`：只返回精简投影（`schema` / `protocol_version` / `version` / `commit` / `commitShort` / `dirty` / `surface` / `agent_contract` / `guide_topics` / `limits`，带 `--check` 时再加 `check`），并带 `brief:true` 与 `omitted[]`（被省去的顶层键）。与 `--tool` / `--operation` / `--query-kind` / `--with-schemas` 互斥。`hifs describe --check --brief` 小于 6 KB。
 
-`hfs describe` 还返回 `agent_contract`（协议版本、`hfs guide agent` 入口、循环阶段名、失败字段名、预演 `verdict` / `action` / `unverified_steps` 的字段路径）、`guide_topics`、`paths`（workspace / models_dir / config_dir）、`settings`（source / digest / applied）、`capabilities`、`command_details`、`error_code_details`（每个错误码的 `exit_class` 与 `retryable`）。`--operation` 的详情还带 `inspect[]` 只读导航提示（例如先看 `hfs capabilities` 或 `hfs query`，最后回到 `hfs edit --dry-run`）；它们不是另一份前置条件表。
+`hifs describe` 还返回 `agent_contract`（协议版本、`hifs guide agent` 入口、循环阶段名、失败字段名、预演 `verdict` / `action` / `unverified_steps` 的字段路径）、`guide_topics`、`paths`（workspace / models_dir / config_dir）、`settings`（source / digest / applied）、`capabilities`、`command_details`、`error_code_details`（每个错误码的 `exit_class` 与 `retryable`）。`--operation` 的详情还带 `inspect[]` 只读导航提示（例如先看 `hifs capabilities` 或 `hifs query`，最后回到 `hifs edit --dry-run`）；它们不是另一份前置条件表。
 
 `--operation` 对曲线类操作（`write_curve` / `restore_curve` / `transform_curve` / `set_param_blocks`）顶层带 `frame_period_ms`；`write_curve` 的 `field_notes` 写明 5 ms 帧期、逐帧语义、区间外不变与 200000 帧上限，`transform_curve` 的 `field_notes` 写明 `include_unvoiced`。
 
-`hfs describe --operation hfs_edit` 会因为 `hfs_edit` 是工具名而失败：读 `details.reason` / `details.tool_schema_command`，改用 `hfs describe --tool hfs_edit` 或 `hfs tool schema hfs_edit`。
+`hifs describe --operation hfs_edit` 会因为 `hfs_edit` 是工具名而失败：读 `details.reason` / `details.tool_schema_command`，改用 `hifs describe --tool hfs_edit` 或 `hifs tool schema hfs_edit`。
 
 ### capabilities
 
 ```text synopsis
-hfs capabilities <PROJECT> [--track <ID>] [--summary]
+hifs capabilities <PROJECT> [--track <ID>] [--summary]
 ```
 
 用 `hfs-headless/1` 信封包装与 `hfs_get_edit_capabilities` 相同的运行时结果。`--track` 只看一个根轨或子轨，`--summary` 返回精简摘要。每个参数的 `writable`、`disabled_reason`、`remedies[]` 与 `effective_algorithm` 都来自当前工程的同一份校验器；这是读取状态，不是另一套规则。
@@ -130,7 +130,7 @@ hfs capabilities <PROJECT> [--track <ID>] [--summary]
 ### validate
 
 ```text synopsis
-hfs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render]
+hifs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render]
 ```
 
 只读结构/媒体校验；`findings[]` 稳定排序。有 error 时 `ok:false`、`code:"VALIDATION_FAILED"`、退出码 3。`--check-media` 检查引用媒体存在，`--check-hashes` 检查哈希，`--strict` 把 warning 当失败，`--for-render` 额外检查可渲染性。
@@ -138,7 +138,7 @@ hfs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render
 ### probe
 
 ```text synopsis
-hfs probe <PATH>
+hifs probe <PATH>
 ```
 
 音频文件返回 `kind:"audio"`（采样率、声道、帧数、时长）；工程文件返回 `kind:"project"`（名字、版本、轨道数、clip 数）。
@@ -146,8 +146,8 @@ hfs probe <PATH>
 ### query
 
 ```text synopsis
-hfs query <PROJECT> --kind KIND [options]
-hfs query <PROJECT> --request query.json
+hifs query <PROJECT> --kind KIND [options]
+hifs query <PROJECT> --request query.json
 ```
 
 | 旗标 | 含义 |
@@ -180,15 +180,15 @@ hfs query <PROJECT> --request query.json
 
 `--start-frame` / `--frame-count` 与 `--start-sec` / `--end-sec` 互斥；`--request` 与所有快捷字段互斥。
 
-`hfs query --kind curve` 在 `analysis_pending: true` 时于 `result.hint` 给出下一步：用 `hfs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` 触发并等待分析，再查询（`ok` 不变）。
+`hifs query --kind curve` 在 `analysis_pending: true` 时于 `result.hint` 给出下一步：用 `hifs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` 触发并等待分析，再查询（`ok` 不变）。
 
 ### wait-ready
 
 ```text synopsis
-hfs wait-ready <PROJECT> --target TARGET [--track-id ID]... [--clip-id ID]... [--root-track-id ID] [--timeout-ms MS]
+hifs wait-ready <PROJECT> --target TARGET [--track-id ID]... [--clip-id ID]... [--root-track-id ID] [--timeout-ms MS]
 ```
 
-`hfs_wait_ready` 的一等入口。`--target` 取 `pitch-analysis` / `clip-render` / `gui-view`；headless 下 `pitch-analysis` 会同步触发并等待分析收敛。返回与 `hfs_wait_ready` 相同的 `{ok, ready, timed_out, elapsed_ms, revision, status}`。`hfs query --kind curve` 返回 `analysis_pending: true` 时，用它触发并等待分析，再查询。
+`hfs_wait_ready` 的一等入口。`--target` 取 `pitch-analysis` / `clip-render` / `gui-view`；headless 下 `pitch-analysis` 会同步触发并等待分析收敛。返回与 `hfs_wait_ready` 相同的 `{ok, ready, timed_out, elapsed_ms, revision, status}`。`hifs query --kind curve` 返回 `analysis_pending: true` 时，用它触发并等待分析，再查询。
 
 | 旗标 | 含义 |
 | --- | --- |
@@ -201,8 +201,8 @@ hfs wait-ready <PROJECT> --target TARGET [--track-id ID]... [--clip-id ID]... [-
 ### edit
 
 ```text synopsis
-hfs edit <PROJECT> --operations ops.json [--save | --save-as PATH] [--dry-run] [--expected-revision REV]
-hfs edit <PROJECT> --request edit.json
+hifs edit <PROJECT> --operations ops.json [--save | --save-as PATH] [--dry-run] [--expected-revision REV]
+hifs edit <PROJECT> --request edit.json
 ```
 
 | 旗标 | 含义 |
@@ -229,14 +229,14 @@ hfs edit <PROJECT> --request edit.json
 `--operations` 从 stdin 读：
 
 ```bash illustrative
-cat ops.json | hfs edit song.hshp --operations - --save
+cat ops.json | hifs edit song.hshp --operations - --save
 ```
 
 ### render
 
 ```text synopsis
-hfs render <PROJECT> --tracks all --output out.wav [--start-sec S] [--end-sec E] [--manifest PATH]
-hfs render <PROJECT> --request export.json
+hifs render <PROJECT> --tracks all --output out.wav [--start-sec S] [--end-sec E] [--manifest PATH]
+hifs render <PROJECT> --request export.json
 ```
 
 | 旗标 | 含义 |
@@ -253,14 +253,14 @@ hfs render <PROJECT> --request export.json
 | `--manifest <PATH>` | 把输出清单（`hfs-headless-outputs/1`）写到该路径 |
 | `--no-prepare-render` | 跳过导出前的同步 clip 渲染准备（严格两步：先 `wait-ready`） |
 
-`hfs render` 默认在 `apply_pitch_edit` 为 true 时先在同一进程里做一次与 `hfs wait-ready --target clip-render` 相同的同步准备：一次性 CLI 进程无法复用另一个进程的渲染缓存，否则「先 wait-ready 再 render」必然 `RENDER_NOT_READY`。传 `--no-prepare-render` 可关闭这一自动准备（需要严格分离等待与导出的调用方）。`timeout_ms` 是等待预算，不会否定已经完成的同步渲染。
+`hifs render` 默认在 `apply_pitch_edit` 为 true 时先在同一进程里做一次与 `hifs wait-ready --target clip-render` 相同的同步准备：一次性 CLI 进程无法复用另一个进程的渲染缓存，否则「先 wait-ready 再 render」必然 `RENDER_NOT_READY`。传 `--no-prepare-render` 可关闭这一自动准备（需要严格分离等待与导出的调用方）。`timeout_ms` 是等待预算，不会否定已经完成的同步渲染。
 
-`--tracks all` 展开为「所有有 clip 的根轨」；`--tracks audible` 再按 muted/solo 规则筛出可听根轨（muted 根轨被排除）。`compose_enabled` 只控制合成，不等同于是否参与音频混音 —— 要在结果里核对应看 `participating_track_details[]`（`{id,name,root_id,role,compose_enabled,muted,contributes_audio}`）与 `excluded_tracks[]`；请求里可用 `track_selection: {scope:"ids"|"all"|"audible", include_muted:true}` 显式选择：`scope:"all"`/`"audible"` 时不传 `track_ids` 也能工作（`all` 为所有有 clip 的根轨，`audible` 再按 muted/solo 过滤）；只有 `scope:"ids"` 或省略 `track_selection` 时才必须给非空 `track_ids`（`scope:"ids"` 显式选中 muted 轨时结果里会标 `muted:true`）。默认终点是 `max(最后 clip 末尾, project_sec)`；当终点超过最后 clip 的末尾时，`warnings[]` 会有一条 `EMPTY_TAIL`（提示用 `--end-sec` 截掉静音尾巴）。`--manifest` 写的是与批处理报告 `outputs[]` 同构的输出清单，可直接交给 `hfs verify`。
+`--tracks all` 展开为「所有有 clip 的根轨」；`--tracks audible` 再按 muted/solo 规则筛出可听根轨（muted 根轨被排除）。`compose_enabled` 只控制合成，不等同于是否参与音频混音 —— 要在结果里核对应看 `participating_track_details[]`（`{id,name,root_id,role,compose_enabled,muted,contributes_audio}`）与 `excluded_tracks[]`；请求里可用 `track_selection: {scope:"ids"|"all"|"audible", include_muted:true}` 显式选择：`scope:"all"`/`"audible"` 时不传 `track_ids` 也能工作（`all` 为所有有 clip 的根轨，`audible` 再按 muted/solo 过滤）；只有 `scope:"ids"` 或省略 `track_selection` 时才必须给非空 `track_ids`（`scope:"ids"` 显式选中 muted 轨时结果里会标 `muted:true`）。默认终点是 `max(最后 clip 末尾, project_sec)`；当终点超过最后 clip 的末尾时，`warnings[]` 会有一条 `EMPTY_TAIL`（提示用 `--end-sec` 截掉静音尾巴）。`--manifest` 写的是与批处理报告 `outputs[]` 同构的输出清单，可直接交给 `hifs verify`。
 
 ### preview
 
 ```text synopsis
-hfs preview <PROJECT> --request preview.json
+hifs preview <PROJECT> --request preview.json
 ```
 
 `--request` 是 `RenderPreviewRequest`（`--` 不是；`-` 从 stdin 读）。
@@ -270,21 +270,21 @@ hfs preview <PROJECT> --request preview.json
 | `--request <FILE>` | 完整 `RenderPreviewRequest` JSON；`-` 从 stdin 读 |
 | `--no-prepare-render` | 跳过预览前的同步 clip 渲染准备（严格两步：先 `wait-ready`） |
 
-与 `hfs render` 相同，`hfs preview` 在 `apply_pitch_edit` 为 true 时默认先做一次同步 clip 渲染准备；`--no-prepare-render` 关闭。
+与 `hifs render` 相同，`hifs preview` 在 `apply_pitch_edit` 为 true 时默认先做一次同步 clip 渲染准备；`--no-prepare-render` 关闭。
 
 ### project new
 
 ```text synopsis
-hfs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC] [--base-scale KEY] [--beats-per-bar N]
+hifs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC] [--base-scale KEY] [--beats-per-bar N]
 ```
 
 ### batch
 
 ```text synopsis
-hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] [--check [--summary] [--max-errors N]]
+hifs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] [--check [--summary] [--max-errors N]]
 ```
 
-- `--jobs <N>`：并行 worker 数，1..=8（默认 1）；`--check` 同样按此并行，输出顺序与串行一致。`hfs batch` 作用域内 FCPE 音高分析最多使用 4 个会话（进程默认 1 个），所以含 pitch 分析的 `--check` 也随 `--jobs` 加速。
+- `--jobs <N>`：并行 worker 数，1..=8（默认 1）；`--check` 同样按此并行，输出顺序与串行一致。`hifs batch` 作用域内 FCPE 音高分析最多使用 4 个会话（进程默认 1 个），所以含 pitch 分析的 `--check` 也随 `--jobs` 加速。
 - `--fail-fast`：首个 job 失败（`--check` 下为首个 blocked job）后停止；未执行的 job 标 `skipped:true`（执行路径 `code:"BATCH_SKIPPED"`，`--check` 路径 `reason:"stopped_after_fail_fast"`）。
 - `--skip-blocked`：先按 `--check` 的同一语义预演全部 job；`verdict:"blocked"` 的 job 记 `skipped:true` / `code:"BATCH_SKIPPED"` / `details.reason:"blocked_by_preflight"`（`details.errors[]` 带原错误），其余 job 照常执行；`incomplete` 不跳过。`summary.skipped` 计入被跳过的 job，`ok:false`，退出 6。与 `--check` / `--fail-fast` 互斥。`report.status` 为 `ok` / `partial` / `failed`；0 failed + ≥1 skipped 时顶层 `code` 是 `BATCH_PARTIAL`（message 以 “batch completed:” 开头），只有 `failed > 0` 才是 `BATCH_FAILED`。
 - `--report <PATH>`：把 `hfs-headless-report/1` 另存到该路径。它是裸报告（不是 CLI 信封）：顶层是 `schema` / `ok` / `summary` / `jobs[]`，读 `j.summary` 与 `j.jobs[]`，不要读 `j.result.summary`。
@@ -297,52 +297,52 @@ hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] [
 ### process
 
 ```text synopsis
-hfs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
+hifs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
 ```
 
 - `<INPUT>`：音频路径；相对路径按当前目录解析，进程内转为绝对路径。
 - `--output <PATH>`：输出音频路径，必须与输入不同；格式可由扩展名推断。
 - `--recipe <FILE>`：`hfs-process/1` JSON 配方（`-` 从 stdin 读）。
-- `--check`：只读预演，不创建工程、临时文件或输出；`result.preflight` 与 `hfs batch --check` 同形。
+- `--check`：只读预演，不创建工程、临时文件或输出；`result.preflight` 与 `hifs batch --check` 同形。
 - 全局 `--overwrite` 是单门：输出已存在时默认 `MCP_OVERWRITE_DENIED`，加 `--overwrite` 才覆盖。
 
-`hfs process` 把配方编译成内存中的 one-job `hfs-headless-batch/1`：自动 `create_track(client_id="main")` → `import_clip(path="{{input.path}}")` → `set_project_length(seconds="{{input.duration_sec}}")` → 你的 `operations` → `hfs_wait_ready` → `hfs_export_audio`。`vars` 与 `hfs batch` 共用同一表达式数组；成功结果含 `input`、`vars`、`operation_receipts`、`output`（`OutputRecord`）与可选的 `peak_guard`。`output` 支持 `format` / `sample_rate` / `quality` / `track_selection` / `start_sec` / `end_sec` / `apply_pitch_edit` / `peak_guard_dbfs` 等 `hfs_export_audio` 字段。`output.peak_guard_dbfs`（`-60.0..=0.0`）在混音后按实测峰值做一次线性衰减（只衰减不提升），回执在 `result.output.peak_guard`（`target_dbfs` / `peak_before_dbfs` / `peak_after_dbfs` / `applied_gain_db` / `clipped_after`）；共享导出请求 `ExportAudioRequest` 的字段同名。完整配方与包装脚本见 [脚本指南](headless-scripting.md)（`hfs guide scripting`）。
+`hifs process` 把配方编译成内存中的 one-job `hfs-headless-batch/1`：自动 `create_track(client_id="main")` → `import_clip(path="{{input.path}}")` → `set_project_length(seconds="{{input.duration_sec}}")` → 你的 `operations` → `hfs_wait_ready` → `hfs_export_audio`。`vars` 与 `hifs batch` 共用同一表达式数组；成功结果含 `input`、`vars`、`operation_receipts`、`output`（`OutputRecord`）与可选的 `peak_guard`。`output` 支持 `format` / `sample_rate` / `quality` / `track_selection` / `start_sec` / `end_sec` / `apply_pitch_edit` / `peak_guard_dbfs` 等 `hfs_export_audio` 字段。`output.peak_guard_dbfs`（`-60.0..=0.0`）在混音后按实测峰值做一次线性衰减（只衰减不提升），回执在 `result.output.peak_guard`（`target_dbfs` / `peak_before_dbfs` / `peak_after_dbfs` / `applied_gain_db` / `clipped_after`）；共享导出请求 `ExportAudioRequest` 的字段同名。完整配方与包装脚本见 [脚本指南](headless-scripting.md)（`hifs guide scripting`）。
 
 ### verify
 
 ```text synopsis
-hfs verify <REPORT|OUTPUTS_MANIFEST> [--deep]
+hifs verify <REPORT|OUTPUTS_MANIFEST> [--deep]
 ```
 
-接受 `hfs-headless-report/1`（批处理报告）与 `hfs-headless-outputs/1`（`hfs render --manifest` 的输出清单）两种清单。逐项核对 `bytes` / `sha256`；`--deep` 按 `format`（缺失时按扩展名）分派：WAV 走 hound 头检查，FLAC 解析 STREAMINFO，MP3 解析 MPEG 帧头（不做有损 padding 的逐帧相等比较）；未知格式报 `UNSUPPORTED_OUTPUT_FORMAT`。削波输出会在 `result.warnings[]` 里给 `OUTPUT_CLIPPED`（不是失败）；输出记录没有 `clipped` 字段时，`--deep` 会扫描 WAV PCM 计算 clipped/peak（`clipping_source:"pcm_scan"`），无法扫描的 FLAC/MP3 则给 `CLIPPING_UNVERIFIED`，不再把未知当 0。`result.clipping_coverage.clipped` 为 `complete` / `partial` / `not_checked`。有失败时 `code:"VALIDATION_FAILED"`、`result.failures[]`、退出 3。其他 JSON 报 `INVALID_ARGUMENT`。
+接受 `hfs-headless-report/1`（批处理报告）与 `hfs-headless-outputs/1`（`hifs render --manifest` 的输出清单）两种清单。逐项核对 `bytes` / `sha256`；`--deep` 按 `format`（缺失时按扩展名）分派：WAV 走 hound 头检查，FLAC 解析 STREAMINFO，MP3 解析 MPEG 帧头（不做有损 padding 的逐帧相等比较）；未知格式报 `UNSUPPORTED_OUTPUT_FORMAT`。削波输出会在 `result.warnings[]` 里给 `OUTPUT_CLIPPED`（不是失败）；输出记录没有 `clipped` 字段时，`--deep` 会扫描 WAV PCM 计算 clipped/peak（`clipping_source:"pcm_scan"`），无法扫描的 FLAC/MP3 则给 `CLIPPING_UNVERIFIED`，不再把未知当 0。`result.clipping_coverage.clipped` 为 `complete` / `partial` / `not_checked`。有失败时 `code:"VALIDATION_FAILED"`、`result.failures[]`、退出 3。其他 JSON 报 `INVALID_ARGUMENT`。
 
 ### tool
 
 ```text synopsis
-hfs tool list
-hfs tool schema <NAME>
-hfs tool call <NAME> [--project PATH] [--request FILE]
+hifs tool list
+hifs tool schema <NAME>
+hifs tool call <NAME> [--project PATH] [--request FILE]
 ```
 
-`hfs tool` 是 26 个共享 MCP 工具的逃生口。`hfs tool call` 的 `--request` 是工具参数 JSON（`-` 从 stdin 读），`--project` 先打开该工程（只读根）。
+`hifs tool` 是 26 个共享 MCP 工具的逃生口。`hifs tool call` 的 `--request` 是工具参数 JSON（`-` 从 stdin 读），`--project` 先打开该工程（只读根）。
 
-`hfs_wait_ready` 的 `targets` 是字符串数组（`pitch_analysis` / `clip_render` / `gui_view` 中可用的值），`track_ids` / `clip_ids` 也是数组；`root_track_id` 是单个字符串，不是数组。完整字段见 `hfs tool schema hfs_wait_ready`，不要凭印象拼类型。
+`hfs_wait_ready` 的 `targets` 是字符串数组（`pitch_analysis` / `clip_render` / `gui_view` 中可用的值），`track_ids` / `clip_ids` 也是数组；`root_track_id` 是单个字符串，不是数组。完整字段见 `hifs tool schema hfs_wait_ready`，不要凭印象拼类型。
 
 `hfs_history` 的 `action`（`undo` / `redo`）与 `position`（`hfs_query --kind history` 的 `position`，0 起始状态下标）必须恰好给一个；同时给或都不给返回 `INVALID_ARGUMENT`。越界或等于当前位置返回 `HISTORY_POSITION_INVALID`（`details` 有 `target_position`、`current_position`），目标状态没有快照返回 `HISTORY_SNAPSHOT_MISSING`；跨人类/导入步骤仍需 `allow_human_undo: true`。
 
 ### guide
 
 ```text synopsis
-hfs guide [TOPIC]
+hifs guide [TOPIC]
 ```
 
-打印内嵌指南（Markdown）。无主题时逐行列出主题，`agent` 排第一；`hfs guide agent` 打印通用 Agent 协议，`hfs guide cli` 打印本手册，`hfs guide headless` 打印 Agent 摘要，`hfs guide scripting` 打印脚本指南（`docs/headless-scripting.md`）。
+打印内嵌指南（Markdown）。无主题时逐行列出主题，`agent` 排第一；`hifs guide agent` 打印通用 Agent 协议，`hifs guide cli` 打印本手册，`hifs guide headless` 打印 Agent 摘要，`hifs guide scripting` 打印脚本指南（`docs/headless-scripting.md`）。
 
 ### mcp
 
 ```text synopsis
-hfs mcp --stdio [--project PATH] [--allow-edit] [--allow-overwrite]
-hfs mcp --http 127.0.0.1:9000
+hifs mcp --stdio [--project PATH] [--allow-edit] [--allow-overwrite]
+hifs mcp --http 127.0.0.1:9000
 ```
 
 - `--stdio`：stdio 传输（推荐）。
@@ -354,13 +354,13 @@ hfs mcp --http 127.0.0.1:9000
 ### version
 
 ```text synopsis
-hfs version        # JSON 信封
-hfs --version      # clap 文本
+hifs version        # JSON 信封
+hifs --version      # clap 文本
 ```
 
 ## 输出与退出码
 
-除 `hfs guide`（Markdown）、`hfs mcp`（MCP 帧）与 `--help` / `--version`（clap 文本）外，stdout 只有一个 JSON 信封，诊断信息走 stderr。
+除 `hifs guide`（Markdown）、`hifs mcp`（MCP 帧）与 `--help` / `--version`（clap 文本）外，stdout 只有一个 JSON 信封，诊断信息走 stderr。
 
 成功信封：
 
@@ -386,7 +386,7 @@ hfs --version      # clap 文本
   "code": "REVISION_CONFLICT",
   "message": "the project changed since the revision you supplied",
   "details": { "current_revision": "hfs1:..." },
-  "hint": "运行 hfs query <project> --kind timeline 读取 project.revision 后重试；省略 --expected-revision 时以打开的文件为准。",
+  "hint": "运行 hifs query <project> --kind timeline 读取 project.revision 后重试；省略 --expected-revision 时以打开的文件为准。",
   "warnings": [],
   "elapsed_ms": 3
 }
@@ -410,16 +410,16 @@ hfs --version      # clap 文本
 | 7 | unsupported | `MCP_HOST_CAPABILITY_UNAVAILABLE` |
 | 8 | internal | `INTERNAL_ERROR`、`EDITOR_TASK_FAILED`、`SERIALIZATION_FAILED` |
 
-每个错误码的 `exit_class` 与 `retryable` 可从 `hfs describe.error_code_details` 查到。脚本应看 `ok` / `code`，退出码用于粗分支。
+每个错误码的 `exit_class` 与 `retryable` 可从 `hifs describe.error_code_details` 查到。脚本应看 `ok` / `code`，退出码用于粗分支。
 
-缺少子命令的 `hfs` 调用（包括只带全局旗标，如 `hfs --pretty` 或 `hfs --lang en-US`）是用法错误：stdout 为 `INVALID_ARGUMENT` 失败信封（`details.reason:"missing_subcommand"`），stderr 为 usage 文本，退出 2。`hfs --help` / `hfs --version` 仍退出 0。
+缺少子命令的 `hifs` 调用（包括只带全局旗标，如 `hifs --pretty` 或 `hifs --lang en-US`）是用法错误：stdout 为 `INVALID_ARGUMENT` 失败信封（`details.reason:"missing_subcommand"`），stderr 为 usage 文本，退出 2。`hifs --help` / `hifs --version` 仍退出 0。
 
 ## 日志、进度与中断
 
 - `--log-level <LEVEL>` 把 `log` 记录以 JSON Lines 写到 stderr（`{"level":"info","target":"...","message":"..."}`）；stdout 仍只有一个 JSON 信封。四档与 App 相同：`off` / `low` / `medium` / `high`，默认 `low`。默认 `low` 只保留故障信号；ORT / FCPE 的会话构建、设备选择、烟测等启动诊断在 `medium` 才输出（真正的构建失败与降级仍是 `warn` / `error`）。
 - 日志同时写入共享日志目录（Windows `%LOCALAPPDATA%\HiFiShifter\logs`、macOS `~/Library/Logs/HiFiShifter`、Linux `$XDG_STATE_HOME/HiFiShifter/logs`）的 `hfs.log`：与 App / 插件共用 `hifishifter_kernel::logfile` 的行格式、会话头 / 会话尾（带版本号与 Commit）和 8 MiB × 3 轮转。`--log-file <PATH>` 可改路径，`--log-file=-` 关闭文件日志，`HIFISHIFTER_LOG_DIR` 可改目录；`--log-level off` 严格不产生日志（不建目录、不开文件）。
 - `--progress stderr` 在 stderr 写 JSON Lines 进度事件：`{"event":"start","command":"batch"}`、`{"event":"job_start","index":0,"id":"a"}`、`{"event":"job_finish","index":0,"id":"a","ok":true}`、`{"event":"finish","command":"batch","exit_code":0,"elapsed_ms":12}`。
-- Ctrl-C 设置与 `--timeout` 相同的协作取消标志：正在执行的请求返回 `MCP_CANCELLED`、`details.reason:"signal"`，退出码 1；`hfs mcp` 收到 Ctrl-C 会优雅停止服务。
+- Ctrl-C 设置与 `--timeout` 相同的协作取消标志：正在执行的请求返回 `MCP_CANCELLED`、`details.reason:"signal"`，退出码 1；`hifs mcp` 收到 Ctrl-C 会优雅停止服务。
 
 ## 批处理
 
@@ -454,7 +454,7 @@ hfs --version      # clap 文本
 
 整串占位符保留 JSON 类型（例如 `{{edit.created_track_ids}}` 是数组），嵌入字符串时转成文本。变量表只保存顶层字段：不支持数组下标、成员访问或表达式（`{{edit.created_track_ids.0}}` 不是合法变量）。前序步骤失败或未模拟时，依赖其结果的变量会让 `--check` 返回 `incomplete`，而不是猜一个值。
 
-`jobs[].vars`（`hfs process` 的顶层 `vars` 同形）是可选的有序表达式数组：每个元素是 `{ "name": ..., "value": ... }` 或 `{ "name": ..., "expr": ... }`，在读取 `input_audio` 头之后、第一步骤之前求值一次；表达式只能读 `input.*`、`job.*`、`workspace` 与前序 `vars.*`（不能读 `save_as` 结果）。步骤参数用 `{{vars.<name>}}` 引用，整串占位符保留 JSON 类型。`--check` 成功时每个 job 的 `resolved_vars` 给出确定值（`hfs process --check` 同时在 `result.vars` / `result.resolved_vars`）。语法、上限与 `batch_var_*` 错误见 [脚本指南](headless-scripting.md)。
+`jobs[].vars`（`hifs process` 的顶层 `vars` 同形）是可选的有序表达式数组：每个元素是 `{ "name": ..., "value": ... }` 或 `{ "name": ..., "expr": ... }`，在读取 `input_audio` 头之后、第一步骤之前求值一次；表达式只能读 `input.*`、`job.*`、`workspace` 与前序 `vars.*`（不能读 `save_as` 结果）。步骤参数用 `{{vars.<name>}}` 引用，整串占位符保留 JSON 类型。`--check` 成功时每个 job 的 `resolved_vars` 给出确定值（`hifs process --check` 同时在 `result.vars` / `result.resolved_vars`）。语法、上限与 `batch_var_*` 错误见 [脚本指南](headless-scripting.md)。
 
 示例：
 
@@ -487,14 +487,14 @@ hfs --version      # clap 文本
 ```
 
 ```text model-required
-hfs batch flatten.json --jobs 2 --report D:/work/flatten.report.json
-hfs verify flatten.report.json
+hifs batch flatten.json --jobs 2 --report D:/work/flatten.report.json
+hifs verify flatten.report.json
 ```
 
-- `hfs batch --check` 做 schema 校验和内存语义预演：唯一 id、`input_audio` 可读、占位符、工具名与参数反序列化，然后对 `hfs_edit` 步骤按顺序调用与执行相同的 `draft::apply`。它不执行渲染/导出、不写报告、工程或目录。`result.preflight.verdict` 说明证明完整度，`result.preflight.action` 是执行决定；上面的示例含导出步骤，因此 `--check` 为 `incomplete` / `execute_and_verify`，不是 `passed` / `execute`。有 `blocked` 或 `incomplete` 时退出 4（`code` 分别为 `PREFLIGHT_BLOCKED` / `PREFLIGHT_INCOMPLETE`），`result.errors[]` / `unverified_steps[]` 列出原因；两项的每个条目都同时有 `job`（序号）与 `job_id`（清单 `id`）。`checked_steps` 只统计真正进入 `draft::apply` 语义模拟的 `hfs_edit` 步骤，只读工具步骤与未模拟步骤不计。
+- `hifs batch --check` 做 schema 校验和内存语义预演：唯一 id、`input_audio` 可读、占位符、工具名与参数反序列化，然后对 `hfs_edit` 步骤按顺序调用与执行相同的 `draft::apply`。它不执行渲染/导出、不写报告、工程或目录。`result.preflight.verdict` 说明证明完整度，`result.preflight.action` 是执行决定；上面的示例含导出步骤，因此 `--check` 为 `incomplete` / `execute_and_verify`，不是 `passed` / `execute`。有 `blocked` 或 `incomplete` 时退出 4（`code` 分别为 `PREFLIGHT_BLOCKED` / `PREFLIGHT_INCOMPLETE`），`result.errors[]` / `unverified_steps[]` 列出原因；两项的每个条目都同时有 `job`（序号）与 `job_id`（清单 `id`）。`checked_steps` 只统计真正进入 `draft::apply` 语义模拟的 `hfs_edit` 步骤，只读工具步骤与未模拟步骤不计。
 - `--check --summary` 的 `summary` 给出 `job_verdicts` / `step_verdicts` / `checked_steps` / `unverified_by_reason` / `skipped_jobs` 计数并删去 `jobs[]` / `preflight.unverified_steps[]`；`--max-errors N` 截断 `errors[]`（`errors_truncated` / `errors_total`）。
-- `--check --jobs N` 只改变耗时：`summary` 与逐 job 的顺序与串行一致；`hfs batch` 作用域内的 FCPE 会话池最多 4 个，pitch 分析随 `--jobs` 加速。`--check --fail-fast` 在首个 blocked job 后停止，未执行的 job 在 `jobs[]` 中标 `skipped:true` / `reason:"stopped_after_fail_fast"`（`verdict:"incomplete"`），并计入 `summary.skipped_jobs`。
-- 报告是 `hfs-headless-report/1`：`summary: {jobs, succeeded, failed, skipped}`；每个 job 有 `id`、`ok`、`steps[]`、`outputs[]`（失败时也有，含已产生的输出）、`elapsed_ms`；失败 job 还有 `code` / `message` / `details`。成功 step 的 `StepReport.operation_receipts` 复制该步结果的 `operation_receipts`（`curve_write` / `curve_transform`）：`frame_count` / `end_frame` / `range_sec` / `written_frames` / `skipped_unvoiced_frames` / `frame_period_ms`；`hfs edit --dry-run` 的 `result.operation_receipts` 是同一形状的预测。
+- `--check --jobs N` 只改变耗时：`summary` 与逐 job 的顺序与串行一致；`hifs batch` 作用域内的 FCPE 会话池最多 4 个，pitch 分析随 `--jobs` 加速。`--check --fail-fast` 在首个 blocked job 后停止，未执行的 job 在 `jobs[]` 中标 `skipped:true` / `reason:"stopped_after_fail_fast"`（`verdict:"incomplete"`），并计入 `summary.skipped_jobs`。
+- 报告是 `hfs-headless-report/1`：`summary: {jobs, succeeded, failed, skipped}`；每个 job 有 `id`、`ok`、`steps[]`、`outputs[]`（失败时也有，含已产生的输出）、`elapsed_ms`；失败 job 还有 `code` / `message` / `details`。成功 step 的 `StepReport.operation_receipts` 复制该步结果的 `operation_receipts`（`curve_write` / `curve_transform`）：`frame_count` / `end_frame` / `range_sec` / `written_frames` / `skipped_unvoiced_frames` / `frame_period_ms`；`hifs edit --dry-run` 的 `result.operation_receipts` 是同一形状的预测。
 - 默认一个 job 失败不影响其他 job；`--fail-fast` 立即停止，未执行的 job 是 `skipped:true, code:"BATCH_SKIPPED"`（不计入 `failed`）。`--skip-blocked` 的 skipped job 用 `details.reason:"blocked_by_preflight"` 与 `details.errors[]` 区分于 fail-fast 的 `details.reason:"fail_fast"`。
 - 批处理没有 per-job skip 语法：某个 job 需要透传时，删掉该 job 的 transform 步骤即可（其余步骤照常执行）。
 - 批处理中的 `hfs_edit` 若省略 `expected_revision`，runner 用本步开始时的当前 revision 补齐。
@@ -504,10 +504,10 @@ hfs verify flatten.report.json
 
 | code | 下一步 |
 | --- | --- |
-| `REVISION_CONFLICT` | 重新 `hfs query <project> --kind timeline` 拿 `project.revision` 再试；或省略 `--expected-revision`。 |
+| `REVISION_CONFLICT` | 重新 `hifs query <project> --kind timeline` 拿 `project.revision` 再试；或省略 `--expected-revision`。 |
 | `MCP_OVERWRITE_DENIED` / `OUTPUT_EXISTS` | 换输出路径，或加 `--overwrite`。 |
 | `MCP_PATH_NOT_ALLOWED` | 把路径放进 `--workspace`，或用 `--allow-write` 增加可写根。 |
-| `ANALYSIS_PENDING` | 音高分析未完成，稍后重试（`hfs query --kind timeline` 看状态）。 |
+| `ANALYSIS_PENDING` | 音高分析未完成，稍后重试（`hifs query --kind timeline` 看状态）。 |
 | `MODEL_UNAVAILABLE` | 安装模型库，或用 `--models-dir` / `HIFISHIFTER_MODELS_DIR` 指定。 |
 | `INVALID_ARGUMENT` | 看 `message` / `details`；`<command> --help` 看可接受旗标。 |
 | `PREFLIGHT_BLOCKED` | 读 `result.preflight` 与 `result.errors[].details.remedies`；修复后重新 `--check`。 |
@@ -519,64 +519,64 @@ hfs verify flatten.report.json
 
 ## 安装与 PATH
 
-`hfs` 随安装包分发，是可选组件（默认勾选）：
+`hifs` 随安装包分发，是可选组件（默认勾选）：
 
-- Windows（x64 与 arm64）：安装器把 CLI 作为独立于主程序的顶层组件。默认装到主程序安装目录的 `bin` 文件夹（`<安装目录>\bin\hfs.exe`，同目录有 `hifishifter-hfs.cmd` 别名）；CLI 目录页可以改到其他文件夹。安装器另有可选的“将 hfs 加入 PATH”组件（默认勾选），未勾选时手动把 CLI 所在文件夹加入 PATH。arm64 安装器与 x64 共用同一套安装器组件与卸载逻辑，只是没有 VST3/CLAP 插件组件（插件为 x86_64）。
-- macOS：`/usr/local/bin/hifishifter-hfs` 启动脚本。
-- Linux：`hifishifter-hfs` 包提供 `/usr/bin/hifishifter-hfs`（Debian/Ubuntu 的 `hfsutils` 占用了 `hfs` 这个名字）。
+- Windows（x64 与 arm64）：安装器把 CLI 作为独立于主程序的顶层组件。默认装到主程序安装目录的 `bin` 文件夹（`<安装目录>\bin\hifs.exe`，无额外别名）；CLI 目录页可以改到其他文件夹。安装器另有可选的“将 hifs 加入 PATH”组件（默认勾选），未勾选时手动把 CLI 所在文件夹加入 PATH。arm64 安装器与 x64 共用同一套安装器组件与卸载逻辑，只是没有 VST3/CLAP 插件组件（插件为 x86_64）。
+- macOS：`/usr/local/bin/hifs` 启动脚本。
+- Linux：`hifs` 包提供 `/usr/bin/hifs`（Debian/Ubuntu 的 `hfsutils` 占用了 `hfs`，因此选 `hifs`）。
 
-Windows 的 CLI 组件目录（无论默认 `bin` 还是自定义 `HeadlessDir`）只放可执行文件与运行库，不放文档：该目录会被加入 PATH，`AGENT.md` 这类文件放在这里会变成命令名（普通终端输入 `AGENT.md` 会直接打开它），也会被扫描 PATH 的 Agent 读到而干扰无关任务。`docs/headless-cli.md`（本手册）、`docs/headless-agent-protocol.md`（通用 Agent 协议）与 `skills/hfs-use`（完整 skill）随 App 安装包放在资源根（Windows 为安装目录的 `docs/` 与 `skills/`，macOS 为 `HiFiShifter.app/Contents/Resources`，Linux 为 `/usr/lib/HiFiShifter`）。卸载只清理安装器拥有的 CLI 文件，不递归删除用户自定义目录；协议与手册正文也内嵌在 `hfs` 中，因此即使只拿到 `hfs.exe` 路径也能 `hfs guide agent` / `hfs guide cli`。
+Windows 的 CLI 组件目录（无论默认 `bin` 还是自定义 `HeadlessDir`）只放可执行文件与运行库，不放文档：该目录会被加入 PATH，`AGENT.md` 这类文件放在这里会变成命令名（普通终端输入 `AGENT.md` 会直接打开它），也会被扫描 PATH 的 Agent 读到而干扰无关任务。`docs/headless-cli.md`（本手册）、`docs/headless-agent-protocol.md`（通用 Agent 协议）与 `skills/hfs-use`（完整 skill）随 App 安装包放在资源根（Windows 为安装目录的 `docs/` 与 `skills/`，macOS 为 `HiFiShifter.app/Contents/Resources`，Linux 为 `/usr/lib/HiFiShifter`）。卸载只清理安装器拥有的 CLI 文件，不递归删除用户自定义目录；协议与手册正文也内嵌在 `hifs` 中，因此即使只拿到 `hifs.exe` 路径也能 `hifs guide agent` / `hifs guide cli`。
 
-脚本里跨平台请用 `hifishifter-hfs`；Windows 上两者等价。模型与 App 共用同一份（共享模型库或 App 自带 `models/`）；`--models-dir` / `HIFISHIFTER_MODELS_DIR` 可显式覆盖。`hfs describe --check` 报告当前解析到的模型目录与来源。
+脚本里各平台统一用 `hifs`。模型与 App 共用同一份（共享模型库或 App 自带 `models/`）；`--models-dir` / `HIFISHIFTER_MODELS_DIR` 可显式覆盖。`hifs describe --check` 报告当前解析到的模型目录与来源。
 
 从源码构建：`cargo build -p hifishifter-headless`（默认启用 `onnx`）。
 
 安装自检（不需要工程文件）：
 
 ```text execute
-hfs version
-hfs describe --check
-hfs guide agent
+hifs version
+hifs describe --check
+hifs guide agent
 ```
 
 ## 环境变量
 
-- `HIFISHIFTER_ORT_EP`：ONNX Runtime 执行提供者的全局兜底，取值 `auto`（默认）/ `cpu` / `gpu` / `directml` / `webgpu` / `coreml`；`cpu` 是强制 pin，优先于 UI 设置，其余取值在 UI 的推理设备设置（默认 `auto`）未覆盖时生效。`auto` 在 Windows 用 DirectML（允许 CPU fallback），macOS Apple Silicon 先 CoreML 再 WebGPU，Linux x86_64 用 WebGPU；生效的 EP 选择为显式 `directml` / `gpu` 时（UI 设置或单模型环境变量）会先尝试 strict DirectML（禁用 CPU fallback）并记录诊断，`--log-level high` 可看到 strict 探针与 EP 选择日志。`hfs describe.environment.HIFISHIFTER_ORT_EP` 给出同一份取值。
+- `HIFISHIFTER_ORT_EP`：ONNX Runtime 执行提供者的全局兜底，取值 `auto`（默认）/ `cpu` / `gpu` / `directml` / `webgpu` / `coreml`；`cpu` 是强制 pin，优先于 UI 设置，其余取值在 UI 的推理设备设置（默认 `auto`）未覆盖时生效。`auto` 在 Windows 用 DirectML（允许 CPU fallback），macOS Apple Silicon 先 CoreML 再 WebGPU，Linux x86_64 用 WebGPU；生效的 EP 选择为显式 `directml` / `gpu` 时（UI 设置或单模型环境变量）会先尝试 strict DirectML（禁用 CPU fallback）并记录诊断，`--log-level high` 可看到 strict 探针与 EP 选择日志。`hifs describe.environment.HIFISHIFTER_ORT_EP` 给出同一份取值。
 - 单模型覆盖：`HIFISHIFTER_HIFIGAN_ORT_EP`（声码器）、`HIFISHIFTER_FCPE_ORT_EP`（音高检测）、`HIFISHIFTER_HNSEP_ORT_EP`（谐波/噪声分离）、`HIFISHIFTER_GAME_ORT_EP`（GAME 分段）。
 - `HIFISHIFTER_LOG_DIR`：覆盖日志目录（与 App / 插件同一个环境变量）。
 
 ## Shell 补全
 
-`hfs completions <bash|zsh|powershell|fish>` 输出补全脚本（纯文本，不是 JSON 信封）。补全候选由隐藏的 `hfs __complete` 从同一棵 clap 命令树生成，因此与当前旗标始终一致。
+`hifs completions <bash|zsh|powershell|fish>` 输出补全脚本（纯文本，不是 JSON 信封）。补全候选由隐藏的 `hifs __complete` 从同一棵 clap 命令树生成，因此与当前旗标始终一致。
 
 PowerShell：
 
 ```powershell illustrative
-hfs completions powershell | Out-File -Encoding utf8 "$HOME\Documents\PowerShell\hfs-completion.ps1"
-. "$HOME\Documents\PowerShell\hfs-completion.ps1"
+hifs completions powershell | Out-File -Encoding utf8 "$HOME\Documents\PowerShell\hfs-completion.ps1"
+. "$HOME\Documents\PowerShell\hifs-completion.ps1"
 ```
 
 bash：
 
 ```bash illustrative
-hfs completions bash > ~/.local/share/bash-completion/completions/hfs
+hifs completions bash > ~/.local/share/bash-completion/completions/hifs
 ```
 
-zsh：`hfs completions zsh > ~/.zsh/_hfs` 并把 `~/.zsh` 放进 `$fpath`；fish：`hfs completions fish > ~/.config/fish/completions/hfs.fish`。
+zsh：`hifs completions zsh > ~/.zsh/_hifs` 并把 `~/.zsh` 放进 `$fpath`；fish：`hifs completions fish > ~/.config/fish/completions/hifs.fish`。
 
 ## 与 App MCP 的关系
 
 - 同一套 `hifishifter-mcp-contract`：工具名、参数 Schema、错误码完全一致；`hfs_get_context.surface == "headless"`。
-- `hfs mcp` 的权限来自启动参数：默认只读；`--allow-edit` 开编辑；`--allow-overwrite` 允许覆盖；写根来自 `--workspace` / `--allow-write`，`--allow-read` 只给读权限（`--project` 只把工程目录加入只读根）。
+- `hifs mcp` 的权限来自启动参数：默认只读；`--allow-edit` 开编辑；`--allow-overwrite` 允许覆盖；写根来自 `--workspace` / `--allow-write`，`--allow-read` 只给读权限（`--project` 只把工程目录加入只读根）。
 - `hfs_transport` / `hfs_editor_view` 在 headless 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`（`details.surface == "headless"`）。
 - `hfs_get_context.headless.temp_dir` 恒为 `null`：headless 没有会话临时目录。
-- `hfs_validate` 与 CLI `hfs validate` 同报告；`hfs_wait_ready` 在 headless 同步完成。不带 `--project` 的一次性 `hfs tool call hfs_validate` 没有活动工程，返回 `INVALID_ARGUMENT`（`details.reason == "no_active_project"`），传 `--project` 或请求里的 `path` 即可校验。
+- `hfs_validate` 与 CLI `hifs validate` 同报告；`hfs_wait_ready` 在 headless 同步完成。不带 `--project` 的一次性 `hifs tool call hfs_validate` 没有活动工程，返回 `INVALID_ARGUMENT`（`details.reason == "no_active_project"`），传 `--project` 或请求里的 `path` 即可校验。
 
 ## 版本
 
-- `schema: "hfs-headless/1"` 标识 CLI 信封格式；`hfs describe.protocol_version` 是信封协议号。
-- `hfs describe.tool_schema_sha256` 是当前工具 Schema 的哈希，客户端可自检。
-- `hfs describe.version`、`hfs --version` 与 MCP `server_info.version` 由 `scripts/release/version.py` 统一维护。
-- `hfs version` 的 `commit` / `commitShort` / `dirty` / `repoUrl` 与 App / 插件「关于」对话框同源（`hifishifter_kernel::build_info`）；`hfs --version` 与日志会话头带短 Commit（脏工作区加 `dirty`）。`hfs describe` 顶层也带 `commit` / `commitShort` / `dirty`。非 git 构建（源码 zip）时为空 / `null`，回退纯版本号。
-- 结果里的 `settings` 摘要（`hfs describe.settings.digest`）与模型信息（`hfs describe.models`）用于复现：同输入 + 同 settings + 同模型 → 同结果。`hfs render` 与 `hfs batch` 的 `result.provenance` 带 `{settings_digest, models_version, models_source, models_status, isolated}`。
+- `schema: "hfs-headless/1"` 标识 CLI 信封格式；`hifs describe.protocol_version` 是信封协议号。
+- `hifs describe.tool_schema_sha256` 是当前工具 Schema 的哈希，客户端可自检。
+- `hifs describe.version`、`hifs --version` 与 MCP `server_info.version` 由 `scripts/release/version.py` 统一维护。
+- `hifs version` 的 `commit` / `commitShort` / `dirty` / `repoUrl` 与 App / 插件「关于」对话框同源（`hifishifter_kernel::build_info`）；`hifs --version` 与日志会话头带短 Commit（脏工作区加 `dirty`）。`hifs describe` 顶层也带 `commit` / `commitShort` / `dirty`。非 git 构建（源码 zip）时为空 / `null`，回退纯版本号。
+- 结果里的 `settings` 摘要（`hifs describe.settings.digest`）与模型信息（`hifs describe.models`）用于复现：同输入 + 同 settings + 同模型 → 同结果。`hifs render` 与 `hifs batch` 的 `result.provenance` 带 `{settings_digest, models_version, models_source, models_status, isolated}`。
 - `--isolated` 忽略用户 UiSettings 用代码默认值（可复现 CI）；默认跟随用户设置。

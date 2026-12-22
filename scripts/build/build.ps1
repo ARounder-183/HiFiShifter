@@ -243,10 +243,10 @@ if ($Target -eq 'All' -or $Target -eq 'App') {
     }
 }
 
-# ── Headless CLI (hfs) ──────────────────────────────────────────────────────
+# ── Headless CLI (hifs) ──────────────────────────────────────────────────────
 #
-# `hfs` is a separate console binary: the App is a GUI-subsystem executable that
-# needs WebView2, while hfs must run with no window at all. The installer offers it
+# `hifs` is a separate console binary: the App is a GUI-subsystem executable that
+# needs WebView2, while hifs must run with no window at all. The installer offers it
 # as an optional (default-checked) component and the portable zip carries it; both
 # put it in bin\ through Write-HeadlessStage, built from the same workspace and
 # profile as the App.
@@ -256,9 +256,9 @@ if ($Target -eq 'All' -or $Target -eq 'App') {
     # Windows x64 ships the same vocoder set as the App (vslib is x86_64-only).
     if (!$isArm64) { $headlessBuild += @('--features', 'vslib') }
     cargo @headlessBuild
-    Assert-Ok 'headless hfs build'
-    $hfsVersion = & "$built\hfs.exe" --version
-    if ($LASTEXITCODE -ne 0 -or !$hfsVersion) { throw 'hfs --version failed' }
+    Assert-Ok 'headless hifs build'
+    $hifsVersion = & "$built\hifs.exe" --version
+    if ($LASTEXITCODE -ne 0 -or !$hifsVersion) { throw 'hifs --version failed' }
 }
 
 # ── Plugin engine and CLAP module: one compile, two assemblies ──────────────
@@ -458,33 +458,29 @@ function Write-AppPayload {
 }
 
 function Write-HeadlessStage {
-    # [Why the CLI gets its own staging directory] `hfs` is an optional component, so it
+    # [Why the CLI gets its own staging directory] `hifs` is an optional component, so it
     # cannot ride in the App payload (which is always installed). It goes to `bin\` because
     # adding the install root to PATH exposes HiFiShifter.exe and every runtime DLL; a bin
     # directory gives the user a folder that contains only the CLI. The App root keeps a copy
-    # of the same DLLs -- the license does not allow making hfs self-contained.
+    # of the same DLLs -- the license does not allow making hifs self-contained.
     $headless = Join-Path $stage 'headless'
     Reset-Directory $headless
     # [Why vslib is x64-only] vslib_x64.dll is the closed x86_64 vocoder; Windows arm64 has
-    # no such DLL and the hfs build above omits the feature. Everything else travels together.
-    $headlessFiles = @('hfs.exe', 'SoundTouchDLL.dll', 'DirectML.dll')
+    # no such DLL and the hifs build above omits the feature. Everything else travels together.
+    $headlessFiles = @('hifs.exe', 'SoundTouchDLL.dll', 'DirectML.dll')
     if (!$isArm64) { $headlessFiles += 'vslib_x64.dll' }
     foreach ($name in $headlessFiles) {
         $source = Join-Path $built $name
         if (!(Test-Path -LiteralPath $source)) { throw "missing headless dependency: $source" }
         Copy-Item -LiteralPath $source -Destination (Join-Path $headless $name)
     }
-    Assert-SameBytes "$built\hfs.exe" (Join-Path $headless 'hfs.exe')
-    # An unambiguous command name for scripts when another `hfs` is earlier in PATH.
-    # A .cmd shim is the conventional Windows answer (npm, VS Code) and costs no bytes.
-    [IO.File]::WriteAllText((Join-Path $headless 'hifishifter-hfs.cmd'),
-        "@echo off`r`n`"%~dp0hfs.exe`" %*`r`n", (New-Object Text.UTF8Encoding($false)))
+    Assert-SameBytes "$built\hifs.exe" (Join-Path $headless 'hifs.exe')
     # [Why docs are NOT staged with the CLI] This folder goes on PATH, so every file name in
     # it becomes a command name: an `AGENT.md` on PATH is opened by a plain terminal when the
     # user types that name, and agents scanning PATH directories for an unrelated task read it
     # and get derailed. The App payload (always installed) already carries the docs bundle
     # (docs/headless-cli.md, docs/headless-agent-protocol.md, skills/hfs-use) via Write-McpDocs;
-    # the same bytes are embedded in the binary via `hfs guide agent` / `hfs guide cli` too.
+    # the same bytes are embedded in the binary via `hifs guide agent` / `hifs guide cli` too.
     Write-Host "Headless CLI payload: $headless" -ForegroundColor Green
 }
 
@@ -660,7 +656,7 @@ if ($Target -eq 'All') {
 }
 
 if ($Target -eq 'Installer') {
-    $requiredFiles = @('app', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'headless\hfs.exe', 'headless\SoundTouchDLL.dll', 'headless\DirectML.dll', 'headless\hifishifter-hfs.cmd', 'app\docs\mcp.md', 'app\skills\hfs-use\SKILL.md')
+    $requiredFiles = @('app', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'headless\hifs.exe', 'headless\SoundTouchDLL.dll', 'headless\DirectML.dll', 'app\docs\mcp.md', 'app\skills\hfs-use\SKILL.md')
     if (!$isArm64) {
         $requiredFiles += @('vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'headless\vslib_x64.dll', 'vst3\Contents\Resources\bin\hfs-mcp-bridge.exe', 'HiFiShifter-resources\bin\hfs-mcp-bridge.exe')
     }

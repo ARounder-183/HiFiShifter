@@ -21,7 +21,7 @@ param(
     [string]$ReleaseInstallerPath = '',
     # Installer size cap (MB). The old App setup 169.8 MB + VST3 setup 166.7 MB were two artifacts
     # each carrying its own weights; after the merge the weights go into the installer only once.
-    # The default-checked Headless CLI adds ~68 MB (hfs.exe + DirectML.dll) to that same payload,
+    # The default-checked Headless CLI adds ~68 MB (hifs.exe + DirectML.dll) to that same payload,
     # so 320 MB keeps the "there really is only one copy of the weights" criterion meaningful.
     [int]$MaxSizeMb = 320
 )
@@ -379,7 +379,7 @@ try {
     }
 
     Assert-That 'Headless CLI component installs into bin with its dependencies' {
-        foreach ($rel in @('bin\hfs.exe', 'bin\vslib_x64.dll', 'bin\SoundTouchDLL.dll', 'bin\DirectML.dll', 'bin\hifishifter-hfs.cmd')) {
+        foreach ($rel in @('bin\hifs.exe', 'bin\vslib_x64.dll', 'bin\SoundTouchDLL.dll', 'bin\DirectML.dll')) {
             if (!(Test-Path -LiteralPath (Join-Path $installDir $rel) -PathType Leaf)) {
                 throw "App missing $rel"
             }
@@ -389,8 +389,8 @@ try {
         foreach ($rel in @('bin\AGENT.md', 'bin\docs\headless-cli.md', 'bin\skills\hfs-use\SKILL.md')) {
             if (Test-Path -LiteralPath (Join-Path $installDir $rel)) { throw "PATH-visible CLI directory must not ship docs: $rel" }
         }
-        if (Test-Path (Join-Path $installDir 'hfs.exe')) { throw 'hfs.exe must not be installed at the install root' }
-        'bin\hfs.exe + dependencies present'
+        if (Test-Path (Join-Path $installDir 'hifs.exe')) { throw 'hifs.exe must not be installed at the install root' }
+        'bin\hifs.exe + dependencies present'
     }
 
     Assert-That 'Headless CLI directory defaults to the app bin folder and is recorded' {
@@ -572,7 +572,7 @@ try {
     Assert-That 'Headless CLI installs into a custom directory outside the app folder' {
         $custom = Invoke-InstallerProcess $testInstaller @('/S', $customCliArg)
         if ($custom.ExitCode -ne 0) { throw "custom CLI install exit code $($custom.ExitCode)" }
-        foreach ($rel in @('hfs.exe', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll', 'hifishifter-hfs.cmd')) {
+        foreach ($rel in @('hifs.exe', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll')) {
             if (!(Test-Path -LiteralPath (Join-Path $customCliDir $rel) -PathType Leaf)) {
                 throw "custom CLI directory missing $rel"
             }
@@ -580,7 +580,7 @@ try {
         foreach ($rel in @('AGENT.md', 'docs\headless-cli.md', 'skills\hfs-use\SKILL.md')) {
             if (Test-Path -LiteralPath (Join-Path $customCliDir $rel)) { throw "custom CLI directory must not ship docs: $rel" }
         }
-        if (Test-Path (Join-Path $installDir 'bin\hfs.exe')) { throw 'old CLI copy stayed in the app bin folder' }
+        if (Test-Path (Join-Path $installDir 'bin\hifs.exe')) { throw 'old CLI copy stayed in the app bin folder' }
         $recorded = Get-RegValue $arpKey 'HeadlessDir'
         if ($recorded -ne $customCliDir) { throw "HeadlessDir = $recorded (expected $customCliDir)" }
         # An unrelated file proves uninstall removes only the files it wrote (no RMDir /r of a
@@ -634,7 +634,7 @@ try {
         'gone'
     }
     Assert-That 'uninstall removes custom CLI files but keeps unrelated files in that folder' {
-        foreach ($rel in @('hfs.exe', 'hifishifter-hfs.cmd', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll')) {
+        foreach ($rel in @('hifs.exe', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll')) {
             if (Test-Path -LiteralPath (Join-Path $customCliDir $rel)) { throw "custom CLI file still exists: $rel" }
         }
         if (!(Test-Path (Join-Path $customCliDir 'keep.txt'))) { throw 'unrelated file in the custom CLI folder was deleted' }

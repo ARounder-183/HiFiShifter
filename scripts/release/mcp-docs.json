@@ -5,7 +5,10 @@
         { "source": "docs/mcp.md", "destination": "docs/mcp.md" },
         { "source": "docs/mcp-api-reference.md", "destination": "docs/mcp-api-reference.md" },
         { "source": "docs/headless-cli.md", "destination": "docs/headless-cli.md" },
-        { "source": "docs/headless-agent-protocol.md", "destination": "docs/headless-agent-protocol.md" },
+        {
+            "source": "docs/headless-agent-protocol.md",
+            "destination": "docs/headless-agent-protocol.md"
+        },
         { "source": "docs/headless-scripting.md", "destination": "docs/headless-scripting.md" },
         { "source": "docs/schemas", "destination": "docs/schemas" },
         { "source": "skills/hfs-use", "destination": "skills/hfs-use" }

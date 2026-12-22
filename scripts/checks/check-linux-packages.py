@@ -34,7 +34,7 @@ PACKAGE_DIR = ROOT / "scripts" / "release" / "linux-packages"
 PORTABLE_DIR = ROOT / "scripts" / "release" / "linux-portable"
 WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
 
-PACKAGES = ["hifishifter", "hifishifter-models", "hifishifter-vst3", "hifishifter-clap", "hifishifter-hfs"]
+PACKAGES = ["hifishifter", "hifishifter-models", "hifishifter-vst3", "hifishifter-clap", "hifs"]
 
 findings: list[str] = []
 
@@ -116,7 +116,7 @@ build_sh = read(PACKAGE_DIR / "build.sh")
 # layout; a check over the whole file would still pass after the real mapping was changed.
 for function, path, why in [
     ("contents_app", "/usr/bin/hifishifter", "the app binary must be installed on PATH"),
-    ("contents_hfs", "/usr/bin/hifishifter-hfs", "the Headless CLI package must install /usr/bin/hifishifter-hfs"),
+    ("contents_hfs", "/usr/bin/hifs", "the Headless CLI package must install /usr/bin/hifs"),
     ("contents_app", "/usr/lib/HiFiShifter", "the private libraries live in /usr/lib/HiFiShifter"),
     ("contents_app", "/usr/lib/HiFiShifter/docs", "the app package must carry the MCP docs"),
     ("contents_app", "/usr/lib/HiFiShifter/skills", "the app package must carry the MCP skill scripts"),
@@ -268,7 +268,7 @@ for step in (
 ):
     require(workflow, step, "build.yml is missing the %r step" % step)
 for path in (
-    "/usr/bin/hifishifter-hfs",
+    "/usr/bin/hifs",
     "/usr/lib/HiFiShifter/docs/mcp.md",
     "/usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json",
     "/usr/lib/HiFiShifter/skills/hfs-use/SKILL.md",

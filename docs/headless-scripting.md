@@ -1,28 +1,28 @@
-# hfs 脚本指南：单文件处理与安全变量
+# hifs 脚本指南：单文件处理与安全变量
 
-本指南写给写脚本的人：怎样用 `hfs process` 把任意一个音频文件做一次编辑并导出，怎样用 `vars` 让配方随输入时长变化。字段真值仍以 `hfs describe`、`hfs describe --operation <KIND>` 与 `hfs tool schema <NAME>` 为准；本指南只讲入口选择与编排。装了 `hfs` 的机器可以直接运行 `hfs guide scripting` 阅读同一份正文。
+本指南写给写脚本的人：怎样用 `hifs process` 把任意一个音频文件做一次编辑并导出，怎样用 `vars` 让配方随输入时长变化。字段真值仍以 `hifs describe`、`hifs describe --operation <KIND>` 与 `hifs tool schema <NAME>` 为准；本指南只讲入口选择与编排。装了 `hifs` 的机器可以直接运行 `hifs guide scripting` 阅读同一份正文。
 
 ## 什么时候用哪个入口
 
 | 场景 | 入口 | 说明 |
 | --- | --- | --- |
-| 已有 `.hshp` 工程，精确编辑 | `hfs edit` / `hfs render` | 现有行为，不动 |
-| 多个独立音频/工程，批处理 | `hfs batch` | 多作业、报告、并行、`--check` 预演 |
-| 单个音频 → 一次编辑 → 新音频 | `hfs process` | 一个 `hfs-process/1` 配方，内部编译成 one-job batch |
-| 查字段、操作、工具 schema | `hfs describe` | 唯一 schema 真值 |
+| 已有 `.hshp` 工程，精确编辑 | `hifs edit` / `hifs render` | 现有行为，不动 |
+| 多个独立音频/工程，批处理 | `hifs batch` | 多作业、报告、并行、`--check` 预演 |
+| 单个音频 → 一次编辑 → 新音频 | `hifs process` | 一个 `hfs-process/1` 配方，内部编译成 one-job batch |
+| 查字段、操作、工具 schema | `hifs describe` | 唯一 schema 真值 |
 
-`hfs process` 不是第二套变换或渲染实现：它把配方编译成内存中的 one-job `hfs-headless-batch/1`，依次执行 `hfs_edit` → `hfs_wait_ready` → `hfs_export_audio`，与 `hfs batch` 共用同一个执行层。
+`hifs process` 不是第二套变换或渲染实现：它把配方编译成内存中的 one-job `hfs-headless-batch/1`，依次执行 `hfs_edit` → `hfs_wait_ready` → `hfs_export_audio`，与 `hifs batch` 共用同一个执行层。
 
 ## 从任意音频开始：checklist
 
-1. `hfs probe <INPUT>` 读输入头：`duration_sec`、`sample_rate`、`channels`。
+1. `hifs probe <INPUT>` 读输入头：`duration_sec`、`sample_rate`、`channels`。
 2. 写一份 `hfs-process/1` 配方（见下面的完整示例）。
-3. `hfs process <INPUT> --output <OUTPUT> --recipe <FILE> --check` 预演：读 `result.resolved_vars`、`result.preflight.verdict` 与 `result.errors[]`。
-4. 执行 `hfs process <INPUT> --output <OUTPUT> --recipe <FILE>`：成功看外层 `ok`。
+3. `hifs process <INPUT> --output <OUTPUT> --recipe <FILE> --check` 预演：读 `result.resolved_vars`、`result.preflight.verdict` 与 `result.errors[]`。
+4. 执行 `hifs process <INPUT> --output <OUTPUT> --recipe <FILE>`：成功看外层 `ok`。
 5. 检查 `result.output.clipped` 与 `result.output.peak`（以及 `result.output.peak_guard`）。
 
 ```text synopsis
-hfs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
+hifs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
 ```
 
 - `INPUT` 是音频路径；相对路径按当前目录解析，进程内转成绝对路径。
@@ -41,7 +41,7 @@ hfs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
 | `schema` | 是 | 固定 `hfs-process/1` |
 | `name` | 否 | scratch 工程名；默认取输入文件 stem |
 | `track` | 否 | 自动创建的主轨：`name`（默认 `Main`）、`compose_enabled`（默认 true）、`volume`（默认 1.0） |
-| `vars` | 否 | 与 `hfs batch` 相同的表达式变量数组（见下文） |
+| `vars` | 否 | 与 `hifs batch` 相同的表达式变量数组（见下文） |
 | `operations` | 是 | 与 `hfs_edit.operations` 同构；`track_id: "main"` 指自动创建的主轨 |
 | `output` | 否 | 导出设置，字段同 `hfs_export_audio`；`start_sec` 默认 0，`end_sec` 默认输入时长 |
 
@@ -97,8 +97,8 @@ hfs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
 ```
 
 ```text execute
-hfs process D:/in/voice.wav --output D:/work/flatten-out/simple-process.wav --recipe process-recipe.json
-hfs probe D:/work/flatten-out/simple-process.wav
+hifs process D:/in/voice.wav --output D:/work/flatten-out/simple-process.wav --recipe process-recipe.json
+hifs probe D:/work/flatten-out/simple-process.wav
 ```
 
 ## 包装脚本
@@ -111,7 +111,7 @@ setlocal
 if "%~1"=="" exit /b 2
 set "RECIPE=%~dp0flatten-c4-vibrato.hfs.json"
 if "%~2"=="" (set "OUT=%~dpn1_C4_vib.wav") else (set "OUT=%~2")
-hfs process "%~1" --output "%OUT%" --recipe "%RECIPE%"
+hifs process "%~1" --output "%OUT%" --recipe "%RECIPE%"
 exit /b %errorlevel%
 ```
 
@@ -120,7 +120,7 @@ PowerShell：
 ```powershell illustrative
 param([Parameter(Mandatory = $true)][string]$InputFile, [string]$OutputFile)
 if (-not $OutputFile) { $OutputFile = [IO.Path]::ChangeExtension($InputFile, '.c4v.wav') }
-hfs process $InputFile --output $OutputFile --recipe (Join-Path $PSScriptRoot 'flatten-c4-vibrato.hfs.json')
+hifs process $InputFile --output $OutputFile --recipe (Join-Path $PSScriptRoot 'flatten-c4-vibrato.hfs.json')
 ```
 
 bash：
@@ -130,7 +130,7 @@ bash：
 set -euo pipefail
 input="${1:?usage: flatten-c4-vibrato.sh INPUT [OUTPUT]}"
 output="${2:-${input%.*}_C4_vib.wav}"
-hfs process "$input" --output "$output" --recipe "$(dirname "$0")/flatten-c4-vibrato.hfs.json"
+hifs process "$input" --output "$output" --recipe "$(dirname "$0")/flatten-c4-vibrato.hfs.json"
 ```
 
 ## vars：安全数值表达式
@@ -185,7 +185,7 @@ fn   := min | max | clamp | abs | floor | ceil | round | if
 - 不支持数组、对象、索引、成员访问、变量赋值、循环、函数定义或任何宿主访问。
 - 上限：每个 job 最多 256 个变量、单表达式最多 4 KiB、AST 深度最多 32。
 
-`hfs batch --check` 在读取 input 头后求值 `vars`；成功时结果在每个 job 的 `resolved_vars` 中（`hfs process --check` 同时把同一对象放在 `result.vars` 与 `result.resolved_vars`）。只依赖 `input.*` / `job.*` / `workspace` / 前序 `vars` 的表达式在 `--check` 中必须是确定值，不应报 `incomplete`。执行路径和 check 路径共用同一个求值函数。
+`hifs batch --check` 在读取 input 头后求值 `vars`；成功时结果在每个 job 的 `resolved_vars` 中（`hifs process --check` 同时把同一对象放在 `result.vars` 与 `result.resolved_vars`）。只依赖 `input.*` / `job.*` / `workspace` / 前序 `vars` 的表达式在 `--check` 中必须是确定值，不应报 `incomplete`。执行路径和 check 路径共用同一个求值函数。
 
 | `code` / `details.reason` | 触发 |
 | --- | --- |
@@ -200,15 +200,15 @@ fn   := min | max | clamp | abs | floor | ceil | round | if
 
 ## 常见故障
 
-- **PATH 没刷新**：安装器已写入 Machine PATH，但安装前启动的终端看不到。重开终端；脚本可用 `where hfs`（Windows）或 `command -v hfs`（bash）先检查，再回退到绝对路径。
+- **PATH 没刷新**：安装器已写入 Machine PATH，但安装前启动的终端看不到。重开终端；脚本可用 `where hifs`（Windows）或 `command -v hifs`（bash）先检查，再回退到绝对路径。
 - **`MCP_OVERWRITE_DENIED` / `details.reason: target_exists`**：输出已存在。换一个输出路径，或加全局 `--overwrite`。
-- **`--check` 的 `incomplete`**：`hfs process --check` 里的 `hfs_wait_ready` 与 `hfs_export_audio` 无法模拟，所以通常返回 `PREFLIGHT_INCOMPLETE`、`result.preflight.verdict: "incomplete"`、`action: "execute_and_verify"`，退出码 4。这不是失败：读 `result.preflight`、`result.errors[]` 与 `result.preflight.unverified_steps[]`；执行后按清单逐项核对，不要把它当作 `passed`。
-- **输出削波**：读 `result.output.clipped` 与 `result.output.peak`。`hfs process` 在 `output.clipped > 0` 时在信封 `warnings[]` 中给 `OUTPUT_CLIPPED`（不升级为失败）。可以在配方里设 `output.peak_guard_dbfs`（`-60.0..=0.0`）做一次线性衰减，并读 `result.output.peak_guard`（`target_dbfs` / `peak_before_dbfs` / `peak_after_dbfs` / `applied_gain_db` / `clipped_after`）。
+- **`--check` 的 `incomplete`**：`hifs process --check` 里的 `hfs_wait_ready` 与 `hfs_export_audio` 无法模拟，所以通常返回 `PREFLIGHT_INCOMPLETE`、`result.preflight.verdict: "incomplete"`、`action: "execute_and_verify"`，退出码 4。这不是失败：读 `result.preflight`、`result.errors[]` 与 `result.preflight.unverified_steps[]`；执行后按清单逐项核对，不要把它当作 `passed`。
+- **输出削波**：读 `result.output.clipped` 与 `result.output.peak`。`hifs process` 在 `output.clipped > 0` 时在信封 `warnings[]` 中给 `OUTPUT_CLIPPED`（不升级为失败）。可以在配方里设 `output.peak_guard_dbfs`（`-60.0..=0.0`）做一次线性衰减，并读 `result.output.peak_guard`（`target_dbfs` / `peak_before_dbfs` / `peak_after_dbfs` / `applied_gain_db` / `clipped_after`）。
 - **表达式失败**：先看 `details.reason` 的 `batch_var_*`，再按 `details.field` 的 JSON Pointer 找配方字段；`details.remedies` 给出可执行修复。
 - **配方字段拼错**：未知字段会以 `INVALID_ARGUMENT` / `recipe_invalid` 返回，`details.field` 是 JSON Pointer。
 
 ## 相关入口
 
-- 完整 CLI 手册：`hfs guide cli`（`docs/headless-cli.md`）。
-- 通用 Agent 协议：`hfs guide agent`。
-- 单条命令的 schema 与示例：`hfs describe --operation <KIND>`、`hfs tool schema hfs_export_audio`。
+- 完整 CLI 手册：`hifs guide cli`（`docs/headless-cli.md`）。
+- 通用 Agent 协议：`hifs guide agent`。
+- 单条命令的 schema 与示例：`hifs describe --operation <KIND>`、`hifs tool schema hfs_export_audio`。

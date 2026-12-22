@@ -158,8 +158,7 @@ ${StrTrimNewLines}
 ; (the App payload carries docs/ and skills/ at the install root). The AGENT.md/docs/skills
 ; entries below only clean up copies left by older versions.
 !macro HfsDeleteHeadlessPayload _DIR
-  Delete "${_DIR}\hfs.exe"
-  Delete "${_DIR}\hifishifter-hfs.cmd"
+  Delete "${_DIR}\hifs.exe"
   Delete "${_DIR}\vslib_x64.dll"
   Delete "${_DIR}\SoundTouchDLL.dll"
   Delete "${_DIR}\DirectML.dll"

@@ -339,7 +339,7 @@ jobs:
           if (!$actual) { throw 'arm64 installer did not write docs\mcp.md to any expected install root' }
           try {
             foreach ($rel in @(
-              'bin\hfs.exe',
+              'bin\hifs.exe',
               'docs\mcp.md',
               'docs\mcp-api-reference.md',
               'docs\schemas\mcp-tools.schema.json',
@@ -692,7 +692,7 @@ jobs:
           ok()  { printf '  ok   %s\n' "$1"; }
           bad() { printf '  FAIL %s\n' "$1" >&2; FAIL=1; }
 
-          for pkg in hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifishifter-hfs; do
+          for pkg in hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifs; do
               deb="$(find "$PKG_DIR" -maxdepth 1 -name "${pkg}_*.deb" -print -quit)"
               rpm="$(find "$PKG_DIR" -maxdepth 1 -name "${pkg}-*.rpm" -print -quit)"
               if [ -n "$deb" ]; then ok "deb $(basename "$deb")"; else bad "no deb for $pkg"; fi
@@ -705,11 +705,11 @@ jobs:
           dpkg-deb -x "$PKG_DIR"/hifishifter-models_*.deb "$WORK/models"
           dpkg-deb -x "$PKG_DIR"/hifishifter-vst3_*.deb "$WORK/vst3"
           dpkg-deb -x "$PKG_DIR"/hifishifter-clap_*.deb "$WORK/clap"
-          dpkg-deb -x "$PKG_DIR"/hifishifter-hfs_*.deb "$WORK/hfs"
+          dpkg-deb -x "$PKG_DIR"/hifs_*.deb "$WORK/hfs"
 
           for path in \
               "$WORK/app/usr/bin/hifishifter" \
-              "$WORK/hfs/usr/bin/hifishifter-hfs" \
+              "$WORK/hfs/usr/bin/hifs" \
               "$WORK/app/usr/lib/HiFiShifter/models/models.json" \
               "$WORK/app/usr/lib/HiFiShifter/docs/mcp.md" \
               "$WORK/app/usr/lib/HiFiShifter/docs/mcp-api-reference.md" \
@@ -767,10 +767,10 @@ jobs:
           echo "=== install ==="
           sudo apt-get install -y "$PKG_DIR"/hifishifter_*.deb "$PKG_DIR"/hifishifter-models_*.deb \
               "$PKG_DIR"/hifishifter-vst3_*.deb "$PKG_DIR"/hifishifter-clap_*.deb \
-              "$PKG_DIR"/hifishifter-hfs_*.deb
+              "$PKG_DIR"/hifs_*.deb
           for path in \
               /usr/bin/hifishifter \
-              /usr/bin/hifishifter-hfs \
+              /usr/bin/hifs \
               /usr/lib/HiFiShifter/docs/mcp.md \
               /usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json \
               /usr/lib/HiFiShifter/skills/hfs-use/SKILL.md \
@@ -791,7 +791,7 @@ jobs:
           # install is a menu entry that does nothing when clicked.
           grep -q '^Exec=hifishifter' /usr/share/applications/hifishifter.desktop \
               || bad "the menu entry does not start the installed binary"
-          dpkg -s hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifishifter-hfs >/dev/null \
+          dpkg -s hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifs >/dev/null \
               || bad "a package is not registered with dpkg"
 
           # User data that no package may touch.
@@ -800,10 +800,10 @@ jobs:
           printf 'mine\n' >"$HOME/.local/share/HiFiShifter/models-user/mine.onnx"
 
           echo "=== purge ==="
-          sudo apt-get purge -y hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifishifter-hfs
+          sudo apt-get purge -y hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifs
           for path in \
               /usr/bin/hifishifter \
-              /usr/bin/hifishifter-hfs \
+              /usr/bin/hifs \
               /usr/share/applications/hifishifter.desktop \
               /usr/lib/vst3/HiFiShifter.vst3 \
               /usr/lib/clap/HiFiShifter.clap \
@@ -829,7 +829,7 @@ jobs:
           docker run --rm -v "$PKG_DIR:/packages:ro" fedora:41 bash -euxo pipefail -c '
             dnf install -y --setopt=install_weak_deps=False /packages/*.rpm
             test -x /usr/bin/hifishifter
-            test -x /usr/bin/hifishifter-hfs
+            test -x /usr/bin/hifs
             test -f /usr/lib/HiFiShifter/docs/mcp.md
             test -f /usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json
             test -f /usr/lib/HiFiShifter/skills/hfs-use/SKILL.md
@@ -839,15 +839,15 @@ jobs:
             test -x /usr/lib/clap/HiFiShifter.clap
             test -f /usr/lib/clap/HiFiShifter-resources/frontend/plugin.html
             test -n "$(find /usr/share/HiFiShifter/models -name models.json -print -quit)"
-            rpm -q hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifishifter-hfs
+            rpm -q hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifs
 
             mkdir -p /root/.config/HiFiShifter /root/.local/share/HiFiShifter/models-user
             printf "{}\n" > /root/.config/HiFiShifter/settings.json
             printf "mine\n" > /root/.local/share/HiFiShifter/models-user/mine.onnx
 
-            dnf remove -y hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifishifter-hfs
+            dnf remove -y hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifs
             test ! -e /usr/bin/hifishifter
-            test ! -e /usr/bin/hifishifter-hfs
+            test ! -e /usr/bin/hifs
             test ! -e /usr/lib/clap/HiFiShifter.clap
             test -f /root/.config/HiFiShifter/settings.json
             test -f /root/.local/share/HiFiShifter/models-user/mine.onnx
@@ -889,7 +889,7 @@ jobs:
           for path in \
               "$HOME/.local/lib/hifishifter/HiFiShifter.AppImage" \
               "$HOME/.local/bin/hifishifter" \
-              "$HOME/.local/bin/hifishifter-hfs" \
+              "$HOME/.local/bin/hifs" \
               "$HOME/.local/bin/hifishifter-uninstall" \
               "$HOME/.vst3/HiFiShifter.vst3" \
               "$HOME/.clap/HiFiShifter.clap" \
@@ -912,7 +912,7 @@ jobs:
           for path in \
               "$HOME/.local/lib/hifishifter" \
               "$HOME/.local/bin/hifishifter" \
-              "$HOME/.local/bin/hifishifter-hfs" \
+              "$HOME/.local/bin/hifs" \
               "$HOME/.vst3/HiFiShifter.vst3" \
               "$HOME/.clap/HiFiShifter.clap" \
               "$XDG_DATA_HOME/HiFiShifter/models" \
@@ -1024,7 +1024,7 @@ jobs:
           for path in \
               "Applications/HiFiShifter.app/Contents/MacOS/HiFiShifter" \
               "Applications/HiFiShifter.app/Contents/MacOS/hfs" \
-              "usr/local/bin/hifishifter-hfs" \
+              "usr/local/bin/hifs" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/mcp.md" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/mcp-api-reference.md" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/schemas/mcp-tools.schema.json" \
@@ -1075,7 +1075,7 @@ jobs:
           for path in \
               "/Applications/HiFiShifter.app" \
               "/Applications/HiFiShifter.app/Contents/MacOS/hfs" \
-              "/usr/local/bin/hifishifter-hfs" \
+              "/usr/local/bin/hifs" \
               "/Applications/HiFiShifter.app/Contents/Resources/docs/mcp.md" \
               "/Applications/HiFiShifter.app/Contents/Resources/docs/schemas/mcp-tools.schema.json" \
               "/Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/SKILL.md" \
@@ -1117,7 +1117,7 @@ jobs:
           fi
           for path in \
               "/Applications/HiFiShifter.app" \
-              "/usr/local/bin/hifishifter-hfs" \
+              "/usr/local/bin/hifs" \
               "/Applications/Uninstall HiFiShifter.app" \
               "/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3" \
               "/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap" \

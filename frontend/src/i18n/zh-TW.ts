@@ -2521,7 +2521,7 @@ export const zhTW = {
         "本安裝包會把 HiFiShifter 獨立 App、VST3 與 CLAP 外掛，以及共用模型庫裝到這台 Mac 上。\n繼續之前請先結束 HiFiShifter，以及所有已載入外掛的 DAW。\n模型庫只裝一份，供獨立 App 與全部外掛共用。它是必裝的：App 內沒有單獨的模型下載。\nNSF-HiFiGAN 權重採用 CC BY-NC-SA 4.0，僅限非商業使用，詳見 LICENSE。",
     installer_macos_readme_title: "會裝上哪些東西",
     installer_macos_readme_body:
-        "/Applications/HiFiShifter.app —— 獨立編輯器。\n/Library/Application Support/HiFiShifter —— 共用模型庫、LICENSE 與第三方授權。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 —— VST3 外掛（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap —— CLAP 外掛（ARA + Capture）。\n裝完請重新啟動 DAW，或在 DAW 內重新掃描外掛，它才會找到 HiFiShifter。\n日後要全部移除，請開啟 /Applications 裡的 Uninstall HiFiShifter.app。\n/usr/local/bin/hifishifter-hfs —— Headless CLI 無頭命令列（可選元件）。",
+        "/Applications/HiFiShifter.app —— 獨立編輯器。\n/Library/Application Support/HiFiShifter —— 共用模型庫、LICENSE 與第三方授權。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 —— VST3 外掛（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap —— CLAP 外掛（ARA + Capture）。\n裝完請重新啟動 DAW，或在 DAW 內重新掃描外掛，它才會找到 HiFiShifter。\n日後要全部移除，請開啟 /Applications 裡的 Uninstall HiFiShifter.app。\n/usr/local/bin/hifs —— Headless CLI 無頭命令列（可選元件）。",
     installer_macos_conclusion_title: "HiFiShifter 已安裝",
     installer_macos_conclusion_body:
         "請重新啟動 DAW，或在 DAW 內重新掃描外掛，它才會找到 HiFiShifter。\n獨立 App 在 /Applications 裡。日後解除安裝請開啟 /Applications 裡的 Uninstall HiFiShifter.app。",
@@ -2530,7 +2530,7 @@ export const zhTW = {
     installer_macos_desc_models_required:
         "必裝：獨立 App 與全部外掛共用這一份，App 內沒有單獨的模型下載。",
     installer_macos_desc_hfs:
-        "用於腳本化編輯與 MCP 的 Headless CLI 無頭命令列（hfs）。在 /usr/local/bin 加入 hifishifter-hfs 命令。",
+        "用於腳本化編輯與 MCP 的 Headless CLI 無頭命令列（hfs）。在 /usr/local/bin 加入 hifs 命令。",
     installer_macos_uninstall_welcome_title: "解除安裝 HiFiShifter",
     installer_macos_uninstall_welcome_body:
         "這會移除這台 Mac 上的 HiFiShifter 本體、VST3 與 CLAP 外掛、共用模型庫，以及快取與記錄檔。\n繼續之前請先結束 HiFiShifter，以及所有已載入外掛的 DAW。\n專案檔（.hshp/.hsp）、音訊檔、你的設定，以及你自己放進去的模型檔一律保留。",

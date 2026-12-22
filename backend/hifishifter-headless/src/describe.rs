@@ -258,7 +258,7 @@ pub fn inspect_hints_for(operation: &str) -> Vec<InspectHint> {
     let mut hints = Vec::new();
     let capabilities = |when: &str| InspectHint {
         tool: "hfs_get_edit_capabilities".to_string(),
-        cli: "hfs capabilities <PROJECT>".to_string(),
+        cli: "hifs capabilities <PROJECT>".to_string(),
         when: when.to_string(),
     };
     let parameter_operation = matches!(
@@ -275,9 +275,9 @@ pub fn inspect_hints_for(operation: &str) -> Vec<InspectHint> {
             _ => "curve",
         };
         let cli = if kind == "param_blocks" {
-            format!("hfs query <PROJECT> --kind {kind} --track-id <TRACK_ID>")
+            format!("hifs query <PROJECT> --kind {kind} --track-id <TRACK_ID>")
         } else {
-            format!("hfs query <PROJECT> --kind {kind} --track-id <TRACK_ID> --param <PARAM>")
+            format!("hifs query <PROJECT> --kind {kind} --track-id <TRACK_ID> --param <PARAM>")
         };
         hints.push(InspectHint {
             tool: "hfs_query".to_string(),
@@ -293,7 +293,7 @@ pub fn inspect_hints_for(operation: &str) -> Vec<InspectHint> {
         ));
         hints.push(InspectHint {
             tool: "hfs_query".to_string(),
-            cli: "hfs query <PROJECT> --kind tracks".to_string(),
+            cli: "hifs query <PROJECT> --kind tracks".to_string(),
             when: "Read current track IDs, hierarchy, compose_enabled and algorithm before changing tracks.".to_string(),
         });
     } else if matches!(
@@ -313,7 +313,7 @@ pub fn inspect_hints_for(operation: &str) -> Vec<InspectHint> {
     ) {
         hints.push(InspectHint {
             tool: "hfs_query".to_string(),
-            cli: "hfs query <PROJECT> --kind midi_take --clip-id <CLIP_ID>".to_string(),
+            cli: "hifs query <PROJECT> --kind midi_take --clip-id <CLIP_ID>".to_string(),
             when: "Read the MIDI take metadata and content_hash; use midi_notes or midi_expression for paged content.".to_string(),
         });
     } else if matches!(
@@ -342,13 +342,13 @@ pub fn inspect_hints_for(operation: &str) -> Vec<InspectHint> {
     ) {
         hints.push(InspectHint {
             tool: "hfs_query".to_string(),
-            cli: "hfs query <PROJECT> --kind clips".to_string(),
+            cli: "hifs query <PROJECT> --kind clips".to_string(),
             when: "Read current clip IDs, track ownership, source windows and take state before changing clips or takes.".to_string(),
         });
     } else if matches!(operation, "set_tempo" | "set_project_length") {
         hints.push(InspectHint {
             tool: "hfs_query".to_string(),
-            cli: "hfs query <PROJECT> --kind timeline".to_string(),
+            cli: "hifs query <PROJECT> --kind timeline".to_string(),
             when: "Read the current timeline revision, tempo map and project length before changing project-level state.".to_string(),
         });
     } else if matches!(operation, "apply_syllable_plan" | "apply_arrangement_plan") {
@@ -362,7 +362,7 @@ pub fn inspect_hints_for(operation: &str) -> Vec<InspectHint> {
     }
     hints.push(InspectHint {
         tool: "hfs_edit".to_string(),
-        cli: "hfs edit <PROJECT> --operations <FILE> --dry-run".to_string(),
+        cli: "hifs edit <PROJECT> --operations <FILE> --dry-run".to_string(),
         when: "Before submitting: dry-run the complete operations batch; verdict=passed is the precondition oracle.".to_string(),
     });
     hints
@@ -383,8 +383,8 @@ pub fn operation_error_details(name: &str) -> Value {
             "reason": "operation_name_is_tool",
             "known_tool": name,
             "next_action": next_action,
-            "describe_tool_command": format!("hfs describe --tool {name}"),
-            "tool_schema_command": format!("hfs tool schema {name}"),
+            "describe_tool_command": format!("hifs describe --tool {name}"),
+            "tool_schema_command": format!("hifs tool schema {name}"),
             "remedies": [Remedy::fix_argument(
                 "describe.operation.use-tool-schema",
                 format!("Use hfs describe --tool {name} or hfs tool schema {name} instead of --operation."),
@@ -516,25 +516,25 @@ fn schema_example(schema: &Value, defs: &Value, depth: usize) -> Value {
 pub fn command_details() -> Vec<Value> {
     let locale = crate::cli_i18n::active_locale();
     let rows: Vec<(&str, String, &str)> = vec![
-        ("describe", crate::cli_i18n::t(locale, "cli.describe.summary.describe"), "hfs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check]"),
-        ("capabilities", crate::cli_i18n::t(locale, "cli.describe.summary.capabilities"), "hfs capabilities <PROJECT> [--track <id>] [--summary]"),
-        ("validate", crate::cli_i18n::t(locale, "cli.describe.summary.validate"), "hfs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render]"),
-        ("probe", crate::cli_i18n::t(locale, "cli.describe.summary.probe"), "hfs probe <PATH>"),
-        ("query", crate::cli_i18n::t(locale, "cli.describe.summary.query"), "hfs query <PROJECT> --kind KIND [options] | --request FILE"),
-        ("wait-ready", crate::cli_i18n::t(locale, "cli.describe.summary.wait_ready"), "hfs wait-ready <PROJECT> --target TARGET [--track-id ID]... [--clip-id ID]... [--root-track-id ID] [--timeout-ms MS]"),
-        ("edit", crate::cli_i18n::t(locale, "cli.describe.summary.edit"), "hfs edit <PROJECT> --operations FILE | --request FILE [--save | --save-as PATH] [--dry-run]"),
-        ("render", crate::cli_i18n::t(locale, "cli.describe.summary.render"), "hfs render <PROJECT> --tracks all --output out.wav [--start-sec S --end-sec E]"),
-        ("preview", crate::cli_i18n::t(locale, "cli.describe.summary.preview"), "hfs preview <PROJECT> --request FILE"),
-        ("project new", crate::cli_i18n::t(locale, "cli.describe.summary.project_new"), "hfs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC]"),
-        ("batch", crate::cli_i18n::t(locale, "cli.describe.summary.batch"), "hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--report FILE] [--check]"),
-        ("process", crate::cli_i18n::t(locale, "cli.describe.summary.process"), "hfs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]"),
-        ("verify", crate::cli_i18n::t(locale, "cli.describe.summary.verify"), "hfs verify <REPORT|OUTPUTS_MANIFEST> [--deep]"),
-        ("tool list", crate::cli_i18n::t(locale, "cli.describe.summary.tool_list"), "hfs tool list"),
-        ("tool schema", crate::cli_i18n::t(locale, "cli.describe.summary.tool_schema"), "hfs tool schema <NAME>"),
-        ("tool call", crate::cli_i18n::t(locale, "cli.describe.summary.tool_call"), "hfs tool call <NAME> [--project PATH] [--request FILE]"),
-        ("guide", crate::cli_i18n::t(locale, "cli.describe.summary.guide"), "hfs guide [TOPIC]"),
-        ("mcp", crate::cli_i18n::t(locale, "cli.describe.summary.mcp"), "hfs mcp --stdio [--project PATH] [--allow-edit] [--allow-overwrite]"),
-        ("version", crate::cli_i18n::t(locale, "cli.describe.summary.version"), "hfs version"),
+        ("describe", crate::cli_i18n::t(locale, "cli.describe.summary.describe"), "hifs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schemas] [--check]"),
+        ("capabilities", crate::cli_i18n::t(locale, "cli.describe.summary.capabilities"), "hifs capabilities <PROJECT> [--track <id>] [--summary]"),
+        ("validate", crate::cli_i18n::t(locale, "cli.describe.summary.validate"), "hifs validate <PROJECT> [--check-media] [--check-hashes] [--strict] [--for-render]"),
+        ("probe", crate::cli_i18n::t(locale, "cli.describe.summary.probe"), "hifs probe <PATH>"),
+        ("query", crate::cli_i18n::t(locale, "cli.describe.summary.query"), "hifs query <PROJECT> --kind KIND [options] | --request FILE"),
+        ("wait-ready", crate::cli_i18n::t(locale, "cli.describe.summary.wait_ready"), "hifs wait-ready <PROJECT> --target TARGET [--track-id ID]... [--clip-id ID]... [--root-track-id ID] [--timeout-ms MS]"),
+        ("edit", crate::cli_i18n::t(locale, "cli.describe.summary.edit"), "hifs edit <PROJECT> --operations FILE | --request FILE [--save | --save-as PATH] [--dry-run]"),
+        ("render", crate::cli_i18n::t(locale, "cli.describe.summary.render"), "hifs render <PROJECT> --tracks all --output out.wav [--start-sec S --end-sec E]"),
+        ("preview", crate::cli_i18n::t(locale, "cli.describe.summary.preview"), "hifs preview <PROJECT> --request FILE"),
+        ("project new", crate::cli_i18n::t(locale, "cli.describe.summary.project_new"), "hifs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC]"),
+        ("batch", crate::cli_i18n::t(locale, "cli.describe.summary.batch"), "hifs batch <MANIFEST> [--jobs N] [--fail-fast] [--report FILE] [--check]"),
+        ("process", crate::cli_i18n::t(locale, "cli.describe.summary.process"), "hifs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]"),
+        ("verify", crate::cli_i18n::t(locale, "cli.describe.summary.verify"), "hifs verify <REPORT|OUTPUTS_MANIFEST> [--deep]"),
+        ("tool list", crate::cli_i18n::t(locale, "cli.describe.summary.tool_list"), "hifs tool list"),
+        ("tool schema", crate::cli_i18n::t(locale, "cli.describe.summary.tool_schema"), "hifs tool schema <NAME>"),
+        ("tool call", crate::cli_i18n::t(locale, "cli.describe.summary.tool_call"), "hifs tool call <NAME> [--project PATH] [--request FILE]"),
+        ("guide", crate::cli_i18n::t(locale, "cli.describe.summary.guide"), "hifs guide [TOPIC]"),
+        ("mcp", crate::cli_i18n::t(locale, "cli.describe.summary.mcp"), "hifs mcp --stdio [--project PATH] [--allow-edit] [--allow-overwrite]"),
+        ("version", crate::cli_i18n::t(locale, "cli.describe.summary.version"), "hifs version"),
     ];
     rows.iter()
         .map(|(name, summary, usage)| {
@@ -912,7 +912,7 @@ mod tests {
         let value = describe_value(false, &DescribeEnv::default());
         assert_eq!(value["agent_contract"]["contract_version"], "hfs-agent-contract/1");
         assert_eq!(value["agent_contract"]["guide"]["topic"], "agent");
-        assert_eq!(value["agent_contract"]["guide"]["command"], "hfs guide agent");
+        assert_eq!(value["agent_contract"]["guide"]["command"], "hifs guide agent");
         let topics = value["guide_topics"].as_array().expect("guide_topics array");
         assert_eq!(topics.first().and_then(Value::as_str), Some("agent"));
         assert!(topics.iter().any(|topic| topic == "cli"));
@@ -929,7 +929,7 @@ mod tests {
         let transform = operation_detail("transform_curve").unwrap();
         let inspect = transform["inspect"].as_array().unwrap();
         assert!(inspect.iter().any(|hint| hint["tool"] == "hfs_get_edit_capabilities"));
-        assert!(inspect.iter().any(|hint| hint["cli"] == "hfs capabilities <PROJECT>"));
+        assert!(inspect.iter().any(|hint| hint["cli"] == "hifs capabilities <PROJECT>"));
         assert!(inspect.iter().any(|hint| hint["tool"] == "hfs_query"));
     }
 
@@ -938,8 +938,8 @@ mod tests {
         let details = operation_error_details("hfs_edit");
         assert_eq!(details["reason"], "operation_name_is_tool");
         assert_eq!(details["known_tool"], "hfs_edit");
-        assert_eq!(details["tool_schema_command"], "hfs tool schema hfs_edit");
-        assert!(details["next_action"].as_str().unwrap().contains("hfs tool schema hfs_edit"));
+        assert_eq!(details["tool_schema_command"], "hifs tool schema hfs_edit");
+        assert!(details["next_action"].as_str().unwrap().contains("hifs tool schema hfs_edit"));
         assert_eq!(details["remedies"][0]["kind"], "fix_argument");
         assert_eq!(operation_error_details("not_a_thing")["reason"], "unknown_operation");
         assert_eq!(operation_error_details("not_a_thing")["remedies"][0]["kind"], "fix_argument");
