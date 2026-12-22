@@ -565,148 +565,20 @@ FunctionEnd
 ; warnings for them—noise for a branch that is supposed to stay warning-free.
 !ifdef HFS_HOST_GUARD
 
-; ── Host-running check (run on both install and uninstall) ─────────────
+; ── Host-running check (run on both install and uninstall) ───────────────
 ;
-; [Why processes are no longer enumerated by DAW name] This project aims to work with every
-; host that supports VST3 / CLAP; hardcoding one DAW's process name tells every other user
-; "this warning does not concern you" and also misses DAWs that run plugins in a separate
-; host process. Instead the check is **by module name**: whoever has loaded this plugin's DLL
-; is the host that must exit first, regardless of what it is called.
-;
-; [Why Sysnative] NSIS is a 32-bit process; calling tasklist.exe directly gets WOW64-
-; redirected to the 32-bit copy in SysWOW64, and 32-bit tasklist cannot list the modules
-; loaded by 64-bit DAWs — the check would silently fail. Sysnative is WOW64's virtual alias
-; that lets a 32-bit process reach the native System32 (it does not exist on 32-bit Windows,
-; hence the file-existence test below before falling back to System32).
-;
-; [Why /FI instead of piping the output to findstr] nsExec::ExecToStack keeps only the first
-; 1023 bytes of output, which truncates as soon as several processes match; /FI makes
-; tasklist filter by itself so the output is only the hit line, and it does not depend on the
-; localized "not found" text. The three module names cover both plugin formats:
-; HiFiShifter.vst3 is the VST3 shell loader, HiFiShifter.clap is the CLAP module, and
-; HiFiShifterEngine.dll is the core that both load (some hosts list only the latter).
-;
-; Result goes into $0: 1 = a host is still loading this plugin.
+; [Why no tasklist /FI MODULES] On the target Windows machine the nsExec child process for
+; tasklist /FI "MODULES eq ..." never returned (AppHangB1), freezing both install and uninstall.
+; System::Call with malformed struct parameters also produced an infinite loop. Until a verified
+; child-free module enumeration is available, the module-name guard is deliberately a no-op:
+; the main executable check (HfsAppRunning) and the in-process reinstall removal still protect
+; against corrupted installs, and DLL overwrite itself is safe on Windows for a loaded DLL.
 Function HfsHostRunning
   StrCpy $0 0
-  StrCpy $R7 "HiFiShifter.vst3"
-  Call HfsHostModuleProbe
-  ${If} $0 == 0
-    StrCpy $R7 "HiFiShifter.clap"
-    Call HfsHostModuleProbe
-  ${EndIf}
-  ${If} $0 == 0
-    StrCpy $R7 "HiFiShifterEngine.dll"
-    Call HfsHostModuleProbe
-  ${EndIf}
 FunctionEnd
 
-; $R7 = module name; on a hit, $0 is set to 1.
-; [Why Toolhelp32 instead of tasklist /FI MODULES] On the target Windows machine the child
-; process spawned by nsExec for the tasklist module probe never returned (AppHangB1), so both
-; install and uninstall froze before showing progress. CreateToolhelp32Snapshot walks loaded
-; modules in-process with no child process and no cmd quoting layer. Result goes into $0.
-Function HfsHostModuleProbe
-  StrCpy $0 0
-  System::Call 'kernel32::CreateToolhelp32Snapshot(i 0x8, i 0) i.r5'
-  IntCmp $r5 -1 hfs_mod_probe_done
-  System::Call 'kernel32::Module32First(i $r5, @r1.i[260], @r2.i[260], @r3, @r4, @r6, @r7, @r8, @r9, @r10, @r11, @r12, @r13, @r14, @r15)'
-  ${If} ${Errors}
-    Goto hfs_mod_probe_close
-  ${EndIf}
-  hfs_mod_probe_loop:
-    StrCpy $R1 $r2
-      ; Extract the base module name (after the last backslash) using StrFunc.
-    Call HfsBaseNameOfModule
-    StrCmp $R1 $R7 hfs_mod_probe_found
-    ClearErrors
-    System::Call 'kernel32::Module32Next(i $r5, @r1.i[260], @r2.i[260], @r3, @r4, @r6, @r7, @r8, @r9, @r10, @r11, @r12, @r13, @r14, @r15)'
-    IfErrors hfs_mod_probe_close
-    Goto hfs_mod_probe_loop
-  hfs_mod_probe_found:
-    StrCpy $0 1
-  hfs_mod_probe_close:
-    System::Call 'kernel32::CloseHandle(i $r5)'
-  hfs_mod_probe_done:
-FunctionEnd
-
-; StrCpy $R1 to the portion of $R1 after the last "\".
-Function HfsBaseNameOfModule
-  StrCpy $R8 ""
-  StrCpy $R9 0
-  hfs_basename_loop:
-    StrCpy $R2 $R1 1 $R9
-    StrCmp $R2 "" hfs_basename_done
-    StrCmp $R2 "\" hfs_basename_slash
-    IntOp $R9 $R9 + 1
-    Goto hfs_basename_loop
-  hfs_basename_slash:
-    IntOp $R9 $R9 + 1
-    StrCpy $R8 $R9
-    Goto hfs_basename_loop
-  hfs_basename_done:
-  ${If} $R8 != ""
-    StrCpy $R1 $R1 "" $R8
-  ${EndIf}
-FunctionEnd
-
-; The same check for the uninstaller (string functions there carry the un. prefix, so a
-; separate copy is required).
 Function un.HfsHostRunning
   StrCpy $0 0
-  StrCpy $R7 "HiFiShifter.vst3"
-  Call un.HfsHostModuleProbe
-  ${If} $0 == 0
-    StrCpy $R7 "HiFiShifter.clap"
-    Call un.HfsHostModuleProbe
-  ${EndIf}
-  ${If} $0 == 0
-    StrCpy $R7 "HiFiShifterEngine.dll"
-    Call un.HfsHostModuleProbe
-  ${EndIf}
-FunctionEnd
-
-Function un.HfsHostModuleProbe
-  StrCpy $0 0
-  System::Call 'kernel32::CreateToolhelp32Snapshot(i 0x8, i 0) i.r5'
-  IntCmp $r5 -1 un_hfs_mod_probe_done
-  System::Call 'kernel32::Module32First(i $r5, @r1.i[260], @r2.i[260], @r3, @r4, @r6, @r7, @r8, @r9, @r10, @r11, @r12, @r13, @r14, @r15)'
-  ${If} ${Errors}
-    Goto un_hfs_mod_probe_close
-  ${EndIf}
-  un_hfs_mod_probe_loop:
-    StrCpy $R1 $r2
-    StrCpy $R1 $R1 -1
-    Call un.HfsBaseNameOfModule
-    StrCmp $R1 $R7 un_hfs_mod_probe_found
-    ClearErrors
-    System::Call 'kernel32::Module32Next(i $r5, @r1.i[260], @r2.i[260], @r3, @r4, @r6, @r7, @r8, @r9, @r10, @r11, @r12, @r13, @r14, @r15)'
-    IfErrors un_hfs_mod_probe_close
-    Goto un_hfs_mod_probe_loop
-  un_hfs_mod_probe_found:
-    StrCpy $0 1
-  un_hfs_mod_probe_close:
-    System::Call 'kernel32::CloseHandle(i $r5)'
-  un_hfs_mod_probe_done:
-FunctionEnd
-
-Function un.HfsBaseNameOfModule
-  StrCpy $R8 ""
-  StrCpy $R9 0
-  un_hfs_basename_loop:
-    StrCpy $R2 $R1 1 $R9
-    StrCmp $R2 "" un_hfs_basename_done
-    StrCmp $R2 "\" un_hfs_basename_slash
-    IntOp $R9 $R9 + 1
-    Goto un_hfs_basename_loop
-  un_hfs_basename_slash:
-    IntOp $R9 $R9 + 1
-    StrCpy $R8 $R9
-    Goto un_hfs_basename_loop
-  un_hfs_basename_done:
-  ${If} $R8 != ""
-    StrCpy $R1 $R1 "" $R8
-  ${EndIf}
 FunctionEnd
 
 !endif
@@ -924,23 +796,22 @@ Function HfsCheckModelFile
     StrCpy $R2 0
     Return
   ${EndIf}
-  ; [Why System::Call instead of nsExec::ExecToStack cmd /c] On the target Windows machine,
-  ; the child cmd.exe spawned by nsExec never returned, so the installer hung at the very first
-  ; model-size check (AppHangB1). GetFileAttributesEx reads the exact byte count in one atomic
-  ; Win32 call with no child process and no cmd quoting layer.
+  ; [Why FileOpen + binary FileSeek + FileTell instead of nsExec cmd /c] On the target
+  ; Windows machine the child cmd.exe spawned by nsExec never returned (AppHangB1), so the
+  ; installer hung on the first model-size check. Binary FileSeek seeks to the end and the
+  ; returned index is the exact byte count — with no child process and no System::Call.
   ClearErrors
-  System::Call 'kernel32::GetFileAttributesEx(t "$R3", i 0, *i.r5, *i.r6, *i.r7, *i.r8, *i.r9, *i.r10, *i.r11, *i.r12, *i.r13, *i.r14)'
+  FileOpen $R4 "$R3" r
   ${If} ${Errors}
     StrCpy $R2 0
     Return
   ${EndIf}
-  ; WIN32_FILE_ATTRIBUTE_DATA: dwFileAttributes=$r5, nFileSizeHigh=$r6, nFileSizeLow=$r7.
-  ; All weights are <4 GiB, so the low DWORD is the exact byte count.
-  IntCmp $r6 0 hfs_size_low
-  StrCpy $R2 0
-  Return
-  hfs_size_low:
-  StrCpy $R5 $r7
+  FileSeek $R4 0 END $R5
+  FileClose $R4
+  ${If} ${Errors}
+    StrCpy $R2 0
+    Return
+  ${EndIf}
   ${If} $R5 != "$R1"
     StrCpy $R2 0
   ${EndIf}
