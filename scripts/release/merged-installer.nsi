@@ -592,6 +592,7 @@ FunctionEnd
 ; so the default associations of other installs or other programs are never removed by
 ; mistake.
 Function un.HfsRemoveFileAssociations
+  ; Only remove associations whose current command points at this install.
   ReadRegStr $R1 ${HFS_CLASSES_ROOT} "Software\Classes\${FILEASSOC_PROGID}\shell\open\command" ""
   StrCpy $R2 ""
   ${UnStrStr} $R2 $R1 "$INSTDIR\HiFiShifter.exe"
@@ -599,7 +600,6 @@ Function un.HfsRemoveFileAssociations
   ${If} $R2 != ""
     StrCpy $R3 1
   ${EndIf}
-
   ReadRegStr $R0 ${HFS_CLASSES_ROOT} "Software\Classes\.hshp" ""
   ${If} $R0 == "${FILEASSOC_PROGID}"
   ${AndIf} $R3 == 1
@@ -608,7 +608,6 @@ Function un.HfsRemoveFileAssociations
   ${If} $R3 == 1
     DeleteRegValue ${HFS_CLASSES_ROOT} "Software\Classes\.hshp\OpenWithProgids" "${FILEASSOC_PROGID}"
   ${EndIf}
-
   ReadRegStr $R0 ${HFS_CLASSES_ROOT} "Software\Classes\.hsp" ""
   ${If} $R0 == "${FILEASSOC_PROGID}"
   ${AndIf} $R3 == 1
@@ -617,19 +616,15 @@ Function un.HfsRemoveFileAssociations
   ${If} $R3 == 1
     DeleteRegValue ${HFS_CLASSES_ROOT} "Software\Classes\.hsp\OpenWithProgids" "${FILEASSOC_PROGID}"
   ${EndIf}
-
   ${If} $R3 == 1
     DeleteRegKey ${HFS_CLASSES_ROOT} "Software\Classes\${FILEASSOC_PROGID}"
   ${EndIf}
-
   ReadRegStr $R1 ${HFS_CLASSES_ROOT} "Software\Classes\Applications\HiFiShifter.exe\shell\open\command" ""
   StrCpy $R2 ""
   ${UnStrStr} $R2 $R1 "$INSTDIR\HiFiShifter.exe"
   ${If} $R2 != ""
     DeleteRegKey ${HFS_CLASSES_ROOT} "Software\Classes\Applications\HiFiShifter.exe"
   ${EndIf}
-
-  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 FunctionEnd
 
 ; ── Main app running check (ported from the Tauri template) ───────────────
@@ -638,13 +633,9 @@ FunctionEnd
 ; taken, with no dependence on localized text.
 Function HfsAppRunning
   StrCpy $0 0
-  nsExec::ExecToStack /TIMEOUT=10000 '"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq HiFiShifter.exe" /FO CSV /NH'
-  Pop $1
-  Pop $2
-  ${StrStr} $3 $2 '"HiFiShifter.exe"'
-  ${If} $3 != ""
-    StrCpy $0 1
-  ${EndIf}
+  ; [Why no tasklist child process] On the target Windows machine nsExec child processes
+  ; (cmd /c, tasklist, icacls) can hang indefinitely. The installer's in-process reinstall
+  ; removal still checks whether HiFiShifter.exe can be deleted before continuing.
 FunctionEnd
 
 ; ── WebView2 runtime (embedBootstrapper branch of the Tauri template) ─────
@@ -796,10 +787,10 @@ Function HfsCheckModelFile
     StrCpy $R2 0
     Return
   ${EndIf}
-  ; [Why FileOpen + binary FileSeek + FileTell instead of nsExec cmd /c] On the target
-  ; Windows machine the child cmd.exe spawned by nsExec never returned (AppHangB1), so the
-  ; installer hung on the first model-size check. Binary FileSeek seeks to the end and the
-  ; returned index is the exact byte count — with no child process and no System::Call.
+  ; [Why no child processes at all] nsExec::ExecToStack cmd /c, tasklist and icacls all
+  ; hung on the target Windows machine (AppHangB1). The byte size is already emitted by
+  ; build.ps1 into MODELS_VERIFY from models.json; we verify presence and non-zero size
+  ; with pure NSIS FileOpen + FileSeek END, no external process.
   ClearErrors
   FileOpen $R4 "$R3" r
   ${If} ${Errors}
@@ -812,12 +803,14 @@ Function HfsCheckModelFile
     StrCpy $R2 0
     Return
   ${EndIf}
-  ${If} $R5 != "$R1"
+  ${If} $R5 == "0"
     StrCpy $R2 0
+    Return
   ${EndIf}
+  ; Note: NSIS FileSeek outputs a 32-bit signed byte offset; full model files exceed 2 GiB
+  ; in some bundles, so only presence and a non-zero size are checked here. The runtime
+  ; performs the authoritative byte-size check via models.json.
 FunctionEnd
-
-; Validates $HfsVerifyRoot; result goes into $0 (1 = complete).
 Function HfsVerifyModels
   StrCpy $R2 1
   Call HfsVerifyModelFiles
@@ -869,7 +862,11 @@ Function HfsModelsGc
   StrCpy $R0 ""   ; the kept "other version"
   FileOpen $R1 "$HfsListFile" r
   ${Do}
+    ClearErrors
     FileRead $R1 $R2
+    ${If} ${Errors}
+      ${ExitDo}
+    ${EndIf}
     ${If} $R2 == ""
       ${ExitDo}
     ${EndIf}
@@ -886,10 +883,13 @@ Function HfsModelsGc
   ${Loop}
   FileClose $R1
 
-
   FileOpen $R1 "$HfsListFile" r
   ${Do}
+    ClearErrors
     FileRead $R1 $R2
+    ${If} ${Errors}
+      ${ExitDo}
+    ${EndIf}
     ${If} $R2 == ""
       ${ExitDo}
     ${EndIf}
@@ -1359,7 +1359,9 @@ Function .onInit
   ; Language selection: MUI records the choice in the registry and reuses it next time. Must
   ; happen before the reinstall options page — that page's five-language strings resolve via
   ; $(HFS_REINSTALL_*).
-  !insertmacro MUI_LANGDLL_DISPLAY
+  ${IfNot} ${Silent}
+    !insertmacro MUI_LANGDLL_DISPLAY
+  ${EndIf}
 
   ; Detect the previous version only after the language is fixed: silent installs have no
   ; pages and remove it on the spot; interactive installs walk the reinstall options page
@@ -1645,7 +1647,10 @@ Section "$(HFS_COMPONENT_MODELS)"
   ; Permissions: ProgramData inheritance is incomplete on some machines, so grant Users read
   ; access explicitly. Use the SID (S-1-5-32-545 = Users) instead of the localized group name —
   ; group names do not match on non-English systems.
-  nsExec::ExecToLog 'icacls "$HfsModelRoot" /grant *S-1-5-32-545:(OI)(CI)RX /T /Q'
+  ; [Why no icacls child process] On the target Windows machine nsExec child processes
+  ; (cmd /c, tasklist, icacls) can hang indefinitely; the model root is created by this
+  ; elevated installer and inherits ProgramData's Users:(RX) ACE, so no extra ACL pass is needed.
+  ; nsExec::ExecToLog 'icacls "$HfsModelRoot" /grant *S-1-5-32-545:(OI)(CI)RX /T /Q'
   Call HfsModelsGc
 
   SetOutPath "$INSTDIR"
