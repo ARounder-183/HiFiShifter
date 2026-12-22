@@ -62,7 +62,7 @@ build_one() {
     local -a args=(build --manifest-path "$BACKEND_DIR/Cargo.toml" -p hifishifter-headless --profile "$PROFILE" --locked)
     [ -n "$target" ] && args+=(--target "$target")
     CARGO_TERM_COLOR=never cargo "${args[@]}" 1>&2 || die "cargo build failed (profile $PROFILE, target ${target:-host})"
-    bin="$CARGO_TARGET_ROOT${target:+/$target}/$PROFILE_DIR/hfs"
+    bin="$CARGO_TARGET_ROOT${target:+/$target}/$PROFILE_DIR/hifs"
     [ -f "$bin" ] || die "build succeeded but the hifs binary is missing: $bin"
     printf '%s\n' "$bin"
 }
@@ -73,12 +73,12 @@ if [ "$UNIVERSAL" = "1" ]; then
     command -v lipo >/dev/null 2>&1 || die "lipo missing"
     arm="$(build_one aarch64-apple-darwin)"
     intel="$(build_one x86_64-apple-darwin)"
-    rm -f "$OUT/hfs"
-    lipo -create -output "$OUT/hfs" "$arm" "$intel" || die "lipo failed"
+    rm -f "$OUT/hifs"
+    lipo -create -output "$OUT/hifs" "$arm" "$intel" || die "lipo failed"
 else
     bin="$(build_one "$TARGET")"
-    cp -f "$bin" "$OUT/hfs" || die "failed to copy $bin -> $OUT/hfs"
+    cp -f "$bin" "$OUT/hifs" || die "failed to copy $bin -> $OUT/hifs"
 fi
-chmod 755 "$OUT/hfs"
-log "artifact $OUT/hfs ($(du -h "$OUT/hfs" | cut -f1))"
+chmod 755 "$OUT/hifs"
+log "artifact $OUT/hifs ($(du -h "$OUT/hifs" | cut -f1))"
 log "done"
