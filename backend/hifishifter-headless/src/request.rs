@@ -107,6 +107,7 @@ mod tests {
             format: None,
             quality: None,
             track_selection: None,
+            peak_guard_dbfs: None,
         })
     }
 
@@ -144,6 +145,7 @@ mod tests {
             format: None,
             quality: None,
             track_selection: None,
+            peak_guard_dbfs: None,
         });
         let paths = request_output_paths(&request);
         assert_eq!(paths.len(), 4);

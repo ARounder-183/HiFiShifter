@@ -198,5 +198,13 @@
   "cli.wait_ready.arg.timeout_ms": "대기 시간 제한(밀리초, 기본 5000, 최대 30000)",
   "cli.describe.summary.wait_ready": "피치 분석 또는 clip 렌더링 준비 완료를 기다립니다(hfs_wait_ready).",
   "cli.hint.analysis_pending_wait_ready": "analysis_pending=true: `hfs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` 를 실행해 분석을 시작하고 기다린 뒤 다시 조회하세요.",
-  "cli.help.after.20": "예:\n  hfs wait-ready song.hshp --target pitch-analysis\n  hfs wait-ready song.hshp --target pitch-analysis --track-id <root_track_id> --timeout-ms 8000\n\n출력: stdout에 JSON 엔벨로프 하나(schema hfs-headless/1). 종료 코드: 0 성공 / 2 사용법 / 3 검증 / 4 충돌 / 5 찾을 수 없음 / 6 배치 부분 실패 / 7 지원 안 됨 / 8 내부; 자세한 내용은 hfs describe."
+  "cli.help.after.20": "예:\n  hfs wait-ready song.hshp --target pitch-analysis\n  hfs wait-ready song.hshp --target pitch-analysis --track-id <root_track_id> --timeout-ms 8000\n\n출력: stdout에 JSON 엔벨로프 하나(schema hfs-headless/1). 종료 코드: 0 성공 / 2 사용법 / 3 검증 / 4 충돌 / 5 찾을 수 없음 / 6 배치 부분 실패 / 7 지원 안 됨 / 8 내부; 자세한 내용은 hfs describe.",
+  "cli.cmd.process.about": "단일 오디오 처리: 입력 → 레시피 → 출력",
+  "cli.process.arg.input": "입력 오디오 경로(상대 경로는 현재 디렉터리 기준)",
+  "cli.process.arg.output": "출력 오디오 경로(입력과 달라야 함)",
+  "cli.process.arg.recipe": "hfs-process/1 JSON 레시피 파일",
+  "cli.process.arg.check": "읽기 전용 사전 검증: 레시피, 입력, 시뮬레이션 가능한 편집을 검증하고 출력은 쓰지 않음",
+  "cli.describe.summary.process": "단일 오디오 → 레시피 → 출력",
+  "cli.warning.output_clipped": "출력에 아직 클리핑이 있습니다: {clipped}개 샘플이 0 dBFS를 초과함; output.clipped를 확인하거나 레벨을 낮추세요",
+  "cli.help.after.21": "예:\n  hfs process voice.ogg --output voice-c4.wav --recipe flatten-c4-vibrato.json\n  hfs process voice.ogg --output voice-c4.wav --recipe flatten-c4-vibrato.json --check\n\n출력: stdout에 JSON 엔벨로프 하나(schema hfs-headless/1). 종료 코드: 0 성공 / 2 사용법 / 3 검증 / 4 충돌 / 5 찾을 수 없음 / 6 배치 부분 실패 / 7 지원 안 됨 / 8 내부; 자세한 내용은 hfs describe."
 }

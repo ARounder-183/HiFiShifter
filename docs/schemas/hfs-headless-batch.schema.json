@@ -51,6 +51,13 @@
             "$ref": "#/$defs/BatchStep"
           },
           "type": "array"
+        },
+        "vars": {
+          "description": "Ordered safe scalar expressions evaluated after the input header is read\nand before the first step. Values are visible as `vars.<name>`.",
+          "items": {
+            "$ref": "#/$defs/VarSpec"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -119,6 +126,26 @@
       },
       "required": [
         "tool"
+      ],
+      "type": "object"
+    },
+    "VarSpec": {
+      "additionalProperties": false,
+      "description": "One ordered variable definition. Exactly one of `value` and `expr` must be\npresent; the validator reports `batch_var_syntax` otherwise.",
+      "properties": {
+        "expr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": true
+      },
+      "required": [
+        "name"
       ],
       "type": "object"
     }

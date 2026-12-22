@@ -198,5 +198,13 @@
   "cli.wait_ready.arg.timeout_ms": "待機タイムアウトのミリ秒（既定 5000、最大 30000）",
   "cli.describe.summary.wait_ready": "ピッチ解析または clip レンダリングの準備完了を待つ（hfs_wait_ready）。",
   "cli.hint.analysis_pending_wait_ready": "analysis_pending=true: `hfs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` を実行して解析を開始・待機し、再クエリしてください。",
-  "cli.help.after.20": "例:\n  hfs wait-ready song.hshp --target pitch-analysis\n  hfs wait-ready song.hshp --target pitch-analysis --track-id <root_track_id> --timeout-ms 8000\n\n出力：stdout に JSON エンベロープ 1 つ（schema hfs-headless/1）。終了コード：0 成功 / 2 使い方 / 3 検証 / 4 前提条件 / 5 見つからない / 6 バッチ一部失敗 / 7 非対応 / 8 内部；詳細は hfs describe。"
+  "cli.help.after.20": "例:\n  hfs wait-ready song.hshp --target pitch-analysis\n  hfs wait-ready song.hshp --target pitch-analysis --track-id <root_track_id> --timeout-ms 8000\n\n出力：stdout に JSON エンベロープ 1 つ（schema hfs-headless/1）。終了コード：0 成功 / 2 使い方 / 3 検証 / 4 前提条件 / 5 見つからない / 6 バッチ一部失敗 / 7 非対応 / 8 内部；詳細は hfs describe。",
+  "cli.cmd.process.about": "単一音声の処理：入力 → レシピ → 出力",
+  "cli.process.arg.input": "入力音声パス（相対パスは現在のディレクトリから解決）",
+  "cli.process.arg.output": "出力音声パス（入力とは異なる必要があります）",
+  "cli.process.arg.recipe": "hfs-process/1 JSON レシピファイル",
+  "cli.process.arg.check": "読み取り専用の事前検証：レシピ、入力、シミュレート可能な編集を検証し、出力は書きません",
+  "cli.describe.summary.process": "単一音声 → レシピ → 出力",
+  "cli.warning.output_clipped": "出力にクリップが残っています：{clipped} サンプルが 0 dBFS を超過；output.clipped を確認するかレベルを下げてください",
+  "cli.help.after.21": "例:\n  hfs process voice.ogg --output voice-c4.wav --recipe flatten-c4-vibrato.json\n  hfs process voice.ogg --output voice-c4.wav --recipe flatten-c4-vibrato.json --check\n\n出力：stdout に JSON エンベロープ 1 つ（schema hfs-headless/1）。終了コード：0 成功 / 2 使い方 / 3 検証 / 4 前提条件 / 5 見つからない / 6 バッチ一部失敗 / 7 非対応 / 8 内部；詳細は hfs describe。"
 }

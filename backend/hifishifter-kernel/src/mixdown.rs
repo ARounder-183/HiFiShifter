@@ -100,6 +100,10 @@ pub struct MixdownResult {
     pub bytes_written: u64,
     /// Peak absolute sample after channel conditioning (0.0 for silence).
     pub peak_linear: f32,
+    /// Peak before an optional peak guard / streaming gain was applied.
+    pub peak_before_linear: f32,
+    /// Linear gain applied after conditioning (1.0 when none).
+    pub applied_gain_linear: f32,
     /// Samples whose absolute value exceeded 1.0 after conditioning.
     pub clipped_samples: u64,
     /// Number of sample frames written (per channel).
@@ -832,6 +836,38 @@ pub fn render_mixdown_to_file(
     output_path: &Path,
     opts: MixdownOptions,
 ) -> Result<MixdownResult, String> {
+    render_mixdown_to_file_impl(timeline, output_path, opts, 1.0, None)
+}
+
+/// Render and encode with an optional peak guard measured after the mix and
+/// before encoding. The guard only attenuates; it never raises quiet material.
+pub fn render_mixdown_to_file_with_guard(
+    timeline: &TimelineState,
+    output_path: &Path,
+    opts: MixdownOptions,
+    peak_guard_dbfs: Option<f64>,
+) -> Result<MixdownResult, String> {
+    render_mixdown_to_file_impl(timeline, output_path, opts, 1.0, peak_guard_dbfs)
+}
+
+/// Render and encode with one linear post-mix gain (used by the streaming
+/// exporter's second pass after it has measured the global peak).
+pub fn render_mixdown_to_file_with_gain(
+    timeline: &TimelineState,
+    output_path: &Path,
+    opts: MixdownOptions,
+    gain_linear: f32,
+) -> Result<MixdownResult, String> {
+    render_mixdown_to_file_impl(timeline, output_path, opts, gain_linear, None)
+}
+
+fn render_mixdown_to_file_impl(
+    timeline: &TimelineState,
+    output_path: &Path,
+    opts: MixdownOptions,
+    post_gain_linear: f32,
+    peak_guard_dbfs: Option<f64>,
+) -> Result<MixdownResult, String> {
     if mixdown_cancelled(&opts) {
         return Err("export_cancelled".to_string());
     }
@@ -878,7 +914,7 @@ pub fn render_mixdown_to_file(
     report_shared(&throttle, MIX_PHASE_END, true);
 
     // Mono 下混在编码分叉点之前完成，不侵入混音核心；混音管线恒为双声道。
-    let (mix, channels) = match opts.output.channel_mode {
+    let (mut mix, channels) = match opts.output.channel_mode {
         ChannelMode::Stereo => (mix, out_channels),
         ChannelMode::Mono => {
             if out_channels >= 2 {
@@ -894,6 +930,35 @@ pub fn render_mixdown_to_file(
             }
         }
     };
+
+    // Optional post-mix linear gain. Streaming export uses this for its second
+    // pass; the normal export path uses the peak guard directly below.
+    let mut applied_gain_linear = if post_gain_linear.is_finite() && post_gain_linear > 0.0 {
+        post_gain_linear
+    } else {
+        1.0
+    };
+    if (applied_gain_linear - 1.0).abs() > f32::EPSILON {
+        for sample in &mut mix {
+            *sample *= applied_gain_linear;
+        }
+    }
+    let mut peak_before_linear = 0.0f32;
+    for sample in &mix {
+        if sample.is_finite() {
+            peak_before_linear = peak_before_linear.max(sample.abs());
+        }
+    }
+    if let Some(target_dbfs) = peak_guard_dbfs {
+        let target = 10f64.powf(target_dbfs / 20.0) as f32;
+        if target.is_finite() && target >= 0.0 && peak_before_linear > target && peak_before_linear > 0.0 {
+            let guard_gain = target / peak_before_linear;
+            applied_gain_linear *= guard_gain;
+            for sample in &mut mix {
+                *sample *= guard_gain;
+            }
+        }
+    }
 
     let mut encoder = create_encoder(
         output_path,
@@ -956,6 +1021,8 @@ pub fn render_mixdown_to_file(
                 channels,
                 bytes_written,
                 peak_linear,
+                peak_before_linear,
+                applied_gain_linear,
                 clipped_samples,
                 sample_frames: mix.len() as u64 / channels.max(1) as u64,
                 pitch_edit_application,

@@ -509,6 +509,21 @@ enum Command {
         #[arg(long = "max-errors", value_name = "N", requires = "check")]
         max_errors: Option<usize>,
     },
+    /// cli.cmd.process.about
+    #[command(after_help = t!("cli.help.after.21"))]
+    Process {
+        /// cli.process.arg.input
+        input: PathBuf,
+        /// cli.process.arg.output
+        #[arg(long, value_name = "PATH")]
+        output: PathBuf,
+        /// cli.process.arg.recipe
+        #[arg(long, value_name = "FILE")]
+        recipe: PathBuf,
+        /// cli.process.arg.check
+        #[arg(long)]
+        check: bool,
+    },
     /// cli.cmd.verify.about
     #[command(after_help = t!("cli.help.after.10"))]
     Verify {
@@ -2198,6 +2213,48 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                         exit
                     }
                 }
+            }
+        }
+        Command::Process { input, output, recipe, check } => {
+            let outcome = hifishifter_headless::process::run_process(
+                &input,
+                &output,
+                &recipe,
+                check,
+                &config,
+            );
+            let exit = outcome.exit_code();
+            if outcome.ok {
+                let value = envelope::success_with_warnings(
+                    "process",
+                    None,
+                    outcome.result.unwrap_or(Value::Null),
+                    outcome.warnings,
+                    elapsed_ms(&started),
+                );
+                emit(out, &value, pretty);
+                0
+            } else {
+                let code = outcome.code.as_deref().unwrap_or("INTERNAL_ERROR");
+                let value = match outcome.result {
+                    Some(result) => envelope::failure_with_result(
+                        "process",
+                        code,
+                        &outcome.message,
+                        outcome.details,
+                        result,
+                        elapsed_ms(&started),
+                    ),
+                    None => envelope::failure(
+                        "process",
+                        code,
+                        &outcome.message,
+                        outcome.details,
+                        elapsed_ms(&started),
+                    ),
+                };
+                emit(out, &value, pretty);
+                exit
             }
         }
         Command::Verify { report, deep } => verify_report(&report, deep, out, pretty, &started),

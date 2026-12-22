@@ -1,6 +1,7 @@
 //! `hfs batch`: typed manifest, variable substitution, job runner, report.
 
 use crate::config::HeadlessConfig;
+use crate::expression::{evaluate_var_specs, VarError, VarSpec};
 use crate::request::{request_output_paths, request_overwrite, set_request_overwrite};
 use crate::session::HeadlessSession;
 use crate::toolcall::editor_request_from_tool;
@@ -75,6 +76,10 @@ pub struct BatchJob {
     pub project: Option<BatchProject>,
     #[serde(default)]
     pub input_audio: Option<String>,
+    /// Ordered safe scalar expressions evaluated after the input header is read
+    /// and before the first step. Values are visible as `vars.<name>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vars: Vec<VarSpec>,
     pub steps: Vec<BatchStep>,
 }
 
@@ -183,6 +188,9 @@ pub struct OutputRecord {
     pub peak: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clipped: Option<u64>,
+    /// Optional peak-guard receipt returned by `hfs_export_audio`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_guard: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -243,7 +251,7 @@ impl BatchInput {
     }
 }
 
-fn json_pointer(path: &serde_path_to_error::Path) -> String {
+pub(crate) fn json_pointer(path: &serde_path_to_error::Path) -> String {
     let mut out = String::new();
     for segment in path.iter() {
         match segment {
@@ -523,6 +531,31 @@ fn failure_parts(value: &Value) -> (String, String, Value) {
     (code, message, value.get("details").cloned().unwrap_or(Value::Null))
 }
 
+/// Shared details shape for `batch_var_*` failures (batch and process).
+pub fn variable_error_details(job_index: Option<usize>, error: &VarError) -> Value {
+    let mut details = json!({
+        "reason": error.kind.reason(),
+        "field": error.field.clone().unwrap_or_else(|| "/vars".to_string()),
+        "expression": error.expression,
+        "remedies": [Remedy::fix_argument(
+            "batch.vars.use-safe-expression",
+            "Use a scalar value or a finite expression over input.*, job.*, workspace and earlier vars.*; see hfs guide scripting.",
+            error.field.clone().unwrap_or_else(|| "vars".to_string()),
+            None,
+        )]
+    });
+    if let Some(job_index) = job_index {
+        details["job_index"] = json!(job_index);
+    }
+    if let Some(variable) = &error.variable {
+        details["variable"] = json!(variable);
+    }
+    if let Some(offset) = error.offset {
+        details["offset"] = json!(offset);
+    }
+    details
+}
+
 fn run_job(
     job: &BatchJob,
     index: usize,
@@ -571,6 +604,10 @@ fn run_job(
         vars.insert("input.sample_rate".into(), json!(info.sample_rate));
         vars.insert("input.channels".into(), json!(info.channels));
         vars.insert("input.stem".into(), json!(stem));
+    }
+    if let Err(error) = evaluate_var_specs(&job.vars, &mut vars, &format!("/jobs/{index}/vars")) {
+        let details = variable_error_details(Some(index), &error);
+        return job_failure(&id, "INVALID_ARGUMENT", &error.message, details, started, step_reports, outputs);
     }
 
     for (step_index, step) in job.steps.iter().enumerate() {
@@ -734,6 +771,7 @@ pub fn output_record_from_result(result: &Value) -> Option<OutputRecord> {
             .get("clipped_samples")
             .or_else(|| result.get("clipped"))
             .and_then(Value::as_u64),
+        peak_guard: result.get("peak_guard").cloned(),
     })
 }
 
@@ -1041,6 +1079,21 @@ fn check_job(
                             "Check that input_audio names a readable audio file."
                         )]
                     }
+                }));
+                job_blocked = true;
+            }
+        }
+    }
+    let mut resolved_vars = Map::new();
+    if !job_blocked {
+        match evaluate_var_specs(&job.vars, &mut vars, &format!("/jobs/{job_index}/vars")) {
+            Ok(values) => resolved_vars = values,
+            Err(error) => {
+                errors.push(json!({
+                    "code": "INVALID_ARGUMENT",
+                    "message": error.message,
+                    "details": variable_error_details(Some(job_index), &error),
+                    "job": job_index,
                 }));
                 job_blocked = true;
             }
@@ -1590,12 +1643,15 @@ fn check_job(
     } else {
         PreflightVerdict::Passed
     };
-    let summary = json!({
+    let mut summary = json!({
         "id": job.id,
         "ok": job_verdict == PreflightVerdict::Passed,
         "verdict": job_verdict.as_str(),
         "steps": step_summaries,
     });
+    if !job.vars.is_empty() || !resolved_vars.is_empty() {
+        summary["resolved_vars"] = json!(resolved_vars);
+    }
     CheckJobOutcome { summary, errors, unverified_steps, checked_steps, verdict: job_verdict }
 }
 

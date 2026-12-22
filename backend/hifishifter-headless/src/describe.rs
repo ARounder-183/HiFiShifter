@@ -527,6 +527,7 @@ pub fn command_details() -> Vec<Value> {
         ("preview", crate::cli_i18n::t(locale, "cli.describe.summary.preview"), "hfs preview <PROJECT> --request FILE"),
         ("project new", crate::cli_i18n::t(locale, "cli.describe.summary.project_new"), "hfs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC]"),
         ("batch", crate::cli_i18n::t(locale, "cli.describe.summary.batch"), "hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--report FILE] [--check]"),
+        ("process", crate::cli_i18n::t(locale, "cli.describe.summary.process"), "hfs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]"),
         ("verify", crate::cli_i18n::t(locale, "cli.describe.summary.verify"), "hfs verify <REPORT|OUTPUTS_MANIFEST> [--deep]"),
         ("tool list", crate::cli_i18n::t(locale, "cli.describe.summary.tool_list"), "hfs tool list"),
         ("tool schema", crate::cli_i18n::t(locale, "cli.describe.summary.tool_schema"), "hfs tool schema <NAME>"),
@@ -590,6 +591,9 @@ pub const CAPABILITIES: &[&str] = &[
     "capabilities-command",
     "semantic-preflight",
     "wait-ready-command",
+    "process-recipe",
+    "safe-vars",
+    "peak-guard",
 ];
 
 /// Build the `hfs describe` payload.

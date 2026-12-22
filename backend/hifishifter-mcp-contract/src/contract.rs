@@ -1693,6 +1693,11 @@ pub struct ExportAudioRequest {
     /// Optional encoding quality settings mirroring the App's export dialog.
     #[serde(default)]
     pub quality: Option<AudioExportQuality>,
+    /// Optional peak guard in dBFS (`-60.0..=0.0`). When set, the shared
+    /// exporter measures the completed mix and applies one linear attenuation
+    /// if the peak exceeds this target. It never boosts quiet material.
+    #[serde(default)]
+    pub peak_guard_dbfs: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

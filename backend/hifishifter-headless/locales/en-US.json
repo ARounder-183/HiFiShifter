@@ -198,5 +198,13 @@
   "cli.wait_ready.arg.timeout_ms": "Bounded wait timeout in milliseconds (default 5000, max 30000)",
   "cli.describe.summary.wait_ready": "Wait for pitch analysis or clip render readiness (hfs_wait_ready).",
   "cli.hint.analysis_pending_wait_ready": "analysis_pending=true: run `hfs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` to trigger and wait for analysis, then query again.",
-  "cli.help.after.20": "Examples:\n  hfs wait-ready song.hshp --target pitch-analysis\n  hfs wait-ready song.hshp --target pitch-analysis --track-id <root_track_id> --timeout-ms 8000\n\nOutput: one JSON envelope on stdout (schema hfs-headless/1). Exit codes: 0 success / 2 usage / 3 validation / 4 precondition / 5 not found / 6 batch partial / 7 unsupported / 8 internal; see hfs describe."
+  "cli.help.after.20": "Examples:\n  hfs wait-ready song.hshp --target pitch-analysis\n  hfs wait-ready song.hshp --target pitch-analysis --track-id <root_track_id> --timeout-ms 8000\n\nOutput: one JSON envelope on stdout (schema hfs-headless/1). Exit codes: 0 success / 2 usage / 3 validation / 4 precondition / 5 not found / 6 batch partial / 7 unsupported / 8 internal; see hfs describe.",
+  "cli.cmd.process.about": "Process one audio file: input → recipe → output",
+  "cli.process.arg.input": "Input audio path (relative paths resolve from the current directory)",
+  "cli.process.arg.output": "Output audio path (must differ from the input)",
+  "cli.process.arg.recipe": "hfs-process/1 JSON recipe file",
+  "cli.process.arg.check": "Read-only preflight: validate the recipe, input and simulatable edits without writing output",
+  "cli.describe.summary.process": "One audio file → recipe → output",
+  "cli.warning.output_clipped": "Output still clips: {clipped} sample(s) exceed 0 dBFS; inspect output.clipped or lower the level",
+  "cli.help.after.21": "Examples:\n  hfs process voice.ogg --output voice-c4.wav --recipe flatten-c4-vibrato.json\n  hfs process voice.ogg --output voice-c4.wav --recipe flatten-c4-vibrato.json --check\n\nOutput: one JSON envelope on stdout (schema hfs-headless/1). Exit codes: 0 success / 2 usage / 3 validation / 4 precondition / 5 not found / 6 batch partial / 7 unsupported / 8 internal; see hfs describe."
 }

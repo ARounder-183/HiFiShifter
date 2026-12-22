@@ -220,7 +220,7 @@ fn help_is_self_describing() {
     let fx = Fx::new();
     let top = fx.run(&["--help"]);
     assert_eq!(top.status, 0);
-    for command in ["describe", "validate", "probe", "query", "edit", "render", "preview", "batch", "verify", "tool", "guide", "mcp", "wait-ready", "version"] {
+    for command in ["describe", "validate", "probe", "query", "edit", "render", "preview", "batch", "process", "verify", "tool", "guide", "mcp", "wait-ready", "version"] {
         assert!(top.stdout.contains(command), "--help must list {command}");
     }
     for args in [
@@ -230,6 +230,7 @@ fn help_is_self_describing() {
         vec!["edit", "--help"],
         vec!["render", "--help"],
         vec!["batch", "--help"],
+        vec!["process", "--help"],
         vec!["verify", "--help"],
         vec!["tool", "call", "--help"],
         vec!["project", "new", "--help"],
@@ -3084,4 +3085,373 @@ fn create_track_compose_enabled_allows_parameter_edits_without_patch() {
         .find(|track| track["name"] == "Voice")
         .unwrap();
     assert_eq!(track["compose_enabled"], true, "{track}");
+}
+
+
+// ---------------------------------------------------------------- hfs process / vars / peak guard
+
+#[test]
+fn process_check_reports_resolved_vars_without_side_effects() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let recipe = json!({
+        "schema": "hfs-process/1",
+        "track": {"name": "Voice", "compose_enabled": false},
+        "vars": [
+            {"name": "depth", "expr": "clamp(input.duration_sec * 0.12, 0.08, 0.45)"},
+            {"name": "fade", "expr": "min(0.045, input.duration_sec * 0.12)"}
+        ],
+        "operations": [],
+        "output": {"format": "wav"}
+    });
+    let recipe_path = fx.write("recipe.json", &recipe.to_string());
+    let before = directory_snapshot(fx.dir.path());
+    let out = fx.run(&[
+        "process",
+        &fx.s("in.wav"),
+        "--output",
+        &fx.s("out.wav"),
+        "--recipe",
+        &recipe_path,
+        "--check",
+    ]);
+    assert_eq!(out.status, 4, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["command"], "process");
+    assert_eq!(value["code"], "PREFLIGHT_INCOMPLETE");
+    let result = &value["result"];
+    assert_eq!(result["preflight"]["verdict"], "incomplete");
+    assert_eq!(result["preflight"]["action"], "execute_and_verify");
+    assert_eq!(result["resolved_vars"]["depth"], json!(0.12));
+    assert_eq!(result["resolved_vars"]["fade"], json!(0.045));
+    assert_eq!(result["vars"], result["resolved_vars"]);
+    assert_eq!(result["jobs"][0]["resolved_vars"], result["resolved_vars"]);
+    assert_eq!(result["input"]["duration_sec"], json!(1.0));
+    assert!(!fx.p("out.wav").exists());
+    assert_eq!(directory_snapshot(fx.dir.path()), before, "--check must not write");
+}
+
+#[test]
+fn process_runs_a_simple_recipe_and_reports_output_and_vars() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let recipe = json!({
+        "schema": "hfs-process/1",
+        "name": "simple",
+        "track": {"name": "Voice", "compose_enabled": false},
+        "vars": [{"name": "length", "expr": "input.duration_sec * 1.0"}],
+        "operations": [{"kind": "set_project_length", "seconds": "{{vars.length}}"}],
+        "output": {"format": "wav", "peak_guard_dbfs": -20.0}
+    });
+    let recipe_path = fx.write("recipe.json", &recipe.to_string());
+    let out = fx.run(&[
+        "process",
+        &fx.s("in.wav"),
+        "--output",
+        &fx.s("out.wav"),
+        "--recipe",
+        &recipe_path,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_success_envelope(&value, "process");
+    let result = &value["result"];
+    assert_eq!(result["vars"]["length"], json!(1.0));
+    assert_eq!(result["input"]["duration_sec"], json!(1.0));
+    assert_eq!(result["output"]["frames"], json!(44100));
+    assert_eq!(result["output"]["sample_rate"], json!(44100));
+    assert_eq!(result["output"]["clipped"], json!(0));
+    assert_eq!(result["output"]["peak_guard"]["target_dbfs"], json!(-20.0));
+    assert_eq!(result["peak_guard"], result["output"]["peak_guard"]);
+    assert!(fx.p("out.wav").is_file());
+    assert!(result["operation_receipts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|receipt| receipt["kind"] == "set_project_length"));
+}
+
+#[test]
+fn process_vars_report_stable_error_reasons() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let cases = [
+        ("1 +", "batch_var_syntax"),
+        ("vars.missing + 1", "batch_var_unknown"),
+        ("1 + true", "batch_var_type"),
+        ("1 / 0", "batch_var_eval"),
+    ];
+    for (expr, reason) in cases {
+        let recipe = json!({
+            "schema": "hfs-process/1",
+            "track": {"name": "Voice", "compose_enabled": false},
+            "vars": [{"name": "v", "expr": expr}],
+            "operations": []
+        });
+        let recipe_path = fx.write("recipe.json", &recipe.to_string());
+        let out = fx.run(&[
+            "process",
+            &fx.s("in.wav"),
+            "--output",
+            &fx.s("out.wav"),
+            "--recipe",
+            &recipe_path,
+        ]);
+        assert_eq!(out.status, 2, "{expr}: {}", out.stdout);
+        let value = out.json();
+        assert_eq!(value["code"], "INVALID_ARGUMENT", "{expr}: {value}");
+        assert_eq!(value["details"]["reason"], reason, "{expr}: {value}");
+        assert_eq!(value["details"]["job_index"], json!(0), "{expr}: {value}");
+        assert_eq!(value["details"]["field"], "/vars/0/expr", "{expr}: {value}");
+        assert_eq!(value["details"]["variable"], "v", "{expr}: {value}");
+        assert_eq!(value["details"]["expression"], expr, "{expr}: {value}");
+        assert!(
+            value["details"]["remedies"]
+                .as_array()
+                .is_some_and(|remedies| !remedies.is_empty()),
+            "{expr}: {value}"
+        );
+        if reason == "batch_var_syntax" {
+            assert!(value["details"]["offset"].is_number(), "{expr}: {value}");
+        }
+        assert!(!fx.p("out.wav").exists());
+    }
+}
+
+#[test]
+fn process_rejects_in_place_and_existing_outputs() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let recipe = json!({
+        "schema": "hfs-process/1",
+        "track": {"name": "Voice", "compose_enabled": false},
+        "operations": []
+    });
+    let recipe_path = fx.write("recipe.json", &recipe.to_string());
+
+    let same = fx.run(&[
+        "process",
+        &fx.s("in.wav"),
+        "--output",
+        &fx.s("in.wav"),
+        "--recipe",
+        &recipe_path,
+    ]);
+    assert_eq!(same.status, 2, "{}", same.stdout);
+    let value = same.json();
+    assert_eq!(value["code"], "INVALID_ARGUMENT");
+    assert_eq!(value["details"]["reason"], "output_equals_input");
+
+    std::fs::write(fx.p("out.wav"), b"occupied").unwrap();
+    let exists = fx.run(&[
+        "process",
+        &fx.s("in.wav"),
+        "--output",
+        &fx.s("out.wav"),
+        "--recipe",
+        &recipe_path,
+    ]);
+    assert_eq!(exists.status, 4, "{}", exists.stdout);
+    let value = exists.json();
+    assert_eq!(value["code"], "MCP_OVERWRITE_DENIED");
+    assert_eq!(value["details"]["reason"], "target_exists");
+
+    let overwrite = fx.run(&[
+        "process",
+        &fx.s("in.wav"),
+        "--output",
+        &fx.s("out.wav"),
+        "--recipe",
+        &recipe_path,
+        "--overwrite",
+    ]);
+    assert_eq!(overwrite.status, 0, "{}", overwrite.stdout);
+    assert!(fx.p("out.wav").is_file());
+}
+
+#[test]
+fn process_recipe_unknown_field_reports_json_pointer() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let recipe = json!({
+        "schema": "hfs-process/1",
+        "bogus": true,
+        "operations": []
+    });
+    let recipe_path = fx.write("recipe.json", &recipe.to_string());
+    let out = fx.run(&[
+        "process",
+        &fx.s("in.wav"),
+        "--output",
+        &fx.s("out.wav"),
+        "--recipe",
+        &recipe_path,
+    ]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "INVALID_ARGUMENT");
+    assert_eq!(value["details"]["reason"], "recipe_invalid");
+    assert_eq!(value["details"]["field"], "/bogus");
+    assert!(!fx.p("out.wav").exists());
+}
+
+#[test]
+fn batch_vars_resolve_in_check_and_execution() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let manifest = json!({
+        "schema": "hfs-headless-batch/1",
+        "jobs": [{
+            "id": "a",
+            "input_audio": fx.s("in.wav"),
+            "project": {"kind": "scratch", "name": "vars"},
+            "vars": [{"name": "half", "expr": "input.duration_sec / 2"}],
+            "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+                {"kind": "set_project_length", "seconds": "{{vars.half}}"}
+            ]}}]
+        }]
+    });
+    let path = fx.write("vars.json", &manifest.to_string());
+    let check = fx.run(&["batch", &path, "--check"]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    let value = check.json();
+    assert_eq!(value["result"]["preflight"]["verdict"], "passed");
+    assert_eq!(value["result"]["jobs"][0]["resolved_vars"]["half"], json!(0.5));
+
+    let run = fx.run(&["batch", &path]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    assert_eq!(run.json()["result"]["summary"]["succeeded"], json!(1));
+}
+
+#[test]
+fn batch_vars_check_reports_stable_reasons() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let cases = [
+        ("1 +", "batch_var_syntax"),
+        ("vars.missing + 1", "batch_var_unknown"),
+        ("1 + true", "batch_var_type"),
+        ("1 / 0", "batch_var_eval"),
+    ];
+    for (expr, reason) in cases {
+        let manifest = json!({
+            "schema": "hfs-headless-batch/1",
+            "jobs": [{
+                "id": "a",
+                "input_audio": fx.s("in.wav"),
+                "project": {"kind": "scratch", "name": "vars"},
+                "vars": [{"name": "v", "expr": expr}],
+                "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
+                    {"kind": "create_track", "client_id": "voice", "name": "Voice"}
+                ]}}]
+            }]
+        });
+        let path = fx.write("vars.json", &manifest.to_string());
+        let out = fx.run(&["batch", &path, "--check"]);
+        assert_eq!(out.status, 4, "{expr}: {}", out.stdout);
+        let value = out.json();
+        assert_eq!(value["code"], "PREFLIGHT_BLOCKED", "{expr}: {value}");
+        let error = &value["result"]["errors"][0];
+        assert_eq!(error["details"]["reason"], reason, "{expr}: {value}");
+        assert_eq!(error["details"]["job_index"], json!(0), "{expr}: {value}");
+        assert_eq!(error["details"]["field"], "/jobs/0/vars/0/expr", "{expr}: {value}");
+        assert_eq!(error["job"], json!(0), "{expr}: {value}");
+        assert_eq!(value["result"]["jobs"][0]["resolved_vars"], json!({}), "{expr}: {value}");
+    }
+}
+
+#[test]
+fn export_peak_guard_receipt_and_validation() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let track_id = track_id_by_name(&fx, &project, "Voice");
+
+    let request = json!({
+        "output_path": fx.s("guarded.wav"),
+        "start_sec": 0.0,
+        "end_sec": 1.0,
+        "track_ids": [track_id],
+        "apply_pitch_edit": false,
+        "peak_guard_dbfs": -20.0
+    });
+    let request_path = fx.write("guarded.json", &request.to_string());
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &request_path,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    let guard = &value["result"]["peak_guard"];
+    assert_eq!(guard["target_dbfs"], json!(-20.0));
+    assert!(guard["applied_gain_db"].as_f64().unwrap() < 0.0, "{guard}");
+    assert!(guard["peak_after_dbfs"].as_f64().unwrap() <= -20.0 + 1e-3, "{guard}");
+    assert_eq!(guard["clipped_after"], json!(0));
+    assert!(value["result"]["peak_dbfs"].as_f64().unwrap() <= -20.0 + 1e-3);
+
+    let plain = json!({
+        "output_path": fx.s("plain.wav"),
+        "start_sec": 0.0,
+        "end_sec": 1.0,
+        "track_ids": [track_id],
+        "apply_pitch_edit": false
+    });
+    let plain_path = fx.write("plain.json", &plain.to_string());
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &plain_path,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert!(out.json()["result"].get("peak_guard").is_none());
+
+    let bad = json!({
+        "output_path": fx.s("bad.wav"),
+        "start_sec": 0.0,
+        "end_sec": 1.0,
+        "track_ids": [track_id],
+        "peak_guard_dbfs": -61.0
+    });
+    let bad_path = fx.write("bad-guard.json", &bad.to_string());
+    let out = fx.run(&[
+        "tool",
+        "call",
+        "hfs_export_audio",
+        "--project",
+        &project,
+        "--request",
+        &bad_path,
+    ]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "INVALID_ARGUMENT");
+    assert_eq!(value["details"]["reason"], "peak_guard_out_of_range");
+    assert!(!fx.p("bad.wav").exists());
+}
+
+#[test]
+fn describe_advertises_process_recipe_and_scripting_guide() {
+    let fx = Fx::new();
+    let value = fx.run(&["describe"]).json();
+    let result = &value["result"];
+    let capabilities = result["capabilities"].as_array().unwrap();
+    for capability in ["process-recipe", "safe-vars", "peak-guard"] {
+        assert!(
+            capabilities.iter().any(|item| item == capability),
+            "missing capability {capability}: {value}"
+        );
+    }
+    let topics = result["guide_topics"].as_array().unwrap();
+    assert!(topics.iter().any(|topic| topic == "scripting"));
+    let commands = result["command_details"].as_array().unwrap();
+    assert!(commands.iter().any(|row| row["name"] == "process"));
 }

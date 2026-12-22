@@ -8,6 +8,8 @@ Agent 入口：先运行 `hfs guide agent`。它是与当前二进制同版本�
 
 前提：`hfs` 已在 PATH 中（见「安装与 PATH」），有一段人声 `D:/in/voice.wav`，模型库已安装。
 
+只处理一个音频文件（不需要先建工程）：用 `hfs process <INPUT> --output <OUTPUT> --recipe <FILE>` 和一份 `hfs-process/1` 配方，完整示例与包装脚本见 [脚本指南](headless-scripting.md)（`hfs guide scripting`）。
+
 PowerShell：
 
 ```powershell model-required
@@ -292,6 +294,20 @@ hfs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] [
 
 `<MANIFEST>` 为 `-` 时从 stdin 读。详见「批处理」一节。
 
+### process
+
+```text synopsis
+hfs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
+```
+
+- `<INPUT>`：音频路径；相对路径按当前目录解析，进程内转为绝对路径。
+- `--output <PATH>`：输出音频路径，必须与输入不同；格式可由扩展名推断。
+- `--recipe <FILE>`：`hfs-process/1` JSON 配方（`-` 从 stdin 读）。
+- `--check`：只读预演，不创建工程、临时文件或输出；`result.preflight` 与 `hfs batch --check` 同形。
+- 全局 `--overwrite` 是单门：输出已存在时默认 `MCP_OVERWRITE_DENIED`，加 `--overwrite` 才覆盖。
+
+`hfs process` 把配方编译成内存中的 one-job `hfs-headless-batch/1`：自动 `create_track(client_id="main")` → `import_clip(path="{{input.path}}")` → `set_project_length(seconds="{{input.duration_sec}}")` → 你的 `operations` → `hfs_wait_ready` → `hfs_export_audio`。`vars` 与 `hfs batch` 共用同一表达式数组；成功结果含 `input`、`vars`、`operation_receipts`、`output`（`OutputRecord`）与可选的 `peak_guard`。`output` 支持 `format` / `sample_rate` / `quality` / `track_selection` / `start_sec` / `end_sec` / `apply_pitch_edit` / `peak_guard_dbfs` 等 `hfs_export_audio` 字段。`output.peak_guard_dbfs`（`-60.0..=0.0`）在混音后按实测峰值做一次线性衰减（只衰减不提升），回执在 `result.output.peak_guard`（`target_dbfs` / `peak_before_dbfs` / `peak_after_dbfs` / `applied_gain_db` / `clipped_after`）；共享导出请求 `ExportAudioRequest` 的字段同名。完整配方与包装脚本见 [脚本指南](headless-scripting.md)（`hfs guide scripting`）。
+
 ### verify
 
 ```text synopsis
@@ -320,7 +336,7 @@ hfs tool call <NAME> [--project PATH] [--request FILE]
 hfs guide [TOPIC]
 ```
 
-打印内嵌指南（Markdown）。无主题时逐行列出主题，`agent` 排第一；`hfs guide agent` 打印通用 Agent 协议，`hfs guide cli` 打印本手册，`hfs guide headless` 打印 Agent 摘要。
+打印内嵌指南（Markdown）。无主题时逐行列出主题，`agent` 排第一；`hfs guide agent` 打印通用 Agent 协议，`hfs guide cli` 打印本手册，`hfs guide headless` 打印 Agent 摘要，`hfs guide scripting` 打印脚本指南（`docs/headless-scripting.md`）。
 
 ### mcp
 
@@ -418,6 +434,7 @@ hfs --version      # clap 文本
 | `jobs[].id` | 唯一、非空的作业 id |
 | `jobs[].project` | `{"kind":"scratch","name":"..."}` 或 `{"kind":"open","path":"..."}` |
 | `jobs[].input_audio` | 读音频头后提供 `input.*` 变量 |
+| `jobs[].vars` | 可选的安全数值表达式数组（`{name, value}` 或 `{name, expr}`），求值后可用 `{{vars.<name>}}` 引用 |
 | `jobs[].steps[].tool` | 共享 `hfs_*` 工具名 |
 | `jobs[].steps[].arguments` | 与 MCP 参数对象同构；导出/渲染工具的路径字段可相对 workspace，`hfs_edit` 内的 `import_clip.path` 等操作字段仍要求绝对路径或 `{{input.path}}` 这类绝对路径变量 |
 | `jobs[].steps[].save_as` | 把结果绑定为变量供后续步骤使用 |
@@ -436,6 +453,8 @@ hfs --version      # clap 文本
 | `{{<save_as>.<field>}}` | 前序步骤的结果字段（如 `{{edit.created_track_ids}}`） |
 
 整串占位符保留 JSON 类型（例如 `{{edit.created_track_ids}}` 是数组），嵌入字符串时转成文本。变量表只保存顶层字段：不支持数组下标、成员访问或表达式（`{{edit.created_track_ids.0}}` 不是合法变量）。前序步骤失败或未模拟时，依赖其结果的变量会让 `--check` 返回 `incomplete`，而不是猜一个值。
+
+`jobs[].vars`（`hfs process` 的顶层 `vars` 同形）是可选的有序表达式数组：每个元素是 `{ "name": ..., "value": ... }` 或 `{ "name": ..., "expr": ... }`，在读取 `input_audio` 头之后、第一步骤之前求值一次；表达式只能读 `input.*`、`job.*`、`workspace` 与前序 `vars.*`（不能读 `save_as` 结果）。步骤参数用 `{{vars.<name>}}` 引用，整串占位符保留 JSON 类型。`--check` 成功时每个 job 的 `resolved_vars` 给出确定值（`hfs process --check` 同时在 `result.vars` / `result.resolved_vars`）。语法、上限与 `batch_var_*` 错误见 [脚本指南](headless-scripting.md)。
 
 示例：
 

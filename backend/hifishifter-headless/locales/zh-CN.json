@@ -198,5 +198,13 @@
   "cli.wait_ready.arg.timeout_ms": "等待超时毫秒数（默认 5000，最大 30000）",
   "cli.describe.summary.wait_ready": "等待音高分析或 clip 渲染就绪（hfs_wait_ready）。",
   "cli.hint.analysis_pending_wait_ready": "analysis_pending=true：运行 `hfs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` 触发并等待分析，然后重新查询。",
-  "cli.help.after.20": "示例:\n  hfs wait-ready song.hshp --target pitch-analysis\n  hfs wait-ready song.hshp --target pitch-analysis --track-id <root_track_id> --timeout-ms 8000\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。"
+  "cli.help.after.20": "示例:\n  hfs wait-ready song.hshp --target pitch-analysis\n  hfs wait-ready song.hshp --target pitch-analysis --track-id <root_track_id> --timeout-ms 8000\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。",
+  "cli.cmd.process.about": "单音频处理：输入 → 配方 → 输出",
+  "cli.process.arg.input": "输入音频路径（相对路径按当前目录解析）",
+  "cli.process.arg.output": "输出音频路径（必须与输入不同）",
+  "cli.process.arg.recipe": "hfs-process/1 JSON 配方文件",
+  "cli.process.arg.check": "只读预演：校验配方、输入与可模拟的编辑，不写输出",
+  "cli.describe.summary.process": "单音频 → 配方 → 输出",
+  "cli.warning.output_clipped": "输出仍有削波：{clipped} 个样本超过 0 dBFS；检查 output.clipped 或降低电平",
+  "cli.help.after.21": "示例:\n  hfs process voice.ogg --output voice-c4.wav --recipe flatten-c4-vibrato.json\n  hfs process voice.ogg --output voice-c4.wav --recipe flatten-c4-vibrato.json --check\n\n输出：stdout 一个 JSON 信封（schema hfs-headless/1）。退出码：0 成功 / 2 用法 / 3 校验 / 4 冲突 / 5 找不到 / 6 批处理部分失败 / 7 不支持 / 8 内部；详见 hfs describe。"
 }

@@ -6877,6 +6877,15 @@
             "null"
           ]
         },
+        "peak_guard_dbfs": {
+          "default": null,
+          "description": "Optional peak guard in dBFS (`-60.0..=0.0`). When set, the shared\nexporter measures the completed mix and applies one linear attenuation\nif the peak exceeds this target. It never boosts quiet material.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "phrase_ids": {
           "default": null,
           "items": {

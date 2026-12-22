@@ -82,6 +82,8 @@ remedy 的 `kind` 决定如何处理：
 
 `hfs batch --check` 对依赖未模拟结果的变量会给出 `incomplete`。只有变量来自已模拟步骤的真实结果字段时才能继续做后续 `hfs_edit` 的语义预演。
 
+`jobs[].vars` 是可选的安全数值表达式数组（`hfs process` 顶层同形）：表达式是纯数据，只读 `input.*`、`job.*`、`workspace` 与前序 `vars.*`，不能读 `save_as` 结果，也没有赋值、循环、文件或环境访问。步骤用 `{{vars.<name>}}` 引用。语法、上限与 `batch_var_*` 错误见 `hfs guide scripting`。
+
 ## 7. 权限与安全
 
 - 只读写被 `--workspace`、`--allow-read`、`--allow-write` 或显式输出参数授权的路径。绝对路径是路径参数的常规形式；需要权限时请用户授权文件夹。

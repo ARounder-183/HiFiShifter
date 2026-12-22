@@ -268,9 +268,29 @@ struct RenderedWav {
     sha256: String,
     channels: u16,
     peak: f64,
+    peak_before: f64,
+    applied_gain: f64,
     clipped: u64,
     samples: u64,
     pitch_edit_application: crate::mixdown::PitchEditApplicationReport,
+}
+
+fn linear_to_dbfs(peak: f64) -> Option<f64> {
+    (peak > 0.0).then(|| 20.0 * peak.log10())
+}
+
+fn peak_guard_receipt(target_dbfs: f64, rendered: &RenderedWav) -> Value {
+    json!({
+        "target_dbfs": target_dbfs,
+        "peak_before_dbfs": linear_to_dbfs(rendered.peak_before),
+        "peak_after_dbfs": linear_to_dbfs(rendered.peak),
+        "applied_gain_db": if rendered.applied_gain > 0.0 {
+            20.0 * rendered.applied_gain.log10()
+        } else {
+            0.0
+        },
+        "clipped_after": rendered.clipped,
+    })
 }
 
 fn wav_should_stream(format: AudioExportFormat, requested_bytes: u64) -> bool {
@@ -289,6 +309,7 @@ fn render_audio_atomic(
     overwrite: bool,
     format: AudioExportFormat,
     quality: Option<&AudioExportQuality>,
+    peak_guard_dbfs: Option<f64>,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<RenderedWav, Failure> {
     let raw = path_safety::path_string(output);
@@ -314,6 +335,7 @@ fn render_audio_atomic(
                 apply_pitch_edit,
                 overwrite,
                 quality,
+                peak_guard_dbfs,
                 cancel,
             );
         }
@@ -343,7 +365,12 @@ fn render_audio_atomic(
         gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
         cache_stats: None,
     };
-    let mix_result = match crate::mixdown::render_mixdown_to_file(timeline, &temp_path, opts) {
+    let mix_result = match crate::mixdown::render_mixdown_to_file_with_guard(
+        timeline,
+        &temp_path,
+        opts,
+        peak_guard_dbfs,
+    ) {
         Ok(result) => result,
         Err(error) => {
             if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
@@ -367,6 +394,8 @@ fn render_audio_atomic(
         .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
     let (bytes, sha256) = path_safety::file_length_and_sha(&mut file)?;
     let peak = mix_result.peak_linear as f64;
+    let peak_before = mix_result.peak_before_linear as f64;
+    let applied_gain = mix_result.applied_gain_linear as f64;
     let clipped = mix_result.clipped_samples;
     let samples = mix_result.sample_frames;
     if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
@@ -382,6 +411,8 @@ fn render_audio_atomic(
         sha256,
         channels: mix_result.channels,
         peak,
+        peak_before,
+        applied_gain,
         clipped,
         samples,
         pitch_edit_application: mix_result.pitch_edit_application,
@@ -491,6 +522,7 @@ fn render_wav_streaming_target(
     apply_pitch_edit: bool,
     overwrite: bool,
     quality: Option<&AudioExportQuality>,
+    peak_guard_dbfs: Option<f64>,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<RenderedWav, Failure> {
     let parent = target
@@ -511,6 +543,63 @@ fn render_wav_streaming_target(
     // budget; the final file can then be arbitrarily long.
     let max_chunk_bytes = 64u64 * 1024 * 1024;
     let chunk_frames = (max_chunk_bytes / (channels as u64 * 4)).max(sample_rate as u64);
+
+    // Peak guard needs the global peak before the first encoded byte. The
+    // streaming path is already a chunked two-pass-friendly renderer: measure
+    // each chunk first, then encode the same chunks with one global gain.
+    let mut peak_before = 0.0f32;
+    let mut gain = 1.0f32;
+    if let Some(target_dbfs) = peak_guard_dbfs {
+        let mut position = 0u64;
+        while position < total_frames {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(Failure::new(
+                    "MCP_CANCELLED",
+                    "export cancelled during streaming peak scan",
+                ));
+            }
+            let end_frame = (position + chunk_frames).min(total_frames);
+            let chunk_start_sec = start_sec + position as f64 / sample_rate as f64;
+            let chunk_end_sec = start_sec + end_frame as f64 / sample_rate as f64;
+            let chunk_temp = tempfile::Builder::new()
+                .prefix(".hfs-export-peak-")
+                .suffix(".wav")
+                .tempfile_in(parent)
+                .map_err(|error| Failure::new("SAVE_FAILED", error.to_string()))?;
+            let chunk_path = chunk_temp.into_temp_path();
+            let _ = fs::remove_file(&chunk_path);
+            let opts = crate::mixdown::MixdownOptions {
+                sample_rate,
+                start_sec: chunk_start_sec,
+                end_sec: Some(chunk_end_sec),
+                stretch: crate::time_stretch::resolved_external_stretch_algorithm(),
+                apply_pitch_edit,
+                output: chunk_spec.clone(),
+                quality_preset: crate::mixdown::QualityPreset::Export,
+                cancel_flag: cancel.cloned(),
+                progress: None,
+                gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
+                cache_stats: None,
+            };
+            let chunk_result = crate::mixdown::render_mixdown_to_file_with_gain(timeline, &chunk_path, opts, 1.0)
+                .map_err(|error| {
+                    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                        Failure::new("MCP_CANCELLED", "export cancelled during streaming peak scan")
+                    } else {
+                        Failure::new(
+                            McpErrorCode::SaveFailed.as_str(),
+                            format!("long audio export peak scan failed: {error}"),
+                        )
+                    }
+                })?;
+            peak_before = peak_before.max(chunk_result.peak_linear);
+            position = end_frame;
+        }
+        let target = 10f64.powf(target_dbfs / 20.0) as f32;
+        if target.is_finite() && target >= 0.0 && peak_before > target && peak_before > 0.0 {
+            gain = target / peak_before;
+        }
+    }
 
     let temp = tempfile::Builder::new()
         .prefix(".hfs-export-")
@@ -563,7 +652,7 @@ fn render_wav_streaming_target(
             gain_scope: hifishifter_kernel::gain::GainScope::AppOwned,
             cache_stats: None,
         };
-        let chunk_result = crate::mixdown::render_mixdown_to_file(timeline, &chunk_path, opts)
+        let chunk_result = crate::mixdown::render_mixdown_to_file_with_gain(timeline, &chunk_path, opts, gain)
             .map_err(|error| {
                 if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                     Failure::new("MCP_CANCELLED", "export cancelled during streaming render")
@@ -609,6 +698,9 @@ fn render_wav_streaming_target(
         }
         position = end_frame;
     }
+    if peak_guard_dbfs.is_none() {
+        peak_before = peak;
+    }
     if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return Err(Failure::new(
             "MCP_CANCELLED",
@@ -640,6 +732,8 @@ fn render_wav_streaming_target(
         sha256,
         channels,
         peak: peak as f64,
+        peak_before: peak_before as f64,
+        applied_gain: gain as f64,
         clipped,
         samples: total_frames,
         pitch_edit_application,
@@ -651,6 +745,19 @@ pub fn execute_export(
     request: ExportAudioRequest,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<Value, Failure> {
+    if let Some(target) = request.peak_guard_dbfs {
+        if !target.is_finite() || !(-60.0..=0.0).contains(&target) {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                "peak_guard_dbfs must be finite and in -60..=0",
+            )
+            .with_details(json!({
+                "reason": "peak_guard_out_of_range",
+                "peak_guard_dbfs": target,
+                "allowed": [-60.0, 0.0],
+            })));
+        }
+    }
     if request.track_ids.len() > MAX_ID_ARRAY_ITEMS {
         return Err(Failure::new(
             McpErrorCode::McpResourceLimit.as_str(),
@@ -856,6 +963,7 @@ pub fn execute_export(
         overwrite,
         export_format,
         request.quality.as_ref(),
+        request.peak_guard_dbfs,
         cancel,
     )?;
     let mut split_files = Vec::new();
@@ -904,6 +1012,7 @@ pub fn execute_export(
                 overwrite,
                 export_format,
                 request.quality.as_ref(),
+                request.peak_guard_dbfs,
                 cancel,
             )?;
             split_files.push(json!({
@@ -969,7 +1078,10 @@ pub fn execute_export(
         rendered.peak,
         rendered.clipped,
     );
-    Ok(json!({
+    let peak_guard = request
+        .peak_guard_dbfs
+        .map(|target_dbfs| peak_guard_receipt(target_dbfs, &rendered));
+    let mut result = json!({
         "ok": true,
         "snapshot_revision": revision,
         "start_sec": request.start_sec,
@@ -999,7 +1111,11 @@ pub fn execute_export(
         "pitch_edit_application": rendered.pitch_edit_application,
         "warnings": warnings,
         "project_copy": project_copy,
-    }))
+    });
+    if let Some(receipt) = peak_guard {
+        result["peak_guard"] = receipt;
+    }
+    Ok(result)
 }
 
 fn last_word_from_library(

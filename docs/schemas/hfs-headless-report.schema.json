@@ -137,6 +137,9 @@
             "null"
           ]
         },
+        "peak_guard": {
+          "description": "Optional peak-guard receipt returned by `hfs_export_audio`."
+        },
         "sample_rate": {
           "format": "uint64",
           "minimum": 0,

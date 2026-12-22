@@ -1,0 +1,409 @@
+{
+  "$defs": {
+    "AudioExportBitDepth": {
+      "enum": [
+        "i16",
+        "i24",
+        "f32"
+      ],
+      "type": "string"
+    },
+    "AudioExportChannelMode": {
+      "enum": [
+        "stereo",
+        "mono"
+      ],
+      "type": "string"
+    },
+    "AudioExportDither": {
+      "enum": [
+        "none",
+        "tpdf"
+      ],
+      "type": "string"
+    },
+    "AudioExportFormat": {
+      "enum": [
+        "wav",
+        "mp3",
+        "flac"
+      ],
+      "type": "string"
+    },
+    "AudioExportQuality": {
+      "additionalProperties": false,
+      "properties": {
+        "bit_depth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioExportBitDepth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "WAV 16/24/32-bit float; FLAC 16/24-bit; MP3 ignores it."
+        },
+        "channel_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioExportChannelMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "dither": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioExportDither"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Integer outputs only; F32 ignores dither."
+        },
+        "flac_compression_level": {
+          "default": null,
+          "description": "FLAC compression level 0..=8 (kernel default 5).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mp3_bitrate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mp3BitrateModeSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "type": "object"
+    },
+    "Mp3BitrateModeSpec": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bitrate_kbps": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mode": {
+              "const": "cbr",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "bitrate_kbps"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "vbr",
+              "type": "string"
+            },
+            "quality_index": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "mode",
+            "quality_index"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProcessOutput": {
+      "additionalProperties": false,
+      "description": "Optional export settings for a process recipe. Every field maps directly\nto `hfs_export_audio`; `output_path` comes from the CLI and is intentionally\nnot accepted here.",
+      "properties": {
+        "apply_pitch_edit": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "collect_media_dir": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end_sec": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "expected_revision": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioExportFormat"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "library_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "overwrite": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "peak_guard_dbfs": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "phrase_ids": {
+          "default": null,
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "project_copy_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quality": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioExportQuality"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sample_rate": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "split_tracks_dir": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start_sec": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "track_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "track_selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrackSelectionSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "type": "object"
+    },
+    "ProcessTrack": {
+      "additionalProperties": false,
+      "properties": {
+        "compose_enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "name": {
+          "default": "Main",
+          "type": "string"
+        },
+        "volume": {
+          "default": 1.0,
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "TrackSelectionScope": {
+      "description": "Explicit track selection policy shared by export and preview requests.",
+      "oneOf": [
+        {
+          "const": "ids",
+          "description": "Use the request's explicit `track_ids` list (as before).",
+          "type": "string"
+        },
+        {
+          "const": "all",
+          "description": "Every root track that owns at least one clip.",
+          "type": "string"
+        },
+        {
+          "const": "audible",
+          "description": "Root tracks that are audible after mute/solo rules.",
+          "type": "string"
+        }
+      ]
+    },
+    "TrackSelectionSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "include_muted": {
+          "default": null,
+          "description": "Include tracks that mute/solo rules would silence. Default false.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/TrackSelectionScope",
+          "default": "ids"
+        }
+      },
+      "type": "object"
+    },
+    "VarSpec": {
+      "additionalProperties": false,
+      "description": "One ordered variable definition. Exactly one of `value` and `expr` must be\npresent; the validator reports `batch_var_syntax` otherwise.",
+      "properties": {
+        "expr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": true
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "operations": {
+      "items": true,
+      "type": "array"
+    },
+    "output": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProcessOutput"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "schema": {
+      "type": "string"
+    },
+    "track": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProcessTrack"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "vars": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/VarSpec"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "operations"
+  ],
+  "title": "ProcessRecipe",
+  "type": "object"
+}

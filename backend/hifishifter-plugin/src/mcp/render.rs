@@ -1273,6 +1273,14 @@ pub(crate) async fn export_audio_value(
     if let Err(value) = check_sample_rate(sample_rate) {
         return value;
     }
+    if let Some(target) = request.peak_guard_dbfs {
+        if !target.is_finite() || !(-60.0..=0.0).contains(&target) {
+            return invalid_argument(
+                "peak_guard_dbfs",
+                "peak_guard_dbfs must be finite and in -60..=0",
+            );
+        }
+    }
     let (output_path, export_format) =
         match validate_audio_output_path(&request.output_path, request.format) {
             Ok(value) => value,
@@ -1369,7 +1377,7 @@ pub(crate) async fn export_audio_value(
     })
     .await;
     watcher.abort();
-    let (samples, channels) = match joined {
+    let (mut samples, channels) = match joined {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => {
             if cancel.is_cancelled() {
@@ -1391,6 +1399,19 @@ pub(crate) async fn export_audio_value(
     };
     if cancel.is_cancelled() {
         return cancelled_value();
+    }
+    let peak_guard_before = request
+        .peak_guard_dbfs
+        .map(|_| compute_metrics(&samples, sample_rate, channels));
+    if let (Some(target_dbfs), Some(before)) = (request.peak_guard_dbfs, peak_guard_before.as_ref()) {
+        let peak_before = before["peak_linear"].as_f64().unwrap_or(0.0);
+        let target = 10f64.powf(target_dbfs / 20.0);
+        if peak_before > target && peak_before > 0.0 {
+            let gain = target / peak_before;
+            for sample in &mut samples {
+                *sample = ((*sample as f64) * gain) as f32;
+            }
+        }
     }
     let (bytes, sha, frames) = match encode_and_publish(
         &output,
@@ -1417,7 +1438,22 @@ pub(crate) async fn export_audio_value(
             track_ids.push(id.clone());
         }
     }
-    json!({
+    let peak_guard = request.peak_guard_dbfs.map(|target_dbfs| {
+        let before = peak_guard_before
+            .as_ref()
+            .expect("peak_guard_before exists when peak_guard_dbfs is set");
+        let before_peak = before["peak_linear"].as_f64().unwrap_or(0.0);
+        let after_peak = metrics["peak_linear"].as_f64().unwrap_or(0.0);
+        let gain = if before_peak > 0.0 { after_peak / before_peak } else { 1.0 };
+        json!({
+            "target_dbfs": target_dbfs,
+            "peak_before_dbfs": before["peak_dbfs"],
+            "peak_after_dbfs": metrics["peak_dbfs"],
+            "applied_gain_db": if gain > 0.0 { 20.0 * gain.log10() } else { 0.0 },
+            "clipped_after": metrics["clipped_samples"],
+        })
+    });
+    let mut result = json!({
         "ok": true,
         "surface": "plugin",
         "snapshot_revision": revision,
@@ -1438,7 +1474,11 @@ pub(crate) async fn export_audio_value(
         "apply_pitch_edit": apply_pitch_edit,
         "render_elapsed_ms": started.elapsed().as_secs_f64() * 1000.0,
         "scope_note": "The export covers only this HiFiShifter document's mapped timeline, not the whole DAW project."
-    })
+    });
+    if let Some(receipt) = peak_guard {
+        result["peak_guard"] = receipt;
+    }
+    result
 }
 
 // ── hfs_export_midi ─────────────────────────────────────────────────────────
@@ -1847,6 +1887,7 @@ mod tests {
             format: Some(AudioExportFormat::Wav),
             quality: None,
             track_selection: None,
+            peak_guard_dbfs: None,
         };
         let value = runtime().block_on(export_audio_value(
             &shared,
@@ -1887,6 +1928,7 @@ mod tests {
             format: None,
             quality: None,
             track_selection: None,
+            peak_guard_dbfs: None,
         };
         let value = runtime().block_on(export_audio_value(
             &shared,
@@ -1928,6 +1970,7 @@ mod tests {
                 scope: TrackSelectionScope::Audible,
                 include_muted: None,
             }),
+            peak_guard_dbfs: None,
         };
         let value = runtime().block_on(export_audio_value(
             &shared,

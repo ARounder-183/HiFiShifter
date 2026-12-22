@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOC_FILES = (
     ROOT / "docs" / "headless-cli.md",
     ROOT / "docs" / "headless-agent-protocol.md",
+    ROOT / "docs" / "headless-scripting.md",
     ROOT / "skills" / "hfs-use" / "无头命令行.md",
 )
 CLASSES = {"execute", "fixture", "model-required", "synopsis", "illustrative"}
@@ -255,10 +256,13 @@ def main() -> int:
                         fixture = json.loads(body)
                     except json.JSONDecodeError as error:
                         fail(f"fixture JSON in {doc.name} is invalid: {error}")
-                    if fixture.get("schema") == "hfs-headless-batch/1":
+                    schema = fixture.get("schema")
+                    if schema == "hfs-headless-batch/1":
                         (temp_root / "flatten.json").write_text(body, encoding="utf-8")
+                    elif schema == "hfs-process/1":
+                        (temp_root / "process-recipe.json").write_text(body, encoding="utf-8")
                     else:
-                        fail(f"unhandled fixture schema in {doc.name}: {fixture.get('schema')!r}")
+                        fail(f"unhandled fixture schema in {doc.name}: {schema!r}")
                     continue
                 if klass == "model-required":
                     if not args.run_model:

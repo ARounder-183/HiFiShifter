@@ -1,4 +1,4 @@
-﻿# Installer closed-loop gate: install → inspect → uninstall → inspect.
+# Installer closed-loop gate: install → inspect → uninstall → inspect.
 #
 # [Why CI must run a real install] Almost none of the installer's failure modes raise an error: the
 # model bundle is missing a file (the runtime just reports "inference unavailable"), a copy of the
@@ -365,6 +365,7 @@ try {
             'docs\mcp-api-reference.md',
             'docs\headless-cli.md',
             'docs\headless-agent-protocol.md',
+            'docs\headless-scripting.md',
             'docs\schemas\mcp-tools.schema.json',
             'docs\schemas\voicebank-marks.schema.json',
             'skills\hfs-use\SKILL.md',

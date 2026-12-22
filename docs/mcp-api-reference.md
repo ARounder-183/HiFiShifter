@@ -728,8 +728,9 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 | `project_copy_path` | string | 否 | 绝对 `.hshp` 工程副本路径；副本媒体指向收集目录（未给 `collect_media_dir` 时使用 `<工程名>_media/`） |
 | `format` | string | 否 | `wav`/`mp3`/`flac`；省略时从扩展名推断；与扩展名不一致返回 `INVALID_ARGUMENT` |
 | `quality` | object | 否 | `{bit_depth?}`（WAV `i16`/`i24`/`f32`，FLAC `i16`/`i24`，MP3 不支持）、`dither?`（`none`/`tpdf`）、`channel_mode?`（`stereo`/`mono`）、`mp3_bitrate?`（`{mode:"cbr",bitrate_kbps}` 或 `{mode:"vbr",quality_index}`）、`flac_compression_level?`（0..8）；与格式不匹配的字段返回 `INVALID_ARGUMENT` |
+| `peak_guard_dbfs` | number | 否 | 可选输出电平护栏（`-60.0..=0.0` dBFS）。混音完成后按实测峰值做一次线性衰减（只衰减不提升）；省略时导出与现状逐字节一致。开启后返回 `peak_guard` 回执 |
 
-返回 `ok`、`snapshot_revision`、`start_sec`、`end_sec`、`sample_rate`、`duration_sec`、`output_path`、`format`、`quality`、`participating_tracks`、`split_files[]`、`missing_media[]`、`collected_media[]`、`peak_linear`、`peak_dbfs`、`clipped_samples`、`sample_frames_exported`、`last_word`、`last_clip`、`apply_pitch_edit`、`project_copy`。
+返回 `ok`、`snapshot_revision`、`start_sec`、`end_sec`、`sample_rate`、`duration_sec`、`output_path`、`format`、`quality`、`participating_tracks`、`split_files[]`、`missing_media[]`、`collected_media[]`、`peak_linear`、`peak_dbfs`、`clipped_samples`、`sample_frames_exported`、`last_word`、`last_clip`、`apply_pitch_edit`、`project_copy`；`peak_guard_dbfs` 开启时另有 `peak_guard` 回执：`target_dbfs`、`peak_before_dbfs`、`peak_after_dbfs`、`applied_gain_db`、`clipped_after`。
 
 MP3 采样率仅支持 8000/11025/12000/16000/22050/24000/32000/44100/48000 Hz；其他值返回 `INVALID_ARGUMENT`（`details.reason="mp3_unsupported_sample_rate"`）。
 
