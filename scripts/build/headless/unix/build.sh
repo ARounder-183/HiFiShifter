@@ -15,7 +15,7 @@
 set -euo pipefail
 
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-readonly REPO_ROOT="$(cd -- "$SCRIPT_DIR/../../.." && pwd)"
+readonly REPO_ROOT="$(cd -- "$SCRIPT_DIR/../../../.." && pwd)"
 readonly BACKEND_DIR="$REPO_ROOT/backend"
 
 PROFILE="release"
