@@ -89,6 +89,7 @@ remedy 的 `kind` 决定如何处理：
 ## 7. 权限与安全
 
 - 只读写被 `--workspace`、`--allow-read`、`--allow-write` 或显式输出参数授权的路径。绝对路径是路径参数的常规形式；需要权限时请用户授权文件夹。
+- CLI 旗标里的相对路径按 `--workspace` 解析（`--output` / `--save-as` / `--manifest` / `--report` / `project new <PATH>` / `process <INPUT>` / `query --path`）；`..` 仍被拒绝（`MCP_PATH_NOT_ALLOWED` / `details.reason: "parent_dir"`）。JSON 请求体里的输出字段仍必须绝对。
 - 覆盖已有输出要遵守 CLI 单门规则（`--overwrite` 或请求中的 `overwrite: true`）与 MCP 的双门规则；不能绕过拒绝。
 - 编辑请求要尊重 `expected_revision` / `expected_scope` 与 MIDI `content_hash` CAS。预演与执行之间状态变化会导致 `REVISION_CONFLICT`，此时刷新状态再决定。
 - 不自动采纳会改变用户状态或权限的 remedy。无法证明、无法修复或需要用户决定时，明确报告并提问。

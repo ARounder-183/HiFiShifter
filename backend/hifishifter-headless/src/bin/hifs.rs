@@ -1388,7 +1388,7 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
     let timeout_secs = timeout.unwrap_or(0);
     let mut config = HeadlessConfig::default();
     if let Some(workspace) = workspace {
-        config.workspace = workspace;
+        config.workspace = hifishifter_headless::cli_paths::absolute_workspace(&workspace);
     }
     config.allow_read = allow_read;
     config.allow_write = allow_write;
@@ -1627,7 +1627,13 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 if let Some(value) = clip_id { object.insert("clip_id".into(), json!(value)); }
                 if let Some(value) = param { object.insert("param".into(), json!(value)); }
                 if let Some(value) = take_id { object.insert("take_id".into(), json!(value)); }
-                if let Some(value) = path { object.insert("path".into(), json!(value)); }
+                if let Some(value) = path {
+                    let resolved = match hifishifter_headless::cli_paths::resolve_cli_path(&value, &session.config.workspace) {
+                        Ok(path) => path,
+                        Err(failure) => return fail_from(out, pretty, "query", &failure.value(), &started),
+                    };
+                    object.insert("path".into(), json!(resolved.to_string_lossy()));
+                }
                 if let Some(value) = library_id { object.insert("library_id".into(), json!(value)); }
                 if !phrase_ids.is_empty() { object.insert("phrase_ids".into(), json!(phrase_ids)); }
                 if let Some(value) = reference_track_id { object.insert("reference_track_id".into(), json!(value)); }
@@ -1775,6 +1781,13 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             idempotency_key,
             label,
         } => {
+            let save_as = match save_as {
+                Some(raw) => match hifishifter_headless::cli_paths::resolve_cli_path(&raw.to_string_lossy(), &config.workspace) {
+                    Ok(path) => Some(path),
+                    Err(failure) => return fail_from(out, pretty, "edit", &failure.value(), &started),
+                },
+                None => None,
+            };
             add_project_root(&mut config, &project);
             if let Some(path) = &save_as {
                 add_output_root(&mut config, path);
@@ -1929,6 +1942,20 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             manifest,
             no_prepare_render,
         } => {
+            let output = match output {
+                Some(raw) => match hifishifter_headless::cli_paths::resolve_cli_path(&raw.to_string_lossy(), &config.workspace) {
+                    Ok(path) => Some(path),
+                    Err(failure) => return fail_from(out, pretty, "render", &failure.value(), &started),
+                },
+                None => None,
+            };
+            let manifest = match manifest {
+                Some(raw) => match hifishifter_headless::cli_paths::resolve_cli_path(&raw.to_string_lossy(), &config.workspace) {
+                    Ok(path) => Some(path),
+                    Err(failure) => return fail_from(out, pretty, "render", &failure.value(), &started),
+                },
+                None => None,
+            };
             add_project_root(&mut config, &project);
             if let Some(path) = &output {
                 add_output_root(&mut config, path);
@@ -2099,6 +2126,10 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
         }
         Command::Project { action } => match action {
             ProjectCommand::New { path, name, bpm, project_sec, base_scale, beats_per_bar } => {
+                let path = match hifishifter_headless::cli_paths::resolve_cli_path(&path.to_string_lossy(), &config.workspace) {
+                    Ok(path) => path,
+                    Err(failure) => return fail_from(out, pretty, "project new", &failure.value(), &started),
+                };
                 add_output_root(&mut config, &path);
                 let session = HeadlessSession::new(config);
                 let name = name.or_else(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_owned));
@@ -2132,6 +2163,13 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                     &started,
                 );
             }
+            let report = match report {
+                Some(raw) => match hifishifter_headless::cli_paths::resolve_cli_path(&raw.to_string_lossy(), &config.workspace) {
+                    Ok(path) => Some(path),
+                    Err(failure) => return fail_from(out, pretty, "batch", &failure.value(), &started),
+                },
+                None => None,
+            };
             if let Some(path) = &report {
                 add_output_root(&mut config, path);
             }
@@ -2223,6 +2261,14 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             }
         }
         Command::Process { input, output, recipe, check } => {
+            let input = match hifishifter_headless::cli_paths::resolve_cli_path(&input.to_string_lossy(), &config.workspace) {
+                Ok(path) => path,
+                Err(failure) => return fail_from(out, pretty, "process", &failure.value(), &started),
+            };
+            let output = match hifishifter_headless::cli_paths::resolve_cli_path(&output.to_string_lossy(), &config.workspace) {
+                Ok(path) => path,
+                Err(failure) => return fail_from(out, pretty, "process", &failure.value(), &started),
+            };
             let outcome = hifishifter_headless::process::run_process(
                 &input,
                 &output,

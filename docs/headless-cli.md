@@ -74,7 +74,7 @@ hifs verify "$WORK/voice.outputs.json"
 - **覆盖是一道开关**：CLI 上 `--overwrite` 或请求里的 `overwrite: true` 任一个即可（单门）。`hifs mcp` 仍要启动参数 `--allow-overwrite` 加请求字段两道门。
 - **workspace 是相对路径基准**：`--workspace` 同时是默认可写根；`--allow-write` 追加可写根，`--allow-read` 只给读权限。CLI 上显式写出的输出路径（`--output`、`--save-as`、`--manifest`、`--report`、请求里的输出字段）自动获得写权限。
 - **operation kind 与 MCP tool 是两套名字**：`transform_curve` 这类是 `hfs_edit.operations[].kind`（用 `hifs describe --operation <KIND>` 查）；`hfs_edit` 是共享 MCP 工具名（用 `hifs tool schema <NAME>` 或 `hifs describe --tool <NAME>` 查）。把工具名交给 `--operation` 会得到 `details.reason: "operation_name_is_tool"`，并指向正确的查询命令。
-- **显式输出路径用绝对路径**：`--output`、`--save-as`、`--manifest`、`--report`、`hifs project new <PATH>` 以及请求里的输出/文件路径参数都按绝对本地路径检查；相对路径不会按 cwd 或 workspace 偷偷补全，会得到 `MCP_PATH_NOT_ALLOWED`（`details.reason` 如 `relative_path`）。`--request` / `--operations` 输入文件、`--workspace` 自身可以相对当前目录；批处理里的相对工具路径按清单的 workspace 解析（见「批处理」）。
+- **CLI 旗标的相对路径按 `--workspace` 解析**：`--output`、`--save-as`、`--manifest`、`--report`、`hifs project new <PATH>`、`hifs process <INPUT>` / `--output`、`query --path` 的相对路径 join 到生效的 `--workspace`（默认当前目录），再走同一 `path_safety` 检查；含 `..` 组件仍被拒绝（`MCP_PATH_NOT_ALLOWED` / `details.reason:"parent_dir"`）。`--request` / `--operations` / `--recipe` 这些输入文件仍按当前目录解析；JSON 请求体里的输出/文件路径仍必须绝对（不会按 workspace 补全）。批处理里的相对工具路径按清单的 workspace 解析（见「批处理」）。
 - **预演结果有独立判据**：`hifs edit --dry-run` 与 `hifs batch --check` 的 `result.preflight.verdict` 只有 `passed` 表示每一步都得到了同一规划器的计划（含显式假设），不代表运行时不会失败；`blocked` 是已知阻断，`incomplete` 是未能证明（不是 passed）。执行决定看 `result.preflight.action`：`execute`（直接提交）、`execute_and_verify`（可提交，按 `unverified_steps` 执行后逐项验证）、`fix_first`（不得提交，先修 `errors[].details.remedies`）。失败时的稳定原因是 `details.reason`，可执行修复在 `details.remedies[]`。
 
 ## 命令参考
@@ -300,7 +300,7 @@ hifs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] 
 hifs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
 ```
 
-- `<INPUT>`：音频路径；相对路径按当前目录解析，进程内转为绝对路径。
+- `<INPUT>`：音频路径；相对路径按 `--workspace` 解析（默认当前目录），进程内转为绝对路径。
 - `--output <PATH>`：输出音频路径，必须与输入不同；格式可由扩展名推断。
 - `--recipe <FILE>`：`hifs-process/1` JSON 配方（`-` 从 stdin 读）。
 - `--check`：只读预演，不创建工程、临时文件或输出；`result.preflight` 与 `hifs batch --check` 同形。
@@ -573,7 +573,7 @@ zsh：`hifs completions zsh > ~/.zsh/_hifs` 并把 `~/.zsh` 放进 `$fpath`；fi
 - **进程级共享状态**：UiSettings 与 stretch overrides 在进程内共享；同一批作业不要混用不同工程设置。需要严格复现时加 `--isolated`（忽略用户 UiSettings，用代码默认值）。
 - **无播放 / 试听**：`hfs_transport` / `hfs_editor_view` 在 headless 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`；听感验收仍需 App 或 DAW。
 - **`hifs mcp --http` 一律要求 bearer token**：`Authorization: Bearer <token>`（`--http-token-file` / `HIFS_MCP_HTTP_TOKEN`，否则启动时生成并只打印到 stderr 的 `mcp_http_listening` JSON / `--http-info` 文件）。只允许回环地址；`--stdio` 不需要 token。
-- **显式输出路径必须绝对路径**：不会按 cwd 或 workspace 补全（`MCP_PATH_NOT_ALLOWED` / `details.reason: "relative_path"`）。这是用确定性换来的取舍。
+- **CLI 旗标的相对路径按 `--workspace` 解析**：`--output` / `--save-as` / `--manifest` / `--report` / `project new <PATH>` / `process <INPUT>` / `process --output` / `query --path` 都按生效的 `--workspace` 解析（默认当前目录）；`..` 仍 `MCP_PATH_NOT_ALLOWED` / `details.reason: "parent_dir"`。JSON 请求体里的输出字段仍必须绝对（不会按 workspace 补全）。
 - **退出码 4 不是「失败」**：读 `result.preflight.action` —— `execute` 直接提交；`execute_and_verify` 可以执行，执行后逐项核对 `unverified_steps`；`fix_first` 才必须修复。不要只看 `ok`。
 
 ## 与 App MCP 的关系

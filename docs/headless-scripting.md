@@ -25,7 +25,7 @@
 hifs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
 ```
 
-- `INPUT` 是音频路径；相对路径按当前目录解析，进程内转成绝对路径。
+- `INPUT` 是音频路径；相对路径按 `--workspace` 解析（默认当前目录），进程内转成绝对路径。
 - `--output` 必须与输入不同（拒绝原地覆盖）；格式可由扩展名推断。
 - `--recipe` 是 `hifs-process/1` JSON 文件；`-` 从 stdin 读。
 - `--check` 只读预演：不创建工程、临时文件或输出；仍校验输入头、配方、变量、可模拟的 `hfs_edit` 操作与 `hfs_export_audio` 导出规划（不写盘、不建目录）。

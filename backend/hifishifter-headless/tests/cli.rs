@@ -2747,6 +2747,130 @@ fn project_save_as_and_open_paths_stay_clean_on_windows() {
     );
 }
 
+// ---------------------------------------------------------------- R4 workspace-relative CLI paths
+
+#[test]
+fn cli_relative_output_paths_resolve_against_the_workspace() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let work = fx.s("work");
+    std::fs::create_dir_all(&work).unwrap();
+
+    let out = fx.run(&[
+        "--workspace", &work, "render", &project, "--tracks", "all", "--output", "out.wav",
+        "--manifest", "out.json",
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["ok"], true);
+    assert!(fx.p("work/out.wav").is_file());
+    assert!(fx.p("work/out.json").is_file());
+    let output_path = value["result"]["output_path"].as_str().unwrap();
+    assert!(output_path.ends_with("out.wav"), "{output_path}");
+    assert!(Path::new(output_path).is_absolute(), "{output_path}");
+    let manifest_path = value["result"]["manifest_path"].as_str().unwrap();
+    assert!(manifest_path.ends_with("out.json"), "{manifest_path}");
+    assert!(Path::new(manifest_path).is_absolute(), "{manifest_path}");
+}
+
+#[test]
+fn cli_relative_output_without_workspace_uses_the_current_directory() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let out = fx.run(&["render", &project, "--tracks", "all", "--output", "cwd-out.wav"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert!(fx.p("cwd-out.wav").is_file());
+}
+
+#[test]
+fn cli_relative_output_rejects_parent_dir_components() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let out = fx.run(&["render", &project, "--tracks", "all", "--output", "../escape.wav"]);
+    assert_eq!(out.status, 4, "{}", out.stdout);
+    assert_eq!(out.json()["code"], "MCP_PATH_NOT_ALLOWED");
+    assert_eq!(out.json()["details"]["reason"], "parent_dir");
+}
+
+#[test]
+fn cli_request_json_output_paths_still_require_absolute_paths() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let track_id = track_id_by_name(&fx, &project, "Voice");
+    let work = fx.s("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let request = fx.write(
+        "relative-request.json",
+        &json!({
+            "output_path": "out.wav",
+            "start_sec": 0.0,
+            "end_sec": 1.0,
+            "track_ids": [track_id]
+        })
+        .to_string(),
+    );
+    let out = fx.run(&["--workspace", &work, "render", &project, "--request", &request]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "INVALID_ARGUMENT", "{value}");
+    assert!(
+        value["message"].as_str().unwrap().contains("absolute"),
+        "{value}"
+    );
+    assert!(!fx.p("work/out.wav").exists());
+}
+
+#[test]
+fn process_relative_paths_resolve_against_the_workspace() {
+    let fx = Fx::new();
+    let work = fx.s("work");
+    std::fs::create_dir_all(&work).unwrap();
+    write_sine_wav(&fx.p("work/in.wav"), 1.0);
+    let recipe = json!({
+        "schema": "hifs-process/1",
+        "track": {"name": "Voice", "compose_enabled": false},
+        "operations": [],
+        "output": {"format": "wav"}
+    });
+    let recipe_path = fx.write("recipe.json", &recipe.to_string());
+    let out = fx.run(&[
+        "--workspace", &work, "process", "in.wav", "--output", "out.wav", "--recipe", &recipe_path,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert!(fx.p("work/out.wav").is_file());
+    assert!(out.json()["result"]["input"]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("in.wav"));
+}
+
+#[test]
+fn edit_save_as_and_batch_report_relative_paths_resolve_against_the_workspace() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let work = fx.s("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let ops = fx.write(
+        "relative-ops.json",
+        &json!([{"kind": "create_track", "client_id": "x", "name": "X"}]).to_string(),
+    );
+    let out = fx.run(&[
+        "--workspace", &work, "edit", &project, "--operations", &ops, "--save-as", "saved.hshp",
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert!(fx.p("work/saved.hshp").is_file());
+
+    let manifest = json!({
+        "schema": "hifs-headless-batch/1",
+        "jobs": [{"id": "a", "project": {"kind": "open", "path": project},
+            "steps": [{"tool": "hfs_get_context", "arguments": {}}]}]
+    });
+    let manifest_path = fx.write("report-batch.json", &manifest.to_string());
+    let out = fx.run(&["--workspace", &work, "batch", &manifest_path, "--report", "report.json"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert!(fx.p("work/report.json").is_file());
+}
+
 // ---------------------------------------------------------------- R2-03 names
 
 #[test]
