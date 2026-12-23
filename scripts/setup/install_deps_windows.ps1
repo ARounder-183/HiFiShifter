@@ -15,6 +15,15 @@ if ($null -eq $chocoCommand) {
 }
 else {
     foreach ($tool in @('nsis', 'cmake', 'llvm')) {
+        $command = switch ($tool) {
+            'nsis' { 'makensis.exe' }
+            'cmake' { 'cmake.exe' }
+            'llvm' { 'clang.exe' }
+        }
+        if (Get-Command $command -ErrorAction SilentlyContinue) {
+            Write-Host "[install_deps_windows] $tool already on PATH ($command); skipping chocolatey"
+            continue
+        }
         Write-Host "[install_deps_windows] Installing $tool via chocolatey"
         choco install $tool -y
         if ($LASTEXITCODE -ne 0) {

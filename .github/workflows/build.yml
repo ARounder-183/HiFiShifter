@@ -270,13 +270,21 @@ jobs:
           [ -f "$ST_DIR/soundtouch/CMakeLists.txt" ] && { echo "SoundTouch already present"; exit 0; }
           GIT_TERMINAL_PROMPT=0
           export GIT_TERMINAL_PROMPT
+          # Fetch the pinned commit directly. Cloning the annotated tag with --depth 1
+          # makes git print "refs/tags/2.3.3 ... is not a commit!" (harmless but noisy);
+          # the commit comes from the same plugin-sdks.json pin the build script verifies.
+          SOUNDTOUCH_COMMIT=$(python -c "import json; print(json.load(open('scripts/env/plugin-sdks.json', encoding='utf-8'))['soundtouch']['commit'])")
           for i in $(seq 1 5); do
-            if git clone --depth 1 --branch 2.3.3 https://codeberg.org/soundtouch/soundtouch.git "$ST_DIR/soundtouch" 2>&1; then
-              echo "SoundTouch clone succeeded (attempt $i)"; exit 0
+            rm -rf "$ST_DIR/soundtouch"
+            git init -q "$ST_DIR/soundtouch"
+            if git -C "$ST_DIR/soundtouch" remote add origin https://codeberg.org/soundtouch/soundtouch.git \
+              && git -C "$ST_DIR/soundtouch" fetch --depth 1 origin "$SOUNDTOUCH_COMMIT" 2>&1 \
+              && git -C "$ST_DIR/soundtouch" checkout -q --detach FETCH_HEAD; then
+              echo "SoundTouch fetch succeeded (attempt $i)"; exit 0
             fi
-            [ "$i" -lt 5 ] && sleep $((2 ** i)) && rm -rf "$ST_DIR/soundtouch"
+            [ "$i" -lt 5 ] && sleep $((2 ** i))
           done
-          echo "ERROR: SoundTouch clone failed after 5 attempts" >&2; exit 1
+          echo "ERROR: SoundTouch fetch failed after 5 attempts" >&2; exit 1
         shell: bash
 
       # ── Frontend deps ──────────────────────────────────────────────────
