@@ -344,7 +344,10 @@ fn owner_verdict(pid: u32, dir: &Path) -> OwnerVerdict {
 /// 【为什么要三态】"查不到"与"不存在"必须分开：前者删目录会造成不可回滚的损坏，
 /// 后者不删只是多占磁盘。
 enum ProcessProbe {
+    // 只有 Windows 的 `process_probe` 会构造这两档；非 Windows 恒为 Unknown。
+    #[cfg_attr(not(windows), allow(dead_code))]
     Gone,
+    #[cfg_attr(not(windows), allow(dead_code))]
     Alive(SystemTime),
     Unknown,
 }

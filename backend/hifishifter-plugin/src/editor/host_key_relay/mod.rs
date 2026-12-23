@@ -87,6 +87,9 @@ pub(crate) enum Fidelity {
     #[allow(dead_code)]
     PassThrough,
     /// 页面先吃掉了键，我们再补一次。**必须**先证明宿主没自己处理过。
+    // 这两档只由 Windows 原语构造；变体是 Policy 的平台无关词汇（as_str / Arbiter::new
+    // 都要匹配），不能整项 cfg 掉，故在非 Windows 上放行 dead_code。
+    #[cfg_attr(not(windows), allow(dead_code))]
     Synthetic,
     /// 用真实输入（`SendInput`）补一次，按键状态与焦点都是真的。
     ///
@@ -94,6 +97,7 @@ pub(crate) enum Fidelity {
     /// 因此修饰键是忠实的、宿主按焦点/按键状态判快捷键也能命中。代价是要把焦点
     /// **临时**租给宿主窗口（见 `FocusLoan`）—— 所以它只在该键的合成路径
     /// 已经被证明无效之后才启用（见 `Arbiter::escalate`）。
+    #[cfg_attr(not(windows), allow(dead_code))]
     Injected,
     /// 本平台没有这条路。接手但不投递，也不说话。
     #[allow(dead_code)]
@@ -127,10 +131,13 @@ pub(crate) enum EscapeError {
     /// 找不到宿主窗口（桥接进程 / 窗口已销毁 / 不可见）。
     NoHostWindow,
     /// 宿主不在前台 —— 此时投递，键可能落到别的应用身上。
+    #[cfg_attr(not(windows), allow(dead_code))]
     NotForeground,
     /// 这个键不在本平台的键表里。
+    #[cfg_attr(not(windows), allow(dead_code))]
     UnsupportedKey,
     /// 投递本身失败（窗口在投递瞬间被销毁等）。
+    #[cfg_attr(not(windows), allow(dead_code))]
     PostFailed,
 }
 
@@ -162,14 +169,17 @@ impl EscapeError {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum TargetKind {
     /// 宿主线程的**焦点窗口**（最可能真正处理这个键的那一个）。
+    #[cfg_attr(not(windows), allow(dead_code))]
     Focus,
     /// 插件抢走键盘焦点**之前**，最后一个拿到焦点的宿主窗口。
     ///
     /// 【为什么它排在 RootOwner 前面】宿主的快捷键表通常挂在**用户当时正在用的那个
     /// 窗口**的消息过程里，而不是主窗口。这个句柄本来就记着（`WM_KILLFOCUS` 的
     /// wParam），只是此前没有投递路径用过它。
+    #[cfg_attr(not(windows), allow(dead_code))]
     PreviousFocus,
     /// 退回 owner 链顶端（旧行为）。
+    #[cfg_attr(not(windows), allow(dead_code))]
     RootOwner,
 }
 
@@ -419,6 +429,7 @@ impl Arbiter {
     /// 翻转"，而那个量会被**与本次让路无关**的事情改变（工程播完、循环回卷、宿主
     /// 自己在别处按了空格）。用户从别的窗口回到插件时，正是"我刚才是想让插件处理
     /// 这个键"最明确的一刻 —— 从这一刻重新开始记账，一次误判就不会变成永久。
+    #[cfg(windows)]
     pub(crate) fn note_focus_regained(&mut self) {
         self.host_native.clear();
         // 探针/观察窗同样作废：它们的基线是**上一次**焦点下的阅读，回来的这一刻

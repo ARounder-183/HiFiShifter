@@ -128,6 +128,7 @@ impl Stroke {
     /// `Home`。异步键状态只由真实输入事件更新，而那条路（`SendInput`）要求先抢焦点 ——
     /// 那是本功能明确不做的。所以"带修饰的键不能忠实转交"是 Win32 的语义限制，
     /// 不是实现偷懒：与其送一个错的键，不如不送。
+    #[cfg(windows)]
     pub(crate) fn is_bare(&self) -> bool {
         !self.ctrl && !self.shift && !self.alt && !self.meta
     }
