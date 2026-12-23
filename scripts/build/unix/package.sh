@@ -576,7 +576,7 @@ package_linux_packages() {
     mkdir -p "$PACKAGES_BASE"
     # --formats still decides which plug-in packages exist; the app and the model library are
     # always part of a Linux distribution.
-    local only="app,models"
+    local only="app,models,hfs"
     if wants vst3; then only="$only,vst3"; fi
     if wants clap; then only="$only,clap"; fi
     bash "$REPO_ROOT/scripts/release/linux-packages/build.sh" \
