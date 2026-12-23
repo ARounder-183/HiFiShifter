@@ -250,6 +250,16 @@ $clapResDir = Join-Path $testRoot 'CLAPResources'
 # Custom CLI directory: the Headless CLI page allows any folder, so the gate exercises a
 # directory outside the app folder (the default is $installDir\bin).
 $customCliDir = Join-Path $testRoot 'CLI-Custom'
+# Gate-owned PATH key: the test-mode installer edits HKCU\Software\HiFiShifterInstallerTest\Environment,
+# never the developer's live HKCU\Environment (a test installer writing the real PATH is how the
+# 2026-12 PATH incident happened). The fixture is deliberately longer than NSIS_MAX_STRLEN and
+# contains %SystemRoot% tokens: a ReadRegStr-based edit truncates it, a WriteRegStr-based edit
+# turns it into REG_SZ and stops the tokens expanding.
+$pathKey = 'HKCU:\Software\HiFiShifterInstallerTest\Environment'
+$pathRegPath = 'Software\HiFiShifterInstallerTest\Environment'
+$gatePathEntries = @('%SystemRoot%\system32', '%SystemRoot%')
+for ($i = 0; $i -lt 48; $i++) { $gatePathEntries += ('C:\HfsInstallerGate\entry-{0:00}' -f $i) }
+$gateInitialPath = $gatePathEntries -join ';'
 # Custom plugin directories: an overwrite install must reuse the paths recorded in the ARP
 # entry instead of silently falling back to the machine-wide defaults.
 $customVst3Dir = Join-Path $testRoot 'VST3-Custom'
@@ -298,6 +308,16 @@ function Get-RegValue([string]$path, [string]$name) {
     if ($null -eq $key) { return $null }
     return $key.GetValue($name)
 }
+
+function Get-GatePathValue {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($pathRegPath)
+    if ($null -eq $key) { return $null }
+    $value = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $kind = $key.GetValueKind('Path')
+    $key.Close()
+    return [pscustomobject]@{ Value = $value; Kind = $kind }
+}
+
 
 function Restore-AssociationBackups {
     if (!$assocBackupDir -or !(Test-Path -LiteralPath $assocBackupDir)) { return }
@@ -349,6 +369,12 @@ foreach ($stale in 'HiFiShifterTestLegacy', 'HiFiShifterTestLegacy2') {
     if (Test-Path $path) { Remove-GateDirectory $path }
 }
 
+# Reset the gate-owned PATH value to the long fixture for every run.
+Remove-Item -LiteralPath 'HKCU:\Software\HiFiShifterInstallerTest' -Recurse -Force -ErrorAction SilentlyContinue
+$pathKeyHandle = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($pathRegPath)
+$pathKeyHandle.SetValue('Path', $gateInitialPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+$pathKeyHandle.Close()
+
 try {
     Write-Host '  Installing (silent)...' -ForegroundColor DarkGray
     $proc = Invoke-InstallerProcess $testInstaller @('/S')
@@ -359,6 +385,20 @@ try {
         (Get-ItemProperty $arpKey).DisplayVersion
     }
 
+    Assert-That 'PATH edit keeps a long REG_EXPAND_SZ PATH intact and appends the CLI dir' {
+        $p = Get-GatePathValue
+        if ($null -eq $p) { throw 'gate PATH key is missing' }
+        $expected = $gateInitialPath + ';' + (Join-Path $installDir 'bin')
+        if ($p.Value -cne $expected) {
+            throw "PATH value mismatch after install (length $($p.Value.Length), expected $($expected.Length))"
+        }
+        if ($p.Kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+            throw "PATH value kind = $($p.Kind) (expected ExpandString)"
+        }
+        if (!$p.Value.Contains('%SystemRoot%\system32')) { throw '%SystemRoot% token was expanded or lost' }
+        if ($p.Value.Length -le 1024) { throw 'PATH fixture must exceed NSIS_MAX_STRLEN' }
+        'long PATH preserved, CLI dir appended, REG_EXPAND_SZ kept'
+    }
     Assert-That '安装后的 App 使用内置前端，不依赖 localhost 开发服务器' {
         & (Join-Path $root 'scripts\checks\check-app-build.ps1') -ExecutablePath (Join-Path $installDir 'HiFiShifter.exe')
     }
@@ -593,6 +633,17 @@ try {
         'custom CLI directory populated and recorded'
     }
 
+    Assert-That 'PATH entry follows the CLI directory to a custom folder' {
+        $p = Get-GatePathValue
+        $expected = $gateInitialPath + ';' + $customCliDir
+        if ($p.Value -cne $expected) {
+            throw "PATH value mismatch after custom CLI install (length $($p.Value.Length), expected $($expected.Length))"
+        }
+        if ($p.Kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+            throw "PATH value kind = $($p.Kind)"
+        }
+        'PATH entry moved with the custom CLI directory'
+    }
     # ── Overwrite install reuses the previous install's custom directories ──
     # The App directory already follows the previous InstallLocation; the VST3/CLAP directory
     # pages and silent overwrites must also reuse the paths the previous install recorded in
@@ -690,6 +741,13 @@ try {
         if (Test-Path $arpKey) { throw "registry key still exists: $arpKey" }
         'gone'
     }
+    Assert-That 'uninstall removes only the PATH entry and restores the long value' {
+        $p = Get-GatePathValue
+        if ($null -eq $p) { throw 'gate PATH key is missing after uninstall' }
+        if ($p.Value -cne $gateInitialPath) { throw "PATH not restored after uninstall (length $($p.Value.Length), expected $($gateInitialPath.Length))" }
+        if ($p.Kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) { throw "PATH value kind after uninstall = $($p.Kind)" }
+        'PATH entry removed, rest of PATH and its REG_EXPAND_SZ type intact'
+    }
     Assert-That 'uninstall removes only its own associations, keeping foreign default programs' {
         $hshp = Get-RegDefault "$classesRoot\.hshp"
         if ($hshp -eq 'HiFiShifter.Project') { throw '.hshp still bound to HiFiShifter.Project' }
@@ -734,6 +792,8 @@ finally {
     Remove-Item $disposableMarker, $userDataMarker -Force -ErrorAction SilentlyContinue
     # The test-mode model root is gate-only; clear the whole directory, leaving no .staging.
     Remove-GateDirectory (Join-Path $env:APPDATA 'HiFiShifterTest')
+    # The gate-owned PATH key is created only by this gate; never leave it behind.
+    Remove-Item -LiteralPath 'HKCU:\Software\HiFiShifterInstallerTest' -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host ''

@@ -47,11 +47,11 @@ Unicode true
 !include "FileFunc.nsh"
 ; The installer needs StrStr (process-name filtering) and StrTrimNewLines (to strip the
 ; trailing newline when reading a file size back).
-; The uninstaller needs StrStr and StrRep (string functions in the uninstaller carry the un. prefix).
+; The uninstaller needs StrStr (string functions in the uninstaller carry the un. prefix).
+; PATH editing no longer uses StrRep: it matches whole PATH entries in a memory buffer
+; (HfsPathEdit), because substring replacement can cut through a longer path.
 ${StrStr}
 ${UnStrStr}
-${StrRep}
-${UnStrRep}
 ${StrTrimNewLines}
 
 ; ── Build-time parameters (all passed by scripts/build/build.ps1 via /D) ────
@@ -226,8 +226,13 @@ ${StrTrimNewLines}
   InstallDir "$LOCALAPPDATA\HiFiShifterInstallerTest\App"
   RequestExecutionLevel user
   !define HFS_ARP_ROOT HKCU
-  !define HFS_PATH_ROOT HKCU
-  !define HFS_PATH_KEY "Environment"
+  ; [Why the PATH key is gate-owned instead of HKCU\Environment] The gate compiles this test
+  ; branch and runs the installer for real. Writing the developer's live user PATH from the
+  ; gate is exactly how the 2026-12 PATH incident happened (HKCU\Environment was downgraded
+  ; from REG_EXPAND_SZ to REG_SZ and emptied in places). The test branch therefore edits a
+  ; gate-owned key; the release branch below still points at the real machine PATH.
+  !define HFS_PATH_HIVE 0x80000001
+  !define HFS_PATH_KEY "Software\HiFiShifterInstallerTest\Environment"
   ; Test mode writes HKCU\Software\Classes, so gate checks never pollute real users' HKLM associations.
   !define HFS_CLASSES_ROOT HKCU
   !define HFS_DEFAULT_VST3_DIR "$LOCALAPPDATA\HiFiShifterInstallerTest\VST3"
@@ -250,7 +255,8 @@ ${StrTrimNewLines}
   InstallDir "$PROGRAMFILES64\HiFiShifter"
   RequestExecutionLevel admin
   !define HFS_ARP_ROOT HKLM
-  !define HFS_PATH_ROOT HKLM
+  ; HKEY_LOCAL_MACHINE. HfsPathEdit passes this straight to RegOpenKeyExW (p = pointer-sized).
+  !define HFS_PATH_HIVE 0x80000002
   !define HFS_PATH_KEY "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
   ; The release installer registers file associations per-machine.
   !define HFS_CLASSES_ROOT HKLM
@@ -443,6 +449,9 @@ Var HfsCliDialog
 Var HfsCliInput
 Var HfsCliDir
 Var HfsCliDirTouched
+; Inputs of HfsPathEdit: the directory to add/remove and 1 = add / 0 = remove.
+Var HfsPathDir
+Var HfsPathMode
 ; Plugin resource directory (recorded at install time, deleted against it at uninstall): the
 ; new layout keeps it in %ProgramData%, sharing the root with the shared model library.
 !ifndef HFS_APP_ONLY
@@ -1733,29 +1742,9 @@ Section "$(HFS_COMPONENT_HFS_PATH)"
   SectionGetFlags ${SEC_HFS} $0
   IntOp $0 $0 & ${SF_SELECTED}
   ${If} $0 != 0
-    ReadRegStr $1 ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path"
-    StrCpy $2 "$HfsCliDir"
-    ${If} $1 == ""
-      StrCpy $3 "$2"
-    ${Else}
-      ${StrStr} $4 "$1" "$2"
-      ${If} $4 == ""
-        StrCpy $3 "$1;$2"
-      ${Else}
-        StrCpy $3 "$1"
-      ${EndIf}
-    ${EndIf}
-    ${If} $3 != $1
-      WriteRegStr ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path" "$3"
-      ; [Why /TIMEOUT] A plain SendMessage to HWND_BROADCAST blocks until every top-level window
-      ; on the machine has handled WM_SETTINGCHANGE. A single unresponsive window is enough to
-      ; freeze the installer forever right after this PATH write — the last log line is the CLI
-      ; section's SetOutPath and the VST3/CLAP sections never start. /TIMEOUT makes NSIS use
-      ; SendMessageTimeout, so an unresponsive window can delay the installer only for the
-      ; timeout and then the install continues. The broadcast is a courtesy to already-running
-      ; shells/Explorer (the registry write above is what actually installs the PATH entry).
-      SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
-    ${EndIf}
+    StrCpy $HfsPathDir "$HfsCliDir"
+    StrCpy $HfsPathMode 1
+    Call HfsPathEdit
   ${EndIf}
 SectionEnd
 SectionGroupEnd
@@ -2008,50 +1997,444 @@ Section "Uninstall"
   ${EndIf}
 SectionEnd
 
+; ── PATH value editing ────────────────────────────────────────────────────
+;
+; [Why PATH is not edited with ReadRegStr/WriteRegStr] NSIS strings are capped at
+; NSIS_MAX_STRLEN (1024 characters in the stock compiler). A developer machine's PATH is
+; routinely longer: ReadRegStr silently truncates at 1023 characters and the following
+; WriteRegStr writes that truncated text back, losing every entry past the cut. WriteRegStr
+; also always writes REG_SZ, which stops Windows expanding %SystemRoot% entries (system32,
+; WindowsPowerShell, OpenSSH...): after one install/uninstall, powershell, chcp and where
+; are no longer found. Both defects shipped in the first PATH implementation.
+;
+; HfsPathEdit works on a 64 KiB memory buffer via the Win32 registry APIs instead:
+; RegQueryValueExW reads the raw (unexpanded) text, the entry is matched as a whole PATH
+; element (a ';' or the string end on both sides, never a substring), and RegSetValueExW
+; writes the result back as REG_EXPAND_SZ. All registers are saved and restored.
+;
+; Inputs:  $HfsPathDir   directory to add/remove
+;          $HfsPathMode  1 = add, 0 = remove
+Function HfsPathEdit
+  ${If} $HfsPathDir == ""
+    Return
+  ${EndIf}
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
+  Push $R9
+
+  StrCpy $2 0
+  StrCpy $R0 0
+
+  ; 0x2001B = KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_READ.
+  System::Call 'advapi32::RegOpenKeyExW(p ${HFS_PATH_HIVE}, w "${HFS_PATH_KEY}", i 0, i 0x2001B, *i .r2) i .r3'
+  ${If} $3 != 0
+    Goto hfs_pathedit_exit
+  ${EndIf}
+
+  System::Alloc 65536
+  Pop $R0
+
+  ; A missing Path value means an empty PATH. Anything but REG_SZ/REG_EXPAND_SZ is left alone.
+  System::Call 'advapi32::RegQueryValueExW(p r2, w "Path", p 0, *i .r4, p r10, *i 65536 .r5) i .r6'
+  StrCpy $R1 0
+  ${If} $6 == 0
+    ${If} $4 != 1
+    ${AndIf} $4 != 2
+      Goto hfs_pathedit_exit
+    ${EndIf}
+    System::Call 'kernel32::lstrlenW(p r10) i .r11'
+  ${ElseIf} $6 == 2
+    System::Call '*$R0(&i2 0)'
+  ${Else}
+    Goto hfs_pathedit_exit
+  ${EndIf}
+
+  ; Find an exact whole-entry match: the char before and after the match must be ';' or
+  ; the string boundary. $R3 stays 0 when there is no match.
+  StrLen $R4 $HfsPathDir
+  StrCpy $R3 0
+  StrCpy $8 $R0
+  ${Do}
+    System::Call 'shlwapi::StrStrIW(p r8, w "$HfsPathDir") p .r7'
+    ${If} $7 == 0
+      ${ExitDo}
+    ${EndIf}
+    StrCpy $R6 1
+    ${If} $7 != $R0
+      IntOp $R5 $7 - 2
+      System::Call '*$R5(&i2 .r19)'
+      ${If} $R9 != 59
+        StrCpy $R6 0
+      ${EndIf}
+    ${EndIf}
+    ${If} $R6 == 1
+      IntOp $R5 $R4 * 2
+      IntOp $R5 $7 + $R5
+      System::Call '*$R5(&i2 .r19)'
+      ${If} $R9 != 0
+      ${AndIf} $R9 != 59
+        StrCpy $R6 0
+      ${EndIf}
+    ${EndIf}
+    ${If} $R6 == 1
+      StrCpy $R3 $7
+      ${ExitDo}
+    ${EndIf}
+    IntOp $8 $7 + 2
+  ${Loop}
+
+  ${If} $HfsPathMode == 1
+    ; Add: append ";" + directory when the entry is not already present. 32767 characters is
+    ; the Windows environment-variable limit; a longer buffer could not be written back.
+    ${If} $R3 == 0
+      IntOp $R5 $R1 + $R4
+      IntOp $R5 $R5 + 2
+      ${If} $R5 > 32767
+        Goto hfs_pathedit_exit
+      ${EndIf}
+      ${If} $R1 != 0
+        IntOp $R5 $R1 - 1
+        IntOp $R5 $R5 * 2
+        IntOp $R5 $R0 + $R5
+        System::Call '*$R5(&i2 .r19)'
+        ${If} $R9 != 59
+          System::Call 'kernel32::lstrcatW(p r10, w ";") i'
+        ${EndIf}
+      ${EndIf}
+      System::Call 'kernel32::lstrcatW(p r10, w "$HfsPathDir") i'
+      System::Call 'kernel32::lstrlenW(p r10) i .r11'
+    ${EndIf}
+    ; Always rewrite as REG_EXPAND_SZ even when the entry already exists: a previous
+    ; installer left the value as REG_SZ, which stops %SystemRoot% expansion.
+    IntOp $R5 $R1 + 1
+    IntOp $R5 $R5 * 2
+    System::Call 'advapi32::RegSetValueExW(p r2, w "Path", i 0, i 2, p r10, i $R5) i .r6'
+    ${If} $R6 == 0
+      ; [Why /TIMEOUT] A plain SendMessage to HWND_BROADCAST blocks until every top-level
+      ; window has handled WM_SETTINGCHANGE; one unresponsive window freezes the installer
+      ; forever. /TIMEOUT makes NSIS use SendMessageTimeout. The registry write above is what
+      ; actually installs the entry; the broadcast only tells running shells.
+      SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
+    ${EndIf}
+    Goto hfs_pathedit_exit
+  ${EndIf}
+
+  ; Remove: nothing to do when the entry is absent.
+  ${If} $R3 == 0
+    Goto hfs_pathedit_exit
+  ${EndIf}
+
+  IntOp $R5 $R3 - $R0
+  IntOp $R5 $R5 / 2
+  IntOp $R6 $R5 + $R4
+  IntOp $R7 $R4 * 2
+  IntOp $R7 $R3 + $R7
+  System::Call '*$R7(&i2 .r19)'
+  ${If} $R9 == 59
+    ; Entry followed by ';': remove the entry and that semicolon.
+    IntOp $R7 $R1 - $R6
+    IntOp $R7 $R7 - 1
+    IntOp $R5 $R7 + 1
+    IntOp $R5 $R5 * 2
+    IntOp $R6 $R6 + 1
+    IntOp $R6 $R6 * 2
+    ; $R6 is an absolute index here: add it to the buffer base, not to $R3.
+    IntOp $R6 $R0 + $R6
+    System::Call 'kernel32::RtlMoveMemory(p r13, p r16, i $R5)'
+    IntOp $R1 $R1 - $R4
+    IntOp $R1 $R1 - 1
+  ${Else}
+    ${If} $R5 == 0
+      ; The whole value is just this entry.
+      System::Call '*$R0(&i2 0)'
+      StrCpy $R1 0
+    ${Else}
+      ; Entry at the end: remove the preceding ';' together with it.
+      ; $R7 still points at the terminating NUL (set above); do not reuse it for the size.
+      IntOp $R9 $R1 - $R6
+      IntOp $R9 $R9 + 1
+      IntOp $R9 $R9 * 2
+      IntOp $R5 $R3 - 2
+      System::Call 'kernel32::RtlMoveMemory(p r15, p r17, i $R9)'
+      IntOp $R1 $R1 - $R4
+      IntOp $R1 $R1 - 1
+    ${EndIf}
+  ${EndIf}
+
+  IntOp $R5 $R1 + 1
+  IntOp $R5 $R5 * 2
+  System::Call 'advapi32::RegSetValueExW(p r2, w "Path", i 0, i 2, p r10, i $R5) i .r6'
+  ${If} $R6 == 0
+    SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
+  ${EndIf}
+
+hfs_pathedit_exit:
+  ${If} $R0 != 0
+    System::Free $R0
+  ${EndIf}
+  ${If} $2 != 0
+    System::Call 'advapi32::RegCloseKey(p r2)'
+  ${EndIf}
+  Pop $R9
+  Pop $R8
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
 ; Installer-side counterpart of un.HfsRemoveHeadlessPath: an upgrade removes the PATH entry the
 ; previous version added for its (possibly custom) CLI directory before the new one is written.
-; $R9 = the old directory. (Uninstaller functions cannot be Call'ed from the installer, so the
-; same four lines exist twice, with the un. prefix on the uninstaller side.)
+; $R9 = the old directory. HfsPathEdit preserves all registers, so $R9 is still the caller's.
 Function HfsRemoveOldHeadlessPath
   ${If} $R9 == ""
     Return
   ${EndIf}
-  ReadRegStr $0 ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path"
-  ${If} $0 == ""
-    Return
-  ${EndIf}
-  ${If} $0 == $R9
-    StrCpy $1 ""
-  ${Else}
-    ${StrRep} $1 "$0" "$R9;" ""
-    ${StrRep} $1 "$1" ";$R9" ""
-  ${EndIf}
-  ${If} $1 != $0
-    WriteRegStr ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path" "$1"
-    ; [Why /TIMEOUT] Same as the install-side PATH write: an unresponsive top-level window must
-    ; not block the uninstaller's environment-change broadcast.
-    SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
-  ${EndIf}
+  StrCpy $HfsPathDir "$R9"
+  StrCpy $HfsPathMode 0
+  Call HfsPathEdit
 FunctionEnd
 
 ; Removes the Headless CLI PATH entry added by the optional section, if present.
 Function un.HfsRemoveHeadlessPath
-  ReadRegStr $0 ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path"
-  ${If} $0 == ""
+  ; The CLI directory is recorded as HeadlessDir (the CLI page can point it outside $INSTDIR).
+  StrCpy $HfsPathDir "$HfsCliDir"
+  StrCpy $HfsPathMode 0
+  Call un.HfsPathEdit
+FunctionEnd
+
+; Uninstaller copy of HfsPathEdit (NSIS requires a separate un.-prefixed function; installer
+; functions cannot be Call'ed from the uninstaller). Keep the body identical to HfsPathEdit.
+
+Function un.HfsPathEdit
+  ${If} $HfsPathDir == ""
     Return
   ${EndIf}
-  ; The CLI directory is recorded as HeadlessDir (the CLI page can point it outside $INSTDIR).
-  StrCpy $1 "$HfsCliDir"
-  ${If} $0 == $1
-    StrCpy $2 ""
-  ${Else}
-    ${UnStrRep} $2 "$0" "$1;" ""
-    ${UnStrRep} $2 "$2" ";$1" ""
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
+  Push $R9
+
+  StrCpy $2 0
+  StrCpy $R0 0
+
+  ; 0x2001B = KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_READ.
+  System::Call 'advapi32::RegOpenKeyExW(p ${HFS_PATH_HIVE}, w "${HFS_PATH_KEY}", i 0, i 0x2001B, *i .r2) i .r3'
+  ${If} $3 != 0
+    Goto un_hfs_pathedit_exit
   ${EndIf}
-  ${If} $2 != $0
-    WriteRegStr ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path" "$2"
+
+  System::Alloc 65536
+  Pop $R0
+
+  ; A missing Path value means an empty PATH. Anything but REG_SZ/REG_EXPAND_SZ is left alone.
+  System::Call 'advapi32::RegQueryValueExW(p r2, w "Path", p 0, *i .r4, p r10, *i 65536 .r5) i .r6'
+  StrCpy $R1 0
+  ${If} $6 == 0
+    ${If} $4 != 1
+    ${AndIf} $4 != 2
+      Goto un_hfs_pathedit_exit
+    ${EndIf}
+    System::Call 'kernel32::lstrlenW(p r10) i .r11'
+  ${ElseIf} $6 == 2
+    System::Call '*$R0(&i2 0)'
+  ${Else}
+    Goto un_hfs_pathedit_exit
+  ${EndIf}
+
+  ; Find an exact whole-entry match: the char before and after the match must be ';' or
+  ; the string boundary. $R3 stays 0 when there is no match.
+  StrLen $R4 $HfsPathDir
+  StrCpy $R3 0
+  StrCpy $8 $R0
+  ${Do}
+    System::Call 'shlwapi::StrStrIW(p r8, w "$HfsPathDir") p .r7'
+    ${If} $7 == 0
+      ${ExitDo}
+    ${EndIf}
+    StrCpy $R6 1
+    ${If} $7 != $R0
+      IntOp $R5 $7 - 2
+      System::Call '*$R5(&i2 .r19)'
+      ${If} $R9 != 59
+        StrCpy $R6 0
+      ${EndIf}
+    ${EndIf}
+    ${If} $R6 == 1
+      IntOp $R5 $R4 * 2
+      IntOp $R5 $7 + $R5
+      System::Call '*$R5(&i2 .r19)'
+      ${If} $R9 != 0
+      ${AndIf} $R9 != 59
+        StrCpy $R6 0
+      ${EndIf}
+    ${EndIf}
+    ${If} $R6 == 1
+      StrCpy $R3 $7
+      ${ExitDo}
+    ${EndIf}
+    IntOp $8 $7 + 2
+  ${Loop}
+
+  ${If} $HfsPathMode == 1
+    ; Add: append ";" + directory when the entry is not already present. 32767 characters is
+    ; the Windows environment-variable limit; a longer buffer could not be written back.
+    ${If} $R3 == 0
+      IntOp $R5 $R1 + $R4
+      IntOp $R5 $R5 + 2
+      ${If} $R5 > 32767
+        Goto un_hfs_pathedit_exit
+      ${EndIf}
+      ${If} $R1 != 0
+        IntOp $R5 $R1 - 1
+        IntOp $R5 $R5 * 2
+        IntOp $R5 $R0 + $R5
+        System::Call '*$R5(&i2 .r19)'
+        ${If} $R9 != 59
+          System::Call 'kernel32::lstrcatW(p r10, w ";") i'
+        ${EndIf}
+      ${EndIf}
+      System::Call 'kernel32::lstrcatW(p r10, w "$HfsPathDir") i'
+      System::Call 'kernel32::lstrlenW(p r10) i .r11'
+    ${EndIf}
+    ; Always rewrite as REG_EXPAND_SZ even when the entry already exists: a previous
+    ; installer left the value as REG_SZ, which stops %SystemRoot% expansion.
+    IntOp $R5 $R1 + 1
+    IntOp $R5 $R5 * 2
+    System::Call 'advapi32::RegSetValueExW(p r2, w "Path", i 0, i 2, p r10, i $R5) i .r6'
+    ${If} $R6 == 0
+      ; [Why /TIMEOUT] A plain SendMessage to HWND_BROADCAST blocks until every top-level
+      ; window has handled WM_SETTINGCHANGE; one unresponsive window freezes the installer
+      ; forever. /TIMEOUT makes NSIS use SendMessageTimeout. The registry write above is what
+      ; actually installs the entry; the broadcast only tells running shells.
+      SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
+    ${EndIf}
+    Goto un_hfs_pathedit_exit
+  ${EndIf}
+
+  ; Remove: nothing to do when the entry is absent.
+  ${If} $R3 == 0
+    Goto un_hfs_pathedit_exit
+  ${EndIf}
+
+  IntOp $R5 $R3 - $R0
+  IntOp $R5 $R5 / 2
+  IntOp $R6 $R5 + $R4
+  IntOp $R7 $R4 * 2
+  IntOp $R7 $R3 + $R7
+  System::Call '*$R7(&i2 .r19)'
+  ${If} $R9 == 59
+    ; Entry followed by ';': remove the entry and that semicolon.
+    IntOp $R7 $R1 - $R6
+    IntOp $R7 $R7 - 1
+    IntOp $R5 $R7 + 1
+    IntOp $R5 $R5 * 2
+    IntOp $R6 $R6 + 1
+    IntOp $R6 $R6 * 2
+    ; $R6 is an absolute index here: add it to the buffer base, not to $R3.
+    IntOp $R6 $R0 + $R6
+    System::Call 'kernel32::RtlMoveMemory(p r13, p r16, i $R5)'
+    IntOp $R1 $R1 - $R4
+    IntOp $R1 $R1 - 1
+  ${Else}
+    ${If} $R5 == 0
+      ; The whole value is just this entry.
+      System::Call '*$R0(&i2 0)'
+      StrCpy $R1 0
+    ${Else}
+      ; Entry at the end: remove the preceding ';' together with it.
+      ; $R7 still points at the terminating NUL (set above); do not reuse it for the size.
+      IntOp $R9 $R1 - $R6
+      IntOp $R9 $R9 + 1
+      IntOp $R9 $R9 * 2
+      IntOp $R5 $R3 - 2
+      System::Call 'kernel32::RtlMoveMemory(p r15, p r17, i $R9)'
+      IntOp $R1 $R1 - $R4
+      IntOp $R1 $R1 - 1
+    ${EndIf}
+  ${EndIf}
+
+  IntOp $R5 $R1 + 1
+  IntOp $R5 $R5 * 2
+  System::Call 'advapi32::RegSetValueExW(p r2, w "Path", i 0, i 2, p r10, i $R5) i .r6'
+  ${If} $R6 == 0
     SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
   ${EndIf}
+
+un_hfs_pathedit_exit:
+  ${If} $R0 != 0
+    System::Free $R0
+  ${EndIf}
+  ${If} $2 != 0
+    System::Call 'advapi32::RegCloseKey(p r2)'
+  ${EndIf}
+  Pop $R9
+  Pop $R8
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
 FunctionEnd
 
 ; Deletes the subdirectories of %LOCALAPPDATA%\HiFiShifter that are **explicitly regenerable**.
