@@ -410,7 +410,8 @@ cmd_repack() {
 
     rm -f -- "$output"
     printf 'repacking %s -> %s (%s)\n' "$appdir" "$output" "$arch"
-    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$arch" "$tool" "$appdir" "$output" >/dev/null
+    # AppStream 元数据未随 AppImage 发布；appimagetool 的 -n 只跳过这项检查，不改包内容。
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$arch" "$tool" --no-appstream "$appdir" "$output" >/dev/null
     [ -f "$output" ] || die "appimagetool produced no $output"
     printf 'repacked: %s (%s)\n' "$output" "$(du -h "$output" | cut -f1)"
 }
