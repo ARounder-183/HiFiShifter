@@ -1,31 +1,31 @@
-# hifs 脚本指南：模板、单文件处理与安全变量
+# hifs 脚本指南：flow、step 与安全变量
 
-本指南写给写脚本的人：怎样用内置模板直接处理一个音频文件，怎样把模板展开成自己的 `hifs-process/1` 配方，以及怎样用 `vars` 让配方随输入时长变化。字段真值仍以 `hifs describe`、`hifs describe --operation <KIND>` 与 `hifs tool schema <NAME>` 为准；本指南只讲入口选择与编排。装了 `hifs` 的机器可以直接运行 `hifs guide scripting` 阅读同一份正文。
+本指南写给写脚本的人：怎样用 `hifs flow` 把“参数 + 有序 step”的流程跑在一个或多个音频文件上，怎样把流程保存为 `.hifs` 文本 flow 文件，以及怎样用 `vars` 让 step 参数随输入时长变化。字段真值仍以 `hifs describe`、`hifs describe --operation <KIND>` 与 `hifs tool schema <NAME>` 为准；本指南只讲入口选择与编排。装了 `hifs` 的机器可以直接运行 `hifs guide scripting` 阅读同一份正文。
 
 ## 1. 一分钟：不写 JSON 也能处理
 
-先看有哪些模板：
+先看有哪些内置 flow：
 
 ```text execute
-hifs recipe list
+hifs flow list
 ```
 
-查看一个模板的参数和它渲染出的完整配方：
+查看一个 flow 的参数和完整定义：
 
 ```text execute
-hifs recipe show flatten-to-note --set target_midi=62
+hifs flow show flatten-to-note --set target_midi=62
 ```
 
-直接处理一个音频文件。`--template` 选择一个内置模板，`--set` 只覆盖模板声明的输入；不传 `--set` 时使用默认值：
+直接对一个音频文件跑内置 flow。`--set` 覆盖 flow 声明的参数，不传时用默认值：
 
 ```text model-required
-hifs process D:/in/voice.wav --output D:/work/flatten-out/voice-c4.wav --template flatten-to-note --set target_midi=62 --check
-hifs process D:/in/voice.wav --output D:/work/flatten-out/voice-c4.wav --template flatten-to-note --set target_midi=62
+hifs flow run flatten-to-note --input D:/in/voice.wav --output D:/work/flatten-out/voice-c4.wav --set target_midi=62 --check
+hifs flow run flatten-to-note --input D:/in/voice.wav --output D:/work/flatten-out/voice-c4.wav --set target_midi=62
 ```
 
-`--check` 的语义、退出码、外层 `hifs-headless/1` 信封与 `--recipe` 完全一致：只读预演，不创建工程、临时文件或输出。成功时 `result.template` 记录模板 ID 和全部生效输入，`result.vars` 记录求值后的变量。先看 `result.preflight.verdict` 与 `result.preflight.action`，再决定是否执行。
+`--check` 只读预演，不创建工程、临时文件或输出；`result.preflight.verdict` / `result.preflight.action` 与 `hifs batch --check` 同义。成功执行返回一份 `hifs-headless-report/1` 报告（`summary` / `jobs[]` / `outputs[]`），单文件与多输入同形；每个 job 带 `input` 与 `resolved_vars`。`--report <PATH>` 写的裸报告可直接交给 `hifs verify`。
 
-## 2. 内置配方
+## 2. 内置 flow
 
 | ID | 作用 |
 | --- | --- |
@@ -35,65 +35,74 @@ hifs process D:/in/voice.wav --output D:/work/flatten-out/voice-c4.wav --templat
 | `pitch-shift` | 整段移调，保留旋律形状 |
 | `parallel-harmony` | 主轨 + 一条固定音程的平行和声，混成一个输出 |
 
-模板只是 `hifs-process/1` 的数据外壳：渲染后仍是一份普通配方，再走现有 `ProcessRecipe` 解析、预检与编译，没有第二套执行路径，也没有模板 DSL。模板的标题、摘要与输入说明随 `--lang` 切换；模板 ID、输入名与 JSON 字段名不翻译。
+flow = 参数声明 + 有序 step + 输出设置，不包含输入文件路径：输入由调用方通过 `--input` / `--input-dir` 给出，因此同一份 flow 可以跑一个文件、多个文件或一个目录。内置 flow 与用户 flow 走同一个解析器与编译器；内置定义本身是 `flow-definitions/*.hifs` 文本文件，随 `hifs` 二进制内嵌。
 
-模板源文件是 `hifs-recipe-template/1` JSON：`id`（稳定的小写 kebab-case）、`title_key` / `summary_key`（`cli_i18n` 消息键）、可选 `requires`、`inputs[]`（`name` / `type` / `default` / 可选 `min` / `max` / `unit` / `description_key`）与完整的 `recipe`（`hifs-process/1`）。未知字段一律拒绝；模板输入名不得与 `recipe.vars` 冲突。
+`hifs flow show <FLOW>` 返回 `flow`（摘要，含参数）、`params`（生效值）、`definition`（`hifs-flow/1`）与 `step_catalog`（全部 step 的说明）；`--json` 只输出生效的 flow 定义，`--compiled` 输出它编译成的 `hifs-headless-batch/1` 清单。`hifs flow list` 不加载模型、不触碰音频。
 
-常用输入：`target_midi`（0..127）、`rate_hz`（0.1..30）、`depth`（0..12 半音）、`fade_sec`（0..10 秒）、`semitones`（-24..24）、`harmony_volume`（0..1）。所有内置模板默认 `output.peak_guard_dbfs: -1.0`，输出格式由 `--output` 的扩展名推断。
+常用参数：`target_midi`（0..127）、`rate_hz`（0.1..30）、`depth`（0..12 半音）、`fade_sec`（0..10 秒）、`semitones`（-24..24）、`harmony_volume`（0..1）。所有内置 flow 默认 `output.peak_guard_dbfs: -1.0`；输出格式由 `--format` 或输出路径扩展名推断。
 
-## 3. 从模板生成自己的配方
+## 3. `.hifs` flow 文件与 `--step`
 
-把模板渲染成普通 JSON 文件，之后可以任意编辑 `operations`、`vars`、`output`，再走回 `--recipe` 高级入口：
+flow 文件是纯文本，一行一条指令，`#` 到行尾是注释，空行忽略：
 
-```text execute
-hifs recipe new flatten-to-note flatten-to-note.hifs.json --set target_midi=62
+```text illustrative
+# flatten-vibrato.hifs
+param target_midi number = 60 [0..127]
+param depth number = 0.25 [0..12]
+param fade_sec number = 0.045 [0..10]
+
+var vib_fade = min($fade_sec, input.duration_sec * 0.20)
+var vib_start = min($vib_fade, input.duration_sec * 0.20)
+var vib_end = max($vib_start, input.duration_sec * 0.80)
+
+step flatten-to-note target_midi=$target_midi
+step vibrato rate_hz=5.5 depth=$depth attack_sec=$vib_fade release_sec=$vib_fade start_sec=$vib_start end_sec=$vib_end
+
+output peak_guard_dbfs=-1
 ```
+
+- 五种指令：`param NAME TYPE = DEFAULT [MIN..MAX]`（TYPE 为 `number` / `boolean` / `string`）、`var NAME = EXPR`、`step NAME KEY=VALUE ...`、`raw {"kind":"..."}` 与 `output KEY=VALUE ...`。
+- `$name` 只引用当前 flow 的 `param` 或 `var`，编译成现有 `vars` 表达式引擎的 `{{vars.<name>}}` 占位符。
+- `step` 与 `--step` 的字符串完全同构；`raw` 是一行的 `hfs_edit` operation 对象，作为逃生口。
+- 语法错误带 `details.file` / `line` / `column` / `field`；未知 step 或参数时 `details.available` 列出可用项。
+- 内置 flow 与文件 flow 的 `--set` 用法完全相同，不存在“只限模板”的开关。
+
+step 词汇（由同一张 `StepDef` 表校验并生成 `step_catalog`）：
+
+| step | 编译到 | 主要参数 |
+| --- | --- | --- |
+| `flatten-to-note` | `transform_curve` / `flatten_to_note`（`param: pitch`） | `target_midi` |
+| `vibrato` | `transform_curve` / `vibrato` | `rate_hz`, `depth`, `attack_sec`, `release_sec`, `phase_deg` |
+| `pitch-shift` | `transform_curve` / `shift` | `semitones` |
+| `shift-to-note` | `transform_curve` / `shift_to_note` | `target_midi` |
+| `smooth` | `transform_curve` / `smooth` | `window_frames` |
+| `raw` | 任意 `hfs_edit` operation 对象 | 无 |
+
+每个 step 的公共参数：`start_sec`（默认 0）、`end_sec`（默认 `{{input.duration_sec}}`，即整个输入）、`track_id`（默认 `main`）、`include_unvoiced`（默认 true）。需要完整字段时看 `hifs flow show <FLOW>` 的 `step_catalog`，不要背表。
+
+不落盘的内联 step：
 
 ```text model-required
-hifs process D:/in/voice.wav --output D:/work/flatten-out/voice-c4.wav --recipe flatten-to-note.hifs.json --check
+hifs flow run --input D:/in/voice.wav --output D:/work/flatten-out/voice-c4.wav --step "flatten-to-note target_midi=62" --step "vibrato rate_hz=5.5 depth=0.3" --check
 ```
 
-`hifs recipe new` 默认写当前目录的 `<ID>.hifs.json`，也可以给 `[PATH]`；它生成的是输入文件，所以相对路径按当前目录解析，不按 `--workspace`。已存在文件默认拒绝，需全局 `--overwrite`。`hifs recipe list/show/new` 都不加载模型、不触碰音频、不创建临时工程。
-
-`hifs-process/1` 的字段：
-
-| 字段 | 必填 | 语义 |
-| --- | :---: | --- |
-| `schema` | 是 | 固定 `hifs-process/1` |
-| `name` | 否 | scratch 工程名；默认取输入文件 stem |
-| `track` | 否 | 自动创建的主轨：`name`（默认 `Main`）、`compose_enabled`（默认 true）、`volume`（默认 1.0） |
-| `vars` | 否 | 与 `hifs batch` 相同的表达式变量数组（见下文） |
-| `operations` | 是 | 与 `hfs_edit.operations` 同构；`track_id: "main"` 指自动创建的主轨 |
-| `output` | 否 | 导出设置，字段同 `hfs_export_audio`；`start_sec` 默认 0，`end_sec` 默认输入时长 |
-
-`main` 只是该配方内自动创建主轨的请求内 `client_id` 别名，不改变 `hfs_edit` 的跨请求 id 规则。配方还可以用 `create_track` 创建更多轨，但不要与 `main` 冲突。未知字段、错误类型、未解析占位符都是 `INVALID_ARGUMENT`，`details.field` 给 JSON Pointer。
-
-最小可执行配方（不依赖模型；`compose_enabled: false`）：
-
-```json fixture
-{
-  "schema": "hifs-process/1",
-  "name": "simple-process",
-  "track": { "name": "Main", "compose_enabled": false },
-  "operations": [],
-  "output": { "format": "wav" }
-}
-```
+`<FLOW>` 与 `--step` 二选一；`--step` 可重复，按命令行顺序执行。把同一组 step 保存下来就是 flow 文件：
 
 ```text execute
-hifs process D:/in/voice.wav --output D:/work/flatten-out/simple-process.wav --recipe process-recipe.json
-hifs probe D:/work/flatten-out/simple-process.wav
+hifs flow new my-flow.hifs --from vibrato --set depth=0.3
 ```
+
+`hifs flow new` 默认从 `flatten-to-note` 渲染；`--from <FLOW>` 选择来源（内置 ID 或已有 `.hifs` 文件），`--set` 把生效值写进生成的定义。省略 `[PATH]` 时写当前目录的 `<FLOW>.hifs`。已存在文件默认拒绝（`MCP_OVERWRITE_DENIED` / `details.reason:"target_exists"`），需全局 `--overwrite`。三条 `flow list/show/new` 命令都不加载模型、不触碰音频、不创建临时工程。
 
 ## 4. `vars`：只写必要的变量
 
-第一次写 `vars` 时，先判断你属于下面哪一种情况：
+flow 的 `var` 指令沿用现有 vars 表达式求值器（`input.duration_sec` 等），不增加新运算符：
 
 | 情况 | 写法 | 例子 |
 | --- | --- | --- |
-| 固定值 | `value` | `{ "name": "fade", "value": 0.045 }` |
-| 模板输入 | 模板已经把它变成 `vars` 字面量，配方里用 `{{vars.<name>}}` | `{{vars.target_midi}}` |
-| 随输入变化 | `expr`，只读 `input.*`、`job.*`、`workspace` 和前序 `vars.*` | `min(vars.fade, input.duration_sec * 0.20)` |
+| 固定值 | `param` 的默认值 | `param fade_sec number = 0.045 [0..10]` |
+| 命令行覆盖 | `--set NAME=VALUE` | `--set target_midi=62` |
+| 随输入变化 | `var NAME = EXPR` | `var vib_fade = min($fade_sec, input.duration_sec * 0.20)` |
 
 ```json illustrative
 {
@@ -106,12 +115,12 @@ hifs probe D:/work/flatten-out/simple-process.wav
 }
 ```
 
-- `vars` 是有序数组；每个元素必须且只能有 `value` 或 `expr` 之一。
+- flow 的 `var` 行是有序的；每个 `var NAME = EXPR` 编译成 batch `vars` 数组里的一条 `{ "name": NAME, "expr": EXPR }`。`param` 的生效值则是同一数组里的字面量。
 - 在 `input_audio` 的头信息读出之后、第一步骤开始之前求值一次；同一 job 内所有步骤共享结果。
 - 后续表达式用 `vars.<name>` 引用前面已定义的变量；不允许前向引用。
-- 步骤参数用 `{{vars.<name>}}` 引用；整串占位符保留 JSON 类型，嵌入字符串时转成文本。
-- 名字只允许 `[A-Za-z_][A-Za-z0-9_]*`，同一 job 内必须唯一。
-- `hifs process --check` 会在 `result.vars` 与 `result.resolved_vars` 中给出求值结果；`result.template.inputs` 是模板输入的生效值。
+- 步骤参数用 `$name` 引用（文件）或 `--step NAME KEY=$name`（内联）；编译后是 `{{vars.<name>}}`。整串占位符保留 JSON 类型，嵌入字符串时转成文本。
+- 名字只允许 `[A-Za-z_][A-Za-z0-9_]*`，同一 flow 内必须唯一。
+- `hifs flow run --check` 的每个 job 给出 `resolved_vars`（与 `hifs batch` 的 `jobs[].resolved_vars` 同形）。
 
 ## 5. 常用公式
 
@@ -123,9 +132,29 @@ hifs probe D:/work/flatten-out/simple-process.wav
 | 按淡入淡出生成 start/end | `start = min(vars.fade_sec, input.duration_sec * 0.20)`；`end = max(vars.start, input.duration_sec * 0.80)` | 先定义 `fade_sec`，再定义 `start` 和 `end` |
 | 保护短素材 | `min(vars.fade_sec, input.duration_sec * 0.20)` | 素材短于淡入淡出时自动缩短 |
 
-## 6. 包装脚本
+## 6. 多输入、目录与输出命名
 
-需要自定义时才写 `--recipe`；常见处理直接用 `--template`：
+`hifs flow run` 同时接受单文件、重复 `--input` 与 `--input-dir`；N 个输入在同一个进程里成为 N 个 job，共享模型会话与渲染缓存。顺序始终按输入顺序 / 目录相对路径排序。
+
+```text synopsis
+hifs flow run [FLOW] --input FILE... [--input-dir DIR [--recursive]] (--output FILE | --output-dir DIR [--name PATTERN]) [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] [--check [--summary] [--max-errors N]] [--quiet]
+```
+
+- 1 个输入 + `--output FILE`：单文件输出。多个输入或 `--input-dir` 用 `--output-dir DIR`；`--output` 与 `--output-dir` 二选一。
+- `--input-dir DIR [--recursive]`：扫描目录下支持的音频文件；默认第一层，递归保留相对目录结构。job id 是输入相对 `--input-dir` 的 POSIX 路径（含扩展名）。
+- 输出默认 `<stem>.<ext>`；`--name` 模式支持 `{stem}` / `{ext}` / `{index}` / `{relpath}` 与 flow 参数名。碰撞按 Windows 大小写不敏感检查；拒绝 `..` 与目录穿越；已有输出默认拒绝，需全局 `--overwrite`。
+- `--format` 默认 `wav`，与 `--name` 的 `{ext}` 一致。
+- `--jobs` / `--fail-fast` / `--skip-blocked` / `--report` / `--check` / `--summary` / `--max-errors` 与 `hifs batch` 同义。
+- `--quiet`：成功时 stdout 为空（退出码即结果）；失败仍把错误信封写到 stderr。
+- `--check` 不写输出、不创建目录、不改变任何状态。
+
+```text model-required
+hifs flow run my-flow.hifs --input-dir D:/in --output-dir D:/work/flatten-out --recursive --jobs 4 --name "{stem}_c4.{ext}" --check
+```
+
+## 7. 包装脚本
+
+需要自定义时才写 `.hifs` 或 `--step`；常见处理直接用内置 flow。
 
 Windows `.bat`（`%~dp0` 是脚本目录）：
 
@@ -134,7 +163,7 @@ Windows `.bat`（`%~dp0` 是脚本目录）：
 setlocal
 if "%~1"=="" exit /b 2
 if "%~2"=="" (set "OUT=%~dpn1_C4.wav") else (set "OUT=%~2")
-hifs process "%~1" --output "%OUT%" --template flatten-to-note --set target_midi=62
+hifs flow run flatten-to-note --input "%~1" --output "%OUT%" --set target_midi=62
 exit /b %errorlevel%
 ```
 
@@ -143,7 +172,7 @@ PowerShell：
 ```powershell illustrative
 param([Parameter(Mandatory = $true)][string]$InputFile, [string]$OutputFile)
 if (-not $OutputFile) { $OutputFile = [IO.Path]::ChangeExtension($InputFile, '.c4.wav') }
-hifs process $InputFile --output $OutputFile --template flatten-to-note --set target_midi=62
+hifs flow run flatten-to-note --input $InputFile --output $OutputFile --set target_midi=62
 ```
 
 bash：
@@ -153,42 +182,29 @@ bash：
 set -euo pipefail
 input="${1:?usage: flatten-to-note.sh INPUT [OUTPUT]}"
 output="${2:-${input%.*}_C4.wav}"
-hifs process "$input" --output "$output" --template flatten-to-note --set target_midi=62
+hifs flow run flatten-to-note --input "$input" --output "$output" --set target_midi=62
 ```
-
-## 7. 批量导出
-
-批量导出不属于 `hifs process`：不要给单文件入口加目录模式，也不要在脚本里逐文件循环调用 `hifs process`（每次进程都会重新加载模型）。目录模式属于 `hifs batch`，所有 job 在同一个进程内共享模型会话与渲染缓存：
-
-```text synopsis
-hifs batch --from-dir <DIR> --output-dir <DIR> --template <ID> [--set NAME=VALUE]... [--recursive] [--format wav] [--jobs N] [--fail-fast] [--report FILE] [--check]
-```
-
-```text model-required
-hifs batch --from-dir D:/in --output-dir D:/work/flatten-out --template flatten-to-note --set target_midi=62 --check
-```
-
-- 默认只扫描 `--from-dir` 第一层的支持音频文件；`--recursive` 递归并保留相对目录结构。目录为空时返回 `INVALID_ARGUMENT` / `details.reason: "batch_input_empty"`。
-- 输出目录下按相对路径生成 `<stem>.<ext>`，默认 `--format wav`；已有输出默认拒绝，需全局 `--overwrite`。
-- job id 是输入文件相对 `--from-dir` 的 POSIX 路径（含扩展名）；`--report` / `--jobs` / `--fail-fast` / `--check` 语义与清单模式相同。
-- `hifs batch <MANIFEST>` 仍保留；`<MANIFEST>` 与 `--from-dir` 二选一。
 
 ## 8. 常见故障
 
 | 现象 | 处理 |
 | --- | --- |
-| 模板不存在 | `INVALID_ARGUMENT` / `details.reason: "template_unknown"`；`details.available` 列出全部模板 ID，或先跑 `hifs recipe list` |
-| 输入名不存在 | `details.reason: "template_input_unknown"`；`details.available` 列出该模板的输入名，或跑 `hifs recipe show <ID>` |
-| 输入越界或类型不对 | 看 `template_input_range` / `template_input_type` 的 `min` / `max` / `expected` / `actual` |
+| flow 不存在 | `INVALID_ARGUMENT` / `details.reason: "flow_unknown"`；`details.available` 列出内置 flow，或先跑 `hifs flow list` |
+| 参数不存在 | `details.reason: "flow_param_unknown"`；`details.available` 列出该 flow 的参数名，或跑 `hifs flow show <FLOW>` |
+| 参数越界或类型不对 | 看 `flow_param_range` / `flow_param_type` 的 `min` / `max` / `expected` / `actual` |
+| `.hifs` 语法错 | `details.reason: "flow_syntax"`，带 `file` / `line` / `column` / `field`；从那一行改起 |
+| 未知 step | `details.reason: "flow_unknown_step"`；`details.available` 列出可用 step 与 `raw` |
+| step 参数错 | `details.reason: "flow_step_argument"`；`details.available` 列出该 step 的参数名 |
+| 输出命名 token 未知 | `details.reason: "flow_name_token_unknown"`；看 `details.available` |
+| 输出碰撞 / 越界 | `flow_output_collision` / `flow_output_escape`；改 `--name` 或 `--output-dir` |
 | `--check` 的 `incomplete` | 读 `result.preflight.action` 与 `unverified_steps`；这不是失败，按清单执行后核对 |
-| 输出削波 | 读 `result.output.clipped` 与 `result.output.peak`；可设 `output.peak_guard_dbfs`（-60.0..=0.0），回执在 `result.output.peak_guard` |
+| 输出削波 | 读 `jobs[].outputs[].clipped` 与 `.peak`；可设 `output.peak_guard_dbfs`（-60.0..=0.0），回执在 `jobs[].outputs[].peak_guard` |
 | 表达式失败 | 看 `details.reason` 的 `batch_var_*` 与 `details.field` 的 JSON Pointer；`details.remedies` 给可执行修复 |
-| 配方字段拼错 | 未知字段会以 `INVALID_ARGUMENT` / `recipe_invalid` 返回，`details.field` 是 JSON Pointer |
 | PATH 没刷新 | 重开终端；脚本可用 `where hifs`（Windows）或 `command -v hifs`（bash）先检查 |
 
 ## 9. 语法与错误参考
 
-`hifs-headless-batch/1` 的每个 job 可以带可选 `vars` 数组；`hifs-process/1` 在顶层使用同一形状：
+`hifs-headless-batch/1` 的每个 job 可以带可选 `vars` 数组；flow 的 `var` 与 `param` 编译成同一形状：
 
 ```text illustrative
 expr := literal | var | '(' expr ')' | ('-' | '!') expr
@@ -215,6 +231,14 @@ fn   := min | max | clamp | abs | floor | ceil | round | if
 | `INVALID_ARGUMENT` / `batch_var_eval` | 除零、`NaN`、无穷、`clamp` 区间非法 |
 | `INVALID_ARGUMENT` / `batch_var_duplicate` | 变量重名或非法名字 |
 | `INVALID_ARGUMENT` / `batch_var_limit` | 超过变量数、表达式长度或 AST 深度上限 |
+| `INVALID_ARGUMENT` / `flow_syntax` | `.hifs` 语法错；`details` 带 `file` / `line` / `column` / `field` |
+| `INVALID_ARGUMENT` / `flow_unknown_step` | 未知 step；`details.available` 列出可用 step |
+| `INVALID_ARGUMENT` / `flow_step_argument` | step 参数名/类型/范围错；`details.available` 列出该 step 的参数 |
+| `INVALID_ARGUMENT` / `flow_param_unknown` | `--set` 的名字不是 flow 的 param；`details.available` 列出参数名 |
+| `INVALID_ARGUMENT` / `flow_param_type` / `flow_param_range` / `flow_param_duplicate` / `flow_param_malformed` | `--set` 的值与声明不符 |
+| `INVALID_ARGUMENT` / `flow_output_collision` / `flow_output_escape` / `flow_name_token_unknown` | 输出命名冲突、越界或未知 token |
+| `INVALID_ARGUMENT` / `flow_input_empty` / `flow_input_missing` / `flow_input_dir_missing` | 输入为空、缺少 `--input` 或目录不存在 |
+| `INVALID_ARGUMENT` / `flow_unknown` / `flow_unreadable` | flow ID/路径不存在或文件不可读 |
 
 `details` 统一包含 `job_index`、`field`（JSON Pointer）、`expression`、`variable`（如有）、`offset`（语法错误时）与 `remedies`。运行时缺少步骤占位符仍用现有的 `BATCH_VARIABLE_UNRESOLVED`。
 

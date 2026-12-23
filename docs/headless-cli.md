@@ -8,7 +8,7 @@ Agent 入口：先运行 `hifs guide agent`。它是与当前二进制同版本�
 
 前提：`hifs` 已在 PATH 中（见「安装与 PATH」），有一段人声 `D:/in/voice.wav`，模型库已安装。
 
-只处理一个音频文件（不需要先建工程）：用 `hifs process <INPUT> --output <OUTPUT> --template <ID>` 直接套内置模板，或用 `--recipe <FILE>` 使用一份 `hifs-process/1` 配方。先运行 `hifs recipe list`；完整示例与包装脚本见 [脚本指南](headless-scripting.md)（`hifs guide scripting`）。
+只处理一个音频文件（不需要先建工程）：用 `hifs flow run <FLOW> --input <INPUT> --output <OUTPUT>` 直接跑内置 flow，或用 `--step` 内联自定义步骤、用 `.hifs` 文件保存固定流程。先运行 `hifs flow list`；完整示例与包装脚本见 [脚本指南](headless-scripting.md)（`hifs guide scripting`）。
 
 PowerShell：
 
@@ -74,7 +74,7 @@ hifs verify "$WORK/voice.outputs.json"
 - **覆盖是一道开关**：CLI 上 `--overwrite` 或请求里的 `overwrite: true` 任一个即可（单门）。`hifs mcp` 仍要启动参数 `--allow-overwrite` 加请求字段两道门。
 - **workspace 是相对路径基准**：`--workspace` 同时是默认可写根；`--allow-write` 追加可写根，`--allow-read` 只给读权限。CLI 上显式写出的输出路径（`--output`、`--save-as`、`--manifest`、`--report`、请求里的输出字段）自动获得写权限。
 - **operation kind 与 MCP tool 是两套名字**：`transform_curve` 这类是 `hfs_edit.operations[].kind`（用 `hifs describe --operation <KIND>` 查）；`hfs_edit` 是共享 MCP 工具名（用 `hifs tool schema <NAME>` 或 `hifs describe --tool <NAME>` 查）。把工具名交给 `--operation` 会得到 `details.reason: "operation_name_is_tool"`，并指向正确的查询命令。
-- **CLI 旗标的相对路径按 `--workspace` 解析**：`--output`、`--save-as`、`--manifest`、`--report`、`--from-dir` / `--output-dir`、`hifs project new <PATH>`、`hifs process <INPUT>` / `--output`、`query --path` 的相对路径 join 到生效的 `--workspace`（默认当前目录），再走同一 `path_safety` 检查；含 `..` 组件仍被拒绝（`MCP_PATH_NOT_ALLOWED` / `details.reason:"parent_dir"`）。`--request` / `--operations` / `--recipe` 这些输入文件仍按当前目录解析；`hifs recipe new <ID> [PATH]` 的相对 `PATH` 也按当前目录解析（它生成的是输入配方文件）。JSON 请求体里的输出/文件路径仍必须绝对（不会按 workspace 补全）。批处理里的相对工具路径按清单的 workspace 解析（见「批处理」）。
+- **CLI 旗标的相对路径按 `--workspace` 解析**：`--output`、`--save-as`、`--manifest`、`--report`、`--input-dir` / `--output-dir`、`hifs project new <PATH>`、`hifs flow run --input` / `--output`、`query --path` 的相对路径 join 到生效的 `--workspace`（默认当前目录），再走同一 `path_safety` 检查；含 `..` 组件仍被拒绝（`MCP_PATH_NOT_ALLOWED` / `details.reason:"parent_dir"`）。`--request` / `--operations` 这些输入文件仍按当前目录解析；`hifs flow new [PATH]` 的相对 `PATH` 也按当前目录解析（它生成的是 flow 文件）。JSON 请求体里的输出/文件路径仍必须绝对（不会按 workspace 补全）。批处理里的相对工具路径按清单的 workspace 解析（见「批处理」）。
 - **预演结果有独立判据**：`hifs edit --dry-run` 与 `hifs batch --check` 的 `result.preflight.verdict` 只有 `passed` 表示每一步都得到了同一规划器的计划（含显式假设），不代表运行时不会失败；`blocked` 是已知阻断，`incomplete` 是未能证明（不是 passed）。执行决定看 `result.preflight.action`：`execute`（直接提交）、`execute_and_verify`（可提交，按 `unverified_steps` 执行后逐项验证）、`fix_first`（不得提交，先修 `errors[].details.remedies`）。失败时的稳定原因是 `details.reason`，可执行修复在 `details.remedies[]`。
 
 ## 命令参考
@@ -111,9 +111,9 @@ hifs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schem
 - `--query-kind <KIND>`：按名字查看一个 `hfs_query` 查询类型：字段与示例。
 - `--with-schemas`：在 `tools[]` 中内联完整输入 Schema（约 88 KB）。
 - `--check`：只读环境检查，报告 `workspace_exists` / `workspace_writable` / `models` / `settings` / `runtime`（不创建目录）。`runtime` 给出 `os` / `arch` / `onnx`（`compiled` / `available` / `epChoice` / `error`）/ `vslib`（`compiled` / `available` / `version` / `error`）/ `platform_capabilities`（`onnx`、`directml`、`coreml`、`webgpu`、`vslib` 中本构建在本平台具备的项）。它只读编译期事实与既有状态，不建 ORT 会话、不加载模型；`onnx` / `vslib` 与 `hfs_get_edit_capabilities.algorithm_status` 同形。
-- `--brief`：只返回精简投影（`schema` / `protocol_version` / `version` / `commit` / `commitShort` / `dirty` / `surface` / `agent_contract` / `guide_topics` / `limits` / `recipe_templates`，带 `--check` 时再加 `check`），并带 `brief:true` 与 `omitted[]`（被省去的顶层键）。与 `--tool` / `--operation` / `--query-kind` / `--with-schemas` 互斥。`hifs describe --check --brief` 小于 6 KB。
+- `--brief`：只返回精简投影（`schema` / `protocol_version` / `version` / `commit` / `commitShort` / `dirty` / `surface` / `agent_contract` / `guide_topics` / `limits` / `flows`，带 `--check` 时再加 `check`），并带 `brief:true` 与 `omitted[]`（被省去的顶层键）。与 `--tool` / `--operation` / `--query-kind` / `--with-schemas` 互斥。`hifs describe --check --brief` 小于 6 KB。
 
-`hifs describe` 还返回 `agent_contract`（协议版本、`hifs guide agent` 入口、循环阶段名、失败字段名、预演 `verdict` / `action` / `unverified_steps` 的字段路径）、`guide_topics`、`recipe_templates`（内置模板 ID 列表）、`paths`（workspace / models_dir / config_dir）、`settings`（source / digest / applied）、`capabilities`、`command_details`、`error_code_details`（每个错误码的 `exit_class` 与 `retryable`）。`capabilities` 包含 `process-templates`；`command_details` 含 `recipe list` / `recipe show` / `recipe new`。`--operation` 的详情还带 `inspect[]` 只读导航提示（例如先看 `hifs capabilities` 或 `hifs query`，最后回到 `hifs edit --dry-run`）；它们不是另一份前置条件表。
+`hifs describe` 还返回 `agent_contract`（协议版本、`hifs guide agent` 入口、循环阶段名、失败字段名、预演 `verdict` / `action` / `unverified_steps` 的字段路径）、`guide_topics`、`flows`（内置 flow ID 列表）、`paths`（workspace / models_dir / config_dir）、`settings`（source / digest / applied）、`capabilities`、`command_details`、`error_code_details`（每个错误码的 `exit_class` 与 `retryable`）。`capabilities` 包含 `flow-run` 与 `flow-library`；`command_details` 含 `flow list` / `flow show` / `flow new` / `flow run`。`--operation` 的详情还带 `inspect[]` 只读导航提示（例如先看 `hifs capabilities` 或 `hifs query`，最后回到 `hifs edit --dry-run`）；它们不是另一份前置条件表。
 
 `--operation` 对曲线类操作（`write_curve` / `restore_curve` / `transform_curve` / `set_param_blocks`）顶层带 `frame_period_ms`；`write_curve` 的 `field_notes` 写明 5 ms 帧期、逐帧语义、区间外不变与 200000 帧上限，`transform_curve` 的 `field_notes` 写明 `include_unvoiced`。
 
@@ -282,7 +282,6 @@ hifs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC] [--base-sc
 
 ```text synopsis
 hifs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] [--check [--summary] [--max-errors N]]
-hifs batch --from-dir <DIR> --output-dir <DIR> --template <ID> [--set NAME=VALUE]... [--recursive] [--format FORMAT] [--jobs N] [--fail-fast] [--report PATH] [--check]
 ```
 
 - `--jobs <N>`：并行 worker 数，1..=8（默认 1）；`--check` 同样按此并行，输出顺序与串行一致。`hifs batch` 作用域内 FCPE 音高分析最多使用 4 个会话（进程默认 1 个），所以含 pitch 分析的 `--check` 也随 `--jobs` 加速。
@@ -293,45 +292,29 @@ hifs batch --from-dir <DIR> --output-dir <DIR> --template <ID> [--set NAME=VALUE
  - `--check --summary`：只输出决策摘要：删去 `jobs[]` 与 `preflight.unverified_steps[]`，保留 `summary` 计数（`job_verdicts` / `step_verdicts` / `checked_steps` / `planned_steps` / `assumed_steps` / `unverified_by_reason` / `skipped_jobs`）、`preflight` 与 `errors`。大清单用它把 stdout 压到可截断的规模。
  - `--max-errors <N>`：最多返回 N 条 `errors`；被截断时追加 `errors_truncated: true` 与 `errors_total`。
 
+`<MANIFEST>` 为 `-` 时从 stdin 读。`hifs batch` 是高级 / 工具级的多步骤编排入口；脚本用户应优先用 `hifs flow run`（见 `flow`）。详见「批处理」一节。
 
-目录模式（`--from-dir`）：不读清单，扫描目录下支持的音频文件，每个输入生成一个 job；所有 job 复用同一个模板编译结果，并在同一个 `hifs batch` 进程内共享模型会话与渲染缓存。`--output-dir` 与 `--template` 必填；默认只扫描第一层，`--recursive` 递归并保留相对目录结构；输出按 `<stem>.<ext>` 写到输出目录，默认 `--format wav`；已有输出默认拒绝，需全局 `--overwrite`；目录为空报 `INVALID_ARGUMENT` / `details.reason:"batch_input_empty"`；job id 是输入相对 `--from-dir` 的 POSIX 路径（含扩展名）。`<MANIFEST>` 与 `--from-dir` 二选一；`--set NAME=VALUE` 只与 `--template` 搭配。
-
-- `--from-dir <DIR>`：目录模式输入目录。
-- `--output-dir <DIR>`：目录模式输出目录。
-- `--template <ID>`：内置模板 ID；`--set NAME=VALUE` 覆盖模板输入（可重复）。
-- `--recursive`：递归子目录；`--format <FORMAT>`：`wav` / `mp3` / `flac`（默认 `wav`）。
-
-`<MANIFEST>` 为 `-` 时从 stdin 读。详见「批处理」一节。
-
-### recipe
+### flow
 
 ```text synopsis
-hifs recipe list
-hifs recipe show <ID> [--set NAME=VALUE]...
-hifs recipe new <ID> [PATH] [--set NAME=VALUE]...
+hifs flow list
+hifs flow show <FLOW> [--set NAME=VALUE]... [--json | --compiled]
+hifs flow new [PATH] [--from FLOW] [--set NAME=VALUE]...
+hifs flow run [FLOW] --input FILE... [--input-dir DIR [--recursive]] (--output FILE | --output-dir DIR [--name PATTERN]) [--step STEP]... [--set NAME=VALUE]... [--format FORMAT] [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] [--check [--summary] [--max-errors N]] [--quiet]
 ```
 
-- `recipe list`：按固定顺序返回内置模板摘要（`id` / `title` / `summary` / `requires` / `inputs[]`，输入含 `name` / `type` / `default` / 范围 / `unit` / `description`）。
-- `recipe show <ID>`：返回 `{ "template": 摘要, "recipe": 渲染后的 hifs-process/1 }`；可带 `--set` 预览覆盖后的配方。
-- `recipe new <ID> [PATH]`：把渲染后的 `hifs-process/1` 写成 2 空格缩进的 JSON（末尾换行）。`PATH` 省略时写当前目录的 `<ID>.hifs.json`；相对 `PATH` 按当前目录解析。已存在默认拒绝（`MCP_OVERWRITE_DENIED` / `details.reason:"target_exists"`），需全局 `--overwrite`。
-- 三条命令都不加载模型、不触碰音频、不创建临时工程。模板只是 `hifs-process/1` 的数据外壳；渲染后仍走同一个 `ProcessRecipe` 解析与编译。
-- 模板输入由 `--set NAME=VALUE` 覆盖；值按模板声明的 `number` / `boolean` / `string` 类型解析。错误为 `INVALID_ARGUMENT`，`details.reason` 为 `template_unknown` / `template_input_unknown` / `template_input_duplicate` / `template_input_malformed` / `template_input_type` / `template_input_range` / `set_requires_template`。
+flow = 参数声明 + 有序 step + 输出设置，不包含输入文件路径。`hifs flow run` 把 flow 编译成 `hifs-headless-batch/1` manifest，走同一 `check_batch` / `run_batch`、同一报告与 `hifs verify`。`<FLOW>` 可以是内置 flow ID 或 `.hifs` 文件路径（`-` 从 stdin 读）；`--step` 是内联 step（可重复），二者二选一。step 词汇见 `hifs flow show <FLOW>` 的 `step_catalog`；`raw {"kind":"..."}` 可写一行任意 `hfs_edit` operation。
 
-### process
+- `flow list`：按固定顺序返回内置 flow 摘要（`id` / `title` / `summary` / `requires` / `params[]`，参数含 `name` / `type` / `default` / 范围 / `description`）。
+- `flow show <FLOW>`：返回 `flow` 摘要、`params`（生效值）、`definition`（`hifs-flow/1`）与 `step_catalog`。`--json` 只输出生效定义；`--compiled` 输出编译后的 `hifs-headless-batch/1` manifest。
+- `flow new [PATH] [--from FLOW] [--set NAME=VALUE]...`：把 flow 渲染成可编辑的 `.hifs` 文本。`PATH` 省略时写当前目录的 `<FLOW>.hifs`；不写 `--from` 时来源是 `flatten-to-note`；相对 `PATH` 按当前目录解析。已存在默认拒绝（`MCP_OVERWRITE_DENIED` / `details.reason:"target_exists"`），需全局 `--overwrite`。三条 `flow list/show/new` 命令都不加载模型、不触碰音频、不创建临时工程。
+- `flow run`：一个或多个输入。`--input FILE` 可重复；`--input-dir DIR [--recursive]` 扫描支持的音频文件（默认第一层，递归保留相对目录结构），job id 是相对 POSIX 路径。1 个输入用 `--output FILE`；多个输入或 `--input-dir` 用 `--output-dir DIR`。输出默认 `<stem>.<ext>`，`--name` 支持 `{stem}` / `{ext}` / `{index}` / `{relpath}` 与 flow 参数；碰撞（Windows 大小写不敏感）与目录穿越被拒。`--format` 默认 `wav`；`--jobs` / `--fail-fast` / `--skip-blocked` / `--report` / `--check` / `--summary` / `--max-errors` 与 `hifs batch` 同义。
+- `--set NAME=VALUE`：覆盖任何 flow（内置或文件）的参数；值按 flow 声明的 `number` / `boolean` / `string` 类型解析。错误为 `INVALID_ARGUMENT`，`details.reason` 为 `flow_param_unknown` / `flow_param_type` / `flow_param_range` / `flow_param_duplicate` / `flow_param_malformed`。
+- `--check`：只读预演，不创建目录、工程或输出。`result.preflight` 与 `hifs batch --check` 同形（`verdict` / `action` / `unverified_steps`）。
+- `--quiet`：成功时 stdout 为空（退出码即结果）；失败仍把错误信封写到 stderr。`--progress stderr` 可独立开启。
+- 成功结果统一是 `hifs-headless-report/1` 的一 job / N-job 报告：`summary` / `jobs[]` / `outputs[]`，每个 job 带 `input` 与 `resolved_vars`。`--report PATH` 写裸报告，`hifs verify` 可直接验证。
 
-```text synopsis
-hifs process <INPUT> --output <OUTPUT> (--recipe <FILE> | --template <ID> [--set NAME=VALUE]...) [--check]
-```
-
-- `<INPUT>`：音频路径；相对路径按 `--workspace` 解析（默认当前目录），进程内转为绝对路径。
-- `--output <PATH>`：输出音频路径，必须与输入不同；格式可由扩展名推断。
-- `--recipe <FILE>`：`hifs-process/1` JSON 配方（`-` 从 stdin 读；与 `--template` 二选一）。
-- `--template <ID>`：内置配方模板 ID（与 `--recipe` 二选一）；先运行 `hifs recipe list`。
-- `--set NAME=VALUE`：覆盖模板输入（可重复；只能与 `--template` 一起用）。
-- `--check`：只读预演，不创建工程、临时文件或输出；`result.preflight` 与 `hifs batch --check` 同形。
-- 全局 `--overwrite` 是单门：输出已存在时默认 `MCP_OVERWRITE_DENIED`，加 `--overwrite` 才覆盖。
-
-`hifs process` 把配方编译成内存中的 one-job `hifs-headless-batch/1`：自动 `create_track(client_id="main")` → `import_clip(path="{{input.path}}")` → `set_project_length(seconds="{{input.duration_sec}}")` → 你的 `operations` → `hfs_wait_ready` → `hfs_export_audio`。`vars` 与 `hifs batch` 共用同一表达式数组；成功结果含 `input`、`vars`、`operation_receipts`、`output`（`OutputRecord`）与可选的 `peak_guard`；模板模式还含 `template: { id, inputs }`，其中 `inputs` 是全部模板输入的生效值（默认值 + `--set` 覆盖）。`output` 支持 `format` / `sample_rate` / `quality` / `track_selection` / `start_sec` / `end_sec` / `apply_pitch_edit` / `peak_guard_dbfs` 等 `hfs_export_audio` 字段。`output.peak_guard_dbfs`（`-60.0..=0.0`）在混音后按实测峰值做一次线性衰减（只衰减不提升），回执在 `result.output.peak_guard`（`target_dbfs` / `peak_before_dbfs` / `peak_after_dbfs` / `applied_gain_db` / `clipped_after`）；共享导出请求 `ExportAudioRequest` 的字段同名。完整配方与包装脚本见 [脚本指南](headless-scripting.md)（`hifs guide scripting`）。
+`.hifs` 文本 flow 一行一条指令：`param NAME TYPE = DEFAULT [MIN..MAX]`、`var NAME = EXPR`、`step NAME KEY=VALUE ...`、`raw {"kind":"..."}`、`output KEY=VALUE ...`；`#` 到行尾是注释，空行忽略。`$name` 只引用该 flow 的 param / var。语法错误带 `details.file` / `line` / `column` / `field`；未知 step 给 `flow_unknown_step` 与 `details.available`。完整语法、step 表与包装脚本见 [脚本指南](headless-scripting.md)（`hifs guide scripting`）。
 
 ### verify
 
@@ -452,7 +435,7 @@ hifs --version      # clap 文本
 
 ## 批处理
 
-除了清单模式，`hifs batch --from-dir <DIR> --output-dir <DIR> --template <ID>` 还可以把一个内置模板应用到目录中的每个音频文件：默认只扫描第一层，`--recursive` 保留相对目录结构；所有 job 在同一个进程中共享模型会话与渲染缓存。目录模式使用标准 `hifs-headless-report/1` 报告，job id 是输入相对 `--from-dir` 的 POSIX 路径。
+目录 / 多输入批处理请用 `hifs flow run`（`--input` 可重复，或 `--input-dir DIR [--recursive]`）：一个 flow 对一个目录中的每个音频文件各生成一个 job，所有 job 在同一个进程中共享模型会话与渲染缓存。`hifs flow run` 使用标准 `hifs-headless-report/1` 报告，job id 是输入相对目录的 POSIX 路径；输出命名、碰撞与 `--name` 模式见 `flow` 一节。
 
 清单 schema 为 `hifs-headless-batch/1`（未知字段会被拒绝，并给出 JSON pointer）：
 
@@ -485,7 +468,7 @@ hifs --version      # clap 文本
 
 整串占位符保留 JSON 类型（例如 `{{edit.created_track_ids}}` 是数组），嵌入字符串时转成文本。变量表只保存顶层字段：不支持数组下标、成员访问或表达式（`{{edit.created_track_ids.0}}` 不是合法变量）。前序步骤失败或未模拟时，依赖其结果的变量会让 `--check` 返回 `incomplete`，而不是猜一个值。
 
-`jobs[].vars`（`hifs process` 的顶层 `vars` 同形）是可选的有序表达式数组：每个元素是 `{ "name": ..., "value": ... }` 或 `{ "name": ..., "expr": ... }`，在读取 `input_audio` 头之后、第一步骤之前求值一次；表达式只能读 `input.*`、`job.*`、`workspace` 与前序 `vars.*`（不能读 `save_as` 结果）。步骤参数用 `{{vars.<name>}}` 引用，整串占位符保留 JSON 类型。`--check` 成功时每个 job 的 `resolved_vars` 给出确定值（`hifs process --check` 同时在 `result.vars` / `result.resolved_vars`）。语法、上限与 `batch_var_*` 错误见 [脚本指南](headless-scripting.md)。
+`jobs[].vars`（flow 的 `var` 与 `param` 编译成同一形状）是可选的有序表达式数组：每个元素是 `{ "name": ..., "value": ... }` 或 `{ "name": ..., "expr": ... }`，在读取 `input_audio` 头之后、第一步骤之前求值一次；表达式只能读 `input.*`、`job.*`、`workspace` 与前序 `vars.*`（不能读 `save_as` 结果）。步骤参数用 `{{vars.<name>}}` 引用，整串占位符保留 JSON 类型。`--check` 成功时每个 job 的 `resolved_vars` 给出确定值（`hifs flow run --check` 同形）。语法、上限与 `batch_var_*` 错误见 [脚本指南](headless-scripting.md)。
 
 示例：
 
@@ -597,12 +580,12 @@ zsh：`hifs completions zsh > ~/.zsh/_hifs` 并把 `~/.zsh` 放进 `$fpath`；fi
 
 ## 运行模型、并发与共享状态
 
-- **每次 `hifs` 调用都是独立进程**：模型加载与 ONNX Runtime 会话初始化要重付一次；跨进程 `hifs wait-ready` → `hifs render` 不会复用另一进程的渲染缓存（`render` 默认在同一进程里自动做一次同步准备，见 `render`）。能一次完成的工作用同进程的 `hifs batch` / `hifs process`，不要拆成多次独立 CLI 调用；需要常驻时用 `hifs mcp --stdio`，不要另造 worker。
+- **每次 `hifs` 调用都是独立进程**：模型加载与 ONNX Runtime 会话初始化要重付一次；跨进程 `hifs wait-ready` → `hifs render` 不会复用另一进程的渲染缓存（`render` 默认在同一进程里自动做一次同步准备，见 `render`）。能一次完成的工作用同进程的 `hifs flow run` / `hifs batch`，不要拆成多次独立 CLI 调用；需要常驻时用 `hifs mcp --stdio`，不要另造 worker。
 - **并发上限**：`--jobs` 取值 1..=8；`hifs batch` 作用域内 FCPE 音高分析会话池最多 4 个（进程默认 1 个），所以 `--check` 也随 `--jobs` 加速。
 - **进程级共享状态**：UiSettings 与 stretch overrides 在进程内共享；同一批作业不要混用不同工程设置。需要严格复现时加 `--isolated`（忽略用户 UiSettings，用代码默认值）。
 - **无播放 / 试听**：`hfs_transport` / `hfs_editor_view` 在 headless 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`；听感验收仍需 App 或 DAW。
 - **`hifs mcp --http` 一律要求 bearer token**：`Authorization: Bearer <token>`（`--http-token-file` / `HIFS_MCP_HTTP_TOKEN`，否则启动时生成并只打印到 stderr 的 `mcp_http_listening` JSON / `--http-info` 文件）。只允许回环地址；`--stdio` 不需要 token。
-- **CLI 旗标的相对路径按 `--workspace` 解析**：`--output` / `--save-as` / `--manifest` / `--report` / `project new <PATH>` / `process <INPUT>` / `process --output` / `query --path` 都按生效的 `--workspace` 解析（默认当前目录）；`..` 仍 `MCP_PATH_NOT_ALLOWED` / `details.reason: "parent_dir"`。JSON 请求体里的输出字段仍必须绝对（不会按 workspace 补全）。
+- **CLI 旗标的相对路径按 `--workspace` 解析**：`--output` / `--save-as` / `--manifest` / `--report` / `--input-dir` / `--output-dir` / `project new <PATH>` / `flow run --input` / `flow run --output` / `query --path` 都按生效的 `--workspace` 解析（默认当前目录）；`..` 仍 `MCP_PATH_NOT_ALLOWED` / `details.reason: "parent_dir"`。JSON 请求体里的输出字段仍必须绝对（不会按 workspace 补全）。
 - **退出码 4 不是「失败」**：读 `result.preflight.action` —— `execute` 直接提交；`execute_and_verify` 可以执行，执行后逐项核对 `unverified_steps`；`fix_first` 才必须修复。不要只看 `ok`。
 
 ## 与 App MCP 的关系

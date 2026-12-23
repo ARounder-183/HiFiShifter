@@ -93,52 +93,8 @@
       },
       "type": "object"
     },
-    "Mp3BitrateModeSpec": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "bitrate_kbps": {
-              "format": "uint32",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "mode": {
-              "const": "cbr",
-              "type": "string"
-            }
-          },
-          "required": [
-            "mode",
-            "bitrate_kbps"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "mode": {
-              "const": "vbr",
-              "type": "string"
-            },
-            "quality_index": {
-              "format": "uint8",
-              "maximum": 255,
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "mode",
-            "quality_index"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "ProcessOutput": {
+    "FlowOutput": {
       "additionalProperties": false,
-      "description": "Optional export settings for a process recipe. Every field maps directly\nto `hfs_export_audio`; `output_path` comes from the CLI and is intentionally\nnot accepted here.",
       "properties": {
         "apply_pitch_edit": {
           "type": [
@@ -178,12 +134,6 @@
         "library_id": {
           "type": [
             "string",
-            "null"
-          ]
-        },
-        "overwrite": {
-          "type": [
-            "boolean",
             "null"
           ]
         },
@@ -259,24 +209,156 @@
       },
       "type": "object"
     },
-    "ProcessTrack": {
+    "FlowParam": {
       "additionalProperties": false,
       "properties": {
-        "compose_enabled": {
-          "default": true,
-          "type": "boolean"
+        "default": true,
+        "description_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "name": {
-          "default": "Main",
           "type": "string"
         },
-        "volume": {
-          "default": 1.0,
-          "format": "float",
-          "type": "number"
+        "type": {
+          "$ref": "#/$defs/FlowParamType"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
+      "required": [
+        "name",
+        "type",
+        "default"
+      ],
       "type": "object"
+    },
+    "FlowParamType": {
+      "enum": [
+        "number",
+        "boolean",
+        "string"
+      ],
+      "type": "string"
+    },
+    "FlowStep": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "arguments": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "const": "call",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "operation": true,
+            "type": {
+              "const": "raw",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "operation"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FlowVar": {
+      "additionalProperties": false,
+      "properties": {
+        "expr": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "expr"
+      ],
+      "type": "object"
+    },
+    "Mp3BitrateModeSpec": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bitrate_kbps": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mode": {
+              "const": "cbr",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "bitrate_kbps"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "vbr",
+              "type": "string"
+            },
+            "quality_index": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "mode",
+            "quality_index"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "TrackSelectionScope": {
       "description": "Explicit track selection policy shared by export and preview requests.",
@@ -315,76 +397,55 @@
         }
       },
       "type": "object"
-    },
-    "VarSpec": {
-      "additionalProperties": false,
-      "description": "One ordered variable definition. Exactly one of `value` and `expr` must be\npresent; the validator reports `batch_var_syntax` otherwise.",
-      "properties": {
-        "expr": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "name": {
-          "type": "string"
-        },
-        "value": true
-      },
-      "required": [
-        "name"
-      ],
-      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "name": {
       "type": [
         "string",
         "null"
       ]
     },
-    "operations": {
-      "items": true,
-      "type": "array"
-    },
     "output": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ProcessOutput"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/$defs/FlowOutput",
+      "default": {}
+    },
+    "params": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/FlowParam"
+      },
+      "type": "array"
     },
     "schema": {
       "type": "string"
     },
-    "track": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ProcessTrack"
-        },
-        {
-          "type": "null"
-        }
-      ]
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/FlowStep"
+      },
+      "type": "array"
     },
     "vars": {
       "default": [],
       "items": {
-        "$ref": "#/$defs/VarSpec"
+        "$ref": "#/$defs/FlowVar"
       },
       "type": "array"
     }
   },
   "required": [
     "schema",
-    "operations"
+    "steps"
   ],
-  "title": "ProcessRecipe",
+  "title": "FlowDefinition",
   "type": "object"
 }

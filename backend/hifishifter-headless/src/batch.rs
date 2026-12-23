@@ -143,6 +143,12 @@ pub struct JobReport {
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
+    /// The input header facts used to evaluate this job's variables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+    /// The evaluated job variable values, when the job declares any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_vars: Option<Map<String, Value>>,
     #[serde(default)]
     pub skipped: bool,
     #[serde(default)]
@@ -488,6 +494,8 @@ fn blocked_skipped_job(id: &str, outcome: &CheckJobOutcome) -> JobReport {
             "verdict": "blocked",
             "errors": outcome.errors,
         })),
+        input: None,
+        resolved_vars: None,
         skipped: true,
         steps: Vec::new(),
         outputs: Vec::new(),
@@ -502,6 +510,8 @@ fn skipped_job(id: &str) -> JobReport {
         code: Some("BATCH_SKIPPED".to_string()),
         message: Some("skipped because an earlier job failed (--fail-fast)".to_string()),
         details: Some(json!({ "reason": "fail_fast" })),
+        input: None,
+        resolved_vars: None,
         skipped: true,
         steps: Vec::new(),
         outputs: Vec::new(),
@@ -524,6 +534,8 @@ fn job_failure(
         code: Some(code.to_string()),
         message: Some(message.to_string()),
         details: Some(if details.is_null() { json!({}) } else { details }),
+        input: None,
+        resolved_vars: None,
         skipped: false,
         steps,
         outputs,
@@ -579,6 +591,7 @@ fn run_job(
         return job_failure(&id, &code, &message, details, started, step_reports, outputs);
     }
 
+    let mut input_value: Option<Value> = None;
     let mut vars: Map<String, Value> = Map::new();
     vars.insert("job.id".into(), json!(job.id));
     vars.insert("job.index".into(), json!(index));
@@ -610,11 +623,22 @@ fn run_job(
         vars.insert("input.sample_rate".into(), json!(info.sample_rate));
         vars.insert("input.channels".into(), json!(info.channels));
         vars.insert("input.stem".into(), json!(stem));
+        input_value = Some(json!({
+            "path": path.to_string_lossy(),
+            "duration_sec": info.duration_sec,
+            "sample_rate": info.sample_rate,
+            "channels": info.channels,
+            "frames": info.total_frames,
+            "stem": stem,
+        }));
     }
-    if let Err(error) = evaluate_var_specs(&job.vars, &mut vars, &format!("/jobs/{index}/vars")) {
-        let details = variable_error_details(Some(index), &error);
-        return job_failure(&id, "INVALID_ARGUMENT", &error.message, details, started, step_reports, outputs);
-    }
+    let resolved_vars = match evaluate_var_specs(&job.vars, &mut vars, &format!("/jobs/{index}/vars")) {
+        Ok(values) => values,
+        Err(error) => {
+            let details = variable_error_details(Some(index), &error);
+            return job_failure(&id, "INVALID_ARGUMENT", &error.message, details, started, step_reports, outputs);
+        }
+    };
 
     for (step_index, step) in job.steps.iter().enumerate() {
         let tool = step.tool.as_str();
@@ -740,6 +764,8 @@ fn run_job(
         code: None,
         message: None,
         details: None,
+        input: input_value,
+        resolved_vars: if job.vars.is_empty() { None } else { Some(resolved_vars) },
         skipped: false,
         steps: step_reports,
         outputs,

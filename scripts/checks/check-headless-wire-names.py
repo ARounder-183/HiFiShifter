@@ -24,10 +24,10 @@ ROOT = Path(__file__).resolve().parents[2]
 # later rename cannot quietly drift away from the documentation.
 CONSTANTS = (
     ("backend/hifishifter-headless/src/envelope.rs", "HEADLESS_SCHEMA", "hifs-headless/1"),
+    ("backend/hifishifter-headless/src/flow.rs", "FLOW_SCHEMA", "hifs-flow/1"),
     ("backend/hifishifter-headless/src/batch.rs", "BATCH_SCHEMA", "hifs-headless-batch/1"),
     ("backend/hifishifter-headless/src/batch.rs", "REPORT_SCHEMA", "hifs-headless-report/1"),
     ("backend/hifishifter-headless/src/batch.rs", "OUTPUTS_SCHEMA", "hifs-headless-outputs/1"),
-    ("backend/hifishifter-headless/src/process.rs", "PROCESS_SCHEMA", "hifs-process/1"),
     ("backend/hifishifter-mcp-contract/src/agent_contract.rs", "AGENT_CONTRACT_VERSION", "hifs-agent-contract/1"),
 )
 
@@ -55,7 +55,7 @@ SNAPSHOTS = (
     "hifs-headless-batch.schema.json",
     "hifs-headless-report.schema.json",
     "hifs-headless-outputs.schema.json",
-    "hifs-process.schema.json",
+    "hifs-flow.schema.json",
 )
 
 

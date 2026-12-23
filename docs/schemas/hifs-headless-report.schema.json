@@ -50,6 +50,9 @@
         "id": {
           "type": "string"
         },
+        "input": {
+          "description": "The input header facts used to evaluate this job's variables."
+        },
         "message": {
           "type": [
             "string",
@@ -65,6 +68,14 @@
             "$ref": "#/$defs/OutputRecord"
           },
           "type": "array"
+        },
+        "resolved_vars": {
+          "additionalProperties": true,
+          "description": "The evaluated job variable values, when the job declares any.",
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "skipped": {
           "default": false,

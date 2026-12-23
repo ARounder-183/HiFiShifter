@@ -58,6 +58,6 @@ fn headless_cli_json_schemas_match_snapshots() {
     let outputs = schemars::schema_for!(OutputsManifest);
     assert_or_write_snapshot("hifs-headless-outputs.schema.json", &serde_json::to_value(outputs).unwrap());
 
-    let process = schemars::schema_for!(hifishifter_headless::process::ProcessRecipe);
-    assert_or_write_snapshot("hifs-process.schema.json", &serde_json::to_value(process).unwrap());
+    let flow = schemars::schema_for!(hifishifter_headless::flow::FlowDefinition);
+    assert_or_write_snapshot("hifs-flow.schema.json", &serde_json::to_value(flow).unwrap());
 }

@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-pub const GUIDE_VERSION: &str = "2026-12-24.1";
+pub const GUIDE_VERSION: &str = "2026-12-24.2";
 pub const RESOURCE_REFERENCE_MCP: &str = "hifishifter://reference/mcp";
 pub const RESOURCE_REFERENCE_API: &str = "hifishifter://reference/mcp-api";
 pub const GUIDE_RESOURCE_PREFIX: &str = "hifishifter://guide/";
@@ -128,7 +128,7 @@ const GUIDES: &[GuideSpec] = &[
     },
     GuideSpec {
         topic: "scripting",
-        title: "Headless scripting guide (hifs recipes, templates and vars)",
+        title: "Headless scripting guide (hifs flows, steps and vars)",
         markdown: embedded_scripting,
     },
 ];
@@ -294,12 +294,11 @@ mod tests {
     }
 
     #[test]
-    fn scripting_guide_documents_recipe_templates_and_vars() {
+    fn scripting_guide_documents_flow_definitions_and_vars() {
         let document = guide_document("scripting").expect("scripting guide");
-        assert!(document.title.contains("templates"));
-        assert!(document.markdown.contains("hifs recipe list"));
-        assert!(document.markdown.contains("--template"));
-        assert!(document.markdown.contains("hifs-recipe-template/1"));
+        assert!(document.title.contains("flows"));
+        assert!(document.markdown.contains("hifs flow list"));
+        assert!(document.markdown.contains("hifs-flow/1"));
         assert!(document.markdown.contains("## 4. `vars`"));
         assert!(document.markdown.contains("batch_var_syntax"));
     }

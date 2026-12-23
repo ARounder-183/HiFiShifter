@@ -526,11 +526,11 @@ pub fn command_details() -> Vec<Value> {
         ("render", crate::cli_i18n::t(locale, "cli.describe.summary.render"), "hifs render <PROJECT> --tracks all --output out.wav [--start-sec S --end-sec E]"),
         ("preview", crate::cli_i18n::t(locale, "cli.describe.summary.preview"), "hifs preview <PROJECT> --request FILE"),
         ("project new", crate::cli_i18n::t(locale, "cli.describe.summary.project_new"), "hifs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC]"),
-        ("batch", crate::cli_i18n::t(locale, "cli.describe.summary.batch"), "hifs batch <MANIFEST> [--jobs N] [--fail-fast] [--report FILE] [--check] | hifs batch --from-dir <DIR> --output-dir <DIR> --template <ID> [--set NAME=VALUE]... [--recursive] [--format FORMAT]"),
-        ("process", crate::cli_i18n::t(locale, "cli.describe.summary.process"), "hifs process <INPUT> --output <OUTPUT> (--recipe <FILE> | --template <ID> [--set NAME=VALUE]...) [--check]"),
-        ("recipe list", crate::cli_i18n::t(locale, "cli.describe.summary.recipe_list"), "hifs recipe list"),
-        ("recipe show", crate::cli_i18n::t(locale, "cli.describe.summary.recipe_show"), "hifs recipe show <ID> [--set NAME=VALUE]..."),
-        ("recipe new", crate::cli_i18n::t(locale, "cli.describe.summary.recipe_new"), "hifs recipe new <ID> [PATH] [--set NAME=VALUE]..."),
+        ("batch", crate::cli_i18n::t(locale, "cli.describe.summary.batch"), "hifs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report FILE] [--check] [--summary] [--max-errors N]"),
+        ("flow list", crate::cli_i18n::t(locale, "cli.describe.summary.flow_list"), "hifs flow list"),
+        ("flow show", crate::cli_i18n::t(locale, "cli.describe.summary.flow_show"), "hifs flow show <FLOW> [--set NAME=VALUE]... [--json | --compiled]"),
+        ("flow new", crate::cli_i18n::t(locale, "cli.describe.summary.flow_new"), "hifs flow new [PATH] [--from FLOW] [--set NAME=VALUE]..."),
+        ("flow run", crate::cli_i18n::t(locale, "cli.describe.summary.flow_run"), "hifs flow run [FLOW] --input FILE... [--input-dir DIR [--recursive]] (--output FILE | --output-dir DIR [--name PATTERN]) [--step STEP]... [--set NAME=VALUE]... [--jobs N] [--check] [--quiet]"),
         ("verify", crate::cli_i18n::t(locale, "cli.describe.summary.verify"), "hifs verify <REPORT|OUTPUTS_MANIFEST> [--deep]"),
         ("tool list", crate::cli_i18n::t(locale, "cli.describe.summary.tool_list"), "hifs tool list"),
         ("tool schema", crate::cli_i18n::t(locale, "cli.describe.summary.tool_schema"), "hifs tool schema <NAME>"),
@@ -594,8 +594,8 @@ pub const CAPABILITIES: &[&str] = &[
     "capabilities-command",
     "semantic-preflight",
     "wait-ready-command",
-    "process-recipe",
-    "process-templates",
+    "flow-run",
+    "flow-library",
     "safe-vars",
     "peak-guard",
 ];
@@ -681,7 +681,7 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
             "applied": env.settings_applied,
         },
         "capabilities": CAPABILITIES,
-        "recipe_templates": crate::recipe_templates::ids().unwrap_or_default(),
+        "flows": crate::flow_builtins::ids(),
         "command_details": command_details(),
     })
 }
@@ -737,7 +737,7 @@ const BRIEF_KEYS: &[&str] = &[
     "agent_contract",
     "guide_topics",
     "limits",
-    "recipe_templates",
+    "flows",
     "check",
 ];
 
@@ -776,8 +776,8 @@ mod tests {
         assert_eq!(value["operations"].as_array().unwrap().len(), 47);
         assert_eq!(value["query_kinds"].as_array().unwrap().len(), 18);
         assert!(!value["curve_transforms"].as_array().unwrap().is_empty());
-        assert_eq!(value["recipe_templates"].as_array().unwrap().len(), 5);
-        assert!(value["capabilities"].as_array().unwrap().iter().any(|item| item == "process-templates"));
+        assert_eq!(value["flows"].as_array().unwrap().len(), 5);
+        assert!(value["capabilities"].as_array().unwrap().iter().any(|item| item == "flow-library"));
         let tools = value["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 27);
         assert!(tools.iter().any(|tool| tool["name"] == "hfs_validate"));

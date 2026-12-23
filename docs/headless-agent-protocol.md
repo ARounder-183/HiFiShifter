@@ -14,7 +14,7 @@
 
 1. **描述**：运行 `hifs describe`。需要单个 operation 或 query kind 时用对应的 `--operation` / `--query-kind` 查询；输出会被截断时用 `hifs describe --check --brief`（精简投影，带环境检查）。`hifs describe --operation` 只接受 operation kind；MCP 工具名走 `hifs describe --tool <NAME>` 或 `hifs tool schema <NAME>`。
 2. **读取状态**：用 `hifs capabilities <PROJECT>` 查看每个 track 的参数 `writable`、`disabled_reason`、`remedies[]` 与算法；用 `hifs query` 读取时间线、clip、take、MIDI、曲线等当前值；需要文件头信息时用 `hifs probe`。`hifs query --kind curve` 返回 `analysis_pending: true` 时，用 `hifs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` 触发并等待分析，再查询。
-3. **预演**：把候选操作写成一个 operation 数组，运行 `hifs edit <PROJECT> --operations <FILE> --dry-run`；批处理清单运行 `hifs batch <MANIFEST> --check`。**同进程优先**：能用一个 `hifs batch` / `hifs process` 表达的工作流，不要拆成多次独立 CLI 调用；一次性进程不保留渲染缓存与模型会话。常驻形态已有 `hifs mcp --stdio`，不要另造 worker。
+3. **预演**：把候选操作写成一个 operation 数组，运行 `hifs edit <PROJECT> --operations <FILE> --dry-run`；批处理清单运行 `hifs batch <MANIFEST> --check`。**同进程优先**：能用一个 `hifs flow run` / `hifs batch` 表达的工作流，不要拆成多次独立 CLI 调用；一次性进程不保留渲染缓存与模型会话。常驻形态已有 `hifs mcp --stdio`，不要另造 worker。
 4. **执行**：看 `result.preflight.action`。`fix_first` 不得提交；`execute` 直接提交；`execute_and_verify` 可以提交，但 `unverified_steps` 是执行后的核对清单，逐项确认前不得报告成功。执行时保留相同的 revision/CAS、路径权限与幂等语义。
 5. **验证**：执行后读取新 revision 和受影响对象；有输出时用 `hifs verify` 检查产物清单，再重新读取状态确认结果。
 
@@ -84,12 +84,12 @@ remedy 的 `kind` 决定如何处理：
 
 `hifs batch --check` 对依赖未模拟结果的变量会给出 `incomplete`。只有变量来自已模拟步骤的真实结果字段时才能继续做后续 `hfs_edit` 的语义预演。
 
-`jobs[].vars` 是可选的安全数值表达式数组（`hifs process` 顶层同形）：表达式是纯数据，只读 `input.*`、`job.*`、`workspace` 与前序 `vars.*`，不能读 `save_as` 结果，也没有赋值、循环、文件或环境访问。步骤用 `{{vars.<name>}}` 引用。语法、上限与 `batch_var_*` 错误见 `hifs guide scripting`。
+`jobs[].vars` 是可选的安全数值表达式数组（flow 的 `var` / `param` 编译成同一形状）：表达式是纯数据，只读 `input.*`、`job.*`、`workspace` 与前序 `vars.*`，不能读 `save_as` 结果，也没有赋值、循环、文件或环境访问。步骤用 `{{vars.<name>}}` 引用。语法、上限与 `batch_var_*` 错误见 `hifs guide scripting`。
 
 ## 7. 权限与安全
 
 - 只读写被 `--workspace`、`--allow-read`、`--allow-write` 或显式输出参数授权的路径。绝对路径是路径参数的常规形式；需要权限时请用户授权文件夹。
-- CLI 旗标里的相对路径按 `--workspace` 解析（`--output` / `--save-as` / `--manifest` / `--report` / `project new <PATH>` / `process <INPUT>` / `query --path`）；`..` 仍被拒绝（`MCP_PATH_NOT_ALLOWED` / `details.reason: "parent_dir"`）。JSON 请求体里的输出字段仍必须绝对。
+- CLI 旗标里的相对路径按 `--workspace` 解析（`--output` / `--save-as` / `--manifest` / `--report` / `project new <PATH>` / `flow run --input` / `query --path`）；`..` 仍被拒绝（`MCP_PATH_NOT_ALLOWED` / `details.reason: "parent_dir"`）。JSON 请求体里的输出字段仍必须绝对。
 - 覆盖已有输出要遵守 CLI 单门规则（`--overwrite` 或请求中的 `overwrite: true`）与 MCP 的双门规则；不能绕过拒绝。
 - 编辑请求要尊重 `expected_revision` / `expected_scope` 与 MIDI `content_hash` CAS。预演与执行之间状态变化会导致 `REVISION_CONFLICT`，此时刷新状态再决定。
 - 不自动采纳会改变用户状态或权限的 remedy。无法证明、无法修复或需要用户决定时，明确报告并提问。

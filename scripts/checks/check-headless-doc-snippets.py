@@ -261,10 +261,6 @@ def main() -> int:
                     schema = fixture.get("schema")
                     if schema == "hifs-headless-batch/1":
                         (temp_root / "flatten.json").write_text(body, encoding="utf-8")
-                    elif schema == "hifs-process/1":
-                        (temp_root / "process-recipe.json").write_text(body, encoding="utf-8")
-                    elif schema == "hifs-recipe-template/1":
-                        (temp_root / "recipe-template.json").write_text(body, encoding="utf-8")
                     else:
                         fail(f"unhandled fixture schema in {doc.name}: {schema!r}")
                     continue
