@@ -1105,7 +1105,7 @@ jobs:
           # [Why --pkgs=PATTERN and not "pkgutil --pkgs | grep -q"] grep exits on the first
           # match, and with `set -o pipefail` the resulting SIGPIPE in pkgutil would turn a
           # present receipt into "no receipt".
-          for id in com.arounder.hifishifter.app com.arounder.hifishifter.models com.arounder.hifishifter.hfs com.arounder.hifishifter.vst3 com.arounder.hifishifter.clap; do
+          for id in com.arounder.hifishifter.app com.arounder.hifishifter.models com.arounder.hifishifter.hifs com.arounder.hifishifter.vst3 com.arounder.hifishifter.clap; do
               if [ -n "$(pkgutil --pkgs="^$id$")" ]; then ok "receipt $id"; else bad "no receipt for $id"; fi
           done
 
@@ -1124,7 +1124,7 @@ jobs:
               "/Library/Application Support/HiFiShifter" ; do
               if [ -e "$path" ]; then bad "still there after uninstalling: $path"; else ok "removed $path"; fi
           done
-          for id in com.arounder.hifishifter.app com.arounder.hifishifter.models com.arounder.hifishifter.hfs com.arounder.hifishifter.vst3 com.arounder.hifishifter.clap; do
+          for id in com.arounder.hifishifter.app com.arounder.hifishifter.models com.arounder.hifishifter.hifs com.arounder.hifishifter.vst3 com.arounder.hifishifter.clap; do
               if [ -n "$(pkgutil --pkgs="^$id$")" ]; then bad "receipt still present: $id"; else ok "receipt forgotten: $id"; fi
           done
 

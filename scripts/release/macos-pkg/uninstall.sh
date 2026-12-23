@@ -57,7 +57,7 @@ remove "/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap"
 for identifier in \
     com.arounder.hifishifter.app \
     com.arounder.hifishifter.models \
-    com.arounder.hifishifter.hfs \
+    com.arounder.hifishifter.hifs \
     com.arounder.hifishifter.vst3 \
     com.arounder.hifishifter.clap \
     com.arounder.hifishifter.uninstaller \

@@ -95,7 +95,7 @@ require(
 )
 require(package_sh, "Contents/MacOS/hfs", "package.sh is missing the macOS hifs binary")
 require(package_sh, "/usr/local/bin/hifs", "package.sh does not stage the macOS CLI launcher")
-require(package_sh, "macos_component_pkg hfs", "package.sh does not build the macOS hifs component")
+require(package_sh, "macos_component_pkg hifs", "package.sh does not build the macOS hifs component")
 require(package_sh, "stage/app/hifs", "package.sh does not stage hifs for Linux")
 require(package_sh, '"$work/hifs"', "package.sh does not ship hifs in the Linux portable bundle")
 

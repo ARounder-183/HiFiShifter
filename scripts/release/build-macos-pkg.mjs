@@ -116,7 +116,7 @@ const UNINSTALLER_APP_KEYS = [
 const PKG_IDS = {
     app: "com.arounder.hifishifter.app",
     models: "com.arounder.hifishifter.models",
-    hfs: "com.arounder.hifishifter.hfs",
+    hifs: "com.arounder.hifishifter.hifs",
     vst3: "com.arounder.hifishifter.vst3",
     clap: "com.arounder.hifishifter.clap",
 };
@@ -204,7 +204,7 @@ function installChoices(copy, formats) {
         },
     ];
     choices.push({
-        id: "hfs",
+        id: "hifs",
         title: copy.installer_component_hfs,
         description: copy.installer_macos_desc_hfs,
         required: false,

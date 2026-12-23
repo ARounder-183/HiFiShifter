@@ -855,7 +855,7 @@ package_macos_unified() {
         "Applications/HiFiShifter.app" \
         "Applications/Uninstall HiFiShifter.app"
     macos_component_pkg models "$models_root" "$pkgs/models.pkg"
-    macos_component_pkg hfs "$hfs_root" "$pkgs/hfs.pkg"
+    macos_component_pkg hifs "$hfs_root" "$pkgs/hifs.pkg"
     if wants vst3; then
         macos_component_pkg vst3 "$vst3_root" "$pkgs/vst3.pkg" \
             "Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3"
