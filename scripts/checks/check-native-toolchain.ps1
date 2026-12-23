@@ -11,11 +11,12 @@
 # probing ninja, msvc-env.ps1 skipping its assignment on the already-imported branch, and a cargo
 # entry point that imported no env script at all), so no single code review would have caught it.
 #
-# Three assertions, each pinning one of those three:
+# Four assertions, each pinning one of those:
 #   1. both branches of msvc-env.ps1 leave CMAKE_GENERATOR set, and equal to HFS_NATIVE_GENERATOR;
 #   2. every script that can start a cargo build imports a toolchain env script;
 #   3. Clear-StaleCmakeCaches really drops a tree recorded under another generator, and only that
-#      tree (out/lib beside it must survive).
+#      tree (out/lib beside it must survive);
+#   4. the opusic-sys package profiles keep cmake-rs out of its Debug config in dev/test.
 [CmdletBinding()]
 param()
 
@@ -108,6 +109,28 @@ foreach ($arch in 'arm64', 'amd64_arm64', 'x86_arm64') {
 Assert-True ($msvcText.Contains('Join-Path $vcvarsDir ''vcvars64.bat''')) 'msvc-env.ps1 must keep calling vcvars64.bat for x64 so that machine behaviour is unchanged'
 Assert-True ($msvcText.Contains('VSCMD_ARG_TGT_ARCH')) 'msvc-env.ps1 must verify the selected target: vcvarsall can exit 0 while leaving the x64 toolset on PATH'
 
+# ── 1c. opusic-sys must not be configured as a Debug CMake build ─────────────
+#
+# [Why source-level] opusic-sys 0.7.5 passes -DCMAKE_BUILD_TYPE=Release, but cmake-rs
+# derives the --config it sends to "cmake --build" from Cargo's OPT_LEVEL/DEBUG. A
+# multi-config Visual Studio generator ignores CMAKE_BUILD_TYPE, so a dev/test build
+# compiles Opus with /Zi and leaves every object pointing at opus.pdb; the PDB never
+# enters the rlib, and every final link floods LNK4099. The package profiles below make
+# cmake-rs choose Release even when the generator is Visual Studio.
+$cargoToml = [IO.File]::ReadAllText((Join-Path $root 'backend\Cargo.toml'))
+foreach ($profile in 'dev', 'test', 'dev-opt') {
+    $header = '[profile.' + $profile + '.package.opusic-sys]'
+    $start = $cargoToml.IndexOf($header, [StringComparison]::Ordinal)
+    Assert-True ($start -ge 0) ("backend/Cargo.toml lost ${header}: a $profile build can fall back to the Debug CMake config and flood LNK4099")
+    if ($start -lt 0) { continue }
+    $tail = $cargoToml.Substring($start + $header.Length)
+    $next = $tail.IndexOf("`n[", [StringComparison]::Ordinal)
+    $block = if ($next -ge 0) { $tail.Substring(0, $next) } else { $tail }
+    Assert-True ($block -match '(?m)^\s*debug\s*=\s*false\s*$') ("${header} must set debug = false: cmake-rs otherwise selects a PDB-producing config")
+    $opt = [regex]::Match($block, '(?m)^\s*opt-level\s*=\s*(\d+)')
+    Assert-True ($opt.Success -and [int]$opt.Groups[1].Value -ge 1) ("${header} must set opt-level >= 1: opt-level 0 is CMake Debug regardless of debug")
+}
+
 # ── 2. Every cargo entry point imports a toolchain env script ───────────────
 #
 # Criterion: a script that mentions cargo outside a comment must import msvc-env.ps1 or
@@ -172,4 +195,4 @@ finally {
 if ($failures.Count -gt 0) {
     throw ("native toolchain gate failed:`n  - " + ($failures -join "`n  - "))
 }
-Write-Host 'native toolchain gate OK: one generator per environment, and stale caches self-heal'
+Write-Host 'native toolchain gate OK: one generator per environment, Opus profiles stay Release, and stale caches self-heal'

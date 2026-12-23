@@ -89,3 +89,26 @@ opt-level = 2
 lto = false
 codegen-units = 16
 strip = false
+
+# ── opusic-sys: never build the bundled Opus as a Debug CMake config ────────
+#
+# opusic-sys 0.7.5's build.rs passes -DCMAKE_BUILD_TYPE=Release, but cmake-rs
+# chooses the `--config` it passes to `cmake --build` from Cargo's OPT_LEVEL
+# and DEBUG, not from that define. A multi-config Visual Studio generator
+# ignores CMAKE_BUILD_TYPE, so a dev build compiles Opus with /Zi and leaves
+# every object pointing at opus.pdb; the PDB is never packed into the rlib, so
+# every final link floods LNK4099 "PDB 'opus.pdb' was not found". Giving this
+# package an optimized, debuginfo-free profile makes cmake-rs select Release
+# under every generator. (NMake already did because it honours CMAKE_BUILD_TYPE;
+# this keeps the Visual Studio generator and the dev/test/dev-opt profiles aligned.)
+[profile.dev.package.opusic-sys]
+opt-level = 1
+debug = false
+
+[profile.test.package.opusic-sys]
+opt-level = 1
+debug = false
+
+[profile.dev-opt.package.opusic-sys]
+opt-level = 2
+debug = false
