@@ -225,6 +225,10 @@ fn build_world_static() {
         world.flag("/utf-8");
     } else {
         world.flag("-std=c++11");
+        // 上游 WORLD 的初始化方式固有产生这两类；只在此 cc::Build 边界静音，
+        // 不设 world.warnings(false)，也不改第三方源码（pin 校验会拒绝）。
+        world.flag_if_supported("-Wno-missing-field-initializers");
+        world.flag_if_supported("-Wno-unused-parameter");
     }
 
     world.compile("world");
