@@ -323,12 +323,17 @@ ONNX Runtime 바이너리는 ort crate의 `download-binaries` 기능으로 빌�
 
 - 사용자 매뉴얼: [简体中文](../../docs/i18n/USERMANUAL.md) · [繁體中文](USERMANUAL_zh-TW.md) · [English](USERMANUAL_en.md) · [日本語](USERMANUAL_ja.md) · [한국어](USERMANUAL_ko.md)
 
+스크립트 및 자동화용:
+
+- 헤드리스 CLI(`hifs`): [docs/headless-cli.md](../../docs/headless-cli.md)
+- 헤드리스 CLI 스크립트 가이드: [docs/headless-scripting.md](../../docs/headless-scripting.md)
+- Headless Agent 프로토콜: [docs/headless-agent-protocol.md](../../docs/headless-agent-protocol.md)
+
 개발자용:
 
 - 확장(Extension) API: [docs/extension-api.md](../../docs/extension-api.md)
 - UI 문구 스타일 가이드(i18n Style Guide): [docs/i18n/style-guide.md](../../docs/i18n/style-guide.md)
 - 모델 가중치(가져오기 및 배포): [docs/models.md](../../docs/models.md)
-- 헤드리스 CLI(`hifs` 명령줄): [docs/headless-cli.md](../../docs/headless-cli.md)
 
 ## 감사의 말
 

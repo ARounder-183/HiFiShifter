@@ -321,12 +321,17 @@ ONNX Runtime 二進位檔案由 ort crate 在編譯時透過 `download-binaries`
 
 - 使用手冊：[简体中文](../../docs/i18n/USERMANUAL.md) · [繁體中文](USERMANUAL_zh-TW.md) · [English](USERMANUAL_en.md) · [日本語](USERMANUAL_ja.md) · [한국어](USERMANUAL_ko.md)
 
+面向腳本與自動化：
+
+- 無頭命令列（Headless CLI，`hifs`）：[docs/headless-cli.md](../../docs/headless-cli.md)
+- 無頭命令列腳本指南：[docs/headless-scripting.md](../../docs/headless-scripting.md)
+- Headless Agent 協議：[docs/headless-agent-protocol.md](../../docs/headless-agent-protocol.md)
+
 面向開發者：
 
 - 擴充功能（Extension）API：[docs/extension-api.md](../../docs/extension-api.md)
 - 介面文案風格指南（i18n Style Guide）：[docs/i18n/style-guide.md](../../docs/i18n/style-guide.md)
 - 模型權重（取得與發佈）：[docs/models.md](../../docs/models.md)
-- 無頭命令列（Headless CLI，`hifs`）：[docs/headless-cli.md](../../docs/headless-cli.md)
 
 ## 致謝
 

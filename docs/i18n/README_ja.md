@@ -323,12 +323,17 @@ ONNX Runtimeのバイナリは、ort crateの `download-binaries` 機能によ�
 
 - ユーザーマニュアル：[简体中文](../../docs/i18n/USERMANUAL.md) · [繁體中文](USERMANUAL_zh-TW.md) · [English](USERMANUAL_en.md) · [日本語](USERMANUAL_ja.md) · [한국어](USERMANUAL_ko.md)
 
+スクリプトと自動化向け：
+
+- ヘッドレス CLI（`hifs`）：[docs/headless-cli.md](../../docs/headless-cli.md)
+- ヘッドレス CLI スクリプトガイド：[docs/headless-scripting.md](../../docs/headless-scripting.md)
+- Headless Agent プロトコル：[docs/headless-agent-protocol.md](../../docs/headless-agent-protocol.md)
+
 開発者向け：
 
 - 拡張（Extension）API：[docs/extension-api.md](../../docs/extension-api.md)
 - i18n スタイルガイド：[docs/i18n/style-guide.md](../../docs/i18n/style-guide.md)
 - モデルの重み（取得とリリース）：[docs/models.md](../../docs/models.md)
-- ヘッドレス CLI（`hifs` コマンドライン）：[docs/headless-cli.md](../../docs/headless-cli.md)
 
 ## 謝辞
 

@@ -328,12 +328,17 @@ Besides the logs, the user data lives here (the standalone app and the plug-in s
 
 - User manual: [简体中文](../../docs/i18n/USERMANUAL.md) · [繁體中文](USERMANUAL_zh-TW.md) · [English](USERMANUAL_en.md) · [日本語](USERMANUAL_ja.md) · [한국어](USERMANUAL_ko.md)
 
+For scripts and automation:
+
+- Headless CLI (`hifs`): [docs/headless-cli.md](../../docs/headless-cli.md)
+- Headless CLI scripting guide: [docs/headless-scripting.md](../../docs/headless-scripting.md)
+- Headless agent protocol: [docs/headless-agent-protocol.md](../../docs/headless-agent-protocol.md)
+
 For developers:
 
 - Extension API: [docs/extension-api.md](../../docs/extension-api.md)
 - UI text style guide (i18n Style Guide): [docs/i18n/style-guide.md](../../docs/i18n/style-guide.md)
 - Model weights (fetching and publishing): [docs/models.md](../../docs/models.md)
-- Headless CLI (`hifs` command line): [docs/headless-cli.md](../../docs/headless-cli.md)
 
 ## Acknowledgements
 

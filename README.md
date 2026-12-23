@@ -385,13 +385,18 @@ ONNX Runtime 二进制文件由 ort crate 在编译时通过 `download-binaries`
 
 - 使用手册：[简体中文](docs/i18n/USERMANUAL.md) · [繁體中文](docs/i18n/USERMANUAL_zh-TW.md) · [English](docs/i18n/USERMANUAL_en.md) · [日本語](docs/i18n/USERMANUAL_ja.md) · [한국어](docs/i18n/USERMANUAL_ko.md)
 
+面向脚本与自动化：
+
+- 无头命令行（Headless CLI，`hifs`）：[docs/headless-cli.md](docs/headless-cli.md)
+- 无头命令行脚本指南：[docs/headless-scripting.md](docs/headless-scripting.md)
+- Headless Agent 协议：[docs/headless-agent-protocol.md](docs/headless-agent-protocol.md)
+
 面向开发者：
 
 - 扩展（Extension）API：[docs/extension-api.md](docs/extension-api.md)
 - 界面文案风格指南（i18n Style Guide）：[docs/i18n/style-guide.md](docs/i18n/style-guide.md)
 - MCP / Agent 文档治理与语言策略：[docs/documentation-governance.md](docs/documentation-governance.md)
 - 模型权重（获取与发布）：[docs/models.md](docs/models.md)
-- 无头命令行（Headless CLI，`hifs`；Windows 上为 `hifs`）：[docs/headless-cli.md](docs/headless-cli.md)
 
 ## 致谢
 
