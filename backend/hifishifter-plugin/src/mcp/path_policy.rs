@@ -30,10 +30,10 @@ pub(crate) fn path_string(path: &Path) -> String {
 }
 
 fn path_boundary_contains(root: &Path, candidate: &Path) -> bool {
-    let root_text = path_string(root);
-    let candidate_text = path_string(candidate);
     #[cfg(windows)]
     {
+        let root_text = path_string(root);
+        let candidate_text = path_string(candidate);
         let root_lower = root_text.to_ascii_lowercase();
         let candidate_lower = candidate_text.to_ascii_lowercase();
         candidate_lower == root_lower
@@ -77,6 +77,7 @@ pub(crate) fn reject_symlink_metadata(path: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn reserved_device_name(component: &str) -> bool {
     let trimmed = component.trim_end_matches(['.', ' ']);
     let stem = trimmed

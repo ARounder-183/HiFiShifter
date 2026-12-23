@@ -88,10 +88,10 @@ impl ResolvedPath {
 }
 
 fn path_boundary_contains(root: &Path, candidate: &Path) -> bool {
-    let root_text = path_string(root);
-    let candidate_text = path_string(candidate);
     #[cfg(windows)]
     {
+        let root_text = path_string(root);
+        let candidate_text = path_string(candidate);
         // Normalise separators: a manifest's `workspace` is usually written with
         // forward slashes ("D:/work/out") while `fs::canonicalize` returns
         // backslashes ("D:\\work\\out\\file.wav").  Without this the root
@@ -139,6 +139,7 @@ fn reject_symlink_metadata(path: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn reserved_device_name(component: &str) -> bool {
     let trimmed = component.trim_end_matches(['.', ' ']);
     let stem = trimmed
