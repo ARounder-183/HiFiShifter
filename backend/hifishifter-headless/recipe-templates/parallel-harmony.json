@@ -1,0 +1,68 @@
+{
+  "schema": "hifs-recipe-template/1",
+  "id": "parallel-harmony",
+  "title_key": "cli.recipe.parallel_harmony.title",
+  "summary_key": "cli.recipe.parallel_harmony.summary",
+  "requires": [
+    "pitch_analysis"
+  ],
+  "inputs": [
+    {
+      "name": "semitones",
+      "type": "number",
+      "default": 4,
+      "min": -24,
+      "max": 24,
+      "unit": "semitones",
+      "description_key": "cli.recipe.parallel_harmony.input.semitones"
+    },
+    {
+      "name": "harmony_volume",
+      "type": "number",
+      "default": 0.35,
+      "min": 0,
+      "max": 1,
+      "unit": "gain",
+      "description_key": "cli.recipe.parallel_harmony.input.harmony_volume"
+    }
+  ],
+  "recipe": {
+    "schema": "hifs-process/1",
+    "name": "parallel-harmony",
+    "track": {
+      "name": "Voice",
+      "compose_enabled": true
+    },
+    "operations": [
+      {
+        "kind": "create_track",
+        "client_id": "harmony",
+        "name": "Harmony",
+        "compose_enabled": true,
+        "volume": "{{vars.harmony_volume}}"
+      },
+      {
+        "kind": "import_clip",
+        "client_id": "harmony_clip",
+        "track_id": "harmony",
+        "path": "{{input.path}}",
+        "start_sec": 0
+      },
+      {
+        "kind": "transform_curve",
+        "track_id": "harmony",
+        "param": "pitch",
+        "start_sec": 0,
+        "end_sec": "{{input.duration_sec}}",
+        "transform": {
+          "mode": "shift",
+          "amount": "{{vars.semitones}}"
+        },
+        "include_unvoiced": true
+      }
+    ],
+    "output": {
+      "peak_guard_dbfs": -1
+    }
+  }
+}

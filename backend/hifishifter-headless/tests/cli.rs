@@ -4060,3 +4060,302 @@ fn legacy_process_schema_names_the_expected_schema() {
     assert_eq!(value["details"]["reason"], "schema_mismatch");
     assert_eq!(value["details"]["expected"], "hifs-process/1");
 }
+
+// ---------------------------------------------------------------- hifs recipe templates
+
+#[test]
+fn recipe_list_is_ordered_and_reports_typed_inputs_without_side_effects() {
+    let fx = Fx::new();
+    let before = directory_snapshot(fx.dir.path());
+    let out = fx.run(&["recipe", "list"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_success_envelope(&value, "recipe list");
+    let templates = value["result"]["templates"].as_array().unwrap();
+    let ids: Vec<&str> = templates
+        .iter()
+        .map(|template| template["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "flatten-to-note",
+            "vibrato",
+            "flatten-to-note-vibrato",
+            "pitch-shift",
+            "parallel-harmony",
+        ]
+    );
+    let first = &templates[0];
+    assert_eq!(first["title"], "拉平到音高");
+    assert!(first["summary"].as_str().unwrap().contains("C4"));
+    assert_eq!(first["requires"], json!(["pitch_analysis"]));
+    let input = &first["inputs"][0];
+    assert_eq!(input["name"], "target_midi");
+    assert_eq!(input["type"], "number");
+    assert_eq!(input["default"], json!(60));
+    assert_eq!(input["min"], json!(0));
+    assert_eq!(input["max"], json!(127));
+    assert_eq!(input["unit"], "midi");
+    assert!(input["description"].as_str().unwrap().contains("MIDI"));
+    assert_eq!(directory_snapshot(fx.dir.path()), before, "recipe list must not write");
+}
+
+#[test]
+fn recipe_show_renders_a_process_recipe_with_effective_inputs() {
+    let fx = Fx::new();
+    let out = fx.run(&["recipe", "show", "flatten-to-note", "--set", "target_midi=62"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_success_envelope(&value, "recipe show");
+    let result = &value["result"];
+    assert_eq!(result["template"]["id"], "flatten-to-note");
+    assert_eq!(result["recipe"]["schema"], "hifs-process/1");
+    assert_eq!(result["recipe"]["vars"][0]["name"], "target_midi");
+    assert_eq!(result["recipe"]["vars"][0]["value"], json!(62));
+    assert_eq!(result["recipe"]["operations"][0]["kind"], "transform_curve");
+    assert_eq!(result["recipe"]["operations"][0]["transform"]["mode"], "flatten_to_note");
+    assert_eq!(
+        result["recipe"]["operations"][0]["transform"]["target_midi"],
+        "{{vars.target_midi}}"
+    );
+    assert_eq!(result["recipe"]["output"]["peak_guard_dbfs"], json!(-1.0));
+    assert!(result["recipe"]["output"].get("format").is_none());
+}
+
+#[test]
+fn recipe_new_writes_an_editable_recipe_and_respects_overwrite() {
+    let fx = Fx::new();
+    let out = fx.run(&["recipe", "new", "flatten-to-note", "--set", "target_midi=62"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_success_envelope(&value, "recipe new");
+    assert_eq!(value["result"]["template"]["id"], "flatten-to-note");
+    assert_eq!(value["result"]["overwritten"], false);
+    let path = fx.p("flatten-to-note.hifs.json");
+    assert!(path.is_file());
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.ends_with('\n'));
+    let recipe: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(recipe["schema"], "hifs-process/1");
+    assert_eq!(recipe["vars"][0]["name"], "target_midi");
+    assert_eq!(recipe["vars"][0]["value"], json!(62));
+
+    let again = fx.run(&["recipe", "new", "flatten-to-note"]);
+    assert_eq!(again.status, 4, "{}", again.stdout);
+    let value = again.json();
+    assert_failure_envelope(&value, "recipe new");
+    assert_eq!(value["code"], "MCP_OVERWRITE_DENIED");
+    assert_eq!(value["details"]["reason"], "target_exists");
+
+    let overwrite = fx.run(&["--overwrite", "recipe", "new", "flatten-to-note", "--set", "target_midi=62"]);
+    assert_eq!(overwrite.status, 0, "{}", overwrite.stdout);
+    assert_eq!(overwrite.json()["result"]["overwritten"], true);
+
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let check = fx.run(&[
+        "process",
+        &fx.s("in.wav"),
+        "--output",
+        &fx.s("out.wav"),
+        "--recipe",
+        &path.to_string_lossy(),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    let value = check.json();
+    assert_eq!(value["result"]["vars"]["target_midi"], json!(62));
+    assert!(!fx.p("out.wav").exists());
+}
+
+#[test]
+fn process_template_check_reports_template_inputs_without_side_effects() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let before = directory_snapshot(fx.dir.path());
+    let out = fx.run(&[
+        "process",
+        &fx.s("in.wav"),
+        "--output",
+        &fx.s("out.wav"),
+        "--template",
+        "flatten-to-note",
+        "--set",
+        "target_midi=62",
+        "--check",
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_success_envelope(&value, "process");
+    let result = &value["result"];
+    assert_eq!(result["preflight"]["verdict"], "passed");
+    assert_eq!(result["preflight"]["action"], "execute");
+    assert_eq!(result["template"]["id"], "flatten-to-note");
+    assert_eq!(result["template"]["inputs"]["target_midi"], json!(62));
+    assert_eq!(result["vars"]["target_midi"], json!(62));
+    assert_eq!(result["resolved_vars"]["target_midi"], json!(62));
+    assert!(!fx.p("out.wav").exists());
+    assert_eq!(directory_snapshot(fx.dir.path()), before, "--check must not write");
+}
+
+#[test]
+fn process_template_input_errors_are_stable_and_actionable() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let recipe = fx.write("recipe.json", &json!({
+        "schema": "hifs-process/1",
+        "track": {"name": "Voice", "compose_enabled": false},
+        "operations": []
+    }).to_string());
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        (vec!["--template", "missing"], "template_unknown"),
+        (vec!["--template", "flatten-to-note", "--set", "nope=1"], "template_input_unknown"),
+        (vec!["--template", "flatten-to-note", "--set", "target_midi"], "template_input_malformed"),
+        (vec!["--template", "flatten-to-note", "--set", "target_midi=abc"], "template_input_type"),
+        (vec!["--template", "flatten-to-note", "--set", "target_midi=128"], "template_input_range"),
+        (
+            vec!["--template", "flatten-to-note", "--set", "target_midi=60", "--set", "target_midi=61"],
+            "template_input_duplicate",
+        ),
+        (vec!["--recipe", &recipe, "--set", "target_midi=62"], "set_requires_template"),
+        (vec!["--recipe", &recipe, "--template", "flatten-to-note"], "recipe_template_conflict"),
+    ];
+    let input = fx.s("in.wav");
+    let output = fx.s("out.wav");
+    for (extra, reason) in cases {
+        let mut args = vec!["process", &input, "--output", &output];
+        args.extend(extra);
+        let out = fx.run(&args);
+        assert_eq!(out.status, 2, "{reason}: {}", out.stdout);
+        let value = out.json();
+        assert_failure_envelope(&value, "process");
+        assert_eq!(value["code"], "INVALID_ARGUMENT", "{reason}: {value}");
+        assert_eq!(value["details"]["reason"], reason, "{reason}: {value}");
+        if reason == "template_unknown" || reason == "template_input_unknown" {
+            assert!(value["details"]["available"].is_array(), "{reason}: {value}");
+        }
+        assert!(!fx.p("out.wav").exists(), "{reason} must not create output");
+    }
+}
+
+#[test]
+fn recipe_commands_are_model_free_and_describe_advertises_them() {
+    let fx = Fx::new();
+    let missing_models = fx.s("no-such-models");
+    for args in [
+        vec!["--models-dir", &missing_models, "recipe", "list"],
+        vec!["--models-dir", &missing_models, "recipe", "show", "vibrato"],
+    ] {
+        let out = fx.run(&args);
+        assert_eq!(out.status, 0, "{}: {}", args.join(" "), out.stdout);
+    }
+    let value = fx.run(&["describe"]).json();
+    let result = &value["result"];
+    assert!(result["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|capability| capability == "process-templates"));
+    assert_eq!(result["recipe_templates"], json!([
+        "flatten-to-note",
+        "vibrato",
+        "flatten-to-note-vibrato",
+        "pitch-shift",
+        "parallel-harmony"
+    ]));
+    let commands = result["command_details"].as_array().unwrap();
+    for name in ["process", "recipe list", "recipe show", "recipe new"] {
+        assert!(commands.iter().any(|row| row["name"] == name), "missing command {name}: {value}");
+    }
+    let process = commands.iter().find(|row| row["name"] == "process").unwrap();
+    assert!(process["usage"].as_str().unwrap().contains("--template"));
+    let brief = fx.run(&["describe", "--brief"]).json();
+    assert!(brief["result"]["recipe_templates"].is_array());
+}
+
+#[test]
+fn batch_from_dir_check_uses_relative_job_ids_and_does_not_write() {
+    let fx = Fx::new();
+    std::fs::create_dir_all(fx.p("in/sub")).unwrap();
+    write_sine_wav(&fx.p("in/a.wav"), 0.5);
+    write_sine_wav(&fx.p("in/sub/b.wav"), 0.5);
+    let before = directory_snapshot(fx.dir.path());
+    let out = fx.run(&[
+        "batch",
+        "--from-dir",
+        &fx.s("in"),
+        "--output-dir",
+        &fx.s("out"),
+        "--template",
+        "flatten-to-note",
+        "--recursive",
+        "--check",
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_success_envelope(&value, "batch");
+    let result = &value["result"];
+    assert_eq!(result["preflight"]["verdict"], "passed");
+    let jobs = result["jobs"].as_array().unwrap();
+    let ids: Vec<&str> = jobs.iter().map(|job| job["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["a.wav", "sub/b.wav"]);
+    assert!(jobs[0]["steps"][2]["plan"]["output_path"]
+        .as_str()
+        .unwrap()
+        .ends_with("out\\a.wav"));
+    assert!(!fx.p("out").exists(), "batch --check must not create the output directory");
+    assert_eq!(directory_snapshot(fx.dir.path()), before);
+}
+
+#[test]
+fn batch_from_dir_reports_empty_directories_and_existing_outputs() {
+    let fx = Fx::new();
+    std::fs::create_dir_all(fx.p("empty")).unwrap();
+    let out = fx.run(&[
+        "batch",
+        "--from-dir",
+        &fx.s("empty"),
+        "--output-dir",
+        &fx.s("out"),
+        "--template",
+        "flatten-to-note",
+        "--check",
+    ]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "INVALID_ARGUMENT");
+    assert_eq!(value["details"]["reason"], "batch_input_empty");
+
+    std::fs::create_dir_all(fx.p("in")).unwrap();
+    write_sine_wav(&fx.p("in/a.wav"), 0.5);
+    std::fs::create_dir_all(fx.p("out")).unwrap();
+    std::fs::write(fx.p("out/a.wav"), b"occupied").unwrap();
+    let out = fx.run(&[
+        "batch",
+        "--from-dir",
+        &fx.s("in"),
+        "--output-dir",
+        &fx.s("out"),
+        "--template",
+        "flatten-to-note",
+        "--check",
+    ]);
+    assert_eq!(out.status, 4, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "MCP_OVERWRITE_DENIED");
+    assert_eq!(value["details"]["reason"], "target_exists");
+
+    let out = fx.run(&[
+        "batch",
+        "--from-dir",
+        &fx.s("in"),
+        "--output-dir",
+        &fx.s("out"),
+        "--template",
+        "flatten-to-note",
+        "--overwrite",
+        "--check",
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert_eq!(out.json()["result"]["preflight"]["verdict"], "passed");
+}

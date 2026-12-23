@@ -6,7 +6,7 @@
 
 - 通用操作协议：`hifs guide agent`。它只规定 describe → 读取状态 → dry-run → 执行 → verify 的循环、字段读取和错误处理，不包含任务配方。
 - 完整人类手册：`hifs guide cli`（正文同 `docs/headless-cli.md`）。
-- 脚本作者指南：`hifs guide scripting`（正文同 `docs/headless-scripting.md`）：`hifs process` 配方、`vars` 表达式与包装脚本。
+- 脚本作者指南：`hifs guide scripting`（正文同 `docs/headless-scripting.md`）：内置配方模板、`hifs process` 配方、`vars` 表达式与包装脚本。
 - 机器入口：`hifs describe`（`agent_contract`、`guide_topics`、`command_details`、每个 operation 的 `inspect[]` 导航）。
 
 只拿到 `hifs` 可执行文件路径时，也能从 `hifs --help` 第一屏走到 `hifs guide agent`；不依赖安装目录中的文档或某个 Agent 产品的 skill 目录。随 App 安装的 `docs/headless-cli.md` 与 `skills/hfs-use` 只是方便浏览的副本（Windows 的 CLI 目录在 PATH 上，只放可执行文件，不放文档）。
@@ -14,8 +14,9 @@
 ## 三种入口
 
 - `hifs <command> <PROJECT> ...`：一次调用完成一个事务（校验、查询、编辑、渲染）。
-- `hifs batch <MANIFEST>`：多个独立工程作业，一个进程加载一次模型。
-- `hifs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]`：单音频处理；`hifs-process/1` 配方与 `vars` 见 `hifs guide scripting`（`docs/headless-scripting.md`）。
+- `hifs batch <MANIFEST>`：多个独立工程作业，一个进程加载一次模型；`hifs batch --from-dir <DIR> --output-dir <DIR> --template <ID>` 用同一个内置模板批量处理目录。
+- `hifs recipe list` / `hifs recipe show <ID>` / `hifs recipe new <ID> [PATH]`：查看内置配方模板、预览或展开成可编辑的 `hifs-process/1` 配方；不加载模型。
+- `hifs process <INPUT> --output <OUTPUT> --template <ID> [--set NAME=VALUE]... [--check]`：不写 JSON 的单音频处理；`--recipe <FILE>` 仍是高级入口。模板、配方与 `vars` 见 `hifs guide scripting`（`docs/headless-scripting.md`）。
 - `hifs mcp --stdio`：与 App MCP 同名同参的 MCP 服务，`hfs_get_context.surface == "headless"`。
 
 ## Agent 的工作流
@@ -48,7 +49,7 @@
 
 ## 路径、覆盖与安全
 
-- CLI 旗标的相对路径按 `--workspace` 解析（`--output`、`--save-as`、`--manifest`、`--report`、`hifs project new <PATH>`、`hifs process <INPUT>` / `--output`、`query --path`）；含 `..` 仍被拒绝（`MCP_PATH_NOT_ALLOWED` / `details.reason:"parent_dir"`）。JSON 请求体里的输出字段仍必须绝对（不会按 workspace 补全）；`--request` / `--operations` / `--recipe` 输入文件仍按当前目录解析。
+- CLI 旗标的相对路径按 `--workspace` 解析（`--output`、`--save-as`、`--manifest`、`--report`、`--from-dir` / `--output-dir`、`hifs project new <PATH>`、`hifs process <INPUT>` / `--output`、`query --path`）；含 `..` 仍被拒绝（`MCP_PATH_NOT_ALLOWED` / `details.reason:"parent_dir"`）。JSON 请求体里的输出字段仍必须绝对（不会按 workspace 补全）；`--request` / `--operations` / `--recipe` 输入文件仍按当前目录解析，`hifs recipe new <ID> [PATH]` 的相对 `PATH` 也按当前目录解析。
 - `--workspace` / `--allow-write` 授权写根，`--allow-read` 只给读权限；工程目录只是只读根，除非显式 `--save`。
 - 覆盖是 CLI 单门：`--overwrite` 或请求内 `overwrite:true` 任一个即可；MCP 仍是启动参数 `--allow-overwrite` 加请求字段两道门。不要绕过拒绝。
 - 不静默采纳会改变用户状态、权限或覆盖文件的 remedy；`requires_user_confirmation: true` 时先问用户。

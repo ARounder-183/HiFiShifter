@@ -219,6 +219,7 @@ impl BatchError {
 }
 
 /// A loaded manifest text plus the directory relative paths resolve against.
+#[derive(Debug, Clone)]
 pub struct BatchInput {
     pub text: String,
     pub display: String,

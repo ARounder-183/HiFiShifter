@@ -141,21 +141,18 @@
       "description": "Optional export settings for a process recipe. Every field maps directly\nto `hfs_export_audio`; `output_path` comes from the CLI and is intentionally\nnot accepted here.",
       "properties": {
         "apply_pitch_edit": {
-          "default": null,
           "type": [
             "boolean",
             "null"
           ]
         },
         "collect_media_dir": {
-          "default": null,
           "type": [
             "string",
             "null"
           ]
         },
         "end_sec": {
-          "default": null,
           "format": "double",
           "type": [
             "number",
@@ -163,7 +160,6 @@
           ]
         },
         "expected_revision": {
-          "default": null,
           "type": [
             "string",
             "null"
@@ -177,25 +173,21 @@
             {
               "type": "null"
             }
-          ],
-          "default": null
+          ]
         },
         "library_id": {
-          "default": null,
           "type": [
             "string",
             "null"
           ]
         },
         "overwrite": {
-          "default": null,
           "type": [
             "boolean",
             "null"
           ]
         },
         "peak_guard_dbfs": {
-          "default": null,
           "format": "double",
           "type": [
             "number",
@@ -203,7 +195,6 @@
           ]
         },
         "phrase_ids": {
-          "default": null,
           "items": {
             "type": "string"
           },
@@ -213,7 +204,6 @@
           ]
         },
         "project_copy_path": {
-          "default": null,
           "type": [
             "string",
             "null"
@@ -227,11 +217,9 @@
             {
               "type": "null"
             }
-          ],
-          "default": null
+          ]
         },
         "sample_rate": {
-          "default": null,
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -240,14 +228,12 @@
           ]
         },
         "split_tracks_dir": {
-          "default": null,
           "type": [
             "string",
             "null"
           ]
         },
         "start_sec": {
-          "default": null,
           "format": "double",
           "type": [
             "number",
@@ -255,7 +241,6 @@
           ]
         },
         "track_ids": {
-          "default": [],
           "items": {
             "type": "string"
           },
@@ -269,8 +254,7 @@
             {
               "type": "null"
             }
-          ],
-          "default": null
+          ]
         }
       },
       "type": "object"
@@ -357,7 +341,6 @@
   "additionalProperties": false,
   "properties": {
     "name": {
-      "default": null,
       "type": [
         "string",
         "null"
@@ -375,8 +358,7 @@
         {
           "type": "null"
         }
-      ],
-      "default": null
+      ]
     },
     "schema": {
       "type": "string"
@@ -389,8 +371,7 @@
         {
           "type": "null"
         }
-      ],
-      "default": null
+      ]
     },
     "vars": {
       "default": [],

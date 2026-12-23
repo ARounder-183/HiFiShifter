@@ -526,8 +526,11 @@ pub fn command_details() -> Vec<Value> {
         ("render", crate::cli_i18n::t(locale, "cli.describe.summary.render"), "hifs render <PROJECT> --tracks all --output out.wav [--start-sec S --end-sec E]"),
         ("preview", crate::cli_i18n::t(locale, "cli.describe.summary.preview"), "hifs preview <PROJECT> --request FILE"),
         ("project new", crate::cli_i18n::t(locale, "cli.describe.summary.project_new"), "hifs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC]"),
-        ("batch", crate::cli_i18n::t(locale, "cli.describe.summary.batch"), "hifs batch <MANIFEST> [--jobs N] [--fail-fast] [--report FILE] [--check]"),
-        ("process", crate::cli_i18n::t(locale, "cli.describe.summary.process"), "hifs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]"),
+        ("batch", crate::cli_i18n::t(locale, "cli.describe.summary.batch"), "hifs batch <MANIFEST> [--jobs N] [--fail-fast] [--report FILE] [--check] | hifs batch --from-dir <DIR> --output-dir <DIR> --template <ID> [--set NAME=VALUE]... [--recursive] [--format FORMAT]"),
+        ("process", crate::cli_i18n::t(locale, "cli.describe.summary.process"), "hifs process <INPUT> --output <OUTPUT> (--recipe <FILE> | --template <ID> [--set NAME=VALUE]...) [--check]"),
+        ("recipe list", crate::cli_i18n::t(locale, "cli.describe.summary.recipe_list"), "hifs recipe list"),
+        ("recipe show", crate::cli_i18n::t(locale, "cli.describe.summary.recipe_show"), "hifs recipe show <ID> [--set NAME=VALUE]..."),
+        ("recipe new", crate::cli_i18n::t(locale, "cli.describe.summary.recipe_new"), "hifs recipe new <ID> [PATH] [--set NAME=VALUE]..."),
         ("verify", crate::cli_i18n::t(locale, "cli.describe.summary.verify"), "hifs verify <REPORT|OUTPUTS_MANIFEST> [--deep]"),
         ("tool list", crate::cli_i18n::t(locale, "cli.describe.summary.tool_list"), "hifs tool list"),
         ("tool schema", crate::cli_i18n::t(locale, "cli.describe.summary.tool_schema"), "hifs tool schema <NAME>"),
@@ -592,6 +595,7 @@ pub const CAPABILITIES: &[&str] = &[
     "semantic-preflight",
     "wait-ready-command",
     "process-recipe",
+    "process-templates",
     "safe-vars",
     "peak-guard",
 ];
@@ -677,6 +681,7 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
             "applied": env.settings_applied,
         },
         "capabilities": CAPABILITIES,
+        "recipe_templates": crate::recipe_templates::ids().unwrap_or_default(),
         "command_details": command_details(),
     })
 }
@@ -732,6 +737,7 @@ const BRIEF_KEYS: &[&str] = &[
     "agent_contract",
     "guide_topics",
     "limits",
+    "recipe_templates",
     "check",
 ];
 
@@ -770,6 +776,8 @@ mod tests {
         assert_eq!(value["operations"].as_array().unwrap().len(), 47);
         assert_eq!(value["query_kinds"].as_array().unwrap().len(), 18);
         assert!(!value["curve_transforms"].as_array().unwrap().is_empty());
+        assert_eq!(value["recipe_templates"].as_array().unwrap().len(), 5);
+        assert!(value["capabilities"].as_array().unwrap().iter().any(|item| item == "process-templates"));
         let tools = value["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 26);
         assert!(tools.iter().any(|tool| tool["name"] == "hfs_validate"));

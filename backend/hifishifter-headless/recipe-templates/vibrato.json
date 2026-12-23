@@ -1,0 +1,81 @@
+{
+  "schema": "hifs-recipe-template/1",
+  "id": "vibrato",
+  "title_key": "cli.recipe.vibrato.title",
+  "summary_key": "cli.recipe.vibrato.summary",
+  "requires": [
+    "pitch_analysis"
+  ],
+  "inputs": [
+    {
+      "name": "rate_hz",
+      "type": "number",
+      "default": 5.5,
+      "min": 0.1,
+      "max": 30,
+      "unit": "hz",
+      "description_key": "cli.recipe.vibrato.input.rate_hz"
+    },
+    {
+      "name": "depth",
+      "type": "number",
+      "default": 0.25,
+      "min": 0,
+      "max": 12,
+      "unit": "semitones",
+      "description_key": "cli.recipe.vibrato.input.depth"
+    },
+    {
+      "name": "fade_sec",
+      "type": "number",
+      "default": 0.045,
+      "min": 0,
+      "max": 10,
+      "unit": "seconds",
+      "description_key": "cli.recipe.vibrato.input.fade_sec"
+    }
+  ],
+  "recipe": {
+    "schema": "hifs-process/1",
+    "name": "vibrato",
+    "track": {
+      "name": "Voice",
+      "compose_enabled": true
+    },
+    "vars": [
+      {
+        "name": "vib_fade",
+        "expr": "min(vars.fade_sec, input.duration_sec * 0.20)"
+      },
+      {
+        "name": "vib_start",
+        "expr": "min(vars.vib_fade, input.duration_sec * 0.20)"
+      },
+      {
+        "name": "vib_end",
+        "expr": "max(vars.vib_start, input.duration_sec * 0.80)"
+      }
+    ],
+    "operations": [
+      {
+        "kind": "transform_curve",
+        "track_id": "main",
+        "param": "pitch",
+        "start_sec": "{{vars.vib_start}}",
+        "end_sec": "{{vars.vib_end}}",
+        "transform": {
+          "mode": "vibrato",
+          "rate_hz": "{{vars.rate_hz}}",
+          "depth": "{{vars.depth}}",
+          "attack_sec": "{{vars.vib_fade}}",
+          "release_sec": "{{vars.vib_fade}}",
+          "phase_deg": 90
+        },
+        "include_unvoiced": true
+      }
+    ],
+    "output": {
+      "peak_guard_dbfs": -1
+    }
+  }
+}

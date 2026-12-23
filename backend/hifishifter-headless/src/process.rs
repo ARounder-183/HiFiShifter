@@ -15,6 +15,7 @@ use crate::batch::{
 use crate::config::HeadlessConfig;
 use crate::envelope::{self, Warning};
 use crate::expression::{evaluate_var_specs, VarSpec};
+use crate::recipe_templates::{render_template, TemplateError};
 use hifishifter_mcp::{AudioExportFormat, AudioExportQuality, TrackSelectionSpec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -62,37 +63,37 @@ fn default_volume() -> f32 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessOutput {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<AudioExportFormat>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_rate: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<AudioExportQuality>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_selection: Option<TrackSelectionSpec>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub track_ids: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_sec: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_sec: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply_pitch_edit: Option<bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_guard_dbfs: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_tracks_dir: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collect_media_dir: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_copy_path: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phrase_ids: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overwrite: Option<bool>,
 }
 
@@ -100,15 +101,22 @@ pub struct ProcessOutput {
 #[serde(deny_unknown_fields)]
 pub struct ProcessRecipe {
     pub schema: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track: Option<ProcessTrack>,
     #[serde(default)]
     pub vars: Vec<VarSpec>,
     pub operations: Vec<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<ProcessOutput>,
+}
+
+/// Where a process recipe comes from: an explicit file or a built-in template.
+#[derive(Debug, Clone)]
+pub enum ProcessSource {
+    Recipe(PathBuf),
+    Template { id: String, sets: Vec<String> },
 }
 
 /// Result of one process invocation. The CLI handler turns this into the one
@@ -253,14 +261,23 @@ fn input_context(path: &Path, info: &hifishifter_kernel::audio_utils::WavInfo, j
     vars
 }
 
-fn compile_manifest(
+fn creates_compose_enabled_track(recipe: &ProcessRecipe) -> bool {
+    recipe.operations.iter().any(|operation| {
+        operation.get("kind").and_then(Value::as_str) == Some("create_track")
+            && operation.get("compose_enabled").and_then(Value::as_bool) == Some(true)
+    })
+}
+
+/// Compile one process recipe for one concrete input/output pair into the
+/// exact `hifs-headless-batch/1` job shape used by `hifs process` and
+/// `hifs batch --from-dir`.
+pub fn compile_job(
     recipe: &ProcessRecipe,
     job_id: &str,
     input: &Path,
     output: &Path,
     info: &hifishifter_kernel::audio_utils::WavInfo,
-    workspace: &Path,
-) -> BatchManifest {
+) -> BatchJob {
     let track = recipe.track.clone().unwrap_or_default();
     let output_cfg = recipe.output.clone().unwrap_or_default();
     let mut operations = vec![
@@ -291,7 +308,7 @@ fn compile_manifest(
         save_as: None,
     }];
     let mut targets = Vec::new();
-    if track.compose_enabled {
+    if track.compose_enabled || creates_compose_enabled_track(recipe) {
         targets.push("pitch_analysis");
     }
     targets.push("clip_render");
@@ -306,22 +323,33 @@ fn compile_manifest(
         save_as: None,
     });
 
+    BatchJob {
+        id: job_id.to_string(),
+        project: Some(BatchProject::Scratch {
+            name: recipe
+                .name
+                .clone()
+                .or_else(|| input.file_stem().and_then(|s| s.to_str()).map(str::to_owned)),
+        }),
+        input_audio: Some(input.to_string_lossy().to_string()),
+        vars: recipe.vars.clone(),
+        steps,
+    }
+}
+
+fn compile_manifest(
+    recipe: &ProcessRecipe,
+    job_id: &str,
+    input: &Path,
+    output: &Path,
+    info: &hifishifter_kernel::audio_utils::WavInfo,
+    workspace: &Path,
+) -> BatchManifest {
     BatchManifest {
         schema: BATCH_SCHEMA.to_string(),
         workspace: Some(workspace.to_string_lossy().to_string()),
         defaults: None,
-        jobs: vec![BatchJob {
-            id: job_id.to_string(),
-            project: Some(BatchProject::Scratch {
-                name: recipe
-                    .name
-                    .clone()
-                    .or_else(|| input.file_stem().and_then(|s| s.to_str()).map(str::to_owned)),
-            }),
-            input_audio: Some(input.to_string_lossy().to_string()),
-            vars: recipe.vars.clone(),
-            steps,
-        }],
+        jobs: vec![compile_job(recipe, job_id, input, output, info)],
     }
 }
 
@@ -431,11 +459,22 @@ fn output_warnings(output: &crate::batch::OutputRecord) -> Vec<Warning> {
     vec![warning]
 }
 
-/// Execute (or preflight) one process recipe.
+fn outcome_from_template_error(error: TemplateError) -> ProcessOutcome {
+    ProcessOutcome {
+        ok: false,
+        code: Some(error.code.to_string()),
+        message: error.message,
+        details: error.details,
+        result: None,
+        warnings: Vec::new(),
+    }
+}
+
+/// Execute (or preflight) one process recipe from a file or a built-in template.
 pub fn run_process(
     input_path: &Path,
     output_path: &Path,
-    recipe_path: &Path,
+    source: ProcessSource,
     check: bool,
     base: &HeadlessConfig,
 ) -> ProcessOutcome {
@@ -453,6 +492,31 @@ pub fn run_process(
             }),
         );
     }
+
+    let (mut recipe, template_result, source_display) = match source {
+        ProcessSource::Recipe(recipe_path) => {
+            let recipe_text = match read_recipe(&recipe_path) {
+                Ok(text) => text,
+                Err(error) => return outcome_from_error(error, "prepare"),
+            };
+            let recipe = match parse_recipe(&recipe_text) {
+                Ok(recipe) => recipe,
+                Err(error) => return outcome_from_error(error, "prepare"),
+            };
+            (recipe, None, recipe_path.to_string_lossy().to_string())
+        }
+        ProcessSource::Template { id, sets } => match render_template(&id, &sets) {
+            Ok(rendered) => {
+                let template = json!({
+                    "id": rendered.definition.id,
+                    "inputs": rendered.inputs,
+                });
+                (rendered.recipe, Some(template), format!("template:{id}"))
+            }
+            Err(error) => return outcome_from_template_error(error),
+        },
+    };
+
     let Some(info) = hifishifter_kernel::audio_utils::try_read_audio_header_only(&input) else {
         return failure(
             "MEDIA_MISSING",
@@ -464,16 +528,11 @@ pub fn run_process(
             }),
         );
     };
-    let recipe_text = match read_recipe(recipe_path) {
-        Ok(text) => text,
-        Err(error) => return outcome_from_error(error, "prepare"),
-    };
-    let recipe = match parse_recipe(&recipe_text) {
-        Ok(recipe) => recipe,
-        Err(error) => return outcome_from_error(error, "prepare"),
-    };
     let output_cfg = recipe.output.clone().unwrap_or_default();
     let effective_overwrite = base.overwrite || output_cfg.overwrite.unwrap_or(false);
+    if effective_overwrite {
+        recipe.output.get_or_insert_with(Default::default).overwrite = Some(true);
+    }
     if output.exists() && !effective_overwrite {
         return failure(
             "MCP_OVERWRITE_DENIED",
@@ -525,7 +584,7 @@ pub fn run_process(
     let manifest_text = serde_json::to_string(&manifest).unwrap_or_else(|_| "{}".to_string());
     let batch_input = BatchInput {
         text: manifest_text,
-        display: recipe_path.to_string_lossy().to_string(),
+        display: source_display,
         dir: workspace,
     };
     let input_json = input_value(&input, &info);
@@ -536,6 +595,9 @@ pub fn run_process(
         value["input"] = input_json;
         value["vars"] = json!(resolved);
         value["resolved_vars"] = json!(resolved);
+        if let Some(template) = template_result.clone() {
+            value["template"] = template;
+        }
         if let Some(job) = value.get_mut("jobs").and_then(Value::as_array_mut).and_then(|jobs| jobs.first_mut()) {
             job["resolved_vars"] = json!(resolved);
         }
@@ -612,6 +674,9 @@ pub fn run_process(
                 "operation_receipts": operation_receipts,
                 "output": output_json,
             });
+            if let Some(template) = template_result {
+                result["template"] = template;
+            }
             if let Some(guard) = output_json.get("peak_guard").cloned() {
                 result["peak_guard"] = guard;
             }

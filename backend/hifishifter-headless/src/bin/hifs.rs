@@ -7,6 +7,7 @@ macro_rules! t {
     ($key:literal) => { hifishifter_headless::cli_i18n::t(hifishifter_headless::cli_i18n::Locale::ZhCn, $key) };
 }
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use hifishifter_headless::batch_from_dir::{build_directory_batch, DirectoryBatchRequest};
 use hifishifter_headless::batch::{
     check_batch, output_record_from_result, run_batch, BatchInput, BatchOptions, CheckOptions,
     OutputsManifest, MAX_BATCH_JOBS, OUTPUTS_SCHEMA,
@@ -17,6 +18,8 @@ use hifishifter_headless::describe::{
     query_kind_detail, query_kind_error_details, runtime_status, DescribeEnv,
 };
 use hifishifter_headless::envelope::{self, ExitClass, ProjectBrief, Warning};
+use hifishifter_headless::process::ProcessSource;
+use hifishifter_headless::recipe_templates;
 use hifishifter_headless::request::{apply_cli_overwrite, request_output_paths};
 use hifishifter_headless::session::HeadlessSession;
 use hifishifter_headless::toolcall::editor_request_from_tool;
@@ -486,7 +489,7 @@ enum Command {
     #[command(after_help = t!("cli.help.after.9"))]
     Batch {
         /// cli.batch.arg.manifest
-        manifest: PathBuf,
+        manifest: Option<PathBuf>,
         /// cli.batch.arg.jobs
         #[arg(long, default_value_t = 1, value_name = "N")]
         jobs: usize,
@@ -508,6 +511,24 @@ enum Command {
         /// cli.batch.arg.max_errors
         #[arg(long = "max-errors", value_name = "N", requires = "check")]
         max_errors: Option<usize>,
+        /// cli.batch.arg.from_dir
+        #[arg(long = "from-dir", value_name = "DIR")]
+        from_dir: Option<PathBuf>,
+        /// cli.batch.arg.output_dir
+        #[arg(long = "output-dir", value_name = "DIR")]
+        output_dir: Option<PathBuf>,
+        /// cli.batch.arg.template
+        #[arg(long, value_name = "ID")]
+        template: Option<String>,
+        /// cli.batch.arg.set
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// cli.batch.arg.recursive
+        #[arg(long)]
+        recursive: bool,
+        /// cli.batch.arg.format
+        #[arg(long, value_enum, value_name = "FORMAT")]
+        format: Option<ExportFormatArg>,
     },
     /// cli.cmd.process.about
     #[command(after_help = t!("cli.help.after.21"))]
@@ -519,10 +540,22 @@ enum Command {
         output: PathBuf,
         /// cli.process.arg.recipe
         #[arg(long, value_name = "FILE")]
-        recipe: PathBuf,
+        recipe: Option<PathBuf>,
+        /// cli.process.arg.template
+        #[arg(long, value_name = "ID")]
+        template: Option<String>,
+        /// cli.process.arg.set
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
         /// cli.process.arg.check
         #[arg(long)]
         check: bool,
+    },
+    /// cli.cmd.recipe.about
+    #[command(after_help = t!("cli.help.after.22"))]
+    Recipe {
+        #[command(subcommand)]
+        action: RecipeCommand,
     },
     /// cli.cmd.verify.about
     #[command(after_help = t!("cli.help.after.10"))]
@@ -614,6 +647,30 @@ enum ProjectCommand {
 }
 
 #[derive(Subcommand)]
+enum RecipeCommand {
+    /// cli.cmd.recipe.list.about
+    List,
+    /// cli.cmd.recipe.show.about
+    Show {
+        /// cli.recipe.arg.id
+        id: String,
+        /// cli.recipe.arg.set
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+    },
+    /// cli.cmd.recipe.new.about
+    New {
+        /// cli.recipe.arg.id
+        id: String,
+        /// cli.recipe.arg.path
+        path: Option<PathBuf>,
+        /// cli.recipe.arg.set
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ToolCommand {
     /// cli.tool_list.about
     #[command(after_help = t!("cli.help.after.17"))]
@@ -641,7 +698,27 @@ enum ToolCommand {
 static DISPLAY_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 fn main() {
-    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // clap builds the complete command tree with a large generated stack frame.
+    // Windows main threads default to a 1 MiB stack, which is not enough once
+    // every subcommand and argument is present. Run the CLI on a thread with a
+    // comfortable stack so `--help` and every command stay reliable.
+    let builder = std::thread::Builder::new()
+        .name("hifs-main".to_string())
+        .stack_size(16 * 1024 * 1024);
+    match builder.spawn(real_main) {
+        Ok(handle) => {
+            if handle.join().is_err() {
+                std::process::exit(ExitClass::Internal.code());
+            }
+        }
+        Err(error) => {
+            eprintln!("failed to start hifs main thread: {error}");
+            std::process::exit(ExitClass::Internal.code());
+        }
+    }
+}
+
+fn real_main() {    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // Resolve the locale before clap builds --help, then localize the whole
     // command tree so every help string follows --lang / HIFISHIFTER_LANG /
     // the saved App locale / the OS locale.
@@ -2151,6 +2228,12 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             check,
             summary,
             max_errors,
+            from_dir,
+            output_dir,
+            template,
+            set,
+            recursive,
+            format,
         } => {
             if jobs == 0 || jobs > MAX_BATCH_JOBS {
                 return fail(
@@ -2173,9 +2256,126 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
             if let Some(path) = &report {
                 add_output_root(&mut config, path);
             }
-            let input = match BatchInput::from_path(&manifest) {
-                Ok(input) => input,
-                Err(error) => return fail(out, pretty, "batch", &error.code, &error.message, error.details, &started),
+            let directory_mode = from_dir.is_some();
+            if manifest.is_some() && directory_mode {
+                return fail(
+                    out,
+                    pretty,
+                    "batch",
+                    "INVALID_ARGUMENT",
+                    "batch accepts either <MANIFEST> or --from-dir, not both",
+                    json!({
+                        "reason": "batch_source_conflict",
+                        "hint": "Pass a manifest path, or --from-dir <DIR> --output-dir <DIR> --template <ID>."
+                    }),
+                    &started,
+                );
+            }
+            if manifest.is_none() && !directory_mode {
+                return fail(
+                    out,
+                    pretty,
+                    "batch",
+                    "INVALID_ARGUMENT",
+                    "batch requires <MANIFEST> or --from-dir",
+                    json!({
+                        "reason": "batch_source_missing",
+                        "hint": "Pass a manifest path, or --from-dir <DIR> --output-dir <DIR> --template <ID>."
+                    }),
+                    &started,
+                );
+            }
+            let input = if let Some(from_dir_raw) = from_dir {
+                if !set.is_empty() && template.is_none() {
+                    return fail(
+                        out,
+                        pretty,
+                        "batch",
+                        "INVALID_ARGUMENT",
+                        "--set can only be used with --template",
+                        json!({
+                            "reason": "set_requires_template",
+                            "hint": "Use --set only together with --template."
+                        }),
+                        &started,
+                    );
+                }
+                let Some(output_dir_raw) = output_dir else {
+                    return fail(
+                        out,
+                        pretty,
+                        "batch",
+                        "INVALID_ARGUMENT",
+                        "--from-dir requires --output-dir",
+                        json!({
+                            "reason": "batch_output_dir_required",
+                            "hint": "Pass --output-dir <DIR> with --from-dir."
+                        }),
+                        &started,
+                    );
+                };
+                let Some(template_id) = template else {
+                    return fail(
+                        out,
+                        pretty,
+                        "batch",
+                        "INVALID_ARGUMENT",
+                        "--from-dir requires --template",
+                        json!({
+                            "reason": "template_required",
+                            "hint": "Pass --template <ID> with --from-dir; run hifs recipe list to see IDs."
+                        }),
+                        &started,
+                    );
+                };
+                let from_dir = match hifishifter_headless::cli_paths::resolve_cli_path(&from_dir_raw.to_string_lossy(), &config.workspace) {
+                    Ok(path) => path,
+                    Err(failure) => return fail_from(out, pretty, "batch", &failure.value(), &started),
+                };
+                let output_dir = match hifishifter_headless::cli_paths::resolve_cli_path(&output_dir_raw.to_string_lossy(), &config.workspace) {
+                    Ok(path) => path,
+                    Err(failure) => return fail_from(out, pretty, "batch", &failure.value(), &started),
+                };
+                config.allow_read.push(from_dir.clone());
+                config.allow_write.push(output_dir.clone());
+                let request = DirectoryBatchRequest {
+                    from_dir,
+                    output_dir,
+                    template_id,
+                    sets: set,
+                    recursive,
+                    format: format.map(|format| format.as_str().to_string()).unwrap_or_else(|| "wav".to_string()),
+                    overwrite: config.overwrite,
+                };
+                match build_directory_batch(&request, &config.workspace) {
+                    Ok(built) => built.input,
+                    Err(error) => return fail(out, pretty, "batch", &error.code, &error.message, error.details, &started),
+                }
+            } else {
+                if !set.is_empty() || template.is_some() || output_dir.is_some() || recursive || format.is_some() {
+                    let (reason, message) = if !set.is_empty() && template.is_none() {
+                        ("set_requires_template", "--set can only be used with --template")
+                    } else {
+                        ("batch_option_requires_from_dir", "this batch option is only valid with --from-dir")
+                    };
+                    return fail(
+                        out,
+                        pretty,
+                        "batch",
+                        "INVALID_ARGUMENT",
+                        message,
+                        json!({
+                            "reason": reason,
+                            "hint": "Use --from-dir <DIR> --output-dir <DIR> --template <ID> for directory mode."
+                        }),
+                        &started,
+                    );
+                }
+                let manifest = manifest.expect("manifest or --from-dir was validated above");
+                match BatchInput::from_path(&manifest) {
+                    Ok(input) => input,
+                    Err(error) => return fail(out, pretty, "batch", &error.code, &error.message, error.details, &started),
+                }
             };
             if check {
                 let options = CheckOptions { summary, max_errors, jobs, fail_fast };
@@ -2260,7 +2460,33 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 }
             }
         }
-        Command::Process { input, output, recipe, check } => {
+        Command::Process { input, output, recipe, template, set, check } => {
+            if recipe.is_some() && template.is_some() {
+                let error = recipe_templates::TemplateError::recipe_template_conflict();
+                return fail(out, pretty, "process", error.code, &error.message, error.details, &started);
+            }
+            if !set.is_empty() && template.is_none() {
+                let error = recipe_templates::TemplateError::set_requires_template();
+                return fail(out, pretty, "process", error.code, &error.message, error.details, &started);
+            }
+            let source = if let Some(template_id) = template {
+                ProcessSource::Template { id: template_id, sets: set }
+            } else if let Some(recipe_path) = recipe {
+                ProcessSource::Recipe(recipe_path)
+            } else {
+                return fail(
+                    out,
+                    pretty,
+                    "process",
+                    "INVALID_ARGUMENT",
+                    "process requires --recipe <FILE> or --template <ID>",
+                    json!({
+                        "reason": "recipe_or_template_required",
+                        "hint": "Pass --recipe <FILE> or --template <ID>; run hifs recipe list to see template IDs."
+                    }),
+                    &started,
+                );
+            };
             let input = match hifishifter_headless::cli_paths::resolve_cli_path(&input.to_string_lossy(), &config.workspace) {
                 Ok(path) => path,
                 Err(failure) => return fail_from(out, pretty, "process", &failure.value(), &started),
@@ -2269,13 +2495,7 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 Ok(path) => path,
                 Err(failure) => return fail_from(out, pretty, "process", &failure.value(), &started),
             };
-            let outcome = hifishifter_headless::process::run_process(
-                &input,
-                &output,
-                &recipe,
-                check,
-                &config,
-            );
+            let outcome = hifishifter_headless::process::run_process(&input, &output, source, check, &config);
             let exit = outcome.exit_code();
             if outcome.ok {
                 let value = envelope::success_with_warnings(
@@ -2310,6 +2530,121 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 exit
             }
         }
+        Command::Recipe { action } => match action {
+            RecipeCommand::List => match recipe_templates::list() {
+                Ok(templates) => {
+                    emit(
+                        out,
+                        &envelope::success(
+                            "recipe list",
+                            None,
+                            json!({ "templates": templates }),
+                            elapsed_ms(&started),
+                        ),
+                        pretty,
+                    );
+                    0
+                }
+                Err(error) => fail(out, pretty, "recipe list", error.code, &error.message, error.details, &started),
+            },
+            RecipeCommand::Show { id, set } => match recipe_templates::show(&id, &set) {
+                Ok(rendered) => {
+                    let result = json!({
+                        "template": rendered.summary,
+                        "recipe": rendered.recipe,
+                    });
+                    emit(out, &envelope::success("recipe show", None, result, elapsed_ms(&started)), pretty);
+                    0
+                }
+                Err(error) => fail(out, pretty, "recipe show", error.code, &error.message, error.details, &started),
+            },
+            RecipeCommand::New { id, path, set } => match recipe_templates::new_recipe(&id, &set) {
+                Ok(rendered) => {
+                    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                    let target = match path {
+                        Some(path) if path.is_absolute() => path,
+                        Some(path) => cwd.join(path),
+                        None => cwd.join(format!("{id}.hifs.json")),
+                    };
+                    let existed = target.exists();
+                    if existed && !config.overwrite {
+                        return fail(
+                            out,
+                            pretty,
+                            "recipe new",
+                            "MCP_OVERWRITE_DENIED",
+                            &format!(
+                                "recipe file already exists; enable --overwrite or choose a new path: {}",
+                                target.display()
+                            ),
+                            json!({
+                                "path": target.to_string_lossy(),
+                                "reason": "target_exists",
+                                "overwrite": false,
+                                "stage": "prepare",
+                            }),
+                            &started,
+                        );
+                    }
+                    let text = match serde_json::to_string_pretty(&rendered.recipe) {
+                        Ok(mut text) => {
+                            text.push('\n');
+                            text
+                        }
+                        Err(error) => {
+                            return fail(
+                                out,
+                                pretty,
+                                "recipe new",
+                                "INTERNAL_ERROR",
+                                &format!("cannot serialize rendered recipe: {error}"),
+                                json!({}),
+                                &started,
+                            );
+                        }
+                    };
+                    if let Some(parent) = target.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            if let Err(error) = std::fs::create_dir_all(parent) {
+                                return fail(
+                                    out,
+                                    pretty,
+                                    "recipe new",
+                                    "INVALID_ARGUMENT",
+                                    &format!("cannot create recipe directory '{}': {error}", parent.display()),
+                                    json!({ "reason": "recipe_unwritable", "path": parent.to_string_lossy() }),
+                                    &started,
+                                );
+                            }
+                        }
+                    }
+                    if let Err(error) = std::fs::write(&target, text.as_bytes()) {
+                        return fail(
+                            out,
+                            pretty,
+                            "recipe new",
+                            "INVALID_ARGUMENT",
+                            &format!("cannot write recipe '{}': {error}", target.display()),
+                            json!({
+                                "reason": "recipe_unwritable",
+                                "path": target.to_string_lossy(),
+                            }),
+                            &started,
+                        );
+                    }
+                    let result = json!({
+                        "template": rendered.summary,
+                        "recipe": rendered.recipe,
+                        "path": target.to_string_lossy(),
+                        "bytes": text.len(),
+                        "overwritten": existed,
+                    });
+                    emit(out, &envelope::success("recipe new", None, result, elapsed_ms(&started)), pretty);
+                    0
+                }
+                Err(error) => fail(out, pretty, "recipe new", error.code, &error.message, error.details, &started),
+            },
+        },
         Command::Verify { report, deep } => verify_report(&report, deep, out, pretty, &started),
         Command::Tool { action } => match action {
             ToolCommand::List => {

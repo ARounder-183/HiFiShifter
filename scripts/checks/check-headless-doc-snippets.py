@@ -99,6 +99,7 @@ def path_map(temp_root: Path) -> list[tuple[str, str]]:
         ("D:/in/clip-01.wav", p(temp_root / "in" / "clip-01.wav")),
         ("D:/work/voice", p(temp_root / "work" / "voice")),
         ("D:/in/voice.wav", p(temp_root / "in" / "voice.wav")),
+        ("D:/in", p(temp_root / "in")),
         ("/in/voice.wav", p(temp_root / "in" / "voice.wav")),
     ]
 
@@ -262,6 +263,8 @@ def main() -> int:
                         (temp_root / "flatten.json").write_text(body, encoding="utf-8")
                     elif schema == "hifs-process/1":
                         (temp_root / "process-recipe.json").write_text(body, encoding="utf-8")
+                    elif schema == "hifs-recipe-template/1":
+                        (temp_root / "recipe-template.json").write_text(body, encoding="utf-8")
                     else:
                         fail(f"unhandled fixture schema in {doc.name}: {schema!r}")
                     continue
