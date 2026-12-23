@@ -727,6 +727,7 @@ jobs:
               "$WORK/app/usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py" \
               "$WORK/app/usr/share/applications/hifishifter.desktop" \
               "$WORK/app/usr/share/mime/packages/hifishifter.xml" \
+              "$WORK/app/usr/share/metainfo/com.arounder.hifishifter.metainfo.xml" \
               "$WORK/models/usr/share/HiFiShifter/models" \
               "$WORK/vst3/usr/lib/vst3/HiFiShifter.vst3/Contents/Resources/models/models.json" \
               "$WORK/clap/usr/lib/clap/HiFiShifter.clap" \
@@ -745,6 +746,9 @@ jobs:
           if [ -z "$UNRESOLVED" ]; then ok "every shared library resolves"; else bad "unresolved: $UNRESOLVED"; fi
           desktop-file-validate "$WORK/app/usr/share/applications/hifishifter.desktop" \
               || bad "desktop-file-validate rejected the menu entry"
+          appstreamcli validate --no-net \
+              "$WORK/app/usr/share/metainfo/com.arounder.hifishifter.metainfo.xml" \
+              || bad "appstreamcli validate rejected the AppStream metadata"
 
           echo "=== rpm metadata ==="
           rpm -qpi "$PKG_DIR"/hifishifter-*.rpm || bad "rpm -qpi failed"
@@ -752,6 +756,8 @@ jobs:
               || bad "the rpm does not install /usr/bin/hifishifter"
           rpm -qpl "$PKG_DIR"/hifishifter-clap-*.rpm | grep -qx '/usr/lib/clap/HiFiShifter.clap' \
               || bad "the rpm does not install /usr/lib/clap/HiFiShifter.clap"
+          rpm -qpl "$PKG_DIR"/hifishifter-*.rpm | grep -qx '/usr/share/metainfo/com.arounder.hifishifter.metainfo.xml' \
+              || bad "the rpm does not install the AppStream metadata"
           if rpm -qp --requires "$PKG_DIR"/hifishifter-*.rpm | grep -q webkit2gtk4.1; then
               ok "the rpm depends on webkit2gtk4.1"
           else
@@ -904,7 +910,8 @@ jobs:
               "$HOME/.clap/HiFiShifter-resources" \
               "$XDG_DATA_HOME/HiFiShifter/install-manifest" \
               "$XDG_DATA_HOME/applications/hifishifter.desktop" \
-              "$XDG_DATA_HOME/mime/packages/hifishifter.xml" ; do
+              "$XDG_DATA_HOME/mime/packages/hifishifter.xml" \
+              "$XDG_DATA_HOME/metainfo/com.arounder.hifishifter.metainfo.xml" ; do
               if [ -e "$path" ]; then ok "installed $path"; else bad "not installed: $path"; fi
           done
           if find "$XDG_DATA_HOME/HiFiShifter/models" -name models.json -print -quit | grep -q .; then
@@ -924,7 +931,8 @@ jobs:
               "$HOME/.vst3/HiFiShifter.vst3" \
               "$HOME/.clap/HiFiShifter.clap" \
               "$XDG_DATA_HOME/HiFiShifter/models" \
-              "$XDG_DATA_HOME/HiFiShifter/install-manifest" ; do
+              "$XDG_DATA_HOME/HiFiShifter/install-manifest" \
+              "$XDG_DATA_HOME/metainfo/com.arounder.hifishifter.metainfo.xml" ; do
               if [ -e "$path" ]; then bad "still there after uninstalling: $path"; else ok "removed $path"; fi
           done
           for path in "$XDG_CONFIG_HOME/HiFiShifter/settings.json" "$XDG_DATA_HOME/HiFiShifter/models-user/mine.onnx"; do

@@ -45,6 +45,7 @@ set -euo pipefail
 #   linux-appimage.sh package <release-dir>      # prune → verify → repack → smoke
 #   linux-appimage.sh prune   <AppDir>           # prune only
 #   linux-appimage.sh verify  <AppDir>           # verify only (modifies nothing)
+#   linux-appimage.sh appstream <AppDir>         # install the AppStream metadata only
 #   linux-appimage.sh repack  <AppDir> [out]     # repack only
 #   linux-appimage.sh smoke   <AppImage>         # smoke only
 #
@@ -118,6 +119,8 @@ REQUIRED_DOC_FILES=(
 REQUIRED_FILES+=("${REQUIRED_DOC_FILES[@]}")
 # The Headless CLI rides in usr/bin next to the App (see cmd_headless).
 REQUIRED_FILES+=("usr/bin/hifs")
+# AppStream metadata is installed by cmd_appstream before verify (package flow).
+REQUIRED_FILES+=("usr/share/metainfo/com.arounder.hifishifter.metainfo.xml")
 
 # Libraries the host must provide — not one may remain in the bundle (globs, applied to the top
 # level of usr/lib and usr/lib64).
@@ -299,6 +302,19 @@ cmd_headless() {
     [ -f "$appdir/usr/bin/hifs" ] || die "Headless CLI build produced no $appdir/usr/bin/hifs"
     chmod 755 "$appdir/usr/bin/hifs"
 }
+# Install the AppStream metadata into the AppDir. The deb/rpm packages install the same file
+# from scripts/release/linux-packages/assets; appimagetool validates it during repack.
+cmd_appstream() {
+    local appdir="$1"
+    require_dir "$appdir"
+    local source="$REPO_ROOT/scripts/release/linux-packages/assets/com.arounder.hifishifter.metainfo.xml"
+    [ -f "$source" ] || die "missing AppStream metadata: $source"
+    mkdir -p "$appdir/usr/share/metainfo"
+    cp -- "$source" "$appdir/usr/share/metainfo/com.arounder.hifishifter.metainfo.xml"
+    chmod 644 "$appdir/usr/share/metainfo/com.arounder.hifishifter.metainfo.xml"
+    printf 'installed usr/share/metainfo/com.arounder.hifishifter.metainfo.xml\n'
+}
+
 cmd_verify() {
     local appdir="$1"
     require_dir "$appdir"
@@ -410,8 +426,7 @@ cmd_repack() {
 
     rm -f -- "$output"
     printf 'repacking %s -> %s (%s)\n' "$appdir" "$output" "$arch"
-    # AppStream 元数据未随 AppImage 发布；appimagetool 的 -n 只跳过这项检查，不改包内容。
-    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$arch" "$tool" --no-appstream "$appdir" "$output" >/dev/null
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$arch" "$tool" "$appdir" "$output" >/dev/null
     [ -f "$output" ] || die "appimagetool produced no $output"
     printf 'repacked: %s (%s)\n' "$output" "$(du -h "$output" | cut -f1)"
 }
@@ -504,6 +519,9 @@ cmd_package() {
     note "Headless CLI"
     cmd_headless "$release_dir" "$appdir"
 
+    note "AppStream metadata"
+    cmd_appstream "$appdir"
+
     if [ "${HIFISHIFTER_EXTERNAL_MODELS:-0}" = "1" ]; then
         note "strip models"
         cmd_strip_models "$appdir"
@@ -529,6 +547,7 @@ case "$cmd" in
     package) cmd_package "${1:-}" ;;
     prune) cmd_prune "${1:-}" ;;
     verify) cmd_verify "${1:-}" ;;
+    appstream) cmd_appstream "${1:-}" ;;
     repack) cmd_repack "${1:-}" "${2:-}" ;;
     smoke) cmd_smoke "${1:-}" ;;
     help | -h | --help) usage ;;

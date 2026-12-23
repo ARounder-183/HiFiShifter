@@ -50,6 +50,7 @@ hfs_layout() {
     HFS_DESKTOP_DIR="$data/applications"
     HFS_ICON_DIR="$data/icons/hicolor"
     HFS_MIME_DIR="$data/mime/packages"
+    HFS_METAINFO_DIR="$data/metainfo"
     HFS_MANIFEST="$HFS_DATA_DIR/install-manifest"
 }
 
@@ -80,7 +81,7 @@ hfs_is_safe_remove() {
         "" | "$home" | "$home/.local" | "$home/.local/share" | "$home/.local/lib" | "$home/.config" | "$home/.cache" | "$home/.local/state") return 1 ;;
         "/opt" | "/usr" | "/usr/local" | "/usr/share" | "/usr/lib" | "/etc" | "/var") return 1 ;;
     esac
-    for root in "$HFS_APP_DIR" "$HFS_DATA_DIR" "$HFS_BIN_DIR" "$HFS_VST3_DIR" "$HFS_CLAP_DIR" "$HFS_DESKTOP_DIR" "$HFS_ICON_DIR" "$HFS_MIME_DIR"; do
+    for root in "$HFS_APP_DIR" "$HFS_DATA_DIR" "$HFS_BIN_DIR" "$HFS_VST3_DIR" "$HFS_CLAP_DIR" "$HFS_DESKTOP_DIR" "$HFS_ICON_DIR" "$HFS_MIME_DIR" "$HFS_METAINFO_DIR"; do
         [ -n "$root" ] || continue
         case "$(hfs_slash "$path")" in
             "$(hfs_slash "$root")"*) return 0 ;;

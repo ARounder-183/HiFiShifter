@@ -214,6 +214,12 @@
             "pattern": "(?ms)(\\[\\[package\\]\\]\\s*name\\s*=\\s*\"hifishifter-kernel\"\\s*version\\s*=\\s*\")([^\"]+)(\")",
             "occurrences": 1,
             "id": "backend/Cargo.lock (hifishifter-kernel)"
+        },
+        {
+            "path": "scripts/release/linux-packages/assets/com.arounder.hifishifter.metainfo.xml",
+            "pattern": "(<release\\s+version=\")([^\"]+)(\")",
+            "occurrences": 1,
+            "id": "linux AppStream metainfo"
         }
     ]
 }

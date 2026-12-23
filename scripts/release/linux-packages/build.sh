@@ -368,6 +368,7 @@ contents_app() {
     emit_tree "$STAGE/app/skills" /usr/lib/HiFiShifter/skills 0644
     emit_file "$ASSETS_DIR/hifishifter.desktop" /usr/share/applications/hifishifter.desktop 0644
     emit_file "$ASSETS_DIR/hifishifter.xml" /usr/share/mime/packages/hifishifter.xml 0644
+    emit_file "$ASSETS_DIR/com.arounder.hifishifter.metainfo.xml" /usr/share/metainfo/com.arounder.hifishifter.metainfo.xml 0644
     for icon in 32x32 128x128 256x256; do
         [ -f "$STAGE/icons/$icon.png" ] || continue
         emit_file "$STAGE/icons/$icon.png" "/usr/share/icons/hicolor/$icon/apps/hifishifter.png" 0644

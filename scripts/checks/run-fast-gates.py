@@ -43,6 +43,7 @@ STATIC_GATES = [
     ("Headless docs snippet gate", "check-headless-doc-snippets.py"),
     ("Headless smoke script gate", "check-headless-smoke-script.py"),
     ("Headless wire namespace gate", "check-headless-wire-names.py"),
+    ("Linux AppStream metadata gate", "check-linux-appstream.py"),
 ]
 
 

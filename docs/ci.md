@@ -30,6 +30,10 @@ Rust / 插件的黑盒自检与 AppImage 冒烟均已从工作流中移除。依
   与 `Run the portable installer round trip` 五步在 CI 里运行真实产物（展开、安装、
   检查菜单项 / 清单 / 插件、卸载、确认用户数据保留），并在安装前跑对应的静态门禁
   （`check-macos-pkg.py` / `check-linux-packages.py`）。
+- Linux 的 AppStream 元数据（`scripts/release/linux-packages/assets/com.arounder.hifishifter.metainfo.xml`）
+  随 `hifishifter` 包、AppImage 与 portable 安装；`Assert Linux package layout` 用
+  `appstreamcli validate --no-net` 校验解包后的文件，`check-linux-appstream.py` 快速门禁锁定
+  文件、版本（与 `tauri.conf.json` 同源）与三处安装点。
 - 想在本地复现 CI 的构建步骤，去掉上述开关即可；想在本地跑 Rust 测试，使用
   `pwsh scripts/checks/run-rust-gates.ps1`。依赖漏洞扫描可手动运行
   `python3 scripts/checks/check-dependency-advisories.py --verbose`。

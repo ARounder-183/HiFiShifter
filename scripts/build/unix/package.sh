@@ -534,6 +534,7 @@ make_linux_portable() {
     cp -f "$stage/LICENSE" "$work/LICENSE"
     cp -R "$stage/licenses" "$work/licenses"
     cp -f "$src/install-user.sh" "$src/uninstall-user.sh" "$src/lib.sh" "$src/README.txt" "$work/"
+    cp -f "$REPO_ROOT/scripts/release/linux-packages/assets/com.arounder.hifishifter.metainfo.xml" "$work/"
     printf '%s\n' "$PRODUCT_VERSION" >"$work/version"
     printf '%s\n' "$MODEL_VERSION" >"$work/model-version"
     # [Why the component list is a file] A bundle built with --formats=vst3 has no CLAP module;

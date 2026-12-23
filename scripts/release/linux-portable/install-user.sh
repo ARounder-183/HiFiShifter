@@ -283,6 +283,7 @@ if has_component menu; then
     write_desktop "$WORK/hifishifter.desktop" "HiFiShifter" \
         "Standalone editor for vocal editing and pitch processing" "$local_exec" false "$extra"
     install_file "$WORK/hifishifter.desktop" "$HFS_DESKTOP_DIR/hifishifter.desktop" 644
+    install_file "$here/com.arounder.hifishifter.metainfo.xml" "$HFS_METAINFO_DIR/com.arounder.hifishifter.metainfo.xml" 644
     for icon in 32x32 128x128 256x256; do
         [ -f "$here/icons/$icon.png" ] || continue
         install_file "$here/icons/$icon.png" "$HFS_ICON_DIR/$icon/apps/hifishifter.png" 644
@@ -303,6 +304,7 @@ if has_component models; then
     HFS_DIRS+=("$HFS_MODELS_DIR" "$HFS_DATA_DIR")
 fi
 if has_component menu; then
+    HFS_DIRS+=("$HFS_METAINFO_DIR")
     for icon in 32x32 128x128 256x256; do
         HFS_DIRS+=("$HFS_ICON_DIR/$icon/apps" "$HFS_ICON_DIR/$icon")
     done
