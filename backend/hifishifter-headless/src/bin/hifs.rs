@@ -58,6 +58,9 @@ struct Cli {
     /// cli.arg.isolated
     #[arg(long, global = true)]
     isolated: bool,
+    /// cli.arg.json
+    #[arg(long, global = true)]
+    json: bool,
     /// cli.arg.pretty
     #[arg(long, global = true)]
     pretty: bool,
@@ -618,11 +621,11 @@ enum FlowCommand {
         /// cli.flow.show.arg.set
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
-        /// cli.flow.show.arg.json
+        /// cli.flow.show.arg.definition
         #[arg(long, conflicts_with = "compiled")]
-        json: bool,
+        definition: bool,
         /// cli.flow.show.arg.compiled
-        #[arg(long, conflicts_with = "json")]
+        #[arg(long, conflicts_with = "definition")]
         compiled: bool,
     },
     /// cli.cmd.flow.new.about
@@ -752,6 +755,9 @@ fn real_main() {    let args: Vec<std::ffi::OsString> = std::env::args_os().coll
         hifishifter_headless::cli_i18n::locale_from_args(&args),
     );
     hifishifter_headless::cli_i18n::set_active_locale(locale);
+    // Clap errors happen before Cli is parsed; scan the argv for the output
+    // mode so a usage error is still rendered in the mode the caller asked for.
+    hifishifter_headless::human::set_json_mode(json_requested(&args));
     // clap's version needs a &'static str (the `string` feature is off): the
     // display string is computed once per process and kept in a static OnceLock
     // (--version / --help then show "version (short commit)").
@@ -873,7 +879,27 @@ fn command_name_from_argv(args: &[std::ffi::OsString]) -> String {
     "cli".to_string()
 }
 
+/// Did the raw argv ask for the JSON envelope? Used before clap has parsed a
+/// `Cli`, so a usage error is rendered in the requested mode too.
+fn json_requested(args: &[std::ffi::OsString]) -> bool {
+    args.iter().skip(1).any(|arg| {
+        matches!(arg.to_str(), Some("--json") | Some("--pretty"))
+    })
+}
+
 fn emit(out: &mut dyn Write, value: &Value, pretty: bool) {
+    if !hifishifter_headless::human::json_mode() {
+        let text = hifishifter_headless::human::render(value);
+        if value.get("ok").and_then(Value::as_bool) == Some(true) {
+            let _ = writeln!(out, "{text}");
+        } else {
+            // Text-mode failures are diagnostics: keep stdout clean and put the
+            // one-line error on stderr so `hifs ... > out` cannot be mistaken for
+            // a successful empty result.
+            let _ = writeln!(std::io::stderr(), "{text}");
+        }
+        return;
+    }
     let text = if pretty {
         serde_json::to_string_pretty(value)
     } else {
@@ -1478,6 +1504,7 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
         overwrite,
         models_dir,
         isolated,
+        json,
         pretty,
         timeout,
         lang,
@@ -1488,6 +1515,8 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
     } = cli;
     let locale = lang.unwrap_or_else(|| hifishifter_headless::cli_i18n::resolve_locale(None));
     hifishifter_headless::cli_i18n::set_active_locale(locale);
+    // `--pretty` only makes sense for the JSON envelope, so it implies `--json`.
+    hifishifter_headless::human::set_json_mode(json || pretty);
     let timeout_secs = timeout.unwrap_or(0);
     let mut config = HeadlessConfig::default();
     if let Some(workspace) = workspace {
@@ -2385,7 +2414,7 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 }
                 Err(error) => fail(out, pretty, "flow list", &error.code, &error.message, error.details, &started),
             },
-            FlowCommand::Show { flow, set, json, compiled } => {
+            FlowCommand::Show { flow, set, definition, compiled } => {
                 let loaded = match flow::load_flow(&flow, &config.workspace) {
                     Ok(loaded) => loaded,
                     Err(error) => return fail(out, pretty, "flow show", &error.code, &error.message, error.details, &started),
@@ -2399,7 +2428,7 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                         Ok(value) => value,
                         Err(error) => return fail(out, pretty, "flow show", &error.code, &error.message, error.details, &started),
                     }
-                } else if json {
+                } else if definition {
                     serde_json::to_value(flow::definition_with_effective_params(&loaded.definition, &params))
                         .unwrap_or(Value::Null)
                 } else {

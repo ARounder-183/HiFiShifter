@@ -528,7 +528,7 @@ pub fn command_details() -> Vec<Value> {
         ("project new", crate::cli_i18n::t(locale, "cli.describe.summary.project_new"), "hifs project new <PATH> [--name NAME] [--bpm BPM] [--project-sec SEC]"),
         ("batch", crate::cli_i18n::t(locale, "cli.describe.summary.batch"), "hifs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report FILE] [--check] [--summary] [--max-errors N]"),
         ("flow list", crate::cli_i18n::t(locale, "cli.describe.summary.flow_list"), "hifs flow list"),
-        ("flow show", crate::cli_i18n::t(locale, "cli.describe.summary.flow_show"), "hifs flow show <FLOW> [--set NAME=VALUE]... [--json | --compiled]"),
+        ("flow show", crate::cli_i18n::t(locale, "cli.describe.summary.flow_show"), "hifs flow show <FLOW> [--set NAME=VALUE]... [--definition | --compiled]"),
         ("flow new", crate::cli_i18n::t(locale, "cli.describe.summary.flow_new"), "hifs flow new [PATH] [--from FLOW] [--set NAME=VALUE]..."),
         ("flow run", crate::cli_i18n::t(locale, "cli.describe.summary.flow_run"), "hifs flow run [FLOW] --input FILE... [--input-dir DIR [--recursive]] (--output FILE | --output-dir DIR [--name PATTERN]) [--step STEP]... [--set NAME=VALUE]... [--jobs N] [--check] [--quiet]"),
         ("verify", crate::cli_i18n::t(locale, "cli.describe.summary.verify"), "hifs verify <REPORT|OUTPUTS_MANIFEST> [--deep]"),
@@ -596,6 +596,7 @@ pub const CAPABILITIES: &[&str] = &[
     "wait-ready-command",
     "flow-run",
     "flow-library",
+    "json-output",
     "safe-vars",
     "peak-guard",
 ];

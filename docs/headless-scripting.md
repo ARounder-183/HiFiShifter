@@ -2,6 +2,8 @@
 
 本指南写给写脚本的人：怎样用 `hifs flow` 把“参数 + 有序 step”的流程跑在一个或多个音频文件上，怎样把流程保存为 `.hifs` 文本 flow 文件，以及怎样用 `vars` 让 step 参数随输入时长变化。字段真值仍以 `hifs describe`、`hifs describe --operation <KIND>` 与 `hifs tool schema <NAME>` 为准；本指南只讲入口选择与编排。装了 `hifs` 的机器可以直接运行 `hifs guide scripting` 阅读同一份正文。
 
+默认输出是给人读的文本（`flow run` 一行一个 job，最后一行 `summary:`）。要解析结果就给命令加全局 `--json`：stdout 变成 `hifs-headless/1` 信封，失败走 stderr 并保持退出码。完整契约见 [headless-cli.md](headless-cli.md) 的「输出与退出码」。
+
 ## 1. 一分钟：不写 JSON 也能处理
 
 先看有哪些内置 flow：
@@ -23,7 +25,7 @@ hifs flow run flatten-to-note --input D:/in/voice.wav --output D:/work/flatten-o
 hifs flow run flatten-to-note --input D:/in/voice.wav --output D:/work/flatten-out/voice-c4.wav --set target_midi=62
 ```
 
-`--check` 只读预演，不创建工程、临时文件或输出；`result.preflight.verdict` / `result.preflight.action` 与 `hifs batch --check` 同义。成功执行返回一份 `hifs-headless-report/1` 报告（`summary` / `jobs[]` / `outputs[]`），单文件与多输入同形；每个 job 带 `input` 与 `resolved_vars`。`--report <PATH>` 写的裸报告可直接交给 `hifs verify`。
+`--check` 只读预演，不创建工程、临时文件或输出；`result.preflight.verdict` / `result.preflight.action` 与 `hifs batch --check` 同义。默认输出是人读文本：`flow run` 一行一个 job（`ok  in.wav -> out.wav`）加一行 `summary:`，`--check` 打 `preflight:` 与逐 job verdict。加全局 `--json` 才返回一份 `hifs-headless-report/1` 报告（`summary` / `jobs[]` / `outputs[]`），单文件与多输入同形；每个 job 带 `input` 与 `resolved_vars`。`--report <PATH>` 写的裸报告可直接交给 `hifs verify`。
 
 ## 2. 内置 flow
 
@@ -37,7 +39,7 @@ hifs flow run flatten-to-note --input D:/in/voice.wav --output D:/work/flatten-o
 
 flow = 参数声明 + 有序 step + 输出设置，不包含输入文件路径：输入由调用方通过 `--input` / `--input-dir` 给出，因此同一份 flow 可以跑一个文件、多个文件或一个目录。内置 flow 与用户 flow 走同一个解析器与编译器；内置定义本身是 `flow-definitions/*.hifs` 文本文件，随 `hifs` 二进制内嵌。
 
-`hifs flow show <FLOW>` 返回 `flow`（摘要，含参数）、`params`（生效值）、`definition`（`hifs-flow/1`）与 `step_catalog`（全部 step 的说明）；`--json` 只输出生效的 flow 定义，`--compiled` 输出它编译成的 `hifs-headless-batch/1` 清单。`hifs flow list` 不加载模型、不触碰音频。
+`hifs flow show <FLOW>` 返回 `flow`（摘要，含参数）、`params`（生效值）、`definition`（`hifs-flow/1`）与 `step_catalog`（全部 step 的说明）；`--definition` 只输出生效的 flow 定义，`--compiled` 输出它编译成的 `hifs-headless-batch/1` 清单。`hifs flow list` 不加载模型、不触碰音频。
 
 常用参数：`target_midi`（0..127）、`rate_hz`（0.1..30）、`depth`（0..12 半音）、`fade_sec`（0..10 秒）、`semitones`（-24..24）、`harmony_volume`（0..1）。所有内置 flow 默认 `output.peak_guard_dbfs: -1.0`；输出格式由 `--format` 或输出路径扩展名推断。
 
@@ -145,7 +147,7 @@ hifs flow run [FLOW] --input FILE... [--input-dir DIR [--recursive]] (--output F
 - 输出默认 `<stem>.<ext>`；`--name` 模式支持 `{stem}` / `{ext}` / `{index}` / `{relpath}` 与 flow 参数名。碰撞按 Windows 大小写不敏感检查；拒绝 `..` 与目录穿越；已有输出默认拒绝，需全局 `--overwrite`。
 - `--format` 默认 `wav`，与 `--name` 的 `{ext}` 一致。
 - `--jobs` / `--fail-fast` / `--skip-blocked` / `--report` / `--check` / `--summary` / `--max-errors` 与 `hifs batch` 同义。
-- `--quiet`：成功时 stdout 为空（退出码即结果）；失败仍把错误信封写到 stderr。
+- `--quiet`：成功时 stdout 为空（退出码即结果）；失败仍把错误写到 stderr（`--json` 时是 `hifs-headless/1` 失败信封）。
 - `--check` 不写输出、不创建目录、不改变任何状态。
 
 ```text model-required

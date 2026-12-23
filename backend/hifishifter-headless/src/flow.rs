@@ -2504,7 +2504,7 @@ pub fn compile_flow_preview(
     })
 }
 
-/// Public helper for the CLI's `flow show --json` effective defaults.
+/// Public helper for the CLI's `flow show --definition` effective defaults.
 pub fn definition_with_effective_params(definition: &FlowDefinition, params: &Map<String, Value>) -> FlowDefinition {
     effective_definition(definition, params)
 }

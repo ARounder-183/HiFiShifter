@@ -56,7 +56,7 @@ hifs render "$WORK/voice.hshp" --tracks all --output "$WORK/voice.wav" --manifes
 hifs verify "$WORK/voice.outputs.json"
 ```
 
-每一步的 stdout 都是一个 JSON 信封（`schema: "hifs-headless/1"`）：成功看外层 `ok`，失败先看 `code`、`details.reason` 与 `details.remedies[]`；`message` 与 `hint` 只作可读说明。预演（`--dry-run` / `batch --check`）的 `result.preflight.verdict` 说明证明得有多完整，`result.preflight.action` 才是执行决定。把 `... | ConvertFrom-Json`（PowerShell）或 `| jq`（bash）接在后面即可。
+默认输出是给人读的文本（stdout 成功摘要、stderr 失败行）。要稳定的机器契约就加全局 `--json`：stdout 是一个 JSON 信封（`schema: "hifs-headless/1"`），成功看外层 `ok`，失败先看 `code`、`details.reason` 与 `details.remedies[]`；`message` 与 `hint` 只作可读说明。预演（`--dry-run` / `batch --check`）的 `result.preflight.verdict` 说明证明得有多完整，`result.preflight.action` 才是执行决定。把 `... | ConvertFrom-Json`（PowerShell）或 `| jq`（bash）接在后面即可。
 
 ## 五个概念
 
@@ -93,7 +93,8 @@ CLI 文案采用稳定键值：`backend/hifishifter-headless/locales/` 下的五
 | `--overwrite` | 允许覆盖已存在的输出（CLI 单门） |
 | `--models-dir <DIR>` | 模型目录（进程级；也可用 `HIFISHIFTER_MODELS_DIR`） |
 | `--isolated` | 忽略用户 UiSettings，使用代码默认值（可复现 CI） |
-| `--pretty` | 格式化输出 JSON（默认单行） |
+| `--json` | 输出机器可读的 `hifs-headless/1` JSON 信封（默认：人读文本） |
+| `--pretty` | 格式化 JSON 输出（隐含 `--json`；默认单行） |
 | `--timeout <SEC>` | 单次请求的超时秒数（0 = 不限） |
 | `--lang <LOCALE>` | 界面语言：`zh-CN` / `zh-TW` / `en-US` / `ja-JP` / `ko-KR`（默认：`HIFISHIFTER_LANG` → 已保存的 App 语言 → 系统语言 → `en-US`） |
 | `--log-level <LEVEL>` | 日志级别：`off` / `low` / `medium` / `high`（同 App 的日志档位；默认 `low`；JSON Lines 写 stderr，并写 hifs 日志目录的 `hifs.log`） |
@@ -113,7 +114,7 @@ hifs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schem
 - `--check`：只读环境检查，报告 `workspace_exists` / `workspace_writable` / `models` / `settings` / `runtime`（不创建目录）。`runtime` 给出 `os` / `arch` / `onnx`（`compiled` / `available` / `epChoice` / `error`）/ `vslib`（`compiled` / `available` / `version` / `error`）/ `platform_capabilities`（`onnx`、`directml`、`coreml`、`webgpu`、`vslib` 中本构建在本平台具备的项）。它只读编译期事实与既有状态，不建 ORT 会话、不加载模型；`onnx` / `vslib` 与 `hfs_get_edit_capabilities.algorithm_status` 同形。
 - `--brief`：只返回精简投影（`schema` / `protocol_version` / `version` / `commit` / `commitShort` / `dirty` / `surface` / `agent_contract` / `guide_topics` / `limits` / `flows`，带 `--check` 时再加 `check`），并带 `brief:true` 与 `omitted[]`（被省去的顶层键）。与 `--tool` / `--operation` / `--query-kind` / `--with-schemas` 互斥。`hifs describe --check --brief` 小于 6 KB。
 
-`hifs describe` 还返回 `agent_contract`（协议版本、`hifs guide agent` 入口、循环阶段名、失败字段名、预演 `verdict` / `action` / `unverified_steps` 的字段路径）、`guide_topics`、`flows`（内置 flow ID 列表）、`paths`（workspace / models_dir / config_dir）、`settings`（source / digest / applied）、`capabilities`、`command_details`、`error_code_details`（每个错误码的 `exit_class` 与 `retryable`）。`capabilities` 包含 `flow-run` 与 `flow-library`；`command_details` 含 `flow list` / `flow show` / `flow new` / `flow run`。`--operation` 的详情还带 `inspect[]` 只读导航提示（例如先看 `hifs capabilities` 或 `hifs query`，最后回到 `hifs edit --dry-run`）；它们不是另一份前置条件表。
+`hifs describe` 还返回 `agent_contract`（协议版本、`hifs guide agent` 入口、循环阶段名、失败字段名、预演 `verdict` / `action` / `unverified_steps` 的字段路径）、`guide_topics`、`flows`（内置 flow ID 列表）、`paths`（workspace / models_dir / config_dir）、`settings`（source / digest / applied）、`capabilities`、`command_details`、`error_code_details`（每个错误码的 `exit_class` 与 `retryable`）。`capabilities` 包含 `flow-run`、`flow-library` 与 `json-output`；`command_details` 含 `flow list` / `flow show` / `flow new` / `flow run`。`--operation` 的详情还带 `inspect[]` 只读导航提示（例如先看 `hifs capabilities` 或 `hifs query`，最后回到 `hifs edit --dry-run`）；它们不是另一份前置条件表。
 
 `--operation` 对曲线类操作（`write_curve` / `restore_curve` / `transform_curve` / `set_param_blocks`）顶层带 `frame_period_ms`；`write_curve` 的 `field_notes` 写明 5 ms 帧期、逐帧语义、区间外不变与 200000 帧上限，`transform_curve` 的 `field_notes` 写明 `include_unvoiced`。
 
@@ -298,7 +299,7 @@ hifs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] 
 
 ```text synopsis
 hifs flow list
-hifs flow show <FLOW> [--set NAME=VALUE]... [--json | --compiled]
+hifs flow show <FLOW> [--set NAME=VALUE]... [--definition | --compiled]
 hifs flow new [PATH] [--from FLOW] [--set NAME=VALUE]...
 hifs flow run [FLOW] --input FILE... [--input-dir DIR [--recursive]] (--output FILE | --output-dir DIR [--name PATTERN]) [--step STEP]... [--set NAME=VALUE]... [--format FORMAT] [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] [--check [--summary] [--max-errors N]] [--quiet]
 ```
@@ -306,12 +307,12 @@ hifs flow run [FLOW] --input FILE... [--input-dir DIR [--recursive]] (--output F
 flow = 参数声明 + 有序 step + 输出设置，不包含输入文件路径。`hifs flow run` 把 flow 编译成 `hifs-headless-batch/1` manifest，走同一 `check_batch` / `run_batch`、同一报告与 `hifs verify`。`<FLOW>` 可以是内置 flow ID 或 `.hifs` 文件路径（`-` 从 stdin 读）；`--step` 是内联 step（可重复），二者二选一。step 词汇见 `hifs flow show <FLOW>` 的 `step_catalog`；`raw {"kind":"..."}` 可写一行任意 `hfs_edit` operation。
 
 - `flow list`：按固定顺序返回内置 flow 摘要（`id` / `title` / `summary` / `requires` / `params[]`，参数含 `name` / `type` / `default` / 范围 / `description`）。
-- `flow show <FLOW>`：返回 `flow` 摘要、`params`（生效值）、`definition`（`hifs-flow/1`）与 `step_catalog`。`--json` 只输出生效定义；`--compiled` 输出编译后的 `hifs-headless-batch/1` manifest。
+- `flow show <FLOW>`：返回 `flow` 摘要、`params`（生效值）、`definition`（`hifs-flow/1`）与 `step_catalog`。`--definition` 只输出生效定义；`--compiled` 输出编译后的 `hifs-headless-batch/1` manifest。默认文本只列摘要、参数、step 与 output。
 - `flow new [PATH] [--from FLOW] [--set NAME=VALUE]...`：把 flow 渲染成可编辑的 `.hifs` 文本。`PATH` 省略时写当前目录的 `<FLOW>.hifs`；不写 `--from` 时来源是 `flatten-to-note`；相对 `PATH` 按当前目录解析。已存在默认拒绝（`MCP_OVERWRITE_DENIED` / `details.reason:"target_exists"`），需全局 `--overwrite`。三条 `flow list/show/new` 命令都不加载模型、不触碰音频、不创建临时工程。
 - `flow run`：一个或多个输入。`--input FILE` 可重复；`--input-dir DIR [--recursive]` 扫描支持的音频文件（默认第一层，递归保留相对目录结构），job id 是相对 POSIX 路径。1 个输入用 `--output FILE`；多个输入或 `--input-dir` 用 `--output-dir DIR`。输出默认 `<stem>.<ext>`，`--name` 支持 `{stem}` / `{ext}` / `{index}` / `{relpath}` 与 flow 参数；碰撞（Windows 大小写不敏感）与目录穿越被拒。`--format` 默认 `wav`；`--jobs` / `--fail-fast` / `--skip-blocked` / `--report` / `--check` / `--summary` / `--max-errors` 与 `hifs batch` 同义。
 - `--set NAME=VALUE`：覆盖任何 flow（内置或文件）的参数；值按 flow 声明的 `number` / `boolean` / `string` 类型解析。错误为 `INVALID_ARGUMENT`，`details.reason` 为 `flow_param_unknown` / `flow_param_type` / `flow_param_range` / `flow_param_duplicate` / `flow_param_malformed`。
 - `--check`：只读预演，不创建目录、工程或输出。`result.preflight` 与 `hifs batch --check` 同形（`verdict` / `action` / `unverified_steps`）。
-- `--quiet`：成功时 stdout 为空（退出码即结果）；失败仍把错误信封写到 stderr。`--progress stderr` 可独立开启。
+- `--quiet`：成功时 stdout 为空（退出码即结果）；失败仍把错误写到 stderr（`--json` 时是 `hifs-headless/1` 失败信封）。`--progress stderr` 可独立开启。
 - 成功结果统一是 `hifs-headless-report/1` 的一 job / N-job 报告：`summary` / `jobs[]` / `outputs[]`，每个 job 带 `input` 与 `resolved_vars`。`--report PATH` 写裸报告，`hifs verify` 可直接验证。
 
 `.hifs` 文本 flow 一行一条指令：`param NAME TYPE = DEFAULT [MIN..MAX]`、`var NAME = EXPR`、`step NAME KEY=VALUE ...`、`raw {"kind":"..."}`、`output KEY=VALUE ...`；`#` 到行尾是注释，空行忽略。`$name` 只引用该 flow 的 param / var。语法错误带 `details.file` / `line` / `column` / `field`；未知 step 给 `flow_unknown_step` 与 `details.available`。完整语法、step 表与包装脚本见 [脚本指南](headless-scripting.md)（`hifs guide scripting`）。
@@ -366,13 +367,15 @@ hifs mcp --http 127.0.0.1:9000 [--http-token-file PATH] [--http-info PATH]
 ### version
 
 ```text synopsis
-hifs version        # JSON 信封
+hifs version        # 文本；加 --json 为 JSON 信封
 hifs --version      # clap 文本
 ```
 
 ## 输出与退出码
 
-除 `hifs guide`（Markdown）、`hifs mcp`（MCP 帧）与 `--help` / `--version`（clap 文本）外，stdout 只有一个 JSON 信封，诊断信息走 stderr。
+默认输出是给人读的文本：成功时 stdout 打印命令自己的摘要（`flow list` 的列表、`flow run` 的逐 job 行、`validate` 的计数等），失败时 stdout 为空、stderr 打印一行 `hifs: error[CODE]: message` 加 `hint:` 与 details 的标量字段。文本输出随 `--lang` 本地化，不是稳定契约——不要用脚本解析它。
+
+加全局 `--json` 时，除 `hifs guide`（Markdown）、`hifs mcp`（MCP 帧）与 `--help` / `--version`（clap 文本）外，stdout 只有一个 `hifs-headless/1` JSON 信封，诊断信息走 stderr。`--pretty` 隐含 `--json`。Agent 与脚本应始终加 `--json`。
 
 成功信封：
 
@@ -407,6 +410,14 @@ hifs --version      # clap 文本
 - 外层 `ok` 是唯一判据；`warnings` 固定是对象数组（`{code, message, path?}`）。
 - `details` 永远是对象；`hint` 是可选的一行修复建议。
 - 部分命令（`validate`、`verify`、`batch`）在失败信封里还带 `result`（报告本身）。
+- 文本模式不写 JSON 信封：失败走 stderr，退出码不变。
+
+文本模式的形状：
+
+- `flow list`：每个 flow 的 `id — title`、摘要、`requires:` 与参数行（`name: type = default [min..max]  description`）。
+- `flow show`：摘要 + `params:` / `steps:` / `output:` + `step catalog:`。
+- `flow run` / `batch`：每个 job 一行 `ok  <id> -> <output>  1.2s`（失败 `failed  <id>` + `code: message`），最后 `summary: jobs=1 succeeded=1 failed=0 skipped=0`；`--check` 打 `preflight: <verdict> (action: <action>)` 与逐 job verdict。
+- 其他命令：`<command>: ok` 后接缩进的 `key: value` 树。
 
 退出码是粗分类（闭集）：
 
@@ -424,11 +435,11 @@ hifs --version      # clap 文本
 
 每个错误码的 `exit_class` 与 `retryable` 可从 `hifs describe.error_code_details` 查到。脚本应看 `ok` / `code`，退出码用于粗分支。
 
-缺少子命令的 `hifs` 调用（包括只带全局旗标，如 `hifs --pretty` 或 `hifs --lang en-US`）是用法错误：stdout 为 `INVALID_ARGUMENT` 失败信封（`details.reason:"missing_subcommand"`），stderr 为 usage 文本，退出 2。`hifs --help` / `hifs --version` 仍退出 0。
+缺少子命令的 `hifs` 调用（包括只带全局旗标，如 `hifs --pretty` 或 `hifs --lang en-US`）是用法错误：`--json` 时 stdout 为 `INVALID_ARGUMENT` 失败信封（`details.reason:"missing_subcommand"`）且 stderr 为 usage 文本；默认文本模式把 `hifs: error[INVALID_ARGUMENT]: ...` 与 usage 写到 stderr。退出 2。`hifs --help` / `hifs --version` 仍退出 0。
 
 ## 日志、进度与中断
 
-- `--log-level <LEVEL>` 把 `log` 记录以 JSON Lines 写到 stderr（`{"level":"info","target":"...","message":"..."}`）；stdout 仍只有一个 JSON 信封。四档与 App 相同：`off` / `low` / `medium` / `high`，默认 `low`。默认 `low` 只保留故障信号；ORT / FCPE 的会话构建、设备选择、烟测等启动诊断在 `medium` 才输出（真正的构建失败与降级仍是 `warn` / `error`）。
+- `--log-level <LEVEL>` 把 `log` 记录以 JSON Lines 写到 stderr（`{"level":"info","target":"...","message":"..."}`）；stdout 的文本 / `--json` 信封不受影响。四档与 App 相同：`off` / `low` / `medium` / `high`，默认 `low`。默认 `low` 只保留故障信号；ORT / FCPE 的会话构建、设备选择、烟测等启动诊断在 `medium` 才输出（真正的构建失败与降级仍是 `warn` / `error`）。
 - 日志同时写入 hifs 日志目录（Windows `%LOCALAPPDATA%\HiFiShifter\logs`、macOS `~/Library/Logs/HiFiShifter`、Linux `$XDG_STATE_HOME/HiFiShifter/logs`）的 `hifs.log`：复用 `hifishifter_kernel::logfile` 的行格式、会话头 / 会话尾（带版本号与 Commit）和 8 MiB × 3 轮转，但使用独立文件名，不与 App / 插件的日志混写。`--log-file <PATH>` 可改路径，`--log-file=-` 关闭文件日志，`HIFISHIFTER_LOG_DIR` 可改目录；`--log-level off` 严格不产生日志（不建目录、不开文件）。
 - `--progress stderr` 在 stderr 写 JSON Lines 进度事件：`{"event":"start","command":"batch"}`、`{"event":"job_start","index":0,"id":"a"}`、`{"event":"job_finish","index":0,"id":"a","ok":true}`、`{"event":"finish","command":"batch","exit_code":0,"elapsed_ms":12}`。
 - Ctrl-C 设置与 `--timeout` 相同的协作取消标志：正在执行的请求返回 `MCP_CANCELLED`、`details.reason:"signal"`，退出码 1；`hifs mcp` 收到 Ctrl-C 会优雅停止服务。

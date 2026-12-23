@@ -2,6 +2,8 @@
 
 本协议面向通过 `hifs` 可执行文件操作 HiFiShifter 工程的 Agent。它不是教程，不包含任何任务配方，也不复制操作列表、字段表或更新日志。目标是给出一个与当前二进制同版本、可查询、可预演、可修复的通用循环。
 
+所有 `hifs` 调用都加全局 `--json`：默认 stdout 是人读文本，不是稳定契约；`--json` 时 stdout 才是 `hifs-headless/1` 信封（成功与失败都在 stdout，诊断在 stderr）。本协议里写的 `code` / `result.*` / `details.*` 都指 `--json` 信封的字段。
+
 ## 1. 三个事实源
 
 - **字段与可用值**：`hifs describe`、`hifs describe --operation <KIND>`、`hifs describe --query-kind <KIND>` 和 `hifs tool schema <TOOL>` 是 schema 真值。`hifs describe --check` 的 `runtime` 给出当前构建的平台事实：`os` / `arch` / `onnx` / `vslib` / `platform_capabilities`（如 `directml`、`coreml`、`webgpu`、`vslib`）；它只读、不探测。
@@ -99,7 +101,7 @@ remedy 的 `kind` 决定如何处理：
 
 ## 8. 入口与文档
 
-- 机器入口：`hifs describe`（顶层 `agent_contract`、`guide_topics`、`command_details`）。
+- 机器入口：`hifs describe --json`（顶层 `agent_contract`、`guide_topics`、`command_details`）。
 - 当前协议：`hifs guide agent`，正文与二进制同版本，不依赖安装目录中的文档。
 - 完整人类手册：`hifs guide cli`。随 App 安装的 `docs/headless-cli.md` 与 `skills/hfs-use` 是方便浏览的副本，不是唯一知识源（Windows 的 CLI 目录在 PATH 上，只放可执行文件，不放文档）。
 - MCP 会话的 `initialize.instructions` 也指向本协议。

@@ -57,6 +57,18 @@ impl Fx {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = self.command_without_json(args);
+        // These tests read the machine contract: opt in explicitly, the same
+        // way an agent or script does. Text-mode tests use run_text.
+        if args.first() != Some(&"__complete")
+            && !args.iter().any(|arg| *arg == "--json" || *arg == "--pretty")
+        {
+            cmd.arg("--json");
+        }
+        cmd
+    }
+
+    fn command_without_json(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(BIN);
         cmd.args(args)
             .current_dir(self.dir.path())
@@ -65,6 +77,10 @@ impl Fx {
             .env("HIFISHIFTER_LANG", "zh-CN")
             .stdin(Stdio::null());
         cmd
+    }
+
+    fn run_text(&self, args: &[&str]) -> Out {
+        self.output(self.command_without_json(args).output().unwrap())
     }
 
     fn run(&self, args: &[&str]) -> Out {
@@ -3858,7 +3874,7 @@ fn flow_show_reports_effective_params_definition_and_step_catalog() {
     assert!(flatten["params"].as_array().unwrap().iter().any(|param| param["name"] == "target_midi"));
     assert!(catalog.iter().any(|step| step["name"] == "raw"));
 
-    let json_out = fx.run(&["flow", "show", "flatten-to-note", "--set", "target_midi=62", "--json"]).json();
+    let json_out = fx.run(&["flow", "show", "flatten-to-note", "--set", "target_midi=62", "--definition"]).json();
     assert_eq!(json_out["result"]["schema"], "hifs-flow/1");
     assert_eq!(json_out["result"]["params"][0]["default"], json!(62));
 
@@ -4311,7 +4327,7 @@ fn flow_commands_are_model_free_and_describe_advertises_them() {
     let value = fx.run(&["describe"]).json();
     let result = &value["result"];
     let capabilities = result["capabilities"].as_array().unwrap();
-    for capability in ["flow-run", "flow-library", "safe-vars", "peak-guard"] {
+    for capability in ["flow-run", "flow-library", "json-output", "safe-vars", "peak-guard"] {
         assert!(capabilities.iter().any(|item| item == capability), "missing capability {capability}: {value}");
     }
     assert!(!capabilities.iter().any(|item| item == "process-templates"));
@@ -4348,6 +4364,105 @@ fn flow_old_entrypoints_are_gone() {
         assert_eq!(out.status, 2, "{:?}: {}", args, out.stdout);
         assert!(out.stdout.contains("INVALID_ARGUMENT"), "{:?}: {}", args, out.stdout);
     }
+}
+
+#[test]
+fn flow_list_defaults_to_human_text_and_json_is_opt_in() {
+    let fx = Fx::new();
+    let text = fx.run_text(&["flow", "list"]);
+    assert_eq!(text.status, 0, "{}", text.stderr);
+    assert!(
+        !text.stdout.trim_start().starts_with('{'),
+        "default output must not be a JSON envelope: {}",
+        text.stdout
+    );
+    assert!(text.stdout.contains("flatten-to-note"));
+    assert!(text.stdout.contains("拉平到音高"));
+    assert!(text.stdout.contains("target_midi"));
+
+    let json = fx.run(&["flow", "list"]);
+    assert_eq!(json.status, 0);
+    let value = json.json();
+    assert_success_envelope(&value, "flow list");
+    assert_eq!(value["result"]["flows"].as_array().unwrap().len(), 5);
+
+    // A global flag is accepted before the subcommand as well as after it.
+    let before = fx.run_text(&["--json", "flow", "list"]);
+    assert_eq!(before.status, 0, "{}", before.stderr);
+    assert_success_envelope(&before.json(), "flow list");
+}
+
+#[test]
+fn flow_show_defaults_to_human_text_and_definition_flag_is_explicit() {
+    let fx = Fx::new();
+    let text = fx.run_text(&["flow", "show", "flatten-to-note", "--set", "target_midi=62"]);
+    assert_eq!(text.status, 0, "{}", text.stderr);
+    assert!(text.stdout.contains("flatten-to-note"));
+    assert!(text.stdout.contains("target_midi: number = 62"), "{}", text.stdout);
+    assert!(text.stdout.contains("steps:"), "{}", text.stdout);
+    assert!(!text.stdout.trim_start().starts_with('{'));
+
+    let definition = fx.run(&["flow", "show", "flatten-to-note", "--definition"]).json();
+    assert_eq!(definition["result"]["schema"], "hifs-flow/1");
+    assert_eq!(definition["result"]["params"][0]["default"], json!(60));
+}
+
+#[test]
+fn flow_run_default_text_reports_jobs_and_summary() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let out = fx.run_text(&[
+        "flow", "run", "flatten-to-note",
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--set", "target_midi=62",
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stderr);
+    assert!(!out.stdout.trim_start().starts_with('{'), "{}", out.stdout);
+    assert!(out.stdout.contains("ok  in.wav -> "), "{}", out.stdout);
+    assert!(out.stdout.contains("out.wav"), "{}", out.stdout);
+    assert!(out.stdout.contains("summary: jobs=1 succeeded=1 failed=0 skipped=0"), "{}", out.stdout);
+
+    let json = fx.run(&[
+        "flow", "run", "flatten-to-note",
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out2.wav"),
+        "--set", "target_midi=62",
+    ]);
+    assert_eq!(json.status, 0, "{}", json.stdout);
+    assert_success_envelope(&json.json(), "flow run");
+}
+
+#[test]
+fn text_mode_failures_go_to_stderr_with_a_greppable_code() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let out = fx.run_text(&[
+        "flow", "run", "flatten-to-note",
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--set", "target_midi=999",
+    ]);
+    assert_eq!(out.status, 2, "{}", out.stderr);
+    assert!(out.stdout.is_empty(), "text-mode failure must not write stdout: {}", out.stdout);
+    assert!(out.stderr.contains("hifs: error[INVALID_ARGUMENT]"), "{}", out.stderr);
+    assert!(out.stderr.contains("flow_param_range"), "{}", out.stderr);
+    assert!(out.stderr.contains("hint:"), "{}", out.stderr);
+}
+
+#[test]
+fn pretty_implies_json_and_describe_defaults_to_an_overview() {
+    let fx = Fx::new();
+    let pretty = fx.run_text(&["--pretty", "flow", "list"]);
+    assert_eq!(pretty.status, 0, "{}", pretty.stderr);
+    let value: Value = serde_json::from_str(&pretty.stdout).unwrap();
+    assert_success_envelope(&value, "flow list");
+
+    let overview = fx.run_text(&["describe"]);
+    assert_eq!(overview.status, 0, "{}", overview.stderr);
+    assert!(overview.stdout.contains("tools:"), "{}", overview.stdout);
+    assert!(overview.stdout.contains("use hifs describe --json"), "{}", overview.stdout);
+    assert!(!overview.stdout.trim_start().starts_with('{'));
 }
 
 #[test]

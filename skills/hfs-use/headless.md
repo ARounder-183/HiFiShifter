@@ -7,7 +7,7 @@
 - 通用操作协议：`hifs guide agent`。它只规定 describe → 读取状态 → dry-run → 执行 → verify 的循环、字段读取和错误处理，不包含任务配方。
 - 完整人类手册：`hifs guide cli`（正文同 `docs/headless-cli.md`）。
 - 脚本作者指南：`hifs guide scripting`（正文同 `docs/headless-scripting.md`）：内置 flow、`.hifs` 文本 flow 文件、`--step`、`vars` 表达式与包装脚本。
-- 机器入口：`hifs describe`（`agent_contract`、`guide_topics`、`command_details`、每个 operation 的 `inspect[]` 导航）。
+- 机器入口：`hifs describe --json`（`agent_contract`、`guide_topics`、`command_details`、每个 operation 的 `inspect[]` 导航）。所有 Agent 的 `hifs` 调用都加全局 `--json`：默认输出是人读文本，`--json` 才是 `hifs-headless/1` 信封。
 
 只拿到 `hifs` 可执行文件路径时，也能从 `hifs --help` 第一屏走到 `hifs guide agent`；不依赖安装目录中的文档或某个 Agent 产品的 skill 目录。随 App 安装的 `docs/headless-cli.md` 与 `skills/hfs-use` 只是方便浏览的副本（Windows 的 CLI 目录在 PATH 上，只放可执行文件，不放文档）。
 
@@ -71,4 +71,4 @@
 - 工程位置是工程绝对秒；源窗口是原文件秒；参数帧是 5 ms 网格。`playback_rate` 0.1..10.0，越界拒绝。
 - `--isolated` 忽略用户 `UiSettings` 使用代码默认值；默认读取用户设置以获得与 App 一致的渲染结果。
 - `--timeout <SEC>` 是协作取消：到点设置取消标志，返回 `MCP_CANCELLED`（`details.reason` 为 `timeout` 或 `signal`）。
-- `--log-level` 与 `--progress stderr` 只写 stderr 的 JSON Lines；stdout 仍只有一个信封。
+- `--log-level` 与 `--progress stderr` 只写 stderr 的 JSON Lines；默认 stdout 是人读文本，`--json` 时是一个 `hifs-headless/1` 信封。

@@ -3,7 +3,7 @@
 
 Checks the user-facing contract without the Rust test harness:
 
-  * `hifs --version` returns a hifs-headless/1 envelope with the product version;
+  * `hifs version --json` returns a hifs-headless/1 envelope with the product version;
   * `hifs describe --check` reports a readable workspace (read-only);
   * `hifs project new` -> `hifs edit` (create track + import a generated WAV) ->
     `hifs validate` succeeds;
@@ -66,9 +66,12 @@ class Smoke:
         (workspace / "config").mkdir(parents=True, exist_ok=True)
 
     def run(self, args: list[str], expect: int = 0) -> tuple[dict, subprocess.CompletedProcess]:
+        argv = list(args)
+        if "--json" not in argv:
+            argv.append("--json")
         try:
             completed = subprocess.run(
-                [str(self.hifs), *args],
+                [str(self.hifs), *argv],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -80,15 +83,15 @@ class Smoke:
             raise AssertionError(f"cannot run hifs binary {self.hifs}: {error}") from error
         if completed.returncode != expect:
             raise AssertionError(
-                f"hifs {' '.join(args)} exited {completed.returncode}, expected {expect}\n"
+                f"hifs {' '.join(argv)} exited {completed.returncode}, expected {expect}\n"
                 f"stdout: {completed.stdout}\nstderr: {completed.stderr}"
             )
         try:
             value = json.loads(completed.stdout)
         except json.JSONDecodeError as error:
-            raise AssertionError(f"hifs {' '.join(args)} stdout is not JSON: {completed.stdout!r}") from error
+            raise AssertionError(f"hifs {' '.join(argv)} stdout is not JSON: {completed.stdout!r}") from error
         if value.get("schema") != "hifs-headless/1":
-            raise AssertionError(f"hifs {' '.join(args)} returned schema {value.get('schema')!r}")
+            raise AssertionError(f"hifs {' '.join(argv)} returned schema {value.get('schema')!r}")
         return value, completed
 
 

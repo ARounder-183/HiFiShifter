@@ -1,7 +1,8 @@
 //! JSON-lines stderr logger + rotating file log for the one-shot CLI.
 //!
-//! stdout is reserved for the single JSON envelope, so every diagnostic goes
-//! to stderr. `--log-level` picks one of the App's four verbosity tiers
+//! stdout is reserved for command output (human text by default, one JSON
+//! envelope with `--json`), so every diagnostic goes to stderr. `--log-level`
+//! picks one of the App's four verbosity tiers
 //! (`off` / `low` / `medium` / `high`); the default is `low`.
 //!
 //! 【为什么还写文件】独立 App 与插件的日志都落在 `hifishifter_kernel::logfile`
