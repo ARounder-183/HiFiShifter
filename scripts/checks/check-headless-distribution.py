@@ -114,7 +114,7 @@ require(linux_packages, "hifs", "linux-packages does not build the hifs package"
 
 install_user = read("scripts/release/linux-portable/install-user.sh")
 require(install_user, "hifs", "install-user.sh does not install ~/.local/bin/hifs")
-require(install_user, "has_component hfs", "install-user.sh does not make the Headless CLI an optional component")
+require(install_user, "has_component hifs", "install-user.sh does not make the Headless CLI an optional component")
 
 workflow = read(".github/workflows/build.yml")
 require(workflow, "Build and package (Windows)", "build.yml has no Windows build step shared by x86_64 and arm64")

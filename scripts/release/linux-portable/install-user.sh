@@ -93,7 +93,7 @@ printf '  commands      %s/hifishifter, %s/hifishifter-uninstall\n' "$HFS_BIN_DI
 if has_component models; then
     printf '  model library %s/%s\n' "$HFS_MODELS_DIR" "$MODEL_VERSION"
 fi
-if has_component hfs; then printf '  commands      %s/hifs\n' "$HFS_BIN_DIR"; fi
+if has_component hifs; then printf '  commands      %s/hifs\n' "$HFS_BIN_DIR"; fi
 if has_component vst3; then printf '  VST3 plug-in  %s/HiFiShifter.vst3\n' "$HFS_VST3_DIR"; fi
 if has_component clap; then printf '  CLAP plug-in  %s/HiFiShifter.clap\n' "$HFS_CLAP_DIR"; fi
 if has_component menu; then printf '  menu entry    %s/hifishifter.desktop\n' "$HFS_DESKTOP_DIR"; fi
@@ -257,7 +257,7 @@ if has_component app; then
     install_file "$WORK/hifishifter-uninstall" "$HFS_BIN_DIR/hifishifter-uninstall" 755
 fi
 
-if has_component hfs; then
+if has_component hifs; then
     # The Headless CLI is a plain binary (no AppImage launcher needed). The command name is
     # the collision-free one: hfsutils on Debian/Ubuntu owns /usr/bin/hfs.
     install_file "$here/hifs" "$HFS_BIN_DIR/hifs" 755
