@@ -1387,6 +1387,7 @@ pub fn build_diagnostic_session(
 /// is expected to fail on graphs that contain CPU-only nodes, and ONNX Runtime
 /// reports that expected partition failure as an error-level native line on
 /// stderr. `auto` therefore goes straight to DirectML with CPU fallback.
+#[cfg(target_os = "windows")]
 fn should_probe_strict_directml(role: OrtSessionRole, choice: &str) -> bool {
     role != OrtSessionRole::Game && choice != "auto"
 }
@@ -2496,6 +2497,7 @@ pub fn diagnose_gpu() -> GpuDiagnostic {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn auto_directml_skips_the_strict_probe() {
         assert!(!should_probe_strict_directml(OrtSessionRole::Vocoder, "auto"));
