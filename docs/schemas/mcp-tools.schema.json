@@ -282,6 +282,13 @@
         "$ref": "#/$defs/PreflightAction",
         "description": "Derived from `verdict` by `PreflightReport::new`; never set separately."
       },
+      "assumed_steps": {
+        "default": 0,
+        "description": "Number of steps that rely on an explicitly recorded readiness assumption.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      },
       "checked_steps": {
         "description": "Number of `hfs_edit` steps that actually ran through the `draft::apply`\nsemantic simulation. Read-only tool steps and steps that were not\nsimulated are not counted.",
         "format": "uint",
@@ -290,6 +297,13 @@
       },
       "mode": {
         "type": "string"
+      },
+      "planned_steps": {
+        "default": 0,
+        "description": "Number of steps that received a planning verdict: `hfs_export_audio`\nsteps accepted by the shared export planner plus `hfs_wait_ready`\nsteps recorded as explicit assumptions.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
       },
       "unverified_steps": {
         "default": [],

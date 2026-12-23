@@ -309,6 +309,14 @@ pub struct PreflightReport {
     /// semantic simulation. Read-only tool steps and steps that were not
     /// simulated are not counted.
     pub checked_steps: usize,
+    /// Number of steps that received a planning verdict: `hfs_export_audio`
+    /// steps accepted by the shared export planner plus `hfs_wait_ready`
+    /// steps recorded as explicit assumptions.
+    #[serde(default)]
+    pub planned_steps: usize,
+    /// Number of steps that rely on an explicitly recorded readiness assumption.
+    #[serde(default)]
+    pub assumed_steps: usize,
     #[serde(default)]
     pub unverified_steps: Vec<UnverifiedStep>,
 }
@@ -325,8 +333,17 @@ impl PreflightReport {
             verdict,
             action: PreflightAction::from_verdict(verdict),
             checked_steps,
+            planned_steps: 0,
+            assumed_steps: 0,
             unverified_steps,
         }
+    }
+
+    /// Attach the plan/assumption counts without changing the verdict.
+    pub fn with_plan_counts(mut self, planned_steps: usize, assumed_steps: usize) -> Self {
+        self.planned_steps = planned_steps;
+        self.assumed_steps = assumed_steps;
+        self
     }
 
     /// A single-step dry-run that ran through the real planner.

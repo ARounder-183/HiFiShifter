@@ -1691,12 +1691,12 @@ fn batch_check_summary_of_a_thousand_jobs_stays_small() {
                 "id": format!("job-{index}"),
                 "project": {"kind": "open", "path": project},
                 "steps": [
-                    {"tool": "hfs_edit", "arguments": {"operations": [
+                    {"tool": "hfs_edit", "save_as": "edit", "arguments": {"operations": [
                         {"kind": "create_track", "client_id": "voice", "name": "Voice"}
                     ]}},
                     {"tool": "hfs_export_audio", "arguments": {
-                        "track_ids": ["voice"], "start_sec": 0.0, "end_sec": 1.0,
-                        "output_path": format!("out-{index}.wav")
+                        "track_ids": "{{edit.created_track_ids}}", "start_sec": 0.0, "end_sec": 1.0,
+                        "output_path": format!("out-{index}.wav"), "apply_pitch_edit": false
                     }}
                 ]
             })
@@ -1706,8 +1706,8 @@ fn batch_check_summary_of_a_thousand_jobs_stays_small() {
     let path = fx.write("bulk.json", &manifest.to_string());
 
     let out = fx.run(&["batch", &path, "--check", "--summary"]);
-    assert_eq!(out.status, 4, "{}", out.stdout);
-    assert_eq!(out.json()["code"], "PREFLIGHT_INCOMPLETE");
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    assert_eq!(out.json()["ok"], true);
     assert!(
         out.stdout.len() < 8 * 1024,
         "--check --summary for 1000 jobs is {} bytes",
@@ -1717,15 +1717,208 @@ fn batch_check_summary_of_a_thousand_jobs_stays_small() {
     let result = &value["result"];
     assert_eq!(result["summary"]["jobs"], 1000);
     assert_eq!(result["summary"]["checked_steps"], 1000);
-    assert_eq!(result["summary"]["job_verdicts"]["incomplete"], 1000);
-    assert_eq!(
-        result["summary"]["unverified_by_reason"]["external_side_effect_not_simulated"],
-        1000
-    );
+    assert_eq!(result["summary"]["planned_steps"], 1000);
+    assert_eq!(result["summary"]["assumed_steps"], 0);
+    assert_eq!(result["summary"]["job_verdicts"]["passed"], 1000);
+    assert_eq!(result["summary"]["step_verdicts"]["passed"], 2000);
     assert!(result.get("jobs").is_none());
     assert!(result["preflight"].get("unverified_steps").is_none());
-    assert_eq!(result["preflight"]["verdict"], "incomplete");
-    assert_eq!(result["preflight"]["action"], "execute_and_verify");
+    assert_eq!(result["preflight"]["verdict"], "passed");
+    assert_eq!(result["preflight"]["action"], "execute");
+}
+
+/// A one-clip project whose pitch curve needs a processor render pass.
+fn pitch_edited_project(fx: &Fx) -> (String, String) {
+    let project = project_with_clip(fx);
+    let track_id = track_id_by_name(fx, &project, "Voice");
+    let operations = json!([
+        {"kind": "patch_track", "track_id": track_id, "patch": {"compose_enabled": true}},
+        {"kind": "transform_curve", "track_id": track_id, "param": "pitch",
+         "start_sec": 0.0, "end_sec": 1.0,
+         "transform": {"mode": "flatten_to_note", "target_midi": 60.0}}
+    ]);
+    let path = fx.write("pitch-edit.json", &operations.to_string());
+    let out = fx.run(&["edit", &project, "--operations", &path, "--save"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    (project, track_id)
+}
+
+#[test]
+fn batch_check_plans_wait_ready_and_export_without_side_effects() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("tone.wav"), 1.0);
+    let manifest = json!({
+        "schema": "hifs-headless-batch/1",
+        "workspace": fx.s("out"),
+        "jobs": [{
+            "id": "plan",
+            "project": {"kind": "scratch", "name": "plan"},
+            "input_audio": fx.s("tone.wav"),
+            "steps": [
+                {"tool": "hfs_edit", "save_as": "edit", "arguments": {"operations": [
+                    {"kind": "create_track", "client_id": "voice", "name": "Voice"},
+                    {"kind": "import_clip", "client_id": "clip", "track_id": "voice",
+                     "path": "{{input.path}}", "start_sec": 0.0},
+                    {"kind": "patch_track", "track_id": "voice", "patch": {"compose_enabled": true}},
+                    {"kind": "transform_curve", "track_id": "voice", "param": "pitch",
+                     "start_sec": 0.0, "end_sec": 1.0,
+                     "transform": {"mode": "flatten_to_note", "target_midi": 60.0}}
+                ]}},
+                {"tool": "hfs_wait_ready", "arguments": {"targets": ["clip_render"]}},
+                {"tool": "hfs_export_audio", "arguments": {
+                    "track_ids": "{{edit.created_track_ids}}",
+                    "start_sec": 0.0, "end_sec": 1.0,
+                    "output_path": "out.wav"
+                }}
+            ]
+        }]
+    });
+    let path = fx.write("plan.json", &manifest.to_string());
+    let before = directory_snapshot(fx.dir.path());
+    let out = fx.run(&["batch", &path, "--check"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["ok"], true);
+    let result = &value["result"];
+    let preflight = &result["preflight"];
+    assert_eq!(preflight["verdict"], "passed");
+    assert_eq!(preflight["action"], "execute");
+    assert_eq!(preflight["checked_steps"], 1);
+    assert_eq!(preflight["planned_steps"], 2);
+    assert_eq!(preflight["assumed_steps"], 2);
+    assert_eq!(preflight["unverified_steps"], json!([]));
+    let steps = result["jobs"][0]["steps"].as_array().unwrap();
+    assert_eq!(steps[1]["tool"], "hfs_wait_ready");
+    assert_eq!(steps[1]["verdict"], "passed");
+    assert_eq!(steps[1]["planned"], true);
+    assert_eq!(steps[1]["assumed"], true);
+    assert_eq!(steps[1]["assumptions"]["targets"], json!(["clip_render"]));
+    assert_eq!(steps[2]["tool"], "hfs_export_audio");
+    assert_eq!(steps[2]["verdict"], "passed");
+    assert_eq!(steps[2]["planned"], true);
+    assert_eq!(steps[2]["assumed"], true);
+    assert_eq!(steps[2]["assumed_ready_targets"], json!(["clip_render"]));
+    let plan = &steps[2]["plan"];
+    assert_eq!(plan["format"], "wav");
+    assert_eq!(plan["sample_rate"], 44100);
+    assert_eq!(plan["frames"], 44100);
+    assert!(plan["estimated_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(plan["start_sec"], 0.0);
+    assert_eq!(plan["end_sec"], 1.0);
+    assert_eq!(plan["overwrite"], false);
+    assert!(plan["output_path"].as_str().unwrap().ends_with("out.wav"));
+    assert_eq!(plan["track_ids"].as_array().unwrap().len(), 1);
+    assert!(!fx.p("out").exists(), "--check must not create the output directory");
+    assert_eq!(directory_snapshot(fx.dir.path()), before, "--check must not write");
+}
+
+#[test]
+fn batch_check_blocks_export_when_render_is_not_ready() {
+    let fx = Fx::new();
+    let (project, track_id) = pitch_edited_project(&fx);
+    let manifest = json!({
+        "schema": "hifs-headless-batch/1",
+        "workspace": fx.s("out"),
+        "jobs": [{
+            "id": "not-ready",
+            "project": {"kind": "open", "path": project},
+            "steps": [{"tool": "hfs_export_audio", "arguments": {
+                "track_ids": [track_id], "start_sec": 0.0, "end_sec": 1.0, "output_path": "out.wav"
+            }}]
+        }]
+    });
+    let path = fx.write("not-ready.json", &manifest.to_string());
+    let out = fx.run(&["batch", &path, "--check"]);
+    assert_eq!(out.status, 4, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "PREFLIGHT_BLOCKED");
+    let result = &value["result"];
+    assert_eq!(result["preflight"]["verdict"], "blocked");
+    assert_eq!(result["preflight"]["action"], "fix_first");
+    assert_eq!(result["preflight"]["planned_steps"], 0);
+    assert_eq!(result["errors"][0]["code"], "RENDER_NOT_READY");
+    assert_eq!(result["errors"][0]["details"]["remedies"][0]["kind"], "wait_ready");
+    assert_eq!(result["jobs"][0]["steps"][0]["verdict"], "blocked");
+    assert!(!fx.p("out").exists());
+
+    let executed = fx.run(&["batch", &path]);
+    assert_eq!(executed.status, 6, "{}", executed.stdout);
+    assert_eq!(executed.json()["result"]["jobs"][0]["code"], "RENDER_NOT_READY");
+}
+
+#[test]
+fn batch_check_accepts_export_without_wait_ready_when_pitch_edit_is_off() {
+    let fx = Fx::new();
+    let (project, track_id) = pitch_edited_project(&fx);
+    let manifest = json!({
+        "schema": "hifs-headless-batch/1",
+        "workspace": fx.s("out"),
+        "jobs": [{
+            "id": "pitch-off",
+            "project": {"kind": "open", "path": project},
+            "steps": [{"tool": "hfs_export_audio", "arguments": {
+                "track_ids": [track_id], "start_sec": 0.0, "end_sec": 1.0,
+                "output_path": "out.wav", "apply_pitch_edit": false
+            }}]
+        }]
+    });
+    let path = fx.write("pitch-off.json", &manifest.to_string());
+    let out = fx.run(&["batch", &path, "--check"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["ok"], true);
+    let result = &value["result"];
+    assert_eq!(result["preflight"]["verdict"], "passed");
+    assert_eq!(result["preflight"]["action"], "execute");
+    assert_eq!(result["preflight"]["planned_steps"], 1);
+    assert_eq!(result["preflight"]["assumed_steps"], 0);
+    let step = &result["jobs"][0]["steps"][0];
+    assert_eq!(step["verdict"], "passed");
+    assert_eq!(step["planned"], true);
+    assert_eq!(step["assumed"], false);
+    assert_eq!(step["plan"]["apply_pitch_edit"], false);
+    assert!(!fx.p("out").exists());
+}
+
+#[test]
+fn batch_check_blocks_export_with_the_same_code_as_execution() {
+    let fx = Fx::new();
+    let project = project_with_clip(&fx);
+    let track_id = track_id_by_name(&fx, &project, "Voice");
+    let existing = fx.p("out/exists.wav");
+    std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+    std::fs::write(&existing, b"already here").unwrap();
+
+    let cases = [
+        ("overwrite", "exists.wav", 0.0, 1.0, "MCP_OVERWRITE_DENIED"),
+        ("window", "fresh.wav", 1.0, 1.0, "INVALID_ARGUMENT"),
+    ];
+    for (name, output, start, end, expected) in cases {
+        let manifest = json!({
+            "schema": "hifs-headless-batch/1",
+            "workspace": fx.s("out"),
+            "jobs": [{
+                "id": name,
+                "project": {"kind": "open", "path": project},
+                "steps": [{"tool": "hfs_export_audio", "arguments": {
+                    "track_ids": [track_id], "start_sec": start, "end_sec": end, "output_path": output
+                }}]
+            }]
+        });
+        let path = fx.write(&format!("{name}.json"), &manifest.to_string());
+        let checked = fx.run(&["batch", &path, "--check"]);
+        assert_eq!(checked.status, 4, "{name}: {}", checked.stdout);
+        let value = checked.json();
+        assert_eq!(value["code"], "PREFLIGHT_BLOCKED", "{name}");
+        assert_eq!(value["result"]["errors"][0]["code"], expected, "{name}");
+        assert_eq!(value["result"]["preflight"]["verdict"], "blocked", "{name}");
+        assert_eq!(value["result"]["preflight"]["action"], "fix_first", "{name}");
+        assert_eq!(value["result"]["jobs"][0]["steps"][0]["verdict"], "blocked", "{name}");
+
+        let executed = fx.run(&["batch", &path]);
+        assert_eq!(executed.status, 6, "{name}: {}", executed.stdout);
+        assert_eq!(executed.json()["result"]["jobs"][0]["code"], expected, "{name}");
+    }
 }
 
 #[test]
@@ -3142,13 +3335,22 @@ fn process_check_reports_resolved_vars_without_side_effects() {
         &recipe_path,
         "--check",
     ]);
-    assert_eq!(out.status, 4, "{}", out.stdout);
+    assert_eq!(out.status, 0, "{}", out.stdout);
     let value = out.json();
     assert_eq!(value["command"], "process");
-    assert_eq!(value["code"], "PREFLIGHT_INCOMPLETE");
+    assert_eq!(value["ok"], true);
     let result = &value["result"];
-    assert_eq!(result["preflight"]["verdict"], "incomplete");
-    assert_eq!(result["preflight"]["action"], "execute_and_verify");
+    assert_eq!(result["preflight"]["verdict"], "passed");
+    assert_eq!(result["preflight"]["action"], "execute");
+    assert_eq!(result["preflight"]["checked_steps"], 1);
+    assert_eq!(result["preflight"]["planned_steps"], 2);
+    assert_eq!(result["preflight"]["assumed_steps"], 1);
+    assert_eq!(result["preflight"]["unverified_steps"], json!([]));
+    let steps = result["jobs"][0]["steps"].as_array().unwrap();
+    assert_eq!(steps[1]["tool"], "hfs_wait_ready");
+    assert_eq!(steps[1]["assumed"], true);
+    assert_eq!(steps[2]["tool"], "hfs_export_audio");
+    assert_eq!(steps[2]["planned"], true);
     assert_eq!(result["resolved_vars"]["depth"], json!(0.12));
     assert_eq!(result["resolved_vars"]["fade"], json!(0.045));
     assert_eq!(result["vars"], result["resolved_vars"]);

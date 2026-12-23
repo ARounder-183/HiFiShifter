@@ -36,6 +36,8 @@
 - `verdict`：`passed`、`blocked` 或 `incomplete`，三者互斥。
 - `action`：由 `verdict` 推导的执行决定：`execute`、`execute_and_verify` 或 `fix_first`。
 - `checked_steps`：真正进入 `draft::apply` 语义模拟的 `hfs_edit` 步骤数；只读工具步骤与未模拟步骤不计。
+- `planned_steps`：得到规划结论的步骤数——被共享导出规划器接受的 `hfs_export_audio` 步骤，以及记录了假设的 `hfs_wait_ready` 步骤。
+- `assumed_steps`：依赖显式假设的步骤数——`hfs_wait_ready` 自身，以及依赖其 postcondition 的导出。
 - `unverified_steps[]`：未能证明的步骤，每项有 `job`（序号）、`job_id`（清单 `id`，单请求 dry-run 没有）、`step`、`reason`。
 
 `verdict` 回答「证明得有多完整」；`action` 回答「现在该做什么」。只有 `action` 是执行判据：
@@ -46,9 +48,9 @@
 | `incomplete` | `execute_and_verify` | 是（无已知阻断） | 逐项核对 `unverified_steps`；有输出则 `hifs verify`；全部确认前不得报告成功 |
 | `blocked` | `fix_first` | 否 | 按 `errors[].details.remedies` 修复并重新预演 |
 
-`blocked` 表示已知有步骤会被当前状态或参数拒绝。`incomplete` 表示有步骤没有做语义预演（例如渲染、导出、报告或未知变量），**不等于 passed**；`action: execute_and_verify` 明确允许尝试执行并规定事后验证义务。
+`blocked` 表示已知有步骤会被当前状态或参数拒绝。`incomplete` 表示有步骤没有做语义预演（例如 `hfs_render_preview`、`hfs_export_midi`、报告或未知变量），**不等于 passed**；`action: execute_and_verify` 明确允许尝试执行并规定事后验证义务。`passed` 只表示每一步都得到了同一规划器的计划（含 `assumed` 步骤），不代表运行时不会失败（磁盘满、编码器错误等）。
 
-批处理中的 `hfs_edit` 在内存草稿上按顺序复用执行规划器；不渲染、不导出、不写报告、不写工程、不创建目录。其它步骤只做 schema 检查并标为未模拟。`checked` 与 `simulated` 字段区分这两种情况。
+批处理中的 `hfs_edit` 在内存草稿上按顺序复用执行规划器；`hfs_export_audio` 复用执行路径的同一个导出规划器（只做校验与预算，不写盘、不建目录），被接受的步骤在 `plan` 里给出可序列化摘要（`snapshot_revision` / `frames` / `estimated_bytes` / `output_path` 等）；`hfs_wait_ready` 不执行，但把它的 postcondition 记为显式假设（step 的 `assumed: true` 与 `assumptions.targets`）。其它步骤只做 schema 检查并标为未模拟。步骤摘要里的 `checked` / `simulated`（`draft::apply` 语义模拟）、`planned`（规划器接受）与 `assumed`（显式假设）区分这几种情况。
 
 预演未通过的信封 `code` 是 `PREFLIGHT_BLOCKED`（`action: fix_first`）或 `PREFLIGHT_INCOMPLETE`（`action: execute_and_verify`），退出码 4；`result.preflight` 始终存在。
 

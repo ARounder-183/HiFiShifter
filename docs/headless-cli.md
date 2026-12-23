@@ -75,7 +75,7 @@ hifs verify "$WORK/voice.outputs.json"
 - **workspace 是相对路径基准**：`--workspace` 同时是默认可写根；`--allow-write` 追加可写根，`--allow-read` 只给读权限。CLI 上显式写出的输出路径（`--output`、`--save-as`、`--manifest`、`--report`、请求里的输出字段）自动获得写权限。
 - **operation kind 与 MCP tool 是两套名字**：`transform_curve` 这类是 `hfs_edit.operations[].kind`（用 `hifs describe --operation <KIND>` 查）；`hfs_edit` 是共享 MCP 工具名（用 `hifs tool schema <NAME>` 或 `hifs describe --tool <NAME>` 查）。把工具名交给 `--operation` 会得到 `details.reason: "operation_name_is_tool"`，并指向正确的查询命令。
 - **显式输出路径用绝对路径**：`--output`、`--save-as`、`--manifest`、`--report`、`hifs project new <PATH>` 以及请求里的输出/文件路径参数都按绝对本地路径检查；相对路径不会按 cwd 或 workspace 偷偷补全，会得到 `MCP_PATH_NOT_ALLOWED`（`details.reason` 如 `relative_path`）。`--request` / `--operations` 输入文件、`--workspace` 自身可以相对当前目录；批处理里的相对工具路径按清单的 workspace 解析（见「批处理」）。
-- **预演结果有独立判据**：`hifs edit --dry-run` 与 `hifs batch --check` 的 `result.preflight.verdict` 只有 `passed` 表示已通过当前规划器检查；`blocked` 是已知阻断，`incomplete` 是未能证明（不是 passed）。执行决定看 `result.preflight.action`：`execute`（直接提交）、`execute_and_verify`（可提交，按 `unverified_steps` 执行后逐项验证）、`fix_first`（不得提交，先修 `errors[].details.remedies`）。失败时的稳定原因是 `details.reason`，可执行修复在 `details.remedies[]`。
+- **预演结果有独立判据**：`hifs edit --dry-run` 与 `hifs batch --check` 的 `result.preflight.verdict` 只有 `passed` 表示每一步都得到了同一规划器的计划（含显式假设），不代表运行时不会失败；`blocked` 是已知阻断，`incomplete` 是未能证明（不是 passed）。执行决定看 `result.preflight.action`：`execute`（直接提交）、`execute_and_verify`（可提交，按 `unverified_steps` 执行后逐项验证）、`fix_first`（不得提交，先修 `errors[].details.remedies`）。失败时的稳定原因是 `details.reason`，可执行修复在 `details.remedies[]`。
 
 ## 命令参考
 
@@ -221,7 +221,7 @@ hifs edit <PROJECT> --request edit.json
 `--dry-run` 克隆当前时间线并调用与执行相同的 `draft::apply` 规划器，不写工程、缓存或目录，也不改变 revision。成功时结果除 `created_ids` / 各类 receipts 外，还带：
 
 ```json illustrative
-{ "preflight": { "mode": "semantic_preflight", "verdict": "passed", "action": "execute", "checked_steps": 1, "unverified_steps": [] } }
+{ "preflight": { "mode": "semantic_preflight", "verdict": "passed", "action": "execute", "checked_steps": 1, "planned_steps": 0, "assumed_steps": 0, "unverified_steps": [] } }
 ```
 
 失败信封在 `details.reason` 给出稳定原因，在 `details.remedies[]` 给出可直接并入请求的修复。例如参数被禁用时，remedy 的 `kind` 为 `insert_operations_before`，`operation_index` 是原 `operations[]` 的 0 起始下标，`operations` 是完整的 `Operation` 对象；按索引插入后重新 `--dry-run`，再决定是否执行。没有可执行修复时数组为空；`requires_user_confirmation: true` 必须先得到用户确认。
@@ -288,8 +288,8 @@ hifs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] 
 - `--fail-fast`：首个 job 失败（`--check` 下为首个 blocked job）后停止；未执行的 job 标 `skipped:true`（执行路径 `code:"BATCH_SKIPPED"`，`--check` 路径 `reason:"stopped_after_fail_fast"`）。
 - `--skip-blocked`：先按 `--check` 的同一语义预演全部 job；`verdict:"blocked"` 的 job 记 `skipped:true` / `code:"BATCH_SKIPPED"` / `details.reason:"blocked_by_preflight"`（`details.errors[]` 带原错误），其余 job 照常执行；`incomplete` 不跳过。`summary.skipped` 计入被跳过的 job，`ok:false`，退出 6。与 `--check` / `--fail-fast` 互斥。`report.status` 为 `ok` / `partial` / `failed`；0 failed + ≥1 skipped 时顶层 `code` 是 `BATCH_PARTIAL`（message 以 “batch completed:” 开头），只有 `failed > 0` 才是 `BATCH_FAILED`。
 - `--report <PATH>`：把 `hifs-headless-report/1` 另存到该路径。它是裸报告（不是 CLI 信封）：顶层是 `schema` / `ok` / `summary` / `jobs[]`，读 `j.summary` 与 `j.jobs[]`，不要读 `j.result.summary`。
- - `--check`：schema 校验 + 内存语义预演。`hfs_edit` 步骤按顺序复用真实 `draft::apply`；渲染、导出等有外部副作用的步骤不执行，只做 schema 校验并标 `incomplete`。以 `result.preflight.verdict` 与 `result.preflight.action` 判定，不以旧的 `ok` 单独判定；退出码 4 时先看 `action`，不要只看 `ok`。
- - `--check --summary`：只输出决策摘要：删去 `jobs[]` 与 `preflight.unverified_steps[]`，保留 `summary` 计数（`job_verdicts` / `step_verdicts` / `checked_steps` / `unverified_by_reason` / `skipped_jobs`）、`preflight` 与 `errors`。大清单用它把 stdout 压到可截断的规模。
+ - `--check`：schema 校验 + 内存语义预演。`hfs_edit` 步骤按顺序复用真实 `draft::apply`；`hfs_export_audio` 步骤复用执行路径的同一个导出规划器（只做校验与预算，不写盘、不建目录）；`hfs_wait_ready` 不执行，但把它的 postcondition 记为显式假设。其它有外部副作用的步骤不执行，只做 schema 校验并标 `incomplete`。以 `result.preflight.verdict` 与 `result.preflight.action` 判定，不以旧的 `ok` 单独判定；退出码 4 时先看 `action`，不要只看 `ok`。
+ - `--check --summary`：只输出决策摘要：删去 `jobs[]` 与 `preflight.unverified_steps[]`，保留 `summary` 计数（`job_verdicts` / `step_verdicts` / `checked_steps` / `planned_steps` / `assumed_steps` / `unverified_by_reason` / `skipped_jobs`）、`preflight` 与 `errors`。大清单用它把 stdout 压到可截断的规模。
  - `--max-errors <N>`：最多返回 N 条 `errors`；被截断时追加 `errors_truncated: true` 与 `errors_total`。
 
 `<MANIFEST>` 为 `-` 时从 stdin 读。详见「批处理」一节。
@@ -491,8 +491,8 @@ hifs batch flatten.json --jobs 2 --report D:/work/flatten.report.json
 hifs verify flatten.report.json
 ```
 
-- `hifs batch --check` 做 schema 校验和内存语义预演：唯一 id、`input_audio` 可读、占位符、工具名与参数反序列化，然后对 `hfs_edit` 步骤按顺序调用与执行相同的 `draft::apply`。它不执行渲染/导出、不写报告、工程或目录。`result.preflight.verdict` 说明证明完整度，`result.preflight.action` 是执行决定；上面的示例含导出步骤，因此 `--check` 为 `incomplete` / `execute_and_verify`，不是 `passed` / `execute`。有 `blocked` 或 `incomplete` 时退出 4（`code` 分别为 `PREFLIGHT_BLOCKED` / `PREFLIGHT_INCOMPLETE`），`result.errors[]` / `unverified_steps[]` 列出原因；两项的每个条目都同时有 `job`（序号）与 `job_id`（清单 `id`）。`checked_steps` 只统计真正进入 `draft::apply` 语义模拟的 `hfs_edit` 步骤，只读工具步骤与未模拟步骤不计。
-- `--check --summary` 的 `summary` 给出 `job_verdicts` / `step_verdicts` / `checked_steps` / `unverified_by_reason` / `skipped_jobs` 计数并删去 `jobs[]` / `preflight.unverified_steps[]`；`--max-errors N` 截断 `errors[]`（`errors_truncated` / `errors_total`）。
+- `hifs batch --check` 做 schema 校验和内存语义预演：唯一 id、`input_audio` 可读、占位符、工具名与参数反序列化，然后对 `hfs_edit` 步骤按顺序调用与执行相同的 `draft::apply`，对 `hfs_export_audio` 步骤调用与执行相同的导出规划器（`plan_export_audio`：参数、时间窗、预算、路径权限、track 选择与 render-ready 检查），并把 `hfs_wait_ready` 的 postcondition 记为显式假设。它不执行渲染/导出、不写报告、工程或目录（规划器不建目录、不写临时文件）。`result.preflight.verdict` 说明证明完整度，`result.preflight.action` 是执行决定；上面的示例每一步都得到了规划器或显式假设，因此 `--check` 为 `passed` / `execute`。`passed` 只表示每一步都得到了同一规划器的计划（含 `assumed` 步骤），不代表运行时不会失败（磁盘满、编码器错误等）。有 `blocked` 或 `incomplete` 时退出 4（`code` 分别为 `PREFLIGHT_BLOCKED` / `PREFLIGHT_INCOMPLETE`），`result.errors[]` / `unverified_steps[]` 列出原因；两项的每个条目都同时有 `job`（序号）与 `job_id`（清单 `id`）。`checked_steps` 只统计真正进入 `draft::apply` 语义模拟的 `hfs_edit` 步骤；`planned_steps` 统计被规划器接受的步骤（`hfs_export_audio` 与记录假设的 `hfs_wait_ready`）；`assumed_steps` 统计依赖显式假设的步骤（`hfs_wait_ready` 自身与依赖其 postcondition 的导出）。只读工具步骤与未模拟步骤不计。
+- `--check --summary` 的 `summary` 给出 `job_verdicts` / `step_verdicts` / `checked_steps` / `planned_steps` / `assumed_steps` / `unverified_by_reason` / `skipped_jobs` 计数并删去 `jobs[]` / `preflight.unverified_steps[]`；`--max-errors N` 截断 `errors[]`（`errors_truncated` / `errors_total`）。
 - `--check --jobs N` 只改变耗时：`summary` 与逐 job 的顺序与串行一致；`hifs batch` 作用域内的 FCPE 会话池最多 4 个，pitch 分析随 `--jobs` 加速。`--check --fail-fast` 在首个 blocked job 后停止，未执行的 job 在 `jobs[]` 中标 `skipped:true` / `reason:"stopped_after_fail_fast"`（`verdict:"incomplete"`），并计入 `summary.skipped_jobs`。
 - 报告是 `hifs-headless-report/1`：`summary: {jobs, succeeded, failed, skipped}`；每个 job 有 `id`、`ok`、`steps[]`、`outputs[]`（失败时也有，含已产生的输出）、`elapsed_ms`；失败 job 还有 `code` / `message` / `details`。成功 step 的 `StepReport.operation_receipts` 复制该步结果的 `operation_receipts`（`curve_write` / `curve_transform`）：`frame_count` / `end_frame` / `range_sec` / `written_frames` / `skipped_unvoiced_frames` / `frame_period_ms`；`hifs edit --dry-run` 的 `result.operation_receipts` 是同一形状的预测。
 - 默认一个 job 失败不影响其他 job；`--fail-fast` 立即停止，未执行的 job 是 `skipped:true, code:"BATCH_SKIPPED"`（不计入 `failed`）。`--skip-blocked` 的 skipped job 用 `details.reason:"blocked_by_preflight"` 与 `details.errors[]` 区分于 fail-fast 的 `details.reason:"fail_fast"`。

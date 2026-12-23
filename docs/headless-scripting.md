@@ -17,7 +17,7 @@
 
 1. `hifs probe <INPUT>` 读输入头：`duration_sec`、`sample_rate`、`channels`。
 2. 写一份 `hifs-process/1` 配方（见下面的完整示例）。
-3. `hifs process <INPUT> --output <OUTPUT> --recipe <FILE> --check` 预演：读 `result.resolved_vars`、`result.preflight.verdict` 与 `result.errors[]`。
+3. `hifs process <INPUT> --output <OUTPUT> --recipe <FILE> --check` 预演：读 `result.resolved_vars`、`result.preflight.verdict` 与 `result.errors[]`。`hifs process` 编译出的 `hfs_wait_ready` 是显式假设、`hfs_export_audio` 由同一导出规划器检查，所以最小配方通常为 `passed` / `execute`。
 4. 执行 `hifs process <INPUT> --output <OUTPUT> --recipe <FILE>`：成功看外层 `ok`。
 5. 检查 `result.output.clipped` 与 `result.output.peak`（以及 `result.output.peak_guard`）。
 
@@ -28,7 +28,7 @@ hifs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
 - `INPUT` 是音频路径；相对路径按当前目录解析，进程内转成绝对路径。
 - `--output` 必须与输入不同（拒绝原地覆盖）；格式可由扩展名推断。
 - `--recipe` 是 `hifs-process/1` JSON 文件；`-` 从 stdin 读。
-- `--check` 只读预演：不创建工程、临时文件或输出；仍校验输入头、配方、变量与可模拟的 `hfs_edit` 操作。
+- `--check` 只读预演：不创建工程、临时文件或输出；仍校验输入头、配方、变量、可模拟的 `hfs_edit` 操作与 `hfs_export_audio` 导出规划（不写盘、不建目录）。
 - `--overwrite` 是全局单门：输出已存在时默认拒绝（`MCP_OVERWRITE_DENIED`）。
 - `--workspace` / `--allow-read` / `--allow-write` / `--isolated` / `--lang` / `--log-*` 照常生效。
 
@@ -202,7 +202,7 @@ fn   := min | max | clamp | abs | floor | ceil | round | if
 
 - **PATH 没刷新**：安装器已写入 Machine PATH，但安装前启动的终端看不到。重开终端；脚本可用 `where hifs`（Windows）或 `command -v hifs`（bash）先检查，再回退到绝对路径。
 - **`MCP_OVERWRITE_DENIED` / `details.reason: target_exists`**：输出已存在。换一个输出路径，或加全局 `--overwrite`。
-- **`--check` 的 `incomplete`**：`hifs process --check` 里的 `hfs_wait_ready` 与 `hfs_export_audio` 无法模拟，所以通常返回 `PREFLIGHT_INCOMPLETE`、`result.preflight.verdict: "incomplete"`、`action: "execute_and_verify"`，退出码 4。这不是失败：读 `result.preflight`、`result.errors[]` 与 `result.preflight.unverified_steps[]`；执行后按清单逐项核对，不要把它当作 `passed`。
+- **`--check` 的 `incomplete`**：`hifs process --check` 会规划 `hfs_export_audio` 并把 `hfs_wait_ready` 记为显式假设，所以最小配方通常返回 `passed` / `execute`。只有真正未规划的步骤（如 `hfs_render_preview`）才会得到 `PREFLIGHT_INCOMPLETE`、`result.preflight.verdict: "incomplete"`、`action: "execute_and_verify"`，退出码 4。这不是失败：读 `result.preflight`、`result.errors[]` 与 `result.preflight.unverified_steps[]`；执行后按清单逐项核对，不要把它当作 `passed`。`passed` 也只表示每一步都得到了同一规划器的计划（含 `assumed` 步骤），不代表运行时不会失败。
 - **输出削波**：读 `result.output.clipped` 与 `result.output.peak`。`hifs process` 在 `output.clipped > 0` 时在信封 `warnings[]` 中给 `OUTPUT_CLIPPED`（不升级为失败）。可以在配方里设 `output.peak_guard_dbfs`（`-60.0..=0.0`）做一次线性衰减，并读 `result.output.peak_guard`（`target_dbfs` / `peak_before_dbfs` / `peak_after_dbfs` / `applied_gain_db` / `clipped_after`）。
 - **表达式失败**：先看 `details.reason` 的 `batch_var_*`，再按 `details.field` 的 JSON Pointer 找配方字段；`details.remedies` 给出可执行修复。
 - **配方字段拼错**：未知字段会以 `INVALID_ARGUMENT` / `recipe_invalid` 返回，`details.field` 是 JSON Pointer。

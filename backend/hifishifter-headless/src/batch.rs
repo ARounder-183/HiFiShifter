@@ -6,7 +6,7 @@ use crate::request::{request_output_paths, request_overwrite, set_request_overwr
 use crate::session::HeadlessSession;
 use crate::toolcall::editor_request_from_tool;
 use hifishifter_editor_service::draft::Failure;
-use hifishifter_mcp::EditorRequest;
+use hifishifter_mcp::{EditorRequest, WaitTarget};
 use hifishifter_mcp_contract::{PreflightReport, PreflightVerdict, Remedy, UnverifiedStep};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -815,6 +815,8 @@ fn preflight_step_summary(
         "verdict": verdict.as_str(),
         "checked": checked,
         "simulated": simulated,
+        "planned": false,
+        "assumed": false,
     });
     if let Some(code) = code {
         out["code"] = json!(code);
@@ -829,6 +831,12 @@ fn preflight_step_summary(
         out["reason"] = json!(reason);
     }
     out
+}
+
+fn mark_step_planned(mut step: Value, assumed: bool) -> Value {
+    step["planned"] = json!(true);
+    step["assumed"] = json!(assumed);
+    step
 }
 
 fn annotate_failure_details(mut details: Value, job: usize, step: usize, tool: &str) -> Value {
@@ -921,6 +929,8 @@ pub fn check_batch(
                 None,
                 0,
                 0,
+                0,
+                0,
                 Vec::new(),
                 Vec::new(),
                 vec![json!({ "code": error.code, "message": error.message, "details": error.details })],
@@ -937,6 +947,8 @@ pub fn check_batch(
     let outcomes = run_check_jobs(&manifest, &config, &workspace, options.jobs, options.fail_fast);
 
     let mut checked_steps = 0usize;
+    let mut planned_steps = 0usize;
+    let mut assumed_steps = 0usize;
     let mut unverified_steps: Vec<UnverifiedStep> = Vec::new();
     let mut job_summaries: Vec<Value> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
@@ -945,6 +957,8 @@ pub fn check_batch(
         match outcome {
             Some(outcome) => {
                 checked_steps += outcome.checked_steps;
+                planned_steps += outcome.planned_steps;
+                assumed_steps += outcome.assumed_steps;
                 unverified_steps.extend(outcome.unverified_steps);
                 job_summaries.push(outcome.summary);
                 errors.extend(outcome.errors);
@@ -975,6 +989,8 @@ pub fn check_batch(
         Some(workspace_display.as_str()),
         job_count,
         checked_steps,
+        planned_steps,
+        assumed_steps,
         job_summaries,
         unverified_steps,
         errors,
@@ -1040,6 +1056,8 @@ struct CheckJobOutcome {
     errors: Vec<Value>,
     unverified_steps: Vec<UnverifiedStep>,
     checked_steps: usize,
+    planned_steps: usize,
+    assumed_steps: usize,
     verdict: PreflightVerdict,
 }
 
@@ -1053,6 +1071,9 @@ fn check_job(
     let mut errors: Vec<Value> = Vec::new();
     let mut unverified_steps: Vec<UnverifiedStep> = Vec::new();
     let mut checked_steps = 0usize;
+    let mut planned_steps = 0usize;
+    let mut assumed_steps = 0usize;
+    let mut assumed_ready_targets: HashSet<String> = HashSet::new();
     let mut step_summaries: Vec<Value> = Vec::new();
     let mut job_blocked = false;
     let mut job_unverified = false;
@@ -1392,7 +1413,219 @@ fn check_job(
                 | EditorRequest::ListTargets(_)
         );
         match request {
+            EditorRequest::Wait(wait) => {
+                if !state_known {
+                    let reason = "state_depends_on_unverified_step";
+                    unverified_steps.push(UnverifiedStep {
+                        job: Some(job_index),
+                        job_id: Some(job.id.clone()),
+                        step: step_index,
+                        reason: reason.to_string(),
+                    });
+                    step_summaries.push(preflight_step_summary(
+                        step_index,
+                        tool,
+                        PreflightVerdict::Incomplete,
+                        false,
+                        false,
+                        None,
+                        None,
+                        None,
+                        Some(reason),
+                    ));
+                    job_unverified = true;
+                    if let Some(name) = step.save_as.as_deref() {
+                        save_as_names.push(name.to_string());
+                        unknown_save_as.push(name.to_string());
+                    }
+                    continue;
+                }
+                let targets: Vec<String> = wait
+                    .targets
+                    .iter()
+                    .map(|target| match target {
+                        WaitTarget::PitchAnalysis => "pitch_analysis",
+                        WaitTarget::ClipRender => "clip_render",
+                        WaitTarget::GuiView => "gui_view",
+                    })
+                    .map(str::to_owned)
+                    .collect();
+                if targets.is_empty() {
+                    let message = "targets must be non-empty".to_string();
+                    let details = json!({
+                        "job_index": job_index,
+                        "step": step_index,
+                        "tool": tool,
+                        "reason": "invalid_wait_targets",
+                        "remedies": []
+                    });
+                    errors.push(json!({
+                        "code": "INVALID_ARGUMENT",
+                        "message": message,
+                        "details": details,
+                        "job": job_index,
+                        "step": step_index,
+                    }));
+                    step_summaries.push(preflight_step_summary(
+                        step_index,
+                        tool,
+                        PreflightVerdict::Blocked,
+                        false,
+                        false,
+                        Some("INVALID_ARGUMENT"),
+                        Some(&message),
+                        Some(&details),
+                        None,
+                    ));
+                    job_blocked = true;
+                    remaining_reason = Some("blocked_by_earlier_step");
+                    continue;
+                }
+                for target in &targets {
+                    assumed_ready_targets.insert(target.clone());
+                }
+                planned_steps += 1;
+                assumed_steps += 1;
+                let mut summary = preflight_step_summary(
+                    step_index,
+                    tool,
+                    PreflightVerdict::Passed,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+                summary = mark_step_planned(summary, true);
+                summary["assumptions"] = json!({ "targets": targets });
+                step_summaries.push(summary);
+                if let Some(name) = step.save_as.as_deref() {
+                    save_as_names.push(name.to_string());
+                    unknown_save_as.push(name.to_string());
+                }
+            }
+            EditorRequest::ExportAudio(export) => {
+                if !state_known {
+                    let reason = "state_depends_on_unverified_step";
+                    unverified_steps.push(UnverifiedStep {
+                        job: Some(job_index),
+                        job_id: Some(job.id.clone()),
+                        step: step_index,
+                        reason: reason.to_string(),
+                    });
+                    step_summaries.push(preflight_step_summary(
+                        step_index,
+                        tool,
+                        PreflightVerdict::Incomplete,
+                        false,
+                        false,
+                        None,
+                        None,
+                        None,
+                        Some(reason),
+                    ));
+                    job_unverified = true;
+                    if let Some(name) = step.save_as.as_deref() {
+                        save_as_names.push(name.to_string());
+                        unknown_save_as.push(name.to_string());
+                    }
+                    continue;
+                }
+                let Some(current_timeline) = timeline.as_ref() else {
+                    continue;
+                };
+                let current_revision = HeadlessSession::revision_for(current_timeline);
+                let permissions = session.document.control.permissions_snapshot();
+                let protected = hifishifter_editor_service::path_safety::protected_paths(&session);
+                let mut assumed_ready = false;
+                let planned = match hifishifter_editor_service::export::plan_export_audio_with_protected(
+                    current_timeline,
+                    &current_revision,
+                    &permissions,
+                    &protected,
+                    &export,
+                    false,
+                ) {
+                    Ok(plan) => Ok(plan),
+                    Err(failure)
+                        if failure.code == "RENDER_NOT_READY"
+                            && assumed_ready_targets.contains("clip_render") =>
+                    {
+                        assumed_ready = true;
+                        hifishifter_editor_service::export::plan_export_audio_with_protected(
+                            current_timeline,
+                            &current_revision,
+                            &permissions,
+                            &protected,
+                            &export,
+                            true,
+                        )
+                    }
+                    Err(failure) => Err(failure),
+                };
+                match planned {
+                    Ok(plan) => {
+                        planned_steps += 1;
+                        if assumed_ready {
+                            assumed_steps += 1;
+                        }
+                        let mut summary = preflight_step_summary(
+                            step_index,
+                            tool,
+                            PreflightVerdict::Passed,
+                            false,
+                            false,
+                            None,
+                            None,
+                            None,
+                            None,
+                        );
+                        summary = mark_step_planned(summary, assumed_ready);
+                        summary["plan"] = plan.summary();
+                        if assumed_ready {
+                            let mut targets: Vec<String> =
+                                assumed_ready_targets.iter().cloned().collect();
+                            targets.sort();
+                            summary["assumed_ready_targets"] = json!(targets);
+                        }
+                        step_summaries.push(summary);
+                        if let Some(name) = step.save_as.as_deref() {
+                            save_as_names.push(name.to_string());
+                            unknown_save_as.push(name.to_string());
+                        }
+                    }
+                    Err(failure) => {
+                        let value = failure.value();
+                        let (code, message, details) = failure_parts(&value);
+                        let details = annotate_failure_details(details, job_index, step_index, tool);
+                        errors.push(json!({
+                            "code": code,
+                            "message": message,
+                            "details": details,
+                            "job": job_index,
+                            "step": step_index,
+                        }));
+                        step_summaries.push(preflight_step_summary(
+                            step_index,
+                            tool,
+                            PreflightVerdict::Blocked,
+                            false,
+                            false,
+                            Some(&code),
+                            Some(&message),
+                            Some(&details),
+                            None,
+                        ));
+                        job_blocked = true;
+                        remaining_reason = Some("blocked_by_earlier_step");
+                    }
+                }
+            }
             EditorRequest::Edit(edit) => {
+                // Any edit may invalidate the postcondition recorded by an
+                // earlier wait_ready step.
+                assumed_ready_targets.clear();
                 if !state_known {
                     let reason = "state_depends_on_unverified_step";
                     unverified_steps.push(UnverifiedStep {
@@ -1626,6 +1859,7 @@ fn check_job(
                 job_unverified = true;
                 if !tool_preserves_timeline(tool) {
                     state_known = false;
+                    assumed_ready_targets.clear();
                 }
                 if let Some(name) = step.save_as.as_deref() {
                     save_as_names.push(name.to_string());
@@ -1657,7 +1891,15 @@ fn check_job(
     if !job.vars.is_empty() || !resolved_vars.is_empty() {
         summary["resolved_vars"] = json!(resolved_vars);
     }
-    CheckJobOutcome { summary, errors, unverified_steps, checked_steps, verdict: job_verdict }
+    CheckJobOutcome {
+        summary,
+        errors,
+        unverified_steps,
+        checked_steps,
+        planned_steps,
+        assumed_steps,
+        verdict: job_verdict,
+    }
 }
 
 /// Count a verdict field over an iterator of serialized verdict names.
@@ -1686,6 +1928,8 @@ fn finish_check(
     workspace: Option<&str>,
     job_count: usize,
     checked_steps: usize,
+    planned_steps: usize,
+    assumed_steps: usize,
     job_summaries: Vec<Value>,
     unverified_steps: Vec<UnverifiedStep>,
     mut errors: Vec<Value>,
@@ -1712,7 +1956,8 @@ fn finish_check(
         *unverified_by_reason.entry(step.reason.clone()).or_default() += 1;
     }
 
-    let preflight = PreflightReport::new(verdict, checked_steps, unverified_steps);
+    let preflight = PreflightReport::new(verdict, checked_steps, unverified_steps)
+        .with_plan_counts(planned_steps, assumed_steps);
     let mut value = json!({
         "check": true,
         "manifest": manifest,
@@ -1723,6 +1968,8 @@ fn finish_check(
             "job_verdicts": job_verdicts,
             "step_verdicts": step_verdicts,
             "checked_steps": checked_steps,
+            "planned_steps": planned_steps,
+            "assumed_steps": assumed_steps,
             "unverified_by_reason": unverified_by_reason,
             "skipped_jobs": skipped_jobs,
         },
