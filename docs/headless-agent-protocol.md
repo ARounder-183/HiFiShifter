@@ -14,7 +14,7 @@
 
 1. **描述**：运行 `hifs describe`。需要单个 operation 或 query kind 时用对应的 `--operation` / `--query-kind` 查询；输出会被截断时用 `hifs describe --check --brief`（精简投影，带环境检查）。`hifs describe --operation` 只接受 operation kind；MCP 工具名走 `hifs describe --tool <NAME>` 或 `hifs tool schema <NAME>`。
 2. **读取状态**：用 `hifs capabilities <PROJECT>` 查看每个 track 的参数 `writable`、`disabled_reason`、`remedies[]` 与算法；用 `hifs query` 读取时间线、clip、take、MIDI、曲线等当前值；需要文件头信息时用 `hifs probe`。`hifs query --kind curve` 返回 `analysis_pending: true` 时，用 `hifs wait-ready <PROJECT> --target pitch-analysis --track-id <id>` 触发并等待分析，再查询。
-3. **预演**：把候选操作写成一个 operation 数组，运行 `hifs edit <PROJECT> --operations <FILE> --dry-run`；批处理清单运行 `hifs batch <MANIFEST> --check`。
+3. **预演**：把候选操作写成一个 operation 数组，运行 `hifs edit <PROJECT> --operations <FILE> --dry-run`；批处理清单运行 `hifs batch <MANIFEST> --check`。**同进程优先**：能用一个 `hifs batch` / `hifs process` 表达的工作流，不要拆成多次独立 CLI 调用；一次性进程不保留渲染缓存与模型会话。常驻形态已有 `hifs mcp --stdio`，不要另造 worker。
 4. **执行**：看 `result.preflight.action`。`fix_first` 不得提交；`execute` 直接提交；`execute_and_verify` 可以提交，但 `unverified_steps` 是执行后的核对清单，逐项确认前不得报告成功。执行时保留相同的 revision/CAS、路径权限与幂等语义。
 5. **验证**：执行后读取新 revision 和受影响对象；有输出时用 `hifs verify` 检查产物清单，再重新读取状态确认结果。
 

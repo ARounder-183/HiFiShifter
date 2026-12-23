@@ -288,7 +288,7 @@ hifs batch <MANIFEST> [--jobs N] [--fail-fast] [--skip-blocked] [--report PATH] 
 - `--fail-fast`：首个 job 失败（`--check` 下为首个 blocked job）后停止；未执行的 job 标 `skipped:true`（执行路径 `code:"BATCH_SKIPPED"`，`--check` 路径 `reason:"stopped_after_fail_fast"`）。
 - `--skip-blocked`：先按 `--check` 的同一语义预演全部 job；`verdict:"blocked"` 的 job 记 `skipped:true` / `code:"BATCH_SKIPPED"` / `details.reason:"blocked_by_preflight"`（`details.errors[]` 带原错误），其余 job 照常执行；`incomplete` 不跳过。`summary.skipped` 计入被跳过的 job，`ok:false`，退出 6。与 `--check` / `--fail-fast` 互斥。`report.status` 为 `ok` / `partial` / `failed`；0 failed + ≥1 skipped 时顶层 `code` 是 `BATCH_PARTIAL`（message 以 “batch completed:” 开头），只有 `failed > 0` 才是 `BATCH_FAILED`。
 - `--report <PATH>`：把 `hfs-headless-report/1` 另存到该路径。它是裸报告（不是 CLI 信封）：顶层是 `schema` / `ok` / `summary` / `jobs[]`，读 `j.summary` 与 `j.jobs[]`，不要读 `j.result.summary`。
- - `--check`：schema 校验 + 内存语义预演。`hfs_edit` 步骤按顺序复用真实 `draft::apply`；渲染、导出等有外部副作用的步骤不执行，只做 schema 校验并标 `incomplete`。以 `result.preflight.verdict` 与 `result.preflight.action` 判定，不以旧的 `ok` 单独判定。
+ - `--check`：schema 校验 + 内存语义预演。`hfs_edit` 步骤按顺序复用真实 `draft::apply`；渲染、导出等有外部副作用的步骤不执行，只做 schema 校验并标 `incomplete`。以 `result.preflight.verdict` 与 `result.preflight.action` 判定，不以旧的 `ok` 单独判定；退出码 4 时先看 `action`，不要只看 `ok`。
  - `--check --summary`：只输出决策摘要：删去 `jobs[]` 与 `preflight.unverified_steps[]`，保留 `summary` 计数（`job_verdicts` / `step_verdicts` / `checked_steps` / `unverified_by_reason` / `skipped_jobs`）、`preflight` 与 `errors`。大清单用它把 stdout 压到可截断的规模。
  - `--max-errors <N>`：最多返回 N 条 `errors`；被截断时追加 `errors_truncated: true` 与 `errors_total`。
 
@@ -346,7 +346,7 @@ hifs mcp --http 127.0.0.1:9000
 ```
 
 - `--stdio`：stdio 传输（推荐）。
-- `--http <ADDR>`：只接受回环地址（`127.0.0.1` / `::1` / `localhost`）；非回环报 `INVALID_ARGUMENT`。
+- `--http <ADDR>`：只接受回环地址（`127.0.0.1` / `::1` / `localhost`）；非回环报 `INVALID_ARGUMENT`。**没有鉴权**（`ServerAuth::disabled()`）：只在本机使用；要跨机器暴露请用 `--stdio` 或外层反代加鉴权。
 - `--project <PATH>`：启动时打开该工程（只读根，不加入写根）。
 - `--allow-edit`：允许修改工程（默认只读）。
 - `--allow-overwrite`：允许覆盖已有输出。
@@ -563,6 +563,16 @@ hifs completions bash > ~/.local/share/bash-completion/completions/hifs
 ```
 
 zsh：`hifs completions zsh > ~/.zsh/_hifs` 并把 `~/.zsh` 放进 `$fpath`；fish：`hifs completions fish > ~/.config/fish/completions/hifs.fish`。
+
+## 运行模型、并发与共享状态
+
+- **每次 `hifs` 调用都是独立进程**：模型加载与 ONNX Runtime 会话初始化要重付一次；跨进程 `hifs wait-ready` → `hifs render` 不会复用另一进程的渲染缓存（`render` 默认在同一进程里自动做一次同步准备，见 `render`）。能一次完成的工作用同进程的 `hifs batch` / `hifs process`，不要拆成多次独立 CLI 调用；需要常驻时用 `hifs mcp --stdio`，不要另造 worker。
+- **并发上限**：`--jobs` 取值 1..=8；`hifs batch` 作用域内 FCPE 音高分析会话池最多 4 个（进程默认 1 个），所以 `--check` 也随 `--jobs` 加速。
+- **进程级共享状态**：UiSettings 与 stretch overrides 在进程内共享；同一批作业不要混用不同工程设置。需要严格复现时加 `--isolated`（忽略用户 UiSettings，用代码默认值）。
+- **无播放 / 试听**：`hfs_transport` / `hfs_editor_view` 在 headless 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`；听感验收仍需 App 或 DAW。
+- **`hifs mcp --http` 没有鉴权**：只允许回环地址，`ServerAuth::disabled()`；只在本机使用，要跨机器暴露请用 `--stdio` 或外层反代加鉴权。
+- **显式输出路径必须绝对路径**：不会按 cwd 或 workspace 补全（`MCP_PATH_NOT_ALLOWED` / `details.reason: "relative_path"`）。这是用确定性换来的取舍。
+- **退出码 4 不是「失败」**：读 `result.preflight.action` —— `execute` 直接提交；`execute_and_verify` 可以执行，执行后逐项核对 `unverified_steps`；`fix_first` 才必须修复。不要只看 `ok`。
 
 ## 与 App MCP 的关系
 
