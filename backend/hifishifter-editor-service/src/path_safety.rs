@@ -6,7 +6,7 @@
 //! a same-directory temporary file and only then published.
 
 use super::draft::Failure;
-use crate::control::McpControl;
+use crate::control::{McpControl, McpPermissions};
 use crate::host::EditorHost;
 use hifishifter_mcp::McpErrorCode;
 use serde_json::json;
@@ -358,6 +358,30 @@ pub fn is_allowed(
     Ok(None)
 }
 
+/// Write roots for a permission snapshot without creating the private root.
+/// Used by the read-only export planner, which must not touch the filesystem.
+fn allowed_roots_for_permissions(permissions: &McpPermissions) -> Vec<PathBuf> {
+    let mut roots = vec![private_root()];
+    roots.extend(permissions.file_roots.iter().cloned());
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+fn read_allowed_roots_for_permissions(permissions: &McpPermissions) -> Vec<PathBuf> {
+    let mut roots = allowed_roots_for_permissions(permissions);
+    roots.extend(permissions.read_only_roots.iter().cloned());
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+fn is_allowed_in_roots(roots: &[PathBuf], candidate: &Path) -> bool {
+    roots
+        .iter()
+        .any(|root| path_boundary_contains(root, candidate))
+}
+
 /// Roots that may be read: writable roots plus the read-only roots.
 pub fn read_allowed_roots(control: &McpControl) -> Result<Vec<PathBuf>, Failure> {
     let mut roots = allowed_roots(control)?;
@@ -427,17 +451,16 @@ fn path_not_allowed(control: &McpControl, candidate: &Path, label: &str) -> Fail
     }))
 }
 
-pub fn protected_paths(state: &dyn EditorHost) -> Vec<PathBuf> {
+/// Paths that must never be overwritten: the active project and every source
+/// media file referenced by the timeline.
+pub fn protected_paths_from_timeline(
+    timeline: &hifishifter_kernel::state::TimelineState,
+    project_path: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Some(path) = state.project().lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .path
-        .clone()
-    {
-        paths.push(PathBuf::from(path));
+    if let Some(path) = project_path {
+        paths.push(path.to_path_buf());
     }
-    let timeline = state.timeline().lock()
-        .unwrap_or_else(|error| error.into_inner());
     for clip in &timeline.clips {
         if let Some(path) = clip.source_path.as_deref() {
             paths.push(PathBuf::from(path));
@@ -460,6 +483,19 @@ pub fn protected_paths(state: &dyn EditorHost) -> Vec<PathBuf> {
         .collect()
 }
 
+pub fn protected_paths(state: &dyn EditorHost) -> Vec<PathBuf> {
+    let project_path = state
+        .project()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .path
+        .clone()
+        .map(PathBuf::from);
+    let timeline = state.timeline().lock()
+        .unwrap_or_else(|error| error.into_inner());
+    protected_paths_from_timeline(&timeline, project_path.as_deref())
+}
+
 fn same_path(left: &Path, right: &Path) -> bool {
     let left_text = path_string(left);
     let right_text = path_string(right);
@@ -473,9 +509,9 @@ fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-pub fn ensure_not_protected(state: &dyn EditorHost, candidate: &Path) -> Result<(), Failure> {
-    for protected in protected_paths(state) {
-        if same_path(&protected, candidate) {
+fn ensure_not_protected_paths(candidate: &Path, protected: &[PathBuf]) -> Result<(), Failure> {
+    for path in protected {
+        if same_path(path, candidate) {
             return Err(Failure::new(
                 McpErrorCode::McpOverwriteDenied.as_str(),
                 format!(
@@ -492,22 +528,46 @@ pub fn ensure_not_protected(state: &dyn EditorHost, candidate: &Path) -> Result<
     Ok(())
 }
 
-/// Run the authorization, protection, overwrite and directory-creation checks
-/// for an already-canonical output candidate.
-fn validate_output_candidate(
-    state: &dyn EditorHost,
-    control: &McpControl,
+pub fn ensure_not_protected(state: &dyn EditorHost, candidate: &Path) -> Result<(), Failure> {
+    ensure_not_protected_paths(candidate, &protected_paths(state))
+}
+
+fn path_not_allowed_roots(candidate: &Path, label: &str, roots: &[PathBuf]) -> Failure {
+    let roots: Vec<String> = roots.iter().map(|root| path_string(root)).collect();
+    Failure::new(
+        McpErrorCode::McpPathNotAllowed.as_str(),
+        format!(
+            "{label} '{}' is outside the user-authorized MCP file roots",
+            path_string(candidate)
+        ),
+    )
+    .with_details(json!({
+        "path": path_string(candidate),
+        "allowed_roots": roots,
+        "next_action": "Ask the user to add this folder under Options > Agent MCP > Allowed folders, or choose a path inside an allowed root."
+    }))
+}
+
+/// The pure, permission-only half of output validation. It never creates a
+/// directory or writes a byte; callers that need the side effect call
+/// `ensure_allowed_output` after this check.
+fn validate_output_candidate_inner(
     candidate: &ResolvedPath,
     label: &str,
     requested_overwrite: bool,
+    allowed: bool,
+    allowed_roots: &[PathBuf],
+    protected: &[PathBuf],
+    allow_overwrite: bool,
+    create_parent: bool,
 ) -> Result<(), Failure> {
-    if is_allowed(control, candidate.io())?.is_none() {
-        return Err(path_not_allowed(control, candidate.io(), label));
+    if !allowed {
+        return Err(path_not_allowed_roots(candidate.io(), label, allowed_roots));
     }
-    ensure_not_protected(state, candidate.io())?;
+    ensure_not_protected_paths(candidate.io(), protected)?;
     if let Ok(metadata) = fs::symlink_metadata(candidate.io()) {
         if is_reparse_point(&metadata) {
-            return Err(path_not_allowed(control, candidate.io(), label));
+            return Err(path_not_allowed_roots(candidate.io(), label, allowed_roots));
         }
         if metadata.is_dir() {
             return Err(Failure::new(
@@ -526,7 +586,7 @@ fn validate_output_candidate(
                 "overwrite": false
             })));
         }
-        if !control.permissions_snapshot().allow_overwrite {
+        if !allow_overwrite {
             return Err(Failure::new(
                 McpErrorCode::McpOverwriteDenied.as_str(),
                 "overwriting existing files is disabled in Options > Agent MCP",
@@ -537,19 +597,45 @@ fn validate_output_candidate(
             })));
         }
     }
-    if let Some(parent) = candidate.io().parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            Failure::new(
-                McpErrorCode::IoError.as_str(),
-                format!(
-                    "cannot create output directory '{}': {error}",
-                    path_string(parent)
-                ),
-            )
-        })?;
-        reject_symlink_metadata(parent)?;
+    if create_parent {
+        if let Some(parent) = candidate.io().parent() {
+            fs::create_dir_all(parent).map_err(|error| {
+                Failure::new(
+                    McpErrorCode::IoError.as_str(),
+                    format!(
+                        "cannot create output directory '{}': {error}",
+                        path_string(parent)
+                    ),
+                )
+            })?;
+            reject_symlink_metadata(parent)?;
+        }
     }
     Ok(())
+}
+
+/// Run the authorization, protection, overwrite and directory-creation checks
+/// for an already-canonical output candidate.
+fn validate_output_candidate(
+    state: &dyn EditorHost,
+    control: &McpControl,
+    candidate: &ResolvedPath,
+    label: &str,
+    requested_overwrite: bool,
+) -> Result<(), Failure> {
+    let allowed = is_allowed(control, candidate.io())?.is_some();
+    let roots = read_allowed_roots(control)?;
+    let protected = protected_paths(state);
+    validate_output_candidate_inner(
+        candidate,
+        label,
+        requested_overwrite,
+        allowed,
+        &roots,
+        &protected,
+        control.permissions_snapshot().allow_overwrite,
+        true,
+    )
 }
 
 pub fn ensure_allowed_output(
@@ -609,6 +695,64 @@ pub fn ensure_allowed_directory(
             McpErrorCode::InvalidArgument.as_str(),
             format!("{label} must be a directory"),
         ));
+    }
+    Ok(candidate)
+}
+
+/// Pure output authorization check for the read-only export planner.
+pub fn check_allowed_output(
+    permissions: &McpPermissions,
+    protected: &[PathBuf],
+    raw: &str,
+    label: &str,
+    requested_overwrite: bool,
+) -> Result<ResolvedPath, Failure> {
+    let candidate = canonical_candidate(raw)?;
+    let write_roots = allowed_roots_for_permissions(permissions);
+    let allowed = is_allowed_in_roots(&write_roots, candidate.io());
+    let error_roots = read_allowed_roots_for_permissions(permissions);
+    validate_output_candidate_inner(
+        &candidate,
+        label,
+        requested_overwrite,
+        allowed,
+        &error_roots,
+        protected,
+        permissions.allow_overwrite,
+        false,
+    )?;
+    Ok(candidate)
+}
+
+/// Pure directory authorization check for the read-only export planner.
+pub fn check_allowed_directory(
+    permissions: &McpPermissions,
+    raw: &str,
+    label: &str,
+) -> Result<ResolvedPath, Failure> {
+    let candidate = canonical_candidate(raw)?;
+    let write_roots = allowed_roots_for_permissions(permissions);
+    if !is_allowed_in_roots(&write_roots, candidate.io()) {
+        return Err(path_not_allowed_roots(
+            candidate.io(),
+            label,
+            &read_allowed_roots_for_permissions(permissions),
+        ));
+    }
+    if let Ok(metadata) = fs::symlink_metadata(candidate.io()) {
+        if is_reparse_point(&metadata) {
+            return Err(path_not_allowed_roots(
+                candidate.io(),
+                label,
+                &read_allowed_roots_for_permissions(permissions),
+            ));
+        }
+        if !metadata.is_dir() {
+            return Err(Failure::new(
+                McpErrorCode::InvalidArgument.as_str(),
+                format!("{label} must be a directory"),
+            ));
+        }
     }
     Ok(candidate)
 }

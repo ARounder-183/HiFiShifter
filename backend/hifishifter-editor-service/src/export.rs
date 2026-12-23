@@ -299,22 +299,18 @@ fn wav_should_stream(format: AudioExportFormat, requested_bytes: u64) -> bool {
 
 fn render_audio_atomic(
     state: &dyn EditorHost,
-    control: &super::McpControl,
     timeline: &TimelineState,
-    output: &Path,
+    target: &path_safety::ResolvedPath,
     start_sec: f64,
     end_sec: f64,
     sample_rate: u32,
     apply_pitch_edit: bool,
     overwrite: bool,
     format: AudioExportFormat,
-    quality: Option<&AudioExportQuality>,
+    output_spec: &crate::encode::OutputSpec,
     peak_guard_dbfs: Option<f64>,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<RenderedWav, Failure> {
-    let raw = path_safety::path_string(output);
-    let target =
-        path_safety::ensure_allowed_output(state, control, &raw, "output_path", overwrite)?;
     if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return Err(Failure::new(
             "MCP_CANCELLED",
@@ -334,7 +330,7 @@ fn render_audio_atomic(
                 sample_rate,
                 apply_pitch_edit,
                 overwrite,
-                quality,
+                output_spec,
                 peak_guard_dbfs,
                 cancel,
             );
@@ -358,7 +354,7 @@ fn render_audio_atomic(
         end_sec: Some(end_sec),
         stretch: crate::time_stretch::resolved_external_stretch_algorithm(),
         apply_pitch_edit,
-        output: build_output_spec(format, quality)?,
+        output: output_spec.clone(),
         quality_preset: crate::mixdown::QualityPreset::Export,
         cancel_flag: cancel.cloned(),
         progress: None,
@@ -406,7 +402,7 @@ fn render_audio_atomic(
     }
     path_safety::publish_temp_path(state, target.io(), temp_path, overwrite)?;
     Ok(RenderedWav {
-        path: target,
+        path: target.clone(),
         bytes,
         sha256,
         channels: mix_result.channels,
@@ -521,7 +517,7 @@ fn render_wav_streaming_target(
     sample_rate: u32,
     apply_pitch_edit: bool,
     overwrite: bool,
-    quality: Option<&AudioExportQuality>,
+    output_spec: &crate::encode::OutputSpec,
     peak_guard_dbfs: Option<f64>,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<RenderedWav, Failure> {
@@ -531,7 +527,7 @@ fn render_wav_streaming_target(
         .ok_or_else(|| Failure::new("SAVE_FAILED", "missing parent directory"))?;
     let total_frames =
         preview::pcm_budget_bytes(start_sec, end_sec, sample_rate, "export_audio")?.0;
-    let final_spec = build_output_spec(AudioExportFormat::Wav, quality)?;
+    let final_spec = output_spec.clone();
     let channels = if final_spec.channel_mode == crate::encode::ChannelMode::Mono {
         1u16
     } else {
@@ -740,11 +736,100 @@ fn render_wav_streaming_target(
     })
 }
 
-pub fn execute_export(
-    host: &dyn EditorHost,
-    request: ExportAudioRequest,
-    cancel: Option<&Arc<AtomicBool>>,
-) -> Result<Value, Failure> {
+#[derive(Debug, Clone)]
+pub struct ExportAudioPlan {
+    pub snapshot_revision: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub sample_rate: u32,
+    pub format: AudioExportFormat,
+    pub apply_pitch_edit: bool,
+    pub track_ids: Vec<String>,
+    pub excluded_tracks: Vec<Value>,
+    pub missing_media: Vec<String>,
+    pub frames: u64,
+    pub estimated_bytes: Option<u64>,
+    pub output_path: String,
+    pub split_paths: Vec<String>,
+    pub overwrite: bool,
+    pub warnings: Vec<Value>,
+    pub(crate) output: path_safety::ResolvedPath,
+    pub(crate) project_copy_path: Option<path_safety::ResolvedPath>,
+    pub(crate) split_dir: Option<path_safety::ResolvedPath>,
+    pub(crate) collect_media_dir: Option<path_safety::ResolvedPath>,
+    pub(crate) project_media_dir: Option<path_safety::ResolvedPath>,
+    pub(crate) split_targets: Vec<(String, path_safety::ResolvedPath)>,
+    pub(crate) selected: TimelineState,
+    pub(crate) snapshot: TimelineState,
+    pub(crate) participating: Vec<String>,
+    pub(crate) output_spec: crate::encode::OutputSpec,
+    pub(crate) request: ExportAudioRequest,
+}
+
+impl ExportAudioPlan {
+    /// A serializable summary for the batch preflight step. Internal handles
+    /// (resolved paths, cloned timelines) stay in the Rust value.
+    pub fn summary(&self) -> Value {
+        json!({
+            "snapshot_revision": self.snapshot_revision,
+            "start_sec": self.start_sec,
+            "end_sec": self.end_sec,
+            "sample_rate": self.sample_rate,
+            "format": self.format,
+            "apply_pitch_edit": self.apply_pitch_edit,
+            "track_ids": self.track_ids,
+            "excluded_tracks": self.excluded_tracks,
+            "missing_media": self.missing_media,
+            "frames": self.frames,
+            "estimated_bytes": self.estimated_bytes,
+            "output_path": self.output_path,
+            "split_paths": self.split_paths,
+            "overwrite": self.overwrite,
+            "warnings": self.warnings,
+        })
+    }
+}
+
+fn estimated_wav_bytes(frames: u64, spec: &crate::encode::OutputSpec) -> u64 {
+    let channels = match spec.channel_mode {
+        crate::encode::ChannelMode::Mono => 1u64,
+        crate::encode::ChannelMode::Stereo => 2u64,
+    };
+    let bytes_per_sample = match spec.wav.bit_depth {
+        crate::encode::WavBitDepth::I16 => 2u64,
+        crate::encode::WavBitDepth::I24 => 3u64,
+        crate::encode::WavBitDepth::F32 => 4u64,
+    };
+    frames
+        .saturating_mul(channels)
+        .saturating_mul(bytes_per_sample)
+        .saturating_add(44)
+}
+
+/// The pure, side-effect-free export planner shared by execution and
+/// `hifs batch --check`. The protected-path set defaults to the timeline's
+/// source media; execution passes the active project path as well.
+pub fn plan_export_audio(
+    timeline: &TimelineState,
+    revision: &str,
+    permissions: &crate::McpPermissions,
+    request: &ExportAudioRequest,
+) -> Result<ExportAudioPlan, Failure> {
+    let protected = path_safety::protected_paths_from_timeline(timeline, None);
+    plan_export_audio_with_protected(timeline, revision, permissions, &protected, request, false)
+}
+
+/// Planner entry used by callers that already have the active project path.
+/// `assume_render_ready` is the explicit batch-preflight assumption: it skips
+/// only the readiness guard, never any request, path or budget validation.
+pub fn plan_export_audio_with_protected(
+    timeline: &TimelineState,
+    revision: &str,
+    permissions: &crate::McpPermissions,
+    protected_paths: &[PathBuf],
+    request: &ExportAudioRequest,
+    assume_render_ready: bool,
+) -> Result<ExportAudioPlan, Failure> {
     if let Some(target) = request.peak_guard_dbfs {
         if !target.is_finite() || !(-60.0..=0.0).contains(&target) {
             return Err(Failure::new(
@@ -831,7 +916,7 @@ pub fn execute_export(
             "supported_sample_rates": hifishifter_kernel::encode::MP3_SAMPLE_RATES
         })));
     }
-    let (_, requested_pcm_bytes) = preview::pcm_budget_bytes(
+    let (frames, requested_pcm_bytes) = preview::pcm_budget_bytes(
         request.start_sec,
         request.end_sec,
         sample_rate,
@@ -845,12 +930,8 @@ pub fn execute_export(
             "export_audio",
         )?;
     }
-    let state = host;
-    let control = host.control();
-    let instance = &control.instance_id;
-    let (snapshot, revision) = snapshot_and_stamp(state, instance);
     if let Some(expected) = &request.expected_revision {
-        if revision != *expected {
+        if revision != expected {
             return Err(Failure::new(
                 McpErrorCode::RevisionConflict.as_str(),
                 "The project changed; fixed-snapshot export refused. Read context and retry.",
@@ -858,26 +939,20 @@ pub fn execute_export(
             .with_details(json!({ "current_revision": revision })));
         }
     }
-    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        return Err(Failure::new(
-            "MCP_CANCELLED",
-            "export cancelled before snapshot setup",
-        ));
-    }
-    let output = path_safety::ensure_allowed_output(
-        state,
-        control,
-        &output_raw.to_string_lossy(),
+    let output = path_safety::check_allowed_output(
+        permissions,
+        protected_paths,
+        &path_safety::path_string(&output_raw),
         "output_path",
         overwrite,
     )?;
     let project_copy_path = match &request.project_copy_path {
         Some(raw) => {
             let path = validate_project_copy_path(raw)?;
-            Some(path_safety::ensure_allowed_output(
-                state,
-                control,
-                &path.to_string_lossy(),
+            Some(path_safety::check_allowed_output(
+                permissions,
+                protected_paths,
+                &path_safety::path_string(&path),
                 "project_copy_path",
                 overwrite,
             )?)
@@ -886,95 +961,66 @@ pub fn execute_export(
     };
     let apply_pitch_edit = request.apply_pitch_edit.unwrap_or(true);
     let (effective_track_ids, excluded_tracks) =
-        preview::resolve_track_selection(&snapshot, &track_ids, request.track_selection.as_ref())?;
+        preview::resolve_track_selection(timeline, &track_ids, request.track_selection.as_ref())?;
     let track_ids = effective_track_ids;
-    let mut selected = snapshot.clone();
+    let mut selected = timeline.clone();
     let participating = preview::isolate_preview_tracks(&mut selected, &track_ids)?;
     let missing = missing_media(&selected);
-    if apply_pitch_edit {
+    if apply_pitch_edit && !assume_render_ready {
         crate::render_guard::require_render_ready(
             &selected,
             Some((request.start_sec, request.end_sec)),
         )?;
     }
     let split_dir = match &request.split_tracks_dir {
-        Some(raw) => Some(path_safety::ensure_allowed_directory(
-            control,
+        Some(raw) => Some(path_safety::check_allowed_directory(
+            permissions,
             raw,
             "split_tracks_dir",
         )?),
         None => None,
     };
-    let mut media_map = HashMap::new();
-    let mut collected = Vec::new();
-    if let Some(raw) = &request.collect_media_dir {
-        let dir = path_safety::ensure_allowed_directory(control, raw, "collect_media_dir")?;
-        collected.extend(copy_media_paths(
-            state,
-            control,
-            selected_media_sources(&selected),
-            &dir,
-            &mut media_map,
-            overwrite,
-        )?);
-    }
-    let mut project_media_dir = None;
-    if let Some(copy_path) = &project_copy_path {
-        let media_dir = match &request.collect_media_dir {
-            Some(raw) => path_safety::ensure_allowed_directory(control, raw, "collect_media_dir")?,
-            None => {
-                let stem = copy_path
-                    .io()
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .unwrap_or("project");
-                let dir = copy_path
-                    .io()
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join(format!("{stem}_media"));
-                path_safety::ensure_allowed_directory(
-                    control,
-                    &dir.to_string_lossy(),
-                    "project media directory",
-                )?
-            }
-        };
-        collected.extend(copy_media_paths(
-            state,
-            control,
-            project_media_sources(&snapshot),
-            &media_dir,
-            &mut media_map,
-            overwrite,
-        )?);
-        project_media_dir = Some(media_dir);
-    }
-
-    let rendered = render_audio_atomic(
-        state,
-        control,
-        &selected,
-        output.io(),
-        request.start_sec,
-        request.end_sec,
-        sample_rate,
-        apply_pitch_edit,
-        overwrite,
-        export_format,
-        request.quality.as_ref(),
-        request.peak_guard_dbfs,
-        cancel,
-    )?;
-    let mut split_files = Vec::new();
-    if let Some(dir) = split_dir {
-        let mut track_ids_for_split: Vec<String> = snapshot
+    let collect_media_dir = match &request.collect_media_dir {
+        Some(raw) => Some(path_safety::check_allowed_directory(
+            permissions,
+            raw,
+            "collect_media_dir",
+        )?),
+        None => None,
+    };
+    let project_media_dir = if let Some(copy_path) = &project_copy_path {
+        if let Some(dir) = &collect_media_dir {
+            Some(dir.clone())
+        } else {
+            let stem = copy_path
+                .io()
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("project");
+            let dir = copy_path
+                .io()
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(format!("{stem}_media"));
+            Some(path_safety::check_allowed_directory(
+                permissions,
+                &path_safety::path_string(&dir),
+                "project media directory",
+            )?)
+        }
+    } else {
+        None
+    };
+    let mut split_paths = Vec::new();
+    let mut split_targets = Vec::new();
+    if let Some(dir) = &split_dir {
+        let mut track_ids_for_split: Vec<String> = timeline
             .tracks
             .iter()
             .filter(|track| {
                 track_ids.contains(&track.id)
                     || (track.parent_id.is_some()
-                        && snapshot
+                        && timeline
                             .resolve_root_track_id(&track.id)
                             .is_some_and(|root| track_ids.contains(&root)))
             })
@@ -988,56 +1034,216 @@ pub fn execute_export(
             ));
         }
         for (index, track_id) in track_ids_for_split.iter().enumerate() {
-            let mut one = snapshot.clone();
-            preview::isolate_preview_tracks(&mut one, std::slice::from_ref(track_id))?;
-            for clip in &mut one.clips {
-                if clip.track_id != *track_id {
-                    clip.muted = true;
-                }
-            }
             let safe: String = track_id
                 .chars()
                 .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
                 .collect();
             let path = dir.io().join(format!("{index:02}_{safe}.{}", export_format.extension()));
-            let rendered = render_audio_atomic(
-                state,
-                control,
-                &one,
-                &path,
-                request.start_sec,
-                request.end_sec,
-                sample_rate,
-                apply_pitch_edit,
+            let target = path_safety::check_allowed_output(
+                permissions,
+                protected_paths,
+                &path_safety::path_string(&path),
+                "output_path",
                 overwrite,
-                export_format,
-                request.quality.as_ref(),
-                request.peak_guard_dbfs,
-                cancel,
             )?;
-            split_files.push(json!({
-                "track_id": track_id,
-                "output_path": rendered.path.display(),
-                "bytes": rendered.bytes,
-                "sha256": rendered.sha256,
-                "format": export_format,
-                "sample_rate": sample_rate,
-                "channels": rendered.channels,
-                "frames": rendered.samples,
-                "pitch_edit_application": rendered.pitch_edit_application,
-                "warnings": crate::render_guard::output_warnings(
-                    &rendered.pitch_edit_application,
-                    rendered.peak,
-                    rendered.clipped,
-                ),
-            }));
+            split_paths.push(target.display().to_string());
+            split_targets.push((track_id.clone(), target));
         }
     }
-    let last_clip = selected
+    let output_spec = build_output_spec(export_format, request.quality.as_ref())?;
+    let estimated_bytes = (export_format == AudioExportFormat::Wav)
+        .then(|| estimated_wav_bytes(frames, &output_spec));
+    Ok(ExportAudioPlan {
+        snapshot_revision: revision.to_string(),
+        start_sec: request.start_sec,
+        end_sec: request.end_sec,
+        sample_rate,
+        format: export_format,
+        apply_pitch_edit,
+        track_ids,
+        excluded_tracks,
+        missing_media: missing,
+        frames,
+        estimated_bytes,
+        output_path: output.display().to_string(),
+        split_paths,
+        overwrite,
+        warnings: Vec::new(),
+        output,
+        project_copy_path,
+        split_dir,
+        collect_media_dir,
+        project_media_dir,
+        split_targets,
+        selected,
+        snapshot: timeline.clone(),
+        participating,
+        output_spec,
+        request: request.clone(),
+    })
+}
+
+fn ensure_plan_directory(
+    path: &path_safety::ResolvedPath,
+    label: &str,
+) -> Result<(), Failure> {
+    fs::create_dir_all(path.io()).map_err(|error| {
+        Failure::new(
+            McpErrorCode::IoError.as_str(),
+            format!("cannot create {label} '{}': {error}", path.display()),
+        )
+    })
+}
+
+fn ensure_plan_parent(
+    path: &path_safety::ResolvedPath,
+    label: &str,
+) -> Result<(), Failure> {
+    if let Some(parent) = path.io().parent() {
+        fs::create_dir_all(parent).map_err(|error| {
+            Failure::new(
+                McpErrorCode::IoError.as_str(),
+                format!(
+                    "cannot create {label} parent '{}': {error}",
+                    path_safety::path_string(parent)
+                ),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+pub fn execute_export(
+    host: &dyn EditorHost,
+    request: ExportAudioRequest,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<Value, Failure> {
+    let state = host;
+    let control = host.control();
+    let instance = &control.instance_id;
+    let (snapshot, revision) = snapshot_and_stamp(state, instance);
+    let permissions = control.permissions_snapshot();
+    let protected = path_safety::protected_paths(state);
+    let plan = plan_export_audio_with_protected(
+        &snapshot,
+        &revision,
+        &permissions,
+        &protected,
+        &request,
+        false,
+    )?;
+    execute_export_plan(host, plan, cancel)
+}
+
+fn execute_export_plan(
+    host: &dyn EditorHost,
+    plan: ExportAudioPlan,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<Value, Failure> {
+    let state = host;
+    let control = host.control();
+    let instance = &control.instance_id;
+
+    if let Some(dir) = &plan.split_dir {
+        ensure_plan_directory(dir, "split_tracks_dir")?;
+    }
+    if let Some(dir) = &plan.collect_media_dir {
+        ensure_plan_directory(dir, "collect_media_dir")?;
+    }
+    if let Some(dir) = &plan.project_media_dir {
+        ensure_plan_directory(dir, "project media directory")?;
+    }
+    ensure_plan_parent(&plan.output, "output_path")?;
+
+    let mut media_map = HashMap::new();
+    let mut collected = Vec::new();
+    if let Some(dir) = &plan.collect_media_dir {
+        collected.extend(copy_media_paths(
+            state,
+            control,
+            selected_media_sources(&plan.selected),
+            dir,
+            &mut media_map,
+            plan.overwrite,
+        )?);
+    }
+    if plan.project_copy_path.is_some() {
+        let media_dir = plan.project_media_dir.as_ref().ok_or_else(|| {
+            Failure::new(
+                McpErrorCode::SaveFailed.as_str(),
+                "project copy plan is missing its media directory",
+            )
+        })?;
+        collected.extend(copy_media_paths(
+            state,
+            control,
+            project_media_sources(&plan.snapshot),
+            media_dir,
+            &mut media_map,
+            plan.overwrite,
+        )?);
+    }
+
+    let rendered = render_audio_atomic(
+        state,
+        &plan.selected,
+        &plan.output,
+        plan.start_sec,
+        plan.end_sec,
+        plan.sample_rate,
+        plan.apply_pitch_edit,
+        plan.overwrite,
+        plan.format,
+        &plan.output_spec,
+        plan.request.peak_guard_dbfs,
+        cancel,
+    )?;
+    let mut split_files = Vec::new();
+    for (track_id, target) in &plan.split_targets {
+        let mut one = plan.snapshot.clone();
+        preview::isolate_preview_tracks(&mut one, std::slice::from_ref(track_id))?;
+        for clip in &mut one.clips {
+            if clip.track_id != *track_id {
+                clip.muted = true;
+            }
+        }
+        let rendered = render_audio_atomic(
+            state,
+            &one,
+            target,
+            plan.start_sec,
+            plan.end_sec,
+            plan.sample_rate,
+            plan.apply_pitch_edit,
+            plan.overwrite,
+            plan.format,
+            &plan.output_spec,
+            plan.request.peak_guard_dbfs,
+            cancel,
+        )?;
+        split_files.push(json!({
+            "track_id": track_id,
+            "output_path": rendered.path.display(),
+            "bytes": rendered.bytes,
+            "sha256": rendered.sha256,
+            "format": plan.format,
+            "sample_rate": plan.sample_rate,
+            "channels": rendered.channels,
+            "frames": rendered.samples,
+            "pitch_edit_application": rendered.pitch_edit_application,
+            "warnings": crate::render_guard::output_warnings(
+                &rendered.pitch_edit_application,
+                rendered.peak,
+                rendered.clipped,
+            ),
+        }));
+    }
+    let last_clip = plan
+        .selected
         .clips
         .iter()
         .filter(|clip| {
-            clip.start_sec < request.end_sec && clip.start_sec + clip.length_sec > request.start_sec
+            clip.start_sec < plan.end_sec && clip.start_sec + clip.length_sec > plan.start_sec
         })
         .max_by(|a, b| {
             (a.start_sec + a.length_sec)
@@ -1051,24 +1257,24 @@ pub fn execute_export(
                 "end_sec": clip.start_sec + clip.length_sec,
             })
         });
-    let last_word = match (&request.library_id, &request.phrase_ids) {
+    let last_word = match (&plan.request.library_id, &plan.request.phrase_ids) {
         (Some(library_id), Some(phrase_ids)) if !phrase_ids.is_empty() => {
             last_word_from_library(host, library_id, phrase_ids)
         }
         _ => None,
     };
-    let project_copy = if let Some(copy_path) = &project_copy_path {
-        if current_revision(state, instance) != revision {
+    let project_copy = if let Some(copy_path) = &plan.project_copy_path {
+        if current_revision(state, instance) != plan.snapshot_revision {
             return Err(Failure::new(
                 McpErrorCode::RevisionConflict.as_str(),
                 "project changed while exporting; project copy refused",
             ));
         }
-        write_project_copy(state, control, copy_path, &media_map, overwrite)?;
+        write_project_copy(state, control, copy_path, &media_map, plan.overwrite)?;
         Some(json!({
             "path": copy_path.display(),
-            "media_dir": project_media_dir.as_ref().map(|dir| dir.display().to_string()),
-            "snapshot_revision": revision,
+            "media_dir": plan.project_media_dir.as_ref().map(|dir| dir.display().to_string()),
+            "snapshot_revision": plan.snapshot_revision,
         }))
     } else {
         None
@@ -1078,27 +1284,28 @@ pub fn execute_export(
         rendered.peak,
         rendered.clipped,
     );
-    let peak_guard = request
+    let peak_guard = plan
+        .request
         .peak_guard_dbfs
         .map(|target_dbfs| peak_guard_receipt(target_dbfs, &rendered));
     let mut result = json!({
         "ok": true,
-        "snapshot_revision": revision,
-        "start_sec": request.start_sec,
-        "end_sec": request.end_sec,
-        "sample_rate": sample_rate,
+        "snapshot_revision": plan.snapshot_revision,
+        "start_sec": plan.start_sec,
+        "end_sec": plan.end_sec,
+        "sample_rate": plan.sample_rate,
         "channels": rendered.channels,
-        "format": export_format,
-        "quality": request.quality,
-        "duration_sec": request.end_sec - request.start_sec,
+        "format": plan.format,
+        "quality": plan.request.quality,
+        "duration_sec": plan.end_sec - plan.start_sec,
         "output_path": rendered.path.display(),
         "bytes_written": rendered.bytes,
         "sha256": rendered.sha256,
-        "participating_tracks": participating,
-        "participating_track_details": preview::participating_track_details(&snapshot, &participating),
-        "excluded_tracks": excluded_tracks,
+        "participating_tracks": plan.participating,
+        "participating_track_details": preview::participating_track_details(&plan.snapshot, &plan.participating),
+        "excluded_tracks": plan.excluded_tracks,
         "split_files": split_files,
-        "missing_media": missing,
+        "missing_media": plan.missing_media,
         "collected_media": collected,
         "peak_linear": rendered.peak,
         "peak_dbfs": if rendered.peak > 0.0 { Some(20.0 * rendered.peak.log10()) } else { None },
@@ -1107,7 +1314,7 @@ pub fn execute_export(
         "frames": rendered.samples,
         "last_word": last_word,
         "last_clip": last_clip,
-        "apply_pitch_edit": apply_pitch_edit,
+        "apply_pitch_edit": plan.apply_pitch_edit,
         "pitch_edit_application": rendered.pitch_edit_application,
         "warnings": warnings,
         "project_copy": project_copy,
