@@ -135,6 +135,8 @@
   "cli.mcp.arg.allow_edit": "프로젝트 수정 허용(기본값 읽기 전용)",
   "cli.mcp.arg.allow_overwrite": "기존 출력 덮어쓰기 허용",
   "cli.mcp.arg.http": "루프백 HTTP 주소(예: 127.0.0.1:9000, 포트 생략 = 0)",
+  "cli.mcp.arg.http_info": "시작 후 연결 정보 JSON을 이 파일에 쓰기(종료 시 삭제)",
+  "cli.mcp.arg.http_token_file": "파일에서 HTTP bearer token 읽기(32바이트 이상)",
   "cli.mcp.arg.project": "시작 시 이 프로젝트 열기(읽기 전용 루트)",
   "cli.mcp.arg.stdio": "stdio 전송(권장)",
   "cli.preview.arg.request": "RenderPreviewRequest JSON 파일; \"-\"이면 stdin에서 읽음",

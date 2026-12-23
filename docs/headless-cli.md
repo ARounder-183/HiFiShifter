@@ -342,11 +342,13 @@ hifs guide [TOPIC]
 
 ```text synopsis
 hifs mcp --stdio [--project PATH] [--allow-edit] [--allow-overwrite]
-hifs mcp --http 127.0.0.1:9000
+hifs mcp --http 127.0.0.1:9000 [--http-token-file PATH] [--http-info PATH]
 ```
 
-- `--stdio`：stdio 传输（推荐）。
-- `--http <ADDR>`：只接受回环地址（`127.0.0.1` / `::1` / `localhost`）；非回环报 `INVALID_ARGUMENT`。**没有鉴权**（`ServerAuth::disabled()`）：只在本机使用；要跨机器暴露请用 `--stdio` 或外层反代加鉴权。
+- `--stdio`：stdio 传输（推荐）；不需要 token（本地管道，没有网络边界）。
+- `--http <ADDR>`：只接受回环地址（`127.0.0.1` / `::1` / `localhost`）；非回环报 `INVALID_ARGUMENT`。**一律要求 bearer token**（`Authorization: Bearer <token>`）：优先 `--http-token-file`，其次环境变量 `HIFS_MCP_HTTP_TOKEN`，都没有则启动时生成 256-bit token 并在 stderr 打印一行 `mcp_http_listening` JSON（`{"event":"mcp_http_listening","url":"http://127.0.0.1:PORT/mcp","auth":"bearer","token":"<64hex>"}`）。没有 token 或 token 错误时请求得到 401 + `WWW-Authenticate: Bearer`。
+- `--http-token-file <PATH>`：从文件读 token（trim 空白，至少 32 字节）；不可读 → `INVALID_ARGUMENT` / `details.reason:"http_token_unreadable"`，过短 → `http_token_too_short`。由文件或环境变量提供 token 时不回显 token。
+- `--http-info <PATH>`：启动成功后把同一份连接信息 JSON 原子写到该文件（Unix 0600），退出时删除；写失败 → `INVALID_ARGUMENT` / `details.reason:"http_info_write_failed"`。
 - `--project <PATH>`：启动时打开该工程（只读根，不加入写根）。
 - `--allow-edit`：允许修改工程（默认只读）。
 - `--allow-overwrite`：允许覆盖已有输出。
@@ -570,7 +572,7 @@ zsh：`hifs completions zsh > ~/.zsh/_hifs` 并把 `~/.zsh` 放进 `$fpath`；fi
 - **并发上限**：`--jobs` 取值 1..=8；`hifs batch` 作用域内 FCPE 音高分析会话池最多 4 个（进程默认 1 个），所以 `--check` 也随 `--jobs` 加速。
 - **进程级共享状态**：UiSettings 与 stretch overrides 在进程内共享；同一批作业不要混用不同工程设置。需要严格复现时加 `--isolated`（忽略用户 UiSettings，用代码默认值）。
 - **无播放 / 试听**：`hfs_transport` / `hfs_editor_view` 在 headless 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`；听感验收仍需 App 或 DAW。
-- **`hifs mcp --http` 没有鉴权**：只允许回环地址，`ServerAuth::disabled()`；只在本机使用，要跨机器暴露请用 `--stdio` 或外层反代加鉴权。
+- **`hifs mcp --http` 一律要求 bearer token**：`Authorization: Bearer <token>`（`--http-token-file` / `HIFS_MCP_HTTP_TOKEN`，否则启动时生成并只打印到 stderr 的 `mcp_http_listening` JSON / `--http-info` 文件）。只允许回环地址；`--stdio` 不需要 token。
 - **显式输出路径必须绝对路径**：不会按 cwd 或 workspace 补全（`MCP_PATH_NOT_ALLOWED` / `details.reason: "relative_path"`）。这是用确定性换来的取舍。
 - **退出码 4 不是「失败」**：读 `result.preflight.action` —— `execute` 直接提交；`execute_and_verify` 可以执行，执行后逐项核对 `unverified_steps`；`fix_first` 才必须修复。不要只看 `ok`。
 

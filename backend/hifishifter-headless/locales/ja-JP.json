@@ -135,6 +135,8 @@
   "cli.mcp.arg.allow_edit": "プロジェクトの変更を許可（既定は読み取り専用）",
   "cli.mcp.arg.allow_overwrite": "既存の出力の上書きを許可",
   "cli.mcp.arg.http": "ループバック HTTP アドレス（例：127.0.0.1:9000、ポート省略 = 0）",
+  "cli.mcp.arg.http_info": "起動後に接続情報 JSON をこのファイルへ書き込む（終了時に削除）",
+  "cli.mcp.arg.http_token_file": "HTTP bearer token をファイルから読み込む（32 バイト以上）",
   "cli.mcp.arg.project": "起動時にこのプロジェクトを開く（読み取り専用ルート）",
   "cli.mcp.arg.stdio": "stdio トランスポート（推奨）",
   "cli.preview.arg.request": "RenderPreviewRequest JSON ファイル；\"-\" で stdin から読み込み",

@@ -135,6 +135,8 @@
   "cli.mcp.arg.allow_edit": "Allow modifying the project (default: read-only)",
   "cli.mcp.arg.allow_overwrite": "Allow overwriting existing outputs",
   "cli.mcp.arg.http": "Loopback HTTP address, e.g. 127.0.0.1:9000 (omitted port = 0)",
+  "cli.mcp.arg.http_info": "Write the connection-info JSON to this file on startup (removed on exit)",
+  "cli.mcp.arg.http_token_file": "Read the HTTP bearer token from a file (at least 32 bytes)",
   "cli.mcp.arg.project": "Open this project at startup (read-only root)",
   "cli.mcp.arg.stdio": "stdio transport (recommended)",
   "cli.preview.arg.request": "RenderPreviewRequest JSON file; \"-\" reads stdin",

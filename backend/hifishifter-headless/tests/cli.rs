@@ -5,7 +5,7 @@
 //! shared file log never leak into assertions.
 
 use serde_json::{json, Value};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -969,6 +969,221 @@ fn mcp_http_rejects_non_loopback_addresses() {
     assert_eq!(out.status, 2, "{}", out.stdout);
     assert_eq!(out.json()["code"], "INVALID_ARGUMENT");
     assert_eq!(out.json()["details"]["reason"], "non_loopback");
+}
+
+// ---------------------------------------------------------------- R3 mcp http auth
+
+fn spawn_hifs_mcp_http(fx: &Fx, extra_args: &[&str], env: &[(&str, &str)]) -> std::process::Child {
+    let mut command = Command::new(BIN);
+    command
+        .arg("mcp")
+        .arg("--http")
+        .arg("127.0.0.1:0")
+        .args(extra_args)
+        .current_dir(fx.dir.path())
+        .env("HIFISHIFTER_CONFIG_DIR", fx.p("config"))
+        .env("HIFISHIFTER_LOG_DIR", fx.logs.path())
+        .env("HIFISHIFTER_LANG", "zh-CN")
+        .env_remove("HIFS_MCP_HTTP_TOKEN")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.spawn().unwrap()
+}
+
+fn read_stderr_until(reader: &mut BufReader<std::process::ChildStderr>, until: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).unwrap();
+        if read == 0 {
+            panic!("hifs mcp exited before the expected stderr line; got {lines:?}");
+        }
+        lines.push(line.trim_end().to_string());
+        if until(lines.last().unwrap()) {
+            return lines;
+        }
+    }
+}
+
+fn mcp_http_port(url: &str) -> u16 {
+    let rest = url.strip_prefix("http://127.0.0.1:").expect("loopback url");
+    rest.split('/').next().unwrap().parse().unwrap()
+}
+
+fn raw_mcp_http_response(port: u16, authorization: Option<&str>) -> String {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
+    let mut request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(token) = authorization {
+        request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    response
+}
+
+#[test]
+fn mcp_http_generates_a_bearer_token_and_rejects_unauthenticated_requests() {
+    let fx = Fx::new();
+    let mut child = spawn_hifs_mcp_http(&fx, &[], &[]);
+    let mut reader = BufReader::new(child.stderr.take().unwrap());
+    let lines = read_stderr_until(&mut reader, |line| line.contains("mcp_http_listening"));
+    let info: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+    assert_eq!(info["event"], "mcp_http_listening");
+    assert_eq!(info["auth"], "bearer");
+    let token = info["token"].as_str().unwrap();
+    assert_eq!(token.len(), 64);
+    let url = info["url"].as_str().unwrap();
+    assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/mcp"), "{url}");
+    let port = mcp_http_port(url);
+
+    let allowed = hifishifter_mcp::server::probe_local_initialize(
+        port,
+        Some(token),
+        std::time::Duration::from_secs(5),
+    );
+    assert_eq!(allowed["ok"], true, "{allowed}");
+    let missing = hifishifter_mcp::server::probe_local_initialize(
+        port,
+        None,
+        std::time::Duration::from_secs(5),
+    );
+    assert_eq!(missing["code"], "MCP_UNAUTHORIZED", "{missing}");
+    assert_eq!(missing["http_status"], 401, "{missing}");
+    let wrong = hifishifter_mcp::server::probe_local_initialize(
+        port,
+        Some("wrong-token"),
+        std::time::Duration::from_secs(5),
+    );
+    assert_eq!(wrong["code"], "MCP_UNAUTHORIZED", "{wrong}");
+
+    let raw = raw_mcp_http_response(port, None);
+    assert!(raw.starts_with("HTTP/1.1 401"), "{raw}");
+    assert!(
+        raw.to_ascii_lowercase().contains("www-authenticate: bearer"),
+        "{raw}"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn mcp_http_token_file_and_http_info_share_one_connection_description() {
+    let fx = Fx::new();
+    let token = "a".repeat(40);
+    let token_path = fx.write("http.token", &format!("{token}\n"));
+    let info_path = fx.s("http-info.json");
+    let mut child = spawn_hifs_mcp_http(
+        &fx,
+        &["--http-token-file", &token_path, "--http-info", &info_path],
+        &[],
+    );
+    let mut reader = BufReader::new(child.stderr.take().unwrap());
+    let lines = read_stderr_until(&mut reader, |line| line.contains("hifs mcp listening on"));
+    assert!(
+        lines.iter().all(|line| !line.contains("mcp_http_listening")),
+        "a provided token must not be echoed: {lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| !line.contains(&token)),
+        "a provided token must not be echoed: {lines:?}"
+    );
+
+    let info: Value = serde_json::from_str(&std::fs::read_to_string(&info_path).unwrap()).unwrap();
+    assert_eq!(info["event"], "mcp_http_listening");
+    assert_eq!(info["auth"], "bearer");
+    assert_eq!(info["token"], token.as_str());
+    let url = info["url"].as_str().unwrap();
+    assert!(
+        lines.iter().any(|line| line.contains(url)),
+        "listening line: {lines:?}"
+    );
+    let port = mcp_http_port(url);
+    let allowed = hifishifter_mcp::server::probe_local_initialize(
+        port,
+        Some(&token),
+        std::time::Duration::from_secs(5),
+    );
+    assert_eq!(allowed["ok"], true, "{allowed}");
+    let missing = hifishifter_mcp::server::probe_local_initialize(
+        port,
+        None,
+        std::time::Duration::from_secs(5),
+    );
+    assert_eq!(missing["code"], "MCP_UNAUTHORIZED", "{missing}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&info_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn mcp_http_env_token_authenticates_without_echo() {
+    let fx = Fx::new();
+    let token = "b".repeat(48);
+    let mut child = spawn_hifs_mcp_http(&fx, &[], &[("HIFS_MCP_HTTP_TOKEN", token.as_str())]);
+    let mut reader = BufReader::new(child.stderr.take().unwrap());
+    let lines = read_stderr_until(&mut reader, |line| line.contains("hifs mcp listening on"));
+    assert!(
+        lines.iter().all(|line| !line.contains("mcp_http_listening")),
+        "an env token must not be echoed: {lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| !line.contains(&token)),
+        "an env token must not be echoed: {lines:?}"
+    );
+    let url = lines.last().unwrap().split_whitespace().last().unwrap();
+    let port = mcp_http_port(url);
+    let allowed = hifishifter_mcp::server::probe_local_initialize(
+        port,
+        Some(&token),
+        std::time::Duration::from_secs(5),
+    );
+    assert_eq!(allowed["ok"], true, "{allowed}");
+    let missing = hifishifter_mcp::server::probe_local_initialize(
+        port,
+        None,
+        std::time::Duration::from_secs(5),
+    );
+    assert_eq!(missing["code"], "MCP_UNAUTHORIZED", "{missing}");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn mcp_http_token_file_errors_are_structured() {
+    let fx = Fx::new();
+    let missing = fx.s("missing.token");
+    let out = fx.run(&["mcp", "--http", "127.0.0.1:0", "--http-token-file", &missing]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    assert_eq!(out.json()["code"], "INVALID_ARGUMENT");
+    assert_eq!(out.json()["details"]["reason"], "http_token_unreadable");
+
+    let short = fx.write("short.token", "too-short\n");
+    let out = fx.run(&["mcp", "--http", "127.0.0.1:0", "--http-token-file", &short]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    assert_eq!(out.json()["code"], "INVALID_ARGUMENT");
+    assert_eq!(out.json()["details"]["reason"], "http_token_too_short");
 }
 
 // ---------------------------------------------------------------- AC-26 guide cli

@@ -554,6 +554,12 @@ enum Command {
         /// cli.mcp.arg.http
         #[arg(long, num_args = 0..=1, default_missing_value = "127.0.0.1:0", value_name = "ADDR")]
         http: Option<String>,
+        /// cli.mcp.arg.http_token_file
+        #[arg(long = "http-token-file", value_name = "PATH")]
+        http_token_file: Option<PathBuf>,
+        /// cli.mcp.arg.http_info
+        #[arg(long = "http-info", value_name = "PATH")]
+        http_info: Option<PathBuf>,
         /// cli.mcp.arg.project
         #[arg(long, value_name = "PATH")]
         project: Option<PathBuf>,
@@ -2326,9 +2332,12 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 0
             }
         },
-        Command::Mcp { stdio, http, project, allow_edit, allow_overwrite } => {
+        Command::Mcp { stdio, http, project, allow_edit, allow_overwrite, http_token_file, http_info } => {
             if !stdio && http.is_none() {
                 return fail(out, pretty, "mcp", "INVALID_ARGUMENT", "hifs mcp requires --stdio or --http", json!({}), &started);
+            }
+            if stdio && (http_token_file.is_some() || http_info.is_some()) {
+                return fail(out, pretty, "mcp", "INVALID_ARGUMENT", "--http-token-file and --http-info require --http", json!({ "reason": "http_only" }), &started);
             }
             config.allow_edit = allow_edit;
             config.overwrite = allow_overwrite;
@@ -2364,15 +2373,51 @@ fn run_with(cli: Cli, command_tree: &clap::Command, out: &mut dyn Write, err: &m
                 Ok(port) => port,
                 Err(message) => return fail(out, pretty, "mcp", "INVALID_ARGUMENT", &message, json!({ "http": addr, "reason": "non_loopback" }), &started),
             };
+            let auth = match resolve_mcp_http_auth(http_token_file.as_deref()) {
+                Ok(auth) => auth,
+                Err(McpHttpAuthError::Invalid { reason, message }) => {
+                    return fail(out, pretty, "mcp", "INVALID_ARGUMENT", &message, json!({ "reason": reason }), &started)
+                }
+                Err(McpHttpAuthError::Internal(message)) => {
+                    return fail(out, pretty, "mcp", "INTERNAL_ERROR", &message, json!({}), &started)
+                }
+            };
             match hifishifter_mcp::server::bind_local(port) {
                 Ok((listener, bound)) => {
-                    let _ = writeln!(err, "hifs mcp listening on http://{bound}/mcp");
-                    match runtime.block_on(hifishifter_mcp::server::serve(
+                    let url = format!("http://{bound}/mcp");
+                    let info = json!({
+                        "event": "mcp_http_listening",
+                        "url": url,
+                        "auth": "bearer",
+                        "token": auth.token,
+                    });
+                    if let Some(path) = &http_info {
+                        if let Err(error) = write_mcp_http_info(path, &info.to_string()) {
+                            return fail(
+                                out,
+                                pretty,
+                                "mcp",
+                                "INVALID_ARGUMENT",
+                                &format!("cannot write --http-info '{}': {error}", path.display()),
+                                json!({ "path": path.display().to_string(), "reason": "http_info_write_failed" }),
+                                &started,
+                            );
+                        }
+                    }
+                    let _ = writeln!(err, "hifs mcp listening on {url}");
+                    if auth.generated {
+                        let _ = writeln!(err, "{info}");
+                    }
+                    let served = runtime.block_on(hifishifter_mcp::server::serve(
                         listener,
                         backend,
-                        hifishifter_mcp::server::ServerAuth::disabled(),
+                        auth.auth,
                         cancel,
-                    )) {
+                    ));
+                    if let Some(path) = &http_info {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    match served {
                         Ok(()) => 0,
                         Err(error) => fail(out, pretty, "mcp", "INTERNAL_ERROR", &error, json!({}), &started),
                     }
@@ -2409,6 +2454,71 @@ fn parse_loopback_http_addr(addr: &str) -> Result<u16, String> {
     Ok(port)
 }
 
+
+struct McpHttpAuth {
+    auth: hifishifter_mcp::server::ServerAuth,
+    token: String,
+    generated: bool,
+}
+
+enum McpHttpAuthError {
+    Invalid { reason: &'static str, message: String },
+    Internal(String),
+}
+
+/// Resolve the bearer token for `hifs mcp --http`: token file, then
+/// `HIFS_MCP_HTTP_TOKEN`, then a freshly generated 256-bit token.
+fn resolve_mcp_http_auth(token_file: Option<&Path>) -> Result<McpHttpAuth, McpHttpAuthError> {
+    if let Some(path) = token_file {
+        let text = std::fs::read_to_string(path).map_err(|error| McpHttpAuthError::Invalid {
+            reason: "http_token_unreadable",
+            message: format!("cannot read --http-token-file '{}': {error}", path.display()),
+        })?;
+        return mcp_http_auth_from_token(text.trim().to_string());
+    }
+    if let Some(value) = std::env::var_os("HIFS_MCP_HTTP_TOKEN") {
+        return mcp_http_auth_from_token(value.to_string_lossy().trim().to_string());
+    }
+    match hifishifter_mcp::server::ServerAuth::generate() {
+        Ok(auth) => {
+            let token = auth.token().to_string();
+            Ok(McpHttpAuth { auth, token, generated: true })
+        }
+        Err(message) => Err(McpHttpAuthError::Internal(message)),
+    }
+}
+
+fn mcp_http_auth_from_token(token: String) -> Result<McpHttpAuth, McpHttpAuthError> {
+    if token.len() < 32 {
+        return Err(McpHttpAuthError::Invalid {
+            reason: "http_token_too_short",
+            message: "the MCP HTTP bearer token must be at least 32 bytes".to_string(),
+        });
+    }
+    let auth = hifishifter_mcp::server::ServerAuth::new(token.clone());
+    Ok(McpHttpAuth { auth, token, generated: false })
+}
+
+/// Atomically write the connection-info JSON for `--http-info`.
+/// On Unix the file is created 0600.
+fn write_mcp_http_info(path: &Path, payload: &str) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(payload.as_bytes())?;
+    file.flush()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
 
 #[cfg(test)]
 mod i18n_tests {

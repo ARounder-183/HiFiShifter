@@ -135,6 +135,8 @@
   "cli.mcp.arg.allow_edit": "允许修改工程（默认只读）",
   "cli.mcp.arg.allow_overwrite": "允许覆盖已有输出",
   "cli.mcp.arg.http": "回环 HTTP 地址，如 127.0.0.1:9000（省略端口 = 0）",
+  "cli.mcp.arg.http_info": "启动后把连接信息 JSON 写入该文件（退出时删除）",
+  "cli.mcp.arg.http_token_file": "从文件读取 HTTP bearer token（至少 32 字节）",
   "cli.mcp.arg.project": "启动时打开该工程（只读根）",
   "cli.mcp.arg.stdio": "stdio 传输（推荐）",
   "cli.preview.arg.request": "RenderPreviewRequest JSON 文件；\"-\" 从 stdin 读取",

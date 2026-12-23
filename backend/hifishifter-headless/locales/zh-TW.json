@@ -135,6 +135,8 @@
   "cli.mcp.arg.allow_edit": "允許修改專案（預設唯讀）",
   "cli.mcp.arg.allow_overwrite": "允許覆寫已有輸出",
   "cli.mcp.arg.http": "回環 HTTP 位址，如 127.0.0.1:9000（省略埠 = 0）",
+  "cli.mcp.arg.http_info": "啟動後把連線資訊 JSON 寫入該檔案（結束時刪除）",
+  "cli.mcp.arg.http_token_file": "從檔案讀取 HTTP bearer token（至少 32 位元組）",
   "cli.mcp.arg.project": "啟動時開啟該專案（唯讀根）",
   "cli.mcp.arg.stdio": "stdio 傳輸（建議）",
   "cli.preview.arg.request": "RenderPreviewRequest JSON 檔；\"-\" 從 stdin 讀取",
