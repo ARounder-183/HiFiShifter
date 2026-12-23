@@ -726,6 +726,33 @@ fn describe_check_is_read_only() {
     assert!(!Path::new(&missing).exists(), "describe --check must not create the workspace");
 }
 
+#[test]
+fn describe_check_reports_runtime_capabilities() {
+    let fx = Fx::new();
+    let out = fx.run(&["describe", "--check"]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let runtime = &out.json()["result"]["check"]["runtime"];
+    assert_eq!(runtime["os"], std::env::consts::OS);
+    assert_eq!(runtime["arch"], std::env::consts::ARCH);
+    assert!(runtime["onnx"].is_object(), "runtime.onnx must mirror algorithm_status.hifigan: {runtime}");
+    assert!(runtime["onnx"]["compiled"].is_boolean());
+    assert!(runtime["onnx"]["available"].is_boolean());
+    assert!(runtime["onnx"]["epChoice"].is_string());
+    assert!(runtime["vslib"].is_object(), "runtime.vslib must mirror algorithm_status.vslib: {runtime}");
+    assert!(runtime["vslib"]["compiled"].is_boolean());
+    let caps = runtime["platform_capabilities"].as_array().expect("platform_capabilities array");
+    if cfg!(target_os = "windows") {
+        assert!(caps.iter().any(|c| c == "directml"), "windows must advertise directml: {runtime}");
+    }
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        assert!(caps.iter().any(|c| c == "coreml"), "macOS arm64 must advertise coreml: {runtime}");
+        assert!(caps.iter().any(|c| c == "webgpu"), "macOS arm64 must advertise webgpu: {runtime}");
+    }
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert!(caps.iter().any(|c| c == "webgpu"), "linux x86_64 must advertise webgpu: {runtime}");
+    }
+}
+
 // ---------------------------------------------------------------- AC-13 settings
 
 #[test]

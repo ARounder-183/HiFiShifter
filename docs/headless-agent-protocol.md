@@ -4,7 +4,7 @@
 
 ## 1. 三个事实源
 
-- **字段与可用值**：`hifs describe`、`hifs describe --operation <KIND>`、`hifs describe --query-kind <KIND>` 和 `hifs tool schema <TOOL>` 是 schema 真值。
+- **字段与可用值**：`hifs describe`、`hifs describe --operation <KIND>`、`hifs describe --query-kind <KIND>` 和 `hifs tool schema <TOOL>` 是 schema 真值。`hifs describe --check` 的 `runtime` 给出当前构建的平台事实：`os` / `arch` / `onnx` / `vslib` / `platform_capabilities`（如 `directml`、`coreml`、`webgpu`、`vslib`）；它只读、不探测。
 - **当前工程状态**：`hifs capabilities`、`hifs query`、`hifs probe`、`hifs validate` 是只读入口。不要猜 track id、clip id、参数可写性或 revision。
 - **当前请求能否执行**：`hifs edit --dry-run` 或 `hifs batch --check` 是前置条件真值。它们与执行共用同一个规划器；`passed` 才是已证明，执行决定看 `result.preflight.action`。
 

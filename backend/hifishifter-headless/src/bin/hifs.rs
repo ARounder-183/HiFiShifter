@@ -14,7 +14,7 @@ use hifishifter_headless::batch::{
 use hifishifter_headless::config::HeadlessConfig;
 use hifishifter_headless::describe::{
     brief_describe_value, describe_value, operation_detail, operation_error_details,
-    query_kind_detail, query_kind_error_details, DescribeEnv,
+    query_kind_detail, query_kind_error_details, runtime_status, DescribeEnv,
 };
 use hifishifter_headless::envelope::{self, ExitClass, ProjectBrief, Warning};
 use hifishifter_headless::request::{apply_cli_overwrite, request_output_paths};
@@ -962,6 +962,7 @@ fn describe_check(config: &HeadlessConfig) -> Value {
             "applied": true,
         },
         "reasons": reasons,
+        "runtime": runtime_status(),
     })
 }
 

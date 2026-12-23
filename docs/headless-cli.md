@@ -110,7 +110,7 @@ hifs describe [--tool NAME | --operation NAME | --query-kind KIND] [--with-schem
 - `--operation <NAME>`：按名字查看一个 `hfs_edit` 操作：Schema 分支、`required` 与示例。`schema` 自带该分支可达的 `$defs` 闭包，所有 `$ref` 都能在同一个对象内解析（不需要 `--with-schemas`）。
 - `--query-kind <KIND>`：按名字查看一个 `hfs_query` 查询类型：字段与示例。
 - `--with-schemas`：在 `tools[]` 中内联完整输入 Schema（约 88 KB）。
-- `--check`：只读环境检查，报告 `workspace_exists` / `workspace_writable` / `models` / `settings`（不创建目录）。
+- `--check`：只读环境检查，报告 `workspace_exists` / `workspace_writable` / `models` / `settings` / `runtime`（不创建目录）。`runtime` 给出 `os` / `arch` / `onnx`（`compiled` / `available` / `epChoice` / `error`）/ `vslib`（`compiled` / `available` / `version` / `error`）/ `platform_capabilities`（`onnx`、`directml`、`coreml`、`webgpu`、`vslib` 中本构建在本平台具备的项）。它只读编译期事实与既有状态，不建 ORT 会话、不加载模型；`onnx` / `vslib` 与 `hfs_get_edit_capabilities.algorithm_status` 同形。
 - `--brief`：只返回精简投影（`schema` / `protocol_version` / `version` / `commit` / `commitShort` / `dirty` / `surface` / `agent_contract` / `guide_topics` / `limits`，带 `--check` 时再加 `check`），并带 `brief:true` 与 `omitted[]`（被省去的顶层键）。与 `--tool` / `--operation` / `--query-kind` / `--with-schemas` 互斥。`hifs describe --check --brief` 小于 6 KB。
 
 `hifs describe` 还返回 `agent_contract`（协议版本、`hifs guide agent` 入口、循环阶段名、失败字段名、预演 `verdict` / `action` / `unverified_steps` 的字段路径）、`guide_topics`、`paths`（workspace / models_dir / config_dir）、`settings`（source / digest / applied）、`capabilities`、`command_details`、`error_code_details`（每个错误码的 `exit_class` 与 `retryable`）。`--operation` 的详情还带 `inspect[]` 只读导航提示（例如先看 `hifs capabilities` 或 `hifs query`，最后回到 `hifs edit --dry-run`）；它们不是另一份前置条件表。

@@ -681,6 +681,41 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
     })
 }
 
+/// Runtime capability facts for `hifs describe --check`.
+///
+/// Read-only and cheap: compile-time platform facts plus the same ONNX/vslib
+/// status payloads that `hfs_get_edit_capabilities.algorithm_status` returns.
+/// It answers "which execution providers can this build use on this platform?"
+/// without probing: no ORT session is created and no model is loaded.
+pub fn runtime_status() -> Value {
+    let onnx = crate::session::onnx_status_payload();
+    let vslib = crate::session::vslib_status_payload();
+    let mut platform_capabilities: Vec<&str> = Vec::new();
+    if onnx.get("compiled").and_then(Value::as_bool).unwrap_or(false) {
+        platform_capabilities.push("onnx");
+    }
+    if cfg!(target_os = "windows") {
+        platform_capabilities.push("directml");
+    }
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        platform_capabilities.push("coreml");
+        platform_capabilities.push("webgpu");
+    }
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        platform_capabilities.push("webgpu");
+    }
+    if vslib.get("compiled").and_then(Value::as_bool).unwrap_or(false) {
+        platform_capabilities.push("vslib");
+    }
+    json!({
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "onnx": onnx,
+        "vslib": vslib,
+        "platform_capabilities": platform_capabilities,
+    })
+}
+
 /// Top-level keys kept by `hifs describe --brief`.
 ///
 /// The whitelist is explicit: a new top-level field stays out of the short

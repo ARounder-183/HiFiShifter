@@ -657,6 +657,43 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Status payload for the ONNX vocoder backend.
+///
+/// Same shape as the App's `get_onnx_status` payload and
+/// `hfs_get_edit_capabilities.algorithm_status.hifigan`. Shared by
+/// `EditorHost::onnx_status` and `hifs describe --check.runtime`.
+pub fn onnx_status_payload() -> Value {
+    json!({
+        "compiled": hifishifter_kernel::nsf_hifigan_onnx::compiled(),
+        "available": hifishifter_kernel::nsf_hifigan_onnx::is_available(),
+        "error": hifishifter_kernel::nsf_hifigan_onnx::model_load_error(),
+        "epChoice": hifishifter_kernel::nsf_hifigan_onnx::ep_choice(),
+    })
+}
+
+/// Status payload for the VsLib vocoder backend (same shape the App reports).
+pub fn vslib_status_payload() -> Value {
+    #[cfg(all(feature = "vslib", target_os = "windows", target_arch = "x86_64"))]
+    {
+        let version = hifishifter_kernel::vslib::probe();
+        json!({
+            "compiled": true,
+            "available": version.is_some(),
+            "version": version,
+            "error": if version.is_some() { Value::Null } else { json!("vslib: VslibGetVersion did not return a valid version") },
+        })
+    }
+    #[cfg(not(all(feature = "vslib", target_os = "windows", target_arch = "x86_64")))]
+    {
+        json!({
+            "compiled": false,
+            "available": false,
+            "version": Value::Null,
+            "error": if cfg!(feature = "vslib") { "vslib: only available on Windows x86_64" } else { "vslib: feature not enabled" },
+        })
+    }
+}
+
 impl EditorHost for HeadlessSession {
     fn has_active_project(&self) -> bool {
         self.active_project.load(Ordering::Acquire)
@@ -865,33 +902,10 @@ impl EditorHost for HeadlessSession {
         }
     }
     fn onnx_status(&self) -> Value {
-        json!({
-            "compiled": hifishifter_kernel::nsf_hifigan_onnx::compiled(),
-            "available": hifishifter_kernel::nsf_hifigan_onnx::is_available(),
-            "error": hifishifter_kernel::nsf_hifigan_onnx::model_load_error(),
-            "epChoice": hifishifter_kernel::nsf_hifigan_onnx::ep_choice(),
-        })
+        onnx_status_payload()
     }
     fn vslib_status(&self) -> Value {
-        #[cfg(all(feature = "vslib", target_os = "windows", target_arch = "x86_64"))]
-        {
-            let version = hifishifter_kernel::vslib::probe();
-            json!({
-                "compiled": true,
-                "available": version.is_some(),
-                "version": version,
-                "error": if version.is_some() { Value::Null } else { json!("vslib: VslibGetVersion did not return a valid version") },
-            })
-        }
-        #[cfg(not(all(feature = "vslib", target_os = "windows", target_arch = "x86_64")))]
-        {
-            json!({
-                "compiled": false,
-                "available": false,
-                "version": Value::Null,
-                "error": if cfg!(feature = "vslib") { "vslib: only available on Windows x86_64" } else { "vslib: feature not enabled" },
-            })
-        }
+        vslib_status_payload()
     }
     fn build_project_file_snapshot(&self, path: &Path, name: &str) -> ProjectFile {
         EditorHost::build_project_file_snapshot(&self.document, path, name)
