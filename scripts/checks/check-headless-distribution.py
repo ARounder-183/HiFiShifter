@@ -63,7 +63,7 @@ forbid(build_ps1, "headless\\docs\\headless-cli.md", "build.ps1 stages the CLI m
 forbid(build_ps1, "headless\\skills\\hfs-use", "build.ps1 stages the skill in the PATH-visible CLI payload")
 
 nsi = read("scripts/release/merged-installer.nsi")
-require(nsi, "HFS_COMPONENT_HIFS", "merged-installer.nsi has no Headless CLI component")
+require(nsi, "HFS_COMPONENT_HFS", "merged-installer.nsi has no Headless CLI component")
 require(nsi, "AGENT.md", "merged-installer.nsi does not delete the installed agent protocol on uninstall")
 require(nsi, "docs\\headless-cli.md", "merged-installer.nsi does not delete the installed CLI manual on uninstall")
 require(nsi, "HEADLESS_DIR", "merged-installer.nsi does not consume the Headless CLI payload")
@@ -73,7 +73,7 @@ require(nsi, "HfsCliDir", "merged-installer.nsi has no customizable Headless CLI
 require(nsi, 'StrCpy $HfsCliDir "$INSTDIR\\bin"', "the Headless CLI directory does not default to the app's bin folder")
 require(nsi, "HeadlessDir", "merged-installer.nsi does not record the Headless CLI directory for uninstall")
 require(nsi, "HfsRemoveOldHeadlessPath", "merged-installer.nsi does not remove the old Headless CLI PATH entry on upgrade")
-require(nsi, "HFS_COMPONENT_HIFS_PATH", "merged-installer.nsi has no optional Headless CLI PATH component")
+require(nsi, "HFS_COMPONENT_HFS_PATH", "merged-installer.nsi has no optional Headless CLI PATH component")
 require(nsi, "HfsRemoveHeadlessPath", "merged-installer.nsi does not remove the Headless CLI PATH entry on uninstall")
 require(nsi, "HFS_PATH_KEY", "merged-installer.nsi has no PATH registry key definition")
 groups = [
@@ -141,8 +141,8 @@ require(macos_generator, "installer_component_hfs", "the macOS installer does no
 installer_strings = read("scripts/release/installer/installer_strings.nsh")
 require(installer_strings, "HFS_GROUP_CLI", "installer_strings.nsh has no top-level CLI group label")
 require(installer_strings, "HFS_CLI_DIR_TEXT", "installer_strings.nsh has no Headless CLI directory page copy")
-require(installer_strings, "HFS_COMPONENT_HIFS_PATH", "installer_strings.nsh has no HFS_COMPONENT_HIFS_PATH label")
-require(installer_strings, "HFS_DESC_HIFS_PATH", "installer_strings.nsh has no HFS_DESC_HIFS_PATH description")
+require(installer_strings, "HFS_COMPONENT_HFS_PATH", "installer_strings.nsh has no HFS_COMPONENT_HFS_PATH label")
+require(installer_strings, "HFS_DESC_HFS_PATH", "installer_strings.nsh has no HFS_DESC_HFS_PATH description")
 
 mcp_docs = read("scripts/release/mcp-docs.json")
 require(mcp_docs, "headless-agent-protocol.md", "mcp-docs.json does not bundle the agent protocol with the App")

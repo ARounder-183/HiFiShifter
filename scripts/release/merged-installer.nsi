@@ -129,8 +129,8 @@ ${StrTrimNewLines}
 !define SEC_FILEASSOC 4
 ; 5 = the first SectionGroupEnd
 !define SECGRP_CLI 6
-!define SEC_HIFS 7
-!define SEC_HIFS_PATH 8
+!define SEC_HFS 7
+!define SEC_HFS_PATH 8
 ; 9 = the second SectionGroupEnd
 !define SECGRP_PLUGINS 10
 !define SEC_VST3 11
@@ -485,7 +485,7 @@ Var HfsReinstallDialog
 ; Back to the app directory and choosing another folder must not silently reset it.
 ; Skipped entirely when the Headless CLI component is unchecked.
 Function HfsCliPage
-  SectionGetFlags ${SEC_HIFS} $0
+  SectionGetFlags ${SEC_HFS} $0
   IntOp $0 $0 & ${SF_SELECTED}
   ${If} $0 == 0
     Abort
@@ -493,7 +493,7 @@ Function HfsCliPage
   ${If} $HfsCliDirTouched != 1
     StrCpy $HfsCliDir "$INSTDIR\bin"
   ${EndIf}
-  !insertmacro MUI_HEADER_TEXT "$(HFS_COMPONENT_HIFS)" "$(HFS_CLI_DIR_TEXT)"
+  !insertmacro MUI_HEADER_TEXT "$(HFS_COMPONENT_HFS)" "$(HFS_CLI_DIR_TEXT)"
   nsDialogs::Create 1018
   Pop $HfsCliDialog
   ${If} $HfsCliDialog == error
@@ -1615,7 +1615,7 @@ Section "$(HFS_COMPONENT_APP)"
 !endif
   ; Record the CLI directory only when the CLI is actually installed: the uninstaller must not
   ; chase a stale value left from a previous installation.
-  SectionGetFlags ${SEC_HIFS} $0
+  SectionGetFlags ${SEC_HFS} $0
   IntOp $0 $0 & ${SF_SELECTED}
   ${If} $0 != 0
     WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "HeadlessDir" "$HfsCliDir"
@@ -1715,7 +1715,7 @@ SectionGroupEnd
 ; It used to sit inside the Application group, where it read as part of the app. Its own
 ; directory page (HfsCliPage) defaults to $INSTDIR\bin and lets the user pick any folder.
 SectionGroup /e "$(HFS_GROUP_CLI)"
-Section "$(HFS_COMPONENT_HIFS)"
+Section "$(HFS_COMPONENT_HFS)"
   ; [Why a separate optional section] The CLI is a console binary: users who only edit in the
   ; GUI never run it. The section has no SectionIn, so it is checked by default and the user
   ; can clear it. By default it lands in $INSTDIR\bin so adding that folder to PATH does not
@@ -1726,11 +1726,11 @@ Section "$(HFS_COMPONENT_HIFS)"
   File /r "${HEADLESS_DIR}\*"
   SetOutPath "$INSTDIR"
 SectionEnd
-Section "$(HFS_COMPONENT_HIFS_PATH)"
+Section "$(HFS_COMPONENT_HFS_PATH)"
   ; [Why a separate optional section] Adding to PATH changes machine state outside the
   ; install folder, so it is its own checkbox. It only has an effect when the Headless CLI
   ; component is selected; the uninstaller removes exactly this entry again.
-  SectionGetFlags ${SEC_HIFS} $0
+  SectionGetFlags ${SEC_HFS} $0
   IntOp $0 $0 & ${SF_SELECTED}
   ${If} $0 != 0
     ReadRegStr $1 ${HFS_PATH_ROOT} "${HFS_PATH_KEY}" "Path"
@@ -1856,8 +1856,8 @@ SectionGroupEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SHORTCUTS} "$(HFS_DESC_SHORTCUTS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_FILEASSOC} "$(HFS_DESC_FILE_ASSOC)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SECGRP_CLI} "$(HFS_DESC_GROUP_CLI)"
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HIFS} "$(HFS_DESC_HIFS)"
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HIFS_PATH} "$(HFS_DESC_HIFS_PATH)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS} "$(HFS_DESC_HFS)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS_PATH} "$(HFS_DESC_HFS_PATH)"
 !ifndef HFS_APP_ONLY
   !insertmacro MUI_DESCRIPTION_TEXT ${SECGRP_PLUGINS} "$(HFS_DESC_GROUP_PLUGINS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_VST3} "$(HFS_DESC_VST3)"
