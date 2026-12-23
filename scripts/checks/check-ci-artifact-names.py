@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mechanical gate for the CI artifact names and the Windows toolchain import.
 
-The cross-platform workflow builds six legs and uploads one artifact per leg.  Two
+The cross-platform workflow builds five legs and uploads one artifact per leg.  Two
 things can go wrong without any compiler ever running:
 
   * the upload glob is built from the matrix entry name, while the file itself is
@@ -45,7 +45,7 @@ def read(path: pathlib.Path) -> str:
 
 
 def matrix_entries(workflow: str) -> list[dict]:
-    """Every `fromJSON(...)` matrix literal in the workflow (PR legs + all legs)."""
+    """Every `fromJSON(...)` matrix literal in the workflow (the shared five-leg matrix)."""
     entries: list[dict] = []
     for literal in re.findall(r"'(\[\{.*?\}\])'", workflow, re.DOTALL):
         try:

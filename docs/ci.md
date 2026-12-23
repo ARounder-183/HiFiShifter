@@ -56,16 +56,14 @@ python scripts/checks/smoke-headless-cli.py --hifs <path to hifs>
 
 ## 触发与矩阵
 
-- PR：`build.yml` 跑三个平台（windows-x86_64 / macos-universal / linux-x86_64）；
-  macOS 是 arm64 + x86_64 的 universal 包。windows-arm64 与 linux-aarch64 只在
-  tag / 手动触发时构建。插件不再有独立流水线，随各平台安装包一起构建
-  （Windows arm64 安装器不含 VST3/CLAP 插件，插件为 x86_64）。
-- `v*` tag：`build.yml` 跑全量五条腿（Windows x64/arm64、macOS universal、
-  Linux x64/arm64）。
+- PR、`v*` tag 与手动触发都跑同一套全量五条腿（Windows x64/arm64、macOS universal、
+  Linux x64/arm64）；PR 不再按事件限制平台版本。macOS 是 arm64 + x86_64 的 universal 包。
+  插件不再有独立流水线，随各平台安装包一起构建（Windows arm64 安装器不含 VST3/CLAP
+  插件，插件为 x86_64）。
 - tag 与版本号必须一致：`build.yml` 的 `assert-version` 用
   `backend/src-tauri/tauri.conf.json` 的 `version` 比对 tag，不一致直接停。
-- 矩阵用 `fromJSON` 直接展开，不使用 `exclude` 里的表达式（GitHub 对后者不会报错，
-  只会让整个矩阵一个实例都不创建）。
+- 矩阵是一条无条件的 `fromJSON` 列表，所有事件共用；不要使用 `exclude` 里的表达式
+  （GitHub 对后者不会报错，只会让整个矩阵一个实例都不创建）。
 
 ## 模型权重
 
