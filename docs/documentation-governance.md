@@ -13,6 +13,10 @@
 | 产品界面与人类文档 | 最终用户 | 界面五语 i18n | `frontend/src/i18n`、`docs/i18n`、安装器 | 是 |
 | 仓库开发文档与开发 Skill | 维护者 | 沿用所在文件既有语言 | `docs/*.md`、`.github/skills/hfs-*` | 不做产品本地化 |
 
+### Skill 文档命名
+
+`skills/hfs-use` 的文档文件名统一为小写 kebab-case 英文 slug，并与 `hfs_get_guide` 的 topic 对齐：`project-edit.md`、`midi.md`、`beat-transcription.md`、`audition-delivery.md`、`headless.md`、`computer-use.md`，以及 `voicebank/workflow.md`（topic `voicebank`）与 `voicebank-production/workflow.md`（topic `voicebank-production`）。`SKILL.md` 与 `agents/openai.yaml` 是加载器约定的固定名称；Python 辅助脚本沿用 snake_case。`.github/skills` 的维护者 skill 文件名同样使用小写 kebab-case（`SKILL.md` 除外）。
+
 ## 2. 语言规则
 
 - **Agent 规范正文只用简体中文。** 新增或改写 `skills/hfs-use`、`docs/mcp.md`、`docs/mcp-api-reference.md` 和插件版快速开始时直接写中文，不创建 `*.en.md`、`*_ja.md` 之类的平行规范副本。
@@ -40,4 +44,4 @@
 
 ## 5. 自动化
 
-`scripts/checks/check-mcp-docs-language.py` 是快速静态门禁：检查 Agent 规范文档确实包含中文正文、入口文件保留语言约定、`PLUGIN_START_MARKDOWN` 已中文化，并拒绝新增按语言分叉的 MCP / Skill 文档。`scripts/checks/check-mcp-docs-bundle.py` 继续负责文档束、链接与打包一致性。
+`scripts/checks/check-mcp-docs-language.py` 是快速静态门禁：检查 Agent 规范文档确实包含中文正文、入口文件保留语言约定、`PLUGIN_START_MARKDOWN` 已中文化，拒绝新增按语言分叉的 MCP / Skill 文档，并锁定 `skills/hfs-use` 与 `.github/skills` 的文档文件名风格。`scripts/checks/check-mcp-docs-bundle.py` 继续负责文档束、链接与打包一致性。

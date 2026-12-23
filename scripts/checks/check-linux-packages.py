@@ -272,7 +272,7 @@ for path in (
     "/usr/lib/HiFiShifter/docs/mcp.md",
     "/usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json",
     "/usr/lib/HiFiShifter/skills/hfs-use/SKILL.md",
-    "/usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py",
+    "/usr/lib/HiFiShifter/skills/hfs-use/voicebank-production/prepare_voicebank.py",
 ):
     require(
         workflow,

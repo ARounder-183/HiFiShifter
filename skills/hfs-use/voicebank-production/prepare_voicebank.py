@@ -97,13 +97,13 @@ def main():
             parser.error(
                 "请在当前 Python 环境安装 MakeDiffSinger 的 agentic 分支。"
                 "下载 https://github.com/openvpi/MakeDiffSinger/tree/agentic "
-                "并按音源制作/流程.md 检查子模块和模型。"
+                "并按voicebank-production/workflow.md 检查子模块和模型。"
             )
-        parser.error(f"当前环境缺少依赖 {exc.name}，请按音源制作/流程.md 配置相应组件。")
+        parser.error(f"当前环境缺少依赖 {exc.name}，请按voicebank-production/workflow.md 配置相应组件。")
     except FileNotFoundError as exc:
         if exc.filename and Path(exc.filename).name == "slicer2.py":
             parser.error(
-                "缺少 GAME 切句器。请按音源制作/流程.md 补齐 MakeDiffSinger 的固定子模块。"
+                "缺少 GAME 切句器。请按voicebank-production/workflow.md 补齐 MakeDiffSinger 的固定子模块。"
                 " https://github.com/openvpi/MakeDiffSinger/tree/agentic"
             )
         raise

@@ -373,7 +373,7 @@ try {
             'docs\schemas\mcp-tools.schema.json',
             'docs\schemas\voicebank-marks.schema.json',
             'skills\hfs-use\SKILL.md',
-            'skills\hfs-use\音源制作\prepare_voicebank.py'
+            'skills\hfs-use\voicebank-production\prepare_voicebank.py'
         )) {
             if (!(Test-Path -LiteralPath (Join-Path $installDir $rel) -PathType Leaf)) {
                 throw "App missing $rel"

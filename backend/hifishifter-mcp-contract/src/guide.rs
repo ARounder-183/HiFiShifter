@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-pub const GUIDE_VERSION: &str = "2026-12-22.2";
+pub const GUIDE_VERSION: &str = "2026-12-23.1";
 pub const RESOURCE_REFERENCE_MCP: &str = "hifishifter://reference/mcp";
 pub const RESOURCE_REFERENCE_API: &str = "hifishifter://reference/mcp-api";
 pub const GUIDE_RESOURCE_PREFIX: &str = "hifishifter://guide/";
@@ -34,22 +34,22 @@ fn embedded_agent() -> &'static str {
     include_str!("../../../docs/headless-agent-protocol.md")
 }
 fn embedded_project_edit() -> &'static str {
-    include_str!("../../../skills/hfs-use/工程编辑.md")
+    include_str!("../../../skills/hfs-use/project-edit.md")
 }
 fn embedded_midi() -> &'static str {
-    include_str!("../../../skills/hfs-use/MIDI.md")
+    include_str!("../../../skills/hfs-use/midi.md")
 }
 fn embedded_beat() -> &'static str {
-    include_str!("../../../skills/hfs-use/对拍与扒谱.md")
+    include_str!("../../../skills/hfs-use/beat-transcription.md")
 }
 fn embedded_audition() -> &'static str {
-    include_str!("../../../skills/hfs-use/试听与交付.md")
+    include_str!("../../../skills/hfs-use/audition-delivery.md")
 }
 fn embedded_voicebank() -> &'static str {
-    include_str!("../../../skills/hfs-use/人力拼接/流程.md")
+    include_str!("../../../skills/hfs-use/voicebank/workflow.md")
 }
 fn embedded_voicebank_production() -> &'static str {
-    include_str!("../../../skills/hfs-use/音源制作/流程.md")
+    include_str!("../../../skills/hfs-use/voicebank-production/workflow.md")
 }
 fn embedded_computer_use() -> &'static str {
     include_str!("../../../skills/hfs-use/computer-use.md")
@@ -61,7 +61,7 @@ fn embedded_api_reference() -> &'static str {
     include_str!("../../../docs/mcp-api-reference.md")
 }
 fn embedded_headless() -> &'static str {
-    include_str!("../../../skills/hfs-use/无头命令行.md")
+    include_str!("../../../skills/hfs-use/headless.md")
 }
 fn embedded_cli_manual() -> &'static str {
     include_str!("../../../docs/headless-cli.md")

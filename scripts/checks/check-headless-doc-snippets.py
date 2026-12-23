@@ -2,7 +2,7 @@
 """Execute the classified headless CLI documentation snippets.
 
 Every fenced block in docs/headless-cli.md, docs/headless-agent-protocol.md
-and skills/hfs-use/无头命令行.md must carry an explicit snippet class in its
+and skills/hfs-use/headless.md must carry an explicit snippet class in its
 fence info string: execute, fixture, model-required, synopsis, or illustrative.
 Nothing is skipped silently. `execute` blocks run in a fresh temporary workspace
 against the built hifs binary; model-required blocks are listed and skipped in
@@ -36,7 +36,7 @@ DOC_FILES = (
     ROOT / "docs" / "headless-cli.md",
     ROOT / "docs" / "headless-agent-protocol.md",
     ROOT / "docs" / "headless-scripting.md",
-    ROOT / "skills" / "hfs-use" / "无头命令行.md",
+    ROOT / "skills" / "hfs-use" / "headless.md",
 )
 CLASSES = {"execute", "fixture", "model-required", "synopsis", "illustrative"}
 FENCE = re.compile(r"^```([^\s`]+)([^\n]*)\n(.*?)^```\s*$", re.MULTILINE | re.DOTALL)

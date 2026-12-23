@@ -353,7 +353,7 @@ jobs:
               'docs\schemas\mcp-tools.schema.json',
               'docs\schemas\voicebank-marks.schema.json',
               'skills\hfs-use\SKILL.md',
-              'skills\hfs-use\音源制作\prepare_voicebank.py'
+              'skills\hfs-use\voicebank-production\prepare_voicebank.py'
             )) {
               $path = Join-Path $actual $rel
               if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "installed arm64 App is missing $rel" }
@@ -724,7 +724,7 @@ jobs:
               "$WORK/app/usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json" \
               "$WORK/app/usr/lib/HiFiShifter/docs/schemas/voicebank-marks.schema.json" \
               "$WORK/app/usr/lib/HiFiShifter/skills/hfs-use/SKILL.md" \
-              "$WORK/app/usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py" \
+              "$WORK/app/usr/lib/HiFiShifter/skills/hfs-use/voicebank-production/prepare_voicebank.py" \
               "$WORK/app/usr/share/applications/hifishifter.desktop" \
               "$WORK/app/usr/share/mime/packages/hifishifter.xml" \
               "$WORK/app/usr/share/metainfo/com.arounder.hifishifter.metainfo.xml" \
@@ -788,7 +788,7 @@ jobs:
               /usr/lib/HiFiShifter/docs/mcp.md \
               /usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json \
               /usr/lib/HiFiShifter/skills/hfs-use/SKILL.md \
-              /usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py \
+              /usr/lib/HiFiShifter/skills/hfs-use/voicebank-production/prepare_voicebank.py \
               /usr/share/applications/hifishifter.desktop \
               /usr/share/mime/packages/hifishifter.xml \
               /usr/lib/vst3/HiFiShifter.vst3 \
@@ -847,7 +847,7 @@ jobs:
             test -f /usr/lib/HiFiShifter/docs/mcp.md
             test -f /usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json
             test -f /usr/lib/HiFiShifter/skills/hfs-use/SKILL.md
-            test -f "/usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py"
+            test -f "/usr/lib/HiFiShifter/skills/hfs-use/voicebank-production/prepare_voicebank.py"
             test -f /usr/share/applications/hifishifter.desktop
             test -d /usr/lib/vst3/HiFiShifter.vst3
             test -x /usr/lib/clap/HiFiShifter.clap
@@ -1046,7 +1046,7 @@ jobs:
               "Applications/HiFiShifter.app/Contents/Resources/docs/schemas/mcp-tools.schema.json" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/schemas/voicebank-marks.schema.json" \
               "Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/SKILL.md" \
-              "Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/音源制作/prepare_voicebank.py" \
+              "Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/voicebank-production/prepare_voicebank.py" \
               "Applications/Uninstall HiFiShifter.app/Contents/MacOS/Uninstall HiFiShifter" \
               "Applications/Uninstall HiFiShifter.app/Contents/Resources/uninstall.sh" \
               "Applications/Uninstall HiFiShifter.app/Contents/Info.plist" \
@@ -1095,7 +1095,7 @@ jobs:
               "/Applications/HiFiShifter.app/Contents/Resources/docs/mcp.md" \
               "/Applications/HiFiShifter.app/Contents/Resources/docs/schemas/mcp-tools.schema.json" \
               "/Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/SKILL.md" \
-              "/Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/音源制作/prepare_voicebank.py" \
+              "/Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/voicebank-production/prepare_voicebank.py" \
               "/Applications/Uninstall HiFiShifter.app" \
               "/Applications/Uninstall HiFiShifter.app/Contents/MacOS/Uninstall HiFiShifter" \
               "/Applications/Uninstall HiFiShifter.app/Contents/Resources/uninstall.sh" \

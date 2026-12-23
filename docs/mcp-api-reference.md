@@ -526,7 +526,7 @@ Voicebank 标记层对象（用于 `hfs_voicebank_review.patch` 与 marks 文件
 
 ### 5.14 `hfs_plan_arrangement`
 
-直接编排本机 WAV。按[普通音源示例](../skills/hfs-use/人力拼接/普通音源.md)提供以下参数。无需打开声库或写标记。
+直接编排本机 WAV。按[普通音源示例](../skills/hfs-use/voicebank/plain-sources.md)提供以下参数。无需打开声库或写标记。
 
 | 层级 | 必填 | 可选 |
 | --- | --- | --- |

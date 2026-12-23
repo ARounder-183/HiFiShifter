@@ -114,7 +114,7 @@ REQUIRED_DOC_FILES=(
     "usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json"
     "usr/lib/HiFiShifter/docs/schemas/voicebank-marks.schema.json"
     "usr/lib/HiFiShifter/skills/hfs-use/SKILL.md"
-    "usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py"
+    "usr/lib/HiFiShifter/skills/hfs-use/voicebank-production/prepare_voicebank.py"
 )
 REQUIRED_FILES+=("${REQUIRED_DOC_FILES[@]}")
 # The Headless CLI rides in usr/bin next to the App (see cmd_headless).

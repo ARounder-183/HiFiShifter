@@ -77,6 +77,6 @@
 
 ## 什么时候转到其他流程
 
-- 照谱修音频时，按工程秒对应有声段，走[工程编辑](工程编辑.md)。`set_midi_pitch_source` 控制本 Take 自己的来源状态；要把另一条 MIDI Clip 的音符挂到音频 Clip 用 `attach_midi_pitch_source`，要生成独立片段用 `bake_midi_pitch_source`。拼字时把主旋律交给[对拍与扒谱](对拍与扒谱.md)，另核歌词和发音边界。
+- 照谱修音频时，按工程秒对应有声段，走[工程编辑](project-edit.md)。`set_midi_pitch_source` 控制本 Take 自己的来源状态；要把另一条 MIDI Clip 的音符挂到音频 Clip 用 `attach_midi_pitch_source`，要生成独立片段用 `bake_midi_pitch_source`。拼字时把主旋律交给[对拍与扒谱](beat-transcription.md)，另核歌词和发音边界。
 - 当前仍未提供 MIDI 剪贴板或宿主 MIDI item 操作；这些继续在 App GUI/宿主插件中使用。按源文件分轨已可用 `split_midi_clip_tracks`。
-- `hfs_compare_preview` 和 `hfs_export_audio` 不合成 MIDI 监听声；`hfs_render_preview` 可显式传 `include_midi_monitor: true` 把 App 同款监听合成叠加到本地预览（默认关闭，不影响工程与导出，响应有 `include_midi_monitor` / `midi_monitor_clip_ids`）。纯 MIDI 结果先用数据回读验证，听音可用该预览或 App 监听。已有音频的调音成品按[试听与交付](试听与交付.md)检查。
+- `hfs_compare_preview` 和 `hfs_export_audio` 不合成 MIDI 监听声；`hfs_render_preview` 可显式传 `include_midi_monitor: true` 把 App 同款监听合成叠加到本地预览（默认关闭，不影响工程与导出，响应有 `include_midi_monitor` / `midi_monitor_clip_ids`）。纯 MIDI 结果先用数据回读验证，听音可用该预览或 App 监听。已有音频的调音成品按[试听与交付](audition-delivery.md)检查。

@@ -2,7 +2,7 @@
 
 **只需一条纯净人声，歌词可选。执行本 Skill 的模型必须亲自听完并复核每一句，包括标注模型评为高置信度的句子。** 从用户给的原声开始，切句、听写、自动对齐、逐句校订和建库由同一次任务串联完成。谱面、BPM、伴奏、预切片和已有标注均可省略。
 
-新建库时按下列步骤执行。自动切句或对齐前先[检查 MakeDiffSinger 环境](环境.md)，缺失时按该页提供官方下载和安装验证步骤。已有库只需复核或校准时直接从逐句听审和[标记规范](标记.md)开始，保留已有人工判断。
+新建库时按下列步骤执行。自动切句或对齐前先[检查 MakeDiffSinger 环境](environment.md)，缺失时按该页提供官方下载和安装验证步骤。已有库只需复核或校准时直接从逐句听审和[标记规范](marking.md)开始，保留已有人工判断。
 
 ## 1. 工作目录和发布目录
 
@@ -47,7 +47,7 @@
 用 MakeDiffSinger 的 prepare_mono 或等效方式准备单声道。普通长录音调用 split，已知是一句时才用 --one-phrase。自动切句后连听相邻句首尾，查跨字误切和被略掉的弱声。若自动切句器不可用，按听到的停顿划出采样范围，保存来源信息并处理每一句。
 
 ```sh
-python 音源制作/prepare_voicebank.py split "项目/work/mono/voice.wav" "项目/work/run01"
+python voicebank-production/prepare_voicebank.py split "项目/work/mono/voice.wav" "项目/work/run01"
 ```
 
 有歌词时在同一命令末尾附加 `--lyrics "项目/input/lyrics.txt"`。脚本保留原词供下步使用。模型在本次任务中完成实唱配对。
@@ -59,7 +59,7 @@ python 音源制作/prepare_voicebank.py split "项目/work/mono/voice.wav" "项
 可调用 MakeDiffSinger 的 transcribe_clips 和 match_lyrics 帮助定位整首词。按每句实际内容在 01-clips 下写同名 UTF-8 文本，保留原始假设。音素缺乏可信依据时保留疑点。然后调用 align。语言按实际录音选择。
 
 ```sh
-python 音源制作/prepare_voicebank.py align "项目/work/run01" --language ja --resources "MakeDiffSinger/configs/resources.local.json" --device cpu
+python voicebank-production/prepare_voicebank.py align "项目/work/run01" --language ja --resources "MakeDiffSinger/configs/resources.local.json" --device cpu
 ```
 
 脚本直接调用 Pipeline.align，把返回的音素与读音层交给同一任务的听审队列，同步保存 TextGrid。退出码 2 表示有待处理的对齐问题，继续处理成功项，逐项修复失败句。需要音符时可复用 Pipeline.annotate_notes。若模型资源缺失，执行模型仍需逐句听写、按声学证据手工校准，记录实际方法。用户无需另行运行工具或导入数据集。
@@ -97,7 +97,7 @@ python 音源制作/prepare_voicebank.py align "项目/work/run01" --language ja
 
 按实听校准后的边界直接写入 bank/phrases。库发布使用原采样率和同一时间轴，按实际 WAV 字节重算哈希。用 review/sources.json 数组保存原录音来源。每项写 phrase_id、source_sha256、source_sample_rate、source_channels、start_sample、end_sample，可附 source_channel 和 source_file。若直接切原始单声道，可复用 split 的来源记录。分析副本存在偏移时合并偏移并回听原始边界。
 
-按[四层标记与「かた」完整样例](标记.md)生成并校验 `voicebank.json` 与每句的 `.marks.json`，核对 CV、VCV、VC 和可配 CVVC 的实际覆盖。
+按[四层标记与「かた」完整样例](marking.md)生成并校验 `voicebank.json` 与每句的 `.marks.json`，核对 CV、VCV、VC 和可配 CVVC 的实际覆盖。
 
 ## 5. 审核、多轮校准与兼容
 
@@ -119,7 +119,7 @@ python 音源制作/prepare_voicebank.py align "项目/work/run01" --language ja
 运行 [听审记录检查](check_listening.py)，对照最初的切句清单，核实音频和标记摘要、听审区间及结论。为每句保留最新记录，包括待审项。命令返回 0 表示所有记录完整且通过，1 表示有无效记录，2 表示还有疑点或输入错误。脚本只核验记录，模型仍须实际听完每句。用旧库时沿用制作人的人工确认。使用自动草稿拼字前必须有该句当前版本的通过记录。
 
 ```sh
-python 音源制作/check_listening.py "项目/bank/voicebank.json" "项目/work/run01/sources.json"
+python voicebank-production/check_listening.py "项目/bank/voicebank.json" "项目/work/run01/sources.json"
 ```
 
 汇总听审覆盖率、已解决和待审的时间段、可用音区和缺音。抽取代表性读音验证能从索引回到相应原句。把实际发布目录、听审数量和需人工决定的项目交给用户。

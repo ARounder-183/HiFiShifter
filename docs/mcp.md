@@ -556,7 +556,7 @@ AI 画旋律、气声或张力曲线时，优先用 `contour` 描述关键控制
 
 ### 文件与显式切片
 
-普通单音、连续录音、其他格式的标注以及工程片段引用的原始 WAV 都可直接使用 [`hfs_plan_arrangement`](mcp-api-reference.md#514-hfs_plan_arrangement)。外部标注先换算为文件秒，详见[普通音源与 oto.ini](../skills/hfs-use/人力拼接/普通音源.md)。
+普通单音、连续录音、其他格式的标注以及工程片段引用的原始 WAV 都可直接使用 [`hfs_plan_arrangement`](mcp-api-reference.md#514-hfs_plan_arrangement)。外部标注先换算为文件秒，详见[普通音源与 oto.ini](../skills/hfs-use/voicebank/plain-sources.md)。
 
 ```json
 {

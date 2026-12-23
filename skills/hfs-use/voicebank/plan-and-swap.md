@@ -1,12 +1,12 @@
 # 用 App MCP 规划和换样
 
-适用于已经有 v1 标记库的任务。按[选样与接缝](选样与接缝.md)确定拼法。示例替换成真实 ID、版本与路径。同一会话内保留库、计划和已提交片段的映射。
+适用于已经有 v1 标记库的任务。按[选样与接缝](sample-selection-and-seams.md)确定拼法。示例替换成真实 ID、版本与路径。同一会话内保留库、计划和已提交片段的映射。
 
 ## 打开库并检查审核状态
 
 用 `hfs_voicebank_open` 传绝对 `manifest_path`，设置 `validate_only=false`。在同一会话保留 `library_id` 和 `library_revision`。用 `hfs_voicebank_query` 按 `vowel`、音区和时长找元音，再结合 `reading` 和前后音素查辅音。合适的元音没有匹配字头时查看 `cross_sample_recommendations`，分别试听后拼回前文，查原元音泄漏。
 
-自动草稿试拼需要在查询和规划中显式传 `allow_unconfirmed_auto=true`。模型整句听审通过后，另查 `hfs_voicebank_review` 的对象记录，要求 `source_version` 匹配当前库版本、`object_id` 对应候选对象且 `time_window_sec` 覆盖候选。遇到 `REVIEW_REQUIRED` 时按 `details.affected_phrase_ids` 回听。整句日志与对象审核用途不同，禁止把整句 ID 当作音节 ID。按实听提交标记修订时见[音源制作](../音源制作/流程.md)。
+自动草稿试拼需要在查询和规划中显式传 `allow_unconfirmed_auto=true`。模型整句听审通过后，另查 `hfs_voicebank_review` 的对象记录，要求 `source_version` 匹配当前库版本、`object_id` 对应候选对象且 `time_window_sec` 覆盖候选。遇到 `REVIEW_REQUIRED` 时按 `details.affected_phrase_ids` 回听。整句日志与对象审核用途不同，禁止把整句 ID 当作音节 ID。按实听提交标记修订时见[音源制作](../voicebank-production/workflow.md)。
 
 ## 生成候选计划
 
@@ -43,7 +43,7 @@
 
 ## 同窗对听
 
-先查 `plan_ok` 和 `units[].parts[]`，逐字检查拆片数、源窗、过渡倍率、规格化回执与字间留白。自动拆出三片时先按[字内切分原则](选样与接缝.md)重选或用候选 ID 和 `fragments` 明确切点。冲突时查 `details.plan` 和替代项。用 `hfs_compare_preview` 对比同一窗口的原唱和各版已合成前文。显式指定 groups 时把原唱也写进 groups，候选组明确指定目标轨，避免把正在监听的其他轨混进来。下例为 `hfs_compare_preview` 的 `arguments`。`reel: true` 仅用于多组对听，按请求顺序串接原唱 → ABC₁ → ABC₂，组间插入 250 ms 静音。
+先查 `plan_ok` 和 `units[].parts[]`，逐字检查拆片数、源窗、过渡倍率、规格化回执与字间留白。自动拆出三片时先按[字内切分原则](sample-selection-and-seams.md)重选或用候选 ID 和 `fragments` 明确切点。冲突时查 `details.plan` 和替代项。用 `hfs_compare_preview` 对比同一窗口的原唱和各版已合成前文。显式指定 groups 时把原唱也写进 groups，候选组明确指定目标轨，避免把正在监听的其他轨混进来。下例为 `hfs_compare_preview` 的 `arguments`。`reel: true` 仅用于多组对听，按请求顺序串接原唱 → ABC₁ → ABC₂，组间插入 250 ms 静音。
 
 ```json
 {
@@ -71,4 +71,4 @@
 - **提交与回读。** 最好按完整乐句提交。每批含 `idempotency_key` 和 `expected_revision` 或 `expected_scope`。当前上限 256 操作、20 万曲线样本，单次曲线读取最多 2 万帧。将 `{"kind":"apply_syllable_plan","plan_id":"<胜出计划 ID>","library_revision":"<库版本>"}` 放入 `hfs_edit.operations`。确认 `committed`，按 `plan_id`、`unit_id` 和 `syllable_plan_units[].parts[]` 保存真实的 `client_id`、`clip_id`、`take_id` 映射。核对实际源窗、工程窗、倍率、增益、两侧接缝和重叠。检查 `write_receipts` 中倍率的 `requested`、`actual`、`matches_request`。基础导入和候选 Take 的规格化查 `normalization_receipts`，计划单元查 `units[].normalization`。记录每次试音的候选、媒体、曲线、左右渐变及听感。
 - **换样。** 在同一会话、同库、同根轨调用 `hfs_plan_syllables`，请求中加入 `"replace":{"source_plan_id":"<已应用计划 ID>","unit_ids":["line01_ka"]}`。`units` 必须与 `replace.unit_ids` 一一对应，保持 `unit_id`，换成新的 `candidate_id`，按需重设接缝、规格化和表情。`anchor_sec` / `end_sec` 可省略，锁定为服务端绑定值。重新试听前后接缝，用一次 `apply_syllable_plan` 原子替换并更新映射。未应用的源计划或已消失的绑定 clip 返回 `PLAN_STALE`。重读工程和库，保留人工改动后重新规划，切换会话后重新打开库。响应丢失时原请求原键重试，冲突后改请求须换键。
 
-乐句状态可用 `hfs_query(kind=phrases)` 配合 `library_id`、`phrase_ids` 和 `root_track_id` 检查。分析、调音和复听见[工程编辑](../工程编辑.md)与[试听与交付](../试听与交付.md)。
+乐句状态可用 `hfs_query(kind=phrases)` 配合 `library_id`、`phrase_ids` 和 `root_track_id` 检查。分析、调音和复听见[工程编辑](../project-edit.md)与[试听与交付](../audition-delivery.md)。

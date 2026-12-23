@@ -6,7 +6,7 @@
 
 ## 1. 接入边界
 
-见 `$hfs-use` 的[音源制作与逐句听审](../../skills/hfs-use/音源制作/流程.md)和[标记规则与「かた」样例](../../skills/hfs-use/音源制作/标记.md)。该 Skill 直接接收一条纯净人声和可选歌词。MakeDiffSinger 作为流程内部的切句与对齐工具，执行模型逐句听审后交付可检索的库。MCP 按已有 v1 数据契约读取发布结果，向拼字和校准提供工具。[数据契约](../schemas/voicebank-marks.schema.json) · [现有接口](../mcp.md)
+见 `$hfs-use` 的[音源制作与逐句听审](../../skills/hfs-use/voicebank-production/workflow.md)和[标记规则与「かた」样例](../../skills/hfs-use/voicebank-production/marking.md)。该 Skill 直接接收一条纯净人声和可选歌词。MakeDiffSinger 作为流程内部的切句与对齐工具，执行模型逐句听审后交付可检索的库。MCP 按已有 v1 数据契约读取发布结果，向拼字和校准提供工具。[数据契约](../schemas/voicebank-marks.schema.json) · [现有接口](../mcp.md)
 
 下列新增工具名和参数为提案，调用端按当前实例 `tools/list` 发现能力。优先实现能复听、可比较且可撤销的整字替换。自动草稿参与试拼时校验当前音频与标记版本的模型复核结果，缺记录、听审范围不完整或版本变化时返回 REVIEW_REQUIRED 和受影响的句 ID。
 

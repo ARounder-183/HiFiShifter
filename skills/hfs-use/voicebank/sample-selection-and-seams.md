@@ -47,7 +47,7 @@ C 是辅音（Consonant），V 是元音（Vowel）。以 /ka ta/ 为例，第�
 
 先按目标句上下文定前一元音和新字读音。句首、断气、休止后优先 CV。连读时先听原句中匹配的 VCV，缺完整连读或需要换后元音时再听 VC 配另一份 CV。用户指定拼法时按指定方案执行，缺音处标明实际采用的回退。
 
-普通 WAV 直接按上述取窗规则安排 [fragments](普通音源.md)，只用单音时不要假设已有自然 VC 桥。下面的候选与模式字段仅用于 HFS 声库。
+普通 WAV 直接按上述取窗规则安排 [fragments](plain-sources.md)，只用单音时不要假设已有自然 VC 桥。下面的候选与模式字段仅用于 HFS 声库。
 
 用 `hfs_voicebank_query` 的 `kind=syllable, reading=ta, previous=a` 找目标，用 `kind=cross_syllable_vc, reading=at` 找过渡。核对句内来源、前后音素和真实边界。`hfs_plan_syllables` 每个单元显式选 `mode`，取值为 `"cv"`、`"vcv"` 或 `"cvvc"`。后两种必须填前一元音标签 `previous_vowel`，用查询返回的规范候选 ID 填 `transition_candidate_id`，不要直接填标记里的短 ID。旧 `transition` 字段仅在省略 `mode` 时保留自然过渡附加行为。显式 `mode: "cv"` 禁止携带任何过渡字段。
 
