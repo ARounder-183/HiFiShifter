@@ -42,6 +42,7 @@ STATIC_GATES = [
     ("Headless agent contract gate", "check-headless-agent-contract.py"),
     ("Headless docs snippet gate", "check-headless-doc-snippets.py"),
     ("Headless smoke script gate", "check-headless-smoke-script.py"),
+    ("Headless wire namespace gate", "check-headless-wire-names.py"),
 ]
 
 
