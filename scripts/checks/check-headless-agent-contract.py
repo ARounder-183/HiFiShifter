@@ -60,7 +60,7 @@ require(describe, "reachable_defs(", "describe operation details do not close ov
 require(describe, '"wait-ready"', "describe command_details lacks wait-ready")
 require(describe, "capabilities", "describe.rs does not advertise the capabilities command")
 
-hifs = read("backend/hifishifter-headless/src/bin/hfs.rs")
+hifs = read("backend/hifishifter-headless/src/bin/hifs.rs")
 require(hifs, "PreflightReport::passed(1)", "hifs edit --dry-run success has no preflight report")
 require(hifs, "Command::Capabilities", "hifs has no capabilities command handler")
 require(hifs, "operation_error_details(&operation)", "describe operation errors do not use actionable details")

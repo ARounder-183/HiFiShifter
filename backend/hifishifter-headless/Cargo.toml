@@ -7,7 +7,7 @@ description = "Headless HiFiShifter runtime and the hifs CLI"
 
 [[bin]]
 name = "hifs"
-path = "src/bin/hfs.rs"
+path = "src/bin/hifs.rs"
 
 [dependencies]
 hifishifter-kernel = { path = "../hifishifter-kernel", default-features = false, features = ["soundtouch"] }

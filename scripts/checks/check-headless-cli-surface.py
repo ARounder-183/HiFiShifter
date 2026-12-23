@@ -5,12 +5,12 @@ The CLI is only usable if its --help actually explains every flag and if the
 manual talks about the same flag set.  This gate pins the surface facts that
 tend to rot silently:
 
-  * every #[arg(long ...)] in hfs.rs has help text (a help= attribute or a doc
+  * every #[arg(long ...)] in hifs.rs has help text (a help= attribute or a doc
     comment on the field) -- clap prints an empty line otherwise;
   * every Command variant has a doc comment (a command with no summary is
     invisible in "hifs --help");
-  * every --flag mentioned in docs/headless-cli.md exists in hfs.rs, and every
-    long flag in hfs.rs is mentioned in the manual;
+  * every --flag mentioned in docs/headless-cli.md exists in hifs.rs, and every
+    long flag in hifs.rs is mentioned in the manual;
   * the dead no-op flags removed from the CLI (--temp-dir / --cache-dir /
     --keep-temp / --prepare) do not come back.
 """
@@ -22,7 +22,7 @@ import sys
 
 CHECKS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(CHECKS_DIR, "..", ".."))
-HFS_RS = os.path.join(REPO_ROOT, "backend", "hifishifter-headless", "src", "bin", "hfs.rs")
+HFS_RS = os.path.join(REPO_ROOT, "backend", "hifishifter-headless", "src", "bin", "hifs.rs")
 DOC = os.path.join(REPO_ROOT, "docs", "headless-cli.md")
 LOCALES_DIR = os.path.join(REPO_ROOT, "backend", "hifishifter-headless", "locales")
 LOCALE_FILES = ("zh-CN.json", "en-US.json", "zh-TW.json", "ja-JP.json", "ko-KR.json")
@@ -110,12 +110,12 @@ def main():
         if "help" in attr or has_doc_comment(lines, start):
             continue
         name = field_name_after(lines, end) or "<unknown>"
-        failures.append(f"hfs.rs:{start + 1}: --{name.replace('_', '-')} has no help text or doc comment")
+        failures.append(f"hifs.rs:{start + 1}: --{name.replace('_', '-')} has no help text or doc comment")
 
     # 2) every Command variant has a doc comment.
     command_block = re.search(r"enum Command \{(.*?)\n\}\n", source, re.S)
     if not command_block:
-        failures.append("hfs.rs: could not locate enum Command")
+        failures.append("hifs.rs: could not locate enum Command")
     else:
         block = command_block.group(1)
         block_lines = block.splitlines()
@@ -126,16 +126,16 @@ def main():
                 continue
             segment = "\n".join(block_lines[previous_end:idx])
             if "///" not in segment:
-                failures.append(f"hfs.rs: Command::{match.group(1)} has no doc comment")
+                failures.append(f"hifs.rs: Command::{match.group(1)} has no doc comment")
             previous_end = idx
 
     # 3) docs <-> source flag parity.
     doc_flags = set(re.findall(r"--[a-z][a-z0-9-]*", doc)) - CLAP_BUILTIN_FLAGS
     source_flags = source_long_flags(source, lines)
     for flag in sorted(doc_flags - source_flags):
-        failures.append(f"docs/headless-cli.md mentions {flag}, which does not exist in hfs.rs")
+        failures.append(f"docs/headless-cli.md mentions {flag}, which does not exist in hifs.rs")
     for flag in sorted(source_flags - doc_flags):
-        failures.append(f"hfs.rs defines {flag}, but docs/headless-cli.md never mentions it")
+        failures.append(f"hifs.rs defines {flag}, but docs/headless-cli.md never mentions it")
 
     # 4) no dead flags or no-op parameter patterns.
     for flag in DEAD_FLAGS:
@@ -143,7 +143,7 @@ def main():
             failures.append(f"dead no-op flag {flag} must not come back")
     for pattern in ("let _ = keep_temp", "prepare: _", "keep_temp:", "temp_dir:", "cache_dir:"):
         if pattern in source:
-            failures.append(f"no-op pattern '{pattern}' found in hfs.rs")
+            failures.append(f"no-op pattern '{pattern}' found in hifs.rs")
 
     # 5) all five locale catalogs must be a closed, non-empty set of stable keys.
     catalogs = {}
@@ -183,7 +183,7 @@ def main():
         for key in sorted(doc_keys):
             for name in LOCALE_FILES:
                 if key not in catalogs[name]:
-                    failures.append(f"hfs.rs doc comment key {key} is missing from {name}")
+                    failures.append(f"hifs.rs doc comment key {key} is missing from {name}")
 
     if failures:
         for failure in failures:
