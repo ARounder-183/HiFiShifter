@@ -88,3 +88,13 @@ release 资产取（缓存键是 `models.json` 的哈希，模型一换键就变
 `gates / frontend`）已随测试工作流删除而不复存在。启用本改动前，请在 GitHub 仓库
 设置中移除这些 required checks，只保留需要的构建 job（例如
 `build / Build Backend (windows-x86_64)`），否则 PR 会一直等待永远不会出现的检查。
+
+## 已知警告（上游 / 第三方，无行为影响）
+
+以下 warning 仍会出现在构建日志里，均来自上游工具链或第三方目标文件，与本仓代码无关；**不要**用 `-Wl,-w` 或 `RUSTFLAGS=-Awarnings` 全局静音。
+
+- macOS 链接（universal `HiFiShifter` 与 `hifs`）：`ld: reducing alignment of section __TEXT,__text from 0x10000 to 0x1000 because it exceeds segment maximum alignment`。`__TEXT,__text` 的 64 KB 对齐来自链接进来的第三方目标文件，`ld` 会把节对齐压回段上限 0x1000（消息里的 "reducing" 即此意）。同一警告在 2026-12-20 的 run `50570762824`（`HiFiShifter` 的 universal 链接）里已经出现，不是 `hifs` 引入；本仓 macOS 的 `cargo:rustc-link-arg` 只有 `-rpath`，没有任何对齐开关。
+- rustup：`warn: auto-installation is deprecated for most rustup commands`（`setup-rust-toolchain` 按 `rust-toolchain.toml` 自动安装当前工具链时的上游提示）。
+- Node：`[DEP0005] DeprecationWarning: Buffer()`（GitHub action 自带 Node 运行时）。
+- Linux：`Unrecognised xattr prefix system.posix_acl_access`（appimagetool 读取 xattr）。
+- Linux：`Warning: skipped OpenPGP checks for 5 packages`（runner 的 apt）。
