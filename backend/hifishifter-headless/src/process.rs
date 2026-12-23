@@ -2,7 +2,7 @@
 //!
 //! The process command is deliberately a thin compiler over the existing
 //! `hifs batch` execution path. It builds an in-memory one-job
-//! `hfs-headless-batch/1` manifest (scratch project, setup edit, readiness
+//! `hifs-headless-batch/1` manifest (scratch project, setup edit, readiness
 //! wait, user operations and export), then calls the same `run_batch` /
 //! `check_batch` functions as every other batch. There is no second renderer
 //! or exporter in this module.
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-pub const PROCESS_SCHEMA: &str = "hfs-process/1";
+pub const PROCESS_SCHEMA: &str = "hifs-process/1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -112,7 +112,7 @@ pub struct ProcessRecipe {
 }
 
 /// Result of one process invocation. The CLI handler turns this into the one
-/// `hfs-headless/1` envelope; process itself never writes stdout.
+/// `hifs-headless/1` envelope; process itself never writes stdout.
 #[derive(Debug, Clone)]
 pub struct ProcessOutcome {
     pub ok: bool,
@@ -204,8 +204,9 @@ fn parse_recipe(text: &str) -> Result<ProcessRecipe, BatchError> {
             code: "INVALID_ARGUMENT".into(),
             message: format!("process recipe schema must be {PROCESS_SCHEMA}"),
             details: json!({
-                "reason": "recipe_invalid",
+                "reason": "schema_mismatch",
                 "field": "/schema",
+                "expected": PROCESS_SCHEMA,
                 "found": recipe.schema,
             }),
         });

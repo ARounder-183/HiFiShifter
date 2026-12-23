@@ -36,7 +36,7 @@ pub struct DocumentRuntime {
     pub session_id: String,
     /// Revision notifications emitted by the executor (kept for tests).
     pub notifications: Mutex<Vec<String>>,
-    /// Optional content-derived revision override (the headless `hfs1:...`
+    /// Optional content-derived revision override (the headless `hifs1:...`
     /// revision). Used by history CAS so the document-only host computes the
     /// same revision as its outer `HeadlessSession`.
     pub revision_override: Option<Arc<dyn Fn(&TimelineState) -> String + Send + Sync>>,

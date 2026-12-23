@@ -1,4 +1,4 @@
-//! The single `hfs-headless/1` output envelope, exit-code classes and error hints.
+//! The single `hifs-headless/1` output envelope, exit-code classes and error hints.
 //!
 //! Every CLI command that emits JSON goes through this module. Keeping the
 //! success and failure shapes in one place is what makes `jq .result` and
@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub const HEADLESS_SCHEMA: &str = "hfs-headless/1";
+pub const HEADLESS_SCHEMA: &str = "hifs-headless/1";
 
 /// One warning attached to a success envelope.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn success_envelope_has_stable_schema() {
         let value = success("query", None, json!({ "ok": true }), 3);
-        assert_eq!(value["schema"], "hfs-headless/1");
+        assert_eq!(value["schema"], "hifs-headless/1");
         assert_eq!(value["ok"], true);
         assert_eq!(value["command"], "query");
         assert_eq!(value["elapsed_ms"], 3);
@@ -366,12 +366,12 @@ mod tests {
     fn success_envelope_carries_project_when_available() {
         let value = success(
             "query",
-            Some(ProjectBrief::new(Some("a.hshp".into()), "hfs1:0000000000000000")),
+            Some(ProjectBrief::new(Some("a.hshp".into()), "hifs1:0000000000000000")),
             json!({}),
             1,
         );
         assert_eq!(value["project"]["path"], "a.hshp");
-        assert_eq!(value["project"]["revision"], "hfs1:0000000000000000");
+        assert_eq!(value["project"]["revision"], "hifs1:0000000000000000");
     }
 
     #[test]

@@ -144,7 +144,7 @@ pub trait EditorHost: Send + Sync {
     fn has_gui_view(&self) -> bool {
         true
     }
-    /// Optional content-derived revision override (headless `hfs1:...`).
+    /// Optional content-derived revision override (headless `hifs1:...`).
     fn content_revision(&self, _tl: &TimelineState) -> Option<String> {
         None
     }

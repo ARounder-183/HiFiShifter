@@ -174,7 +174,7 @@ fn project_with_clip(fx: &Fx) -> String {
 }
 
 fn assert_success_envelope(value: &Value, command: &str) {
-    assert_eq!(value["schema"], "hfs-headless/1");
+    assert_eq!(value["schema"], "hifs-headless/1");
     assert_eq!(value["ok"], true, "expected ok=true: {value}");
     assert_eq!(value["command"], command);
     assert!(value.get("result").is_some(), "success envelope needs result: {value}");
@@ -183,7 +183,7 @@ fn assert_success_envelope(value: &Value, command: &str) {
 }
 
 fn assert_failure_envelope(value: &Value, command: &str) {
-    assert_eq!(value["schema"], "hfs-headless/1");
+    assert_eq!(value["schema"], "hifs-headless/1");
     assert_eq!(value["ok"], false, "expected ok=false: {value}");
     assert_eq!(value["command"], command);
     assert!(value["code"].is_string());
@@ -369,7 +369,7 @@ fn dry_run_checks_the_expected_revision() {
         &ops,
         "--dry-run",
         "--expected-revision",
-        "hfs1:0000000000000000",
+        "hifs1:0000000000000000",
     ]);
     assert_eq!(out.status, 4, "{}", out.stdout);
     let value = out.json();
@@ -509,7 +509,7 @@ fn verify_deep_dispatches_per_output_format() {
     // Unknown formats are unsupported, not silently treated as WAV.
     let other = fx.write("other.bin", "not audio");
     let unknown = fx.write("unknown.json", &json!({
-        "schema": "hfs-headless-outputs/1",
+        "schema": "hifs-headless-outputs/1",
         "outputs": [{"path": other, "format": "ogg"}]
     }).to_string());
     let rejected = fx.run(&["verify", &unknown, "--deep"]);
@@ -542,7 +542,7 @@ fn verify_deep_clipping_coverage_does_not_read_unknown_as_zero() {
     let clipped_manifest = fx.write(
         "clipped.outputs.json",
         &json!({
-            "schema": "hfs-headless-outputs/1",
+            "schema": "hifs-headless-outputs/1",
             "outputs": [{
                 "path": clipped_path.to_string_lossy(),
                 "bytes": clipped_bytes.len(),
@@ -572,7 +572,7 @@ fn verify_deep_clipping_coverage_does_not_read_unknown_as_zero() {
     let quiet_manifest = fx.write(
         "quiet.outputs.json",
         &json!({
-            "schema": "hfs-headless-outputs/1",
+            "schema": "hifs-headless-outputs/1",
             "outputs": [{
                 "path": quiet_path.to_string_lossy(),
                 "bytes": quiet_bytes.len(),
@@ -598,7 +598,7 @@ fn verify_deep_clipping_coverage_does_not_read_unknown_as_zero() {
     let mp3_manifest = fx.write(
         "mp3.outputs.json",
         &json!({
-            "schema": "hfs-headless-outputs/1",
+            "schema": "hifs-headless-outputs/1",
             "outputs": [{
                 "path": out_mp3,
                 "bytes": mp3_result["bytes_written"],
@@ -646,7 +646,7 @@ fn batch_fail_fast_marks_skipped_and_keeps_partial_outputs() {
     write_sine_wav(&fx.p("tone.wav"), 1.0);
 
     let manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "workspace": fx.s("out"),
         "jobs": [
             {
@@ -682,7 +682,7 @@ fn batch_partial_failure_keeps_outputs_and_steps() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("tone.wav"), 1.0);
     let manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "workspace": fx.s("out"),
         "jobs": [{
             "id": "a",
@@ -834,7 +834,7 @@ fn batch_check_validates_without_executing() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("tone.wav"), 1.0);
     let manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [{
             "id": "a",
             "input_audio": fx.s("tone.wav"),
@@ -853,7 +853,7 @@ fn batch_check_validates_without_executing() {
     assert_eq!(value["result"]["preflight"]["checked_steps"], 1);
 
     // A typo field must name the JSON pointer.
-    let bad = json!({"schema": "hfs-headless-batch/1", "jobs": [{"id": "a", "steps": [], "workspce": "x"}]});
+    let bad = json!({"schema": "hifs-headless-batch/1", "jobs": [{"id": "a", "steps": [], "workspce": "x"}]});
     let bad_path = fx.write("bad.json", &bad.to_string());
     let bad_out = fx.run(&["batch", &bad_path, "--check"]);
     assert_eq!(bad_out.status, 4, "{}", bad_out.stdout);
@@ -918,7 +918,7 @@ fn batch_jobs_two_matches_jobs_one() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("tone.wav"), 1.0);
     let manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "workspace": fx.s("out"),
         "jobs": [
             {"id": "a", "input_audio": fx.s("tone.wav"), "steps": [{"tool": "hfs_get_context", "arguments": {}}]},
@@ -1000,14 +1000,14 @@ fn exit_code_classes_have_fixtures() {
     // 3: verify fails on a missing file.
     let manifest = fx.write(
         "outputs.json",
-        &json!({"schema": "hfs-headless-outputs/1", "outputs": [{"path": fx.s("missing.wav"), "sha256": "00"}]}).to_string(),
+        &json!({"schema": "hifs-headless-outputs/1", "outputs": [{"path": fx.s("missing.wav"), "sha256": "00"}]}).to_string(),
     );
     let validation = fx.run(&["verify", &manifest]);
     assert_eq!(validation.status, 3);
 
     // 4: a stale expected revision.
     let ops = fx.write("ops.json", r#"[{"kind":"create_track","client_id":"x","name":"X"}]"#);
-    let conflict = fx.run(&["edit", &project, "--operations", &ops, "--dry-run", "--expected-revision", "hfs1:0000000000000000"]);
+    let conflict = fx.run(&["edit", &project, "--operations", &ops, "--dry-run", "--expected-revision", "hifs1:0000000000000000"]);
     assert_eq!(conflict.status, 4);
 
     // 5: unknown clip.
@@ -1018,7 +1018,7 @@ fn exit_code_classes_have_fixtures() {
     // 6: batch with a failing job.
     let batch = fx.write(
         "batch.json",
-        &json!({"schema": "hfs-headless-batch/1", "jobs": [{"id": "a", "steps": [{"tool": "hfs_nope", "arguments": {}}]}]}).to_string(),
+        &json!({"schema": "hifs-headless-batch/1", "jobs": [{"id": "a", "steps": [{"tool": "hfs_nope", "arguments": {}}]}]}).to_string(),
     );
     let partial = fx.run(&["batch", &batch]);
     assert_eq!(partial.status, 6);
@@ -1051,7 +1051,7 @@ fn preflight_error_codes_and_exit_classes_agree_with_describe() {
     };
 
     let blocked = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [{
             "id": "blocked",
             "project": {"kind": "scratch", "name": "preflight"},
@@ -1068,7 +1068,7 @@ fn preflight_error_codes_and_exit_classes_agree_with_describe() {
     assert_eq!(blocked_out.status as i64, class_of("PREFLIGHT_BLOCKED"));
 
     let incomplete = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [{
             "id": "incomplete",
             "project": {"kind": "scratch", "name": "preflight"},
@@ -1082,7 +1082,7 @@ fn preflight_error_codes_and_exit_classes_agree_with_describe() {
     assert_eq!(incomplete_out.status, 4);
 
     let passed = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [{
             "id": "passed",
             "project": {"kind": "scratch", "name": "preflight"},
@@ -1254,7 +1254,7 @@ fn file_log_uses_the_shared_format_banner_and_footer() {
     let fx = Fx::new();
     let out = fx.run(&["--log-level", "medium", "version"]);
     assert_eq!(out.status, 0, "{}", out.stdout);
-    let log = std::fs::read_to_string(fx.logs.path().join("hfs.log")).unwrap();
+    let log = std::fs::read_to_string(fx.logs.path().join("hifs.log")).unwrap();
     assert!(log.contains("==== HiFiShifter CLI v"), "{log}");
     assert!(log.contains("log started at"), "{log}");
     assert!(
@@ -1280,16 +1280,16 @@ fn log_level_off_creates_no_file_and_log_file_overrides_are_honoured() {
     );
 
     let fx = Fx::new();
-    let custom = fx.s("custom-hfs.log");
+    let custom = fx.s("custom-hifs.log");
     let out = fx.run(&["--log-level", "medium", "--log-file", custom.as_str(), "version"]);
     assert_eq!(out.status, 0, "{}", out.stdout);
     assert!(std::fs::read_to_string(&custom).unwrap().contains("log started at"));
-    assert!(!fx.logs.path().join("hfs.log").exists());
+    assert!(!fx.logs.path().join("hifs.log").exists());
 
     let fx = Fx::new();
     let out = fx.run(&["--log-level", "medium", "--log-file=-", "version"]);
     assert_eq!(out.status, 0, "{}", out.stdout);
-    assert!(!fx.logs.path().join("hfs.log").exists());
+    assert!(!fx.logs.path().join("hifs.log").exists());
     assert!(!out.stderr.is_empty(), "stderr JSON Lines must stay enabled");
 }
 
@@ -1403,7 +1403,7 @@ fn batch_check_blocks_compose_disabled_and_passes_after_remedy() {
          "start_sec": 0.0, "end_sec": 0.1, "transform": {"mode": "set", "value": 0.0}}
     ]);
     let manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [{
             "id": "preflight",
             "project": {"kind": "scratch", "name": "preflight"},
@@ -1441,7 +1441,7 @@ fn batch_check_blocks_compose_disabled_and_passes_after_remedy() {
     let index = remedy["operation_index"].as_u64().unwrap() as usize;
     fixed_operations.splice(index..index, repair.clone());
     let fixed_manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [{
             "id": "preflight",
             "project": {"kind": "scratch", "name": "preflight"},
@@ -1466,7 +1466,7 @@ fn batch_check_blocks_compose_disabled_and_passes_after_remedy() {
 fn batch_check_is_incomplete_for_unverified_steps_and_has_no_side_effects() {
     let fx = Fx::new();
     let manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [{
             "id": "render",
             "project": {"kind": "scratch", "name": "preflight"},
@@ -1523,7 +1523,7 @@ fn batch_check_summary_counts_verdicts_and_caps_errors() {
             ]}}]
         }));
     }
-    let manifest = json!({"schema": "hfs-headless-batch/1", "jobs": jobs});
+    let manifest = json!({"schema": "hifs-headless-batch/1", "jobs": jobs});
     let path = fx.write("summary.json", &manifest.to_string());
 
     let out = fx.run(&["batch", &path, "--check", "--summary"]);
@@ -1583,7 +1583,7 @@ fn batch_check_jobs_four_matches_jobs_one() {
             ]}}]
         }));
     }
-    let manifest = json!({"schema": "hfs-headless-batch/1", "jobs": jobs});
+    let manifest = json!({"schema": "hifs-headless-batch/1", "jobs": jobs});
     let path = fx.write("check-jobs.json", &manifest.to_string());
 
     let one = fx.run(&["batch", &path, "--check", "--jobs", "1"]);
@@ -1632,7 +1632,7 @@ fn batch_check_jobs_four_matches_jobs_one() {
 fn batch_check_fail_fast_marks_skipped_jobs() {
     let fx = Fx::new();
     let manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [
             {
                 "id": "blocked",
@@ -1702,7 +1702,7 @@ fn batch_check_summary_of_a_thousand_jobs_stays_small() {
             })
         })
         .collect();
-    let manifest = json!({"schema": "hfs-headless-batch/1", "jobs": jobs});
+    let manifest = json!({"schema": "hifs-headless-batch/1", "jobs": jobs});
     let path = fx.write("bulk.json", &manifest.to_string());
 
     let out = fx.run(&["batch", &path, "--check", "--summary"]);
@@ -1732,7 +1732,7 @@ fn batch_check_summary_of_a_thousand_jobs_stays_small() {
 fn batch_check_binds_a_previous_edit_revision_to_later_steps() {
     let fx = Fx::new();
     let manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [{
             "id": "sequence",
             "project": {"kind": "scratch", "name": "preflight"},
@@ -1829,7 +1829,7 @@ fn describe_operation_namespace_hint_points_at_the_tool_schema() {
     assert!(inspect.iter().any(|hint| hint["tool"] == "hfs_edit"));
 
     let top = fx.run(&["describe"]).json();
-    assert_eq!(top["result"]["agent_contract"]["contract_version"], "hfs-agent-contract/1");
+    assert_eq!(top["result"]["agent_contract"]["contract_version"], "hifs-agent-contract/1");
     assert!(top["result"]["command_details"]
         .as_array()
         .unwrap()
@@ -2135,7 +2135,7 @@ fn write_curve_dry_run_and_execute_receipts_match() {
 fn batch_report_carries_operation_receipts() {
     let fx = Fx::new();
     let manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [{
             "id": "curve",
             "steps": [{"tool": "hfs_edit", "arguments": {"operations": [
@@ -2160,7 +2160,7 @@ fn batch_report_carries_operation_receipts() {
 fn batch_check_errors_and_unverified_steps_carry_job_id() {
     let fx = Fx::new();
     let manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [
             {
                 "id": "blocked-one",
@@ -2205,7 +2205,7 @@ fn batch_skip_blocked_skips_only_blocked_jobs_and_keeps_the_rest() {
     ]);
     let normal_operations = json!([{"kind": "create_track", "client_id": "voice", "name": "Voice"}]);
     let manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [
             {"id": "blocked-a", "steps": [{"tool": "hfs_edit", "arguments": {"operations": blocked_operations}}]},
             {"id": "normal", "steps": [{"tool": "hfs_edit", "arguments": {"operations": normal_operations}}]},
@@ -2240,7 +2240,7 @@ fn batch_skip_blocked_skips_only_blocked_jobs_and_keeps_the_rest() {
     }
 
     let none = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [{"id": "normal", "steps": [{"tool": "hfs_edit", "arguments": {"operations": normal_operations}}]}]
     });
     let none_path = fx.write("skip-blocked-none.json", &none.to_string());
@@ -3122,7 +3122,7 @@ fn process_check_reports_resolved_vars_without_side_effects() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("in.wav"), 1.0);
     let recipe = json!({
-        "schema": "hfs-process/1",
+        "schema": "hifs-process/1",
         "track": {"name": "Voice", "compose_enabled": false},
         "vars": [
             {"name": "depth", "expr": "clamp(input.duration_sec * 0.12, 0.08, 0.45)"},
@@ -3163,7 +3163,7 @@ fn process_runs_a_simple_recipe_and_reports_output_and_vars() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("in.wav"), 1.0);
     let recipe = json!({
-        "schema": "hfs-process/1",
+        "schema": "hifs-process/1",
         "name": "simple",
         "track": {"name": "Voice", "compose_enabled": false},
         "vars": [{"name": "length", "expr": "input.duration_sec * 1.0"}],
@@ -3210,7 +3210,7 @@ fn process_vars_report_stable_error_reasons() {
     ];
     for (expr, reason) in cases {
         let recipe = json!({
-            "schema": "hfs-process/1",
+            "schema": "hifs-process/1",
             "track": {"name": "Voice", "compose_enabled": false},
             "vars": [{"name": "v", "expr": expr}],
             "operations": []
@@ -3250,7 +3250,7 @@ fn process_rejects_in_place_and_existing_outputs() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("in.wav"), 1.0);
     let recipe = json!({
-        "schema": "hfs-process/1",
+        "schema": "hifs-process/1",
         "track": {"name": "Voice", "compose_enabled": false},
         "operations": []
     });
@@ -3301,7 +3301,7 @@ fn process_recipe_unknown_field_reports_json_pointer() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("in.wav"), 1.0);
     let recipe = json!({
-        "schema": "hfs-process/1",
+        "schema": "hifs-process/1",
         "bogus": true,
         "operations": []
     });
@@ -3327,7 +3327,7 @@ fn batch_vars_resolve_in_check_and_execution() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("in.wav"), 1.0);
     let manifest = json!({
-        "schema": "hfs-headless-batch/1",
+        "schema": "hifs-headless-batch/1",
         "jobs": [{
             "id": "a",
             "input_audio": fx.s("in.wav"),
@@ -3363,7 +3363,7 @@ fn batch_vars_check_reports_stable_reasons() {
     ];
     for (expr, reason) in cases {
         let manifest = json!({
-            "schema": "hfs-headless-batch/1",
+            "schema": "hifs-headless-batch/1",
             "jobs": [{
                 "id": "a",
                 "input_audio": fx.s("in.wav"),
@@ -3481,4 +3481,41 @@ fn describe_advertises_process_recipe_and_scripting_guide() {
     assert!(topics.iter().any(|topic| topic == "scripting"));
     let commands = result["command_details"].as_array().unwrap();
     assert!(commands.iter().any(|row| row["name"] == "process"));
+}
+
+
+#[test]
+fn legacy_batch_schema_names_the_expected_schema() {
+    let fx = Fx::new();
+    let legacy = ["hfs", "-headless-batch/1"].concat();
+    let manifest = json!({"schema": legacy, "jobs": []});
+    let path = fx.write("legacy-batch.json", &manifest.to_string());
+    let out = fx.run(&["batch", &path]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "INVALID_ARGUMENT");
+    assert_eq!(value["details"]["reason"], "schema_mismatch");
+    assert_eq!(value["details"]["expected"], "hifs-headless-batch/1");
+}
+
+#[test]
+fn legacy_process_schema_names_the_expected_schema() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let legacy = ["hfs", "-process/1"].concat();
+    let recipe = json!({"schema": legacy, "operations": []});
+    let recipe_path = fx.write("legacy-recipe.json", &recipe.to_string());
+    let out = fx.run(&[
+        "process",
+        &fx.s("in.wav"),
+        "--output",
+        &fx.s("out.wav"),
+        "--recipe",
+        &recipe_path,
+    ]);
+    assert_eq!(out.status, 2, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["code"], "INVALID_ARGUMENT");
+    assert_eq!(value["details"]["reason"], "schema_mismatch");
+    assert_eq!(value["details"]["expected"], "hifs-process/1");
 }

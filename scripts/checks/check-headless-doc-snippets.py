@@ -49,7 +49,7 @@ def fail(message: str) -> None:
 
 def find_hfs() -> Path:
     """Locate the CLI binary; docs use `hifs` on every platform."""
-    explicit = os.environ.get("HFS_BIN")
+    explicit = os.environ.get("HIFS_BIN")
     names = ["hifs.exe", "hifs"]
     candidates: list[Path] = []
     if explicit:
@@ -63,7 +63,7 @@ def find_hfs() -> Path:
         found = shutil.which(name)
         if found:
             return Path(found)
-    fail("no built hifs binary found; build hifishifter-headless or set HFS_BIN")
+    fail("no built hifs binary found; build hifishifter-headless or set HIFS_BIN")
 
 
 def write_wav(path: Path, seconds: float, sample_rate: int = 44100) -> None:
@@ -258,9 +258,9 @@ def main() -> int:
                     except json.JSONDecodeError as error:
                         fail(f"fixture JSON in {doc.name} is invalid: {error}")
                     schema = fixture.get("schema")
-                    if schema == "hfs-headless-batch/1":
+                    if schema == "hifs-headless-batch/1":
                         (temp_root / "flatten.json").write_text(body, encoding="utf-8")
-                    elif schema == "hfs-process/1":
+                    elif schema == "hifs-process/1":
                         (temp_root / "process-recipe.json").write_text(body, encoding="utf-8")
                     else:
                         fail(f"unhandled fixture schema in {doc.name}: {schema!r}")

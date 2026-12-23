@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::Operation;
 
 /// Version of the agent protocol contract carried by `hifs describe`.
-pub const AGENT_CONTRACT_VERSION: &str = "hfs-agent-contract/1";
+pub const AGENT_CONTRACT_VERSION: &str = "hifs-agent-contract/1";
 /// Name of the embedded general-purpose agent protocol guide topic.
 pub const AGENT_GUIDE_TOPIC: &str = "agent";
 /// Command that prints the embedded agent protocol guide.

@@ -627,7 +627,7 @@ pub fn describe_value(with_schemas: bool, env: &DescribeEnv) -> Value {
     let query_kinds = query_kinds_from(&schemas);
     let curve_transforms = curve_transforms_from(&schemas);
     json!({
-        "schema": "hfs-headless/1",
+        "schema": "hifs-headless/1",
         "protocol_version": PROTOCOL_VERSION,
         "locale": crate::cli_i18n::active_locale().as_str(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -764,7 +764,7 @@ mod tests {
     #[test]
     fn describe_lists_contract_counts() {
         let value = describe_value(false, &DescribeEnv::default());
-        assert_eq!(value["schema"], "hfs-headless/1");
+        assert_eq!(value["schema"], "hifs-headless/1");
         assert_eq!(value["surface"], "headless");
         assert_eq!(value["protocol_version"], 1);
         assert_eq!(value["operations"].as_array().unwrap().len(), 47);
@@ -945,7 +945,7 @@ mod tests {
     #[test]
     fn describe_exposes_agent_contract_and_operation_inspect_hints() {
         let value = describe_value(false, &DescribeEnv::default());
-        assert_eq!(value["agent_contract"]["contract_version"], "hfs-agent-contract/1");
+        assert_eq!(value["agent_contract"]["contract_version"], "hifs-agent-contract/1");
         assert_eq!(value["agent_contract"]["guide"]["topic"], "agent");
         assert_eq!(value["agent_contract"]["guide"]["command"], "hifs guide agent");
         let topics = value["guide_topics"].as_array().expect("guide_topics array");

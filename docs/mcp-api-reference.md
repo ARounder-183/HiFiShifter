@@ -128,7 +128,7 @@
 
 - 工具名、参数 Schema 与错误码与 App MCP 相同（含 `hfs_validate`）。
 - `hfs_transport` / `hfs_editor_view` 返回 `MCP_HOST_CAPABILITY_UNAVAILABLE`（`details.surface == "headless"`）；`hfs_wait_ready` 的 `gui_view` 同样不可用，`pitch_analysis` 同步完成。
-- `revision` 为内容派生修订号 `hfs1:<16 位十六进制>`，跨进程稳定，可直接作为下一次 `hfs_edit` 的 `expected_revision`。
+- `revision` 为内容派生修订号 `hifs1:<16 位十六进制>`，跨进程稳定，可直接作为下一次 `hfs_edit` 的 `expected_revision`。
 - 完整命令行与批处理见 [`docs/headless-cli.md`](headless-cli.md)。
 
 ---

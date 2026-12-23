@@ -16,9 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
-pub const BATCH_SCHEMA: &str = "hfs-headless-batch/1";
-pub const REPORT_SCHEMA: &str = "hfs-headless-report/1";
-pub const OUTPUTS_SCHEMA: &str = "hfs-headless-outputs/1";
+pub const BATCH_SCHEMA: &str = "hifs-headless-batch/1";
+pub const REPORT_SCHEMA: &str = "hifs-headless-report/1";
+pub const OUTPUTS_SCHEMA: &str = "hifs-headless-outputs/1";
 /// Upper bound for --jobs. The process-level model/settings state is shared by
 /// all worker threads; more than 8 concurrent sessions is never useful and
 /// makes ORT memory pressure unpredictable.
@@ -285,7 +285,12 @@ fn parse_manifest(text: &str) -> Result<BatchManifest, BatchError> {
     if manifest.schema != BATCH_SCHEMA {
         return Err(BatchError::invalid(
             format!("manifest schema must be {BATCH_SCHEMA}"),
-            json!({ "pointer": "/schema", "found": manifest.schema }),
+            json!({
+                "pointer": "/schema",
+                "reason": "schema_mismatch",
+                "expected": BATCH_SCHEMA,
+                "found": manifest.schema,
+            }),
         ));
     }
     if manifest.jobs.is_empty() {
@@ -1929,7 +1934,7 @@ mod tests {
 
     #[test]
     fn manifest_unknown_fields_report_a_json_pointer() {
-        let text = r#"{"schema":"hfs-headless-batch/1","jobs":[{"id":"a","steps":[],"argumets":{}}]}"#;
+        let text = r#"{"schema":"hifs-headless-batch/1","jobs":[{"id":"a","steps":[],"argumets":{}}]}"#;
         let error = parse_manifest(text).unwrap_err();
         assert_eq!(error.code, "INVALID_ARGUMENT");
         assert_eq!(error.details["pointer"], "/jobs/0/argumets");

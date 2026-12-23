@@ -1164,7 +1164,7 @@ fn verify_report(
     };
     let schema = value.get("schema").and_then(Value::as_str).unwrap_or("");
     let outputs: Vec<Value> = match schema {
-        "hfs-headless-report/1" => value
+        "hifs-headless-report/1" => value
             .get("jobs")
             .and_then(Value::as_array)
             .map(|jobs| {
@@ -1174,7 +1174,7 @@ fn verify_report(
                     .collect()
             })
             .unwrap_or_default(),
-        "hfs-headless-outputs/1" => value
+        "hifs-headless-outputs/1" => value
             .get("outputs")
             .and_then(Value::as_array)
             .cloned()
@@ -1185,7 +1185,7 @@ fn verify_report(
                 pretty,
                 "verify",
                 "INVALID_ARGUMENT",
-                "not a hfs-headless-report/1 batch report or a hfs-headless-outputs/1 outputs manifest",
+                "not a hifs-headless-report/1 batch report or a hifs-headless-outputs/1 outputs manifest",
                 json!({ "schema": schema, "path": report_path.to_string_lossy() }),
                 started,
             )

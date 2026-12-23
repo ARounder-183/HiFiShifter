@@ -7,11 +7,11 @@ built hifs binary. No test harness imports it, so a stale local variable name
 script. This gate keeps the script runnable:
 
   * the source compiles as Python;
-  * --help documents --hifs and keeps the --hfs compatibility alias;
+  * --help documents --hifs and no longer carries the --hfs compatibility alias;
   * pointing --hifs at a non-executable temp file fails through the script's
     own AssertionError path (exit 1), never a NameError traceback;
   * the old `hfs.` attribute access never comes back;
-  * HIFS_BIN stays the primary env var with HFS_BIN as the fallback.
+  * HIFS_BIN is the only binary override env var.
 """
 
 from __future__ import annotations
@@ -38,9 +38,13 @@ def main() -> int:
     if re.search(r"\bhfs\s*\.", source):
         failures.append("smoke-headless-cli.py still reads an hfs.<attr> name (rename to hifs)")
 
-    for needle in ("HIFS_BIN", "HFS_BIN", "find_default_hifs"):
+    for needle in ("HIFS_BIN", "find_default_hifs"):
         if needle not in source:
             failures.append(f"smoke-headless-cli.py is missing {needle}")
+    if "HFS_BIN" in source:
+        failures.append("smoke-headless-cli.py still accepts the HFS_BIN compatibility env var")
+    if "--hfs" in source:
+        failures.append("smoke-headless-cli.py still accepts the --hfs compatibility alias")
 
     help_result = subprocess.run(
         [sys.executable, str(SCRIPT), "--help"],
@@ -53,9 +57,10 @@ def main() -> int:
     help_text = (help_result.stdout or "") + (help_result.stderr or "")
     if help_result.returncode != 0:
         failures.append(f"smoke-headless-cli.py --help exited {help_result.returncode}")
-    for flag in ("--hifs", "--hfs"):
-        if flag not in help_text:
-            failures.append(f"smoke-headless-cli.py --help does not document {flag}")
+    if "--hifs" not in help_text:
+        failures.append("smoke-headless-cli.py --help does not document --hifs")
+    if "--hfs" in help_text:
+        failures.append("smoke-headless-cli.py --help still documents the --hfs alias")
 
     with tempfile.TemporaryDirectory(prefix="hfs-smoke-gate-") as tmp:
         fake = Path(tmp) / "not-a-hifs-binary"
@@ -82,7 +87,7 @@ def main() -> int:
         for failure in failures:
             print(f"FAIL: {failure}", file=sys.stderr)
         return 1
-    print("headless smoke script OK: --hifs alias, env fallback and error path are intact")
+    print("headless smoke script OK: --hifs, HIFS_BIN and the error path are intact")
     return 0
 
 

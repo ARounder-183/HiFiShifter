@@ -1,14 +1,14 @@
-//! JSON-lines stderr logger + shared rotating file log for the one-shot CLI.
+//! JSON-lines stderr logger + rotating file log for the one-shot CLI.
 //!
 //! stdout is reserved for the single JSON envelope, so every diagnostic goes
 //! to stderr. `--log-level` picks one of the App's four verbosity tiers
 //! (`off` / `low` / `medium` / `high`); the default is `low`.
 //!
 //! 【为什么还写文件】独立 App 与插件的日志都落在 `hifishifter_kernel::logfile`
-//! 的同一个目录、同一个行格式、同一套会话头/轮转下；CLI 若只写 stderr，用户关掉
-//! 终端就什么都没有。这里直接复用同一套 `RotatingLog`：文件名 `hfs.log`
-//! （不与 App 的 `hifishifter.log`、插件的 `plugin-*.log` 互抢轮转），目录仍是
-//! 共享日志目录，`HIFISHIFTER_LOG_DIR` 同样生效。
+//! 的同一个日志目录、同一套行格式与会话头/轮转下；CLI 若只写 stderr，用户关掉
+//! 终端就什么都没有。这里复用同一套 `RotatingLog`，但使用独立文件名 `hifs.log`
+//! （与 App 的 `hifishifter.log`、插件的 `plugin-*.log` 分开轮转）；`HIFISHIFTER_LOG_DIR`
+//! 同样生效。
 //!
 //! stderr 的 JSON Lines 是 CLI 特有的（文档里的机器契约：脚本/Agent 按行解析），
 //! 因此保留；文件里用与 App/插件完全相同的 `format_record` 文本行。
@@ -20,15 +20,15 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// 共享日志目录里的 CLI 文件名。
-const LOG_FILE_NAME: &str = "hfs.log";
+/// hifs 日志目录里的 CLI 文件名。
+const LOG_FILE_NAME: &str = "hifs.log";
 /// 会话头里的产品标识（与 App 的 "HiFiShifter" 区分开）。
 const LOG_PRODUCT: &str = "HiFiShifter CLI";
 
 /// `--log-file` 的取值（与 App 的 `--log-file` 同一套语义）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LogFileChoice {
-    /// 未传：写共享日志目录下的 `hfs.log`。
+    /// 未传：写 hifs 日志目录下的 `hifs.log`。
     Default,
     /// `--log-file=-`（或空值）：只写 stderr，不碰文件。
     Disabled,
@@ -66,7 +66,7 @@ pub fn init(verbosity: LogVerbosity, file: LogFileChoice) {
         LogFileChoice::Explicit(path) => open_file(path),
         LogFileChoice::Default => match logfile::log_dir() {
             Some(dir) => open_file(dir.join(LOG_FILE_NAME)),
-            None => log::warn!("hfs log file unavailable: default log directory unresolved"),
+            None => log::warn!("hifs log file unavailable: default log directory unresolved"),
         },
     }
     install_panic_hook();
@@ -76,7 +76,7 @@ fn open_file(path: PathBuf) {
     if let Some(parent) = path.parent() {
         if let Err(error) = std::fs::create_dir_all(parent) {
             log::warn!(
-                "hfs log file unavailable: cannot create {}: {error}",
+                "hifs log file unavailable: cannot create {}: {error}",
                 parent.display()
             );
             return;
@@ -104,7 +104,7 @@ fn open_file(path: PathBuf) {
                 path.display()
             );
         }
-        Err(error) => log::warn!("hfs log file unavailable: {}: {error}", path.display()),
+        Err(error) => log::warn!("hifs log file unavailable: {}: {error}", path.display()),
     }
 }
 
@@ -175,7 +175,7 @@ impl Log for StderrLogger {
         if let Some(writer) = WRITER.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let line = logfile::format_record(record.level(), record.target(), &message);
             if writer.write_line(&line).is_err() {
-                log_policy::mark_unhealthy("hfs log file write failed");
+                log_policy::mark_unhealthy("hifs log file write failed");
             }
         }
     }
@@ -200,8 +200,8 @@ mod tests {
         assert_eq!(LogFileChoice::from_arg(Some("-")), LogFileChoice::Disabled);
         assert_eq!(LogFileChoice::from_arg(Some("")), LogFileChoice::Disabled);
         assert_eq!(
-            LogFileChoice::from_arg(Some("C:/tmp/hfs.log")),
-            LogFileChoice::Explicit(PathBuf::from("C:/tmp/hfs.log"))
+            LogFileChoice::from_arg(Some("C:/tmp/hifs.log")),
+            LogFileChoice::Explicit(PathBuf::from("C:/tmp/hifs.log"))
         );
     }
 }

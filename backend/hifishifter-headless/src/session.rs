@@ -65,7 +65,7 @@ impl HeadlessSession {
         }
     }
 
-    /// Content-derived, cross-process-stable revision: `hfs1:<16 hex>`.
+    /// Content-derived, cross-process-stable revision: `hifs1:<16 hex>`.
     pub fn revision(&self) -> String {
         let tl = self.document.timeline.lock().unwrap_or_else(|e| e.into_inner());
         Self::revision_for(&tl)
@@ -81,7 +81,7 @@ impl HeadlessSession {
         let fingerprint = hifishifter_kernel::state::timeline_edit_fingerprint(tl);
         let digest = Self::settings_digest();
         let hash = blake3::hash(format!("{fingerprint}\0{digest}").as_bytes());
-        format!("hfs1:{}", &hash.to_hex()[..16])
+        format!("hifs1:{}", &hash.to_hex()[..16])
     }
 
     /// Stable digest of the audio-affecting settings (16 hex chars).
@@ -985,9 +985,9 @@ mod tests {
         let b = HeadlessSession::new(config(dir.path()));
         assert_eq!(a.revision(), b.revision());
         let before = a.revision();
-        assert!(before.starts_with("hfs1:"));
-        assert_eq!(before.len(), "hfs1:".len() + 16);
-        assert!(before["hfs1:".len()..].chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(before.starts_with("hifs1:"));
+        assert_eq!(before.len(), "hifs1:".len() + 16);
+        assert!(before["hifs1:".len()..].chars().all(|c| c.is_ascii_hexdigit()));
         let result = a.execute(EditorRequest::Edit(EditRequest {
             expected_revision: Some(before.clone()),
             expected_scope: None,

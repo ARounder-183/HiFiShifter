@@ -57,24 +57,6 @@ pwsh scripts/checks/run-rust-gates.ps1
 
 *(Separate out-of-workspace crate: `backend/hfs-gui` — standalone GUI helper process for Linux/Unix plugin embedding; remember to format its `Cargo.toml` when editing it.)*
 
-### Headless naming — hifs 与历史 hfs 标识
-
-| 名字 | 是否保留 | 理由 |
-| --- | --- | --- |
-| `hifs` | 唯一对外命令名 | 避开 Debian `hfsutils` 的 `hfs` |
-| `hfs-headless/1` / `hfs-headless-batch/1` / `hfs-headless-report/1` / `hfs-headless-outputs/1` / `hfs-process/1` | 保留（wire schema） | 已发布，改名是破坏性 |
-| `hfs_edit` / `hfs_query` / `hfs_wait_ready` … | 保留（MCP tool） | 与 App/插件共享的协议名 |
-| `hfs-mcp-bridge` / `hfs-gui` | 保留（可执行名） | 内部/安装名 |
-| `hfs.log` | 保留 | 共享日志文件名 |
-| `HFS_BIN` / `--hfs` | 兼容别名 | 新名 `HIFS_BIN` / `--hifs` 为主 |
-| `Contents/MacOS/hifs` | 已改为 `hifs` | 内部路径（曾为 `hfs`） |
-| `src/bin/hifs.rs` | 已改为 `hifs.rs` | 纯源文件名，无契约（曾为 `hfs.rs`） |
-| `HFS_COMPONENT_HFS` 等 NSIS define | 保留 | 内部实现名 |
-
-规则：**新增用户可见字符串一律 `hifs`；新增 wire 名称用 `hifs-…`；不要新增 `hfs` 拼写**。改已发布 schema 名需 major。
-
----
-
 ## 3. Non-Negotiable Invariants ("Three Iron Laws" & Coordinate Axes)
 
 1. **Panic Containment (`docs/thread-model.md`)**:

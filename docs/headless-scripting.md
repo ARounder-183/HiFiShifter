@@ -8,15 +8,15 @@
 | --- | --- | --- |
 | 已有 `.hshp` 工程，精确编辑 | `hifs edit` / `hifs render` | 现有行为，不动 |
 | 多个独立音频/工程，批处理 | `hifs batch` | 多作业、报告、并行、`--check` 预演 |
-| 单个音频 → 一次编辑 → 新音频 | `hifs process` | 一个 `hfs-process/1` 配方，内部编译成 one-job batch |
+| 单个音频 → 一次编辑 → 新音频 | `hifs process` | 一个 `hifs-process/1` 配方，内部编译成 one-job batch |
 | 查字段、操作、工具 schema | `hifs describe` | 唯一 schema 真值 |
 
-`hifs process` 不是第二套变换或渲染实现：它把配方编译成内存中的 one-job `hfs-headless-batch/1`，依次执行 `hfs_edit` → `hfs_wait_ready` → `hfs_export_audio`，与 `hifs batch` 共用同一个执行层。
+`hifs process` 不是第二套变换或渲染实现：它把配方编译成内存中的 one-job `hifs-headless-batch/1`，依次执行 `hfs_edit` → `hfs_wait_ready` → `hfs_export_audio`，与 `hifs batch` 共用同一个执行层。
 
 ## 从任意音频开始：checklist
 
 1. `hifs probe <INPUT>` 读输入头：`duration_sec`、`sample_rate`、`channels`。
-2. 写一份 `hfs-process/1` 配方（见下面的完整示例）。
+2. 写一份 `hifs-process/1` 配方（见下面的完整示例）。
 3. `hifs process <INPUT> --output <OUTPUT> --recipe <FILE> --check` 预演：读 `result.resolved_vars`、`result.preflight.verdict` 与 `result.errors[]`。
 4. 执行 `hifs process <INPUT> --output <OUTPUT> --recipe <FILE>`：成功看外层 `ok`。
 5. 检查 `result.output.clipped` 与 `result.output.peak`（以及 `result.output.peak_guard`）。
@@ -27,18 +27,18 @@ hifs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
 
 - `INPUT` 是音频路径；相对路径按当前目录解析，进程内转成绝对路径。
 - `--output` 必须与输入不同（拒绝原地覆盖）；格式可由扩展名推断。
-- `--recipe` 是 `hfs-process/1` JSON 文件；`-` 从 stdin 读。
+- `--recipe` 是 `hifs-process/1` JSON 文件；`-` 从 stdin 读。
 - `--check` 只读预演：不创建工程、临时文件或输出；仍校验输入头、配方、变量与可模拟的 `hfs_edit` 操作。
 - `--overwrite` 是全局单门：输出已存在时默认拒绝（`MCP_OVERWRITE_DENIED`）。
 - `--workspace` / `--allow-read` / `--allow-write` / `--isolated` / `--lang` / `--log-*` 照常生效。
 
 ## 完整示例：拉平到 C4 并加颤音
 
-`hfs-process/1` 的字段：
+`hifs-process/1` 的字段：
 
 | 字段 | 必填 | 语义 |
 | --- | :---: | --- |
-| `schema` | 是 | 固定 `hfs-process/1` |
+| `schema` | 是 | 固定 `hifs-process/1` |
 | `name` | 否 | scratch 工程名；默认取输入文件 stem |
 | `track` | 否 | 自动创建的主轨：`name`（默认 `Main`）、`compose_enabled`（默认 true）、`volume`（默认 1.0） |
 | `vars` | 否 | 与 `hifs batch` 相同的表达式变量数组（见下文） |
@@ -49,7 +49,7 @@ hifs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
 
 ```json illustrative
 {
-  "schema": "hfs-process/1",
+  "schema": "hifs-process/1",
   "name": "flatten-c4-vibrato",
   "track": { "name": "Voice", "compose_enabled": true, "volume": 0.7 },
   "vars": [
@@ -88,7 +88,7 @@ hifs process <INPUT> --output <OUTPUT> --recipe <FILE> [--check]
 
 ```json fixture
 {
-  "schema": "hfs-process/1",
+  "schema": "hifs-process/1",
   "name": "simple-process",
   "track": { "name": "Main", "compose_enabled": false },
   "operations": [],
@@ -109,7 +109,7 @@ Windows `.bat`（`%~dp0` 是脚本目录）：
 @echo off
 setlocal
 if "%~1"=="" exit /b 2
-set "RECIPE=%~dp0flatten-c4-vibrato.hfs.json"
+set "RECIPE=%~dp0flatten-c4-vibrato.hifs.json"
 if "%~2"=="" (set "OUT=%~dpn1_C4_vib.wav") else (set "OUT=%~2")
 hifs process "%~1" --output "%OUT%" --recipe "%RECIPE%"
 exit /b %errorlevel%
@@ -120,7 +120,7 @@ PowerShell：
 ```powershell illustrative
 param([Parameter(Mandatory = $true)][string]$InputFile, [string]$OutputFile)
 if (-not $OutputFile) { $OutputFile = [IO.Path]::ChangeExtension($InputFile, '.c4v.wav') }
-hifs process $InputFile --output $OutputFile --recipe (Join-Path $PSScriptRoot 'flatten-c4-vibrato.hfs.json')
+hifs process $InputFile --output $OutputFile --recipe (Join-Path $PSScriptRoot 'flatten-c4-vibrato.hifs.json')
 ```
 
 bash：
@@ -130,16 +130,16 @@ bash：
 set -euo pipefail
 input="${1:?usage: flatten-c4-vibrato.sh INPUT [OUTPUT]}"
 output="${2:-${input%.*}_C4_vib.wav}"
-hifs process "$input" --output "$output" --recipe "$(dirname "$0")/flatten-c4-vibrato.hfs.json"
+hifs process "$input" --output "$output" --recipe "$(dirname "$0")/flatten-c4-vibrato.hifs.json"
 ```
 
 ## vars：安全数值表达式
 
-`hfs-headless-batch/1` 的每个 job 可以带可选 `vars` 数组；`hfs-process/1` 在顶层使用同一形状：
+`hifs-headless-batch/1` 的每个 job 可以带可选 `vars` 数组；`hifs-process/1` 在顶层使用同一形状：
 
 ```json illustrative
 {
-  "schema": "hfs-headless-batch/1",
+  "schema": "hifs-headless-batch/1",
   "jobs": [{
     "id": "short",
     "input_audio": "D:/in/clip.wav",

@@ -3,7 +3,7 @@
 
 Checks the user-facing contract without the Rust test harness:
 
-  * `hifs --version` returns a hfs-headless/1 envelope with the product version;
+  * `hifs --version` returns a hifs-headless/1 envelope with the product version;
   * `hifs describe --check` reports a readable workspace (read-only);
   * `hifs project new` -> `hifs edit` (create track + import a generated WAV) ->
     `hifs validate` succeeds;
@@ -31,7 +31,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def find_default_hifs() -> Path | None:
-    env = os.environ.get("HIFS_BIN") or os.environ.get("HFS_BIN")
+    env = os.environ.get("HIFS_BIN")
     if env and Path(env).is_file():
         return Path(env)
     for name in ("hifs.exe", "hifs"):
@@ -87,7 +87,7 @@ class Smoke:
             value = json.loads(completed.stdout)
         except json.JSONDecodeError as error:
             raise AssertionError(f"hifs {' '.join(args)} stdout is not JSON: {completed.stdout!r}") from error
-        if value.get("schema") != "hfs-headless/1":
+        if value.get("schema") != "hifs-headless/1":
             raise AssertionError(f"hifs {' '.join(args)} returned schema {value.get('schema')!r}")
         return value, completed
 
@@ -96,11 +96,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--hifs",
-        "--hfs",
         dest="hifs",
         type=Path,
         default=None,
-        help="path to the hifs binary (--hfs is a compatibility alias)",
+        help="path to the hifs binary",
     )
     parser.add_argument(
         "--require-render",
