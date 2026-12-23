@@ -3344,6 +3344,75 @@
   "tools": {
     "hfs_compare_preview": {
       "$defs": {
+        "AuditionPacketRequest": {
+          "additionalProperties": false,
+          "description": "Optional caller-supplied context for the `audition_packet` object returned\nby `hfs_compare_preview`. These fields are a report, not proof: the Agent\nmarks what it actually listened to and what still needs a human.",
+          "properties": {
+            "change_summary": {
+              "default": null,
+              "description": "Short factual description of what changed between versions.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "heard_by_agent": {
+              "default": null,
+              "description": "Caller report: at least one returned local WAV was opened and listened to.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "heard_group_ids": {
+              "default": null,
+              "description": "Group ids the Agent reports actually listening to.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "needs_human_group_ids": {
+              "default": null,
+              "description": "Group ids that still require human judgment.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "notes": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "unchanged": {
+              "default": [],
+              "description": "Caller-asserted things that remain unchanged (for example \"tracks\noutside the window\", \"reference track\", \"source media\").",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "AuditionVersionRole": {
+          "description": "Semantic role of one compare-preview group inside an audition packet.",
+          "enum": [
+            "reference",
+            "existing",
+            "candidate"
+          ],
+          "type": "string"
+        },
         "ComparePreviewGroup": {
           "additionalProperties": false,
           "properties": {
@@ -3363,6 +3432,18 @@
                 "string",
                 "null"
               ]
+            },
+            "role": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AuditionVersionRole"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Role used by the response's audition packet. When omitted, the role is\ninferred from group_id (reference / existing / candidate) or other."
             },
             "track_ids": {
               "default": null,
@@ -3415,6 +3496,18 @@
       "additionalProperties": false,
       "description": "Render reference / existing / candidate versions against the same frozen\nsnapshot and project time origin for like-for-like listening.",
       "properties": {
+        "audition_packet": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AuditionPacketRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional context for the response's `audition_packet` object. The packet\nitself is always returned; these fields only annotate the caller report."
+        },
         "end_sec": {
           "format": "double",
           "type": "number"
@@ -7638,6 +7731,75 @@
       "title": "PlanArrangementRequest",
       "type": "object"
     },
+    "hfs_plan_reference_pitch": {
+      "$defs": {
+        "ReferencePitchMatchMode": {
+          "description": "How a typed reference-pitch plan derives its target values.",
+          "oneOf": [
+            {
+              "const": "contour",
+              "description": "Copy the reference's effective pitch frame-by-frame wherever both\ntracks are voiced in the requested window (including its vibrato).",
+              "type": "string"
+            },
+            {
+              "const": "center",
+              "description": "Shift each contiguous voiced target run by one offset so its median\nmatches the reference median on the same run, keeping the target's\nown internal shape (including its vibrato).",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Build a read-only, auditable pitch-curve plan that matches a reference\ntrack inside one frame-aligned window. No project state is changed.",
+      "properties": {
+        "end_sec": {
+          "format": "double",
+          "type": "number"
+        },
+        "expected_revision": {
+          "default": null,
+          "description": "Optional project revision guard: refuse to plan against a stale snapshot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/ReferencePitchMatchMode"
+        },
+        "reference_track_id": {
+          "description": "Root track whose current effective pitch curve is the reference.",
+          "type": "string"
+        },
+        "start_sec": {
+          "format": "double",
+          "type": "number"
+        },
+        "target_track_id": {
+          "description": "Root track that owns the pitch curve to change.",
+          "type": "string"
+        },
+        "tolerance_cents": {
+          "default": null,
+          "description": "Acceptance tolerance in cents used for the plan's difference report.\nDefaults to 1.0 cent; it never clamps or rounds written values.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "target_track_id",
+        "reference_track_id",
+        "start_sec",
+        "end_sec",
+        "mode"
+      ],
+      "title": "PlanReferencePitchRequest",
+      "type": "object"
+    },
     "hfs_plan_syllables": {
       "$defs": {
         "CurveAnchor": {
@@ -8047,6 +8209,13 @@
               "format": "float",
               "type": [
                 "number",
+                "null"
+              ]
+            },
+            "lyric": {
+              "description": "Optional display text for this unit (for example the exact lyric\nsyllable). Echoed in the plan for audit and never used to choose or\nvalidate a candidate.",
+              "type": [
+                "string",
                 "null"
               ]
             },

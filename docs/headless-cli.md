@@ -349,7 +349,9 @@ hifs tool schema <NAME>
 hifs tool call <NAME> [--project PATH] [--request FILE]
 ```
 
-`hifs tool` 是 26 个共享 MCP 工具的逃生口。`hifs tool call` 的 `--request` 是工具参数 JSON（`-` 从 stdin 读），`--project` 先打开该工程（只读根）。
+`hifs tool` 是 27 个共享 MCP 工具的逃生口。`hifs tool call` 的 `--request` 是工具参数 JSON（`-` 从 stdin 读），`--project` 先打开该工程（只读根）。
+
+`hifs tool call hfs_plan_reference_pitch --project <PROJECT> --request <FILE>` 走同一个只读参考音高规划器，输出 `hifs-reference-pitch-plan/1` 与可直接提交给 `hfs_edit` 的 `write_curve` 操作；需要同会话把 `plan_id` 交给 `hfs_compare_preview` 时用 `hifs mcp` 或 App MCP，不要跨进程假定计划仍存在。
 
 `hfs_wait_ready` 的 `targets` 是字符串数组（`pitch_analysis` / `clip_render` / `gui_view` 中可用的值），`track_ids` / `clip_ids` 也是数组；`root_track_id` 是单个字符串，不是数组。完整字段见 `hifs tool schema hfs_wait_ready`，不要凭印象拼类型。
 

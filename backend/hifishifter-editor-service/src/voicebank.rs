@@ -59,6 +59,8 @@ pub struct AppliedPlan {
 pub struct VoicebankRegistry {
     pub libraries: HashMap<String, LibraryHandle>,
     pub plans: HashMap<String, StoredPlan>,
+    /// Reference-pitch plans use their own typed operations and preview path.
+    pub reference_pitch_plans: HashMap<String, crate::reference_pitch::StoredReferencePitchPlan>,
     /// Server-side bindings recorded only after a plan was successfully applied.
     /// `replace` reads these; clients never have to guess from query indexes.
     pub applied: HashMap<String, AppliedPlan>,
@@ -1188,7 +1190,14 @@ pub fn execute_compare_preview(
         &revision,
         request,
         cancel,
-        |plan_id| timeline_for_plan(host, &snapshot, plan_id).map(|(timeline, _, _)| timeline),
+        |plan_id| {
+            if let Some(timeline) = crate::reference_pitch::timeline_for_plan_if_present(
+                host, &snapshot, &revision, plan_id,
+            )? {
+                return Ok(timeline);
+            }
+            timeline_for_plan(host, &snapshot, plan_id).map(|(timeline, _, _)| timeline)
+        },
     )
 }
 
@@ -1283,6 +1292,7 @@ pub fn expand_edit_operations(
                             expression: None,
                             unit_id: unit.unit_id.clone(),
                             candidate_id: unit.requested_candidate_id.clone(),
+                            lyric: unit.lyric.clone(),
                             anchor_sec: unit.anchor_sec,
                             end_sec: unit.end_sec,
                             stable_vowel_region_sec: None,
@@ -1477,6 +1487,7 @@ mod tests {
             expression: None,
             unit_id: "u1".into(),
             candidate_id: "line01::syllable::s2".into(),
+            lyric: Some("か".into()),
             anchor_sec: Some(2.0),
             end_sec: Some(2.39),
             stable_vowel_region_sec: None,
@@ -1496,6 +1507,7 @@ mod tests {
         let input = contract_unit_to_plan_input(&unit);
         assert_eq!(input.mode, Some(hifishifter_mcp::PlanSyllableMode::Vcv));
         assert_eq!(input.previous_vowel.as_deref(), Some("a"));
+        assert_eq!(input.lyric.as_deref(), Some("か"));
         assert_eq!(
             input.transition_candidate_id.as_deref(),
             Some("line01::transition::tr1")

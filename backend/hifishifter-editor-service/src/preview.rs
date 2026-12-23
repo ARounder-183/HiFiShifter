@@ -15,8 +15,8 @@ use crate::control::{McpControl, McpSession};
 use crate::host::EditorHost;
 use hifishifter_kernel::state::TimelineState;
 use hifishifter_mcp::{
-    ComparePreviewRequest, RenderPreviewRequest, MAX_COMPARE_GROUPS, MAX_COMPARE_TOTAL_PCM_BYTES,
-    MAX_EXPORT_PCM_BYTES,
+    AuditionVersionRole, ComparePreviewRequest, RenderPreviewRequest, MAX_COMPARE_GROUPS,
+    MAX_COMPARE_TOTAL_PCM_BYTES, MAX_EXPORT_PCM_BYTES,
 };
 use serde_json::{json, Value};
 use std::{
@@ -1078,6 +1078,111 @@ impl StreamingReelWriter {
     }
 }
 
+/// Role label used in an audition packet. Explicit group roles win; otherwise
+/// the conventional group ids (reference / existing / candidate) are accepted.
+fn audition_role_for(request: &ComparePreviewRequest, group_id: &str) -> &'static str {
+    if let Some(group) = request.groups.iter().find(|group| group.group_id == group_id) {
+        if let Some(role) = group.role {
+            return match role {
+                AuditionVersionRole::Reference => "reference",
+                AuditionVersionRole::Existing => "existing",
+                AuditionVersionRole::Candidate => "candidate",
+            };
+        }
+    }
+    match group_id {
+        "reference" => "reference",
+        "existing" => "existing",
+        "candidate" => "candidate",
+        _ => "other",
+    }
+}
+
+fn audition_packet_value(
+    request: &ComparePreviewRequest,
+    groups: &[Value],
+    revision: &str,
+    start_sec: f64,
+    end_sec: f64,
+    sample_rate: u32,
+    channels: u16,
+    loudness_match: bool,
+) -> Value {
+    let versions: Vec<Value> = groups
+        .iter()
+        .map(|group| {
+            let group_id = group
+                .get("group_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            json!({
+                "group_id": group_id,
+                "role": audition_role_for(request, group_id),
+                "label": group.get("label").cloned().unwrap_or(Value::Null),
+                "plan_id": group.get("plan_id").cloned().unwrap_or(Value::Null),
+                "track_ids": group.get("track_ids").cloned().unwrap_or_else(|| json!([])),
+                "path": group.get("path").cloned().unwrap_or(Value::Null),
+                "sha256": group.get("sha256").cloned().unwrap_or(Value::Null),
+                "bytes": group.get("bytes").cloned().unwrap_or(Value::Null),
+                "frames": group.get("frames").cloned().unwrap_or(Value::Null),
+                "duration_sec": group.get("duration_sec").cloned().unwrap_or(Value::Null),
+                "raw_metrics": group.get("raw_metrics").cloned().unwrap_or(Value::Null),
+                "loudness_match": group.get("loudness_match").cloned().unwrap_or(Value::Null),
+                "pitch_edit_application": group.get("pitch_edit_application").cloned().unwrap_or(Value::Null),
+                "reel_start_frame": group.get("reel_start_frame").cloned().unwrap_or(Value::Null),
+                "warnings": group.get("warnings").cloned().unwrap_or_else(|| json!([]))
+            })
+        })
+        .collect();
+
+    let context = request.audition_packet.as_ref();
+    let heard_ids: Vec<String> = context
+        .and_then(|packet| packet.heard_group_ids.clone())
+        .unwrap_or_default();
+    let needs_human_ids: Vec<String> = context
+        .and_then(|packet| packet.needs_human_group_ids.clone())
+        .unwrap_or_else(|| {
+            groups
+                .iter()
+                .filter_map(|group| group.get("group_id").and_then(Value::as_str).map(str::to_owned))
+                .filter(|group_id| !heard_ids.iter().any(|heard| heard == group_id))
+                .collect()
+        });
+    let heard_by_agent = context
+        .and_then(|packet| packet.heard_by_agent)
+        .unwrap_or(!heard_ids.is_empty());
+
+    json!({
+        "schema": hifishifter_mcp::AUDITION_PACKET_SCHEMA,
+        "revision": revision,
+        "snapshot": {
+            "same_snapshot": true,
+            "same_time_origin": true,
+            "time_origin_sec": start_sec
+        },
+        "window": {
+            "start_sec": start_sec,
+            "end_sec": end_sec,
+            "requested_start_sec": request.start_sec,
+            "requested_end_sec": request.end_sec,
+            "padding_before_sec": request.padding_before_sec.unwrap_or(0.0),
+            "padding_after_sec": request.padding_after_sec.unwrap_or(0.0)
+        },
+        "sample_rate": sample_rate,
+        "channels": channels,
+        "loudness_match": loudness_match,
+        "local_file_only": true,
+        "versions": versions,
+        "change_summary": context.and_then(|packet| packet.change_summary.clone()),
+        "unchanged": context.map(|packet| packet.unchanged.clone()).unwrap_or_default(),
+        "heard_by_agent": heard_by_agent,
+        "heard_group_ids": heard_ids,
+        "needs_human_group_ids": needs_human_ids,
+        "agent_report_only": true,
+        "notes": context.and_then(|packet| packet.notes.clone())
+    })
+}
+
 /// Render reference/existing/candidate groups against one frozen project
 /// snapshot. PCM for each group is written and released before the next group
 /// is rendered; the optional reel is streamed directly to disk.
@@ -1230,6 +1335,57 @@ where
                 "INVALID_ARGUMENT",
                 format!("duplicate group_id '{group_id}'"),
             ));
+        }
+    }
+    if let Some(packet) = &request.audition_packet {
+        if packet
+            .change_summary
+            .as_deref()
+            .is_some_and(|text| text.len() > 4096)
+        {
+            return Err(Failure::new(
+                "INVALID_ARGUMENT",
+                "audition_packet.change_summary must be at most 4096 bytes",
+            ));
+        }
+        if packet
+            .notes
+            .as_deref()
+            .is_some_and(|text| text.len() > 4096)
+        {
+            return Err(Failure::new(
+                "INVALID_ARGUMENT",
+                "audition_packet.notes must be at most 4096 bytes",
+            ));
+        }
+        for (field, ids) in [
+            ("heard_group_ids", &packet.heard_group_ids),
+            ("needs_human_group_ids", &packet.needs_human_group_ids),
+        ] {
+            let Some(ids) = ids else { continue };
+            if ids.len() > MAX_COMPARE_GROUPS {
+                return Err(Failure::new(
+                    "INVALID_ARGUMENT",
+                    format!("audition_packet.{field} lists more groups than the compare budget"),
+                ));
+            }
+            for id in ids {
+                if !seen_group_ids.contains(id) {
+                    let mut available_group_ids: Vec<String> =
+                        seen_group_ids.iter().cloned().collect();
+                    available_group_ids.sort();
+                    return Err(Failure::new(
+                        "INVALID_ARGUMENT",
+                        format!("audition_packet.{field} names unknown group_id '{id}'"),
+                    )
+                    .with_details(json!({
+                        "reason": "audition_group_unknown",
+                        "field": field,
+                        "group_id": id,
+                        "available_group_ids": available_group_ids
+                    })));
+                }
+            }
         }
     }
 
@@ -1496,6 +1652,17 @@ where
         // window (and its PCM Vec) is dropped here before the next render.
     }
 
+    let audition_packet = audition_packet_value(
+        &request,
+        &groups,
+        revision,
+        start_sec,
+        end_sec,
+        actual_sample_rate,
+        channels,
+        loudness_match,
+    );
+
     let reel_written: Option<WrittenWav> =
         if let (Some(job), Some(writer)) = (job.as_ref(), reel_writer.take()) {
             Some(writer.finish(&job.job_dir.join("reel.wav"))?)
@@ -1550,6 +1717,7 @@ where
             "reel_gap_ms": REEL_GAP_MS,
             "reel": reel_value,
             "files": &manifest_files,
+            "audition_packet": &audition_packet,
         });
         workspace::write_json_atomic(&job.job_dir, &job.manifest_path, &manifest)?;
         job.commit();
@@ -1580,6 +1748,7 @@ where
         "reel_gap_ms": REEL_GAP_MS,
         "warnings": warnings,
         "groups": groups,
+        "audition_packet": audition_packet,
     }))
 }
 
@@ -1852,5 +2021,107 @@ mod tests {
         assert_eq!(manifest["reel"]["gap_ms"], 250);
         assert_eq!(manifest["reel"]["gap_frames"], 2_000);
         assert!(manifest.get("audio_base64").is_none());
+
+        let packet = &compared["audition_packet"];
+        assert_eq!(packet["schema"], "hifs-audition-packet/1");
+        assert_eq!(packet["revision"], "rev-compare");
+        assert_eq!(packet["snapshot"]["same_snapshot"], true);
+        assert_eq!(packet["snapshot"]["same_time_origin"], true);
+        assert_eq!(packet["local_file_only"], true);
+        assert_eq!(packet["heard_by_agent"], false);
+        assert_eq!(
+            packet["needs_human_group_ids"],
+            json!(["reference", "C1", "C2"])
+        );
+        let versions = packet["versions"].as_array().unwrap();
+        assert_eq!(versions.len(), 3);
+        assert_eq!(versions[0]["role"], "reference");
+        assert_eq!(versions[1]["role"], "other");
+        assert_eq!(versions[2]["role"], "other");
+        assert_eq!(versions[0]["path"], groups[0]["path"]);
+        assert_eq!(versions[1]["track_ids"], groups[1]["track_ids"]);
+        assert_eq!(manifest["audition_packet"], *packet);
+    }
+
+    #[test]
+    fn compare_preview_audition_packet_reports_heard_and_unheard_groups() {
+        let state = crate::document::DocumentRuntime::default();
+        let control = McpControl::default();
+        let session = control.default_session();
+        let dir = tempfile::tempdir().unwrap();
+        allow_dir(&control, dir.path());
+        let (snapshot, _revision) =
+            crate::editor::snapshot_and_stamp(&state, &control.instance_id);
+        let request: ComparePreviewRequest = serde_json::from_value(json!({
+            "start_sec": 0.0,
+            "end_sec": 0.1,
+            "sample_rate": 8000,
+            "groups": [
+                { "group_id": "original", "role": "reference" },
+                { "group_id": "candidate_a", "role": "candidate" },
+                { "group_id": "candidate_b", "role": "candidate" }
+            ],
+            "audition_packet": {
+                "change_summary": "Replaced the second syllable with candidate A.",
+                "unchanged": ["tracks outside the window", "reference track"],
+                "heard_by_agent": true,
+                "heard_group_ids": ["original", "candidate_a"],
+                "needs_human_group_ids": ["candidate_b"],
+                "notes": "Agent heard both local WAVs before the human review."
+            }
+        }))
+        .unwrap();
+        let compared = execute_compare_preview_with_plan(
+            &state,
+            &session,
+            &control,
+            &snapshot,
+            "rev-audition",
+            request,
+            None,
+            |_plan_id: &str| -> Result<TimelineState, Failure> {
+                Err(Failure::new("PLAN_STALE", "no plans in this test"))
+            },
+        )
+        .unwrap();
+        let packet = &compared["audition_packet"];
+        assert_eq!(packet["heard_by_agent"], true);
+        assert_eq!(packet["heard_group_ids"], json!(["original", "candidate_a"]));
+        assert_eq!(packet["needs_human_group_ids"], json!(["candidate_b"]));
+        assert_eq!(packet["agent_report_only"], true);
+        assert_eq!(packet["change_summary"], "Replaced the second syllable with candidate A.");
+        assert_eq!(packet["versions"][0]["role"], "reference");
+        assert_eq!(packet["versions"][1]["role"], "candidate");
+    }
+
+    #[test]
+    fn compare_preview_audition_packet_rejects_unknown_group_ids() {
+        let state = crate::document::DocumentRuntime::default();
+        let control = McpControl::default();
+        let session = control.default_session();
+        let (snapshot, _revision) =
+            crate::editor::snapshot_and_stamp(&state, &control.instance_id);
+        let request: ComparePreviewRequest = serde_json::from_value(json!({
+            "start_sec": 0.0,
+            "end_sec": 0.1,
+            "groups": [{ "group_id": "reference" }],
+            "audition_packet": { "heard_group_ids": ["missing"] }
+        }))
+        .unwrap();
+        let failure = execute_compare_preview_with_plan(
+            &state,
+            &session,
+            &control,
+            &snapshot,
+            "rev-audition",
+            request,
+            None,
+            |_plan_id: &str| -> Result<TimelineState, Failure> {
+                Err(Failure::new("PLAN_STALE", "no plans in this test"))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(failure.code, "INVALID_ARGUMENT");
+        assert_eq!(failure.details.unwrap()["reason"], "audition_group_unknown");
     }
 }

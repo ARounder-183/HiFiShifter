@@ -59,7 +59,7 @@ hifs mcp --stdio --project D:/work/song.hshp --allow-edit --workspace D:/work/ou
 
 ## 3. 工具一览
 
-当前共 **26** 个工具（App 与插件共用同一份工具契约；插件 v1 的可用性子集见上文与 `hfs_get_context.tool_availability`）。工具的完整机器 JSON Schema 快照位于 [`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)（由 `schema_snapshot` 测试强制防漂移）；按工具整理的请求字段、嵌套类型与响应说明见 [`docs/mcp-api-reference.md`](mcp-api-reference.md)。以下参数例子是 **`tools/call.arguments`**，不包含客户端 SDK 包装的 JSON-RPC 字段。
+当前共 **27** 个工具（App 与插件共用同一份工具契约；插件 v1 的可用性子集见上文与 `hfs_get_context.tool_availability`）。工具的完整机器 JSON Schema 快照位于 [`docs/schemas/mcp-tools.schema.json`](schemas/mcp-tools.schema.json)（由 `schema_snapshot` 测试强制防漂移）；按工具整理的请求字段、嵌套类型与响应说明见 [`docs/mcp-api-reference.md`](mcp-api-reference.md)。以下参数例子是 **`tools/call.arguments`**，不包含客户端 SDK 包装的 JSON-RPC 字段。
 
 | 工具 | 用途 |
 | --- | --- |
@@ -83,6 +83,7 @@ hifs mcp --stdio --project D:/work/song.hshp --allow-edit --workspace D:/work/ou
 | `hfs_voicebank_query` | 按乐句、读音、元音、类别、前后音、音区、时长、标签与审核状态查询候选，返回锚点/稳定区/F0/上下文试听窗/排序原因 |
 | `hfs_plan_arrangement` | 用绝对 WAV 路径与源窗规划切片、共享增益、淡化、音高及表情，支持追加、对听和换样 |
 | `hfs_plan_syllables` | 读取目标音节候选，生成绑定库版本与工程版本/作用域的只读拼字计划，支持原生 CV/VCV/CVVC（`mode`/`previous_vowel`/`transition_candidate_id`）、源/工程窗、重叠、淡化/接缝/音高轮廓/按音归一化细调、冲突与替代项；支持 `replace` 按已应用绑定原子换样 |
+| `hfs_plan_reference_pitch` | 读取目标/参考根轨的音高曲线，生成只读参考匹配计划：`contour` 逐帧复制参考有效音高（含颤音），`center` 按中位数对齐并保留目标自身起伏；返回 `write_curve` 操作、差异统计与同窗试听提示 |
 | `hfs_compare_preview` | 在同一冻结工程快照与时间原点上离线对比参考/现有/候选组，分组写本地 WAV（新 job 目录 + `manifest.json`，可选 `reel.wav`），返回绝对路径、实际参与轨、响度匹配增益、峰值、削波与接缝检查 |
 | `hfs_export_audio` | 按显式轨道集合与目标范围导出固定快照音频：`wav`/`mp3`/`flac`（`format` 与扩展名必须一致），可选编码质量、分轨、媒体收集与工程副本；WAV 超过 512 MiB PCM 时自动流式分块导出，MP3/FLAC 仍受 512 MiB 预算；报告缺失媒体、峰值、末字与快照版本 |
 | `hfs_voicebank_review` | 读取待审队列/单句标记，或原子发布审核补丁与来源/听审记录；Agent 不可写 `confirmed`，自报听审只标为 `agent_self_report`、不能解锁自动草稿 |
@@ -580,7 +581,7 @@ v1 发布库以 `voicebank.json` 为索引，逐句 WAV 与同名 `*.marks.json`
 1. `hfs_voicebank_open` 传入绝对 `manifest_path`（必须在已授权文件夹内；或 `validate_only: true` 只校验），记录 `library_id` 与 `library_revision`。
 2. `hfs_voicebank_query` 按实际读音/元音/前后音/标签/音区筛选，记录候选 `candidate_id`；无歌词库直接按读音/音素查询。
 3. `hfs_plan_syllables` 传入 `library_id`、`library_revision`、目标 `root_track_id`、工程 `expected_revision` 或 `expected_scope`，以及每字 `unit_id`、`candidate_id`、`anchor_sec`、`end_sec`；返回 `plan_id`、源/工程窗、重叠、`parts[]`、`handoff`、倍率、冲突与替代项。可用可选 `mode`（`cv`/`vcv`/`cvvc`，配合 `previous_vowel`/`transition_candidate_id`）选择原生拼字模式，并用 `fade_in_sec`/`fade_out_sec`、`seams`、`pitch_contour`、`normalize` 做逐单元细调（详见 API 参考 6.3）。默认只接受已确认项，试拼自动草稿需显式 `allow_unconfirmed_auto: true`，且必须存在与当前 `library_revision` 匹配、覆盖候选时间窗、由可信制作人路径产生的复核 audit（`origin: "producer_ui"`）；否则返回 `REVIEW_REQUIRED` 和受影响句 ID。Agent 自报的 `origin: "agent_self_report"` 记录永不计入解锁条件。
-4. `hfs_compare_preview` 用同一工程快照对比参考/现有/候选组（可传 `plan_id` 或显式 `track_ids`），用 `workspace` 一次得到按请求顺序命名的分组 WAV、`manifest.json` 与可选 `reel.wav`（250 ms 间隔），再从返回的 `groups[].path` 本地试听；核验实际参与轨、增益、峰值、削波、接缝和可选响度匹配。
+4. `hfs_compare_preview` 用同一工程快照对比参考/现有/候选组（可传 `plan_id` 或显式 `track_ids`），用 `workspace` 一次得到按请求顺序命名的分组 WAV、`manifest.json` 与可选 `reel.wav`（250 ms 间隔），再从返回的 `groups[].path` 本地试听；核验实际参与轨、增益、峰值、削波、接缝和可选响度匹配。响应始终带 `audition_packet`（也可传 `audition_packet` 请求对象补 `change_summary`、`heard_group_ids`、`needs_human_group_ids`）：它把每组标为 `reference`/`existing`/`candidate`，明确 `heard_by_agent` 只是调用者报告，未列已听的分组默认进入 `needs_human_group_ids`。本地 WAV 路径本身不是“已听过”；最终听审仍归人。
 5. 通过 `hfs_edit` 原子提交：
 
 ```json
@@ -599,7 +600,7 @@ v1 发布库以 `voicebank.json` 为索引，逐句 WAV 与同名 `*.marks.json`
 
 ### 原生拼字模式（CV / VCV / CVVC）
 
-`SyllablePlanUnit` 新增可选 `mode`（`cv` 默认 / `vcv` / `cvvc`）、`previous_vowel`、`transition_candidate_id`（规范化 transition 候选 ID；`cvvc` 可跨句使用）。旧的 `transition` 选择器在省略 `mode` 时仍用于旧的自然过渡附加；`vcv`/`cvvc` 未给 `transition_candidate_id` 时也回退到同句的 `transition` 选择器。
+`SyllablePlanUnit` 可选 `lyric`（回显的歌词文本，不参与选样），并新增可选 `mode`（`cv` 默认 / `vcv` / `cvvc`）、`previous_vowel`、`transition_candidate_id`（规范化 transition 候选 ID；`cvvc` 可跨句使用）。旧的 `transition` 选择器在省略 `mode` 时仍用于旧的自然过渡附加；`vcv`/`cvvc` 未给 `transition_candidate_id` 时也回退到同句的 `transition` 选择器。
 
 - `cv`：目标辅音+元音窗口（原行为）。显式 `mode=cv` 同时传 `transition`/`previous_vowel`/`transition_candidate_id` 报 `MODE_CONFLICTS`。
 - `vcv`：需要 `previous_vowel` 与**同一句**中紧邻上一音节到目标音节的 `cross_syllable_vc` 过渡；校验上一元音标签/音素窗、目标辅音/onset 标签、边界与辅音起点/上一元音终点一致（容差约 1 个采样周期）。源窗起点回退到过渡起点（上一元音），上一元音/辅音保持原速，仅拉伸稳定元音核区，不额外生成 transition part。工程起点 = `anchor - (vowel_onset - source_start)`。
@@ -612,6 +613,10 @@ v1 发布库以 `voicebank.json` 为索引，逐句 WAV 与同名 `*.marks.json`
 7. 交付用 `hfs_export_audio` 指定显式轨道集合和范围导出固定快照音频（`wav`/`mp3`/`flac`，`format` 与扩展名必须一致）；可传 `quality` 指定位深/抖动/声道/MP3 码率/FLAC 压缩级别，`split_tracks_dir` 分轨、`collect_media_dir` 收集源媒体、`expected_revision` 防止工程已变化；传 `project_copy_path` 可同时写出 `.hshp` 工程副本并让素材指向收集目录（未指定 `collect_media_dir` 时使用 `<工程名>_media/`）。WAV 超 512 MiB 自动流式分块导出；MP3/FLAC 仍受 512 MiB 预算。返回缺失媒体、峰值/削波、末字与快照版本。
 
 计划保存在当前 MCP 会话内存中，绑定 `library_revision`、工程版本/作用域与媒体哈希；文件或工程变化后旧 `plan_id` 返回 `PLAN_STALE`，需要重新规划。
+
+### 参考音高匹配（hfs_plan_reference_pitch）
+
+把一条根轨在窗口内的音高曲线对齐到参考根轨时，先用 `hfs_plan_reference_pitch` 生成只读计划，不要手写逐帧数组。`mode: "contour"` 在目标与参考都有效的帧上逐帧复制参考有效音高（连颤音一起）；`mode: "center"` 对每段连续有声音符只施加中位数偏移，保留目标自己的局部起伏。返回 `plan_id`、`stats`（前后差异与容差内帧数）、`segments[]`、可直接交给 `hfs_edit.operations` 的 `write_curve` 列表，以及可直接放进 `hfs_compare_preview.groups[].plan_id` 的候选组提示。窗口按帧对齐，最大 20,000 帧；只有 compose 打开的根轨可读；范围外帧、其他参数、参考轨与源媒体都不变。计划只写 `write_curve`，不会自动平滑或量化；先用 `hfs_compare_preview` 听三组（`reference`/`existing`/`candidate`）再提交，提交前核对 `stats.difference_after` 与 `acceptance`。
 
 ## 10. 当前实现边界
 

@@ -251,7 +251,7 @@ async fn real_mcp_handshake_lists_typed_tools_and_returns_structured_domain_erro
     )
     .await;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 26, "{listed}");
+    assert_eq!(tools.len(), 27, "{listed}");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"hfs_list_targets"), "{listed}");
     assert!(names.contains(&"hfs_use_target"), "{listed}");

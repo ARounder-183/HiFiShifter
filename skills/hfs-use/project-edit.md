@@ -30,3 +30,9 @@
   "transform": {"mode": "shift_to_note", "target_midi": 64}
 }
 ```
+
+## 参考音高匹配
+
+要在一段窗口内跟随另一条根轨的音高时，先调用 `hfs_plan_reference_pitch`，不要自己逐帧改数组。传 `target_track_id`、`reference_track_id`、`start_sec`、`end_sec` 与 `mode`：`contour` 在目标和参考都有效的帧上复制参考有效音高（包含颤音）；`center` 对每段连续有声音符只施加一个中位数偏移，保留目标自己的起伏。两条轨都必须是 compose 打开的根轨，窗口按帧对齐且最多 20,000 帧。
+
+返回的 `plan_id` 可直接作为 `hfs_compare_preview.groups[].plan_id`（与 `reference` / `existing` 组同窗对听）；`operations[]` 是可直接提交给 `hfs_edit.operations` 的 `write_curve` 列表。先核对 `stats`、`segments[]`、`acceptance` 与 `unchanged_scope` 再提交，并确认窗口外帧、其他参数、参考轨和源媒体不变。`center` 的 `center_shifts[]` 会列出每段的目标/参考中位数和 `shift_cents`。不要把“计划生成成功”当成听感通过，仍按[试听与交付](audition-delivery.md)复查。

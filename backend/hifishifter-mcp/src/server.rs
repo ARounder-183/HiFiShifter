@@ -463,6 +463,27 @@ impl EditorServer {
     }
 
     #[tool(
+        description = "Build a typed, read-only reference-pitch plan for one root track and window. mode=contour copies the reference curve frame-by-frame where both tracks are voiced; mode=center shifts each voiced target run to the reference median while keeping the target's own shape. Returns exact write_curve operations, difference stats and an audition hint; plans belong to this MCP session and can be passed to hfs_compare_preview as a plan_id.",
+        title = "Plan reference pitch match",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = false, open_world_hint = false),
+        input_schema = schema_of::<PlanReferencePitchRequest>(),
+        output_schema = output_schema()
+    )]
+    async fn hfs_plan_reference_pitch(
+        &self,
+        cancel: CancellationToken,
+        args: JsonObject,
+    ) -> CallToolResult {
+        match parse_tool_args::<PlanReferencePitchRequest>("hfs_plan_reference_pitch", args) {
+            Ok(request) => {
+                self.call(cancel, EditorRequest::PlanReferencePitch(request))
+                    .await
+            }
+            Err(result) => result,
+        }
+    }
+
+    #[tool(
         description = "Render reference/existing/candidate groups from one frozen snapshot. Group count and total PCM are hard-budgeted. Local WAV files and manifest are written atomically; optional reel is streamed. Never returns inline audio.",
         title = "Compare preview groups",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false),
@@ -620,6 +641,7 @@ pub fn export_contract_schemas() -> serde_json::Value {
             "hfs_voicebank_query": schemars::schema_for!(VoicebankQueryRequest),
             "hfs_plan_arrangement": schemars::schema_for!(PlanArrangementRequest),
             "hfs_plan_syllables": schemars::schema_for!(PlanSyllablesRequest),
+            "hfs_plan_reference_pitch": schemars::schema_for!(PlanReferencePitchRequest),
             "hfs_compare_preview": schemars::schema_for!(ComparePreviewRequest),
             "hfs_export_audio": schemars::schema_for!(ExportAudioRequest),
             "hfs_voicebank_review": schemars::schema_for!(VoicebankReviewRequest),

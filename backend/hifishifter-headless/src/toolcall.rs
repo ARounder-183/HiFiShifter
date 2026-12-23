@@ -28,6 +28,7 @@ pub fn editor_request_from_tool(tool: &str, args: Value) -> Result<EditorRequest
         "hfs_voicebank_query" => EditorRequest::VoicebankQuery(parse(tool, args)?),
         "hfs_plan_arrangement" => EditorRequest::PlanArrangement(parse(tool, args)?),
         "hfs_plan_syllables" => EditorRequest::PlanSyllables(parse(tool, args)?),
+        "hfs_plan_reference_pitch" => EditorRequest::PlanReferencePitch(parse(tool, args)?),
         "hfs_compare_preview" => EditorRequest::ComparePreview(parse(tool, args)?),
         "hfs_export_audio" => EditorRequest::ExportAudio(parse(tool, args)?),
         "hfs_voicebank_review" => EditorRequest::VoicebankReview(parse(tool, args)?),
@@ -73,7 +74,7 @@ mod tests {
     #[test]
     fn every_shared_tool_name_is_mapped() {
         let names = tool_names();
-        assert_eq!(names.len(), 26);
+        assert_eq!(names.len(), 27);
         for name in names {
             if let Err(error) = editor_request_from_tool(&name, serde_json::json!({})) {
                 assert!(!error.contains("unknown tool"), "{name}: {error}");

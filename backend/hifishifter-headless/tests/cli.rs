@@ -4359,3 +4359,46 @@ fn batch_from_dir_reports_empty_directories_and_existing_outputs() {
     assert_eq!(out.status, 0, "{}", out.stdout);
     assert_eq!(out.json()["result"]["preflight"]["verdict"], "passed");
 }
+
+
+#[test]
+fn plan_reference_pitch_tool_call_returns_an_auditable_plan() {
+    let fx = Fx::new();
+    let project = new_project(&fx, "reference-pitch", 1.0);
+    let ops = json!([
+        {"kind": "create_track", "client_id": "target", "name": "Target", "compose_enabled": true},
+        {"kind": "create_track", "client_id": "reference", "name": "Reference", "compose_enabled": true},
+        {"kind": "write_curve", "track_id": "target", "param": "pitch", "start_frame": 0, "values": vec![60.0, 60.0, 60.0, 60.0, 60.0, 60.0, 60.0, 60.0, 60.0, 60.0]},
+        {"kind": "write_curve", "track_id": "reference", "param": "pitch", "start_frame": 0, "values": vec![62.0, 62.0, 62.0, 62.0, 62.0, 62.0, 62.0, 62.0, 62.0, 62.0]}
+    ]);
+    let ops_path = fx.write("reference-pitch-ops.json", &ops.to_string());
+    let edited = fx.run(&["edit", &project, "--operations", &ops_path, "--save"]);
+    assert_eq!(edited.status, 0, "{}", edited.stdout);
+    let track_ids = edited.json()["result"]["created_track_ids"].as_array().unwrap().clone();
+    let request = json!({
+        "target_track_id": track_ids[0],
+        "reference_track_id": track_ids[1],
+        "start_sec": 0.0,
+        "end_sec": 0.05,
+        "mode": "contour",
+        "tolerance_cents": 1.0
+    });
+    let request_path = fx.write("reference-pitch-request.json", &request.to_string());
+    let out = fx.run(&[
+        "tool", "call", "hfs_plan_reference_pitch",
+        "--project", &project, "--request", &request_path,
+    ]);
+    assert_eq!(out.status, 0, "{}", out.stdout);
+    let value = out.json();
+    assert_eq!(value["result"]["ok"], true);
+    assert_eq!(value["result"]["schema"], "hifs-reference-pitch-plan/1");
+    assert_eq!(value["result"]["mode"], "contour");
+    assert_eq!(value["result"]["stats"]["comparable_voiced_frames"], 10);
+    assert_eq!(value["result"]["stats"]["changed_frames"], 10);
+    assert_eq!(value["result"]["operations"][0]["kind"], "write_curve");
+    assert_eq!(value["result"]["operations"][0]["values"][0], 62.0);
+    assert!(value["result"]["audition"]["candidate_group"]["plan_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("plan-refpitch-"));
+}

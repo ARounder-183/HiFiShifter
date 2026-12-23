@@ -41,6 +41,12 @@
 - `normalize` 放在 unit 上。示例目标峰值为 −1 dBFS，`max_gain: 12.0` 表示线性增益上限 12 倍。检查 `units[].normalization` 的 `scope: "unit_parts_union"`、`source_windows`、`gain` 和 `reason`。显式 `gain` 再与规格化增益相乘。遇到静音或提升受限，复查原声与目标电平。源库不变，不生成新的音频文件。
 - 核对 `units[].parts[]` 的角色、源窗和工程窗。应用后按 `hfs_edit` 返回的 `syllable_plan_units[].parts[]` 保存 `client_id`、`clip_id`、`take_id` 的对应关系。源时长、哈希或审核不符时先修复库引用。
 
+## 结构化谱面与外部候选
+
+`hfs_plan_syllables.units[]` 本身就是最小结构化谱面：`unit_id`、`candidate_id`、`anchor_sec`（元音起点）、`end_sec` 与 `target_pitch_midi` 或 `pitch_contour`（绝对工程秒控制点）都由用户/导入的歌词、音高、时间或谱面显式给出；不要从目标音频猜出后再当作确定输入。整句拼装时一次给出所有 unit，只换一个字时优先用 `replace`。`mode` 要显式选 `cv`/`vcv`/`cvvc`，先保留 CV 基线，不要默认更复杂的上下文。
+
+候选来自外部搜索工具时，用 `hfs_plan_arrangement` 的 `fragments[].path`、`source_window_sec`、`start_sec` 与 `target_pitch_midi`/`pitch_contour` 显式带入，或在 `hfs_plan_syllables.units[].fragments` 里给明确切点；不要重建采样库或音素器。没有 `candidate_id` 的候选走显式片段路径，voicebank 候选才用 `candidate_id`。回执要逐单元核对时间、音高、源窗、倍率与接缝，结构化输入也不会替你决定听感。
+
 ## 同窗对听
 
 先查 `plan_ok` 和 `units[].parts[]`，逐字检查拆片数、源窗、过渡倍率、规格化回执与字间留白。自动拆出三片时先按[字内切分原则](sample-selection-and-seams.md)重选或用候选 ID 和 `fragments` 明确切点。冲突时查 `details.plan` 和替代项。用 `hfs_compare_preview` 对比同一窗口的原唱和各版已合成前文。显式指定 groups 时把原唱也写进 groups，候选组明确指定目标轨，避免把正在监听的其他轨混进来。下例为 `hfs_compare_preview` 的 `arguments`。`reel: true` 仅用于多组对听，按请求顺序串接原唱 → ABC₁ → ABC₂，组间插入 250 ms 静音。

@@ -1638,6 +1638,7 @@ fn plan_unit(candidate_id: &str, anchor_sec: f64, end_sec: f64) -> PlanUnitInput
         expression: None,
         unit_id: "u1".into(),
         candidate_id: candidate_id.into(),
+        lyric: None,
         anchor_sec,
         end_sec,
         stable_vowel_region_sec: None,

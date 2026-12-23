@@ -32,6 +32,9 @@ pub struct PlanUnitInput {
 
     pub unit_id: String,
     pub candidate_id: String,
+    /// Optional display text for this unit; echoed for audit only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyric: Option<String>,
     /// Project-time vowel anchor (`A`) (or transition boundary anchor).
     pub anchor_sec: f64,
     /// Project-time release end (`E`).
@@ -421,6 +424,9 @@ pub struct UnitPlan {
     pub object_id: String,
     pub candidate_kind: CandidateKind,
     pub reading: String,
+    /// Optional caller-supplied display lyric echoed from the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyric: Option<String>,
     pub media_rel_path: String,
     pub content_sha256: String,
     pub review_state: ReviewState,
@@ -1114,6 +1120,7 @@ fn base_unit_fields(
     UnitPlan {
         unit_id: unit.unit_id.clone(),
         unit_index,
+        lyric: unit.lyric.clone(),
         requested_candidate_id: unit.candidate_id.clone(),
         candidate_id: candidate
             .map(|candidate| candidate.candidate_id.clone())
@@ -4555,6 +4562,7 @@ impl From<&crate::contract::SyllablePlanUnit> for PlanUnitInput {
             expression: unit.expression.clone(),
             unit_id: unit.unit_id.clone(),
             candidate_id: unit.candidate_id.clone(),
+            lyric: unit.lyric.clone(),
             anchor_sec: unit.anchor_sec.unwrap_or(f64::NAN),
             end_sec: unit.end_sec.unwrap_or(f64::NAN),
             stable_vowel_region_sec: unit.stable_vowel_region_sec,

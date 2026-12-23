@@ -2088,6 +2088,9 @@ pub async fn run(
         EditorRequest::VoicebankQuery(request) => voicebank::execute_query(host, request),
         EditorRequest::PlanArrangement(request) => voicebank::execute_arrangement(host, request),
         EditorRequest::PlanSyllables(request) => voicebank::execute_plan(host, request),
+        EditorRequest::PlanReferencePitch(request) => {
+            crate::reference_pitch::execute(host, request)
+        }
         EditorRequest::ComparePreview(request) => {
             voicebank::execute_compare_preview(host, request, cancel)
         }

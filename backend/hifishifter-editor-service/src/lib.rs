@@ -14,6 +14,7 @@ pub mod midi;
 pub mod notebook;
 pub mod path_safety;
 pub mod preview;
+pub mod reference_pitch;
 pub mod render_guard;
 pub mod scope;
 pub mod voicebank;

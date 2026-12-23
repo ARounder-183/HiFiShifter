@@ -779,7 +779,7 @@ mod tests {
         assert_eq!(value["recipe_templates"].as_array().unwrap().len(), 5);
         assert!(value["capabilities"].as_array().unwrap().iter().any(|item| item == "process-templates"));
         let tools = value["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 26);
+        assert_eq!(tools.len(), 27);
         assert!(tools.iter().any(|tool| tool["name"] == "hfs_validate"));
         assert!(tools.iter().all(|tool| tool.get("input_schema").is_none()));
         let hash = value["tool_schema_sha256"].as_str().unwrap();

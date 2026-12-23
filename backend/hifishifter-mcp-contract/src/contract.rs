@@ -22,6 +22,10 @@ pub const MAX_EXPORT_PCM_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_COMPARE_GROUPS: usize = 16;
 pub const MAX_COMPARE_TOTAL_PCM_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_ID_ARRAY_ITEMS: usize = 256;
+/// Machine schema id for the shared compare-preview listening packet.
+pub const AUDITION_PACKET_SCHEMA: &str = "hifs-audition-packet/1";
+/// Machine schema id for a read-only reference-pitch plan response.
+pub const REFERENCE_PITCH_PLAN_SCHEMA: &str = "hifs-reference-pitch-plan/1";
 pub const MAX_MIDI_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_MIDI_TRACKS: usize = 256;
 pub const MAX_MIDI_NOTES_PER_FILE: usize = 200_000;
@@ -1488,6 +1492,11 @@ pub struct SyllablePlanUnit {
 
     pub unit_id: String,
     pub candidate_id: String,
+    /// Optional display text for this unit (for example the exact lyric
+    /// syllable). Echoed in the plan for audit and never used to choose or
+    /// validate a candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyric: Option<String>,
     /// Project-time vowel anchor (`A`).
     /// Required for new placements; optional on `replace` where the server
     /// reuses the geometry bound to the applied source plan.
@@ -1574,6 +1583,75 @@ pub struct PlanSyllablesRequest {
     pub units: Vec<SyllablePlanUnit>,
 }
 
+/// How a typed reference-pitch plan derives its target values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferencePitchMatchMode {
+    /// Copy the reference's effective pitch frame-by-frame wherever both
+    /// tracks are voiced in the requested window (including its vibrato).
+    Contour,
+    /// Shift each contiguous voiced target run by one offset so its median
+    /// matches the reference median on the same run, keeping the target's
+    /// own internal shape (including its vibrato).
+    Center,
+}
+
+/// Build a read-only, auditable pitch-curve plan that matches a reference
+/// track inside one frame-aligned window. No project state is changed.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanReferencePitchRequest {
+    /// Root track that owns the pitch curve to change.
+    pub target_track_id: String,
+    /// Root track whose current effective pitch curve is the reference.
+    pub reference_track_id: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub mode: ReferencePitchMatchMode,
+    /// Acceptance tolerance in cents used for the plan's difference report.
+    /// Defaults to 1.0 cent; it never clamps or rounds written values.
+    #[serde(default)]
+    pub tolerance_cents: Option<f32>,
+    /// Optional project revision guard: refuse to plan against a stale snapshot.
+    #[serde(default)]
+    pub expected_revision: Option<String>,
+}
+
+/// Semantic role of one compare-preview group inside an audition packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditionVersionRole {
+    Reference,
+    Existing,
+    Candidate,
+}
+
+/// Optional caller-supplied context for the `audition_packet` object returned
+/// by `hfs_compare_preview`. These fields are a report, not proof: the Agent
+/// marks what it actually listened to and what still needs a human.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AuditionPacketRequest {
+    /// Short factual description of what changed between versions.
+    #[serde(default)]
+    pub change_summary: Option<String>,
+    /// Caller-asserted things that remain unchanged (for example "tracks
+    /// outside the window", "reference track", "source media").
+    #[serde(default)]
+    pub unchanged: Vec<String>,
+    /// Caller report: at least one returned local WAV was opened and listened to.
+    #[serde(default)]
+    pub heard_by_agent: Option<bool>,
+    /// Group ids the Agent reports actually listening to.
+    #[serde(default)]
+    pub heard_group_ids: Option<Vec<String>>,
+    /// Group ids that still require human judgment.
+    #[serde(default)]
+    pub needs_human_group_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ComparePreviewGroup {
@@ -1584,6 +1662,10 @@ pub struct ComparePreviewGroup {
     pub track_ids: Option<Vec<String>>,
     #[serde(default)]
     pub plan_id: Option<String>,
+    /// Role used by the response's audition packet. When omitted, the role is
+    /// inferred from group_id (reference / existing / candidate) or other.
+    #[serde(default)]
+    pub role: Option<AuditionVersionRole>,
 }
 
 /// Render reference / existing / candidate versions against the same frozen
@@ -1622,6 +1704,10 @@ pub struct ComparePreviewRequest {
     pub workspace: Option<PreviewWorkspace>,
     #[serde(default)]
     pub overwrite: Option<bool>,
+    /// Optional context for the response's `audition_packet` object. The packet
+    /// itself is always returned; these fields only annotate the caller report.
+    #[serde(default)]
+    pub audition_packet: Option<AuditionPacketRequest>,
 }
 
 /// Explicit track selection policy shared by export and preview requests.
@@ -1901,6 +1987,7 @@ pub enum EditorRequest {
     VoicebankOpen(VoicebankOpenRequest),
     VoicebankQuery(VoicebankQueryRequest),
     PlanSyllables(PlanSyllablesRequest),
+    PlanReferencePitch(PlanReferencePitchRequest),
     PlanArrangement(PlanArrangementRequest),
     ComparePreview(ComparePreviewRequest),
     ExportAudio(ExportAudioRequest),
@@ -1932,6 +2019,7 @@ impl EditorRequest {
             Self::VoicebankOpen(_) => "hfs_voicebank_open",
             Self::VoicebankQuery(_) => "hfs_voicebank_query",
             Self::PlanSyllables(_) => "hfs_plan_syllables",
+            Self::PlanReferencePitch(_) => "hfs_plan_reference_pitch",
             Self::PlanArrangement(_) => "hfs_plan_arrangement",
             Self::ComparePreview(_) => "hfs_compare_preview",
             Self::ExportAudio(_) => "hfs_export_audio",
