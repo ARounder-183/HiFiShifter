@@ -39,7 +39,7 @@ Rust / 插件的黑盒自检与 AppImage 冒烟均已从工作流中移除。依
 发布前（或安装包装好后）对真实二进制跑：
 
 ```text
-python scripts/checks/smoke-headless-cli.py --hfs <path to hifs>
+python scripts/checks/smoke-headless-cli.py --hifs <path to hifs>
 ```
 
 它检查 `hifs --version`、`hifs describe --check`、`hifs project new` → `hifs edit` → `hifs validate`；模型就绪时再跑 `hifs render` 与 `hifs verify --deep`。CI 只构建，不跑这一步。

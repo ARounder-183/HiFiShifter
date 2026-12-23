@@ -11,7 +11,7 @@ Checks the user-facing contract without the Rust test harness:
 
 Run after a release build (and after installing a package):
 
-    python scripts/checks/smoke-headless-cli.py --hfs <path to hifs>
+    python scripts/checks/smoke-headless-cli.py --hifs <path to hifs>
 """
 
 from __future__ import annotations
@@ -30,8 +30,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def find_default_hfs() -> Path | None:
-    env = os.environ.get("HFS_BIN")
+def find_default_hifs() -> Path | None:
+    env = os.environ.get("HIFS_BIN") or os.environ.get("HFS_BIN")
     if env and Path(env).is_file():
         return Path(env)
     for name in ("hifs.exe", "hifs"):
@@ -57,7 +57,7 @@ def write_sine_wav(path: Path, seconds: float = 1.0, sample_rate: int = 44100) -
 
 class Smoke:
     def __init__(self, hifs: Path, workspace: Path) -> None:
-        self.hfs = hifs
+        self.hifs = hifs
         self.workspace = workspace
         self.env = dict(os.environ)
         self.env["HIFISHIFTER_CONFIG_DIR"] = str(workspace / "config")
@@ -66,15 +66,18 @@ class Smoke:
         (workspace / "config").mkdir(parents=True, exist_ok=True)
 
     def run(self, args: list[str], expect: int = 0) -> tuple[dict, subprocess.CompletedProcess]:
-        completed = subprocess.run(
-            [str(self.hfs), *args],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=self.env,
-            cwd=self.workspace,
-        )
+        try:
+            completed = subprocess.run(
+                [str(self.hifs), *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=self.env,
+                cwd=self.workspace,
+            )
+        except OSError as error:
+            raise AssertionError(f"cannot run hifs binary {self.hifs}: {error}") from error
         if completed.returncode != expect:
             raise AssertionError(
                 f"hifs {' '.join(args)} exited {completed.returncode}, expected {expect}\n"
@@ -91,7 +94,14 @@ class Smoke:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--hfs", type=Path, default=None, help="path to the hifs binary")
+    parser.add_argument(
+        "--hifs",
+        "--hfs",
+        dest="hifs",
+        type=Path,
+        default=None,
+        help="path to the hifs binary (--hfs is a compatibility alias)",
+    )
     parser.add_argument(
         "--require-render",
         action="store_true",
@@ -99,11 +109,11 @@ def main() -> int:
     )
     options = parser.parse_args()
 
-    hifs = options.hfs or find_default_hfs()
-    if not hifs or not hfs.is_file():
-        print("smoke-headless-cli: hifs binary not found; pass --hfs <path>", file=sys.stderr)
+    hifs = options.hifs or find_default_hifs()
+    if not hifs or not hifs.is_file():
+        print("smoke-headless-cli: hifs binary not found; pass --hifs <path>", file=sys.stderr)
         return 2
-    hifs = hfs.resolve()
+    hifs = hifs.resolve()
 
     product_version = None
     conf = REPO_ROOT / "backend" / "src-tauri" / "tauri.conf.json"
