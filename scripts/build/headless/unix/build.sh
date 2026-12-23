@@ -10,7 +10,7 @@
 # The packaging scripts call this so every distribution carries an `hifs` built
 # from the same workspace revision as the App:
 #   Linux   AppImage usr/bin/hifs, deb/rpm /usr/bin/hifs
-#   macOS   HiFiShifter.app/Contents/MacOS/hfs (plus /usr/local/bin launcher in the pkg)
+#   macOS   HiFiShifter.app/Contents/MacOS/hifs (plus /usr/local/bin launcher in the pkg)
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 

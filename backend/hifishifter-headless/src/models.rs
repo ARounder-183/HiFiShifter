@@ -38,7 +38,7 @@ fn bundle_model_candidates() -> Vec<PathBuf> {
             // Windows installer / portable zip: <install>\bin\hifs.exe -> <install>\models.
             // (The app payload keeps models.json here; the weights live in the shared store.)
             candidates.push(dir.join("..").join("models"));
-            // macOS .app: Contents/MacOS/hfs -> Contents/Resources/models.
+            // macOS .app: Contents/MacOS/hifs -> Contents/Resources/models.
             candidates.push(dir.join("..").join("Resources").join("models"));
             // Linux deb/rpm/AppImage: /usr/bin/hifs -> /usr/lib/HiFiShifter/models.
             candidates.push(

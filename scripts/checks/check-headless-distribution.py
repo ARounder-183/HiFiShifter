@@ -93,7 +93,7 @@ require(
     "scripts/build/headless/unix/build.sh",
     "package.sh does not call the Headless CLI build script",
 )
-require(package_sh, "Contents/MacOS/hfs", "package.sh is missing the macOS hifs binary")
+require(package_sh, "Contents/MacOS/hifs", "package.sh is missing the macOS hifs binary")
 require(package_sh, "/usr/local/bin/hifs", "package.sh does not stage the macOS CLI launcher")
 require(package_sh, "macos_component_pkg hifs", "package.sh does not build the macOS hifs component")
 require(package_sh, "stage/app/hifs", "package.sh does not stage hifs for Linux")
@@ -119,7 +119,7 @@ require(install_user, "has_component hifs", "install-user.sh does not make the H
 workflow = read(".github/workflows/build.yml")
 require(workflow, "Build and package (Windows)", "build.yml has no Windows build step shared by x86_64 and arm64")
 require(workflow, "build.ps1 -Target All -SkipFrontend -SkipVerify", "the Windows build step does not call build.ps1")
-require(workflow, "Contents/MacOS/hfs", "build.yml does not assert the macOS hfs payload")
+require(workflow, "Contents/MacOS/hifs", "build.yml does not assert the macOS hifs payload")
 require(workflow, "/usr/bin/hifs", "build.yml does not assert the Linux hifs payload")
 require(workflow, "usr/local/bin/hifs", "build.yml does not assert the macOS hifs launcher")
 forbid(workflow, "tauri.conf.windows-arm64.json", "build.yml still routes arm64 through a Tauri-specific config")

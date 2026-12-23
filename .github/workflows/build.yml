@@ -1023,7 +1023,7 @@ jobs:
           # survives deleting the download.
           for path in \
               "Applications/HiFiShifter.app/Contents/MacOS/HiFiShifter" \
-              "Applications/HiFiShifter.app/Contents/MacOS/hfs" \
+              "Applications/HiFiShifter.app/Contents/MacOS/hifs" \
               "usr/local/bin/hifs" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/mcp.md" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/mcp-api-reference.md" \
@@ -1074,7 +1074,7 @@ jobs:
           sudo installer -allowUntrusted -pkg "$PKG" -target / -verbose
           for path in \
               "/Applications/HiFiShifter.app" \
-              "/Applications/HiFiShifter.app/Contents/MacOS/hfs" \
+              "/Applications/HiFiShifter.app/Contents/MacOS/hifs" \
               "/usr/local/bin/hifs" \
               "/Applications/HiFiShifter.app/Contents/Resources/docs/mcp.md" \
               "/Applications/HiFiShifter.app/Contents/Resources/docs/schemas/mcp-tools.schema.json" \
