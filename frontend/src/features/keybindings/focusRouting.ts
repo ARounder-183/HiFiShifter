@@ -32,7 +32,7 @@ import type { SelectToolMode, ToolMode } from "../session/sessionTypes";
 export type KeybindingFocusDomain = "pianoRoll" | "midiEditor" | "timeline" | "trackHeader" | null;
 
 /** 硬排除的作用域：即使按键唯一匹配也绝不由此全局路由触发。 */
-const HARD_EXCLUDED_CONTEXTS = new Set(["quickSearch", "pianoRollVibratoDrag"]);
+const HARD_EXCLUDED_CONTEXTS = new Set(["quickSearch", "pianoRollVibratoDrag", "commandPalette"]);
 
 /**
  * 计算作用域在当前焦点域下的优先级（越小越优先）。

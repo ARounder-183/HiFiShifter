@@ -273,25 +273,4 @@ export const viewCommands = {
      * 要么在行头已标注"不可写回"；真要排查宿主侧的事实，宿主自己的事件表才是工具。
      * 一条只能看、只能用来"找"的清单，占掉的是整条右轨。
      */
-    /*
-     * 命令带：菜单栏删除之后，"这个编辑器能做什么"的唯一**可执行**答案。
-     *
-     * 【为什么它取代了"命令索引"】旧实现列全了 81 条命令却**不能执行** —— 用户
-     * 查到"人性化"没有键位，接下来仍然要去右键菜单里翻三层。索引的职责是
-     * "找到并执行"，只读只完成了前半。
-     *
-     * 【为什么它不在工具条「⋯」里】「⋯」的每一项都必须是**某个被收走的控件的
-     * 菜单形态**（I128）。命令带不是控件形态 —— 它有自己的键位（`Ctrl+K`）
-     * 与这里的菜单入口；塞进「⋯」会让那条判据从"结构"退化成"清单"。
-     */
-    commandPalette: {
-        group: "view",
-        scope: "canvas",
-        labelKey: "midi_command_palette",
-        actionId: "midiEditor.commandPalette",
-        surfaces: ["emptyMenu"],
-        submenu: "view",
-        separatorBefore: true,
-        run: (ctx) => ctx.dialogs.open("commandPalette"),
-    },
 } as const satisfies Partial<Record<MidiEditCommand, MidiCommandSpec>>;

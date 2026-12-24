@@ -212,3 +212,40 @@ describe("normalizeStoredBindingShape（v1 单对象 → v2 列表）", () => {
         ).toEqual({ "clip.copy": [{ key: "c", ctrl: true }] });
     });
 });
+
+describe("命令带动作 id 迁移", () => {
+    let store: Map<string, string>;
+    beforeEach(() => {
+        store = installLocalStorageStub();
+    });
+    afterEach(() => {
+        delete (globalThis as { localStorage?: unknown }).localStorage;
+    });
+
+    it("把旧 MIDI 局部的命令带键位带到应用级动作", () => {
+        store.set(
+            STORAGE_KEY,
+            JSON.stringify({
+                "midiEditor.commandPalette": [{ key: "p", ctrl: true, shift: true }],
+            }),
+        );
+        const loaded = loadKeybindingOverrides() as unknown as Record<string, unknown>;
+        expect(loaded["commandPalette.open"]).toEqual([{ key: "p", ctrl: true, shift: true }]);
+        expect(loaded["midiEditor.commandPalette"]).toBeUndefined();
+        const persisted = JSON.parse(store.get(STORAGE_KEY) ?? "{}");
+        expect(persisted["midiEditor.commandPalette"]).toBeUndefined();
+    });
+
+    it("新 id 已有覆盖时以新选择为准", () => {
+        store.set(
+            STORAGE_KEY,
+            JSON.stringify({
+                "midiEditor.commandPalette": [{ key: "p", ctrl: true }],
+                "commandPalette.open": [{ key: "k", ctrl: true, alt: true }],
+            }),
+        );
+        expect(loadKeybindingOverrides()["commandPalette.open"]).toEqual([
+            { key: "k", ctrl: true, alt: true },
+        ]);
+    });
+});

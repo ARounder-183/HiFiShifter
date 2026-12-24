@@ -493,13 +493,11 @@ describe("三个面板工具有了命令身份", () => {
         expect(transform!.items!.map((entry) => entry.key)).toContain("chordStamp");
     });
 
-    it("命令带在空白菜单的视图盒子里", () => {
+    it("空白菜单不再单独承载命令带入口（它属于应用壳）", () => {
         const menu = buildEmptyMenu(input({ surface: "empty" }));
         const view = menu.find((entry) => entry.key === "view");
         expect(view, "空白菜单没有「视图」盒子").toBeDefined();
-        expect(view!.items!.map((entry) => entry.key)).toEqual(
-            expect.arrayContaining(["commandPalette"]),
-        );
+        expect(view!.items!.map((entry) => entry.key)).not.toContain("commandPalette");
         // 事件列表随检查器一起删除（D5）：它不再出现在任何菜单里。
         expect(view!.items!.map((entry) => entry.key)).not.toContain("eventList");
     });

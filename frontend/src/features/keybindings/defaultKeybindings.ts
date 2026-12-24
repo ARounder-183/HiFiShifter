@@ -223,7 +223,6 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
      * = 节拍器），而它是"命令 / 搜索"这个动作在桌面软件里最通用的键位。
      * macOS 由平台层把 Ctrl 换成 ⌘（与其余绑定同一条路径）。
      */
-    "midiEditor.commandPalette": [{ key: "k", ctrl: true }],
     "midiEditor.mute": [{ key: "m" }],
     /*
      * 音符属性：`F2`（REAPER 的 Note properties）。
@@ -406,6 +405,15 @@ export const DEFAULT_KEYBINDINGS: KeybindingMap = {
     "modifier.noteErase": [{ key: "alt", modifierOnly: true, alt: true }],
     // 力度柱拖动：按住 = 在起点与终点之间画一条斜坡，而不是逐柱设置。
     "modifier.noteVelocityRamp": [{ key: "alt", modifierOnly: true, alt: true }],
+
+    // 命令带（命令带自己的局部键盘模型读取这些绑定；全局层硬排除）
+    "commandPalette.open": [{ key: "k", ctrl: true }],
+    "commandPalette.next": [{ key: "arrowdown" }],
+    "commandPalette.previous": [{ key: "arrowup" }],
+    "commandPalette.pageNext": [{ key: "pagedown" }],
+    "commandPalette.pagePrevious": [{ key: "pageup" }],
+    "commandPalette.accept": [{ key: "enter" }],
+    "commandPalette.close": [{ key: "escape" }],
 
     // 快速搜索
     "quickSearch.open": [{ key: "f", ctrl: true }],
@@ -818,10 +826,6 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
         group: "midiEditor",
         scopedContext: "midiEditorSelect",
     },
-    "midiEditor.commandPalette": {
-        labelKey: "kb_midi_editor_command_palette",
-        group: "midiEditor",
-    },
     "midiEditor.noteProperties": {
         labelKey: "kb_midi_editor_note_properties",
         group: "midiEditor",
@@ -1177,6 +1181,42 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
         conflictScenes: ["global.fine", "clip.gain", "roll.vibratoWheel"],
     },
 
+    // 命令带
+    "commandPalette.open": {
+        labelKey: "kb_command_palette_open",
+        group: "commandPalette",
+    },
+    "commandPalette.next": {
+        labelKey: "kb_command_palette_next",
+        group: "commandPalette",
+        scopedContext: "commandPalette",
+    },
+    "commandPalette.previous": {
+        labelKey: "kb_command_palette_previous",
+        group: "commandPalette",
+        scopedContext: "commandPalette",
+    },
+    "commandPalette.pageNext": {
+        labelKey: "kb_command_palette_page_next",
+        group: "commandPalette",
+        scopedContext: "commandPalette",
+    },
+    "commandPalette.pagePrevious": {
+        labelKey: "kb_command_palette_page_previous",
+        group: "commandPalette",
+        scopedContext: "commandPalette",
+    },
+    "commandPalette.accept": {
+        labelKey: "kb_command_palette_accept",
+        group: "commandPalette",
+        scopedContext: "commandPalette",
+    },
+    "commandPalette.close": {
+        labelKey: "kb_command_palette_close",
+        group: "commandPalette",
+        scopedContext: "commandPalette",
+    },
+
     // 快速搜索
     "quickSearch.open": {
         labelKey: "kb_quick_search_open",
@@ -1265,6 +1305,7 @@ export const GROUP_LABEL_KEYS: Record<ActionMeta["group"], string> = {
     paramEditor: "kb_group_param_editor",
     paramBlock: "kb_group_param_block",
     quickSearch: "kb_group_quick_search",
+    commandPalette: "kb_group_command_palette",
     layout: "kb_group_layout",
     host: "kb_group_host",
     modClip: "kb_group_mod_clip",
@@ -1319,6 +1360,7 @@ export const ACTION_GROUP_ORDER: ActionMeta["group"][] = [
     "paramEditor",
     "paramBlock",
     "quickSearch",
+    "commandPalette",
     "layout",
     "host",
     "modClip",

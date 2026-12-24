@@ -52,19 +52,6 @@ describe("门禁：面板模型的每一份都读得完", () => {
         expect(files.length).toBeGreaterThan(150);
         const offenders = files.filter((code) => /text-qt-xs text-qt-text-muted/.test(code));
         expect(offenders.length, "又手拼了字号 + 颜色").toBeLessThanOrEqual(0);
-        /*
-         * 命令带的分组标题 / 等宽必须走共享角色（它是命令索引的替代品）。
-         *
-         * 【为什么标题是 hs-menu__label 而不是 hs-type-section】它是一张**菜单形态**
-         * 的浮层，分组标题就该与菜单里的分组标题同一个规格（11px / 600 / 弱化）。
-         * hs-type-section 是面板分节标题（12px / 600），比菜单标题大一档 ——
-         * 浮层里用面板标题会让"这一组"看起来比"这一项"重。
-         */
-        const palette = midiSource("MidiCommandPalette.tsx");
-        expect(palette).toContain("hs-menu__label");
-        expect(palette).toContain("hs-type-mono");
-        // 行标签与"禁用 / 位置"列也必须走角色类，不得回到 hs-type-xs（不存在）。
-        expect(palette).not.toContain("hs-type-xs");
     });
 
     it("G-CONTROL-TIER：文字按钮与图标按钮同一档", () => {

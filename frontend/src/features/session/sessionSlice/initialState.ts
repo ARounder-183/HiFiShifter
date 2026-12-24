@@ -94,6 +94,7 @@ export const initialState: SessionState = {
     silencePreviewSegments: null,
     silenceDetectOptions: { ...SILENCE_DETECT_DEFAULTS },
     searchSettings: { ...DEFAULT_SEARCH_SETTINGS },
+    commandPaletteRecent: [],
     fileBrowserView: { ...DEFAULT_FILE_BROWSER_VIEW_OPTIONS },
     folderImportOptions: { ...DEFAULT_FOLDER_IMPORT_OPTIONS },
     fileBrowserFavorites: [],

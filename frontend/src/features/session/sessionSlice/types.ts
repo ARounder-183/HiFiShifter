@@ -284,6 +284,8 @@ export interface SessionState {
     silenceDetectOptions: SilenceDetectSettings;
     /** 搜索匹配设置（转写 / 宽严 / 各语言子开关，持久化到 UiSettings.search） */
     searchSettings: SearchSettings;
+    /** 应用级命令带的最近使用 command id (跨工程, 属于偏好而非工程)。 */
+    commandPaletteRecent: string[];
     /**
      * 文件浏览器视图选项（排序 / 密度 / 隐藏文件 / 详情列 …，持久化到
      * UiSettings.fileBrowser）。

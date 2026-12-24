@@ -372,7 +372,6 @@ export type MidiEditCommand =
     | "toggleGhosts"
     | "hideUnselectedChannels"
     | "showAllChannels"
-    | "commandPalette"
     | "pitchSourceEnabled"
     | "pitchSourceHighest"
     | "pitchSourceLowest"

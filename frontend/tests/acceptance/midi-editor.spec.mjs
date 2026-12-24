@@ -7602,16 +7602,16 @@ try {
             await page.keyboard.press("Control+k");
             await settle(page, 400);
             const opened = await page.evaluate(
-                () => document.querySelector("[data-hs-midi-command-palette]") !== null,
+                () => document.querySelector("[data-hs-command-palette]") !== null,
             );
             if (!opened) return { opened: false, row: null };
             await page.keyboard.type(query);
             await settle(page, 400);
             const row = await page.evaluate(() => {
-                const node = document.querySelector("[data-hs-midi-palette-row]");
+                const node = document.querySelector("[data-hs-command-palette-row]");
                 if (!node) return null;
                 return {
-                    command: node.getAttribute("data-hs-midi-palette-row"),
+                    command: node.getAttribute("data-hs-command-palette-row"),
                     disabled: node.getAttribute("data-disabled") === "true",
                     selected: node.getAttribute("aria-selected") === "true",
                     text: (node.textContent ?? "").trim(),
@@ -7812,15 +7812,15 @@ try {
             const palette = await openPalette("量化");
             check(palette.opened, "G-COMMAND-PALETTE Ctrl+K 打开命令带");
             check(
-                palette.row !== null && palette.row.command === "quantize",
+                palette.row !== null && palette.row.command === "midi.quantize",
                 "G-COMMAND-PALETTE 输入「量化」后第一行是 quantize",
                 JSON.stringify(palette.row),
             );
-            if (palette.opened && palette.row?.command === "quantize") {
+            if (palette.opened && palette.row?.command === "midi.quantize") {
                 await page.keyboard.press("Enter");
                 await settle(page, 700);
                 const after = await page.evaluate(() => ({
-                    palette: document.querySelector("[data-hs-midi-command-palette]") !== null,
+                    palette: document.querySelector("[data-hs-command-palette]") !== null,
                     dialogs: Array.from(document.querySelectorAll('[role="dialog"]')).map((node) =>
                         (node.textContent ?? "").slice(0, 60),
                     ),
@@ -7846,7 +7846,7 @@ try {
             const palette = await openPalette("剪切");
             check(palette.opened, "G-PALETTE-DISABLED 命令带打开");
             check(
-                palette.row !== null && palette.row.command === "cut" && palette.row.disabled,
+                palette.row !== null && palette.row.command === "midi.cut" && palette.row.disabled,
                 "G-PALETTE-DISABLED 空选区时「剪切」是禁用的",
                 JSON.stringify(palette.row),
             );
@@ -7855,7 +7855,7 @@ try {
                 await page.keyboard.press("Enter");
                 await settle(page, 500);
                 const after = await page.evaluate(() => ({
-                    palette: document.querySelector("[data-hs-midi-command-palette]") !== null,
+                    palette: document.querySelector("[data-hs-command-palette]") !== null,
                     dialogs: document.querySelectorAll('[role="dialog"]').length,
                 }));
                 const notesAfter = await midiNoteCount(page, first);
@@ -8530,11 +8530,11 @@ try {
             await page.keyboard.press("Control+k");
             await settle(page, 500);
             const palette = await page.evaluate(() => {
-                const node = document.querySelector("[data-hs-midi-command-palette]");
+                const node = document.querySelector("[data-hs-command-palette]");
                 if (!node) return null;
                 return {
                     xs: node.querySelectorAll(".hs-type-xs").length,
-                    rows: Array.from(node.querySelectorAll("[data-hs-midi-palette-row]")).map(
+                    rows: Array.from(node.querySelectorAll("[data-hs-command-palette-row]")).map(
                         (row) => Math.round(row.getBoundingClientRect().height),
                     ),
                 };
@@ -8566,7 +8566,7 @@ try {
              * 输入框），所以先把它收掉再问"有没有只剩关闭按钮的对话框"。
              */
             const infoRows = await page.evaluate(
-                () => document.querySelectorAll("[data-hs-midi-palette-row]").length,
+                () => document.querySelectorAll("[data-hs-command-palette-row]").length,
             );
             check(
                 openedInfo.opened && infoRows === 0,

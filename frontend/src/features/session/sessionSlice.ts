@@ -26,6 +26,7 @@ import type {
     MidiNoteEvent,
 } from "./sessionTypes";
 import { normalizeSearchSettings, type SearchSettings } from "../search/searchSettings";
+import { pushCommandPaletteRecent } from "../commandPalette/commandRecent";
 import {
     DEFAULT_SORT_DESCENDING,
     normalizeFileBrowserViewOptions,
@@ -921,6 +922,13 @@ const sessionSlice = createSlice({
         setSearchSettingsDialogOpen(state, action: PayloadAction<boolean>) {
             state.searchSettingsDialogOpen = action.payload;
         },
+        /** 记录应用级命令带的最近使用（写入口只有 CommandPaletteHost 的调用成功路径）。 */
+        recordCommandPaletteRecent(state, action: PayloadAction<string>) {
+            state.commandPaletteRecent = pushCommandPaletteRecent(
+                state.commandPaletteRecent,
+                action.payload,
+            );
+        },
         /**
          * 更新文件浏览器视图选项（部分字段；持久化由调用方走 `persistUiSettings`）。
          *
@@ -1731,6 +1739,7 @@ export const {
     setSilencePreview,
     setSilenceDetectOptions,
     setSearchSettings,
+    recordCommandPaletteRecent,
     setFileBrowserView,
     setFolderImportOptions,
     setFileBrowserFavorites,

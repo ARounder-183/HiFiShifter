@@ -565,13 +565,6 @@ pub struct MidiEditorSettings {
     /// 而工程的主单位默认是秒 —— 同一根标尺上"格子是小节、刻度是秒"就是两个坐标系。
     #[serde(default = "default_midi_ruler_unit")]
     pub ruler_unit: String,
-    /// 命令带（`Ctrl+K`）的最近使用：命令名，最多 8 条。
-    ///
-    /// 【为什么是字符串数组而不是枚举】它跨版本读写：删掉一条命令之后，旧配置里
-    /// 的那一项必须**安静地消失**，而不是让整份配置反序列化失败。过滤在读出时做
-    /// （前端 `midiCommandPaletteModel`）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub palette_recent: Vec<String>,
     /// 前端新增、后端还没认识的字段：**原样保留**。
     ///
     /// 【为什么必须有】见类型注释。这一条是"下一次加字段不会再丢"的唯一保证。
@@ -630,7 +623,6 @@ impl Default for MidiEditorSettings {
             last_audible_channels: default_channel_mask(),
             visible_channels: default_channel_mask(),
             preview_follows_channel_filter: true,
-            palette_recent: Vec::new(),
             snap_targets: None,
             ruler_unit: default_midi_ruler_unit(),
             extra: serde_json::Map::new(),
@@ -876,6 +868,11 @@ pub struct UiSettings {
     /// 前端每次保存都会把 `ui.search` **静默丢弃** —— 用户改完设置重开就回到默认。
     #[serde(default)]
     pub search: SearchSettings,
+
+    /// 应用级命令带的最近使用 command id（最多 8 条；删掉的命令由前端读时过滤）。
+    /// 与 `search` 同理，本字段必须存在，否则 save_ui_settings 的读改写会把它吞掉。
+    #[serde(default)]
+    pub command_palette_recent: Vec<String>,
 
     /// 文件浏览器的视图选项（排序 / 密度 / 隐藏文件 / 详情列 …）。
     ///
@@ -2209,6 +2206,7 @@ impl Default for UiSettings {
             metronome_sound: default_metronome_sound(),
             silence_detect_options: SilenceDetectSettings::default(),
             search: SearchSettings::default(),
+            command_palette_recent: Vec::new(),
             file_browser: FileBrowserViewSettings::default(),
             file_browser_favorites: Vec::new(),
             folder_import: FolderImportSettings::default(),
@@ -2318,6 +2316,15 @@ impl UiSettings {
         self.midi_editor.normalize();
         self.normalize_ripple_mode();
         self.normalize_auto_scroll_mode();
+        self.normalize_command_palette_recent();
+    }
+
+    /// 命令带最近使用: 去空、去重、截断。只做纯数据清洗, 不判断命令是否存在 (命令表在前端)。
+    fn normalize_command_palette_recent(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.command_palette_recent
+            .retain(|id| !id.is_empty() && seen.insert(id.clone()));
+        self.command_palette_recent.truncate(8);
     }
 
     /// 规范化波纹编辑设置，并把旧版的三值编码迁移成"开关 + 方向"。

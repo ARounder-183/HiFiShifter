@@ -155,6 +155,8 @@ interface MenuBarProps {
     onImportMidiFromMenu: () => void;
     /** 从 MIDI 导入**速度映射**（工程级，不建片段）。 */
     onImportMidiTempoMapFromMenu: () => void;
+    /** 打开应用级命令带（菜单是键盘之外的发现入口）。 */
+    onOpenCommandPalette: () => void;
     onImportProject: () => void;
     autoBackupSettings: AutoBackupSettings;
     onAutoBackupSettingsSaved: (settings: AutoBackupSettings) => void;
@@ -223,6 +225,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     onExit,
     onImportMidiFromMenu,
     onImportMidiTempoMapFromMenu,
+    onOpenCommandPalette,
     onImportProject,
     autoBackupSettings,
     onAutoBackupSettingsSaved,
@@ -1021,6 +1024,13 @@ export const MenuBar: React.FC<MenuBarProps> = ({
 
     /* ── 视图 ── */
     const viewMenuItems: AppMenuItemSpec[] = [
+        {
+            key: "view-command-palette",
+            label: t("command_palette_title"),
+            shortcut: shortcutLabel("commandPalette.open"),
+            onSelect: onOpenCommandPalette,
+            separatorBefore: true,
+        },
         // 窗口 / 布局：原顶层「布局」选项卡并入视图。窗体显隐收进「窗口」，其余布局级
         // 操作收进「布局」二级菜单 —— 两个子菜单的停靠订阅都在 DockLayoutMenu 模块内部。
         ...dockLayoutItems,

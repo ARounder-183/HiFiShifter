@@ -603,14 +603,11 @@ describe("门禁：弹出面（I120 / I122）", () => {
             midiCode(name).includes("createPortal"),
         );
         /*
-         * 两处，都是**弹出面**：右键菜单（MidiContextMenu）与命令带
-         * （MidiCommandPalette）。判据是"渲染到 `menuPortalContainer()`，不留在
-         * 布局盒里" —— 一个全屏居中的命令带留在面板盒里会被 `overflow:hidden` 裁掉。
+         * MIDI 面板只留自己的右键菜单一个 portal。应用级命令带挂在窗口壳，
+         * 已不归 MIDI 面板所有 —— 把它留在 MIDI 目录反而会让 6 个 MIDI 面板
+         * 各挂一份命令带。
          */
-        expect(portals, "面板里只允许右键菜单与命令带两处 portal").toEqual([
-            "MidiCommandPalette.tsx",
-            "MidiContextMenu.tsx",
-        ]);
+        expect(portals, "面板里只允许右键菜单这一处 portal").toEqual(["MidiContextMenu.tsx"]);
     });
 });
 

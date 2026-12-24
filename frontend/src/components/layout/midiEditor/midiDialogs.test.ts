@@ -19,7 +19,6 @@ const KINDS: readonly MidiDialogKind[] = [
     "velocity",
     "timeStretch",
     "resetSettings",
-    "commandPalette",
     "chord",
     "pitchSourceBake",
     /*

@@ -49,7 +49,7 @@ import { MidiReadout } from "./MidiReadout";
 import { MidiEditorMenu } from "./MidiEditorMenu";
 import { MidiDialogHost } from "./MidiDialogHost";
 import { setActiveMidiEditorRoot, useMidiEditorModel } from "./useMidiEditorModel";
-import { pushPaletteRecent } from "../../../features/midiEditor/settings";
+import { registerMidiCommandTarget } from "../../../features/commandPalette/midiCommandTargets";
 import { beginMiddlePan } from "../shared/middlePan";
 
 interface Props {
@@ -86,12 +86,28 @@ export function MidiEditorPanel(_props: Props) {
     );
 
     const rootRef = React.useRef<HTMLDivElement | null>(null);
+    const commandTargetId = React.useId();
     const model = useMidiEditorModel({ clipId, takeId, rootRef });
     /*
      * 组合根是**唯一**同时拿到全部六个门面的文件（见 `midiModelTypes`）：
      * 它只做一件事 —— 把每个窗口交给唯一该读它的组件。
      */
     const { shell, toolbar, roll, lanes, dialogs, readout } = model;
+
+    /*
+     * 应用级命令带的 MIDI 目标。getter 读最新一次 render 的 shell；不复制命令带所需的
+     * shell.runCommand, 也不走 window 广播, 因而不影响其他 MIDI 面板。
+     */
+    const commandShellRef = React.useRef(shell);
+    commandShellRef.current = shell;
+    React.useEffect(() => {
+        return registerMidiCommandTarget({
+            id: commandTargetId,
+            getRoot: () => rootRef.current,
+            getState: () => commandShellRef.current.commandState,
+            runCommand: (command, payload) => commandShellRef.current.runCommand(command, payload),
+        });
+    }, [commandTargetId]);
 
     /*
      * 中键平移：卷帘 / 标尺 / 琴键 / lane 各按区域表取轴；光标由
@@ -270,19 +286,6 @@ export function MidiEditorPanel(_props: Props) {
                  * 命令带：禁用判据读**同一份** `commandState`（I303），
                  * 执行走 `runCommand`（与菜单同一条路径），执行后写 MRU。
                  */
-                palette={{
-                    state: shell.commandState,
-                    recent: shell.midiSettings.paletteRecent,
-                    run: (command) => {
-                        shell.runCommand(command);
-                        shell.patchMidiSettings({
-                            paletteRecent: pushPaletteRecent(
-                                shell.midiSettings.paletteRecent,
-                                command,
-                            ),
-                        });
-                    },
-                }}
                 chord={{
                     selected: shell.selectedNotes,
                     insert: (added) => void shell.insertNotesAt(added),

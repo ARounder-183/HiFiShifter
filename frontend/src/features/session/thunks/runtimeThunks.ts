@@ -102,6 +102,7 @@ export const persistUiSettings = createAsyncThunk(
             metronomeSound: s.metronomeSound,
             silenceDetectOptions: s.silenceDetectOptions,
             search: s.searchSettings,
+            commandPaletteRecent: s.commandPaletteRecent,
             fileBrowser: s.fileBrowserView,
             fileBrowserFavorites: s.fileBrowserFavorites,
             folderImport: s.folderImportOptions,
