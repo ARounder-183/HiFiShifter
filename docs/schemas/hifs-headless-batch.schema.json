@@ -113,6 +113,17 @@
         "arguments": {
           "default": null
         },
+        "export_end_sec_source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExportEndSecSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Flow-compiler provenance for `hfs_export_audio`'s window; `--check`\nsurfaces it as `export_coverage.end_sec_source`. Executors ignore it."
+        },
         "save_as": {
           "default": null,
           "type": [
@@ -128,6 +139,26 @@
         "tool"
       ],
       "type": "object"
+    },
+    "ExportEndSecSource": {
+      "description": "Which flow rule produced `hfs_export_audio.end_sec`.\n\nThe flow compiler records this on the export step; `--check` reports it as\n`export_coverage.end_sec_source`. The executor ignores it.",
+      "oneOf": [
+        {
+          "const": "output.end_sec",
+          "description": "`output end_sec=...` was written in the flow.",
+          "type": "string"
+        },
+        {
+          "const": "set_project_length",
+          "description": "The last flow-written `set_project_length` supplied the window.",
+          "type": "string"
+        },
+        {
+          "const": "input.duration_sec",
+          "description": "Fell back to the input duration.",
+          "type": "string"
+        }
+      ]
     },
     "VarSpec": {
       "additionalProperties": false,

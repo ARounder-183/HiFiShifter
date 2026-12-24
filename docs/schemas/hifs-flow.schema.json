@@ -93,6 +93,18 @@
       },
       "type": "object"
     },
+    "FlowNumber": {
+      "anyOf": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A numeric `output` field that accepts either a literal number or one\nwhole flow variable reference (`$name`, or its canonical\n`{{vars.name}}` placeholder).\n\nOnly whole references are accepted: partial interpolation such as\n`\"2 * $name\"` is rejected by `validate_flow_definition`. The value is\ncompiled to a `{{vars.<name>}}` placeholder, which the batch variable\nresolver keeps as a JSON number."
+    },
     "FlowOutput": {
       "additionalProperties": false,
       "properties": {
@@ -109,10 +121,13 @@
           ]
         },
         "end_sec": {
-          "format": "double",
-          "type": [
-            "number",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowNumber"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "expected_revision": {
@@ -184,10 +199,13 @@
           ]
         },
         "start_sec": {
-          "format": "double",
-          "type": [
-            "number",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowNumber"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "track_ids": {

@@ -7,7 +7,7 @@
 
 use crate::batch::{
     check_batch, run_batch, BatchInput, BatchJob, BatchManifest, BatchOptions, BatchProject,
-    BatchStep, BATCH_SCHEMA, CheckOptions, MAX_BATCH_JOBS,
+    BatchStep, ExportEndSecSource, BATCH_SCHEMA, CheckOptions, MAX_BATCH_JOBS,
 };
 use crate::config::HeadlessConfig;
 use crate::envelope::{self, Warning};
@@ -79,6 +79,46 @@ pub enum FlowStep {
     },
 }
 
+/// A numeric `output` field that accepts either a literal number or one
+/// whole flow variable reference (`$name`, or its canonical
+/// `{{vars.name}}` placeholder).
+///
+/// Only whole references are accepted: partial interpolation such as
+/// `"2 * $name"` is rejected by `validate_flow_definition`. The value is
+/// compiled to a `{{vars.<name>}}` placeholder, which the batch variable
+/// resolver keeps as a JSON number.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum FlowNumber {
+    Literal(f64),
+    Var(String),
+}
+
+impl FlowNumber {
+    /// Compile to the batch argument value: a JSON number, or one whole
+    /// `{{vars.<name>}}` placeholder.
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Literal(value) => json!(value),
+            Self::Var(text) => match flow_reference_name(text) {
+                Some(name) => json!(format!("{{{{vars.{name}}}}}")),
+                None => json!(text),
+            },
+        }
+    }
+}
+
+/// The referenced name when `text` is exactly `$name` or `{{vars.name}}`.
+fn flow_reference_name(text: &str) -> Option<&str> {
+    let text = text.trim();
+    if let Some(name) = text.strip_prefix('$') {
+        return is_valid_name(name).then_some(name);
+    }
+    let inner = text.strip_prefix("{{")?.strip_suffix("}}")?.trim();
+    let name = inner.strip_prefix("vars.")?;
+    is_valid_name(name).then_some(name)
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FlowOutput {
@@ -93,9 +133,9 @@ pub struct FlowOutput {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub track_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_sec: Option<f64>,
+    pub start_sec: Option<FlowNumber>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_sec: Option<f64>,
+    pub end_sec: Option<FlowNumber>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply_pitch_edit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -967,6 +1007,8 @@ pub fn parse_flow_text(text: &str, source: &str) -> Result<FlowDefinition, FlowE
             )
         })?
     };
+    let mut output = output;
+    normalize_flow_output_references(&mut output);
     let definition = FlowDefinition {
         schema: FLOW_SCHEMA.to_string(),
         id: None,
@@ -1213,6 +1255,58 @@ pub fn validate_flow_definition(definition: &FlowDefinition) -> Result<(), FlowE
                     error
                 })?;
             }
+        }
+    }
+    validate_flow_output_references(&definition.output, &available)?;
+    Ok(())
+}
+
+/// Canonicalize a whole output reference to its `$name` spelling.
+fn normalize_flow_output_references(output: &mut FlowOutput) {
+    for value in [&mut output.start_sec, &mut output.end_sec] {
+        let Some(FlowNumber::Var(text)) = value else {
+            continue;
+        };
+        if let Some(name) = flow_reference_name(text).map(str::to_owned) {
+            *text = format!("${name}");
+        }
+    }
+}
+
+fn validate_flow_output_references(
+    output: &FlowOutput,
+    available: &HashSet<String>,
+) -> Result<(), FlowError> {
+    for (field, value) in [
+        ("output.start_sec", &output.start_sec),
+        ("output.end_sec", &output.end_sec),
+    ] {
+        let Some(FlowNumber::Var(text)) = value else {
+            continue;
+        };
+        let Some(name) = flow_reference_name(text) else {
+            return Err(FlowError::invalid(
+                "flow_output_value_invalid",
+                format!("{field} must be a number or one whole flow reference ($name); got '{text}'"),
+                json!({
+                    "field": field,
+                    "value": text,
+                    "allowed": ["number", "$name"],
+                }),
+            ));
+        };
+        if !available.contains(name) {
+            let mut available_list: Vec<String> = available.iter().cloned().collect();
+            available_list.sort();
+            return Err(FlowError::invalid(
+                "flow_output_var_unknown",
+                format!("unknown flow reference '${name}' in {field}"),
+                json!({
+                    "field": field,
+                    "reference": name,
+                    "available": available_list,
+                }),
+            ));
         }
     }
     Ok(())
@@ -1489,14 +1583,24 @@ fn effective_definition(definition: &FlowDefinition, params: &Map<String, Value>
 fn export_arguments(
     output: &FlowOutput,
     output_path: &Path,
-    duration: Value,
+    default_end_sec: Value,
     format_override: Option<&str>,
     overwrite: bool,
 ) -> Value {
     let mut map = Map::new();
     map.insert("output_path".into(), json!(output_path.to_string_lossy()));
-    map.insert("start_sec".into(), json!(output.start_sec.unwrap_or(0.0)));
-    map.insert("end_sec".into(), output.end_sec.map(|value| json!(value)).unwrap_or(duration));
+    map.insert(
+        "start_sec".into(),
+        output.start_sec.as_ref().map(FlowNumber::to_json).unwrap_or_else(|| json!(0.0)),
+    );
+    map.insert(
+        "end_sec".into(),
+        output
+            .end_sec
+            .as_ref()
+            .map(FlowNumber::to_json)
+            .unwrap_or(default_end_sec),
+    );
     if output.track_ids.is_empty() && output.track_selection.is_none() {
         map.insert("track_selection".into(), json!({ "scope": "all" }));
     }
@@ -1596,6 +1700,31 @@ fn compile_flow_operations(
     Ok(operations)
 }
 
+/// Default export window when the flow did not write `output.end_sec`: the
+/// requested seconds of the last `set_project_length` the flow itself wrote,
+/// else the input duration.
+///
+/// The runtime `timeline.project_sec` must not be used: `set_project_length`
+/// clamps to a 4 second floor, so it is not the requested length.
+fn flow_export_end_sec(
+    output: &FlowOutput,
+    flow_operations: &[Value],
+    duration: Value,
+) -> (Value, ExportEndSecSource) {
+    if let Some(end) = &output.end_sec {
+        return (end.to_json(), ExportEndSecSource::OutputEndSec);
+    }
+    if let Some(seconds) = flow_operations
+        .iter()
+        .rev()
+        .find(|operation| operation.get("kind").and_then(Value::as_str) == Some("set_project_length"))
+        .and_then(|operation| operation.get("seconds").cloned())
+    {
+        return (seconds, ExportEndSecSource::SetProjectLength);
+    }
+    (duration, ExportEndSecSource::InputDurationSec)
+}
+
 fn compile_job_value(
     definition: &FlowDefinition,
     params: &Map<String, Value>,
@@ -1629,7 +1758,10 @@ fn compile_job_value(
             "seconds": "{{input.duration_sec}}",
         }),
     ];
-    operations.extend(compile_flow_operations(definition, &available)?);
+    let flow_operations = compile_flow_operations(definition, &available)?;
+    let (default_end_sec, export_end_sec_source) =
+        flow_export_end_sec(&definition.output, &flow_operations, duration);
+    operations.extend(flow_operations);
     let mut vars: Vec<VarSpec> = Vec::new();
     for param in &definition.params {
         vars.push(VarSpec {
@@ -1653,7 +1785,7 @@ fn compile_job_value(
     let export = export_arguments(
         &definition.output,
         Path::new(output_path),
-        duration,
+        default_end_sec,
         format_override,
         overwrite,
     );
@@ -1662,16 +1794,19 @@ fn compile_job_value(
             tool: "hfs_edit".to_string(),
             arguments: json!({ "operations": operations }),
             save_as: None,
+            export_end_sec_source: None,
         },
         BatchStep {
             tool: "hfs_wait_ready".to_string(),
             arguments: json!({ "targets": targets }),
             save_as: None,
+            export_end_sec_source: None,
         },
         BatchStep {
             tool: "hfs_export_audio".to_string(),
             arguments: export,
             save_as: None,
+            export_end_sec_source: Some(export_end_sec_source),
         },
     ];
     Ok(BatchJob {
@@ -2540,6 +2675,7 @@ pub fn compile_flow_definition(
             tool: "hfs_edit".to_string(),
             arguments: json!({ "operations": operations }),
             save_as: None,
+            export_end_sec_source: None,
         }],
     };
     Ok(compile_manifest(vec![job], workspace))
@@ -2572,6 +2708,127 @@ output peak_guard_dbfs=-1
         let error = parse_flow_text("param x number = 60\nstep missing-step\n", "bad.hifs").unwrap_err();
         assert_eq!(error.details["reason"], "flow_unknown_step");
         assert_eq!(error.details["line"], 2);
+    }
+
+    #[test]
+    fn flow_output_accepts_variable_reference() {
+        let flow = parse_flow_text(
+            "var out_sec = input.duration_sec * 2\nstep flatten-to-note target_midi=60\noutput end_sec=$out_sec\n",
+            "example.hifs",
+        )
+        .unwrap();
+        assert_eq!(flow.output.end_sec, Some(FlowNumber::Var("$out_sec".to_string())));
+        assert_eq!(
+            flow.output.end_sec.as_ref().map(FlowNumber::to_json),
+            Some(json!("{{vars.out_sec}}"))
+        );
+    }
+
+    #[test]
+    fn flow_output_accepts_canonical_placeholder_reference() {
+        let flow = parse_flow_text(
+            "var out_sec = input.duration_sec * 2\nstep flatten-to-note target_midi=60\noutput end_sec=\"{{vars.out_sec}}\"\n",
+            "example.hifs",
+        )
+        .unwrap();
+        assert_eq!(flow.output.end_sec, Some(FlowNumber::Var("$out_sec".to_string())));
+        assert_eq!(
+            flow.output.end_sec.as_ref().map(FlowNumber::to_json),
+            Some(json!("{{vars.out_sec}}"))
+        );
+    }
+
+    #[test]
+    fn flow_output_literal_number_is_unchanged() {
+        let flow = parse_flow_text("step flatten-to-note target_midi=60\noutput end_sec=2.5\n", "example.hifs").unwrap();
+        assert_eq!(flow.output.end_sec, Some(FlowNumber::Literal(2.5)));
+        assert_eq!(flow.output.end_sec.as_ref().map(FlowNumber::to_json), Some(json!(2.5)));
+    }
+
+    #[test]
+    fn flow_output_unknown_reference_reports_available() {
+        let error = parse_flow_text(
+            "var out_sec = input.duration_sec * 2\nstep flatten-to-note target_midi=60\noutput end_sec=$nope\n",
+            "example.hifs",
+        )
+        .unwrap_err();
+        assert_eq!(error.details["reason"], "flow_output_var_unknown");
+        assert_eq!(error.details["field"], "output.end_sec");
+        assert_eq!(error.details["reference"], "nope");
+        assert!(error.details["available"].as_array().unwrap().iter().any(|item| item == "out_sec"));
+    }
+
+    #[test]
+    fn flow_output_partial_reference_invalid() {
+        let error = parse_flow_text(
+            "var out_sec = input.duration_sec * 2\nstep flatten-to-note target_midi=60\noutput end_sec=\"2 * $out_sec\"\n",
+            "example.hifs",
+        )
+        .unwrap_err();
+        assert_eq!(error.details["reason"], "flow_output_value_invalid");
+        assert_eq!(error.details["field"], "output.end_sec");
+        assert_eq!(error.details["value"], "2 * $out_sec");
+        assert_eq!(error.details["allowed"], json!(["number", "$name"]));
+    }
+
+    #[test]
+    fn flow_output_start_sec_accepts_variable_reference() {
+        let flow = parse_flow_text(
+            "var skip = 0.5\nstep flatten-to-note target_midi=60\noutput start_sec=$skip end_sec=2.5\n",
+            "example.hifs",
+        )
+        .unwrap();
+        assert_eq!(flow.output.start_sec, Some(FlowNumber::Var("$skip".to_string())));
+        assert_eq!(flow.output.end_sec, Some(FlowNumber::Literal(2.5)));
+    }
+
+    fn preview_export_end(flow: &FlowDefinition) -> Value {
+        let params = resolve_flow_params(flow, &[]).unwrap();
+        let manifest = compile_flow_preview(flow, &params, Path::new(".")).unwrap();
+        manifest["jobs"][0]["steps"][2]["arguments"]["end_sec"].clone()
+    }
+
+    #[test]
+    fn flow_preview_default_export_end_follows_last_set_project_length() {
+        let flow = parse_flow_text(
+            "var out_sec = input.duration_sec * 2\nraw {\"kind\":\"set_project_length\",\"seconds\":1.0}\nraw {\"kind\":\"set_project_length\",\"seconds\":\"{{vars.out_sec}}\"}\nstep flatten-to-note target_midi=60\n",
+            "example.hifs",
+        )
+        .unwrap();
+        assert_eq!(preview_export_end(&flow), json!("{{vars.out_sec}}"));
+    }
+
+    #[test]
+    fn flow_preview_default_export_end_accepts_literal_set_project_length() {
+        let flow = parse_flow_text(
+            "raw {\"kind\":\"set_project_length\",\"seconds\":3.5}\nstep flatten-to-note target_midi=60\n",
+            "example.hifs",
+        )
+        .unwrap();
+        assert_eq!(preview_export_end(&flow), json!(3.5));
+    }
+
+    #[test]
+    fn flow_preview_default_export_end_unchanged_without_set_project_length() {
+        let flow = parse_flow_text("step flatten-to-note target_midi=60\n", "example.hifs").unwrap();
+        assert_eq!(preview_export_end(&flow), json!("{{input.duration_sec}}"));
+    }
+
+    #[test]
+    fn flow_preview_explicit_output_end_sec_wins() {
+        let flow = parse_flow_text(
+            "var out_sec = input.duration_sec * 2\nraw {\"kind\":\"set_project_length\",\"seconds\":3.0}\nstep flatten-to-note target_midi=60\noutput end_sec=$out_sec\n",
+            "example.hifs",
+        )
+        .unwrap();
+        assert_eq!(preview_export_end(&flow), json!("{{vars.out_sec}}"));
+
+        let literal = parse_flow_text(
+            "raw {\"kind\":\"set_project_length\",\"seconds\":3.0}\nstep flatten-to-note target_midi=60\noutput end_sec=2.5\n",
+            "example.hifs",
+        )
+        .unwrap();
+        assert_eq!(preview_export_end(&literal), json!(2.5));
     }
 
     #[test]

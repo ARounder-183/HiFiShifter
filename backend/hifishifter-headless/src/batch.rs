@@ -95,6 +95,33 @@ pub enum BatchProject {
     },
 }
 
+/// Which flow rule produced `hfs_export_audio.end_sec`.
+///
+/// The flow compiler records this on the export step; `--check` reports it as
+/// `export_coverage.end_sec_source`. The executor ignores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ExportEndSecSource {
+    /// `output end_sec=...` was written in the flow.
+    #[serde(rename = "output.end_sec")]
+    OutputEndSec,
+    /// The last flow-written `set_project_length` supplied the window.
+    #[serde(rename = "set_project_length")]
+    SetProjectLength,
+    /// Fell back to the input duration.
+    #[serde(rename = "input.duration_sec")]
+    InputDurationSec,
+}
+
+impl ExportEndSecSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OutputEndSec => "output.end_sec",
+            Self::SetProjectLength => "set_project_length",
+            Self::InputDurationSec => "input.duration_sec",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BatchStep {
@@ -103,6 +130,10 @@ pub struct BatchStep {
     pub arguments: Value,
     #[serde(default)]
     pub save_as: Option<String>,
+    /// Flow-compiler provenance for `hfs_export_audio`'s window; `--check`
+    /// surfaces it as `export_coverage.end_sec_source`. Executors ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_end_sec_source: Option<ExportEndSecSource>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1102,6 +1133,7 @@ fn check_job(
     let mut assumed_steps = 0usize;
     let mut assumed_ready_targets: HashSet<String> = HashSet::new();
     let mut step_summaries: Vec<Value> = Vec::new();
+    let mut export_coverage: Option<Value> = None;
     let mut job_blocked = false;
     let mut job_unverified = false;
     let mut vars: Map<String, Value> = Map::new();
@@ -1593,6 +1625,75 @@ fn check_job(
                 };
                 match planned {
                     Ok(plan) => {
+                        let content_end_sec =
+                            hifishifter_kernel::validation::latest_clip_end_sec(current_timeline);
+                        let covers_content = plan.end_sec + 1e-6 >= content_end_sec;
+                        let source = step.export_end_sec_source;
+                        let mut coverage = json!({
+                            "start_sec": plan.start_sec,
+                            "end_sec": plan.end_sec,
+                            "content_end_sec": content_end_sec,
+                            "covers_content": covers_content,
+                        });
+                        if let Some(source) = source {
+                            coverage["end_sec_source"] = json!(source.as_str());
+                        }
+                        let defaulted_window = matches!(
+                            source,
+                            Some(source) if source != ExportEndSecSource::OutputEndSec
+                        );
+                        if !covers_content && defaulted_window {
+                            let source_text =
+                                source.map(ExportEndSecSource::as_str).unwrap_or("the input duration");
+                            let message = format!(
+                                "the export window ends at {}s but the edited content ends at {}s; end_sec came from {}",
+                                plan.end_sec, content_end_sec, source_text
+                            );
+                            let details = json!({
+                                "reason": "flow_export_truncated",
+                                "job_index": job_index,
+                                "step": step_index,
+                                "tool": tool,
+                                "start_sec": plan.start_sec,
+                                "end_sec": plan.end_sec,
+                                "content_end_sec": content_end_sec,
+                                "end_sec_source": source.map(ExportEndSecSource::as_str),
+                                "remedies": [Remedy::fix_argument(
+                                    "flow.export.cover-content",
+                                    "Add a set_project_length step for the new length, or write output end_sec=$<length variable>, so hfs_export_audio covers the edited content.",
+                                    "arguments.end_sec",
+                                    None,
+                                )],
+                            });
+                            errors.push(json!({
+                                "code": "INVALID_ARGUMENT",
+                                "message": message,
+                                "details": details,
+                                "job": job_index,
+                                "step": step_index,
+                            }));
+                            let mut summary = preflight_step_summary(
+                                step_index,
+                                tool,
+                                PreflightVerdict::Blocked,
+                                false,
+                                false,
+                                Some("INVALID_ARGUMENT"),
+                                Some(&message),
+                                Some(&details),
+                                None,
+                            );
+                            summary["plan"] = plan.summary();
+                            step_summaries.push(summary);
+                            export_coverage = Some(coverage);
+                            job_blocked = true;
+                            remaining_reason = Some("blocked_by_earlier_step");
+                            continue;
+                        }
+                        if !covers_content && source == Some(ExportEndSecSource::OutputEndSec) {
+                            coverage["warnings"] = json!(["flow_export_truncated_explicit"]);
+                        }
+                        export_coverage = Some(coverage);
                         planned_steps += 1;
                         if assumed_ready {
                             assumed_steps += 1;
@@ -1917,6 +2018,9 @@ fn check_job(
     });
     if !job.vars.is_empty() || !resolved_vars.is_empty() {
         summary["resolved_vars"] = json!(resolved_vars);
+    }
+    if let Some(coverage) = export_coverage {
+        summary["export_coverage"] = coverage;
     }
     CheckJobOutcome {
         summary,

@@ -4434,6 +4434,144 @@ fn flow_run_default_text_reports_jobs_and_summary() {
 }
 
 #[test]
+fn flow_output_end_sec_var_makes_two_times_audio() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write(
+        "double.hifs",
+        "var out_sec = input.duration_sec * 2\noutput end_sec=$out_sec peak_guard_dbfs=-1\n",
+    );
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    let value = check.json();
+    assert_eq!(value["result"]["preflight"]["verdict"], "passed", "{}", value);
+    let job = &value["result"]["jobs"][0];
+    let plan = &job["steps"][2]["plan"];
+    assert!((plan["end_sec"].as_f64().unwrap() - 2.0).abs() < 1e-6, "{plan}");
+    assert_eq!(job["export_coverage"]["end_sec_source"], "output.end_sec");
+    assert_eq!(job["export_coverage"]["covers_content"], true);
+    assert_eq!(job["export_coverage"]["end_sec"], plan["end_sec"]);
+    assert!(!fx.p("out.wav").exists());
+
+    let run = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    let probe = fx.run(&["probe", &fx.s("out.wav")]).json();
+    let duration = probe["result"]["duration_sec"].as_f64().unwrap();
+    assert!((duration - 2.0).abs() < 0.01, "probe: {probe}");
+}
+
+#[test]
+fn flow_default_export_follows_set_project_length() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write(
+        "grow.hifs",
+        "var out_sec = input.duration_sec * 2\nraw {\"kind\":\"set_project_length\",\"seconds\":\"{{vars.out_sec}}\"}\n",
+    );
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    let value = check.json();
+    assert_eq!(value["result"]["preflight"]["verdict"], "passed", "{}", value);
+    let job = &value["result"]["jobs"][0];
+    let plan = &job["steps"][2]["plan"];
+    assert!((plan["end_sec"].as_f64().unwrap() - 2.0).abs() < 1e-6, "{plan}");
+    assert_eq!(job["export_coverage"]["end_sec_source"], "set_project_length");
+    assert_eq!(job["export_coverage"]["covers_content"], true);
+}
+
+#[test]
+fn flow_export_truncated_is_blocked() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write(
+        "stretch-without-length.hifs",
+        "raw {\"kind\":\"patch_clip\",\"clip_id\":\"main_clip\",\"patch\":{\"playback_rate\":0.5,\"length_sec\":2.0}}\n",
+    );
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 4, "{}", check.stdout);
+    let value = check.json();
+    assert_eq!(value["code"], "PREFLIGHT_BLOCKED", "{}", value);
+    assert_eq!(value["result"]["preflight"]["verdict"], "blocked");
+    let error = value["result"]["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|error| error["details"]["reason"] == "flow_export_truncated")
+        .unwrap_or_else(|| panic!("missing flow_export_truncated: {value}"));
+    assert_eq!(error["details"]["end_sec_source"], "input.duration_sec");
+    assert!((error["details"]["end_sec"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+    assert!((error["details"]["content_end_sec"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+    assert!(!error["details"]["remedies"].as_array().unwrap().is_empty());
+    assert_eq!(value["result"]["jobs"][0]["export_coverage"]["covers_content"], false);
+    assert!(!fx.p("out.wav").exists());
+}
+
+#[test]
+fn flow_explicit_output_end_sec_truncation_is_only_a_warning() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("in.wav"), 1.0);
+    let flow = fx.write(
+        "stretch-window.hifs",
+        "raw {\"kind\":\"patch_clip\",\"clip_id\":\"main_clip\",\"patch\":{\"playback_rate\":0.5,\"length_sec\":2.0}}\noutput end_sec=1.5\n",
+    );
+    let check = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("in.wav"),
+        "--output", &fx.s("out.wav"),
+        "--check",
+    ]);
+    assert_eq!(check.status, 0, "{}", check.stdout);
+    let value = check.json();
+    let coverage = &value["result"]["jobs"][0]["export_coverage"];
+    assert_eq!(coverage["covers_content"], false);
+    assert_eq!(coverage["end_sec_source"], "output.end_sec");
+    assert_eq!(coverage["warnings"], json!(["flow_export_truncated_explicit"]));
+}
+
+#[test]
+fn flow_run_multi_input_gets_each_own_duration() {
+    let fx = Fx::new();
+    write_sine_wav(&fx.p("a.wav"), 1.0);
+    write_sine_wav(&fx.p("b.wav"), 2.0);
+    let flow = fx.write(
+        "double.hifs",
+        "var out_sec = input.duration_sec * 2\nraw {\"kind\":\"patch_clip\",\"clip_id\":\"main_clip\",\"patch\":{\"playback_rate\":0.5,\"length_sec\":\"{{vars.out_sec}}\"}}\nraw {\"kind\":\"set_project_length\",\"seconds\":\"{{vars.out_sec}}\"}\noutput end_sec=$out_sec\n",
+    );
+    let run = fx.run(&[
+        "flow", "run", &flow,
+        "--input", &fx.s("a.wav"),
+        "--input", &fx.s("b.wav"),
+        "--output-dir", &fx.s("outdir"),
+    ]);
+    assert_eq!(run.status, 0, "{}", run.stdout);
+    let a = fx.run(&["probe", &fx.s("outdir/a.wav")]).json();
+    let b = fx.run(&["probe", &fx.s("outdir/b.wav")]).json();
+    let da = a["result"]["duration_sec"].as_f64().unwrap();
+    let db = b["result"]["duration_sec"].as_f64().unwrap();
+    assert!((da - 2.0).abs() < 0.01, "a: {a}");
+    assert!((db - 4.0).abs() < 0.01, "b: {b}");
+}
+
+#[test]
 fn text_mode_failures_go_to_stderr_with_a_greppable_code() {
     let fx = Fx::new();
     write_sine_wav(&fx.p("in.wav"), 1.0);
