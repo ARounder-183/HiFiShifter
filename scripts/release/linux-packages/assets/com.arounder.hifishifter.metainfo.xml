@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.arounder.hifishifter</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>HiFiShifter</name>
+  <summary>Vocal editing and pitch processing workstation</summary>
+  <summary xml:lang="zh-CN">人声编辑与音高处理工作站</summary>
+  <summary xml:lang="zh-TW">人聲編輯與音高處理工作站</summary>
+  <summary xml:lang="ja-JP">ボーカル編集とピッチ処理のワークステーション</summary>
+  <summary xml:lang="ko-KR">보컬 편집 및 피치 처리 워크스테이션</summary>
+  <description>
+    <p>HiFiShifter is a graphical vocal editing and synthesis workstation for arranging multi-track audio clips, editing pitch and expression curves, and rendering the result with several vocoder algorithms.</p>
+    <ul>
+      <li>Multi-track timeline with clip editing, takes, fades and tempo maps</li>
+      <li>Pitch, volume, dynamics, pan, formant, breath and tension curve editing</li>
+      <li>WAV, MP3 and FLAC export, plus VST3/ARA and CLAP plug-ins</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">hifishifter.desktop</launchable>
+  <url type="homepage">https://github.com/ARounder-183/HiFiShifter</url>
+  <url type="bugtracker">https://github.com/ARounder-183/HiFiShifter/issues</url>
+  <developer id="com.arounder">
+    <name>ARounder</name>
+  </developer>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>AudioVideoEditing</category>
+  </categories>
+  <keywords>
+    <keyword>audio</keyword>
+    <keyword>pitch</keyword>
+    <keyword>vocal</keyword>
+    <keyword>music</keyword>
+    <keyword>reaper</keyword>
+  </keywords>
+  <provides>
+    <mediatype>application/x-hifishifter-project</mediatype>
+  </provides>
+  <releases>
+    <release version="0.2.0-beta" date="2026-12-23">
+      <description>
+        <p>Initial public beta release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

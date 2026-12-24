@@ -449,6 +449,9 @@ stage_linux_payload() {
     [ -f "$app_dir/usr/bin/HiFiShifter" ] || die "missing $app_dir/usr/bin/HiFiShifter"
     cp -f "$app_dir/usr/bin/HiFiShifter" "$stage/app/hifishifter"
     chmod 755 "$stage/app/hifishifter"
+    [ -f "$app_dir/usr/bin/hifs" ] || die "missing $app_dir/usr/bin/hifs (run linux-appimage.sh package first)"
+    cp -f "$app_dir/usr/bin/hifs" "$stage/app/hifs"
+    chmod 755 "$stage/app/hifs"
     while IFS= read -r lib; do
         [ -n "$lib" ] || continue
         [ -f "$app_dir/usr/lib/HiFiShifter/$lib" ] \
@@ -510,12 +513,14 @@ stage_linux_payload() {
 # installer with no dialog backend.
 make_linux_portable() {
     local stage="$1" out="$2" work="$OUT_DIR/stage-portable" src="$REPO_ROOT/scripts/release/linux-portable"
-    local components="app,models"
+    local components="app,models,hifs"
     step "assembling the portable bundle"
     rm -rf "$work"
     mkdir -p "$work/models"
     cp -f "$APPIMAGE" "$work/HiFiShifter.AppImage"
     chmod 755 "$work/HiFiShifter.AppImage"
+    cp -f "$stage/app/hifs" "$work/hifs"
+    chmod 755 "$work/hifs"
     if wants vst3; then
         cp -R "$stage/vst3/HiFiShifter.vst3" "$work/"
         components="$components,vst3"
@@ -529,6 +534,7 @@ make_linux_portable() {
     cp -f "$stage/LICENSE" "$work/LICENSE"
     cp -R "$stage/licenses" "$work/licenses"
     cp -f "$src/install-user.sh" "$src/uninstall-user.sh" "$src/lib.sh" "$src/README.txt" "$work/"
+    cp -f "$REPO_ROOT/scripts/release/linux-packages/assets/com.arounder.hifishifter.metainfo.xml" "$work/"
     printf '%s\n' "$PRODUCT_VERSION" >"$work/version"
     printf '%s\n' "$MODEL_VERSION" >"$work/model-version"
     # [Why the component list is a file] A bundle built with --formats=vst3 has no CLAP module;
@@ -542,7 +548,7 @@ make_linux_portable() {
     find "$work" -type d -exec chmod 755 {} +
     find "$work" -type f -exec chmod 644 {} +
     find "$work" -type f \( -name '*.clap' -o -name '*.so' \) -exec chmod 755 {} +
-    chmod 755 "$work/HiFiShifter.AppImage" "$work/install-user.sh" "$work/uninstall-user.sh"
+    chmod 755 "$work/HiFiShifter.AppImage" "$work/hifs" "$work/install-user.sh" "$work/uninstall-user.sh"
 
     rm -f "$out"
     tar -C "$work" -cJf "$out" . || die "failed to write $out"
@@ -571,7 +577,7 @@ package_linux_packages() {
     mkdir -p "$PACKAGES_BASE"
     # --formats still decides which plug-in packages exist; the app and the model library are
     # always part of a Linux distribution.
-    local only="app,models"
+    local only="app,models,hfs"
     if wants vst3; then only="$only,vst3"; fi
     if wants clap; then only="$only,clap"; fi
     bash "$REPO_ROOT/scripts/release/linux-packages/build.sh" \
@@ -747,9 +753,28 @@ package_macos_uninstaller_app() {
 # The pkg installs at root /, so the directory structure mirrors the real system; the App and
 # plugin bundles keep only models.json, and the weights go to
 # /Library/Application Support/HiFiShifter/models/<version>.
+# Build the universal `hifs` CLI and place it in the App bundle next to the main
+# binary.  The unified pkg is the only macOS deliverable, so the CLI must carry
+# both slices like everything else inside HiFiShifter.app.
+# <app-bundle>
+stage_macos_headless() {
+    local app="$1" out="$OUT_DIR/stage-headless"
+    rm -rf "$out"
+    mkdir -p "$out"
+    if [ "${HFS_PLATFORM_ARCH:-}" = "universal" ]; then
+        bash "$REPO_ROOT/scripts/build/headless/unix/build.sh" --profile "$PROFILE" --universal --out "$out"
+    else
+        bash "$REPO_ROOT/scripts/build/headless/unix/build.sh" --profile "$PROFILE" --out "$out"
+    fi
+    [ -f "$out/hifs" ] || die "Headless CLI build produced no hifs binary"
+    cp -f "$out/hifs" "$app/Contents/MacOS/hifs"
+    chmod 755 "$app/Contents/MacOS/hifs"
+    rm -rf "$out"
+}
 package_macos_unified() {
     local work="$OUT_DIR/pkg-unified" pkgs="$OUT_DIR/pkg-unified/pkgs"
     local app_root="$work/root-app" models_root="$work/root-models"
+    local hfs_root="$work/root-hfs"
     local vst3_root="$work/root-vst3" clap_root="$work/root-clap"
     local app shared="$work/root-app/Library/Application Support/HiFiShifter"
 
@@ -766,6 +791,7 @@ package_macos_unified() {
     mkdir -p "$pkgs" \
              "$app_root/Applications" \
              "$models_root/Library/Application Support/HiFiShifter/models/$MODEL_VERSION" \
+             "$hfs_root/usr/local/bin" \
              "$vst3_root/Library/Audio/Plug-Ins/VST3" \
              "$clap_root/Library/Audio/Plug-Ins/CLAP"
 
@@ -778,7 +804,19 @@ package_macos_unified() {
     # Verify the copied bundle before signing: a signature must not hide a missing docs bundle.
     node "$REPO_ROOT/scripts/release/stage-mcp-docs.mjs" --check "$app/Contents/Resources" \
         || die "macOS App bundle is missing the MCP docs/skills bundle"
+    stage_macos_headless "$app"
     hfs_sign_bundle "$app" "$app/Contents/MacOS/HiFiShifter"
+
+    # [Why a launcher, not the binary] The code in Contents/MacOS/hifs resolves its dylibs and
+    # model files relative to the signed app bundle. A symlink would make @executable_path
+    # depend on how dyld resolves it; a two-line script simply execs the bundle binary so it
+    # keeps seeing the same layout. The command name is the collision-free long form.
+    {
+        printf '#!/bin/sh\n'
+        printf '# HiFiShifter Headless CLI launcher, generated by the installer.\n'
+        printf 'exec "/Applications/HiFiShifter.app/Contents/MacOS/hifs" "$@"\n'
+    } >"$hfs_root/usr/local/bin/hifs"
+    chmod 755 "$hfs_root/usr/local/bin/hifs"
 
     # The uninstaller app rides in the same component as the App: it cannot be deselected, so
     # it is always there, and the removal script deletes the whole component together with it.
@@ -818,6 +856,7 @@ package_macos_unified() {
         "Applications/HiFiShifter.app" \
         "Applications/Uninstall HiFiShifter.app"
     macos_component_pkg models "$models_root" "$pkgs/models.pkg"
+    macos_component_pkg hifs "$hfs_root" "$pkgs/hifs.pkg"
     if wants vst3; then
         macos_component_pkg vst3 "$vst3_root" "$pkgs/vst3.pkg" \
             "Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3"

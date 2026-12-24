@@ -46,6 +46,7 @@ remove() {
 
 # ── The installed product ───────────────────────────────────────────────────
 remove "/Applications/HiFiShifter.app"
+remove "/usr/local/bin/hifs"
 remove "/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3"
 remove "/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap"
 
@@ -56,6 +57,7 @@ remove "/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap"
 for identifier in \
     com.arounder.hifishifter.app \
     com.arounder.hifishifter.models \
+    com.arounder.hifishifter.hifs \
     com.arounder.hifishifter.vst3 \
     com.arounder.hifishifter.clap \
     com.arounder.hifishifter.uninstaller \

@@ -25,7 +25,7 @@ Download the package for your operating system and architecture from the [Releas
 
 - **Windows**: NSIS installer (`installer`) or portable zip archive (`portable`), available for x86_64 and arm64. The installer includes the standalone app, VST3/CLAP plug-ins, and the shared model library.
 - **macOS**: one `macos-universal` unified `pkg` (Intel and Apple Silicon in a single file) that installs `/Applications/HiFiShifter.app`, the VST3/CLAP plug-ins and the shared model library. The wizard lets you leave out the plug-in formats you do not need; the app and the model library are always installed. `/Applications/Uninstall HiFiShifter.app` removes the app, the plug-ins, the model library and the caches in one step, and the same `-uninstaller.zip` is published with the download; it never touches your projects, audio files or settings. The package is unsigned, so the first install needs manual approval; if macOS reports the file as "damaged", follow the steps in the [user manual](USERMANUAL_en.md#1-installation).
-- **Linux**: native packages for each distribution (x86_64 / arm64). On Debian/Ubuntu install the `.deb` files — `sudo apt install ./hifishifter*.deb`, or double-click them in your file manager to open the software centre; on Fedora/RHEL install the `.rpm` files — `sudo dnf install ./hifishifter*.rpm`. The download holds four packages: `hifishifter` (the app and its desktop entry), `hifishifter-models` (the shared model library), `hifishifter-vst3` and `hifishifter-clap`; installing all four in one command is the normal path. The plug-ins land in `/usr/lib/vst3` and `/usr/lib/clap`, so your DAW finds them after a rescan. Remove them with `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap` (the model package follows with `apt autoremove`) or the matching `dnf remove`; settings, projects and the models you added yourself (`~/.local/share/HiFiShifter/models-user`) are never touched. For a distribution without a package, the `-portable.tar.xz` bundle installs into your home folder (`./install-user.sh`, no root, `--yes` for unattended; `~/.local/bin/hifishifter-uninstall` removes it), and the AppImage inside it also runs on its own. The native packages declare their dependencies; the AppImage and the portable bundle need `webkit2gtk-4.1` from the host (shipped by Arch/CachyOS, Ubuntu 24.04+, Fedora 39+, Debian 13+, …; Ubuntu 22.04 only has webkit2gtk-4.0 and is not supported).
+- **Linux**: native packages for each distribution (x86_64 / arm64). On Debian/Ubuntu install the `.deb` files — `sudo apt install ./hifishifter*.deb`, or double-click them in your file manager to open the software centre; on Fedora/RHEL install the `.rpm` files — `sudo dnf install ./hifishifter*.rpm`. The download holds five packages: `hifishifter` (the app and its desktop entry), `hifishifter-models` (the shared model library), `hifishifter-vst3`, `hifishifter-clap` and `hifs` (the optional Headless CLI command line, installed as `hifs`); installing all five in one command is the normal path. The plug-ins land in `/usr/lib/vst3` and `/usr/lib/clap`, so your DAW finds them after a rescan. Remove them with `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap` (the model package follows with `apt autoremove`) or the matching `dnf remove`; settings, projects and the models you added yourself (`~/.local/share/HiFiShifter/models-user`) are never touched. For a distribution without a package, the `-portable.tar.xz` bundle installs into your home folder (`./install-user.sh`, no root, `--yes` for unattended; `~/.local/bin/hifishifter-uninstall` removes it), and the AppImage inside it also runs on its own. The native packages declare their dependencies; the AppImage and the portable bundle need `webkit2gtk-4.1` from the host (shipped by Arch/CachyOS, Ubuntu 24.04+, Fedora 39+, Debian 13+, …; Ubuntu 22.04 only has webkit2gtk-4.0 and is not supported).
 
 **VST3 ARA plug-in and CLAP plug-in**: all three platforms include both forms. Use the VST3 plug-in as an embedded ARA interface inside REAPER (currently verified primarily against REAPER); the CLAP plug-in works as an ordinary insert effect there. See the [plug-in chapter](USERMANUAL_en.md#8-vst3-ara-plug-in-and-clap-plug-in-reaper) of the user manual for installation, runtime dependencies and usage limitations.
 
@@ -239,7 +239,7 @@ cargo tauri build --bundles appimage -- --no-default-features --features onnx  #
 .\build.bat -Target Installer
 ```
 
-What goes into the AppImage is decided in one place, `scripts/build/linux-appimage.sh`, shared by CI and local builds: libraries that the host must provide (WebKitGTK, GStreamer, GL, Wayland) are pruned from the bundle, `ldd` then asserts the binary really resolves them from the host, and the repacked image is smoke-tested headlessly. Run one step on its own with `bash scripts/build/linux-appimage.sh package <tauri-release-dir>` (or `verify <AppDir>`).
+What goes into the AppImage is decided in one place, `scripts/build/linux-appimage.sh`, shared by CI and local builds: libraries that the host must provide (WebKitGTK, GStreamer, GL, Wayland) are pruned from the bundle, `ldd` then asserts the binary really resolves them from the host, and the repacked image is smoke-tested through the Headless CLI. Run one step on its own with `bash scripts/build/linux-appimage.sh package <tauri-release-dir>` (or `verify <AppDir>`).
 
 Double-clicking `build.bat` runs a full build (merged installer + portable ZIP); switches are documented in `scripts/build/build.ps1`.
 
@@ -327,6 +327,12 @@ Besides the logs, the user data lives here (the standalone app and the plug-in s
 ## Documentation
 
 - User manual: [简体中文](../../docs/i18n/USERMANUAL.md) · [繁體中文](USERMANUAL_zh-TW.md) · [English](USERMANUAL_en.md) · [日本語](USERMANUAL_ja.md) · [한국어](USERMANUAL_ko.md)
+
+For scripts and automation:
+
+- Headless CLI (`hifs`): [docs/headless-cli.md](../../docs/headless-cli.md)
+- Headless CLI scripting guide: [docs/headless-scripting.md](../../docs/headless-scripting.md)
+- Headless agent protocol: [docs/headless-agent-protocol.md](../../docs/headless-agent-protocol.md)
 
 For developers:
 

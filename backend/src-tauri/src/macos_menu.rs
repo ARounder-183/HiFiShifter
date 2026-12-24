@@ -12,9 +12,6 @@
 use tauri::menu::{Menu, MenuBuilder, MenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Runtime};
 
-/// 原生菜单允许出现的顶层角色（测试用清单）。
-pub(crate) const NATIVE_TOP_LEVEL_ROLES: &[&str] = &["app", "edit"];
-
 /// App 菜单里打开 Uninstall HiFiShifter.app 的项。
 pub(crate) const UNINSTALL_MENU_ID: &str = "uninstall";
 
@@ -55,6 +52,9 @@ pub(crate) fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 原生菜单允许出现的顶层角色（测试用清单）。
+    const NATIVE_TOP_LEVEL_ROLES: &[&str] = &["app", "edit"];
 
     #[test]
     fn native_menu_contains_only_app_and_edit_roles() {

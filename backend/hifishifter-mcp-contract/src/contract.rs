@@ -22,6 +22,10 @@ pub const MAX_EXPORT_PCM_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_COMPARE_GROUPS: usize = 16;
 pub const MAX_COMPARE_TOTAL_PCM_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_ID_ARRAY_ITEMS: usize = 256;
+/// Machine schema id for the shared compare-preview listening packet.
+pub const AUDITION_PACKET_SCHEMA: &str = "hifs-audition-packet/1";
+/// Machine schema id for a read-only reference-pitch plan response.
+pub const REFERENCE_PITCH_PLAN_SCHEMA: &str = "hifs-reference-pitch-plan/1";
 pub const MAX_MIDI_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_MIDI_TRACKS: usize = 256;
 pub const MAX_MIDI_NOTES_PER_FILE: usize = 200_000;
@@ -140,6 +144,25 @@ pub enum McpErrorCode {
     McpUnsupportedInPlugin,
     McpHostCapabilityUnavailable,
     McpTargetLocked,
+    ProjectInvalid,
+    ProjectVersionTooNew,
+    ModelUnavailable,
+    BatchVariableUnresolved,
+    OutputExists,
+    ValidationFailed,
+    InternalError,
+    BatchSkipped,
+    BatchFailed,
+    BatchPartial,
+    PreflightBlocked,
+    PreflightIncomplete,
+    RenderNotReady,
+    ClipRenderNotScheduled,
+    HistoryPositionInvalid,
+    HistorySnapshotMissing,
+    UnsupportedOutputFormat,
+    ClippingUnverified,
+    UserCurveTruncated,
 }
 
 impl McpErrorCode {
@@ -196,6 +219,25 @@ impl McpErrorCode {
             Self::McpUnsupportedInPlugin => "MCP_UNSUPPORTED_IN_PLUGIN",
             Self::McpHostCapabilityUnavailable => "MCP_HOST_CAPABILITY_UNAVAILABLE",
             Self::McpTargetLocked => "MCP_TARGET_LOCKED",
+            Self::ProjectInvalid => "PROJECT_INVALID",
+            Self::ProjectVersionTooNew => "PROJECT_VERSION_TOO_NEW",
+            Self::ModelUnavailable => "MODEL_UNAVAILABLE",
+            Self::BatchVariableUnresolved => "BATCH_VARIABLE_UNRESOLVED",
+            Self::OutputExists => "OUTPUT_EXISTS",
+            Self::ValidationFailed => "VALIDATION_FAILED",
+            Self::InternalError => "INTERNAL_ERROR",
+            Self::BatchSkipped => "BATCH_SKIPPED",
+            Self::BatchFailed => "BATCH_FAILED",
+            Self::BatchPartial => "BATCH_PARTIAL",
+            Self::PreflightBlocked => "PREFLIGHT_BLOCKED",
+            Self::PreflightIncomplete => "PREFLIGHT_INCOMPLETE",
+            Self::RenderNotReady => "RENDER_NOT_READY",
+            Self::ClipRenderNotScheduled => "CLIP_RENDER_NOT_SCHEDULED",
+            Self::HistoryPositionInvalid => "HISTORY_POSITION_INVALID",
+            Self::HistorySnapshotMissing => "HISTORY_SNAPSHOT_MISSING",
+            Self::UnsupportedOutputFormat => "UNSUPPORTED_OUTPUT_FORMAT",
+            Self::ClippingUnverified => "CLIPPING_UNVERIFIED",
+            Self::UserCurveTruncated => "USER_CURVE_TRUNCATED",
         }
     }
 }
@@ -245,6 +287,16 @@ pub enum Operation {
         name: String,
         parent_id: Option<String>,
         index: Option<usize>,
+        /// Initial compose switch for the new track. Default false (same as PatchTrack).
+        compose_enabled: Option<bool>,
+        /// Initial mute state for the new track. Default false.
+        muted: Option<bool>,
+        /// Initial solo state for the new track. Default false.
+        solo: Option<bool>,
+        /// Initial track volume gain (0..=GAIN_MAX). Default 1.0.
+        volume: Option<f32>,
+        /// Initial track colour (hex string such as `#4f8ef7`). Default palette colour.
+        color: Option<String>,
     },
     PatchTrack {
         track_id: String,
@@ -324,15 +376,23 @@ pub enum Operation {
     DuplicateClips {
         clip_ids: Vec<String>,
         delta_sec: f64,
+        /// Optional destination track for every copy (for example move a copy to
+        /// a Harmony track). Omit to keep each copy on its source track.
+        #[serde(default)]
+        target_track_id: Option<String>,
     },
     GroupClips {
         clip_ids: Vec<String>,
         grouped: bool,
     },
     WriteCurve {
+        /// Root track id that owns the parameter curve.
         track_id: String,
+        /// Parameter id from hfs_get_edit_capabilities. Pitch values are MIDI semitones (1.0 = 100 cents).
         param: String,
+        /// 0-based frame index. One frame = frame_period_ms (5 ms); frame i covers [i, i+1) x 5 ms.
         start_frame: u32,
+        /// One value per frame. values.len() frames are written starting at start_frame. Frames outside this range are unchanged. Non-empty, at most 200000 frames.
         values: Vec<f32>,
     },
     RestoreCurve {
@@ -352,9 +412,18 @@ pub enum Operation {
         start_sec: f64,
         end_sec: f64,
         transform: CurveTransform,
+        /// For pitch: write every frame in the range, including unvoiced frames. Default false (only voiced frames are written).
+        #[serde(default)]
+        include_unvoiced: bool,
     },
     SetTempo {
         points: Vec<TempoPoint>,
+        /// Seconds before the first complete bar (pickup / lead-in offset). Default 0.
+        #[serde(default)]
+        bar_offset_sec: Option<f64>,
+        /// Beats in the pickup before the first complete bar. Default 0.
+        #[serde(default)]
+        pickup_beats: Option<f64>,
     },
     SetProjectLength {
         seconds: f64,
@@ -575,11 +644,15 @@ pub enum Operation {
     },
 }
 
-/// Optional silence-removal settings. Omitted fields use the App's detector defaults.
+/// Optional silence-removal settings. Omitted fields use the surface defaults:
+/// the App reuses its last-used detector settings, while headless defaults to a
+/// deterministic `rms` detector (never the GUI's last `note_blocks` choice).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SilenceRemovalOptionsSpec {
-    /// "rms" (default) | "peak" | "note_blocks".
+    /// "rms" | "peak" | "note_blocks". Omitted = the surface default (headless: "rms").
+    /// `note_blocks` requires generated note blocks and fails with `PREFLIGHT_BLOCKED`
+    /// when they are missing; it never silently falls back to an audio detector.
     #[serde(default)]
     pub method: Option<String>,
     #[serde(default)]
@@ -840,10 +913,17 @@ pub enum CurveTransform {
     },
     /// Add sinusoidal vibrato modulation with optional attack/release fade envelope onto existing contour.
     Vibrato {
+        /// Vibrato frequency in Hz (`0.1`..=`30`).
         rate_hz: f32,
+        /// Modulation depth in the parameter's native unit. For `pitch` this is
+        /// MIDI semitones (`1.0` = 100 cents), range `0`..=`12` (±1200 cents,
+        /// matching the UI); other parameters keep `0`..=`2400`.
         depth: f32,
+        /// Initial phase in degrees.
         phase_deg: Option<f32>,
+        /// Attack fade-in in seconds; omitted means no envelope.
         attack_sec: Option<f32>,
+        /// Release fade-out in seconds; omitted means no envelope.
         release_sec: Option<f32>,
     },
     /// Symmetric moving-average de-jitter smoothing (`window_frames` in `1..=201`).
@@ -1007,7 +1087,13 @@ pub struct TargetRequest {
 #[serde(deny_unknown_fields)]
 pub struct HistoryRequest {
     pub expected_revision: String,
-    pub action: HistoryAction,
+    /// Undo or redo one step. Provide exactly one of `action` or `position`.
+    #[serde(default)]
+    pub action: Option<HistoryAction>,
+    /// Absolute history position from `hfs_query kind=history` (0-based state
+    /// index). Provide exactly one of `action` or `position`.
+    #[serde(default)]
+    pub position: Option<usize>,
     /// Agent undo/redo is limited to Agent-created steps by default. Set true only
     /// after the user has explicitly confirmed undoing human/import history.
     #[serde(default)]
@@ -1096,8 +1182,11 @@ pub enum ViewTool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitTarget {
+    #[serde(alias = "pitch-analysis")]
     PitchAnalysis,
+    #[serde(alias = "clip-render")]
     ClipRender,
+    #[serde(alias = "gui-view")]
     GuiView,
 }
 
@@ -1157,6 +1246,9 @@ pub struct RenderPreviewRequest {
     /// Optional subset of tracks (root or child) to solo-isolate in an offscreen snapshot.
     #[serde(default)]
     pub track_ids: Option<Vec<String>>,
+    /// Explicit track selection policy (all / audible). Overrides `track_ids`.
+    #[serde(default)]
+    pub track_selection: Option<TrackSelectionSpec>,
     /// Output sample rate (`8000..=96000`, default `44100`).
     #[serde(default)]
     pub sample_rate: Option<u32>,
@@ -1342,7 +1434,8 @@ pub struct VoiceFragment {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArrangementFragment {
-    /// Absolute path to a local WAV. Source windows use seconds within this file.
+    /// Absolute path to a local decodable audio file (WAV / FLAC / OGG / MP3).
+    /// Source windows use seconds within this file.
     pub path: String,
     pub source_window_sec: [f64; 2],
     /// Absolute onset, or omit to follow the preceding fragment/unit.
@@ -1399,6 +1492,11 @@ pub struct SyllablePlanUnit {
 
     pub unit_id: String,
     pub candidate_id: String,
+    /// Optional display text for this unit (for example the exact lyric
+    /// syllable). Echoed in the plan for audit and never used to choose or
+    /// validate a candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyric: Option<String>,
     /// Project-time vowel anchor (`A`).
     /// Required for new placements; optional on `replace` where the server
     /// reuses the geometry bound to the applied source plan.
@@ -1485,6 +1583,75 @@ pub struct PlanSyllablesRequest {
     pub units: Vec<SyllablePlanUnit>,
 }
 
+/// How a typed reference-pitch plan derives its target values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferencePitchMatchMode {
+    /// Copy the reference's effective pitch frame-by-frame wherever both
+    /// tracks are voiced in the requested window (including its vibrato).
+    Contour,
+    /// Shift each contiguous voiced target run by one offset so its median
+    /// matches the reference median on the same run, keeping the target's
+    /// own internal shape (including its vibrato).
+    Center,
+}
+
+/// Build a read-only, auditable pitch-curve plan that matches a reference
+/// track inside one frame-aligned window. No project state is changed.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanReferencePitchRequest {
+    /// Root track that owns the pitch curve to change.
+    pub target_track_id: String,
+    /// Root track whose current effective pitch curve is the reference.
+    pub reference_track_id: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub mode: ReferencePitchMatchMode,
+    /// Acceptance tolerance in cents used for the plan's difference report.
+    /// Defaults to 1.0 cent; it never clamps or rounds written values.
+    #[serde(default)]
+    pub tolerance_cents: Option<f32>,
+    /// Optional project revision guard: refuse to plan against a stale snapshot.
+    #[serde(default)]
+    pub expected_revision: Option<String>,
+}
+
+/// Semantic role of one compare-preview group inside an audition packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditionVersionRole {
+    Reference,
+    Existing,
+    Candidate,
+}
+
+/// Optional caller-supplied context for the `audition_packet` object returned
+/// by `hfs_compare_preview`. These fields are a report, not proof: the Agent
+/// marks what it actually listened to and what still needs a human.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AuditionPacketRequest {
+    /// Short factual description of what changed between versions.
+    #[serde(default)]
+    pub change_summary: Option<String>,
+    /// Caller-asserted things that remain unchanged (for example "tracks
+    /// outside the window", "reference track", "source media").
+    #[serde(default)]
+    pub unchanged: Vec<String>,
+    /// Caller report: at least one returned local WAV was opened and listened to.
+    #[serde(default)]
+    pub heard_by_agent: Option<bool>,
+    /// Group ids the Agent reports actually listening to.
+    #[serde(default)]
+    pub heard_group_ids: Option<Vec<String>>,
+    /// Group ids that still require human judgment.
+    #[serde(default)]
+    pub needs_human_group_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ComparePreviewGroup {
@@ -1495,6 +1662,10 @@ pub struct ComparePreviewGroup {
     pub track_ids: Option<Vec<String>>,
     #[serde(default)]
     pub plan_id: Option<String>,
+    /// Role used by the response's audition packet. When omitted, the role is
+    /// inferred from group_id (reference / existing / candidate) or other.
+    #[serde(default)]
+    pub role: Option<AuditionVersionRole>,
 }
 
 /// Render reference / existing / candidate versions against the same frozen
@@ -1533,6 +1704,33 @@ pub struct ComparePreviewRequest {
     pub workspace: Option<PreviewWorkspace>,
     #[serde(default)]
     pub overwrite: Option<bool>,
+    /// Optional context for the response's `audition_packet` object. The packet
+    /// itself is always returned; these fields only annotate the caller report.
+    #[serde(default)]
+    pub audition_packet: Option<AuditionPacketRequest>,
+}
+
+/// Explicit track selection policy shared by export and preview requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackSelectionScope {
+    /// Use the request's explicit `track_ids` list (as before).
+    #[default]
+    Ids,
+    /// Every root track that owns at least one clip.
+    All,
+    /// Root tracks that are audible after mute/solo rules.
+    Audible,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct TrackSelectionSpec {
+    #[serde(default)]
+    pub scope: TrackSelectionScope,
+    /// Include tracks that mute/solo rules would silence. Default false.
+    #[serde(default)]
+    pub include_muted: Option<bool>,
 }
 
 /// Fixed-snapshot long audio export for P2 voicebank/arrangement delivery.
@@ -1544,6 +1742,8 @@ pub struct ExportAudioRequest {
     pub start_sec: f64,
     pub end_sec: f64,
     /// Explicit track set; reference/unselected tracks are never included.
+    /// Optional when `track_selection` selects `all` or `audible`.
+    #[serde(default)]
     pub track_ids: Vec<String>,
     #[serde(default)]
     pub split_tracks_dir: Option<String>,
@@ -1568,6 +1768,10 @@ pub struct ExportAudioRequest {
     /// project is collected (into collect_media_dir or a sibling media folder).
     #[serde(default)]
     pub project_copy_path: Option<String>,
+    /// Explicit track selection policy; overrides the plain `track_ids` list
+    /// when `scope` is `all` or `audible`.
+    #[serde(default)]
+    pub track_selection: Option<TrackSelectionSpec>,
     /// Output format. When omitted it is inferred from `output_path` extension
     /// (`.wav`, `.mp3`, `.flac`). The extension and this field must agree.
     #[serde(default)]
@@ -1575,6 +1779,11 @@ pub struct ExportAudioRequest {
     /// Optional encoding quality settings mirroring the App's export dialog.
     #[serde(default)]
     pub quality: Option<AudioExportQuality>,
+    /// Optional peak guard in dBFS (`-60.0..=0.0`). When set, the shared
+    /// exporter measures the completed mix and applies one linear attenuation
+    /// if the peak exceeds this target. It never boosts quiet material.
+    #[serde(default)]
+    pub peak_guard_dbfs: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1704,6 +1913,31 @@ pub struct VoicebankReviewRequest {
     pub offset: Option<usize>,
 }
 
+/// Request for the read-only `hfs_validate` tool (27th shared tool).
+///
+/// Validates the active project (or an explicit path) without mutating anything.
+/// `path` is omitted for the current active project; App and headless both
+/// resolve it through their own read authorization.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ValidateRequest {
+    /// Explicit project path to validate. Omit to validate the active project.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Probe referenced media files' headers for existence and duration.
+    #[serde(default)]
+    pub check_media: Option<bool>,
+    /// Compare recorded source fingerprints with the files on disk.
+    #[serde(default)]
+    pub check_hashes: Option<bool>,
+    /// Treat warnings as errors.
+    #[serde(default)]
+    pub strict: Option<bool>,
+    /// Add render preconditions (explicit track set, range, output format).
+    #[serde(default)]
+    pub for_render: Option<bool>,
+}
+
 /// Which host surface this MCP server serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1712,6 +1946,8 @@ pub enum McpSurface {
     App,
     /// The in-process Hub of a DAW plug-in host (one Hub per host process).
     Plugin,
+    /// A windowless `hifs` headless process serving a file project.
+    Headless,
 }
 
 /// List the document targets visible to this MCP server.
@@ -1751,6 +1987,7 @@ pub enum EditorRequest {
     VoicebankOpen(VoicebankOpenRequest),
     VoicebankQuery(VoicebankQueryRequest),
     PlanSyllables(PlanSyllablesRequest),
+    PlanReferencePitch(PlanReferencePitchRequest),
     PlanArrangement(PlanArrangementRequest),
     ComparePreview(ComparePreviewRequest),
     ExportAudio(ExportAudioRequest),
@@ -1760,6 +1997,7 @@ pub enum EditorRequest {
     Project(ProjectRequest),
     ListTargets(ListTargetsRequest),
     UseTarget(UseTargetRequest),
+    Validate(ValidateRequest),
 }
 
 impl EditorRequest {
@@ -1781,6 +2019,7 @@ impl EditorRequest {
             Self::VoicebankOpen(_) => "hfs_voicebank_open",
             Self::VoicebankQuery(_) => "hfs_voicebank_query",
             Self::PlanSyllables(_) => "hfs_plan_syllables",
+            Self::PlanReferencePitch(_) => "hfs_plan_reference_pitch",
             Self::PlanArrangement(_) => "hfs_plan_arrangement",
             Self::ComparePreview(_) => "hfs_compare_preview",
             Self::ExportAudio(_) => "hfs_export_audio",
@@ -1790,6 +2029,7 @@ impl EditorRequest {
             Self::Project(_) => "hfs_project",
             Self::ListTargets(_) => "hfs_list_targets",
             Self::UseTarget(_) => "hfs_use_target",
+            Self::Validate(_) => "hfs_validate",
         }
     }
 
@@ -1828,8 +2068,8 @@ pub struct ContextRequest {}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuideRequest {
-    /// One of: start, project-edit, midi, beat-transcription, audition-delivery,
-    /// voicebank, voicebank-production, computer-use.
+    /// One of: agent, start, project-edit, midi, beat-transcription, audition-delivery,
+    /// voicebank, voicebank-production, computer-use, headless, cli, scripting.
     pub topic: String,
     /// Optional output format; only "markdown" (the default) is supported.
     #[serde(default)]
@@ -1903,6 +2143,9 @@ pub enum ProjectAction {
         #[serde(default)]
         discard_unsaved: Option<bool>,
     },
+    /// Rename the active project (the display name stored in the project file).
+    /// This is the supported alternative to editing .hshp bytes by hand.
+    Rename { name: String },
 }
 
 /// Set, clear or read the per-MCP-session local workspace. All preview and

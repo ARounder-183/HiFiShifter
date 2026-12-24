@@ -30,9 +30,23 @@ Rust / 插件的黑盒自检与 AppImage 冒烟均已从工作流中移除。依
   与 `Run the portable installer round trip` 五步在 CI 里运行真实产物（展开、安装、
   检查菜单项 / 清单 / 插件、卸载、确认用户数据保留），并在安装前跑对应的静态门禁
   （`check-macos-pkg.py` / `check-linux-packages.py`）。
+- Linux 的 AppStream 元数据（`scripts/release/linux-packages/assets/com.arounder.hifishifter.metainfo.xml`）
+  随 `hifishifter` 包、AppImage 与 portable 安装；`Assert Linux package layout` 用
+  `appstreamcli validate --no-net` 校验解包后的文件，`check-linux-appstream.py` 快速门禁锁定
+  文件、版本（与 `tauri.conf.json` 同源）与三处安装点。
 - 想在本地复现 CI 的构建步骤，去掉上述开关即可；想在本地跑 Rust 测试，使用
   `pwsh scripts/checks/run-rust-gates.ps1`。依赖漏洞扫描可手动运行
   `python3 scripts/checks/check-dependency-advisories.py --verbose`。
+
+## Headless CLI 冒烟
+
+发布前（或安装包装好后）对真实二进制跑：
+
+```text
+python scripts/checks/smoke-headless-cli.py --hifs <path to hifs>
+```
+
+它检查 `hifs --version`、`hifs describe --check`、`hifs project new` → `hifs edit` → `hifs validate`；模型就绪时再跑 `hifs render` 与 `hifs verify --deep`。CI 只构建，不跑这一步。
 
 ## 前端产物
 
@@ -42,15 +56,14 @@ Rust / 插件的黑盒自检与 AppImage 冒烟均已从工作流中移除。依
 
 ## 触发与矩阵
 
-- PR：`build.yml` 跑三个平台（windows-x86_64 / macos-universal / linux-x86_64）；
-  macOS 是 arm64 + x86_64 的 universal 包。windows-arm64 与 linux-aarch64 只在
-  tag / 手动触发时构建。插件不再有独立流水线，随各平台安装包一起构建。
-- `v*` tag：`build.yml` 跑全量五条腿（Windows x64/arm64、macOS universal、
-  Linux x64/arm64，含每个平台的插件）。
+- PR、`v*` tag 与手动触发都跑同一套全量五条腿（Windows x64/arm64、macOS universal、
+  Linux x64/arm64）；PR 不再按事件限制平台版本。macOS 是 arm64 + x86_64 的 universal 包。
+  插件不再有独立流水线，随各平台安装包一起构建（Windows arm64 安装器不含 VST3/CLAP
+  插件，插件为 x86_64）。
 - tag 与版本号必须一致：`build.yml` 的 `assert-version` 用
   `backend/src-tauri/tauri.conf.json` 的 `version` 比对 tag，不一致直接停。
-- 矩阵用 `fromJSON` 直接展开，不使用 `exclude` 里的表达式（GitHub 对后者不会报错，
-  只会让整个矩阵一个实例都不创建）。
+- 矩阵是一条无条件的 `fromJSON` 列表，所有事件共用；不要使用 `exclude` 里的表达式
+  （GitHub 对后者不会报错，只会让整个矩阵一个实例都不创建）。
 
 ## 模型权重
 
@@ -77,3 +90,13 @@ release 资产取（缓存键是 `models.json` 的哈希，模型一换键就变
 `gates / frontend`）已随测试工作流删除而不复存在。启用本改动前，请在 GitHub 仓库
 设置中移除这些 required checks，只保留需要的构建 job（例如
 `build / Build Backend (windows-x86_64)`），否则 PR 会一直等待永远不会出现的检查。
+
+## 已知警告（上游 / 第三方，无行为影响）
+
+以下 warning 仍会出现在构建日志里，均来自上游工具链或第三方目标文件，与本仓代码无关；**不要**用 `-Wl,-w` 或 `RUSTFLAGS=-Awarnings` 全局静音。
+
+- macOS 链接（universal `HiFiShifter` 与 `hifs`）：`ld: reducing alignment of section __TEXT,__text from 0x10000 to 0x1000 because it exceeds segment maximum alignment`。该警告在 2026-12-20 的 run `50570762824`（`HiFiShifter` 的 universal 链接）里已经出现，不是 `hifs` 引入；本仓 macOS 的 `cargo:rustc-link-arg` 只有 `-rpath`，没有任何对齐开关，64 KB 对齐只能来自某个被链接的输入（第三方静态库/对象；要定位具体文件可在 macOS 上 `cargo build -vv` 看 link 命令行与 `otool -l`）。`ld` 会把节对齐压回段上限 0x1000（消息里的 "reducing" 即此意），无行为影响。**不要**用 `-Wl,-w` 全局静音。
+- rustup：`warn: auto-installation is deprecated for most rustup commands`（`setup-rust-toolchain` 按 `rust-toolchain.toml` 自动安装当前工具链时的上游提示）。
+- Node：`[DEP0005] DeprecationWarning: Buffer()`（GitHub action 自带 Node 运行时）。
+- Linux：`Unrecognised xattr prefix system.posix_acl_access`（appimagetool 读取 xattr）。
+- Linux：`Warning: skipped OpenPGP checks for 5 packages`（runner 的 apt）。

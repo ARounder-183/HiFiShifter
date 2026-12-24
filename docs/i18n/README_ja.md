@@ -25,7 +25,7 @@ HiFiShifterは、グラフィカルなボーカル編集・合成ツールです
 
 - **Windows**：NSIS インストーラー（`installer`）またはポータブル版 ZIP（`portable`）。x86_64 と arm64 の両アーキテクチャを提供しています。インストーラーにはスタンドアロン版、VST3/CLAP プラグイン、共有モデルライブラリが含まれます。
 - **macOS**：`macos-universal` の統合 `.pkg`（Intel と Apple Silicon 共通の 1 ファイル）で `/Applications/HiFiShifter.app`、VST3/CLAP プラグイン、共有モデルライブラリをインストールします。ウィザードでは必要なプラグイン形式だけを選べます（本体とモデルライブラリは常にインストール）。`/Applications/Uninstall HiFiShifter.app` がアプリ・プラグイン・モデルライブラリ・キャッシュをまとめて削除し、同じ `-uninstaller.zip` もダウンロードページから取得できます —— プロジェクト、音声ファイル、設定には触れません。パッケージは未署名のため、初回インストール時に手動で許可する必要があります。「ファイルが破損しています」と表示された場合は、[ユーザーマニュアル](USERMANUAL_ja.md#一インストール)の手順に従ってください。
-- **Linux**：ディストリビューションごとのネイティブパッケージ（x86_64 / arm64）です。Debian/Ubuntu では `.deb` を `sudo apt install ./hifishifter*.deb`（またはファイルマネージャーからダブルクリックしてソフトウェアセンターで）インストールし、Fedora/RHEL では `.rpm` を `sudo dnf install ./hifishifter*.rpm` でインストールします。ダウンロードには 4 つのパッケージが入っています —— `hifishifter`（本体とデスクトップ項目）、`hifishifter-models`（共有モデルライブラリ）、`hifishifter-vst3`、`hifishifter-clap`。まとめてインストールすれば完了です。プラグインは `/usr/lib/vst3` と `/usr/lib/clap` に入るので、DAW でプラグインを再スキャンしてください。削除は `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（モデルは続けて `apt autoremove` で削除）または対応する `dnf remove` です。設定・プロジェクト・ご自身で追加したモデル（`~/.local/share/HiFiShifter/models-user`）は削除されません。パッケージが用意されていないディストリビューションでは、`-portable.tar.xz` を展開して `./install-user.sh` を実行すると現在のユーザー向け（`~/.local`、`~/.vst3`、`~/.clap`、`--yes` で無人）にインストールでき、`~/.local/bin/hifishifter-uninstall` で削除できます。中の AppImage は単体でも実行できます。ネイティブパッケージは依存関係を宣言します。AppImage とポータブルバンドルは `webkit2gtk-4.1` をホスト側に要求します（Arch/CachyOS、Ubuntu 24.04+、Fedora 39+、Debian 13+ などが提供。Ubuntu 22.04 は `webkit2gtk-4.0` のみのため非対応）。
+- **Linux**：ディストリビューションごとのネイティブパッケージ（x86_64 / arm64）です。Debian/Ubuntu では `.deb` を `sudo apt install ./hifishifter*.deb`（またはファイルマネージャーからダブルクリックしてソフトウェアセンターで）インストールし、Fedora/RHEL では `.rpm` を `sudo dnf install ./hifishifter*.rpm` でインストールします。ダウンロードには 5 つのパッケージが入っています —— `hifishifter`（本体とデスクトップ項目）、`hifishifter-models`（共有モデルライブラリ）、`hifishifter-vst3`、`hifishifter-clap`、`hifs`（オプションのヘッドレス CLI（Headless CLI）コマンドライン、コマンド名は `hifs`）。まとめてインストールすれば完了です。プラグインは `/usr/lib/vst3` と `/usr/lib/clap` に入るので、DAW でプラグインを再スキャンしてください。削除は `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（モデルは続けて `apt autoremove` で削除）または対応する `dnf remove` です。設定・プロジェクト・ご自身で追加したモデル（`~/.local/share/HiFiShifter/models-user`）は削除されません。パッケージが用意されていないディストリビューションでは、`-portable.tar.xz` を展開して `./install-user.sh` を実行すると現在のユーザー向け（`~/.local`、`~/.vst3`、`~/.clap`、`--yes` で無人）にインストールでき、`~/.local/bin/hifishifter-uninstall` で削除できます。中の AppImage は単体でも実行できます。ネイティブパッケージは依存関係を宣言します。AppImage とポータブルバンドルは `webkit2gtk-4.1` をホスト側に要求します（Arch/CachyOS、Ubuntu 24.04+、Fedora 39+、Debian 13+ などが提供。Ubuntu 22.04 は `webkit2gtk-4.0` のみのため非対応）。
 
 **VST3 ARA プラグインと CLAP プラグイン**：3 プラットフォームすべてに両方の形態があります。REAPER 内では VST3 プラグインを ARA の埋め込みインターフェースとして使用し（現在は REAPER でのみ検証済み）、CLAP プラグインは通常のインサートエフェクトとして使用できます。インストール方法、実行時依存、使用上の制限はユーザーマニュアルの [プラグイン](USERMANUAL_ja.md#八vst3-ara-プラグインと-clap-プラグインreaper)の章を参照してください。
 
@@ -234,7 +234,7 @@ cargo tauri build --bundles appimage -- --no-default-features --features onnx  #
 .\build.bat -Target Plugin
 ```
 
-AppImage に含める内容は `scripts/build/linux-appimage.sh` の一箇所で決まります（CI とローカルで共通）。ホストが提供すべきライブラリ（WebKitGTK / GStreamer / GL / Wayland）を削除し、`ldd` でホスト側の実体を参照していることを検証したうえで、再パックとヘッドレス起動のスモークテストを行います。個別に実行するには `bash scripts/build/linux-appimage.sh package <tauri-release-dir>`（`verify <AppDir>` で検証のみ）。
+AppImage に含める内容は `scripts/build/linux-appimage.sh` の一箇所で決まります（CI とローカルで共通）。ホストが提供すべきライブラリ（WebKitGTK / GStreamer / GL / Wayland）を削除し、`ldd` でホスト側の実体を参照していることを検証したうえで、再パックとヘッドレス CLI 起動のスモークテストを行います。個別に実行するには `bash scripts/build/linux-appimage.sh package <tauri-release-dir>`（`verify <AppDir>` で検証のみ）。
 
 `build.bat` をダブルクリックすると App と VST3 をまとめてビルドします。指定できるオプションは `scripts/build/build.ps1` を参照してください。
 
@@ -322,6 +322,12 @@ ONNX Runtimeのバイナリは、ort crateの `download-binaries` 機能によ�
 ## ドキュメント
 
 - ユーザーマニュアル：[简体中文](../../docs/i18n/USERMANUAL.md) · [繁體中文](USERMANUAL_zh-TW.md) · [English](USERMANUAL_en.md) · [日本語](USERMANUAL_ja.md) · [한국어](USERMANUAL_ko.md)
+
+スクリプトと自動化向け：
+
+- ヘッドレス CLI（`hifs`）：[docs/headless-cli.md](../../docs/headless-cli.md)
+- ヘッドレス CLI スクリプトガイド：[docs/headless-scripting.md](../../docs/headless-scripting.md)
+- Headless Agent プロトコル：[docs/headless-agent-protocol.md](../../docs/headless-agent-protocol.md)
 
 開発者向け：
 

@@ -6,7 +6,7 @@ use hifishifter_kernel::{
     state::*,
 };
 use hifishifter_mcp_contract::{
-    CurveAnchor, CurveSegmentShape, CurveTransform, MidiEditOpSpec, Operation,
+    CurveAnchor, CurveSegmentShape, CurveTransform, MidiEditOpSpec, Operation, Remedy, TrackPatch,
     MIDI_MAX_EXPRESSION_BYTES_PER_EDIT, MIDI_MAX_NAME_BYTES, MIDI_MAX_OPS_PER_EDIT,
     PLAYBACK_RATE_MAX, PLAYBACK_RATE_MIN,
 };
@@ -28,15 +28,101 @@ impl Failure {
         }
     }
     pub fn with_details(mut self, details: serde_json::Value) -> Self {
-        self.details = Some(details);
+        // Keep builders composable: a later `with_reason` / `with_remedies`
+        // must not erase context that an earlier validator already attached.
+        match (&mut self.details, details) {
+            (Some(Value::Object(existing)), Value::Object(extra)) => {
+                existing.extend(extra);
+            }
+            (_, details) => self.details = Some(details),
+        }
+        self
+    }
+    /// Attach the stable, machine-readable reason for this failure.
+    pub fn with_reason(self, reason: impl Into<String>) -> Self {
+        self.with_details(json!({ "reason": reason.into() }))
+    }
+    /// Attach the complete remedy list. An empty vector is still serialized as
+    /// an explicit array so callers never have to distinguish absent from none.
+    pub fn with_remedies(self, remedies: Vec<Remedy>) -> Self {
+        self.with_details(json!({ "remedies": remedies }))
+    }
+    pub fn with_remedy(self, remedy: Remedy) -> Self {
+        self.with_remedies(vec![remedy])
+    }
+    /// Fill the original-request index into pure insertion remedies. This is
+    /// context the validator that discovered the problem cannot know.
+    pub fn with_operation_index(mut self, index: usize) -> Self {
+        if let Some(Value::Object(details)) = &mut self.details {
+            if let Some(remedies) = details.get_mut("remedies").and_then(Value::as_array_mut) {
+                for remedy in remedies {
+                    let is_insertion = remedy.get("kind").and_then(Value::as_str)
+                        == Some("insert_operations_before");
+                    if is_insertion && remedy.get("operation_index").is_none_or(Value::is_null) {
+                        remedy["operation_index"] = json!(index);
+                    }
+                }
+            }
+        }
         self
     }
     pub fn value(&self) -> Value {
         let mut value = json!({"ok":false,"code":self.code,"message":self.message});
         if let Some(details) = &self.details {
-            value["details"] = details.clone();
+            let mut details = details.clone();
+            if let Value::Object(map) = &mut details {
+                if map.get("reason").and_then(Value::as_str).is_none() {
+                    map.insert("reason".into(), json!(failure_reason(self.code)));
+                }
+                if !map.contains_key("remedies") {
+                    map.insert("remedies".into(), json!(default_failure_remedies(self.code)));
+                }
+            }
+            value["details"] = details;
+        } else {
+            let mut details = json!({});
+            details["reason"] = json!(failure_reason(self.code));
+            details["remedies"] = json!(default_failure_remedies(self.code));
+            value["details"] = details;
         }
         value
+    }
+}
+
+/// Stable fallback reason for failure codes whose every instance is the same
+/// class of problem. Validators may always provide a more specific reason.
+fn default_failure_reason(code: &str) -> Option<&'static str> {
+    match code {
+        "MCP_PATH_NOT_ALLOWED" => Some("path_not_allowed"),
+        "MCP_OVERWRITE_DENIED" => Some("overwrite_denied"),
+        "PARAM_NOT_SUPPORTED" => Some("param_not_supported"),
+        _ => None,
+    }
+}
+
+/// Every serialized failure carries a non-empty `details.reason`: a validator's
+/// specific reason wins, then the code-level default, then the lowercased code.
+/// A future code that forgets its own reason still produces a stable value.
+fn failure_reason(code: &str) -> String {
+    default_failure_reason(code)
+        .map(str::to_owned)
+        .unwrap_or_else(|| code.to_ascii_lowercase())
+}
+
+/// Generic next step for failures raised outside the edit planner. The
+/// specific validator still attaches its own context; this only guarantees
+/// that every serialized failure carries an explicit remedy array.
+fn default_failure_remedies(code: &str) -> Vec<Remedy> {
+    match code {
+        "MCP_PATH_NOT_ALLOWED" => vec![Remedy::ask_user(
+            "path.ask-user.authorize-root",
+            "Choose an absolute path inside an authorized root, or ask the user to authorize this folder.",
+        )],
+        "MCP_OVERWRITE_DENIED" => vec![Remedy::ask_user(
+            "output.ask-user.overwrite-or-new-path",
+            "Choose a new output path, or ask the user to explicitly allow overwriting this file.",
+        )],
+        _ => Vec::new(),
     }
 }
 type Result<T> = std::result::Result<T, Failure>;
@@ -49,7 +135,14 @@ pub fn finite(value: f64, min: f64, max: f64, field: &str) -> Result<()> {
     } else {
         Err(invalid(format!(
             "{field} must be finite and in [{min}, {max}]"
-        )))
+        ))
+        .with_details(json!({
+            "reason": "value_out_of_range",
+            "field": field,
+            "value": if value.is_finite() { json!(value) } else { Value::Null },
+            "min": min,
+            "max": max,
+        })))
     }
 }
 
@@ -162,6 +255,18 @@ fn check_reply(reply: Value) -> Result<()> {
 
 /// Parameter availability is shared by discovery and every read/write path.
 pub fn parameter(tl: &TimelineState, track_id: &str, param: &str, writing: bool) -> Result<Value> {
+    parameter_at(tl, track_id, param, writing, None, None)
+}
+
+/// Same validator with optional operation position for remedy insertion hints.
+fn parameter_at(
+    tl: &TimelineState,
+    track_id: &str,
+    param: &str,
+    writing: bool,
+    operation_index: Option<usize>,
+    aliases: Option<&HashMap<String, String>>,
+) -> Result<Value> {
     track(tl, track_id)?;
     let root = tl
         .resolve_root_track_id(track_id)
@@ -196,7 +301,17 @@ pub fn parameter(tl: &TimelineState, track_id: &str, param: &str, writing: bool)
         let p = hifishifter_kernel::renderer::all_param_descriptors(kind)
             .into_iter()
             .find(|p| p.id == param)
-            .ok_or_else(|| Failure::new("PARAM_NOT_SUPPORTED", param))?;
+            .ok_or_else(|| {
+                Failure::new("PARAM_NOT_SUPPORTED", param)
+                    .with_details(json!({ "param": param, "track_id": track_id }))
+                    .with_reason("param_not_supported")
+                    .with_remedies(vec![Remedy::fix_argument(
+                        "param.unknown.use-capabilities",
+                        "Use a parameter id returned by hfs_get_edit_capabilities for this track.",
+                        "param",
+                        None,
+                    )])
+            })?;
         match p.kind {
             hifishifter_kernel::renderer::ParamKind::AutomationCurve {
                 unit,
@@ -235,10 +350,71 @@ pub fn parameter(tl: &TimelineState, track_id: &str, param: &str, writing: bool)
     descriptor["active"] = json!(disabled.is_none());
     descriptor["writable"] = json!(disabled.is_none() || descriptor["kind"] == "static");
     descriptor["disabled_reason"] = json!(disabled);
+    let remedy_target = aliases
+        .and_then(|map| {
+            map.iter()
+                .find(|(_, id)| id.as_str() == root.as_str())
+                .map(|(alias, _)| alias.clone())
+        })
+        .unwrap_or_else(|| root.clone());
+    let remedies: Vec<Remedy> = disabled
+        .map(|reason| vec![disabled_parameter_remedy(reason, &remedy_target)])
+        .unwrap_or_default();
+    if disabled.is_some() {
+        descriptor["remedies"] = json!(remedies);
+    }
     if writing && disabled.is_some() && descriptor["kind"] != "static" {
-        return Err(Failure::new("PARAM_DISABLED", disabled.unwrap_or_default()));
+        let reason = disabled.unwrap_or("disabled");
+        let mut details = json!({
+            "track_id": track_id,
+            "root_track_id": root,
+            "param": param,
+            "disabled_reason": reason,
+        });
+        if let Some(index) = operation_index {
+            details["operation_index"] = json!(index);
+        }
+        let mut failure = Failure::new("PARAM_DISABLED", reason)
+            .with_details(details)
+            .with_reason(reason)
+            .with_remedies(remedies);
+        if let Some(index) = operation_index {
+            failure = failure.with_operation_index(index);
+        }
+        return Err(failure);
     }
     Ok(descriptor)
+}
+
+/// The same remedy appears in capability descriptors and write failures.
+/// It is built at the point that already knows the exact disabled switch.
+fn disabled_parameter_remedy(disabled: &str, root: &str) -> Remedy {
+    match disabled {
+        "compose_disabled" => Remedy::insert_operations_before(
+            "param.compose_disabled.enable-compose",
+            "Enable compose on the root track, then retry the same operation.",
+            vec![Operation::PatchTrack {
+                track_id: root.to_string(),
+                patch: TrackPatch {
+                    compose_enabled: Some(true),
+                    ..Default::default()
+                },
+            }],
+        ),
+        "harmonic_separation_disabled" => Remedy::insert_operations_before(
+            "param.harmonic_separation_disabled.enable-breath",
+            "Enable harmonic separation on the root track (breath_enabled), then retry the same operation.",
+            vec![Operation::SetStatic {
+                track_id: root.to_string(),
+                param: "breath_enabled".to_string(),
+                value: 1.0,
+            }],
+        ),
+        _ => Remedy::ask_user(
+            "param.disabled.ask-user",
+            "Ask the user which setting to change before retrying this parameter write.",
+        ),
+    }
 }
 
 fn values_allowed(descriptor: &Value, values: &[f32]) -> Result<()> {
@@ -248,7 +424,8 @@ fn values_allowed(descriptor: &Value, values: &[f32]) -> Result<()> {
     let min = descriptor["min"].as_f64().unwrap_or(0.0);
     let max = descriptor["max"].as_f64().unwrap_or(0.0);
     for &v in values {
-        finite(v as f64, min, max, "curve value")?;
+        finite(v as f64, min, max, "curve value")
+            .map_err(|failure| failure.with_reason("curve_value_out_of_range"))?;
     }
     Ok(())
 }
@@ -390,13 +567,18 @@ pub fn apply(
     let mut ids = HashMap::new();
     let mut normalization_receipts: Vec<Value> = Vec::new();
     let mut operation_receipts: Vec<Value> = Vec::new();
-    for operation in operations {
+    for (operation_index, operation) in operations.iter().enumerate() {
         match operation {
             Operation::CreateTrack {
                 client_id,
                 name,
                 parent_id,
                 index,
+                compose_enabled,
+                muted,
+                solo,
+                volume,
+                color,
             } => {
                 let mut tl = lock(&draft);
                 let parent = parent_id.as_ref().map(|id| resolve(&ids, id));
@@ -406,7 +588,25 @@ pub fn apply(
                 if name.is_empty() || name.len() > 512 {
                     return Err(invalid("invalid track name"));
                 }
+                if let Some(v) = volume {
+                    finite(
+                        *v as f64,
+                        0.0,
+                        hifishifter_kernel::gain::GAIN_MAX as f64,
+                        "track volume",
+                    )?;
+                }
                 let id = tl.add_track(Some(name.clone()), parent, *index);
+                tl.set_track_state(
+                    &id,
+                    *muted,
+                    *solo,
+                    *volume,
+                    *compose_enabled,
+                    None,
+                    color.clone(),
+                    None,
+                );
                 alias(&mut ids, client_id, id)?;
             }
             Operation::PatchTrack { track_id, patch } => {
@@ -881,6 +1081,7 @@ pub fn apply(
             Operation::DuplicateClips {
                 clip_ids,
                 delta_sec,
+                target_track_id,
             } => {
                 finite(*delta_sec, -86400.0, 86400.0, "delta_sec")?;
                 let mut tl = lock(&draft);
@@ -899,10 +1100,24 @@ pub fn apply(
                         return Err(invalid("duplicate would start before zero"));
                     }
                 }
+                let track_mode = match target_track_id {
+                    Some(track_id) => {
+                        let target = resolve(&ids, track_id);
+                        track(&tl, &target)?;
+                        let mut mapping = HashMap::new();
+                        for id in &targets {
+                            if let Some(source) = tl.clips.iter().find(|clip| clip.id == *id) {
+                                mapping.insert(source.track_id.clone(), target.clone());
+                            }
+                        }
+                        DuplicateClipsTrackMode::ExplicitMapping { mapping }
+                    }
+                    None => DuplicateClipsTrackMode::SameTrack,
+                };
                 tl.duplicate_clips_bulk(&DuplicateClipsBulkPayload {
                     source_clip_ids: targets,
                     delta_sec: *delta_sec,
-                    track_mode: DuplicateClipsTrackMode::SameTrack,
+                    track_mode,
                     copy_linked_params: true,
                     select_created_clips: false,
                     apply_auto_crossfade: false,
@@ -929,18 +1144,44 @@ pub fn apply(
                 values,
             } => {
                 let id = resolve(&ids, track_id);
-                let d = parameter(&lock(&draft), &id, param, true)?;
+                let d = parameter_at(
+                    &lock(&draft),
+                    &id,
+                    param,
+                    true,
+                    Some(operation_index),
+                    Some(&ids),
+                )?;
                 values_allowed(&d, values)?;
                 curve_bounds(&draft, *start_frame, values.len())?;
+                let frame_count = values.len();
+                let fp = lock(&draft).frame_period_ms();
                 check_reply(params::set_param_frames_with_present(
                     &draft,
-                    id,
+                    id.clone(),
                     param.clone(),
                     *start_frame,
                     values.clone(),
-                    Some(vec![true; values.len()]),
+                    Some(vec![true; frame_count]),
                     Some(false),
                 ))?;
+                let end_frame = start_frame.saturating_add(frame_count as u32);
+                operation_receipts.push(json!({
+                    "kind": "curve_write",
+                    "operation": "write_curve",
+                    "track_id": id,
+                    "param": param,
+                    "start_frame": start_frame,
+                    "frame_count": frame_count,
+                    "end_frame": end_frame,
+                    "range_sec": [
+                        f64::from(*start_frame) * fp / 1000.0,
+                        f64::from(end_frame) * fp / 1000.0,
+                    ],
+                    "written_frames": frame_count,
+                    "skipped_unvoiced_frames": 0,
+                    "frame_period_ms": fp,
+                }));
             }
             Operation::RestoreCurve {
                 track_id,
@@ -949,7 +1190,14 @@ pub fn apply(
                 frame_count,
             } => {
                 let id = resolve(&ids, track_id);
-                parameter(&lock(&draft), &id, param, false)?;
+                parameter_at(
+                    &lock(&draft),
+                    &id,
+                    param,
+                    false,
+                    Some(operation_index),
+                    Some(&ids),
+                )?;
                 curve_bounds(&draft, *start_frame, *frame_count as usize)?;
                 check_reply(params::restore_param_frames(
                     &draft,
@@ -966,7 +1214,14 @@ pub fn apply(
                 value,
             } => {
                 let id = resolve(&ids, track_id);
-                let d = parameter(&lock(&draft), &id, param, true)?;
+                let d = parameter_at(
+                    &lock(&draft),
+                    &id,
+                    param,
+                    true,
+                    Some(operation_index),
+                    Some(&ids),
+                )?;
                 if d["kind"] != "static"
                     || !d["options"].as_array().is_some_and(|options| {
                         options.iter().any(|o| o[1].as_f64() == Some(*value))
@@ -988,15 +1243,28 @@ pub fn apply(
                 start_sec,
                 end_sec,
                 transform,
-            } => transform_curve(
-                &draft,
-                &resolve(&ids, track_id),
-                param,
-                *start_sec,
-                *end_sec,
-                transform,
-            )?,
-            Operation::SetTempo { points } => {
+                include_unvoiced,
+            } => {
+                let receipt = transform_curve(
+                    &draft,
+                    &resolve(&ids, track_id),
+                    param,
+                    *start_sec,
+                    *end_sec,
+                    transform,
+                    *include_unvoiced,
+                    operation_index,
+                    &ids,
+                )?;
+                operation_receipts.push(receipt);
+            }
+            Operation::SetTempo { points, bar_offset_sec, pickup_beats } => {
+                if let Some(offset) = bar_offset_sec {
+                    finite(*offset, 0.0, 86400.0, "bar_offset_sec")?;
+                }
+                if let Some(beats) = pickup_beats {
+                    finite(*beats, 0.0, 1024.0, "pickup_beats")?;
+                }
                 if points.is_empty() || points.len() > 10000 || points[0].position_sec != 0.0 {
                     return Err(invalid("tempo points must start at second 0"));
                 }
@@ -1065,10 +1333,38 @@ pub fn apply(
                 );
                 tl.bpm = points[0].bpm;
                 tl.normalize_tempo_map();
+                if let Some(offset) = bar_offset_sec {
+                    tl.bar_offset_sec = *offset;
+                }
+                if let Some(beats) = pickup_beats {
+                    tl.pickup_beats = *beats;
+                }
             }
             Operation::SetProjectLength { seconds } => {
                 finite(*seconds, 0.01, 86400.0, "seconds")?;
-                lock(&draft).set_project_length(*seconds);
+                let mut tl = lock(&draft);
+                let user_curve_frames = |timeline: &TimelineState| {
+                    timeline
+                        .params_by_root_track
+                        .values()
+                        .map(|params| params.pitch_edit.len().max(params.tension_edit.len()))
+                        .max()
+                        .unwrap_or(0)
+                };
+                let before_frames = user_curve_frames(&tl);
+                tl.set_project_length(*seconds);
+                let after_frames = user_curve_frames(&tl);
+                drop(tl);
+                operation_receipts.push(json!({
+                    "kind": "set_project_length",
+                    "operation": "set_project_length",
+                    "requested_seconds": seconds,
+                    "curve_window": {
+                        "before_frames": before_frames,
+                        "after_frames": after_frames,
+                        "user_curve_truncated": after_frames < before_frames,
+                    },
+                }));
             }
             Operation::SetParamBlocks { track_id, layout } => {
                 let mut tl = lock(&draft);
@@ -1747,11 +2043,62 @@ pub fn apply(
                 else {
                     return Err(unsupported_operation("remove_clip_silence"));
                 };
-                operation_receipts.push(json!({
-                    "kind": "remove_clip_silence",
-                    "clip_ids": resolved_ids,
-                    "reports": reports,
-                }));
+                let reports_ok = reports.iter().filter(|report| report.ok).count();
+                let reports_failed = reports.len().saturating_sub(reports_ok);
+                let effective_options = serde_json::to_value(&payload).unwrap_or(Value::Null);
+                if reports_failed > 0 {
+                    let reason = reports
+                        .iter()
+                        .find_map(|report| report.message.as_deref())
+                        .unwrap_or("silence_analysis_failed")
+                        .to_string();
+                    let note_blocks = reason.starts_with("note_blocks");
+                    let mut details = json!({
+                        "operation": "remove_clip_silence",
+                        "operation_index": operation_index,
+                        "reason": reason,
+                        "effective_options": effective_options,
+                        "reports_ok": reports_ok,
+                        "reports_failed": reports_failed,
+                        "reports": reports,
+                    });
+                    let mut remedies = Vec::new();
+                    if note_blocks {
+                        details["argument_path"] =
+                            json!(format!("arguments.operations[{operation_index}].options.method"));
+                        details["suggested_value"] = json!("rms");
+                        remedies.push(Remedy::fix_argument(
+                            "silence.note-blocks.use-rms",
+                            "Set options.method to \"rms\" (decodes the audio) and re-run the edit.",
+                            format!("arguments.operations[{operation_index}].options.method"),
+                            Some(json!("rms")),
+                        ));
+                        remedies.push(Remedy::fix_argument(
+                            "silence.note-blocks.use-peak",
+                            "Set options.method to \"peak\" (decodes the audio) and re-run the edit.",
+                            format!("arguments.operations[{operation_index}].options.method"),
+                            Some(json!("peak")),
+                        ));
+                        remedies.push(Remedy::ask_user(
+                            "silence.note-blocks.generate-in-app",
+                            "Open the project in the App and generate note blocks for the clips, then retry with method \"note_blocks\".",
+                        ));
+                    } else {
+                        remedies.push(Remedy::ask_user(
+                            "silence.analysis-failed.ask-user",
+                            "Inspect the per-clip report messages, fix the missing source or decoder issue, then retry.",
+                        ));
+                    }
+                    return Err(Failure::new(
+                        hifishifter_mcp_contract::McpErrorCode::PreflightBlocked.as_str(),
+                        format!(
+                            "remove_clip_silence blocked: {reports_failed} of {} clip report(s) failed",
+                            reports.len()
+                        ),
+                    )
+                    .with_details(details)
+                    .with_remedies(remedies));
+                }
                 let per_clip: Vec<(String, Vec<(f64, f64)>)> = reports
                     .iter()
                     .filter(|report| report.ok && !report.regions.is_empty())
@@ -1767,8 +2114,28 @@ pub fn apply(
                     })
                     .collect();
                 if per_clip.is_empty() {
+                    operation_receipts.push(json!({
+                        "kind": "remove_clip_silence",
+                        "clip_ids": resolved_ids,
+                        "effective_options": effective_options,
+                        "reports_ok": reports_ok,
+                        "reports_failed": reports_failed,
+                        "reports": reports,
+                        "committed": false,
+                        "reason": "no_silence_detected",
+                    }));
                     continue;
                 }
+                operation_receipts.push(json!({
+                    "kind": "remove_clip_silence",
+                    "clip_ids": resolved_ids,
+                    "effective_options": effective_options,
+                    "reports_ok": reports_ok,
+                    "reports_failed": reports_failed,
+                    "reports": reports,
+                    "committed": true,
+                    "applied_clip_count": per_clip.len(),
+                }));
                 let action = match payload.action.as_str() {
                     "keep" => SilenceRemovalAction::Keep,
                     "split" => SilenceRemovalAction::Split,
@@ -1921,6 +2288,50 @@ fn curve_bounds(draft: &Draft, start: u32, count: usize) -> Result<()> {
     }
     Ok(())
 }
+/// A pitch transform needs at least one voiced source frame in the window.
+///
+/// The context fields let an agent point at the exact range. When
+/// `suggest_include_unvoiced` is true the first remedy is a machine-applicable
+/// `fix_argument` that lets the same transform write every frame; `ask_user`
+/// stays as the fallback. `ShiftToNote` cannot use that escape hatch because it
+/// still needs a voiced median, so it passes `false`.
+fn pitch_unavailable_failure(
+    track_id: &str,
+    param: &str,
+    start: f64,
+    end: f64,
+    operation_index: usize,
+    suggest_include_unvoiced: bool,
+) -> Failure {
+    let argument_path = format!("arguments.operations[{operation_index}].include_unvoiced");
+    let mut details = json!({
+        "track_id": track_id,
+        "param": param,
+        "start_sec": start,
+        "end_sec": end,
+        "operation_index": operation_index,
+    });
+    let mut remedies = Vec::new();
+    if suggest_include_unvoiced {
+        details["argument_path"] = json!(argument_path);
+        details["suggested_value"] = json!(true);
+        remedies.push(Remedy::fix_argument(
+            "pitch.no-voiced-source.include-unvoiced",
+            "Allow this pitch transform to write every frame, including unvoiced frames, then re-run the preflight.",
+            argument_path,
+            Some(json!(true)),
+        ));
+    }
+    remedies.push(Remedy::ask_user(
+        "pitch.no-voiced-source.skip-or-replace",
+        "Ask the user whether to skip this range or replace its source before retrying.",
+    ));
+    Failure::new("PITCH_UNAVAILABLE", "no voiced source pitch in range")
+        .with_reason("no_voiced_source_pitch")
+        .with_details(details)
+        .with_remedies(remedies)
+}
+
 fn transform_curve(
     draft: &Draft,
     id: &str,
@@ -1928,13 +2339,32 @@ fn transform_curve(
     start: f64,
     end: f64,
     transform: &CurveTransform,
-) -> Result<()> {
+    include_unvoiced: bool,
+    operation_index: usize,
+    aliases: &HashMap<String, String>,
+) -> Result<Value> {
     finite(start, 0.0, 86400.0, "start_sec")?;
     finite(end, 0.0, 86400.0, "end_sec")?;
     if end <= start {
         return Err(invalid("end_sec must exceed start_sec"));
     }
-    let descriptor = parameter(&lock(draft), id, param, true)?;
+    if include_unvoiced && param != "pitch" {
+        return Err(invalid("include_unvoiced only applies to pitch")
+            .with_reason("include_unvoiced_only_applies_to_pitch")
+            .with_details(json!({
+                "argument_path": format!("arguments.operations[{operation_index}].include_unvoiced"),
+                "param": param,
+                "suggested_value": false,
+            })));
+    }
+    let descriptor = parameter_at(
+        &lock(draft),
+        id,
+        param,
+        true,
+        Some(operation_index),
+        Some(aliases),
+    )?;
     if param == "pitch" {
         let mut detached = lock(draft);
         let root = detached
@@ -1994,7 +2424,8 @@ fn transform_curve(
     } = transform
     {
         finite(*rate_hz as f64, 0.1, 30.0, "rate_hz")?;
-        finite(*depth as f64, 0.0, 2400.0, "depth")?;
+        let depth_max = if param == "pitch" { 12.0 } else { 2400.0 };
+        finite(*depth as f64, 0.0, depth_max, "depth")?;
         if let Some(ph) = phase_deg {
             finite(*ph as f64, -3600.0, 3600.0, "phase_deg")?;
         }
@@ -2040,7 +2471,7 @@ fn transform_curve(
 
     let source_edit = values.clone();
     for i in 0..values.len() {
-        if pitch && frames.orig.get(i).copied().unwrap_or(0.0) <= 0.0 {
+        if pitch && !include_unvoiced && frames.orig.get(i).copied().unwrap_or(0.0) <= 0.0 {
             values[i] = 0.0;
             present[i] = false;
             continue;
@@ -2064,7 +2495,7 @@ fn transform_curve(
                 }
                 frames.orig[i] + target_midi
                     - median.ok_or_else(|| {
-                        Failure::new("PITCH_UNAVAILABLE", "no voiced source pitch in range")
+                        pitch_unavailable_failure(id, param, start, end, operation_index, false)
                     })?
             }
             CurveTransform::FlattenToNote { target_midi } => {
@@ -2101,7 +2532,7 @@ fn transform_curve(
                 let mut acc = 0.0f64;
                 let mut n = 0usize;
                 for j in lo..=hi {
-                    if pitch && frames.orig.get(j).copied().unwrap_or(0.0) <= 0.0 {
+                    if pitch && !include_unvoiced && frames.orig.get(j).copied().unwrap_or(0.0) <= 0.0 {
                         continue;
                     }
                     if source_edit[j].is_finite() {
@@ -2117,10 +2548,14 @@ fn transform_curve(
             }
         };
     }
-    if pitch && voiced.is_empty() {
-        return Err(Failure::new(
-            "PITCH_UNAVAILABLE",
-            "no voiced source pitch in range",
+    if pitch && voiced.is_empty() && !include_unvoiced {
+        return Err(pitch_unavailable_failure(
+            id,
+            param,
+            start,
+            end,
+            operation_index,
+            true,
         ));
     }
     let checked: Vec<f32> = values
@@ -2129,6 +2564,8 @@ fn transform_curve(
         .filter_map(|(v, p)| p.then_some(*v))
         .collect();
     values_allowed(&descriptor, &checked)?;
+    let written_frames = present.iter().filter(|present| **present).count();
+    let skipped_unvoiced_frames = present.len() - written_frames;
     check_reply(params::set_param_frames_with_present(
         draft,
         id.into(),
@@ -2137,7 +2574,34 @@ fn transform_curve(
         values,
         Some(present),
         Some(false),
-    ))
+    ))?;
+    let transform_mode = serde_json::to_value(transform)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("mode")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    let end_frame = first + count;
+    Ok(json!({
+        "kind": "curve_transform",
+        "operation": "transform_curve",
+        "transform_mode": transform_mode,
+        "track_id": id,
+        "param": param,
+        "start_frame": first,
+        "frame_count": count,
+        "end_frame": end_frame,
+        "range_sec": [
+            f64::from(first) * fp / 1000.0,
+            f64::from(end_frame) * fp / 1000.0,
+        ],
+        "written_frames": written_frames,
+        "skipped_unvoiced_frames": skipped_unvoiced_frames,
+        "frame_period_ms": fp,
+    }))
 }
 
 fn contour_value(points: &[CurveAnchor], time_sec: f64) -> f32 {

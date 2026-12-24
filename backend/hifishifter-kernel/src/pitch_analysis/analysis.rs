@@ -113,7 +113,7 @@ pub fn build_pitch_job(tl: &TimelineState, root_track_id: &str) -> Option<PitchJ
         return None;
     }
     let fp = tl.frame_period_ms();
-    let target = tl.target_param_frames(fp);
+    let target = tl.curve_window_frames_for_root(root_track_id, fp);
 
     let key = build_root_pitch_key(tl, root_track_id);
     let layout_key = super::build_root_pitch_layout_key(tl, root_track_id);

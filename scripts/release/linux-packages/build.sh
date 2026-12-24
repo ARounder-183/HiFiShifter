@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
-# Linux native packages: deb + rpm for the app, the model library and the plug-in formats.
+# Linux native packages: deb + rpm for the app, the model library, the Headless CLI and the
+# plug-in formats.
 #
 # [Why native packages] Linux users install software from their distribution: double-click a
 # .deb in the software centre, or `apt install ./x.deb` / `dnf install ./x.rpm`. The previous
 # download was a self-extracting wizard that reimplemented dependency resolution, desktop
 # integration and uninstallation inside a bash script, and had to paint its own dialogs on four
 # different backends. The package manager already does all of that, and does it per
-# distribution. So the wizard is gone and these four packages are the primary path:
+# distribution. So the wizard is gone and these five packages are the primary path:
 #
 #   hifishifter         the app, its desktop entry and the model manifest
 #   hifishifter-models  the weights, in a shared store both the app and the plug-ins read
 #   hifishifter-vst3    the VST3 bundle
 #   hifishifter-clap    the CLAP module and its sibling HiFiShifter-resources
+#   hifs                the optional Headless CLI (hifs)
 #
 # [Why nfpm] One declarative config per package produces both formats -- including the aarch64
 # rpm, which would otherwise need a target-architecture rpmbuild on an x86_64 runner. Nothing is
@@ -26,13 +28,14 @@
 #   --out=DIR               where the .deb / .rpm files are written
 #   --arch=amd64|arm64      package architecture (default: this machine's)
 #   --version=X.Y.Z[-pre]   product version (default: backend/src-tauri/tauri.conf.json)
-#   --only=app,models,vst3,clap   packages to build (default: all four)
+#   --only=app,models,vst3,clap,hfs   packages to build (default: all five)
 #   --nfpm=PATH             use this nfpm binary instead of the pinned download
 #   -h, --help
 #
 # Stage layout (assembled by scripts/build/unix/package.sh):
 #
 #   app/hifishifter               the executable        -> /usr/bin/hifishifter
+#   app/hifs                      the Headless CLI      -> /usr/bin/hifs
 #   app/lib/*.so                  its private libraries-> /usr/lib/HiFiShifter/
 #   app/docs, app/skills          MCP docs + skill files-> /usr/lib/HiFiShifter/
 #   models/<manifest version>/    the whole model store-> /usr/share/HiFiShifter/models/<version>/
@@ -71,7 +74,7 @@ STAGE=""
 OUT=""
 ARCH=""
 VERSION=""
-ONLY="app,models,vst3,clap"
+ONLY="app,models,vst3,clap,hfs"
 NFPM_BIN=""
 
 log()  { printf '[packages] %s\n' "$*"; }
@@ -86,7 +89,7 @@ Usage: scripts/release/linux-packages/build.sh --stage=DIR --out=DIR [options]
   --out=DIR               where the .deb / .rpm files are written
   --arch=amd64|arm64      package architecture (default: this machine's)
   --version=X.Y.Z[-pre]   product version (default: backend/src-tauri/tauri.conf.json)
-  --only=app,models,vst3,clap   packages to build (default: all four)
+  --only=app,models,vst3,clap,hfs   packages to build (default: all five)
   --nfpm=PATH             use this nfpm binary instead of the pinned download
   -h, --help
 USAGE
@@ -365,12 +368,19 @@ contents_app() {
     emit_tree "$STAGE/app/skills" /usr/lib/HiFiShifter/skills 0644
     emit_file "$ASSETS_DIR/hifishifter.desktop" /usr/share/applications/hifishifter.desktop 0644
     emit_file "$ASSETS_DIR/hifishifter.xml" /usr/share/mime/packages/hifishifter.xml 0644
+    emit_file "$ASSETS_DIR/com.arounder.hifishifter.metainfo.xml" /usr/share/metainfo/com.arounder.hifishifter.metainfo.xml 0644
     for icon in 32x32 128x128 256x256; do
         [ -f "$STAGE/icons/$icon.png" ] || continue
         emit_file "$STAGE/icons/$icon.png" "/usr/share/icons/hicolor/$icon/apps/hifishifter.png" 0644
     done
     emit_file "$STAGE/LICENSE" /usr/share/licenses/hifishifter/LICENSE 0644
     emit_tree "$STAGE/licenses" /usr/share/licenses/hifishifter/licenses 0644
+}
+
+contents_hfs() {
+    emit_file "$STAGE/app/hifs" /usr/bin/hifs 0755
+    emit_file "$STAGE/LICENSE" /usr/share/licenses/hifs/LICENSE 0644
+    emit_tree "$STAGE/licenses" /usr/share/licenses/hifs/licenses 0644
 }
 
 contents_models() {
@@ -481,6 +491,7 @@ if wants app;    then build_both hifishifter        contents_app;    fi
 if wants models; then build_both hifishifter-models contents_models; fi
 if wants vst3;   then build_both hifishifter-vst3   contents_vst3;   fi
 if wants clap;   then build_both hifishifter-clap   contents_clap;   fi
+if wants hfs;    then build_both hifs              contents_hfs;    fi
 
 step "packages written to $OUT"
 find "$OUT" -maxdepth 1 -type f \( -name '*.deb' -o -name '*.rpm' \) -printf '%f\n' | LC_ALL=C sort

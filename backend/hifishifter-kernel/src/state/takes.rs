@@ -697,6 +697,17 @@ impl TimelineState {
             clip.takes = vec![take.clone()];
             clip.active_take_id = Some(take.id.clone());
             clip.normalize_takes();
+            // R2-07: the exploded clip owns only this take's content span; a
+            // short take must not inherit the container length (that would put
+            // its source window out of range).
+            let effective_rate = if clip.playback_rate.is_finite() && clip.playback_rate > 1e-6 {
+                clip.playback_rate as f64
+            } else {
+                1.0
+            };
+            let span = (take.source_end_sec - take.source_start_sec).max(0.0);
+            clip.length_sec = (span / effective_rate).min(source.length_sec).max(0.01);
+            clip.normalize_takes();
             let id = clip.id.clone();
             self.ensure_project_end_sec(clip.start_sec + clip.length_sec);
             self.clips.push(clip);

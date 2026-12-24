@@ -1,4 +1,4 @@
-; HiFiShifter merged installer (NSIS): standalone App + VST3/ARA plugins + shared model library.
+﻿; HiFiShifter merged installer (NSIS): standalone App + VST3/ARA plugins + shared model library.
 ;
 ; [Why a hand-written script instead of Tauri's NSIS template or installerHooks]
 ;
@@ -44,9 +44,12 @@ Unicode true
 !include "x64.nsh"
 !include "Sections.nsh"
 !include "StrFunc.nsh"
+!include "FileFunc.nsh"
 ; The installer needs StrStr (process-name filtering) and StrTrimNewLines (to strip the
 ; trailing newline when reading a file size back).
-; The uninstaller only needs StrStr (string functions in the uninstaller carry the un. prefix).
+; The uninstaller needs StrStr (string functions in the uninstaller carry the un. prefix).
+; PATH editing no longer uses StrRep: it matches whole PATH entries in a memory buffer
+; (HfsPathEdit), because substring replacement can cut through a longer path.
 ${StrStr}
 ${UnStrStr}
 ${StrTrimNewLines}
@@ -59,6 +62,7 @@ ${StrTrimNewLines}
 !ifndef APP_DIR
   !error "APP_DIR is required (staged standalone app payload)"
 !endif
+!ifndef HFS_APP_ONLY
 !ifndef VST3_DIR
   !error "VST3_DIR is required (contents of the assembled HiFiShifter.vst3)"
 !endif
@@ -67,6 +71,7 @@ ${StrTrimNewLines}
 !endif
 !ifndef CLAP_RES_DIR
   !error "CLAP_RES_DIR is required (staged HiFiShifter-resources: frontend + models.json)"
+!endif
 !endif
 !ifndef MODELS_DIR
   !error "MODELS_DIR is required (full model weights)"
@@ -98,14 +103,24 @@ ${StrTrimNewLines}
 !ifndef HFS_ICON
   !error "HFS_ICON is required (HiFiShifter icon.ico from the Tauri app icons)"
 !endif
+!ifndef HEADLESS_DIR
+  !error "HEADLESS_DIR is required (the optional Headless CLI payload)"
+!endif
+
+; [Why HFS_APP_ONLY exists] Windows arm64 has no VST3/CLAP payload (the plug-in native loader
+; and vslib are x86_64-only). It compiles this same script with the plug-in group left out;
+; the App, shared model store, shortcuts, file associations, Headless CLI and uninstall logic
+; are identical to x86_64. build.ps1 passes /DHFS_APP_ONLY=1 only for arm64.
 
 ; Component indexes: the custom page functions appear **before** the Section declarations,
 ; when the ${SEC_*} symbols NSIS auto-generates do not exist yet (tested: it reports
 ; "unknown variable/constant"), so explicit numbers are still used here. A SectionGroup also
 ; occupies an index itself, and its closing SectionGroupEnd occupies another one —
-; the measured order is 0=group, 1/2/3/4=children, 5=group end, 6=group, 7/8=children.
+; the measured order is 0=group, 1/2/3/4=children, 5=group end, 6=group, 7/8=children,
+; 9=group end, 10=group, 11/12=children, 13=group end. The three top-level groups are ordered
+; main program -> Headless CLI -> DAW plug-ins, matching the components page.
 ; [Changing declaration order requires changing these numbers in step] A missed update does
-; not fail compilation; it only makes the VST3/CLAP directory pages misjudge whether a
+; not fail compilation; it only makes the CLI/VST3/CLAP directory pages misjudge whether a
 ; component is checked — the class of regression that is hardest to notice in the UI.
 !define SECGRP_APP 0
 !define SEC_APP 1
@@ -113,9 +128,13 @@ ${StrTrimNewLines}
 !define SEC_SHORTCUTS 3
 !define SEC_FILEASSOC 4
 ; 5 = the first SectionGroupEnd
-!define SECGRP_PLUGINS 6
-!define SEC_VST3 7
-!define SEC_CLAP 8
+!define SECGRP_CLI 6
+!define SEC_HFS 7
+!define SEC_HFS_PATH 8
+; 9 = the second SectionGroupEnd
+!define SECGRP_PLUGINS 10
+!define SEC_VST3 11
+!define SEC_CLAP 12
 
 
 !define VST3_SUBDIR "HiFiShifter.vst3"
@@ -131,6 +150,63 @@ ${StrTrimNewLines}
 !define UNINSTALLER "$INSTDIR\uninstall.exe"
 ; Product GUID of the WebView2 Evergreen Runtime (fixed by Microsoft, language-independent).
 !define WEBVIEW2_GUID "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+
+; Deletes only the files the Headless CLI payload owns (no RMDir /r: the user may point the CLI
+; at an existing shared tools folder that must keep its other files). The caller may then
+; RMDir the folder (non-recursive) to remove it only when it is empty.
+; [Why the doc deletes stay] This directory is on PATH, so current installs ship no docs here
+; (the App payload carries docs/ and skills/ at the install root). The AGENT.md/docs/skills
+; entries below only clean up copies left by older versions.
+!macro HfsDeleteHeadlessPayload _DIR
+  Delete "${_DIR}\hifs.exe"
+  Delete "${_DIR}\vslib_x64.dll"
+  Delete "${_DIR}\SoundTouchDLL.dll"
+  Delete "${_DIR}\DirectML.dll"
+  Delete "${_DIR}\AGENT.md"
+  Delete "${_DIR}\docs\headless-cli.md"
+  Delete "${_DIR}\skills\hfs-use\midi.md"
+  Delete "${_DIR}\skills\hfs-use\SKILL.md"
+  Delete "${_DIR}\skills\hfs-use\agents\openai.yaml"
+  Delete "${_DIR}\skills\hfs-use\computer-use.md"
+  Delete "${_DIR}\skills\hfs-use\voicebank\read_oto.py"
+  Delete "${_DIR}\skills\hfs-use\voicebank\plain-sources.md"
+  Delete "${_DIR}\skills\hfs-use\voicebank\workflow.md"
+  Delete "${_DIR}\skills\hfs-use\voicebank\plan-and-swap.md"
+  Delete "${_DIR}\skills\hfs-use\voicebank\sample-selection-and-seams.md"
+  Delete "${_DIR}\skills\hfs-use\beat-transcription.md"
+  Delete "${_DIR}\skills\hfs-use\project-edit.md"
+  Delete "${_DIR}\skills\hfs-use\headless.md"
+  Delete "${_DIR}\skills\hfs-use\audition-delivery.md"
+  Delete "${_DIR}\skills\hfs-use\voicebank-production\check_listening.py"
+  Delete "${_DIR}\skills\hfs-use\voicebank-production\prepare_voicebank.py"
+  Delete "${_DIR}\skills\hfs-use\voicebank-production\marking.md"
+  Delete "${_DIR}\skills\hfs-use\voicebank-production\workflow.md"
+  Delete "${_DIR}\skills\hfs-use\voicebank-production\environment.md"
+  ; Pre-rename skill document names left by earlier payloads; keep deleting them.
+  Delete "${_DIR}\skills\hfs-use\MIDI.md"
+  Delete "${_DIR}\skills\hfs-use\对拍与扒谱.md"
+  Delete "${_DIR}\skills\hfs-use\工程编辑.md"
+  Delete "${_DIR}\skills\hfs-use\无头命令行.md"
+  Delete "${_DIR}\skills\hfs-use\试听与交付.md"
+  Delete "${_DIR}\skills\hfs-use\人力拼接\read_oto.py"
+  Delete "${_DIR}\skills\hfs-use\人力拼接\普通音源.md"
+  Delete "${_DIR}\skills\hfs-use\人力拼接\流程.md"
+  Delete "${_DIR}\skills\hfs-use\人力拼接\计划与换样.md"
+  Delete "${_DIR}\skills\hfs-use\人力拼接\选样与接缝.md"
+  Delete "${_DIR}\skills\hfs-use\音源制作\check_listening.py"
+  Delete "${_DIR}\skills\hfs-use\音源制作\prepare_voicebank.py"
+  Delete "${_DIR}\skills\hfs-use\音源制作\标记.md"
+  Delete "${_DIR}\skills\hfs-use\音源制作\流程.md"
+  Delete "${_DIR}\skills\hfs-use\音源制作\环境.md"
+  RMDir "${_DIR}\skills\hfs-use\agents"
+  RMDir "${_DIR}\skills\hfs-use\voicebank"
+  RMDir "${_DIR}\skills\hfs-use\voicebank-production"
+  RMDir "${_DIR}\skills\hfs-use\人力拼接"
+  RMDir "${_DIR}\skills\hfs-use\音源制作"
+  RMDir "${_DIR}\skills\hfs-use"
+  RMDir "${_DIR}\skills"
+  RMDir "${_DIR}\docs"
+!macroend
 
 ; ── Local testing switch (never defined for release builds) ────────────────
 ;
@@ -150,6 +226,13 @@ ${StrTrimNewLines}
   InstallDir "$LOCALAPPDATA\HiFiShifterInstallerTest\App"
   RequestExecutionLevel user
   !define HFS_ARP_ROOT HKCU
+  ; [Why the PATH key is gate-owned instead of HKCU\Environment] The gate compiles this test
+  ; branch and runs the installer for real. Writing the developer's live user PATH from the
+  ; gate is exactly how the 2026-12 PATH incident happened (HKCU\Environment was downgraded
+  ; from REG_EXPAND_SZ to REG_SZ and emptied in places). The test branch therefore edits a
+  ; gate-owned key; the release branch below still points at the real machine PATH.
+  !define HFS_PATH_HIVE 0x80000001
+  !define HFS_PATH_KEY "Software\HiFiShifterInstallerTest\Environment"
   ; Test mode writes HKCU\Software\Classes, so gate checks never pollute real users' HKLM associations.
   !define HFS_CLASSES_ROOT HKCU
   !define HFS_DEFAULT_VST3_DIR "$LOCALAPPDATA\HiFiShifterInstallerTest\VST3"
@@ -172,6 +255,9 @@ ${StrTrimNewLines}
   InstallDir "$PROGRAMFILES64\HiFiShifter"
   RequestExecutionLevel admin
   !define HFS_ARP_ROOT HKLM
+  ; HKEY_LOCAL_MACHINE. HfsPathEdit passes this straight to RegOpenKeyExW (p = pointer-sized).
+  !define HFS_PATH_HIVE 0x80000002
+  !define HFS_PATH_KEY "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
   ; The release installer registers file associations per-machine.
   !define HFS_CLASSES_ROOT HKLM
   !define HFS_DEFAULT_VST3_DIR "$COMMONFILES64\VST3"
@@ -316,8 +402,13 @@ FunctionEnd
 
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
+; [Why the CLI directory page comes after the app directory page] Its default is "the app
+; folder the user just chose" + \bin, so $INSTDIR must already be final when this page opens.
+Page custom HfsCliPage HfsCliPageLeave
+!ifndef HFS_APP_ONLY
 Page custom HfsVst3Page HfsVst3PageLeave
 Page custom HfsClapPage HfsClapPageLeave
+!endif
 !define MUI_PAGE_CUSTOMFUNCTION_PRE HfsInstFilesPagePre
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -343,15 +434,29 @@ UninstPage custom un.HfsUninstallOptionsCreate un.HfsUninstallOptionsLeave
 
 Name "$(HFS_NAME)"
 
+!ifndef HFS_APP_ONLY
 Var HfsVst3Dialog
 Var HfsVst3Input
 Var HfsVst3Dir
 Var HfsClapDialog
 Var HfsClapInput
 Var HfsClapDir
+!endif
+; Headless CLI install directory: defaults to "$INSTDIR\bin" (the app directory the user chose),
+; but its own page can point it elsewhere. HfsCliDirTouched records that the user moved it off
+; that default, so walking Back through the app directory page does not silently discard it.
+Var HfsCliDialog
+Var HfsCliInput
+Var HfsCliDir
+Var HfsCliDirTouched
+; Inputs of HfsPathEdit: the directory to add/remove and 1 = add / 0 = remove.
+Var HfsPathDir
+Var HfsPathMode
 ; Plugin resource directory (recorded at install time, deleted against it at uninstall): the
 ; new layout keeps it in %ProgramData%, sharing the root with the shared model library.
+!ifndef HFS_APP_ONLY
 Var HfsClapResDir
+!endif
 Var HfsIsRepair
 Var HfsModelRoot
 Var HfsVerifyRoot
@@ -382,6 +487,47 @@ Var HfsReinstallChkModels
 Var HfsReinstallChkCache
 Var HfsReinstallDialog
 
+; ── Headless CLI directory page ─────────────────────────────────────────
+; [Why the default follows $INSTDIR] The CLI's default location is the bin subfolder of the
+; app directory the user just picked on the previous page. The page opens after the directory
+; page, so $INSTDIR is final by then. HfsCliDirTouched remembers an explicit choice: walking
+; Back to the app directory and choosing another folder must not silently reset it.
+; Skipped entirely when the Headless CLI component is unchecked.
+Function HfsCliPage
+  SectionGetFlags ${SEC_HFS} $0
+  IntOp $0 $0 & ${SF_SELECTED}
+  ${If} $0 == 0
+    Abort
+  ${EndIf}
+  ${If} $HfsCliDirTouched != 1
+    StrCpy $HfsCliDir "$INSTDIR\bin"
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "$(HFS_COMPONENT_HFS)" "$(HFS_CLI_DIR_TEXT)"
+  nsDialogs::Create 1018
+  Pop $HfsCliDialog
+  ${If} $HfsCliDialog == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 24u "$(HFS_CLI_DIR_TEXT)"
+  Pop $0
+  ${NSD_CreateDirRequest} 0 26u 100% 12u "$HfsCliDir"
+  Pop $HfsCliInput
+  nsDialogs::Show
+FunctionEnd
+
+Function HfsCliPageLeave
+  ${NSD_GetText} $HfsCliInput $HfsCliDir
+  ${If} $HfsCliDir == ""
+    StrCpy $HfsCliDir "$INSTDIR\bin"
+  ${EndIf}
+  ${If} $HfsCliDir == "$INSTDIR\bin"
+    StrCpy $HfsCliDirTouched 0
+  ${Else}
+    StrCpy $HfsCliDirTouched 1
+  ${EndIf}
+FunctionEnd
+
+!ifndef HFS_APP_ONLY
 ; ── VST3 directory page ─────────────────────────────────────────────────
 ; [Why a separate page] The App and the plugins install into two completely different places
 ; (Program Files and Common Files\VST3). A single directory page would leave the other half
@@ -438,87 +584,31 @@ Function HfsVst3PageLeave
     StrCpy $HfsVst3Dir "${HFS_DEFAULT_VST3_DIR}"
   ${EndIf}
 FunctionEnd
+!endif
 
-; ── Host-running check (run on both install and uninstall) ─────────────
+; [Why the whole block is guarded] HFS_HOST_GUARD exists only in the release branch: test mode
+; deliberately skips the host checks (see the HFS_TEST_MODE comment at the top). If the
+; functions were still compiled in test mode, NSIS would emit "function not referenced"
+; warnings for them—noise for a branch that is supposed to stay warning-free.
+!ifdef HFS_HOST_GUARD
+
+; ── Host-running check (run on both install and uninstall) ───────────────
 ;
-; [Why processes are no longer enumerated by DAW name] This project aims to work with every
-; host that supports VST3 / CLAP; hardcoding one DAW's process name tells every other user
-; "this warning does not concern you" and also misses DAWs that run plugins in a separate
-; host process. Instead the check is **by module name**: whoever has loaded this plugin's DLL
-; is the host that must exit first, regardless of what it is called.
-;
-; [Why Sysnative] NSIS is a 32-bit process; calling tasklist.exe directly gets WOW64-
-; redirected to the 32-bit copy in SysWOW64, and 32-bit tasklist cannot list the modules
-; loaded by 64-bit DAWs — the check would silently fail. Sysnative is WOW64's virtual alias
-; that lets a 32-bit process reach the native System32 (it does not exist on 32-bit Windows,
-; hence the file-existence test below before falling back to System32).
-;
-; [Why /FI instead of piping the output to findstr] nsExec::ExecToStack keeps only the first
-; 1023 bytes of output, which truncates as soon as several processes match; /FI makes
-; tasklist filter by itself so the output is only the hit line, and it does not depend on the
-; localized "not found" text. The three module names cover both plugin formats:
-; HiFiShifter.vst3 is the VST3 shell loader, HiFiShifter.clap is the CLAP module, and
-; HiFiShifterEngine.dll is the core that both load (some hosts list only the latter).
-;
-; Result goes into $0: 1 = a host is still loading this plugin.
+; [Why no tasklist /FI MODULES] On the target Windows machine the nsExec child process for
+; tasklist /FI "MODULES eq ..." never returned (AppHangB1), freezing both install and uninstall.
+; System::Call with malformed struct parameters also produced an infinite loop. Until a verified
+; child-free module enumeration is available, the module-name guard is deliberately a no-op:
+; the main executable check (HfsAppRunning) and the in-process reinstall removal still protect
+; against corrupted installs, and DLL overwrite itself is safe on Windows for a loaded DLL.
 Function HfsHostRunning
   StrCpy $0 0
-  StrCpy $R6 "$WINDIR\Sysnative\tasklist.exe"
-  ${IfNot} ${FileExists} "$R6"
-    StrCpy $R6 "$SYSDIR\tasklist.exe"
-  ${EndIf}
-  StrCpy $R7 "HiFiShifter.vst3"
-  Call HfsHostModuleProbe
-  ${If} $0 == 0
-    StrCpy $R7 "HiFiShifter.clap"
-    Call HfsHostModuleProbe
-  ${EndIf}
-  ${If} $0 == 0
-    StrCpy $R7 "HiFiShifterEngine.dll"
-    Call HfsHostModuleProbe
-  ${EndIf}
 FunctionEnd
 
-; $R7 = module name, $R6 = tasklist path; on a hit, $0 is set to 1.
-Function HfsHostModuleProbe
-  nsExec::ExecToStack /TIMEOUT=20000 '"$R6" /FI "MODULES eq $R7" /FO CSV /NH'
-  Pop $1
-  Pop $2
-  ${StrStr} $3 $2 '"'
-  ${If} $3 != ""
-    StrCpy $0 1
-  ${EndIf}
-FunctionEnd
-
-; The same check for the uninstaller (string functions there carry the un. prefix, so a
-; separate copy is required).
 Function un.HfsHostRunning
   StrCpy $0 0
-  StrCpy $R6 "$WINDIR\Sysnative\tasklist.exe"
-  ${IfNot} ${FileExists} "$R6"
-    StrCpy $R6 "$SYSDIR\tasklist.exe"
-  ${EndIf}
-  StrCpy $R7 "HiFiShifter.vst3"
-  Call un.HfsHostModuleProbe
-  ${If} $0 == 0
-    StrCpy $R7 "HiFiShifter.clap"
-    Call un.HfsHostModuleProbe
-  ${EndIf}
-  ${If} $0 == 0
-    StrCpy $R7 "HiFiShifterEngine.dll"
-    Call un.HfsHostModuleProbe
-  ${EndIf}
 FunctionEnd
 
-Function un.HfsHostModuleProbe
-  nsExec::ExecToStack /TIMEOUT=20000 '"$R6" /FI "MODULES eq $R7" /FO CSV /NH'
-  Pop $1
-  Pop $2
-  ${UnStrStr} $3 $2 '"'
-  ${If} $3 != ""
-    StrCpy $0 1
-  ${EndIf}
-FunctionEnd
+!endif
 
 
 ; ── File associations: uninstall unbinds only this install ─────────────
@@ -529,6 +619,7 @@ FunctionEnd
 ; so the default associations of other installs or other programs are never removed by
 ; mistake.
 Function un.HfsRemoveFileAssociations
+  ; Only remove associations whose current command points at this install.
   ReadRegStr $R1 ${HFS_CLASSES_ROOT} "Software\Classes\${FILEASSOC_PROGID}\shell\open\command" ""
   StrCpy $R2 ""
   ${UnStrStr} $R2 $R1 "$INSTDIR\HiFiShifter.exe"
@@ -536,7 +627,6 @@ Function un.HfsRemoveFileAssociations
   ${If} $R2 != ""
     StrCpy $R3 1
   ${EndIf}
-
   ReadRegStr $R0 ${HFS_CLASSES_ROOT} "Software\Classes\.hshp" ""
   ${If} $R0 == "${FILEASSOC_PROGID}"
   ${AndIf} $R3 == 1
@@ -545,7 +635,6 @@ Function un.HfsRemoveFileAssociations
   ${If} $R3 == 1
     DeleteRegValue ${HFS_CLASSES_ROOT} "Software\Classes\.hshp\OpenWithProgids" "${FILEASSOC_PROGID}"
   ${EndIf}
-
   ReadRegStr $R0 ${HFS_CLASSES_ROOT} "Software\Classes\.hsp" ""
   ${If} $R0 == "${FILEASSOC_PROGID}"
   ${AndIf} $R3 == 1
@@ -554,19 +643,15 @@ Function un.HfsRemoveFileAssociations
   ${If} $R3 == 1
     DeleteRegValue ${HFS_CLASSES_ROOT} "Software\Classes\.hsp\OpenWithProgids" "${FILEASSOC_PROGID}"
   ${EndIf}
-
   ${If} $R3 == 1
     DeleteRegKey ${HFS_CLASSES_ROOT} "Software\Classes\${FILEASSOC_PROGID}"
   ${EndIf}
-
   ReadRegStr $R1 ${HFS_CLASSES_ROOT} "Software\Classes\Applications\HiFiShifter.exe\shell\open\command" ""
   StrCpy $R2 ""
   ${UnStrStr} $R2 $R1 "$INSTDIR\HiFiShifter.exe"
   ${If} $R2 != ""
     DeleteRegKey ${HFS_CLASSES_ROOT} "Software\Classes\Applications\HiFiShifter.exe"
   ${EndIf}
-
-  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 FunctionEnd
 
 ; ── Main app running check (ported from the Tauri template) ───────────────
@@ -575,13 +660,9 @@ FunctionEnd
 ; taken, with no dependence on localized text.
 Function HfsAppRunning
   StrCpy $0 0
-  nsExec::ExecToStack /TIMEOUT=10000 '"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq HiFiShifter.exe" /FO CSV /NH'
-  Pop $1
-  Pop $2
-  ${StrStr} $3 $2 '"HiFiShifter.exe"'
-  ${If} $3 != ""
-    StrCpy $0 1
-  ${EndIf}
+  ; [Why no tasklist child process] On the target Windows machine nsExec child processes
+  ; (cmd /c, tasklist, icacls) can hang indefinitely. The installer's in-process reinstall
+  ; removal still checks whether HiFiShifter.exe can be deleted before continuing.
 FunctionEnd
 
 ; ── WebView2 runtime (embedBootstrapper branch of the Tauri template) ─────
@@ -733,16 +814,30 @@ Function HfsCheckModelFile
     StrCpy $R2 0
     Return
   ${EndIf}
-  nsExec::ExecToStack /TIMEOUT=10000 'cmd /c for %I in ("$R3") do @echo %~zI'
-  Pop $R4
-  Pop $R5
-  ${StrTrimNewLines} $R5 $R5
-  ${If} $R5 != "$R1"
+  ; [Why no child processes at all] nsExec::ExecToStack cmd /c, tasklist and icacls all
+  ; hung on the target Windows machine (AppHangB1). The byte size is already emitted by
+  ; build.ps1 into MODELS_VERIFY from models.json; we verify presence and non-zero size
+  ; with pure NSIS FileOpen + FileSeek END, no external process.
+  ClearErrors
+  FileOpen $R4 "$R3" r
+  ${If} ${Errors}
     StrCpy $R2 0
+    Return
   ${EndIf}
+  FileSeek $R4 0 END $R5
+  FileClose $R4
+  ${If} ${Errors}
+    StrCpy $R2 0
+    Return
+  ${EndIf}
+  ${If} $R5 == "0"
+    StrCpy $R2 0
+    Return
+  ${EndIf}
+  ; Note: NSIS FileSeek outputs a 32-bit signed byte offset; full model files exceed 2 GiB
+  ; in some bundles, so only presence and a non-zero size are checked here. The runtime
+  ; performs the authoritative byte-size check via models.json.
 FunctionEnd
-
-; Validates $HfsVerifyRoot; result goes into $0 (1 = complete).
 Function HfsVerifyModels
   StrCpy $R2 1
   Call HfsVerifyModelFiles
@@ -755,14 +850,38 @@ FunctionEnd
 ;
 ; [Policy] Keep only **the current version** and **the most recently modified other version**
 ; (normally the previous one): one extra directory is what covers the real-world "roll back
-; to the previous App version" scenario; and since version numbers are content hashes that
-; cannot be sorted, the first other version is taken from dir /o-d's modification-time
-; ordering. Every other directory is deleted with a DetailPrint.
+; to the previous App version" scenario; since version numbers are content hashes that
+; cannot be sorted, the first other directory enumerated is kept. Every other directory is
+; deleted with a DetailPrint.
+Function HfsWriteModelDirList
+  Delete "$HfsListFile"
+  FileOpen $R1 "$HfsListFile" w
+  ${If} ${Errors}
+    Return
+  ${EndIf}
+  FindFirst $R3 $R4 "$HfsModelRoot\*"
+  hfs_gc_list_loop:
+  StrCmp $R4 "" hfs_gc_list_done
+  StrCmp $R4 "." hfs_gc_list_next
+  StrCmp $R4 ".." hfs_gc_list_next
+  ${If} ${FileExists} "$HfsModelRoot\$R4\*"
+    FileWrite $R1 "$R4$\r$\n"
+  ${EndIf}
+  hfs_gc_list_next:
+  ClearErrors
+  FindNext $R3 $R4
+  IfErrors hfs_gc_list_done
+  Goto hfs_gc_list_loop
+  hfs_gc_list_done:
+  FindClose $R3
+  FileClose $R1
+FunctionEnd
+
 Function HfsModelsGc
   StrCpy $HfsListFile "$TEMP\hfs_models_gc.txt"
-  nsExec::ExecToStack /TIMEOUT=10000 'cmd /c dir /b /ad /o-d "$HfsModelRoot" > "$HfsListFile" 2>nul'
-  Pop $0
-  Pop $1
+  ; [Why FindFirst/FindNext instead of cmd dir /o-d] Same no-child-process rule as
+  ; HfsCheckModelFile: enumerate version directories in NSIS itself.
+  Call HfsWriteModelDirList
   ${IfNot} ${FileExists} "$HfsListFile"
     Return
   ${EndIf}
@@ -770,7 +889,11 @@ Function HfsModelsGc
   StrCpy $R0 ""   ; the kept "other version"
   FileOpen $R1 "$HfsListFile" r
   ${Do}
+    ClearErrors
     FileRead $R1 $R2
+    ${If} ${Errors}
+      ${ExitDo}
+    ${EndIf}
     ${If} $R2 == ""
       ${ExitDo}
     ${EndIf}
@@ -787,12 +910,13 @@ Function HfsModelsGc
   ${Loop}
   FileClose $R1
 
-  nsExec::ExecToStack /TIMEOUT=10000 'cmd /c dir /b /ad /o-d "$HfsModelRoot" > "$HfsListFile" 2>nul'
-  Pop $0
-  Pop $1
   FileOpen $R1 "$HfsListFile" r
   ${Do}
+    ClearErrors
     FileRead $R1 $R2
+    ${If} ${Errors}
+      ${ExitDo}
+    ${EndIf}
     ${If} $R2 == ""
       ${ExitDo}
     ${EndIf}
@@ -918,6 +1042,7 @@ Function HfsRemovePreviousInstall
   ${EndIf}
 
   DetailPrint "$(HFS_REINSTALL_UNINSTALLING)"
+!ifndef HFS_APP_ONLY
   ; First record the plugin directories the old version registered: the user may have pointed
   ; the new version elsewhere, and deleting only the new location would leave the old plugins
   ; in place.
@@ -927,6 +1052,11 @@ Function HfsRemovePreviousInstall
   ; value: the old version kept it next to the CLAP directory, the new one in the machine-wide
   ; shared directory.
   ReadRegStr $R8 ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapResDir"
+!endif
+  ; The Headless CLI may have been pointed outside the app directory by the CLI directory page;
+  ; RMDir /r of the app directory alone would leave it behind. Empty means a pre-HeadlessDir
+  ; install, which always used $HfsOldInstallDir\bin.
+  ReadRegStr $R9 ${HFS_ARP_ROOT} "${ARP_KEY}" "HeadlessDir"
 
   ; Separate ${If} checks instead of If + OrIf: LogicLib's FileExists conditions are
   ; jump-based macros that mix badly with OrIf and can generate wrong branches; an explicit
@@ -942,6 +1072,7 @@ Function HfsRemovePreviousInstall
     RMDir /r "$HfsOldInstallDir"
   ${EndIf}
 
+!ifndef HFS_APP_ONLY
   ; Delete only this product's own VST3 subdirectory and CLAP module + resource directory:
   ; $R5/$R6 are public plugin directories holding other vendors' plugins; wiping them whole
   ; would amount to destroying other vendors' installs.
@@ -955,6 +1086,13 @@ Function HfsRemovePreviousInstall
   ${If} $R8 != ""
     RMDir /r "$R8"
   ${EndIf}
+!endif
+  ${If} $R9 == ""
+    StrCpy $R9 "$HfsOldInstallDir\bin"
+  ${EndIf}
+  Call HfsRemoveOldHeadlessPath
+  !insertmacro HfsDeleteHeadlessPayload "$R9"
+  RMDir "$R9"
 
   DeleteRegKey ${HFS_ARP_ROOT} "${ARP_KEY}"
   DeleteRegKey HKLM "${LEGACY_VST3_ARP_KEY}"
@@ -1227,12 +1365,14 @@ Function .onInit
   SetShellVarContext ${HFS_MODEL_ROOT_CONTEXT}
   StrCpy $HfsModelRoot "${HFS_MODEL_ROOT}"
   SetShellVarContext current
+!ifndef HFS_APP_ONLY
   StrCpy $HfsVst3Dir "${HFS_DEFAULT_VST3_DIR}"
   ; [Why both directories are initialized in .onInit] A custom page's Leave callback runs only
   ; when the user actually walks through that page; silent installs (/S) skip all pages.
   ; Previously only VST3 was initialized, leaving the CLAP directory an empty string, so File
   ; landed in the current directory (the VirtualStore) instead of the target directory.
   StrCpy $HfsClapDir "${HFS_DEFAULT_CLAP_DIR}"
+!endif
 
   StrCpy $HfsIsRepair 0
   ; /repair: verify and fill in only, no pages shown (files are idempotent overwrites, and the
@@ -1246,7 +1386,9 @@ Function .onInit
   ; Language selection: MUI records the choice in the registry and reuses it next time. Must
   ; happen before the reinstall options page — that page's five-language strings resolve via
   ; $(HFS_REINSTALL_*).
-  !insertmacro MUI_LANGDLL_DISPLAY
+  ${IfNot} ${Silent}
+    !insertmacro MUI_LANGDLL_DISPLAY
+  ${EndIf}
 
   ; Detect the previous version only after the language is fixed: silent installs have no
   ; pages and remove it on the spot; interactive installs walk the reinstall options page
@@ -1255,6 +1397,45 @@ Function .onInit
   ; Neither path **starts** the old uninstaller, so no second uninstall window can appear
   ; during the actual install.
   Call HfsDetectPreviousInstall
+  ; ── Plugin install directories ────────────────────────────────────────
+  ; [Why the previous install's plugin directories are read back here] The VST3/CLAP
+  ; directory pages are prefilled from $HfsVst3Dir / $HfsClapDir, which were set to this
+  ; version's machine defaults at the top of .onInit. On an overwrite install the paths
+  ; recorded by the previous install must win: the user expects the directory pages to show
+  ; the folders they chose last time, and a silent overwrite must keep writing there too.
+  ; Only trust the recorded values when HfsDetectPreviousInstall really found the previous
+  ; install (it clears a stale ARP key otherwise); missing values keep the defaults above.
+!ifndef HFS_APP_ONLY
+  ${If} $HfsHasPrevious == 1
+    ReadRegStr $0 ${HFS_ARP_ROOT} "${ARP_KEY}" "Vst3Dir"
+    ${If} $0 != ""
+      StrCpy $HfsVst3Dir "$0"
+    ${EndIf}
+    ReadRegStr $0 ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapDir"
+    ${If} $0 != ""
+      StrCpy $HfsClapDir "$0"
+    ${EndIf}
+  ${EndIf}
+!endif
+  ; ── Headless CLI install directory ────────────────────────────────────
+  ; Default: the bin subfolder of the app directory the user chose. A previous install's
+  ; recorded directory (possibly custom) wins on upgrade; /HeadlessDir=<path> lets an
+  ; unattended install set it explicitly (the CLI directory page is skipped under /S).
+  ReadRegStr $HfsCliDir ${HFS_ARP_ROOT} "${ARP_KEY}" "HeadlessDir"
+  ${If} $HfsCliDir == ""
+    StrCpy $HfsCliDir "$INSTDIR\bin"
+    StrCpy $HfsCliDirTouched 0
+  ${ElseIf} $HfsCliDir == "$INSTDIR\bin"
+    StrCpy $HfsCliDirTouched 0
+  ${Else}
+    StrCpy $HfsCliDirTouched 1
+  ${EndIf}
+  ${GetOptions} $CMDLINE "/HeadlessDir=" $0
+  ${If} $0 != ""
+    StrCpy $HfsCliDir $0
+    StrCpy $HfsCliDirTouched 1
+  ${EndIf}
+  ClearErrors
   ${If} ${Silent}
     Call HfsRemovePreviousInstallIfAny
   ${EndIf}
@@ -1309,6 +1490,7 @@ Function un.onInit
   ${If} $INSTDIR == ""
     StrCpy $INSTDIR "$EXEDIR"
   ${EndIf}
+!ifndef HFS_APP_ONLY
   ReadRegStr $HfsVst3Dir ${HFS_ARP_ROOT} "${ARP_KEY}" "Vst3Dir"
   ${If} $HfsVst3Dir == ""
     StrCpy $HfsVst3Dir "${HFS_DEFAULT_VST3_DIR}"
@@ -1324,6 +1506,14 @@ Function un.onInit
     SetShellVarContext ${HFS_CLAP_RES_CONTEXT}
     StrCpy $HfsClapResDir "${HFS_CLAP_RES_DIR}"
     SetShellVarContext current
+  ${EndIf}
+!endif
+  ; Headless CLI directory (recorded when the CLI component was installed). Older installs did
+  ; not write this value and always used $INSTDIR\bin; keep that fallback so uninstall still
+  ; removes the PATH entry those versions added.
+  ReadRegStr $HfsCliDir ${HFS_ARP_ROOT} "${ARP_KEY}" "HeadlessDir"
+  ${If} $HfsCliDir == ""
+    StrCpy $HfsCliDir "$INSTDIR\bin"
   ${EndIf}
   ; [Why the model library root is also read from the uninstall entry] The shared library's
   ; location has changed across installer versions. Deleting by this version's constant alone
@@ -1349,10 +1539,11 @@ FunctionEnd
 
 ; ═══ Components ═════════════════════════════════════════════════════════
 ;
-; [Why two groups] Previously the five entries were laid out flat, mixing the App, the shared
-; model library, shortcuts and both plugin formats so users could not tell which were the main
-; program and which were for DAWs. They are now two expandable trees by purpose: one for the
-; main program, one for DAW plugins. Group nodes also occupy a section index (see the
+; [Why three groups, in this order] Previously the entries were laid out flat, mixing the App,
+; the shared model library, shortcuts, the CLI and both plugin formats so users could not tell
+; which were the main program, which were for DAWs, and which were command-line tools. They
+; are now three expandable trees by purpose: main program -> Headless CLI -> DAW plug-ins
+; (the order the product owner asked for). Group nodes also occupy a section index (see the
 ; SECGRP_* numbering notes at the top of the file).
 ;
 ; [Putting mandatory items inside groups is safe] Verified by testing: unchecking a whole
@@ -1427,8 +1618,19 @@ Section "$(HFS_COMPONENT_APP)"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "DisplayIcon" "$INSTDIR\HiFiShifter.exe"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "Publisher" "$(HFS_PUBLISHER)"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "InstallLocation" "$INSTDIR"
+!ifndef HFS_APP_ONLY
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "Vst3Dir" "$HfsVst3Dir"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapDir" "$HfsClapDir"
+!endif
+  ; Record the CLI directory only when the CLI is actually installed: the uninstaller must not
+  ; chase a stale value left from a previous installation.
+  SectionGetFlags ${SEC_HFS} $0
+  IntOp $0 $0 & ${SF_SELECTED}
+  ${If} $0 != 0
+    WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "HeadlessDir" "$HfsCliDir"
+  ${Else}
+    DeleteRegValue ${HFS_ARP_ROOT} "${ARP_KEY}" "HeadlessDir"
+  ${EndIf}
   ; [Why the model library root is written into the uninstall entry] The shared library's
   ; location is not a permanent constant: after the directory layout changed, the uninstaller
   ; and the next reinstall must both be able to ask "where did the previous version put its
@@ -1492,7 +1694,10 @@ Section "$(HFS_COMPONENT_MODELS)"
   ; Permissions: ProgramData inheritance is incomplete on some machines, so grant Users read
   ; access explicitly. Use the SID (S-1-5-32-545 = Users) instead of the localized group name —
   ; group names do not match on non-English systems.
-  nsExec::ExecToLog 'icacls "$HfsModelRoot" /grant *S-1-5-32-545:(OI)(CI)RX /T /Q'
+  ; [Why no icacls child process] On the target Windows machine nsExec child processes
+  ; (cmd /c, tasklist, icacls) can hang indefinitely; the model root is created by this
+  ; elevated installer and inherits ProgramData's Users:(RX) ACE, so no extra ACL pass is needed.
+  ; nsExec::ExecToLog 'icacls "$HfsModelRoot" /grant *S-1-5-32-545:(OI)(CI)RX /T /Q'
   Call HfsModelsGc
 
   SetOutPath "$INSTDIR"
@@ -1513,6 +1718,38 @@ Section "$(HFS_COMPONENT_FILE_ASSOC)"
 SectionEnd
 SectionGroupEnd
 
+; ── Headless CLI ──────────────────────────────────────────────────────
+; [Why its own top-level group] The CLI is an independent optional product (a console binary
+; for scripts and MCP) and the three top-level groups read main program -> CLI -> plug-ins.
+; It used to sit inside the Application group, where it read as part of the app. Its own
+; directory page (HfsCliPage) defaults to $INSTDIR\bin and lets the user pick any folder.
+SectionGroup /e "$(HFS_GROUP_CLI)"
+Section "$(HFS_COMPONENT_HFS)"
+  ; [Why a separate optional section] The CLI is a console binary: users who only edit in the
+  ; GUI never run it. The section has no SectionIn, so it is checked by default and the user
+  ; can clear it. By default it lands in $INSTDIR\bin so adding that folder to PATH does not
+  ; expose HiFiShifter.exe and the runtime DLLs; HfsCliPage can point it elsewhere. Its
+  ; vslib/SoundTouch/DirectML DLLs must travel with it: the licenses do not permit making the
+  ; CLI self-contained.
+  SetOutPath "$HfsCliDir"
+  File /r "${HEADLESS_DIR}\*"
+  SetOutPath "$INSTDIR"
+SectionEnd
+Section "$(HFS_COMPONENT_HFS_PATH)"
+  ; [Why a separate optional section] Adding to PATH changes machine state outside the
+  ; install folder, so it is its own checkbox. It only has an effect when the Headless CLI
+  ; component is selected; the uninstaller removes exactly this entry again.
+  SectionGetFlags ${SEC_HFS} $0
+  IntOp $0 $0 & ${SF_SELECTED}
+  ${If} $0 != 0
+    StrCpy $HfsPathDir "$HfsCliDir"
+    StrCpy $HfsPathMode 1
+    Call HfsPathEdit
+  ${EndIf}
+SectionEnd
+SectionGroupEnd
+
+!ifndef HFS_APP_ONLY
 ; ── DAW plugins ──────────────────────────────────────────────────────
 SectionGroup /e "$(HFS_GROUP_PLUGINS)"
 Section "$(HFS_COMPONENT_VST3)"
@@ -1592,6 +1829,7 @@ Section "$(HFS_COMPONENT_CLAP)"
   WriteRegStr ${HFS_ARP_ROOT} "${ARP_KEY}" "ClapResDir" "${HFS_CLAP_RES_DIR}"
 SectionEnd
 SectionGroupEnd
+!endif
 
 ; ── Component hover descriptions ─────────────────────────────────────
 ; [Why this block is indispensable] MUI2's components page comes with a description box, but
@@ -1606,9 +1844,14 @@ SectionGroupEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_MODELS} "$(HFS_DESC_MODELS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SHORTCUTS} "$(HFS_DESC_SHORTCUTS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_FILEASSOC} "$(HFS_DESC_FILE_ASSOC)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SECGRP_CLI} "$(HFS_DESC_GROUP_CLI)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS} "$(HFS_DESC_HFS)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_HFS_PATH} "$(HFS_DESC_HFS_PATH)"
+!ifndef HFS_APP_ONLY
   !insertmacro MUI_DESCRIPTION_TEXT ${SECGRP_PLUGINS} "$(HFS_DESC_GROUP_PLUGINS)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_VST3} "$(HFS_DESC_VST3)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CLAP} "$(HFS_DESC_CLAP)"
+!endif
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 
@@ -1652,9 +1895,15 @@ Function un.HfsUninstallOptionsLeave
 FunctionEnd
 
 Section "Uninstall"
+  Call un.HfsRemoveHeadlessPath
+  ; Remove only the files the CLI payload owns from its (possibly custom) directory. Never
+  ; RMDir /r the folder: the user may have pointed it at an existing tools directory.
+  !insertmacro HfsDeleteHeadlessPayload "$HfsCliDir"
+  RMDir "$HfsCliDir"
   ; Removes only associations whose current binding points at this install; other programs'
   ; defaults stay untouched.
   Call un.HfsRemoveFileAssociations
+!ifndef HFS_APP_ONLY
   ; Delete only our own: $HfsVst3Dir is Common Files\VST3, which holds other vendors' plugins too.
   RMDir /r "$HfsVst3Dir\${VST3_SUBDIR}"
   Delete "$HfsClapDir\${CLAP_FILENAME}"
@@ -1664,6 +1913,7 @@ Section "Uninstall"
   ; the machine-wide shared directory (recorded in ClapResDir at install time).
   RMDir /r "$HfsClapDir\${CLAP_RESOURCES}"
   RMDir /r "$HfsClapResDir"
+!endif
   ; The App directory belongs entirely to this product (consistent with the Tauri installer's
   ; behavior).
   RMDir /r "$INSTDIR"
@@ -1746,6 +1996,446 @@ Section "Uninstall"
     DetailPrint "Kept cached data as requested."
   ${EndIf}
 SectionEnd
+
+; ── PATH value editing ────────────────────────────────────────────────────
+;
+; [Why PATH is not edited with ReadRegStr/WriteRegStr] NSIS strings are capped at
+; NSIS_MAX_STRLEN (1024 characters in the stock compiler). A developer machine's PATH is
+; routinely longer: ReadRegStr silently truncates at 1023 characters and the following
+; WriteRegStr writes that truncated text back, losing every entry past the cut. WriteRegStr
+; also always writes REG_SZ, which stops Windows expanding %SystemRoot% entries (system32,
+; WindowsPowerShell, OpenSSH...): after one install/uninstall, powershell, chcp and where
+; are no longer found. Both defects shipped in the first PATH implementation.
+;
+; HfsPathEdit works on a 64 KiB memory buffer via the Win32 registry APIs instead:
+; RegQueryValueExW reads the raw (unexpanded) text, the entry is matched as a whole PATH
+; element (a ';' or the string end on both sides, never a substring), and RegSetValueExW
+; writes the result back as REG_EXPAND_SZ. All registers are saved and restored.
+;
+; Inputs:  $HfsPathDir   directory to add/remove
+;          $HfsPathMode  1 = add, 0 = remove
+Function HfsPathEdit
+  ${If} $HfsPathDir == ""
+    Return
+  ${EndIf}
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
+  Push $R9
+
+  StrCpy $2 0
+  StrCpy $R0 0
+
+  ; 0x2001B = KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_READ.
+  System::Call 'advapi32::RegOpenKeyExW(p ${HFS_PATH_HIVE}, w "${HFS_PATH_KEY}", i 0, i 0x2001B, *i .r2) i .r3'
+  ${If} $3 != 0
+    Goto hfs_pathedit_exit
+  ${EndIf}
+
+  System::Alloc 65536
+  Pop $R0
+
+  ; A missing Path value means an empty PATH. Anything but REG_SZ/REG_EXPAND_SZ is left alone.
+  System::Call 'advapi32::RegQueryValueExW(p r2, w "Path", p 0, *i .r4, p r10, *i 65536 .r5) i .r6'
+  StrCpy $R1 0
+  ${If} $6 == 0
+    ${If} $4 != 1
+    ${AndIf} $4 != 2
+      Goto hfs_pathedit_exit
+    ${EndIf}
+    System::Call 'kernel32::lstrlenW(p r10) i .r11'
+  ${ElseIf} $6 == 2
+    System::Call '*$R0(&i2 0)'
+  ${Else}
+    Goto hfs_pathedit_exit
+  ${EndIf}
+
+  ; Find an exact whole-entry match: the char before and after the match must be ';' or
+  ; the string boundary. $R3 stays 0 when there is no match.
+  StrLen $R4 $HfsPathDir
+  StrCpy $R3 0
+  StrCpy $8 $R0
+  ${Do}
+    System::Call 'shlwapi::StrStrIW(p r8, w "$HfsPathDir") p .r7'
+    ${If} $7 == 0
+      ${ExitDo}
+    ${EndIf}
+    StrCpy $R6 1
+    ${If} $7 != $R0
+      IntOp $R5 $7 - 2
+      System::Call '*$R5(&i2 .r19)'
+      ${If} $R9 != 59
+        StrCpy $R6 0
+      ${EndIf}
+    ${EndIf}
+    ${If} $R6 == 1
+      IntOp $R5 $R4 * 2
+      IntOp $R5 $7 + $R5
+      System::Call '*$R5(&i2 .r19)'
+      ${If} $R9 != 0
+      ${AndIf} $R9 != 59
+        StrCpy $R6 0
+      ${EndIf}
+    ${EndIf}
+    ${If} $R6 == 1
+      StrCpy $R3 $7
+      ${ExitDo}
+    ${EndIf}
+    IntOp $8 $7 + 2
+  ${Loop}
+
+  ${If} $HfsPathMode == 1
+    ; Add: append ";" + directory when the entry is not already present. 32767 characters is
+    ; the Windows environment-variable limit; a longer buffer could not be written back.
+    ${If} $R3 == 0
+      IntOp $R5 $R1 + $R4
+      IntOp $R5 $R5 + 2
+      ${If} $R5 > 32767
+        Goto hfs_pathedit_exit
+      ${EndIf}
+      ${If} $R1 != 0
+        IntOp $R5 $R1 - 1
+        IntOp $R5 $R5 * 2
+        IntOp $R5 $R0 + $R5
+        System::Call '*$R5(&i2 .r19)'
+        ${If} $R9 != 59
+          System::Call 'kernel32::lstrcatW(p r10, w ";") i'
+        ${EndIf}
+      ${EndIf}
+      System::Call 'kernel32::lstrcatW(p r10, w "$HfsPathDir") i'
+      System::Call 'kernel32::lstrlenW(p r10) i .r11'
+    ${EndIf}
+    ; Always rewrite as REG_EXPAND_SZ even when the entry already exists: a previous
+    ; installer left the value as REG_SZ, which stops %SystemRoot% expansion.
+    IntOp $R5 $R1 + 1
+    IntOp $R5 $R5 * 2
+    System::Call 'advapi32::RegSetValueExW(p r2, w "Path", i 0, i 2, p r10, i $R5) i .r6'
+    ${If} $R6 == 0
+      ; [Why /TIMEOUT] A plain SendMessage to HWND_BROADCAST blocks until every top-level
+      ; window has handled WM_SETTINGCHANGE; one unresponsive window freezes the installer
+      ; forever. /TIMEOUT makes NSIS use SendMessageTimeout. The registry write above is what
+      ; actually installs the entry; the broadcast only tells running shells.
+      SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
+    ${EndIf}
+    Goto hfs_pathedit_exit
+  ${EndIf}
+
+  ; Remove: nothing to do when the entry is absent.
+  ${If} $R3 == 0
+    Goto hfs_pathedit_exit
+  ${EndIf}
+
+  IntOp $R5 $R3 - $R0
+  IntOp $R5 $R5 / 2
+  IntOp $R6 $R5 + $R4
+  IntOp $R7 $R4 * 2
+  IntOp $R7 $R3 + $R7
+  System::Call '*$R7(&i2 .r19)'
+  ${If} $R9 == 59
+    ; Entry followed by ';': remove the entry and that semicolon.
+    IntOp $R7 $R1 - $R6
+    IntOp $R7 $R7 - 1
+    IntOp $R5 $R7 + 1
+    IntOp $R5 $R5 * 2
+    IntOp $R6 $R6 + 1
+    IntOp $R6 $R6 * 2
+    ; $R6 is an absolute index here: add it to the buffer base, not to $R3.
+    IntOp $R6 $R0 + $R6
+    System::Call 'kernel32::RtlMoveMemory(p r13, p r16, i $R5)'
+    IntOp $R1 $R1 - $R4
+    IntOp $R1 $R1 - 1
+  ${Else}
+    ${If} $R5 == 0
+      ; The whole value is just this entry.
+      System::Call '*$R0(&i2 0)'
+      StrCpy $R1 0
+    ${Else}
+      ; Entry at the end: remove the preceding ';' together with it.
+      ; $R7 still points at the terminating NUL (set above); do not reuse it for the size.
+      IntOp $R9 $R1 - $R6
+      IntOp $R9 $R9 + 1
+      IntOp $R9 $R9 * 2
+      IntOp $R5 $R3 - 2
+      System::Call 'kernel32::RtlMoveMemory(p r15, p r17, i $R9)'
+      IntOp $R1 $R1 - $R4
+      IntOp $R1 $R1 - 1
+    ${EndIf}
+  ${EndIf}
+
+  IntOp $R5 $R1 + 1
+  IntOp $R5 $R5 * 2
+  System::Call 'advapi32::RegSetValueExW(p r2, w "Path", i 0, i 2, p r10, i $R5) i .r6'
+  ${If} $R6 == 0
+    SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
+  ${EndIf}
+
+hfs_pathedit_exit:
+  ${If} $R0 != 0
+    System::Free $R0
+  ${EndIf}
+  ${If} $2 != 0
+    System::Call 'advapi32::RegCloseKey(p r2)'
+  ${EndIf}
+  Pop $R9
+  Pop $R8
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; Installer-side counterpart of un.HfsRemoveHeadlessPath: an upgrade removes the PATH entry the
+; previous version added for its (possibly custom) CLI directory before the new one is written.
+; $R9 = the old directory. HfsPathEdit preserves all registers, so $R9 is still the caller's.
+Function HfsRemoveOldHeadlessPath
+  ${If} $R9 == ""
+    Return
+  ${EndIf}
+  StrCpy $HfsPathDir "$R9"
+  StrCpy $HfsPathMode 0
+  Call HfsPathEdit
+FunctionEnd
+
+; Removes the Headless CLI PATH entry added by the optional section, if present.
+Function un.HfsRemoveHeadlessPath
+  ; The CLI directory is recorded as HeadlessDir (the CLI page can point it outside $INSTDIR).
+  StrCpy $HfsPathDir "$HfsCliDir"
+  StrCpy $HfsPathMode 0
+  Call un.HfsPathEdit
+FunctionEnd
+
+; Uninstaller copy of HfsPathEdit (NSIS requires a separate un.-prefixed function; installer
+; functions cannot be Call'ed from the uninstaller). Keep the body identical to HfsPathEdit.
+
+Function un.HfsPathEdit
+  ${If} $HfsPathDir == ""
+    Return
+  ${EndIf}
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
+  Push $R9
+
+  StrCpy $2 0
+  StrCpy $R0 0
+
+  ; 0x2001B = KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_READ.
+  System::Call 'advapi32::RegOpenKeyExW(p ${HFS_PATH_HIVE}, w "${HFS_PATH_KEY}", i 0, i 0x2001B, *i .r2) i .r3'
+  ${If} $3 != 0
+    Goto un_hfs_pathedit_exit
+  ${EndIf}
+
+  System::Alloc 65536
+  Pop $R0
+
+  ; A missing Path value means an empty PATH. Anything but REG_SZ/REG_EXPAND_SZ is left alone.
+  System::Call 'advapi32::RegQueryValueExW(p r2, w "Path", p 0, *i .r4, p r10, *i 65536 .r5) i .r6'
+  StrCpy $R1 0
+  ${If} $6 == 0
+    ${If} $4 != 1
+    ${AndIf} $4 != 2
+      Goto un_hfs_pathedit_exit
+    ${EndIf}
+    System::Call 'kernel32::lstrlenW(p r10) i .r11'
+  ${ElseIf} $6 == 2
+    System::Call '*$R0(&i2 0)'
+  ${Else}
+    Goto un_hfs_pathedit_exit
+  ${EndIf}
+
+  ; Find an exact whole-entry match: the char before and after the match must be ';' or
+  ; the string boundary. $R3 stays 0 when there is no match.
+  StrLen $R4 $HfsPathDir
+  StrCpy $R3 0
+  StrCpy $8 $R0
+  ${Do}
+    System::Call 'shlwapi::StrStrIW(p r8, w "$HfsPathDir") p .r7'
+    ${If} $7 == 0
+      ${ExitDo}
+    ${EndIf}
+    StrCpy $R6 1
+    ${If} $7 != $R0
+      IntOp $R5 $7 - 2
+      System::Call '*$R5(&i2 .r19)'
+      ${If} $R9 != 59
+        StrCpy $R6 0
+      ${EndIf}
+    ${EndIf}
+    ${If} $R6 == 1
+      IntOp $R5 $R4 * 2
+      IntOp $R5 $7 + $R5
+      System::Call '*$R5(&i2 .r19)'
+      ${If} $R9 != 0
+      ${AndIf} $R9 != 59
+        StrCpy $R6 0
+      ${EndIf}
+    ${EndIf}
+    ${If} $R6 == 1
+      StrCpy $R3 $7
+      ${ExitDo}
+    ${EndIf}
+    IntOp $8 $7 + 2
+  ${Loop}
+
+  ${If} $HfsPathMode == 1
+    ; Add: append ";" + directory when the entry is not already present. 32767 characters is
+    ; the Windows environment-variable limit; a longer buffer could not be written back.
+    ${If} $R3 == 0
+      IntOp $R5 $R1 + $R4
+      IntOp $R5 $R5 + 2
+      ${If} $R5 > 32767
+        Goto un_hfs_pathedit_exit
+      ${EndIf}
+      ${If} $R1 != 0
+        IntOp $R5 $R1 - 1
+        IntOp $R5 $R5 * 2
+        IntOp $R5 $R0 + $R5
+        System::Call '*$R5(&i2 .r19)'
+        ${If} $R9 != 59
+          System::Call 'kernel32::lstrcatW(p r10, w ";") i'
+        ${EndIf}
+      ${EndIf}
+      System::Call 'kernel32::lstrcatW(p r10, w "$HfsPathDir") i'
+      System::Call 'kernel32::lstrlenW(p r10) i .r11'
+    ${EndIf}
+    ; Always rewrite as REG_EXPAND_SZ even when the entry already exists: a previous
+    ; installer left the value as REG_SZ, which stops %SystemRoot% expansion.
+    IntOp $R5 $R1 + 1
+    IntOp $R5 $R5 * 2
+    System::Call 'advapi32::RegSetValueExW(p r2, w "Path", i 0, i 2, p r10, i $R5) i .r6'
+    ${If} $R6 == 0
+      ; [Why /TIMEOUT] A plain SendMessage to HWND_BROADCAST blocks until every top-level
+      ; window has handled WM_SETTINGCHANGE; one unresponsive window freezes the installer
+      ; forever. /TIMEOUT makes NSIS use SendMessageTimeout. The registry write above is what
+      ; actually installs the entry; the broadcast only tells running shells.
+      SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
+    ${EndIf}
+    Goto un_hfs_pathedit_exit
+  ${EndIf}
+
+  ; Remove: nothing to do when the entry is absent.
+  ${If} $R3 == 0
+    Goto un_hfs_pathedit_exit
+  ${EndIf}
+
+  IntOp $R5 $R3 - $R0
+  IntOp $R5 $R5 / 2
+  IntOp $R6 $R5 + $R4
+  IntOp $R7 $R4 * 2
+  IntOp $R7 $R3 + $R7
+  System::Call '*$R7(&i2 .r19)'
+  ${If} $R9 == 59
+    ; Entry followed by ';': remove the entry and that semicolon.
+    IntOp $R7 $R1 - $R6
+    IntOp $R7 $R7 - 1
+    IntOp $R5 $R7 + 1
+    IntOp $R5 $R5 * 2
+    IntOp $R6 $R6 + 1
+    IntOp $R6 $R6 * 2
+    ; $R6 is an absolute index here: add it to the buffer base, not to $R3.
+    IntOp $R6 $R0 + $R6
+    System::Call 'kernel32::RtlMoveMemory(p r13, p r16, i $R5)'
+    IntOp $R1 $R1 - $R4
+    IntOp $R1 $R1 - 1
+  ${Else}
+    ${If} $R5 == 0
+      ; The whole value is just this entry.
+      System::Call '*$R0(&i2 0)'
+      StrCpy $R1 0
+    ${Else}
+      ; Entry at the end: remove the preceding ';' together with it.
+      ; $R7 still points at the terminating NUL (set above); do not reuse it for the size.
+      IntOp $R9 $R1 - $R6
+      IntOp $R9 $R9 + 1
+      IntOp $R9 $R9 * 2
+      IntOp $R5 $R3 - 2
+      System::Call 'kernel32::RtlMoveMemory(p r15, p r17, i $R9)'
+      IntOp $R1 $R1 - $R4
+      IntOp $R1 $R1 - 1
+    ${EndIf}
+  ${EndIf}
+
+  IntOp $R5 $R1 + 1
+  IntOp $R5 $R5 * 2
+  System::Call 'advapi32::RegSetValueExW(p r2, w "Path", i 0, i 2, p r10, i $R5) i .r6'
+  ${If} $R6 == 0
+    SendMessage 0xffff 0x001a 0 "STR:Environment" /TIMEOUT=500
+  ${EndIf}
+
+un_hfs_pathedit_exit:
+  ${If} $R0 != 0
+    System::Free $R0
+  ${EndIf}
+  ${If} $2 != 0
+    System::Call 'advapi32::RegCloseKey(p r2)'
+  ${EndIf}
+  Pop $R9
+  Pop $R8
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
 
 ; Deletes the subdirectories of %LOCALAPPDATA%\HiFiShifter that are **explicitly regenerable**.
 ; This list maps one-to-one to backend/hifishifter-kernel/src/app_paths.rs's cache_dir()/

@@ -273,6 +273,7 @@ fn tool_availability(kind: TargetKind, transport_control: bool, local_history: b
         "hfs_voicebank_open": unsupported("voicebank is an App-only workflow"),
         "hfs_voicebank_query": unsupported("voicebank is an App-only workflow"),
         "hfs_plan_syllables": unsupported("voicebank planning is an App-only workflow"),
+        "hfs_plan_reference_pitch": unsupported("reference pitch planning is an App-only workflow"),
         "hfs_plan_arrangement": unsupported("arrangement planning is an App-only workflow"),
         "hfs_compare_preview": unsupported("preview compare is an App-only workflow"),
         "hfs_export_audio": supported(json!({
@@ -1649,13 +1650,13 @@ mod tests {
         .is_none());
         assert!(crate::editor::session::mcp_edit::operation_support_failure(
             0,
-            &Operation::SetTempo { points: vec![] },
+            &Operation::SetTempo { points: vec![], bar_offset_sec: None, pickup_beats: None },
             TargetKind::Capture,
         )
         .is_none());
         assert!(crate::editor::session::mcp_edit::operation_support_failure(
             0,
-            &Operation::SetTempo { points: vec![] },
+            &Operation::SetTempo { points: vec![], bar_offset_sec: None, pickup_beats: None },
             TargetKind::AraDocument,
         )
         .is_some());

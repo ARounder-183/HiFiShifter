@@ -25,7 +25,7 @@ HiFiShifter는 그래픽 보컬 편집 및 합성 도구입니다. 멀티트랙 
 
 - **Windows**: NSIS 설치 관리자(`installer`) 또는 포터블 ZIP(`portable`), x86_64와 arm64 아키텍처를 제공합니다. 설치 관리자에는 독립 실행형 앱, VST3/CLAP 플러그인과 공유 모델 라이브러리가 포함됩니다.
 - **macOS**: `macos-universal` 통합 `.pkg`(Intel과 Apple Silicon 공용 단일 파일)로 `/Applications/HiFiShifter.app`, VST3/CLAP 플러그인과 공유 모델 라이브러리를 설치합니다. 마법사에서 필요한 플러그인 형식만 선택할 수 있으며 앱과 모델 라이브러리는 항상 설치됩니다. `/Applications/Uninstall HiFiShifter.app`이 앱·플러그인·모델 라이브러리·캐시를 한 번에 지우고, 같은 `-uninstaller.zip`도 다운로드 페이지에서 받을 수 있습니다 —— 프로젝트, 오디오 파일, 설정은 건드리지 않습니다. 패키지가 서명되지 않아 첫 설치 시 수동으로 허용해야 합니다. "파일이 손상되었습니다"가 표시되면 [사용자 매뉴얼](USERMANUAL_ko.md#1-설치)의 절차를 따르세요.
-- **Linux**: 배포판별 네이티브 패키지(x86_64 / arm64)입니다. Debian/Ubuntu에서는 `.deb`를 `sudo apt install ./hifishifter*.deb`(또는 파일 관리자에서 더블 클릭해 소프트웨어 센터로) 설치하고, Fedora/RHEL에서는 `.rpm`을 `sudo dnf install ./hifishifter*.rpm`으로 설치합니다. 다운로드에는 네 개의 패키지가 들어 있습니다 — `hifishifter`(앱과 데스크톱 항목), `hifishifter-models`(공유 모델 라이브러리), `hifishifter-vst3`, `hifishifter-clap`. 한 번에 모두 설치하면 됩니다. 플러그인은 `/usr/lib/vst3`와 `/usr/lib/clap`에 설치되므로 DAW에서 플러그인을 다시 스캔하세요. 제거는 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`(모델 패키지는 이어서 `apt autoremove`) 또는 해당 `dnf remove`로 합니다. 설정, 프로젝트, 직접 추가한 모델(`~/.local/share/HiFiShifter/models-user`)은 삭제되지 않습니다. 패키지가 없는 배포판에서는 `-portable.tar.xz`를 풀고 `./install-user.sh`를 실행하면 현재 사용자(`~/.local`, `~/.vst3`, `~/.clap`, `--yes`는 무인)에 설치되며 `~/.local/bin/hifishifter-uninstall`로 제거합니다. 안에 있는 AppImage는 단독으로도 실행됩니다. 네이티브 패키지는 의존성을 선언하며, AppImage와 포터블 번들은 호스트의 `webkit2gtk-4.1`이 필요합니다(Arch/CachyOS, Ubuntu 24.04+, Fedora 39+, Debian 13+ 등 제공. Ubuntu 22.04는 `webkit2gtk-4.0`만 있어 미지원).
+- **Linux**: 배포판별 네이티브 패키지(x86_64 / arm64)입니다. Debian/Ubuntu에서는 `.deb`를 `sudo apt install ./hifishifter*.deb`(또는 파일 관리자에서 더블 클릭해 소프트웨어 센터로) 설치하고, Fedora/RHEL에서는 `.rpm`을 `sudo dnf install ./hifishifter*.rpm`으로 설치합니다. 다운로드에는 다섯 개의 패키지가 들어 있습니다 — `hifishifter`(앱과 데스크톱 항목), `hifishifter-models`(공유 모델 라이브러리), `hifishifter-vst3`, `hifishifter-clap`, `hifs`(선택 사항인 헤드리스 CLI(Headless CLI) 명령줄, 명령 이름 `hifs`). 한 번에 모두 설치하면 됩니다. 플러그인은 `/usr/lib/vst3`와 `/usr/lib/clap`에 설치되므로 DAW에서 플러그인을 다시 스캔하세요. 제거는 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`(모델 패키지는 이어서 `apt autoremove`) 또는 해당 `dnf remove`로 합니다. 설정, 프로젝트, 직접 추가한 모델(`~/.local/share/HiFiShifter/models-user`)은 삭제되지 않습니다. 패키지가 없는 배포판에서는 `-portable.tar.xz`를 풀고 `./install-user.sh`를 실행하면 현재 사용자(`~/.local`, `~/.vst3`, `~/.clap`, `--yes`는 무인)에 설치되며 `~/.local/bin/hifishifter-uninstall`로 제거합니다. 안에 있는 AppImage는 단독으로도 실행됩니다. 네이티브 패키지는 의존성을 선언하며, AppImage와 포터블 번들은 호스트의 `webkit2gtk-4.1`이 필요합니다(Arch/CachyOS, Ubuntu 24.04+, Fedora 39+, Debian 13+ 등 제공. Ubuntu 22.04는 `webkit2gtk-4.0`만 있어 미지원).
 
 **VST3 ARA 플러그인과 CLAP 플러그인**: 세 플랫폼 모두 두 가지 형태가 있습니다. REAPER에서는 VST3 플러그인을 ARA 임베디드 인터페이스로 사용하고(현재 REAPER에서만 검증), CLAP 플러그인은 일반 인서트 이펙트로 사용할 수 있습니다. 설치 방법, 실행 종속성과 사용 제한은 사용자 매뉴얼의 [플러그인](USERMANUAL_ko.md#8-vst3-ara-플러그인과-clap-플러그인-reaper) 장을 참고하세요.
 
@@ -234,7 +234,7 @@ cargo tauri build --bundles appimage -- --no-default-features --features onnx  #
 .\build.bat -Target Plugin
 ```
 
-AppImage 에 포함할 내용은 `scripts/build/linux-appimage.sh` 한 곳에서 결정됩니다(CI 와 로컬 공통). 호스트가 제공해야 하는 라이브러리(WebKitGTK / GStreamer / GL / Wayland)를 번들에서 제거하고, `ldd` 로 실행 파일이 실제로 호스트의 사본을 참조하는지 검증한 뒤, 다시 패키징하고 헤드리스 기동 스모크 테스트를 수행합니다. 개별 단계는 `bash scripts/build/linux-appimage.sh package <tauri-release-dir>`(또는 `verify <AppDir>`)로 실행할 수 있습니다.
+AppImage 에 포함할 내용은 `scripts/build/linux-appimage.sh` 한 곳에서 결정됩니다(CI 와 로컬 공통). 호스트가 제공해야 하는 라이브러리(WebKitGTK / GStreamer / GL / Wayland)를 번들에서 제거하고, `ldd` 로 실행 파일이 실제로 호스트의 사본을 참조하는지 검증한 뒤, 다시 패키징하고 헤드리스 CLI 기동 스모크 테스트를 수행합니다. 개별 단계는 `bash scripts/build/linux-appimage.sh package <tauri-release-dir>`(또는 `verify <AppDir>`)로 실행할 수 있습니다.
 
 `build.bat`을 두 번 클릭하면 App과 VST3를 한 번에 빌드합니다. 사용 가능한 옵션은 `scripts/build/build.ps1`을 참고하세요.
 
@@ -322,6 +322,12 @@ ONNX Runtime 바이너리는 ort crate의 `download-binaries` 기능으로 빌�
 ## 문서
 
 - 사용자 매뉴얼: [简体中文](../../docs/i18n/USERMANUAL.md) · [繁體中文](USERMANUAL_zh-TW.md) · [English](USERMANUAL_en.md) · [日本語](USERMANUAL_ja.md) · [한국어](USERMANUAL_ko.md)
+
+스크립트 및 자동화용:
+
+- 헤드리스 CLI(`hifs`): [docs/headless-cli.md](../../docs/headless-cli.md)
+- 헤드리스 CLI 스크립트 가이드: [docs/headless-scripting.md](../../docs/headless-scripting.md)
+- Headless Agent 프로토콜: [docs/headless-agent-protocol.md](../../docs/headless-agent-protocol.md)
 
 개발자용:
 

@@ -9,6 +9,8 @@ Linux 主安装路径：用 `nfpm` 把一次构建的产物打成四个包，两
 | `hifishifter-vst3`   | `/usr/lib/vst3/HiFiShifter.vst3/`（bundle 内只留 `models.json`）                                                                                    | `hifishifter-models`                                        |
 | `hifishifter-clap`   | `/usr/lib/clap/HiFiShifter.clap` + 同级 `HiFiShifter-resources/`                                                                                    | `hifishifter-models`                                        |
 
+`hifishifter` 包还安装 `/usr/share/metainfo/com.arounder.hifishifter.metainfo.xml`（AppStream 1.0）：GNOME Software / KDE Discover 的摘要、许可证与版本历史来自它，appimagetool 也在 repack 时校验它。版本号与 `tauri.conf.json` 同源（`scripts/release/version-sources.json` 跟踪）。
+
 ## 为什么是 nfpm
 
 一份 YAML 同时产出 `.deb` 与 `.rpm`，包括**在 x86_64 runner 上产 aarch64 的 rpm** —— 用

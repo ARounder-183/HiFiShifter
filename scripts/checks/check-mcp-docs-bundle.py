@@ -303,6 +303,7 @@ def check_artifact_assertions() -> None:
     installer = code_only_powershell(read(CHECK_INSTALLER))
     for needle in (
         "docs\\mcp.md",
+        "docs\\headless-agent-protocol.md",
         "docs\\schemas\\mcp-tools.schema.json",
         "skills\\hfs-use\\SKILL.md",
     ):
@@ -328,7 +329,7 @@ def check_artifact_assertions() -> None:
         "usr/lib/HiFiShifter/docs/mcp.md",
         "usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json",
         "usr/lib/HiFiShifter/skills/hfs-use/SKILL.md",
-        "usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py",
+        "usr/lib/HiFiShifter/skills/hfs-use/voicebank-production/prepare_voicebank.py",
         "Applications/HiFiShifter.app/Contents/Resources/docs/mcp.md",
         "Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/SKILL.md",
     )

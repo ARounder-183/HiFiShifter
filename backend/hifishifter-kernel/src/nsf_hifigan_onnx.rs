@@ -185,9 +185,9 @@ fn ensure_ort_init() -> Result<(), String> {
             return Err(format!("failed to create ORT environment: {e}"));
         }
 
-        log::warn!("[ort] initialized: {}", ort::info());
+        log::info!("[ort] initialized: {}", ort::info());
         let providers = crate::vocoder_ort_session::diagnose_available_providers();
-        log::warn!("[ort] available providers: {providers:?}");
+        log::info!("[ort] available providers: {providers:?}");
         Ok(())
     }) {
         Ok(()) => Ok(()),

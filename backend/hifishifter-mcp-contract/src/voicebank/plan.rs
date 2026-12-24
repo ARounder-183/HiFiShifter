@@ -32,6 +32,9 @@ pub struct PlanUnitInput {
 
     pub unit_id: String,
     pub candidate_id: String,
+    /// Optional display text for this unit; echoed for audit only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyric: Option<String>,
     /// Project-time vowel anchor (`A`) (or transition boundary anchor).
     pub anchor_sec: f64,
     /// Project-time release end (`E`).
@@ -360,6 +363,7 @@ impl PlanOperation {
                 transform: CurveTransform::ShiftToNote {
                     target_midi: *target_pitch_midi,
                 },
+                include_unvoiced: false,
             },
             PlanOperation::TransformContour {
                 track_id,
@@ -376,6 +380,7 @@ impl PlanOperation {
                 transform: CurveTransform::Contour {
                     points: points.clone(),
                 },
+                include_unvoiced: false,
             },
             PlanOperation::RemoveClip { clip_id, .. } => Operation::RemoveClip {
                 clip_id: clip_id.clone(),
@@ -419,6 +424,9 @@ pub struct UnitPlan {
     pub object_id: String,
     pub candidate_kind: CandidateKind,
     pub reading: String,
+    /// Optional caller-supplied display lyric echoed from the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyric: Option<String>,
     pub media_rel_path: String,
     pub content_sha256: String,
     pub review_state: ReviewState,
@@ -1112,6 +1120,7 @@ fn base_unit_fields(
     UnitPlan {
         unit_id: unit.unit_id.clone(),
         unit_index,
+        lyric: unit.lyric.clone(),
         requested_candidate_id: unit.candidate_id.clone(),
         candidate_id: candidate
             .map(|candidate| candidate.candidate_id.clone())
@@ -4018,16 +4027,18 @@ pub fn plan_arrangement(input: &PlanSyllablesInput) -> Result<PlanSyllablesOutpu
             let id = cut
                 .candidate_id
                 .as_ref()
-                .ok_or_else(|| invalid("missing WAV path"))?;
+                .ok_or_else(|| invalid("missing fragment path"))?;
             if files.contains_key(id) {
                 continue;
             }
             let path = std::path::Path::new(id);
             if !path.is_absolute() || !path.is_file() {
-                return Err(invalid("path must be an existing absolute WAV file"));
+                return Err(invalid(
+                    "path must be an existing absolute decodable audio file",
+                ));
             }
-            let info = super::validate::read_wav_info(path)
-                .map_err(|e| invalid(&format!("cannot read WAV {id}: {e}")))?;
+            let info = super::validate::read_audio_info(path)
+                .map_err(|e| invalid(&format!("cannot read audio {id}: {e}")))?;
             let hash = sha256_file(path).map_err(|e| {
                 VoicebankError::new(
                     VoicebankErrorCode::IoError,
@@ -4551,6 +4562,7 @@ impl From<&crate::contract::SyllablePlanUnit> for PlanUnitInput {
             expression: unit.expression.clone(),
             unit_id: unit.unit_id.clone(),
             candidate_id: unit.candidate_id.clone(),
+            lyric: unit.lyric.clone(),
             anchor_sec: unit.anchor_sec.unwrap_or(f64::NAN),
             end_sec: unit.end_sec.unwrap_or(f64::NAN),
             stable_vowel_region_sec: unit.stable_vowel_region_sec,

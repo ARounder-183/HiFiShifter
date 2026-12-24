@@ -17,7 +17,7 @@ HiFiShifterは、グラフィカルなボーカル編集・合成ツールです
     1. ターミナルで `xattr -cr /Applications/HiFiShifter.app` を実行します；
     2. `システム設定` -> `プライバシーとセキュリティ` -> `このまま開く` をクリックして、アプリの実行を許可します。
 
-- Linux版はディストリビューションごとのネイティブパッケージを提供します。Debian/Ubuntu は `.deb`（`sudo apt install ./hifishifter*.deb`、またはソフトウェアセンターでダブルクリック）、Fedora/RHEL は `.rpm`（`sudo dnf install ./hifishifter*.rpm`）を使います。ダウンロードには 4 つのパッケージが入っています —— `hifishifter`（本体とデスクトップ項目）、`hifishifter-models`（共有モデルライブラリ）、`hifishifter-vst3`、`hifishifter-clap`。まとめてインストールしてください。プラグインは `/usr/lib/vst3` と `/usr/lib/clap` に入るので、DAW で再スキャンします。削除は `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（モデルは続けて `apt autoremove`）または対応する `dnf remove` です。設定・プロジェクト・ご自身で追加したモデル（`~/.local/share/HiFiShifter/models-user`）は削除されません。パッケージがないディストリビューションでは、`-portable.tar.xz` を展開して `./install-user.sh` を実行してください（`--yes` で無人、`--prefix=<ディレクトリ>` でインストール先を変更）。現在のユーザー向け（`~/.local`、`~/.vst3`、`~/.clap`）にインストールされ、`~/.local/bin/hifishifter-uninstall` で削除できます。中の AppImage は単体でも実行できます。ネイティブパッケージは依存関係を宣言し、AppImage とポータブルバンドルはシステムの **WebKitGTK 4.1** を必要とします（下記「WebView について」参照）。
+- Linux版はディストリビューションごとのネイティブパッケージを提供します。Debian/Ubuntu は `.deb`（`sudo apt install ./hifishifter*.deb`、またはソフトウェアセンターでダブルクリック）、Fedora/RHEL は `.rpm`（`sudo dnf install ./hifishifter*.rpm`）を使います。ダウンロードには 5 つのパッケージが入っています —— `hifishifter`（本体とデスクトップ項目）、`hifishifter-models`（共有モデルライブラリ）、`hifishifter-vst3`、`hifishifter-clap`、`hifs`（オプションのヘッドレス CLI、コマンド名 `hifs`）。まとめてインストールしてください。プラグインは `/usr/lib/vst3` と `/usr/lib/clap` に入るので、DAW で再スキャンします。削除は `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（モデルは続けて `apt autoremove`）または対応する `dnf remove` です。設定・プロジェクト・ご自身で追加したモデル（`~/.local/share/HiFiShifter/models-user`）は削除されません。パッケージがないディストリビューションでは、`-portable.tar.xz` を展開して `./install-user.sh` を実行してください（`--yes` で無人、`--prefix=<ディレクトリ>` でインストール先を変更）。現在のユーザー向け（`~/.local`、`~/.vst3`、`~/.clap`）にインストールされ、`~/.local/bin/hifishifter-uninstall` で削除できます。中の AppImage は単体でも実行できます。ネイティブパッケージは依存関係を宣言し、AppImage とポータブルバンドルはシステムの **WebKitGTK 4.1** を必要とします（下記「WebView について」参照）。
 
 **GPUアクセラレーションについて**：HiFiShifterは各プラットフォーム向けに複数のGPUアクセラレーションオプションを提供しています：
 
@@ -1085,3 +1085,5 @@ HiFiShifter のスタンドアロン App はローカル MCP サーバーとし�
 - **プロジェクトまたはインスタンスが見つからない**：そのプロジェクトの MCP が有効か確認し、`--mcp-project=<プロジェクト名またはパス>` で正確に指定してください。一致しなければ他のインスタンスには接続しません。
 - **プレビューやエクスポートに失敗する**：出力先フォルダーを「アクセス許可フォルダー」に追加するか、許可済み／専用の出力先を使ってください。既存ファイルには「既存ファイルの上書きを許可」と明示的な上書き指定が必要です。
 - **エージェントがガイドを読めない**：`hfs_get_guide(topic="start")` を呼ばせるか、ダイアログの「MCP ドキュメントを開く」を使ってください。ガイドとスクリプトはインストーラーに同梱されます。
+
+App を開いていないときは、ヘッドレス CLI（Headless CLI）`hifs` も使えます：[docs/headless-cli.md](../../docs/headless-cli.md)。

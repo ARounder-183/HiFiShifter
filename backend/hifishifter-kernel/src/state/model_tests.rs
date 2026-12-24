@@ -489,6 +489,77 @@ fn pack_and_explode_clips_into_takes_roundtrip_geometry() {
 
 /// "将 Take 展开为独立音频块"向下展开回归：第 idx 个 Take 放到源轨道
 /// 可视顺序下方第 idx 行；下方没有现成轨道时克隆源轨道设置新建。
+/// R2-07: candidate takes of different durations must keep their own source
+/// window through pack, load-boundary normalization and explode.
+#[test]
+fn candidate_take_windows_survive_pack_and_load_normalization() {
+    let mut tl = TimelineState::default();
+    let track_id = tl.tracks[0].id.clone();
+    let durations = [1.352_f64, 1.263, 0.719, 1.1425];
+    let mut ids = Vec::new();
+    for (index, duration) in durations.iter().enumerate() {
+        let id = tl.add_clip(
+            Some(track_id.clone()),
+            Some(format!("Take{}", index + 1)),
+            Some(0.0),
+            Some(*duration),
+            None,
+        );
+        let clip = tl.clips.iter_mut().find(|c| c.id == id).unwrap();
+        clip.duration_sec = Some(*duration);
+        clip.source_start_sec = 0.0;
+        clip.source_end_sec = *duration;
+        clip.loop_enabled = false;
+        clip.sync_take_from_flat();
+        ids.push(id);
+    }
+
+    let packed = tl.pack_clips_into_takes(&ids).unwrap();
+    {
+        let clip = tl.clips.iter().find(|c| c.id == packed).unwrap();
+        assert_eq!(clip.takes.len(), 4);
+        assert!((clip.length_sec - durations[0]).abs() < 1e-9);
+        for (index, take) in clip.takes.iter().enumerate() {
+            assert!(
+                (take.source_end_sec - durations[index]).abs() < 1e-9,
+                "take {index} window must be its own duration, got {}",
+                take.source_end_sec
+            );
+        }
+    }
+
+    let mut normalized = tl.clone();
+    for clip in &mut normalized.clips {
+        crate::state::normalize_nonloop_source_window(clip);
+        crate::state::normalize_nonloop_all_take_windows(clip);
+    }
+    {
+        let clip = normalized.clips.iter().find(|c| c.id == packed).unwrap();
+        for (index, take) in clip.takes.iter().enumerate() {
+            assert!(
+                (take.source_end_sec - durations[index]).abs() < 1e-9,
+                "load normalization must keep take {index} at {}, got {}",
+                durations[index],
+                take.source_end_sec
+            );
+        }
+    }
+
+    let exploded = normalized.explode_clip_takes(&packed);
+    assert_eq!(exploded.len(), 4);
+    for (index, id) in exploded.iter().enumerate() {
+        let clip = normalized.clips.iter().find(|c| c.id == *id).unwrap();
+        assert!(
+            (clip.length_sec - durations[index]).abs() < 1e-6,
+            "exploded clip {index} length {} != {}",
+            clip.length_sec,
+            durations[index]
+        );
+        let take = &clip.takes[0];
+        assert!((take.source_end_sec - durations[index]).abs() < 1e-9);
+    }
+}
+
 #[test]
 fn explode_clip_takes_places_takes_downward_across_tracks() {
     let mut tl = TimelineState::default();

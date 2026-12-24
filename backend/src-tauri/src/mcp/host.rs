@@ -1,107 +1,146 @@
-//! Runtime host abstraction decoupling the MCP state machine from `tauri::AppHandle`.
-//!
-//! Production executes against [`TauriRuntimeHost`], while deterministic end-to-end
-//! tests execute the exact same `editor::execute_with_host` state machine against
-//! [`HeadlessMcpHost`] without spawning a WebView window.
+//! App-side `EditorHost` adapter: bridges the shared editor service to
+//! `AppState` and the Tauri event loop. The headless crate implements the same
+//! trait without Tauri.
 
-use super::{draft::Failure, McpControl};
-use crate::state::AppState;
+use super::draft::Failure;
+use hifishifter_editor_service::control::McpControl;
+use hifishifter_editor_service::host::{EditorHost, HistoryJumpOutcome};
+use hifishifter_kernel::config::UiSettings;
+use hifishifter_kernel::models::ProjectMetaPayload;
+use hifishifter_kernel::project::ProjectFile;
+use hifishifter_kernel::state::{
+    HistoryJumpIntent, HistoryOp, HistorySource, ProjectState, TimelineHistory, TimelineState,
+};
 use hifishifter_mcp::{ProjectAction, TransportAction, TransportRequest, ViewRequest};
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::path::Path;
 use tauri::{Emitter, Manager};
 
-pub(super) trait McpRuntimeHost: Sync {
-    fn state(&self) -> &AppState;
-    fn control(&self) -> &McpControl;
-    fn session_id(&self) -> &str {
-        super::DEFAULT_SESSION_ID
-    }
-    fn guide_root(&self) -> Option<String> {
-        None
-    }
-    fn session(&self) -> std::sync::Arc<super::McpSession> {
-        self.control().session(self.session_id())
-    }
-    fn notify_project_changed(&self, revision: &str);
-    fn notify_notebook_changed(&self, revision: &str);
-    fn schedule_pitch_analysis(&self, root_track_id: &str);
-    /// Submit missing per-clip analysis jobs to the audio worker (not just
-    /// synchronous cache-to-root assembly). Used by the wait barrier's opt-in
-    /// `trigger_analysis`; ordinary edits already enqueue via UpdateTimeline.
-    fn request_clip_pitch_analysis(&self);
-    fn ensure_render(&self) {}
-    fn request_view(&self, request: ViewRequest) -> Value;
-    fn transport(&self, request: &TransportRequest) -> Value;
-    fn playback_state(&self) -> Result<Value, Failure>;
-    /// Execute an active-project lifecycle action. The default implementation
-    /// is for lightweight test hosts; the App host overrides it.
-    fn project_action(&self, _action: &ProjectAction) -> Result<Value, Failure> {
-        Err(Failure::new(
-            "INVALID_ARGUMENT",
-            "project lifecycle actions are unavailable in this host",
-        ))
-    }
-}
-
-pub(super) struct TauriRuntimeHost<'a> {
+pub(crate) struct TauriRuntimeHost<'a> {
     pub app: &'a tauri::AppHandle,
     pub session_id: &'a str,
 }
 
 impl<'a> TauriRuntimeHost<'a> {
-    pub(super) fn new(app: &'a tauri::AppHandle, session_id: &'a str) -> Self {
+    pub(crate) fn new(app: &'a tauri::AppHandle, session_id: &'a str) -> Self {
         Self { app, session_id }
+    }
+
+    fn app_state(&self) -> &crate::state::AppState {
+        self.app.state::<crate::state::AppState>().inner()
     }
 }
 
-impl McpRuntimeHost for TauriRuntimeHost<'_> {
-    fn state(&self) -> &AppState {
-        self.app.state::<AppState>().inner()
+impl EditorHost for TauriRuntimeHost<'_> {
+    fn timeline(&self) -> &Mutex<TimelineState> {
+        &self.app_state().timeline
     }
-
+    fn timeline_history(&self) -> &Mutex<TimelineHistory> {
+        &self.app_state().timeline_history
+    }
+    fn project(&self) -> &Mutex<ProjectState> {
+        &self.app_state().project
+    }
+    fn ui_settings(&self) -> Arc<UiSettings> {
+        self.app_state().ui_settings_snapshot()
+    }
+    fn project_meta_payload(&self) -> ProjectMetaPayload {
+        self.app_state().project_meta_payload()
+    }
+    fn timeline_version(&self) -> u64 {
+        self.app_state().timeline_version.load(Ordering::Acquire)
+    }
+    fn param_curve_revision(&self) -> u64 {
+        self.app_state().param_curve_revision.load(Ordering::Acquire)
+    }
+    fn bump_timeline_version(&self) -> u64 {
+        self.app_state().bump_timeline_version()
+    }
+    fn mark_project_dirty(&self) {
+        self.app_state().mark_project_dirty_and_retitle();
+    }
+    fn history_state_json(&self) -> Value {
+        self.app_state().history_state_json()
+    }
+    fn set_history_position_guarded(
+        &self,
+        target: usize,
+        intent: HistoryJumpIntent,
+        expected: Option<(&str, &str)>,
+    ) -> HistoryJumpOutcome {
+        let (_payload, outcome) = self
+            .app_state()
+            .set_history_position_guarded(target, intent, expected);
+        match outcome {
+            HistoryJumpOutcome::Applied { .. } => HistoryJumpOutcome::Applied {
+                revision: super::editor::current_revision(
+                    self,
+                    &self.control().instance_id,
+                ),
+            },
+            other => other,
+        }
+    }
+    fn checkpoint_timeline_with_source(
+        &self,
+        snapshot: &TimelineState,
+        op: HistoryOp,
+        source: HistorySource,
+        detail_label: Option<String>,
+    ) {
+        self.app_state()
+            .checkpoint_timeline_with_source(snapshot, op, source, detail_label);
+    }
+    fn suppress_checkpoints(&self) -> bool {
+        self.app_state().suppress_checkpoints.load(Ordering::Acquire)
+    }
+    fn sync_project_record_from_tempo_map(&self, tl: &mut TimelineState, p: &mut ProjectState) {
+        self.app_state().sync_project_record_from_tempo_map(tl, p);
+    }
+    fn audio_engine_update_timeline(&self, tl: &TimelineState) {
+        self.app_state().audio_engine.update_timeline(tl.clone());
+    }
     fn control(&self) -> &McpControl {
         self.app.state::<McpControl>().inner()
     }
-
     fn session_id(&self) -> &str {
         self.session_id
     }
-
     fn guide_root(&self) -> Option<String> {
         super::guide_root(self.app)
     }
-
     fn notify_project_changed(&self, revision: &str) {
         let _ = self
             .app
             .emit("mcp_project_changed", json!({ "revision": revision }));
         crate::commands::playback::request_background_render(self.app);
-        let _ = super::sync_discovery_record(self.state(), self.control());
+        let _ = super::sync_discovery_record(self.app_state(), self.control());
     }
-
     fn notify_notebook_changed(&self, revision: &str) {
         let _ = self.app.emit(
             "mcp_project_changed",
             json!({ "revision": revision, "notebook": true }),
         );
-        let _ = super::sync_discovery_record(self.state(), self.control());
+        let _ = super::sync_discovery_record(self.app_state(), self.control());
     }
-
-    fn ensure_render(&self) {
+    fn ensure_render(
+        &self,
+        _cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<hifishifter_kernel::clip_render::ClipRenderReport, Failure> {
         crate::commands::playback::ensure_render_pass_running(self.app);
+        Ok(hifishifter_kernel::clip_render::ClipRenderReport::default())
     }
     fn schedule_pitch_analysis(&self, root_track_id: &str) {
-        crate::pitch_analysis::maybe_schedule_pitch_orig(&self.state().timeline, root_track_id);
+        crate::pitch_analysis::maybe_schedule_pitch_orig(&self.app_state().timeline, root_track_id);
     }
-
     fn request_clip_pitch_analysis(&self) {
-        self.state().audio_engine.schedule_pitch_analysis();
+        self.app_state().audio_engine.schedule_pitch_analysis();
     }
-
     fn request_view(&self, request: ViewRequest) -> Value {
         super::request_view(self.app, request)
     }
-
     fn transport(&self, request: &TransportRequest) -> Value {
         match request.action {
             TransportAction::Play => {
@@ -127,14 +166,23 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
             ),
         }
     }
-
     fn playback_state(&self) -> Result<Value, Failure> {
         serde_json::to_value(crate::commands::playback_commands::get_playback_state(
             self.app.state(),
         ))
         .map_err(|e| Failure::new("SERIALIZATION_FAILED", e.to_string()))
     }
-
+    fn onnx_status(&self) -> Value {
+        serde_json::to_value(crate::commands::onnx_status_commands::get_onnx_status())
+            .unwrap_or(Value::Null)
+    }
+    fn vslib_status(&self) -> Value {
+        serde_json::to_value(crate::commands::onnx_status_commands::get_vslib_status())
+            .unwrap_or(Value::Null)
+    }
+    fn build_project_file_snapshot(&self, path: &Path, name: &str) -> ProjectFile {
+        crate::commands::project::build_project_file_snapshot(self.app_state(), path, name)
+    }
     fn project_action(&self, action: &ProjectAction) -> Result<Value, Failure> {
         let window = self
             .app
@@ -171,9 +219,7 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
                     "ok": true,
                     "action": "status",
                     "project": state.project_meta_payload(),
-                    "revision": super::editor::current_revision(
-                        &state,
-                        &self.control().instance_id,
+                    "revision": super::editor::current_revision(self, &self.control().instance_id,
                     ),
                 }))
             }
@@ -181,9 +227,7 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
                 require_clean(*discard_unsaved)?;
                 let state = self.app.state::<crate::state::AppState>();
                 let payload = crate::commands::project::new_project(state, window);
-                let revision = super::editor::current_revision(
-                    &self.app.state::<crate::state::AppState>(),
-                    &self.control().instance_id,
+                let revision = super::editor::current_revision(self, &self.control().instance_id,
                 );
                 self.notify_project_changed(&revision);
                 Ok(json!({
@@ -200,14 +244,13 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
                 discard_unsaved,
             } => {
                 require_clean(*discard_unsaved)?;
-                let state = self.app.state::<crate::state::AppState>();
                 let control = self.control();
                 let allowed =
-                    super::path_safety::ensure_allowed_read(&state, control, path, "project path")?;
+                    super::path_safety::ensure_allowed_read(self, control, path, "project path")?;
                 let payload = crate::commands::project::open_project(
                     self.app.state::<crate::state::AppState>(),
                     window,
-                    super::path_safety::path_string(&allowed),
+                    allowed.display().to_string(),
                     *force,
                 );
                 if let Some(error) = payload.error {
@@ -227,18 +270,39 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
                         "next_action": "Ask the user to confirm opening a newer project version, then retry with force=true."
                     })));
                 }
-                let revision = super::editor::current_revision(
-                    &self.app.state::<crate::state::AppState>(),
-                    &self.control().instance_id,
+                let revision = super::editor::current_revision(self, &self.control().instance_id,
                 );
                 self.notify_project_changed(&revision);
                 Ok(json!({
                     "ok": true,
                     "action": "open",
                     "revision": revision,
-                    "path": super::path_safety::path_string(&allowed),
+                    "path": allowed.display(),
                     "project": self.app.state::<crate::state::AppState>().project_meta_payload(),
                     "missing_files": payload.timeline.missing_files,
+                }))
+            }
+            ProjectAction::Rename { name } => {
+                let name = name.trim();
+                if name.is_empty() || name.chars().count() > 200 {
+                    return Err(Failure::new(
+                        hifishifter_mcp::McpErrorCode::InvalidArgument.as_str(),
+                        "project name must contain 1..200 characters",
+                    ));
+                }
+                let state = self.app.state::<crate::state::AppState>();
+                {
+                    let mut project = state.project.lock().unwrap_or_else(|e| e.into_inner());
+                    project.name = name.to_string();
+                }
+                state.mark_project_dirty_and_retitle();
+                let revision = super::editor::current_revision(self, &self.control().instance_id);
+                self.notify_project_changed(&revision);
+                Ok(json!({
+                    "ok": true,
+                    "action": "rename",
+                    "revision": revision,
+                    "project": state.project_meta_payload(),
                 }))
             }
             ProjectAction::Save => {
@@ -268,9 +332,7 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
                 if result.get("ok").and_then(Value::as_bool) != Some(true) {
                     return Err(project_value_failure("save project", &result));
                 }
-                let revision = super::editor::current_revision(
-                    &self.app.state::<crate::state::AppState>(),
-                    &self.control().instance_id,
+                let revision = super::editor::current_revision(self, &self.control().instance_id,
                 );
                 self.notify_project_changed(&revision);
                 Ok(json!({
@@ -283,11 +345,8 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
             }
             ProjectAction::SaveAs { path, overwrite } => {
                 let overwrite = overwrite.unwrap_or(false);
-                let state = self.app.state::<crate::state::AppState>();
                 let control = self.control();
-                let allowed = super::path_safety::ensure_allowed_output(
-                    &state,
-                    control,
+                let allowed = super::path_safety::ensure_allowed_output(self, control,
                     path,
                     "project path",
                     overwrite,
@@ -295,7 +354,7 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
                 let result = crate::commands::project::save_project_to_path(
                     self.app.state::<crate::state::AppState>(),
                     window,
-                    super::path_safety::path_string(&allowed),
+                    allowed.display().to_string(),
                     None,
                     Some(overwrite),
                     None,
@@ -303,16 +362,14 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
                 if result.get("ok").and_then(Value::as_bool) != Some(true) {
                     return Err(project_value_failure("save project as", &result));
                 }
-                let revision = super::editor::current_revision(
-                    &self.app.state::<crate::state::AppState>(),
-                    &self.control().instance_id,
+                let revision = super::editor::current_revision(self, &self.control().instance_id,
                 );
                 self.notify_project_changed(&revision);
                 Ok(json!({
                     "ok": true,
                     "action": "save_as",
                     "revision": revision,
-                    "path": super::path_safety::path_string(&allowed),
+                    "path": allowed.display(),
                     "project": self.app.state::<crate::state::AppState>().project_meta_payload(),
                 }))
             }
@@ -321,14 +378,13 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
                 place_at_playhead,
                 import_tempo_map,
             } => {
-                let state = self.app.state::<crate::state::AppState>();
                 let control = self.control();
                 let allowed =
-                    super::path_safety::ensure_allowed_read(&state, control, path, "project path")?;
+                    super::path_safety::ensure_allowed_read(self, control, path, "project path")?;
                 let result = crate::commands::project_import::import_project(
                     self.app.state::<crate::state::AppState>(),
                     window,
-                    super::path_safety::path_string(&allowed),
+                    allowed.display().to_string(),
                     *place_at_playhead,
                     *import_tempo_map,
                     hifishifter_kernel::state::HistorySource::Agent,
@@ -337,16 +393,14 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
                 if result.get("ok").and_then(Value::as_bool) != Some(true) {
                     return Err(project_value_failure("import project", &result));
                 }
-                let revision = super::editor::current_revision(
-                    &self.app.state::<crate::state::AppState>(),
-                    &self.control().instance_id,
+                let revision = super::editor::current_revision(self, &self.control().instance_id,
                 );
                 self.notify_project_changed(&revision);
                 Ok(json!({
                     "ok": true,
                     "action": "import",
                     "revision": revision,
-                    "path": super::path_safety::path_string(&allowed),
+                    "path": allowed.display(),
                     "imported_track_count": result.get("importedTrackCount").cloned().unwrap_or(Value::Null),
                     "imported_clip_count": result.get("importedClipCount").cloned().unwrap_or(Value::Null),
                     "project": self.app.state::<crate::state::AppState>().project_meta_payload(),
@@ -356,9 +410,7 @@ impl McpRuntimeHost for TauriRuntimeHost<'_> {
                 require_clean(*discard_unsaved)?;
                 let state = self.app.state::<crate::state::AppState>();
                 let payload = crate::commands::project::new_project(state, window);
-                let revision = super::editor::current_revision(
-                    &self.app.state::<crate::state::AppState>(),
-                    &self.control().instance_id,
+                let revision = super::editor::current_revision(self, &self.control().instance_id,
                 );
                 self.notify_project_changed(&revision);
                 Ok(json!({
@@ -386,9 +438,10 @@ fn project_value_failure(operation: &str, value: &Value) -> Failure {
     .with_details(value.clone())
 }
 
+
 #[cfg(test)]
-pub(super) struct HeadlessMcpHost {
-    pub app_state: AppState,
+pub(crate) struct HeadlessMcpHost {
+    pub app_state: crate::state::AppState,
     pub mcp_control: McpControl,
     pub session_id: String,
     pub notifications: std::sync::Mutex<Vec<String>>,
@@ -401,7 +454,7 @@ pub(super) struct HeadlessMcpHost {
 impl Default for HeadlessMcpHost {
     fn default() -> Self {
         Self {
-            app_state: AppState::default(),
+            app_state: crate::state::AppState::default(),
             mcp_control: McpControl::default(),
             session_id: super::DEFAULT_SESSION_ID.to_owned(),
             notifications: std::sync::Mutex::new(Vec::new()),
@@ -422,45 +475,103 @@ impl Default for HeadlessMcpHost {
 }
 
 #[cfg(test)]
-impl McpRuntimeHost for HeadlessMcpHost {
-    fn state(&self) -> &AppState {
-        &self.app_state
+impl EditorHost for HeadlessMcpHost {
+    fn timeline(&self) -> &Mutex<TimelineState> {
+        &self.app_state.timeline
     }
-
+    fn timeline_history(&self) -> &Mutex<TimelineHistory> {
+        &self.app_state.timeline_history
+    }
+    fn project(&self) -> &Mutex<ProjectState> {
+        &self.app_state.project
+    }
+    fn ui_settings(&self) -> Arc<UiSettings> {
+        self.app_state.ui_settings_snapshot()
+    }
+    fn project_meta_payload(&self) -> ProjectMetaPayload {
+        self.app_state.project_meta_payload()
+    }
+    fn timeline_version(&self) -> u64 {
+        self.app_state.timeline_version.load(Ordering::Acquire)
+    }
+    fn param_curve_revision(&self) -> u64 {
+        self.app_state.param_curve_revision.load(Ordering::Acquire)
+    }
+    fn bump_timeline_version(&self) -> u64 {
+        self.app_state.bump_timeline_version()
+    }
+    fn mark_project_dirty(&self) {
+        self.app_state.mark_project_dirty_and_retitle();
+    }
+    fn history_state_json(&self) -> Value {
+        self.app_state.history_state_json()
+    }
+    fn set_history_position_guarded(
+        &self,
+        target: usize,
+        intent: HistoryJumpIntent,
+        expected: Option<(&str, &str)>,
+    ) -> HistoryJumpOutcome {
+        let (_payload, outcome) = self
+            .app_state
+            .set_history_position_guarded(target, intent, expected);
+        match outcome {
+            HistoryJumpOutcome::Applied { .. } => HistoryJumpOutcome::Applied {
+                revision: super::editor::current_revision(
+                    self,
+                    &self.mcp_control.instance_id,
+                ),
+            },
+            other => other,
+        }
+    }
+    fn checkpoint_timeline_with_source(
+        &self,
+        snapshot: &TimelineState,
+        op: HistoryOp,
+        source: HistorySource,
+        detail_label: Option<String>,
+    ) {
+        self.app_state
+            .checkpoint_timeline_with_source(snapshot, op, source, detail_label);
+    }
+    fn suppress_checkpoints(&self) -> bool {
+        self.app_state.suppress_checkpoints.load(Ordering::Acquire)
+    }
+    fn sync_project_record_from_tempo_map(&self, tl: &mut TimelineState, p: &mut ProjectState) {
+        self.app_state.sync_project_record_from_tempo_map(tl, p);
+    }
+    fn audio_engine_update_timeline(&self, tl: &TimelineState) {
+        self.app_state.audio_engine.update_timeline(tl.clone());
+    }
     fn control(&self) -> &McpControl {
         &self.mcp_control
     }
-
     fn session_id(&self) -> &str {
         &self.session_id
     }
-
     fn notify_project_changed(&self, revision: &str) {
         self.notifications
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(revision.to_string());
     }
-
     fn notify_notebook_changed(&self, revision: &str) {
         self.notifications
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(format!("notebook:{revision}"));
     }
-
     fn schedule_pitch_analysis(&self, root_track_id: &str) {
         self.scheduled_roots
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(root_track_id.to_string());
     }
-
     fn request_clip_pitch_analysis(&self) {
         self.clip_pitch_schedule_requests
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
-
     fn request_view(&self, request: ViewRequest) -> Value {
         let mut view = self.last_view.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(id) = request.selected_track_id {
@@ -503,7 +614,6 @@ impl McpRuntimeHost for HeadlessMcpHost {
         }
         view.clone()
     }
-
     fn transport(&self, request: &TransportRequest) -> Value {
         let mut tl = self
             .app_state
@@ -519,7 +629,6 @@ impl McpRuntimeHost for HeadlessMcpHost {
             "playhead_sec": tl.playhead_sec,
         })
     }
-
     fn playback_state(&self) -> Result<Value, Failure> {
         let tl = self
             .app_state
@@ -530,5 +639,22 @@ impl McpRuntimeHost for HeadlessMcpHost {
             "is_playing": false,
             "playhead_sec": tl.playhead_sec,
         }))
+    }
+    fn project_action(&self, _action: &ProjectAction) -> Result<Value, Failure> {
+        Err(Failure::new(
+            "INVALID_ARGUMENT",
+            "project lifecycle actions are unavailable in this host",
+        ))
+    }
+    fn onnx_status(&self) -> Value {
+        serde_json::to_value(crate::commands::onnx_status_commands::get_onnx_status())
+            .unwrap_or(Value::Null)
+    }
+    fn vslib_status(&self) -> Value {
+        serde_json::to_value(crate::commands::onnx_status_commands::get_vslib_status())
+            .unwrap_or(Value::Null)
+    }
+    fn build_project_file_snapshot(&self, path: &Path, name: &str) -> ProjectFile {
+        crate::commands::project::build_project_file_snapshot(&self.app_state, path, name)
     }
 }

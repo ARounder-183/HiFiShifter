@@ -8,10 +8,12 @@ use std::path::Path;
 
 pub mod analysis;
 pub mod dyn_analysis;
+pub mod ensure;
 pub mod schedule;
 pub mod syllable;
 
 // 公开 API — 供 crate 内其他模块使用
+pub use ensure::{ensure_ready_for_root, ensure_ready_for_roots, ReadyStatus};
 pub use schedule::maybe_schedule_pitch_orig;
 
 // DYN（动态）原声电平基线的组装入口。

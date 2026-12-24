@@ -2552,19 +2552,25 @@ export const jaJP = {
         "プラグインを使用中の DAW があります。すべての DAW を閉じて再試行してください。",
     installer_err_tasklist: "DAW の終了を確認できません。閉じてから再試行してください。",
     installer_clap_dir_text: "DAW がスキャンする CLAP フォルダーを選択。",
+    installer_cli_dir_text:
+        "ヘッドレス CLI のインストール先を選択します。既定はアプリのインストール フォルダー内の bin フォルダーです。",
     installer_err_app_running: "HiFiShifter が実行中です。終了して再試行してください。",
     installer_uninstall_host_open: "アンインストール前にすべての DAW を終了してください。",
     installer_group_app: "本体",
+    installer_group_cli: "CLI",
     installer_group_plugins: "DAW プラグイン",
     installer_component_app: "スタンドアロン版",
     installer_component_vst3: "VST3",
     installer_component_clap: "CLAP",
     installer_component_models: "モデルライブラリ",
+    installer_component_hfs: "ヘッドレス CLI（hifs）",
+    installer_component_hfs_path: "hifs を PATH に追加",
     installer_component_shortcuts: "ショートカット",
     installer_component_file_assoc: "ファイル関連付け（.hshp/.hsp）",
     installer_component_models_install: "モデルライブラリをインストール中...",
     installer_component_models_skip: "モデルライブラリは最新です。",
     installer_desc_group_app: "本体、モデルライブラリ、任意のショートカット。",
+    installer_desc_group_cli: "スクリプト編集と MCP 用のオプションのコマンドライン ツール。",
     installer_desc_group_plugins:
         "DAW で読み込むプラグイン形式。お使いの DAW が対応するものを選択。",
     installer_desc_app: "スタンドアロン版エディター。常にインストールされます。",
@@ -2572,6 +2578,10 @@ export const jaJP = {
         "VST3 プラグイン（ARA + Capture）。次のページで選ぶ VST3 フォルダーにインストール。",
     installer_desc_clap: "CLAP プラグイン（ARA + Capture）。選んだ CLAP フォルダーにインストール。",
     installer_desc_models: "本体と全プラグインで共有するモデル重み。1 か所にのみ保存。",
+    installer_desc_hfs:
+        "スクリプトによる編集と MCP 用のコマンドラインモード。hifs を選択したフォルダーにインストールします（既定：アプリの bin フォルダー）。そのフォルダーを PATH に追加すると、任意のターミナルから使えます。",
+    installer_desc_hfs_path:
+        "ヘッドレス CLI のフォルダーをシステム PATH に追加し、どのターミナルからでも hifs を実行できるようにします。ヘッドレス CLI を選んだ場合のみ有効です。",
     installer_desc_shortcuts: "スタートメニュー項目とデスクトップアイコンを追加。",
     installer_desc_file_assoc:
         "HiFiShifter のプロジェクトファイルを HiFiShifter で開くようにします。",
@@ -2613,7 +2623,7 @@ export const jaJP = {
         "このインストーラは HiFiShifter 本体、VST3・CLAP プラグイン、共有モデルライブラリをこの Mac に導入します。\n続行する前に HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してください。\nモデルライブラリは 1 か所だけに導入し、本体とすべてのプラグインで共有します。省略できません。本体側にモデルの個別ダウンロードはありません。\nNSF-HiFiGAN の重みは CC BY-NC-SA 4.0 で非商用のみ。詳細は LICENSE を参照してください。",
     installer_macos_readme_title: "導入されるもの",
     installer_macos_readme_body:
-        "/Applications/HiFiShifter.app — スタンドアロン版エディター。\n/Library/Application Support/HiFiShifter — 共有モデルライブラリ、LICENSE、サードパーティライセンス。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 プラグイン（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP プラグイン（ARA + Capture）。\nインストール後に DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\nあとで完全に削除するには /Applications の Uninstall HiFiShifter.app を開いてください。",
+        "/Applications/HiFiShifter.app — スタンドアロン版エディター。\n/Library/Application Support/HiFiShifter — 共有モデルライブラリ、LICENSE、サードパーティライセンス。\n/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3 — VST3 プラグイン（ARA + Capture）。\n/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap — CLAP プラグイン（ARA + Capture）。\nインストール後に DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\nあとで完全に削除するには /Applications の Uninstall HiFiShifter.app を開いてください。\n/usr/local/bin/hifs — ヘッドレスコマンドライン（オプション）。",
     installer_macos_conclusion_title: "HiFiShifter をインストールしました",
     installer_macos_conclusion_body:
         "DAW を再起動するか、DAW 側でプラグインを再スキャンすると HiFiShifter が見つかります。\n本体は /Applications にあります。あとで削除するには /Applications の Uninstall HiFiShifter.app を開いてください。",
@@ -2623,6 +2633,8 @@ export const jaJP = {
         "CLAP プラグイン（ARA + Capture）。/Library/Audio/Plug-Ins/CLAP に導入します。",
     installer_macos_desc_models_required:
         "必須：本体とすべてのプラグインがこの 1 か所を読みます。モデルの個別ダウンロードはありません。",
+    installer_macos_desc_hfs:
+        "スクリプトによる編集と MCP 用のヘッドレスコマンドライン（hifs）。/usr/local/bin に hifs コマンドを追加します。",
     installer_macos_uninstall_welcome_title: "HiFiShifter を削除",
     installer_macos_uninstall_welcome_body:
         "この Mac にある HiFiShifter 本体、VST3・CLAP プラグイン、共有モデルライブラリ、キャッシュとログを削除します。\n続行する前に HiFiShifter と、プラグインを読み込んでいるすべての DAW を終了してください。\nプロジェクト（.hshp/.hsp）、音声ファイル、設定、ご自身で追加したモデルファイルは保持されます。",

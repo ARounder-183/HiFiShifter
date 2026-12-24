@@ -17,7 +17,7 @@ HiFiShifter 是一款圖形化人聲編輯與合成工具。它支援多軌道�
     1. 終端機輸入 `xattr -cr /Applications/HiFiShifter.app`；
     2. 透過系統設定允許執行 `系統設定` -> `隱私權與安全性` -> 點選 `仍要打開`。
 
-- Linux 版本依發行版提供原生安裝包：Debian/Ubuntu 用 `.deb`（`sudo apt install ./hifishifter*.deb`，或在軟體中心雙擊開啟），Fedora/RHEL 用 `.rpm`（`sudo dnf install ./hifishifter*.rpm`）。下載目錄裡是四個套件 —— `hifishifter`（本體與桌面項）、`hifishifter-models`（共享模型庫）、`hifishifter-vst3`、`hifishifter-clap`，一次全部安裝即可；外掛裝進 `/usr/lib/vst3` 與 `/usr/lib/clap`，裝完在 DAW 裡重新掃描外掛。卸載用 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型庫隨後可由 `apt autoremove` 清掉）或對應的 `dnf remove`，設定、專案與你自備的模型（`~/.local/share/HiFiShifter/models-user`）不會被刪除。沒有對應發行版的套件時用可攜包：解壓 `-portable.tar.xz` 後執行 `./install-user.sh`（`--yes` 無人值守，`--prefix=<目錄>` 改安裝位置），裝進目前使用者（`~/.local`、`~/.vst3`、`~/.clap`），`~/.local/bin/hifishifter-uninstall` 卸載；包裡的 AppImage 也可以直接執行。原生套件會宣告相依性；AppImage 與可攜包需要系統自備 **WebKitGTK 4.1**（見下方「關於 WebView 的說明」）。
+- Linux 版本依發行版提供原生安裝包：Debian/Ubuntu 用 `.deb`（`sudo apt install ./hifishifter*.deb`，或在軟體中心雙擊開啟），Fedora/RHEL 用 `.rpm`（`sudo dnf install ./hifishifter*.rpm`）。下載目錄裡是五個套件 —— `hifishifter`（本體與桌面項）、`hifishifter-models`（共享模型庫）、`hifishifter-vst3`、`hifishifter-clap`、`hifs`（可選的 Headless CLI 無頭命令列，命令名 `hifs`），一次全部安裝即可；外掛裝進 `/usr/lib/vst3` 與 `/usr/lib/clap`，裝完在 DAW 裡重新掃描外掛。卸載用 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型庫隨後可由 `apt autoremove` 清掉）或對應的 `dnf remove`，設定、專案與你自備的模型（`~/.local/share/HiFiShifter/models-user`）不會被刪除。沒有對應發行版的套件時用可攜包：解壓 `-portable.tar.xz` 後執行 `./install-user.sh`（`--yes` 無人值守，`--prefix=<目錄>` 改安裝位置），裝進目前使用者（`~/.local`、`~/.vst3`、`~/.clap`），`~/.local/bin/hifishifter-uninstall` 卸載；包裡的 AppImage 也可以直接執行。原生套件會宣告相依性；AppImage 與可攜包需要系統自備 **WebKitGTK 4.1**（見下方「關於 WebView 的說明」）。
 
 **關於 GPU 加速**：HiFiShifter 為各平台提供了多種 GPU 加速方案：
 
@@ -1086,3 +1086,5 @@ HiFiShifter 獨立 App 可作為本機 MCP 服務，讓支援 MCP 的 Agent 查�
 - **找不到工程或實例**：確認對應工程視窗的 MCP 仍啟用；用 `--mcp-project=<工程名或路徑>` 精確指定，未命中時不會連線到其他實例。
 - **預覽或匯出失敗**：把目標資料夾加入「允許存取的資料夾」，或改到該目錄／私有輸出目錄內；既有檔案需要「允許覆寫既有檔案」並在呼叫中明確覆寫。
 - **Agent 讀不到指南**：讓 Agent 呼叫 `hfs_get_guide(topic="start")`，或開啟對話框中的「開啟 MCP 文件」。指南與腳本隨安裝程式分發。
+
+沒有開啟的 App 時，也可以使用無頭命令列（Headless CLI）`hifs`：見 [docs/headless-cli.md](../../docs/headless-cli.md)。

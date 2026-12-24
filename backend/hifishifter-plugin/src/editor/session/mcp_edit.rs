@@ -745,7 +745,17 @@ impl EditorSession {
                 }),
             );
         }
-        let undo = matches!(request.action, HistoryAction::Undo);
+        if request.action.is_some() == request.position.is_some() {
+            return failure(
+                McpErrorCode::InvalidArgument,
+                "hfs_history requires exactly one of action or position",
+                json!({ "reason": "history_selector_required" }),
+            );
+        }
+        if let Some(position) = request.position {
+            return self.apply_mcp_history_position(&request, position);
+        }
+        let undo = matches!(request.action, Some(HistoryAction::Undo));
         let (step, position_before) = {
             let history = self.history.lock_or_recover();
             let position_before = history.position;
@@ -819,6 +829,86 @@ impl EditorSession {
                 "source": source.as_str(),
                 "detail_label": step.as_ref().and_then(|record| record.detail_label.clone()),
                 "at_ms": step.as_ref().map(|record| record.at_ms),
+            },
+            "history": crate::editor::commands::history_state(self),
+        })
+    }
+
+    /// Jump to an absolute history position on the plug-in's local stack.
+    fn apply_mcp_history_position(&self, request: &HistoryRequest, position: usize) -> Value {
+        let (source, detail_label, at_ms) = {
+            let history = self.history.lock_or_recover();
+            let current_position = history.position;
+            let record_count = history.records.len();
+            if position >= record_count || position == current_position {
+                let out_of_range = position >= record_count;
+                return failure(
+                    McpErrorCode::HistoryPositionInvalid,
+                    if out_of_range {
+                        "the requested history position is out of range"
+                    } else {
+                        "the requested history position is already current"
+                    },
+                    json!({
+                        "target_position": position,
+                        "current_position": current_position,
+                        "record_count": record_count,
+                        "reason": if out_of_range { "out_of_range" } else { "already_current" },
+                    }),
+                );
+            }
+            let record = history.records.get(position);
+            (
+                record
+                    .map(|record| record.source)
+                    .unwrap_or(hifishifter_kernel::state::HistorySource::Human),
+                record.and_then(|record| record.detail_label.clone()),
+                record.map(|record| record.at_ms),
+            )
+        };
+        if source != hifishifter_kernel::state::HistorySource::Agent
+            && !request.allow_human_undo.unwrap_or(false)
+        {
+            return failure(
+                McpErrorCode::HumanEditWouldBeUndone,
+                "this history step was created by a human or import, not by an Agent; ask the user and pass allow_human_undo=true only after explicit confirmation",
+                json!({
+                    "source": source.as_str(),
+                    "detail_label": detail_label,
+                    "at_ms": at_ms,
+                    "allow_human_undo": false,
+                    "next_action": "Show this step to the user; retry with allow_human_undo=true only if they explicitly approve."
+                }),
+            );
+        }
+        if let Err(error) = crate::editor::commands::dispatch(
+            self,
+            "history_seek",
+            json!({ "position": position }),
+        ) {
+            return failure(
+                McpErrorCode::EditorTaskFailed,
+                format!("history seek failed: {error}"),
+                json!({ "retryable": false }),
+            );
+        }
+        if self.history.lock_or_recover().position != position {
+            return failure(
+                McpErrorCode::HistorySnapshotMissing,
+                "the requested history state has no materialized snapshot",
+                json!({ "target_position": position, "retryable": false }),
+            );
+        }
+        json!({
+            "ok": true,
+            "surface": "plugin",
+            "revision": self.mcp_revision(),
+            "action": "jump",
+            "position": position,
+            "undone_step": {
+                "source": source.as_str(),
+                "detail_label": detail_label,
+                "at_ms": at_ms,
             },
             "history": crate::editor::commands::history_state(self),
         })

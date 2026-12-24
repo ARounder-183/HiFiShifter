@@ -1,6 +1,6 @@
 [package]
 name = "hifishifter-mcp-contract"
-version = "0.1.0"
+version = "0.2.0-beta"
 edition = "2021"
 publish = false
 description = "Typed HiFiShifter MCP contract, guide and normalization helpers (no transport or runtime)"
@@ -10,5 +10,6 @@ schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hound = "3"
+symphonia = { version = "0.6.1", features = ["all"] }
 sha2 = "0.10"
 tokio-util = "0.7"

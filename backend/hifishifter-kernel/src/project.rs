@@ -231,11 +231,46 @@ pub fn read_project_file_version(bytes: &[u8]) -> Option<u32> {
         .and_then(|probe| probe.version)
 }
 
+/// Counts describing what the load-boundary migration changed in a project.
+///
+/// Serialized into `normalization_receipts` so the numbers an agent reads
+/// explain the warning difference between the file and the normalized
+/// timeline (R2-05).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LoadMigrationReport {
+    pub cleared_legacy_dense_pitch_edit_curves: usize,
+    pub removed_legacy_curve_aliases: usize,
+    pub removed_orphan_param_blocks: usize,
+    pub retained_param_blocks: usize,
+    pub migrated_legacy_gain_layers: usize,
+    pub enabled_legacy_breath_separation_tracks: usize,
+    pub repaired_source_windows: usize,
+}
+
+impl LoadMigrationReport {
+    /// True when any load-boundary migration changed the timeline.
+    pub fn changed_anything(&self) -> bool {
+        self.cleared_legacy_dense_pitch_edit_curves > 0
+            || self.removed_legacy_curve_aliases > 0
+            || self.removed_orphan_param_blocks > 0
+            || self.migrated_legacy_gain_layers > 0
+            || self.enabled_legacy_breath_separation_tracks > 0
+            || self.repaired_source_windows > 0
+    }
+}
+
 /// 所有磁盘形态共用的加载迁移。
 ///
 /// JSON 与 MessagePack 两条分支必须走同一套规则，否则同一种旧工程会因为保存
 /// 格式不同而表现不一致。
-fn apply_load_migrations(mut pf: ProjectFile) -> ProjectFile {
+fn apply_load_migrations(mut pf: ProjectFile) -> (ProjectFile, LoadMigrationReport) {
+    let mut report = LoadMigrationReport::default();
+    let blocks_before: usize = pf
+        .timeline
+        .params_by_root_track
+        .values()
+        .map(|entry| entry.param_block_edits.blocks.len())
+        .sum();
     // 【顺序红线】normalize_clip_takes() 必须发生在任何
     // sync_clip_takes_from_flat() 之前。
     //
@@ -254,20 +289,25 @@ fn apply_load_migrations(mut pf: ProjectFile) -> ProjectFile {
     // 由 Clip 投影物化出单 Take，迁移才看得见那个增益。
     if pf.version < 8 {
         for clip in &mut pf.timeline.clips {
-            clip.migrate_legacy_gain_split();
+            if clip.migrate_legacy_gain_split() {
+                report.migrated_legacy_gain_layers += 1;
+            }
         }
     }
+    let aliases_before = legacy_curve_alias_count(&pf.timeline);
     pf.timeline.migrate_legacy_common_param_curves();
+    report.removed_legacy_curve_aliases = aliases_before.saturating_sub(legacy_curve_alias_count(&pf.timeline));
     // 旧 dense 格式（pitch_edit 是 pitch_orig 的整条副本）只在这里归零一次；
     // 读路径 `ensure_params_for_root` 不再按值归一化（那会把 VocalShifter 导入
     // 的合法目标线清零）。
     let cleared_dense = pf.timeline.migrate_legacy_dense_pitch_edit();
+    report.cleared_legacy_dense_pitch_edit_curves = cleared_dense;
     if cleared_dense > 0 {
         log::info!(
             "[migrate] cleared {cleared_dense} legacy dense pitch_edit curve(s) to the 0 sentinel"
         );
     }
-    pf.timeline.migrate_legacy_breath_separation(pf.version);
+    report.enabled_legacy_breath_separation_tracks = pf.timeline.migrate_legacy_breath_separation(pf.version);
     pf.timeline.restore_derived_clip_fields();
     /*
      * 一次性修复**已经落盘**的、没有合法解释的源窗口与循环周期。
@@ -284,6 +324,7 @@ fn apply_load_migrations(mut pf: ProjectFile) -> ProjectFile {
      * 被写进了用户工程。只在前端 Slip 与写入路径上加闸，修不了历史数据。
      */
     let repaired_windows = pf.timeline.normalize_clip_source_windows();
+    report.repaired_source_windows = repaired_windows;
     if repaired_windows > 0 {
         log::warn!(
             "[migrate] repaired {repaired_windows} degenerate clip source window(s) \
@@ -291,13 +332,29 @@ fn apply_load_migrations(mut pf: ProjectFile) -> ProjectFile {
         );
     }
     pf.timeline.sync_clip_takes_from_flat();
-    pf
+    let blocks_after: usize = pf
+        .timeline
+        .params_by_root_track
+        .values()
+        .map(|entry| entry.param_block_edits.blocks.len())
+        .sum();
+    report.removed_orphan_param_blocks = blocks_before.saturating_sub(blocks_after);
+    report.retained_param_blocks = blocks_after;
+    (pf, report)
 }
 
 /// 从字节流加载工程文件，自动检测格式。
 ///
 /// 优先尝试 MessagePack 格式（v3），失败后 fallback 到 JSON（v1/v2 兼容）。
 pub fn load_project_file(bytes: &[u8]) -> Result<ProjectFile, String> {
+    load_project_file_with_report(bytes).map(|(pf, _)| pf)
+}
+
+/// Like [`load_project_file`] but also returns the load-boundary migration
+/// report (see [`LoadMigrationReport`]).
+pub fn load_project_file_with_report(
+    bytes: &[u8],
+) -> Result<(ProjectFile, LoadMigrationReport), String> {
     // 先尝试 MessagePack（新格式）
     if let Ok(pf) = rmp_serde::from_slice::<ProjectFile>(bytes) {
         return Ok(apply_load_migrations(pf));
@@ -334,7 +391,30 @@ pub fn project_name_from_path(path: &Path) -> String {
         .to_string()
 }
 
+/// Strip a Windows verbatim prefix so a canonical path and a display path
+/// compare by the same components (`\\?\D:\a` and `D:\a` are the same path).
+fn comparable_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 fn compute_relative_source_path(source_path: &Path, project_path: &Path) -> Option<String> {
+    // The source path may be a canonical path (verbatim on Windows) while the
+    // project path is a display path (or vice versa). Normalise both sides so
+    // the common prefix is comparable.
+    let source_path = comparable_path(source_path);
+    let project_path = comparable_path(project_path);
+    let source_path = source_path.as_path();
+    let project_path = project_path.as_path();
     let project_dir = project_path.parent().unwrap_or_else(|| Path::new("."));
     let base_dir_abs = if project_dir.is_absolute() {
         project_dir.to_path_buf()
@@ -690,6 +770,115 @@ pub fn resolve_source_paths_on_open(
 /// 音频**（典型症状：读取 `-UNDO` 后撤销，Clip 里的音频内容被清空）。
 ///
 /// 工程打开与操作记录恢复共用此函数，避免两条恢复路径各自演化而漂移。
+fn legacy_curve_alias_count(timeline: &crate::state::TimelineState) -> usize {
+    fn count(curves: &std::collections::HashMap<String, Vec<f32>>) -> usize {
+        ["hifigan_volume", "dyn_edit", "dyn_orig"]
+            .iter()
+            .filter(|key| curves.contains_key(**key))
+            .count()
+    }
+    let mut total: usize = timeline
+        .params_by_root_track
+        .values()
+        .map(|entry| count(&entry.extra_curves))
+        .sum();
+    for clip in &timeline.clips {
+        if let Some(curves) = clip.extra_curves.as_ref() {
+            total += count(curves);
+        }
+    }
+    total
+}
+
+/// Counts describing what load-time normalization changed or preserved.
+///
+/// Saved as a receipt next to the normalized timeline so agents can tell why a
+/// reopened project reports fewer validation warnings than the file did.
+pub fn timeline_normalization_receipt(
+    before: &crate::state::TimelineState,
+    after: &crate::state::TimelineState,
+) -> serde_json::Value {
+    let blocks_before: usize = before
+        .params_by_root_track
+        .values()
+        .map(|entry| entry.param_block_edits.blocks.len())
+        .sum();
+    let blocks_after: usize = after
+        .params_by_root_track
+        .values()
+        .map(|entry| entry.param_block_edits.blocks.len())
+        .sum();
+    let aliases_before = legacy_curve_alias_count(before);
+    let aliases_after = legacy_curve_alias_count(after);
+    serde_json::json!({
+        "kind": "timeline_normalization",
+        "removed_legacy_curve_aliases": aliases_before.saturating_sub(aliases_after),
+        "retained_legacy_curve_aliases": aliases_after,
+        "removed_orphan_param_blocks": blocks_before.saturating_sub(blocks_after),
+        "retained_param_blocks": blocks_after,
+        "reason": if aliases_before > aliases_after || blocks_before > blocks_after {
+            "load_boundary_cleanup"
+        } else {
+            "already_normalized"
+        },
+    })
+}
+
+/// Merge the load-boundary [`LoadMigrationReport`] with the finalize-boundary
+/// receipt into the one receipt exposed through `normalization_receipts`.
+///
+/// `reason` is `load_boundary_cleanup` when any counter is non-zero and
+/// `already_normalized` only when everything is zero.
+pub fn load_boundary_migration_receipt(
+    report: &LoadMigrationReport,
+    normalization: &serde_json::Value,
+) -> serde_json::Value {
+    let count = |key: &str| -> usize {
+        normalization
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as usize
+    };
+    let removed_legacy_curve_aliases =
+        report.removed_legacy_curve_aliases + count("removed_legacy_curve_aliases");
+    let removed_orphan_param_blocks =
+        report.removed_orphan_param_blocks + count("removed_orphan_param_blocks");
+    let retained_legacy_curve_aliases = count("retained_legacy_curve_aliases");
+    let retained_param_blocks = count("retained_param_blocks");
+    let changed = report.changed_anything()
+        || removed_legacy_curve_aliases > 0
+        || removed_orphan_param_blocks > 0;
+    serde_json::json!({
+        "kind": "load_boundary_migration",
+        "reason": if changed {
+            "load_boundary_cleanup"
+        } else {
+            "already_normalized"
+        },
+        "cleared_legacy_dense_pitch_edit_curves": report.cleared_legacy_dense_pitch_edit_curves,
+        "removed_legacy_curve_aliases": removed_legacy_curve_aliases,
+        "retained_legacy_curve_aliases": retained_legacy_curve_aliases,
+        "removed_orphan_param_blocks": removed_orphan_param_blocks,
+        "retained_param_blocks": retained_param_blocks,
+        "migrated_legacy_gain_layers": report.migrated_legacy_gain_layers,
+        "enabled_legacy_breath_separation_tracks": report.enabled_legacy_breath_separation_tracks,
+        "repaired_source_windows": report.repaired_source_windows,
+    })
+}
+
+/// Variant of [`finalize_timeline_for_session`] that also returns the
+/// normalization receipt (see [`timeline_normalization_receipt`]).
+pub fn finalize_timeline_for_session_with_receipt(
+    timeline: crate::state::TimelineState,
+    project_path: &Path,
+    project_file_version: u32,
+) -> (crate::state::TimelineState, Vec<String>, serde_json::Value) {
+    let before = timeline.clone();
+    let (after, missing) = finalize_timeline_for_session(timeline, project_path, project_file_version);
+    let receipt = timeline_normalization_receipt(&before, &after);
+    (after, missing, receipt)
+}
+
 pub fn finalize_timeline_for_session(
     timeline: crate::state::TimelineState,
     project_path: &Path,
@@ -738,6 +927,10 @@ pub fn finalize_timeline_for_session(
     // 张力/气声曲线存在但开关未开 ⇒ 自动置位开关（否则会静默失去效果，见该函数说明）。
     // 传入版本号以**只跑一次**：见该函数的 one-shot 说明。
     tl.migrate_legacy_breath_separation(project_file_version);
+    // User curve storage outlives the current project window. Normalize the
+    // analysis baseline to the same storage window in memory (lossless; the
+    // saved file is only rewritten on the next explicit save).
+    tl.normalize_curve_storage_windows();
     // 归一化轨道顺序（Vec 顺序 == 显示顺序）与 Tempo Map（排序/钳制/补 0 点）。
     tl.normalize_track_vec();
     tl.normalize_tempo_map();
@@ -930,6 +1123,76 @@ mod tests {
             Some("song_media/import_abcd.wav")
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// R2-05: the load-boundary migration report must count the dense
+    /// `pitch_edit` cleanup that used to vanish before the receipt was built.
+    #[test]
+    fn load_migration_report_counts_dense_pitch_edit_cleanup() {
+        let mut pf = project("legacy");
+        pf.version = 2;
+        for index in 0..14 {
+            let mut entry = crate::state::TrackParamsState::default();
+            entry.pitch_orig = vec![1.0; 8];
+            entry.pitch_edit = vec![1.0; 8];
+            pf.timeline
+                .params_by_root_track
+                .insert(format!("root-{index}"), entry);
+        }
+        let (pf, report) = apply_load_migrations(pf);
+        assert_eq!(report.cleared_legacy_dense_pitch_edit_curves, 14);
+        assert!(report.changed_anything());
+        let receipt = load_boundary_migration_receipt(
+            &report,
+            &serde_json::json!({
+                "removed_legacy_curve_aliases": 0,
+                "retained_legacy_curve_aliases": 0,
+                "removed_orphan_param_blocks": 0,
+                "retained_param_blocks": 0,
+            }),
+        );
+        assert_eq!(receipt["kind"], "load_boundary_migration");
+        assert_eq!(receipt["reason"], "load_boundary_cleanup");
+        assert_eq!(receipt["cleared_legacy_dense_pitch_edit_curves"], 14);
+
+        // Re-loading the normalized timeline must be an idempotent no-op.
+        let bytes = serialize_project_file_for_path(&pf, Path::new("song.hshp")).unwrap();
+        let (_, second) = load_project_file_with_report(&bytes).unwrap();
+        assert_eq!(second, LoadMigrationReport::default());
+        let receipt = load_boundary_migration_receipt(
+            &second,
+            &serde_json::json!({
+                "removed_legacy_curve_aliases": 0,
+                "retained_legacy_curve_aliases": 0,
+                "removed_orphan_param_blocks": 0,
+                "retained_param_blocks": 0,
+            }),
+        );
+        assert_eq!(receipt["reason"], "already_normalized");
+    }
+
+    /// Windows canonical paths carry the verbatim prefix while the project
+    /// path handed to the saver is a display path. The common prefix must
+    /// still be found so a handoff copy records `media/...` (R2-04).
+    #[cfg(windows)]
+    #[test]
+    fn relative_source_path_treats_verbatim_and_display_paths_alike() {
+        assert_eq!(
+            compute_relative_source_path(
+                Path::new(r"\\?\D:\handoff\media\take.wav"),
+                Path::new(r"D:\handoff\copy.hshp"),
+            )
+            .as_deref(),
+            Some("media/take.wav")
+        );
+        assert_eq!(
+            compute_relative_source_path(
+                Path::new(r"D:\handoff\media\take.wav"),
+                Path::new(r"\\?\D:\handoff\copy.hshp"),
+            )
+            .as_deref(),
+            Some("media/take.wav")
+        );
     }
 
     #[test]

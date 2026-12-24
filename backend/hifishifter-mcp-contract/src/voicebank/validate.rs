@@ -74,6 +74,88 @@ pub fn is_valid_sha256_hex(value: &str) -> bool {
 }
 
 /// Read sample rate/channels/per-channel frames from a WAV file.
+/// Read sample rate / channels / frames from any locally decodable audio file.
+///
+/// WAV keeps the tolerant hound fast path; other containers (FLAC/OGG/MP3 ...)
+/// are probed through symphonia using the same header-only codec parameters as
+/// the kernel media layer so arrangement planning accepts every importable
+/// format.
+pub fn read_audio_info(path: &Path) -> Result<WavInfo, String> {
+    if let Ok(info) = read_wav_info(path) {
+        return Ok(info);
+    }
+    read_audio_info_symphonia(path)
+}
+
+fn read_audio_info_symphonia(path: &Path) -> Result<WavInfo, String> {
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|value| value.to_str()) {
+        hint.with_extension(ext);
+    }
+    let format = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|error| format!("symphonia probe failed: {error}"))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .or_else(|| {
+            format
+                .tracks()
+                .iter()
+                .find(|track| track.track_type() == Some(TrackType::Audio))
+        })
+        .ok_or_else(|| "no audio stream".to_string())?;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or_else(|| "selected track is not audio".to_string())?;
+    let sample_rate = params.sample_rate.unwrap_or(0);
+    let channels = params
+        .channels
+        .as_ref()
+        .map(|channels| channels.count())
+        .unwrap_or(1)
+        .max(1)
+        .min(u16::MAX as usize) as u16;
+    if sample_rate == 0 {
+        return Err("audio has zero sample rate".into());
+    }
+    let duration_sec = match (track.time_base, track.duration) {
+        (Some(time_base), Some(duration)) => time_base
+            .calc_duration(duration)
+            .map(|time| time.as_secs_f64())
+            .unwrap_or(0.0),
+        _ => 0.0,
+    };
+    let duration_sec = if duration_sec > 0.0 {
+        duration_sec
+    } else {
+        track
+            .num_frames
+            .map(|frames| frames as f64 / sample_rate as f64)
+            .unwrap_or(0.0)
+    };
+    let frames = (duration_sec * sample_rate as f64).round().max(0.0) as u64;
+    Ok(WavInfo {
+        sample_rate,
+        channels,
+        frames,
+        duration_sec,
+    })
+}
+
 pub fn read_wav_info(path: &Path) -> Result<WavInfo, String> {
     let reader = hound::WavReader::open(path).map_err(|error| error.to_string())?;
     let spec = reader.spec();

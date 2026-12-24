@@ -31,7 +31,7 @@ try {
     if ($probe.ExitCode -ne 0) { throw "App build probe failed ($($probe.ExitCode)): $detail" }
     $info = $output | ConvertFrom-Json
     if ($info.product -ne 'HiFiShifter' -or $info.ui_source -ne 'embedded' -or $info.custom_protocol -ne $true -or $info.debug_assertions -ne $false) {
-        throw "App is not a production build with an embedded frontend: $output. Use cargo tauri build or cargo build --release --features custom-protocol."
+        throw "App is not a production build with an embedded frontend: $output. Run scripts\build\build.ps1 -Target App, or build a release with the custom-protocol feature."
     }
     Write-Output "App build verified: embedded frontend, custom protocol enabled ($($info.version))"
 }

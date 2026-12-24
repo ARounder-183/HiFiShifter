@@ -99,5 +99,8 @@
     ],
     "overrides": {
         "minimatch": "$minimatch"
+    },
+    "allowScripts": {
+        "esbuild@0.28.2": true
     }
 }

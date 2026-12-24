@@ -25,7 +25,7 @@ HiFiShifter 是一個圖形化人聲編輯與合成工具。它支援多軌道�
 
 - **Windows**：NSIS 安裝包（`installer`）或可攜版壓縮包（`portable`），提供 x86_64 與 arm64 架構。安裝包包含獨立 App、VST3/CLAP 外掛與共享模型庫。
 - **macOS**：一個 `macos-universal` 三合一 `.pkg`（Intel 與 Apple Silicon 通用）裝上 `/Applications/HiFiShifter.app`、VST3/CLAP 外掛與共享模型庫；安裝精靈裡可以只勾選需要的外掛格式，App 與模型庫必裝。裝完後 `/Applications/Uninstall HiFiShifter.app` 可一鍵移除 App、外掛、模型庫與快取（同版本的 `-uninstaller.zip` 也會一起發布），不碰專案、音訊檔與你的設定。安裝包未簽名，首次安裝需要手動放行；若提示「檔案已損毀」，請按照[使用手冊](USERMANUAL_zh-TW.md#一安裝)中的步驟處理。
-- **Linux**：依發行版提供原生安裝包（x86_64 / arm64）。Debian/Ubuntu 用 `.deb`：`sudo apt install ./hifishifter*.deb`，或在檔案管理器裡雙擊以軟體中心開啟；Fedora/RHEL 用 `.rpm`：`sudo dnf install ./hifishifter*.rpm`。下載目錄裡是四個套件 —— `hifishifter`（本體與桌面項）、`hifishifter-models`（共享模型庫）、`hifishifter-vst3`、`hifishifter-clap`；一次裝齊即可，外掛裝進 `/usr/lib/vst3` 與 `/usr/lib/clap`，裝完在 DAW 裡重新掃描外掛。卸載用 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型庫隨後由 `apt autoremove` 清掉）或對應的 `dnf remove`；設定、專案與你自備的模型（`~/.local/share/HiFiShifter/models-user`）不會被刪除。發行版沒有對應的套件時，用可攜包 `-portable.tar.xz`：解壓後 `./install-user.sh` 全部裝進目前使用者（`~/.local`、`~/.vst3`、`~/.clap`，`--yes` 無人值守），`~/.local/bin/hifishifter-uninstall` 卸載；包裡的 AppImage 也可以直接執行。原生套件會宣告相依性；AppImage 與可攜包需要系統自備 `webkit2gtk-4.1`（Arch/CachyOS、Ubuntu 24.04+、Fedora 39+、Debian 13+ 等均已提供；Ubuntu 22.04 僅有 `webkit2gtk-4.0`，不支援）。
+- **Linux**：依發行版提供原生安裝包（x86_64 / arm64）。Debian/Ubuntu 用 `.deb`：`sudo apt install ./hifishifter*.deb`，或在檔案管理器裡雙擊以軟體中心開啟；Fedora/RHEL 用 `.rpm`：`sudo dnf install ./hifishifter*.rpm`。下載目錄裡是五個套件 —— `hifishifter`（本體與桌面項）、`hifishifter-models`（共享模型庫）、`hifishifter-vst3`、`hifishifter-clap`、`hifs`（可選的 Headless CLI 無頭命令列，命令名 `hifs`）；一次裝齊即可，外掛裝進 `/usr/lib/vst3` 與 `/usr/lib/clap`，裝完在 DAW 裡重新掃描外掛。卸載用 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`（模型庫隨後由 `apt autoremove` 清掉）或對應的 `dnf remove`；設定、專案與你自備的模型（`~/.local/share/HiFiShifter/models-user`）不會被刪除。發行版沒有對應的套件時，用可攜包 `-portable.tar.xz`：解壓後 `./install-user.sh` 全部裝進目前使用者（`~/.local`、`~/.vst3`、`~/.clap`，`--yes` 無人值守），`~/.local/bin/hifishifter-uninstall` 卸載；包裡的 AppImage 也可以直接執行。原生套件會宣告相依性；AppImage 與可攜包需要系統自備 `webkit2gtk-4.1`（Arch/CachyOS、Ubuntu 24.04+、Fedora 39+、Debian 13+ 等均已提供；Ubuntu 22.04 僅有 `webkit2gtk-4.0`，不支援）。
 
 **VST3 ARA 外掛與 CLAP 外掛**：三個平台都包含兩種外掛形態。在 REAPER 裡請以 VST3 外掛作為 ARA 嵌入介面使用（目前主要針對 REAPER 驗證），CLAP 外掛則可作為一般插入效果器。安裝方式、執行依賴與使用限制見使用手冊的 [外掛](USERMANUAL_zh-TW.md#八vst3-ara-外掛與-clap-外掛reaper)章節。
 
@@ -232,7 +232,7 @@ cargo tauri build --bundles appimage -- --no-default-features --features onnx  #
 .\build.bat -Target Plugin
 ```
 
-AppImage 的打包內容由 `scripts/build/linux-appimage.sh` 統一決定，CI 與本地共用同一份邏輯：先將 WebKitGTK / GStreamer / GL / Wayland 這些**必須由系統提供**的函式庫從包裡剪掉，再用 `ldd` 斷言執行檔確實解析到系統的副本，然後重新打包並做一次無頭啟動冒煙。需要單獨重用某一步時：`bash scripts/build/linux-appimage.sh package <Tauri 產物目錄>`（或 `verify <AppDir>` 只做斷言）。
+AppImage 的打包內容由 `scripts/build/linux-appimage.sh` 統一決定，CI 與本地共用同一份邏輯：先將 WebKitGTK / GStreamer / GL / Wayland 這些**必須由系統提供**的函式庫從包裡剪掉，再用 `ldd` 斷言執行檔確實解析到系統的副本，然後重新打包並做一次 Headless CLI 無頭命令列啟動冒煙。需要單獨重用某一步時：`bash scripts/build/linux-appimage.sh package <Tauri 產物目錄>`（或 `verify <AppDir>` 只做斷言）。
 
 雙擊 `build.bat` 會一次構建 App 與 VST3；可用參數見 `scripts/build/build.ps1`。
 
@@ -320,6 +320,12 @@ ONNX Runtime 二進位檔案由 ort crate 在編譯時透過 `download-binaries`
 ## 文件
 
 - 使用手冊：[简体中文](../../docs/i18n/USERMANUAL.md) · [繁體中文](USERMANUAL_zh-TW.md) · [English](USERMANUAL_en.md) · [日本語](USERMANUAL_ja.md) · [한국어](USERMANUAL_ko.md)
+
+面向腳本與自動化：
+
+- 無頭命令列（Headless CLI，`hifs`）：[docs/headless-cli.md](../../docs/headless-cli.md)
+- 無頭命令列腳本指南：[docs/headless-scripting.md](../../docs/headless-scripting.md)
+- Headless Agent 協議：[docs/headless-agent-protocol.md](../../docs/headless-agent-protocol.md)
 
 面向開發者：
 

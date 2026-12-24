@@ -10,7 +10,7 @@ pub fn assemble_pitch_orig_from_cache(
     root_track_id: &str,
 ) -> Option<(Vec<f32>, bool, bool)> {
     let fp = tl.frame_period_ms();
-    let target_frames = tl.target_param_frames(fp);
+    let target_frames = tl.curve_window_frames_for_root(root_track_id, fp);
     let bpm = if tl.bpm.is_finite() && tl.bpm > 0.0 {
         tl.bpm
     } else {

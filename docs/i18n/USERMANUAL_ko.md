@@ -17,7 +17,7 @@ HiFiShifter는 그래픽 보컬 편집 및 합성 도구입니다. 멀티트랙 
     1. 터미널에서 `xattr -cr /Applications/HiFiShifter.app` 입력；
     2. `시스템 설정` -> `개인정보 보호 및 보안` -> `그래도 열기`를 클릭하여 앱 실행을 허용합니다.
 
-- Linux 버전은 배포판별 네이티브 패키지를 제공합니다. Debian/Ubuntu는 `.deb`(`sudo apt install ./hifishifter*.deb`, 또는 소프트웨어 센터에서 더블 클릭), Fedora/RHEL은 `.rpm`(`sudo dnf install ./hifishifter*.rpm`)을 사용합니다. 다운로드에는 네 개의 패키지가 들어 있습니다 — `hifishifter`(앱과 데스크톱 항목), `hifishifter-models`(공유 모델 라이브러리), `hifishifter-vst3`, `hifishifter-clap`. 한 번에 모두 설치하세요. 플러그인은 `/usr/lib/vst3`와 `/usr/lib/clap`에 설치되므로 DAW에서 다시 스캔합니다. 제거는 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`(모델은 이어서 `apt autoremove`) 또는 해당 `dnf remove`로 합니다. 설정, 프로젝트, 직접 추가한 모델(`~/.local/share/HiFiShifter/models-user`)은 삭제되지 않습니다. 패키지가 없는 배포판에서는 `-portable.tar.xz`를 풀고 `./install-user.sh`를 실행하세요(`--yes`는 무인, `--prefix=<폴더>`는 설치 위치 변경). 현재 사용자(`~/.local`, `~/.vst3`, `~/.clap`)에 설치되며 `~/.local/bin/hifishifter-uninstall`로 제거합니다. 안에 있는 AppImage는 단독으로도 실행됩니다. 네이티브 패키지는 의존성을 선언하며, AppImage와 포터블 번들은 시스템의 **WebKitGTK 4.1**이 필요합니다(아래 "WebView 안내" 참고).
+- Linux 버전은 배포판별 네이티브 패키지를 제공합니다. Debian/Ubuntu는 `.deb`(`sudo apt install ./hifishifter*.deb`, 또는 소프트웨어 센터에서 더블 클릭), Fedora/RHEL은 `.rpm`(`sudo dnf install ./hifishifter*.rpm`)을 사용합니다. 다운로드에는 다섯 개의 패키지가 들어 있습니다 — `hifishifter`(앱과 데스크톱 항목), `hifishifter-models`(공유 모델 라이브러리), `hifishifter-vst3`, `hifishifter-clap`, `hifs`(선택 사항인 헤드리스 CLI, 명령 `hifs`). 한 번에 모두 설치하세요. 플러그인은 `/usr/lib/vst3`와 `/usr/lib/clap`에 설치되므로 DAW에서 다시 스캔합니다. 제거는 `sudo apt remove hifishifter hifishifter-vst3 hifishifter-clap`(모델은 이어서 `apt autoremove`) 또는 해당 `dnf remove`로 합니다. 설정, 프로젝트, 직접 추가한 모델(`~/.local/share/HiFiShifter/models-user`)은 삭제되지 않습니다. 패키지가 없는 배포판에서는 `-portable.tar.xz`를 풀고 `./install-user.sh`를 실행하세요(`--yes`는 무인, `--prefix=<폴더>`는 설치 위치 변경). 현재 사용자(`~/.local`, `~/.vst3`, `~/.clap`)에 설치되며 `~/.local/bin/hifishifter-uninstall`로 제거합니다. 안에 있는 AppImage는 단독으로도 실행됩니다. 네이티브 패키지는 의존성을 선언하며, AppImage와 포터블 번들은 시스템의 **WebKitGTK 4.1**이 필요합니다(아래 "WebView 안내" 참고).
 
 **GPU 가속 정보**: HiFiShifter는 각 플랫폼별로 다양한 GPU 가속 옵션을 제공합니다:
 
@@ -1087,3 +1087,5 @@ HiFiShifter 독립 실행형 앱은 로컬 MCP 서버로 동작하여 MCP 지원
 - **프로젝트 또는 인스턴스를 찾을 수 없음**: 해당 프로젝트 창의 MCP가 켜져 있는지 확인하고 `--mcp-project=<프로젝트 이름 또는 경로>`로 정확히 지정하세요. 일치하지 않으면 다른 인스턴스에 연결하지 않습니다.
 - **미리 듣기/내보내기 실패**: 대상 폴더를 “허용된 폴더”에 추가하거나 허용된/전용 출력 폴더를 사용하세요. 기존 파일은 “기존 파일 덮어쓰기 허용”과 요청의 명시적 덮어쓰기 플래그가 모두 필요합니다.
 - **에이전트가 안내 문서를 읽지 못함**: `hfs_get_guide(topic="start")`를 호출하게 하거나 대화상자의 “MCP 문서 열기”를 사용하세요. 안내 문서와 스크립트는 설치 프로그램에 포함됩니다.
+
+열려 있는 App이 없을 때는 헤드리스 CLI(Headless CLI) `hifs`도 사용할 수 있습니다: [docs/headless-cli.md](../../docs/headless-cli.md).

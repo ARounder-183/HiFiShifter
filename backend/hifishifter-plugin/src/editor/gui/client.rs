@@ -661,6 +661,7 @@ impl EditorClient {
     }
 
     /// 记下"焦点正要交给谁"（窗口过程在 `WM_KILLFOCUS` 里调用）。
+    #[cfg(windows)]
     pub(crate) fn note_previous_focus(&mut self, window: usize) {
         self.previous_focus = window;
     }
@@ -688,6 +689,7 @@ impl EditorClient {
     /// 【为什么这比"投递连续失败"更早、更准】投递失败要等若干个 tick 才攒够结论，
     /// 而且分不清"页面忙"与"页面死"。这条信号是 WebView2 自己给的结论，还带 kind /
     /// reason / exit code —— 三者合起来才能回答"是不是 OOM"。
+    #[cfg(windows)]
     pub(crate) fn on_process_failed(&mut self, kind: &str, reason: &str, exit_code: i32) {
         if self.closed {
             return;
@@ -719,6 +721,7 @@ impl EditorClient {
     /// 【为什么必须清队列与 pending】旧页面的那些请求永远不会再有回执。留着它们，
     /// 新页面要等它们超时（30 s）才能用上命令预算；而队列里的旧消息会在新页面就绪时
     /// 一次性投出去，把"上一代界面"的状态灌进"这一代界面"。
+    #[cfg(windows)]
     pub(crate) fn reset_page(&mut self) {
         self.ready = false;
         self.queue.clear();

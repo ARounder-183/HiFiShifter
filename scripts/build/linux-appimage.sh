@@ -45,6 +45,7 @@ set -euo pipefail
 #   linux-appimage.sh package <release-dir>      # prune → verify → repack → smoke
 #   linux-appimage.sh prune   <AppDir>           # prune only
 #   linux-appimage.sh verify  <AppDir>           # verify only (modifies nothing)
+#   linux-appimage.sh appstream <AppDir>         # install the AppStream metadata only
 #   linux-appimage.sh repack  <AppDir> [out]     # repack only
 #   linux-appimage.sh smoke   <AppImage>         # smoke only
 #
@@ -113,9 +114,13 @@ REQUIRED_DOC_FILES=(
     "usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json"
     "usr/lib/HiFiShifter/docs/schemas/voicebank-marks.schema.json"
     "usr/lib/HiFiShifter/skills/hfs-use/SKILL.md"
-    "usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py"
+    "usr/lib/HiFiShifter/skills/hfs-use/voicebank-production/prepare_voicebank.py"
 )
 REQUIRED_FILES+=("${REQUIRED_DOC_FILES[@]}")
+# The Headless CLI rides in usr/bin next to the App (see cmd_headless).
+REQUIRED_FILES+=("usr/bin/hifs")
+# AppStream metadata is installed by cmd_appstream before verify (package flow).
+REQUIRED_FILES+=("usr/share/metainfo/com.arounder.hifishifter.metainfo.xml")
 
 # Libraries the host must provide — not one may remain in the bundle (globs, applied to the top
 # level of usr/lib and usr/lib64).
@@ -278,6 +283,38 @@ resolve_of() {
     printf '%s\n' "$ldd_output" | awk -v n="$soname" '$1 == n && $2 == "=>" { print $3; exit }'
 }
 
+# ── Headless CLI ──────────────────────────────────────────────────────
+#
+# Build the `hifs` console binary for the same profile the App was built with and
+# place it in the AppDir's usr/bin. The AppImage is a read-only squashfs, so this
+# is where the CLI lives for AppImage users; the deb/rpm payload is assembled
+# from the same AppDir by package.sh (so both stay in step).
+#
+# <release-dir> <appdir>
+cmd_headless() {
+    local release_dir="$1" appdir="$2" profile
+    case "$(basename -- "$release_dir")" in
+        dist) profile=dist ;;
+        debug) profile=dev ;;
+        *) profile=release ;;
+    esac
+    bash "$REPO_ROOT/scripts/build/headless/unix/build.sh" --profile "$profile" --out "$appdir/usr/bin"
+    [ -f "$appdir/usr/bin/hifs" ] || die "Headless CLI build produced no $appdir/usr/bin/hifs"
+    chmod 755 "$appdir/usr/bin/hifs"
+}
+# Install the AppStream metadata into the AppDir. The deb/rpm packages install the same file
+# from scripts/release/linux-packages/assets; appimagetool validates it during repack.
+cmd_appstream() {
+    local appdir="$1"
+    require_dir "$appdir"
+    local source="$REPO_ROOT/scripts/release/linux-packages/assets/com.arounder.hifishifter.metainfo.xml"
+    [ -f "$source" ] || die "missing AppStream metadata: $source"
+    mkdir -p "$appdir/usr/share/metainfo"
+    cp -- "$source" "$appdir/usr/share/metainfo/com.arounder.hifishifter.metainfo.xml"
+    chmod 644 "$appdir/usr/share/metainfo/com.arounder.hifishifter.metainfo.xml"
+    printf 'installed usr/share/metainfo/com.arounder.hifishifter.metainfo.xml\n'
+}
+
 cmd_verify() {
     local appdir="$1"
     require_dir "$appdir"
@@ -324,6 +361,16 @@ cmd_verify() {
         die "a dependency is neither in the bundle nor on the host"
     fi
 
+    local hfs_ldd
+    if ! hfs_ldd=$(LD_LIBRARY_PATH="$ld_path" ldd "$appdir/usr/bin/hifs" 2>&1); then
+        printf '%s\n' "$hfs_ldd" >&2
+        die "ldd could not resolve $appdir/usr/bin/hifs"
+    fi
+    if printf '%s\n' "$hfs_ldd" | grep -q 'not found'; then
+        printf '%s\n' "$hfs_ldd" | grep 'not found' >&2
+        die "the Headless CLI has an unresolved dependency"
+    fi
+    printf 'ok    usr/bin/hifs resolves its dependencies\n'
     for name in "${MUST_RESOLVE_HOST[@]}"; do
         resolved=$(resolve_of "$ldd_output" "$name")
         if [ -z "$resolved" ]; then
@@ -469,6 +516,12 @@ cmd_package() {
     note "prune"
     cmd_prune "$appdir"
 
+    note "Headless CLI"
+    cmd_headless "$release_dir" "$appdir"
+
+    note "AppStream metadata"
+    cmd_appstream "$appdir"
+
     if [ "${HIFISHIFTER_EXTERNAL_MODELS:-0}" = "1" ]; then
         note "strip models"
         cmd_strip_models "$appdir"
@@ -494,6 +547,7 @@ case "$cmd" in
     package) cmd_package "${1:-}" ;;
     prune) cmd_prune "${1:-}" ;;
     verify) cmd_verify "${1:-}" ;;
+    appstream) cmd_appstream "${1:-}" ;;
     repack) cmd_repack "${1:-}" "${2:-}" ;;
     smoke) cmd_smoke "${1:-}" ;;
     help | -h | --help) usage ;;

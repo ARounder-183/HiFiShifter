@@ -1,0 +1,98 @@
+{
+  "$defs": {
+    "OutputRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "channels": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "clipped": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "format": {
+          "description": "Output container format: `wav`, `mp3` or `flac`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "frames": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "peak": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "peak_guard": {
+          "description": "Optional peak-guard receipt returned by `hfs_export_audio`."
+        },
+        "sample_rate": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "outputs": {
+      "items": {
+        "$ref": "#/$defs/OutputRecord"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "outputs"
+  ],
+  "title": "OutputsManifest",
+  "type": "object"
+}

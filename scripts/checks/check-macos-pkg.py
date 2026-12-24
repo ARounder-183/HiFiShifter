@@ -264,9 +264,9 @@ def check_install(dist: pathlib.Path, bundle_id: str, findings: list[str]) -> No
         outline_ids = [line.get("choice") or "" for line in outline.findall("line")]
 
     choices = {choice.get("id"): choice for choice in root.findall("choice")}
-    if outline_ids != ["app", "models", "vst3", "clap"]:
+    if outline_ids != ["app", "models", "hifs", "vst3", "clap"]:
         findings.append(
-            "distribution.xml: the choices page must offer app, models, vst3, clap in that "
+            "distribution.xml: the choices page must offer app, models, hifs, vst3, clap in that "
             "order (found %s)" % (outline_ids or "none")
         )
     if sorted(choices) != sorted(outline_ids):
@@ -302,7 +302,7 @@ def check_install(dist: pathlib.Path, bundle_id: str, findings: list[str]) -> No
                 "distribution.xml: choice %r must not be deselectable -- there is no in-app "
                 "model download and no fallback payload" % choice_id
             )
-    for choice_id in ("vst3", "clap"):
+    for choice_id in ("hifs", "vst3", "clap"):
         if choice_id in choices and choices[choice_id].get("enabled") != "true":
             findings.append(
                 "distribution.xml: choice %r must be selectable -- it is the whole point of the "
@@ -585,9 +585,9 @@ def main() -> int:
             pathlib.Path(temp) / "vst3only" / "distribution.xml"
         ).getroot()
         offered = [line.get("choice") for line in vst3_only.findall("choices-outline/line")]
-        if offered != ["app", "models", "vst3"]:
+        if offered != ["app", "models", "hifs", "vst3"]:
             findings.append(
-                "distribution.xml: --formats=vst3 must offer app, models, vst3 only (found %s); "
+                "distribution.xml: --formats=vst3 must offer app, models, hifs, vst3 only (found %s); "
                 "a choice with no component package makes productbuild fail" % offered
             )
 
@@ -724,6 +724,7 @@ def main() -> int:
         ("com.arounder.hifishifter.$choice", "component identifiers are not derived from the choice"),
         ("macos_component_pkg app", "the app component package is never built"),
         ("macos_component_pkg models", "the model-library component package is never built"),
+        ("macos_component_pkg hifs", "the headless-CLI component package is never built"),
         # A relocatable bundle is the bug this gate exists to prevent: Installer finds the
         # bundle elsewhere on disk, upgrades that copy, writes the receipt, and leaves
         # /Applications empty -- which looks exactly like a working install until it is run.
@@ -761,7 +762,7 @@ def main() -> int:
         findings.append(
             "scripts/build/unix/package.sh: the retired uninstaller pkg layout is still generated"
         )
-    for choice in ("vst3", "clap"):
+    for choice in ("hifs", "vst3", "clap"):
         if "macos_component_pkg " + choice not in package_code:
             findings.append(
                 "scripts/build/unix/package.sh: the %r component package is never built" % choice
@@ -824,6 +825,7 @@ def main() -> int:
     for path in (
         "/Applications/HiFiShifter.app",
         "/Applications/Uninstall HiFiShifter.app",
+        "/usr/local/bin/hifs",
         "/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3",
         "/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap",
     ):

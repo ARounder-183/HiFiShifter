@@ -50,7 +50,7 @@ fn mcp_tool_and_voicebank_json_schemas_match_snapshots() {
     let tools = mcp_schemas["tools"]
         .as_object()
         .expect("tools map in the contract schema bundle");
-    assert_eq!(tools.len(), 25, "every MCP tool must have a schema entry");
+    assert_eq!(tools.len(), 27, "every MCP tool must have a schema entry");
     assert!(tools.contains_key("hfs_get_context"));
     assert_or_write_snapshot("mcp-tools.schema.json", &mcp_schemas);
 

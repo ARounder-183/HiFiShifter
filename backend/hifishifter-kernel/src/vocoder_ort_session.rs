@@ -683,7 +683,7 @@ pub fn acquire_session_build_lock(
         match lease().compare_exchange(0, ticket, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => {
                 if started.elapsed() > std::time::Duration::from_secs(1) {
-                    log::warn!(
+                    log::info!(
                         "ort_session: acquired the global session build lock after {:?} (a build was in progress)",
                         started.elapsed()
                     );
@@ -731,7 +731,7 @@ pub fn acquire_session_build_lock(
             return Err(SessionBuildError::Busy { waited: timeout });
         }
         if started.elapsed() >= next_log {
-            log::warn!(
+            log::info!(
                 "ort_session: waiting for the global session build lock ({:?} elapsed) — another build is in progress",
                 started.elapsed()
             );
@@ -825,13 +825,13 @@ fn resolve_dml_device_id() -> Option<i32> {
         .ok()
         .and_then(|g| *g)
     {
-        log::warn!("ort_session: DirectML device_id={id} (from the stored adapter key)");
+        log::info!("ort_session: DirectML device_id={id} (from the stored adapter key)");
         return Some(id);
     }
     // 2. Env var — explicit override, honoured for every choice.
     if let Ok(val) = std::env::var("HIFISHIFTER_DML_DEVICE_ID") {
         if let Ok(id) = val.trim().parse::<i32>() {
-            log::warn!("ort_session: HIFISHIFTER_DML_DEVICE_ID={id}");
+            log::info!("ort_session: HIFISHIFTER_DML_DEVICE_ID={id}");
             return Some(id);
         }
     }
@@ -839,7 +839,7 @@ fn resolve_dml_device_id() -> Option<i32> {
     let adapters = crate::dml_adapters::enumerate_dml_adapters().adapters;
     if let Some(best) = adapters.first() {
         let device_id = best.device_id as i32;
-        log::warn!(
+        log::info!(
             "ort_session: auto-detected DML device_id={device_id} name='{}' vram={}MB",
             best.name,
             best.dedicated_video_memory_mb
@@ -882,7 +882,7 @@ pub fn dml_device_index_for_key(key: &str) -> Option<i32> {
         let adapters = crate::dml_adapters::enumerate_dml_adapters().adapters;
         match adapters.iter().find(|a| a.stable_key() == key) {
             Some(adapter) => {
-                log::warn!(
+                log::info!(
                     "ort_session: stored DirectML adapter {key} ('{}') is device_id={} in this process",
                     adapter.name,
                     adapter.device_id
@@ -890,7 +890,7 @@ pub fn dml_device_index_for_key(key: &str) -> Option<i32> {
                 Some(adapter.device_id as i32)
             }
             None => {
-                log::warn!(
+                log::info!(
                     "ort_session: stored DirectML adapter {key} is not present on this system — falling back to auto-detect"
                 );
                 None
@@ -1289,11 +1289,11 @@ fn try_register_directml_ep(
 ) -> Result<(ort::session::builder::SessionBuilder, &'static str), String> {
     // 设备序号由调用方解析并传进来：禁用闩锁按设备记账，二者必须是同一个值。
     let dml = if let Some(id) = device_id {
-        log::warn!("ort_session[{role:?}]: DirectML device_id={id} (old API)");
+        log::info!("ort_session[{role:?}]: DirectML device_id={id} (old API)");
         ort::ep::DirectML::default().with_device_id(id).build()
     } else {
         // Last resort: no DXGI adapters found, fall back to DML2
-        log::warn!("ort_session[{role:?}]: DirectML auto-select (DML2 fallback)");
+        log::info!("ort_session[{role:?}]: DirectML auto-select (DML2 fallback)");
         ort::ep::DirectML::default()
             .with_performance_preference(ort::ep::directml::PerformancePreference::HighPerformance)
             .with_device_filter(ort::ep::directml::DeviceFilter::Gpu)
@@ -1380,6 +1380,18 @@ pub fn build_diagnostic_session(
     })
 }
 
+/// Whether a DirectML choice should first attempt the strict (no CPU EP
+/// fallback) probe.
+///
+/// Only an explicit GPU request pays for the probe. In `auto` the strict probe
+/// is expected to fail on graphs that contain CPU-only nodes, and ONNX Runtime
+/// reports that expected partition failure as an error-level native line on
+/// stderr. `auto` therefore goes straight to DirectML with CPU fallback.
+#[cfg(target_os = "windows")]
+fn should_probe_strict_directml(role: OrtSessionRole, choice: &str) -> bool {
+    role != OrtSessionRole::Game && choice != "auto"
+}
+
 /// 会话构建的实际实现。
 ///
 /// `bypass_disable_latch` 只由 [`build_diagnostic_session`] 置真：渲染路径必须
@@ -1429,7 +1441,14 @@ fn build_session_inner(
         // strict mode makes ORT's graph partitioner crash natively instead of
         // returning a normal unsupported-node error. Build that graph directly
         // with CPU fallback, matching HachiTune's DirectML setup.
-        if role != OrtSessionRole::Game {
+        //
+        // The strict probe is also skipped for `auto` (see
+        // `should_probe_strict_directml`): it is an experiment that is expected
+        // to fail on graphs with CPU-only nodes, and ORT prints that expected
+        // partition failure as an error-level native line on stderr. Only an
+        // explicit `directml`/`gpu` request — including the benchmark's
+        // diagnostic build — pays for that probe.
+        if should_probe_strict_directml(role, &choice) {
             match build_dml_session_inner(onnx_path, role, &choice, true, device) {
                 Ok((session, ep)) => return Ok((session, ep, device)),
                 // 【为什么不是 ERROR】这是一次**策略尝试**的结果，不是一次失败：
@@ -1441,6 +1460,10 @@ fn build_session_inner(
                     "ort_session[{role:?}]: strict DirectML unavailable, using DirectML with CPU fallback: {e}"
                 ),
             }
+        } else if choice == "auto" {
+            log::debug!(
+                "ort_session[{role:?}]: auto: DirectML with CPU fallback (strict probe skipped; set HIFISHIFTER_ORT_EP=directml to try strict)"
+            );
         }
         // 烟测超时会把该设备标记为不可用（见 disable_directml）——
         // 此时第二次尝试无需再建会话，直接走 CPU，避免第二次超时冻结。
@@ -1588,7 +1611,7 @@ fn smoke_test_gpu_session(
     // 分步日志：烟测若卡住（历史上曾永久持有全局构建锁 → 渲染永久卡 0%），
     // 这些标记能直接指出卡在哪一步。
     let smoke_started = std::time::Instant::now();
-    log::warn!("ort_session[{role:?}]: smoke stage=begin ep={ep_name}");
+    log::info!("ort_session[{role:?}]: smoke stage=begin ep={ep_name}");
 
     // Collect f32 tensor input metadata first so the `session` borrow ends
     // before the session is moved into the helper thread below.
@@ -1660,7 +1683,7 @@ fn smoke_test_gpu_session(
             .collect();
         plans.push((input_name, test_shape, *tensor_ty));
     }
-    log::warn!(
+    log::info!(
         "ort_session[{role:?}]: smoke stage=inputs_planned count={} elapsed_ms={}",
         plans.len(),
         smoke_started.elapsed().as_millis()
@@ -1694,7 +1717,7 @@ fn smoke_test_gpu_session(
     }
 
     if input_pairs.is_empty() {
-        log::warn!("ort_session[{role:?}]: GPU smoke test skipped (no f32 tensor inputs)");
+        log::info!("ort_session[{role:?}]: GPU smoke test skipped (no f32 tensor inputs)");
         return Ok(session);
     }
 
@@ -1708,7 +1731,7 @@ fn smoke_test_gpu_session(
     // DirectML 同理：设备切换后新建的 DML 会话偶发首次推理挂起。超时后
     // 除本次回退外，还会把 DirectML 标记为本进程不可用（见 disable_directml），
     // 使后续构建（strict 回退尝试、其他模型、后续切换）立即走 CPU。
-    log::warn!(
+    log::info!(
         "ort_session[{role:?}]: smoke stage=tensors_ready elapsed_ms={} — spawning inference thread",
         smoke_started.elapsed().as_millis()
     );
@@ -1735,7 +1758,7 @@ fn smoke_test_gpu_session(
 
     match rx.recv_timeout(timeout) {
         Ok((result, session)) => {
-            log::warn!(
+            log::info!(
                 "ort_session[{role:?}]: smoke stage=inference_returned elapsed_ms={}",
                 smoke_started.elapsed().as_millis()
             );
@@ -1791,7 +1814,7 @@ fn build_gpu_session_finalize(
         .file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_default();
-    log::warn!(
+    log::info!(
         "ort_session[{role:?}]: model={model_name} ep={ep_name} (global_env={})",
         env_ep_choice(),
     );
@@ -1829,13 +1852,13 @@ fn build_gpu_session_finalize(
     })?;
     let create_ms = t_create.elapsed().as_millis();
 
-    log::warn!(
+    log::info!(
         "ort_session[{role:?}]: created session ep={ep_name} intra_threads={threads} commit_ms={create_ms}",
     );
 
     // Log session I/O metadata
     for input in session.inputs() {
-        log::warn!(
+        log::info!(
             "ort_session[{:?}]:   input name='{}' dtype={:?}",
             role,
             input.name(),
@@ -1843,7 +1866,7 @@ fn build_gpu_session_finalize(
         );
     }
     for output in session.outputs() {
-        log::warn!(
+        log::info!(
             "ort_session[{:?}]:   output name='{}' dtype={:?}",
             role,
             output.name(),
@@ -1918,12 +1941,12 @@ fn build_dml_session_inner(
     };
 
     // ── Detailed diagnostic logging ────────────────────────────────────
-    log::warn!(
+    log::info!(
         "ort_session[{role:?}]: created session ep={selected} strict={strict} intra_threads={threads} commit_ms={create_ms}",
     );
     // Log session I/O metadata (names, shapes, types)
     for input in session.inputs() {
-        log::warn!(
+        log::info!(
             "ort_session[{:?}]:   input name='{}' dtype={:?}",
             role,
             input.name(),
@@ -1931,7 +1954,7 @@ fn build_dml_session_inner(
         );
     }
     for output in session.outputs() {
-        log::warn!(
+        log::info!(
             "ort_session[{:?}]:   output name='{}' dtype={:?}",
             role,
             output.name(),
@@ -1945,7 +1968,7 @@ fn build_dml_session_inner(
     // 执行。这里与 HachiTune 的 DirectML 路径保持一致：注册 provider 后直接
     // 使用真实模型输入，不对这类多图模型做合成烟测。
     if role == OrtSessionRole::Game {
-        log::warn!(
+        log::info!(
             "ort_session[{role:?}]: skipping synthetic DirectML smoke test; validation uses the GAME graph's real inputs"
         );
         return Ok((session, selected.to_string()));
@@ -1981,7 +2004,7 @@ fn create_dml_session(
     let (builder, selected) = try_register_directml_ep(builder, role, device)?;
 
     let device_desc = describe_dml_device(device);
-    log::warn!(
+    log::info!(
         "ort_session[{role:?}]: model={} ep={selected} device={device_desc} strict={strict} (choice={choice}, global_env={})",
         onnx_path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
         env_ep_choice(),
@@ -2224,7 +2247,7 @@ fn build_cpu_session_with_memory_reuse(
     let mut builder =
         Session::builder().map_err(|e| format!("create ort session builder failed: {e}"))?;
 
-    log::warn!(
+    log::info!(
         "ort_session[{role:?}]: model={} ep=cpu (choice={choice}, global_env={})",
         onnx_path
             .file_name()
@@ -2266,7 +2289,7 @@ fn build_cpu_session_with_memory_reuse(
         .map_err(|e| format!("load onnx into ort session failed: {e}"))?;
     let create_ms = t_create.elapsed().as_millis();
 
-    log::warn!(
+    log::info!(
         "ort_session[{role:?}]: created session ep=cpu intra_threads={threads} commit_ms={create_ms}",
     );
 
@@ -2473,6 +2496,18 @@ pub fn diagnose_gpu() -> GpuDiagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn auto_directml_skips_the_strict_probe() {
+        assert!(!should_probe_strict_directml(OrtSessionRole::Vocoder, "auto"));
+        assert!(!should_probe_strict_directml(OrtSessionRole::PitchDetector, "auto"));
+        assert!(!should_probe_strict_directml(OrtSessionRole::Separator, "auto"));
+        assert!(should_probe_strict_directml(OrtSessionRole::Vocoder, "directml"));
+        assert!(should_probe_strict_directml(OrtSessionRole::PitchDetector, "gpu"));
+        // GAME always builds directly with CPU fallback, regardless of choice.
+        assert!(!should_probe_strict_directml(OrtSessionRole::Game, "directml"));
+    }
 
     /// `HIFISHIFTER_ORT_EP=cpu` 必须压过运行时覆盖：UI 设置的默认值是 `auto`，
     /// 而它会在进程启动时通过 `set_runtime_ep_override` 写入。少了这条优先级，

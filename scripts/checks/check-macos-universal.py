@@ -3,9 +3,10 @@
 
 The universal package is the one artifact whose correctness cannot be decided by reading a
 single file: it is the product of a matrix entry, a workflow step, three shell scripts and the
-Tauri CLI's own lipo. Both the PR and release matrices carry the one universal leg: an
-arm64-only PR cannot prove the x86_64 slice links or that the merge wiring stays intact. Every
-one of those can be wrong in a way that still builds:
+Tauri CLI's own lipo. The workflow has one unconditional five-leg matrix shared by PR, tag and
+manual runs, and it carries the one universal leg: an arm64-only PR cannot prove the x86_64
+slice links or that the merge wiring stays intact. Every one of those can be wrong in a way
+that still builds:
 
   * `--target` placed in `cargo_extra` instead of `tauri_extra` lands on the cargo side of the
     `--` boundary; tauri never sees it, builds the host architecture and the run stays green;
@@ -42,6 +43,13 @@ FORMAT_SCRIPTS = {
 }
 
 UNIVERSAL_TARGET = "universal-apple-darwin"
+EXPECTED_MATRIX_LEGS = (
+    "windows-x86_64",
+    "windows-arm64",
+    "macos-universal",
+    "linux-x86_64",
+    "linux-aarch64",
+)
 
 
 def read(path: pathlib.Path) -> str:
@@ -52,11 +60,9 @@ def read(path: pathlib.Path) -> str:
 
 
 def matrices(workflow: str) -> list[list[dict]]:
-    """The two `fromJSON(...)` matrix literals, in source order.
+    """Every `fromJSON(...)` matrix literal in the workflow.
 
-    The matrix is one expression -- `github.event_name == 'pull_request' && '<pr>' || '<release>'`
-    -- so the PR list is written first and the release list second. The caller checks that
-    ordering assumption instead of trusting it.
+    There must be exactly one: the same unconditional list is what every event expands.
     """
     out: list[list[dict]] = []
     for literal in re.findall(r"'(\[\{.*?\}\])'", workflow, re.DOTALL):
@@ -89,13 +95,13 @@ def macos_legs(entries: list[dict]) -> list[dict]:
     return [entry for entry in entries if str(entry.get("name", "")).startswith("macos-")]
 
 
-def check_universal_macos_leg(label: str, legs: list[dict], findings: list[str]) -> None:
-    """Require one macOS leg in a matrix and prove it is wired as the universal build."""
+def check_universal_macos_leg(legs: list[dict], findings: list[str]) -> None:
+    """Require one macOS leg in the shared matrix and prove it is wired as the universal build."""
     if len(legs) != 1:
         findings.append(
-            "build.yml: %s builds must have exactly one macOS leg (found %d: %s); one "
+            "build.yml: the shared matrix must have exactly one macOS leg (found %d: %s); one "
             "universal leg replaces the per-architecture packages"
-            % (label, len(legs), ", ".join(str(entry.get("name")) for entry in legs) or "none")
+            % (len(legs), ", ".join(str(entry.get("name")) for entry in legs) or "none")
         )
     for entry in legs:
         name = str(entry.get("name", ""))
@@ -104,26 +110,26 @@ def check_universal_macos_leg(label: str, legs: list[dict], findings: list[str])
         cargo_extra = str(entry.get("cargo_extra", ""))
         if target != UNIVERSAL_TARGET:
             findings.append(
-                "build.yml: %s macOS leg %r has cargo_target %r; it must be %r so that the "
+                "build.yml: macOS leg %r has cargo_target %r; it must be %r so that the "
                 "release directory and the cargo cache key name the real target"
-                % (label, name, target, UNIVERSAL_TARGET)
+                % (name, target, UNIVERSAL_TARGET)
             )
         if "--target " + UNIVERSAL_TARGET not in tauri_extra:
             findings.append(
-                "build.yml: %s macOS leg %r must pass --target %s through tauri_extra -- that "
+                "build.yml: macOS leg %r must pass --target %s through tauri_extra -- that "
                 "is the side of the '--' boundary tauri reads"
-                % (label, name, UNIVERSAL_TARGET)
+                % (name, UNIVERSAL_TARGET)
             )
         if "--target" in cargo_extra:
             findings.append(
-                "build.yml: %s macOS leg %r puts --target in cargo_extra; everything after "
+                "build.yml: macOS leg %r puts --target in cargo_extra; everything after "
                 "'--' goes to cargo, so tauri would build the host architecture and the run "
-                "would still be green" % (label, name)
+                "would still be green" % name
             )
         if not name.endswith("-universal"):
             findings.append(
-                "build.yml: the %s macOS leg is named %r; the artifact tag is <os>-<arch> and "
-                "the merged package is 'universal'" % (label, name)
+                "build.yml: the macOS leg is named %r; the artifact tag is <os>-<arch> and "
+                "the merged package is 'universal'" % name
             )
 
 
@@ -133,29 +139,24 @@ def main() -> int:
     package_sh = read(PACKAGE_SH)
     findings: list[str] = []
 
-    # ── 1. One macOS leg per matrix, and it is the universal one ──
-    both = matrices(workflow)
-    if len(both) != 2:
+    # ── 1. One unconditional matrix with every platform, and one universal macOS leg ──
+    all_matrices = matrices(workflow)
+    if len(all_matrices) != 1:
         findings.append(
-            "build.yml: expected two matrix literals (the PR list and the release list), found %d"
-            % len(both)
+            "build.yml: expected exactly one unconditional matrix literal shared by PR, tag "
+            "and manual runs, found %d" % len(all_matrices)
         )
-        pr, release = (both + [[], []])[:2]
+        matrix_entries: list[dict] = []
     else:
-        pr, release = both
-    if any(str(entry.get("name", "")).startswith("windows-arm64") for entry in pr):
+        matrix_entries = all_matrices[0]
+    names = [str(entry.get("name", "")) for entry in matrix_entries]
+    if set(names) != set(EXPECTED_MATRIX_LEGS) or len(names) != len(EXPECTED_MATRIX_LEGS):
         findings.append(
-            "build.yml: the first matrix literal looks like the release list; the PR list must be "
-            "written first (the expression is 'pull_request && <pr> || <release>')"
+            "build.yml: the shared matrix must contain exactly these five legs: %s (found: %s)"
+            % (", ".join(EXPECTED_MATRIX_LEGS), ", ".join(names) or "none")
         )
-    if not any(str(entry.get("name", "")).startswith("windows-arm64") for entry in release):
-        findings.append("build.yml: the second matrix literal looks like the PR list")
 
-    pr_macos = macos_legs(pr)
-    release_macos = macos_legs(release)
-
-    check_universal_macos_leg("PR", pr_macos, findings)
-    check_universal_macos_leg("release", release_macos, findings)
+    check_universal_macos_leg(macos_legs(matrix_entries), findings)
 
     # ── 2. Both targets must be installed before cargo runs ──
     targets_step = step_block(workflow, "Add both macOS targets (universal)")
@@ -258,8 +259,8 @@ def main() -> int:
             print("check-macos-universal: %s" % finding, file=sys.stderr)
         return 1
     print(
-        "check-macos-universal: PR and release each carry one universal leg, both targets "
-        "installed, the merge wired and the arch assertion in place"
+        "check-macos-universal: the shared five-leg matrix carries one universal macOS leg, "
+        "both targets installed, the merge wired and the arch assertion in place"
     )
     return 0
 

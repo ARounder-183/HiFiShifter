@@ -706,7 +706,7 @@ mod tests {
         child_formant_offset_curve_key, common_pan_curve_for_clip, common_volume_curve_for_clip,
         does_clip_need_processor_render, extra_curve_for_clip, gate_hifigan_effect_curves,
         hifigan_formant_shift_active_for_clip, maybe_apply_pitch_edit_to_clip_segment,
-        processor_should_handle_stretch, PitchEditAlgorithm,
+        processor_should_handle_stretch, PitchEditAlgorithm, PitchEditApplication,
     };
     use crate::state::SynthPipelineKind;
     use crate::state::{Clip, PitchAnalysisAlgo, TimelineState, TrackParamsState};
@@ -1123,9 +1123,10 @@ mod tests {
             maybe_apply_pitch_edit_to_clip_segment(&timeline, &clip, 0.0, 0.0, 44_100, &mut pcm)
                 .expect("maybe_apply must not error");
 
-        assert!(
-            !applied,
-            "Compose 关闭 ⇒ 处理器不得被应用（applied 应为 false）"
+        assert_eq!(
+            applied,
+            PitchEditApplication::NotNeeded,
+            "Compose 关闭 ⇒ 处理器不得被应用"
         );
         assert_eq!(
             pcm.len(),
@@ -1186,7 +1187,7 @@ mod tests {
         assert_eq!(
             pcm.len(),
             expected_frames * 2,
-            "mel-stretch clip with pending analysis must keep timeline length (applied={applied})"
+            "mel-stretch clip with pending analysis must keep timeline length (applied={applied:?})"
         );
         assert!(pcm.iter().any(|&v| v.abs() > 1e-4));
     }
@@ -2597,13 +2598,39 @@ fn any_effective_pitch_change_in_range(
     false
 }
 
+/// The truthful result of attempting to apply pitch processing to one clip.
+///
+/// A bare boolean cannot distinguish "this clip intentionally needs no pitch
+/// processing" from "processing was required but the analysis/model was not
+/// ready". Render paths treat the latter as a hard failure instead of keeping
+/// the raw PCM and claiming success.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PitchEditApplication {
+    /// The clip intentionally does not need pitch processing.
+    NotNeeded,
+    /// Pitch processing was applied (or satisfied by the render cache).
+    Applied,
+    /// Processing is required but its analysis input is not ready yet.
+    Pending { reason: String },
+    /// Processing is required but the configured backend/curve cannot run.
+    Unavailable { reason: String },
+}
+
+impl PitchEditApplication {
+    pub fn is_applied(&self) -> bool {
+        matches!(self, Self::Applied)
+    }
+}
+
 /// v2: Apply pitch edit to a single clip's stereo segment in-place.
 ///
 /// Semantics:
 /// - `pitch_edit[t] > 0`: target is absolute MIDI (user-set)
 /// - `pitch_edit[t] == 0`: target is the clip's own original MIDI at that time (no change)
 ///
-/// Returns whether processing was applied.
+/// Returns the classified application outcome; callers must not collapse
+/// `NotNeeded` and `Unavailable`/`Pending` into one boolean.
 pub fn maybe_apply_pitch_edit_to_clip_segment(
     timeline: &TimelineState,
     clip: &crate::state::Clip,
@@ -2611,13 +2638,13 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
     seg_start_sec: f64,
     sample_rate: u32,
     pcm_stereo: &mut Vec<f32>,
-) -> Result<bool, String> {
+) -> Result<PitchEditApplication, String> {
     if pcm_stereo.len() < 2 {
-        return Ok(false);
+        return Ok(PitchEditApplication::NotNeeded);
     }
 
     let Some((track, entry)) = clip_pitch_edit_state(timeline, clip) else {
-        return Ok(false);
+        return Ok(PitchEditApplication::NotNeeded);
     };
     let child_offset_cfg = active_child_pitch_offset_config(timeline, &clip.track_id);
     let has_child_pitch_offset = child_offset_cfg.is_some();
@@ -2626,7 +2653,7 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
 
     let algo = PitchEditAlgorithm::from_track_algo(&track.pitch_analysis_algo);
     if matches!(algo, PitchEditAlgorithm::Bypass) {
-        return Ok(false);
+        return Ok(PitchEditApplication::NotNeeded);
     }
 
     // 三处判定同源（见 [`hifigan_effect_flags`]），且**已应用 Compose 门禁**：
@@ -2676,7 +2703,7 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
     // 的错位 —— 两边口径由 [`hifigan_effect_flags`] 保证一致。
     if !track.compose_enabled && !entry.has_pitch_adjustment_active && !processor_effect_processing
     {
-        return Ok(false);
+        return Ok(PitchEditApplication::NotNeeded);
     }
 
     // 当处理器声明 handles_time_stretch 且 playback_rate != 1.0 时，
@@ -2706,7 +2733,7 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
         && !has_child_formant_offset
         && !needs_processor_stretch
     {
-        return Ok(false);
+        return Ok(PitchEditApplication::NotNeeded);
     }
 
     let frame_period_ms = entry.frame_period_ms.max(0.1);
@@ -2744,7 +2771,7 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
         && !has_child_formant_offset
         && !needs_processor_stretch
     {
-        return Ok(false);
+        return Ok(PitchEditApplication::NotNeeded);
     }
 
     // 合成后端不可用（如 ONNX 会话加载失败）时，处理器只会原样返回输入，
@@ -2761,7 +2788,19 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
                 crate::time_stretch::resolved_external_stretch_algorithm(),
             );
         }
-        return Ok(false);
+        let needs_processing = has_pitch_user_edit
+            || extra_processing
+            || tension_processing
+            || formant_processing
+            || growl_processing
+            || has_child_pitch_offset
+            || has_child_formant_offset;
+        if needs_processing {
+            return Ok(PitchEditApplication::Unavailable {
+                reason: "pitch_backend_unavailable".to_string(),
+            });
+        }
+        return Ok(PitchEditApplication::NotNeeded);
     }
 
     log::trace!(
@@ -2810,7 +2849,9 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
                         crate::time_stretch::resolved_external_stretch_algorithm(),
                     );
                 }
-                return Ok(false);
+                return Ok(PitchEditApplication::Pending {
+                    reason: "pitch_analysis_pending".to_string(),
+                });
             }
             // 纯效果/拉伸处理：不依赖音高曲线，传空曲线让处理器继续运行，
             // 其内部会以外部算法回退完成时间拉伸（breath 与非 breath 路径
@@ -2835,7 +2876,7 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
                 || formant_processing
                 || needs_processor_stretch)
         {
-            return Ok(false);
+            return Ok(PitchEditApplication::NotNeeded);
         }
     }
 
@@ -3047,7 +3088,9 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
         })?;
 
     let Some(processed_channels) = processed_channels else {
-        return Ok(false);
+        return Ok(PitchEditApplication::Unavailable {
+            reason: "processor_unavailable".to_string(),
+        });
     };
 
     // 若输出尺寸与输入不同，调整 Vec 大小并写入（逐声道帧数取 min，防御
@@ -3108,7 +3151,7 @@ pub fn maybe_apply_pitch_edit_to_clip_segment(
     // 完全一致：非有限归零 + 夹到 [-1, 1]。
     crate::seam::sanitize_finite_in_place(pcm_stereo);
 
-    Ok(true)
+    Ok(PitchEditApplication::Applied)
 }
 
 pub fn is_pitch_edit_active(timeline: &TimelineState) -> bool {

@@ -1,0 +1,222 @@
+{
+  "$defs": {
+    "BatchDefaults": {
+      "additionalProperties": false,
+      "properties": {
+        "overwrite": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sample_rate": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "BatchJob": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "input_audio": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BatchProject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/BatchStep"
+          },
+          "type": "array"
+        },
+        "vars": {
+          "description": "Ordered safe scalar expressions evaluated after the input header is read\nand before the first step. Values are visible as `vars.<name>`.",
+          "items": {
+            "$ref": "#/$defs/VarSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "BatchProject": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "scratch",
+              "type": "string"
+            },
+            "name": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "open",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BatchStep": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "default": null
+        },
+        "export_end_sec_source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExportEndSecSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Flow-compiler provenance for `hfs_export_audio`'s window; `--check`\nsurfaces it as `export_coverage.end_sec_source`. Executors ignore it."
+        },
+        "save_as": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "type": "object"
+    },
+    "ExportEndSecSource": {
+      "description": "Which flow rule produced `hfs_export_audio.end_sec`.\n\nThe flow compiler records this on the export step; `--check` reports it as\n`export_coverage.end_sec_source`. The executor ignores it.",
+      "oneOf": [
+        {
+          "const": "output.end_sec",
+          "description": "`output end_sec=...` was written in the flow.",
+          "type": "string"
+        },
+        {
+          "const": "set_project_length",
+          "description": "The last flow-written `set_project_length` supplied the window.",
+          "type": "string"
+        },
+        {
+          "const": "input.duration_sec",
+          "description": "Fell back to the input duration.",
+          "type": "string"
+        }
+      ]
+    },
+    "VarSpec": {
+      "additionalProperties": false,
+      "description": "One ordered variable definition. Exactly one of `value` and `expr` must be\npresent; the validator reports `batch_var_syntax` otherwise.",
+      "properties": {
+        "expr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": true
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One parsed batch manifest (typed; unknown fields are rejected).",
+  "properties": {
+    "defaults": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BatchDefaults"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "jobs": {
+      "items": {
+        "$ref": "#/$defs/BatchJob"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "type": "string"
+    },
+    "workspace": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "jobs"
+  ],
+  "title": "BatchManifest",
+  "type": "object"
+}

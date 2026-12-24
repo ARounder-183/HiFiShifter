@@ -220,14 +220,13 @@ impl EditorPort for LinuxPort {
     }
 }
 
-/// 宿主持有的句柄。**只含可跨线程的东西**（token / 线程身份 / 通道 / 路由）。
+/// 宿主持有的句柄。**只含可跨线程的东西**（token / 线程身份 / 通道）。
 pub(super) struct LinuxHost {
     token: usize,
     owner: std::thread::ThreadId,
     /// 情形 B 才有：命令投给私有 GTK 线程。情形 A 走内联。
     control: Option<Sender<Control>>,
     fidelity: GuiFidelity,
-    link: Arc<crate::editor::routing::EditorLink>,
 }
 
 impl EditorHost for LinuxHost {
@@ -800,7 +799,6 @@ pub(super) fn create(
             owner: std::thread::current().id(),
             control: None,
             fidelity,
-            link,
         }));
     }
     // 情形 B：自己起一条 GTK 线程与主循环。
@@ -863,7 +861,6 @@ pub(super) fn create(
                 owner: thread.owner,
                 control: Some(thread.control.clone()),
                 fidelity,
-                link,
             }))
         }
         Ok(Err(error)) => Err(error),

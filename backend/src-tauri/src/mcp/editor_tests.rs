@@ -1,5 +1,8 @@
 use super::*;
 use crate::mcp::host::HeadlessMcpHost;
+use hifishifter_mcp::*;
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 
 /// Grant the user permissions a headless test needs. Tests that exercise the
 /// default read-only boundary call `execute_with_host` before granting.
@@ -14,6 +17,7 @@ fn grant_permissions(host: &HeadlessMcpHost, roots: &[&std::path::Path]) {
             control_ui: true,
             allow_overwrite: false,
             file_roots,
+            ..Default::default()
         });
 }
 
@@ -852,7 +856,7 @@ fn wait_barrier_and_render_preview_deliver_closed_loop_audio_qa() {
         .as_array()
         .is_some_and(|warnings| warnings
             .iter()
-            .any(|w| w == "include_audio_ignored_local_files_only")));
+            .any(|w| w["code"] == "INCLUDE_AUDIO_IGNORED_LOCAL_FILES_ONLY")));
     let inline_preview = execute_with_host(
         &host,
         EditorRequest::RenderPreview(
@@ -1221,7 +1225,7 @@ fn workspace_setting_drives_local_preview_files_without_server_transfer() {
         .as_array()
         .is_some_and(|warnings| warnings
             .iter()
-            .any(|warning| warning == "include_audio_ignored_local_files_only")));
+            .any(|warning| warning["code"] == "INCLUDE_AUDIO_IGNORED_LOCAL_FILES_ONLY")));
 
     let clear: WorkspaceRequest = serde_json::from_value(json!({"clear": true})).unwrap();
     let cleared = execute_with_host(&host, EditorRequest::Workspace(clear));

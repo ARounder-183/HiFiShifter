@@ -6,10 +6,9 @@ name: HiFiShifter Cross-Platform Build (Windows, macOS, Linux)
 # testkit / installer loop / smoke checks are all removed); run the scripts under
 # scripts/checks/ locally as needed.
 #
-# [Triggers] PRs run three platforms (windows-x86_64 / macos-universal / linux-x86_64);
-# a `v*` tag or manual dispatch runs five: those three plus windows-arm64 and
-# linux-aarch64. Every macOS leg cross-compiles both architectures and ships one
-# universal .pkg.
+# [Triggers] PRs, `v*` tags and manual dispatch all run the same five-platform matrix:
+# windows-x86_64, windows-arm64, macos-universal, linux-x86_64 and linux-aarch64.
+# Every macOS leg cross-compiles both architectures and ships one universal .pkg.
 on:
   workflow_dispatch:
   pull_request:
@@ -74,19 +73,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # [Why the matrix is a JSON blob instead of include + exclude]
+        # [Why the matrix is one unconditional JSON list]
         # This used to use `exclude: [{name: ${{ github.event_name == 'pull_request' && … }}}]`
         # to drop the three PR platforms. The result was not "three fewer legs" but **zero
         # platforms running at all**: the run log only showed a skipped job whose name still
         # contained `${{ matrix.name }}`. GitHub does not error on expressions inside exclude;
-        # it just prevents the whole matrix from expanding. The matrix is now produced directly
-        # by an expression: three platforms on PRs, five on tags and manual dispatch. The JSON
+        # it just prevents the whole matrix from expanding. PR, tag and manual runs now all
+        # expand this same five-leg list; no event-dependent platform filter remains. The JSON
         # fields map 1:1 onto the old include (cargo_extra carried over verbatim).
-        # [Why both PR and release builds have one macOS leg] It cross-compiles both
-        # architectures on Apple Silicon and ships one universal .pkg, which removes the Intel
-        # leg's two structural costs (Homebrew compiling cmake from source, then two fat-LTO
-        # links) and the duplicate package. PRs run the same universal leg so the x86_64 slice
-        # and the merge wiring cannot rot between releases.
+        # [Why every build has one macOS leg] It cross-compiles both architectures on Apple
+        # Silicon and ships one universal .pkg, which removes the Intel leg's two structural
+        # costs (Homebrew compiling cmake from source, then two fat-LTO links) and the duplicate
+        # package. PRs run the same universal leg so the x86_64 slice and the merge wiring
+        # cannot rot between releases.
         # [Why every tauri-action leg passes --config tauri.conf.ci.json] tauri.conf.json's
         # beforeBuildCommand runs the frontend build, but the frontend job already produced
         # frontend/dist and this leg unpacked it -- so the second vite run costs every leg a
@@ -99,9 +98,7 @@ jobs:
         # matrix name must therefore be `linux-aarch64` too — run 45953527512 went red
         # because the leg was named `linux-arm64` while the tarball was `linux-aarch64`.
         include: >-
-          ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"name":"windows-x86_64","os":"windows-latest","cargo_target":"x86_64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"macos-universal","os":"macos-15","cargo_target":"universal-apple-darwin","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--target universal-apple-darwin --config tauri.conf.ci.json"},{"name":"linux-x86_64","os":"ubuntu-24.04","cargo_target":"x86_64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.linux.x86_64.conf.json --config tauri.conf.ci.json"}]'
-          || '[{"name":"windows-x86_64","os":"windows-latest","cargo_target":"x86_64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"windows-arm64","os":"windows-11-arm","cargo_target":"aarch64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json"},{"name":"macos-universal","os":"macos-15","cargo_target":"universal-apple-darwin","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--target universal-apple-darwin --config tauri.conf.ci.json"},{"name":"linux-x86_64","os":"ubuntu-24.04","cargo_target":"x86_64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.linux.x86_64.conf.json --config tauri.conf.ci.json"},{"name":"linux-aarch64","os":"ubuntu-24.04-arm","cargo_target":"aarch64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json"}]') }}
+          ${{ fromJSON('[{"name":"windows-x86_64","os":"windows-latest","cargo_target":"x86_64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"windows-arm64","os":"windows-11-arm","cargo_target":"aarch64-pc-windows-msvc","cargo_extra":"-- --locked --profile dist","tauri_extra":""},{"name":"macos-universal","os":"macos-15","cargo_target":"universal-apple-darwin","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--target universal-apple-darwin --config tauri.conf.ci.json"},{"name":"linux-x86_64","os":"ubuntu-24.04","cargo_target":"x86_64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.linux.x86_64.conf.json --config tauri.conf.ci.json"},{"name":"linux-aarch64","os":"ubuntu-24.04-arm","cargo_target":"aarch64-unknown-linux-gnu","cargo_extra":"-- --locked --profile dist --no-default-features --features onnx","tauri_extra":"--config tauri.conf.ci.json"}]') }}
     steps:
       - uses: actions/checkout@v6
 
@@ -270,13 +267,21 @@ jobs:
           [ -f "$ST_DIR/soundtouch/CMakeLists.txt" ] && { echo "SoundTouch already present"; exit 0; }
           GIT_TERMINAL_PROMPT=0
           export GIT_TERMINAL_PROMPT
+          # Fetch the pinned commit directly. Cloning the annotated tag with --depth 1
+          # makes git print "refs/tags/2.3.3 ... is not a commit!" (harmless but noisy);
+          # the commit comes from the same plugin-sdks.json pin the build script verifies.
+          SOUNDTOUCH_COMMIT=$(python -c "import json; print(json.load(open('scripts/env/plugin-sdks.json', encoding='utf-8'))['soundtouch']['commit'])")
           for i in $(seq 1 5); do
-            if git clone --depth 1 --branch 2.3.3 https://codeberg.org/soundtouch/soundtouch.git "$ST_DIR/soundtouch" 2>&1; then
-              echo "SoundTouch clone succeeded (attempt $i)"; exit 0
+            rm -rf "$ST_DIR/soundtouch"
+            git init -q "$ST_DIR/soundtouch"
+            if git -C "$ST_DIR/soundtouch" remote add origin https://codeberg.org/soundtouch/soundtouch.git \
+              && git -C "$ST_DIR/soundtouch" fetch --depth 1 origin "$SOUNDTOUCH_COMMIT" 2>&1 \
+              && git -C "$ST_DIR/soundtouch" checkout -q --detach FETCH_HEAD; then
+              echo "SoundTouch fetch succeeded (attempt $i)"; exit 0
             fi
-            [ "$i" -lt 5 ] && sleep $((2 ** i)) && rm -rf "$ST_DIR/soundtouch"
+            [ "$i" -lt 5 ] && sleep $((2 ** i))
           done
-          echo "ERROR: SoundTouch clone failed after 5 attempts" >&2; exit 1
+          echo "ERROR: SoundTouch fetch failed after 5 attempts" >&2; exit 1
         shell: bash
 
       # ── Frontend deps ──────────────────────────────────────────────────
@@ -287,34 +292,21 @@ jobs:
       - name: Install frontend deps
         run: npm --prefix frontend ci
 
-      # ── Windows toolchain ──────────────────────────────────────────────
-      #
-      # [Why CI must import the MSVC environment explicitly] The repository's rule is
-      # "every entry point that runs cargo imports the MSVC environment first" (enforced
-      # by scripts/checks/check-native-toolchain.ps1). The x86_64 leg satisfies it through
-      # build.ps1, which dot-sources scripts/env/msvc-env.ps1 in-process. The arm64 leg
-      # uses tauri-action and has no script entry point at all, so nmake.exe was never on
-      # PATH and hifishifter-kernel's build script died inside `cmake` configure
-      # (run 45953527512). Publishing the environment to $GITHUB_ENV hands the same
-      # toolchain to that separate process.
-      - name: Import MSVC environment (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $arch = if ('${{ matrix.cargo_target }}' -like 'aarch64-*') { 'arm64' } else { 'x64' }
-          ./scripts/setup/export-msvc-env.ps1 -Arch $arch
-
       # ── Build + bundle ─────────────────────────────────────────────────
 
-      # ── Windows x86_64: the only merged installer ───────────────────────
+      # ── Windows: one merged installer for x86_64 and arm64 ──────────────
       #
       # [Why tauri-action is no longer used] Windows ships a single installer that installs
       # into two locations (App and VST3) and exclusively writes the shared model library —
       # Tauri's bundler cannot do that (see the header comment of
       # scripts/release/merged-installer.nsi). build.ps1 handles compiling, assembling, and
       # building the installer; CI merely calls it. CI builds only and runs no plugin self-check.
-      - name: Build and package (Windows x86_64)
-        if: runner.os == 'Windows' && matrix.cargo_target == 'x86_64-pc-windows-msvc'
+      # The arm64 leg runs the same script: build.ps1 detects the host architecture, builds
+      # the App and the Headless CLI without the x86_64-only vslib, skips the x86_64-only
+      # VST3/CLAP payload, and compiles the installer with HFS_APP_ONLY (the plug-in group
+      # is left out; everything else is the shared x64 logic).
+      - name: Build and package (Windows)
+        if: runner.os == 'Windows'
         env:
           HIFISHIFTER_SKIP_FRONTEND_BUILD: "1"
         run: |
@@ -324,7 +316,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'build.ps1 failed.' }
 
       - name: Assert Windows portable MCP docs
-        if: runner.os == 'Windows' && matrix.cargo_target == 'x86_64-pc-windows-msvc'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $zip = Get-ChildItem dist -Filter '*portable*.zip' |
@@ -333,42 +325,14 @@ jobs:
           python scripts/checks/check-mcp-docs-bundle.py --zip $zip.FullName
           if ($LASTEXITCODE -ne 0) { throw 'portable zip MCP docs check failed' }
 
-      # ── Windows arm64: App-only ─────────────────────────────────────────
-      #
-      # The plugin's native loader and vslib are both x86_64; there is no VST3 payload to
-      # install on arm64, so Tauri builds an App-only NSIS installer here (the regular path,
-      # not --no-bundle).
-      - name: Build and bundle (Windows arm64)
-        if: runner.os == 'Windows' && matrix.cargo_target != 'x86_64-pc-windows-msvc'
-        uses: tauri-apps/tauri-action@v0.6.2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HIFISHIFTER_SKIP_FRONTEND_BUILD: "1"
-        with:
-          projectPath: backend/src-tauri
-          # [Why tauri_extra comes before cargo_extra] The first `--` in the argument list ends the
-          # tauri CLI's own flags; everything after it is handed to cargo. A per-architecture
-          # config file has to land on the tauri side of that boundary.
-          args: ${{ matrix.tauri_extra }} ${{ matrix.cargo_extra }}
-
       - name: Assert Windows arm64 installer MCP docs
         if: runner.os == 'Windows' && matrix.cargo_target != 'x86_64-pc-windows-msvc'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $candidates = @(
-            "backend/target/${{ matrix.cargo_target }}/dist/bundle/nsis",
-            'backend/target/dist/bundle/nsis'
-          )
-          $setup = $null
-          foreach ($dir in $candidates) {
-            if (Test-Path -LiteralPath $dir) {
-              $setup = Get-ChildItem -LiteralPath $dir -Filter '*-setup.exe' |
-                Sort-Object LastWriteTime -Descending | Select-Object -First 1
-              if ($setup) { break }
-            }
-          }
-          if (!$setup) { throw "no NSIS installer under $($candidates -join ', ')" }
+          $setup = Get-ChildItem dist -Filter '*windows-arm64-setup.exe' |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (!$setup) { throw 'no arm64 installer under dist' }
           $installDir = Join-Path $env:RUNNER_TEMP ('hfs-arm64-install-' + [Guid]::NewGuid().ToString('N'))
           $proc = Start-Process -FilePath $setup.FullName -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "arm64 installer exit code $($proc.ExitCode)" }
@@ -380,15 +344,19 @@ jobs:
           if (!$actual) { throw 'arm64 installer did not write docs\mcp.md to any expected install root' }
           try {
             foreach ($rel in @(
+              'bin\hifs.exe',
               'docs\mcp.md',
               'docs\mcp-api-reference.md',
               'docs\schemas\mcp-tools.schema.json',
               'docs\schemas\voicebank-marks.schema.json',
               'skills\hfs-use\SKILL.md',
-              'skills\hfs-use\音源制作\prepare_voicebank.py'
+              'skills\hfs-use\voicebank-production\prepare_voicebank.py'
             )) {
               $path = Join-Path $actual $rel
               if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "installed arm64 App is missing $rel" }
+            }
+            foreach ($rel in @('bin\AGENT.md', 'bin\docs\headless-cli.md', 'bin\skills\hfs-use\SKILL.md')) {
+              if (Test-Path -LiteralPath (Join-Path $actual $rel)) { throw "arm64 CLI directory is on PATH and must not ship docs: $rel" }
             }
             'installed arm64 App carries docs, schemas and skill scripts'
           } finally {
@@ -664,25 +632,6 @@ jobs:
       # The portable package is produced directly by build.ps1 (self-contained: the full
       # models ship with it); the YAML no longer stages directories itself.
 
-      # ── LICENSE alongside artifacts ──────────────────────────────────
-
-      # The Windows installer stages LICENSE into the NSIS dir before upload; the macOS pkg /
-      # Linux tar already embed the licenses in their packages, so no extra copy is staged.
-      - name: Stage LICENSE next to Windows installer
-        if: runner.os == 'Windows' && steps.tauri-release-dir.outputs.release-dir != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          RELEASE_DIR="${GITHUB_WORKSPACE}/${{ steps.tauri-release-dir.outputs.release-dir }}"
-          COPY_TARGET="$RELEASE_DIR/bundle/nsis"
-          if [ ! -d "$COPY_TARGET" ]; then
-            echo "WARNING: bundle dir not found, LICENSE not staged: $COPY_TARGET" >&2
-            exit 0
-          fi
-          cp -f LICENSE "$COPY_TARGET/LICENSE"
-          cp -Rf licenses "$COPY_TARGET/licenses"
-          echo "Staged $COPY_TARGET/LICENSE and $COPY_TARGET/licenses"
-
       # ── Plugin artifacts (Unix) ─────────────────────────────────────
       #
       # [Why they ship on the same leg as the App] The App and plugins share the document
@@ -748,7 +697,7 @@ jobs:
           ok()  { printf '  ok   %s\n' "$1"; }
           bad() { printf '  FAIL %s\n' "$1" >&2; FAIL=1; }
 
-          for pkg in hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap; do
+          for pkg in hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifs; do
               deb="$(find "$PKG_DIR" -maxdepth 1 -name "${pkg}_*.deb" -print -quit)"
               rpm="$(find "$PKG_DIR" -maxdepth 1 -name "${pkg}-*.rpm" -print -quit)"
               if [ -n "$deb" ]; then ok "deb $(basename "$deb")"; else bad "no deb for $pkg"; fi
@@ -761,18 +710,21 @@ jobs:
           dpkg-deb -x "$PKG_DIR"/hifishifter-models_*.deb "$WORK/models"
           dpkg-deb -x "$PKG_DIR"/hifishifter-vst3_*.deb "$WORK/vst3"
           dpkg-deb -x "$PKG_DIR"/hifishifter-clap_*.deb "$WORK/clap"
+          dpkg-deb -x "$PKG_DIR"/hifs_*.deb "$WORK/hfs"
 
           for path in \
               "$WORK/app/usr/bin/hifishifter" \
+              "$WORK/hfs/usr/bin/hifs" \
               "$WORK/app/usr/lib/HiFiShifter/models/models.json" \
               "$WORK/app/usr/lib/HiFiShifter/docs/mcp.md" \
               "$WORK/app/usr/lib/HiFiShifter/docs/mcp-api-reference.md" \
               "$WORK/app/usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json" \
               "$WORK/app/usr/lib/HiFiShifter/docs/schemas/voicebank-marks.schema.json" \
               "$WORK/app/usr/lib/HiFiShifter/skills/hfs-use/SKILL.md" \
-              "$WORK/app/usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py" \
+              "$WORK/app/usr/lib/HiFiShifter/skills/hfs-use/voicebank-production/prepare_voicebank.py" \
               "$WORK/app/usr/share/applications/hifishifter.desktop" \
               "$WORK/app/usr/share/mime/packages/hifishifter.xml" \
+              "$WORK/app/usr/share/metainfo/com.arounder.hifishifter.metainfo.xml" \
               "$WORK/models/usr/share/HiFiShifter/models" \
               "$WORK/vst3/usr/lib/vst3/HiFiShifter.vst3/Contents/Resources/models/models.json" \
               "$WORK/clap/usr/lib/clap/HiFiShifter.clap" \
@@ -791,6 +743,9 @@ jobs:
           if [ -z "$UNRESOLVED" ]; then ok "every shared library resolves"; else bad "unresolved: $UNRESOLVED"; fi
           desktop-file-validate "$WORK/app/usr/share/applications/hifishifter.desktop" \
               || bad "desktop-file-validate rejected the menu entry"
+          appstreamcli validate --no-net \
+              "$WORK/app/usr/share/metainfo/com.arounder.hifishifter.metainfo.xml" \
+              || bad "appstreamcli validate rejected the AppStream metadata"
 
           echo "=== rpm metadata ==="
           rpm -qpi "$PKG_DIR"/hifishifter-*.rpm || bad "rpm -qpi failed"
@@ -798,6 +753,8 @@ jobs:
               || bad "the rpm does not install /usr/bin/hifishifter"
           rpm -qpl "$PKG_DIR"/hifishifter-clap-*.rpm | grep -qx '/usr/lib/clap/HiFiShifter.clap' \
               || bad "the rpm does not install /usr/lib/clap/HiFiShifter.clap"
+          rpm -qpl "$PKG_DIR"/hifishifter-*.rpm | grep -qx '/usr/share/metainfo/com.arounder.hifishifter.metainfo.xml' \
+              || bad "the rpm does not install the AppStream metadata"
           if rpm -qp --requires "$PKG_DIR"/hifishifter-*.rpm | grep -q webkit2gtk4.1; then
               ok "the rpm depends on webkit2gtk4.1"
           else
@@ -820,13 +777,15 @@ jobs:
 
           echo "=== install ==="
           sudo apt-get install -y "$PKG_DIR"/hifishifter_*.deb "$PKG_DIR"/hifishifter-models_*.deb \
-              "$PKG_DIR"/hifishifter-vst3_*.deb "$PKG_DIR"/hifishifter-clap_*.deb
+              "$PKG_DIR"/hifishifter-vst3_*.deb "$PKG_DIR"/hifishifter-clap_*.deb \
+              "$PKG_DIR"/hifs_*.deb
           for path in \
               /usr/bin/hifishifter \
+              /usr/bin/hifs \
               /usr/lib/HiFiShifter/docs/mcp.md \
               /usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json \
               /usr/lib/HiFiShifter/skills/hfs-use/SKILL.md \
-              /usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py \
+              /usr/lib/HiFiShifter/skills/hfs-use/voicebank-production/prepare_voicebank.py \
               /usr/share/applications/hifishifter.desktop \
               /usr/share/mime/packages/hifishifter.xml \
               /usr/lib/vst3/HiFiShifter.vst3 \
@@ -843,7 +802,7 @@ jobs:
           # install is a menu entry that does nothing when clicked.
           grep -q '^Exec=hifishifter' /usr/share/applications/hifishifter.desktop \
               || bad "the menu entry does not start the installed binary"
-          dpkg -s hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap >/dev/null \
+          dpkg -s hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifs >/dev/null \
               || bad "a package is not registered with dpkg"
 
           # User data that no package may touch.
@@ -852,9 +811,10 @@ jobs:
           printf 'mine\n' >"$HOME/.local/share/HiFiShifter/models-user/mine.onnx"
 
           echo "=== purge ==="
-          sudo apt-get purge -y hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap
+          sudo apt-get purge -y hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifs
           for path in \
               /usr/bin/hifishifter \
+              /usr/bin/hifs \
               /usr/share/applications/hifishifter.desktop \
               /usr/lib/vst3/HiFiShifter.vst3 \
               /usr/lib/clap/HiFiShifter.clap \
@@ -880,23 +840,25 @@ jobs:
           docker run --rm -v "$PKG_DIR:/packages:ro" fedora:41 bash -euxo pipefail -c '
             dnf install -y --setopt=install_weak_deps=False /packages/*.rpm
             test -x /usr/bin/hifishifter
+            test -x /usr/bin/hifs
             test -f /usr/lib/HiFiShifter/docs/mcp.md
             test -f /usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json
             test -f /usr/lib/HiFiShifter/skills/hfs-use/SKILL.md
-            test -f "/usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py"
+            test -f "/usr/lib/HiFiShifter/skills/hfs-use/voicebank-production/prepare_voicebank.py"
             test -f /usr/share/applications/hifishifter.desktop
             test -d /usr/lib/vst3/HiFiShifter.vst3
             test -x /usr/lib/clap/HiFiShifter.clap
             test -f /usr/lib/clap/HiFiShifter-resources/frontend/plugin.html
             test -n "$(find /usr/share/HiFiShifter/models -name models.json -print -quit)"
-            rpm -q hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap
+            rpm -q hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifs
 
             mkdir -p /root/.config/HiFiShifter /root/.local/share/HiFiShifter/models-user
             printf "{}\n" > /root/.config/HiFiShifter/settings.json
             printf "mine\n" > /root/.local/share/HiFiShifter/models-user/mine.onnx
 
-            dnf remove -y hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap
+            dnf remove -y hifishifter hifishifter-models hifishifter-vst3 hifishifter-clap hifs
             test ! -e /usr/bin/hifishifter
+            test ! -e /usr/bin/hifs
             test ! -e /usr/lib/clap/HiFiShifter.clap
             test -f /root/.config/HiFiShifter/settings.json
             test -f /root/.local/share/HiFiShifter/models-user/mine.onnx
@@ -938,13 +900,15 @@ jobs:
           for path in \
               "$HOME/.local/lib/hifishifter/HiFiShifter.AppImage" \
               "$HOME/.local/bin/hifishifter" \
+              "$HOME/.local/bin/hifs" \
               "$HOME/.local/bin/hifishifter-uninstall" \
               "$HOME/.vst3/HiFiShifter.vst3" \
               "$HOME/.clap/HiFiShifter.clap" \
               "$HOME/.clap/HiFiShifter-resources" \
               "$XDG_DATA_HOME/HiFiShifter/install-manifest" \
               "$XDG_DATA_HOME/applications/hifishifter.desktop" \
-              "$XDG_DATA_HOME/mime/packages/hifishifter.xml" ; do
+              "$XDG_DATA_HOME/mime/packages/hifishifter.xml" \
+              "$XDG_DATA_HOME/metainfo/com.arounder.hifishifter.metainfo.xml" ; do
               if [ -e "$path" ]; then ok "installed $path"; else bad "not installed: $path"; fi
           done
           if find "$XDG_DATA_HOME/HiFiShifter/models" -name models.json -print -quit | grep -q .; then
@@ -960,10 +924,12 @@ jobs:
           for path in \
               "$HOME/.local/lib/hifishifter" \
               "$HOME/.local/bin/hifishifter" \
+              "$HOME/.local/bin/hifs" \
               "$HOME/.vst3/HiFiShifter.vst3" \
               "$HOME/.clap/HiFiShifter.clap" \
               "$XDG_DATA_HOME/HiFiShifter/models" \
-              "$XDG_DATA_HOME/HiFiShifter/install-manifest" ; do
+              "$XDG_DATA_HOME/HiFiShifter/install-manifest" \
+              "$XDG_DATA_HOME/metainfo/com.arounder.hifishifter.metainfo.xml" ; do
               if [ -e "$path" ]; then bad "still there after uninstalling: $path"; else ok "removed $path"; fi
           done
           for path in "$XDG_CONFIG_HOME/HiFiShifter/settings.json" "$XDG_DATA_HOME/HiFiShifter/models-user/mine.onnx"; do
@@ -1066,16 +1032,18 @@ jobs:
           assert_choice_title ko "독립 실행형 앱"
           assert_choice_title de "Standalone app"
 
-          # The payload has to carry all four choices' content, plus the uninstaller app that
+          # The payload has to carry all five choices' content, plus the uninstaller app that
           # survives deleting the download.
           for path in \
               "Applications/HiFiShifter.app/Contents/MacOS/HiFiShifter" \
+              "Applications/HiFiShifter.app/Contents/MacOS/hifs" \
+              "usr/local/bin/hifs" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/mcp.md" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/mcp-api-reference.md" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/schemas/mcp-tools.schema.json" \
               "Applications/HiFiShifter.app/Contents/Resources/docs/schemas/voicebank-marks.schema.json" \
               "Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/SKILL.md" \
-              "Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/音源制作/prepare_voicebank.py" \
+              "Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/voicebank-production/prepare_voicebank.py" \
               "Applications/Uninstall HiFiShifter.app/Contents/MacOS/Uninstall HiFiShifter" \
               "Applications/Uninstall HiFiShifter.app/Contents/Resources/uninstall.sh" \
               "Applications/Uninstall HiFiShifter.app/Contents/Info.plist" \
@@ -1119,10 +1087,12 @@ jobs:
           sudo installer -allowUntrusted -pkg "$PKG" -target / -verbose
           for path in \
               "/Applications/HiFiShifter.app" \
+              "/Applications/HiFiShifter.app/Contents/MacOS/hifs" \
+              "/usr/local/bin/hifs" \
               "/Applications/HiFiShifter.app/Contents/Resources/docs/mcp.md" \
               "/Applications/HiFiShifter.app/Contents/Resources/docs/schemas/mcp-tools.schema.json" \
               "/Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/SKILL.md" \
-              "/Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/音源制作/prepare_voicebank.py" \
+              "/Applications/HiFiShifter.app/Contents/Resources/skills/hfs-use/voicebank-production/prepare_voicebank.py" \
               "/Applications/Uninstall HiFiShifter.app" \
               "/Applications/Uninstall HiFiShifter.app/Contents/MacOS/Uninstall HiFiShifter" \
               "/Applications/Uninstall HiFiShifter.app/Contents/Resources/uninstall.sh" \
@@ -1148,7 +1118,7 @@ jobs:
           # [Why --pkgs=PATTERN and not "pkgutil --pkgs | grep -q"] grep exits on the first
           # match, and with `set -o pipefail` the resulting SIGPIPE in pkgutil would turn a
           # present receipt into "no receipt".
-          for id in com.arounder.hifishifter.app com.arounder.hifishifter.models com.arounder.hifishifter.vst3 com.arounder.hifishifter.clap; do
+          for id in com.arounder.hifishifter.app com.arounder.hifishifter.models com.arounder.hifishifter.hifs com.arounder.hifishifter.vst3 com.arounder.hifishifter.clap; do
               if [ -n "$(pkgutil --pkgs="^$id$")" ]; then ok "receipt $id"; else bad "no receipt for $id"; fi
           done
 
@@ -1160,13 +1130,14 @@ jobs:
           fi
           for path in \
               "/Applications/HiFiShifter.app" \
+              "/usr/local/bin/hifs" \
               "/Applications/Uninstall HiFiShifter.app" \
               "/Library/Audio/Plug-Ins/VST3/HiFiShifter.vst3" \
               "/Library/Audio/Plug-Ins/CLAP/HiFiShifter.clap" \
               "/Library/Application Support/HiFiShifter" ; do
               if [ -e "$path" ]; then bad "still there after uninstalling: $path"; else ok "removed $path"; fi
           done
-          for id in com.arounder.hifishifter.app com.arounder.hifishifter.models com.arounder.hifishifter.vst3 com.arounder.hifishifter.clap; do
+          for id in com.arounder.hifishifter.app com.arounder.hifishifter.models com.arounder.hifishifter.hifs com.arounder.hifishifter.vst3 com.arounder.hifishifter.clap; do
               if [ -n "$(pkgutil --pkgs="^$id$")" ]; then bad "receipt still present: $id"; else ok "receipt forgotten: $id"; fi
           done
 
@@ -1354,30 +1325,21 @@ jobs:
 
       # ── Upload artifacts ───────────────────────────────────────────────
 
-      - name: Upload installer (Windows x86_64, merged)
-        if: runner.os == 'Windows' && matrix.cargo_target == 'x86_64-pc-windows-msvc'
+      - name: Upload installer (Windows)
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.artifact-name-win-installer.outputs.artifact-name }}
           # Only one installer is uploaded: this is the enforcement point of "Windows has
-          # exactly one deliverable form".
+          # exactly one deliverable form". arm64 uses the same merged installer with the
+          # plug-in group compiled out (HFS_APP_ONLY).
           path: |
             dist/*-setup.exe
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload installer (Windows arm64, app only)
-        if: runner.os == 'Windows' && matrix.cargo_target != 'x86_64-pc-windows-msvc'
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ steps.artifact-name-win-installer.outputs.artifact-name }}
-          path: |
-            ${{ steps.tauri-release-dir.outputs.release-dir }}/bundle/nsis/*-setup.exe
-            ${{ steps.tauri-release-dir.outputs.release-dir }}/bundle/nsis/LICENSE
-          if-no-files-found: error
-
-      - name: Upload portable (Windows x86_64)
-        if: runner.os == 'Windows' && matrix.cargo_target == 'x86_64-pc-windows-msvc'
+      - name: Upload portable (Windows)
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.artifact-name-win-portable.outputs.artifact-name }}
@@ -1406,7 +1368,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.artifact-name-nonwindows.outputs.artifact-name }}
-          # One directory per leg: four .deb + four .rpm, the portable AppImage, the portable
+          # One directory per leg: five .deb + five .rpm, the portable AppImage, the portable
           # bundle and SHA256SUMS. The **underscore** before `<os>-<arch>` is package.sh's.
           path: |
             dist/HiFiShifter_*_${{ matrix.name }}-packages/**

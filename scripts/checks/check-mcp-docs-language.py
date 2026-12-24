@@ -24,6 +24,9 @@ GUIDE_RS = ROOT / "backend" / "hifishifter-mcp-contract" / "src" / "guide.rs"
 GOVERNANCE = ROOT / "docs" / "documentation-governance.md"
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 LOCALE_SUFFIX = re.compile(r"(?:[._-](?:en|ja|ko|zh-tw|zh-cn|zh-hans|zh-hant))\.md$", re.IGNORECASE)
+SKILL_DOC_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
+SKILL_DIR_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+REPO_SKILLS = ROOT / ".github" / "skills"
 
 findings: list[str] = []
 
@@ -52,6 +55,25 @@ def require_chinese(path: Path, minimum: int, label: str) -> str:
             % (path.relative_to(ROOT), label, cjk_count(text), minimum),
         )
     return text
+
+
+def check_skill_file_names() -> None:
+    """Skill docs use lowercase kebab-case ASCII names; loader names are fixed."""
+    for path in sorted(SKILL_DIR.rglob("*")):
+        rel = path.relative_to(ROOT).as_posix()
+        if path.is_dir():
+            if path.name != "agents" and not SKILL_DIR_NAME.fullmatch(path.name):
+                report("skill directory name must be lowercase kebab-case: %s" % rel)
+        elif path.suffix == ".md" and path.name != "SKILL.md" and not SKILL_DOC_NAME.fullmatch(path.name):
+            report("skill document name must be lowercase kebab-case: %s" % rel)
+    for path in sorted(REPO_SKILLS.rglob("*")):
+        rel = path.relative_to(ROOT).as_posix()
+        if path.is_dir():
+            if not SKILL_DIR_NAME.fullmatch(path.name):
+                report("skill directory name must be lowercase kebab-case: %s" % rel)
+        elif path.is_file() and path.name != "SKILL.md":
+            if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+", path.name):
+                report("skill file name must be lowercase kebab-case: %s" % rel)
 
 
 def check_agent_docs() -> None:
@@ -89,6 +111,7 @@ def check_embedded_plugin_guide() -> None:
 
 
 def main() -> int:
+    check_skill_file_names()
     check_agent_docs()
     check_embedded_plugin_guide()
     if findings:

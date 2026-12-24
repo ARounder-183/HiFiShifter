@@ -46,6 +46,11 @@ fn batch_failure_does_not_leak_earlier_track_or_curve_edits() {
             name: "New".into(),
             parent_id: None,
             index: None,
+            compose_enabled: None,
+            muted: None,
+            solo: None,
+            volume: None,
+            color: None,
         },
         Operation::PatchTrack {
             track_id: "missing".into(),
@@ -125,6 +130,84 @@ fn rejects_unknown_parameters_invalid_values_and_disabled_processing() {
     ];
     let result = apply_test(tl, &enabled, true);
     assert!(result.is_ok(), "{:?}", result.err());
+}
+
+#[test]
+fn compose_disabled_remedy_is_executable() {
+    let mut tl = project();
+    let id = tl.tracks[0].id.clone();
+    tl.set_track_state(&id, None, None, None, Some(false), None, None, None);
+    let original = vec![Operation::WriteCurve {
+        track_id: id.clone(),
+        param: "formant_shift_cents".into(),
+        start_frame: 0,
+        values: vec![0.0],
+    }];
+    let failure = apply_test(tl.clone(), &original, true).unwrap_err();
+    assert_eq!(failure.code, "PARAM_DISABLED");
+    let details = failure.details.as_ref().expect("parameter failure details");
+    assert_eq!(details["reason"], "compose_disabled");
+    assert_eq!(details["track_id"], id);
+    let remedies = details["remedies"].as_array().expect("remedies array");
+    assert_eq!(remedies.len(), 1);
+    let remedy: hifishifter_mcp_contract::Remedy =
+        serde_json::from_value(remedies[0].clone()).expect("executable remedy");
+    assert_eq!(remedy.kind, hifishifter_mcp_contract::RemedyKind::InsertOperationsBefore);
+    assert_eq!(remedy.operation_index, Some(0));
+    assert_eq!(remedy.operations.len(), 1);
+    let patch = serde_json::to_value(&remedy.operations[0]).unwrap();
+    assert_eq!(patch["kind"], "patch_track");
+    assert_eq!(patch["track_id"], id);
+    assert_eq!(patch["patch"]["compose_enabled"], true);
+
+    let mut merged: Vec<Operation> = Vec::new();
+    for (index, operation) in original.into_iter().enumerate() {
+        if remedy.operation_index == Some(index) {
+            merged.extend(remedy.operations.clone());
+        }
+        merged.push(operation);
+    }
+    let (after, _, _, _) = apply_test(tl, &merged, true).expect("remedy makes the batch apply");
+    let descriptor = parameter(&after, &id, "formant_shift_cents", false).unwrap();
+    assert_eq!(descriptor["writable"], true);
+    assert!(descriptor.get("remedies").is_none());
+}
+
+#[test]
+fn harmonic_separation_disabled_remedy_is_executable() {
+    let tl = project();
+    let id = tl.tracks[0].id.clone();
+    let original = vec![Operation::WriteCurve {
+        track_id: id.clone(),
+        param: "hifigan_tension".into(),
+        start_frame: 0,
+        values: vec![0.0],
+    }];
+    let failure = apply_test(tl.clone(), &original, true).unwrap_err();
+    assert_eq!(failure.code, "PARAM_DISABLED");
+    let details = failure.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "harmonic_separation_disabled");
+    let remedy: hifishifter_mcp_contract::Remedy =
+        serde_json::from_value(details["remedies"][0].clone()).unwrap();
+    assert_eq!(remedy.operation_index, Some(0));
+    assert_eq!(serde_json::to_value(&remedy.operations[0]).unwrap()["kind"], "set_static");
+    let mut merged = remedy.operations.clone();
+    merged.extend(original);
+    assert!(apply_test(tl, &merged, true).is_ok());
+}
+
+#[test]
+fn parameter_capability_descriptor_carries_the_same_remedy() {
+    let mut tl = project();
+    let id = tl.tracks[0].id.clone();
+    tl.set_track_state(&id, None, None, None, Some(false), None, None, None);
+    let descriptor = parameter(&tl, &id, "formant_shift_cents", false).unwrap();
+    assert_eq!(descriptor["writable"], false);
+    assert_eq!(descriptor["disabled_reason"], "compose_disabled");
+    let remedies = descriptor["remedies"].as_array().unwrap();
+    assert_eq!(remedies[0]["kind"], "insert_operations_before");
+    assert_eq!(remedies[0]["operations"][0]["kind"], "patch_track");
+    assert_eq!(remedies[0]["operations"][0]["track_id"], id);
 }
 
 #[test]
@@ -736,4 +819,295 @@ fn split_midi_clip_tracks_rebuilds_selected_source_tracks_as_root_tracks() {
     assert!(split
         .iter()
         .all(|clip| !clip.midi_take.as_ref().unwrap().notes.is_empty()));
+}
+
+#[test]
+fn path_and_overwrite_failures_keep_reason_and_explicit_ask_user_remedies() {
+    let path = Failure::new("MCP_PATH_NOT_ALLOWED", "relative path")
+        .with_details(json!({ "path": "relative.wav", "reason": "relative_path" }))
+        .value();
+    assert_eq!(path["details"]["reason"], "relative_path");
+    assert_eq!(path["details"]["remedies"][0]["kind"], "ask_user");
+    assert_eq!(path["details"]["remedies"][0]["requires_user_confirmation"], true);
+
+    let overwrite = Failure::new("MCP_OVERWRITE_DENIED", "exists")
+        .with_details(json!({ "path": "out.wav", "reason": "target_exists" }))
+        .value();
+    assert_eq!(overwrite["details"]["reason"], "target_exists");
+    assert_eq!(overwrite["details"]["remedies"][0]["kind"], "ask_user");
+
+    let plain = Failure::new("INVALID_ARGUMENT", "bad").value();
+    assert_eq!(plain["details"]["remedies"], json!([]));
+}
+
+#[test]
+fn every_failure_gets_a_non_empty_reason_and_a_remedy_array() {
+    let value = Failure::new("SOMETHING_NEW", "no specific reason").value();
+    assert_eq!(value["details"]["reason"], "something_new");
+    assert_eq!(value["details"]["remedies"], json!([]));
+
+    // An explicit reason always wins over the code fallback.
+    let explicit = Failure::new("SOMETHING_NEW", "x")
+        .with_reason("explicit_reason")
+        .value();
+    assert_eq!(explicit["details"]["reason"], "explicit_reason");
+
+    // A details object supplied without a reason is completed too.
+    let with_details = Failure::new("PITCH_UNAVAILABLE", "x")
+        .with_details(json!({ "track_id": "t" }))
+        .value();
+    assert_eq!(with_details["details"]["reason"], "pitch_unavailable");
+    assert_eq!(with_details["details"]["remedies"], json!([]));
+}
+
+#[test]
+fn pitch_transform_without_voiced_source_offers_fix_argument_then_ask_user() {
+    let mut tl = project();
+    tl.project_sec = 1.0;
+    let track = tl.tracks[0].id.clone();
+    let operations: Vec<Operation> = serde_json::from_value(json!([{
+        "kind": "transform_curve",
+        "track_id": track,
+        "param": "pitch",
+        "start_sec": 0.0,
+        "end_sec": 0.1,
+        "transform": { "mode": "flatten_to_note", "target_midi": 60.0 }
+    }]))
+    .unwrap();
+    let failure = apply_test(tl, &operations, true).unwrap_err();
+    assert_eq!(failure.code, "PITCH_UNAVAILABLE");
+    let value = failure.value();
+    let details = &value["details"];
+    assert_eq!(details["reason"], "no_voiced_source_pitch");
+    assert_eq!(details["track_id"], track);
+    assert_eq!(details["param"], "pitch");
+    assert_eq!(details["start_sec"], 0.0);
+    assert_eq!(details["end_sec"], 0.1);
+    assert_eq!(details["operation_index"], 0);
+    assert_eq!(details["argument_path"], "arguments.operations[0].include_unvoiced");
+    assert_eq!(details["suggested_value"], true);
+    let remedies = details["remedies"].as_array().expect("remedies array");
+    assert_eq!(remedies.len(), 2);
+    assert_eq!(remedies[0]["kind"], "fix_argument");
+    assert_eq!(remedies[0]["id"], "pitch.no-voiced-source.include-unvoiced");
+    assert_eq!(remedies[0]["requires_user_confirmation"], false);
+    assert_eq!(remedies[0]["argument_path"], "arguments.operations[0].include_unvoiced");
+    assert_eq!(remedies[0]["suggested_value"], true);
+    let parsed: Remedy = serde_json::from_value(remedies[0].clone()).expect("valid remedy");
+    assert_eq!(parsed.kind.as_str(), "fix_argument");
+    assert_eq!(remedies[1]["kind"], "ask_user");
+    assert_eq!(remedies[1]["id"], "pitch.no-voiced-source.skip-or-replace");
+    assert_eq!(remedies[1]["requires_user_confirmation"], true);
+}
+
+#[test]
+fn include_unvoiced_true_lets_a_silent_pitch_transform_succeed() {
+    let mut tl = project();
+    tl.project_sec = 1.0;
+    let track = tl.tracks[0].id.clone();
+    let operations: Vec<Operation> = serde_json::from_value(json!([{
+        "kind": "transform_curve",
+        "track_id": track,
+        "param": "pitch",
+        "start_sec": 0.0,
+        "end_sec": 0.1,
+        "include_unvoiced": true,
+        "transform": { "mode": "flatten_to_note", "target_midi": 60.0 }
+    }]))
+    .unwrap();
+    let (out, _, _, receipts) = apply_test(tl, &operations, true).expect("include_unvoiced writes every frame");
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["kind"], "curve_transform");
+    assert_eq!(receipts[0]["written_frames"], 20);
+    assert_eq!(receipts[0]["skipped_unvoiced_frames"], 0);
+    let params = out.params_by_root_track.get(&track).expect("pitch params");
+    assert!(params.pitch_edit[..20].iter().all(|value| *value == 60.0));
+}
+
+#[test]
+fn include_unvoiced_only_applies_to_pitch() {
+    let tl = project();
+    let track = tl.tracks[0].id.clone();
+    let operations: Vec<Operation> = serde_json::from_value(json!([{
+        "kind": "transform_curve",
+        "track_id": track,
+        "param": "volume",
+        "start_sec": 0.0,
+        "end_sec": 0.1,
+        "include_unvoiced": true,
+        "transform": { "mode": "set", "value": 0.5 }
+    }]))
+    .unwrap();
+    let failure = apply_test(tl, &operations, true).unwrap_err();
+    assert_eq!(failure.code, "INVALID_ARGUMENT");
+    let value = failure.value();
+    assert_eq!(value["details"]["reason"], "include_unvoiced_only_applies_to_pitch");
+    assert_eq!(value["details"]["argument_path"], "arguments.operations[0].include_unvoiced");
+}
+
+#[test]
+fn shift_to_note_does_not_suggest_include_unvoiced() {
+    let mut tl = project();
+    tl.project_sec = 1.0;
+    let track = tl.tracks[0].id.clone();
+    let operations: Vec<Operation> = serde_json::from_value(json!([{
+        "kind": "transform_curve",
+        "track_id": track,
+        "param": "pitch",
+        "start_sec": 0.0,
+        "end_sec": 0.1,
+        "include_unvoiced": true,
+        "transform": { "mode": "shift_to_note", "target_midi": 60.0 }
+    }]))
+    .unwrap();
+    let failure = apply_test(tl, &operations, true).unwrap_err();
+    assert_eq!(failure.code, "PITCH_UNAVAILABLE");
+    let value = failure.value();
+    let remedies = value["details"]["remedies"].as_array().expect("remedies array");
+    assert_eq!(remedies.len(), 1);
+    assert_eq!(remedies[0]["kind"], "ask_user");
+    assert!(value["details"].get("argument_path").is_none());
+}
+
+#[test]
+fn transform_curve_receipt_counts_written_and_skipped_frames() {
+    let mut tl = project();
+    tl.project_sec = 1.0;
+    let track = tl.tracks[0].id.clone();
+    let key = hifishifter_kernel::pitch_analysis::build_root_pitch_key(&tl, &track);
+    let layout = hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(&tl, &track);
+    let params = tl.params_by_root_track.entry(track.clone()).or_default();
+    params.pitch_orig = vec![0.0; 200];
+    params.pitch_edit = vec![0.0; 200];
+    for value in params.pitch_orig.iter_mut().take(100) {
+        *value = 60.0;
+    }
+    for value in params.pitch_edit.iter_mut().take(100) {
+        *value = 60.0;
+    }
+    params.pitch_orig_key = Some(key);
+    params.pitch_layout_key = Some(layout);
+
+    let operations: Vec<Operation> = serde_json::from_value(json!([{
+        "kind": "transform_curve",
+        "track_id": track,
+        "param": "pitch",
+        "start_sec": 0.0,
+        "end_sec": 1.0,
+        "transform": { "mode": "flatten_to_note", "target_midi": 60.0 }
+    }]))
+    .unwrap();
+    let (_, _, _, receipts) = apply_test(tl.clone(), &operations, true).unwrap();
+    assert_eq!(receipts.len(), 1);
+    let receipt = &receipts[0];
+    assert_eq!(receipt["kind"], "curve_transform");
+    assert_eq!(receipt["transform_mode"], "flatten_to_note");
+    assert_eq!(receipt["frame_count"], 200);
+    assert_eq!(receipt["written_frames"], 100);
+    assert_eq!(receipt["skipped_unvoiced_frames"], 100);
+    assert_eq!(receipt["written_frames"].as_u64().unwrap() + receipt["skipped_unvoiced_frames"].as_u64().unwrap(), 200);
+    assert_eq!(receipt["end_frame"], 200);
+    assert_eq!(receipt["range_sec"][0], 0.0);
+    assert_eq!(receipt["range_sec"][1], 1.0);
+    assert_eq!(receipt["frame_period_ms"], 5.0);
+
+    let mut with_unvoiced = operations.clone();
+    if let Operation::TransformCurve { include_unvoiced, .. } = &mut with_unvoiced[0] {
+        *include_unvoiced = true;
+    }
+    let (_, _, _, receipts) = apply_test(tl, &with_unvoiced, true).unwrap();
+    assert_eq!(receipts[0]["written_frames"], 200);
+    assert_eq!(receipts[0]["skipped_unvoiced_frames"], 0);
+}
+
+#[test]
+fn write_curve_emits_a_curve_write_receipt() {
+    let tl = project();
+    let track = tl.tracks[0].id.clone();
+    let operations: Vec<Operation> = serde_json::from_value(json!([{
+        "kind": "write_curve",
+        "track_id": track,
+        "param": "volume",
+        "start_frame": 10,
+        "values": [0.1, 0.2, 0.3]
+    }]))
+    .unwrap();
+    let (_, _, _, receipts) = apply_test(tl, &operations, true).unwrap();
+    assert_eq!(receipts.len(), 1);
+    let receipt = &receipts[0];
+    assert_eq!(receipt["kind"], "curve_write");
+    assert_eq!(receipt["operation"], "write_curve");
+    assert_eq!(receipt["track_id"], track);
+    assert_eq!(receipt["param"], "volume");
+    assert_eq!(receipt["start_frame"], 10);
+    assert_eq!(receipt["frame_count"], 3);
+    assert_eq!(receipt["end_frame"], 13);
+    assert_eq!(receipt["range_sec"][0], 0.05);
+    assert_eq!(receipt["range_sec"][1], 0.065);
+    assert_eq!(receipt["written_frames"], 3);
+    assert_eq!(receipt["skipped_unvoiced_frames"], 0);
+    assert_eq!(receipt["frame_period_ms"], 5.0);
+}
+
+#[test]
+fn vibrato_depth_is_in_native_units_and_pitch_is_capped_at_twelve_semitones() {
+    let mut tl = project();
+    tl.project_sec = 1.0;
+    let track = tl.tracks[0].id.clone();
+    let key = hifishifter_kernel::pitch_analysis::build_root_pitch_key(&tl, &track);
+    let layout = hifishifter_kernel::pitch_analysis::build_root_pitch_layout_key(&tl, &track);
+    let params = tl.params_by_root_track.entry(track.clone()).or_default();
+    params.pitch_orig = vec![60.0; 200];
+    params.pitch_edit = vec![60.0; 200];
+    params.pitch_orig_key = Some(key);
+    params.pitch_layout_key = Some(layout);
+
+    let operations = |depth: f32| -> Vec<Operation> {
+        serde_json::from_value(json!([{
+            "kind": "transform_curve",
+            "track_id": track,
+            "param": "pitch",
+            "start_sec": 0.0,
+            "end_sec": 0.5,
+            "transform": { "mode": "vibrato", "rate_hz": 5.0, "depth": depth }
+        }]))
+        .unwrap()
+    };
+
+    let failure = apply_test(tl.clone(), &operations(12.5), true).unwrap_err();
+    assert_eq!(failure.code, "INVALID_ARGUMENT");
+    assert!(failure.message.contains("depth"), "{}", failure.message);
+    let ok = apply_test(tl, &operations(12.0), true);
+    assert!(ok.is_ok(), "{:?}", ok.err().map(|failure| (failure.code, failure.message)));
+}
+
+#[test]
+fn create_track_applies_initial_state_and_keeps_defaults() {
+    let tl = project();
+    let request: EditRequest = serde_json::from_value(json!({
+        "expected_revision": "v1",
+        "idempotency_key": "create-track-initial",
+        "operations": [
+            {"kind": "create_track", "client_id": "lead", "name": "Lead",
+             "compose_enabled": true, "muted": true, "solo": true,
+             "volume": 0.5, "color": "#112233"},
+            {"kind": "create_track", "client_id": "plain", "name": "Plain"}
+        ]
+    }))
+    .unwrap();
+    let (tl, ids, _, _) = apply_test(tl, &request.operations, true).unwrap();
+    let lead = ids["lead"].as_str().unwrap();
+    let lead_track = tl.tracks.iter().find(|track| track.id == lead).unwrap();
+    assert!(lead_track.compose_enabled);
+    assert!(lead_track.muted);
+    assert!(lead_track.solo);
+    assert_eq!(lead_track.volume, 0.5);
+    assert_eq!(lead_track.color, "#112233");
+
+    let plain = ids["plain"].as_str().unwrap();
+    let plain_track = tl.tracks.iter().find(|track| track.id == plain).unwrap();
+    assert!(!plain_track.compose_enabled);
+    assert!(!plain_track.muted);
+    assert!(!plain_track.solo);
+    assert_eq!(plain_track.volume, 1.0);
 }

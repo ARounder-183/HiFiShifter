@@ -1,10 +1,11 @@
 # HiFiShifter — Agent Engineering Guide
 
-HiFiShifter is a cross-platform vocal editing & synthesis workstation ("Jinriki-VOCALOID" arrangement + tuning) shipping as **three host forms** over one shared Rust DSP/state kernel and one React/WebGL2 frontend:
+HiFiShifter is a cross-platform vocal editing & synthesis workstation ("Jinriki-VOCALOID" arrangement + tuning) shipping as **three host forms plus one headless surface** over one shared Rust DSP/state kernel and one React/WebGL2 frontend:
 
 1. **Standalone Desktop App** (`backend/src-tauri` — Tauri 2 + `cpal` audio engine + local Streamable HTTP / stdio MCP server).
 2. **VST3 + ARA2 Plugin** (`backend/hifishifter-vst3` shell -> `backend/hifishifter-plugin` shared engine).
 3. **CLAP Plugin** (`backend/hifishifter-clap` shell -> `backend/hifishifter-plugin` shared engine, supporting ARA2 final IDs + Capture mode).
+4. **Headless CLI** (`backend/hifishifter-headless` — the `hifs` command; `batch`/`process`/`validate`/`render`/`mcp` over the shared `hifishifter-editor-service` execution layer).
 
 ---
 
@@ -48,10 +49,13 @@ pwsh scripts/checks/run-rust-gates.ps1
 | `hifishifter-host-link` | `hifishifter-host-link` | Lock-free two-file workspace handoff (`manifest.hfslink` + `edits.hfsedit` + sample-hashed float WAVs). |
 | `hifishifter-clipboard` | `hifishifter-clipboard` | Native OS + REAPER / VocalShifter / MIDI clipboard codecs. |
 | `hifishifter-mcp` | `hifishifter-mcp` | Streamable HTTP (`rmcp`) + `stdio` proxy, instance discovery, and typed `EditorRequest` schemas (`docs/schemas/`). |
+| `hifishifter-editor-service` | `hifishifter-editor-service` | Tauri-free editor service shared by App MCP and `hifs`: `draft::apply`, export, path safety, preview. **No Tauri**. |
+| `hifishifter-mcp-contract` | `hifishifter-mcp-contract` | Typed MCP contract: `hfs_*` tool schemas, `AgentContract`, guide text, normalization helpers. No transport/runtime. |
+| `hifishifter-mcp-edit` | `hifishifter-mcp-edit` | Pure MCP edit planning shared by App and plug-in Hub; kernel only, no transport. |
+| `hifishifter-headless` | `hifishifter-headless` | The `hifs` CLI: command surface, `batch`/`process`, `describe`, validation; thin layer over `hifishifter-editor-service`. |
+| `hfs-mcp-bridge` | `hfs-mcp-bridge` | Tiny stdio→HTTP bridge shipped with the plug-ins (binary name stays `hfs-mcp-bridge`). |
 
 *(Separate out-of-workspace crate: `backend/hfs-gui` — standalone GUI helper process for Linux/Unix plugin embedding; remember to format its `Cargo.toml` when editing it.)*
-
----
 
 ## 3. Non-Negotiable Invariants ("Three Iron Laws" & Coordinate Axes)
 
@@ -86,5 +90,6 @@ pwsh scripts/checks/run-rust-gates.ps1
 - Plugin internals: [`backend/hifishifter-plugin/AGENTS.md`](backend/hifishifter-plugin/AGENTS.md)
 - Frontend & render kernels: [`frontend/AGENTS.md`](frontend/AGENTS.md)
 - App MCP: [`docs/mcp.md`](docs/mcp.md)
+- Headless CLI / Agent protocol: [`docs/headless-cli.md`](docs/headless-cli.md), [`docs/headless-agent-protocol.md`](docs/headless-agent-protocol.md), [`docs/headless-scripting.md`](docs/headless-scripting.md)
 - MCP / Agent 文档治理与语言策略: [`docs/documentation-governance.md`](docs/documentation-governance.md)
 - Domain skills in `.github/skills/`: `hfs-ipc-command-wiring`, `hfs-coordinate-axes`, `hfs-plugin-ffi-safety`.

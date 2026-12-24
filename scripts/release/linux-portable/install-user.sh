@@ -34,7 +34,7 @@ Usage: ./install-user.sh [options]
 
   --yes                 install without asking for confirmation
   --prefix=DIR          app files go to DIR (default: ~/.local/lib/hifishifter)
-  --components=LIST     any of app,models,vst3,clap,menu,mime (default: all)
+  --components=LIST     any of app,models,hifs,vst3,clap,menu,mime (default: all)
   -h, --help            show this text
 
 Everything else has a fixed, conventional location: the hifishifter command in ~/.local/bin,
@@ -56,7 +56,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$COMPONENTS" ] || COMPONENTS="$(cat "$here/components" 2>/dev/null || true)"
-[ -n "$COMPONENTS" ] || COMPONENTS="app,models,menu,mime"
+[ -n "$COMPONENTS" ] || COMPONENTS="app,models,hifs,menu,mime"
 [ -n "$APP_DIR" ] || APP_DIR="${HOME:-}/.local/lib/hifishifter"
 hfs_layout "$APP_DIR"
 
@@ -65,8 +65,8 @@ hfs_layout "$APP_DIR"
 # "unknown component" only after the user had already answered every page.
 for component in ${COMPONENTS//,/ }; do
     case "$component" in
-        app|models|vst3|clap|menu|mime) ;;
-        *) hfs_die "unknown component: $component (valid: app, models, vst3, clap, menu, mime)" ;;
+        app|models|hifs|vst3|clap|menu|mime) ;;
+        *) hfs_die "unknown component: $component (valid: app, models, hifs, vst3, clap, menu, mime)" ;;
     esac
 done
 has_component() {
@@ -93,6 +93,7 @@ printf '  commands      %s/hifishifter, %s/hifishifter-uninstall\n' "$HFS_BIN_DI
 if has_component models; then
     printf '  model library %s/%s\n' "$HFS_MODELS_DIR" "$MODEL_VERSION"
 fi
+if has_component hifs; then printf '  commands      %s/hifs\n' "$HFS_BIN_DIR"; fi
 if has_component vst3; then printf '  VST3 plug-in  %s/HiFiShifter.vst3\n' "$HFS_VST3_DIR"; fi
 if has_component clap; then printf '  CLAP plug-in  %s/HiFiShifter.clap\n' "$HFS_CLAP_DIR"; fi
 if has_component menu; then printf '  menu entry    %s/hifishifter.desktop\n' "$HFS_DESKTOP_DIR"; fi
@@ -256,6 +257,12 @@ if has_component app; then
     install_file "$WORK/hifishifter-uninstall" "$HFS_BIN_DIR/hifishifter-uninstall" 755
 fi
 
+if has_component hifs; then
+    # The Headless CLI is a plain binary (no AppImage launcher needed). The command name is
+    # the collision-free one: hfsutils on Debian/Ubuntu owns /usr/bin/hfs.
+    install_file "$here/hifs" "$HFS_BIN_DIR/hifs" 755
+fi
+
 if has_component models; then
     install_tree "$MODELS_SRC" "$HFS_MODELS_DIR/$MODEL_VERSION"
 fi
@@ -276,6 +283,7 @@ if has_component menu; then
     write_desktop "$WORK/hifishifter.desktop" "HiFiShifter" \
         "Standalone editor for vocal editing and pitch processing" "$local_exec" false "$extra"
     install_file "$WORK/hifishifter.desktop" "$HFS_DESKTOP_DIR/hifishifter.desktop" 644
+    install_file "$here/com.arounder.hifishifter.metainfo.xml" "$HFS_METAINFO_DIR/com.arounder.hifishifter.metainfo.xml" 644
     for icon in 32x32 128x128 256x256; do
         [ -f "$here/icons/$icon.png" ] || continue
         install_file "$here/icons/$icon.png" "$HFS_ICON_DIR/$icon/apps/hifishifter.png" 644
@@ -296,6 +304,7 @@ if has_component models; then
     HFS_DIRS+=("$HFS_MODELS_DIR" "$HFS_DATA_DIR")
 fi
 if has_component menu; then
+    HFS_DIRS+=("$HFS_METAINFO_DIR")
     for icon in 32x32 128x128 256x256; do
         HFS_DIRS+=("$HFS_ICON_DIR/$icon/apps" "$HFS_ICON_DIR/$icon")
     done

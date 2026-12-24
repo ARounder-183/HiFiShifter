@@ -1,0 +1,21 @@
+[package]
+name = "hifishifter-editor-service"
+version = "0.2.0-beta"
+edition = "2021"
+publish = false
+description = "Tauri-free MCP editor service shared by the App and the headless hifs CLI"
+
+[dependencies]
+hifishifter-kernel = { path = "../hifishifter-kernel", default-features = false, features = ["soundtouch"] }
+hifishifter-mcp = { path = "../hifishifter-mcp" }
+hifishifter-mcp-contract = { path = "../hifishifter-mcp-contract" }
+hifishifter-mcp-edit = { path = "../hifishifter-mcp-edit" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+blake3 = "1"
+sha2 = "0.10"
+hound = "3"
+tempfile = "3"
+tokio = { version = "1", features = ["time", "sync", "rt-multi-thread"] }
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4"] }

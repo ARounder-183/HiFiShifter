@@ -476,7 +476,7 @@ static HNSEP_CACHE: OnceLock<Mutex<SeparationCache>> = OnceLock::new();
 fn global_cache() -> &'static Mutex<SeparationCache> {
     HNSEP_CACHE.get_or_init(|| {
         let cap = hnsep_cache_initial_capacity();
-        log::warn!(
+        log::info!(
             "[hnsep] LRU cache initialized with capacity={cap}, bytes={HNSEP_CACHE_BYTES_DEFAULT}"
         );
         Mutex::new(SeparationCache::new(cap, HNSEP_CACHE_BYTES_DEFAULT))

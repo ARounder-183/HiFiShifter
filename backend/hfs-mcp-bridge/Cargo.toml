@@ -1,6 +1,6 @@
 [package]
 name = "hfs-mcp-bridge"
-version = "0.1.0"
+version = "0.2.0-beta"
 edition = "2021"
 publish = false
 description = "Tiny stdio-to-HTTP bridge shipped with the HiFiShifter plug-ins"

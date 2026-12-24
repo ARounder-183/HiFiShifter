@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static gate for the Linux distribution: native packages first, a plain portable bundle second.
 
-[Why this exists] The Linux download is now four deb/rpm packages plus a portable tarball, and
+[Why this exists] The Linux download is now five deb/rpm packages plus a portable tarball, and
 every part of it fails as "green but wrong":
 
   * a package whose contents write somewhere else than the FHS paths the app resolves --
@@ -25,13 +25,16 @@ import re
 import sys
 from pathlib import Path
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_SH = ROOT / "scripts" / "build" / "unix" / "package.sh"
 PACKAGE_DIR = ROOT / "scripts" / "release" / "linux-packages"
 PORTABLE_DIR = ROOT / "scripts" / "release" / "linux-portable"
 WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
 
-PACKAGES = ["hifishifter", "hifishifter-models", "hifishifter-vst3", "hifishifter-clap"]
+PACKAGES = ["hifishifter", "hifishifter-models", "hifishifter-vst3", "hifishifter-clap", "hifs"]
 
 findings: list[str] = []
 
@@ -113,6 +116,7 @@ build_sh = read(PACKAGE_DIR / "build.sh")
 # layout; a check over the whole file would still pass after the real mapping was changed.
 for function, path, why in [
     ("contents_app", "/usr/bin/hifishifter", "the app binary must be installed on PATH"),
+    ("contents_hfs", "/usr/bin/hifs", "the Headless CLI package must install /usr/bin/hifs"),
     ("contents_app", "/usr/lib/HiFiShifter", "the private libraries live in /usr/lib/HiFiShifter"),
     ("contents_app", "/usr/lib/HiFiShifter/docs", "the app package must carry the MCP docs"),
     ("contents_app", "/usr/lib/HiFiShifter/skills", "the app package must carry the MCP skill scripts"),
@@ -155,7 +159,7 @@ require(
     "the models package lost its architecture-independent build",
 )
 
-# -- 3. the four package definitions -----------------------------------------
+# -- 3. the five package definitions -----------------------------------------
 for name in PACKAGES:
     config = PACKAGE_DIR / "nfpm" / (name + ".yaml")
     if not config.is_file():
@@ -264,10 +268,11 @@ for step in (
 ):
     require(workflow, step, "build.yml is missing the %r step" % step)
 for path in (
+    "/usr/bin/hifs",
     "/usr/lib/HiFiShifter/docs/mcp.md",
     "/usr/lib/HiFiShifter/docs/schemas/mcp-tools.schema.json",
     "/usr/lib/HiFiShifter/skills/hfs-use/SKILL.md",
-    "/usr/lib/HiFiShifter/skills/hfs-use/音源制作/prepare_voicebank.py",
+    "/usr/lib/HiFiShifter/skills/hfs-use/voicebank-production/prepare_voicebank.py",
 ):
     require(
         workflow,

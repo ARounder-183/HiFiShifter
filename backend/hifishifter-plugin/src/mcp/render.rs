@@ -928,6 +928,13 @@ pub(crate) async fn render_preview_value(
         Err(value) => return value,
     };
     let permissions = shared.permissions(&target.target_id);
+    if request.track_selection.is_some() {
+        return failure(
+            McpErrorCode::McpUnsupportedInPlugin,
+            "hfs_render_preview field 'track_selection' is not supported by the plug-in surface: explicit track selection policies are App/CLI-only; pass track_ids",
+            json!({"field": "track_selection", "reason": "explicit track selection policies are App/CLI-only; pass track_ids", "surface": "plugin", "retryable": false}),
+        );
+    }
     let current = target.session.mcp_revision();
     if let Some(expected) = request.expected_revision.as_deref() {
         if expected != current {
@@ -1247,6 +1254,12 @@ pub(crate) async fn export_audio_value(
             return unsupported_export_field(field, reason);
         }
     }
+    if request.track_selection.is_some() {
+        return unsupported_export_field(
+            "track_selection",
+            "explicit track selection policies are App/CLI-only; pass explicit track_ids in the plug-in",
+        );
+    }
     if request.track_ids.is_empty() {
         return invalid_argument(
             "track_ids",
@@ -1259,6 +1272,14 @@ pub(crate) async fn export_audio_value(
     let sample_rate = request.sample_rate.unwrap_or(44_100);
     if let Err(value) = check_sample_rate(sample_rate) {
         return value;
+    }
+    if let Some(target) = request.peak_guard_dbfs {
+        if !target.is_finite() || !(-60.0..=0.0).contains(&target) {
+            return invalid_argument(
+                "peak_guard_dbfs",
+                "peak_guard_dbfs must be finite and in -60..=0",
+            );
+        }
     }
     let (output_path, export_format) =
         match validate_audio_output_path(&request.output_path, request.format) {
@@ -1356,7 +1377,7 @@ pub(crate) async fn export_audio_value(
     })
     .await;
     watcher.abort();
-    let (samples, channels) = match joined {
+    let (mut samples, channels) = match joined {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => {
             if cancel.is_cancelled() {
@@ -1378,6 +1399,19 @@ pub(crate) async fn export_audio_value(
     };
     if cancel.is_cancelled() {
         return cancelled_value();
+    }
+    let peak_guard_before = request
+        .peak_guard_dbfs
+        .map(|_| compute_metrics(&samples, sample_rate, channels));
+    if let (Some(target_dbfs), Some(before)) = (request.peak_guard_dbfs, peak_guard_before.as_ref()) {
+        let peak_before = before["peak_linear"].as_f64().unwrap_or(0.0);
+        let target = 10f64.powf(target_dbfs / 20.0);
+        if peak_before > target && peak_before > 0.0 {
+            let gain = target / peak_before;
+            for sample in &mut samples {
+                *sample = ((*sample as f64) * gain) as f32;
+            }
+        }
     }
     let (bytes, sha, frames) = match encode_and_publish(
         &output,
@@ -1404,7 +1438,22 @@ pub(crate) async fn export_audio_value(
             track_ids.push(id.clone());
         }
     }
-    json!({
+    let peak_guard = request.peak_guard_dbfs.map(|target_dbfs| {
+        let before = peak_guard_before
+            .as_ref()
+            .expect("peak_guard_before exists when peak_guard_dbfs is set");
+        let before_peak = before["peak_linear"].as_f64().unwrap_or(0.0);
+        let after_peak = metrics["peak_linear"].as_f64().unwrap_or(0.0);
+        let gain = if before_peak > 0.0 { after_peak / before_peak } else { 1.0 };
+        json!({
+            "target_dbfs": target_dbfs,
+            "peak_before_dbfs": before["peak_dbfs"],
+            "peak_after_dbfs": metrics["peak_dbfs"],
+            "applied_gain_db": if gain > 0.0 { 20.0 * gain.log10() } else { 0.0 },
+            "clipped_after": metrics["clipped_samples"],
+        })
+    });
+    let mut result = json!({
         "ok": true,
         "surface": "plugin",
         "snapshot_revision": revision,
@@ -1425,7 +1474,11 @@ pub(crate) async fn export_audio_value(
         "apply_pitch_edit": apply_pitch_edit,
         "render_elapsed_ms": started.elapsed().as_secs_f64() * 1000.0,
         "scope_note": "The export covers only this HiFiShifter document's mapped timeline, not the whole DAW project."
-    })
+    });
+    if let Some(receipt) = peak_guard {
+        result["peak_guard"] = receipt;
+    }
+    result
 }
 
 // ── hfs_export_midi ─────────────────────────────────────────────────────────
@@ -1757,6 +1810,7 @@ mod tests {
                 end_sec: 0.01,
                 expected_revision: None,
                 track_ids: None,
+                track_selection: None,
                 sample_rate: None,
                 apply_pitch_edit: Some(false),
                 output_wav_path: None,
@@ -1832,6 +1886,8 @@ mod tests {
             project_copy_path: None,
             format: Some(AudioExportFormat::Wav),
             quality: None,
+            track_selection: None,
+            peak_guard_dbfs: None,
         };
         let value = runtime().block_on(export_audio_value(
             &shared,
@@ -1871,6 +1927,8 @@ mod tests {
             project_copy_path: None,
             format: None,
             quality: None,
+            track_selection: None,
+            peak_guard_dbfs: None,
         };
         let value = runtime().block_on(export_audio_value(
             &shared,
@@ -1881,6 +1939,85 @@ mod tests {
         assert_eq!(value["ok"], false, "{value}");
         assert_eq!(value["code"], "MCP_UNSUPPORTED_IN_PLUGIN");
         assert!(!dir.path().join("mix.wav").exists());
+        model.session().close();
+    }
+
+    #[test]
+    fn export_audio_rejects_track_selection_as_unsupported_in_plugin() {
+        let (model, owner, _identity) = crate::editor::session::tests::fixture();
+        let _lease = crate::editor::routing::RouteLease::new(&owner);
+        let editor = owner.editor_session().unwrap();
+        crate::editor::session::tests::wait_for_source_files(&editor);
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared_with_root(model.session().id, dir.path());
+        let request = ExportAudioRequest {
+            output_path: dir.path().join("mix.wav").to_string_lossy().into_owned(),
+            start_sec: 0.0,
+            end_sec: 0.01,
+            track_ids: Vec::new(),
+            split_tracks_dir: None,
+            sample_rate: None,
+            apply_pitch_edit: None,
+            overwrite: None,
+            collect_media_dir: None,
+            expected_revision: None,
+            library_id: None,
+            phrase_ids: None,
+            project_copy_path: None,
+            format: None,
+            quality: None,
+            track_selection: Some(TrackSelectionSpec {
+                scope: TrackSelectionScope::Audible,
+                include_muted: None,
+            }),
+            peak_guard_dbfs: None,
+        };
+        let value = runtime().block_on(export_audio_value(
+            &shared,
+            "mcp-export-audio-test",
+            CancellationToken::new(),
+            request,
+        ));
+        assert_eq!(value["ok"], false, "{value}");
+        assert_eq!(value["code"], "MCP_UNSUPPORTED_IN_PLUGIN");
+        assert_eq!(value["details"]["field"], "track_selection");
+        assert!(!dir.path().join("mix.wav").exists());
+        model.session().close();
+    }
+
+    #[test]
+    fn preview_render_rejects_track_selection_as_unsupported_in_plugin() {
+        let (model, owner, _identity) = crate::editor::session::tests::fixture();
+        let _lease = crate::editor::routing::RouteLease::new(&owner);
+        let editor = owner.editor_session().unwrap();
+        crate::editor::session::tests::wait_for_source_files(&editor);
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared_with_root(model.session().id, dir.path());
+        let value = runtime().block_on(render_preview_value(
+            &shared,
+            "mcp-preview-test",
+            CancellationToken::new(),
+            RenderPreviewRequest {
+                start_sec: 0.0,
+                end_sec: 0.01,
+                expected_revision: None,
+                track_ids: None,
+                track_selection: Some(TrackSelectionSpec {
+                    scope: TrackSelectionScope::Audible,
+                    include_muted: None,
+                }),
+                sample_rate: None,
+                apply_pitch_edit: Some(false),
+                output_wav_path: None,
+                include_audio: None,
+                workspace: None,
+                overwrite: None,
+                include_midi_monitor: None,
+            },
+        ));
+        assert_eq!(value["ok"], false, "{value}");
+        assert_eq!(value["code"], "MCP_UNSUPPORTED_IN_PLUGIN");
+        assert_eq!(value["details"]["field"], "track_selection");
         model.session().close();
     }
 
@@ -2001,6 +2138,7 @@ mod tests {
                 end_sec: 0.01,
                 expected_revision: None,
                 track_ids: Some(vec![track_id]),
+                track_selection: None,
                 sample_rate: None,
                 apply_pitch_edit: Some(false),
                 output_wav_path: Some(

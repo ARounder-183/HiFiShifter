@@ -20,9 +20,10 @@ param(
     # Release installer (used for the size assertion). Defaults to the newest dist\*-setup.exe.
     [string]$ReleaseInstallerPath = '',
     # Installer size cap (MB). The old App setup 169.8 MB + VST3 setup 166.7 MB were two artifacts
-    # each carrying its own weights; after the merge the weights go into the installer only once,
-    # so 230 MB is the "there really is only one copy" criterion.
-    [int]$MaxSizeMb = 230
+    # each carrying its own weights; after the merge the weights go into the installer only once.
+    # The default-checked Headless CLI adds ~68 MB (hifs.exe + DirectML.dll) to that same payload,
+    # so 320 MB keeps the "there really is only one copy of the weights" criterion meaningful.
+    [int]$MaxSizeMb = 320
 )
 
 $ErrorActionPreference = 'Stop'
@@ -103,7 +104,7 @@ Assert-That "installer size below $MaxSizeMb MB (weights installed only once)" {
 }
 
 # ── Compile the test-mode installer (same payload)
-foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh') {
+foreach ($required in 'app', 'vst3', 'HiFiShifter.clap', 'HiFiShifter-resources', 'models', 'licenses', 'LICENSE', 'license-page.txt', 'models-verify.nsh', 'headless') {
     if (!(Test-Path (Join-Path $stage $required))) { throw "dist\_stage\installer missing $required" }
 }
 
@@ -214,6 +215,7 @@ $nsisArgs = @(
     "/DMODELS_DIR=$(Join-Path $stage 'models')",
     "/DMODELS_VERSION=$($manifest.version)",
     "/DMODELS_VERIFY=$(Join-Path $stage 'models-verify.nsh')",
+    "/DHEADLESS_DIR=$(Join-Path $stage 'headless')",
     "/DHFS_LICENSE=$(Join-Path $stage 'LICENSE')",
     "/DHFS_LICENSE_PAGE=$(Join-Path $stage 'license-page.txt')",
     "/DHFS_LICENSES=$(Join-Path $stage 'licenses')",
@@ -223,8 +225,19 @@ $nsisArgs = @(
     "/DHFS_ICON=$(Join-Path $root 'backend\src-tauri\icons\icon.ico')",
     (Join-Path $root 'scripts\release\merged-installer.nsi')
 )
-& $makensis @nsisArgs
-if ($LASTEXITCODE) { throw "test-mode installer failed to compile (exit code $LASTEXITCODE)" }
+$nsisOutput = @(& $makensis @nsisArgs 2>&1 | ForEach-Object { "$_" })
+$nsisExit = $LASTEXITCODE
+$nsisOutput | ForEach-Object { Write-Host $_ }
+if ($nsisExit) { throw "test-mode installer failed to compile (exit code $nsisExit)" }
+# [Why warnings fail the gate] A test-mode compile used to emit "warning 6010: function not
+# referenced" for the host-guard helpers that only the release branch compiles. Warnings hide
+# the next real defect and are exactly what the gate is supposed to notice, so pin the state
+# rather than letting it silently regress.
+$nsisWarnings = @($nsisOutput | Where-Object { $_ -match '^warning\s+\d+:' })
+if ($nsisWarnings.Count -gt 0) {
+    $details = $nsisWarnings -join [Environment]::NewLine
+    throw "test-mode installer compiled with NSIS warnings:$([Environment]::NewLine)$details"
+}
 
 # Test-mode install root: InstallDir = %LOCALAPPDATA%\HiFiShifterInstallerTest\App
 $testRoot = Join-Path $env:LOCALAPPDATA 'HiFiShifterInstallerTest'
@@ -234,6 +247,23 @@ $clapDir = Join-Path $testRoot 'CLAP'
 # Plugin resources do not go into the public CLAP directory (only the .clap itself lives there);
 # in test mode they land in the product's sibling directory.
 $clapResDir = Join-Path $testRoot 'CLAPResources'
+# Custom CLI directory: the Headless CLI page allows any folder, so the gate exercises a
+# directory outside the app folder (the default is $installDir\bin).
+$customCliDir = Join-Path $testRoot 'CLI-Custom'
+# Gate-owned PATH key: the test-mode installer edits HKCU\Software\HiFiShifterInstallerTest\Environment,
+# never the developer's live HKCU\Environment (a test installer writing the real PATH is how the
+# 2026-12 PATH incident happened). The fixture is deliberately longer than NSIS_MAX_STRLEN and
+# contains %SystemRoot% tokens: a ReadRegStr-based edit truncates it, a WriteRegStr-based edit
+# turns it into REG_SZ and stops the tokens expanding.
+$pathKey = 'HKCU:\Software\HiFiShifterInstallerTest\Environment'
+$pathRegPath = 'Software\HiFiShifterInstallerTest\Environment'
+$gatePathEntries = @('%SystemRoot%\system32', '%SystemRoot%')
+for ($i = 0; $i -lt 48; $i++) { $gatePathEntries += ('C:\HfsInstallerGate\entry-{0:00}' -f $i) }
+$gateInitialPath = $gatePathEntries -join ';'
+# Custom plugin directories: an overwrite install must reuse the paths recorded in the ARP
+# entry instead of silently falling back to the machine-wide defaults.
+$customVst3Dir = Join-Path $testRoot 'VST3-Custom'
+$customClapDir = Join-Path $testRoot 'CLAP-Custom'
 # The test-mode model root is set via HFS_MODEL_ROOT (user privileges do not trigger UAC
 # virtualization); release mode still uses %ProgramData%\HiFiShifter\models, written by the admin
 # installer.
@@ -278,6 +308,16 @@ function Get-RegValue([string]$path, [string]$name) {
     if ($null -eq $key) { return $null }
     return $key.GetValue($name)
 }
+
+function Get-GatePathValue {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($pathRegPath)
+    if ($null -eq $key) { return $null }
+    $value = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $kind = $key.GetValueKind('Path')
+    $key.Close()
+    return [pscustomobject]@{ Value = $value; Kind = $kind }
+}
+
 
 function Restore-AssociationBackups {
     if (!$assocBackupDir -or !(Test-Path -LiteralPath $assocBackupDir)) { return }
@@ -329,6 +369,12 @@ foreach ($stale in 'HiFiShifterTestLegacy', 'HiFiShifterTestLegacy2') {
     if (Test-Path $path) { Remove-GateDirectory $path }
 }
 
+# Reset the gate-owned PATH value to the long fixture for every run.
+Remove-Item -LiteralPath 'HKCU:\Software\HiFiShifterInstallerTest' -Recurse -Force -ErrorAction SilentlyContinue
+$pathKeyHandle = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($pathRegPath)
+$pathKeyHandle.SetValue('Path', $gateInitialPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+$pathKeyHandle.Close()
+
 try {
     Write-Host '  Installing (silent)...' -ForegroundColor DarkGray
     $proc = Invoke-InstallerProcess $testInstaller @('/S')
@@ -339,6 +385,20 @@ try {
         (Get-ItemProperty $arpKey).DisplayVersion
     }
 
+    Assert-That 'PATH edit keeps a long REG_EXPAND_SZ PATH intact and appends the CLI dir' {
+        $p = Get-GatePathValue
+        if ($null -eq $p) { throw 'gate PATH key is missing' }
+        $expected = $gateInitialPath + ';' + (Join-Path $installDir 'bin')
+        if ($p.Value -cne $expected) {
+            throw "PATH value mismatch after install (length $($p.Value.Length), expected $($expected.Length))"
+        }
+        if ($p.Kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+            throw "PATH value kind = $($p.Kind) (expected ExpandString)"
+        }
+        if (!$p.Value.Contains('%SystemRoot%\system32')) { throw '%SystemRoot% token was expanded or lost' }
+        if ($p.Value.Length -le 1024) { throw 'PATH fixture must exceed NSIS_MAX_STRLEN' }
+        'long PATH preserved, CLI dir appended, REG_EXPAND_SZ kept'
+    }
     Assert-That '安装后的 App 使用内置前端，不依赖 localhost 开发服务器' {
         & (Join-Path $root 'scripts\checks\check-app-build.ps1') -ExecutablePath (Join-Path $installDir 'HiFiShifter.exe')
     }
@@ -347,16 +407,41 @@ try {
         foreach ($rel in @(
             'docs\mcp.md',
             'docs\mcp-api-reference.md',
+            'docs\headless-cli.md',
+            'docs\headless-agent-protocol.md',
+            'docs\headless-scripting.md',
             'docs\schemas\mcp-tools.schema.json',
             'docs\schemas\voicebank-marks.schema.json',
             'skills\hfs-use\SKILL.md',
-            'skills\hfs-use\音源制作\prepare_voicebank.py'
+            'skills\hfs-use\voicebank-production\prepare_voicebank.py'
         )) {
             if (!(Test-Path -LiteralPath (Join-Path $installDir $rel) -PathType Leaf)) {
                 throw "App missing $rel"
             }
         }
         'docs + schemas + skills present'
+    }
+
+    Assert-That 'Headless CLI component installs into bin with its dependencies' {
+        foreach ($rel in @('bin\hifs.exe', 'bin\vslib_x64.dll', 'bin\SoundTouchDLL.dll', 'bin\DirectML.dll')) {
+            if (!(Test-Path -LiteralPath (Join-Path $installDir $rel) -PathType Leaf)) {
+                throw "App missing $rel"
+            }
+        }
+        # This directory is added to PATH: a doc file here becomes a command name and a
+        # PATH-scanning agent's reading target. The docs bundle is installed with the App.
+        foreach ($rel in @('bin\AGENT.md', 'bin\docs\headless-cli.md', 'bin\skills\hfs-use\SKILL.md')) {
+            if (Test-Path -LiteralPath (Join-Path $installDir $rel)) { throw "PATH-visible CLI directory must not ship docs: $rel" }
+        }
+        if (Test-Path (Join-Path $installDir 'hifs.exe')) { throw 'hifs.exe must not be installed at the install root' }
+        'bin\hifs.exe + dependencies present'
+    }
+
+    Assert-That 'Headless CLI directory defaults to the app bin folder and is recorded' {
+        $recorded = Get-RegValue $arpKey 'HeadlessDir'
+        $expected = Join-Path $installDir 'bin'
+        if ($recorded -ne $expected) { throw "HeadlessDir = $recorded (expected $expected)" }
+        'HeadlessDir -> app bin'
     }
 
     Assert-That 'file associations point at the installed main executable' {
@@ -523,6 +608,73 @@ try {
         'legacy root purged'
     }
 
+    # ── Custom CLI directory (Windows-only requirement) ──────────────────
+    # The CLI page accepts any folder; the default is the app's bin. Run a silent install with
+    # /HeadlessDir=... (the page is skipped under /S) and prove the payload lands there, the old
+    # bin copy is gone, the uninstall entry records it, and uninstall removes only our files.
+    $customCliArg = '/HeadlessDir="' + $customCliDir + '"'
+    Assert-That 'Headless CLI installs into a custom directory outside the app folder' {
+        $custom = Invoke-InstallerProcess $testInstaller @('/S', $customCliArg)
+        if ($custom.ExitCode -ne 0) { throw "custom CLI install exit code $($custom.ExitCode)" }
+        foreach ($rel in @('hifs.exe', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll')) {
+            if (!(Test-Path -LiteralPath (Join-Path $customCliDir $rel) -PathType Leaf)) {
+                throw "custom CLI directory missing $rel"
+            }
+        }
+        foreach ($rel in @('AGENT.md', 'docs\headless-cli.md', 'skills\hfs-use\SKILL.md')) {
+            if (Test-Path -LiteralPath (Join-Path $customCliDir $rel)) { throw "custom CLI directory must not ship docs: $rel" }
+        }
+        if (Test-Path (Join-Path $installDir 'bin\hifs.exe')) { throw 'old CLI copy stayed in the app bin folder' }
+        $recorded = Get-RegValue $arpKey 'HeadlessDir'
+        if ($recorded -ne $customCliDir) { throw "HeadlessDir = $recorded (expected $customCliDir)" }
+        # An unrelated file proves uninstall removes only the files it wrote (no RMDir /r of a
+        # user-chosen folder).
+        New-Item -ItemType File -Force (Join-Path $customCliDir 'keep.txt') | Out-Null
+        'custom CLI directory populated and recorded'
+    }
+
+    Assert-That 'PATH entry follows the CLI directory to a custom folder' {
+        $p = Get-GatePathValue
+        $expected = $gateInitialPath + ';' + $customCliDir
+        if ($p.Value -cne $expected) {
+            throw "PATH value mismatch after custom CLI install (length $($p.Value.Length), expected $($expected.Length))"
+        }
+        if ($p.Kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+            throw "PATH value kind = $($p.Kind)"
+        }
+        'PATH entry moved with the custom CLI directory'
+    }
+    # ── Overwrite install reuses the previous install's custom directories ──
+    # The App directory already follows the previous InstallLocation; the VST3/CLAP directory
+    # pages and silent overwrites must also reuse the paths the previous install recorded in
+    # the ARP entry. Otherwise an upgrade quietly falls back to the defaults, leaving the old
+    # custom plugin folders behind. Move the payload to custom folders and rewrite the ARP
+    # paths to simulate an existing install that used them, then overwrite-install without
+    # passing any path argument.
+    Assert-That 'overwrite install reuses the previous custom VST3/CLAP/CLI paths' {
+        New-Item -ItemType Directory -Force $customVst3Dir, $customClapDir | Out-Null
+        Move-Item -LiteralPath (Join-Path $vst3Dir 'HiFiShifter.vst3') -Destination (Join-Path $customVst3Dir 'HiFiShifter.vst3')
+        Move-Item -LiteralPath (Join-Path $clapDir 'HiFiShifter.clap') -Destination (Join-Path $customClapDir 'HiFiShifter.clap')
+        & reg.exe add $arpRegPath /v Vst3Dir /t REG_SZ /d $customVst3Dir /f | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'cannot record the custom Vst3Dir' }
+        & reg.exe add $arpRegPath /v ClapDir /t REG_SZ /d $customClapDir /f | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'cannot record the custom ClapDir' }
+        $reuse = Invoke-InstallerProcess $testInstaller @('/S')
+        if ($reuse.ExitCode -ne 0) { throw "overwrite install exit code $($reuse.ExitCode)" }
+        if (!(Test-Path -LiteralPath (Join-Path $customVst3Dir 'HiFiShifter.vst3\Contents\x86_64-win\HiFiShifterEngine.dll'))) {
+            throw 'VST3 was not reinstalled into the previous custom directory'
+        }
+        if (Test-Path -LiteralPath (Join-Path $vst3Dir 'HiFiShifter.vst3')) { throw 'VST3 fell back to the default directory' }
+        if (!(Test-Path -LiteralPath (Join-Path $customClapDir 'HiFiShifter.clap'))) { throw 'CLAP was not reinstalled into the previous custom directory' }
+        if (Test-Path -LiteralPath (Join-Path $clapDir 'HiFiShifter.clap')) { throw 'CLAP fell back to the default directory' }
+        if ((Get-RegValue $arpKey 'Vst3Dir') -ne $customVst3Dir) { throw 'Vst3Dir was not preserved' }
+        if ((Get-RegValue $arpKey 'ClapDir') -ne $customClapDir) { throw 'ClapDir was not preserved' }
+        if ((Get-RegValue $arpKey 'HeadlessDir') -ne $customCliDir) { throw 'HeadlessDir was not preserved' }
+        if (!(Test-Path -LiteralPath (Join-Path $customCliDir 'hifs.exe'))) { throw 'CLI was not reinstalled into the previous custom directory' }
+        if (Test-Path -LiteralPath (Join-Path $installDir 'bin\hifs.exe')) { throw 'CLI fell back to the app bin folder' }
+        'custom VST3 / CLAP / CLI directories preserved'
+    }
+
     # The final standalone uninstall also uses fresh markers to verify "delete models, keep cache"
     # defaults. /DeleteCache=1 may have emptied the logs directory; recreate the parent directories
     # before writing markers.
@@ -567,18 +719,34 @@ try {
         if (Test-Path $installDir) { throw "directory still exists: $installDir" }
         'gone'
     }
+    Assert-That 'uninstall removes custom CLI files but keeps unrelated files in that folder' {
+        foreach ($rel in @('hifs.exe', 'vslib_x64.dll', 'SoundTouchDLL.dll', 'DirectML.dll')) {
+            if (Test-Path -LiteralPath (Join-Path $customCliDir $rel)) { throw "custom CLI file still exists: $rel" }
+        }
+        if (!(Test-Path (Join-Path $customCliDir 'keep.txt'))) { throw 'unrelated file in the custom CLI folder was deleted' }
+        'CLI files gone, unrelated file kept'
+    }
     Assert-That 'CLAP files gone after uninstall' {
         if (Test-Path (Join-Path $clapDir 'HiFiShifter.clap')) { throw 'HiFiShifter.clap still exists' }
+        if (Test-Path -LiteralPath (Join-Path $customClapDir 'HiFiShifter.clap')) { throw 'HiFiShifter.clap still exists in the custom CLAP directory' }
         if (Test-Path $clapResDir) { throw "plugin resource directory still exists: $clapResDir" }
         'module + shared resources gone'
     }
     Assert-That 'VST3 directory gone after uninstall' {
         if (Test-Path (Join-Path $vst3Dir 'HiFiShifter.vst3')) { throw 'plugin directory still exists' }
+        if (Test-Path -LiteralPath (Join-Path $customVst3Dir 'HiFiShifter.vst3')) { throw 'plugin directory still exists in the custom VST3 directory' }
         'gone'
     }
     Assert-That 'ARP key gone after uninstall' {
         if (Test-Path $arpKey) { throw "registry key still exists: $arpKey" }
         'gone'
+    }
+    Assert-That 'uninstall removes only the PATH entry and restores the long value' {
+        $p = Get-GatePathValue
+        if ($null -eq $p) { throw 'gate PATH key is missing after uninstall' }
+        if ($p.Value -cne $gateInitialPath) { throw "PATH not restored after uninstall (length $($p.Value.Length), expected $($gateInitialPath.Length))" }
+        if ($p.Kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) { throw "PATH value kind after uninstall = $($p.Kind)" }
+        'PATH entry removed, rest of PATH and its REG_EXPAND_SZ type intact'
     }
     Assert-That 'uninstall removes only its own associations, keeping foreign default programs' {
         $hshp = Get-RegDefault "$classesRoot\.hshp"
@@ -624,6 +792,8 @@ finally {
     Remove-Item $disposableMarker, $userDataMarker -Force -ErrorAction SilentlyContinue
     # The test-mode model root is gate-only; clear the whole directory, leaving no .staging.
     Remove-GateDirectory (Join-Path $env:APPDATA 'HiFiShifterTest')
+    # The gate-owned PATH key is created only by this gate; never leave it behind.
+    Remove-Item -LiteralPath 'HKCU:\Software\HiFiShifterInstallerTest' -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host ''

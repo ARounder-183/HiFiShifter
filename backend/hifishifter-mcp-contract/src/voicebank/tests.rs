@@ -1638,6 +1638,7 @@ fn plan_unit(candidate_id: &str, anchor_sec: f64, end_sec: f64) -> PlanUnitInput
         expression: None,
         unit_id: "u1".into(),
         candidate_id: candidate_id.into(),
+        lyric: None,
         anchor_sec,
         end_sec,
         stable_vowel_region_sec: None,
@@ -2489,6 +2490,7 @@ fn plan_applies_fine_fades_seams_pitch_contour_and_edits() {
             start_sec,
             end_sec,
             transform,
+            ..
         } => {
             assert_eq!(track_id, "lead");
             assert_eq!(param, "pitch");

@@ -20,6 +20,13 @@ pub fn infer_f0_hz_f32(
 
 pub fn drop_shared_session() {}
 
+/// Stub pool scope: the stub never builds sessions, so this is a no-op.
+pub struct FcpeSessionPoolScope;
+
+pub fn scope_session_pool(_limit: usize) -> FcpeSessionPoolScope {
+    FcpeSessionPoolScope
+}
+
 pub fn update_ort_ep(_choice: &str, _device_id: Option<i32>) {}
 
 pub fn ensure_background_prewarm() {}

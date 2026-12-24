@@ -247,7 +247,7 @@ hfs_sign_bundle() {
     while IFS= read -r file; do
         [ -n "$file" ] || continue
         codesign "${args[@]}" "$file" >/dev/null 2>&1 || hfs_die "failed to sign dependency: $file"
-    done < <(find "$bundle" -type f \( -name '*.dylib' -o -name '*.so' -o -name 'hfs-mcp-bridge' \) -print)
+    done < <(find "$bundle" -type f \( -name '*.dylib' -o -name '*.so' -o -name 'hfs-mcp-bridge' -o -name 'hifs' \) -print)
     codesign "${args[@]}" "$module" >/dev/null 2>&1 || hfs_die "failed to sign module: $module"
     codesign "${args[@]}" "$bundle" >/dev/null 2>&1 || hfs_die "failed to sign bundle: $bundle"
     if [ "$identity" = "-" ]; then

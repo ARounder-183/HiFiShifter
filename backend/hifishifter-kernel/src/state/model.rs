@@ -294,7 +294,17 @@ pub fn normalize_nonloop_source_window(clip: &mut Clip) {
     if clip.reversed {
         clip.source_start_sec = clip.source_end_sec - span;
     } else {
-        clip.source_end_sec = clip.source_start_sec + span;
+        // A take may be shorter than its container clip (candidate takes of
+        // different durations packed together, R2-07). Keep a stored window
+        // that is valid for the media; only derive when it is not.
+        let window_valid = clip_source_media_duration_sec(clip).is_some_and(|duration| {
+            clip.source_end_sec.is_finite()
+                && clip.source_end_sec >= clip.source_start_sec
+                && clip.source_end_sec <= duration + 1e-3
+        });
+        if !window_valid {
+            clip.source_end_sec = clip.source_start_sec + span;
+        }
     }
 }
 
@@ -325,7 +335,17 @@ pub fn normalize_nonloop_all_take_windows(clip: &mut Clip) {
         if take.reversed {
             take.source_start_sec = take.source_end_sec - span;
         } else {
-            take.source_end_sec = take.source_start_sec + span;
+            // A take may be shorter than its container clip (candidate takes
+            // of different durations packed together, R2-07). Keep a stored
+            // window that is valid for its media; only derive when it is not.
+            let window_valid = clip_take_media_duration_sec(take).is_some_and(|duration| {
+                take.source_end_sec.is_finite()
+                    && take.source_end_sec >= take.source_start_sec
+                    && take.source_end_sec <= duration + 1e-3
+            });
+            if !window_valid {
+                take.source_end_sec = take.source_start_sec + span;
+            }
         }
     }
 }
@@ -2714,9 +2734,9 @@ impl Clip {
     /// 【判据】只有"item 层仍是 1.0 且所有 take 增益彼此相同"时才提升：把 G 搬到
     /// item、把各 take 置 1，可听增益 `clip_gain × take.gain` **逐位不变**。
     /// 多 take 各自不同时无法用一个数代表整组，原样保留。
-    pub fn migrate_legacy_gain_split(&mut self) {
+    pub fn migrate_legacy_gain_split(&mut self) -> bool {
         if self.takes.is_empty() || (self.clip_gain - 1.0).abs() > f32::EPSILON {
-            return;
+            return false;
         }
         let first = self.takes[0].gain;
         if !self
@@ -2724,16 +2744,17 @@ impl Clip {
             .iter()
             .all(|take| (take.gain - first).abs() < 1e-6)
         {
-            return;
+            return false;
         }
         if (first - 1.0).abs() < 1e-6 {
-            return;
+            return false;
         }
         self.clip_gain = crate::gain::clamp_gain(first);
         for take in &mut self.takes {
             take.gain = 1.0;
         }
         self.gain = 1.0;
+        true
     }
 
     /// 活跃 take 的声道模式（takes 为空时按 Normal；不依赖投影物化）。
@@ -2957,6 +2978,12 @@ pub struct TimelineState {
     #[serde(default)]
     pub selected_clip_id: Option<String>,
     pub bpm: f64,
+    /// Seconds before the first complete bar (pickup / lead-in offset). 0 = none.
+    #[serde(default)]
+    pub bar_offset_sec: f64,
+    /// Beats in the pickup before the first complete bar. 0 = none.
+    #[serde(default)]
+    pub pickup_beats: f64,
     #[serde(default)]
     pub playhead_sec: f64,
     pub project_sec: f64,
@@ -3164,6 +3191,8 @@ fn timeline_fingerprint_impl(
         h.maybe(timeline.selected_clip_id.as_deref());
     }
     h.f64(timeline.bpm);
+    h.f64(timeline.bar_offset_sec);
+    h.f64(timeline.pickup_beats);
     h.f64(timeline.project_sec);
     h.u64(timeline.project_scale_notes.len() as u64);
     h.bytes(&timeline.project_scale_notes);
@@ -3175,31 +3204,73 @@ fn timeline_fingerprint_impl(
         h.u64(u64::from(point.numerator.unwrap_or(0)));
         h.u64(u64::from(point.denominator.unwrap_or(0)));
         h.u64(u64::from(point.scale.is_some()));
+        if let Some(scale) = &point.scale {
+            h.maybe(scale.key.as_deref());
+            h.maybe(scale.name.as_deref());
+            h.u64(scale.notes.as_ref().map_or(0, Vec::len) as u64);
+            for note in scale.notes.iter().flatten() {
+                h.u64(u64::from(*note));
+            }
+        }
+    }
+    let mut disabled_groups: Vec<&String> = timeline.disabled_group_ids.iter().collect();
+    disabled_groups.sort();
+    h.u64(disabled_groups.len() as u64);
+    for id in disabled_groups {
+        h.text(id);
     }
     if !edits_only {
         h.u64(timeline.params_by_root_track.len() as u64);
     }
     for (root, params) in &timeline.params_by_root_track {
+        let active_pitch = params
+            .pitch_edit
+            .iter()
+            .rposition(|v| *v != 0.)
+            .map_or(0, |i| i + 1);
+        let active_tension = params
+            .tension_edit
+            .iter()
+            .rposition(|v| *v != 0.)
+            .map_or(0, |i| i + 1);
         if edits_only {
-            let active = params
-                .pitch_edit
-                .iter()
-                .rposition(|v| *v != 0.)
-                .map_or(0, |i| i + 1);
-            if active == 0
+            if active_pitch == 0
+                && active_tension == 0
                 && params.extra_params.is_empty()
                 && params.extra_curves.is_empty()
-                && params.tension_edit.iter().all(|v| *v == 0.)
+                && params.param_block_edits.is_empty()
+                && params.extra_params_removed.is_empty()
             {
                 continue;
             }
             h.text(root);
-            h.curve(&params.pitch_edit[..active]);
+            // frame_period_ms affects how every user curve maps to seconds.
+            h.f64(params.frame_period_ms);
+            h.curve(&params.pitch_edit[..active_pitch]);
+            h.curve(&params.tension_edit[..active_tension]);
             let sorted: std::collections::BTreeMap<_, _> = params.extra_params.iter().collect();
             for (key, value) in sorted {
                 h.text(key);
                 h.f64(*value);
             }
+            let mut removed: Vec<&String> = params.extra_params_removed.iter().collect();
+            removed.sort();
+            h.u64(removed.len() as u64);
+            for key in removed {
+                h.text(key);
+            }
+            // The edit-set `revision` is a monotonic concurrency token that a
+            // history jump deliberately advances (see `set_history_position_guarded`);
+            // only the block content is user-authored state worth fingerprinting.
+            let block_edits = serde_json::to_value(&params.param_block_edits)
+                .map(|mut value| {
+                    if let Some(map) = value.as_object_mut() {
+                        map.remove("revision");
+                    }
+                    value
+                })
+                .unwrap_or(serde_json::Value::Null);
+            h.text(&serde_json::to_string(&block_edits).unwrap_or_default());
         } else {
             h.text(root);
             h.f64(params.frame_period_ms);
@@ -3220,7 +3291,9 @@ fn timeline_fingerprint_impl(
                 h.flag(params.dyn_orig_key.is_some());
             }
         }
-        h.curve(&params.tension_edit);
+        if !edits_only {
+            h.curve(&params.tension_edit);
+        }
         let mut keys: Vec<&String> = params.extra_curves.keys().collect();
         keys.sort();
         h.u64(keys.len() as u64);
@@ -3640,6 +3713,8 @@ impl Default for TimelineState {
             selected_track_id: Some(track_id),
             selected_clip_id: None,
             bpm: 120.0,
+            bar_offset_sec: 0.0,
+            pickup_beats: 0.0,
             playhead_sec: 0.0,
             project_sec: 32.0, // 64 beats @ 120 BPM = 32 sec
 

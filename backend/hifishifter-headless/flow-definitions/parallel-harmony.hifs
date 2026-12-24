@@ -1,0 +1,9 @@
+# Built-in flow: main track plus a fixed-interval parallel harmony track.
+param semitones number = 4 [-24..24]
+param harmony_volume number = 0.35 [0..1]
+
+raw {"kind":"create_track","client_id":"harmony","name":"Harmony","compose_enabled":true,"volume":"$harmony_volume"}
+raw {"kind":"import_clip","client_id":"harmony_clip","track_id":"harmony","path":"{{input.path}}","start_sec":0}
+step pitch-shift semitones=$semitones track_id=harmony
+
+output peak_guard_dbfs=-1

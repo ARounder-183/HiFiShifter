@@ -48,6 +48,7 @@ depends:
 recommends:
     - hifishifter-vst3 (= ${HFS_PKG_VERSION})
     - hifishifter-clap (= ${HFS_PKG_VERSION})
+    - hifs (= ${HFS_PKG_VERSION})
 overrides:
     # Fedora/RHEL spell the same libraries differently. This list replaces the deb one: a single
     # package config that named both would make the rpm require nonexistent deb packages.
@@ -73,6 +74,7 @@ overrides:
         recommends:
             - hifishifter-vst3 = ${HFS_PKG_VERSION}
             - hifishifter-clap = ${HFS_PKG_VERSION}
+            - hifs = ${HFS_PKG_VERSION}
 scripts:
     postinstall: ${HFS_SCRIPTS_DIR}/postinst.sh
     postremove: ${HFS_SCRIPTS_DIR}/postrm.sh

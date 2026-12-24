@@ -36,6 +36,15 @@ STATIC_GATES = [
     ("Rust test-skip registry gate", "check-test-skips.py"),
     ("MCP docs bundle gate", "check-mcp-docs-bundle.py"),
     ("MCP docs language policy gate", "check-mcp-docs-language.py"),
+    ("Headless boundary gate", "check-headless-boundary.py"),
+    ("Headless distribution gate", "check-headless-distribution.py"),
+    ("Headless CLI surface gate", "check-headless-cli-surface.py"),
+    ("Headless agent contract gate", "check-headless-agent-contract.py"),
+    ("Headless docs snippet gate", "check-headless-doc-snippets.py"),
+    ("Headless flow library gate", "check-headless-flow-library.py"),
+    ("Headless smoke script gate", "check-headless-smoke-script.py"),
+    ("Headless wire namespace gate", "check-headless-wire-names.py"),
+    ("Linux AppStream metadata gate", "check-linux-appstream.py"),
 ]
 
 
